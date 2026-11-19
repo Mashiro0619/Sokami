@@ -1,0 +1,78 @@
+# Host 插件
+
+`plugins/host/` 下是 Host 插件：业务能力，运行在 Host 进程的 Cordis 上下文里，只用 Node API，各平台共用同一份。界面经 [GUI 连接](../../docs/subsystems/protocol.md)上的 RPC 使用它们。
+
+- 对全部插件成立的规则在 [plugins/AGENTS.md](../AGENTS.md)，机制在[插件体系](../../docs/subsystems/plugins.md)。本页只有这一组的清单、依赖关系和这一组特有的约定。
+- 包名是 `@sokami/host-<name>`，`<name>` 与目录名相同，也是插件导出的 `name` 和它在[组合](../../profiles/desktop/README.md)里的 `id`。
+- 一个目录只有 `README.md`、没有 `package.json` 时，它是尚未实现的规格（[文档规范](../../docs/AGENTS.md#还没有代码的单元)）。
+
+## v0.1 的插件
+
+| 插件 | 提供 | 依赖的服务 | 职责 |
+|---|---|---|---|
+| [`platform`](platform/README.md) | `ctx.platform` | — | 平台连接在 Host 的一端：数据目录的路径、请平台加解密凭据、报告启动失败、处理 `host/shutdown` |
+| [`rpc`](rpc/README.md) | `ctx.rpc` | — | GUI 连接的管理：握手、方法的登记与分发、参数校验、错误的转换、通知与订阅 |
+| [`logger`](logger/README.md) | —（`ctx.logger` 的落盘输出端） | `platform`、`rpc` | 把日志脱敏后写进当天的文件；接收界面转来的警告与错误 |
+| [`storage`](storage/README.md) | `ctx.storage` | `platform` | 唯一的 SQLite 连接、各插件的迁移、预编译语句、事务 |
+| [`settings`](settings/README.md) | `ctx.settings` | `storage`、`rpc` | 键值设置：声明、校验、变化通知 |
+| [`credentials`](credentials/README.md) | `ctx.credentials` | `platform` | 凭据的存取：密文文件由它读写，加解密交给平台 |
+| [`projects`](projects/README.md) | `ctx.projects` | `storage`、`rpc` | 工程的登记：添加、重命名、重定位、移除 |
+| [`models`](models/README.md) | `ctx.models` | `storage`、`rpc`、`credentials`、`settings` | 模型服务与模型的配置、模型请求的入口、适配器注册表 |
+| [`model-pi-ai`](model-pi-ai/README.md) | —（向 `ctx.models` 注册适配器） | `models` | 用 pi-ai 实现三种模型协议 |
+| [`sessions`](sessions/README.md) | `ctx.sessions` | `storage`、`rpc`、`projects`、`models` | 会话事件与投影、轮次的运行、上下文的构建、草稿 |
+
+“依赖的服务”一列就是各插件 `inject` 的内容。`ctx.logger` 不在其中：它是 Cordis 自带的，每个插件直接用（[`logger`](logger/README.md#服务)）。
+
+## 依赖关系
+
+装配顺序只由 `inject` 决定：一个插件在它依赖的服务全部就绪之后才启动。按依赖分层：
+
+```text
+入口固定挂载   platform                      rpc
+第 1 层        storage(platform)             credentials(platform)        logger(platform, rpc)
+第 2 层        settings(storage, rpc)        projects(storage, rpc)
+第 3 层        models(storage, rpc, credentials, settings)
+第 4 层        sessions(storage, rpc, projects, models)                   model-pi-ai(models)
+```
+
+- `platform` 与 `rpc` 是 Host 进程与外界的两个接口，不在组合的清单里，由 [`apps/host`](../../apps/host/README.md) 固定挂载并交给它们各自的连接；其余 8 个在[桌面应用的默认组合](../../profiles/desktop/README.md)里，可以经用户补丁改配置或停用。
+- 同一层的插件之间没有先后。`model-pi-ai` 晚于 `sessions` 就绪也没有关系：适配器是在发请求时按协议查找的，查不到时这次请求以 `model.unavailable` 结束。
+- 退出时入口按挂载的逆序逐个卸载，每个插件在自己的清理函数里收尾：`sessions` 结束运行中的轮次，`storage` 做检查点并关闭数据库。Cordis 保证被依赖的插件在依赖它的插件清理完之后才开始清理（[生命周期](../../docs/subsystems/plugins.md#生命周期)，过程见 [`apps/host`](../../apps/host/README.md)）。
+- 任何一个插件启动失败，Host 的装配就以失败告终，界面显示启动失败视图（[装配的结果](../../docs/subsystems/plugins.md#装配的结果)）。
+
+## 这一组特有的约定
+
+目录里各文件放什么见[代码规范](../../docs/conventions.md#文件组织)。下面几条只对 Host 插件成立：
+
+- **不碰进程级的资源。** `process.parentPort`、标准输入输出、进程的退出和未捕获异常只归入口 [`apps/host`](../../apps/host/README.md)。插件需要的进程级输入（路径、端口、应用版本）由入口经 `platform` 与 `rpc` 交进来。
+- **不碰 Electron。** 需要平台才有的能力（加解密）经 `ctx.platform`；需要窗口的能力（选择文件夹、打开链接）不属于 Host，由界面一侧的 [`native`](../desktop/native/README.md) 提供。
+- **对 GUI 的全部契约在 `src/protocol.ts`**，经包的 `"./protocol"` 导出：RPC 方法、通知、数据类型、错误码常量、设置键的类型登记。它只有类型和常量。没有 RPC 方法的插件（`storage`、`credentials`、`model-pi-ai`）没有这个文件，它们的错误码从包根导出。
+- **错误码是常量对象加同名的联合类型。** 本插件抛错时用常量；别的插件和界面只能 `import type`，用联合类型约束自己写的字面量（写法见 [`rpc`](rpc/README.md#协议)）。
+- **只读写数据库的服务方法是同步的。** 涉及文件、网络、平台请求时才异步（[存储](../../docs/subsystems/storage.md#ctxstorage)）。
+- **提交之后才对外说。** 一次改动的顺序是：提交 → 进程内事件（有监听者时）→ 自己的 RPC 通知，在同一个同步步骤里完成（[事件](../../docs/subsystems/plugins.md#事件)）。
+- **平台差异写明。** 路径用 `node:path`；行为随操作系统不同的地方按 `process.platform` 分支并在 README 里说明。v0.1 只在 Windows 上验证。
+
+## 每个插件拥有什么
+
+| 插件 | 表 | 设置键 | 文件与目录 | RPC 方法的域 |
+|---|---|---|---|---|
+| `platform` | — | — | — | —（平台连接上的 `platform/*`、`host/*`） |
+| `rpc` | — | — | — | `initialize` |
+| `logger` | — | — | `logs/host-<日期>.log` | `log/*` |
+| `storage` | `storage_migration` | — | `data/sokami.db` | — |
+| `settings` | `settings_entry` | — | — | `settings/*` |
+| `credentials` | — | — | `credentials/<凭据 ID>` | — |
+| `projects` | `projects_project` | — | — | `project/*` |
+| `models` | `models_provider`、`models_model` | `models.defaultModel`、`models.defaultReasoning` | — | `modelProvider/*`、`model/*` |
+| `model-pi-ai` | — | — | — | — |
+| `sessions` | `sessions_event`、`sessions_summary`、`sessions_draft` | — | — | `session/*`、`turn/*`、`draft/*` |
+
+每一项的定义在所属插件的 README 里，这张表只用来找到所有者。别的插件的表、设置键、文件只经它的服务访问。
+
+## 新增 Host 插件
+
+步骤见[添加 Host 插件](../../docs/cookbook/adding-a-host-plugin.md)和[添加 RPC 方法](../../docs/cookbook/adding-an-rpc-method.md)。新行为该放进哪个插件见[新行为放在哪](../../docs/architecture.md#新行为放在哪)。
+
+## v0.2 起
+
+工具、操作确认、资源、MCP、技能等能力各自是新的 Host 插件，加在这一组里。它们的设计在 [Agent Notes](../../.agents/notes/README.md) 的提案中，实现之前这里不列。

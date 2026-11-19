@@ -1,0 +1,143 @@
+# 桌面 GUI 插件
+
+`plugins/desktop/` 下是桌面 GUI 插件：桌面应用的界面，运行在渲染进程的 Cordis 上下文里，用 React 写。它们只经 [GUI 连接](../../docs/subsystems/protocol.md)上的 RPC 使用 [Host 插件](../host/README.md)，业务数据以 Host 为准。
+
+- 对全部插件成立的规则在 [plugins/AGENTS.md](../AGENTS.md)，这一组的规则在[桌面插件规则](AGENTS.md)，模型与理由在[桌面 GUI](../../docs/subsystems/desktop-gui.md)，生命周期与服务的机制在[插件体系](../../docs/subsystems/plugins.md)。本页只有这一组的清单、依赖关系、与 Host 插件的对应和这一组特有的约定。
+- 包名是 `@sokami/desktop-<name>`，`<name>` 与目录名相同，也是插件导出的 `name` 和它在[组合](../../profiles/desktop/README.md)里的 `id`。包只有 `"."` 一个导出。
+- 一个目录只有 `README.md`、没有 `package.json` 时，它是尚未实现的规格（[文档规范](../../docs/AGENTS.md#还没有代码的单元)）。
+- 一块界面的规格（有什么、各状态显示什么、文案初稿）在拥有它的插件的 README 里；颜色、字号、基础组件在[桌面视觉系统](../../packages/ui-desktop/README.md)；各平台一致的设计规则在[设计](../../docs/design/README.md)。
+
+## v0.1 的插件
+
+| 插件 | 提供 | 依赖的服务 | 职责 |
+|---|---|---|---|
+| [`native`](native/README.md) | `ctx.native` | — | preload 接口的封装：窗口控制、标题栏按钮区的颜色、系统主题、选择文件夹、打开链接、在文件管理器中显示、数据与日志目录的位置 |
+| [`connection`](connection/README.md) | `ctx.host` | — | 与 Host 的连接：握手、类型化请求、订阅通知、连接状态、请主进程重新启动 Host |
+| [`logger`](logger/README.md) | —（`ctx.logger` 的输出端） | `host` | 控制台输出；把警告和错误转给 Host 落盘 |
+| [`i18n`](i18n/README.md) | `ctx.i18n` | — | 词典注册与取词；时间、时长、数量的格式化 |
+| [`slots`](slots/README.md) | `ctx.slots` | `i18n` | 插槽注册表与 React 渲染器；渲染 `root` |
+| [`commands`](commands/README.md) | `ctx.commands` | `i18n` | 命令注册表与快捷键的分发；按钮、菜单、快捷键调用同一个命令 |
+| [`shell`](shell/README.md) | `ctx.shell` | `slots`、`i18n`、`commands`、`host`、`native`；保存侧栏状态的子插件另依赖 `settings` | 窗口框架：标题栏、侧栏容器、主区容器、顶层视图切换、窄窗规则；断开提示条、Toaster、关于页 |
+| [`settings`](settings/README.md) | `ctx.settings` | `host`、`slots`、`commands`、`i18n`、`shell` | 设置的客户端镜像；设置视图的框架与目录。它自己不注册任何设置页 |
+| [`theme`](theme/README.md) | — | `settings`、`native`、`host`、`slots`、`i18n` | 主题切换（跟随系统、深色、浅色）；同步标题栏按钮区的颜色；外观页 |
+| [`projects`](projects/README.md) | `ctx.projects` | `host`、`slots`、`i18n`、`commands`、`native`、`settings` | 工程的客户端模型；侧栏的工程分组、添加工程、工程菜单 |
+| [`sessions`](sessions/README.md) | `ctx.sessions` | `host`、`slots`、`i18n`、`commands`、`settings`、`projects`、`shell` | 会话的客户端模型（列表、订阅、当前会话）；侧栏的会话列表、新会话入口 |
+| [`conversation`](conversation/README.md) | — | `sessions`、`projects`、`host`、`slots`、`commands`、`i18n`、`native`、`shell` | 主区：新会话视图、对话记录、条目渲染、轮次状态、错误提示、滚动跟随 |
+| [`composer`](composer/README.md) | — | `host`、`sessions`、`models`、`slots`、`commands`、`i18n`、`shell` | 输入区：输入、发送与停止、草稿 |
+| [`models`](models/README.md) | `ctx.models` | `host`、`slots`、`i18n`、`commands`、`settings`、`sessions` | 模型配置的客户端模型；设置的模型页；输入区的模型选择器、思考强度、没有模型时的引导 |
+
+- “依赖的服务”一列就是各插件 `inject` 的内容，写的是服务的键：`host` 由 `connection` 提供，其余的键与提供它的插件同名。
+- `ctx.logger` 不在其中：它是 Cordis 自带的，每个插件直接用，桌面 `logger` 只是它的输出端。
+- 往别的插件的插槽注册不构成依赖：`conversation` 往 `workbench.main` 注册并不依赖 `shell` 的服务。上表里依赖 `shell` 的插件用的是 [`ctx.shell`](shell/README.md#服务)：当前的顶层视图、切换视图、侧栏是否显示着。
+
+## 依赖关系
+
+启动顺序只由 `inject` 决定：一个插件在它依赖的服务全部就绪之后才启动。按依赖分层：
+
+```text
+入口固定挂载   native                       connection
+第 1 层        i18n                         logger(host)
+第 2 层        slots(i18n)                  commands(i18n)
+第 3 层        shell(slots, i18n, commands, host, native)
+第 4 层        settings(host, slots, commands, i18n, shell)
+第 5 层        theme(settings, native, host, slots, i18n)
+               projects(host, slots, i18n, commands, native, settings)
+第 6 层        sessions(host, slots, i18n, commands, settings, projects, shell)
+第 7 层        models(host, slots, i18n, commands, settings, sessions)
+               conversation(sessions, projects, host, slots, commands, i18n, native, shell)
+第 8 层        composer(host, sessions, models, slots, commands, i18n, shell)
+```
+
+- 同一层的插件之间没有先后。
+- `connection` 的 `apply` 是异步的：握手成功之后 `ctx.host` 才出现，依赖 `host` 的插件在这之后才启动。`ctx.host` 出现之后不因断开而撤销，断开只反映在它的状态源上（[`connection`](connection/README.md)）。
+- `settings` 依赖 `shell`（它的两条命令切换顶层视图），`shell` 又要把侧栏状态存进设置。两者不成环：`shell` 自己的 `inject` 里没有 `settings`，用到 `ctx.settings` 的只有它在 `apply` 里挂载的一个子插件，这个子插件在 `settings` 出现之后才运行（[`shell` 的状态](shell/README.md#状态)）。
+- 注册者可以先于声明者启动：往还没有声明者的插槽注册是允许的，条目等到声明者出现后才渲染（[插槽](../../docs/subsystems/desktop-gui.md#插槽)）。所以“往谁的插槽注册”不出现在上面的分层里。
+- 任何一个插件启动失败或停在等待依赖，桌面的装配就以失败告终，渲染入口显示启动失败视图（[装配的结果](../../docs/subsystems/plugins.md#装配的结果)，过程见 [`apps/desktop`](../../apps/desktop/README.md#渲染入口)）。
+
+## 入口固定挂载的两个
+
+`native` 与 `connection` 是渲染进程与外界的两个接口，由 [`apps/desktop`](../../apps/desktop/README.md#渲染入口) 的渲染入口固定挂载，不在组合的清单里，不能经用户补丁停用。其余 12 个在[桌面应用的默认组合](../../profiles/desktop/README.md)里。
+
+| 插件 | 入口交给它的 | 它转成什么 |
+|---|---|---|
+| `native` | 链接对象 `NativeLink`：preload 桥的 `native` 一组函数，加应用版本 | `ctx.native`：系统能力的方法、“窗口是否最大化”与“系统主题”两个源、`appVersion` |
+| `connection` | 链接对象 `ConnectionLink`：preload 桥的 `host` 一组函数，加应用版本 | `ctx.host`：请求、通知、连接状态、`restart()` |
+
+- 这两个插件不导出 `Config`，`apply` 的第二个参数就是入口给的链接对象。
+- 渲染入口是唯一接触 `window.sokami` 的地方。别的桌面插件不读它：系统能力经 `ctx.native`，Host 经 `ctx.host`。
+- 它们对应 Host 一侧由入口固定挂载的 `platform` 与 `rpc`（[Host 插件的依赖关系](../host/README.md#依赖关系)）。
+
+## 与 Host 插件的对应
+
+桌面插件运行时只经 `ctx.host` 使用 Host，类型只 `import type` Host 插件的 `./protocol`。哪个桌面插件用哪个 Host 插件的协议：
+
+| 桌面插件 | Host 插件 | 用到的方法与通知 |
+|---|---|---|
+| `connection` | [`rpc`](../host/rpc/README.md) | `initialize`。其余方法与通知它只传递，不认识内容 |
+| `logger` | [`logger`](../host/logger/README.md) | `log/write` |
+| `settings` | [`settings`](../host/settings/README.md) | `settings/get`、`settings/set`，通知 `settings/changed` |
+| `projects` | [`projects`](../host/projects/README.md) | `project/*` 的全部方法与通知 |
+| `sessions` | [`sessions`](../host/sessions/README.md) | `session/list`、`session/rename`、`session/delete`、`session/subscribe`、`session/unsubscribe`，以及 `session/*`、`turn/*`、`item/*` 的全部通知 |
+| `conversation` | `sessions` | `turn/retry`。会话内容从桌面的 `ctx.sessions` 读 |
+| `composer` | `sessions` | `session/create`、`turn/start`、`turn/interrupt`、`draft/get`、`draft/set` |
+| `models` | [`models`](../host/models/README.md)、`sessions` | `modelProvider/*`、`model/*` 的全部方法与通知；`session/setModel` |
+| `theme`、`shell` | — | 不发请求。自己的 `view.` 设置键经桌面的 `ctx.settings` 读写 |
+| `native`、`i18n`、`slots`、`commands` | — | 不接触 Host |
+
+- Host 的 `platform`、`storage`、`credentials`、`model-pi-ai` 没有对应的桌面插件：它们没有 RPC 方法，只被其他 Host 插件使用。
+- 两组里有五对同名的插件：`logger`、`settings`、`projects`、`sessions`、`models`，服务的键也相同（`ctx.settings` 在 Host 和桌面各有一个）。文档里提到时带上“Host”或“桌面”。
+- 同一个功能的 Host 插件与桌面插件之间没有共享的运行时代码；两边都要用的放 `packages/`。
+- 一个 Host 插件在不在运行，桌面插件从 [`ctx.host.plugins`](connection/README.md#plugins) 判断。
+- 每个方法的参数、结果和错误码在 Host 插件的 README 里；桌面插件的 README 只写它调用哪些、失败时界面显示什么。
+
+## 每个插件拥有什么
+
+| 插件 | 声明的插槽 | 命令的域 | 设置键 |
+|---|---|---|---|
+| `slots` | `root` | — | — |
+| `shell` | `shell.view`、`shell.titlebar.start`、`shell.titlebar.end`、`workbench.sidebar.top`、`workbench.sidebar.section`、`workbench.sidebar.bottom`、`workbench.main` | `shell.*` | `view.shell.sidebarWidth`、`view.shell.sidebarCollapsed` |
+| `settings` | `settings.page` | `settings.*` | — |
+| `theme` | — | — | `view.theme.mode` |
+| `projects` | `projects.group.sessions` | `projects.*` | `view.projects.collapsed` |
+| `sessions` | — | `sessions.*` | `view.sessions.lastOpened` |
+| `conversation` | `conversation.item`、`conversation.composer` | `conversation.*` | — |
+| `composer` | `composer.controls`、`composer.notice` | `composer.*` | — |
+| `models` | — | `models.*` | —（`models.defaultModel`、`models.defaultReasoning` 归 Host `models`） |
+| `native`、`connection`、`logger`、`i18n`、`commands` | — | — | — |
+
+这张表只用来找到所有者，每一项的定义在所属插件的 README 里。谁往哪个插槽注册见[插槽表](../../docs/subsystems/desktop-gui.md#v01-的插槽)，全部命令与默认键位见 [`commands` 的总表](commands/README.md)。每个有界面文字的插件另有自己的词典，键的第一段是插件名。
+
+## 这一组特有的约定
+
+写组件、插槽、store 时必须遵守的规则在[桌面插件规则](AGENTS.md)，目录里各文件放什么在[代码规范](../../docs/conventions.md#文件组织)，这里不重复。下面只说明这一组的东西登记在哪、叫什么。
+
+类型上的登记都用声明合并，每种放在插件自己的一个文件里：
+
+| 登记什么 | 接口 | 放在哪 | 规则在 |
+|---|---|---|---|
+| 声明的插槽：基数、给注册者的 props、`meta` | `@sokami/desktop-slots` 的 `SlotMap` | `src/slots.ts` | [`slots`](slots/README.md#类型) |
+| 命令的参数类型 | `@sokami/desktop-commands` 的 `CommandMap` | `src/commands.ts` | [`commands`](commands/README.md#commandmap) |
+| 词典的键 | `@sokami/desktop-i18n` 的 `Messages` | 与词典 `src/locales/zh-CN.ts` 一起 | [`i18n`](i18n/README.md) |
+| `view.` 设置键的值类型 | `@sokami/contracts` 的 `SettingValues` | `src/settings.ts` | 桌面 [`settings`](settings/README.md#声明-view-键) |
+| 提供的服务 | `@deepseek-ai/cordis` 的 `Context` | `src/index.ts` | [插件体系](../../docs/subsystems/plugins.md#服务) |
+
+名字的形式：
+
+| 东西 | 形式 | 例 |
+|---|---|---|
+| 插槽 | `<拥有区域的域>.<位置>[.<子位置>]`，域不一定等于插件名 | `workbench.sidebar.section` 由 `shell` 声明 |
+| 命令 | `<插件>.<动作>` | `sessions.new` |
+| 词典键 | `<插件>.<区域>.<含义>` | `sessions.sidebar.newSession` |
+| 设置键 | `view.<插件>.<名字>` | `view.shell.sidebarWidth` |
+
+- 桌面插件随应用静态打包，全部源码是同一个 TypeScript 程序：注册者不需要为了看到一条登记去 import 声明者。运行时不加载界面插件。
+- 桌面插件之间需要对方的类型时，从对方的包根 `import type`；桌面插件没有 `./protocol`。
+- 数据层的纯逻辑用 `node --test` 测试，界面靠人工操作（[测试](../../docs/testing.md#界面的人工检查)）。每个插件的 README 列出它自己要测的逻辑和人工检查的清单。
+
+## 新增桌面插件
+
+步骤见[添加桌面插件](../../docs/cookbook/adding-a-desktop-plugin.md)。新行为该放进哪个插件见[新行为放在哪](../../docs/architecture.md#新行为放在哪)：能用已有的插槽、命令表达的，往已有的扩展点注册，不新建插件。
+
+## v0.2 起
+
+工具、操作确认、资源、MCP、技能等能力在界面上的部分，各自是新的桌面插件，或者是往已有插槽的新注册。它们的设计在 [Agent Notes](../../.agents/notes/README.md) 的提案中，实现之前这里不列。Android 的界面不在这一组，在 `plugins/android/`。

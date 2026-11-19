@@ -1,0 +1,234 @@
+# 存储
+
+所有持久数据都在用户设备上的一个应用数据根目录里：一个 SQLite 数据库、凭据的密文文件、日志和几个 JSON 文件。本页定义目录布局与各部分的所有者、数据库的使用规则、迁移、会话事件表、凭据、设置键的归属和备份。每张表的 `CREATE TABLE` 在拥有它的 Host 插件的 README 里；会话事件表是例外，它的结构是订阅、投影、上下文构建共同依赖的约定，写在[本页](#会话事件)。
+
+## 目录
+
+根目录由平台决定（桌面上是主进程）。各目录的绝对路径随启动参数交给 Host，Host 插件经 `ctx.platform.paths()` 读取，不自己推算 `%APPDATA%`。
+
+| 环境 | 根目录 |
+|---|---|
+| 安装版 | `%APPDATA%\Sokami` |
+| 设置了环境变量 `SOKAMI_DATA_DIR` | 它给出的绝对路径。开发脚本用它把数据放到 `F:\work\sokami\dev\<配置名>`（[开发数据](../development.md#开发数据)） |
+
+```text
+<根目录>/
+  data/
+    sokami.db           SQLite 数据库，连同 sokami.db-wal、sokami.db-shm
+    resources/          大块内容的文件（v0.2 起）
+  credentials/          凭据的密文，一个凭据一个文件，文件名是凭据 ID
+  logs/                 日志，按天一个文件
+  profile.patch.json    用户对默认组合的修改
+  window-state.json     窗口的大小与位置、上次的明暗主题
+  electron/             Electron 自己的数据，含保护凭据的密钥
+```
+
+| 路径 | 所有者 | 说明 |
+|---|---|---|
+| `data/sokami.db` | Host 的 [`storage`](../../plugins/host/storage/README.md) | 其他插件经 `ctx.storage` 读写自己的表 |
+| `data/resources/` | Host 的 `resources`（v0.2 起） | 见[资源](#资源v02-起) |
+| `credentials/` | Host 的 [`credentials`](../../plugins/host/credentials/README.md) | 见[凭据](#凭据) |
+| `logs/` | 目录由两个写入者共用：Host 的 [`logger`](../../plugins/host/logger/README.md) 拥有 `host-<日期>.log`，主进程拥有 `main-<日期>.log` | 一个文件一个写入者。格式、保留天数、脱敏见该 README；主进程的那一份见 [apps/desktop](../../apps/desktop/README.md) |
+| `profile.patch.json` | 用户编辑；主进程（[apps/desktop](../../apps/desktop/README.md)）读取 | 应用不写这个文件。主进程在建窗口之前读一次，Host 和渲染进程不读它；怎样叠加到默认组合见[组合](plugins.md#组合) |
+| `window-state.json` | 主进程（[apps/desktop](../../apps/desktop/README.md)） | 见[窗口状态](#窗口状态) |
+| `electron/` | Electron | 主进程把 `userData` 与 `sessionData` 指到这里。Host 和插件不读写它 |
+
+规则：
+
+- 一个根目录同一时间只被一个应用实例使用。主进程用单实例锁保证这一点：第二个实例把已有的窗口唤到前台后退出。两个 Host 打开同一个数据库会各自执行启动时的补记，把对方正在运行的轮次记成已中断。
+- 根目录由主进程创建；各子目录由它的所有者在第一次使用时创建。`logs/` 有两个写入者，各写各的文件（主进程的 `main-<日期>.log`、Host `logger` 的 `host-<日期>.log`），各自在写之前确认目录存在。
+- 一个文件只有一个写入者。别的进程或插件需要其中的内容时，经所有者的服务取，不自己读文件。
+- 整体替换的小文件（凭据密文、`window-state.json`）用“写临时文件再改名”的方式写入，断电或崩溃后文件要么是旧内容，要么是新内容。
+- 应用不在根目录之外保存自己的持久数据。
+
+## 数据库
+
+- 一个库：`data/sokami.db`。用 Node 内置的 `node:sqlite`（`DatabaseSync`），不引入原生模块。
+- 一个连接：`storage` 插件激活时打开，卸载时做检查点并关闭。其他插件不自己打开数据库。
+- 数据库打不开时（文件损坏、没有读写权限、磁盘不可用），`storage` 启动失败，Host 随之启动失败，启动失败视图给出原因和文件路径。应用不自动删除、改名或重建数据库文件。
+- 打开后设置 `journal_mode = WAL`、`synchronous = NORMAL`、`foreign_keys = ON`。`NORMAL` 的含义是：应用崩溃不丢已提交的事务；操作系统崩溃或断电可能丢掉最后几个事务，但数据库不会损坏。
+- 读写在 Host 进程内同步执行，不用 Worker。探针实测单条事件写入 p99 约 0.12 ms、按会话读 200 行 p99 约 0.85 ms，对模型流没有可感知的影响；理由与数据见 [SQLite 在 Host 进程内](../../.agents/notes/proposed/architecture/2026-11-16-sqlite-in-host-process.md)。
+
+### ctx.storage
+
+`storage` 插件提供 `ctx.storage`，只有三个方法，都是同步的。精确的签名与失败情况见 [`storage` 的 README](../../plugins/host/storage/README.md)。
+
+```ts
+// 示意：sessions 插件激活时
+ctx.storage.migrate("sessions", [initial, addArchivedAt]);        // 登记并执行本插件的迁移
+const appendEvent = ctx.storage.prepare("INSERT INTO sessions_event (session_id, seq, type, turn_id, created_at, body_json) VALUES (?, ?, ?, ?, ?, ?)");
+ctx.storage.transaction(() => {                                    // 回调里抛错即回滚
+  appendEvent.run(sessionId, seq, type, turnId, createdAt, bodyJson);
+  updateSummary.run(/* ... */);
+});
+```
+
+| 方法 | 语义 |
+|---|---|
+| `migrate(plugin, migrations)` | 把这个插件的表结构升到代码认识的最新版本，见[迁移](#迁移)。插件在激活时、使用自己的表之前调用一次 |
+| `prepare(sql)` | 返回预编译语句（`node:sqlite` 的 `StatementSync`），用 `run`、`get`、`all` 执行。插件在激活时编译好，之后反复使用 |
+| `transaction(fn)` | 在一个事务里同步执行 `fn` 并返回它的返回值。`fn` 抛错时回滚并把错误原样抛出 |
+
+`transaction` 的规则：
+
+- 回调必须是同步的。回调返回 Promise 视为错误：事务回滚并抛出。事务不能跨越 `await`，否则别的写入会混进同一个事务。
+- 可以嵌套。内层调用加入最外层的事务，一起提交或回滚。任何一层抛出的错误都要一路传到最外层，不在事务中间捕获后继续。
+- 事务外的单条语句各自成为一个事务。要么都成、要么都不成的几条写入必须放进 `transaction`。
+
+使用规则：
+
+- **SQL 只出现在拥有那张表的插件里。** 其他插件经该插件的服务读写，不直接查别人的表。
+- **一律绑定参数**，不拼接 SQL 字符串。
+- **事务要小。** 一个事务只做一件业务上不可分的事。模型的流式增量不写库（[会话](sessions.md#什么落库)）。
+- **成批的写入分批。** 导入、运行期的数据整理这类写入很多行的操作，每个事务不超过 50 行，批与批之间让出事件循环。探针实测 100 行一批的事务 p99 约 17 ms，足以让流式输出出现可感知的停顿。迁移不受此限：它在插件开始服务之前执行。删除一个会话也不拆开：它必须原子完成。
+- **服务方法可以是同步的。** 读写数据库不需要 `async`；只有涉及文件、网络、子进程时才异步。
+- **从库里读出的 JSON 列在所属插件里校验一次**，之后按确定的类型使用（[代码规范](../conventions.md#信任类型在边界校验)）。
+
+### 表的归属与命名
+
+| 插件 | 表 |
+|---|---|
+| `storage` | `storage_migration` |
+| `settings` | `settings_entry` |
+| `projects` | `projects_project` |
+| `models` | `models_provider`、`models_model` |
+| `sessions` | `sessions_event`、`sessions_summary`、`sessions_draft` |
+
+`logger`、`rpc`、`platform`、`credentials`、`model-pi-ai` 没有表。
+
+- 表名是 `<插件名>_<对象的单数名>`。插件名里的短横线换成下划线。
+- 列名小写下划线。业务对象的主键是带前缀的字符串 ID（[ID 与时间](../conventions.md#id-与时间)）。
+- 时间是整数毫秒，列名以 `_at` 结尾。布尔是 `INTEGER` 的 0 或 1。取值封闭的列用 `TEXT` 加 `CHECK`。
+- 结构化但不参与查询的数据存成 JSON 文本，列名以 `_json` 结尾。会被筛选或排序的字段单独成列。
+- 表用 `STRICT`。索引名是 `<表名>_<列名>_idx`。
+- 需要留下记录的移除不删行，用一个可空的时间戳列表示：`projects_project` 的 `removed_at` 为 `NULL` 表示在册。只对在册的行成立的唯一约束用部分唯一索引（`WHERE removed_at IS NULL`）。
+- 外键只在同一个插件的表之间声明。引用别的插件的对象时只存它的 ID，不建外键：一致性由持有引用的插件经对方的服务和事件维护。例如会话记着它所属工程的 ID；工程被移除时 `projects` 不删这一行，只记下移除时间，`sessions` 监听 `projects/removed` 后通知受影响的会话，读出会话摘要时经 `ctx.projects.get()` 判断工程是否还在册。这样移除工程不需要跨插件的事务，一个插件改表结构也不会牵动另一个插件的迁移。
+
+### 迁移
+
+每个插件维护自己的迁移，放在 `plugins/host/<name>/src/migrations/`，一个版本一个文件，只增不改。
+
+```text
+plugins/host/sessions/src/migrations/
+  0001-initial.ts
+  0002-add-archived-at.ts
+```
+
+```ts
+// plugins/host/sessions/src/migrations/0001-initial.ts（示意）
+import type { Migration } from "@sokami/host-storage";
+
+export const initial: Migration = {
+  version: 1,
+  sql: `
+    CREATE TABLE sessions_event ( /* ... */ ) STRICT;
+  `,
+};
+```
+
+- 迁移是导出 SQL 文本的 `.ts` 模块，不是 `.sql` 文件。内部包以源码形式被 Node 直接运行，也被打包进 Host 的产物；`.ts` 模块在这两种情况下都能被 import，`.sql` 文件则需要打包器专用的导入方式，`node --test` 读不了。
+- 文件名是四位版本号加说明。`version` 从 1 开始连续递增，与文件名的编号一致。清单不连续或有重复时 `migrate` 抛错。
+- `storage` 用 `storage_migration` 表记录每个插件已经执行到哪个版本。
+- `migrate` 在一个事务里按顺序执行所有缺少的版本并更新记录。其中任何一条失败，整批回滚，数据库停在原来的版本，错误抛给插件，插件启动失败。
+- 迁移完成之前插件不注册服务，所以依赖它的插件不会在表结构就绪之前运行。
+- 迁移的 SQL 里不写事务控制语句和 `PRAGMA`。
+- 数据库里记录的版本比代码里最高的版本还高时（用户装回了旧版本），`migrate` 不执行任何 SQL 并抛错。Host 启动失败，启动失败视图显示“数据由更新版本的 Sokami 创建，当前版本无法读取。”，不尝试读写这些表。
+- 已经合入主干的迁移不再修改，要改结构就加新文件。首个公开版本之前例外：可以直接改 `0001` 并让开发者删库重建，这段时间不承诺保留数据。
+
+首个公开版本起：
+
+- 每次格式变化都有迁移，并用一份旧库样本检查升级结果。
+- 事件类型或 JSON 列的结构发生旧代码读不了的变化时，也加一条迁移来推进版本，即使它不改表结构。这样旧版本应用遇到新数据时被版本检查拦下，而不是在读取时出错。
+
+## 会话事件
+
+会话的全部历史是一张仅追加的事件表，由 `sessions` 插件拥有。它是会话状态的唯一事实来源：界面上显示的、发给模型的，都从它重建。
+
+```sql
+CREATE TABLE sessions_event (
+  session_id TEXT NOT NULL,         -- 会话 ID
+  seq        INTEGER NOT NULL,      -- 会话内从 1 起连续递增
+  type       TEXT NOT NULL,         -- 'user.message'、'assistant.message'、'turn.completed' ……
+  turn_id    TEXT,                  -- 所属轮次的 ID；不属于任何轮次的事件为 NULL
+  created_at INTEGER NOT NULL,      -- 追加的时刻，毫秒时间戳
+  body_json  TEXT NOT NULL,         -- 这种事件类型的 body，一个 JSON 对象
+  PRIMARY KEY (session_id, seq)
+) STRICT;
+```
+
+- 事件只追加，不修改、不删除。唯一的例外是删除整个会话。更正用新事件表达。
+- `seq` 在追加事件的事务里分配，等于该会话上一条事件的 `seq` 加一。事务回滚不消耗序号，所以一个会话的 `seq` 没有空洞。同一个事务追加的几条事件序号相邻。订阅用它表示位置（[通信协议](protocol.md#订阅)）。
+- `type` 不加 `CHECK`：事件类型是一个带判别标签的联合类型，定义在 `sessions` 插件里，读取时按它校验 `body_json`。类型的清单、各自的 `body` 字段和不变量见[会话](sessions.md#会话事件)。
+- 这张表不用 `WITHOUT ROWID`。助手消息的 `body_json` 可以有几十 KB，而 SQLite 的文档建议只在行很小的表上使用 `WITHOUT ROWID`；具体的大小建议在实现前对照 sqlite.org 的 WITHOUT ROWID 页确认。按会话读取走主键 `(session_id, seq)` 的索引。
+- **模型能看到的，一定有记录。** 任何进入模型请求的内容都必须能从事件重建。要让模型看到一种新的输入，先加事件类型。
+- 会话列表需要的标题、状态、最后活动时间存在 `sessions_summary`。它是投影：与事件在同一个事务里更新，随时可以从事件重算。草稿在 `sessions_draft`，它不是事件，不进入会话历史。
+- 删除会话时，在一个事务里删掉它的事件、摘要和草稿。
+
+事件放在 SQLite 而不是 JSONL 文件里，这样事件与投影能在一个事务里更新，重开时不需要扫描文件修复索引；代价是不能直接用文本工具查看会话。理由与替代方案见[会话事件进 SQLite](../../.agents/notes/proposed/architecture/2026-11-16-session-events-in-sqlite.md)。
+
+## 资源（v0.2 起）
+
+不适合放进数据库的大块内容存成文件：附件、图片、命令的完整输出。v0.1 没有产生资源的功能，`resources` 插件随 v0.2 的工具一起加入。
+
+- 每个资源有一个 `res_` 开头的 ID，文件在 `data/resources/<ID 的最后两个字符>/<ID>`。用末尾而不是开头分目录：ID 的开头是固定的前缀和变化很慢的时间部分，末尾才是随机的。
+- 表 `resources_resource` 记录：ID、所属对象、类型、字节数、创建时间。
+- 会话事件里只存资源 ID 和必要的预览片段。
+- 先写文件、后写引用它的记录；先删记录、后删文件。中途崩溃只会留下没有记录的文件，不会留下指向空处的记录。
+- 删除会话时一并删除它的资源。
+- 读写经 `resources` 的服务，别的插件不自己拼路径。一个例外是文件工具的 `read`：模型按路径读被截断的输出全文时，它像读任何文件一样直接读资源文件（[工具与 Agent 循环](../../.agents/notes/proposed/feature/2026-11-16-tools-and-agent-loop.md)）。
+
+## 凭据
+
+API Key 等凭据不进数据库、不进日志、不进会话事件。密文存在 `credentials/` 下的文件里，加解密由平台完成。
+
+```text
+保存：GUI ──apiKey（RPC 参数）──→ models ──ctx.credentials.set──→ credentials
+        credentials ──platform/credential/encrypt──→ 平台 ──密文──→ credentials ──写入──→ credentials/<凭据 ID>
+使用：models ──ctx.credentials.get──→ credentials ──读文件──→ platform/credential/decrypt ──明文──→ models ──→ 模型请求
+```
+
+- 平台只做加解密，不保存任何东西（[平台连接](protocol.md#平台连接)）。Windows 上用 Electron 的 `safeStorage`。
+- 密文文件由 Host 的 [`credentials`](../../plugins/host/credentials/README.md) 插件读写：`credentials/<凭据 ID>`，凭据 ID 以 `crd_` 开头，文件里只有密文。它提供 `ctx.credentials.set`、`get`、`delete`。
+- 数据库里只保存凭据 ID（例如 `models_provider` 的凭据 ID 列）。凭据属于引用它的那个对象，随它一起删除。
+- 保存时先写密文文件、后写引用它的记录。记录写入失败时删掉刚写的密文文件；两步之间崩溃会留下一个没有记录引用的密文文件，它不会被任何请求用到，v0.1 不清理。
+- 删除时先删密文文件、后删引用它的记录。密文文件删不掉时整个操作失败，记录不动，用户可以再试：不报告“已删除”却把密钥留在磁盘上。两步之间崩溃会留下指向空处的记录，按下面“密文读不出来”处理；`ctx.credentials.delete` 对已经不存在的凭据成功，所以再删一次即可。
+- Host 在每次发请求前取出明文，用完不保留。改了 Key，下一次请求就用新的。
+- GUI 读不回已保存的明文。设置页显示“已设置”和末四位；修改时整体替换。
+- 平台的加密不可用时，保存凭据的操作失败并说明原因，不退化成明文保存。
+- 密文读不出来或解不开时（文件丢失、换了系统用户、保护密钥丢失），`ctx.credentials.get` 失败，用到它的请求失败并提示重新填写 Key。不把它当作“没有设置 Key”悄悄继续。
+
+密文绑定两样东西：当前的系统用户，以及 `electron/Local State` 里的一把密钥。探针的运行数据显示，`safeStorage` 用的密钥（`os_crypt.encrypted_key`，由 DPAPI 保护）保存在 Electron 会话数据目录的 `Local State` 文件里。所以 `electron/` 不是可以随手清掉的缓存：删掉其中的 `Local State`，已保存的凭据就解不开了。
+
+明文在内存和日志里的规则见[安全](security.md#凭据)。
+
+## 设置
+
+应用级的小设置存在 `settings` 插件的键值表 `settings_entry` 里，经 `ctx.settings.get`、`set`、`watch` 读写；表结构、键的声明方式和 RPC 见 [`settings` 的 README](../../plugins/host/settings/README.md)。
+
+- 每个键只有一个所有者。所有者定义它的 schema 和默认值，别处不写第二份默认值。
+- Host 插件拥有的键命名为 `<Host 插件名>.<名字>`，名字小驼峰，例如 `models.defaultModel`。所有者在 Host 一侧声明 schema 和默认值，`settings` 在写入时按它校验。
+- 桌面 GUI 插件拥有的键一律以 `view.` 开头：`view.<桌面插件名>.<名字>`，例如 `view.theme.mode`、`view.shell.sidebarWidth`、`view.sessions.lastOpened`、`view.projects.collapsed`。它们是只有界面关心的状态与偏好。Host 不解读它们的值，只负责保存和通知；所有者在读取时校验并补默认值。
+- 值是 JSON。只放小的、应用级的设置；有自己结构和生命周期的数据（模型服务、工程、草稿）用自己的表。
+- 每个键的含义、类型和默认值写在拥有它的插件的 README 里。
+- 窗口的大小与位置不在这里，见[窗口状态](#窗口状态)。
+
+## 窗口状态
+
+窗口的大小、位置和是否最大化由主进程保存在根目录的 `window-state.json` 里，不经 Host。建窗口时 Host 还没有启动，主进程必须在不依赖数据库的情况下知道窗口该开在哪。
+
+同一个文件里还记着上次的明暗主题，窗口创建时用它决定底色，避免启动时闪一下。它只是上一次结果的缓存：用户选的主题模式以设置键 `view.theme.mode` 为准。文件的字段与读写时机见 [apps/desktop](../../apps/desktop/README.md)。
+
+侧栏宽度等窗口之内的界面状态存在[设置](#设置)里。
+
+## 日志
+
+日志不是业务数据，但放在同一个根目录的 `logs/` 下。格式、级别、轮转、保留天数和脱敏规则见 [`logger` 的 README](../../plugins/host/logger/README.md)。
+
+## 备份与导出
+
+v0.1 不提供界面上的备份和导出功能。
+
+- 根目录是自包含的：关闭应用后把整个目录复制走就是备份。应用运行时不要只复制 `sokami.db`，最近的写入可能还在 `sokami.db-wal` 里。
+- 在同一台机器、同一个系统用户下把整个目录放回原处即可恢复，包括凭据。
+- 换了机器或系统用户后，数据库、日志和设置照常可用，凭据解不开，需要重新填写 Key。
+- 会话在数据库里，不能直接当文本文件查看。

@@ -1,0 +1,270 @@
+# 安全
+
+Sokami 在用户的设备上保存 API Key 和对话，并把模型输出的内容显示在窗口里。本页是安全基线：各部分信任谁，渲染进程、preload、主进程、Host 各自必须满足的硬性规则，凭据的明文怎样流动，依赖怎样引入，应用会发出哪些网络请求。这些规则不做成配置项；改动其中任何一条，在同一次改动里改本页。
+
+当前版本没有工具：Agent 不读写用户的文件，不执行命令。工具执行、沙箱与操作确认从 v0.2 起，见 [v0.2 起](#v02-起)。
+
+## 信任边界
+
+| 对象 | 信任程度 | 对应的做法 |
+|---|---|---|
+| 主进程、Host、随应用发布的插件 | 完全信任 | 应用自己的代码，随同一个安装包构建。主进程和 Host 都有完整的 Node 能力 |
+| 渲染进程里的界面代码 | 受限 | 它是应用自己的代码，但负责显示不可信的内容，所以没有 Node 和系统能力：能做的事只有 [preload 接口](#preload-接口)和 GUI 连接上的方法 |
+| 模型的输出 | 不信任 | 可能被提示词注入操纵。只当数据显示：不执行其中的 HTML 和脚本，不自动加载其中的地址，链接要用户点击才打开 |
+| 模型服务 | 用户自己选择的 | 对话内容和 API Key 会发给它。它返回的正文和错误文本同样只当数据显示 |
+| GUI 发给 Host 的参数 | 在入口校验 | 每个方法按 schema 校验一次；路径、接口地址这类值由拥有它的 Host 插件再做业务校验 |
+| 用户补丁 `profile.patch.json` | 在加载时校验 | 用户自己写的配置，只由主进程读取。写错时应用启动失败并指出文件和字段，不跳过（[组合](plugins.md#组合)） |
+| 同一系统用户下的其他程序 | 不在防护范围内 | 它们能读应用数据根目录，也能请系统解密凭据（见[凭据](#凭据)）。防护的对象是其他系统用户和被拷走的数据目录 |
+
+由此得到三条贯穿全页的规则：模型输出和模型服务返回的内容只当数据；渲染进程拿不到 preload 接口和 RPC 方法之外的能力；密钥的明文只在 Host 发请求的那一刻存在。
+
+## 渲染进程基线
+
+渲染进程显示模型输出的 Markdown 和代码，是最容易被注入的地方。主进程创建的每个窗口都满足本节的全部规则；它们写在 [`apps/desktop`](../../apps/desktop/README.md) 建窗口的同一处代码里，所有窗口共用。
+
+### 窗口选项
+
+`webPreferences` 的取值如下。标“默认”的是 Electron 45 的默认值，仍然显式写出：升级 Electron 或有人改动时看得见。
+
+| 选项 | 取值 | 作用 |
+|---|---|---|
+| `sandbox` | `true`（默认） | 渲染进程运行在 Chromium 的系统级沙箱里，没有 Node |
+| `contextIsolation` | `true`（默认） | preload 与页面在不同的 JavaScript 上下文里，页面改不了 preload 和 Electron 的接口 |
+| `nodeIntegration`、`nodeIntegrationInWorker`、`nodeIntegrationInSubFrames` | `false`（默认） | 页面、Worker、子框架里都没有 Node |
+| `webSecurity` | `true`（默认） | 保留同源策略 |
+| `allowRunningInsecureContent` | `false`（默认） | 不加载混合内容 |
+| `experimentalFeatures` | `false`（默认） | 不开启 Chromium 的实验特性；也不设置 `enableBlinkFeatures` |
+| `webviewTag` | `false`（默认） | 没有 `<webview>` |
+| `navigateOnDragDrop` | `false`（默认） | 把文件或链接拖进窗口不会让页面跳走 |
+| `spellcheck` | `false` | 不让 Chromium 为拼写检查下载词典（见[网络](#网络)） |
+| `devTools` | `!app.isPackaged` | 打包后的应用打不开开发者工具；开发模式和直接运行构建产物时可以 |
+| `preload` | 应用自带的一个脚本 | 见 [preload 接口](#preload-接口) |
+
+### 页面来源
+
+窗口只加载随应用打包的渲染入口，不加载任何远程页面。
+
+- 打包后的应用从自定义协议 `sokami://app/` 加载渲染入口，不用 `file://`。主进程在 `app` 就绪之前用 `protocol.registerSchemesAsPrivileged` 把 `sokami` 登记为 `standard`、`secure` 的协议，就绪后用 `protocol.handle` 提供文件。
+- 协议的处理函数只接受 `GET` 和 `HEAD`，只提供渲染产物目录里的文件。请求的路径解码并解析成绝对路径后必须仍在这个目录之内，否则返回 403；文件不存在返回 404。
+- 开发模式从 electron-vite 的开发服务器（`http://localhost:<端口>`）加载，以便热更新。
+- 下文的“页面自己的源”指：打包后是 `sokami://app`，开发时是开发服务器的地址。
+- 主进程判断一个地址是不是页面自己的源时，用 `URL` 解析后比较 `protocol` 和 `host` 两个字段，不比较 `origin`：Node 的 `URL` 对 `sokami:` 这样的自定义协议给出的 `origin` 是字符串 `"null"`，拿它比较会把所有自定义协议的地址当成同一个源。
+
+不用 `file://` 的理由：`file://` 页面的“同源”范围是整个本机文件系统，注入的内容可以引用磁盘上任意文件；自定义协议让页面的源是确定的一个，CSP 的 `'self'` 和 IPC 的来源检查都以它为准。
+
+### 内容安全策略
+
+渲染入口的 `index.html` 用 `<meta http-equiv="Content-Security-Policy">` 带上下面的策略，它排在 `<head>` 里所有脚本和样式之前。
+
+```text
+default-src 'self';
+script-src 'self';
+style-src 'self' 'unsafe-inline';
+img-src 'self' data:;
+object-src 'none';
+frame-src 'none';
+base-uri 'none';
+form-action 'none'
+```
+
+| 指令 | 结果 |
+|---|---|
+| `default-src 'self'` | 没有单独列出的资源类型（连接、字体、媒体、Worker）只能来自页面自己的源。渲染进程因此发不出任何到外部地址的 `fetch`、`XMLHttpRequest` 和 WebSocket 请求 |
+| `script-src 'self'` | 只运行随应用打包的脚本：没有内联脚本，没有 `eval`，没有远程脚本。不需要 `'wasm-unsafe-eval'`：代码高亮用 Shiki 的 JavaScript 正则引擎，不用 WebAssembly |
+| `style-src 'self' 'unsafe-inline'` | 样式表来自应用自己。允许内联样式，因为 Sonner 在运行时插入一个 `<style>` 标签，组件库写 `style` 属性。要收紧时改为引入 `sonner/dist/styles.css`（[toast](../../packages/ui-desktop/README.md#toast)） |
+| `img-src 'self' data:` | 图片只能是打包的资源或 `data:` 地址。不放开 `http:` 和 `https:`：模型输出里的远程图片即使绕过了界面的规则也不会被加载 |
+| `object-src 'none'`、`frame-src 'none'` | 没有插件内容，没有内嵌框架 |
+| `base-uri 'none'`、`form-action 'none'` | 被注入的 `<base>` 和表单提交不起作用 |
+
+开发模式可以为热更新放宽策略，例如允许开发服务器注入的内联脚本。放宽的版本只出现在开发服务器给出的页面里，由构建配置替换，不进入打包产物；确切的放宽项在建立工程时按 electron-vite 的开发服务器确认。
+
+### 模型输出的显示
+
+这些是界面一侧的规则，细节在 [conversation](../../plugins/desktop/conversation/README.md#助手消息)。
+
+- 不执行原始 HTML。Markdown 渲染器关掉原始 HTML 的解析，模型输出里的标签按文字显示。
+- 模型输出、模型服务的错误文本、用户输入都不交给 `dangerouslySetInnerHTML`、`innerHTML` 或 `eval`。
+- 只有 `http:` 和 `https:` 的链接可以点开，其他协议的链接显示成普通文字。悬停或聚焦时显示完整的真实地址。点击后经 `ctx.native` 交给系统浏览器，页面本身不跳转。
+- 图片不加载，显示成链接“图片：{alt}”。图片地址会让应用在用户不知情时向任意服务器发请求，地址里还可以带上对话内容。
+- 数学公式和 Mermaid 不渲染，显示源码。
+
+CSP、导航限制和主进程对链接的校验是第二道防线：界面的规则被绕过时，脚本仍然不能执行，页面仍然不能跳走，远程图片仍然不能加载。
+
+### 导航与新窗口
+
+主进程在 `app` 的 `web-contents-created` 事件里给每个 `webContents` 装上这些处理，不只是主窗口。
+
+| 事件或接口 | 处理 |
+|---|---|
+| `will-navigate` | 目标地址不是页面自己的源（判断方法见[页面来源](#页面来源)）就 `preventDefault()` |
+| `setWindowOpenHandler` | 一律返回 `{ action: "deny" }`。`window.open` 和 `target="_blank"` 的链接都开不出新窗口 |
+| `will-attach-webview` | 一律 `preventDefault()` |
+
+被拦下的地址不会被转交给系统浏览器。打开外部链接只有一条路：界面调用 `ctx.native` 的打开链接接口，主进程校验后交给系统浏览器。这样不存在绕过界面“先显示真实地址、再由用户点击”的第二条路。
+
+### 权限请求
+
+- 主进程在 `session.defaultSession` 上同时设置 `setPermissionRequestHandler` 和 `setPermissionCheckHandler`，默认全部拒绝：摄像头、麦克风、定位、通知、屏幕捕获、读剪贴板、USB、HID、串口、`openExternal` 等。
+- 唯一放行的是 `clipboard-sanitized-write`，并且只给页面自己的源的主框架：“复制”按钮用 `navigator.clipboard.writeText` 写剪贴板。
+- 读剪贴板（`clipboard-read`）不放行。粘贴走系统的粘贴操作，不需要这个权限。
+- 这两个处理函数是必需的：不设置时 Electron 批准所有权限请求。
+
+## preload 接口
+
+preload 是渲染进程通向主进程的唯一通道。接口的清单和每个接口的参数规则在 [`apps/desktop`](../../apps/desktop/README.md)。页面里只有三处接触它：渲染入口（启动数据、用户补丁），桌面插件 [`native`](../../plugins/desktop/native/README.md)（需要窗口的系统能力）和 [`connection`](../../plugins/desktop/connection/README.md)（GUI 连接的端口、Host 的状态）。其他界面代码经 `ctx.native`、`ctx.host` 使用它们。
+
+preload 一侧：
+
+- 只用 `contextBridge.exposeInMainWorld` 暴露一个对象 `window.sokami`，里面是一组固定的函数和少量启动时就确定的只读数据（应用版本、上次的明暗主题）。不暴露 `ipcRenderer`，不暴露“按通道名发消息”“按名字调用”这类通用入口。
+- 每个函数对应主进程里的一个 `ipcMain.handle` 处理函数，用 `ipcRenderer.invoke` 调用。不用同步 IPC。
+- 主进程发给页面的事件（窗口状态、系统主题、Host 状态的变化）在 preload 里包一层再交给页面的回调：回调只收到数据，收不到 `IpcRendererEvent`。
+- GUI 连接的端口由页面请求：页面挂好接收的监听之后调用连接接口，主进程才建立通道，把页面一端经 `webContents.postMessage` 发给 preload，preload 用 `window.postMessage` 转交给页面，`targetOrigin` 写 `window.location.origin`，不写 `*`。
+- preload 不含业务判断，只做转发。
+
+主进程一侧，每个处理函数在做任何事之前依次：
+
+1. 核对来源。`event.senderFrame` 必须是应用窗口的主框架，并且它的地址属于页面自己的源。`senderFrame` 为空（框架已销毁）或不符合时拒绝调用，记一条 `warn`。
+2. 校验参数。按这个接口的 schema 校验每个参数的类型、长度和取值，多出的参数算错误。校验失败就拒绝，不做转换后继续。
+3. 从调用方确定作用对象。窗口控制作用于 `event.sender` 所在的窗口，对话框挂在这个窗口上。页面不能传窗口标识来操作别的窗口。
+
+各类接口的规则：
+
+| 接口 | 规则 |
+|---|---|
+| 窗口控制：最小化、最大化与还原、关闭 | 没有参数，只作用于发起调用的窗口 |
+| 选择文件夹 | 对话框挂在发起调用的窗口上，同一个窗口同时只开一个。返回用户选定的一个绝对路径，或表示取消的空值。界面把路径交给 Host 的 `project/add`，Host 再校验一次 |
+| 用系统浏览器打开链接 | 参数是一个字符串：能被 `URL` 解析，协议是 `http:` 或 `https:`，不带用户名和密码，长度不超过上限。全部符合才调用 `shell.openExternal`，否则拒绝 |
+| 在文件管理器中显示 | 参数是一个绝对路径字符串，不含 NUL。调用 `shell.showItemInFolder`。不使用 `shell.openPath`：它按系统的关联方式打开目标，对可执行文件等于运行 |
+| 打开数据文件夹、日志文件夹 | 参数是枚举值 `data` 或 `logs`。路径由主进程自己掌握，不接受页面传来的路径 |
+| 读取数据目录、日志目录的路径 | 没有参数，只读，供关于页显示 |
+| 系统主题 | 只读：返回系统当前是深色还是浅色，变化时通知 |
+| 记住解析后的明暗主题 | 参数是枚举值 `light` 或 `dark`，写进 `window-state.json`，下次启动时用作窗口底色 |
+| 同步窗口外观（标题栏按钮区的颜色） | 参数是两个 `#rrggbb` 形式的颜色（底色、符号色），按模式校验 |
+| 请求一条 GUI 连接 | 没有参数。每次调用交付一个新端口：页面加载时，以及 Host 重新启动之后。Host 不在运行时不做任何事 |
+| Host 的状态 | 只读：启动中、运行中、已退出（带退出码和 Host 报告的启动失败原因），变化时通知 |
+| 重新启动 Host | 没有参数。只在 Host 已退出时有效，由用户点“重新启动”触发 |
+| 取得用户补丁里给桌面的一段 | 没有参数，只读。渲染进程在沙箱里，不自己读文件 |
+| 报告启动失败 | 参数是两个有长度上限的字符串（原因、详情），主进程只把它们写进自己的日志，不解释其中的内容。内容来自启动失败视图，写入之前已经脱敏 |
+
+## 主进程与 Host
+
+- 主进程不含业务逻辑。它只响应两类调用：preload 接口，以及平台连接上 Host 发来的 `platform/*` 请求。
+- 平台连接的端口只交给 Host 进程，页面拿不到。
+- 应用不向系统登记自己的 URL 协议。`sokami://` 只在应用内部用来加载页面；第二个实例带来的命令行参数不被解释成命令或地址。
+- Host 不监听网络端口、命名管道或本地套接字。连接只来自主进程交给它的端口，本机的其他进程和网页都连不上（[通信协议](protocol.md#连接)）。
+- Host 在握手成功之前拒绝一切其他请求。每个请求的参数用严格的 schema 校验，出现没有声明的字段即失败（[通信协议](protocol.md#请求与通知)）。
+- Host 发给 GUI 的错误不带内部细节：未预期的异常只返回固定的消息，异常内容只进日志（[通信协议](protocol.md#错误)）。
+- Host 对用户文件系统的访问只有两处：应用数据根目录；检查工程文件夹是否存在（`stat`、`realpath`，不读文件夹里的内容）。
+- Host 不启动子进程。
+
+## 凭据
+
+API Key 等凭据加密保存。保存的位置、密文文件的读写顺序和失败情况见[存储](storage.md#凭据)；本节是明文的规则。
+
+- **进入。** 明文只随拥有它的对象的方法进入 Host：`modelProvider/create`、`modelProvider/update`、`modelProvider/check`、`modelProvider/listRemoteModels` 的 `apiKey` 字段。任何方法和通知都不把它返回给 GUI。
+- **路径。** 明文从界面的表单经 GUI 连接到 Host，Host 经平台连接请主进程加密，密文回到 Host 落盘；发请求时反向解密。两条连接都是进程之间的内存消息，不经过网络。主进程不保存明文，也不记录它。
+- **内存。** Host 在每次模型请求前解密，明文只在这次请求的局部变量里，请求结束就丢弃。不缓存在服务对象里。
+- **落盘。** 明文不进数据库、会话事件、设置、`profile.patch.json` 和日志。磁盘上只有平台加密后的密文文件。
+- **界面。** 填写 Key 的输入框是密码框。保存后界面只显示“已设置”和末四位，Key 不足 16 个字符时不显示末四位；修改是整体替换。界面不把 Key 写进 `localStorage`、`sessionStorage`、`IndexedDB`，也不写进转给 Host 的界面日志。
+- **脱敏。** 日志、发给 GUI 的错误（`message` 与 `data.details`）、写进会话事件的模型错误文本，输出前都经过脱敏。脱敏至少覆盖三类：认证类请求头的值（`Authorization`、`x-api-key`、`api-key`、`Cookie`，以及用户自定义请求头的全部值）；URL 里 `key`、`token`、`api_key` 这类查询参数的值；这次请求用到的 Key 本身，按值替换，不论它出现在哪。前两类由日志的输出端和发给 GUI 的错误出口按形状处理；第三类由持有明文的请求路径（Host 的 `models`）在错误文本离开它之前处理。脱敏函数与完整的规则在 [`@sokami/contracts`](../../packages/contracts/README.md#redact)。
+- **自定义请求头。** 模型服务的自定义请求头按普通配置保存在数据库里，不加密，并随 `modelProvider/list` 返回给界面。需要保密的值放进 API Key（[Host 的 `models`](../../plugins/host/models/README.md)）。
+- **加密保护什么。** Windows 上平台用 Electron 的 `safeStorage`，密钥由 DPAPI 保护。按 Electron 文档的说明，它防的是同一台机器上的其他系统用户，防不了同一系统用户下运行的其他程序。
+- **不退化。** 平台的加密不可用时保存失败并说明原因，不改成明文保存；密文解不开时用到它的请求失败，不当作没有设置 Key（[存储](storage.md#凭据)）。
+
+## 本机数据
+
+- 会话内容、设置、工程路径保存在数据库里，不加密；只有凭据加密。保护它们依靠系统账户和磁盘加密。
+- 日志不记录对话正文、凭据和文件内容，只记录它们的 ID 和长度（[代码规范](../conventions.md#日志)）。界面经 `log/write` 转来的日志当作数据写入，有大小和频率的上限，写入前同样脱敏。
+- 应用数据根目录的布局、备份与恢复见[存储](storage.md)。
+
+## 依赖
+
+依赖的引入、锁版本和许可证规则在[代码规范](../conventions.md#依赖)。与安全直接相关的几条：
+
+- 锁文件的变化当作代码来读，带安装脚本的依赖在 `allowBuilds` 里逐个表态。这两条是供应链的防线：新进来的代码和新获得执行机会的安装脚本都有人看过。
+- 应用运行时不从网络加载代码。页面的脚本全部来自安装包（CSP 保证），Host 不下载并执行代码。
+- Electron 是渲染进程安全修复的来源。保持在仍受支持的大版本上；升级后按[检查](../development.md#检查)表里“工具链升级”一行重跑，并核对本页[窗口选项](#窗口选项)里标“默认”的各项是否仍是默认值。
+- 第三方声明（依赖的许可证清单）在首次分发之前建立。
+
+## 网络
+
+应用发出的网络请求只有下面这些，目的地都是用户填写的模型服务接口地址。
+
+| 请求 | 发起者 | 什么时候 |
+|---|---|---|
+| 模型请求 | Host | 用户发送消息、重试 |
+| 自动标题 | Host | 会话第一个完成的轮次结束之后发一次，发给那个轮次所用的模型（[自动标题](sessions.md#自动标题)） |
+| 连接检查、获取模型列表 | Host | 用户在模型设置里点对应的按钮 |
+
+- 渲染进程和主进程不发网络请求。渲染进程由 CSP 限制；主进程不调用 `crashReporter.start()`，不使用 `autoUpdater`。
+- 用户点击外部链接时，地址交给系统浏览器，请求由浏览器发出。
+- 没有遥测、崩溃上报和使用统计。加入其中任何一种都是产品取舍，先问项目所有者；加入时默认关闭，并在设置里写明发送什么。
+- Chromium 自带的会联网的功能关掉：拼写检查在窗口选项里关闭，否则 Chromium 会从它的 CDN 下载词典。
+- 接口地址允许 `http:`，因为本机和内网的模型服务常用它；这时 API Key 和对话内容以明文传输。地址不是本机时，模型设置在填写处给出提示（[桌面 `models`](../../plugins/desktop/models/README.md)）。
+- `https:` 的证书校验用 Node 的默认行为，不提供关闭校验的选项。
+
+## v0.2 起
+
+v0.2 引入工具后，Agent 会读写工程里的文件、运行命令。工具怎样执行、在什么范围内执行见[工具与 Agent 循环](../../.agents/notes/proposed/feature/2026-11-16-tools-and-agent-loop.md)，哪些操作要先经用户同意见[确认与权限](../../.agents/notes/proposed/feature/2026-11-16-approvals-and-permissions.md)；本页到时补上对应的基线。那份提案定下的两点现在就影响怎样说明这个应用：v0.2 没有操作系统级的沙箱，被允许的命令以用户身份运行，确认不是隔离；不设“信任这个工程”的提示，代之以一条不变量，工程文件夹里的任何内容都不能放宽权限，也不会在用户没有逐项同意时被执行。
+
+## v0.4 起
+
+首次分发时增加安装包签名、更新检查与更新包的校验，并按 Electron 的 fuses 清单收紧打包后的可执行文件：Host 是 `utilityProcess`，不依赖 `ELECTRON_RUN_AS_NODE`，所以 `runAsNode` 可以关闭。设计见[分发与外部插件](../../.agents/notes/proposed/feature/2026-11-16-distribution-and-external-plugins.md)。
+
+## v0.5 起
+
+第三方插件在 Host 进程内运行，没有运行时隔离，安装即授予全部权限，界面必须如实说明。信任模型见[插件体系](plugins.md#外部插件与信任)，安装、停用与卸载见[分发与外部插件](../../.agents/notes/proposed/feature/2026-11-16-distribution-and-external-plugins.md)。
+
+## 与 Electron 安全清单的对照
+
+Electron 官方的[安全清单](https://www.electronjs.org/docs/latest/tutorial/security)有 20 条，逐条对应如下。
+
+| 清单条目 | 做法 |
+|---|---|
+| 1 只加载安全的内容 | 窗口只加载随应用打包的页面（[页面来源](#页面来源)） |
+| 2 不给远程内容开启 Node 集成 | `nodeIntegration` 等三项为 `false`，并且不加载远程内容 |
+| 3 所有渲染进程开启上下文隔离 | `contextIsolation: true` |
+| 4 开启进程沙箱 | `sandbox: true` |
+| 5 处理权限请求 | 默认全部拒绝，只放行写剪贴板（[权限请求](#权限请求)） |
+| 6 不关闭 `webSecurity` | `webSecurity: true` |
+| 7 定义严格的内容安全策略 | [内容安全策略](#内容安全策略) |
+| 8 不开启 `allowRunningInsecureContent` | `false` |
+| 9 不开启实验特性 | `experimentalFeatures: false` |
+| 10 不使用 `enableBlinkFeatures` | 不设置 |
+| 11、12 `<webview>` 的弹窗与参数 | 没有 `<webview>`：`webviewTag: false`，`will-attach-webview` 一律阻止 |
+| 13 禁止或限制导航 | `will-navigate` 只放行页面自己的源（[导航与新窗口](#导航与新窗口)） |
+| 14 禁止或限制新窗口 | `setWindowOpenHandler` 一律拒绝 |
+| 15 不把不可信的内容交给 `shell.openExternal` | 只接受校验过的 `http:`、`https:` 地址，并且由用户点击触发（[preload 接口](#preload-接口)） |
+| 16 使用仍受支持的 Electron 版本 | [依赖](#依赖) |
+| 17 校验每条 IPC 消息的来源 | 每个处理函数先核对 `senderFrame`（[preload 接口](#preload-接口)） |
+| 18 不用 `file://`，改用自定义协议 | 页面从 `sokami://app/` 加载（[页面来源](#页面来源)） |
+| 19 检查可以调整的 fuses | 随首次分发处理（[v0.4 起](#v04-起)） |
+| 20 不把 Electron 的接口暴露给不可信的内容 | preload 只暴露固定的函数，事件回调不带 `IpcRendererEvent`（[preload 接口](#preload-接口)） |
+
+DSH 的桌面壳是同一组做法的现成实现，对照的文件在 `.references/dsh/apps/desktop/src/` 下：
+
+- [`main.ts`](../../.references/dsh/apps/desktop/src/main.ts)：主窗口同样是 `nodeIntegration: false`、`contextIsolation: true`、`sandbox: true`、`webSecurity: true`；页面从自定义协议 `dsh-app://` 加载；`setWindowOpenHandler` 一律拒绝；`will-navigate` 只放行自己的协议和同源的开发地址，判断时比较的是 `protocol`。
+- [`ipc.ts`](../../.references/dsh/apps/desktop/src/ipc.ts)、[`directory-picker.ts`](../../.references/dsh/apps/desktop/src/directory-picker.ts)：每个 IPC 处理函数核对调用来自自己的窗口的主框架、地址属于自己的协议；选择文件夹的对话框挂在这个窗口上，同一个窗口只开一个。
+- [`web-document.ts`](../../.references/dsh/apps/desktop/src/web-document.ts)：协议的处理函数拒绝越出产物目录的路径。
+
+与 DSH 不同的地方：
+
+- DSH 的页面经本机 HTTP 与它的 Host 通信，由主进程转发并带上认证信息。Sokami 用 MessagePort，没有本机端口，也就不存在端口被其他程序访问的问题。
+- DSH 在 `will-navigate` 和 `setWindowOpenHandler` 里把 `http:`、`https:` 的地址代为交给系统浏览器。Sokami 只拒绝，打开链接只走 preload 接口。
+- DSH 的权限处理只管麦克风，其余保持 Electron 的默认行为。Sokami 默认拒绝。
+- DSH 的主窗口保留开发者工具，并为内置浏览器开启 `<webview>`。Sokami 两者都不需要。
+
+## 哪些实际运行过
+
+探针工程里实际运行过的有四项：`sandbox: true`、`contextIsolation: true`、`nodeIntegration: false` 的窗口；`default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'` 这三条指令下的 React 与 Tailwind 页面（构建产物，从 `file://` 加载）；GUI 连接的端口经 preload 转交；`safeStorage` 的异步加解密往返。
+
+其余各项是设计上的决定，没有运行过。其中四项要在真实应用里操作确认，编译通过不算数：
+
+- 渲染入口从 `sokami://app/` 加载，页面的 `location.origin` 是 `sokami://app`，`'self'` 与转交端口时的 `targetOrigin` 都按它生效。
+- 完整的内容安全策略下全部界面可用，开发者工具的控制台里没有策略拦截的报告（用 `pnpm start` 运行构建产物来看）。
+- 权限处理函数生效后“复制”可用。
+- 开发模式下热更新可用，并记下为它放宽了策略的哪几项。
+
+## 报告安全问题
+
+仓库公开时在根目录添加 `SECURITY.md`，写明报告渠道。

@@ -1,0 +1,35 @@
+# Local upstream checkouts for source reference
+/.references/
+
+# Dependencies and generated output
+node_modules/
+.pnpm-store/
+dist/
+out/
+release/
+*.tsbuildinfo
+*.log
+.playwright-mcp/
+
+# Local environment and signing material
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.jks
+*.keystore
+*.p12
+*.pfx
+
+# Android local configuration and generated files
+/apps/android/.gradle/
+/apps/android/.kotlin/
+/apps/android/**/build/
+/apps/android/local.properties
+/apps/android/keystore.properties
+/apps/android/signing.properties
+
+# Local editor and operating-system files
+.idea/
+.DS_Store
+Thumbs.db
