@@ -1,0 +1,245 @@
+// The ipcMain handlers behind window.sokami: the sender check, the argument schemas, and what each channel does.
+
+import { isAbsolute } from "node:path";
+import type { BrowserWindow, Dialog, IpcMain, IpcMainInvokeEvent, NativeTheme, Shell, WebContents } from "electron";
+import { z } from "zod";
+import { HOST_PORT_CHANNEL, type HostStatus, type IpcInvoke, type Theme } from "../shared/ipc.ts";
+import type { MainLog } from "./log.ts";
+import { isOwnOrigin, type PageOrigin } from "./security.ts";
+import { TITLE_BAR_HEIGHT } from "./window.ts";
+
+const none = z.tuple([]);
+const color = z.string().regex(/^#[0-9a-fA-F]{6}$/, "must be #rrggbb");
+const theme = z.enum(["light", "dark"]);
+
+const externalUrl = z
+  .string()
+  .max(2048)
+  .superRefine((value, context) => {
+    let parsed: URL;
+    try {
+      parsed = new URL(value);
+    } catch {
+      context.addIssue({ code: "custom", message: "must be a URL" });
+      return;
+    }
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      context.addIssue({ code: "custom", message: "protocol must be http: or https:" });
+    }
+    if (parsed.username !== "" || parsed.password !== "") {
+      context.addIssue({ code: "custom", message: "must not carry a user name or password" });
+    }
+  });
+
+const absolutePath = z
+  .string()
+  .min(1)
+  .max(32767)
+  .refine((value) => !value.includes("\0"), "must not contain NUL")
+  .refine((value) => isAbsolute(value), "must be an absolute path");
+
+/** One tuple schema per channel: it describes every argument, so an extra argument fails. */
+export const ipcSchemas = {
+  "sokami:profile-patch": none,
+  "sokami:startup-failure": z.tuple([
+    z.strictObject({ reason: z.string().min(1).max(500), details: z.string().max(65536) }),
+  ]),
+  "sokami:host:connect": none,
+  "sokami:host:status": none,
+  "sokami:host:restart": none,
+  "sokami:host:force-restart": none,
+  "sokami:window:minimize": none,
+  "sokami:window:toggle-maximize": none,
+  "sokami:window:close": none,
+  "sokami:window:is-maximized": none,
+  "sokami:window:set-title-bar-overlay": z.tuple([z.strictObject({ color, symbolColor: color })]),
+  "sokami:theme:system": none,
+  "sokami:theme:remember": z.tuple([theme]),
+  "sokami:dialog:pick-folder": z.tuple([z.strictObject({ title: z.string().min(1).max(200) })]),
+  "sokami:shell:open-external": z.tuple([externalUrl]),
+  "sokami:shell:show-item-in-folder": z.tuple([absolutePath]),
+  "sokami:shell:open-folder": z.tuple([z.enum(["data", "logs"])]),
+  "sokami:paths": none,
+} satisfies { [C in keyof IpcInvoke]: z.ZodType<IpcInvoke[C]["args"]> };
+
+/** Where an argument broke which rule. Never carries the argument's value. */
+export interface IpcIssue {
+  path: string;
+  message: string;
+}
+
+/** Checks the arguments of one call. On success they are returned as received, without conversion. */
+export function checkArgs<C extends keyof IpcInvoke>(
+  channel: C,
+  args: readonly unknown[],
+): { ok: true; args: IpcInvoke[C]["args"] } | { ok: false; issues: IpcIssue[] } {
+  const schema: z.ZodType<unknown[]> = ipcSchemas[channel];
+  const parsed = schema.safeParse(args);
+  // The table above ties each channel's schema to its argument tuple; the compiler cannot follow that through `C`.
+  if (parsed.success) return { ok: true, args: parsed.data as IpcInvoke[C]["args"] };
+  return {
+    ok: false,
+    issues: parsed.error.issues.map((issue) => ({ path: issue.path.join(".") || "(args)", message: issue.message })),
+  };
+}
+
+/** The parts of a `WebFrameMain` that identify it. */
+export interface FrameIdentity {
+  readonly processId: number;
+  readonly routingId: number;
+  readonly url: string;
+}
+
+/** Whether a call comes from the main frame of the window's page, loaded from the page's own origin. */
+export function isTrustedSender(
+  frame: FrameIdentity | null,
+  mainFrame: FrameIdentity,
+  origins: readonly PageOrigin[],
+): boolean {
+  if (frame === null) return false;
+  if (frame.processId !== mainFrame.processId || frame.routingId !== mainFrame.routingId) return false;
+  return isOwnOrigin(frame.url, origins);
+}
+
+type Handler<C extends keyof IpcInvoke> = (
+  event: IpcMainInvokeEvent,
+  ...args: IpcInvoke[C]["args"]
+) => IpcInvoke[C]["result"] | Promise<IpcInvoke[C]["result"]>;
+
+/** What the handlers act on. Everything Electron is handed in, so this module loads without it. */
+export interface IpcOptions {
+  ipcMain: Pick<IpcMain, "handle">;
+  dialog: Pick<Dialog, "showOpenDialog">;
+  shell: Pick<Shell, "openExternal" | "showItemInFolder" | "openPath">;
+  nativeTheme: Pick<NativeTheme, "shouldUseDarkColors">;
+  log: MainLog;
+  origins: readonly PageOrigin[];
+  /** `BrowserWindow.fromWebContents`. */
+  windowOf(sender: WebContents): BrowserWindow | null;
+  /** The `desktop` section of the user patch; `undefined` in a run where the patch could not be read. */
+  desktopPatch: unknown;
+  patchReadable: boolean;
+  host: {
+    status(): HostStatus;
+    restart(): Promise<void>;
+    forceRestart(): Promise<void>;
+    connect(deliver: (port: Electron.MessagePortMain) => void): void;
+  };
+  /** Stores the resolved theme in window-state.json; throws when the file cannot be written. */
+  rememberTheme(resolved: Theme): void;
+  paths: { data: string; logs: string };
+}
+
+/** Registers every handler of the preload interface. */
+export function registerIpc(options: IpcOptions): void {
+  const { ipcMain, dialog, shell, nativeTheme, log, origins, host, paths } = options;
+  const openDialogs = new WeakMap<BrowserWindow, Promise<string | null>>();
+
+  /** The one wrapper every handler goes through: sender, then arguments, then the handler. */
+  function handle<C extends keyof IpcInvoke>(channel: C, handler: Handler<C>): void {
+    ipcMain.handle(channel, (event, ...args: unknown[]) => {
+      if (!isTrustedSender(event.senderFrame, event.sender.mainFrame, origins)) {
+        log.warn("ipc", "ipc rejected", { channel, reason: "sender" });
+        throw new Error(`${channel}: rejected`);
+      }
+      const checked = checkArgs(channel, args);
+      if (!checked.ok) {
+        log.warn("ipc", "ipc rejected", { channel, reason: "params", issues: checked.issues });
+        throw new Error(`${channel}: invalid arguments`);
+      }
+      return handler(event, ...checked.args);
+    });
+  }
+
+  /** The window the call acts on is the caller's own; the page cannot name another one. */
+  function windowOf(event: IpcMainInvokeEvent): BrowserWindow {
+    const window = options.windowOf(event.sender);
+    if (window === null) throw new Error("the calling window no longer exists");
+    return window;
+  }
+
+  handle("sokami:profile-patch", () => {
+    if (!options.patchReadable) throw new Error("profile.patch.json could not be read");
+    return options.desktopPatch;
+  });
+  handle("sokami:startup-failure", (_event, report) => {
+    log.error("window", "renderer startup failed", { reason: report.reason, details: report.details });
+    return undefined;
+  });
+
+  handle("sokami:host:connect", (event) => {
+    const sender = event.sender;
+    // Neither end is started or listened to here: the port is only passed on.
+    host.connect((port) => sender.postMessage(HOST_PORT_CHANNEL, null, [port]));
+    return undefined;
+  });
+  handle("sokami:host:status", () => host.status());
+  handle("sokami:host:restart", async () => {
+    await host.restart();
+    return undefined;
+  });
+
+  handle("sokami:host:force-restart", async () => {
+    await host.forceRestart();
+    return undefined;
+  });
+
+  handle("sokami:window:minimize", (event) => {
+    windowOf(event).minimize();
+    return undefined;
+  });
+  handle("sokami:window:toggle-maximize", (event) => {
+    const window = windowOf(event);
+    if (window.isMaximized()) window.unmaximize();
+    else window.maximize();
+    return undefined;
+  });
+  handle("sokami:window:close", (event) => {
+    windowOf(event).close();
+    return undefined;
+  });
+  handle("sokami:window:is-maximized", (event) => windowOf(event).isMaximized());
+  handle("sokami:window:set-title-bar-overlay", (event, colors) => {
+    windowOf(event).setTitleBarOverlay({
+      color: colors.color,
+      symbolColor: colors.symbolColor,
+      height: TITLE_BAR_HEIGHT,
+    });
+    return undefined;
+  });
+
+  handle("sokami:theme:system", () => (nativeTheme.shouldUseDarkColors ? "dark" : "light"));
+  handle("sokami:theme:remember", (_event, resolved) => {
+    options.rememberTheme(resolved);
+    return undefined;
+  });
+
+  handle("sokami:dialog:pick-folder", (event, pick) => {
+    const window = windowOf(event);
+    const open = openDialogs.get(window);
+    // One dialog per window: a second call while it is open gets the same answer.
+    if (open !== undefined) return open;
+    const pending = dialog
+      .showOpenDialog(window, { title: pick.title, properties: ["openDirectory"] })
+      .then((result) => (result.canceled ? null : (result.filePaths[0] ?? null)))
+      .finally(() => openDialogs.delete(window));
+    openDialogs.set(window, pending);
+    return pending;
+  });
+
+  handle("sokami:shell:open-external", async (_event, url) => {
+    // What is handed over is the parsed address, not the text the page sent.
+    await shell.openExternal(new URL(url).href);
+    return undefined;
+  });
+  handle("sokami:shell:show-item-in-folder", (_event, path) => {
+    shell.showItemInFolder(path);
+    return undefined;
+  });
+  handle("sokami:shell:open-folder", async (_event, which) => {
+    const failure = await shell.openPath(paths[which]);
+    if (failure !== "") throw new Error(failure);
+    return undefined;
+  });
+  handle("sokami:paths", () => ({ data: paths.data, logs: paths.logs }));
+}

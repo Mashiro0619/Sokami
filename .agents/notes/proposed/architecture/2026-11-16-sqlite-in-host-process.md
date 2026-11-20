@@ -38,7 +38,7 @@ Node 内置的 `node:sqlite` 只有同步接口。旧稿担心同步调用会阻
 2026-11-17 另外确认了两件事：
 
 - Electron 45.3.2 内嵌的 Node 24.22.2 加载 `node:sqlite` 时不需要任何开关，也不打印实验性警告；它带的 SQLite 是 3.53.4，模块导出 `DatabaseSync`、`StatementSync`、`Session`、`constants`、`backup`。
-- 开发用的 Node 26.13.1 带的 SQLite 是 3.54.1。`node --test` 跑在 Node 26 上，所以测试用的 SQLite 比应用运行时的新一个小版本。
+- 开发用的 Node 是同一个版本（24.22.2），带的 SQLite 同样是 3.53.4（实测）。本记录的探针当时跑在 Node 26.13.1 上，它带的是 3.54.1；凡是只在那上面运行过的结论，以 `pnpm test:electron` 的结果为准。
 
 ## 曾考虑的替代方案
 

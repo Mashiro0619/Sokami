@@ -5,7 +5,7 @@
 - 包名 `@sokami/desktop-logger`，导出的 `name` 是 `logger`，在[桌面清单](../../../profiles/desktop/README.md)里，导出 `Config`。
 - 依赖的服务：`host`（桌面 [`connection`](../connection/README.md)）。
 - 消费的 Host 协议：Host [`logger`](../../host/logger/README.md#协议) 的 `log/write`。条目的类型 `LogEntry` 从 `@sokami/host-logger/protocol` 用 `import type` 取得。
-- 依赖的库：[`@sokami/contracts`](../../../packages/contracts/README.md#redact)（`redact`）、[`@sokami/rpc`](../../../packages/rpc/README.md#错误的编解码)（`businessCode`）。
+- 依赖的库：[`@sokami/contracts`](../../../packages/contracts/README.md#redact)（`readLogArgs`、`redact`）、[`@sokami/rpc`](../../../packages/rpc/README.md#错误的编解码)（`businessCode`）。
 - 各插件怎样写日志（固定的英文消息加字段对象）见[代码规范](../../../docs/conventions.md#日志)；落盘的格式、保留天数、脱敏归 Host `logger`。本页写页面这一侧：记录怎样到控制台、怎样到 Host。
 
 ## 记录的来源
@@ -27,7 +27,7 @@
 
 Cordis 交给输出端的是 `{ ts, name, type, level, args }`，其中 `type` 是 `error`、`warn`、`info`、`debug` 之一，`level` 是对应的数值 0 到 3。本插件对每条记录依次：
 
-1. 解读 `args`，得到消息 `msg` 和可选的字段对象 `fields`。规则与 Host `logger` 的[同一张表](../../host/logger/README.md#一条记录怎样变成一行)逐行相同：`[字符串]`、`[字符串, 普通对象]`、`[Error]`、其他。消息里的 `%s` 这类占位符不展开。
+1. 解读 `args`，得到消息 `msg` 和可选的字段对象 `fields`。用的是 Host `logger` 也在用的 `readLogArgs`，所以与它的[那张表](../../host/logger/README.md#一条记录怎样变成一行)逐行相同：`[字符串]`、`[字符串, 普通对象]`、`[Error]`、其他。消息里的 `%s` 这类占位符不展开。
 2. 对 `msg` 与 `fields` 调用 `redact`。它去掉形状像凭据的内容，并把 `Error` 转成 `{ name, message, stack }` 这样的普通对象（[`redact` 的规则](../../../packages/contracts/README.md#redact)）。控制台上的和转给 Host 的都是这一步之后的内容。
 3. `level` 不高于配置的 `level` 对应的数值：输出到控制台。
 4. `type` 是 `warn` 或 `error`：按[条目的上限](#条目的上限)做成 `LogEntry`，放进转发队列。
@@ -74,7 +74,7 @@ Host 用严格的 schema 校验 `log/write`，一条不合格整批都不写。�
 入队：
 
 1. 不转发时（见[不转发的情况](#不转发的情况)）丢弃条目。
-2. 队列已有 200 条时不入队，丢弃计数加一。此后第一次有空位时，先入队一条 `warn`（`name` 为 `logger`，`msg` 为 `log queue overflowed`，`fields` 为 `{ "dropped": <计数> }`），计数清零，再入队新条目。留下的是先到的条目：一连串错误里最早的那几条通常指向原因。
+2. 队列已有 200 条时不入队，丢弃计数加一。此后第一次有空位时，先入队一条 `warn`（`name` 为 `logger`，`msg` 为 `log queue overflowed`，`fields` 为 `{ "dropped": <计数> }`，`ts` 取新条目的），计数清零，再入队新条目；空位只有一个时它被这条 `warn` 占掉，新条目记入下一轮的丢弃计数。留下的是先到的条目：一连串错误里最早的那几条通常指向原因。
 3. 入队之后，如果连接状态是 `connected`、没有在途的请求、也没有定时器，起一个 1000 ms 的定时器。
 
 发送，由定时器或 `ctx.host.onConnected` 的监听触发：
@@ -101,7 +101,7 @@ Host 用严格的 schema 校验 `log/write`，一条不合格整批都不写。�
 
 ### 不转发的情况
 
-Host 的 `logger` 不在 `ctx.host.plugins` 里时（用户补丁停用了它），Host 没有 `log/write`。本插件在每次 `onConnected` 的监听里重新判断：不在就清空队列和丢弃计数，此后的条目不入队，控制台的输出不受影响；Host 重新启动之后又有了，就恢复转发。
+Host 的 `logger` 不在 `ctx.host.plugins` 里时（用户补丁停用了它），Host 没有 `log/write`。本插件在每次 `onConnected` 的监听里重新判断：不在就清空队列和丢弃计数，此后的条目不入队，控制台的输出不受影响；Host 重新启动之后又有了，就恢复转发。第一次判断之前到达的条目（激活时从缓冲区补上的那些）先留在队列里，由第一次判断决定发出还是清掉。
 
 ### 未接住的异常
 
@@ -127,7 +127,7 @@ Host 的 `logger` 不在 `ctx.host.plugins` 里时（用户补丁停用了它）
 
 第 1 步与第 2 步之间没有让出事件循环，所以没有记录被漏掉或重复。
 
-卸载时在同一个清理函数里依次：撤销输出端和 `window` 上的两个监听；取消定时器；连接是 `connected` 时把队列里剩下的条目分批发出，等每一批的响应，任何一批失败就丢掉其余的。
+卸载时在同一个清理函数里依次：撤销输出端、`window` 上的两个监听和 `onConnected` 的监听；取消定时器；等在途的那个请求结束；连接是 `connected` 时把队列里剩下的条目分批发出，等每一批的响应，任何一批失败就丢掉其余的。此后到达的条目不再入队。
 
 ## 界面
 
@@ -175,10 +175,10 @@ export const Config = z.strictObject({
 | 文件 | 内容 |
 |---|---|
 | `src/entry.ts` | 解读 `args`、调用 `redact`、按上限做成 `LogEntry` |
-| `src/forwarder.ts` | 队列、丢弃计数、定时器、发送与失败的处理。`ctx.host`、定时器、打印失败的函数由外面传入 |
+| `src/forwarder.ts` | 队列、丢弃计数、定时器、发送与失败的处理。`ctx.host` 里用到的三样（`request`、`connection`、`plugins`）、定时器、打印失败的函数由外面传入 |
 | `src/index.ts` | `name`、`inject`、`Config`、`apply`：补缓冲区、接输出端、控制台输出、`window` 的监听 |
 
-测试用一个假的 `ctx.host`：`request` 记录每次调用并由测试决定何时兑现或拒绝，`connection` 是测试控制的源，`onConnected` 的监听由测试触发，`plugins` 可以改。定时器用测试自己推进的假时钟。覆盖：
+测试用一个假的 `ctx.host`：`request` 记录每次调用并由测试决定何时兑现或拒绝，`connection` 的状态由测试控制，`plugins` 可以改；`onConnected` 的监听做的事是转发器的 `connected()`，由测试直接调用。定时器用测试自己推进的假时钟。覆盖：
 
 - `args` 的四种形状各得到什么；与 Host `logger` 的表逐行对应。
 - 上限：`name` 65 个字符、`msg` 2001 个字符、`fields` 的文本 8193 个字符各自的结果；空的 `name` 与 `msg`；`fields` 里有函数、`bigint`、`Error`、循环引用时发出的是 JSON 能表示的对象。
@@ -187,16 +187,16 @@ export const Config = z.strictObject({
 - 断开：不发送；重新连上后立即发送；以 `protocol.connection_closed` 失败的那一批被重发。
 - 其他失败：这一批被丢掉，打印失败的函数被调用一次，`ctx.logger` 上没有新的记录。
 - Host 没有 `logger`：不发任何请求；`plugins` 里有了之后恢复。
-- 卸载：剩下的条目被发出，定时器被取消。
+- 卸载：剩下的条目被发出，定时器被取消；先等在途的请求；一批失败后其余的不再发；断开时不发。
 
-`src/index.ts` 靠人工操作确认：在开发者工具的控制台里执行 `setTimeout(() => { throw new Error("probe") })`，一两秒后日志文件里出现一行 `"src":"desktop"`、`"msg":"uncaught error"`；把 `level` 改成 `"debug"` 后控制台里出现 `debug` 的记录。
+`src/index.ts` 靠在应用里操作确认。做过的（W02，构建产物，经调试协议）：在页面里执行 `setTimeout(() => { throw new Error("w02") })`，一两秒后日志文件里出现一行 `"src":"desktop"`、`"msg":"uncaught error"`；未处理的拒绝同样到达，消息里的 `token=…` 已经是 `[REDACTED]`；激活之前 `connection` 写下的 `host connected` 以 `[connection] host connected` 出现在控制台；把 `level` 改成 `"error"` 后这一行不再出现；Host 的 `logger` 被停用时不发请求，异常只在控制台。没有做的：把 `level` 改成 `"debug"` 后控制台里出现 `debug` 的记录，这时页面里还没有插件在本插件激活之后写 `debug`。
 
 ## 限制与后续
 
 - 握手没有成功时 `ctx.host` 不出现，本插件不激活：这次启动的记录留在 `ctx.logger.buffer` 里，控制台上没有它们，也到不了 Host。启动失败时渲染入口把其中 `warn` 与 `error` 的最近 50 条附在启动失败视图的详情里，并连同原因一起交给主进程写进 `logs/main-<日期>.log`（[`apps/desktop`](../../../apps/desktop/README.md#启动视图与启动失败视图)）。
 - `info` 与 `debug` 只在控制台，不落盘。打包后的应用打不开开发者工具，所以那里看不到界面的这两级记录。
 - 窗口关闭或页面重新加载时页面直接销毁，清理函数不运行：队列里还没有发出的条目（通常是最近 1 秒之内的）丢失。
-- 窗口不在前台时 Chromium 会放慢页面的定时器，转发相应变慢，实现时确认放慢的程度。
+- 窗口不在前台时 Chromium 会放慢页面的定时器，转发相应变慢。放慢的程度没有测过。
 - 不合并重复的记录，不抽样。同一个错误反复出现时，靠队列的容量和 Host 的频率上限挡住，被丢弃的条数记在日志里。
 - 本插件在一次页面生命周期里只激活一次，因为 `ctx.host` 不撤销。它如果被卸载后再次挂载，缓冲区里的记录会被再处理一遍。
 - 主进程和 preload 的日志不经过本插件，见 [`apps/desktop`](../../../apps/desktop/README.md)。

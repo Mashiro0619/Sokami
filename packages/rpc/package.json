@@ -1,0 +1,16 @@
+{
+  "name": "@sokami/rpc",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./node": "./src/node.ts",
+    "./browser": "./src/browser.ts",
+    "./testing": "./src/testing.ts"
+  },
+  "dependencies": {
+    "@sokami/contracts": "workspace:*",
+    "vscode-jsonrpc": "10.0.0"
+  }
+}

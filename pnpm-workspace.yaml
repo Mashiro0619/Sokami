@@ -1,0 +1,12 @@
+packages:
+  - apps/*
+  - packages/*
+  - plugins/host/*
+  - plugins/desktop/*
+  - profiles/*
+nodeLinker: hoisted
+saveExact: true
+allowBuilds:
+  electron: true
+  esbuild: true
+  electron-winstaller: false

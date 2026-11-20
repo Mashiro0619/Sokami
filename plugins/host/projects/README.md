@@ -42,15 +42,16 @@ interface ProjectService {
 
 | 方法 | 语义 |
 |---|---|
-| `list()` | 全部在册的工程（`removed_at` 为 `NULL`），按 `createdAt` 升序，同一毫秒内按 `id`。`folderStatus` 是内存里最近一次检查的值，不触发检查。 |
+| `list()` | 全部在册的工程（`removed_at` 为 `NULL`），按 `createdAt` 升序，同一毫秒内按 `id`。`folderStatus` 是内存里最近一次检查的值，不触发检查；还没有检查过的工程是 `available`。 |
 | `get(id)` | ID 没有登记过时返回 `undefined`。在册的工程返回 `Project`。已移除的工程返回 `RemovedProject`：带 `removedAt` 以及移除前的 `name` 与 `path`，没有 `folderStatus`。调用方用 `"removedAt" in project` 区分两者。`sessions` 用它判断会话记录的工程是否还在册，并取已移除工程的名称和路径。 |
 | `add({ path })` | 规范化并校验路径，算出去重键。键属于一个在册的工程时返回它，`created: false`，不写库、不发通知。否则插入一行，`name` 取文件夹名，`folderStatus` 为 `available`，通知 `project/updated`。已移除的工程不参与去重：重新添加同一个文件夹得到一个新 ID 的工程。 |
 | `rename(id, name)` | `name` 去掉首尾空白后必须是 1–100 个字符。与当前名称相同则原样返回，不写库。否则更新 `name`、`updated_at`，通知 `project/updated`。只改显示名，不动文件夹。 |
 | `relocate(id, path)` | 把工程指向另一个文件夹。路径校验同 `add`。新路径的去重键属于另一个在册的工程时失败（`project.path_in_use`）。成功后更新 `path`、`path_key`、`updated_at`，`folderStatus` 置为 `available`，通知 `project/updated`。`name` 不变。 |
 | `remove(id)` | 软移除：把这一行的 `removed_at` 置为当前时间，不删行，不碰磁盘上的文件夹，丢弃内存里它的 `folderStatus`。提交之后分发进程内事件 `projects/removed`，再通知 `project/removed`，顺序见[事件](#事件)。会话的处理见“移除工程时的会话”。 |
-| `refresh()` | 重新检查每个在册工程的文件夹，更新内存里的 `folderStatus`，对状态变了的工程各通知一次 `project/updated`，返回全部在册的工程。检查期间被移除的工程不更新、不通知。并发调用共用同一轮检查。 |
+| `refresh()` | 重新检查每个在册工程的文件夹，更新内存里的 `folderStatus`，对状态变了的工程各通知一次 `project/updated`，返回全部在册的工程。检查期间被移除或被重新定位的工程不更新、不通知：这次检查的结果说的已经不是它现在的文件夹。并发调用共用同一轮检查。 |
 
-- `rename`、`relocate`、`remove` 的 `id` 没有登记过或已被移除时抛 `project.not_found`。
+- `rename`、`relocate`、`remove` 的 `id` 没有登记过或已被移除时抛 `project.not_found`。`relocate` 在碰文件系统之前先查一次，所以对一个不存在的工程不会等到时限。
+- `rename` 的 `name` 不合长度时抛普通的 `Error`：经 RPC 来的名称已经由参数 schema 挡下，走到这里是调用方的代码写错了。
 - `rename` 与 `relocate` 不带修订号，后写的生效（[并发修改](../../../docs/subsystems/protocol.md#并发修改)）。
 - `add` 与 `relocate` 等到文件系统的结果之后，在同一个事务里先查后写：`relocate` 的工程这时已被移除，抛 `project.not_found`；去重键这时已属于另一个在册的工程，`add` 返回那个工程（`created: false`），`relocate` 抛 `project.path_in_use`。
 - `Project` 在 `src/protocol.ts`。`RemovedProject` 不进协议，与 `ProjectService` 一起从包根导出，`sessions` 用 `import type` 引用。
@@ -75,7 +76,7 @@ interface ProjectService {
 
 ### 文件夹是否还在
 
-`folderStatus` 描述磁盘，不是业务数据，只放内存。检查一个工程：`fs.promises.stat(path)` 成功且是目录为 `available`，其余（包括出错和超时）为 `missing`；出错和超时各记一条 `warn` 日志，带 `projectId` 和错误码。单个检查超过 `folderCheckTimeoutMs` 按超时处理。`refresh()` 把各工程的检查同时发出，等它们全部有结果，所以一轮检查最长就是一个时限，一个不响应的网络盘不会拖住整个列表。
+`folderStatus` 描述磁盘，不是业务数据，只放内存；Host 启动后、第一次检查之前，每个工程都是 `available`。检查一个工程：`fs.promises.stat(path)` 成功且是目录为 `available`，其余（包括出错和超时）为 `missing`。文件夹不在（`ENOENT`、`ENOTDIR`，或者那里是一个文件）是正常的结果，不记日志；别的系统错误和超时各记一条 `warn` 级的 `project folder check failed`，带 `projectId` 和 `errno`（超时是 `"ETIMEDOUT"`）。单个检查超过 `folderCheckTimeoutMs` 按超时处理。`refresh()` 把各工程的检查同时发出，等它们全部有结果，所以一轮检查最长就是一个时限，一个不响应的网络盘不会拖住整个列表。
 
 检查发生在：
 
@@ -107,7 +108,7 @@ interface ProjectService {
 | `project/relocate` | 桌面 `projects`：工程菜单的“重新定位…” | `{ projectId, path: string }` | `{ project: Project }` | `project.not_found`、`project.path_in_use`，以及 `project/add` 的四个路径错误 | `project/updated` |
 | `project/remove` | 桌面 `projects`：工程菜单的“移除工程”，确认之后 | `{ projectId }` | `{}` | `project.not_found` | `sessions` 先为受影响的会话各发一条 `session/updated`，然后是 `project/removed` |
 
-参数 schema：`path` 是 1–32767 个字符的字符串；`name` 去掉首尾空白后 1–100 个字符；`projectId` 是 `z.custom<ProjectId>((value) => isId("prj", value))`。
+参数 schema：`path` 是 1–32767 个字符的字符串；`name` 去掉首尾空白后 1–100 个字符（schema 只检查，不改写，去空白由服务做）；`projectId` 是 `z.custom<ProjectId>((value) => isId("prj", value))`。
 
 `project/list` 的处理函数等 `refresh()` 结束之后读出列表并返回，读出与返回之间没有别的等待，所以响应与它之前发出的 `project/updated` 一致。已移除的工程不出现在任何方法的返回值和通知里。
 
@@ -189,7 +190,7 @@ CREATE UNIQUE INDEX projects_project_path_key_idx ON projects_project (path_key)
 
 | 字段 | 默认值 | 含义 |
 |---|---|---|
-| `folderCheckTimeoutMs` | `3000` | 检查一个文件夹的最长等待。`refresh()` 里到时按 `missing` 处理；`add`、`relocate` 里到时以 `project.path_inaccessible` 失败 |
+| `folderCheckTimeoutMs` | `3000` | 检查一个文件夹的最长等待，1 到 60000 的整数。`refresh()` 里到时按 `missing` 处理；`add`、`relocate` 里到时以 `project.path_inaccessible` 失败 |
 
 ## 模型可见内容
 
@@ -197,13 +198,15 @@ CREATE UNIQUE INDEX projects_project_path_key_idx ON projects_project (path_key)
 
 ## 测试
 
-有针对性测试，在临时目录里用真实的数据库和真实的文件夹，`ctx.rpc` 记下发出的通知（[测试](../../../docs/testing.md)）。`stat` 与 `realpath` 经服务的一个可替换的参数进来，默认是 `node:fs/promises` 的实现，只有测超时的那两条换成不兑现的假实现。
+有针对性测试（`src/projects.test.ts`，17 条），在临时目录里用真实的数据库和真实的文件夹，`ctx.rpc` 记下发出的通知（[测试](../../../docs/testing.md)）。登记表在 `src/registry.ts`（`createRegistry`），`stat` 与 `realpath` 是它的一个参数，插件传入 `node:fs/promises` 的实现；测超时、测“等文件系统期间发生了别的事”、测别的系统错误的几条在同一张表上另建一个登记表，换成不兑现、受控放行或直接拒绝的假实现。
 
-- 路径的规范化与比较：盘符大小写、末尾分隔符、正反斜杠、含空格与中文的路径、`..`；同一个目录不会登记成两个工程；相对路径与含 NUL 的路径是 `project.path_invalid`；不存在、不是目录各自的错误码。
+- 路径的规范化与比较：盘符大小写、整条路径的大小写、末尾分隔符、正反斜杠、含空格与中文的路径、`..`、指向同一个文件夹的目录联接；同一个目录不会登记成两个工程；盘符根目录的名称是路径本身；相对路径与含 NUL 的路径是 `project.path_invalid`；不存在、不是目录各自的错误码。
 - 超时：`add`、`relocate` 到时以 `project.path_inaccessible`（`ETIMEDOUT`）失败，不写库；`refresh()` 到时的工程是 `missing`，其余工程不受影响，整轮用时不超过一个时限。
 - 先查后写：两个并发的 `add` 指向同一个文件夹，只产生一个工程，后一个得到 `created: false`；等文件系统期间工程被移除，`relocate` 是 `project.not_found`。
 - 移除：`list()` 不再返回它，`get()` 返回带 `removedAt` 的记录；对它改名、重新定位、再次移除是 `project.not_found`；再次添加同一个文件夹得到新的工程 ID；`projects/removed` 先于 `project/removed`。
-- `refresh()`：状态变了的工程各通知一次，没变的不通知；并发调用共用同一轮检查。
+- `refresh()`：状态变了的工程各通知一次，没变的不通知；并发调用共用同一轮检查；文件夹不在时不记日志，别的错误与超时记 `warn`；检查期间被移除的工程不更新、不通知。
+- `projects/removed` 的监听者抛错：记一条 `error`，`project/removed` 照常发出。
+- 重新建一个登记表（相当于插件重启）之后工程都在，`folderStatus` 从 `available` 重新开始。
 - `rename`：与当前名称相同时不写库、不通知。
 - 参数 schema：五个方法各自的合法参数通过；缺字段、类型错、多余字段、超长的 `path` 与 `name` 是 `-32602`。
 - 迁移文件：在空的数据库上执行后，`projects_project` 的列与索引同[数据](#数据)一节。

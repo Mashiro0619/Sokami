@@ -16,7 +16,7 @@ Status: proposed
 { "name": "@sokami/host-projects", "type": "module", "exports": { ".": "./src/index.ts", "./protocol": "./src/protocol.ts" } }
 ```
 
-- 应用构建：electron-vite 把这些包当作源码编译进最终产物。它们列在 `externalizeDeps.exclude` 里，不作为外部依赖留给运行时解析。
+- 应用构建：electron-vite 把这些包当作源码编译进最终产物，不作为外部依赖留给运行时解析。electron-vite 只把应用 `package.json` 的 `dependencies` 留在产物之外；`apps/desktop` 把全部依赖声明在 `devDependencies`，所以不需要 `externalizeDeps` 的配置（[构建与打包](../../../../apps/desktop/README.md#构建与打包)）。
 - 类型检查：根目录的 `tsc --noEmit`，依次检查四份 tsconfig：Host 与桌面两个程序，加上桌面测试与 preload 两份小配置（[代码规范](../../../../docs/conventions.md#typescript)）。
 - 测试：`node --test` 直接运行 `.ts`，依靠 Node 自带的类型擦除。
 - 为此接受两条语法约束：只用可擦除的 TypeScript 语法（不用 `enum`、`namespace`、参数属性）；相对导入写 `.ts` 后缀。tsconfig 用 `erasableSyntaxOnly`、`verbatimModuleSyntax`、`allowImportingTsExtensions` 强制。

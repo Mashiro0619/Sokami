@@ -1,0 +1,149 @@
+// The platform end of the platform connection: encrypts and decrypts credentials, receives host/startFailed
+// and asks the Host to shut down.
+
+import type { PlatformErrorCode, PlatformRequests, StartFailure } from "@sokami/host-platform/protocol";
+import { type Connection, RPC_CODE, RpcError, type Transport } from "@sokami/rpc";
+import { createConnection } from "@sokami/rpc/node";
+import { z } from "zod";
+import type { MainLog } from "./log.ts";
+
+const startFailureSchema: z.ZodType<StartFailure> = z.strictObject({
+  kind: z.enum(["profile", "assembly"]),
+  message: z.string(),
+  path: z.string().exactOptional(),
+  failed: z
+    .array(z.strictObject({ id: z.string(), code: z.string().exactOptional(), message: z.string() }))
+    .exactOptional(),
+  waiting: z.array(z.strictObject({ id: z.string(), missing: z.array(z.string()) })).exactOptional(),
+});
+
+/** The part of Electron's `safeStorage` the platform end uses. */
+export interface CredentialCrypto {
+  isAsyncEncryptionAvailable(): Promise<boolean>;
+  encryptStringAsync(plaintext: string): Promise<Uint8Array>;
+  decryptStringAsync(encrypted: Buffer): Promise<{ result: string; shouldReEncrypt: boolean }>;
+}
+
+/** The longest plaintext of one credential, in characters. */
+export const MAX_PLAINTEXT_LENGTH = 65536;
+
+/** The longest base64 ciphertext, in characters. */
+export const MAX_CIPHERTEXT_LENGTH = 1048576;
+
+type Params<M extends keyof PlatformRequests> = PlatformRequests[M]["params"];
+type Result<M extends keyof PlatformRequests> = PlatformRequests[M]["result"];
+
+const encryptSchema: z.ZodType<Params<"platform/credential/encrypt">> = z.strictObject({
+  plaintext: z.string().min(1).max(MAX_PLAINTEXT_LENGTH),
+});
+
+const decryptSchema: z.ZodType<Params<"platform/credential/decrypt">> = z.strictObject({
+  ciphertext: z.base64().min(1).max(MAX_CIPHERTEXT_LENGTH),
+});
+
+function failure(code: PlatformErrorCode, message: string): RpcError {
+  return new RpcError(RPC_CODE.application, message, { code });
+}
+
+function invalidParams(): RpcError {
+  return new RpcError(RPC_CODE.invalidParams, "Invalid params");
+}
+
+/** The main process's handle on one Host's platform connection. */
+export interface PlatformEnd {
+  /** Sends `host/shutdown` and settles when the Host answered or the connection ended; never rejects. */
+  requestShutdown(): Promise<void>;
+  close(): void;
+}
+
+export interface PlatformEndOptions {
+  log: MainLog;
+  /** Electron's `safeStorage`; tests pass a fake. */
+  crypto: CredentialCrypto;
+  /** Called at most once per Host; `undefined` when the report did not have the expected shape. */
+  onStartFailed(failure: StartFailure | undefined): void;
+}
+
+/** Opens the connection on the port the main process kept. There is no handshake: both ends are one build. */
+export function createPlatformEnd(transport: Transport, options: PlatformEndOptions): PlatformEnd {
+  const { log, crypto, onStartFailed } = options;
+  let reported = false;
+
+  // Stateless: nothing is kept, and neither plaintext nor ciphertext reaches the log.
+  async function encrypt(raw: unknown): Promise<Result<"platform/credential/encrypt">> {
+    const parsed = encryptSchema.safeParse(raw);
+    if (!parsed.success) throw invalidParams();
+    try {
+      if (await crypto.isAsyncEncryptionAvailable()) {
+        const encrypted = await crypto.encryptStringAsync(parsed.data.plaintext);
+        return { ciphertext: Buffer.from(encrypted).toString("base64") };
+      }
+    } catch {
+      // Reported below: the error of a failed encryption carries nothing the Host could act on.
+    }
+    throw failure("platform.encryption_unavailable", "Encryption is not available");
+  }
+
+  async function decrypt(raw: unknown): Promise<Result<"platform/credential/decrypt">> {
+    const parsed = decryptSchema.safeParse(raw);
+    if (!parsed.success) throw invalidParams();
+    let available: boolean;
+    try {
+      available = await crypto.isAsyncEncryptionAvailable();
+    } catch {
+      available = false;
+    }
+    if (!available) throw failure("platform.encryption_unavailable", "Encryption is not available");
+    try {
+      const { result, shouldReEncrypt } = await crypto.decryptStringAsync(
+        Buffer.from(parsed.data.ciphertext, "base64"),
+      );
+      return { plaintext: result, reencrypt: shouldReEncrypt };
+    } catch {
+      throw failure("platform.decrypt_failed", "The credential cannot be decrypted");
+    }
+  }
+
+  async function handle(method: string, params: unknown): Promise<unknown> {
+    const run =
+      method === "platform/credential/encrypt"
+        ? encrypt
+        : method === "platform/credential/decrypt"
+          ? decrypt
+          : undefined;
+    if (run === undefined) throw new RpcError(RPC_CODE.methodNotFound, "Method not found");
+    try {
+      return await run(params);
+    } catch (error) {
+      const code = error instanceof RpcError ? (error.data?.code ?? "invalid_params") : "internal";
+      log.warn("host", "platform request failed", { method, code });
+      throw error;
+    }
+  }
+
+  const connection: Connection = createConnection(transport, {
+    onRequest: (method, params) => handle(method, params),
+    onNotification(method, params) {
+      if (method !== "host/startFailed" || reported) return;
+      reported = true;
+      const parsed = startFailureSchema.safeParse(params);
+      if (parsed.success) {
+        onStartFailed(parsed.data);
+        return;
+      }
+      log.error("host", "host start failure report invalid", {
+        issues: parsed.error.issues.map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`),
+      });
+      onStartFailed(undefined);
+    },
+  });
+  return {
+    requestShutdown: () =>
+      connection.request("host/shutdown", {}).then(
+        () => {},
+        // The connection ended, or the Host answered with an error: either way the wait is over.
+        () => {},
+      ),
+    close: () => connection.close(),
+  };
+}

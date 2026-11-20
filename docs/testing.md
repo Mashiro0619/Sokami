@@ -79,7 +79,7 @@ Sokami 只给纯逻辑写针对性的自动化测试，界面和平台行为靠�
 
 ## 怎么跑
 
-用 Node 自带的测试运行器，不引入测试框架和转译步骤。Node 26 直接运行使用可擦除语法的 `.ts` 文件，跨包导入经各包指向源码的 `exports` 解析。
+用 Node 自带的测试运行器，不引入测试框架和转译步骤。Node 直接运行使用可擦除语法的 `.ts` 文件，跨包导入经各包指向源码的 `exports` 解析。
 
 ```ts
 // 示意：plugins/host/sessions/src/fold-events.test.ts
@@ -106,7 +106,7 @@ test("interrupted turn keeps the partial reply", () => {
 - 改了测试文件就运行它，直到通过。改了被测文件就运行它的测试。
 - 不主动跑全量，除非改动范围很广或项目所有者要求（[规则](development.md#检查)）。
 - 测试文件也在 `pnpm typecheck` 的范围里：Host 一侧的测试在 Host 程序里检查，桌面一侧的测试由单独一份配置检查（[代码规范](conventions.md#typescript)）。测试里同样不用 `any` 和非空断言，例外是凭空构造品牌 ID 的 `as`。
-- 测试在开发用的 Node 26 上运行，Host 实际运行在 Electron 内嵌的 Node 24 上。两者自带的 SQLite 版本不同：本机实测 Node 26.13.1 是 3.54.1，Electron 45.3.2 内嵌的 Node 24.22.2 是 3.53.4（[SQLite 在 Host 进程内](../.agents/notes/proposed/architecture/2026-11-16-sqlite-in-host-process.md)）。行为可能不同的地方（`node:sqlite`、新的内置 API）有两道确认：它的测试用 `pnpm test:electron` 在 Electron 内嵌的 Node 上再跑一遍；功能在应用里实际走一遍。`pnpm test:electron` 的做法实测过（Electron 45.3.2）：`ELECTRON_RUN_AS_NODE=1` 时 `electron.exe --test <文件或 glob>` 就是 Node 24.22.2 的测试运行器，直接运行 `.ts`，`node:sqlite` 可用。
+- 测试在开发用的 Node 上运行，Host 实际运行在 Electron 内嵌的 Node 上。两者是同一个版本（24.22.2，自带的 SQLite 都是 3.53.4，[为什么](development.md#需要的工具)），但不是同一份构建。所以依赖构建方式的地方有两道确认：`node:sqlite` 的测试用 `pnpm test:electron` 在 Electron 内嵌的 Node 上再跑一遍；功能在应用里实际走一遍。升级 Electron 时全部测试都这样跑一遍。`pnpm test:electron` 的做法实测过（Electron 45.3.2）：`ELECTRON_RUN_AS_NODE=1` 时 `electron.exe --test <文件或 glob>` 就是内嵌的那个 Node 的测试运行器，直接运行 `.ts`，`node:sqlite` 可用。
 - Node 不能直接运行 `.tsx`（不含 JSX 的 `.tsx` 也不行），带 JSX 的文件进不了测试。
 
 ## 替身
@@ -119,7 +119,7 @@ test("interrupted turn keeps the partial reply", () => {
 | 数据库 | 临时目录里的真实数据库文件 | 真实的 `storage` 插件从假平台拿到一个临时目录，在里面建 `sokami.db` 并执行真实的迁移。不用 `:memory:`：内存数据库不支持 WAL，而 `storage` 把读不回 `wal` 当作打开失败（[`storage` 的测试](../plugins/host/storage/README.md#测试)）。每个测试自己建库，不共用 |
 | 平台连接 | 测试里的假平台 | 主进程不在场。假平台给出临时目录作为路径，加解密用可逆的假实现；它只实现 `ctx.platform` 的接口，不模拟 Electron |
 | 时钟 | 把时间作为参数传入 | 纯逻辑不自己取“现在”；需要推进时间的测试用 `node:test` 的 `mock.timers` |
-| 磁盘上的目录 | 临时目录 | `mkdtemp` 建在系统临时目录下，测试结束时在 `t.after()` 里删除，不留残余 |
+| 磁盘上的目录 | 临时目录 | `mkdtemp` 建在系统临时目录下，测试结束时在 `t.after()` 里删除，不留残余（[临时目录的收尾](#临时目录的收尾)） |
 | GUI 与 Host 的连接 | 不替换，或用内存里的一对传输 | 测 RPC 处理时直接调用注册好的处理函数；测编解码和连接行为时用 `@sokami/rpc/testing` 的 `memoryTransportPair()` |
 | 桌面插件数据层用到的别的服务（`ctx.host`、`ctx.settings`、`ctx.native`、`ctx.shell`） | 测试里手写的对象，只实现被测代码用到的方法 | 桌面的数据层（`src/model.ts`、视图 store、命令的处理函数）不导入 Cordis，依赖从参数进来，所以测试直接传入假的依赖，不建 Cordis 上下文。假的 `host` 记下收到的请求、按测试的安排兑现或拒绝、能推送通知和触发 `onConnected`。下面“不手写一个假的 `ctx.sessions`”说的是 Host 一侧几个插件配合的测试，不约束这里 |
 
@@ -135,6 +135,13 @@ test("interrupted turn keeps the partial reply", () => {
 - 不留跳过的测试（`test.skip`、`todo`）而不说明原因和恢复的条件。
 
 自动化测试不覆盖组合的真实装配和构建产物：这两条入口由人工检查覆盖，见[开发](development.md#检查)表里“组合、插件的装配与生命周期”和“构建配置、依赖”两行。
+
+### 临时目录的收尾
+
+用了临时目录的测试，在同一个 `t.after()` 钩子里先关闭自己打开的东西（卸载插件、关闭文件或数据库），再删目录。
+
+- 一个测试的多个 `after` 钩子按登记的先后运行，先登记的“删目录”会跑在后登记的“卸载”之前。
+- Windows 上 `fs.rmSync` 删不掉里面有文件开着的目录，报 `ENOTEMPTY`（Node 24.22.2）。Node 26.13.1 删得掉：开发还用 Node 26 的时候，分开登记的写法在 `pnpm test` 里全部通过，只在 `pnpm test:electron` 里失败，Host `logger` 的测试就这样错过一次。
 
 ## 界面的人工检查
 

@@ -1,14 +1,14 @@
 # Android 应用
 
-Android 应用的位置：一个 Kotlin 应用，在手机本机启动同一份 Host，并承担[平台](../../docs/glossary.md)的角色。Android 排在 v0.6 之后（[路线图](../../docs/product/roadmap.md)），这个目录里只有这份说明，没有工程。
+Android 应用的位置：一个 Kotlin 应用，在手机本机承载同一份 Host，并承担[平台](../../docs/glossary.md)的角色。这个目录里只有这份说明，没有工程。Android 的阶段划分在[路线图](../../docs/product/roadmap.md)，第一步是探针。
 
 ## 进入 Android 阶段时这里放什么
 
-- Gradle 工程：应用模块、Host 的运行环境、与 Host 之间的两条连接（平台连接与 GUI 连接，[传输](../../docs/subsystems/protocol.md#传输)是 stdio）。
-- 平台连接的另一端：实现 `platform/credential/encrypt`、`platform/credential/decrypt`，接收 `host/startFailed`，发出 `host/shutdown`（[平台连接](../../docs/subsystems/protocol.md#平台连接)）。
+- Gradle 工程：应用模块、Host 的承载、与 Host 之间的两条连接（平台连接与 GUI 连接）。
+- 平台连接的另一端：实现 `platform/credential/encrypt`、`platform/credential/decrypt`，接收 `host/startFailed`，发出 `host/shutdown`（[平台连接](../../docs/subsystems/protocol.md#平台连接)）；提案里还把手机的系统能力作为工具提供给 Host。
 - 界面不在这里，在 [`plugins/android/`](../../plugins/android/README.md)。
 
-Host 是这个应用的子进程，运行在应用自带的 Linux 环境里（PRoot，不需要 Root）。进程模型、后台运行的限制，以及这个方案里没有运行过的前提，见 [Android 提案](../../.agents/notes/proposed/architecture/2026-11-16-android.md)。
+Host 怎样在手机上运行还没有定论。提案是 Node 直接跑在 Android 的原生环境里，作为子进程或嵌入应用进程，由探针二选一；它依赖一件没有验证过的事（一个带 `node:sqlite` 的 Bionic Node 构建）。定位、各项决定的状态和探针的内容见 [Android 提案](../../.agents/notes/proposed/architecture/2026-11-16-android.md)。
 
 ## 现在的设计为它保持的性质
 

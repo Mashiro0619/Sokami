@@ -104,7 +104,7 @@
 - 页面由卡片组成：一个分组一张卡片，卡片之间相隔 24px。分组有标题时，标题在卡片上方 8px 处。
 - 卡片里每项设置一行：行最小高 56px，内边距 16px；左边是名称和可选的一句说明，右边是控件，垂直居中、靠右；行与行之间有分隔线，分隔线左右各缩进 16px。
 - 需要较大编辑区域的内容（模型服务的表单）不用设置行，在卡片里直接排表单。
-- 卡片、设置行和行下方的错误用 [`@sokami/ui-desktop`](../../../packages/ui-desktop/README.md) 的组件，颜色、圆角、描边以它为准，各插件不各写一份。
+- 卡片、设置行和行下方的错误用 [`@sokami/ui-desktop`](../../../packages/ui-desktop/README.md) 的组件（`SettingGroup`、`SettingRow`、`RowError`），颜色、圆角、描边以它为准，各插件不各写一份。
 - 设置改了立即生效，没有“保存设置”按钮。表单类的对象（模型服务）例外，它们有自己的保存与取消。
 - 控件显示的是镜像里的值，经 `ctx.settings.source(key)` 生成的钩子读取。操作时调用注入的回调，回调里调用 `ctx.settings.set()`；界面不抢先显示新值，`settings/changed` 到达后控件随镜像改变。
 - 写入失败时，在发起它的那一行下方显示错误，保留到这个控件下一次写入成功或页面卸载。控件仍然显示镜像里的值，也就是失败之前的值。
@@ -421,11 +421,11 @@ export function createSettingsViewStore() {
 
 ## 验证过的行为
 
-读类型声明确认：界面栈探针的工作区里的 `lucide-react` 1.73.0 有 `Settings`、`ArrowLeft`、`Palette`、`Box`、`Info` 这五个图标。其余是设计，没有代码运行过。
+模型、视图 store 和两条命令有测试（见[测试](#测试)）。在构建后的应用里经调试协议操作过的（v0.1.0 W04）：`Ctrl+,` 打开设置视图，焦点落在目录的当前项上，工作台带 `inert`、侧栏开关禁用；`Esc` 回到工作台；点侧栏底部的“设置”同样打开；`settings/get` 取回之后页面才渲染；`view.shell.sidebarCollapsed` 写入后重启读回。目录的方向键、加载超过 300ms 的提示、读取失败的显示还没有在应用里看过。
 
 ## 测试
 
-模型（`src/model.ts`）不导入 React 也不导入 Cordis，依赖（`host`、记日志的函数）从参数进来；`src/service.ts` 的服务类把它接成 `ctx.settings`，并在 `define` 时把调用方的插件名（`this.ctx.fiber.name`）作为参数传给模型。模型用假的 `host` 在 `node --test` 里测：
+模型（`src/model.ts`）不导入 React 也不导入 Cordis，依赖（读、写两个请求和记日志的函数）从参数进来；`src/service.ts` 的服务类把它接成 `ctx.settings`，并在 `define` 时把调用方的插件名（`this.ctx.fiber.name`）作为参数传给模型。模型用假的 `host` 在 `node --test` 里测：
 
 - 读取：`status` 从 `"loading"` 到 `"ready"`；`"ready"` 之前任何键都是 `undefined`；Host 的键原样给出，Host 没有给出的键是 `undefined`。
 - `define`：三种失败；撤销之后 `get` 抛错；没有声明就使用时抛错。

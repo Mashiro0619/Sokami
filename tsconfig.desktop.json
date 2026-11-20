@@ -1,0 +1,17 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "types": ["vite/client"],
+    "jsx": "react-jsx"
+  },
+  "include": [
+    "apps/desktop/src/renderer",
+    "apps/desktop/src/shared/bridge.ts",
+    "plugins/desktop/*/src",
+    "profiles/desktop/desktop.ts",
+    "packages/ui-desktop/src",
+    "packages/store/src"
+  ],
+  "exclude": ["**/*.test.ts"]
+}

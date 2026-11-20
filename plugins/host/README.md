@@ -61,7 +61,7 @@
 | `logger` | — | — | `logs/host-<日期>.log` | `log/*` |
 | `storage` | `storage_migration` | — | `data/sokami.db` | — |
 | `settings` | `settings_entry` | — | — | `settings/*` |
-| `credentials` | — | — | `credentials/<凭据 ID>` | — |
+| `credentials` | — | — | `credentials/<所有者>/<凭据 ID>` | — |
 | `projects` | `projects_project` | — | — | `project/*` |
 | `models` | `models_provider`、`models_model` | `models.defaultModel`、`models.defaultReasoning` | — | `modelProvider/*`、`model/*` |
 | `model-pi-ai` | — | — | — | — |

@@ -1,0 +1,66 @@
+{
+  "name": "@sokami/app-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "out/main/index.js",
+  "description": "Sokami",
+  "author": "Mashiro",
+  "scripts": {
+    "dev": "electron-vite dev --watch",
+    "build": "electron-vite build",
+    "start": "electron .",
+    "package:win": "electron-vite build && electron-builder --win nsis --x64 --publish never"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "4.1.0",
+    "@sokami/app-host": "workspace:*",
+    "@sokami/contracts": "workspace:*",
+    "@sokami/desktop-connection": "workspace:*",
+    "@sokami/desktop-native": "workspace:*",
+    "@sokami/desktop-slots": "workspace:*",
+    "@sokami/host-platform": "workspace:*",
+    "@sokami/profile-desktop": "workspace:*",
+    "@sokami/rpc": "workspace:*",
+    "@sokami/ui-desktop": "workspace:*",
+    "@tailwindcss/vite": "4.3.5",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.0",
+    "electron": "45.3.2",
+    "electron-builder": "26.18.0",
+    "electron-vite": "6.0.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "tailwindcss": "4.3.5",
+    "vite": "8.3.8",
+    "zod": "4.6.7"
+  },
+  "build": {
+    "appId": "com.mashiro.sokami",
+    "productName": "Sokami",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "out/**"
+    ],
+    "electronDist": "../../node_modules/electron/dist",
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "npmRebuild": false
+  }
+}

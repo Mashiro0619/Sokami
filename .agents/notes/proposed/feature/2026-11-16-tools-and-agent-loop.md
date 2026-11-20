@@ -358,7 +358,7 @@ interface QueuedMessage { id: QueuedMessageId; text: string; mode: "turn" | "ste
 | 恢复时区分“尚未开始”与“执行结果待核对” | 保留 | 即 `not_started` 与 `unknown`，由有没有 `tool.call` 区分 |
 | 应用引擎与工程工具的环境分开，Host 从固定路径启动 | 保留 | 落在 `shell` 的环境变量规则上 |
 | Windows 直接使用选择的工程目录 | 保留 | `exec.cwd` 是工程路径 |
-| Android 的 PRoot 运行链、前台服务 | 不在本提案 | 属于 Android 版本的设计 |
+| Android 上 Host 的运行方式、前台服务 | 不在本提案 | 属于 Android 版本的设计 |
 
 ## 参考实现
 

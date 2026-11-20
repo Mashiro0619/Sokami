@@ -1,0 +1,429 @@
+// Tests for the data layer of the desktop plugin `shell`: the sidebar's modes, the views, the banner and the restart.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { ConnectionState } from "@sokami/desktop-connection";
+import { CONNECTION_CLOSED, RpcError } from "@sokami/rpc";
+import { createStore } from "@sokami/store";
+import { bannerOf } from "./banner.ts";
+import { createShellModel, sidebarMode } from "./model.ts";
+import { createRestartControl } from "./restart.ts";
+import { createSidebarPersistence } from "./settings.ts";
+import { clampSidebarWidth, createShellViewStore } from "./view-store.ts";
+
+function setup(narrowAtStart = false) {
+  const narrow = createStore(narrowAtStart);
+  const store = createShellViewStore();
+  const model = createShellModel({ narrow, store });
+  return { narrow, store, model };
+}
+
+function count(source: { subscribe(listener: () => void): () => void }): { readonly calls: number } {
+  const counter = { calls: 0 };
+  source.subscribe(() => {
+    counter.calls += 1;
+  });
+  return counter;
+}
+
+test("the sidebar's mode: the four rows of the narrow-window table", () => {
+  assert.equal(sidebarMode(false, false, false), "docked");
+  assert.equal(sidebarMode(false, true, false), "hidden");
+  assert.equal(sidebarMode(true, false, false), "hidden");
+  assert.equal(sidebarMode(true, true, false), "hidden");
+  assert.equal(sidebarMode(true, false, true), "overlay");
+  assert.equal(sidebarMode(true, true, true), "overlay");
+  // The overlay switch means nothing in a wide window.
+  assert.equal(sidebarMode(false, false, true), "docked");
+});
+
+test("crossing the threshold closes the overlay and keeps the saved choice", () => {
+  const { narrow, store, model } = setup();
+  store.actions.setSidebarCollapsed(true);
+  narrow.set(true);
+  model.toggleSidebar();
+  assert.equal(store.getSnapshot().overlayOpen, true);
+  narrow.set(false);
+  assert.deepEqual(
+    { open: store.getSnapshot().overlayOpen, collapsed: store.getSnapshot().sidebarCollapsed },
+    { open: false, collapsed: true },
+  );
+  store.actions.setOverlayOpen(true);
+  narrow.set(true);
+  assert.equal(store.getSnapshot().overlayOpen, false);
+  assert.equal(store.getSnapshot().sidebarCollapsed, true);
+});
+
+test("toggleSidebar changes the saved choice in a wide window and only the overlay in a narrow one", () => {
+  const { narrow, store, model } = setup();
+  model.toggleSidebar();
+  assert.deepEqual(
+    { collapsed: store.getSnapshot().sidebarCollapsed, open: store.getSnapshot().overlayOpen },
+    { collapsed: true, open: false },
+  );
+  model.toggleSidebar();
+  assert.equal(store.getSnapshot().sidebarCollapsed, false);
+  narrow.set(true);
+  model.toggleSidebar();
+  assert.deepEqual(
+    { collapsed: store.getSnapshot().sidebarCollapsed, open: store.getSnapshot().overlayOpen },
+    { collapsed: false, open: true },
+  );
+  model.toggleSidebar();
+  assert.equal(store.getSnapshot().overlayOpen, false);
+});
+
+test("the width is limited to the range and rounded; the same width changes nothing", () => {
+  assert.equal(clampSidebarWidth(100), 200);
+  assert.equal(clampSidebarWidth(999), 420);
+  assert.equal(clampSidebarWidth(300.6), 301);
+  const { store } = setup();
+  const changes = count(store);
+  store.actions.setSidebarWidth(260);
+  store.actions.setSidebarWidth(260.2);
+  assert.equal(changes.calls, 0);
+  store.actions.setSidebarWidth(1000);
+  assert.equal(store.getSnapshot().sidebarWidth, 420);
+  assert.equal(changes.calls, 1);
+});
+
+test("showView: the same view does not notify; leaving the workbench closes the overlay", () => {
+  const { narrow, store, model } = setup(true);
+  const changes = count(model.view);
+  model.showView("workbench");
+  assert.equal(changes.calls, 0);
+  model.toggleSidebar();
+  assert.equal(store.getSnapshot().overlayOpen, true);
+  model.showView("settings");
+  assert.equal(model.view.getSnapshot(), "settings");
+  assert.equal(store.getSnapshot().overlayOpen, false);
+  assert.equal(changes.calls, 1);
+  model.showView("settings");
+  assert.equal(changes.calls, 1);
+  model.showView("workbench");
+  assert.equal(changes.calls, 2);
+  assert.equal(narrow.getSnapshot(), true);
+});
+
+test("dismissSidebar does nothing unless the overlay is open, and is one function", () => {
+  const { narrow, store, model } = setup();
+  const changes = count(store);
+  const dismiss = model.dismissSidebar;
+  dismiss();
+  assert.equal(changes.calls, 0);
+  narrow.set(true);
+  dismiss();
+  assert.equal(changes.calls, 0);
+  model.toggleSidebar();
+  dismiss();
+  assert.equal(store.getSnapshot().overlayOpen, false);
+  assert.equal(changes.calls, 2);
+  assert.equal(model.dismissSidebar, dismiss);
+});
+
+test("sidebarVisible: the saved choice in a wide window, the overlay in a narrow one; silent when unchanged", () => {
+  const { narrow, store, model } = setup();
+  const changes = count(model.sidebarVisible);
+  assert.equal(model.sidebarVisible.getSnapshot(), true);
+  store.actions.setSidebarWidth(300);
+  assert.equal(changes.calls, 0);
+  store.actions.setSidebarCollapsed(true);
+  assert.equal(model.sidebarVisible.getSnapshot(), false);
+  narrow.set(true);
+  assert.equal(model.sidebarVisible.getSnapshot(), false);
+  assert.equal(changes.calls, 1);
+  model.toggleSidebar();
+  assert.equal(model.sidebarVisible.getSnapshot(), true);
+  // The top-level view does not change it, except that leaving the workbench closes the overlay.
+  store.actions.setOverlayOpen(false);
+  narrow.set(false);
+  store.actions.setSidebarCollapsed(false);
+  const before = changes.calls;
+  model.showView("settings");
+  assert.equal(model.sidebarVisible.getSnapshot(), true);
+  assert.equal(changes.calls, before);
+
+  model.dispose();
+  store.actions.setSidebarCollapsed(true);
+  assert.equal(model.sidebarVisible.getSnapshot(), true);
+});
+
+const exited: ConnectionState = { state: "disconnected", reason: { kind: "host_exited", code: 1 } };
+const startFailed: ConnectionState = {
+  state: "disconnected",
+  reason: {
+    kind: "host_exited",
+    code: 3,
+    failure: { kind: "assembly", message: "cannot open the log file" },
+  },
+};
+
+test("the banner: every row of the table", () => {
+  assert.equal(bannerOf({ state: "connected" }, "idle", null), null);
+  assert.deepEqual(bannerOf(exited, "idle", null), {
+    tone: "error",
+    title: "shell.connection.hostExitedTitle",
+    body: "shell.connection.hostExitedBody",
+    detail: null,
+    exitCode: 1,
+    action: "restart",
+    busy: false,
+  });
+  assert.deepEqual(
+    bannerOf({ state: "disconnected", reason: { kind: "host_exited", code: null } }, "idle", null)?.exitCode,
+    null,
+  );
+  assert.deepEqual(bannerOf(startFailed, "idle", null), {
+    tone: "error",
+    title: "shell.connection.startFailedTitle",
+    body: "shell.connection.startFailedBody",
+    detail: "cannot open the log file",
+    exitCode: 3,
+    action: "restart",
+    busy: false,
+  });
+  // Pending: the same row, with the button disabled.
+  assert.deepEqual(bannerOf(exited, "pending", null), { ...bannerOf(exited, "idle", null), busy: true });
+  assert.deepEqual(bannerOf(startFailed, "pending", null), { ...bannerOf(startFailed, "idle", null), busy: true });
+  assert.deepEqual(bannerOf(startFailed, "failed", "spawn failed"), {
+    tone: "error",
+    title: "shell.connection.restartFailedTitle",
+    body: "shell.connection.restartFailedBody",
+    detail: "spawn failed",
+    exitCode: null,
+    action: "restart",
+    busy: false,
+  });
+  for (const restart of ["idle", "pending", "failed"] as const) {
+    assert.deepEqual(bannerOf({ state: "reconnecting" }, restart, "x"), {
+      tone: "progress",
+      title: "shell.connection.reconnecting",
+      body: null,
+      detail: null,
+      exitCode: null,
+      action: null,
+      busy: false,
+    });
+  }
+  assert.deepEqual(bannerOf({ state: "disconnected", reason: { kind: "connection_closed" } }, "idle", null), {
+    tone: "error",
+    title: "shell.connection.closedTitle",
+    body: "shell.connection.closedBody",
+    detail: null,
+    exitCode: null,
+    action: "reload",
+    busy: false,
+  });
+  const refused: ConnectionState = {
+    state: "disconnected",
+    reason: { kind: "handshake_failed", code: "protocol.version_mismatch", message: "host is newer" },
+  };
+  assert.deepEqual(bannerOf(refused, "idle", null), {
+    tone: "error",
+    title: "shell.connection.handshakeFailedTitle",
+    body: "shell.connection.handshakeFailedBody",
+    detail: "protocol.version_mismatch\nhost is newer",
+    exitCode: null,
+    action: "reload",
+    busy: false,
+  });
+  assert.equal(
+    bannerOf({ state: "disconnected", reason: { kind: "handshake_failed", message: "no answer" } }, "idle", null)
+      ?.detail,
+    "no answer",
+  );
+});
+
+function restartSetup(initial: ConnectionState = exited) {
+  const connection = createStore<ConnectionState>(initial);
+  const store = createShellViewStore();
+  const errors: { message: string; fields: Record<string, unknown> }[] = [];
+  const calls: { resolve(): void; reject(error: unknown): void }[] = [];
+  const control = createRestartControl({
+    store,
+    connection,
+    restart: () =>
+      new Promise<void>((resolve, reject) => {
+        calls.push({ resolve, reject });
+      }),
+    logError: (message, fields) => errors.push({ message, fields }),
+  });
+  const state = () => ({ restart: store.getSnapshot().restart, error: store.getSnapshot().restartError });
+  return { connection, control, calls, errors, state };
+}
+
+const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+test("restart: pending after the click, one call only, failed after a rejection", async () => {
+  const { control, calls, errors, state } = restartSetup();
+  control.request();
+  assert.deepEqual(state(), { restart: "pending", error: null });
+  control.request();
+  assert.equal(calls.length, 1);
+  const error = new Error("spawn failed");
+  calls[0]?.reject(error);
+  await settle();
+  assert.deepEqual(state(), { restart: "failed", error: "spawn failed" });
+  assert.deepEqual(errors, [{ message: "host restart failed", fields: { error } }]);
+  // Failed is not pending: the button works again.
+  control.request();
+  assert.equal(calls.length, 2);
+  assert.deepEqual(state(), { restart: "pending", error: null });
+});
+
+test("restart: a new connection snapshot puts it back to idle; a late rejection is ignored", async () => {
+  const { connection, control, calls, errors, state } = restartSetup();
+  control.request();
+  connection.set({ state: "reconnecting" });
+  assert.deepEqual(state(), { restart: "idle", error: null });
+  calls[0]?.reject(new Error("late"));
+  await settle();
+  assert.deepEqual(state(), { restart: "idle", error: null });
+  assert.deepEqual(errors, []);
+
+  // A fulfilled restart changes nothing by itself.
+  connection.set(exited);
+  control.request();
+  calls[1]?.resolve();
+  await settle();
+  assert.deepEqual(state(), { restart: "pending", error: null });
+
+  // A rejection from before the latest snapshot does not touch a newer request.
+  connection.set({ ...exited });
+  control.request();
+  calls[1]?.reject(new Error("older"));
+  await settle();
+  assert.deepEqual(state(), { restart: "pending", error: null });
+});
+
+test("restart: only when the Host has exited", () => {
+  for (const snapshot of [
+    { state: "connected" },
+    { state: "reconnecting" },
+    { state: "disconnected", reason: { kind: "connection_closed" } },
+    { state: "disconnected", reason: { kind: "handshake_failed", message: "no" } },
+  ] satisfies ConnectionState[]) {
+    const { control, calls, state } = restartSetup(snapshot);
+    control.request();
+    assert.equal(calls.length, 0);
+    assert.deepEqual(state(), { restart: "idle", error: null });
+  }
+  const { connection, control, calls } = restartSetup();
+  control.dispose();
+  control.request();
+  connection.set({ state: "reconnecting" });
+  assert.equal(calls.length, 1);
+});
+
+function persistenceSetup() {
+  const store = createShellViewStore();
+  const width = createStore<number | undefined>(undefined);
+  const collapsed = createStore<boolean | undefined>(undefined);
+  const writes: { key: string; value: unknown }[] = [];
+  const warnings: { message: string; fields: Record<string, unknown> }[] = [];
+  /** What the next write does; `undefined` fulfils it. */
+  const outcome: { error: unknown } = { error: undefined };
+  const saved = <T>(key: string, source: typeof width | typeof collapsed) => ({
+    key,
+    source: source as ReturnType<typeof createStore<T | undefined>>,
+    write: (value: T): Promise<void> => {
+      writes.push({ key, value });
+      return outcome.error === undefined ? Promise.resolve() : Promise.reject(outcome.error);
+    },
+  });
+  const undo = createSidebarPersistence({
+    store,
+    width: saved<number>("view.shell.sidebarWidth", width),
+    collapsed: saved<boolean>("view.shell.sidebarCollapsed", collapsed),
+    logWarn: (message, fields) => warnings.push({ message, fields }),
+  });
+  return { store, width, collapsed, writes, warnings, outcome, undo };
+}
+
+test("saved values are applied once when they arrive, without being written back", () => {
+  const { store, width, collapsed, writes } = persistenceSetup();
+  width.set(320);
+  collapsed.set(true);
+  assert.deepEqual(
+    { width: store.getSnapshot().sidebarWidth, collapsed: store.getSnapshot().sidebarCollapsed },
+    { width: 320, collapsed: true },
+  );
+  assert.deepEqual(writes, []);
+  // Later changes of the keys (a reread, the echo of an own write) are not applied.
+  width.set(400);
+  collapsed.set(false);
+  assert.deepEqual(
+    { width: store.getSnapshot().sidebarWidth, collapsed: store.getSnapshot().sidebarCollapsed },
+    { width: 320, collapsed: true },
+  );
+});
+
+test("a value already there when the saving starts is applied at once", () => {
+  const store = createShellViewStore();
+  const writes: unknown[] = [];
+  createSidebarPersistence({
+    store,
+    width: { key: "w", source: createStore<number | undefined>(300), write: async (value) => void writes.push(value) },
+    collapsed: {
+      key: "c",
+      source: createStore<boolean | undefined>(false),
+      write: async (value) => void writes.push(value),
+    },
+    logWarn: () => {},
+  });
+  assert.equal(store.getSnapshot().sidebarWidth, 300);
+  assert.deepEqual(writes, []);
+});
+
+test("what the user changed before the saved value arrived is kept and written back", () => {
+  const { store, width, collapsed, writes } = persistenceSetup();
+  store.actions.setSidebarWidth(280);
+  assert.deepEqual(writes, []);
+  width.set(320);
+  collapsed.set(true);
+  assert.equal(store.getSnapshot().sidebarWidth, 280);
+  assert.equal(store.getSnapshot().sidebarCollapsed, true);
+  assert.deepEqual(writes, [{ key: "view.shell.sidebarWidth", value: 280 }]);
+});
+
+test("after the saved values arrived, each change is written once; the same value is not", () => {
+  const { store, width, collapsed, writes } = persistenceSetup();
+  width.set(260);
+  collapsed.set(false);
+  store.actions.setSidebarWidth(300);
+  store.actions.setSidebarWidth(300);
+  store.actions.setSidebarCollapsed(true);
+  // Fields that are not saved do not write.
+  store.actions.setOverlayOpen(true);
+  store.actions.setRestart("pending", null);
+  assert.deepEqual(writes, [
+    { key: "view.shell.sidebarWidth", value: 300 },
+    { key: "view.shell.sidebarCollapsed", value: true },
+  ]);
+});
+
+test("a failed write keeps the store; connection_closed is silent, anything else is one warning", async () => {
+  const { store, width, collapsed, writes, warnings, outcome, undo } = persistenceSetup();
+  width.set(260);
+  collapsed.set(false);
+  outcome.error = new RpcError(-32000, "closed", { code: CONNECTION_CLOSED });
+  store.actions.setSidebarWidth(300);
+  await settle();
+  assert.equal(store.getSnapshot().sidebarWidth, 300);
+  assert.deepEqual(warnings, []);
+  outcome.error = new RpcError(-32000, "bad", { code: "settings.invalid_value" });
+  store.actions.setSidebarCollapsed(true);
+  await settle();
+  assert.equal(store.getSnapshot().sidebarCollapsed, true);
+  assert.deepEqual(warnings, [
+    {
+      message: "sidebar state not saved",
+      fields: { key: "view.shell.sidebarCollapsed", code: "settings.invalid_value" },
+    },
+  ]);
+  // The failed write is not retried; undone, nothing is written any more.
+  assert.equal(writes.length, 2);
+  undo();
+  store.actions.setSidebarWidth(400);
+  assert.equal(writes.length, 2);
+});

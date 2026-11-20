@@ -47,7 +47,7 @@ export interface Commands {
 
 `src/index.ts` 用声明合并把 `commands: Commands` 加到 `@deepseek-ai/cordis` 的 `Context` 上。三个方法只在 `apply` 和它闭包里的函数中使用；组件执行命令靠注入的回调，读命令状态靠注入的源。
 
-上面的类型和下面 `CommandMap` 的用法在 TypeScript 7.0.2 的 `strict` 下做过类型检查，包括这些反例都报错：没有登记的 ID、参数类型不对、必填的参数没给、参数不能省略的命令带 `keys`、不存在的标题键。注册表、执行与分发的运行时行为是设计上的规定。
+上面的类型和下面 `CommandMap` 的用法在 TypeScript 7.0.2 的 `strict` 下做过类型检查，包括这些反例都报错：没有登记的 ID、参数类型不对、必填的参数没给、参数不能省略的命令带 `keys`、不存在的标题键。
 
 ### CommandMap
 
@@ -340,6 +340,8 @@ export const Config = z.strictObject({});
 - `register`：重复的 `id`；撤销后同一个 `id` 可以再注册。
 
 `window` 上的监听与“可编辑控件”“模态对话框”的判断依赖 DOM，人工操作检查。
+
+源码的分工：`src/keys.ts`（键位的解析、保留的键位、`keyFromEvent`）、`src/dispatch.ts`（分发的判定）、`src/core.ts`（注册表、`run`、`state()`），三者都不接触 DOM；`src/index.ts` 是服务和 `window` 上的监听。
 
 ## 限制与后续
 

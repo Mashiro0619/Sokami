@@ -37,6 +37,7 @@ apps/desktop/
       security.ts            页面自己的源、协议的处理函数、导航与权限的处理
       host-process.ts        启动、监管、结束 Host
       platform.ts            平台连接在主进程的一端
+      profile-patch.ts       读 profile.patch.json，把读不懂的情况变成启动失败的报告
       ipc.ts                 ipcMain 的处理函数：来源核对、参数校验
       strings.ts             系统对话框用的文案
     preload/
@@ -60,7 +61,7 @@ apps/desktop/
 
 - 主进程不 import 任何插件的运行时代码，也不 import 桌面插件的类型：桌面插件的源码用到 DOM，进不了 Host 那个 TypeScript 程序。IPC 上往返的类型因此写在 `src/shared/ipc.ts`：一张通道表，主进程的处理函数和 preload 的调用都按它标注。
 - preload 是两边类型相遇的地方：它用 `ipc.ts` 的通道表调用 `ipcRenderer.invoke`，再把结果组装成 `bridge.ts` 的 `SokamiBridge`（其中的 `NativeBridge`、`ConnectionBridge` 由两个桌面插件导出）。通道表里的类型与插件导出的类型不相容时，preload 这一个文件编译不过。`HostStatus` 就是这样在 `ipc.ts` 里按 [`connection` 的定义](../../plugins/desktop/connection/README.md)再写一遍并由编译器保证一致的。
-- preload 经包根 `import type` 这两个桌面插件，它们的源码随之进入 preload 的 TypeScript 程序（库只有 `ES2024` 与 `DOM`）。实现时确认它们能在这个程序里通过检查；不能时把两个桥的类型移到各自包的一个只有类型的子路径。
+- preload 经包根 `import type` 这两个桌面插件，它们的源码随之进入 preload 的 TypeScript 程序（库只有 `ES2024` 与 `DOM`）。它们在这个程序里通过检查（`tsconfig.preload.json`，`pnpm typecheck` 的第四步）。
 
 ```ts
 // 示意：src/shared/ipc.ts（节选）
@@ -104,7 +105,7 @@ export interface IpcEvents {
 9. [启动 Host](#host-进程)。
 10. [建窗口](#窗口)并加载页面，`ready-to-show` 时显示。
 
-- 第 2 步排在第 3 步之前：单实例锁按 `userData` 目录区分，所以用不同的 `SOKAMI_DATA_DIR` 可以同时运行两套数据，同一个根目录则只有一个实例（[目录的规则](../../docs/subsystems/storage.md#目录)）。这一点取自 Chromium 的实现方式，实现时在真机上确认：两个根目录能同时运行，同一个根目录的第二个实例唤起第一个的窗口。
+- 第 2 步排在第 3 步之前：单实例锁按 `userData` 目录区分，所以用不同的 `SOKAMI_DATA_DIR` 可以同时运行两套数据，同一个根目录则只有一个实例（[目录的规则](../../docs/subsystems/storage.md#目录)）。在应用里确认过：两个根目录同时运行；对同一个根目录再启动一次，第二个进程在约 0.15 秒内以 `0` 退出，已经最小化的第一个窗口恢复并回到前台。
 - 第 9 步排在第 10 步之前，两者不互相等待：窗口出现时 Host 通常还在装配，页面显示启动视图。
 - `profile.patch.json` 只在第 7 步读这一次。`host` 一段放进启动 Host 的消息，`desktop` 一段留在内存里等页面经 `profilePatch()` 取走。改了补丁要重新打开应用才生效（[用户补丁](../../profiles/README.md#用户补丁)）。
 
@@ -118,7 +119,7 @@ export interface IpcEvents {
 | `profile.patch.json` 不存在 | 没有补丁：两段都是 `{}` |
 | `profile.patch.json` 读不出来（`ENOENT` 之外的错误）或 `parseProfilePatch` 抛 `profile.invalid` | 记 `error`（`profile patch invalid`）。不启动 Host，Host 的状态从一开始就是 `{ state: "exited", code: null, failure: { kind: "profile", message, path } }`；窗口照常出现，页面据此显示[启动失败视图](#启动视图与启动失败视图) |
 | `window-state.json` 读不懂 | 当作没有这个文件，记 `warn`（`window state invalid`） |
-| 页面加载失败：主框架的 `did-fail-load`、`loadURL` 被拒绝、`preload-error` | 记 `error`，系统错误对话框，确认后按[退出](#退出)的流程结束 |
+| 页面加载失败：主框架的 `did-fail-load`、`loadURL` 被拒绝、`preload-error` | 记 `error`，系统错误对话框，确认后按[退出](#退出)的流程结束。错误码 `-3`（这次加载被重新加载或新的导航取代）不算失败 |
 
 ### 数据根目录
 
@@ -140,7 +141,7 @@ export interface IpcEvents {
 v0.1 只有一个窗口，关闭它即退出应用。退出的流程由 `before-quit` 统一处理，不论起因是关窗口、`Alt+F4` 还是出错后的退出。
 
 1. 窗口的 `close` 事件里把窗口状态写盘（[window-state.json](#window-statejson)），窗口随即关闭。`window-all-closed` 里调用 `app.quit()`。
-2. `before-quit`：Host 的状态不是 `exited` 时 `event.preventDefault()`，按[结束 Host](#结束与重新启动)的步骤让它收尾。
+2. `before-quit`：`event.preventDefault()`，窗口还在时先 `hide()`，再按[结束 Host](#结束与重新启动)的步骤让它收尾。不是由关窗口引起的退出（页面加载失败、渲染进程崩溃后选“退出”）这时窗口还开着，隐藏之后用户看不到页面对 Host 消失的反应；窗口在随后的退出里关闭并保存状态。
 3. Host 退出后记 `main exiting`，再调用一次 `app.quit()`。
 
 - 窗口先消失，主进程最多再停留 `HOST_SHUTDOWN_TIMEOUT_MS`（10000 毫秒）等 Host 收尾。
@@ -191,6 +192,7 @@ v0.1 只有一个窗口，关闭它即退出应用。退出的流程由 `before-
 - `WINDOW_COLORS` 是主进程里的常量：`light` 与 `dark` 各有 `background`、`symbol` 两个 `#rrggbb`。它们等于 [`@sokami/ui-desktop`](../../packages/ui-desktop/README.md#颜色) 的令牌 `--sidebar`（`background`）与 `--sidebar-foreground`（`symbol`）在两种主题下的值：浅色 `#f3f3f3`、`#1a1a1a`，深色 `#111111`、`#ededed`。主进程读不到 CSS 变量，所以这里有一份副本；一个针对性测试从样式源文件 `packages/ui-desktop/src/styles/theme.css` 里取出这两个令牌，与这组常量比较，改了令牌而没改常量时测试失败。
 - 版本号取 `app.getVersion()`。两个启动参数分开传，不传一段 JSON：命令行参数里的引号在 Windows 上会被改写。
 - 建窗口前检查保存的位置还在不在屏幕上，规则见 [window-state.json](#window-statejson)。
+- 窗口建出来之后立刻核对并校正大小与位置（`applyBounds`）。实测（Electron 45.3.2，显示缩放 125%）：`titleBarStyle: "hidden"` 的窗口按 1000 × 700 创建，得到的是 1006 × 707，`setBounds` 也有 2 像素的偏差；不校正时每次启动窗口都比上一次大几个像素。校正是按上一次的偏差反向调整再设一次，最多四次；最小尺寸或屏幕让窗口到不了要求的大小时停下，用实际得到的。
 
 ### 标题栏与菜单
 
@@ -224,8 +226,8 @@ v0.1 不显示菜单栏。主进程仍然用 `Menu.setApplicationMenu` 设置一
 
 - 打包后的应用不读 `ELECTRON_RENDERER_URL`：窗口只加载随应用打包的页面。
 - `sokami` 协议的处理函数只提供 `path.join(import.meta.dirname, "../renderer")` 之内的文件，规则见[页面来源](../../docs/subsystems/security.md#页面来源)。主进程判断“页面自己的源”的函数只有一个，导航的处理、权限的处理、IPC 的来源核对都调用它。
-- 从 `sokami://app/` 加载是设计上的决定，没有在 Electron 上运行过：探针用的是 `loadFile`。实现的第一步就确认页面能从它加载、`location.origin` 是 `sokami://app`、内容安全策略的 `'self'` 与转交端口时的 `targetOrigin` 按它生效。确认不成立时退回 `loadFile(path.join(import.meta.dirname, "../renderer/index.html"))`，并在同一次改动里改[安全页](../../docs/subsystems/security.md#页面来源)。
-- `index.html` 里写的是完整的[内容安全策略](../../docs/subsystems/security.md#内容安全策略)。开发服务器给出的页面由构建配置替换成为热更新放宽的版本，放宽的项在建立工程时确认并记进安全页；放宽的版本不进入构建产物。
+- 从 `sokami://app/` 加载在构建产物和打包后的应用里都运行过：`location.origin` 是 `sokami://app`，内容安全策略的 `'self'` 按它生效（脚本与样式加载，对别的主机名 `sokami://other/` 的请求被拦下），转交端口时的 `targetOrigin` 按它生效（握手完成）。
+- `index.html` 里写的是完整的[内容安全策略](../../docs/subsystems/security.md#内容安全策略)。开发服务器给出的页面由 `electron.vite.config.ts` 里的一个只在 `serve` 时生效的插件改写，放宽一项：`script-src` 加 `'unsafe-inline'`（`@vitejs/plugin-react` 的热更新要往页面里插一段内联脚本）。放宽的版本不进入构建产物。
 
 ## window-state.json
 
@@ -285,7 +287,7 @@ v0.1 不显示菜单栏。主进程仍然用 `Menu.setApplicationMenu` 设置一
 - `fork` 之后立刻 `postMessage`，不等 `spawn`：消息会排队到子进程起来。探针里就是这样交付端口的。
 - 未打包运行时 Host 的标准输出直接接到主进程的标准输出（`inherit`），Host 入口把日志以可读文本写到那里（[开发时的标准输出](../host/README.md#开发时的标准输出)）。打包后 Host 不写标准输出。
 - Host 的标准错误总是 `pipe`：主进程每收到一块数据，记一条 `warn`（`host stderr`，字段 `{ text }`，超过 8192 个字符时截断）。Host 入口因未捕获的异常退出之前写的错误就在这里（[未捕获的异常](../host/README.md#未捕获的异常)）。
-- 探针用的是 `stdio: "inherit"`。数组形式、以及标准错误的内容先于 `exit` 事件到达，实现时确认。
+- `stdio` 的数组形式在应用里运行过：未打包时 Host 的日志出现在启动应用的终端里，打包后标准输出没有内容。标准错误的内容先于 `exit` 事件到达这一点没有运行过：W01 里没有让 Host 入口因未捕获的异常退出的场景。
 
 ### 状态
 
@@ -330,6 +332,18 @@ Host 意外退出（不是主进程结束它的）时：记 `error`（`host exit
 - 重新启动之后页面不重新加载：`connection` 看到 `running` 再调用一次 `host.connect()`，在新端口上重新握手。
 - 重新启动不重新读 `profile.patch.json`。
 
+强制重新启动由启动失败视图调用 `forceRestartHost()` 触发，只用在一种情况：Host 进程在运行但不回应（装配卡住，握手等不到结果）。这时 `host.restart()` 什么也不做，只重新加载页面等到的还是同一个进程。
+
+| 调用时的情况 | 主进程做什么 | 调用的结果 |
+|---|---|---|
+| 状态是 `starting` 或 `running` | 记 `warn`（`host restart forced`，字段 `{ state }`），按上面结束 Host 的四步结束它（最长等 `HOST_SHUTDOWN_TIMEOUT_MS`），再按[启动](#启动)的三步启动新的 | 新进程的 `starting` 报告之后兑现 |
+| 状态是 `exited` | 直接启动新的 | 同上 |
+| 应用正在退出；或者主进程读不懂补丁而没有启动过 Host | 不做任何事 | 立即兑现 |
+| `fork` 抛出异常 | 记 `error`（`host fork failed`） | 以这个错误拒绝 |
+
+- 进行中的强制重新启动只有一次：这期间再次调用得到同一个 Promise。
+- 它不在 `ConnectionBridge` 里：工作台里重新启动的只有已经退出的 Host，运行中的 Host 上可能有没结束的轮次，界面没有理由结束它。
+
 ## 平台连接
 
 主进程是[平台连接](../../docs/subsystems/protocol.md#平台连接)的平台一端，代码在 `src/main/platform.ts`。它用 `@sokami/rpc/node` 的 `createConnection(portTransport(port2), { onRequest, onNotification })` 在留下的那个端口上建立连接，消息的类型 `import type` 自 [`@sokami/host-platform/protocol`](../../plugins/host/platform/README.md#协议)。平台连接没有握手。
@@ -341,11 +355,12 @@ Host 意外退出（不是主进程结束它的）时：记 `error`（`host exit
 | 通知 `host/startFailed` | 按 `StartFailure` 的形状校验 | 见[结束与重新启动](#结束与重新启动) | 通不过校验时记 `error`，按没有 `failure` 的启动失败处理：照样结束这个 Host |
 | 请求 `host/shutdown`（主进程发出） | — | 见[结束与重新启动](#结束与重新启动) | — |
 
-- 每个请求先调用 `safeStorage.isAsyncEncryptionAvailable()`，为假时直接返回 `platform.encryption_unavailable`。
+- 每个请求先校验参数，再调用 `safeStorage.isAsyncEncryptionAvailable()`，为假（或它自己抛错）时返回 `platform.encryption_unavailable`。`safeStorage` 经 `createHostSupervisor` 的 `crypto` 选项传入，类型是 `CredentialCrypto`（用到的三个方法），测试传假的。
+- 返回给 Host 的错误只有固定的一句英文和 `data.code`，不带 `safeStorage` 抛出的原文。
 - 参数通不过校验返回 `-32602`；不认识的方法返回 `-32601`。
 - 主进程是无状态的：不缓存明文，不保存密文，不落盘。明文和密文都不进日志；失败时记一条 `warn`（`platform request failed`，字段 `{ method, code }`）。
 - 平台连接的端口只交给 Host 进程，页面拿不到；主进程不经它调用 Host 的业务方法（[主进程与 Host](../../docs/subsystems/security.md#主进程与-host)）。
-- `safeStorage` 的异步加解密往返在探针里运行过。`shouldReEncrypt` 为真的情况没有遇到过，Host 一侧的处理见 [`credentials`](../../plugins/host/credentials/README.md)。
+- `safeStorage` 的异步加解密往返在构建出的应用里运行过（v0.1.0 W03：经 Host 的 `credentials` 存入、重启后读出）。`shouldReEncrypt` 为真的情况没有遇到过，Host 一侧的处理见 [`credentials`](../../plugins/host/credentials/README.md)。
 
 ## preload 接口
 
@@ -360,24 +375,26 @@ export interface SokamiBridge {
   readonly boot: { readonly appVersion: string; readonly theme: "light" | "dark" };
   profilePatch(): Promise<unknown>;
   reportStartupFailure(report: { reason: string; details: string }): Promise<void>;
+  forceRestartHost(): Promise<void>;
   readonly host: ConnectionBridge;
   readonly native: NativeBridge;
 }
 ```
 
-五个成员：
+六个成员：
 
 | 成员 | 内容 | 谁用 |
 |---|---|---|
 | `boot` | 同步可读的启动数据：应用版本、上次的明暗 | 渲染入口 |
 | `profilePatch()` | 用户补丁里 `desktop` 一段 | 渲染入口 |
 | `reportStartupFailure(report)` | 把启动失败视图显示的原因与详情交给主进程写进它的日志 | 渲染入口 |
+| `forceRestartHost()` | 结束不回应的 Host 并启动新的 | 渲染入口（启动失败视图的“重试”） |
 | `host` | GUI 连接的端口、Host 进程的状态、重新启动。类型是 [`ConnectionBridge`](../../plugins/desktop/connection/README.md) | 桌面插件 `connection` |
 | `native` | 需要窗口的系统能力。类型是 [`NativeBridge`](../../plugins/desktop/native/README.md) | 桌面插件 `native` |
 
 preload 一侧的规则（总的规则在[安全页](../../docs/subsystems/security.md#preload-接口)）：
 
-- `boot` 在 preload 加载时从 `process.argv` 里读出 `--sokami-app-version=` 与 `--sokami-theme=` 两个参数。缺少任何一个，或 `--sokami-theme` 的值不是 `light`、`dark`，preload 抛错：主进程收到 `preload-error`，按页面加载失败处理。沙箱里的 preload 读得到 `process.argv`，取自 Electron 的文档，实现时确认。
+- `boot` 在 preload 加载时从 `process.argv` 里读出 `--sokami-app-version=` 与 `--sokami-theme=` 两个参数。缺少任何一个，或 `--sokami-theme` 的值不是 `light`、`dark`，preload 抛错：主进程收到 `preload-error`，按页面加载失败处理。沙箱里的 preload 读得到 `process.argv`，在应用里确认过。
 - 每个返回 Promise 的函数都是 `(...args) => ipcRenderer.invoke(<通道>, ...args)`，不校验、不转换、不含判断。
 - 每个事件通道在 preload 加载时登记一个 `ipcRenderer.on`，页面的监听放在一个集合里。`onXxx(listener)` 把监听加入集合，返回的函数把它移出；监听只收到载荷，收不到 `IpcRendererEvent`。
 - 不暴露 `ipcRenderer`，不暴露按通道名发消息的入口，不用同步 IPC。
@@ -397,6 +414,7 @@ preload 一侧的规则（总的规则在[安全页](../../docs/subsystems/secur
 |---|---|---|---|---|
 | `profilePatch()` | `sokami:profile-patch` | 无参数 | 返回启动时读到的补丁里 `desktop` 一段 | 对象；没有文件或没有这一段时是 `{}`。主进程读不懂补丁的那次运行里被拒绝 |
 | `reportStartupFailure(report)` | `sokami:startup-failure` | 一个对象，恰好两个字段：`reason` 是 1 到 500 个字符的字符串，`details` 是不超过 65536 个字符的字符串 | 记一条 `error`（`renderer startup failed`，字段 `{ reason, details }`）到[主进程的日志](#主进程的日志) | 无 |
+| `forceRestartHost()` | `sokami:host:force-restart` | 无参数 | 见[结束与重新启动](#结束与重新启动) | 无 |
 | `host.connect()` | `sokami:host:connect` | 无参数 | 见[端口的交付](#端口的交付) | preload 不等待结果，函数返回 `undefined`；preload 给这次 `invoke` 接一个空的拒绝处理，被拒绝的原因主进程已经记了 `ipc rejected` |
 | `host.status()` | `sokami:host:status` | 无参数 | 返回此刻记着的[状态](#状态) | `HostStatus` |
 | `host.restart()` | `sokami:host:restart` | 无参数 | 见[结束与重新启动](#结束与重新启动) | 无 |
@@ -436,7 +454,7 @@ GUI 连接的端口由页面请求，主进程建立通道，经 preload 转交�
 3. preload 的 `ipcRenderer.on("sokami:host-port")` 收到后，用 `window.postMessage("sokami:host-port", window.location.origin, event.ports)` 转交给页面。
 
 - 每次调用只交付一个端口。主进程和 preload 都不在这个端口上挂监听，也不 `start()` 它。
-- `targetOrigin` 写页面自己的源，不写 `*`。探针里转交用的是 `*`，并且是主进程在 `did-finish-load` 时主动发的；由页面请求、按源转交这两点实现时确认。
+- `targetOrigin` 写页面自己的源，不写 `*`。由页面请求、按源转交在应用里运行过：`connection` 的四项核对全部通过，握手完成。
 - 页面重新加载之后、Host 重新启动之后，页面各再请求一次。Host 一侧每条 `client` 是一条新的连接，要重新握手（[握手](../../docs/subsystems/protocol.md#握手)）。
 
 ## 渲染入口
@@ -511,7 +529,7 @@ const { result } = await assemble(ctx, [...fixed, ...resolveProfile(desktopEntri
 | 后台进程没有启动 | 装配有结果之前 Host 的状态是 `exited`，没有 `failure` | “后台进程没有启动。” | `host exited before handshake`；`exit code: <退出码>`，没有退出码时是 `none` | 重试、打开日志文件夹 |
 | 版本不一致 | 装配失败，`failed` 里 `connection` 的错误的 `code` 是 `protocol.version_mismatch` | “界面与后台进程的版本不一致。重新安装 Sokami 可以解决。” | 错误的 `message` 与 `details` 里两端的协议版本 | 重试、打开日志文件夹 |
 | 桌面插件装配失败 | 装配失败，不属于上一行 | 按第一个失败插件的 `code` 取文案；没有对应的文案时是“界面的 {id} 没有启动：{message}”；只有等待、没有失败时是“界面有插件缺少它依赖的服务，没有启动。” | 每个失败的插件一行，带错误的 `stack`；每个等待的插件一行 | 重试、打开日志文件夹 |
-| 后台进程没有响应 | 入口开始运行 30000 毫秒后装配仍然没有结果，并且握手还没有完成（`ctx.get("host")` 是 `undefined`） | “后台进程没有响应。可以再等一次，或者退出后重新打开 Sokami。” | `no assembly result after 30000 ms`；`handshake: pending`；`host status: <状态>` | 重试、打开日志文件夹 |
+| 后台进程没有响应 | 入口开始运行 30000 毫秒后装配仍然没有结果，并且握手还没有完成（`ctx.get("host")` 是 `undefined`） | “后台进程没有响应。可以再等一次，或者退出后重新打开 Sokami。” | `no assembly result after 30000 ms`；`handshake: pending`；`host status: <状态>` | 重试（先强制重新启动 Host）、打开日志文件夹 |
 | 界面没有完成启动 | 同样到了时限，但握手已经完成（`ctx.get("host")` 存在）：某个桌面插件的 `apply` 一直没有结束，或装配成功之后 `rootStatus` 一直是 `pending`（详情的第一行这时是 `root slot still pending after 30000 ms`） | “界面没有完成启动。可以再试一次。” | `no assembly result after 30000 ms`；`handshake: done`；`host status: <状态>` | 重试、打开日志文件夹 |
 | 没有界面可显示 | 装配成功，但上下文里没有 `slots` 服务，或 `rootStatus` 是 `empty` | “没有可以显示的界面。请检查 profile.patch.json 里停用的插件。” | 没有 `slots` 时是 `slots plugin is not loaded`；否则是 `root slot has no entry` 加 `reportUndeclared()` 返回的每个条目一行。两种情况都再加一行 `mounted: <已装配的条目 id，逗号分隔>` | 打开日志文件夹 |
 | 界面出错 | `rootStatus` 是 `failed`，启动时或运行中 | “界面出错，无法继续显示。” | `rootStatus` 里错误的 `stack` | 重试、打开日志文件夹 |
@@ -530,6 +548,7 @@ const { result } = await assemble(ctx, [...fixed, ...resolveProfile(desktopEntri
 - 这张表的键是字符串字面量，对应 Host 的 [`storage`](../../plugins/host/storage/README.md) 与 [`logger`](../../plugins/host/logger/README.md) 在启动时抛出的 `SokamiError`。入口在桌面那个 TypeScript 程序里，引用不到 Host 插件包根的类型，所以键不受类型约束；新增一种启动时的错误码而没有加文案时，界面显示的是那句带 `{message}` 的通用原因。
 - 详情默认收起，展开后是等宽的多行文本，带“复制”按钮（`navigator.clipboard.writeText`）。显示之前整段经 [`redact`](../../packages/contracts/README.md#redact)。Cordis 的根上下文已经建立时，详情的末尾附上界面这一侧缓冲的日志：`ctx.logger.buffer` 里 `warn` 与 `error` 的最近 50 条，每条一行 `<级别> <name>: <msg>`，前面一行 `--- renderer log ---`；握手没有成功时桌面的 `logger` 不会激活，这些记录只有这里看得到。最后一行总是 `Sokami <应用版本>`。
 - “重试”：Host 的状态是 `exited` 时先 `await window.sokami.host.restart()`，然后 `window.location.reload()`。页面重新加载之后入口从头再来，Cordis 上下文是新的。
+- “后台进程没有响应”一行的“重试”先 `await window.sokami.forceRestartHost()` 再重新加载：Host 在运行却不回应，只重新加载页面等到的还是同一个进程。结束它最长要 10 秒，这期间两个按钮不可用，按钮下方显示“正在重新启动后台进程，最多需要 10 秒…”。判定函数的结果里用 `restartHost` 标出这一行；别的行（包括握手已经完成的“界面没有完成启动”）不结束 Host。
 - “打开日志文件夹”：`window.sokami.native.shell.openFolder("logs")`。
 - 补丁写错、没有界面可显示这两种情况没有“重试”：补丁在应用启动时只读一次，重试用的还是同一份，结果不会变。用户改好文件后关闭窗口，重新打开应用。
 - 按钮的调用被拒绝时，在按钮下方显示一行“操作没有完成。”，视图不变。“复制”失败时也是这一行：入口的根里没有 `Toaster`，所以给 `Details` 传 `onCopyFailed`，不走它默认的 toast。
@@ -558,10 +577,11 @@ const { result } = await assemble(ctx, [...fixed, ...resolveProfile(desktopEntri
 | `failure.copy` | 复制 |
 | `failure.copied` | 已复制 |
 | `failure.retry` | 重试 |
+| `failure.restartingHost` | 正在重新启动后台进程，最多需要 10 秒… |
 | `failure.openLogs` | 打开日志文件夹 |
 | `failure.actionFailed` | 操作没有完成。 |
 
-判定用哪一行的逻辑是 `src/renderer/startup.ts` 里的一个纯函数：输入是 Host 的状态、入口遇到的补丁错误、装配的结果、`rootStatus`、是否到时，输出是原因的键与参数、详情的文本、按钮的集合。组件只负责显示。
+判定用哪一行的逻辑是 `src/renderer/startup.ts` 里的一个纯函数：输入是 Host 的状态、入口遇到的补丁错误、装配的结果、`rootStatus`、是否到时，输出是原因的键与参数、详情的文本、按钮的集合、“重试”是否要先强制重新启动 Host。组件只负责显示。
 
 ## 主进程的日志
 
@@ -592,7 +612,9 @@ const { result } = await assemble(ctx, [...fixed, ...resolveProfile(desktopEntri
 | `host` | `info` | `host running` | `{ pid }` | `spawn` 事件 |
 | `host` | `warn` | `host stderr` | `{ text }` | Host 的标准错误每来一块数据 |
 | `host` | `error` | `host start failed` | 失败报告 | 收到 `host/startFailed` |
+| `host` | `error` | `host start failure report invalid` | `{ issues }` | `host/startFailed` 的载荷通不过校验 |
 | `host` | `warn` | `host shutdown timed out` | `{ timeoutMs }` | 等 `host/shutdown` 的回应到时 |
+| `host` | `warn` | `host restart forced` | `{ state }` | 启动失败视图要求结束不回应的 Host |
 | `host` | `info` 或 `error` | `host exited` | `{ code, expected }` | `exit` 事件；主进程结束它时是 `info`，否则是 `error` |
 | `platform` | `warn` | `platform request failed` | `{ method, code }` | 加解密失败 |
 | `ipc` | `warn` | `ipc rejected` | `{ channel, reason, issues? }` | preload 接口的调用被拒绝 |
@@ -600,7 +622,7 @@ const { result } = await assemble(ctx, [...fixed, ...resolveProfile(desktopEntri
 - 写入用同步的追加（`fs.writeSync`），写到哪个文件由写入时的本机日期决定。`msg` 是固定的英文，变化的部分都在 `fields` 里；`fields` 与 `host stderr` 的 `text` 在序列化之前经 [`redact`](../../packages/contracts/README.md#redact)。
 - 单个文件的上限是 32 MiB，与 Host 的日志相同：到达后写最后一条 `warn`（`log file size limit reached`），当天其余的记录丢弃。它防的是出错的页面反复触发 `ipc rejected` 把磁盘写满。
 - 保留 14 天（常量 `MAIN_LOG_RETENTION_DAYS`）：启动时和换日期时删除更早的文件，只删文件名匹配 `main-YYYY-MM-DD.log` 的。Host 的 `logger` 同样只删自己的文件。
-- 日志打开之后写入失败不抛错：丢弃这条记录，下一条到来时再试。启动时打不开日志文件则是启动失败（[启动步骤](#启动步骤)）。
+- 日志打开之后写入失败不抛错：丢弃这条记录，下一条到来时再试。启动时打不开日志文件则是启动失败（[启动步骤](#启动步骤)）；当天的文件名被一个文件夹占着也算打不开：Windows 上以追加方式打开文件夹不报错，所以打开之后核对它是普通文件。
 - 没有级别的配置，没有 `debug` 记录。主进程不是插件，用户补丁改不到它。
 - 未打包运行时，每条记录另以一行可读文本写到标准输出，形式与 Host 入口的[标准输出](../host/README.md#开发时的标准输出)相同，`name` 之前多一个 `main:`。
 
@@ -617,10 +639,9 @@ const { result } = await assemble(ctx, [...fixed, ...resolveProfile(desktopEntri
 | `renderer` | `src/renderer/index.html` | `out/renderer/` | 插件 `@vitejs/plugin-react` 与 `@tailwindcss/vite` |
 
 ```ts
-// 示意：electron.vite.config.ts 的 main 一段，照探针的写法，改了 Host 入口的路径和要打进产物的包
+// 节选：electron.vite.config.ts 的 main 一段
 main: {
   build: {
-    externalizeDeps: { exclude: bundled },   // 内部包和被值导入的第三方包
     rollupOptions: {
       input: {
         index: resolve(import.meta.dirname, "src/main/index.ts"),
@@ -631,7 +652,7 @@ main: {
 },
 ```
 
-- 内部包以源码进产物：各包的 `exports` 指向 `./src/*.ts`，不先构建 `dist`。条件是它们列在 `externalizeDeps.exclude` 里，由 electron-vite 打进产物。探针里列的是 `@sokami/contracts`、`@deepseek-ai/cordis`、`@earendil-works/pi-ai`、`vscode-jsonrpc`；正式的列表是全部 `@sokami/*` 包加上主进程、Host、preload 值导入的每个第三方包。
+- 内部包以源码进产物：各包的 `exports` 指向 `./src/*.ts`，不先构建 `dist`。electron-vite 6.0.0 只把 `package.json` 的 `dependencies` 里的包留在产物之外（读它的源码确认），这个包的 `dependencies` 是空的，所以不用写 `externalizeDeps`：`electron` 与 Node 的内置模块之外，内部包和第三方包全部打进产物。构建之后 `out/main` 与 `out/preload` 里的裸导入只有 `electron` 和 Node 的内置模块。
 - 主进程与 Host 是两个入口、两个进程。主进程的入口不 import Host 插件，Host 的入口不值导入 `electron`（`main.ts` 只 `import type`，[代码规范](../../docs/conventions.md#typescript)）；两者共用的包（`@sokami/contracts`、`@sokami/rpc`、Zod）由打包器放进共用的文件。
 - 打进产物的依赖全部声明在 `devDependencies`，`dependencies` 是空的：electron-builder 会把 `dependencies` 连同它们的 `node_modules` 复制进安装包，而这些代码已经在 `out/` 里了。v0.1 没有原生模块，所以没有需要留在 `dependencies` 里的包。
 
@@ -653,7 +674,7 @@ electron-builder 的配置在 `package.json` 的 `build` 字段：
 ```
 
 - `files` 只有 `out/**`：安装包里是构建产物，没有源码和 `node_modules`。
-- `electronDist` 指向已经装好的 Electron，打包时直接复制它，不联网下载（[原因与实测](../../docs/development.md#打包时卡在校验-electron-的压缩包)）。路径相对 `apps/desktop`，按仓库实际的 `node_modules` 位置在实现时确认。
+- `electronDist` 指向已经装好的 Electron，打包时直接复制它，不联网下载（[原因与实测](../../docs/development.md#打包时卡在校验-electron-的压缩包)）。路径相对 `apps/desktop`；打包时的输出里有 `using custom unpacked Electron distribution`，没有下载。
 - 安装包是 NSIS、x64、按用户安装、可以改安装目录，产物在 `apps/desktop/release/`。`nsis` 与 `npmRebuild` 两项照探针。
 - `appId` 是 `com.mashiro.sokami`，与 Android 的应用 ID 相同：一个产品在各平台用同一个标识，两个平台的标识各在各的命名空间里，不会相撞。它决定安装后的标识（卸载项、开始菜单与任务栏对窗口的归并），首次分发之后不能改；这个取值是维护 Agent 的建议，首次分发之前由项目所有者确认。
 - 图标是 `build/icon.ico`（W01 起是占位图标）。没有证书时跳过签名。签名、fuses、自动更新属于[首次分发](#v04-起)。
@@ -665,8 +686,9 @@ electron-builder 的配置在 `package.json` 的 `build` 字段：
 | `main` 构建带 `index` 与 `host` 两个输入；preload 输出 `index.cjs`；内部包以源码打进产物 | 探针里构建、未打包运行、打包后从 `win-unpacked` 运行都通过 |
 | `utilityProcess.fork(path.join(import.meta.dirname, "host.js"))`；`fork` 之后立刻 `postMessage` 交付端口；`sandbox: true`、`contextIsolation: true`、`nodeIntegration: false` 的窗口；端口经 preload 转交；`safeStorage` 的异步加解密；`app.setPath` 改 `userData` 与 `sessionData` | 同上 |
 | `electronDist`；NSIS 安装包 | 探针里打出了安装包，没有执行安装器 |
-| `utilityProcess` 的 `spawn`、`exit` 事件与 `stderr`、`kill()`；`stdio` 接受数组；`safeStorage.isAsyncEncryptionAvailable()` 与 `decryptStringAsync` 返回的 `shouldReEncrypt`；`BrowserWindow.setTitleBarOverlay()`；`webContents` 的 `preload-error`、`render-process-gone`；`MessagePortMain` 在 `start()` 之前把消息留在队列里 | 对照 Electron 45.3.2 的类型声明与其中的文档确认接口存在；行为没有运行过 |
-| 从 `sokami://app/` 加载；`additionalArguments`；`stdio` 的数组形式；`titleBarOverlay` 与隐藏的菜单；单实例锁；`electron-vite dev` 下的热更新 | 没有运行过，实现时确认 |
+| `utilityProcess` 的 `spawn`、`exit` 事件、`kill()`、`stdio` 的数组形式；从 `sokami://app/` 加载；`additionalArguments`；单实例锁；`webContents.postMessage` 按页面的请求交付端口；preload 接口里除 `dialog.pickFolder`、`theme.onSystemChange`、参数合法的 `shell.openExternal` 与 `shell.showItemInFolder` 之外的每一个（含 `setTitleBarOverlay` 与对一个正常运行的 Host 的 `forceRestartHost`）；`electron-vite dev` 下的热更新；`electronDist` 打包后从仓库之外的目录运行 | 在这个包的构建产物上运行过（W01），经调试协议读页面的状态与主进程的日志确认 |
+| `utilityProcess` 的 `stderr` 的内容与先后；`safeStorage.isAsyncEncryptionAvailable()` 与 `decryptStringAsync` 返回的 `shouldReEncrypt`；`webContents` 的 `preload-error`、`render-process-gone`；`MessagePortMain` 在 `start()` 之前把消息留在队列里 | 对照 Electron 45.3.2 的类型声明与其中的文档确认接口存在；行为没有运行过 |
+| `titleBarOverlay` 的观感与贴靠布局；按 `Alt` 不出现菜单栏；菜单的加速键；深色主题下启动不闪白 | 要人看着窗口确认，没有做 |
 
 ## 开发时怎样运行
 
@@ -690,7 +712,7 @@ electron-builder 的配置在 `package.json` 的 `build` 字段：
 | 开发者工具、`reload` 等菜单项 | 有 | 没有 |
 | 读 `ELECTRON_RENDERER_URL` | 是 | 否 |
 
-- `main` 构建里的任何源码变化（主进程，或 Host 的入口与任何 Host 插件）都让 electron-vite 重新构建并重启整个应用：Host 是这个构建的一个输入，没有只重启 Host 的做法。preload 变化时页面重新加载，页面的源码变化走热更新。`electron-vite dev` 没有在探针里运行过，这些行为和热更新需要放宽的内容安全策略在建立工程时确认。
+- `main` 构建里的任何源码变化（主进程，或 Host 的入口与任何 Host 插件）都让 electron-vite 重新构建并重启整个应用：Host 是这个构建的一个输入，没有只重启 Host 的做法。preload 变化时页面重新加载，页面的源码变化走热更新。其中运行过的是页面的热更新：改一个组件的源码，页面不重新加载就换成新的内容。`main` 构建与 preload 变化后的重启没有专门看过。
 - 检查完整的内容安全策略、`sokami://app/` 的加载、启动时有没有闪白，用 `pnpm start`，不用 `pnpm dev`：开发服务器给出的页面与构建产物不同。
 
 ## 测试
@@ -699,6 +721,7 @@ electron-builder 的配置在 `package.json` 的 `build` 字段：
 
 - 数据根目录：有无 `SOKAMI_DATA_DIR`、相对路径被拒绝、三个子目录的拼法。
 - `window-state.json`：合法的文件原样读出；缺字段、多余的键、不是 JSON 时当作没有；保存的位置不在任何显示器上时居中；超过工作区时收小。
+- 窗口大小的校正：创建时偏大的窗口校正到要求的大小；已经符合时不调用 `setBounds`；到不了时在四次之后停下。
 - preload 接口的每个参数规则各有通过与不通过的样例：`openExternal` 的协议、带用户名密码的地址、超长的地址；`showItemInFolder` 的相对路径与带 NUL 的路径；`setTitleBarOverlay` 的颜色格式与多余的键；`openFolder` 的枚举；`reportStartupFailure` 的两个长度上限与多余的键；多出的参数。
 - 页面自己的源：`sokami://app/…` 通过；`sokami://other/…`、`https://…`、别的自定义协议不通过；开发服务器的地址只在给定时通过。
 - 协议的处理函数的路径解析：越出产物目录的路径得到 403，不存在的文件得到 404。
@@ -711,7 +734,7 @@ electron-builder 的配置在 `package.json` 的 `build` 字段：
 
 人工操作确认的（编译通过不算）：
 
-- 安全页[列出的四项](../../docs/subsystems/security.md#哪些实际运行过)。
+- 安全基线里要运行才知道的几项，结果记在[安全页](../../docs/subsystems/security.md#哪些实际运行过)。
 - 深色主题下启动没有闪白；启动视图到工作台之间没有空白的一帧。
 - 贴靠布局可用；按 `Alt` 不出现菜单栏；七个编辑键位在文本区里有效。
 - 两个不同的根目录可以同时运行；同一个根目录的第二次启动唤起已有的窗口。
@@ -723,12 +746,11 @@ electron-builder 的配置在 `package.json` 的 `build` 字段：
 
 - 只有一个窗口，关闭它即退出应用。没有托盘，没有后台常驻。
 - Host 退出后不自动重启；重新启动不重新读补丁。补丁写错时要重新打开应用，启动失败视图没有“重试”。
-- 后台进程没有响应时，“重试”只是重新加载页面再等一次，不会结束那个没有响应的 Host：`host.restart()` 只在 Host 已经退出时有效。要结束它只能退出应用，主进程等 10 秒后结束进程。
+- 结束不回应的 Host 只有启动失败视图的“重试”这一条路；工作台出现之后 Host 不回应时，界面只有等待，要结束它只能退出应用，主进程等 10 秒后结束进程。
 - 启动失败视图与 Host 意外退出的提示条都拿不到 Host 标准错误的内容，只有退出码。原文在 `logs/main-<日期>.log` 里。
 - 渲染入口显示的每一次启动失败都经 `reportStartupFailure` 写进主进程的日志。装配成功之后界面一侧的记录走桌面的 `logger`，不走这个接口。
 - 系统关机或注销时 Windows 不保证等应用收尾，Host 可能在轮次结束之前被结束。没有专门的处理，没有结束的轮次由下次启动的补记处理。
 - 界面只有 `zh-CN`，主进程的系统对话框也是。
-- 页面从 `sokami://app/` 加载没有运行过，回退是 `loadFile`（[页面的加载](#页面的加载)）。
 
 ### v0.4 起
 

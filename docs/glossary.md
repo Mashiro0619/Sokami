@@ -81,7 +81,7 @@
 | GUI 连接（GUI connection） | 一个窗口与 Host 之间的 JSON-RPC 连接，承载全部业务调用和通知。每个窗口一条。 |
 | 平台连接（platform connection） | Host 与平台之间的 JSON-RPC 连接，一条。Host 经它取数据路径、请平台加解密凭据；平台经它通知 Host 关闭。 |
 | preload 接口（preload API） | 主进程经 preload 脚本暴露给渲染进程的少量函数，用于需要窗口的系统能力：窗口控制、选择文件夹、打开外部链接、在文件管理器中显示、系统主题。 |
-| 传输（transport） | 承载 JSON-RPC 消息的通道：桌面上是 MessagePort，Android 上是 stdio。 |
+| 传输（transport） | 承载 JSON-RPC 消息的通道：桌面上是 MessagePort。 |
 | 握手（handshake） | GUI 连接建立后的第一个请求 `initialize`，两端核对协议版本。 |
 | 应用数据根目录（data root） | 数据库、凭据、日志、用户补丁所在的目录，由平台决定。 |
 

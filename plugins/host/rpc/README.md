@@ -39,7 +39,7 @@ export interface RpcService {
 | `method(name, { params, handler })` | 登记一个 RPC 方法。返回撤销函数；登记挂在调用它的插件上，插件卸载时自动撤销 | 同名方法已经登记：抛 `Error`（`RPC method "<name>" is already registered`），调用它的插件启动失败 |
 | `notify(name, payload)` | 把通知发给所有完成握手的连接 | 不失败 |
 | `notifyTopic(topic, name, payload)` | 把通知发给订阅了 `topic` 的连接 | 不失败。没有订阅者时什么也不做 |
-| `subscribe(connection, topic)` | 让这条连接订阅 `topic`。返回 `true` 表示新增，`false` 表示它已经订阅 | 连接已经结束：返回 `false`，不登记 |
+| `subscribe(connection, topic)` | 让这条连接订阅 `topic`。返回 `true` 表示新增，`false` 表示它已经订阅 | 连接已经结束或还没有完成握手：返回 `false`，不登记 |
 | `unsubscribe(connection, topic)` | 取消订阅。返回 `true` 表示取消了一项，`false` 表示它本来就没有订阅 | 不失败 |
 | `clearTopic(topic)` | 清掉所有连接对 `topic` 的订阅。对象被删除时由它的所有者调用 | 不失败 |
 
@@ -130,7 +130,7 @@ export type ProtocolErrorCode = (typeof ProtocolErrorCode)[keyof typeof Protocol
 | 别的任何东西 | `-32603`，`message` 固定为 `Internal error`，没有 `data` | `error`：`rpc handler failed`，带方法名和异常 |
 
 - 处理函数自己抛 `RpcError` 只有一种用途：schema 表达不了、要查了数据才知道的参数错误，用 `new RpcError(RPC_CODE.invalidParams, "Invalid params", { issues })` 给出与第 5 步同样形式的 `-32602`。例如 Host `sessions` 的 `session/subscribe` 发现 `afterSeq` 大于会话当前的 `seq`。业务失败仍然用 `SokamiError`。
-- 发出之前，`message` 与 `data.details` 经过 [`redact`](../../../packages/contracts/README.md#redact)；`RpcError` 的 `data.issues` 按第 5 步的规则只有字段路径和原因，不带字段的值。
+- 发出之前，`message` 与 `data.details` 经过 [`redact`](../../../packages/contracts/README.md#redact)，`details` 再整理回纯 JSON：值是 `undefined` 的成员去掉，`NaN` 与无穷大变成 `null`。这一步不抛错：`details` 根本无法序列化时不带 `details` 发出，错误码照常，并记一条 `warn`（`rpc error details dropped`，字段 `{ method, code }`）。`RpcError` 的 `data.issues` 按第 5 步的规则只有字段路径和原因，不带字段的值。
 
 第 1 到第 5 步里产生的错误不调用处理函数，也不记日志，只有第 4 步记一条 `warn`（方法名）：正常的界面不会调用不存在的方法。
 

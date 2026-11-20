@@ -1,0 +1,65 @@
+// The wire error of a connection, the JSON-RPC codes it uses, and the conversion from thrown values.
+
+import type { JsonObject } from "@sokami/contracts";
+import { SokamiError } from "@sokami/contracts";
+
+/** The `data` member of an error response. */
+export interface RpcErrorData {
+  /** Business error code such as `session.not_found`. */
+  code?: string;
+  details?: JsonObject;
+  /** Only present on `-32602`. */
+  issues?: { path: string; message: string }[];
+}
+
+/** An error response as seen by either end of a connection. Branch on `data.code`, never on the message. */
+export class RpcError extends Error {
+  override readonly name = "RpcError";
+  /** The JSON-RPC error code. */
+  readonly code: number;
+  readonly data: RpcErrorData | undefined;
+
+  constructor(code: number, message: string, data?: RpcErrorData) {
+    super(message);
+    this.code = code;
+    this.data = data;
+  }
+}
+
+/** JSON-RPC error codes used on Sokami connections. */
+export const RPC_CODE = {
+  methodNotFound: -32601,
+  invalidParams: -32602,
+  internalError: -32603,
+  application: -32000,
+} as const;
+
+/** `data.code` of the local rejection for requests on a connection that has ended. */
+export const CONNECTION_CLOSED = "protocol.connection_closed";
+
+/** `data.code` of the local rejection for a request whose signal was already aborted when it was sent. */
+export const REQUEST_CANCELLED = "protocol.request_cancelled";
+
+/**
+ * Converts a thrown value into the error sent to the peer. `RpcError` passes through, `SokamiError`
+ * becomes `-32000` with its code and details, anything else becomes a fixed `-32603` so that internal
+ * details never leave the process.
+ */
+export function toRpcError(error: unknown): RpcError {
+  if (error instanceof RpcError) {
+    return error;
+  }
+  if (error instanceof SokamiError) {
+    const data: RpcErrorData = { code: error.code };
+    if (error.details !== undefined) {
+      data.details = error.details;
+    }
+    return new RpcError(RPC_CODE.application, error.message, data);
+  }
+  return new RpcError(RPC_CODE.internalError, "Internal error");
+}
+
+/** Returns the business code of an `RpcError`, or `undefined` for anything else. */
+export function businessCode(error: unknown): string | undefined {
+  return error instanceof RpcError ? error.data?.code : undefined;
+}

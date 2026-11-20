@@ -115,7 +115,7 @@ const { result, mounted } = await assemble(ctx, [...fixed, ...resolveProfile(hos
 | `PlatformLink.paths` | `start.paths`，整个生命周期不变 |
 | `PlatformLink.transport` | `start` 带来的那个端口包成的 `Transport` |
 | `PlatformLink.startFailure` | 入口持有的 Promise。补丁不合法或装配的结果是失败时兑现一次；装配成功时永不兑现 |
-| `PlatformLink.shutdown()` | 开始[退出](#退出)。全部卸载结束后兑现；有清理抛错时以第一个错误拒绝 |
+| `PlatformLink.shutdown()` | 开始[退出](#退出)。全部卸载结束后兑现。清理函数抛错不让它拒绝（见[退出](#退出)） |
 | `RpcLink.appVersion` | `start.appVersion` |
 | `RpcLink.onClient(listener)` | 登记 GUI 连接的监听者，返回撤销函数。登记时把队列里的传输按到达的顺序逐个交给它，之后每到一条 `client` 调用一次。监听者只有 `rpc` 一个 |
 | `RpcLink.started` | 入口持有的 Promise。装配成功时兑现为已挂载条目的 `id`，顺序是 `platform`、`rpc`、清单里没有停用的条目；失败时永不兑现 |
@@ -163,7 +163,7 @@ const { result, mounted } = await assemble(ctx, [...fixed, ...resolveProfile(hos
 - 入口不调用 `process.exit()`。结束进程是平台的事；平台等回应的上限在 [`apps/desktop`](../desktop/README.md#host-进程)，Host 这一侧不给收尾设上限。
 - 顺序由两件事保证：入口的逆序，以及 Cordis 自己保证“依赖方的清理全部结束之后，提供方的清理才开始”，依赖方在清理期间仍然可以使用提供方的服务（[生命周期](../../docs/subsystems/plugins.md#生命周期)）。`sessions` 因此可以在清理函数里结束运行中的轮次、写库、发 `turn/completed`，这时 `storage` 与 `rpc` 都还在。
 - `logger` 在清单里排第一，所以它是清单里最后一个被卸载的，其他插件收尾时记下的日志都能落盘。这是清单顺序唯一有影响的地方。`logger` 卸载之后的记录（`rpc` 关闭连接、入口的收尾）不落盘，只在 `consoleLog` 为 `true` 时出现在终端里。
-- 一个条目的卸载抛错时，入口记 `error`（`plugin dispose failed`，字段 `{ id, error }`），继续卸载其余条目；全部结束后 `shutdown()` 以第一个错误拒绝。`platform` 记下这个错误后仍然回应 `{}`，退出不因为一个清理失败而卡住。
+- 一个插件的清理函数抛错或拒绝时，退出照常进行：Cordis 接住这个错误，以该插件的名字记一条 `error`（消息是错误的 `message`），这个条目的 `dispose()` 照常兑现，入口接着卸载其余条目，`shutdown()` 照常兑现（[生命周期](../../docs/subsystems/plugins.md#生命周期)里实际运行过的行为）。入口因此不接 `dispose()` 的错误，也没有自己的记录。
 - 没有启动成功的条目（装配失败时处于 `FAILED` 或停在等待的）没有清理函数可运行，对它们调用 `dispose()` 直接完成。这一点实际运行过（[生命周期](../../docs/subsystems/plugins.md#生命周期)）。
 - 开始退出之后到达的 `client`：入口对它带来的传输调用 `transport.close()`，不交给 `rpc`。
 - 开始退出之后装配才有结果的，入口不再兑现 `started` 或 `startFailure`：这时平台已经在结束 Host。
@@ -194,7 +194,6 @@ const { result, mounted } = await assemble(ctx, [...fixed, ...resolveProfile(hos
 | `error` | `host assembly failed` | `{ failed, waiting }` | 装配的结果是失败 |
 | `warn` | `unexpected process message` | `{ type }` | 见[进程消息](#进程消息) |
 | `info` | `host shutting down` | 无 | `shutdown()` 被调用 |
-| `error` | `plugin dispose failed` | `{ id, error }` | 卸载一个条目时抛错 |
 
 ### 开发时的标准输出
 
@@ -215,8 +214,8 @@ const { result, mounted } = await assemble(ctx, [...fixed, ...resolveProfile(hos
 - 装配成功：`started` 兑现为全部条目的 `id`，`startFailure` 不兑现。
 - 装配失败：一个插件抛 `SokamiError`、依赖它的插件停在等待时，`startFailure` 的 `failed` 带 `code`，`waiting` 带缺的服务，`started` 不兑现。
 - 补丁不合法：只挂载两个固定的插件，`startFailure` 是 `kind: "profile"` 并带 `path`。
-- 退出：`closing` 先中止；卸载按挂载的逆序；`platform` 不被卸载；一个清理抛错不影响其余条目，`shutdown()` 以这个错误拒绝；开始退出之后到达的传输被关闭。
-- 标准输出的输出端：`consoleLog` 为 `false` 时不写；为 `true` 时每条记录一行，字段经过脱敏。
+- 退出：`closing` 先中止；卸载按挂载的逆序；`platform` 不被卸载；一个清理抛错不影响其余条目，`host/shutdown` 照常得到回应，标准输出里有以该插件为名的 `error`；开始退出之后到达的传输被关闭。
+- 标准输出的输出端：`consoleLog` 为 `false` 时不写；为 `true` 时每条记录一行，字段经过脱敏。参数的四种形状由 `@sokami/contracts` 里 `readLogArgs` 的测试覆盖。
 
 `main.ts` 没有单元测试。未捕获的异常让进程以退出码 `1` 结束、错误出现在 `logs/main-<日期>.log` 里，这两点在应用里人工确认。
 
@@ -229,4 +228,4 @@ const { result, mounted } = await assemble(ctx, [...fixed, ...resolveProfile(hos
 
 ### Android
 
-Android 上入口从 stdio 得到同样的三样东西：启动参数、平台连接的传输、GUI 连接的传输。`host.ts` 和 Host 插件不变，换的只有 `main.ts` 这一层（[Android 提案](../../.agents/notes/proposed/architecture/2026-11-16-android.md)）。
+Android 上入口要得到同样的三样东西：启动参数、平台连接的传输、GUI 连接的传输。从哪得到取决于 Host 在那里是子进程还是嵌入应用进程，待探针决定；两种情况下 `host.ts` 和 Host 插件都不变，换的只有 `main.ts` 这一层（[Android 提案](../../.agents/notes/proposed/architecture/2026-11-16-android.md)）。

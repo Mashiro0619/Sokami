@@ -240,13 +240,19 @@ ctx.settings.define("view.theme.mode", { schema: themeModeSchema, default: "syst
 - 给 `<html>` 加上 `dark` 类之后计算样式随之变化，组件源码不用改。
 - 构建产物里 `:root` 与 `.dark` 各有一组令牌，`dark:` 变体是 `:is(.dark *)` 选择器，`prefers-color-scheme` 出现 0 次。
 
-其余是设计，没有代码运行过。把颜色令牌换算成 `#rrggbb` 的做法（`readTokenColor`）也在其中，下面几点实现时确认：
+模型有测试（见[测试](#测试)）。在构建后的应用里经调试协议操作过的（v0.1.0 W04，系统是深色主题）：
 
-- 渲染进程里 `OffscreenCanvas` 的 2D 上下文可用；`getComputedStyle(根元素).getPropertyValue()` 给出的令牌值能直接赋给 `fillStyle`，`oklch(…)` 与十六进制两种写法都被接受。
-- 从画布读回的是 sRGB 的 8 位分量，不透明的颜色读回的 alpha 是 255；`oklch(…)` 换算出的 `#rrggbb` 与 [`apps/desktop`](../../../apps/desktop/README.md) 的 `WINDOW_COLORS` 里对应的常量相同。
-- 加减 `dark` 类之后在同一个同步步骤里读，读到的是新主题的取值。
-- 令牌的值经 `var()` 引用另一个令牌时，读到的是被引用的那个颜色。
-- 值不是颜色、令牌没有定义、颜色带透明度这三种情况都走到抛错的分支。
+- 外观页排在设置目录的第一项，`Ctrl+,` 打开设置后显示的就是它；目录里上下方向键在“外观”“关于”之间移动，到头不回绕，`Home` 回到第一项。
+- 依次选深色、浅色、深色、跟随系统、深色：根元素的 `dark` 类、`--sidebar` 的取值、页面底色每次都跟着变；被选中的那一段是 Host 的通知到达之后的值；“系统现在是深色。”只在跟随系统时出现。
+- `window-state.json` 的 `theme` 每次切换后就是新的明暗。选深色后退出再启动：三次启动的首次绘制在 368 到 476 毫秒，都晚于入口脚本设置 `dark` 类的时刻（`DOMContentLoaded` 在 168 到 181 毫秒），外观页仍选着深色。
+- 整个过程渲染进程的控制台和日志里没有 `title bar color unavailable`、`theme remember failed`、`title bar overlay failed`。
+- `readTokenColor` 的换算步骤（同样的语句在页面里执行）：`OffscreenCanvas` 的 2D 上下文可用；两种主题下 `--sidebar`、`--sidebar-foreground` 换算出的值与 [`apps/desktop`](../../../apps/desktop/README.md) 的 `WINDOW_COLORS` 相同（浅色 `#f3f3f3`、`#1a1a1a`，深色 `#111111`、`#ededed`）；加减 `dark` 类之后在同一个同步步骤里读到的是新主题的取值；经 `var()` 引用另一个令牌的令牌读到的是被引用的颜色；`oklch(…)` 写法被接受；没有定义的令牌、不是颜色的值、带透明度的颜色（`--border`）都走到抛错的分支。
+
+没有检查的：
+
+- 系统按钮区实际画出来的颜色、三个按钮的符号是否看得清：要人看着窗口确认。
+- 系统是浅色时的跟随，以及应用运行中在 Windows 的设置里切换明暗。
+- 写入超过 300ms 时的转圈、写入失败的那一行、连接断开时的禁用：应用里没有制造出这些情况。
 
 ## 测试
 

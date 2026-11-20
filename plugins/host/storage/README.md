@@ -140,27 +140,35 @@ CREATE TABLE IF NOT EXISTS storage_migration (
 
 ## 验证过的行为
 
-下面这些 `node:sqlite` 的行为实际运行过（Node 26.13.1，SQLite 3.54.1）。应用运行在 Electron 内嵌的 Node 24 上，SQLite 是 3.53.4；`node:sqlite` 在那里不需要开关、没有实验性警告，这一点在工具链探针里确认过。两个版本之间本页依赖的行为没有已知的差别。打开时的 `timeout` 选项在两个版本上都实测过：两个连接争写锁，后一个等满时限后以 `database is locked`（`errcode` 5）失败。其余各条只在 Node 26 上运行过，v0.1.0 W03 用 `pnpm test:electron` 在 Electron 内嵌的 Node 上重跑本插件的测试（[怎么跑](../../../docs/testing.md#怎么跑)）。
+本插件的测试在开发用的 Node 24.22.2 与 Electron 45.3.2 内嵌的 Node 24.22.2 上都通过（`pnpm test:electron "plugins/host/storage/**/*.test.ts"`），两边自带的 SQLite 都是 3.53.4。下面分两组：前一组由测试覆盖，后一组只在写本页时的探针里运行过（Node 26.13.1，SQLite 3.54.1），测试没有覆盖。
 
-- 三条 `PRAGMA` 设置后读回的值是 `wal`、`1`（`NORMAL`）、`1`。内存数据库（`:memory:`）设置 WAL 后读回的仍是 `memory`。
-- 上面描述的 `transaction`，用一份按本页写出的参考实现逐条运行过：提交、回滚、嵌套的提交与回滚；内层错误被外层接住时最外层回滚并抛错，`cause` 是内层错误；回调返回 Promise 或带 `then` 的对象时回滚并抛错；失败之后下一次事务照常工作。连接的 `isTransaction` 如实反映是否在事务里。
-- 上面描述的 `migrate`，同样用参考实现运行过：从空库执行、只执行缺少的版本、版本已是最新时 `applied_at` 不变、数据库版本更高时不执行 SQL、清单有空缺或重复时抛错。
-- 建表语句在事务里：一条包含两条 `CREATE TABLE`、第二条失败的迁移回滚之后，第一张表不存在，记录的版本不变。
-- 迁移的 SQL 里写了 `COMMIT`：执行之后 `isTransaction` 为 `false`，它之前的语句已经提交，记录的版本没有更新。之后连接照常可用。
+测试覆盖的：
+
+- 三条 `PRAGMA` 设置后读回的值是 `wal`、`1`（`NORMAL`）、`1`；`busy_timeout` 读回 1000。
+- 上面描述的 `transaction`：提交、回滚、嵌套的提交与回滚；内层错误被外层接住时最外层回滚并抛错，`cause` 是内层错误；回调返回 Promise 或带 `then` 的对象时回滚并抛错（嵌套的回调也一样）；失败之后下一次事务照常工作。
+- `COMMIT` 失败：用延迟检查的外键让语句成功、提交失败，错误是 `FOREIGN KEY constraint failed`，事务回滚，之后连接照常可用。
+- 上面描述的 `migrate`：从空库执行、只执行缺少的版本、版本已是最新时 `applied_at` 不变、空清单不留记录、数据库版本更高时不执行 SQL、清单有空缺、重复或乱序时抛错。
+- 建表语句在事务里：一条包含两条 `CREATE TABLE`、第二条失败的迁移回滚之后，第一张表不存在，同一批里前面已经成功的迁移也回滚，记录的版本不变。
+- 迁移的 SQL 里写了 `COMMIT`：报 `storage.migration_failed`，记录的版本没有更新。之后连接照常可用。
 - `STRICT` 表拒绝类型不符的值（`cannot store TEXT value in INTEGER column`）。
+- 打不开的三种情况都是 `storage.open_failed`：数据目录建不出来（路径中间是一个文件）、`sokami.db` 的位置是一个文件夹、`sokami.db` 不是数据库文件。最后一种情况下文件原样留着。
+- `storage` 自己的版本比代码高：`storage.newer_schema`，`storage_migration` 的内容不变。
+- 写入之后 `sokami.db-wal` 存在；卸载之后数据目录里只有 `sokami.db`。重新打开后数据还在，版本记录不变。
+- 连接关闭后使用它的语句：抛 `statement has been finalized`。
+- 另一个连接持有写事务时开始事务：等满 `BUSY_TIMEOUT_MS` 后以 `database is locked` 失败；对方放开之后照常工作。
+
+只在探针里运行过的：
+
+- 内存数据库（`:memory:`）设置 WAL 后读回的仍是 `memory`。
 - 主键冲突的错误：`code` 是 `ERR_SQLITE_ERROR`，`errcode` 是 `1555`，`message` 是 `UNIQUE constraint failed: <表>.<列>`。
 - 数据库文件所在的目录不存在时打开失败：`unable to open database file`，`errcode` 是 `14`。`node:sqlite` 不创建目录。
-- `PRAGMA wal_checkpoint(TRUNCATE)` 之后 `sokami.db-wal` 的大小是 0；连接关闭之后 `-wal` 与 `-shm` 两个文件都不在了。
-- 连接关闭后使用它的语句：抛 `statement has been finalized`。
-- 第二个连接在第一个连接持有写事务时开始写事务：`database is locked`，`errcode` 是 `5`。
+- `PRAGMA wal_checkpoint(TRUNCATE)` 之后、连接关闭之前，`sokami.db-wal` 的大小是 0。
 
 ## 测试
 
-有针对性测试（[测试](../../../docs/testing.md)）。测试在临时目录里建真实的数据库文件，不用 `:memory:`：内存数据库不支持 WAL。`ctx.platform` 用一个只给出 `paths()` 的假服务。
+`src/storage.test.ts`，23 条（[测试](../../../docs/testing.md)），覆盖的行为列在[验证过的行为](#验证过的行为)。测试在临时目录里建真实的数据库文件，不用 `:memory:`：内存数据库不支持 WAL。`ctx.platform` 用一个只给出 `paths()` 的假服务；`ctx.storage` 从一个声明了 `inject: ["storage"]` 的插件里取，和真实的使用者一样。测试用的表都以 `test_` 开头。
 
-- `migrate`：从空库执行全部版本；只执行缺少的版本；版本已是最新时不写；清单不连续时抛错；数据库的版本更高时抛 `storage.newer_schema` 且不执行任何 SQL；中间一条失败时整批回滚；迁移里写了 `COMMIT` 时报错。
-- `transaction`：上面“验证过的行为”里的各条；内层错误被外层接住时最外层仍然回滚并抛错。
-- 打开与关闭：数据目录不存在时创建；路径打不开时以 `storage.open_failed` 失败；卸载后 `-wal` 与 `-shm` 文件不再存在。
+没有覆盖：检查点失败时的那条 `warn`（没有找到不靠改代码就能让检查点失败的办法）；不支持 WAL 的文件系统；磁盘已满。
 
 ## 限制与后续
 

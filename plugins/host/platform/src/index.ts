@@ -1,0 +1,93 @@
+// Host plugin `platform`: the Host end of the platform connection. Provides ctx.platform.
+
+import type { Context } from "@deepseek-ai/cordis";
+import { redact } from "@sokami/contracts";
+import { RPC_CODE, RpcError, type Transport } from "@sokami/rpc";
+import { createConnection } from "@sokami/rpc/node";
+import type { StartFailure } from "./protocol.ts";
+import { type PlatformPaths, PlatformService } from "./service.ts";
+
+export type { PlatformPaths, PlatformService } from "./service.ts";
+export { PLATFORM_REQUEST_TIMEOUT_MS } from "./service.ts";
+
+declare module "@deepseek-ai/cordis" {
+  interface Context {
+    platform: PlatformService;
+  }
+}
+
+/** The runtime object the Host entry hands over when it mounts this plugin. */
+export interface PlatformLink {
+  /** Arrives with the start parameters. */
+  readonly paths: PlatformPaths;
+  /** The transport of the platform connection. */
+  readonly transport: Transport;
+  /** Fulfils when assembly fails; never settles when it succeeds. */
+  readonly startFailure: Promise<StartFailure>;
+  /** Unloads every other plugin; fulfils once all of them have finished. */
+  shutdown(): Promise<void>;
+}
+
+export const name = "platform";
+
+/** Opens the platform connection, serves `host/shutdown`, reports a start failure, and provides the service. */
+export function apply(ctx: Context, link: PlatformLink): void {
+  const logger = ctx.logger;
+  let disposed = false;
+  let shutdown: Promise<void> | undefined;
+
+  const connection = createConnection(link.transport, {
+    onRequest: async (method, params) => {
+      if (method !== "host/shutdown") {
+        throw new RpcError(RPC_CODE.methodNotFound, `Method not found: ${method}`);
+      }
+      if (!isEmptyObject(params)) {
+        throw new RpcError(RPC_CODE.invalidParams, "Invalid params", {
+          issues: [{ path: "", message: "expected an empty object" }],
+        });
+      }
+      // A repeated request joins the shutdown that is already running.
+      shutdown ??= link.shutdown();
+      try {
+        await shutdown;
+      } catch (error) {
+        // Exit must not get stuck on one failed cleanup: the platform still gets its answer.
+        logger.error("host shutdown failed", { error });
+      }
+      return {};
+    },
+  });
+
+  void connection.closed.then(() => {
+    if (!disposed) logger.error("platform connection closed");
+  });
+
+  void link.startFailure.then((failure) => {
+    if (!disposed) connection.notify("host/startFailed", redactFailure(failure));
+  });
+
+  ctx.effect(() => async () => {
+    disposed = true;
+    connection.close();
+    await connection.closed;
+  });
+
+  new PlatformService(ctx, { paths: link.paths, connection, logger });
+}
+
+function isEmptyObject(value: unknown): boolean {
+  return typeof value === "object" && value !== null && !Array.isArray(value) && Object.keys(value).length === 0;
+}
+
+function redactText(text: string): string {
+  const out = redact(text);
+  return typeof out === "string" ? out : text;
+}
+
+function redactFailure(failure: StartFailure): StartFailure {
+  const out: StartFailure = { ...failure, message: redactText(failure.message) };
+  if (failure.failed !== undefined) {
+    out.failed = failure.failed.map((item) => ({ ...item, message: redactText(item.message) }));
+  }
+  return out;
+}

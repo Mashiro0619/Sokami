@@ -263,7 +263,7 @@ GUI 连接上的消息方向：
 
 - 对话框要挂在发起它的那个窗口上，而 Host 没有窗口的概念，也不知道请求来自哪个窗口。
 - 这些动作由用户在界面上触发、结果回到界面。绕道 Host 只会多出一段转发，并让 Host 依赖桌面才有的能力。
-- Android 上它们同样发生在界面一侧（系统的文件选择器、Intent），Host 的代码因此在两个平台上完全相同。
+- Android 上它们同样发生在界面一侧（系统的文件选择器、Intent）。
 
 需要 Host 知道结果的，GUI 拿到结果后再调用业务方法：用户选好文件夹，GUI 用得到的路径调用 `project/add`，Host 校验路径后登记。划分的理由见 [Host 插件与 GUI 插件分包](../../.agents/notes/proposed/architecture/2026-11-16-host-and-gui-plugins.md)。
 
@@ -274,12 +274,12 @@ GUI 连接上的消息方向：
 | 传输 | 用在 | 消息的形式 |
 |---|---|---|
 | MessagePort | 桌面的两条连接 | 每条消息是一个 JSON-RPC 对象，经结构化克隆传递，不序列化成文本、不分帧 |
-| stdio | Android | UTF-8 的 JSON 文本，每条消息前有 `Content-Length: <字节数>\r\n\r\n` 头（`vscode-jsonrpc` 的流读写器） |
+| stdio | 还没有使用者。Android 上 Host 作为子进程运行时用它（提案） | UTF-8 的 JSON 文本，每条消息前有 `Content-Length: <字节数>\r\n\r\n` 头（`vscode-jsonrpc` 的流读写器） |
 
 - MessagePort 上，Host 一侧拿到的是 Electron 的 `MessagePortMain`，页面一侧是浏览器的 `MessagePort`；两种端口各有一个读写器实现，都在 `@sokami/rpc`。端口在挂上监听之后调用 `start()`。
 - 两种传输都保证有序、不丢失。协议不含重发、确认和去重。
 - 消息的大小不设上限。v0.1 的 `session/subscribe` 一次返回会话的全部内容，不分页。
-- Android 上 Host 是 Kotlin 应用的子进程，两条连接的另一端都是这个应用。它们复用子进程的一对标准输入输出：每一帧的 JSON 外面多一层带通道名的信封，Host 的入口按通道分成两个 `Transport`，连接本身不知道这层信封（[Android 提案](../../.agents/notes/proposed/architecture/2026-11-16-android.md#传输)）。
+- Android 上两条连接的另一端都是 Kotlin 应用。用哪种传输取决于 Host 在那里怎样运行，这一点待探针决定：作为子进程时两条连接复用一对标准输入输出，每一帧的 JSON 外面多一层带通道名的信封，Host 的入口按通道分成两个 `Transport`；嵌入应用进程时是进程内的通道。两种情况下连接本身都不变（[Android 提案](../../.agents/notes/proposed/architecture/2026-11-16-android.md#传输)）。
 
 ## 确认请求（v0.2 起）
 

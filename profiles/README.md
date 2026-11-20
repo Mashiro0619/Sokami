@@ -46,7 +46,7 @@ export default defineProfile([
 | `disabled` | `boolean` | 可选，默认 `false`。为 `true` 时条目留在清单里但不装配 |
 
 - `entry()` 是带类型的辅助函数：`config` 的类型取自 `plugin.Config` 的输入类型（`z.input`），有默认值的字段可以省略，字段名或类型写错、给没有 `Config` 的插件传 `config`，都是编译错误。
-- `defineProfile()` 检查 `id` 没有重复（重复时抛错）并返回只读的清单。
+- `defineProfile()` 检查 `id` 没有重复、每个 `id` 等于它的插件导出的 `name`（不符合时抛错），并返回只读的清单。
 - 清单的顺序不承载依赖关系。装配顺序只由各插件的 `inject` 决定，调换任意两项，启动结果不变。
 - 默认配置的归属：一个值在所有组合里都一样时，它是插件 `Config` 里的默认值；只有某个应用需要不同的值时，才写进那个组合的条目。
 
@@ -119,6 +119,7 @@ export function defineProfile(entries: ProfileEntry[]): readonly ProfileEntry[];
 
 export type ProfilePatchSection = Record<string, { disabled?: boolean; config?: Record<string, unknown> }>;
 export interface ProfilePatch { host?: ProfilePatchSection; desktop?: ProfilePatchSection }
+export const profilePatchSectionSchema: z.ZodType<ProfilePatchSection>;   // 一段补丁的 schema，Host 入口校验 start 消息时用
 
 export function parseProfilePatch(text: string): ProfilePatch;
 

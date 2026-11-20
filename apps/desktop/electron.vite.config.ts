@@ -1,0 +1,49 @@
+// The three builds of the desktop app: main (with the Host entry as a second input), preload, renderer.
+
+import { resolve } from "node:path";
+import tailwindcss from "@tailwindcss/vite";
+import react from "@vitejs/plugin-react";
+import { defineConfig } from "electron-vite";
+import type { Plugin } from "vite";
+
+/**
+ * The dev server's page gets a relaxed policy: React Fast Refresh needs the inline preamble script that
+ * `@vitejs/plugin-react` injects. Built pages keep the policy written in index.html.
+ */
+function devContentSecurityPolicy(): Plugin {
+  return {
+    name: "sokami:dev-csp",
+    apply: "serve",
+    transformIndexHtml: (html) => html.replace("script-src 'self';", "script-src 'self' 'unsafe-inline';"),
+  };
+}
+
+export default defineConfig({
+  // `dependencies` in package.json is empty, so nothing but electron and the Node built-ins stays external:
+  // internal packages are bundled from source, third-party packages from node_modules.
+  main: {
+    build: {
+      rollupOptions: {
+        input: {
+          index: resolve(import.meta.dirname, "src/main/index.ts"),
+          // The Host entry is built next to the main process, which forks it as `host.js`.
+          host: resolve(import.meta.dirname, "../host/src/main.ts"),
+        },
+      },
+    },
+  },
+  preload: {
+    build: {
+      rollupOptions: {
+        input: { index: resolve(import.meta.dirname, "src/preload/index.ts") },
+        // A sandboxed preload cannot be an ES module and cannot require other files.
+        output: { format: "cjs", entryFileNames: "[name].cjs" },
+      },
+    },
+  },
+  renderer: {
+    root: resolve(import.meta.dirname, "src/renderer"),
+    build: { rollupOptions: { input: { index: resolve(import.meta.dirname, "src/renderer/index.html") } } },
+    plugins: [react(), tailwindcss(), devContentSecurityPolicy()],
+  },
+});

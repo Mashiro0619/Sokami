@@ -76,7 +76,7 @@ form-action 'none'
 | `object-src 'none'`、`frame-src 'none'` | 没有插件内容，没有内嵌框架 |
 | `base-uri 'none'`、`form-action 'none'` | 被注入的 `<base>` 和表单提交不起作用 |
 
-开发模式可以为热更新放宽策略，例如允许开发服务器注入的内联脚本。放宽的版本只出现在开发服务器给出的页面里，由构建配置替换，不进入打包产物；确切的放宽项在建立工程时按 electron-vite 的开发服务器确认。
+开发模式为热更新放宽一项：`script-src` 加 `'unsafe-inline'`，因为 `@vitejs/plugin-react` 往页面里插一段内联脚本。热更新的 WebSocket 连的是开发服务器自己，`'self'` 已经允许。放宽的版本只出现在开发服务器给出的页面里，由构建配置改写，不进入打包产物。
 
 ### 模型输出的显示
 
@@ -143,6 +143,7 @@ preload 一侧：
 | 请求一条 GUI 连接 | 没有参数。每次调用交付一个新端口：页面加载时，以及 Host 重新启动之后。Host 不在运行时不做任何事 |
 | Host 的状态 | 只读：启动中、运行中、已退出（带退出码和 Host 报告的启动失败原因），变化时通知 |
 | 重新启动 Host | 没有参数。只在 Host 已退出时有效，由用户点“重新启动”触发 |
+| 强制重新启动 Host | 没有参数。结束还在运行的 Host 再启动新的；只有启动失败视图在“后台进程没有响应”时调用，由用户点“重试”触发 |
 | 取得用户补丁里给桌面的一段 | 没有参数，只读。渲染进程在沙箱里，不自己读文件 |
 | 报告启动失败 | 参数是两个有长度上限的字符串（原因、详情），主进程只把它们写进自己的日志，不解释其中的内容。内容来自启动失败视图，写入之前已经脱敏 |
 
@@ -256,14 +257,19 @@ DSH 的桌面壳是同一组做法的现成实现，对照的文件在 `.referen
 
 ## 哪些实际运行过
 
-探针工程里实际运行过的有四项：`sandbox: true`、`contextIsolation: true`、`nodeIntegration: false` 的窗口；`default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'` 这三条指令下的 React 与 Tailwind 页面（构建产物，从 `file://` 加载）；GUI 连接的端口经 preload 转交；`safeStorage` 的异步加解密往返。
+在应用的构建产物上运行过的（W01，用 `pnpm start` 的方式启动，经调试协议读页面的状态，并对照主进程的日志）：
 
-其余各项是设计上的决定，没有运行过。其中四项要在真实应用里操作确认，编译通过不算数：
+- 渲染入口从 `sokami://app/` 加载，`location.origin` 是 `sokami://app`；打包后的应用设了 `ELECTRON_RENDERER_URL` 也只加载它。协议的处理函数对越出产物目录的路径回 403，对不存在的文件回 404。
+- 完整的内容安全策略下，启动视图与启动失败视图在控制台没有拦截报告；对外部地址的 `fetch` 被 `default-src 'self'` 拦下。其余界面在各自的工作项里看。
+- 页面里没有 `require`、`process`、`module`、`Buffer`；`window.open` 返回 `null`；把 `location.href` 设成外部地址后页面仍在自己的源上。
+- 权限：`geolocation`、`notifications`、`clipboard-read` 是 `denied`，`clipboard-write` 是 `granted`；启动失败视图详情里的“复制”把详情写进了系统剪贴板。
+- preload 接口的参数校验：`openExternal("file:///…")`、`showItemInFolder` 的相对路径、`openFolder` 的任意路径都被拒绝，并各留一条 `ipc rejected`，只带出错的位置与规则。
+- GUI 连接的端口由页面请求、经 preload 按页面自己的源转交，握手完成。
+- 开发模式的热更新可用，为它只放宽了一项：开发服务器给出的页面里 `script-src` 多一个 `'unsafe-inline'`。
 
-- 渲染入口从 `sokami://app/` 加载，页面的 `location.origin` 是 `sokami://app`，`'self'` 与转交端口时的 `targetOrigin` 都按它生效。
-- 完整的内容安全策略下全部界面可用，开发者工具的控制台里没有策略拦截的报告（用 `pnpm start` 运行构建产物来看）。
-- 权限处理函数生效后“复制”可用。
-- 开发模式下热更新可用，并记下为它放宽了策略的哪几项。
+探针工程里运行过、应用里还没有用到的：`safeStorage` 的异步加解密往返（W03）。
+
+其余各项是设计上的决定，没有运行过。
 
 ## 报告安全问题
 

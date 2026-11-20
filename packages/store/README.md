@@ -113,7 +113,7 @@ export function createProjectsViewStore() {
 
 ## 测试
 
-本包是纯逻辑，全部行为有针对性测试（[测试](../../docs/testing.md)）：`equal` 相等时不通知；`"microtask"` 与函数形式的合并；变回原值时不通知；订阅者在回调里取消订阅；一个订阅者抛错时其余订阅者仍被调用且错误被重新抛出；`defineStore` 的操作返回原引用时不通知；`shallowEqual` 的各种输入。
+本包是纯逻辑，全部行为有针对性测试（[测试](../../docs/testing.md)）：`equal` 相等时不通知；`"microtask"` 与函数形式的合并；变回原值时不通知；订阅者在回调里取消订阅；一个订阅者抛错时其余订阅者仍被调用且错误被重新抛出（测试截住那个微任务再执行它：`node --test` 会把真正的未捕获异常记成测试失败）；`defineStore` 的操作返回原引用时不通知；`shallowEqual` 的各种输入。
 
 ## 限制与后续
 

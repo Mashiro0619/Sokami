@@ -24,22 +24,23 @@
 
 | 工具 | 版本 | 说明 |
 |---|---|---|
-| Node.js | 26.13.1，以仓库根的 `.node-version` 为准 | 解压版，目录 `D:\Environments\node-v26.13.1-win-x64` |
+| Node.js | 24.22.2，以仓库根的 `.node-version` 为准 | 解压版，目录 `D:\Environments\node-v24.22.2-win-x64`。与 Electron 内嵌的 Node 是同一个版本，见下 |
 | pnpm | 12.21.0，以根 `package.json` 的 `packageManager` 为准 | 本机装任意 12.x，运行时自动切换到项目指定的版本 |
 | Git | 2.40 以上 | 提交用 SSH 签名，见[提交](#提交) |
 | Python | 3.10 以上 | 只用于运行[链接检查](#链接检查) |
 
+- 开发用的 Node 与 Electron 内嵌的 Node 保持同一个版本（Electron 45.3.2 内嵌的是 24.22.2）。Host 运行在内嵌的那一个上，测试和构建跑在开发的这一个上；两者不同时，测试通过不说明应用里也对。实际遇到过两处差别：自带的 SQLite 版本不同；Windows 上删除里面有文件开着的目录，一个成功一个失败（[临时目录的收尾](testing.md#临时目录的收尾)）。
 - 项目不依赖系统 PATH 上的 Node：那里装的版本随本机的其他用途变化。所有项目命令都在[环境脚本](#环境脚本)之后运行，由它选中 `.node-version` 指定的版本。
 - 不需要 Visual Studio 的 C++ 工具链：v0.1 没有原生依赖（SQLite 用 Node 内置的 `node:sqlite`）；v0.3 的 node-pty 用它自带的预编译产物，不在本机编译。
 - 其余依赖（TypeScript、Electron、Vite、Biome 等）的版本以 `package.json` 和锁文件为准；选型的理由与探针结果在[工具链提案](../.agents/notes/proposed/process/2026-11-16-toolchain.md)。
 
 准备 Node：
 
-1. 从 `https://nodejs.org/dist/v26.13.1/` 下载 `node-v26.13.1-win-x64.zip`，放到 `F:\work\sokami\downloads\`。
-2. 用 `certutil -hashfile node-v26.13.1-win-x64.zip SHA256` 算出摘要，与 `https://nodejs.org/dist/v26.13.1/SHASUMS256.txt` 里这个文件名对应的值比对。
-3. 解压到 `D:\Environments\`，得到 `D:\Environments\node-v26.13.1-win-x64\node.exe`。
+1. 从 `https://nodejs.org/dist/v24.22.2/` 下载 `node-v24.22.2-win-x64.zip`，放到 `F:\work\sokami\downloads\`。
+2. 用 `certutil -hashfile node-v24.22.2-win-x64.zip SHA256` 算出摘要，与 `https://nodejs.org/dist/v24.22.2/SHASUMS256.txt` 里这个文件名对应的值比对。
+3. 解压到 `D:\Environments\`，得到 `D:\Environments\node-v24.22.2-win-x64\node.exe`。
 
-升级 Node：改 `.node-version`，按上面的步骤准备新版本，重跑[检查](#检查)表里“工具链升级”一行。旧版本的目录确认不用后再删。
+升级 Node：它跟着 Electron 走。升级 Electron 时用 `pnpm test:electron` 的输出看新的内嵌版本，把 `.node-version` 和根 `package.json` 的 `engines` 改成同一个版本，按上面的步骤准备，重跑[检查](#检查)表里“工具链升级”一行。旧版本的目录确认不用后再删。
 
 编辑器：仓库的 `.editorconfig` 规定 UTF-8、LF、两个空格缩进、文件末尾一个换行；`.gitattributes` 规定文本文件以 LF 入库。装 Biome 的编辑器扩展并开启保存时格式化。
 
@@ -74,16 +75,8 @@
 用法上的规则：
 
 - 脚本只影响加载它的那个 Shell。Agent 的每次命令调用都是新的 Shell，所以每条命令都写成 `. ./scripts/env.sh && pnpm <命令>`。
-- 加载后 `node --version` 输出 `v26.13.1`。输出别的版本说明脚本没有加载成功。
+- 加载后 `node --version` 输出 `v24.22.2`。输出别的版本说明脚本没有加载成功。
 - 启动 Electron 的命令（`pnpm dev`、`pnpm start`）自己再清一次 `ELECTRON_RUN_AS_NODE`，这样漏掉环境脚本时应用仍能启动。
-
-`scripts/` 随应用工程一起建立（[v0.1 版本记录](versions/v0.1.0.md)的第一个工作项）。仓库里没有 `scripts/env.sh` 时，用探针工程的原型 `F:\work\sokami\probe-toolchain-2026-11-16\env.sh`，并手动 `unset ELECTRON_RUN_AS_NODE`：
-
-```sh
-. /f/work/sokami/probe-toolchain-2026-11-16/env.sh && unset ELECTRON_RUN_AS_NODE
-```
-
-原型与本节的规定有三处不同，正式的脚本按本节写，不照抄原型：Node 的路径是写死的，不读 `.node-version`；不清 `ELECTRON_RUN_AS_NODE`；缓存变量只有 `ELECTRON_CACHE`（无效）、`ELECTRON_BUILDER_CACHE`、`npm_config_cache` 三个。
 
 ## 命令
 
@@ -96,7 +89,7 @@
 | `pnpm typecheck` | 依次检查四份 tsconfig：Host 与桌面两个 TypeScript 程序，加上桌面测试与 preload 两份小配置（[代码规范](conventions.md#typescript)）。不产出文件 |
 | `pnpm lint` | Biome 的检查与格式检查；`pnpm lint:fix` 自动修复并格式化 |
 | `pnpm test` | 用 `node --test` 运行 `apps/`、`packages/`、`plugins/`、`profiles/`、`scripts/` 下的 `*.test.ts`：脚本把这五个目录各写成一个 glob（`"plugins/**/*.test.ts"`），不写 `**/*.test.ts`，所以 `.references/` 里参考项目的测试不会被跑到。单个文件用 `node --test <文件>`（见[测试](testing.md#怎么跑)） |
-| `pnpm test:electron <文件或 glob…>` | 用 Electron 内嵌的 Node 运行给出的测试文件，给行为可能随运行时不同的测试用（现在是 Host `storage` 的那一组）。它是 `node scripts/test-electron.ts`：从 `apps/desktop` 解析出 Electron 的可执行文件，只给这个子进程设 `ELECTRON_RUN_AS_NODE=1`，以 `--test` 加上给出的参数启动它，退出码原样传回。不给参数时报错退出（[测试](testing.md#怎么跑)） |
+| `pnpm test:electron <文件或 glob…>` | 用 Electron 内嵌的 Node 运行给出的测试文件，开发的 Node 与它是同一个版本，但不是同一份构建；用在依赖构建方式的地方（`node:sqlite`）和升级 Electron 的时候。它是 `node scripts/test-electron.ts`：从 `apps/desktop` 解析出 Electron 的可执行文件，只给这个子进程设 `ELECTRON_RUN_AS_NODE=1`，以 `--test` 加上给出的参数启动它，退出码原样传回。不给参数时报错退出（[测试](testing.md#怎么跑)） |
 | `pnpm build` | 构建应用产物（主进程、preload、Host、渲染进程），不打安装包 |
 | `pnpm start` | 运行上一次 `pnpm build` 的产物。与 `pnpm dev` 经同一个包装脚本启动，数据目录的规则相同，同样接受 `--data <配置名>` |
 | `pnpm package:win` | 构建并打出 Windows 安装包（NSIS，x64），产物在 `apps/desktop/release/` |
@@ -108,13 +101,13 @@
 检查全部 Markdown 的相对链接和标题锚点，不修改仓库：
 
 ```sh
-python -I -X utf8 "F:/work/sokami/handover-review-2026-11-15/scripts/check_docs.py" "D:/Project/Sokami" "F:/work/sokami/<任务名>/check-docs.json"
+python -I -X utf8 scripts/check-docs.py . "F:/work/sokami/<任务名>/check-docs.json"
 ```
 
-- 这一行在 Git Bash 和 PowerShell 里都能原样运行。路径用正斜杠并加引号：Git Bash 会吃掉不带引号的反斜杠，脚本就找不到了。`-X utf8` 让输出用 UTF-8；`-I` 模式忽略 `PYTHONIOENCODING`，所以不靠那个环境变量。
-- 第二个参数是结果文件，放在任务目录里，目录要先存在；同样的内容也打印到标准输出。结果是一个 JSON 对象：`markdownFiles`、`localLinks`、`anchorLinks` 等是计数，`failures` 是逐条的失败，每条有 `file`（来源文件）、`target`（链接目标）、`problem`（`file missing`、`anchor missing`、`drive path missing`）。`failures` 为空数组才算通过；脚本的退出码不反映结果，要看 `failures`。
+- 在仓库根运行，Git Bash 和 PowerShell 里都能原样运行。结果文件的路径用正斜杠并加引号：Git Bash 会吃掉不带引号的反斜杠。`-X utf8` 让输出用 UTF-8；`-I` 模式忽略 `PYTHONIOENCODING`，所以不靠那个环境变量。
+- 第二个参数是结果文件，放在任务目录里，目录要先存在；同样的内容也打印到标准输出。结果是一个 JSON 对象：`markdownFiles`、`localLinks`、`anchorLinks` 等是计数，`failures` 是逐条的失败，每条有 `file`（来源文件）、`target`（链接目标）、`problem`（`file missing`、`anchor missing`、`drive path missing`）。`failures` 为空数组才算通过，这时退出码是 `0`，否则是 `1`。
 - 检查的范围：`[文字](目标)` 形式的链接和引用式链接；目标是相对路径、带锚点的相对路径，或盘符开头的本机路径。`http(s)` 链接只计数，不访问。
-- 不扫描 `.git`、`.references`、`node_modules` 里的 Markdown，并忽略代码块和行内代码里的文字。从仓库文档指向 `.references/` 的链接按本地文件检查，没有检出时报 `file missing`（见[参考项目](references.md#文档里的链接)）。
+- 不扫描 `.git`、`.references`、`node_modules` 和构建输出目录（`out`、`release`、`dist`）里的文件，并忽略代码块和行内代码里的文字。从仓库文档指向 `.references/` 的链接按本地文件检查，没有检出时报 `file missing`（见[参考项目](references.md#文档里的链接)）。
 - 锚点按 GitHub 的规则由标题生成：转小写，去掉标点（中文的顿号、引号、括号也去掉），空格换成 `-`。
 - 脚本目前在 F 盘；应用工程建立时收进仓库的 `scripts/`，本节的命令同时改掉。
 
@@ -182,7 +175,7 @@ python -I -X utf8 "F:/work/sokami/handover-review-2026-11-15/scripts/check_docs.
 | 主进程、preload、Host 入口 | — | `pnpm dev` 启动、正常退出、再启动；Host 进程随应用退出而结束，没有残留进程 |
 | 构建配置、依赖 | `pnpm install`（确认锁文件不再变化）、`pnpm build`、`pnpm start` | 产物能启动并发出一条消息 |
 | 打包配置 | `pnpm package:win` | 把 `apps/desktop/release/win-unpacked` 复制到 F 盘的独立目录，用独立的数据目录运行并发出一条消息 |
-| 工具链升级（Node、pnpm、TypeScript、Electron、Vite、electron-builder） | `pnpm typecheck`、`pnpm lint`、`pnpm test`、`pnpm build`、`pnpm package:win` | 启动应用发一条消息；运行打包产物 |
+| 工具链升级（Node、pnpm、TypeScript、Electron、Vite、electron-builder） | `pnpm typecheck`、`pnpm lint`、`pnpm test`、`pnpm build`、`pnpm package:win`；升级 Electron 或 Node 时加 `pnpm test:electron` 带全部测试的 glob | 启动应用发一条消息；运行打包产物 |
 
 规则：
 
@@ -297,6 +290,18 @@ refactor(storage)!: 迁移文件改为按插件存放
 - 原因：没有工具读 `ELECTRON_CACHE` 这个变量。安装 `electron` 包时，它的 `install.js` 读的是 `electron_config_cache`。electron-builder 打包时另取一次 Electron 的压缩包，位置是 `@electron/get` 的默认缓存目录，`ELECTRON_BUILDER_CACHE` 和 `electron_config_cache` 都管不到它。
 - 处理：环境脚本设 `electron_config_cache`。electron-builder 一侧见下一条。
 
+### `pnpm install` 之后没有 Electron 的可执行文件
+
+- 现象：`pnpm install` 成功，`node_modules/electron/dist` 不存在；第一次 `pnpm dev`、`pnpm start` 或 `pnpm test:electron` 时才开始下载 158 MB 的压缩包，网络慢时像是卡住（实测直连约 30 KB/s，一小时后断开）。
+- 原因：`electron` 45.3.2 的包没有安装脚本，可执行文件在第一次需要它时由 `node_modules/electron/install.js` 下载，缓存目录取 `electron_config_cache`。
+- 处理：装完依赖后在仓库根运行一次 `node node_modules/electron/install.js`。本机别处已经有同一版本的压缩包时（例如 `%LOCALAPPDATA%\electron\Cache\<哈希>\electron-v45.3.2-win32-x64.zip`），把那个 `<哈希>` 目录整个复制到 `F:\work\sokami\cache\electron\` 下再运行，几秒钟就完成，不联网。
+
+### `pnpm install` 连不上注册表
+
+- 现象：`pnpm install` 或 `pnpm add` 报连接被拒绝，地址是 `127.0.0.1` 上的一个端口。
+- 原因：用户级的 `.npmrc` 里配了本机代理，而代理程序没有运行。
+- 处理：启动代理；或者只在这一条命令里绕过它：`NO_PROXY=registry.npmjs.org pnpm install`（PowerShell 里先设 `$env:NO_PROXY`）。不改 `.npmrc`，它里面有登录令牌，也不要把它的内容打印出来。
+
 ### 打包时卡在校验 Electron 的压缩包
 
 - 现象：`pnpm package:win` 在 `packaging` 一步之后长时间没有输出。带 `DEBUG=@electron/get*` 运行能看到：缓存命中之后去下载 `SHASUMS256.txt`，连接被重置（`ECONNRESET`），报 `Artifact in cache didn't match checksums`，然后重试。
@@ -377,7 +382,7 @@ v0.1 没有原生依赖，这一条在 v0.3 引入 node-pty 时才会遇到。
 ### Biome 的其他配置要点
 
 - 规则集写 `"preset": "recommended"`。旧写法 `"recommended": true` 在 Biome 2.6.8 里报弃用提示，`biome migrate --write` 能自动改。
-- 检查的范围写在 `files.includes` 里：`"**"` 加上一组排除项，`"!.references"`、`"!**/out"`、`"!**/release"`、`"!**/node_modules"`、`"!pnpm-lock.yaml"`、`"!pnpm-workspace.yaml"`。`.references/` 必须排除：里面是六个参考项目的完整源码。这种“全部加排除”的写法在工具链探针里用过；`vcs` 保持关闭，不依赖 `.gitignore`。
+- 检查的范围写在 `files.includes` 里：`"**"` 加上一组排除项，`"!.references"`、`"!**/*.md"`、`"!**/out"`、`"!**/release"`、`"!**/node_modules"`、`"!pnpm-lock.yaml"`、`"!pnpm-workspace.yaml"`。`.references/` 必须排除：里面是六个参考项目的完整源码。Markdown 必须排除：Biome 2.6.8 会格式化 `.md`，把文档里的表格全部按列对齐重排（W01 实测，不排除时 100 多个文档文件报格式错误）；文档的写法由[文档规范](AGENTS.md)管，不由 Biome 管。这种“全部加排除”的写法在工具链探针里用过；`vcs` 保持关闭，不依赖 `.gitignore`。
 - 四份 tsconfig 的 `include` 写的是具体目录（[代码规范](conventions.md#typescript)的表），不写 `**`，所以同样到不了 `.references/`。
 - 把 `pnpm-workspace.yaml` 排除在检查之外：Biome 会按自己的引号风格改写它。`pnpm-lock.yaml` 默认就被 Biome 跳过，一并写进排除清单只是为了写明意图。
 - 开启 `correctness/noUndeclaredDependencies`，选项 `devDependencies` 设为 `["**/*.test.ts", "**/apps/**"]`。它检查“包只能导入自己 `package.json` 里声明的依赖”，`import type` 也算；插件和库里对 `devDependencies` 的值导入只允许出现在测试文件里，类型导入不受限。Host 插件导入 `electron`、桌面插件值导入 Host 插件的包，都会在这里报错。`apps/` 下放开，是因为应用把打进产物的依赖都声明在 `devDependencies` 里。
@@ -395,3 +400,4 @@ v0.1 没有原生依赖，这一条在 v0.3 引入 node-pty 时才会遇到。
 - 探针的 `win-unpacked` 是 368 MB，安装包 124.5 MB，几乎全是 Electron 本身：主程序 238 MB，`locales\` 49 MB。应用自己的 `resources\` 只有 10 MB。
 - node-pty（v0.3）装在 `node_modules` 里约 60 MB，带 10 个 `.pdb`；进到产物里的只有约 8.5 MB，探针的产物里一个 `.pdb` 也没有。这 8.5 MB 里其他平台与架构的预编译产物约 2.7 MB，可以用 electron-builder 的 `files` 规则剔除。
 - 打包产物在 `apps/desktop/release/`（被 `.gitignore` 排除）。检查时复制到 F 盘的独立目录再运行，不在仓库里运行。
+- W01 的产物：安装包 116 MB。`resources\` 里除了 `app.asar` 还有 Electron 自带的 `default_app.asar`：用 `electronDist` 时 electron-builder 把那个目录原样复制过来。它不影响运行，首次分发之前在打包配置里去掉。

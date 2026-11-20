@@ -1,0 +1,80 @@
+// The preload: builds window.sokami from ipcRenderer calls. Forwarding only, no checks and no decisions.
+
+import { contextBridge, ipcRenderer } from "electron";
+import type { SokamiBridge } from "../shared/bridge.ts";
+import { BOOT_ARGUMENT, HOST_PORT_CHANNEL, type IpcEvents, type IpcInvoke } from "../shared/ipc.ts";
+
+function invoke<C extends keyof IpcInvoke>(channel: C, ...args: IpcInvoke[C]["args"]): Promise<IpcInvoke[C]["result"]> {
+  return ipcRenderer.invoke(channel, ...args);
+}
+
+/** Registers the one ipcRenderer listener of an event channel and returns the page's way to subscribe to it. */
+function events<C extends keyof IpcEvents>(channel: C): (listener: (payload: IpcEvents[C]) => void) => () => void {
+  const subscriptions = new Set<{ listener: (payload: IpcEvents[C]) => void }>();
+  ipcRenderer.on(channel, (_event, payload: IpcEvents[C]) => {
+    // The page's listeners get the payload only, never the IpcRendererEvent.
+    for (const subscription of [...subscriptions]) subscription.listener(payload);
+  });
+  return (listener) => {
+    const subscription = { listener };
+    subscriptions.add(subscription);
+    return () => {
+      subscriptions.delete(subscription);
+    };
+  };
+}
+
+function argument(prefix: string): string {
+  const found = process.argv.find((value) => value.startsWith(prefix));
+  if (found === undefined) throw new Error(`window argument ${prefix} is missing`);
+  return found.slice(prefix.length);
+}
+
+const theme = argument(BOOT_ARGUMENT.theme);
+if (theme !== "light" && theme !== "dark")
+  throw new Error(`window argument ${BOOT_ARGUMENT.theme} is not light or dark`);
+
+// The port of a GUI connection is passed on to the page untouched: not started, not listened to.
+ipcRenderer.on(HOST_PORT_CHANNEL, (event) => {
+  window.postMessage(HOST_PORT_CHANNEL, window.location.origin, event.ports);
+});
+
+const bridge: SokamiBridge = {
+  boot: { appVersion: argument(BOOT_ARGUMENT.appVersion), theme },
+  profilePatch: () => invoke("sokami:profile-patch"),
+  reportStartupFailure: (report) => invoke("sokami:startup-failure", report),
+  forceRestartHost: () => invoke("sokami:host:force-restart"),
+  host: {
+    connect: () => {
+      // A rejection is already in the main process log as `ipc rejected`.
+      invoke("sokami:host:connect").catch(() => {});
+    },
+    status: () => invoke("sokami:host:status"),
+    onStatus: events("sokami:host:status-changed"),
+    restart: () => invoke("sokami:host:restart"),
+  },
+  native: {
+    window: {
+      minimize: () => invoke("sokami:window:minimize"),
+      toggleMaximize: () => invoke("sokami:window:toggle-maximize"),
+      close: () => invoke("sokami:window:close"),
+      isMaximized: () => invoke("sokami:window:is-maximized"),
+      onMaximizedChange: events("sokami:window:maximized-changed"),
+      setTitleBarOverlay: (colors) => invoke("sokami:window:set-title-bar-overlay", colors),
+    },
+    theme: {
+      system: () => invoke("sokami:theme:system"),
+      onSystemChange: events("sokami:theme:system-changed"),
+      remember: (resolved) => invoke("sokami:theme:remember", resolved),
+    },
+    dialog: { pickFolder: (options) => invoke("sokami:dialog:pick-folder", options) },
+    shell: {
+      openExternal: (url) => invoke("sokami:shell:open-external", url),
+      showItemInFolder: (path) => invoke("sokami:shell:show-item-in-folder", path),
+      openFolder: (which) => invoke("sokami:shell:open-folder", which),
+    },
+    paths: () => invoke("sokami:paths"),
+  },
+};
+
+contextBridge.exposeInMainWorld("sokami", bridge);

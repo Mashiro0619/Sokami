@@ -1,0 +1,296 @@
+// The hub behind ctx.rpc: GUI connections, the handshake, method dispatch, error conversion and topic subscriptions.
+
+import { type JsonObject, type JsonValue, PROTOCOL_VERSION, redact, SokamiError } from "@sokami/contracts";
+import { type Connection, type ConnectionOptions, RPC_CODE, RpcError, type RpcErrorData } from "@sokami/rpc";
+import { z } from "zod";
+import { type InitializeParams, type InitializeResult, ProtocolErrorCode } from "./protocol.ts";
+
+/** Identifies one GUI connection inside this Host process. Never stored, never sent to the GUI. */
+export type ConnectionId = string & { readonly __brand: "ConnectionId" };
+
+/** What a handler learns about the request it is serving. */
+export interface RpcCall {
+  /** The connection the request arrived on. */
+  readonly connection: ConnectionId;
+  /** Aborted when the peer cancels this request, and when the connection ends. */
+  readonly signal: AbortSignal;
+}
+
+/** One `{ path, message }` entry of a `-32602` response. Never carries the field's value. */
+export interface ParamIssue {
+  path: string;
+  message: string;
+}
+
+/** A registered method with its types erased: validates raw params, then hands back the bound handler call. */
+export type MethodEntry = (
+  params: unknown,
+) => { ok: true; run(call: RpcCall): unknown } | { ok: false; issues: ParamIssue[] };
+
+/** The part of `ctx.logger` the hub writes to. */
+export interface HubLogger {
+  info(message: string, fields?: object): void;
+  warn(message: string, fields?: object): void;
+  error(message: string, fields?: object): void;
+}
+
+/** What the hub needs from the plugin's link. */
+export interface HubOptions {
+  readonly appVersion: string;
+  readonly started: Promise<readonly string[]>;
+  readonly closing: AbortSignal;
+  readonly logger: HubLogger;
+}
+
+interface Client {
+  readonly id: ConnectionId;
+  readonly connection: Connection;
+  initialized: boolean;
+  ended: boolean;
+  readonly topics: Set<string>;
+  /** One controller per request being handled. */
+  readonly controllers: Set<AbortController>;
+}
+
+const initializeSchema: z.ZodType<InitializeParams> = z.strictObject({
+  protocolVersion: z.number().int().positive(),
+  client: z.strictObject({ name: z.string().min(1).max(64), version: z.string().min(1).max(32) }),
+});
+
+/** Converts Zod issues into the `data.issues` of a `-32602` response. */
+export function toParamIssues(error: z.ZodError): ParamIssue[] {
+  return error.issues.map((issue) => ({ path: issue.path.map(String).join("."), message: issue.message }));
+}
+
+function protocolError(code: ProtocolErrorCode, message: string, details?: RpcErrorData["details"]): RpcError {
+  return new RpcError(RPC_CODE.application, message, details === undefined ? { code } : { code, details });
+}
+
+function redactText(text: string): string {
+  const out = redact(text);
+  return typeof out === "string" ? out : text;
+}
+
+/**
+ * Redacts error details and brings them back to plain JSON: a member that is `undefined` is dropped, a number
+ * that is not finite becomes `null`. Never throws, because it runs while an error is being answered; details
+ * that cannot be serialized at all are `undefined`.
+ */
+function redactDetails(details: JsonObject): JsonObject | undefined {
+  try {
+    const plain: JsonValue = JSON.parse(JSON.stringify(redact(details)));
+    return plain !== null && typeof plain === "object" && !Array.isArray(plain) ? plain : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Owns every GUI connection of the Host and everything registered against them. */
+export class RpcHub {
+  private readonly options: HubOptions;
+  private readonly methods = new Map<string, MethodEntry>();
+  /** In the order the connections were established: notifications go out in this order. */
+  private readonly clients = new Map<ConnectionId, Client>();
+  private nextId = 1;
+
+  constructor(options: HubOptions) {
+    this.options = options;
+  }
+
+  /** Registers a method and returns the function that removes it. Throws when the name is taken. */
+  register(name: string, entry: MethodEntry): () => void {
+    if (name === "initialize" || this.methods.has(name)) {
+      throw new Error(`RPC method "${name}" is already registered`);
+    }
+    this.methods.set(name, entry);
+    return () => {
+      if (this.methods.get(name) === entry) this.methods.delete(name);
+    };
+  }
+
+  /** Takes over a new GUI connection: `open` creates it with the hub's handlers. */
+  attach(open: (options: ConnectionOptions) => Connection): ConnectionId {
+    const id = `con_${this.nextId}` as ConnectionId;
+    this.nextId += 1;
+    // The handlers only run once messages arrive, after `client` is assigned.
+    let client: Client | undefined;
+    const connection = open({
+      onRequest: (method, params, signal) => {
+        if (client === undefined) throw new RpcError(RPC_CODE.internalError, "Internal error");
+        return this.handle(client, method, params, signal);
+      },
+      onNotification: (method) => {
+        this.options.logger.warn("unexpected notification", { connection: id, method });
+      },
+    });
+    const created: Client = {
+      id,
+      connection,
+      initialized: false,
+      ended: false,
+      topics: new Set(),
+      controllers: new Set(),
+    };
+    client = created;
+    this.clients.set(id, created);
+    void connection.closed.then(() => {
+      created.ended = true;
+      for (const controller of created.controllers) controller.abort();
+      created.controllers.clear();
+      created.topics.clear();
+      this.clients.delete(id);
+      this.options.logger.info("client disconnected", { connection: id });
+    });
+    return id;
+  }
+
+  /** Sends a notification to every connection that completed the handshake. */
+  notify(name: string, payload: unknown): void {
+    for (const client of this.clients.values()) {
+      if (client.initialized) client.connection.notify(name, payload);
+    }
+  }
+
+  /** Sends a notification to the connections subscribed to `topic`. */
+  notifyTopic(topic: string, name: string, payload: unknown): void {
+    for (const client of this.clients.values()) {
+      if (client.topics.has(topic)) client.connection.notify(name, payload);
+    }
+  }
+
+  /** Subscribes a connection to a topic. `false` when it already was, has ended, or has not shaken hands. */
+  subscribe(connection: ConnectionId, topic: string): boolean {
+    const client = this.clients.get(connection);
+    if (client === undefined || !client.initialized || client.topics.has(topic)) return false;
+    client.topics.add(topic);
+    return true;
+  }
+
+  /** Removes one subscription. `false` when there was none. */
+  unsubscribe(connection: ConnectionId, topic: string): boolean {
+    return this.clients.get(connection)?.topics.delete(topic) ?? false;
+  }
+
+  /** Removes every connection's subscription to `topic`. */
+  clearTopic(topic: string): void {
+    for (const client of this.clients.values()) client.topics.delete(topic);
+  }
+
+  /** Closes every connection and settles once all of them have ended. */
+  async closeAll(): Promise<void> {
+    const clients = [...this.clients.values()];
+    for (const client of clients) client.connection.close();
+    await Promise.all(clients.map((client) => client.connection.closed));
+  }
+
+  // Returns the result itself for a synchronous handler: nothing may be awaited around it, so the response
+  // reflects the state at exactly this point of the message sequence.
+  private handle(client: Client, method: string, params: unknown, cancelled: AbortSignal): unknown {
+    if (this.options.closing.aborted) {
+      throw protocolError(ProtocolErrorCode.shuttingDown, "Host is shutting down");
+    }
+    if (method === "initialize") {
+      if (client.initialized) {
+        throw protocolError(ProtocolErrorCode.alreadyInitialized, "Connection is already initialized");
+      }
+      return this.initialize(client, params);
+    }
+    if (!client.initialized) {
+      throw protocolError(ProtocolErrorCode.notInitialized, "Connection is not initialized");
+    }
+    const entry = this.methods.get(method);
+    if (entry === undefined) {
+      this.options.logger.warn("rpc method not found", { method });
+      throw new RpcError(RPC_CODE.methodNotFound, `Method not found: ${method}`);
+    }
+    const checked = entry(params);
+    if (!checked.ok) {
+      throw new RpcError(RPC_CODE.invalidParams, "Invalid params", { issues: checked.issues });
+    }
+
+    const controller = new AbortController();
+    const onCancel = (): void => controller.abort();
+    cancelled.addEventListener("abort", onCancel, { once: true });
+    client.controllers.add(controller);
+    const finish = (): void => {
+      cancelled.removeEventListener("abort", onCancel);
+      client.controllers.delete(controller);
+    };
+    const fail = (error: unknown): never => {
+      finish();
+      throw this.toResponse(method, error, controller.signal);
+    };
+
+    let result: unknown;
+    try {
+      result = checked.run({ connection: client.id, signal: controller.signal });
+    } catch (error) {
+      return fail(error);
+    }
+    if (result instanceof Promise) {
+      return result.then((value: unknown) => {
+        finish();
+        return value;
+      }, fail);
+    }
+    finish();
+    return result;
+  }
+
+  private async initialize(client: Client, params: unknown): Promise<InitializeResult> {
+    const parsed = initializeSchema.safeParse(params);
+    if (!parsed.success) {
+      throw new RpcError(RPC_CODE.invalidParams, "Invalid params", { issues: toParamIssues(parsed.error) });
+    }
+    // Fulfils once assembly succeeded. On failure it never does: the Host exits and the connection ends.
+    const plugins = await this.options.started;
+    const { protocolVersion, client: peer } = parsed.data;
+    if (protocolVersion !== PROTOCOL_VERSION) {
+      throw protocolError(ProtocolErrorCode.versionMismatch, "Protocol version mismatch", {
+        hostProtocolVersion: PROTOCOL_VERSION,
+        clientProtocolVersion: protocolVersion,
+      });
+    }
+    // A second initialize may have completed while this one was waiting.
+    if (client.initialized) {
+      throw protocolError(ProtocolErrorCode.alreadyInitialized, "Connection is already initialized");
+    }
+    if (!client.ended) {
+      client.initialized = true;
+      this.options.logger.info("client initialized", {
+        connection: client.id,
+        clientName: peer.name,
+        clientVersion: peer.version,
+      });
+    }
+    return { protocolVersion: PROTOCOL_VERSION, host: { version: this.options.appVersion }, plugins: [...plugins] };
+  }
+
+  private toResponse(method: string, error: unknown, signal: AbortSignal): RpcError {
+    if (error instanceof SokamiError) {
+      const data: RpcErrorData = { code: error.code };
+      const details = this.detailsOf(method, error.code, error.details);
+      if (details !== undefined) data.details = details;
+      return new RpcError(RPC_CODE.application, redactText(error.message), data);
+    }
+    if (error instanceof RpcError) {
+      if (error.data?.details === undefined) return new RpcError(error.code, redactText(error.message), error.data);
+      const { details: raw, ...data } = error.data;
+      const details = this.detailsOf(method, data.code, raw);
+      return new RpcError(error.code, redactText(error.message), details === undefined ? data : { ...data, details });
+    }
+    if (signal.aborted && error instanceof Error && error.name === "AbortError") {
+      return protocolError(ProtocolErrorCode.requestCancelled, "Request cancelled");
+    }
+    this.options.logger.error("rpc handler failed", { method, error });
+    return new RpcError(RPC_CODE.internalError, "Internal error");
+  }
+
+  /** The details to send with an error. The error itself goes out either way, with its code. */
+  private detailsOf(method: string, code: string | undefined, details: JsonObject | undefined): JsonObject | undefined {
+    if (details === undefined) return undefined;
+    const plain = redactDetails(details);
+    if (plain === undefined) this.options.logger.warn("rpc error details dropped", { method, code });
+    return plain;
+  }
+}

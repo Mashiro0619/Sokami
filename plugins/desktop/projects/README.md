@@ -52,7 +52,7 @@
 | ——（Separator） | | |
 | 移除工程（危险项） | `projects.remove` | 弹窗确认后移除 |
 
-菜单关闭后焦点回到工程行。
+菜单关闭后焦点回到工程行，不论它是从哪个入口打开、怎样关上的。被选中的菜单项在菜单完全关闭之后才执行：重命名的 Input 和移除的确认弹窗要自己拿焦点，菜单还在关闭时执行，焦点会被菜单归还的那一下抢走（实测过：Input 一出现就失焦并退出）。
 
 ### 添加工程
 
@@ -130,7 +130,8 @@ AlertDialog 确认，默认焦点在“取消”。
 | 按钮 | “取消”“移除工程”（`destructive`） |
 
 - 确认后调用 `ctx.projects.remove()`（`project/remove`）。请求期间“移除工程”按钮显示 Spinner，两个按钮都不可点，`Esc` 和点遮罩不关闭弹窗。对哪个工程开着弹窗记在视图 store 的 `removingId`；请求中与失败是弹窗组件自己的状态。
-- 成功：弹窗关闭，工程组从侧栏消失，焦点移到下一个工程行（没有则“添加工程”行）。
+- 成功：弹窗关闭，工程组从侧栏消失，焦点移到下一个工程行；它是最后一个时移到上一个工程行；一个工程也不剩时移到“添加工程”行。
+- 取消（“取消”按钮或 `Esc`）：弹窗关闭，焦点回到这个工程的工程行。
 - 它的会话移到[“会话”分组](../sessions/README.md#会话列表)，由 [sessions](../sessions/README.md) 随 `session/updated` 完成。Host 先发每个受影响会话的 `session/updated`（带 `removedProject`），再发 `project/removed`，两者都在 `project/remove` 的响应之前，所以会话先出现在“会话”分组、工程组再消失，中间没有会话哪里都不在的一帧。打开其中的会话时，[会话标题栏](../conversation/README.md#会话标题栏)在原来显示工程名的位置显示旧路径和“已移除”。正在运行的轮次不受影响。
 - 当前位置是这个工程的“新会话”时，sessions 把它改成不使用工程；输入区里没发送的文字怎么处理见 [composer 的草稿](../composer/README.md#草稿)。
 - 这个工程的折叠状态从 `view.projects.collapsed` 里去掉。
@@ -172,7 +173,7 @@ AlertDialog 确认，默认焦点在“取消”。
 | `F2` | 重命名 | 由 sessions 处理 |
 | `Shift+F10`、菜单键 | 打开工程菜单 | 由 sessions 处理 |
 
-“添加工程”行在树之后，是独立的 Tab 停靠点，`Enter` 或 `Space` 触发。移除工程没有快捷键，只能从工程菜单进入。
+行尾的“更多”按钮不是 Tab 停靠点（`tabindex="-1"`）：键盘用 `Shift+F10` 打开同一份菜单。“添加工程”行在树之后，是独立的 Tab 停靠点，`Enter` 或 `Space` 触发。移除工程没有快捷键，只能从工程菜单进入。
 
 ### 窄窗
 
@@ -266,7 +267,7 @@ AlertDialog 确认，默认焦点在“取消”。
 
 ## 状态
 
-代码分三个文件：`src/model.ts` 是客户端模型，不导入 React 和 Cordis，`host`、`native` 从参数进来；`src/view-store.ts` 是视图 store；`src/service.ts` 的服务类把两者接成 `ctx.projects`（[客户端模型怎样做成服务](../../../docs/cookbook/adding-a-desktop-plugin.md)）。
+数据层的文件都不导入 React：`src/model.ts` 是客户端模型，也不导入 Cordis，`host`、`native` 从参数进来；`src/view-store.ts` 是视图 store；`src/settings.ts` 是折叠状态的保存；`src/commands.ts` 是五个命令的可用条件和处理函数，以及工程行与移除弹窗各自等待的那两次请求（`submitRename`、`confirmRemove`）；`src/errors.ts` 把失败的请求映射成文案。`src/service.ts` 的服务类把模型和视图 store 接成 `ctx.projects`（[客户端模型怎样做成服务](../../../docs/cookbook/adding-a-desktop-plugin.md)）。
 
 ### 客户端模型 `ctx.projects`
 
@@ -337,7 +338,7 @@ interface ProjectsClient {
 | `pendingReveal` | `{ target: ProjectId \| "add"; focus: boolean }` 或 `null`：等界面执行的一次滚动与聚焦 | `null` | `requestReveal(target, focus)`、`consumeReveal()` | `showInSidebar()`；重新定位成功（原工程行，带焦点）；移除成功（下一个工程行，没有则 `"add"`，带焦点）。工程分组在目标行渲染出来之后滚动到它、按 `focus` 聚焦，然后 `consumeReveal()` |
 
 - 每个操作在值没有变化时返回原来的状态，不通知。
-- 一个位置只留一条行下方的错误，新的替换旧的。工程被移除时 `dropProject(id)` 同时去掉它的 `collapsed`、`rowErrors` 和指向它的 `renamingId`、`removingId`、`relocatingId`、`focusedProjectId`。
+- 一个位置只留一条行下方的错误，新的替换旧的。一个工程从镜像里消失时（不论是这个窗口移除的，还是 `project/removed` 或重新读取带来的）`apply` 里对 `listSource` 的监听调用 `dropProject(id)`，同时去掉它的 `collapsed`、`rowErrors` 和指向它的 `renamingId`、`removingId`、`relocatingId`、`focusedProjectId`。
 - 不进 store 的：重命名的请求中与失败（工程行组件自己的状态）、移除弹窗的请求中与失败（弹窗组件自己的状态）、“添加是否进行中”（模型的 `adding`）。
 
 ### 折叠状态
@@ -378,9 +379,29 @@ export const collapsedSchema = z.array(z.custom<ProjectId>((value) => isId("prj"
 
 无。
 
+## 验证过的行为
+
+数据层有测试（见[测试](#测试)，24 条）。在构建后的应用里经调试协议操作过的（v0.1.0 W05；选择文件夹的系统对话框由一个脚本用窗口消息填入路径并确认）：
+
+- 添加路径含中文和空格的文件夹：工程出现并展开，焦点在它的工程行；再选同一个文件夹（末尾多一个分隔符）：没有第二个工程，出现“这个文件夹已经添加过。”；取消对话框：什么也不变。
+- 重命名：`F2` 进入，Input 里是当前名称；`Enter` 确认；`Esc` 只取消重命名；从菜单进入；点别处失焦确认。重启后名称还在。
+- 工程菜单：“更多”按钮、右键、`Shift+F10` 三个入口的菜单项相同；`Esc` 关闭后焦点在工程行。
+- 移除：确认弹窗的默认焦点在“取消”；`Esc` 与“取消”关闭后焦点回到工程行；确认后工程消失，磁盘上的文件夹还在，焦点落在相邻的工程行或“添加工程”行；再添加同一个文件夹，名称回到文件夹名。
+- 文件夹被改名后窗口重新获得焦点（脚本派发 `focus` 事件，距上次读取超过 5 秒）：出现警告图标，可访问名称是“找不到文件夹：<路径>”，“在文件管理器中显示”禁用；重新定位到另一个工程的文件夹：行下方“这个文件夹已经是工程“gamma”。”；重新定位到新位置：警告与错误消失，焦点回到工程行。
+- “在文件管理器中显示”：系统的文件管理器打开了上一级文件夹的窗口。
+- 键盘：`Tab` 进入树落在第一个工程行，`↑` `↓` `Home` `End` 移动，`←` 折叠、`→` 展开，`Enter` 与 `Space` 折叠或展开；`Tab` 离开树到“添加工程”行，`Shift+Tab` 回到树里刚才的行，再按一次向上离开。
+- 折叠全部工程后重启：从第一个工程行出现起，观察到的状态只有“全部折叠”一种，没有先展开再折叠。
+- 从外部结束 Host：列表保留，折叠与展开照常，“添加工程”行禁用，菜单里“重命名”“重新定位…”“移除工程”禁用、“在文件管理器中显示”可用，`F2` 不进入重命名；重新启动 Host 后恢复。断开期间改的折叠状态没有保存，再次重启后是断开之前保存的值，与[列表的状态](#列表的状态)写的一致。
+
+没有检查的：
+
+- 添加失败的三种文案、重命名失败、加载失败与“重试”、各处超过 300ms 的 Spinner：应用里没有制造出这些情况，只由测试覆盖文案的映射和状态的变化。
+- 输入法组字时 `Enter` 不确认；窗口宽度不足 900px 时的各项；Tooltip 的内容；`→` 进入会话行、`←` 回到工程行（W07 有了会话行之后看）。
+- 观感：行高、悬停时按钮的出现、警告图标的颜色，要人看着窗口确认。
+
 ## 测试
 
-数据层不导入 React 与 Cordis，在 `node --test` 里测，`host`、`native`、`settings` 用假的（[替身](../../../docs/testing.md#替身)）。
+数据层不导入 React 与 Cordis，在 `node --test` 里测（`src/projects.test.ts`），`host`、`native`、`settings` 用假的（[替身](../../../docs/testing.md#替身)）。
 
 | 测什么 | 断言 |
 |---|---|

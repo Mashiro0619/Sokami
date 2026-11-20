@@ -1,0 +1,26 @@
+{
+  "name": "sokami",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "packageManager": "pnpm@12.21.0",
+  "engines": {
+    "node": "24.22.2"
+  },
+  "scripts": {
+    "dev": "node scripts/run-app.ts dev",
+    "start": "node scripts/run-app.ts start",
+    "typecheck": "tsc -p tsconfig.host.json && tsc -p tsconfig.desktop.json && tsc -p tsconfig.desktop-test.json && tsc -p tsconfig.preload.json",
+    "lint": "biome check",
+    "lint:fix": "biome check --write",
+    "test": "node --test \"apps/**/*.test.ts\" \"packages/**/*.test.ts\" \"plugins/**/*.test.ts\" \"profiles/**/*.test.ts\" \"scripts/**/*.test.ts\"",
+    "test:electron": "node scripts/test-electron.ts",
+    "build": "pnpm --filter @sokami/app-desktop run build",
+    "package:win": "pnpm --filter @sokami/app-desktop run package:win"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.8",
+    "@types/node": "24.19.2",
+    "typescript": "7.0.2"
+  }
+}

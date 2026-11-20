@@ -1,0 +1,196 @@
+// The one window: its options, the title bar colours, the application menu, and keeping window-state.json current.
+
+import type { BrowserWindow, BrowserWindowConstructorOptions, MenuItemConstructorOptions } from "electron";
+import { BOOT_ARGUMENT, type Theme } from "../shared/ipc.ts";
+import type { MainLog } from "./log.ts";
+import { MIN_HEIGHT, MIN_WIDTH, type Rect, type WindowState, writeWindowState } from "./window-state.ts";
+
+/** Height of the title bar in pixels; the desktop plugin `shell` draws its bar at the same height. */
+export const TITLE_BAR_HEIGHT = 40;
+
+/** How long the window must stay still before its bounds are written to disk. */
+export const WINDOW_STATE_SAVE_DELAY_MS = 500;
+
+/**
+ * Window background and caption button colours per theme. A copy of the `--sidebar` and `--sidebar-foreground`
+ * tokens of `@sokami/ui-desktop`: the main process cannot read CSS variables. A test compares the two.
+ */
+export const WINDOW_COLORS: Record<Theme, { background: string; symbol: string }> = {
+  light: { background: "#f3f3f3", symbol: "#1a1a1a" },
+  dark: { background: "#111111", symbol: "#ededed" },
+};
+
+export interface WindowOptionsInput {
+  bounds: Rect;
+  theme: Theme;
+  appVersion: string;
+  packaged: boolean;
+  /** Absolute path of the built preload script. */
+  preload: string;
+  /** Absolute path of the icon used when running unpackaged. */
+  icon: string;
+}
+
+/** The options every window is created with. Each `webPreferences` entry is written out, defaults included. */
+export function windowOptions(input: WindowOptionsInput): BrowserWindowConstructorOptions {
+  const colors = WINDOW_COLORS[input.theme];
+  return {
+    ...input.bounds,
+    minWidth: MIN_WIDTH,
+    minHeight: MIN_HEIGHT,
+    show: false,
+    backgroundColor: colors.background,
+    titleBarStyle: "hidden",
+    titleBarOverlay: { color: colors.background, symbolColor: colors.symbol, height: TITLE_BAR_HEIGHT },
+    title: "Sokami",
+    icon: input.icon,
+    autoHideMenuBar: false,
+    webPreferences: {
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      nodeIntegrationInWorker: false,
+      nodeIntegrationInSubFrames: false,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+      experimentalFeatures: false,
+      webviewTag: false,
+      navigateOnDragDrop: false,
+      spellcheck: false,
+      devTools: !input.packaged,
+      preload: input.preload,
+      // Two separate arguments, not one JSON value: Windows rewrites quotes in command-line arguments.
+      additionalArguments: [`${BOOT_ARGUMENT.appVersion}${input.appVersion}`, `${BOOT_ARGUMENT.theme}${input.theme}`],
+    },
+  };
+}
+
+/** The application menu. The menu bar is never visible; the menu exists only for its accelerators. */
+export function menuTemplate(packaged: boolean): MenuItemConstructorOptions[] {
+  const edit: MenuItemConstructorOptions = {
+    label: "Edit",
+    submenu: [
+      { role: "undo", accelerator: "Ctrl+Z" },
+      { role: "redo", accelerator: "Ctrl+Y" },
+      { role: "redo", accelerator: "Ctrl+Shift+Z" },
+      { role: "cut", accelerator: "Ctrl+X" },
+      { role: "copy", accelerator: "Ctrl+C" },
+      { role: "paste", accelerator: "Ctrl+V" },
+      { role: "selectAll", accelerator: "Ctrl+A" },
+    ],
+  };
+  if (packaged) return [edit];
+  return [
+    edit,
+    {
+      label: "Develop",
+      submenu: [
+        { role: "reload", accelerator: "Ctrl+R" },
+        { role: "forceReload", accelerator: "Ctrl+Shift+R" },
+        { role: "toggleDevTools", accelerator: "Ctrl+Shift+I" },
+        { role: "toggleDevTools", accelerator: "F12" },
+      ],
+    },
+  ];
+}
+
+/** How many times `applyBounds` adjusts a window before it accepts what it got. */
+const BOUNDS_ATTEMPTS = 4;
+
+/**
+ * Makes a new window have exactly `want`. A window with a hidden title bar comes out a few pixels larger than
+ * asked for when the display is scaled (measured at 125%: 1000 x 700 becomes 1006 x 707), and `setBounds` is off
+ * by a smaller amount; saved as they are, the bounds would grow with every start. Each attempt asks for the
+ * target moved by the last error. Stops quietly when a minimum size or the screen keeps the window from `want`.
+ */
+export function applyBounds(window: Pick<BrowserWindow, "getBounds" | "setBounds">, want: Rect): void {
+  let target = want;
+  for (let attempt = 0; attempt < BOUNDS_ATTEMPTS; attempt += 1) {
+    const got = window.getBounds();
+    const error = {
+      x: got.x - want.x,
+      y: got.y - want.y,
+      width: got.width - want.width,
+      height: got.height - want.height,
+    };
+    if (error.x === 0 && error.y === 0 && error.width === 0 && error.height === 0) return;
+    target = {
+      x: target.x - error.x,
+      y: target.y - error.y,
+      width: target.width - error.width,
+      height: target.height - error.height,
+    };
+    window.setBounds(target);
+  }
+}
+
+/** The part of a `BrowserWindow` the state keeper uses. */
+export type TrackedWindow = Pick<BrowserWindow, "getNormalBounds" | "isMaximized"> & {
+  on(event: "resize" | "move" | "maximize" | "unmaximize" | "close", listener: () => void): unknown;
+};
+
+export interface WindowStateKeeperOptions {
+  path: string;
+  initial: WindowState;
+  log: MainLog;
+  /** Replaces the file as a whole; throws when it cannot. */
+  write?: (path: string, state: WindowState) => void;
+}
+
+/** Holds the window state in memory and writes it to window-state.json. */
+export interface WindowStateKeeper {
+  current(): WindowState;
+  /** Follows the window: a delayed write after it moved or resized, an immediate one when it closes. */
+  track(window: TrackedWindow): void;
+  /** Stores the resolved theme and writes at once when it changed. Throws when the write fails. */
+  rememberTheme(theme: Theme): void;
+}
+
+/** Creates the keeper of the one window's state. After the first read, the copy in memory is the truth. */
+export function createWindowStateKeeper(options: WindowStateKeeperOptions): WindowStateKeeper {
+  const { path, log } = options;
+  const write = options.write ?? writeWindowState;
+  let state = options.initial;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  function save(): boolean {
+    clearTimeout(timer);
+    timer = undefined;
+    try {
+      write(path, state);
+      return true;
+    } catch (error) {
+      // Not retried: the next change writes the whole file again.
+      log.warn("window", "window state write failed", { error });
+      return false;
+    }
+  }
+
+  return {
+    current: () => state,
+    track(window) {
+      const changed = (): void => {
+        const bounds = window.getNormalBounds();
+        state = {
+          ...state,
+          bounds: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height },
+          maximized: window.isMaximized(),
+        };
+        clearTimeout(timer);
+        timer = setTimeout(save, WINDOW_STATE_SAVE_DELAY_MS);
+      };
+      window.on("resize", changed);
+      window.on("move", changed);
+      window.on("maximize", changed);
+      window.on("unmaximize", changed);
+      window.on("close", () => {
+        save();
+      });
+    },
+    rememberTheme(theme) {
+      if (theme === state.theme) return;
+      state = { ...state, theme };
+      if (!save()) throw new Error("window-state.json could not be written");
+    },
+  };
+}

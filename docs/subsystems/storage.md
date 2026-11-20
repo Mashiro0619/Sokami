@@ -183,12 +183,12 @@ API Key 等凭据不进数据库、不进日志、不进会话事件。密文存
 
 ```text
 保存：GUI ──apiKey（RPC 参数）──→ models ──ctx.credentials.set──→ credentials
-        credentials ──platform/credential/encrypt──→ 平台 ──密文──→ credentials ──写入──→ credentials/<凭据 ID>
+        credentials ──platform/credential/encrypt──→ 平台 ──密文──→ credentials ──写入──→ credentials/models/<凭据 ID>
 使用：models ──ctx.credentials.get──→ credentials ──读文件──→ platform/credential/decrypt ──明文──→ models ──→ 模型请求
 ```
 
 - 平台只做加解密，不保存任何东西（[平台连接](protocol.md#平台连接)）。Windows 上用 Electron 的 `safeStorage`。
-- 密文文件由 Host 的 [`credentials`](../../plugins/host/credentials/README.md) 插件读写：`credentials/<凭据 ID>`，凭据 ID 以 `crd_` 开头，文件里只有密文。它提供 `ctx.credentials.set`、`get`、`delete`。
+- 密文文件由 Host 的 [`credentials`](../../plugins/host/credentials/README.md) 插件读写：`credentials/<所有者>/<凭据 ID>`，所有者是调用它的 Host 插件的名字，凭据 ID 以 `crd_` 开头，文件里只有密文。一个插件读不到别的插件的凭据。它提供 `ctx.credentials.set`、`get`、`delete`。
 - 数据库里只保存凭据 ID（例如 `models_provider` 的凭据 ID 列）。凭据属于引用它的那个对象，随它一起删除。
 - 保存时先写密文文件、后写引用它的记录。记录写入失败时删掉刚写的密文文件；两步之间崩溃会留下一个没有记录引用的密文文件，它不会被任何请求用到，v0.1 不清理。
 - 删除时先删密文文件、后删引用它的记录。密文文件删不掉时整个操作失败，记录不动，用户可以再试：不报告“已删除”却把密钥留在磁盘上。两步之间崩溃会留下指向空处的记录，按下面“密文读不出来”处理；`ctx.credentials.delete` 对已经不存在的凭据成功，所以再删一次即可。

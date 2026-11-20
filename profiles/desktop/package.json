@@ -1,0 +1,29 @@
+{
+  "name": "@sokami/profile-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/profile.ts",
+    "./host": "./host.ts",
+    "./desktop": "./desktop.ts"
+  },
+  "dependencies": {
+    "@deepseek-ai/cordis": "4.1.0",
+    "@sokami/contracts": "workspace:*",
+    "@sokami/desktop-commands": "workspace:*",
+    "@sokami/desktop-i18n": "workspace:*",
+    "@sokami/desktop-logger": "workspace:*",
+    "@sokami/desktop-projects": "workspace:*",
+    "@sokami/desktop-settings": "workspace:*",
+    "@sokami/desktop-shell": "workspace:*",
+    "@sokami/desktop-slots": "workspace:*",
+    "@sokami/desktop-theme": "workspace:*",
+    "@sokami/host-credentials": "workspace:*",
+    "@sokami/host-logger": "workspace:*",
+    "@sokami/host-projects": "workspace:*",
+    "@sokami/host-settings": "workspace:*",
+    "@sokami/host-storage": "workspace:*",
+    "zod": "4.6.7"
+  }
+}

@@ -24,7 +24,7 @@
 
 ### 一条记录怎样变成一行
 
-Cordis 交给输出端的是 `{ ts, name, type, level, args }`。本插件按调用约定 `ctx.logger.info("fixed english message", { 字段 })` 解读 `args`：
+Cordis 交给输出端的是 `{ ts, name, type, level, args }`。`args` 按调用约定 `ctx.logger.info("fixed english message", { 字段 })` 解读，由 [`@sokami/contracts`](../../../packages/contracts/README.md#readlogargs) 的 `readLogArgs` 实现，三个输出端共用：
 
 | `args` 的形状 | `msg` | `fields` |
 |---|---|---|
@@ -79,7 +79,8 @@ declare module "@sokami/contracts" {
 
 - 不满足 schema 的请求得到 `-32602`，整批不写。桌面的 `logger` 在发出之前把自己的记录裁到这些上限之内。
 - 转来的内容当作数据：`msg` 与 `fields` 经过 `redact`，写出的行带 `"src":"desktop"` 和连接的 ID，不会被当成 Host 自己的记录。
-- 频率上限按连接计：每 10 秒最多 200 条。窗口是固定的：这条连接上第一条被接受的条目开启一个 10 秒的窗口，窗口内接受满 200 条之后的条目被丢弃；窗口结束后到达的第一条开启下一个窗口。时间取 `performance.now()`，测试里换成假的时钟。超出的条目被丢弃，请求照常返回 `{}`。之后这条连接上第一条被接受的条目之前，先写一条 `warn`（`desktop log entries dropped`，带连接 ID 和丢弃的条数）。
+- 级别低于配置的 `level` 的条目不写，也不计入频率上限：`level` 为 `"error"` 时转来的 `warn` 被略过。
+- 频率上限按连接计：每 10 秒最多 200 条。窗口是固定的：这条连接上第一条被接受的条目开启一个 10 秒的窗口，窗口内接受满 200 条之后的条目被丢弃；窗口结束后到达的第一条开启下一个窗口。时间取 `performance.now()`，测试里换成假的时钟。超出的条目被丢弃，请求照常返回 `{}`。之后这条连接上第一条被接受的条目之前，先写一条 `warn`（`desktop log entries dropped`，字段 `{ connection, dropped }`）。这条连接此后再没有条目时（页面已经重新加载），这条 `warn` 在别的连接开启新窗口时写出，过期的窗口随之清掉。
 - 处理函数是同步的，返回时这批记录已经写出。
 - 这个方法只写日志，不触发任何别的行为。
 
@@ -110,16 +111,17 @@ declare module "@sokami/contracts" {
 
 - 记录用同步的追加写入逐条写出（`fs.writeSync`，文件以追加方式打开）。调用 `ctx.logger.info()` 返回时这一行已经交给操作系统：进程异常退出不丢已经记下的记录，行的顺序就是调用的顺序。不逐条 `fsync`。
 - 写到哪个文件由写入时的日期决定。日期变了就关闭旧文件、打开新文件，并做一次清理（见下）。
-- 单个文件的上限是 32 MiB（常量 `MAX_FILE_BYTES`）。打开文件时取它已有的大小作起点（同一天重启后接着算），之后按写出的字节数累加。到达上限时写最后一条 `warn`（`log file size limit reached`），当天其余的记录丢弃。`info` 级别下一天的日志量远小于这个数，它防的是出错的循环把磁盘写满。
-- 写入失败（磁盘已满、文件被移走）时输出端不抛错：`ctx.logger` 的调用方不应当因为日志写不进去而失败。输出端关闭文件并丢弃之后的记录，30 秒后的下一条记录到来时重新打开；恢复之后先写一条 `warn`（`log records were dropped`，带丢弃的条数和失败的错误码）。
+- 单个文件的上限是 32 MiB（常量 `MAX_FILE_BYTES`）。打开文件时取它已有的大小作起点（同一天重启后接着算），之后按写出的字节数累加。一条记录写进去会超过上限时，改写最后一条 `warn`（`log file size limit reached`），这条记录和当天其余的记录丢弃。`info` 级别下一天的日志量远小于这个数，它防的是出错的循环把磁盘写满。
+- 写入失败（磁盘已满、文件被移走）或换日期时新文件打不开，输出端都不抛错：`ctx.logger` 的调用方不应当因为日志写不进去而失败。输出端关闭文件并丢弃之后的记录，30 秒（常量 `REOPEN_DELAY_MS`）后的下一条记录到来时重新打开；恢复之后先写一条 `warn`（`log records were dropped`，字段 `{ dropped, code }`，`code` 是失败的错误码）。
+- 本插件自己的这几条记录（`log file size limit reached`、`log records were dropped`、`desktop log entries dropped`，以及保留一节的两条）直接写进文件，`name` 是 `logger`，不经 `ctx.logger`：经它会在输出端里再次进入输出端。所以它们不出现在开发时的终端里。
 
 ### 保留
 
-激活时和每次换日期时，删除日志目录里日期早于“今天减去 `retentionDays`”的 `host-<日期>.log`。只删文件名匹配 `host-YYYY-MM-DD.log` 的文件，别的文件（主进程的 `main-<日期>.log`、用户放进来的东西）不动。删不掉的文件记一条 `warn`，下次再试。
+激活时和每次换日期时，删除日志目录里日期早于“今天减去 `retentionDays`”的 `host-<日期>.log`。只删文件名匹配 `host-YYYY-MM-DD.log` 的文件，别的文件（主进程的 `main-<日期>.log`、用户放进来的东西）不动。删不掉的文件记一条 `warn`（`old log file not removed`，字段 `{ file, code }`），下次再试；目录读不出来时记 `log retention failed`。
 
 ### 启动与卸载
 
-激活时依次：创建日志目录；打开当天的文件；把 `ctx.logger.buffer` 里已有的记录按级别过滤后写入；登记输出端；登记 `log/write`；做一次清理。目录建不出来或文件打不开时，`apply` 抛 `SokamiError`：`code` 为 `logger.open_failed`（`src/protocol.ts` 的常量对象 `LoggerErrorCode` 的 `openFailed`），`details` 是 `{ path }`。Host 的装配随之失败（[启动失败的报告](../platform/README.md#启动失败的报告)）。
+激活时依次：创建日志目录；打开当天的文件；做一次清理；把 `ctx.logger.buffer` 里已有的记录按级别过滤后写入；登记输出端；登记 `log/write`。目录建不出来或文件打不开时，`apply` 抛 `SokamiError`：`code` 为 `logger.open_failed`（`src/protocol.ts` 的常量对象 `LoggerErrorCode` 的 `openFailed`），`details` 是 `{ path }`，`path` 是日志目录。打开之后核对它是普通文件：Windows 上以追加方式打开一个同名的文件夹不报错，要到写入时才失败，所以不是普通文件时当作打不开。Host 的装配随之失败（[启动失败的报告](../platform/README.md#启动失败的报告)）。
 
 卸载时在同一个清理函数里先撤销输出端、再关闭文件。写入是同步的，没有需要等待的缓冲。Host 退出时本插件是清单里最后一个被卸载的，所以其他插件收尾时记下的日志都能落盘（[apps/host](../../../apps/host/README.md)）。
 
@@ -158,19 +160,38 @@ export const Config = z.strictObject({
 - 登记输出端的插件卸载后，输出端被撤销。
 - 名叫 `logger` 的插件能正常激活。
 
-文件的写入、换日期、上限、保留与 `log/write` 是设计，没有代码运行过。
+在应用里运行过的（W02，构建产物，经调试协议操作页面并读日志文件）：
+
+- 启动之前的记录从缓冲区补写：文件的头两行是入口的 `host starting`、`host started`，它们产生在本插件激活之前。
+- `log/write`：页面里没有被接住的异常以 `"src":"desktop"`、`"conn":"con_1"` 落盘；消息里的 `token=…` 落盘后是 `[REDACTED]`。
+- `level` 经用户补丁改成 `"warn"` 后文件里没有 `info` 记录；配置里拼错的字段在加载补丁时被拒绝，本插件不启动，文件不创建。
+- 当天的文件名被一个文件夹占着：`apply` 抛 `logger.open_failed`，启动失败视图显示“无法写入日志文件。”；删掉文件夹后“重试”恢复。`fs.openSync(<文件夹>, "a")` 在 Windows 上不报错这一点就是在这里发现的。
+
+换日期、大小上限、写入失败后的恢复、保留、频率上限只由测试覆盖（真实的文件、假的时钟），没有在应用里触发。测试在开发用的 Node 24.22.2 与 Electron 内嵌的 Node 24.22.2 上都通过。
 
 ## 测试
 
-有针对性测试，在临时目录里用真实的文件，`ctx.platform` 与 `ctx.rpc` 用假的，时钟用假的：
+有针对性测试，在临时目录里用真实的文件，`ctx.platform` 与 `ctx.rpc` 用假的，时钟用假的。代码分成五个文件：
+
+| 文件 | 内容 |
+|---|---|
+| `src/line.ts` | 一条记录变成一行：字段的顺序、本地时间、脱敏、超长与序列化不了的字段 |
+| `src/log-file.ts` | 当天的文件：追加写入、换日期、大小上限、写入失败与恢复、保留 |
+| `src/rpc.ts` | `log/write` 的 schema、频率上限、处理函数 |
+| `src/exporter.ts` | 启动的各步：打开文件、补写缓冲区、登记输出端与 `log/write`；时钟由外面传入 |
+| `src/index.ts` | `name`、`inject`、`Config`、`apply` |
+
+覆盖：
 
 - “一条记录怎样变成一行”表里的四种形状；字段里的凭据被替换；超长的行与序列化不了的字段。
 - 级别：`level` 为 `info` 时 `debug` 不写；为 `debug` 时写。
 - 启动之前的记录从缓冲区写入，顺序与时间不变。
 - 换日期后写进新文件；早于保留天数的 `host-*.log` 被删，别的文件不动。
 - 到达大小上限后只多一条 `warn`，之后的记录不写。
-- 写入失败时 `ctx.logger.info()` 不抛错；恢复后有一条说明丢弃条数的 `warn`。
-- `log/write`：写出的行带 `src` 与 `conn`；超出 schema 上限是 `-32602`；超出频率上限的条目被丢弃并留下一条 `warn`。
+- 写入失败时 `ctx.logger.info()` 不抛错，30 秒之内不再碰文件；恢复后有一条说明丢弃条数的 `warn`。换日期时新文件打不开也一样。
+- 当天的文件名被一个文件夹占着时，`apply` 抛 `logger.open_failed`。
+- 卸载之后的记录不写，文件已经关闭。
+- `log/write`：写出的行带 `src` 与 `conn`，时间取条目的 `ts`；低于 `level` 的条目不写；schema 的每一项上限各有一个被拒绝的例子和一个刚好合格的例子（拒绝在 Host 的 `rpc` 里成为 `-32602`）；超出频率上限的条目被丢弃并留下一条 `warn`，窗口是固定的，再没有条目的连接由别的连接带出它的条数。
 
 ## 限制与后续
 

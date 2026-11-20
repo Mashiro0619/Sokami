@@ -6,7 +6,7 @@
 - 使用者：Host 的 [`models`](../models/README.md)，保存和取用模型服务的 API Key。
 - 凭据放在哪、与引用它的记录按什么顺序写入和删除、明文在各处的规则，在[存储](../../../docs/subsystems/storage.md#凭据)和[安全](../../../docs/subsystems/security.md#凭据)。本页是三个方法的精确语义、文件的写法和失败情况。
 
-本插件不知道凭据属于谁。凭据 ID 由引用它的插件生成（`newId("crd")`）并保存在自己的表里，凭据随那个对象一起创建和删除。
+凭据属于调用 `ctx.credentials` 的那个 Host 插件：所有者取自调用方的插件名（`this.ctx.fiber.name`），每个所有者一个子目录。一个插件拿着别的插件的凭据 ID 读不到、换不掉、也删不掉那个凭据。凭据 ID 由引用它的插件生成（`newId("crd")`）并保存在自己的表里，凭据随那个对象一起创建和删除；本插件不知道凭据属于所有者的哪个对象。
 
 ## 服务
 
@@ -33,7 +33,7 @@ export type CredentialErrorCode = (typeof CredentialErrorCode)[keyof typeof Cred
 | 方法 | 语义 | 失败 |
 |---|---|---|
 | `set(id, secret)` | 加密 `secret` 并保存为这个 ID 的凭据。已经存在时整体替换。兑现时密文已经落盘 | `platform.encryption_unavailable`、`platform.unavailable`：加密没有成功，磁盘上没有变化。`credential.write_failed`：密文写不进去，原有的凭据（如果有）不变 |
-| `get(id)` | 返回这个凭据的明文 | `credential.not_found`：没有这个文件。`credential.read_failed`：文件读不出来，或内容不是密文应有的形式。`platform.decrypt_failed`：密文解不开。`platform.encryption_unavailable`、`platform.unavailable` |
+| `get(id)` | 返回这个凭据的明文 | `credential.not_found`：调用方名下没有这个文件（别的插件的凭据也是这个结果）。`credential.read_failed`：文件读不出来，或内容不是密文应有的形式。`platform.decrypt_failed`：密文解不开。`platform.encryption_unavailable`、`platform.unavailable` |
 | `delete(id)` | 删除这个凭据。凭据本来就不存在时照常成功。兑现时文件已经不在磁盘上 | `credential.delete_failed`：文件删不掉，凭据还在 |
 
 `credential.*` 的错误是 `SokamiError`，`details` 是 `{ credentialId }`，`cause` 是文件系统的错误。`platform.*` 的错误来自 [`ctx.platform`](../platform/README.md#服务)，原样抛出。任何错误的 `message`、`details` 里都没有明文和密文。
@@ -45,8 +45,8 @@ export type CredentialErrorCode = (typeof CredentialErrorCode)[keyof typeof Cred
 - **不缓存。** 每次 `get` 都读文件并请平台解密，所以改了凭据之后下一次 `get` 就是新值。调用方用完明文就丢弃，不存进服务对象。
 - **同一个凭据的操作逐个执行。** 对同一个 ID 的 `set`、`get`、`delete` 按调用的先后排队，前一个结束才开始后一个；不同 ID 之间互不等待。所以“正在读的时候被替换”这种交错不会发生，`set` 之后紧跟的 `get` 读到的一定是新值。
 - **没有取消。** 三个方法都不接受 `signal`：它们很快，而且写到一半停下来没有意义。
-- **`secret` 是 1 到 65536 个字符的字符串**（平台加密请求的上限）。空字符串或超长是调用方的程序错误，抛 `Error`，不发给平台。调用方在自己的 RPC 参数 schema 里把长度限制得更紧。
-- **ID 在拼路径之前检查。** 三个方法先用 `isId("crd", id)` 检查，不合法时抛 `Error`。ID 会成为文件名，这里是文件系统的边界：一个不合规的 ID 不能变成指向目录之外的路径。
+- **`secret` 是 1 到 65536 个字符的字符串**（平台加密请求的上限，常量 `MAX_SECRET_LENGTH`）。空字符串或超长是调用方的程序错误，同步抛 `Error`，不发给平台。调用方在自己的 RPC 参数 schema 里把长度限制得更紧。
+- **ID 和所有者在拼路径之前检查。** 三个方法先用 `isId("crd", id)` 检查 ID，并检查所有者的名字是插件名的形式（`[a-z][a-z0-9-]*`），不合法时同步抛 `Error`，不返回 Promise。它们会成为路径的两段，这里是文件系统的边界：不合规的值不能变成指向目录之外的路径。
 - **日志。** 成功的操作不记日志。失败时由调用方决定是否记录；本插件自己只记两种情况：重新加密失败（`warn`），改名或删除经过重试才成功（`debug`）。记录里只有凭据 ID 和错误码。
 
 ### 重新加密
@@ -57,11 +57,11 @@ export type CredentialErrorCode = (typeof CredentialErrorCode)[keyof typeof Cred
 
 ### 文件
 
-一个凭据一个文件：`<凭据目录>/<凭据 ID>`，例如 `credentials/crd_01jd3k8z5vq4w7r9t2y6n8b0ca`。凭据目录取自 `ctx.platform.paths().credentials`。
+一个凭据一个文件：`<凭据目录>/<所有者>/<凭据 ID>`，例如 `credentials/models/crd_01jd3k8z5vq4w7r9t2y6n8b0ca`。凭据目录取自 `ctx.platform.paths().credentials`，所有者是调用方的插件名。
 
-- 文件的内容只有密文：平台返回的 base64 文本，UTF-8，没有换行，没有别的字段。它不含凭据属于谁、何时写入；这些在引用它的记录里。
+- 文件的内容只有密文：平台返回的 base64 文本，UTF-8，没有换行，没有别的字段。读出的内容不是完整的 base64（空文件、带换行、长度不对）时是 `credential.read_failed`，不发给平台。它不含凭据属于谁、何时写入；这些在引用它的记录里。
 - 文件没有扩展名。同目录下的 `<凭据 ID>.tmp` 是写到一半的临时文件。
-- 目录在第一次 `set` 时创建（`mkdir`，`recursive`）。`get` 与 `delete` 遇到目录不存在时，按文件不存在处理。
+- 凭据目录和所有者的子目录在第一次 `set` 时创建（`mkdir`，`recursive`）；插件启动时不碰磁盘。`get` 与 `delete` 遇到目录不存在时，按文件不存在处理。
 - 创建目录和文件时带权限位 `0o700` 与 `0o600`。它们在 Windows 上不起作用：目录在 `%APPDATA%` 之下，沿用那里只对当前用户开放的访问控制；密文本身由平台绑定到当前系统用户（[存储](../../../docs/subsystems/storage.md#凭据)）。
 - 本插件没有表、设置和 RPC 方法，也不发事件。
 
@@ -87,11 +87,13 @@ Windows 上，别的程序（杀毒软件、备份、索引）正打开着目标
 
 ### 没有记录引用的文件
 
-引用方先写密文、后写记录，记录写入失败时它会调用 `delete`；两步之间崩溃会留下一个没有记录引用的密文文件。本插件不知道哪些 ID 在用，所以不清理它们：这样的文件不会被任何请求读到。
+引用方先写密文、后写记录，记录写入失败时它会调用 `delete`；两步之间崩溃会留下一个没有记录引用的密文文件。本插件不知道哪些 ID 在用，所以不清理它们：这样的文件不会被任何请求读到。按所有者分目录之后，所有者可以对照自己的表找出它们；v0.1 没有这样的清理。
+
+一个插件从应用里移除之后，它的子目录留在磁盘上，不清理。
 
 ## 配置
 
-没有配置。重试的次数与间隔是常量。
+没有配置。重试的间隔是常量 `RETRY_DELAYS_MS`。
 
 ## 模型可见内容
 
@@ -99,32 +101,32 @@ Windows 上，别的程序（杀毒软件、备份、索引）正打开着目标
 
 ## 验证过的行为
 
-下面的文件系统行为在 Windows 11、Node 26.13.1 上实际运行过（探针 `probe12`）：
+本页“服务”与“数据”两节的行为由测试覆盖（[测试](#测试)），在开发用的 Node 24.22.2 与 Electron 45.3.2 内嵌的 Node 上都通过。在构建出的应用里经真实的 `safeStorage` 走过一遍的部分，见 [v0.1.0 的 W03](../../../docs/versions/v0.1.0.md)。
 
-- “写临时文件再改名”能覆盖已有的文件；留在原地的旧临时文件被下一次写入覆盖。
+下面的文件系统行为另在探针里运行过（Windows 11、Node 26.13.1，探针 `probe12`），测试里是模拟的：
+
 - 目标文件被另一个句柄打开时，改名以 `EPERM` 失败，临时文件留在原地。所以失败之后要删临时文件，并且值得重试。
-- 读取和删除不存在的文件得到 `ENOENT`。
-- `mkdir` 带 `recursive` 时，目录已经存在不报错。
 
-加解密的往返（`safeStorage`、密钥保存的位置）见[存储](../../../docs/subsystems/storage.md#凭据)。排队、重试与重新加密是设计，没有代码运行过。
+没有运行过：平台真的告知密钥已更换（`shouldReEncrypt` 为真）的情况，测试里用假的平台触发。
 
 ## 测试
 
-有针对性测试，在临时目录里用真实的文件，`ctx.platform` 用假的（可逆的假加密，能按需失败或返回 `reencrypt`）：
+`src/credentials.test.ts`，19 条。在临时目录里用真实的文件；平台是假的（可逆的假加密，能按需失败、让一次加密停住、或宣布密钥已更换）；个别文件操作按测试替换成会失败的，等待用假的 `sleep`。
 
-- `set` 之后 `get` 得到同一个明文；第二次 `set` 替换；磁盘上的文件内容不含明文。
-- `get`：文件不存在是 `credential.not_found`；内容不是 base64 是 `credential.read_failed`；平台解不开时原样抛出 `platform.decrypt_failed`。
-- `delete`：之后 `get` 是 `credential.not_found`；对不存在的凭据成功；连同 `.tmp` 一起删。
-- 加密失败时磁盘上没有任何新文件；改名失败时临时文件被删掉、原文件不变。
-- 排队：对同一个 ID 并发调用 `set`、`get`、`delete`，结果与按调用顺序依次执行相同。
-- 重试：改名前三次以 `EPERM` 失败、第四次成功时 `set` 成功；四次都失败时是 `credential.write_failed`（用假的定时器）。
-- 重新加密：`reencrypt` 为 `true` 时文件被换成新密文；重新加密失败时 `get` 仍然返回明文。
-- 不合法的 ID（含路径分隔符、前缀不对）在碰文件系统之前被拒绝。
-- 所有错误对象序列化之后不含明文和密文。
+- `set` 之后 `get` 得到同一个明文；第二次 `set` 替换；磁盘上的文件内容不含明文；每次 `get` 都读文件并请平台解密。
+- 所有者：别的所有者用同一个 ID `get` 是 `credential.not_found`，`delete` 不影响原来的凭据；经真实的插件装配时，所有者就是调用方的插件名，文件在 `credentials/<插件名>/` 下，第一次 `set` 之前目录不存在。
+- `get`：文件或目录不存在是 `credential.not_found`；内容不是完整的 base64、文件读不出来是 `credential.read_failed`；平台的三种错误原样抛出。
+- `delete`：之后 `get` 是 `credential.not_found`；对不存在的凭据成功；连同 `.tmp` 一起删；崩溃留下的 `.tmp` 不会被读到，下一次 `set` 把它覆盖。
+- 加密失败时磁盘上没有任何新文件、原有的凭据不变；改名失败时临时文件被删掉、原文件不变。
+- 排队：对同一个 ID 连续调用 `set`、`get`、`set`、`get`、`delete`、`get`，结果与依次执行相同；另一个 ID 不等待；前一个操作失败不挡住后面的。
+- 重试：改名前三次以 `EPERM`、`EBUSY`、`EACCES` 失败、第四次成功时 `set` 成功并记一条 `debug`；四次都失败时是 `credential.write_failed`；别的错误（`ENOSPC`）不重试；删除同样。
+- 重新加密：密钥更换后 `get` 把文件换成新密文，再下一次 `get` 不再重新加密；重新加密失败（写不进去、平台不可用）时 `get` 仍然返回明文，记 `warn`，下一次再试。
+- 不合法的 ID（含路径分隔符、前缀不对、大写）和所有者在碰文件系统之前被拒绝；空的或超长的 `secret` 不发给平台。
+- 四种 `credential.*` 错误的 `message`、`details`、`cause`、`stack` 里不含明文和密文。
 
 ## 限制与后续
 
-- 没有列出全部凭据的方法，也不清理没有记录引用的文件。
+- 没有列出全部凭据的方法，也不清理没有记录引用的文件和已移除插件的子目录。
 - 凭据只有一种：一段字符串。OAuth 的令牌、刷新和授权流程属于后续版本，届时在本插件之上加，不改变文件的形式。
 - 密文绑定当前系统用户和 `electron/Local State` 里的密钥。换了机器或用户之后密文解不开，`get` 以 `platform.decrypt_failed` 失败，需要重新填写（[备份与导出](../../../docs/subsystems/storage.md#备份与导出)）。
 - 明文在内存里的时间由调用方决定。JavaScript 的字符串不能主动清零，本插件不假装能做到。

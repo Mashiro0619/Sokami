@@ -61,7 +61,7 @@ ctx.settings.declare("models.defaultModel", { schema: modelIdSchema.nullable(), 
 
 | 情况 | `message` |
 |---|---|
-| 键不是 `<插件名>.<名字>` 的形式，或第一段不是调用它的插件的名字 | `setting "<key>" must be declared by plugin "<第一段>"` |
+| 键不是 `<插件名>.<名字>` 的形式，第一段不是调用它的插件的名字，或第一段是 `view` | `setting "<key>" must be declared by plugin "<第一段>"` |
 | 这个键已经声明过 | `setting "<key>" is already declared` |
 | `default` 通不过它自己的 `schema` | `default of setting "<key>" does not match its schema` |
 
@@ -121,7 +121,7 @@ export type SettingsErrorCode = (typeof SettingsErrorCode)[keyof typeof Settings
 
 参数 schema（`src/rpc.ts`，都是 `z.strictObject`）：
 
-- `key`：字符串，不超过 128 个字符，匹配 `^(view\.)?[a-z][a-z0-9-]*\.[a-z][a-zA-Z0-9]*$`。
+- `key`：字符串，不超过 128 个字符，匹配 `KEY_PATTERN`：`^(?:view\.[a-z][a-z0-9-]*|(?!view\.)[a-z][a-z0-9-]*)\.[a-z][a-zA-Z0-9]*$`。也就是 `<插件名>.<名字>` 或 `view.<插件名>.<名字>`；`view.<名字>` 这样只有两段的不接受，否则它会被当作界面键原样保存。
 - `value`：`z.json()`，并且 `JSON.stringify(value)` 不超过 65536 个字符。`z.json()` 拒绝 `undefined`、`NaN`、无穷大这些 JSON 表示不了的值。
 
 不满足 schema 的请求得到 `-32602`。它们是界面的缺陷，不是用户会遇到的失败。
@@ -184,20 +184,23 @@ CREATE TABLE settings_entry (
 
 ## 验证过的行为
 
-- 服务方法里的 `this.ctx.fiber.name` 是调用方的插件名，`this.ctx.effect()` 登记的清理在调用方卸载时运行（Cordis 探针 `probe8`）。
+- 服务方法里的 `this.ctx.fiber.name` 是调用方的插件名，`this.ctx.effect()` 登记的清理在调用方卸载时运行（Cordis 探针 `probe8`；本插件的测试也覆盖：别的插件声明不了 `test.` 的键，声明和监听随调用方卸载而撤销）。
 - Zod 4.6.7 的 `z.json()` 接受嵌套的对象与数组，拒绝带 `undefined` 字段的对象、`NaN`、无穷大、`Date`、函数、`bigint`；`z.strictObject` 对多余的字段给出 `unrecognized_keys`（探针 `probe12`）。
+- 本页“服务”与“协议”两节的行为由测试覆盖，见[测试](#测试)。测试在开发用的 Node 24.22.2 与 Electron 45.3.2 内嵌的 Node 上都通过。
+- 写库失败（测试里用一个拒绝插入的触发器）：`set` 与 `settings/set` 抛出 SQLite 的错误，内存里的值不变，不调用监听、不发通知。
 
-其余是设计，没有代码运行过。
+没有在应用里经界面运行过：v0.1.0 里第一个调用 `settings/get` 的桌面插件在 W05 之后才有。
 
 ## 测试
 
-有针对性测试，用真实的 `storage`（临时目录里的数据库）和假的 `rpc`：
+`src/settings.test.ts`，17 条。用真实的 Host `storage`（临时目录里的数据库）和假的 `platform`、`rpc`；假的 `rpc` 像真的一样先用参数 schema 校验再调用处理函数。测试用的键都以 `test.` 或 `view.test.` 开头，登记在测试文件自己的 `SettingValues` 里。
 
-- `declare`：三种失败；撤销后 `get` 抛错、`settings/get` 不再给出这个键。
-- `get` 与 `set`：没有保存过时是默认值；`set` 之后写了一行、监听被调用、发了一条 `settings/changed`，顺序是监听在前；值相同时三件事都不发生；监听抛错不影响 `set`。
-- 读出时的校验：库里的值通不过 schema 时 `get` 给默认值、行还在；`value_json` 不是 JSON 时同样。
-- `settings/set`：`view.` 键原样保存并通知；没有声明的 Host 键是 `settings.unknown_key`；值不合法时是 `settings.invalid_value` 且 `issues` 不带值；键的形式不对、值过大时是 `-32602`。
+- `declare`：四种失败（别人的键、形式不对、重复、默认值不合 schema）；所有者卸载后 `settings/get` 不再给出这个键、`settings/set` 报 `settings.unknown_key`，重新声明后保存的值还在。
+- `get` 与 `set`：没有保存过时是默认值；`set` 之后写了一行、监听被调用、发了一条 `settings/changed`，顺序是监听在前；值相同时（包括等于从没保存过的默认值）三件事都不发生；监听抛错记 `error`，其余监听和通知照常；撤销的监听、已卸载插件的监听不再被调用；没有声明的键在 `get`、`set`、`watch` 里抛错。
+- 读出时的校验：库里的值通不过 schema 时 `get` 给默认值、行还在、`warn` 里不带值；`value_json` 不是 JSON 时同样。
+- `settings/set`：`view.` 键原样保存，值变了才通知；没有声明的 Host 键是 `settings.unknown_key`；值不合法时是 `settings.invalid_value` 且 `issues` 不带值；键的形式不对、值过大、`NaN`、多余的字段是 `-32602`。
 - `settings/get`：包含已声明的 Host 键（含默认值）与保存过的 `view.` 键，不包含没有声明者的 Host 键。
+- 插件重新加载后保存的值还在。
 
 ## 限制与后续
 

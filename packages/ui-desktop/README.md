@@ -1,6 +1,6 @@
 # @sokami/ui-desktop
 
-`@sokami/ui-desktop` 是桌面的视觉系统：主题样式表（明暗两套语义令牌）、`cn()`、基础组件、三个组合组件和 `toast`。它是库，不是插件：没有 `apply`，不进组合，不接触 `ctx`。
+`@sokami/ui-desktop` 是桌面的视觉系统：主题样式表（明暗两套语义令牌）、`cn()`、基础组件、几个组合组件和 `toast`。它是库，不是插件：没有 `apply`，不进组合，不接触 `ctx`。
 
 - 使用者：`apps/desktop` 的渲染入口（引入样式表、画启动视图）和全部桌面 GUI 插件。插件怎样使用它见[桌面插件规则](../../plugins/desktop/AGENTS.md)与[代码规范的样式一节](../../docs/conventions.md#样式)。
 - 依赖：`react`、`react-dom`、`@base-ui/react`、`@shadcn/react`（只有对话滚动容器用到）、`class-variance-authority`、`cn`、`lucide-react`、`sonner`；构建时需要 `tailwindcss`、`tw-animate-css`、`shadcn`（命令行工具，同时提供 `shadcn/tailwind.css`）。不依赖任何 `@sokami/*` 包。
@@ -23,6 +23,7 @@ packages/ui-desktop/
       details.tsx
       row-error.tsx
       ui-provider.tsx
+    hooks/use-lasting.ts     一件事持续够久了没有：等待超过 300ms 才显示进度
     hooks/use-root-dark.ts   读根元素有没有 .dark 类
     lib/utils.ts             cn()
 ```
@@ -48,8 +49,10 @@ packages/ui-desktop/
 | `@sokami/ui-desktop/components/sonner` | `Toaster` 与 `toast`（[toast](#toast)） |
 | `@sokami/ui-desktop/composed/details` | `Details` |
 | `@sokami/ui-desktop/composed/row-error` | `RowError` |
+| `@sokami/ui-desktop/composed/setting-row` | `SettingGroup`、`SettingRow` |
 | `@sokami/ui-desktop/composed/ui-provider` | `UiProvider` |
 | `@sokami/ui-desktop/lib/utils` | `cn()`：合并条件类名，Tailwind 的冲突类后者胜出 |
+| `@sokami/ui-desktop/hooks/use-lasting` | `useLasting(active, delayMs?)`：`active` 持续满 `delayMs`（默认 `PROGRESS_DELAY_MS`，300）之后为 `true`，一结束就回到 `false`。各处“超过 300ms 才出现转圈”都用它 |
 | `@sokami/ui-desktop/hooks/use-root-dark` | `useRootDark(): boolean` |
 
 规则：
@@ -411,7 +414,7 @@ variant: {
 
 ## 组合组件
 
-组合组件是 Sokami 用基础组件拼出来、多个插件共用的三个组件，在 `src/composed/`。它们同样不含界面文字：`Details` 的四个固定用词由 `UiProvider` 的 `labels` 给，其余文字由调用方传入。
+组合组件是 Sokami 用基础组件拼出来、多个插件共用的组件，在 `src/composed/`：`Details`、`RowError`、`SettingGroup` 与 `SettingRow`、`UiProvider`。它们同样不含界面文字：`Details` 的四个固定用词由 `UiProvider` 的 `labels` 给，其余文字由调用方传入。
 
 ### Details
 
@@ -460,6 +463,38 @@ interface RowErrorProps {
 - 它只显示一行错误文字，加上可选的关闭按钮。错误带原始文本时，调用方把 [`Details`](#details) 放在它的下方（相隔 4px，左边对齐文字）：侧栏的行、设置行这些窄的位置都这样做。要放“重试”这类操作按钮，或要标题加正文两段时，用 `alert` 的 `destructive` 变体。
 - 它自己不会消失：没有 `onDismiss` 时由调用方在错误不再成立时停止渲染；有 `onDismiss` 时用户也可以点关闭按钮，调用方在回调里清掉这条错误。
 - 文字的写法见[文案的错误提示](../../docs/design/copy.md#错误提示)。
+
+### SettingGroup 与 SettingRow
+
+设置页的卡片和设置行，三个插件的设置页（外观、模型、关于）共用，规则在[设置页的规则](../../plugins/desktop/settings/README.md#设置页的规则)。
+
+```ts
+interface SettingGroupProps {
+  /** 分组的标题，在卡片上方。 */
+  title?: string;
+  /** 若干 SettingRow，或直接排在卡片里的表单。 */
+  children: React.ReactNode;
+  className?: string;
+}
+
+interface SettingRowProps {
+  /** 设置的名称。 */
+  title: React.ReactNode;
+  /** 名称下方的一句说明。 */
+  description?: React.ReactNode;
+  /** 行尾的控件。 */
+  children?: React.ReactNode;
+  /** 行下方的内容：RowError，有原始错误文本时下面再放 Details。 */
+  below?: React.ReactNode;
+  className?: string;
+}
+```
+
+- `SettingGroup` 是一个 `section`：有标题时标题在卡片上方 8px 处（`text-xs`、`text-muted-foreground`），下面是一张 `card`，卡片自身没有内边距。页面把几个分组纵向排列，相隔 24px，间距由页面给。
+- `SettingRow` 的内边距是左右 16px、上下 12px，内容区最小高 32px，合计最小高 56px。左边是名称（`text-sm`）和说明（`text-xs`、`text-muted-foreground`，可以折行），右边是控件，垂直居中、靠右，不被挤压。
+- 同一张卡片里第二行起，行的上边有一条 1px 的 `--border`，左右各缩进 16px。
+- `below` 渲染在行的内边距之内、内容区的下方，所以 `RowError` 的左边与名称对齐。
+- 它们没有状态，不读设置：值、禁用、错误都由页面传入。
 
 ### UiProvider
 
@@ -556,6 +591,7 @@ Biome。生成代码原样过不了检查（探针：38 个文件 97 个错误�
 - 关掉的 5 条都对应生成代码的既定写法（通用的 `<label>` 包装、`role="group"` 的 `div`、按行号做 key 等）。新增组件后 `pnpm lint` 还有剩余时逐条看：属于生成代码的既定写法才往 `overrides` 里加规则，否则改代码。
 - 安全修复消不掉的两类（`noDoubleEquals`、`noUnusedImports`）用 `pnpm exec biome lint --write --unsafe --only=suspicious/noDoubleEquals --only=correctness/noUnusedImports packages/ui-desktop/src` 定点修。
 - `src/composed/` 不在放宽的范围里。
+- `src/styles/theme.css` 另有一条 `overrides`，关掉 `complexity/noImportantStyles`：减少动效的那一段要压过组件自己的动画时长，必须用 `!important`。
 
 新增一个组合组件：先确认它被两个以上的插件使用，只有一个插件用的组件留在那个插件里。文件放 `src/composed/`，文字全部经 props 传入，在[组合组件](#组合组件)写明 props 与行为。
 

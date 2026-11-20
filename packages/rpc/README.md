@@ -15,7 +15,7 @@ JSON-RPC 2.0 连接的实现：把一条传输（MessagePort 或 stdio）包成�
 | `"."` | 类型（`Transport`、`Connection`）、`RpcError`、错误的编解码。不带运行时的连接实现，Host 与桌面两个程序都能导入 | 所有使用者 |
 | `"./node"` | `createConnection`（基于 `vscode-jsonrpc/node`）、`portTransport`（Electron 的 `MessagePortMain`） | `apps/host`、主进程、Host 插件 `rpc` 与 `platform` |
 | `"./browser"` | `createConnection`（基于 `vscode-jsonrpc/browser`）、`portTransport`（浏览器的 `MessagePort`） | 桌面插件 `connection` |
-| `"./testing"` | `memoryTransportPair()`：同进程里连通的一对传输，依赖 `node:worker_threads` | 只有测试文件 |
+| `"./testing"` | `memoryTransportPair()`：同进程里连通的一对传输；`memoryPortPair()`：连通的一对端口本身。依赖 `node:worker_threads` | 只有测试文件 |
 
 连接的包装逻辑只有一份，在 `src/connection.ts`，两个入口各自把对应的 `createMessageConnection` 传给它。
 
@@ -78,11 +78,12 @@ export function portTransport(port: MessagePort): Transport;   // "./browser"
 
 // "./testing"：只给测试文件导入
 export function memoryTransportPair(): [Transport, Transport];
+export function memoryPortPair(): [PortLike, PortLike];
 ```
 
 `Transport.close()` 关闭底层的端口。建立了连接的传输由 `Connection.close()` 关闭（它先结束连接，再调用 `transport.close()`）；还没有建立连接的传输由拿着它的一方直接调用，例如 Host 入口丢弃一条不该到达的 `client` 消息带来的端口。对端因此看到端口关闭。
 
-`memoryTransportPair()` 给出同一个进程里互相连通的一对传输，用 `node:worker_threads` 的 `MessageChannel` 实现：消息经结构化克隆、异步送达、有序，一端 `close()` 后另一端看到关闭，与真实的端口一致。它是全仓唯一共用的测试设施：五个单元（本包、Host 的 `platform` 与 `rpc`、`apps/host`、`apps/desktop` 的主进程、桌面的 `connection`）的测试都要一对连通的传输，各抄一份会让它们与真实端口的差别各不相同。产品代码不导入 `"./testing"`。
+`memoryTransportPair()` 给出同一个进程里互相连通的一对传输，用 `node:worker_threads` 的 `MessageChannel` 实现：消息经结构化克隆、异步送达、有序，一端 `close()` 后另一端看到关闭，与真实的端口一致。它是全仓唯一共用的测试设施：五个单元（本包、Host 的 `platform` 与 `rpc`、`apps/host`、`apps/desktop` 的主进程、桌面的 `connection`）的测试都要一对连通的传输，各抄一份会让它们与真实端口的差别各不相同。`memoryPortPair()` 给出同样连通、还没有 `start()` 的一对 `PortLike`，给自己建通道、自己包装端口的被测代码用（`apps/desktop` 的 Host 监管）。产品代码不导入 `"./testing"`。
 
 ### createConnection
 
@@ -197,5 +198,5 @@ export interface PortLike {
 
 - 消息大小不设上限，不分片。
 - 没有重连、重发和去重：两种端口都有序、不丢失。
-- Android 阶段加 stdio 传输：`"./node"` 增加一对流上的分帧（带 `Content-Length` 头的 UTF-8 JSON 文本）和按通道名把一对流分成多个 `Transport` 的函数，因为那里两条连接复用 Host 的一对标准输入输出（[传输](../../docs/subsystems/protocol.md#传输)）。v0.1 不实现它。
+- Android 阶段可能加 stdio 传输：Host 在那里作为子进程运行时，`"./node"` 增加一对流上的分帧（带 `Content-Length` 头的 UTF-8 JSON 文本）和按通道名把一对流分成多个 `Transport` 的函数。是否需要取决于探针的结果（[传输](../../docs/subsystems/protocol.md#传输)）。v0.1 不实现它。
 - Host 向 GUI 发请求：连接本身是双向的，但还没有使用者。v0.2 的操作确认用通知和方法（[确认请求](../../docs/subsystems/protocol.md#确认请求v02-起)），桌面的 `connection` 不给 `onRequest`。

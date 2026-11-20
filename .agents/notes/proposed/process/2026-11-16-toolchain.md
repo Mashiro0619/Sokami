@@ -14,7 +14,7 @@ Status: proposed
 
 | 项 | 版本 |
 |---|---|
-| 开发与构建用的 Node | 26.13.1 |
+| 开发与构建用的 Node | 24.22.2，与 Electron 内嵌的相同 |
 | pnpm | 12.21.0（经 `packageManager` 字段自动切换） |
 | TypeScript | 7.0.2 |
 | Electron | 45.3.2（内嵌 Node 24.22.2） |
@@ -35,7 +35,7 @@ Status: proposed
 
 几条说明：
 
-- 开发用 Node 26，应用运行在 Electron 内嵌的 Node 24 上。所以 `@types/node` 用 24 的版本，防止代码用到运行时没有的 API。`node --test` 跑在 Node 26 上，与运行时的差别见 [SQLite 在 Host 进程内同步调用](../architecture/2026-11-16-sqlite-in-host-process.md)的风险一节。
+- 开发用的 Node 与 Electron 内嵌的是同一个版本，24.22.2；`@types/node` 用 24 的版本。联合探针当时用的是 Node 26.13.1，2026-11-20 改成 24.22.2：开发与运行时不同，测试通过不说明应用里也对，W02 里就有一组测试在 Node 26 上全过、在 Node 24 上失败。切换时在 Node 24.22.2 上实际运行过：`pnpm install`（锁文件不变）、`pnpm typecheck`、`pnpm lint`、`pnpm test`（294 条通过）、`pnpm build`、`pnpm test:electron`、启动构建产物并让页面里的错误落进 Host 的日志、`pnpm package:win`。两者仍然不是同一份构建，剩下的差别见 [SQLite 在 Host 进程内同步调用](../architecture/2026-11-16-sqlite-in-host-process.md)的风险一节。
 - 依赖全部精确锁版本（`saveExact`），`nodeLinker` 用 `hoisted`。
 - pnpm 12 要求对每个带构建脚本的依赖明确表态：`electron`、`esbuild` 为允许；pi-ai 带入的 `@google/genai`、`protobufjs` 和 electron-builder 带入的 `electron-winstaller` 为不允许。
 - node-pty 不按 Electron 重建。它自带 N-API 的预编译产物，开发态和打包态都直接加载成功；electron-builder 默认的原生重建反而失败。配置 `npmRebuild: false`，并把整个 node-pty 放进 `asarUnpack`。

@@ -1,0 +1,83 @@
+// The props of the components `shell` registers, derived from the slot map and what each registration injects.
+
+import type { CommandState } from "@sokami/desktop-commands";
+import type { ConnectionState } from "@sokami/desktop-connection";
+import type { SlotComponentProps } from "@sokami/desktop-slots";
+import type { Source } from "@sokami/store";
+import type { ShellView } from "./types.ts";
+import type { ShellViewStore } from "./view-store.ts";
+
+/** The `id` of the sidebar container; the toggle points at it with `aria-controls`. */
+export const SIDEBAR_ID = "sokami-sidebar";
+/** The `id` of the sidebar toggle; focus goes there when the sidebar it was in is hidden. */
+export const SIDEBAR_TOGGLE_ID = "sokami-sidebar-toggle";
+
+/** The slots the root component renders. */
+export const ROOT_CHILDREN = {
+  "shell.view": "keyed",
+  "shell.titlebar.start": "list",
+  "shell.titlebar.end": "list",
+} as const;
+
+/** The slots the workbench view renders. */
+export const WORKBENCH_CHILDREN = {
+  "workbench.sidebar.top": "list",
+  "workbench.sidebar.section": "list",
+  "workbench.sidebar.bottom": "list",
+  "workbench.main": "single",
+} as const;
+
+export interface RootInjected {
+  sources: {
+    view: Source<ShellView>;
+    narrow: Source<boolean>;
+    connection: Source<ConnectionState>;
+  };
+  onRestart(): void;
+  onReload(): void;
+  /** Called once the workbench is on display again: gives the focus back to where it was. */
+  onWorkbenchShown(): void;
+}
+
+export interface WorkbenchInjected {
+  /** Called once when a change of the width ends. */
+  onSidebarResize(width: number): void;
+  dismissSidebar(): void;
+}
+
+export interface SidebarToggleInjected {
+  sources: { toggle: Source<CommandState> };
+  onToggle(): void;
+}
+
+export interface AboutInjected {
+  appVersion: string;
+  license: string;
+  /** `null` while the project has no public address. */
+  projectUrl: string | null;
+  onOpenFolder(which: "data" | "logs"): void;
+  /** Rejects when the link could not be opened. */
+  onOpenProject(): Promise<void>;
+}
+
+export type RootProps = SlotComponentProps<"root", typeof ROOT_CHILDREN, ShellViewStore, RootInjected>;
+export type WorkbenchProps = SlotComponentProps<
+  "shell.view",
+  typeof WORKBENCH_CHILDREN,
+  ShellViewStore,
+  WorkbenchInjected
+>;
+export type SidebarToggleProps = SlotComponentProps<
+  "shell.titlebar.start",
+  // biome-ignore lint/complexity/noBannedTypes: `{}` is "declares no slots", as the slot types write it.
+  {},
+  ShellViewStore,
+  SidebarToggleInjected
+>;
+export type AboutPageProps = SlotComponentProps<
+  "settings.page",
+  // biome-ignore lint/complexity/noBannedTypes: `{}` is "declares no slots", as the slot types write it.
+  {},
+  ShellViewStore,
+  AboutInjected
+>;

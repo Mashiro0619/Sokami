@@ -127,7 +127,7 @@ declare module "@deepseek-ai/cordis" {
 | `state` | 含义 | 这时的 `request` |
 |---|---|---|
 | `connected` | 握手完成，连接可用 | 发出 |
-| `reconnecting` | 已经调用 `bridge.connect()` 请求新端口，握手还没有结果 | 立即以 `protocol.connection_closed` 拒绝 |
+| `reconnecting` | 新的 Host 进程正在启动，或已经调用 `bridge.connect()` 请求新端口而握手还没有结果 | 立即以 `protocol.connection_closed` 拒绝 |
 | `disconnected` | 没有可用的连接，也没有进行中的握手；`reason` 是原因 | 同上 |
 
 | `reason.kind` | 何时 | 其余字段 |
@@ -234,14 +234,14 @@ ctx.host.onConnected(async () => {
 
 ### 重连
 
-主进程报告 `running`，而本插件既没有连接、也没有进行中的尝试时，开始重连。一次完整的重新启动：
+主进程报告 `starting` 或 `running`，而本插件既没有连接、也没有进行中的尝试时，开始重连：快照从 `starting` 起就是 `reconnecting`，界面从用户点“重新启动”的那一刻就显示正在重新连接，不会在进程起来之前再给出一次“重新启动”；端口到 `running` 才请求。一次完整的重新启动：
 
 | 发生了什么 | 主进程报告 | 本插件做什么 | 快照 |
 |---|---|---|---|
 | Host 进程退出 | `exited` | 关闭连接 | `disconnected`（`host_exited`） |
 | 用户点“重新启动” | 无 | `bridge.restart()` | 不变 |
-| 新的 Host 进程在启动 | `starting` | 无 | 不变 |
-| 新的 Host 进程在运行 | `running` | `bridge.connect()` | `reconnecting` |
+| 新的 Host 进程在启动 | `starting` | 无 | `reconnecting` |
+| 新的 Host 进程在运行 | `running` | `bridge.connect()` | 不变 |
 | 端口到达 | 无 | 建立新连接，发 `initialize` | 不变 |
 | Host 装配成功并回应 | 无 | 换 `plugins`；记 `info`（`host connected`）；调用 `onConnected` 的监听 | `connected` |
 
@@ -343,7 +343,7 @@ export interface ClientOptions {
 - Host 进程还在、但不再处理消息时，请求一直等待，本插件不检测这种情况（[请求与通知](../../../docs/subsystems/protocol.md#请求与通知)）。
 - 重新启动之后的握手同样没有时限（启动时有渲染入口的 30 秒，这里没有）：新的 Host 装配卡住时快照停在 `reconnecting`，提示条一直显示正在重新连接。Host 装配失败不属于这种情况，主进程会报告 `exited`。
 - 一个页面只有一条 GUI 连接。
-- `event.source === window` 这一项核对取自 Electron 文档里从 preload 向页面转交端口的写法，实现时确认它在本应用的页面上成立。
+- `event.source === window` 这一项核对取自 Electron 文档里从 preload 向页面转交端口的写法；在应用里成立（握手完成）。
 
 ### v0.2 起
 

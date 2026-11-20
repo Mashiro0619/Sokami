@@ -1,6 +1,6 @@
 # @sokami/contracts
 
-Host、GUI 和主进程共同依赖的最小约定：ID、业务错误、协议版本、RPC 方法与通知的类型登记、设置键的类型登记、JSON 值类型、脱敏函数。它不认识任何业务对象；各业务对象的类型在拥有它的 Host 插件的 `./protocol` 里。
+Host、GUI 和主进程共同依赖的最小约定：ID、业务错误、协议版本、RPC 方法与通知的类型登记、设置键的类型登记、JSON 值类型、脱敏函数、日志参数的解读。它不认识任何业务对象；各业务对象的类型在拥有它的 Host 插件的 `./protocol` 里。
 
 - 使用者：全部 Host 插件、[`@sokami/rpc`](../rpc/README.md)、`apps/host`、`apps/desktop`；桌面 GUI 插件主要用它的类型。
 - 依赖：无。不导入 Node 模块、DOM 类型、Cordis、Zod，所以两个 TypeScript 程序（Host 与桌面）都能直接包含它。
@@ -55,6 +55,10 @@ export function assertNever(value: never): never;   // 运行到就抛 Error，m
 // 脱敏
 export const REDACTED = "[REDACTED]";
 export function redact(value: unknown, options?: { secrets?: readonly string[] }): unknown;
+
+// 日志参数
+export interface LogArgs { msg: string; fields: Record<string, unknown> | undefined }
+export function readLogArgs(args: readonly unknown[]): LogArgs;
 ```
 
 ### ID
@@ -138,7 +142,7 @@ Host 插件用它表示业务失败：`throw new SokamiError("session.not_found"
 | 字符串，按值 | `options.secrets` 里的每个值，出现在任何字符串里都被替换。短于 8 个字符的值不参与 | 这次请求用的 API Key、自定义请求头的值 |
 | `Error` | 转成普通对象 `{ name, message, stack }`，`SokamiError` 另带 `code`、`details`，有 `cause` 时带 `cause`；其中的字符串照上面的规则处理 | — |
 | 数组与普通对象 | 逐项递归。嵌套超过 8 层的部分换成 `[Truncated]` | — |
-| 其他 | 数字、布尔、`null` 原样；`bigint` 转成十进制字符串；超过 16384 个字符的字符串截断并以 `…` 结尾，截断处不切开代理对（落在一对代理的中间时退一个码元） | — |
+| 其他 | 数字、布尔、`null` 原样；`bigint` 转成十进制字符串；超过 16384 个字符的字符串截断并以 `…` 结尾，截断处不切开代理对（落在一对代理的中间时退一个码元）。截断在脱敏之后：先截断会让横跨截断处的密钥留下一段认不出来的开头 | — |
 
 - 单独叫 `key` 的字段不算凭据：设置的键、插槽的键都叫这个名字。`keyHint`、`inputTokens`、`maxTokens` 这类名字也不会被替换。
 - 短于 8 个字符的值不按值替换：本地模型服务常用 `ollama`、`none` 这样的占位 Key，按值替换会把普通文字切碎。
@@ -152,11 +156,20 @@ Host 插件用它表示业务失败：`throw new SokamiError("session.not_found"
 | Host [`rpc`](../../plugins/host/rpc/README.md) | 把错误交给连接之前，处理 `message` 与 `data.details` | 无 |
 | Host [`models`](../../plugins/host/models/README.md) | 请求路径上，凡是从适配器出来的错误文本，在写进会话事件、日志或 `SokamiError` 之前 | 这次请求的 API Key，以及自定义请求头的全部值 |
 
+### readLogArgs
+
+`readLogArgs(args)` 把一次 `ctx.logger.info(…)` 调用的参数按[日志的调用约定](../../docs/conventions.md#日志)分成固定的消息 `msg` 与结构化字段 `fields`。四种形状各得到什么，见 Host `logger` 的[一条记录怎样变成一行](../../plugins/host/logger/README.md#一条记录怎样变成一行)。
+
+- 使用者是三个输出端：Host [`logger`](../../plugins/host/logger/README.md)（落盘）、桌面 [`logger`](../../plugins/desktop/logger/README.md)（控制台与转发）、[`apps/host`](../../apps/host/README.md#开发时的标准输出)（开发时的标准输出）。放在本包是因为 Host 与桌面两边都要用。
+- 它不脱敏，调用方接着对 `msg` 与 `fields` 调用 `redact`。唯一的例外是“唯一的参数是 `Error`”那一行：`fields.error` 是这个错误经 `redact` 转成的普通对象，去掉了 `cause`。
+- `args` 的类型是 `readonly unknown[]`，本包不依赖 Cordis。
+
 ## 测试
 
 ID 与脱敏都是纯逻辑，有针对性测试（[测试](../../docs/testing.md)）：
 
 - ID：格式；`isId` 拒绝别的前缀、大写、字母表之外的字符、首字符大于 `7`；同一毫秒内 2000 个 ID 严格递增且不重复；时钟回拨后仍然递增。
+- 日志参数：四种形状各得到什么；原型为 `null` 的对象算普通对象，数组和 `Date` 不算。
 - 脱敏：上表每一行各有正例与反例（`key`、`keyHint`、`inputTokens` 不被替换）；短值不参与；不修改传入的值；深度与长度的上限。
 
 这些行为用一份参考实现检查过（31 项全部通过），本包实现时把它改写成正式的测试。

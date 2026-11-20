@@ -409,6 +409,8 @@ ctx.slots.register(sidebarSectionEntry(ctx, model, view), ProjectsSection);
 
 - 父给的 props 每次渲染由声明者传入；其余部分在注册期间引用不变。`t` 在当前语言变化时换成新的函数，使用了 `memo` 的组件因此重新渲染；宿主经 `useSyncExternalStore` 订阅 `ctx.i18n.locale`。
 - 渲染器不替组件加 `memo`，也不比较父给的 props。
+- 宿主的 React `key` 是条目的 `id`（或 `key`）加上这次注册的序号：撤销后用同一个 `id` 再注册，是一个新挂载的组件，不沿用旧组件的状态。
+- 渲染器自己的组件（出口、宿主、错误边界）定义在模块顶层，每次激活的注册表、根状态和翻译函数作为一个 props 传下去，不在工厂函数里定义组件。
 - 同一个条目可以同时挂载在多处（每个工程分组下各有一个会话列表）。各处的组件状态互相独立，注入的值、钩子、store 是同一份。
 
 ### 钩子

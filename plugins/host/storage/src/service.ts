@@ -1,0 +1,152 @@
+// StorageService: ctx.storage. Migrations per plugin, prepared statements and synchronous transactions.
+
+import type { DatabaseSync, StatementSync } from "node:sqlite";
+import { type Context, Service } from "@deepseek-ai/cordis";
+import { SokamiError } from "@sokami/contracts";
+import { StorageErrorCode } from "./database.ts";
+
+/** One step of a plugin's schema. Versions start at 1 and are consecutive. */
+export interface Migration {
+  version: number;
+  /** One or more SQL statements. No transaction control, no PRAGMA. */
+  sql: string;
+}
+
+/** `ctx.storage`. Every method is synchronous. */
+export class StorageService extends Service {
+  private readonly db: DatabaseSync;
+  private readonly now: () => number;
+  /** How many `transaction()` calls are on the stack. */
+  private depth = 0;
+  /** The first error thrown by a nested call of the current outermost transaction. */
+  private innerFailure: { error: unknown } | undefined;
+
+  constructor(ctx: Context, db: DatabaseSync, now: () => number) {
+    super(ctx, "storage");
+    this.db = db;
+    this.now = now;
+  }
+
+  /**
+   * Brings one plugin's schema to the newest version the code knows, in one transaction. Throws
+   * `storage.newer_schema` when the database is ahead of the code and `storage.migration_failed` when a
+   * step fails; in both cases nothing of this call is kept.
+   */
+  migrate(plugin: string, migrations: readonly Migration[]): void {
+    if (migrations.some((migration, index) => migration.version !== index + 1)) {
+      throw new Error(`storage.migrate("${plugin}"): versions must be 1..n in order`);
+    }
+    const db = this.db;
+    const codeVersion = migrations.length;
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const row = db.prepare("SELECT version FROM storage_migration WHERE plugin = ?").get(plugin);
+      const databaseVersion = typeof row?.version === "number" ? row.version : 0;
+      if (databaseVersion > codeVersion) {
+        throw new SokamiError(StorageErrorCode.newerSchema, "the database was created by a newer version", {
+          details: { plugin, databaseVersion, codeVersion },
+        });
+      }
+      for (const migration of migrations.slice(databaseVersion)) {
+        const details = { plugin, version: migration.version };
+        try {
+          db.exec(migration.sql);
+        } catch (error) {
+          throw new SokamiError(
+            StorageErrorCode.migrationFailed,
+            `migration ${migration.version} of "${plugin}" failed`,
+            { details, cause: error },
+          );
+        }
+        if (!db.isTransaction) {
+          // The SQL committed or rolled back on its own; what ran before it may already be kept.
+          throw new SokamiError(
+            StorageErrorCode.migrationFailed,
+            `migration ${migration.version} of "${plugin}" must not contain transaction control statements`,
+            { details },
+          );
+        }
+      }
+      if (databaseVersion < codeVersion) {
+        db.prepare(
+          "INSERT INTO storage_migration (plugin, version, applied_at) VALUES (?, ?, ?) " +
+            "ON CONFLICT (plugin) DO UPDATE SET version = excluded.version, applied_at = excluded.applied_at",
+        ).run(plugin, codeVersion, this.now());
+      }
+      db.exec("COMMIT");
+    } catch (error) {
+      this.rollback();
+      throw error;
+    }
+  }
+
+  /** Compiles a statement. Compile once in `apply`, after `migrate`, and reuse it. */
+  prepare(sql: string): StatementSync {
+    return this.db.prepare(sql);
+  }
+
+  /**
+   * Runs `fn` in a transaction and returns what it returns. A nested call joins the outermost transaction.
+   * `fn` must be synchronous. Once anything inside has thrown, the whole transaction is rolled back, even
+   * when an outer callback caught the error.
+   */
+  transaction<T>(fn: () => T): T {
+    if (this.depth > 0) {
+      this.depth += 1;
+      try {
+        return checked(fn());
+      } catch (error) {
+        this.innerFailure ??= { error };
+        throw error;
+      } finally {
+        this.depth -= 1;
+      }
+    }
+    this.db.exec("BEGIN IMMEDIATE");
+    this.depth = 1;
+    this.innerFailure = undefined;
+    let result: T;
+    try {
+      result = checked(fn());
+    } catch (error) {
+      this.rollback();
+      throw error;
+    } finally {
+      this.depth = 0;
+    }
+    const inner = this.takeInnerFailure();
+    if (inner !== undefined) {
+      this.rollback();
+      throw new Error("storage.transaction: an inner failure was caught inside the transaction", {
+        cause: inner.error,
+      });
+    }
+    try {
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.rollback();
+      throw error;
+    }
+    return result;
+  }
+
+  // A method, so that the compiler does not assume the field is still what the outermost call assigned:
+  // nested calls set it while `fn` runs.
+  private takeInnerFailure(): { error: unknown } | undefined {
+    const failure = this.innerFailure;
+    this.innerFailure = undefined;
+    return failure;
+  }
+
+  private rollback(): void {
+    if (this.db.isTransaction) this.db.exec("ROLLBACK");
+  }
+}
+
+// A transaction cannot span an await: other writes would get mixed into it while it waits.
+function checked<T>(result: T): T {
+  if (typeof result === "object" && result !== null && "then" in result && typeof result.then === "function") {
+    throw new Error("storage.transaction callback must be synchronous");
+  }
+  return result;
+}

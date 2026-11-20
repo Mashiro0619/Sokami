@@ -1,0 +1,23 @@
+{
+  "name": "@sokami/desktop-slots",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@deepseek-ai/cordis": "4.1.0",
+    "@sokami/contracts": "workspace:*",
+    "@sokami/desktop-i18n": "workspace:*",
+    "@sokami/store": "workspace:*",
+    "@sokami/ui-desktop": "workspace:*",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0"
+  }
+}

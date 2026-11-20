@@ -13,13 +13,16 @@
 | v0.5 | 扩展 | 连接 MCP 服务，使用 Skills，安装第三方插件 | 一个真实的 MCP 服务和一个真实的 Skill 可用；外部插件的安装、停用、卸载、安装失败后的恢复都走通 |
 | v0.6 | 协作与记忆 | 把工作分给子 Agent；让应用记住工程经验和个人偏好；搜索会话历史 | 子会话的结果回到父会话，停止父会话的轮次会停止子会话；记忆的保存、纠正、删除走通，删除后不被自动重新生成 |
 
-v0.6 之后依次是三个阶段，没有版本号：
+Android 与桌面上的设备控制不在上面的版本号里：
 
-| 阶段 | 用户能做什么 |
-|---|---|
-| Android 运行链 | 在手机上跑起同一份 Host 和工程工具 |
-| Android 产品 | 用 Compose 写的原生界面，在手机上独立完成“交办、执行、审查” |
-| 设备控制与远程 | 让 Agent 操作浏览器、桌面应用、手机；手机连接电脑上的 Host |
+| 阶段 | 什么时候 | 用户能做什么 |
+|---|---|---|
+| Android 探针 | v0.1 完成之后 | 没有用户可见的产出。在一台 arm64 真机上确认同一份 Host 能在 Android 的原生环境里运行，不通过就重新评估方案（[探针](../../.agents/notes/proposed/architecture/2026-11-16-android.md#探针)） |
+| Android v1 | v0.6 之后 | 在手机上问答、让 Agent 整理手机上的文件、调用免 Root 的系统能力；使用 Skills、远程 MCP 和只有 Host 部分的外部插件 |
+| Android v1.x | Android v1 之后 | 用手机连接电脑上的 Host，看任务、回答确认；在一个可选的 Linux 环境里做轻度的编程 |
+| 桌面上的设备控制 | 未定 | 让 Agent 操作浏览器与桌面应用 |
+
+探针排在 v0.1 之后而不是 Android v1 之前，是为了尽早知道方案成不成立：它不通过时要改的是 Host 一侧的假设，越晚越贵。Windows 的各版本不等它的结果。
 
 v0.1 排在最前面的理由见[第一个版本先做对话闭环](../../.agents/notes/implemented/product/2026-11-16-conversation-first-roadmap.md)。
 
@@ -38,9 +41,9 @@ v0.1 的设计是现行文档：[架构地图](../architecture.md)、[子系统�
 | v0.5 | Skills | [Skills](../../.agents/notes/proposed/feature/2026-11-16-skills.md) |
 | v0.6 | 子 Agent 与子会话 | [子 Agent](../../.agents/notes/proposed/feature/2026-11-16-subagents.md) |
 | v0.6 | 长期记忆、会话历史搜索 | [记忆与搜索](../../.agents/notes/proposed/feature/2026-11-16-memory-and-search.md) |
-| Android | 运行链、平台连接、原生界面 | [Android](../../.agents/notes/proposed/architecture/2026-11-16-android.md) |
+| Android | 定位、Host 的运行方式、设备工具、原生界面、探针 | [Android](../../.agents/notes/proposed/architecture/2026-11-16-android.md) |
 
-设备控制与远程还没有提案。
+桌面上的设备控制、手机连接电脑上的 Host 还没有提案。
 
 ## v0.1 的范围
 

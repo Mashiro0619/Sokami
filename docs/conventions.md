@@ -10,7 +10,7 @@ Host 与桌面是两个 TypeScript 程序，各有一份配置。Host 程序里�
 |---|---|---|---|
 | `tsconfig.host.json` | `apps/host`、`apps/desktop` 的主进程、`plugins/host/*`、`profiles/desktop/host.ts`，连同它们的测试文件；两边共用的库里不依赖 DOM 的测试文件 | `ES2024` | `node` |
 | `tsconfig.desktop.json` | `apps/desktop` 的渲染入口、`plugins/desktop/*`、`profiles/desktop/desktop.ts`、`packages/ui-desktop`、`packages/store`；不含 `*.test.ts` | `ES2024`、`DOM`、`DOM.Iterable` | `vite/client` |
-| `tsconfig.desktop-test.json` | 桌面一侧的 `*.test.ts`，以及共用库里测浏览器一侧代码的测试文件 | 同桌面程序 | `node`、`vite/client` |
+| `tsconfig.desktop-test.json` | 桌面一侧的 `*.test.ts`、共用库里测浏览器一侧代码的测试文件，以及 `plugins/desktop/*` 的全部源码 | 同桌面程序 | `node`、`vite/client` |
 | `tsconfig.preload.json` | `apps/desktop` 的 preload | `ES2024`、`DOM` | `node` |
 
 `apps/desktop/src/shared/` 下的两个文件各属两个程序：`ipc.ts`（IPC 通道表）由主进程与 preload 共用，进 `tsconfig.host.json` 与 `tsconfig.preload.json`；`bridge.ts`（`SokamiBridge` 的类型）由 preload 与渲染入口共用，进 `tsconfig.preload.json` 与 `tsconfig.desktop.json`。两个文件都只有类型和常量，不依赖 Node 或 DOM 的类型。
@@ -38,7 +38,7 @@ Host 与桌面是两个 TypeScript 程序，各有一份配置。Host 程序里�
 两个程序的边界靠下面几条维持。每条里的现象都在工具链探针的源码和依赖上用 TypeScript 7.0.2 复现过；四份配置合在一起的工程由 [v0.1.0](versions/v0.1.0.md) 的 W01 建立并确认。
 
 - 进入桌面程序的文件不导入 `electron`，`import type` 也不行。`electron` 的类型声明引用了 Node 的类型，只要有一个文件导入它，整个桌面程序里的 `node:fs`、`process` 就不再报错。preload 暴露给页面的接口，类型写在不导入 `electron` 的文件里。
-- 测试文件导入 `node:test`，需要 Node 的类型，所以不进桌面程序（放进去报 `TS2591`）。桌面一侧的测试由 `tsconfig.desktop-test.json` 检查，它在桌面程序的基础上加上 Node 的类型。测试文件跟着它测的文件走：测的是只进 Host 程序的文件，就在 Host 程序里检查。
+- 测试文件导入 `node:test`，需要 Node 的类型，所以不进桌面程序（放进去报 `TS2591`）。桌面一侧的测试由 `tsconfig.desktop-test.json` 检查，它在桌面程序的基础上加上 Node 的类型。桌面插件的全部源码也在这个程序里，不只是测试导入到的那些：桌面插件靠声明合并登记插槽、命令、设置键和 `ctx` 上的服务，只带进一部分文件时，别的插件登记的条目不存在，被测文件对它们的引用报错（一个测试经 `import type` 带进了 `shell` 的入口，`shell` 往 `settings.page` 的注册就因此报过 `TS2322`）。测试文件跟着它测的文件走：测的是只进 Host 程序的文件，就在 Host 程序里检查。
 - preload 既用 `window`，又导入 `electron`，两个程序都放不进去：放进桌面程序会把 Node 的类型带进来，放进 Host 程序则因为没有 DOM 的类型而报错。所以单独一份配置。
 - 主进程可以导入 `electron`。Host 入口只有 `main.ts` 接触它，并且只 `import type`（`MessagePortMain`；`process.parentPort` 的类型来自 `electron` 对 `NodeJS.Process` 的声明）。`host.ts` 与 Host 插件两种导入都不要。`electron` 的类型声明里用到了 DOM 的类型，而 Host 程序没有 DOM 的类型，所以共用选项里的 `skipLibCheck` 不能去掉。Host 插件不导入 `electron`：类型检查拦不住这一条，由 Biome 的 `noUndeclaredDependencies` 拦住（Host 插件的 `package.json` 里没有 `electron`，配置见[开发](development.md#biome-的其他配置要点)）。
 - 两边都用的库（`@sokami/contracts`、`@sokami/rpc`、`@sokami/profile-desktop` 的 `"."`）不整目录列入哪个程序的 `include`，只经导入进入用到它的程序。库里只给一边用的代码按运行位置分文件：`@sokami/rpc` 给 Electron 端口用的读写器导入 `electron`，不能被桌面程序导入；给浏览器端口用的读写器用到 `MessagePort` 类型，放进 Host 程序报 `TS2749`。
@@ -49,7 +49,7 @@ Host 与桌面是两个 TypeScript 程序，各有一份配置。Host 程序里�
 - 只用可擦除的语法：不用 `enum`、`namespace`、构造函数的参数属性、`import x = require()`。需要枚举时用字符串字面量的联合类型。内部包的 `exports` 直接指向 `.ts` 源码，由 Node 和打包器原样消费（[理由](../.agents/notes/proposed/process/2026-11-16-source-first-packages.md)）。
 - 包内的相对导入写 `.ts`、`.tsx` 后缀；跨包用包名（`@sokami/contracts`），不写穿出包目录的相对路径。
 - 只导入类型时用 `import type`。桌面插件对 Host 插件的 `./protocol` 只能 `import type`。
-- Host 运行在 Electron 内嵌的 Node 24 上，`@types/node` 锁在 24。Host 代码不用 Node 26 才有的 API，即使开发用的 Node 支持。
+- Host 运行在 Electron 内嵌的 Node 24 上，开发用的 Node 是同一个版本，`@types/node` 锁在 24。
 - 不用 `any`。确实无法收窄时在该行写注释说明原因。
 - 不用 `as unknown as T` 这类双重断言绕过类型；需要转换就校验后得到类型，或改掉上游的类型。
 - 不用非空断言 `!`。用显式判断或提前返回。

@@ -23,7 +23,7 @@ Sokami 的很多做法来自对同类项目源码的阅读。六个参考项目�
 | 文档与开发方法、测试策略 | DSH | Pi |
 | Electron 应用的构建与打包配置 | OpenCode、DSH | PI-Desktop |
 | 产品规格的写法 | PI-Desktop | — |
-| Android 本机执行 | Eta | — |
+| Android 本机执行与系统能力 | Eta | — |
 
 ## 本地版本
 

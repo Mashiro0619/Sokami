@@ -179,8 +179,8 @@ v0.1 的标题栏里只有一个控件：`shell` 自己注册到 `shell.titlebar
 - 浮层的位置：标题栏和断开提示条的下方，贴窗口左边，高度到窗口底部，宽度是保存的侧栏宽度。它带 `@sokami/ui-desktop` 的浮层阴影；层级是 `z-40`：在主区之上，在弹出层、对话框和 toast（`z-50`）之下。
 - 浮层打开时主区上盖一层遮罩，主区带 `inert`。标题栏不被遮住，仍可拖动窗口、可点侧栏开关。
 - 打开浮层：侧栏开关或 `Ctrl+B`。打开后焦点移到侧栏里第一个可聚焦的元素。
-- 收回浮层：点遮罩；按 `Esc`（`shell` 在自己的根元素上处理还没有被别的控件处理的 `Esc`，并调用 `preventDefault()`）；再按侧栏开关或 `Ctrl+B`；注册者调用 `dismissSidebar()`；切到别的顶层视图；窗口变宽到 900px 以上。
-- 收回时焦点还在侧栏里的，移到侧栏开关上。焦点已经被别处拿走（例如打开会话后输入区取得焦点）时不动它。
+- 收回浮层：点遮罩；按 `Esc`（`shell` 在 `document` 上处理还没有被别的控件处理的 `Esc`，并调用 `preventDefault()`；监听在 `document` 而不在框架的根元素上，焦点在 `body` 上时同样有效，并且先于 `window` 上的命令分发）；再按侧栏开关或 `Ctrl+B`；注册者调用 `dismissSidebar()`；切到别的顶层视图；窗口变宽到 900px 以上。
+- 收回时焦点还在侧栏里的，移到侧栏开关上。焦点已经被别处拿走（例如打开会话后输入区取得焦点）时不动它。宽窗时收起停靠的侧栏同样处理：侧栏带上 `inert` 之后里面的元素不能再持有焦点。
 - 浮层不是模态对话框，不带 `data-sokami-modal`：它打开着时命令照常分发，`Ctrl+N` 这类键位仍然可用。
 - `dismissSidebar` 是 `shell` 给侧栏三个插槽的注册者的 props。注册者在“打开会话”“新会话”这类应当让出主区的操作之后调用它；侧栏不是打开着的浮层时它什么也不做。它在本插件存活期间是同一个函数引用。
 
@@ -223,13 +223,14 @@ v0.1 的标题栏里只有一个控件：`shell` 自己注册到 `shell.titlebar
 | 数据与日志 | 数据文件夹 | 说明是数据目录的绝对路径 | 按钮“打开文件夹”：`ctx.native.shell.openFolder("data")` |
 | 数据与日志 | 日志文件夹 | 说明是日志目录的绝对路径 | 按钮“打开文件夹”：`ctx.native.shell.openFolder("logs")` |
 | 许可与源码 | 许可证 | “MIT” | 无 |
-| 许可与源码 | 项目地址 | 项目的网址（实现时填入），显示为链接 | 点击：`ctx.native.shell.openExternal(url)` |
+| 许可与源码 | 项目地址 | 项目的网址，显示为链接。项目还没有公开的地址（[当前状态](../../../docs/STATUS.md)的待定事项），`src/about.ts` 里的 `PROJECT_URL` 是 `null`，这一行不显示；地址定下来之后填入常量 | 点击：`ctx.native.shell.openExternal(url)` |
 
 - 版本只显示应用的版本。Host 随应用一起分发，握手时发给 Host 的 `client.version` 就是这个值，关于页不另外显示 Host 的版本与协议版本。
 - 两个路径来自 `ctx.native.paths()`。`shell` 在 `apply` 里调用它一次，结果放进视图 store；结果到达之前、或调用被拒绝时，这两行没有说明文字，按钮照常可用。路径用等宽字体，可以选中复制，放不下时在任意字符处换行，不截断（[文案](../../../docs/design/copy.md)里路径截断规则的例外：这里的路径是给用户核对和复制的）。
 - `openFolder` 与 `paths()` 被拒绝说明代码有缺陷：记一条 `error`（`open folder failed`、`native paths failed`），不为它准备界面文案（[`native` 的约定](../native/README.md#方法)）。
 - `openExternal` 被拒绝时，注入的回调 `onOpenProject()` 返回的 Promise 被拒绝，关于页在“项目地址”这一行下方用 `@sokami/ui-desktop` 的行下方错误显示“没能打开链接。可以复制上面的地址，在浏览器里打开。”；下一次点击成功或离开这一页时清除。
 - 许可证名称与项目地址是 `src/about.ts` 里的两个常量，不进词典、不进配置。
+- 卡片与行用 `@sokami/ui-desktop` 的 `SettingGroup`、`SettingRow`。
 - 这一页没有加载状态和空状态。
 
 ### 各状态显示什么
@@ -237,7 +238,7 @@ v0.1 的标题栏里只有一个控件：`shell` 自己注册到 `shell.titlebar
 | 情况 | 显示 |
 |---|---|
 | 首次使用 | 与平时相同的框架：侧栏停靠、宽 260px、工作台视图。侧栏与主区里的空状态归各插槽的注册者 |
-| 加载 | 没有加载状态。保存的侧栏宽度与收起状态到达之前按默认值显示（停靠、260px），到达时直接换成保存的值，不带过渡 |
+| 加载 | 没有加载状态。保存的侧栏宽度与收起状态到达之前按默认值显示（停靠、260px），到达时换成保存的值，过渡与平时开合侧栏相同（150ms） |
 | 一个插槽没有注册者 | 这个位置为空，见[声明](#声明)的后备内容一列 |
 | 插槽里的一个组件渲染出错 | 只有它的位置换成 `slots` 的错误占位，框架其余部分照常（[出错时的隔离](../../../docs/subsystems/desktop-gui.md#出错时的隔离)） |
 | `shell` 的根组件渲染出错 | 没有可以保留的界面，由 `apps/desktop` 的渲染入口显示出错视图 |
@@ -382,12 +383,12 @@ declare module "@sokami/desktop-commands" {
 |---|---|---|---|---|
 | `sidebarWidth` | 200–420 的整数 | `260` | `setSidebarWidth(width)` | 调整宽度结束时的回调；取到保存的初值时 |
 | `sidebarCollapsed` | 布尔 | `false` | `setSidebarCollapsed(collapsed)` | `shell.toggleSidebar`（宽窗时）；取到保存的初值时 |
-| `overlayOpen` | 布尔 | `false` | `setOverlayOpen(open)` | `shell.toggleSidebar`（窄窗时）、`dismissSidebar`、`showView`、窄窗源变化；工作台组件在点遮罩和按 `Esc` 时 |
+| `overlayOpen` | 布尔 | `false` | `setOverlayOpen(open)` | `shell.toggleSidebar`（窄窗时）、`dismissSidebar`、`showView`、窄窗源变化、`document` 上的 `Esc` |
 | `restart` | `"idle"`、`"pending"` 或 `"failed"` | `"idle"` | `setRestart(restart, error)` | “重新启动”的回调；连接的快照变化时 |
 | `restartError` | 字符串或 `null` | `null` | 同上 | 同上 |
 | `paths` | `{ data: string; logs: string }` 或 `null` | `null` | `setPaths(paths)` | `ctx.native.paths()` 兑现时 |
 
-- 组件直接调用的操作只有 `setOverlayOpen`。其余操作伴随界面以外的后果（写设置、调用 `ctx.host`），组件调用注入的回调，由回调调用它们。
+- 组件不直接调用任何操作：点遮罩调用注入的 `dismissSidebar`，其余操作伴随界面以外的后果（写设置、调用 `ctx.host`），同样经注入的回调。
 - 每个操作在值没有变化时返回原来的状态，不通知：`dismissSidebar` 在浮层没有打开时因此没有任何效果。
 - 拖动手柄期间的宽度、提示条按钮那 300ms 的延迟、关于页里“没能打开链接”的显示，是组件自己的局部状态，不进 store。
 

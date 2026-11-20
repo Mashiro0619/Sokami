@@ -204,21 +204,22 @@ desktop conversation   按条目渲染对话记录和轮次状态，跟随滚动
 
 Host 插件各平台共用，GUI 各平台各写各的，平台连接由各平台的应用实现。
 
-| 部分 | Windows 桌面 | Android（v0.6 之后） |
+| 部分 | Windows 桌面 | Android（提案） |
 |---|---|---|
-| Host 入口与 Host 插件 | `apps/host` 加 `plugins/host/*`，跑在 `utilityProcess` 里 | 同一份代码，是 Kotlin 应用的子进程，跑在应用自带的 Linux 环境里 |
+| Host 入口与 Host 插件 | `apps/host` 加 `plugins/host/*`，跑在 `utilityProcess` 里 | 同一份代码，由 Kotlin 应用承载，Node 跑在 Android 的原生环境里；是子进程还是嵌入应用进程，由探针决定 |
 | 平台连接的另一端 | `apps/desktop` 的主进程 | `apps/android` 的 Kotlin 应用 |
-| 连接的传输 | Electron 的 MessagePort | stdio，`Content-Length` 分帧；两条连接复用一对标准输入输出 |
+| 连接的传输 | Electron 的 MessagePort | 随承载方式而定：子进程时是 stdio，嵌入时是进程内的通道 |
 | GUI | `plugins/desktop/*`：React，在渲染进程的 Cordis 上下文里 | `plugins/android/`：Kotlin 与 Jetpack Compose 的 Gradle 模块，编译期装配，不在 Cordis 里 |
 | 视觉系统 | [`packages/ui-desktop`](../packages/ui-desktop/README.md) | Android 自己的 UI 模块 |
 | 需要窗口的系统能力 | preload 接口，经桌面插件 `native` | 在 Android 界面一侧实现 |
 
 - Host 插件只用 Node API，不碰 Electron、DOM、React，所以换平台不用改。
 - 各平台的 GUI 消费同一套 Host 协议：契约是各 Host 插件的 `src/protocol.ts`，Android 的 Kotlin 类型由它生成。协议变了，每个平台的 GUI 都要跟着改。
+- 手机的系统能力（文件、无障碍、通知、ADB）由 Kotlin 应用经平台连接提供给 Host，成为普通的工具；这组消息还是提案，不在现行协议里。
 - 平台连接的方法在各平台含义相同：`platform/credential/encrypt`、`platform/credential/decrypt`、Host 报告启动失败的 `host/startFailed`，以及平台发给 Host 的 `host/shutdown`。启动参数（各数据目录的路径、应用版本、用户补丁）的内容也相同，交付方式随传输而定。平台一侧只做无状态的加解密，密文文件由 Host 的 `credentials` 读写。
 - 名称、状态、文案各平台一致，布局和控件用各平台自己的方式（[设计](design/README.md)）。
 
-Android 的运行方式、它没有验证过的前提和对现在的要求见 [Android 提案](../.agents/notes/proposed/architecture/2026-11-16-android.md)。
+Android 一列是提案，没有任何一部分在设备上运行过。定位、各项决定的状态、探针和对现在的要求见 [Android 提案](../.agents/notes/proposed/architecture/2026-11-16-android.md)。
 
 ## 子系统页
 
