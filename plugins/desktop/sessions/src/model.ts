@@ -1,9 +1,18 @@
 // The client model of sessions: the list, the current place, and the content of the current session folded
 // from notifications. No React, no Cordis.
 
-import type { ItemId, MethodName, ParamsOf, PayloadOf, ProjectId, ResultOf, SessionId } from "@sokami/contracts";
+import type {
+  ItemId,
+  MethodName,
+  ParamsOf,
+  PayloadOf,
+  ProjectId,
+  ResultOf,
+  SessionId,
+  TurnId,
+} from "@sokami/contracts";
 import type { AssistantBlock } from "@sokami/host-models/protocol";
-import type { Item, SessionContent, SessionSummary } from "@sokami/host-sessions/protocol";
+import type { ForkCut, Item, SessionContent, SessionSummary } from "@sokami/host-sessions/protocol";
 import { businessCode, CONNECTION_CLOSED, toRpcError } from "@sokami/rpc";
 import { createStore, type Source, type Store } from "@sokami/store";
 import type { CurrentState, ListState, SessionView, Target, TurnView } from "./types.ts";
@@ -37,12 +46,13 @@ export interface SessionsModel {
   readonly listSource: Source<readonly SessionSummary[]>;
   readonly listStateSource: Source<ListState>;
   readonly currentSource: Source<CurrentState>;
-  itemSource(id: ItemId): Source<Item | undefined>;
+  /** One item of one session; the same source for the same pair. */
+  itemSource(sessionId: SessionId, id: ItemId): Source<Item | undefined>;
   list(): readonly SessionSummary[];
   listByProject(projectId: ProjectId | null): readonly SessionSummary[];
   get(id: SessionId): SessionSummary | undefined;
   hasUnread(id: SessionId): boolean;
-  getItem(id: ItemId): Item | undefined;
+  getItem(sessionId: SessionId, id: ItemId): Item | undefined;
   /** Reads the list. Catches its own failure: the promise never rejects. */
   reload(): Promise<void>;
   open(sessionId: SessionId): void;
@@ -50,6 +60,8 @@ export interface SessionsModel {
   resubscribe(): void;
   rename(id: SessionId, title: string): Promise<void>;
   remove(id: SessionId): Promise<void>;
+  /** Resolves with the id of the new session, which is in the list by then. The place does not change. */
+  fork(id: SessionId, turnId: TurnId, cut: ForkCut): Promise<SessionId>;
   /** The connection is up, for the first time or again: reads the list and subscribes anew. */
   connected(): Promise<void>;
   /** The settings arrived or failed: the last opened session may be restorable now. */
@@ -130,7 +142,8 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
   const list = createStore<readonly SessionSummary[]>([]);
   const listState = createStore<ListState>({ status: "loading", error: null, unread: [] });
   const currentStore = createStore<CurrentState>({ current: null, view: null }, { notify: "microtask" });
-  const items = new Map<ItemId, Store<Item | undefined>>();
+  /** The items of the sessions whose content is held, by session: item ids are unique within one session only. */
+  const items = new Map<SessionId, Map<ItemId, Store<Item | undefined>>>();
   /** The content of the sessions opened in this run, least recently opened first. */
   const views = new Map<SessionId, SessionView>();
   /** Counts list reads: only the result of the latest one is used. */
@@ -161,11 +174,16 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
     return { ...sent, projectId: removed.id, removedProject: null };
   };
 
-  const itemStore = (id: ItemId): Store<Item | undefined> => {
-    let store = items.get(id);
+  const itemStore = (sessionId: SessionId, id: ItemId): Store<Item | undefined> => {
+    let stores = items.get(sessionId);
+    if (stores === undefined) {
+      stores = new Map();
+      items.set(sessionId, stores);
+    }
+    let store = stores.get(id);
     if (store === undefined) {
       store = createStore<Item | undefined>(undefined, { notify: options.frame });
-      items.set(id, store);
+      stores.set(id, store);
     }
     return store;
   };
@@ -194,16 +212,13 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
     if (currentSessionId() === view.sessionId) currentStore.update((state) => ({ ...state, view }));
   };
 
+  /** Lets go of a session's content: its view and its items, which read as gone to whoever still holds them. */
   const dropView = (id: SessionId): void => {
-    const view = views.get(id);
-    if (view === undefined) return;
     views.delete(id);
-    for (const turn of view.turns) {
-      for (const itemId of turn.itemIds) {
-        items.get(itemId)?.set(undefined);
-        items.delete(itemId);
-      }
-    }
+    const stores = items.get(id);
+    if (stores === undefined) return;
+    items.delete(id);
+    for (const store of stores.values()) store.set(undefined);
   };
 
   const saveCurrent = (target: Target): void => {
@@ -245,7 +260,7 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
     views.delete(sessionId);
     const shown: SessionView =
       cached === undefined || cached.status !== "ready"
-        ? { sessionId, status: "loading", error: null, seq: 0, turns: [] }
+        ? { sessionId, status: "loading", error: null, seq: 0, turns: [], forkedFrom: null }
         : cached;
     views.set(sessionId, shown);
     for (const oldest of [...views.keys()].slice(0, Math.max(0, views.size - VIEW_CACHE_SIZE))) dropView(oldest);
@@ -260,18 +275,26 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
         for (const { items: turnItems } of content.turns) {
           for (const item of turnItems) {
             kept.add(item.id);
-            itemStore(item.id).set(item);
+            itemStore(sessionId, item.id).set(item);
           }
         }
+        const stores = items.get(sessionId);
         for (const turn of before?.turns ?? []) {
           for (const itemId of turn.itemIds) {
             if (kept.has(itemId)) continue;
-            items.get(itemId)?.set(undefined);
-            items.delete(itemId);
+            stores?.get(itemId)?.set(undefined);
+            stores?.delete(itemId);
           }
         }
         live = true;
-        setView({ sessionId, status: "ready", error: null, seq: content.seq, turns });
+        setView({
+          sessionId,
+          status: "ready",
+          error: null,
+          seq: content.seq,
+          turns,
+          forkedFrom: content.forkedFrom ?? null,
+        });
       },
       (thrown: unknown) => {
         if (subscription !== subscriptions) return;
@@ -279,7 +302,14 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
         // The connection ended: the next handshake subscribes again, and what is shown stays.
         if (businessCode(error) === CONNECTION_CLOSED) return;
         const before = views.get(sessionId);
-        setView({ sessionId, status: "error", error, seq: before?.seq ?? 0, turns: before?.turns ?? [] });
+        setView({
+          sessionId,
+          status: "error",
+          error,
+          seq: before?.seq ?? 0,
+          turns: before?.turns ?? [],
+          forkedFrom: before?.forkedFrom ?? null,
+        });
       },
     );
   }
@@ -422,7 +452,7 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
     listByProject: (projectId) => list.getSnapshot().filter((summary) => summary.projectId === projectId),
     get: (id) => list.getSnapshot().find((summary) => summary.id === id),
     hasUnread: (id) => listState.getSnapshot().unread.includes(id),
-    getItem: (id) => items.get(id)?.getSnapshot(),
+    getItem: (sessionId, id) => items.get(sessionId)?.get(id)?.getSnapshot(),
     reload,
 
     // Going somewhere before the restore is the user's choice: it stands, and the restore is not done any more.
@@ -447,6 +477,12 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
     async remove(id) {
       await request("session/delete", { sessionId: id });
       forget(id);
+    },
+
+    async fork(id, turnId, cut) {
+      const { session } = await request("session/fork", { sessionId: id, turnId, cut });
+      upsert(session);
+      return session.id;
     },
 
     async connected() {
@@ -497,7 +533,7 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
     applyItemStarted({ sessionId, seq, turnId, item }) {
       const view = liveView(sessionId);
       if (view === undefined) return;
-      itemStore(item.id).set(item);
+      itemStore(sessionId, item.id).set(item);
       const turns = withTurn(view, turnId, (turn) =>
         turn.itemIds.includes(item.id) ? turn : { ...turn, itemIds: [...turn.itemIds, item.id] },
       );
@@ -506,7 +542,7 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
 
     applyItemDelta({ sessionId, itemId, delta }) {
       if (liveView(sessionId) === undefined) return;
-      const store = items.get(itemId);
+      const store = items.get(sessionId)?.get(itemId);
       const item = store?.getSnapshot();
       if (store === undefined || item === undefined) return;
       store.set(foldDelta(item, delta));
@@ -515,7 +551,7 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
     applyItemCompleted({ sessionId, seq, item }) {
       const view = liveView(sessionId);
       if (view === undefined) return;
-      itemStore(item.id).set(item);
+      itemStore(sessionId, item.id).set(item);
       setView({ ...view, seq });
     },
 

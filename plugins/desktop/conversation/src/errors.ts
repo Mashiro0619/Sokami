@@ -1,4 +1,4 @@
-// From a failure to the words the conversation shows for it: failed turns, failed retries, renames and added projects.
+// From a failure to the words the conversation shows for it: failed turns, retries, forks, renames and added projects.
 
 import type { MessageKey } from "@sokami/desktop-i18n";
 import type { ModelErrorCode } from "@sokami/host-models/protocol";
@@ -90,6 +90,7 @@ export function failureNotice(item: AssistantMessageItem): FailureNotice | null 
 /** The Host's error codes. Plain maps: a Host plugin's constants cannot be imported as values. */
 const TURN = {
   notLast: "turn.not_last",
+  notEnded: "turn.not_ended",
   alreadyRunning: "turn.already_running",
   modelUnavailable: "turn.model_unavailable",
   reasoningUnsupported: "turn.reasoning_unsupported",
@@ -125,6 +126,18 @@ export function retryError(error: unknown): ShownError {
       return { message: "conversation.retry.sessionNotFound", details: null };
     default:
       return { message: "conversation.retry.failed", details: errorText(error) };
+  }
+}
+
+/** The words for a failed `session/fork`. */
+export function forkError(error: unknown): ShownError {
+  switch (businessCode(error)) {
+    case TURN.notEnded:
+      return { message: "conversation.fork.notEnded", details: null };
+    case SESSION_NOT_FOUND:
+      return { message: "conversation.fork.sessionNotFound", details: null };
+    default:
+      return { message: "conversation.fork.failed", details: errorText(error) };
   }
 }
 

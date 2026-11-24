@@ -1,10 +1,10 @@
-// The operations of the main area that send requests: retrying the last turn, renaming from the title bar,
-// adding a project from the picker, and copying. No React, no Cordis.
+// The operations of the main area that send requests: retrying the last turn, forking at a turn, renaming from
+// the title bar, adding a project from the picker, and copying. No React, no Cordis.
 
 import type { MethodName, ParamsOf, ProjectId, ResultOf, SessionId, TurnId } from "@sokami/contracts";
 import type { CurrentState } from "@sokami/desktop-sessions";
-import type { Item } from "@sokami/host-sessions/protocol";
-import { addProjectError, isDisconnected, type Outcome, renameError, retryError } from "./errors.ts";
+import type { ForkCut, Item } from "@sokami/host-sessions/protocol";
+import { addProjectError, forkError, isDisconnected, type Outcome, renameError, retryError } from "./errors.ts";
 import { isWebUrl } from "./plain-links.ts";
 import { lastReplyText } from "./turn-view.ts";
 import type { ConversationViewStore } from "./view-store.ts";
@@ -15,9 +15,14 @@ export interface ConversationActionsOptions {
   store: ConversationViewStore;
   /** The snapshot of `ctx.sessions.currentSource`. */
   current(): CurrentState;
-  getItem(id: Item["id"]): Item | undefined;
+  /** `ctx.sessions.getItem`. */
+  getItem(sessionId: SessionId, id: Item["id"]): Item | undefined;
   /** `ctx.sessions.rename`. */
   rename(sessionId: SessionId, title: string): Promise<void>;
+  /** `ctx.sessions.fork`: resolves with the id of the new session once it is in the list. */
+  fork(sessionId: SessionId, turnId: TurnId, cut: ForkCut): Promise<SessionId>;
+  /** Runs `sessions.open` for a session of the list. */
+  open(sessionId: SessionId): void;
   /** `ctx.sessions.openNew`. */
   openNew(projectId: ProjectId | null): void;
   /** `ctx.projects.pickAndAdd`; `null` when the user cancels. */
@@ -37,6 +42,11 @@ export interface ConversationActions {
   retry(sessionId: SessionId, turnId: TurnId): Promise<void>;
   /** The session got a new turn: a failed retry has nothing left to say. */
   turnsChanged(): void;
+  /**
+   * Forks the session at a turn and opens the new session, unless the user has gone elsewhere meanwhile. Its
+   * state and failure live in the view store.
+   */
+  fork(sessionId: SessionId, turnId: TurnId, cut: ForkCut): Promise<void>;
   /** Sends the rename the title bar confirmed. The input keeps the request's state itself. */
   submitRename(sessionId: SessionId, title: string): Promise<Outcome>;
   /** "Add project…" of the project picker: on success the new-session place moves to the project. */
@@ -57,7 +67,7 @@ export function createConversationActions(options: ConversationActionsOptions): 
 
   const lastReply = (): string | null => {
     const { view } = options.current();
-    return view === null ? null : lastReplyText(view.turns, options.getItem);
+    return view === null ? null : lastReplyText(view.turns, (id) => options.getItem(view.sessionId, id));
   };
 
   const copy = async (text: string): Promise<boolean> => {
@@ -94,6 +104,25 @@ export function createConversationActions(options: ConversationActionsOptions): 
       const retry = store.getSnapshot().sessions[view.sessionId]?.retry;
       // The error stays until the next retry or until the session has a turn after the one it is about.
       if (retry?.phase === "failed" && view.turns.at(-1)?.id !== retry.turnId) actions.setRetry(view.sessionId, null);
+    },
+
+    async fork(sessionId, turnId, cut) {
+      if (store.getSnapshot().sessions[sessionId]?.fork?.phase === "pending") return;
+      actions.setFork(sessionId, { turnId, cut, phase: "pending" });
+      let forked: SessionId;
+      try {
+        forked = await options.fork(sessionId, turnId, cut);
+      } catch (error) {
+        // The connection ended: the button comes back, disabled with the connection. Whether the fork was
+        // made shows in the list that is read on connecting again.
+        if (isDisconnected(error)) actions.setFork(sessionId, null);
+        else actions.setFork(sessionId, { turnId, cut, phase: "failed", error: forkError(error) });
+        return;
+      }
+      actions.setFork(sessionId, null);
+      // Only while the session it was asked in is still what is open: the user may have gone elsewhere.
+      const { current } = options.current();
+      if (current?.kind === "session" && current.sessionId === sessionId) options.open(forked);
     },
 
     async submitRename(sessionId, title) {

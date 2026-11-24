@@ -40,8 +40,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     request: (method, params) => host.request(method, params),
     store,
     current: () => sessions.currentSource.getSnapshot(),
-    getItem: (id) => sessions.getItem(id),
+    getItem: (sessionId, id) => sessions.getItem(sessionId, id),
     rename: (sessionId, title) => sessions.rename(sessionId, title),
+    fork: (sessionId, turnId, cut) => sessions.fork(sessionId, turnId, cut),
+    open: (sessionId) => void ctx.commands.run("sessions.open", { sessionId }),
     openNew: (projectId) => sessions.openNew(projectId),
     pickAndAddProject: () => projects.pickAndAdd(),
     inWorkbench: () => shell.view.getSnapshot() === "workbench",
@@ -50,7 +52,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     openExternal: (url) => native.shell.openExternal(url),
     logWarn: (message, fields) => logger.warn(message, fields),
   });
-  const itemsSource = createItemsSource((id) => sessions.itemSource(id));
+  const itemsSource = createItemsSource((sessionId, id) => sessions.itemSource(sessionId, id));
 
   // A failed retry has nothing left to say once the session has a new turn.
   ctx.effect(() => sessions.currentSource.subscribe(() => actions.turnsChanged()));
@@ -103,6 +105,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         onNewSession: openNew,
         onResubscribe: () => sessions.resubscribe(),
         onRetry: (sessionId, turnId) => void actions.retry(sessionId, turnId),
+        onFork: (sessionId, turnId) => void actions.fork(sessionId, turnId, "after"),
+        onOpenSession: (sessionId) => void ctx.commands.run("sessions.open", { sessionId }),
         onCopy: copy,
       }),
     },
@@ -114,8 +118,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       key: "userMessage",
       store,
       inject: (): UserItemInjected => ({
+        sources: { connection: host.connection },
         formatRelativeTime: (timestamp) => i18n.formatRelativeTime(timestamp),
         onCopy: copy,
+        onRewrite: (sessionId, turnId) => void actions.fork(sessionId, turnId, "before"),
       }),
     },
     UserMessage,

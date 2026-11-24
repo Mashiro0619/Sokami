@@ -1,4 +1,4 @@
-// The Host plugin's contract with the GUI: summaries, turns, items, the twelve methods and seven notifications.
+// The Host plugin's contract with the GUI: summaries, turns, items, the thirteen methods and seven notifications.
 // Types and constants only.
 
 import type { ItemId, ModelId, ModelProviderId, ProjectId, SessionId, StepId, TurnId } from "@sokami/contracts";
@@ -74,11 +74,18 @@ export interface SessionSummary {
   title: string;
   modelId: ModelId;
   reasoning: ReasoningLevel;
+  /** When the session was created; for a fork, when it was forked. */
   createdAt: number;
-  /** When the last turn started; `createdAt` without a turn. */
+  /** When the last turn started; `createdAt` when none has started since the session was created or forked. */
   lastActivityAt: number;
   lastTurn: { id: TurnId; status: TurnStatus; interruptReason?: InterruptReason } | null;
 }
+
+/**
+ * Where a fork cuts its source at a turn: `after` keeps everything up to the end of that turn, `before` keeps
+ * what came before the turn's message was first sent.
+ */
+export type ForkCut = "after" | "before";
 
 /** The content of a session as `session/subscribe` returns it. */
 export interface SessionContent {
@@ -86,6 +93,11 @@ export interface SessionContent {
   seq: number;
   /** In the order the turns started; each with all its items. */
   turns: { turn: Turn; items: Item[] }[];
+  /**
+   * There for a forked session: the session and the turn it was forked at, and how many of its turns, counted
+   * from the first, were copied from there. The source may be gone by now.
+   */
+  forkedFrom?: { sessionId: SessionId; turnId: TurnId; cut: ForkCut; inheritedTurns: number };
 }
 
 /** A place a draft belongs to: a session, or the "new session" place of a project or of no project. */
@@ -104,6 +116,10 @@ declare module "@sokami/contracts" {
     "session/rename": { params: { sessionId: SessionId; title: string }; result: { session: SessionSummary } };
     "session/setModel": {
       params: { sessionId: SessionId; modelId: ModelId; reasoning: ReasoningLevel };
+      result: { session: SessionSummary };
+    };
+    "session/fork": {
+      params: { sessionId: SessionId; turnId: TurnId; cut: ForkCut };
       result: { session: SessionSummary };
     };
     "session/delete": { params: { sessionId: SessionId }; result: Record<string, never> };
@@ -139,6 +155,7 @@ export type SessionErrorCode = (typeof SessionErrorCode)[keyof typeof SessionErr
 export const TurnErrorCode = {
   notFound: "turn.not_found",
   notRunning: "turn.not_running",
+  notEnded: "turn.not_ended",
   notLast: "turn.not_last",
   alreadyRunning: "turn.already_running",
   modelUnavailable: "turn.model_unavailable",

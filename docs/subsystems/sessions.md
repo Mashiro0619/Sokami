@@ -1,6 +1,6 @@
 # 会话
 
-会话的全部历史是一个仅追加的会话事件序列：界面上显示的、发给模型的，都从它重建。本页定义会话、轮次、步骤、条目四个对象，v0.1 的会话事件，发送、停止、失败、重试、退出与重开时依次发生什么，GUI 按什么顺序收到哪些通知，模型上下文怎么构成，以及草稿。
+会话的全部历史是一个仅追加的会话事件序列：界面上显示的、发给模型的，都从它重建。本页定义会话、轮次、步骤、条目四个对象，会话事件，发送、停止、失败、重试、分叉、退出与重开时依次发生什么，GUI 按什么顺序收到哪些通知，模型上下文怎么构成，以及草稿。
 
 这些语义由 Host 插件 [`sessions`](../../plugins/host/sessions/README.md) 实现，由桌面的 [`sessions`](../../plugins/desktop/sessions/README.md)、[`conversation`](../../plugins/desktop/conversation/README.md)、[`composer`](../../plugins/desktop/composer/README.md)、[`models`](../../plugins/desktop/models/README.md) 消费。
 
@@ -18,6 +18,7 @@
 | `turn/start` | 发送一条消息 | [发送](#发送) |
 | `turn/interrupt` | 停止运行中的轮次 | [停止](#停止) |
 | `turn/retry` | 重试最后一个轮次 | [失败与重试](#失败与重试) |
+| `session/fork` | 在一个轮次处分叉出一个新会话 | [分叉](#分叉) |
 | `draft/get`、`draft/set` | 读写草稿 | [草稿](#草稿) |
 
 ## 对象
@@ -37,6 +38,7 @@
 | 条目 | `itm_` | 界面渲染和模型上下文的基本单元：一条用户消息，或一次模型请求产生的助手消息 |
 
 - ID 由 Host 生成，格式见 [ID 与时间](../conventions.md#id-与时间)。
+- 轮次、步骤、条目的 ID 在一个会话之内唯一，跨会话不保证：[分叉](#分叉)出来的会话带着来源的事件，其中的 ID 原样保留，两个会话里因此有相同的轮次 ID 和条目 ID。协议里指一个轮次的地方都同时带会话 ID；GUI 存轮次和条目时按会话分开，不拿它们的 ID 当全局的键。
 - 同一会话同一时刻最多一个轮次在运行，由 Host 判定。
 - v0.1 的一个轮次恰好有一个步骤、两个条目：用户消息在前，助手消息在后。
 - 步骤不是协议里的独立对象：它的请求快照随助手消息条目给到 GUI。
@@ -66,13 +68,13 @@ interface SessionSummary {
 | `removedProject` | 会话记录的工程已被移除时，是它的 ID 和移除前的名称、路径；其余情况为 `null` | 同上 |
 | `title` | 标题。还没有任何消息、也没改过名的会话是空串 | 最后一条 `session.renamed`；没有时取第一条 `user.message` 算出的默认标题 |
 | `modelId`、`reasoning` | 会话选定的模型与思考强度，下一次请求使用它们 | 最后一条 `session.model_changed`；没有时取 `session.created` |
-| `createdAt` | 创建时间 | `session.created` 的时间 |
-| `lastActivityAt` | 最后活动时间，侧栏按它排序 | 最后一条 `turn.started` 的时间；没有轮次时等于 `createdAt` |
+| `createdAt` | 创建时间；分叉出来的会话是分叉的时间 | 最后一条 `session.forked` 的时间；没有时取 `session.created` 的时间 |
+| `lastActivityAt` | 最后活动时间，侧栏按它排序 | 最后一条 `turn.started` 或 `session.forked` 的时间；两者都没有时等于 `createdAt` |
 | `lastTurn` | 最后一个轮次的 ID、状态和中断原因；没有轮次时为 `null` | 最后一条 `turn.started`，以及它的 `turn.completed` |
 
 - 摘要是投影：存在 `sessions_summary` 里，与事件在同一个事务里更新，随时可以按上表从事件重算。
 - `projectId` 与 `removedProject` 不落在摘要表里，每次读出摘要时算：摘要表只存 `session.created` 记录的工程 ID，`ctx.projects.get()` 返回带 `removedAt` 的记录时 `projectId` 为 `null`、`removedProject` 取它的 ID、名称和路径。所以移除工程不改写任何会话数据，见[工程被移除](#工程被移除)。
-- `lastActivityAt` 只随发送和重试变化。改名、切换模型、回复结束、启动时的补记都不改变它，侧栏的顺序因此只随用户自己的操作变动。
+- `lastActivityAt` 只随发送和重试变化；分叉出来的会话从分叉的时间算起。改名、切换模型、回复结束、启动时的补记都不改变它，侧栏的顺序因此只随用户自己的操作变动。
 - `modelId` 可以指向已被删除的模型：删除模型不改写会话。这样的会话可以查看，发送和重试被拒绝，直到用 `session/setModel` 另选一个。
 - 会话没有自己的状态字段。侧栏里会话显示的是 `lastTurn` 的状态。
 - 默认标题：把第一条用户消息里连续的空白（含换行）各压成一个空格、去掉首尾空白，取前 30 个字素（`Intl.Segmenter` 的 `grapheme`），不加省略号。
@@ -153,13 +155,14 @@ interface SessionEvent {
 
 ### 事件类型
 
-v0.1 有九种事件。
+现在有十种事件。
 
 | 类型 | 何时追加 | `turnId` | 引发的通知 |
 |---|---|---|---|
 | `session.created` | `session/create` | `null` | `session/updated` |
-| `session.renamed` | `session/rename`；自动标题被采用 | `null` | `session/updated` |
-| `session.model_changed` | `session/setModel` 改变了模型或思考强度 | `null` | `session/updated` |
+| `session.renamed` | `session/rename`；自动标题被采用；分叉时带上来源现在的标题 | `null` | `session/updated` |
+| `session.model_changed` | `session/setModel` 改变了模型或思考强度；分叉时带上来源现在的选择 | `null` | `session/updated` |
+| `session.forked` | `session/fork`：写在新会话里，接在复制来的事件之后 | `null` | `session/updated` |
 | `title.requested` | 发出自动标题的模型请求之前 | `null` | 无 |
 | `turn.started` | `turn/start`、`turn/retry` 被接受 | 该轮次 | `turn/started`、`session/updated` |
 | `user.message` | 与 `turn.started` 同一个事务 | 该轮次 | `item/started`、`item/completed` |
@@ -184,8 +187,8 @@ v0.1 有九种事件。
 | 字段 | 类型 | 含义 |
 |---|---|---|
 | `title` | `string` | 新标题，已去掉首尾空白，非空 |
-| `source` | `"user" \| "auto"` | `user`：用户改名；`auto`：自动标题 |
-| `usage` | `ModelUsage`，可省略 | 标题请求的用量。只在 `source` 为 `auto` 且服务报告了用量时有 |
+| `source` | `"user" \| "auto"` | `user`：用户改名；`auto`：自动标题。分叉带过来的标题沿用它在来源里的出处 |
+| `usage` | `ModelUsage`，可省略 | 标题请求的用量。只在 `source` 为 `auto` 且服务报告了用量时有；分叉带过来的标题不带 |
 
 `session.model_changed`：
 
@@ -193,6 +196,12 @@ v0.1 有九种事件。
 |---|---|---|
 | `modelId` | `ModelId` | 新选定的模型 |
 | `reasoning` | `ReasoningLevel` | 新选定的思考强度 |
+
+`session.forked`：
+
+| 字段 | 类型 | 含义 |
+|---|---|---|
+| `from` | `{ sessionId: SessionId; turnId: TurnId; cut: "after" \| "before" }` | 从哪个会话、在哪个轮次、切在它之后还是之前分叉出来的。来源之后被删除时，`sessionId` 不再指向任何会话 |
 
 `title.requested`：
 
@@ -259,6 +268,7 @@ v0.1 有九种事件。
 - 每个 `step.started` 之后、所属轮次的 `turn.completed` 之前，恰好有一条 `stepId` 相同的 `assistant.message`。请求成功、被停止、失败都写这一条，区别在 `output.outcome`。
 - `turn.completed` 的 `status` 由该轮次最后一步的 `outcome` 决定（v0.1 的轮次只有一步）：`completed`、`truncated` 对应 `completed`，`interrupted` 对应 `interrupted`，`failed` 对应 `failed`。
 - `retryOf` 指向同一会话里一个已结束的轮次，并且新轮次开始时它是最后一个轮次。因此一个轮次最多被重试一次，重试关系是链，不是树。
+- 分叉出来的会话里，最后一条 `session.forked` 之前的事件是从来源原样复制的：`seq`、类型、轮次 ID、时间、`body` 都与来源里的那一条相同；之后的事件是它自己的。复制来的部分自身满足上面各条：切点不落在轮次中间，复制来的每个 `retryOf` 指向的轮次也在复制来的部分里。
 - 事件一旦追加就不再改，也不单独删除；唯一的删除是删除整个会话。更正用新事件表达。
 
 其他规则：
@@ -270,7 +280,8 @@ v0.1 有九种事件。
 
 - `seq` 按会话从 1 起连续递增，没有空洞。它在追加事件的事务里分配，等于该会话上一条事件的 `seq` 加一；事务回滚不消耗序号。
 - 同一个事务追加的几条事件序号相邻，顺序固定：发送事务是 `turn.started`、`user.message`、`step.started`，结束事务是 `assistant.message`、`turn.completed`。
-- 不属于轮次的事件（改名、切换模型、标题请求）同样占用序号。GUI 用 `seq` 表示“内容对应到第几条事件”，不检查它是否连续（[位置与缺口](protocol.md#位置与缺口)）。
+- 不属于轮次的事件（改名、切换模型、标题请求、分叉）同样占用序号。GUI 用 `seq` 表示“内容对应到第几条事件”，不检查它是否连续（[位置与缺口](protocol.md#位置与缺口)）。
+- 分叉出来的会话沿用复制来的事件的序号，`session.forked` 接在它们后面，所以它的序号同样从 1 起连续。
 
 ## 什么落库
 
@@ -355,10 +366,44 @@ turn/start、turn/retry ─→ running ─┬─ 模型说完（outcome 为 comp
 
 - 最后一个轮次只要已经结束就可以重试，不论它是 `completed`、`interrupted` 还是 `failed`：对已完成的轮次重试就是让模型重新回答一次。
 - 重试开始一个新的轮次，原轮次的事件不动。原轮次从此[已被取代](#轮次)：它不再进入模型上下文，界面把它折叠成一行“已重试”，可以展开查看当时的内容和错误。
-- 只能重试最后一个轮次。更早的轮次后面已经有了建立在它之上的对话，重试它等于从中间分叉，v0.1 不做。
+- 只能重试最后一个轮次。更早的轮次后面已经有了建立在它之上的对话；要从那里另走一条路，用[分叉](#分叉)开一个新会话，原会话不动。
 - 对一个本身就是重试的轮次再重试，新轮次的 `retryOf` 指向它，不指向链上更早的轮次。链上的每一个都已被取代，都不进入上下文。
 - 重试使用会话当前选定的模型与思考强度，所以用户可以先换模型再重试。换模型之后，历史里其他模型留下的 `replay` 怎么处理见[历史与换模型](models.md#历史与换模型)。
 - Host 不自动重试。一次适配器调用就是一次 HTTP 请求（[超时与重试](models.md#超时与重试)），失败立刻可见，由用户决定重试。
+
+## 分叉
+
+分叉把一个会话到某个轮次为止的记录复制成一个新会话，原会话不变。它有两种切法，各对应一个用法：从某一轮之后接着走另一条路（`after`），回到自己发过的某条消息、改写后重发（`before`）。一个会话始终是一条线：没有会话之内的分支，也没有在分支之间切换。
+
+`session/fork` 的参数是 `sessionId`、`turnId`、`cut`，返回 `{ session }`，值是新会话的摘要。下面七步在一个同步步骤里完成，第 3 到第 6 步是一个事务。
+
+1. 校验。会话不存在返回 `session.not_found`；轮次不属于这个会话返回 `turn.not_found`；`cut` 为 `after` 而这个轮次还没有结束返回 `turn.not_ended`。
+2. 定下切点，即新会话带走的最后一条事件。`after`：这个轮次的 `turn.completed`。`before`：这条消息第一次发送之前的那条事件，也就是它所在的重试链上最早那个轮次的 `turn.started` 的前一条。
+3. 复制。把来源里序号不大于切点的事件原样写到新会话名下。
+4. 追加 `session.forked`，记下来源会话、轮次和切法。
+5. 带上来源现在的状态，各用一条普通事件。新会话里已经有轮次、而来源现在的标题与复制来的事件算出的标题不同：追加 `session.renamed`，`source` 沿用来源标题的出处（来源有用户改名时为 `user`，否则为 `auto`）。来源现在选定的模型或思考强度与复制来的事件算出的不同：追加 `session.model_changed`。
+6. 插入新会话的摘要。`before` 时把那条消息的文本原样存成新会话的草稿。
+7. 发 `session/updated`（新会话的摘要），返回。
+
+| `cut` | 新会话里的轮次 | 新会话的草稿 | 用法 |
+|---|---|---|---|
+| `after` | 来源从开头到这个轮次为止的全部轮次，包括其中已被取代的 | 无 | 从某一轮之后分叉 |
+| `before` | 来源里在这条消息第一次发送之前开始的全部轮次；对它的每一次尝试都不在内 | 这条消息的文本 | 回到某条消息改写重发 |
+
+- 新会话是独立的会话：有自己的 ID、摘要、订阅和草稿，之后的发送、重试、改名、分叉、删除都只作用于它。删除来源不影响它，删除它不影响来源。
+- 复制的是事件本身，不是对来源的引用。新会话的[历史](#历史)和[重建一次请求的输入](#重建一次请求的输入)因此只用它自己的事件，规则不变；代价是同一段记录存了两份。
+- 复制来的轮次、步骤、条目沿用来源的 ID（[对象](#对象)）。复制来的事件互相引用的地方（`retryOf`、`stepId`、`itemId`）在新会话里因此照样成立。
+- `after` 可以切在任何已经结束的轮次上，不论它是 `completed`、`interrupted` 还是 `failed`，也不论它是否已被取代。切在失败的轮次之后，新会话的最后一个轮次就是那个失败的轮次，可以在新会话里重试它。
+- `before` 不要求轮次已经结束：来源的这个轮次还在运行时也可以回到它的消息之前，来源照常运行。
+- `before` 的切点落在重试链最早一次之前：同一条消息的几次尝试一起留在来源里，新会话里没有一条没人回答的旧消息。
+- 新会话里没有运行中的轮次：两种切法都不落在轮次中间。
+- 工程：`session.created` 是复制来的，新会话属于来源的工程；那个工程已被移除时，新会话同样显示成“工程已被移除”。
+- 模型与思考强度取来源现在选定的，不校验是否还可用。不可用时新会话与来源一样：可以查看，发送和重试被拒绝，直到另选一个。
+- 标题：新会话里有轮次时沿用来源现在的标题。一个轮次也没有时（`before` 切在第一条消息上），不带标题：它与新建的会话一样，等自己的第一条消息来定默认标题。
+- 时间：新会话的 `createdAt` 与 `lastActivityAt` 是分叉的时间，它因此排在侧栏的最前面。复制来的轮次和条目保留各自原来的时间。
+- [自动标题](#自动标题)按新会话自己的事件判断：复制来的事件里有 `title.requested`，或带过来的标题是自动标题时，不再请求；否则它下一个完成的轮次照常请求一次。
+- 分叉出来的会话可以再分叉。新会话带着来源的那条 `session.forked`，再加上自己的一条；最后一条说的是它自己。
+- 分叉只复制会话事件。v0.1 的会话没有工具，没有别的东西要带。
 
 ## 退出与重开
 
@@ -392,7 +437,7 @@ Host 在收尾完成之前被结束（崩溃、被强行结束、超过平台的
 | 补记进行到一半 | 已补记的会话完整，其余会话的最后一个轮次仍是 `running` | 下次启动补完剩下的 |
 | `title.requested` 提交之后、标题请求结束之前 | 有请求记录，没有 `source` 为 `auto` 的 `session.renamed` | 不重发。标题保持原样 |
 | 删除会话时：运行中的轮次已停止、删除事务还没提交 | 会话还在，最后一个轮次是 `interrupted` | 会话仍在列表里，可以再删一次 |
-| `session/create`、`session/rename`、`session/setModel`、`draft/set` 执行中 | 各是一个事务 | 要么完成，要么没有发生 |
+| `session/create`、`session/rename`、`session/setModel`、`session/fork`、`draft/set` 执行中 | 各是一个事务 | 要么完成，要么没有发生。分叉做到一半不会留下半个会话 |
 
 - 结束事务执行失败而进程没有退出（例如磁盘写满）：记一条 `error` 日志，这个轮次保持 `running`，不发 `turn/completed`，Host 留着已经得到的助手输出。之后对它的 `turn/interrupt` 再执行一次结束事务：成功则轮次按流的实际结果结束，仍然失败则请求以 `-32603` 结束。Host 重启后由补记处理。
 - 事务里不发通知、不做网络请求。通知一律在事务提交之后发出，见[订阅与通知](#订阅与通知)。
@@ -459,9 +504,16 @@ Host 在收尾完成之前被结束（崩溃、被强行结束、超过平台的
 interface SessionContent {
   seq: number;                                     // 内容对应到第几条事件：会话当前最后一条事件的序号
   turns: Array<{ turn: Turn; items: Item[] }>;     // 按轮次开始的先后；items 按产生的先后
+  forkedFrom?: {                                   // 分叉出来的会话才有
+    sessionId: SessionId;                          // 来源会话；可能已被删除
+    turnId: TurnId;                                // 在哪个轮次分叉的
+    cut: "after" | "before";
+    inheritedTurns: number;                        // 按开始的先后数，前多少个轮次是复制来的
+  };
 }
 ```
 
+- `forkedFrom` 取自最后一条 `session.forked`。`inheritedTurns` 把已被取代的轮次也算在内；带不带 `afterSeq` 它都在响应里，值相同。GUI 用它在复制来的轮次与新会话自己的轮次之间标出分界，并给出打开来源的入口；来源不在会话列表里时这个入口不可用。
 - 不带 `afterSeq`：`turns` 是会话的全部轮次，包括已被取代的，每个带着它的全部条目。GUI 用它替换本地的全部内容。
 - 带 `afterSeq`：`turns` 只有发生了变化的轮次，即有序号大于 `afterSeq` 的事件属于它的轮次，每个仍然带着它的全部条目。GUI 按轮次 ID 新增或整体替换，本地那个轮次原有的条目随之丢弃。
 - 运行中的轮次总是在 `turns` 里，与 `afterSeq` 无关。它的最后一个条目是正在生成的助手消息：没有 `completedAt`，`blocks` 是到此刻为止收到的全部内容，其中已经收到 `block.end` 的块是完整的块。之后到达的 `item/delta` 接在它后面。
@@ -481,7 +533,7 @@ GUI 一侧因此只需要两条规则：从发出 `session/subscribe` 到收到�
 
 - 每个窗口是一条独立的连接，有自己的订阅集合。两个连接订阅同一个会话时，收到同样的通知，顺序相同。
 - 中途订阅的连接从订阅响应里拿到正在生成的条目，随后与其他连接收到同样的 `item/delta`。
-- 任何连接都可以对任何会话发送、停止、重试、改名、切换模型、删除。结果经通知到达所有相关的连接，发起动作的连接不被特殊对待。
+- 任何连接都可以对任何会话发送、停止、重试、分叉、改名、切换模型、删除。结果经通知到达所有相关的连接，发起动作的连接不被特殊对待。
 - “只有一个生效”由 Host 判定：两个连接同时对同一会话 `turn/start`，先处理的被接受，后处理的得到 `turn.already_running`。
 - 草稿没有通知：一个窗口写入的草稿，另一个窗口要到下一次 `draft/get` 才看到，见[草稿](#草稿)。
 
@@ -547,7 +599,7 @@ GUI 一侧因此只需要两条规则：从发出 `session/subscribe` 到收到�
 触发的条件，在一个轮次以 `completed` 结束时判断：
 
 - `sessions` 的配置 `autoTitle` 为真（默认值）；
-- 这个会话还没有 `title.requested` 事件；
+- 这个会话还没有 `title.requested` 事件，也没有 `source` 为 `auto` 的 `session.renamed`（[分叉](#分叉)带过来的自动标题）；
 - 这个会话没有 `source` 为 `user` 的 `session.renamed`。
 
 过程：
@@ -636,6 +688,7 @@ type DraftTarget =
 - 校验：会话位置的会话不存在返回 `session.not_found`；“新会话”位置的 `projectId` 不为 `null` 时必须是在册的工程，否则返回 `project.not_found`。
 - 并发：最后写入的生效。`draft/set` 不带修订号，没有通知；另一个窗口要到自己下一次 `draft/get` 才看到。GUI 对同一个位置的写入自己串行发出。
 - Host 不在发送时清草稿：发送被接受后由 GUI 调用 `draft/set` 传空串（[composer 的草稿](../../plugins/desktop/composer/README.md#草稿)）。
+- Host 自己只在一处写草稿：以 `before` [分叉](#分叉)时，在分叉的事务里把那条消息的文本存成新会话的草稿。GUI 打开新会话时照常经 `draft/get` 取到它。
 - 清理：删除会话时，它的草稿在删除事务里一并删除；工程被移除时，该工程“新会话”位置的草稿被删除。不使用工程的“新会话”位置的草稿不会被自动清理。
 - 工程的移除和草稿的清理不在一个事务里。`sessions` 启动时删除工程已不在册的“新会话”草稿，补上 Host 在两步之间被结束时漏掉的清理。
 
@@ -650,6 +703,7 @@ v0.2 加入工具和 Agent 循环，届时写成规格。这里只列原则，�
 - 确认：需要用户同意的操作在执行之前生成一个确认请求。它是全局对象：所有窗口看到同一个请求，第一个回答生效（[确认请求](protocol.md#确认请求v02-起)）。会话增加一个确认方式（“需要时询问”“不询问”），属于会话摘要，变化记成事件。见[确认与权限](../../.agents/notes/proposed/feature/2026-11-16-approvals-and-permissions.md)。
 - 上下文：系统提示词只随模板版本变；工程规则与环境信息作为上下文消息进入历史，变了在末尾追加，工具说明经工具声明进入请求。历史超过模型容量时压缩：压缩是事件，原始会话事件保留，之后的请求从摘要加保留的部分折叠。见[上下文与压缩](../../.agents/notes/proposed/feature/2026-11-16-context-and-compaction.md)。
 - 自动重试：对明确的瞬时错误做有限次、界面可见的重试，记录在会话事件里。
+- 分叉：仍然只复制会话事件。会话有了工具之后，文件不随分叉复制，两个会话面对同一个文件夹；变更记录与撤销怎样对待分叉出来的会话，在 v0.2 的规格里定。
 
 ## 与参考实现的对照
 
@@ -666,6 +720,12 @@ v0.2 加入工具和 Agent 循环，届时写成规格。这里只列原则，�
 - 请求的输入写进日志，使每次请求都是日志的纯函数。DSH 用 `request/header` 与 `system/message` 两种事件，Sokami 把它们并进 `step.started`。见 session.zh.md 的“请求头事件”。
 - 被取消的回复把已经送达的部分保存成助手消息，并留在模型可见的历史里。见 session.zh.md 的 `assistant/message`。
 - 标题请求在调用模型之前先记录。见 [session-title.zh.md](../../.references/dsh/docs/subsystems/session-title.zh.md) 的“辅助请求记录”。
+- 分叉复制一段事件前缀，原样带着序号，新会话与来源此后互不相干；切点只能落在轮次之间，落在未结束的轮次里时拒绝，不悄悄截断。见 session.zh.md 的“活跃会话 fork API”。DSH 在复制来的事件之后追加一条 `session/end-seed` 作分界，不记来源；Sokami 的 `session.forked` 同时是分界和出处。
+
+分叉的两种切法取自 Codex 与 Pi：
+
+- Codex 的 `thread/fork` 建一个新线程并记下 `forkedFromId`（[`thread.rs`](../../.references/codex/codex-rs/app-server-protocol/src/protocol/v2/thread.rs) 的 `ThreadForkParams`、[`thread_data.rs`](../../.references/codex/codex-rs/app-server-protocol/src/protocol/v2/thread_data.rs)）；历史可以截在第 n 条用户消息之前（[`thread_manager.rs`](../../.references/codex/codex-rs/core/src/thread_manager.rs) 的 `ForkSnapshot::TruncateBeforeNthUserMessage`），这就是 `before`。
+- Pi 的 `/fork` 从更早的一条用户消息建新会话，`/clone` 复制当前的整条线，新会话的头部记着 `parentSession`（[sessions.md](../../.references/pi/packages/coding-agent/docs/sessions.md)、[session-format.md](../../.references/pi/packages/coding-agent/docs/session-format.md)）。Pi 另有会话文件之内的分支（`/tree`），Sokami 不做。
 
 与两者不同：
 

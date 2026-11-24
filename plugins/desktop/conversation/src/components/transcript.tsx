@@ -1,9 +1,10 @@
-// The transcript: the one scrolling region of a conversation, its turns, the "to bottom" button and the announcements.
+// The transcript: the one scrolling region of a conversation, its turns, the boundary of a fork, the "to bottom"
+// button and the announcements.
 
 import type { TurnId } from "@sokami/contracts";
 import type { TurnView } from "@sokami/desktop-sessions";
 import type { TurnStatus } from "@sokami/host-sessions/protocol";
-import { Empty, EmptyDescription, EmptyHeader } from "@sokami/ui-desktop/components/empty";
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader } from "@sokami/ui-desktop/components/empty";
 import {
   MessageScrollerButton,
   MessageScrollerContent,
@@ -11,9 +12,10 @@ import {
   MessageScrollerViewport,
   useMessageScroller,
 } from "@sokami/ui-desktop/components/message-scroller";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { turnEntries } from "../turn-view.ts";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { forkBoundary, turnEntries } from "../turn-view.ts";
 import type { ScrollState } from "../view-store.ts";
+import { ForkBoundary } from "./fork-boundary.tsx";
 import { ReplacedTurns, Turn, type TurnContext } from "./turn.tsx";
 
 /** How close to the end still counts as being there; the same number the scroller is given. */
@@ -31,14 +33,22 @@ export interface TranscriptProps extends TurnContext {
   supersededOpen: readonly TurnId[];
   /** Where the session was scrolled to when it was left; `null` when it is opened for the first time. */
   savedScroll: ScrollState | null;
+  /**
+   * Where the session was forked from: how many of its turns were copied, and the source's title, `null` when
+   * the source is not in the list any more. `null` for a session that is not a fork.
+   */
+  origin: { readonly inheritedTurns: number; readonly title: string | null } | null;
   onSupersededOpenChange(turnId: TurnId, open: boolean): void;
   /** The session is being left: where it is scrolled to. */
   onLeave(scroll: ScrollState): void;
+  /** Opens the session this one was forked from. */
+  onOpenOrigin(): void;
 }
 
 /** Mounted for one session: leaving it and coming back is a new mount that starts from `savedScroll`. */
 export function Transcript(props: TranscriptProps) {
-  const { turns, supersededOpen, savedScroll, onSupersededOpenChange, onLeave, ...context } = props;
+  const { turns, supersededOpen, savedScroll, origin, onSupersededOpenChange, onLeave, onOpenOrigin, ...context } =
+    props;
   const { t } = context;
   const scroller = useMessageScroller();
   const viewport = useRef<HTMLDivElement>(null);
@@ -46,6 +56,9 @@ export function Transcript(props: TranscriptProps) {
   const position = useRef<ScrollState | null>(null);
   const entries = useMemo(() => turnEntries(turns), [turns]);
   const lastTurn = turns.at(-1);
+  // The entry the boundary of a fork stands above; past the last one while the session has no turn of its own.
+  const boundary = origin === null ? null : forkBoundary(entries, origin.inheritedTurns);
+  const boundaryRow = origin === null ? null : <ForkBoundary title={origin.title} t={t} onOpen={onOpenOrigin} />;
 
   // A control that goes away once it is pressed ("to bottom", and "retry", whose turn is folded) would leave
   // the focus nowhere: it is handed to the scrolling region the control was in.
@@ -101,6 +114,7 @@ export function Transcript(props: TranscriptProps) {
         <EmptyHeader>
           <EmptyDescription>{t("conversation.transcript.empty")}</EmptyDescription>
         </EmptyHeader>
+        {boundaryRow === null ? null : <EmptyContent>{boundaryRow}</EmptyContent>}
       </Empty>
     );
   }
@@ -116,19 +130,23 @@ export function Transcript(props: TranscriptProps) {
         }}
       >
         <MessageScrollerContent className="mx-auto w-full max-w-[808px] px-6 pt-2 pb-6">
-          {entries.map(({ turn, replaced, last }) => (
-            <MessageScrollerItem key={turn.id} messageId={turn.id} className="flex flex-col gap-3">
-              {replaced.length === 0 ? null : (
-                <ReplacedTurns
-                  {...turnContext}
-                  turns={replaced}
-                  open={supersededOpen.includes(turn.id)}
-                  onOpenChange={(open) => onSupersededOpenChange(turn.id, open)}
-                />
-              )}
-              <Turn {...turnContext} turn={turn} last={last} />
-            </MessageScrollerItem>
+          {entries.map(({ turn, replaced, last }, index) => (
+            <Fragment key={turn.id}>
+              {index === boundary ? boundaryRow : null}
+              <MessageScrollerItem messageId={turn.id} className="flex flex-col gap-3">
+                {replaced.length === 0 ? null : (
+                  <ReplacedTurns
+                    {...turnContext}
+                    turns={replaced}
+                    open={supersededOpen.includes(turn.id)}
+                    onOpenChange={(open) => onSupersededOpenChange(turn.id, open)}
+                  />
+                )}
+                <Turn {...turnContext} turn={turn} last={last} />
+              </MessageScrollerItem>
+            </Fragment>
           ))}
+          {boundary === entries.length ? boundaryRow : null}
         </MessageScrollerContent>
       </MessageScrollerViewport>
       <MessageScrollerButton

@@ -1,4 +1,4 @@
-// The nine session event types, the schema that checks an event read from the disk, and the row decoder.
+// The ten session event types, the schema that checks an event read from the disk, and the row decoder.
 
 import {
   type ItemId,
@@ -19,7 +19,7 @@ import type {
   ReasoningLevel,
 } from "@sokami/host-models/protocol";
 import { z } from "zod";
-import type { InterruptReason } from "./protocol.ts";
+import type { ForkCut, InterruptReason } from "./protocol.ts";
 
 /** The provider a request went to, as it was then. No headers, switches or key: they are not model-visible. */
 export interface ProviderSnapshot {
@@ -71,6 +71,9 @@ export type NewEvent =
     }
   | { type: "session.renamed"; turnId: null; body: { title: string; source: "user" | "auto"; usage?: ModelUsage } }
   | { type: "session.model_changed"; turnId: null; body: { modelId: ModelId; reasoning: ReasoningLevel } }
+  // Marks a fork: the events before it were copied from the session `from` names, cut at that turn, and the ones
+  // after it are this session's own. A fork of a fork carries its source's marker along: the last one is its own.
+  | { type: "session.forked"; turnId: null; body: { from: { sessionId: SessionId; turnId: TurnId; cut: ForkCut } } }
   | { type: "title.requested"; turnId: null; body: TitleSnapshot }
   | { type: "turn.started"; turnId: TurnId; body: { retryOf?: TurnId } }
   | { type: "user.message"; turnId: TurnId; body: { itemId: ItemId; text: string } }
@@ -134,6 +137,7 @@ const modelErrorCode = oneOf<ModelErrorCode>({
   "model.unknown": true,
 });
 
+const sessionId = z.custom<SessionId>((value) => isId("ses", value));
 const sessionTurnId = z.custom<TurnId>((value) => isId("trn", value));
 const stepId = z.custom<StepId>((value) => isId("stp", value));
 const itemId = z.custom<ItemId>((value) => isId("itm", value));
@@ -196,6 +200,13 @@ const eventSchema: z.ZodType<NewEvent> = z.discriminatedUnion("type", [
     body: z.strictObject({ title: z.string().min(1), source: z.enum(["user", "auto"]), usage: usage.exactOptional() }),
   }),
   z.strictObject({ type: z.literal("session.model_changed"), turnId: z.null(), body: selection }),
+  z.strictObject({
+    type: z.literal("session.forked"),
+    turnId: z.null(),
+    body: z.strictObject({
+      from: z.strictObject({ sessionId, turnId: sessionTurnId, cut: z.enum(["after", "before"]) }),
+    }),
+  }),
   z.strictObject({
     type: z.literal("title.requested"),
     turnId: z.null(),

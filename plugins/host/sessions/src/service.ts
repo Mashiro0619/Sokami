@@ -9,7 +9,8 @@ import type { ConnectionId, RpcService } from "@sokami/host-rpc";
 import { RPC_CODE, RpcError } from "@sokami/rpc";
 import type { AutoTitle } from "./auto-title.ts";
 import { foldContent, type SummaryState } from "./fold-events.ts";
-import type { DraftTarget, SessionContent, SessionSummary } from "./protocol.ts";
+import { planFork } from "./fork.ts";
+import { type DraftTarget, type ForkCut, type SessionContent, type SessionSummary, TurnErrorCode } from "./protocol.ts";
 import { sessionTopic, type TurnRunner } from "./run-turn.ts";
 import type { DraftKind, SessionStore } from "./store.ts";
 import { type ProjectLookup, readSummary, registeredProject } from "./summary.ts";
@@ -76,6 +77,55 @@ export class SessionService extends Service {
     if (current.modelId === modelId && current.reasoning === reasoning) return this.read(current);
     const { summary } = store.write(sessionId, now(), (append) =>
       append({ type: "session.model_changed", turnId: null, body: { modelId, reasoning } }),
+    );
+    return this.publish(summary);
+  }
+
+  /**
+   * Forks the session at one of its turns and returns the new session. It starts with a copy of the source's
+   * events up to the cut and keeps the source's project, its selection and, when turns came along, its title;
+   * with `before`, the message the cut goes back to is its draft. The source is not touched. Throws
+   * `turn.not_found`, and `turn.not_ended` for `after` at a turn that is still running.
+   */
+  fork(sessionId: SessionId, turnId: TurnId, cut: ForkCut): SessionSummary {
+    const { store, now } = this.parts;
+    const source = store.requireSummary(sessionId);
+    const plan = planFork(store.events(sessionId), turnId, cut);
+    if (plan === "not_found") {
+      throw new SokamiError(TurnErrorCode.notFound, "the session has no such turn", { details: { sessionId, turnId } });
+    }
+    if (plan === "not_ended") {
+      throw new SokamiError(TurnErrorCode.notEnded, "the turn is still running", { details: { sessionId, turnId } });
+    }
+    const byUser = store.titleMarks(sessionId).renamedByUser;
+    const time = now();
+    const { summary } = store.fork(
+      {
+        sourceId: sessionId,
+        targetId: newId("ses", time),
+        throughSeq: plan.throughSeq,
+        now: time,
+        draft: plan.draft ?? "",
+      },
+      (append, inherited) => {
+        append({ type: "session.forked", turnId: null, body: { from: { sessionId, turnId, cut } } });
+        // Whatever the source became after the cut is not in the copy: its title and its selection are carried
+        // over. A fork without a turn has nothing to be named after yet and gets its title like a new session.
+        if (inherited.lastTurn !== null && inherited.title !== source.title) {
+          append({
+            type: "session.renamed",
+            turnId: null,
+            body: { title: source.title, source: byUser ? "user" : "auto" },
+          });
+        }
+        if (inherited.modelId !== source.modelId || inherited.reasoning !== source.reasoning) {
+          append({
+            type: "session.model_changed",
+            turnId: null,
+            body: { modelId: source.modelId, reasoning: source.reasoning },
+          });
+        }
+      },
     );
     return this.publish(summary);
   }

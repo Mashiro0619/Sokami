@@ -680,7 +680,7 @@ electron-builder 的配置在 `package.json` 的 `build` 字段：
 - `electronDist` 指向已经装好的 Electron，打包时直接复制它，不联网下载（[原因与实测](../../docs/development.md#打包时卡在校验-electron-的压缩包)）。路径相对 `apps/desktop`；打包时的输出里有 `using custom unpacked Electron distribution`，没有下载。
 - `afterExtract` 补上 electron-builder 在这种用法下跳过的清理。它自己下载 Electron 时会删掉 `resources\default_app.asar`（Electron 的默认应用：找不到 `app.asar` 时启动的就是它）和 `version` 文件；给了 `electronDist` 就原样保留（读 `app-builder-lib` 的 `ElectronFramework.js`）。钩子在 Electron 复制过来之后、应用文件放进去之前删掉这两个。钩子是 TypeScript 文件，由 Node 直接加载；只处理 Windows 的目录布局，别的平台直接报错。打包后实测（2026-11-24）：`resources\` 里只有 `app.asar` 与 `elevate.exe`；写进 `Sokami.exe` 的 asar 完整性清单从两条（`app.asar`、`default_app.asar`）变成只有 `app.asar` 一条；产物的复制品照常走完下表“打包后的产物走完整流程”那一行。
 - 安装包是 NSIS、x64、按用户安装、可以改安装目录，产物在 `apps/desktop/release/`。`nsis` 与 `npmRebuild` 两项照探针。
-- `appId` 是 `com.mashiro.sokami`，与 Android 的应用 ID 相同：一个产品在各平台用同一个标识，两个平台的标识各在各的命名空间里，不会相撞。它决定安装后的标识（卸载项、开始菜单与任务栏对窗口的归并），首次分发之后不能改；这个取值是维护 Agent 的建议，首次分发之前由项目所有者确认。
+- `appId` 是 `com.mashiro.sokami`，与 Android 的应用 ID 相同：一个产品在各平台用同一个标识，两个平台的标识各在各的命名空间里，不会相撞。它决定安装后的标识（卸载项、开始菜单与任务栏对窗口的归并），首次分发之后不能改；项目所有者在 2026-11-25 确认了这个取值。
 - 图标是 `build/icon.ico`（W01 起是占位图标）。没有证书时跳过签名。签名、fuses、自动更新属于[首次分发](#v04-起)。
 
 哪些在探针里实际运行过，哪些没有：

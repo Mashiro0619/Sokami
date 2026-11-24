@@ -1,6 +1,6 @@
 // The props of the registrations of the desktop plugin `conversation`, derived from the slot map and what they inject.
 
-import type { ItemId, ModelProviderId, ProjectId, SessionId, TurnId } from "@sokami/contracts";
+import type { ModelProviderId, ProjectId, SessionId, TurnId } from "@sokami/contracts";
 import type { CommandState } from "@sokami/desktop-commands";
 import type { ConnectionState } from "@sokami/desktop-connection";
 import type { ProjectsState } from "@sokami/desktop-projects";
@@ -12,7 +12,7 @@ import type { Project } from "@sokami/host-projects/protocol";
 import type { SessionLimits, SessionSummary } from "@sokami/host-sessions/protocol";
 import type { Source } from "@sokami/store";
 import type { Outcome } from "./errors.ts";
-import type { TurnItems } from "./items-source.ts";
+import type { TurnItems, TurnItemsKey } from "./items-source.ts";
 import type { MAIN_CHILDREN } from "./slots.ts";
 import type { ConversationViewStore } from "./view-store.ts";
 
@@ -27,8 +27,8 @@ export interface MainInjected {
     projects: Source<readonly Project[]>;
     projectsState: Source<ProjectsState>;
     connection: Source<ConnectionState>;
-    /** The items of a turn, by the turn's `itemIds`. */
-    items: (ids: readonly ItemId[]) => Source<TurnItems>;
+    /** The items of a turn, by its session and its `itemIds`. */
+    items: (key: TurnItemsKey) => Source<TurnItems>;
     /** The states of `sessions.delete` and `sessions.new`: what is not registered is not offered. */
     deleteCommand: Source<CommandState>;
     newCommand: Source<CommandState>;
@@ -47,14 +47,26 @@ export interface MainInjected {
   /** Subscribes to the current session again. */
   onResubscribe(): void;
   onRetry(sessionId: SessionId, turnId: TurnId): void;
+  /** Forks the session after the turn; the new session is opened once it is made. */
+  onFork(sessionId: SessionId, turnId: TurnId): void;
+  /** Runs `sessions.open` for the session. */
+  onOpenSession(sessionId: SessionId): void;
   /** Writes to the clipboard; `false` when it failed, which the user has been told. */
   onCopy(text: string): Promise<boolean>;
 }
 
 /** What the renderer of user messages is given. */
 export interface UserItemInjected {
+  sources: {
+    connection: Source<ConnectionState>;
+  };
   formatRelativeTime(timestamp: number): string;
   onCopy(text: string): Promise<boolean>;
+  /**
+   * Forks the session before the message of the turn: the new session is opened once it is made, with the
+   * text of the message in its input area.
+   */
+  onRewrite(sessionId: SessionId, turnId: TurnId): void;
 }
 
 /** What the renderer of assistant messages is given. */

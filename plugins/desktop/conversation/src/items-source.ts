@@ -1,25 +1,31 @@
 // The items of one turn as a single source, so that what stands below a turn follows every one of them.
 
-import type { ItemId } from "@sokami/contracts";
+import type { ItemId, SessionId } from "@sokami/contracts";
 import type { Item } from "@sokami/host-sessions/protocol";
 import type { Source } from "@sokami/store";
 
 /** The items of a turn in order; an item that is not in the table (yet) is `undefined`. */
 export type TurnItems = readonly (Item | undefined)[];
 
+/** What names the items of one turn: the session, and the turn's `itemIds`. Item ids are a session's own. */
+export interface TurnItemsKey {
+  readonly sessionId: SessionId;
+  readonly ids: readonly ItemId[];
+}
+
 /**
- * Returns the source of a list of item ids. The list is a turn's `itemIds`, which is replaced only when the
- * turn gets an item: the same list gives the same source, and the snapshot keeps its reference until one of
- * the items changes.
+ * Returns the source of a turn's items. The list is a turn's `itemIds`, which is replaced only when the turn
+ * gets an item: the same list of the same session gives the same source, and the snapshot keeps its reference
+ * until one of the items changes.
  */
 export function createItemsSource(
-  itemSource: (id: ItemId) => Source<Item | undefined>,
-): (ids: readonly ItemId[]) => Source<TurnItems> {
-  const sources = new WeakMap<readonly ItemId[], Source<TurnItems>>();
-  return (ids) => {
+  itemSource: (sessionId: SessionId, id: ItemId) => Source<Item | undefined>,
+): (key: TurnItemsKey) => Source<TurnItems> {
+  const sources = new WeakMap<readonly ItemId[], { sessionId: SessionId; source: Source<TurnItems> }>();
+  return ({ sessionId, ids }) => {
     const known = sources.get(ids);
-    if (known !== undefined) return known;
-    const parts = ids.map((id) => itemSource(id));
+    if (known !== undefined && known.sessionId === sessionId) return known.source;
+    const parts = ids.map((id) => itemSource(sessionId, id));
     let snapshot: TurnItems = parts.map((part) => part.getSnapshot());
     const source: Source<TurnItems> = {
       getSnapshot() {
@@ -35,7 +41,7 @@ export function createItemsSource(
         };
       },
     };
-    sources.set(ids, source);
+    sources.set(ids, { sessionId, source });
     return source;
   };
 }

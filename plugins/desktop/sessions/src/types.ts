@@ -1,7 +1,7 @@
 // The public types of the desktop plugin `sessions`: the client other desktop plugins use as ctx.sessions.
 
-import type { ItemId, ProjectId, SessionId } from "@sokami/contracts";
-import type { Item, SessionSummary, Turn } from "@sokami/host-sessions/protocol";
+import type { ItemId, ProjectId, SessionId, TurnId } from "@sokami/contracts";
+import type { ForkCut, Item, SessionContent, SessionSummary, Turn } from "@sokami/host-sessions/protocol";
 import type { RpcError } from "@sokami/rpc";
 import type { Source } from "@sokami/store";
 
@@ -19,6 +19,9 @@ export type TurnView = Turn & {
   readonly itemIds: readonly ItemId[];
 };
 
+/** Where a forked session came from: the source session, the turn and the cut, and how many turns were copied. */
+export type ForkOrigin = NonNullable<SessionContent["forkedFrom"]>;
+
 /** The content of the current session as the interface holds it. */
 export interface SessionView {
   readonly sessionId: SessionId;
@@ -29,6 +32,11 @@ export interface SessionView {
   /** The session event the content corresponds to. */
   readonly seq: number;
   readonly turns: readonly TurnView[];
+  /**
+   * Where the session was forked from: its first `inheritedTurns` turns are the copied ones. `null` for a
+   * session that is not a fork, and before the content has arrived.
+   */
+  readonly forkedFrom: ForkOrigin | null;
 }
 
 export interface ListState {
@@ -69,16 +77,22 @@ export interface SessionsClient {
   openNew(projectId: ProjectId | null): void;
 
   readonly view: SessionView | null;
-  getItem(id: ItemId): Item | undefined;
+  /** An item of a session whose content is held. Item ids are unique within one session only. */
+  getItem(sessionId: SessionId, id: ItemId): Item | undefined;
   /** Subscribes to the current session again, after a failure. */
   resubscribe(): void;
 
   rename(id: SessionId, title: string): Promise<void>;
   remove(id: SessionId): Promise<void>;
+  /**
+   * Forks the session at one of its turns. Resolves with the id of the new session once it is in the list;
+   * the current place stays where it is.
+   */
+  fork(id: SessionId, turnId: TurnId, cut: ForkCut): Promise<SessionId>;
 
   readonly listSource: Source<readonly SessionSummary[]>;
   readonly listStateSource: Source<ListState>;
   readonly currentSource: Source<CurrentState>;
-  /** One item's content; the same source for the same id. */
-  itemSource(id: ItemId): Source<Item | undefined>;
+  /** One item's content; the same source for the same session and id. */
+  itemSource(sessionId: SessionId, id: ItemId): Source<Item | undefined>;
 }

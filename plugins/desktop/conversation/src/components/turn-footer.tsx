@@ -1,4 +1,5 @@
-// What stands below a turn's items: the status line, "copy" and "retry", the model and time taken, and a failed retry.
+// What stands below a turn's items: the status line, "copy", "retry" and "fork from here", the model and time
+// taken, and a retry or a fork that failed.
 
 import type { Translate } from "@sokami/desktop-i18n";
 import type { AssistantMessageItem } from "@sokami/host-sessions/protocol";
@@ -10,7 +11,7 @@ import { Details } from "@sokami/ui-desktop/composed/details";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { cn } from "@sokami/ui-desktop/lib/utils";
-import { RotateCw, TriangleAlert } from "lucide-react";
+import { GitFork, RotateCw, TriangleAlert } from "lucide-react";
 import type { ShownError } from "../errors.ts";
 import { inputTokens, type TurnFooter as TurnFooterModel } from "../turn-view.ts";
 import { CopyButton } from "./copy-button.tsx";
@@ -57,6 +58,16 @@ function ModelInfo({ item, t }: { item: AssistantMessageItem; t: Translate }) {
   );
 }
 
+/** The error of an operation of this turn that failed, with its details when the sentence does not say it all. */
+function OperationError({ error, t }: { error: ShownError; t: Translate }) {
+  return (
+    <div>
+      <RowError className="mt-0">{t(error.message)}</RowError>
+      {error.details === null ? null : <Details className="mt-1" text={error.details} />}
+    </div>
+  );
+}
+
 export interface TurnFooterProps {
   footer: TurnFooterModel;
   /** The turn is the last of the session: its actions are always there. */
@@ -65,10 +76,17 @@ export interface TurnFooterProps {
   retryPending: boolean;
   /** The retry of this turn that failed. */
   retryError: ShownError | null;
+  /** The fork at this turn that is under way. */
+  forkPending: boolean;
+  /** A fork of this session is under way, at this turn or another: no second one is started. */
+  forkBusy: boolean;
+  /** The fork at this turn that failed. */
+  forkError: ShownError | null;
   t: Translate;
   formatDuration(ms: number): string;
   onCopy(): Promise<boolean>;
   onRetry(): void;
+  onFork(): void;
 }
 
 /** One row that does not wrap: the actions keep their size, the model's name is what gets cut. */
@@ -77,15 +95,20 @@ export function TurnFooter({
   last,
   retryPending,
   retryError,
+  forkPending,
+  forkBusy,
+  forkError,
   t,
   formatDuration,
   onCopy,
   onRetry,
+  onFork,
 }: TurnFooterProps) {
   const { line, info } = footer;
-  // A retry that answers at once shows no progress.
+  // A request that answers at once shows no progress.
   const retrySlow = useLasting(retryPending);
-  const actions = footer.copy || footer.retry !== "hidden";
+  const forkSlow = useLasting(forkPending);
+  const actions = footer.copy || footer.retry !== "hidden" || footer.fork !== "hidden";
   const text =
     line.kind === "waiting"
       ? line.seconds === null
@@ -121,8 +144,8 @@ export function TurnFooter({
             <div
               className={cn(
                 "-ml-2 flex shrink-0 items-center gap-1",
-                // Earlier turns show their actions to the pointer and to the keyboard.
-                !last && "opacity-0 group-focus-within/turn:opacity-100 group-hover/turn:opacity-100",
+                // Earlier turns show their actions to the pointer and to the keyboard, and while one of them runs.
+                !last && !forkPending && "opacity-0 group-focus-within/turn:opacity-100 group-hover/turn:opacity-100",
               )}
             >
               {footer.copy ? <CopyButton label={t("conversation.status.copy")} variant="text" onCopy={onCopy} /> : null}
@@ -137,6 +160,19 @@ export function TurnFooter({
                   {t("conversation.status.retry")}
                 </Button>
               )}
+              {footer.fork === "hidden" ? null : (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  disabled={footer.fork === "disabled" || forkBusy}
+                  // The focus stays on the button while its request runs.
+                  focusableWhenDisabled={forkPending}
+                  onClick={onFork}
+                >
+                  {forkSlow ? <Spinner className="size-3" /> : <GitFork />}
+                  {t("conversation.fork.action")}
+                </Button>
+              )}
             </div>
           ) : null}
           {info === null ? null : (
@@ -148,12 +184,8 @@ export function TurnFooter({
           )}
         </div>
       ) : null}
-      {retryError === null ? null : (
-        <div>
-          <RowError className="mt-0">{t(retryError.message)}</RowError>
-          {retryError.details === null ? null : <Details className="mt-1" text={retryError.details} />}
-        </div>
-      )}
+      {retryError === null ? null : <OperationError error={retryError} t={t} />}
+      {forkError === null ? null : <OperationError error={forkError} t={t} />}
     </div>
   );
 }

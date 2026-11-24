@@ -53,6 +53,9 @@ export function applyToSummary(
       return { ...summary, title: event.body.title };
     case "session.model_changed":
       return { ...summary, modelId: event.body.modelId, reasoning: event.body.reasoning };
+    case "session.forked":
+      // What came before was copied: the session itself begins here.
+      return { ...summary, createdAt: event.createdAt, lastActivityAt: event.createdAt };
     case "turn.started":
       return { ...summary, lastActivityAt: event.createdAt, lastTurn: { id: event.turnId, status: "running" } };
     case "user.message":
@@ -160,6 +163,7 @@ export function foldContent(sessionId: SessionId, events: readonly SessionEvent[
   }
   const entries: Entry[] = [];
   const byTurn = new Map<TurnId, Entry>();
+  let forkedFrom: SessionContent["forkedFrom"];
   const entryOf = (event: SessionEvent & { turnId: TurnId }): Entry => {
     const entry = byTurn.get(event.turnId);
     if (entry === undefined) {
@@ -197,6 +201,9 @@ export function foldContent(sessionId: SessionId, events: readonly SessionEvent[
         entry.turn = completedTurn(entry.turn, event);
         break;
       }
+      case "session.forked":
+        forkedFrom = { ...event.body.from, inheritedTurns: entries.length };
+        break;
       case "session.created":
       case "session.renamed":
       case "session.model_changed":
@@ -210,5 +217,9 @@ export function foldContent(sessionId: SessionId, events: readonly SessionEvent[
     afterSeq === undefined
       ? entries
       : entries.filter((entry) => entry.lastSeq > afterSeq || entry.turn.status === "running");
-  return { seq: events.at(-1)?.seq ?? 0, turns: kept.map(({ turn, items }) => ({ turn, items })) };
+  return {
+    seq: events.at(-1)?.seq ?? 0,
+    turns: kept.map(({ turn, items }) => ({ turn, items })),
+    ...(forkedFrom === undefined ? {} : { forkedFrom }),
+  };
 }

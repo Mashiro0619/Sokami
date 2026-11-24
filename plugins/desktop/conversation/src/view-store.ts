@@ -1,6 +1,7 @@
-// The view store of the desktop plugin `conversation`: scrolling, what is expanded, and the retry under way.
+// The view store of the desktop plugin `conversation`: scrolling, what is expanded, and the retry and the fork under way.
 
 import type { ItemId, SessionId, TurnId } from "@sokami/contracts";
+import type { ForkCut } from "@sokami/host-sessions/protocol";
 import { defineStore } from "@sokami/store";
 import type { ShownError } from "./errors.ts";
 
@@ -17,6 +18,11 @@ export type RetryState =
   | { readonly turnId: TurnId; readonly phase: "pending" }
   | { readonly turnId: TurnId; readonly phase: "failed"; readonly error: ShownError };
 
+/** A fork of a session at one of its turns, from the click to its outcome. Making the new session ends it. */
+export type ForkState =
+  | { readonly turnId: TurnId; readonly cut: ForkCut; readonly phase: "pending" }
+  | { readonly turnId: TurnId; readonly cut: ForkCut; readonly phase: "failed"; readonly error: ShownError };
+
 /** What the interface remembers about one session, for this run only. */
 export interface SessionViewState {
   readonly scroll: ScrollState | null;
@@ -29,6 +35,7 @@ export interface SessionViewState {
   /** The error details the user opened or closed; without an entry the default of the error applies. */
   readonly details: Readonly<Partial<Record<ItemId, boolean>>>;
   readonly retry: RetryState | null;
+  readonly fork: ForkState | null;
 }
 
 export interface ConversationViewState {
@@ -45,6 +52,7 @@ export const EMPTY_SESSION: SessionViewState = {
   superseded: [],
   details: {},
   retry: null,
+  fork: null,
 };
 
 /** The key of a thinking block. */
@@ -64,6 +72,12 @@ function sameError(a: ShownError | null, b: ShownError | null): boolean {
 function sameRetry(a: RetryState | null, b: RetryState | null): boolean {
   if (a === null || b === null) return a === b;
   if (a.turnId !== b.turnId || a.phase !== b.phase) return false;
+  return a.phase !== "failed" || (b.phase === "failed" && sameError(a.error, b.error));
+}
+
+function sameFork(a: ForkState | null, b: ForkState | null): boolean {
+  if (a === null || b === null) return a === b;
+  if (a.turnId !== b.turnId || a.cut !== b.cut || a.phase !== b.phase) return false;
   return a.phase !== "failed" || (b.phase === "failed" && sameError(a.error, b.error));
 }
 
@@ -109,6 +123,8 @@ export function createConversationViewStore() {
         ),
       setRetry: (state, sessionId: SessionId, retry: RetryState | null) =>
         withSession(state, sessionId, (session) => (sameRetry(session.retry, retry) ? session : { ...session, retry })),
+      setFork: (state, sessionId: SessionId, fork: ForkState | null) =>
+        withSession(state, sessionId, (session) => (sameFork(session.fork, fork) ? session : { ...session, fork })),
       setAddProjectError: (state, error: ShownError | null) =>
         sameError(state.addProjectError, error) ? state : { ...state, addProjectError: error },
       /** Forgets everything about a session that no longer exists. */

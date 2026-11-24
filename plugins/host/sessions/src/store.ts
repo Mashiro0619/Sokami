@@ -4,7 +4,7 @@ import { isId, type ProjectId, type SessionId, SokamiError, type TurnId } from "
 import type { StorageService } from "@sokami/host-storage";
 import { z } from "zod";
 import { decodeEvent, type EventOf, type NewEvent, reasoningSchema, type SessionEvent } from "./events.ts";
-import { applyToSummary, type SummaryState } from "./fold-events.ts";
+import { applyToSummary, foldSummary, type SummaryState } from "./fold-events.ts";
 import { SessionErrorCode } from "./protocol.ts";
 
 /** Appends one event to the session being written and returns it as saved. */
@@ -16,17 +16,30 @@ export type DraftKind = "session" | "new";
 /** Reads and writes of the plugin's tables. Every method is synchronous. */
 export interface SessionStore {
   /**
-   * The one way events are appended. Runs `fn` in a transaction: the events it appends get consecutive `seq`
-   * and the time `now`, and the summary row follows them. Nothing is kept when anything inside throws.
+   * How a session's own events are appended. Runs `fn` in a transaction: the events it appends get consecutive
+   * `seq` and the time `now`, and the summary row follows them. Nothing is kept when anything inside throws.
    */
   write<T>(sessionId: SessionId, now: number, fn: (append: Append) => T): { result: T; summary: SummaryState };
+  /**
+   * The only other way events come to be: copies the source's events up to `throughSeq`, as they are, into the
+   * session `targetId`, which must be new, and then appends what `fn` appends, at the time `now`. `fn` gets the
+   * summary the copied events add up to. The summary row follows all of them; a `draft` that is not empty
+   * becomes the new session's draft. One transaction.
+   */
+  fork<T>(
+    input: { sourceId: SessionId; targetId: SessionId; throughSeq: number; now: number; draft: string },
+    fn: (append: Append, inherited: SummaryState) => T,
+  ): { result: T; summary: SummaryState };
   /** All events of the session by `seq`. Throws for an event that cannot be read. */
   events(sessionId: SessionId): SessionEvent[];
   /** The `seq` of the session's last event; 0 without events. */
   lastSeq(sessionId: SessionId): number;
   /** Whether the session has an event of this turn. */
   hasTurn(sessionId: SessionId, turnId: TurnId): boolean;
-  /** Whether a title was requested for the session, and whether the user renamed it. */
+  /**
+   * Whether the session's automatic title is spoken for, by a recorded request or by an automatic title that is
+   * already there, and whether the user renamed it.
+   */
   titleMarks(sessionId: SessionId): { requested: boolean; renamedByUser: boolean };
   /** The session's first `user.message`. */
   firstUserMessage(sessionId: SessionId): EventOf<"user.message"> | undefined;
@@ -98,6 +111,10 @@ export function createSessionStore(storage: StorageService): SessionStore {
     "INSERT INTO sessions_event (session_id, seq, type, turn_id, created_at, body_json) VALUES (?, ?, ?, ?, ?, ?)",
   );
   const selectEvents = storage.prepare(`SELECT ${EVENT_COLUMNS} FROM sessions_event WHERE session_id = ? ORDER BY seq`);
+  const copyEvents = storage.prepare(
+    "INSERT INTO sessions_event (session_id, seq, type, turn_id, created_at, body_json) " +
+      "SELECT ?, seq, type, turn_id, created_at, body_json FROM sessions_event WHERE session_id = ? AND seq <= ?",
+  );
   const selectTitleMarks = storage.prepare(
     `SELECT ${EVENT_COLUMNS} FROM sessions_event ` +
       "WHERE session_id = ? AND type IN ('title.requested', 'session.renamed') ORDER BY seq",
@@ -144,36 +161,59 @@ export function createSessionStore(storage: StorageService): SessionStore {
     return raw === undefined ? undefined : toSummary(raw);
   }
 
+  const events = (sessionId: SessionId): SessionEvent[] =>
+    selectEvents.all(sessionId).map((raw) => decode(sessionId, raw));
+
+  // Appends what `fn` appends after the event `after`, and saves the summary `start` has become with them.
+  // Runs inside a transaction.
+  function appendAfter<T>(
+    sessionId: SessionId,
+    now: number,
+    after: number,
+    start: SummaryState | undefined,
+    fn: (append: Append) => T,
+  ): { result: T; summary: SummaryState } {
+    let seq = after;
+    let state = start;
+    const result = fn((event) => {
+      seq += 1;
+      insertEvent.run(sessionId, seq, event.type, event.turnId, now, JSON.stringify(event.body));
+      const saved = { ...event, seq, createdAt: now };
+      state = applyToSummary(state, sessionId, saved);
+      return saved;
+    });
+    if (state === undefined) throw new Error(`Session ${sessionId}: written without session.created`);
+    const turn = state.lastTurn;
+    upsertSummary.run(
+      state.sessionId,
+      state.projectId,
+      state.title,
+      state.modelId,
+      state.reasoning,
+      state.createdAt,
+      state.lastActivityAt,
+      turn?.id ?? null,
+      turn?.status ?? null,
+      turn?.interruptReason ?? null,
+    );
+    return { result, summary: state };
+  }
+
   return {
     write(sessionId, now, fn) {
+      return storage.transaction(() => appendAfter(sessionId, now, lastSeq(sessionId), summary(sessionId), fn));
+    },
+    fork(input, fn) {
+      const { sourceId, targetId, throughSeq, now, draft } = input;
       return storage.transaction(() => {
-        let seq = lastSeq(sessionId);
-        let state = summary(sessionId);
-        const result = fn((event) => {
-          seq += 1;
-          insertEvent.run(sessionId, seq, event.type, event.turnId, now, JSON.stringify(event.body));
-          const saved = { ...event, seq, createdAt: now };
-          state = applyToSummary(state, sessionId, saved);
-          return saved;
-        });
-        if (state === undefined) throw new Error(`Session ${sessionId}: written without session.created`);
-        const turn = state.lastTurn;
-        upsertSummary.run(
-          state.sessionId,
-          state.projectId,
-          state.title,
-          state.modelId,
-          state.reasoning,
-          state.createdAt,
-          state.lastActivityAt,
-          turn?.id ?? null,
-          turn?.status ?? null,
-          turn?.interruptReason ?? null,
-        );
-        return { result, summary: state };
+        copyEvents.run(targetId, sourceId, throughSeq);
+        const inherited = foldSummary(targetId, events(targetId));
+        const written = appendAfter(targetId, now, throughSeq, inherited, (append) => fn(append, inherited));
+        if (draft !== "") upsertDraft.run("session", targetId, draft);
+        return written;
       });
     },
-    events: (sessionId) => selectEvents.all(sessionId).map((raw) => decode(sessionId, raw)),
+    events,
     lastSeq,
     hasTurn: (sessionId, turnId) => selectTurnEvent.get(sessionId, turnId) !== undefined,
     titleMarks(sessionId) {
@@ -181,7 +221,10 @@ export function createSessionStore(storage: StorageService): SessionStore {
       for (const raw of selectTitleMarks.all(sessionId)) {
         const event = decode(sessionId, raw);
         if (event.type === "title.requested") marks.requested = true;
-        if (event.type === "session.renamed" && event.body.source === "user") marks.renamedByUser = true;
+        if (event.type !== "session.renamed") continue;
+        // An automatic title without a request of its own came along with a fork: it is this session's one.
+        if (event.body.source === "user") marks.renamedByUser = true;
+        else marks.requested = true;
       }
       return marks;
     },

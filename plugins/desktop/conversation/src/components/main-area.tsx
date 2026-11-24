@@ -41,6 +41,19 @@ function SessionView({ main, sessionId, content, view }: SessionViewProps) {
   const canDelete = main.useDeleteCommand((command) => command.registered);
   const canOpenNew = main.useNewCommand((command) => command.registered);
   const retry = main.useStore((state) => state.sessions[sessionId]?.retry ?? null);
+  const fork = main.useStore((state) => state.sessions[sessionId]?.fork ?? null);
+  // A fork says where it came from; the source's title is the list's, and gone with the source.
+  const forkedFrom = view?.forkedFrom ?? null;
+  const source = main.useSessions((sessions) =>
+    forkedFrom === null ? undefined : sessions.find((entry) => entry.id === forkedFrom.sessionId),
+  );
+  const origin =
+    forkedFrom === null
+      ? null
+      : {
+          inheritedTurns: forkedFrom.inheritedTurns,
+          title: source === undefined ? null : source.title === "" ? t("conversation.header.untitled") : source.title,
+        };
   const supersededOpen = main.useStore((state) => state.sessions[sessionId]?.superseded ?? EMPTY_SESSION.superseded);
   // Where the session was left, as it was when this view was mounted: later changes are this view's own.
   const stored = main.useStore((state) => state.sessions[sessionId]?.scroll ?? null);
@@ -73,6 +86,8 @@ function SessionView({ main, sessionId, content, view }: SessionViewProps) {
               turns={view.turns}
               connected={connected}
               retry={retry}
+              fork={fork}
+              origin={origin}
               supersededOpen={supersededOpen}
               savedScroll={savedScroll}
               t={t}
@@ -90,6 +105,10 @@ function SessionView({ main, sessionId, content, view }: SessionViewProps) {
               }
               onCopy={main.onCopy}
               onRetry={(turnId) => main.onRetry(sessionId, turnId)}
+              onFork={(turnId) => main.onFork(sessionId, turnId)}
+              onOpenOrigin={() => {
+                if (forkedFrom !== null) main.onOpenSession(forkedFrom.sessionId);
+              }}
               onSupersededOpenChange={(turnId, open) => actions.setSupersededOpen(sessionId, turnId, open)}
               onLeave={(scroll) => actions.setScroll(sessionId, scroll)}
             />

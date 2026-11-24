@@ -1,6 +1,6 @@
 // One turn of the conversation: its items through `conversation.item`, the row of the turns it replaced, and its footer.
 
-import type { ItemId, SessionId, TurnId } from "@sokami/contracts";
+import type { SessionId, TurnId } from "@sokami/contracts";
 import type { Translate } from "@sokami/desktop-i18n";
 import type { TurnView } from "@sokami/desktop-sessions";
 import type { KeyedSourceHook } from "@sokami/desktop-slots";
@@ -14,10 +14,10 @@ import {
 } from "@sokami/ui-desktop/components/context-menu";
 import { ChevronRight } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
-import type { TurnItems } from "../items-source.ts";
+import type { TurnItems, TurnItemsKey } from "../items-source.ts";
 import type { ConversationItemProps } from "../slots.ts";
 import { replyText, turnFooter } from "../turn-view.ts";
-import type { RetryState } from "../view-store.ts";
+import type { ForkState, RetryState } from "../view-store.ts";
 import { useStayInPlace } from "./stay-in-place.ts";
 import { TurnFooter } from "./turn-footer.tsx";
 
@@ -27,13 +27,17 @@ export interface TurnContext {
   connected: boolean;
   /** The retry of the session's last turn, under way or failed. */
   retry: RetryState | null;
+  /** The fork of the session, at whichever turn, under way or failed. */
+  fork: ForkState | null;
   t: Translate;
   formatDuration(ms: number): string;
-  useItems: KeyedSourceHook<readonly ItemId[], TurnItems>;
+  useItems: KeyedSourceHook<TurnItemsKey, TurnItems>;
   /** Renders an item through `conversation.item`. */
   renderItem(props: ConversationItemProps): ReactNode;
   onCopy(text: string): Promise<boolean>;
   onRetry(turnId: TurnId): void;
+  /** Forks the session after the turn. */
+  onFork(turnId: TurnId): void;
 }
 
 export interface TurnProps extends TurnContext {
@@ -57,19 +61,22 @@ function useNow(active: boolean): number {
 
 /** Renders the items in the order they were produced, whatever their number and types. */
 export function Turn(props: TurnProps) {
-  const { sessionId, turn, last, connected, retry, t } = props;
-  const items = props.useItems(turn.itemIds);
+  const { sessionId, turn, last, connected, retry, fork, t } = props;
+  const items = props.useItems({ sessionId, ids: turn.itemIds });
   // Only a turn that has nothing to show yet counts the time it has been waiting.
   const waiting =
     turn.status === "running" && !items.some((item) => item?.type === "assistantMessage" && item.blocks.length > 0);
   const now = useNow(waiting);
   const footer = turnFooter({ turn, items, last, connected, now });
   const mine = retry !== null && retry.turnId === turn.id ? retry : null;
+  // The fork after this turn; the one before a message of it belongs to that message.
+  const forked = fork !== null && fork.turnId === turn.id && fork.cut === "after" ? fork : null;
   const copy = (): Promise<boolean> => props.onCopy(replyText(items) ?? "");
   const retryDisabled = footer.retry === "disabled" || mine?.phase === "pending";
+  const forkBusy = fork?.phase === "pending";
 
   return (
-    <ContextMenu disabled={!footer.copy && footer.retry === "hidden"}>
+    <ContextMenu disabled={!footer.copy && footer.retry === "hidden" && footer.fork === "hidden"}>
       <ContextMenuTrigger className="group/turn flex flex-col gap-4 select-text">
         {items.map((item) =>
           item === undefined ? null : (
@@ -89,10 +96,14 @@ export function Turn(props: TurnProps) {
             last={last}
             retryPending={mine?.phase === "pending"}
             retryError={mine?.phase === "failed" ? mine.error : null}
+            forkPending={forked?.phase === "pending"}
+            forkBusy={forkBusy}
+            forkError={forked?.phase === "failed" ? forked.error : null}
             t={t}
             formatDuration={props.formatDuration}
             onCopy={copy}
             onRetry={() => props.onRetry(turn.id)}
+            onFork={() => props.onFork(turn.id)}
           />
         </div>
       </ContextMenuTrigger>
@@ -103,6 +114,11 @@ export function Turn(props: TurnProps) {
         {footer.retry === "hidden" ? null : (
           <ContextMenuItem disabled={retryDisabled} onClick={() => props.onRetry(turn.id)}>
             {t("conversation.status.retry")}
+          </ContextMenuItem>
+        )}
+        {footer.fork === "hidden" ? null : (
+          <ContextMenuItem disabled={footer.fork === "disabled" || forkBusy} onClick={() => props.onFork(turn.id)}>
+            {t("conversation.fork.action")}
           </ContextMenuItem>
         )}
       </ContextMenuContent>

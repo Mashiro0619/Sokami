@@ -1,4 +1,5 @@
-// A user message: a bubble on the right, folded after twelve lines, with its time and "copy" below it.
+// A user message: a bubble on the right, folded after twelve lines, with its time, "copy" and "rewrite and
+// resend" below it.
 
 import { Button } from "@sokami/ui-desktop/components/button";
 import {
@@ -7,9 +8,16 @@ import {
   ContextMenuItem,
   ContextMenuTrigger,
 } from "@sokami/ui-desktop/components/context-menu";
+import { Spinner } from "@sokami/ui-desktop/components/spinner";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
+import { Details } from "@sokami/ui-desktop/composed/details";
+import { RowError } from "@sokami/ui-desktop/composed/row-error";
+import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { cn } from "@sokami/ui-desktop/lib/utils";
+import { PencilLine } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { UserItemProps } from "../entries.ts";
+import { rewriteAction } from "../turn-view.ts";
 import { CopyButton } from "./copy-button.tsx";
 import { useStayInPlace } from "./stay-in-place.ts";
 
@@ -17,8 +25,24 @@ import { useStayInPlace } from "./stay-in-place.ts";
 const FOLDED_HEIGHT = 312;
 
 /** Plain text: line breaks and spaces are kept, nothing is rendered as Markdown. */
-export function UserMessage({ sessionId, item, t, useStore, actions, formatRelativeTime, onCopy }: UserItemProps) {
+export function UserMessage({
+  sessionId,
+  item,
+  turn,
+  t,
+  useStore,
+  useConnection,
+  actions,
+  formatRelativeTime,
+  onCopy,
+  onRewrite,
+}: UserItemProps) {
   const open = useStore((state) => state.sessions[sessionId]?.userMessages.includes(item.id) ?? false);
+  const fork = useStore((state) => state.sessions[sessionId]?.fork ?? null);
+  const connected = useConnection((connection) => connection.state === "connected");
+  const rewrite = rewriteAction(fork, turn.id, connected);
+  // A request that answers at once shows no progress.
+  const rewriteSlow = useLasting(rewrite.pending);
   // Whether the text is longer than what a folded bubble shows. Measured: it depends on the width.
   const [long, setLong] = useState(false);
   const [selection, setSelection] = useState("");
@@ -34,6 +58,7 @@ export function UserMessage({ sessionId, item, t, useStore, actions, formatRelat
     return () => observer.disconnect();
   }, []);
   if (item.type !== "userMessage") return null;
+  const rewriteLabel = t("conversation.user.rewrite");
 
   return (
     <div className="group/user relative flex flex-col items-end">
@@ -48,7 +73,7 @@ export function UserMessage({ sessionId, item, t, useStore, actions, formatRelat
         }}
       >
         <ContextMenuTrigger
-          // biome-ignore lint/a11y/noNoninteractiveTabindex: the bubble takes the focus so that its time and "copy" show for the keyboard too.
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: the bubble takes the focus so that its time and its actions show for the keyboard too.
           render={<div tabIndex={0} />}
           className="max-w-[80%] rounded-xl bg-card px-3.5 py-2.5 outline-none select-text focus-visible:ring-2 focus-visible:ring-ring"
         >
@@ -84,12 +109,44 @@ export function UserMessage({ sessionId, item, t, useStore, actions, formatRelat
             </ContextMenuItem>
           )}
           <ContextMenuItem onClick={() => void onCopy(item.text)}>{t("conversation.user.copyMessage")}</ContextMenuItem>
+          <ContextMenuItem disabled={rewrite.disabled} onClick={() => onRewrite(sessionId, turn.id)}>
+            {rewriteLabel}
+          </ContextMenuItem>
         </ContextMenuContent>
       </ContextMenu>
-      {/* Laid over the gap below the bubble, so that showing it moves nothing. */}
-      <div className="absolute top-full right-0 z-10 flex h-6 items-center gap-1 text-xs text-muted-foreground opacity-0 group-focus-within/user:opacity-100 group-hover/user:opacity-100">
+      {rewrite.error === null ? null : (
+        <div className="mt-1.5 flex max-w-[80%] flex-col items-end">
+          <RowError className="mt-0">{t(rewrite.error.message)}</RowError>
+          {rewrite.error.details === null ? null : <Details className="mt-1" text={rewrite.error.details} />}
+        </div>
+      )}
+      {/* Laid over the gap below the bubble, so that showing it moves nothing. It stays while its request runs. */}
+      <div
+        className={cn(
+          "absolute top-full right-0 z-10 flex h-6 items-center gap-1 text-xs text-muted-foreground",
+          !rewrite.pending && "opacity-0 group-focus-within/user:opacity-100 group-hover/user:opacity-100",
+        )}
+      >
         <time dateTime={new Date(item.startedAt).toISOString()}>{formatRelativeTime(item.startedAt)}</time>
         <CopyButton label={t("conversation.user.copy")} variant="icon" onCopy={() => onCopy(item.text)} />
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label={rewriteLabel}
+                disabled={rewrite.disabled}
+                // The focus stays on the button while its request runs.
+                focusableWhenDisabled={rewrite.pending}
+              />
+            }
+            onClick={() => onRewrite(sessionId, turn.id)}
+          >
+            {rewriteSlow ? <Spinner className="size-3" /> : <PencilLine />}
+          </TooltipTrigger>
+          <TooltipContent>{rewriteLabel}</TooltipContent>
+        </Tooltip>
       </div>
     </div>
   );

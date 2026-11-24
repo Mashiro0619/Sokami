@@ -40,6 +40,13 @@ export const sessionSetModelSchema: z.ZodType<ParamsOf<"session/setModel">> = z.
   reasoning: reasoningSchema,
 });
 
+/** The params schema of `session/fork`. */
+export const sessionForkSchema: z.ZodType<ParamsOf<"session/fork">> = z.strictObject({
+  sessionId,
+  turnId,
+  cut: z.enum(["after", "before"]),
+});
+
 /** The params schema of `session/delete`. */
 export const sessionDeleteSchema: z.ZodType<ParamsOf<"session/delete">> = z.strictObject({ sessionId });
 
@@ -79,7 +86,7 @@ export const draftSetSchema: z.ZodType<ParamsOf<"draft/set">> = z.strictObject({
   text: z.string().max(SessionLimits.inputTextMaxLength),
 });
 
-/** Registers the twelve methods. None of them answers a cancellation: a turn is stopped with `turn/interrupt`. */
+/** Registers the thirteen methods. None of them answers a cancellation: a turn is stopped with `turn/interrupt`. */
 export function registerRpc(ctx: Context, sessions: SessionService): void {
   const rpc = ctx.rpc;
   rpc.method("session/list", {
@@ -97,6 +104,10 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
   rpc.method("session/setModel", {
     params: sessionSetModelSchema,
     handler: ({ sessionId: id, modelId: model, reasoning }) => ({ session: sessions.setModel(id, model, reasoning) }),
+  });
+  rpc.method("session/fork", {
+    params: sessionForkSchema,
+    handler: ({ sessionId: id, turnId: turn, cut }) => ({ session: sessions.fork(id, turn, cut) }),
   });
   rpc.method("session/delete", {
     params: sessionDeleteSchema,

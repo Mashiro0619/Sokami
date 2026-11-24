@@ -1,6 +1,6 @@
 // Tests for what the desktop plugin `conversation` works out without React: the main view, the turn footers,
-// retry chains, the wording of errors, the project location, the view store, the operations, the links
-// the conversation opens and the source of a turn's items.
+// retry chains, the boundary of a fork, the rewrite action of a user message, the wording of errors, the project
+// location, the view store, the operations, the links the conversation opens and the source of a turn's items.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -11,16 +11,18 @@ import type { AssistantMessageItem, Item, UserMessageItem } from "@sokami/host-s
 import { CONNECTION_CLOSED, RPC_CODE, RpcError } from "@sokami/rpc";
 import { createStore, type Source } from "@sokami/store";
 import { createConversationActions } from "./actions.ts";
-import { addProjectError, failureNotice, hostOf, loadFailure, renameError, retryError } from "./errors.ts";
+import { addProjectError, failureNotice, forkError, hostOf, loadFailure, renameError, retryError } from "./errors.ts";
 import { createItemsSource } from "./items-source.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { composerLayout, mainView } from "./main-view.ts";
 import { type HastNode, isInPageLink, isWebUrl, plainLinks } from "./plain-links.ts";
 import { projectLocation, splitPath } from "./project-location.ts";
 import {
+  forkBoundary,
   inputTokens,
   lastReplyText,
   replyText,
+  rewriteAction,
   thinkingInProgress,
   thinkingLabel,
   turnEntries,
@@ -78,7 +80,7 @@ function failure(code: string): RpcError {
 }
 
 function sessionView(sessionId: SessionId, change: Partial<SessionView> = {}): SessionView {
-  return { sessionId, status: "ready", error: null, seq: 1, turns: [], ...change };
+  return { sessionId, status: "ready", error: null, seq: 1, turns: [], forkedFrom: null, ...change };
 }
 
 test("the main area follows the current place: the five rows", () => {
@@ -115,7 +117,14 @@ test("a running turn: waiting, thinking, text, and the connection being down", (
   const turn = running();
   const at = (now: number, items: (Item | undefined)[], connected = true) =>
     turnFooter({ turn, items, last: true, connected, now });
-  const hidden = { line: { kind: "hidden" }, truncated: false, copy: false, retry: "hidden", info: null };
+  const hidden = {
+    line: { kind: "hidden" },
+    truncated: false,
+    copy: false,
+    retry: "hidden",
+    fork: "hidden",
+    info: null,
+  };
 
   // No block yet, also before the assistant item exists at all.
   assert.deepEqual(at(10_500, [question]).line, { kind: "waiting", seconds: null });
@@ -164,7 +173,7 @@ test("the row of a thinking block: being received, ended without a duration, und
   });
 });
 
-test("an ended turn: its line, copy, retry and the model with the time taken", () => {
+test("an ended turn: its line, copy, retry, fork and the model with the time taken", () => {
   const question = userItem("q");
   const answer = assistantItem({ blocks: [{ type: "text", text: "A" }], outcome: "completed", completedAt: 22_000 });
   const done = turnFooter({ turn: turnView(), items: [question, answer], last: true, connected: true, now: 0 });
@@ -173,14 +182,17 @@ test("an ended turn: its line, copy, retry and the model with the time taken", (
     truncated: false,
     copy: true,
     retry: "enabled",
+    fork: "enabled",
     info: { item: answer, durationMs: 12_000 },
   });
-  // Retry is only on the last turn, and needs the connection.
+  // Retry is only on the last turn, and needs the connection. Fork is on every ended turn, and needs it too.
   const earlier = turnFooter({ turn: turnView(), items: [question, answer], last: false, connected: true, now: 0 });
   assert.equal(earlier.retry, "hidden");
+  assert.equal(earlier.fork, "enabled");
   assert.equal(earlier.copy, true);
   const offline = turnFooter({ turn: turnView(), items: [question, answer], last: true, connected: false, now: 0 });
   assert.equal(offline.retry, "disabled");
+  assert.equal(offline.fork, "disabled");
   assert.deepEqual(offline.line, { kind: "completed" });
 
   const cut = { ...answer, outcome: "truncated" } as const;
@@ -196,6 +208,7 @@ test("an ended turn: its line, copy, retry and the model with the time taken", (
     truncated: false,
     copy: true,
     retry: "enabled",
+    fork: "enabled",
     info: null,
   });
   for (const interruptReason of ["host_shutdown", "host_restarted"] as const) {
@@ -207,6 +220,7 @@ test("an ended turn: its line, copy, retry and the model with the time taken", (
       truncated: false,
       copy: false,
       retry: "enabled",
+      fork: "enabled",
       info: null,
     });
   }
@@ -223,9 +237,16 @@ test("an ended turn: its line, copy, retry and the model with the time taken", (
     connected: true,
     now: 0,
   });
-  assert.deepEqual(failed, { line: { kind: "failed" }, truncated: false, copy: false, retry: "enabled", info: null });
+  assert.deepEqual(failed, {
+    line: { kind: "failed" },
+    truncated: false,
+    copy: false,
+    retry: "enabled",
+    fork: "enabled",
+    info: null,
+  });
 
-  // A superseded turn keeps "copy" and never offers "retry".
+  // A superseded turn keeps "copy" and "fork", and never offers "retry".
   const old = turnFooter({
     turn: turnView({ status: "failed", superseded: true }),
     items: [question, partial],
@@ -234,6 +255,7 @@ test("an ended turn: its line, copy, retry and the model with the time taken", (
     now: 0,
   });
   assert.equal(old.retry, "hidden");
+  assert.equal(old.fork, "enabled");
   assert.equal(old.copy, true);
 });
 
@@ -294,6 +316,62 @@ test("retried turns are listed above the turn that replaced them", () => {
   assert.deepEqual(turnEntries([]), []);
 });
 
+test("the boundary of a fork stands above the first entry with a turn of the session's own", () => {
+  const first = turnView();
+  const second = turnView();
+  const own = turnView();
+  // Two copied turns and one of its own; all copied: past the last entry; nothing copied: above the first.
+  assert.equal(forkBoundary(turnEntries([first, second, own]), 2), 2);
+  assert.equal(forkBoundary(turnEntries([first, second]), 2), 2);
+  assert.equal(forkBoundary(turnEntries([first, second]), 0), 0);
+  assert.equal(forkBoundary(turnEntries([]), 0), 0);
+
+  // Copied turns that were retried before the fork count, folded as they are.
+  const failedOnce = turnView({ status: "failed", superseded: true });
+  const final = turnView({ retryOf: failedOnce.id });
+  assert.equal(forkBoundary(turnEntries([first, failedOnce, final]), 3), 2);
+  assert.equal(forkBoundary(turnEntries([first, failedOnce, final, own]), 3), 2);
+
+  // The last copied turn retried in the fork: it is folded into the entry of the retry, below the boundary.
+  const copied = turnView({ status: "failed", superseded: true });
+  const again = turnView({ status: "failed", superseded: true, retryOf: copied.id });
+  const retried = turnView({ retryOf: again.id });
+  assert.equal(forkBoundary(turnEntries([first, copied, retried]), 2), 1);
+  assert.equal(forkBoundary(turnEntries([first, copied, again, retried]), 2), 1);
+});
+
+test("the rewrite action of a user message follows the fork that cuts before it", () => {
+  const turnId: TurnId = newId("trn");
+  const other: TurnId = newId("trn");
+  const error = { message: "conversation.fork.failed", details: "x" } as const;
+  const idle = { pending: false, disabled: false, error: null };
+  assert.deepEqual(rewriteAction(null, turnId, true), idle);
+  // Without a connection nothing is started.
+  assert.deepEqual(rewriteAction(null, turnId, false), { ...idle, disabled: true });
+
+  // Its own fork under way: pending, and not to be started again.
+  assert.deepEqual(rewriteAction({ turnId, cut: "before", phase: "pending" }, turnId, true), {
+    pending: true,
+    disabled: true,
+    error: null,
+  });
+  // A fork elsewhere in the session only disables it: before another message, or after this very turn.
+  assert.deepEqual(rewriteAction({ turnId: other, cut: "before", phase: "pending" }, turnId, true), {
+    ...idle,
+    disabled: true,
+  });
+  assert.deepEqual(rewriteAction({ turnId, cut: "after", phase: "pending" }, turnId, true), {
+    ...idle,
+    disabled: true,
+  });
+
+  // A failure shows at the message it was asked at, and leaves the action to be tried again.
+  assert.deepEqual(rewriteAction({ turnId, cut: "before", phase: "failed", error }, turnId, true), { ...idle, error });
+  assert.deepEqual(rewriteAction({ turnId, cut: "after", phase: "failed", error }, turnId, true), idle);
+  assert.deepEqual(rewriteAction({ turnId: other, cut: "before", phase: "failed", error }, turnId, true), idle);
+  assert.ok("conversation.user.rewrite" in zhCN);
+});
+
 test("every classification of a failed turn has its sentence, action and details", () => {
   const expected: Record<ModelErrorCode, [string, "openModelSettings" | "newSession" | null, boolean]> = {
     "model.unauthorized": ["conversation.error.unauthorized", "openModelSettings", false],
@@ -338,7 +416,7 @@ test("every classification of a failed turn has its sentence, action and details
   assert.equal(hostOf("not a url"), "not a url");
 });
 
-test("the wording of failed retries, renames and added projects", () => {
+test("the wording of failed retries, forks, renames and added projects", () => {
   const retry = (code: string) => retryError(failure(code));
   assert.deepEqual(retry("turn.model_unavailable"), { message: "conversation.retry.modelUnavailable", details: null });
   assert.deepEqual(retry("turn.reasoning_unsupported"), {
@@ -353,6 +431,18 @@ test("the wording of failed retries, renames and added projects", () => {
     message: "conversation.retry.failed",
     details: "turn.not_found: failed with turn.not_found",
   });
+
+  const fork = (code: string) => forkError(failure(code));
+  assert.deepEqual(fork("turn.not_ended"), { message: "conversation.fork.notEnded", details: null });
+  assert.deepEqual(fork("session.not_found"), { message: "conversation.fork.sessionNotFound", details: null });
+  assert.deepEqual(fork("turn.not_found"), {
+    message: "conversation.fork.failed",
+    details: "turn.not_found: failed with turn.not_found",
+  });
+  assert.deepEqual(forkError(new Error("boom")), { message: "conversation.fork.failed", details: "boom" });
+  for (const key of ["notEnded", "sessionNotFound", "failed", "action", "origin", "originGone", "openOrigin"]) {
+    assert.ok(`conversation.fork.${key}` in zhCN, key);
+  }
 
   assert.deepEqual(renameError(failure("session.not_found")), {
     message: "conversation.header.notFound",
@@ -452,18 +542,32 @@ test("the view store keeps what is expanded per session and tells nobody when no
   assert.deepEqual(session().retry, { turnId, phase: "failed", error });
   assert.equal(notified, 9);
 
+  // A fork is told apart by its turn, its cut and its outcome.
+  const failedFork = { message: "conversation.fork.failed", details: "x" } as const;
+  actions.setFork(sessionId, { turnId, cut: "after", phase: "pending" });
+  actions.setFork(sessionId, { turnId, cut: "after", phase: "pending" });
+  actions.setFork(sessionId, { turnId, cut: "before", phase: "pending" });
+  actions.setFork(sessionId, { turnId, cut: "before", phase: "failed", error: failedFork });
+  actions.setFork(sessionId, { turnId, cut: "before", phase: "failed", error: { ...failedFork } });
+  assert.deepEqual(session().fork, { turnId, cut: "before", phase: "failed", error: failedFork });
+  assert.equal(notified, 12);
+  actions.setFork(sessionId, null);
+  actions.setFork(sessionId, null);
+  assert.equal(session().fork, null);
+  assert.equal(notified, 13);
+
   actions.setAddProjectError(error);
   actions.setAddProjectError({ ...error });
   actions.setAddProjectError(null);
   actions.setAddProjectError(null);
-  assert.equal(notified, 11);
+  assert.equal(notified, 15);
 
   // A deleted session takes everything under its name.
   actions.setScroll(other, { top: 1, following: true });
   actions.dropSession(sessionId);
   actions.dropSession(sessionId);
   assert.deepEqual(Object.keys(store.getSnapshot().sessions), [other]);
-  assert.equal(notified, 13);
+  assert.equal(notified, 17);
 });
 
 interface Pending {
@@ -476,7 +580,8 @@ interface Pending {
 function setup() {
   const pending: Pending[] = [];
   const store = createConversationViewStore();
-  const items = new Map<ItemId, Item>();
+  /** The items the sessions hold, by session id, a space and the item id. */
+  const items = new Map<string, Item>();
   const notices: string[] = [];
   const calls: string[] = [];
   const env = {
@@ -498,11 +603,17 @@ function setup() {
       }),
     store,
     current: () => env.current,
-    getItem: (id) => items.get(id),
+    getItem: (sessionId, id) => items.get(`${sessionId} ${id}`),
     rename: (sessionId, title) => {
       calls.push(`rename ${sessionId} ${title}`);
       return env.renameFails === undefined ? Promise.resolve() : Promise.reject(env.renameFails);
     },
+    fork: (sessionId, turnId, cut) =>
+      new Promise((resolve, reject) => {
+        const params = { sessionId, turnId, cut };
+        pending.push({ method: "fork", params, resolve: resolve as (value: unknown) => void, reject });
+      }),
+    open: (sessionId) => void calls.push(`open ${sessionId}`),
     openNew: (projectId) => void calls.push(`openNew ${projectId}`),
     pickAndAddProject: () =>
       env.pickFails === undefined ? Promise.resolve(env.picked ?? null) : Promise.reject(env.pickFails),
@@ -580,6 +691,72 @@ test("a retry is pending until the Host answers; a failure stays until the next 
   assert.equal(retry(), null);
 });
 
+test("a fork is pending until the new session is there, which is opened unless the user has left", async () => {
+  const h = setup();
+  const sessionId = newId("ses");
+  const turnId: TurnId = newId("trn");
+  const fork = () => h.store.getSnapshot().sessions[sessionId]?.fork ?? null;
+  h.env.current = { current: { kind: "session", sessionId }, view: sessionView(sessionId) };
+
+  const first = h.actions.fork(sessionId, turnId, "after");
+  assert.deepEqual(fork(), { turnId, cut: "after", phase: "pending" });
+  // A second one while it runs, at this turn or another, starts nothing.
+  await h.actions.fork(sessionId, newId("trn"), "before");
+  assert.equal(h.pending.length, 1);
+  assert.deepEqual(h.pending[0]?.params, { sessionId, turnId, cut: "after" });
+  const forked = newId("ses");
+  h.take().resolve(forked);
+  await first;
+  assert.equal(fork(), null);
+  assert.deepEqual(h.calls, [`open ${forked}`]);
+
+  // The user went elsewhere while it ran: the new session is in the sidebar, and they stay where they are.
+  h.calls.length = 0;
+  const second = h.actions.fork(sessionId, turnId, "after");
+  h.env.current = { current: { kind: "new", projectId: null }, view: null };
+  h.take().resolve(newId("ses"));
+  await second;
+  assert.equal(fork(), null);
+  assert.deepEqual(h.calls, []);
+  // Another session open is elsewhere too.
+  const third = h.actions.fork(sessionId, turnId, "after");
+  h.env.current = { current: { kind: "session", sessionId: newId("ses") }, view: null };
+  h.take().resolve(newId("ses"));
+  await third;
+  assert.deepEqual(h.calls, []);
+});
+
+test("a failed fork stays at its turn until the next one; a lost connection shows nothing", async () => {
+  const h = setup();
+  const sessionId = newId("ses");
+  const turnId: TurnId = newId("trn");
+  const fork = () => h.store.getSnapshot().sessions[sessionId]?.fork ?? null;
+  h.env.current = { current: { kind: "session", sessionId }, view: sessionView(sessionId) };
+
+  const failed = h.actions.fork(sessionId, turnId, "after");
+  h.take().reject(failure("turn.not_ended"));
+  await failed;
+  assert.deepEqual(fork(), {
+    turnId,
+    cut: "after",
+    phase: "failed",
+    error: { message: "conversation.fork.notEnded", details: null },
+  });
+  assert.deepEqual(h.calls, []);
+  // A new turn of the session does not take the error away: it is about the fork, not the last turn.
+  h.actions.turnsChanged();
+  assert.equal(fork()?.phase, "failed");
+
+  // The next fork, at another turn, replaces it at once.
+  const other: TurnId = newId("trn");
+  const again = h.actions.fork(sessionId, other, "before");
+  assert.deepEqual(fork(), { turnId: other, cut: "before", phase: "pending" });
+  h.take().reject(failure(CONNECTION_CLOSED));
+  await again;
+  assert.equal(fork(), null);
+  assert.deepEqual(h.calls, []);
+});
+
 test("a rename from the title bar ends as success, as the error to show, or as a lost connection", async () => {
   const h = setup();
   const sessionId = newId("ses");
@@ -628,7 +805,9 @@ test("copying the last reply needs the workbench and a reply; the outcome is tol
   const h = setup();
   const sessionId = newId("ses");
   const answer = assistantItem({ blocks: [{ type: "text", text: "the answer" }] });
-  h.items.set(answer.id, answer);
+  h.items.set(`${sessionId} ${answer.id}`, answer);
+  // Another session has an item under the same id: a fork and its source do.
+  h.items.set(`${newId("ses")} ${answer.id}`, assistantItem({ blocks: [{ type: "text", text: "another session's" }] }));
   assert.equal(h.actions.copyLastReplyEnabled(), false);
   await h.actions.copyLastReply();
   assert.deepEqual(h.env.clipboard, []);
@@ -733,18 +912,23 @@ test("the items of a turn are one source that changes when one of them does", ()
     [first.id, createStore<Item | undefined>(first)],
     [second.id, createStore<Item | undefined>(undefined)],
   ]);
-  const asked: ItemId[] = [];
-  const itemsSource = createItemsSource((id): Source<Item | undefined> => {
-    asked.push(id);
+  const sessionId = newId("ses");
+  const asked: string[] = [];
+  const itemsSource = createItemsSource((session, id): Source<Item | undefined> => {
+    asked.push(`${session} ${id}`);
     const store = stores.get(id);
     assert.ok(store !== undefined);
     return store;
   });
   const ids: readonly ItemId[] = [first.id, second.id];
-  const source = itemsSource(ids);
-  // The same list of ids is the same source: a hook that asks on every render subscribes once.
-  assert.equal(itemsSource(ids), source);
-  assert.equal(asked.length, 2);
+  const source = itemsSource({ sessionId, ids });
+  // The same list of the same session is the same source: a hook that asks on every render subscribes once.
+  assert.equal(itemsSource({ sessionId, ids }), source);
+  assert.deepEqual(asked, [`${sessionId} ${first.id}`, `${sessionId} ${second.id}`]);
+  // Item ids are a session's own: the same list under another session is asked for there.
+  const other = newId("ses");
+  assert.notEqual(itemsSource({ sessionId: other, ids }), source);
+  assert.deepEqual(asked.slice(2), [`${other} ${first.id}`, `${other} ${second.id}`]);
   // An item that has not arrived yet is a gap, not an error.
   assert.deepEqual(source.getSnapshot(), [first, undefined]);
   assert.equal(source.getSnapshot(), source.getSnapshot());

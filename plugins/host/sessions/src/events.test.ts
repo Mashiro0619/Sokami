@@ -59,6 +59,11 @@ test("every event type survives the trip through a row", () => {
   });
   const third = addTurn(log, { text: "once more", retryOf: second.turnId });
   endTurn(log, third, { blocks: [], outcome: "interrupted" });
+  log.add({
+    type: "session.forked",
+    turnId: null,
+    body: { from: { sessionId: newId("ses"), turnId: third.turnId, cut: "after" } },
+  });
 
   assert.deepEqual(
     new Set(log.events.map((event) => event.type)),
@@ -66,6 +71,7 @@ test("every event type survives the trip through a row", () => {
       "session.created",
       "session.renamed",
       "session.model_changed",
+      "session.forked",
       "title.requested",
       "turn.started",
       "user.message",
@@ -133,6 +139,16 @@ test("a row that cannot be read fails with the session and the seq", () => {
       type: "session.renamed",
       turn_id: null,
       body_json: JSON.stringify({ title: "", source: "user" }),
+    },
+    "a fork with an unknown cut": {
+      type: "session.forked",
+      turn_id: null,
+      body_json: JSON.stringify({ from: { sessionId: log.sessionId, turnId, cut: "at" } }),
+    },
+    "a fork from something that is not a session": {
+      type: "session.forked",
+      turn_id: null,
+      body_json: JSON.stringify({ from: { sessionId: turnId, turnId, cut: "after" } }),
     },
     "an interrupted turn without a reason": {
       type: "turn.completed",

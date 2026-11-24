@@ -3,10 +3,10 @@
 会话在界面一侧的模型和侧栏里的会话：提供客户端模型 `ctx.sessions`（会话列表、当前位置、订阅、把通知折叠成界面状态），并渲染侧栏的“新会话”入口、各工程下的会话列表和不属于任何工程的“会话”分组。主区的对话记录属于 [conversation](../conversation/README.md)，输入区属于 [composer](../composer/README.md)，它们从 `ctx.sessions` 读状态。
 
 - 依赖的服务：`host`（[connection](../connection/README.md)）、`slots`、`i18n`、`commands`、`settings`、`shell`（[shell](../shell/README.md)：`showView` 与 `sidebarVisible`）、`projects`（[工程的客户端模型](../projects/README.md)）。
-- 消费的 Host 协议：[`@sokami/host-sessions`](../../host/sessions/README.md) 的 `session/list`、`session/rename`、`session/delete`、`session/subscribe`、`session/unsubscribe`，以及全部通知：`session/updated`、`session/removed`、`turn/started`、`turn/completed`、`item/started`、`item/delta`、`item/completed`。只 `import type` 它的 `./protocol`。
+- 消费的 Host 协议：[`@sokami/host-sessions`](../../host/sessions/README.md) 的 `session/list`、`session/rename`、`session/delete`、`session/fork`、`session/subscribe`、`session/unsubscribe`，以及全部通知：`session/updated`、`session/removed`、`turn/started`、`turn/completed`、`item/started`、`item/delta`、`item/completed`。只 `import type` 它的 `./protocol`。
 - 会话、轮次、条目的模型，轮次的状态，订阅与通知的时序见[会话](../../../docs/subsystems/sessions.md)；状态用词见[术语表](../../../docs/glossary.md)。
 
-`session/create`、`turn/start`、`turn/interrupt`、`draft/get`、`draft/set` 由 [composer](../composer/README.md) 调用，`turn/retry` 由 [conversation](../conversation/README.md) 调用，`session/setModel` 由 [models](../models/README.md) 调用。它们对会话的影响都以通知的形式回到 `ctx.sessions`，所以这些插件不需要互相知道对方。`session/rename` 与 `session/delete` 只由本插件调用，别的插件经 `ctx.sessions.rename()` 和命令 `sessions.delete` 使用。
+`session/create`、`turn/start`、`turn/interrupt`、`draft/get`、`draft/set` 由 [composer](../composer/README.md) 调用，`turn/retry` 由 [conversation](../conversation/README.md) 调用，`session/setModel` 由 [models](../models/README.md) 调用。它们对会话的影响都以通知的形式回到 `ctx.sessions`，所以这些插件不需要互相知道对方。`session/rename`、`session/delete` 与 `session/fork` 只由本插件调用，别的插件经 `ctx.sessions.rename()`、命令 `sessions.delete` 和 `ctx.sessions.fork()` 使用。
 
 ## 界面
 
@@ -203,18 +203,19 @@ interface SessionsClient {
 
   // 当前会话的内容（current 是会话时）
   readonly view: SessionView | null;
-  getItem(id: ItemId): Item | undefined;                       // Item 是协议里的条目
+  getItem(sessionId: SessionId, id: ItemId): Item | undefined; // Item 是协议里的条目；条目按会话分开存
   resubscribe(): void;                                         // 订阅失败后的“重试”
 
   // 写操作
   rename(id: SessionId, title: string): Promise<void>;         // session/rename
   remove(id: SessionId): Promise<void>;                        // session/delete
+  fork(id: SessionId, turnId: TurnId, cut: "after" | "before"): Promise<SessionId>;  // session/fork；兑现的是新会话的 ID
 
   // 可观察的源：@sokami/store 的 Source，三组互不影响
   readonly listSource: Source<readonly SessionSummary[]>;      // 列表
   readonly listStateSource: Source<{ status: "loading" | "ready" | "error"; error: RpcError | null; unread: readonly SessionId[] }>;
   readonly currentSource: Source<{ current: Target | null; view: SessionView | null }>;  // 当前位置与 view 的结构
-  itemSource(id: ItemId): Source<Item | undefined>;            // 一个条目的内容；同一个 ID 返回同一个源
+  itemSource(sessionId: SessionId, id: ItemId): Source<Item | undefined>;  // 一个会话里一个条目的内容；同一对 ID 返回同一个源
 }
 
 interface SessionView {
@@ -223,6 +224,12 @@ interface SessionView {
   error: RpcError | null;
   seq: number;                        // 内容对应到第几条会话事件
   turns: readonly TurnView[];
+  forkedFrom: {                       // 分叉出来的会话：来源、切点，以及前多少个轮次是复制来的
+    sessionId: SessionId;
+    turnId: TurnId;
+    cut: "after" | "before";
+    inheritedTurns: number;
+  } | null;                           // 不是分叉出来的会话，或内容还没到
 }
 
 interface TurnView {                  // 协议里的 Turn，加上界面算出来的两项
@@ -242,7 +249,8 @@ interface TurnView {                  // 协议里的 Turn，加上界面算出�
 - `projectId`：会话所属的在册工程；会话不属于工程、或它的工程已被移除时为 `null`。
 - `removedProject`：`{ id: ProjectId; name: string; path: string } | null`。会话记录的工程已被移除时，是那个工程的 ID 和移除前的名称、路径；其余情况为 `null`。[conversation](../conversation/README.md#会话标题栏) 用它显示旧路径和“已移除”。
 - 条目是否还在生成看它有没有 `completedAt`：用户消息一出现就是完整的，助手消息从开始到结束之间没有。模型里不另存一个“正在输出”的标记。
-- 各个源是 [`@sokami/store`](../../../packages/store/README.md) 的 `Source`。注册组件时经 `inject` 的 `sources` 交给渲染器，组件得到对应的钩子（`itemSource` 对应按键的钩子 `useItem(id)`）；`apply` 里的代码和别的插件直接读属性与方法（[组件拿数据的通道](../../../docs/subsystems/desktop-gui.md#组件拿数据的通道)）。
+- 各个源是 [`@sokami/store`](../../../packages/store/README.md) 的 `Source`。注册组件时经 `inject` 的 `sources` 交给渲染器，组件得到对应的钩子；`itemSource` 要两个参数，[conversation](../conversation/README.md#状态) 把一个轮次的各个条目合成一个按键取的源再交出去。`apply` 里的代码和别的插件直接读属性与方法（[组件拿数据的通道](../../../docs/subsystems/desktop-gui.md#组件拿数据的通道)）。
+- 条目按会话分开存，读一个条目要给会话 ID 和条目 ID。轮次与条目的 ID 只在一个会话之内唯一：分叉出来的会话带着来源的轮次和条目，ID 与来源的相同（[对象](../../../docs/subsystems/sessions.md#对象)）。两个会话的内容同时在内存里时各有各的一份，放掉其中一个（缓存淘汰、会话被删除、重新连上后清空缓存）不影响另一个。
 - `Target` 是位置的类型，由本插件导出，[conversation](../conversation/README.md)、[composer](../composer/README.md)、[models](../models/README.md) 用 `import type` 引用它，不各自再定义一份。
 
 ### 列表
@@ -251,6 +259,7 @@ interface TurnView {                  // 协议里的 Turn，加上界面算出�
 - composer 用 `session/create` 创建会话后调用 `open()`：新会话的摘要已经随 `session/updated` 到达，通知先于那次请求的响应（[请求与通知](../../../docs/subsystems/protocol.md#请求与通知)）。
 - 未读标记：处理 `session/updated` 时，会话不是当前位置、旧摘要的 `lastTurn.status` 是 `running`、新摘要的是 `completed`，就标上；`open()` 时清除。
 - 快照不可变：每次变化产生新的数组，没变的摘要保持同一个引用。
+- `fork(id, turnId, cut)` 调用 `session/fork`：响应里的摘要进了列表之后，以新会话的 ID 兑现。它不改变当前位置，打开与否由调用方决定。新会话的 `session/updated` 先于响应到达，响应里的摘要与它相同，不再引起变化。失败时以原来的错误拒绝，列表不变。
 - 镜像里的摘要与 Host 发来的只在一种情况下不同：`removedProject` 不为 `null`，而 `ctx.projects.get(removedProject.id)` 还有结果。这时镜像里的摘要是 `projectId` 等于那个 ID、`removedProject` 为 `null`，其余字段照旧；Host 发来的那一份留在模型里。`ctx.projects.listSource` 每次变化时重新判断，工程不在列表里了就换成 Host 发来的那一份。理由：Host 按它的登记解析会话的工程，界面按登记的镜像解析，两者只在 `session/updated` 与 `project/removed` 之间不一致；按镜像解析，列表、当前位置与会话标题栏在这段时间里看到的是同一个状态。`session/list` 的结果、`session/updated` 与 `session/rename` 的响应都走这一步。
 
 ### 当前位置
@@ -284,7 +293,7 @@ interface TurnView {                  // 协议里的 Turn，加上界面算出�
 同一时刻只订阅一个会话：当前会话。侧栏里其他会话的状态来自摘要（`session/updated`），不需要订阅。
 
 1. `open()` 时调用 `session/subscribe`，不带 `afterSeq`。本次运行内打开过的会话在内存里留有上一次的 `view`（最多 8 个，按最近打开淘汰）：有的话先显示它（`status` 仍是 `"ready"`）；没有就建立一个 `status: "loading"`、`turns` 为空的 `view`。
-2. 响应是 `{ seq, turns: [{ turn, items }] }`：这个会话到第 `seq` 条事件为止的全部轮次，每个轮次带着它的全部条目，包括正在生成的助手消息条目到此刻为止的内容。用它重建 `view`，整体替换先前显示的那一份，`status` 变为 `"ready"`。条目自己不带轮次 ID，它属于哪个轮次由所在的位置给出；`items` 的顺序就是条目产生的先后。
+2. 响应是 `{ seq, turns: [{ turn, items }], forkedFrom? }`：这个会话到第 `seq` 条事件为止的全部轮次，每个轮次带着它的全部条目，包括正在生成的助手消息条目到此刻为止的内容。用它重建 `view`，整体替换先前显示的那一份，`status` 变为 `"ready"`；`view.forkedFrom` 取响应里的 `forkedFrom`，没有就是 `null`（[分叉](../../../docs/subsystems/sessions.md#分叉)）。通知不改它：一个会话的出处在它建出来时就定了。条目自己不带轮次 ID，它属于哪个轮次由所在的位置给出；`items` 的顺序就是条目产生的先后。
 3. 之后的通知按下面的表折叠进 `view`。
 4. 离开这个会话（`open()` 别的会话、`openNew()`）时调用 `session/unsubscribe`，不论订阅的响应是否已经返回；`view` 留在内存缓存里。`session/unsubscribe` 失败只记一条警告：`ctx.logger.warn("session unsubscribe failed", { sessionId, error })`；失败原因是 `protocol.connection_closed` 时不记，订阅已经随连接失效。
 5. `session/subscribe` 失败：`view.status` 为 `"error"`，`error` 是 `RpcError`；conversation 据此显示加载失败，`resubscribe()` 重新走第 1 步。失败原因是 `protocol.connection_closed` 时不置为 `"error"`：`view` 保持原样，等 `onConnected` 的监听重新订阅。
@@ -319,7 +328,7 @@ interface TurnView {                  // 协议里的 Turn，加上界面算出�
 |---|---|
 | 会话的标题、所属工程、模型、轮次与条目 | Host（`sessions_event`、`sessions_summary`），界面只读镜像 |
 | 上次打开的会话 | 设置键 `view.sessions.lastOpened`：会话 ID 或 `null`，默认 `null`。本插件在 `apply` 里用 `ctx.settings.define("view.sessions.lastOpened", { schema, default: null })` 声明它，经 `ctx.settings.get()` 读、`ctx.settings.set()` 写 |
-| 当前位置、当前会话的 `view`、最近 8 个会话的 `view` 缓存、未读标记 | `ctx.sessions`，仅内存 |
+| 当前位置、当前会话的 `view`、最近 8 个会话的 `view` 缓存和它们各自的条目、未读标记 | `ctx.sessions`，仅内存 |
 | 各列表是否“显示全部”、正在重命名的会话、行下方的错误、删除确认的目标、键盘焦点所在的会话行（`focusedSessionId`，会话行在 `focus` 与 `blur` 时写它，`sessions.rename`、`sessions.delete` 的可用条件读它） | 本插件的视图 store（`@sokami/store` 的 `defineStore`），仅内存 |
 
 通知的登记、`onConnected` 的监听、对 `ctx.projects` 与当前位置的订阅都经 `ctx.effect()` 或返回撤销函数的登记接口注册，插件卸载时撤销，并对当前会话调用 `session/unsubscribe`。
@@ -330,7 +339,7 @@ interface TurnView {                  // 协议里的 Turn，加上界面算出�
 
 ## 验证过的行为
 
-数据层有测试（见[测试](#测试)，46 条）。在构建后的应用里经调试协议看过的（v0.1.0 W07，空数据库）：
+数据层有测试（见[测试](#测试)，49 条）。在构建后的应用里经调试协议看过的（v0.1.0 W07，空数据库）：
 
 - 启动后侧栏顶部是“新会话”按钮，当前位置是“新会话”，按钮为选中样式（`aria-current="page"`）；键位 `Ctrl` `N` 在按钮获得键盘焦点时显示，平时不显示。
 - “会话”分组显示标题和“发出第一条消息后，会话会出现在这里。”；没有工程时不渲染任何工程下的列表。
@@ -354,7 +363,7 @@ interface TurnView {                  // 协议里的 Turn，加上界面算出�
 
 ## 测试
 
-数据层（模型、视图 store、命令的处理函数）在 `node --test` 里测：`src/model.test.ts` 是客户端模型（32 条），`src/sidebar.test.ts` 是列表显示哪些行、视图 store、命令与错误文案（14 条）。`host`、`settings`、`projects`、`shell` 用假的，帧的调度用测试里手动推进的假实现（[替身](../../../docs/testing.md#替身)）。
+数据层（模型、视图 store、命令的处理函数）在 `node --test` 里测：`src/model.test.ts` 是客户端模型（35 条），`src/sidebar.test.ts` 是列表显示哪些行、视图 store、命令与错误文案（14 条）。`host`、`settings`、`projects`、`shell` 用假的，帧的调度用测试里手动推进的假实现（[替身](../../../docs/testing.md#替身)）。
 
 | 测什么 | 断言 |
 |---|---|
@@ -363,10 +372,10 @@ interface TurnView {                  // 协议里的 Turn，加上界面算出�
 | 未读标记 | 三个条件都成立时才标上；`open()` 与 `session/removed` 清除它 |
 | 当前位置 | `open()`、`openNew()` 返回时 `current` 已经是新值；对当前会话再次 `open()` 不发请求；当前会话被删除后换到“新会话”位置并沿用它的 `projectId`；“新会话”位置的工程被移除时 `projectId` 变成 `null`，工程列表还在加载时不判断 |
 | 上次打开的会话 | [上次打开的会话](#上次打开的会话)那张表的三行；只恢复一次，重连之后不再做；恢复完成之后 `current` 的每次变化写一次设置；列表加载失败时不改写 |
-| 订阅 | 响应重建 `view`；有缓存时先显示缓存；离开时发 `session/unsubscribe`；过期的响应被丢弃；失败时 `status` 是 `"error"`，`protocol.connection_closed` 时保持原样；缓存最多 8 个、按最近打开淘汰；重新连上后重新订阅并清空其他会话的缓存 |
+| 订阅 | 响应重建 `view`；有缓存时先显示缓存；离开时发 `session/unsubscribe`；过期的响应被丢弃；失败时 `status` 是 `"error"`，`protocol.connection_closed` 时保持原样；缓存最多 8 个、按最近打开淘汰；重新连上后重新订阅并清空其他会话的缓存；两个会话里 ID 相同的条目各是各的，放掉一个会话的内容不影响另一个；`forkedFrom` 取自响应，自己的轮次到来、从缓存显示、刷新失败时都留着 |
 | 通知的折叠 | [折叠表](#把通知折叠成界面状态)的每一行；订阅的响应到达之前、以及不属于当前会话的内容通知被丢弃；交错的增量按 `index` 归并；`block.end` 替换整个块；`superseded` 的计算（通知与重建两条路径结果相同）；`item/delta` 只换那一个条目的对象，`view`、`turns` 与其他条目的引用不变 |
 | 发布 | 结构性变化在一个微任务里只通知一次；同一帧里一个条目的多次增量只通知一次 |
-| 写操作 | `rename()`、`remove()` 失败时以原来的错误拒绝，镜像不变 |
+| 写操作 | `rename()`、`remove()`、`fork()` 失败时以原来的错误拒绝，镜像不变；`fork()` 在响应到达后才把新会话放进列表，兑现的是它的 ID，当前位置不变，通知先到时响应不再引起变化 |
 | 列表的行 | 默认 5 行加上运行中、当前与正在重命名的会话；“显示全部”的数目与“收起”；行尾状态的优先顺序；删除后焦点的去处 |
 | 视图 store | 每个操作的结果；值没变时不通知；会话被删除时清掉指向它的各项 |
 | 命令 | 四个命令的可用条件；`sessions.new` 取工程的三种情况；在设置视图里执行 `sessions.new`、`sessions.open` 时先回到工作台 |
@@ -388,7 +397,7 @@ interface TurnView {                  // 协议里的 Turn，加上界面算出�
 
 - 每次打开会话都取完整的内容，不用 `session/subscribe` 的 `afterSeq` 做增量。会话很长时切换会变慢，与[长会话](../conversation/README.md)一起处理。
 - 不检测通知的缺失：同一条连接上的消息有序且不丢，连接断开后一律重新订阅。
-- 侧栏没有搜索、置顶、归档、手动排序；会话不能在工程之间移动。
+- 侧栏没有搜索、置顶、归档、手动排序；会话不能在工程之间移动。侧栏不显示分叉关系：分叉出来的会话是普通的一行，标题与来源相同。
 - “有新回复”标记不持久化，也不同步到 Host。
 - 只有一个窗口。多个窗口同时打开同一个会话时的当前位置与未读，留到支持多窗口时设计。
 

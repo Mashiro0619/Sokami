@@ -260,6 +260,65 @@ test("with afterSeq only the turns that changed since and the running one are re
   assert.equal(running.turns[0]?.items.length, 2);
 });
 
+test("a fork's marker makes its time the session's creation and last activity, and changes nothing else", () => {
+  const log = createLog();
+  const turn = addTurn(log, { text: "hello", at: 2000 });
+  endTurn(log, turn, textOutput("hi"), 3000);
+  const before = foldSummary(log.sessionId, log.events);
+  const from = { sessionId: newId("ses"), turnId: turn.turnId, cut: "after" } as const;
+  log.add({ type: "session.forked", turnId: null, body: { from } }, 5000);
+  assert.deepEqual(foldSummary(log.sessionId, log.events), { ...before, createdAt: 5000, lastActivityAt: 5000 });
+
+  // From there the session goes on like any other.
+  addTurn(log, { text: "more", at: 6000 });
+  const summary = foldSummary(log.sessionId, log.events);
+  assert.equal(summary.createdAt, 5000);
+  assert.equal(summary.lastActivityAt, 6000);
+  assert.equal(summary.title, "hello");
+});
+
+test("the content of a fork says where it was forked and how many turns came along", () => {
+  const log = createLog();
+  const first = addTurn(log, { text: "one" });
+  endTurn(log, first, textOutput("1"));
+  const second = addTurn(log, { text: "two" });
+  endTurn(log, second, textOutput("2"));
+  assert.equal("forkedFrom" in foldContent(log.sessionId, log.events), false);
+
+  const from = { sessionId: newId("ses"), turnId: second.turnId, cut: "after" } as const;
+  log.add({ type: "session.forked", turnId: null, body: { from } });
+  const own = addTurn(log, { text: "three" });
+  const content = foldContent(log.sessionId, log.events);
+  assert.deepEqual(content.forkedFrom, { ...from, inheritedTurns: 2 });
+  assert.deepEqual(
+    content.turns.map(({ turn }) => turn.id),
+    [first.turnId, second.turnId, own.turnId],
+  );
+
+  // The marker is event 12. With afterSeq fewer turns are returned; the count is still of all that came along.
+  const later = foldContent(log.sessionId, log.events, 12);
+  assert.deepEqual(
+    later.turns.map(({ turn }) => turn.id),
+    [own.turnId],
+  );
+  assert.deepEqual(later.forkedFrom, content.forkedFrom);
+});
+
+test("a fork of a fork is described by its own marker, the last one", () => {
+  const log = createLog();
+  const first = addTurn(log, { text: "one" });
+  endTurn(log, first, textOutput("1"));
+  const origin = { sessionId: newId("ses"), turnId: first.turnId, cut: "after" } as const;
+  log.add({ type: "session.forked", turnId: null, body: { from: origin } }, 4000);
+  const second = addTurn(log, { text: "two" });
+  endTurn(log, second, textOutput("2"));
+  const from = { sessionId: newId("ses"), turnId: second.turnId, cut: "after" } as const;
+  log.add({ type: "session.forked", turnId: null, body: { from } }, 7000);
+
+  assert.deepEqual(foldContent(log.sessionId, log.events).forkedFrom, { ...from, inheritedTurns: 2 });
+  assert.equal(foldSummary(log.sessionId, log.events).createdAt, 7000);
+});
+
 test("an event of a turn that never started fails with the session and the seq", () => {
   const log = createLog();
   const turn = addTurn(log, { text: "hello" });

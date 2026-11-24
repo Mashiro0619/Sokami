@@ -16,6 +16,7 @@ import { createSessionsViewStore } from "./view-store.ts";
 
 export type {
   CurrentState,
+  ForkOrigin,
   ListState,
   ListStatus,
   SessionsClient,

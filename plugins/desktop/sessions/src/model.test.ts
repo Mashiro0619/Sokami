@@ -589,17 +589,18 @@ test("the subscription response rebuilds the view and fills the items", async ()
       { ...retried.turn, superseded: true, itemIds: retried.items.map((item) => item.id) },
       { ...again.turn, superseded: false, itemIds: again.items.map((item) => item.id) },
     ],
+    forkedFrom: null,
   });
   for (const { items } of [first, retried, again]) {
     for (const item of items) {
-      assert.equal(h.model.getItem(item.id), item);
-      assert.equal(h.model.itemSource(item.id).getSnapshot(), item);
+      assert.equal(h.model.getItem(h.sessionId, item.id), item);
+      assert.equal(h.model.itemSource(h.sessionId, item.id).getSnapshot(), item);
     }
   }
   // The same source for the same id, also for one that is not known yet.
   const unknown = newId("itm");
-  assert.equal(h.model.itemSource(unknown), h.model.itemSource(unknown));
-  assert.equal(h.model.getItem(unknown), undefined);
+  assert.equal(h.model.itemSource(h.sessionId, unknown), h.model.itemSource(h.sessionId, unknown));
+  assert.equal(h.model.getItem(h.sessionId, unknown), undefined);
 });
 
 test("a session opened before shows its cached view at once and replaces it when the answer comes", async () => {
@@ -632,8 +633,8 @@ test("a session opened before shows its cached view at once and replaces it when
   const view = h.model.currentSource.getSnapshot().view;
   assert.equal(view?.seq, 11);
   assert.equal(view?.turns.length, 2);
-  assert.equal(h.model.getItem(answer.id), undefined);
-  assert.equal(h.model.getItem(more.items[1]?.id ?? newId("itm"))?.type, "assistantMessage");
+  assert.equal(h.model.getItem(h.sessionId, answer.id), undefined);
+  assert.equal(h.model.getItem(h.sessionId, more.items[1]?.id ?? newId("itm"))?.type, "assistantMessage");
 });
 
 test("an answer that arrives after the place changed is dropped", async () => {
@@ -673,6 +674,7 @@ test("a failed subscription is an error to retry; a closed connection leaves the
     error,
     seq: 0,
     turns: [],
+    forkedFrom: null,
   });
 
   h.sent.length = 0;
@@ -715,7 +717,7 @@ test("the cache keeps the eight most recently opened sessions", async () => {
     await h.subscribed({ seq: 2, turns: [exchange(`q${index}`, `a${index}`)] });
   }
   // Eight sessions were opened: the first is still there.
-  assert.equal(h.model.getItem(firstItem)?.type, "userMessage");
+  assert.equal(h.model.getItem(h.sessionId, firstItem)?.type, "userMessage");
   h.model.open(h.sessionId);
   assert.equal(h.model.currentSource.getSnapshot().view?.status, "ready");
   await h.subscribed({ seq: 3, turns: [exchange("first", "1")] });
@@ -757,10 +759,76 @@ test("a reconnection reads the list, subscribes to the current session again and
     error: null,
     seq: 9,
     turns: [],
+    forkedFrom: null,
   });
   // The other session's view was dropped: opening it starts from nothing.
   h.model.open(h.sessionId);
   assert.equal(h.model.currentSource.getSnapshot().view?.status, "loading");
+});
+
+test("two sessions keep items with the same ids apart: letting go of one leaves the other's", async () => {
+  // A fork starts with a copy of its source's turns, ids included.
+  const shared = exchange("one", "1");
+  const h = await opened({ seq: 6, turns: [shared] });
+  const [question, answer] = shared.items;
+  assert.ok(question !== undefined && answer !== undefined);
+  const fork = summary("fork");
+  h.model.applySessionUpdated({ session: fork });
+  h.model.open(fork.id);
+  const more = exchange("two", "2");
+  await h.subscribed({ seq: 9, turns: [shared, more] });
+  const held = h.model.itemSource(h.sessionId, answer.id);
+  assert.notEqual(h.model.itemSource(fork.id, answer.id), held);
+  assert.equal(held.getSnapshot(), answer);
+  assert.equal(h.model.getItem(fork.id, answer.id), answer);
+  // What only the fork has is not the source's.
+  assert.equal(h.model.getItem(h.sessionId, more.items[0]?.id ?? newId("itm")), undefined);
+
+  // A reconnection empties the cache of the session that is not open: the open one keeps its items.
+  const again = h.model.connected();
+  assert.equal(held.getSnapshot(), undefined);
+  assert.equal(h.model.getItem(h.sessionId, question.id), undefined);
+  assert.equal(h.model.getItem(fork.id, question.id), question);
+  assert.equal(h.model.getItem(fork.id, answer.id), answer);
+  await h.listed([h.session, fork]);
+  await h.subscribed({ seq: 9, turns: [shared, more] });
+  await again;
+
+  // The same when the source is opened again and then deleted.
+  h.model.open(h.sessionId);
+  await h.subscribed({ seq: 6, turns: [shared] });
+  assert.equal(h.model.getItem(h.sessionId, answer.id), answer);
+  h.model.applySessionRemoved({ sessionId: h.sessionId });
+  assert.equal(h.model.getItem(h.sessionId, answer.id), undefined);
+  h.model.open(fork.id);
+  assert.equal(h.model.currentSource.getSnapshot().view?.status, "ready");
+  assert.equal(h.model.getItem(fork.id, answer.id), answer);
+});
+
+test("the view of a fork says where it came from, through its own turns and a refresh that fails", async () => {
+  const copied = exchange("one", "1");
+  const origin = { sessionId: newId("ses"), turnId: copied.turn.id, cut: "after", inheritedTurns: 1 } as const;
+  const h = await opened({ seq: 7, turns: [copied], forkedFrom: origin });
+  const view = () => h.model.currentSource.getSnapshot().view;
+  assert.deepEqual(view()?.forkedFrom, origin);
+  // A turn of its own leaves it as it is.
+  h.model.applyTurnStarted({ sessionId: h.sessionId, seq: 8, turn: turn({ status: "running" }) });
+  assert.equal(view()?.turns.length, 2);
+  assert.deepEqual(view()?.forkedFrom, origin);
+
+  // A session that is not a fork has none; back in the fork, the cached view has it at once.
+  const other = summary("other");
+  h.model.applySessionUpdated({ session: other });
+  h.model.open(other.id);
+  assert.equal(view()?.forkedFrom, null);
+  await h.subscribed({ seq: 1, turns: [] });
+  assert.equal(view()?.forkedFrom, null);
+  h.model.open(h.sessionId);
+  assert.deepEqual(view()?.forkedFrom, origin);
+  h.take("session/subscribe").reject(failure("storage.busy"));
+  await h.settle();
+  assert.equal(view()?.status, "error");
+  assert.deepEqual(view()?.forkedFrom, origin);
 });
 
 test("a reload that no longer lists the current session moves to new session", async () => {
@@ -791,8 +859,8 @@ test("the notifications of a turn fold into the view in order", async () => {
   h.model.applyItemStarted({ sessionId, seq: 9, turnId: started.id, item: answer });
   assert.deepEqual(view()?.turns[1]?.itemIds, [question.id, answer.id]);
   assert.equal(view()?.seq, 9);
-  assert.equal(h.model.getItem(question.id), question);
-  assert.equal(h.model.getItem(answer.id), answer);
+  assert.equal(h.model.getItem(h.sessionId, question.id), question);
+  assert.equal(h.model.getItem(h.sessionId, answer.id), answer);
 
   const delta = (index: number, type: "text.delta" | "thinking.delta", text: string) =>
     h.model.applyItemDelta({ sessionId, turnId: started.id, itemId: answer.id, delta: { type, index, text } });
@@ -801,7 +869,7 @@ test("the notifications of a turn fold into the view in order", async () => {
   delta(1, "text.delta", "He");
   delta(0, "thinking.delta", "m");
   delta(1, "text.delta", "llo");
-  const streaming = h.model.getItem(answer.id);
+  const streaming = h.model.getItem(h.sessionId, answer.id);
   assert.ok(streaming?.type === "assistantMessage");
   assert.deepEqual(streaming.blocks, [
     { type: "thinking", text: "hm" },
@@ -813,7 +881,7 @@ test("the notifications of a turn fold into the view in order", async () => {
     itemId: answer.id,
     delta: { type: "block.end", index: 0, block: { type: "thinking", text: "hm.", durationMs: 9 } },
   });
-  const ended = h.model.getItem(answer.id);
+  const ended = h.model.getItem(h.sessionId, answer.id);
   assert.ok(ended?.type === "assistantMessage");
   assert.deepEqual(ended.blocks[0], { type: "thinking", text: "hm.", durationMs: 9 });
   // Deltas carry no seq.
@@ -829,7 +897,7 @@ test("the notifications of a turn fold into the view in order", async () => {
     completedAt: 5000,
   };
   h.model.applyItemCompleted({ sessionId, seq: 10, turnId: started.id, item: whole });
-  assert.equal(h.model.getItem(answer.id), whole);
+  assert.equal(h.model.getItem(h.sessionId, answer.id), whole);
   const completed: Turn = { ...started, status: "completed", completedAt: 5000 };
   h.model.applyTurnCompleted({ sessionId, seq: 11, turn: completed });
   assert.deepEqual(view()?.turns[1], { ...completed, superseded: false, itemIds: [question.id, answer.id] });
@@ -877,7 +945,8 @@ test("content notifications are dropped for another session and before the subsc
   h.model.applyItemCompleted({ sessionId: other.id, seq: 3, turnId: started.id, item });
   h.model.applyTurnCompleted({ sessionId: other.id, seq: 4, turn: started });
   assert.equal(h.model.currentSource.getSnapshot().view, view);
-  assert.equal(h.model.getItem(item.id), undefined);
+  assert.equal(h.model.getItem(other.id, item.id), undefined);
+  assert.equal(h.model.getItem(h.sessionId, item.id), undefined);
 
   // The same session, shown from the cache while its new subscription has not answered.
   h.model.open(other.id);
@@ -906,7 +975,7 @@ test("a delta replaces only its item: the view, the turns and the other items ke
   const answer = assistantItem();
   const h = await opened({ seq: 9, turns: [before, { turn: running, items: [question, answer] }] });
   const view = h.model.currentSource.getSnapshot().view;
-  const other = h.model.getItem(question.id);
+  const other = h.model.getItem(h.sessionId, question.id);
   let structural = 0;
   h.model.currentSource.subscribe(() => {
     structural += 1;
@@ -920,8 +989,8 @@ test("a delta replaces only its item: the view, the turns and the other items ke
   });
   await h.settle();
   assert.equal(h.model.currentSource.getSnapshot().view, view);
-  assert.equal(h.model.getItem(question.id), other);
-  assert.notEqual(h.model.getItem(answer.id), answer);
+  assert.equal(h.model.getItem(h.sessionId, question.id), other);
+  assert.notEqual(h.model.getItem(h.sessionId, answer.id), answer);
   assert.equal(structural, 0);
   // The item it was folded from is not changed in place.
   assert.deepEqual(answer.blocks, []);
@@ -938,7 +1007,7 @@ test("structural changes are told once per microtask and an item's deltas once p
   h.model.currentSource.subscribe(() => {
     structural += 1;
   });
-  h.model.itemSource(answer.id).subscribe(() => {
+  h.model.itemSource(h.sessionId, answer.id).subscribe(() => {
     itemChanges += 1;
   });
 
@@ -967,7 +1036,7 @@ test("structural changes are told once per microtask and an item's deltas once p
   }
   await h.settle();
   // The value is there at once; the telling waits for the frame.
-  const now = h.model.getItem(answer.id);
+  const now = h.model.getItem(h.sessionId, answer.id);
   assert.ok(now?.type === "assistantMessage");
   assert.deepEqual(now.blocks, [{ type: "text", text: "abc" }]);
   assert.equal(itemChanges, 0);
@@ -1020,6 +1089,40 @@ test("rename and remove change the mirror only when the Host answers, and reject
   await removed;
   assert.equal(h.model.get(h.sessionId), undefined);
   assert.deepEqual(h.model.currentSource.getSnapshot().current, { kind: "new", projectId: null });
+});
+
+test("fork lists the new session when the Host answers and resolves with its id; the place stays", async () => {
+  const h = await opened({ seq: 6, turns: [exchange("one", "1")] });
+  const turnId = h.model.currentSource.getSnapshot().view?.turns[0]?.id;
+  assert.ok(turnId !== undefined);
+  const place = h.model.currentSource.getSnapshot().current;
+
+  const forking = h.model.fork(h.sessionId, turnId, "after");
+  const request = h.take("session/fork");
+  assert.deepEqual(request.params, { sessionId: h.sessionId, turnId, cut: "after" });
+  assert.equal(h.model.list().length, 1);
+  const forked = summary("current");
+  request.resolve({ session: forked });
+  assert.equal(await forking, forked.id);
+  // The newer session is first; nothing was opened.
+  assert.deepEqual(h.model.list(), [forked, h.session]);
+  assert.equal(h.model.currentSource.getSnapshot().current, place);
+  assert.deepEqual(h.sent, [`session/fork ${h.sessionId}`]);
+
+  // The Host tells of the new session before it answers: the answer adds nothing.
+  const again = h.model.fork(h.sessionId, turnId, "before");
+  const second = summary("current");
+  h.model.applySessionUpdated({ session: second });
+  const listed = h.model.list();
+  h.take("session/fork").resolve({ session: second });
+  assert.equal(await again, second.id);
+  assert.equal(h.model.list(), listed);
+
+  const error = failure("turn.not_ended");
+  const failing = h.model.fork(h.sessionId, turnId, "after");
+  h.take("session/fork").reject(error);
+  await assert.rejects(failing, (thrown) => thrown === error);
+  assert.equal(h.model.list(), listed);
 });
 
 test("dispose ends the subscription of the current session", async () => {

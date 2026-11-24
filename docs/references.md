@@ -1,6 +1,6 @@
 # 参考项目
 
-Sokami 的很多做法来自对同类项目源码的阅读。六个参考项目的检出放在仓库的 `.references/` 下（被 Git 忽略）。本文给出它们的优先级、本地检出的版本、按主题从哪读起，以及怎样获取和更新。怎么读、读完怎么落笔的流程在 [sokami-reference-study](../.agents/skills/sokami-reference-study/SKILL.md)；读后的结论不写在这里，写进它影响的那份文档或 Agent Note。
+Sokami 的很多做法来自对同类项目源码的阅读。十个参考项目的检出放在仓库的 `.references/` 下（被 Git 忽略）。本文给出它们的优先级、本地检出的版本、按主题从哪读起，以及怎样获取和更新。怎么读、读完怎么落笔的流程在 [sokami-reference-study](../.agents/skills/sokami-reference-study/SKILL.md)；读后的结论不写在这里，写进它影响的那份文档或 Agent Note。
 
 ## 怎么用
 
@@ -13,7 +13,7 @@ Sokami 的很多做法来自对同类项目源码的阅读。六个参考项目�
 
 ## 优先级
 
-总的排序：Codex 最高，其次 DSH 和 Pi；Eta、OpenCode、PI-Desktop 靠后。插件与扩展的问题以 DSH 为先，Sokami 的“万物皆插件”取自它。
+总的排序：Codex 最高，其次 DSH 和 Pi；Eta、OpenCode、PI-Desktop 靠后。T3 Code、CC Switch、new-api、CLIProxyAPI 是 2026-11-24 加的专题参考，只在下表列出的主题上读，不参与总的排序。插件与扩展的问题以 DSH 为先，Sokami 的“万物皆插件”取自它。
 
 | 主题 | 先看 | 再看 |
 |---|---|---|
@@ -24,10 +24,14 @@ Sokami 的很多做法来自对同类项目源码的阅读。六个参考项目�
 | Electron 应用的构建与打包配置 | OpenCode、DSH | PI-Desktop |
 | 产品规格的写法 | PI-Desktop | — |
 | Android 本机执行与系统能力 | Eta | — |
+| 一个服务端、桌面与手机多种客户端；远程连接与重连；副作用在事件提交之后执行 | T3 Code | Codex |
+| 驱动外部 Agent（Codex、Claude、ACP 程序、Pi）：适配器的契约、各家的对接方式、换 Agent 时的交接、权限方式、Windows 上的进程 | T3 Code | Codex 的 app-server、DSH 的 ACP 服务端、Pi 的 RPC 方式 |
+| 模型服务的预设、模型能力的补全、pi 的思考档位映射 | CC Switch | Pi |
+| 网关在几种模型协议之间怎样转换、会发出什么 | new-api | CLIProxyAPI |
 
 ## 本地版本
 
-2026-11-17 用 `git -C .references/<目录> rev-parse HEAD`、`remote get-url origin` 和各仓库的 `LICENSE` 核对。六个都是浅克隆（`--depth 1`）。
+前六个在 2026-11-17、后四个在 2026-11-24 用 `git -C .references/<目录> rev-parse HEAD`、`remote get-url origin` 和各仓库的 `LICENSE` 核对。十个都是浅克隆（`--depth 1`）。
 
 | 项目 | 目录 | 上游 | 分支 | 提交 | 提交日期 | 许可证 |
 |---|---|---|---|---|---|---|
@@ -37,9 +41,14 @@ Sokami 的很多做法来自对同类项目源码的阅读。六个参考项目�
 | PI-Desktop | `.references/pi-desktop` | [vastsa/PI-Desktop](https://github.com/vastsa/PI-Desktop) | `main` | `9ff4a9aafa4e9a0612c1ef87f5da94c6c9b12a84` | 2026-11-15 | |
 | Eta | `.references/eta` | [Mangi-11/Eta](https://github.com/Mangi-11/Eta) | `main` | `83a25e71eed1e5d8dadbd330362e3999b46595d9` | 2026-11-13 | |
 | OpenCode | `.references/opencode` | [anomalyco/opencode](https://github.com/anomalyco/opencode) | `dev` | `d432a06b9c07bab0be4e8d642173b1cb14137f11` | 2026-11-14 | MIT |
+| T3 Code | `.references/t3code` | [pingdotgg/t3code](https://github.com/pingdotgg/t3code) | `main` | `ac3af66f2110cc53734d8d6a8f37744b50b24a80` | 2026-11-23 | MIT |
+| CC Switch | `.references/cc-switch` | [farion1231/cc-switch](https://github.com/farion1231/cc-switch) | `main` | `3b8e5f3f277b125c9c52e69c7c5ec1eba69e9c35` | 2026-11-23 | MIT |
+| new-api | `.references/new-api` | [QuantumNous/new-api](https://github.com/QuantumNous/new-api) | `main` | `cb074d31e296b53ce252d402a7063079cbf7f990` | 2026-11-24 | AGPL-3.0 |
+| CLIProxyAPI | `.references/CLIProxyAPI` | [router-for-me/CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) | `main` | `85225381d89915595598ed13766cd79890c03a84` | 2026-11-23 | MIT |
 
 - 更新了某个检出，就在同一次改动里改这张表。
 - 文档里引用提交时可以只写前 8 位，例如 `39163dd3`。
+- new-api 是 AGPL-3.0：读它了解网关的行为，不把它的代码搬进 Sokami。
 
 ## 从哪读起
 
@@ -91,6 +100,49 @@ Sokami 的很多做法来自对同类项目源码的阅读。六个参考项目�
 | 测试用的 faux provider | Pi [`packages/ai/src/providers/faux.ts`](../.references/pi/packages/ai/src/providers/faux.ts) |
 | 上下文超限的识别；请求的重试 | Pi [`packages/ai/src/utils/overflow.ts`](../.references/pi/packages/ai/src/utils/overflow.ts)、[`packages/ai/src/utils/provider-retry.ts`](../.references/pi/packages/ai/src/utils/provider-retry.ts) |
 | 用 pi-ai 写适配器：错误分类、回放数据、模型发现 | DSH [`packages/llm/llm-pi-ai/src/`](../.references/dsh/packages/llm/llm-pi-ai/src)（`adapter.ts`、`stream.ts`、`replay.ts`、`discovery.ts`）、[`docs/cookbook/adding-an-llm-adapter.zh.md`](../.references/dsh/docs/cookbook/adding-an-llm-adapter.zh.md)、[`docs/subsystems/llm-streaming.zh.md`](../.references/dsh/docs/subsystems/llm-streaming.zh.md) |
+
+### 多客户端、远程与网关
+
+2026-11-24 加的四个项目。T3 Code 自己不调模型，它驱动别的 Agent 程序，所以它的 provider 是一个 Agent 程序而不是一个模型服务；这一层的入口在[驱动外部 Agent](#驱动外部-agent)，别的层在下表。
+
+| 想了解 | 入口 |
+|---|---|
+| 执行留在拥有工作区的机器上，桌面、网页、手机都是客户端；事件、投影与待执行的副作用一起提交；轮次结束与检查点落定是两个时刻 | T3 Code [`docs/internals/01_architecture.md`](../.references/t3code/docs/internals/01_architecture.md)、[`apps/server/src/orchestration-v2/`](../.references/t3code/apps/server/src/orchestration-v2)（`Orchestrator.ts`、`EventSink.ts`、`EffectWorker.ts`） |
+| 重连只有一个所有者；传输通不通与数据新不新分开；重连后不重放修改 | T3 Code [`docs/internals/09_connection-runtime.md`](../.references/t3code/docs/internals/09_connection-runtime.md)、[`packages/client-runtime/`](../.references/t3code/packages/client-runtime) |
+| 远程连接与认证的边界（做远程或手机客户端时） | T3 Code [`docs/internals/05_remote.md`](../.references/t3code/docs/internals/05_remote.md)、[`docs/internals/04_environment-auth.md`](../.references/t3code/docs/internals/04_environment-auth.md) |
+| 适配器按声明的能力降级；用真实服务录下的回放做测试 | T3 Code [`docs/internals/03_providers.md`](../.references/t3code/docs/internals/03_providers.md) |
+| 测试里不等时间；传输量的预算；命令的实时输出不走会话事件 | T3 Code [`docs/internals/15_testing.md`](../.references/t3code/docs/internals/15_testing.md)、[`docs/internals/16_performance-regressions.md`](../.references/t3code/docs/internals/16_performance-regressions.md) |
+| 检查点与差异 | T3 Code [`apps/server/src/checkpointing/`](../.references/t3code/apps/server/src/checkpointing) |
+| 模型能力从哪补全、按什么顺序；pi 的思考档位按模型与协议的映射 | CC Switch [`docs/pi-thinking-level-map-requirements-zh.md`](../.references/cc-switch/docs/pi-thinking-level-map-requirements-zh.md)、[`docs/pi-frontend-uiux-guidelines-zh.md`](../.references/cc-switch/docs/pi-frontend-uiux-guidelines-zh.md)、[`src/config/piThinkingProfiles.ts`](../.references/cc-switch/src/config/piThinkingProfiles.ts)、[`src/config/piModelCatalog.ts`](../.references/cc-switch/src/config/piModelCatalog.ts) |
+| 各家模型服务的地址、协议、模型清单 | CC Switch [`src/config/piProviderPresets.ts`](../.references/cc-switch/src/config/piProviderPresets.ts)、[`src/config/universalProviderPresets.ts`](../.references/cc-switch/src/config/universalProviderPresets.ts) |
+| 各家 Agent 工具的 MCP 配置格式 | CC Switch [`src-tauri/src/mcp/`](../.references/cc-switch/src-tauri/src/mcp) |
+| 网关在四种模型协议之间的转换与质量等级；结束原因的换算 | new-api [`relaykit/README.md`](../.references/new-api/relaykit/README.md)、[`relaykit/reasonmap/reasonmap.go`](../.references/new-api/relaykit/reasonmap/reasonmap.go) |
+| 各家思考签名的校验；思考配置的统一表示 | CLIProxyAPI [`internal/signature/`](../.references/CLIProxyAPI/internal/signature)、[`internal/thinking/`](../.references/CLIProxyAPI/internal/thinking) |
+
+### 驱动外部 Agent
+
+以 T3 Code 为先。读后的设计在[驱动外部 Agent 的提案](../.agents/notes/proposed/feature/2026-11-24-external-agents.md)。
+
+| 想了解 | 入口 |
+|---|---|
+| 适配器的契约：会话运行时的方法、事件的联合、轮次怎样结束 | T3 Code [`packages/provider-core/src/server/ProviderAdapter.ts`](../.references/t3code/packages/provider-core/src/server/ProviderAdapter.ts) |
+| 驱动与实例的划分；宿主给驱动什么 | T3 Code [`driver.ts`](../.references/t3code/packages/provider-core/src/server/driver.ts)、[`ProviderHost.ts`](../.references/t3code/packages/provider-core/src/server/ProviderHost.ts) |
+| provider 的规则：按声明的能力、被动的健康检查、环境里的凭据、回放测试 | T3 Code [`docs/internals/03_providers.md`](../.references/t3code/docs/internals/03_providers.md) |
+| 对接 Codex：启动 `codex app-server`、分拣帧、确认、停止 | T3 Code [`CodexAdapterV2.ts`](../.references/t3code/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts)、[`packages/effect-codex-app-server/`](../.references/t3code/packages/effect-codex-app-server)；协议本身读 Codex [`codex-rs/app-server/README.md`](../.references/codex/codex-rs/app-server/README.md) |
+| 对接 Claude：Claude Agent SDK 的 `query()` 与它的选项 | T3 Code [`ClaudeAdapterV2.ts`](../.references/t3code/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts) |
+| ACP 的客户端：方法、`session/update` 的种类、确认的选项 | T3 Code [`packages/effect-acp/`](../.references/t3code/packages/effect-acp)（`src/_generated/` 是按上游的 schema 生成的）、[`packages/provider-acp/`](../.references/t3code/packages/provider-acp)、[`docs/user/providers-acp.md`](../.references/t3code/docs/user/providers-acp.md) |
+| ACP 的注册表：条目的格式、下载与校验、各家的差别 | T3 Code [`packages/provider-acp-registry/`](../.references/t3code/packages/provider-acp-registry) |
+| 换 Agent 时怎样交接历史 | T3 Code [`docs/user/portable-handoffs.md`](../.references/t3code/docs/user/portable-handoffs.md)、[`ContextHandoffDelivery.ts`](../.references/t3code/apps/server/src/orchestration-v2/ContextHandoffDelivery.ts)、[`ContextHandoffService.ts`](../.references/t3code/apps/server/src/orchestration-v2/ContextHandoffService.ts) |
+| 权限方式：统一的几档与各家的对应 | T3 Code [`docs/user/permission-modes.md`](../.references/t3code/docs/user/permission-modes.md)、[`CodexAdapterV2.ts`](../.references/t3code/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts) 的 `codexRuntimeModeTurnDefaults` |
+| 一个程序配多个实例：各自的环境变量、启动参数、账号 | T3 Code [`docs/user/providers-codex.md`](../.references/t3code/docs/user/providers-codex.md)、[`providers-claude.md`](../.references/t3code/docs/user/providers-claude.md)、[`install.md`](../.references/t3code/docs/user/install.md) 的 Providers 一节 |
+| ACP 的服务端一方长什么样 | DSH [`packages/acp/README.zh.md`](../.references/dsh/packages/acp/README.zh.md) |
+| 对接 Pi：`pi --mode rpc` | T3 Code [`packages/provider-pi/src/server/rpc.ts`](../.references/t3code/packages/provider-pi/src/server/rpc.ts)；Pi [`packages/coding-agent/docs/rpc.md`](../.references/pi/packages/coding-agent/docs/rpc.md) |
+| Windows 上启动命令：垫片的解析、经外壳时的转义；结束进程树 | T3 Code [`packages/shared/src/shell.ts`](../.references/t3code/packages/shared/src/shell.ts)（`resolveSpawnCommand`）、[`ClaudeExecutable.ts`](../.references/t3code/apps/server/src/provider/Drivers/ClaudeExecutable.ts)、[`SpawnWorker.ts`](../.references/t3code/apps/server/src/process/SpawnWorker.ts) |
+| 各家 Agent 怎样被指向另一个模型服务 | CC Switch [`src-tauri/src/live/project/`](../.references/cc-switch/src-tauri/src/live/project)（`claude.rs`、`codex.rs`） |
+
+用户机器上装的 Codex 能自己导出协议的定义：`codex app-server generate-json-schema --out <目录>`、`codex app-server generate-ts`。它比本地检出更接近用户实际运行的版本。
+
+Codex 与 Claude Code 的 ACP 适配器（`@agentclientprotocol/codex-acp`、`@agentclientprotocol/claude-agent-acp`）没有检出，读的是它们的 README；ACP 的注册表在 `https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json`。
 
 ### 工程方法与文档
 
@@ -160,6 +212,8 @@ Codex 仓库根 `docs/` 下的 `agents_md.md`、`execpolicy.md`、`sandbox.md` �
 | Codex、DSH | 记忆的形态；会话历史搜索与中文检索（v0.6） | [记忆与搜索](../.agents/notes/proposed/feature/2026-11-16-memory-and-search.md) |
 | DSH、Codex、Pi、PI-Desktop | 安装包与更新（v0.4）；外部插件的包、安装、界面加载（v0.5） | [分发与外部插件](../.agents/notes/proposed/feature/2026-11-16-distribution-and-external-plugins.md) |
 | Eta、Codex、DSH | 手机上运行 Host 的方式、后台运行、协议类型的生成（Android 阶段） | [Android](../.agents/notes/proposed/architecture/2026-11-16-android.md) |
+| T3 Code、Codex、DSH、Pi | 驱动外部 Agent：轮次执行者的扩展点、只说 ACP、换执行者时交接原文、记录的边界（提案，排在 v0.5 之后） | [驱动外部 Agent](../.agents/notes/proposed/feature/2026-11-24-external-agents.md) |
+| new-api | 网关用 `incomplete.length` 表示输出上限 | [`model-pi-ai` 的助手输出](../plugins/host/model-pi-ai/README.md#助手输出) |
 | 各项目 | 同一个概念在各项目里的叫法 | [术语表：与参考项目的对应](glossary.md#与参考项目的对应) |
 
 ## 获取与更新
@@ -175,6 +229,10 @@ git clone --depth 1 https://github.com/earendil-works/pi .references/pi
 git clone --depth 1 https://github.com/vastsa/PI-Desktop .references/pi-desktop
 git clone --depth 1 https://github.com/Mangi-11/Eta .references/eta
 git clone --depth 1 https://github.com/anomalyco/opencode .references/opencode
+git clone --depth 1 https://github.com/pingdotgg/t3code .references/t3code
+git clone --depth 1 https://github.com/farion1231/cc-switch .references/cc-switch
+git clone --depth 1 https://github.com/QuantumNous/new-api .references/new-api
+git clone --depth 1 https://github.com/router-for-me/CLIProxyAPI .references/CLIProxyAPI
 ```
 
 这样得到的是上游当时的最新提交，不是[本地版本](#本地版本)表里的那个：克隆后核对提交，把表改成实际的值，并重新核对“从哪读起”里的路径（运行[链接检查](development.md#链接检查)）。

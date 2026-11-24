@@ -43,7 +43,7 @@ function turn(status: TurnView["status"], id: TurnId = newId("trn")): TurnView {
 function sessionState(sessionId: SessionId, turns: TurnView[] = [], status: "loading" | "ready" | "error" = "ready") {
   return {
     current: { kind: "session", sessionId },
-    view: { sessionId, status, error: null, seq: 1, turns },
+    view: { sessionId, status, error: null, seq: 1, turns, forkedFrom: null },
   } satisfies CurrentState;
 }
 

@@ -1,8 +1,8 @@
 // SessionsService: ctx.sessions. The client model as a Cordis service.
 
 import { type Context, Service } from "@deepseek-ai/cordis";
-import type { ItemId, ProjectId, SessionId } from "@sokami/contracts";
-import type { Item, SessionSummary } from "@sokami/host-sessions/protocol";
+import type { ItemId, ProjectId, SessionId, TurnId } from "@sokami/contracts";
+import type { ForkCut, Item, SessionSummary } from "@sokami/host-sessions/protocol";
 import type { RpcError } from "@sokami/rpc";
 import type { Source } from "@sokami/store";
 import type { SessionsModel } from "./model.ts";
@@ -67,8 +67,8 @@ export class SessionsService extends Service implements SessionsClient {
     this.model.openNew(projectId);
   }
 
-  getItem(id: ItemId): Item | undefined {
-    return this.model.getItem(id);
+  getItem(sessionId: SessionId, id: ItemId): Item | undefined {
+    return this.model.getItem(sessionId, id);
   }
 
   resubscribe(): void {
@@ -83,7 +83,11 @@ export class SessionsService extends Service implements SessionsClient {
     return this.model.remove(id);
   }
 
-  itemSource(id: ItemId): Source<Item | undefined> {
-    return this.model.itemSource(id);
+  fork(id: SessionId, turnId: TurnId, cut: ForkCut): Promise<SessionId> {
+    return this.model.fork(id, turnId, cut);
+  }
+
+  itemSource(sessionId: SessionId, id: ItemId): Source<Item | undefined> {
+    return this.model.itemSource(sessionId, id);
   }
 }

@@ -291,6 +291,16 @@ function flush(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
+// Lets the clock move on: what is written afterwards has a later time than what is there.
+function tick(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 5));
+}
+
+// The messages of a request in short: a user message by its text, an assistant message as "reply".
+function said(stream: FakeStream): string[] {
+  return stream.request.messages.map((message) => (message.role === "user" ? message.text : "reply"));
+}
+
 function code(expected: string, details?: Record<string, unknown>) {
   return (error: unknown): boolean => {
     assert.ok(error instanceof SokamiError, `expected a SokamiError, got ${String(error)}`);
@@ -553,13 +563,14 @@ test("the plugin declares its name, its services and a strict configuration", ()
   assert.equal(sessions.Config.safeParse({ title: true }).success, false);
 });
 
-test("the twelve methods are registered; only delete and interrupt are asynchronous", async (t) => {
+test("the thirteen methods are registered; only delete and interrupt are asynchronous", async (t) => {
   const h = await mount(t);
   assert.deepEqual([...h.rpc.methods.keys()].filter((name) => /^(session|turn|draft)\//.test(name)).sort(), [
     "draft/get",
     "draft/set",
     "session/create",
     "session/delete",
+    "session/fork",
     "session/list",
     "session/rename",
     "session/setModel",
@@ -593,6 +604,12 @@ test("the params schemas hold the documented limits", async (t) => {
   assert.equal(h.accepts("session/rename", { sessionId, title: "a".repeat(101) }), false);
   assert.equal(h.accepts("session/rename", { sessionId, title: " \n " }), false);
   assert.equal(h.accepts("session/rename", { sessionId: turnId, title: "a" }), false);
+  assert.equal(h.accepts("session/fork", { sessionId, turnId, cut: "after" }), true);
+  assert.equal(h.accepts("session/fork", { sessionId, turnId, cut: "before" }), true);
+  assert.equal(h.accepts("session/fork", { sessionId, turnId, cut: "at" }), false);
+  assert.equal(h.accepts("session/fork", { sessionId, turnId }), false);
+  assert.equal(h.accepts("session/fork", { sessionId, turnId: sessionId, cut: "after" }), false);
+  assert.equal(h.accepts("session/fork", { sessionId, turnId, cut: "after", title: "a" }), false);
   assert.equal(h.accepts("session/subscribe", { sessionId }), true);
   assert.equal(h.accepts("session/subscribe", { sessionId, afterSeq: 0 }), true);
   assert.equal(h.accepts("session/subscribe", { sessionId, afterSeq: -1 }), false);
@@ -1391,6 +1408,317 @@ test("a retry is refused, in order, for an unknown turn, a running turn and a tu
   assert.equal(h.events(sessionId).length, before);
 });
 
+test("a fork after a turn starts with the source's events up to that turn's end, as they are, then its marker", async (t) => {
+  const { h, model, sessionId } = await withSession(t);
+  const first = h.send(sessionId, "one");
+  first.stream.end(TEXT_OUTPUT("1"));
+  await flush();
+  const second = h.send(sessionId, "two");
+  second.stream.end(TEXT_OUTPUT("2"));
+  await flush();
+  const source = h.events(sessionId);
+  const sourceRow = h.summaryRow(sessionId);
+  await tick();
+  h.trace.length = 0;
+
+  const { session } = h.call("session/fork", { sessionId, turnId: first.turnId, cut: "after" });
+  const events = h.events(session.id);
+  // What came along has the source's seq, IDs, times and bodies.
+  assert.deepEqual(events.slice(0, 6), source.slice(0, 6));
+  assert.deepEqual(events.slice(6), [
+    {
+      seq: 7,
+      type: "session.forked",
+      turnId: null,
+      createdAt: session.createdAt,
+      body: { from: { sessionId, turnId: first.turnId, cut: "after" } },
+    },
+  ]);
+  // The fork is a session of its own: made now, named like its source, its last turn the one it was cut at.
+  assert.notEqual(session.id, sessionId);
+  assert.deepEqual(session, {
+    id: session.id,
+    projectId: null,
+    removedProject: null,
+    title: "one",
+    modelId: model.id,
+    reasoning: "off",
+    createdAt: session.createdAt,
+    lastActivityAt: session.createdAt,
+    lastTurn: { id: first.turnId, status: "completed" },
+  });
+  assert.ok(session.createdAt > (source.at(-1)?.createdAt ?? fail()));
+  assert.deepEqual(h.trace, [{ kind: "notify", name: "session/updated", payload: { session } }]);
+  assert.deepEqual(
+    h
+      .call("session/list", {})
+      .sessions.map(({ id }) => id)
+      .sort(),
+    [sessionId, session.id].sort(),
+  );
+  assert.deepEqual(h.call("draft/get", { target: { kind: "session", sessionId: session.id } }), { text: "" });
+  // The source is as it was.
+  assert.deepEqual(h.events(sessionId), source);
+  assert.deepEqual(h.summaryRow(sessionId), sourceRow);
+
+  const content = h.call("session/subscribe", { sessionId: session.id });
+  assert.equal(content.seq, 7);
+  assert.deepEqual(content.forkedFrom, { sessionId, turnId: first.turnId, cut: "after", inheritedTurns: 1 });
+  assert.deepEqual(content.turns, h.call("session/subscribe", { sessionId }).turns.slice(0, 1));
+
+  // The fork goes on from the cut: its request carries the turn that came along and not the source's later one.
+  const next = h.send(session.id, "three");
+  assert.deepEqual(said(next.stream), ["one", "reply", "three"]);
+  assert.deepEqual(
+    h
+      .events(session.id)
+      .slice(7)
+      .map((event) => `${event.seq} ${event.type}`),
+    ["8 turn.started", "9 user.message", "10 step.started"],
+  );
+  // The source goes its own way at the same time.
+  const more = h.send(sessionId, "four");
+  assert.deepEqual(said(more.stream), ["one", "reply", "two", "reply", "four"]);
+  assert.equal(h.events(sessionId).length, source.length + 3);
+});
+
+test("a fork before a message leaves out every attempt at it and keeps its text as the draft", async (t) => {
+  const { h, sessionId } = await withSession(t);
+  const kept = h.send(sessionId, "kept");
+  kept.stream.end(TEXT_OUTPUT("kept reply"));
+  await flush();
+  const first = h.send(sessionId, "  ask\n");
+  first.stream.end({ blocks: [], outcome: "failed", error: { code: "model.network", message: "Network error" } });
+  await flush();
+  const retry = h.call("turn/retry", { sessionId, turnId: first.turnId });
+  const source = h.events(sessionId);
+  h.trace.length = 0;
+
+  // The retry is still running: going back before the message does not wait for it.
+  const { session } = h.call("session/fork", { sessionId, turnId: retry.turnId, cut: "before" });
+  const events = h.events(session.id);
+  assert.deepEqual(events.slice(0, 6), source.slice(0, 6));
+  assert.equal(events.length, 7);
+  assert.equal(events[6]?.type, "session.forked");
+  assert.deepEqual(events[6]?.body, { from: { sessionId, turnId: retry.turnId, cut: "before" } });
+  assert.deepEqual(session.lastTurn, { id: kept.turnId, status: "completed" });
+  assert.deepEqual(h.call("draft/get", { target: { kind: "session", sessionId: session.id } }), { text: "  ask\n" });
+  assert.deepEqual(h.names(), ["session/updated"]);
+  assert.equal(h.call("session/subscribe", { sessionId: session.id }).forkedFrom?.inheritedTurns, 1);
+  assert.equal(h.summaryRow(sessionId)?.last_turn_status, "running");
+
+  // From the first attempt it is the same cut.
+  const again = h.call("session/fork", { sessionId, turnId: first.turnId, cut: "before" }).session;
+  assert.deepEqual(h.events(again.id).slice(0, 6), source.slice(0, 6));
+  assert.equal(h.events(again.id).length, 7);
+  assert.deepEqual(h.call("draft/get", { target: { kind: "session", sessionId: again.id } }), { text: "  ask\n" });
+
+  // The rewritten message follows the turn that came along.
+  const rewritten = h.send(session.id, "ask better");
+  assert.deepEqual(said(rewritten.stream), ["kept", "reply", "ask better"]);
+});
+
+test("a fork before the first message has no turn and no title, and the selection its source has now", async (t) => {
+  const h = await mount(t);
+  const model = h.addModel();
+  const other = h.addModel({ reasoningLevels: ["medium"] });
+  const project = await h.project("app");
+  const source = h.create(model, "off", project.id);
+  const first = h.send(source.id, "hello");
+  first.stream.end(TEXT_OUTPUT("hi"));
+  await flush();
+  h.call("session/rename", { sessionId: source.id, title: "Mine" });
+  h.call("session/setModel", { sessionId: source.id, modelId: other.id, reasoning: "medium" });
+
+  const { session } = h.call("session/fork", { sessionId: source.id, turnId: first.turnId, cut: "before" });
+  assert.deepEqual(
+    h.events(session.id).map((event) => `${event.seq} ${event.type}`),
+    ["1 session.created", "2 session.forked", "3 session.model_changed"],
+  );
+  assert.deepEqual(h.events(session.id)[2]?.body, { modelId: other.id, reasoning: "medium" });
+  assert.equal(session.projectId, project.id);
+  assert.equal(session.title, "");
+  assert.equal(session.modelId, other.id);
+  assert.equal(session.reasoning, "medium");
+  assert.equal(session.lastTurn, null);
+  assert.deepEqual(h.call("draft/get", { target: { kind: "session", sessionId: session.id } }), { text: "hello" });
+  assert.deepEqual(h.call("session/subscribe", { sessionId: session.id }), {
+    seq: 3,
+    turns: [],
+    forkedFrom: { sessionId: source.id, turnId: first.turnId, cut: "before", inheritedTurns: 0 },
+  });
+
+  // It is named like a new session, after its own first message, and starts without a history.
+  const sent = h.send(session.id, "hello there");
+  assert.equal(h.last("session/updated").session.title, "hello there");
+  assert.deepEqual(sent.stream.request.messages, [{ role: "user", text: "hello there" }]);
+  assert.equal(sent.stream.request.modelId, other.id);
+});
+
+test("a fork with turns takes the title its source has now, and asks for one only when it has none of its own", async (t) => {
+  const h = await mount(t, { config: { autoTitle: true } });
+  const model = h.addModel();
+  const sessionId = h.create(model).id;
+  const first = h.send(sessionId, "hello");
+  first.stream.end(TEXT_OUTPUT("hi"));
+  await flush();
+  const titleStream = h.stream();
+  assert.equal(h.events(sessionId).at(-1)?.type, "title.requested");
+
+  // The source's title request is under way. It was recorded after the cut and does not come along.
+  const early = h.call("session/fork", { sessionId, turnId: first.turnId, cut: "after" }).session;
+  assert.equal(early.title, "hello");
+  assert.equal(h.events(early.id).at(-1)?.type, "session.forked");
+  titleStream.end(TEXT_OUTPUT("A title"));
+  await flush();
+  assert.equal(h.summaryRow(sessionId)?.title, "A title");
+  assert.equal(h.summaryRow(early.id)?.title, "hello");
+
+  // Forked now, the automatic title comes along as an automatic one, and the fork asks for no other.
+  const titled = h.call("session/fork", { sessionId, turnId: first.turnId, cut: "after" }).session;
+  assert.equal(titled.title, "A title");
+  assert.deepEqual(
+    h
+      .events(titled.id)
+      .slice(6)
+      .map((event) => event.type),
+    ["session.forked", "session.renamed"],
+  );
+  assert.deepEqual(h.events(titled.id).at(-1)?.body, { title: "A title", source: "auto" });
+  const more = h.send(titled.id, "more");
+  more.stream.end(TEXT_OUTPUT("ok"));
+  await flush();
+  assert.equal(h.stream(), more.stream);
+  assert.equal(h.events(titled.id).at(-1)?.type, "turn.completed");
+
+  // The fork made before the title was there has none of its own: its next completed turn asks for one.
+  const own = h.send(early.id, "and then");
+  own.stream.end(TEXT_OUTPUT("ok"));
+  await flush();
+  assert.equal(h.events(early.id).at(-1)?.type, "title.requested");
+  h.stream().end(TEXT_OUTPUT("Another title"));
+  await flush();
+  assert.equal(h.summaryRow(early.id)?.title, "Another title");
+  assert.equal(h.summaryRow(sessionId)?.title, "A title");
+
+  // A title the user gave comes along as the user's: no automatic title replaces it in the fork either.
+  h.call("session/rename", { sessionId, title: "Mine" });
+  const named = h.call("session/fork", { sessionId, turnId: first.turnId, cut: "after" }).session;
+  assert.deepEqual(h.events(named.id).at(-1)?.body, { title: "Mine", source: "user" });
+  const last = h.send(named.id, "more");
+  last.stream.end(TEXT_OUTPUT("ok"));
+  await flush();
+  assert.equal(h.stream(), last.stream);
+
+  // A cut that has the rename in its copy needs no event for it.
+  const second = h.send(sessionId, "again");
+  second.stream.end(TEXT_OUTPUT("ok"));
+  await flush();
+  const whole = h.call("session/fork", { sessionId, turnId: second.turnId, cut: "after" }).session;
+  assert.equal(whole.title, "Mine");
+  assert.equal(h.events(whole.id).at(-1)?.type, "session.forked");
+});
+
+test("a fork can be forked: the copy carries the first marker along and gets its own", async (t) => {
+  const { h, sessionId } = await withSession(t);
+  const first = h.send(sessionId, "one");
+  first.stream.end(TEXT_OUTPUT("1"));
+  await flush();
+  const fork = h.call("session/fork", { sessionId, turnId: first.turnId, cut: "after" }).session;
+  const second = h.send(fork.id, "two");
+  second.stream.end(TEXT_OUTPUT("2"));
+  await flush();
+  // A fork does not depend on its source: that one is deleted.
+  await h.callAsync("session/delete", { sessionId });
+  const forkEvents = h.events(fork.id);
+  assert.equal(forkEvents.length, 12);
+
+  const again = h.call("session/fork", { sessionId: fork.id, turnId: second.turnId, cut: "after" }).session;
+  const events = h.events(again.id);
+  assert.deepEqual(events.slice(0, 12), forkEvents);
+  assert.deepEqual(
+    events.flatMap((event) => (event.type === "session.forked" ? [event.seq] : [])),
+    [7, 13],
+  );
+  assert.deepEqual(h.call("session/subscribe", { sessionId: again.id }).forkedFrom, {
+    sessionId: fork.id,
+    turnId: second.turnId,
+    cut: "after",
+    inheritedTurns: 2,
+  });
+  // The first fork still says where it came from, though that session is gone.
+  assert.deepEqual(h.call("session/subscribe", { sessionId: fork.id }).forkedFrom, {
+    sessionId,
+    turnId: first.turnId,
+    cut: "after",
+    inheritedTurns: 1,
+  });
+  const next = h.send(again.id, "three");
+  assert.deepEqual(said(next.stream), ["one", "reply", "two", "reply", "three"]);
+});
+
+test("forking is refused, in order, for a missing session, an unknown turn and, after it, a turn still running", async (t) => {
+  const h = await mount(t);
+  const model = h.addModel();
+  const session = h.create(model);
+  const other = h.create(model);
+  const sessionId = session.id;
+  const foreign = h.send(other.id, "elsewhere");
+  foreign.stream.end(TEXT_OUTPUT("x"));
+  await flush();
+  const running = h.send(sessionId, "one");
+  const unknownSession = newId("ses");
+  const unknownTurn = newId("trn");
+  const rows = h.sql("SELECT session_id, seq FROM sessions_event ORDER BY session_id, seq");
+  h.trace.length = 0;
+
+  for (const cut of ["after", "before"]) {
+    assert.throws(
+      () => h.call("session/fork", { sessionId: unknownSession, turnId: unknownTurn, cut }),
+      code("session.not_found", { sessionId: unknownSession }),
+    );
+    assert.throws(
+      () => h.call("session/fork", { sessionId, turnId: unknownTurn, cut }),
+      code("turn.not_found", { sessionId, turnId: unknownTurn }),
+    );
+    // A turn of another session is not a turn of this one.
+    assert.throws(
+      () => h.call("session/fork", { sessionId, turnId: foreign.turnId, cut }),
+      code("turn.not_found", { sessionId, turnId: foreign.turnId }),
+    );
+  }
+  assert.throws(
+    () => h.call("session/fork", { sessionId, turnId: running.turnId, cut: "after" }),
+    code("turn.not_ended", { sessionId, turnId: running.turnId }),
+  );
+  assert.deepEqual(h.trace, []);
+  assert.deepEqual(h.sql("SELECT session_id, seq FROM sessions_event ORDER BY session_id, seq"), rows);
+  assert.equal(h.sql("SELECT session_id FROM sessions_summary").length, 2);
+
+  // Once the turn has ended, it can be forked after.
+  running.stream.end({ blocks: [], outcome: "failed", error: { code: "model.network", message: "Network error" } });
+  await flush();
+  const fork = h.call("session/fork", { sessionId, turnId: running.turnId, cut: "after" }).session;
+  assert.deepEqual(fork.lastTurn, { id: running.turnId, status: "failed" });
+});
+
+test("a fork that cannot be saved whole leaves nothing behind", async (t) => {
+  const { h, sessionId } = await withSession(t);
+  const first = h.send(sessionId, "one");
+  first.stream.end(TEXT_OUTPUT("1"));
+  await flush();
+  h.trace.length = 0;
+  // The draft is the last thing a fork writes.
+  h.exec("CREATE TRIGGER fail_draft BEFORE INSERT ON sessions_draft BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+  assert.throws(() => h.call("session/fork", { sessionId, turnId: first.turnId, cut: "before" }), /disk full/);
+  h.exec("DROP TRIGGER fail_draft");
+
+  assert.deepEqual(h.sql("SELECT DISTINCT session_id FROM sessions_event"), [{ session_id: sessionId }]);
+  assert.deepEqual(h.sql("SELECT session_id FROM sessions_summary"), [{ session_id: sessionId }]);
+  assert.deepEqual(h.sql("SELECT * FROM sessions_draft"), []);
+  assert.deepEqual(h.trace, []);
+});
+
 test("subscribing is refused for a missing session and a seq from the future, and then nothing is subscribed", async (t) => {
   const { h, sessionId, topic } = await withSession(t);
   const unknown = newId("ses");
@@ -1696,6 +2024,7 @@ const EVENT_TYPES: Record<SessionEvent["type"], true> = {
   "session.created": true,
   "session.renamed": true,
   "session.model_changed": true,
+  "session.forked": true,
   "title.requested": true,
   "turn.started": true,
   "user.message": true,
@@ -1710,15 +2039,15 @@ test("through every write, a rolled back end and a killed Host the summary is wh
   const other = first.addModel({ reasoningLevels: ["medium"] });
   const sessionId = first.create(model).id;
   // Compared after each write: a difference shows at the write that made it.
-  const check = (h: Harness, step: string): SessionEvent[] => {
+  const check = (h: Harness, step: string, id: SessionId = sessionId): SessionEvent[] => {
     const store = createSessionStore(h.ctx.storage);
-    const events = store.events(sessionId);
+    const events = store.events(id);
     assert.deepEqual(
       events.map((event) => event.seq),
       events.map((_, index) => index + 1),
       step,
     );
-    assert.deepEqual(store.summary(sessionId), foldSummary(sessionId, events), step);
+    assert.deepEqual(store.summary(id), foldSummary(id, events), step);
     return events;
   };
   check(first, "created");
@@ -1748,6 +2077,17 @@ test("through every write, a rolled back end and a killed Host the summary is wh
   first.stream().end({ blocks: [], outcome: "interrupted" });
   await stopping;
   const stopped = check(first, "turn stopped by the user");
+
+  // A fork that goes back before the failed message, with what the source became since, and a turn of its own.
+  const fork = first.call("session/fork", { sessionId, turnId, cut: "before" }).session;
+  check(first, "forked", fork.id);
+  const elsewhere = first.send(fork.id, "elsewhere");
+  check(first, "message accepted in the fork", fork.id);
+  elsewhere.stream.end(TEXT_OUTPUT("there"));
+  await flush();
+  const forked = check(first, "turn completed in the fork", fork.id);
+  assert.equal(forked.length, 16);
+  check(first, "source after the fork");
 
   // An end that is rolled back after its first event went in: neither event stays, and the numbers are free again.
   const rolled = first.send(sessionId, "more");
@@ -1782,7 +2122,14 @@ test("through every write, a rolled back end and a killed Host the summary is wh
   const events = check(third, "turn ended by the next start");
   assert.equal(events.length, saved.length + 5);
   assert.deepEqual(events.at(-1)?.body, { status: "interrupted", interruptReason: "host_restarted" });
-  assert.deepEqual([...new Set(events.map((event) => event.type))].sort(), Object.keys(EVENT_TYPES).sort());
+  assert.equal(
+    events.some((event) => event.type === "session.forked"),
+    false,
+  );
+  assert.deepEqual(
+    [...new Set([...events, ...forked].map((event) => event.type))].sort(),
+    Object.keys(EVENT_TYPES).sort(),
+  );
 });
 
 test("unloading ends running turns as host_shutdown and waits until they are saved", async (t) => {

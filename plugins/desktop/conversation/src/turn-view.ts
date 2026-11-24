@@ -1,8 +1,12 @@
-// What a turn shows below its items: the status line, its actions, and the grouping of retried turns.
+// What a turn shows: the status line and the actions below its items, the action of its user message, the grouping
+// of retried turns, and where a fork's boundary stands.
 
+import type { TurnId } from "@sokami/contracts";
 import type { TurnView } from "@sokami/desktop-sessions";
 import type { AssistantBlock } from "@sokami/host-models/protocol";
 import type { AssistantMessageItem, Item } from "@sokami/host-sessions/protocol";
+import type { ShownError } from "./errors.ts";
+import type { ForkState } from "./view-store.ts";
 
 /** After this long without any block the waiting line also says how long. */
 export const WAITING_COUNT_AFTER_MS = 10_000;
@@ -87,6 +91,8 @@ export interface TurnFooter {
   readonly copy: boolean;
   /** "Retry": only on the last turn, once it has ended; disabled without a connection. */
   readonly retry: "hidden" | "enabled" | "disabled";
+  /** "Fork from here": on every turn that has ended, superseded ones included; disabled without a connection. */
+  readonly fork: "hidden" | "enabled" | "disabled";
   /** The model and the time taken, for a completed turn. */
   readonly info: { readonly item: AssistantMessageItem; readonly durationMs: number } | null;
 }
@@ -124,7 +130,7 @@ export function turnFooter(input: TurnFooterInput): TurnFooter {
   const item = lastAssistant(items);
   const truncated = items.some((entry) => entry?.type === "assistantMessage" && entry.outcome === "truncated");
   if (turn.status === "running") {
-    return { line: runningLine(input), truncated, copy: false, retry: "hidden", info: null };
+    return { line: runningLine(input), truncated, copy: false, retry: "hidden", fork: "hidden", info: null };
   }
   const line: StatusLine =
     turn.status === "completed"
@@ -139,7 +145,31 @@ export function turnFooter(input: TurnFooterInput): TurnFooter {
     turn.status === "completed" && item !== undefined && turn.completedAt !== undefined
       ? { item, durationMs: turn.completedAt - turn.startedAt }
       : null;
-  return { line, truncated, copy: replyText(items) !== null, retry, info };
+  const fork = input.connected ? "enabled" : "disabled";
+  return { line, truncated, copy: replyText(items) !== null, retry, fork, info };
+}
+
+/** What the "rewrite and resend" action of a user message shows. */
+export interface RewriteAction {
+  /** The fork before this message is under way. */
+  readonly pending: boolean;
+  /** Not to be started now: a fork of the session is under way, or there is no connection. */
+  readonly disabled: boolean;
+  /** The fork before this message that failed. */
+  readonly error: ShownError | null;
+}
+
+/**
+ * Works out the action of the user message of the turn `turnId` from the fork of its session. Only a fork that
+ * cuts before this message is its own: one after a turn belongs to the footer of that turn.
+ */
+export function rewriteAction(fork: ForkState | null, turnId: TurnId, connected: boolean): RewriteAction {
+  const mine = fork !== null && fork.cut === "before" && fork.turnId === turnId ? fork : null;
+  return {
+    pending: mine?.phase === "pending",
+    disabled: !connected || fork?.phase === "pending",
+    error: mine?.phase === "failed" ? mine.error : null,
+  };
 }
 
 /** A turn as the conversation lists it, with the turns it replaced above it. */
@@ -166,6 +196,20 @@ export function turnEntries(turns: readonly TurnView[]): TurnEntry[] {
     replaced = [];
   });
   return entries;
+}
+
+/**
+ * Where the boundary of a forked session stands: the index of the first entry with a turn of the session's own,
+ * which is `entries.length` while every turn is a copied one. `inheritedTurns` counts the copied turns, the
+ * superseded ones included; an entry is a turn together with the superseded turns folded above it.
+ */
+export function forkBoundary(entries: readonly TurnEntry[], inheritedTurns: number): number {
+  let turns = 0;
+  for (const [index, entry] of entries.entries()) {
+    turns += entry.replaced.length + 1;
+    if (turns > inheritedTurns) return index;
+  }
+  return entries.length;
 }
 
 /** The input tokens of a request: what was sent, whether or not the cache was involved. */

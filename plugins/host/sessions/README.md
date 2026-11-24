@@ -4,14 +4,14 @@
 
 依赖的服务：`storage`、`rpc`、`projects`、`models`。
 
-会话、轮次、条目的模型，会话事件的类型与不变量，发送、停止、重试、退出与重开的语义都在[会话](../../../docs/subsystems/sessions.md)，本页不重复。本页是这些语义落到这个插件上的契约：服务与 RPC 方法的签名、参数的限制、错误码、通知的载荷与先后、表结构、配置和提示词模板。v0.1 只有对话，没有工具。
+会话、轮次、条目的模型，会话事件的类型与不变量，发送、停止、重试、分叉、退出与重开的语义都在[会话](../../../docs/subsystems/sessions.md)，本页不重复。本页是这些语义落到这个插件上的契约：服务与 RPC 方法的签名、参数的限制、错误码、通知的载荷与先后、表结构、配置和提示词模板。v0.1 只有对话，没有工具。
 
 ## 服务
 
 `ctx.sessions`，类 `SessionService`。v0.1 里调用它的只有本插件的 RPC 层（`src/rpc.ts`）：每个 RPC 方法的处理函数只做一件事，把校验过的参数交给下表里对应的服务方法；业务检查、写库、发通知都在服务方法里。
 
 ```ts
-// src/protocol.ts 定义 SessionSummary、Turn、Item、SessionContent、DraftTarget，字段见“会话”页
+// src/protocol.ts 定义 SessionSummary、Turn、Item、SessionContent、DraftTarget、ForkCut，字段见“会话”页
 import type { ModelId, ProjectId, SessionId, TurnId } from "@sokami/contracts";
 import type { ReasoningLevel } from "@sokami/host-models/protocol";
 import type { ConnectionId } from "@sokami/host-rpc";
@@ -22,6 +22,7 @@ interface SessionService {
   create(input: { projectId: ProjectId | null; modelId: ModelId; reasoning: ReasoningLevel }): SessionSummary;
   rename(sessionId: SessionId, title: string): SessionSummary;
   setModel(sessionId: SessionId, modelId: ModelId, reasoning: ReasoningLevel): SessionSummary;
+  fork(sessionId: SessionId, turnId: TurnId, cut: ForkCut): SessionSummary;
   delete(sessionId: SessionId): Promise<void>;
 
   // 会话内容
@@ -45,6 +46,7 @@ interface SessionService {
 | `create(input)` | `session/create` | 新建一个没有轮次的会话，返回它的摘要：标题为空串，`lastTurn` 为 `null` | `project.not_found`：`projectId` 不为 `null`，而 `ctx.projects.get()` 返回 `undefined` 或带 `removedAt` 的记录。`model.not_found`：`ctx.models.getModel()` 返回 `undefined`。`-32602`：`reasoning` 不是 `off`，也不在该模型的 `reasoningLevels` 里 | 一个事务：追加 `session.created`（`seq` 为 1），插入摘要行。通知 `session/updated` |
 | `rename(sessionId, title)` | `session/rename` | 改标题。`title` 是 schema 去掉首尾空白之后的值；与当前标题相同时不写库，原样返回摘要 | `session.not_found` | 标题变了时：追加 `session.renamed`（`source` 为 `user`），更新摘要的 `title`，通知 `session/updated`。此后这个会话不再自动生成标题 |
 | `setModel(sessionId, modelId, reasoning)` | `session/setModel` | 改会话选定的模型与思考强度。两项都没变时不写库，原样返回摘要。轮次运行中可以调用，进行中的请求不受影响 | `session.not_found`；`model.not_found`；`-32602`（同 `create`） | 有变化时：追加 `session.model_changed`，更新摘要，通知 `session/updated` |
+| `fork(sessionId, turnId, cut)` | `session/fork` | 在一个轮次处分叉出一个新会话，返回新会话的摘要。过程见[分叉](#分叉) | `session.not_found`；`turn.not_found`；`turn.not_ended`：`cut` 为 `after` 而这个轮次还没有结束 | 一个事务：把来源的事件复制到新会话名下，追加 `session.forked` 以及带过来的标题与选择，插入摘要行，`cut` 为 `before` 时写入草稿。通知 `session/updated`（新会话）。来源的行不变 |
 | `delete(sessionId)` | `session/delete` | 删除会话的全部数据，过程见[删除](#删除)。兑现时数据已经删除、通知已经发出 | `session.not_found`；结束事务或删除事务失败时以那个错误拒绝 | 停止运行中的轮次与标题请求；一个事务删除事件、摘要、草稿；通知 `session/removed`；清掉这个 `topic` 上的订阅 |
 | `subscribe(connection, sessionId, afterSeq?)` | `session/subscribe` | 让这条连接订阅 `topic` `session:<会话 ID>`，返回[会话内容](#会话内容的读出) | `session.not_found`；`-32602`：`afterSeq` 大于这个会话最后一条事件的 `seq`。失败时不登记订阅 | `ctx.rpc.subscribe(connection, topic)`。不写库，不发通知 |
 | `unsubscribe(connection, sessionId)` | `session/unsubscribe` | 取消订阅。连接没有订阅它、会话已经不存在时也成功 | 不失败 | `ctx.rpc.unsubscribe(connection, topic)` |
@@ -61,7 +63,7 @@ interface SessionService {
 - 调用方的错误（思考强度不被模型支持、`afterSeq` 超出范围）抛 `@sokami/rpc` 的 `RpcError(RPC_CODE.invalidParams, "Invalid params", { issues })`。`toRpcError` 把 `RpcError` 原样作为响应（[错误的编解码](../../../packages/rpc/README.md#错误的编解码)），所以响应是 `-32602`。`issues` 只有一项 `{ path, message }`，`path` 是 `reasoning` 或 `afterSeq`，不带字段的值。
 - 写库都在 `ctx.storage.transaction()` 里。本插件的 RPC 通知由服务方法自己在事务提交之后直接发出，提交与通知在同一个同步步骤里；失败的操作不写库、不发通知。
 - 没有方法接受 `AbortSignal`，RPC 的处理函数不理会 `call.signal`：对这些请求发 `$/cancelRequest` 没有效果，请求照常做完并返回正常的结果（[取消](../../../docs/subsystems/protocol.md#取消)）。停止一个轮次用 `interruptTurn()`。
-- 时间取 `Date.now()`，一个事务只取一次：同一个事务追加的事件 `created_at` 相同。
+- 时间取 `Date.now()`，一个事务只取一次：同一个事务追加的事件 `created_at` 相同。分叉复制来的事件不算追加，保留各自原来的时间。
 - 本插件不发进程内事件，也不监听 `models` 的任何事件：模型是否可用，在发送时经 `ctx.models.getModel()` 现查。
 
 ### 摘要的读出
@@ -80,6 +82,7 @@ interface SessionService {
 - `seq` 是这个会话最后一条事件的序号。
 - 不带 `afterSeq` 时 `turns` 是全部轮次；带 `afterSeq` 时只留下有序号大于它的事件的轮次，以及运行中的轮次。每个轮次都带着它的全部条目。
 - 运行中的轮次的助手消息条目取自内存（[运行中的轮次](#运行中的轮次)）：`blocks` 是到此刻为止折叠出的内容，没有 `completedAt`、`outcome`。
+- 会话有 `session.forked` 事件时带 `forkedFrom`：最后一条的 `body.from`，加上 `inheritedTurns`，即这条事件之前开始的轮次数。带不带 `afterSeq` 它都在，值相同。
 - 读出事件时按事件类型校验一次 `body`（schema 在 `src/events.ts`，标注成对应的事件类型；`output` 标注成 `@sokami/host-models/protocol` 的 `AssistantOutput`）。遇到不认识的类型或不合结构的 `body` 时抛 `Error`（`Session <会话 ID>: invalid event at seq <序号>`），请求以 `-32603` 结束，不跳过这条事件。
 - v0.1 不合并增量（见[接收与结束](#接收与结束)），所以读出状态时没有尚未发出的增量，[订阅](../../../docs/subsystems/sessions.md#订阅)里“先发出尚未发出的增量”这一步在这里是空的。
 
@@ -165,11 +168,28 @@ interface RunningTurn {
 
 第 3 到第 5 步在同一个同步步骤里。
 
+### 分叉
+
+`fork(sessionId, turnId, cut)` 在一个同步步骤里完成下面五步，语义见[分叉](../../../docs/subsystems/sessions.md#分叉)。
+
+1. 检查并定下切点。摘要行不存在：`session.not_found`。按主键读出这个会话的全部事件，交给 `src/fork.ts` 的 `planFork()`（事件列表的纯函数）：没有 `turn_id` 等于 `turnId` 的 `turn.started`：`turn.not_found`；`cut` 为 `after` 而这个轮次没有 `turn.completed`：`turn.not_ended`。
+2. 切点 `throughSeq` 是新会话带走的最后一条事件的序号。`after`：这个轮次的 `turn.completed` 的序号。`before`：沿 `retryOf` 找到重试链上最早的那个轮次，取它的 `turn.started` 的序号减一；草稿是 `turnId` 这个轮次的 `user.message` 的 `text`，原样。
+3. 来源现在的标题、模型与思考强度取自第 1 步读出的摘要行；另查它有没有 `source` 为 `user` 的 `session.renamed`。取 `now`，用 `newId("ses", now)` 生成新会话的 ID。
+4. 分叉事务（`src/store.ts` 的 `fork()`），依次：把来源里序号不大于 `throughSeq` 的事件写到新会话名下，`seq`、`type`、`turn_id`、`created_at`、`body_json` 都不变（一条 `INSERT … SELECT`）；读出新会话的这些事件，折叠出复制来的摘要；追加 `session.forked`，`body.from` 是 `{ sessionId, turnId, cut }`；复制来的摘要有 `lastTurn`、而它的标题与来源的标题不同时，追加 `session.renamed`，`title` 是来源的标题，`source` 在来源有用户改名时为 `user`、否则为 `auto`，不带 `usage`；来源的 `model_id` 或 `reasoning` 与复制来的摘要不同时，追加 `session.model_changed`；插入摘要行；草稿非空时写入 `sessions_draft`（`kind` 为 `session`，`target_id` 是新会话的 ID）。
+5. 通知 `session/updated`（新会话的摘要），返回这份摘要。
+
+- 追加的事件从 `throughSeq + 1` 起编号，时间都是 `now`；摘要行按[从事件到摘要与内容](#从事件到摘要与内容)从复制来的摘要接着算，所以它与对新会话全部事件重算的结果相同。
+- 事务里任何一步失败，新会话不留下任何行，不发通知。
+- 不读也不改来源的运行状态。`before` 可以切在运行中的轮次上，来源照常运行。`after` 靠 `turn.completed` 判断轮次是否结束：运行中的轮次、结束事务失败后仍是 `running` 的轮次（[接收与结束](#接收与结束)）都没有这条事件，都被拒绝。
+- 不检查模型、思考强度是否还可用，也不检查工程是否在册：新会话与来源处在同样的状态，发送时照常检查。
+- 新会话没有运行中的轮次，也没有订阅；标题请求按它自己的事件判断（[自动标题](#自动标题)）。
+- `retryOf` 指向一个没有 `turn.started` 的轮次、轮次没有 `user.message`，都是事件日志损坏：抛 `Error`，请求以 `-32603` 结束。
+
 ### 自动标题
 
 条件、采用的规则和它不属于任何轮次这几点见[自动标题](../../../docs/subsystems/sessions.md#自动标题)。本插件的做法：
 
-1. 结束步骤里轮次以 `completed` 结束时，在同一个同步步骤里判断条件：清理函数还没有开始（[启动与卸载](#启动与卸载)）；配置 `autoTitle` 为真；这个会话没有 `title.requested` 事件；没有 `source` 为 `user` 的 `session.renamed` 事件。最后两条读出这个会话 `type` 为 `title.requested` 与 `session.renamed` 的事件来判断。
+1. 结束步骤里轮次以 `completed` 结束时，在同一个同步步骤里判断条件：清理函数还没有开始（[启动与卸载](#启动与卸载)）；配置 `autoTitle` 为真；这个会话没有 `title.requested` 事件，也没有 `source` 为 `auto` 的 `session.renamed` 事件；没有 `source` 为 `user` 的 `session.renamed` 事件。后三条读出这个会话 `type` 为 `title.requested` 与 `session.renamed` 的事件来判断，分叉复制来的和带过来的事件同样算数：带着自动标题分叉出来的会话没有自己的 `title.requested`，那条 `source` 为 `auto` 的 `session.renamed` 就是它“已经有过自动标题”的标记。
 2. 取模型：触发轮次的 `step.started` 记录的 `model.id`。`ctx.models.getModel()` 或它的 `getProvider()` 取不到时到此为止，不写事件；条件仍然成立，下一个以 `completed` 结束的轮次再判断一次。
 3. 构建请求并记录。`system` 是最新版本的[标题提示词](#标题请求)；`messages` 只有一条用户消息，文本是这个会话第一条 `user.message`（序号最小的那一条）的 `text` 按模板规定的长度截断：它与默认标题取的是同一条，提示词也是这样告诉模型的，不论触发轮次是第几个；`reasoning` 是 `off`；`maxOutputTokens` 取配置 `autoTitleMaxOutputTokens` 与模型的 `maxOutputTokens` 中较小的一个。一个事务追加 `title.requested`，然后调用 `ctx.models.stream()`，把它的 `AbortController` 记在 `Map<SessionId, AbortController>` 里。
 4. 消费流：只取 `end` 的 `output`，增量不折叠、不发通知。
@@ -189,7 +209,7 @@ interface RunningTurn {
 1. `ctx.storage.migrate("sessions", …)`，然后用 `ctx.storage.prepare()` 编译要用的语句。
 2. 补记被中断的轮次（[启动时补记](../../../docs/subsystems/sessions.md#启动时补记)）。查出 `last_turn_status` 为 `running` 的摘要行；对每一行开一个事务：这个轮次的 `step.started` 没有对应的 `assistant.message` 时追加一条，`itemId`、`stepId` 取自 `step.started`，`output` 为 `{ blocks: [], outcome: "interrupted" }`；追加 `turn.completed`（`interrupted`、`host_restarted`）；更新摘要行的 `last_turn_status`、`last_turn_interrupt_reason`，不动 `last_activity_at`。不发通知。补记了至少一个轮次时记一条 `info` 日志，带数量。
 3. 清理草稿：删除 `kind` 为 `new`、`target_id` 不是空串、而 `ctx.projects.get(target_id)` 返回 `undefined` 或带 `removedAt` 的记录的行。
-4. 构造服务，登记 `projects/removed` 的监听者、十二个 RPC 方法和清理函数。`apply` 返回后 `ctx.sessions` 出现。
+4. 构造服务，登记 `projects/removed` 的监听者、十三个 RPC 方法和清理函数。`apply` 返回后 `ctx.sessions` 出现。
 
 收尾写在一个清理函数里（`ctx.effect()` 登记），插件卸载时执行，语义见 [Host 正常退出](../../../docs/subsystems/sessions.md#host-正常退出)：
 
@@ -208,7 +228,7 @@ interface RunningTurn {
 
 ### 方法
 
-下表只列业务错误（`-32000`）的 `data.code`。十二个方法都不响应取消。
+下表只列业务错误（`-32000`）的 `data.code`。十三个方法都不响应取消。
 
 | 方法 | 调用方 | 参数 | 返回 | `data.code` | 引发的通知 | 响应取消 |
 |---|---|---|---|---|---|---|
@@ -216,8 +236,9 @@ interface RunningTurn {
 | `session/create` | 桌面 `composer` | `{ projectId: ProjectId \| null, modelId, reasoning }` | `{ session: SessionSummary }` | `project.not_found`、`model.not_found` | `session/updated` | 否 |
 | `session/rename` | 桌面 `sessions` | `{ sessionId, title }` | `{ session: SessionSummary }` | `session.not_found` | 标题变了时 `session/updated` | 否 |
 | `session/setModel` | 桌面 `models` | `{ sessionId, modelId, reasoning }` | `{ session: SessionSummary }` | `session.not_found`、`model.not_found` | 有变化时 `session/updated` | 否 |
+| `session/fork` | 桌面 `sessions` | `{ sessionId, turnId, cut }` | `{ session: SessionSummary }`，新会话的摘要 | `session.not_found`、`turn.not_found`、`turn.not_ended` | `session/updated`（新会话） | 否 |
 | `session/delete` | 桌面 `sessions` | `{ sessionId }` | `{}` | `session.not_found` | 有运行中的轮次时先是它的 `item/completed`、`turn/completed`、`session/updated`；最后 `session/removed` | 否 |
-| `session/subscribe` | 桌面 `sessions` | `{ sessionId, afterSeq? }` | `SessionContent`，即 `{ seq, turns: [{ turn, items }] }` | `session.not_found` | 无 | 否 |
+| `session/subscribe` | 桌面 `sessions` | `{ sessionId, afterSeq? }` | `SessionContent`，即 `{ seq, turns: [{ turn, items }], forkedFrom? }` | `session.not_found` | 无 | 否 |
 | `session/unsubscribe` | 桌面 `sessions` | `{ sessionId }` | `{}` | — | 无 | 否 |
 | `turn/start` | 桌面 `composer` | `{ sessionId, input: { text } }` | `{ turnId }` | `session.not_found`、`turn.already_running`、`turn.model_unavailable`、`turn.reasoning_unsupported` | [时序表](#一个轮次的时序)的全部通知，前五条先于响应 | 否 |
 | `turn/interrupt` | 桌面 `composer` | `{ sessionId, turnId }` | `{}` | `session.not_found`、`turn.not_found`、`turn.not_running` | 时序表的后三条，先于响应 | 否 |
@@ -241,6 +262,7 @@ interface RunningTurn {
 | `input.text` | 1 到 1048576 个 UTF-16 码元（`string.length`），并且去掉首尾空白后非空。原样保存，不去空白 |
 | `title` | 去掉首尾空白后 1 到 100 个 UTF-16 码元。进入处理函数的是去掉空白之后的值 |
 | `afterSeq` | 可省略；不小于 0 的整数 |
+| `cut` | `"after"` 或 `"before"` |
 | `target` | `{ kind: "session", sessionId }` 或 `{ kind: "new", projectId }` |
 | `text`（`draft/set`） | 0 到 1048576 个 UTF-16 码元 |
 
@@ -270,6 +292,7 @@ export type SessionErrorCode = (typeof SessionErrorCode)[keyof typeof SessionErr
 export const TurnErrorCode = {
   notFound: "turn.not_found",
   notRunning: "turn.not_running",
+  notEnded: "turn.not_ended",
   notLast: "turn.not_last",
   alreadyRunning: "turn.already_running",
   modelUnavailable: "turn.model_unavailable",
@@ -283,6 +306,7 @@ export type TurnErrorCode = (typeof TurnErrorCode)[keyof typeof TurnErrorCode];
 | `session.not_found` | 会话 ID 不存在 | `{ sessionId }` |
 | `turn.not_found` | 这个会话里没有这个轮次 | `{ sessionId, turnId }` |
 | `turn.not_running` | 轮次已经结束 | `{ sessionId, turnId }` |
+| `turn.not_ended` | 要在它之后分叉的轮次还没有结束 | `{ sessionId, turnId }` |
 | `turn.not_last` | 要重试的不是最后一个轮次 | `{ sessionId, turnId, lastTurnId }` |
 | `turn.already_running` | 会话有运行中的轮次 | `{ sessionId, turnId }`：运行中的那个轮次 |
 | `turn.model_unavailable` | 会话选定的模型或它的模型服务已不存在 | `{ sessionId, modelId }` |
@@ -360,8 +384,8 @@ CREATE TABLE sessions_summary (
   title                      TEXT NOT NULL,       -- 空串：还没有消息，也没改过名
   model_id                   TEXT NOT NULL,
   reasoning                  TEXT NOT NULL,       -- ReasoningLevel 的取值之一
-  created_at                 INTEGER NOT NULL,
-  last_activity_at           INTEGER NOT NULL,    -- 最后一条 turn.started 的时间；没有轮次时等于 created_at
+  created_at                 INTEGER NOT NULL,    -- session.created 的时间；分叉出来的会话是 session.forked 的时间
+  last_activity_at           INTEGER NOT NULL,    -- 最后一条 turn.started 或 session.forked 的时间；两者都没有时等于 created_at
   last_turn_id               TEXT,                -- 没有轮次为 NULL
   last_turn_status           TEXT CHECK (last_turn_status IN ('running', 'completed', 'interrupted', 'failed')),
   last_turn_interrupt_reason TEXT CHECK (last_turn_interrupt_reason IN ('user', 'host_shutdown', 'host_restarted'))
@@ -384,11 +408,13 @@ CREATE TABLE sessions_draft (
 
 ### 序号的分配
 
-追加事件只有一个入口：`src/store.ts` 的 `write(sessionId, now, fn)`。它开一个 `ctx.storage.transaction()`，把 `append` 交给 `fn`，事件与摘要行因此总在同一个事务里：
+事件只经 `src/store.ts` 的两个入口写入：`write(sessionId, now, fn)` 给一个会话追加它自己的事件，`fork(input, fn)` 建出一个分叉出来的会话。两者都开一个 `ctx.storage.transaction()`，把 `append` 交给 `fn`，事件与摘要行因此总在同一个事务里。`write()` 的三步：
 
 1. 取这个会话最后一条事件的序号：`SELECT seq FROM sessions_event WHERE session_id = ? ORDER BY seq DESC LIMIT 1`，没有行算 0；读出摘要行。
 2. `fn` 每调用一次 `append(event)` 插入一条，序号加一，`created_at` 都是 `now`。这条事件同时按[下一节](#从事件到摘要与内容)的“摘要行”一栏作用到摘要上。
 3. `fn` 返回后把摘要行整行写回（`INSERT … ON CONFLICT (session_id) DO UPDATE`）。
+
+`fork()` 先把来源里序号不大于切点的事件原样复制到新会话名下，再从切点的下一个序号起照第 2、3 步追加：起点是复制来的事件折叠出的摘要，它也交给 `fn`（[分叉](#分叉)）。新会话的序号因此同样从 1 起连续。
 
 事务回滚时插入一并回滚，所以序号没有空洞。连接只有一个、事务是同步的，先查后写之间不会有别的写入（[`transaction`](../storage/README.md#transaction)）。同一个事务里事件的顺序见[序号](../../../docs/subsystems/sessions.md#序号)。
 
@@ -401,6 +427,7 @@ CREATE TABLE sessions_draft (
 | `session.created` | 插入一行：`project_id`、`model_id`、`reasoning` 取自 `body`，`title` 为空串，`created_at` 与 `last_activity_at` 是事件的时间，`last_turn_*` 为 `NULL` | — |
 | `session.renamed` | `title` | — |
 | `session.model_changed` | `model_id`、`reasoning` | — |
+| `session.forked` | `created_at` 与 `last_activity_at` 是事件的时间 | `forkedFrom`：`body.from` 加上 `inheritedTurns`，即此前开始的轮次数 |
 | `title.requested` | 不变 | — |
 | `turn.started` | `last_turn_id`；`last_turn_status` 为 `running`；`last_turn_interrupt_reason` 为 `NULL`；`last_activity_at` 是事件的时间 | 新的轮次：`status` 为 `running`，`startedAt` 是事件的时间，有 `retryOf` 时带上 |
 | `user.message` | 此前没有 `user.message` 也没有 `session.renamed` 时，`title` 为默认标题 | 用户消息条目：`startedAt`、`completedAt` 都是事件的时间 |
@@ -416,7 +443,7 @@ CREATE TABLE sessions_draft (
 | `{ kind: "new", projectId }`，`projectId` 不为 `null` | `new` | 工程 ID |
 | `{ kind: "new", projectId: null }` | `new` | 空串 |
 
-`setDraft()` 的 `text` 非空时写入：`INSERT … ON CONFLICT (kind, target_id) DO UPDATE SET text = excluded.text`；是空串时删除这一行。草稿被删除的三个时机：`setDraft()` 传空串；`delete()` 的删除事务；工程被移除（监听者，以及启动时的清理）。规则见[草稿](../../../docs/subsystems/sessions.md#草稿)。
+`setDraft()` 的 `text` 非空时写入：`INSERT … ON CONFLICT (kind, target_id) DO UPDATE SET text = excluded.text`；是空串时删除这一行。`setDraft()` 之外只有一处写这张表：`fork()` 以 `before` 分叉时，在分叉事务里写入新会话的草稿。草稿被删除的三个时机：`setDraft()` 传空串；`delete()` 的删除事务；工程被移除（监听者，以及启动时的清理）。规则见[草稿](../../../docs/subsystems/sessions.md#草稿)。
 
 ### 内存里的状态与释放
 
@@ -453,7 +480,8 @@ export const Config = z.strictObject({
 
 纯逻辑各有针对性测试，不建 Cordis 上下文，时间作为参数传入（[测试](../../../docs/testing.md)）：
 
-- 折叠事件：每种事件对摘要与内容的作用；带 `afterSeq` 时只留下有变化的轮次；不认识的类型、不合结构的 `body` 报错并带上会话 ID 与序号。
+- 折叠事件：每种事件对摘要与内容的作用；`session.forked` 只改摘要的两个时间，内容里的 `forkedFrom` 取最后一条；带 `afterSeq` 时只留下有变化的轮次；不认识的类型、不合结构的 `body` 报错并带上会话 ID 与序号。
+- 分叉的切点：`after` 取轮次的 `turn.completed`，失败和被停止的轮次算已结束，运行中的被拒绝；`before` 取重试链上最早一次之前，草稿是那条消息的原文；不属于这个会话的轮次找不到；`retryOf` 指向没有开始过的轮次时报错。
 - 构建请求：历史的选取；重试链上的轮次全部不进上下文；没有非空白正文块的助手消息被跳过后出现相邻的两条用户消息；从一条 `step.started` 和它之前的事件重建出的 `ModelRequest` 与发送时的逐字相同。
 - 提示词：有工程、没有工程两种渲染结果；每个版本的模板文字各有一份固定的期望值。
 - 标题：默认标题的空白压缩与 30 个字素；归一化的每一步；全是空白时得到空串。
@@ -463,8 +491,8 @@ export const Config = z.strictObject({
 - 假的 `rpc` 记下 `method()` 登记的 schema 与处理函数，并按先后记下 `notify`、`notifyTopic`、`subscribe`、`unsubscribe`、`clearTopic` 的每次调用。处理函数抛出的 `SokamiError`、`RpcError` 由测试直接断言。
 - 假的 `models` 是一个以 `models` 为名的服务，只有三个方法。`getModel()`、`getProvider()` 从测试填好的两张表里取。`stream(request, signal)` 记下 `request` 与 `signal`，返回一个由测试控制的异步可迭代对象：测试调用 `push(event)` 才产出一个流事件，包括 `end`。它不自己响应中止，所以“中止之后给出 `interrupted`”“中止与自然结束同时发生”“流不给 `end` 就结束”都由测试安排。
 - 在 `ctx.models` 这个边界上替换的理由：这些测试要逐个安排流事件与中止、订阅、结束事务之间的先后，还要构造 `ctx.models` 违反契约的情况。真实的 `models` 加上接在 pi-ai 的 faux 入口上的真实适配器（`@sokami/host-model-pi-ai/testing` 的 `createFauxAdapter()`，[替身](../../../docs/testing.md#替身)）另有一个测试，只走三条：一次带思考与正文的流式回复、一次中止、一次请求失败，确认本插件与真实的流事件转换对得上。
-- 覆盖的行为：发送事务的三条事件序号相邻，前五条通知先于返回；各错误码与检查的先后；流式中途订阅拿到已收到的块；结束事务与后三条通知；停止（等待、原因 `user`、两次并发、与自然结束同时发生、`turn.not_running`）；结束事务失败后经 `interruptTurn()` 重做；重试（`retryOf`、`turn.not_last`、上下文不含被取代的轮次）；删除运行中的会话时通知的先后与订阅的清理；启动时的补记不发通知、不动 `last_activity_at`；清理函数以 `host_shutdown` 结束轮次并等到落库，清理期间自然完成的轮次不发起标题请求；自动标题的触发条件、采用与丢弃、每个会话只发一次，请求里的文本是会话的第一条用户消息（第一个轮次失败、第二个轮次完成时也是），两个事务各自失败时的结果；`projects/removed` 之后的 `session/updated` 与草稿的删除；草稿的读写与校验。
-- 摘要行与序号另有一条贯穿的测试：一个会话依次经过全部九种事件（完成、失败、被用户停止的轮次，标题请求与自动标题，改名，换模型，重试）、一次中途回滚的结束事务、一次卸载和一次被强行结束的 Host，每一步之后断言摘要行等于 `foldSummary()` 对库里全部事件算出的结果，序号从 1 起连续。被强行结束的 Host 留下的磁盘状态由复制得到：轮次运行中把 `sokami.db` 和 `sokami.db-wal` 复制到另一个目录，再在那里启动一次。事件类型的清单在测试里按类型写全，新增事件类型时不补进这条测试就通不过类型检查。
+- 覆盖的行为：发送事务的三条事件序号相邻，前五条通知先于返回；各错误码与检查的先后；流式中途订阅拿到已收到的块；结束事务与后三条通知；停止（等待、原因 `user`、两次并发、与自然结束同时发生、`turn.not_running`）；结束事务失败后经 `interruptTurn()` 重做；重试（`retryOf`、`turn.not_last`、上下文不含被取代的轮次）；删除运行中的会话时通知的先后与订阅的清理；启动时的补记不发通知、不动 `last_activity_at`；清理函数以 `host_shutdown` 结束轮次并等到落库，清理期间自然完成的轮次不发起标题请求；自动标题的触发条件、采用与丢弃、每个会话只发一次，请求里的文本是会话的第一条用户消息（第一个轮次失败、第二个轮次完成时也是），两个事务各自失败时的结果；`projects/removed` 之后的 `session/updated` 与草稿的删除；草稿的读写与校验；分叉（复制来的事件与来源逐字段相同，`session.forked` 与新会话的摘要，来源的事件与摘要行不变，新会话接着发送时的上下文，`before` 的草稿与重试链，切在第一条消息之前，带过来的标题与选择，带着自动标题的分叉不再请求标题，分叉的分叉与来源被删除之后，检查的先后，事务中途失败时不留下任何行）。
+- 摘要行与序号另有一条贯穿的测试：一个会话和它中途分出去的一个分叉合起来经过全部十种事件（完成、失败、被用户停止的轮次，标题请求与自动标题，改名，换模型，重试，分叉以及分叉里的一个轮次），会话自己还经过一次中途回滚的结束事务、一次卸载和一次被强行结束的 Host，每一步之后断言摘要行等于 `foldSummary()` 对库里全部事件算出的结果，序号从 1 起连续。被强行结束的 Host 留下的磁盘状态由复制得到：轮次运行中把 `sokami.db` 和 `sokami.db-wal` 复制到另一个目录，再在那里启动一次。事件类型的清单在测试里按类型写全，新增事件类型时不补进这条测试就通不过类型检查。
 
 界面上的表现由人工操作检查，不在这里测。
 
@@ -478,6 +506,8 @@ export const Config = z.strictObject({
 | `messages` 里的用户消息 | `{ role: "user", text }` | `user.message` 的 `text` |
 | `messages` 里的助手消息 | `{ role: "assistant", output, source }` | `assistant.message` 的 `output`；`source` 是 `stepId` 相同的那条 `step.started` 的 `provider.id` 与 `model.modelId` |
 | `modelId`、`reasoning`、`maxOutputTokens` | 这次请求的模型、思考强度、输出上限 | `step.started` 的 `model.id`、`reasoning`、`maxOutputTokens` |
+
+分叉出来的会话按同一张表从它自己的事件重建：复制来的 `user.message`、`step.started`、`assistant.message` 就是它的事件。`session.forked` 不是模型可见内容。
 
 ### 系统提示词
 
@@ -530,7 +560,9 @@ You write titles for conversations in Sokami, a desktop AI assistant app. The us
 - 每次发送、重试、订阅都读出并折叠这个会话的全部事件，内存里不缓存已落库的内容。会话很长时这几个操作的耗时随之增长：一万条事件、17.7 MB 正文的会话每次约 0.12 到 0.15 秒（[会话事件存 SQLite](../../../.agents/notes/implemented/architecture/2026-11-16-session-events-in-sqlite.md#验证)）。订阅的响应不分页。
 - 不合并 `item/delta`：模型每给出一段增量，每个订阅的连接收到一条通知。
 - 不压缩上下文，不估算长度；输入超过模型容量时轮次以 `model.context_overflow` 失败。
-- 轮次运行期间不能发送第二条消息；只能重试最后一个轮次，不能编辑更早的消息或从中间分叉。
+- 轮次运行期间不能发送第二条消息；只能重试最后一个轮次。改写更早的消息、从中间另走一条路，都经[分叉](#分叉)成一个新会话来做：会话之内没有分支。
+- 分叉复制事件：新会话与来源各存一份，分叉一个很长的会话要复制它的全部正文；一次分叉把来源的事件读一遍、把复制来的再读一遍。
+- `forkedFrom.sessionId` 不随来源被删除而变：来源删除之后它指向一个不存在的会话。
 - 会话创建后不能改属另一个工程。
 - 删除会话不可恢复。
 - 草稿没有通知：另一个窗口要到下一次 `draft/get` 才看到。
