@@ -21,6 +21,7 @@
     "rules": {
       "preset": "recommended",
       "correctness": {
+        "useImportExtensions": "error",
         "noUndeclaredDependencies": {
           "level": "error",
           "options": {

@@ -1,0 +1,948 @@
+// Tests for what the desktop plugin `composer` does without React: the send button's state, the flows of
+// sending and stopping, drafts, moving between places, the wording of errors and the view store.
+
+import assert from "node:assert/strict";
+import { mock, test } from "node:test";
+import { type ModelId, newId, type ProjectId, type SessionId, type TurnId } from "@sokami/contracts";
+import type { ModelsStatus, ResolvedSelection } from "@sokami/desktop-models";
+import type { CurrentState, Target, TurnView } from "@sokami/desktop-sessions";
+import type { Model } from "@sokami/host-models/protocol";
+import { CONNECTION_CLOSED, RPC_CODE, RpcError } from "@sokami/rpc";
+import { createDrafts, DRAFT_DEBOUNCE_MS } from "./draft.ts";
+import { errorText, sendError, stopError } from "./errors.ts";
+import { zhCN } from "./locales/zh-CN.ts";
+import { createComposerFlow } from "./send.ts";
+import { contentReady, runningTurn, type SendStateInput, sendState, textToSend, waitsForReply } from "./send-state.ts";
+import { createComposerViewStore, placeKey, samePlace } from "./view-store.ts";
+
+const MODEL_ID: ModelId = newId("mdl");
+const MODEL: Model = {
+  id: MODEL_ID,
+  providerId: newId("mpr"),
+  modelId: "upstream-1",
+  name: "Model One",
+  contextWindow: 100_000,
+  maxOutputTokens: 4096,
+  reasoningLevels: [],
+  input: ["text"],
+  revision: "r1",
+  createdAt: 1,
+  updatedAt: 1,
+};
+const OK: ResolvedSelection = { state: "ok", model: MODEL, reasoning: "off" };
+
+function failure(code: string): RpcError {
+  return new RpcError(RPC_CODE.application, `failed with ${code}`, { code });
+}
+const disconnected = (): RpcError => failure(CONNECTION_CLOSED);
+
+function turn(status: TurnView["status"], id: TurnId = newId("trn")): TurnView {
+  return { id, status, startedAt: 1, superseded: false, itemIds: [] };
+}
+
+function sessionState(sessionId: SessionId, turns: TurnView[] = [], status: "loading" | "ready" | "error" = "ready") {
+  return {
+    current: { kind: "session", sessionId },
+    view: { sessionId, status, error: null, seq: 1, turns },
+  } satisfies CurrentState;
+}
+
+function newState(projectId: ProjectId | null = null): CurrentState {
+  return { current: { kind: "new", projectId }, view: null };
+}
+
+interface Pending {
+  method: string;
+  params: unknown;
+  resolve(value: unknown): void;
+  reject(error: unknown): void;
+}
+
+/** The flows over fakes of the Host, `ctx.sessions` and `ctx.models`. Requests wait until a test answers them. */
+function setup() {
+  const pending: Pending[] = [];
+  const sent: { method: string; params: unknown }[] = [];
+  const warnings: { message: string; fields: Record<string, unknown> }[] = [];
+  const opened: SessionId[] = [];
+  const store = createComposerViewStore();
+  const env = {
+    current: newState() as CurrentState,
+    connected: true,
+    inWorkbench: true,
+    modelsStatus: "ready" as ModelsStatus,
+    selection: OK as ResolvedSelection,
+    defaultSelection: { modelId: MODEL_ID, reasoning: "off" } as { modelId: ModelId; reasoning: "off" } | null,
+    /** What `open()` does to the current place. */
+    openMoves: true,
+  };
+  const request = (method: string, params: unknown): Promise<never> => {
+    sent.push({ method, params });
+    return new Promise((resolve, reject) => {
+      pending.push({ method, params, resolve: resolve as (value: unknown) => void, reject });
+    });
+  };
+  const drafts = createDrafts({
+    request,
+    store,
+    setTimeout: (callback, ms) => setTimeout(callback, ms),
+    clearTimeout: (timer) => clearTimeout(timer),
+    logWarn: (message, fields) => void warnings.push({ message, fields }),
+  });
+  let place: Target | null = null;
+  const flow = createComposerFlow({
+    request,
+    store,
+    drafts,
+    current: () => env.current,
+    open: (sessionId) => {
+      opened.push(sessionId);
+      if (env.openMoves) go(sessionState(sessionId));
+    },
+    connected: () => env.connected,
+    inWorkbench: () => env.inWorkbench,
+    modelsStatus: () => env.modelsStatus,
+    selectionFor: () => env.selection,
+    defaultSelection: () => env.defaultSelection,
+  });
+  /** Changes the current place the way `ctx.sessions` reports it. */
+  function go(state: CurrentState): void {
+    env.current = state;
+    const from = place;
+    place = state.current;
+    flow.placeChanged(from, state.current);
+  }
+  /** Takes the oldest pending request of `method` out of the queue, for the test to answer. */
+  const take = (method: string): Pending => {
+    const index = pending.findIndex((request) => request.method === method);
+    const [request] = index === -1 ? [] : pending.splice(index, 1);
+    assert.ok(request !== undefined, `no pending ${method}; pending: ${pending.map((p) => p.method).join(", ")}`);
+    return request;
+  };
+  const settle = async (): Promise<void> => {
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+  };
+  /** Enters a place and answers its `draft/get`. */
+  const enter = async (state: CurrentState, draft = ""): Promise<void> => {
+    go(state);
+    take("draft/get").resolve({ text: draft });
+    await settle();
+  };
+  const placeOf = (target: Target) => store.getSnapshot().places[placeKey(target)];
+  const type = (text: string): void => {
+    assert.ok(env.current.current !== null);
+    drafts.change(env.current.current, text, false);
+  };
+  return { store, drafts, flow, env, pending, sent, warnings, opened, go, take, settle, enter, placeOf, type };
+}
+
+function input(change: Partial<SendStateInput> = {}): SendStateInput {
+  return {
+    place: { text: "hello", sending: false, stopping: null },
+    connected: true,
+    running: null,
+    contentReady: true,
+    modelsStatus: "ready",
+    selection: OK,
+    ...change,
+  };
+}
+
+test("what is sent loses blank lines around it and trailing whitespace, nothing in between", () => {
+  assert.equal(textToSend("\n  \n  first\n\n    indented  \n\n \n"), "  first\n\n    indented");
+  assert.equal(textToSend("one line   "), "one line");
+  assert.equal(textToSend("  leading spaces stay"), "  leading spaces stay");
+  assert.equal(textToSend(" \n\t\n  "), "");
+  assert.equal(textToSend(""), "");
+});
+
+test("the send button: every row of the table", () => {
+  const turnId: TurnId = newId("trn");
+  assert.deepEqual(sendState(input({ connected: false })), {
+    kind: "unavailable",
+    reason: "composer.send.disconnected",
+  });
+  assert.deepEqual(sendState(input({ running: turnId, place: { text: "", sending: false, stopping: turnId } })), {
+    kind: "stopping",
+  });
+  assert.deepEqual(sendState(input({ running: turnId })), { kind: "stop" });
+  assert.deepEqual(sendState(input({ place: { text: "x", sending: true, stopping: null } })), { kind: "sending" });
+  assert.deepEqual(sendState(input({ contentReady: false })), { kind: "unavailable", reason: null });
+  assert.deepEqual(sendState(input({ modelsStatus: "loading" })), { kind: "unavailable", reason: null });
+  assert.deepEqual(sendState(input({ modelsStatus: "error" })), {
+    kind: "unavailable",
+    reason: "composer.send.modelsFailed",
+  });
+  assert.deepEqual(sendState(input({ selection: { state: "none" } })), {
+    kind: "unavailable",
+    reason: "composer.send.noModel",
+  });
+  assert.deepEqual(sendState(input({ selection: { state: "model_missing", reasoning: "off" } })), {
+    kind: "unavailable",
+    reason: "composer.send.modelMissing",
+  });
+  assert.deepEqual(
+    sendState(input({ selection: { state: "reasoning_unsupported", model: MODEL, reasoning: "high" } })),
+    {
+      kind: "unavailable",
+      reason: "composer.send.reasoningUnsupported",
+    },
+  );
+  assert.deepEqual(sendState(input({ place: { text: " \n ", sending: false, stopping: null } })), {
+    kind: "unavailable",
+    reason: null,
+  });
+  assert.deepEqual(sendState(input({ place: undefined })), { kind: "unavailable", reason: null });
+  assert.deepEqual(sendState(input()), { kind: "send" });
+  // Every reason has its words.
+  for (const key of [
+    "composer.send.disconnected",
+    "composer.send.modelsFailed",
+    "composer.send.noModel",
+    "composer.send.modelMissing",
+    "composer.send.reasoningUnsupported",
+  ] as const) {
+    assert.ok(zhCN[key].length > 0);
+  }
+});
+
+test("the send button: the earlier row wins when several apply", () => {
+  const turnId: TurnId = newId("trn");
+  const everything = input({
+    connected: false,
+    running: turnId,
+    place: { text: "", sending: true, stopping: turnId },
+    contentReady: false,
+    modelsStatus: "error",
+    selection: { state: "none" },
+  });
+  // The lost connection comes before everything else.
+  assert.equal(sendState(everything).kind, "unavailable");
+  assert.deepEqual(sendState(everything), { kind: "unavailable", reason: "composer.send.disconnected" });
+  // Stopping before running.
+  assert.equal(sendState({ ...everything, connected: true }).kind, "stopping");
+  // Running before a send under way, an unusable model and an empty text area.
+  assert.equal(
+    sendState({ ...everything, connected: true, place: { text: "", sending: true, stopping: null } }).kind,
+    "stop",
+  );
+  // A stale "stopping" of an earlier turn does not make the next turn look as if it were being stopped.
+  assert.equal(
+    sendState(input({ running: turnId, place: { text: "", sending: false, stopping: newId("trn") } })).kind,
+    "stop",
+  );
+  // A send under way before the model and the text.
+  assert.equal(
+    sendState({ ...everything, connected: true, running: null, place: { text: "", sending: true, stopping: null } })
+      .kind,
+    "sending",
+  );
+
+  // "A reply has to end first" needs a running turn, text and a connection.
+  assert.equal(waitsForReply(input({ running: turnId })), true);
+  assert.equal(waitsForReply(input({ running: turnId, place: { text: " ", sending: false, stopping: null } })), false);
+  assert.equal(waitsForReply(input()), false);
+  assert.equal(waitsForReply(input({ running: turnId, connected: false })), false);
+});
+
+test("whether a turn runs and whether the content is there are read from the current session", () => {
+  const sessionId: SessionId = newId("ses");
+  const other: SessionId = newId("ses");
+  const target: Target = { kind: "session", sessionId };
+  const live = turn("running");
+  assert.equal(runningTurn(target, sessionState(sessionId, [turn("completed"), live])), live.id);
+  assert.equal(runningTurn(target, sessionState(sessionId, [live, turn("completed")])), null);
+  assert.equal(runningTurn(target, sessionState(sessionId, [])), null);
+  // The content of another session says nothing about this one.
+  assert.equal(runningTurn(target, sessionState(other, [live])), null);
+  assert.equal(runningTurn({ kind: "new", projectId: null }, sessionState(sessionId, [live])), null);
+
+  assert.equal(contentReady(target, sessionState(sessionId)), true);
+  assert.equal(contentReady(target, sessionState(sessionId, [], "loading")), false);
+  assert.equal(contentReady(target, sessionState(sessionId, [], "error")), false);
+  assert.equal(contentReady(target, { current: target, view: null }), false);
+  assert.equal(contentReady(target, sessionState(other)), false);
+  assert.equal(contentReady({ kind: "new", projectId: null }, newState()), true);
+});
+
+test("the wording of failed sends and stops", () => {
+  assert.deepEqual(sendError(failure("turn.already_running")), {
+    message: "composer.error.alreadyRunning",
+    details: null,
+  });
+  assert.deepEqual(sendError(failure("session.not_found")), {
+    message: "composer.error.sessionNotFound",
+    details: null,
+  });
+  assert.deepEqual(sendError(failure("project.not_found")), {
+    message: "composer.error.projectNotFound",
+    details: null,
+  });
+  assert.equal(sendError(failure("turn.model_unavailable")).message, "composer.error.modelUnavailable");
+  assert.equal(sendError(failure("model.not_found")).message, "composer.error.modelUnavailable");
+  assert.equal(sendError(failure("turn.reasoning_unsupported")).message, "composer.error.reasoningUnsupported");
+
+  const rejected = new RpcError(RPC_CODE.invalidParams, "Invalid params", {
+    issues: [{ path: "input.text", message: "too long" }],
+  });
+  const invalid = sendError(rejected);
+  assert.equal(invalid.message, "composer.error.invalid");
+  assert.match(invalid.details ?? "", /input\.text: too long/);
+
+  const other = sendError(failure("storage.failed"));
+  assert.equal(other.message, "composer.error.failed");
+  assert.equal(other.details, "storage.failed: failed with storage.failed");
+  assert.equal(sendError(new Error("boom")).details, "boom");
+
+  assert.deepEqual(stopError(failure("turn.not_found")), {
+    message: "composer.error.stopFailed",
+    details: "turn.not_found: failed with turn.not_found",
+  });
+  assert.equal(errorText("plain"), "plain");
+});
+
+test("the view store keeps each place apart and tells nobody when nothing changes", () => {
+  const store = createComposerViewStore();
+  const { actions } = store;
+  let notified = 0;
+  store.subscribe(() => {
+    notified += 1;
+  });
+  const sessionId: SessionId = newId("ses");
+  const projectId: ProjectId = newId("prj");
+  const a: Target = { kind: "session", sessionId };
+  const b: Target = { kind: "new", projectId };
+  const none: Target = { kind: "new", projectId: null };
+  assert.notEqual(placeKey(b), placeKey(none));
+  assert.equal(samePlace(a, { kind: "session", sessionId }), true);
+  assert.equal(samePlace(a, b), false);
+  assert.equal(samePlace(null, null), true);
+  assert.equal(samePlace(a, null), false);
+
+  // A place that was never entered is not written to.
+  actions.setText(placeKey(a), "lost");
+  assert.equal(notified, 0);
+  actions.ensure(a);
+  actions.ensure(a);
+  actions.ensure(b);
+  assert.equal(notified, 2);
+
+  actions.setText(placeKey(a), "typed");
+  actions.setText(placeKey(a), "typed");
+  assert.equal(notified, 3);
+  // The draft arrives after typing: it goes in front, once.
+  actions.draftLoaded(placeKey(a), "draft ");
+  actions.draftLoaded(placeKey(a), "again ");
+  assert.equal(notified, 4);
+  const place = store.getSnapshot().places[placeKey(a)];
+  assert.equal(place?.text, "draft typed");
+  assert.equal(place?.saved, "draft ");
+  assert.equal(place?.loaded, true);
+  assert.equal(store.getSnapshot().places[placeKey(b)]?.text, "");
+
+  const error = { message: "composer.error.failed", details: "x" } as const;
+  actions.setError(placeKey(a), error);
+  actions.setError(placeKey(a), { ...error });
+  actions.setSending(placeKey(a), false);
+  actions.setStopping(placeKey(a), null);
+  actions.setSaving(placeKey(a), false);
+  assert.equal(notified, 5);
+
+  // A new session takes over the text and the send of the place it was created from.
+  actions.setText(placeKey(b), "first message");
+  actions.setSending(placeKey(b), true);
+  const created: Target = { kind: "session", sessionId: newId("ses") };
+  actions.adopt(placeKey(b), created);
+  assert.deepEqual(
+    { ...store.getSnapshot().places[placeKey(created)] },
+    {
+      target: created,
+      text: "first message",
+      saved: "",
+      loaded: true,
+      saving: false,
+      sending: true,
+      stopping: null,
+      error: null,
+    },
+  );
+  assert.equal(store.getSnapshot().places[placeKey(b)]?.text, "");
+  assert.equal(store.getSnapshot().places[placeKey(b)]?.sending, false);
+  actions.sent(placeKey(created));
+  assert.equal(store.getSnapshot().places[placeKey(created)]?.text, "");
+  assert.equal(store.getSnapshot().places[placeKey(created)]?.sending, false);
+
+  const before = notified;
+  actions.drop(placeKey(a));
+  actions.drop(placeKey(a));
+  assert.equal(notified, before + 1);
+  assert.equal(store.getSnapshot().places[placeKey(a)], undefined);
+  actions.requestFocus();
+  assert.equal(store.getSnapshot().focusRequests, 1);
+});
+
+test("sending in a session: accepted, the text and the draft are cleared and the last error goes", async () => {
+  const h = setup();
+  const sessionId: SessionId = newId("ses");
+  const target: Target = { kind: "session", sessionId };
+  await h.enter(sessionState(sessionId), "saved draft");
+  assert.equal(h.placeOf(target)?.text, "saved draft");
+  h.store.actions.setError(placeKey(target), { message: "composer.error.failed", details: null });
+  h.type("\n  the question  \n\n");
+  assert.equal(h.flow.sendEnabled(), true);
+
+  const sending = h.flow.send();
+  assert.equal(h.placeOf(target)?.sending, true);
+  assert.equal(h.placeOf(target)?.error, null);
+  assert.equal(h.flow.sendEnabled(), false, "nothing is sent twice");
+  await h.flow.send();
+  const start = h.take("turn/start");
+  assert.deepEqual(start.params, { sessionId, input: { text: "  the question" } });
+  assert.equal(h.pending.length, 0, "the scheduled draft save was cancelled");
+  start.resolve({ turnId: newId("trn") });
+  await sending;
+
+  assert.equal(h.placeOf(target)?.text, "");
+  assert.equal(h.placeOf(target)?.sending, false);
+  // The Host still has the old draft: it is emptied.
+  assert.deepEqual(h.take("draft/set").params, { target, text: "" });
+});
+
+test("sending in a session: a failure keeps the text as the draft and shows the error; a lost connection shows none", async () => {
+  const h = setup();
+  const sessionId: SessionId = newId("ses");
+  const target: Target = { kind: "session", sessionId };
+  await h.enter(sessionState(sessionId));
+  h.type("hello");
+
+  let sending = h.flow.send();
+  h.take("turn/start").reject(failure("turn.already_running"));
+  await sending;
+  assert.equal(h.placeOf(target)?.text, "hello");
+  assert.equal(h.placeOf(target)?.sending, false);
+  assert.deepEqual(h.placeOf(target)?.error, { message: "composer.error.alreadyRunning", details: null });
+  const saved = h.take("draft/set");
+  assert.deepEqual(saved.params, { target, text: "hello" });
+  saved.resolve({});
+  await h.settle();
+
+  // The next send of the place clears the error before it is known how it ends.
+  sending = h.flow.send();
+  assert.equal(h.placeOf(target)?.error, null);
+  h.take("turn/start").reject(disconnected());
+  await sending;
+  assert.equal(h.placeOf(target)?.error, null);
+  assert.equal(h.placeOf(target)?.text, "hello");
+  assert.equal(h.placeOf(target)?.sending, false);
+  assert.equal(h.pending.length, 0, "the draft is saved already");
+});
+
+test("sending from a new-session place creates the session with the default selection, opens it and starts the turn", async () => {
+  const h = setup();
+  const projectId: ProjectId = newId("prj");
+  const origin: Target = { kind: "new", projectId };
+  await h.enter(newState(projectId));
+  h.type("first message");
+  const sessionId: SessionId = newId("ses");
+  const session: Target = { kind: "session", sessionId };
+
+  const sending = h.flow.send();
+  const create = h.take("session/create");
+  assert.deepEqual(create.params, { projectId, modelId: MODEL_ID, reasoning: "off" });
+  assert.equal(h.placeOf(origin)?.sending, true);
+  create.resolve({ session: { id: sessionId } });
+  await h.settle();
+
+  assert.deepEqual(h.opened, [sessionId]);
+  assert.deepEqual(h.env.current.current, session);
+  // The session's place holds the text and the send, and counts as loaded: no draft is read for it.
+  assert.equal(h.placeOf(session)?.text, "first message");
+  assert.equal(h.placeOf(session)?.sending, true);
+  assert.equal(h.placeOf(origin)?.text, "");
+  assert.equal(h.placeOf(origin)?.sending, false);
+  assert.equal(h.sent.filter((request) => request.method === "draft/get").length, 1);
+
+  const start = h.take("turn/start");
+  assert.deepEqual(start.params, { sessionId, input: { text: "first message" } });
+  start.resolve({ turnId: newId("trn") });
+  await sending;
+  assert.equal(h.placeOf(session)?.text, "");
+  assert.equal(h.placeOf(session)?.sending, false);
+  // Nothing was ever saved for either place: there is no draft to empty.
+  assert.equal(h.pending.length, 0);
+});
+
+test("a failed session/create stays at the new-session place; a failed turn/start leaves a session that only needs turn/start", async () => {
+  const h = setup();
+  const origin: Target = { kind: "new", projectId: null };
+  await h.enter(newState());
+  h.type("first message");
+  await saveTyped(h);
+
+  let sending = h.flow.send();
+  h.take("session/create").reject(failure("project.not_found"));
+  await sending;
+  assert.deepEqual(h.opened, []);
+  assert.equal(h.placeOf(origin)?.text, "first message");
+  assert.equal(h.placeOf(origin)?.sending, false);
+  assert.equal(h.placeOf(origin)?.error?.message, "composer.error.projectNotFound");
+  assert.equal(h.pending.length, 0, "the draft is the saved text already");
+
+  const sessionId: SessionId = newId("ses");
+  const session: Target = { kind: "session", sessionId };
+  sending = h.flow.send();
+  h.take("session/create").resolve({ session: { id: sessionId } });
+  await h.settle();
+  // The place the send came from is emptied, on the Host too.
+  const emptied = h.take("draft/set");
+  assert.deepEqual(emptied.params, { target: origin, text: "" });
+  emptied.resolve({});
+  h.take("turn/start").reject(failure("turn.model_unavailable"));
+  await sending;
+
+  assert.deepEqual(h.env.current.current, session);
+  assert.equal(h.placeOf(session)?.text, "first message");
+  assert.equal(h.placeOf(session)?.error?.message, "composer.error.modelUnavailable");
+  assert.equal(h.placeOf(origin)?.text, "");
+  // The text is the new session's draft now.
+  const draft = h.take("draft/set");
+  assert.deepEqual(draft.params, { target: session, text: "first message" });
+  draft.resolve({});
+  await h.settle();
+
+  // Sending again only starts the turn.
+  h.env.current = sessionState(sessionId);
+  sending = h.flow.send();
+  const start = h.take("turn/start");
+  assert.deepEqual(start.params, { sessionId, input: { text: "first message" } });
+  start.resolve({ turnId: newId("trn") });
+  await sending;
+  assert.equal(h.sent.filter((request) => request.method === "session/create").length, 2);
+});
+
+/** Lets the debounced save of what was typed go out and be accepted. */
+async function saveTyped(h: ReturnType<typeof setup>): Promise<void> {
+  const place = h.env.current.current;
+  assert.ok(place !== null);
+  h.drafts.save(place);
+  h.take("draft/set").resolve({});
+  await h.settle();
+}
+
+test("leaving while a send is under way: the outcome is recorded where the send started", async () => {
+  // A session: accepted after the user went elsewhere.
+  let h = setup();
+  const sessionId: SessionId = newId("ses");
+  const target: Target = { kind: "session", sessionId };
+  await h.enter(sessionState(sessionId));
+  h.type("hello");
+  let sending = h.flow.send();
+  await h.enter(newState());
+  h.take("turn/start").resolve({ turnId: newId("trn") });
+  await sending;
+  assert.equal(h.placeOf(target)?.text, "");
+  assert.equal(h.placeOf(target)?.sending, false);
+
+  // A session: failed after the user went elsewhere. The error waits there, and goes when the place is left again.
+  h = setup();
+  await h.enter(sessionState(sessionId));
+  h.type("hello");
+  sending = h.flow.send();
+  await h.enter(newState());
+  h.take("turn/start").reject(failure("session.not_found"));
+  await sending;
+  assert.equal(h.placeOf(target)?.text, "hello");
+  assert.equal(h.placeOf(target)?.error?.message, "composer.error.sessionNotFound");
+  assert.equal(h.placeOf({ kind: "new", projectId: null })?.error, null);
+  h.pending.length = 0;
+  h.go(sessionState(sessionId));
+  assert.equal(h.placeOf(target)?.error?.message, "composer.error.sessionNotFound", "shown on coming back");
+  h.go(newState());
+  assert.equal(h.placeOf(target)?.error, null, "gone on leaving again");
+
+  // A new-session place: the session is created after the user went elsewhere.
+  h = setup();
+  const origin: Target = { kind: "new", projectId: null };
+  const elsewhere: SessionId = newId("ses");
+  await h.enter(newState());
+  h.type("first message");
+  sending = h.flow.send();
+  await h.enter(sessionState(elsewhere));
+  const created: SessionId = newId("ses");
+  const session: Target = { kind: "session", sessionId: created };
+  h.take("session/create").resolve({ session: { id: created } });
+  await h.settle();
+  assert.deepEqual(h.opened, [], "the user is not pulled back");
+  assert.deepEqual(h.env.current.current, { kind: "session", sessionId: elsewhere });
+  assert.equal(h.placeOf(origin)?.text, "");
+  assert.equal(h.placeOf(session)?.loaded, true);
+  h.take("turn/start").reject(failure("turn.model_unavailable"));
+  await sending;
+  // The text and the error are the new session's.
+  assert.equal(h.placeOf(session)?.text, "first message");
+  assert.equal(h.placeOf(session)?.error?.message, "composer.error.modelUnavailable");
+  assert.deepEqual(h.take("draft/set").params, { target: session, text: "first message" });
+  // Opening it later reads no draft.
+  h.go(sessionState(created));
+  assert.equal(h.sent.filter((request) => request.method === "draft/get").length, 2);
+
+  // A new-session place: creating fails after the user went elsewhere.
+  h = setup();
+  await h.enter(newState());
+  h.type("first message");
+  sending = h.flow.send();
+  await h.enter(sessionState(elsewhere));
+  h.take("session/create").reject(failure("model.not_found"));
+  await sending;
+  assert.equal(h.placeOf(origin)?.text, "first message");
+  assert.equal(h.placeOf(origin)?.error?.message, "composer.error.modelUnavailable");
+  assert.deepEqual(h.take("draft/set").params, { target: origin, text: "first message" });
+});
+
+test("an error is shown at its place until the next send, until it is closed, or until the place is left", async () => {
+  const h = setup();
+  const sessionId: SessionId = newId("ses");
+  const target: Target = { kind: "session", sessionId };
+  await h.enter(sessionState(sessionId));
+  const error = { message: "composer.error.failed", details: "x" } as const;
+
+  h.store.actions.setError(placeKey(target), error);
+  h.flow.dismissError(target);
+  assert.equal(h.placeOf(target)?.error, null);
+
+  h.store.actions.setError(placeKey(target), error);
+  h.go(newState());
+  assert.equal(h.placeOf(target)?.error, null);
+  // Staying where one is changes nothing.
+  h.store.actions.setError(placeKey({ kind: "new", projectId: null }), error);
+  h.go(newState());
+  assert.deepEqual(h.placeOf({ kind: "new", projectId: null })?.error, error);
+});
+
+test("stopping: once per turn, over when the turn is, silent when the reply had ended by itself", async () => {
+  const h = setup();
+  const sessionId: SessionId = newId("ses");
+  const target: Target = { kind: "session", sessionId };
+  const live = turn("running");
+  await h.enter(sessionState(sessionId, [live]));
+  assert.equal(h.flow.stateOf(target).kind, "stop");
+  assert.equal(h.flow.stopEnabled(), true);
+
+  const stopping = h.flow.stop();
+  assert.equal(h.flow.stateOf(target).kind, "stopping");
+  assert.equal(h.flow.stopEnabled(), false);
+  await h.flow.stop();
+  assert.equal(h.sent.filter((request) => request.method === "turn/interrupt").length, 1);
+  assert.deepEqual(h.pending[0]?.params, { sessionId, turnId: live.id });
+
+  // The button follows `ctx.sessions`: the turn ends there before the request answers.
+  h.env.current = sessionState(sessionId, [turn("interrupted", live.id)]);
+  assert.equal(h.flow.stateOf(target).kind, "unavailable");
+  h.take("turn/interrupt").resolve({});
+  await stopping;
+  assert.equal(h.placeOf(target)?.error, null);
+
+  // The reply ended by itself: nothing is said.
+  const next = turn("running");
+  h.env.current = sessionState(sessionId, [next]);
+  assert.equal(h.flow.stateOf(target).kind, "stop", "the earlier stop does not carry over");
+  let again = h.flow.stop();
+  h.take("turn/interrupt").reject(failure("turn.not_running"));
+  await again;
+  assert.equal(h.placeOf(target)?.error, null);
+
+  // Any other failure: back to "stop", with the error.
+  again = h.flow.stop();
+  assert.equal(h.sent.filter((request) => request.method === "turn/interrupt").length, 2, "still stopping");
+  await again;
+  h.store.actions.setStopping(placeKey(target), null);
+  again = h.flow.stop();
+  h.take("turn/interrupt").reject(failure("storage.failed"));
+  await again;
+  assert.equal(h.flow.stateOf(target).kind, "stop");
+  assert.equal(h.placeOf(target)?.error?.message, "composer.error.stopFailed");
+
+  // A lost connection: back to "stop" without an error; the button says why it cannot be pressed.
+  again = h.flow.stop();
+  assert.equal(h.placeOf(target)?.error, null);
+  h.take("turn/interrupt").reject(disconnected());
+  await again;
+  assert.equal(h.placeOf(target)?.error, null);
+  assert.equal(h.placeOf(target)?.stopping, null);
+});
+
+test("the three commands: their conditions", async () => {
+  const h = setup();
+  const sessionId: SessionId = newId("ses");
+  await h.enter(sessionState(sessionId, [turn("running")]));
+  h.type("next");
+  assert.equal(h.flow.stopEnabled(), true);
+  assert.equal(h.flow.sendEnabled(), false, "a turn is running");
+  assert.equal(h.flow.focusEnabled(), true);
+
+  // Without a connection neither sending nor stopping.
+  h.env.connected = false;
+  assert.equal(h.flow.stopEnabled(), false);
+  assert.equal(h.flow.sendEnabled(), false);
+  await h.flow.stop();
+  await h.flow.send();
+  assert.equal(h.sent.filter((request) => request.method !== "draft/get").length, 0);
+  h.env.connected = true;
+
+  // In the settings view Esc is not "stop" and there is no input area to focus.
+  h.env.inWorkbench = false;
+  assert.equal(h.flow.stopEnabled(), false);
+  assert.equal(h.flow.focusEnabled(), false);
+  h.env.inWorkbench = true;
+
+  h.env.current = sessionState(sessionId, [turn("completed")]);
+  assert.equal(h.flow.stopEnabled(), false);
+  assert.equal(h.flow.sendEnabled(), true);
+  h.env.selection = { state: "none" };
+  assert.equal(h.flow.sendEnabled(), false);
+  h.env.selection = OK;
+
+  // A session that failed to load has no input area; before the restore there is no place at all.
+  h.env.current = sessionState(sessionId, [], "error");
+  assert.equal(h.flow.focusEnabled(), false);
+  h.env.current = { current: null, view: null };
+  assert.equal(h.flow.focusEnabled(), false);
+  assert.equal(h.flow.sendEnabled(), false);
+  assert.equal(h.flow.stopEnabled(), false);
+
+  h.flow.focus();
+  assert.equal(h.store.getSnapshot().focusRequests, 1);
+});
+
+test("a draft is read the first time a place is entered; what was typed meanwhile comes after it", async () => {
+  const h = setup();
+  const sessionId: SessionId = newId("ses");
+  const target: Target = { kind: "session", sessionId };
+  h.go(sessionState(sessionId));
+  assert.deepEqual(h.pending[0]?.params, { target });
+  h.type("typed");
+  h.take("draft/get").resolve({ text: "draft " });
+  await h.settle();
+  assert.equal(h.placeOf(target)?.text, "draft typed");
+  // What was typed before the draft arrived is unsaved text.
+  assert.deepEqual(h.take("draft/set").params, { target, text: "draft typed" });
+
+  // Entering again reads nothing.
+  h.go(newState());
+  h.pending.length = 0;
+  h.go(sessionState(sessionId));
+  assert.equal(h.sent.filter((request) => request.method === "draft/get").length, 2, "one per place");
+
+  // A failed read leaves the place unloaded, and says so in the log; a lost connection does not.
+  const failing = setup();
+  failing.go(sessionState(sessionId));
+  failing.take("draft/get").reject(failure("storage.failed"));
+  await failing.settle();
+  assert.equal(failing.placeOf(target)?.loaded, false);
+  assert.equal(failing.warnings[0]?.message, "draft load failed");
+  failing.go(newState());
+  failing.take("draft/get").reject(disconnected());
+  await failing.settle();
+  assert.equal(failing.warnings.length, 1);
+});
+
+test("a draft is saved after half a second of rest, at once on leaving, and one request at a time", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const h = setup();
+    const sessionId: SessionId = newId("ses");
+    const target: Target = { kind: "session", sessionId };
+    await h.enter(sessionState(sessionId));
+
+    h.type("a");
+    mock.timers.tick(DRAFT_DEBOUNCE_MS - 1);
+    h.type("ab");
+    mock.timers.tick(DRAFT_DEBOUNCE_MS - 1);
+    assert.equal(h.pending.length, 0);
+    mock.timers.tick(1);
+    assert.deepEqual(h.take("draft/set").params, { target, text: "ab" });
+
+    // While that request is out, only the latest text is remembered; it goes out when the request returns.
+    const first = h.pending.length;
+    h.type("abc");
+    mock.timers.tick(DRAFT_DEBOUNCE_MS);
+    h.type("abcd");
+    h.drafts.save(target);
+    assert.equal(h.pending.length, first, "nothing while a save is under way");
+    assert.equal(h.placeOf(target)?.saving, true);
+    h.sent.length = 0;
+    // The first request is the one taken above; answer it.
+    h.store.actions.saved(placeKey(target), "ab");
+    h.drafts.save(target);
+    assert.deepEqual(h.take("draft/set").params, { target, text: "abcd" });
+
+    // Leaving the place saves at once; unconfirmed input of an input method schedules nothing.
+    h.store.actions.saved(placeKey(target), "abcd");
+    h.drafts.change(target, "abcd拼", true);
+    mock.timers.tick(DRAFT_DEBOUNCE_MS * 2);
+    assert.equal(h.pending.length, 0);
+    h.drafts.change(target, "abcd拼音", false);
+    h.go(newState());
+    assert.deepEqual(h.take("draft/set").params, { target, text: "abcd拼音" });
+    h.store.actions.saved(placeKey(target), "abcd拼音");
+    h.take("draft/get").resolve({ text: "" });
+    await h.settle();
+
+    // Emptied text is saved as empty; the window going away saves every place.
+    h.go(sessionState(sessionId));
+    h.type("");
+    h.type("x");
+    h.drafts.change({ kind: "new", projectId: null }, "y", false);
+    h.drafts.saveAll();
+    const saves = h.pending.map((request) => request.params);
+    assert.deepEqual(saves, [
+      { target, text: "x" },
+      { target: { kind: "new", projectId: null }, text: "y" },
+    ]);
+    h.pending.length = 0;
+    h.store.actions.saved(placeKey(target), "x");
+    h.type("");
+    mock.timers.tick(DRAFT_DEBOUNCE_MS);
+    assert.deepEqual(h.take("draft/set").params, { target, text: "" });
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a failed save is tried again with the next change; a place that is gone is forgotten", async () => {
+  const h = setup();
+  const sessionId: SessionId = newId("ses");
+  const target: Target = { kind: "session", sessionId };
+  await h.enter(sessionState(sessionId));
+  h.type("a");
+  h.drafts.save(target);
+  h.take("draft/set").reject(failure("storage.failed"));
+  await h.settle();
+  assert.equal(h.warnings[0]?.message, "draft save failed");
+  assert.equal(h.placeOf(target)?.text, "a");
+  assert.equal(h.placeOf(target)?.saving, false);
+  h.type("ab");
+  h.drafts.save(target);
+  assert.deepEqual(h.pending[0]?.params, { target, text: "ab" });
+
+  // A lost connection is not logged; connecting again sends what is unsaved.
+  h.take("draft/set").reject(disconnected());
+  await h.settle();
+  assert.equal(h.warnings.length, 1);
+  h.drafts.connected(target);
+  assert.deepEqual(h.pending[0]?.params, { target, text: "ab" });
+
+  // The session is gone: no retry, the copy in memory is dropped.
+  h.take("draft/set").reject(failure("session.not_found"));
+  await h.settle();
+  assert.equal(h.placeOf(target), undefined);
+  assert.equal(h.warnings.length, 1);
+  h.drafts.saveAll();
+  assert.equal(h.pending.length, 0);
+
+  // Told by `ctx.sessions` that a session was removed: the same.
+  const other: SessionId = newId("ses");
+  await h.enter(sessionState(other));
+  h.type("x");
+  h.drafts.sessionRemoved(other);
+  assert.equal(h.placeOf({ kind: "session", sessionId: other }), undefined);
+  h.drafts.saveAll();
+  assert.equal(h.pending.length, 0);
+});
+
+test("connecting again reads the draft of the current place when it could not be read before", async () => {
+  const h = setup();
+  const sessionId: SessionId = newId("ses");
+  const target: Target = { kind: "session", sessionId };
+  h.go(sessionState(sessionId));
+  h.take("draft/get").reject(disconnected());
+  await h.settle();
+  h.type("typed offline");
+  h.drafts.save(target);
+  assert.equal(h.pending.length, 0, "nothing is saved before the draft is known");
+
+  h.drafts.connected(target);
+  h.take("draft/get").resolve({ text: "old " });
+  await h.settle();
+  assert.equal(h.placeOf(target)?.text, "old typed offline");
+  assert.deepEqual(h.take("draft/set").params, { target, text: "old typed offline" });
+  // A place that was read is not read again.
+  h.store.actions.saved(placeKey(target), "old typed offline");
+  h.drafts.connected(target);
+  assert.equal(h.pending.length, 0);
+});
+
+test("between new-session places the text follows into a place without a draft, and stays behind otherwise", async () => {
+  const a: ProjectId = newId("prj");
+  const b: ProjectId = newId("prj");
+  const placeA: Target = { kind: "new", projectId: a };
+  const placeB: Target = { kind: "new", projectId: b };
+
+  // Text, and the place it comes to has no draft: the text follows.
+  let h = setup();
+  await h.enter(newState(a));
+  h.type("words");
+  h.go(newState(b));
+  // Leaving saves A; B's draft is read.
+  assert.deepEqual(h.take("draft/set").params, { target: placeA, text: "words" });
+  h.store.actions.saved(placeKey(placeA), "words");
+  h.take("draft/get").resolve({ text: "" });
+  await h.settle();
+  assert.equal(h.placeOf(placeB)?.text, "words");
+  assert.equal(h.placeOf(placeA)?.text, "");
+  const saves = h.pending.map((request) => request.params);
+  assert.deepEqual(saves, [
+    { target: placeB, text: "words" },
+    { target: placeA, text: "" },
+  ]);
+
+  // Text, and the place has a draft: the draft shows, the text stays where it was written.
+  h = setup();
+  await h.enter(newState(a));
+  h.type("words");
+  h.go(newState(b));
+  h.take("draft/set").resolve({});
+  h.take("draft/get").resolve({ text: "kept" });
+  await h.settle();
+  assert.equal(h.placeOf(placeB)?.text, "kept");
+  assert.equal(h.placeOf(placeA)?.text, "words");
+  assert.equal(h.pending.length, 0);
+  // Going back shows it again, without a request.
+  h.go(newState(a));
+  assert.equal(h.placeOf(placeA)?.text, "words");
+  assert.equal(h.pending.length, 0);
+
+  // No text: the place's draft shows.
+  h = setup();
+  await h.enter(newState(a));
+  await h.enter(newState(b), "draft of b");
+  assert.equal(h.placeOf(placeB)?.text, "draft of b");
+  assert.equal(h.placeOf(placeA)?.text, "");
+
+  // From a session nothing follows: the text is that session's draft.
+  h = setup();
+  const sessionId: SessionId = newId("ses");
+  await h.enter(sessionState(sessionId));
+  h.type("for the session");
+  h.go(newState(a));
+  h.take("draft/set").resolve({});
+  h.take("draft/get").resolve({ text: "" });
+  await h.settle();
+  assert.equal(h.placeOf(placeA)?.text, "");
+  assert.equal(h.placeOf({ kind: "session", sessionId })?.text, "for the session");
+
+  // The project of the place was removed: its text follows to "no project", and its own save finds it gone.
+  h = setup();
+  const none: Target = { kind: "new", projectId: null };
+  await h.enter(newState(a));
+  h.type("orphan");
+  h.go(newState(null));
+  h.take("draft/set").reject(failure("project.not_found"));
+  h.take("draft/get").resolve({ text: "" });
+  await h.settle();
+  assert.equal(h.placeOf(none)?.text, "orphan");
+  assert.equal(h.placeOf(placeA), undefined);
+  assert.deepEqual(
+    h.pending.map((request) => request.params),
+    [{ target: none, text: "orphan" }],
+  );
+});

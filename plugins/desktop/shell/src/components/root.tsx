@@ -9,6 +9,9 @@ import type { RootProps } from "../entries.ts";
 import { ConnectionBanner } from "./connection-banner.tsx";
 
 /** The title bar's content stays clear of the system buttons; 138px is the fallback width of their area. */
+/** Toasts start below the title bar (40px, `h-10` below), which is a drag region and takes every click. */
+const TOAST_TOP = 48;
+
 const TITLEBAR_PADDING_RIGHT =
   "calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 138px)))";
 
@@ -65,8 +68,12 @@ export function ShellRoot({
         </header>
         {banner === null ? null : <ConnectionBanner banner={banner} t={t} onRestart={onRestart} onReload={onReload} />}
         <div className="relative min-h-0 flex-1">
-          {/* Always mounted: coming back from another view finds it as it was left. */}
-          <div className={cn("absolute inset-0", !onWorkbench && "invisible")} inert={!onWorkbench}>
+          {/*
+            Always mounted: coming back from another view finds it as it was left. Hidden with the opacity and
+            not with the visibility: an element that transitions every property (`transition-all`, as the
+            buttons do) is still hidden when the focus is given back to it, and cannot take it.
+          */}
+          <div className={cn("absolute inset-0", !onWorkbench && "opacity-0")} inert={!onWorkbench}>
             {renderSlot("shell.view", { narrow }, { key: "workbench" })}
           </div>
           {onWorkbench ? null : (
@@ -74,7 +81,7 @@ export function ShellRoot({
           )}
         </div>
       </div>
-      <Toaster />
+      <Toaster top={TOAST_TOP} />
     </UiProvider>
   );
 }

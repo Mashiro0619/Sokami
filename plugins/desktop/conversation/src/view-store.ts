@@ -1,0 +1,125 @@
+// The view store of the desktop plugin `conversation`: scrolling, what is expanded, and the retry under way.
+
+import type { ItemId, SessionId, TurnId } from "@sokami/contracts";
+import { defineStore } from "@sokami/store";
+import type { ShownError } from "./errors.ts";
+
+/** Where a session's conversation is scrolled to. */
+export interface ScrollState {
+  /** `scrollTop` when the session was left. */
+  readonly top: number;
+  /** The view was following the end. */
+  readonly following: boolean;
+}
+
+/** The retry of a session's last turn, from the click to its outcome. */
+export type RetryState =
+  | { readonly turnId: TurnId; readonly phase: "pending" }
+  | { readonly turnId: TurnId; readonly phase: "failed"; readonly error: ShownError };
+
+/** What the interface remembers about one session, for this run only. */
+export interface SessionViewState {
+  readonly scroll: ScrollState | null;
+  /** The expanded thinking blocks: item id, a colon, the block's index. */
+  readonly thinking: readonly string[];
+  /** The long user messages shown in full. */
+  readonly userMessages: readonly ItemId[];
+  /** The turns whose row of retried turns is expanded. */
+  readonly superseded: readonly TurnId[];
+  /** The error details the user opened or closed; without an entry the default of the error applies. */
+  readonly details: Readonly<Partial<Record<ItemId, boolean>>>;
+  readonly retry: RetryState | null;
+}
+
+export interface ConversationViewState {
+  readonly sessions: Readonly<Partial<Record<SessionId, SessionViewState>>>;
+  /** The error below the project picker of the new-session view, until its menu is opened again. */
+  readonly addProjectError: ShownError | null;
+}
+
+/** What a session shows before anything was touched. Shared and never changed. */
+export const EMPTY_SESSION: SessionViewState = {
+  scroll: null,
+  thinking: [],
+  userMessages: [],
+  superseded: [],
+  details: {},
+  retry: null,
+};
+
+/** The key of a thinking block. */
+export function thinkingKey(itemId: ItemId, index: number): string {
+  return `${itemId}:${index}`;
+}
+
+function toggled<T>(list: readonly T[], value: T, on: boolean): readonly T[] {
+  if (list.includes(value) === on) return list;
+  return on ? [...list, value] : list.filter((item) => item !== value);
+}
+
+function sameError(a: ShownError | null, b: ShownError | null): boolean {
+  return a === b || (a !== null && b !== null && a.message === b.message && a.details === b.details);
+}
+
+function sameRetry(a: RetryState | null, b: RetryState | null): boolean {
+  if (a === null || b === null) return a === b;
+  if (a.turnId !== b.turnId || a.phase !== b.phase) return false;
+  return a.phase !== "failed" || (b.phase === "failed" && sameError(a.error, b.error));
+}
+
+function withSession(
+  state: ConversationViewState,
+  sessionId: SessionId,
+  change: (session: SessionViewState) => SessionViewState,
+): ConversationViewState {
+  const before = state.sessions[sessionId] ?? EMPTY_SESSION;
+  const after = change(before);
+  return after === before ? state : { ...state, sessions: { ...state.sessions, [sessionId]: after } };
+}
+
+/** Creates the store the main area's registrations share. Every operation returns the same state when nothing changes. */
+export function createConversationViewStore() {
+  return defineStore({
+    init: (): ConversationViewState => ({ sessions: {}, addProjectError: null }),
+    actions: {
+      setScroll: (state, sessionId: SessionId, scroll: ScrollState) =>
+        withSession(state, sessionId, (session) =>
+          session.scroll?.top === scroll.top && session.scroll.following === scroll.following
+            ? session
+            : { ...session, scroll },
+        ),
+      setThinkingOpen: (state, sessionId: SessionId, itemId: ItemId, index: number, open: boolean) =>
+        withSession(state, sessionId, (session) => {
+          const thinking = toggled(session.thinking, thinkingKey(itemId, index), open);
+          return thinking === session.thinking ? session : { ...session, thinking };
+        }),
+      setUserMessageOpen: (state, sessionId: SessionId, itemId: ItemId, open: boolean) =>
+        withSession(state, sessionId, (session) => {
+          const userMessages = toggled(session.userMessages, itemId, open);
+          return userMessages === session.userMessages ? session : { ...session, userMessages };
+        }),
+      setSupersededOpen: (state, sessionId: SessionId, turnId: TurnId, open: boolean) =>
+        withSession(state, sessionId, (session) => {
+          const superseded = toggled(session.superseded, turnId, open);
+          return superseded === session.superseded ? session : { ...session, superseded };
+        }),
+      setDetailsOpen: (state, sessionId: SessionId, itemId: ItemId, open: boolean) =>
+        withSession(state, sessionId, (session) =>
+          session.details[itemId] === open ? session : { ...session, details: { ...session.details, [itemId]: open } },
+        ),
+      setRetry: (state, sessionId: SessionId, retry: RetryState | null) =>
+        withSession(state, sessionId, (session) => (sameRetry(session.retry, retry) ? session : { ...session, retry })),
+      setAddProjectError: (state, error: ShownError | null) =>
+        sameError(state.addProjectError, error) ? state : { ...state, addProjectError: error },
+      /** Forgets everything about a session that no longer exists. */
+      dropSession: (state, sessionId: SessionId) => {
+        if (!(sessionId in state.sessions)) return state;
+        const { [sessionId]: _dropped, ...sessions } = state.sessions;
+        return { ...state, sessions };
+      },
+    },
+  });
+}
+
+/** The store's handle. */
+export type ConversationViewStore = ReturnType<typeof createConversationViewStore>;

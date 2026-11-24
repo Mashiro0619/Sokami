@@ -8,14 +8,14 @@ Host 与桌面是两个 TypeScript 程序，各有一份配置。Host 程序里�
 
 | 配置 | 检查的文件 | `lib` | `types` |
 |---|---|---|---|
-| `tsconfig.host.json` | `apps/host`、`apps/desktop` 的主进程、`plugins/host/*`、`profiles/desktop/host.ts`，连同它们的测试文件；两边共用的库里不依赖 DOM 的测试文件 | `ES2024` | `node` |
+| `tsconfig.host.json` | `apps/host`、`apps/desktop` 的主进程与打包钩子、`plugins/host/*`、`profiles/desktop/host.ts`，连同它们的测试文件；两边共用的库里不依赖 DOM 的测试文件 | `ES2024` | `node` |
 | `tsconfig.desktop.json` | `apps/desktop` 的渲染入口、`plugins/desktop/*`、`profiles/desktop/desktop.ts`、`packages/ui-desktop`、`packages/store`；不含 `*.test.ts` | `ES2024`、`DOM`、`DOM.Iterable` | `vite/client` |
 | `tsconfig.desktop-test.json` | 桌面一侧的 `*.test.ts`、共用库里测浏览器一侧代码的测试文件，以及 `plugins/desktop/*` 的全部源码 | 同桌面程序 | `node`、`vite/client` |
 | `tsconfig.preload.json` | `apps/desktop` 的 preload | `ES2024`、`DOM` | `node` |
 
 `apps/desktop/src/shared/` 下的两个文件各属两个程序：`ipc.ts`（IPC 通道表）由主进程与 preload 共用，进 `tsconfig.host.json` 与 `tsconfig.preload.json`；`bridge.ts`（`SokamiBridge` 的类型）由 preload 与渲染入口共用，进 `tsconfig.preload.json` 与 `tsconfig.desktop.json`。两个文件都只有类型和常量，不依赖 Node 或 DOM 的类型。
 
-`pnpm typecheck` 依次检查这四份配置。桌面的两份另设 `"jsx": "react-jsx"`。四份配置共用根 `tsconfig.json` 里的编译选项：
+`pnpm typecheck` 依次检查这四份配置；其中一份有错时其余的照常检查，一次运行报出四份的全部错误。桌面的两份另设 `"jsx": "react-jsx"`。四份配置共用根 `tsconfig.json` 里的编译选项：
 
 ```jsonc
 {
@@ -46,8 +46,8 @@ Host 与桌面是两个 TypeScript 程序，各有一份配置。Host 程序里�
 规则：
 
 - ESM。所有包 `"type": "module"`。
-- 只用可擦除的语法：不用 `enum`、`namespace`、构造函数的参数属性、`import x = require()`。需要枚举时用字符串字面量的联合类型。内部包的 `exports` 直接指向 `.ts` 源码，由 Node 和打包器原样消费（[理由](../.agents/notes/proposed/process/2026-11-16-source-first-packages.md)）。
-- 包内的相对导入写 `.ts`、`.tsx` 后缀；跨包用包名（`@sokami/contracts`），不写穿出包目录的相对路径。
+- 只用可擦除的语法：不用 `enum`、`namespace`、构造函数的参数属性、`import x = require()`。需要枚举时用字符串字面量的联合类型。内部包的 `exports` 直接指向 `.ts` 源码，由 Node 和打包器原样消费（[理由](../.agents/notes/implemented/process/2026-11-16-source-first-packages.md)）。
+- 包内的相对导入写 `.ts`、`.tsx` 后缀，由 Biome 的 `useImportExtensions` 检查：`allowImportingTsExtensions` 只是允许这样写，不写后缀时类型检查和构建都照样通过，只有被测试加载到的 `.ts` 文件会在 Node 里报找不到模块。跨包用包名（`@sokami/contracts`），不写穿出包目录的相对路径。
 - 只导入类型时用 `import type`。桌面插件对 Host 插件的 `./protocol` 只能 `import type`。
 - Host 运行在 Electron 内嵌的 Node 24 上，开发用的 Node 是同一个版本，`@types/node` 锁在 24。
 - 不用 `any`。确实无法收窄时在该行写注释说明原因。
@@ -259,7 +259,7 @@ export function foldSummary(summary: SessionSummary, event: SessionEvent): Sessi
   void flushDraft().catch((error) => logger.warn("draft flush failed", { error }));
   ```
 
-- 数据库的事务保持小：一个事务只做一件业务上不可分的事，不跨越 `await`。成批的写入分批，每个事务不超过 50 行，批与批之间让出事件循环。模型的流式增量不写库。完整的规则在[存储](subsystems/storage.md#ctxstorage)，数据与理由在 [SQLite 在 Host 进程内](../.agents/notes/proposed/architecture/2026-11-16-sqlite-in-host-process.md)。
+- 数据库的事务保持小：一个事务只做一件业务上不可分的事，不跨越 `await`。成批的写入分批，每个事务不超过 50 行，批与批之间让出事件循环。模型的流式增量不写库。完整的规则在[存储](subsystems/storage.md#ctxstorage)，数据与理由在 [SQLite 在 Host 进程内](../.agents/notes/implemented/architecture/2026-11-16-sqlite-in-host-process.md)。
 
 ## ID 与时间
 

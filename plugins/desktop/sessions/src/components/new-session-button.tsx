@@ -1,0 +1,58 @@
+// The "new session" button at the top of the sidebar: a button for the command `sessions.new`.
+
+import { Button } from "@sokami/ui-desktop/components/button";
+import { Kbd, KbdGroup } from "@sokami/ui-desktop/components/kbd";
+import { cn } from "@sokami/ui-desktop/lib/utils";
+import { Plus } from "lucide-react";
+import { useLayoutEffect, useRef } from "react";
+import type { NewSessionProps } from "../entries.ts";
+
+/** Shows as selected while the current place is a "new session" place: then no session row is. */
+export function NewSessionButton({
+  dismissSidebar,
+  t,
+  useCurrent,
+  useCommand,
+  useStore,
+  actions,
+  onNew,
+}: NewSessionProps) {
+  const selected = useCurrent((state) => state.current?.kind === "new");
+  const [key] = useCommand((command) => command.keys);
+  const focusRequested = useStore((state) => state.pendingFocus === "new");
+  const button = useRef<HTMLButtonElement>(null);
+
+  // Focus is the browser's: taken when the list asks for it, after its last row is gone.
+  const consumeFocus = actions.consumeFocus;
+  useLayoutEffect(() => {
+    if (!focusRequested) return;
+    button.current?.focus();
+    consumeFocus();
+  }, [focusRequested, consumeFocus]);
+
+  return (
+    <Button
+      ref={button}
+      variant="ghost"
+      aria-current={selected ? "page" : undefined}
+      className={cn(
+        "group/new w-full justify-start gap-1 pr-1 pl-1.5 font-normal hover:bg-sidebar-accent",
+        selected ? "bg-sidebar-accent text-sidebar-accent-foreground" : "text-sidebar-foreground/80",
+      )}
+      onClick={() => {
+        onNew();
+        dismissSidebar();
+      }}
+    >
+      <Plus />
+      <span className="flex-1 text-left">{t("sessions.sidebar.new")}</span>
+      {key === undefined ? null : (
+        <KbdGroup className="opacity-0 group-hover/new:opacity-100 group-focus-visible/new:opacity-100">
+          {key.split("+").map((part) => (
+            <Kbd key={part}>{part}</Kbd>
+          ))}
+        </KbdGroup>
+      )}
+    </Button>
+  );
+}

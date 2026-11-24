@@ -32,15 +32,15 @@ Status: implemented
 | 旧稿的结论 | 处理 | 记录 |
 |---|---|---|
 | 产品定位；Electron + React + TypeScript；Host 独立进程加 JSON-RPC；单个 SQLite 库；`safeStorage` 保护凭据 | 保留 | [架构地图](../../../../docs/architecture.md) |
-| 自有的轻量插件 Host（`sokami.plugin.json` 清单、带版本的契约 ID、`services.provide/resolve`） | 改用 Cordis | [插件底座采用 Cordis](../../proposed/architecture/2026-11-16-cordis-plugin-base.md) |
-| 一个插件一个目录（`plugins/<plugin-id>`），业务、平台与 GUI 的实现都在里面 | 重评的第一版沿用为“一个插件，两个面”，写规格时改为 Host 插件与 GUI 插件各自成包 | [Host 插件与 GUI 插件分包](../../proposed/architecture/2026-11-16-host-and-gui-plugins.md) |
-| 模型层用 AI SDK 的 Provider 包 | 改用 pi-ai | [模型层采用 pi-ai](../../proposed/architecture/2026-11-16-pi-ai-model-layer.md) |
-| 会话事件存 SQLite | 保留，补上与 JSONL 方案的对比 | [会话事件存 SQLite](../../proposed/architecture/2026-11-16-session-events-in-sqlite.md) |
-| 数据库放在 Worker 里 | 取消 Worker | [SQLite 在 Host 进程内同步调用](../../proposed/architecture/2026-11-16-sqlite-in-host-process.md) |
-| 共享包先构建产物再消费 | 直接用源码 | [内部包直接使用源码](../../proposed/process/2026-11-16-source-first-packages.md) |
-| 工具链版本表（没有运行过） | 以联合探针的结果为准；开发 Node 改为 26 | [工具链版本](../../proposed/process/2026-11-16-toolchain.md) |
+| 自有的轻量插件 Host（`sokami.plugin.json` 清单、带版本的契约 ID、`services.provide/resolve`） | 改用 Cordis | [插件底座采用 Cordis](../architecture/2026-11-16-cordis-plugin-base.md) |
+| 一个插件一个目录（`plugins/<plugin-id>`），业务、平台与 GUI 的实现都在里面 | 重评的第一版沿用为“一个插件，两个面”，写规格时改为 Host 插件与 GUI 插件各自成包 | [Host 插件与 GUI 插件分包](../architecture/2026-11-16-host-and-gui-plugins.md) |
+| 模型层用 AI SDK 的 Provider 包 | 改用 pi-ai | [模型层采用 pi-ai](../architecture/2026-11-16-pi-ai-model-layer.md) |
+| 会话事件存 SQLite | 保留，补上与 JSONL 方案的对比 | [会话事件存 SQLite](../architecture/2026-11-16-session-events-in-sqlite.md) |
+| 数据库放在 Worker 里 | 取消 Worker | [SQLite 在 Host 进程内同步调用](../architecture/2026-11-16-sqlite-in-host-process.md) |
+| 共享包先构建产物再消费 | 直接用源码 | [内部包直接使用源码](2026-11-16-source-first-packages.md) |
+| 工具链版本表（没有运行过） | 以联合探针的结果为准；开发用的 Node 与 Electron 内嵌的同一个版本 | [工具链版本以联合探针为准](2026-11-16-toolchain.md) |
 | 不建立自动化测试 | 对纯逻辑写针对性测试 | [对纯逻辑写针对性测试](../../implemented/testing/2026-11-16-targeted-tests.md) |
-| 一次锁定二十多个界面库 | 只确定承重部分 | [桌面界面技术栈](../../proposed/architecture/2026-11-16-desktop-ui-stack.md) |
+| 一次锁定二十多个界面库 | 只确定承重部分 | [桌面界面技术栈](../architecture/2026-11-16-desktop-ui-stack.md) |
 | 路线图：先做不能对话的工作台 | 先做对话闭环 | [第一个版本先做对话闭环](../../implemented/product/2026-11-16-conversation-first-roadmap.md) |
 | v0.1 就做插件版本目录、import map、自定义协议加载界面插件 | 推迟到支持外部插件的版本 | [分发与外部插件](../../proposed/feature/2026-11-16-distribution-and-external-plugins.md) |
 | 工具、权限、上下文压缩、改动审查、MCP、Skills、子 Agent、记忆、Android 的细节设计 | 各自重评为一篇提案，到对应版本按当时的事实再核对 | `proposed/feature/` 下各篇；[Android](../../proposed/architecture/2026-11-16-android.md) |
@@ -51,7 +51,7 @@ Status: implemented
 
 重评初期，维护 Agent 主张把“内置模块”和“第三方扩展”做成两种机制：第三方扩展必须跑在隔离进程里并有权限系统，依据是旧稿没有任何信任设计，以及 PI-Desktop 的插件隔离做法。
 
-项目所有者指出：万物皆插件来自 DSH，插件方面先看 DSH 怎么做。读完 DSH 的实现后撤回了这个主张：DSH 里一切都是同一种 Cordis 插件；安装进来的第三方插件在宿主进程内运行、不受沙箱限制，信任在安装环节由用户给出。Sokami 采用同一模型，对比写在[插件底座采用 Cordis](../../proposed/architecture/2026-11-16-cordis-plugin-base.md) 的替代方案里。
+项目所有者指出：万物皆插件来自 DSH，插件方面先看 DSH 怎么做。读完 DSH 的实现后撤回了这个主张：DSH 里一切都是同一种 Cordis 插件；安装进来的第三方插件在宿主进程内运行、不受沙箱限制，信任在安装环节由用户给出。Sokami 采用同一模型，对比写在[插件底座采用 Cordis](../architecture/2026-11-16-cordis-plugin-base.md) 的替代方案里。
 
 这次纠正是“先读参考项目的真实实现”这条规则的来源。
 

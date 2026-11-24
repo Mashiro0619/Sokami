@@ -1,0 +1,201 @@
+// Desktop plugin `models`: the client model of model configuration, ctx.models, the models page of the settings
+// view, and the model picker, the reasoning control and the onboarding notice of the input area.
+
+import type { Context } from "@deepseek-ai/cordis";
+import { z } from "zod";
+import { createModelsCommands } from "./commands.ts";
+import { ModelPicker } from "./components/model-picker.tsx";
+import { ModelsPage } from "./components/models-page.tsx";
+import { OnboardingNotice } from "./components/onboarding-notice.tsx";
+import { ReasoningControl } from "./components/reasoning-control.tsx";
+import type { ControlInjected, OnboardingInjected, PageInjected } from "./entries.ts";
+import { zhCN } from "./locales/zh-CN.ts";
+import { createModelsModel } from "./model.ts";
+import { defaultNames } from "./names.ts";
+import { switchFailure } from "./picker.ts";
+import { ModelsService } from "./service.ts";
+import { createModelsViewStore } from "./view-store.ts";
+
+export type { ModelsState, ModelsStatus } from "./model.ts";
+export type { ModelSelection, ResolvedSelection } from "./selection.ts";
+export type { ModelsClient } from "./types.ts";
+
+declare module "@deepseek-ai/cordis" {
+  interface Context {
+    models: ModelsService;
+  }
+}
+
+export const name = "models";
+export const inject = ["host", "slots", "i18n", "commands", "settings", "sessions"];
+
+export const Config = z.strictObject({});
+
+/**
+ * Creates the mirror and the view store, provides the service, and registers the two commands, the page and the
+ * three entries of the input area.
+ */
+export function apply(ctx: Context, _config: z.output<typeof Config>): void {
+  const logger = ctx.logger;
+  const host = ctx.host;
+  const settings = ctx.settings;
+  const sessions = ctx.sessions;
+  const i18n = ctx.i18n;
+  i18n.register("zh-CN", zhCN);
+
+  const model = createModelsModel({
+    request: (method, params, options) => host.request(method, params, options),
+    defaultModel: () => settings.get("models.defaultModel"),
+    defaultReasoning: () => settings.get("models.defaultReasoning"),
+    saveDefaultModel: (id) => settings.set("models.defaultModel", id),
+    saveDefaultReasoning: (level) => settings.set("models.defaultReasoning", level),
+    sessionSelection: (id) => {
+      const session = sessions.get(id);
+      return session === undefined ? undefined : { modelId: session.modelId, reasoning: session.reasoning };
+    },
+    logWarn: (message, fields) => logger.warn(message, fields),
+    logError: (message, fields) => logger.error(message, fields),
+  });
+  const store = createModelsViewStore();
+  new ModelsService(ctx, model);
+
+  const commands = createModelsCommands({
+    model,
+    store,
+    connected: () => host.connection.getSnapshot().state === "connected",
+    names: () => defaultNames(i18n.t),
+    openSettingsPage: () => void ctx.commands.run("settings.open", { page: "models" }),
+    later: (run, ms) => {
+      const timer = setTimeout(run, ms);
+      return () => clearTimeout(timer);
+    },
+  });
+  // One teardown, in this order: what the page waits for is cancelled before the requests under it are aborted.
+  ctx.effect(() => () => {
+    commands.dispose();
+    model.dispose();
+  });
+
+  // Notifications first, then the read: nothing that happens in between is missed.
+  host.onNotification("modelProvider/updated", ({ provider }) => model.applyProviderUpdated(provider));
+  host.onNotification("modelProvider/removed", ({ providerId }) => model.applyProviderRemoved(providerId));
+  host.onNotification("model/updated", ({ model: updated }) => model.applyModelUpdated(updated));
+  host.onNotification("model/removed", ({ providerId, modelId }) => model.applyModelRemoved(providerId, modelId));
+  // The first read and the read after every reconnect are the same path.
+  host.onConnected(() => model.readAfterConnect());
+
+  // The selection of a place also follows the two default settings and the session summaries.
+  ctx.effect(() => {
+    const stops = [
+      settings.source("models.defaultModel").subscribe(() => model.selectionInputsChanged()),
+      settings.source("models.defaultReasoning").subscribe(() => model.selectionInputsChanged()),
+      sessions.listSource.subscribe(() => model.selectionInputsChanged()),
+    ];
+    return () => {
+      for (const stop of stops) stop();
+    };
+  });
+
+  // The view store follows the mirror: providers and models removed elsewhere, forms without changes.
+  ctx.effect(() => {
+    const stopProviders = model.providersSource.subscribe(() => commands.sync());
+    const stopState = model.stateSource.subscribe(() => commands.sync());
+    return () => {
+      stopProviders();
+      stopState();
+    };
+  });
+
+  ctx.commands.register({
+    id: "models.openSettings",
+    title: "models.command.openSettings",
+    run: commands.openSettings,
+  });
+  ctx.commands.register({
+    id: "models.addProvider",
+    title: "models.command.addProvider",
+    enabled: commands.addProviderEnabled,
+    watch: [host.connection],
+    run: commands.addProvider,
+  });
+
+  ctx.slots.register(
+    {
+      name: "settings.page",
+      key: "models",
+      order: 20,
+      meta: { title: "models.page.title", icon: "Box" },
+      store,
+      inject: (): PageInjected => ({
+        sources: { providers: model.providersSource, model: model.stateSource, connection: host.connection },
+        onAddProvider: () => void ctx.commands.run("models.addProvider"),
+        onRetryLoad: () => void model.reload(),
+        onShowList: commands.showList,
+        onShowProvider: commands.showProvider,
+        onEditForm: commands.editForm,
+        onRevalidate: commands.revalidate,
+        onSave: (target) => void commands.save(target),
+        onOverwrite: (providerId) => void commands.overwrite(providerId),
+        onCancel: commands.cancel,
+        onCheck: (target) => void commands.check(target),
+        onCancelCheck: commands.cancelCheck,
+        onOpenRemote: commands.openRemote,
+        onRetryRemote: commands.retryRemote,
+        onChangeRemote: commands.changeRemote,
+        onSubmitRemote: () => void commands.submitRemote(),
+        onStopRemote: commands.stopRemote,
+        onOpenAddModel: commands.openAddModel,
+        onOpenEditModel: commands.openEditModel,
+        onEditModelForm: commands.editModelForm,
+        onSubmitModel: () => void commands.submitModel(),
+        onOverwriteModel: () => void commands.overwriteModel(),
+        onDiscardModel: commands.discardModel,
+        onAskRemoveModel: commands.askRemoveModel,
+        onAskRemoveProvider: commands.askRemoveProvider,
+        onConfirmRemove: () => void commands.confirmRemove(),
+        onCloseDialog: commands.closeDialog,
+      }),
+    },
+    ModelsPage,
+  );
+
+  // The input area: the notice above it, and the two controls of its control row.
+  ctx.slots.register(
+    {
+      name: "composer.notice",
+      id: "models-onboarding",
+      order: 10,
+      inject: (): OnboardingInjected => ({
+        sources: { model: model.stateSource, providers: model.providersSource, connection: host.connection },
+        onAddProvider: () => void ctx.commands.run("models.addProvider"),
+        onAddModel: (providerId) =>
+          void ctx.commands.run("models.openSettings", providerId === null ? undefined : { providerId }),
+        onRetryLoad: () => void model.reload(),
+      }),
+    },
+    OnboardingNotice,
+  );
+  const controlInjected = (): ControlInjected => ({
+    sources: {
+      providers: model.providersSource,
+      connection: host.connection,
+      selection: (target) => model.selectionSource(target),
+    },
+    onSelect: async (target, selection, control) => {
+      try {
+        await model.select(target, selection);
+      } catch (error) {
+        return switchFailure(error, control);
+      }
+      return null;
+    },
+    onManage: () => void ctx.commands.run("models.openSettings"),
+    // The command is the desktop plugin `composer`'s.
+    onFocusInput: () => void ctx.commands.run("composer.focus"),
+  });
+  ctx.slots.register({ name: "composer.controls", id: "model", order: 10, inject: controlInjected }, ModelPicker);
+  ctx.slots.register(
+    { name: "composer.controls", id: "reasoning", order: 20, inject: controlInjected },
+    ReasoningControl,
+  );
+}

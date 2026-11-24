@@ -1,0 +1,284 @@
+// Tests for folding events: what each event type does to the summary and to the turns and items.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { newId } from "@sokami/contracts";
+import type { SessionEvent } from "./events.ts";
+import { applyToSummary, foldContent, foldSummary } from "./fold-events.ts";
+import { addTurn, createLog, endTurn, MODEL_ID, PROVIDER_ID, stepSnapshot, textOutput } from "./testing.ts";
+
+test("session.created makes the summary of a session without turns", () => {
+  const log = createLog();
+  assert.deepEqual(foldSummary(log.sessionId, log.events), {
+    sessionId: log.sessionId,
+    projectId: null,
+    title: "",
+    modelId: MODEL_ID,
+    reasoning: "off",
+    createdAt: 1000,
+    lastActivityAt: 1000,
+    lastTurn: null,
+  });
+});
+
+test("the project of session.created is kept as recorded", () => {
+  const sessionId = newId("ses");
+  const projectId = newId("prj");
+  const created: SessionEvent = {
+    type: "session.created",
+    turnId: null,
+    body: { projectId, modelId: MODEL_ID, reasoning: "low" },
+    seq: 1,
+    createdAt: 5,
+  };
+  const summary = foldSummary(sessionId, [created]);
+  assert.equal(summary.projectId, projectId);
+  assert.equal(summary.reasoning, "low");
+});
+
+test("a turn moves the last turn and the activity time; its end only the status", () => {
+  const log = createLog();
+  const turn = addTurn(log, { text: "hello", at: 2000 });
+  assert.deepEqual(foldSummary(log.sessionId, log.events).lastTurn, { id: turn.turnId, status: "running" });
+  assert.equal(foldSummary(log.sessionId, log.events).lastActivityAt, 2000);
+
+  endTurn(log, turn, textOutput("hi"), 3000);
+  const summary = foldSummary(log.sessionId, log.events);
+  assert.deepEqual(summary.lastTurn, { id: turn.turnId, status: "completed" });
+  assert.equal(summary.lastActivityAt, 2000);
+  assert.equal(summary.createdAt, 1000);
+});
+
+test("the last turn carries the reason only when it was interrupted", () => {
+  const log = createLog();
+  const first = addTurn(log, { text: "one" });
+  endTurn(log, first, { blocks: [], outcome: "interrupted" });
+  assert.deepEqual(foldSummary(log.sessionId, log.events).lastTurn, {
+    id: first.turnId,
+    status: "interrupted",
+    interruptReason: "user",
+  });
+
+  const second = addTurn(log, { text: "two" });
+  // A new turn starts without the reason of the one before.
+  assert.deepEqual(foldSummary(log.sessionId, log.events).lastTurn, { id: second.turnId, status: "running" });
+  endTurn(log, second, {
+    blocks: [],
+    outcome: "failed",
+    error: { code: "model.timeout", message: "Provider did not respond in time" },
+  });
+  assert.deepEqual(foldSummary(log.sessionId, log.events).lastTurn, { id: second.turnId, status: "failed" });
+});
+
+test("a truncated reply ends its turn as completed", () => {
+  const log = createLog();
+  const turn = addTurn(log, { text: "one" });
+  endTurn(log, turn, { blocks: [{ type: "text", text: "cut" }], outcome: "truncated" });
+  assert.equal(foldSummary(log.sessionId, log.events).lastTurn?.status, "completed");
+});
+
+test("the first user message gives the default title, later ones do not", () => {
+  const log = createLog();
+  const first = addTurn(log, { text: "  how do\n\n I   sort\ta list?  " });
+  assert.equal(foldSummary(log.sessionId, log.events).title, "how do I sort a list?");
+  endTurn(log, first, textOutput("like this"));
+  const second = addTurn(log, { text: "and a map?" });
+  endTurn(log, second, textOutput("like that"));
+  assert.equal(foldSummary(log.sessionId, log.events).title, "how do I sort a list?");
+});
+
+test("a rename sets the title, and a first message after it does not replace it", () => {
+  const log = createLog();
+  log.add({ type: "session.renamed", turnId: null, body: { title: "Plans", source: "user" } });
+  addTurn(log, { text: "hello" });
+  assert.equal(foldSummary(log.sessionId, log.events).title, "Plans");
+  log.add({ type: "session.renamed", turnId: null, body: { title: "Other plans", source: "auto" } });
+  assert.equal(foldSummary(log.sessionId, log.events).title, "Other plans");
+});
+
+test("a model change replaces the model and the level; a title request changes nothing", () => {
+  const log = createLog();
+  const before = foldSummary(log.sessionId, log.events);
+  const snapshot = stepSnapshot();
+  log.add({
+    type: "title.requested",
+    turnId: null,
+    body: {
+      promptVersion: 1,
+      itemId: newId("itm"),
+      provider: snapshot.provider,
+      model: snapshot.model,
+      maxOutputTokens: 64,
+    },
+  });
+  assert.deepEqual(foldSummary(log.sessionId, log.events), before);
+
+  const other = newId("mdl");
+  log.add({ type: "session.model_changed", turnId: null, body: { modelId: other, reasoning: "max" } });
+  assert.deepEqual(foldSummary(log.sessionId, log.events), { ...before, modelId: other, reasoning: "max" });
+});
+
+test("the summary cannot start twice or without session.created", () => {
+  const log = createLog();
+  const created = log.events[0];
+  assert.ok(created !== undefined);
+  const summary = foldSummary(log.sessionId, log.events);
+  assert.throws(() => applyToSummary(summary, log.sessionId, created), /second session\.created at seq 1/);
+  const turn = addTurn(log, { text: "x" });
+  assert.throws(
+    () => foldSummary(log.sessionId, [turn.step]),
+    new RegExp(`Session ${log.sessionId}: event at seq 4 comes before session\\.created`),
+  );
+  assert.throws(() => foldSummary(log.sessionId, []), /no events/);
+});
+
+test("a finished turn folds into the turn, the user message and the assistant message", () => {
+  const log = createLog();
+  const turn = addTurn(log, {
+    text: "hello",
+    at: 2000,
+    step: { reasoning: "high", project: { name: "Sokami", path: "D:\\Project\\Sokami" } },
+  });
+  endTurn(
+    log,
+    turn,
+    {
+      blocks: [
+        { type: "thinking", text: "hm", durationMs: 40 },
+        { type: "text", text: "hi" },
+      ],
+      outcome: "completed",
+      rawFinishReason: "stop",
+      usage: { inputTokens: 10, outputTokens: 4, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      replay: { adapter: "pi-ai", version: 1, data: { secret: "state" } },
+    },
+    3000,
+  );
+  assert.deepEqual(foldContent(log.sessionId, log.events), {
+    seq: 6,
+    turns: [
+      {
+        turn: { id: turn.turnId, status: "completed", startedAt: 2000, completedAt: 3000 },
+        items: [
+          { type: "userMessage", id: turn.userItemId, startedAt: 2000, completedAt: 2000, text: "hello" },
+          {
+            type: "assistantMessage",
+            id: turn.itemId,
+            stepId: turn.stepId,
+            startedAt: 2000,
+            completedAt: 3000,
+            // Of the snapshot only what the interface shows: no protocol, no prompt inputs.
+            request: {
+              provider: { id: PROVIDER_ID, name: "Provider", baseUrl: "https://example.test/v1" },
+              model: { id: MODEL_ID, modelId: "upstream-model", name: "Model" },
+              reasoning: "high",
+            },
+            blocks: [
+              { type: "thinking", text: "hm", durationMs: 40 },
+              { type: "text", text: "hi" },
+            ],
+            outcome: "completed",
+            usage: { inputTokens: 10, outputTokens: 4, cacheReadTokens: 0, cacheWriteTokens: 0 },
+          },
+        ],
+      },
+    ],
+  });
+});
+
+test("a turn still running has an assistant message without content or end", () => {
+  const log = createLog();
+  const turn = addTurn(log, { text: "hello", at: 2000 });
+  const content = foldContent(log.sessionId, log.events);
+  assert.equal(content.seq, 4);
+  assert.deepEqual(content.turns[0]?.turn, { id: turn.turnId, status: "running", startedAt: 2000 });
+  const item = content.turns[0]?.items[1];
+  assert.ok(item?.type === "assistantMessage");
+  assert.deepEqual(item.blocks, []);
+  assert.equal("completedAt" in item, false);
+  assert.equal("outcome" in item, false);
+});
+
+test("a failed and a retried turn keep the error, the reason and the link", () => {
+  const log = createLog();
+  const first = addTurn(log, { text: "hello", at: 2000 });
+  const error = { code: "model.rate_limited", message: "Provider rate limit reached", rawMessage: "429" } as const;
+  endTurn(log, first, { blocks: [], outcome: "failed", error }, 2500);
+  const second = addTurn(log, { text: "hello", retryOf: first.turnId, at: 3000 });
+  endTurn(log, second, { blocks: [{ type: "text", text: "par" }], outcome: "interrupted" }, 3500);
+
+  const { turns } = foldContent(log.sessionId, log.events);
+  assert.deepEqual(turns[0]?.turn, { id: first.turnId, status: "failed", startedAt: 2000, completedAt: 2500 });
+  const failed = turns[0]?.items[1];
+  assert.ok(failed?.type === "assistantMessage");
+  assert.equal(failed.outcome, "failed");
+  assert.deepEqual(failed.error, error);
+  assert.deepEqual(turns[1]?.turn, {
+    id: second.turnId,
+    status: "interrupted",
+    interruptReason: "user",
+    retryOf: first.turnId,
+    startedAt: 3000,
+    completedAt: 3500,
+  });
+  const partial = turns[1]?.items[1];
+  assert.ok(partial?.type === "assistantMessage");
+  assert.equal(partial.outcome, "interrupted");
+  assert.deepEqual(partial.blocks, [{ type: "text", text: "par" }]);
+  assert.equal("error" in partial, false);
+});
+
+test("with afterSeq only the turns that changed since and the running one are returned", () => {
+  const log = createLog();
+  const first = addTurn(log, { text: "one" });
+  endTurn(log, first, textOutput("1"));
+  const second = addTurn(log, { text: "two" });
+  endTurn(log, second, textOutput("2"));
+  // A session event after the last turn moves the seq, not the turns.
+  log.add({ type: "session.renamed", turnId: null, body: { title: "Numbers", source: "user" } });
+  const all = foldContent(log.sessionId, log.events);
+  assert.equal(all.seq, 12);
+  assert.deepEqual(
+    all.turns.map(({ turn }) => turn.id),
+    [first.turnId, second.turnId],
+  );
+
+  // The second turn's events are 7 to 11.
+  assert.deepEqual(foldContent(log.sessionId, log.events, 6).turns, [all.turns[1]]);
+  assert.deepEqual(foldContent(log.sessionId, log.events, 10).turns, [all.turns[1]]);
+  assert.deepEqual(foldContent(log.sessionId, log.events, 11), { seq: 12, turns: [] });
+  assert.deepEqual(foldContent(log.sessionId, log.events, 0), all);
+
+  const third = addTurn(log, { text: "three" });
+  const running = foldContent(log.sessionId, log.events, 15);
+  assert.equal(running.seq, 15);
+  assert.deepEqual(
+    running.turns.map(({ turn }) => turn.id),
+    [third.turnId],
+  );
+  // The running turn comes whole, not only what is new.
+  assert.equal(running.turns[0]?.items.length, 2);
+});
+
+test("an event of a turn that never started fails with the session and the seq", () => {
+  const log = createLog();
+  const turn = addTurn(log, { text: "hello" });
+  const withoutStart = log.events.filter((event) => event.type !== "turn.started");
+  assert.throws(
+    () => foldContent(log.sessionId, withoutStart),
+    new RegExp(`Session ${log.sessionId}: event at seq 3 belongs to a turn that never started`),
+  );
+  const withoutStep = log.events.filter((event) => event.type !== "step.started");
+  const output = textOutput("hi");
+  const orphan: SessionEvent = {
+    type: "assistant.message",
+    turnId: turn.turnId,
+    body: { itemId: turn.itemId, stepId: turn.stepId, output },
+    seq: 5,
+    createdAt: 9,
+  };
+  assert.throws(
+    () => foldContent(log.sessionId, [...withoutStep, orphan]),
+    new RegExp(`Session ${log.sessionId}: assistant message at seq 5 has no step`),
+  );
+});

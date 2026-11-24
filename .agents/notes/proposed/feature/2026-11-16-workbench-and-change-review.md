@@ -163,7 +163,7 @@ interface PanelService {
 ### 终端（v0.3）
 
 - 终端是用户自己的交互式 shell，与 Agent 的 `shell` 工具无关：不经过确认，模型看不到它的内容。
-- Host `terminals` 拥有 PTY 进程（node-pty 1.1.0，[探针](../process/2026-11-16-toolchain.md)确认过它的预编译产物在 Electron 里直接可用）。方法：`terminal/create`（`{ projectId, cols, rows }`，工作目录是工程路径，可执行文件按 [`shell` 工具的解析顺序](2026-11-16-tools-and-agent-loop.md#命令执行)）、`terminal/write`、`terminal/resize`、`terminal/attach`、`terminal/close`、`terminal/list`。
+- Host `terminals` 拥有 PTY 进程（node-pty 1.1.0，[探针](../../implemented/process/2026-11-16-toolchain.md)确认过它的预编译产物在 Electron 里直接可用）。方法：`terminal/create`（`{ projectId, cols, rows }`，工作目录是工程路径，可执行文件按 [`shell` 工具的解析顺序](2026-11-16-tools-and-agent-loop.md#命令执行)）、`terminal/write`、`terminal/resize`、`terminal/attach`、`terminal/close`、`terminal/list`。
 - 输出经主题通知 `terminal/output`（`{ terminalId, offset, data }`）送达，Host 每 16ms 合并一次。Host 为每个终端保留最近 1 MiB 的原始输出；`terminal/attach` 返回这段缓冲和它的结束偏移，界面先回放缓冲，再从那个偏移接着收，所以刷新界面、关掉再打开标签页不丢输出也不重复输入。缓冲从中间截断时回放可能错乱（在 Host 上跑一个无界面的终端模拟器再序列化屏幕是替代做法，未核对）。
 - 进程退出后终端保留到标签页关闭，显示退出码，不自动重启。关闭标签页结束整棵进程树；Host 退出时结束全部终端。一个工程至多 8 个终端。
 - 桌面 `terminal` 用 xterm.js 渲染，颜色与字体取主题令牌。输出里的 `http://localhost:<端口>` 链接可以点开预览。

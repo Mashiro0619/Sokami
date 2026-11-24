@@ -36,10 +36,13 @@ export function SettingsView({
   const page = pages.find((item) => item.key === wanted) ?? pages[0];
   const slowRead = useLasting(status === "loading");
 
+  const root = useRef<HTMLDivElement>(null);
   const directory = useRef<HTMLDivElement>(null);
   const back = useRef<HTMLButtonElement>(null);
-  // Focus is the browser's: when the view appears it goes to the current item of the directory.
+  // Focus is the browser's: when the view appears it goes to the current item of the directory. A page that
+  // took it while mounting keeps it: the command that opened the view asked for that place.
   useEffect(() => {
+    if (root.current?.contains(document.activeElement) === true) return;
     const current = directory.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
     (current ?? back.current)?.focus();
   }, []);
@@ -69,7 +72,7 @@ export function SettingsView({
   const closeTitle = close.title ?? t("settings.command.close");
   const title = page === undefined ? null : t(page.meta.title);
   return (
-    <div className="flex size-full">
+    <div ref={root} className="flex size-full">
       <div className="flex w-60 shrink-0 flex-col gap-4 bg-sidebar p-2 text-sidebar-foreground">
         <Tooltip>
           <TooltipTrigger

@@ -10,7 +10,7 @@
   "scripts": {
     "dev": "node scripts/run-app.ts dev",
     "start": "node scripts/run-app.ts start",
-    "typecheck": "tsc -p tsconfig.host.json && tsc -p tsconfig.desktop.json && tsc -p tsconfig.desktop-test.json && tsc -p tsconfig.preload.json",
+    "typecheck": "node scripts/typecheck.ts",
     "lint": "biome check",
     "lint:fix": "biome check --write",
     "test": "node --test \"apps/**/*.test.ts\" \"packages/**/*.test.ts\" \"plugins/**/*.test.ts\" \"profiles/**/*.test.ts\" \"scripts/**/*.test.ts\"",

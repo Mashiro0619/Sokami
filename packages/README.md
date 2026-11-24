@@ -36,7 +36,7 @@ ui-desktop         依赖 React、Tailwind CSS、Base UI 等界面依赖；不�
 
 ## 源码优先
 
-内部包不单独构建：`package.json` 的 `exports` 直接指向 `src/` 下的 `.ts` 文件，由使用它的应用的构建一起打包，测试由 Node 直接运行源码。理由与限制见[内部包源码优先](../.agents/notes/proposed/process/2026-11-16-source-first-packages.md)，写法上的要求（只用可擦除的 TypeScript 语法、相对导入带 `.ts` 扩展名）见[代码规范](../docs/conventions.md#typescript)。
+内部包不单独构建：`package.json` 的 `exports` 直接指向 `src/` 下的 `.ts` 文件，由使用它的应用的构建一起打包，测试由 Node 直接运行源码。理由与限制见[内部包直接使用源码](../.agents/notes/implemented/process/2026-11-16-source-first-packages.md)，写法上的要求（只用可擦除的 TypeScript 语法、相对导入带 `.ts` 扩展名）见[代码规范](../docs/conventions.md#typescript)。
 
 ## 测试
 

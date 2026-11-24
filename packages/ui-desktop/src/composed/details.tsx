@@ -14,6 +14,8 @@ export interface DetailsProps {
   text: string;
   /** Whether it starts expanded. Defaults to false. */
   defaultOpen?: boolean;
+  /** Told when the user expands or collapses it, for callers that remember the state. */
+  onOpenChange?: (open: boolean) => void;
   /** When given, called on a failed copy instead of showing a toast. */
   onCopyFailed?: () => void;
   className?: string;
@@ -22,7 +24,7 @@ export interface DetailsProps {
 const COPIED_FEEDBACK_MS = 2000;
 
 /** Renders the trigger and, when open, the text with a copy button. Does not redact; callers do. */
-export function Details({ text, defaultOpen = false, onCopyFailed, className }: DetailsProps) {
+export function Details({ text, defaultOpen = false, onOpenChange, onCopyFailed, className }: DetailsProps) {
   const labels = useUiLabels("Details");
   const [copied, setCopied] = useState(false);
 
@@ -51,7 +53,11 @@ export function Details({ text, defaultOpen = false, onCopyFailed, className }: 
   const copyLabel = copied ? labels.copied : labels.copy;
 
   return (
-    <Collapsible defaultOpen={defaultOpen} className={cn("flex flex-col items-start gap-1", className)}>
+    <Collapsible
+      defaultOpen={defaultOpen}
+      {...(onOpenChange === undefined ? {} : { onOpenChange: (open: boolean) => onOpenChange(open) })}
+      className={cn("flex flex-col items-start gap-1", className)}
+    >
       <CollapsibleTrigger render={<Button variant="ghost" size="xs" className="group/details" />}>
         <ChevronRight className="transition-transform duration-150 ease-out group-data-panel-open/details:rotate-90" />
         {labels.details}

@@ -1,0 +1,171 @@
+// Desktop plugin `sessions`: the client model of sessions, ctx.sessions, and the sessions of the sidebar.
+
+import type { Context } from "@deepseek-ai/cordis";
+import type { SessionId } from "@sokami/contracts";
+import { z } from "zod";
+import { createSessionsCommands } from "./commands.ts";
+import { NewSessionButton } from "./components/new-session-button.tsx";
+import { ProjectSessions } from "./components/project-sessions.tsx";
+import { SessionsSection } from "./components/sessions-section.tsx";
+import type { ListInjected, NewSessionInjected } from "./entries.ts";
+import { zhCN } from "./locales/zh-CN.ts";
+import { createSessionsModel } from "./model.ts";
+import { SessionsService } from "./service.ts";
+import { LAST_OPENED_KEY, lastOpenedSchema } from "./settings.ts";
+import { createSessionsViewStore } from "./view-store.ts";
+
+export type {
+  CurrentState,
+  ListState,
+  ListStatus,
+  SessionsClient,
+  SessionView,
+  Target,
+  TurnView,
+} from "./types.ts";
+
+declare module "@deepseek-ai/cordis" {
+  interface Context {
+    sessions: SessionsService;
+  }
+}
+
+export const name = "sessions";
+export const inject = ["host", "slots", "i18n", "commands", "settings", "shell", "projects"];
+
+export const Config = z.strictObject({});
+
+/** Creates the model and the view store, provides the service, and registers the commands and the sidebar entries. */
+export function apply(ctx: Context, _config: z.output<typeof Config>): void {
+  const logger = ctx.logger;
+  const host = ctx.host;
+  const settings = ctx.settings;
+  const shell = ctx.shell;
+  const projects = ctx.projects;
+  ctx.i18n.register("zh-CN", zhCN);
+  settings.define(LAST_OPENED_KEY, { schema: lastOpenedSchema, default: null });
+
+  const connected = (): boolean => host.connection.getSnapshot().state === "connected";
+  const model = createSessionsModel({
+    request: (method, params) => host.request(method, params),
+    projects: {
+      status: () => projects.status,
+      registered: (id) => projects.get(id) !== undefined,
+    },
+    settings: {
+      status: () => settings.status.getSnapshot(),
+      lastOpened: () => settings.get(LAST_OPENED_KEY),
+      saveLastOpened: (value) => settings.set(LAST_OPENED_KEY, value),
+    },
+    frame: (flush) => void requestAnimationFrame(flush),
+    logWarn: (message, fields) => logger.warn(message, fields),
+  });
+  const store = createSessionsViewStore();
+  new SessionsService(ctx, model);
+
+  // Notifications first, then the read: nothing that happens in between is missed.
+  host.onNotification("session/updated", (payload) => model.applySessionUpdated(payload));
+  host.onNotification("session/removed", (payload) => model.applySessionRemoved(payload));
+  host.onNotification("turn/started", (payload) => model.applyTurnStarted(payload));
+  host.onNotification("turn/completed", (payload) => model.applyTurnCompleted(payload));
+  host.onNotification("item/started", (payload) => model.applyItemStarted(payload));
+  host.onNotification("item/delta", (payload) => model.applyItemDelta(payload));
+  host.onNotification("item/completed", (payload) => model.applyItemCompleted(payload));
+  host.onConnected(() => model.connected());
+
+  // The last opened session is restored once the settings are there, however they turned out.
+  ctx.effect(() => settings.status.subscribe(() => model.settingsChanged()));
+  ctx.effect(() => {
+    const offList = projects.listSource.subscribe(() => model.projectsChanged());
+    const offState = projects.stateSource.subscribe(() => model.projectsChanged());
+    return () => {
+      offList();
+      offState();
+    };
+  });
+  // What the view store knows about a session goes when the session does.
+  ctx.effect(() => {
+    let known = new Set<SessionId>(model.list().map((session) => session.id));
+    return model.listSource.subscribe(() => {
+      const now = new Set<SessionId>(model.list().map((session) => session.id));
+      for (const id of known) if (!now.has(id)) store.actions.dropSession(id);
+      known = now;
+    });
+  });
+  // Unloading ends the subscription of the session that is open.
+  ctx.effect(() => () => model.dispose());
+
+  const commands = createSessionsCommands({
+    model,
+    store,
+    connected,
+    sidebarVisible: () => shell.sidebarVisible.getSnapshot(),
+    showWorkbench: () => shell.showView("workbench"),
+    showProject: (projectId) => projects.showInSidebar(projectId),
+    // The command is the desktop plugin `composer`'s; without that plugin nothing happens.
+    focusComposer: () => void ctx.commands.run("composer.focus"),
+  });
+  ctx.commands.register({
+    id: "sessions.new",
+    title: "sessions.command.new",
+    keys: ["Ctrl+N"],
+    run: commands.openNew,
+  });
+  ctx.commands.register({
+    id: "sessions.open",
+    title: "sessions.command.open",
+    enabled: commands.openEnabled,
+    watch: [model.listSource],
+    run: commands.open,
+  });
+  ctx.commands.register({
+    id: "sessions.rename",
+    title: "sessions.command.rename",
+    keys: ["F2"],
+    enabled: commands.renameEnabled,
+    watch: [host.connection, shell.sidebarVisible, store],
+    run: commands.rename,
+  });
+  ctx.commands.register({
+    id: "sessions.delete",
+    title: "sessions.command.delete",
+    keys: ["Delete"],
+    enabled: commands.removeEnabled,
+    watch: [host.connection, store],
+    run: commands.remove,
+  });
+
+  const newCommand = ctx.commands.state("sessions.new");
+  ctx.slots.register(
+    {
+      name: "workbench.sidebar.top",
+      id: "new-session",
+      order: 10,
+      store,
+      inject: (): NewSessionInjected => ({
+        sources: { current: model.currentSource, command: newCommand },
+        onNew: () => void ctx.commands.run("sessions.new"),
+      }),
+    },
+    NewSessionButton,
+  );
+  const listInjected = (): ListInjected => ({
+    sources: {
+      sessions: model.listSource,
+      listState: model.listStateSource,
+      current: model.currentSource,
+      connection: host.connection,
+    },
+    onOpen: (sessionId) => void ctx.commands.run("sessions.open", { sessionId }),
+    onRename: (sessionId) => void ctx.commands.run("sessions.rename", { sessionId }),
+    onDelete: (sessionId) => void ctx.commands.run("sessions.delete", { sessionId }),
+    onSubmitRename: commands.submitRename,
+    onConfirmDelete: commands.confirmRemove,
+    onRetry: () => void model.reload(),
+  });
+  ctx.slots.register(
+    { name: "workbench.sidebar.section", id: "sessions", order: 20, store, inject: listInjected },
+    SessionsSection,
+  );
+  ctx.slots.register({ name: "projects.group.sessions", store, inject: listInjected }, ProjectSessions);
+}

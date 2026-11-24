@@ -108,6 +108,7 @@ export function apply(ctx: Context): void {
 - `satisfies Dictionary<"projects">` 检查每个键都以 `projects.` 开头、每个值都是词条，同时保留键的字面量类型供 `typeof zhCN` 使用。
 - 桌面的全部源码是同一个 TypeScript 程序，所以一个插件能在类型上用到别的插件的键（设置页的目录标题、命令的标题都是这样传递的）。类型上有这个键不代表运行时注册了它：那个插件不在组合里时按[缺词](#缺词与缺参数)处理。
 - 增加第二种语言时，新词典标注成 `typeof zhCN`，使两种语言的键保持一致。
+- 声明合并一律写 `declare module "@sokami/desktop-i18n"`（本包自己的测试写 `"./index.ts"`），不直接指向定义 `Messages` 的 `src/types.ts`。两种写法混用时，TypeScript 7 的结果随文件的检查顺序变化：实际遇到过，按字母排在 `i18n` 之前的插件带上词典后，经 `./types.ts` 合并进去的键不再属于 `MessageKey`。
 
 ### t
 

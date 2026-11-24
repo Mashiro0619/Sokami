@@ -138,16 +138,16 @@ Codex 仓库根 `docs/` 下的 `agents_md.md`、`execpolicy.md`、`sandbox.md` �
 
 | 来源 | 主题 | 写在哪 |
 |---|---|---|
-| DSH | Cordis 作为插件底座 | [插件底座采用 Cordis](../.agents/notes/proposed/architecture/2026-11-16-cordis-plugin-base.md) |
-| DSH、Codex | Host 插件与 GUI 插件分包；协议类型单独一个入口 | [Host 插件与 GUI 插件分包](../.agents/notes/proposed/architecture/2026-11-16-host-and-gui-plugins.md) |
+| DSH | Cordis 作为插件底座 | [插件底座采用 Cordis](../.agents/notes/implemented/architecture/2026-11-16-cordis-plugin-base.md) |
+| DSH、Codex | Host 插件与 GUI 插件分包；协议类型单独一个入口 | [Host 插件与 GUI 插件分包](../.agents/notes/implemented/architecture/2026-11-16-host-and-gui-plugins.md) |
 | DSH | 插槽模型、界面的三层、组件拿数据的通道 | [桌面 GUI：从 DSH 采用了什么](subsystems/desktop-gui.md#从-dsh-采用了什么) |
 | DSH | 没有采用的 Cordis 与 DSH 机制 | [插件体系](subsystems/plugins.md#没有采用的-cordis-与-dsh-机制) |
 | Codex | 协议的方法命名、握手、错误、修订号 | [通信协议：与 Codex 的对照](subsystems/protocol.md#与-codex-的对照) |
 | Codex、DSH | 会话、轮次、条目的对象模型 | [会话：与参考实现的对照](subsystems/sessions.md#与参考实现的对照) |
-| Codex、DSH | 会话事件放在哪 | [会话事件存 SQLite](../.agents/notes/proposed/architecture/2026-11-16-session-events-in-sqlite.md) |
-| Pi、DSH | pi-ai 作为模型层；适配器的错误分类与回放 | [模型层采用 pi-ai](../.agents/notes/proposed/architecture/2026-11-16-pi-ai-model-layer.md) |
-| DSH、Pi | 内部包直接用源码；可擦除的 TypeScript | [内部包直接使用源码](../.agents/notes/proposed/process/2026-11-16-source-first-packages.md) |
-| 四个 TypeScript 项目 | 工具链版本的对照 | [工具链版本以联合探针为准](../.agents/notes/proposed/process/2026-11-16-toolchain.md) |
+| Codex、DSH | 会话事件放在哪 | [会话事件存 SQLite](../.agents/notes/implemented/architecture/2026-11-16-session-events-in-sqlite.md) |
+| Pi、DSH | pi-ai 作为模型层；适配器的错误分类与回放 | [模型层采用 pi-ai](../.agents/notes/implemented/architecture/2026-11-16-pi-ai-model-layer.md) |
+| DSH、Pi | 内部包直接用源码；可擦除的 TypeScript | [内部包直接使用源码](../.agents/notes/implemented/process/2026-11-16-source-first-packages.md) |
+| 四个 TypeScript 项目 | 工具链版本的对照 | [工具链版本以联合探针为准](../.agents/notes/implemented/process/2026-11-16-toolchain.md) |
 | DSH、Codex、Pi | 测试策略 | [对纯逻辑写针对性测试](../.agents/notes/implemented/testing/2026-11-16-targeted-tests.md) |
 | DSH | 文档分层、Agent Notes、事故复盘 | [文档结构](../.agents/notes/implemented/process/2026-11-16-documentation-structure.md) |
 | DSH、Codex | 工具与 Agent 循环（v0.2） | [工具与 Agent 循环](../.agents/notes/proposed/feature/2026-11-16-tools-and-agent-loop.md) |

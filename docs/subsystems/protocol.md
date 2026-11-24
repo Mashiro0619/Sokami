@@ -265,7 +265,7 @@ GUI 连接上的消息方向：
 - 这些动作由用户在界面上触发、结果回到界面。绕道 Host 只会多出一段转发，并让 Host 依赖桌面才有的能力。
 - Android 上它们同样发生在界面一侧（系统的文件选择器、Intent）。
 
-需要 Host 知道结果的，GUI 拿到结果后再调用业务方法：用户选好文件夹，GUI 用得到的路径调用 `project/add`，Host 校验路径后登记。划分的理由见 [Host 插件与 GUI 插件分包](../../.agents/notes/proposed/architecture/2026-11-16-host-and-gui-plugins.md)。
+需要 Host 知道结果的，GUI 拿到结果后再调用业务方法：用户选好文件夹，GUI 用得到的路径调用 `project/add`，Host 校验路径后登记。划分的理由见 [Host 插件与 GUI 插件分包](../../.agents/notes/implemented/architecture/2026-11-16-host-and-gui-plugins.md)。
 
 ## 传输
 

@@ -6,7 +6,7 @@
 - 依赖：`react`、`react-dom`、`@base-ui/react`、`@shadcn/react`（只有对话滚动容器用到）、`class-variance-authority`、`cn`、`lucide-react`、`sonner`；构建时需要 `tailwindcss`、`tw-animate-css`、`shadcn`（命令行工具，同时提供 `shadcn/tailwind.css`）。不依赖任何 `@sokami/*` 包。
 - 本文写什么：令牌的名字与取值、什么场合用哪个组件、Sokami 对组件库的源码改了什么。组件库自己的默认 props 不重抄（[组件库与规范的分工](../../docs/design/README.md#组件库与规范的分工)）；各平台一致的交互规则在[交互](../../docs/design/interaction.md)；一块界面的规格在拥有它的桌面插件的 README。
 
-本文的事实有三种来源，行文里分开写。“探针实测”是界面栈探针实际运行得到的结果，记录在[桌面界面技术栈](../../.agents/notes/proposed/architecture/2026-11-16-desktop-ui-stack.md)的“验证”一节。“读源码”是只读了生成代码或依赖的源码、没有运行。其余是设计上的决定。颜色、字号、圆角、阴影的取值是设计初值：令牌的名字和角色固定，取值在真实界面上看过才算定下来，规则见[规范怎么用](../../docs/design/README.md#规范怎么用)。
+本文的事实有三种来源，行文里分开写。“探针实测”是界面栈探针实际运行得到的结果，记录在[桌面界面技术栈](../../.agents/notes/implemented/architecture/2026-11-16-desktop-ui-stack.md)的“验证”一节。“读源码”是只读了生成代码或依赖的源码、没有运行。其余是设计上的决定。颜色、字号、圆角、阴影的取值是设计初值：令牌的名字和角色固定，取值在真实界面上看过才算定下来，规则见[规范怎么用](../../docs/design/README.md#规范怎么用)。
 
 ## 结构与导出
 
@@ -302,7 +302,15 @@ toast 在所有层之上：Sonner 自带的样式给容器 `z-index: 999999999`�
 | 键盘焦点 | 焦点环，叠在以上任何一种之上 | 同左 |
 | 禁用 | `opacity-50`，不响应指针 | 同左 |
 
-禁用的 Button 要用提示说明原因时（[禁用](../../docs/design/interaction.md#控件状态)），给它 Base UI 的 `focusableWhenDisabled`（读 `@base-ui/react` 1.9.0 的类型声明确认有这个 prop），键盘仍能聚焦到它并触发 Tooltip；Tooltip 的触发器是包住按钮的一个 `span`，指针悬停由它接住。这种写法没有运行过，第一次用到它的是 v0.1.0 W04 的侧栏开关，那时确认悬停与聚焦都能出现提示。
+禁用的 Button 要用提示说明原因时（[禁用](../../docs/design/interaction.md#控件状态)），同时给它 `disabled` 和 `focusableWhenDisabled`：键盘仍能聚焦到它并触发 Tooltip；Tooltip 的触发器是包住按钮的一个 `span`，指针悬停由它接住。
+
+这一对 prop 由本包的 Button 自己处理，不交给 Base UI：
+
+- 按钮带 `aria-disabled="true"` 和 `data-disabled`，不带 `disabled` 属性，留在 Tab 顺序里；样式与禁用相同（`opacity-50`，不响应指针）。
+- 点击、`Enter`、`Space` 不触发 `onClick`。`Enter` 与 `Space` 的 keydown 被 `preventDefault()`，其余按键原样冒泡，应用的快捷键照常生效。
+- 这个状态下调用方传的 `onClick` 与 `onKeyDown` 不会被调用。
+
+原因：`@base-ui/react` 1.9.0 的 `useFocusableWhenDisabled` 对 Tab 以外的每个 keydown 调用 `preventDefault()`，而[命令分发](../../plugins/desktop/commands/README.md)把已被 `preventDefault()` 的按键当作控件处理过的按键，于是焦点停在这种按钮上时所有快捷键失效。在构建出的应用里看过（v0.1.0 W07，输入区的发送按钮，没有模型时不可用）：改之前焦点在它上面按 `Ctrl+,` 打不开设置；改之后能打开，`Enter` 与 `Space` 不触发点击，聚焦时提示“先添加一个模型”照常出现。
 
 列表行（侧栏的会话行、设置视图的目录行）用这张表：高 32px（`h-8`），`rounded-md`，水平内边距 8px（`px-2`），`text-sm`，标题单行截断。选中比悬停明显，因为 `--accent` 的透明度高于 `--muted`。
 
@@ -363,13 +371,13 @@ toast 在所有层之上：Sonner 自带的样式给容器 `z-index: 999999999`�
 
 | 文件 | 场合 | Sokami 改了什么 |
 |---|---|---|
-| `button` | 一切按钮。变体：`default`（一个视图里最主要的操作，最多一个）、`outline`、`secondary`（普通操作）、`ghost`（工具栏、与内容并排的操作）、`destructive`（删除等不可恢复的操作）、`link`。尺寸：`default` 32px、`sm` 28px、`xs` 24px、`lg` 36px；只有图标的正方形 `icon` 32px、`icon-sm` 28px、`icon-xs` 24px、`icon-lg` 36px | 无。只有图标的按钮由调用方给 `aria-label` 并包一层 Tooltip |
+| `button` | 一切按钮。变体：`default`（一个视图里最主要的操作，最多一个）、`outline`、`secondary`（普通操作）、`ghost`（工具栏、与内容并排的操作）、`destructive`（删除等不可恢复的操作）、`link`。尺寸：`default` 32px、`sm` 28px、`xs` 24px、`lg` 36px；只有图标的正方形 `icon` 32px、`icon-sm` 28px、`icon-xs` 24px、`icon-lg` 36px | `disabled` 加 `focusableWhenDisabled` 由本包处理，不交给 Base UI（[控件状态的样式](#控件状态的样式)）。只有图标的按钮由调用方给 `aria-label` 并包一层 Tooltip |
 | `input` | 单行文本 | 无 |
 | `textarea` | 多行文本；设置里的等宽原文加 `font-mono text-code` | 无 |
-| `input-group` | 带前置图标或后置操作的输入框（显示与隐藏密钥、清除） | 无 |
+| `input-group` | 带前置图标或后置操作的输入框（显示与隐藏密钥、清除） | 禁用的样式（`opacity-50` 与填充）只在输入控件本身被禁用时出现。生成的写法是组里有任何被禁用的元素就整组变暗：输入框为空时“显示”按钮不可用，可以输入的 API Key 一格看起来就像被禁用了 |
 | `field` | 表单字段的外壳：标签在上、说明在下、错误替换说明的位置（`FieldError`）。必填不用星号，选填在标签后标明 | 无 |
 | `label` | 不在 `field` 里的单个标签 | 无 |
-| `select` | 选项不超过 20 个的下拉选择 | 无 |
+| `select` | 选项不超过 20 个的下拉选择。字段的标签只给触发器命名；列表的名称由调用方传给 `SelectContent`：`aria-labelledby` 指向那个标签，没有可见标签时传 `aria-label` | `SelectContent` 的 `aria-label` 与 `aria-labelledby` 交给里面的列表（`role="listbox"`）。生成的写法把它们留在弹出层上，弹出层在有列表时是 `role="presentation"`，列表就没有可访问名称 |
 | `combobox` | 带搜索的选择（模型选择器）。另有多选并直接排在页面里的形态：`<Combobox multiple inline open>`，列表不经浮层（模型页的“从服务获取”） | 无 |
 | `switch` | 即时生效的二元设置 | 无 |
 | `toggle`、`toggle-group` | 分段控件：2 到 4 个互斥的选项（主题模式），写 `<ToggleGroup variant="outline" spacing={0}>`，各段连在一起、共用描边。另有多选形态 `<ToggleGroup multiple …>`：一组可以各自开关、也可以一个都不选的选项（模型的思考档位，六段） | 选中的段由 `bg-muted` 改成 `bg-accent text-accent-foreground`：`--muted` 在 Sokami 是悬停的填充，选中要比悬停明显。键盘与空值见表后 |
@@ -407,7 +415,7 @@ variant: {
 各组件要注意的：
 
 - 分段控件用 `ToggleGroup` 的单选形态。方向键在段之间移动焦点，`Space` 或 `Enter` 选中；选中的段再按一次会得到空值，调用方忽略空值，保证总有一段选中。这是按 Base UI 的行为写的，没有经过探针，实现时确认。
-- `ToggleGroup` 的多选形态（`multiple`）与 `Combobox` 的多选内嵌形态（`multiple`、`inline`）：读 `@base-ui/react` 1.9.0 的类型声明确认有这几个 prop（`toggle-group/ToggleGroup.d.ts`、`combobox/root/AriaCombobox.d.ts`，后者的说明是“列表直接渲染，不用组件自己的浮层”），没有运行过。第一次用到它们的是 v0.1.0 W06 的模型页，那时确认选中的样式、方向键与 `Space`、读屏报出的状态；多选的空值是合法的取值，不忽略。
+- `ToggleGroup` 的多选形态（`multiple`）与 `Combobox` 的多选内嵌形态（`multiple`、`inline`）：第一次用到它们的是 v0.1.0 W06 的模型页，在构建后的应用里经调试协议操作过。多选的 `ToggleGroup`：点一段或在它上面按 `Space`、`Enter` 切换这一段的 `aria-pressed`，方向键在段之间移动焦点，整个组是一个 Tab 停靠点；空值是合法的取值，不忽略。多选内嵌的 `Combobox`（另传 `open`）：列表直接排在容器里，焦点留在输入框，`↑` `↓` 移动高亮并把高亮项滚入视野，`Enter` 或点击切换一项的 `aria-selected`；勾选一项后组件会清空输入框（`onInputValueChange` 的 `reason` 是 `"input-clear"`），要保留搜索词的调用方忽略这一次；`filteredItems` 可以由调用方给出，被过滤掉的项保持选中。列表自己的滚动条是隐藏的，要可见的滚动条时在外面包一个滚动容器并让列表不限高。选中的样式和读屏报出的状态没有人看过、听过。
 - 对话滚动容器必须显式传 `autoScroll`，它默认是 `false`（读源码）。探针实测：传了之后内容增长时一直贴底；用户向上滚 240px 后停止跟随并显示“回到底部”按钮，继续增长时位置不动；点按钮回到底部并恢复跟随；不传时内容增长而视口不动。离底部 8px 以内算在底部（`scrollEdgeThreshold` 的默认值，读源码）。消息项带 `content-visibility: auto`，没进过视口的消息用估计高度。行为在 `@shadcn/react` 的 `./message-scroller` 入口里，这个包还在 0.x，版本精确锁定。
 - 探针页面里放过、在引擎里读过 DOM 与计算样式的组件是 Button、Card、Switch、Tabs、Alert、Dialog、Popover、DropdownMenu、对话滚动容器、toast。Tooltip、ContextMenu、Select、Combobox、ScrollArea、ToggleGroup 等只确认了类型检查、lint 与构建通过，表里关于它们的行为是按组件库的文档写的。
 - 探针里装过、v0.1 没有界面使用的 `sheet`、`tabs`、`attachment`、`marker`、`message`、`bubble`、`code-block` 不放进本包。消息气泡这类产品专有的组件属于拥有它的桌面插件；对话里的代码块由 Streamdown 渲染。
@@ -426,6 +434,8 @@ interface DetailsProps {
   text: string;
   /** 初始是否展开。默认 false。 */
   defaultOpen?: boolean;
+  /** 用户展开或收起时调用。给要记住这个状态的调用方用。 */
+  onOpenChange?: (open: boolean) => void;
   /** 给出后，复制失败时调用它，不发 toast。 */
   onCopyFailed?: () => void;
   className?: string;
@@ -436,6 +446,7 @@ interface DetailsProps {
 - 展开后按钮下方出现原文区：`bg-muted`、`rounded-md`、内边距 8px、`font-mono text-code`，保留换行并在任意位置折行，文字可以选中。最高 240px（`max-h-60`），超过后在区内纵向滚动。
 - 原文区右上角是复制按钮（`ghost`、`icon-xs`）。点击后调用 `navigator.clipboard.writeText(text)`，写入的是完整的 `text`。它的可访问名称与悬停提示是 `labels.copy`。成功后图标变成对勾、可访问名称变成 `labels.copied`，2 秒后恢复，不另外弹提示。失败时按钮不变，调用 `toast(labels.copyFailed)`；调用方给了 `onCopyFailed` 时改为调用它，不发 toast。后者给没有 `Toaster` 的地方用：渲染入口的启动失败视图在插件体系之外，`shell` 挂载的那个 `Toaster` 这时可能不存在（[启动失败视图](../../apps/desktop/README.md#启动失败视图)）。
 - 展开与收起的过渡用标准过渡（150ms）。
+- 展开状态由组件自己保存。调用方要在重新挂载后恢复它时，在 `onOpenChange` 里记下来，下一次经 `defaultOpen` 传回（对话里错误的“详情”这样做）。
 - `text` 为空时调用方不渲染它。`Details` 不做脱敏，调用方传入之前处理。
 - 规则的出处：有原始错误文本时放在“详情”里，可以展开、可以复制（[失败时的反馈](../../docs/design/interaction.md#失败)）。
 
@@ -508,17 +519,17 @@ interface SettingRowProps {
 
 toast 用 Sonner。`Toaster` 与 `toast` 都从 `@sokami/ui-desktop/components/sonner` 引入，插件不直接依赖 `sonner`。
 
-- `Toaster` 没有 props。桌面 [`shell`](../../plugins/desktop/shell/README.md) 在根组件的末尾挂载一次，全应用只有这一个。
-- 它内部的配置固定为 `position="bottom-right" offset={16} visibleToasts={3} duration={4000}`：窗口右下角，距右边和下边各 16px，同时最多显示 3 条，4 秒后自动消失。Sonner 的默认值是右下角、24px、3 条，真正改变行为的只有 `offset`，其余写出来是为了不依赖默认值。
-- 探针实测（窗口内容区 1282×802，连发 5 条）：容器是 `position: fixed; right: 16px; bottom: 16px`；5 条都在 DOM 里，其中 3 条 `data-visible="true"`；最前面一条离右边 16px、离下边 16px，宽 356px、高 54px。
-- 探针实测：窗口宽度小于 600px 时 Sonner 切到窄屏布局，toast 宽度撑满，两侧各留 16px（562px 宽时 toast 宽 530px），仍在底部。
+- `Toaster` 只有一个 prop：`top`，第一条 toast 距窗口顶边的像素数。桌面 [`shell`](../../plugins/desktop/shell/README.md#toaster) 在根组件的末尾挂载一次，全应用只有这一个；`top` 由它给，因为顶上有什么（标题栏）归它。
+- 它内部的配置固定为 `position="top-center" offset={{ top }} visibleToasts={3} duration={4000}`：窗口顶部居中，同时最多显示 3 条，4 秒后自动消失。
+- 不放在底部：底部是视图放常驻控件的地方。在构建出的应用里看过（v0.1.0 W07，窗口内容区 1279×800）：放在右下角、距边 16px 时，toast 占 (907, 731)–(1263, 784)，输入区的发送按钮在 (1105, 739)–(1137, 771)，被整个盖住；toast 停留的 4 秒里点发送或停止，点到的是 toast。
+- 探针实测的是放在右下角时的情况（窗口内容区 1282×802，连发 5 条）：5 条都在 DOM 里，其中 3 条 `data-visible="true"`；一条 toast 宽 356px、高 54px。窗口宽度小于 600px 时 Sonner 切到窄屏布局，toast 宽度撑满，两侧各留 16px；Sokami 的窗口最窄 720px，到不了这个布局。
 - 明暗跟根元素的 `.dark` 类。`Toaster` 没有 `theme` 参数，不依赖 `next-themes`，也不需要任何插件把主题传进来。
 - toast 的底色、文字、描边取语义令牌：`sonner.tsx` 把 Sonner 的 `--normal-bg`、`--normal-text`、`--normal-border` 接到 `--popover`、`--popover-foreground`、`--border`，圆角接到 `--radius`；操作按钮的颜色由 Sonner 从前两个变量推出。所以它们随 `.dark` 类变化（探针实测：加上 `dark` 类后 toast 的背景从 `oklch(1 0 0)` 变成 `#282828`，与 Sonner 的主题属性无关）。
 - Sonner 自带的样式里另有几处不经这些变量、只随它的 `data-sonner-theme` 属性变化的颜色（读 `sonner/dist/styles.css`）：说明文字（`description`）、取消按钮（`cancel`）的底色、`richColors` 的各类型配色、`invert`。`shadcn add` 生成的 `sonner.tsx` 用 `next-themes` 的 `useTheme()` 给这个属性取值，没有它的 Provider 时落到 `"system"`，属性跟系统走而不是跟 `.dark` 走（探针实测：根元素没有 `dark` 类时属性已经是 `dark`）。本包的版本去掉 `next-themes`，在 `Toaster` 内部写 `theme={useRootDark() ? "dark" : "light"}`，这几处也就跟 `.dark` 一致。`useRootDark()` 用 `MutationObserver` 监听根元素的 `class` 属性，经 `useSyncExternalStore` 返回它有没有 `dark` 类。
 - Sokami 不用 `richColors`、`invert`、`closeButton`。说明文字与取消按钮在两套主题下的样子没有在界面上看过，用到时确认。
 - `toast` 是 Sonner 的 `toast` 原样再导出。调用方传已经从词典取好的文字：`toast(t("…"))`。带操作的 toast 传 `action` 并把 `duration` 设为 8000。
 - 什么情况用 toast、为什么错误不只放在 toast 里，见[反馈](../../docs/design/interaction.md#反馈)。
-- 相对生成代码的全部改动：主题来源如上；固定上面四个配置项；不再把调用方的 props 透传给 Sonner；从同一个文件再导出 `toast`；严格 TypeScript 下 `theme` 的类型断言那一行随主题来源的改动一起消失。
+- 相对生成代码的全部改动：主题来源如上；固定上面四个配置项；调用方的 props 只有 `top`，其余不透传给 Sonner；从同一个文件再导出 `toast`；严格 TypeScript 下 `theme` 的类型断言那一行随主题来源的改动一起消失。
 - 没有在界面上看过：toast 的堆叠、进出动画、悬停展开的样子。指针悬停时是否暂停计时取决于 Sonner，实现时确认。
 
 ## 模态与键盘

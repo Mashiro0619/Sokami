@@ -2,6 +2,7 @@
 // Usage: node scripts/run-app.ts <dev|start> [--data <name>]
 
 import { spawn } from "node:child_process";
+import { createRequire } from "node:module";
 import { isAbsolute, join } from "node:path";
 
 /** What the command line asked for. */
@@ -78,11 +79,21 @@ function main(): void {
   console.log(`data: ${dataDir}`);
   console.log(`logs: ${join(dataDir, "logs")}`);
 
+  const root = join(import.meta.dirname, "..");
+  // The electron package fetches its executable the first time it is required, not at install. electron-vite
+  // never requires it: it reads the package's path.txt and fails with "Electron uninstall" on a fresh checkout.
+  try {
+    createRequire(join(root, "apps/desktop/package.json"))("electron");
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  }
+
   // VS Code terminals set ELECTRON_RUN_AS_NODE; with it Electron starts as plain Node and opens no window.
   const { ELECTRON_RUN_AS_NODE: _runAsNode, ...env } = process.env;
   // One fixed command line, so the shell that resolves pnpm on Windows never sees anything the caller typed.
   const child = spawn(`pnpm --filter @sokami/app-desktop run ${args.mode}`, {
-    cwd: join(import.meta.dirname, ".."),
+    cwd: root,
     env: { ...env, SOKAMI_DATA_DIR: dataDir },
     stdio: "inherit",
     shell: true,

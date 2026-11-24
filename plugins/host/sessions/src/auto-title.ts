@@ -1,0 +1,136 @@
+// The automatic title: one small model request after the first completed turn, at most once per session.
+
+import type { SessionId } from "@sokami/contracts";
+import type { ModelService } from "@sokami/host-models";
+import type { AssistantOutput, ModelStreamEvent } from "@sokami/host-models/protocol";
+import type { RpcService } from "@sokami/host-rpc";
+import type { StepSnapshot, TitleSnapshot } from "./events.ts";
+import type { SummaryState } from "./fold-events.ts";
+import type { SessionSummary } from "./protocol.ts";
+import type { SessionStore } from "./store.ts";
+import { normalizeTitle } from "./title.ts";
+import { TITLE_PROMPT_VERSION, titleRequest } from "./title-prompt.ts";
+
+export interface AutoTitleOptions {
+  store: SessionStore;
+  models: Pick<ModelService, "getModel" | "getProvider" | "stream">;
+  rpc: Pick<RpcService, "notify">;
+  summaryOf(summary: SummaryState): SessionSummary;
+  now(): number;
+  config: { autoTitle: boolean; autoTitleMaxLength: number; autoTitleMaxOutputTokens: number };
+  warn(message: string, fields: Record<string, unknown>): void;
+  error(message: string, fields: Record<string, unknown>): void;
+}
+
+/** The title requests under way, one per session at most. */
+export interface AutoTitle {
+  /**
+   * A turn of the session ended as `completed` with `step`: sends the title request when the session is due
+   * one. Never throws: the turn is over, and a title is not worth failing anything for.
+   */
+  consider(sessionId: SessionId, step: StepSnapshot): void;
+  /** Aborts the session's title request, if one is under way. Its result is dropped. */
+  abort(sessionId: SessionId): void;
+  /** From now on no title request is started. */
+  close(): void;
+  /** Aborts every title request. Resolves when their streams are over. */
+  shutdown(): Promise<void>;
+}
+
+/** Creates the title requests' owner. Nothing is sent yet. */
+export function createAutoTitle(options: AutoTitleOptions): AutoTitle {
+  const { store, models, rpc, config } = options;
+  const requests = new Map<SessionId, { controller: AbortController; done: Promise<void> }>();
+  let closed = false;
+
+  function consider(sessionId: SessionId, step: StepSnapshot): void {
+    if (closed || !config.autoTitle) return;
+    try {
+      const marks = store.titleMarks(sessionId);
+      if (marks.requested || marks.renamedByUser) return;
+      // The model that just answered. Gone by now: nothing is recorded, so the next completed turn asks again.
+      const model = models.getModel(step.model.id);
+      const provider = model === undefined ? undefined : models.getProvider(model.providerId);
+      if (model === undefined || provider === undefined) return;
+      const first = store.firstUserMessage(sessionId);
+      if (first === undefined) throw new Error(`Session ${sessionId}: a completed turn without a user message`);
+      const snapshot: TitleSnapshot = {
+        promptVersion: TITLE_PROMPT_VERSION,
+        itemId: first.body.itemId,
+        provider: { id: provider.id, name: provider.name, protocol: provider.protocol, baseUrl: provider.baseUrl },
+        model: { id: model.id, modelId: model.modelId, name: model.name },
+        maxOutputTokens: Math.min(config.autoTitleMaxOutputTokens, model.maxOutputTokens),
+      };
+      const request = titleRequest(snapshot, first.body.text);
+      store.write(sessionId, options.now(), (append) =>
+        append({ type: "title.requested", turnId: null, body: snapshot }),
+      );
+      const controller = new AbortController();
+      const done = consume(sessionId, models.stream(request, controller.signal));
+      requests.set(sessionId, { controller, done });
+    } catch (error) {
+      options.error("title request not recorded", { sessionId, error });
+    }
+  }
+
+  // Never rejects.
+  async function consume(sessionId: SessionId, stream: AsyncIterable<ModelStreamEvent>): Promise<void> {
+    let output: AssistantOutput | undefined;
+    let thrown: { error: unknown } | undefined;
+    try {
+      for await (const event of stream) {
+        if (event.type !== "end") continue;
+        output = event.output;
+        break;
+      }
+    } catch (error) {
+      thrown = { error };
+    }
+    requests.delete(sessionId);
+    const usable = output !== undefined && (output.outcome === "completed" || output.outcome === "truncated");
+    const title = output !== undefined && usable ? normalizeTitle(output.blocks, config.autoTitleMaxLength) : "";
+    try {
+      if (title !== "" && store.summary(sessionId) !== undefined && !store.titleMarks(sessionId).renamedByUser) {
+        const usage = output?.usage;
+        const written = store.write(sessionId, options.now(), (append) =>
+          append({
+            type: "session.renamed",
+            turnId: null,
+            body: { title, source: "auto", ...(usage === undefined ? {} : { usage }) },
+          }),
+        );
+        rpc.notify("session/updated", { session: options.summaryOf(written.summary) });
+        return;
+      }
+    } catch (error) {
+      // `title.requested` is recorded: this session gets no second try. The user can rename it.
+      options.error("title not saved", { sessionId, error });
+      return;
+    }
+    options.warn("title discarded", {
+      sessionId,
+      outcome: output?.outcome ?? null,
+      errorCode: output?.error?.code ?? null,
+      usage: output?.usage ?? null,
+      ...(thrown === undefined ? {} : { error: thrown.error }),
+    });
+  }
+
+  return {
+    consider,
+    abort(sessionId) {
+      requests.get(sessionId)?.controller.abort();
+    },
+    close() {
+      closed = true;
+    },
+    async shutdown() {
+      closed = true;
+      const waiting = [...requests.values()].map((request) => {
+        request.controller.abort();
+        return request.done;
+      });
+      await Promise.all(waiting);
+    },
+  };
+}

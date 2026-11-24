@@ -74,7 +74,7 @@ declare module "@deepseek-ai/cordis" {
 | 项 | 取值 | 说明 |
 |---|---|---|
 | 窗口最小尺寸 | 720 × 480 | 由 `apps/desktop` 建窗口时设置；本页的布局在这个尺寸下不破裂 |
-| 标题栏高度 | 40px | 与 `titleBarOverlay` 的高度相同，两处一起改 |
+| 标题栏高度 | 40px | 与 `titleBarOverlay` 的高度相同，两处一起改；[Toaster](#toaster) 的 `top` 跟着它 |
 | 系统按钮区 | 位置与宽度取 CSS 环境变量 `titlebar-area-*`；取不到时按右侧 138px | 见[标题栏](#标题栏) |
 | 侧栏宽度 | 默认 260px，可调范围 200–420px，整数 | 存成设置键 `view.shell.sidebarWidth` |
 | 调整手柄 | 可操作的宽度 8px，中线压在侧栏的右边线上 | 键盘每次 16px |
@@ -159,9 +159,10 @@ v0.1 的标题栏里只有一个控件：`shell` 自己注册到 `shell.titlebar
 
 视图区显示 `shell.view` 这个按键选一的插槽，显示哪个键取决于 `ctx.shell.view` 的快照。每个视图渲染在视图区里它自己的容器中，容器占满视图区。
 
-- 工作台视图始终挂载。显示别的视图时，工作台的容器带 `inert` 并且 `visibility: hidden`，仍然参与布局、尺寸不变。所以从设置回来时，对话的滚动位置、输入区里的文字、侧栏的滚动位置都与离开时相同，运行中的轮次照常更新。
+- 工作台视图始终挂载。显示别的视图时，工作台的容器带 `inert` 并且 `opacity: 0`，仍然参与布局、尺寸不变。所以从设置回来时，对话的滚动位置、输入区里的文字、侧栏的滚动位置都与离开时相同，运行中的轮次照常更新。
+- 隐藏用 `opacity` 不用 `visibility`：`visibility` 会被后代逐个继承，带 `transition-all` 的元素（Button、Streamdown 的代码复制按钮）在容器恢复可见的那一刻自己还是 `hidden`，`focus()` 落空。在构建出的应用里看过（v0.1.0 W07）：用 `visibility: hidden` 时，焦点在发送按钮上打开设置再按 `Esc`，焦点落在 `body` 上；改成 `opacity: 0` 后回到发送按钮。`opacity` 小于 1 的容器自成一个层叠上下文，里面带 `z-index` 的元素不会盖到别的视图上面。
 - 别的视图只在显示时挂载，盖满视图区；切走时卸载。它要在下次打开时保留的东西放进自己的视图 store。
-- 切到别的视图时，`shell` 记下工作台里当时有焦点的元素；回到工作台时把焦点还给它，它已经不在时把焦点放到侧栏开关上。别的视图出现时焦点放在哪里归那个视图。
+- 切到别的视图时，`shell` 记下工作台里当时有焦点的元素；回到工作台时把焦点还给它；它已经不在，或者当时没有元素有焦点（焦点在 `body` 上）时，把焦点放到侧栏开关上。别的视图出现时焦点放在哪里归那个视图。
 - 视图区把 `narrow`（窗口此刻是否窄于 900px）作为 props 交给每个视图，视图要按窄窗调整布局时用它，不各自再定一个阈值。工作台用它切换侧栏的显示方式；v0.1 的设置视图不用它，目录宽度固定。
 
 ### 窄窗
@@ -186,7 +187,7 @@ v0.1 的标题栏里只有一个控件：`shell` 自己注册到 `shell.titlebar
 
 ### 断开提示条
 
-`ctx.host.connection` 的快照不是 `connected` 时，标题栏下方出现一条占满窗口宽度的提示条，把视图区往下推；回到 `connected` 时它消失，不另外提示成功。提示条用 `@sokami/ui-desktop` 的 Alert：断开的各种情况用错误变体，`role="alert"`；正在重新连接时用中性样式加转圈，`role="status"`。出现时不抢焦点，按钮排在标题栏之后的第一个 Tab 位置。
+`ctx.host.connection` 的快照不是 `connected` 时，标题栏下方出现一条占满窗口宽度的提示条，把视图区往下推；回到 `connected` 时它消失，不另外提示成功。提示条用 `@sokami/ui-desktop` 的 Alert：断开的各种情况用错误变体，`role="alert"`；正在重新连接时用中性样式加转圈，`role="status"`。出现时不抢焦点，按钮排在标题栏之后的第一个 Tab 位置。“重新启动”在重启期间不可按但保留焦点；它随提示条换成“正在重新连接”那一行而消失时，焦点留在提示条上（提示条可以由程序聚焦，不在 Tab 顺序里）。提示条消失时焦点还在它里面的，回到进入提示条之前有焦点的元素，那个元素已经不在时放到侧栏开关上。
 
 显示什么由连接的快照和 `shell` 自己的“重启状态”（`idle`、`pending`、`failed`，见[状态](#状态)）共同决定：
 
@@ -211,7 +212,7 @@ v0.1 的标题栏里只有一个控件：`shell` 自己注册到 `shell.titlebar
 
 ### Toaster
 
-`shell` 的根组件最外层是 `@sokami/ui-desktop` 的 [`UiProvider`](../../../packages/ui-desktop/README.md#uiprovider)（图标线宽、提示的延迟，以及“详情”组件的四个词：`labels` 取词典的 `shell.ui.details`、`shell.ui.copy`、`shell.ui.copied`、`shell.ui.copyFailed`），末尾挂载一次 `Toaster`，不传参数，全应用只有这一个。别的插件不挂载 Toaster，发消息用 `@sokami/ui-desktop` 导出的 `toast`。位置（窗口右下角、距边 16px）、同时最多 3 条、停留时长与样式在[桌面视觉系统](../../../packages/ui-desktop/README.md)；什么情况用 toast 在[交互](../../../docs/design/interaction.md#反馈)。`shell` 自己不发任何 toast。
+`shell` 的根组件最外层是 `@sokami/ui-desktop` 的 [`UiProvider`](../../../packages/ui-desktop/README.md#uiprovider)（图标线宽、提示的延迟，以及“详情”组件的四个词：`labels` 取词典的 `shell.ui.details`、`shell.ui.copy`、`shell.ui.copied`、`shell.ui.copyFailed`），末尾挂载一次 `Toaster`，全应用只有这一个。别的插件不挂载 Toaster，发消息用 `@sokami/ui-desktop` 导出的 `toast`。toast 出现在窗口顶部居中，`shell` 给 `Toaster` 的 `top` 是 48px：标题栏 40px 加 8px 的间距。标题栏是可拖动区域，落在它上面的点击都被系统当成拖动窗口，toast 不能压在上面；标题栏的高度变了，这个数一起改。位置的理由、同时最多 3 条、停留时长与样式在[桌面视觉系统](../../../packages/ui-desktop/README.md#toast)；什么情况用 toast 在[交互](../../../docs/design/interaction.md#反馈)。`shell` 自己不发任何 toast。
 
 ### 关于页
 
@@ -452,7 +453,7 @@ declare module "@sokami/contracts" {
 - 宽度跨过 900px：侧栏在停靠与浮层之间切换，滚动位置保留；回到宽窗后收起状态与之前相同。
 - 只用键盘：`Ctrl+B` 开合侧栏；手柄上用方向键调宽度；浮层里 `Esc` 收回，焦点回到侧栏开关；正在重命名时 `Esc` 只取消重命名（侧栏里有了可重命名的行之后看，v0.1.0 W05）。
 - 在任务管理器里结束 Host 进程：出现“后台进程已退出”；点“重新启动”后依次看到“正在重新启动…”“正在重新连接后台进程…”，然后提示条消失，侧栏与对话的数据重新读出（W04 时能看到的是提示条消失、设置页恢复可写；侧栏与对话在 W05、W07 再看）。
-- 同时发出 4 条 toast（临时让一个按钮连发 4 条，不提交）：最多显示 3 条，位置在右下角。
+- 同时发出 4 条 toast（临时让一个按钮连发 4 条，不提交）：最多显示 3 条，位置在顶部居中、标题栏下方。
 
 ## 限制与后续
 

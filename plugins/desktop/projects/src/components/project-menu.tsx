@@ -11,7 +11,7 @@ import { Fragment } from "react";
 
 /** One item of the project menu. */
 export interface MenuEntry {
-  readonly id: "rename" | "reveal" | "relocate" | "remove";
+  readonly id: "newSession" | "rename" | "reveal" | "relocate" | "remove";
   readonly label: string;
   readonly shortcut?: string;
   readonly disabled: boolean;
@@ -24,6 +24,8 @@ export interface MenuEntriesInput {
   t: Translate;
   connected: boolean;
   folderMissing: boolean;
+  /** `null` when the command that starts a session is not registered: the item is left out. */
+  onNewSession: (() => void) | null;
   onRename(): void;
   onReveal(): void;
   onRelocate(): void;
@@ -32,8 +34,21 @@ export interface MenuEntriesInput {
 
 /** The items of the project menu, the same for every way of opening it. */
 export function menuEntries(input: MenuEntriesInput): readonly MenuEntry[] {
-  const { t, connected } = input;
+  const { t, connected, onNewSession } = input;
+  const newSession: readonly MenuEntry[] =
+    onNewSession === null
+      ? []
+      : [
+          {
+            id: "newSession",
+            label: t("projects.row.newSession"),
+            disabled: false,
+            destructive: false,
+            onSelect: onNewSession,
+          },
+        ];
   return [
+    ...newSession,
     {
       id: "rename",
       label: t("projects.menu.rename"),

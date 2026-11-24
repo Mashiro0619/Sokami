@@ -89,7 +89,7 @@ interface ProjectService {
 
 移除工程只取消登记，不删除任何会话。该工程的会话变成不属于任何在册的工程，界面把它们移到“会话”分组并标明原工程已移除；正在运行的轮次不受影响。规则见[工程被移除](../../../docs/subsystems/sessions.md#工程被移除)。
 
-- `sessions` 的会话事件和摘要表里记录的工程 ID 不改写。`sessions` 在读出摘要时用 `ctx.projects.get()` 解析：记录带 `removedAt` 时，`SessionSummary.projectId` 是 `null`，`removedProject` 是这条记录的 `name` 与 `path`。因此移除不需要跨插件的事务，中途崩溃也不会留下不一致。
+- `sessions` 的会话事件和摘要表里记录的工程 ID 不改写。`sessions` 在读出摘要时用 `ctx.projects.get()` 解析：记录带 `removedAt` 时，`SessionSummary.projectId` 是 `null`，`removedProject` 是这条记录的 `id`、`name` 与 `path`。因此移除不需要跨插件的事务，中途崩溃也不会留下不一致。
 - 已移除的行一直保留：`removedProject` 要从它读出名称和路径。
 - `sessions` 监听 `projects/removed`，为受影响的会话各发一次 `session/updated`，并删除该工程“新会话”位置的草稿。
 - 之后再添加同一个文件夹会得到新的工程 ID，原来的会话不会回到它名下。

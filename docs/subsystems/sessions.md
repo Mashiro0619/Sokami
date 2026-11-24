@@ -50,7 +50,7 @@
 interface SessionSummary {
   id: SessionId;
   projectId: ProjectId | null;
-  removedProject: { name: string; path: string } | null;
+  removedProject: { id: ProjectId; name: string; path: string } | null;
   title: string;
   modelId: ModelId;
   reasoning: ReasoningLevel;
@@ -63,7 +63,7 @@ interface SessionSummary {
 | 字段 | 含义 | 来自 |
 |---|---|---|
 | `projectId` | 会话所属的在册工程。会话不属于工程，或它的工程已被移除时为 `null` | `session.created` 记录的工程 ID，读出时经 `ctx.projects.get()` 解析 |
-| `removedProject` | 会话记录的工程已被移除时，是它移除前的名称和路径；其余情况为 `null` | 同上 |
+| `removedProject` | 会话记录的工程已被移除时，是它的 ID 和移除前的名称、路径；其余情况为 `null` | 同上 |
 | `title` | 标题。还没有任何消息、也没改过名的会话是空串 | 最后一条 `session.renamed`；没有时取第一条 `user.message` 算出的默认标题 |
 | `modelId`、`reasoning` | 会话选定的模型与思考强度，下一次请求使用它们 | 最后一条 `session.model_changed`；没有时取 `session.created` |
 | `createdAt` | 创建时间 | `session.created` 的时间 |
@@ -71,7 +71,7 @@ interface SessionSummary {
 | `lastTurn` | 最后一个轮次的 ID、状态和中断原因；没有轮次时为 `null` | 最后一条 `turn.started`，以及它的 `turn.completed` |
 
 - 摘要是投影：存在 `sessions_summary` 里，与事件在同一个事务里更新，随时可以按上表从事件重算。
-- `projectId` 与 `removedProject` 不落在摘要表里，每次读出摘要时算：摘要表只存 `session.created` 记录的工程 ID，`ctx.projects.get()` 返回带 `removedAt` 的记录时 `projectId` 为 `null`、`removedProject` 取它的名称和路径。所以移除工程不改写任何会话数据，见[工程被移除](#工程被移除)。
+- `projectId` 与 `removedProject` 不落在摘要表里，每次读出摘要时算：摘要表只存 `session.created` 记录的工程 ID，`ctx.projects.get()` 返回带 `removedAt` 的记录时 `projectId` 为 `null`、`removedProject` 取它的 ID、名称和路径。所以移除工程不改写任何会话数据，见[工程被移除](#工程被移除)。
 - `lastActivityAt` 只随发送和重试变化。改名、切换模型、回复结束、启动时的补记都不改变它，侧栏的顺序因此只随用户自己的操作变动。
 - `modelId` 可以指向已被删除的模型：删除模型不改写会话。这样的会话可以查看，发送和重试被拒绝，直到用 `session/setModel` 另选一个。
 - 会话没有自己的状态字段。侧栏里会话显示的是 `lastTurn` 的状态。
@@ -594,7 +594,8 @@ GUI 一侧因此只需要两条规则：从发出 `session/subscribe` 到收到�
 
 移除工程只取消登记：`sessions` 不改写任何会话事件，也不改写摘要表。
 
-- `projects` 在移除提交之后用 `ctx.parallel` 发出进程内事件 `projects/removed`（[事件](plugins.md#事件)）。`sessions` 的监听者是同步的：为记录的工程 ID 等于它的每个会话发一次 `session/updated`，这些通知因此先于 `project/remove` 的响应到达 GUI。通知的内容：摘要的 `projectId` 变为 `null`，`removedProject` 带上工程移除前的名称和路径。GUI 据此把这些会话移到“会话”分组，并在标题栏显示旧路径和“已移除”。
+- `projects` 在移除提交之后用 `ctx.parallel` 发出进程内事件 `projects/removed`（[事件](plugins.md#事件)）。`sessions` 的监听者是同步的：为记录的工程 ID 等于它的每个会话发一次 `session/updated`，这些通知因此先于 `project/remove` 的响应到达 GUI。通知的内容：摘要的 `projectId` 变为 `null`，`removedProject` 带上工程的 ID 和移除前的名称、路径。GUI 据此把这些会话移到“会话”分组，并在标题栏显示旧路径和“已移除”。
+- 会话的 `session/updated` 与工程的 `project/removed` 是两条通知，GUI 各处理一次。`removedProject.id` 让 GUI 能把两者合成一次变化：`removedProject.id` 指的工程还在 GUI 的工程列表里时，这个会话仍按属于它来显示；工程从列表里消失的那一次更新里，会话才离开它。做法在[桌面 `sessions`](../../plugins/desktop/sessions/README.md#会话列表)。
 - 同一个监听者删除该工程“新会话”位置的草稿。监听者失败不影响已经提交的移除，只记一条 `error` 日志；漏掉的草稿由启动时的清理补上（[草稿](#草稿)）。
 - 运行中的轮次不受影响：它的 `step.started` 已经记下了当时的工程快照。
 - 之后的每一次模型请求，`step.started` 的 `project` 为 `null`，系统提示词不再带工程信息。
@@ -671,4 +672,4 @@ v0.2 加入工具和 Agent 循环，届时写成规格。这里只列原则，�
 - Codex 的增量按类型各有一个通知（`item/agentMessage/delta`、`item/reasoning/textDelta` 等）；Sokami 只有 `item/delta`，按块序号区分，因为一条助手消息里的正文块和思考块属于同一个条目。
 - Codex 在用户中断之后向历史写一条模型可见的 `<turn_aborted>` 标记（[`turn_aborted.rs`](../../.references/codex/codex-rs/core/src/context/turn_aborted.rs)）；Sokami v0.1 不写标记，模型只看到没说完的回复。
 - DSH 的 `assistant/message` 事件内嵌这次请求带时间的原始分片流；Sokami 只保存折叠后的内容块，不按分片回放。
-- DSH 的日志是 JSONL 文件；Sokami 的事件在 SQLite 里，事件与摘要在一个事务里更新，理由见[会话事件进 SQLite](../../.agents/notes/proposed/architecture/2026-11-16-session-events-in-sqlite.md)。
+- DSH 的日志是 JSONL 文件；Sokami 的事件在 SQLite 里，事件与摘要在一个事务里更新，理由见[会话事件存 SQLite](../../.agents/notes/implemented/architecture/2026-11-16-session-events-in-sqlite.md)。

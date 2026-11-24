@@ -129,6 +129,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     run: commands.remove,
   });
 
+  const newSessionCommand = ctx.commands.state("sessions.new");
   ctx.slots.register(
     {
       name: "workbench.sidebar.section",
@@ -137,7 +138,13 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       children: SECTION_CHILDREN,
       store,
       inject: (): SectionInjected => ({
-        sources: { projects: model.listSource, model: model.stateSource, connection: host.connection },
+        sources: {
+          projects: model.listSource,
+          model: model.stateSource,
+          connection: host.connection,
+          newSessionCommand,
+        },
+        onNewSession: (projectId) => void ctx.commands.run("sessions.new", { projectId }),
         onAdd: () => void ctx.commands.run("projects.add"),
         onRename: (projectId) => void ctx.commands.run("projects.rename", { projectId }),
         onReveal: (projectId) => void ctx.commands.run("projects.reveal", { projectId }),

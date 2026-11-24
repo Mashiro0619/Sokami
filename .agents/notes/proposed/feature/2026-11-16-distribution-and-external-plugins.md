@@ -241,7 +241,7 @@ interface InstalledPlugin {
 - SDK 另带一个构建预设（Vite 的配置函数）：Host 入口打成单个 ES 模块，界面入口打成 ES 模块并把共享模块设为 external，打开 CSS Modules。不提供脚手架和发布工具。
 - 不公开：别的插件的表（只经服务取数据）、`@sokami/rpc` 与 `@sokami/store` 的内部、主进程、preload 接口。外部插件拿不到这些的运行时引用，除了数据库：它与第一方插件共用一个连接，读别人的表在技术上做得到，但不受任何承诺保护。
 - 稳定性：1.0 之前，补丁版本（0.5.x）不改公开接口；次版本（0.5 到 0.6）可以改，改了什么写在发布说明的“插件接口的变化”一节。所以 `engines.sokami` 建议写成一个次版本的范围。数据格式的兼容从 v0.4 起就有（迁移），与插件接口的稳定性是两回事。
-- 发布这个包要给它加构建产物和类型声明，是[源码优先的包](../process/2026-11-16-source-first-packages.md)已经写下的那一个例外。
+- 发布这个包要给它加构建产物和类型声明，是[内部包直接使用源码](../../implemented/process/2026-11-16-source-first-packages.md)已经写下的那一个例外。
 
 ### 协议（v0.5）
 
@@ -271,7 +271,7 @@ interface InstalledPlugin {
 
 | 旧结论 | 去向 | 理由 |
 |---|---|---|
-| 自有的轻量 TypeScript 插件 Host，装配层管理清单、依赖、服务、界面贡献 | 推翻 | 底座是 Cordis（[已有的决定](../architecture/2026-11-16-cordis-plugin-base.md)） |
+| 自有的轻量 TypeScript 插件 Host，装配层管理清单、依赖、服务、界面贡献 | 推翻 | 底座是 Cordis（[已有的决定](../../implemented/architecture/2026-11-16-cordis-plugin-base.md)） |
 | 各进程各自维护注册表，跨进程经公共 RPC | 保留 | Host 插件与桌面插件各自装配 |
 | `@sokami/plugin-sdk`、`@sokami/contracts`、`@sokami/ui-sdk` 三个公共包 | 修改 | 一个 `@sokami/plugin-sdk`（类型与构建预设）；界面组件来自共享的 `@sokami/ui-desktop` |
 | 入口导出 `activate(context)`；`services.provide/resolve`、`events`、`onDispose` | 推翻 | 与第一方插件相同的 `apply(ctx, config)` 与 `ctx.effect()` |

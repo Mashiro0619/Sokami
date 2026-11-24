@@ -6,7 +6,7 @@
 |---|---|---|
 | [`desktop/`](desktop/README.md) | `@sokami/profile-desktop` | [`apps/host`](../apps/host/README.md)（Host 插件的清单）、[`apps/desktop`](../apps/desktop/README.md) 的渲染入口（桌面 GUI 插件的清单） |
 
-机制在[插件体系](../docs/subsystems/plugins.md#组合)里有说明，本文是它的接口参考。与 DSH 的对照：DSH 用 YAML 的 `cordis.yml` 和可安装的补丁包叠出一个组合，由 Cordis 的 loader 在运行时解析（[bundle](../.references/dsh/packages/bundle/README.zh.md)）；Sokami 的第一方插件随应用一起构建，清单是 TypeScript 的静态 `import`，理由见[插件底座采用 Cordis](../.agents/notes/proposed/architecture/2026-11-16-cordis-plugin-base.md)。
+机制在[插件体系](../docs/subsystems/plugins.md#组合)里有说明，本文是它的接口参考。与 DSH 的对照：DSH 用 YAML 的 `cordis.yml` 和可安装的补丁包叠出一个组合，由 Cordis 的 loader 在运行时解析（[bundle](../.references/dsh/packages/bundle/README.zh.md)）；Sokami 的第一方插件随应用一起构建，清单是 TypeScript 的静态 `import`，理由见[插件底座采用 Cordis](../.agents/notes/implemented/architecture/2026-11-16-cordis-plugin-base.md)。
 
 ## 一个组合包里有什么
 
@@ -157,7 +157,7 @@ export function assemble(ctx: Context, entries: readonly ResolvedEntry[]): Promi
 - `mounted` 给出每个条目的卸载入口，包括失败的和停在等待的：`dispose()` 就是 `ctx.plugin()` 返回的那个 fiber 的 `dispose()`。Host 入口退出时按 `mounted` 的逆序逐个调用并等待（[退出](../apps/host/README.md#退出)）；渲染入口用不到它，页面关闭时整个上下文一起消失。对失败或停在等待的条目调用它直接完成，重复调用没有效果（[生命周期](../docs/subsystems/plugins.md#生命周期)里实际运行过的行为）。
 - `assemble` 只判定它这一次挂载的条目：结果里的 `failed`、`waiting` 和“有没有进行中的 fiber”都只看这些条目，不看上下文里别的插件。所以可以对同一个上下文调用多次，后一次的失败不改变前一次的结果。
 - `assemble` 接受的是 `ResolvedEntry`，不要求它来自清单。两个入口各自把固定挂载的两个插件（Host 的 `platform`、`rpc`，桌面的 `native`、`connection`）写成条目排在前面，`config` 是入口交给它们的运行时对象；这四个插件不导出 `Config`，所以收到的就是这个对象本身（[组合](../docs/subsystems/plugins.md#组合)）。
-- `parseProfilePatch` 与 `resolveProfile` 是纯逻辑，有针对性测试，样例覆盖上表的每一种情况；`assemble` 的测试用几个最小的插件覆盖全部成功、一个失败且依赖方等待、多级依赖三种情况（[测试](../docs/testing.md)）。
+- `parseProfilePatch` 与 `resolveProfile` 是纯逻辑，有针对性测试，样例覆盖上表的每一种情况；`assemble` 的测试用几个最小的插件覆盖全部成功、一个失败且依赖方等待、多级依赖三种情况，另有一条确认 Cordis 的一个性质：卸载一个提供服务的条目时，依赖它的条目先完成清理并回到等待，把它再挂载一次，依赖方自动重新启动（[测试](../docs/testing.md)）。
 - 入口拿到 `AssemblyResult` 之后怎样报告：Host 一侧见 [`apps/host`](../apps/host/README.md)，渲染一侧见 [`apps/desktop`](../apps/desktop/README.md)。
 
 ## 限制与后续

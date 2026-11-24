@@ -1,0 +1,42 @@
+// The two slots the main area declares, and what their entries are given.
+
+import type { SessionId, TurnId } from "@sokami/contracts";
+import type { Target } from "@sokami/desktop-sessions";
+import type { Item, TurnStatus } from "@sokami/host-sessions/protocol";
+
+/** What the renderer of one item type is given on each render. */
+export interface ConversationItemProps {
+  /** The session the item belongs to: the key of what the interface remembers about it. */
+  readonly sessionId: SessionId;
+  readonly item: Item;
+  readonly turn: {
+    readonly id: TurnId;
+    readonly status: TurnStatus;
+    /** The turn was retried: its content is history, without actions. */
+    readonly superseded: boolean;
+    /** The turn is the last of the session. */
+    readonly last: boolean;
+  };
+  /** The item is still being generated: it has no `completedAt`. */
+  readonly streaming: boolean;
+}
+
+/** What the input area is given. */
+export interface ConversationComposerProps {
+  readonly target: Target;
+  /** `hero` in the new-session view, `docked` below a conversation. */
+  readonly layout: "hero" | "docked";
+}
+
+declare module "@sokami/desktop-slots" {
+  interface SlotMap {
+    "conversation.item": { kind: "keyed"; props: ConversationItemProps };
+    "conversation.composer": { kind: "single"; props: ConversationComposerProps };
+  }
+}
+
+/** The slots the main area renders. */
+export const MAIN_CHILDREN = {
+  "conversation.item": "keyed",
+  "conversation.composer": "single",
+} as const;

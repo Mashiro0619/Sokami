@@ -1,0 +1,316 @@
+// The adapter: one model request through pi-ai as `ModelStreamEvent`s, the remote model list, the catalogue.
+
+import {
+  type AssistantMessageEvent,
+  isContextOverflow,
+  normalizeContext,
+  type AssistantMessage as PiAssistantMessage,
+  type Usage as PiUsage,
+  type ProviderStreams,
+} from "@earendil-works/pi-ai";
+import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
+import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
+import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
+import type { AdapterCall, ModelAdapter } from "@sokami/host-models";
+import {
+  type AssistantBlock,
+  type AssistantOutput,
+  ModelErrorCode,
+  type ModelProtocol,
+  type ModelStreamEvent,
+  type ModelUsage,
+} from "@sokami/host-models/protocol";
+import { createCatalogLookup, describeFromCatalog, type FindCatalogEntry, readCatalog } from "./catalog.ts";
+import { classifyError, modelError } from "./classify.ts";
+import { listRemoteModels } from "./list.ts";
+import { ADAPTER_ID, prefixFingerprint, writeReplay } from "./replay.ts";
+import { type AdapterLogger, buildContext, buildModel, buildOptions, isOAuthKey, OAUTH_REJECTED } from "./request.ts";
+
+/** The entry of one protocol into pi-ai. */
+export type ProtocolApi = Pick<ProviderStreams, "streamSimple">;
+
+export interface AdapterOptions {
+  logger: AdapterLogger;
+  fetch: typeof globalThis.fetch;
+  /** Entries to use instead of pi-ai's real ones; for tests. */
+  apis?: Partial<Record<ModelProtocol, ProtocolApi>>;
+  /** The catalogue lookup to use instead of pi-ai's built-in catalogue; for tests. */
+  findCatalogEntry?: FindCatalogEntry;
+}
+
+/** The adapter with what the plugin needs to shut it down. */
+export interface PiAiAdapter extends ModelAdapter {
+  /** Aborts every call under way; each ends as `interrupted`. */
+  abortAll(): void;
+}
+
+/** Raw stop reasons that mean the provider's content policy stopped the reply. */
+const REFUSAL_REASONS: ReadonlySet<string> = new Set([
+  "refusal",
+  "sensitive",
+  "content_filter",
+  "incomplete.content_filter",
+]);
+
+/**
+ * Raw stop reasons that mean the output limit cut the reply, in words pi-ai does not know and so reports as errors.
+ * `incomplete.length`: a gateway serving the Responses protocol in front of other providers (seen 2026-11-24).
+ */
+const TRUNCATION_REASONS: ReadonlySet<string> = new Set(["incomplete.length"]);
+
+interface OpenBlock {
+  type: "text" | "thinking";
+  /** pi-ai's index of the block in its message. */
+  contentIndex: number;
+  /** The deltas so far; replaced by the block's own end. */
+  text: string;
+  startedAt: number;
+  ended: AssistantBlock | undefined;
+}
+
+function usageOf(usage: PiUsage | undefined): ModelUsage | undefined {
+  if (usage === undefined) return undefined;
+  // pi-ai's zeros mean it got no usage, not that nothing was used.
+  if (usage.input === 0 && usage.output === 0 && usage.cacheRead === 0 && usage.cacheWrite === 0) return undefined;
+  const result: ModelUsage = {
+    inputTokens: usage.input,
+    outputTokens: usage.output,
+    cacheReadTokens: usage.cacheRead,
+    cacheWriteTokens: usage.cacheWrite,
+  };
+  if (usage.reasoning !== undefined) result.reasoningTokens = usage.reasoning;
+  return result;
+}
+
+function messageOf(thrown: unknown): string {
+  return thrown instanceof Error ? thrown.message : String(thrown);
+}
+
+/** Creates the adapter. Reads pi-ai's catalogue once; nothing is sent until a method is called. */
+export function createAdapter(options: AdapterOptions): PiAiAdapter {
+  const { logger, fetch } = options;
+  const apis: Record<ModelProtocol, ProtocolApi> = {
+    "openai-completions": options.apis?.["openai-completions"] ?? openAICompletionsApi(),
+    "openai-responses": options.apis?.["openai-responses"] ?? openAIResponsesApi(),
+    "anthropic-messages": options.apis?.["anthropic-messages"] ?? anthropicMessagesApi(),
+  };
+  const findCatalogEntry = options.findCatalogEntry ?? createCatalogLookup(readCatalog());
+  /** The calls under way. */
+  const active = new Set<AbortController>();
+
+  async function* stream(call: AdapterCall, signal: AbortSignal): AsyncGenerator<ModelStreamEvent, void, void> {
+    if (signal.aborted) {
+      yield { type: "end", output: { blocks: [], outcome: "interrupted" } };
+      return;
+    }
+    const { endpoint, model, request } = call;
+    if (isOAuthKey(endpoint)) {
+      const error = modelError(ModelErrorCode.unauthorized, OAUTH_REJECTED);
+      yield { type: "end", output: { blocks: [], outcome: "failed", error } };
+      return;
+    }
+
+    const blocks: OpenBlock[] = [];
+    const indexes = new Map<number, number>();
+    /** pi-ai's response so far, as of the last event that carried it. */
+    let partial: PiAssistantMessage | undefined;
+    let started = false;
+
+    const indexOf = (contentIndex: number, type: OpenBlock["type"]): number => {
+      const known = indexes.get(contentIndex);
+      if (known !== undefined) return known;
+      const index = blocks.length;
+      blocks.push({ type, contentIndex, text: "", startedAt: performance.now(), ended: undefined });
+      indexes.set(contentIndex, index);
+      return index;
+    };
+    const blockList = (): AssistantBlock[] =>
+      blocks.map((block) => block.ended ?? { type: block.type, text: block.text });
+    const withUsage = (output: AssistantOutput, usage: PiUsage | undefined): AssistantOutput => {
+      const converted = usageOf(usage);
+      return converted === undefined ? output : { ...output, usage: converted };
+    };
+    const failed = (code: ModelErrorCode, rawMessage: string | undefined, message?: PiAssistantMessage) => {
+      const output: AssistantOutput = { blocks: blockList(), outcome: "failed", error: modelError(code, rawMessage) };
+      if (message?.rawStopReason !== undefined) output.rawFinishReason = message.rawStopReason;
+      return withUsage(output, (message ?? partial)?.usage);
+    };
+
+    /** The output for pi-ai's terminal message. */
+    const finish = (message: PiAssistantMessage): AssistantOutput => {
+      const raw = message.errorMessage;
+      // Only the message, not the window: a silent overflow shows in the usage, which the turn can read itself.
+      if (isContextOverflow(message)) return failed(ModelErrorCode.contextOverflow, raw, message);
+      const list = blockList();
+      if (message.stopReason === "stop" || message.stopReason === "length") {
+        const hasText = list.some((block) => block.type === "text" && block.text.trim() !== "");
+        if (message.stopReason === "stop" && !hasText) return failed(ModelErrorCode.emptyResponse, raw, message);
+        const output: AssistantOutput = {
+          blocks: list,
+          outcome: message.stopReason === "stop" ? "completed" : "truncated",
+          replay: writeReplay(
+            list,
+            blocks.map((block) => message.content[block.contentIndex]),
+            message.responseId,
+            {
+              protocol: endpoint.protocol,
+              baseUrl: endpoint.baseUrl,
+              prefix:
+                endpoint.protocol === "anthropic-messages"
+                  ? prefixFingerprint(request.system, request.messages)
+                  : undefined,
+            },
+          ),
+        };
+        if (message.rawStopReason !== undefined) output.rawFinishReason = message.rawStopReason;
+        return withUsage(output, message.usage);
+      }
+      if (message.stopReason === "error" || message.stopReason === "aborted") {
+        if (message.rawStopReason !== undefined && REFUSAL_REASONS.has(message.rawStopReason)) {
+          return failed(ModelErrorCode.refused, raw, message);
+        }
+        if (message.rawStopReason !== undefined && TRUNCATION_REASONS.has(message.rawStopReason)) {
+          // No replay: pi-ai's error message does not promise the native content of the blocks.
+          const output: AssistantOutput = {
+            blocks: list,
+            outcome: "truncated",
+            rawFinishReason: message.rawStopReason,
+          };
+          return withUsage(output, message.usage);
+        }
+        return failed(classifyError(raw ?? ""), raw, message);
+      }
+      // `toolUse`, `pending`, `deferred`: nothing this version asks for.
+      return failed(ModelErrorCode.unknown, raw ?? `unexpected stop reason: ${message.stopReason}`, message);
+    };
+
+    /** One pi-ai event as zero or more stream events. An `end` among them is the last one. */
+    const convert = (event: AssistantMessageEvent): ModelStreamEvent[] => {
+      if ("partial" in event) partial = event.partial;
+      switch (event.type) {
+        case "start": {
+          if (started) return [];
+          started = true;
+          return [{ type: "start" }];
+        }
+        case "text_start":
+          indexOf(event.contentIndex, "text");
+          return [];
+        case "thinking_start":
+          indexOf(event.contentIndex, "thinking");
+          return [];
+        case "text_delta":
+        case "thinking_delta": {
+          const type = event.type === "text_delta" ? "text" : "thinking";
+          const index = indexOf(event.contentIndex, type);
+          const block = blocks[index];
+          if (block === undefined || event.delta === "") return [];
+          block.text += event.delta;
+          return [{ type: `${type}.delta`, index, text: event.delta }];
+        }
+        case "text_end": {
+          const index = indexOf(event.contentIndex, "text");
+          const block = blocks[index];
+          if (block === undefined) return [];
+          block.ended = { type: "text", text: event.content };
+          return [{ type: "block.end", index, block: block.ended }];
+        }
+        case "thinking_end": {
+          const index = indexOf(event.contentIndex, "thinking");
+          const block = blocks[index];
+          if (block === undefined) return [];
+          const native = event.partial.content[event.contentIndex];
+          block.ended =
+            native?.type === "thinking" && native.redacted === true
+              ? { type: "thinking", text: "", redacted: true }
+              : {
+                  type: "thinking",
+                  text: event.content,
+                  durationMs: Math.round(performance.now() - block.startedAt),
+                };
+          return [{ type: "block.end", index, block: block.ended }];
+        }
+        case "toolcall_start":
+        case "toolcall_delta":
+        case "toolcall_end":
+          // No tools are declared in this version: a tool call cannot be answered.
+          return [{ type: "end", output: failed(ModelErrorCode.unknown, "the model returned a tool call") }];
+        case "done":
+          return [{ type: "end", output: finish(event.message) }];
+        case "error":
+          return [{ type: "end", output: finish(event.error) }];
+      }
+    };
+
+    const controller = new AbortController();
+    const onAbort = (): void => controller.abort();
+    signal.addEventListener("abort", onAbort, { once: true });
+    active.add(controller);
+    const interrupted = new Promise<"interrupted">((resolve) => {
+      controller.signal.addEventListener("abort", () => resolve("interrupted"), { once: true });
+    });
+    let iterator: AsyncIterator<AssistantMessageEvent> | undefined;
+    try {
+      const match = findCatalogEntry(endpoint.protocol, endpoint.baseUrl, model.modelId);
+      const description = buildModel(call, match);
+      const context = normalizeContext(buildContext(call, description, logger));
+      const events = apis[endpoint.protocol].streamSimple(
+        description,
+        context,
+        buildOptions(call, controller.signal, fetch),
+      );
+      iterator = events[Symbol.asyncIterator]();
+      while (true) {
+        // Not waiting for pi-ai's own end after an abort: it got the same signal and winds up by itself.
+        const next = await Promise.race([iterator.next(), interrupted]);
+        if (next === "interrupted" || controller.signal.aborted) {
+          yield { type: "end", output: withUsage({ blocks: blockList(), outcome: "interrupted" }, partial?.usage) };
+          return;
+        }
+        if (next.done === true) {
+          yield { type: "end", output: failed(ModelErrorCode.unknown, "pi-ai stream ended without a terminal event") };
+          return;
+        }
+        for (const event of convert(next.value)) {
+          yield event;
+          if (event.type === "end") return;
+        }
+      }
+    } catch (thrown) {
+      yield controller.signal.aborted
+        ? { type: "end", output: withUsage({ blocks: blockList(), outcome: "interrupted" }, partial?.usage) }
+        : { type: "end", output: failed(ModelErrorCode.unknown, messageOf(thrown)) };
+    } finally {
+      // Releases the connection on every way out, the consumer's early `return()` included.
+      signal.removeEventListener("abort", onAbort);
+      active.delete(controller);
+      controller.abort();
+      iterator?.return?.().catch(() => {});
+    }
+  }
+
+  return {
+    id: ADAPTER_ID,
+    protocols: ["openai-completions", "openai-responses", "anthropic-messages"],
+    stream,
+    async listRemoteModels(endpoint, signal) {
+      const controller = new AbortController();
+      const onAbort = (): void => controller.abort(signal.reason);
+      signal.addEventListener("abort", onAbort, { once: true });
+      if (signal.aborted) onAbort();
+      active.add(controller);
+      try {
+        return await listRemoteModels(endpoint, controller.signal, fetch);
+      } finally {
+        signal.removeEventListener("abort", onAbort);
+        active.delete(controller);
+      }
+    },
+    describeModel(endpoint, modelId) {
+      return describeFromCatalog(findCatalogEntry(endpoint.protocol, endpoint.baseUrl, modelId));
+    },
+    abortAll() {
+      for (const controller of [...active]) controller.abort();
+    },
+  };
+}

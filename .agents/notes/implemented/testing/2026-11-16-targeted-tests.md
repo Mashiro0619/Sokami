@@ -43,5 +43,5 @@ Status: implemented
 - 回归能被发现的范围限于纯逻辑。界面上的回归只能靠人工检查发现，检查过什么要写下来才能传给下一次会话。
 - 没有门禁意味着测试可能没有被运行。交付说明里要写实际运行了哪些测试；改动范围很广时才跑全量。
 - 测试描述行为。行为变了，连同测试一起改。
-- 这条风险在 2026-11-20 之后小了很多：开发用的 Node 改成了与 Electron 内嵌的同一个版本（24.22.2）。写下本记录时测试跑在 Node 26 上，应用跑在 Electron 内嵌的 Node 24 上，两者自带的 SQLite 版本不同，见 [SQLite 在 Host 进程内同步调用](../../proposed/architecture/2026-11-16-sqlite-in-host-process.md)。
+- 这条风险在 2026-11-20 之后小了很多：开发用的 Node 改成了与 Electron 内嵌的同一个版本（24.22.2）。写下本记录时测试跑在 Node 26 上，应用跑在 Electron 内嵌的 Node 24 上，两者自带的 SQLite 版本不同，见 [SQLite 在 Host 进程内同步调用](../architecture/2026-11-16-sqlite-in-host-process.md)。
 - 应用代码还没有建立，这条规则目前只约束文档里的规格：[测试](../../../../docs/testing.md)列出了必须有测试的逻辑，[v0.1.0](../../../../docs/versions/v0.1.0.md) 的各个工作项把对应的测试写进了完成的标准。

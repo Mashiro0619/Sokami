@@ -1,6 +1,7 @@
 // The props of the project group, derived from the slot map and what its registration injects.
 
 import type { ProjectId } from "@sokami/contracts";
+import type { CommandState } from "@sokami/desktop-commands";
 import type { ConnectionState } from "@sokami/desktop-connection";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
 import type { Project, ProjectLimits } from "@sokami/host-projects/protocol";
@@ -22,7 +23,11 @@ export interface SectionInjected {
     /** The model's own state: whether the list is read, and whether an add is under way. */
     model: Source<ProjectsState>;
     connection: Source<ConnectionState>;
+    /** The state of `sessions.new`, a command of the desktop plugin `sessions`: there only with that plugin. */
+    newSessionCommand: Source<CommandState>;
   };
+  /** Runs `sessions.new` for the project. */
+  onNewSession(id: ProjectId): void;
   /** Each runs the command of the same name. */
   onAdd(): void;
   onRename(id: ProjectId): void;

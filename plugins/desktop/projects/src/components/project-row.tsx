@@ -13,7 +13,7 @@ import { Details } from "@sokami/ui-desktop/composed/details";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { cn } from "@sokami/ui-desktop/lib/utils";
-import { ChevronRight, Ellipsis, TriangleAlert } from "lucide-react";
+import { ChevronRight, Ellipsis, Plus, TriangleAlert } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { NAME_MAX_LENGTH } from "../entries.ts";
 import type { Outcome } from "../errors.ts";
@@ -29,11 +29,14 @@ export interface ProjectRowProps {
   /** The error below the row from a relocation or "show in file manager". */
   error: RowErrorState | undefined;
   connected: boolean;
+  /** The command that starts a session is registered: the row offers it. */
+  canNewSession: boolean;
   /** The `id` of the group element below the row. */
   groupId: string;
   t: Translate;
   onToggle(): void;
   onFocusChange(focused: boolean): void;
+  onNewSession(): void;
   onRename(): void;
   onReveal(): void;
   onRelocate(): void;
@@ -124,6 +127,11 @@ function RenameInput({ projectId, name, t, onSubmit, onEnd }: RenameInputProps) 
   );
 }
 
+// The buttons at the end of a row show when the pointer is on the row, the focus is inside it, the row's menu
+// is open, or the device cannot hover. Their place is always taken.
+const ROW_BUTTON =
+  "opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100 group-has-aria-expanded/row:opacity-100 [@media(hover:none)]:opacity-100";
+
 /** A tree item with `aria-expanded`. It has no selected state: only hover, press and keyboard focus. */
 export function ProjectRow(props: ProjectRowProps) {
   const { project, collapsed, renaming, error, connected, t } = props;
@@ -149,6 +157,7 @@ export function ProjectRow(props: ProjectRowProps) {
     t,
     connected,
     folderMissing: missing,
+    onNewSession: props.canNewSession ? () => afterClose(props.onNewSession) : null,
     onRename: () => afterClose(props.onRename),
     onReveal: () => afterClose(props.onReveal),
     onRelocate: () => afterClose(props.onRelocate),
@@ -188,7 +197,10 @@ export function ProjectRow(props: ProjectRowProps) {
             "hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring active:bg-sidebar-accent",
             renaming && "items-start py-1",
           )}
-          onClick={() => {
+          onClick={(event) => {
+            // A click on an item of the "more" menu arrives here through React's tree, though the menu is not
+            // inside the row in the document: it is not a click on the row.
+            if (!(event.target instanceof Node) || !event.currentTarget.contains(event.target)) return;
             if (!renaming) props.onToggle();
           }}
           onKeyDown={onKeyDown}
@@ -232,6 +244,30 @@ export function ProjectRow(props: ProjectRowProps) {
           {renaming ? null : (
             // Always takes its place, so that showing it neither widens the row nor moves where the name is cut.
             <span className="ml-auto flex shrink-0 items-center">
+              {props.canNewSession ? (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={t("projects.row.newSession")}
+                        // The tree is one Tab stop: from the keyboard the action is in the row's menu.
+                        tabIndex={-1}
+                        className={ROW_BUTTON}
+                        onClick={(event) => {
+                          // The button's click is not the row's: it does not collapse the group.
+                          event.stopPropagation();
+                          props.onNewSession();
+                        }}
+                      />
+                    }
+                  >
+                    <Plus />
+                  </TooltipTrigger>
+                  <TooltipContent>{t("projects.row.newSession")}</TooltipContent>
+                </Tooltip>
+              ) : null}
               <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen} onOpenChangeComplete={onMenuClosed}>
                 <Tooltip>
                   <TooltipTrigger
@@ -244,9 +280,7 @@ export function ProjectRow(props: ProjectRowProps) {
                             aria-label={t("projects.row.more")}
                             // The tree is one Tab stop: from the keyboard the menu opens with Shift+F10.
                             tabIndex={-1}
-                            className={cn(
-                              "opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100 aria-expanded:opacity-100 [@media(hover:none)]:opacity-100",
-                            )}
+                            className={ROW_BUTTON}
                             // The button's click is not the row's: it does not collapse the group.
                             onClick={(event) => event.stopPropagation()}
                           />

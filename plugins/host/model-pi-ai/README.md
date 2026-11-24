@@ -5,7 +5,7 @@
 - 依赖的服务：`models`。
 - 包没有 `./protocol`。根导出是 `name`（`"model-pi-ai"`）、`inject`（`["models"]`）、`Config`、`apply`；另有只给测试用的 `./testing`（见[测试](#测试)）。它没有自己的错误码，用的是 `@sokami/host-models/protocol` 的 `ModelErrorCode` 与 `ModelErrorMessage`。
 - 模型层的对象与规则（配置对象、流事件、助手输出、`replay`、错误分类、用量）在[模型层](../../../docs/subsystems/models.md)，适配器接口的签名在 [`models` 的 README](../models/README.md#适配器)。本文件只写这个适配器怎样落实它们。
-- 仓库里只有这个包 import `@earendil-works/pi-ai`，pi-ai 的类型不出现在它交出去的任何值里。选用 pi-ai 的理由见[模型层采用 pi-ai](../../../.agents/notes/proposed/architecture/2026-11-16-pi-ai-model-layer.md)。
+- 仓库里只有这个包 import `@earendil-works/pi-ai`，pi-ai 的类型不出现在它交出去的任何值里。选用 pi-ai 的理由见[模型层采用 pi-ai](../../../.agents/notes/implemented/architecture/2026-11-16-pi-ai-model-layer.md)。
 - 文中对 pi-ai 的陈述以已安装的 1.5.2 为准，来源在[验证过的行为](#验证过的行为)里分开列出。没有核对的地方在正文里写作“实现时确认”。
 
 ## 适配器
@@ -31,7 +31,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>) {
 - `protocols` 是 `["openai-completions", "openai-responses", "anthropic-messages"]`。其中任何一种已被别的适配器占用时 `registerAdapter()` 抛错，本插件加载失败。
 - 登记挂在本插件上，卸载时自动注销，不保存撤销函数。
 - 卸载时先中止还在进行的调用（`abortAll()`），它们各自以 `interrupted` 结束；这个清理函数在注册之后登记，所以先于注销执行。
-- `createAdapter()` 的入参是 `{ logger, fetch, apis? }`。`fetch` 和 `apis` 都是为了测试时能换掉：`fetch` 换成假的实现；`apis` 是“协议到 pi-ai 协议入口”的表（`Partial<Record<ModelProtocol, { streamSimple }>>`），省略的协议用下文的真实入口，测试里给的是 pi-ai 的 faux 入口（见[测试](#测试)）。`apply` 不传 `apis`。
+- `createAdapter()` 的入参是 `{ logger, fetch, apis?, findCatalogEntry? }`。`fetch`、`apis`、`findCatalogEntry` 都是为了测试时能换掉（`findCatalogEntry` 省略时用 pi-ai 自带的目录）：`fetch` 换成假的实现；`apis` 是“协议到 pi-ai 协议入口”的表（`Partial<Record<ModelProtocol, { streamSimple }>>`），省略的协议用下文的真实入口，测试里给的是 pi-ai 的 faux 入口（见[测试](#测试)）。`apply` 不传 `apis`。
 
 ### stream
 
@@ -75,7 +75,7 @@ pi-ai 的协议入口，`createAdapter()` 里各取一次（`apis` 给了某个�
 
 保证与边界：
 
-- 一次调用最多发一次 HTTP 请求。pi-ai 自己的重试次数取选项 `maxRetries`，缺省就是 0（`utils/provider-retry.js` 的 `retryProviderRequest`）；它交给底层 SDK 的每次请求固定带 `maxRetries: 0`，所以 SDK 自带的重试始终关闭，与这个选项无关。适配器仍然显式传 `0`，不依赖缺省值。`anthropic-messages` 的实现里有一个按工具限制与会话线程重发的循环；不声明工具、不传 `sessionId` 时是否只走一次，实现时确认，测试用假 `fetch` 的调用次数断言。
+- 一次调用最多发一次 HTTP 请求。pi-ai 自己的重试次数取选项 `maxRetries`，缺省就是 0（`utils/provider-retry.js` 的 `retryProviderRequest`）；它交给底层 SDK 的每次请求固定带 `maxRetries: 0`，所以 SDK 自带的重试始终关闭，与这个选项无关。适配器仍然显式传 `0`，不依赖缺省值。`anthropic-messages` 的实现里有一个按工具限制与会话线程重发的循环；不声明工具、不传 `sessionId` 时只发一次（运行确认），测试用假 `fetch` 的调用次数断言。
 - 两个时限（流事件的间隔、中止后的收尾）由 `models` 执行，本插件不设定时器。
 - `signal` 中止时不等 pi-ai 的结束事件：立即以 `interrupted` 结束，带上已收到的块和 pi-ai 已经记下的用量，然后放弃 pi-ai 的流。pi-ai 自己收到同一个信号，会中止底层的 `fetch`。
 - 转换过程中出现的任何异常都被接住，流以 `failed`、`model.unknown` 的 `end` 结束，`rawMessage` 是异常的 `message`，`blocks` 是已收到的内容。
@@ -140,7 +140,7 @@ pi-ai 的 `compat` 与 `thinkingLevelMap` 是按模型给的（`dist/types.d.ts`
 |---|---|---|---|
 | 最终地址 | `{baseUrl}/chat/completions` | `{baseUrl}/responses` | `{baseUrl}/v1/messages?beta=true` |
 | 认证头 | `Authorization: Bearer <Key>` | `Authorization: Bearer <Key>` | `X-Api-Key: <Key>` |
-| 系统提示词 | 一条消息；模型会思考且 `compat.supportsDeveloperRole` 成立时角色是 `developer`，否则是 `system` | 角色的规则同左（`supportsDeveloperRole` 没有写成 `false` 即成立）；它在报文里的位置实现时确认 | 顶层的 `system`，一个文本块，默认带提示词缓存标记 |
+| 系统提示词 | 一条消息；模型会思考且 `compat.supportsDeveloperRole` 成立时角色是 `developer`，否则是 `system` | 角色的规则同左（`supportsDeveloperRole` 没有写成 `false` 即成立）；它是 `input` 的第一项 | 顶层的 `system`，一个文本块，默认带提示词缓存标记 |
 | 输出上限的字段 | `max_completion_tokens`；`compat.maxTokensField` 是 `max_tokens` 时用 `max_tokens` | `max_output_tokens`，小于 16 时发 16 | `max_tokens` |
 | 思考参数 | 见[思考强度](#思考强度) | 见[思考强度](#思考强度) | 见[思考强度](#思考强度) |
 
@@ -148,7 +148,7 @@ pi-ai 的 `compat` 与 `thinkingLevelMap` 是按模型给的（`dist/types.d.ts`
 - 自定义请求头（`endpoint.headers`）经选项 `headers` 传入，与 pi-ai 的默认请求头合并，同名时以自定义的为准。
 - `system` 为空串时不带系统提示词。
 - 请求总是流式的。
-- 路径由底层 SDK 接在 `baseUrl` 后面：`openai` 的 `/chat/completions`、`/responses`，`@anthropic-ai/sdk` 的 `/v1/messages?beta=true`（pi-ai 用的是 SDK 的 `beta.messages`）。`baseUrl` 以 `/` 结尾时 `openai` SDK 去掉重复的 `/`；`@anthropic-ai/sdk` 的拼接规则实现时确认。
+- 路径由底层 SDK 接在 `baseUrl` 后面：`openai` 的 `/chat/completions`、`/responses`，`@anthropic-ai/sdk` 的 `/v1/messages?beta=true`（pi-ai 用的是 SDK 的 `beta.messages`）。`baseUrl` 以 `/` 结尾时两个 SDK 都去掉重复的 `/`。`@anthropic-ai/sdk` 不识别地址里已有的 `/v1`：`baseUrl` 写成 `https://主机/v1` 时请求发到 `https://主机/v1/v1/messages`，所以 `anthropic-messages` 的接口地址不带 `/v1`。
 - pi-ai 会把输出上限压到上下文窗口放得下的范围（`api/simple-options.js` 的 `clampMaxTokensToContext`，按它估算的输入 token 数留出余量）；`anthropic-messages` 用预算式思考时还会把思考预算加到输出上限上，不超过 `model.maxOutputTokens`（同一个文件的 `adjustMaxTokensForThinking`）。所以发给服务的上限不一定等于 `maxOutputTokens`。
 
 #### 认证
@@ -248,7 +248,7 @@ pi-ai 的流事件（`AssistantMessageEvent`，共 12 种）逐个转换：
 - `blocks`：按序号排列的块。
 - `rawFinishReason`：pi-ai 的 `rawStopReason`，没有时省略。
 - `usage`：见下。
-- `replay`：只在 `outcome` 是 `completed` 或 `truncated` 时有，见 [replay](#replay)。
+- `replay`：只在 `outcome` 是 `completed` 或 `truncated` 时有，见 [replay](#replay)；`truncated` 来自下表“输出上限”那一行时没有：pi-ai 的出错消息不保证带着各块的原生内容。
 - `error`：只在 `outcome` 是 `failed` 时有，见[错误分类](#错误分类)。
 
 `outcome` 从上到下取第一个成立的：
@@ -262,11 +262,13 @@ pi-ai 的流事件（`AssistantMessageEvent`，共 12 种）逐个转换：
 | `stopReason` 是 `stop`，没有非空白的正文块 | `failed` | `model.empty_response` |
 | `stopReason` 是 `length` | `truncated` | — |
 | `stopReason` 是 `error`，`rawStopReason` 表明是内容策略 | `failed` | `model.refused` |
+| `stopReason` 是 `error`，`rawStopReason` 表明是输出上限 | `truncated` | — |
 | `stopReason` 是 `error` 或 `aborted`，其他 | `failed` | 按错误文本分类 |
 | `stopReason` 是 `toolUse`、`pending`、`deferred` | `failed` | `model.unknown` |
 
 - “非空白”指 `text.trim()` 不为空。
-- 表明内容策略的 `rawStopReason`：`refusal`、`sensitive`、`content_filter`、`incomplete.content_filter`（实现时确认各协议给出的原值）。
+- 表明内容策略的 `rawStopReason`：`anthropic-messages` 的 `refusal`、`sensitive`，`openai-completions` 的 `content_filter`，`openai-responses` 的 `incomplete.content_filter`（读三个协议实现确认）。
+- 表明输出上限的 `rawStopReason`：`incomplete.length`。`openai-responses` 的回应以 `incomplete` 结束时，pi-ai 只把原因 `max_output_tokens` 当作 `length`，别的原因都报成错误（`Response incomplete: <原因>`）；一个在别的提供方前面提供 Responses 协议的网关给的原因是 `length`（2026-11-24 在真实服务上收到：会思考的模型把 16 个 token 的上限用在了思考上，“检查连接”因此报失败）。
 - `isContextOverflow()` 只传消息、不传容量，理由见[用 pi-ai 实现](../../../docs/subsystems/models.md#用-pi-ai-实现)。
 
 用量：
@@ -313,7 +315,9 @@ type ReplayBlock =
 
 `ModelError` 的三个字段：`code` 是分类码；`message` 是这一类固定的一句英文，取 `@sokami/host-models/protocol` 的 `ModelErrorMessage[code]`（句子在[错误](../../../docs/subsystems/models.md#错误)一节的表里），本插件不自己写；`rawMessage` 是 pi-ai 的 `errorMessage` 原文，没有时省略。
 
-pi-ai 把底层错误压成一个字符串：有状态码和响应体时是 `<状态码>: <响应体>`，否则是错误对象的 `message`（`utils/error-body.js` 的 `formatProviderError`），所以只能解析文本。从上到下取第一个成立的：
+pi-ai 把底层错误压成一个字符串，所以只能解析文本。带状态码的文本有三种形状（`utils/error-body.js` 的 `formatProviderError`，运行确认）：`openai-completions` 是 `<状态码>: <响应体>`；响应体已经在 SDK 的错误文本里时是 SDK 的 `<状态码> <文本>`（`anthropic-messages` 总是这样）；`openai-responses` 是 `<提供方名> API error (<状态码>): <响应体>`。没有状态码时是错误对象的 `message`，连接失败时后面接着最深一层 `cause` 的文本（`Connection error.: connect ECONNREFUSED …`）。
+
+文本开头能读出状态码时按状态码分类，读不出时才按措辞；从上到下取第一个成立的：
 
 | 顺序 | 条件 | 分类码 |
 |---|---|---|
@@ -321,16 +325,17 @@ pi-ai 把底层错误压成一个字符串：有状态码和响应体时是 `<�
 | 2 | `rawStopReason` 表明内容策略 | `model.refused` |
 | 3 | 状态码 401、403 | `model.unauthorized` |
 | 4 | 状态码 404 | `model.not_found` |
-| 5 | 状态码 402，或额度用完的措辞 | `model.quota_exceeded` |
-| 6 | 状态码 429，或限流的措辞 | `model.rate_limited` |
+| 5 | 状态码 402；状态码 429 且有额度用完的措辞；没有状态码而有额度用完的措辞 | `model.quota_exceeded` |
+| 6 | 状态码 429；没有状态码而有限流的措辞 | `model.rate_limited` |
 | 7 | 状态码 400、413、422 | `model.invalid_request` |
 | 8 | 状态码 5xx | `model.server_error` |
-| 9 | 超时的措辞 | `model.timeout` |
-| 10 | 连接、套接字、流提前结束的措辞 | `model.network` |
+| 9 | 没有状态码，超时的措辞 | `model.timeout` |
+| 10 | 没有状态码，连接、套接字、域名解析、流提前结束的措辞 | `model.network` |
 | 11 | 其余 | `model.unknown` |
 
-- 状态码与各类措辞的精确模式实现时确认，以 DSH [`stream.ts`](../../../.references/dsh/packages/llm/llm-pi-ai/src/stream.ts) 的 `classifyPiAiError` 为起点。
-- 额度排在 429 之前：额度用完常常也以 429 返回。
+- 模式在 `src/classify.ts`，以 DSH [`stream.ts`](../../../.references/dsh/packages/llm/llm-pi-ai/src/stream.ts) 的 `classifyPiAiError` 为起点。状态码只认文本开头的那一个：正文里出现的数字不算。
+- 有状态码时不再看措辞，只有 429 例外：额度用完常常也以 429 返回，所以 429 加上额度的措辞归为额度。别的状态码的响应体里出现“rate limit”“connection”这类词不改变分类，状态码比措辞可靠。
+- 认不出的状态码（例如 409）按没有状态码处理，看措辞。
 - 第 1、2 行看的是 pi-ai 的结束消息（`isContextOverflow()` 的入参是 `AssistantMessage`，不是字符串），在[助手输出](#助手输出)的判断里完成；第 3 行起是纯函数 `classifyError(text)`，有针对性测试，样本的来源见[测试](#测试)。
 
 ### listRemoteModels
@@ -344,7 +349,7 @@ pi-ai 把底层错误压成一个字符串：有状态码和响应体时是 `<�
 
 - 两种情况都带 `Accept: application/json` 和 `endpoint.headers`；同名时以 `endpoint.headers` 为准。
 - 只有这里规整地址；模型请求用的仍是原样的 `baseUrl`。
-- 响应体是 `{ data: [...] }`，每一项的 `id` 是非空字符串：转成 `{ modelId: id }`，保持服务给出的顺序，重复的 `id` 只留第一个。`name` 取 `display_name`（Anthropic），容量字段实现时确认。
+- 响应体是 `{ data: [...] }`，每一项的 `id` 是非空字符串：转成 `{ modelId: id }`，保持服务给出的顺序，重复的 `id` 只留第一个。`name` 取 `display_name`（Anthropic 的列表给出它）。不取容量字段：两种列表接口的文档都没有约定上下文窗口与输出上限的字段，容量由 [`describeModel`](#describemodel) 补。
 - 失败时抛 `SokamiError(分类码, ModelErrorMessage[分类码], { details: { rawMessage } })`：状态码不是 2xx 时按[错误分类](#错误分类)的状态码规则；`fetch` 抛出时是 `model.network`；响应体不是 JSON 或没有 `data` 数组时是 `model.unknown`。`rawMessage` 是状态码加响应体的前 2000 个字符。
 - `signal` 中止时以 `signal.reason` 拒绝，不包成 `SokamiError`；是超时还是调用方中止由 `models` 区分。
 - 只发一次请求，不重试，不翻页。
@@ -354,7 +359,7 @@ pi-ai 把底层错误压成一个字符串：有状态码和响应体时是 `<�
 `describeModel(endpoint, modelId)` 同步给出一个模型的容量、思考档位和输入类型，不联网、不失败。
 
 - 目录用 `@earendil-works/pi-ai/providers/all` 的 `getBuiltinProviders()` 与 `getBuiltinModels(provider)` 读，`createAdapter()` 时建一张只读的“协议加模型名到候选条目”的表。条目按[目录的底值](#目录的底值)的 `findCatalogEntry(endpoint.protocol, endpoint.baseUrl, modelId)` 选：主机名相同的优先，否则取同名的第一条。
-- 找到时：`contextWindow` 取条目的 `contextWindow`，`maxOutputTokens` 取 `maxTokens`，`reasoningLevels` 取包根导出的 `getSupportedThinkingLevels(条目)` 去掉 `off`，`input` 取条目的 `input` 里的 `text` 与 `image`。
+- 找到时：`contextWindow` 取条目的 `contextWindow`，`maxOutputTokens` 取 `maxTokens`（大于 `contextWindow` 时取 `contextWindow`：目录不受“输出上限不大于上下文窗口”这条约束），`reasoningLevels` 取包根导出的 `getSupportedThinkingLevels(条目)` 去掉 `off`，`input` 取条目的 `input` 里的 `text` 与 `image`。
 - 找不到时给保守默认：`contextWindow` 128000、`maxOutputTokens` 8192、`reasoningLevels` 为空、`input` 只有 `text`。
 
 ## 数据
@@ -395,7 +400,7 @@ pi-ai 把底层错误压成一个字符串：有状态码和响应体时是 `<�
 
 不在这里测的：三种协议的流解析是 pi-ai 的代码，不为它保存录制的真实流；真实服务上的表现在 v0.1.0 W06 到 W08 的人工检查里看。
 
-`./testing` 导出 `createFauxAdapter(logger)`，返回 `{ adapter, faux }`：`adapter` 是三种协议都接在同一个 faux 入口上的真实适配器，`faux` 是 `createFauxCore()` 的句柄（`setResponses()`、`state`）。别的 Host 插件的测试要让真实的 `models` 与本适配器一起工作时用它，自己登记到 `ctx.models.registerAdapter()`（Host [`sessions`](../sessions/README.md#测试) 的一个测试这样做）。产品代码不导入这个入口。
+`./testing` 导出 `createFauxAdapter(logger, { findCatalogEntry? })`，返回 `{ adapter, faux }`：`adapter` 是三种协议都接在同一个 faux 入口上的真实适配器，`faux` 是 `createFauxCore()` 的句柄（`setResponses()`、`state`）。同一个入口还原样导出 pi-ai 排回复用的 `fauxAssistantMessage`、`fauxText`、`fauxThinking`，别的插件的测试不用为它们自己依赖 pi-ai。别的 Host 插件的测试要让真实的 `models` 与本适配器一起工作时用它，自己登记到 `ctx.models.registerAdapter()`（Host [`sessions`](../sessions/README.md#测试) 的一个测试这样做）。产品代码不导入这个入口。
 
 ## 验证过的行为
 
@@ -433,11 +438,32 @@ pi-ai 把底层错误压成一个字符串：有状态码和响应体时是 `<�
 - `createFauxCore()` 的 `stream` 不检查模型描述的 `api` 与提供方，回复里的这两项取自请求的模型描述；它在每个增量之间检查 `signal`（`providers/faux.ts`）。
 - 三个协议实现与 `api/simple-options.ts` 里没有读 `promptCache`、`inputLimits` 的地方。
 
-没有向真实服务发过任何请求。本文件里标了“实现时确认”的各处没有核对。
+运行确认的（2026-11-21，Node 24.22.2，适配器接假的 `fetch`，测试与 `F:\work\sokami\w06-models` 的 `probe-adapter.mjs`、`probe-faux.mjs`）：
+
+- 三种协议各发一次 `POST`：`{baseUrl}/chat/completions`、`{baseUrl}/responses`、`{baseUrl}/v1/messages?beta=true`；认证头是 `authorization: Bearer <Key>`（前两种）与 `x-api-key: <Key>`。请求体的字段见[请求构造](#请求构造)与[思考强度](#思考强度)的两张表，七个档位逐一核对过。
+- `fetch` 返回 500、401、404、429 或抛出网络错误时，三种协议都只调用 `fetch` 一次。
+- 没有 Key 时发出的是占位值；请求头里有认证信息时不带占位值。
+- `anthropic-messages` 的预算：输出上限 64000 时 `medium` 是 8192、`high` 及以上是 16384；输出上限 8192 时 `medium` 及以上是 7168。
+- 设了 `PI_CACHE_RETENTION=long` 之后请求体不变。
+- 默认的 `User-Agent` 是 `pi/1.5.2 (<平台>; node/<版本>; <架构>)`；`anthropic-messages` 的请求带 `x-stainless-timeout: 600`。
+- faux 入口：正文、思考加正文、中途出错、中途中止、工具调用、没有正文的结束都按[流事件的转换](#流事件的转换)给出事件。它不产生被隐去的思考块，那一种用手写的事件流测。
+
+运行确认的（2026-11-23，构建后的应用，请求从输入区经 Host `sessions`、`models` 到本适配器；对端是本机的替身，`F:\work\sokami\w08-picker` 的 `fake9.mjs`）。替身的三个入口各按协议的原生形式流出思考再流出正文，帧是照上面读到的解析代码手写的，不是任何服务的录制；它给每段思考一个签名，带回来的思考只认自己签过的，否则回 400。它说明适配器发出了什么，不说明真实服务接受什么：
+
+- 思考强度是“关闭”时三种协议的请求都不带思考参数，第二轮的请求里是上一轮的用户消息、只有正文的助手消息和新的用户消息。
+- 思考强度是“高”时发出的参数与[思考强度](#思考强度)的表一致：`reasoning_effort: "high"`；`reasoning: { effort: "high", summary: "auto" }` 加 `include`；`thinking: { type: "enabled", budget_tokens: 7168, display: "summarized" }`（输出上限 8192）。标题请求不带思考参数。
+- 同一个模型的第二轮请求里，上一轮的助手消息：`openai-completions` 是 `reasoning_content` 字段加正文（pi-ai 把思考文本放回它来时的那个字段）；`openai-responses` 是一个带着 `encrypted_content` 的 `reasoning` 条目加一条消息；`anthropic-messages` 是带签名的 `thinking` 块加 `text` 块。被隐去的思考以 `redacted_thinking` 原样带回。替身都没有拒绝。
+- 换成另一个模型服务的模型之后，早先的助手消息在请求里只有正文。再换回原来的模型：它自己产生的那些消息又带上思考与签名，别的模型产生的仍然只有正文。
+- 思考强度改成“关闭”后请求不带思考参数，这个模型早先的思考块与签名照样在历史里。真实服务是否接受这样的请求没有验证。
+- 重启应用之后发出的请求同样带着重启之前的思考与签名：它们从会话事件里读回。
+- 替身换了签名的密钥之后（它早先签过的都不再认）：请求被回 400，轮次失败，分类是 `model.invalid_request`；原样重试得到同样的结果；换一个模型后重试，历史只带正文，请求被接受。
+
+对真实服务只发过会被拒绝的请求（v0.1.0 W06，不带 Key 或带一个编造的 Key，见[桌面 `models` 验证过的行为](../../desktop/models/README.md#验证过的行为)）；没有任何一次请求被真实服务接受过，思考内容在真实服务上的来回没有验证。本文件里仍标着“实现时确认”的各处没有核对。
 
 ## 限制与后续
 
 - 不支持图片输入和工具调用；服务返回工具调用时这次请求失败。
+- 服务拒绝带回去的思考内容时，适配器不改用只带正文的历史再发一次：这次请求按 `model.invalid_request` 失败。用户换一个模型后历史只带正文，可以继续。
 - 不提供提示词缓存的控制，不传 `sessionId`。
 - 不配置代理（实现时确认 pi-ai 是否读取环境变量里的代理设置）。
 - 不设置 `User-Agent`，用 pi-ai 的默认值。

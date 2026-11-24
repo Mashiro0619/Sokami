@@ -1,0 +1,450 @@
+// The connection form of a model provider: the fields, what went wrong with a save, and the connection check.
+
+import type { MessageKey, Translate } from "@sokami/desktop-i18n";
+import type { ModelProtocol, ModelProvider } from "@sokami/host-models/protocol";
+import { Button } from "@sokami/ui-desktop/components/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@sokami/ui-desktop/components/collapsible";
+import { Field, FieldDescription, FieldLabel, FieldTitle } from "@sokami/ui-desktop/components/field";
+import { Input } from "@sokami/ui-desktop/components/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@sokami/ui-desktop/components/select";
+import { Textarea } from "@sokami/ui-desktop/components/textarea";
+import { Check, ChevronRight, Plus, Trash2, TriangleAlert } from "lucide-react";
+import { type KeyboardEvent, useId, useState } from "react";
+import type { PageHandlers } from "../entries.ts";
+import {
+  type ConflictField,
+  conflictFields,
+  type FormField,
+  formName,
+  isDirty,
+  LIMITS,
+  nextHeaderId,
+  PROTOCOLS,
+  type ProviderForm,
+  urlWarnings,
+} from "../form.ts";
+import { defaultNames } from "../names.ts";
+import { type CheckState, type FormState, type FormTarget, focusKey } from "../view-store.ts";
+import { ApiKeyField } from "./api-key-field.tsx";
+import { FieldNote } from "./field-note.tsx";
+import { NoticeAlert, NoticeText } from "./notice.tsx";
+import { IconButton, RequestButton } from "./request-button.tsx";
+import { useFocusAfter } from "./use-focus-after.ts";
+
+/** Example addresses, not interface text: the same in every language. */
+const URL_PLACEHOLDER: Readonly<Record<ModelProtocol, string>> = {
+  "openai-completions": "https://api.openai.com/v1",
+  "openai-responses": "https://api.openai.com/v1",
+  "anthropic-messages": "https://api.anthropic.com",
+};
+const COMPAT_PLACEHOLDER = '{ "supportsDeveloperRole": false }';
+
+/** One line of the conflict notice: a field somebody else changed, and what it is now. */
+function conflictLine(field: ConflictField, t: Translate): string {
+  const line = (label: MessageKey, value: string): string => t("models.save.conflictField", { field: t(label), value });
+  switch (field.field) {
+    case "name":
+      return line("models.form.name", field.value);
+    case "protocol":
+      return line("models.form.protocol", t(`models.protocol.${field.value}`));
+    case "baseUrl":
+      return line("models.form.baseUrl", field.value);
+    case "apiKey":
+      return line(
+        "models.form.apiKey",
+        t(
+          field.change === "replaced"
+            ? "models.save.conflictReplaced"
+            : field.change === "cleared"
+              ? "models.save.conflictCleared"
+              : "models.save.conflictSet",
+        ),
+      );
+    case "headers": {
+      const headers = Object.entries(field.value);
+      return line(
+        "models.form.headers",
+        headers.length === 0
+          ? t("models.save.conflictNoHeaders")
+          : headers.map(([name, value]) => `${name}: ${value}`).join(", "),
+      );
+    }
+    case "compat":
+      return line(
+        "models.form.compat",
+        field.value === null ? t("models.save.conflictAuto") : JSON.stringify(field.value),
+      );
+  }
+}
+
+/** The result of the last check; nothing while there is none. */
+function CheckResult({ check, t }: { check: CheckState; t: Translate }) {
+  if (check.status === "ok") {
+    return (
+      <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+        <span className="flex items-center gap-1">
+          <Check aria-hidden="true" className="size-4 text-success" />
+          {t("models.check.ok")}
+        </span>
+        <span className="text-xs text-muted-foreground">
+          {check.via === "list"
+            ? t("models.check.okList", { latency: check.latencyMs })
+            : check.modelName === null
+              ? t("models.check.okLatency", { latency: check.latencyMs })
+              : t("models.check.okRequest", { model: check.modelName, latency: check.latencyMs })}
+        </span>
+      </p>
+    );
+  }
+  if (check.status === "failed") return <NoticeText notice={check.notice} t={t} live={false} />;
+  if (check.status === "removed") {
+    return <NoticeText notice={{ message: "models.common.providerRemoved", details: null }} t={t} live={false} />;
+  }
+  return null;
+}
+
+export interface ConnectionFormProps {
+  target: FormTarget;
+  /** The form as the view store has it, or a fresh one for a provider nobody touched. */
+  entry: FormState;
+  /** The provider as the mirror has it now; `undefined` while adding one, and once it is gone. */
+  current: ModelProvider | undefined;
+  connected: boolean;
+  t: Translate;
+  handlers: PageHandlers;
+}
+
+/** Mounted for one form. Everything typed lives in the view store: only "advanced is open" is the component's own. */
+export function ConnectionForm({ target, entry, current, connected, t, handlers }: ConnectionFormProps) {
+  const { form, base, errors, check } = entry;
+  const id = useId();
+  const names = defaultNames(t);
+  const locked = entry.saving || entry.removed;
+  const dirty = base === null || isDirty(form, base);
+  const reason = connected ? null : t("models.common.disconnected");
+  const warnings = urlWarnings(form.protocol, form.baseUrl);
+  const [root, focusAfter] = useFocusAfter<HTMLDivElement>();
+  const [advancedWanted, setAdvancedWanted] = useState(() => form.headers.length > 0 || form.compat.trim() !== "");
+  // An error inside opens the section: the field it stands below has to be on display.
+  const advancedOpen =
+    advancedWanted || Object.keys(errors).some((field) => field === "compat" || field.startsWith("header."));
+
+  const edit = (next: ProviderForm): void => handlers.onEditForm(target, next);
+  const revalidate = (): void => handlers.onRevalidate(target);
+  const errorOf = (field: FormField): string | undefined => {
+    const key = errors[field];
+    return key === undefined ? undefined : t(key);
+  };
+  const save = (): void => {
+    if (dirty && !locked && connected) handlers.onSave(target);
+  };
+  const onEnter = (event: KeyboardEvent<HTMLInputElement>): void => {
+    // While the input method composes, Enter belongs to it.
+    if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    save();
+  };
+  const fieldProps = (field: FormField) => ({
+    "data-models-focus": focusKey({ kind: "field", field }),
+    "aria-invalid": errors[field] !== undefined,
+    readOnly: locked,
+    onBlur: revalidate,
+  });
+
+  const failure = entry.removed ? null : entry.failure;
+  const conflict = failure?.kind === "conflict" && base !== null && current !== undefined ? { base, current } : null;
+
+  return (
+    <div ref={root} className="flex flex-col gap-5 p-4">
+      <Field data-invalid={errors.name !== undefined}>
+        <FieldLabel htmlFor={`${id}-name`}>{t("models.form.name")}</FieldLabel>
+        <Input
+          id={`${id}-name`}
+          {...fieldProps("name")}
+          value={formName(form, names)}
+          aria-describedby={`${id}-name-note`}
+          onChange={(event) => edit({ ...form, name: event.target.value })}
+          onKeyDown={onEnter}
+        />
+        <FieldNote id={`${id}-name-note`} error={errorOf("name")} />
+      </Field>
+
+      <Field>
+        <FieldLabel id={`${id}-protocol-label`} htmlFor={`${id}-protocol`}>
+          {t("models.form.protocol")}
+        </FieldLabel>
+        <Select
+          items={PROTOCOLS.map((protocol) => ({ value: protocol, label: t(`models.protocol.${protocol}`) }))}
+          value={form.protocol}
+          disabled={locked}
+          onValueChange={(value) => {
+            const protocol = PROTOCOLS.find((item) => item === value);
+            if (protocol !== undefined) edit({ ...form, protocol });
+          }}
+        >
+          <SelectTrigger id={`${id}-protocol`} className="w-full" aria-describedby={`${id}-protocol-note`}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent aria-labelledby={`${id}-protocol-label`}>
+            {PROTOCOLS.map((protocol) => (
+              <SelectItem key={protocol} value={protocol}>
+                {t(`models.protocol.${protocol}`)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <FieldDescription id={`${id}-protocol-note`} className="text-xs">
+          {t(`models.protocol.description.${form.protocol}`)}
+        </FieldDescription>
+      </Field>
+
+      <Field data-invalid={errors.baseUrl !== undefined}>
+        <FieldLabel htmlFor={`${id}-url`}>{t("models.form.baseUrl")}</FieldLabel>
+        <Input
+          id={`${id}-url`}
+          {...fieldProps("baseUrl")}
+          value={form.baseUrl}
+          placeholder={URL_PLACEHOLDER[form.protocol]}
+          spellCheck={false}
+          aria-describedby={`${id}-url-note`}
+          onChange={(event) => edit({ ...form, baseUrl: event.target.value })}
+          onKeyDown={onEnter}
+        />
+        <FieldNote
+          id={`${id}-url-note`}
+          error={errorOf("baseUrl")}
+          description={t(
+            form.protocol === "anthropic-messages"
+              ? "models.protocol.urlHint.anthropic"
+              : "models.protocol.urlHint.openai",
+          )}
+        />
+        {/* Hints, not errors: none of them stops a save. */}
+        {errors.baseUrl === undefined
+          ? warnings.map((warning) => (
+              <p key={warning.message} className="flex items-start gap-1 text-xs text-warning">
+                <TriangleAlert aria-hidden="true" className="mt-px size-3.5 shrink-0" />
+                <span>{t(warning.message, warning.params)}</span>
+              </p>
+            ))
+          : null}
+      </Field>
+
+      <ApiKeyField
+        id={`${id}-key`}
+        edit={form.apiKey}
+        saved={base === null ? null : base.apiKey}
+        error={errorOf("apiKey")}
+        locked={locked}
+        t={t}
+        onChange={(apiKey) => edit({ ...form, apiKey })}
+        onBlur={revalidate}
+        onKeyDown={onEnter}
+      />
+
+      <Collapsible open={advancedOpen} onOpenChange={setAdvancedWanted} className="flex flex-col gap-4">
+        <CollapsibleTrigger render={<Button variant="ghost" size="sm" className="group/advanced -ml-2 self-start" />}>
+          <ChevronRight className="transition-transform duration-150 ease-out group-data-panel-open/advanced:rotate-90" />
+          {t("models.form.advanced")}
+        </CollapsibleTrigger>
+        <CollapsibleContent className="flex flex-col gap-5">
+          <Field>
+            <FieldTitle className="font-normal">{t("models.form.headers")}</FieldTitle>
+            {form.headers.map((row) => {
+              const nameError = errorOf(`header.${row.id}.name`);
+              const valueError = errorOf(`header.${row.id}.value`);
+              const change = (patch: { name?: string; value?: string }): void =>
+                edit({
+                  ...form,
+                  headers: form.headers.map((item) => (item.id === row.id ? { ...item, ...patch } : item)),
+                });
+              return (
+                <div key={row.id} className="flex flex-col gap-1">
+                  <div className="flex items-center gap-2">
+                    <Input
+                      {...fieldProps(`header.${row.id}.name`)}
+                      className="basis-1/3"
+                      value={row.name}
+                      placeholder={t("models.form.headerName")}
+                      aria-label={t("models.form.headerName")}
+                      spellCheck={false}
+                      onChange={(event) => change({ name: event.target.value })}
+                      onKeyDown={onEnter}
+                    />
+                    <Input
+                      {...fieldProps(`header.${row.id}.value`)}
+                      className="flex-1"
+                      value={row.value}
+                      placeholder={t("models.form.headerValue")}
+                      aria-label={t("models.form.headerValue")}
+                      spellCheck={false}
+                      onChange={(event) => change({ value: event.target.value })}
+                      onKeyDown={onEnter}
+                    />
+                    <IconButton
+                      label={t("models.form.headerRemove")}
+                      disabled={locked}
+                      onClick={() => {
+                        edit({ ...form, headers: form.headers.filter((item) => item.id !== row.id) });
+                        // The row is gone with its button: the focus goes to the button that adds one.
+                        focusAfter("[data-header-add]");
+                      }}
+                    >
+                      <Trash2 />
+                    </IconButton>
+                  </div>
+                  <FieldNote id={`${id}-header-${row.id}-name`} error={nameError} />
+                  <FieldNote id={`${id}-header-${row.id}-value`} error={valueError} />
+                </div>
+              );
+            })}
+            <Button
+              data-header-add=""
+              variant="outline"
+              size="sm"
+              className="self-start"
+              disabled={locked || form.headers.length >= LIMITS.maxHeaders}
+              onClick={() => {
+                const rowId = nextHeaderId(form);
+                edit({ ...form, headers: [...form.headers, { id: rowId, name: "", value: "" }] });
+                focusAfter(`[data-models-focus="${focusKey({ kind: "field", field: `header.${rowId}.name` })}"]`);
+              }}
+            >
+              <Plus />
+              {t("models.form.headerAdd")}
+            </Button>
+            <FieldDescription className="text-xs">{t("models.form.headersDescription")}</FieldDescription>
+          </Field>
+
+          <Field data-invalid={errors.compat !== undefined}>
+            <FieldLabel htmlFor={`${id}-compat`}>{t("models.form.compat")}</FieldLabel>
+            <Textarea
+              id={`${id}-compat`}
+              {...fieldProps("compat")}
+              className="min-h-34 font-mono text-code"
+              value={form.compat}
+              placeholder={COMPAT_PLACEHOLDER}
+              spellCheck={false}
+              aria-describedby={`${id}-compat-note`}
+              onChange={(event) => edit({ ...form, compat: event.target.value })}
+            />
+            <FieldNote
+              id={`${id}-compat-note`}
+              error={errorOf("compat")}
+              description={t("models.form.compatDescription")}
+            />
+          </Field>
+        </CollapsibleContent>
+      </Collapsible>
+
+      {conflict !== null ? (
+        <NoticeAlert
+          variant="warning"
+          title={t("models.save.conflict")}
+          actions={
+            <>
+              <RequestButton
+                variant="outline"
+                size="sm"
+                reason={reason}
+                busy={entry.saving}
+                onClick={() => handlers.onOverwrite(conflict.current.id)}
+              >
+                {t("models.common.overwrite")}
+              </RequestButton>
+              <Button variant="outline" size="sm" disabled={entry.saving} onClick={() => handlers.onCancel(target)}>
+                {t("models.common.discard")}
+              </Button>
+            </>
+          }
+        >
+          {conflictFields(conflict.base, conflict.current).map((field) => (
+            <p key={field.field} className="break-all">
+              {conflictLine(field, t)}
+            </p>
+          ))}
+        </NoticeAlert>
+      ) : failure?.kind === "removed" ? (
+        <NoticeAlert
+          variant="warning"
+          title={t("models.common.providerRemoved")}
+          actions={
+            <Button variant="outline" size="sm" onClick={handlers.onShowList}>
+              {t("models.common.backToPage")}
+            </Button>
+          }
+        />
+      ) : failure?.kind === "error" ? (
+        <NoticeAlert
+          variant="destructive"
+          title={t(failure.notice.message, failure.notice.params)}
+          details={failure.notice.details}
+          detailsOpen={failure.notice.detailsOpen === true}
+        />
+      ) : null}
+      {/* Said once the connection is back: until then the page says that it is gone. */}
+      {entry.interrupted && connected ? (
+        <NoticeAlert
+          variant="warning"
+          title={t("models.save.interrupted")}
+          actions={
+            <Button variant="outline" size="sm" onClick={handlers.onShowList}>
+              {t("models.save.viewList")}
+            </Button>
+          }
+        />
+      ) : null}
+
+      <div className="flex flex-col gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <RequestButton
+            variant="outline"
+            reason={reason}
+            hint={t("models.check.tooltip")}
+            busy={check.status === "running"}
+            disabled={entry.removed}
+            data-check=""
+            onClick={() => handlers.onCheck(target)}
+          >
+            {t(check.status === "running" ? "models.check.running" : "models.check.button")}
+          </RequestButton>
+          {check.status === "running" ? (
+            <Button
+              variant="ghost"
+              // The form's own "cancel" stands in the same row: read aloud, the two must not sound the same.
+              aria-label={t("models.check.cancelLabel")}
+              onClick={() => {
+                handlers.onCancelCheck(target);
+                // This button goes with the check: the focus returns to the one that started it.
+                focusAfter("[data-check]");
+              }}
+            >
+              {t("models.common.cancel")}
+            </Button>
+          ) : null}
+          <span className="flex-1" />
+          {entry.justSaved ? (
+            <span role="status" className="text-xs text-muted-foreground">
+              {t("models.form.saved")}
+            </span>
+          ) : null}
+          <Button
+            variant="ghost"
+            disabled={locked || (base !== null && !dirty)}
+            // Pressing it leaves nothing to cancel: it keeps the focus all the same.
+            focusableWhenDisabled
+            onClick={() => handlers.onCancel(target)}
+          >
+            {t("models.common.cancel")}
+          </Button>
+          <RequestButton reason={reason} busy={entry.saving} disabled={!dirty || entry.removed} onClick={save}>
+            {t("models.common.save")}
+          </RequestButton>
+        </div>
+        <div aria-live="polite" className="empty:hidden">
+          <CheckResult check={check} t={t} />
+        </div>
+      </div>
+    </div>
+  );
+}

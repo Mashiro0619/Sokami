@@ -132,7 +132,7 @@ AlertDialog 确认，默认焦点在“取消”。
 - 确认后调用 `ctx.projects.remove()`（`project/remove`）。请求期间“移除工程”按钮显示 Spinner，两个按钮都不可点，`Esc` 和点遮罩不关闭弹窗。对哪个工程开着弹窗记在视图 store 的 `removingId`；请求中与失败是弹窗组件自己的状态。
 - 成功：弹窗关闭，工程组从侧栏消失，焦点移到下一个工程行；它是最后一个时移到上一个工程行；一个工程也不剩时移到“添加工程”行。
 - 取消（“取消”按钮或 `Esc`）：弹窗关闭，焦点回到这个工程的工程行。
-- 它的会话移到[“会话”分组](../sessions/README.md#会话列表)，由 [sessions](../sessions/README.md) 随 `session/updated` 完成。Host 先发每个受影响会话的 `session/updated`（带 `removedProject`），再发 `project/removed`，两者都在 `project/remove` 的响应之前，所以会话先出现在“会话”分组、工程组再消失，中间没有会话哪里都不在的一帧。打开其中的会话时，[会话标题栏](../conversation/README.md#会话标题栏)在原来显示工程名的位置显示旧路径和“已移除”。正在运行的轮次不受影响。
+- 它的会话移到[“会话”分组](../sessions/README.md#会话列表)，由 [sessions](../sessions/README.md) 随 `session/updated` 完成。Host 先发每个受影响会话的 `session/updated`（带 `removedProject`），再发 `project/removed`，两者都在 `project/remove` 的响应之前，[sessions](../sessions/README.md#会话列表) 在工程还在本插件的列表里时仍把这些会话画在它下面，工程从列表里消失的那一次更新里才把它们画进“会话”分组：侧栏只变一次，中间没有会话哪里都不在、或者工程下面空着的一帧。打开其中的会话时，[会话标题栏](../conversation/README.md#会话标题栏)在原来显示工程名的位置显示旧路径和“已移除”。正在运行的轮次不受影响。
 - 当前位置是这个工程的“新会话”时，sessions 把它改成不使用工程；输入区里没发送的文字怎么处理见 [composer 的草稿](../composer/README.md#草稿)。
 - 这个工程的折叠状态从 `view.projects.collapsed` 里去掉。
 - 失败：弹窗保持打开，正文下方显示“无法移除工程。”加“详情”，按钮恢复可点。`data.code` 是 `project.not_found` 时当作成功处理：工程已经被移除。
@@ -263,7 +263,7 @@ AlertDialog 确认，默认焦点在“取消”。
 - `F2` 同时绑定到 [sessions](../sessions/README.md#命令与快捷键) 的 `sessions.rename`，两者的可用条件互斥（焦点在工程行还是会话行）。两个插件用同一种判断：各自的视图 store 里记着键盘焦点所在的行（本插件是 `focusedProjectId`），行在 `focus` 与 `blur` 时写它，命令的 `watch` 里有这个 store。
 - 命令的处理函数在 React 之外，它要界面做的事都经视图 store 传过去（[视图 store](#视图-store)）：进入重命名、打开移除确认、行下方的错误、滚动与焦点。
 - 标题是命令的全称；工程菜单里的菜单项用[工程菜单](#工程菜单)表里的短写法。
-- 本插件执行但不注册的命令：`sessions.new`（sessions）。它的参数类型登记在桌面 `sessions` 的 `src/commands.ts`，那个包在 v0.1.0 W07 才建立；所以“在此工程新建会话”的行尾按钮和菜单项随 W07 加入，W05 的代码里没有对 `sessions.new` 的引用。命令与快捷键的总表在 [commands](../commands/README.md)。
+- 本插件执行但不注册的命令：`sessions.new`（sessions）。它的参数类型登记在桌面 `sessions` 的 `src/commands.ts`。本插件读 `ctx.commands.state("sessions.new")` 的 `registered`：组合里没有 sessions 时，“在此工程新建会话”的行尾按钮和菜单项都不出现。命令与快捷键的总表在 [commands](../commands/README.md)。
 
 ## 状态
 
@@ -391,12 +391,14 @@ export const collapsedSchema = z.array(z.custom<ProjectId>((value) => isId("prj"
 - “在文件管理器中显示”：系统的文件管理器打开了上一级文件夹的窗口。
 - 键盘：`Tab` 进入树落在第一个工程行，`↑` `↓` `Home` `End` 移动，`←` 折叠、`→` 展开，`Enter` 与 `Space` 折叠或展开；`Tab` 离开树到“添加工程”行，`Shift+Tab` 回到树里刚才的行，再按一次向上离开。
 - 折叠全部工程后重启：从第一个工程行出现起，观察到的状态只有“全部折叠”一种，没有先展开再折叠。
+- “在此工程新建会话”（v0.1.0 W07，接本机的替身模型服务）：指针移到工程行上时行尾出现加号按钮，平时不可见；点它之后主区是新会话视图，工程选择器显示这个工程，焦点在文本区；发出消息后会话出现在这个工程下面。右键菜单的第一项是同一个动作。
+- 从“更多”菜单里选一项不折叠这个工程（v0.1.0 W07，逐次记录侧栏的 DOM 变化）：选“移除工程”时工程下面的会话列表没有被卸载再挂载。
 - 从外部结束 Host：列表保留，折叠与展开照常，“添加工程”行禁用，菜单里“重命名”“重新定位…”“移除工程”禁用、“在文件管理器中显示”可用，`F2` 不进入重命名；重新启动 Host 后恢复。断开期间改的折叠状态没有保存，再次重启后是断开之前保存的值，与[列表的状态](#列表的状态)写的一致。
 
 没有检查的：
 
 - 添加失败的三种文案、重命名失败、加载失败与“重试”、各处超过 300ms 的 Spinner：应用里没有制造出这些情况，只由测试覆盖文案的映射和状态的变化。
-- 输入法组字时 `Enter` 不确认；窗口宽度不足 900px 时的各项；Tooltip 的内容；`→` 进入会话行、`←` 回到工程行（W07 有了会话行之后看）。
+- 输入法组字时 `Enter` 不确认；窗口宽度不足 900px 时的各项；Tooltip 的内容；`→` 进入会话行、`←` 回到工程行。
 - 观感：行高、悬停时按钮的出现、警告图标的颜色，要人看着窗口确认。
 
 ## 测试

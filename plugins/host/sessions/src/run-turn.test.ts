@@ -1,0 +1,2378 @@
+// Behaviour tests for the Host plugin `sessions`: the real `storage` and `projects` on a database in a temporary
+// directory, a fake ctx.rpc, and a fake ctx.models whose streams the test feeds event by event. One test at the
+// end runs on the real `models` with the real adapter on pi-ai's faux entry.
+
+import assert from "node:assert/strict";
+import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { release, tmpdir, version } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { type TestContext, test } from "node:test";
+import { Context, Service } from "@deepseek-ai/cordis";
+import {
+  type CredentialId,
+  type MethodName,
+  type ModelId,
+  type ModelProviderId,
+  type NotificationName,
+  newId,
+  type PayloadOf,
+  type ProjectId,
+  type ResultOf,
+  readLogArgs,
+  type SessionId,
+  SokamiError,
+  type TurnId,
+} from "@sokami/contracts";
+import { createFauxAdapter, fauxAssistantMessage, fauxText, fauxThinking } from "@sokami/host-model-pi-ai/testing";
+import * as realModels from "@sokami/host-models";
+import type {
+  AssistantOutput,
+  Model,
+  ModelProvider,
+  ModelRequest,
+  ModelStreamEvent,
+} from "@sokami/host-models/protocol";
+import * as projects from "@sokami/host-projects";
+import type { Project } from "@sokami/host-projects/protocol";
+import * as storage from "@sokami/host-storage";
+import { RPC_CODE, RpcError } from "@sokami/rpc";
+import type { SessionEvent } from "./events.ts";
+import { foldSummary } from "./fold-events.ts";
+import * as sessions from "./index.ts";
+import type { AssistantMessageItem, SessionSummary } from "./protocol.ts";
+import { createSessionStore } from "./store.ts";
+import { localDate, renderSystemPrompt } from "./system-prompt.ts";
+import { titlePrompt } from "./title-prompt.ts";
+
+interface Method {
+  params: { safeParse(raw: unknown): { success: boolean; data?: unknown } };
+  handler(params: unknown, call: { connection: string; signal: AbortSignal }): unknown;
+}
+
+type Trace =
+  | { kind: "notify"; name: string; payload: unknown }
+  | { kind: "topic"; topic: string; name: string; payload: unknown }
+  | { kind: "subscribe" | "unsubscribe"; connection: string; topic: string }
+  | { kind: "clearTopic"; topic: string }
+  | { kind: "mark"; name: string };
+
+class FakePlatform extends Service {
+  private readonly data: string;
+  constructor(ctx: Context, data: string) {
+    super(ctx, "platform");
+    this.data = data;
+  }
+  paths(): { data: string; credentials: string; logs: string } {
+    return { data: this.data, credentials: join(this.data, "..", "credentials"), logs: join(this.data, "..", "logs") };
+  }
+}
+
+class FakeRpc extends Service {
+  readonly methods = new Map<string, Method>();
+  readonly trace: Trace[];
+  /** Called after each notification is recorded. */
+  onNotify: ((name: string, payload: unknown) => void) | undefined;
+  constructor(ctx: Context, trace: Trace[]) {
+    super(ctx, "rpc");
+    this.trace = trace;
+  }
+  method(name: string, definition: Method): () => void {
+    const methods = this.methods;
+    return this.ctx.effect(() => {
+      methods.set(name, definition);
+      return () => void methods.delete(name);
+    });
+  }
+  notify(name: string, payload: unknown): void {
+    // A copy: what was sent does not change with what the sender does next.
+    this.trace.push({ kind: "notify", name, payload: structuredClone(payload) });
+    this.onNotify?.(name, payload);
+  }
+  notifyTopic(topic: string, name: string, payload: unknown): void {
+    this.trace.push({ kind: "topic", topic, name, payload: structuredClone(payload) });
+    this.onNotify?.(name, payload);
+  }
+  subscribe(connection: string, topic: string): boolean {
+    this.trace.push({ kind: "subscribe", connection, topic });
+    return true;
+  }
+  unsubscribe(connection: string, topic: string): boolean {
+    this.trace.push({ kind: "unsubscribe", connection, topic });
+    return true;
+  }
+  clearTopic(topic: string): void {
+    this.trace.push({ kind: "clearTopic", topic });
+  }
+}
+
+/** A model stream that yields only what the test pushes. It does not react to its signal on its own. */
+class FakeStream implements AsyncIterable<ModelStreamEvent> {
+  readonly request: ModelRequest;
+  readonly signal: AbortSignal;
+  /** How often the signal fired. */
+  aborts = 0;
+  private readonly queue: ({ event: ModelStreamEvent } | { close: true } | { error: Error })[] = [];
+  private wake: (() => void) | undefined;
+  private over = false;
+  constructor(request: ModelRequest, signal: AbortSignal) {
+    this.request = structuredClone(request);
+    this.signal = signal;
+    signal.addEventListener("abort", () => {
+      this.aborts += 1;
+    });
+  }
+  push(...events: ModelStreamEvent[]): void {
+    for (const event of events) this.queue.push({ event });
+    this.wake?.();
+  }
+  /** Ends with `output`. */
+  end(output: AssistantOutput): void {
+    this.over = true;
+    this.push({ type: "end", output });
+  }
+  /** Ends the iteration without an `end` event. */
+  close(): void {
+    this.over = true;
+    this.queue.push({ close: true });
+    this.wake?.();
+  }
+  /** Makes the iteration throw. */
+  fail(error: Error): void {
+    this.over = true;
+    this.queue.push({ error });
+    this.wake?.();
+  }
+  /** For teardown: a stream the test left open ends as interrupted once it is aborted. */
+  endOnAbort(): void {
+    if (this.over) return;
+    const stop = (): void => this.end({ blocks: [], outcome: "interrupted" });
+    if (this.signal.aborted) stop();
+    else this.signal.addEventListener("abort", stop, { once: true });
+  }
+  async *[Symbol.asyncIterator](): AsyncGenerator<ModelStreamEvent> {
+    for (;;) {
+      const next = this.queue.shift();
+      if (next === undefined) {
+        await new Promise<void>((resolve) => {
+          this.wake = resolve;
+        });
+        continue;
+      }
+      if ("close" in next) return;
+      if ("error" in next) throw next.error;
+      yield next.event;
+    }
+  }
+}
+
+class FakeModels extends Service {
+  readonly models = new Map<ModelId, Model>();
+  readonly providers = new Map<ModelProviderId, ModelProvider>();
+  readonly streams: FakeStream[] = [];
+  constructor(ctx: Context) {
+    super(ctx, "models");
+  }
+  getModel(id: ModelId): Model | undefined {
+    return this.models.get(id);
+  }
+  getProvider(id: ModelProviderId): ModelProvider | undefined {
+    return this.providers.get(id);
+  }
+  stream(request: ModelRequest, signal: AbortSignal): AsyncIterable<ModelStreamEvent> {
+    const stream = new FakeStream(request, signal);
+    this.streams.push(stream);
+    return stream;
+  }
+}
+
+class FakeCredentials extends Service {
+  private readonly saved = new Map<string, string>();
+  constructor(ctx: Context) {
+    super(ctx, "credentials");
+  }
+  async set(id: CredentialId, secret: string): Promise<void> {
+    this.saved.set(id, secret);
+  }
+  async get(id: CredentialId): Promise<string> {
+    const secret = this.saved.get(id);
+    if (secret === undefined) throw new SokamiError("credential.not_found", "the credential does not exist");
+    return secret;
+  }
+  async delete(id: CredentialId): Promise<void> {
+    this.saved.delete(id);
+  }
+}
+
+class FakeSettings extends Service {
+  private readonly values = new Map<string, unknown>();
+  constructor(ctx: Context) {
+    super(ctx, "settings");
+  }
+  declare(key: string, definition: { default: unknown }): () => void {
+    this.values.set(key, definition.default);
+    return () => {};
+  }
+  get(key: string): unknown {
+    return this.values.get(key);
+  }
+  set(key: string, value: unknown): void {
+    this.values.set(key, value);
+  }
+}
+
+interface LogLine {
+  level: string;
+  msg: string;
+  fields: Record<string, unknown> | undefined;
+}
+
+interface SavedEvent {
+  seq: number;
+  type: string;
+  turnId: string | null;
+  createdAt: number;
+  body: Record<string, unknown>;
+}
+
+interface MountOptions {
+  /** A directory an earlier mount made: the same database is opened again. */
+  root?: string;
+  config?: Partial<{ autoTitle: boolean; autoTitleMaxLength: number; autoTitleMaxOutputTokens: number }>;
+}
+
+interface Harness {
+  root: string;
+  ctx: Context;
+  /** Notifications and subscription calls, in order. */
+  trace: Trace[];
+  /** Records of the `sessions` logger. */
+  log: LogLine[];
+  rpc: FakeRpc;
+  /** Calls a method whose handler is synchronous the way the Host `rpc` does: validate, then run. */
+  call<M extends MethodName>(method: M, params: unknown, connection?: string): ResultOf<M>;
+  /** The same for a method whose handler is asynchronous. */
+  callAsync<M extends MethodName>(method: M, params: unknown, connection?: string): Promise<ResultOf<M>>;
+  /** Whether the method's schema accepts the params. */
+  accepts(method: MethodName, params: unknown): boolean;
+  sql(text: string, ...params: (string | number)[]): Record<string, unknown>[];
+  exec(text: string): void;
+  events(sessionId: SessionId): SavedEvent[];
+  summaryRow(sessionId: SessionId): Record<string, unknown> | undefined;
+  /** The names of what was traced, in order. */
+  names(): string[];
+  /** The payload of the last notification of this name. */
+  last<N extends NotificationName>(name: N): PayloadOf<N>;
+  /** Every payload of the notifications of this name. */
+  all<N extends NotificationName>(name: N): PayloadOf<N>[];
+  /** Registers a folder under the root as a project. */
+  project(name: string): Promise<Project>;
+  removeProject(id: ProjectId): void;
+  /** Unloads everything; the database is closed afterwards. */
+  dispose(): Promise<void>;
+}
+
+interface FakeHarness extends Harness {
+  fake: FakeModels;
+  /** Adds a provider with one model to the fake `models`. */
+  addModel(overrides?: Partial<Model>): Model;
+  /** A session without a project on `model`. */
+  create(model: Model, reasoning?: SessionSummary["reasoning"], projectId?: ProjectId | null): SessionSummary;
+  /** Sends a message and returns the turn and its stream. */
+  send(sessionId: SessionId, text: string): { turnId: TurnId; stream: FakeStream };
+  /** The stream of the most recent model request. */
+  stream(): FakeStream;
+}
+
+const TEXT_OUTPUT = (text: string): AssistantOutput => ({ blocks: [{ type: "text", text }], outcome: "completed" });
+
+// Lets every continuation that is ready run.
+function flush(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+function code(expected: string, details?: Record<string, unknown>) {
+  return (error: unknown): boolean => {
+    assert.ok(error instanceof SokamiError, `expected a SokamiError, got ${String(error)}`);
+    assert.equal(error.code, expected);
+    if (details !== undefined) assert.deepEqual(error.details, details);
+    return true;
+  };
+}
+
+function invalidParams(path: string) {
+  return (error: unknown): boolean => {
+    assert.ok(error instanceof RpcError, `expected an RpcError, got ${String(error)}`);
+    assert.equal(error.code, RPC_CODE.invalidParams);
+    assert.deepEqual(
+      error.data?.issues?.map((issue) => issue.path),
+      [path],
+    );
+    return true;
+  };
+}
+
+// What each test mounted. One hook per test undoes it in reverse order: a later mount on the same directory
+// closes its database before the first one removes the directory.
+const mounted = new WeakMap<TestContext, (() => Promise<void>)[]>();
+
+function onTeardown(t: TestContext, undo: () => Promise<void>): void {
+  const known = mounted.get(t);
+  if (known !== undefined) {
+    known.push(undo);
+    return;
+  }
+  const list = [undo];
+  mounted.set(t, list);
+  t.after(async () => {
+    for (const each of list.toReversed()) await each();
+  });
+}
+
+async function boot(
+  t: TestContext,
+  options: MountOptions,
+  fakes: (inner: Context) => void,
+  before: (ctx: Context) => Promise<void>,
+  /** Runs before the teardown unloads: lets go of whatever would keep the unload waiting. */
+  release: () => void = () => {},
+): Promise<Harness> {
+  const root = options.root ?? realpathSync(mkdtempSync(join(tmpdir(), "sokami-host-sessions-")));
+  const ctx = new Context();
+  const trace: Trace[] = [];
+  const log: LogLine[] = [];
+  ctx.logger.exporter({
+    levels: { default: 2 },
+    export: (message: { name: string; type: string; args: unknown[] }) => {
+      if (message.name !== "sessions") return;
+      log.push({ level: message.type, ...readLogArgs(message.args) });
+    },
+  });
+  let rpc: FakeRpc | undefined;
+  let user: Context | undefined;
+  await ctx.plugin({
+    name: "fakes",
+    apply(inner: Context) {
+      new FakePlatform(inner, join(root, "data"));
+      rpc = new FakeRpc(inner, trace);
+      fakes(inner);
+    },
+  });
+  await ctx.plugin(storage);
+  await ctx.plugin(projects, projects.Config.parse({}));
+  await before(ctx);
+  const plugin = await ctx.plugin(sessions, sessions.Config.parse({ autoTitle: false, ...options.config }));
+  await ctx.plugin({
+    name: "user",
+    inject: ["sessions", "storage", "projects", "models"],
+    apply(inner: Context) {
+      user = inner;
+    },
+  });
+  assert.ok(user !== undefined && rpc !== undefined);
+  const inner = user;
+  const fakeRpc = rpc;
+  let unloading: Promise<void> | undefined;
+  const dispose = (): Promise<void> => {
+    // `sessions` first, the way the Host unloads in reverse order: its cleanup still has the logger, the
+    // database and the other services.
+    unloading ??= plugin.dispose().then(() => ctx.fiber.dispose());
+    return unloading;
+  };
+  // The database is closed before its directory is removed.
+  onTeardown(t, async () => {
+    release();
+    await dispose();
+    if (options.root === undefined) rmSync(root, { recursive: true, force: true });
+  });
+  const run = (method: string, params: unknown, connection: string): unknown => {
+    const definition = fakeRpc.methods.get(method);
+    assert.ok(definition !== undefined, `${method} is not registered`);
+    const parsed = definition.params.safeParse(params);
+    assert.ok(parsed.success, `${method} does not accept ${JSON.stringify(params)}`);
+    return definition.handler(parsed.data, { connection, signal: new AbortController().signal });
+  };
+  const sql = (text: string, ...params: (string | number)[]): Record<string, unknown>[] =>
+    // Plain copies: the rows of node:sqlite have no prototype, which `deepEqual` tells apart.
+    inner.storage
+      .prepare(text)
+      .all(...params)
+      .map((row) => ({ ...row }));
+  const payloads = (name: string): unknown[] =>
+    trace.flatMap((entry) =>
+      (entry.kind === "notify" || entry.kind === "topic") && entry.name === name ? [entry.payload] : [],
+    );
+  return {
+    root,
+    ctx: inner,
+    trace,
+    log,
+    rpc: fakeRpc,
+    call<M extends MethodName>(method: M, params: unknown, connection = "con_1") {
+      const result = run(method, params, connection);
+      assert.ok(!(result instanceof Promise), `${method} has an asynchronous handler`);
+      return result as ResultOf<M>;
+    },
+    callAsync<M extends MethodName>(method: M, params: unknown, connection = "con_1") {
+      const result = run(method, params, connection);
+      assert.ok(result instanceof Promise, `${method} has a synchronous handler`);
+      return result as Promise<ResultOf<M>>;
+    },
+    accepts(method, params) {
+      const definition = fakeRpc.methods.get(method);
+      assert.ok(definition !== undefined, `${method} is not registered`);
+      return definition.params.safeParse(params).success;
+    },
+    sql,
+    exec(text) {
+      inner.storage.prepare(text).run();
+    },
+    events(sessionId) {
+      return sql(
+        "SELECT seq, type, turn_id, created_at, body_json FROM sessions_event WHERE session_id = ? ORDER BY seq",
+        sessionId,
+      ).map((row) => ({
+        seq: Number(row.seq),
+        type: String(row.type),
+        turnId: row.turn_id === null ? null : String(row.turn_id),
+        createdAt: Number(row.created_at),
+        body: JSON.parse(String(row.body_json)),
+      }));
+    },
+    summaryRow: (sessionId) => sql("SELECT * FROM sessions_summary WHERE session_id = ?", sessionId)[0],
+    names: () =>
+      trace.map((entry) =>
+        entry.kind === "notify" || entry.kind === "topic" || entry.kind === "mark" ? entry.name : entry.kind,
+      ),
+    last<N extends NotificationName>(name: N) {
+      const found = payloads(name);
+      assert.ok(found.length > 0, `no ${name} was sent`);
+      return found.at(-1) as PayloadOf<N>;
+    },
+    all<N extends NotificationName>(name: N) {
+      return payloads(name) as PayloadOf<N>[];
+    },
+    async project(name) {
+      const path = join(root, "folders", name);
+      mkdirSync(path, { recursive: true });
+      return (await inner.projects.add({ path })).project;
+    },
+    removeProject: (id) => inner.projects.remove(id),
+    dispose,
+  };
+}
+
+async function mount(t: TestContext, options: MountOptions = {}): Promise<FakeHarness> {
+  let models: FakeModels | undefined;
+  const harness = await boot(
+    t,
+    options,
+    (inner) => {
+      models = new FakeModels(inner);
+    },
+    async () => {},
+    // Turns the test left running can end when the Host unloads.
+    () => {
+      for (const stream of models?.streams ?? []) stream.endOnAbort();
+    },
+  );
+  assert.ok(models !== undefined);
+  const fake = models;
+  const stream = (): FakeStream => {
+    const last = fake.streams.at(-1);
+    assert.ok(last !== undefined, "no model request was made");
+    return last;
+  };
+  return {
+    ...harness,
+    fake,
+    addModel(overrides = {}) {
+      const now = Date.now();
+      const provider: ModelProvider = {
+        id: newId("mpr"),
+        name: "Provider",
+        protocol: "openai-completions",
+        baseUrl: "https://example.test/v1",
+        apiKey: { set: true, hint: null },
+        headers: { "x-secret": "not for the event log" },
+        compat: null,
+        revision: "1",
+        createdAt: now,
+        updatedAt: now,
+        models: [],
+      };
+      const model: Model = {
+        id: newId("mdl"),
+        providerId: provider.id,
+        modelId: "upstream-model",
+        name: "Model",
+        contextWindow: 128000,
+        maxOutputTokens: 4096,
+        reasoningLevels: [],
+        input: ["text"],
+        revision: "1",
+        createdAt: now,
+        updatedAt: now,
+        ...overrides,
+      };
+      fake.providers.set(provider.id, provider);
+      fake.models.set(model.id, model);
+      return model;
+    },
+    create(model, reasoning = "off", projectId = null) {
+      return harness.call("session/create", { projectId, modelId: model.id, reasoning }).session;
+    },
+    send(sessionId, text) {
+      const { turnId } = harness.call("turn/start", { sessionId, input: { text } });
+      return { turnId, stream: stream() };
+    },
+    stream,
+  };
+}
+
+/** A harness with one model and one session, the trace cleared. */
+async function withSession(t: TestContext, options: MountOptions = {}) {
+  const h = await mount(t, options);
+  const model = h.addModel();
+  const session = h.create(model);
+  h.trace.length = 0;
+  return { h, model, session, sessionId: session.id, topic: `session:${session.id}` };
+}
+
+test("the plugin declares its name, its services and a strict configuration", () => {
+  assert.equal(sessions.name, "sessions");
+  assert.deepEqual(sessions.inject, ["storage", "rpc", "projects", "models"]);
+  assert.deepEqual(sessions.Config.parse({}), {
+    autoTitle: true,
+    autoTitleMaxLength: 60,
+    autoTitleMaxOutputTokens: 1024,
+  });
+  assert.equal(sessions.Config.safeParse({ autoTitleMaxLength: 0 }).success, false);
+  assert.equal(sessions.Config.safeParse({ autoTitleMaxLength: 101 }).success, false);
+  assert.equal(sessions.Config.safeParse({ autoTitleMaxOutputTokens: 15 }).success, false);
+  assert.equal(sessions.Config.safeParse({ title: true }).success, false);
+});
+
+test("the twelve methods are registered; only delete and interrupt are asynchronous", async (t) => {
+  const h = await mount(t);
+  assert.deepEqual([...h.rpc.methods.keys()].filter((name) => /^(session|turn|draft)\//.test(name)).sort(), [
+    "draft/get",
+    "draft/set",
+    "session/create",
+    "session/delete",
+    "session/list",
+    "session/rename",
+    "session/setModel",
+    "session/subscribe",
+    "session/unsubscribe",
+    "turn/interrupt",
+    "turn/retry",
+    "turn/start",
+  ]);
+  assert.equal(h.ctx.sessions.list().length, 0);
+});
+
+test("the params schemas hold the documented limits", async (t) => {
+  const h = await mount(t);
+  const sessionId = newId("ses");
+  const turnId = newId("trn");
+  const modelId = newId("mdl");
+  assert.equal(h.accepts("session/list", {}), true);
+  assert.equal(h.accepts("session/list", { all: true }), false);
+  assert.equal(h.accepts("session/create", { projectId: null, modelId, reasoning: "off" }), true);
+  assert.equal(h.accepts("session/create", { projectId: newId("prj"), modelId, reasoning: "max" }), true);
+  assert.equal(h.accepts("session/create", { projectId: null, modelId, reasoning: "extreme" }), false);
+  assert.equal(h.accepts("session/create", { projectId: sessionId, modelId, reasoning: "off" }), false);
+  assert.equal(h.accepts("session/create", { modelId, reasoning: "off" }), false);
+  assert.equal(
+    h.accepts("session/create", { projectId: null, modelId: modelId.toUpperCase(), reasoning: "off" }),
+    false,
+  );
+  assert.equal(h.accepts("session/rename", { sessionId, title: "a".repeat(100) }), true);
+  assert.equal(h.accepts("session/rename", { sessionId, title: `  ${"a".repeat(100)}  ` }), true);
+  assert.equal(h.accepts("session/rename", { sessionId, title: "a".repeat(101) }), false);
+  assert.equal(h.accepts("session/rename", { sessionId, title: " \n " }), false);
+  assert.equal(h.accepts("session/rename", { sessionId: turnId, title: "a" }), false);
+  assert.equal(h.accepts("session/subscribe", { sessionId }), true);
+  assert.equal(h.accepts("session/subscribe", { sessionId, afterSeq: 0 }), true);
+  assert.equal(h.accepts("session/subscribe", { sessionId, afterSeq: -1 }), false);
+  assert.equal(h.accepts("session/subscribe", { sessionId, afterSeq: 1.5 }), false);
+  assert.equal(h.accepts("turn/start", { sessionId, input: { text: " x " } }), true);
+  assert.equal(h.accepts("turn/start", { sessionId, input: { text: "" } }), false);
+  assert.equal(h.accepts("turn/start", { sessionId, input: { text: " \n\t" } }), false);
+  assert.equal(h.accepts("turn/start", { sessionId, input: { text: "x", images: [] } }), false);
+  assert.equal(h.accepts("turn/start", { sessionId, input: { text: "x".repeat(1048576) } }), true);
+  assert.equal(h.accepts("turn/start", { sessionId, input: { text: "x".repeat(1048577) } }), false);
+  assert.equal(h.accepts("turn/interrupt", { sessionId, turnId }), true);
+  assert.equal(h.accepts("turn/interrupt", { sessionId, turnId: sessionId }), false);
+  assert.equal(h.accepts("turn/retry", { sessionId }), false);
+  assert.equal(h.accepts("draft/get", { target: { kind: "session", sessionId } }), true);
+  assert.equal(h.accepts("draft/get", { target: { kind: "new", projectId: null } }), true);
+  assert.equal(h.accepts("draft/get", { target: { kind: "new" } }), false);
+  assert.equal(h.accepts("draft/get", { target: { kind: "session", projectId: null } }), false);
+  assert.equal(h.accepts("draft/set", { target: { kind: "new", projectId: null }, text: "" }), true);
+  assert.equal(h.accepts("draft/set", { target: { kind: "new", projectId: null }, text: "x".repeat(1048577) }), false);
+});
+
+test("create saves session.created as seq 1 and announces the summary it returns", async (t) => {
+  const h = await mount(t);
+  const model = h.addModel({ reasoningLevels: ["low", "high"] });
+  const project = await h.project("app");
+  h.trace.length = 0;
+  const { session } = h.call("session/create", { projectId: project.id, modelId: model.id, reasoning: "high" });
+  assert.deepEqual(session, {
+    id: session.id,
+    projectId: project.id,
+    removedProject: null,
+    title: "",
+    modelId: model.id,
+    reasoning: "high",
+    createdAt: session.createdAt,
+    lastActivityAt: session.createdAt,
+    lastTurn: null,
+  });
+  assert.deepEqual(h.trace, [{ kind: "notify", name: "session/updated", payload: { session } }]);
+  assert.deepEqual(h.events(session.id), [
+    {
+      seq: 1,
+      type: "session.created",
+      turnId: null,
+      createdAt: session.createdAt,
+      body: { projectId: project.id, modelId: model.id, reasoning: "high" },
+    },
+  ]);
+  assert.deepEqual(h.call("session/list", {}), { sessions: [session] });
+});
+
+test("create fails for a project or a model that is not there, and for a level the model lacks", async (t) => {
+  const h = await mount(t);
+  const model = h.addModel({ reasoningLevels: ["low"] });
+  const removed = await h.project("gone");
+  h.removeProject(removed.id);
+  const unknownProject = newId("prj");
+  const unknownModel = newId("mdl");
+  h.trace.length = 0;
+  assert.throws(
+    () => h.call("session/create", { projectId: unknownProject, modelId: unknownModel, reasoning: "off" }),
+    code("project.not_found", { projectId: unknownProject }),
+  );
+  assert.throws(
+    () => h.call("session/create", { projectId: removed.id, modelId: model.id, reasoning: "off" }),
+    code("project.not_found", { projectId: removed.id }),
+  );
+  assert.throws(
+    () => h.call("session/create", { projectId: null, modelId: unknownModel, reasoning: "high" }),
+    code("model.not_found", { modelId: unknownModel }),
+  );
+  assert.throws(
+    () => h.call("session/create", { projectId: null, modelId: model.id, reasoning: "high" }),
+    invalidParams("reasoning"),
+  );
+  assert.deepEqual(h.trace, []);
+  assert.deepEqual(h.sql("SELECT * FROM sessions_event"), []);
+  assert.deepEqual(h.sql("SELECT * FROM sessions_summary"), []);
+});
+
+test("rename saves the trimmed title once and does nothing for the same title", async (t) => {
+  const { h, sessionId } = await withSession(t);
+  const { session } = h.call("session/rename", { sessionId, title: "  Plans \n" });
+  assert.equal(session.title, "Plans");
+  assert.deepEqual(h.trace, [{ kind: "notify", name: "session/updated", payload: { session } }]);
+  assert.deepEqual(h.events(sessionId).at(-1)?.body, { title: "Plans", source: "user" });
+
+  h.trace.length = 0;
+  assert.deepEqual(h.call("session/rename", { sessionId, title: "Plans" }), { session });
+  assert.deepEqual(h.trace, []);
+  assert.equal(h.events(sessionId).length, 2);
+
+  const unknown = newId("ses");
+  assert.throws(
+    () => h.call("session/rename", { sessionId: unknown, title: "x" }),
+    code("session.not_found", { sessionId: unknown }),
+  );
+});
+
+test("setModel changes the selection for the next request, not the one under way", async (t) => {
+  const { h, model, sessionId } = await withSession(t);
+  const other = h.addModel({ name: "Other", modelId: "other-upstream", reasoningLevels: ["medium"] });
+  const { stream } = h.send(sessionId, "hello");
+  h.trace.length = 0;
+
+  const { session } = h.call("session/setModel", { sessionId, modelId: other.id, reasoning: "medium" });
+  assert.equal(session.modelId, other.id);
+  assert.equal(session.reasoning, "medium");
+  assert.equal(session.lastTurn?.status, "running");
+  assert.deepEqual(h.trace, [{ kind: "notify", name: "session/updated", payload: { session } }]);
+  assert.deepEqual(h.events(sessionId).at(-1), {
+    seq: 5,
+    type: "session.model_changed",
+    turnId: null,
+    createdAt: h.events(sessionId).at(-1)?.createdAt,
+    body: { modelId: other.id, reasoning: "medium" },
+  });
+  assert.equal(stream.request.modelId, model.id);
+
+  h.trace.length = 0;
+  assert.deepEqual(h.call("session/setModel", { sessionId, modelId: other.id, reasoning: "medium" }), { session });
+  assert.deepEqual(h.trace, []);
+
+  // The end of the turn lands after the change: m is not n+3.
+  stream.end(TEXT_OUTPUT("hi"));
+  await flush();
+  assert.deepEqual(
+    h.events(sessionId).map((event) => `${event.seq} ${event.type}`),
+    [
+      "1 session.created",
+      "2 turn.started",
+      "3 user.message",
+      "4 step.started",
+      "5 session.model_changed",
+      "6 assistant.message",
+      "7 turn.completed",
+    ],
+  );
+  const next = h.send(sessionId, "again");
+  assert.equal(next.stream.request.modelId, other.id);
+  assert.equal(next.stream.request.reasoning, "medium");
+
+  const unknownSession = newId("ses");
+  const unknownModel = newId("mdl");
+  assert.throws(
+    () => h.call("session/setModel", { sessionId: unknownSession, modelId: unknownModel, reasoning: "off" }),
+    code("session.not_found"),
+  );
+  assert.throws(
+    () => h.call("session/setModel", { sessionId, modelId: unknownModel, reasoning: "off" }),
+    code("model.not_found", { modelId: unknownModel }),
+  );
+  assert.throws(
+    () => h.call("session/setModel", { sessionId, modelId: other.id, reasoning: "max" }),
+    invalidParams("reasoning"),
+  );
+});
+
+test("a message is accepted in one step: three adjacent events, five notifications, then the request", async (t) => {
+  const h = await mount(t);
+  const model = h.addModel({ maxOutputTokens: 2048 });
+  const project = await h.project("app");
+  const session = h.create(model, "off", project.id);
+  const sessionId = session.id;
+  const topic = `session:${sessionId}`;
+  h.trace.length = 0;
+
+  const { turnId } = h.call("turn/start", { sessionId, input: { text: "  hello\nthere " } });
+  // Nothing was awaited: all of this is there when the handler returns.
+  const events = h.events(sessionId);
+  const time = events[1]?.createdAt ?? 0;
+  const step = events[3]?.body ?? {};
+  const userItemId = events[2]?.body.itemId;
+  const provider = h.fake.providers.get(model.providerId);
+  assert.match(String(userItemId), /^itm_/);
+  assert.deepEqual(events.slice(1), [
+    { seq: 2, type: "turn.started", turnId, createdAt: time, body: {} },
+    { seq: 3, type: "user.message", turnId, createdAt: time, body: { itemId: userItemId, text: "  hello\nthere " } },
+    {
+      seq: 4,
+      type: "step.started",
+      turnId,
+      createdAt: time,
+      body: {
+        stepId: step.stepId,
+        itemId: step.itemId,
+        promptVersion: 1,
+        date: localDate(time),
+        os: `${version()} ${release()}`,
+        project: { name: project.name, path: project.path },
+        // No headers, no key.
+        provider: {
+          id: provider?.id,
+          name: "Provider",
+          protocol: "openai-completions",
+          baseUrl: "https://example.test/v1",
+        },
+        model: { id: model.id, modelId: "upstream-model", name: "Model" },
+        reasoning: "off",
+        maxOutputTokens: 2048,
+      },
+    },
+  ]);
+  assert.match(String(step.stepId), /^stp_/);
+  assert.match(String(step.itemId), /^itm_/);
+  assert.notEqual(step.itemId, userItemId);
+
+  const turn = { id: turnId, status: "running", startedAt: time };
+  const userItem = { type: "userMessage", id: userItemId, startedAt: time, completedAt: time, text: "  hello\nthere " };
+  const assistantItem = {
+    type: "assistantMessage",
+    id: step.itemId,
+    stepId: step.stepId,
+    startedAt: time,
+    request: {
+      provider: { id: provider?.id, name: "Provider", baseUrl: "https://example.test/v1" },
+      model: { id: model.id, modelId: "upstream-model", name: "Model" },
+      reasoning: "off",
+    },
+    blocks: [],
+  };
+  const updated = {
+    ...session,
+    title: "hello there",
+    lastActivityAt: time,
+    lastTurn: { id: turnId, status: "running" },
+  };
+  assert.deepEqual(h.trace, [
+    { kind: "topic", topic, name: "turn/started", payload: { sessionId, seq: 2, turn } },
+    { kind: "topic", topic, name: "item/started", payload: { sessionId, seq: 3, turnId, item: userItem } },
+    { kind: "topic", topic, name: "item/completed", payload: { sessionId, seq: 3, turnId, item: userItem } },
+    { kind: "topic", topic, name: "item/started", payload: { sessionId, seq: 4, turnId, item: assistantItem } },
+    { kind: "notify", name: "session/updated", payload: { session: updated } },
+  ]);
+  assert.deepEqual(h.summaryRow(sessionId), {
+    session_id: sessionId,
+    project_id: project.id,
+    title: "hello there",
+    model_id: model.id,
+    reasoning: "off",
+    created_at: session.createdAt,
+    last_activity_at: time,
+    last_turn_id: turnId,
+    last_turn_status: "running",
+    last_turn_interrupt_reason: null,
+  });
+
+  assert.equal(h.fake.streams.length, 1);
+  assert.deepEqual(h.stream().request, {
+    modelId: model.id,
+    system: renderSystemPrompt(1, {
+      date: localDate(time),
+      os: `${version()} ${release()}`,
+      project: { name: project.name, path: project.path },
+    }),
+    messages: [{ role: "user", text: "  hello\nthere " }],
+    reasoning: "off",
+    maxOutputTokens: 2048,
+  });
+  assert.equal(h.stream().signal.aborted, false);
+});
+
+test("stream events grow the message and go out one by one; a subscriber gets what has arrived", async (t) => {
+  const { h, sessionId, topic } = await withSession(t);
+  const { turnId, stream } = h.send(sessionId, "hello");
+  const itemId = h.events(sessionId)[3]?.body.itemId;
+  h.trace.length = 0;
+
+  const deltas: ModelStreamEvent[] = [
+    { type: "thinking.delta", index: 0, text: "h" },
+    { type: "thinking.delta", index: 0, text: "m" },
+    { type: "block.end", index: 0, block: { type: "thinking", text: "hm", durationMs: 7 } },
+    { type: "text.delta", index: 1, text: "Hel" },
+    { type: "text.delta", index: 1, text: "lo" },
+  ];
+  stream.push({ type: "start" }, ...deltas);
+  await flush();
+  assert.deepEqual(
+    h.trace,
+    deltas.map((delta) => ({
+      kind: "topic",
+      topic,
+      name: "item/delta",
+      payload: { sessionId, turnId, itemId, delta },
+    })),
+  );
+  // Deltas are not saved.
+  assert.equal(h.events(sessionId).length, 4);
+
+  h.trace.length = 0;
+  const content = h.call("session/subscribe", { sessionId }, "con_2");
+  assert.deepEqual(h.trace, [{ kind: "subscribe", connection: "con_2", topic }]);
+  assert.equal(content.seq, 4);
+  assert.equal(content.turns.length, 1);
+  assert.equal(content.turns[0]?.turn.status, "running");
+  const running = content.turns[0]?.items[1];
+  assert.ok(running?.type === "assistantMessage");
+  assert.deepEqual(running.blocks, [
+    { type: "thinking", text: "hm", durationMs: 7 },
+    { type: "text", text: "Hello" },
+  ]);
+  assert.equal("completedAt" in running, false);
+  assert.equal("outcome" in running, false);
+
+  // What the subscriber got does not keep growing.
+  stream.push({ type: "text.delta", index: 1, text: " there" });
+  await flush();
+  assert.deepEqual(running.blocks[1], { type: "text", text: "Hello" });
+
+  // A block that never had a delta appears with its end.
+  stream.push({ type: "block.end", index: 1, block: { type: "text", text: "Hello there" } });
+  stream.push({ type: "block.end", index: 2, block: { type: "text", text: "!" } });
+  await flush();
+  const later = h.call("session/subscribe", { sessionId, afterSeq: 4 }, "con_2").turns[0]?.items[1];
+  assert.ok(later?.type === "assistantMessage");
+  assert.deepEqual(later.blocks, [
+    { type: "thinking", text: "hm", durationMs: 7 },
+    { type: "text", text: "Hello there" },
+    { type: "text", text: "!" },
+  ]);
+});
+
+test("the end of the stream saves the output and the end of the turn, then tells in order", async (t) => {
+  const { h, session, sessionId, topic } = await withSession(t);
+  const { turnId, stream } = h.send(sessionId, "hello");
+  const started = h.events(sessionId);
+  const step = started[3]?.body ?? {};
+  stream.push({ type: "text.delta", index: 0, text: "Hi" });
+  await flush();
+  h.trace.length = 0;
+
+  const output: AssistantOutput = {
+    blocks: [{ type: "text", text: "Hi!" }],
+    outcome: "completed",
+    rawFinishReason: "stop",
+    usage: { inputTokens: 12, outputTokens: 3, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    replay: { adapter: "fake", version: 1, data: { state: [1, 2, 3] } },
+  };
+  stream.end(output);
+  await flush();
+
+  const events = h.events(sessionId);
+  const time = events[4]?.createdAt ?? 0;
+  assert.deepEqual(events.slice(4), [
+    // The output as it came, replay included.
+    {
+      seq: 5,
+      type: "assistant.message",
+      turnId,
+      createdAt: time,
+      body: { itemId: step.itemId, stepId: step.stepId, output },
+    },
+    { seq: 6, type: "turn.completed", turnId, createdAt: time, body: { status: "completed" } },
+  ]);
+  const item = h.last("item/completed").item;
+  assert.ok(item.type === "assistantMessage");
+  assert.deepEqual(item.blocks, [{ type: "text", text: "Hi!" }]);
+  assert.equal(item.outcome, "completed");
+  assert.equal(item.completedAt, time);
+  assert.deepEqual(item.usage, output.usage);
+  // Neither reaches the GUI.
+  assert.equal("replay" in item, false);
+  assert.equal("rawFinishReason" in item, false);
+  const turn = { id: turnId, status: "completed", startedAt: started[1]?.createdAt, completedAt: time };
+  const updated = {
+    ...session,
+    title: "hello",
+    lastActivityAt: started[1]?.createdAt,
+    lastTurn: { id: turnId, status: "completed" },
+  };
+  assert.deepEqual(h.trace, [
+    { kind: "topic", topic, name: "item/completed", payload: { sessionId, seq: 5, turnId, item } },
+    { kind: "topic", topic, name: "turn/completed", payload: { sessionId, seq: 6, turn } },
+    { kind: "notify", name: "session/updated", payload: { session: updated } },
+  ]);
+  assert.equal(h.summaryRow(sessionId)?.last_turn_status, "completed");
+  assert.equal(h.summaryRow(sessionId)?.last_activity_at, started[1]?.createdAt);
+
+  // The subscription response gives the very same objects.
+  const content = h.call("session/subscribe", { sessionId });
+  const userItem = {
+    type: "userMessage",
+    id: started[2]?.body.itemId,
+    startedAt: started[2]?.createdAt,
+    completedAt: started[2]?.createdAt,
+    text: "hello",
+  };
+  assert.deepEqual(content, { seq: 6, turns: [{ turn, items: [userItem, item] }] });
+  assert.deepEqual(h.call("session/list", {}).sessions, [updated]);
+});
+
+test("a failed request ends the turn as failed and a truncated one as completed, both saved", async (t) => {
+  const { h, sessionId } = await withSession(t);
+  const first = h.send(sessionId, "one");
+  const error = { code: "model.rate_limited", message: "Provider rate limit reached", rawMessage: "429" } as const;
+  first.stream.push({ type: "text.delta", index: 0, text: "par" });
+  first.stream.end({ blocks: [{ type: "text", text: "par" }], outcome: "failed", error });
+  await flush();
+  assert.deepEqual(h.events(sessionId).at(-1)?.body, { status: "failed" });
+  const failed = h.last("item/completed").item;
+  assert.ok(failed.type === "assistantMessage");
+  assert.equal(failed.outcome, "failed");
+  assert.deepEqual(failed.error, error);
+  assert.deepEqual(failed.blocks, [{ type: "text", text: "par" }]);
+  assert.equal(h.last("turn/completed").turn.status, "failed");
+  assert.deepEqual(h.last("session/updated").session.lastTurn, { id: first.turnId, status: "failed" });
+
+  const second = h.send(sessionId, "two");
+  second.stream.end({ blocks: [{ type: "text", text: "cut" }], outcome: "truncated", rawFinishReason: "length" });
+  await flush();
+  assert.deepEqual(h.events(sessionId).at(-1)?.body, { status: "completed" });
+  const truncated = h.last("item/completed").item;
+  assert.ok(truncated.type === "assistantMessage");
+  assert.equal(truncated.outcome, "truncated");
+  assert.equal(h.last("turn/completed").turn.status, "completed");
+});
+
+test("sending is refused, in order, for a missing session, a running turn, a missing model and a missing level", async (t) => {
+  const h = await mount(t);
+  const model = h.addModel({ reasoningLevels: ["high"] });
+  const session = h.create(model, "high");
+  const sessionId = session.id;
+  const unknown = newId("ses");
+  const untouched = (): void => {
+    assert.deepEqual(h.trace, []);
+    assert.equal(h.events(sessionId).length, 1);
+    assert.equal(h.fake.streams.length, 0);
+  };
+  h.trace.length = 0;
+
+  assert.throws(
+    () => h.call("turn/start", { sessionId: unknown, input: { text: "x" } }),
+    code("session.not_found", { sessionId: unknown }),
+  );
+
+  h.fake.models.set(model.id, { ...model, reasoningLevels: ["low"] });
+  assert.throws(
+    () => h.call("turn/start", { sessionId, input: { text: "x" } }),
+    code("turn.reasoning_unsupported", { sessionId, modelId: model.id, reasoning: "high" }),
+  );
+  untouched();
+
+  // The provider is gone: the same answer as for a model that is gone, and it comes before the level.
+  h.fake.providers.delete(model.providerId);
+  assert.throws(
+    () => h.call("turn/start", { sessionId, input: { text: "x" } }),
+    code("turn.model_unavailable", { sessionId, modelId: model.id }),
+  );
+  h.fake.models.delete(model.id);
+  assert.throws(
+    () => h.call("turn/start", { sessionId, input: { text: "x" } }),
+    code("turn.model_unavailable", { sessionId, modelId: model.id }),
+  );
+  untouched();
+
+  // A running turn is reported before the model that went missing meanwhile.
+  const other = h.addModel();
+  h.call("session/setModel", { sessionId, modelId: other.id, reasoning: "off" });
+  const { turnId } = h.send(sessionId, "hello");
+  h.fake.models.delete(other.id);
+  h.trace.length = 0;
+  assert.throws(
+    () => h.call("turn/start", { sessionId, input: { text: "x" } }),
+    code("turn.already_running", { sessionId, turnId }),
+  );
+  assert.deepEqual(h.trace, []);
+  assert.equal(h.fake.streams.length, 1);
+});
+
+test("stopping aborts the request, waits for its end and records the user as the reason", async (t) => {
+  const { h, sessionId } = await withSession(t);
+  const { turnId, stream } = h.send(sessionId, "hello");
+  stream.push({ type: "text.delta", index: 0, text: "par" });
+  await flush();
+  h.trace.length = 0;
+
+  let answered = false;
+  const stopping = h.callAsync("turn/interrupt", { sessionId, turnId }).then((result) => {
+    answered = true;
+    h.trace.push({ kind: "mark", name: "response" });
+    return result;
+  });
+  // The abort is sent in the handler's own step.
+  assert.equal(stream.signal.aborted, true);
+  await flush();
+  // Asking is not ending: nothing was saved or told, and the caller is still waiting.
+  assert.equal(answered, false);
+  assert.deepEqual(h.trace, []);
+  assert.equal(h.summaryRow(sessionId)?.last_turn_status, "running");
+
+  stream.end({ blocks: [{ type: "text", text: "par" }], outcome: "interrupted" });
+  assert.deepEqual(await stopping, {});
+  assert.deepEqual(h.names(), ["item/completed", "turn/completed", "session/updated", "response"]);
+  assert.deepEqual(h.events(sessionId).at(-1)?.body, { status: "interrupted", interruptReason: "user" });
+  const turn = h.last("turn/completed").turn;
+  assert.equal(turn.status, "interrupted");
+  assert.equal(turn.interruptReason, "user");
+  assert.deepEqual(h.last("session/updated").session.lastTurn, {
+    id: turnId,
+    status: "interrupted",
+    interruptReason: "user",
+  });
+  assert.equal(h.summaryRow(sessionId)?.last_turn_interrupt_reason, "user");
+  const item = h.last("item/completed").item;
+  assert.ok(item.type === "assistantMessage");
+  assert.equal(item.outcome, "interrupted");
+  assert.deepEqual(item.blocks, [{ type: "text", text: "par" }]);
+
+  // A new turn starts clean.
+  h.send(sessionId, "again");
+  assert.equal(h.summaryRow(sessionId)?.last_turn_interrupt_reason, null);
+});
+
+test("two stops wait for the same end and abort once", async (t) => {
+  const { h, sessionId } = await withSession(t);
+  const { turnId, stream } = h.send(sessionId, "hello");
+  const first = h.callAsync("turn/interrupt", { sessionId, turnId });
+  const second = h.callAsync("turn/interrupt", { sessionId, turnId });
+  await flush();
+  assert.equal(stream.aborts, 1);
+  stream.end({ blocks: [], outcome: "interrupted" });
+  assert.deepEqual(await Promise.all([first, second]), [{}, {}]);
+  assert.equal(h.events(sessionId).filter((event) => event.type === "turn.completed").length, 1);
+  assert.equal(h.all("turn/completed").length, 1);
+});
+
+test("a reply that finishes while it is being stopped ends as what it is", async (t) => {
+  const { h, sessionId } = await withSession(t);
+  const { turnId, stream } = h.send(sessionId, "hello");
+  const stopping = h.callAsync("turn/interrupt", { sessionId, turnId });
+  assert.equal(stream.signal.aborted, true);
+  stream.end(TEXT_OUTPUT("done in time"));
+  await stopping;
+  assert.deepEqual(h.events(sessionId).at(-1)?.body, { status: "completed" });
+  const turn = h.last("turn/completed").turn;
+  assert.equal(turn.status, "completed");
+  assert.equal("interruptReason" in turn, false);
+  assert.equal(h.summaryRow(sessionId)?.last_turn_interrupt_reason, null);
+});
+
+test("stopping is refused for a missing session, an unknown turn and a turn that has ended", async (t) => {
+  const { h, sessionId } = await withSession(t);
+  const done = h.send(sessionId, "one");
+  done.stream.end(TEXT_OUTPUT("1"));
+  await flush();
+  const running = h.send(sessionId, "two");
+  const unknownSession = newId("ses");
+  const unknownTurn = newId("trn");
+  await assert.rejects(
+    h.callAsync("turn/interrupt", { sessionId: unknownSession, turnId: running.turnId }),
+    code("session.not_found", { sessionId: unknownSession }),
+  );
+  await assert.rejects(
+    h.callAsync("turn/interrupt", { sessionId, turnId: unknownTurn }),
+    code("turn.not_found", { sessionId, turnId: unknownTurn }),
+  );
+  await assert.rejects(
+    h.callAsync("turn/interrupt", { sessionId, turnId: done.turnId }),
+    code("turn.not_running", { sessionId, turnId: done.turnId }),
+  );
+  assert.equal(running.stream.signal.aborted, false);
+
+  running.stream.end(TEXT_OUTPUT("2"));
+  await flush();
+  await assert.rejects(
+    h.callAsync("turn/interrupt", { sessionId, turnId: running.turnId }),
+    code("turn.not_running", { sessionId, turnId: running.turnId }),
+  );
+});
+
+test("an end that cannot be saved keeps the turn running until a stop saves it", async (t) => {
+  const { h, sessionId } = await withSession(t);
+  const { turnId, stream } = h.send(sessionId, "hello");
+  h.exec(
+    "CREATE TRIGGER fail_end BEFORE INSERT ON sessions_event WHEN NEW.type = 'turn.completed' " +
+      "BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+  );
+  h.trace.length = 0;
+
+  stream.end(TEXT_OUTPUT("the whole reply"));
+  await flush();
+  // Nothing of the end is kept or told; the output waits in memory.
+  assert.deepEqual(h.trace, []);
+  assert.equal(h.events(sessionId).length, 4);
+  assert.equal(h.summaryRow(sessionId)?.last_turn_status, "running");
+  assert.deepEqual(
+    h.log.filter((line) => line.level === "error").map((line) => line.msg),
+    ["turn end not saved"],
+  );
+  assert.equal(h.call("session/subscribe", { sessionId }).turns[0]?.turn.status, "running");
+  assert.throws(() => h.call("turn/start", { sessionId, input: { text: "x" } }), code("turn.already_running"));
+
+  // Still failing: the stop is refused with that error, and nothing is aborted, for the request is over.
+  await assert.rejects(h.callAsync("turn/interrupt", { sessionId, turnId }), /disk full/);
+  assert.equal(stream.aborts, 0);
+  assert.deepEqual(h.names(), ["subscribe"]);
+
+  h.exec("DROP TRIGGER fail_end");
+  h.trace.length = 0;
+  assert.deepEqual(await h.callAsync("turn/interrupt", { sessionId, turnId }), {});
+  assert.equal(stream.aborts, 0);
+  assert.deepEqual(h.names(), ["item/completed", "turn/completed", "session/updated"]);
+  // The reply had finished on its own: that is how the turn ends.
+  assert.deepEqual(h.events(sessionId).at(-1)?.body, { status: "completed" });
+  assert.deepEqual(h.events(sessionId).at(-2)?.body.output, TEXT_OUTPUT("the whole reply"));
+  h.send(sessionId, "next");
+});
+
+test("a stop that was waiting when the end could not be saved is refused with that error", async (t) => {
+  const { h, sessionId } = await withSession(t);
+  const { turnId, stream } = h.send(sessionId, "hello");
+  h.exec(
+    "CREATE TRIGGER fail_end BEFORE INSERT ON sessions_event WHEN NEW.type = 'assistant.message' " +
+      "BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+  );
+  const stopping = h.callAsync("turn/interrupt", { sessionId, turnId });
+  stream.end({ blocks: [], outcome: "interrupted" });
+  await assert.rejects(stopping, /disk full/);
+  assert.equal(h.summaryRow(sessionId)?.last_turn_status, "running");
+
+  h.exec("DROP TRIGGER fail_end");
+  await h.callAsync("turn/interrupt", { sessionId, turnId });
+  assert.equal(stream.aborts, 1);
+  assert.deepEqual(h.events(sessionId).at(-1)?.body, { status: "interrupted", interruptReason: "user" });
+});
+
+test("a stream that breaks its contract does not leave the turn running", async (t) => {
+  const { h, sessionId } = await withSession(t);
+  const violated = { code: "model.unknown", message: "Model stream violated its contract" };
+  const ended = (): { body: Record<string, unknown>; item: AssistantMessageItem } => {
+    const item = h.last("item/completed").item;
+    assert.ok(item.type === "assistantMessage");
+    return { body: h.events(sessionId).at(-1)?.body ?? {}, item };
+  };
+
+  // It throws.
+  const thrown = h.send(sessionId, "one");
+  thrown.stream.push({ type: "text.delta", index: 0, text: "so far" });
+  thrown.stream.fail(new Error("boom"));
+  await flush();
+  assert.deepEqual(ended().body, { status: "failed" });
+  assert.equal(ended().item.outcome, "failed");
+  assert.deepEqual(ended().item.error, violated);
+  assert.deepEqual(ended().item.blocks, [{ type: "text", text: "so far" }]);
+
+  // It ends without an end.
+  const silent = h.send(sessionId, "two");
+  silent.stream.close();
+  await flush();
+  assert.deepEqual(ended().body, { status: "failed" });
+  assert.deepEqual(ended().item.error, violated);
+  assert.deepEqual(ended().item.blocks, []);
+
+  // It reports a stop nobody asked for: the blocks are those that were folded, not those it claims.
+  const stopped = h.send(sessionId, "three");
+  stopped.stream.push({ type: "text.delta", index: 0, text: "seen" });
+  stopped.stream.end({ blocks: [{ type: "text", text: "claimed" }], outcome: "interrupted" });
+  await flush();
+  assert.deepEqual(ended().body, { status: "failed" });
+  assert.deepEqual(ended().item.error, violated);
+  assert.deepEqual(ended().item.blocks, [{ type: "text", text: "seen" }]);
+
+  // It breaks off after a stop was asked for: that is an interruption.
+  const aborted = h.send(sessionId, "four");
+  aborted.stream.push({ type: "text.delta", index: 0, text: "half" });
+  await flush();
+  const stopping = h.callAsync("turn/interrupt", { sessionId, turnId: aborted.turnId });
+  aborted.stream.close();
+  await stopping;
+  assert.deepEqual(ended().body, { status: "interrupted", interruptReason: "user" });
+  assert.equal(ended().item.outcome, "interrupted");
+  assert.equal("error" in ended().item, false);
+  assert.deepEqual(ended().item.blocks, [{ type: "text", text: "half" }]);
+
+  assert.deepEqual(
+    h.log
+      .filter((line) => line.level === "error")
+      .map((line) => `${line.msg}: ${String(line.fields?.violation ?? "")}`),
+    [
+      "model stream violated its contract: threw",
+      "model stream violated its contract: no end event",
+      "model stream violated its contract: unrequested stop",
+      "model stream violated its contract: no end event",
+    ],
+  );
+});
+
+test("a retry starts a turn that points at the old one and sends its text again without it", async (t) => {
+  const { h, sessionId } = await withSession(t);
+  const kept = h.send(sessionId, "kept");
+  kept.stream.end(TEXT_OUTPUT("kept reply"));
+  await flush();
+  const first = h.send(sessionId, "  ask\n");
+  first.stream.push({ type: "text.delta", index: 0, text: "half" });
+  await flush();
+  const stopping = h.callAsync("turn/interrupt", { sessionId, turnId: first.turnId });
+  first.stream.end({ blocks: [{ type: "text", text: "half" }], outcome: "interrupted" });
+  await stopping;
+  h.trace.length = 0;
+
+  const { turnId } = h.call("turn/retry", { sessionId, turnId: first.turnId });
+  assert.notEqual(turnId, first.turnId);
+  const events = h.events(sessionId);
+  assert.deepEqual(
+    events.slice(-3).map((event) => event.type),
+    ["turn.started", "user.message", "step.started"],
+  );
+  assert.deepEqual(events.at(-3)?.body, { retryOf: first.turnId });
+  // The text is a copy of the retried turn's, as it was.
+  assert.equal(events.at(-2)?.body.text, "  ask\n");
+  assert.equal(h.last("turn/started").turn.retryOf, first.turnId);
+  assert.deepEqual(h.names(), ["turn/started", "item/started", "item/completed", "item/started", "session/updated"]);
+  // The interrupted attempt said something, and still it is not in the request: it was retried.
+  assert.deepEqual(h.stream().request.messages, [
+    { role: "user", text: "kept" },
+    {
+      role: "assistant",
+      output: TEXT_OUTPUT("kept reply"),
+      source: { providerId: h.fake.providers.keys().next().value, modelId: "upstream-model" },
+    },
+    { role: "user", text: "  ask\n" },
+  ]);
+
+  // The chain goes on: the retry itself can be retried once it has ended.
+  h.stream().end({ blocks: [], outcome: "failed", error: { code: "model.network", message: "Network error" } });
+  await flush();
+  const third = h.call("turn/retry", { sessionId, turnId });
+  assert.deepEqual(h.events(sessionId).at(-3)?.body, { retryOf: turnId });
+  assert.deepEqual(
+    h.stream().request.messages.map((message) => message.role),
+    ["user", "assistant", "user"],
+  );
+  h.stream().end(TEXT_OUTPUT("answer"));
+  await flush();
+  // What follows sees only the last attempt.
+  h.send(sessionId, "next");
+  assert.deepEqual(
+    h.stream().request.messages.map((message) => (message.role === "user" ? message.text : "reply")),
+    ["kept", "reply", "  ask\n", "reply", "next"],
+  );
+  assert.equal(h.call("session/subscribe", { sessionId }).turns.length, 5);
+  assert.equal(third.turnId === turnId, false);
+});
+
+test("a retry is refused, in order, for an unknown turn, a running turn and a turn that is not the last", async (t) => {
+  const h = await mount(t);
+  const model = h.addModel();
+  const session = h.create(model);
+  const other = h.create(model);
+  const sessionId = session.id;
+  const first = h.send(sessionId, "one");
+  first.stream.end(TEXT_OUTPUT("1"));
+  const foreign = h.send(other.id, "elsewhere");
+  foreign.stream.end(TEXT_OUTPUT("x"));
+  await flush();
+  const unknownSession = newId("ses");
+  const unknownTurn = newId("trn");
+
+  assert.throws(
+    () => h.call("turn/retry", { sessionId: unknownSession, turnId: first.turnId }),
+    code("session.not_found", { sessionId: unknownSession }),
+  );
+  assert.throws(
+    () => h.call("turn/retry", { sessionId, turnId: unknownTurn }),
+    code("turn.not_found", { sessionId, turnId: unknownTurn }),
+  );
+  // A turn of another session is not a turn of this one.
+  assert.throws(
+    () => h.call("turn/retry", { sessionId, turnId: foreign.turnId }),
+    code("turn.not_found", { sessionId, turnId: foreign.turnId }),
+  );
+
+  const second = h.send(sessionId, "two");
+  // Running is reported before "not the last", for the running turn itself too.
+  assert.throws(
+    () => h.call("turn/retry", { sessionId, turnId: first.turnId }),
+    code("turn.already_running", { sessionId, turnId: second.turnId }),
+  );
+  assert.throws(
+    () => h.call("turn/retry", { sessionId, turnId: second.turnId }),
+    code("turn.already_running", { sessionId, turnId: second.turnId }),
+  );
+  second.stream.end(TEXT_OUTPUT("2"));
+  await flush();
+  assert.throws(
+    () => h.call("turn/retry", { sessionId, turnId: first.turnId }),
+    code("turn.not_last", { sessionId, turnId: first.turnId, lastTurnId: second.turnId }),
+  );
+
+  h.fake.models.delete(model.id);
+  const before = h.events(sessionId).length;
+  assert.throws(
+    () => h.call("turn/retry", { sessionId, turnId: second.turnId }),
+    code("turn.model_unavailable", { sessionId, modelId: model.id }),
+  );
+  assert.equal(h.events(sessionId).length, before);
+});
+
+test("subscribing is refused for a missing session and a seq from the future, and then nothing is subscribed", async (t) => {
+  const { h, sessionId, topic } = await withSession(t);
+  const unknown = newId("ses");
+  assert.throws(
+    () => h.call("session/subscribe", { sessionId: unknown }),
+    code("session.not_found", { sessionId: unknown }),
+  );
+  assert.throws(() => h.call("session/subscribe", { sessionId, afterSeq: 2 }), invalidParams("afterSeq"));
+  assert.deepEqual(h.trace, []);
+
+  assert.deepEqual(h.call("session/subscribe", { sessionId, afterSeq: 1 }), { seq: 1, turns: [] });
+  assert.deepEqual(h.call("session/subscribe", { sessionId }), { seq: 1, turns: [] });
+  assert.deepEqual(h.call("session/unsubscribe", { sessionId }), {});
+  // Without a subscription and for a session that is gone it succeeds too.
+  assert.deepEqual(h.call("session/unsubscribe", { sessionId: unknown }, "con_9"), {});
+  assert.deepEqual(h.trace, [
+    { kind: "subscribe", connection: "con_1", topic },
+    { kind: "subscribe", connection: "con_1", topic },
+    { kind: "unsubscribe", connection: "con_1", topic },
+    { kind: "unsubscribe", connection: "con_9", topic: `session:${unknown}` },
+  ]);
+});
+
+test("an event that cannot be read fails the read instead of being skipped", async (t) => {
+  const { h, sessionId } = await withSession(t);
+  const { stream } = h.send(sessionId, "hello");
+  stream.end(TEXT_OUTPUT("hi"));
+  await flush();
+  h.exec("UPDATE sessions_event SET type = 'tool.called' WHERE seq = 3");
+  const unreadable = (error: unknown): boolean =>
+    error instanceof Error && error.message === `Session ${sessionId}: invalid event at seq 3`;
+  assert.throws(() => h.call("session/subscribe", { sessionId }), unreadable);
+  assert.throws(() => h.call("turn/start", { sessionId, input: { text: "x" } }), unreadable);
+  assert.equal(h.fake.streams.length, 1);
+});
+
+test("deleting removes the events, the summary and the draft, then tells and drops the subscriptions", async (t) => {
+  const h = await mount(t);
+  const model = h.addModel();
+  const session = h.create(model);
+  const other = h.create(model);
+  const sessionId = session.id;
+  h.send(sessionId, "hello").stream.end(TEXT_OUTPUT("hi"));
+  await flush();
+  h.call("draft/set", { target: { kind: "session", sessionId }, text: "unsent" });
+  h.call("draft/set", { target: { kind: "session", sessionId: other.id }, text: "theirs" });
+  h.call("draft/set", { target: { kind: "new", projectId: null }, text: "new" });
+  h.trace.length = 0;
+
+  assert.deepEqual(await h.callAsync("session/delete", { sessionId }), {});
+  assert.deepEqual(h.trace, [
+    { kind: "notify", name: "session/removed", payload: { sessionId } },
+    { kind: "clearTopic", topic: `session:${sessionId}` },
+  ]);
+  assert.deepEqual(h.sql("SELECT DISTINCT session_id FROM sessions_event"), [{ session_id: other.id }]);
+  assert.deepEqual(h.sql("SELECT session_id FROM sessions_summary"), [{ session_id: other.id }]);
+  assert.deepEqual(h.sql("SELECT kind, target_id FROM sessions_draft ORDER BY kind"), [
+    { kind: "new", target_id: "" },
+    { kind: "session", target_id: other.id },
+  ]);
+  assert.deepEqual(
+    h.call("session/list", {}).sessions.map((entry) => entry.id),
+    [other.id],
+  );
+  await assert.rejects(h.callAsync("session/delete", { sessionId }), code("session.not_found", { sessionId }));
+  assert.throws(() => h.call("session/subscribe", { sessionId }), code("session.not_found"));
+});
+
+test("deleting a session with a running turn ends the turn first, then removes it", async (t) => {
+  const { h, sessionId, topic } = await withSession(t);
+  const { stream } = h.send(sessionId, "hello");
+  h.call("session/subscribe", { sessionId });
+  h.trace.length = 0;
+
+  const deleting = h.callAsync("session/delete", { sessionId });
+  // A second delete waits for the same end and then finds the session gone.
+  const again = h.callAsync("session/delete", { sessionId });
+  assert.equal(stream.signal.aborted, true);
+  await flush();
+  assert.deepEqual(h.trace, []);
+  assert.equal(h.events(sessionId).length, 4);
+
+  stream.end({ blocks: [], outcome: "interrupted" });
+  assert.deepEqual(await deleting, {});
+  await assert.rejects(again, code("session.not_found", { sessionId }));
+  assert.equal(stream.aborts, 1);
+  assert.deepEqual(h.names(), ["item/completed", "turn/completed", "session/updated", "session/removed", "clearTopic"]);
+  assert.deepEqual(h.last("session/updated").session.lastTurn?.interruptReason, "user");
+  assert.deepEqual(h.trace.at(-1), { kind: "clearTopic", topic });
+  assert.deepEqual(h.sql("SELECT * FROM sessions_event"), []);
+  assert.deepEqual(h.sql("SELECT * FROM sessions_summary"), []);
+});
+
+test("deleting a session whose turn end could not be saved saves it first or fails with that error", async (t) => {
+  const { h, sessionId } = await withSession(t);
+  const { stream } = h.send(sessionId, "hello");
+  h.exec(
+    "CREATE TRIGGER fail_end BEFORE INSERT ON sessions_event WHEN NEW.type = 'turn.completed' " +
+      "BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+  );
+  stream.end(TEXT_OUTPUT("hi"));
+  await flush();
+  h.trace.length = 0;
+  await assert.rejects(h.callAsync("session/delete", { sessionId }), /disk full/);
+  assert.deepEqual(h.trace, []);
+  assert.equal(h.events(sessionId).length, 4);
+
+  h.exec("DROP TRIGGER fail_end");
+  await h.callAsync("session/delete", { sessionId });
+  assert.deepEqual(h.names(), ["item/completed", "turn/completed", "session/updated", "session/removed", "clearTopic"]);
+  assert.equal(stream.aborts, 0);
+});
+
+test("drafts are kept per place as they are, and an empty text removes them", async (t) => {
+  const h = await mount(t);
+  const model = h.addModel();
+  const session = h.create(model);
+  const project = await h.project("app");
+  const inSession = { kind: "session", sessionId: session.id };
+  const inProject = { kind: "new", projectId: project.id };
+  const nowhere = { kind: "new", projectId: null };
+  h.trace.length = 0;
+
+  for (const target of [inSession, inProject, nowhere]) assert.deepEqual(h.call("draft/get", { target }), { text: "" });
+  assert.deepEqual(h.call("draft/set", { target: inSession, text: "  for the session\n" }), {});
+  h.call("draft/set", { target: inProject, text: "for the project" });
+  h.call("draft/set", { target: nowhere, text: "for no project" });
+  assert.deepEqual(h.call("draft/get", { target: inSession }), { text: "  for the session\n" });
+  assert.deepEqual(h.call("draft/get", { target: inProject }), { text: "for the project" });
+  assert.deepEqual(h.call("draft/get", { target: nowhere }), { text: "for no project" });
+  assert.deepEqual(h.sql("SELECT kind, target_id, text FROM sessions_draft ORDER BY text"), [
+    { kind: "session", target_id: session.id, text: "  for the session\n" },
+    { kind: "new", target_id: "", text: "for no project" },
+    { kind: "new", target_id: project.id, text: "for the project" },
+  ]);
+
+  h.call("draft/set", { target: inSession, text: "replaced" });
+  assert.deepEqual(h.call("draft/get", { target: inSession }), { text: "replaced" });
+  h.call("draft/set", { target: inSession, text: "" });
+  h.call("draft/set", { target: inSession, text: "" });
+  assert.deepEqual(h.call("draft/get", { target: inSession }), { text: "" });
+  assert.equal(h.sql("SELECT * FROM sessions_draft").length, 2);
+  // Drafts are not announced.
+  assert.deepEqual(h.trace, []);
+
+  const unknownSession = newId("ses");
+  const unknownProject = newId("prj");
+  const lostSession = { kind: "session", sessionId: unknownSession };
+  const lostProject = { kind: "new", projectId: unknownProject };
+  assert.throws(
+    () => h.call("draft/get", { target: lostSession }),
+    code("session.not_found", { sessionId: unknownSession }),
+  );
+  assert.throws(
+    () => h.call("draft/set", { target: lostSession, text: "x" }),
+    code("session.not_found", { sessionId: unknownSession }),
+  );
+  assert.throws(
+    () => h.call("draft/get", { target: lostProject }),
+    code("project.not_found", { projectId: unknownProject }),
+  );
+  assert.throws(
+    () => h.call("draft/set", { target: lostProject, text: "x" }),
+    code("project.not_found", { projectId: unknownProject }),
+  );
+  assert.equal(h.sql("SELECT * FROM sessions_draft").length, 2);
+});
+
+test("removing a project sends its sessions' summaries again and drops its new-session draft", async (t) => {
+  const h = await mount(t);
+  const model = h.addModel();
+  const project = await h.project("app");
+  const kept = await h.project("kept");
+  const inProject = h.create(model, "off", project.id);
+  const elsewhere = h.create(model, "off", kept.id);
+  const without = h.create(model);
+  h.call("draft/set", { target: { kind: "new", projectId: project.id }, text: "about the app" });
+  h.call("draft/set", { target: { kind: "new", projectId: kept.id }, text: "about the other" });
+  h.call("draft/set", { target: { kind: "session", sessionId: inProject.id }, text: "in the session" });
+  const rows = h.sql("SELECT * FROM sessions_summary ORDER BY session_id");
+  const eventCount = h.sql("SELECT * FROM sessions_event").length;
+  h.trace.length = 0;
+
+  h.removeProject(project.id);
+  const removedProject = { id: project.id, name: project.name, path: project.path };
+  const removedSummary = { ...inProject, projectId: null, removedProject };
+  // Before the project's own notification, and only for its sessions.
+  assert.deepEqual(h.trace, [
+    { kind: "notify", name: "session/updated", payload: { session: removedSummary } },
+    { kind: "notify", name: "project/removed", payload: { projectId: project.id } },
+  ]);
+  // Nothing of the sessions is rewritten.
+  assert.deepEqual(h.sql("SELECT * FROM sessions_summary ORDER BY session_id"), rows);
+  assert.equal(h.sql("SELECT * FROM sessions_event").length, eventCount);
+  assert.deepEqual(h.sql("SELECT kind, target_id FROM sessions_draft ORDER BY kind, text"), [
+    { kind: "new", target_id: kept.id },
+    { kind: "session", target_id: inProject.id },
+  ]);
+  const listed = h.call("session/list", {}).sessions;
+  assert.deepEqual(
+    listed.find((entry) => entry.id === inProject.id),
+    removedSummary,
+  );
+  assert.equal(listed.find((entry) => entry.id === elsewhere.id)?.projectId, kept.id);
+  assert.equal(listed.find((entry) => entry.id === without.id)?.removedProject, null);
+  assert.throws(
+    () => h.call("draft/get", { target: { kind: "new", projectId: project.id } }),
+    code("project.not_found"),
+  );
+
+  // The session can still be used; its requests no longer mention the project.
+  h.send(inProject.id, "hello");
+  assert.equal(h.events(inProject.id).at(-1)?.body.project, null);
+  assert.doesNotMatch(h.stream().request.system, /Project:/);
+  assert.deepEqual(h.last("session/updated").session.removedProject, removedProject);
+});
+
+test("a start ends the turns the last run left open, without telling and without moving the activity time", async (t) => {
+  const first = await mount(t);
+  const model = first.addModel();
+  const whole = first.create(model);
+  const crashed = first.create(model);
+  const halfSaved = first.create(model);
+  for (const session of [whole, crashed, halfSaved]) {
+    first.send(session.id, "hello").stream.end(TEXT_OUTPUT("hi"));
+  }
+  await flush();
+  // What a Host that was killed mid-stream leaves on disk: the step without its message, the turn without its end.
+  first.exec(`DELETE FROM sessions_event WHERE session_id = '${crashed.id}' AND seq > 4`);
+  first.exec(`DELETE FROM sessions_event WHERE session_id = '${halfSaved.id}' AND seq > 5`);
+  first.exec(
+    `UPDATE sessions_summary SET last_turn_status = 'running' WHERE session_id IN ('${crashed.id}', '${halfSaved.id}')`,
+  );
+  const project = await first.project("app");
+  first.removeProject(project.id);
+  const live = await first.project("live");
+  const never = newId("prj");
+  for (const target of [project.id, never, live.id, ""]) {
+    first.exec(`INSERT INTO sessions_draft (kind, target_id, text) VALUES ('new', '${target}', 'left over')`);
+  }
+  const before = first.summaryRow(crashed.id);
+  const step = first.events(crashed.id)[3]?.body ?? {};
+  await first.dispose();
+
+  const h = await mount(t, { root: first.root });
+  assert.deepEqual(h.trace, []);
+  assert.deepEqual(
+    h.log.map((line) => [line.level, line.msg, line.fields]),
+    [["info", "interrupted turns recovered", { count: 2 }]],
+  );
+  const events = h.events(crashed.id);
+  assert.deepEqual(
+    events.slice(4).map(({ seq, type, turnId, body }) => ({ seq, type, turnId, body })),
+    [
+      {
+        seq: 5,
+        type: "assistant.message",
+        turnId: events[1]?.turnId,
+        body: { itemId: step.itemId, stepId: step.stepId, output: { blocks: [], outcome: "interrupted" } },
+      },
+      {
+        seq: 6,
+        type: "turn.completed",
+        turnId: events[1]?.turnId,
+        body: { status: "interrupted", interruptReason: "host_restarted" },
+      },
+    ],
+  );
+  assert.deepEqual(h.summaryRow(crashed.id), {
+    ...before,
+    last_turn_status: "interrupted",
+    last_turn_interrupt_reason: "host_restarted",
+  });
+  // A step that has its message gets only the end of the turn.
+  assert.deepEqual(
+    h.events(halfSaved.id).map((event) => event.type),
+    ["session.created", "turn.started", "user.message", "step.started", "assistant.message", "turn.completed"],
+  );
+  assert.deepEqual(h.events(halfSaved.id)[4]?.body.output, TEXT_OUTPUT("hi"));
+  assert.equal(h.events(whole.id).length, 6);
+  assert.equal(h.summaryRow(whole.id)?.last_turn_status, "completed");
+
+  const content = h.call("session/subscribe", { sessionId: crashed.id });
+  assert.equal(content.turns[0]?.turn.interruptReason, "host_restarted");
+  const item = content.turns[0]?.items[1];
+  assert.ok(item?.type === "assistantMessage");
+  assert.equal(item.id, step.itemId);
+  assert.equal(item.outcome, "interrupted");
+  // The session goes on: the turn can be retried.
+  h.fake.models.set(model.id, model);
+  h.fake.providers.set(model.providerId, { ...(first.fake.providers.get(model.providerId) ?? fail()) });
+  h.call("turn/retry", { sessionId: crashed.id, turnId: content.turns[0]?.turn.id });
+
+  // Drafts of projects that are no longer on the register went; the others stayed.
+  assert.deepEqual(h.sql("SELECT target_id FROM sessions_draft ORDER BY target_id"), [
+    { target_id: "" },
+    { target_id: live.id },
+  ]);
+});
+
+// Every member is listed: a new event type has to be brought into the scenario of the test below.
+const EVENT_TYPES: Record<SessionEvent["type"], true> = {
+  "session.created": true,
+  "session.renamed": true,
+  "session.model_changed": true,
+  "title.requested": true,
+  "turn.started": true,
+  "user.message": true,
+  "step.started": true,
+  "assistant.message": true,
+  "turn.completed": true,
+};
+
+test("through every write, a rolled back end and a killed Host the summary is what the events fold into, and seq has no gap", async (t) => {
+  const first = await mount(t, { config: { autoTitle: true } });
+  const model = first.addModel();
+  const other = first.addModel({ reasoningLevels: ["medium"] });
+  const sessionId = first.create(model).id;
+  // Compared after each write: a difference shows at the write that made it.
+  const check = (h: Harness, step: string): SessionEvent[] => {
+    const store = createSessionStore(h.ctx.storage);
+    const events = store.events(sessionId);
+    assert.deepEqual(
+      events.map((event) => event.seq),
+      events.map((_, index) => index + 1),
+      step,
+    );
+    assert.deepEqual(store.summary(sessionId), foldSummary(sessionId, events), step);
+    return events;
+  };
+  check(first, "created");
+
+  // The first completed turn, the title it asks for and the one that comes back.
+  const hello = first.send(sessionId, "hello");
+  check(first, "message accepted");
+  hello.stream.end(TEXT_OUTPUT("hi"));
+  await flush();
+  check(first, "turn completed and title requested");
+  first.stream().end(TEXT_OUTPUT("A title"));
+  await flush();
+  check(first, "titled");
+  first.call("session/rename", { sessionId, title: "Mine" });
+  check(first, "renamed");
+  first.call("session/setModel", { sessionId, modelId: other.id, reasoning: "medium" });
+  check(first, "model changed");
+
+  // A turn that fails, and its retry that the user stops.
+  const failed = first.send(sessionId, "again");
+  failed.stream.end({ blocks: [], outcome: "failed", error: { code: "model.network", message: "Network error" } });
+  await flush();
+  check(first, "turn failed");
+  const { turnId } = first.call("turn/retry", { sessionId, turnId: failed.turnId });
+  check(first, "retry accepted");
+  const stopping = first.callAsync("turn/interrupt", { sessionId, turnId });
+  first.stream().end({ blocks: [], outcome: "interrupted" });
+  await stopping;
+  const stopped = check(first, "turn stopped by the user");
+
+  // An end that is rolled back after its first event went in: neither event stays, and the numbers are free again.
+  const rolled = first.send(sessionId, "more");
+  first.exec(
+    "CREATE TRIGGER fail_end BEFORE INSERT ON sessions_event WHEN NEW.type = 'turn.completed' " +
+      "BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+  );
+  rolled.stream.end(TEXT_OUTPUT("not saved yet"));
+  await flush();
+  first.exec("DROP TRIGGER fail_end");
+  const open = check(first, "end rolled back");
+  assert.equal(open.length, stopped.length + 3);
+  assert.equal(open.at(-1)?.type, "step.started");
+  // The unload saves it.
+  await first.dispose();
+  const second = await mount(t, { root: first.root });
+  const saved = check(second, "end saved by the unload");
+  assert.equal(saved.length, open.length + 2);
+  assert.deepEqual(saved.at(-1)?.body, { status: "completed" });
+
+  // A Host that is killed while a turn runs leaves the database and its write-ahead log as they are now.
+  second.fake.models.set(other.id, other);
+  second.fake.providers.set(other.providerId, first.fake.providers.get(other.providerId) ?? fail());
+  second.send(sessionId, "last");
+  check(second, "message accepted before the kill");
+  const killed = join(first.root, "killed");
+  mkdirSync(join(killed, "data"), { recursive: true });
+  for (const file of ["sokami.db", "sokami.db-wal"]) {
+    copyFileSync(join(first.root, "data", file), join(killed, "data", file));
+  }
+  const third = await mount(t, { root: killed });
+  const events = check(third, "turn ended by the next start");
+  assert.equal(events.length, saved.length + 5);
+  assert.deepEqual(events.at(-1)?.body, { status: "interrupted", interruptReason: "host_restarted" });
+  assert.deepEqual([...new Set(events.map((event) => event.type))].sort(), Object.keys(EVENT_TYPES).sort());
+});
+
+test("unloading ends running turns as host_shutdown and waits until they are saved", async (t) => {
+  const first = await mount(t, { config: { autoTitle: true } });
+  const model = first.addModel();
+  const stoppedSession = first.create(model);
+  const finishedSession = first.create(model);
+  const stopped = first.send(stoppedSession.id, "one");
+  stopped.stream.push({ type: "text.delta", index: 0, text: "par" });
+  const finished = first.send(finishedSession.id, "two");
+  await flush();
+  first.trace.length = 0;
+
+  let over = false;
+  const unloading = first.dispose().then(() => {
+    over = true;
+  });
+  await flush();
+  assert.equal(stopped.stream.signal.aborted, true);
+  assert.equal(finished.stream.signal.aborted, true);
+  assert.equal(over, false);
+
+  // One reply finishes on its own before the abort reaches it.
+  finished.stream.end(TEXT_OUTPUT("done"));
+  await flush();
+  assert.equal(over, false);
+  stopped.stream.end({ blocks: [{ type: "text", text: "par" }], outcome: "interrupted" });
+  await unloading;
+  assert.deepEqual(first.names(), [
+    "item/completed",
+    "turn/completed",
+    "session/updated",
+    "item/completed",
+    "turn/completed",
+    "session/updated",
+  ]);
+  assert.equal(first.all("turn/completed")[0]?.turn.status, "completed");
+  assert.equal(first.all("turn/completed")[1]?.turn.interruptReason, "host_shutdown");
+  // A turn that completed during the unload asks for no title.
+  assert.equal(first.fake.streams.length, 2);
+
+  const h = await mount(t, { root: first.root, config: { autoTitle: true } });
+  // Everything was saved: there is nothing left to make up for.
+  assert.deepEqual(h.log, []);
+  assert.deepEqual(h.events(stoppedSession.id).at(-1)?.body, {
+    status: "interrupted",
+    interruptReason: "host_shutdown",
+  });
+  assert.deepEqual(h.events(stoppedSession.id).at(-2)?.body.output, {
+    blocks: [{ type: "text", text: "par" }],
+    outcome: "interrupted",
+  });
+  assert.equal(h.summaryRow(stoppedSession.id)?.last_turn_interrupt_reason, "host_shutdown");
+  assert.deepEqual(
+    h.events(finishedSession.id).map((event) => event.type),
+    ["session.created", "turn.started", "user.message", "step.started", "assistant.message", "turn.completed"],
+  );
+
+  // The title is still due: the next completed turn asks for it, with the first message.
+  h.fake.models.set(model.id, model);
+  h.fake.providers.set(model.providerId, first.fake.providers.get(model.providerId) ?? fail());
+  h.send(finishedSession.id, "three").stream.end(TEXT_OUTPUT("3"));
+  await flush();
+  assert.equal(h.fake.streams.length, 2);
+  assert.deepEqual(h.stream().request.messages, [{ role: "user", text: "two" }]);
+});
+
+test("unloading saves an end that could not be saved before, and leaves it to the next start when it still cannot", async (t) => {
+  const first = await mount(t);
+  const model = first.addModel();
+  const session = first.create(model);
+  const { stream } = first.send(session.id, "hello");
+  first.exec(
+    "CREATE TRIGGER fail_end BEFORE INSERT ON sessions_event WHEN NEW.type = 'turn.completed' " +
+      "BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+  );
+  stream.end(TEXT_OUTPUT("hi"));
+  await flush();
+  first.exec("DROP TRIGGER fail_end");
+  first.trace.length = 0;
+  await first.dispose();
+  // The request was over: nothing is aborted, and the turn ends as what it was.
+  assert.equal(stream.aborts, 0);
+  assert.deepEqual(first.names(), ["item/completed", "turn/completed", "session/updated"]);
+  assert.equal(first.last("turn/completed").turn.status, "completed");
+
+  const second = await mount(t, { root: first.root });
+  // Nothing was left to make up for.
+  assert.equal(second.log.length, 0);
+  assert.deepEqual(second.events(session.id).at(-1)?.body, { status: "completed" });
+  second.fake.models.set(model.id, model);
+  second.fake.providers.set(model.providerId, first.fake.providers.get(model.providerId) ?? fail());
+  const again = second.send(session.id, "again");
+  second.exec(
+    "CREATE TRIGGER fail_end BEFORE INSERT ON sessions_event WHEN NEW.type = 'turn.completed' " +
+      "BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+  );
+  again.stream.end(TEXT_OUTPUT("hi again"));
+  await flush();
+  second.trace.length = 0;
+  // Still failing: the unload does not hang on it and does not pretend.
+  await second.dispose();
+  assert.deepEqual(second.trace, []);
+  assert.deepEqual(
+    second.log.map((line) => [line.level, line.msg]),
+    [
+      ["error", "turn end not saved"],
+      ["error", "turn end not saved"],
+    ],
+  );
+
+  // The disk works again before the next start.
+  const db = new DatabaseSync(join(first.root, "data", "sokami.db"));
+  db.exec("DROP TRIGGER fail_end");
+  db.close();
+  const h = await mount(t, { root: first.root });
+  assert.deepEqual(
+    h
+      .events(session.id)
+      .slice(-2)
+      .map((event) => event.body),
+    [
+      {
+        itemId: h.events(session.id).at(-3)?.body.itemId,
+        stepId: h.events(session.id).at(-3)?.body.stepId,
+        output: { blocks: [], outcome: "interrupted" },
+      },
+      { status: "interrupted", interruptReason: "host_restarted" },
+    ],
+  );
+});
+
+test("the first completed turn asks for a title once and takes what comes back", async (t) => {
+  const h = await mount(t, { config: { autoTitle: true } });
+  const model = h.addModel({ maxOutputTokens: 512 });
+  const session = h.create(model);
+  const sessionId = session.id;
+  const text = "  How do I sort\na list in Python?  ";
+  const { stream } = h.send(sessionId, text);
+  // The default title meanwhile: the first 30 graphemes.
+  assert.equal(h.summaryRow(sessionId)?.title, "How do I sort a list in Python");
+  h.trace.length = 0;
+  stream.end(TEXT_OUTPUT("Use sorted()."));
+  await flush();
+
+  // In the end's own step: the event right after the turn's, then the request.
+  assert.equal(h.fake.streams.length, 2);
+  const provider = h.fake.providers.get(model.providerId);
+  const events = h.events(sessionId);
+  assert.deepEqual(events.at(-1), {
+    seq: 7,
+    type: "title.requested",
+    turnId: null,
+    createdAt: events.at(-1)?.createdAt,
+    body: {
+      promptVersion: 1,
+      itemId: events[2]?.body.itemId,
+      provider: {
+        id: provider?.id,
+        name: "Provider",
+        protocol: "openai-completions",
+        baseUrl: "https://example.test/v1",
+      },
+      model: { id: model.id, modelId: "upstream-model", name: "Model" },
+      maxOutputTokens: 512,
+    },
+  });
+  const title = h.stream();
+  assert.deepEqual(title.request, {
+    modelId: model.id,
+    system: titlePrompt(1).system,
+    // The message as it was written, not the reply and not the default title.
+    messages: [{ role: "user", text }],
+    reasoning: "off",
+    maxOutputTokens: 512,
+  });
+  assert.deepEqual(h.names(), ["item/completed", "turn/completed", "session/updated"]);
+
+  // Its stream is nobody's business.
+  h.trace.length = 0;
+  title.push({ type: "start" }, { type: "text.delta", index: 0, text: '"Sorting' });
+  await flush();
+  assert.deepEqual(h.trace, []);
+  const usage = { inputTokens: 80, outputTokens: 6, cacheReadTokens: 0, cacheWriteTokens: 0 };
+  title.end({ blocks: [{ type: "text", text: '\n "Sorting a list in Python" \nSure!' }], outcome: "completed", usage });
+  await flush();
+  assert.deepEqual(h.events(sessionId).at(-1)?.body, { title: "Sorting a list in Python", source: "auto", usage });
+  assert.equal(h.events(sessionId).at(-1)?.turnId, null);
+  assert.deepEqual(h.trace, [
+    {
+      kind: "notify",
+      name: "session/updated",
+      payload: { session: { ...h.last("session/updated").session, title: "Sorting a list in Python" } },
+    },
+  ]);
+  assert.equal(h.summaryRow(sessionId)?.title, "Sorting a list in Python");
+  // The title request is no turn: the activity time and the last turn stay.
+  assert.equal(h.summaryRow(sessionId)?.last_activity_at, events[1]?.createdAt);
+  assert.deepEqual(h.log, []);
+
+  // Once per session; and the title request does not enter the conversation.
+  h.send(sessionId, "And in reverse?").stream.end(TEXT_OUTPUT("reverse=True"));
+  await flush();
+  assert.equal(h.fake.streams.length, 3);
+  assert.deepEqual(
+    h.fake.streams[2]?.request.messages.map((message) => (message.role === "user" ? message.text : "reply")),
+    [text, "reply", "And in reverse?"],
+  );
+  assert.equal(h.events(sessionId).filter((event) => event.type === "title.requested").length, 1);
+});
+
+test("the title request is capped by the configuration and the title by its length", async (t) => {
+  const h = await mount(t, { config: { autoTitle: true, autoTitleMaxLength: 5, autoTitleMaxOutputTokens: 64 } });
+  const model = h.addModel({ maxOutputTokens: 4096 });
+  const session = h.create(model);
+  h.send(session.id, "x".repeat(3000)).stream.end(TEXT_OUTPUT("ok"));
+  await flush();
+  const title = h.stream();
+  assert.equal(title.request.maxOutputTokens, 64);
+  assert.deepEqual(title.request.messages, [{ role: "user", text: "x".repeat(2000) }]);
+  // A truncated answer still counts.
+  title.end({ blocks: [{ type: "text", text: "一二三四五六七" }], outcome: "truncated" });
+  await flush();
+  assert.equal(h.summaryRow(session.id)?.title, "一二三四五");
+  assert.deepEqual(h.events(session.id).at(-1)?.body, { title: "一二三四五", source: "auto" });
+});
+
+test("a title that cannot be used is dropped with a warning and never asked for again", async (t) => {
+  const h = await mount(t, { config: { autoTitle: true } });
+  const model = h.addModel();
+  const usage = { inputTokens: 5, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+  const cases: { name: string; finish(stream: FakeStream): void; fields: Record<string, unknown> }[] = [
+    {
+      name: "failed",
+      finish: (stream) =>
+        stream.end({
+          blocks: [{ type: "text", text: "Half a ti" }],
+          outcome: "failed",
+          error: { code: "model.timeout", message: "x" },
+          usage,
+        }),
+      fields: { outcome: "failed", errorCode: "model.timeout", usage },
+    },
+    {
+      name: "blank",
+      finish: (stream) =>
+        stream.end({
+          blocks: [
+            { type: "thinking", text: "A title" },
+            { type: "text", text: ' \n "" ' },
+          ],
+          outcome: "completed",
+        }),
+      fields: { outcome: "completed", errorCode: null, usage: null },
+    },
+    { name: "no end", finish: (stream) => stream.close(), fields: { outcome: null, errorCode: null, usage: null } },
+    {
+      name: "thrown",
+      finish: (stream) => stream.fail(new Error("boom")),
+      fields: { outcome: null, errorCode: null, usage: null },
+    },
+  ];
+  for (const { name, finish, fields } of cases) {
+    const session = h.create(model);
+    const sessionId = session.id;
+    h.send(sessionId, `about ${name}`).stream.end(TEXT_OUTPUT("ok"));
+    await flush();
+    const before = h.events(sessionId).length;
+    h.trace.length = 0;
+    h.log.length = 0;
+    finish(h.stream());
+    await flush();
+    assert.equal(h.events(sessionId).length, before, name);
+    assert.deepEqual(h.trace, [], name);
+    assert.equal(h.summaryRow(sessionId)?.title, `about ${name}`, name);
+    // One record, whatever went wrong; what the stream threw comes along.
+    assert.deepEqual(
+      h.log.map((line) => [line.level, line.msg]),
+      [["warn", "title discarded"]],
+      name,
+    );
+    const { error, ...rest } = h.log[0]?.fields ?? {};
+    assert.deepEqual(rest, { sessionId, ...fields }, name);
+    assert.equal(error !== undefined, name === "thrown", name);
+
+    const streams = h.fake.streams.length;
+    h.send(sessionId, "again").stream.end(TEXT_OUTPUT("ok"));
+    await flush();
+    assert.equal(h.fake.streams.length, streams + 1, name);
+  }
+});
+
+test("a session the user named gets no automatic title, before or during the request", async (t) => {
+  const h = await mount(t, { config: { autoTitle: true } });
+  const model = h.addModel();
+
+  const before = h.create(model);
+  h.call("session/rename", { sessionId: before.id, title: "Mine" });
+  h.send(before.id, "hello").stream.end(TEXT_OUTPUT("hi"));
+  await flush();
+  assert.equal(h.fake.streams.length, 1);
+  assert.equal(
+    h.events(before.id).some((event) => event.type === "title.requested"),
+    false,
+  );
+
+  const during = h.create(model);
+  h.send(during.id, "hello").stream.end(TEXT_OUTPUT("hi"));
+  await flush();
+  const title = h.stream();
+  h.call("session/rename", { sessionId: during.id, title: "Mine too" });
+  h.trace.length = 0;
+  title.end(TEXT_OUTPUT("Greeting"));
+  await flush();
+  assert.equal(h.summaryRow(during.id)?.title, "Mine too");
+  assert.deepEqual(h.trace, []);
+  assert.equal(h.events(during.id).at(-1)?.body.source, "user");
+  assert.equal(h.log.at(-1)?.msg, "title discarded");
+});
+
+test("without autoTitle no title is ever requested", async (t) => {
+  const { h, sessionId } = await withSession(t, { config: { autoTitle: false } });
+  h.send(sessionId, "hello").stream.end(TEXT_OUTPUT("hi"));
+  await flush();
+  assert.equal(h.fake.streams.length, 1);
+  assert.equal(h.events(sessionId).length, 6);
+});
+
+test("the title is made from the session's first message, whichever turn completes first", async (t) => {
+  const h = await mount(t, { config: { autoTitle: true } });
+  const model = h.addModel();
+  const session = h.create(model);
+  const sessionId = session.id;
+  const failed = h.send(sessionId, "the opening question");
+  failed.stream.end({ blocks: [], outcome: "failed", error: { code: "model.network", message: "x" } });
+  await flush();
+  // A failed turn asks for nothing.
+  assert.equal(h.fake.streams.length, 1);
+  const stopped = h.send(sessionId, "a second try");
+  const stopping = h.callAsync("turn/interrupt", { sessionId, turnId: stopped.turnId });
+  stopped.stream.end({ blocks: [], outcome: "interrupted" });
+  await stopping;
+  assert.equal(h.fake.streams.length, 2);
+
+  h.send(sessionId, "a third try").stream.end(TEXT_OUTPUT("an answer"));
+  await flush();
+  assert.equal(h.fake.streams.length, 4);
+  assert.deepEqual(h.stream().request.messages, [{ role: "user", text: "the opening question" }]);
+  assert.equal(h.events(sessionId).at(-1)?.body.itemId, h.events(sessionId)[2]?.body.itemId);
+});
+
+test("a title is not requested from a model that is gone; the next completed turn tries again", async (t) => {
+  const h = await mount(t, { config: { autoTitle: true } });
+  const model = h.addModel();
+  const other = h.addModel({ modelId: "other-upstream" });
+  const session = h.create(model);
+  const sessionId = session.id;
+  const { stream } = h.send(sessionId, "hello");
+  h.fake.models.delete(model.id);
+  stream.end(TEXT_OUTPUT("hi"));
+  await flush();
+  assert.equal(h.fake.streams.length, 1);
+  assert.equal(h.events(sessionId).length, 6);
+  assert.deepEqual(h.log, []);
+
+  // The model of the turn that completed is asked, not the one the session started with.
+  h.call("session/setModel", { sessionId, modelId: other.id, reasoning: "off" });
+  h.send(sessionId, "again").stream.end(TEXT_OUTPUT("hi"));
+  await flush();
+  assert.equal(h.fake.streams.length, 3);
+  assert.equal(h.stream().request.modelId, other.id);
+  assert.deepEqual(h.stream().request.messages, [{ role: "user", text: "hello" }]);
+});
+
+test("a title request that cannot be recorded is not sent, and the turn has ended all the same", async (t) => {
+  const h = await mount(t, { config: { autoTitle: true } });
+  const model = h.addModel();
+  const session = h.create(model);
+  const sessionId = session.id;
+  h.exec(
+    "CREATE TRIGGER fail_title BEFORE INSERT ON sessions_event WHEN NEW.type = 'title.requested' " +
+      "BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+  );
+  const { turnId, stream } = h.send(sessionId, "hello");
+  h.trace.length = 0;
+  const stopping = h.callAsync("turn/interrupt", { sessionId, turnId });
+  stream.end(TEXT_OUTPUT("hi"));
+  assert.deepEqual(await stopping, {});
+  assert.deepEqual(h.names(), ["item/completed", "turn/completed", "session/updated"]);
+  assert.equal(h.summaryRow(sessionId)?.last_turn_status, "completed");
+  assert.equal(h.fake.streams.length, 1);
+  assert.equal(h.events(sessionId).length, 6);
+  assert.deepEqual(
+    h.log.map((line) => [line.level, line.msg, line.fields?.sessionId]),
+    [["error", "title request not recorded", sessionId]],
+  );
+
+  h.exec("DROP TRIGGER fail_title");
+  h.send(sessionId, "again").stream.end(TEXT_OUTPUT("hi"));
+  await flush();
+  assert.equal(h.fake.streams.length, 3);
+  assert.equal(h.events(sessionId).at(-1)?.type, "title.requested");
+});
+
+test("a title that cannot be saved leaves the title as it was and is not tried again", async (t) => {
+  const h = await mount(t, { config: { autoTitle: true } });
+  const model = h.addModel();
+  const session = h.create(model);
+  const sessionId = session.id;
+  h.send(sessionId, "hello").stream.end(TEXT_OUTPUT("hi"));
+  await flush();
+  h.exec(
+    "CREATE TRIGGER fail_rename BEFORE INSERT ON sessions_event WHEN NEW.type = 'session.renamed' " +
+      "BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+  );
+  h.trace.length = 0;
+  h.stream().end(TEXT_OUTPUT("Greeting"));
+  await flush();
+  assert.deepEqual(h.trace, []);
+  assert.equal(h.summaryRow(sessionId)?.title, "hello");
+  assert.deepEqual(
+    h.log.map((line) => [line.level, line.msg, line.fields?.sessionId]),
+    [["error", "title not saved", sessionId]],
+  );
+  h.exec("DROP TRIGGER fail_rename");
+  h.send(sessionId, "again").stream.end(TEXT_OUTPUT("hi"));
+  await flush();
+  assert.equal(h.fake.streams.length, 3);
+  // The user can still name it.
+  assert.equal(h.call("session/rename", { sessionId, title: "Mine" }).session.title, "Mine");
+});
+
+test("deleting a session and unloading abort the title request and drop its result", async (t) => {
+  const h = await mount(t, { config: { autoTitle: true } });
+  const model = h.addModel();
+  const deleted = h.create(model);
+  h.send(deleted.id, "hello").stream.end(TEXT_OUTPUT("hi"));
+  await flush();
+  const first = h.stream();
+  await h.callAsync("session/delete", { sessionId: deleted.id });
+  assert.equal(first.signal.aborted, true);
+  h.trace.length = 0;
+  // It answers anyway: there is no session to name any more.
+  first.end(TEXT_OUTPUT("Greeting"));
+  await flush();
+  assert.deepEqual(h.trace, []);
+  assert.deepEqual(h.sql("SELECT * FROM sessions_event"), []);
+  assert.deepEqual(h.sql("SELECT * FROM sessions_summary"), []);
+
+  const kept = h.create(model);
+  h.send(kept.id, "hello").stream.end(TEXT_OUTPUT("hi"));
+  await flush();
+  const second = h.stream();
+  let over = false;
+  const unloading = h.dispose().then(() => {
+    over = true;
+  });
+  await flush();
+  assert.equal(second.signal.aborted, true);
+  // The unload waits for the stream to be over.
+  assert.equal(over, false);
+  second.end({ blocks: [], outcome: "interrupted" });
+  await unloading;
+
+  const again = await mount(t, { root: h.root, config: { autoTitle: true } });
+  assert.equal(again.summaryRow(kept.id)?.title, "hello");
+  assert.equal(again.events(kept.id).at(-1)?.type, "title.requested");
+});
+
+test("with the real models and the real adapter: a streamed reply, a stop and a failed request", async (t) => {
+  const { adapter, faux } = createFauxAdapter({ warn: () => {} });
+  const h = await boot(
+    t,
+    {},
+    (inner) => {
+      new FakeCredentials(inner);
+      new FakeSettings(inner);
+    },
+    async (ctx) => {
+      await ctx.plugin(realModels, realModels.Config.parse({}));
+      await ctx.plugin({
+        name: "faux-adapter",
+        inject: ["models"],
+        apply(inner: Context) {
+          inner.models.registerAdapter(adapter);
+        },
+      });
+    },
+  );
+  const provider = await h.ctx.models.createProvider({
+    name: "Faux",
+    protocol: "openai-completions",
+    baseUrl: "https://faux.test/v1",
+    apiKey: "sk-test-0123456789abcdef",
+  });
+  const model = h.ctx.models.createModel({
+    providerId: provider.id,
+    modelId: "faux-1",
+    contextWindow: 100000,
+    maxOutputTokens: 1000,
+    reasoningLevels: ["low"],
+    input: ["text"],
+  });
+  const { session } = h.call("session/create", { projectId: null, modelId: model.id, reasoning: "low" });
+  const sessionId = session.id;
+  const completed = (): Promise<void> =>
+    new Promise((resolve) => {
+      h.rpc.onNotify = (name) => {
+        if (name !== "turn/completed") return;
+        h.rpc.onNotify = undefined;
+        resolve();
+      };
+    });
+  const lastItem = (): AssistantMessageItem => {
+    const item = h.last("item/completed").item;
+    assert.ok(item.type === "assistantMessage");
+    return item;
+  };
+  const streamed = (type: "text.delta" | "thinking.delta"): string =>
+    h
+      .all("item/delta")
+      .flatMap(({ delta }) => (delta.type === type ? [delta.text] : []))
+      .join("");
+
+  // A reply with thinking and text.
+  faux.setResponses([fauxAssistantMessage([fauxThinking("let me think"), fauxText("the answer is 42")])]);
+  h.trace.length = 0;
+  let done = completed();
+  h.call("turn/start", { sessionId, input: { text: "what is the answer?" } });
+  await done;
+  assert.equal(h.last("turn/completed").turn.status, "completed");
+  assert.equal(lastItem().outcome, "completed");
+  assert.deepEqual(
+    lastItem().blocks.map((block) => [block.type, block.text]),
+    [
+      ["thinking", "let me think"],
+      ["text", "the answer is 42"],
+    ],
+  );
+  // What went out piece by piece adds up to what was saved.
+  assert.equal(streamed("thinking.delta"), "let me think");
+  assert.equal(streamed("text.delta"), "the answer is 42");
+  assert.deepEqual(lastItem().request, {
+    provider: { id: provider.id, name: "Faux", baseUrl: "https://faux.test/v1" },
+    model: { id: model.id, modelId: "faux-1", name: "faux-1" },
+    reasoning: "low",
+  });
+  assert.deepEqual(
+    h.events(sessionId).map((event) => event.type),
+    ["session.created", "turn.started", "user.message", "step.started", "assistant.message", "turn.completed"],
+  );
+
+  // A stop in the middle of a reply.
+  const long = "one two three four five six seven eight nine ten eleven twelve";
+  faux.setResponses([fauxAssistantMessage(long)]);
+  h.trace.length = 0;
+  let stopping: Promise<unknown> | undefined;
+  const { turnId } = h.call("turn/start", { sessionId, input: { text: "count" } });
+  h.rpc.onNotify = (name) => {
+    if (name !== "item/delta" || stopping !== undefined) return;
+    stopping = h.callAsync("turn/interrupt", { sessionId, turnId });
+  };
+  while (stopping === undefined) await flush();
+  await stopping;
+  h.rpc.onNotify = undefined;
+  assert.equal(h.last("turn/completed").turn.status, "interrupted");
+  assert.equal(h.last("turn/completed").turn.interruptReason, "user");
+  assert.equal(lastItem().outcome, "interrupted");
+  const partial = lastItem()
+    .blocks.map((block) => block.text)
+    .join("");
+  assert.ok(partial.length > 0 && partial.length < long.length && long.startsWith(partial), partial);
+  assert.deepEqual(h.events(sessionId).at(-1)?.body, { status: "interrupted", interruptReason: "user" });
+
+  // A request the provider fails.
+  faux.setResponses([
+    fauxAssistantMessage("partial text here", { stopReason: "error", errorMessage: "529: overloaded" }),
+  ]);
+  h.trace.length = 0;
+  done = completed();
+  h.call("turn/start", { sessionId, input: { text: "again" } });
+  await done;
+  assert.equal(h.last("turn/completed").turn.status, "failed");
+  assert.equal(lastItem().outcome, "failed");
+  assert.match(lastItem().error?.code ?? "", /^model\./);
+  assert.deepEqual(h.events(sessionId).at(-1)?.body, { status: "failed" });
+  // The stopped reply said something, so the model saw it in this request.
+  assert.equal(faux.state.callCount, 3);
+});
+
+function fail(): never {
+  throw new Error("missing value");
+}

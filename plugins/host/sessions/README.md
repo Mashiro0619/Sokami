@@ -69,13 +69,13 @@ interface SessionService {
 `sessions_summary` 的一行经同一个函数变成 `SessionSummary`。`list()`、各方法的返回值、`session/updated` 的载荷都走它，所以同一时刻从任何途径拿到的摘要相同。
 
 - `project_id` 为 `NULL`：`projectId` 与 `removedProject` 都是 `null`。
-- 否则调用 `ctx.projects.get(project_id)`。记录没有 `removedAt`：`projectId` 是这个 ID，`removedProject` 为 `null`。记录带 `removedAt`：`projectId` 为 `null`，`removedProject` 是 `{ name, path }`，即工程移除前的名称和路径。
+- 否则调用 `ctx.projects.get(project_id)`。记录没有 `removedAt`：`projectId` 是这个 ID，`removedProject` 为 `null`。记录带 `removedAt`：`projectId` 为 `null`，`removedProject` 是 `{ id, name, path }`，即工程的 ID 和移除前的名称、路径。
 - 工程是软移除、行不删除（[projects 的服务](../projects/README.md#服务)），所以会话记录的工程 ID 总能取到记录。`get()` 返回 `undefined` 只在数据库被外部改动后出现，这时按没有工程处理：两个字段都是 `null`。
 - `last_turn_id` 为 `NULL` 时 `lastTurn` 是 `null`；否则是 `{ id, status }`，`status` 为 `interrupted` 时带 `interruptReason`。
 
 ### 会话内容的读出
 
-`subscribe()` 在一个同步步骤里依次：检查会话存在；检查 `afterSeq`；调用 `ctx.rpc.subscribe()`；按主键读出这个会话的全部事件，折叠成轮次与条目（[从事件到摘要与内容](#从事件到摘要与内容)）；生成 `SessionContent`。
+`subscribe()` 在一个同步步骤里依次：检查会话存在；检查 `afterSeq`；按主键读出这个会话的全部事件，折叠成轮次与条目（[从事件到摘要与内容](#从事件到摘要与内容)），生成 `SessionContent`；最后调用 `ctx.rpc.subscribe()`。登记放在最后，所以读出失败时同样不登记订阅。
 
 - `seq` 是这个会话最后一条事件的序号。
 - 不带 `afterSeq` 时 `turns` 是全部轮次；带 `afterSeq` 时只留下有序号大于它的事件的轮次，以及运行中的轮次。每个轮次都带着它的全部条目。
@@ -140,7 +140,7 @@ interface RunningTurn {
 
 - 结束事务里的两件事是两个函数：结束一步（追加 `assistant.message`）与结束轮次（追加 `turn.completed`、更新摘要行），在同一个事务里先后调用。失败后留着的 `output` 属于前者。
 - 结束事务失败（例如磁盘写满）：记一条 `error` 日志，这一项留在表里并带上 `output`，轮次仍是 `running`，不发通知，`ended` 以这个错误拒绝。之后的 `interruptTurn()`、`delete()` 和清理函数不再中止任何请求，直接用留着的 `output` 再执行一次结束步骤：成功就照常结束，仍然失败就以那个错误拒绝（RPC 上是 `-32603`）。Host 重启后由[启动时的补记](#启动与卸载)处理。
-- `ctx.models` 违反契约时不让轮次停在 `running`。三种情况：迭代抛出异常；流结束而没有 `end`；给出 `interrupted` 而本插件没有要求停止。这时记一条 `error` 日志，用 `{ blocks: 已折叠的块, outcome: "failed", error: { code: "model.unknown", message: "Model stream violated its contract" } }` 执行结束步骤；前两种情况下信号已经中止时，`outcome` 改为 `interrupted`、不带 `error`。
+- `ctx.models` 违反契约时不让轮次停在 `running`。三种情况：迭代抛出异常；流结束而没有 `end`；给出 `interrupted` 而本插件没有要求停止。这时记一条 `error` 日志（`model stream violated its contract`，字段 `violation` 是 `threw`、`no end event`、`unrequested stop` 之一），用 `{ blocks: 已折叠的块, outcome: "failed", error: { code: "model.unknown", message: "Model stream violated its contract" } }` 执行结束步骤；前两种情况下信号已经中止时，`outcome` 改为 `interrupted`、不带 `error`。
 
 ### 停止
 
@@ -174,7 +174,7 @@ interface RunningTurn {
 3. 构建请求并记录。`system` 是最新版本的[标题提示词](#标题请求)；`messages` 只有一条用户消息，文本是这个会话第一条 `user.message`（序号最小的那一条）的 `text` 按模板规定的长度截断：它与默认标题取的是同一条，提示词也是这样告诉模型的，不论触发轮次是第几个；`reasoning` 是 `off`；`maxOutputTokens` 取配置 `autoTitleMaxOutputTokens` 与模型的 `maxOutputTokens` 中较小的一个。一个事务追加 `title.requested`，然后调用 `ctx.models.stream()`，把它的 `AbortController` 记在 `Map<SessionId, AbortController>` 里。
 4. 消费流：只取 `end` 的 `output`，增量不折叠、不发通知。
 5. `end` 到达后，同时满足下面四条就采用：`outcome` 是 `completed` 或 `truncated`；归一化后的标题非空；摘要行还在；仍然没有 `source` 为 `user` 的 `session.renamed`。采用时一个事务追加 `session.renamed`（`source` 为 `auto`，`output.usage` 有值时带 `usage`）、更新摘要的 `title`，然后通知 `session/updated`。
-6. 不采用时不写事件，记一条 `warn` 日志，带 `sessionId`、`outcome`、`error.code` 和 `usage`。标题请求的流违反契约（迭代抛出异常、没有 `end` 就结束）时同样按不采用处理。
+6. 不采用时不写事件，记一条 `warn` 日志（`title discarded`），字段是 `sessionId`、`outcome`、`errorCode`、`usage`，没有的记 `null`。标题请求的流违反契约（迭代抛出异常、没有 `end` 就结束）时同样按不采用处理，记的是同一条，迭代抛出的异常放在 `error` 字段里。
 
 - 追加 `title.requested` 的事务失败：在自动标题这一段里接住，记一条 `error` 日志（`title request not recorded`，带 `sessionId` 与异常），不发请求。它不算结束步骤的失败：轮次已经结束，`ended` 已经兑现，通知已经发出。事件没有写进去，所以条件仍然成立，下一个以 `completed` 结束的轮次再判断一次。
 - 采用的事务失败：记一条 `error` 日志（`title not saved`，带 `sessionId` 与异常），标题保持原样，不发通知，不重试。`title.requested` 已经记下，这个会话不会再有自动标题；用户可以自己改名。
@@ -384,10 +384,11 @@ CREATE TABLE sessions_draft (
 
 ### 序号的分配
 
-追加事件只有一个入口 `append(sessionId, events)`，它必须在 `ctx.storage.transaction()` 里调用：
+追加事件只有一个入口：`src/store.ts` 的 `write(sessionId, now, fn)`。它开一个 `ctx.storage.transaction()`，把 `append` 交给 `fn`，事件与摘要行因此总在同一个事务里：
 
-1. 取这个会话最后一条事件的序号：`SELECT seq FROM sessions_event WHERE session_id = ? ORDER BY seq DESC LIMIT 1`，没有行算 0。
-2. 按给出的顺序插入，序号依次加一，`created_at` 都是这个事务的 `now`。
+1. 取这个会话最后一条事件的序号：`SELECT seq FROM sessions_event WHERE session_id = ? ORDER BY seq DESC LIMIT 1`，没有行算 0；读出摘要行。
+2. `fn` 每调用一次 `append(event)` 插入一条，序号加一，`created_at` 都是 `now`。这条事件同时按[下一节](#从事件到摘要与内容)的“摘要行”一栏作用到摘要上。
+3. `fn` 返回后把摘要行整行写回（`INSERT … ON CONFLICT (session_id) DO UPDATE`）。
 
 事务回滚时插入一并回滚，所以序号没有空洞。连接只有一个、事务是同步的，先查后写之间不会有别的写入（[`transaction`](../storage/README.md#transaction)）。同一个事务里事件的顺序见[序号](../../../docs/subsystems/sessions.md#序号)。
 
@@ -463,6 +464,7 @@ export const Config = z.strictObject({
 - 假的 `models` 是一个以 `models` 为名的服务，只有三个方法。`getModel()`、`getProvider()` 从测试填好的两张表里取。`stream(request, signal)` 记下 `request` 与 `signal`，返回一个由测试控制的异步可迭代对象：测试调用 `push(event)` 才产出一个流事件，包括 `end`。它不自己响应中止，所以“中止之后给出 `interrupted`”“中止与自然结束同时发生”“流不给 `end` 就结束”都由测试安排。
 - 在 `ctx.models` 这个边界上替换的理由：这些测试要逐个安排流事件与中止、订阅、结束事务之间的先后，还要构造 `ctx.models` 违反契约的情况。真实的 `models` 加上接在 pi-ai 的 faux 入口上的真实适配器（`@sokami/host-model-pi-ai/testing` 的 `createFauxAdapter()`，[替身](../../../docs/testing.md#替身)）另有一个测试，只走三条：一次带思考与正文的流式回复、一次中止、一次请求失败，确认本插件与真实的流事件转换对得上。
 - 覆盖的行为：发送事务的三条事件序号相邻，前五条通知先于返回；各错误码与检查的先后；流式中途订阅拿到已收到的块；结束事务与后三条通知；停止（等待、原因 `user`、两次并发、与自然结束同时发生、`turn.not_running`）；结束事务失败后经 `interruptTurn()` 重做；重试（`retryOf`、`turn.not_last`、上下文不含被取代的轮次）；删除运行中的会话时通知的先后与订阅的清理；启动时的补记不发通知、不动 `last_activity_at`；清理函数以 `host_shutdown` 结束轮次并等到落库，清理期间自然完成的轮次不发起标题请求；自动标题的触发条件、采用与丢弃、每个会话只发一次，请求里的文本是会话的第一条用户消息（第一个轮次失败、第二个轮次完成时也是），两个事务各自失败时的结果；`projects/removed` 之后的 `session/updated` 与草稿的删除；草稿的读写与校验。
+- 摘要行与序号另有一条贯穿的测试：一个会话依次经过全部九种事件（完成、失败、被用户停止的轮次，标题请求与自动标题，改名，换模型，重试）、一次中途回滚的结束事务、一次卸载和一次被强行结束的 Host，每一步之后断言摘要行等于 `foldSummary()` 对库里全部事件算出的结果，序号从 1 起连续。被强行结束的 Host 留下的磁盘状态由复制得到：轮次运行中把 `sokami.db` 和 `sokami.db-wal` 复制到另一个目录，再在那里启动一次。事件类型的清单在测试里按类型写全，新增事件类型时不补进这条测试就通不过类型检查。
 
 界面上的表现由人工操作检查，不在这里测。
 
@@ -525,7 +527,7 @@ You write titles for conversations in Sokami, a desktop AI assistant app. The us
 
 ## 限制与后续
 
-- 每次发送、重试、订阅都读出并折叠这个会话的全部事件，内存里不缓存已落库的内容。会话很长时这几个操作的耗时随之增长；订阅的响应不分页。
+- 每次发送、重试、订阅都读出并折叠这个会话的全部事件，内存里不缓存已落库的内容。会话很长时这几个操作的耗时随之增长：一万条事件、17.7 MB 正文的会话每次约 0.12 到 0.15 秒（[会话事件存 SQLite](../../../.agents/notes/implemented/architecture/2026-11-16-session-events-in-sqlite.md#验证)）。订阅的响应不分页。
 - 不合并 `item/delta`：模型每给出一段增量，每个订阅的连接收到一条通知。
 - 不压缩上下文，不估算长度；输入超过模型容量时轮次以 `model.context_overflow` 失败。
 - 轮次运行期间不能发送第二条消息；只能重试最后一个轮次，不能编辑更早的消息或从中间分叉。

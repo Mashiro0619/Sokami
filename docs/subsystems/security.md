@@ -260,7 +260,8 @@ DSH 的桌面壳是同一组做法的现成实现，对照的文件在 `.referen
 在应用的构建产物上运行过的（W01，用 `pnpm start` 的方式启动，经调试协议读页面的状态，并对照主进程的日志）：
 
 - 渲染入口从 `sokami://app/` 加载，`location.origin` 是 `sokami://app`；打包后的应用设了 `ELECTRON_RENDERER_URL` 也只加载它。协议的处理函数对越出产物目录的路径回 403，对不存在的文件回 404。
-- 完整的内容安全策略下，启动视图与启动失败视图在控制台没有拦截报告；对外部地址的 `fetch` 被 `default-src 'self'` 拦下。其余界面在各自的工作项里看。
+- 完整的内容安全策略下，启动视图与启动失败视图在控制台没有拦截报告；对外部地址的 `fetch` 被 `default-src 'self'` 拦下。
+- 其余界面（W09，同样的启动方式，模型服务是本机的替身）：依次打开 10 个会话（Markdown 的标题、列表、引用、表格、图片链接、带高亮的代码块，展开的思考块，失败与被截断的轮次）和设置的“模型”“外观”“关于”三页，页面没有收到 `securitypolicyviolation` 事件，控制台里没有拦截报告。同一次运行末尾的对照：对外部地址的 `fetch` 和插入页面的行内脚本各被拦下，各留下一条报告（`connect-src`、`script-src-elem`），说明这个方法看得到报告。
 - 页面里没有 `require`、`process`、`module`、`Buffer`；`window.open` 返回 `null`；把 `location.href` 设成外部地址后页面仍在自己的源上。
 - 权限：`geolocation`、`notifications`、`clipboard-read` 是 `denied`，`clipboard-write` 是 `granted`；启动失败视图详情里的“复制”把详情写进了系统剪贴板。
 - preload 接口的参数校验：`openExternal("file:///…")`、`showItemInFolder` 的相对路径、`openFolder` 的任意路径都被拒绝，并各留一条 `ipc rejected`，只带出错的位置与规则。

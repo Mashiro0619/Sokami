@@ -1,6 +1,6 @@
 # AGENTS.md — 插件
 
-对 `plugins/` 下全部插件成立的规则。机制的说明在[插件体系](../docs/subsystems/plugins.md)，分包的理由在 [Host 插件与 GUI 插件分包](../.agents/notes/proposed/architecture/2026-11-16-host-and-gui-plugins.md)。桌面 GUI 插件另有[自己的规则](desktop/AGENTS.md)。
+对 `plugins/` 下全部插件成立的规则。机制的说明在[插件体系](../docs/subsystems/plugins.md)，分包的理由在 [Host 插件与 GUI 插件分包](../.agents/notes/implemented/architecture/2026-11-16-host-and-gui-plugins.md)。桌面 GUI 插件另有[自己的规则](desktop/AGENTS.md)。
 
 ## 边界
 

@@ -46,6 +46,7 @@
       "out/**"
     ],
     "electronDist": "../../node_modules/electron/dist",
+    "afterExtract": "./packaging/after-extract.ts",
     "win": {
       "target": [
         {

@@ -47,7 +47,7 @@
 - 一个连接：`storage` 插件激活时打开，卸载时做检查点并关闭。其他插件不自己打开数据库。
 - 数据库打不开时（文件损坏、没有读写权限、磁盘不可用），`storage` 启动失败，Host 随之启动失败，启动失败视图给出原因和文件路径。应用不自动删除、改名或重建数据库文件。
 - 打开后设置 `journal_mode = WAL`、`synchronous = NORMAL`、`foreign_keys = ON`。`NORMAL` 的含义是：应用崩溃不丢已提交的事务；操作系统崩溃或断电可能丢掉最后几个事务，但数据库不会损坏。
-- 读写在 Host 进程内同步执行，不用 Worker。探针实测单条事件写入 p99 约 0.12 ms、按会话读 200 行 p99 约 0.85 ms，对模型流没有可感知的影响；理由与数据见 [SQLite 在 Host 进程内](../../.agents/notes/proposed/architecture/2026-11-16-sqlite-in-host-process.md)。
+- 读写在 Host 进程内同步执行，不用 Worker。探针实测单条事件写入 p99 约 0.12 ms、按会话读 200 行 p99 约 0.85 ms，对模型流没有可感知的影响；理由与数据见 [SQLite 在 Host 进程内](../../.agents/notes/implemented/architecture/2026-11-16-sqlite-in-host-process.md)。
 
 ### ctx.storage
 
@@ -159,12 +159,12 @@ CREATE TABLE sessions_event (
 - 事件只追加，不修改、不删除。唯一的例外是删除整个会话。更正用新事件表达。
 - `seq` 在追加事件的事务里分配，等于该会话上一条事件的 `seq` 加一。事务回滚不消耗序号，所以一个会话的 `seq` 没有空洞。同一个事务追加的几条事件序号相邻。订阅用它表示位置（[通信协议](protocol.md#订阅)）。
 - `type` 不加 `CHECK`：事件类型是一个带判别标签的联合类型，定义在 `sessions` 插件里，读取时按它校验 `body_json`。类型的清单、各自的 `body` 字段和不变量见[会话](sessions.md#会话事件)。
-- 这张表不用 `WITHOUT ROWID`。助手消息的 `body_json` 可以有几十 KB，而 SQLite 的文档建议只在行很小的表上使用 `WITHOUT ROWID`；具体的大小建议在实现前对照 sqlite.org 的 WITHOUT ROWID 页确认。按会话读取走主键 `(session_id, seq)` 的索引。
+- 这张表不用 `WITHOUT ROWID`。助手消息的 `body_json` 可以有几十 KB，而 SQLite 的文档建议 `WITHOUT ROWID` 用在不存大字符串、平均行大小不到一页的约二十分之一的表上，4 KiB 的页约 200 字节（sqlite.org 的 WITHOUT ROWID 页第 4 节，2026-11-24 读）。这个库的页是 4096 字节（实测）。按会话读取走主键 `(session_id, seq)` 的索引，再回表取行。
 - **模型能看到的，一定有记录。** 任何进入模型请求的内容都必须能从事件重建。要让模型看到一种新的输入，先加事件类型。
 - 会话列表需要的标题、状态、最后活动时间存在 `sessions_summary`。它是投影：与事件在同一个事务里更新，随时可以从事件重算。草稿在 `sessions_draft`，它不是事件，不进入会话历史。
 - 删除会话时，在一个事务里删掉它的事件、摘要和草稿。
 
-事件放在 SQLite 而不是 JSONL 文件里，这样事件与投影能在一个事务里更新，重开时不需要扫描文件修复索引；代价是不能直接用文本工具查看会话。理由与替代方案见[会话事件进 SQLite](../../.agents/notes/proposed/architecture/2026-11-16-session-events-in-sqlite.md)。
+事件放在 SQLite 而不是 JSONL 文件里，这样事件与投影能在一个事务里更新，重开时不需要扫描文件修复索引；代价是不能直接用文本工具查看会话。理由、替代方案与长会话的实测见[会话事件存 SQLite](../../.agents/notes/implemented/architecture/2026-11-16-session-events-in-sqlite.md)。
 
 ## 资源（v0.2 起）
 

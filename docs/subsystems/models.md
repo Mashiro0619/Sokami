@@ -4,7 +4,7 @@
 
 - `ctx.models` 的方法签名、RPC 方法、表和设置键在 [`models` 的 README](../../plugins/host/models/README.md)；适配器的实现细节与配置在 [`model-pi-ai` 的 README](../../plugins/host/model-pi-ai/README.md)；设置页与输入区的界面在[桌面的 `models`](../../plugins/desktop/models/README.md)。本页给出这些文件共同依赖的对象、字段和规则。
 - 哪些历史消息进入请求、系统提示词是什么，由 `sessions` 决定，见[上下文的构成](sessions.md#上下文的构成)。
-- 模型请求通过 pi-ai（npm `@earendil-works/pi-ai`）发出。选它的理由、它的局限和探针的结果见 [模型层采用 pi-ai](../../.agents/notes/proposed/architecture/2026-11-16-pi-ai-model-layer.md)，本页不重复。
+- 模型请求通过 pi-ai（npm `@earendil-works/pi-ai`）发出。选它的理由、它的局限和探针的结果见 [模型层采用 pi-ai](../../.agents/notes/implemented/architecture/2026-11-16-pi-ai-model-layer.md)，本页不重复。
 - 下文单说 `models`、`model-pi-ai`、`sessions` 时指 Host 插件；桌面插件写作“桌面的 `models`”。
 
 ## 三个角色
@@ -301,7 +301,7 @@ interface ModelError {
 
 ## 超时与重试
 
-- 一次适配器调用最多发一次 HTTP 请求。底层库或 SDK 自带的重试一律关掉：静默重试时用户看到的是没有反应。失败立刻可见，由用户决定重试（[失败与重试](sessions.md#失败与重试)）。pi-ai 一侧的事实见 [模型层采用 pi-ai](../../.agents/notes/proposed/architecture/2026-11-16-pi-ai-model-layer.md)。
+- 一次适配器调用最多发一次 HTTP 请求。底层库或 SDK 自带的重试一律关掉：静默重试时用户看到的是没有反应。失败立刻可见，由用户决定重试（[失败与重试](sessions.md#失败与重试)）。pi-ai 一侧的事实见 [模型层采用 pi-ai](../../.agents/notes/implemented/architecture/2026-11-16-pi-ai-model-layer.md)。
 - 模型请求没有总时长上限：一次回复可以很长。
 - 流事件的间隔有上限：从调用 `stream()` 到第一个流事件、以及相邻两个流事件之间，超过时限就中止请求，以 `model.timeout` 结束。本地模型处理很长的输入时，第一个事件可能来得很慢，时限要留足。
 - 中止之后的收尾有上限：`signal` 中止后适配器在时限内给出的 `end` 原样转发，超过时限由 `models` 结束这次流。所以“停止”不会因为适配器或底层库不响应中止而一直停不下来。

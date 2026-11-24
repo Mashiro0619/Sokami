@@ -1,0 +1,79 @@
+// Which of its states the send button shows, and what text a send takes from the text area.
+
+import type { TurnId } from "@sokami/contracts";
+import type { MessageKey } from "@sokami/desktop-i18n";
+import type { ModelsStatus, ResolvedSelection } from "@sokami/desktop-models";
+import type { CurrentState, Target } from "@sokami/desktop-sessions";
+import type {} from "./locales/zh-CN.ts";
+import type { PlaceState } from "./view-store.ts";
+
+/** What is sent: the text without leading and trailing blank lines and without trailing whitespace. */
+export function textToSend(text: string): string {
+  return text.replace(/^(?:[^\S\n]*\n)+/, "").trimEnd();
+}
+
+/** The turn of the place that is running, as `ctx.sessions` has it; `null` for anything else. */
+export function runningTurn(target: Target, current: CurrentState): TurnId | null {
+  if (target.kind !== "session" || current.view?.sessionId !== target.sessionId) return null;
+  const last = current.view.turns.at(-1);
+  return last?.status === "running" ? last.id : null;
+}
+
+/** Whether the place's content is there: always for a "new session" place, after the subscription for a session. */
+export function contentReady(target: Target, current: CurrentState): boolean {
+  if (target.kind === "new") return true;
+  return current.view?.sessionId === target.sessionId && current.view.status === "ready";
+}
+
+/** The send button. `reason` is the dictionary key of what pointing at it says. */
+export type SendState =
+  /** Cannot send; with a reason the button stays focusable so that the reason can be read. */
+  | { readonly kind: "unavailable"; readonly reason: MessageKey | null }
+  /** "Stop" was pressed and the turn has not ended. */
+  | { readonly kind: "stopping" }
+  /** A turn is running: the button stops it. */
+  | { readonly kind: "stop" }
+  /** The send is under way. */
+  | { readonly kind: "sending" }
+  | { readonly kind: "send" };
+
+export interface SendStateInput {
+  /** What the input area holds for the place; `undefined` before it was entered. */
+  place: Pick<PlaceState, "text" | "sending" | "stopping"> | undefined;
+  connected: boolean;
+  /** `runningTurn()` of the place. */
+  running: TurnId | null;
+  /** `contentReady()` of the place. */
+  contentReady: boolean;
+  modelsStatus: ModelsStatus;
+  selection: ResolvedSelection;
+}
+
+const UNAVAILABLE: SendState = { kind: "unavailable", reason: null };
+
+/** The first row of the table that applies. */
+export function sendState(input: SendStateInput): SendState {
+  const { place, running } = input;
+  if (!input.connected) return { kind: "unavailable", reason: "composer.send.disconnected" };
+  if (running !== null) return place?.stopping === running ? { kind: "stopping" } : { kind: "stop" };
+  if (place?.sending === true) return { kind: "sending" };
+  // The content of the session is still to come: whether a turn is running there is not known yet.
+  if (!input.contentReady) return UNAVAILABLE;
+  if (input.modelsStatus === "loading") return UNAVAILABLE;
+  if (input.modelsStatus === "error") return { kind: "unavailable", reason: "composer.send.modelsFailed" };
+  switch (input.selection.state) {
+    case "none":
+      return { kind: "unavailable", reason: "composer.send.noModel" };
+    case "model_missing":
+      return { kind: "unavailable", reason: "composer.send.modelMissing" };
+    case "reasoning_unsupported":
+      return { kind: "unavailable", reason: "composer.send.reasoningUnsupported" };
+  }
+  if (place === undefined || textToSend(place.text) === "") return UNAVAILABLE;
+  return { kind: "send" };
+}
+
+/** "A reply has to end first": a turn is running and there is something to send. */
+export function waitsForReply(input: SendStateInput): boolean {
+  return input.connected && input.running !== null && textToSend(input.place?.text ?? "") !== "";
+}

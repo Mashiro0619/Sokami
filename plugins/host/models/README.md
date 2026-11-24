@@ -105,7 +105,7 @@ type ModelPatch = Partial<Omit<ModelInput, "providerId">>;
 | `createProvider(input)` | 生成 `mpr_` ID。有 `apiKey` 时生成 `crd_` ID 并先 `ctx.credentials.set()`，再插入行；插入失败则删掉刚写的凭据并抛出原错误。发通知 `modelProvider/updated`。新服务没有模型。 |
 | `updateProvider(id, patch, revision)` | 服务不存在 → `model_provider.not_found`；`revision` 不是当前值 → `model_provider.conflict`。字段按补丁覆盖，`apiKey` 的三种取值与各步的先后见[修改模型服务的步骤](#修改模型服务的步骤)。改 `protocol` 或 `baseUrl` 不影响已有的模型。发通知 `modelProvider/updated`。 |
 | `deleteProvider(id)` | 先删凭据（失败则整个操作失败，什么都没变），再在一个事务里读出它名下的模型并删除服务行，模型随外键级联删除。被删的模型以事务里读到的为准：等凭据删除的那段时间里新加的模型也在其中。对每个被删的模型发通知 `model/removed`，然后发 `modelProvider/removed`。默认模型在被删的模型里时，随后把它置为 `null`，做法同 `deleteModel`。 |
-| `createModel(input)` | 服务不存在 → `model.provider_not_found`；同一服务下 `modelId` 已存在 → `model.duplicate`。缺省的容量字段取 `adapter.describeModel(provider, modelId)` 的值；该协议没有适配器时取保守默认：`contextWindow` 128000、`maxOutputTokens` 8192、`reasoningLevels` `[]`、`input` `["text"]`。补出的值与调用方给的值合在一起要满足[容量的约束](#容量的约束)。发通知 `model/updated`。 |
+| `createModel(input)` | 服务不存在 → `model.provider_not_found`；同一服务下 `modelId` 已存在 → `model.duplicate`。缺省的容量字段取 `adapter.describeModel(provider, modelId)` 的值；该协议没有适配器时取保守默认（`src/protocol.ts` 的常量 `ConservativeModelDefaults`，适配器不认识模型时给的也是它）：`contextWindow` 128000、`maxOutputTokens` 8192、`reasoningLevels` `[]`、`input` `["text"]`。补出的值与调用方给的值合在一起要满足[容量的约束](#容量的约束)。发通知 `model/updated`。 |
 | `updateModel(id, patch, revision)` | 模型不存在 → `model.not_found`；`revision` 校验同上（`model.conflict`）。改 `modelId` 撞上同服务的另一个模型 → `model.duplicate`。补丁与库里的值合并后不满足[容量的约束](#容量的约束) → `model.invalid_capacity`。发通知 `model/updated`。 |
 | `deleteModel(id)` | 删除这一行，发通知 `model/removed`。设置 `models.defaultModel` 正指向它时，在删除提交之后调用 `ctx.settings.set("models.defaultModel", null)`，由它引发 `settings/changed`。 |
 
@@ -323,15 +323,15 @@ interface ModelDefaults { contextWindow: number; maxOutputTokens: number; reason
 - 批量添加从服务获取到的模型：GUI 对勾选的每一项调用一次 `model/create`，只传 `providerId`、`modelId`、`name` 和列表给出的容量。
 - 手动添加时容量字段可以留空，Host 用目录或保守默认补齐，返回的 `Model` 里是补齐后的值。
 
-参数 schema：
+参数 schema。界面要对齐的上限（名称与模型 ID 的长度、请求头的项数与值的长度、`compat` 的大小）是 `src/protocol.ts` 的常量 `ModelLimits`：
 
 | 字段 | 约束 |
 |---|---|
 | `name`（服务） | 去掉首尾空白后 1–100 个字符 |
 | `name`（模型） | 去掉首尾空白后 1–200 个字符，与 `modelId` 的上限相同：显示名缺省就是 `modelId` |
 | `protocol` | 三个协议名之一 |
-| `baseUrl` | 去掉首尾空白后是可解析的 URL，协议为 `http:` 或 `https:`，不带查询串和片段，不带用户名和口令（`https://用户:口令@主机` 这种写法）。原样保存，不增删路径 |
-| `apiKey` | 见上文“API Key” |
+| `baseUrl` | 去掉首尾空白后是可解析的 URL，协议为 `http:` 或 `https:`，不带查询串和片段，不带用户名和口令（`https://用户:口令@主机` 这种写法），最长 2048 个字符。原样保存，不增删路径 |
+| `apiKey` | 见上文“API Key”；最长 8192 个字符 |
 | `headers` | 最多 32 项；名称符合 HTTP token 语法；值不含 CR、LF、NUL，最长 8192 个字符 |
 | `compat` | JSON 对象或 `null`，序列化后不超过 16 KiB。内容不校验，由适配器解释 |
 | `modelId` | 去掉首尾空白后 1–200 个字符 |

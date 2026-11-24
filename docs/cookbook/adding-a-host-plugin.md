@@ -26,7 +26,7 @@
 }
 ```
 
-- `exports` 指向源码（[内部包源码优先](../../.agents/notes/proposed/process/2026-11-16-source-first-packages.md)）。没有 RPC 方法的插件没有 `./protocol`。
+- `exports` 指向源码（[内部包直接使用源码](../../.agents/notes/implemented/process/2026-11-16-source-first-packages.md)）。没有 RPC 方法的插件没有 `./protocol`。
 - 依赖写精确版本；用到的内部包写 `workspace:*`。
 - 把 `plugins/host/notes` 的源码纳入 `tsconfig.host.json`（它按目录通配时不用改）。
 

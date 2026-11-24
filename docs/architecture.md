@@ -33,7 +33,7 @@ v0.1 只有一个窗口，关闭它即退出应用。
 
 Host 和桌面界面各有一个 [Cordis](subsystems/plugins.md) 上下文。启动与装配之外的东西都是插件：存储、设置、会话、模型适配、界面的每一块。核心只有契约（`packages/contracts`）、装配（`profiles/`、`apps/`）和生命周期（Cordis）。插件向上下文贡献三样东西：服务，即 `ctx.sessions`、`ctx.models` 这样的具名能力，使用者用 `inject` 声明依赖、等提供者就绪后才启动，不 import 提供者；事件，即进程内的类型化通知与拦截点；界面，即桌面 GUI 插件往[插槽](subsystems/desktop-gui.md)里注册的组件。每一项注册都是可撤销的副作用，插件卸载时全部撤销。
 
-Host 插件与 GUI 插件是分开的包。一个功能通常由一个 Host 插件加每个平台各一个 GUI 插件组成：Host 插件用 `src/protocol.ts` 声明它的 RPC 方法、通知和数据类型，GUI 插件只 `import type` 这份协议文件，运行时经 `ctx.host` 调用。划分的理由见 [Host 插件与 GUI 插件分包](../.agents/notes/proposed/architecture/2026-11-16-host-and-gui-plugins.md)，选用 Cordis 的理由见 [Cordis 作为插件底座](../.agents/notes/proposed/architecture/2026-11-16-cordis-plugin-base.md)。
+Host 插件与 GUI 插件是分开的包。一个功能通常由一个 Host 插件加每个平台各一个 GUI 插件组成：Host 插件用 `src/protocol.ts` 声明它的 RPC 方法、通知和数据类型，GUI 插件只 `import type` 这份协议文件，运行时经 `ctx.host` 调用。划分的理由见 [Host 插件与 GUI 插件分包](../.agents/notes/implemented/architecture/2026-11-16-host-and-gui-plugins.md)，选用 Cordis 的理由见 [Cordis 作为插件底座](../.agents/notes/implemented/architecture/2026-11-16-cordis-plugin-base.md)。
 
 应用按组合装配：一份插件清单加各自的配置。换提供者、停用一块功能，改组合，不改使用者的代码（[组合](../profiles/README.md)）。
 
@@ -64,7 +64,7 @@ docs/            文档，分层见 docs/AGENTS.md
 
 - `apps/` 只做启动和装配；业务在 `plugins/host/`，界面在 `plugins/desktop/`；多个插件共用的运行时代码放 `packages/`。各层的说明见 [apps](../apps/README.md)、[packages](../packages/README.md)、[plugins](../plugins/README.md)、[profiles](../profiles/README.md)。
 - Host 与桌面是两个 TypeScript 程序（`tsconfig.host.json`、`tsconfig.desktop.json`），所以两边可以各有一个同名的服务键：Host 的 `ctx.sessions` 是会话服务，桌面的 `ctx.sessions` 是会话的客户端模型。
-- 内部包的 `exports` 直接指向 TypeScript 源码，不先构建产物（[内部包源码优先](../.agents/notes/proposed/process/2026-11-16-source-first-packages.md)）。
+- 内部包的 `exports` 直接指向 TypeScript 源码，不先构建产物（[内部包直接使用源码](../.agents/notes/implemented/process/2026-11-16-source-first-packages.md)）。
 - 只有 `README.md`、没有 `package.json` 的目录是尚未实现的规格（[规则](AGENTS.md#还没有代码的单元)）。
 - 只建当前版本用得上的目录。
 

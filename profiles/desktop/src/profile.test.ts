@@ -298,3 +298,36 @@ test("assemble: dispose() runs the entry's cleanup and waits for it", async () =
   await mounted[0]?.dispose();
   assert.deepEqual(log, ["closed"]);
 });
+
+test("assemble: unloading a provider stops its users first; mounting it again starts them again", async () => {
+  const log: string[] = [];
+  const provider = {
+    name: "provider",
+    apply(ctx: Context): void {
+      new AlphaService(ctx);
+      ctx.effect(() => () => void log.push("provider closed"));
+    },
+  };
+  const user = {
+    name: "user",
+    inject: ["alpha"],
+    apply(ctx: Context): void {
+      log.push("user started");
+      ctx.effect(() => () => void log.push("user closed"));
+    },
+  };
+  const ctx = new Context();
+  const { result, mounted } = await assemble(ctx, [resolved("user", user), resolved("provider", provider)]);
+  assert.deepEqual(result, { ok: true });
+  assert.deepEqual(log, ["user started"]);
+
+  // The user's cleanup comes before the provider's own: it can still use the service while it winds down.
+  await mounted[1]?.dispose();
+  assert.deepEqual(log, ["user started", "user closed", "provider closed"]);
+  assert.equal(ctx.get("alpha"), undefined);
+
+  const again = await assemble(ctx, [resolved("provider", provider)]);
+  assert.deepEqual(again.result, { ok: true });
+  assert.deepEqual(log, ["user started", "user closed", "provider closed", "user started"]);
+  assert.ok(ctx.get("alpha") instanceof AlphaService);
+});

@@ -2,7 +2,10 @@
 
 import * as credentials from "@sokami/host-credentials";
 import * as logger from "@sokami/host-logger";
+import * as modelPiAi from "@sokami/host-model-pi-ai";
+import * as models from "@sokami/host-models";
 import * as projects from "@sokami/host-projects";
+import * as sessions from "@sokami/host-sessions";
 import * as settings from "@sokami/host-settings";
 import * as storage from "@sokami/host-storage";
 import { defineProfile, entry } from "./src/profile.ts";
@@ -15,4 +18,7 @@ export default defineProfile([
   entry({ id: "settings", plugin: settings }),
   entry({ id: "credentials", plugin: credentials }),
   entry({ id: "projects", plugin: projects }),
+  entry({ id: "models", plugin: models }),
+  entry({ id: "model-pi-ai", plugin: modelPiAi }),
+  entry({ id: "sessions", plugin: sessions }),
 ]);

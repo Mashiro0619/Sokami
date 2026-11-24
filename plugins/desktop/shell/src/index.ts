@@ -92,7 +92,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const onWorkbenchShown = (): void => {
     const target = focusBeforeLeaving;
     focusBeforeLeaving = null;
-    if (target instanceof HTMLElement && target.isConnected) target.focus();
+    // The body is what "nothing has the focus" looks like: giving it back would leave the keyboard nowhere.
+    if (target instanceof HTMLElement && target !== document.body && target.isConnected) target.focus();
     else document.getElementById(SIDEBAR_TOGGLE_ID)?.focus();
   };
   new Shell(ctx, model.view, model.sidebarVisible, showView);

@@ -32,7 +32,7 @@
 - 开发用的 Node 与 Electron 内嵌的 Node 保持同一个版本（Electron 45.3.2 内嵌的是 24.22.2）。Host 运行在内嵌的那一个上，测试和构建跑在开发的这一个上；两者不同时，测试通过不说明应用里也对。实际遇到过两处差别：自带的 SQLite 版本不同；Windows 上删除里面有文件开着的目录，一个成功一个失败（[临时目录的收尾](testing.md#临时目录的收尾)）。
 - 项目不依赖系统 PATH 上的 Node：那里装的版本随本机的其他用途变化。所有项目命令都在[环境脚本](#环境脚本)之后运行，由它选中 `.node-version` 指定的版本。
 - 不需要 Visual Studio 的 C++ 工具链：v0.1 没有原生依赖（SQLite 用 Node 内置的 `node:sqlite`）；v0.3 的 node-pty 用它自带的预编译产物，不在本机编译。
-- 其余依赖（TypeScript、Electron、Vite、Biome 等）的版本以 `package.json` 和锁文件为准；选型的理由与探针结果在[工具链提案](../.agents/notes/proposed/process/2026-11-16-toolchain.md)。
+- 其余依赖（TypeScript、Electron、Vite、Biome 等）的版本以 `package.json` 和锁文件为准；选型的理由与探针结果在[工具链版本以联合探针为准](../.agents/notes/implemented/process/2026-11-16-toolchain.md)。
 
 准备 Node：
 
@@ -86,7 +86,7 @@
 |---|---|
 | `pnpm install` | 安装依赖。依赖没变时它不修改任何文件；它改了锁文件，说明有人改了依赖却没提交锁文件 |
 | `pnpm dev` | 开发模式启动应用：界面热更新；主进程、Host 入口或任何 Host 插件的代码变化后整个应用重新启动（它们同属 electron-vite 的 `main` 构建）。启动时打印实际使用的数据目录和日志目录。换一套数据用 `pnpm dev --data <配置名>`（见[开发数据](#开发数据)） |
-| `pnpm typecheck` | 依次检查四份 tsconfig：Host 与桌面两个 TypeScript 程序，加上桌面测试与 preload 两份小配置（[代码规范](conventions.md#typescript)）。不产出文件 |
+| `pnpm typecheck` | 依次检查四份 tsconfig：Host 与桌面两个 TypeScript 程序，加上桌面测试与 preload 两份小配置（[代码规范](conventions.md#typescript)）。它是 `node scripts/typecheck.ts`：一份有错时其余的照常检查，最后一行列出有错的配置，退出码非零。同一个文件属于两个程序时，它的错误报两遍。不产出文件 |
 | `pnpm lint` | Biome 的检查与格式检查；`pnpm lint:fix` 自动修复并格式化 |
 | `pnpm test` | 用 `node --test` 运行 `apps/`、`packages/`、`plugins/`、`profiles/`、`scripts/` 下的 `*.test.ts`：脚本把这五个目录各写成一个 glob（`"plugins/**/*.test.ts"`），不写 `**/*.test.ts`，所以 `.references/` 里参考项目的测试不会被跑到。单个文件用 `node --test <文件>`（见[测试](testing.md#怎么跑)） |
 | `pnpm test:electron <文件或 glob…>` | 用 Electron 内嵌的 Node 运行给出的测试文件，开发的 Node 与它是同一个版本，但不是同一份构建；用在依赖构建方式的地方（`node:sqlite`）和升级 Electron 的时候。它是 `node scripts/test-electron.ts`：从 `apps/desktop` 解析出 Electron 的可执行文件，只给这个子进程设 `ELECTRON_RUN_AS_NODE=1`，以 `--test` 加上给出的参数启动它，退出码原样传回。不给参数时报错退出（[测试](testing.md#怎么跑)） |
@@ -132,7 +132,7 @@ python -I -X utf8 scripts/check-docs.py . "F:/work/sokami/<任务名>/check-docs
 
 - 需要一套空数据（检查首次使用、检查迁移从零开始）时，换一个配置名启动：`pnpm dev --data <配置名>`，数据放在 `F:\work\sokami\dev\<配置名>\`。目录不存在时自动创建。
 - 配置名只是开发数据目录的名字，与 `profiles/` 下的组合无关。
-- 应用自己只认一个开关：环境变量 `SOKAMI_DATA_DIR`（绝对路径）。设置了就用它作应用数据根目录，没设置时用 `%APPDATA%\Sokami`。`F:\work\sokami\dev\` 这个本机约定不进应用代码：根 `package.json` 的 `dev` 与 `start` 都是 `node scripts/run-app.ts <dev|start>`。这个包装脚本解析 `--data`，算出目录，设好 `SOKAMI_DATA_DIR`，从子进程的环境里去掉 `ELECTRON_RUN_AS_NODE`，打印数据目录和日志目录，再启动 `apps/desktop` 里对应的脚本。开发数据的上级目录取自环境变量 `SOKAMI_DEV_DATA_ROOT`，由[环境脚本](#环境脚本)设成 `F:\work\sokami\dev`；调用时已经设了 `SOKAMI_DATA_DIR` 而没有给 `--data` 的，原样使用它；两者都没有时脚本报错退出，不落到 `%APPDATA%\Sokami`。脚本是可擦除语法的 TypeScript，由 Node 直接运行，在 PowerShell 和 Git Bash 下相同，类型检查归 `tsconfig.host.json`；`--data` 的解析和目录的计算是纯函数，有测试。不能把 `--data` 直接交给 electron-vite：它拒绝不认识的选项（实测 `CACError: Unknown option`）。主进程怎样取这个值归 [apps/desktop](../apps/desktop/README.md)。
+- 应用自己只认一个开关：环境变量 `SOKAMI_DATA_DIR`（绝对路径）。设置了就用它作应用数据根目录，没设置时用 `%APPDATA%\Sokami`。`F:\work\sokami\dev\` 这个本机约定不进应用代码：根 `package.json` 的 `dev` 与 `start` 都是 `node scripts/run-app.ts <dev|start>`。这个包装脚本解析 `--data`，算出目录，设好 `SOKAMI_DATA_DIR`，从子进程的环境里去掉 `ELECTRON_RUN_AS_NODE`，打印数据目录和日志目录，Electron 的可执行文件还没有取回时先取回它（[原因](#pnpm-install-之后没有-electron-的可执行文件)），再启动 `apps/desktop` 里对应的脚本。开发数据的上级目录取自环境变量 `SOKAMI_DEV_DATA_ROOT`，由[环境脚本](#环境脚本)设成 `F:\work\sokami\dev`；调用时已经设了 `SOKAMI_DATA_DIR` 而没有给 `--data` 的，原样使用它；两者都没有时脚本报错退出，不落到 `%APPDATA%\Sokami`。脚本是可擦除语法的 TypeScript，由 Node 直接运行，在 PowerShell 和 Git Bash 下相同，类型检查归 `tsconfig.host.json`；`--data` 的解析和目录的计算是纯函数，有测试。不能把 `--data` 直接交给 electron-vite：它拒绝不认识的选项（实测 `CACError: Unknown option`）。主进程怎样取这个值归 [apps/desktop](../apps/desktop/README.md)。
 - 首个公开版本之前，表结构变了可以直接删掉这个配置的数据库文件重来，不写兼容迁移。
 - 开发数据里有真实的 API Key 密文。密文绑定当前 Windows 用户，换机器不可用；不把这个目录复制到别处，不提交。
 - `pnpm start` 与 `pnpm dev` 用同一套开发数据。直接运行打包产物做检查时没有包装脚本：先把 `SOKAMI_DATA_DIR` 设成 F 盘的一个独立目录，不使用 `%APPDATA%\Sokami`，避免动到日常使用的数据。
@@ -292,9 +292,9 @@ refactor(storage)!: 迁移文件改为按插件存放
 
 ### `pnpm install` 之后没有 Electron 的可执行文件
 
-- 现象：`pnpm install` 成功，`node_modules/electron/dist` 不存在；第一次 `pnpm dev`、`pnpm start` 或 `pnpm test:electron` 时才开始下载 158 MB 的压缩包，网络慢时像是卡住（实测直连约 30 KB/s，一小时后断开）。
-- 原因：`electron` 45.3.2 的包没有安装脚本，可执行文件在第一次需要它时由 `node_modules/electron/install.js` 下载，缓存目录取 `electron_config_cache`。
-- 处理：装完依赖后在仓库根运行一次 `node node_modules/electron/install.js`。本机别处已经有同一版本的压缩包时（例如 `%LOCALAPPDATA%\electron\Cache\<哈希>\electron-v45.3.2-win32-x64.zip`），把那个 `<哈希>` 目录整个复制到 `F:\work\sokami\cache\electron\` 下再运行，几秒钟就完成，不联网。
+- 现象：`pnpm install` 成功，`node_modules/electron/dist` 不存在；第一次 `pnpm dev`、`pnpm start` 或 `pnpm test:electron` 时才开始下载 158 MB 的压缩包，网络慢时像是卡住（实测直连约 30 KB/s，一小时后断开）。`pnpm package:win` 不下载：可执行文件不在时它在打包一步失败，报 `The specified electronDist does not exist`。
+- 原因：`electron` 45.3.2 的包没有安装脚本，可执行文件在第一次被 `require` 时由 `node_modules/electron/install.js` 下载，缓存目录取 `electron_config_cache`。`electron .` 和 `scripts/test-electron.ts` 都会 `require` 它；electron-vite 6.0.0 不会，它自己读 `node_modules/electron/path.txt`，文件不在就以 `Error: Electron uninstall` 结束。所以 `scripts/run-app.ts` 在启动之前先 `require` 一次。在一份刚装完依赖的克隆上实测（2026-11-24）：没有这一步时 `pnpm dev` 构建完主进程就失败；有这一步时从缓存取回可执行文件用了约 5 秒，随后正常启动。
+- 处理：装完依赖后在仓库根运行一次 `node node_modules/electron/install.js`，或者直接运行 `pnpm dev`。本机别处已经有同一版本的压缩包时（例如 `%LOCALAPPDATA%\electron\Cache\<哈希>\electron-v45.3.2-win32-x64.zip`），把那个 `<哈希>` 目录整个复制到 `F:\work\sokami\cache\electron\` 下再运行，几秒钟就完成，不联网。
 
 ### `pnpm install` 连不上注册表
 
@@ -306,7 +306,7 @@ refactor(storage)!: 迁移文件改为按插件存放
 
 - 现象：`pnpm package:win` 在 `packaging` 一步之后长时间没有输出。带 `DEBUG=@electron/get*` 运行能看到：缓存命中之后去下载 `SHASUMS256.txt`，连接被重置（`ECONNRESET`），报 `Artifact in cache didn't match checksums`，然后重试。
 - 原因：electron-builder 26.18.0 每次打包都经 `@electron/get` 取 Electron 的压缩包，即使缓存里已经有，也要联网取校验文件来核对。本机直连 GitHub 不稳定。
-- 处理：electron-builder 配置 `electronDist` 指向已经装好的 Electron（`node_modules/electron/dist`）。这样打包直接复制这份 Electron，不下载、不联网。探针上实测：23 秒打出 NSIS 安装包；用同样的配置打出的 `win-unpacked` 实际运行过，结果与原来一致。这样打出的产物在 `resources\` 下多一个 `default_app.asar`（Electron 自带的默认应用，约 110 KB）；有 `app.asar` 时不会加载它。配置归 [apps/desktop](../apps/desktop/README.md)。
+- 处理：electron-builder 配置 `electronDist` 指向已经装好的 Electron（`node_modules/electron/dist`）。这样打包直接复制这份 Electron，不下载、不联网。探针上实测：23 秒打出 NSIS 安装包；用同样的配置打出的 `win-unpacked` 实际运行过，结果与原来一致。这种用法下 electron-builder 不做它下载 Electron 时的清理，`resources\` 下会留着 Electron 自带的默认应用 `default_app.asar`（约 110 KB）；由 `afterExtract` 钩子删掉。配置归 [apps/desktop](../apps/desktop/README.md#构建与打包)。
 
 ### 打包时 node-pty 的原生重建失败
 
@@ -320,15 +320,15 @@ v0.1 没有原生依赖，这一条在 v0.3 引入 node-pty 时才会遇到。
 
 - 现象：新增或升级依赖后 `pnpm install` 以 `ERR_PNPM_IGNORED_BUILDS` 失败，列出若干带构建脚本的包。
 - 原因：pnpm 12 要求每个带安装脚本的依赖都明确表态，没表态就报错，不再静默跳过。
-- 处理：看清是哪个包、它的脚本做什么，然后在 `pnpm-workspace.yaml` 的 `allowBuilds` 里写 `true` 或 `false`。探针里的表态：
+- 处理：看清是哪个包、它的脚本做什么，然后在 `pnpm-workspace.yaml` 的 `allowBuilds` 里写 `true` 或 `false`。现在的表态：
 
   | 包 | 表态 | 原因 |
   |---|---|---|
-  | `electron` | `true` | 下载 Electron 的可执行文件 |
-  | `esbuild` | `true` | 放置平台对应的可执行文件 |
-  | `node-pty`（v0.3 引入时） | `true` | 检查并放置预编译产物 |
   | `@google/genai`、`protobufjs` | `false` | pi-ai 带入，Sokami 用不到 |
   | `electron-winstaller` | `false` | electron-builder 带入，不使用这个打包目标 |
+  | `node-pty`（v0.3 引入时） | `true` | 检查并放置预编译产物；探针里的表态 |
+
+- 表里只列带安装脚本的包。装进来的包里带安装脚本的就是上面三个 `false`（2026-11-24 扫过 `node_modules`）。`electron` 45.3.2 没有安装脚本（[见上](#pnpm-install-之后没有-electron-的可执行文件)），`esbuild` 只是 Vite 8 的可选对等依赖，没有被装进来；探针给这两个写的 `true` 什么也不匹配，已经删掉。删掉之后在一份克隆上从头安装，再类型检查、测试、构建、启动、打包，全部通过；对照是再删掉 `protobufjs` 那一条，`pnpm install` 以 `ERR_PNPM_IGNORED_BUILDS` 失败并指出 `protobufjs@7.6.6`。
 
 ### `pnpm-workspace.yaml` 里多出 `minimumReleaseAgeExclude`
 
@@ -400,4 +400,4 @@ v0.1 没有原生依赖，这一条在 v0.3 引入 node-pty 时才会遇到。
 - 探针的 `win-unpacked` 是 368 MB，安装包 124.5 MB，几乎全是 Electron 本身：主程序 238 MB，`locales\` 49 MB。应用自己的 `resources\` 只有 10 MB。
 - node-pty（v0.3）装在 `node_modules` 里约 60 MB，带 10 个 `.pdb`；进到产物里的只有约 8.5 MB，探针的产物里一个 `.pdb` 也没有。这 8.5 MB 里其他平台与架构的预编译产物约 2.7 MB，可以用 electron-builder 的 `files` 规则剔除。
 - 打包产物在 `apps/desktop/release/`（被 `.gitignore` 排除）。检查时复制到 F 盘的独立目录再运行，不在仓库里运行。
-- W01 的产物：安装包 116 MB。`resources\` 里除了 `app.asar` 还有 Electron 自带的 `default_app.asar`：用 `electronDist` 时 electron-builder 把那个目录原样复制过来。它不影响运行，首次分发之前在打包配置里去掉。
+- v0.1.0 的产物（2026-11-24）：安装包 118 MB，`win-unpacked` 374 MB；`resources\` 里是 `app.asar`（17 MB）与 `elevate.exe`。

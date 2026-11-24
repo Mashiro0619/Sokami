@@ -28,6 +28,8 @@ export function ProjectsSection({
   useStore,
   actions,
   renderSlot,
+  useNewSessionCommand,
+  onNewSession,
   onAdd,
   onRename,
   onReveal,
@@ -41,6 +43,7 @@ export function ProjectsSection({
   const projects = useProjects();
   const model = useModel();
   const connected = useConnection((connection) => connection.state === "connected");
+  const canNewSession = useNewSessionCommand((command) => command.registered);
   const view = useStore();
   const tree = useRef<HTMLDivElement>(null);
   const addRow = useRef<HTMLButtonElement>(null);
@@ -191,12 +194,18 @@ export function ProjectsSection({
                 relocating={view.relocatingId === project.id}
                 error={view.rowErrors[project.id]}
                 connected={connected}
+                canNewSession={canNewSession}
                 groupId={`sokami-project-group-${project.id}`}
                 t={t}
                 onToggle={() => actions.setCollapsed(project.id, !collapsed)}
                 onFocusChange={(focused) => {
                   if (focused) actions.setFocusedProject(project.id);
                   else if (view.focusedProjectId === project.id) actions.setFocusedProject(null);
+                }}
+                onNewSession={() => {
+                  onNewSession(project.id);
+                  // An overlay sidebar goes away once its job is done; a docked one stays.
+                  dismissSidebar();
                 }}
                 onRename={() => onRename(project.id)}
                 onReveal={() => onReveal(project.id)}

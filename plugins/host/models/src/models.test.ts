@@ -1,0 +1,1342 @@
+// Tests for the Host plugin `models`: the real `storage` on a database in a temporary directory; fake credentials,
+// settings, rpc and adapters.
+
+import assert from "node:assert/strict";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type TestContext, test } from "node:test";
+import { Context, Service } from "@deepseek-ai/cordis";
+import { type CredentialId, type ModelId, newId, readLogArgs, SokamiError } from "@sokami/contracts";
+import * as storage from "@sokami/host-storage";
+import type { AdapterCall, AdapterEndpoint, ModelAdapter } from "./adapter.ts";
+import * as models from "./index.ts";
+import type { AssistantOutput, ModelProvider, ModelStreamEvent } from "./protocol.ts";
+import type { ModelService } from "./service.ts";
+
+interface Method {
+  params: { safeParse(raw: unknown): { success: boolean; data?: unknown } };
+  handler(params: unknown, call: { connection: string; signal: AbortSignal }): unknown;
+}
+
+class FakePlatform extends Service {
+  private readonly data: string;
+  constructor(ctx: Context, data: string) {
+    super(ctx, "platform");
+    this.data = data;
+  }
+  paths(): { data: string; credentials: string; logs: string } {
+    return { data: this.data, credentials: join(this.data, "..", "credentials"), logs: join(this.data, "..", "logs") };
+  }
+}
+
+class FakeRpc extends Service {
+  readonly methods = new Map<string, Method>();
+  readonly trace: unknown[];
+  constructor(ctx: Context, trace: unknown[]) {
+    super(ctx, "rpc");
+    this.trace = trace;
+  }
+  method(name: string, definition: Method): () => void {
+    const methods = this.methods;
+    return this.ctx.effect(() => {
+      methods.set(name, definition);
+      return () => void methods.delete(name);
+    });
+  }
+  notify(name: string, payload: unknown): void {
+    this.trace.push({ notify: name, payload });
+  }
+}
+
+class FakeCredentials extends Service {
+  readonly saved = new Map<string, string>();
+  readonly trace: unknown[];
+  /** The next call of the named operation rejects with this. */
+  fail: { set?: Error; get?: Error; delete?: Error } = {};
+  /** Every operation waits for this before it does anything. */
+  hold: Promise<void> | undefined;
+  constructor(ctx: Context, trace: unknown[]) {
+    super(ctx, "credentials");
+    this.trace = trace;
+  }
+  private async enter(operation: "set" | "get" | "delete", id: CredentialId): Promise<void> {
+    this.trace.push({ credential: operation, id });
+    await this.hold;
+    const error = this.fail[operation];
+    if (error !== undefined) {
+      delete this.fail[operation];
+      throw error;
+    }
+  }
+  async set(id: CredentialId, secret: string): Promise<void> {
+    await this.enter("set", id);
+    this.saved.set(id, secret);
+  }
+  async get(id: CredentialId): Promise<string> {
+    await this.enter("get", id);
+    const secret = this.saved.get(id);
+    if (secret === undefined) throw new SokamiError("credential.not_found", "the credential does not exist");
+    return secret;
+  }
+  async delete(id: CredentialId): Promise<void> {
+    await this.enter("delete", id);
+    this.saved.delete(id);
+  }
+}
+
+class FakeSettings extends Service {
+  readonly values = new Map<string, unknown>();
+  readonly trace: unknown[];
+  constructor(ctx: Context, trace: unknown[]) {
+    super(ctx, "settings");
+    this.trace = trace;
+  }
+  declare(key: string, definition: { default: unknown }): () => void {
+    this.values.set(key, definition.default);
+    return () => {};
+  }
+  get(key: string): unknown {
+    return this.values.get(key);
+  }
+  set(key: string, value: unknown): void {
+    this.values.set(key, value);
+    this.trace.push({ setting: key, value });
+  }
+}
+
+interface LogLine {
+  level: string;
+  msg: string;
+  fields: Record<string, unknown> | undefined;
+}
+
+interface Harness {
+  models: ModelService;
+  /** Notifications, credential operations and setting writes, in order. */
+  trace: unknown[];
+  /** `warn` and `error` records of the `models` logger. */
+  log: LogLine[];
+  credentials: FakeCredentials;
+  settings: FakeSettings;
+  /** Calls a method the way the Host `rpc` does: validate, then run the handler. */
+  call(method: string, params: unknown, signal?: AbortSignal): unknown;
+  sql(text: string, ...params: (string | number)[]): Record<string, unknown>[];
+  exec(text: string): void;
+}
+
+const INVALID = Symbol("invalid params");
+const KEY = "sk-test-0123456789abcdef";
+const BASE = "https://api.example.com/v1";
+
+async function mount(t: TestContext, config: Partial<Record<keyof typeof models.Config.shape, number>> = {}) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "sokami-host-models-")));
+  const ctx = new Context();
+  const trace: unknown[] = [];
+  const log: LogLine[] = [];
+  ctx.logger.exporter({
+    levels: { default: 2 },
+    export: (message: { name: string; type: string; args: unknown[] }) => {
+      if (message.name !== "models") return;
+      log.push({ level: message.type, ...readLogArgs(message.args) });
+    },
+  });
+  let rpc: FakeRpc | undefined;
+  let credentials: FakeCredentials | undefined;
+  let settings: FakeSettings | undefined;
+  let user: Context | undefined;
+  await ctx.plugin({
+    name: "fakes",
+    apply(inner: Context) {
+      new FakePlatform(inner, join(root, "data"));
+      rpc = new FakeRpc(inner, trace);
+      credentials = new FakeCredentials(inner, trace);
+      settings = new FakeSettings(inner, trace);
+    },
+  });
+  await ctx.plugin(storage);
+  await ctx.plugin(models, models.Config.parse(config));
+  await ctx.plugin({
+    name: "user",
+    inject: ["models", "storage"],
+    apply(inner: Context) {
+      user = inner;
+    },
+  });
+  assert.ok(user !== undefined && rpc !== undefined && credentials !== undefined && settings !== undefined);
+  const inner = user;
+  const methods = rpc.methods;
+  // One hook: the database is closed before its directory is removed.
+  t.after(async () => {
+    await ctx.fiber.dispose();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const harness: Harness = {
+    models: inner.models,
+    trace,
+    log,
+    credentials,
+    settings,
+    call(method, params, signal = new AbortController().signal) {
+      const definition = methods.get(method);
+      assert.ok(definition !== undefined, `${method} is not registered`);
+      const parsed = definition.params.safeParse(params);
+      if (!parsed.success) return INVALID;
+      return definition.handler(parsed.data, { connection: "con_1", signal });
+    },
+    sql(text, ...params) {
+      // Plain copies: the rows of node:sqlite have no prototype, which `deepEqual` tells apart.
+      return inner.storage
+        .prepare(text)
+        .all(...params)
+        .map((row) => ({ ...row }));
+    },
+    exec(text) {
+      inner.storage.prepare(text).run();
+    },
+  };
+  return harness;
+}
+
+const COMPLETED: AssistantOutput = { blocks: [{ type: "text", text: "hi" }], outcome: "completed" };
+
+interface FakeAdapter extends ModelAdapter {
+  calls: AdapterCall[];
+  lists: AdapterEndpoint[];
+}
+
+/** An adapter for all three protocols that answers "hi" and lists nothing, unless told otherwise. */
+function fakeAdapter(overrides: Partial<Pick<ModelAdapter, "stream" | "listRemoteModels" | "describeModel">> = {}) {
+  const calls: AdapterCall[] = [];
+  const lists: AdapterEndpoint[] = [];
+  const stream =
+    overrides.stream ??
+    async function* answer(): AsyncGenerator<ModelStreamEvent> {
+      yield { type: "start" };
+      yield { type: "text.delta", index: 0, text: "hi" };
+      yield { type: "block.end", index: 0, block: { type: "text", text: "hi" } };
+      yield { type: "end", output: COMPLETED };
+    };
+  const adapter: FakeAdapter = {
+    id: "fake",
+    protocols: ["openai-completions", "openai-responses", "anthropic-messages"],
+    calls,
+    lists,
+    stream(call, signal) {
+      calls.push(call);
+      return stream(call, signal);
+    },
+    listRemoteModels(endpoint, signal) {
+      lists.push(endpoint);
+      return overrides.listRemoteModels?.(endpoint, signal) ?? Promise.resolve([]);
+    },
+    describeModel:
+      overrides.describeModel ??
+      (() => ({ contextWindow: 200000, maxOutputTokens: 8192, reasoningLevels: ["low", "high"], input: ["text"] })),
+  };
+  return adapter;
+}
+
+/** Resolves when `signal` aborts. */
+function aborted(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) resolve();
+    else signal.addEventListener("abort", () => resolve(), { once: true });
+  });
+}
+
+async function collect(stream: AsyncIterable<ModelStreamEvent>): Promise<ModelStreamEvent[]> {
+  const events: ModelStreamEvent[] = [];
+  for await (const event of stream) events.push(event);
+  return events;
+}
+
+function endOf(events: ModelStreamEvent[]): AssistantOutput {
+  const ends = events.filter((event) => event.type === "end");
+  assert.equal(ends.length, 1, "exactly one end");
+  const last = events.at(-1);
+  assert.ok(last !== undefined && last.type === "end", "end is the last event");
+  return last.output;
+}
+
+/** Lets promise reactions and immediates run; `setImmediate` is not among the mocked timers. */
+function settle(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+function rejectsWith(code: string, details?: Record<string, unknown>): (thrown: unknown) => boolean {
+  return (thrown) => {
+    assert.ok(thrown instanceof SokamiError, `expected a SokamiError, got ${String(thrown)}`);
+    assert.equal(thrown.code, code);
+    if (details !== undefined) assert.deepEqual(thrown.details, details);
+    return true;
+  };
+}
+
+function notified(trace: unknown[]): string[] {
+  return trace.flatMap((entry) =>
+    typeof entry === "object" && entry !== null && "notify" in entry ? [String(entry.notify)] : [],
+  );
+}
+
+async function providerWithModel(h: Harness, apiKey: string | undefined = KEY) {
+  const provider = await h.models.createProvider(
+    apiKey === undefined
+      ? { name: "One", protocol: "openai-completions", baseUrl: BASE }
+      : { name: "One", protocol: "openai-completions", baseUrl: BASE, apiKey },
+  );
+  const model = h.models.createModel({ providerId: provider.id, modelId: "m-1" });
+  return { provider, model };
+}
+
+const request = (modelId: ModelId) => ({
+  modelId,
+  system: "be brief",
+  messages: [{ role: "user" as const, text: "hello" }],
+  reasoning: "off" as const,
+});
+
+test("params schemas accept what the protocol describes and reject the rest", async (t) => {
+  const h = await mount(t);
+  const { provider, model } = await providerWithModel(h);
+  const base = { name: "Two", protocol: "anthropic-messages", baseUrl: BASE };
+  const valid: [string, unknown][] = [
+    ["modelProvider/list", {}],
+    ["modelProvider/create", { ...base, apiKey: KEY, headers: { "X-Team": "a b" }, compat: { a: 1 } }],
+    ["modelProvider/update", { providerId: provider.id, revision: "1", patch: { apiKey: null, compat: null } }],
+    ["modelProvider/check", { protocol: "openai-responses", baseUrl: BASE, apiKey: null }],
+    ["modelProvider/listRemoteModels", { providerId: provider.id, protocol: "openai-responses", baseUrl: BASE }],
+    ["model/create", { providerId: provider.id, modelId: "m-2", contextWindow: 1000, maxOutputTokens: 1000 }],
+    ["model/update", { modelId: model.id, revision: "1", patch: { name: "M", input: ["text", "image"] } }],
+    ["model/delete", { modelId: model.id }],
+    ["modelProvider/delete", { providerId: provider.id }],
+  ];
+  for (const [method, params] of valid) {
+    assert.notEqual(await h.call(method, params), INVALID, method);
+  }
+  const invalid: [string, unknown][] = [
+    ["modelProvider/list", { extra: 1 }],
+    ["modelProvider/create", { name: "Two", protocol: "anthropic-messages" }],
+    ["modelProvider/create", { ...base, name: 5 }],
+    ["modelProvider/create", { ...base, more: true }],
+    ["modelProvider/create", { ...base, name: "  " }],
+    ["modelProvider/create", { ...base, name: "n".repeat(101) }],
+    ["modelProvider/create", { ...base, protocol: "gemini" }],
+    ["modelProvider/create", { ...base, baseUrl: "ftp://example.com" }],
+    ["modelProvider/create", { ...base, baseUrl: "not a url" }],
+    ["modelProvider/create", { ...base, baseUrl: `${BASE}?a=1` }],
+    ["modelProvider/create", { ...base, baseUrl: `${BASE}#top` }],
+    ["modelProvider/create", { ...base, baseUrl: "https://user:pass@example.com/v1" }],
+    ["modelProvider/create", { ...base, baseUrl: "https://user@example.com/v1" }],
+    ["modelProvider/create", { ...base, apiKey: "   " }],
+    ["modelProvider/create", { ...base, apiKey: "sk with space" }],
+    ["modelProvider/create", { ...base, apiKey: "sk-密钥" }],
+    ["modelProvider/create", { ...base, headers: { "Bad Name": "x" } }],
+    ["modelProvider/create", { ...base, headers: { "X-A": "line\nbreak" } }],
+    ["modelProvider/create", { ...base, headers: { "X-A": "v".repeat(8193) } }],
+    [
+      "modelProvider/create",
+      { ...base, headers: Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`X-${i}`, "v"])) },
+    ],
+    ["modelProvider/create", { ...base, compat: [1] }],
+    ["modelProvider/create", { ...base, compat: { blob: "x".repeat(16384) } }],
+    ["modelProvider/update", { providerId: "mpr_nope", revision: "1", patch: {} }],
+    ["modelProvider/update", { providerId: provider.id, revision: 1, patch: {} }],
+    ["modelProvider/update", { providerId: provider.id, revision: "1", patch: { id: "x" } }],
+    ["modelProvider/delete", { providerId: model.id }],
+    ["modelProvider/check", { protocol: "openai-responses" }],
+    ["model/create", { providerId: provider.id, modelId: "" }],
+    ["model/create", { providerId: provider.id, modelId: "m".repeat(201) }],
+    ["model/create", { providerId: provider.id, modelId: "m", name: "n".repeat(201) }],
+    ["model/create", { providerId: provider.id, modelId: "m", contextWindow: 0 }],
+    ["model/create", { providerId: provider.id, modelId: "m", contextWindow: 1.5 }],
+    ["model/create", { providerId: provider.id, modelId: "m", contextWindow: 100, maxOutputTokens: 101 }],
+    ["model/create", { providerId: provider.id, modelId: "m", reasoningLevels: ["off"] }],
+    ["model/create", { providerId: provider.id, modelId: "m", reasoningLevels: ["low", "low"] }],
+    ["model/create", { providerId: provider.id, modelId: "m", input: ["image"] }],
+    ["model/update", { modelId: model.id, revision: "1", patch: { providerId: provider.id } }],
+    ["model/update", { modelId: model.id, revision: "1", patch: { contextWindow: 10, maxOutputTokens: 11 } }],
+    ["model/delete", { modelId: provider.id }],
+  ];
+  for (const [method, params] of invalid) {
+    assert.equal(h.call(method, params), INVALID, `${method} ${JSON.stringify(params).slice(0, 80)}`);
+  }
+});
+
+test("a valid base URL is saved as it was given, without its surrounding blanks", async (t) => {
+  const h = await mount(t);
+  const result = await h.call("modelProvider/create", {
+    name: " Local ",
+    protocol: "openai-completions",
+    baseUrl: " http://localhost:11434/v1/ ",
+  });
+  assert.ok(result !== INVALID);
+  const [provider] = h.models.listProviders();
+  assert.equal(provider?.baseUrl, "http://localhost:11434/v1/");
+  assert.equal(provider?.name, "Local");
+});
+
+test("the migration creates both tables with the unique constraint and the cascade", async (t) => {
+  const h = await mount(t);
+  const columns = (table: string) => h.sql(`PRAGMA table_info(${table})`).map((column) => column.name);
+  assert.deepEqual(columns("models_provider"), [
+    "id",
+    "name",
+    "protocol",
+    "base_url",
+    "credential_id",
+    "key_hint",
+    "headers_json",
+    "compat_json",
+    "revision",
+    "created_at",
+    "updated_at",
+  ]);
+  assert.deepEqual(columns("models_model"), [
+    "id",
+    "provider_id",
+    "model_id",
+    "name",
+    "context_window",
+    "max_output_tokens",
+    "reasoning_levels_json",
+    "input_json",
+    "revision",
+    "created_at",
+    "updated_at",
+  ]);
+  const [foreign] = h.sql("PRAGMA foreign_key_list(models_model)");
+  assert.equal(foreign?.table, "models_provider");
+  assert.equal(foreign?.on_delete, "CASCADE");
+  const unique = h.sql("PRAGMA index_list(models_model)").filter((index) => index.unique === 1);
+  const indexed = unique.map((index) => h.sql(`PRAGMA index_info(${String(index.name)})`).map((c) => c.name));
+  assert.ok(indexed.some((names) => names.join(",") === "provider_id,model_id"));
+});
+
+test("an API key never appears in results, notifications or rows", async (t) => {
+  const h = await mount(t);
+  const provider = await h.models.createProvider({
+    name: "One",
+    protocol: "openai-completions",
+    baseUrl: BASE,
+    apiKey: `  ${KEY}  `,
+  });
+  assert.deepEqual(provider.apiKey, { set: true, hint: "cdef" });
+  assert.deepEqual(provider.models, []);
+  const [row] = h.sql("SELECT * FROM models_provider");
+  assert.ok(row !== undefined);
+  // The key is saved trimmed, under the credential id of the row.
+  assert.equal(h.credentials.saved.get(String(row.credential_id)), KEY);
+  const visible = JSON.stringify([provider, h.models.listProviders(), h.trace, row, h.log]);
+  assert.ok(!visible.includes(KEY));
+  assert.deepEqual(notified(h.trace), ["modelProvider/updated"]);
+
+  const short = await h.models.createProvider({
+    name: "Short",
+    protocol: "openai-completions",
+    baseUrl: BASE,
+    apiKey: "short-key-15chr",
+  });
+  assert.deepEqual(short.apiKey, { set: true, hint: null });
+  const none = await h.models.createProvider({ name: "None", protocol: "openai-completions", baseUrl: BASE });
+  assert.deepEqual(none.apiKey, { set: false, hint: null });
+  assert.deepEqual(none.headers, {});
+  assert.equal(none.compat, null);
+});
+
+test("a key that cannot be saved fails the creation and leaves no row", async (t) => {
+  const h = await mount(t);
+  h.credentials.fail.set = new SokamiError("platform.encryption_unavailable", "no encryption");
+  await assert.rejects(
+    h.models.createProvider({ name: "One", protocol: "openai-completions", baseUrl: BASE, apiKey: KEY }),
+    rejectsWith("platform.encryption_unavailable"),
+  );
+  assert.deepEqual(h.models.listProviders(), []);
+  assert.deepEqual(notified(h.trace), []);
+});
+
+test("providers and models are listed in the order they were added", async (t) => {
+  const h = await mount(t);
+  const names = ["a", "b", "c", "d", "e"];
+  const created: ModelProvider[] = [];
+  for (const name of names) {
+    created.push(await h.models.createProvider({ name, protocol: "openai-completions", baseUrl: BASE }));
+  }
+  assert.deepEqual(
+    h.models.listProviders().map((provider) => provider.name),
+    names,
+  );
+  const first = created[0];
+  assert.ok(first !== undefined);
+  for (const name of ["z", "y", "x"]) h.models.createModel({ providerId: first.id, modelId: name });
+  // The same time for all: the id decides.
+  h.exec("UPDATE models_model SET created_at = 5");
+  const ids = h.sql("SELECT id FROM models_model ORDER BY id").map((row) => row.id);
+  assert.deepEqual(
+    h.models.getProvider(first.id)?.models.map((model) => model.id),
+    ids,
+  );
+});
+
+test("a stale revision is a conflict that carries the current one", async (t) => {
+  const h = await mount(t);
+  const { provider, model } = await providerWithModel(h, undefined);
+  const renamed = await h.models.updateProvider(provider.id, { name: "Two" }, "1");
+  assert.equal(renamed.revision, "2");
+  assert.equal(renamed.models.length, 1);
+  await assert.rejects(
+    h.models.updateProvider(provider.id, { name: "Three" }, "1"),
+    rejectsWith("model_provider.conflict", { revision: "2" }),
+  );
+  const missing = newId("mpr");
+  await assert.rejects(
+    h.models.updateProvider(missing, {}, "1"),
+    rejectsWith("model_provider.not_found", { providerId: missing }),
+  );
+  await assert.rejects(h.models.deleteProvider(missing), rejectsWith("model_provider.not_found"));
+
+  assert.equal(h.models.updateModel(model.id, { name: "M" }, "1").revision, "2");
+  assert.throws(
+    () => h.models.updateModel(model.id, { name: "N" }, "1"),
+    rejectsWith("model.conflict", { revision: "2" }),
+  );
+  const gone = newId("mdl");
+  assert.throws(() => h.models.updateModel(gone, {}, "1"), rejectsWith("model.not_found", { modelId: gone }));
+  assert.throws(() => h.models.deleteModel(gone), rejectsWith("model.not_found", { modelId: gone }));
+});
+
+test("a provider has each model name once", async (t) => {
+  const h = await mount(t);
+  const { provider, model } = await providerWithModel(h, undefined);
+  assert.throws(
+    () => h.models.createModel({ providerId: provider.id, modelId: " m-1 " }),
+    rejectsWith("model.duplicate", { modelId: model.id }),
+  );
+  const second = h.models.createModel({ providerId: provider.id, modelId: "m-2" });
+  assert.throws(
+    () => h.models.updateModel(second.id, { modelId: "m-1" }, "1"),
+    rejectsWith("model.duplicate", { modelId: model.id }),
+  );
+  // Its own name is not a duplicate.
+  assert.equal(h.models.updateModel(second.id, { modelId: "m-2", name: "Two" }, "1").name, "Two");
+  const missing = newId("mpr");
+  assert.throws(
+    () => h.models.createModel({ providerId: missing, modelId: "m" }),
+    rejectsWith("model.provider_not_found", { providerId: missing }),
+  );
+  // Another provider may have the same name.
+  const other = await h.models.createProvider({ name: "Other", protocol: "openai-completions", baseUrl: BASE });
+  assert.equal(h.models.createModel({ providerId: other.id, modelId: "m-1" }).modelId, "m-1");
+});
+
+test("capacity left out comes from the adapter's catalogue, or from conservative defaults", async (t) => {
+  const h = await mount(t);
+  const provider = await h.models.createProvider({ name: "One", protocol: "openai-completions", baseUrl: BASE });
+  const plain = h.models.createModel({ providerId: provider.id, modelId: "plain" });
+  assert.deepEqual(
+    [plain.name, plain.contextWindow, plain.maxOutputTokens, plain.reasoningLevels, plain.input],
+    ["plain", 128000, 8192, [], ["text"]],
+  );
+  // Given a small window, the filled-in output limit gives way.
+  const small = h.models.createModel({ providerId: provider.id, modelId: "small", contextWindow: 4096 });
+  assert.deepEqual([small.contextWindow, small.maxOutputTokens], [4096, 4096]);
+  // Given a large output limit, the filled-in window gives way.
+  const large = h.models.createModel({ providerId: provider.id, modelId: "large", maxOutputTokens: 200000 });
+  assert.deepEqual([large.contextWindow, large.maxOutputTokens], [200000, 200000]);
+
+  const seen: unknown[] = [];
+  h.models.registerAdapter(
+    fakeAdapter({
+      describeModel: (endpoint, modelId) => {
+        seen.push([endpoint, modelId]);
+        return { contextWindow: 1000000, maxOutputTokens: 64000, reasoningLevels: ["high"], input: ["text", "image"] };
+      },
+    }),
+  );
+  const known = h.models.createModel({ providerId: provider.id, modelId: "known", input: ["text"] });
+  assert.deepEqual(
+    [known.contextWindow, known.maxOutputTokens, known.reasoningLevels, known.input],
+    [1000000, 64000, ["high"], ["text"]],
+  );
+  assert.deepEqual(seen, [[{ protocol: "openai-completions", baseUrl: BASE }, "known"]]);
+
+  // An update that changes one of the two is checked against the other.
+  assert.throws(
+    () => h.models.updateModel(small.id, { maxOutputTokens: 5000 }, "1"),
+    rejectsWith("model.invalid_capacity", { contextWindow: 4096, maxOutputTokens: 5000 }),
+  );
+  assert.throws(
+    () => h.models.updateModel(small.id, { contextWindow: 100 }, "1"),
+    rejectsWith("model.invalid_capacity", { contextWindow: 100, maxOutputTokens: 4096 }),
+  );
+  assert.equal(h.models.getModel(small.id)?.revision, "1");
+  const both = h.models.updateModel(small.id, { contextWindow: 100, maxOutputTokens: 100 }, "1");
+  assert.deepEqual([both.contextWindow, both.maxOutputTokens], [100, 100]);
+});
+
+test("deleting a model clears the default model that pointed at it", async (t) => {
+  const h = await mount(t);
+  const { provider, model } = await providerWithModel(h, undefined);
+  const other = h.models.createModel({ providerId: provider.id, modelId: "m-2" });
+  h.settings.values.set("models.defaultModel", model.id);
+  h.trace.length = 0;
+  h.models.deleteModel(other.id);
+  assert.deepEqual(h.trace, [{ notify: "model/removed", payload: { modelId: other.id, providerId: provider.id } }]);
+  h.trace.length = 0;
+  h.models.deleteModel(model.id);
+  assert.deepEqual(h.trace, [
+    { notify: "model/removed", payload: { modelId: model.id, providerId: provider.id } },
+    { setting: "models.defaultModel", value: null },
+  ]);
+  assert.equal(h.models.getModel(model.id), undefined);
+});
+
+test("deleting a provider deletes the credential first, then the rows, then notifies", async (t) => {
+  const h = await mount(t);
+  const { provider, model } = await providerWithModel(h);
+  const second = h.models.createModel({ providerId: provider.id, modelId: "m-2" });
+  const [row] = h.sql("SELECT credential_id FROM models_provider");
+  const credentialId = String(row?.credential_id);
+  h.settings.values.set("models.defaultModel", second.id);
+
+  h.credentials.fail.delete = new SokamiError("credential.delete_failed", "locked");
+  h.trace.length = 0;
+  await assert.rejects(h.models.deleteProvider(provider.id), rejectsWith("credential.delete_failed"));
+  // Nothing changed.
+  assert.equal(h.models.getProvider(provider.id)?.models.length, 2);
+  assert.ok(h.credentials.saved.has(credentialId));
+  assert.deepEqual(notified(h.trace), []);
+
+  // A model added while the credential is being deleted goes with the provider.
+  let release: (() => void) | undefined;
+  h.credentials.hold = new Promise((resolve) => {
+    release = resolve;
+  });
+  h.trace.length = 0;
+  const deleting = h.models.deleteProvider(provider.id);
+  await settle();
+  const late = h.models.createModel({ providerId: provider.id, modelId: "late" });
+  h.trace.length = 0;
+  release?.();
+  await deleting;
+  assert.deepEqual(h.trace, [
+    { notify: "model/removed", payload: { modelId: model.id, providerId: provider.id } },
+    { notify: "model/removed", payload: { modelId: second.id, providerId: provider.id } },
+    { notify: "model/removed", payload: { modelId: late.id, providerId: provider.id } },
+    { notify: "modelProvider/removed", payload: { providerId: provider.id } },
+    { setting: "models.defaultModel", value: null },
+  ]);
+  assert.equal(h.credentials.saved.size, 0);
+  assert.deepEqual(h.sql("SELECT id FROM models_model"), []);
+  assert.deepEqual(h.models.listProviders(), []);
+});
+
+test("replacing a key writes a new credential and deletes the old one afterwards", async (t) => {
+  const h = await mount(t);
+  const { provider } = await providerWithModel(h);
+  const before = String(h.sql("SELECT credential_id FROM models_provider")[0]?.credential_id);
+  const next = "sk-next-0123456789uvwxyz";
+  h.trace.length = 0;
+  const updated = await h.models.updateProvider(provider.id, { apiKey: next, baseUrl: "https://b.example/v1" }, "1");
+  const after = String(h.sql("SELECT credential_id FROM models_provider")[0]?.credential_id);
+  assert.notEqual(after, before);
+  assert.deepEqual([...h.credentials.saved], [[after, next]]);
+  assert.deepEqual(updated.apiKey, { set: true, hint: "wxyz" });
+  assert.equal(updated.baseUrl, "https://b.example/v1");
+  assert.deepEqual(h.trace, [
+    { credential: "set", id: after },
+    { notify: "modelProvider/updated", payload: { provider: updated } },
+    { credential: "delete", id: before },
+  ]);
+  assert.ok(!JSON.stringify(h.trace).includes(next));
+
+  // The old credential cannot be deleted: the change stands, with a warning.
+  h.credentials.fail.delete = new SokamiError("credential.delete_failed", "locked");
+  const again = await h.models.updateProvider(provider.id, { apiKey: KEY }, "2");
+  assert.equal(again.revision, "3");
+  assert.deepEqual(
+    h.log.map((line) => [line.level, line.msg, line.fields]),
+    [["warn", "stale credential not deleted", { credentialId: after, code: "credential.delete_failed" }]],
+  );
+});
+
+test("a key that cannot be written leaves the row and the old key as they were", async (t) => {
+  const h = await mount(t);
+  const { provider } = await providerWithModel(h);
+  const before = h.sql("SELECT * FROM models_provider");
+  h.credentials.fail.set = new SokamiError("credential.write_failed", "disk full");
+  h.trace.length = 0;
+  await assert.rejects(
+    h.models.updateProvider(provider.id, { apiKey: "sk-next-0123456789uvwxyz", name: "X" }, "1"),
+    rejectsWith("credential.write_failed"),
+  );
+  assert.deepEqual(h.sql("SELECT * FROM models_provider"), before);
+  assert.deepEqual([...h.credentials.saved.values()], [KEY]);
+  assert.deepEqual(notified(h.trace), []);
+});
+
+test("a row that cannot be written takes the new credential with it", async (t) => {
+  const h = await mount(t);
+  const { provider } = await providerWithModel(h);
+  const before = h.sql("SELECT * FROM models_provider");
+  h.exec("CREATE TRIGGER models_test_block BEFORE UPDATE ON models_provider BEGIN SELECT RAISE(ABORT, 'blocked'); END");
+  h.trace.length = 0;
+  await assert.rejects(h.models.updateProvider(provider.id, { apiKey: "sk-next-0123456789uvwxyz" }, "1"), /blocked/);
+  assert.deepEqual(h.sql("SELECT * FROM models_provider"), before);
+  // The old key is still the only one.
+  assert.deepEqual([...h.credentials.saved], [[String(before[0]?.credential_id), KEY]]);
+  assert.deepEqual(notified(h.trace), []);
+});
+
+test("clearing a key deletes the credential before the row changes", async (t) => {
+  const h = await mount(t);
+  const { provider } = await providerWithModel(h);
+  const credentialId = String(h.sql("SELECT credential_id FROM models_provider")[0]?.credential_id);
+  h.credentials.fail.delete = new SokamiError("credential.delete_failed", "locked");
+  await assert.rejects(
+    h.models.updateProvider(provider.id, { apiKey: null }, "1"),
+    rejectsWith("credential.delete_failed"),
+  );
+  assert.deepEqual(h.models.getProvider(provider.id)?.apiKey, { set: true, hint: "cdef" });
+
+  h.trace.length = 0;
+  const cleared = await h.models.updateProvider(provider.id, { apiKey: null }, "1");
+  assert.deepEqual(cleared.apiKey, { set: false, hint: null });
+  assert.deepEqual(h.trace, [
+    { credential: "delete", id: credentialId },
+    { notify: "modelProvider/updated", payload: { provider: cleared } },
+  ]);
+  assert.deepEqual(h.sql("SELECT credential_id, key_hint FROM models_provider"), [
+    { credential_id: null, key_hint: null },
+  ]);
+  // Clearing what is not there touches no credential.
+  h.trace.length = 0;
+  await h.models.updateProvider(provider.id, { apiKey: null }, "2");
+  assert.deepEqual(notified(h.trace), ["modelProvider/updated"]);
+  assert.equal(h.trace.length, 1);
+});
+
+test("updates and deletions of one provider run one at a time", async (t) => {
+  const h = await mount(t);
+  const { provider } = await providerWithModel(h);
+  const other = await h.models.createProvider({ name: "Other", protocol: "openai-completions", baseUrl: BASE });
+  let release: (() => void) | undefined;
+  h.credentials.hold = new Promise((resolve) => {
+    release = resolve;
+  });
+  const first = h.models.updateProvider(provider.id, { apiKey: "sk-next-0123456789uvwxyz" }, "1");
+  // Arrives while the first waits for the credential: it must not see revision 1 as current.
+  const second = h.models.updateProvider(provider.id, { name: "Late" }, "1");
+  const removal = h.models.deleteProvider(provider.id);
+  const settled: string[] = [];
+  void first.then(() => settled.push("first"));
+  void second.catch(() => settled.push("second"));
+  void removal.then(() => settled.push("removal"));
+  await settle();
+  // Another provider does not wait.
+  assert.equal((await h.models.updateProvider(other.id, { name: "Other 2" }, "1")).name, "Other 2");
+  assert.deepEqual(settled, []);
+  assert.equal(h.models.getProvider(provider.id)?.revision, "1");
+  release?.();
+  h.credentials.hold = undefined;
+  assert.equal((await first).revision, "2");
+  await assert.rejects(second, rejectsWith("model_provider.conflict", { revision: "2" }));
+  await removal;
+  assert.deepEqual(settled, ["first", "second", "removal"]);
+  assert.equal(h.models.getProvider(provider.id), undefined);
+  assert.equal(h.credentials.saved.size, 0);
+});
+
+test("a protocol has one adapter, and it goes with the plugin that registered it", async (t) => {
+  const h = await mount(t);
+  const undo = h.models.registerAdapter(fakeAdapter());
+  assert.throws(() => h.models.registerAdapter(fakeAdapter()), /already has the adapter "fake"/);
+  undo();
+  h.models.registerAdapter(fakeAdapter());
+});
+
+test("stream ends as unavailable without a model, a provider's adapter, or a supported reasoning level", async (t) => {
+  const h = await mount(t);
+  const { model } = await providerWithModel(h);
+  const missing = endOf(await collect(h.models.stream(request(newId("mdl")), new AbortController().signal)));
+  assert.deepEqual(missing, {
+    blocks: [],
+    outcome: "failed",
+    error: { code: "model.unavailable", message: "Model, provider or protocol adapter is not available" },
+  });
+  const noAdapter = endOf(await collect(h.models.stream(request(model.id), new AbortController().signal)));
+  assert.equal(noAdapter.error?.code, "model.unavailable");
+
+  const adapter = fakeAdapter();
+  h.models.registerAdapter(adapter);
+  const unsupported = await collect(
+    h.models.stream({ ...request(model.id), reasoning: "high" }, new AbortController().signal),
+  );
+  assert.equal(endOf(unsupported).error?.code, "model.invalid_request");
+  assert.equal(unsupported.length, 1);
+  assert.equal(adapter.calls.length, 0);
+});
+
+test("stream hands the adapter the endpoint, the model and the request, and forwards its events", async (t) => {
+  const h = await mount(t);
+  const provider = await h.models.createProvider({
+    name: "One",
+    protocol: "anthropic-messages",
+    baseUrl: BASE,
+    apiKey: KEY,
+    headers: { "X-Team": "blue" },
+    compat: { quirk: true },
+  });
+  const adapter = fakeAdapter();
+  h.models.registerAdapter(adapter);
+  const model = h.models.createModel({ providerId: provider.id, modelId: "m-1" });
+  const events = await collect(
+    h.models.stream({ ...request(model.id), reasoning: "low", maxOutputTokens: 99 }, new AbortController().signal),
+  );
+  assert.deepEqual(
+    events.map((event) => event.type),
+    ["start", "text.delta", "block.end", "end"],
+  );
+  assert.deepEqual(endOf(events), COMPLETED);
+  assert.deepEqual(adapter.calls, [
+    {
+      endpoint: {
+        providerId: provider.id,
+        protocol: "anthropic-messages",
+        baseUrl: BASE,
+        apiKey: KEY,
+        headers: { "X-Team": "blue" },
+        compat: { quirk: true },
+      },
+      model: {
+        modelId: "m-1",
+        contextWindow: 200000,
+        maxOutputTokens: 8192,
+        reasoningLevels: ["low", "high"],
+        input: ["text"],
+      },
+      request: {
+        system: "be brief",
+        messages: [{ role: "user", text: "hello" }],
+        reasoning: "low",
+        maxOutputTokens: 99,
+      },
+    },
+  ]);
+});
+
+test("a request under way keeps the configuration it started with", async (t) => {
+  const h = await mount(t);
+  const { provider, model } = await providerWithModel(h);
+  const adapter = fakeAdapter();
+  h.models.registerAdapter(adapter);
+  const stream = h.models.stream(request(model.id), new AbortController().signal);
+  // Changed and deleted after the call, before the first event is read.
+  await h.models.updateProvider(provider.id, { baseUrl: "https://other.example/v1" }, "1");
+  const pending = collect(stream);
+  assert.equal(endOf(await pending).outcome, "completed");
+  assert.equal(adapter.calls[0]?.endpoint.baseUrl, BASE);
+});
+
+test("a key that cannot be read ends the stream before the adapter is called", async (t) => {
+  const h = await mount(t);
+  const { model } = await providerWithModel(h);
+  const adapter = fakeAdapter();
+  h.models.registerAdapter(adapter);
+  h.credentials.fail.get = new SokamiError("credential.read_failed", "cannot read the credential");
+  const output = endOf(await collect(h.models.stream(request(model.id), new AbortController().signal)));
+  assert.deepEqual(output.error, {
+    code: "model.credential_unavailable",
+    message: "Stored API key could not be read",
+    rawMessage: "credential.read_failed: cannot read the credential",
+  });
+  assert.equal(adapter.calls.length, 0);
+});
+
+test("an adapter that throws or stops without an end gets one, with the key replaced", async (t) => {
+  const h = await mount(t);
+  const provider = await h.models.createProvider({
+    name: "One",
+    protocol: "openai-completions",
+    baseUrl: BASE,
+    apiKey: KEY,
+    headers: { "X-Secret-Route": "route-value-12345" },
+  });
+  const model = h.models.createModel({ providerId: provider.id, modelId: "m-1" });
+  let mode: "throws" | "stops" | "reports" | "refuses" = "throws";
+  h.models.registerAdapter(
+    fakeAdapter({
+      stream(_call, _signal) {
+        if (mode === "refuses") throw new Error(`cannot start with ${KEY}`);
+        return (async function* run(): AsyncGenerator<ModelStreamEvent> {
+          yield { type: "start" };
+          yield { type: "text.delta", index: 0, text: "par" };
+          yield { type: "text.delta", index: 0, text: "tial" };
+          if (mode === "throws") throw new Error(`401 for ${KEY} via route-value-12345`);
+          if (mode === "reports") {
+            yield {
+              type: "end",
+              output: {
+                blocks: [],
+                outcome: "failed",
+                error: { code: "model.unauthorized", message: "Provider rejected the credentials", rawMessage: KEY },
+              },
+            };
+          }
+        })();
+      },
+    }),
+  );
+  const signal = new AbortController().signal;
+
+  const thrown = endOf(await collect(h.models.stream(request(model.id), signal)));
+  assert.deepEqual(thrown, {
+    blocks: [{ type: "text", text: "partial" }],
+    outcome: "failed",
+    error: {
+      code: "model.unknown",
+      message: "Model request failed",
+      rawMessage: "401 for [REDACTED] via [REDACTED]",
+    },
+  });
+
+  mode = "stops";
+  const stopped = endOf(await collect(h.models.stream(request(model.id), signal)));
+  assert.equal(stopped.error?.rawMessage, "adapter stream ended without an end event");
+  assert.deepEqual(stopped.blocks, [{ type: "text", text: "partial" }]);
+
+  mode = "reports";
+  const reported = endOf(await collect(h.models.stream(request(model.id), signal)));
+  assert.deepEqual(reported.error, {
+    code: "model.unauthorized",
+    message: "Provider rejected the credentials",
+    rawMessage: "[REDACTED]",
+  });
+
+  mode = "refuses";
+  const refused = endOf(await collect(h.models.stream(request(model.id), signal)));
+  assert.equal(refused.error?.rawMessage, "cannot start with [REDACTED]");
+
+  // Three failures of the adapter itself were logged; the classified one was not.
+  assert.deepEqual(
+    h.log.map((line) => [line.level, line.msg, line.fields?.adapter]),
+    [
+      ["error", "model adapter failed", "fake"],
+      ["error", "model adapter failed", "fake"],
+      ["error", "model adapter failed", "fake"],
+    ],
+  );
+  const logged = JSON.stringify(h.log);
+  assert.ok(!logged.includes(KEY) && !logged.includes("route-value-12345"));
+  assert.ok(logged.includes("[REDACTED]"));
+});
+
+test("an aborted stream ends as interrupted with what was received", async (t) => {
+  const h = await mount(t);
+  const { model } = await providerWithModel(h);
+  /** The signal of every call of the adapter. */
+  const signals: AbortSignal[] = [];
+  let polite = true;
+  h.models.registerAdapter(
+    fakeAdapter({
+      async *stream(_call, signal) {
+        signals.push(signal);
+        yield { type: "start" };
+        yield { type: "thinking.delta", index: 0, text: "hm" };
+        yield { type: "block.end", index: 0, block: { type: "thinking", text: "hm", durationMs: 3 } };
+        yield { type: "text.delta", index: 1, text: "so" };
+        await aborted(signal);
+        if (polite) {
+          yield { type: "end", output: { blocks: [{ type: "text", text: "from adapter" }], outcome: "interrupted" } };
+        } else {
+          throw new DOMException("aborted", "AbortError");
+        }
+      },
+    }),
+  );
+  const run = async (): Promise<AssistantOutput> => {
+    const controller = new AbortController();
+    const events: ModelStreamEvent[] = [];
+    for await (const event of h.models.stream(request(model.id), controller.signal)) {
+      events.push(event);
+      if (event.type === "text.delta") controller.abort();
+    }
+    return endOf(events);
+  };
+  // The adapter's own end is forwarded as it is.
+  assert.deepEqual(await run(), { blocks: [{ type: "text", text: "from adapter" }], outcome: "interrupted" });
+  assert.equal(signals.at(-1)?.aborted, true);
+  // An adapter that throws on abort: the plugin gives the end, with the blocks it saw.
+  polite = false;
+  assert.deepEqual(await run(), {
+    blocks: [
+      { type: "thinking", text: "hm", durationMs: 3 },
+      { type: "text", text: "so" },
+    ],
+    outcome: "interrupted",
+  });
+  assert.equal(h.log.length, 0);
+
+  // Already aborted: the adapter is not called.
+  const before = AbortSignal.abort();
+  const calls = signals.length;
+  assert.deepEqual(endOf(await collect(h.models.stream(request(model.id), before))), {
+    blocks: [],
+    outcome: "interrupted",
+  });
+  assert.equal(signals.length, calls);
+
+  // Stopping the iteration early aborts the adapter.
+  for await (const event of h.models.stream(request(model.id), new AbortController().signal)) {
+    if (event.type === "start") break;
+  }
+  await settle();
+  assert.equal(signals.at(-1)?.aborted, true);
+});
+
+test("a silent stream times out, and an adapter that ignores the abort is left behind", async (t) => {
+  const h = await mount(t, { streamIdleTimeoutMs: 1000, abortGraceMs: 200 });
+  const { model } = await providerWithModel(h);
+  let behaviour: "ends" | "ignores" = "ends";
+  let adapterSignal: AbortSignal | undefined;
+  h.models.registerAdapter(
+    fakeAdapter({
+      async *stream(_call, signal) {
+        adapterSignal = signal;
+        yield { type: "start" };
+        yield { type: "text.delta", index: 0, text: "slow" };
+        if (behaviour === "ignores") await new Promise(() => {});
+        await aborted(signal);
+        yield { type: "end", output: { blocks: [{ type: "text", text: "slow" }], outcome: "interrupted" } };
+      },
+    }),
+  );
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+
+  let pending = collect(h.models.stream(request(model.id), new AbortController().signal));
+  await settle();
+  t.mock.timers.tick(999);
+  await settle();
+  assert.equal(adapterSignal?.aborted, false);
+  t.mock.timers.tick(1);
+  await settle();
+  // The adapter answered the abort with `interrupted`; who stopped it makes it a timeout.
+  assert.deepEqual(endOf(await pending), {
+    blocks: [{ type: "text", text: "slow" }],
+    outcome: "failed",
+    error: { code: "model.timeout", message: "Provider did not respond in time" },
+  });
+
+  behaviour = "ignores";
+  pending = collect(h.models.stream(request(model.id), new AbortController().signal));
+  await settle();
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(adapterSignal?.aborted, true);
+  let done = false;
+  void pending.then(() => {
+    done = true;
+  });
+  t.mock.timers.tick(199);
+  await settle();
+  assert.equal(done, false);
+  t.mock.timers.tick(1);
+  assert.deepEqual(endOf(await pending), {
+    blocks: [{ type: "text", text: "slow" }],
+    outcome: "failed",
+    error: { code: "model.timeout", message: "Provider did not respond in time" },
+  });
+
+  // The same adapter, stopped by the caller: the stop does not hang either.
+  const controller = new AbortController();
+  pending = collect(h.models.stream(request(model.id), controller.signal));
+  await settle();
+  controller.abort();
+  await settle();
+  t.mock.timers.tick(200);
+  assert.deepEqual(endOf(await pending), { blocks: [{ type: "text", text: "slow" }], outcome: "interrupted" });
+});
+
+test("check sends a minimal request through the oldest model, or asks for the list", async (t) => {
+  const h = await mount(t);
+  const { provider } = await providerWithModel(h);
+  h.models.createModel({ providerId: provider.id, modelId: "m-2" });
+  let output: AssistantOutput = COMPLETED;
+  const adapter = fakeAdapter({
+    async *stream() {
+      yield { type: "start" };
+      yield { type: "end", output };
+    },
+  });
+  h.models.registerAdapter(adapter);
+  const draft = { providerId: provider.id, protocol: "openai-responses" as const, baseUrl: "https://draft.example/v1" };
+
+  const ok = await h.models.check(draft);
+  assert.equal(ok.type, "ok");
+  assert.ok(ok.type === "ok" && ok.via === "request" && Number.isInteger(ok.latencyMs) && ok.latencyMs >= 0);
+  assert.deepEqual(adapter.calls[0], {
+    endpoint: {
+      providerId: provider.id,
+      protocol: "openai-responses",
+      baseUrl: "https://draft.example/v1",
+      apiKey: KEY,
+      headers: {},
+      compat: null,
+    },
+    model: { modelId: "m-1", contextWindow: 128000, maxOutputTokens: 8192, reasoningLevels: [], input: ["text"] },
+    request: { system: "", messages: [{ role: "user", text: "ping" }], reasoning: "off", maxOutputTokens: 16 },
+  });
+
+  output = { blocks: [], outcome: "truncated" };
+  assert.equal((await h.models.check(draft)).type, "ok");
+  output = {
+    blocks: [],
+    outcome: "failed",
+    error: { code: "model.empty_response", message: "Provider returned no content" },
+  };
+  assert.equal((await h.models.check(draft)).type, "ok");
+  output = {
+    blocks: [],
+    outcome: "failed",
+    error: { code: "model.unauthorized", message: "Provider rejected the credentials", rawMessage: `bad ${KEY}` },
+  };
+  assert.deepEqual(await h.models.check(draft), {
+    type: "failed",
+    error: { code: "model.unauthorized", message: "Provider rejected the credentials", rawMessage: "bad [REDACTED]" },
+  });
+
+  // A draft that is not saved, and a saved provider without models: the list.
+  const unsaved = await h.models.check({ protocol: "openai-completions", baseUrl: BASE, apiKey: ` ${KEY} ` });
+  assert.ok(unsaved.type === "ok" && unsaved.via === "list");
+  assert.deepEqual(adapter.lists[0], {
+    providerId: null,
+    protocol: "openai-completions",
+    baseUrl: BASE,
+    apiKey: KEY,
+    headers: {},
+    compat: null,
+  });
+  const empty = await h.models.createProvider({ name: "Empty", protocol: "openai-completions", baseUrl: BASE });
+  const viaList = await h.models.check({ providerId: empty.id, protocol: "openai-completions", baseUrl: BASE });
+  assert.ok(viaList.type === "ok" && viaList.via === "list");
+
+  const missing = newId("mpr");
+  await assert.rejects(
+    h.models.check({ providerId: missing, protocol: "openai-completions", baseUrl: BASE }),
+    rejectsWith("model_provider.not_found", { providerId: missing }),
+  );
+});
+
+test("an endpoint takes the draft's fields when given and the saved ones when left out", async (t) => {
+  const h = await mount(t);
+  const provider = await h.models.createProvider({
+    name: "One",
+    protocol: "openai-completions",
+    baseUrl: BASE,
+    apiKey: KEY,
+    headers: { "X-Saved": "1" },
+    compat: { saved: true },
+  });
+  const adapter = fakeAdapter();
+  h.models.registerAdapter(adapter);
+  const base = { providerId: provider.id, protocol: "openai-completions" as const, baseUrl: BASE };
+  await h.models.listRemoteModels(base);
+  await h.models.listRemoteModels({ ...base, apiKey: null, headers: { "X-Draft": "2" }, compat: null });
+  await h.models.listRemoteModels({ ...base, apiKey: "sk-draft-0123456789", compat: { draft: 1 } });
+  assert.deepEqual(
+    adapter.lists.map((endpoint) => [endpoint.apiKey, endpoint.headers, endpoint.compat]),
+    [
+      [KEY, { "X-Saved": "1" }, { saved: true }],
+      [undefined, { "X-Draft": "2" }, null],
+      ["sk-draft-0123456789", { "X-Saved": "1" }, { draft: 1 }],
+    ],
+  );
+  // Only the first one read the saved key.
+  assert.equal(h.trace.filter((entry) => JSON.stringify(entry).includes('"credential":"get"')).length, 1);
+});
+
+test("failures of check and listRemoteModels are results, not exceptions", async (t) => {
+  const h = await mount(t);
+  const { provider } = await providerWithModel(h);
+  const draft = { providerId: provider.id, protocol: "openai-completions" as const, baseUrl: BASE };
+  // No adapter.
+  const unavailable = {
+    type: "failed",
+    error: { code: "model.unavailable", message: "Model, provider or protocol adapter is not available" },
+  };
+  assert.deepEqual(await h.models.check(draft), unavailable);
+  assert.deepEqual(await h.models.listRemoteModels(draft), unavailable);
+
+  let failure: unknown = new SokamiError("model.unauthorized", "Provider rejected the credentials", {
+    details: { rawMessage: `401 with ${KEY}` },
+  });
+  const adapter = fakeAdapter({ listRemoteModels: () => Promise.reject(failure) });
+  h.models.registerAdapter(adapter);
+
+  // The key cannot be read: nothing is sent.
+  h.credentials.fail.get = new SokamiError("credential.not_found", "the credential does not exist");
+  assert.deepEqual(await h.models.listRemoteModels(draft), {
+    type: "failed",
+    error: {
+      code: "model.credential_unavailable",
+      message: "Stored API key could not be read",
+      rawMessage: "credential.not_found: the credential does not exist",
+    },
+  });
+  h.credentials.fail.get = new SokamiError("credential.read_failed", "cannot read the credential");
+  assert.equal((await h.models.check(draft)).type, "failed");
+  assert.equal(adapter.lists.length + adapter.calls.length, 0);
+
+  assert.deepEqual(await h.models.listRemoteModels(draft), {
+    type: "failed",
+    error: {
+      code: "model.unauthorized",
+      message: "Provider rejected the credentials",
+      rawMessage: "401 with [REDACTED]",
+    },
+  });
+  assert.equal(h.log.length, 0);
+
+  failure = new TypeError(`fetch failed for ${KEY}`);
+  assert.deepEqual(await h.models.listRemoteModels(draft), {
+    type: "failed",
+    error: { code: "model.unknown", message: "Model request failed", rawMessage: "fetch failed for [REDACTED]" },
+  });
+  assert.deepEqual(
+    h.log.map((line) => [line.level, line.msg, line.fields?.adapter]),
+    [["error", "model adapter failed", "fake"]],
+  );
+  assert.ok(!JSON.stringify(h.log).includes(KEY));
+
+  // A SokamiError that is not a classification is an unknown failure too.
+  failure = new SokamiError("something.else", "odd");
+  const odd = await h.models.listRemoteModels(draft);
+  assert.ok(odd.type === "failed" && odd.error.code === "model.unknown");
+});
+
+test("listRemoteModels fills in the capacity, keeps the order and marks what is added", async (t) => {
+  const h = await mount(t);
+  const { provider } = await providerWithModel(h, undefined);
+  h.models.registerAdapter(
+    fakeAdapter({
+      listRemoteModels: async () => [
+        { modelId: "z-new" },
+        { modelId: "m-1", name: "Model One", contextWindow: 4096 },
+        { modelId: "big-out", maxOutputTokens: 500000 },
+        { modelId: "both", contextWindow: 1000, maxOutputTokens: 2000 },
+      ],
+    }),
+  );
+  const draft = { providerId: provider.id, protocol: "openai-completions" as const, baseUrl: BASE };
+  const levels = ["low", "high"];
+  assert.deepEqual(await h.models.listRemoteModels(draft), {
+    type: "ok",
+    models: [
+      {
+        modelId: "z-new",
+        name: "z-new",
+        contextWindow: 200000,
+        maxOutputTokens: 8192,
+        reasoningLevels: levels,
+        input: ["text"],
+        added: false,
+      },
+      {
+        modelId: "m-1",
+        name: "Model One",
+        contextWindow: 4096,
+        maxOutputTokens: 4096,
+        reasoningLevels: levels,
+        input: ["text"],
+        added: true,
+      },
+      {
+        modelId: "big-out",
+        name: "big-out",
+        contextWindow: 500000,
+        maxOutputTokens: 500000,
+        reasoningLevels: levels,
+        input: ["text"],
+        added: false,
+      },
+      {
+        modelId: "both",
+        name: "both",
+        contextWindow: 1000,
+        maxOutputTokens: 1000,
+        reasoningLevels: levels,
+        input: ["text"],
+        added: false,
+      },
+    ],
+  });
+  // Without a provider nothing is added, and every listed model can be created as it is.
+  const unsaved = await h.models.listRemoteModels({ protocol: "openai-completions", baseUrl: BASE });
+  assert.ok(unsaved.type === "ok" && unsaved.models.every((model) => !model.added));
+  assert.deepEqual(h.sql("SELECT COUNT(*) AS n FROM models_model"), [{ n: 1 }]);
+});
+
+test("check and listRemoteModels time out as a result and abort as an AbortError", async (t) => {
+  const h = await mount(t, { checkTimeoutMs: 2000, listTimeoutMs: 3000, abortGraceMs: 100 });
+  const { provider } = await providerWithModel(h);
+  const signals: AbortSignal[] = [];
+  h.models.registerAdapter(
+    fakeAdapter({
+      async *stream(_call, signal) {
+        signals.push(signal);
+        yield { type: "start" };
+        await aborted(signal);
+        yield { type: "end", output: { blocks: [], outcome: "interrupted" } };
+      },
+      listRemoteModels: (_endpoint, signal) => {
+        signals.push(signal);
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+      },
+    }),
+  );
+  const saved = { providerId: provider.id, protocol: "openai-completions" as const, baseUrl: BASE };
+  const unsaved = { protocol: "openai-completions" as const, baseUrl: BASE };
+  const timeout = { type: "failed", error: { code: "model.timeout", message: "Provider did not respond in time" } };
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+
+  const viaRequest = h.models.check(saved);
+  await settle();
+  t.mock.timers.tick(2000);
+  assert.deepEqual(await viaRequest, timeout);
+
+  const viaList = h.models.check(unsaved);
+  await settle();
+  t.mock.timers.tick(1999);
+  await settle();
+  assert.equal(signals.at(-1)?.aborted, false);
+  t.mock.timers.tick(1);
+  assert.deepEqual(await viaList, timeout);
+
+  const listing = h.models.listRemoteModels(unsaved);
+  await settle();
+  t.mock.timers.tick(2999);
+  await settle();
+  assert.equal(signals.at(-1)?.aborted, false);
+  t.mock.timers.tick(1);
+  assert.deepEqual(await listing, timeout);
+  assert.ok(signals.every((signal) => signal.aborted));
+  assert.equal(h.log.length, 0);
+
+  const isAbort = (thrown: unknown): boolean => thrown instanceof Error && thrown.name === "AbortError";
+  for (const start of [
+    (signal: AbortSignal) => h.models.check(saved, signal),
+    (signal: AbortSignal) => h.models.check(unsaved, signal),
+    (signal: AbortSignal) => h.models.listRemoteModels(unsaved, signal),
+    // The way the GUI's cancellation arrives.
+    (signal: AbortSignal) => Promise.resolve(h.call("modelProvider/check", unsaved, signal)),
+  ]) {
+    const controller = new AbortController();
+    const pending = start(controller.signal);
+    await settle();
+    controller.abort();
+    await assert.rejects(pending, isAbort);
+  }
+  await assert.rejects(h.models.check(unsaved, AbortSignal.abort()), isAbort);
+});

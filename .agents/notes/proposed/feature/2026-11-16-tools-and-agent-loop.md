@@ -445,4 +445,5 @@ interface QueuedMessage { id: QueuedMessageId; text: string; mode: "turn" | "ste
 - `turn/retry` 在含工具的轮次上不可用，失败之后要用户自己发一条消息才能继续，比一个按钮多一步。
 - 不属于工程的会话没有工具。
 - `callId` 在一个输出里是否总是唯一、非空，取决于各模型服务和 pi-ai 的各个协议实现，没有逐个核对；适配器兜底生成 ID 的规则因此是必需的。pi-ai 的 `pending`、`deferred` 两个结束原因的含义没有核对，`model-pi-ai` 实现工具之前要确认它们各自映射到哪个 `outcome`。
+- 工程里的 `.asar` 文件：Electron 内嵌的 Node 把这种路径当作归档，`read`、`list`、`write` 对它的结果与普通文件不同（[实测的行为](../../../../docs/testing.md#怎么跑)，是在 `ELECTRON_RUN_AS_NODE=1` 下测的，Host 所在的 `utilityProcess` 里没有单独测）。实现 `tool-files` 时先在 Host 进程里确认，再决定是否对 Host 进程关掉这项支持（`process.noAsar`）。
 - 有意放弃：持久 shell、后台进程、服务端工具、图片形式的工具结果、工具参数的改写、步骤级自动重试的设计。

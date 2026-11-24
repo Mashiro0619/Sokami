@@ -4,7 +4,7 @@ Host 的 SQLite 数据库：打开唯一的连接，执行各插件的迁移，�
 
 - 依赖的服务：`platform`（数据目录的路径）。
 - 使用者：`settings`、`projects`、`models`、`sessions`。
-- 跨插件的规则（一个库一个连接、表的归属与命名、SQL 只出现在拥有那张表的插件里、迁移只增不改、事务要小）在[存储](../../../docs/subsystems/storage.md#数据库)，本页不重复；这里是三个方法的精确语义、失败情况和它自己的数据。为什么在 Host 进程内同步读写，见 [SQLite 在 Host 进程内](../../../.agents/notes/proposed/architecture/2026-11-16-sqlite-in-host-process.md)。
+- 跨插件的规则（一个库一个连接、表的归属与命名、SQL 只出现在拥有那张表的插件里、迁移只增不改、事务要小）在[存储](../../../docs/subsystems/storage.md#数据库)，本页不重复；这里是三个方法的精确语义、失败情况和它自己的数据。为什么在 Host 进程内同步读写，见 [SQLite 在 Host 进程内](../../../.agents/notes/implemented/architecture/2026-11-16-sqlite-in-host-process.md)。
 
 ## 服务
 

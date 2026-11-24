@@ -9,7 +9,8 @@ import type { Dictionary, I18n, MessageKey } from "./index.ts";
 import * as i18n from "./index.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 
-declare module "./types.ts" {
+// Through the package entry, like every plugin's dictionary: one way into `Messages` for the whole program.
+declare module "./index.ts" {
   interface Messages {
     demo: {
       "demo.title": string;

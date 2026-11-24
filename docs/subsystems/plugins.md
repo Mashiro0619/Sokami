@@ -3,7 +3,7 @@
 Sokami 的“万物皆插件”取自 DSH，底座也是同一个框架 Cordis（`@deepseek-ai/cordis`，精确锁定 4.1.0）。本页说明 Sokami 怎样用它：插件怎么划分、生命周期、服务、事件、配置、组合、装配的成败怎么判定、外部插件的信任模型。
 
 - Cordis 本身的概念，DSH 的[入门](../../.references/dsh/docs/cordis-primer.zh.md)和[七章教程](../../.references/dsh/docs/cordis-tutorial/index.zh.md)讲得最清楚，写第一个插件之前先读完。它们描述的是 DSH 仓库里的版本，可能领先于 4.1.0；行为以装进来的包自带的 `src/` 和本页为准。
-- 选用 Cordis 的理由和实测结果在[插件底座采用 Cordis](../../.agents/notes/proposed/architecture/2026-11-16-cordis-plugin-base.md)，分包的理由在 [Host 插件与 GUI 插件分包](../../.agents/notes/proposed/architecture/2026-11-16-host-and-gui-plugins.md)。
+- 选用 Cordis 的理由和实测结果在[插件底座采用 Cordis](../../.agents/notes/implemented/architecture/2026-11-16-cordis-plugin-base.md)，分包的理由在 [Host 插件与 GUI 插件分包](../../.agents/notes/implemented/architecture/2026-11-16-host-and-gui-plugins.md)。
 - 桌面界面特有的机制（插槽、store、命令、词典）在[桌面 GUI](desktop-gui.md)。每条规则的一句话版本在[插件规则](../../plugins/AGENTS.md)。
 
 ## 五个概念

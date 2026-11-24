@@ -1,0 +1,95 @@
+// The props of the registrations of the desktop plugin `conversation`, derived from the slot map and what they inject.
+
+import type { ItemId, ModelProviderId, ProjectId, SessionId, TurnId } from "@sokami/contracts";
+import type { CommandState } from "@sokami/desktop-commands";
+import type { ConnectionState } from "@sokami/desktop-connection";
+import type { ProjectsState } from "@sokami/desktop-projects";
+import type { CurrentState } from "@sokami/desktop-sessions";
+// Type only: brings in `workbench.main`.
+import type {} from "@sokami/desktop-shell";
+import type { SlotComponentProps } from "@sokami/desktop-slots";
+import type { Project } from "@sokami/host-projects/protocol";
+import type { SessionLimits, SessionSummary } from "@sokami/host-sessions/protocol";
+import type { Source } from "@sokami/store";
+import type { Outcome } from "./errors.ts";
+import type { TurnItems } from "./items-source.ts";
+import type { MAIN_CHILDREN } from "./slots.ts";
+import type { ConversationViewStore } from "./view-store.ts";
+
+/** The longest session title, as the Host limits it; the two ends disagreeing is a type error. */
+export const TITLE_MAX_LENGTH: SessionLimits["titleMaxLength"] = 100;
+
+/** What the main area is given. */
+export interface MainInjected {
+  sources: {
+    current: Source<CurrentState>;
+    sessions: Source<readonly SessionSummary[]>;
+    projects: Source<readonly Project[]>;
+    projectsState: Source<ProjectsState>;
+    connection: Source<ConnectionState>;
+    /** The items of a turn, by the turn's `itemIds`. */
+    items: (ids: readonly ItemId[]) => Source<TurnItems>;
+    /** The states of `sessions.delete` and `sessions.new`: what is not registered is not offered. */
+    deleteCommand: Source<CommandState>;
+    newCommand: Source<CommandState>;
+  };
+  formatDuration(ms: number): string;
+  /** Runs `sessions.new` for a project, or for none: the place changes and the focus goes to the input area. */
+  onPickProject(projectId: ProjectId | null): void;
+  /** "Add project…" of the project picker. */
+  onAddProject(): void;
+  /** Sends the rename the title bar confirmed. */
+  onSubmitRename(sessionId: SessionId, title: string): Promise<Outcome>;
+  /** Runs `sessions.delete` for the session. */
+  onDelete(sessionId: SessionId): void;
+  /** Runs `sessions.new` without arguments. */
+  onNewSession(): void;
+  /** Subscribes to the current session again. */
+  onResubscribe(): void;
+  onRetry(sessionId: SessionId, turnId: TurnId): void;
+  /** Writes to the clipboard; `false` when it failed, which the user has been told. */
+  onCopy(text: string): Promise<boolean>;
+}
+
+/** What the renderer of user messages is given. */
+export interface UserItemInjected {
+  formatRelativeTime(timestamp: number): string;
+  onCopy(text: string): Promise<boolean>;
+}
+
+/** What the renderer of assistant messages is given. */
+export interface AssistantItemInjected {
+  sources: {
+    connection: Source<ConnectionState>;
+    /** The states of `models.openSettings` and `sessions.new`: what is not registered is not offered. */
+    modelSettingsCommand: Source<CommandState>;
+    newCommand: Source<CommandState>;
+  };
+  formatDuration(ms: number): string;
+  onCopy(text: string): Promise<boolean>;
+  /** Opens a web address in the system browser. */
+  onOpenExternal(url: string): void;
+  /** Runs `models.openSettings` for the provider. */
+  onOpenModelSettings(providerId: ModelProviderId): void;
+  /** Runs `sessions.new` without arguments. */
+  onNewSession(): void;
+}
+
+// biome-ignore lint/complexity/noBannedTypes: `{}` is "declares no slots", as the slot contract writes it.
+type NoChildren = {};
+
+export type MainProps = SlotComponentProps<"workbench.main", typeof MAIN_CHILDREN, ConversationViewStore, MainInjected>;
+
+export type UserItemProps = SlotComponentProps<
+  "conversation.item",
+  NoChildren,
+  ConversationViewStore,
+  UserItemInjected
+>;
+
+export type AssistantItemProps = SlotComponentProps<
+  "conversation.item",
+  NoChildren,
+  ConversationViewStore,
+  AssistantItemInjected
+>;

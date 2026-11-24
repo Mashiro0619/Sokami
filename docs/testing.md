@@ -33,7 +33,7 @@ Sokami 只给纯逻辑写针对性的自动化测试，界面和平台行为靠�
 | 草稿的键 | `plugins/host/sessions` | 会话的草稿与“新会话”位置的草稿互不覆盖；删除会话时草稿一并删除；工程被移除时它“新会话”位置的草稿被删除 |
 | 重建一次请求的输入 | `plugins/host/sessions` | 按一条 `step.started` 重建出的 `ModelRequest` 与当时发出的逐字相同；之后工程改名、被移除，或有了更晚的重试，结果不变 |
 | 自动标题 | `plugins/host/sessions` | 触发条件（每个会话至多一次，用户改过名就不触发）；标题的归一化与截断；请求期间用户改名时结果被丢弃 |
-| 工程被移除后的会话摘要 | `plugins/host/sessions` | 摘要的 `projectId` 为 `null`，`removedProject` 给出移除前的名称和路径；会话事件和摘要表没有被改写 |
+| 工程被移除后的会话摘要 | `plugins/host/sessions` | 摘要的 `projectId` 为 `null`，`removedProject` 给出工程的 ID 和移除前的名称、路径；会话事件和摘要表没有被改写 |
 | 流事件的转换 | `plugins/host/model-pi-ai` | pi-ai 的每种流事件转成 Sokami 的流事件；文本、思考的增量顺序不乱；中止与出错时的收尾事件 |
 | 模型错误的分类 | `plugins/host/model-pi-ai` | 每一类错误至少一个错误字符串样本，注明来源：能在真实服务上触发的用实际收到的文本，触发不了的按服务文档里的错误体构造（[样本的规则](../plugins/host/model-pi-ai/README.md#测试)）；认不出的归入未知，不误报成别的类别 |
 | 模型目录的取值 | `plugins/host/model-pi-ai` | 同名条目按接口地址的主机名选；主机名对不上时只取不随提供方变化的键；让服务换模型回答的键不进入请求 |
@@ -108,6 +108,7 @@ test("interrupted turn keeps the partial reply", () => {
 - 测试文件也在 `pnpm typecheck` 的范围里：Host 一侧的测试在 Host 程序里检查，桌面一侧的测试由单独一份配置检查（[代码规范](conventions.md#typescript)）。测试里同样不用 `any` 和非空断言，例外是凭空构造品牌 ID 的 `as`。
 - 测试在开发用的 Node 上运行，Host 实际运行在 Electron 内嵌的 Node 上。两者是同一个版本（24.22.2，自带的 SQLite 都是 3.53.4，[为什么](development.md#需要的工具)），但不是同一份构建。所以依赖构建方式的地方有两道确认：`node:sqlite` 的测试用 `pnpm test:electron` 在 Electron 内嵌的 Node 上再跑一遍；功能在应用里实际走一遍。升级 Electron 时全部测试都这样跑一遍。`pnpm test:electron` 的做法实测过（Electron 45.3.2）：`ELECTRON_RUN_AS_NODE=1` 时 `electron.exe --test <文件或 glob>` 就是内嵌的那个 Node 的测试运行器，直接运行 `.ts`，`node:sqlite` 可用。
 - Node 不能直接运行 `.tsx`（不含 JSX 的 `.tsx` 也不行），带 JSX 的文件进不了测试。
+- Electron 内嵌的 Node 把路径里以 `.asar` 结尾的一段当作归档（实测，Electron 45.3.2，`ELECTRON_RUN_AS_NODE=1`）：往一个不存在的 `x.asar` 写文件、对一个内容不是归档的 `x.asar` 调 `statSync`、`readFileSync`、`rm` 都报 `Invalid package`，`existsSync` 返回 `false`；内容是真归档的文件，`statSync` 说它是目录，`readdirSync` 列出归档里的条目，`rm` 报 `ERR_FS_EISDIR`。名字以 `.asar` 结尾的目录不受影响，`renameSync`、`unlinkSync` 也不受影响。开发用的 Node 上这些都是普通文件。进程里设 `process.noAsar = true` 或环境变量 `ELECTRON_NO_ASAR=1` 之后与开发用的 Node 相同。测试要造 `.asar` 文件时在文件开头设 `process.noAsar`（打包钩子的测试这样做）。
 
 ## 替身
 
@@ -155,6 +156,14 @@ test("interrupted turn keeps the partial reply", () => {
 6. 看 DevTools 控制台和 Host 日志，没有新的错误和警告。
 
 涉及模型请求的改动，用真实的模型服务各发一次：正常完成、中途停止、一种失败（错误的 Key 或地址）。
+
+### 由脚本经调试协议操作应用
+
+没有人看窗口时，维护 Agent 用 Chromium 的调试协议操作构建出的应用：清掉 `ELECTRON_RUN_AS_NODE`，把 `SOKAMI_DATA_DIR` 指向 F 盘的一套数据，以 `electron.exe apps/desktop --remote-debugging-port=<端口> --remote-allow-origins=*` 启动，连上页面后读 DOM 的状态，用 `Input.dispatchMouseEvent` 与 `Input.dispatchKeyEvent` 发鼠标和按键事件。这样能确认行为（焦点在哪、文字是什么、发出了什么请求），确认不了观感；记录里写明没有人看过窗口。
+
+- 窗口被最小化时页面得不到动画帧，Base UI 的浮层因此打不开或晚几秒才打开。实测（v0.1.0 W09）：最小化之后 `requestAnimationFrame` 在 300 毫秒里一次也不回调（平时约 70 次）；这时点工程选择器，400 毫秒后菜单还不在页面里，过两秒或者窗口恢复之后才出现。脚本里看上去是“点击没有生效”，随后的 `Esc` 也落在别处。这是环境造成的，不是应用的缺陷。
+- 每个场景开始前数一次动画帧，是 0 就先把窗口恢复出来（`ShowWindowAsync` 的 `SW_SHOWNOACTIVATE`），再数一次；仍是 0 时这一次看到的结果不算数。
+- 启动时另加 `--disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling --disable-features=CalculateNativeWinOcclusion`，为的是窗口被别的窗口完全遮住的情况。这些开关对最小化的窗口不起作用（实测）；对被遮住的窗口有没有用没有单独测过。
 
 ## 人工检查怎么记录
 

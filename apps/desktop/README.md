@@ -24,6 +24,8 @@ apps/desktop/
   electron.vite.config.ts    三个构建：main（含 Host 入口）、preload、renderer
   README.md
   build/                     打包用的资源：icon.ico
+  packaging/
+    after-extract.ts         electron-builder 的 afterExtract 钩子：去掉 Electron 的默认应用
   src/
     shared/
       ipc.ts                 IPC 通道名与每个通道的参数、返回类型；主进程与 preload 共用，只有类型和常量
@@ -666,6 +668,7 @@ electron-builder 的配置在 `package.json` 的 `build` 字段：
     "directories": { "output": "release" },
     "files": ["out/**"],
     "electronDist": "../../node_modules/electron/dist",
+    "afterExtract": "./packaging/after-extract.ts",
     "win": { "target": [{ "target": "nsis", "arch": ["x64"] }] },
     "nsis": { "oneClick": false, "perMachine": false, "allowToChangeInstallationDirectory": true },
     "npmRebuild": false
@@ -675,6 +678,7 @@ electron-builder 的配置在 `package.json` 的 `build` 字段：
 
 - `files` 只有 `out/**`：安装包里是构建产物，没有源码和 `node_modules`。
 - `electronDist` 指向已经装好的 Electron，打包时直接复制它，不联网下载（[原因与实测](../../docs/development.md#打包时卡在校验-electron-的压缩包)）。路径相对 `apps/desktop`；打包时的输出里有 `using custom unpacked Electron distribution`，没有下载。
+- `afterExtract` 补上 electron-builder 在这种用法下跳过的清理。它自己下载 Electron 时会删掉 `resources\default_app.asar`（Electron 的默认应用：找不到 `app.asar` 时启动的就是它）和 `version` 文件；给了 `electronDist` 就原样保留（读 `app-builder-lib` 的 `ElectronFramework.js`）。钩子在 Electron 复制过来之后、应用文件放进去之前删掉这两个。钩子是 TypeScript 文件，由 Node 直接加载；只处理 Windows 的目录布局，别的平台直接报错。打包后实测（2026-11-24）：`resources\` 里只有 `app.asar` 与 `elevate.exe`；写进 `Sokami.exe` 的 asar 完整性清单从两条（`app.asar`、`default_app.asar`）变成只有 `app.asar` 一条；产物的复制品照常走完下表“打包后的产物走完整流程”那一行。
 - 安装包是 NSIS、x64、按用户安装、可以改安装目录，产物在 `apps/desktop/release/`。`nsis` 与 `npmRebuild` 两项照探针。
 - `appId` 是 `com.mashiro.sokami`，与 Android 的应用 ID 相同：一个产品在各平台用同一个标识，两个平台的标识各在各的命名空间里，不会相撞。它决定安装后的标识（卸载项、开始菜单与任务栏对窗口的归并），首次分发之后不能改；这个取值是维护 Agent 的建议，首次分发之前由项目所有者确认。
 - 图标是 `build/icon.ico`（W01 起是占位图标）。没有证书时跳过签名。签名、fuses、自动更新属于[首次分发](#v04-起)。
@@ -687,6 +691,7 @@ electron-builder 的配置在 `package.json` 的 `build` 字段：
 | `utilityProcess.fork(path.join(import.meta.dirname, "host.js"))`；`fork` 之后立刻 `postMessage` 交付端口；`sandbox: true`、`contextIsolation: true`、`nodeIntegration: false` 的窗口；端口经 preload 转交；`safeStorage` 的异步加解密；`app.setPath` 改 `userData` 与 `sessionData` | 同上 |
 | `electronDist`；NSIS 安装包 | 探针里打出了安装包，没有执行安装器 |
 | `utilityProcess` 的 `spawn`、`exit` 事件、`kill()`、`stdio` 的数组形式；从 `sokami://app/` 加载；`additionalArguments`；单实例锁；`webContents.postMessage` 按页面的请求交付端口；preload 接口里除 `dialog.pickFolder`、`theme.onSystemChange`、参数合法的 `shell.openExternal` 与 `shell.showItemInFolder` 之外的每一个（含 `setTitleBarOverlay` 与对一个正常运行的 Host 的 `forceRestartHost`）；`electron-vite dev` 下的热更新；`electronDist` 打包后从仓库之外的目录运行 | 在这个包的构建产物上运行过（W01），经调试协议读页面的状态与主进程的日志确认 |
+| 打包后的产物走完整流程：`pnpm package:win` 之后把 `release\win-unpacked` 复制到 F 盘的独立目录，从那里启动（进程的可执行文件是复制出来的 `Sokami.exe`，页面在 `sokami://app/index.html`），添加模型服务与模型、添加工程、在工程里开会话、流式回复与思考内容、`Esc` 停止、失败后重试、写一段草稿并改主题；正常关窗（退出码 0，`data\` 里只剩 `sokami.db`）后重开，会话、三个轮次、草稿、主题、选定的模型与思考强度都在，草稿可以接着发出。标准输出里没有数据目录与日志目录的那两行 | W09，经调试协议；模型服务是本机的替身，不是真实服务。安装包（118 MB）打了出来，没有执行安装器 |
 | `utilityProcess` 的 `stderr` 的内容与先后；`safeStorage.isAsyncEncryptionAvailable()` 与 `decryptStringAsync` 返回的 `shouldReEncrypt`；`webContents` 的 `preload-error`、`render-process-gone`；`MessagePortMain` 在 `start()` 之前把消息留在队列里 | 对照 Electron 45.3.2 的类型声明与其中的文档确认接口存在；行为没有运行过 |
 | `titleBarOverlay` 的观感与贴靠布局；按 `Alt` 不出现菜单栏；菜单的加速键；深色主题下启动不闪白 | 要人看着窗口确认，没有做 |
 
@@ -729,6 +734,7 @@ electron-builder 的配置在 `package.json` 的 `build` 字段：
 - Host 的监管：用假的子进程覆盖 `starting`、`running`、`exited` 的先后；`host/startFailed` 之后带 `failure` 的 `exited`；等回应到时后结束进程；`restart()` 在各状态下的结果。
 - 日志：一条记录变成的那一行、换日期、上限、保留。
 - `WINDOW_COLORS` 与 `packages/ui-desktop/src/styles/theme.css` 里 `--sidebar`、`--sidebar-foreground` 的两组取值相等。
+- 打包钩子 `packaging/after-extract.ts`：删掉默认应用与 `version`、别的文件不动、再运行一次不报错；不是 `win32` 时报错并且什么也不删。测试文件开头设了 `process.noAsar`，原因见[测试](../../docs/testing.md#怎么跑)。
 
 渲染入口的判定函数（`src/renderer/startup.ts`）归 `tsconfig.desktop-test.json`：启动失败视图那张表的每一行各一条样例，以及同时符合几行时的先后。
 
