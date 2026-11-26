@@ -5,8 +5,8 @@ import { test } from "node:test";
 import { setImmediate as nextLoop, setTimeout as sleep } from "node:timers/promises";
 import { SokamiError } from "@sokami/contracts";
 import type { Connection, ConnectionOptions } from "./index.ts";
-import { createConnection } from "./node.ts";
-import { CONNECTION_CLOSED, REQUEST_CANCELLED, RPC_CODE, RpcError } from "./rpc-error.ts";
+import { createConnection, type PortLike, portTransport } from "./node.ts";
+import { CONNECTION_CLOSED, isRpcError, REQUEST_CANCELLED, RPC_CODE, RpcError } from "./rpc-error.ts";
 import { memoryTransportPair } from "./testing.ts";
 
 function pair(serverOptions: ConnectionOptions, clientOptions: ConnectionOptions = {}): [Connection, Connection] {
@@ -250,4 +250,36 @@ test("notifications arrive in the order they were sent", async () => {
   );
   client.close();
   server.close();
+});
+
+test("isRpcError recognizes RpcError instances and cross-realm branded objects", () => {
+  assert.equal(isRpcError(new RpcError(RPC_CODE.invalidParams, "bad")), true);
+  assert.equal(isRpcError(new Error("plain")), false);
+  const foreign = Object.assign(new Error("from another realm"), {
+    [Symbol.for("sokami.rpcError")]: true,
+    code: RPC_CODE.application,
+    data: { code: "session.not_found" },
+  });
+  assert.equal(isRpcError(foreign), true);
+});
+
+test("portTransport catches synchronous postMessage errors without crashing the caller", async () => {
+  const errors: Error[] = [];
+  const fakePort: PortLike = {
+    on() {},
+    off() {},
+    start() {},
+    close() {},
+    postMessage() {
+      throw new Error("port detached");
+    },
+  };
+  const transport = portTransport(fakePort);
+  transport.writer.onError(([err]) => {
+    errors.push(err);
+  });
+  await assert.rejects(transport.writer.write({ jsonrpc: "2.0" }), /port detached/);
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0]?.message, "port detached");
+  transport.close();
 });

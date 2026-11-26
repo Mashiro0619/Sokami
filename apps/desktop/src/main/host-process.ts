@@ -52,6 +52,8 @@ export interface HostSupervisor<P> {
   forceRestart(): Promise<void>;
   /** Hands a new GUI connection to the Host and its other port to `deliver`. Does nothing unless the Host is running. */
   connect(deliver: (port: P) => void): void;
+  /** Stops the running Host cleanly without preventing a subsequent `restart()`. */
+  stop(): Promise<void>;
   /** Ends the Host for good; settles once the process has exited. After this, restart and connect do nothing. */
   quit(): Promise<void>;
 }
@@ -200,6 +202,9 @@ export function createHostSupervisor<P extends PortLike>(options: HostSupervisor
       const { port1, port2 } = options.createChannel();
       current.child.postMessage({ type: "client" }, [port1]);
       deliver(port2);
+    },
+    async stop() {
+      if (current !== undefined) await stop(current);
     },
     async quit() {
       quitting = true;

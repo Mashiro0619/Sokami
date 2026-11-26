@@ -423,6 +423,11 @@ test("the wording of failed retries, forks, renames and added projects", () => {
     message: "conversation.retry.reasoningUnsupported",
     details: null,
   });
+  assert.deepEqual(retry("turn.protocol_unsupported"), {
+    message: "conversation.retry.protocolUnsupported",
+    details: null,
+  });
+  assert.ok("conversation.retry.protocolUnsupported" in zhCN);
   assert.deepEqual(retry("turn.already_running"), { message: "conversation.retry.alreadyRunning", details: null });
   assert.deepEqual(retry("turn.not_last"), { message: "conversation.retry.notLast", details: null });
   assert.deepEqual(retry("session.not_found"), { message: "conversation.retry.sessionNotFound", details: null });
@@ -948,4 +953,93 @@ test("the items of a turn are one source that changes when one of them does", ()
   // Read without a subscription, the snapshot is still current.
   assert.equal(source.getSnapshot()[1]?.type, "assistantMessage");
   assert.notDeepEqual(source.getSnapshot()[1], second);
+});
+
+test("turnFooter reports retrying countdown while an assistant item is waiting to auto-retry", () => {
+  const baseItem = assistantItem({
+    retrying: {
+      attempt: 2,
+      maxAttempts: 3,
+      delayMs: 4000,
+      retryAt: 10_000,
+      errorCode: "model.rate_limited",
+    },
+  });
+  const { completedAt: _c, ...item } = baseItem;
+  const baseTurn = turnView({ status: "running", itemIds: [item.id] });
+  const { completedAt: _tc, ...turn } = baseTurn;
+  const footer = turnFooter({ turn, items: [item], last: true, connected: true, now: 6_500 });
+  assert.deepEqual(footer.line, {
+    kind: "retrying",
+    attempt: 2,
+    maxAttempts: 3,
+    secondsLeft: 4,
+    errorCode: "model.rate_limited",
+  });
+});
+
+test("thinking block display mode supports streaming preview, collapsed, expanded, and user overrides", async () => {
+  const { resolveThinkingDisplay } = await import("./settings.ts");
+  // Preview mode: open in preview while streaming with content, collapses once finished.
+  assert.deepEqual(
+    resolveThinkingDisplay({
+      displayMode: "preview",
+      userOverride: undefined,
+      inProgress: true,
+      connected: true,
+      empty: false,
+    }),
+    { open: true, previewing: true },
+  );
+  assert.deepEqual(
+    resolveThinkingDisplay({
+      displayMode: "preview",
+      userOverride: undefined,
+      inProgress: false,
+      connected: true,
+      empty: false,
+    }),
+    { open: false, previewing: false },
+  );
+  // Explicit user toggle always overrides automatic preview/collapsed/expanded state.
+  assert.deepEqual(
+    resolveThinkingDisplay({
+      displayMode: "preview",
+      userOverride: false,
+      inProgress: true,
+      connected: true,
+      empty: false,
+    }),
+    { open: false, previewing: false },
+  );
+  assert.deepEqual(
+    resolveThinkingDisplay({
+      displayMode: "collapsed",
+      userOverride: undefined,
+      inProgress: true,
+      connected: true,
+      empty: false,
+    }),
+    { open: false, previewing: false },
+  );
+  assert.deepEqual(
+    resolveThinkingDisplay({
+      displayMode: "expanded",
+      userOverride: undefined,
+      inProgress: false,
+      connected: true,
+      empty: false,
+    }),
+    { open: true, previewing: false },
+  );
+  assert.deepEqual(
+    resolveThinkingDisplay({
+      displayMode: "expanded",
+      userOverride: false,
+      inProgress: false,
+      connected: true,
+      empty: false,
+    }),
+    { open: false, previewing: false },
+  );
 });

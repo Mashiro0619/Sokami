@@ -22,7 +22,7 @@ const replayBlock = z.discriminatedUnion("type", [
 ]);
 
 const replayData = z.strictObject({
-  protocol: z.enum(["openai-completions", "openai-responses", "anthropic-messages"]),
+  protocol: z.enum(["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"]),
   baseUrl: z.string(),
   responseId: z.string().exactOptional(),
   prefix: z.string().exactOptional(),

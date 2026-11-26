@@ -86,9 +86,9 @@ declare module "@sokami/desktop-slots" {
 
 | 数据 | 通道 | 例 |
 |---|---|---|
-| 父组件在这一次渲染时就知道的 | 父给的 props：声明者渲染插槽时传入，类型登记在 `SlotMap` | 工程分组把 `projectId` 传给 `projects.group.sessions` |
+| 父组件在这一次渲染时就知道的 | 父给的 props：声明者渲染插槽时传入，类型登记在 `SlotMap` | 项目分组把 `projectId` 传给 `projects.group.sessions` |
 | 只有注册者自己知道的：服务的方法、客户端模型的数据 | 注入：注册时给一个在 `apply` 里运行的函数，它返回普通数据、回调和可观察的源 | 回调 `onAdd`；源 `projects` 变成钩子 `useProjects` |
-| 要在几个组件之间共享、或要在重新挂载后保留的视图状态 | 声明的 store：注册时给出，组件得到 `useStore` 和 `actions` | 哪个工程正在重命名 |
+| 要在几个组件之间共享、或要在重新挂载后保留的视图状态 | 声明的 store：注册时给出，组件得到 `useStore` 和 `actions` | 哪个项目正在重命名 |
 
 另有两样由渲染器直接给的东西：取词函数 `t`，以及声明了子插槽的组件得到的 `renderSlot`。
 
@@ -104,13 +104,13 @@ declare module "@sokami/desktop-slots" {
 `ctx.slots.register(注册项, 组件)` 返回撤销函数，撤销也挂在调用它的插件上，插件卸载时自动执行。下面是一个声明者和一个注册者，两段都是示意，精确的签名和 props 的推导类型见 [`slots` 的 README](../../plugins/desktop/slots/README.md)。
 
 ```tsx
-// 示意：plugins/desktop/projects/src/index.ts —— 往侧栏注册工程分组，并声明它下面的会话列表插槽
+// 示意：plugins/desktop/projects/src/index.ts —— 往侧栏注册项目分组，并声明它下面的会话列表插槽
 export const name = "projects";
 export const inject = ["slots", "host", "native", "commands", "i18n", "settings"];
 
 export function apply(ctx: Context): void {
   const model = createProjectsModel({ host: ctx.host, native: ctx.native });   // 客户端模型：不导入 Cordis，依赖从参数进来
-  const view = createProjectsViewStore();          // 视图 store：折叠、正在重命名的工程、行下方的错误
+  const view = createProjectsViewStore();          // 视图 store：折叠、正在重命名的项目、行下方的错误
   const service = new ProjectsService(ctx, model, view);                       // 把两者接成桌面的 ctx.projects
 
   ctx.slots.register(
@@ -171,13 +171,13 @@ ctx.slots.register(
 
 | | 客户端模型 | 视图 store |
 |---|---|---|
-| 放什么 | Host 业务数据的只读镜像：工程、会话摘要、当前会话的轮次与条目、模型配置、设置 | 视图与交互状态：选中项、展开折叠、正在重命名的对象、行下方的错误、滚动位置 |
+| 放什么 | Host 业务数据的只读镜像：项目、会话摘要、当前会话的轮次与条目、模型配置、设置 | 视图与交互状态：选中项、展开折叠、正在重命名的对象、行下方的错误、滚动位置 |
 | 以谁为准 | Host | 界面自己 |
 | 谁能改 | 只在收到 Host 的响应或通知时改变 | 组件经 `actions` 改 |
 | 重启后 | 重新从 Host 取 | 丢失。要保留的写进 `view.` 开头的设置键 |
 | 谁能用 | 作为服务（`ctx.projects`、`ctx.sessions`、`ctx.models`、`ctx.settings`）给别的桌面插件用 | 只在本插件的注册之间共享 |
 
-业务数据不放进 store：会话、工程、模型配置只在客户端模型里有一份，不抄第二份。
+业务数据不放进 store：会话、项目、模型配置只在客户端模型里有一份，不抄第二份。
 
 客户端模型随 Host 更新的规则：
 
@@ -204,7 +204,7 @@ ctx.slots.register(
 - 执行：`ctx.commands.run(id, args?)`。命令没有注册、或可用条件不满足时不执行，并把这一点告诉调用方，不抛错。所以一个插件可以执行别的插件注册的命令而不依赖它：对方没有装，这个操作就不存在。
 - 组件不直接执行命令，调用注入的回调。需要按“命令是否存在、是否可用”显示或禁用控件时，经注入的源读取。
 - 快捷键绑定到命令，不绑定到组件。按键时，`commands` 找出绑定到这个键位的命令，执行其中可用的那一个。
-- 几个命令可以共用一个键位，条件是它们的可用条件互斥，例如 `F2` 同时是“重命名工程”和“重命名会话”，取决于焦点在哪一行。
+- 几个命令可以共用一个键位，条件是它们的可用条件互斥，例如 `F2` 同时是“重命名项目”和“重命名会话”，取决于焦点在哪一行。
 - 让路：按键先归控件，再归命令。已经被控件处理的按键（事件的 `defaultPrevented` 为真）不再分发：就地重命名的输入框处理了 `Esc` 和 `Enter`，打开着的浮层处理了 `Esc`，它们就不会再触发命令。输入法正在组字时不分发任何键位。焦点在可编辑的控件里时，不带 `Ctrl`、`Alt` 的普通键（字符、方向键、`Enter`、`Delete`、`Backspace`、`Home`、`End`）留给控件；`Esc`、功能键和带修饰键的组合照常分发。模态对话框打开期间不分发任何键位。
 - 处理函数自己负责预期之内的失败并给出界面反馈。处理函数抛出的意外错误由 `commands` 记为 `error`。
 
@@ -228,18 +228,21 @@ ctx.slots.register(
 | 插槽 | 声明者 | 基数 | 内容 | v0.1 的注册者 |
 |---|---|---|---|---|
 | `root` | `slots` | 单个 | 整个应用 | `shell` |
-| `shell.view` | `shell` | 按键选一 | 顶层视图，键是 `workbench`、`settings` | `shell`（`workbench`）、`settings`（`settings`） |
+| `shell.view` | `shell` | 按键选一 | 顶层视图，键是 `workbench` | `shell`（`workbench`） |
+| `shell.overlay` | `shell` | 有序列表 | 盖在工作台之上的全局模态浮层 | `settings` |
 | `shell.titlebar.start`、`shell.titlebar.end` | `shell` | 有序列表 | 标题栏两侧的控件 | `shell` |
 | `workbench.sidebar.top` | `shell` | 有序列表 | 侧栏顶部的操作 | `sessions` |
 | `workbench.sidebar.section` | `shell` | 有序列表 | 侧栏的各个分组 | `projects`、`sessions` |
 | `workbench.sidebar.bottom` | `shell` | 有序列表 | 侧栏底部的入口 | `settings` |
 | `workbench.main` | `shell` | 单个 | 主区的内容 | `conversation` |
-| `projects.group.sessions` | `projects` | 单个 | 一个工程分组下的会话列表 | `sessions` |
+| `projects.group.sessions` | `projects` | 单个 | 一个项目分组下的会话列表 | `sessions` |
 | `conversation.item` | `conversation` | 按键选一，键是条目类型 | 一个条目的渲染 | `conversation` |
 | `conversation.composer` | `conversation` | 单个 | 输入区 | `composer` |
+| `composer.header` | `composer` | 有序列表 | 输入区顶部附着上下文条 | — |
 | `composer.controls` | `composer` | 有序列表 | 输入区的控件行 | `models` |
 | `composer.notice` | `composer` | 有序列表 | 输入区上方的提示条 | `models` |
-| `settings.page` | `settings` | 按键选一，带目录项 | 一个设置页 | `theme`（外观）、`models`（模型）、`shell`（关于） |
+| `settings.page` | `settings` | 按键选一，带目录项 | 一个设置页 | `theme`（外观）、`conversation`（对话）、`models`（模型）、`shell`（关于） |
+| `settings.chat.section` | `conversation` | 有序列表 | 设置「对话」页里的设置分组 | `composer`（输入） |
 
 每个插槽给注册者的数据、条目的 `order` 和 `meta` 写在声明者的 README 的“插槽”一节。启动视图与启动失败视图不在插槽里：它们属于 `apps/desktop` 的渲染入口，插件体系起不来时也要能显示。
 

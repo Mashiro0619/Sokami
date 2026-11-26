@@ -45,6 +45,7 @@ export function titleRequest(snapshot: TitleSnapshot, text: string): ModelReques
   const prompt = titlePrompt(snapshot.promptVersion);
   return {
     modelId: snapshot.model.id,
+    protocol: snapshot.provider.protocol,
     system: prompt.system,
     messages: [{ role: "user", text: firstGraphemes(text, prompt.inputMaxGraphemes) }],
     reasoning: "off",

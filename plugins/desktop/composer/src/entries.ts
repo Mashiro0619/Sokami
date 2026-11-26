@@ -9,6 +9,7 @@ import type { CurrentState, Target } from "@sokami/desktop-sessions";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
 import type { SessionLimits } from "@sokami/host-sessions/protocol";
 import type { Source } from "@sokami/store";
+import type { SendKeyMode } from "./settings.ts";
 import type { COMPOSER_CHILDREN } from "./slots.ts";
 import type { ComposerViewStore } from "./view-store.ts";
 
@@ -25,6 +26,8 @@ export interface ComposerInjected {
     selection: (target: Target) => Source<ResolvedSelection>;
     /** The state of `composer.stop`: its key binding is shown on the button. */
     stopCommand: Source<CommandState>;
+    /** User-configured submit key (`Enter` vs `Ctrl+Enter`). */
+    sendKey: Source<SendKeyMode | undefined>;
   };
   /** The text of the place changed; `composing` while an input method has unconfirmed input. */
   onChange(target: Target, text: string, composing: boolean): void;
@@ -37,9 +40,25 @@ export interface ComposerInjected {
   onDismissError(target: Target): void;
 }
 
+export interface ComposerSettingsInjected {
+  sources: {
+    connection: Source<ConnectionState>;
+    sendKey: Source<SendKeyMode | undefined>;
+  };
+  onSelectSendKey(mode: SendKeyMode): Promise<void>;
+}
+
 export type ComposerProps = SlotComponentProps<
   "conversation.composer",
   typeof COMPOSER_CHILDREN,
   ComposerViewStore,
   ComposerInjected
+>;
+
+export type ComposerSettingsProps = SlotComponentProps<
+  "settings.chat.section",
+  // biome-ignore lint/complexity/noBannedTypes: `{}` is "declares no slots", as the slot types write it.
+  {},
+  undefined,
+  ComposerSettingsInjected
 >;

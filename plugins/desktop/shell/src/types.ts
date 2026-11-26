@@ -3,7 +3,7 @@
 import type { Source } from "@sokami/store";
 
 /** The top-level views; the keys of the `shell.view` slot. */
-export type ShellView = "workbench" | "settings";
+export type ShellView = "workbench" | (string & {});
 
 /** `ctx.shell`. Both sources stay the same objects for as long as the plugin is loaded. */
 export interface ShellService {

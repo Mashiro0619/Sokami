@@ -1,9 +1,17 @@
 // The ipcMain handlers behind window.sokami: the sender check, the argument schemas, and what each channel does.
 
-import { isAbsolute } from "node:path";
 import type { BrowserWindow, Dialog, IpcMain, IpcMainInvokeEvent, NativeTheme, Shell, WebContents } from "electron";
 import { z } from "zod";
-import { HOST_PORT_CHANNEL, type HostStatus, type IpcInvoke, type Theme } from "../shared/ipc.ts";
+import {
+  type ChangeHomeOptions,
+  HOST_PORT_CHANNEL,
+  type HomeTargetInspection,
+  type HostStatus,
+  type IpcInvoke,
+  type NativePaths,
+  type Theme,
+} from "../shared/ipc.ts";
+import { isFullAbsolutePath } from "./data-root.ts";
 import type { MainLog } from "./log.ts";
 import { isOwnOrigin, type PageOrigin } from "./security.ts";
 import { TITLE_BAR_HEIGHT } from "./window.ts";
@@ -36,7 +44,7 @@ const absolutePath = z
   .min(1)
   .max(32767)
   .refine((value) => !value.includes("\0"), "must not contain NUL")
-  .refine((value) => isAbsolute(value), "must be an absolute path");
+  .refine((value) => isFullAbsolutePath(value), "must be an absolute path");
 
 /** One tuple schema per channel: it describes every argument, so an extra argument fails. */
 export const ipcSchemas = {
@@ -58,7 +66,15 @@ export const ipcSchemas = {
   "sokami:dialog:pick-folder": z.tuple([z.strictObject({ title: z.string().min(1).max(200) })]),
   "sokami:shell:open-external": z.tuple([externalUrl]),
   "sokami:shell:show-item-in-folder": z.tuple([absolutePath]),
-  "sokami:shell:open-folder": z.tuple([z.enum(["data", "logs"])]),
+  "sokami:shell:open-folder": z.tuple([z.enum(["root", "data", "logs"])]),
+  "sokami:storage:inspect-target": z.tuple([absolutePath]),
+  "sokami:storage:change-home": z.tuple([
+    z.strictObject({
+      target: absolutePath,
+      mode: z.enum(["migrate", "switch"]),
+      removeOld: z.boolean().exactOptional(),
+    }),
+  ]),
   "sokami:paths": none,
 } satisfies { [C in keyof IpcInvoke]: z.ZodType<IpcInvoke[C]["args"]> };
 
@@ -127,7 +143,11 @@ export interface IpcOptions {
   };
   /** Stores the resolved theme in window-state.json; throws when the file cannot be written. */
   rememberTheme(resolved: Theme): void;
-  paths: { data: string; logs: string };
+  paths: NativePaths;
+  storage: {
+    inspectTarget(target: string): HomeTargetInspection;
+    changeHome(options: ChangeHomeOptions, window: BrowserWindow): Promise<boolean>;
+  };
 }
 
 /** Registers every handler of the preload interface. */
@@ -241,5 +261,12 @@ export function registerIpc(options: IpcOptions): void {
     if (failure !== "") throw new Error(failure);
     return undefined;
   });
-  handle("sokami:paths", () => ({ data: paths.data, logs: paths.logs }));
+  handle("sokami:storage:inspect-target", (_event, target) => options.storage.inspectTarget(target));
+  handle("sokami:storage:change-home", (event, change) => options.storage.changeHome(change, windowOf(event)));
+  handle("sokami:paths", () => ({
+    root: paths.root,
+    data: paths.data,
+    logs: paths.logs,
+    source: paths.source,
+  }));
 }

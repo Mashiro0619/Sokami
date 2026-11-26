@@ -1,121 +1,66 @@
 # 当前状态
 
-更新：2026-11-25
+更新：2026-11-26
 
 ## 阶段
 
-[v0.1.0](versions/v0.1.0.md) 在 2026-11-24 结束，九个工作项都是“完成”，[验收](versions/v0.1.0.md#验收)与[结转](versions/v0.1.0.md#结转)已填。结转的是三样，都留给桌面前端改版所在的版本：完成标准第 4 条（全部界面在两个主题、最小窗口、纯键盘下可用）、W07 里要人做的两处（输入法、断网）、要人看窗口的观感检查。
+[v0.1.0](versions/v0.1.0.md)（对话闭环）与 [v0.1.1](versions/v0.1.1.md)（分叉会话）均已完成并封存。2026-11-25 完成全面深度访谈（`/grill-me`）与 10 个参考项目的最新拉取，取消后续死板版本号切块，改为按[路线图](product/roadmap.md#能力推进路线)的六个能力阶段滚动推进；本次确立的永久工程原则、整体拍板与交互/运行时细则分别记在 [Harness 长期蓝图与工程原则](../.agents/notes/implemented/product/2026-11-25-harness-blueprint-and-principles.md) 与 [Harness 交互与运行时细则](../.agents/notes/implemented/product/2026-11-25-harness-ux-and-runtime-details.md)。
 
-[v0.1.1](versions/v0.1.1.md)（分叉会话，项目所有者 2026-11-25 定下排在 v0.2 之前）在 2026-11-25 结束：两个工作项都是“完成”，[验收](versions/v0.1.1.md#验收)已填，没有结转。每个已结束的轮次上有“从这里分叉”，每条用户消息上有“改写重发”；Host 一侧是一个方法 `session/fork`（两种切法）加一条会话事件 `session.forked`。实测与验收都是在构建产物里对本机的替身服务做的，没有人看过窗口。
+当前已完成的前置动作（2026-11-25 – 2026-11-26）：
 
-下一步：v0.2 在产品问题问完之后开工，第一步是把下面第 11、12、13 条已回答的内容写进 v0.2 的四份提案并转成规格。桌面前端的改版由项目所有者自己动手，时间没有定（下面第 21 条）；在那之前新功能的界面做到能用为止。
+- **参考项目全部更新**：`.references/` 下 10 个仓库全部 fast-forward 到最新提交（Codex `ebd0765a`、DSH `4b399c39`、Pi `660831bf` 等），[参考项目](references.md)已更新。
+- **Windows Git 私有索引快照探针通过**：本机 Windows NTFS（Git 2.53.0）实测 Sokami（524 文件）110 ms、Codex（10,600 文件）293 ms、DSH（22,949 文件）312 ms，`diff-tree` 约 40–60 ms，零污染原仓库 `.git/`，确认 DSH 双轨快照作为改动追踪基线可行，并摸清了三处 Windows 实现细节（先建对象目录、不靠全局 `filter.lfs.clean` 判 LFS、禁用 CRLF 转换）。
+- **阶段 0 桌面前端改版完成并经实机验收**：重写新会话居中欢迎区与底部附着式双层 `InputGroup` 输入坞；设置改为带搜索与 `Breadcrumb` 的居中模态弹窗（经 `shell.overlay` 渲染，保留可见工作台）；侧栏增加「项目」分组头、文件夹图标与紧凑相对时间，清理全局无意义解释性小字；对话流接入原生 shadcn `Message` / `Bubble` / `Marker` / `Breadcrumb`，回复操作收为纯图标悬浮提示；术语统一为「项目」，思考强度改为英文（`Off` / `Minimal` / `Low` / `Medium` / `High` / `Extra High` / `Max`）。
+- **阶段 0 收尾（`~/.sokami` 存储根目录迁移、模型层增强与对话设置）落地**：
+  - 数据根目录切换为 `~/.sokami`（优先级 `SOKAMI_HOME` > `%LOCALAPPDATA%\Sokami\bootstrap.json` > `~/.sokami`），Electron 运行时目录分离至 `%LOCALAPPDATA%\Sokami\runtime\<hash>`；经实机 Electron 45.3.2 探针验证 `safeStorage` 的 `Local State` 刷盘时机并实现双保险交接；设置「关于」页提供可视化迁移与切换重启流程（[`~/.sokami` 默认数据目录与自定义路径方案](../.agents/notes/implemented/architecture/2026-11-25-sokami-home-and-custom-data-dir.md)）。
+  - 模型层修复网关跨协议及厂商前缀模型容量识别（`bareModelId` + `createModelSpecLookup`）；新增 `OpenAI` / `Anthropic` / `Google Gemini` / `DeepSeek` / `Ollama` / `自定义` 一键预设、按模型自定义思考关闭参数（`reasoningOffParam`）、可配置瞬时错误自动重试（遵守 `Retry-After`、对话底栏实时倒计时）与 Host 零依赖出站代理（HTTP/HTTPS/SOCKS5、`NO_PROXY`、Windows 系统代理注册表读取、单服务覆盖）。
+  - **多协议模型覆盖与凭据引用分离落地（2026-11-26）**：升级为四协议（新增 `google-generative-ai` 原生 Gemini 与基于 `AsyncLocalStorage` 的可撤销作用域 `fetch` 钩子）；支持两层继承模型覆盖（单模型多选 `protocols` 1–4 项与首选 `protocol`、独立覆写 `baseUrl` / `fullUrl` / `compat` / `authMode` / `promptCache` / `input` 图片开关）、跨协议 `/v1` 与 `/v1beta` 自动规范化及编辑模型多协议生效地址预览、协议隔离 `compat` 合并、完整 URL 逃生舱、Anthropic/Gemini Bearer 认证与提示词缓存开关；聊天输入区在模型支持 ≥ 2 种协议时按需展示协议切换器（`ProtocolControl`，`order: 15`）并持久记录于会话；从服务获取优先解析网关 `supported_endpoint_types` 与 `owned_by` 元数据以支持自定义模型别名，同时保留可选「按模型名匹配原生协议」回落；采用 DSH/Codex 凭据引用分离（`apiKeyEnv` 环境变量回落、`unreadable` 失效凭据探测与界面告警徽章、零明文密钥 JSON 导入/导出）并支持已保存本地 API Key 经 `modelProvider/revealApiKey` 按需解密查看与复制。设计记于[多协议模型覆盖与凭据引用分离](../.agents/notes/implemented/architecture/2026-11-25-multi-protocol-models-and-credentials.md)。
+  - 新增设置「对话」页（`settings.page` 键 `chat`，插槽 `settings.chat.section`），支持自定义发送快捷键（`Enter` / `Ctrl+Enter`）与思考过程显示方式（默认思考中 5 行自动滚底预览、完成后自动折叠，可选始终折叠/始终展开）。
 
-2026-11-24 项目所有者提出要学 T3 Code 驱动官方 Agent（Codex、Claude Code 等）的做法，并问能不能做成插件。结论是能，提案在[驱动外部 Agent](../.agents/notes/proposed/feature/2026-11-24-external-agents.md)：核心只加一个扩展点（Host `sessions` 的轮次执行者），其余都在一个外部插件 `acp` 里；第一版只说 ACP 一种协议，Codex 与 Claude Code 经 ACP 协议组织维护的适配器接入，适配器可以照写明的命令自己装，也可以一键安装；一个会话里可以换执行者，交接的是从会话事件里选出的原文。项目所有者定下它排在 v0.5 之后（[路线图](product/roadmap.md#版本顺序)），在那之前专注 Sokami 自己的 Agent；约束在提案的[问题](../.agents/notes/proposed/feature/2026-11-24-external-agents.md#问题)一节，核心要付出的在[核心为它付出什么](../.agents/notes/proposed/feature/2026-11-24-external-agents.md#核心为它付出什么)。没有任何代码；实测的只有与本机 Codex 的 `app-server` 的握手，ACP 这一层没有运行过。还要项目所有者定的在下面第 22 条。
+应用现有能力：窗口框架（标题栏、可收起可调宽侧栏、主区、全局浮层出口）、居中模态设置弹窗（外观、对话、模型、关于）、明暗主题、Host 异常退出恢复、`~/.sokami` 与自定义目录迁移切换；项目分组（添加、改名、重定位、移除保留会话）；四协议多协议模型服务与按模型覆写、完整 URL、官方预设、`safeStorage` 加密凭据与环境变量引用、无密钥配置导入导出、出站代理与瞬时错误自动重试；流式对话、英文思考强度选择与自定义关闭参数、思考中实时预览、自定义发送快捷键、停止/重试/复制/分叉纯图标操作、未读蓝点、重启恢复草稿与位置；分叉会话与改写重发。桌面装配 `logger`、`i18n`、`slots`、`commands`、`shell`、`settings`、`theme`、`projects`、`models`、`sessions`、`conversation`、`composer`；Host 装配 `logger`、`storage`、`settings`、`credentials`、`projects`、`models`、`model-pi-ai`、`sessions`。
 
-W09（收尾与验收）里做了的：对项目所有者给的真实模型服务（一个网关，同一个模型的三个协议入口），三种协议各完成了检查连接、两轮带思考内容的对话、停止、换协议后继续、重启后继续，查出并改掉一处（Responses 协议下“检查连接”把被输出上限截断的回应报成失败）；打包产物复制到仓库之外后对替身走完整条路径；内容安全策略在各界面下没有拦截报告；类型检查、lint、753 条测试通过，这 753 条在 Electron 内嵌的 Node 上再跑通过；31 个单元的 README 与代码做了机械比对；生效的八份提案移到 `implemented/` 并对着代码改写；在一份新克隆上从安装依赖走到打包，查出并改掉五处。细节在[版本记录的 W09](versions/v0.1.0.md#w09-收尾与验收)。
-
-应用现在有：窗口框架（标题栏、可收起可调宽的侧栏、主区）、设置视图（“外观”“关于”两页）、明暗主题的切换与保存、Host 退出后的提示条与重新启动。侧栏里有工程分组：把文件夹添加为工程、改名、重新定位、移除，文件夹丢失时有警告，折叠状态重启后保持。设置视图多了“模型”页：添加模型服务（名称、协议、接口地址、API Key、请求头与兼容设置），检查连接，从服务获取模型或手动添加，编辑模型的容量与思考档位，删除。桌面装配 `logger`、`i18n`、`slots`、`commands`、`shell`、`settings`、`theme`、`projects`、`models`、`sessions`、`conversation`、`composer`。W07 之后可以对话：新会话视图里选工程、写消息、发送，回复流式显示成 Markdown，可以停止、重试、复制；侧栏里有会话列表，可以改名、删除，回复在后台完成时有标记；草稿按位置保存，重启后回到上次打开的会话。W08 之后输入区里可以换模型和思考强度：模型选择器（搜索、按模型服务分组、“管理模型…”）、思考强度的菜单；没有模型时输入区上方有引导，一路走到添加模型并回来。新会话用最后一次选的模型；会话选定的模型被删除、档位不再被支持时，控件用警告色说明，发送按钮说明原因。v0.1.1 之后可以分叉：每个已结束的轮次上有“从这里分叉”，得到一个带着到那一轮为止全部对话的新会话；每条用户消息上有“改写重发”，得到一个停在那条消息之前的新会话，输入区里是那条消息的原文。两种做法原会话都不变，新会话的对话记录里有一行分界，写着它分叉自哪个会话。
-
-Host 一侧：装配 `logger`、`storage`、`settings`、`credentials`、`projects`、`models`、`model-pi-ai`、`sessions`。日志落在 `logs/host-<日期>.log`，页面里的警告、错误和没有被接住的异常经 `log/write` 转到同一个文件；数据库在 `data/sokami.db`，正常退出后只剩这一个文件；主进程用 `safeStorage` 为 Host 加解密凭据。设置的第一个使用者是主题模式和侧栏状态；凭据的第一个使用者是模型服务的 API Key，密文在 `credentials/models/` 下，数据库、日志里没有明文（W06 的实测第 4 条）。
-
-读 W06 到 W08 的实测时要知道：除版本记录 W09 第 7 项之外，“检查连接成功”“取到模型列表”“一次请求完成”这些都是对本机的替身服务做的，它回的是手写的最小流，只说明应用自己的行为。真实服务是一个网关；OpenAI、Anthropic 自己的接口只在 W06 发过会被拒绝的请求，确认地址拼接、认证头和错误的分类。
-
-开发用的 Node 在 2026-11-20 从 26.13.1 改成 24.22.2，与 Electron 内嵌的一致（[需要的工具](development.md#需要的工具)）。换一台机器或重装环境时要按那里的步骤准备 Node 24；`D:\Environments\node-v26.13.1-win-x64` 不再被项目使用，没有删。
-
-W03 里规格被代码改正的地方都已写回 README：
-
-- `settings/set` 不再接受只有两段的 `view.<名字>` 这样的键（[协议](../plugins/host/settings/README.md#协议)）。
-- 凭据按所有者分目录，`credentials/<调用方的插件名>/<凭据 ID>`；一个插件读不到别的插件的凭据（[数据](../plugins/host/credentials/README.md#数据)）。
-
-W02 里规格被代码改正的地方都已写回 README：
-
-- Windows 上以追加方式打开一个文件夹不报错，写入时才失败。Host 的 `logger` 与主进程自己的日志打开之后都核对它是普通文件（[启动与卸载](../plugins/host/logger/README.md#启动与卸载)）。
-- 解读日志参数的函数提到了 `@sokami/contracts`（`readLogArgs`），Host 入口的标准输出和两个 `logger` 共用（[readLogArgs](../packages/contracts/README.md#readlogargs)）。
-- 桌面 `logger` 在第一次握手被查看之前到达的条目先留在队列里；Host `logger` 的频率上限会把不再有条目的连接的丢弃条数带出来（各自的 README）。
-
-W01 里规格被代码改正的地方都已写回各自的 README，其中影响行为的：
-
-- Cordis 自己接住并记录插件清理函数的错误，`dispose()` 不会被拒绝；Host 入口因此没有 `plugin dispose failed` 这条日志（[插件](subsystems/plugins.md)）。
-- 启动失败视图在“后台进程没有响应”时的“重试”会先结束那个 Host 再启动新的（`forceRestartHost`）；原来的规格只重新加载页面（[结束与重新启动](../apps/desktop/README.md#结束与重新启动)）。
-- 重新启动 Host 时，连接状态从新进程开始启动起就是 `reconnecting`（[`connection`](../plugins/desktop/connection/README.md)）。
-- 窗口建出来之后要校正到保存的大小，否则在缩放过的显示器上每次启动都变大（[窗口选项](../apps/desktop/README.md#窗口选项)）。
-- electron-vite 不需要 `externalizeDeps` 的配置；Electron 的可执行文件不随 `pnpm install` 下载，`pnpm dev`、`pnpm start` 启动前会取回，直接 `pnpm package:win` 之前要先取一次（[已知的坑](development.md#pnpm-install-之后没有-electron-的可执行文件)）。
-
-2026-11-20 收到一份外部评审（`F:\work\sokami\android-review-2026-11-19\report.md`），逐条核实后的评估在同目录的 `evaluation.md`。它指出的 W01 缺陷里成立的四处已经修掉。它提出的 Android 重新定位已由项目所有者接受：定位写进了[产品定义](product/overview.md)与[路线图](product/roadmap.md)，架构写进了 [Android 提案](../.agents/notes/proposed/architecture/2026-11-16-android.md)，状态仍是提案，第一步是探针。其余的安排见下面两节。
+开发用的 Node 为 24.22.2（与 Electron 45.3.2 内嵌一致，见[开发环境](development.md#需要的工具)）。
 
 ## 未完成
 
-1. 到 W09 为止没有人看过窗口。项目所有者已说明桌面前端之后会大改，下面这些观感上的检查针对的是现在的界面，改版之前不必专门去做。完成标准是经调试协议读页面状态、发送按键确认的，下面这些要人看一眼，没有做：启动不闪白、启动视图到窗口框架之间没有空白的一帧；标题栏三个按钮的颜色与贴靠布局；按 `Alt` 不出现菜单栏；拖动标题栏、从顶边调整窗口大小；启动视图的两行字在慢启动时出现；基础组件在两个主题下各状态的观感，颜色令牌的取值还没有按观感调过。完整的清单在[版本记录的 W04](versions/v0.1.0.md#w04-桌面界面基础)末尾；模型页要看的（间距、颜色、Spinner 的出现、浅色主题）在[桌面 `models` 验证过的行为](../plugins/desktop/models/README.md#验证过的行为)末尾。运行 `pnpm start` 看一遍大约十分钟；看到不对的地方告诉维护 Agent 即可。
-2. 评审指出、要在后面的版本之前改的规格：`panel` 的标签页改走 `slots`、不属于工程的会话不应当没有任何工具（2026-11-25 已定为给它一个专用文件夹，见[等项目所有者回答](#等项目所有者回答)第 11 条）、工具的 `meta` 里留出 `card` 字段的位置（v0.2 之前）；`SokamiError` 与 `RpcError` 的跨实例判定、子 Agent 改动的撤销是否跨父子（v0.5、v0.6 之前）。
-3. 首次分发之前把 Electron 升到 45 这条线当时最新的版本：仓库里是 45.3.2，2026-11-24 注册表上是 45.4.1。现在不升的理由和另外五个有新版本的依赖见[工具链版本以联合探针为准](../.agents/notes/implemented/process/2026-11-16-toolchain.md#后果)。
-4. 提交都在本地的 `main` 上。仓库还没有配置远端，项目所有者 2026-11-25 说明暂时不配；放到哪里随[等项目所有者回答](#等项目所有者回答)第 2 条的项目地址一起定。
-5. [确认与权限](../.agents/notes/proposed/feature/2026-11-16-approvals-and-permissions.md)是最后写的一份提案，只经过维护 Agent 自己的写与核对，没有请不带上下文的读者通读。它属于 v0.2，不挡 v0.1。它的参考实现一节写明了哪些没有读到：DSH 读的是子系统文档，不是源码；Codex 提议的命令前缀由谁给出、工程信任是否影响 `AGENTS.md` 的读取没有追到；OpenCode 的命令解析器没有读。
-6. W07 里要人做的两件事已结转到前端改版之后（[结转](versions/v0.1.0.md#结转)）：用微软拼音组字时按 `Enter`，确认不发送；回复途中断网，看失败的提示和“重试”。
-7. OpenAI、Anthropic 自己的接口上思考与签名的带回没有验：W08 的第 5、6、7 条对一个真实的网关做了（[W09 第 7 项](versions/v0.1.0.md#w09-收尾与验收)），网关不一定像它们那样签发和校验签名。有这两家的 Key 时各走一遍“两轮带思考的对话、换协议后继续”。
-8. W09 没有做完的部分（[W09 的实测](versions/v0.1.0.md#w09-收尾与验收)）：有数据时的各个界面在两个主题、720×480、只用键盘下的逐屏检查，按项目所有者的说明停了；安装器没有执行过，只运行了 `win-unpacked` 的复制品。
-9. 模型目录认不出网关上的已知模型：W09 对真实服务时，同一个模型在 Chat Completions 下被目录认出（上下文 1 M），在 Responses 和 Messages 下是保守的默认值。原因没有查，要先读 [`model-pi-ai`](../plugins/host/model-pi-ai/README.md) 的目录代码；CC Switch 补全模型能力的顺序可以对照（[参考项目](references.md#多客户端远程与网关)）。没有动手。
-10. 适配器的测试样本都是手写的帧。`incomplete.length` 那处缺陷就是手写的替身测不出来的；把真实服务三种协议的流各录一份、脱敏后作为 `model-pi-ai` 的测试样本，要在“等项目所有者回答”第 1 条里的 Key 还有效时做。没有动手。
+1. **阶段 0 剩余真机与样本补全（不阻塞进入阶段 1）**：
+   - 录制真实服务三种协议的脱敏流样本，补进 `model-pi-ai` 测试（趁 `F:\work\sokami\w09-wrap\real\key.txt` 的 Key 仍有效时做）。
+   - 实机补测微软拼音输入法组字按 Enter 不误发与回复途中断网恢复。
+2. **阶段 1（编程 Agent 核心内核）**：按[路线图](product/roadmap.md#能力推进路线)推进工具体系、权限与 5 模式、DSH 双轨快照与右侧 Diff/文件检查器。
+3. **开工前要修正的既有架构细节（来自 2026-11-20 外部评审 `F:\work\sokami\android-review-2026-11-19\evaluation.md`）**：
+   - `panel` 标签页走 `ctx.slots`（`keyed` slot），不往服务传 React 组件；
+   - 工具 `meta` 预留可选 `card` 字段（供后续声明式卡片/外部插件/Android 复用）；
+   - `SokamiError` / `RpcError` 跨模块实例判定已通过 `Symbol.for` 品牌守卫（`isSokamiError` / `isRpcError`）落地；跨父子撤销边界在进入对应阶段时一并处理。
+4. **首次公开分发前**：把 Electron 升到当时最新 45.x 补丁版（目前 45.3.2），确认远端仓库、公开时间、项目地址与 `SECURITY.md`。
+5. **待按 2026-11-25 蓝图升级的旧提案**：`.agents/notes/proposed/` 下 2026-11-16 写下的提案尚未逐篇改写，按“高信号、零冗余”原则在各自进入对应阶段开工时直接改写为最新权威设计。
 
 ## 没有实际运行过的
 
-规格里写成“实现时确认”的事实，在对应的工作项里确认，不成立时改文档：
-
-- 窗口顶边能否调整大小、全部颜色令牌的观感：W04 没有人看，仍未确认。`env(titlebar-area-*)` 的数值已在 W04 确认，与系统按钮区一致。
-- 三种模型协议对 OpenAI、Anthropic 自己的接口的行为。对真实服务做过的是一个网关（[W09 第 7 项](versions/v0.1.0.md#w09-收尾与验收)）：三种协议各完成了检查连接、取模型列表、两轮带思考内容的对话、停止、换协议后继续、重启后继续。这两家自己的接口只在 W06 发过会被拒绝的请求：请求到了正确的地址、带着正确的认证头，Key 无效、路径不对、主机连不上的错误文本被正确分类（收到的文本已进分类测试的样本）；不存在的模型 ID 是 404 还是 400 没有验。W07 的对话、停止与断网，W08 的第 5、6、7 条，除 W09 第 7 项之外都是对替身做的（[`model-pi-ai` 验证过的行为](../plugins/host/model-pi-ai/README.md#验证过的行为)）。其余的事实来自读 pi-ai 1.5.2 的源码和对它的模型目录、faux 入口的本地探针。
-- 思考强度改成“关闭”之后，请求不带思考参数，而历史里这个模型早先的思考块与签名照样带着。替身接受；真实服务（尤其是 Anthropic）是否接受没有验证，有了真实的 Key 之后要试一次。
-- W07 的实测与 W06 一样没有真实的模型服务：回复来自本机的替身，“断网”是替身关掉连接，组字是调试协议设置的，不是输入法。
-- 对话滚动容器：流式输出时贴底、向上滚动后不被拉回、“回到底部”、发出消息时即时回到底部已在 W07 看过；切回会话时恢复滚动位置、展开或折叠时被点的行不动、滚动区域高度变化时贴底还没有看（[验证过的行为](../plugins/desktop/conversation/README.md#验证过的行为)）。
-- 驱动外部 Agent 的提案里，实测的只有与本机 Codex 0.162.1 的 `app-server` 的握手（启动、`initialize`、读登录状态、关闭标准输入后退出），用的是空的配置目录。没有打开过会话，没有发起过轮次。提案选定的 ACP 这一层完全没有运行过：两个适配器（`codex-acp`、`claude-agent-acp`）只读了 README，本机没有装；`claude` 也没有运行过。项目所有者 2026-11-24 说明，用登录的 Codex 跑真实轮次要等开始做这项能力时（它排在 v0.5 之后）。提案里标了“没有验证”的各条在它的[风险](../.agents/notes/proposed/feature/2026-11-24-external-agents.md#风险)一节。
-- v0.2 的确认与权限没有任何一部分运行过。实现时要逐个定下并写进测试的：真实路径的比较在目录联接、备用数据流、保留设备名、`\\?\` 前缀上的行为；`shell` 启动时加载不加载用户的 PowerShell 配置文件（它决定同一行命令实际运行什么）；任务栏按钮的闪烁（[风险](../.agents/notes/proposed/feature/2026-11-16-approvals-and-permissions.md#风险)）。
-- Android 的整个运行方式：同一份 Host 在 Android 的原生环境里运行（一个带 `node:sqlite` 与 FTS5 的 Bionic Node 构建是否存在、子进程与嵌入两种承载方式的表现）、设备工具经平台连接的往返、敏感结果的加密落盘。没有在任何设备上运行过；v0.1 完成之后跑[探针](../.agents/notes/proposed/architecture/2026-11-16-android.md#探针)，需要一台 arm64 真机。
+- 桌面窗口实机观感、窗口顶边调整大小、微软拼音输入法组字、真实断网恢复（均在当前看屏与阶段 0 前端改版时实机验证）。
+- OpenAI 与 Anthropic 官方原厂接口的思考内容与签名带回（W09 实测的是真实网关；有两家原厂 Key 时补跑一次两轮带思考对话与换协议继续）；思考强度改成“关闭”后历史思考块与签名在 Anthropic 真实接口上的行为。
+- 对话滚动容器的三项边角：切回会话恢复滚动位置、展开折叠时点击行不动、高度变化贴底。
+- 编程 Agent 权限与工具（阶段 1）：Windows 目录联接、备用数据流、保留设备名、`\\?\` 前缀路径校验；PowerShell 是否加载用户配置文件；任务栏闪烁。
+- 驱动外部 Agent（阶段 5）：ACP 适配器（`codex-acp`、`claude-agent-acp`）与真实轮次未运行过（只握过本机 Codex `app-server` 的手）。
+- Android 本机运行方式（阶段 5）：带 `node:sqlite` 与 FTS5 的 Bionic Node 真机运行与设备工具未在 arm64 真机上跑过，进入阶段 5 时先跑探针。
 
 ## 等项目所有者回答
 
-第 2 条在首次分发之前要有答案（W09 的打包只在本机运行，没有分发）；第 21 条决定前端改版和 v0.1.0 结转的三样放在哪个版本；其余在各自写明的版本或工作项之前。第 1、3、8、11、12 条已经回答。
+2026-11-25 `/grill-me` 与阶段 0 视觉/存储方案已全部拍板。当前仍待项目所有者决定的只有一项：
 
-项目所有者 2026-11-25 说明：Agent 与工具的行为这类问题，先读参考项目，由维护 Agent 按它们的做法定，不拿来问。下面第 4、9 条和第 13 条里注明的两处属于这一类，还没有处理。
+1. **公开时间、项目地址与 `SECURITY.md`（首次公开分发前决定）**：许可证已定 MIT（[LICENSE](../LICENSE)），Windows `appId` 已定 `com.mashiro.sokami`，暂不配置 Git 远端。
 
-2026-11-24 另有两个回答，不在下面的编号里：添加模型服务时不列第三方的供应商，模型原厂自己的官方接口可以预填（规则在[产品定义](product/overview.md#不做什么)；预填本身还没有做，记在[路线图](product/roadmap.md#还没有排进版本的能力)）；Android 两种方式都要，[Android 提案](../.agents/notes/proposed/architecture/2026-11-16-android.md)本来就是这样排的，v1 在手机上运行 Host，v1.x 连接电脑上的 Host。
-
-1. 已回答（2026-11-24）：项目所有者给了一个真实服务的地址、Key 和模型，结果在[版本记录 W09 第 7 项](versions/v0.1.0.md#w09-收尾与验收)。Key 只在仓库之外的 `F:\work\sokami\w09-wrap\real\key.txt` 和那套开发数据的密文里，不再需要时删掉这个目录和 `F:\work\sokami\dev\w09-real`。
-2. 项目地址与公开时间、要不要 `SECURITY.md`。许可证已定为 MIT（根目录的 [LICENSE](../LICENSE)，版权人写的是 Git 用户名 Mashiro）。
-3. 已回答（2026-11-25）：Windows 的 `appId` 用 `com.mashiro.sokami`，与 Android 的包名相同。首次分发后不能改（[构建与打包](../apps/desktop/README.md#构建与打包)）。
-4. 系统提示词要不要带工程的本机绝对路径（现在带名称与路径；建议 v0.1 只带名称）。系统提示词与标题提示词第 1 版的措辞（英文）见 [Host `sessions`](../plugins/host/sessions/README.md#模型可见内容)。
-5. 自动标题要不要界面开关（现在没有，只有插件配置）。
-6. 侧栏“有新回复”的圆点是否保留。
-7. 关于页的“数据文件夹”打开 `data` 子目录还是数据根目录（现在是前者）。
-8. 已回答（2026-11-25）：不支持把 Claude 订阅的 OAuth 令牌当作 API Key，继续拒绝。理由是两条：pi-ai 遇到这种令牌会往系统提示词里插入一段不在会话事件里的文本；Anthropic 的说明不允许未经批准的第三方产品提供 claude.ai 的登录或额度。
-9. 思考强度“关闭”的含义：现在是不带思考参数，OpenAI 的推理模型仍按默认强度思考；改成明确关闭会让不接受 `none` 的模型报错。
-10. 模型输出里指向本地文件的链接显示成什么（现在显示成普通文字）。
-11. 已回答（2026-11-25），v0.2 的[工具与 Agent 循环](../.agents/notes/proposed/feature/2026-11-16-tools-and-agent-loop.md)写成规格时照此改：含工具调用的轮次失败或被停止之后给“继续”按钮，点了等于发一条内容为“继续”的用户消息（“撤销这一轮再重做”没有选，不做）；不属于工程的会话有一个应用建的专用文件夹作为工作目录，工具在里面工作，之外的照常询问，删除会话时一起删除；不设步骤数上限，运行中的轮次显示已做的步数与 token 用量；后台进程（持久 shell、开发服务器）v0.2 不做，随 v0.3 的终端一起做。`write` 覆盖用户刚改过的文件这一条由维护 Agent 按参考项目定：不加“先读后改”的门禁，沿用提案（Pi 的 `write` 直接覆盖，Codex 只有补丁；DSH 做过这个门禁，评测之后随发行版默认关闭，只在工具说明里要求先读）。
-12. 已回答（2026-11-25），v0.2 的[上下文与压缩](../.agents/notes/proposed/feature/2026-11-16-context-and-compaction.md)写成规格时照此改：全局的用户规则要，设置页里一个文本框；输入区显示上下文的容量指示；提供手动的“压缩上下文”；压缩之后对话记录里能看到摘要。规则文件读哪些名字由维护 Agent 按参考项目和项目所有者的倾向定：每一级目录 `AGENTS.md` 与 `CLAUDE.md` 都读，内容相同的只算一份，文件名的名单是 `rules` 的配置（DSH 两个都读；Codex 只读 `AGENTS.md`，另有默认为空的备用文件名配置；没有哪一家默认读 `GEMINI.md` 或 README，所以这两样默认不读）。同一轮里提出的新要求在第 23 条。
-13. [工作台与改动审查](../.agents/notes/proposed/feature/2026-11-16-workbench-and-change-review.md)留下的产品问题。已回答（2026-11-25）：关窗时有运行中的任务先确认，v0.2 起；“撤销改动并重试”不做（第 11 条）。由维护 Agent 读参考项目后定、v0.2 写规格之前定下的两处：一轮的改动要不要包括命令造成的修改（提案里只记录文件工具的写入，补上它要依赖 Git 快照）；撤销冲突时提不提供“仍然撤销”（提案里不提供）。v0.3 之前回答：内容区的标签页按工程分组；v0.3 仍然做内置终端（PI-Desktop 移除了它）；Git 只做到按文件暂存与提交，不做推送和拉取；v0.4 关窗的默认行为是退出而不是留在托盘。
-14. [MCP](../.agents/notes/proposed/feature/2026-11-16-mcp.md)留下的产品问题，v0.5 之前回答：范围只有工具、资源、服务说明和登录，不做提示词模板、服务向用户要输入、长任务；不属于工程的会话可以用全局 MCP 服务的工具；工程里的 `.mcp.json` 要用户逐个启用才生效。
-15. [Skills](../.agents/notes/proposed/feature/2026-11-16-skills.md)留下的产品问题，v0.5 之前回答：几个来源有同名的 Skill 时按“工程、用户、插件、应用自带”的优先级只留一个（旧稿是分别保留、按身份调用）；用户显式调用是在输入区选一个标签，不解析文字里的 `/名字`；不提供应用内编辑；不读 `.claude/skills` 这类别的工具的目录。
-16. [子 Agent](../.agents/notes/proposed/feature/2026-11-16-subagents.md)留下的产品问题，v0.6 之前回答：委派是阻塞的（子 Agent 运行期间父 Agent 不回应用户，用户的消息排队），不做“后台子 Agent 加完成后唤醒”；没有“暂停任务树”，停止根轮次即全部停止，继续靠新消息；用户不能直接向子会话发消息；侧栏不列子会话；默认只允许一层委派、每个父会话同时 4 个；轮次结束且窗口不在前台时发系统通知。
-17. [记忆与搜索](../.agents/notes/proposed/feature/2026-11-16-memory-and-search.md)留下的产品问题，v0.6 之前回答：记忆是数据库里的短条目，不是 Markdown 文件；没有后台自动整理，只有用户在设置页写、模型在对话里用工具写（写入在卡片上可见、可撤销）；范围内启用的记忆全部进入上下文，不按相关度挑选；删除一条记忆不会把它从已有会话的历史里拿掉；会话搜索只覆盖用户消息、助手正文和标题，不含工具输出；模型不能搜索以前的会话。接受“没有后台自动整理”的话，[路线图](product/roadmap.md#版本顺序) v0.6 完成标准里的“删除后不被自动重新生成”随之去掉。
-18. [分发与外部插件](../.agents/notes/proposed/feature/2026-11-16-distribution-and-external-plugins.md)留下的问题。v0.4 之前回答：安装包是否签名、用哪种证书、由谁持有（不签名时 Windows 会拦一次）；更新源放在哪（GitHub Releases 或自己的站点）；更新只自动检查，下载、安装都等用户点，退出时不顺带安装；卸载保留用户数据，要不要在卸载器里加“同时删除我的数据”；数据升级失败时只给备份和手动恢复的步骤，不做一键恢复。v0.5 之前回答：外部插件必须预先打包、不支持带普通依赖或原生模块的包；插件的一切改动都在重启后生效；不做权限声明和沙箱，只在安装时说明“权限与应用相同”；来源只有 npm 和本地文件，不支持 Git 地址，不做目录；插件不自动更新。路线图 v0.4 写的是“自动更新”“关窗后留在托盘”，提案里是自动检查加手动安装、关窗默认退出（第 12 条）；按回答改路线图的措辞。
-19. [Android](../.agents/notes/proposed/architecture/2026-11-16-android.md) 留下的产品问题，Android v1 之前回答：是否另做一个去掉敏感权限的应用商店版本（现在以直接安装 APK 为准）；平台之间的投入比例（评审建议 Windows 与 Android 为 0.65 比 0.35，没有写进文档）；最低的 Android 版本；敏感的工具结果默认加密保存、界面显示占位，是否提供“不加密”的开关；没有运行中的任务时 Host 在空闲几分钟后退出，不常驻。探针需要一台 arm64 真机：由你来跑，还是给维护 Agent 设备的访问方式，v0.1 完成时要定。
-20. 收起过侧栏或改过侧栏宽度的用户，每次启动会看到侧栏先按默认值出现、随即换成保存的样子（一次读设置的往返）。现在的规格接受这一点（[`shell` 的状态](../plugins/desktop/shell/README.md#状态)）；要消除它，得像主题那样在主进程里给侧栏状态加一份启动时的缓存。是否要做。
-21. 桌面前端的改版。已回答（2026-11-25）：由项目所有者自己动手改，时间没有定；在那之前新功能的界面由维护 Agent 做到能用为止，不打磨。还没有回答的：放在哪个版本、改到什么程度（观感与布局，还是连组件库和技术栈一起换）。v0.1.0 完成标准第 4 条怎么办已回答（2026-11-24）：从 v0.1.0 拿掉，留给改版所在的版本；W07 的两处人工检查同样等改版之后。改版的版本定了之后写进[路线图](product/roadmap.md)，并把 [v0.1.0 的结转](versions/v0.1.0.md#结转)接到那个版本的工作项上。
-22. [驱动外部 Agent](../.agents/notes/proposed/feature/2026-11-24-external-agents.md) 留下的问题。已经回答的（2026-11-24）写在提案的[问题](../.agents/notes/proposed/feature/2026-11-24-external-agents.md#问题)一节，排期也已定：v0.5 之后，做成外部插件。还没有回答的两条，开始做这项能力之前回答：要不要应用内登录（提案里没有）；公开发布时对 Claude 的订阅登录取什么态度（提案里是不提供登录入口、不推荐、也不检测）。
-23. 自定义提示词，项目所有者 2026-11-25 提出：系统提示词这类内置的文字要能由用户编辑。已回答：设置里能看到内置的全文并整个改，带“恢复默认”，内置的版本更新时提示；能改的有四样，主系统提示词、压缩摘要的指令、自动标题的指令、工具的说明文字；范围三层都要，全局一份（默认）、每个工程可以另设、可以存成几套可选的预设；排期是 v0.2 做全局一层，四样都能改，另两层留在[路线图](product/roadmap.md#还没有排进版本的能力)的未排期清单里。设计还没有写，v0.2 开工时写成提案；它要满足的一条是改过的文字进会话事件，否则请求不能从事件重建（[会话](subsystems/sessions.md)）。
+*注：仓库外留存的真实测试 Key 在 `F:\work\sokami\w09-wrap\real\key.txt` 与 `F:\work\sokami\dev\w09-real`（密文），录制完三协议脱敏流样本并确认不再需要后，再请示删除。*
 
 ## 材料位置
 
 仓库外的工作材料在 F 盘，会被清理；结论都已写进仓库里的文档。
 
-- v0.1.1 的实测脚本与输出：`F:\work\sokami\v011-fork\`（`fake11.mjs` 是记下每次请求全部消息的替身，`lib11.mjs` 是辅助，`w01-fork.mjs` 是从某一轮之后分叉的整条路径，`w01-gone.mjs` 是删除来源之后的分界，`w02-rewrite.mjs` 是改写重发的三条标准，`w02-offline.mjs` 是连接断开时的禁用，`accept.mjs` 是版本的验收；`.out` 是输出）。
-- 驱动外部 Agent 的探针与输出：`F:\work\sokami\agents-2026-11-24\`（`probe-codex.mjs` 是与本机 Codex 的握手，`list-methods.mjs`、`list-shapes.mjs` 从导出的协议定义里读方法和类型，`codex-schema\` 是导出的 317 个文件；`acp-docs\` 是取回的 ACP 注册表与 Claude 适配器的 README，`list-registry.mjs` 列出注册表里的条目，`readme-codex-acp.md` 是 Codex 适配器的 README，`npm-view*.log` 是 npm 注册表的查询结果；同名的 `.log` 是输出，`patch-docs*.py` 是改文档用的。`owner-answers.md` 是 2026-11-24 起逐轮提问的回答底稿，结论已写进提案和本页）。
-- 四个新参考项目的评估：`F:\work\sokami\references-2026-11-24\assessment.md`。
-- W09 的实测脚本与输出：`F:\work\sokami\w09-wrap\`（`fake10.mjs` 是按用户消息里的词决定怎样回复的替身，`lib9.mjs` 是辅助，`audit.mjs` 是对比度、溢出与可访问名称的页面内检查；`w1-setup` 是空应用的界面与数据的准备，`c1-csp` 是内容安全策略，`k1-packaged` 是打包产物的整条路径，`p1` 到 `p10` 是查原因用的探针，其中 `p7` 是窗口最小化时的动画帧，`p8`、`p9` 是工程选择器；`reconcile*.py` 是 README 与代码的比对；同名的 `.log` 是输出。`packaged\` 是打包产物的复制品）。另有新克隆 `clean\` 和在它上面用的 `clean-dev.mjs`，查构建产物的 `syntax-scan.py`、`asar-list.mjs`、`asar-code.mjs`、`bundle-by-package.mjs`，查 `.asar` 路径行为的 `asar-probe.mjs`，最后一次全量测试的输出 `final-test*.log`。对真实服务的脚本与输出在 `real\`（`r1-real.mjs`、`r2-chat.mjs`、`r3-check.mjs`，同目录的 `key.txt` 是 Key）。
-- W08 的实测脚本与输出：`F:\work\sokami\w08-picker\`（`fake8.mjs` 是只有 chat completions 入口的替身，`fake9.mjs` 是三种协议都流出思考内容并校验带回签名的替身，`lib8.mjs` 是读页面状态的辅助；`s1-onboard`、`s2-levels`、`s3-groups`、`s4-edges`、`s5-small`、`s6-narrow`、`s7-keys`、`s8-protocols`、`s9-plain` 各是一个场景；同名的 `.log` 是输出）。
-- W07 的实测脚本与输出：`F:\work\sokami\w07-sessions\`（`fake7.mjs` 是本地的替身服务；`send`、`s1-stream`、`s2-more`、`s3-focus`、`s4-restart`、`s5-places`、`s6-host`、`s7-close` 各是一个场景，`probe-*.mjs` 是查原因用的探针，其中 `probe-remove3.mjs` 是移除工程时的逐帧记录；同名的 `.log` 是输出）。
-- W06 的实测脚本与输出：`F:\work\sokami\w06-models\`（`fake.mjs` 是本地的替身服务；`first`、`manage`、`host2`、`keyboard`、`states`、`small`、`conflict`、`protocols` 各是一个场景，对替身；`real.mjs` 对真实服务，只发会被拒绝的请求；同名的 `.log` 是输出）。
-- W02 的实测脚本与输出：`F:\work\sokami\w02-logger\`（`w02.mjs` 的各个场景，复用 W01 的 `cdp.mjs`）。
-- W01 的实测脚本与输出：`F:\work\sokami\w01-desktop\`（`cdp.mjs` 是经调试协议操作应用的各个场景）。
-- 外部评审与评估：`F:\work\sokami\android-review-2026-11-19\`（`report.md`、`evaluation.md`）。
-- 接手后的裁定（D1–D34）、各批的交回、待办：`F:\work\sokami\takeover-2026-11-17\`（`decisions.md`、`audit\`、`integration-todo.md`）。
-- 探针：`F:\work\sokami\rebaseline-2026-11-16\probe-results.md`（工具链）、`F:\work\sokami\probe-ui-2026-11-16\results.md`（界面栈）、`F:\work\sokami\takeover-2026-11-17\probe-cordis\results.md`（Cordis）、`F:\work\sokami\probe-fts-2026-11-18\`（FTS5 与中文检索）。
-- 旧结构快照：`F:\work\sokami\restructure-2026-11-16\old\`。
+- 2026-11-25 阶段 0 收尾探针与验收脚本：`F:\work\sokami\stage0-wrap-2026-11-25\`（Electron 45.3.2 `safeStorage` `Local State` 跨 `userData` 实机探针与 CDP 冒烟验证截图）。
+- 2026-11-25 蓝图文档检查与问答底稿：`F:\work\sokami\grill-me-2026-11-25\`、`F:\work\sokami\agents-2026-11-24\owner-answers.md`（第 1–14 轮）。
+- 2026-11-25 Windows Git 私有索引快照探针：`F:\work\sokami\probe-git-snapshot-2026-11-25\`（`probe.mjs` 测 Sokami/Codex/DSH 三仓库耗时，`probe-e2e.mjs` 测含既有脏文件的端到端增删改与 `.git/objects` 零污染）。
+- v0.1.1 实测脚本与输出：`F:\work\sokami\v011-fork\`。
+- 驱动外部 Agent 的探针与参考评估：`F:\work\sokami\agents-2026-11-24\`、`F:\work\sokami\references-2026-11-24\assessment.md`。
+- v0.1.0（W01–W09）实测脚本与输出：`F:\work\sokami\w01-desktop\` 至 `F:\work\sokami\w09-wrap\`。
+- 外部评审与接手裁定：`F:\work\sokami\android-review-2026-11-19\`、`F:\work\sokami\takeover-2026-11-17\`。
+- 早期探针与快照：`F:\work\sokami\rebaseline-2026-11-16\`、`F:\work\sokami\probe-ui-2026-11-16\`、`F:\work\sokami\probe-fts-2026-11-18\`、`F:\work\sokami\restructure-2026-11-16\old\`。
 - 参考项目：仓库内 `.references/`（被 Git 忽略）。

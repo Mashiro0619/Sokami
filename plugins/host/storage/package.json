@@ -8,7 +8,9 @@
   },
   "dependencies": {
     "@deepseek-ai/cordis": "4.1.0",
-    "@sokami/contracts": "workspace:*",
+    "@sokami/contracts": "workspace:*"
+  },
+  "devDependencies": {
     "@sokami/host-platform": "workspace:*"
   }
 }

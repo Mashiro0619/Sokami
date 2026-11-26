@@ -61,4 +61,4 @@ export { isId, newId } from "./id.ts";
 export type { LogArgs } from "./log-args.ts";
 export { readLogArgs } from "./log-args.ts";
 export { REDACTED, redact } from "./redact.ts";
-export { SokamiError } from "./sokami-error.ts";
+export { isSokamiError, SokamiError } from "./sokami-error.ts";

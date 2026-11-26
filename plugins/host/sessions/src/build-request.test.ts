@@ -117,6 +117,7 @@ test("the request takes the model, the level and the limit from the step and ren
   const request = stepRequest(body, [{ role: "user", text: "hello" }]);
   assert.deepEqual(request, {
     modelId: body.model.id,
+    protocol: body.provider.protocol,
     system: renderSystemPrompt(1, { date: body.date, os: body.os, project: body.project }),
     messages: [{ role: "user", text: "hello" }],
     reasoning: "medium",

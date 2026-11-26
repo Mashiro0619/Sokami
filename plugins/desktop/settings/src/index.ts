@@ -1,4 +1,4 @@
-// Desktop plugin `settings`: ctx.settings, the mirror of the Host's settings, and the frame of the settings view.
+// Desktop plugin `settings`: ctx.settings, the mirror of the Host's settings, and the settings modal dialog.
 
 import type { Context } from "@deepseek-ai/cordis";
 import type {} from "@sokami/host-settings/protocol";
@@ -25,7 +25,7 @@ declare module "@deepseek-ai/cordis" {
 }
 
 export const name = "settings";
-export const inject = ["host", "slots", "commands", "i18n", "shell"];
+export const inject = ["host", "slots", "commands", "i18n"];
 
 export const Config = z.strictObject({});
 
@@ -33,7 +33,6 @@ export const Config = z.strictObject({});
 export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const logger = ctx.logger;
   const host = ctx.host;
-  const shell = ctx.shell;
   ctx.i18n.register("zh-CN", zhCN);
 
   const model = createSettingsModel({
@@ -53,7 +52,6 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const store = createSettingsViewStore();
   const pages = ctx.slots.entries("settings.page");
   const commands = createSettingsCommands({
-    shell,
     store,
     pages: () => pages.getSnapshot().map((page) => page.key),
     logWarn: (message, fields) => logger.warn(message, fields),
@@ -67,22 +65,21 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   ctx.commands.register({
     id: "settings.close",
     title: "settings.command.close",
-    keys: ["Esc"],
     enabled: commands.closeEnabled,
-    watch: [shell.view],
+    watch: [store],
     run: commands.close,
   });
 
   const openState = ctx.commands.state("settings.open");
-  const closeState = ctx.commands.state("settings.close");
   ctx.slots.register(
     {
-      name: "shell.view",
-      key: "settings",
+      name: "shell.overlay",
+      id: "settings",
+      order: 10,
       children: VIEW_CHILDREN,
       store,
       inject: (): ViewInjected => ({
-        sources: { pages, status: model.status, loadError: model.loadError, close: closeState },
+        sources: { pages, status: model.status, loadError: model.loadError },
         onClose: () => void ctx.commands.run("settings.close"),
         onRetry: () => void model.load(),
       }),

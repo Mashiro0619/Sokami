@@ -13,7 +13,7 @@ Sokami 的很多做法来自对同类项目源码的阅读。十个参考项目�
 
 ## 优先级
 
-总的排序：Codex 最高，其次 DSH 和 Pi；Eta、OpenCode、PI-Desktop 靠后。T3 Code、CC Switch、new-api、CLIProxyAPI 是 2026-11-24 加的专题参考，只在下表列出的主题上读，不参与总的排序。插件与扩展的问题以 DSH 为先，Sokami 的“万物皆插件”取自它。
+总的排序：Codex 最高，其次 DSH 和 Pi；Eta、OpenCode、PI-Desktop 靠后。T3 Code、CC Switch、new-api、CLIProxyAPI 是 2026-11-24 加的专题参考，只在下表列出的主题上读，不参与总的排序。插件与扩展的问题以 DSH 为先，Sokami 的“万物皆插件”取自它。**排序表示查阅起点，不是盲信某一家**：重要机制要横向交叉对照多家参考（以及 Antigravity、Claude Code 等同类标杆）的实现与踩坑记录，综合取最优解。
 
 | 主题 | 先看 | 再看 |
 |---|---|---|
@@ -31,20 +31,20 @@ Sokami 的很多做法来自对同类项目源码的阅读。十个参考项目�
 
 ## 本地版本
 
-前六个在 2026-11-17、后四个在 2026-11-24 用 `git -C .references/<目录> rev-parse HEAD`、`remote get-url origin` 和各仓库的 `LICENSE` 核对。十个都是浅克隆（`--depth 1`）。
+十个检出在 2026-11-25 全部经 `git pull --ff-only` 更新，并用 `git -C .references/<目录> rev-parse HEAD` 与 `git log -1 --format=%cs` 核对。十个都是浅克隆（`--depth 1`）。
 
 | 项目 | 目录 | 上游 | 分支 | 提交 | 提交日期 | 许可证 |
 |---|---|---|---|---|---|---|
-| Codex | `.references/codex` | [openai/codex](https://github.com/openai/codex) | `main` | `ee344ca9458351a6ea102795fa73110ad3ede5dc` | 2026-11-15 | Apache-2.0 |
-| DSH | `.references/dsh` | [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) | `master` | `39163dd30f703a79079e2d2446545cff3c453738` | 2026-11-13 | MIT |
-| Pi | `.references/pi` | [earendil-works/pi](https://github.com/earendil-works/pi) | `main` | `7cc21c24f6b5070924a6d9090a74c07f08686990` | 2026-11-15 | MIT |
-| PI-Desktop | `.references/pi-desktop` | [vastsa/PI-Desktop](https://github.com/vastsa/PI-Desktop) | `main` | `9ff4a9aafa4e9a0612c1ef87f5da94c6c9b12a84` | 2026-11-15 | |
-| Eta | `.references/eta` | [Mangi-11/Eta](https://github.com/Mangi-11/Eta) | `main` | `83a25e71eed1e5d8dadbd330362e3999b46595d9` | 2026-11-13 | |
-| OpenCode | `.references/opencode` | [anomalyco/opencode](https://github.com/anomalyco/opencode) | `dev` | `d432a06b9c07bab0be4e8d642173b1cb14137f11` | 2026-11-14 | MIT |
-| T3 Code | `.references/t3code` | [pingdotgg/t3code](https://github.com/pingdotgg/t3code) | `main` | `ac3af66f2110cc53734d8d6a8f37744b50b24a80` | 2026-11-23 | MIT |
-| CC Switch | `.references/cc-switch` | [farion1231/cc-switch](https://github.com/farion1231/cc-switch) | `main` | `3b8e5f3f277b125c9c52e69c7c5ec1eba69e9c35` | 2026-11-23 | MIT |
-| new-api | `.references/new-api` | [QuantumNous/new-api](https://github.com/QuantumNous/new-api) | `main` | `cb074d31e296b53ce252d402a7063079cbf7f990` | 2026-11-24 | AGPL-3.0 |
-| CLIProxyAPI | `.references/CLIProxyAPI` | [router-for-me/CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) | `main` | `85225381d89915595598ed13766cd79890c03a84` | 2026-11-23 | MIT |
+| Codex | `.references/codex` | [openai/codex](https://github.com/openai/codex) | `main` | `ebd0765aafa255d63ebf690ebdffe0164dc14a0c` | 2026-11-25 | Apache-2.0 |
+| DSH | `.references/dsh` | [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) | `master` | `4b399c39a6d1479cd84ca591b4d7c88e24d38a96` | 2026-11-22 | MIT |
+| Pi | `.references/pi` | [earendil-works/pi](https://github.com/earendil-works/pi) | `main` | `660831bf83fe251165d63398be1590e6ef310fa9` | 2026-11-25 | MIT |
+| PI-Desktop | `.references/pi-desktop` | [vastsa/PI-Desktop](https://github.com/vastsa/PI-Desktop) | `main` | `eaabecf249a8c6d03e5517047ae41f890aac8fe0` | 2026-11-25 | |
+| Eta | `.references/eta` | [Mangi-11/Eta](https://github.com/Mangi-11/Eta) | `main` | `ffd972d63e36a2500bf58ef38483a1015be54ed9` | 2026-11-25 | |
+| OpenCode | `.references/opencode` | [anomalyco/opencode](https://github.com/anomalyco/opencode) | `dev` | `acce96c36e7a90c5b28eb106e628e84cba86d61d` | 2026-11-25 | MIT |
+| T3 Code | `.references/t3code` | [pingdotgg/t3code](https://github.com/pingdotgg/t3code) | `main` | `c8b4a49b2bcb75dcc7d933f1a09713362f55d4d4` | 2026-11-25 | MIT |
+| CC Switch | `.references/cc-switch` | [farion1231/cc-switch](https://github.com/farion1231/cc-switch) | `main` | `6da092fa22e3327835b1bd65bb8e551a0514670c` | 2026-11-25 | MIT |
+| new-api | `.references/new-api` | [QuantumNous/new-api](https://github.com/QuantumNous/new-api) | `main` | `6627f0e3f37c002564b630a73e5afb0d28a92d3b` | 2026-11-24 | AGPL-3.0 |
+| CLIProxyAPI | `.references/CLIProxyAPI` | [router-for-me/CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) | `main` | `dd543d0907654f132c2f491847ac8f3a3f02d299` | 2026-11-25 | MIT |
 
 - 更新了某个检出，就在同一次改动里改这张表。
 - 文档里引用提交时可以只写前 8 位，例如 `39163dd3`。
@@ -144,11 +144,11 @@ Sokami 的很多做法来自对同类项目源码的阅读。十个参考项目�
 
 Codex 与 Claude Code 的 ACP 适配器（`@agentclientprotocol/codex-acp`、`@agentclientprotocol/claude-agent-acp`）没有检出，读的是它们的 README；ACP 的注册表在 `https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json`。
 
-### 工程方法与文档
+### 项目方法与文档
 
 | 想了解 | 入口 |
 |---|---|
-| 工程规范 | DSH [`AGENTS.md`](../.references/dsh/AGENTS.md)（Conventions 一节）、[`docs/defensive-patterns/`](../.references/dsh/docs/defensive-patterns)；Pi [`AGENTS.md`](../.references/pi/AGENTS.md) |
+| 项目规范 | DSH [`AGENTS.md`](../.references/dsh/AGENTS.md)（Conventions 一节）、[`docs/defensive-patterns/`](../.references/dsh/docs/defensive-patterns)；Pi [`AGENTS.md`](../.references/pi/AGENTS.md) |
 | 文档怎么分层、怎么写 | DSH [`docs/AGENTS.md`](../.references/dsh/docs/AGENTS.md)、[`dsh-doc-writing`](../.references/dsh/.agents/skills/dsh-doc-writing/SKILL.md) |
 | Agent Notes 与事故复盘 | DSH [`.agents/notes/README.zh.md`](../.references/dsh/.agents/notes/README.zh.md)、[`docs/postmortem/README.zh.md`](../.references/dsh/docs/postmortem/README.zh.md) |
 | 分步做法的写法 | DSH [`docs/cookbook/adding-a-package.zh.md`](../.references/dsh/docs/cookbook/adding-a-package.zh.md)、[`docs/cookbook/adding-a-tool.zh.md`](../.references/dsh/docs/cookbook/adding-a-tool.zh.md) |
@@ -163,11 +163,12 @@ Codex 与 Claude Code 的 ACP 适配器（`@agentclientprotocol/codex-acp`、`@a
 | 想了解 | 入口 |
 |---|---|
 | 工具与执行流水线；长输出的截断 | DSH [`docs/tool-execution-pipeline.zh.md`](../.references/dsh/docs/tool-execution-pipeline.zh.md)、[`docs/subsystems/tools.zh.md`](../.references/dsh/docs/subsystems/tools.zh.md)；OpenCode [`specs/v2/tools.md`](../.references/opencode/specs/v2/tools.md)；Codex [`utils/output-truncation/src/lib.rs`](../.references/codex/codex-rs/utils/output-truncation/src/lib.rs)、[`core/src/unified_exec/output.rs`](../.references/codex/codex-rs/core/src/unified_exec/output.rs) |
-| 工程规则（`AGENTS.md`）与系统提示词 | Codex [`core/src/agents_md.rs`](../.references/codex/codex-rs/core/src/agents_md.rs)、[`core/src/context/user_instructions.rs`](../.references/codex/codex-rs/core/src/context/user_instructions.rs)；DSH [`docs/subsystems/system-prompt.zh.md`](../.references/dsh/docs/subsystems/system-prompt.zh.md) |
+| 项目规则（`AGENTS.md`）与系统提示词 | Codex [`core/src/agents_md.rs`](../.references/codex/codex-rs/core/src/agents_md.rs)、[`core/src/context/user_instructions.rs`](../.references/codex/codex-rs/core/src/context/user_instructions.rs)；DSH [`docs/subsystems/system-prompt.zh.md`](../.references/dsh/docs/subsystems/system-prompt.zh.md) |
 | 上下文压缩 | Codex [`core/src/session/compaction_replacement.rs`](../.references/codex/codex-rs/core/src/session/compaction_replacement.rs)；DSH [`docs/subsystems/compaction.zh.md`](../.references/dsh/docs/subsystems/compaction.zh.md)；Pi [`packages/coding-agent/docs/compaction.md`](../.references/pi/packages/coding-agent/docs/compaction.md) |
-| 执行策略与沙箱 | Codex [`codex-rs/execpolicy/`](../.references/codex/codex-rs/execpolicy)、[`codex-rs/sandboxing/`](../.references/codex/codex-rs/sandboxing)、[`codex-rs/windows-sandbox-rs/`](../.references/codex/codex-rs/windows-sandbox-rs)；DSH [`packages/sandbox/`](../.references/dsh/packages/sandbox) |
+| 执行策略、自动审查与沙箱 | Codex [`codex-rs/execpolicy/`](../.references/codex/codex-rs/execpolicy)、[`codex-rs/sandboxing/`](../.references/codex/codex-rs/sandboxing)、[`codex-rs/windows-sandbox-rs/`](../.references/codex/codex-rs/windows-sandbox-rs)、[`codex-rs/ext/guardian-v3/`](../.references/codex/codex-rs/ext/guardian-v3)；DSH [`packages/sandbox/`](../.references/dsh/packages/sandbox)（含 [`sandbox-windows-acl`](../.references/dsh/packages/sandbox/sandbox-windows-acl/README.zh.md)）、[`packages/client/ui-permission-presets/`](../.references/dsh/packages/client/ui-permission-presets/README.zh.md) |
+| 改动追踪与 `@` 引用 | DSH [`packages/deliverables/workspace-changes/`](../.references/dsh/packages/deliverables/workspace-changes/README.zh.md)、[`packages/client/ui-reference/`](../.references/dsh/packages/client/ui-reference/README.zh.md)；Codex [`core/src/turn_diff_tracker.rs`](../.references/codex/codex-rs/core/src/turn_diff_tracker.rs) |
 | MCP 与 Skills | DSH [`docs/subsystems/mcp.zh.md`](../.references/dsh/docs/subsystems/mcp.zh.md)、[`docs/subsystems/skills.zh.md`](../.references/dsh/docs/subsystems/skills.zh.md)；Codex [`codex-rs/ext/mcp/`](../.references/codex/codex-rs/ext/mcp)、[`codex-rs/ext/skills/`](../.references/codex/codex-rs/ext/skills)；Pi [`packages/coding-agent/docs/mcp.md`](../.references/pi/packages/coding-agent/docs/mcp.md)、[`packages/coding-agent/docs/skills.md`](../.references/pi/packages/coding-agent/docs/skills.md) |
-| 子 Agent 与记忆 | DSH [`docs/subsystems/subagent.zh.md`](../.references/dsh/docs/subsystems/subagent.zh.md)；Codex [`codex-rs/ext/agent/`](../.references/codex/codex-rs/ext/agent)、[`codex-rs/ext/memories/`](../.references/codex/codex-rs/ext/memories) |
+| 子 Agent 与记忆 | DSH [`docs/subsystems/subagent.zh.md`](../.references/dsh/docs/subsystems/subagent.zh.md)；Codex [`codex-rs/core/src/agent/`](../.references/codex/codex-rs/core/src/agent)、[`codex-rs/ext/agent-message-board/`](../.references/codex/codex-rs/ext/agent-message-board)、[`codex-rs/ext/memories/`](../.references/codex/codex-rs/ext/memories) |
 | Android 上的 Agent 运行时与终端 | Eta [`docs/AGENT_RUNTIME.md`](../.references/eta/docs/AGENT_RUNTIME.md)、[`docs/TERMINAL_NATIVE.md`](../.references/eta/docs/TERMINAL_NATIVE.md)、[`docs/TECHNICAL.md`](../.references/eta/docs/TECHNICAL.md) |
 
 Codex 仓库根 `docs/` 下的 `agents_md.md`、`execpolicy.md`、`sandbox.md` 各只有一行指向官网的外链，没有内容，不能当入口：这几个主题读上表的源码。Codex 仓库根没有 `AGENTS.md`。
@@ -199,12 +200,12 @@ Codex 仓库根 `docs/` 下的 `agents_md.md`、`execpolicy.md`、`sandbox.md` �
 | Codex、DSH | 会话事件放在哪 | [会话事件存 SQLite](../.agents/notes/implemented/architecture/2026-11-16-session-events-in-sqlite.md) |
 | Pi、DSH | pi-ai 作为模型层；适配器的错误分类与回放 | [模型层采用 pi-ai](../.agents/notes/implemented/architecture/2026-11-16-pi-ai-model-layer.md) |
 | DSH、Pi | 内部包直接用源码；可擦除的 TypeScript | [内部包直接使用源码](../.agents/notes/implemented/process/2026-11-16-source-first-packages.md) |
-| 四个 TypeScript 项目 | 工具链版本的对照 | [工具链版本以联合探针为准](../.agents/notes/implemented/process/2026-11-16-toolchain.md) |
+| 四个 TypeScript 工程 | 工具链版本的对照 | [工具链版本以联合探针为准](../.agents/notes/implemented/process/2026-11-16-toolchain.md) |
 | DSH、Codex、Pi | 测试策略 | [对纯逻辑写针对性测试](../.agents/notes/implemented/testing/2026-11-16-targeted-tests.md) |
 | DSH | 文档分层、Agent Notes、事故复盘 | [文档结构](../.agents/notes/implemented/process/2026-11-16-documentation-structure.md) |
 | DSH、Codex | 工具与 Agent 循环（v0.2） | [工具与 Agent 循环](../.agents/notes/proposed/feature/2026-11-16-tools-and-agent-loop.md) |
-| Codex、DSH、OpenCode、Pi | 确认请求、同意的范围、命令规则、工程信任（v0.2） | [确认与权限](../.agents/notes/proposed/feature/2026-11-16-approvals-and-permissions.md) |
-| Codex、DSH、Pi | 工程规则、请求的可重建、压缩（v0.2） | [上下文构建、工程规则与压缩](../.agents/notes/proposed/feature/2026-11-16-context-and-compaction.md) |
+| Codex、DSH、OpenCode、Pi | 确认请求、同意的范围、命令规则、项目信任（v0.2） | [确认与权限](../.agents/notes/proposed/feature/2026-11-16-approvals-and-permissions.md) |
+| Codex、DSH、Pi | 项目规则、请求的可重建、压缩（v0.2） | [上下文构建、项目规则与压缩](../.agents/notes/proposed/feature/2026-11-16-context-and-compaction.md) |
 | PI-Desktop、DSH、OpenCode、Codex | 一轮改动的记录与撤销；终端、文件、Git 的归属（v0.2、v0.3） | [工作台与改动审查](../.agents/notes/proposed/feature/2026-11-16-workbench-and-change-review.md) |
 | DSH、Codex、Pi | MCP 的连接、命名、重连与登录（v0.5） | [MCP](../.agents/notes/proposed/feature/2026-11-16-mcp.md) |
 | DSH、Pi、Codex | Skills 的格式、来源、目录与加载（v0.5） | [Skills](../.agents/notes/proposed/feature/2026-11-16-skills.md) |
@@ -214,6 +215,8 @@ Codex 仓库根 `docs/` 下的 `agents_md.md`、`execpolicy.md`、`sandbox.md` �
 | Eta、Codex、DSH | 手机上运行 Host 的方式、后台运行、协议类型的生成（Android 阶段） | [Android](../.agents/notes/proposed/architecture/2026-11-16-android.md) |
 | T3 Code、Codex、DSH、Pi | 驱动外部 Agent：轮次执行者的扩展点、只说 ACP、换执行者时交接原文、记录的边界（提案，排在 v0.5 之后） | [驱动外部 Agent](../.agents/notes/proposed/feature/2026-11-24-external-agents.md) |
 | new-api | 网关用 `incomplete.length` 表示输出上限 | [`model-pi-ai` 的助手输出](../plugins/host/model-pi-ai/README.md#助手输出) |
+| Codex、DSH、Pi、T3 Code | 2026-11-25 长期蓝图与工程原则（取消死板版本号、5 档模式、DSH 双轨快照与 Windows 实测、多 Agent 与 Worktree、透明记忆） | [Harness 长期蓝图与工程原则](../.agents/notes/implemented/product/2026-11-25-harness-blueprint-and-principles.md) |
+| Pi、DSH、Codex、CC Switch、PI-Desktop、new-api | 多协议模型覆盖、四协议含 Gemini 原生、跨协议 URL 规范化与完整 URL、协议隔离 `compat`、凭据引用分离与零密钥导出 | [多协议模型覆盖与凭据引用分离](../.agents/notes/implemented/architecture/2026-11-25-multi-protocol-models-and-credentials.md) |
 | 各项目 | 同一个概念在各项目里的叫法 | [术语表：与参考项目的对应](glossary.md#与参考项目的对应) |
 
 ## 获取与更新

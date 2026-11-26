@@ -7,7 +7,7 @@
 - **Host 插件不碰 Electron、DOM、React。** `plugins/host/` 下的包只用 Node API，各平台共用同一份。平台相关的行为按 `process.platform` 分支写明，路径用 `node:path` 处理。
 - **GUI 插件只 `import type` Host 插件的 `./protocol`。** 运行时经 `ctx.host` 发请求、收通知；不引用 Host 插件的包根，不做值导入。
 - **`src/protocol.ts` 只有类型和常量。** 没有函数体，不值导入 `zod`、Cordis 和 Node 模块，也不包含对 Cordis `Context` 的声明合并（那一段在 `src/index.ts`）。
-- **插件之间不互相 import 运行时代码**，同组和跨组都一样。行为经服务和事件，界面经插槽，类型用 `import type`，共享的运行时代码放 `packages/`。
+- **插件之间不互相值导入包根运行时代码**，同组和跨组都一样。行为经服务和事件，界面经插槽，类型用 `import type`（依赖写在 `devDependencies`），共享的运行时代码放 `packages/`。Host 插件之间允许值导入对方 `./protocol` 里的零副作用常量（如错误码、协议列表与限制常量），也可以用 `import type` + `satisfies` 约束字面量；但绝不允许值导入对方包根。上述导入与 `package.json` 依赖归类由 `pnpm lint`（Biome + `scripts/check-boundaries.ts`）机械检查。
 - **不碰别的插件的数据。** 别的插件的表、设置键、文件只经它的服务访问。
 
 ## 生命周期

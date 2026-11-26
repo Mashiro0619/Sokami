@@ -91,6 +91,7 @@ function sameSummary(a: SessionSummary, b: SessionSummary): boolean {
     a.removedProject?.path === b.removedProject?.path &&
     a.title === b.title &&
     a.modelId === b.modelId &&
+    a.protocol === b.protocol &&
     a.reasoning === b.reasoning &&
     a.createdAt === b.createdAt &&
     a.lastActivityAt === b.lastActivityAt &&
@@ -125,6 +126,18 @@ export function toTurnViews(content: SessionContent): TurnView[] {
 /** `item` with one stream delta folded in. An item that takes no deltas comes back as it is. */
 export function foldDelta(item: Item, delta: PayloadOf<"item/delta">["delta"]): Item {
   if (item.type !== "assistantMessage") return item;
+  if (delta.type === "retrying") {
+    return {
+      ...item,
+      retrying: {
+        attempt: delta.attempt,
+        maxAttempts: delta.maxAttempts,
+        delayMs: delta.delayMs,
+        retryAt: delta.retryAt,
+        errorCode: delta.errorCode,
+      },
+    };
+  }
   const blocks = [...item.blocks];
   if (delta.type === "block.end") {
     blocks[delta.index] = delta.block;
@@ -133,7 +146,8 @@ export function foldDelta(item: Item, delta: PayloadOf<"item/delta">["delta"]): 
     const block = blocks[delta.index] ?? fresh;
     blocks[delta.index] = { ...block, text: block.text + delta.text };
   }
-  return { ...item, blocks };
+  const { retrying: _retrying, ...rest } = item;
+  return { ...rest, blocks };
 }
 
 /** Creates an empty model: the list is loading and nothing is open. */

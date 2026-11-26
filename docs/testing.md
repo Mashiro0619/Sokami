@@ -30,17 +30,17 @@ Sokami 只给纯逻辑写针对性的自动化测试，界面和平台行为靠�
 | 会话事件的折叠与投影 | `plugins/host/sessions` | 每种事件对会话状态和 `sessions_summary` 的影响；重放同一串事件得到同一个结果；失败、中断、重试的轮次各自的终态 |
 | 上下文的构建 | `plugins/host/sessions` | 哪些历史进入请求；失败与中断的轮次怎么处理；重试链上的轮次不进上下文；助手消息的 `output` 原样交给模型层，不裁剪 |
 | 补记 | `plugins/host/sessions` | 应用意外结束后重开，未结束的轮次被补上 `interrupted` 的结束事件；再执行一次不重复补 |
-| 草稿的键 | `plugins/host/sessions` | 会话的草稿与“新会话”位置的草稿互不覆盖；删除会话时草稿一并删除；工程被移除时它“新会话”位置的草稿被删除 |
-| 重建一次请求的输入 | `plugins/host/sessions` | 按一条 `step.started` 重建出的 `ModelRequest` 与当时发出的逐字相同；之后工程改名、被移除，或有了更晚的重试，结果不变 |
+| 草稿的键 | `plugins/host/sessions` | 会话的草稿与“新会话”位置的草稿互不覆盖；删除会话时草稿一并删除；项目被移除时它“新会话”位置的草稿被删除 |
+| 重建一次请求的输入 | `plugins/host/sessions` | 按一条 `step.started` 重建出的 `ModelRequest` 与当时发出的逐字相同；之后项目改名、被移除，或有了更晚的重试，结果不变 |
 | 自动标题 | `plugins/host/sessions` | 触发条件（每个会话至多一次，用户改过名就不触发）；标题的归一化与截断；请求期间用户改名时结果被丢弃 |
-| 工程被移除后的会话摘要 | `plugins/host/sessions` | 摘要的 `projectId` 为 `null`，`removedProject` 给出工程的 ID 和移除前的名称、路径；会话事件和摘要表没有被改写 |
+| 项目被移除后的会话摘要 | `plugins/host/sessions` | 摘要的 `projectId` 为 `null`，`removedProject` 给出项目的 ID 和移除前的名称、路径；会话事件和摘要表没有被改写 |
 | 流事件的转换 | `plugins/host/model-pi-ai` | pi-ai 的每种流事件转成 Sokami 的流事件；文本、思考的增量顺序不乱；中止与出错时的收尾事件 |
 | 模型错误的分类 | `plugins/host/model-pi-ai` | 每一类错误至少一个错误字符串样本，注明来源：能在真实服务上触发的用实际收到的文本，触发不了的按服务文档里的错误体构造（[样本的规则](../plugins/host/model-pi-ai/README.md#测试)）；认不出的归入未知，不误报成别的类别 |
 | 模型目录的取值 | `plugins/host/model-pi-ai` | 同名条目按接口地址的主机名选；主机名对不上时只取不随提供方变化的键；让服务换模型回答的键不进入请求 |
 | `replay` 的读写 | `plugins/host/model-pi-ai` | 写出再读回得到等价的原生消息；版本不认识或来自别的适配器时放弃 `replay`、只用正文；模型服务、模型、协议、地址有一样不同时只用正文，思考内容不带过去 |
 | 接口地址 | `plugins/host/models`、`plugins/host/model-pi-ai` | `models`：不是 `http:`、`https:` 的地址、带查询串或片段的地址、带用户名或口令的地址被拒绝，合法的地址原样保存。`model-pi-ai`：获取模型列表时地址的规整（OpenAI 的两种协议是 `{地址}/models`；`anthropic-messages` 去掉末尾的一个 `/v1` 再接 `/v1/models`），带不带末尾斜杠结果相同；模型请求用的地址不被改动 |
-| 路径的规范化与比较 | `plugins/host/projects` | 盘符大小写、末尾分隔符、正反斜杠、含空格与中文的路径；同一个目录不会登记成两个工程 |
-| 工程的移除 | `plugins/host/projects` | 移除后 `list()` 不再返回它，`get()` 仍返回带 `removedAt` 的记录；对已移除的工程改名、重新定位、再次移除返回 `project.not_found`；再次添加同一个文件夹得到新的工程 ID |
+| 路径的规范化与比较 | `plugins/host/projects` | 盘符大小写、末尾分隔符、正反斜杠、含空格与中文的路径；同一个目录不会登记成两个项目 |
+| 项目的移除 | `plugins/host/projects` | 移除后 `list()` 不再返回它，`get()` 仍返回带 `removedAt` 的记录；对已移除的项目改名、重新定位、再次移除返回 `project.not_found`；再次添加同一个文件夹得到新的项目 ID |
 | 日志脱敏 | `plugins/host/logger` | 凭据样式的字段名和值被替换；嵌套对象与数组里的也被替换；正常字段不受影响 |
 | 凭据文件的读写 | `plugins/host/credentials` | 写入、读回、删除；平台加密不可用时失败而不是落明文 |
 | 设置的校验与默认值 | `plugins/host/settings` | Host 插件声明的键：不合 schema 的值被拒绝，没写过的键返回声明的默认值。`view.` 开头的键：值原样保存、原样读回，不校验内容。未声明的键按 README 写的方式处理 |
@@ -61,7 +61,7 @@ Sokami 只给纯逻辑写针对性的自动化测试，界面和平台行为靠�
 ## 不写自动化测试的
 
 - 界面的外观和交互：组件的渲染、布局、动效、焦点。`.tsx` 文件没有测试，所以要测的逻辑不写在组件里，放进 `model.ts` 或别的 `.ts` 文件。
-- 需要真实模型服务的行为：三种协议在真实接口上的流式、停止、鉴权失败。没有密钥的环境跑不了，结果也不确定。
+- 需要真实模型服务的行为：四种协议在真实接口上的流式、停止、鉴权失败。没有密钥的环境跑不了，结果也不确定。
 - Electron 的行为：窗口、单实例、`utilityProcess`、preload、安装包。
 - 静态类型已经保证的东西：不给有类型的同进程调用写“传入错误类型会怎样”的测试。
 - 第三方库自身的行为：不测 Zod 会不会校验、SQLite 会不会回滚；测的是 Sokami 用它们写出的规则。
@@ -159,9 +159,9 @@ test("interrupted turn keeps the partial reply", () => {
 
 ### 由脚本经调试协议操作应用
 
-没有人看窗口时，维护 Agent 用 Chromium 的调试协议操作构建出的应用：清掉 `ELECTRON_RUN_AS_NODE`，把 `SOKAMI_DATA_DIR` 指向 F 盘的一套数据，以 `electron.exe apps/desktop --remote-debugging-port=<端口> --remote-allow-origins=*` 启动，连上页面后读 DOM 的状态，用 `Input.dispatchMouseEvent` 与 `Input.dispatchKeyEvent` 发鼠标和按键事件。这样能确认行为（焦点在哪、文字是什么、发出了什么请求），确认不了观感；记录里写明没有人看过窗口。
+没有人看窗口时，维护 Agent 用 Chromium 的调试协议操作构建出的应用：清掉 `ELECTRON_RUN_AS_NODE`，把 `SOKAMI_HOME` 指向 F 盘的一套数据，以 `electron.exe apps/desktop --remote-debugging-port=<端口> --remote-allow-origins=*` 启动，连上页面后读 DOM 的状态，用 `Input.dispatchMouseEvent` 与 `Input.dispatchKeyEvent` 发鼠标和按键事件。这样能确认行为（焦点在哪、文字是什么、发出了什么请求），确认不了观感；记录里写明没有人看过窗口。
 
-- 窗口被最小化时页面得不到动画帧，Base UI 的浮层因此打不开或晚几秒才打开。实测（v0.1.0 W09）：最小化之后 `requestAnimationFrame` 在 300 毫秒里一次也不回调（平时约 70 次）；这时点工程选择器，400 毫秒后菜单还不在页面里，过两秒或者窗口恢复之后才出现。脚本里看上去是“点击没有生效”，随后的 `Esc` 也落在别处。这是环境造成的，不是应用的缺陷。
+- 窗口被最小化时页面得不到动画帧，Base UI 的浮层因此打不开或晚几秒才打开。实测（v0.1.0 W09）：最小化之后 `requestAnimationFrame` 在 300 毫秒里一次也不回调（平时约 70 次）；这时点项目选择器，400 毫秒后菜单还不在页面里，过两秒或者窗口恢复之后才出现。脚本里看上去是“点击没有生效”，随后的 `Esc` 也落在别处。这是环境造成的，不是应用的缺陷。
 - 每个场景开始前数一次动画帧，是 0 就先把窗口恢复出来（`ShowWindowAsync` 的 `SW_SHOWNOACTIVATE`），再数一次；仍是 0 时这一次看到的结果不算数。
 - 启动时另加 `--disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling --disable-features=CalculateNativeWinOcclusion`，为的是窗口被别的窗口完全遮住的情况。这些开关对最小化的窗口不起作用（实测）；对被遮住的窗口有没有用没有单独测过。
 

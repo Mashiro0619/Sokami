@@ -5,6 +5,7 @@ import type { ShellView } from "./types.ts";
 declare module "@sokami/desktop-slots" {
   interface SlotMap {
     "shell.view": { kind: "keyed"; props: { narrow: boolean } };
+    "shell.overlay": { kind: "list"; props: { narrow: boolean } };
     "shell.titlebar.start": { kind: "list"; props: { view: ShellView; narrow: boolean } };
     "shell.titlebar.end": { kind: "list"; props: { view: ShellView; narrow: boolean } };
     "workbench.sidebar.top": { kind: "list"; props: { dismissSidebar: () => void } };

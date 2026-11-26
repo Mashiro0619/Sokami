@@ -8,8 +8,8 @@ import { z } from "zod";
 export interface StartMessage {
   type: "start";
   appVersion: string;
-  /** Absolute paths of the three directories under the application data root. */
-  paths: { data: string; credentials: string; logs: string };
+  /** Absolute paths of the application data root and its three directories. */
+  paths: { root: string; data: string; credentials: string; logs: string };
   /** The `host` section of the user patch; `{}` when there is none. */
   patch: ProfilePatchSection;
   /** Whether Host log records are also written to standard output. */
@@ -29,7 +29,7 @@ const absolutePath = z.string().refine((value) => isAbsolute(value), "must be an
 export const startMessageSchema: z.ZodType<StartMessage> = z.strictObject({
   type: z.literal("start"),
   appVersion: z.string().min(1),
-  paths: z.strictObject({ data: absolutePath, credentials: absolutePath, logs: absolutePath }),
+  paths: z.strictObject({ root: absolutePath, data: absolutePath, credentials: absolutePath, logs: absolutePath }),
   patch: profilePatchSectionSchema,
   consoleLog: z.boolean(),
 });

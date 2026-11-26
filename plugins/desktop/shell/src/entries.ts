@@ -2,6 +2,7 @@
 
 import type { CommandState } from "@sokami/desktop-commands";
 import type { ConnectionState } from "@sokami/desktop-connection";
+import type { ChangeHomeOptions, HomeTargetInspection } from "@sokami/desktop-native";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
 import type { Source } from "@sokami/store";
 import type { ShellView } from "./types.ts";
@@ -15,6 +16,7 @@ export const SIDEBAR_TOGGLE_ID = "sokami-sidebar-toggle";
 /** The slots the root component renders. */
 export const ROOT_CHILDREN = {
   "shell.view": "keyed",
+  "shell.overlay": "list",
   "shell.titlebar.start": "list",
   "shell.titlebar.end": "list",
 } as const;
@@ -55,7 +57,10 @@ export interface AboutInjected {
   license: string;
   /** `null` while the project has no public address. */
   projectUrl: string | null;
-  onOpenFolder(which: "data" | "logs"): void;
+  onOpenFolder(which: "root" | "data" | "logs"): void;
+  onPickHomeFolder(): Promise<string | null>;
+  onInspectHomeTarget(target: string): Promise<HomeTargetInspection>;
+  onChangeHome(options: ChangeHomeOptions): Promise<boolean>;
   /** Rejects when the link could not be opened. */
   onOpenProject(): Promise<void>;
 }

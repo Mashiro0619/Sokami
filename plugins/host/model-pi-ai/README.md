@@ -1,6 +1,6 @@
 # model-pi-ai
 
-`@sokami/host-model-pi-ai` 是 Host 的模型适配器插件：用 pi-ai（npm `@earendil-works/pi-ai`，精确锁定 1.5.2）实现 `openai-completions`、`openai-responses`、`anthropic-messages` 三种模型协议，向 Host 的 `ctx.models` 注册一个适配器。使用者只有 Host 的 [`models`](../models/README.md)；它不提供服务，没有 RPC 方法、通知、进程内事件、表和设置。
+`@sokami/host-model-pi-ai` 是 Host 的模型适配器插件：用 pi-ai（npm `@earendil-works/pi-ai`，精确锁定 1.5.2）实现 `openai-completions`、`openai-responses`、`anthropic-messages`、`google-generative-ai` 四种模型协议，向 Host 的 `ctx.models` 注册一个适配器。使用者只有 Host 的 [`models`](../models/README.md)；它不提供服务，没有 RPC 方法、通知、进程内事件、表和设置。
 
 - 依赖的服务：`models`。
 - 包没有 `./protocol`。根导出是 `name`（`"model-pi-ai"`）、`inject`（`["models"]`）、`Config`、`apply`；另有只给测试用的 `./testing`（见[测试](#测试)）。它没有自己的错误码，用的是 `@sokami/host-models/protocol` 的 `ModelErrorCode` 与 `ModelErrorMessage`。
@@ -12,7 +12,7 @@
 
 ### 注册
 
-插件启动时向 `ctx.models` 注册一个适配器，覆盖三种协议。
+插件启动时向 `ctx.models` 注册一个适配器，覆盖四种协议。
 
 ```ts
 // 示意：src/index.ts
@@ -28,9 +28,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>) {
 ```
 
 - `id` 是常量 `"model-pi-ai"`，写进它产生的每个 `replay.adapter`。它不随插件改名而变。
-- `protocols` 是 `["openai-completions", "openai-responses", "anthropic-messages"]`。其中任何一种已被别的适配器占用时 `registerAdapter()` 抛错，本插件加载失败。
+- `protocols` 是 `["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"]`。其中任何一种已被别的适配器占用时 `registerAdapter()` 抛错，本插件加载失败。
 - 登记挂在本插件上，卸载时自动注销，不保存撤销函数。
-- 卸载时先中止还在进行的调用（`abortAll()`），它们各自以 `interrupted` 结束；这个清理函数在注册之后登记，所以先于注销执行。
+- 卸载时先中止还在进行的调用（`abortAll()`），它们各自以 `interrupted` 结束；这个清理函数在注册之后登记，所以先于注销执行。`google-generative-ai` 请求期间通过 `src/google-fetch-scope.ts` 对 `globalThis.fetch` 按引用计数挂载/恢复 `AsyncLocalStorage` 作用域路由，零模块顶层副作用。
 - `createAdapter()` 的入参是 `{ logger, fetch, apis?, findCatalogEntry? }`。`fetch`、`apis`、`findCatalogEntry` 都是为了测试时能换掉（`findCatalogEntry` 省略时用 pi-ai 自带的目录）：`fetch` 换成假的实现；`apis` 是“协议到 pi-ai 协议入口”的表（`Partial<Record<ModelProtocol, { streamSimple }>>`），省略的协议用下文的真实入口，测试里给的是 pi-ai 的 faux 入口（见[测试](#测试)）。`apply` 不传 `apis`。
 
 ### stream
@@ -53,6 +53,7 @@ pi-ai 的协议入口，`createAdapter()` 里各取一次（`apis` 给了某个�
 | `openai-completions` | `@earendil-works/pi-ai/api/openai-completions.lazy` | `openAICompletionsApi()` |
 | `openai-responses` | `@earendil-works/pi-ai/api/openai-responses.lazy` | `openAIResponsesApi()` |
 | `anthropic-messages` | `@earendil-works/pi-ai/api/anthropic-messages.lazy` | `anthropicMessagesApi()` |
+| `google-generative-ai` | `@earendil-works/pi-ai/api/google-generative-ai.lazy` | `googleGenerativeAIApi()` |
 
 - 三个导出各返回一个带 `stream` 与 `streamSimple` 的对象（pi-ai 的 `ProviderStreams`）。包根没有 `streamSimple`；`@earendil-works/pi-ai/compat` 里的那个按 pi-ai 的提供方登记分派，不用。pi-ai 的 `createModels()`、`createProvider()` 也不用：适配器不需要 pi-ai 的提供方登记和凭据解析。
 - `streamSimple` 的第二个参数是 `TranscriptContext`，只能由包根导出的 `normalizeContext()` 从 `{ systemPrompt, messages }` 得到。
@@ -69,8 +70,8 @@ pi-ai 的协议入口，`createAdapter()` 里各取一次（`apis` 给了某个�
 | `timeoutMs` | 不传。pi-ai 只在它有值时把它作为这次请求的 `timeout` 交给底层 SDK；不传时用 SDK 的缺省值，pi-ai 的类型注释写的是 10 分钟，长于 `models` 的 `streamIdleTimeoutMs` 的默认值 300000（实现时确认：SDK 的这个时限是否覆盖流式响应体） |
 | `maxTokens` | `request.maxOutputTokens ?? model.maxOutputTokens` |
 | `reasoning` | `request.reasoning` 为 `off` 时不传，其余原样，见[思考强度](#思考强度) |
-| `fetch` | `createAdapter()` 收到的 `fetch` |
-| `cacheRetention` | `"short"`，每次调用都显式传。它就是 pi-ai 的缺省值；不传时 pi-ai 还会读环境变量 `PI_CACHE_RETENTION`（值为 `long` 时改用更长的缓存保留），显式传就不受环境影响 |
+| `fetch` | 前三种协议传经代理/`fullUrl`/Bearer/`Retry-After` 包装后的 `fetch`；`google-generative-ai` 不传 `fetch` 选项（`@google/genai` 在 `options.fetch` 非默认时抛错），改为在调用 `streamSimple()` 时通过 `AsyncLocalStorage` 作用域路由 `globalThis.fetch` |
+| `cacheRetention` | `endpoint.promptCache === false` 时传 `"none"`，否则显式传 `"short"`；显式传值可避免 pi-ai 读环境变量 `PI_CACHE_RETENTION` 改变发出的请求 |
 | 其余（`temperature`、`sessionId`、`metadata`、`transport`、`thinkingBudgets`、`toolChoice`、`deferred`、`env`、`identity`、`telemetry`、`onPayload`、`onResponse`、`onProviderStreamEvent`、`samplingParams`、`disableContinuation`、`websocketConnectTimeoutMs`、`maxRetryDelayMs`） | 不传 |
 
 保证与边界：
@@ -98,7 +99,7 @@ pi-ai 的每次调用都要一个模型描述对象（`Model`）。适配器不�
 | `contextWindow` | `model.contextWindow` |
 | `maxTokens` | `model.maxOutputTokens` |
 | `cost` | 各项为 0 |
-| `compat` | [目录的底值](#目录的底值)与 `endpoint.compat` 逐项合并，后者优先；两者都没有时不带这个字段，由 pi-ai 按接口地址自动判断 |
+| `compat` | 按「目录底值 ← 经 `filterCompatForProtocol()` 按目标协议白名单过滤后的 `endpoint.compat` ← `endpoint.modelCompat`」逐项合并，后者优先；三者都为空时不带这个字段，由 pi-ai 按接口地址自动判断 |
 | `headers` | 不带；请求头走选项里的 `headers` |
 | 目录条目上的其他字段（`promptCache`、`inputLimits`、`headers`） | 不带，理由见[目录的底值](#目录的底值) |
 
@@ -134,18 +135,20 @@ pi-ai 的 `compat` 与 `thinkingLevelMap` 是按模型给的（`dist/types.d.ts`
 
 ### 请求构造
 
-三种协议各由 pi-ai 的一个实现发出请求。下表是适配器依赖的要点。
+四种协议各由 pi-ai 的一个实现发出请求。下表是适配器依赖的要点。
 
-| | `openai-completions` | `openai-responses` | `anthropic-messages` |
-|---|---|---|---|
-| 最终地址 | `{baseUrl}/chat/completions` | `{baseUrl}/responses` | `{baseUrl}/v1/messages?beta=true` |
-| 认证头 | `Authorization: Bearer <Key>` | `Authorization: Bearer <Key>` | `X-Api-Key: <Key>` |
-| 系统提示词 | 一条消息；模型会思考且 `compat.supportsDeveloperRole` 成立时角色是 `developer`，否则是 `system` | 角色的规则同左（`supportsDeveloperRole` 没有写成 `false` 即成立）；它是 `input` 的第一项 | 顶层的 `system`，一个文本块，默认带提示词缓存标记 |
-| 输出上限的字段 | `max_completion_tokens`；`compat.maxTokensField` 是 `max_tokens` 时用 `max_tokens` | `max_output_tokens`，小于 16 时发 16 | `max_tokens` |
-| 思考参数 | 见[思考强度](#思考强度) | 见[思考强度](#思考强度) | 见[思考强度](#思考强度) |
+| | `openai-completions` | `openai-responses` | `anthropic-messages` | `google-generative-ai` |
+|---|---|---|---|---|
+| 最终地址（`fullUrl: false`） | `{baseUrl}/chat/completions` | `{baseUrl}/responses` | `{baseUrl}/v1/messages?beta=true` | `{baseUrl}/models/{modelId}:streamGenerateContent?alt=sse` |
+| 最终地址（`fullUrl: true`） | 直接改写为 `endpoint.baseUrl` 原样 | 直接改写为 `endpoint.baseUrl` 原样 | 直接改写为 `endpoint.baseUrl` 原样 | 直接改写为 `endpoint.baseUrl`（缺少 `alt=sse` 时补上） |
+| 默认认证头 | `Authorization: Bearer <Key>` | `Authorization: Bearer <Key>` | `X-Api-Key: <Key>` | `x-goog-api-key: <Key>` |
+| `authMode: "bearer"` | 同默认 | 同默认 | 移除 `x-api-key`，改发 `Authorization: Bearer <Key>` | 移除 `x-goog-api-key`，改发 `Authorization: Bearer <Key>` |
+| 系统提示词 | 一条消息；模型会思考且 `compat.supportsDeveloperRole` 成立时角色是 `developer`，否则是 `system` | 角色的规则同左（`supportsDeveloperRole` 没有写成 `false` 即成立）；它是 `input` 的第一项 | 顶层的 `system`，一个文本块（`promptCache !== false` 时带提示词缓存标记） | `systemInstruction` |
+| 输出上限的字段 | `max_completion_tokens`；`compat.maxTokensField` 是 `max_tokens` 时用 `max_tokens` | `max_output_tokens`，小于 16 时发 16 | `max_tokens` | `generationConfig.maxOutputTokens` |
+| 思考参数 | 见[思考强度](#思考强度) | 见[思考强度](#思考强度) | 见[思考强度](#思考强度) | `thinkingConfig`（按 `thinkingLevel` 或预算映射） |
 
-- `baseUrl` 原样交给 pi-ai，适配器不增删路径。地址写错（多写或少写 `/v1`）时服务返回 404，归为 `model.not_found`。
-- 自定义请求头（`endpoint.headers`）经选项 `headers` 传入，与 pi-ai 的默认请求头合并，同名时以自定义的为准。
+- 默认模式下 `baseUrl` 原样交给 pi-ai（跨协议继承时的末尾 `/v1`、`/v1beta` 规范化已在 Host `models` 的 `resolveEffectiveBaseUrl()` 完成）。地址写错时服务返回 404，归为 `model.not_found`。开启 `fullUrl: true` 时由包装层 `observedFetch` 在发包前直接把目标 URL 改写为 `endpoint.baseUrl`（Gemini 仅在缺少 `alt=sse` 时补上该查询参数）。
+- 自定义请求头（`endpoint.headers`）经选项 `headers` 传入，与 pi-ai 的默认请求头合并，同名时以自定义的为准；当 `authMode === "bearer"` 且存在 `endpoint.apiKey` 时，出站包装层仅在用户未通过自定义头显式指定 `Authorization` 的情况下移除协议默认头并补发 `Authorization: Bearer <Key>`。
 - `system` 为空串时不带系统提示词。
 - 请求总是流式的。
 - 路径由底层 SDK 接在 `baseUrl` 后面：`openai` 的 `/chat/completions`、`/responses`，`@anthropic-ai/sdk` 的 `/v1/messages?beta=true`（pi-ai 用的是 SDK 的 `beta.messages`）。`baseUrl` 以 `/` 结尾时两个 SDK 都去掉重复的 `/`。`@anthropic-ai/sdk` 不识别地址里已有的 `/v1`：`baseUrl` 写成 `https://主机/v1` 时请求发到 `https://主机/v1/v1/messages`，所以 `anthropic-messages` 的接口地址不带 `/v1`。
@@ -155,7 +158,7 @@ pi-ai 的 `compat` 与 `thinkingLevelMap` 是按模型给的（`dist/types.d.ts`
 
 pi-ai 在既没有 `apiKey`、请求头里也没有认证信息时不发请求，以 `No API key for provider: <provider>` 失败。本地服务通常不需要 Key，所以适配器在这种情况下传占位值 `"no-key"`：
 
-- “请求头里有认证信息”指 `endpoint.headers` 里有名字是 `authorization` 或 `cf-aig-authorization`（不分大小写）、值不是空白的一项；`anthropic-messages` 还认 `x-api-key`（各协议实现里的 `getClientApiKey`、`hasRequestAuth`）。适配器用同一条规则决定要不要传占位值。
+- “请求头里有认证信息”指 `endpoint.headers` 里有名字是 `authorization` 或 `cf-aig-authorization`（不分大小写）、值不是空白的一项；`anthropic-messages` 还认 `x-api-key`，`google-generative-ai` 还认 `x-goog-api-key`（各协议实现里的 `getClientApiKey`、`hasRequestAuth`）。`@google/genai` 即使请求头里已有自定义认证也要求非空 `apiKey`，适配器传入占位值 `"no-key"` 并在 `observedFetch` 中仅在用户自定义认证头存在时剥离自动生成的 `x-goog-api-key: no-key`。
 - 占位值短于 8 个字符，不会被 `redact` 按值替换。
 - 需要 Key 的服务收到占位值时返回 401，归为 `model.unauthorized`。界面知道这个模型服务有没有保存 Key，没有时换一句提示去填写（[检查连接](../../desktop/models/README.md#检查连接)）。
 - `anthropic-messages` 下，Key 里含有 `sk-ant-oat` 时 pi-ai 把它当作 OAuth 令牌：认证头改成 `Authorization: Bearer <Key>`，请求头换成 Claude Code 的身份，并在系统提示词最前面加一个内容为 `You are Claude Code, Anthropic's official CLI for Claude.` 的文本块（`api/anthropic-messages.js` 的 `createClient` 与 `buildParams`）。这段文本不在会话事件里，所以适配器不让这种请求发出：`stream()` 在调用 pi-ai 之前检查，`endpoint.protocol` 是 `anthropic-messages` 且 `endpoint.apiKey` 含 `sk-ant-oat` 时，以 `failed`、`model.unauthorized` 的 `end` 结束，`rawMessage` 是 `OAuth access tokens are not supported`。
@@ -170,7 +173,7 @@ pi-ai 在既没有 `apiKey`、请求头里也没有认证信息时不发请求�
 |---|---|
 | 在 `reasoningLevels` 里 | 主机匹配的目录条目（[目录的底值](#目录的底值)）的 `thinkingLevelMap` 给这一档写了字符串时用它；否则是档位自己的名字，例如 `xhigh` 写 `"xhigh"`，其中 `anthropic-messages` 的 `minimal` 写 `"low"`（pi-ai 的 `AnthropicEffort` 没有 `minimal`） |
 | 不在 `reasoningLevels` 里 | `null` |
-| `off` | `null` |
+| `off` | `model.reasoningOffParam === null` 时写 `null`（不发思考参数）；`model.reasoningOffParam === ""` 时同样写 `null`（显式强制省略）；非空字符串时原样写入该字符串（在 `openai-completions` 下同时在未显式配置时启用 `compat.supportsReasoningEffort`） |
 
 各协议发出的参数（`endpoint.compat` 没有另行规定时）：
 
@@ -267,7 +270,7 @@ pi-ai 的流事件（`AssistantMessageEvent`，共 12 种）逐个转换：
 | `stopReason` 是 `toolUse`、`pending`、`deferred` | `failed` | `model.unknown` |
 
 - “非空白”指 `text.trim()` 不为空。
-- 表明内容策略的 `rawStopReason`：`anthropic-messages` 的 `refusal`、`sensitive`，`openai-completions` 的 `content_filter`，`openai-responses` 的 `incomplete.content_filter`（读三个协议实现确认）。
+- 表明内容策略的 `rawStopReason`：`anthropic-messages` 的 `refusal`、`sensitive`，`openai-completions` 的 `content_filter`，`openai-responses` 的 `incomplete.content_filter`，以及 `google-generative-ai` 的 `SAFETY`、`RECITATION`、`BLOCKLIST`、`PROHIBITED_CONTENT`、`SPII`、`IMAGE_SAFETY`。
 - 表明输出上限的 `rawStopReason`：`incomplete.length`。`openai-responses` 的回应以 `incomplete` 结束时，pi-ai 只把原因 `max_output_tokens` 当作 `length`，别的原因都报成错误（`Response incomplete: <原因>`）；一个在别的提供方前面提供 Responses 协议的网关给的原因是 `length`（2026-11-24 在真实服务上收到：会思考的模型把 16 个 token 的上限用在了思考上，“检查连接”因此报失败）。
 - `isContextOverflow()` 只传消息、不传容量，理由见[用 pi-ai 实现](../../../docs/subsystems/models.md#用-pi-ai-实现)。
 
@@ -315,7 +318,7 @@ type ReplayBlock =
 
 `ModelError` 的三个字段：`code` 是分类码；`message` 是这一类固定的一句英文，取 `@sokami/host-models/protocol` 的 `ModelErrorMessage[code]`（句子在[错误](../../../docs/subsystems/models.md#错误)一节的表里），本插件不自己写；`rawMessage` 是 pi-ai 的 `errorMessage` 原文，没有时省略。
 
-pi-ai 把底层错误压成一个字符串，所以只能解析文本。带状态码的文本有三种形状（`utils/error-body.js` 的 `formatProviderError`，运行确认）：`openai-completions` 是 `<状态码>: <响应体>`；响应体已经在 SDK 的错误文本里时是 SDK 的 `<状态码> <文本>`（`anthropic-messages` 总是这样）；`openai-responses` 是 `<提供方名> API error (<状态码>): <响应体>`。没有状态码时是错误对象的 `message`，连接失败时后面接着最深一层 `cause` 的文本（`Connection error.: connect ECONNREFUSED …`）。
+pi-ai 把底层错误压成一个字符串，所以只能解析文本。带状态码的文本有几种形状（`utils/error-body.js` 的 `formatProviderError` 与 `@google/genai` 错误包装）：`openai-completions` 是 `<状态码>: <响应体>`；响应体已经在 SDK 的错误文本里时是 SDK 的 `<状态码> <文本>`（`anthropic-messages` 总是这样）；`openai-responses` 是 `<提供方名> API error (<状态码>): <响应体>`；`google-generative-ai` 是 `got status: <状态码>` 或包裹成 JSON 字符串的 `{"error":{"message":"...","code":<状态码>}}`（由 `jsonErrorStatus()` 安全解析 JSON 提取 `error.code`），且限流措辞额外匹配 `resource_exhausted`。没有状态码时是错误对象的 `message`，连接失败时后面接着最深一层 `cause` 的文本（`Connection error.: connect ECONNREFUSED …`）。
 
 文本开头能读出状态码时按状态码分类，读不出时才按措辞；从上到下取第一个成立的：
 
@@ -345,11 +348,12 @@ pi-ai 把底层错误压成一个字符串，所以只能解析文本。带状�
 | 协议 | 地址 | 请求头 |
 |---|---|---|
 | `openai-completions`、`openai-responses` | `{baseUrl 去掉末尾的 /}/models` | 有 Key 时 `Authorization: Bearer <Key>` |
-| `anthropic-messages` | `{baseUrl 去掉末尾的 / 与一个 /v1}/v1/models?limit=1000` | 有 Key 时 `x-api-key: <Key>`；`anthropic-version: 2023-06-01` |
+| `anthropic-messages` | `{baseUrl 去掉末尾的 / 与一个 /v1}/v1/models?limit=1000` | 有 Key 时按 `authMode` 发 `x-api-key` 或 `Authorization: Bearer`；`anthropic-version: 2023-06-01` |
+| `google-generative-ai` | `{baseUrl 去掉末尾的 /}/models?pageSize=1000` | 有 Key 时按 `authMode` 发 `x-goog-api-key` 或 `Authorization: Bearer` |
 
-- 两种情况都带 `Accept: application/json` 和 `endpoint.headers`；同名时以 `endpoint.headers` 为准。
-- 只有这里规整地址；模型请求用的仍是原样的 `baseUrl`。
-- 响应体是 `{ data: [...] }`，每一项的 `id` 是非空字符串：转成 `{ modelId: id }`，保持服务给出的顺序，重复的 `id` 只留第一个。`name` 取 `display_name`（Anthropic 的列表给出它）。不取容量字段：两种列表接口的文档都没有约定上下文窗口与输出上限的字段，容量由 [`describeModel`](#describemodel) 补。
+- 所有协议都带 `Accept: application/json` 和 `endpoint.headers`；同名时以 `endpoint.headers` 为准。
+- 只有这里规整地址；模型请求用的仍是 `endpoint.baseUrl`。
+- OpenAI / Anthropic 响应体为 `{ data: [...] }`（`id` 与可选 `display_name`、`owned_by`、`supported_endpoint_types`）：对聚合网关返回的 `supported_endpoint_types`（如 `new-api` 的 `openai`、`openai-response`、`anthropic`、`gemini`）按顺序去重映射为 `protocols`；未提供 `supported_endpoint_types` 但 `owned_by` 明确指向 `anthropic`/`claude` 或 `google`/`gemini`/`vertex` 时作为回落写入对应原生协议，使自定义模型别名不依赖名称即可准确识别协议。Gemini 响应体为 `{ models: [...] }`，过滤 `supportedGenerationMethods` 含 `generateContent` 的条目（字段缺省时放行），剥离 `models/` 前缀，取 `displayName`、可选 `inputTokenLimit` 与 `outputTokenLimit`。保持服务给出的顺序，重复的 `modelId` 只留第一个；缺失的容量与思考档位由 [`describeModel`](#describemodel) 补。
 - 失败时抛 `SokamiError(分类码, ModelErrorMessage[分类码], { details: { rawMessage } })`：状态码不是 2xx 时按[错误分类](#错误分类)的状态码规则；`fetch` 抛出时是 `model.network`；响应体不是 JSON 或没有 `data` 数组时是 `model.unknown`。`rawMessage` 是状态码加响应体的前 2000 个字符。
 - `signal` 中止时以 `signal.reason` 拒绝，不包成 `SokamiError`；是超时还是调用方中止由 `models` 区分。
 - 只发一次请求，不重试，不翻页。
@@ -358,9 +362,15 @@ pi-ai 把底层错误压成一个字符串，所以只能解析文本。带状�
 
 `describeModel(endpoint, modelId)` 同步给出一个模型的容量、思考档位和输入类型，不联网、不失败。
 
-- 目录用 `@earendil-works/pi-ai/providers/all` 的 `getBuiltinProviders()` 与 `getBuiltinModels(provider)` 读，`createAdapter()` 时建一张只读的“协议加模型名到候选条目”的表。条目按[目录的底值](#目录的底值)的 `findCatalogEntry(endpoint.protocol, endpoint.baseUrl, modelId)` 选：主机名相同的优先，否则取同名的第一条。
+- 目录用 `@earendil-works/pi-ai/providers/all` 的 `getBuiltinProviders()` 与 `getBuiltinModels(provider)` 读，`createAdapter()` 时建出精确目录表与跨协议规格表（`createModelSpecLookup`）。
+- 查询顺序：先按[目录的底值](#目录的底值)做精确协议 + `modelId` 匹配（主机名匹配优先）；若没有主机名匹配，再用剥离厂商前缀（如 `openai/`）和后缀标签（如 `:free`、`:thinking`）后的裸模型 ID（`bareModelId`）做跨协议规格查询，挑选最高 `(contextWindow, maxTokens)` 的条目（同规格优先同协议与原厂提供方），从而解决网关跨协议转接或带前缀 ID 退回保守默认值的问题。跨协议查询仅用于容量、思考档位和输入类型，严禁借用另一协议的 `compat`。
 - 找到时：`contextWindow` 取条目的 `contextWindow`，`maxOutputTokens` 取 `maxTokens`（大于 `contextWindow` 时取 `contextWindow`：目录不受“输出上限不大于上下文窗口”这条约束），`reasoningLevels` 取包根导出的 `getSupportedThinkingLevels(条目)` 去掉 `off`，`input` 取条目的 `input` 里的 `text` 与 `image`。
 - 找不到时给保守默认：`contextWindow` 128000、`maxOutputTokens` 8192、`reasoningLevels` 为空、`input` 只有 `text`。
+
+### 出站代理与 `Retry-After`
+
+- `src/proxy-fetch.ts` 使用 Node.js 内置模块实现出站代理传输（不引入额外 npm 依赖）：根据 `endpoint.proxy` 支持 `system`（读取 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` 环境变量及 Windows 注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings` 系统代理，带 5 秒异步缓存）、`direct`（直连）与 `custom`（支持 `http://`、`https://` 转发与 `CONNECT` 隧道、`socks5://` / `socks5h://` 含可选账号密码认证），并处理 `NO_PROXY` / Windows `ProxyOverride` 绕过规则。
+- `stream()` 对底层 `fetch` 做一次性观测包装，捕获 429 / 503 响应头里的 `Retry-After`（秒数或 HTTP 日期）解析成 `ModelError.retryAfterMs`，供 Host `models` 的自动重试逻辑遵守服务端退避建议。
 
 ## 数据
 
@@ -462,10 +472,10 @@ pi-ai 把底层错误压成一个字符串，所以只能解析文本。带状�
 
 ## 限制与后续
 
-- 不支持图片输入和工具调用；服务返回工具调用时这次请求失败。
+- 不支持图片消息实际发送和工具调用；服务返回工具调用时这次请求失败。
 - 服务拒绝带回去的思考内容时，适配器不改用只带正文的历史再发一次：这次请求按 `model.invalid_request` 失败。用户换一个模型后历史只带正文，可以继续。
-- 不提供提示词缓存的控制，不传 `sessionId`。
-- 不配置代理（实现时确认 pi-ai 是否读取环境变量里的代理设置）。
+- 不传 `sessionId`；提示词缓存支持按模型或模型服务开关（`promptCache: false` → `cacheRetention: "none"`）。
+- 出站代理支持 HTTP/HTTPS/SOCKS5、`NO_PROXY` 与 Windows 系统代理（`src/proxy-fetch.ts`），对全部四种协议生效（Gemini 通过 `AsyncLocalStorage` 作用域 `fetch` 钩子路由）。
 - 不设置 `User-Agent`，用 pi-ai 的默认值。
 - `listRemoteModels()` 不翻页。
 - pi-ai 锁精确版本。升级时重跑测试，并重新核对[验证过的行为](#验证过的行为)。

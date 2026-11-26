@@ -3,13 +3,28 @@
 /** Every sentence a system dialog of the main process can show. `{name}` marks a parameter. */
 export const strings = {
   "error.title": "Sokami 无法启动",
-  "error.dataDirNotAbsolute": "环境变量 SOKAMI_DATA_DIR 必须是绝对路径。当前的值：{value}",
+  "error.homeNotAbsolute": "环境变量 SOKAMI_HOME 必须是绝对路径。当前的值：{value}",
+  "error.bootstrapInvalid": "数据目录配置文件 bootstrap.json 无效：{path}（{reason}）",
   "error.dataDirUnusable": "无法创建或写入数据目录：{path}（{reason}）",
   "error.rendererLoadFailed": "界面无法加载（{reason}）。",
   "renderer.gone": "界面进程已停止。",
   "renderer.reload": "重新加载",
   "renderer.quit": "退出",
   "error.mainCrashed": "Sokami 遇到错误，需要关闭。详情在日志文件夹的 main 日志里。",
+  "homeChange.title": "确认更改数据目录",
+  "homeChange.migrateMessage": "将 Sokami 数据迁移到新目录并重启？",
+  "homeChange.migrateRemoveMessage": "迁移数据并永久删除原数据目录？",
+  "homeChange.switchMessage": "切换 Sokami 数据目录并重启？",
+  "homeChange.detailMigrate":
+    "当前目录：{source}\n目标目录：{target}\n\n确认后会暂停后台进程，将全部数据复制到目标目录并重启应用。原目录会保留。",
+  "homeChange.detailMigrateRemove":
+    "当前目录：{source}\n目标目录：{target}\n\n警告：迁移校验通过后，将永久删除原数据目录及其全部文件，且无法撤销。",
+  "homeChange.detailSwitch":
+    "当前目录：{source}\n目标目录：{target}\n\n确认后会直接切换到目标目录并重启应用，不复制也不修改原目录内容。",
+  "homeChange.confirmMigrate": "迁移并重启",
+  "homeChange.confirmMigrateRemove": "迁移并删除原目录",
+  "homeChange.confirmSwitch": "切换并重启",
+  "homeChange.cancel": "取消",
 } as const;
 
 /** Returns the sentence for `key` with its parameters filled in. */

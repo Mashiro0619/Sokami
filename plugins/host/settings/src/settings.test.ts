@@ -544,3 +544,25 @@ test("a write that fails leaves the value, calls no listener and sends nothing",
   assert.deepEqual(h.trace, []);
   assert.deepEqual(values(h), { "test.count": 3 });
 });
+
+test("reentrant settings.set inside a watch listener emits notifications in write order", async (t) => {
+  const h = await mount(t);
+  let service: Context["settings"] | undefined;
+  await h.plugin("test", (ctx) => {
+    service = ctx.settings;
+    ctx.settings.declare("test.count", count);
+    ctx.settings.watch("test.count", (value) => {
+      h.trace.push({ listener: value });
+      if (value === 5) ctx.settings.set("test.count", 9);
+    });
+  });
+  assert.ok(service !== undefined);
+  service.set("test.count", 5);
+  assert.equal(service.get("test.count"), 9);
+  assert.deepEqual(h.trace, [
+    { listener: 5 },
+    { listener: 9 },
+    { notify: "settings/changed", payload: { key: "test.count", value: 5 } },
+    { notify: "settings/changed", payload: { key: "test.count", value: 9 } },
+  ]);
+});

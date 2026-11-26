@@ -6,6 +6,49 @@ import type { Source } from "@sokami/store";
 /** Light or dark. */
 export type SystemTheme = "light" | "dark";
 
+/** Where the active Sokami home directory came from. */
+export type HomeSource = "env" | "custom" | "default";
+
+/** The root, data and log directories, plus how the root was chosen. */
+export interface NativePaths {
+  readonly root: string;
+  readonly data: string;
+  readonly logs: string;
+  readonly source: HomeSource;
+}
+
+/** Why a candidate target folder cannot be used as the Sokami home directory. */
+export type HomeTargetRejectReason =
+  | "not_absolute"
+  | "same_as_current"
+  | "inside_current"
+  | "contains_current"
+  | "not_directory"
+  | "inaccessible";
+
+/** Contents classification of a valid candidate home directory. */
+export type HomeTargetState = "empty" | "has_sokami_data" | "non_empty";
+
+/** How to switch to a new home directory. */
+export type HomeChangeMode = "migrate" | "switch";
+
+/** Outcome of inspecting a user-selected candidate home directory. */
+export type HomeTargetInspection =
+  | { readonly ok: false; readonly reason: HomeTargetRejectReason }
+  | {
+      readonly ok: true;
+      readonly target: string;
+      readonly state: HomeTargetState;
+      readonly recommendedMode: HomeChangeMode;
+    };
+
+/** Parameters for migrating or switching the Sokami home directory. */
+export interface ChangeHomeOptions {
+  readonly target: string;
+  readonly mode: HomeChangeMode;
+  readonly removeOld?: boolean;
+}
+
 /** The system capabilities the preload exposes; implemented by `apps/desktop`. */
 export interface NativeBridge {
   window: {
@@ -28,9 +71,14 @@ export interface NativeBridge {
   shell: {
     openExternal(url: string): Promise<void>;
     showItemInFolder(path: string): Promise<void>;
-    openFolder(which: "data" | "logs"): Promise<void>;
+    openFolder(which: "root" | "data" | "logs"): Promise<void>;
   };
-  paths(): Promise<{ data: string; logs: string }>;
+  storage: {
+    inspectTarget(target: string): Promise<HomeTargetInspection>;
+    /** Confirms in the main process, then migrates or switches and relaunches. Resolves to `false` when cancelled. */
+    changeHome(options: ChangeHomeOptions): Promise<boolean>;
+  };
+  paths(): Promise<NativePaths>;
 }
 
 /** One registered change listener and the plugin that registered it. */
@@ -59,6 +107,7 @@ export class NativeService extends Service {
   readonly systemTheme: Source<SystemTheme>;
   readonly dialog: NativeBridge["dialog"];
   readonly shell: NativeBridge["shell"];
+  readonly storage: NativeBridge["storage"];
   private readonly state: NativeState;
 
   constructor(ctx: Context, state: NativeState) {
@@ -67,12 +116,16 @@ export class NativeService extends Service {
     this.appVersion = state.appVersion;
     this.maximized = state.maximized;
     this.systemTheme = state.systemTheme;
-    const { dialog, shell } = state.bridge;
+    const { dialog, shell, storage } = state.bridge;
     this.dialog = { pickFolder: (options) => dialog.pickFolder(options) };
     this.shell = {
       openExternal: (url) => shell.openExternal(url),
       showItemInFolder: (path) => shell.showItemInFolder(path),
       openFolder: (which) => shell.openFolder(which),
+    };
+    this.storage = {
+      inspectTarget: (target) => storage.inspectTarget(target),
+      changeHome: (options) => storage.changeHome(options),
     };
   }
 
@@ -102,8 +155,8 @@ export class NativeService extends Service {
     };
   }
 
-  /** The data and log directories, for display. */
-  paths(): Promise<{ data: string; logs: string }> {
+  /** The root, data and log directories, for display. */
+  paths(): Promise<NativePaths> {
     return this.state.bridge.paths();
   }
 }

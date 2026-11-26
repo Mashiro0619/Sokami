@@ -11,6 +11,9 @@ import type {} from "@sokami/host-storage";
 import { z } from "zod";
 import { createAdapterRegistry } from "./adapter.ts";
 import { initial } from "./migrations/0001-initial.ts";
+import { proxyAndReasoningOff } from "./migrations/0002-proxy-and-reasoning-off.ts";
+import { multiProtocolAndCapabilities } from "./migrations/0003-multi-protocol-and-capabilities.ts";
+import { multiProtocolSelection } from "./migrations/0004-multi-protocol-selection.ts";
 import { createRequests } from "./requests.ts";
 import { registerRpc } from "./rpc.ts";
 import { ModelService } from "./service.ts";
@@ -20,13 +23,20 @@ export type {
   AdapterCall,
   AdapterEndpoint,
   AdapterRemoteModel,
+  EffectiveProxy,
   ModelAdapter,
   ModelDefaults,
 } from "./adapter.ts";
 export type {
   AssistantBlock,
   AssistantOutput,
+  AuthMode,
   CheckResult,
+  ExportedModelConfig,
+  ExportedModelsConfig,
+  ExportedProviderConfig,
+  GlobalProxyMode,
+  ImportModelsResult,
   Model,
   ModelError,
   ModelInput,
@@ -34,17 +44,28 @@ export type {
   ModelPatch,
   ModelProtocol,
   ModelProvider,
+  ModelProviderApiKey,
   ModelProviderDraft,
   ModelProviderInput,
   ModelProviderPatch,
   ModelRequest,
   ModelStreamEvent,
   ModelUsage,
+  ProviderProxy,
   ReasoningLevel,
   RemoteModel,
   RemoteModelsResult,
+  RetryStrategy,
 } from "./protocol.ts";
 export { ModelConfigErrorCode, ModelErrorCode, ModelErrorMessage, ModelProviderErrorCode } from "./protocol.ts";
+export {
+  computeRetryDelayMs,
+  isRetryableErrorCode,
+  RETRYABLE_MODEL_ERROR_CODES,
+  resolveEffectiveBaseUrl,
+  resolveEffectiveProxy,
+  resolveModelProtocols,
+} from "./requests.ts";
 export type { ModelService } from "./service.ts";
 
 declare module "@deepseek-ai/cordis" {
@@ -74,14 +95,62 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
   const settings = ctx.settings;
   // Called through this plugin's context: the credentials belong to `models`.
   const credentials = ctx.credentials;
-  ctx.storage.migrate("models", [initial]);
+  ctx.storage.migrate("models", [initial, proxyAndReasoningOff, multiProtocolAndCapabilities, multiProtocolSelection]);
   settings.declare("models.defaultModel", {
     schema: z.custom<ModelId>((value) => isId("mdl", value)).nullable(),
+    default: null,
+  });
+  settings.declare("models.defaultProtocol", {
+    schema: z.enum(["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"]).nullable(),
     default: null,
   });
   settings.declare("models.defaultReasoning", {
     schema: z.enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"]),
     default: "off",
+  });
+  settings.declare("models.retryMaxAttempts", {
+    schema: z.number().int().min(0).max(100),
+    default: 3,
+  });
+  settings.declare("models.retryStrategy", {
+    schema: z.enum(["exponential", "fixed"]),
+    default: "exponential",
+  });
+  settings.declare("models.retryBaseDelayMs", {
+    schema: z.number().int().min(100).max(300_000),
+    default: 2000,
+  });
+  settings.declare("models.proxyMode", {
+    schema: z.enum(["system", "direct", "custom"]),
+    default: "system",
+  });
+  settings.declare("models.proxyUrl", {
+    schema: z
+      .string()
+      .max(2048)
+      .refine((value) => {
+        const text = value.trim();
+        if (text === "") return true;
+        if (!URL.canParse(text)) return false;
+        const url = new URL(text);
+        return (
+          (url.protocol === "http:" ||
+            url.protocol === "https:" ||
+            url.protocol === "socks5:" ||
+            url.protocol === "socks5h:") &&
+          url.hostname !== "" &&
+          !text.includes("?") &&
+          !text.includes("#")
+        );
+      }, "must be empty or a valid http(s)/socks5(h) proxy URL"),
+    default: "",
+  });
+  settings.declare("models.noProxy", {
+    schema: z
+      .string()
+      .max(4096)
+      .refine((value) => !/[\r\n\0]/.test(value), "must not contain control characters"),
+    default: "",
   });
 
   const adapters = createAdapterRegistry();
@@ -99,7 +168,10 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     notifyModelUpdated: (model) => rpc.notify("model/updated", { model }),
     notifyModelRemoved: (modelId, providerId) => rpc.notify("model/removed", { modelId, providerId }),
     defaultModel: () => settings.get("models.defaultModel"),
-    clearDefaultModel: () => settings.set("models.defaultModel", null),
+    clearDefaultModel: () => {
+      settings.set("models.defaultModel", null);
+      if (settings.get("models.defaultProtocol") !== null) settings.set("models.defaultProtocol", null);
+    },
     warn: (message, fields) => logger.warn(message, fields),
   });
   const unloaded = new AbortController();
@@ -110,6 +182,16 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     credentials: { get: (id) => credentials.get(id) },
     timeouts: config,
     clock: () => performance.now(),
+    retryPolicy: () => ({
+      maxAttempts: settings.get("models.retryMaxAttempts"),
+      strategy: settings.get("models.retryStrategy"),
+      baseDelayMs: settings.get("models.retryBaseDelayMs"),
+    }),
+    globalProxy: () => ({
+      mode: settings.get("models.proxyMode"),
+      url: settings.get("models.proxyUrl"),
+      noProxy: settings.get("models.noProxy"),
+    }),
     unloaded: unloaded.signal,
     error: (message, fields) => logger.error(message, fields),
   });

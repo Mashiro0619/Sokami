@@ -41,7 +41,8 @@ export function hasAuthHeader(endpoint: Pick<AdapterEndpoint, "protocol" | "head
   return (
     hasHeader(endpoint.headers, "authorization") ||
     hasHeader(endpoint.headers, "cf-aig-authorization") ||
-    (endpoint.protocol === "anthropic-messages" && hasHeader(endpoint.headers, "x-api-key"))
+    (endpoint.protocol === "anthropic-messages" && hasHeader(endpoint.headers, "x-api-key")) ||
+    (endpoint.protocol === "google-generative-ai" && hasHeader(endpoint.headers, "x-goog-api-key"))
   );
 }
 
@@ -64,7 +65,16 @@ export function providerName(endpoint: Pick<AdapterEndpoint, "providerId">): str
  */
 export function buildModel(call: AdapterCall, match: CatalogMatch | undefined): PiModel<Api> {
   const { endpoint, model } = call;
-  const thinkingLevelMap: ThinkingLevelMap = { off: null };
+  const offParam = model.reasoningOffParam;
+  const offValue: string | null =
+    offParam === undefined || offParam === null
+      ? match?.kind === "host" && typeof match.entry.thinkingLevelMap?.off === "string"
+        ? match.entry.thinkingLevelMap.off
+        : null
+      : offParam === ""
+        ? null
+        : offParam;
+  const thinkingLevelMap: ThinkingLevelMap = { off: offValue };
   for (const level of LEVELS) {
     if (!model.reasoningLevels.includes(level)) {
       thinkingLevelMap[level] = null;
@@ -87,9 +97,25 @@ export function buildModel(call: AdapterCall, match: CatalogMatch | undefined): 
     maxTokens: model.maxOutputTokens,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   };
-  const compat = mergeCompat(match, endpoint.compat);
-  // Not validated: pi-ai interprets the switches, and the provider's own are the user's to write.
-  if (compat !== undefined) description.compat = compat;
+  const compat = mergeCompat(match, endpoint.compat, {
+    targetProtocol: endpoint.protocol,
+    ...(endpoint.providerProtocol === undefined ? {} : { sourceProtocol: endpoint.providerProtocol }),
+    ...(endpoint.modelCompat === undefined ? {} : { modelCompat: endpoint.modelCompat }),
+  });
+  // When the user explicitly sets a non-empty `reasoningOffParam` on `openai-completions`, ensure pi-ai transmits
+  // `reasoning_effort` unless compat already specifies a custom `thinkingFormat` or explicitly disables it.
+  if (
+    endpoint.protocol === "openai-completions" &&
+    typeof offValue === "string" &&
+    model.reasoningLevels.length > 0 &&
+    compat?.supportsReasoningEffort !== false &&
+    compat?.thinkingFormat === undefined
+  ) {
+    description.compat = { ...compat, supportsReasoningEffort: true };
+  } else if (compat !== undefined) {
+    // Not validated: pi-ai interprets the switches, and the provider's own are the user's to write.
+    description.compat = compat;
+  }
   return description;
 }
 
@@ -97,7 +123,7 @@ export function buildModel(call: AdapterCall, match: CatalogMatch | undefined): 
 export function buildOptions(
   call: AdapterCall,
   signal: AbortSignal,
-  fetch: typeof globalThis.fetch,
+  fetch: typeof globalThis.fetch | undefined,
 ): SimpleStreamOptions {
   const { endpoint, model, request } = call;
   const options: SimpleStreamOptions = {
@@ -106,12 +132,13 @@ export function buildOptions(
     // One adapter call is one HTTP request; retries belong to the turn and are visible to the user.
     maxRetries: 0,
     maxTokens: request.maxOutputTokens ?? model.maxOutputTokens,
-    fetch,
-    // pi-ai's default, given so that PI_CACHE_RETENTION cannot change it.
-    cacheRetention: "short",
+    // pi-ai's default is `"short"`, passed explicitly so `PI_CACHE_RETENTION` cannot change it;
+    // `"none"` disables Anthropic `cache_control` markers for gateways that reject them.
+    cacheRetention: endpoint.promptCache === false ? "none" : "short",
   };
+  if (fetch !== undefined) options.fetch = fetch;
   if (endpoint.apiKey !== undefined) options.apiKey = endpoint.apiKey;
-  else if (!hasAuthHeader(endpoint)) options.apiKey = NO_KEY;
+  else if (endpoint.protocol === "google-generative-ai" || !hasAuthHeader(endpoint)) options.apiKey = NO_KEY;
   if (request.reasoning !== "off") options.reasoning = request.reasoning;
   return options;
 }

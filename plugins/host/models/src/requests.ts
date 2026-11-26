@@ -1,22 +1,127 @@
 // Model requests: the guarded run of an adapter's stream, the connection check and the remote model list.
 
-import { type JsonObject, type ModelProviderId, redact, SokamiError } from "@sokami/contracts";
-import type { AdapterCall, AdapterEndpoint, AdapterRegistry, AdapterRemoteModel, ModelAdapter } from "./adapter.ts";
+import {
+  type CredentialId,
+  isSokamiError,
+  type JsonObject,
+  type ModelId,
+  type ModelProviderId,
+  redact,
+  SokamiError,
+} from "@sokami/contracts";
+import type {
+  AdapterCall,
+  AdapterEndpoint,
+  AdapterRegistry,
+  AdapterRemoteModel,
+  EffectiveProxy,
+  ModelAdapter,
+} from "./adapter.ts";
+import { isValidEndpointUrl, resolveEffectiveBaseUrl, resolveModelProtocols } from "./endpoint.ts";
 import {
   type AssistantBlock,
   type AssistantOutput,
   type CheckResult,
+  type GlobalProxyMode,
   type Model,
+  ModelConfigErrorCode,
   type ModelError,
   ModelErrorCode,
   ModelErrorMessage,
+  type ModelProtocol,
   type ModelProviderDraft,
   ModelProviderErrorCode,
   type ModelRequest,
   type ModelStreamEvent,
+  type ProviderProxy,
   type RemoteModelsResult,
+  type RetryStrategy,
 } from "./protocol.ts";
 import { type ConfigStore, type CredentialAccess, type ProviderRecord, settleCapacity } from "./store.ts";
+
+export { resolveEffectiveBaseUrl, resolveModelProtocols };
+
+/** Current retry policy read from settings before a model stream starts. */
+export interface RetryPolicy {
+  maxAttempts: number;
+  strategy: RetryStrategy;
+  baseDelayMs: number;
+}
+
+/** Global proxy settings read from settings before a model request starts. */
+export interface GlobalProxyConfig {
+  mode: GlobalProxyMode;
+  url: string;
+  noProxy: string;
+}
+
+/** The maximum computed backoff delay (before any explicit server `Retry-After`). */
+export const MAX_BACKOFF_DELAY_MS = 60_000;
+
+/** Error codes eligible for automatic transient retry (before any response blocks have been emitted). */
+export const RETRYABLE_MODEL_ERROR_CODES: ReadonlySet<ModelErrorCode> = new Set([
+  ModelErrorCode.rateLimited,
+  ModelErrorCode.serverError,
+  ModelErrorCode.network,
+  ModelErrorCode.timeout,
+]);
+
+/** Whether a failed model request with this code may be retried automatically. */
+export function isRetryableErrorCode(code: ModelErrorCode): boolean {
+  return RETRYABLE_MODEL_ERROR_CODES.has(code);
+}
+
+/**
+ * Computes the wait before retry attempt `attempt` (1-based) given strategy, base delay, and optional server
+ * `Retry-After` milliseconds. Always honors `retryAfterMs` when larger.
+ */
+export function computeRetryDelayMs(
+  attempt: number,
+  strategy: RetryStrategy,
+  baseDelayMs: number,
+  retryAfterMs?: number,
+): number {
+  const computed =
+    strategy === "fixed"
+      ? baseDelayMs
+      : Math.min(baseDelayMs * 2 ** Math.max(0, attempt - 1), Math.max(MAX_BACKOFF_DELAY_MS, baseDelayMs));
+  if (retryAfterMs !== undefined && Number.isFinite(retryAfterMs) && retryAfterMs > 0) {
+    return Math.max(computed, Math.round(retryAfterMs));
+  }
+  return Math.max(0, Math.round(computed));
+}
+
+/** Combines a provider's proxy override with the global proxy setting into one effective directive. */
+export function resolveEffectiveProxy(provider: ProviderProxy, global: GlobalProxyConfig): EffectiveProxy {
+  const noProxy = global.noProxy.trim();
+  if (provider.mode === "direct") return { mode: "direct" };
+  if (provider.mode === "custom") {
+    return noProxy === "" ? { mode: "custom", url: provider.url } : { mode: "custom", url: provider.url, noProxy };
+  }
+  if (global.mode === "direct") return { mode: "direct" };
+  if (global.mode === "custom") {
+    const url = global.url.trim();
+    if (url === "") return { mode: "direct" };
+    return noProxy === "" ? { mode: "custom", url } : { mode: "custom", url, noProxy };
+  }
+  return noProxy === "" ? { mode: "system" } : { mode: "system", noProxy };
+}
+
+function defaultSleep(ms: number, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  if (ms <= 0) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve(true);
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
 
 export interface RequestTimeouts {
   streamIdleTimeoutMs: number;
@@ -32,6 +137,16 @@ export interface RequestsOptions {
   timeouts: RequestTimeouts;
   /** A monotonic clock in milliseconds. */
   clock(): number;
+  /** Wall clock in epoch milliseconds, for `retrying.retryAt`; defaults to `Date.now`. */
+  now?: () => number;
+  /** Reads the current automatic retry policy; defaults to disabled when omitted. */
+  retryPolicy?: () => RetryPolicy;
+  /** Reads the global outbound proxy settings; defaults to system proxy when omitted. */
+  globalProxy?: () => GlobalProxyConfig;
+  /** Reads a process environment variable for `apiKeyEnv`; defaults to `process.env`. */
+  readEnv?: (name: string) => string | undefined;
+  /** Sleeps for `ms` unless `signal` aborts; returns `true` when completed, `false` when aborted. */
+  sleep?: (ms: number, signal: AbortSignal) => Promise<boolean>;
   /** Aborted when the plugin unloads: checks and lists under way end with it. */
   unloaded: AbortSignal;
   error(message: string, fields: JsonObject): void;
@@ -41,6 +156,7 @@ export interface RequestsOptions {
 export interface ModelRequests {
   stream(request: ModelRequest, signal: AbortSignal): AsyncIterable<ModelStreamEvent>;
   check(draft: ModelProviderDraft, signal?: AbortSignal): Promise<CheckResult>;
+  checkModel(id: ModelId, signal?: AbortSignal, protocol?: ModelProtocol): Promise<CheckResult>;
   listRemoteModels(draft: ModelProviderDraft, signal?: AbortSignal): Promise<RemoteModelsResult>;
 }
 
@@ -68,6 +184,27 @@ function messageOf(thrown: unknown): string {
 function secretsOf(endpoint: AdapterEndpoint): string[] {
   const secrets = Object.values(endpoint.headers);
   if (endpoint.apiKey !== undefined) secrets.push(endpoint.apiKey);
+  const proxyUrl = endpoint.proxy?.url;
+  if (proxyUrl !== undefined && URL.canParse(proxyUrl)) {
+    const parsed = new URL(proxyUrl);
+    const decode = (value: string): string => {
+      try {
+        return decodeURIComponent(value);
+      } catch {
+        return value;
+      }
+    };
+    if (parsed.password !== "") {
+      secrets.push(parsed.password);
+      const decodedPass = decode(parsed.password);
+      if (decodedPass !== parsed.password) secrets.push(decodedPass);
+    }
+    if (parsed.username !== "" || parsed.password !== "") {
+      secrets.push(`${parsed.username}:${parsed.password}`);
+      const decodedPair = `${decode(parsed.username)}:${decode(parsed.password)}`;
+      if (decodedPair !== `${parsed.username}:${parsed.password}`) secrets.push(decodedPair);
+    }
+  }
   return secrets;
 }
 
@@ -76,13 +213,16 @@ function redactText(text: string, secrets: readonly string[]): string {
 }
 
 function redactError(error: ModelError, secrets: readonly string[]): ModelError {
-  return error.rawMessage === undefined
-    ? { code: error.code, message: redactText(error.message, secrets) }
-    : {
-        code: error.code,
-        message: redactText(error.message, secrets),
-        rawMessage: redactText(error.rawMessage, secrets),
-      };
+  const redacted: ModelError =
+    error.rawMessage === undefined
+      ? { code: error.code, message: redactText(error.message, secrets) }
+      : {
+          code: error.code,
+          message: redactText(error.message, secrets),
+          rawMessage: redactText(error.rawMessage, secrets),
+        };
+  if (error.retryAfterMs !== undefined) redacted.retryAfterMs = error.retryAfterMs;
+  return redacted;
 }
 
 /** What a thrown value looks like in a log record, with this request's secrets replaced. */
@@ -100,6 +240,12 @@ function abortReason(signal: AbortSignal): unknown {
 /** Creates the request half. Nothing is registered and nothing runs until a method is called. */
 export function createRequests(options: RequestsOptions): ModelRequests {
   const { store, adapters, credentials, timeouts, clock } = options;
+  const wallNow = options.now ?? Date.now;
+  const sleep = options.sleep ?? defaultSleep;
+  const readEnv = options.readEnv ?? ((name: string) => process.env[name]);
+  const readRetryPolicy =
+    options.retryPolicy ?? ((): RetryPolicy => ({ maxAttempts: 0, strategy: "exponential", baseDelayMs: 2000 }));
+  const readGlobalProxy = options.globalProxy ?? ((): GlobalProxyConfig => ({ mode: "system", url: "", noProxy: "" }));
 
   function logAdapterFailure(adapter: ModelAdapter, thrown: unknown, secrets: readonly string[]): void {
     options.error("model adapter failed", { adapter: adapter.id, ...loggable(thrown, secrets) });
@@ -256,7 +402,7 @@ export function createRequests(options: RequestsOptions): ModelRequests {
 
   /** `code: message` of a credential failure. It carries neither plaintext nor ciphertext. */
   function credentialFailure(thrown: unknown): string {
-    return thrown instanceof SokamiError ? `${thrown.code}: ${thrown.message}` : messageOf(thrown);
+    return isSokamiError(thrown) ? `${thrown.code}: ${thrown.message}` : messageOf(thrown);
   }
 
   function adapterModel(model: Model): AdapterCall["model"] {
@@ -265,7 +411,61 @@ export function createRequests(options: RequestsOptions): ModelRequests {
       contextWindow: model.contextWindow,
       maxOutputTokens: model.maxOutputTokens,
       reasoningLevels: model.reasoningLevels,
+      reasoningOffParam: model.reasoningOffParam,
       input: model.input,
+    };
+  }
+
+  type ResolvedKey = { ok: true; apiKey: string | undefined } | { ok: false; error: ModelError };
+
+  async function resolveStoredKey(credentialId: CredentialId | null, envVar: string | null): Promise<ResolvedKey> {
+    if (credentialId !== null) {
+      try {
+        const apiKey = await credentials.get(credentialId);
+        store.markCredentialReadable(credentialId);
+        return { ok: true, apiKey };
+      } catch (thrown) {
+        if (!isSokamiError(thrown) || thrown.code !== "platform.unavailable") {
+          store.markCredentialUnreadable(credentialId);
+        }
+        return {
+          ok: false,
+          error: modelError(ModelErrorCode.credentialUnavailable, credentialFailure(thrown)),
+        };
+      }
+    }
+    if (envVar !== null) {
+      const value = readEnv(envVar)?.trim();
+      if (value === undefined || value === "") {
+        return {
+          ok: false,
+          error: modelError(ModelErrorCode.credentialUnavailable, `environment variable "${envVar}" is not set`),
+        };
+      }
+      return { ok: true, apiKey: value };
+    }
+    return { ok: true, apiKey: undefined };
+  }
+
+  function buildModelEndpoint(
+    provider: ProviderRecord["provider"],
+    model: Model,
+    effective: { protocol: ModelProtocol; baseUrl: string; fullUrl: boolean },
+    apiKey: string | undefined,
+  ): AdapterEndpoint {
+    return {
+      providerId: provider.id,
+      protocol: effective.protocol,
+      baseUrl: effective.baseUrl,
+      fullUrl: effective.fullUrl,
+      apiKey,
+      authMode: model.authMode ?? provider.authMode,
+      promptCache: model.promptCache ?? provider.promptCache,
+      headers: provider.headers,
+      compat: provider.compat,
+      ...(model.compat !== null ? { modelCompat: model.compat } : {}),
+      ...(effective.protocol !== provider.protocol ? { providerProtocol: provider.protocol } : {}),
+      proxy: resolveEffectiveProxy(provider.proxy, readGlobalProxy()),
     };
   }
 
@@ -286,20 +486,37 @@ export function createRequests(options: RequestsOptions): ModelRequests {
     }
     const adapter = adapters.get(draft.protocol);
     if (adapter === undefined) return { type: "failed", error: modelError(ModelErrorCode.unavailable) };
+    const fullUrl = draft.fullUrl ?? saved?.provider.fullUrl ?? false;
+    if (fullUrl) {
+      return {
+        type: "failed",
+        error: modelError(ModelErrorCode.invalidRequest, "model list is not available when fullUrl is enabled"),
+      };
+    }
+    if (!isValidEndpointUrl(draft.baseUrl, false)) {
+      return {
+        type: "failed",
+        error: modelError(
+          ModelErrorCode.invalidRequest,
+          "baseUrl must be an http(s) URL without credentials or fragment (query requires fullUrl)",
+        ),
+      };
+    }
     let apiKey: string | undefined;
     if (typeof draft.apiKey === "string") {
       apiKey = draft.apiKey.trim();
     } else if (draft.apiKey === undefined && saved !== undefined && saved.credentialId !== null) {
-      try {
-        apiKey = await credentials.get(saved.credentialId);
-      } catch (thrown) {
-        return {
-          type: "failed",
-          error: modelError(ModelErrorCode.credentialUnavailable, credentialFailure(thrown)),
-        };
-      }
+      const resolvedKey = await resolveStoredKey(saved.credentialId, null);
+      if (!resolvedKey.ok) return { type: "failed", error: resolvedKey.error };
+      apiKey = resolvedKey.apiKey;
+    } else {
+      const envVar = draft.apiKeyEnv === undefined ? (saved?.provider.apiKey.envVar ?? null) : draft.apiKeyEnv;
+      const resolvedKey = await resolveStoredKey(null, envVar);
+      if (!resolvedKey.ok) return { type: "failed", error: resolvedKey.error };
+      apiKey = resolvedKey.apiKey;
     }
     const providerId: ModelProviderId | null = draft.providerId ?? null;
+    const proxy = resolveEffectiveProxy(draft.proxy ?? saved?.provider.proxy ?? { mode: "inherit" }, readGlobalProxy());
     return {
       type: "ok",
       adapter,
@@ -308,9 +525,13 @@ export function createRequests(options: RequestsOptions): ModelRequests {
         providerId,
         protocol: draft.protocol,
         baseUrl: draft.baseUrl.trim(),
+        fullUrl: false,
         apiKey,
+        authMode: draft.authMode ?? saved?.provider.authMode ?? "default",
+        promptCache: draft.promptCache ?? saved?.provider.promptCache ?? true,
         headers: draft.headers ?? saved?.provider.headers ?? {},
         compat: draft.compat === undefined ? (saved?.provider.compat ?? null) : draft.compat,
+        proxy,
       },
     };
   }
@@ -358,7 +579,7 @@ export function createRequests(options: RequestsOptions): ModelRequests {
       }
       if ("models" in answer) return { type: "ok", models: answer.models, latencyMs };
       const thrown = answer.thrown;
-      if (thrown instanceof SokamiError && isModelErrorCode(thrown.code)) {
+      if (isSokamiError(thrown) && isModelErrorCode(thrown.code)) {
         const raw = thrown.details?.rawMessage;
         const error = modelError(thrown.code, typeof raw === "string" ? raw : undefined);
         return { type: "failed", error: redactError(error, secrets) };
@@ -382,8 +603,16 @@ export function createRequests(options: RequestsOptions): ModelRequests {
       // The snapshot is taken here, before anything is awaited: later changes do not reach this request.
       const model = store.getModel(request.modelId);
       const record = model === undefined ? undefined : store.getProviderRecord(model.providerId);
-      const adapter = record === undefined ? undefined : adapters.get(record.provider.protocol);
-      if (model === undefined || record === undefined || adapter === undefined) {
+      if (model === undefined || record === undefined) {
+        return unavailable(ModelErrorCode.unavailable);
+      }
+      const { supported } = resolveModelProtocols(record.provider.protocol, model);
+      if (request.protocol !== undefined && !supported.includes(request.protocol)) {
+        return unavailable(ModelErrorCode.invalidRequest, `protocol "${request.protocol}" is not enabled on the model`);
+      }
+      const effective = resolveEffectiveBaseUrl(record.provider, model, request.protocol);
+      const adapter = adapters.get(effective.protocol);
+      if (adapter === undefined) {
         return unavailable(ModelErrorCode.unavailable);
       }
       if (request.reasoning !== "off" && !model.reasoningLevels.includes(request.reasoning)) {
@@ -393,35 +622,83 @@ export function createRequests(options: RequestsOptions): ModelRequests {
         );
       }
       const { provider, credentialId } = record;
-      const { modelId: _modelId, ...rest } = request;
+      const { modelId: _modelId, protocol: _protocol, ...rest } = request;
       return (async function* run(): AsyncGenerator<ModelStreamEvent, void, void> {
-        let apiKey: string | undefined;
-        if (credentialId !== null) {
-          try {
-            apiKey = await credentials.get(credentialId);
-          } catch (thrown) {
-            const error = modelError(ModelErrorCode.credentialUnavailable, credentialFailure(thrown));
-            yield { type: "end", output: failedOutput(error) };
-            return;
-          }
+        const resolvedKey = await resolveStoredKey(credentialId, provider.apiKey.envVar);
+        if (!resolvedKey.ok) {
+          yield { type: "end", output: failedOutput(resolvedKey.error) };
+          return;
         }
         if (signal.aborted) {
           yield { type: "end", output: { blocks: [], outcome: "interrupted" } };
           return;
         }
         const call: AdapterCall = {
-          endpoint: {
-            providerId: provider.id,
-            protocol: provider.protocol,
-            baseUrl: provider.baseUrl,
-            apiKey,
-            headers: provider.headers,
-            compat: provider.compat,
-          },
+          endpoint: buildModelEndpoint(provider, model, effective, resolvedKey.apiKey),
           model: adapterModel(model),
           request: rest,
         };
-        yield* guarded(adapter, call, signal);
+        const policy = readRetryPolicy();
+        const maxAttempts = Math.max(0, Math.floor(policy.maxAttempts));
+        let attempt = 0;
+        let emittedStart = false;
+        while (true) {
+          let emittedContent = false;
+          let terminal: AssistantOutput | undefined;
+          for await (const event of guarded(adapter, call, signal)) {
+            if (event.type === "start") {
+              if (!emittedStart) {
+                emittedStart = true;
+                yield event;
+              }
+              continue;
+            }
+            if (event.type === "end") {
+              terminal = event.output;
+              break;
+            }
+            if (event.type === "text.delta" || event.type === "thinking.delta" || event.type === "block.end") {
+              emittedContent = true;
+            }
+            yield event;
+          }
+          if (terminal === undefined) {
+            yield { type: "end", output: failedOutput(modelError(ModelErrorCode.unknown)) };
+            return;
+          }
+          const canRetry =
+            !signal.aborted &&
+            !emittedContent &&
+            terminal.blocks.length === 0 &&
+            terminal.outcome === "failed" &&
+            terminal.error !== undefined &&
+            isRetryableErrorCode(terminal.error.code) &&
+            attempt < maxAttempts;
+          if (!canRetry || terminal.error === undefined) {
+            yield { type: "end", output: terminal };
+            return;
+          }
+          attempt += 1;
+          const delayMs = computeRetryDelayMs(
+            attempt,
+            policy.strategy,
+            policy.baseDelayMs,
+            terminal.error.retryAfterMs,
+          );
+          yield {
+            type: "retrying",
+            attempt,
+            maxAttempts,
+            delayMs,
+            retryAt: wallNow() + delayMs,
+            errorCode: terminal.error.code,
+          };
+          const waited = await sleep(delayMs, signal);
+          if (!waited || signal.aborted) {
+            yield { type: "end", output: { blocks: [], outcome: "interrupted" } };
+            return;
+          }
+        }
       })();
     },
 
@@ -430,14 +707,39 @@ export function createRequests(options: RequestsOptions): ModelRequests {
       const resolved = await resolveDraft(draft);
       if (caller.aborted) throw abortReason(caller);
       if (resolved.type === "failed") return resolved;
-      const { adapter, endpoint, saved } = resolved;
-      const model = saved?.provider.models[0];
+      const listed = await runList(resolved.adapter, resolved.endpoint, timeouts.checkTimeoutMs, caller);
+      return listed.type === "ok" ? { type: "ok", via: "list", latencyMs: listed.latencyMs } : listed;
+    },
+
+    async checkModel(id, signal, protocol) {
+      const caller = callerSignal(signal);
+      const model = store.getModel(id);
       if (model === undefined) {
-        const listed = await runList(adapter, endpoint, timeouts.checkTimeoutMs, caller);
-        return listed.type === "ok" ? { type: "ok", via: "list", latencyMs: listed.latencyMs } : listed;
+        throw new SokamiError(ModelConfigErrorCode.notFound, "the model does not exist", {
+          details: { modelId: id },
+        });
       }
+      const record = store.getProviderRecord(model.providerId);
+      if (record === undefined) {
+        return { type: "failed", error: modelError(ModelErrorCode.unavailable) };
+      }
+      const { supported } = resolveModelProtocols(record.provider.protocol, model);
+      if (protocol !== undefined && !supported.includes(protocol)) {
+        return {
+          type: "failed",
+          error: modelError(ModelErrorCode.invalidRequest, `protocol "${protocol}" is not enabled on the model`),
+        };
+      }
+      const effective = resolveEffectiveBaseUrl(record.provider, model, protocol);
+      const adapter = adapters.get(effective.protocol);
+      if (adapter === undefined) {
+        return { type: "failed", error: modelError(ModelErrorCode.unavailable) };
+      }
+      const resolvedKey = await resolveStoredKey(record.credentialId, record.provider.apiKey.envVar);
+      if (!resolvedKey.ok) return { type: "failed", error: resolvedKey.error };
+      if (caller.aborted) throw abortReason(caller);
       const call: AdapterCall = {
-        endpoint,
+        endpoint: buildModelEndpoint(record.provider, model, effective, resolvedKey.apiKey),
         model: adapterModel(model),
         request: { system: "", messages: [{ role: "user", text: "ping" }], reasoning: "off", maxOutputTokens: 16 },
       };
@@ -477,7 +779,16 @@ export function createRequests(options: RequestsOptions): ModelRequests {
       return {
         type: "ok",
         models: listed.models.map((remote) => {
-          const defaults = adapter.describeModel(endpoint, remote.modelId);
+          const primaryProtocol = remote.protocols?.[0] ?? endpoint.protocol;
+          const descAdapter = adapters.get(primaryProtocol) ?? adapter;
+          const descEndpoint =
+            primaryProtocol === endpoint.protocol
+              ? endpoint
+              : resolveEffectiveBaseUrl(
+                  { protocol: endpoint.protocol, baseUrl: endpoint.baseUrl, fullUrl: false },
+                  { protocol: primaryProtocol, baseUrl: null, fullUrl: false },
+                );
+          const defaults = descAdapter.describeModel(descEndpoint, remote.modelId);
           const capacity = settleCapacity(remote, defaults);
           return {
             modelId: remote.modelId,
@@ -486,6 +797,8 @@ export function createRequests(options: RequestsOptions): ModelRequests {
             maxOutputTokens: capacity.maxOutputTokens,
             reasoningLevels: [...defaults.reasoningLevels],
             input: [...defaults.input],
+            ...(remote.protocols !== undefined && remote.protocols.length > 0 ? { protocols: remote.protocols } : {}),
+            ...(remote.ownedBy !== undefined && remote.ownedBy !== "" ? { ownedBy: remote.ownedBy } : {}),
             added: added.has(remote.modelId),
           };
         }),

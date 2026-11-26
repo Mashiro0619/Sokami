@@ -28,10 +28,7 @@ export function ProjectSessions({
   const view = useStore();
 
   // Loading and its failure are shown once, in the "sessions" group.
-  if (!ready) return null;
-  if (sessions.length === 0) {
-    return <p className="flex h-8 items-center pr-2 pl-6 text-xs text-muted-foreground">{t("sessions.list.empty")}</p>;
-  }
+  if (!ready || sessions.length === 0) return null;
   return (
     <SessionList
       sessions={sessions}

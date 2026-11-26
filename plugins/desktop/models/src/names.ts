@@ -10,5 +10,6 @@ export function defaultNames(t: Translate): DefaultNames {
     "openai-completions": t("models.protocol.defaultName.openai-completions"),
     "openai-responses": t("models.protocol.defaultName.openai-responses"),
     "anthropic-messages": t("models.protocol.defaultName.anthropic-messages"),
+    "google-generative-ai": t("models.protocol.defaultName.google-generative-ai"),
   };
 }

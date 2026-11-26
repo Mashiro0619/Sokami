@@ -11,7 +11,12 @@ import * as platform from "./index.ts";
 import { PLATFORM_REQUEST_TIMEOUT_MS, type PlatformLink } from "./index.ts";
 import type { StartFailure } from "./protocol.ts";
 
-const PATHS = { data: "F:\\root\\data", credentials: "F:\\root\\credentials", logs: "F:\\root\\logs" };
+const PATHS = {
+  root: "F:\\root",
+  data: "F:\\root\\data",
+  credentials: "F:\\root\\credentials",
+  logs: "F:\\root\\logs",
+};
 
 interface Harness {
   ctx: Context;

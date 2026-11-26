@@ -77,3 +77,19 @@ export function focusAfterRemoval(
     sessions.slice(0, index).findLast((session) => shown.has(session.id));
   return next?.id ?? "new";
 }
+
+/** Compact age shown at the right edge of a sidebar session row (e.g. `7m`, `2h`, `3d`). */
+export type CompactAge = { readonly unit: "now" } | { readonly unit: "m" | "h" | "d"; readonly value: number };
+
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+
+/** Computes a compact relative age from `timestamp` to `now`. Future timestamps clamp to `now`. */
+export function compactAge(timestamp: number, now: number): CompactAge {
+  const diff = Math.max(0, now - timestamp);
+  if (diff < MINUTE_MS) return { unit: "now" };
+  if (diff < HOUR_MS) return { unit: "m", value: Math.floor(diff / MINUTE_MS) };
+  if (diff < DAY_MS) return { unit: "h", value: Math.floor(diff / HOUR_MS) };
+  return { unit: "d", value: Math.floor(diff / DAY_MS) };
+}

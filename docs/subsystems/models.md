@@ -4,7 +4,7 @@
 
 - `ctx.models` 的方法签名、RPC 方法、表和设置键在 [`models` 的 README](../../plugins/host/models/README.md)；适配器的实现细节与配置在 [`model-pi-ai` 的 README](../../plugins/host/model-pi-ai/README.md)；设置页与输入区的界面在[桌面的 `models`](../../plugins/desktop/models/README.md)。本页给出这些文件共同依赖的对象、字段和规则。
 - 哪些历史消息进入请求、系统提示词是什么，由 `sessions` 决定，见[上下文的构成](sessions.md#上下文的构成)。
-- 模型请求通过 pi-ai（npm `@earendil-works/pi-ai`）发出。选它的理由、它的局限和探针的结果见 [模型层采用 pi-ai](../../.agents/notes/implemented/architecture/2026-11-16-pi-ai-model-layer.md)，本页不重复。
+- 模型请求通过 pi-ai（npm `@earendil-works/pi-ai`）发出。选它的理由、它的局限和探针的结果见 [模型层采用 pi-ai](../../.agents/notes/implemented/architecture/2026-11-16-pi-ai-model-layer.md)，多协议覆盖、Gemini 原生适配、完整 URL 与凭据引用分离的设计见[多协议模型覆盖与凭据引用分离](../../.agents/notes/implemented/architecture/2026-11-25-multi-protocol-models-and-credentials.md)，本页只保留当前契约与规则。
 - 下文单说 `models`、`model-pi-ai`、`sessions` 时指 Host 插件；桌面插件写作“桌面的 `models`”。
 
 ## 三个角色
@@ -13,8 +13,8 @@
 
 | 角色 | 插件 | 职责 |
 |---|---|---|
-| 定义 | [`models`](../../plugins/host/models/README.md)（`@sokami/host-models`） | 保存模型服务与模型的配置；提供请求入口 `ctx.models.stream()`、连接检查、模型列表获取；持有适配器注册表。不认识任何模型协议，不发 HTTP 请求 |
-| 提供者 | [`model-pi-ai`](../../plugins/host/model-pi-ai/README.md)（`@sokami/host-model-pi-ai`） | 用 pi-ai 实现三种模型协议，向 `ctx.models` 注册一个适配器。没有自己的服务键 |
+| 定义 | [`models`](../../plugins/host/models/README.md)（`@sokami/host-models`） | 保存模型服务与模型的配置；提供请求入口 `ctx.models.stream()`、连接检查、模型列表获取与无密钥配置导入导出；持有适配器注册表。不认识任何模型协议，不发 HTTP 请求 |
+| 提供者 | [`model-pi-ai`](../../plugins/host/model-pi-ai/README.md)（`@sokami/host-model-pi-ai`） | 用 pi-ai 实现四种模型协议，向 `ctx.models` 注册一个适配器。没有自己的服务键 |
 | 使用者 | [`sessions`](../../plugins/host/sessions/README.md) | 构建请求、消费流事件、把助手输出写进会话事件 |
 
 - `sessions` 只认识 `ctx.models` 的类型，不 import pi-ai。仓库里只有 `plugins/host/model-pi-ai` import `@earendil-works/pi-ai`。
@@ -31,13 +31,17 @@
 |---|---|
 | `id` | `mpr_` 开头 |
 | `name` | 用户起的名字，例如“公司网关” |
-| `protocol` | 模型协议：`openai-completions`、`openai-responses`、`anthropic-messages` 之一 |
-| `baseUrl` | 接口地址，原样保存，见[接口地址](#接口地址) |
-| API Key | 可以没有（本地服务不需要）。明文只在创建、修改、检查时进入 Host，保存为[凭据](storage.md#凭据)；配置对象里只有“是否已设置”和末四位 |
+| `protocol` | 默认模型协议：`openai-completions`、`openai-responses`、`anthropic-messages`、`google-generative-ai` 之一 |
+| `baseUrl` | 默认接口地址，原样保存，见[接口地址](#接口地址) |
+| `fullUrl` | 是否将 `baseUrl` 视为完整请求地址（不自动拼接协议路径） |
+| API Key / `apiKeyEnv` | 可以没有（本地服务不需要）。支持本地系统加密存储与 POSIX 环境变量引用（`apiKeyEnv`），本地已保存的 Key 优先；配置对象里的 `apiKey` 只暴露 `{ set, hint, envVar, envSet, unreadable }` 状态，界面可通过按需 RPC `modelProvider/revealApiKey` 解密查看或复制本地已保存 Key |
+| `authMode` | 默认认证头模式：`"default"`（按协议原生头）或 `"bearer"`（强制 `Authorization: Bearer`） |
+| `promptCache` | 默认提示词缓存开关（默认 `true`；为 `false` 时对 Anthropic 传入 `cacheRetention: "none"` 关闭 `cache_control`） |
 | `headers` | 附加的请求头，每次请求都带上。按普通配置保存，不加密 |
 | `compat` | 协议兼容开关，一个 JSON 对象或 `null`，见[兼容开关](#兼容开关) |
+| `proxy` | 出站代理覆盖：`{ mode: "inherit" }`（跟随全局）、`{ mode: "direct" }` 或 `{ mode: "custom", url }` |
 
-模型：
+模型（可空覆盖字段为 `null` 时继承所属模型服务）：
 
 | 字段 | 含义 |
 |---|---|
@@ -45,10 +49,18 @@
 | `providerId` | 所属的模型服务 |
 | `modelId` | 发给服务的模型名，例如 `gpt-5-mini`。同一个模型服务下不重复 |
 | `name` | 显示名，默认与 `modelId` 相同 |
+| `protocol` | 首选默认协议覆盖；`null` 继承模型服务默认协议（或 `protocols` 首项） |
+| `protocols` | 支持的全部线协议列表（1–4 项去重）；`null` 表示仅跟随服务默认协议（或单个 `protocol`）。配置 ≥ 2 项时，聊天输入区按需显示协议切换器 |
+| `baseUrl` | 地址覆盖；`null` 继承模型服务地址（跨协议且服务未开 `fullUrl` 时自动规范化末尾 `/v1`、`/v1beta`） |
+| `fullUrl` | 当模型填写了自己的 `baseUrl` 时，是否将其视为完整请求地址 |
 | `contextWindow` | 上下文容量，token 数 |
 | `maxOutputTokens` | 一次回复的输出上限，token 数 |
 | `reasoningLevels` | 这个模型支持的思考强度，不含 `off`；空表示不支持思考 |
-| `input` | 支持的输入：`text`，以及可选的 `image`。v0.1 没有功能使用 `image` |
+| `reasoningOffParam` | 思考强度为 `off` 时的自定义发送参数：`null`（按协议默认）、`""`（强制不发送思考字段）或非空字符串（作为关闭参数值发送） |
+| `input` | 支持的输入：`text`，以及可选的 `image`（编辑模型界面可切换，供阶段 1 图片输入读取） |
+| `compat` | 模型级兼容开关覆盖；与模型服务里按协议过滤后的 `compat` 合并 |
+| `authMode` | 认证头模式覆盖；`null` 继承模型服务 |
+| `promptCache` | 提示词缓存开关覆盖；`null` 继承模型服务 |
 
 规则：
 
@@ -56,7 +68,7 @@
 - 同一个 `modelId` 经两个模型服务接入，是两个独立的模型。两个模型的显示名相同时，界面写成“模型名 · 模型服务名”。
 - 会话记录的是模型的 `id`。删除模型或模型服务不改写会话；指向已删除模型的会话可以查看，发送和重试被拒绝，直到另选一个模型（[发送](sessions.md#发送)）。
 - 修改或删除配置不影响进行中的请求，从下一次请求起生效（[请求入口](#请求入口)）。
-- 新会话默认使用的模型与思考强度是[设置](plugins.md#配置与设置)（`models.defaultModel`、`models.defaultReasoning`，由 `models` 拥有），用户选用模型时写入。各种时限是 `models` 的配置，装配时给定。
+- 新会话默认使用的模型、协议与思考强度是[设置](plugins.md#配置与设置)（`models.defaultModel`、`models.defaultProtocol`、`models.defaultReasoning`，由 `models` 拥有），用户选用模型或切换协议时写入。各种时限是 `models` 的配置，装配时给定。
 
 ### 思考强度
 
@@ -68,33 +80,35 @@
 
 ### 接口地址
 
-三种协议对地址的习惯不同，这是用户最容易填错的地方：
+四种协议对地址的习惯不同，这是用户最容易填错的地方：
 
 | 协议 | 官方地址的写法 |
 |---|---|
 | `openai-completions`、`openai-responses` | 带版本段：`https://api.openai.com/v1` |
 | `anthropic-messages` | 不带版本段：`https://api.anthropic.com` |
+| `google-generative-ai` | 带 `/v1beta`：`https://generativelanguage.googleapis.com/v1beta` |
 
-- 填写的地址原样保存，原样交给适配器，不替用户增删路径。
-- 地址里不能带用户名和口令：地址不按凭据保存，也不在脱敏的范围里。认证信息填在 API Key 或请求头里（[参数 schema](../../plugins/host/models/README.md#方法)）。
-- 表单按所选协议给出占位示例和提示；连接检查得到 `model.not_found` 时提示检查是否多写或少写了 `/v1`（[桌面的 `models`](../../plugins/desktop/models/README.md)）。
+- 默认模式下（`fullUrl: false`）地址不接受 `?` 查询串和 `#` 片段，原样保存。当单个模型覆盖了不同于模型服务默认值的 `protocol`、且未单独填 `model.baseUrl`、且模型服务未开启 `fullUrl` 时，由统一的 `resolveEffectiveBaseUrl()` 自动规范化末尾的一个 `/v1` 或 `/v1beta`（例如 OpenAI 网关的 `https://gw.example.com/v1` 下挂 `anthropic-messages` 模型时自动剥离 `/v1`，挂 `google-generative-ai` 模型时自动换为 `/v1beta`）。界面在编辑模型「高级」区实时预览「实际生效地址」。
+- 开启「完整 URL」（`fullUrl: true`）后，允许携带 `?` 查询串（如 Azure `api-version` 或网关查询参数），仍拒绝用户名口令和 `#` 片段；出站请求直接改写为该精确 URL，不再拼接协议默认路径（Gemini 原生流式仅在缺少 `alt=sse` 时补上该参数）。模型服务开启 `fullUrl` 时禁用列表检查与从服务获取。
+- 地址里永远不能带用户名和口令：地址不按凭据保存，也不在脱敏的范围里。认证信息填在 API Key、环境变量引用或请求头里（[参数 schema](../../plugins/host/models/README.md#方法)）。
+- 表单按所选协议给出占位示例和提示；连接检查得到 `model.not_found` 时提示检查是否多写或少写了 `/v1` 或 `/v1beta`（[桌面的 `models`](../../plugins/desktop/models/README.md)）。
 
 ### 添加模型
 
 两条路：
 
-- 从服务获取：`ctx.models.listRemoteModels()` 请求服务的模型列表，用户勾选。OpenAI 的两种协议请求 `{地址}/models`，带 `Authorization: Bearer`；`anthropic-messages` 请求 `{地址去掉末尾的一个 /v1}/v1/models`，带 `x-api-key` 和 `anthropic-version`。只有获取列表时会这样规整地址，模型请求用的仍是原样的地址。做法取自 DSH 的 [`discovery.ts`](../../.references/dsh/packages/llm/llm-pi-ai/src/discovery.ts)。
-- 手动填写：有些网关不提供列表接口，或列表不全。
+- 从服务获取：`ctx.models.listRemoteModels()` 请求服务的模型列表，用户勾选。OpenAI 的两种协议请求 `{地址}/models`，带 `Authorization: Bearer`（并自动解析 `supported_endpoint_types` 与 `owned_by` 协议元数据，兼容自定义模型别名）；`anthropic-messages` 请求 `{地址去掉末尾的一个 /v1}/v1/models?limit=1000`，默认带 `x-api-key`（`authMode: "bearer"` 时带 `Authorization: Bearer`）和 `anthropic-version`；`google-generative-ai` 请求 `{地址}/models?pageSize=1000`，默认带 `x-goog-api-key`（`authMode: "bearer"` 时带 `Authorization: Bearer`），剥离 `models/` 前缀并过滤支持 `generateContent` 的条目。桌面弹窗优先采用网关返回的权威协议元数据，也提供可选的「按模型名匹配原生协议」开关（默认关闭）作为网关无元数据时的回落。
+- 手动填写：有些网关不提供列表接口，或列表不全，或者模型服务开启了 `fullUrl`。
 
-容量和思考档位由适配器的 `describeModel()` 给出：先查 pi-ai 自带的模型目录，按协议和 `modelId` 匹配到就用目录的值（同一个模型名在目录里常有几个提供方的条目，优先取接口地址的主机名相同的那一条，见 [`describeModel`](../../plugins/host/model-pi-ai/README.md#describemodel)）；匹配不到用保守默认：`contextWindow` 128000、`maxOutputTokens` 8192、`reasoningLevels` 为空、`input` 只有 `text`。这些值用户都可以改。
+容量和思考档位由适配器的 `describeModel()` 给出：先查 pi-ai 自带的模型目录，优先按协议和精确 `modelId`（并优先主机名匹配）取值；网关场景下同一模型常以跨协议或带前缀/后缀的形式出现（如 `openai/gpt-5.4`、`:thinking`），目录查询会剥离厂商前缀与标签并在跨协议条目里按更高规格与原厂优先选出准确规格，同时严格不跨协议借用 `compat`；匹配不到时用保守默认：`contextWindow` 128000、`maxOutputTokens` 8192、`reasoningLevels` 为空、`input` 只有 `text`。这些值用户都可以改。
 
 ### 兼容开关
 
-很多服务自称兼容 OpenAI Chat Completions，但各有差异：是否支持 `developer` 角色、流式里是否带用量、输出上限用哪个字段名、思考内容用什么格式。pi-ai 把这些做成一组开关，并按接口地址对已知的服务自动判断。
+很多服务自称兼容 OpenAI Chat Completions，但各有差异：是否支持 `developer` 角色、流式里是否带用量、输出上限用哪个字段名、思考内容用什么格式；Anthropic 也有 `forceAdaptiveThinking` 等协议专属开关。pi-ai 把这些做成一组开关，并按接口地址对已知的服务自动判断。
 
 - 默认交给 pi-ai 自动判断（`compat` 为 `null`）。
-- 模型服务的“高级”里有一个 JSON 字段，原样作为 pi-ai 的 `compat` 传入，逐项覆盖自动判断的结果。界面不铺开每一个开关。
-- `compat` 的内容由适配器解释，`models` 不校验它。
+- 模型服务的“高级”与单个模型的“高级”各有一个 JSON 字段，最终按「目录底值 ← 按目标协议白名单过滤后的模型服务 `compat` ← 模型级 `compat`」逐项合并，防止给 OpenAI 服务写的 `compat` 键泄漏到其名下的 Anthropic 或 Gemini 模型。
+- `compat` 的内容由适配器解释，`models` 不校验内部键名。
 
 ## 请求入口
 
@@ -115,6 +129,7 @@ sessions      逐个消费流事件，最后一个事件带完整的助手输出
 | 字段 | 含义 |
 |---|---|
 | `modelId` | 模型的 `id`（`mdl_`），不是发给服务的模型名 |
+| `protocol` | 本次请求选用的协议，可省略（省略时用模型的默认协议）；显式传入时必须在该模型支持的协议列表内 |
 | `system` | 系统提示词。空串表示不带系统提示词 |
 | `messages` | 按先后排列的消息：用户消息 `{ role: "user", text }`，助手消息 `{ role: "assistant", output, source }` |
 | `reasoning` | 思考强度 |
@@ -130,13 +145,14 @@ sessions      逐个消费流事件，最后一个事件带完整的助手输出
 - 流总是以恰好一个 `end` 事件结束，无论成功、被停止还是失败。`stream()` 不抛异常。模型或模型服务不存在、没有适配器、档位不被支持、凭据读不出来，都是以 `failed` 的 `end` 结束的流。
 - 流一定会结束，由 `models` 保证，不依赖适配器：相邻两个流事件的间隔有上限，超过时 `models` 中止这次请求，以 `model.timeout` 结束；`signal` 中止之后适配器没有在时限内给出 `end` 时，`models` 自己给出 `interrupted` 的 `end`。两种情况下 `blocks` 都是已经转发的内容。两个时限见[超时与重试](#超时与重试)。
 - `signal` 中止时，流以 `outcome` 为 `interrupted` 的 `end` 结束，带上已收到的内容。调用方提前停止迭代等同于中止。
-- 入口不重试、不换模型、不降级参数。
+- 入口按用户设置的瞬时错误自动重试策略（`models.retryMaxAttempts`、`models.retryStrategy`、`models.retryBaseDelayMs`）仅在尚未产出任何内容块且错误属于 `model.rate_limited`、`model.server_error`、`model.network`、`model.timeout` 时自动重试，期间发出 `retrying` 事件并遵守 `Retry-After`；已输出部分内容、鉴权/配额/参数错误或手动中止时不自动重试；不换模型、不降级参数。
 
 流事件：
 
 | 事件 | 字段 | 含义 |
 |---|---|---|
 | `start` | — | 服务开始响应。最多一条，在任何增量之前；请求在此之前就失败时没有它。`sessions` 不使用它 |
+| `retrying` | `attempt`、`maxAttempts`、`delayMs`、`error` | 尚未产出内容前的瞬时错误触发自动重试，告知第几次重试、等待毫秒数与上次错误；`sessions` 将其转成 `item/delta` 供界面倒计时显示，不落库 |
 | `text.delta` | `index`、`text` | 第 `index` 个块的一段增量，这个块是正文 |
 | `thinking.delta` | `index`、`text` | 第 `index` 个块的一段增量，这个块是思考 |
 | `block.end` | `index`、`block` | 第 `index` 个块结束，`block` 是完整的块 |
@@ -255,7 +271,7 @@ interface AssistantOutput {
 - 思考块丢弃而不是当正文带过去：签名只对产生它的模型有效，把可读的思考当正文发给另一个模型，会让它以为那是回复的一部分。
 - 接口地址也算在内：同一个模型服务改指另一个后端之后，旧后端签发的原生状态在新后端上多半无效，带回去会让这个会话此后的每次请求都被拒绝。
 - 读不了的 `replay` 不让请求失败：这一条消息退回到只用正文，适配器记一条 `warn` 日志。
-- 适配器可以加上协议特有的、更严的条件，写在它自己的 README 里。`model-pi-ai` 对 `anthropic-messages` 多一条：带签名的思考块只在它之前的请求内容（系统提示词和更早的消息）与产生它时相同的时候带回，否则丢弃这条消息的思考块、保留正文。Sokami 的系统提示词带日期和工程信息，会在会话中途变化。做法取自 DSH 的 [`prefix-binding.ts`](../../.references/dsh/packages/llm/llm-pi-ai/src/prefix-binding.ts)。
+- 适配器可以加上协议特有的、更严的条件，写在它自己的 README 里。`model-pi-ai` 对 `anthropic-messages` 多一条：带签名的思考块只在它之前的请求内容（系统提示词和更早的消息）与产生它时相同的时候带回，否则丢弃这条消息的思考块、保留正文。Sokami 的系统提示词带日期和项目信息，会在会话中途变化。做法取自 DSH 的 [`prefix-binding.ts`](../../.references/dsh/packages/llm/llm-pi-ai/src/prefix-binding.ts)。
 - 换模型后重试与普通的换模型没有区别：被重试的轮次已被取代，不在 `messages` 里；更早的助手消息来自别的模型，只带正文。
 - 服务拒绝带回的原生状态时，请求以 `model.invalid_request` 失败。换一个模型后重试可以绕开：对新模型来说旧消息都只带正文。
 
@@ -269,6 +285,7 @@ interface ModelError {
   code: ModelErrorCode;     // 下表的分类码之一
   message: string;          // 这一类固定的一句英文，见下表；进日志，不显示给用户
   rawMessage?: string;      // 原始错误文本：服务返回的，或本机的网络层、凭据读取给出的
+  retryAfterMs?: number;    // 服务端经 Retry-After 头给出的建议等待毫秒数（如 429/503）
 }
 ```
 
@@ -290,18 +307,19 @@ interface ModelError {
 | `model.unknown` | 无法归类 | `Model request failed` |
 
 - `message` 只由分类码决定：同一个码在哪里产生都是同一句，定义成常量 `ModelErrorMessage`（`@sokami/host-models/protocol`），`models` 与适配器都取它，不各写一份。它会随失败的助手消息存进会话事件，所以定下之后不改措辞。
-- 分类码不是 RPC 的 `data.code`。模型请求失败不作为 RPC 错误返回：它记录在会话里，或者出现在 `modelProvider/check`、`modelProvider/listRemoteModels` 的正常返回值里。两组值互不相干，即使拼写相同：配置方法的 `model.not_found` 指模型的 `id` 不存在，分类码 `model.not_found` 指服务返回了 404。
+- 分类码不是 RPC 的 `data.code`。模型请求失败不作为 RPC 错误返回：它记录在会话里，或者出现在 `modelProvider/check`、`model/check`、`modelProvider/listRemoteModels` 的正常返回值里。两组值互不相干，即使拼写相同：配置方法的 `model.not_found` 指模型的 `id` 不存在，分类码 `model.not_found` 指服务返回了 404。
 - `model.credential_unavailable` 与 `model.unauthorized` 分开，因为下一步不同：前者要在本机重新填写 Key（[凭据](storage.md#凭据)），后者要去检查 Key 本身或服务的账户。
 - 界面按分类码选文案和下一步，不解析 `message` 和 `rawMessage`。每一类的文案在 [conversation](../../plugins/desktop/conversation/README.md#错误提示)（对话里）和[桌面的 `models`](../../plugins/desktop/models/README.md)（连接检查）。
 - 遇到表里没有的分类码时，界面按 `model.unknown` 处理。新增分类码时同时加界面文案。
 - `rawMessage` 供用户在“详情”里查看和复制，不翻译。没有原始文本时省略。
-- `ModelError` 不带“能不能重试”的标记：“重试”对每个已结束的最后一个轮次都可用，Host 不自动重试。
-- 脱敏：`message` 与 `rawMessage` 在离开 `ctx.models` 之前由 `models` 脱敏一次，规则见[安全](security.md#凭据)，其中这次请求用的 Key 按值替换。`stream()`、`check()`、`listRemoteModels()` 给出的错误都经过这一步，适配器不各自实现脱敏，写进会话事件的错误文本因此已经是脱敏后的。
+- `ModelError` 不带“能不能重试”的标记：手动“重试”对每个已结束的最后一个轮次都可用；自动重试由 `models` 按错误分类码、是否尚未产出内容以及用户设置统一决策。
+- 脱敏：`message` 与 `rawMessage` 在离开 `ctx.models` 之前由 `models` 脱敏一次，规则见[安全](security.md#凭据)，其中这次请求用的 Key 按值替换。`stream()`、`check()`、`checkModel()`、`listRemoteModels()` 给出的错误都经过这一步，适配器不各自实现脱敏，写进会话事件的错误文本因此已经是脱敏后的。
 - 同一次失败既有“被调用方中止”又有别的原因时，按中止算：`outcome` 是 `interrupted`，没有 `error`。
 
 ## 超时与重试
 
-- 一次适配器调用最多发一次 HTTP 请求。底层库或 SDK 自带的重试一律关掉：静默重试时用户看到的是没有反应。失败立刻可见，由用户决定重试（[失败与重试](sessions.md#失败与重试)）。pi-ai 一侧的事实见 [模型层采用 pi-ai](../../.agents/notes/implemented/architecture/2026-11-16-pi-ai-model-layer.md)。
+- 一次适配器调用最多发一次 HTTP 请求。底层库或 SDK 自带的重试一律关掉（`maxRetries: 0`）：静默重试时用户看到的是没有反应。pi-ai 一侧的事实见 [模型层采用 pi-ai](../../.agents/notes/implemented/architecture/2026-11-16-pi-ai-model-layer.md)。
+- 可配置的瞬时错误自动重试统一在 Host 的 `models` 层执行（设置键 `models.retryMaxAttempts` 默认 3 次、`models.retryStrategy` 指数退避或固定间隔、`models.retryBaseDelayMs` 默认 2000 毫秒），仅在尚未产出内容且遇到限流、5xx、网络或超时错误时重试；等待期间向界面推送 `retrying` 倒计时并响应立即中止。设为 0 次即完全关闭自动重试。
 - 模型请求没有总时长上限：一次回复可以很长。
 - 流事件的间隔有上限：从调用 `stream()` 到第一个流事件、以及相邻两个流事件之间，超过时限就中止请求，以 `model.timeout` 结束。本地模型处理很长的输入时，第一个事件可能来得很慢，时限要留足。
 - 中止之后的收尾有上限：`signal` 中止后适配器在时限内给出的 `end` 原样转发，超过时限由 `models` 结束这次流。所以“停止”不会因为适配器或底层库不响应中止而一直停不下来。
@@ -309,12 +327,12 @@ interface ModelError {
 
 ## 连接检查
 
-模型设置页的“检查连接”调用 `ctx.models.check()`，参数可以是还没保存的表单内容。
+服务连通性检查与单个模型可用性测试分离为两个独立入口：
 
-- 该模型服务已保存并且至少有一个模型时，用它的一个模型发一次最小的请求；否则请求模型列表。
-- 结果是连通，或者一个 `ModelError`。检查没通过是正常的业务结果，不是 RPC 错误，也不抛异常。
-- 最小请求得到 `completed`、`truncated`，或分类码 `model.empty_response`，都算连通：服务已经接受了请求并作出回应。
-- 检查会消耗少量 token。它不属于任何会话，不写会话事件。
+- 模型服务“检查连接”调用 `ctx.models.check()`（`modelProvider/check`），参数可以是还没保存的表单内容，始终请求服务的模型列表验证协议、地址和 API Key 可用，不消耗 token。
+- 模型行“测试模型”调用 `ctx.models.checkModel()`（`model/check`），用该已保存模型发一次最小请求（`ping`、`maxOutputTokens: 16`、`reasoning: "off"`）验证单个模型是否能正常生成回复，会消耗少量 token。
+- 两种检查的结果都是连通，或者一个 `ModelError`。检查没通过是正常的业务结果，不是 RPC 错误，也不抛异常。
+- 最小请求得到 `completed`、`truncated`，或分类码 `model.empty_response`，都算可用：服务已经接受了请求并作出回应。检查不属于任何会话，不写会话事件。
 
 参数、返回值和时限见 [`models` 的 README](../../plugins/host/models/README.md#check)。
 
@@ -339,7 +357,7 @@ interface ModelUsage {
 
 ## 用 pi-ai 实现
 
-`model-pi-ai` 经 pi-ai 的三个协议入口发请求：`@earendil-works/pi-ai/api/<协议>.lazy` 导出的 `openAICompletionsApi()`、`openAIResponsesApi()`、`anthropicMessagesApi()`，各自的 `streamSimple()`；包根没有 `streamSimple`。下面是它与本页契约之间的对应，以及适配器必须处理的 pi-ai 行为。每一条都对照过 pi-ai 1.5.2 的源码（路径相对 [`.references/pi/packages/ai/src/`](../../.references/pi/packages/ai/src/types.ts)）；DSH 的 [`llm-pi-ai`](../../.references/dsh/packages/llm/llm-pi-ai/README.zh.md) 是同一个库的现成适配器。三种协议对真实服务的行为在 v0.1 开发中确认，见[版本记录](../versions/v0.1.0.md)。
+`model-pi-ai` 经 pi-ai 的四个协议入口发请求：`@earendil-works/pi-ai/api/<协议>.lazy` 导出的 `openAICompletionsApi()`、`openAIResponsesApi()`、`anthropicMessagesApi()`、`googleGenerativeAIApi()`，各自的 `streamSimple()`；包根没有 `streamSimple`。下面是它与本页契约之间的对应，以及适配器必须处理的 pi-ai 行为。每一条都对照过 pi-ai 1.5.2 的源码（路径相对 [`.references/pi/packages/ai/src/`](../../.references/pi/packages/ai/src/types.ts)）；DSH 的 [`llm-pi-ai`](../../.references/dsh/packages/llm/llm-pi-ai/README.zh.md) 是同一个库的现成适配器。三种协议对真实服务的行为在 v0.1 开发中确认，见[版本记录](../versions/v0.1.0.md)。
 
 事件的对应（pi-ai 的事件见 `types.ts` 的 `AssistantMessageEvent`）：
 
@@ -383,20 +401,20 @@ interface ModelUsage {
 - pi-ai 会把输出上限压到上下文窗口放得下的范围（`api/simple-options.ts` 的 `clampMaxTokensToContext`）；`anthropic-messages` 用预算式思考时，还会把思考预算加到输出上限上（同一个文件的 `adjustMaxTokensForThinking`）。所以发给服务的上限不一定等于 `maxOutputTokens`。
 - 部分结束原因被归并：Anthropic 的 `pause_turn` 归为 `stop`，`refusal` 与 `sensitive` 归为 `error`；OpenAI 的 `content_filter` 归为 `error`。原始值在 `rawStopReason` 里，适配器把它写进 `rawFinishReason`。
 - 用量的口径与[用量](#用量)一致：pi-ai 的 `input` 已经减去缓存部分，`output` 已经包含思考（`types.ts` 的 `Usage`）。pi-ai 没拿到用量时各项为 0，不是缺失；适配器在各项都为 0 时省略 `usage`。
-- pi-ai 默认给 `anthropic-messages` 的请求加提示词缓存标记（`api/anthropic-messages.ts` 的 `resolveCacheRetention` 缺省为 `short`）。Sokami 用的就是这个默认值，也不提供控制它的设置；适配器把 `cacheRetention: "short"` 显式传给 pi-ai，因为不传时 pi-ai 会读环境变量 `PI_CACHE_RETENTION`，用户环境里恰好有这个变量就会改变发出的请求。
+- pi-ai 默认给 `anthropic-messages` 的请求加提示词缓存标记（`api/anthropic-messages.ts` 的 `resolveCacheRetention` 缺省为 `short`）。适配器根据合并后的 `endpoint.promptCache` 显式传 `cacheRetention: "short"` 或 `"none"`，避免不传时 pi-ai 读环境变量 `PI_CACHE_RETENTION` 改变发出的请求。
+- `@google/genai` 仅走 `globalThis.fetch` 且在 `options.fetch` 非默认时抛错，`model-pi-ai` 在插件激活期间安装基于 `AsyncLocalStorage` 的可撤销作用域 `fetch` 钩子，把 Gemini 请求安全路由到本次请求的出站代理、`fullUrl` 改写、Bearer 认证和 `Retry-After` 观测。
 - 兼容开关的自动判断既看接口地址，也看 pi-ai 的提供方名称（`api/openai-completions.ts` 的 `detectCompat`）。适配器给 pi-ai 的提供方名称用模型服务的 `id`，所以只有按地址的判断会生效。
-- pi-ai 的 `compat` 与档位的原文（`thinkingLevelMap`）是按模型给的，Sokami 的 `compat` 是按模型服务给的。适配器每次请求从 pi-ai 的目录里取这个模型自带的这两项作底值，模型服务的 `compat` 逐项覆盖。目录里同一个模型名在不同提供方下的 `compat` 常常不同，所以只有接口地址的主机名与条目相同时才取整份；主机名对不上时只取不随提供方变化的那几项。目录里让服务改用别的模型回答的 `allowedFallbackModels` 任何时候都不取（[pi-ai 的模型描述](../../plugins/host/model-pi-ai/README.md#pi-ai-的模型描述)）。
+- pi-ai 的 `compat` 与档位的原文（`thinkingLevelMap`）是按模型给的。适配器每次请求从 pi-ai 的目录里取这个模型自带的这两项作底值，再按目标协议白名单过滤模型服务 `compat` 并叠加模型级 `compat`。目录里同一个模型名在不同提供方下的 `compat` 常常不同，所以只有接口地址的主机名与条目相同时才取整份；主机名对不上时只取不随提供方变化的那几项。目录里让服务改用别的模型回答的 `allowedFallbackModels` 任何时候都不取（[pi-ai 的模型描述](../../plugins/host/model-pi-ai/README.md#pi-ai-的模型描述)）。
 - `anthropic-messages` 的 Key 含 `sk-ant-oat`（Claude 订阅的 OAuth 令牌）时，pi-ai 改用 Bearer 认证，并在系统提示词之前插入一段自称 Claude Code 的文本（`api/anthropic-messages.ts`）。这段文本不在会话事件里，违反“模型能看到的一定有记录”，所以适配器遇到这种 Key 不发请求，以 `failed`、`model.unauthorized` 结束。
-- `anthropic-messages` 的请求经 SDK 的 `beta.messages` 发出，最终地址是 `{baseUrl}/v1/messages?beta=true`。不接受这个查询参数的兼容服务会失败。
+- `anthropic-messages` 的请求经 SDK 的 `beta.messages` 发出，最终地址是 `{baseUrl}/v1/messages?beta=true`。若网关不接受此路径，可开启模型或服务的「完整 URL」指定精确端点。
 
 `replay` 里保存的 pi-ai 状态：每个正文块的 `textSignature`、每个思考块的 `thinkingSignature` 与 `redacted`、响应的 `responseId`，以及适配器判断还能不能带回所需要的信息。做法与 DSH 的 [`replay.ts`](../../.references/dsh/packages/llm/llm-pi-ai/src/replay.ts) 相同：内容块是权威的记录，`replay` 只补上原生的细节。
 
 ## 不做的事
 
-- v0.1 不做图片输入、工具调用、结构化输出、服务端工具、提示词缓存的控制。
-- 不内置任何服务的预设、预设 Key 或 OAuth 登录。
+- 现阶段不做图片消息实际发送（模型能力开关已预留给阶段 1）、工具调用、结构化输出、服务端工具。
+- 不内置预设 Key 或 OAuth 登录（桌面端添加模型服务时提供原厂接口地址与协议的一键填充预设）。
 - 不做模型的自动路由或失败回退：请求发给用户选的那个模型，失败就报告失败。
-- 不自动重试。
 - 不估算费用，不汇总用量。
 - 不保存 pi-ai 的消息对象，也不保存服务返回的原始报文。
 

@@ -12,7 +12,7 @@
 | 子树 `AGENTS.md`（`docs/`、`plugins/`、`plugins/desktop/`） | 只对这棵子树成立的规则 | 根文件已有的规则 |
 | [README.md](../README.md)、[CONTRIBUTING.md](../CONTRIBUTING.md) | 项目是什么、从哪读起；参与的入口 | 细则（链接过去） |
 | [STATUS.md](STATUS.md) | 现在做到哪、下一步、阻塞、等项目所有者回答的问题 | 设计内容、历史流水 |
-| [product/](product/overview.md) | 产品定义、原则、不做什么、版本顺序 | 实现方式 |
+| [product/](product/overview.md) | 产品定义、原则、不做什么、能力推进路线 | 实现方式 |
 | [glossary.md](glossary.md) | 术语和界面状态用词 | 机制的说明 |
 | [architecture.md](architecture.md) | 一张有序的地图：进程、仓库布局、插件清单、一条消息的路径、新行为放哪 | 类型与语义细节（→ subsystems）、单个插件的细节（→ 插件 README）、理由（→ Agent Notes） |
 | [subsystems/](subsystems/README.md) | 每个子系统一页参考：跨插件的模型、语义、不变量 | 单个插件的方法表、数据表、界面（→ 插件 README） |
@@ -24,7 +24,7 @@
 | [development.md](development.md) | 环境、命令、日常流程、检查、提交 | 版本选型的理由（→ Agent Notes） |
 | [testing.md](testing.md) | 测什么、不测什么、怎么跑 | 单个测试的说明 |
 | [references.md](references.md) | 参考项目的优先级、本地版本、从哪读起 | 读后的结论（写进它影响的那份文档或 Agent Note） |
-| [versions/](versions/README.md) | 一个版本的目标、工作项、验收、结转 | 设计内容、环境问题的解法（→ development.md） |
+| [versions/](versions/README.md) | 历史版本记录（v0.1.0、v0.1.1 封存）；2026-11-25 起不再按死板版本号切块，当前推进记在 [STATUS.md](STATUS.md) 与[路线图](product/roadmap.md) | 设计内容、环境问题的解法（→ development.md） |
 | [postmortem/](postmortem/README.md) | 事故的经过与教训，唯一允许按时间叙事的地方 | — |
 | [Skills](../.agents/skills/) | 可重复执行的工作流程和专项判断标准 | 产品与运行时的契约（→ 文档或源码） |
 | 源码 | 精确的类型、字段、默认值 | — |
@@ -37,7 +37,8 @@
 
 - 规格用现在时写它做成后的样子。
 - 实现时发现规格不对，在同一次改动里改 README。
-- 属于某个后续版本的内容，放在以版本命名的小节里（例如 `## v0.2 起`），不混进当前契约。
+- 属于后续阶段的内容，放在以能力主题命名的小节里，不混进当前契约。
+- 一个模块维护一份权威设计，不把同一内容在提案、规格和进度文档里重复抄写。
 
 ## 写法
 
@@ -105,8 +106,7 @@ GUI 插件（`plugins/desktop/<name>`）：
 | 改了跨插件的机制或规则 | 对应的 subsystems 页；地图变了改 architecture.md |
 | 改了界面 | 所属 GUI 插件的 README；涉及令牌或基础组件的改 UI 包的 README |
 | 做了有长期影响的决定，或推翻了已有决定 | 新写或更新 Agent Note；同时改受影响的现行文档 |
-| 开始、推进、完成一个工作项 | 版本记录 |
-| 一次会话结束，工作没做完 | STATUS.md |
+| 开始、推进、完成一个能力阶段，或会话结束 | STATUS.md（不再为常规推进新开版本号记录） |
 | 新增依赖、命令、环境要求 | development.md |
 | 更新了参考项目的检出 | references.md 的版本表 |
 

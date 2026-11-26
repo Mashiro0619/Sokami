@@ -3,6 +3,7 @@
 import type { Context } from "@deepseek-ai/cordis";
 import { isId, type JsonObject, type ModelId, type ModelProviderId, type ParamsOf } from "@sokami/contracts";
 import { z } from "zod";
+import { API_KEY_ENV_PATTERN, BASE_URL_MAX_LENGTH, isValidEndpointUrl } from "./endpoint.ts";
 import { ModelLimits } from "./protocol.ts";
 import type { ModelRequests } from "./requests.ts";
 import type { ConfigStore } from "./store.ts";
@@ -10,8 +11,7 @@ import type { ConfigStore } from "./store.ts";
 /** The most characters an API key can have. */
 export const API_KEY_MAX_LENGTH = 8192;
 
-/** The most characters a base URL can have. */
-export const BASE_URL_MAX_LENGTH = 2048;
+export { BASE_URL_MAX_LENGTH };
 
 const HTTP_TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 // CR, LF and NUL cannot be part of a header value.
@@ -22,7 +22,13 @@ const KEY_CHARACTERS = /^[\x21-\x7E]+$/;
 const providerId = z.custom<ModelProviderId>((value) => isId("mpr", value));
 const modelKey = z.custom<ModelId>((value) => isId("mdl", value));
 const revision = z.string().regex(/^[1-9][0-9]*$/);
-const protocol = z.enum(["openai-completions", "openai-responses", "anthropic-messages"]);
+const protocol = z.enum(["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"]);
+const protocolsList = z
+  .array(protocol)
+  .min(1)
+  .max(4)
+  .refine((value) => new Set(value).size === value.length, "must not repeat a protocol");
+const authMode = z.enum(["default", "bearer"]);
 
 // Checked on the trimmed text, handed on as it came: the store trims again.
 function trimmedLength(max: number): z.ZodString {
@@ -36,27 +42,22 @@ const providerName = trimmedLength(ModelLimits.providerNameMaxLength);
 const modelName = trimmedLength(ModelLimits.modelNameMaxLength);
 const upstreamModelId = trimmedLength(ModelLimits.modelIdMaxLength);
 
-const baseUrl = z
+// Basic URL syntax check allowing query strings; callers refine query allowance against `fullUrl`.
+const anyEndpointUrl = z
   .string()
   .max(BASE_URL_MAX_LENGTH)
-  .refine((value) => {
-    const text = value.trim();
-    if (!URL.canParse(text)) return false;
-    const url = new URL(text);
-    return (
-      (url.protocol === "http:" || url.protocol === "https:") &&
-      url.username === "" &&
-      url.password === "" &&
-      // `search` and `hash` are empty for a bare "?" or "#": the text itself is checked too.
-      !text.includes("?") &&
-      !text.includes("#")
-    );
-  }, "must be an http(s) URL without credentials, query or fragment");
+  .refine((value) => isValidEndpointUrl(value, true), "must be an http(s) URL without credentials or fragment");
 
 const apiKey = z
   .string()
   .max(API_KEY_MAX_LENGTH)
   .refine((value) => KEY_CHARACTERS.test(value.trim()), "must be 1 or more characters a header can carry");
+
+const apiKeyEnv = z
+  .string()
+  .max(ModelLimits.apiKeyEnvMaxLength)
+  .refine((value) => API_KEY_ENV_PATTERN.test(value.trim()), "must be a valid environment variable name")
+  .nullable();
 
 const headers = z
   .record(
@@ -76,6 +77,36 @@ const compat = z
   }, `must be a JSON object of at most ${ModelLimits.compatMaxBytes} bytes`)
   .nullable();
 
+const proxyUrl = z
+  .string()
+  .max(ModelLimits.proxyUrlMaxLength)
+  .refine((value) => {
+    const text = value.trim();
+    if (!URL.canParse(text)) return false;
+    const url = new URL(text);
+    return (
+      (url.protocol === "http:" ||
+        url.protocol === "https:" ||
+        url.protocol === "socks5:" ||
+        url.protocol === "socks5h:") &&
+      url.hostname !== "" &&
+      !text.includes("?") &&
+      !text.includes("#")
+    );
+  }, "must be an http(s) or socks5(h) proxy URL");
+
+const providerProxy = z.discriminatedUnion("mode", [
+  z.strictObject({ mode: z.literal("inherit") }),
+  z.strictObject({ mode: z.literal("direct") }),
+  z.strictObject({ mode: z.literal("custom"), url: proxyUrl }),
+]);
+
+const reasoningOffParam = z
+  .string()
+  .max(ModelLimits.reasoningOffParamMaxLength)
+  .refine((value) => !/[\r\n\0]/.test(value), "must not contain control characters")
+  .nullable();
+
 const tokens = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const reasoningLevels = z
   .array(z.enum(["minimal", "low", "medium", "high", "xhigh", "max"]))
@@ -92,45 +123,76 @@ function fits(value: { contextWindow?: number | undefined; maxOutputTokens?: num
   );
 }
 const FITS_MESSAGE = "maxOutputTokens must not exceed contextWindow";
+const QUERY_MESSAGE = "baseUrl must not include a query string unless fullUrl is enabled";
 
 /** The params schema of `modelProvider/list`. */
 export const providerListSchema: z.ZodType<ParamsOf<"modelProvider/list">> = z.strictObject({});
 
 /** The params schema of `modelProvider/create`. */
-export const providerCreateSchema: z.ZodType<ParamsOf<"modelProvider/create">> = z.strictObject({
-  name: providerName,
-  protocol,
-  baseUrl,
-  apiKey: apiKey.exactOptional(),
-  headers: headers.exactOptional(),
-  compat: compat.exactOptional(),
-});
+export const providerCreateSchema: z.ZodType<ParamsOf<"modelProvider/create">> = z
+  .strictObject({
+    name: providerName,
+    protocol,
+    baseUrl: anyEndpointUrl,
+    fullUrl: z.boolean().exactOptional(),
+    apiKey: apiKey.exactOptional(),
+    apiKeyEnv: apiKeyEnv.exactOptional(),
+    authMode: authMode.exactOptional(),
+    promptCache: z.boolean().exactOptional(),
+    headers: headers.exactOptional(),
+    compat: compat.exactOptional(),
+    proxy: providerProxy.exactOptional(),
+  })
+  .refine((value) => isValidEndpointUrl(value.baseUrl, value.fullUrl ?? false), QUERY_MESSAGE);
 
 /** The params schema of `modelProvider/update`. */
 export const providerUpdateSchema: z.ZodType<ParamsOf<"modelProvider/update">> = z.strictObject({
   providerId,
   revision,
-  patch: z.strictObject({
-    name: providerName.exactOptional(),
-    protocol: protocol.exactOptional(),
-    baseUrl: baseUrl.exactOptional(),
-    apiKey: apiKey.nullable().exactOptional(),
-    headers: headers.exactOptional(),
-    compat: compat.exactOptional(),
-  }),
+  patch: z
+    .strictObject({
+      name: providerName.exactOptional(),
+      protocol: protocol.exactOptional(),
+      baseUrl: anyEndpointUrl.exactOptional(),
+      fullUrl: z.boolean().exactOptional(),
+      apiKey: apiKey.nullable().exactOptional(),
+      apiKeyEnv: apiKeyEnv.exactOptional(),
+      authMode: authMode.exactOptional(),
+      promptCache: z.boolean().exactOptional(),
+      headers: headers.exactOptional(),
+      compat: compat.exactOptional(),
+      proxy: providerProxy.exactOptional(),
+    })
+    .refine(
+      (patch) => patch.baseUrl === undefined || patch.fullUrl !== false || isValidEndpointUrl(patch.baseUrl, false),
+      QUERY_MESSAGE,
+    ),
 });
 
 /** The params schema of `modelProvider/delete`. */
 export const providerDeleteSchema: z.ZodType<ParamsOf<"modelProvider/delete">> = z.strictObject({ providerId });
 
-const draft = z.strictObject({
-  providerId: providerId.exactOptional(),
-  protocol,
-  baseUrl,
-  apiKey: apiKey.nullable().exactOptional(),
-  headers: headers.exactOptional(),
-  compat: compat.exactOptional(),
-});
+const draft = z
+  .strictObject({
+    providerId: providerId.exactOptional(),
+    protocol,
+    baseUrl: anyEndpointUrl,
+    fullUrl: z.boolean().exactOptional(),
+    apiKey: apiKey.nullable().exactOptional(),
+    apiKeyEnv: apiKeyEnv.exactOptional(),
+    authMode: authMode.exactOptional(),
+    promptCache: z.boolean().exactOptional(),
+    headers: headers.exactOptional(),
+    compat: compat.exactOptional(),
+    proxy: providerProxy.exactOptional(),
+  })
+  .refine(
+    (value) =>
+      value.fullUrl === true ||
+      (value.providerId !== undefined && value.fullUrl === undefined) ||
+      isValidEndpointUrl(value.baseUrl, false),
+    QUERY_MESSAGE,
+  );
 
 /** The params schema of `modelProvider/check`. */
 export const providerCheckSchema: z.ZodType<ParamsOf<"modelProvider/check">> = draft;
@@ -138,18 +200,85 @@ export const providerCheckSchema: z.ZodType<ParamsOf<"modelProvider/check">> = d
 /** The params schema of `modelProvider/listRemoteModels`. */
 export const providerListRemoteModelsSchema: z.ZodType<ParamsOf<"modelProvider/listRemoteModels">> = draft;
 
+/** The params schema of `modelProvider/revealApiKey`. */
+export const providerRevealApiKeySchema: z.ZodType<ParamsOf<"modelProvider/revealApiKey">> = z.strictObject({
+  providerId,
+});
+
+const exportedModelSchema = z
+  .strictObject({
+    modelId: upstreamModelId,
+    name: modelName,
+    protocol: protocol.nullable(),
+    protocols: protocolsList.nullable().exactOptional(),
+    baseUrl: anyEndpointUrl.nullable(),
+    fullUrl: z.boolean(),
+    contextWindow: tokens,
+    maxOutputTokens: tokens,
+    reasoningLevels,
+    reasoningOffParam,
+    input,
+    compat,
+    authMode: authMode.nullable(),
+    promptCache: z.boolean().nullable(),
+  })
+  .refine(fits, FITS_MESSAGE)
+  .refine((value) => value.baseUrl === null || isValidEndpointUrl(value.baseUrl, value.fullUrl), QUERY_MESSAGE);
+
+const exportedProviderSchema = z
+  .strictObject({
+    name: providerName,
+    protocol,
+    baseUrl: anyEndpointUrl,
+    fullUrl: z.boolean(),
+    apiKeyEnv,
+    authMode,
+    promptCache: z.boolean(),
+    headers,
+    compat,
+    proxy: providerProxy,
+    models: z.array(exportedModelSchema).max(1000),
+  })
+  .refine((value) => isValidEndpointUrl(value.baseUrl, value.fullUrl), QUERY_MESSAGE);
+
+/** The params schema of `modelProvider/exportConfig`. */
+export const providerExportConfigSchema: z.ZodType<ParamsOf<"modelProvider/exportConfig">> = z.strictObject({});
+
+/** The params schema of `modelProvider/importConfig`. */
+export const providerImportConfigSchema: z.ZodType<ParamsOf<"modelProvider/importConfig">> = z.strictObject({
+  config: z.strictObject({
+    version: z.literal(1),
+    providers: z.array(exportedProviderSchema).max(200),
+  }),
+});
+
 /** The params schema of `model/create`. */
 export const modelCreateSchema: z.ZodType<ParamsOf<"model/create">> = z
   .strictObject({
     providerId,
     modelId: upstreamModelId,
     name: modelName.exactOptional(),
+    protocol: protocol.nullable().exactOptional(),
+    protocols: protocolsList.nullable().exactOptional(),
+    baseUrl: anyEndpointUrl.nullable().exactOptional(),
+    fullUrl: z.boolean().exactOptional(),
     contextWindow: tokens.exactOptional(),
     maxOutputTokens: tokens.exactOptional(),
     reasoningLevels: reasoningLevels.exactOptional(),
+    reasoningOffParam: reasoningOffParam.exactOptional(),
     input: input.exactOptional(),
+    compat: compat.exactOptional(),
+    authMode: authMode.nullable().exactOptional(),
+    promptCache: z.boolean().nullable().exactOptional(),
   })
-  .refine(fits, FITS_MESSAGE);
+  .refine(fits, FITS_MESSAGE)
+  .refine(
+    (value) =>
+      value.baseUrl === undefined ||
+      value.baseUrl === null ||
+      isValidEndpointUrl(value.baseUrl, value.fullUrl ?? false),
+    QUERY_MESSAGE,
+  );
 
 /** The params schema of `model/update`. */
 export const modelUpdateSchema: z.ZodType<ParamsOf<"model/update">> = z.strictObject({
@@ -159,22 +288,47 @@ export const modelUpdateSchema: z.ZodType<ParamsOf<"model/update">> = z.strictOb
     .strictObject({
       modelId: upstreamModelId.exactOptional(),
       name: modelName.exactOptional(),
+      protocol: protocol.nullable().exactOptional(),
+      protocols: protocolsList.nullable().exactOptional(),
+      baseUrl: anyEndpointUrl.nullable().exactOptional(),
+      fullUrl: z.boolean().exactOptional(),
       contextWindow: tokens.exactOptional(),
       maxOutputTokens: tokens.exactOptional(),
       reasoningLevels: reasoningLevels.exactOptional(),
+      reasoningOffParam: reasoningOffParam.exactOptional(),
       input: input.exactOptional(),
+      compat: compat.exactOptional(),
+      authMode: authMode.nullable().exactOptional(),
+      promptCache: z.boolean().nullable().exactOptional(),
     })
-    .refine(fits, FITS_MESSAGE),
+    .refine(fits, FITS_MESSAGE)
+    .refine(
+      (patch) =>
+        patch.baseUrl === undefined ||
+        patch.baseUrl === null ||
+        patch.fullUrl !== false ||
+        isValidEndpointUrl(patch.baseUrl, false),
+      QUERY_MESSAGE,
+    ),
 });
 
 /** The params schema of `model/delete`. */
 export const modelDeleteSchema: z.ZodType<ParamsOf<"model/delete">> = z.strictObject({ modelId: modelKey });
 
-/** Registers the nine methods. */
+/** The params schema of `model/check`. */
+export const modelCheckSchema: z.ZodType<ParamsOf<"model/check">> = z.strictObject({
+  modelId: modelKey,
+  protocol: protocol.exactOptional(),
+});
+
+/** Registers the provider and model RPC methods. */
 export function registerRpc(ctx: Context, store: ConfigStore, requests: ModelRequests): void {
   ctx.rpc.method("modelProvider/list", {
     params: providerListSchema,
-    handler: () => ({ providers: store.listProviders() }),
+    handler: async () => {
+      await store.probeCredentials({ notify: false });
+      return { providers: store.listProviders() };
+    },
   });
   ctx.rpc.method("modelProvider/create", {
     params: providerCreateSchema,
@@ -202,6 +356,18 @@ export function registerRpc(ctx: Context, store: ConfigStore, requests: ModelReq
     params: providerListRemoteModelsSchema,
     handler: (params, call) => requests.listRemoteModels(params, call.signal),
   });
+  ctx.rpc.method("modelProvider/revealApiKey", {
+    params: providerRevealApiKeySchema,
+    handler: async ({ providerId: id }) => ({ apiKey: await store.revealApiKey(id) }),
+  });
+  ctx.rpc.method("modelProvider/exportConfig", {
+    params: providerExportConfigSchema,
+    handler: () => ({ config: store.exportConfig() }),
+  });
+  ctx.rpc.method("modelProvider/importConfig", {
+    params: providerImportConfigSchema,
+    handler: ({ config }) => store.importConfig(config),
+  });
   ctx.rpc.method("model/create", {
     params: modelCreateSchema,
     handler: (input) => ({ model: store.createModel(input) }),
@@ -216,5 +382,9 @@ export function registerRpc(ctx: Context, store: ConfigStore, requests: ModelReq
       store.deleteModel(id);
       return {};
     },
+  });
+  ctx.rpc.method("model/check", {
+    params: modelCheckSchema,
+    handler: ({ modelId: id, protocol: chosenProtocol }, call) => requests.checkModel(id, call.signal, chosenProtocol),
   });
 }

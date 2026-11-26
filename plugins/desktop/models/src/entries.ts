@@ -9,7 +9,13 @@ import type { ConnectionState } from "@sokami/desktop-connection";
 import type { Target } from "@sokami/desktop-sessions";
 import type {} from "@sokami/desktop-settings";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
-import type { ModelProvider } from "@sokami/host-models/protocol";
+import type {
+  ExportedModelsConfig,
+  GlobalProxyMode,
+  ModelProtocol,
+  ModelProvider,
+  RetryStrategy,
+} from "@sokami/host-models/protocol";
 import type { Source } from "@sokami/store";
 import type { ProviderForm } from "./form.ts";
 import type { ModelsState } from "./model.ts";
@@ -39,12 +45,19 @@ export interface PageHandlers {
   onCancel(target: FormTarget): void;
   onCheck(target: FormTarget): void;
   onCancelCheck(target: FormTarget): void;
+  onCheckModel(modelId: ModelId, protocol?: ModelProtocol): void;
+  onCancelModelCheck(modelId: ModelId): void;
+  onRevealApiKey(providerId: ModelProviderId): Promise<string | null>;
 
   onOpenRemote(providerId: ModelProviderId): void;
   onRetryRemote(): void;
-  onChangeRemote(input: { query?: string; selected?: readonly string[] }): void;
+  onChangeRemote(input: { query?: string; selected?: readonly string[]; autoMatchProtocol?: boolean }): void;
   onSubmitRemote(): void;
   onStopRemote(): void;
+
+  onExportConfig(): Promise<ExportedModelsConfig | null>;
+  onImportConfig(text: string): Promise<void>;
+  onDismissTransferNotice(): void;
 
   onOpenAddModel(providerId: ModelProviderId): void;
   onOpenEditModel(modelId: ModelId): void;
@@ -66,7 +79,19 @@ export interface PageInjected extends PageHandlers {
     /** Whether the configuration has been read. */
     model: Source<ModelsState>;
     connection: Source<ConnectionState>;
+    proxyMode: Source<GlobalProxyMode | undefined>;
+    proxyUrl: Source<string | undefined>;
+    noProxy: Source<string | undefined>;
+    retryMaxAttempts: Source<number | undefined>;
+    retryStrategy: Source<RetryStrategy | undefined>;
+    retryBaseDelayMs: Source<number | undefined>;
   };
+  onSetProxyMode(mode: GlobalProxyMode): Promise<void>;
+  onSetProxyUrl(url: string): Promise<void>;
+  onSetNoProxy(noProxy: string): Promise<void>;
+  onSetRetryMaxAttempts(attempts: number): Promise<void>;
+  onSetRetryStrategy(strategy: RetryStrategy): Promise<void>;
+  onSetRetryBaseDelayMs(delayMs: number): Promise<void>;
 }
 
 export type ModelsPageProps = SlotComponentProps<
@@ -102,7 +127,11 @@ export interface ControlInjected {
     selection: (target: Target) => Source<ResolvedSelection>;
   };
   /** `ctx.models.select()`. Never rejects: `null` when the choice took effect, else how it failed. */
-  onSelect(target: Target, selection: ModelSelection, control: "model" | "reasoning"): Promise<SwitchFailure | null>;
+  onSelect(
+    target: Target,
+    selection: ModelSelection,
+    control: "model" | "protocol" | "reasoning",
+  ): Promise<SwitchFailure | null>;
   /** Runs the command `models.openSettings`. */
   onManage(): void;
   /** Runs the command `composer.focus`. */

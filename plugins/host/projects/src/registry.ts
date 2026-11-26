@@ -177,6 +177,7 @@ export function createRegistry(options: RegistryOptions): ProjectRegistry {
 
     async add(input) {
       const normalized = await normalizePath(input.path, paths);
+      if (stopped) throw new SokamiError("protocol.shutting_down", "projects registry stopped");
       // Look and write in one transaction: another `add` may have registered the folder while this one waited.
       const result = storage.transaction((): { row: Row; created: boolean } => {
         const existing = registeredByKey(normalized.key);
@@ -194,9 +195,13 @@ export function createRegistry(options: RegistryOptions): ProjectRegistry {
         insert.run(row.id, row.name, row.path, row.pathKey, row.createdAt, row.updatedAt);
         return { row, created: true };
       });
-      if (!result.created) return { project: toProject(result.row), created: false };
+      const previousStatus = statuses.get(result.row.id);
       statuses.set(result.row.id, "available");
       const project = toProject(result.row);
+      if (!result.created) {
+        if (previousStatus === "missing") notifyUpdated(project);
+        return { project, created: false };
+      }
       notifyUpdated(project);
       return { project, created: true };
     },
@@ -223,6 +228,7 @@ export function createRegistry(options: RegistryOptions): ProjectRegistry {
       // Fails before touching the file system when the project is already gone.
       registeredRow(id);
       const normalized = await normalizePath(target, paths);
+      if (stopped) throw new SokamiError("protocol.shutting_down", "projects registry stopped");
       const row = storage.transaction((): Row => {
         const current = registeredRow(id);
         const owner = registeredByKey(normalized.key);

@@ -1,7 +1,7 @@
-// The "fetch from the service" dialog as plain data: search, selection and adding the selected models one by one.
+// The "fetch from the service" dialog as plain data: search, selection, opt-in protocol matching, and batch add.
 
 import type { ModelProviderId } from "@sokami/contracts";
-import type { Model, ModelInput, RemoteModel } from "@sokami/host-models/protocol";
+import type { Model, ModelInput, ModelProtocol, RemoteModel } from "@sokami/host-models/protocol";
 import { type BatchItemOutcome, batchItemOutcome } from "./errors.ts";
 
 /** The words of a search: lower case, split at white space. */
@@ -22,6 +22,77 @@ export function matchesWords(words: readonly string[], texts: readonly string[])
 export function visibleRemote(models: readonly RemoteModel[], query: string): RemoteModel[] {
   const words = searchWords(query);
   return models.filter((model) => matchesWords(words, [model.modelId, model.name]));
+}
+
+/**
+ * Infers a model's preferred native protocol from its bare name when the user opts into auto-matching.
+ * Returns `null` when the model should inherit the provider's default protocol.
+ */
+export function suggestNativeProtocol(modelId: string): ModelProtocol | null {
+  const trimmed = modelId.trim();
+  const slash = trimmed.lastIndexOf("/");
+  const bare = (slash === -1 ? trimmed : trimmed.slice(slash + 1)).toLowerCase();
+  if (/^claude(?:[-_.]|$)/.test(bare)) return "anthropic-messages";
+  if (/^(?:gpt-5|o1|o3|o4|codex)(?:[-_.]|$)/.test(bare)) return "openai-responses";
+  if (/^gemini(?:[-_.]|$)/.test(bare)) return "google-generative-ai";
+  return null;
+}
+
+/** Resolved protocol assignment for one model from the remote list. */
+export interface RemoteProtocolAssignment {
+  /** Preferred default protocol to save (`null` to inherit provider). */
+  readonly protocol: ModelProtocol | null;
+  /** Supported protocols array to save (`null` to inherit provider). */
+  readonly protocols: ModelProtocol[] | null;
+  /** Compact protocol badges shown on the row (empty when simply inheriting provider's single default). */
+  readonly badges: readonly ModelProtocol[];
+}
+
+/**
+ * Resolves a remote model's wire protocol(s) in priority order:
+ * 1. Authoritative gateway metadata (`model.protocols`, parsed from `supported_endpoint_types` / `owned_by`),
+ *    which works even for completely custom model names.
+ * 2. Optional name-based heuristic (`autoMatchProtocol`), used only when the gateway returned no protocol metadata.
+ */
+export function effectiveRemoteProtocols(
+  model: Pick<RemoteModel, "modelId" | "protocols">,
+  providerProtocol: ModelProtocol,
+  autoMatchProtocol: boolean,
+): RemoteProtocolAssignment {
+  if (model.protocols !== undefined && model.protocols.length > 0) {
+    const unique = [...new Set(model.protocols)];
+    if (unique.length > 1) {
+      const suggested = autoMatchProtocol ? suggestNativeProtocol(model.modelId) : null;
+      const preferred =
+        suggested !== null && unique.includes(suggested)
+          ? suggested
+          : unique.includes(providerProtocol)
+            ? providerProtocol
+            : (unique[0] ?? providerProtocol);
+      const ordered = [preferred, ...unique.filter((item) => item !== preferred)];
+      return { protocol: preferred, protocols: ordered, badges: ordered };
+    }
+    const only = unique[0];
+    if (only !== undefined && only !== providerProtocol) {
+      return { protocol: only, protocols: [only], badges: [only] };
+    }
+    return { protocol: null, protocols: null, badges: [] };
+  }
+  if (!autoMatchProtocol) return { protocol: null, protocols: null, badges: [] };
+  const suggested = suggestNativeProtocol(model.modelId);
+  if (suggested !== null && suggested !== providerProtocol) {
+    return { protocol: suggested, protocols: [suggested], badges: [suggested] };
+  }
+  return { protocol: null, protocols: null, badges: [] };
+}
+
+/** Returns the explicit protocol override to save when auto-matching is enabled, or `null` to inherit provider default. */
+export function effectiveRemoteProtocol(
+  modelId: string,
+  providerProtocol: ModelProtocol,
+  autoMatchProtocol: boolean,
+): ModelProtocol | null {
+  return effectiveRemoteProtocols({ modelId }, providerProtocol, autoMatchProtocol).protocol;
 }
 
 /** Whether a model of the list is in the provider already, by the list or by an add of this dialog. */
@@ -60,11 +131,29 @@ export function pendingSelection(
 }
 
 /** The params of `model/create` for a model of the list; the reasoning levels are left to the Host's catalogue. */
-export function remoteInput(providerId: ModelProviderId, model: RemoteModel): ModelInput {
+export function remoteInput(
+  providerId: ModelProviderId,
+  model: RemoteModel,
+  assignment?: Pick<RemoteProtocolAssignment, "protocol" | "protocols"> | ModelProtocol | null,
+): ModelInput {
+  const protocol =
+    assignment === undefined || assignment === null
+      ? null
+      : typeof assignment === "string"
+        ? assignment
+        : assignment.protocol;
+  const protocols =
+    assignment === undefined || assignment === null || typeof assignment === "string"
+      ? protocol === null
+        ? null
+        : [protocol]
+      : assignment.protocols;
   return {
     providerId,
     modelId: model.modelId,
     name: model.name,
+    ...(protocol !== null ? { protocol } : {}),
+    ...(protocols !== null ? { protocols } : {}),
     contextWindow: model.contextWindow,
     maxOutputTokens: model.maxOutputTokens,
   };
@@ -74,6 +163,10 @@ export interface BatchOptions {
   providerId: ModelProviderId;
   /** The models to add, in order. */
   models: readonly RemoteModel[];
+  /** Optional protocol(s) per model from gateway metadata or native protocol auto-matching. */
+  protocolsFor?: (
+    model: RemoteModel,
+  ) => Pick<RemoteProtocolAssignment, "protocol" | "protocols"> | ModelProtocol | null;
   createModel(input: ModelInput): Promise<Model>;
   /** Asked before every request: `true` after "stop". */
   stopped(): boolean;
@@ -98,7 +191,7 @@ export async function runBatch(options: BatchOptions): Promise<BatchEnd> {
     options.onProgress(index);
     let outcome: BatchItemOutcome;
     try {
-      await options.createModel(remoteInput(options.providerId, model));
+      await options.createModel(remoteInput(options.providerId, model, options.protocolsFor?.(model)));
       outcome = "added";
     } catch (error) {
       outcome = batchItemOutcome(error);

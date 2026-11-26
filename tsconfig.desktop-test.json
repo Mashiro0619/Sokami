@@ -8,7 +8,6 @@
   "include": [
     "apps/desktop/src/renderer/**/*.test.ts",
     "plugins/desktop/*/src",
-    "profiles/desktop/desktop.test.ts",
     "packages/ui-desktop/src/**/*.test.ts",
     "packages/store/src/**/*.test.ts"
   ]

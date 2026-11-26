@@ -4,7 +4,6 @@
 import type { TurnId } from "@sokami/contracts";
 import type { TurnView } from "@sokami/desktop-sessions";
 import type { TurnStatus } from "@sokami/host-sessions/protocol";
-import { Empty, EmptyContent, EmptyDescription, EmptyHeader } from "@sokami/ui-desktop/components/empty";
 import {
   MessageScrollerButton,
   MessageScrollerContent,
@@ -110,12 +109,9 @@ export function Transcript(props: TranscriptProps) {
 
   if (turns.length === 0) {
     return (
-      <Empty>
-        <EmptyHeader>
-          <EmptyDescription>{t("conversation.transcript.empty")}</EmptyDescription>
-        </EmptyHeader>
-        {boundaryRow === null ? null : <EmptyContent>{boundaryRow}</EmptyContent>}
-      </Empty>
+      <div className="mx-auto flex min-h-0 w-full max-w-[808px] flex-1 flex-col items-center justify-center px-6">
+        {boundaryRow}
+      </div>
     );
   }
   return (

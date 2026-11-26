@@ -29,6 +29,7 @@ import * as realModels from "@sokami/host-models";
 import type {
   AssistantOutput,
   Model,
+  ModelProtocol,
   ModelProvider,
   ModelRequest,
   ModelStreamEvent,
@@ -178,6 +179,16 @@ class FakeModels extends Service {
   }
   getProvider(id: ModelProviderId): ModelProvider | undefined {
     return this.providers.get(id);
+  }
+  resolveProtocols(providerProtocol: ModelProtocol, model: Pick<Model, "protocol" | "protocols">) {
+    return realModels.resolveModelProtocols(providerProtocol, model);
+  }
+  resolveEffectiveBaseUrl(
+    provider: Pick<ModelProvider, "protocol" | "baseUrl" | "fullUrl">,
+    model: Pick<Model, "protocol" | "protocols" | "baseUrl" | "fullUrl">,
+    protocolOverride?: ModelProtocol,
+  ) {
+    return realModels.resolveEffectiveBaseUrl(provider, model, protocolOverride);
   }
   stream(request: ModelRequest, signal: AbortSignal): AsyncIterable<ModelStreamEvent> {
     const stream = new FakeStream(request, signal);
@@ -503,9 +514,13 @@ async function mount(t: TestContext, options: MountOptions = {}): Promise<FakeHa
         name: "Provider",
         protocol: "openai-completions",
         baseUrl: "https://example.test/v1",
-        apiKey: { set: true, hint: null },
+        fullUrl: false,
+        apiKey: { set: true, hint: null, envVar: null, envSet: false, unreadable: false },
+        authMode: "default",
+        promptCache: true,
         headers: { "x-secret": "not for the event log" },
         compat: null,
+        proxy: { mode: "inherit" },
         revision: "1",
         createdAt: now,
         updatedAt: now,
@@ -516,10 +531,18 @@ async function mount(t: TestContext, options: MountOptions = {}): Promise<FakeHa
         providerId: provider.id,
         modelId: "upstream-model",
         name: "Model",
+        protocol: null,
+        protocols: null,
+        baseUrl: null,
+        fullUrl: false,
         contextWindow: 128000,
         maxOutputTokens: 4096,
         reasoningLevels: [],
+        reasoningOffParam: null,
         input: ["text"],
+        compat: null,
+        authMode: null,
+        promptCache: null,
         revision: "1",
         createdAt: now,
         updatedAt: now,
@@ -643,6 +666,7 @@ test("create saves session.created as seq 1 and announces the summary it returns
     removedProject: null,
     title: "",
     modelId: model.id,
+    protocol: null,
     reasoning: "high",
     createdAt: session.createdAt,
     lastActivityAt: session.createdAt,
@@ -849,6 +873,7 @@ test("a message is accepted in one step: three adjacent events, five notificatio
     project_id: project.id,
     title: "hello there",
     model_id: model.id,
+    protocol: null,
     reasoning: "off",
     created_at: session.createdAt,
     last_activity_at: time,
@@ -860,6 +885,7 @@ test("a message is accepted in one step: three adjacent events, five notificatio
   assert.equal(h.fake.streams.length, 1);
   assert.deepEqual(h.stream().request, {
     modelId: model.id,
+    protocol: "openai-completions",
     system: renderSystemPrompt(1, {
       date: localDate(time),
       os: `${version()} ${release()}`,
@@ -1442,6 +1468,7 @@ test("a fork after a turn starts with the source's events up to that turn's end,
     removedProject: null,
     title: "one",
     modelId: model.id,
+    protocol: null,
     reasoning: "off",
     createdAt: session.createdAt,
     lastActivityAt: session.createdAt,
@@ -2300,6 +2327,7 @@ test("the first completed turn asks for a title once and takes what comes back",
   const title = h.stream();
   assert.deepEqual(title.request, {
     modelId: model.id,
+    protocol: "openai-completions",
     system: titlePrompt(1).system,
     // The message as it was written, not the reply and not the default title.
     messages: [{ role: "user", text }],
@@ -2718,6 +2746,148 @@ test("with the real models and the real adapter: a streamed reply, a stop and a 
   assert.deepEqual(h.events(sessionId).at(-1)?.body, { status: "failed" });
   // The stopped reply said something, so the model saw it in this request.
   assert.equal(faux.state.callCount, 3);
+});
+
+test("multi-protocol models record effective protocol & normalized URL per step and reject removed protocols", async (t) => {
+  const h = await mount(t);
+  const model = h.addModel({
+    modelId: "my-custom-alias",
+    protocol: "openai-completions",
+    protocols: ["openai-completions", "anthropic-messages", "google-generative-ai"],
+  });
+
+  // Rejects an unsupported protocol at creation time.
+  assert.throws(
+    () =>
+      h.call("session/create", {
+        projectId: null,
+        modelId: model.id,
+        protocol: "openai-responses",
+        reasoning: "off",
+      }),
+    invalidParams("protocol"),
+  );
+
+  // Accepts a supported protocol and uses its normalized endpoint in step.started & ModelRequest.
+  const { session } = h.call("session/create", {
+    projectId: null,
+    modelId: model.id,
+    protocol: "anthropic-messages",
+    reasoning: "off",
+  });
+  assert.equal(session.protocol, "anthropic-messages");
+  const first = h.send(session.id, "hello via anthropic");
+  assert.equal(first.stream.request.protocol, "anthropic-messages");
+  const firstStep = h.events(session.id).find((e) => e.type === "step.started");
+  assert.equal(
+    firstStep?.body.provider && (firstStep.body.provider as { protocol: string }).protocol,
+    "anthropic-messages",
+  );
+  assert.equal(
+    firstStep?.body.provider && (firstStep.body.provider as { baseUrl: string }).baseUrl,
+    "https://example.test",
+  );
+  first.stream.end(TEXT_OUTPUT("ok"));
+  await flush();
+
+  // Switch protocol to Google Gemini mid-session and verify v1beta normalization & event decoding.
+  const switched = h.call("session/setModel", {
+    sessionId: session.id,
+    modelId: model.id,
+    protocol: "google-generative-ai",
+    reasoning: "off",
+  }).session;
+  assert.equal(switched.protocol, "google-generative-ai");
+  const second = h.send(session.id, "hello via gemini");
+  assert.equal(second.stream.request.protocol, "google-generative-ai");
+  const steps = h.events(session.id).filter((e) => e.type === "step.started");
+  const lastStepProvider = steps.at(-1)?.body.provider as { protocol: string; baseUrl: string } | undefined;
+  assert.equal(lastStepProvider?.protocol, "google-generative-ai");
+  assert.equal(lastStepProvider?.baseUrl, "https://example.test/v1beta");
+  second.stream.end(TEXT_OUTPUT("ok gemini"));
+  await flush();
+
+  // If the model later drops google-generative-ai, starting a turn fails with turn.protocol_unsupported.
+  h.fake.models.set(model.id, { ...model, protocols: ["openai-completions", "anthropic-messages"] });
+  assert.throws(
+    () => h.call("turn/start", { sessionId: session.id, input: { text: "blocked" } }),
+    code("turn.protocol_unsupported", { sessionId: session.id, modelId: model.id, protocol: "google-generative-ai" }),
+  );
+  // Retrying the last turn also rejects with turn.protocol_unsupported.
+  assert.throws(
+    () => h.call("turn/retry", { sessionId: session.id, turnId: second.turnId }),
+    code("turn.protocol_unsupported", { sessionId: session.id, modelId: model.id, protocol: "google-generative-ai" }),
+  );
+
+  // Forking preserves the session protocol, and auto-title reuses the completed step's protocol.
+  const titled = await mount(t, { config: { autoTitle: true } });
+  const multi = titled.addModel({
+    modelId: "custom-multi",
+    protocol: "openai-completions",
+    protocols: ["openai-completions", "anthropic-messages"],
+  });
+  const created = titled.call("session/create", {
+    projectId: null,
+    modelId: multi.id,
+    protocol: "anthropic-messages",
+    reasoning: "off",
+  }).session;
+  const run = titled.send(created.id, "write a poem");
+  run.stream.end(TEXT_OUTPUT("Roses are red"));
+  await flush();
+  assert.equal(titled.stream().request.protocol, "anthropic-messages");
+  const forked = titled.call("session/fork", { sessionId: created.id, turnId: run.turnId, cut: "after" }).session;
+  assert.equal(forked.protocol, "anthropic-messages");
+});
+
+test("item/completed strips stale retrying metadata when a turn fails or is interrupted during retry backoff", async (t) => {
+  const { h, sessionId } = await withSession(t);
+
+  // Interrupted during retry countdown.
+  const first = h.send(sessionId, "first");
+  first.stream.push({
+    type: "retrying",
+    attempt: 1,
+    maxAttempts: 3,
+    delayMs: 2000,
+    retryAt: 99_000,
+    errorCode: "model.rate_limited",
+  });
+  await flush();
+  const midItem = h.call("session/subscribe", { sessionId }).turns[0]?.items[1];
+  assert.equal(midItem?.type === "assistantMessage" && midItem.retrying?.attempt, 1);
+
+  const stopping = h.callAsync("turn/interrupt", { sessionId, turnId: first.turnId });
+  first.stream.end({ blocks: [], outcome: "interrupted" });
+  await stopping;
+  const completedInterrupt = h.last("item/completed").item;
+  assert.equal(completedInterrupt.type, "assistantMessage");
+  if (completedInterrupt.type === "assistantMessage") {
+    assert.equal("retrying" in completedInterrupt, false);
+  }
+
+  // Failed directly after retry countdown.
+  const second = h.send(sessionId, "second");
+  second.stream.push({
+    type: "retrying",
+    attempt: 2,
+    maxAttempts: 2,
+    delayMs: 1000,
+    retryAt: 100_000,
+    errorCode: "model.network",
+  });
+  await flush();
+  second.stream.end({
+    blocks: [],
+    outcome: "failed",
+    error: { code: "model.network", message: "Network error" },
+  });
+  await flush();
+  const completedFail = h.last("item/completed").item;
+  assert.equal(completedFail.type, "assistantMessage");
+  if (completedFail.type === "assistantMessage") {
+    assert.equal("retrying" in completedFail, false);
+  }
 });
 
 function fail(): never {

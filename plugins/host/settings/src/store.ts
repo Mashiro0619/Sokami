@@ -72,6 +72,17 @@ export function createStore(options: StoreOptions): SettingsStore {
     }
   }
   const declared = new Map<string, Declared>();
+  /** FIFO queue ensuring reentrant `set()` calls inside watch listeners still emit `settings/changed` in DB write order. */
+  const notifyQueue: { key: string; value: JsonValue }[] = [];
+  let notifyDepth = 0;
+
+  function flushNotifications(): void {
+    if (notifyDepth > 0) return;
+    while (notifyQueue.length > 0) {
+      const next = notifyQueue.shift();
+      if (next !== undefined) notify(next.key, next.value);
+    }
+  }
 
   function entryOf(key: string): Declared {
     const entry = declared.get(key);
@@ -128,14 +139,20 @@ export function createStore(options: StoreOptions): SettingsStore {
       if (text === JSON.stringify(entry.value)) return;
       const written = write(key, text);
       entry.value = value;
-      for (const listener of [...entry.listeners]) {
-        try {
-          listener(value);
-        } catch (thrown) {
-          error("setting listener failed", { key, error: thrown });
+      notifyQueue.push({ key, value: written });
+      notifyDepth += 1;
+      try {
+        for (const listener of [...entry.listeners]) {
+          try {
+            listener(value);
+          } catch (thrown) {
+            error("setting listener failed", { key, error: thrown });
+          }
         }
+      } finally {
+        notifyDepth -= 1;
+        flushNotifications();
       }
-      notify(key, written);
     },
 
     watch(key, listener) {

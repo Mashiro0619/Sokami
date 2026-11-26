@@ -78,6 +78,18 @@ export const SSE_FIXTURES: Record<ModelProtocol, string> = {
     }),
     anthropic({ type: "message_stop" }),
   ]),
+  "google-generative-ai": sse([
+    JSON.stringify({
+      candidates: [
+        {
+          content: { role: "model", parts: [{ text: "hello" }] },
+          finishReason: "STOP",
+        },
+      ],
+      usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 1, totalTokenCount: 4 },
+      responseId: "resp_gem_1",
+    }),
+  ]),
 };
 
 /** A streaming response carrying the protocol's fixture. */

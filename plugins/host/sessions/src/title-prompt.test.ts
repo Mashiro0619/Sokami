@@ -28,6 +28,7 @@ test("the request is one user message, no thinking, the recorded model and limit
   const body = snapshot();
   assert.deepEqual(titleRequest(body, "How do I sort a list?"), {
     modelId: body.model.id,
+    protocol: body.provider.protocol,
     system: VERSION_1,
     messages: [{ role: "user", text: "How do I sort a list?" }],
     reasoning: "off",

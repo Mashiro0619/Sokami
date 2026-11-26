@@ -2,7 +2,7 @@
 
 import "./style.css";
 import { Context } from "@deepseek-ai/cordis";
-import { SokamiError } from "@sokami/contracts";
+import { isSokamiError } from "@sokami/contracts";
 import * as connection from "@sokami/desktop-connection";
 import * as native from "@sokami/desktop-native";
 // Type only: it brings in the declaration of ctx.slots.
@@ -166,7 +166,7 @@ async function start(): Promise<void> {
     try {
       fromProfile = resolveProfile(desktopEntries, section, "desktop");
     } catch (error) {
-      if (!(error instanceof SokamiError) || error.code !== PROFILE_INVALID) throw error;
+      if (!isSokamiError(error) || error.code !== PROFILE_INVALID) throw error;
       known.patchError = error.message;
       evaluate();
       return;

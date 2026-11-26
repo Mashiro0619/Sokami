@@ -9,6 +9,7 @@ import {
   type ProviderStreams,
 } from "@earendil-works/pi-ai";
 import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
+import { googleGenerativeAIApi } from "@earendil-works/pi-ai/api/google-generative-ai.lazy";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
 import type { AdapterCall, ModelAdapter } from "@sokami/host-models";
@@ -20,11 +21,47 @@ import {
   type ModelStreamEvent,
   type ModelUsage,
 } from "@sokami/host-models/protocol";
-import { createCatalogLookup, describeFromCatalog, type FindCatalogEntry, readCatalog } from "./catalog.ts";
+import {
+  createCatalogLookup,
+  createModelSpecLookup,
+  describeEntry,
+  describeFromCatalog,
+  type FindCatalogEntry,
+  type FindModelSpec,
+  readCatalog,
+} from "./catalog.ts";
 import { classifyError, modelError } from "./classify.ts";
+import { acquireScopedFetch, runWithScopedFetch, unwrapRoutedFetch } from "./google-fetch-scope.ts";
 import { listRemoteModels } from "./list.ts";
+import { createProxyAwareFetch, createWindowsProxyReader } from "./proxy-fetch.ts";
 import { ADAPTER_ID, prefixFingerprint, writeReplay } from "./replay.ts";
-import { type AdapterLogger, buildContext, buildModel, buildOptions, isOAuthKey, OAUTH_REJECTED } from "./request.ts";
+import {
+  type AdapterLogger,
+  buildContext,
+  buildModel,
+  buildOptions,
+  hasAuthHeader,
+  isOAuthKey,
+  NO_KEY,
+  OAUTH_REJECTED,
+} from "./request.ts";
+
+/** Maximum `Retry-After` wait respected from a provider response (2 minutes). */
+export const MAX_RETRY_AFTER_MS = 120_000;
+
+/** Parses an HTTP `Retry-After` header (delta seconds or HTTP-date) into clamped milliseconds. */
+export function parseRetryAfterMs(header: string | null | undefined, nowMs = Date.now()): number | undefined {
+  if (header === null || header === undefined) return undefined;
+  const text = header.trim();
+  if (text === "") return undefined;
+  if (/^\d+(?:\.\d+)?$/.test(text)) {
+    const ms = Math.round(Number(text) * 1000);
+    return Number.isFinite(ms) ? Math.min(MAX_RETRY_AFTER_MS, Math.max(0, ms)) : undefined;
+  }
+  const dateMs = Date.parse(text);
+  if (Number.isNaN(dateMs)) return undefined;
+  return Math.min(MAX_RETRY_AFTER_MS, Math.max(0, dateMs - nowMs));
+}
 
 /** The entry of one protocol into pi-ai. */
 export type ProtocolApi = Pick<ProviderStreams, "streamSimple">;
@@ -50,6 +87,12 @@ const REFUSAL_REASONS: ReadonlySet<string> = new Set([
   "sensitive",
   "content_filter",
   "incomplete.content_filter",
+  "SAFETY",
+  "RECITATION",
+  "BLOCKLIST",
+  "PROHIBITED_CONTENT",
+  "SPII",
+  "IMAGE_SAFETY",
 ]);
 
 /**
@@ -86,15 +129,28 @@ function messageOf(thrown: unknown): string {
   return thrown instanceof Error ? thrown.message : String(thrown);
 }
 
+function rewriteFullUrl(protocol: ModelProtocol, baseUrl: string): string {
+  if (protocol !== "google-generative-ai") return baseUrl;
+  const parsed = new URL(baseUrl);
+  if (!parsed.searchParams.has("alt")) parsed.searchParams.set("alt", "sse");
+  return parsed.toString();
+}
+
 /** Creates the adapter. Reads pi-ai's catalogue once; nothing is sent until a method is called. */
 export function createAdapter(options: AdapterOptions): PiAiAdapter {
-  const { logger, fetch } = options;
+  const { logger } = options;
+  const baseFetch = unwrapRoutedFetch(options.fetch);
   const apis: Record<ModelProtocol, ProtocolApi> = {
     "openai-completions": options.apis?.["openai-completions"] ?? openAICompletionsApi(),
     "openai-responses": options.apis?.["openai-responses"] ?? openAIResponsesApi(),
     "anthropic-messages": options.apis?.["anthropic-messages"] ?? anthropicMessagesApi(),
+    "google-generative-ai": options.apis?.["google-generative-ai"] ?? googleGenerativeAIApi(),
   };
   const findCatalogEntry = options.findCatalogEntry ?? createCatalogLookup(readCatalog());
+  const findModelSpec: FindModelSpec | undefined =
+    options.findCatalogEntry === undefined ? createModelSpecLookup() : undefined;
+  /** Per-adapter Windows system proxy reader (avoids module-level global mutable cache). */
+  const readWindowsProxy = createWindowsProxyReader();
   /** The calls under way. */
   const active = new Set<AbortController>();
 
@@ -115,6 +171,7 @@ export function createAdapter(options: AdapterOptions): PiAiAdapter {
     /** pi-ai's response so far, as of the last event that carried it. */
     let partial: PiAssistantMessage | undefined;
     let started = false;
+    let lastRetryAfterMs: number | undefined;
 
     const indexOf = (contentIndex: number, type: OpenBlock["type"]): number => {
       const known = indexes.get(contentIndex);
@@ -131,7 +188,14 @@ export function createAdapter(options: AdapterOptions): PiAiAdapter {
       return converted === undefined ? output : { ...output, usage: converted };
     };
     const failed = (code: ModelErrorCode, rawMessage: string | undefined, message?: PiAssistantMessage) => {
-      const output: AssistantOutput = { blocks: blockList(), outcome: "failed", error: modelError(code, rawMessage) };
+      const error = modelError(code, rawMessage);
+      if (
+        lastRetryAfterMs !== undefined &&
+        (code === ModelErrorCode.rateLimited || code === ModelErrorCode.serverError)
+      ) {
+        error.retryAfterMs = lastRetryAfterMs;
+      }
+      const output: AssistantOutput = { blocks: blockList(), outcome: "failed", error };
       if (message?.rawStopReason !== undefined) output.rawFinishReason = message.rawStopReason;
       return withUsage(output, (message ?? partial)?.usage);
     };
@@ -250,15 +314,61 @@ export function createAdapter(options: AdapterOptions): PiAiAdapter {
       controller.signal.addEventListener("abort", () => resolve("interrupted"), { once: true });
     });
     let iterator: AsyncIterator<AssistantMessageEvent> | undefined;
+    let releaseFetchScope: (() => void) | undefined;
     try {
       const match = findCatalogEntry(endpoint.protocol, endpoint.baseUrl, model.modelId);
       const description = buildModel(call, match);
       const context = normalizeContext(buildContext(call, description, logger));
-      const events = apis[endpoint.protocol].streamSimple(
-        description,
-        context,
-        buildOptions(call, controller.signal, fetch),
-      );
+      const baseTransportFetch = createProxyAwareFetch(endpoint.proxy, baseFetch, { readWindowsProxy });
+      const hasCustomAuth = Object.keys(endpoint.headers).some((key) => key.toLowerCase() === "authorization");
+      const needsBearerRewrite =
+        endpoint.authMode === "bearer" &&
+        endpoint.apiKey !== undefined &&
+        (endpoint.protocol === "anthropic-messages" || endpoint.protocol === "google-generative-ai");
+      const needsGoogleNoKeyStrip =
+        endpoint.protocol === "google-generative-ai" && endpoint.apiKey === undefined && hasAuthHeader(endpoint);
+      const observedFetch: typeof globalThis.fetch = async (input, init) => {
+        let nextInput = input;
+        let nextInit = init;
+        if (endpoint.fullUrl === true) {
+          const target = rewriteFullUrl(endpoint.protocol, endpoint.baseUrl);
+          if (nextInput instanceof Request) {
+            const reqInit: RequestInit & { duplex?: "half" } = nextInput.body !== null ? { duplex: "half" } : {};
+            nextInput = new Request(target, Object.assign(reqInit, nextInput));
+          } else {
+            nextInput = target;
+          }
+        }
+        if (needsBearerRewrite || needsGoogleNoKeyStrip) {
+          const headers = new Headers(
+            nextInit?.headers ?? (nextInput instanceof Request ? nextInput.headers : undefined),
+          );
+          if (needsBearerRewrite && endpoint.apiKey !== undefined) {
+            if (endpoint.protocol === "anthropic-messages") headers.delete("x-api-key");
+            if (endpoint.protocol === "google-generative-ai") headers.delete("x-goog-api-key");
+            if (!hasCustomAuth) headers.set("authorization", `Bearer ${endpoint.apiKey}`);
+          }
+          if (needsGoogleNoKeyStrip && headers.get("x-goog-api-key") === NO_KEY) {
+            headers.delete("x-goog-api-key");
+          }
+          nextInit = { ...nextInit, headers };
+        }
+        const response = await baseTransportFetch(nextInput, nextInit);
+        if (response.status === 429 || response.status === 503) {
+          lastRetryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"));
+        }
+        return response;
+      };
+      const isGoogle = endpoint.protocol === "google-generative-ai";
+      const streamOptions = buildOptions(call, controller.signal, isGoogle ? undefined : observedFetch);
+      const events = isGoogle
+        ? (() => {
+            releaseFetchScope = acquireScopedFetch();
+            return runWithScopedFetch(observedFetch, () =>
+              apis["google-generative-ai"].streamSimple(description, context, streamOptions),
+            );
+          })()
+        : apis[endpoint.protocol].streamSimple(description, context, streamOptions);
       iterator = events[Symbol.asyncIterator]();
       while (true) {
         // Not waiting for pi-ai's own end after an abort: it got the same signal and winds up by itself.
@@ -286,12 +396,13 @@ export function createAdapter(options: AdapterOptions): PiAiAdapter {
       active.delete(controller);
       controller.abort();
       iterator?.return?.().catch(() => {});
+      releaseFetchScope?.();
     }
   }
 
   return {
     id: ADAPTER_ID,
-    protocols: ["openai-completions", "openai-responses", "anthropic-messages"],
+    protocols: ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"],
     stream,
     async listRemoteModels(endpoint, signal) {
       const controller = new AbortController();
@@ -300,14 +411,22 @@ export function createAdapter(options: AdapterOptions): PiAiAdapter {
       if (signal.aborted) onAbort();
       active.add(controller);
       try {
-        return await listRemoteModels(endpoint, controller.signal, fetch);
+        return await listRemoteModels(
+          endpoint,
+          controller.signal,
+          createProxyAwareFetch(endpoint.proxy, baseFetch, { readWindowsProxy }),
+        );
       } finally {
         signal.removeEventListener("abort", onAbort);
         active.delete(controller);
       }
     },
     describeModel(endpoint, modelId) {
-      return describeFromCatalog(findCatalogEntry(endpoint.protocol, endpoint.baseUrl, modelId));
+      const match = findCatalogEntry(endpoint.protocol, endpoint.baseUrl, modelId);
+      if (match?.kind === "host") return describeFromCatalog(match);
+      const spec = findModelSpec?.(endpoint.protocol, modelId);
+      if (spec !== undefined) return describeEntry(spec);
+      return describeFromCatalog(match);
     },
     abortAll() {
       for (const controller of [...active]) controller.abort();

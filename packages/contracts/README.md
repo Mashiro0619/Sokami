@@ -34,6 +34,7 @@ export class SokamiError extends Error {
   readonly details: JsonObject | undefined;
   constructor(code: string, message: string, options?: { details?: JsonObject; cause?: unknown });
 }
+export function isSokamiError(value: unknown): value is SokamiError;
 
 // 协议
 export const PROTOCOL_VERSION = 1;
@@ -67,7 +68,7 @@ ID 的格式是 `<前缀>_<26 位小写 ULID>`，共 30 个字符，例如 `ses_
 
 | 前缀 | 对象 | 生成它的 Host 插件 |
 |---|---|---|
-| `prj` | 工程 | `projects` |
+| `prj` | 项目 | `projects` |
 | `ses` | 会话 | `sessions` |
 | `trn` | 轮次 | `sessions` |
 | `stp` | 步骤（一次模型请求） | `sessions` |
@@ -94,7 +95,7 @@ Host 插件用它表示业务失败：`throw new SokamiError("session.not_found"
 - `message` 是给开发者看的英文短句，进日志，不显示给用户。
 - `details` 是这个错误码定义的结构化上下文，必须是 JSON 对象。不放凭据和正文。
 - `cause` 是原始错误，只进日志，不随 RPC 发出。
-- 用 `error instanceof SokamiError` 判断。Host 的 [`rpc`](../../plugins/host/rpc/README.md) 把它转成 JSON-RPC 的 `-32000` 错误（`data.code`、`data.details`）；别的异常是缺陷，转成 `-32603`。转换与反向的解析在 [`@sokami/rpc`](../rpc/README.md)。
+- 用 `isSokamiError(error)`（跨模块副本安全的品牌符号守卫，兼容 `error instanceof SokamiError`）判断。Host 的 [`rpc`](../../plugins/host/rpc/README.md) 把它转成 JSON-RPC 的 `-32000` 错误（`data.code`、`data.details`）；别的异常是缺陷，转成 `-32603`。转换与反向的解析在 [`@sokami/rpc`](../rpc/README.md)。
 - GUI 一侧收到的不是 `SokamiError`，是 `@sokami/rpc` 的 `RpcError`，按它的 `data.code` 分支。
 
 ### 协议版本与类型登记
@@ -138,8 +139,8 @@ Host 插件用它表示业务失败：`throw new SokamiError("session.not_found"
 | 对象 | 规则 | 例 |
 |---|---|---|
 | 对象的字段，按名字 | 名字不分大小写、去掉 `-` 与 `_` 之后，是 `authorization`、`proxyauthorization`、`cookie`、`setcookie`，或以 `apikey`、`accesskey`、`secretkey`、`privatekey`、`token`、`secret`、`password`、`passwd` 结尾：值整体换成 `[REDACTED]`。值是 `null` 或 `undefined` 时保留 | `Authorization`、`x-api-key`、`apiKey`、`access_token`、`clientSecret` |
-| 字符串，按形状 | `Bearer ` 后面 16 个以上的令牌字符；`sk-` 开头的 20 个以上字符；URL 查询参数 `key`、`api_key`、`apikey`、`token`、`access_token` 的值；`api_key`、`token`、`secret`、`password` 后面跟 `:` 或 `=` 再跟 8 个以上非空白字符 | `?key=…&alt=sse` 变成 `?key=[REDACTED]&alt=sse` |
-| 字符串，按值 | `options.secrets` 里的每个值，出现在任何字符串里都被替换。短于 8 个字符的值不参与 | 这次请求用的 API Key、自定义请求头的值 |
+| 字符串，按形状 | `Bearer ` 后面 16 个以上的令牌字符；`sk-` 开头的 20 个以上字符；`AIza` 开头的 39 位 Google/Gemini API Key；`http(s)://user:pass@` 与 `socks5(h)://user:pass@` 代理或请求 URL 认证段；URL 查询参数 `key`、`api_key`、`apikey`、`token`、`access_token` 的值；`api_key`、`token`、`secret`、`password` 后面跟 `:` 或 `=` 再跟 8 个以上非空白字符 | `?key=…&alt=sse` 变成 `?key=[REDACTED]&alt=sse`；`http://u:p@127.0.0.1:7890` 变成 `http://[REDACTED]@127.0.0.1:7890` |
+| 字符串，按值 | `options.secrets` 里的每个值，出现在任何字符串里都被替换。短于 8 个字符的值不参与 | 这次请求用的 API Key、自定义请求头的值、代理 URL 密码 |
 | `Error` | 转成普通对象 `{ name, message, stack }`，`SokamiError` 另带 `code`、`details`，有 `cause` 时带 `cause`；其中的字符串照上面的规则处理 | — |
 | 数组与普通对象 | 逐项递归。嵌套超过 8 层的部分换成 `[Truncated]` | — |
 | 其他 | 数字、布尔、`null` 原样；`bigint` 转成十进制字符串；超过 16384 个字符的字符串截断并以 `…` 结尾，截断处不切开代理对（落在一对代理的中间时退一个码元）。截断在脱敏之后：先截断会让横跨截断处的密钥留下一段认不出来的开头 | — |

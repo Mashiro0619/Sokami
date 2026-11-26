@@ -35,7 +35,7 @@
 | `settings` | [`@sokami/desktop-settings`](../../plugins/desktop/settings/README.md) | `ctx.settings`；设置视图的框架 |
 | `theme` | [`@sokami/desktop-theme`](../../plugins/desktop/theme/README.md) | 明暗的切换；外观页（不提供服务） |
 | `shell` | [`@sokami/desktop-shell`](../../plugins/desktop/shell/README.md) | `ctx.shell`；窗口框架；关于页 |
-| `projects` | [`@sokami/desktop-projects`](../../plugins/desktop/projects/README.md) | `ctx.projects`；侧栏的工程分组 |
+| `projects` | [`@sokami/desktop-projects`](../../plugins/desktop/projects/README.md) | `ctx.projects`；侧栏的项目分组 |
 | `sessions` | [`@sokami/desktop-sessions`](../../plugins/desktop/sessions/README.md) | `ctx.sessions`；侧栏的会话列表 |
 | `conversation` | [`@sokami/desktop-conversation`](../../plugins/desktop/conversation/README.md) | 主区 |
 | `composer` | [`@sokami/desktop-composer`](../../plugins/desktop/composer/README.md) | 输入区 |

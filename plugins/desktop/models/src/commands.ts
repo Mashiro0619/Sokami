@@ -1,9 +1,12 @@
 // The two commands of the desktop plugin `models` and the operations of the models page: what a button does.
 
 import type { ModelId, ModelProviderId } from "@sokami/contracts";
+import type { ExportedModelsConfig, ModelProtocol, ModelProvider } from "@sokami/host-models/protocol";
 import {
   classifiedNotice,
+  errorText,
   isCancelled,
+  isDisconnected,
   modelFailure,
   removeModelOutcome,
   removeProviderOutcome,
@@ -19,18 +22,20 @@ import {
   providerInput,
   providerPatch,
   remoteDraft,
+  resolveEffectiveModelUrl,
   validateProviderForm,
 } from "./form.ts";
 import { hostOf } from "./format.ts";
 import type { ModelsModel } from "./model.ts";
 import { formFromModel, type ModelForm, newModelForm, validateAdd, validateEdit } from "./model-form.ts";
-import { pendingSelection, runBatch } from "./remote.ts";
+import { effectiveRemoteProtocols, pendingSelection, runBatch } from "./remote.ts";
 import {
   type CheckState,
   type DialogState,
   type FocusTarget,
   type FormTarget,
   formStateOf,
+  type ModelCheckState,
   type ModelDialog,
   type ModelsViewStore,
   type RemoteDialog,
@@ -81,12 +86,19 @@ export interface ModelsCommands {
   dismissInterrupted(): void;
   check(target: FormTarget): Promise<void>;
   cancelCheck(target: FormTarget): void;
+  checkModel(modelId: ModelId, protocol?: ModelProtocol): Promise<void>;
+  cancelModelCheck(modelId: ModelId): void;
+  revealApiKey(providerId: ModelProviderId): Promise<string | null>;
 
   openRemote(providerId: ModelProviderId): void;
   retryRemote(): void;
-  changeRemote(input: { query?: string; selected?: readonly string[] }): void;
+  changeRemote(input: { query?: string; selected?: readonly string[]; autoMatchProtocol?: boolean }): void;
   submitRemote(): Promise<void>;
   stopRemote(): void;
+
+  exportConfig(): Promise<ExportedModelsConfig | null>;
+  importConfigText(text: string): Promise<void>;
+  dismissTransferNotice(): void;
 
   openAddModel(providerId: ModelProviderId): void;
   openEditModel(modelId: ModelId): void;
@@ -111,12 +123,31 @@ export interface ModelsCommands {
 
 const IDLE: CheckState = { status: "idle" };
 
+function sameProviderConnection(a: ModelProvider, b: ModelProvider): boolean {
+  return (
+    a.protocol === b.protocol &&
+    a.baseUrl === b.baseUrl &&
+    a.fullUrl === b.fullUrl &&
+    a.apiKey.set === b.apiKey.set &&
+    a.apiKey.hint === b.apiKey.hint &&
+    a.apiKey.envVar === b.apiKey.envVar &&
+    a.apiKey.envSet === b.apiKey.envSet &&
+    a.authMode === b.authMode &&
+    a.promptCache === b.promptCache &&
+    JSON.stringify(a.headers) === JSON.stringify(b.headers) &&
+    JSON.stringify(a.compat) === JSON.stringify(b.compat) &&
+    JSON.stringify(a.proxy) === JSON.stringify(b.proxy)
+  );
+}
+
 /** Creates the handlers. What they want the interface to show goes through the view store. */
 export function createModelsCommands(options: ModelsCommandsOptions): ModelsCommands {
   const { model, store } = options;
   const actions = store.actions;
   /** The check under way of each form. Not in the store: a controller is not view state. */
   const checks = new Map<FormTarget, AbortController>();
+  /** The per-model test under way of each model. */
+  const modelChecks = new Map<ModelId, AbortController>();
   let remoteAbort: AbortController | undefined;
   const timers = new Set<() => void>();
 
@@ -161,6 +192,16 @@ export function createModelsCommands(options: ModelsCommandsOptions): ModelsComm
     checks.delete(target);
   };
 
+  const abortModelCheck = (modelId: ModelId): void => {
+    modelChecks.get(modelId)?.abort();
+    modelChecks.delete(modelId);
+  };
+
+  const clearModelChecksFor = (modelIds: readonly ModelId[]): void => {
+    for (const modelId of modelIds) abortModelCheck(modelId);
+    if (modelIds.length > 0) actions.clearModelChecks(modelIds);
+  };
+
   async function save(target: FormTarget, revision?: string): Promise<void> {
     const entry = entryOf(target);
     if (entry === undefined || entry.saving || entry.removed) return;
@@ -177,8 +218,8 @@ export function createModelsCommands(options: ModelsCommandsOptions): ModelsComm
         const provider = await model.createProvider(providerInput(result.values));
         abortCheck("new");
         actions.createSucceeded(provider);
-        // A new provider is of no use without models: fetching them is the next step.
-        openRemote(provider.id);
+        // A new provider is of no use without models: fetching them is the next step (unless fullUrl disables listing).
+        if (!provider.fullUrl) openRemote(provider.id);
       } catch (error) {
         const failure = saveFailure(error);
         if (failure.kind === "disconnected") actions.saveInterrupted(target);
@@ -196,6 +237,9 @@ export function createModelsCommands(options: ModelsCommandsOptions): ModelsComm
     try {
       const provider = await model.updateProvider(base.id, revision ?? base.revision, patch);
       actions.saveSucceeded(provider);
+      if (Object.keys(patch).some((key) => key !== "name")) {
+        clearModelChecksFor(provider.models.map((item) => item.id));
+      }
       // "Overwrite" stood in the conflict notice, which is gone now: the focus starts over at the top of the form.
       if (revision !== undefined) actions.requestFocus({ kind: "field", field: "name" });
       const cancel = options.later(() => {
@@ -212,7 +256,7 @@ export function createModelsCommands(options: ModelsCommandsOptions): ModelsComm
 
   async function check(target: FormTarget): Promise<void> {
     const entry = entryOf(target);
-    if (entry === undefined || entry.removed || entry.check.status === "running") return;
+    if (entry === undefined || entry.removed || entry.check.status === "running" || entry.form.fullUrl) return;
     const result = validateProviderForm(entry.form, options.names(), "check");
     if (!result.ok) {
       actions.setFormErrors(target, entry.base, result.errors);
@@ -221,8 +265,6 @@ export function createModelsCommands(options: ModelsCommandsOptions): ModelsComm
     }
     const base = entry.base;
     const draft = checkDraft(result.values, entry.form.apiKey, base);
-    // The Host uses the provider's oldest model for the request: the first one of the mirror.
-    const checkModel = base === null ? undefined : model.getProvider(base.id)?.models[0];
     const controller = new AbortController();
     checks.set(target, controller);
     actions.checkStarted(target, base);
@@ -232,20 +274,14 @@ export function createModelsCommands(options: ModelsCommandsOptions): ModelsComm
     try {
       const answer = await model.checkProvider(draft, controller.signal);
       if (answer.type === "ok") {
-        outcome = {
-          status: "ok",
-          via: answer.via,
-          latencyMs: answer.latencyMs,
-          modelName: answer.via === "request" ? (checkModel?.name ?? null) : null,
-        };
+        outcome = { status: "ok", latencyMs: answer.latencyMs };
       } else {
-        const context = { host: hostOf(result.values.baseUrl), sentKey: draftSendsKey(draft, base) };
         outcome = {
           status: "failed",
-          notice: classifiedNotice(
-            answer.error,
-            checkModel === undefined ? context : { ...context, checkModelId: checkModel.modelId },
-          ),
+          notice: classifiedNotice(answer.error, {
+            host: hostOf(result.values.baseUrl),
+            sentKey: draftSendsKey(draft, base),
+          }),
         };
       }
     } catch (error) {
@@ -265,6 +301,57 @@ export function createModelsCommands(options: ModelsCommandsOptions): ModelsComm
     const now = entryOf(target);
     const current = now !== undefined && checked !== undefined && sameConnection(now.form, checked);
     actions.checkFinished(target, current ? outcome : IDLE);
+  }
+
+  async function checkModel(modelId: ModelId, protocol?: ModelProtocol): Promise<void> {
+    const targetModel = model.getModel(modelId);
+    if (targetModel === undefined) return;
+    const provider = model.getProvider(targetModel.providerId);
+    if (provider === undefined) return;
+    if (store.getSnapshot().modelChecks[modelId]?.status === "running") return;
+    const checkedRevision = targetModel.revision;
+    const providerRevision = provider.revision;
+    const controller = new AbortController();
+    modelChecks.set(modelId, controller);
+    actions.modelCheckStarted(modelId, protocol);
+    let outcome: ModelCheckState | null;
+    try {
+      const answer = await model.checkModel(modelId, controller.signal, protocol);
+      if (answer.type === "ok") {
+        outcome = { status: "ok", latencyMs: answer.latencyMs, ...(protocol === undefined ? {} : { protocol }) };
+      } else {
+        const effective = resolveEffectiveModelUrl(provider, targetModel, protocol);
+        outcome = {
+          status: "failed",
+          ...(protocol === undefined ? {} : { protocol }),
+          notice: classifiedNotice(answer.error, {
+            host: hostOf(effective.baseUrl),
+            sentKey: provider.apiKey.set || provider.apiKey.envSet,
+            checkModelId: targetModel.modelId,
+          }),
+        };
+      }
+    } catch (error) {
+      if (isCancelled(error, controller.signal)) outcome = null;
+      else {
+        const rejection = requestRejection(error);
+        outcome =
+          rejection.kind === "disconnected"
+            ? null
+            : rejection.kind === "removed"
+              ? { status: "failed", notice: { message: "models.modelForm.removed", details: null } }
+              : { status: "failed", ...(protocol === undefined ? {} : { protocol }), notice: rejection.notice };
+      }
+    }
+    if (modelChecks.get(modelId) === controller) modelChecks.delete(modelId);
+    const nowModel = model.getModel(modelId);
+    const nowProvider = nowModel === undefined ? undefined : model.getProvider(nowModel.providerId);
+    const current =
+      nowModel !== undefined &&
+      nowProvider !== undefined &&
+      nowModel.revision === checkedRevision &&
+      nowProvider.revision === providerRevision;
+    actions.modelCheckFinished(modelId, current ? outcome : null);
   }
 
   async function loadRemote(): Promise<void> {
@@ -289,7 +376,7 @@ export function createModelsCommands(options: ModelsCommandsOptions): ModelsComm
                 status: "failed",
                 notice: classifiedNotice(answer.error, {
                   host: hostOf(provider.baseUrl),
-                  sentKey: provider.apiKey.set,
+                  sentKey: provider.apiKey.set || provider.apiKey.envSet,
                 }),
               },
       });
@@ -314,13 +401,15 @@ export function createModelsCommands(options: ModelsCommandsOptions): ModelsComm
   }
 
   function openRemote(providerId: ModelProviderId): void {
-    if (model.getProvider(providerId) === undefined) return;
+    const provider = model.getProvider(providerId);
+    if (provider === undefined || provider.fullUrl) return;
     actions.openDialog({
       kind: "remote",
       providerId,
       phase: { status: "loading" },
       query: "",
       selected: [],
+      autoMatchProtocol: false,
       added: [],
       failed: {},
       adding: null,
@@ -333,7 +422,12 @@ export function createModelsCommands(options: ModelsCommandsOptions): ModelsComm
   async function submitRemote(): Promise<void> {
     const dialog = remoteDialog();
     if (dialog === undefined || dialog.phase.status !== "ready" || dialog.adding !== null) return;
-    const { token, providerId } = dialog;
+    const { token, providerId, autoMatchProtocol } = dialog;
+    const provider = model.getProvider(providerId);
+    if (provider === undefined) {
+      actions.closeDialog(token);
+      return;
+    }
     const models = dialog.phase.models;
     const pending = pendingSelection(models, dialog.selected, dialog.added);
     if (pending.length === 0) return;
@@ -346,6 +440,7 @@ export function createModelsCommands(options: ModelsCommandsOptions): ModelsComm
     const end = await runBatch({
       providerId,
       models: pending,
+      protocolsFor: (item) => effectiveRemoteProtocols(item, provider.protocol, autoMatchProtocol),
       createModel: (input) => model.createModel(input),
       // A dialog that is gone stops the batch as well.
       stopped: () => store.getSnapshot().dialog?.token !== token || remoteDialog()?.stopping === true,
@@ -420,6 +515,7 @@ export function createModelsCommands(options: ModelsCommandsOptions): ModelsComm
     actions.patchModelDialog(token, { busy: true, errors: {}, failure: null });
     try {
       await model.updateModel(base.id, revision ?? base.revision, result.patch);
+      clearModelChecksFor([base.id]);
       actions.closeDialog(token);
       actions.requestFocus({ kind: "modelEdit", modelId: base.id });
     } catch (error) {
@@ -445,6 +541,7 @@ export function createModelsCommands(options: ModelsCommandsOptions): ModelsComm
           return;
         }
       }
+      clearModelChecksFor([modelId]);
       actions.closeDialog(token);
       actions.requestFocus(neighbour === undefined ? { kind: "fetch" } : { kind: "modelRow", modelId: neighbour.id });
       return;
@@ -452,6 +549,7 @@ export function createModelsCommands(options: ModelsCommandsOptions): ModelsComm
     const providers = model.providers();
     const index = providers.findIndex((item) => item.id === providerId);
     const next = index === -1 ? undefined : providers[index + 1];
+    const providerModelIds = model.getProvider(providerId)?.models.map((item) => item.id) ?? [];
     try {
       await model.deleteProvider(providerId);
     } catch (error) {
@@ -462,6 +560,7 @@ export function createModelsCommands(options: ModelsCommandsOptions): ModelsComm
       }
     }
     abortCheck(providerId);
+    clearModelChecksFor(providerModelIds);
     actions.providerDeleted(providerId);
     actions.requestFocus(next === undefined ? { kind: "addProvider" } : { kind: "providerRow", providerId: next.id });
   }
@@ -529,6 +628,12 @@ export function createModelsCommands(options: ModelsCommandsOptions): ModelsComm
       abortCheck(target);
       actions.checkFinished(target, IDLE);
     },
+    checkModel,
+    cancelModelCheck(modelId) {
+      abortModelCheck(modelId);
+      actions.modelCheckFinished(modelId, null);
+    },
+    revealApiKey: (providerId) => model.revealApiKey(providerId),
 
     openRemote,
     retryRemote: () => void loadRemote(),
@@ -538,6 +643,7 @@ export function createModelsCommands(options: ModelsCommandsOptions): ModelsComm
       actions.patchRemote(dialog.token, {
         ...(input.query === undefined ? {} : { query: input.query }),
         ...(input.selected === undefined ? {} : { selected: input.selected }),
+        ...(input.autoMatchProtocol === undefined ? {} : { autoMatchProtocol: input.autoMatchProtocol }),
       });
     },
     submitRemote,
@@ -545,6 +651,94 @@ export function createModelsCommands(options: ModelsCommandsOptions): ModelsComm
       const dialog = remoteDialog();
       if (dialog !== undefined && dialog.adding !== null) actions.patchRemote(dialog.token, { stopping: true });
     },
+
+    async exportConfig() {
+      actions.setTransferNotice(null);
+      try {
+        return await model.exportConfig();
+      } catch (error) {
+        if (!isDisconnected(error)) {
+          actions.setTransferNotice({
+            kind: "error",
+            notice: { message: "models.list.exportFailed", details: errorText(error) },
+          });
+        }
+        return null;
+      }
+    },
+
+    async importConfigText(text) {
+      actions.setTransferNotice(null);
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        actions.setTransferNotice({
+          kind: "error",
+          notice: { message: "models.list.importInvalid", details: null },
+        });
+        return;
+      }
+      if (
+        typeof parsed !== "object" ||
+        parsed === null ||
+        Array.isArray(parsed) ||
+        (parsed as { version?: unknown }).version !== 1 ||
+        !Array.isArray((parsed as { providers?: unknown }).providers)
+      ) {
+        actions.setTransferNotice({
+          kind: "error",
+          notice: { message: "models.list.importInvalid", details: null },
+        });
+        return;
+      }
+      try {
+        const result = await model.importConfig(parsed as ExportedModelsConfig);
+        const { importedProviders, importedModels, skippedModels, needsApiKeyCount } = result;
+        if (importedProviders === 0 && importedModels === 0) {
+          actions.setTransferNotice({
+            kind: "ok",
+            notice: {
+              message: "models.list.importNothing",
+              params: { skipped: skippedModels },
+              details: null,
+            },
+          });
+        } else if (skippedModels > 0) {
+          actions.setTransferNotice({
+            kind: "ok",
+            notice: {
+              message: needsApiKeyCount > 0 ? "models.list.importSkippedNeedsKey" : "models.list.importSkipped",
+              params: {
+                providers: importedProviders,
+                models: importedModels,
+                skipped: skippedModels,
+                needsKey: needsApiKeyCount,
+              },
+              details: null,
+            },
+          });
+        } else {
+          actions.setTransferNotice({
+            kind: "ok",
+            notice: {
+              message: needsApiKeyCount > 0 ? "models.list.importOkNeedsKey" : "models.list.importOk",
+              params: { providers: importedProviders, models: importedModels, needsKey: needsApiKeyCount },
+              details: null,
+            },
+          });
+        }
+      } catch (error) {
+        if (!isDisconnected(error)) {
+          actions.setTransferNotice({
+            kind: "error",
+            notice: { message: "models.list.importFailed", details: errorText(error) },
+          });
+        }
+      }
+    },
+
+    dismissTransferNotice: () => actions.setTransferNotice(null),
 
     openAddModel(providerId) {
       if (model.getProvider(providerId) === undefined) return;
@@ -573,7 +767,16 @@ export function createModelsCommands(options: ModelsCommandsOptions): ModelsComm
     },
     editModelForm(form) {
       const dialog = modelDialog();
-      if (dialog !== undefined && !dialog.busy) actions.patchModelDialog(dialog.token, { form });
+      if (dialog === undefined || dialog.busy) return;
+      const nextErrors = { ...dialog.errors };
+      let errorsChanged = false;
+      for (const field of Object.keys(nextErrors) as (keyof typeof nextErrors)[]) {
+        if (dialog.form[field] !== form[field]) {
+          delete nextErrors[field];
+          errorsChanged = true;
+        }
+      }
+      actions.patchModelDialog(dialog.token, errorsChanged ? { form, errors: nextErrors } : { form });
     },
     submitModel: () => submitModel(),
     async overwriteModel() {
@@ -639,9 +842,17 @@ export function createModelsCommands(options: ModelsCommandsOptions): ModelsComm
         }
         const entry = state.forms[id];
         if (entry === undefined || entry.base === null || entry.base === current) continue;
+        if (!sameProviderConnection(entry.base, current)) {
+          clearModelChecksFor(current.models.map((item) => item.id));
+        }
         // A form without changes follows the provider; one with changes waits for the conflict at its save.
         if (!entry.saving && !entry.removed && !isDirty(entry.form, entry.base)) actions.rebaseForm(current);
       }
+      // Drop per-model checks whose model is gone from the mirror.
+      const staleModelIds = (Object.keys(store.getSnapshot().modelChecks) as ModelId[]).filter(
+        (id) => model.getModel(id) === undefined,
+      );
+      if (staleModelIds.length > 0) clearModelChecksFor(staleModelIds);
       // A dialog about one model, when that model went elsewhere. Its own request under way settles it itself.
       const dialog = store.getSnapshot().dialog;
       if (dialog === null || dialog.kind === "remote" || dialog.kind === "removeProvider" || dialog.busy) return;
@@ -663,6 +874,8 @@ export function createModelsCommands(options: ModelsCommandsOptions): ModelsComm
     dispose() {
       for (const controller of checks.values()) controller.abort();
       checks.clear();
+      for (const controller of modelChecks.values()) controller.abort();
+      modelChecks.clear();
       remoteAbort?.abort();
       for (const cancel of [...timers]) cancel();
       timers.clear();

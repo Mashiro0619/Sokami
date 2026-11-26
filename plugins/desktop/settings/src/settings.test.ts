@@ -4,7 +4,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { JsonValue } from "@sokami/contracts";
 import { CONNECTION_CLOSED, RpcError } from "@sokami/rpc";
-import { createStore } from "@sokami/store";
 import { z } from "zod";
 import { createSettingsCommands } from "./commands.ts";
 import { createSettingsModel } from "./model.ts";
@@ -263,68 +262,67 @@ test("only the latest read is used", async () => {
   assert.equal(other.model.get("a.key"), "read");
 });
 
-test("the view store: showPage, and the same page again is no change", () => {
+test("the view store: open, showPage, close, and redundant calls are no-ops", () => {
   const store = createSettingsViewStore();
   const changes = count(store);
-  assert.equal(store.getSnapshot().page, null);
+  assert.deepEqual(store.getSnapshot(), { open: false, page: null });
   store.actions.showPage(null);
+  store.actions.close();
   assert.equal(changes.calls, 0);
-  store.actions.showPage("models");
-  store.actions.showPage("models");
-  assert.deepEqual([store.getSnapshot().page, changes.calls], ["models", 1]);
+  store.actions.open("models");
+  store.actions.open("models");
+  assert.deepEqual([store.getSnapshot(), changes.calls], [{ open: true, page: "models" }, 1]);
+  store.actions.showPage("about");
+  store.actions.showPage("about");
+  assert.deepEqual([store.getSnapshot(), changes.calls], [{ open: true, page: "about" }, 2]);
+  store.actions.close();
+  store.actions.close();
+  assert.deepEqual([store.getSnapshot(), changes.calls], [{ open: false, page: "about" }, 3]);
 });
 
-function commandSetup(view: "workbench" | "settings") {
-  const current = createStore<"workbench" | "settings">(view);
-  const shown: string[] = [];
+function commandSetup(initialOpen: boolean) {
   const warnings: { message: string; fields: Record<string, unknown> }[] = [];
   const store = createSettingsViewStore();
+  if (initialOpen) store.actions.open(null);
   const commands = createSettingsCommands({
-    shell: {
-      view: current,
-      showView: (next) => {
-        shown.push(next);
-        current.set(next);
-      },
-    },
     store,
     pages: () => ["appearance", "models", "about"],
     logWarn: (message, fields) => warnings.push({ message, fields }),
   });
-  return { commands, store, shown, warnings };
+  return { commands, store, warnings };
 }
 
-test("settings.open: the four cases of view and page", () => {
-  const fromWorkbench = commandSetup("workbench");
-  fromWorkbench.store.actions.showPage("about");
-  fromWorkbench.commands.open(undefined);
-  assert.deepEqual([fromWorkbench.store.getSnapshot().page, fromWorkbench.shown], [null, ["settings"]]);
+test("settings.open: the four cases of open state and page", () => {
+  const fromClosed = commandSetup(false);
+  fromClosed.store.actions.showPage("about");
+  fromClosed.commands.open(undefined);
+  assert.deepEqual(fromClosed.store.getSnapshot(), { open: true, page: null });
 
-  const withPage = commandSetup("workbench");
+  const withPage = commandSetup(false);
   withPage.commands.open({ page: "models" });
-  assert.deepEqual([withPage.store.getSnapshot().page, withPage.shown], ["models", ["settings"]]);
+  assert.deepEqual(withPage.store.getSnapshot(), { open: true, page: "models" });
 
-  const alreadyOpen = commandSetup("settings");
+  const alreadyOpen = commandSetup(true);
   alreadyOpen.store.actions.showPage("about");
   alreadyOpen.commands.open(undefined);
   alreadyOpen.commands.open({});
-  assert.deepEqual([alreadyOpen.store.getSnapshot().page, alreadyOpen.shown], ["about", []]);
+  assert.deepEqual(alreadyOpen.store.getSnapshot(), { open: true, page: "about" });
   alreadyOpen.commands.open({ page: "models" });
-  assert.equal(alreadyOpen.store.getSnapshot().page, "models");
+  assert.deepEqual(alreadyOpen.store.getSnapshot(), { open: true, page: "models" });
 
-  const unknown = commandSetup("workbench");
+  const unknown = commandSetup(false);
   unknown.store.actions.showPage("about");
   unknown.commands.open({ page: "nope" });
-  assert.deepEqual([unknown.store.getSnapshot().page, unknown.shown], [null, ["settings"]]);
+  assert.deepEqual(unknown.store.getSnapshot(), { open: true, page: null });
   assert.deepEqual(unknown.warnings, [{ message: "settings page not found", fields: { page: "nope" } }]);
 });
 
-test("settings.close is only available in the settings view", () => {
-  const inWorkbench = commandSetup("workbench");
-  assert.equal(inWorkbench.commands.closeEnabled(), false);
-  const inSettings = commandSetup("settings");
-  assert.equal(inSettings.commands.closeEnabled(), true);
-  inSettings.commands.close();
-  assert.deepEqual(inSettings.shown, ["workbench"]);
-  assert.equal(inSettings.commands.closeEnabled(), false);
+test("settings.close is only available while the dialog is open", () => {
+  const closed = commandSetup(false);
+  assert.equal(closed.commands.closeEnabled(), false);
+  const open = commandSetup(true);
+  assert.equal(open.commands.closeEnabled(), true);
+  open.commands.close();
+  assert.equal(open.store.getSnapshot().open, false);
+  assert.equal(open.commands.closeEnabled(), false);
 });

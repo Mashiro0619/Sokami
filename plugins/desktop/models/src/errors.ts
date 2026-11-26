@@ -2,7 +2,7 @@
 
 import type { MessageKey, MessageParams } from "@sokami/desktop-i18n";
 import type { ModelError } from "@sokami/host-models/protocol";
-import { businessCode, CONNECTION_CLOSED, REQUEST_CANCELLED, RpcError } from "@sokami/rpc";
+import { businessCode, CONNECTION_CLOSED, isRpcError, REQUEST_CANCELLED } from "@sokami/rpc";
 import type {} from "./locales/zh-CN.ts";
 
 /** The Host's RPC error codes. A plain map: the Host plugin's constants cannot be imported as values. */
@@ -33,7 +33,7 @@ export function errorText(error: unknown): string {
   const code = businessCode(error);
   const message = error instanceof Error ? error.message : String(error);
   const head = code === undefined ? message : `${code}: ${message}`;
-  const issues = error instanceof RpcError ? (error.data?.issues ?? []) : [];
+  const issues = isRpcError(error) ? (error.data?.issues ?? []) : [];
   return [head, ...issues.map((issue) => `${issue.path}: ${issue.message}`)].join("\n");
 }
 
@@ -60,7 +60,7 @@ export function saveFailure(error: unknown): SaveFailure {
   if (code === CONNECTION_CLOSED) return { kind: "disconnected" };
   if (code === RPC.providerConflict) return { kind: "conflict" };
   if (code === RPC.providerNotFound) return { kind: "removed" };
-  if (error instanceof RpcError && error.code === INVALID_PARAMS) {
+  if (isRpcError(error) && error.code === INVALID_PARAMS) {
     return { kind: "error", notice: { message: "models.save.rejected", details: errorText(error), detailsOpen: true } };
   }
   return { kind: "error", notice: { message: "models.save.failed", details: errorText(error) } };
@@ -116,11 +116,11 @@ export type RequestRejection =
   | { readonly kind: "removed" }
   | { readonly kind: "error"; readonly notice: Notice };
 
-/** The outcome of a rejected `modelProvider/check` or `modelProvider/listRemoteModels`. */
+/** The outcome of a rejected `modelProvider/check`, `model/check` or `modelProvider/listRemoteModels`. */
 export function requestRejection(error: unknown): RequestRejection {
   const code = businessCode(error);
   if (code === CONNECTION_CLOSED) return { kind: "disconnected" };
-  if (code === RPC.providerNotFound) return { kind: "removed" };
+  if (code === RPC.providerNotFound || code === RPC.modelNotFound) return { kind: "removed" };
   return { kind: "error", notice: { message: "models.check.failed", details: errorText(error) } };
 }
 

@@ -6,6 +6,7 @@ import { useEffect, useLayoutEffect } from "react";
 import type { ModelsPageProps, PageHandlers } from "../entries.ts";
 import { type DialogState, focusKey, formStateOf, hasUnsavedChanges } from "../view-store.ts";
 import { ModelDialogView } from "./model-dialog.tsx";
+import { NetworkRetrySettings } from "./network-retry-settings.tsx";
 import { ProviderDetail } from "./provider-detail.tsx";
 import { ProviderList } from "./provider-list.tsx";
 import { RemoteDialogView } from "./remote-dialog.tsx";
@@ -23,7 +24,16 @@ interface PageDialogProps {
 function PageDialog({ dialog, providers, connected, t, handlers }: PageDialogProps) {
   const provider = providers.find((item) => item.id === dialog.providerId);
   if (dialog.kind === "model") {
-    return <ModelDialogView key={dialog.token} dialog={dialog} connected={connected} t={t} handlers={handlers} />;
+    return (
+      <ModelDialogView
+        key={dialog.token}
+        dialog={dialog}
+        provider={provider}
+        connected={connected}
+        t={t}
+        handlers={handlers}
+      />
+    );
   }
   // Gone from the mirror while this page's own removal is answered: the response closes the dialog.
   if (provider === undefined) return null;
@@ -33,6 +43,7 @@ function PageDialog({ dialog, providers, connected, t, handlers }: PageDialogPro
         key={dialog.token}
         dialog={dialog}
         providerName={provider.name}
+        providerProtocol={provider.protocol}
         connected={connected}
         t={t}
         handlers={handlers}
@@ -80,6 +91,18 @@ export function ModelsPage({
   useProviders,
   useModel,
   useConnection,
+  useProxyMode,
+  useProxyUrl,
+  useNoProxy,
+  useRetryMaxAttempts,
+  useRetryStrategy,
+  useRetryBaseDelayMs,
+  onSetProxyMode,
+  onSetProxyUrl,
+  onSetNoProxy,
+  onSetRetryMaxAttempts,
+  onSetRetryStrategy,
+  onSetRetryBaseDelayMs,
   useStore,
   actions,
   ...handlers
@@ -87,6 +110,12 @@ export function ModelsPage({
   const providers = useProviders();
   const model = useModel();
   const connected = useConnection((connection) => connection.state === "connected");
+  const proxyMode = useProxyMode();
+  const proxyUrl = useProxyUrl();
+  const noProxy = useNoProxy();
+  const retryMaxAttempts = useRetryMaxAttempts();
+  const retryStrategy = useRetryStrategy();
+  const retryBaseDelayMs = useRetryBaseDelayMs();
   const view = useStore();
 
   // Focus is the browser's: a move the data layer asked for is carried out once its target is in the document.
@@ -137,14 +166,33 @@ export function ModelsPage({
   return (
     <>
       {detail === null ? (
-        <ProviderList
-          providers={providers}
-          model={model}
-          connected={connected}
-          unsaved={new Set(providers.filter((item) => hasUnsavedChanges(view, item)).map((item) => item.id))}
-          t={t}
-          handlers={handlers}
-        />
+        <div className="flex flex-col gap-6">
+          <ProviderList
+            providers={providers}
+            model={model}
+            connected={connected}
+            unsaved={new Set(providers.filter((item) => hasUnsavedChanges(view, item)).map((item) => item.id))}
+            transferNotice={view.transferNotice}
+            t={t}
+            handlers={handlers}
+          />
+          <NetworkRetrySettings
+            connected={connected}
+            proxyMode={proxyMode}
+            proxyUrl={proxyUrl}
+            noProxy={noProxy}
+            retryMaxAttempts={retryMaxAttempts}
+            retryStrategy={retryStrategy}
+            retryBaseDelayMs={retryBaseDelayMs}
+            t={t}
+            onSetProxyMode={onSetProxyMode}
+            onSetProxyUrl={onSetProxyUrl}
+            onSetNoProxy={onSetNoProxy}
+            onSetRetryMaxAttempts={onSetRetryMaxAttempts}
+            onSetRetryStrategy={onSetRetryStrategy}
+            onSetRetryBaseDelayMs={onSetRetryBaseDelayMs}
+          />
+        </div>
       ) : (
         <ProviderDetail
           // One form per provider: another provider's page is another mount.
@@ -152,6 +200,7 @@ export function ModelsPage({
           target={detail.target}
           entry={detail.entry}
           provider={provider}
+          modelChecks={view.modelChecks}
           connected={connected}
           t={t}
           handlers={handlers}

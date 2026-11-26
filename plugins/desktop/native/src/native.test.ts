@@ -63,7 +63,23 @@ function fakeBridge(): FakeBridge {
       showItemInFolder: (path) => call("shell.showItemInFolder", [path], undefined),
       openFolder: (which) => call("shell.openFolder", [which], undefined),
     },
-    paths: () => call("paths", [], { data: "F:\\root\\data", logs: "F:\\root\\logs" }),
+    storage: {
+      inspectTarget: (target) =>
+        call("storage.inspectTarget", [target], {
+          ok: true,
+          target,
+          state: "empty",
+          recommendedMode: "migrate",
+        }),
+      changeHome: (options) => call("storage.changeHome", [options], true),
+    },
+    paths: () =>
+      call("paths", [], {
+        root: "F:\\root",
+        data: "F:\\root\\data",
+        logs: "F:\\root\\logs",
+        source: "default",
+      }),
   };
   return {
     bridge,
@@ -182,6 +198,12 @@ test("every forwarded method calls the bridge once with the same arguments and r
         ["shell.openExternal", service.shell.openExternal("https://example.com/"), ["https://example.com/"]],
         ["shell.showItemInFolder", service.shell.showItemInFolder("D:\\a.txt"), ["D:\\a.txt"]],
         ["shell.openFolder", service.shell.openFolder("logs"), ["logs"]],
+        ["storage.inspectTarget", service.storage.inspectTarget("D:\\new"), ["D:\\new"]],
+        [
+          "storage.changeHome",
+          service.storage.changeHome({ target: "D:\\new", mode: "migrate" }),
+          [{ target: "D:\\new", mode: "migrate" }],
+        ],
         ["paths", service.paths(), []],
       ] as const,
   );
@@ -193,7 +215,12 @@ test("every forwarded method calls the bridge once with the same arguments and r
     assert.equal(promise, fake.returned.get(method)?.[0], method);
   }
   assert.equal(await result[7][1], "D:\\work");
-  assert.deepEqual(await result[11][1], { data: "F:\\root\\data", logs: "F:\\root\\logs" });
+  assert.deepEqual(await result[13][1], {
+    root: "F:\\root",
+    data: "F:\\root\\data",
+    logs: "F:\\root\\logs",
+    source: "default",
+  });
   await fiber.dispose();
 });
 

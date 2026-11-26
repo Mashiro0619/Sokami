@@ -26,6 +26,7 @@ function summary(title: string, change: Partial<SessionSummary> = {}): SessionSu
     removedProject: null,
     title,
     modelId: MODEL_ID,
+    protocol: null,
     reasoning: "off",
     createdAt: clock,
     lastActivityAt: clock,
@@ -1132,6 +1133,23 @@ test("dispose ends the subscription of the current session", async () => {
   const nothing = setup();
   nothing.model.dispose();
   assert.deepEqual(nothing.sent, []);
+});
+
+test("session/updated notifies listSource when only protocol changes", async () => {
+  const h = setup();
+  const s = summary("multi", { protocol: "anthropic-messages" });
+  void h.model.connected();
+  h.take("session/list").resolve({ sessions: [s] });
+  await Promise.resolve();
+  await Promise.resolve();
+
+  let notifications = 0;
+  h.model.listSource.subscribe(() => {
+    notifications += 1;
+  });
+  h.model.applySessionUpdated({ session: { ...s, protocol: "google-generative-ai" } });
+  assert.equal(notifications, 1);
+  assert.equal(h.model.get(s.id)?.protocol, "google-generative-ai");
 });
 
 // Keeps the helper types honest: a turn id is not an item id.

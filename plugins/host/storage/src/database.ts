@@ -3,7 +3,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { SokamiError } from "@sokami/contracts";
+import { isSokamiError, SokamiError } from "@sokami/contracts";
 
 /** How long a statement waits for a lock held by another connection. Only other programs can hold one. */
 export const BUSY_TIMEOUT_MS = 1000;
@@ -62,7 +62,7 @@ export function openDatabase(directory: string, now: () => number): DatabaseSync
   } catch (error) {
     // No checkpoint: the file is left as it was found.
     db.close();
-    if (error instanceof SokamiError) throw error;
+    if (isSokamiError(error)) throw error;
     throw openFailed(path, error);
   }
   return db;

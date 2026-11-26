@@ -6,8 +6,11 @@ import type { JsonObject } from "@sokami/contracts";
 import type { ModelDefaults } from "@sokami/host-models";
 import { ConservativeModelDefaults, type ModelProtocol } from "@sokami/host-models/protocol";
 
-/** A catalogue entry of one of the three protocols. */
+/** A catalogue entry of one of the four protocols. */
 export type CatalogEntry = PiModel<ModelProtocol>;
+
+/** Any built-in pi-ai model entry, regardless of wire protocol (used for protocol-independent capacity specs). */
+export type AnyCatalogEntry = PiModel<string>;
 
 /** The entry that stands for a model, and whether its provider is the one being talked to. */
 export interface CatalogMatch {
@@ -18,6 +21,9 @@ export interface CatalogMatch {
 
 /** Looks up the entry for a protocol, a base URL and an upstream model name. */
 export type FindCatalogEntry = (protocol: ModelProtocol, baseUrl: string, modelId: string) => CatalogMatch | undefined;
+
+/** Looks up protocol-independent model capacity/capability specs for a model id (including gateway prefixes). */
+export type FindModelSpec = (protocol: ModelProtocol, modelId: string) => AnyCatalogEntry | undefined;
 
 /**
  * `compat` keys that describe the model itself and hold whatever provider serves it. Taken from an entry even
@@ -32,7 +38,57 @@ const PROTOCOLS: ReadonlySet<string> = new Set<ModelProtocol>([
   "openai-completions",
   "openai-responses",
   "anthropic-messages",
+  "google-generative-ai",
 ]);
+
+/** Known `pi-ai` compat keys per protocol, used to strip incompatible provider keys on cross-protocol model overrides. */
+const PROTOCOL_COMPAT_KEYS: Record<ModelProtocol, ReadonlySet<string>> = {
+  "openai-completions": new Set([
+    "supportsStore",
+    "supportsDeveloperRole",
+    "supportsReasoningEffort",
+    "reasoningEffortMap",
+    "supportsUsageInStreaming",
+    "maxTokensField",
+    "requiresToolResultName",
+    "requiresAssistantAfterToolResult",
+    "requiresThinkingAsText",
+    "thinkingFormat",
+    "openRouterRouting",
+    "vercelGatewayRouting",
+    "zaiToolStream",
+    "supportsStrictMode",
+    "supportsPromptCacheKey",
+  ]),
+  "openai-responses": new Set([
+    "supportsStore",
+    "supportsStrictMode",
+    "supportsPromptCacheKey",
+    "sendSessionAffinityHeaders",
+  ]),
+  "anthropic-messages": new Set(["forceAdaptiveThinking", "supportsStrictTools", "sendSessionAffinityHeaders"]),
+  "google-generative-ai": new Set(),
+};
+
+const ALL_KNOWN_COMPAT_KEYS: ReadonlySet<string> = new Set(
+  Object.values(PROTOCOL_COMPAT_KEYS).flatMap((keys) => [...keys]),
+);
+
+/** Official first-party providers preferred over third-party gateways on equal-capacity ties. */
+const FIRST_PARTY_PROVIDERS: ReadonlySet<string> = new Set([
+  "openai",
+  "anthropic",
+  "deepseek",
+  "google",
+  "xai",
+  "mistral",
+  "meta",
+  "kimi-coding",
+  "minimax-cn",
+  "zai",
+]);
+
+const VARIANT_SUFFIX = /:(?:free|thinking|nitro|exacto|floor|beta|extended)$/i;
 
 function isCatalogEntry(model: PiModel<string>): model is CatalogEntry {
   return PROTOCOLS.has(model.api);
@@ -43,7 +99,19 @@ function hostOf(url: string): string | undefined {
   return URL.canParse(url) ? new URL(url).host.toLowerCase() : undefined;
 }
 
-/** Every entry of the three protocols by protocol and model name, in the order of `getBuiltinProviders()`. */
+/**
+ * Normalizes a gateway model ID to its bare canonical model name: strips leading vendor path segments
+ * (`openai/gpt-5.4` -> `gpt-5.4`, `accounts/fireworks/models/deepseek-r1` -> `deepseek-r1`) and trailing
+ * gateway variant tags (`:free`, `:thinking`, etc.), and lowercases.
+ */
+export function bareModelId(modelId: string): string {
+  const trimmed = modelId.trim();
+  const slash = trimmed.lastIndexOf("/");
+  const withoutVendor = slash === -1 ? trimmed : trimmed.slice(slash + 1);
+  return withoutVendor.replace(VARIANT_SUFFIX, "").toLowerCase();
+}
+
+/** Every entry of the four protocols by protocol and model name, in the order of `getBuiltinProviders()`. */
 export function readCatalog(): Map<string, CatalogEntry[]> {
   const table = new Map<string, CatalogEntry[]>();
   for (const provider of getBuiltinProviders()) {
@@ -58,15 +126,88 @@ export function readCatalog(): Map<string, CatalogEntry[]> {
   return table;
 }
 
+/**
+ * Picks the best capacity/capability spec among candidate entries for the same logical model:
+ * larger context window wins (avoids stale gateway caps like 128k on 400k/1M models), then larger output limit,
+ * then matching protocol, then official first-party provider.
+ */
+function pickBestSpec(
+  candidates: readonly AnyCatalogEntry[],
+  preferredProtocol: ModelProtocol,
+): AnyCatalogEntry | undefined {
+  let best: AnyCatalogEntry | undefined;
+  for (const candidate of candidates) {
+    if (best === undefined) {
+      best = candidate;
+      continue;
+    }
+    if (candidate.contextWindow !== best.contextWindow) {
+      if (candidate.contextWindow > best.contextWindow) best = candidate;
+      continue;
+    }
+    if (candidate.maxTokens !== best.maxTokens) {
+      if (candidate.maxTokens > best.maxTokens) best = candidate;
+      continue;
+    }
+    const candidateSameApi = candidate.api === preferredProtocol ? 1 : 0;
+    const bestSameApi = best.api === preferredProtocol ? 1 : 0;
+    if (candidateSameApi !== bestSameApi) {
+      if (candidateSameApi > bestSameApi) best = candidate;
+      continue;
+    }
+    const candidateOfficial = FIRST_PARTY_PROVIDERS.has(candidate.provider) ? 1 : 0;
+    const bestOfficial = FIRST_PARTY_PROVIDERS.has(best.provider) ? 1 : 0;
+    if (candidateOfficial > bestOfficial) best = candidate;
+  }
+  return best;
+}
+
+/** Builds a cross-protocol, vendor-prefix-tolerant spec lookup over all built-in pi-ai models. */
+export function createModelSpecLookup(entries?: readonly AnyCatalogEntry[]): FindModelSpec {
+  const exact = new Map<string, AnyCatalogEntry[]>();
+  const bare = new Map<string, AnyCatalogEntry[]>();
+  const add = (map: Map<string, AnyCatalogEntry[]>, key: string, item: AnyCatalogEntry): void => {
+    const list = map.get(key);
+    if (list === undefined) map.set(key, [item]);
+    else list.push(item);
+  };
+  const all = entries ?? getBuiltinProviders().flatMap((provider) => getBuiltinModels(provider));
+  for (const item of all) {
+    add(exact, item.id.toLowerCase(), item);
+    add(bare, bareModelId(item.id), item);
+  }
+  return (protocol, modelId) => {
+    const exactKey = modelId.trim().toLowerCase();
+    const byExact = exact.get(exactKey);
+    if (byExact !== undefined && byExact.length > 0) return pickBestSpec(byExact, protocol);
+    const bareKey = bareModelId(modelId);
+    if (bareKey === "") return undefined;
+    const byBare = bare.get(bareKey);
+    return byBare === undefined || byBare.length === 0 ? undefined : pickBestSpec(byBare, protocol);
+  };
+}
+
 /** Makes the lookup over a table: an entry on the provider's host first, else the first of the same name. */
 export function createCatalogLookup(table: ReadonlyMap<string, readonly CatalogEntry[]>): FindCatalogEntry {
+  const byBareProtocol = new Map<string, CatalogEntry[]>();
+  for (const entries of table.values()) {
+    for (const item of entries) {
+      const key = `${item.api}\n${bareModelId(item.id)}`;
+      const list = byBareProtocol.get(key);
+      if (list === undefined) byBareProtocol.set(key, [item]);
+      else list.push(item);
+    }
+  }
   return (protocol, baseUrl, modelId) => {
     const candidates = table.get(`${protocol}\n${modelId}`);
-    const first = candidates?.[0];
-    if (candidates === undefined || first === undefined) return undefined;
-    const host = hostOf(baseUrl);
-    const onHost = host === undefined ? undefined : candidates.find((entry) => hostOf(entry.baseUrl) === host);
-    return onHost === undefined ? { entry: first, kind: "name" } : { entry: onHost, kind: "host" };
+    if (candidates !== undefined && candidates[0] !== undefined) {
+      const host = hostOf(baseUrl);
+      const onHost = host === undefined ? undefined : candidates.find((entry) => hostOf(entry.baseUrl) === host);
+      return onHost === undefined ? { entry: candidates[0], kind: "name" } : { entry: onHost, kind: "host" };
+    }
+    const bareCandidates = byBareProtocol.get(`${protocol}\n${bareModelId(modelId)}`);
+    const firstBare = bareCandidates?.[0];
+    return firstBare === undefined ? undefined : { entry: firstBare, kind: "name" };
   };
 }
 
@@ -93,12 +234,43 @@ export function baseCompat(match: CatalogMatch | undefined): Record<string, unkn
   return intrinsic;
 }
 
-/** The base `compat` with the provider's own on top, key by key at the first level. `undefined` when both are empty. */
+/**
+ * Strips known protocol-exclusive keys from a provider's `compat` object when a model overrides `protocol`
+ * to a different wire protocol. Unknown/custom keys and same-protocol keys pass through unchanged.
+ */
+export function filterCompatForProtocol(
+  providerCompat: JsonObject | null,
+  targetProtocol: ModelProtocol | undefined,
+  sourceProtocol: ModelProtocol | undefined,
+): Record<string, unknown> {
+  if (providerCompat === null) return {};
+  if (targetProtocol === undefined || sourceProtocol === undefined || sourceProtocol === targetProtocol) {
+    return { ...providerCompat };
+  }
+  const allowed = PROTOCOL_COMPAT_KEYS[targetProtocol];
+  const filtered: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(providerCompat)) {
+    if (ALL_KNOWN_COMPAT_KEYS.has(key) && !allowed.has(key)) continue;
+    filtered[key] = value;
+  }
+  return filtered;
+}
+
+/**
+ * Merges catalogue `compat`, protocol-isolated provider `compat`, and model-level `compat` override,
+ * key by key at the first level. Returns `undefined` when empty.
+ */
 export function mergeCompat(
   match: CatalogMatch | undefined,
   own: JsonObject | null,
+  options?: {
+    targetProtocol?: ModelProtocol;
+    sourceProtocol?: ModelProtocol;
+    modelCompat?: JsonObject | null;
+  },
 ): Record<string, unknown> | undefined {
-  const merged = { ...baseCompat(match), ...own };
+  const providerCompat = filterCompatForProtocol(own, options?.targetProtocol, options?.sourceProtocol);
+  const merged = { ...baseCompat(match), ...providerCompat, ...options?.modelCompat };
   return Object.keys(merged).length === 0 ? undefined : merged;
 }
 
@@ -110,17 +282,8 @@ export function nativeLevel(match: CatalogMatch | undefined, level: string): str
   return typeof value === "string" ? value : undefined;
 }
 
-/** The capacity, thinking levels and input kinds of a model: the entry's, or conservative defaults. */
-export function describeFromCatalog(match: CatalogMatch | undefined): ModelDefaults {
-  if (match === undefined) {
-    return {
-      contextWindow: ConservativeModelDefaults.contextWindow,
-      maxOutputTokens: ConservativeModelDefaults.maxOutputTokens,
-      reasoningLevels: [...ConservativeModelDefaults.reasoningLevels],
-      input: [...ConservativeModelDefaults.input],
-    };
-  }
-  const { entry } = match;
+/** Converts a single built-in entry to Sokami `ModelDefaults`. */
+export function describeEntry(entry: AnyCatalogEntry): ModelDefaults {
   const reasoningLevels: ModelDefaults["reasoningLevels"] = [];
   for (const level of getSupportedThinkingLevels(entry)) {
     if (level !== "off") reasoningLevels.push(level);
@@ -134,4 +297,17 @@ export function describeFromCatalog(match: CatalogMatch | undefined): ModelDefau
     reasoningLevels,
     input,
   };
+}
+
+/** The capacity, thinking levels and input kinds of a model: the entry's, or conservative defaults. */
+export function describeFromCatalog(match: CatalogMatch | undefined): ModelDefaults {
+  if (match === undefined) {
+    return {
+      contextWindow: ConservativeModelDefaults.contextWindow,
+      maxOutputTokens: ConservativeModelDefaults.maxOutputTokens,
+      reasoningLevels: [...ConservativeModelDefaults.reasoningLevels],
+      input: [...ConservativeModelDefaults.input],
+    };
+  }
+  return describeEntry(match.entry);
 }

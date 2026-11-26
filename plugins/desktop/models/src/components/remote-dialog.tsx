@@ -1,7 +1,7 @@
 // The "fetch from the service" dialog: the provider's own list of models, searched, ticked and added in one go.
 
 import type { Translate } from "@sokami/desktop-i18n";
-import type { RemoteModel } from "@sokami/host-models/protocol";
+import type { ModelProtocol, RemoteModel } from "@sokami/host-models/protocol";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { Combobox, ComboboxInput, ComboboxItem, ComboboxList } from "@sokami/ui-desktop/components/combobox";
@@ -14,12 +14,20 @@ import {
   DialogTitle,
 } from "@sokami/ui-desktop/components/dialog";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
+import { Switch } from "@sokami/ui-desktop/components/switch";
 import { Details } from "@sokami/ui-desktop/composed/details";
 import { CircleAlert } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { useEffect, useId, useRef } from "react";
 import type { PageHandlers } from "../entries.ts";
 import { formatCapacity } from "../format.ts";
-import { deselectVisible, isAdded, pendingSelection, selectVisible, visibleRemote } from "../remote.ts";
+import {
+  deselectVisible,
+  effectiveRemoteProtocols,
+  isAdded,
+  pendingSelection,
+  selectVisible,
+  visibleRemote,
+} from "../remote.ts";
 import { focusKey, type RemoteDialog } from "../view-store.ts";
 import { NoticeText } from "./notice.tsx";
 import { RequestButton } from "./request-button.tsx";
@@ -29,14 +37,16 @@ const CLOSE_BUTTON = "[data-remote-close]";
 
 interface ReadyBodyProps {
   dialog: RemoteDialog;
+  providerProtocol: ModelProtocol;
   models: readonly RemoteModel[];
   t: Translate;
   handlers: PageHandlers;
 }
 
 /** The list once the service has answered. Mounted when it arrives: the search box takes the focus then. */
-function ReadyBody({ dialog, models, t, handlers }: ReadyBodyProps) {
+function ReadyBody({ dialog, providerProtocol, models, t, handlers }: ReadyBodyProps) {
   const search = useRef<HTMLInputElement>(null);
+  const autoMatchId = useId();
   // Focus is the browser's: taken once, when the list appears in place of the spinner.
   useEffect(() => {
     search.current?.focus();
@@ -82,28 +92,46 @@ function ReadyBody({ dialog, models, t, handlers }: ReadyBodyProps) {
         showTrigger={false}
         placeholder={t("models.remote.search")}
         aria-label={t("models.remote.search")}
+        autoCorrect="off"
+        autoCapitalize="none"
         spellCheck={false}
       />
-      <div className="flex items-center gap-1">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span className="min-w-0 flex-1 text-xs text-muted-foreground" aria-live="polite">
           {t("models.remote.selected", { count: pending.length })}
         </span>
-        <Button
-          variant="ghost"
-          size="xs"
-          disabled={adding}
-          onClick={() => handlers.onChangeRemote({ selected: selectVisible(dialog.selected, visible, dialog.added) })}
-        >
-          {t("models.remote.selectAll")}
-        </Button>
-        <Button
-          variant="ghost"
-          size="xs"
-          disabled={adding}
-          onClick={() => handlers.onChangeRemote({ selected: deselectVisible(dialog.selected, visible, dialog.added) })}
-        >
-          {t("models.remote.selectNone")}
-        </Button>
+        <div className="flex items-center gap-1.5">
+          <Switch
+            id={autoMatchId}
+            size="sm"
+            checked={dialog.autoMatchProtocol}
+            disabled={adding}
+            onCheckedChange={(checked) => handlers.onChangeRemote({ autoMatchProtocol: checked })}
+          />
+          <label htmlFor={autoMatchId} className="cursor-default text-xs text-muted-foreground">
+            {t("models.remote.autoMatchProtocol")}
+          </label>
+        </div>
+        <div className="flex items-center gap-1">
+          <Button
+            variant="ghost"
+            size="xs"
+            disabled={adding}
+            onClick={() => handlers.onChangeRemote({ selected: selectVisible(dialog.selected, visible, dialog.added) })}
+          >
+            {t("models.remote.selectAll")}
+          </Button>
+          <Button
+            variant="ghost"
+            size="xs"
+            disabled={adding}
+            onClick={() =>
+              handlers.onChangeRemote({ selected: deselectVisible(dialog.selected, visible, dialog.added) })
+            }
+          >
+            {t("models.remote.selectNone")}
+          </Button>
+        </div>
       </div>
       {/* The scroll container is this element: the list's own hides its scroll bar. */}
       <div className="max-h-90 min-h-16 flex-1 overflow-y-auto rounded-lg border">
@@ -116,6 +144,9 @@ function ReadyBody({ dialog, models, t, handlers }: ReadyBodyProps) {
             if (model === undefined) return null;
             const added = isAdded(model, dialog.added);
             const failed = !added && modelId in dialog.failed;
+            const matchedBadges = added
+              ? []
+              : effectiveRemoteProtocols(model, providerProtocol, dialog.autoMatchProtocol).badges;
             return (
               <ComboboxItem
                 key={modelId}
@@ -138,6 +169,15 @@ function ReadyBody({ dialog, models, t, handlers }: ReadyBodyProps) {
                     })}
                   </span>
                 </span>
+                {matchedBadges.length === 0 ? null : (
+                  <span className="flex shrink-0 flex-wrap items-center gap-1">
+                    {matchedBadges.map((protocol) => (
+                      <Badge key={protocol} variant="outline" className="shrink-0 font-normal">
+                        {t(`models.protocol.short.${protocol}`)}
+                      </Badge>
+                    ))}
+                  </span>
+                )}
                 {added ? <Badge variant="secondary">{t("models.remote.added")}</Badge> : null}
                 {failed ? (
                   <span className="flex shrink-0 items-center gap-1 text-xs text-destructive">
@@ -167,13 +207,21 @@ export interface RemoteDialogViewProps {
   dialog: RemoteDialog;
   /** The name of the provider the models come from. */
   providerName: string;
+  providerProtocol: ModelProtocol;
   connected: boolean;
   t: Translate;
   handlers: PageHandlers;
 }
 
 /** Mounted for one opening of the dialog. While models are being added it cannot be closed, only stopped. */
-export function RemoteDialogView({ dialog, providerName, connected, t, handlers }: RemoteDialogViewProps) {
+export function RemoteDialogView({
+  dialog,
+  providerName,
+  providerProtocol,
+  connected,
+  t,
+  handlers,
+}: RemoteDialogViewProps) {
   const { phase } = dialog;
   const adding = dialog.adding;
   const reason = connected ? null : t("models.common.disconnected");
@@ -221,7 +269,13 @@ export function RemoteDialogView({ dialog, providerName, connected, t, handlers 
             </div>
           </div>
         ) : listed ? (
-          <ReadyBody dialog={dialog} models={phase.models} t={t} handlers={handlers} />
+          <ReadyBody
+            dialog={dialog}
+            providerProtocol={providerProtocol}
+            models={phase.models}
+            t={t}
+            handlers={handlers}
+          />
         ) : (
           <p className="py-4 text-sm text-muted-foreground">{t("models.remote.empty")}</p>
         )}

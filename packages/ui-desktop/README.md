@@ -3,7 +3,7 @@
 `@sokami/ui-desktop` 是桌面的视觉系统：主题样式表（明暗两套语义令牌）、`cn()`、基础组件、几个组合组件和 `toast`。它是库，不是插件：没有 `apply`，不进组合，不接触 `ctx`。
 
 - 使用者：`apps/desktop` 的渲染入口（引入样式表、画启动视图）和全部桌面 GUI 插件。插件怎样使用它见[桌面插件规则](../../plugins/desktop/AGENTS.md)与[代码规范的样式一节](../../docs/conventions.md#样式)。
-- 依赖：`react`、`react-dom`、`@base-ui/react`、`@shadcn/react`（只有对话滚动容器用到）、`class-variance-authority`、`cn`、`lucide-react`、`sonner`；构建时需要 `tailwindcss`、`tw-animate-css`、`shadcn`（命令行工具，同时提供 `shadcn/tailwind.css`）。不依赖任何 `@sokami/*` 包。
+- 依赖：`react`、`@base-ui/react`、`@shadcn/react`（只有对话滚动容器用到）、`class-variance-authority`、`cn`、`lucide-react`、`sonner`；构建时需要 `tailwindcss`、`tw-animate-css`、`shadcn`（命令行工具，同时提供 `shadcn/tailwind.css`）。不依赖任何 `@sokami/*` 包。
 - 本文写什么：令牌的名字与取值、什么场合用哪个组件、Sokami 对组件库的源码改了什么。组件库自己的默认 props 不重抄（[组件库与规范的分工](../../docs/design/README.md#组件库与规范的分工)）；各平台一致的交互规则在[交互](../../docs/design/interaction.md)；一块界面的规格在拥有它的桌面插件的 README。
 
 本文的事实有三种来源，行文里分开写。“探针实测”是界面栈探针实际运行得到的结果，记录在[桌面界面技术栈](../../.agents/notes/implemented/architecture/2026-11-16-desktop-ui-stack.md)的“验证”一节。“读源码”是只读了生成代码或依赖的源码、没有运行。其余是设计上的决定。颜色、字号、圆角、阴影的取值是设计初值：令牌的名字和角色固定，取值在真实界面上看过才算定下来，规则见[规范怎么用](../../docs/design/README.md#规范怎么用)。
@@ -22,6 +22,7 @@ packages/ui-desktop/
     composed/                Sokami 自己写的组合组件
       details.tsx
       row-error.tsx
+      setting-row.tsx
       ui-provider.tsx
     hooks/use-lasting.ts     一件事持续够久了没有：等待超过 300ms 才显示进度
     hooks/use-root-dark.ts   读根元素有没有 .dark 类
@@ -82,37 +83,38 @@ packages/ui-desktop/
 
 | 令牌 | 浅色 | 深色 | 用途 |
 |---|---|---|---|
-| `--background` | `#ffffff` | `#181818` | 主区的底色 |
-| `--foreground` | `#1a1a1a` | `#ededed` | 主要文字：正文、标题、当前项 |
-| `--card` | `#f5f5f5` | `#212121` | 卡片、输入区、用户消息气泡、代码块 |
-| `--card-foreground` | `#1a1a1a` | `#ededed` | 卡片上的文字 |
-| `--popover` | `#ffffff` | `#282828` | 菜单、弹出层、对话框、toast |
-| `--popover-foreground` | `#1a1a1a` | `#ededed` | 浮层上的文字 |
-| `--primary` | `#1a1a1a` | `#ededed` | 主操作按钮的填充，是反色表面，不是彩色 |
-| `--primary-foreground` | `#ffffff` | `#181818` | 主操作按钮上的文字 |
-| `--secondary` | `rgb(0 0 0 / 8%)` | `rgb(255 255 255 / 9%)` | 次要按钮的填充 |
-| `--secondary-foreground` | `#1a1a1a` | `#ededed` | 次要按钮上的文字 |
-| `--muted` | `rgb(0 0 0 / 5%)` | `rgb(255 255 255 / 6%)` | 悬停的填充；弱底色（行内代码、头像、分段控件的外框） |
-| `--muted-foreground` | `rgb(0 0 0 / 58%)` | `rgb(255 255 255 / 56%)` | 说明、时间、占位文字 |
-| `--accent` | `rgb(0 0 0 / 8%)` | `rgb(255 255 255 / 9%)` | 持续的选中、菜单里的高亮项 |
-| `--accent-foreground` | `#1a1a1a` | `#ededed` | 选中项、高亮项上的文字 |
+| `--background` | `#ffffff` | `#111113` | 主区的底色 |
+| `--foreground` | `#18181b` | `#f2f2f3` | 主要文字：正文、标题、当前项 |
+| `--card` | `#f9f9fa` | `#18181b` | 卡片、输入区、用户消息气泡、代码块 |
+| `--card-foreground` | `#18181b` | `#f2f2f3` | 卡片上的文字 |
+| `--popover` | `#ffffff` | `#1e1e22` | 菜单、弹出层、对话框、toast |
+| `--popover-foreground` | `#18181b` | `#f2f2f3` | 浮层上的文字 |
+| `--primary` | `#18181b` | `#f4f4f5` | 主操作按钮的填充，是反色表面，不是彩色 |
+| `--primary-foreground` | `#ffffff` | `#111113` | 主操作按钮上的文字 |
+| `--secondary` | `rgb(0 0 0 / 6%)` | `rgb(255 255 255 / 8%)` | 次要按钮的填充 |
+| `--secondary-foreground` | `#18181b` | `#f2f2f3` | 次要按钮上的文字 |
+| `--muted` | `rgb(0 0 0 / 4%)` | `rgb(255 255 255 / 5%)` | 悬停的填充；弱底色（行内代码、头像、分段控件的外框） |
+| `--muted-foreground` | `rgb(0 0 0 / 54%)` | `rgb(255 255 255 / 54%)` | 说明、时间、占位文字 |
+| `--accent` | `rgb(0 0 0 / 7%)` | `rgb(255 255 255 / 8%)` | 持续的选中、菜单里的高亮项 |
+| `--accent-foreground` | `#18181b` | `#f2f2f3` | 选中项、高亮项上的文字 |
 | `--destructive` | `#b13428` | `#e88a8a` | 错误、失败、删除 |
-| `--border` | `rgb(0 0 0 / 12%)` | `rgb(255 255 255 / 10%)` | 分隔线、卡片与浮层的描边 |
-| `--input` | `rgb(0 0 0 / 22%)` | `rgb(255 255 255 / 18%)` | 控件的描边：输入框、选择器、描边按钮、未选中的开关 |
+| `--border` | `rgb(0 0 0 / 9%)` | `rgb(255 255 255 / 9%)` | 分隔线、卡片与浮层的描边 |
+| `--input` | `rgb(0 0 0 / 16%)` | `rgb(255 255 255 / 14%)` | 控件的描边：输入框、选择器、描边按钮、未选中的开关 |
 | `--ring` | `#0b62d6` | `#7ab7ff` | 键盘焦点环 |
-| `--sidebar` | `#f3f3f3` | `#111111` | 标题栏与侧栏的底色，也是窗口的底色和标题栏按钮区的底色 |
-| `--sidebar-foreground` | `#1a1a1a` | `#ededed` | 标题栏与侧栏上的文字，也是标题栏按钮区的符号色 |
-| `--sidebar-accent` | `rgb(0 0 0 / 8%)` | `rgb(255 255 255 / 9%)` | 侧栏里选中的行 |
-| `--sidebar-accent-foreground` | `#1a1a1a` | `#ededed` | 侧栏里选中行的文字 |
-| `--sidebar-border` | `rgb(0 0 0 / 12%)` | `rgb(255 255 255 / 10%)` | 侧栏与主区之间的分隔线 |
+| `--sidebar` | `#f6f6f7` | `#0c0c0d` | 标题栏与侧栏的底色，也是窗口的底色和标题栏按钮区的底色 |
+| `--sidebar-foreground` | `#18181b` | `#ededef` | 标题栏与侧栏上的文字，也是标题栏按钮区的符号色 |
+| `--sidebar-accent` | `rgb(0 0 0 / 6%)` | `rgb(255 255 255 / 8%)` | 侧栏里选中的行 |
+| `--sidebar-accent-foreground` | `#18181b` | `#f2f2f3` | 侧栏里选中行的文字 |
+| `--sidebar-border` | `rgb(0 0 0 / 8%)` | `rgb(255 255 255 / 8%)` | 侧栏与主区之间的分隔线 |
 | `--success` | `#1a7f3c` | `#73bd8b` | 成功、已连接、代码新增 |
 | `--warning` | `#8a5a00` | `#d7b07a` | 警告、需要注意 |
 | `--link` | `#0b62d6` | `#7ab7ff` | 链接 |
 
 规则：
 
-- 标题栏按钮区（系统画的最小化、最大化、关闭）用两个令牌：`--sidebar` 是底色，`--sidebar-foreground` 是符号色。浅色下是 `#f3f3f3` 与 `#1a1a1a`，深色下是 `#111111` 与 `#ededed`。`--sidebar-foreground` 与主要文字色 `--foreground` 取值相同。
-- 这两个令牌必须是不透明的颜色，在 `theme.css` 里写成六位小写的 `#rrggbb`，不写 `oklch()`，不带透明度：主进程读不到 CSS 变量，只接受 `#rrggbb`。桌面 [`theme`](../../plugins/desktop/theme/README.md) 读这两个令牌、换算成 `#rrggbb` 交给主进程；[`apps/desktop`](../../apps/desktop/README.md) 的 `WINDOW_COLORS` 是同两个令牌在明暗下的副本，`light` 是 `{ background: "#f3f3f3", symbol: "#1a1a1a" }`，`dark` 是 `{ background: "#111111", symbol: "#ededed" }`。
+- `:root` 声明 `color-scheme: light`，`.dark` 声明 `color-scheme: dark`，页面 `<head>` 声明 `<meta name="color-scheme" content="light dark">`；`@layer base` 统一设置细滚动条（`scrollbar-width: thin` 与 `scrollbar-color`）。
+- 标题栏按钮区（系统画的最小化、最大化、关闭）用两个令牌：`--sidebar` 是底色，`--sidebar-foreground` 是符号色。浅色下是 `#f6f6f7` 与 `#18181b`，深色下是 `#0c0c0d` 与 `#ededef`。
+- 这两个令牌必须是不透明的颜色，在 `theme.css` 里写成六位小写的 `#rrggbb`，不写 `oklch()`，不带透明度：主进程读不到 CSS 变量，只接受 `#rrggbb`。桌面 [`theme`](../../plugins/desktop/theme/README.md) 读这两个令牌、换算成 `#rrggbb` 交给主进程；[`apps/desktop`](../../apps/desktop/README.md) 的 `WINDOW_COLORS` 是同两个令牌在明暗下的副本，`light` 是 `{ background: "#f6f6f7", symbol: "#18181b" }`，`dark` 是 `{ background: "#0c0c0d", symbol: "#ededef" }`。
 - 核对副本时读源文件 `src/styles/theme.css`，不读构建产物：压缩器会把 `#111111` 缩成 `#111`（探针实测）。
 - 四层表面（`--sidebar`、`--background`、`--card`、`--popover`）在深色下逐层变亮，层次靠明度差表达。浅色下 `--popover` 与 `--background` 同为白色，靠阴影和描边区分。
 - `--muted`、`--accent`、`--secondary`、`--border`、`--input`、`--muted-foreground` 是墨色（浅色下黑、深色下白）加透明度，叠在任何一层表面上都保持同样的相对层级。它们是半透明的，盖不住下面的内容：要挡住下层内容的元素（吸顶的标题、浮层）用四层表面之一作底色。
@@ -340,7 +342,7 @@ toast 在所有层之上：Sonner 自带的样式给容器 `z-index: 999999999`�
 
 下面各条除了注明的以外都是探针实测：
 
-- Tailwind 4 的 Vite 插件不按模块依赖图扫描，只扫入口 CSS 所在工程的目录加上 `@source` 指到的路径。workspace 里的其他包必须用 `@source` 指出，否则它们用到的类不会生成。
+- Tailwind 4 的 Vite 插件不按模块依赖图扫描，只扫入口 CSS 所在项目的目录加上 `@source` 指到的路径。workspace 里的其他包必须用 `@source` 指出，否则它们用到的类不会生成。
 - `@source` 的路径相对写这条指令的那个 CSS 文件。所以本包在 `theme.css` 里用 `@source "../"` 声明自己的 `src/`，应用入口不需要知道本包的内部目录。入口到 `plugins/desktop` 是四级 `../`（探针的入口在 `apps/desktop/src/` 下，是三级；这里多一级 `renderer/`，没有另测）。
 - `@source` 写普通目录，或者把通配一直写到文件。写成以目录结尾的通配（`plugins/desktop/*/src`）不报错、不警告、什么也扫不到。
 - 不写 `@import "tailwindcss" source("<仓库根>")`：它会把 `docs/`、`.agents/` 里的词也当成类名来源。
@@ -374,7 +376,7 @@ toast 在所有层之上：Sonner 自带的样式给容器 `z-index: 999999999`�
 | `button` | 一切按钮。变体：`default`（一个视图里最主要的操作，最多一个）、`outline`、`secondary`（普通操作）、`ghost`（工具栏、与内容并排的操作）、`destructive`（删除等不可恢复的操作）、`link`。尺寸：`default` 32px、`sm` 28px、`xs` 24px、`lg` 36px；只有图标的正方形 `icon` 32px、`icon-sm` 28px、`icon-xs` 24px、`icon-lg` 36px | `disabled` 加 `focusableWhenDisabled` 由本包处理，不交给 Base UI（[控件状态的样式](#控件状态的样式)）。只有图标的按钮由调用方给 `aria-label` 并包一层 Tooltip |
 | `input` | 单行文本 | 无 |
 | `textarea` | 多行文本；设置里的等宽原文加 `font-mono text-code` | 无 |
-| `input-group` | 带前置图标或后置操作的输入框（显示与隐藏密钥、清除） | 禁用的样式（`opacity-50` 与填充）只在输入控件本身被禁用时出现。生成的写法是组里有任何被禁用的元素就整组变暗：输入框为空时“显示”按钮不可用，可以输入的 API Key 一格看起来就像被禁用了 |
+| `input-group` | 带前置图标、后置操作或上下扩展栏的输入组合（对话输入区卡片、设置搜索栏、API Key 显隐） | 禁用样式只在输入控件本身被禁用时出现；点 addon 空白处同时兼容聚焦 `input` 与 `textarea` |
 | `field` | 表单字段的外壳：标签在上、说明在下、错误替换说明的位置（`FieldError`）。必填不用星号，选填在标签后标明 | 无 |
 | `label` | 不在 `field` 里的单个标签 | 无 |
 | `select` | 选项不超过 20 个的下拉选择。字段的标签只给触发器命名；列表的名称由调用方传给 `SelectContent`：`aria-labelledby` 指向那个标签，没有可见标签时传 `aria-label` | `SelectContent` 的 `aria-label` 与 `aria-labelledby` 交给里面的列表（`role="listbox"`）。生成的写法把它们留在弹出层上，弹出层在有列表时是 `role="presentation"`，列表就没有可访问名称 |
@@ -385,7 +387,7 @@ toast 在所有层之上：Sonner 自带的样式给容器 `z-index: 999999999`�
 | `context-menu` | 右键菜单。里面的每一项在别处也有入口 | 无 |
 | `popover` | 不挡住其余界面的小浮层 | 无 |
 | `tooltip` | 悬停或键盘聚焦时的简短说明，只放文字和键位提示，不承载必要信息 | 延迟由 `UiProvider` 统一给 500ms |
-| `dialog` | 带表单的模态对话框 | 弹出层带 `data-sokami-modal`；遮罩改色并加 `no-drag`；`DialogContent` 的 `showCloseButton` 默认改为 `false`，为 `true` 时必须传 `closeLabel`；`DialogFooter` 的 `showCloseButton` 删掉（[模态与键盘](#模态与键盘)） |
+| `dialog` | 模态对话框（含设置弹窗、添加/编辑模型、远端模型获取） | 弹出层带 `data-sokami-modal` 与 `overscroll-contain`；遮罩改色并加 `no-drag` 与 `overscroll-contain`；`DialogContent` 的 `showCloseButton` 默认改为 `false`，为 `true` 时必须传 `closeLabel`；`DialogFooter` 的 `showCloseButton` 删掉（[模态与键盘](#模态与键盘)） |
 | `alert-dialog` | 破坏性操作的确认。确认按钮写具体的动作，默认焦点在取消上 | 弹出层带 `data-sokami-modal`；遮罩同 `dialog` |
 | `alert` | 内容区里的提示条。变体：`default`（中性的说明、进行中）、`destructive`（错误）、`warning`（警告）。左侧图标、正文，可以放操作和 [`Details`](#details) | 新增 `warning` 变体。根元素自带 `role="alert"`；不是错误的提示由调用方传 `role="status"` 覆盖 |
 | `card` | 贴在页面上的内容容器，没有阴影 | 无 |
@@ -397,6 +399,10 @@ toast 在所有层之上：Sonner 自带的样式给容器 `z-index: 999999999`�
 | `item` | 设置行这类“标题加说明加行尾控件”的行 | 无 |
 | `scroll-area` | 自己画滚动条的滚动区域：滚动条盖在内容上，不占布局宽度 | 无 |
 | `collapsible` | 展开与折叠 | 无 |
+| `breadcrumb` | 路径面包屑（设置弹窗顶栏、会话标题栏） | 移除写死的英文 `aria-label="breadcrumb"` 与 `"More"`，由调用方传本地化文本；`BreadcrumbPage` 去掉无焦点的 `role="link"` |
+| `message` | 对话流中的消息容器（`Message`、`MessageContent`） | 无 |
+| `bubble` | 对话气泡（用户消息气泡） | 删掉 `dark:` 覆盖，新增使用 `--card` 的 `card` 变体 |
+| `marker` | 对话时间线分隔标记（分叉边界） | 无 |
 | `message-scroller` | 对话记录的滚动容器，由桌面 `conversation` 使用 | `MessageScrollerViewport` 的 `aria-label` 改为必填；`MessageScrollerButton` 里写死的 `Scroll to end`、`Scroll to start` 改成必填的 prop `label` |
 | `sonner` | 全应用唯一的 toast 容器 | 见 [toast](#toast) |
 

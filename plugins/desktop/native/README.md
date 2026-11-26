@@ -38,9 +38,13 @@ export interface NativeBridge {
   shell: {
     openExternal(url: string): Promise<void>;
     showItemInFolder(path: string): Promise<void>;
-    openFolder(which: "data" | "logs"): Promise<void>;
+    openFolder(which: "root" | "data" | "logs"): Promise<void>;
   };
-  paths(): Promise<{ data: string; logs: string }>;
+  storage: {
+    inspectTarget(target: string): Promise<HomeTargetInspection>;
+    changeHome(options: ChangeHomeOptions): Promise<boolean>;   // 取消原生确认框时是 false
+  };
+  paths(): Promise<NativePaths>;
 }
 
 export const name = "native";
@@ -81,7 +85,8 @@ export interface NativeService {
   readonly theme: NativeBridge["theme"];
   readonly dialog: NativeBridge["dialog"];
   readonly shell: NativeBridge["shell"];
-  paths(): Promise<{ data: string; logs: string }>;
+  readonly storage: NativeBridge["storage"];
+  paths(): Promise<NativePaths>;
 }
 
 declare module "@deepseek-ai/cordis" {
@@ -107,8 +112,10 @@ declare module "@deepseek-ai/cordis" {
 | `dialog.pickFolder({ title })` | 打开系统的选择文件夹对话框，`title` 是对话框标题 | 选定的绝对路径；用户取消时是 `null` |
 | `shell.openExternal(url)` | 用系统浏览器打开一个 `http:` 或 `https:` 地址 | 无 |
 | `shell.showItemInFolder(path)` | 在系统的文件管理器里显示一个绝对路径 | 无 |
-| `shell.openFolder(which)` | 打开数据文件夹（`"data"`）或日志文件夹（`"logs"`） | 无 |
-| `paths()` | 取数据目录与日志目录的路径，关于页显示用 | `{ data, logs }` |
+| `shell.openFolder(which)` | 打开根目录（`"root"`）、数据文件夹（`"data"`）或日志文件夹（`"logs"`） | 无 |
+| `storage.inspectTarget(target)` | 检查候选数据根目录是否合法并给出目录内容状态与推荐模式 | `HomeTargetInspection` |
+| `storage.changeHome(options)` | 由主进程弹系统原生确认框后，按迁移或切换模式更改数据根目录并重启应用 | `boolean`（用户取消时为 `false`） |
+| `paths()` | 取根目录、数据目录、日志目录及来源，关于页显示用 | `{ root, data, logs, source }` |
 
 除两个 `on…Change` 以外，每个方法都是原样转交：
 

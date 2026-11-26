@@ -11,6 +11,8 @@ import {
   levelOptions,
   onboarding,
   pickerGroups,
+  protocolFor,
+  showsProtocol,
   showsReasoning,
   switchFailure,
   triggerNames,
@@ -25,10 +27,18 @@ function aModel(providerId: ModelProviderId, modelId: string, change: Partial<Mo
     providerId,
     modelId,
     name: modelId,
+    protocol: null,
+    protocols: null,
+    baseUrl: null,
+    fullUrl: false,
     contextWindow: 128000,
     maxOutputTokens: 8192,
     reasoningLevels: [],
+    reasoningOffParam: null,
     input: ["text"],
+    compat: null,
+    authMode: null,
+    promptCache: null,
     revision: "1",
     createdAt: clock,
     updatedAt: clock,
@@ -44,9 +54,13 @@ function aProvider(name: string, models: (id: ModelProviderId) => Model[] = () =
     name,
     protocol: "openai-completions",
     baseUrl: "https://gw.example.com/v1",
-    apiKey: { set: false, hint: null },
+    fullUrl: false,
+    apiKey: { set: false, hint: null, envVar: null, envSet: false, unreadable: false },
+    authMode: "default",
+    promptCache: true,
     headers: {},
     compat: null,
+    proxy: { mode: "inherit" },
     revision: "1",
     createdAt: clock,
     updatedAt: clock,
@@ -135,11 +149,86 @@ test("reasoning: the level a switch keeps, the menu's items, and when the contro
   assert.deepEqual(levelOptions(plain), ["off"]);
 
   assert.equal(showsReasoning({ state: "none" }), false);
-  assert.equal(showsReasoning({ state: "model_missing", reasoning: "high" }), false);
-  assert.equal(showsReasoning({ state: "ok", model: plain, reasoning: "off" }), false);
-  assert.equal(showsReasoning({ state: "ok", model: thinker, reasoning: "off" }), true);
+  assert.equal(showsReasoning({ state: "model_missing", protocol: null, reasoning: "high" }), false);
+  assert.equal(
+    showsReasoning({
+      state: "ok",
+      model: plain,
+      protocol: "openai-completions",
+      supportedProtocols: ["openai-completions"],
+      reasoning: "off",
+    }),
+    false,
+  );
+  assert.equal(
+    showsReasoning({
+      state: "ok",
+      model: thinker,
+      protocol: "openai-completions",
+      supportedProtocols: ["openai-completions"],
+      reasoning: "off",
+    }),
+    true,
+  );
   // A level the model lost: shown, with nothing to choose but "off".
-  assert.equal(showsReasoning({ state: "reasoning_unsupported", model: plain, reasoning: "high" }), true);
+  assert.equal(
+    showsReasoning({
+      state: "reasoning_unsupported",
+      model: plain,
+      protocol: "openai-completions",
+      supportedProtocols: ["openai-completions"],
+      reasoning: "high",
+    }),
+    true,
+  );
+});
+
+test("protocol control: shows only for multi-protocol models or protocol_unsupported, and keeps supported protocol on switch", () => {
+  const id: ModelProviderId = newId("mpr");
+  const single = aModel(id, "single");
+  const multi = aModel(id, "multi", {
+    protocol: "anthropic-messages",
+    protocols: ["openai-completions", "anthropic-messages", "google-generative-ai"],
+  });
+
+  assert.equal(protocolFor(single, "openai-completions", "anthropic-messages"), null);
+  assert.equal(protocolFor(multi, "openai-completions", "google-generative-ai"), "google-generative-ai");
+  assert.equal(protocolFor(multi, "openai-completions", "openai-responses"), "anthropic-messages");
+  assert.equal(protocolFor(multi, "openai-completions", null), "anthropic-messages");
+
+  assert.equal(showsProtocol({ state: "none" }), false);
+  assert.equal(showsProtocol({ state: "model_missing", protocol: "anthropic-messages", reasoning: "off" }), false);
+  assert.equal(
+    showsProtocol({
+      state: "ok",
+      model: single,
+      protocol: "openai-completions",
+      supportedProtocols: ["openai-completions"],
+      reasoning: "off",
+    }),
+    false,
+  );
+  assert.equal(
+    showsProtocol({
+      state: "ok",
+      model: multi,
+      protocol: "anthropic-messages",
+      supportedProtocols: ["openai-completions", "anthropic-messages", "google-generative-ai"],
+      reasoning: "off",
+    }),
+    true,
+  );
+  assert.equal(
+    showsProtocol({
+      state: "protocol_unsupported",
+      model: single,
+      protocol: "anthropic-messages",
+      supportedProtocols: ["openai-completions"],
+      reasoning: "off",
+    }),
+    true,
+  );
+  assert.equal(switchFailure(new Error("boom"), "protocol").kind, "error");
 });
 
 test("a failed switch: the two codes with a sentence of their own, a lost connection, and the rest with details", () => {

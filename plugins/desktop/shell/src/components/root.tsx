@@ -81,6 +81,7 @@ export function ShellRoot({
           )}
         </div>
       </div>
+      {renderSlot("shell.overlay", { narrow })}
       <Toaster top={TOAST_TOP} />
     </UiProvider>
   );

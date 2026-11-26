@@ -14,8 +14,8 @@ import {
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
-import { ChevronDown, TriangleAlert } from "lucide-react";
-import { useRef, useState } from "react";
+import { Brain, ChevronDown, TriangleAlert } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import type { ControlProps } from "../entries.ts";
 import type { Notice } from "../errors.ts";
 import { levelOptions, showsReasoning } from "../picker.ts";
@@ -46,13 +46,22 @@ export function ReasoningControl({ target, t, useConnection, useSelection, onSel
   const busy = useRef<string | null>(null);
   /**
    * The choice took effect: the menu closes without giving the focus back to the trigger, and the text area
-   * takes it once the menu is gone. Stays set until the next opening: whichever of the two happens first.
+   * takes it once the menu is gone. Keyed by place so switching sessions never leaks focus handoff.
    */
-  const handOver = useRef(false);
+  const handOverFor = useRef<string | null>(null);
   const pendingLevel = pending?.place === place ? pending.level : null;
   const slow = useLasting(pendingLevel !== null);
+  const visible = showsReasoning(selection) && selection.state !== "none" && selection.state !== "model_missing";
 
-  if (!showsReasoning(selection) || selection.state === "none" || selection.state === "model_missing") return null;
+  // When recovering from `reasoning_unsupported` hides this control, hand focus back to the composer instead of dropping it to `body`.
+  useEffect(() => {
+    if (!visible && handOverFor.current === place) {
+      handOverFor.current = null;
+      onFocusInput();
+    }
+  }, [visible, place, onFocusInput]);
+
+  if (!visible) return null;
 
   const { model, reasoning } = selection;
   const unsupported = selection.state === "reasoning_unsupported";
@@ -62,7 +71,7 @@ export function ReasoningControl({ target, t, useConnection, useSelection, onSel
     ? t("models.picker.disconnected")
     : unsupported
       ? t("models.level.unsupported", { level: levelName })
-      : null;
+      : t("models.level.label", { level: levelName });
 
   const choose = async (level: ReasoningLevel): Promise<void> => {
     if (busy.current === place) return;
@@ -75,7 +84,20 @@ export function ReasoningControl({ target, t, useConnection, useSelection, onSel
     busy.current = place;
     setPending({ place, level });
     setFailure(null);
-    const failed = await onSelect(target, { modelId: model.id, reasoning: level }, "reasoning");
+    const defaultProtocol =
+      model.protocol !== null && selection.supportedProtocols.includes(model.protocol)
+        ? model.protocol
+        : (selection.supportedProtocols[0] ?? null);
+    // Never echo an unsupported protocol back to `session/setModel`; recover to the model's valid default.
+    const nextProtocol =
+      selection.state === "protocol_unsupported"
+        ? selection.supportedProtocols.length > 1
+          ? defaultProtocol
+          : null
+        : selection.supportedProtocols.length > 1
+          ? selection.protocol
+          : null;
+    const failed = await onSelect(target, { modelId: model.id, protocol: nextProtocol, reasoning: level }, "reasoning");
     if (busy.current === place) busy.current = null;
     if (token !== request.current) return;
     setPending(null);
@@ -84,7 +106,7 @@ export function ReasoningControl({ target, t, useConnection, useSelection, onSel
       return;
     }
     // Taken: the focus goes on to the text area. Disconnected: the trigger says so by itself.
-    if (failed === null) handOver.current = true;
+    if (failed === null) handOverFor.current = place;
     setOpenFor((shown) => (shown === place ? null : shown));
   };
 
@@ -94,32 +116,43 @@ export function ReasoningControl({ target, t, useConnection, useSelection, onSel
       onOpenChange={(next) => {
         if (!next && busy.current === place) return;
         if (next) {
-          handOver.current = false;
+          handOverFor.current = null;
           setFailure(null);
         }
         setOpenFor(next ? place : null);
       }}
       onOpenChangeComplete={(next) => {
         if (next) return;
-        if (handOver.current) onFocusInput();
+        if (handOverFor.current === place) {
+          handOverFor.current = null;
+          onFocusInput();
+        }
       }}
     >
-      <Tooltip disabled={tip === null}>
+      <Tooltip>
         {/* The trigger is a wrapper: a disabled button does not report the pointer. */}
         <TooltipTrigger render={<span className="inline-flex shrink-0" />}>
           <DropdownMenuTrigger
             render={
               <Button
                 variant="ghost"
-                size="sm"
-                className={unsupported ? WARNING : undefined}
+                size="xs"
+                className={
+                  unsupported
+                    ? `h-7 rounded-lg px-2 text-xs font-normal ${WARNING}`
+                    : "h-7 rounded-lg px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
+                }
                 aria-label={t("models.level.label", { level: levelName })}
                 disabled={!connected}
                 focusableWhenDisabled
               />
             }
           >
-            {unsupported ? <TriangleAlert aria-hidden="true" /> : null}
+            {unsupported ? (
+              <TriangleAlert aria-hidden="true" />
+            ) : (
+              <Brain aria-hidden="true" className="size-3.5 text-muted-foreground" />
+            )}
             {t("models.level.button", { level: levelName })}
             <ChevronDown aria-hidden="true" className="text-muted-foreground" />
           </DropdownMenuTrigger>
@@ -128,9 +161,9 @@ export function ReasoningControl({ target, t, useConnection, useSelection, onSel
       </Tooltip>
       <DropdownMenuContent
         side="top"
-        align="end"
+        align="start"
         className="w-auto max-w-72 min-w-36"
-        finalFocus={() => !handOver.current}
+        finalFocus={() => handOverFor.current !== place}
       >
         <DropdownMenuRadioGroup
           value={unsupported ? NONE : reasoning}

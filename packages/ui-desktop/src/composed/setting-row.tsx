@@ -16,8 +16,8 @@ export interface SettingGroupProps {
 export function SettingGroup({ title, children, className }: SettingGroupProps) {
   return (
     <section className={cn("flex flex-col gap-2", className)}>
-      {title === undefined ? null : <h2 className="px-1 text-xs text-muted-foreground">{title}</h2>}
-      <Card className="gap-0 py-0 *:data-[slot=setting-row]:not-first:before:absolute *:data-[slot=setting-row]:not-first:before:inset-x-4 *:data-[slot=setting-row]:not-first:before:top-0 *:data-[slot=setting-row]:not-first:before:h-px *:data-[slot=setting-row]:not-first:before:bg-border">
+      {title === undefined ? null : <h2 className="px-1 text-xs font-medium text-muted-foreground">{title}</h2>}
+      <Card className="gap-0 border-border/80 bg-card/80 py-0 *:data-[slot=setting-row]:not-first:before:absolute *:data-[slot=setting-row]:not-first:before:inset-x-4 *:data-[slot=setting-row]:not-first:before:top-0 *:data-[slot=setting-row]:not-first:before:h-px *:data-[slot=setting-row]:not-first:before:bg-border/70">
         {children}
       </Card>
     </section>

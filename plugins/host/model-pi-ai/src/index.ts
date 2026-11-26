@@ -1,4 +1,4 @@
-// Host plugin `model-pi-ai`: the model adapter built on pi-ai. Registers one adapter for three protocols with ctx.models.
+// Host plugin `model-pi-ai`: the model adapter built on pi-ai. Registers one adapter for four protocols with ctx.models.
 
 import type { Context } from "@deepseek-ai/cordis";
 // Type only: it brings in the declaration of ctx.models.

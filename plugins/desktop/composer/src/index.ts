@@ -6,17 +6,19 @@ import type { Target } from "@sokami/desktop-sessions";
 import { z } from "zod";
 import type {} from "./commands.ts";
 import { Composer } from "./components/composer.tsx";
+import { ComposerSettingsSection } from "./components/composer-settings.tsx";
 import { createDrafts } from "./draft.ts";
-import type { ComposerInjected } from "./entries.ts";
+import type { ComposerInjected, ComposerSettingsInjected } from "./entries.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { createComposerFlow } from "./send.ts";
+import { SEND_KEY_SETTING, sendKeySchema } from "./settings.ts";
 import { COMPOSER_CHILDREN } from "./slots.ts";
 import { createComposerViewStore } from "./view-store.ts";
 
-export type { ComposerControlProps, ComposerNoticeProps } from "./slots.ts";
+export type { ComposerControlProps, ComposerHeaderProps, ComposerNoticeProps } from "./slots.ts";
 
 export const name = "composer";
-export const inject = ["host", "sessions", "models", "shell", "slots", "commands", "i18n"];
+export const inject = ["host", "sessions", "models", "shell", "settings", "slots", "commands", "i18n"];
 
 export const Config = z.strictObject({});
 
@@ -27,7 +29,11 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const sessions = ctx.sessions;
   const models = ctx.models;
   const shell = ctx.shell;
+  const settings = ctx.settings;
   ctx.i18n.register("zh-CN", zhCN);
+
+  settings.define(SEND_KEY_SETTING, { schema: sendKeySchema, default: "enter" });
+  const sendKey = settings.source(SEND_KEY_SETTING);
 
   const store = createComposerViewStore();
   const drafts = createDrafts({
@@ -126,6 +132,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           models: models.stateSource,
           selection: (target) => models.selectionSource(target),
           stopCommand,
+          sendKey,
         },
         onChange: (target, text, composing) => drafts.change(target, text, composing),
         onBlur: (target) => drafts.save(target),
@@ -135,5 +142,17 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       }),
     },
     Composer,
+  );
+  ctx.slots.register(
+    {
+      name: "settings.chat.section",
+      id: "composer-input",
+      order: 10,
+      inject: (): ComposerSettingsInjected => ({
+        sources: { connection: host.connection, sendKey },
+        onSelectSendKey: (mode) => settings.set(SEND_KEY_SETTING, mode),
+      }),
+    },
+    ComposerSettingsSection,
   );
 }

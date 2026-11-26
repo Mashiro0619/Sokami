@@ -2,6 +2,7 @@
 
 import { Alert, AlertDescription } from "@sokami/ui-desktop/components/alert";
 import { Button } from "@sokami/ui-desktop/components/button";
+import { Message, MessageContent } from "@sokami/ui-desktop/components/message";
 import { Details } from "@sokami/ui-desktop/composed/details";
 import { CircleAlert } from "lucide-react";
 import type { AssistantItemProps } from "../entries.ts";
@@ -17,8 +18,10 @@ export function AssistantMessage(props: AssistantItemProps) {
   const connected = props.useConnection((connection) => connection.state === "connected");
   const canOpenModelSettings = props.useModelSettingsCommand((command) => command.registered);
   const canOpenNew = props.useNewCommand((command) => command.registered);
+  const thinkingDisplay = props.useThinkingDisplay() ?? "preview";
   // The list keeps its reference until a block of this session is opened or closed.
   const openThinking = useStore((state) => state.sessions[sessionId]?.thinking ?? EMPTY_SESSION.thinking);
+  const closedThinking = useStore((state) => state.sessions[sessionId]?.thinkingClosed ?? EMPTY_SESSION.thinkingClosed);
   const detailsOpen = useStore((state) => state.sessions[sessionId]?.details[item.id]);
   if (item.type !== "assistantMessage") return null;
   const notice = failureNotice(item);
@@ -26,64 +29,68 @@ export function AssistantMessage(props: AssistantItemProps) {
   const action = turn.superseded ? null : (notice?.action ?? null);
 
   return (
-    <div className="flex min-w-0 flex-col gap-3">
-      {item.blocks.map((block, index) => {
-        // Blocks only ever get appended: the index is the block's identity.
-        const key = thinkingKey(item.id, index);
-        if (block.type === "thinking") {
+    <Message align="start">
+      <MessageContent className="gap-3">
+        {item.blocks.map((block, index) => {
+          // Blocks only ever get appended: the index is the block's identity.
+          const key = thinkingKey(item.id, index);
+          if (block.type === "thinking") {
+            const userOverride = openThinking.includes(key) ? true : closedThinking.includes(key) ? false : undefined;
+            return (
+              <ThinkingBlock
+                key={key}
+                block={block}
+                inProgress={thinkingInProgress(item, block)}
+                connected={connected}
+                displayMode={thinkingDisplay}
+                userOverride={userOverride}
+                t={t}
+                formatDuration={props.formatDuration}
+                onOpenChange={(open) => actions.setThinkingOpen(sessionId, item.id, index, open)}
+                onOpenExternal={props.onOpenExternal}
+                onCopy={props.onCopy}
+              />
+            );
+          }
           return (
-            <ThinkingBlock
+            <Markdown
               key={key}
-              block={block}
-              inProgress={thinkingInProgress(item, block)}
-              connected={connected}
-              open={openThinking.includes(key)}
+              text={block.text}
+              // The caret follows the text that is arriving, and only while the connection can bring more.
+              streaming={streaming && connected && index === item.blocks.length - 1}
               t={t}
-              formatDuration={props.formatDuration}
-              onOpenChange={(open) => actions.setThinkingOpen(sessionId, item.id, index, open)}
               onOpenExternal={props.onOpenExternal}
               onCopy={props.onCopy}
             />
           );
-        }
-        return (
-          <Markdown
-            key={key}
-            text={block.text}
-            // The caret follows the text that is arriving, and only while the connection can bring more.
-            streaming={streaming && connected && index === item.blocks.length - 1}
-            t={t}
-            onOpenExternal={props.onOpenExternal}
-            onCopy={props.onCopy}
-          />
-        );
-      })}
-      {notice === null ? null : (
-        <Alert variant="destructive">
-          <CircleAlert aria-hidden="true" />
-          <AlertDescription className="flex flex-col items-start gap-2">
-            <span>{t(notice.message, notice.params)}</span>
-            {action === "openModelSettings" && canOpenModelSettings ? (
-              <Button variant="outline" size="sm" onClick={() => props.onOpenModelSettings(item.request.provider.id)}>
-                {t("conversation.error.openModelSettings")}
-              </Button>
-            ) : null}
-            {action === "newSession" && canOpenNew ? (
-              <Button variant="outline" size="sm" onClick={props.onNewSession}>
-                {t("conversation.error.newSession")}
-              </Button>
-            ) : null}
-            {notice.details === null ? null : (
-              <Details
-                className="w-full"
-                text={notice.details}
-                defaultOpen={detailsOpen ?? notice.detailsOpen}
-                onOpenChange={(open) => actions.setDetailsOpen(sessionId, item.id, open)}
-              />
-            )}
-          </AlertDescription>
-        </Alert>
-      )}
-    </div>
+        })}
+        {notice === null ? null : (
+          <Alert variant="destructive">
+            <CircleAlert aria-hidden="true" />
+            <AlertDescription className="flex flex-col items-start gap-2">
+              <span>{t(notice.message, notice.params)}</span>
+              {action === "openModelSettings" && canOpenModelSettings ? (
+                <Button variant="outline" size="sm" onClick={() => props.onOpenModelSettings(item.request.provider.id)}>
+                  {t("conversation.error.openModelSettings")}
+                </Button>
+              ) : null}
+              {action === "newSession" && canOpenNew ? (
+                <Button variant="outline" size="sm" onClick={props.onNewSession}>
+                  {t("conversation.error.newSession")}
+                </Button>
+              ) : null}
+              {notice.details === null ? null : (
+                <Details
+                  className="w-full"
+                  text={notice.details}
+                  defaultOpen={detailsOpen ?? notice.detailsOpen}
+                  onOpenChange={(open) => actions.setDetailsOpen(sessionId, item.id, open)}
+                />
+              )}
+            </AlertDescription>
+          </Alert>
+        )}
+      </MessageContent>
+    </Message>
   );
 }

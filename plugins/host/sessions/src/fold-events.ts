@@ -1,7 +1,7 @@
 // Folds session events into the two things read from them: the summary row and the turns with their items.
 
 import { assertNever, type ModelId, type ProjectId, type SessionId, type TurnId } from "@sokami/contracts";
-import type { ReasoningLevel } from "@sokami/host-models/protocol";
+import type { ModelProtocol, ReasoningLevel } from "@sokami/host-models/protocol";
 import type { EventOf, SessionEvent } from "./events.ts";
 import type {
   AssistantMessageItem,
@@ -20,6 +20,7 @@ export interface SummaryState {
   projectId: ProjectId | null;
   title: string;
   modelId: ModelId;
+  protocol: ModelProtocol | null;
   reasoning: ReasoningLevel;
   createdAt: number;
   lastActivityAt: number;
@@ -39,6 +40,7 @@ export function applyToSummary(
       projectId: event.body.projectId,
       title: "",
       modelId: event.body.modelId,
+      protocol: event.body.protocol ?? null,
       reasoning: event.body.reasoning,
       createdAt: event.createdAt,
       lastActivityAt: event.createdAt,
@@ -52,7 +54,12 @@ export function applyToSummary(
     case "session.renamed":
       return { ...summary, title: event.body.title };
     case "session.model_changed":
-      return { ...summary, modelId: event.body.modelId, reasoning: event.body.reasoning };
+      return {
+        ...summary,
+        modelId: event.body.modelId,
+        protocol: event.body.protocol ?? null,
+        reasoning: event.body.reasoning,
+      };
     case "session.forked":
       // What came before was copied: the session itself begins here.
       return { ...summary, createdAt: event.createdAt, lastActivityAt: event.createdAt };
@@ -141,8 +148,9 @@ export function completedAssistantItem(
   event: EventOf<"assistant.message">,
 ): AssistantMessageItem {
   const { blocks, outcome, error, usage } = event.body.output;
+  const { retrying: _retrying, ...rest } = item;
   return {
-    ...item,
+    ...rest,
     completedAt: event.createdAt,
     blocks,
     outcome,

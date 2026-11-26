@@ -219,7 +219,7 @@ function fakeAdapter(overrides: Partial<Pick<ModelAdapter, "stream" | "listRemot
     };
   const adapter: FakeAdapter = {
     id: "fake",
-    protocols: ["openai-completions", "openai-responses", "anthropic-messages"],
+    protocols: ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"],
     calls,
     lists,
     stream(call, signal) {
@@ -308,6 +308,7 @@ test("params schemas accept what the protocol describes and reject the rest", as
     ["modelProvider/listRemoteModels", { providerId: provider.id, protocol: "openai-responses", baseUrl: BASE }],
     ["model/create", { providerId: provider.id, modelId: "m-2", contextWindow: 1000, maxOutputTokens: 1000 }],
     ["model/update", { modelId: model.id, revision: "1", patch: { name: "M", input: ["text", "image"] } }],
+    ["model/check", { modelId: model.id }],
     ["model/delete", { modelId: model.id }],
     ["modelProvider/delete", { providerId: provider.id }],
   ];
@@ -356,6 +357,8 @@ test("params schemas accept what the protocol describes and reject the rest", as
     ["model/create", { providerId: provider.id, modelId: "m", input: ["image"] }],
     ["model/update", { modelId: model.id, revision: "1", patch: { providerId: provider.id } }],
     ["model/update", { modelId: model.id, revision: "1", patch: { contextWindow: 10, maxOutputTokens: 11 } }],
+    ["model/check", { modelId: provider.id }],
+    ["model/check", {}],
     ["model/delete", { modelId: provider.id }],
   ];
   for (const [method, params] of invalid) {
@@ -391,6 +394,11 @@ test("the migration creates both tables with the unique constraint and the casca
     "revision",
     "created_at",
     "updated_at",
+    "proxy_json",
+    "full_url",
+    "api_key_env",
+    "auth_mode",
+    "prompt_cache",
   ]);
   assert.deepEqual(columns("models_model"), [
     "id",
@@ -404,6 +412,14 @@ test("the migration creates both tables with the unique constraint and the casca
     "revision",
     "created_at",
     "updated_at",
+    "reasoning_off_param",
+    "protocol",
+    "base_url",
+    "full_url",
+    "compat_json",
+    "auth_mode",
+    "prompt_cache",
+    "protocols_json",
   ]);
   const [foreign] = h.sql("PRAGMA foreign_key_list(models_model)");
   assert.equal(foreign?.table, "models_provider");
@@ -421,7 +437,7 @@ test("an API key never appears in results, notifications or rows", async (t) => 
     baseUrl: BASE,
     apiKey: `  ${KEY}  `,
   });
-  assert.deepEqual(provider.apiKey, { set: true, hint: "cdef" });
+  assert.deepEqual(provider.apiKey, { set: true, hint: "cdef", envVar: null, envSet: false, unreadable: false });
   assert.deepEqual(provider.models, []);
   const [row] = h.sql("SELECT * FROM models_provider");
   assert.ok(row !== undefined);
@@ -437,9 +453,9 @@ test("an API key never appears in results, notifications or rows", async (t) => 
     baseUrl: BASE,
     apiKey: "short-key-15chr",
   });
-  assert.deepEqual(short.apiKey, { set: true, hint: null });
+  assert.deepEqual(short.apiKey, { set: true, hint: null, envVar: null, envSet: false, unreadable: false });
   const none = await h.models.createProvider({ name: "None", protocol: "openai-completions", baseUrl: BASE });
-  assert.deepEqual(none.apiKey, { set: false, hint: null });
+  assert.deepEqual(none.apiKey, { set: false, hint: null, envVar: null, envSet: false, unreadable: false });
   assert.deepEqual(none.headers, {});
   assert.equal(none.compat, null);
 });
@@ -641,7 +657,7 @@ test("replacing a key writes a new credential and deletes the old one afterwards
   const after = String(h.sql("SELECT credential_id FROM models_provider")[0]?.credential_id);
   assert.notEqual(after, before);
   assert.deepEqual([...h.credentials.saved], [[after, next]]);
-  assert.deepEqual(updated.apiKey, { set: true, hint: "wxyz" });
+  assert.deepEqual(updated.apiKey, { set: true, hint: "wxyz", envVar: null, envSet: false, unreadable: false });
   assert.equal(updated.baseUrl, "https://b.example/v1");
   assert.deepEqual(h.trace, [
     { credential: "set", id: after },
@@ -697,11 +713,17 @@ test("clearing a key deletes the credential before the row changes", async (t) =
     h.models.updateProvider(provider.id, { apiKey: null }, "1"),
     rejectsWith("credential.delete_failed"),
   );
-  assert.deepEqual(h.models.getProvider(provider.id)?.apiKey, { set: true, hint: "cdef" });
+  assert.deepEqual(h.models.getProvider(provider.id)?.apiKey, {
+    set: true,
+    hint: "cdef",
+    envVar: null,
+    envSet: false,
+    unreadable: false,
+  });
 
   h.trace.length = 0;
   const cleared = await h.models.updateProvider(provider.id, { apiKey: null }, "1");
-  assert.deepEqual(cleared.apiKey, { set: false, hint: null });
+  assert.deepEqual(cleared.apiKey, { set: false, hint: null, envVar: null, envSet: false, unreadable: false });
   assert.deepEqual(h.trace, [
     { credential: "delete", id: credentialId },
     { notify: "modelProvider/updated", payload: { provider: cleared } },
@@ -804,15 +826,20 @@ test("stream hands the adapter the endpoint, the model and the request, and forw
         providerId: provider.id,
         protocol: "anthropic-messages",
         baseUrl: BASE,
+        fullUrl: false,
         apiKey: KEY,
+        authMode: "default",
+        promptCache: true,
         headers: { "X-Team": "blue" },
         compat: { quirk: true },
+        proxy: { mode: "system" },
       },
       model: {
         modelId: "m-1",
         contextWindow: 200000,
         maxOutputTokens: 8192,
         reasoningLevels: ["low", "high"],
+        reasoningOffParam: null,
         input: ["text"],
       },
       request: {
@@ -1057,10 +1084,10 @@ test("a silent stream times out, and an adapter that ignores the abort is left b
   assert.deepEqual(endOf(await pending), { blocks: [{ type: "text", text: "slow" }], outcome: "interrupted" });
 });
 
-test("check sends a minimal request through the oldest model, or asks for the list", async (t) => {
+test("check tests provider connectivity via list; checkModel sends a minimal request to the selected model", async (t) => {
   const h = await mount(t);
-  const { provider } = await providerWithModel(h);
-  h.models.createModel({ providerId: provider.id, modelId: "m-2" });
+  const { provider, model } = await providerWithModel(h);
+  const second = h.models.createModel({ providerId: provider.id, modelId: "m-2" });
   let output: AssistantOutput = COMPLETED;
   const adapter = fakeAdapter({
     async *stream() {
@@ -1071,60 +1098,85 @@ test("check sends a minimal request through the oldest model, or asks for the li
   h.models.registerAdapter(adapter);
   const draft = { providerId: provider.id, protocol: "openai-responses" as const, baseUrl: "https://draft.example/v1" };
 
-  const ok = await h.models.check(draft);
-  assert.equal(ok.type, "ok");
+  // `check` always checks the provider via list, even when the provider already has models.
+  const viaSaved = await h.models.check(draft);
+  assert.ok(
+    viaSaved.type === "ok" &&
+      viaSaved.via === "list" &&
+      Number.isInteger(viaSaved.latencyMs) &&
+      viaSaved.latencyMs >= 0,
+  );
+  assert.equal(adapter.calls.length, 0);
+  assert.equal(adapter.lists.length, 1);
+
+  const unsaved = await h.models.check({ protocol: "openai-completions", baseUrl: BASE, apiKey: ` ${KEY} ` });
+  assert.ok(unsaved.type === "ok" && unsaved.via === "list");
+  assert.deepEqual(adapter.lists[1], {
+    providerId: null,
+    protocol: "openai-completions",
+    baseUrl: BASE,
+    fullUrl: false,
+    apiKey: KEY,
+    authMode: "default",
+    promptCache: true,
+    headers: {},
+    compat: null,
+    proxy: { mode: "system" },
+  });
+
+  const missingProvider = newId("mpr");
+  await assert.rejects(
+    h.models.check({ providerId: missingProvider, protocol: "openai-completions", baseUrl: BASE }),
+    rejectsWith("model_provider.not_found", { providerId: missingProvider }),
+  );
+
+  // `checkModel` sends a minimal ping request specifically to the chosen model.
+  const ok = await h.models.checkModel(second.id);
   assert.ok(ok.type === "ok" && ok.via === "request" && Number.isInteger(ok.latencyMs) && ok.latencyMs >= 0);
   assert.deepEqual(adapter.calls[0], {
     endpoint: {
       providerId: provider.id,
-      protocol: "openai-responses",
-      baseUrl: "https://draft.example/v1",
+      protocol: "openai-completions",
+      baseUrl: BASE,
+      fullUrl: false,
       apiKey: KEY,
+      authMode: "default",
+      promptCache: true,
       headers: {},
       compat: null,
+      proxy: { mode: "system" },
     },
-    model: { modelId: "m-1", contextWindow: 128000, maxOutputTokens: 8192, reasoningLevels: [], input: ["text"] },
+    model: {
+      modelId: "m-2",
+      contextWindow: 128000,
+      maxOutputTokens: 8192,
+      reasoningLevels: [],
+      reasoningOffParam: null,
+      input: ["text"],
+    },
     request: { system: "", messages: [{ role: "user", text: "ping" }], reasoning: "off", maxOutputTokens: 16 },
   });
 
   output = { blocks: [], outcome: "truncated" };
-  assert.equal((await h.models.check(draft)).type, "ok");
+  assert.equal((await h.models.checkModel(model.id)).type, "ok");
   output = {
     blocks: [],
     outcome: "failed",
     error: { code: "model.empty_response", message: "Provider returned no content" },
   };
-  assert.equal((await h.models.check(draft)).type, "ok");
+  assert.equal((await h.models.checkModel(model.id)).type, "ok");
   output = {
     blocks: [],
     outcome: "failed",
     error: { code: "model.unauthorized", message: "Provider rejected the credentials", rawMessage: `bad ${KEY}` },
   };
-  assert.deepEqual(await h.models.check(draft), {
+  assert.deepEqual(await h.models.checkModel(model.id), {
     type: "failed",
     error: { code: "model.unauthorized", message: "Provider rejected the credentials", rawMessage: "bad [REDACTED]" },
   });
 
-  // A draft that is not saved, and a saved provider without models: the list.
-  const unsaved = await h.models.check({ protocol: "openai-completions", baseUrl: BASE, apiKey: ` ${KEY} ` });
-  assert.ok(unsaved.type === "ok" && unsaved.via === "list");
-  assert.deepEqual(adapter.lists[0], {
-    providerId: null,
-    protocol: "openai-completions",
-    baseUrl: BASE,
-    apiKey: KEY,
-    headers: {},
-    compat: null,
-  });
-  const empty = await h.models.createProvider({ name: "Empty", protocol: "openai-completions", baseUrl: BASE });
-  const viaList = await h.models.check({ providerId: empty.id, protocol: "openai-completions", baseUrl: BASE });
-  assert.ok(viaList.type === "ok" && viaList.via === "list");
-
-  const missing = newId("mpr");
-  await assert.rejects(
-    h.models.check({ providerId: missing, protocol: "openai-completions", baseUrl: BASE }),
-    rejectsWith("model_provider.not_found", { providerId: missing }),
-  );
+  const missingModel = newId("mdl");
+  await assert.rejects(h.models.checkModel(missingModel), rejectsWith("model.not_found", { modelId: missingModel }));
 });
 
 test("an endpoint takes the draft's fields when given and the saved ones when left out", async (t) => {
@@ -1155,9 +1207,9 @@ test("an endpoint takes the draft's fields when given and the saved ones when le
   assert.equal(h.trace.filter((entry) => JSON.stringify(entry).includes('"credential":"get"')).length, 1);
 });
 
-test("failures of check and listRemoteModels are results, not exceptions", async (t) => {
+test("failures of check, checkModel and listRemoteModels are results, not exceptions", async (t) => {
   const h = await mount(t);
-  const { provider } = await providerWithModel(h);
+  const { provider, model } = await providerWithModel(h);
   const draft = { providerId: provider.id, protocol: "openai-completions" as const, baseUrl: BASE };
   // No adapter.
   const unavailable = {
@@ -1165,6 +1217,7 @@ test("failures of check and listRemoteModels are results, not exceptions", async
     error: { code: "model.unavailable", message: "Model, provider or protocol adapter is not available" },
   };
   assert.deepEqual(await h.models.check(draft), unavailable);
+  assert.deepEqual(await h.models.checkModel(model.id), unavailable);
   assert.deepEqual(await h.models.listRemoteModels(draft), unavailable);
 
   let failure: unknown = new SokamiError("model.unauthorized", "Provider rejected the credentials", {
@@ -1185,6 +1238,8 @@ test("failures of check and listRemoteModels are results, not exceptions", async
   });
   h.credentials.fail.get = new SokamiError("credential.read_failed", "cannot read the credential");
   assert.equal((await h.models.check(draft)).type, "failed");
+  h.credentials.fail.get = new SokamiError("credential.read_failed", "cannot read the credential");
+  assert.equal((await h.models.checkModel(model.id)).type, "failed");
   assert.equal(adapter.lists.length + adapter.calls.length, 0);
 
   assert.deepEqual(await h.models.listRemoteModels(draft), {
@@ -1276,9 +1331,9 @@ test("listRemoteModels fills in the capacity, keeps the order and marks what is 
   assert.deepEqual(h.sql("SELECT COUNT(*) AS n FROM models_model"), [{ n: 1 }]);
 });
 
-test("check and listRemoteModels time out as a result and abort as an AbortError", async (t) => {
+test("check, checkModel and listRemoteModels time out as a result and abort as an AbortError", async (t) => {
   const h = await mount(t, { checkTimeoutMs: 2000, listTimeoutMs: 3000, abortGraceMs: 100 });
-  const { provider } = await providerWithModel(h);
+  const { provider, model } = await providerWithModel(h);
   const signals: AbortSignal[] = [];
   h.models.registerAdapter(
     fakeAdapter({
@@ -1301,12 +1356,12 @@ test("check and listRemoteModels time out as a result and abort as an AbortError
   const timeout = { type: "failed", error: { code: "model.timeout", message: "Provider did not respond in time" } };
   t.mock.timers.enable({ apis: ["setTimeout"] });
 
-  const viaRequest = h.models.check(saved);
+  const viaRequest = h.models.checkModel(model.id);
   await settle();
   t.mock.timers.tick(2000);
   assert.deepEqual(await viaRequest, timeout);
 
-  const viaList = h.models.check(unsaved);
+  const viaList = h.models.check(saved);
   await settle();
   t.mock.timers.tick(1999);
   await settle();
@@ -1326,11 +1381,13 @@ test("check and listRemoteModels time out as a result and abort as an AbortError
 
   const isAbort = (thrown: unknown): boolean => thrown instanceof Error && thrown.name === "AbortError";
   for (const start of [
+    (signal: AbortSignal) => h.models.checkModel(model.id, signal),
     (signal: AbortSignal) => h.models.check(saved, signal),
     (signal: AbortSignal) => h.models.check(unsaved, signal),
     (signal: AbortSignal) => h.models.listRemoteModels(unsaved, signal),
     // The way the GUI's cancellation arrives.
     (signal: AbortSignal) => Promise.resolve(h.call("modelProvider/check", unsaved, signal)),
+    (signal: AbortSignal) => Promise.resolve(h.call("model/check", { modelId: model.id }, signal)),
   ]) {
     const controller = new AbortController();
     const pending = start(controller.signal);
@@ -1339,4 +1396,563 @@ test("check and listRemoteModels time out as a result and abort as an AbortError
     await assert.rejects(pending, isAbort);
   }
   await assert.rejects(h.models.check(unsaved, AbortSignal.abort()), isAbort);
+  await assert.rejects(h.models.checkModel(model.id, AbortSignal.abort()), isAbort);
+});
+
+test("auto-retry retries transient errors with exponential/fixed backoff and Retry-After, and skips non-retryable or partial replies", async (t) => {
+  const { computeRetryDelayMs, isRetryableErrorCode, resolveEffectiveProxy } = await import("./requests.ts");
+  assert.equal(isRetryableErrorCode("model.rate_limited"), true);
+  assert.equal(isRetryableErrorCode("model.server_error"), true);
+  assert.equal(isRetryableErrorCode("model.network"), true);
+  assert.equal(isRetryableErrorCode("model.timeout"), true);
+  assert.equal(isRetryableErrorCode("model.unauthorized"), false);
+  assert.equal(isRetryableErrorCode("model.invalid_request"), false);
+  assert.equal(isRetryableErrorCode("model.quota_exceeded"), false);
+
+  assert.equal(computeRetryDelayMs(1, "exponential", 2000), 2000);
+  assert.equal(computeRetryDelayMs(2, "exponential", 2000), 4000);
+  assert.equal(computeRetryDelayMs(3, "exponential", 2000), 8000);
+  assert.equal(computeRetryDelayMs(3, "fixed", 2000), 2000);
+  assert.equal(computeRetryDelayMs(1, "exponential", 2000, 7500), 7500);
+
+  assert.deepEqual(
+    resolveEffectiveProxy({ mode: "inherit" }, { mode: "custom", url: "http://127.0.0.1:7890", noProxy: "localhost" }),
+    { mode: "custom", url: "http://127.0.0.1:7890", noProxy: "localhost" },
+  );
+  assert.deepEqual(
+    resolveEffectiveProxy({ mode: "direct" }, { mode: "custom", url: "http://127.0.0.1:7890", noProxy: "" }),
+    { mode: "direct" },
+  );
+  assert.deepEqual(
+    resolveEffectiveProxy({ mode: "custom", url: "socks5://127.0.0.1:1080" }, { mode: "direct", url: "", noProxy: "" }),
+    { mode: "custom", url: "socks5://127.0.0.1:1080" },
+  );
+
+  // Live stream retry test with fake timers.
+  const h = await mount(t);
+  h.settings.set("models.retryMaxAttempts", 2);
+  h.settings.set("models.retryStrategy", "fixed");
+  h.settings.set("models.retryBaseDelayMs", 500);
+  const { provider, model } = await providerWithModel(h);
+  let calls = 0;
+  h.models.registerAdapter(
+    fakeAdapter({
+      async *stream() {
+        calls += 1;
+        yield { type: "start" };
+        if (calls < 3) {
+          yield {
+            type: "end",
+            output: {
+              blocks: [],
+              outcome: "failed",
+              error: { code: "model.rate_limited", message: "Provider rate limit reached", retryAfterMs: 600 },
+            },
+          };
+          return;
+        }
+        yield { type: "text.delta", index: 0, text: "recovered" };
+        yield { type: "block.end", index: 0, block: { type: "text", text: "recovered" } };
+        yield { type: "end", output: { blocks: [{ type: "text", text: "recovered" }], outcome: "completed" } };
+      },
+    }),
+  );
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const running = collect(h.models.stream(request(model.id), new AbortController().signal));
+  await settle();
+  t.mock.timers.tick(600);
+  await settle();
+  t.mock.timers.tick(600);
+  const events = await running;
+  assert.equal(calls, 3);
+  const retries = events.filter((e) => e.type === "retrying");
+  assert.equal(retries.length, 2);
+  assert.equal(retries[0]?.type === "retrying" ? retries[0].delayMs : 0, 600);
+  assert.equal(endOf(events).outcome, "completed");
+
+  // Provider proxy & model reasoningOffParam round-trip through store + RPC.
+  const updated = await h.models.updateProvider(
+    provider.id,
+    { proxy: { mode: "custom", url: "socks5://127.0.0.1:1080" } },
+    provider.revision,
+  );
+  assert.deepEqual(updated.proxy, { mode: "custom", url: "socks5://127.0.0.1:1080" });
+  const updatedModel = h.models.updateModel(model.id, { reasoningOffParam: "none" }, model.revision);
+  assert.equal(updatedModel.reasoningOffParam, "none");
+
+  // Custom high retry attempts and custom base delay > 60s preserve the configured floor.
+  h.settings.set("models.retryMaxAttempts", 25);
+  h.settings.set("models.retryBaseDelayMs", 90_000);
+  assert.equal(h.settings.get("models.retryMaxAttempts"), 25);
+  assert.equal(computeRetryDelayMs(1, "exponential", 90_000), 90_000);
+});
+
+test("multi-protocol overrides, cross-protocol URL normalization, fullUrl, apiKeyEnv and unreadable tracking", async (t) => {
+  const { resolveEffectiveBaseUrl } = await import("./requests.ts");
+  assert.deepEqual(
+    resolveEffectiveBaseUrl(
+      { protocol: "openai-completions", baseUrl: "https://relay.example.com/v1", fullUrl: false },
+      { protocol: null, baseUrl: null, fullUrl: false },
+    ),
+    { protocol: "openai-completions", baseUrl: "https://relay.example.com/v1", fullUrl: false },
+  );
+  assert.deepEqual(
+    resolveEffectiveBaseUrl(
+      { protocol: "openai-completions", baseUrl: "https://relay.example.com/v1", fullUrl: false },
+      { protocol: "anthropic-messages", baseUrl: null, fullUrl: false },
+    ),
+    { protocol: "anthropic-messages", baseUrl: "https://relay.example.com", fullUrl: false },
+  );
+  assert.deepEqual(
+    resolveEffectiveBaseUrl(
+      { protocol: "openai-completions", baseUrl: "https://relay.example.com/v1", fullUrl: false },
+      { protocol: "google-generative-ai", baseUrl: null, fullUrl: false },
+    ),
+    { protocol: "google-generative-ai", baseUrl: "https://relay.example.com/v1beta", fullUrl: false },
+  );
+  assert.deepEqual(
+    resolveEffectiveBaseUrl(
+      { protocol: "anthropic-messages", baseUrl: "https://api.example.com", fullUrl: false },
+      { protocol: "openai-responses", baseUrl: null, fullUrl: false },
+    ),
+    { protocol: "openai-responses", baseUrl: "https://api.example.com/v1", fullUrl: false },
+  );
+  assert.deepEqual(
+    resolveEffectiveBaseUrl(
+      { protocol: "openai-completions", baseUrl: "https://corp.example.com/run?api-version=2025", fullUrl: true },
+      { protocol: "anthropic-messages", baseUrl: null, fullUrl: false },
+    ),
+    { protocol: "anthropic-messages", baseUrl: "https://corp.example.com/run?api-version=2025", fullUrl: true },
+  );
+  assert.deepEqual(
+    resolveEffectiveBaseUrl(
+      { protocol: "openai-completions", baseUrl: "https://relay.example.com/v1", fullUrl: false },
+      { protocol: "google-generative-ai", baseUrl: "https://custom.example.com/stream?k=1", fullUrl: true },
+    ),
+    { protocol: "google-generative-ai", baseUrl: "https://custom.example.com/stream?k=1", fullUrl: true },
+  );
+
+  const envName = "SOKAMI_TEST_MULTI_PROTO_KEY";
+  const envSecret = "sk-env-secret-999988887777";
+  const prevEnv = process.env[envName];
+  process.env[envName] = envSecret;
+  t.after(() => {
+    if (prevEnv === undefined) delete process.env[envName];
+    else process.env[envName] = prevEnv;
+  });
+
+  const h = await mount(t);
+  const adapter = fakeAdapter();
+  h.models.registerAdapter(adapter);
+
+  // Provider using `apiKeyEnv` + `authMode` + `promptCache`, no local key.
+  const relay = await h.models.createProvider({
+    name: "Relay",
+    protocol: "openai-completions",
+    baseUrl: "https://relay.example.com/v1",
+    apiKeyEnv: envName,
+    authMode: "bearer",
+    promptCache: false,
+    compat: { supportsStore: false, maxTokensField: "max_tokens" },
+  });
+  assert.deepEqual(relay.apiKey, { set: false, hint: null, envVar: envName, envSet: true, unreadable: false });
+  assert.equal(relay.authMode, "bearer");
+  assert.equal(relay.promptCache, false);
+  assert.equal(relay.fullUrl, false);
+
+  // Model overriding protocol to Anthropic + custom model compat + promptCache override.
+  const claude = h.models.createModel({
+    providerId: relay.id,
+    modelId: "claude-sonnet-4-5",
+    protocol: "anthropic-messages",
+    compat: { forceAdaptiveThinking: true },
+    promptCache: true,
+    input: ["text", "image"],
+  });
+  assert.equal(claude.protocol, "anthropic-messages");
+  assert.deepEqual(claude.input, ["text", "image"]);
+  assert.deepEqual(claude.compat, { forceAdaptiveThinking: true });
+  assert.equal(claude.promptCache, true);
+
+  await collect(h.models.stream(request(claude.id), new AbortController().signal));
+  assert.equal(adapter.calls.length, 1);
+  assert.deepEqual(adapter.calls[0]?.endpoint, {
+    providerId: relay.id,
+    protocol: "anthropic-messages",
+    baseUrl: "https://relay.example.com",
+    fullUrl: false,
+    apiKey: envSecret,
+    authMode: "bearer",
+    promptCache: true,
+    headers: {},
+    compat: { supportsStore: false, maxTokensField: "max_tokens" },
+    modelCompat: { forceAdaptiveThinking: true },
+    providerProtocol: "openai-completions",
+    proxy: { mode: "system" },
+  });
+
+  // Missing env var fails cleanly before hitting the adapter.
+  delete process.env[envName];
+  const missingEnvOut = endOf(await collect(h.models.stream(request(claude.id), new AbortController().signal)));
+  assert.equal(missingEnvOut.error?.code, "model.credential_unavailable");
+  assert.match(missingEnvOut.error?.rawMessage ?? "", /SOKAMI_TEST_MULTI_PROTO_KEY/);
+  process.env[envName] = envSecret;
+
+  // Full URL provider accepts `?query` and blocks list/check cleanly.
+  const fullResult = await h.call("modelProvider/create", {
+    name: "Azure",
+    protocol: "openai-completions",
+    baseUrl: "https://azure.example.com/chat?api-version=2025-01",
+    fullUrl: true,
+  });
+  assert.notEqual(fullResult, INVALID);
+  const fullProvider = (fullResult as { provider: ModelProvider }).provider;
+  assert.equal(fullProvider.fullUrl, true);
+  const checkFull = await h.models.check({
+    providerId: fullProvider.id,
+    protocol: fullProvider.protocol,
+    baseUrl: fullProvider.baseUrl,
+    fullUrl: true,
+  });
+  assert.equal(checkFull.type, "failed");
+  if (checkFull.type === "failed") assert.equal(checkFull.error.code, "model.invalid_request");
+
+  // Full URL model override passes query URL verbatim to adapter.
+  const customEndpointModel = h.models.createModel({
+    providerId: relay.id,
+    modelId: "gemini-2.5-pro",
+    protocol: "google-generative-ai",
+    baseUrl: "https://proxy.example.com/gemini?key-mode=header",
+    fullUrl: true,
+  });
+  const checkedModel = await h.models.checkModel(customEndpointModel.id);
+  assert.equal(checkedModel.type, "ok");
+  assert.equal(adapter.calls.at(-1)?.endpoint.protocol, "google-generative-ai");
+  assert.equal(adapter.calls.at(-1)?.endpoint.baseUrl, "https://proxy.example.com/gemini?key-mode=header");
+  assert.equal(adapter.calls.at(-1)?.endpoint.fullUrl, true);
+
+  // Unreadable stored credential surfaces via modelProvider/list probe and on request failure.
+  const local = await h.models.createProvider({
+    name: "LocalKey",
+    protocol: "google-generative-ai",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    apiKey: KEY,
+  });
+  h.credentials.saved.clear();
+  const listed = (await h.call("modelProvider/list", {})) as { providers: ModelProvider[] };
+  const broken = listed.providers.find((p) => p.id === local.id);
+  assert.equal(broken?.apiKey.unreadable, true);
+  // Clearing the broken key clears unreadable state.
+  const healed = await h.models.updateProvider(local.id, { apiKey: null }, local.revision);
+  assert.equal(healed.apiKey.unreadable, false);
+
+  // Invalid `apiKeyEnv` and query without `fullUrl` are rejected by RPC schema.
+  assert.equal(
+    h.call("modelProvider/create", {
+      name: "BadEnv",
+      protocol: "openai-completions",
+      baseUrl: BASE,
+      apiKeyEnv: "123-BAD",
+    }),
+    INVALID,
+  );
+  assert.equal(
+    h.call("model/create", {
+      providerId: relay.id,
+      modelId: "bad-url",
+      baseUrl: "https://a.example.com/v1?x=1",
+    }),
+    INVALID,
+  );
+});
+
+test("exportConfig produces zero-secret JSON and importConfig merges idempotently", async (t) => {
+  const h = await mount(t);
+  const p = await h.models.createProvider({
+    name: "Primary",
+    protocol: "openai-completions",
+    baseUrl: "https://api.example.com/v1",
+    apiKey: KEY,
+    apiKeyEnv: "PRIMARY_KEY",
+    authMode: "bearer",
+    promptCache: false,
+    headers: { "X-Org": "team" },
+    compat: { supportsStore: false },
+    proxy: { mode: "direct" },
+  });
+  h.models.createModel({
+    providerId: p.id,
+    modelId: "claude-sonnet-4-5",
+    name: "Claude Sonnet",
+    protocol: "anthropic-messages",
+    input: ["text", "image"],
+    compat: { forceAdaptiveThinking: true },
+  });
+
+  const exported = (await h.call("modelProvider/exportConfig", {})) as {
+    config: import("./protocol.ts").ExportedModelsConfig;
+  };
+  assert.equal(exported.config.version, 1);
+  assert.equal(exported.config.providers.length, 1);
+  assert.ok(!JSON.stringify(exported.config).includes(KEY));
+  assert.equal(exported.config.providers[0]?.apiKeyEnv, "PRIMARY_KEY");
+  assert.equal(exported.config.providers[0]?.models[0]?.protocol, "anthropic-messages");
+
+  // Re-importing the exact export into the same store skips existing models and preserves the local key.
+  const sameMerge = (await h.call("modelProvider/importConfig", { config: exported.config })) as {
+    importedProviders: number;
+    importedModels: number;
+    skippedModels: number;
+    needsApiKeyCount: number;
+  };
+  assert.deepEqual(sameMerge, { importedProviders: 0, importedModels: 0, skippedModels: 1, needsApiKeyCount: 0 });
+  assert.equal(h.models.getProvider(p.id)?.apiKey.set, true);
+
+  // Importing into a fresh store recreates providers/models without secrets and reports needsApiKeyCount.
+  const fresh = await mount(t);
+  const imported = (await fresh.call("modelProvider/importConfig", { config: exported.config })) as {
+    importedProviders: number;
+    importedModels: number;
+    skippedModels: number;
+    needsApiKeyCount: number;
+  };
+  assert.deepEqual(imported, { importedProviders: 1, importedModels: 1, skippedModels: 0, needsApiKeyCount: 1 });
+  const [restored] = fresh.models.listProviders();
+  assert.ok(restored !== undefined);
+  assert.equal(restored.name, "Primary");
+  assert.equal(restored.apiKey.set, false);
+  assert.equal(restored.apiKey.envVar, "PRIMARY_KEY");
+  assert.equal(restored.authMode, "bearer");
+  assert.equal(restored.promptCache, false);
+  assert.equal(restored.models[0]?.protocol, "anthropic-messages");
+  assert.deepEqual(restored.models[0]?.input, ["text", "image"]);
+});
+
+test("multi-protocol models, on-demand revealApiKey, remote gateway metadata, and export/import protocols", async (t) => {
+  const { resolveModelProtocols } = await import("./endpoint.ts");
+  assert.deepEqual(resolveModelProtocols("openai-completions", { protocol: null, protocols: null }), {
+    supported: ["openai-completions"],
+    defaultProtocol: "openai-completions",
+  });
+  assert.deepEqual(
+    resolveModelProtocols("openai-completions", {
+      protocol: "anthropic-messages",
+      protocols: ["openai-completions", "anthropic-messages", "google-generative-ai"],
+    }),
+    {
+      supported: ["openai-completions", "anthropic-messages", "google-generative-ai"],
+      defaultProtocol: "anthropic-messages",
+    },
+  );
+
+  const h = await mount(t);
+  const adapter = fakeAdapter({
+    listRemoteModels: async () => [
+      {
+        modelId: "my-custom-alias",
+        name: "My Custom Alias",
+        protocols: ["openai-completions", "anthropic-messages", "google-generative-ai"],
+        ownedBy: "anthropic",
+      },
+    ],
+  });
+  h.models.registerAdapter(adapter);
+
+  const relay = await h.models.createProvider({
+    name: "Relay",
+    protocol: "openai-completions",
+    baseUrl: "https://relay.example.com/v1",
+    apiKey: KEY,
+  });
+
+  // On-demand revealApiKey decrypts the saved key via RPC, and returns null when no local key is stored.
+  assert.deepEqual(await h.call("modelProvider/revealApiKey", { providerId: relay.id }), { apiKey: KEY });
+  const envOnly = await h.models.createProvider({
+    name: "EnvOnly",
+    protocol: "openai-completions",
+    baseUrl: "https://env.example.com/v1",
+    apiKeyEnv: "SOME_ENV_VAR",
+  });
+  assert.deepEqual(await h.call("modelProvider/revealApiKey", { providerId: envOnly.id }), { apiKey: null });
+  const missingProvider = newId("mpr");
+  await assert.rejects(
+    Promise.resolve(h.call("modelProvider/revealApiKey", { providerId: missingProvider })),
+    rejectsWith("model_provider.not_found", { providerId: missingProvider }),
+  );
+
+  // listRemoteModels forwards gateway-advertised protocols & ownedBy intact.
+  const listed = await h.models.listRemoteModels({
+    providerId: relay.id,
+    protocol: relay.protocol,
+    baseUrl: relay.baseUrl,
+  });
+  assert.equal(listed.type, "ok");
+  if (listed.type === "ok") {
+    assert.deepEqual(listed.models[0]?.protocols, ["openai-completions", "anthropic-messages", "google-generative-ai"]);
+    assert.equal(listed.models[0]?.ownedBy, "anthropic");
+  }
+
+  // Model with 3 protocols: default is anthropic-messages, and stream/checkModel honor request.protocol.
+  const multi = h.models.createModel({
+    providerId: relay.id,
+    modelId: "my-custom-alias",
+    protocol: "anthropic-messages",
+    protocols: ["openai-completions", "anthropic-messages", "google-generative-ai"],
+  });
+  assert.equal(multi.protocol, "anthropic-messages");
+  assert.deepEqual(multi.protocols, ["openai-completions", "anthropic-messages", "google-generative-ai"]);
+
+  // Default protocol without override -> anthropic-messages at https://relay.example.com.
+  await collect(h.models.stream(request(multi.id), new AbortController().signal));
+  assert.equal(adapter.calls.at(-1)?.endpoint.protocol, "anthropic-messages");
+  assert.equal(adapter.calls.at(-1)?.endpoint.baseUrl, "https://relay.example.com");
+
+  // Explicit override -> google-generative-ai at https://relay.example.com/v1beta.
+  await collect(
+    h.models.stream({ ...request(multi.id), protocol: "google-generative-ai" }, new AbortController().signal),
+  );
+  assert.equal(adapter.calls.at(-1)?.endpoint.protocol, "google-generative-ai");
+  assert.equal(adapter.calls.at(-1)?.endpoint.baseUrl, "https://relay.example.com/v1beta");
+
+  // Unsupported protocol override is rejected with model.invalid_request before hitting adapter.
+  const countBefore = adapter.calls.length;
+  const rejected = endOf(
+    await collect(
+      h.models.stream({ ...request(multi.id), protocol: "openai-responses" }, new AbortController().signal),
+    ),
+  );
+  assert.equal(rejected.error?.code, "model.invalid_request");
+  assert.equal(adapter.calls.length, countBefore);
+
+  // checkModel accepts explicit protocol override and rejects unsupported protocol.
+  const checkedGemini = await h.models.checkModel(multi.id, undefined, "google-generative-ai");
+  assert.equal(checkedGemini.type, "ok");
+  assert.equal(adapter.calls.at(-1)?.endpoint.protocol, "google-generative-ai");
+  const checkedBad = await h.models.checkModel(multi.id, undefined, "openai-responses");
+  assert.equal(checkedBad.type, "failed");
+  if (checkedBad.type === "failed") assert.equal(checkedBad.error.code, "model.invalid_request");
+
+  // exportConfig / importConfig round-trips protocols array without leaking the key.
+  const exported = (await h.call("modelProvider/exportConfig", {})) as {
+    config: import("./protocol.ts").ExportedModelsConfig;
+  };
+  const exportedMulti = exported.config.providers.find((p) => p.name === "Relay")?.models[0];
+  assert.deepEqual(exportedMulti?.protocols, ["openai-completions", "anthropic-messages", "google-generative-ai"]);
+  const fresh = await mount(t);
+  await fresh.call("modelProvider/importConfig", { config: exported.config });
+  const restoredRelay = fresh.models.listProviders().find((p) => p.name === "Relay");
+  assert.deepEqual(restoredRelay?.models[0]?.protocols, [
+    "openai-completions",
+    "anthropic-messages",
+    "google-generative-ai",
+  ]);
+  assert.equal(restoredRelay?.models[0]?.protocol, "anthropic-messages");
+});
+
+test("model/update RPC accepts protocols array and null reset", async (t) => {
+  const h = await mount(t);
+  const relay = await h.models.createProvider({
+    name: "Relay",
+    protocol: "openai-completions",
+    baseUrl: "https://relay.example.com/v1",
+  });
+  const created = h.models.createModel({ providerId: relay.id, modelId: "alias-1" });
+  const updated = (await h.call("model/update", {
+    modelId: created.id,
+    revision: created.revision,
+    patch: {
+      protocol: "anthropic-messages",
+      protocols: ["openai-completions", "anthropic-messages", "google-generative-ai"],
+    },
+  })) as { model: import("./protocol.ts").Model };
+  assert.equal(updated.model.protocol, "anthropic-messages");
+  assert.deepEqual(updated.model.protocols, ["openai-completions", "anthropic-messages", "google-generative-ai"]);
+
+  const cleared = (await h.call("model/update", {
+    modelId: created.id,
+    revision: updated.model.revision,
+    patch: { protocol: null, protocols: null },
+  })) as { model: import("./protocol.ts").Model };
+  assert.equal(cleared.model.protocol, null);
+  assert.equal(cleared.model.protocols, null);
+});
+
+test("exportConfig strips custom proxy credentials, importConfig distinguishes protocol/fullUrl, and stream redacts proxy password", async (t) => {
+  const h = await mount(t);
+  const proxySecret = "super-proxy-pass-9876";
+  const adapter = fakeAdapter({
+    stream: async function* () {
+      yield {
+        type: "end",
+        output: {
+          blocks: [],
+          outcome: "failed",
+          error: {
+            code: "model.network",
+            message: "Network error",
+            rawMessage: `connect failed via http://alice:${proxySecret}@proxy.internal:8080`,
+          },
+        },
+      };
+    },
+  });
+  h.models.registerAdapter(adapter);
+
+  const p1 = await h.models.createProvider({
+    name: "Gateway",
+    protocol: "openai-completions",
+    baseUrl: "https://gw.example.com/v1",
+    proxy: { mode: "custom", url: `socks5h://alice:${proxySecret}@proxy.internal:1080` },
+  });
+  const m1 = h.models.createModel({ providerId: p1.id, modelId: "m-one" });
+
+  // Stream error redacts proxy credentials.
+  const failed = endOf(await collect(h.models.stream(request(m1.id), new AbortController().signal)));
+  assert.equal(failed.outcome, "failed");
+  assert.equal(failed.error?.rawMessage?.includes(proxySecret), false);
+
+  // exportConfig strips username/password from custom proxy URL while keeping scheme/host/port.
+  const exported = (await h.call("modelProvider/exportConfig", {})) as {
+    config: import("./protocol.ts").ExportedModelsConfig;
+  };
+  assert.equal(exported.config.providers[0]?.proxy?.mode, "custom");
+  if (exported.config.providers[0]?.proxy?.mode === "custom") {
+    assert.equal(exported.config.providers[0].proxy.url, "socks5h://proxy.internal:1080");
+    assert.equal(exported.config.providers[0].proxy.url.includes(proxySecret), false);
+  }
+
+  // importConfig keeps same-name same-URL providers separate when protocol or fullUrl differs.
+  const fresh = await mount(t);
+  await fresh.models.createProvider({
+    name: "Gateway",
+    protocol: "anthropic-messages",
+    baseUrl: "https://gw.example.com/v1",
+  });
+  const merged = (await fresh.call("modelProvider/importConfig", { config: exported.config })) as {
+    importedProviders: number;
+    importedModels: number;
+  };
+  assert.equal(merged.importedProviders, 1);
+  assert.equal(merged.importedModels, 1);
+  assert.equal(fresh.models.listProviders().length, 2);
+});
+
+test("transient platform.unavailable during credential probe does not mark provider apiKey as unreadable", async (t) => {
+  const h = await mount(t);
+  const p = await h.models.createProvider({
+    name: "Transient",
+    protocol: "openai-completions",
+    baseUrl: "https://t.example.com/v1",
+    apiKey: KEY,
+  });
+  h.credentials.fail.get = new SokamiError("platform.unavailable", "safeStorage temporarily unavailable");
+  const list = (await h.call("modelProvider/list", {})) as { providers: ModelProvider[] };
+  const found = list.providers.find((entry) => entry.id === p.id);
+  assert.equal(found?.apiKey.set, true);
+  assert.equal(found?.apiKey.unreadable, false);
+
+  // Permanent credential.unreadable still flags unreadable=true.
+  h.credentials.fail.get = new SokamiError("credential.unreadable", "cipher corrupted");
+  const after = (await h.call("modelProvider/list", {})) as { providers: ModelProvider[] };
+  assert.equal(after.providers.find((entry) => entry.id === p.id)?.apiKey.unreadable, true);
 });

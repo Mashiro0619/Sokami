@@ -135,8 +135,9 @@ preload 一侧：
 | 选择文件夹 | 对话框挂在发起调用的窗口上，同一个窗口同时只开一个。返回用户选定的一个绝对路径，或表示取消的空值。界面把路径交给 Host 的 `project/add`，Host 再校验一次 |
 | 用系统浏览器打开链接 | 参数是一个字符串：能被 `URL` 解析，协议是 `http:` 或 `https:`，不带用户名和密码，长度不超过上限。全部符合才调用 `shell.openExternal`，否则拒绝 |
 | 在文件管理器中显示 | 参数是一个绝对路径字符串，不含 NUL。调用 `shell.showItemInFolder`。不使用 `shell.openPath`：它按系统的关联方式打开目标，对可执行文件等于运行 |
-| 打开数据文件夹、日志文件夹 | 参数是枚举值 `data` 或 `logs`。路径由主进程自己掌握，不接受页面传来的路径 |
-| 读取数据目录、日志目录的路径 | 没有参数，只读，供关于页显示 |
+| 打开根目录、数据文件夹、日志文件夹 | 参数是枚举值 `root`、`data` 或 `logs`。路径由主进程自己掌握，不接受页面传来的路径 |
+| 读取目录路径与来源 | 没有参数，只读，返回 `{ root, data, logs, source }`，供关于页显示 |
+| 检查与更改数据根目录 | `storage.inspectTarget(target)` 校验候选目录合法性与状态；`storage.changeHome({ target, mode, removeOld? })` 先由主进程挂在调用窗口上弹系统原生确认框展示源/目标绝对路径（`removeOld` 为真时以警告样式提示不可逆删除且默认选中取消），用户确认后才执行原子迁移或切换、写入 `bootstrap.json` 并重启应用（取消返回 `false`，`SOKAMI_HOME` 接管时拒绝） |
 | 系统主题 | 只读：返回系统当前是深色还是浅色，变化时通知 |
 | 记住解析后的明暗主题 | 参数是枚举值 `light` 或 `dark`，写进 `window-state.json`，下次启动时用作窗口底色 |
 | 同步窗口外观（标题栏按钮区的颜色） | 参数是两个 `#rrggbb` 形式的颜色（底色、符号色），按模式校验 |
@@ -155,26 +156,26 @@ preload 一侧：
 - Host 不监听网络端口、命名管道或本地套接字。连接只来自主进程交给它的端口，本机的其他进程和网页都连不上（[通信协议](protocol.md#连接)）。
 - Host 在握手成功之前拒绝一切其他请求。每个请求的参数用严格的 schema 校验，出现没有声明的字段即失败（[通信协议](protocol.md#请求与通知)）。
 - Host 发给 GUI 的错误不带内部细节：未预期的异常只返回固定的消息，异常内容只进日志（[通信协议](protocol.md#错误)）。
-- Host 对用户文件系统的访问只有两处：应用数据根目录；检查工程文件夹是否存在（`stat`、`realpath`，不读文件夹里的内容）。
-- Host 不启动子进程。
+- Host 对用户文件系统的访问只有两处：应用数据根目录；检查项目文件夹是否存在（`stat`、`realpath`，不读文件夹里的内容）。
+- Host 不执行任意外部工具或用户命令。唯一的系统读取是在 Windows 且出站代理模式为 `system`、同时未设置代理环境变量时，经 `%SystemRoot%\System32\reg.exe` 只读查询当前用户的 `Internet Settings` 注册表项。
 
 ## 凭据
 
 API Key 等凭据加密保存。保存的位置、密文文件的读写顺序和失败情况见[存储](storage.md#凭据)；本节是明文的规则。
 
-- **进入。** 明文只随拥有它的对象的方法进入 Host：`modelProvider/create`、`modelProvider/update`、`modelProvider/check`、`modelProvider/listRemoteModels` 的 `apiKey` 字段。任何方法和通知都不把它返回给 GUI。
-- **路径。** 明文从界面的表单经 GUI 连接到 Host，Host 经平台连接请主进程加密，密文回到 Host 落盘；发请求时反向解密。两条连接都是进程之间的内存消息，不经过网络。主进程不保存明文，也不记录它。
+- **进入与按需查看。** 明文只随拥有它的对象的方法进入 Host：`modelProvider/create`、`modelProvider/update`、`modelProvider/check`、`modelProvider/listRemoteModels` 的 `apiKey` 字段。常规列表（`modelProvider/list`）、通知、导出 JSON 和日志从不返回明文；仅在用户于设置页主动点击查看或复制本机已保存 Key 时，经 `modelProvider/revealApiKey({ providerId })` 单次解密返回给当前渲染界面，切换条目、切换模式或离开界面时立即从组件状态清空。
+- **路径。** 明文从界面的表单经 GUI 连接到 Host，Host 经平台连接请主进程加密，密文回到 Host 落盘；发请求或按需查看时反向解密。两条连接都是进程之间的内存消息，不经过网络。主进程不保存明文，也不记录它。
 - **内存。** Host 在每次模型请求前解密，明文只在这次请求的局部变量里，请求结束就丢弃。不缓存在服务对象里。
-- **落盘。** 明文不进数据库、会话事件、设置、`profile.patch.json` 和日志。磁盘上只有平台加密后的密文文件。
-- **界面。** 填写 Key 的输入框是密码框。保存后界面只显示“已设置”和末四位，Key 不足 16 个字符时不显示末四位；修改是整体替换。界面不把 Key 写进 `localStorage`、`sessionStorage`、`IndexedDB`，也不写进转给 Host 的界面日志。
-- **脱敏。** 日志、发给 GUI 的错误（`message` 与 `data.details`）、写进会话事件的模型错误文本，输出前都经过脱敏。脱敏至少覆盖三类：认证类请求头的值（`Authorization`、`x-api-key`、`api-key`、`Cookie`，以及用户自定义请求头的全部值）；URL 里 `key`、`token`、`api_key` 这类查询参数的值；这次请求用到的 Key 本身，按值替换，不论它出现在哪。前两类由日志的输出端和发给 GUI 的错误出口按形状处理；第三类由持有明文的请求路径（Host 的 `models`）在错误文本离开它之前处理。脱敏函数与完整的规则在 [`@sokami/contracts`](../../packages/contracts/README.md#redact)。
+- **落盘。** 明文不进数据库、会话事件、设置、`profile.patch.json`、导出文件和日志。磁盘上只有平台加密后的密文文件。
+- **界面。** 填写 Key 的输入框默认遮蔽（可切换显隐）。保存后界面默认遮蔽显示并附带末四位（Key 不足 16 个字符时不显示末四位），提供按需查看、复制、整体替换和清除操作。界面不把 Key 写进 `localStorage`、`sessionStorage`、`IndexedDB`，也不写进转给 Host 的界面日志。
+- **脱敏。** 日志、发给 GUI 的错误（`message` 与 `data.details`）、写进会话事件的模型错误文本，输出前都经过脱敏。脱敏至少覆盖四类：认证类请求头的值（`Authorization`、`x-api-key`、`api-key`、`Cookie`，以及用户自定义请求头的全部值）；URL 里 `key`、`token`、`api_key` 等查询参数的值与代理/请求 URL 中的 `user:pass@` 认证段；常见密钥形态（`Bearer ...`、`sk-...`、`AIza...`）；这次请求用到的 API Key、自定义请求头值及代理密码本身，按值替换，不论它出现在哪。前三类由日志的输出端和发给 GUI 的错误出口按形状处理；第四类由持有明文的请求路径（Host 的 `models`）在错误文本离开它之前处理。脱敏函数与完整的规则在 [`@sokami/contracts`](../../packages/contracts/README.md#redact)。
 - **自定义请求头。** 模型服务的自定义请求头按普通配置保存在数据库里，不加密，并随 `modelProvider/list` 返回给界面。需要保密的值放进 API Key（[Host 的 `models`](../../plugins/host/models/README.md)）。
 - **加密保护什么。** Windows 上平台用 Electron 的 `safeStorage`，密钥由 DPAPI 保护。按 Electron 文档的说明，它防的是同一台机器上的其他系统用户，防不了同一系统用户下运行的其他程序。
 - **不退化。** 平台的加密不可用时保存失败并说明原因，不改成明文保存；密文解不开时用到它的请求失败，不当作没有设置 Key（[存储](storage.md#凭据)）。
 
 ## 本机数据
 
-- 会话内容、设置、工程路径保存在数据库里，不加密；只有凭据加密。保护它们依靠系统账户和磁盘加密。
+- 会话内容、设置、项目路径保存在数据库里，不加密；只有凭据加密。保护它们依靠系统账户和磁盘加密。
 - 日志不记录对话正文、凭据和文件内容，只记录它们的 ID 和长度（[代码规范](../conventions.md#日志)）。界面经 `log/write` 转来的日志当作数据写入，有大小和频率的上限，写入前同样脱敏。
 - 应用数据根目录的布局、备份与恢复见[存储](storage.md)。
 
@@ -203,10 +204,11 @@ API Key 等凭据加密保存。保存的位置、密文文件的读写顺序和
 - Chromium 自带的会联网的功能关掉：拼写检查在窗口选项里关闭，否则 Chromium 会从它的 CDN 下载词典。
 - 接口地址允许 `http:`，因为本机和内网的模型服务常用它；这时 API Key 和对话内容以明文传输。地址不是本机时，模型设置在填写处给出提示（[桌面 `models`](../../plugins/desktop/models/README.md)）。
 - `https:` 的证书校验用 Node 的默认行为，不提供关闭校验的选项。
+- Host 发出的模型与模型列表请求支持配置出站代理（HTTP、HTTPS、SOCKS5/SOCKS5h）与不经代理列表（`NO_PROXY`），默认跟随 Windows 系统代理与环境变量，也可在全局或单个模型服务上设为直连或自定义代理地址。代理 URL 允许携带认证凭据，但不进日志与错误原文，导出无密钥配置时也会自动剥离代理 URL 中的用户名与密码。
 
 ## v0.2 起
 
-v0.2 引入工具后，Agent 会读写工程里的文件、运行命令。工具怎样执行、在什么范围内执行见[工具与 Agent 循环](../../.agents/notes/proposed/feature/2026-11-16-tools-and-agent-loop.md)，哪些操作要先经用户同意见[确认与权限](../../.agents/notes/proposed/feature/2026-11-16-approvals-and-permissions.md)；本页到时补上对应的基线。那份提案定下的两点现在就影响怎样说明这个应用：v0.2 没有操作系统级的沙箱，被允许的命令以用户身份运行，确认不是隔离；不设“信任这个工程”的提示，代之以一条不变量，工程文件夹里的任何内容都不能放宽权限，也不会在用户没有逐项同意时被执行。
+v0.2 引入工具后，Agent 会读写项目里的文件、运行命令。工具怎样执行、在什么范围内执行见[工具与 Agent 循环](../../.agents/notes/proposed/feature/2026-11-16-tools-and-agent-loop.md)，哪些操作要先经用户同意见[确认与权限](../../.agents/notes/proposed/feature/2026-11-16-approvals-and-permissions.md)；本页到时补上对应的基线。那份提案定下的两点现在就影响怎样说明这个应用：v0.2 没有操作系统级的沙箱，被允许的命令以用户身份运行，确认不是隔离；不设“信任这个项目”的提示，代之以一条不变量，项目文件夹里的任何内容都不能放宽权限，也不会在用户没有逐项同意时被执行。
 
 ## v0.4 起
 

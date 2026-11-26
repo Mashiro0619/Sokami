@@ -82,10 +82,10 @@ export interface I18n {
 import type { Dictionary } from "@sokami/desktop-i18n";
 
 export const zhCN = {
-  "projects.sidebar.label": "工程",
-  "projects.sidebar.add": "添加工程",
-  "projects.remove.title": "移除工程“{name}”？",
-  "projects.command.add": "添加工程",
+  "projects.sidebar.label": "项目",
+  "projects.sidebar.add": "添加项目",
+  "projects.remove.title": "移除项目“{name}”？",
+  "projects.command.add": "添加项目",
 } satisfies Dictionary<"projects">;
 
 declare module "@sokami/desktop-i18n" {

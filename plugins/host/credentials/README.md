@@ -62,7 +62,7 @@ export type CredentialErrorCode = (typeof CredentialErrorCode)[keyof typeof Cred
 - 文件的内容只有密文：平台返回的 base64 文本，UTF-8，没有换行，没有别的字段。读出的内容不是完整的 base64（空文件、带换行、长度不对）时是 `credential.read_failed`，不发给平台。它不含凭据属于谁、何时写入；这些在引用它的记录里。
 - 文件没有扩展名。同目录下的 `<凭据 ID>.tmp` 是写到一半的临时文件。
 - 凭据目录和所有者的子目录在第一次 `set` 时创建（`mkdir`，`recursive`）；插件启动时不碰磁盘。`get` 与 `delete` 遇到目录不存在时，按文件不存在处理。
-- 创建目录和文件时带权限位 `0o700` 与 `0o600`。它们在 Windows 上不起作用：目录在 `%APPDATA%` 之下，沿用那里只对当前用户开放的访问控制；密文本身由平台绑定到当前系统用户（[存储](../../../docs/subsystems/storage.md#凭据)）。
+- 创建目录和文件时带权限位 `0o700` 与 `0o600`。它们在 Windows 上不起作用：默认目录位于当前用户的 `~/.sokami` 之下，沿用用户主目录的访问控制；密文本身由平台绑定到当前系统用户（[存储](../../../docs/subsystems/storage.md#凭据)）。
 - 本插件没有表、设置和 RPC 方法，也不发事件。
 
 ### 写入
@@ -128,6 +128,6 @@ Windows 上，别的程序（杀毒软件、备份、索引）正打开着目标
 
 - 没有列出全部凭据的方法，也不清理没有记录引用的文件和已移除插件的子目录。
 - 凭据只有一种：一段字符串。OAuth 的令牌、刷新和授权流程属于后续版本，届时在本插件之上加，不改变文件的形式。
-- 密文绑定当前系统用户和 `electron/Local State` 里的密钥。换了机器或用户之后密文解不开，`get` 以 `platform.decrypt_failed` 失败，需要重新填写（[备份与导出](../../../docs/subsystems/storage.md#备份与导出)）。
+- 密文绑定当前系统用户和对应 `%LOCALAPPDATA%\Sokami\runtime\<rootHash>\Local State` 里的密钥。换了机器或用户之后密文解不开，`get` 以 `platform.decrypt_failed` 失败，需要重新填写（[备份与导出](../../../docs/subsystems/storage.md#备份与导出)）。
 - 明文在内存里的时间由调用方决定。JavaScript 的字符串不能主动清零，本插件不假装能做到。
 - Android 上凭据目录与加密由那里的平台应用提供，本插件的代码不变（[`platform`](../platform/README.md#限制与后续)）。

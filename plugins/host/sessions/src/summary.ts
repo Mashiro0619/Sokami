@@ -22,6 +22,7 @@ export function readSummary(state: SummaryState, project: ProjectLookup): Sessio
     removedProject: removed ? { id: record.id, name: record.name, path: record.path } : null,
     title: state.title,
     modelId: state.modelId,
+    protocol: state.protocol,
     reasoning: state.reasoning,
     createdAt: state.createdAt,
     lastActivityAt: state.lastActivityAt,

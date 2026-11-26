@@ -130,7 +130,7 @@ export function Workbench({ narrow, t, useStore, onSidebarResize, dismissSidebar
           )}
           style={{ width }}
         >
-          <div className="flex shrink-0 flex-col gap-1 p-2 empty:hidden">
+          <div className="flex shrink-0 flex-col gap-1 px-2 pt-2 pb-1 empty:hidden">
             {renderSlot("workbench.sidebar.top", { dismissSidebar })}
           </div>
           <div className={cn("h-px shrink-0", edges.top && "bg-sidebar-border")} />
@@ -141,11 +141,11 @@ export function Workbench({ narrow, t, useStore, onSidebarResize, dismissSidebar
               if (event.target instanceof Element) measure(event.target);
             }}
           >
-            <div ref={content} className="flex flex-col gap-4 px-2 pb-2">
+            <div ref={content} className="flex flex-col gap-3 px-2 py-2">
               {renderSlot("workbench.sidebar.section", { dismissSidebar })}
             </div>
           </ScrollArea>
-          <div className={cn("h-px shrink-0", edges.bottom && "bg-sidebar-border")} />
+          <div className={cn("h-px shrink-0", edges.bottom ? "bg-sidebar-border" : "bg-sidebar-border/60")} />
           <div className="flex shrink-0 flex-col gap-1 p-2 empty:hidden">
             {renderSlot("workbench.sidebar.bottom", { dismissSidebar })}
           </div>

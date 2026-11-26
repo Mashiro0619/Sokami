@@ -1,8 +1,8 @@
 # @sokami/desktop-sessions
 
-会话在界面一侧的模型和侧栏里的会话：提供客户端模型 `ctx.sessions`（会话列表、当前位置、订阅、把通知折叠成界面状态），并渲染侧栏的“新会话”入口、各工程下的会话列表和不属于任何工程的“会话”分组。主区的对话记录属于 [conversation](../conversation/README.md)，输入区属于 [composer](../composer/README.md)，它们从 `ctx.sessions` 读状态。
+会话在界面一侧的模型和侧栏里的会话：提供客户端模型 `ctx.sessions`（会话列表、当前位置、订阅、把通知折叠成界面状态），并渲染侧栏的“新会话”入口、各项目下的会话列表和不属于任何项目的“会话”分组。主区的对话记录属于 [conversation](../conversation/README.md)，输入区属于 [composer](../composer/README.md)，它们从 `ctx.sessions` 读状态。
 
-- 依赖的服务：`host`（[connection](../connection/README.md)）、`slots`、`i18n`、`commands`、`settings`、`shell`（[shell](../shell/README.md)：`showView` 与 `sidebarVisible`）、`projects`（[工程的客户端模型](../projects/README.md)）。
+- 依赖的服务：`host`（[connection](../connection/README.md)）、`slots`、`i18n`、`commands`、`settings`、`shell`（[shell](../shell/README.md)：`showView` 与 `sidebarVisible`）、`projects`（[项目的客户端模型](../projects/README.md)）。
 - 消费的 Host 协议：[`@sokami/host-sessions`](../../host/sessions/README.md) 的 `session/list`、`session/rename`、`session/delete`、`session/fork`、`session/subscribe`、`session/unsubscribe`，以及全部通知：`session/updated`、`session/removed`、`turn/started`、`turn/completed`、`item/started`、`item/delta`、`item/completed`。只 `import type` 它的 `./protocol`。
 - 会话、轮次、条目的模型，轮次的状态，订阅与通知的时序见[会话](../../../docs/subsystems/sessions.md)；状态用词见[术语表](../../../docs/glossary.md)。
 
@@ -13,14 +13,14 @@
 ```text
 [＋ 新会话]                        ← workbench.sidebar.top
 
-▾ sokami                           ← 工程行（projects 插件）
+▾ sokami                           ← 项目行（projects 插件）
     修复启动时的闪烁                 ← 会话行（当前会话）
     梳理存储迁移              ◌     ← 运行中
     调研 Cordis 配置           !    ← 失败
     显示全部（还有 7 个）
-＋ 添加工程
+＋ 添加项目
 
-会话                               ← workbench.sidebar.section：不属于任何工程的会话
+会话                               ← workbench.sidebar.section：不属于任何项目的会话
     闲聊：命名
 ```
 
@@ -29,7 +29,7 @@
 侧栏顶部一个整行的 Button（`ghost`，左侧加号图标，文字“新会话”）。悬停或键盘聚焦时行尾显示键位 Kbd（取自命令的当前绑定，默认 `Ctrl` `N`）。
 
 - 点击执行命令 `sessions.new`：把当前位置换成“新会话”位置，主区显示新会话视图，焦点进入输入区（执行 `composer.focus`，该命令没有注册时跳过）。
-- 工程的取法：命令带 `projectId` 参数时用它（工程行上的“在此工程新建会话”）；不带时，当前位置是一个会话就用它摘要里的 `projectId`（不属于工程、或工程已被移除的会话是 `null`，即不使用工程），当前位置已经是“新会话”就保持它的工程不变。
+- 项目的取法：命令带 `projectId` 参数时用它（项目行上的“在此项目新建会话”）；不带时，当前位置是一个会话就用它摘要里的 `projectId`（不属于项目、或项目已被移除的会话是 `null`，即不使用项目），当前位置已经是“新会话”就保持它的项目不变。
 - 当前位置是“新会话”时按钮显示选中样式（`--sidebar-accent`），此时侧栏里没有选中的会话行。
 - 这里不创建会话。第一条消息发出时会话才创建并出现在列表里，过程见 [composer](../composer/README.md#发送)。
 
@@ -39,17 +39,17 @@
 
 | 位置 | 内容 |
 |---|---|
-| 每个展开的工程行下方（`projects.group.sessions`） | 摘要的 `projectId` 等于该工程的会话 |
-| “会话”分组（`workbench.sidebar.section`） | 摘要的 `projectId` 为 `null` 的会话：从来不属于工程的，以及所属工程已被移除的。分组标题“会话”，12px、`--muted-foreground`，不可折叠 |
+| 每个展开的项目行下方（`projects.group.sessions`） | 摘要的 `projectId` 等于该项目的会话 |
+| “会话”分组（`workbench.sidebar.section`） | 摘要的 `projectId` 为 `null` 的会话：从来不属于项目的，以及所属项目已被移除的。分组标题“会话”，12px、`--muted-foreground`，不可折叠 |
 
 - 排序：按会话摘要的最后活动时间倒序。改名、切换模型不改变顺序。
 - 每个列表默认最多显示 5 行。另外，当前会话、运行中的会话和正在重命名的会话即使排在第 5 行之后也显示（按它们在排序里的位置）。还有没显示的会话时，列表末尾有一行“显示全部（还有 N 个）”；点开后显示全部，末尾变成“收起”。是否展开按列表记在内存里，重启后回到默认。
-- 工程被移除后，它的会话全部保留并移到“会话”分组：Host 为每个受影响的会话发一次 `session/updated`，摘要的 `projectId` 变为 `null`，`removedProject` 带上工程的 ID 和移除前的名称、路径。这些 `session/updated` 先于 `project/removed` 到达（两者都在 `project/remove` 的响应之前），是两次处理。为了让侧栏只变一次，模型按本地的工程列表解析摘要（[列表](#列表)）：工程还在 `ctx.projects` 里时会话仍在它下面，`project/removed` 把工程从列表里拿掉的那一次更新里，会话到“会话”分组、工程行消失，在同一次渲染里。这些会话按最后活动时间与分组里原有的会话排在一起，会话行不另加标记；旧路径和“已移除”显示在[会话标题栏](../conversation/README.md#会话标题栏)。
-- 移除之后再添加同一个文件夹，得到的是一个新工程；原来的会话留在“会话”分组。
+- 项目被移除后，它的会话全部保留并移到“会话”分组：Host 为每个受影响的会话发一次 `session/updated`，摘要的 `projectId` 变为 `null`，`removedProject` 带上项目的 ID 和移除前的名称、路径。这些 `session/updated` 先于 `project/removed` 到达（两者都在 `project/remove` 的响应之前），是两次处理。为了让侧栏只变一次，模型按本地的项目列表解析摘要（[列表](#列表)）：项目还在 `ctx.projects` 里时会话仍在它下面，`project/removed` 把项目从列表里拿掉的那一次更新里，会话到“会话”分组、项目行消失，在同一次渲染里。这些会话按最后活动时间与分组里原有的会话排在一起，会话行不另加标记；旧路径和“已移除”显示在[会话标题栏](../conversation/README.md#会话标题栏)。
+- 移除之后再添加同一个文件夹，得到的是一个新项目；原来的会话留在“会话”分组。
 
 ### 会话行
 
-行高 32px，左右内边距 8px，在工程下面时左侧多缩进 16px。
+行高 32px，左右内边距 8px，在项目下面时左侧多缩进 16px。
 
 | 部分 | 内容 |
 |---|---|
@@ -113,18 +113,18 @@ AlertDialog 确认，默认焦点在“取消”。
 
 - 确认后调用 `ctx.sessions.remove()`（`session/delete`）。先停止再删除由 Host 在这一个方法里完成；请求期间“删除会话”按钮显示 Spinner，两个按钮都不可点，`Esc` 和点遮罩不关闭弹窗。
 - 成功：弹窗关闭，行从列表里消失，不另外提示。删除是从会话行发起的（打开弹窗时键盘焦点在这一行：`Delete`、行的菜单）时，键盘焦点移到同一个列表里显示着的下一行，没有就上一行，再没有就“新会话”按钮；从别处发起的（会话标题栏的菜单）不移动焦点。取消时同样：从会话行发起的回到那一行。
-- 删除的是当前会话：当前位置换成“新会话”位置，工程沿用被删会话摘要里的 `projectId`。
+- 删除的是当前会话：当前位置换成“新会话”位置，项目沿用被删会话摘要里的 `projectId`。
 - 失败：弹窗保持打开，正文下方显示“无法删除会话。”加“详情”，按钮恢复可点。`data.code` 是 `session.not_found` 时当作成功：会话已经被删除。
 
 ### 列表的状态
 
 | 状态 | 显示 |
 |---|---|
-| 加载中（`session/list` 未返回） | 300ms 内不显示任何东西；之后“会话”分组里一行 Spinner 加“正在加载会话…”。工程下面的列表在加载期间不渲染任何东西 |
-| 加载失败 | “会话”分组里一行“无法加载会话。”加“重试”按钮（重新调用 `session/list`）和“详情”。工程下面的列表不渲染任何东西 |
+| 加载中（`session/list` 未返回） | 300ms 内不显示任何东西；之后“会话”分组里一行 Spinner 加“正在加载会话…”。项目下面的列表在加载期间不渲染任何东西 |
+| 加载失败 | “会话”分组里一行“无法加载会话。”加“重试”按钮（重新调用 `session/list`）和“详情”。项目下面的列表不渲染任何东西 |
 | 一个会话都没有 | “会话”分组显示标题和一行说明（12px，`--muted-foreground`）：“发出第一条消息后，会话会出现在这里。” |
-| 有会话，但没有不属于工程的 | 不渲染“会话”分组（标题也不显示） |
-| 某个工程下没有会话 | 工程行下方一行 12px、`--muted-foreground` 的“还没有会话”，与会话行同样缩进，不可聚焦 |
+| 有会话，但没有不属于项目的 | 不渲染“会话”分组（标题也不显示） |
+| 某个项目下没有会话 | 项目行下方一行 12px、`--muted-foreground` 的“还没有会话”，与会话行同样缩进，不可聚焦 |
 | 与 Host 的连接断开（`ctx.host.connection` 的 `state` 不是 `connected`） | 列表保留断开前的内容并照常显示，包括行尾的状态；打开会话、“新会话”照常可用；发起写操作的控件禁用：重命名（菜单项、`F2`、双击）与删除（菜单项、`Delete`）。重连后 `onConnected` 的监听重新加载列表并重新订阅当前会话，行尾的状态随之更正 |
 
 请求途中连接断开时，请求以 `protocol.connection_closed` 拒绝。这个错误码不显示上面各节的错误文案（全局的断开提示条归 [shell](../shell/README.md)），只结束进行中的状态：重命名的 Input 保持打开、内容保留、不标红；删除的弹窗保持打开，“删除会话”按钮禁用到重连。请求不重发，这次操作是否生效以重连后 `session/list` 读到的为准：会话已经不在列表里时，它的行与开着的弹窗一起消失。
@@ -133,7 +133,7 @@ AlertDialog 确认，默认焦点在“取消”。
 
 - “新会话”按钮是一个 Tab 停靠点。
 - “会话”分组的列表是一个 Tab 停靠点：`Tab` 进入时落在当前会话的行，当前会话不在这个列表里时落在第一行；`↑` `↓` 在行之间移动，`Home` `End` 到首尾。方向键只移动焦点，不切换会话。
-- 工程下面的会话行是工程树的一部分：每行是 `tabindex="-1"` 的 `treeitem`，当前会话的那一行带 `aria-current="true"`，树的容器靠它决定 `Tab` 进入时落在哪一行（[树与行之间的约定](../projects/README.md#键盘)）。方向键由 projects 的树容器处理；会话行自己的 `onKeyDown` 处理 `Enter` 与 `Shift+F10`、菜单键，`F2`、`Delete` 是命令 `sessions.rename`、`sessions.delete` 的键位。
+- 项目下面的会话行是项目树的一部分：每行是 `tabindex="-1"` 的 `treeitem`，当前会话的那一行带 `aria-current="true"`，树的容器靠它决定 `Tab` 进入时落在哪一行（[树与行之间的约定](../projects/README.md#键盘)）。方向键由 projects 的树容器处理；会话行自己的 `onKeyDown` 处理 `Enter` 与 `Shift+F10`、菜单键，`F2`、`Delete` 是命令 `sessions.rename`、`sessions.delete` 的键位。
 - “显示全部”“收起”行也是列表里的一项，`Enter` 或 `Space` 触发。
 - `F2` 与 `Delete` 只在键盘焦点位于会话行时生效，焦点在输入区或其他输入框时不触发。
 
@@ -152,8 +152,8 @@ AlertDialog 确认，默认焦点在“取消”。
 | 插槽 | 声明者 | 内容 | 收到的数据 | 注册项 |
 |---|---|---|---|---|
 | `workbench.sidebar.top` | [shell](../shell/README.md) | “新会话”按钮 | `{ dismissSidebar }` | `id: "new-session"`，`order: 10` |
-| `workbench.sidebar.section` | shell | “会话”分组 | `{ dismissSidebar }` | `id: "sessions"`，`order: 20`（在工程分组之后） |
-| `projects.group.sessions` | [projects](../projects/README.md#插槽) | 一个工程的会话列表 | `{ projectId, dismissSidebar }` | 单个，不带 `id` |
+| `workbench.sidebar.section` | shell | “会话”分组 | `{ dismissSidebar }` | `id: "sessions"`，`order: 20`（在项目分组之后） |
+| `projects.group.sessions` | [projects](../projects/README.md#插槽) | 一个项目的会话列表 | `{ projectId, dismissSidebar }` | 单个，不带 `id` |
 
 插槽的模型见[桌面 GUI](../../../docs/subsystems/desktop-gui.md)。
 
@@ -168,9 +168,9 @@ AlertDialog 确认，默认焦点在“取消”。
 
 - “已连接 Host”即 `ctx.host.connection` 的快照里 `state` 是 `"connected"`；“侧栏可见”即 `ctx.shell.sidebarVisible` 的快照是 `true`，不读设置键判断侧栏是否显示着。两个源都放进命令的 `watch`。
 - 参数类型用声明合并登记在 [commands](../commands/README.md#commandmap) 的 `CommandMap`，写在本插件的 `src/commands.ts`。`sessions.open` 的参数必须给，所以不能带 `keys`；其余三个的参数可以省略。
-- `sessions.rename` 带参数执行时，先展开该会话所在的工程（`ctx.projects.showInSidebar(projectId)`）和列表（“显示全部”），再进入编辑。
-- `F2` 同时绑定到 [projects](../projects/README.md#命令与快捷键) 的 `projects.rename`，两者的可用条件互斥（焦点在会话行还是工程行）。
-- `sessions.delete` 带参数的调用方是 [conversation](../conversation/README.md#会话标题栏) 的会话标题栏菜单；`sessions.new` 带 `projectId` 的调用方是 projects 的工程行。
+- `sessions.rename` 带参数执行时，先展开该会话所在的项目（`ctx.projects.showInSidebar(projectId)`）和列表（“显示全部”），再进入编辑。
+- `F2` 同时绑定到 [projects](../projects/README.md#命令与快捷键) 的 `projects.rename`，两者的可用条件互斥（焦点在会话行还是项目行）。
+- `sessions.delete` 带参数的调用方是 [conversation](../conversation/README.md#会话标题栏) 的会话标题栏菜单；`sessions.new` 带 `projectId` 的调用方是 projects 的项目行。
 - 本插件执行但不注册的命令：`composer.focus`（[composer](../composer/README.md#命令与快捷键)）。`sessions.new` 与 `sessions.open` 换完位置后执行它，焦点进入输入区；组合里没有 composer 时这个命令不存在，换完位置后焦点不动。
 - 回到工作台就是 [shell](../shell/README.md) 的 `ctx.shell.showView("workbench")`；当前已经是工作台时它什么也不做，所以两个命令不先判断视图。命令与快捷键的总表、让路规则在 [commands](../commands/README.md)。
 
@@ -246,8 +246,8 @@ interface TurnView {                  // 协议里的 Turn，加上界面算出�
 
 `SessionSummary`、`Turn`、`Item` 是协议里的类型，`RpcError` 是 `@sokami/rpc` 的类型。对象的字段与含义见[会话](../../../docs/subsystems/sessions.md#对象)，精确类型在 [Host sessions](../../host/sessions/README.md) 的协议文件。本插件的界面用到摘要的 `id`、`projectId`、`removedProject`、`title`、`lastActivityAt`、`lastTurn`；`modelId` 与 `reasoning` 由 [models](../models/README.md) 读。
 
-- `projectId`：会话所属的在册工程；会话不属于工程、或它的工程已被移除时为 `null`。
-- `removedProject`：`{ id: ProjectId; name: string; path: string } | null`。会话记录的工程已被移除时，是那个工程的 ID 和移除前的名称、路径；其余情况为 `null`。[conversation](../conversation/README.md#会话标题栏) 用它显示旧路径和“已移除”。
+- `projectId`：会话所属的在册项目；会话不属于项目、或它的项目已被移除时为 `null`。
+- `removedProject`：`{ id: ProjectId; name: string; path: string } | null`。会话记录的项目已被移除时，是那个项目的 ID 和移除前的名称、路径；其余情况为 `null`。[conversation](../conversation/README.md#会话标题栏) 用它显示旧路径和“已移除”。
 - 条目是否还在生成看它有没有 `completedAt`：用户消息一出现就是完整的，助手消息从开始到结束之间没有。模型里不另存一个“正在输出”的标记。
 - 各个源是 [`@sokami/store`](../../../packages/store/README.md) 的 `Source`。注册组件时经 `inject` 的 `sources` 交给渲染器，组件得到对应的钩子；`itemSource` 要两个参数，[conversation](../conversation/README.md#状态) 把一个轮次的各个条目合成一个按键取的源再交出去。`apply` 里的代码和别的插件直接读属性与方法（[组件拿数据的通道](../../../docs/subsystems/desktop-gui.md#组件拿数据的通道)）。
 - 条目按会话分开存，读一个条目要给会话 ID 和条目 ID。轮次与条目的 ID 只在一个会话之内唯一：分叉出来的会话带着来源的轮次和条目，ID 与来源的相同（[对象](../../../docs/subsystems/sessions.md#对象)）。两个会话的内容同时在内存里时各有各的一份，放掉其中一个（缓存淘汰、会话被删除、重新连上后清空缓存）不影响另一个。
@@ -260,14 +260,14 @@ interface TurnView {                  // 协议里的 Turn，加上界面算出�
 - 未读标记：处理 `session/updated` 时，会话不是当前位置、旧摘要的 `lastTurn.status` 是 `running`、新摘要的是 `completed`，就标上；`open()` 时清除。
 - 快照不可变：每次变化产生新的数组，没变的摘要保持同一个引用。
 - `fork(id, turnId, cut)` 调用 `session/fork`：响应里的摘要进了列表之后，以新会话的 ID 兑现。它不改变当前位置，打开与否由调用方决定。新会话的 `session/updated` 先于响应到达，响应里的摘要与它相同，不再引起变化。失败时以原来的错误拒绝，列表不变。
-- 镜像里的摘要与 Host 发来的只在一种情况下不同：`removedProject` 不为 `null`，而 `ctx.projects.get(removedProject.id)` 还有结果。这时镜像里的摘要是 `projectId` 等于那个 ID、`removedProject` 为 `null`，其余字段照旧；Host 发来的那一份留在模型里。`ctx.projects.listSource` 每次变化时重新判断，工程不在列表里了就换成 Host 发来的那一份。理由：Host 按它的登记解析会话的工程，界面按登记的镜像解析，两者只在 `session/updated` 与 `project/removed` 之间不一致；按镜像解析，列表、当前位置与会话标题栏在这段时间里看到的是同一个状态。`session/list` 的结果、`session/updated` 与 `session/rename` 的响应都走这一步。
+- 镜像里的摘要与 Host 发来的只在一种情况下不同：`removedProject` 不为 `null`，而 `ctx.projects.get(removedProject.id)` 还有结果。这时镜像里的摘要是 `projectId` 等于那个 ID、`removedProject` 为 `null`，其余字段照旧；Host 发来的那一份留在模型里。`ctx.projects.listSource` 每次变化时重新判断，项目不在列表里了就换成 Host 发来的那一份。理由：Host 按它的登记解析会话的项目，界面按登记的镜像解析，两者只在 `session/updated` 与 `project/removed` 之间不一致；按镜像解析，列表、当前位置与会话标题栏在这段时间里看到的是同一个状态。`session/list` 的结果、`session/updated` 与 `session/rename` 的响应都走这一步。
 
 ### 当前位置
 
 - `current` 是界面上“打开的是什么”的唯一来源：侧栏的选中行、主区显示哪个视图、输入区作用于哪里都读它。
 - `open(sessionId)`：设为当前位置，清除它的未读标记，开始订阅；它已经是当前位置时什么也不做。`openNew(projectId)`：换到“新会话”位置，取消当前的订阅。两者都是同步的：返回时 `current` 已经是新值，`currentSource` 在当前微任务结束时通知一次。
-- 当前会话收到 `session/removed`：换到“新会话”位置，工程沿用那个会话摘要里的 `projectId`。
-- 当前位置是“新会话”且它的工程被移除：`projectId` 改成 `null`。判断依据是 `ctx.projects` 已加载完（`status` 为 `"ready"`）而 `ctx.projects.get(projectId)` 没有结果；工程列表还在加载时不判断。
+- 当前会话收到 `session/removed`：换到“新会话”位置，项目沿用那个会话摘要里的 `projectId`。
+- 当前位置是“新会话”且它的项目被移除：`projectId` 改成 `null`。判断依据是 `ctx.projects` 已加载完（`status` 为 `"ready"`）而 `ctx.projects.get(projectId)` 没有结果；项目列表还在加载时不判断。
 
 ### 上次打开的会话
 
@@ -283,7 +283,7 @@ interface TurnView {                  // 协议里的 Turn，加上界面算出�
 | 设置读取失败（`ctx.settings.status` 为 `"failed"`） | `openNew(null)`，同样不改写记录 |
 
 - 恢复完成前 `current` 是 `null`，主区不渲染新会话视图也不渲染会话，避免先闪一下新会话视图再跳到上次的会话。
-- 恢复完成之后，每次 `current` 变化都把它写进 `view.sessions.lastOpened`：当前位置是会话时写会话 ID，是“新会话”时写 `null`。所以在新会话视图里退出应用，下次启动仍是新会话视图（不使用工程）。
+- 恢复完成之后，每次 `current` 变化都把它写进 `view.sessions.lastOpened`：当前位置是会话时写会话 ID，是“新会话”时写 `null`。所以在新会话视图里退出应用，下次启动仍是新会话视图（不使用项目）。
 - 列表加载失败时不改写记录：用户点“重试”加载成功后不会自动跳转，但下次启动仍能回到原来的会话。之后用户自己打开一个会话时照常写入。
 - 恢复之前用户已经去了别处（列表先到、设置还没到时点了会话行或按了 `Ctrl+N`）：`open()`、`openNew()` 被调用就算恢复已经完成，用户的选择保留并写入记录，设置到达后不再跳转。
 - 滚动位置只在本次运行内保持，见 [conversation](../conversation/README.md#滚动与跟随)。
@@ -326,7 +326,7 @@ interface TurnView {                  // 协议里的 Turn，加上界面算出�
 
 | 状态 | 位置 |
 |---|---|
-| 会话的标题、所属工程、模型、轮次与条目 | Host（`sessions_event`、`sessions_summary`），界面只读镜像 |
+| 会话的标题、所属项目、模型、轮次与条目 | Host（`sessions_event`、`sessions_summary`），界面只读镜像 |
 | 上次打开的会话 | 设置键 `view.sessions.lastOpened`：会话 ID 或 `null`，默认 `null`。本插件在 `apply` 里用 `ctx.settings.define("view.sessions.lastOpened", { schema, default: null })` 声明它，经 `ctx.settings.get()` 读、`ctx.settings.set()` 写 |
 | 当前位置、当前会话的 `view`、最近 8 个会话的 `view` 缓存和它们各自的条目、未读标记 | `ctx.sessions`，仅内存 |
 | 各列表是否“显示全部”、正在重命名的会话、行下方的错误、删除确认的目标、键盘焦点所在的会话行（`focusedSessionId`，会话行在 `focus` 与 `blur` 时写它，`sessions.rename`、`sessions.delete` 的可用条件读它） | 本插件的视图 store（`@sokami/store` 的 `defineStore`），仅内存 |
@@ -342,19 +342,19 @@ interface TurnView {                  // 协议里的 Turn，加上界面算出�
 数据层有测试（见[测试](#测试)，49 条）。在构建后的应用里经调试协议看过的（v0.1.0 W07，空数据库）：
 
 - 启动后侧栏顶部是“新会话”按钮，当前位置是“新会话”，按钮为选中样式（`aria-current="page"`）；键位 `Ctrl` `N` 在按钮获得键盘焦点时显示，平时不显示。
-- “会话”分组显示标题和“发出第一条消息后，会话会出现在这里。”；没有工程时不渲染任何工程下的列表。
+- “会话”分组显示标题和“发出第一条消息后，会话会出现在这里。”；没有项目时不渲染任何项目下的列表。
 - `Ctrl+N`、在按钮上按 `Enter`：当前位置不变，没有报错。
 - 主进程与 Host 的日志里没有警告和错误，应用正常退出。
 
 有会话之后看过的（同一项；模型服务是本机的替身：一个按 OpenAI chat completions 的格式、每 30 到 100 毫秒流出 6 个字符的本地 HTTP 服务，不是任何真实服务，它证明不了真实服务的回复）：
 
-- 第一条消息发出后，会话出现在它的工程下面（没有工程时在“会话”分组），是选中样式；标题先是消息的开头，自动标题到达后换掉。
+- 第一条消息发出后，会话出现在它的项目下面（没有项目时在“会话”分组），是选中样式；标题先是消息的开头，自动标题到达后换掉。
 - 行尾的状态：回复进行中是“运行中”；失败后是“失败”；应用或 Host 在回复过程中结束、重开后是“已中断”；离开会话后回复在后台完成是“有新回复”，打开后消失。
-- 点会话行打开，焦点进入输入区；点“新会话”时用当前会话的工程。
+- 点会话行打开，焦点进入输入区；点“新会话”时用当前会话的项目。
 - 重命名：键盘焦点在行上按 `F2` 进入，`Enter` 确认，焦点回到这一行；在会话标题栏改名后，行上的标题随之变化。
 - 从标题栏删除当前会话：确认框是“删除会话“<标题>”？”，确认后这一行消失，主区回到新会话视图。
 - 重启：上次打开的是会话时回到它；停在新会话视图时仍是新会话视图。
-- 移除一个有会话的工程：会话到了“会话”分组，仍是当前会话。逐次记录侧栏的 DOM 变化与每一帧（约 240Hz 的显示器）：侧栏只变一次，工程行消失与会话出现在“会话”分组在同一次 DOM 变化里，会话标题栏的“已移除”在同一帧出现。按本地的工程列表解析摘要（[列表](#列表)）之前，同样的记录里中间有一帧：工程行还在、下面是“还没有会话”，会话已经在“会话”分组里。
+- 移除一个有会话的项目：会话到了“会话”分组，仍是当前会话。逐次记录侧栏的 DOM 变化与每一帧（约 240Hz 的显示器）：侧栏只变一次，项目行消失与会话出现在“会话”分组在同一次 DOM 变化里，会话标题栏的“已移除”在同一帧出现。按本地的项目列表解析摘要（[列表](#列表)）之前，同样的记录里中间有一帧：项目行还在、下面是“还没有会话”，会话已经在“会话”分组里。
 - 从外部结束 Host：列表保留，那一行仍是“运行中”；重新启动后列表重新读出，那一行是“已中断”。
 
 没有检查的：
@@ -368,9 +368,9 @@ interface TurnView {                  // 协议里的 Turn，加上界面算出�
 | 测什么 | 断言 |
 |---|---|
 | 列表 | 按最后活动时间倒序；`session/updated` 新增与替换，`session/removed` 删除；没变的摘要是同一个引用；`listStatus` 的变化 |
-| 工程被移除 | 工程还在工程列表里时，带 `removedProject` 的摘要仍在工程下面，列表不通知；别的字段的变化照常到达；工程离开列表后摘要是 Host 发来的那一份；`session/list` 的结果同样处理；被删除的会话不再被保留 |
+| 项目被移除 | 项目还在项目列表里时，带 `removedProject` 的摘要仍在项目下面，列表不通知；别的字段的变化照常到达；项目离开列表后摘要是 Host 发来的那一份；`session/list` 的结果同样处理；被删除的会话不再被保留 |
 | 未读标记 | 三个条件都成立时才标上；`open()` 与 `session/removed` 清除它 |
-| 当前位置 | `open()`、`openNew()` 返回时 `current` 已经是新值；对当前会话再次 `open()` 不发请求；当前会话被删除后换到“新会话”位置并沿用它的 `projectId`；“新会话”位置的工程被移除时 `projectId` 变成 `null`，工程列表还在加载时不判断 |
+| 当前位置 | `open()`、`openNew()` 返回时 `current` 已经是新值；对当前会话再次 `open()` 不发请求；当前会话被删除后换到“新会话”位置并沿用它的 `projectId`；“新会话”位置的项目被移除时 `projectId` 变成 `null`，项目列表还在加载时不判断 |
 | 上次打开的会话 | [上次打开的会话](#上次打开的会话)那张表的三行；只恢复一次，重连之后不再做；恢复完成之后 `current` 的每次变化写一次设置；列表加载失败时不改写 |
 | 订阅 | 响应重建 `view`；有缓存时先显示缓存；离开时发 `session/unsubscribe`；过期的响应被丢弃；失败时 `status` 是 `"error"`，`protocol.connection_closed` 时保持原样；缓存最多 8 个、按最近打开淘汰；重新连上后重新订阅并清空其他会话的缓存；两个会话里 ID 相同的条目各是各的，放掉一个会话的内容不影响另一个；`forkedFrom` 取自响应，自己的轮次到来、从缓存显示、刷新失败时都留着 |
 | 通知的折叠 | [折叠表](#把通知折叠成界面状态)的每一行；订阅的响应到达之前、以及不属于当前会话的内容通知被丢弃；交错的增量按 `index` 归并；`block.end` 替换整个块；`superseded` 的计算（通知与重建两条路径结果相同）；`item/delta` 只换那一个条目的对象，`view`、`turns` 与其他条目的引用不变 |
@@ -378,7 +378,7 @@ interface TurnView {                  // 协议里的 Turn，加上界面算出�
 | 写操作 | `rename()`、`remove()`、`fork()` 失败时以原来的错误拒绝，镜像不变；`fork()` 在响应到达后才把新会话放进列表，兑现的是它的 ID，当前位置不变，通知先到时响应不再引起变化 |
 | 列表的行 | 默认 5 行加上运行中、当前与正在重命名的会话；“显示全部”的数目与“收起”；行尾状态的优先顺序；删除后焦点的去处 |
 | 视图 store | 每个操作的结果；值没变时不通知；会话被删除时清掉指向它的各项 |
-| 命令 | 四个命令的可用条件；`sessions.new` 取工程的三种情况；在设置视图里执行 `sessions.new`、`sessions.open` 时先回到工作台 |
+| 命令 | 四个命令的可用条件；`sessions.new` 取项目的三种情况；在设置视图里执行 `sessions.new`、`sessions.open` 时先回到工作台 |
 | 错误文案的映射 | 重命名与删除：`data.code` 得到的词典键与是否带“详情” |
 
 界面靠实际操作检查（[界面的人工检查](../../../docs/testing.md#界面的人工检查)）：
@@ -389,7 +389,7 @@ interface TurnView {                  // 协议里的 Turn，加上界面算出�
 - 超过 5 个会话时的“显示全部”与“收起”；当前会话与运行中的会话即使排在后面也显示。
 - 回复在后台完成时出现“有新回复”，打开后消失。
 - 重启后回到上次打开的会话；在新会话视图里退出，重启后仍是新会话视图；启动时没有先闪一下新会话视图。
-- 只用键盘：“会话”分组里的方向键、`Home`、`End`、`Shift+F10`、`Delete`；工程树里 `Tab` 落在当前会话的行。
+- 只用键盘：“会话”分组里的方向键、`Home`、`End`、`Shift+F10`、`Delete`；项目树里 `Tab` 落在当前会话的行。
 - 在任务管理器里结束 Host：列表保留，写操作禁用；重新启动后列表与当前会话重新读出。
 - 窗口宽度不足 900px：点会话行或“新会话”后侧栏浮层收回。
 
@@ -397,7 +397,7 @@ interface TurnView {                  // 协议里的 Turn，加上界面算出�
 
 - 每次打开会话都取完整的内容，不用 `session/subscribe` 的 `afterSeq` 做增量。会话很长时切换会变慢，与[长会话](../conversation/README.md)一起处理。
 - 不检测通知的缺失：同一条连接上的消息有序且不丢，连接断开后一律重新订阅。
-- 侧栏没有搜索、置顶、归档、手动排序；会话不能在工程之间移动。侧栏不显示分叉关系：分叉出来的会话是普通的一行，标题与来源相同。
+- 侧栏没有搜索、置顶、归档、手动排序；会话不能在项目之间移动。侧栏不显示分叉关系：分叉出来的会话是普通的一行，标题与来源相同。
 - “有新回复”标记不持久化，也不同步到 Host。
 - 只有一个窗口。多个窗口同时打开同一个会话时的当前位置与未读，留到支持多窗口时设计。
 

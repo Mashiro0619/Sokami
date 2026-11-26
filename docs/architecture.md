@@ -82,9 +82,9 @@ v0.1 有 10 个 Host 插件和 14 个桌面 GUI 插件。其中四个是进程�
 | [`storage`](../plugins/host/storage/README.md) | `ctx.storage` | SQLite 连接、迁移、事务 |
 | [`settings`](../plugins/host/settings/README.md) | `ctx.settings` | 键值设置 |
 | [`credentials`](../plugins/host/credentials/README.md) | `ctx.credentials` | 凭据的存取：密文文件由它读写，加解密交给平台 |
-| [`projects`](../plugins/host/projects/README.md) | `ctx.projects` | 工程登记 |
+| [`projects`](../plugins/host/projects/README.md) | `ctx.projects` | 项目登记 |
 | [`models`](../plugins/host/models/README.md) | `ctx.models` | 模型服务与模型的配置、模型请求的入口、适配器注册表 |
-| [`model-pi-ai`](../plugins/host/model-pi-ai/README.md) | —（向 `ctx.models` 注册适配器） | 用 pi-ai 实现三种模型协议 |
+| [`model-pi-ai`](../plugins/host/model-pi-ai/README.md) | —（向 `ctx.models` 注册适配器） | 用 pi-ai 实现四种模型协议 |
 | [`sessions`](../plugins/host/sessions/README.md) | `ctx.sessions` | 会话事件与投影、轮次运行、上下文构建、草稿 |
 
 ### 桌面 GUI 插件
@@ -100,19 +100,19 @@ v0.1 有 10 个 Host 插件和 14 个桌面 GUI 插件。其中四个是进程�
 | [`settings`](../plugins/desktop/settings/README.md) | `ctx.settings` | 设置的客户端镜像；设置视图的框架与目录。它自己不注册任何设置页 | `settings` |
 | [`theme`](../plugins/desktop/theme/README.md) | — | 主题切换（跟随系统／深色／浅色）；同步标题栏按钮区的颜色；外观页 | — |
 | [`shell`](../plugins/desktop/shell/README.md) | `ctx.shell` | 窗口框架：标题栏、侧栏容器、主区容器、顶层视图切换、窄窗规则；与后台进程断开时的提示条；关于页 | — |
-| [`projects`](../plugins/desktop/projects/README.md) | `ctx.projects` | 工程的客户端模型；侧栏的工程分组、添加工程、工程菜单 | `projects` |
+| [`projects`](../plugins/desktop/projects/README.md) | `ctx.projects` | 项目的客户端模型；侧栏的项目分组、添加项目、项目菜单 | `projects` |
 | [`sessions`](../plugins/desktop/sessions/README.md) | `ctx.sessions` | 会话的客户端模型（列表、订阅、当前会话）；侧栏的会话列表、新会话入口 | `sessions` |
 | [`conversation`](../plugins/desktop/conversation/README.md) | — | 主区：新会话视图、对话记录、条目渲染、轮次状态、错误提示、滚动跟随 | `sessions` |
 | [`composer`](../plugins/desktop/composer/README.md) | — | 输入区：输入、发送与停止、草稿 | `sessions` |
 | [`models`](../plugins/desktop/models/README.md) | `ctx.models` | 模型配置的客户端模型；设置的模型页；输入区的模型选择器、思考强度、没有模型时的引导 | `models` |
 
-`credentials`、`storage`、`platform`、`model-pi-ai` 没有对应的 GUI 插件：它们没有 RPC 方法，只被其他 Host 插件使用。设置视图有外观、模型、关于三页，分别由 `theme`、`models`、`shell` 注册到 `settings.page`。启动视图与启动失败视图属于 `apps/desktop` 的渲染入口，不是插件，插件体系起不来时它们也能显示。各插槽由谁声明、谁注册见[桌面 GUI](subsystems/desktop-gui.md)。
+`credentials`、`storage`、`platform`、`model-pi-ai` 没有对应的 GUI 插件：它们没有 RPC 方法，只被其他 Host 插件使用。设置弹窗有外观、对话、模型、关于四页，分别由 `theme`、`conversation`、`models`、`shell` 注册到 `settings.page`（`composer` 往 `conversation` 声明的 `settings.chat.section` 注册输入设置）。启动视图与启动失败视图属于 `apps/desktop` 的渲染入口，不是插件，插件体系起不来时它们也能显示。各插槽由谁声明、谁注册见[桌面 GUI](subsystems/desktop-gui.md)。
 
 ## 启动顺序
 
 从双击图标到可以输入，依次发生七步。第 4 步与第 5 步同时进行：窗口不等 Host 装配完成就出现。
 
-1. 主进程启动。取得单实例锁，确定应用数据根目录（`%APPDATA%\Sokami`；设置了环境变量 `SOKAMI_DATA_DIR` 时用它，开发脚本靠它换一套数据），读 `window-state.json` 和用户补丁 `profile.patch.json`。
+1. 主进程启动。按 `SOKAMI_HOME` → `%LOCALAPPDATA%\Sokami\bootstrap.json` → `~/.sokami` 确定应用数据根目录，把 Electron 运行时目录（`userData` / `sessionData`）指到 `%LOCALAPPDATA%\Sokami\runtime\<hash>` 并取得单实例锁，随后在锁保护下完成迁移后的 `Local State` 交接，再读 `window-state.json` 和用户补丁 `profile.patch.json`。
 2. 启动 Host。主进程用 `utilityProcess.fork` 运行 `apps/host` 的入口，用 `MessageChannelMain` 建平台连接，把它的一端连同启动参数（应用版本、各数据目录的路径、用户补丁里给 Host 的一段）作为第一条进程消息发给 Host，另一端留在主进程。
 3. 建 GUI 连接。页面准备好接收端口时向主进程请求一条 GUI 连接；主进程再建一条通道，一端交给 Host，另一端经 preload 交给页面。Host 重新启动之后页面再请求一次。
 4. Host 装配。`apps/host` 建立 Cordis 上下文，把启动参数里的补丁叠加到 `profiles/desktop/host.ts` 上，先挂载 `platform` 与 `rpc`（把平台连接、GUI 连接和启动参数交给它们），再装配清单里的 Host 插件。`storage` 打开数据库，各插件在启动时执行自己的迁移，`sessions` 为上次没有结束的轮次补记事件。
@@ -176,7 +176,7 @@ desktop conversation   按条目渲染对话记录和轮次状态，跟随滚动
 | 让界面知道 Host 里的变化 | 在同一份 `src/protocol.ts` 登记通知，经 `ctx.rpc` 发出；GUI 插件的客户端模型订阅并更新 |
 | 保存新的持久数据 | 在拥有它的 Host 插件里加表和迁移（`src/migrations/`），经 `ctx.storage` 读写；别的插件经它的服务访问，不直接查表 |
 | 保存一个应用级的小设置 | 在拥有它的插件里声明设置键、schema 和默认值，经 `ctx.settings` 读写。Host 插件的键是 `<插件名>.<名字>`，桌面 GUI 插件的键是 `view.<插件名>.<名字>`（[存储](subsystems/storage.md#设置)） |
-| 保存密钥 | 密钥随所属对象的方法进入 Host，由 `ctx.credentials` 保存；不进数据库、日志、会话事件，GUI 读不回明文 |
+| 保存密钥 | 密钥随所属对象的方法进入 Host，由 `ctx.credentials` 保存；不进数据库、日志、会话事件和导出 JSON，常规列表与通知不含明文，仅用户主动查看或复制时经按需 RPC 单次解密 |
 | 让某件事在重开后还在 | 会话里发生的事：追加会话事件。其他：存进所属 Host 插件的表 |
 | 让模型看到一种新的输入 | 先在 `sessions` 里加会话事件类型，再让上下文构建读它 |
 | 加一块界面 | 写一个桌面 GUI 插件，往已有插槽注册（[添加桌面插件](cookbook/adding-a-desktop-plugin.md)） |

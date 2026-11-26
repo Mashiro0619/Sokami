@@ -5,9 +5,11 @@ import type { Dictionary } from "@sokami/desktop-i18n";
 export const zhCN = {
   "settings.sidebar.open": "设置",
   "settings.command.open": "打开设置",
-  "settings.command.close": "返回工作台",
+  "settings.command.close": "关闭设置",
   "settings.view.label": "设置",
-  "settings.view.back": "返回",
+  "settings.view.search": "搜索",
+  "settings.view.clearSearch": "清除搜索",
+  "settings.view.noMatch": "无匹配项",
   "settings.view.commandHint": "{title}（{key}）",
   "settings.view.loading": "正在读取设置…",
   "settings.view.loadFailed": "无法读取设置。",

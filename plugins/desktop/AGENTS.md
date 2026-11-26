@@ -7,7 +7,7 @@
 - **数据层不导入 React。** `src/model.ts` 和 store 只依赖 [`@sokami/store`](../../packages/store/README.md) 与类型，能在 `node --test` 里直接测试。
 - **组件不接触 `ctx`。** `src/components/` 下的 `.tsx` 只收 props：不调用能拿到 `ctx` 的钩子，不 import 服务类，不读 React context。`ctx` 只在 `apply` 和它闭包里的函数中使用。
 - **订阅只在渲染机制里。** 组件里没有 `useSyncExternalStore`，没有手写的订阅，不把外部快照抄进本地状态或第二个 store。
-- **业务数据不进 store。** 工程、会话、模型配置、设置以 Host 为准，只在客户端模型里有一份镜像；store 只放视图与交互状态。
+- **业务数据不进 store。** 项目、会话、模型配置、设置以 Host 为准，只在客户端模型里有一份镜像；store 只放视图与交互状态。
 - **不做乐观更新。** 客户端模型在收到 Host 的响应或通知后才改变；界面在请求期间显示进行中的状态。
 
 ## 插槽与 props

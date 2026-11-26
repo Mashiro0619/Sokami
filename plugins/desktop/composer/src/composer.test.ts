@@ -13,6 +13,7 @@ import { errorText, sendError, stopError } from "./errors.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { createComposerFlow } from "./send.ts";
 import { contentReady, runningTurn, type SendStateInput, sendState, textToSend, waitsForReply } from "./send-state.ts";
+import { sendKeyLabel, shouldSendOnKeyDown } from "./settings.ts";
 import { createComposerViewStore, placeKey, samePlace } from "./view-store.ts";
 
 const MODEL_ID: ModelId = newId("mdl");
@@ -21,15 +22,29 @@ const MODEL: Model = {
   providerId: newId("mpr"),
   modelId: "upstream-1",
   name: "Model One",
+  protocol: null,
+  protocols: null,
+  baseUrl: null,
+  fullUrl: false,
   contextWindow: 100_000,
   maxOutputTokens: 4096,
   reasoningLevels: [],
+  reasoningOffParam: null,
   input: ["text"],
+  compat: null,
+  authMode: null,
+  promptCache: null,
   revision: "r1",
   createdAt: 1,
   updatedAt: 1,
 };
-const OK: ResolvedSelection = { state: "ok", model: MODEL, reasoning: "off" };
+const OK: ResolvedSelection = {
+  state: "ok",
+  model: MODEL,
+  protocol: "openai-completions",
+  supportedProtocols: ["openai-completions"],
+  reasoning: "off",
+};
 
 function failure(code: string): RpcError {
   return new RpcError(RPC_CODE.application, `failed with ${code}`, { code });
@@ -176,12 +191,39 @@ test("the send button: every row of the table", () => {
     kind: "unavailable",
     reason: "composer.send.noModel",
   });
-  assert.deepEqual(sendState(input({ selection: { state: "model_missing", reasoning: "off" } })), {
+  assert.deepEqual(sendState(input({ selection: { state: "model_missing", protocol: null, reasoning: "off" } })), {
     kind: "unavailable",
     reason: "composer.send.modelMissing",
   });
   assert.deepEqual(
-    sendState(input({ selection: { state: "reasoning_unsupported", model: MODEL, reasoning: "high" } })),
+    sendState(
+      input({
+        selection: {
+          state: "protocol_unsupported",
+          model: MODEL,
+          protocol: "anthropic-messages",
+          supportedProtocols: ["openai-completions"],
+          reasoning: "off",
+        },
+      }),
+    ),
+    {
+      kind: "unavailable",
+      reason: "composer.send.protocolUnsupported",
+    },
+  );
+  assert.deepEqual(
+    sendState(
+      input({
+        selection: {
+          state: "reasoning_unsupported",
+          model: MODEL,
+          protocol: "openai-completions",
+          supportedProtocols: ["openai-completions"],
+          reasoning: "high",
+        },
+      }),
+    ),
     {
       kind: "unavailable",
       reason: "composer.send.reasoningUnsupported",
@@ -199,6 +241,7 @@ test("the send button: every row of the table", () => {
     "composer.send.modelsFailed",
     "composer.send.noModel",
     "composer.send.modelMissing",
+    "composer.send.protocolUnsupported",
     "composer.send.reasoningUnsupported",
   ] as const) {
     assert.ok(zhCN[key].length > 0);
@@ -279,6 +322,7 @@ test("the wording of failed sends and stops", () => {
   });
   assert.equal(sendError(failure("turn.model_unavailable")).message, "composer.error.modelUnavailable");
   assert.equal(sendError(failure("model.not_found")).message, "composer.error.modelUnavailable");
+  assert.equal(sendError(failure("turn.protocol_unsupported")).message, "composer.error.protocolUnsupported");
   assert.equal(sendError(failure("turn.reasoning_unsupported")).message, "composer.error.reasoningUnsupported");
 
   const rejected = new RpcError(RPC_CODE.invalidParams, "Invalid params", {
@@ -945,4 +989,30 @@ test("between new-session places the text follows into a place without a draft, 
     h.pending.map((request) => request.params),
     [{ target: none, text: "orphan" }],
   );
+});
+
+test("shouldSendOnKeyDown honors Enter vs Ctrl+Enter mode", () => {
+  const key = (
+    overrides: Partial<{ key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean }> = {},
+  ) => ({
+    key: "Enter",
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    shiftKey: false,
+    ...overrides,
+  });
+  assert.equal(sendKeyLabel("enter"), "Enter");
+  assert.equal(sendKeyLabel("ctrl+enter"), "Ctrl+Enter");
+
+  assert.equal(shouldSendOnKeyDown(key(), "enter"), true);
+  assert.equal(shouldSendOnKeyDown(key({ shiftKey: true }), "enter"), false);
+  assert.equal(shouldSendOnKeyDown(key({ ctrlKey: true }), "enter"), false);
+
+  assert.equal(shouldSendOnKeyDown(key(), "ctrl+enter"), false);
+  assert.equal(shouldSendOnKeyDown(key({ shiftKey: true }), "ctrl+enter"), false);
+  assert.equal(shouldSendOnKeyDown(key({ ctrlKey: true }), "ctrl+enter"), true);
+  assert.equal(shouldSendOnKeyDown(key({ metaKey: true }), "ctrl+enter"), true);
+  assert.equal(shouldSendOnKeyDown(key({ ctrlKey: true, shiftKey: true }), "ctrl+enter"), false);
+  assert.equal(shouldSendOnKeyDown(key({ key: "a", ctrlKey: true }), "ctrl+enter"), false);
 });

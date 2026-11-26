@@ -1,6 +1,11 @@
-// The two slots the input area declares, and what their entries are given.
+// The slots the input area declares, and what their entries are given.
 
 import type { Target } from "@sokami/desktop-sessions";
+
+/** What an item in the attached context strip above the input card is given. */
+export interface ComposerHeaderProps {
+  readonly target: Target;
+}
 
 /** What a control of the control row is given. */
 export interface ComposerControlProps {
@@ -19,6 +24,7 @@ export interface ComposerNoticeProps {
 
 declare module "@sokami/desktop-slots" {
   interface SlotMap {
+    "composer.header": { kind: "list"; props: ComposerHeaderProps };
     "composer.controls": { kind: "list"; props: ComposerControlProps };
     "composer.notice": { kind: "list"; props: ComposerNoticeProps };
   }
@@ -26,6 +32,7 @@ declare module "@sokami/desktop-slots" {
 
 /** The slots the input area renders. */
 export const COMPOSER_CHILDREN = {
+  "composer.header": "list",
   "composer.controls": "list",
   "composer.notice": "list",
 } as const;

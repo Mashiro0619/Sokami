@@ -2,9 +2,10 @@
 // trigger of the model picker, the levels of the reasoning control, and the words of a failed switch.
 
 import type { ModelProviderId } from "@sokami/contracts";
-import type { Model, ModelProvider, ReasoningLevel } from "@sokami/host-models/protocol";
+import type { Model, ModelProtocol, ModelProvider, ReasoningLevel } from "@sokami/host-models/protocol";
 import { businessCode, CONNECTION_CLOSED } from "@sokami/rpc";
 import { errorText, type Notice } from "./errors.ts";
+import { resolveModelProtocols } from "./form.ts";
 import { sortLevels } from "./format.ts";
 import type { ModelsState } from "./model.ts";
 import { matchesWords, searchWords } from "./remote.ts";
@@ -78,17 +79,38 @@ export function levelOptions(model: Model): ReasoningLevel[] {
   return ["off", ...sortLevels(model.reasoningLevels)];
 }
 
+/** The protocol a switch to `model` keeps: `null` for single-protocol models, else the recorded one when supported or the default. */
+export function protocolFor(
+  model: Model,
+  providerProtocol: ModelProtocol,
+  recorded: ModelProtocol | null,
+): ModelProtocol | null {
+  const { supported, defaultProtocol } = resolveModelProtocols(providerProtocol, model);
+  if (supported.length <= 1) return null;
+  return recorded !== null && supported.includes(recorded) ? recorded : defaultProtocol;
+}
+
+/** Whether the protocol control is drawn: the model supports 2+ protocols, or the record holds one it no longer supports. */
+export function showsProtocol(selection: ResolvedSelection): boolean {
+  if (selection.state === "protocol_unsupported") return true;
+  if (selection.state === "none" || selection.state === "model_missing") return false;
+  return selection.supportedProtocols.length > 1;
+}
+
 /** Whether the reasoning control is drawn: the model can reason, or the record holds a level it cannot use. */
 export function showsReasoning(selection: ResolvedSelection): boolean {
   if (selection.state === "reasoning_unsupported") return true;
-  return selection.state === "ok" && selection.model.reasoningLevels.length > 0;
+  return (
+    (selection.state === "ok" || selection.state === "protocol_unsupported") &&
+    selection.model.reasoningLevels.length > 0
+  );
 }
 
 /** How `select()` failed: the connection ended, which the control shows by itself, or a sentence. */
 export type SwitchFailure = { readonly kind: "disconnected" } | { readonly kind: "error"; readonly notice: Notice };
 
-/** The outcome of a rejected `select()`, for the model picker or the reasoning control. */
-export function switchFailure(error: unknown, control: "model" | "reasoning"): SwitchFailure {
+/** The outcome of a rejected `select()`, for the model picker, protocol control, or reasoning control. */
+export function switchFailure(error: unknown, control: "model" | "protocol" | "reasoning"): SwitchFailure {
   const code = businessCode(error);
   if (code === CONNECTION_CLOSED) return { kind: "disconnected" };
   if (code === "session.not_found")
@@ -98,7 +120,12 @@ export function switchFailure(error: unknown, control: "model" | "reasoning"): S
   return {
     kind: "error",
     notice: {
-      message: control === "model" ? "models.switch.modelFailed" : "models.switch.reasoningFailed",
+      message:
+        control === "model"
+          ? "models.switch.modelFailed"
+          : control === "protocol"
+            ? "models.switch.protocolFailed"
+            : "models.switch.reasoningFailed",
       details: errorText(error),
     },
   };

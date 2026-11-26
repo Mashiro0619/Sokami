@@ -153,30 +153,41 @@ export function ProjectsSection({
   const removing = projects.find((project) => project.id === view.removingId);
   const addError = view.rowErrors.add;
   const addDisabled = !connected || model.adding;
-  const addButton = (
-    <Button
-      ref={addRow}
-      variant="ghost"
-      aria-disabled={addDisabled}
-      className="w-full justify-start gap-1 pr-1 pl-1.5 font-normal text-sidebar-foreground/80 aria-disabled:opacity-50"
-      onClick={() => {
-        if (!addDisabled) onAdd();
-      }}
-    >
-      {addingSlow ? <Spinner /> : <Plus />}
-      <span className="min-w-0 truncate">{t("projects.sidebar.add")}</span>
-    </Button>
-  );
 
   return (
     <div className="flex flex-col">
+      <div className="mb-0.5 flex h-7 items-center justify-between px-2">
+        <h2 className="text-xs font-medium text-muted-foreground/80">{t("projects.sidebar.label")}</h2>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                ref={addRow}
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t("projects.sidebar.add")}
+                aria-disabled={addDisabled}
+                className="size-6 text-muted-foreground hover:bg-sidebar-accent hover:text-foreground aria-disabled:opacity-40"
+                onClick={() => {
+                  if (!addDisabled) onAdd();
+                }}
+              />
+            }
+          >
+            {addingSlow ? <Spinner className="size-3.5" /> : <Plus className="size-3.5" />}
+          </TooltipTrigger>
+          <TooltipContent side="right">
+            {connected ? t("projects.sidebar.add") : t("projects.sidebar.disconnected")}
+          </TooltipContent>
+        </Tooltip>
+      </div>
       {projects.length === 0 ? null : (
         <div
           ref={tree}
           role="tree"
           aria-label={t("projects.sidebar.label")}
           tabIndex={inside ? -1 : 0}
-          className="flex flex-col outline-none"
+          className="flex flex-col gap-0.5 outline-none"
           onFocus={onTreeFocus}
           onBlur={(event) => {
             if (!event.currentTarget.contains(event.relatedTarget)) setInside(false);
@@ -224,25 +235,14 @@ export function ProjectsSection({
           })}
         </div>
       )}
-      {connected ? (
-        addButton
-      ) : (
-        <Tooltip>
-          <TooltipTrigger render={addButton} />
-          <TooltipContent side="right">{t("projects.sidebar.disconnected")}</TooltipContent>
-        </Tooltip>
-      )}
       {addError === undefined ? null : (
-        <div className="px-1.5 pb-1">
+        <div className="px-1.5 pt-1 pb-1">
           <RowError onDismiss={() => onDismissError("add")} dismissLabel={t("projects.row.dismissError")}>
             {t(addError.message, addError.params)}
           </RowError>
           {addError.details === null ? null : <Details className="mt-1" text={addError.details} />}
         </div>
       )}
-      {projects.length === 0 ? (
-        <p className="px-1.5 pt-1 text-xs text-muted-foreground">{t("projects.sidebar.emptyHint")}</p>
-      ) : null}
       {removing === undefined ? null : (
         <RemoveDialog
           key={removing.id}

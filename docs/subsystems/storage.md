@@ -4,42 +4,51 @@
 
 ## 目录
 
-根目录由平台决定（桌面上是主进程）。各目录的绝对路径随启动参数交给 Host，Host 插件经 `ctx.platform.paths()` 读取，不自己推算 `%APPDATA%`。
+根目录由平台决定（桌面上是主进程）。各目录的绝对路径随启动参数交给 Host，Host 插件经 `ctx.platform.paths()` 读取，不自己推算用户目录。
 
-| 环境 | 根目录 |
-|---|---|
-| 安装版 | `%APPDATA%\Sokami` |
-| 设置了环境变量 `SOKAMI_DATA_DIR` | 它给出的绝对路径。开发脚本用它把数据放到 `F:\work\sokami\dev\<配置名>`（[开发数据](../development.md#开发数据)） |
+主进程按三层优先级决定业务根目录（决策与探针见 [`~/.sokami` 默认数据目录与自定义路径方案](../../.agents/notes/implemented/architecture/2026-11-25-sokami-home-and-custom-data-dir.md)）：
+
+| 优先级 | 来源 | 根目录 |
+|---|---|---|
+| 1 | 环境变量 `SOKAMI_HOME` | 它给出的绝对路径，忽略引导文件。开发脚本用它把数据放到 `F:\work\sokami\dev\<配置名>`（[开发数据](../development.md#开发数据)） |
+| 2 | 引导指针 `%LOCALAPPDATA%\Sokami\bootstrap.json` | 文件里 `home` 给出的绝对路径，由设置「关于」页的「更改位置…」写入 |
+| 3 | 默认值 | `~/.sokami`（Windows 上是 `C:\Users\<用户>\.sokami`） |
+
+Electron 自身的运行时数据（Chromium 缓存、单实例锁、`Local State`）与业务根目录分离，按业务根目录归一化后的路径哈希存放在 `%LOCALAPPDATA%\Sokami\runtime\<16位十六进制哈希>\`。
 
 ```text
-<根目录>/
+<根目录>/                          （默认 ~/.sokami，仅含业务数据）
   data/
-    sokami.db           SQLite 数据库，连同 sokami.db-wal、sokami.db-shm
-    resources/          大块内容的文件（v0.2 起）
-  credentials/          凭据的密文，一个凭据一个文件，文件名是凭据 ID
-  logs/                 日志，按天一个文件
-  profile.patch.json    用户对默认组合的修改
-  window-state.json     窗口的大小与位置、上次的明暗主题
-  electron/             Electron 自己的数据，含保护凭据的密钥
+    sokami.db                      SQLite 数据库，连同 sokami.db-wal、sokami.db-shm
+    resources/                     大块内容的文件（后续阶段）
+  credentials/                     凭据的密文，一个凭据一个文件，文件名是凭据 ID
+  logs/                            日志，按天一个文件
+  profile.patch.json               用户对默认组合的修改
+  window-state.json                窗口的大小与位置、上次的明暗主题
+
+%LOCALAPPDATA%\Sokami\
+  bootstrap.json                   可选，GUI 选定的自定义根目录指针
+  runtime\<rootHash>\              Electron 的 userData 与 sessionData（含 Local State 与单实例锁）
 ```
 
 | 路径 | 所有者 | 说明 |
 |---|---|---|
 | `data/sokami.db` | Host 的 [`storage`](../../plugins/host/storage/README.md) | 其他插件经 `ctx.storage` 读写自己的表 |
-| `data/resources/` | Host 的 `resources`（v0.2 起） | 见[资源](#资源v02-起) |
+| `data/resources/` | Host 的 `resources`（后续阶段） | 见[资源](#资源v02-起) |
 | `credentials/` | Host 的 [`credentials`](../../plugins/host/credentials/README.md) | 见[凭据](#凭据) |
 | `logs/` | 目录由两个写入者共用：Host 的 [`logger`](../../plugins/host/logger/README.md) 拥有 `host-<日期>.log`，主进程拥有 `main-<日期>.log` | 一个文件一个写入者。格式、保留天数、脱敏见该 README；主进程的那一份见 [apps/desktop](../../apps/desktop/README.md) |
 | `profile.patch.json` | 用户编辑；主进程（[apps/desktop](../../apps/desktop/README.md)）读取 | 应用不写这个文件。主进程在建窗口之前读一次，Host 和渲染进程不读它；怎样叠加到默认组合见[组合](plugins.md#组合) |
 | `window-state.json` | 主进程（[apps/desktop](../../apps/desktop/README.md)） | 见[窗口状态](#窗口状态) |
-| `electron/` | Electron | 主进程把 `userData` 与 `sessionData` 指到这里。Host 和插件不读写它 |
+| `%LOCALAPPDATA%\Sokami\bootstrap.json` | 主进程（[apps/desktop](../../apps/desktop/README.md)） | 记录 GUI 选定的自定义根目录及迁移时的 `Local State` 一次性交接标记 |
+| `%LOCALAPPDATA%\Sokami\runtime\<rootHash>\` | Electron | 主进程把 `userData` 与 `sessionData` 指到这里，隔离缓存与单实例锁。Host 和插件不读写它 |
 
 规则：
 
-- 一个根目录同一时间只被一个应用实例使用。主进程用单实例锁保证这一点：第二个实例把已有的窗口唤到前台后退出。两个 Host 打开同一个数据库会各自执行启动时的补记，把对方正在运行的轮次记成已中断。
+- 一个根目录同一时间只被一个应用实例使用。主进程把 `userData` 指向该根目录专属的 `runtime\<rootHash>` 后再获取单实例锁，保证同一个根目录只有一个实例（第二个实例把已有窗口唤到前台后退出），而不同根目录可以并行多开。两个 Host 打开同一个数据库会各自执行启动时的补记，把对方正在运行的轮次记成已中断。
 - 根目录由主进程创建；各子目录由它的所有者在第一次使用时创建。`logs/` 有两个写入者，各写各的文件（主进程的 `main-<日期>.log`、Host `logger` 的 `host-<日期>.log`），各自在写之前确认目录存在。
 - 一个文件只有一个写入者。别的进程或插件需要其中的内容时，经所有者的服务取，不自己读文件。
-- 整体替换的小文件（凭据密文、`window-state.json`）用“写临时文件再改名”的方式写入，断电或崩溃后文件要么是旧内容，要么是新内容。
-- 应用不在根目录之外保存自己的持久数据。
+- 整体替换的小文件（凭据密文、`window-state.json`、`bootstrap.json`）用“写临时文件再改名”的方式写入，断电或崩溃后文件要么是旧内容，要么是新内容。
+- 应用的业务数据都在根目录之内；只有 Electron 运行时目录与自定义路径指针位于 `%LOCALAPPDATA%\Sokami\`。
 
 ## 数据库
 
@@ -102,7 +111,7 @@ ctx.storage.transaction(() => {                                    // 回调里�
 - 结构化但不参与查询的数据存成 JSON 文本，列名以 `_json` 结尾。会被筛选或排序的字段单独成列。
 - 表用 `STRICT`。索引名是 `<表名>_<列名>_idx`。
 - 需要留下记录的移除不删行，用一个可空的时间戳列表示：`projects_project` 的 `removed_at` 为 `NULL` 表示在册。只对在册的行成立的唯一约束用部分唯一索引（`WHERE removed_at IS NULL`）。
-- 外键只在同一个插件的表之间声明。引用别的插件的对象时只存它的 ID，不建外键：一致性由持有引用的插件经对方的服务和事件维护。例如会话记着它所属工程的 ID；工程被移除时 `projects` 不删这一行，只记下移除时间，`sessions` 监听 `projects/removed` 后通知受影响的会话，读出会话摘要时经 `ctx.projects.get()` 判断工程是否还在册。这样移除工程不需要跨插件的事务，一个插件改表结构也不会牵动另一个插件的迁移。
+- 外键只在同一个插件的表之间声明。引用别的插件的对象时只存它的 ID，不建外键：一致性由持有引用的插件经对方的服务和事件维护。例如会话记着它所属项目的 ID；项目被移除时 `projects` 不删这一行，只记下移除时间，`sessions` 监听 `projects/removed` 后通知受影响的会话，读出会话摘要时经 `ctx.projects.get()` 判断项目是否还在册。这样移除项目不需要跨插件的事务，一个插件改表结构也不会牵动另一个插件的迁移。
 
 ### 迁移
 
@@ -193,11 +202,11 @@ API Key 等凭据不进数据库、不进日志、不进会话事件。密文存
 - 保存时先写密文文件、后写引用它的记录。记录写入失败时删掉刚写的密文文件；两步之间崩溃会留下一个没有记录引用的密文文件，它不会被任何请求用到，v0.1 不清理。
 - 删除时先删密文文件、后删引用它的记录。密文文件删不掉时整个操作失败，记录不动，用户可以再试：不报告“已删除”却把密钥留在磁盘上。两步之间崩溃会留下指向空处的记录，按下面“密文读不出来”处理；`ctx.credentials.delete` 对已经不存在的凭据成功，所以再删一次即可。
 - Host 在每次发请求前取出明文，用完不保留。改了 Key，下一次请求就用新的。
-- GUI 读不回已保存的明文。设置页显示“已设置”和末四位；修改时整体替换。
+- 常规列表（`modelProvider/list`）与通知不返回明文。设置页默认遮蔽显示并附带末四位，用户主动点击查看或复制时经 `modelProvider/revealApiKey` 按需单次解密，不在渲染进程持久化；修改时整体替换。
 - 平台的加密不可用时，保存凭据的操作失败并说明原因，不退化成明文保存。
 - 密文读不出来或解不开时（文件丢失、换了系统用户、保护密钥丢失），`ctx.credentials.get` 失败，用到它的请求失败并提示重新填写 Key。不把它当作“没有设置 Key”悄悄继续。
 
-密文绑定两样东西：当前的系统用户，以及 `electron/Local State` 里的一把密钥。探针的运行数据显示，`safeStorage` 用的密钥（`os_crypt.encrypted_key`，由 DPAPI 保护）保存在 Electron 会话数据目录的 `Local State` 文件里。所以 `electron/` 不是可以随手清掉的缓存：删掉其中的 `Local State`，已保存的凭据就解不开了。
+密文绑定两样东西：当前的系统用户，以及对应运行时目录 `%LOCALAPPDATA%\Sokami\runtime\<rootHash>\Local State` 里的一把密钥。实机探针（Electron 45.3.2）确认 `safeStorage` 用的密钥（`os_crypt.encrypted_key`，由 DPAPI 保护）保存在 Electron `userData` 的 `Local State` 文件里，且首次运行会在进程退出时落盘。所以 `Local State` 不是可以随手清掉的缓存：删掉它，已保存的凭据就解不开了。通过设置「关于」页的「迁移现有数据并重启」更改目录时，主进程会先拷贝到同盘临时 staging 目录并逐文件校验后再原子切入目标目录（失败不污染目标目录），同时自动把旧运行时目录的 `Local State` 同步到新运行时目录，并在下次启动取得单实例锁后通过 `bootstrap.json` 的 `pendingLocalStateFrom` 补做一次原子交接，同一 Windows 用户下已存 API Key 无需重填。
 
 明文在内存和日志里的规则见[安全](security.md#凭据)。
 
@@ -208,7 +217,7 @@ API Key 等凭据不进数据库、不进日志、不进会话事件。密文存
 - 每个键只有一个所有者。所有者定义它的 schema 和默认值，别处不写第二份默认值。
 - Host 插件拥有的键命名为 `<Host 插件名>.<名字>`，名字小驼峰，例如 `models.defaultModel`。所有者在 Host 一侧声明 schema 和默认值，`settings` 在写入时按它校验。
 - 桌面 GUI 插件拥有的键一律以 `view.` 开头：`view.<桌面插件名>.<名字>`，例如 `view.theme.mode`、`view.shell.sidebarWidth`、`view.sessions.lastOpened`、`view.projects.collapsed`。它们是只有界面关心的状态与偏好。Host 不解读它们的值，只负责保存和通知；所有者在读取时校验并补默认值。
-- 值是 JSON。只放小的、应用级的设置；有自己结构和生命周期的数据（模型服务、工程、草稿）用自己的表。
+- 值是 JSON。只放小的、应用级的设置；有自己结构和生命周期的数据（模型服务、项目、草稿）用自己的表。
 - 每个键的含义、类型和默认值写在拥有它的插件的 README 里。
 - 窗口的大小与位置不在这里，见[窗口状态](#窗口状态)。
 
@@ -226,9 +235,9 @@ API Key 等凭据不进数据库、不进日志、不进会话事件。密文存
 
 ## 备份与导出
 
-v0.1 不提供界面上的备份和导出功能。
+模型服务与模型配置支持在模型设置页一键导出与合并导入无密钥 JSON（`modelProvider/exportConfig` / `importConfig`，自动排除本地 API Key 并剥离代理 URL 中的账密）；数据目录整体迁移见设置「关于」页；会话数据暂不提供界面级导出。
 
-- 根目录是自包含的：关闭应用后把整个目录复制走就是备份。应用运行时不要只复制 `sokami.db`，最近的写入可能还在 `sokami.db-wal` 里。
-- 在同一台机器、同一个系统用户下把整个目录放回原处即可恢复，包括凭据。
+- 根目录里保存全部业务数据：关闭应用后把整个根目录复制走即可备份数据库、日志、设置和补丁。应用运行时不要只复制 `sokami.db`，最近的写入可能还在 `sokami.db-wal` 里。
+- 在同一台机器、同一个系统用户下放回原路径即可连同凭据一并恢复；若手工挪到了不同路径，需一并把对应的 `%LOCALAPPDATA%\Sokami\runtime\<oldHash>\Local State` 复制到新路径对应的运行时目录，或直接经设置的「更改位置…」迁移。
 - 换了机器或系统用户后，数据库、日志和设置照常可用，凭据解不开，需要重新填写 Key。
 - 会话在数据库里，不能直接当文本文件查看。

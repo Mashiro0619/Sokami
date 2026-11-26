@@ -4,9 +4,12 @@ import type { MethodName, ModelId, ModelProviderId, ParamsOf, ResultOf, SessionI
 import type { Target } from "@sokami/desktop-sessions";
 import type {
   CheckResult,
+  ExportedModelsConfig,
+  ImportModelsResult,
   Model,
   ModelInput,
   ModelPatch,
+  ModelProtocol,
   ModelProvider,
   ModelProviderDraft,
   ModelProviderInput,
@@ -18,6 +21,7 @@ import type {
 import type {} from "@sokami/host-sessions/protocol";
 import { businessCode, CONNECTION_CLOSED, type RpcError, toRpcError } from "@sokami/rpc";
 import { createStore, type Source } from "@sokami/store";
+import { resolveModelProtocols } from "./form.ts";
 import { createSelections, type ModelSelection, type ResolvedSelection, resolveSelection } from "./selection.ts";
 
 /** Whether the configuration has been read. `ready` is never left again. */
@@ -38,10 +42,14 @@ export interface ModelsModelOptions {
   ): Promise<ResultOf<M>>;
   /** The setting `models.defaultModel`; `undefined` while it is not known. */
   defaultModel(): ModelId | null | undefined;
+  /** The setting `models.defaultProtocol`; `undefined` while it is not known. */
+  defaultProtocol?: () => ModelProtocol | null | undefined;
   /** The setting `models.defaultReasoning`; `undefined` while it is not known. */
   defaultReasoning(): ReasoningLevel | undefined;
   /** Writes the setting `models.defaultModel`; rejects with the `RpcError` of the failed write. */
   saveDefaultModel(id: ModelId): Promise<void>;
+  /** Writes the setting `models.defaultProtocol`; rejects with the `RpcError` of the failed write. */
+  saveDefaultProtocol?: (protocol: ModelProtocol | null) => Promise<void>;
   /** Writes the setting `models.defaultReasoning`; rejects with the `RpcError` of the failed write. */
   saveDefaultReasoning(level: ReasoningLevel): Promise<void>;
   /** What the summary of a session records, from `ctx.sessions`; `undefined` when the session is not in the list. */
@@ -82,10 +90,14 @@ export interface ModelsModel {
   updateProvider(id: ModelProviderId, revision: string, patch: ModelProviderPatch): Promise<ModelProvider>;
   deleteProvider(id: ModelProviderId): Promise<void>;
   checkProvider(draft: ModelProviderDraft, signal: AbortSignal): Promise<CheckResult>;
+  checkModel(id: ModelId, signal: AbortSignal, protocol?: ModelProtocol): Promise<CheckResult>;
   listRemoteModels(draft: ModelProviderDraft, signal: AbortSignal): Promise<RemoteModelsResult>;
+  revealApiKey(id: ModelProviderId): Promise<string | null>;
   createModel(input: ModelInput): Promise<Model>;
   updateModel(id: ModelId, revision: string, patch: ModelPatch): Promise<Model>;
   deleteModel(id: ModelId): Promise<void>;
+  exportConfig(): Promise<ExportedModelsConfig>;
+  importConfig(config: ExportedModelsConfig): Promise<ImportModelsResult>;
   /** `modelProvider/updated`. */
   applyProviderUpdated(provider: ModelProvider): void;
   /** `modelProvider/removed`. */
@@ -293,15 +305,29 @@ export function createModelsModel(options: ModelsModelOptions): ModelsModel {
     if (first === undefined) return null;
     const savedId = options.defaultModel();
     const model = (savedId == null ? undefined : all.find((item) => item.id === savedId)) ?? first;
+    const providerProtocol = getProvider(model.providerId)?.protocol ?? "openai-completions";
+    const { supported, defaultProtocol } = resolveModelProtocols(providerProtocol, model);
+    const savedProtocol = options.defaultProtocol?.() ?? null;
+    const protocol =
+      supported.length > 1
+        ? savedProtocol !== null && supported.includes(savedProtocol)
+          ? savedProtocol
+          : defaultProtocol
+        : null;
     const saved = options.defaultReasoning() ?? "off";
-    const supported = saved === "off" || model.reasoningLevels.includes(saved);
-    return { modelId: model.id, reasoning: supported ? saved : "off" };
+    const supportedReasoning = saved === "off" || model.reasoningLevels.includes(saved);
+    return {
+      modelId: model.id,
+      ...(protocol === null ? {} : { protocol }),
+      reasoning: supportedReasoning ? saved : "off",
+    };
   };
 
   const selectionFor = (target: Target): ResolvedSelection =>
     resolveSelection({
       status: state.getSnapshot().status,
       getModel,
+      getProvider,
       // A session that is not in the list was just deleted: until the place moves on it counts as a new one.
       recorded: target.kind === "session" ? options.sessionSelection(target.sessionId) : undefined,
       fallback: defaultSelection(),
@@ -309,8 +335,12 @@ export function createModelsModel(options: ModelsModelOptions): ModelsModel {
   const selections = createSelections(selectionFor);
 
   /** Writes the default selection: the model first, one key at a time, and only the keys whose value changes. */
-  const saveDefault = async ({ modelId, reasoning }: ModelSelection): Promise<void> => {
+  const saveDefault = async ({ modelId, protocol, reasoning }: ModelSelection): Promise<void> => {
     if (options.defaultModel() !== modelId) await options.saveDefaultModel(modelId);
+    const nextProtocol = protocol ?? null;
+    if (options.saveDefaultProtocol !== undefined && (options.defaultProtocol?.() ?? null) !== nextProtocol) {
+      await options.saveDefaultProtocol(nextProtocol);
+    }
     if (options.defaultReasoning() !== reasoning) await options.saveDefaultReasoning(reasoning);
   };
   // The model's own stores live as long as it does: nothing to undo.
@@ -370,8 +400,18 @@ export function createModelsModel(options: ModelsModelOptions): ModelsModel {
     checkProvider: (draft, signal) =>
       abortable(signal, (inner) => request("modelProvider/check", draft, { signal: inner })),
 
+    checkModel: (id, signal, protocol) =>
+      abortable(signal, (inner) =>
+        request("model/check", { modelId: id, ...(protocol === undefined ? {} : { protocol }) }, { signal: inner }),
+      ),
+
     listRemoteModels: (draft, signal) =>
       abortable(signal, (inner) => request("modelProvider/listRemoteModels", draft, { signal: inner })),
+
+    async revealApiKey(id) {
+      const { apiKey } = await request("modelProvider/revealApiKey", { providerId: id });
+      return apiKey;
+    },
 
     async createModel(input) {
       const { model } = await request("model/create", input);
@@ -395,6 +435,13 @@ export function createModelsModel(options: ModelsModelOptions): ModelsModel {
       await request("model/delete", { modelId: id });
       if (providerId !== undefined) dropModel(providerId, id);
     },
+
+    async exportConfig() {
+      const { config } = await request("modelProvider/exportConfig", {});
+      return config;
+    },
+
+    importConfig: (config) => request("modelProvider/importConfig", { config }),
 
     applyProviderUpdated: upsertProvider,
     applyProviderRemoved: dropProvider,

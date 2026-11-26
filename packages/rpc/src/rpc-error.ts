@@ -1,7 +1,9 @@
 // The wire error of a connection, the JSON-RPC codes it uses, and the conversion from thrown values.
 
 import type { JsonObject } from "@sokami/contracts";
-import { SokamiError } from "@sokami/contracts";
+import { isSokamiError } from "@sokami/contracts";
+
+const RPC_ERROR_BRAND = Symbol.for("sokami.rpcError");
 
 /** The `data` member of an error response. */
 export interface RpcErrorData {
@@ -14,6 +16,7 @@ export interface RpcErrorData {
 
 /** An error response as seen by either end of a connection. Branch on `data.code`, never on the message. */
 export class RpcError extends Error {
+  readonly [RPC_ERROR_BRAND] = true;
   override readonly name = "RpcError";
   /** The JSON-RPC error code. */
   readonly code: number;
@@ -24,6 +27,14 @@ export class RpcError extends Error {
     this.code = code;
     this.data = data;
   }
+}
+
+/** Recognizes `RpcError` across module copies and plugin realms via a process-global brand symbol. */
+export function isRpcError(value: unknown): value is RpcError {
+  if (value instanceof RpcError) return true;
+  if (!(value instanceof Error)) return false;
+  const candidate = value as Error & { readonly [RPC_ERROR_BRAND]?: unknown; readonly code?: unknown };
+  return candidate[RPC_ERROR_BRAND] === true && typeof candidate.code === "number";
 }
 
 /** JSON-RPC error codes used on Sokami connections. */
@@ -46,10 +57,10 @@ export const REQUEST_CANCELLED = "protocol.request_cancelled";
  * details never leave the process.
  */
 export function toRpcError(error: unknown): RpcError {
-  if (error instanceof RpcError) {
+  if (isRpcError(error)) {
     return error;
   }
-  if (error instanceof SokamiError) {
+  if (isSokamiError(error)) {
     const data: RpcErrorData = { code: error.code };
     if (error.details !== undefined) {
       data.details = error.details;
@@ -61,5 +72,5 @@ export function toRpcError(error: unknown): RpcError {
 
 /** Returns the business code of an `RpcError`, or `undefined` for anything else. */
 export function businessCode(error: unknown): string | undefined {
-  return error instanceof RpcError ? error.data?.code : undefined;
+  return isRpcError(error) ? error.data?.code : undefined;
 }

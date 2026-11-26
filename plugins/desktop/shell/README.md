@@ -1,6 +1,6 @@
 # @sokami/desktop-shell
 
-桌面 GUI 插件 `shell` 是窗口框架。它往 `root` 插槽注册整个窗口的界面：标题栏、侧栏容器、主区容器；决定显示哪个顶层视图；执行窄窗规则；声明其他插件往里放内容的七个插槽。全窗口只有一份的三样东西也归它：与后台进程断开时的提示条、全应用唯一的 Toaster、设置视图里的关于页。
+桌面 GUI 插件 `shell` 是窗口框架。它往 `root` 插槽注册整个窗口的界面：标题栏、侧栏容器、主区容器与全局浮层出口；决定显示哪个顶层视图；执行窄窗规则；声明其他插件往里放内容的八个插槽（含全局模态浮层 `shell.overlay`）。全窗口只有一份的三样东西也归它：与后台进程断开时的提示条、全应用唯一的 Toaster、设置里的关于页。
 
 - 包 `@sokami/desktop-shell`，目录 `plugins/desktop/shell`，导出的 `name` 是 `"shell"`。
 - 依赖的服务：`slots`、`i18n`、`commands`、`host`、`native`。保存侧栏状态的那一部分另外依赖 `settings`，它是一个子插件，见[状态](#状态)。
@@ -17,7 +17,7 @@
 // 示意：@sokami/desktop-shell 的导出
 import type { Source } from "@sokami/store";
 
-export type ShellView = "workbench" | "settings";
+export type ShellView = "workbench" | (string & {});
 
 export interface ShellService {
   readonly view: Source<ShellView>;
@@ -112,7 +112,7 @@ v0.1 的标题栏里只有一个控件：`shell` 自己注册到 `shell.titlebar
 | 项 | 规则 |
 |---|---|
 | 外观 | 28 × 28px 的图标按钮，图标是 Lucide 的 `PanelLeft` |
-| 何时可用 | 按钮始终显示。命令 `shell.toggleSidebar` 不可用时（当前是设置视图）它禁用并留在原位，提示换成“设置视图里没有侧栏”。可用与否取自 `ctx.commands.state("shell.toggleSidebar")` 的 `enabled` |
+| 何时可用 | 按钮始终显示。命令 `shell.toggleSidebar` 不可用时（非工作台顶层视图）它禁用并留在原位，提示换成“当前视图没有侧栏”。可用与否取自 `ctx.commands.state("shell.toggleSidebar")` 的 `enabled` |
 | 点击 | 调用注入的回调，回调执行命令 `shell.toggleSidebar` |
 | 可访问的名称 | 侧栏显示着时是“收起侧栏”，没有显示时是“展开侧栏”；带 `aria-expanded` 与 `aria-controls`（指向侧栏容器） |
 | 提示 | 悬停或聚焦时显示名称与键位。键位取自 `ctx.commands.state("shell.toggleSidebar")` 的 `keys`，不写死 |
@@ -193,7 +193,7 @@ v0.1 的标题栏里只有一个控件：`shell` 自己注册到 `shell.titlebar
 
 | 连接的快照 | 重启状态 | 标题 | 说明 | 详情 | 按钮 |
 |---|---|---|---|---|---|
-| `disconnected`，`reason.kind` 是 `host_exited`，没有 `failure` | `idle` | 后台进程已退出 | 会话、工程和设置暂时不能读取和修改。重新启动后台进程后可以继续使用。 | 退出码（`code` 不是 `null` 时） | 重新启动 |
+| `disconnected`，`reason.kind` 是 `host_exited`，没有 `failure` | `idle` | 后台进程已退出 | 会话、项目和设置暂时不能读取和修改。重新启动后台进程后可以继续使用。 | 退出码（`code` 不是 `null` 时） | 重新启动 |
 | `disconnected`，`host_exited`，带 `failure` | `idle` | 后台进程没能启动 | 原因见详情。可以再试一次。 | `failure.message`；退出码 | 重新启动 |
 | 上面两行之一 | `pending` | 不变 | 不变 | 不变 | 按钮立即禁用；300ms 后按钮里出现转圈，文字换成“正在重新启动…” |
 | 上面两行之一 | `failed` | 没能重新启动后台进程 | 可以再试一次。 | `restart()` 拒绝时的错误信息 | 重新启动 |
@@ -221,8 +221,8 @@ v0.1 的标题栏里只有一个控件：`shell` 自己注册到 `shell.titlebar
 | 卡片 | 行 | 内容 | 操作 |
 |---|---|---|---|
 | 应用 | 应用名与版本 | 标题“Sokami”；说明“版本 {version}”，`version` 是 `ctx.native.appVersion` | 无 |
-| 数据与日志 | 数据文件夹 | 说明是数据目录的绝对路径 | 按钮“打开文件夹”：`ctx.native.shell.openFolder("data")` |
-| 数据与日志 | 日志文件夹 | 说明是日志目录的绝对路径 | 按钮“打开文件夹”：`ctx.native.shell.openFolder("logs")` |
+| 数据与日志 | 数据目录 | 说明是根目录绝对路径（`paths.root`），按 `paths.source` 显示 `SOKAMI_HOME` 或 `自定义` 徽章 | 按钮“打开文件夹”：`ctx.native.shell.openFolder("root")`；按钮“更改位置…”（`source === "env"` 时禁用）：选定文件夹后弹出确认对话框，提供“迁移现有数据并重启”与“直接切换到目标目录并重启”（及默认不勾选的“迁移完成后移除旧目录”开关） |
+| 数据与日志 | 日志文件夹 | 说明是日志目录的绝对路径（`paths.logs`） | 按钮“打开文件夹”：`ctx.native.shell.openFolder("logs")` |
 | 许可与源码 | 许可证 | “MIT” | 无 |
 | 许可与源码 | 项目地址 | 项目的网址，显示为链接。项目还没有公开的地址（[当前状态](../../../docs/STATUS.md)的待定事项），`src/about.ts` 里的 `PROJECT_URL` 是 `null`，这一行不显示；地址定下来之后填入常量 | 点击：`ctx.native.shell.openExternal(url)` |
 
@@ -255,11 +255,11 @@ v0.1 的标题栏里只有一个控件：`shell` 自己注册到 `shell.titlebar
 | `shell.command.toggleSidebar` | 切换侧栏 |
 | `shell.titlebar.collapseSidebar` | 收起侧栏 |
 | `shell.titlebar.expandSidebar` | 展开侧栏 |
-| `shell.titlebar.sidebarUnavailable` | 设置视图里没有侧栏 |
+| `shell.titlebar.sidebarUnavailable` | 当前视图没有侧栏 |
 | `shell.sidebar.label` | 侧栏 |
 | `shell.sidebar.resize` | 调整侧栏宽度 |
 | `shell.connection.hostExitedTitle` | 后台进程已退出 |
-| `shell.connection.hostExitedBody` | 会话、工程和设置暂时不能读取和修改。重新启动后台进程后可以继续使用。 |
+| `shell.connection.hostExitedBody` | 会话、项目和设置暂时不能读取和修改。重新启动后台进程后可以继续使用。 |
 | `shell.connection.startFailedTitle` | 后台进程没能启动 |
 | `shell.connection.startFailedBody` | 原因见详情。可以再试一次。 |
 | `shell.connection.restartFailedTitle` | 没能重新启动后台进程 |
@@ -308,7 +308,7 @@ v0.1 的标题栏里只有一个控件：`shell` 自己注册到 `shell.titlebar
 - `narrow`：窗口此刻是否窄于 900px。`view`：当前的顶层视图。两者都是渲染时的值，变化时注册者随父组件重新渲染。
 - `dismissSidebar`：收回侧栏浮层，规则见[窄窗](#窄窗)。
 - 这七个插槽都没有 `meta`。
-- v0.1 往这些插槽注册的插件见[插槽表](../../../docs/subsystems/desktop-gui.md#v01-的插槽)；各自的 `id` 与 `order` 写在注册者的 README。`workbench.sidebar.section` 里工程分组是 `order: 10`，“会话”分组是 `order: 20`。
+- v0.1 往这些插槽注册的插件见[插槽表](../../../docs/subsystems/desktop-gui.md#v01-的插槽)；各自的 `id` 与 `order` 写在注册者的 README。`workbench.sidebar.section` 里项目分组是 `order: 10`，“会话”分组是 `order: 20`。
 
 类型登记在 `SlotMap`：
 
@@ -387,7 +387,7 @@ declare module "@sokami/desktop-commands" {
 | `overlayOpen` | 布尔 | `false` | `setOverlayOpen(open)` | `shell.toggleSidebar`（窄窗时）、`dismissSidebar`、`showView`、窄窗源变化、`document` 上的 `Esc` |
 | `restart` | `"idle"`、`"pending"` 或 `"failed"` | `"idle"` | `setRestart(restart, error)` | “重新启动”的回调；连接的快照变化时 |
 | `restartError` | 字符串或 `null` | `null` | 同上 | 同上 |
-| `paths` | `{ data: string; logs: string }` 或 `null` | `null` | `setPaths(paths)` | `ctx.native.paths()` 兑现时 |
+| `paths` | `NativePaths`（`{ root, data, logs, source }`）或 `null` | `null` | `setPaths(paths)` | `ctx.native.paths()` 兑现时 |
 
 - 组件不直接调用任何操作：点遮罩调用注入的 `dismissSidebar`，其余操作伴随界面以外的后果（写设置、调用 `ctx.host`），同样经注入的回调。
 - 每个操作在值没有变化时返回原来的状态，不通知：`dismissSidebar` 在浮层没有打开时因此没有任何效果。

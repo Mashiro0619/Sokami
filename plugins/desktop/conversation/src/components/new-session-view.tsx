@@ -1,27 +1,14 @@
-// The upper part of the new-session view: the greeting and the project picker. The input area follows it.
+// The new-session hero center (brand mark + interactive project greeting) and its attached composer context bar.
 
 import type { ProjectId } from "@sokami/contracts";
 import type { Translate } from "@sokami/desktop-i18n";
 import type { Project } from "@sokami/host-projects/protocol";
 import { Button } from "@sokami/ui-desktop/components/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@sokami/ui-desktop/components/dropdown-menu";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { Details } from "@sokami/ui-desktop/composed/details";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
-import { ChevronDown, Folder, TriangleAlert } from "lucide-react";
-import { useRef } from "react";
+import { ChevronDown, Folder, Laptop } from "lucide-react";
 import type { ShownError } from "../errors.ts";
-
-/** The value of "no project" in the menu's radio group; project ids never look like this. */
-const NONE = "";
+import { ProjectPickerMenu } from "./project-picker.tsx";
 
 export interface NewSessionViewProps {
   projectId: ProjectId | null;
@@ -39,7 +26,30 @@ export interface NewSessionViewProps {
   onMenuOpen(): void;
 }
 
-/** The group stands a little above the middle; when the height runs out it moves up, and nothing scrolls. */
+/** Minimal geometric emblem centered above the greeting. */
+function BrandMark() {
+  return (
+    <div
+      aria-hidden="true"
+      className="flex size-10 items-center justify-center rounded-2xl border border-border/80 bg-card/70 text-muted-foreground shadow-xs"
+    >
+      <svg
+        aria-hidden="true"
+        viewBox="0 0 24 24"
+        fill="none"
+        className="size-5"
+        stroke="currentColor"
+        strokeWidth="1.75"
+      >
+        <path d="M8 9l3 3-3 3" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M13 15h3" strokeLinecap="round" />
+        <rect x="3" y="4" width="18" height="16" rx="4" />
+      </svg>
+    </div>
+  );
+}
+
+/** Centered hero area above the bottom-anchored two-layer composer dock. */
 export function NewSessionView({
   projectId,
   projects,
@@ -51,102 +61,106 @@ export function NewSessionView({
   onAdd,
   onMenuOpen,
 }: NewSessionViewProps) {
-  const trigger = useRef<HTMLButtonElement>(null);
-  // A chosen item acts once the menu has closed: a menu that is still closing would take the focus back
-  // from whatever the action gives it to. The radio items close the menu themselves (`closeOnClick`): by
-  // default a radio item leaves it open, and the choice would wait until the menu is dismissed otherwise.
-  const chosen = useRef<(() => void) | null>(null);
-  // A project was chosen: its action sends the focus to the input area, so the closing menu must not hand
-  // it back to the picker afterwards. Stays set until the next opening.
-  const handOver = useRef(false);
   const current = projectId === null ? undefined : projects.find((project) => project.id === projectId);
-  const label =
-    projectId === null ? t("conversation.new.noProject") : (current?.name ?? t("conversation.new.projectLabel"));
 
   return (
-    <>
-      <div className="min-h-6 flex-[2]" />
-      <div className="flex shrink-0 flex-col items-center gap-3 px-6 pb-4">
-        <h1 className="text-center text-2xl text-foreground">{t("conversation.new.greeting")}</h1>
-        <DropdownMenu
-          onOpenChange={(open) => {
-            if (!open) return;
-            handOver.current = false;
-            onMenuOpen();
-          }}
-          onOpenChangeComplete={(open) => {
-            if (open) return;
-            const action = chosen.current;
-            chosen.current = null;
-            action?.();
-          }}
-        >
-          <DropdownMenuTrigger
-            render={
-              <Button
-                ref={trigger}
-                variant="ghost"
-                className="max-w-full"
-                aria-label={t("conversation.new.projectPicker", { name: label })}
-              />
-            }
-          >
-            <Folder />
-            <span className="min-w-0 truncate">{label}</span>
-            <ChevronDown />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent
-            align="center"
-            className="max-h-80 w-auto max-w-80 min-w-56"
-            finalFocus={() => (handOver.current ? false : trigger.current)}
-          >
-            <DropdownMenuRadioGroup
-              value={projectId ?? NONE}
-              onValueChange={(value: string) => {
-                const next = projects.find((project) => project.id === value)?.id ?? null;
-                handOver.current = true;
-                chosen.current = () => onPick(next);
-              }}
-            >
-              {projects.map((project) =>
-                project.folderStatus === "missing" ? (
-                  <Tooltip key={project.id}>
-                    <TooltipTrigger render={<DropdownMenuRadioItem value={project.id} closeOnClick />}>
-                      <span className="min-w-0 truncate">{project.name}</span>
-                      <TriangleAlert aria-hidden="true" className="text-warning" />
-                    </TooltipTrigger>
-                    <TooltipContent side="right" className="break-all">
-                      {t("conversation.new.folderMissing", { path: project.path })}
-                    </TooltipContent>
-                  </Tooltip>
-                ) : (
-                  <DropdownMenuRadioItem key={project.id} value={project.id} closeOnClick>
-                    <span className="min-w-0 truncate">{project.name}</span>
-                  </DropdownMenuRadioItem>
-                ),
+    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 px-6 pb-8">
+      <BrandMark />
+      <h1 className="flex max-w-[680px] flex-wrap items-baseline justify-center gap-x-1.5 text-center text-2xl font-medium tracking-tight text-foreground">
+        {current === undefined ? (
+          t("conversation.new.greeting")
+        ) : (
+          <>
+            <span>{t("conversation.new.greetingProjectPrefix")}</span>
+            <ProjectPickerMenu
+              projectId={projectId}
+              projects={projects}
+              connected={connected}
+              adding={adding}
+              side="bottom"
+              align="center"
+              t={t}
+              onPick={onPick}
+              onAdd={onAdd}
+              onMenuOpen={onMenuOpen}
+              renderTrigger={(ref, label) => (
+                <button
+                  ref={ref}
+                  type="button"
+                  aria-label={t("conversation.new.projectPicker", { name: label })}
+                  className="inline-flex max-w-[280px] cursor-pointer items-baseline truncate border-b border-dashed border-muted-foreground/50 pb-0.5 text-foreground transition-colors outline-none hover:border-foreground focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <span className="truncate">{current.name}</span>
+                </button>
               )}
-              <DropdownMenuRadioItem value={NONE} closeOnClick>
-                {t("conversation.new.noProject")}
-              </DropdownMenuRadioItem>
-            </DropdownMenuRadioGroup>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              disabled={!connected || adding}
-              onClick={() => {
-                chosen.current = onAdd;
-              }}
-            >
-              {t("conversation.new.addProject")}
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-        {error === null ? null : (
-          <div className="flex max-w-full flex-col items-center">
-            <RowError className="mt-0">{t(error.message)}</RowError>
-            {error.details === null ? null : <Details className="mt-1" text={error.details} />}
-          </div>
+            />
+            <span>{t("conversation.new.greetingProjectSuffix")}</span>
+          </>
         )}
-      </div>
+      </h1>
+      {error === null ? null : (
+        <div className="flex max-w-md flex-col items-center">
+          <RowError className="mt-0">{t(error.message)}</RowError>
+          {error.details === null ? null : <Details className="mt-1" text={error.details} />}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export interface NewSessionContextBarProps {
+  projectId: ProjectId | null;
+  projects: readonly Project[];
+  connected: boolean;
+  adding: boolean;
+  t: Translate;
+  onPick(projectId: ProjectId | null): void;
+  onAdd(): void;
+  onMenuOpen(): void;
+}
+
+/** Attached top context strip for the new-session composer: local environment and project selector. */
+export function NewSessionContextBar({
+  projectId,
+  projects,
+  connected,
+  adding,
+  t,
+  onPick,
+  onAdd,
+  onMenuOpen,
+}: NewSessionContextBarProps) {
+  return (
+    <>
+      <span className="inline-flex h-6 items-center gap-1.5 px-1.5 text-xs text-muted-foreground select-none">
+        <Laptop aria-hidden="true" className="size-3.5 shrink-0" />
+        <span>{t("conversation.new.local")}</span>
+      </span>
+      <ProjectPickerMenu
+        projectId={projectId}
+        projects={projects}
+        connected={connected}
+        adding={adding}
+        side="top"
+        align="start"
+        t={t}
+        onPick={onPick}
+        onAdd={onAdd}
+        onMenuOpen={onMenuOpen}
+        renderTrigger={(ref, label) => (
+          <Button
+            ref={ref}
+            variant="ghost"
+            size="xs"
+            aria-label={t("conversation.new.projectPicker", { name: label })}
+            className="h-6 max-w-60 gap-1.5 rounded-md px-1.5 text-xs font-normal text-muted-foreground hover:bg-background/70 hover:text-foreground"
+          >
+            <Folder aria-hidden="true" className="size-3.5 shrink-0" />
+            <span className="min-w-0 truncate">{label}</span>
+            <ChevronDown aria-hidden="true" className="size-3 shrink-0 opacity-70" />
+          </Button>
+        )}
+      />
     </>
   );
 }

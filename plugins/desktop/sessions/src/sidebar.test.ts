@@ -9,7 +9,7 @@ import { CONNECTION_CLOSED, RPC_CODE, RpcError } from "@sokami/rpc";
 import { createSessionsCommands } from "./commands.ts";
 import { errorText, removeError, renameError } from "./errors.ts";
 import { createSessionsModel } from "./model.ts";
-import { DEFAULT_ROWS, focusAfterRemoval, listKey, rowStatus, visibleRows } from "./rows.ts";
+import { compactAge, DEFAULT_ROWS, focusAfterRemoval, listKey, rowStatus, visibleRows } from "./rows.ts";
 import { createSessionsViewStore } from "./view-store.ts";
 
 const MODEL_ID: ModelId = newId("mdl");
@@ -24,6 +24,7 @@ function summary(title: string, change: Partial<SessionSummary> = {}): SessionSu
     removedProject: null,
     title,
     modelId: MODEL_ID,
+    protocol: null,
     reasoning: "off",
     createdAt: clock,
     lastActivityAt: clock,
@@ -63,6 +64,18 @@ test("the status of a row is the first that holds", () => {
   assert.equal(rowStatus(summary("a", { lastTurn: lastTurn("completed") }), true), "unread");
   assert.equal(rowStatus(summary("a", { lastTurn: lastTurn("completed") }), false), null);
   assert.equal(rowStatus(summary("a"), false), null);
+});
+
+test("compactAge formats relative ages across now, minutes, hours and days", () => {
+  const now = 10_000_000_000;
+  assert.deepEqual(compactAge(now + 5_000, now), { unit: "now" });
+  assert.deepEqual(compactAge(now - 59_999, now), { unit: "now" });
+  assert.deepEqual(compactAge(now - 60_000, now), { unit: "m", value: 1 });
+  assert.deepEqual(compactAge(now - 59 * 60_000, now), { unit: "m", value: 59 });
+  assert.deepEqual(compactAge(now - 60 * 60_000, now), { unit: "h", value: 1 });
+  assert.deepEqual(compactAge(now - 23 * 3_600_000, now), { unit: "h", value: 23 });
+  assert.deepEqual(compactAge(now - 24 * 3_600_000, now), { unit: "d", value: 1 });
+  assert.deepEqual(compactAge(now - 13 * 86_400_000, now), { unit: "d", value: 13 });
 });
 
 test("a list shows five rows, plus the running and the pinned ones, until it is expanded", () => {

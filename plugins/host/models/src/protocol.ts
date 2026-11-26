@@ -1,10 +1,13 @@
 // The Host plugin's contract with the GUI and with adapters' consumers: configuration objects, the model request
-// and its result, the nine methods and four notifications. Types and constants only.
+// and its result, the RPC methods and four notifications. Types and constants only.
 
 import type { JsonObject, JsonValue, ModelId, ModelProviderId } from "@sokami/contracts";
 
-/** The wire protocols a model provider can speak. */
-export type ModelProtocol = "openai-completions" | "openai-responses" | "anthropic-messages";
+/** The wire protocols a model provider or model can speak. */
+export type ModelProtocol = "openai-completions" | "openai-responses" | "anthropic-messages" | "google-generative-ai";
+
+/** How the API key header is sent. `"default"` uses the protocol's native header; `"bearer"` sends `Authorization: Bearer`. */
+export type AuthMode = "default" | "bearer";
 
 /** How hard the model is asked to think. `off` sends no thinking parameter. */
 export type ReasoningLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
@@ -15,34 +18,86 @@ export type SupportedReasoningLevel = Exclude<ReasoningLevel, "off">;
 /** What a model accepts as input. */
 export type ModelInputKind = "text" | "image";
 
+/** Per-provider outbound proxy override. `inherit` follows the global proxy setting. */
+export type ProviderProxy = { mode: "inherit" } | { mode: "direct" } | { mode: "custom"; url: string };
+
+/** Global outbound proxy mode for Host model requests. */
+export type GlobalProxyMode = "system" | "direct" | "custom";
+
+/** Delay strategy between automatic retries of transient model errors. */
+export type RetryStrategy = "exponential" | "fixed";
+
+/** Public status of a provider's API key sources. Never carries any secret value. */
+export interface ModelProviderApiKey {
+  /** Whether a local encrypted key is stored in OS credential storage. */
+  set: boolean;
+  /** Its last four characters, or `null` without a key or for a short one. */
+  hint: string | null;
+  /** Environment variable name configured as a credential reference, or `null`. */
+  envVar: string | null;
+  /** Whether `envVar` currently resolves to a non-empty value in the Host environment. */
+  envSet: boolean;
+  /** Whether the stored local credential could not be read or decrypted on this machine. */
+  unreadable: boolean;
+}
+
 /** A configured model provider with its models, oldest first. Never carries the API key. */
 export interface ModelProvider {
   id: ModelProviderId;
   name: string;
   protocol: ModelProtocol;
   baseUrl: string;
-  /** `set`: whether a key is saved. `hint`: its last four characters, `null` without a key or for a short one. */
-  apiKey: { set: boolean; hint: string | null };
+  /** When `true`, `baseUrl` is treated as the exact endpoint URL without appending protocol paths. */
+  fullUrl: boolean;
+  apiKey: ModelProviderApiKey;
+  /** Default auth header mode for models under this provider. */
+  authMode: AuthMode;
+  /** Default prompt cache behavior (`false` disables `cache_control` markers on Anthropic). */
+  promptCache: boolean;
   headers: Record<string, string>;
   compat: JsonObject | null;
+  /** Per-provider outbound proxy override; defaults to `{ mode: "inherit" }`. */
+  proxy: ProviderProxy;
   revision: string;
   createdAt: number;
   updatedAt: number;
   models: Model[];
 }
 
-/** A configured model of a provider. */
+/** A configured model of a provider. Nullable override fields inherit from the provider when `null`. */
 export interface Model {
   id: ModelId;
   providerId: ModelProviderId;
   /** The model name sent to the provider. */
   modelId: string;
   name: string;
+  /** Preferred/default protocol override; `null` inherits the provider's default protocol. */
+  protocol: ModelProtocol | null;
+  /**
+   * Supported wire protocols for this model (1–4 unique values); `null` inherits `[provider.protocol]`
+   * (or `[protocol]` when `protocol` is set). When non-null, `protocol` is one of these values.
+   */
+  protocols: ModelProtocol[] | null;
+  /** Base URL override; `null` inherits the provider's URL (auto-normalizing `/v1`/`/v1beta` across protocols). */
+  baseUrl: string | null;
+  /** When `baseUrl !== null` and `fullUrl === true`, `baseUrl` is used verbatim as the complete endpoint URL. */
+  fullUrl: boolean;
   contextWindow: number;
   maxOutputTokens: number;
   /** Empty: the model does not think. */
   reasoningLevels: SupportedReasoningLevel[];
+  /**
+   * Custom reasoning parameter sent when reasoning is `off`.
+   * `null`: follow catalogue/protocol default; `""`: force omit field; non-empty string: send exact value (e.g. `"none"`).
+   */
+  reasoningOffParam: string | null;
   input: ModelInputKind[];
+  /** Per-model compat override merged on top of protocol-compatible provider compat; `null` inherits provider compat. */
+  compat: JsonObject | null;
+  /** Per-model auth mode override; `null` inherits the provider's `authMode`. */
+  authMode: AuthMode | null;
+  /** Per-model prompt cache override; `null` inherits the provider's `promptCache`. */
+  promptCache: boolean | null;
   revision: string;
   createdAt: number;
   updatedAt: number;
@@ -52,21 +107,33 @@ export interface ModelProviderInput {
   name: string;
   protocol: ModelProtocol;
   baseUrl: string;
-  /** Left out: no key. */
+  fullUrl?: boolean;
+  /** Left out: no local key. */
   apiKey?: string;
+  /** POSIX environment variable name fallback when no local key is stored. */
+  apiKeyEnv?: string | null;
+  authMode?: AuthMode;
+  promptCache?: boolean;
   headers?: Record<string, string>;
   compat?: JsonObject | null;
+  proxy?: ProviderProxy;
 }
 
 export interface ModelProviderPatch {
   name?: string;
   protocol?: ModelProtocol;
   baseUrl?: string;
+  fullUrl?: boolean;
   /** Left out: kept. A string: replaced. `null`: cleared. */
   apiKey?: string | null;
+  /** Left out: kept. A string: replaced. `null`: cleared. */
+  apiKeyEnv?: string | null;
+  authMode?: AuthMode;
+  promptCache?: boolean;
   /** Replaces all headers when given. */
   headers?: Record<string, string>;
   compat?: JsonObject | null;
+  proxy?: ProviderProxy;
 }
 
 export interface ModelInput {
@@ -74,11 +141,23 @@ export interface ModelInput {
   modelId: string;
   /** Left out: the same as `modelId`. */
   name?: string;
+  /** Left out or `null`: inherit the provider's default protocol (or first entry of `protocols`). */
+  protocol?: ModelProtocol | null;
+  /** Left out or `null`: inherit `[provider.protocol]` (or `[protocol]` when set). */
+  protocols?: ModelProtocol[] | null;
+  /** Left out or `null`: inherit the provider's base URL. */
+  baseUrl?: string | null;
+  /** Effective only when `baseUrl` is non-null. */
+  fullUrl?: boolean;
   /** The four below are filled in by the adapter's catalogue when left out. */
   contextWindow?: number;
   maxOutputTokens?: number;
   reasoningLevels?: SupportedReasoningLevel[];
+  reasoningOffParam?: string | null;
   input?: ModelInputKind[];
+  compat?: JsonObject | null;
+  authMode?: AuthMode | null;
+  promptCache?: boolean | null;
 }
 
 export type ModelPatch = Partial<Omit<ModelInput, "providerId">>;
@@ -89,11 +168,65 @@ export interface ModelProviderDraft {
   providerId?: ModelProviderId;
   protocol: ModelProtocol;
   baseUrl: string;
-  /** Left out: the saved key of `providerId`. `null`: no key. */
+  fullUrl?: boolean;
+  /** Left out: the saved key of `providerId`. `null`: no local key (falls back to `apiKeyEnv` when configured). */
   apiKey?: string | null;
+  /** Left out: the saved `apiKeyEnv` of `providerId`. `null`: no environment variable fallback. */
+  apiKeyEnv?: string | null;
+  authMode?: AuthMode;
+  promptCache?: boolean;
   /** Left out: the saved ones of `providerId`, or none. */
   headers?: Record<string, string>;
   compat?: JsonObject | null;
+  proxy?: ProviderProxy;
+}
+
+/** One model entry inside a portable zero-secret configuration export. */
+export interface ExportedModelConfig {
+  modelId: string;
+  name: string;
+  protocol: ModelProtocol | null;
+  protocols?: ModelProtocol[] | null;
+  baseUrl: string | null;
+  fullUrl: boolean;
+  contextWindow: number;
+  maxOutputTokens: number;
+  reasoningLevels: SupportedReasoningLevel[];
+  reasoningOffParam: string | null;
+  input: ModelInputKind[];
+  compat: JsonObject | null;
+  authMode: AuthMode | null;
+  promptCache: boolean | null;
+}
+
+/** One provider entry inside a portable zero-secret configuration export. Never contains API key secrets. */
+export interface ExportedProviderConfig {
+  name: string;
+  protocol: ModelProtocol;
+  baseUrl: string;
+  fullUrl: boolean;
+  apiKeyEnv: string | null;
+  authMode: AuthMode;
+  promptCache: boolean;
+  headers: Record<string, string>;
+  compat: JsonObject | null;
+  proxy: ProviderProxy;
+  models: ExportedModelConfig[];
+}
+
+/** Portable zero-secret JSON document returned by `modelProvider/exportConfig` and accepted by `importConfig`. */
+export interface ExportedModelsConfig {
+  version: 1;
+  providers: ExportedProviderConfig[];
+}
+
+/** Summary returned after merging an imported configuration into the local store. */
+export interface ImportModelsResult {
+  importedProviders: number;
+  importedModels: number;
+  skippedModels: number;
+  /** Newly created providers that currently have no resolved environment variable key. */
+  needsApiKeyCount: number;
 }
 
 /** The classification of a failed model request. Not an RPC error code. */
@@ -140,6 +273,8 @@ export interface ModelError {
   message: string;
   /** The original error text, redacted. */
   rawMessage?: string;
+  /** Server-requested wait in milliseconds (from `Retry-After` on 429/503), when present. */
+  retryAfterMs?: number;
 }
 
 export interface ModelUsage {
@@ -178,6 +313,8 @@ export type ModelMessage =
 
 export interface ModelRequest {
   modelId: ModelId;
+  /** Wire protocol to use for this request; defaults to the model's default protocol. */
+  protocol?: ModelProtocol;
   system: string;
   messages: ModelMessage[];
   reasoning: ReasoningLevel;
@@ -190,6 +327,14 @@ export type ModelStreamEvent =
   | { type: "text.delta"; index: number; text: string }
   | { type: "thinking.delta"; index: number; text: string }
   | { type: "block.end"; index: number; block: AssistantBlock }
+  | {
+      type: "retrying";
+      attempt: number;
+      maxAttempts: number;
+      delayMs: number;
+      retryAt: number;
+      errorCode: ModelErrorCode;
+    }
   | { type: "end"; output: AssistantOutput };
 
 export type CheckResult =
@@ -204,6 +349,10 @@ export interface RemoteModel {
   maxOutputTokens: number;
   reasoningLevels: SupportedReasoningLevel[];
   input: ModelInputKind[];
+  /** Wire protocols advertised by gateway metadata (e.g. `supported_endpoint_types` or `owned_by`), when present. */
+  protocols?: ModelProtocol[];
+  /** Raw `owned_by` metadata from the gateway, when present. */
+  ownedBy?: string;
   /** The saved provider already has a model of this name. */
   added: boolean;
 }
@@ -221,9 +370,13 @@ declare module "@sokami/contracts" {
     "modelProvider/delete": { params: { providerId: ModelProviderId }; result: Record<string, never> };
     "modelProvider/check": { params: ModelProviderDraft; result: CheckResult };
     "modelProvider/listRemoteModels": { params: ModelProviderDraft; result: RemoteModelsResult };
+    "modelProvider/revealApiKey": { params: { providerId: ModelProviderId }; result: { apiKey: string | null } };
+    "modelProvider/exportConfig": { params: Record<string, never>; result: { config: ExportedModelsConfig } };
+    "modelProvider/importConfig": { params: { config: ExportedModelsConfig }; result: ImportModelsResult };
     "model/create": { params: ModelInput; result: { model: Model } };
     "model/update": { params: { modelId: ModelId; revision: string; patch: ModelPatch }; result: { model: Model } };
     "model/delete": { params: { modelId: ModelId }; result: Record<string, never> };
+    "model/check": { params: { modelId: ModelId; protocol?: ModelProtocol }; result: CheckResult };
   }
   interface Notifications {
     /** A provider was created or changed; carries all its models. Insert or replace by id. */
@@ -235,8 +388,22 @@ declare module "@sokami/contracts" {
   interface SettingValues {
     /** The model new sessions use. */
     "models.defaultModel": ModelId | null;
+    /** The wire protocol new sessions prefer when the default model supports multiple protocols. */
+    "models.defaultProtocol": ModelProtocol | null;
     /** The reasoning level new sessions use. */
     "models.defaultReasoning": ReasoningLevel;
+    /** Max automatic retries on transient errors (`0` disables auto-retry). */
+    "models.retryMaxAttempts": number;
+    /** Delay strategy between automatic retries. */
+    "models.retryStrategy": RetryStrategy;
+    /** Base delay in milliseconds before retrying. */
+    "models.retryBaseDelayMs": number;
+    /** Global outbound proxy mode for Host model requests. */
+    "models.proxyMode": GlobalProxyMode;
+    /** Custom outbound proxy URL when `models.proxyMode` is `"custom"`. */
+    "models.proxyUrl": string;
+    /** Comma- or semicolon-separated host bypass patterns (`NO_PROXY`). */
+    "models.noProxy": string;
   }
 }
 
@@ -270,6 +437,10 @@ export const ModelLimits = {
   providerNameMaxLength: 100,
   modelNameMaxLength: 200,
   modelIdMaxLength: 200,
+  apiKeyEnvMaxLength: 128,
+  reasoningOffParamMaxLength: 64,
+  proxyUrlMaxLength: 2048,
+  noProxyMaxLength: 4096,
   maxHeaders: 32,
   headerValueMaxLength: 8192,
   compatMaxBytes: 16384,

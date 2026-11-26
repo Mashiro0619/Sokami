@@ -2,7 +2,7 @@
 
 import { SokamiError } from "@sokami/contracts";
 import type { AdapterEndpoint, AdapterRemoteModel } from "@sokami/host-models";
-import { ModelErrorCode, ModelErrorMessage } from "@sokami/host-models/protocol";
+import { ModelErrorCode, ModelErrorMessage, type ModelProtocol } from "@sokami/host-models/protocol";
 import { z } from "zod";
 import { classifyError } from "./classify.ts";
 
@@ -14,7 +14,66 @@ export const ANTHROPIC_VERSION = "2023-06-01";
 
 // The response is the provider's JSON: checked once, here. Unknown fields are the provider's business.
 const listResponse = z.object({ data: z.array(z.unknown()) });
-const listItem = z.object({ id: z.string().min(1), display_name: z.string().min(1).optional() });
+const listItem = z.object({
+  id: z.string().min(1),
+  display_name: z.string().min(1).optional(),
+  owned_by: z.string().min(1).optional(),
+  supported_endpoint_types: z.array(z.string()).optional(),
+});
+
+const ENDPOINT_TYPE_MAP: Readonly<Record<string, ModelProtocol>> = {
+  openai: "openai-completions",
+  "openai-completions": "openai-completions",
+  chat: "openai-completions",
+  "openai-response": "openai-responses",
+  "openai-responses": "openai-responses",
+  responses: "openai-responses",
+  anthropic: "anthropic-messages",
+  "anthropic-messages": "anthropic-messages",
+  claude: "anthropic-messages",
+  gemini: "google-generative-ai",
+  google: "google-generative-ai",
+  "google-generative-ai": "google-generative-ai",
+};
+
+/** Maps gateway `supported_endpoint_types` (e.g. new-api) into Sokami wire protocols, preserving order. */
+export function parseSupportedEndpointTypes(types: readonly string[] | undefined): ModelProtocol[] {
+  if (types === undefined || types.length === 0) return [];
+  const result: ModelProtocol[] = [];
+  for (const raw of types) {
+    const mapped = ENDPOINT_TYPE_MAP[raw.trim().toLowerCase()];
+    if (mapped !== undefined && !result.includes(mapped)) result.push(mapped);
+  }
+  return result;
+}
+
+/** Infers unambiguous native protocols from gateway `owned_by` metadata (e.g. Anthropic/Google aliases). */
+export function protocolsFromOwnedBy(ownedBy: string | undefined): ModelProtocol[] {
+  if (ownedBy === undefined) return [];
+  const owner = ownedBy.trim().toLowerCase();
+  if (owner === "anthropic" || owner === "claude") return ["anthropic-messages"];
+  if (
+    owner === "google" ||
+    owner === "gemini" ||
+    owner === "google-gemini" ||
+    owner === "vertex" ||
+    owner === "google-vertex" ||
+    owner === "vertexai" ||
+    owner === "vertex-ai"
+  ) {
+    return ["google-generative-ai"];
+  }
+  return [];
+}
+
+const googleListResponse = z.object({ models: z.array(z.unknown()) });
+const googleListItem = z.object({
+  name: z.string().min(1),
+  displayName: z.string().min(1).optional(),
+  inputTokenLimit: z.number().int().positive().optional(),
+  outputTokenLimit: z.number().int().positive().optional(),
+  supportedGenerationMethods: z.array(z.string()).optional(),
+});
 
 function failure(code: ModelErrorCode, rawMessage: string): SokamiError {
   return new SokamiError(code, ModelErrorMessage[code], { details: { rawMessage } });
@@ -23,21 +82,57 @@ function failure(code: ModelErrorCode, rawMessage: string): SokamiError {
 /** The list address of an endpoint. Only here is the base URL tidied; model requests use it as it was saved. */
 export function listUrl(endpoint: Pick<AdapterEndpoint, "protocol" | "baseUrl">): string {
   const base = endpoint.baseUrl.replace(/\/+$/, "");
-  if (endpoint.protocol !== "anthropic-messages") return `${base}/models`;
-  return `${base.replace(/\/v1$/, "")}/v1/models?limit=1000`;
+  if (endpoint.protocol === "anthropic-messages") {
+    return `${base.replace(/\/v1$/, "")}/v1/models?limit=1000`;
+  }
+  if (endpoint.protocol === "google-generative-ai") {
+    return `${base}/models?pageSize=1000`;
+  }
+  return `${base}/models`;
 }
 
 /** The headers of the list request; the endpoint's own win over the defaults of the same name. */
-export function listHeaders(endpoint: Pick<AdapterEndpoint, "protocol" | "apiKey" | "headers">): Headers {
+export function listHeaders(endpoint: Pick<AdapterEndpoint, "protocol" | "apiKey" | "authMode" | "headers">): Headers {
   const headers = new Headers({ Accept: "application/json" });
+  const bearer = endpoint.authMode === "bearer";
   if (endpoint.protocol === "anthropic-messages") {
     headers.set("anthropic-version", ANTHROPIC_VERSION);
-    if (endpoint.apiKey !== undefined) headers.set("x-api-key", endpoint.apiKey);
+    if (endpoint.apiKey !== undefined) {
+      if (bearer) headers.set("Authorization", `Bearer ${endpoint.apiKey}`);
+      else headers.set("x-api-key", endpoint.apiKey);
+    }
+  } else if (endpoint.protocol === "google-generative-ai") {
+    if (endpoint.apiKey !== undefined) {
+      if (bearer) headers.set("Authorization", `Bearer ${endpoint.apiKey}`);
+      else headers.set("x-goog-api-key", endpoint.apiKey);
+    }
   } else if (endpoint.apiKey !== undefined) {
     headers.set("Authorization", `Bearer ${endpoint.apiKey}`);
   }
   for (const [name, value] of Object.entries(endpoint.headers)) headers.set(name, value);
   return headers;
+}
+
+function parseGoogleModels(json: unknown, raw: string): AdapterRemoteModel[] {
+  const parsed = googleListResponse.safeParse(json);
+  if (!parsed.success) throw failure(ModelErrorCode.unknown, raw);
+  const models: AdapterRemoteModel[] = [];
+  const seen = new Set<string>();
+  for (const item of parsed.data.models) {
+    const entry = googleListItem.safeParse(item);
+    if (!entry.success) continue;
+    const methods = entry.data.supportedGenerationMethods;
+    if (methods !== undefined && !methods.includes("generateContent")) continue;
+    const modelId = entry.data.name.replace(/^models\//, "");
+    if (modelId === "" || seen.has(modelId)) continue;
+    seen.add(modelId);
+    const model: AdapterRemoteModel = { modelId };
+    if (entry.data.displayName !== undefined) model.name = entry.data.displayName;
+    if (entry.data.inputTokenLimit !== undefined) model.contextWindow = entry.data.inputTokenLimit;
+    if (entry.data.outputTokenLimit !== undefined) model.maxOutputTokens = entry.data.outputTokenLimit;
+    models.push(model);
+  }
+  return models;
 }
 
 /**
@@ -71,6 +166,9 @@ export async function listRemoteModels(
   } catch {
     throw failure(ModelErrorCode.unknown, raw);
   }
+  if (endpoint.protocol === "google-generative-ai") {
+    return parseGoogleModels(json, raw);
+  }
   const parsed = listResponse.safeParse(json);
   if (!parsed.success) throw failure(ModelErrorCode.unknown, raw);
   const models: AdapterRemoteModel[] = [];
@@ -79,11 +177,13 @@ export async function listRemoteModels(
     const entry = listItem.safeParse(item);
     if (!entry.success || seen.has(entry.data.id)) continue;
     seen.add(entry.data.id);
-    models.push(
-      entry.data.display_name === undefined
-        ? { modelId: entry.data.id }
-        : { modelId: entry.data.id, name: entry.data.display_name },
-    );
+    const fromEndpoints = parseSupportedEndpointTypes(entry.data.supported_endpoint_types);
+    const protocols = fromEndpoints.length > 0 ? fromEndpoints : protocolsFromOwnedBy(entry.data.owned_by);
+    const model: AdapterRemoteModel = { modelId: entry.data.id };
+    if (entry.data.display_name !== undefined) model.name = entry.data.display_name;
+    if (protocols.length > 0) model.protocols = protocols;
+    if (entry.data.owned_by !== undefined) model.ownedBy = entry.data.owned_by;
+    models.push(model);
   }
   return models;
 }

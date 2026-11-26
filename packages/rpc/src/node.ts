@@ -73,8 +73,14 @@ class PortWriter extends AbstractMessageWriter {
   }
 
   write(message: Message): Promise<void> {
-    this.port.postMessage(message);
-    return Promise.resolve();
+    try {
+      this.port.postMessage(message);
+      return Promise.resolve();
+    } catch (error) {
+      const err = error instanceof Error ? error : new Error(String(error));
+      this.fireError(err, message, undefined);
+      return Promise.reject(err);
+    }
   }
 
   // The port is closed by Transport.close(), which owns it.

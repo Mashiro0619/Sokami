@@ -24,7 +24,7 @@ import { TriangleAlert } from "lucide-react";
 import { useRef, useState } from "react";
 import type { ControlProps } from "../entries.ts";
 import type { Notice } from "../errors.ts";
-import { levelFor, pickerGroups, triggerNames } from "../picker.ts";
+import { levelFor, pickerGroups, protocolFor, triggerNames } from "../picker.ts";
 import { NoticeText } from "./notice.tsx";
 
 /** Sessions compare by id, "new session" places by project: what the picker shows belongs to one place. */
@@ -68,9 +68,9 @@ export function ModelPicker({
   const busy = useRef<string | null>(null);
   /**
    * The choice took effect: the popup closes without giving the focus back to the trigger, and the text area
-   * takes it once the popup is gone. Stays set until the next opening: whichever of the two happens first.
+   * takes it once the popup is gone. Keyed by place so switching sessions never leaks focus handoff.
    */
-  const handOver = useRef(false);
+  const handOverFor = useRef<string | null>(null);
   /** "Manage models" was pressed: the settings open once the popup has closed. */
   const leaving = useRef(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -104,9 +104,16 @@ export function ModelPicker({
     busy.current = place;
     setPending({ place, modelId: model.id });
     setFailure(null);
+    const ownProviderProtocol =
+      providers.find((provider) => provider.id === model.providerId)?.protocol ?? "openai-completions";
+    // Carry over the session's protocol only when leaving a multi-protocol or missing model;
+    // switching away from a single-protocol model uses the target model's preferred default protocol.
+    const carriedProtocol =
+      selection.state === "model_missing" || selection.supportedProtocols.length > 1 ? selection.protocol : null;
+    const nextProtocol = protocolFor(model, ownProviderProtocol, carriedProtocol);
     const failed = await onSelect(
       target,
-      { modelId: model.id, reasoning: levelFor(model, selection.reasoning) },
+      { modelId: model.id, protocol: nextProtocol, reasoning: levelFor(model, selection.reasoning) },
       "model",
     );
     if (busy.current === place) busy.current = null;
@@ -117,7 +124,7 @@ export function ModelPicker({
       return;
     }
     // Taken: the focus goes on to the text area. Disconnected: the trigger says so by itself.
-    if (failed === null) handOver.current = true;
+    if (failed === null) handOverFor.current = place;
     setOpenFor((shown) => (shown === place ? null : shown));
   };
 
@@ -153,7 +160,7 @@ export function ModelPicker({
       onOpenChange={(next) => {
         if (!next && busy.current === place) return;
         if (next) {
-          handOver.current = false;
+          handOverFor.current = null;
           setQuery("");
           setFailure(null);
         }
@@ -161,7 +168,10 @@ export function ModelPicker({
       }}
       onOpenChangeComplete={(next) => {
         if (next) return;
-        if (handOver.current) onFocusInput();
+        if (handOverFor.current === place) {
+          handOverFor.current = null;
+          onFocusInput();
+        }
         if (!leaving.current) return;
         leaving.current = false;
         // The focus returns to what had it when the workbench was left: the trigger, not the closed popup.
@@ -182,12 +192,12 @@ export function ModelPicker({
               <Button
                 ref={trigger}
                 variant="ghost"
-                size="sm"
+                size="xs"
                 // A button does not shrink by itself: this one follows its wrapper.
                 className={
                   names === null
-                    ? "min-w-0 shrink text-warning hover:text-warning aria-expanded:text-warning"
-                    : "min-w-0 shrink"
+                    ? "h-7 min-w-0 shrink rounded-lg px-2 text-xs font-normal text-warning hover:text-warning aria-expanded:text-warning"
+                    : "h-7 min-w-0 shrink rounded-lg px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
                 }
                 aria-label={
                   names === null ? t("models.picker.choose") : t("models.picker.label", { model: names.model })
@@ -206,9 +216,9 @@ export function ModelPicker({
       {/* A column that is no higher than the room above the trigger: only the list gives way, and scrolls. */}
       <ComboboxContent
         side="top"
-        align="end"
+        align="start"
         className="flex w-80 min-w-0 flex-col"
-        finalFocus={() => !handOver.current}
+        finalFocus={() => handOverFor.current !== place}
       >
         <ComboboxInput showTrigger={false} placeholder={t("models.picker.search")} />
         <ComboboxEmpty>{t("models.picker.empty")}</ComboboxEmpty>

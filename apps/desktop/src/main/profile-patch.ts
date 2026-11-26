@@ -1,7 +1,7 @@
 // Reads profile.patch.json once at application start and turns an unreadable or invalid file into a start failure.
 
 import { readFileSync } from "node:fs";
-import { SokamiError } from "@sokami/contracts";
+import { isSokamiError } from "@sokami/contracts";
 import type { StartFailure } from "@sokami/host-platform/protocol";
 import { PROFILE_INVALID, type ProfilePatch, parseProfilePatch } from "@sokami/profile-desktop";
 
@@ -24,7 +24,7 @@ export function readProfilePatch(path: string): PatchRead {
   try {
     return { ok: true, patch: parseProfilePatch(text) };
   } catch (error) {
-    if (!(error instanceof SokamiError) || error.code !== PROFILE_INVALID) throw error;
+    if (!isSokamiError(error) || error.code !== PROFILE_INVALID) throw error;
     const where = error.details?.path;
     return {
       ok: false,

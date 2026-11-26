@@ -9,9 +9,11 @@
   "dependencies": {
     "@deepseek-ai/cordis": "4.1.0",
     "@sokami/contracts": "workspace:*",
-    "@sokami/host-platform": "workspace:*",
-    "@sokami/host-rpc": "workspace:*",
     "@sokami/rpc": "workspace:*",
     "@sokami/store": "workspace:*"
+  },
+  "devDependencies": {
+    "@sokami/host-platform": "workspace:*",
+    "@sokami/host-rpc": "workspace:*"
   }
 }

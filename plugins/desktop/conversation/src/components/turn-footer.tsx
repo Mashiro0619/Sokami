@@ -109,18 +109,42 @@ export function TurnFooter({
   const retrySlow = useLasting(retryPending);
   const forkSlow = useLasting(forkPending);
   const actions = footer.copy || footer.retry !== "hidden" || footer.fork !== "hidden";
+  const retryReasonKey = (code: string) =>
+    code === "model.rate_limited"
+      ? "conversation.status.retryReason.rateLimited"
+      : code === "model.server_error"
+        ? "conversation.status.retryReason.serverError"
+        : code === "model.network"
+          ? "conversation.status.retryReason.network"
+          : code === "model.timeout"
+            ? "conversation.status.retryReason.timeout"
+            : "conversation.status.retryReason.other";
   const text =
     line.kind === "waiting"
       ? line.seconds === null
         ? t("conversation.status.waiting")
         : t("conversation.status.waitingFor", { seconds: line.seconds })
-      : line.kind === "disconnected"
-        ? t("conversation.status.disconnected")
-        : line.kind === "stopped"
-          ? t("conversation.status.stopped")
-          : line.kind === "interrupted"
-            ? t("conversation.status.interrupted")
-            : null;
+      : line.kind === "retrying"
+        ? line.secondsLeft > 0
+          ? t("conversation.status.retryingCountdown", {
+              reason: t(retryReasonKey(line.errorCode)),
+              seconds: line.secondsLeft,
+              attempt: line.attempt,
+              max: line.maxAttempts,
+            })
+          : t("conversation.status.retryingNow", {
+              reason: t(retryReasonKey(line.errorCode)),
+              attempt: line.attempt,
+              max: line.maxAttempts,
+            })
+        : line.kind === "disconnected"
+          ? t("conversation.status.disconnected")
+          : line.kind === "stopped"
+            ? t("conversation.status.stopped")
+            : line.kind === "interrupted"
+              ? t("conversation.status.interrupted")
+              : null;
+  const spinnerLine = line.kind === "waiting" || line.kind === "retrying";
   const row = text !== null || actions || info !== null;
 
   return (
@@ -131,8 +155,8 @@ export function TurnFooter({
           <AlertDescription>{t("conversation.status.truncated")}</AlertDescription>
         </Alert>
       ) : null}
-      {text === null || line.kind === "waiting" ? null : <p className="text-sm text-muted-foreground">{text}</p>}
-      {line.kind === "waiting" ? (
+      {text === null || spinnerLine ? null : <p className="text-sm text-muted-foreground">{text}</p>}
+      {spinnerLine ? (
         <p className="flex items-center gap-2 text-sm text-muted-foreground">
           <Spinner className="size-3.5" />
           {text}
@@ -143,35 +167,49 @@ export function TurnFooter({
           {actions ? (
             <div
               className={cn(
-                "-ml-2 flex shrink-0 items-center gap-1",
+                "-ml-1 flex shrink-0 items-center gap-0.5",
                 // Earlier turns show their actions to the pointer and to the keyboard, and while one of them runs.
                 !last && !forkPending && "opacity-0 group-focus-within/turn:opacity-100 group-hover/turn:opacity-100",
               )}
             >
-              {footer.copy ? <CopyButton label={t("conversation.status.copy")} variant="text" onCopy={onCopy} /> : null}
+              {footer.copy ? <CopyButton label={t("conversation.status.copy")} variant="icon" onCopy={onCopy} /> : null}
               {footer.retry === "hidden" ? null : (
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  disabled={footer.retry === "disabled" || retryPending}
-                  onClick={onRetry}
-                >
-                  {retrySlow ? <Spinner className="size-3" /> : <RotateCw />}
-                  {t("conversation.status.retry")}
-                </Button>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={t("conversation.status.retry")}
+                        disabled={footer.retry === "disabled" || retryPending}
+                        onClick={onRetry}
+                      />
+                    }
+                  >
+                    {retrySlow ? <Spinner className="size-3" /> : <RotateCw />}
+                  </TooltipTrigger>
+                  <TooltipContent>{t("conversation.status.retry")}</TooltipContent>
+                </Tooltip>
               )}
               {footer.fork === "hidden" ? null : (
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  disabled={footer.fork === "disabled" || forkBusy}
-                  // The focus stays on the button while its request runs.
-                  focusableWhenDisabled={forkPending}
-                  onClick={onFork}
-                >
-                  {forkSlow ? <Spinner className="size-3" /> : <GitFork />}
-                  {t("conversation.fork.action")}
-                </Button>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={t("conversation.fork.action")}
+                        disabled={footer.fork === "disabled" || forkBusy}
+                        // The focus stays on the button while its request runs.
+                        focusableWhenDisabled={forkPending}
+                        onClick={onFork}
+                      />
+                    }
+                  >
+                    {forkSlow ? <Spinner className="size-3" /> : <GitFork />}
+                  </TooltipTrigger>
+                  <TooltipContent>{t("conversation.fork.action")}</TooltipContent>
+                </Tooltip>
               )}
             </div>
           ) : null}

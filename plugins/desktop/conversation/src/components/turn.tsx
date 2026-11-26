@@ -63,10 +63,12 @@ function useNow(active: boolean): number {
 export function Turn(props: TurnProps) {
   const { sessionId, turn, last, connected, retry, fork, t } = props;
   const items = props.useItems({ sessionId, ids: turn.itemIds });
-  // Only a turn that has nothing to show yet counts the time it has been waiting.
+  // Only a turn that has nothing to show yet (or is counting down an auto-retry) ticks its clock.
   const waiting =
     turn.status === "running" && !items.some((item) => item?.type === "assistantMessage" && item.blocks.length > 0);
-  const now = useNow(waiting);
+  const retrying =
+    turn.status === "running" && items.some((item) => item?.type === "assistantMessage" && item.retrying !== undefined);
+  const now = useNow(waiting || retrying);
   const footer = turnFooter({ turn, items, last, connected, now });
   const mine = retry !== null && retry.turnId === turn.id ? retry : null;
   // The fork after this turn; the one before a message of it belongs to that message.

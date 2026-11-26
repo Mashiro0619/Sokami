@@ -4,7 +4,18 @@ import type { Context } from "@deepseek-ai/cordis";
 import { createStore, type Store } from "@sokami/store";
 import { type ListenerEntry, type NativeBridge, NativeService, type SystemTheme } from "./service.ts";
 
-export type { NativeBridge, NativeService, SystemTheme } from "./service.ts";
+export type {
+  ChangeHomeOptions,
+  HomeChangeMode,
+  HomeSource,
+  HomeTargetInspection,
+  HomeTargetRejectReason,
+  HomeTargetState,
+  NativeBridge,
+  NativePaths,
+  NativeService,
+  SystemTheme,
+} from "./service.ts";
 
 declare module "@deepseek-ai/cordis" {
   interface Context {

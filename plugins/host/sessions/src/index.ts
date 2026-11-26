@@ -11,6 +11,7 @@ import type {} from "@sokami/host-storage";
 import { z } from "zod";
 import { createAutoTitle } from "./auto-title.ts";
 import { initial } from "./migrations/0001-initial.ts";
+import { sessionProtocol } from "./migrations/0002-session-protocol.ts";
 import { recoverTurns } from "./recover-turns.ts";
 import { registerRpc } from "./rpc.ts";
 import { createTurnRunner } from "./run-turn.ts";
@@ -49,7 +50,7 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
   const projects = ctx.projects;
   const project: ProjectLookup = (id) => projects.get(id);
 
-  ctx.storage.migrate("sessions", [initial]);
+  ctx.storage.migrate("sessions", [initial, sessionProtocol]);
   const store = createSessionStore(ctx.storage);
 
   const recovered = recoverTurns(store, Date.now);

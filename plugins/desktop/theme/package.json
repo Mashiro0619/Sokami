@@ -9,17 +9,17 @@
   "dependencies": {
     "@deepseek-ai/cordis": "4.1.0",
     "@sokami/contracts": "workspace:*",
-    "@sokami/desktop-connection": "workspace:*",
-    "@sokami/desktop-i18n": "workspace:*",
-    "@sokami/desktop-native": "workspace:*",
-    "@sokami/desktop-settings": "workspace:*",
-    "@sokami/desktop-slots": "workspace:*",
     "@sokami/store": "workspace:*",
     "@sokami/ui-desktop": "workspace:*",
     "react": "19.3.1",
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@sokami/desktop-connection": "workspace:*",
+    "@sokami/desktop-i18n": "workspace:*",
+    "@sokami/desktop-native": "workspace:*",
+    "@sokami/desktop-settings": "workspace:*",
+    "@sokami/desktop-slots": "workspace:*",
     "@types/react": "19.3.0"
   }
 }

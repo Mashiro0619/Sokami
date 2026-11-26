@@ -60,7 +60,7 @@ GUI 连接建立后的第一条请求必须是 `initialize`。它由 Host 的 [`
 - 字段小驼峰。时间是毫秒时间戳，字段名以 `At` 结尾；时长是毫秒，以 `Ms` 结尾。
 - ID 是 `<前缀>_<26 位小写 ULID>` 形式的字符串，例如 `ses_01jd3k8z5vq4w7r9t2y6n8b0ca`，都由 Host 生成。前缀表、品牌类型和校验函数在 [`@sokami/contracts`](../../packages/contracts/README.md)，使用规则在[代码规范](../conventions.md#id-与时间)。
 - 消息里只放 JSON 能表示的值：对象、数组、字符串、有限的数字、布尔、`null`。不放 `undefined`、`Date`、`Map`、`BigInt`、二进制缓冲区，即使 MessagePort 的结构化克隆能传它们，因为同一份协议在 Android 上以 JSON 文本传输。二进制内容用 base64 字符串。
-- 没有值的可选字段省略不写。`null` 只用于“明确为空”本身是一个取值的字段，例如不属于任何工程的会话的 `projectId`。
+- 没有值的可选字段省略不写。`null` 只用于“明确为空”本身是一个取值的字段，例如不属于任何项目的会话的 `projectId`。
 - 参数、结果、通知的载荷和设置的值，类型解析之后的形状限于：对象（字段可以可选）、数组、字符串、数字、布尔、与 `null` 的联合、字符串字面量的联合、带一个字面量标签字段（`type` 或 `kind`）的对象联合、`Record<string, T>`、ID 的品牌类型。元组、函数、不带标签字段的对象联合不用。写法不限：`Pick`、`Omit`、`Partial` 解析之后仍是对象。理由是 Android 的 Kotlin 类型由 `protocol.ts` 机械生成（[Android 提案](../../.agents/notes/proposed/architecture/2026-11-16-android.md#协议类型给-kotlin)）。
 
 每个域属于一个插件。一个插件的方法、通知、数据类型和错误码常量定义在它自己的 `src/protocol.ts`（包路径 `@sokami/host-<name>/protocol`），用声明合并登记到 `@sokami/contracts` 的 `Methods` 与 `Notifications`；GUI 一侧只 `import type` 这个入口（[插件体系](plugins.md)）。
@@ -87,7 +87,7 @@ declare module "@sokami/contracts" {
 | `session/`、`turn/`、`item/`、`draft/` | `session.*`、`turn.*` | [`sessions`](../../plugins/host/sessions/README.md) |
 | `platform/`、`host/`（只在平台连接上） | `platform.*` | [`platform`](../../plugins/host/platform/README.md) |
 
-`credentials` 和 `storage` 没有 RPC。密钥随拥有它的对象的方法进入 Host（例如 `modelProvider/create` 的 `apiKey` 字段），任何方法都不把已保存的明文返回给 GUI。
+`credentials` 和 `storage` 没有 RPC。密钥随拥有它的对象的方法进入 Host（例如 `modelProvider/create` 的 `apiKey` 字段）；常规列表与通知不返回明文，仅在用户主动查看或复制本机已保存 Key 时经 `modelProvider/revealApiKey` 按需单次解密返回。
 
 ## 请求与通知
 
@@ -180,7 +180,7 @@ GUI 连接上的消息方向：
 ```
 
 - `data.code` 是稳定的标识，形式 `域.原因`，全小写、下划线分词。GUI 按它分支和选文案，不解析 `message`。
-- 错误码的域是出了问题的那个对象的域（见[命名](#命名)的表），通常属于拥有这个方法的插件：`turn/start` 在会话不存在时返回 `session.not_found`。出问题的是别的插件的对象时，方法返回那个插件定义的错误码，含义和 `details` 与它的定义相同，不另起一个：`session/create` 指定的工程不在册时返回 `project.not_found`。`protocol.*` 任何方法都可能返回。每个方法可能返回哪些码，写在所属插件 README 的方法表里。
+- 错误码的域是出了问题的那个对象的域（见[命名](#命名)的表），通常属于拥有这个方法的插件：`turn/start` 在会话不存在时返回 `session.not_found`。出问题的是别的插件的对象时，方法返回那个插件定义的错误码，含义和 `details` 与它的定义相同，不另起一个：`session/create` 指定的项目不在册时返回 `project.not_found`。`protocol.*` 任何方法都可能返回。每个方法可能返回哪些码，写在所属插件 README 的方法表里。
 - `data.details` 是可选的结构化上下文，字段由那个错误码定义。里面只放 ID、数值、枚举值这类说明“是哪个对象、差在哪”的字段，不放整个业务对象：`details` 在发出前按字段名脱敏，对象里名字像凭据的字段（模型服务的 `apiKey`、请求头里的 `Authorization`）会被换成 `[REDACTED]`，界面拿到的就不是原来的对象。要给界面当前内容的错误，带上足以让它重新读取的标识（见[并发修改](#并发修改)）。
 - `message` 是给开发者看的英文短句，进日志，不显示给用户。它和 `details` 在发出前都经过[脱敏](security.md#凭据)。
 - `-32602` 的 `issues` 每项只有字段路径和原因，不带字段的值：参数里可能有密钥。
@@ -210,7 +210,7 @@ GUI 连接上的消息方向：
 
 单一取值的修改不用 `revision` 的理由：
 
-- 对象级的 `revision` 会让互不相干的修改互相冲突。工程的改名和重新定位改的是两个字段，带上同一个 `revision` 后，先完成的那个会让另一个失败，在同一个窗口里连续操作也会遇到。
+- 对象级的 `revision` 会让互不相干的修改互相冲突。项目的改名和重新定位改的是两个字段，带上同一个 `revision` 后，先完成的那个会让另一个失败，在同一个窗口里连续操作也会遇到。
 - 会话的标题会被自动标题改掉。用户正在输入新名字时自动标题到达，不该让用户的改名失败。
 
 `revision` 的规则：

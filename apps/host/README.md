@@ -52,7 +52,7 @@ import type { ProfilePatchSection } from "@sokami/profile-desktop";
 export interface StartMessage {
   type: "start";
   appVersion: string;
-  paths: { data: string; credentials: string; logs: string };
+  paths: { root: string; data: string; credentials: string; logs: string };
   patch: ProfilePatchSection;
   consoleLog: boolean;
 }
@@ -67,7 +67,7 @@ export type HostProcessMessage = StartMessage | ClientMessage;
 | `start` 的字段 | 规则 | 去向 |
 |---|---|---|
 | `appVersion` | 非空字符串 | `RpcLink.appVersion`，即握手响应里的 `host.version` |
-| `paths.data`、`paths.credentials`、`paths.logs` | 三个都是绝对路径（`path.isAbsolute`） | `PlatformLink.paths`，Host 插件经 `ctx.platform.paths()` 读到。入口不创建这些目录，由各自的所有者在第一次使用时创建（[存储](../../docs/subsystems/storage.md)） |
+| `paths.root`、`paths.data`、`paths.credentials`、`paths.logs` | 全部是绝对路径（`path.isAbsolute`） | `PlatformLink.paths`，Host 插件经 `ctx.platform.paths()` 读到。入口不创建这些目录，由各自的所有者在第一次使用时创建（[存储](../../docs/subsystems/storage.md)） |
 | `patch` | 对象。用户补丁里 `host` 一段，没有补丁时是 `{}` | `resolveProfile` 的第二个参数。形状由主进程的 `parseProfilePatch` 查过，入口只确认它是对象 |
 | `consoleLog` | 布尔值。主进程在未打包运行时给 `true`，打包后给 `false` | 是否登记[标准输出的输出端](#开发时的标准输出) |
 

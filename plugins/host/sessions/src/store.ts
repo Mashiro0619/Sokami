@@ -3,7 +3,14 @@
 import { isId, type ProjectId, type SessionId, SokamiError, type TurnId } from "@sokami/contracts";
 import type { StorageService } from "@sokami/host-storage";
 import { z } from "zod";
-import { decodeEvent, type EventOf, type NewEvent, reasoningSchema, type SessionEvent } from "./events.ts";
+import {
+  decodeEvent,
+  type EventOf,
+  type NewEvent,
+  protocolSchema,
+  reasoningSchema,
+  type SessionEvent,
+} from "./events.ts";
 import { applyToSummary, foldSummary, type SummaryState } from "./fold-events.ts";
 import { SessionErrorCode } from "./protocol.ts";
 
@@ -59,7 +66,7 @@ export interface SessionStore {
 
 const EVENT_COLUMNS = "seq, type, turn_id, created_at, body_json";
 const SUMMARY_COLUMNS =
-  "session_id, project_id, title, model_id, reasoning, created_at, last_activity_at, " +
+  "session_id, project_id, title, model_id, protocol, reasoning, created_at, last_activity_at, " +
   "last_turn_id, last_turn_status, last_turn_interrupt_reason";
 
 // Rows come from the disk: checked once here, trusted afterwards.
@@ -68,6 +75,7 @@ const summaryRow = z.object({
   project_id: z.custom<ProjectId>((value) => isId("prj", value)).nullable(),
   title: z.string(),
   model_id: z.custom<SummaryState["modelId"]>((value) => isId("mdl", value)),
+  protocol: protocolSchema.nullable(),
   reasoning: reasoningSchema,
   created_at: z.number(),
   last_activity_at: z.number(),
@@ -88,6 +96,7 @@ function toSummary(raw: Record<string, unknown>): SummaryState {
     projectId: row.project_id,
     title: row.title,
     modelId: row.model_id,
+    protocol: row.protocol,
     reasoning: row.reasoning,
     createdAt: row.created_at,
     lastActivityAt: row.last_activity_at,
@@ -129,9 +138,9 @@ export function createSessionStore(storage: StorageService): SessionStore {
   const selectSummary = storage.prepare(`SELECT ${SUMMARY_COLUMNS} FROM sessions_summary WHERE session_id = ?`);
   const selectSummaries = storage.prepare(`SELECT ${SUMMARY_COLUMNS} FROM sessions_summary`);
   const upsertSummary = storage.prepare(
-    `INSERT INTO sessions_summary (${SUMMARY_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ` +
+    `INSERT INTO sessions_summary (${SUMMARY_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ` +
       "ON CONFLICT (session_id) DO UPDATE SET title = excluded.title, model_id = excluded.model_id, " +
-      "reasoning = excluded.reasoning, last_activity_at = excluded.last_activity_at, " +
+      "protocol = excluded.protocol, reasoning = excluded.reasoning, last_activity_at = excluded.last_activity_at, " +
       "last_turn_id = excluded.last_turn_id, last_turn_status = excluded.last_turn_status, " +
       "last_turn_interrupt_reason = excluded.last_turn_interrupt_reason",
   );
@@ -189,6 +198,7 @@ export function createSessionStore(storage: StorageService): SessionStore {
       state.projectId,
       state.title,
       state.modelId,
+      state.protocol,
       state.reasoning,
       state.createdAt,
       state.lastActivityAt,

@@ -3,6 +3,7 @@
 import type { SessionId, TurnId } from "@sokami/contracts";
 import type { Target } from "@sokami/desktop-sessions";
 import type { Item, TurnStatus } from "@sokami/host-sessions/protocol";
+import type { ReactNode } from "react";
 
 /** What the renderer of one item type is given on each render. */
 export interface ConversationItemProps {
@@ -26,12 +27,16 @@ export interface ConversationComposerProps {
   readonly target: Target;
   /** `hero` in the new-session view, `docked` below a conversation. */
   readonly layout: "hero" | "docked";
+  /** Context controls attached to the top shelf of the input card. */
+  readonly header?: ReactNode;
 }
 
 declare module "@sokami/desktop-slots" {
   interface SlotMap {
     "conversation.item": { kind: "keyed"; props: ConversationItemProps };
     "conversation.composer": { kind: "single"; props: ConversationComposerProps };
+    // biome-ignore lint/complexity/noBannedTypes: `{}` means the section takes no parent props.
+    "settings.chat.section": { kind: "list"; props: {} };
   }
 }
 
@@ -39,4 +44,9 @@ declare module "@sokami/desktop-slots" {
 export const MAIN_CHILDREN = {
   "conversation.item": "keyed",
   "conversation.composer": "single",
+} as const;
+
+/** The child slot rendered by the chat settings page. */
+export const CHAT_SETTINGS_CHILDREN = {
+  "settings.chat.section": "list",
 } as const;

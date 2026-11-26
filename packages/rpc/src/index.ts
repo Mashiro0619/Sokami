@@ -40,4 +40,12 @@ export interface ConnectionOptions {
 }
 
 export type { RpcErrorData } from "./rpc-error.ts";
-export { businessCode, CONNECTION_CLOSED, REQUEST_CANCELLED, RPC_CODE, RpcError, toRpcError } from "./rpc-error.ts";
+export {
+  businessCode,
+  CONNECTION_CLOSED,
+  isRpcError,
+  REQUEST_CANCELLED,
+  RPC_CODE,
+  RpcError,
+  toRpcError,
+} from "./rpc-error.ts";

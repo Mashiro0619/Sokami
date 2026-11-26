@@ -2,7 +2,7 @@
 
 import { mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
-import { type CredentialId, isId, SokamiError } from "@sokami/contracts";
+import { type CredentialId, isId, isSokamiError, SokamiError } from "@sokami/contracts";
 
 /** The longest secret, in characters: the limit of the platform's encrypt request. */
 export const MAX_SECRET_LENGTH = 65536;
@@ -180,7 +180,7 @@ export function createCredentialStore(options: CredentialStoreOptions): Credenti
           } catch (error) {
             warn("credential re-encryption failed", {
               credentialId: id,
-              code: error instanceof SokamiError ? error.code : "unknown",
+              code: isSokamiError(error) ? error.code : "unknown",
             });
           }
         }

@@ -78,7 +78,7 @@ export function SessionsSection({
   };
 
   const title = (
-    <h2 id={TITLE_ID} className="px-2 pb-1 text-xs text-muted-foreground">
+    <h2 id={TITLE_ID} className="mb-0.5 flex h-7 items-center px-2 text-xs font-medium text-muted-foreground/80">
       {t("sessions.sidebar.title")}
     </h2>
   );
@@ -102,16 +102,9 @@ export function SessionsSection({
         {listState.error === null ? null : <Details className="mt-1" text={listState.error.message} />}
       </div>
     );
-  } else if (sessions.length === 0) {
-    body = (
-      <div className="flex flex-col">
-        {title}
-        <p className="px-2 text-xs text-muted-foreground">{t("sessions.sidebar.emptyHint")}</p>
-      </div>
-    );
   } else {
     const own = sessions.filter((session) => session.projectId === null);
-    // Every session belongs to a project: the group, its title included, is not drawn.
+    // No standalone sessions: omit the group cleanly without filler copy.
     body =
       own.length === 0 ? null : (
         <div className="flex flex-col">
@@ -120,7 +113,7 @@ export function SessionsSection({
             role="tree"
             aria-labelledby={TITLE_ID}
             tabIndex={inside ? -1 : 0}
-            className="flex flex-col outline-none"
+            className="flex flex-col gap-0.5 outline-none"
             onFocus={onTreeFocus}
             onBlur={(event) => {
               if (!event.currentTarget.contains(event.relatedTarget)) setInside(false);

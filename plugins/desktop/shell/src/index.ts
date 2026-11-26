@@ -187,6 +187,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
             .openFolder(which)
             .catch((error: unknown) => logger.error("open folder failed", { which, error }));
         },
+        onPickHomeFolder: () => native.dialog.pickFolder({ title: ctx.i18n.t("shell.about.pickHomeTitle") }),
+        onInspectHomeTarget: (target) => native.storage.inspectTarget(target),
+        onChangeHome: (options) => native.storage.changeHome(options),
         onOpenProject: () =>
           PROJECT_URL === null
             ? Promise.reject(new Error("no project address"))

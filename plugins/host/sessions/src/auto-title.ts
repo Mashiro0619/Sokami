@@ -13,7 +13,7 @@ import { TITLE_PROMPT_VERSION, titleRequest } from "./title-prompt.ts";
 
 export interface AutoTitleOptions {
   store: SessionStore;
-  models: Pick<ModelService, "getModel" | "getProvider" | "stream">;
+  models: Pick<ModelService, "getModel" | "getProvider" | "resolveProtocols" | "resolveEffectiveBaseUrl" | "stream">;
   rpc: Pick<RpcService, "notify">;
   summaryOf(summary: SummaryState): SessionSummary;
   now(): number;
@@ -54,10 +54,13 @@ export function createAutoTitle(options: AutoTitleOptions): AutoTitle {
       if (model === undefined || provider === undefined) return;
       const first = store.firstUserMessage(sessionId);
       if (first === undefined) throw new Error(`Session ${sessionId}: a completed turn without a user message`);
+      const { supported, defaultProtocol } = models.resolveProtocols(provider.protocol, model);
+      const titleProtocol = supported.includes(step.provider.protocol) ? step.provider.protocol : defaultProtocol;
+      const effective = models.resolveEffectiveBaseUrl(provider, model, titleProtocol);
       const snapshot: TitleSnapshot = {
         promptVersion: TITLE_PROMPT_VERSION,
         itemId: first.body.itemId,
-        provider: { id: provider.id, name: provider.name, protocol: provider.protocol, baseUrl: provider.baseUrl },
+        provider: { id: provider.id, name: provider.name, protocol: effective.protocol, baseUrl: effective.baseUrl },
         model: { id: model.id, modelId: model.modelId, name: model.name },
         maxOutputTokens: Math.min(config.autoTitleMaxOutputTokens, model.maxOutputTokens),
       };
@@ -66,7 +69,7 @@ export function createAutoTitle(options: AutoTitleOptions): AutoTitle {
         append({ type: "title.requested", turnId: null, body: snapshot }),
       );
       const controller = new AbortController();
-      const done = consume(sessionId, models.stream(request, controller.signal));
+      const done = consume(sessionId, models.stream(request, controller.signal), controller.signal);
       requests.set(sessionId, { controller, done });
     } catch (error) {
       options.error("title request not recorded", { sessionId, error });
@@ -74,7 +77,11 @@ export function createAutoTitle(options: AutoTitleOptions): AutoTitle {
   }
 
   // Never rejects.
-  async function consume(sessionId: SessionId, stream: AsyncIterable<ModelStreamEvent>): Promise<void> {
+  async function consume(
+    sessionId: SessionId,
+    stream: AsyncIterable<ModelStreamEvent>,
+    signal: AbortSignal,
+  ): Promise<void> {
     let output: AssistantOutput | undefined;
     let thrown: { error: unknown } | undefined;
     try {
@@ -87,6 +94,7 @@ export function createAutoTitle(options: AutoTitleOptions): AutoTitle {
       thrown = { error };
     }
     requests.delete(sessionId);
+    if (closed || signal.aborted) return;
     const usable = output !== undefined && (output.outcome === "completed" || output.outcome === "truncated");
     const title = output !== undefined && usable ? normalizeTitle(output.blocks, config.autoTitleMaxLength) : "";
     try {

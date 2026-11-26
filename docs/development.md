@@ -87,7 +87,7 @@
 | `pnpm install` | 安装依赖。依赖没变时它不修改任何文件；它改了锁文件，说明有人改了依赖却没提交锁文件 |
 | `pnpm dev` | 开发模式启动应用：界面热更新；主进程、Host 入口或任何 Host 插件的代码变化后整个应用重新启动（它们同属 electron-vite 的 `main` 构建）。启动时打印实际使用的数据目录和日志目录。换一套数据用 `pnpm dev --data <配置名>`（见[开发数据](#开发数据)） |
 | `pnpm typecheck` | 依次检查四份 tsconfig：Host 与桌面两个 TypeScript 程序，加上桌面测试与 preload 两份小配置（[代码规范](conventions.md#typescript)）。它是 `node scripts/typecheck.ts`：一份有错时其余的照常检查，最后一行列出有错的配置，退出码非零。同一个文件属于两个程序时，它的错误报两遍。不产出文件 |
-| `pnpm lint` | Biome 的检查与格式检查；`pnpm lint:fix` 自动修复并格式化 |
+| `pnpm lint` | Biome 检查与格式检查，加上 `node scripts/check-boundaries.ts` 插件跨包导入与依赖归类门禁；`pnpm lint:fix` 自动修复格式 |
 | `pnpm test` | 用 `node --test` 运行 `apps/`、`packages/`、`plugins/`、`profiles/`、`scripts/` 下的 `*.test.ts`：脚本把这五个目录各写成一个 glob（`"plugins/**/*.test.ts"`），不写 `**/*.test.ts`，所以 `.references/` 里参考项目的测试不会被跑到。单个文件用 `node --test <文件>`（见[测试](testing.md#怎么跑)） |
 | `pnpm test:electron <文件或 glob…>` | 用 Electron 内嵌的 Node 运行给出的测试文件，开发的 Node 与它是同一个版本，但不是同一份构建；用在依赖构建方式的地方（`node:sqlite`）和升级 Electron 的时候。它是 `node scripts/test-electron.ts`：从 `apps/desktop` 解析出 Electron 的可执行文件，只给这个子进程设 `ELECTRON_RUN_AS_NODE=1`，以 `--test` 加上给出的参数启动它，退出码原样传回。不给参数时报错退出（[测试](testing.md#怎么跑)） |
 | `pnpm build` | 构建应用产物（主进程、preload、Host、渲染进程），不打安装包 |
@@ -109,7 +109,7 @@ python -I -X utf8 scripts/check-docs.py . "F:/work/sokami/<任务名>/check-docs
 - 检查的范围：`[文字](目标)` 形式的链接和引用式链接；目标是相对路径、带锚点的相对路径，或盘符开头的本机路径。`http(s)` 链接只计数，不访问。
 - 不扫描 `.git`、`.references`、`node_modules` 和构建输出目录（`out`、`release`、`dist`）里的文件，并忽略代码块和行内代码里的文字。从仓库文档指向 `.references/` 的链接按本地文件检查，没有检出时报 `file missing`（见[参考项目](references.md#文档里的链接)）。
 - 锚点按 GitHub 的规则由标题生成：转小写，去掉标点（中文的顿号、引号、括号也去掉），空格换成 `-`。
-- 脚本目前在 F 盘；应用工程建立时收进仓库的 `scripts/`，本节的命令同时改掉。
+- 脚本在仓库的 `scripts/check-docs.py`。
 
 ### 在仓库里搜索
 
@@ -132,10 +132,10 @@ python -I -X utf8 scripts/check-docs.py . "F:/work/sokami/<任务名>/check-docs
 
 - 需要一套空数据（检查首次使用、检查迁移从零开始）时，换一个配置名启动：`pnpm dev --data <配置名>`，数据放在 `F:\work\sokami\dev\<配置名>\`。目录不存在时自动创建。
 - 配置名只是开发数据目录的名字，与 `profiles/` 下的组合无关。
-- 应用自己只认一个开关：环境变量 `SOKAMI_DATA_DIR`（绝对路径）。设置了就用它作应用数据根目录，没设置时用 `%APPDATA%\Sokami`。`F:\work\sokami\dev\` 这个本机约定不进应用代码：根 `package.json` 的 `dev` 与 `start` 都是 `node scripts/run-app.ts <dev|start>`。这个包装脚本解析 `--data`，算出目录，设好 `SOKAMI_DATA_DIR`，从子进程的环境里去掉 `ELECTRON_RUN_AS_NODE`，打印数据目录和日志目录，Electron 的可执行文件还没有取回时先取回它（[原因](#pnpm-install-之后没有-electron-的可执行文件)），再启动 `apps/desktop` 里对应的脚本。开发数据的上级目录取自环境变量 `SOKAMI_DEV_DATA_ROOT`，由[环境脚本](#环境脚本)设成 `F:\work\sokami\dev`；调用时已经设了 `SOKAMI_DATA_DIR` 而没有给 `--data` 的，原样使用它；两者都没有时脚本报错退出，不落到 `%APPDATA%\Sokami`。脚本是可擦除语法的 TypeScript，由 Node 直接运行，在 PowerShell 和 Git Bash 下相同，类型检查归 `tsconfig.host.json`；`--data` 的解析和目录的计算是纯函数，有测试。不能把 `--data` 直接交给 electron-vite：它拒绝不认识的选项（实测 `CACError: Unknown option`）。主进程怎样取这个值归 [apps/desktop](../apps/desktop/README.md)。
+- 应用自己认环境变量 `SOKAMI_HOME`（绝对路径，最高优先级）。设置了就用它作应用数据根目录并忽略 `%LOCALAPPDATA%\Sokami\bootstrap.json`；未设置时按 `bootstrap.json` 或默认 `~/.sokami` 解析。`F:\work\sokami\dev\` 这个本机约定不进应用代码：根 `package.json` 的 `dev` 与 `start` 都是 `node scripts/run-app.ts <dev|start>`。这个包装脚本解析 `--data`，算出目录，设好 `SOKAMI_HOME`，从子进程的环境里去掉 `ELECTRON_RUN_AS_NODE`，打印数据目录和日志目录，Electron 的可执行文件还没有取回时先取回它（[原因](#pnpm-install-之后没有-electron-的可执行文件)），再启动 `apps/desktop` 里对应的脚本。开发数据的上级目录取自环境变量 `SOKAMI_DEV_DATA_ROOT`，由[环境脚本](#环境脚本)设成 `F:\work\sokami\dev`；调用时已经设了 `SOKAMI_HOME` 而没有给 `--data` 的，原样使用它；两者都没有时脚本报错退出，不落到 `~/.sokami`。脚本是可擦除语法的 TypeScript，由 Node 直接运行，在 PowerShell 和 Git Bash 下相同，类型检查归 `tsconfig.host.json`；`--data` 的解析和目录的计算是纯函数，有测试。不能把 `--data` 直接交给 electron-vite：它拒绝不认识的选项（实测 `CACError: Unknown option`）。主进程怎样取这个值归 [apps/desktop](../apps/desktop/README.md)。
 - 首个公开版本之前，表结构变了可以直接删掉这个配置的数据库文件重来，不写兼容迁移。
 - 开发数据里有真实的 API Key 密文。密文绑定当前 Windows 用户，换机器不可用；不把这个目录复制到别处，不提交。
-- `pnpm start` 与 `pnpm dev` 用同一套开发数据。直接运行打包产物做检查时没有包装脚本：先把 `SOKAMI_DATA_DIR` 设成 F 盘的一个独立目录，不使用 `%APPDATA%\Sokami`，避免动到日常使用的数据。
+- `pnpm start` 与 `pnpm dev` 用同一套开发数据。直接运行打包产物做检查时没有包装脚本：先把 `SOKAMI_HOME` 设成 F 盘的一个独立目录，不使用 `~/.sokami`，避免动到日常使用的数据。
 - 日志在数据目录的 `logs\` 下，格式见 [Host 的 logger 插件](../plugins/host/logger/README.md)。
 
 ## 一次改动
@@ -324,7 +324,7 @@ v0.1 没有原生依赖，这一条在 v0.3 引入 node-pty 时才会遇到。
 
   | 包 | 表态 | 原因 |
   |---|---|---|
-  | `@google/genai`、`protobufjs` | `false` | pi-ai 带入，Sokami 用不到 |
+  | `@google/genai`、`protobufjs` | `false` | `pi-ai` 带入；`@google/genai` 用于 Google Gemini 原生协议，两者运行时均不需要执行安装脚本 |
   | `electron-winstaller` | `false` | electron-builder 带入，不使用这个打包目标 |
   | `node-pty`（v0.3 引入时） | `true` | 检查并放置预编译产物；探针里的表态 |
 

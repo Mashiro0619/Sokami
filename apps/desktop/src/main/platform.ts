@@ -2,7 +2,7 @@
 // and asks the Host to shut down.
 
 import type { PlatformErrorCode, PlatformRequests, StartFailure } from "@sokami/host-platform/protocol";
-import { type Connection, RPC_CODE, RpcError, type Transport } from "@sokami/rpc";
+import { type Connection, isRpcError, RPC_CODE, RpcError, type Transport } from "@sokami/rpc";
 import { createConnection } from "@sokami/rpc/node";
 import { z } from "zod";
 import type { MainLog } from "./log.ts";
@@ -115,7 +115,7 @@ export function createPlatformEnd(transport: Transport, options: PlatformEndOpti
     try {
       return await run(params);
     } catch (error) {
-      const code = error instanceof RpcError ? (error.data?.code ?? "invalid_params") : "internal";
+      const code = isRpcError(error) ? (error.data?.code ?? "invalid_params") : "internal";
       log.warn("host", "platform request failed", { method, code });
       throw error;
     }

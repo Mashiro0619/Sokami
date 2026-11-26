@@ -3,6 +3,12 @@
 import type { SessionId } from "@sokami/contracts";
 import type { Translate } from "@sokami/desktop-i18n";
 import { Badge } from "@sokami/ui-desktop/components/badge";
+import {
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbList,
+  BreadcrumbSeparator,
+} from "@sokami/ui-desktop/components/breadcrumb";
 import { Button } from "@sokami/ui-desktop/components/button";
 import {
   DropdownMenu,
@@ -112,43 +118,47 @@ function Location({ location, t }: { location: ProjectLocation; t: Translate }) 
   if (location.kind === "project") {
     return (
       <>
-        <Tooltip>
-          <TooltipTrigger render={<span className="max-w-[200px] min-w-0 shrink-[4] truncate text-xs" />}>
-            {location.name}
-          </TooltipTrigger>
-          <TooltipContent className="break-all">{location.path}</TooltipContent>
-        </Tooltip>
-        <span aria-hidden="true">/</span>
+        <BreadcrumbItem className="min-w-0 shrink-[4]">
+          <Tooltip>
+            <TooltipTrigger render={<span className="max-w-[200px] min-w-0 truncate text-xs" />}>
+              {location.name}
+            </TooltipTrigger>
+            <TooltipContent className="break-all">{location.path}</TooltipContent>
+          </Tooltip>
+        </BreadcrumbItem>
+        <BreadcrumbSeparator>/</BreadcrumbSeparator>
       </>
     );
   }
   return (
     <>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <span
-              // biome-ignore lint/a11y/noNoninteractiveTabindex: the path takes the focus so that the keyboard reaches its explanation.
-              tabIndex={0}
-              role="note"
-              aria-label={t("conversation.header.removedLabel", { path: location.path })}
-              className="flex min-w-0 shrink-[4] items-center gap-1.5 rounded-sm text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            />
-          }
-        >
-          {/* The last folder stays whole; what is before it is what gets cut. */}
-          <span className="flex max-w-[240px] min-w-0">
-            <span className="min-w-0 truncate">{location.head}</span>
-            <span className="max-w-[140px] shrink-0 truncate">{location.tail}</span>
-          </span>
-          <Badge variant="outline">{t("conversation.header.removed")}</Badge>
-        </TooltipTrigger>
-        <TooltipContent className="flex-col items-start gap-0.5">
-          <span className="break-all">{location.path}</span>
-          <span>{t("conversation.header.removedHint")}</span>
-        </TooltipContent>
-      </Tooltip>
-      <span aria-hidden="true">/</span>
+      <BreadcrumbItem className="min-w-0 shrink-[4]">
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <span
+                // biome-ignore lint/a11y/noNoninteractiveTabindex: the path takes the focus so that the keyboard reaches its explanation.
+                tabIndex={0}
+                role="note"
+                aria-label={t("conversation.header.removedLabel", { path: location.path })}
+                className="flex min-w-0 items-center gap-1.5 rounded-sm text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              />
+            }
+          >
+            {/* The last folder stays whole; what is before it is what gets cut. */}
+            <span className="flex max-w-[240px] min-w-0">
+              <span className="min-w-0 truncate">{location.head}</span>
+              <span className="max-w-[140px] shrink-0 truncate">{location.tail}</span>
+            </span>
+            <Badge variant="outline">{t("conversation.header.removed")}</Badge>
+          </TooltipTrigger>
+          <TooltipContent className="flex-col items-start gap-0.5">
+            <span className="break-all">{location.path}</span>
+            <span>{t("conversation.header.removedHint")}</span>
+          </TooltipContent>
+        </Tooltip>
+      </BreadcrumbItem>
+      <BreadcrumbSeparator>/</BreadcrumbSeparator>
     </>
   );
 }
@@ -199,49 +209,53 @@ export function SessionHeader(props: SessionHeaderProps) {
         scrolled ? "border-border" : "border-transparent",
       )}
     >
-      <div className="flex min-w-0 flex-1 items-center gap-2">
-        <Location location={location} t={t} />
-        {editing && props.title !== null ? (
-          <TitleInput
-            sessionId={sessionId}
-            title={props.title}
-            connected={connected}
-            t={t}
-            onSubmit={props.onSubmitRename}
-            onEnd={endRename}
-          />
-        ) : (
-          <Tooltip
-            open={titleTip}
-            onOpenChange={(open) => {
-              const element = titleButton.current;
-              setTitleTip(open && (!connected || (element !== null && element.scrollWidth > element.clientWidth)));
-            }}
-          >
-            <TooltipTrigger
-              render={
-                <button
-                  ref={titleButton}
-                  type="button"
-                  // Stays focusable without a connection, so that the reason can be read.
-                  aria-disabled={!connected || props.title === null}
-                  className={cn(
-                    "min-w-0 truncate rounded-sm px-1 text-left text-sm text-foreground outline-none",
-                    "focus-visible:ring-2 focus-visible:ring-ring",
-                    connected ? "hover:bg-muted" : "cursor-default",
-                  )}
-                  onClick={() => {
-                    if (connected && props.title !== null) setEditing(true);
-                  }}
-                />
-              }
-            >
-              {title}
-            </TooltipTrigger>
-            <TooltipContent>{connected ? title : t("conversation.header.disconnected")}</TooltipContent>
-          </Tooltip>
-        )}
-      </div>
+      <Breadcrumb aria-label={t("conversation.header.titleLabel")} className="min-w-0 flex-1">
+        <BreadcrumbList className="flex-nowrap gap-1.5">
+          <Location location={location} t={t} />
+          <BreadcrumbItem className="min-w-0 flex-1">
+            {editing && props.title !== null ? (
+              <TitleInput
+                sessionId={sessionId}
+                title={props.title}
+                connected={connected}
+                t={t}
+                onSubmit={props.onSubmitRename}
+                onEnd={endRename}
+              />
+            ) : (
+              <Tooltip
+                open={titleTip}
+                onOpenChange={(open) => {
+                  const element = titleButton.current;
+                  setTitleTip(open && (!connected || (element !== null && element.scrollWidth > element.clientWidth)));
+                }}
+              >
+                <TooltipTrigger
+                  render={
+                    <button
+                      ref={titleButton}
+                      type="button"
+                      // Stays focusable without a connection, so that the reason can be read.
+                      aria-disabled={!connected || props.title === null}
+                      className={cn(
+                        "min-w-0 truncate rounded-sm px-1 text-left text-sm text-foreground outline-none",
+                        "focus-visible:ring-2 focus-visible:ring-ring",
+                        connected ? "hover:bg-muted" : "cursor-default",
+                      )}
+                      onClick={() => {
+                        if (connected && props.title !== null) setEditing(true);
+                      }}
+                    />
+                  }
+                >
+                  {title}
+                </TooltipTrigger>
+                <TooltipContent>{connected ? title : t("conversation.header.disconnected")}</TooltipContent>
+              </Tooltip>
+            )}
+          </BreadcrumbItem>
+        </BreadcrumbList>
+      </Breadcrumb>
       <DropdownMenu onOpenChangeComplete={onMenuClosed}>
         <Tooltip>
           <TooltipTrigger

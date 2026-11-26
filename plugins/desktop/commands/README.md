@@ -266,11 +266,11 @@ inject: () => ({
 
 | 命令 | 标题 | 默认键位 | 可用条件 | 注册者 |
 |---|---|---|---|---|
-| `projects.add` | 添加工程 | 无 | 已连接 Host，且没有添加正在进行 | [projects](../projects/README.md#命令与快捷键) |
-| `projects.rename` | 重命名工程 | `F2` | 已连接 Host；不带参数时还要求键盘焦点在工程行上 | projects |
+| `projects.add` | 添加项目 | 无 | 已连接 Host，且没有添加正在进行 | [projects](../projects/README.md#命令与快捷键) |
+| `projects.rename` | 重命名项目 | `F2` | 已连接 Host；不带参数时还要求键盘焦点在项目行上 | projects |
 | `projects.reveal` | 在文件管理器中显示 | 无 | 文件夹没有丢失 | projects |
-| `projects.relocate` | 重新定位工程 | 无 | 已连接 Host | projects |
-| `projects.remove` | 移除工程 | 无 | 已连接 Host | projects |
+| `projects.relocate` | 重新定位项目 | 无 | 已连接 Host | projects |
+| `projects.remove` | 移除项目 | 无 | 已连接 Host | projects |
 | `sessions.new` | 新会话 | `Ctrl+N` | 始终 | [sessions](../sessions/README.md#命令与快捷键) |
 | `sessions.open` | 打开会话 | 无 | 会话在列表里 | sessions |
 | `sessions.rename` | 重命名会话 | `F2` | 已连接 Host，且侧栏可见；不带参数时还要求键盘焦点在会话行上 | sessions |
@@ -285,7 +285,7 @@ inject: () => ({
 | `settings.close` | 返回工作台 | `Esc` | 当前是设置视图 | settings |
 | `shell.toggleSidebar` | 切换侧栏 | `Ctrl+B` | 当前是工作台视图 | [shell](../shell/README.md) |
 
-- 共用的键位：`F2`（`projects.rename` 与 `sessions.rename`，按焦点在工程行还是会话行区分）；`Esc`（`composer.stop` 与 `settings.close`，按顶层视图区分）。
+- 共用的键位：`F2`（`projects.rename` 与 `sessions.rename`，按焦点在项目行还是会话行区分）；`Esc`（`composer.stop` 与 `settings.close`，按顶层视图区分）。
 - `settings.open` 的参数是 `{ page? }`：给了就打开那一页。
 - 新增命令时，在注册者的 README 和这张表里各加一行。
 

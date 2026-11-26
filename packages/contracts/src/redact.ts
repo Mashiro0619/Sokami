@@ -1,6 +1,6 @@
 // Best-effort redaction of secrets before a value reaches a log or an error sent to the GUI.
 
-import { SokamiError } from "./sokami-error.ts";
+import { isSokamiError } from "./sokami-error.ts";
 
 /** Replacement text for a redacted value. */
 export const REDACTED = "[REDACTED]";
@@ -17,6 +17,8 @@ const SECRET_FIELD =
 const SHAPES: readonly (readonly [RegExp, string])[] = [
   [/\b(Bearer)[ \t]+[A-Za-z0-9._~+/-]{16,}=*/gi, `$1 ${REDACTED}`],
   [/\bsk-[A-Za-z0-9_-]{20,}/g, REDACTED],
+  [/\bAIza[0-9A-Za-z_-]{35}\b/g, REDACTED],
+  [/\b((?:https?|socks5h?):\/\/)([^:@\s/"'<>]+:[^@\s/"'<>]+)(@)/gi, `$1${REDACTED}$3`],
   [/([?&](?:key|api_key|apikey|token|access_token)=)[^&#\s"']+/gi, `$1${REDACTED}`],
   [/\b((?:api[_-]?key|token|secret|password)["']?\s*[:=]\s*["']?)[^\s"',;&]{8,}/gi, `$1${REDACTED}`],
 ];
@@ -64,7 +66,7 @@ function redactError(error: Error, secrets: readonly string[], depth: number): R
   if (error.stack !== undefined) {
     out.stack = redactString(error.stack, secrets);
   }
-  if (error instanceof SokamiError) {
+  if (isSokamiError(error)) {
     out.code = error.code;
     if (error.details !== undefined) {
       out.details = walk(error.details, secrets, depth + 1);

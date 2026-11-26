@@ -4,8 +4,9 @@ import type { SessionId } from "@sokami/contracts";
 import type { Translate } from "@sokami/desktop-i18n";
 import type { SessionSummary } from "@sokami/host-sessions/protocol";
 import { cn } from "@sokami/ui-desktop/lib/utils";
+import { useEffect, useState } from "react";
 import type { Outcome } from "../errors.ts";
-import { type ListKey, rowStatus, visibleRows } from "../rows.ts";
+import { compactAge, type ListKey, rowStatus, visibleRows } from "../rows.ts";
 import type { SessionsViewState, SessionsViewStore } from "../view-store.ts";
 import { SessionRow } from "./session-row.tsx";
 
@@ -32,9 +33,18 @@ export interface SessionListProps {
 /** Renders tree items only: the container, and with it the arrow keys, belongs to whoever renders the list. */
 export function SessionList(props: SessionListProps) {
   const { sessions, listKey, nested, currentId, view, actions, t } = props;
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
   const expanded = view.expanded.includes(listKey);
   const { rows, toggle } = visibleRows(sessions, expanded, [currentId, view.renamingId]);
   const onToggle = (): void => actions.setExpanded(listKey, !expanded);
+  const formatAge = (timestamp: number): string => {
+    const age = compactAge(timestamp, now);
+    return age.unit === "now" ? t("sessions.row.justNow") : `${age.value}${age.unit}`;
+  };
   return (
     <>
       {rows.map((session) => (
@@ -42,6 +52,7 @@ export function SessionList(props: SessionListProps) {
           key={session.id}
           sessionId={session.id}
           title={session.title}
+          age={formatAge(session.lastActivityAt)}
           nested={nested}
           current={session.id === currentId}
           status={rowStatus(session, props.unread.includes(session.id))}
@@ -73,9 +84,9 @@ export function SessionList(props: SessionListProps) {
           tabIndex={-1}
           aria-selected={false}
           className={cn(
-            "flex h-8 cursor-default items-center rounded-md px-2 text-xs text-muted-foreground outline-none",
+            "flex h-8 cursor-default items-center rounded-lg px-2 text-xs text-muted-foreground outline-none",
             "hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring",
-            nested && "pl-6",
+            nested && "pl-7",
           )}
           onClick={onToggle}
           onKeyDown={(event) => {

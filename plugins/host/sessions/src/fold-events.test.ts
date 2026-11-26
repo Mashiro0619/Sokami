@@ -14,6 +14,7 @@ test("session.created makes the summary of a session without turns", () => {
     projectId: null,
     title: "",
     modelId: MODEL_ID,
+    protocol: null,
     reasoning: "off",
     createdAt: 1000,
     lastActivityAt: 1000,
@@ -114,8 +115,24 @@ test("a model change replaces the model and the level; a title request changes n
   assert.deepEqual(foldSummary(log.sessionId, log.events), before);
 
   const other = newId("mdl");
-  log.add({ type: "session.model_changed", turnId: null, body: { modelId: other, reasoning: "max" } });
-  assert.deepEqual(foldSummary(log.sessionId, log.events), { ...before, modelId: other, reasoning: "max" });
+  log.add({
+    type: "session.model_changed",
+    turnId: null,
+    body: { modelId: other, protocol: "google-generative-ai", reasoning: "max" },
+  });
+  assert.deepEqual(foldSummary(log.sessionId, log.events), {
+    ...before,
+    modelId: other,
+    protocol: "google-generative-ai",
+    reasoning: "max",
+  });
+  log.add({ type: "session.model_changed", turnId: null, body: { modelId: other, reasoning: "off" } });
+  assert.deepEqual(foldSummary(log.sessionId, log.events), {
+    ...before,
+    modelId: other,
+    protocol: null,
+    reasoning: "off",
+  });
 });
 
 test("the summary cannot start twice or without session.created", () => {

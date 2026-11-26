@@ -17,9 +17,8 @@ const MODES = [
 ] as const satisfies readonly { mode: ThemeMode; label: string }[];
 
 /** The control shows the mirrored value: it moves when the Host's notification arrives, not on the click. */
-export function AppearancePage({ t, useMode, useSystemTheme, useConnection, onSelectMode }: AppearancePageProps) {
+export function AppearancePage({ t, useMode, useConnection, onSelectMode }: AppearancePageProps) {
   const mode = useMode();
-  const systemTheme = useSystemTheme();
   const connected = useConnection((connection) => connection.state === "connected");
   // The write in progress and its failure are this page's own: gone with the page.
   const [saving, setSaving] = useState(false);
@@ -37,11 +36,7 @@ export function AppearancePage({ t, useMode, useSystemTheme, useConnection, onSe
       )
       .finally(() => setSaving(false));
   };
-  const description = !connected
-    ? t("theme.appearance.disconnected")
-    : mode === "system"
-      ? t(systemTheme === "dark" ? "theme.appearance.systemDark" : "theme.appearance.systemLight")
-      : undefined;
+  const description = connected ? undefined : t("theme.appearance.disconnected");
   return (
     <SettingGroup>
       <SettingRow

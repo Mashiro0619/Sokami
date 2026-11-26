@@ -43,17 +43,17 @@ export function parseArgs(argv: readonly string[]): RunArgs {
 }
 
 /**
- * Decides the application data root. `--data <name>` and the default both lie under `SOKAMI_DEV_DATA_ROOT`; a
- * `SOKAMI_DATA_DIR` that is already set is used as it is when no name was given. Never falls back to the
- * location of an installed app.
+ * Decides the application home directory. `--data <name>` and the default both lie under `SOKAMI_DEV_DATA_ROOT`; a
+ * `SOKAMI_HOME` that is already set is used as it is when no name was given. Never falls back to the location of an
+ * installed app.
  */
 export function resolveDataDir(
   data: string | undefined,
-  env: { SOKAMI_DATA_DIR?: string | undefined; SOKAMI_DEV_DATA_ROOT?: string | undefined },
+  env: { SOKAMI_HOME?: string | undefined; SOKAMI_DEV_DATA_ROOT?: string | undefined },
 ): string {
-  const preset = env.SOKAMI_DATA_DIR;
+  const preset = env.SOKAMI_HOME;
   if (data === undefined && preset !== undefined && preset !== "") {
-    if (!isAbsolute(preset)) throw new Error(`SOKAMI_DATA_DIR must be an absolute path: ${preset}`);
+    if (!isAbsolute(preset)) throw new Error(`SOKAMI_HOME must be an absolute path: ${preset}`);
     return preset;
   }
   const root = env.SOKAMI_DEV_DATA_ROOT;
@@ -94,7 +94,7 @@ function main(): void {
   // One fixed command line, so the shell that resolves pnpm on Windows never sees anything the caller typed.
   const child = spawn(`pnpm --filter @sokami/app-desktop run ${args.mode}`, {
     cwd: root,
-    env: { ...env, SOKAMI_DATA_DIR: dataDir },
+    env: { ...env, SOKAMI_HOME: dataDir },
     stdio: "inherit",
     shell: true,
   });

@@ -1,5 +1,6 @@
 // The view store of the desktop plugin `shell`: the sidebar, the restart state and the paths of the about page.
 
+import type { NativePaths } from "@sokami/desktop-native";
 import { defineStore } from "@sokami/store";
 
 /** The sidebar's width in CSS pixels: the range, the default and the step of one key press. */
@@ -8,11 +9,7 @@ export const SIDEBAR_WIDTH = { min: 200, max: 420, initial: 260, step: 16 } as c
 /** Where a restart of the Host the user asked for stands. */
 export type RestartState = "idle" | "pending" | "failed";
 
-/** The data and log directories. */
-export interface NativePaths {
-  readonly data: string;
-  readonly logs: string;
-}
+export type { NativePaths };
 
 export interface ShellViewState {
   /** An integer within `SIDEBAR_WIDTH`. */

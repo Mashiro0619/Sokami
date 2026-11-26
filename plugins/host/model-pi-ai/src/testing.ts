@@ -24,7 +24,12 @@ export function createFauxAdapter(
     logger,
     // The faux entry never fetches; a call here would be a request that got out.
     fetch: () => Promise.reject(new Error("the faux adapter does not use the network")),
-    apis: { "openai-completions": api, "openai-responses": api, "anthropic-messages": api },
+    apis: {
+      "openai-completions": api,
+      "openai-responses": api,
+      "anthropic-messages": api,
+      "google-generative-ai": api,
+    },
     ...overrides,
   });
   return { adapter, faux };

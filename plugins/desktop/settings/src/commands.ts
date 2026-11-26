@@ -1,6 +1,5 @@
 // The two commands of the desktop plugin `settings`: their argument types and their handlers.
 
-import type { ShellService } from "@sokami/desktop-shell";
 import type { SettingsViewStore } from "./view-store.ts";
 
 declare module "@sokami/desktop-commands" {
@@ -11,7 +10,6 @@ declare module "@sokami/desktop-commands" {
 }
 
 export interface SettingsCommandsOptions {
-  shell: Pick<ShellService, "view" | "showView">;
   store: SettingsViewStore;
   /** The keys of the registered settings pages. */
   pages(): readonly string[];
@@ -21,29 +19,28 @@ export interface SettingsCommandsOptions {
 export interface SettingsCommands {
   open(args: { page?: string } | undefined): void;
   close(): void;
-  /** Only the settings view can be closed. */
+  /** Only an open settings dialog can be closed. */
   closeEnabled(): boolean;
 }
 
 /** Creates the handlers. Both are synchronous and cannot fail in an expected way. */
-export function createSettingsCommands({ shell, store, pages, logWarn }: SettingsCommandsOptions): SettingsCommands {
+export function createSettingsCommands({ store, pages, logWarn }: SettingsCommandsOptions): SettingsCommands {
   return {
     open(args) {
       const page = args?.page;
-      const inSettings = shell.view.getSnapshot() === "settings";
+      const isOpen = store.getSnapshot().open;
       if (page === undefined) {
-        // Opened from the workbench it starts at the first page; already open, nothing changes.
-        if (inSettings) return;
-        store.actions.showPage(null);
+        // Opened from closed it starts at the first page; already open, nothing changes.
+        if (isOpen) return;
+        store.actions.open(null);
       } else if (pages().includes(page)) {
-        store.actions.showPage(page);
+        store.actions.open(page);
       } else {
         logWarn("settings page not found", { page });
-        store.actions.showPage(null);
+        store.actions.open(null);
       }
-      shell.showView("settings");
     },
-    close: () => shell.showView("workbench"),
-    closeEnabled: () => shell.view.getSnapshot() === "settings",
+    close: () => store.actions.close(),
+    closeEnabled: () => store.getSnapshot().open,
   };
 }

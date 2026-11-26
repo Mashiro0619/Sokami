@@ -2,6 +2,8 @@
 
 import type { JsonObject, ModelProviderId } from "@sokami/contracts";
 import type {
+  AuthMode,
+  GlobalProxyMode,
   Model,
   ModelInputKind,
   ModelProtocol,
@@ -10,22 +12,45 @@ import type {
   SupportedReasoningLevel,
 } from "./protocol.ts";
 
-/** Where and how to reach a provider, with the key already decrypted. */
+/** Resolved proxy directive handed to a model adapter for one request. */
+export interface EffectiveProxy {
+  mode: GlobalProxyMode;
+  /** Custom proxy URL when `mode === "custom"`. */
+  url?: string;
+  /** Comma/semicolon separated bypass list (`NO_PROXY`). */
+  noProxy?: string;
+}
+
+/** Where and how to reach a provider, with the key already resolved. */
 export interface AdapterEndpoint {
   /** `null` for a draft that is not saved. */
   providerId: ModelProviderId | null;
   protocol: ModelProtocol;
   baseUrl: string;
+  /** When `true`, `baseUrl` is the exact request URL and the adapter must not append protocol paths. */
+  fullUrl?: boolean;
   apiKey: string | undefined;
+  /** Auth header mode; defaults to `"default"`. */
+  authMode?: AuthMode;
+  /** Whether prompt cache markers are enabled; defaults to `true`. */
+  promptCache?: boolean;
   headers: Record<string, string>;
+  /** Provider-level compat object. */
   compat: JsonObject | null;
+  /** Model-level compat override applied after protocol-isolating provider `compat`. */
+  modelCompat?: JsonObject | null;
+  /** Original provider protocol when a model overrode `protocol`, used to isolate cross-protocol `compat`. */
+  providerProtocol?: ModelProtocol;
+  proxy?: EffectiveProxy;
 }
 
 /** One model request as an adapter receives it. */
 export interface AdapterCall {
   endpoint: AdapterEndpoint;
-  model: Pick<Model, "modelId" | "contextWindow" | "maxOutputTokens" | "reasoningLevels" | "input">;
-  request: Omit<ModelRequest, "modelId">;
+  model: Pick<Model, "modelId" | "contextWindow" | "maxOutputTokens" | "reasoningLevels" | "input"> & {
+    reasoningOffParam?: string | null;
+  };
+  request: Omit<ModelRequest, "modelId" | "protocol">;
 }
 
 /** A model as a provider's list reports it. */
@@ -34,6 +59,8 @@ export interface AdapterRemoteModel {
   name?: string;
   contextWindow?: number;
   maxOutputTokens?: number;
+  protocols?: ModelProtocol[];
+  ownedBy?: string;
 }
 
 /** The capacity of a model when the caller did not give it. */

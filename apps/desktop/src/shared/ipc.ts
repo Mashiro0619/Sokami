@@ -2,6 +2,49 @@
 
 import type { StartFailure } from "@sokami/host-platform/protocol";
 
+/** Where the active Sokami home directory came from. Must stay assignable to `HomeSource` of `desktop-native`. */
+export type HomeSource = "env" | "custom" | "default";
+
+/** The root, data and log directories. Must stay assignable to `NativePaths` of `desktop-native`. */
+export interface NativePaths {
+  readonly root: string;
+  readonly data: string;
+  readonly logs: string;
+  readonly source: HomeSource;
+}
+
+/** Why a candidate target folder cannot be used as the Sokami home directory. */
+export type HomeTargetRejectReason =
+  | "not_absolute"
+  | "same_as_current"
+  | "inside_current"
+  | "contains_current"
+  | "not_directory"
+  | "inaccessible";
+
+/** Contents classification of a valid candidate home directory. */
+export type HomeTargetState = "empty" | "has_sokami_data" | "non_empty";
+
+/** How to switch to a new home directory. */
+export type HomeChangeMode = "migrate" | "switch";
+
+/** Outcome of inspecting a candidate home directory. Must stay assignable to `HomeTargetInspection`. */
+export type HomeTargetInspection =
+  | { readonly ok: false; readonly reason: HomeTargetRejectReason }
+  | {
+      readonly ok: true;
+      readonly target: string;
+      readonly state: HomeTargetState;
+      readonly recommendedMode: HomeChangeMode;
+    };
+
+/** Parameters for migrating or switching the Sokami home directory. */
+export interface ChangeHomeOptions {
+  readonly target: string;
+  readonly mode: HomeChangeMode;
+  readonly removeOld?: boolean;
+}
+
 /** The state of the Host process. Must stay assignable to the `HostStatus` of the desktop plugin `connection`. */
 export type HostStatus =
   | { state: "starting" }
@@ -29,8 +72,10 @@ export interface IpcInvoke {
   "sokami:dialog:pick-folder": { args: [options: { title: string }]; result: string | null };
   "sokami:shell:open-external": { args: [url: string]; result: undefined };
   "sokami:shell:show-item-in-folder": { args: [path: string]; result: undefined };
-  "sokami:shell:open-folder": { args: [which: "data" | "logs"]; result: undefined };
-  "sokami:paths": { args: []; result: { data: string; logs: string } };
+  "sokami:shell:open-folder": { args: [which: "root" | "data" | "logs"]; result: undefined };
+  "sokami:storage:inspect-target": { args: [target: string]; result: HomeTargetInspection };
+  "sokami:storage:change-home": { args: [options: ChangeHomeOptions]; result: boolean };
+  "sokami:paths": { args: []; result: NativePaths };
 }
 
 /** Every channel the main process sends events on, with its payload. */

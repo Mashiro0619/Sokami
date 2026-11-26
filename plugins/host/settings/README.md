@@ -166,11 +166,13 @@ CREATE TABLE settings_entry (
 
 | 键 | 所有者 |
 |---|---|
-| `models.defaultModel`、`models.defaultReasoning` | Host 的 [`models`](../models/README.md) |
+| `models.defaultModel`、`models.defaultReasoning`、`models.retryMaxAttempts`、`models.retryStrategy`、`models.retryBaseDelayMs`、`models.proxyMode`、`models.proxyUrl`、`models.noProxy` | Host 的 [`models`](../models/README.md) |
 | `view.theme.mode` | 桌面的 [`theme`](../../desktop/theme/README.md) |
 | `view.shell.sidebarWidth`、`view.shell.sidebarCollapsed` | 桌面的 [`shell`](../../desktop/shell/README.md) |
 | `view.sessions.lastOpened` | 桌面的 [`sessions`](../../desktop/sessions/README.md) |
 | `view.projects.collapsed` | 桌面的 [`projects`](../../desktop/projects/README.md) |
+| `view.conversation.thinkingDisplay` | 桌面的 [`conversation`](../../desktop/conversation/README.md) |
+| `view.composer.sendKey` | 桌面的 [`composer`](../../desktop/composer/README.md) |
 
 每个键的类型、默认值与含义写在所有者的 README 里，这张表只用来找到它们。
 
@@ -206,6 +208,6 @@ CREATE TABLE settings_entry (
 
 - 没有删除一个键、恢复默认值的方法。要回到默认值就把默认值写进去。
 - 不再使用的键（改了名的、所属插件已经移除的）留在表里，不清理。首个公开版本起，改名或删除一个键时带一条迁移。
-- 没有按工程、按会话的设置。属于某个对象的偏好存在那个对象自己的表里（会话的模型在会话摘要里）。
+- 没有按项目、按会话的设置。属于某个对象的偏好存在那个对象自己的表里（会话的模型在会话摘要里）。
 - `view.` 键的值本插件不校验，写错的值会被保存并发给所有窗口，由所有者在读取时校验并退回默认值（[桌面的 `settings`](../../desktop/settings/README.md)）。
 - 设置不随 `profile.patch.json` 改变：补丁改的是插件配置，见[配置与设置](../../../docs/subsystems/plugins.md#配置与设置)。

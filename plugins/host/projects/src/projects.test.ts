@@ -599,3 +599,51 @@ test("projects survive a restart of the plugin; statuses start over as available
   assert.equal((await fresh.refresh())[0]?.folderStatus, "missing");
   assert.equal(updates(h.trace).length, 1);
 });
+
+test("re-adding an existing project whose cached folderStatus was missing restores available and notifies", async (t) => {
+  const h = await mount(t);
+  const target = h.folder("flaky");
+  const { project } = await h.ctx.projects.add({ path: target });
+  rmSync(target, { recursive: true });
+  await h.ctx.projects.refresh();
+  assert.equal(h.ctx.projects.list()[0]?.folderStatus, "missing");
+
+  mkdirSync(target, { recursive: true });
+  h.trace.length = 0;
+  const readded = await h.ctx.projects.add({ path: target });
+  assert.equal(readded.created, false);
+  assert.equal(readded.project.id, project.id);
+  assert.equal(readded.project.folderStatus, "available");
+  assert.deepEqual(h.trace, [{ notify: "project/updated", payload: { project: readded.project } }]);
+});
+
+test("stop prevents in-flight add and relocate from mutating SQLite or notifying", async (t) => {
+  const h = await mount(t);
+  const existing = await h.ctx.projects.add({ path: h.folder("orig") });
+  const targetA = h.folder("late-add");
+  const targetB = h.folder("late-relocate");
+  let release: (() => void) | undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const slow = h.registry(
+    {
+      stat: async (path) => {
+        await gate;
+        return stat(path);
+      },
+      realpath,
+    },
+    5000,
+  );
+  h.trace.length = 0;
+  const pendingAdd = slow.add({ path: targetA });
+  const pendingRelocate = slow.relocate(existing.project.id, targetB);
+  slow.stop();
+  release?.();
+  await assert.rejects(pendingAdd, /stopped/);
+  await assert.rejects(pendingRelocate, /stopped/);
+  assert.deepEqual(h.trace, []);
+  assert.equal(h.sql("SELECT count(*) AS n FROM projects_project")[0]?.n, 1);
+  assert.equal(h.sql("SELECT path FROM projects_project")[0]?.path, existing.project.path);
+});

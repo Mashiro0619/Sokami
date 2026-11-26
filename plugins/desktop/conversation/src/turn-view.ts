@@ -3,7 +3,7 @@
 
 import type { TurnId } from "@sokami/contracts";
 import type { TurnView } from "@sokami/desktop-sessions";
-import type { AssistantBlock } from "@sokami/host-models/protocol";
+import type { AssistantBlock, ModelErrorCode } from "@sokami/host-models/protocol";
 import type { AssistantMessageItem, Item } from "@sokami/host-sessions/protocol";
 import type { ShownError } from "./errors.ts";
 import type { ForkState } from "./view-store.ts";
@@ -74,6 +74,14 @@ export type StatusLine =
   | { readonly kind: "hidden" }
   /** Running without anything to show yet. `seconds` once the wait is long enough to count. */
   | { readonly kind: "waiting"; readonly seconds: number | null }
+  /** Waiting to automatically retry a transient error. */
+  | {
+      readonly kind: "retrying";
+      readonly attempt: number;
+      readonly maxAttempts: number;
+      readonly secondsLeft: number;
+      readonly errorCode: ModelErrorCode;
+    }
   /** Running as far as the interface knows, while the connection to the Host is down. */
   | { readonly kind: "disconnected" }
   | { readonly kind: "completed" }
@@ -114,6 +122,16 @@ function lastAssistant(items: readonly (Item | undefined)[]): AssistantMessageIt
 function runningLine(input: TurnFooterInput): StatusLine {
   if (!input.connected) return { kind: "disconnected" };
   const item = lastAssistant(input.items);
+  if (item?.retrying !== undefined) {
+    const remainingMs = item.retrying.retryAt - input.now;
+    return {
+      kind: "retrying",
+      attempt: item.retrying.attempt,
+      maxAttempts: item.retrying.maxAttempts,
+      secondsLeft: Math.max(0, Math.ceil(remainingMs / 1000)),
+      errorCode: item.retrying.errorCode,
+    };
+  }
   const block = item?.blocks.at(-1);
   if (item !== undefined && block !== undefined) {
     if (block.type === "text" || thinkingInProgress(item, block)) return { kind: "hidden" };

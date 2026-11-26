@@ -15,7 +15,7 @@ import { runHost } from "./host.ts";
 const START = {
   type: "start",
   appVersion: "0.1.0",
-  paths: { data: "F:\\root\\data", credentials: "F:\\root\\credentials", logs: "F:\\root\\logs" },
+  paths: { root: "F:\\root", data: "F:\\root\\data", credentials: "F:\\root\\credentials", logs: "F:\\root\\logs" },
   patch: {},
   consoleLog: true,
 };
@@ -342,7 +342,7 @@ test("shutdown before assembly has a result waits for it and reports nothing aft
   const answer = platformPeer.request("host/shutdown", {}).then(() => {
     answered = true;
   });
-  await pause();
+  await until(() => h.lines().includes("INFO  entry host shutting down"));
   assert.equal(answered, false);
   gate.resolve();
   await answer;

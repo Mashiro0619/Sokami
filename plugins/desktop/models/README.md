@@ -3,7 +3,7 @@
 模型配置在界面一侧的全部内容：客户端模型 `ctx.models`，设置视图里的模型页（模型服务的列表与详情），输入区的模型选择器与思考强度，以及没有模型时的引导。用户在这里填一个接口地址和一个 API Key，添加模型，然后在输入区选用。
 
 - 依赖的服务：`host`（[connection](../connection/README.md)）、`slots`、`i18n`、`commands`、`settings`（[设置的客户端镜像](../settings/README.md)）、`sessions`（[会话的客户端模型](../sessions/README.md)，只读会话摘要）。
-- 消费的 Host 协议：[`@sokami/host-models`](../../host/models/README.md) 的全部方法与通知；[`@sokami/host-sessions`](../../host/sessions/README.md) 的 `session/setModel`；设置键 `models.defaultModel`、`models.defaultReasoning`（由 Host 的 `models` 声明，经 `ctx.settings` 读写）。只 `import type` 两个 Host 插件的 `./protocol`。
+- 消费的 Host 协议：[`@sokami/host-models`](../../host/models/README.md) 的全部方法（含按需解密查看 `modelProvider/revealApiKey`）与通知；[`@sokami/host-sessions`](../../host/sessions/README.md) 的 `session/setModel`；设置键 `models.defaultModel`、`models.defaultProtocol`、`models.defaultReasoning`（由 Host 的 `models` 声明，经 `ctx.settings` 读写）。只 `import type` 两个 Host 插件的 `./protocol`。
 - 模型服务、模型、思考强度、错误分类的含义见[模型层](../../../docs/subsystems/models.md)；`ModelProvider`、`Model`、`ModelProviderDraft`、`CheckResult`、`RemoteModelsResult`、`ModelError` 的字段见 [Host models 的 README](../../host/models/README.md)，本文直接使用这些名字。
 - 颜色、字号、基础组件见 [`@sokami/ui-desktop`](../../../packages/ui-desktop/README.md)；设置视图的框架（目录、内容列、返回）见 [settings](../settings/README.md)；输入区的结构见 [composer](../composer/README.md)。文中的界面文案是初稿，实现时写进词典，写法按[文案](../../../docs/design/copy.md)。
 - 代码分三次到位（[v0.1.0 的工作项](../../../docs/versions/v0.1.0.md#工作项)）。已经到位的（W06、W07）：客户端模型的镜像、`status`、写操作、`defaultSelection()`、`selectionFor()` 与 `selectionSource()`，视图 store，模型页，两个命令。W08 到位：`select()`（为 `session/setModel` 而 `import type` Host `sessions` 的协议），输入区三块界面的判断（`src/picker.ts`）、组件与注册。
@@ -15,8 +15,9 @@
 | 界面 | 位置 | 插槽 |
 |---|---|---|
 | 没有模型时的引导 | 输入区上方 | `composer.notice` |
-| 模型选择器 | 输入区控件行 | `composer.controls` |
-| 思考强度 | 输入区控件行，模型选择器右边 | `composer.controls` |
+| 模型选择器 | 输入区控件行（`order: 10`） | `composer.controls` |
+| 协议切换（按需显示） | 输入区控件行，模型选择器右边（`order: 15`） | `composer.controls` |
+| 思考强度 | 输入区控件行，思考强度（`order: 20`） | `composer.controls` |
 | 模型页（列表与模型服务详情） | 设置视图 | `settings.page` |
 
 输入区的三块都收到输入区的位置（`target`）：一个会话，或“新会话”位置。一个位置当前的模型与思考强度由 `ctx.models.selectionFor(target)` 给出（见[一个位置的选择](#一个位置的选择)）：会话位置取会话摘要里记录的，“新会话”位置取[新会话的默认选择](#新会话的默认选择)。下文的“选定的模型”“记录的档位”都指它。
@@ -92,6 +93,13 @@
 - “管理模型…”：弹出层关闭后焦点先回到触发器，再打开设置；从设置回来时焦点在触发器上。
 - 弹出层、搜索内容、进行中的选择和错误都只属于打开它的那个位置：换到别的会话后不再显示，较早那次选择的结果到达时不影响新位置。这些是组件自己的状态，不进视图 store。
 
+### 协议切换（按需）
+
+控件行里模型选择器与思考强度之间的一个 `ghost`、高 28px 的 DropdownMenu Button（`order: 15`），文字是当前协议简短名（`OpenAI Chat` / `Responses` / `Anthropic` / `Gemini`）。
+
+- **按需渲染条件**：仅当 `selectionFor(target)` 的 `supportedProtocols.length > 1`（当前模型配置了 ≥ 2 种协议），或 `state === "protocol_unsupported"`（会话记录的协议后来被模型取消勾选）时渲染；单协议模型完全不占位。
+- 选一个协议：调用 `ctx.models.select(target, { modelId, protocol, reasoning })`。`"protocol_unsupported"` 时按钮带警告图标和 `--warning`，发送不可用，直到改选一个当前支持的协议。
+
 ### 思考强度
 
 控件行里模型选择器右边的一个 `ghost`、高 28px 的 Button，文字是“思考：{档位名}”，点开是 DropdownMenu（单选）。
@@ -101,13 +109,13 @@
 
 | 档位 | 界面用词 |
 |---|---|
-| `off` | 关闭 |
-| `minimal` | 极低 |
-| `low` | 低 |
-| `medium` | 中 |
-| `high` | 高 |
-| `xhigh` | 极高 |
-| `max` | 最高 |
+| `off` | `Off` |
+| `minimal` | `Minimal` |
+| `low` | `Low` |
+| `medium` | `Medium` |
+| `high` | `High` |
+| `xhigh` | `Extra High` |
+| `max` | `Max` |
 
 - 选一个档位：调用 `ctx.models.select(target, { modelId, reasoning })`，`modelId` 是当前选定的模型。请求返回前菜单保持打开、其余项不可选；成功后关闭，焦点进入文本区。失败时菜单保持打开，底部一行 `--destructive` 的错误，文案同模型选择器的失败表，只是“其他”一行是“无法切换思考强度。”。
 - `"reasoning_unsupported"`（模型的思考档位在会话选用之后被改过）：按钮文字照常显示记录的档位，加警告图标和 `--warning`，提示“这个模型不支持“{档位名}”。重新选择一个档位。”。菜单里是“关闭”和模型现在支持的档位，没有对勾。此时发送不可用（见 [composer](../composer/README.md#发送按钮)），选一个档位后恢复。
@@ -132,24 +140,28 @@
 └──────────────────────────────────────────────────┘
 ```
 
-- 小节标题“模型服务”，右边是“添加模型服务”按钮（`outline`，加号图标），执行 `models.addProvider`。
-- 列表是一张 Card，每个模型服务一行（Item），按添加时间升序。
+- 小节标题“模型服务”，右边提供“导入”（打开 JSON 文件合并导入）、“导出”（导出零密钥 JSON 配置）两个纯图标按钮与“添加模型服务”按钮（`outline`，加号图标，执行 `models.addProvider`）。
+- 模型服务列表下方另提供两张设置卡片（`src/components/network-retry-settings.tsx`）：「出站代理」（配置 `models.proxyMode`、`models.proxyUrl`、`models.noProxy`）与「自动重试」（配置 `models.retryMaxAttempts`、`models.retryStrategy`、`models.retryBaseDelayMs`），修改后立即生效。
+- 添加模型服务时，表单顶部提供原厂一键预设条（`OpenAI`、`Anthropic`、`Google Gemini`、`DeepSeek`、`Ollama`、`自定义`，见 `src/presets.ts`），点击自动填充服务名称、协议与官方接口地址。
+- 连接表单支持「完整 URL」（`fullUrl`）开关与「环境变量」（`apiKeyEnv`）凭据引用字段；「高级」折叠区包含「认证方式」（`authMode`）、「提示词缓存」（`promptCache`）、「出站代理覆盖」、「自定义请求头」和「兼容设置」。
+- 「编辑模型」弹窗采用两层布局：基础区包含「协议」（支持继承服务或独立覆写四种协议）、容量两列布局、英文思考档位与「支持图片输入」开关；折叠「高级」区（有非默认覆写时自动展开）包含单模型「接口地址」+「完整 URL」开关 + 实时「实际生效地址」预览、「思考关闭参数」（`reasoningOffParam`）、「认证方式」、「提示词缓存」与模型级「兼容设置」。
 
 | 部分 | 内容 |
 |---|---|
 | 头像 | 32px 的圆角方块，`--muted` 底色，里面是名称的第一个字符（按完整的字符取，不拆开由多个码元组成的字符） |
-| 第一行 | 模型服务的名称（14px，单行，超出截断）。这个服务有[未保存的修改](#保存与未保存的修改)时，名称后有 Badge“未保存” |
+| 第一行 | 模型服务的名称（14px，单行，超出截断）。按需附带紧凑状态徽章：有[未保存的修改](#保存与未保存的修改)时显示“未保存”；本机加密 Key 不可读（`apiKey.unreadable`）时显示警告徽章“凭据失效”；无本地 Key 且引用的 `apiKeyEnv` 未解析时显示“环境变量未设置”；仅经 `apiKeyEnv` 解析时显示环境变量名 `{envVar}` |
 | 第二行 | 协议的显示名、“·”、接口地址里的主机名（含端口）。12px，`--muted-foreground` |
 | 第三行 | “{N} 个模型”；没有模型时是“还没有模型”。12px，`--muted-foreground` |
 | 行尾 | “更多”图标按钮和向右箭头 |
 
 协议的显示名：
 
-| `protocol` | 显示名 |
-|---|---|
-| `openai-completions` | OpenAI Chat Completions |
-| `openai-responses` | OpenAI Responses |
-| `anthropic-messages` | Anthropic Messages |
+| `protocol` | 显示名 | 简短徽章 |
+|---|---|---|
+| `openai-completions` | OpenAI Chat Completions | OpenAI Chat |
+| `openai-responses` | OpenAI Responses | Responses |
+| `anthropic-messages` | Anthropic Messages | Anthropic |
+| `google-generative-ai` | Google Gemini | Gemini |
 
 | 操作 | 结果 |
 |---|---|
@@ -167,7 +179,7 @@
 
 连接断开期间：
 
-- 禁用的是会发请求的控件：“添加模型服务”（它的命令这时不可用）、行菜单里的“删除模型服务”；详情页的“保存”“检查连接”“从服务获取”、模型行的“删除”、“删除模型服务”；冲突提示里的“覆盖保存”；已经打开的弹窗里的主按钮（“添加 {N} 个模型”“添加”“保存”“删除模型”“删除模型服务”）和“重试”。
+- 禁用的是会发请求的控件：“添加模型服务”（它的命令这时不可用）、行菜单里的“删除模型服务”；详情页的“保存”“检查连接”“从服务获取”、模型行的“测试模型”与“删除”、“删除模型服务”；冲突提示里的“覆盖保存”；已经打开的弹窗里的主按钮（“添加 {N} 个模型”“添加”“保存”“删除模型”“删除模型服务”）和“重试”。
 - 不发请求的控件照常可用：字段的输入、“取消”“放弃我的修改”“更换”“清除”、返回、“手动添加”与模型行的“编辑”（它们只是打开弹窗）、搜索与勾选。
 - 原因写在一处：小节标题“模型服务”的下方（详情页是顶部一行的下方）显示一行 12px、`--muted-foreground` 的“与后台进程的连接已断开，暂时不能修改。”。被禁用的按钮在悬停和键盘聚焦时的提示也是这一句（[禁用的控件说明原因](../../../docs/design/interaction.md#控件状态)）。
 - 弹窗打开着的时候页面上那一行在遮罩后面，所以弹窗自己在按钮上方再显示这一句。弹窗是模态的，[断开提示条](../shell/README.md#断开提示条)上的“重新启动”在它后面点不到：要先关掉弹窗。弹窗里填的、勾的内容随弹窗关闭而丢弃。
@@ -196,33 +208,38 @@
 | 字段 | 控件 | 规则 |
 |---|---|---|
 | 名称 | Input | 必填，去掉首尾空白后 1–100 个字符。添加时预填一个随协议变化的默认名，用户改过之后切换协议不再改它 |
-| 协议 | Select | 三个选项，用上表的显示名。添加时默认 `openai-completions`。展开的列表与触发器一样以字段的标签“协议”为可访问名称 |
-| 接口地址 | Input | 必填。占位文字和说明随协议变化，切换协议不改已经输入的地址 |
-| API Key | 见 [API Key](#api-key) | 选填 |
-| 高级 | Collapsible | 默认折叠；已有自定义请求头或兼容设置时默认展开。里面是“自定义请求头”和“兼容设置” |
+| 协议 | Select | 四个选项，用上表的显示名。添加时默认 `openai-completions`。展开的列表与触发器一样以字段的标签“协议”为可访问名称 |
+| 接口地址 | Input + 「完整 URL」Switch | 必填。占位文字随协议变化，切换协议不改已经输入的地址；打开「完整 URL」时允许携带 `?` 查询串，仍拒绝用户名口令与 `#` 片段 |
+| API Key | 见 [API Key](#api-key) + 「环境变量」Input | 均选填。本地已保存 Key 优先；未保存本地 Key 时按 POSIX 环境变量名回落并实时显示是否已在 Host 环境中检测到 |
+| 高级 | Collapsible | 默认折叠；存在非默认认证方式、关闭提示词缓存、非继承代理、自定义请求头或兼容设置时默认展开 |
 
 随协议变化的内容：
 
-| 协议 | 默认名 | 协议的说明 | 接口地址的占位文字 | 接口地址的说明 |
-|---|---|---|---|---|
-| `openai-completions` | OpenAI 兼容服务 | “大多数兼容 OpenAI 的服务和本地模型用这个协议。” | `https://api.openai.com/v1` | “通常以 /v1 结尾。” |
-| `openai-responses` | OpenAI Responses 服务 | “OpenAI 的 Responses 接口。” | `https://api.openai.com/v1` | “通常以 /v1 结尾。” |
-| `anthropic-messages` | Anthropic 兼容服务 | “Anthropic 的 Messages 接口，以及兼容它的服务。” | `https://api.anthropic.com` | “通常不带 /v1。” |
+| 协议 | 默认名 | 接口地址的占位文字 |
+|---|---|---|
+| `openai-completions` | OpenAI 兼容服务 | `https://api.openai.com/v1` |
+| `openai-responses` | OpenAI Responses 服务 | `https://api.openai.com/v1` |
+| `anthropic-messages` | Anthropic 兼容服务 | `https://api.anthropic.com` |
+| `google-generative-ai` | Google Gemini 服务 | `https://generativelanguage.googleapis.com/v1beta` |
 
-接口地址原样保存，不替用户增删路径。字段下方的提示都不阻止保存：
+接口地址原样保存，不替用户增删路径。字段下方的提示都不阻止保存（开启「完整 URL」后不提示 `/v1`、`/v1beta` 路径习惯）：
 
 | 情况 | 提示（警告图标，`--warning`） |
 |---|---|
 | 地址以 `http://` 开头，且主机不是本机（`localhost`、`127.0.0.0/8`、`[::1]`） | “这个地址没有加密，API Key 会以明文传输。” |
-| 协议是 OpenAI 的两种之一，地址的路径为空 | “OpenAI 兼容的地址通常以 /v1 结尾，例如 {地址}/v1。” |
-| 协议是 `anthropic-messages`，地址以 `/v1` 结尾 | “Anthropic 的地址通常不带 /v1。” |
+| 未开启完整 URL，协议是 OpenAI 的两种之一，地址的路径为空 | “OpenAI 兼容的地址通常以 /v1 结尾，例如 {地址}/v1。” |
+| 未开启完整 URL，协议是 `anthropic-messages`，地址以 `/v1` 结尾 | “Anthropic 的地址通常不带 /v1。” |
+| 未开启完整 URL，协议是 `google-generative-ai`，地址的路径为空 | “Gemini 原生地址通常以 /v1beta 结尾。” |
 
-高级里的两项：
+高级里的项：
 
 | 项 | 控件 | 规则 |
 |---|---|---|
-| 自定义请求头 | 每个请求头一行：名称 Input、值 Input、“删除”图标按钮；下面是“添加请求头”按钮 | 最多 32 个，满了之后“添加请求头”禁用。说明：“请求头按普通配置保存，不加密。密钥请填在 API Key 里。” |
-| 兼容设置 | Textarea，等宽 13px，6 行 | 留空表示交给适配器自动判断（保存为 `null`）。占位文字 `{ "supportsDeveloperRole": false }`。说明：“JSON 对象，原样交给模型适配器。留空表示自动判断。” |
+| 鉴权方式 | Select | `按协议默认`（`"default"`）或 `Authorization: Bearer`（`"bearer"`） |
+| Prompt Cache | Switch | 默认开启；关闭时对 Anthropic 传入 `cacheRetention: "none"` 禁用 `cache_control` |
+| 出站代理 | Select + 条件地址 Input | 跟随全局（`inherit`）、直连（`direct`）或自定义代理地址（`custom`） |
+| 自定义请求头 | 每个请求头一行：名称 Input、值 Input、“删除”图标按钮；下面是“添加请求头”按钮 | 最多 32 个，满了之后“添加请求头”禁用 |
+| 兼容设置 | Textarea，等宽 13px，6 行 | 留空表示交给适配器自动判断（保存为 `null`）。占位文字 `{ "supportsDeveloperRole": false }` |
 
 字段校验在点“保存”或“检查连接”时进行，错误显示在字段下方（`--destructive`，前面有错误图标），焦点移到第一个出错的字段；出错的字段之后在失焦时重新校验。规则与 [Host models](../../host/models/README.md#方法) 的参数 schema 一致，另加一条请求头名称不重复：
 
@@ -241,17 +258,16 @@
 | 兼容设置 | 不是合法的 JSON | “不是合法的 JSON。” |
 | 兼容设置 | 是合法的 JSON 但不是对象，或超过 16 KiB | “需要是一个 JSON 对象，且不超过 16 KiB。” |
 
-表单底部一行：左边“检查连接”（`outline`）和它的结果，右边“取消”（`ghost`）和“保存”（`default`）。
+表单底部一行：左边“检查连接”（`outline`）和它的结果，右边仅在添加模型服务或表单有未保存修改时显示“取消”（`ghost`）和“保存”（`default`）；已保存且无修改时隐藏这两个按钮，保存成功后短暂显示“已保存”。
 
 ### API Key
 
-明文只在用户输入时出现在界面里，随保存或检查连接的请求进入 Host；任何方法都读不回已保存的明文。显示按 `ModelProvider.apiKey` 取：
+API Key 在磁盘上仅以 OS `safeStorage` 密文保存，`modelProvider/list`、通知、日志与导出 JSON 中绝不含明文；已保存的本地 Key 支持在表单中按需点击查看与复制（通过单次 RPC `modelProvider/revealApiKey` 解密到组件局部状态，隐藏、切换服务、更换、清除或组件卸载时立即清零）。显示按 `ModelProvider.apiKey` 取：
 
 | 状态 | 显示 |
 |---|---|
-| 没有保存过 Key（`apiKey.set` 是 `false`），或正在添加模型服务 | 密码输入框，占位文字“本地服务可以留空”。说明：“保存后无法再查看，只能更换。” |
-| 已保存（`apiKey.set` 是 `true`），`hint` 不为空 | 文字“已设置（····{hint}）”，后面两个 `ghost` 按钮“更换”“清除” |
-| 已保存，`hint` 为空（Key 不足 16 个字符） | 文字“已设置”，后面“更换”“清除” |
+| 没有保存过 Key（`apiKey.set` 是 `false`），或正在添加模型服务 | 密码输入框（`InputGroup`），占位文字“本地服务可以留空”，右侧眼睛切换明文/掩码 |
+| 已保存（`apiKey.set` 是 `true`） | 只读脱敏 `InputGroup`（默认显示 `••••••••{hint}` 或 `••••••••`），右侧内置「显示/隐藏」（眼睛，按需解密查看）与「复制」纯图标按钮，后接「更换」「清除」 |
 | 点了“更换” | 密码输入框，空，获得焦点；后面一个“取消更换”按钮。说明：“保存后替换原来的 Key。” |
 | 点了“清除” | 文字“保存后清除”，后面一个“撤销”按钮 |
 
@@ -261,7 +277,7 @@
 
 ### 保存与未保存的修改
 
-“保存”在表单与已保存的内容有差别、且没有保存请求在途时可用；添加时始终可用。请求超过 300ms 后按钮显示 Spinner，表单在请求期间只读。
+“保存”与“取消”在添加模型服务时始终显示；编辑已保存的模型服务时仅在表单与已保存的内容有差别时显示（无修改时隐藏）。请求超过 300ms 后“保存”按钮显示 Spinner，表单在请求期间只读。
 
 | 情况 | 调用 | 成功之后 |
 |---|---|---|
@@ -301,13 +317,12 @@
 
 - 检查期间按钮显示 Spinner 加“正在检查…”，旁边出现“取消”（可访问名称是“取消检查”，与同一行里表单的“取消”区分开）；点“取消”经 `ctx.host` 取消这次请求，Host 随之中止网络请求，结果区域清空。
 - 离开详情页不中止检查，结果留在这个模型服务的表单状态里。Host 一侧有最长等待时间（[Host models](../../host/models/README.md#配置) 的 `checkTimeoutMs`，默认 30 秒），超过后结果是 `model.timeout`。
-- 结果显示在按钮右边（`aria-live="polite"`），保留到再次检查，或协议、接口地址、API Key、高级里的任何一项被改动。
-- 模型服务已保存且有模型时，Host 用它最早添加的模型发一次最小的请求，消耗极少量 token；其余情况只请求模型列表。按钮的 Tooltip 说明这一点：“向这个服务发一次最小的请求，确认地址和 Key 可用。”下文的 `{检查用的模型}` 指那个模型，即镜像里这个模型服务的第一个模型。
+- 结果显示在按钮下方（`aria-live="polite"`），保留到再次检查，或协议、接口地址、API Key、高级里的任何一项被改动。
+- “检查连接”始终向服务请求模型列表（`via: "list"`），不消耗 token；按钮的 Tooltip 是“向服务请求模型列表，确认地址和 Key 可用。”。当表单开启「完整 URL」时按钮禁用并提示完整 URL 模式不支持列表接口检查，可保存后在模型行使用“测试模型”。验证单个模型能否正常生成回复，见[模型列表](#模型列表)每行的“测试模型”。
 
 | 结果 | 显示 |
 |---|---|
-| `type: "ok"`，`via: "request"` | 对勾（`--success`）加“连接正常”，后面 12px、`--muted-foreground` 的“已用 {检查用的模型的显示名} 完成一次请求，{latencyMs} 毫秒” |
-| `type: "ok"`，`via: "list"` | 对勾加“连接正常”，后面“已取得模型列表，{latencyMs} 毫秒” |
+| `type: "ok"` | 对勾（`--success`）加“连接正常”，后面 12px、`--muted-foreground` 的“已取得模型列表，{latencyMs} 毫秒” |
 | `type: "failed"` | 错误图标（`--destructive`）加按 `error.code` 取的一句话，带“详情”（`error.rawMessage`，原始错误文本，可复制；没有时不显示“详情”） |
 | RPC 错误 `model_provider.not_found` | 同保存时的“这个模型服务已被删除。” |
 | 其他 RPC 错误 | “无法完成检查。”，带“详情” |
@@ -319,7 +334,7 @@
 |---|---|
 | `model.unauthorized` | 这次请求带了 Key：“模型服务拒绝了这个 API Key。检查 Key 是否正确、是否有权限。”没有带 Key（没有保存过，这次也没有填）：“这个模型服务需要 API Key。填写后再检查。” |
 | `model.credential_unavailable` | “无法读取保存在本机的 API Key。点“更换”重新填写。” |
-| `model.not_found` | “服务返回了“找不到”（404）。检查接口地址是否多写或少写了 /v1。”；这次检查用了模型时再加一句：“也可能是模型 ID“{检查用的模型的模型 ID}”不对。” |
+| `model.not_found` | “服务返回了“找不到”（404）。检查接口地址是否多写或少写了 /v1。”；单个模型测试（`model/check`）遇到 404 时再加一句：“也可能是模型 ID“{模型 ID}”不对。” |
 | `model.rate_limited` | “服务可以连接，但这次请求被限流。稍后再检查。” |
 | `model.quota_exceeded` | “服务可以连接，但账户的额度已用完。” |
 | `model.network` | “无法连接到 {host}。检查网络和接口地址。” |
@@ -341,20 +356,22 @@
 模型                              [从服务获取]  [＋ 手动添加]
 ┌──────────────────────────────────────────────────┐
 │ GPT-5 mini   gpt-5-mini                          │
-│ 上下文 400 K · 输出 128 K · 思考：低、中、高   ✎  🗑  │
+│ 上下文 400 K · 输出 128 K · 思考：Low, Medium   ⚡ ✎ 🗑 │
 └──────────────────────────────────────────────────┘
 ```
 
 | 部分 | 内容 |
 |---|---|
-| 第一行 | 显示名（14px）；显示名与模型 ID 不同时，后面用等宽 12px、`--muted-foreground` 显示模型 ID |
-| 第二行 | “上下文 {容量} · 输出 {容量} · 思考：{档位}”，12px、`--muted-foreground`。不支持思考时最后一段是“不支持思考” |
-| 行尾 | “编辑”和“删除”两个图标按钮，常显 |
+| 第一行 | 显示名（14px）；显示名与模型 ID 不同时，后面用等宽 12px、`--muted-foreground` 显示模型 ID；若该模型覆写了不同于所属服务的协议，附带紧凑协议徽章（如 `Responses`、`Anthropic`、`Gemini`） |
+| 第二行 | “上下文 {容量} · 输出 {容量} · 思考：{档位}”，12px、`--muted-foreground`。不支持思考时写“不支持思考”；支持图片输入时追加“图片”；填写了单模型接口地址时追加“独立地址” |
+| 行尾 | “测试模型”（闪电图标，测试中切为 Spinner，点击可取消测试）、“编辑”和“删除”三个图标按钮，常显 |
+| 测试结果（可选） | 在该行下方以 `aria-live="polite"` 显示：成功为绿色对勾加“可用 · {latencyMs} 毫秒”，失败为按分类码取的错误提示与“详情” |
 
+- 点“测试模型”调用 `model/check` 向该已保存模型发一次最小请求，验证单个模型是否可用；编辑该模型、保存变动后的连接配置或删除模型时清除旧测试结果。
 - 容量的写法：不到 1000 写原数；不到 100 万写成千并带“K”，最多一位小数、去掉末尾的 0（`128000` 是“128 K”，`8192` 是“8.2 K”）；100 万以上同样写成“M”。数字与单位之间有空格。
-- 档位按从低到高排列，用[思考强度](#思考强度)的界面用词，以顿号分隔。
-- 没有模型时 Card 里是一行说明：“这个服务还没有模型。从服务获取，或手动添加。”
-- 连接表单有未保存的修改时，“从服务获取”禁用，旁边一行 12px 的说明“连接设置有未保存的修改，保存后再获取。”：获取用的是已保存的连接设置。
+- 档位按从低到高排列，用[思考强度](#思考强度)的界面用词，以逗号分隔。
+- 没有模型时 Card 里是一行说明：“暂无模型”。
+- 连接表单有未保存的修改时，“从服务获取”与各模型行的“测试模型”均禁用，列表上方与按钮提示均显示“连接设置有未保存的修改，保存后再获取或测试。”：这两项操作用的都是已保存的连接设置。模型服务开启了「完整 URL」时，“从服务获取”同样禁用并提示改为手动添加。
 
 ### 从服务获取
 
@@ -370,13 +387,13 @@
 列表用 Combobox 的多选内嵌形态（`multiple`、`inline`，见 [`@sokami/ui-desktop`](../../../packages/ui-desktop/README.md#基础组件)），直接排在弹窗里，不再套一层浮层：
 
 - 顶部是搜索框（占位文字“搜索模型…”），打开时获得焦点。搜索匹配模型 ID 和显示名，不区分大小写，不清除被隐藏项的勾选。没有匹配项时显示“没有匹配的模型。”
-- 搜索框下面一行：左边“已选 {N} 个”，右边“全选”“取消全选”两个文字按钮，只作用于当前可见、且尚未添加的项。
-- 每一项：对勾位置、模型 ID（等宽 13px）、显示名（与模型 ID 不同时，`--muted-foreground`）、“上下文 {容量} · 输出 {容量}”（12px）。保持服务返回的顺序。列表最高 360px，超出滚动。
+- 搜索框下面一行：左边“已选 {N} 个”，右边“全选”“取消全选”两个文字按钮，只作用于当前可见、且尚未添加的项；其下提供默认关闭的「按模型名匹配原生协议」Switch。若网关在 `/models` 返回了 `supported_endpoint_types` 或 `owned_by` 协议元数据，则**无条件优先采用网关元数据**（即使模型名为任意自定义别名且未开启按名匹配也能自动识别多协议并展示全部协议徽章，添加时一并写入 `protocols` 与默认 `protocol`）；仅当网关未返回元数据时，开启「按模型名匹配原生协议」才按名称启发式回落。
+- 每一项：对勾位置、模型 ID（等宽 13px）、显示名（与模型 ID 不同时，`--muted-foreground`）、可选的原生协议预览徽章、“上下文 {容量} · 输出 {容量}”（12px）。保持服务返回的顺序。列表最高 360px，超出滚动。
 - 已经添加过的项（`added: true`）保持勾选、不可操作，行尾有 Badge“已添加”，不计入“已选”。
 - 底部按钮：“取消”和“添加 {N} 个模型”（`default`；没有选中任何项时禁用）。
 - 有勾选的项时点遮罩不关闭弹窗；`Esc` 和“取消”照常关闭。
 
-确认后对勾选的每一项依次调用 `model/create`，按列表顺序，一次一个，参数是 `providerId`、`modelId`、`name` 和列表给出的 `contextWindow`、`maxOutputTokens`；思考档位由 Host 按内置目录补齐。
+确认后对勾选的每一项依次调用 `model/create`，按列表顺序，一次一个，参数是 `providerId`、`modelId`、`name`、列表给出的 `contextWindow`、`maxOutputTokens`，以及在开启“按模型名匹配原生协议”且推断结果不同于服务默认协议时带上对应的 `protocol` 覆盖；思考档位和输入能力由 Host 按内置目录补齐。
 
 - 添加期间主按钮显示 Spinner 加“正在添加 {i}／{N}…”，列表不可操作，`Esc` 与点遮罩不关闭弹窗。“取消”换成“停止”：点它之后不再发下一个请求，等在途的那一个返回后按下面“有没添加的项”收尾。
 - 一项成功：它变成“已添加”。一项返回 `model.duplicate`：它已经在别处被添加，同样变成“已添加”。
@@ -403,12 +420,13 @@
 |---|---|---|
 | 模型 ID | Input，等宽 | 同上 |
 | 显示名 | Input | 选填，最多 200 个字符。清空后保存时，界面把模型 ID 作为 `name` 提交 |
-| 上下文容量 | Input，只接受数字 | 正整数，单位 token。输入框右边显示换算后的写法（“128 K”） |
-| 最大输出 | Input，只接受数字 | 正整数，不大于上下文容量 |
-| 思考档位 | ToggleGroup 的多选形态（`multiple`），六段：极低、低、中、高、极高、最高 | 每一段各自开关，可以一个都不选。说明：“这个模型支持的思考强度。一个都不选表示不支持思考。” |
+| 协议 | 四协议多选 `ToggleGroup` + 「跟随服务」重置按钮 + 条件「默认协议」`Select` | 默认「跟随服务」，可多选 1–4 种协议（`OpenAI Chat`、`Responses`、`Anthropic`、`Gemini`）；勾选 ≥ 2 种时展示「默认协议」下拉，且聊天输入区按需出现协议切换器 |
+| 上下文容量 / 最大输出 | 两列并排数字 Input | 正整数，单位 token，最大输出不大于上下文容量 |
+| 思考档位 | ToggleGroup 的多选形态（`multiple`），六段：Minimal、Low、Medium、High、Extra High、Max | 每一段各自开关，可以一个都不选 |
+| 支持图片输入 | Switch | 切换 `input` 是否包含 `"image"`，供阶段 1 图片输入读取 |
+| 高级（折叠，有非默认覆写时自动展开） | Collapsible | 单模型「接口地址」（留空继承，实时展示按已选各协议规整后的「实际生效地址」列表）+「完整 URL」Switch、「思考关闭参数」（`reasoningOffParam`）、「认证方式」（继承/原生/Bearer）、「提示词缓存」（继承/开启/关闭）与单模型 JSON「兼容设置」 |
 
 - 按钮“取消”“保存”。“保存”调用 `model/update`，`patch` 只带改过的字段，`revision` 是弹窗打开时这个模型的值；没有改动时“保存”禁用。成功后弹窗关闭，这一行显示新的值，焦点回到它的“编辑”按钮。
-- 是否支持图片输入（`input`）不在界面上显示，保存时不带这个字段。
 - 两个弹窗都是：`Esc` 和“取消”关闭并放弃输入；有输入时点遮罩不关闭；单行输入框里按 `Enter` 等于点主按钮，输入法组字时除外。
 - 请求期间：主按钮在超过 300ms 后显示 Spinner，字段只读，“取消”不可点，`Esc` 与点遮罩不关闭弹窗；请求返回后恢复。
 
@@ -453,7 +471,7 @@
 | 思考强度 | 触发器上 `Enter`、`Space`、`↓` 打开；`↑` `↓` 移动，`Enter` 或 `Space` 选定，`Esc` 关闭并把焦点还给触发器 |
 | 引导 | 按钮在输入区之前的 Tab 顺序里，`Enter` 或 `Space` 触发 |
 | 模型服务列表 | 列表是一个 Tab 停靠点：`↑` `↓` 在行之间移动，`Home` `End` 到首尾，`Enter` 进入详情，`Shift+F10` 或菜单键打开这一行的菜单 |
-| 模型服务详情 | Tab 顺序：“← 全部模型服务”、各字段、“高级”、“检查连接”、“取消”、“保存”、“从服务获取”、“手动添加”、各模型行的“编辑”与“删除”、“删除模型服务”。单行输入框里 `Enter` 等于点“保存”，输入法组字时除外；兼容设置的文本框里 `Enter` 换行 |
+| 模型服务详情 | Tab 顺序：“← 全部模型服务”、各字段、“高级”、“检查连接”、“取消”、“保存”（后两项仅在添加或有修改时渲染）、“从服务获取”、“手动添加”、各模型行的“测试模型”“编辑”与“删除”、“删除模型服务”。单行输入框里 `Enter` 等于点“保存”，输入法组字时除外；兼容设置的文本框里 `Enter` 换行 |
 | 从服务获取 | 焦点在搜索框：`↑` `↓` 移动高亮，`Enter` 勾选或取消勾选高亮项，`Tab` 到“全选”和底部按钮，`Esc` 关闭 |
 
 设置视图里的 `Esc`（返回工作台）由 settings 处理；本插件的浮层和弹窗打开时 `Esc` 先关闭它们。详情页不拦截 `Esc`：未保存的修改留在内存里，不会丢。
@@ -473,7 +491,8 @@
 | 弹窗里的操作成功 | 各弹窗一节写的位置（新的一行、那一行的“编辑”、相邻的行、“从服务获取”） |
 | 冲突提示里点“覆盖保存”“放弃我的修改”（提示随之消失） | 表单的第一个字段：“名称”，编辑模型的弹窗里是“模型 ID” |
 | 编辑中的模型已被删除 | 弹窗的“关闭” |
-| 点了一个随后不可用的按钮（没有改动时的“保存”“取消”、“停止”、请求期间的按钮） | 留在这个按钮上：它不可按但仍可聚焦 |
+| 保存或取消使“保存”“取消”隐藏（焦点原本在这两个按钮上） | “检查连接”；若通过输入框内按 `Enter` 保存则保持在原输入框 |
+| 点了一个随后不可用的按钮（“停止”、请求期间的按钮） | 留在这个按钮上：它不可按但仍可聚焦 |
 | 取消进行中的检查（“取消”随之消失） | “检查连接” |
 | 增删请求头 | 新一行的名称；删除后是“添加请求头” |
 
@@ -560,7 +579,10 @@ interface ModelsClient {
   updateProvider(id: ModelProviderId, revision: string, patch: ModelProviderPatch): Promise<ModelProvider>;
   deleteProvider(id: ModelProviderId): Promise<void>;
   checkProvider(draft: ModelProviderDraft, signal: AbortSignal): Promise<CheckResult>;
+  checkModel(id: ModelId, signal: AbortSignal): Promise<CheckResult>;
   listRemoteModels(draft: ModelProviderDraft, signal: AbortSignal): Promise<RemoteModelsResult>;
+  exportConfig(): Promise<ExportedModelsConfig>;
+  importConfig(config: ExportedModelsConfig): Promise<ImportModelsResult>;
   createModel(input: ModelInput): Promise<Model>;
   updateModel(id: ModelId, revision: string, patch: ModelPatch): Promise<Model>;
   deleteModel(id: ModelId): Promise<void>;
@@ -578,12 +600,12 @@ interface ModelsClient {
 | `model/updated` | 在 `model.providerId` 指的模型服务里按 `model.id` 新增或替换 |
 | `model/removed` | 从 `providerId` 指的模型服务里删除 `modelId` |
 
-- 新增的对象按顺序放进去，不是追加在末尾：模型服务与模型都按 `createdAt` 升序，相同时按 `id` 升序，与 [Host](../../host/models/README.md#配置方法) 的顺序相同。所以检查连接的提示里说的“第一个模型”就是 Host 实际用的那一个。
+- 新增的对象按顺序放进去，不是追加在末尾：模型服务与模型都按 `createdAt` 升序，相同时按 `id` 升序，与 [Host](../../host/models/README.md#配置方法) 的顺序相同。
 - 写方法的响应带回的对象按同样的方式并入，所以 `createProvider()` 返回时新的模型服务已经在 `providers()` 里；响应和通知先后到达不会产生重复。
 - 写方法失败时拒绝，错误是 `@sokami/rpc` 的 `RpcError`，由发起操作的界面用 `businessCode(error)` 取 `data.code` 后显示；请求不排队、不重发，连接不可用时立即以 `protocol.connection_closed` 拒绝；模型自身不保存操作级的错误。`model_provider.conflict`、`model.conflict` 的 `details` 只有当前的 `revision`（[并发修改](../../../docs/subsystems/protocol.md#并发修改)）：镜像里这个对象的 `revision` 与它相等时直接拒绝，引起冲突的那次修改的通知已经到了；不相等时先等一次 `reload()` 再拒绝。所以界面处理冲突时读到的镜像总是当前的内容。
-- `checkProvider()`、`listRemoteModels()` 的连接失败不是拒绝，在返回值的 `type: "failed"` 里。`signal` 中止时经 `ctx.host` 取消请求，Promise 以取消拒绝，界面不把它当错误显示。
+- `checkProvider()`、`checkModel()`、`listRemoteModels()` 的连接或模型失败不是拒绝，在返回值的 `type: "failed"` 里。`signal` 中止时经 `ctx.host` 取消请求，Promise 以取消拒绝，界面不把它当错误显示。
 - 三个源是 [`@sokami/store`](../../../packages/store/README.md) 的 `Source`。注册组件时经 `inject` 的 `sources` 交给渲染器，组件得到对应的钩子；`apply` 里的代码和别的插件直接读属性与方法（[组件拿数据的通道](../../../docs/subsystems/desktop-gui.md#组件拿数据的通道)）。
-- 位置选择的判断是 `src/selection.ts` 里的纯函数。`selectionSource(target)` 的快照就是 `selectionFor(target)` 的结果，在这些情况下更新：镜像或 `status` 变了；`models.defaultModel`、`models.defaultReasoning` 变了（`ctx.settings`）；这个会话摘要里的 `modelId` 或 `reasoning` 变了（`ctx.sessions`）。结果没变时保持同一个引用。位置按会话 ID 比较，“新会话”位置按工程 ID 比较。
+- 位置选择的判断是 `src/selection.ts` 里的纯函数。`selectionSource(target)` 的快照就是 `selectionFor(target)` 的结果，在这些情况下更新：镜像或 `status` 变了；`models.defaultModel`、`models.defaultReasoning` 变了（`ctx.settings`）；这个会话摘要里的 `modelId` 或 `reasoning` 变了（`ctx.sessions`）。结果没变时保持同一个引用。位置按会话 ID 比较，“新会话”位置按项目 ID 比较。
 - 快照不可变：每次变化产生新的数组，没变的模型服务和模型对象保持同一个引用。
 - 通知的登记与 `onConnected` 的监听经返回撤销函数的登记接口注册，插件卸载时撤销，并中止进行中的检查与获取。
 - API Key 的明文不进入这个模型：它只作为 `createProvider()`、`updateProvider()`、`checkProvider()` 的参数经过。
@@ -653,7 +675,7 @@ interface ModelsClient {
 | 新会话的默认模型与思考强度 | 设置键 `models.defaultModel`、`models.defaultReasoning`，由 Host 的 `models` 声明 schema 与默认值 |
 | 会话选定的模型与思考强度 | Host 的 `sessions`（会话摘要），本插件经 `session/setModel` 修改 |
 | 模型页显示列表、哪个模型服务的详情，还是添加表单 | 本插件的视图 store（`@sokami/store` 的 `defineStore`），仅内存。离开模型页或设置视图再回来时保持离开时的样子；`models.openSettings` 不带 `providerId` 时回到列表 |
-| 各模型服务未保存的表单内容、检查连接的结果、是否正在检查 | 同一个视图 store，仅内存，按模型服务保存。中止检查用的 `AbortController` 不进 store，留在 `apply` 的闭包里 |
+| 各模型服务未保存的表单内容、检查连接的结果、各模型的测试状态与结果 | 同一个视图 store，仅内存，分别按模型服务与模型保存。中止请求用的 `AbortController` 不进 store，留在 `apply` 的闭包里 |
 | 弹窗的开合与其中的输入、搜索内容、列表的勾选 | 同一个视图 store，仅内存；弹窗关闭时清除 |
 
 本插件不拥有设置键。
@@ -763,12 +785,12 @@ interface ModelsClient {
 
 ## 限制与后续
 
-- 没有内置的服务预设：地址、协议都由用户填写，界面只给随协议变化的占位文字和说明。没有 OAuth 登录。
+- 添加模型服务提供官方一键填充预设，但不提供内置密钥或 OAuth 登录。
 - 手动添加时看不到内置目录会给出什么容量，要添加之后才能看到并修改。
 - 自定义请求头不加密，并且会显示在界面上。
 - 兼容设置只有一个 JSON 文本框，不逐项列出开关；写错的开关要到请求时才暴露。
 - 模型和模型服务不能手动排序，模型不能在模型服务之间移动，不能批量删除。
-- 是否支持图片输入不显示也不能改：v0.1 没有功能使用它。
+- 「支持图片输入」开关已可切换并持久化，待阶段 1 对话输入区支持图片附件后实际生效。
 - 检查连接的结果不保存，重启后不保留。
 - 未保存的表单内容只在本次运行内保留。
 - 模型选择器没有“最近使用”和收藏；模型多的时候靠搜索。

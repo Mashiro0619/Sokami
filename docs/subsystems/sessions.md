@@ -32,7 +32,7 @@
 
 | 对象 | ID 前缀 | 说明 |
 |---|---|---|
-| 会话 | `ses_` | 属于一个工程，或不属于任何工程；创建后不能改所属工程。记录选定的模型与思考强度 |
+| 会话 | `ses_` | 属于一个项目，或不属于任何项目；创建后不能改所属项目。记录选定的模型与思考强度 |
 | 轮次 | `trn_` | 从领取一条用户输入开始，到不再欠任何工作为止 |
 | 步骤 | `stp_` | 一次模型请求。发出请求之前先记录这次请求的全部可变输入 |
 | 条目 | `itm_` | 界面渲染和模型上下文的基本单元：一条用户消息，或一次模型请求产生的助手消息 |
@@ -55,6 +55,7 @@ interface SessionSummary {
   removedProject: { id: ProjectId; name: string; path: string } | null;
   title: string;
   modelId: ModelId;
+  protocol: ModelProtocol | null;
   reasoning: ReasoningLevel;
   createdAt: number;
   lastActivityAt: number;
@@ -64,16 +65,16 @@ interface SessionSummary {
 
 | 字段 | 含义 | 来自 |
 |---|---|---|
-| `projectId` | 会话所属的在册工程。会话不属于工程，或它的工程已被移除时为 `null` | `session.created` 记录的工程 ID，读出时经 `ctx.projects.get()` 解析 |
-| `removedProject` | 会话记录的工程已被移除时，是它的 ID 和移除前的名称、路径；其余情况为 `null` | 同上 |
+| `projectId` | 会话所属的在册项目。会话不属于项目，或它的项目已被移除时为 `null` | `session.created` 记录的项目 ID，读出时经 `ctx.projects.get()` 解析 |
+| `removedProject` | 会话记录的项目已被移除时，是它的 ID 和移除前的名称、路径；其余情况为 `null` | 同上 |
 | `title` | 标题。还没有任何消息、也没改过名的会话是空串 | 最后一条 `session.renamed`；没有时取第一条 `user.message` 算出的默认标题 |
-| `modelId`、`reasoning` | 会话选定的模型与思考强度，下一次请求使用它们 | 最后一条 `session.model_changed`；没有时取 `session.created` |
+| `modelId`、`protocol`、`reasoning` | 会话选定的模型、可选线协议（`null` 表示跟随模型默认协议）与思考强度，下一次请求使用它们 | 最后一条 `session.model_changed`；没有时取 `session.created` |
 | `createdAt` | 创建时间；分叉出来的会话是分叉的时间 | 最后一条 `session.forked` 的时间；没有时取 `session.created` 的时间 |
 | `lastActivityAt` | 最后活动时间，侧栏按它排序 | 最后一条 `turn.started` 或 `session.forked` 的时间；两者都没有时等于 `createdAt` |
 | `lastTurn` | 最后一个轮次的 ID、状态和中断原因；没有轮次时为 `null` | 最后一条 `turn.started`，以及它的 `turn.completed` |
 
 - 摘要是投影：存在 `sessions_summary` 里，与事件在同一个事务里更新，随时可以按上表从事件重算。
-- `projectId` 与 `removedProject` 不落在摘要表里，每次读出摘要时算：摘要表只存 `session.created` 记录的工程 ID，`ctx.projects.get()` 返回带 `removedAt` 的记录时 `projectId` 为 `null`、`removedProject` 取它的 ID、名称和路径。所以移除工程不改写任何会话数据，见[工程被移除](#工程被移除)。
+- `projectId` 与 `removedProject` 不落在摘要表里，每次读出摘要时算：摘要表只存 `session.created` 记录的项目 ID，`ctx.projects.get()` 返回带 `removedAt` 的记录时 `projectId` 为 `null`、`removedProject` 取它的 ID、名称和路径。所以移除项目不改写任何会话数据，见[项目被移除](#项目被移除)。
 - `lastActivityAt` 只随发送和重试变化；分叉出来的会话从分叉的时间算起。改名、切换模型、回复结束、启动时的补记都不改变它，侧栏的顺序因此只随用户自己的操作变动。
 - `modelId` 可以指向已被删除的模型：删除模型不改写会话。这样的会话可以查看，发送和重试被拒绝，直到用 `session/setModel` 另选一个。
 - 会话没有自己的状态字段。侧栏里会话显示的是 `lastTurn` 的状态。
@@ -178,8 +179,9 @@ interface SessionEvent {
 
 | 字段 | 类型 | 含义 |
 |---|---|---|
-| `projectId` | `ProjectId \| null` | 会话所属的工程；不使用工程时为 `null`。之后不再变 |
+| `projectId` | `ProjectId \| null` | 会话所属的项目；不使用项目时为 `null`。之后不再变 |
 | `modelId` | `ModelId` | 创建时选定的模型 |
+| `protocol` | `ModelProtocol`，可省略 | 创建时显式指定的线协议；省略表示跟随模型默认协议 |
 | `reasoning` | `ReasoningLevel` | 创建时选定的思考强度 |
 
 `session.renamed`：
@@ -195,6 +197,7 @@ interface SessionEvent {
 | 字段 | 类型 | 含义 |
 |---|---|---|
 | `modelId` | `ModelId` | 新选定的模型 |
+| `protocol` | `ModelProtocol`，可省略 | 新选定的线协议；省略表示跟随模型默认协议 |
 | `reasoning` | `ReasoningLevel` | 新选定的思考强度 |
 
 `session.forked`：
@@ -235,7 +238,7 @@ interface SessionEvent {
 | `promptVersion` | `number` | 系统提示词模板的版本 |
 | `date` | `string` | 写进系统提示词的日期：Host 所在时区的当天，`YYYY-MM-DD` |
 | `os` | `string` | 写进系统提示词的操作系统名称与版本，例如 `Windows 11 Pro 10.0.26300` |
-| `project` | `{ name: string; path: string } \| null` | 写进系统提示词的工程名称与路径。会话不属于工程，或工程已被移除时为 `null` |
+| `project` | `{ name: string; path: string } \| null` | 写进系统提示词的项目名称与路径。会话不属于项目，或项目已被移除时为 `null` |
 | `provider` | `{ id: ModelProviderId; name: string; protocol: ModelProtocol; baseUrl: string }` | 这次请求使用的模型服务的快照 |
 | `model` | `{ id: ModelId; modelId: string; name: string }` | 这次请求使用的模型的快照；`modelId` 是发给服务的模型名 |
 | `reasoning` | `ReasoningLevel` | 这次请求的思考强度 |
@@ -325,8 +328,8 @@ turn/start、turn/retry ─→ running ─┬─ 模型说完（outcome 为 comp
 
 `turn/start` 的参数是 `sessionId` 和 `input: { text }`，返回 `{ turnId }`。前四步在同一个同步步骤里完成，中间不让出事件循环。
 
-1. 校验。会话不存在返回 `session.not_found`；会话有运行中的轮次返回 `turn.already_running`；会话选定的模型已不存在返回 `turn.model_unavailable`；选定的思考强度既不是 `off` 也不在该模型当前的 `reasoningLevels` 里返回 `turn.reasoning_unsupported`。文本为空、只有空白或超过长度上限属于参数错误（`-32602`）；上限是协议常量，值在 `sessions` 的 README。
-2. 取快照并构建请求。读出模型与模型服务的配置、工程（`ctx.projects.get()`）、当天日期、操作系统，按[上下文的构成](#上下文的构成)算出这次的 `ModelRequest`。输出上限取模型此刻的 `maxOutputTokens` 并显式写进请求，不依赖 `ctx.models` 的缺省值。
+1. 校验。会话不存在返回 `session.not_found`；会话有运行中的轮次返回 `turn.already_running`；会话选定的模型已不存在返回 `turn.model_unavailable`；会话显式记录的协议不在该模型当前支持的协议列表里返回 `turn.protocol_unsupported`；选定的思考强度既不是 `off` 也不在该模型当前的 `reasoningLevels` 里返回 `turn.reasoning_unsupported`。文本为空、只有空白或超过长度上限属于参数错误（`-32602`）；上限是协议常量，值在 `sessions` 的 README。
+2. 取快照并构建请求。读出模型与模型服务的配置、经 `resolveEffectiveBaseUrl()` 解析本次生效的协议与规范化地址、项目（`ctx.projects.get()`）、当天日期、操作系统，按[上下文的构成](#上下文的构成)算出这次的 `ModelRequest`（带上本次生效 `protocol`）。输出上限取模型此刻的 `maxOutputTokens` 并显式写进请求，不依赖 `ctx.models` 的缺省值。
 3. 发送事务。一个事务里追加 `turn.started`、`user.message`、`step.started`，更新摘要：`lastTurn` 为这个轮次且 `running`，`lastActivityAt` 为现在；这是会话的第一条消息且没改过名时，写入默认标题。
 4. 发出通知（见[一次发送的时序](#一次发送的时序)），调用 `ctx.models.stream(request, signal)` 开始接收，返回 `{ turnId }`。请求到这里结束，GUI 清空输入框。
 5. 流式接收。把流事件折叠进内存里的助手消息条目，并作为 `item/delta` 发给订阅者。
@@ -361,7 +364,7 @@ turn/start、turn/retry ─→ running ─┬─ 模型说完（outcome 为 comp
 
 `turn/retry` 的参数是 `sessionId` 和 `turnId`，返回 `{ turnId }`，值是新轮次的 ID。
 
-1. 校验。会话不存在返回 `session.not_found`；轮次不属于这个会话返回 `turn.not_found`；会话有运行中的轮次返回 `turn.already_running`；目标不是最后一个轮次返回 `turn.not_last`；模型与思考强度的校验与发送相同（`turn.model_unavailable`、`turn.reasoning_unsupported`）。
+1. 校验。会话不存在返回 `session.not_found`；轮次不属于这个会话返回 `turn.not_found`；会话有运行中的轮次返回 `turn.already_running`；目标不是最后一个轮次返回 `turn.not_last`；模型、协议与思考强度的校验与发送相同（`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported`）。
 2. 之后与[发送](#发送)的第 2 步起完全相同，只有两处不同：`turn.started` 带 `retryOf`，值是目标轮次的 ID；`user.message` 是目标轮次那条文本的副本，条目 ID 是新的。
 
 - 最后一个轮次只要已经结束就可以重试，不论它是 `completed`、`interrupted` 还是 `failed`：对已完成的轮次重试就是让模型重新回答一次。
@@ -369,7 +372,7 @@ turn/start、turn/retry ─→ running ─┬─ 模型说完（outcome 为 comp
 - 只能重试最后一个轮次。更早的轮次后面已经有了建立在它之上的对话；要从那里另走一条路，用[分叉](#分叉)开一个新会话，原会话不动。
 - 对一个本身就是重试的轮次再重试，新轮次的 `retryOf` 指向它，不指向链上更早的轮次。链上的每一个都已被取代，都不进入上下文。
 - 重试使用会话当前选定的模型与思考强度，所以用户可以先换模型再重试。换模型之后，历史里其他模型留下的 `replay` 怎么处理见[历史与换模型](models.md#历史与换模型)。
-- Host 不自动重试。一次适配器调用就是一次 HTTP 请求（[超时与重试](models.md#超时与重试)），失败立刻可见，由用户决定重试。
+- 瞬时错误自动重试归 Host `models` 管理（[超时与重试](models.md#超时与重试)）：仅在尚未产出任何内容块之前、命中限流/服务端错误/网络/超时且 `models.retryMaxAttempts > 0` 时按退避策略自动重试，并通过 `item/delta` 的 `retrying` 实时告知界面倒计时（不落库）；已输出内容或非瞬时错误不自动重试，交由用户手动重试。
 
 ## 分叉
 
@@ -397,7 +400,7 @@ turn/start、turn/retry ─→ running ─┬─ 模型说完（outcome 为 comp
 - `before` 不要求轮次已经结束：来源的这个轮次还在运行时也可以回到它的消息之前，来源照常运行。
 - `before` 的切点落在重试链最早一次之前：同一条消息的几次尝试一起留在来源里，新会话里没有一条没人回答的旧消息。
 - 新会话里没有运行中的轮次：两种切法都不落在轮次中间。
-- 工程：`session.created` 是复制来的，新会话属于来源的工程；那个工程已被移除时，新会话同样显示成“工程已被移除”。
+- 项目：`session.created` 是复制来的，新会话属于来源的项目；那个项目已被移除时，新会话同样显示成“项目已被移除”。
 - 模型与思考强度取来源现在选定的，不校验是否还可用。不可用时新会话与来源一样：可以查看，发送和重试被拒绝，直到另选一个。
 - 标题：新会话里有轮次时沿用来源现在的标题。一个轮次也没有时（`before` 切在第一条消息上），不带标题：它与新建的会话一样，等自己的第一条消息来定默认标题。
 - 时间：新会话的 `createdAt` 与 `lastActivityAt` 是分叉的时间，它因此排在侧栏的最前面。复制来的轮次和条目保留各自原来的时间。
@@ -448,7 +451,7 @@ Host 在收尾完成之前被结束（崩溃、被强行结束、超过平台的
 
 | 通知 | 发给谁 | 对应的事件 | 带 `seq` | 关键字段 |
 |---|---|---|---|---|
-| `session/updated` | 所有完成握手的连接 | 任何改变摘要的事件；工程被移除 | 否 | `session`：完整的 `SessionSummary` |
+| `session/updated` | 所有完成握手的连接 | 任何改变摘要的事件；项目被移除 | 否 | `session`：完整的 `SessionSummary` |
 | `session/removed` | 所有完成握手的连接 | 会话被删除 | 否 | `sessionId` |
 | `turn/started` | 订阅了该会话的连接 | `turn.started` | 是 | `sessionId`、`turn` |
 | `item/started` | 同上 | `user.message`；`step.started`（助手消息条目开始） | 是 | `sessionId`、`turnId`、`item` |
@@ -459,13 +462,14 @@ Host 在收尾完成之前被结束（崩溃、被强行结束、超过平台的
 - 这些通知由 `sessions` 经 `ctx.rpc` 直接发出。v0.1 里 `sessions` 不发进程内事件：没有别的 Host 插件消费会话的变化。
 - 带 `seq` 的通知，`seq` 是它对应的那条事件的序号：应用这条通知之后，内容对应到第几条事件。
 - 每个条目恰好有一条 `item/started` 和一条 `item/completed`。用户消息一出现就是完整的，两条通知紧挨着发出，带同一个 `seq` 和同一份内容。
-- `item/delta` 的 `delta` 是下面三种之一，结构与[流事件](models.md#请求入口)里的同名事件相同：
+- `item/delta` 的 `delta` 是下面四种之一，结构与[流事件](models.md#请求入口)对应：
 
 | `delta.type` | 字段 | GUI 怎么折叠 |
 |---|---|---|
 | `text.delta` | `index`、`text` | 把 `text` 追加到第 `index` 个块的末尾；块还不存在时新建一个正文块 |
 | `thinking.delta` | `index`、`text` | 同上，新建的是思考块 |
 | `block.end` | `index`、`block` | 用 `block` 整个替换第 `index` 个块。这个块此后不再有增量 |
+| `retrying` | `attempt`、`maxAttempts`、`delayMs`、`retryAt`、`errorCode` | 记录当前瞬时错误自动重试的倒计时状态；收到后续内容块或 `item/completed` 时自动清除 |
 
 - `block.end` 带完整的块，包括思考块的 `durationMs`。所以 GUI 不需要猜一个块是否还在接收：块收到 `block.end` 之前在接收，之后就是结束了。被服务端隐去的思考块没有增量，只有 `block.end`。
 - 不同块的增量可能交错到达，按 `index` 归并，不假设顺序。
@@ -547,13 +551,13 @@ GUI 一侧因此只需要两条规则：从发出 `session/subscribe` 到收到�
 
 | 部分 | 内容 | 记录在哪 |
 |---|---|---|
-| 模板 | 固定的基础说明，以及日期、操作系统、工程三处占位 | `sessions` 插件的源码，按版本号索引；`step.started` 的 `promptVersion` |
+| 模板 | 固定的基础说明，以及日期、操作系统、项目三处占位 | `sessions` 插件的源码，按版本号索引；`step.started` 的 `promptVersion` |
 | 日期 | Host 所在时区的当天，`YYYY-MM-DD` | `step.started` 的 `date` |
 | 操作系统 | 名称与版本。桌面上是 Node 的 `os.version()` 加 `os.release()` | `step.started` 的 `os` |
-| 工程 | 会话所属工程的名称与路径 | `step.started` 的 `project` |
+| 项目 | 会话所属项目的名称与路径 | `step.started` 的 `project` |
 
-- 会话不属于工程，或它的工程已被移除时，`project` 为 `null`，渲染出的提示词里没有工程一段。工程被移除之后的请求因此不再带工程信息。
-- 工程改名、重新定位之后，下一次请求用新的名称和路径；以前的请求里记录的仍是当时的值。
+- 会话不属于项目，或它的项目已被移除时，`project` 为 `null`，渲染出的提示词里没有项目一段。项目被移除之后的请求因此不再带项目信息。
+- 项目改名、重新定位之后，下一次请求用新的名称和路径；以前的请求里记录的仍是当时的值。
 - 模板只增不改：改动提示词就是新增一个版本号更大的模板，旧模板留在源码里，这样旧事件永远能重建。首个公开版本之前可以直接改模板并要求删库重建，与[迁移](storage.md#迁移)的规则相同。
 - 模板的文字在 [`sessions` 的 README](../../plugins/host/sessions/README.md#模型可见内容) 和源码里。
 
@@ -622,7 +626,7 @@ GUI 一侧因此只需要两条规则：从发出 `session/subscribe` 到收到�
 
 `session/create` 的参数是 `projectId`（可为 `null`）、`modelId`、`reasoning`，返回 `{ session }`。
 
-- 校验：`projectId` 不为 `null` 时必须是在册的工程，否则返回 `project.not_found`；`modelId` 指的模型不存在时返回 `model.not_found`。这两个是别的域的错误码，含义和 `details` 与所属插件定义的相同（[错误](protocol.md#错误)）。`reasoning` 既不是 `off` 也不在该模型的 `reasoningLevels` 里，是调用方的错误，返回 `-32602`，`data.issues` 指向 `reasoning`。
+- 校验：`projectId` 不为 `null` 时必须是在册的项目，否则返回 `project.not_found`；`modelId` 指的模型不存在时返回 `model.not_found`。这两个是别的域的错误码，含义和 `details` 与所属插件定义的相同（[错误](protocol.md#错误)）。`reasoning` 既不是 `off` 也不在该模型的 `reasoningLevels` 里，是调用方的错误，返回 `-32602`，`data.issues` 指向 `reasoning`。
 - 一个事务里追加 `session.created`、插入摘要，然后发 `session/updated`。
 - 没有轮次的会话是合法的状态：标题为空串，`lastTurn` 为 `null`。它出现在 GUI 先建会话、第一条消息却没发出去的时候（[composer 的发送过程](../../plugins/desktop/composer/README.md#发送)）。Host 不清理这样的会话。
 
@@ -642,17 +646,17 @@ GUI 一侧因此只需要两条规则：从发出 `session/subscribe` 到收到�
 
 创建和切换时的校验只保证当时可用。之后模型被删除，或它的思考档位被改掉，会话记录的选择不变；下一次 `turn/start`、`turn/retry` 返回 `turn.model_unavailable` 或 `turn.reasoning_unsupported`，直到用 `session/setModel` 重新选择。
 
-## 工程被移除
+## 项目被移除
 
-移除工程只取消登记：`sessions` 不改写任何会话事件，也不改写摘要表。
+移除项目只取消登记：`sessions` 不改写任何会话事件，也不改写摘要表。
 
-- `projects` 在移除提交之后用 `ctx.parallel` 发出进程内事件 `projects/removed`（[事件](plugins.md#事件)）。`sessions` 的监听者是同步的：为记录的工程 ID 等于它的每个会话发一次 `session/updated`，这些通知因此先于 `project/remove` 的响应到达 GUI。通知的内容：摘要的 `projectId` 变为 `null`，`removedProject` 带上工程的 ID 和移除前的名称、路径。GUI 据此把这些会话移到“会话”分组，并在标题栏显示旧路径和“已移除”。
-- 会话的 `session/updated` 与工程的 `project/removed` 是两条通知，GUI 各处理一次。`removedProject.id` 让 GUI 能把两者合成一次变化：`removedProject.id` 指的工程还在 GUI 的工程列表里时，这个会话仍按属于它来显示；工程从列表里消失的那一次更新里，会话才离开它。做法在[桌面 `sessions`](../../plugins/desktop/sessions/README.md#会话列表)。
-- 同一个监听者删除该工程“新会话”位置的草稿。监听者失败不影响已经提交的移除，只记一条 `error` 日志；漏掉的草稿由启动时的清理补上（[草稿](#草稿)）。
-- 运行中的轮次不受影响：它的 `step.started` 已经记下了当时的工程快照。
-- 之后的每一次模型请求，`step.started` 的 `project` 为 `null`，系统提示词不再带工程信息。
-- 再次添加同一个文件夹得到新的工程 ID。原来的会话记录的是旧 ID，仍然是“工程已被移除”，不回到新工程名下。
-- 移除不需要跨插件的事务：`projects` 把工程标为已移除就完成了，`sessions` 的两个字段是读出时算的。中途崩溃不会留下不一致。
+- `projects` 在移除提交之后用 `ctx.parallel` 发出进程内事件 `projects/removed`（[事件](plugins.md#事件)）。`sessions` 的监听者是同步的：为记录的项目 ID 等于它的每个会话发一次 `session/updated`，这些通知因此先于 `project/remove` 的响应到达 GUI。通知的内容：摘要的 `projectId` 变为 `null`，`removedProject` 带上项目的 ID 和移除前的名称、路径。GUI 据此把这些会话移到“会话”分组，并在标题栏显示旧路径和“已移除”。
+- 会话的 `session/updated` 与项目的 `project/removed` 是两条通知，GUI 各处理一次。`removedProject.id` 让 GUI 能把两者合成一次变化：`removedProject.id` 指的项目还在 GUI 的项目列表里时，这个会话仍按属于它来显示；项目从列表里消失的那一次更新里，会话才离开它。做法在[桌面 `sessions`](../../plugins/desktop/sessions/README.md#会话列表)。
+- 同一个监听者删除该项目“新会话”位置的草稿。监听者失败不影响已经提交的移除，只记一条 `error` 日志；漏掉的草稿由启动时的清理补上（[草稿](#草稿)）。
+- 运行中的轮次不受影响：它的 `step.started` 已经记下了当时的项目快照。
+- 之后的每一次模型请求，`step.started` 的 `project` 为 `null`，系统提示词不再带项目信息。
+- 再次添加同一个文件夹得到新的项目 ID。原来的会话记录的是旧 ID，仍然是“项目已被移除”，不回到新项目名下。
+- 移除不需要跨插件的事务：`projects` 把项目标为已移除就完成了，`sessions` 的两个字段是读出时算的。中途崩溃不会留下不一致。
 
 ## 删除
 
@@ -677,7 +681,7 @@ GUI 一侧因此只需要两条规则：从发出 `session/subscribe` 到收到�
 // 示意；精确类型在 @sokami/host-sessions/protocol
 type DraftTarget =
   | { kind: "session"; sessionId: SessionId }
-  | { kind: "new"; projectId: ProjectId | null };   // “新会话”位置：每个工程一份，不使用工程一份
+  | { kind: "new"; projectId: ProjectId | null };   // “新会话”位置：每个项目一份，不使用项目一份
 ```
 
 | 方法 | 参数 | 返回 | 语义 |
@@ -685,12 +689,12 @@ type DraftTarget =
 | `draft/get` | `target` | `{ text }` | 这个位置的草稿；没有时 `text` 是空串 |
 | `draft/set` | `target`、`text` | `{}` | 把这个位置的草稿设成 `text`，原样保存，不去空白；`text` 是空串时删除这份草稿 |
 
-- 校验：会话位置的会话不存在返回 `session.not_found`；“新会话”位置的 `projectId` 不为 `null` 时必须是在册的工程，否则返回 `project.not_found`。
+- 校验：会话位置的会话不存在返回 `session.not_found`；“新会话”位置的 `projectId` 不为 `null` 时必须是在册的项目，否则返回 `project.not_found`。
 - 并发：最后写入的生效。`draft/set` 不带修订号，没有通知；另一个窗口要到自己下一次 `draft/get` 才看到。GUI 对同一个位置的写入自己串行发出。
 - Host 不在发送时清草稿：发送被接受后由 GUI 调用 `draft/set` 传空串（[composer 的草稿](../../plugins/desktop/composer/README.md#草稿)）。
 - Host 自己只在一处写草稿：以 `before` [分叉](#分叉)时，在分叉的事务里把那条消息的文本存成新会话的草稿。GUI 打开新会话时照常经 `draft/get` 取到它。
-- 清理：删除会话时，它的草稿在删除事务里一并删除；工程被移除时，该工程“新会话”位置的草稿被删除。不使用工程的“新会话”位置的草稿不会被自动清理。
-- 工程的移除和草稿的清理不在一个事务里。`sessions` 启动时删除工程已不在册的“新会话”草稿，补上 Host 在两步之间被结束时漏掉的清理。
+- 清理：删除会话时，它的草稿在删除事务里一并删除；项目被移除时，该项目“新会话”位置的草稿被删除。不使用项目的“新会话”位置的草稿不会被自动清理。
+- 项目的移除和草稿的清理不在一个事务里。`sessions` 启动时删除项目已不在册的“新会话”草稿，补上 Host 在两步之间被结束时漏掉的清理。
 
 ## v0.2 起
 
@@ -701,7 +705,7 @@ v0.2 加入工具和 Agent 循环，届时写成规格。这里只列原则，�
 - 拦截点：v0.2 没有拦截事件。工具执行之前的确认是一次服务调用，不是事件；别的拦截点等出现第一个使用者时再加。见同一份提案。
 - 停止：v0.2 仍然只有一个动作，停止整个轮次，包括正在执行的工具；队列里的消息逐条移除。父会话与子会话组成的树怎样停止，见[子 Agent](../../.agents/notes/proposed/feature/2026-11-16-subagents.md) 的提案。见同一份提案。
 - 确认：需要用户同意的操作在执行之前生成一个确认请求。它是全局对象：所有窗口看到同一个请求，第一个回答生效（[确认请求](protocol.md#确认请求v02-起)）。会话增加一个确认方式（“需要时询问”“不询问”），属于会话摘要，变化记成事件。见[确认与权限](../../.agents/notes/proposed/feature/2026-11-16-approvals-and-permissions.md)。
-- 上下文：系统提示词只随模板版本变；工程规则与环境信息作为上下文消息进入历史，变了在末尾追加，工具说明经工具声明进入请求。历史超过模型容量时压缩：压缩是事件，原始会话事件保留，之后的请求从摘要加保留的部分折叠。见[上下文与压缩](../../.agents/notes/proposed/feature/2026-11-16-context-and-compaction.md)。
+- 上下文：系统提示词只随模板版本变；项目规则与环境信息作为上下文消息进入历史，变了在末尾追加，工具说明经工具声明进入请求。历史超过模型容量时压缩：压缩是事件，原始会话事件保留，之后的请求从摘要加保留的部分折叠。见[上下文与压缩](../../.agents/notes/proposed/feature/2026-11-16-context-and-compaction.md)。
 - 自动重试：对明确的瞬时错误做有限次、界面可见的重试，记录在会话事件里。
 - 分叉：仍然只复制会话事件。会话有了工具之后，文件不随分叉复制，两个会话面对同一个文件夹；变更记录与撤销怎样对待分叉出来的会话，在 v0.2 的规格里定。
 

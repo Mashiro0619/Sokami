@@ -26,8 +26,10 @@ export type ForkState =
 /** What the interface remembers about one session, for this run only. */
 export interface SessionViewState {
   readonly scroll: ScrollState | null;
-  /** The expanded thinking blocks: item id, a colon, the block's index. */
+  /** The thinking blocks the user explicitly expanded: item id, a colon, the block's index. */
   readonly thinking: readonly string[];
+  /** The thinking blocks the user explicitly collapsed (overriding preview or expanded mode). */
+  readonly thinkingClosed: readonly string[];
   /** The long user messages shown in full. */
   readonly userMessages: readonly ItemId[];
   /** The turns whose row of retried turns is expanded. */
@@ -48,6 +50,7 @@ export interface ConversationViewState {
 export const EMPTY_SESSION: SessionViewState = {
   scroll: null,
   thinking: [],
+  thinkingClosed: [],
   userMessages: [],
   superseded: [],
   details: {},
@@ -104,8 +107,12 @@ export function createConversationViewStore() {
         ),
       setThinkingOpen: (state, sessionId: SessionId, itemId: ItemId, index: number, open: boolean) =>
         withSession(state, sessionId, (session) => {
-          const thinking = toggled(session.thinking, thinkingKey(itemId, index), open);
-          return thinking === session.thinking ? session : { ...session, thinking };
+          const key = thinkingKey(itemId, index);
+          const thinking = toggled(session.thinking, key, open);
+          const thinkingClosed = toggled(session.thinkingClosed, key, !open);
+          return thinking === session.thinking && thinkingClosed === session.thinkingClosed
+            ? session
+            : { ...session, thinking, thinkingClosed };
         }),
       setUserMessageOpen: (state, sessionId: SessionId, itemId: ItemId, open: boolean) =>
         withSession(state, sessionId, (session) => {

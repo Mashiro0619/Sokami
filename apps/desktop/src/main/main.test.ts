@@ -1,12 +1,30 @@
 // Tests for the pure parts of the main process: data root, window state, origins, assets, permissions, IPC rules.
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { DataDirNotAbsoluteError, resolveDataPaths } from "./data-root.ts";
-import { checkArgs, isTrustedSender } from "./ipc.ts";
+import {
+  BootstrapInvalidError,
+  completePendingLocalState,
+  HomeDirNotAbsoluteError,
+  isFullAbsolutePath,
+  normalizeHomePath,
+  readBootstrap,
+  resolveDataPaths,
+  runtimeDirForHome,
+  runtimeHash,
+  writeBootstrap,
+} from "./data-root.ts";
+import {
+  HOME_CHANGE_CONFIRM_BUTTON,
+  homeChangeConfirmOptions,
+  inspectTargetHome,
+  migrateHomeDirectory,
+  switchHomeDirectory,
+} from "./home-migration.ts";
+import { checkArgs, isTrustedSender, registerIpc } from "./ipc.ts";
 import { readProfilePatch } from "./profile-patch.ts";
 import { APP_ORIGIN, allowPermission, isOwnOrigin, originOf, resolveAsset, serveAsset } from "./security.ts";
 import { strings, text } from "./strings.ts";
@@ -21,29 +39,192 @@ const silentLog = { info() {}, warn() {}, error() {}, close() {} };
 
 // Data root
 
-test("without SOKAMI_DATA_DIR the root is <appData>/Sokami", () => {
-  const paths = resolveDataPaths({}, "C:\\Users\\u\\AppData\\Roaming");
-  assert.equal(paths.root, join("C:\\Users\\u\\AppData\\Roaming", "Sokami"));
+test("without SOKAMI_HOME or bootstrap.json the root is <homeDir>/.sokami with separated runtime", () => {
+  const localAppData = scratch();
+  const { paths, pendingLocalStateFrom } = resolveDataPaths({
+    env: {},
+    homeDir: "C:\\Users\\u",
+    appData: "C:\\Users\\u\\AppData\\Roaming",
+    localAppData,
+    platform: "win32",
+  });
+  const expectedRoot = join("C:\\Users\\u", ".sokami");
+  assert.equal(paths.root, expectedRoot);
+  assert.equal(paths.source, "default");
+  assert.equal(paths.data, join(expectedRoot, "data"));
+  assert.equal(paths.credentials, join(expectedRoot, "credentials"));
+  assert.equal(paths.logs, join(expectedRoot, "logs"));
+  assert.equal(paths.profilePatch, join(expectedRoot, "profile.patch.json"));
+  assert.equal(paths.windowState, join(expectedRoot, "window-state.json"));
+  assert.equal(paths.electron, runtimeDirForHome(join(localAppData, "Sokami", "runtime"), expectedRoot, "win32"));
+  assert.equal(pendingLocalStateFrom, undefined);
 });
 
-test("SOKAMI_DATA_DIR replaces the root and every path hangs under it", () => {
-  const paths = resolveDataPaths({ SOKAMI_DATA_DIR: "F:\\dev\\a" }, "C:\\appdata");
-  assert.deepEqual(paths, {
-    root: "F:\\dev\\a",
-    data: join("F:\\dev\\a", "data"),
-    credentials: join("F:\\dev\\a", "credentials"),
-    logs: join("F:\\dev\\a", "logs"),
-    electron: join("F:\\dev\\a", "electron"),
-    profilePatch: join("F:\\dev\\a", "profile.patch.json"),
-    windowState: join("F:\\dev\\a", "window-state.json"),
+test("SOKAMI_HOME overrides bootstrap.json and separates its Electron runtime by path hash", () => {
+  const localAppData = scratch();
+  writeBootstrap(join(localAppData, "Sokami", "bootstrap.json"), { home: "D:\\CustomHome" });
+  const { paths } = resolveDataPaths({
+    env: { SOKAMI_HOME: "F:\\dev\\a" },
+    homeDir: "C:\\Users\\u",
+    appData: "C:\\appdata",
+    localAppData,
+    platform: "win32",
+  });
+  assert.equal(paths.root, "F:\\dev\\a");
+  assert.equal(paths.source, "env");
+  assert.equal(paths.data, join("F:\\dev\\a", "data"));
+  assert.equal(paths.electron, runtimeDirForHome(join(localAppData, "Sokami", "runtime"), "F:\\dev\\a", "win32"));
+});
+
+test("bootstrap.json selects a custom home when SOKAMI_HOME is unset and fails loudly when invalid", () => {
+  const localAppData = scratch();
+  const bootstrapPath = join(localAppData, "Sokami", "bootstrap.json");
+  writeBootstrap(bootstrapPath, { home: "D:\\SokamiData", pendingLocalStateFrom: "C:\\old\\runtime" });
+  const { paths, pendingLocalStateFrom } = resolveDataPaths({
+    env: {},
+    homeDir: "C:\\Users\\u",
+    appData: "C:\\appdata",
+    localAppData,
+    platform: "win32",
+  });
+  assert.equal(paths.root, "D:\\SokamiData");
+  assert.equal(paths.source, "custom");
+  assert.equal(pendingLocalStateFrom, "C:\\old\\runtime");
+
+  writeFileSync(bootstrapPath, JSON.stringify({ home: "relative\\path" }));
+  assert.throws(
+    () =>
+      resolveDataPaths({
+        env: {},
+        homeDir: "C:\\Users\\u",
+        appData: "C:\\appdata",
+        localAppData,
+        platform: "win32",
+      }),
+    (error) => error instanceof BootstrapInvalidError,
+  );
+});
+
+test("a relative SOKAMI_HOME is rejected with its value", () => {
+  assert.throws(
+    () =>
+      resolveDataPaths({
+        env: { SOKAMI_HOME: "dev\\a" },
+        homeDir: "C:\\Users\\u",
+        appData: "C:\\appdata",
+        localAppData: scratch(),
+      }),
+    (error) => error instanceof HomeDirNotAbsoluteError && error.value === "dev\\a",
+  );
+});
+
+test("runtimeHash normalizes Windows casing and trailing slashes", () => {
+  assert.equal(normalizeHomePath("D:\\Sokami\\Data\\", "win32"), "d:\\sokami\\data");
+  assert.equal(runtimeHash("D:\\Sokami\\Data", "win32"), runtimeHash("d:\\sokami\\data\\", "win32"));
+});
+
+test("inspectTargetHome rejects self, subpath, ancestor, and files; classifies empty vs existing data", () => {
+  const base = scratch();
+  const current = join(base, "current");
+  const child = join(current, "sub");
+  const emptyDir = join(base, "empty");
+  const existingDb = join(base, "existing");
+  const nonEmpty = join(base, "other");
+  const aFile = join(base, "file.txt");
+  mkdirSync(child, { recursive: true });
+  mkdirSync(emptyDir, { recursive: true });
+  mkdirSync(join(existingDb, "data"), { recursive: true });
+  writeFileSync(join(existingDb, "data", "sokami.db"), "sqlite");
+  mkdirSync(nonEmpty, { recursive: true });
+  writeFileSync(join(nonEmpty, "readme.txt"), "hello");
+  writeFileSync(aFile, "x");
+
+  assert.deepEqual(inspectTargetHome(current, "relative"), { ok: false, reason: "not_absolute" });
+  assert.deepEqual(inspectTargetHome(current, current), { ok: false, reason: "same_as_current" });
+  assert.deepEqual(inspectTargetHome(current, child), { ok: false, reason: "inside_current" });
+  assert.deepEqual(inspectTargetHome(current, base), { ok: false, reason: "contains_current" });
+  assert.deepEqual(inspectTargetHome(current, aFile), { ok: false, reason: "not_directory" });
+  assert.deepEqual(inspectTargetHome(current, emptyDir), {
+    ok: true,
+    target: emptyDir,
+    state: "empty",
+    recommendedMode: "migrate",
+  });
+  assert.deepEqual(inspectTargetHome(current, existingDb), {
+    ok: true,
+    target: existingDb,
+    state: "has_sokami_data",
+    recommendedMode: "switch",
+  });
+  assert.deepEqual(inspectTargetHome(current, nonEmpty), {
+    ok: true,
+    target: nonEmpty,
+    state: "non_empty",
+    recommendedMode: "switch",
   });
 });
 
-test("a relative SOKAMI_DATA_DIR is rejected with its value", () => {
-  assert.throws(
-    () => resolveDataPaths({ SOKAMI_DATA_DIR: "dev\\a" }, "C:\\appdata"),
-    (error) => error instanceof DataDirNotAbsoluteError && error.value === "dev\\a",
+test("migrateHomeDirectory copies business data, syncs Local State, and completes handoff on next start", async () => {
+  const base = scratch();
+  const sourceHome = join(base, "old-home");
+  const targetHome = join(base, "new-home");
+  const localAppData = join(base, "local");
+  const runtimeRoot = join(localAppData, "Sokami", "runtime");
+  const sourceElectron = runtimeDirForHome(runtimeRoot, sourceHome);
+  const targetElectron = runtimeDirForHome(runtimeRoot, targetHome);
+  const bootstrapPath = join(localAppData, "Sokami", "bootstrap.json");
+
+  mkdirSync(join(sourceHome, "data"), { recursive: true });
+  mkdirSync(join(sourceHome, "credentials", "models"), { recursive: true });
+  mkdirSync(sourceElectron, { recursive: true });
+  mkdirSync(targetHome, { recursive: true });
+  writeFileSync(join(sourceHome, "data", "sokami.db"), "db-bytes-123");
+  writeFileSync(join(sourceHome, "credentials", "models", "crd_1"), "cipher-bytes");
+  writeFileSync(join(sourceHome, "window-state.json"), "{}");
+
+  await migrateHomeDirectory({
+    sourceHome,
+    targetHome,
+    sourceElectron,
+    targetElectron,
+    bootstrapPath,
+  });
+
+  assert.equal(readFileSync(join(targetHome, "data", "sokami.db"), "utf8"), "db-bytes-123");
+  assert.equal(readFileSync(join(targetHome, "credentials", "models", "crd_1"), "utf8"), "cipher-bytes");
+  assert.deepEqual(readBootstrap(bootstrapPath), {
+    home: targetHome,
+    pendingLocalStateFrom: sourceElectron,
+  });
+
+  // Simulate Chromium flushing Local State during app.quit(), then relaunch calling completePendingLocalState.
+  writeFileSync(join(sourceElectron, "Local State"), '{"os_crypt":{"encrypted_key":"abc"}}');
+  const resolved = resolveDataPaths({
+    env: {},
+    homeDir: base,
+    appData: base,
+    localAppData,
+  });
+  assert.equal(resolved.paths.root, targetHome);
+  assert.equal(resolved.pendingLocalStateFrom, sourceElectron);
+  completePendingLocalState(resolved.paths, resolved.pendingLocalStateFrom);
+  assert.equal(
+    readFileSync(join(resolved.paths.electron, "Local State"), "utf8"),
+    '{"os_crypt":{"encrypted_key":"abc"}}',
   );
+  assert.deepEqual(readBootstrap(bootstrapPath), { home: targetHome });
+});
+
+test("switchHomeDirectory points bootstrap.json directly to existing directory without overwriting", () => {
+  const base = scratch();
+  const sourceHome = join(base, "old-home");
+  const targetHome = join(base, "existing-home");
+  const bootstrapPath = join(base, "local", "Sokami", "bootstrap.json");
+  mkdirSync(join(targetHome, "data"), { recursive: true });
+  writeFileSync(join(targetHome, "data", "sokami.db"), "keep-me");
+  switchHomeDirectory({ sourceHome, targetHome, bootstrapPath });
+  assert.deepEqual(readBootstrap(bootstrapPath), { home: targetHome });
+  assert.equal(readFileSync(join(targetHome, "data", "sokami.db"), "utf8"), "keep-me");
 });
 
 // window-state.json
@@ -336,10 +517,17 @@ test("setTitleBarOverlay takes exactly two #rrggbb colours", () => {
   assert.equal(accepts(channel, { color: "#111111", symbolColor: "#ededed", height: 400 }), false);
 });
 
-test("openFolder and remember take their enumerations only", () => {
+test("openFolder, storage channels, and remember take their schemas only", () => {
+  assert.equal(accepts("sokami:shell:open-folder", "root"), true);
   assert.equal(accepts("sokami:shell:open-folder", "data"), true);
   assert.equal(accepts("sokami:shell:open-folder", "logs"), true);
   assert.equal(accepts("sokami:shell:open-folder", "C:\\Windows"), false);
+  assert.equal(accepts("sokami:storage:inspect-target", "D:\\Sokami"), true);
+  assert.equal(accepts("sokami:storage:inspect-target", "relative"), false);
+  assert.equal(accepts("sokami:storage:change-home", { target: "D:\\Sokami", mode: "migrate" }), true);
+  assert.equal(accepts("sokami:storage:change-home", { target: "D:\\Sokami", mode: "switch", removeOld: false }), true);
+  assert.equal(accepts("sokami:storage:change-home", { target: "relative", mode: "migrate" }), false);
+  assert.equal(accepts("sokami:storage:change-home", { target: "D:\\Sokami", mode: "copy" }), false);
   assert.equal(accepts("sokami:theme:remember", "dark"), true);
   assert.equal(accepts("sokami:theme:remember", "system"), false);
 });
@@ -424,8 +612,8 @@ test("window options carry the security baseline and the two boot arguments", ()
     icon: "C:\\app\\build\\icon.ico",
   });
   assert.equal(options.show, false);
-  assert.equal(options.backgroundColor, "#111111");
-  assert.deepEqual(options.titleBarOverlay, { color: "#111111", symbolColor: "#ededed", height: 40 });
+  assert.equal(options.backgroundColor, "#0c0c0d");
+  assert.deepEqual(options.titleBarOverlay, { color: "#0c0c0d", symbolColor: "#ededef", height: 40 });
   assert.deepEqual(options.webPreferences, {
     sandbox: true,
     contextIsolation: true,
@@ -455,8 +643,151 @@ test("the packaged menu has the seven edit accelerators and no developer items",
 
 test("dialog text fills its parameters", () => {
   assert.equal(
-    text("error.dataDirNotAbsolute", { value: "a\\b" }),
-    strings["error.dataDirNotAbsolute"].replace("{value}", "a\\b"),
+    text("error.homeNotAbsolute", { value: "a\\b" }),
+    strings["error.homeNotAbsolute"].replace("{value}", "a\\b"),
   );
   assert.equal(text("renderer.gone"), "界面进程已停止。");
+});
+
+test("isFullAbsolutePath and inspectTargetHome reject Windows drive-relative paths and ..prefix subpaths", () => {
+  assert.equal(isFullAbsolutePath("\\foo\\bar", "win32"), false);
+  assert.equal(isFullAbsolutePath("/foo/bar", "win32"), false);
+  assert.equal(isFullAbsolutePath("C:foo", "win32"), false);
+  assert.equal(isFullAbsolutePath("C:\\foo", "win32"), true);
+  assert.equal(isFullAbsolutePath("\\\\server\\share\\dir", "win32"), true);
+  assert.equal(isFullAbsolutePath("/foo/bar", "linux"), true);
+
+  const base = scratch();
+  const current = join(base, "current");
+  const dotdotChild = join(current, "..bar");
+  mkdirSync(dotdotChild, { recursive: true });
+  assert.deepEqual(inspectTargetHome(current, dotdotChild), { ok: false, reason: "inside_current" });
+  assert.deepEqual(inspectTargetHome(current, "\\drive-relative", "win32"), { ok: false, reason: "not_absolute" });
+});
+
+test("failed migrateHomeDirectory cleans up staging directory and leaves target directory untouched", async () => {
+  const base = scratch();
+  const sourceHome = join(base, "missing-source");
+  const targetHome = join(base, "empty-target");
+  const bootstrapPath = join(base, "local", "Sokami", "bootstrap.json");
+  mkdirSync(targetHome, { recursive: true });
+
+  await assert.rejects(
+    migrateHomeDirectory({
+      sourceHome,
+      targetHome,
+      sourceElectron: join(base, "e-src"),
+      targetElectron: join(base, "e-dst"),
+      bootstrapPath,
+    }),
+  );
+
+  // Target directory remains completely empty and no leftover .sokami-migrating-* staging folder exists.
+  assert.deepEqual(readdirSync(targetHome), []);
+  assert.equal(
+    readdirSync(base).some((name) => name.startsWith(".sokami-migrating-")),
+    false,
+  );
+  assert.equal(existsSync(bootstrapPath), false);
+});
+
+test("homeChangeConfirmOptions always defaults to cancel, shows source/target paths, and warns on removeOld", () => {
+  const migrateKeep = homeChangeConfirmOptions({
+    sourceHome: "C:\\Users\\u\\.sokami",
+    targetHome: "D:\\SokamiData",
+    mode: "migrate",
+    removeOld: false,
+  });
+  assert.equal(migrateKeep.type, "question");
+  assert.equal(migrateKeep.defaultId, 0);
+  assert.equal(migrateKeep.cancelId, 0);
+  assert.equal(HOME_CHANGE_CONFIRM_BUTTON, 1);
+  assert.ok(migrateKeep.detail.includes("C:\\Users\\u\\.sokami"));
+  assert.ok(migrateKeep.detail.includes("D:\\SokamiData"));
+
+  const migrateDelete = homeChangeConfirmOptions({
+    sourceHome: "C:\\Users\\u\\.sokami",
+    targetHome: "D:\\SokamiData",
+    mode: "migrate",
+    removeOld: true,
+  });
+  assert.equal(migrateDelete.type, "warning");
+  assert.equal(migrateDelete.defaultId, 0);
+  assert.equal(migrateDelete.cancelId, 0);
+  assert.match(migrateDelete.detail, /永久删除/);
+  assert.match(migrateDelete.buttons[HOME_CHANGE_CONFIRM_BUTTON], /删除/);
+
+  const switchOnly = homeChangeConfirmOptions({
+    sourceHome: "C:\\Users\\u\\.sokami",
+    targetHome: "D:\\Existing",
+    mode: "switch",
+    removeOld: true,
+  });
+  assert.equal(switchOnly.type, "question");
+  assert.equal(switchOnly.defaultId, 0);
+  assert.ok(switchOnly.detail.includes("D:\\Existing"));
+});
+
+test("registerIpc forwards the calling window to storage.changeHome and returns its boolean outcome", async () => {
+  const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
+  const fakeWindow = { id: "win-1" } as unknown as Electron.BrowserWindow;
+  const received: { options: unknown; window: unknown }[] = [];
+
+  registerIpc({
+    ipcMain: {
+      handle: (channel, listener) => {
+        handlers.set(channel, listener as (event: unknown, ...args: unknown[]) => unknown);
+      },
+    },
+    dialog: {
+      showOpenDialog: async () => ({ canceled: true, filePaths: [] }),
+    },
+    shell: {
+      openExternal: async () => {},
+      showItemInFolder: () => {},
+      openPath: async () => "",
+    },
+    nativeTheme: { shouldUseDarkColors: false },
+    log: silentLog,
+    origins: [APP_ORIGIN],
+    windowOf: () => fakeWindow,
+    desktopPatch: {},
+    patchReadable: true,
+    host: {
+      status: () => ({ state: "running" }),
+      restart: async () => {},
+      forceRestart: async () => {},
+      connect: () => {},
+    },
+    rememberTheme: () => {},
+    paths: {
+      root: "C:\\Users\\u\\.sokami",
+      data: "C:\\Users\\u\\.sokami\\data",
+      logs: "C:\\Users\\u\\.sokami\\logs",
+      source: "default",
+    },
+    storage: {
+      inspectTarget: () => ({ ok: true, target: "D:\\Sokami", state: "empty", recommendedMode: "migrate" }),
+      changeHome: async (options, win) => {
+        received.push({ options, window: win });
+        return false;
+      },
+    },
+  });
+
+  const handler = handlers.get("sokami:storage:change-home");
+  assert.ok(handler !== undefined);
+  const frame = { processId: 1, routingId: 1, url: "sokami://app/index.html" };
+  const result = await handler(
+    { senderFrame: frame, sender: { mainFrame: frame } },
+    {
+      target: "D:\\Sokami",
+      mode: "migrate",
+      removeOld: true,
+    },
+  );
+  assert.equal(result, false);
+  assert.deepEqual(received, [
+    { options: { target: "D:\\Sokami", mode: "migrate", removeOld: true }, window: fakeWindow },
+  ]);
 });

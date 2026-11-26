@@ -4,9 +4,12 @@ import type { ModelId, ModelProviderId } from "@sokami/contracts";
 import type { Target } from "@sokami/desktop-sessions";
 import type {
   CheckResult,
+  ExportedModelsConfig,
+  ImportModelsResult,
   Model,
   ModelInput,
   ModelPatch,
+  ModelProtocol,
   ModelProvider,
   ModelProviderDraft,
   ModelProviderInput,
@@ -57,8 +60,13 @@ export interface ModelsClient {
   deleteProvider(id: ModelProviderId): Promise<void>;
   /** A failed connection is a result, not a rejection. Aborting `signal` cancels the request and rejects. */
   checkProvider(draft: ModelProviderDraft, signal: AbortSignal): Promise<CheckResult>;
+  /** Tests one saved model with a minimal request. A model failure is a result; aborting `signal` rejects. */
+  checkModel(id: ModelId, signal: AbortSignal, protocol?: ModelProtocol): Promise<CheckResult>;
   listRemoteModels(draft: ModelProviderDraft, signal: AbortSignal): Promise<RemoteModelsResult>;
+  revealApiKey(id: ModelProviderId): Promise<string | null>;
   createModel(input: ModelInput): Promise<Model>;
   updateModel(id: ModelId, revision: string, patch: ModelPatch): Promise<Model>;
   deleteModel(id: ModelId): Promise<void>;
+  exportConfig(): Promise<ExportedModelsConfig>;
+  importConfig(config: ExportedModelsConfig): Promise<ImportModelsResult>;
 }

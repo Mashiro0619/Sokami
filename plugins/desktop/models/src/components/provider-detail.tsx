@@ -1,5 +1,6 @@
 // The page of one model provider, saved or being added: the connection, its models, and its removal.
 
+import type { ModelId } from "@sokami/contracts";
 import type { Translate } from "@sokami/desktop-i18n";
 import type { ModelProvider } from "@sokami/host-models/protocol";
 import { Button } from "@sokami/ui-desktop/components/button";
@@ -7,7 +8,7 @@ import { Card } from "@sokami/ui-desktop/components/card";
 import { ArrowLeft } from "lucide-react";
 import type { PageHandlers } from "../entries.ts";
 import { isDirty } from "../form.ts";
-import { type FormState, type FormTarget, focusKey } from "../view-store.ts";
+import { type FormState, type FormTarget, focusKey, type ModelCheckState } from "../view-store.ts";
 import { ConnectionForm } from "./connection-form.tsx";
 import { ModelList } from "./model-list.tsx";
 import { NoticeAlert } from "./notice.tsx";
@@ -19,13 +20,14 @@ export interface ProviderDetailProps {
   entry: FormState;
   /** The provider as the mirror has it now; `undefined` while adding one, and once it is gone. */
   provider: ModelProvider | undefined;
+  modelChecks: Readonly<Partial<Record<ModelId, ModelCheckState>>>;
   connected: boolean;
   t: Translate;
   handlers: PageHandlers;
 }
 
 /** The sections below the connection exist once the provider is saved, and go when it is removed elsewhere. */
-export function ProviderDetail({ target, entry, provider, connected, t, handlers }: ProviderDetailProps) {
+export function ProviderDetail({ target, entry, provider, modelChecks, connected, t, handlers }: ProviderDetailProps) {
   const title = target === "new" ? t("models.detail.newTitle") : (provider?.name ?? entry.base?.name ?? "");
   const saved = entry.removed ? undefined : provider;
   const reason = connected ? null : t("models.common.disconnected");
@@ -78,6 +80,7 @@ export function ProviderDetail({ target, entry, provider, connected, t, handlers
             provider={saved}
             dirty={entry.base !== null && isDirty(entry.form, entry.base)}
             connected={connected}
+            modelChecks={modelChecks}
             t={t}
             handlers={handlers}
           />

@@ -13,7 +13,7 @@ import { Details } from "@sokami/ui-desktop/composed/details";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { cn } from "@sokami/ui-desktop/lib/utils";
-import { ChevronRight, Ellipsis, Plus, TriangleAlert } from "lucide-react";
+import { ChevronRight, Ellipsis, Folder, FolderOpen, Plus, TriangleAlert } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { NAME_MAX_LENGTH } from "../entries.ts";
 import type { Outcome } from "../errors.ts";
@@ -193,7 +193,7 @@ export function ProjectRow(props: ProjectRowProps) {
             />
           }
           className={cn(
-            "group/row flex min-h-8 cursor-default items-center gap-1 rounded-md pr-1 pl-1.5 text-sm outline-none",
+            "group/row flex min-h-8 cursor-default items-center gap-1.5 rounded-lg pr-1 pl-1.5 text-[13px] text-sidebar-foreground/90 outline-none",
             "hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring active:bg-sidebar-accent",
             renaming && "items-start py-1",
           )}
@@ -212,11 +212,19 @@ export function ProjectRow(props: ProjectRowProps) {
           <ChevronRight
             aria-hidden="true"
             className={cn(
-              "size-4 shrink-0 text-muted-foreground transition-transform duration-150 ease-out",
+              "size-3.5 shrink-0 text-muted-foreground/70 transition-transform duration-150 ease-out",
               !collapsed && "rotate-90",
               renaming && "mt-1",
             )}
           />
+          {collapsed ? (
+            <Folder aria-hidden="true" className={cn("size-3.5 shrink-0 text-muted-foreground", renaming && "mt-1")} />
+          ) : (
+            <FolderOpen
+              aria-hidden="true"
+              className={cn("size-3.5 shrink-0 text-muted-foreground", renaming && "mt-1")}
+            />
+          )}
           {renaming ? (
             <RenameInput
               projectId={project.id}

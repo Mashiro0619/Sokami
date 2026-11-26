@@ -1,7 +1,7 @@
 // runHost(): receives the process messages, builds the two link objects, assembles the plugins, reports, and exits.
 
 import { Context } from "@deepseek-ai/cordis";
-import { SokamiError } from "@sokami/contracts";
+import { isSokamiError, type SokamiError } from "@sokami/contracts";
 import type { PlatformLink } from "@sokami/host-platform";
 import * as platform from "@sokami/host-platform";
 import type { StartFailure } from "@sokami/host-platform/protocol";
@@ -46,7 +46,7 @@ function parseStart(data: unknown, transports: readonly Transport[]): { start: S
 
 function assemblyFailure(result: Exclude<AssemblyResult, { ok: true }>): StartFailure {
   const failed = result.failed.map(({ id, error }) => {
-    if (error instanceof SokamiError) return { id, code: error.code, message: error.message };
+    if (isSokamiError(error)) return { id, code: error.code, message: error.message };
     return { id, message: error instanceof Error ? error.message : String(error) };
   });
   const parts = ["host assembly failed"];
@@ -122,7 +122,7 @@ export function runHost(io: HostIo, entries: readonly ProfileEntry[]): void {
       resolved = resolveProfile(entries, start.patch, "host");
     } catch (error) {
       // Anything but an invalid patch is a defect and stays uncaught.
-      if (!(error instanceof SokamiError) || error.code !== PROFILE_INVALID) throw error;
+      if (!isSokamiError(error) || error.code !== PROFILE_INVALID) throw error;
       patchError = error;
     }
 

@@ -11,6 +11,7 @@
 
 ```ts
 export interface PlatformPaths {
+  readonly root: string;          // <根目录>
   readonly data: string;          // <根目录>/data
   readonly credentials: string;   // <根目录>/credentials
   readonly logs: string;          // <根目录>/logs
@@ -25,7 +26,7 @@ export interface PlatformService {
 
 | 方法 | 语义 | 失败 |
 |---|---|---|
-| `paths()` | 返回三个目录的绝对路径。同步，值在 Host 的整个生命周期里不变。目录由各自的所有者在第一次使用时创建，本方法不创建 | 不失败 |
+| `paths()` | 返回应用数据根目录及三个子目录的绝对路径。同步，值在 Host 的整个生命周期里不变。目录由各自的所有者在第一次使用时创建，本方法不创建 | 不失败 |
 | `encrypt(plaintext)` | 请平台把明文加密，返回 base64 的密文。平台不保存任何东西 | `platform.encryption_unavailable`、`platform.unavailable` |
 | `decrypt(ciphertext)` | 请平台把 base64 的密文解密。`reencrypt` 为 `true` 表示平台的密钥已经更换，调用方应当用返回的明文重新加密并替换保存的密文 | `platform.decrypt_failed`、`platform.encryption_unavailable`、`platform.unavailable` |
 

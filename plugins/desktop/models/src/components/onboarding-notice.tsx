@@ -1,13 +1,12 @@
-// The notice above the input area while no model can be used: what is missing, and the button that leads there.
+// The notice above the input area while no model can be used: what is missing, and the action that leads there.
 
-import { Alert, AlertDescription, AlertTitle } from "@sokami/ui-desktop/components/alert";
 import { Info } from "lucide-react";
 import type { OnboardingProps } from "../entries.ts";
 import { onboarding } from "../picker.ts";
 import { NoticeAlert } from "./notice.tsx";
 import { RequestButton } from "./request-button.tsx";
 
-/** Shown at every place. It never covers the text area and never stops typing. */
+/** Shown at every place. Compact single-row bar that never covers or interrupts the text area. */
 export function OnboardingNotice({
   focusInput,
   t,
@@ -38,7 +37,7 @@ export function OnboardingNotice({
         title={t("models.onboarding.loadFailed")}
         details={shown.details}
         actions={
-          <RequestButton variant="outline" size="sm" reason={reason} onClick={onRetryLoad}>
+          <RequestButton variant="outline" size="xs" reason={reason} onClick={onRetryLoad}>
             {t("models.common.retry")}
           </RequestButton>
         }
@@ -46,27 +45,28 @@ export function OnboardingNotice({
     );
   }
   return (
-    <Alert role="status">
-      <Info aria-hidden="true" />
-      <AlertTitle className="font-normal text-pretty">
+    <div
+      role="status"
+      className="flex items-center gap-2.5 rounded-xl border border-border/80 bg-card/85 px-3.5 py-2 text-xs text-muted-foreground"
+    >
+      <Info aria-hidden="true" className="size-3.5 shrink-0 text-foreground/70" />
+      <span className="min-w-0 flex-1 text-foreground">
         {t(shown.kind === "noProvider" ? "models.onboarding.noProvider" : "models.onboarding.noModel")}
-      </AlertTitle>
-      <AlertDescription className="pt-1">
-        {shown.kind === "noProvider" ? (
-          <RequestButton variant="outline" size="sm" reason={reason} onClick={leaving(onAddProvider)}>
-            {t("models.onboarding.addProvider")}
-          </RequestButton>
-        ) : (
-          <RequestButton
-            variant="outline"
-            size="sm"
-            reason={reason}
-            onClick={leaving(() => onAddModel(shown.providerId))}
-          >
-            {t("models.onboarding.addModel")}
-          </RequestButton>
-        )}
-      </AlertDescription>
-    </Alert>
+      </span>
+      {shown.kind === "noProvider" ? (
+        <RequestButton variant="outline" size="xs" reason={reason} onClick={leaving(onAddProvider)}>
+          {t("models.onboarding.addProvider")}
+        </RequestButton>
+      ) : (
+        <RequestButton
+          variant="outline"
+          size="xs"
+          reason={reason}
+          onClick={leaving(() => onAddModel(shown.providerId))}
+        >
+          {t("models.onboarding.addModel")}
+        </RequestButton>
+      )}
+    </div>
   );
 }

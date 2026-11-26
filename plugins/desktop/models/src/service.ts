@@ -5,9 +5,12 @@ import type { ModelId, ModelProviderId } from "@sokami/contracts";
 import type { Target } from "@sokami/desktop-sessions";
 import type {
   CheckResult,
+  ExportedModelsConfig,
+  ImportModelsResult,
   Model,
   ModelInput,
   ModelPatch,
+  ModelProtocol,
   ModelProvider,
   ModelProviderDraft,
   ModelProviderInput,
@@ -93,8 +96,16 @@ export class ModelsService extends Service implements ModelsClient {
     return this.model.checkProvider(draft, signal);
   }
 
+  checkModel(id: ModelId, signal: AbortSignal, protocol?: ModelProtocol): Promise<CheckResult> {
+    return this.model.checkModel(id, signal, protocol);
+  }
+
   listRemoteModels(draft: ModelProviderDraft, signal: AbortSignal): Promise<RemoteModelsResult> {
     return this.model.listRemoteModels(draft, signal);
+  }
+
+  revealApiKey(id: ModelProviderId): Promise<string | null> {
+    return this.model.revealApiKey(id);
   }
 
   createModel(input: ModelInput): Promise<Model> {
@@ -107,5 +118,13 @@ export class ModelsService extends Service implements ModelsClient {
 
   deleteModel(id: ModelId): Promise<void> {
     return this.model.deleteModel(id);
+  }
+
+  exportConfig(): Promise<ExportedModelsConfig> {
+    return this.model.exportConfig();
+  }
+
+  importConfig(config: ExportedModelsConfig): Promise<ImportModelsResult> {
+    return this.model.importConfig(config);
   }
 }

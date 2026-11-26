@@ -13,7 +13,8 @@ import type { SessionLimits, SessionSummary } from "@sokami/host-sessions/protoc
 import type { Source } from "@sokami/store";
 import type { Outcome } from "./errors.ts";
 import type { TurnItems, TurnItemsKey } from "./items-source.ts";
-import type { MAIN_CHILDREN } from "./slots.ts";
+import type { ThinkingDisplayMode } from "./settings.ts";
+import type { CHAT_SETTINGS_CHILDREN, MAIN_CHILDREN } from "./slots.ts";
 import type { ConversationViewStore } from "./view-store.ts";
 
 /** The longest session title, as the Host limits it; the two ends disagreeing is a type error. */
@@ -76,6 +77,7 @@ export interface AssistantItemInjected {
     /** The states of `models.openSettings` and `sessions.new`: what is not registered is not offered. */
     modelSettingsCommand: Source<CommandState>;
     newCommand: Source<CommandState>;
+    thinkingDisplay: Source<ThinkingDisplayMode | undefined>;
   };
   formatDuration(ms: number): string;
   onCopy(text: string): Promise<boolean>;
@@ -87,10 +89,26 @@ export interface AssistantItemInjected {
   onNewSession(): void;
 }
 
+/** What the chat settings page is given. */
+export interface ChatSettingsInjected {
+  sources: {
+    connection: Source<ConnectionState>;
+    thinkingDisplay: Source<ThinkingDisplayMode | undefined>;
+  };
+  onSelectThinkingDisplay(mode: ThinkingDisplayMode): Promise<void>;
+}
+
 // biome-ignore lint/complexity/noBannedTypes: `{}` is "declares no slots", as the slot contract writes it.
 type NoChildren = {};
 
 export type MainProps = SlotComponentProps<"workbench.main", typeof MAIN_CHILDREN, ConversationViewStore, MainInjected>;
+
+export type ChatSettingsPageProps = SlotComponentProps<
+  "settings.page",
+  typeof CHAT_SETTINGS_CHILDREN,
+  undefined,
+  ChatSettingsInjected
+>;
 
 export type UserItemProps = SlotComponentProps<
   "conversation.item",

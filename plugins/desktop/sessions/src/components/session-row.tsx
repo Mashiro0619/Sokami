@@ -22,6 +22,8 @@ export interface SessionRowProps {
   sessionId: SessionId;
   /** The session's title; empty while it has none. */
   title: string;
+  /** Compact relative age shown at the right edge when idle. */
+  age: string;
   /** Below a project: indented by one more level. */
   nested: boolean;
   /** The session is the current place. */
@@ -219,10 +221,10 @@ export function SessionRow(props: SessionRowProps) {
           />
         }
         className={cn(
-          "group/row flex h-8 cursor-default items-center gap-1 rounded-md px-2 text-sm outline-none",
-          "hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring",
-          props.nested && "pl-6",
-          current ? "bg-sidebar-accent text-sidebar-accent-foreground" : "text-sidebar-foreground/80",
+          "group/row flex h-8 cursor-default items-center gap-1.5 rounded-lg px-2 text-[13px] outline-none",
+          "hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring",
+          props.nested && "pl-7",
+          current ? "bg-sidebar-accent text-sidebar-accent-foreground" : "text-sidebar-foreground/75",
           renaming && "h-auto min-h-8 items-start py-1",
         )}
         onClick={() => {
@@ -261,9 +263,18 @@ export function SessionRow(props: SessionRowProps) {
               </TooltipTrigger>
               <TooltipContent side="right">{title}</TooltipContent>
             </Tooltip>
-            {/* Always 20px wide where the pointer hovers, so the title is cut at the same place either way. */}
             <span className="flex h-5 min-w-5 shrink-0 items-center justify-end gap-1">
-              {status === null ? null : (
+              {status === null ? (
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "text-[11px] text-muted-foreground/60 tabular-nums group-focus-within/row:hidden group-hover/row:hidden [@media(hover:none)]:hidden",
+                    showMore && "hidden",
+                  )}
+                >
+                  {props.age}
+                </span>
+              ) : (
                 <StatusIcon
                   status={status}
                   t={t}

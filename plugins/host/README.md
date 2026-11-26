@@ -16,7 +16,7 @@
 | [`storage`](storage/README.md) | `ctx.storage` | `platform` | 唯一的 SQLite 连接、各插件的迁移、预编译语句、事务 |
 | [`settings`](settings/README.md) | `ctx.settings` | `storage`、`rpc` | 键值设置：声明、校验、变化通知 |
 | [`credentials`](credentials/README.md) | `ctx.credentials` | `platform` | 凭据的存取：密文文件由它读写，加解密交给平台 |
-| [`projects`](projects/README.md) | `ctx.projects` | `storage`、`rpc` | 工程的登记：添加、重命名、重定位、移除 |
+| [`projects`](projects/README.md) | `ctx.projects` | `storage`、`rpc` | 项目的登记：添加、重命名、重定位、移除 |
 | [`models`](models/README.md) | `ctx.models` | `storage`、`rpc`、`credentials`、`settings` | 模型服务与模型的配置、模型请求的入口、适配器注册表 |
 | [`model-pi-ai`](model-pi-ai/README.md) | —（向 `ctx.models` 注册适配器） | `models` | 用 pi-ai 实现三种模型协议 |
 | [`sessions`](sessions/README.md) | `ctx.sessions` | `storage`、`rpc`、`projects`、`models` | 会话事件与投影、轮次的运行、上下文的构建、草稿 |

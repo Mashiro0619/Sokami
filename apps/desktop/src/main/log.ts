@@ -101,6 +101,7 @@ export function openMainLog(options: MainLogOptions): MainLog {
   let fd: number | undefined;
   let bytes = 0;
   let full = false;
+  let closed = false;
 
   function prune(today: Date): void {
     try {
@@ -136,6 +137,7 @@ export function openMainLog(options: MainLogOptions): MainLog {
   }
 
   function write(level: LogLevel, name: string, msg: string, fields?: Record<string, unknown>): void {
+    if (closed) return;
     const time = now();
     options.writeConsole?.(`${formatConsoleLine(time, level, name, msg, fields)}\n`);
     try {
@@ -168,6 +170,7 @@ export function openMainLog(options: MainLogOptions): MainLog {
     warn: (name, msg, fields) => write("warn", name, msg, fields),
     error: (name, msg, fields) => write("error", name, msg, fields),
     close() {
+      closed = true;
       if (fd !== undefined) closeSync(fd);
       fd = undefined;
     },

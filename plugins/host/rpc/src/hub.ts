@@ -1,7 +1,14 @@
 // The hub behind ctx.rpc: GUI connections, the handshake, method dispatch, error conversion and topic subscriptions.
 
-import { type JsonObject, type JsonValue, PROTOCOL_VERSION, redact, SokamiError } from "@sokami/contracts";
-import { type Connection, type ConnectionOptions, RPC_CODE, RpcError, type RpcErrorData } from "@sokami/rpc";
+import { isSokamiError, type JsonObject, type JsonValue, PROTOCOL_VERSION, redact } from "@sokami/contracts";
+import {
+  type Connection,
+  type ConnectionOptions,
+  isRpcError,
+  RPC_CODE,
+  RpcError,
+  type RpcErrorData,
+} from "@sokami/rpc";
 import { z } from "zod";
 import { type InitializeParams, type InitializeResult, ProtocolErrorCode } from "./protocol.ts";
 
@@ -267,13 +274,13 @@ export class RpcHub {
   }
 
   private toResponse(method: string, error: unknown, signal: AbortSignal): RpcError {
-    if (error instanceof SokamiError) {
+    if (isSokamiError(error)) {
       const data: RpcErrorData = { code: error.code };
       const details = this.detailsOf(method, error.code, error.details);
       if (details !== undefined) data.details = details;
       return new RpcError(RPC_CODE.application, redactText(error.message), data);
     }
-    if (error instanceof RpcError) {
+    if (isRpcError(error)) {
       if (error.data?.details === undefined) return new RpcError(error.code, redactText(error.message), error.data);
       const { details: raw, ...data } = error.data;
       const details = this.detailsOf(method, data.code, raw);

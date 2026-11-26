@@ -289,6 +289,7 @@ type ToolResult = Pick<ToolResultBody, "outcome" | "content" | "isError" | "erro
 - `meta.diff` 是统一格式的差异，超过 12 KiB 时截断并置 `truncated`；界面用它画改动，不重新读文件。
 - `grep` 与 `glob` 遵守 `.gitignore`，实现用随应用分发的 ripgrep（依赖与分发方式未核对，实现前确认）。
 - 工具说明（`description`）经 `ModelRequest.tools` 进入请求，不拼进系统提示词。系统提示词里与工具有关的行为指引属于[上下文与压缩提案](2026-11-16-context-and-compaction.md)里的新模板版本。
+- 首批工具里没有联网的：抓取网页、搜索都不内置。项目所有者 2026-11-25 定下联网由 v0.5 的 MCP 服务提供；在那之前模型只能经 `shell` 自己取，每次照常确认。
 - v0.2 不做“先读后改”的门禁：`edit` 的唯一匹配已经能发现文件与模型的印象不符；`write` 覆盖已有文件时 `meta.diff` 让用户看到被覆盖的内容。
 
 ### 命令执行

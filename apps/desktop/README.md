@@ -32,7 +32,8 @@ apps/desktop/
       bridge.ts              SokamiBridge 的类型；preload 与渲染入口共用
     main/
       index.ts               启动步骤与退出
-      data-root.ts           数据根目录与各子目录
+      data-root.ts           数据根目录、bootstrap.json 与分离的 Electron 运行时路径
+      home-migration.ts      候选目标目录检查、业务数据迁移与切换
       log.ts                 logs/main-<日期>.log
       window-state.ts        window-state.json 的读写与校验
       window.ts              建窗口、标题栏、应用菜单
@@ -96,8 +97,8 @@ export interface IpcEvents {
 
 `src/main/index.ts` 依次做下面几步。第 1 到 5 步在 `app` 就绪之前同步完成，其中任何一步失败都用 `dialog.showErrorBox` 报告后以退出码 `1` 结束。
 
-1. 确定[数据根目录](#数据根目录)并创建它。
-2. `app.setPath("userData", <根目录>/electron)`，`app.setPath("sessionData", <根目录>/electron)`。Electron 自己的数据（含保护凭据的密钥）从此都在根目录之内。
+1. 确定[数据根目录](#数据根目录)并创建它；若 `bootstrap.json` 带有迁移后的 `pendingLocalStateFrom`，在初始化 Chromium 前完成一次性的 `Local State` 同步并清掉该标记。
+2. `app.setPath("userData", paths.electron)`，`app.setPath("sessionData", paths.electron)`。Electron 自己的数据（含保护凭据的 `Local State` 与单实例锁）放在 `%LOCALAPPDATA%\Sokami\runtime\<rootHash>`，与业务根目录分离。
 3. `app.requestSingleInstanceLock()`。拿不到锁说明同一个根目录已经有一个实例：立即 `app.exit(0)`，不建窗口，不启动 Host。拿到锁的实例监听 `second-instance`：窗口最小化时 `restore()`，然后 `show()`、`focus()`；第二个实例带来的命令行参数不解释。
 4. `protocol.registerSchemesAsPrivileged`：把 `sokami` 登记为 `standard`、`secure` 的协议（[页面来源](../../docs/subsystems/security.md#页面来源)）。
 5. 创建 `<根目录>/logs` 并打开[主进程的日志](#主进程的日志)，记 `main starting`。登记主进程自己的 `uncaughtException` 与 `unhandledRejection` 处理。
@@ -107,7 +108,7 @@ export interface IpcEvents {
 9. [启动 Host](#host-进程)。
 10. [建窗口](#窗口)并加载页面，`ready-to-show` 时显示。
 
-- 第 2 步排在第 3 步之前：单实例锁按 `userData` 目录区分，所以用不同的 `SOKAMI_DATA_DIR` 可以同时运行两套数据，同一个根目录则只有一个实例（[目录的规则](../../docs/subsystems/storage.md#目录)）。在应用里确认过：两个根目录同时运行；对同一个根目录再启动一次，第二个进程在约 0.15 秒内以 `0` 退出，已经最小化的第一个窗口恢复并回到前台。
+- 第 2 步排在第 3 步之前：单实例锁按 `userData` 目录区分，每个业务根目录经归一化路径哈希映射到独立的 `runtime\<rootHash>`，所以用不同的 `SOKAMI_HOME` 可以同时运行两套数据，同一个根目录则只有一个实例（[目录的规则](../../docs/subsystems/storage.md#目录)）。
 - 第 9 步排在第 10 步之前，两者不互相等待：窗口出现时 Host 通常还在装配，页面显示启动视图。
 - `profile.patch.json` 只在第 7 步读这一次。`host` 一段放进启动 Host 的消息，`desktop` 一段留在内存里等页面经 `profilePatch()` 取走。改了补丁要重新打开应用才生效（[用户补丁](../../profiles/README.md#用户补丁)）。
 
@@ -115,7 +116,8 @@ export interface IpcEvents {
 
 | 情况 | 处理 |
 |---|---|
-| `SOKAMI_DATA_DIR` 不是绝对路径 | 系统错误对话框，写明变量名和它的值；退出码 `1` |
+| `SOKAMI_HOME` 不是绝对路径 | 系统错误对话框，写明变量名和它的值；退出码 `1` |
+| `bootstrap.json` 损坏或不是绝对路径 | 系统错误对话框，写明文件路径与原因；退出码 `1` |
 | 根目录或 `logs/` 建不出来，日志文件打不开 | 系统错误对话框，写明路径和系统给的原因；退出码 `1` |
 | 已有一个实例在用同一个根目录 | 不开第二个窗口；已有的窗口恢复并回到前台 |
 | `profile.patch.json` 不存在 | 没有补丁：两段都是 `{}` |
@@ -125,18 +127,19 @@ export interface IpcEvents {
 
 ### 数据根目录
 
-根目录是应用全部持久数据所在的那一个目录，布局与各子目录的所有者见[存储](../../docs/subsystems/storage.md#目录)。`src/main/data-root.ts` 决定它在哪：
+根目录是应用全部业务持久数据所在的那一个目录，布局与各子目录的所有者见[存储](../../docs/subsystems/storage.md#目录)。`src/main/data-root.ts` 按三层优先级决定它在哪：
 
-| 情况 | 根目录 |
-|---|---|
-| 设置了环境变量 `SOKAMI_DATA_DIR` | 它的值。必须是绝对路径（`path.isAbsolute`），否则启动失败 |
-| 没有设置 | `path.join(app.getPath("appData"), "Sokami")`，即 `%APPDATA%\Sokami` |
+| 优先级 | 情况 | 根目录与 `source` |
+|---|---|---|
+| 1 | 设置了环境变量 `SOKAMI_HOME` | 它的值（必须是绝对路径，否则启动失败），`source: "env"`；忽略 `bootstrap.json` |
+| 2 | 存在 `%LOCALAPPDATA%\Sokami\bootstrap.json` | 文件里的 `home`（必须是合法 JSON 且为绝对路径，否则启动失败），`source: "custom"` |
+| 3 | 默认 | `path.join(os.homedir(), ".sokami")`，`source: "default"` |
 
-- 打包与否都认这个变量。应用代码只认它，不认识任何本机约定的目录；开发时由脚本设好它（[开发数据](../../docs/development.md#开发数据)）。
-- 根目录写成固定的 `Sokami`，不取 `app.getName()`：改包名或产品名不应当让用户的数据换地方。
-- 主进程创建根目录和 `logs/`。`data/`、`credentials/` 由 Host 的 `storage`、`credentials` 在第一次使用时创建，`electron/` 由 Electron 创建。
+- 打包与否都认 `SOKAMI_HOME`。应用代码不认识任何本机开发约定目录；开发时由脚本设好 `SOKAMI_HOME`（[开发数据](../../docs/development.md#开发数据)）。
+- Electron 运行时目录放在 `%LOCALAPPDATA%\Sokami\runtime\<sha256(normalizedHome)[0..16]>`，与业务根目录分离。Windows 下计算哈希前先统一分隔符、去末尾斜杠并转小写。
+- 主进程创建根目录和 `logs/`。`data/`、`credentials/` 由 Host 的 `storage`、`credentials` 在第一次使用时创建，运行时目录由 Electron 创建。
 - 交给 Host 的三个路径是 `<根目录>/data`、`<根目录>/credentials`、`<根目录>/logs`（[进程消息](../host/README.md#进程消息)）。Host 和插件不自己推算根目录。
-- 主进程自己读写的只有 `profile.patch.json`（只读）、`window-state.json`、`logs/main-<日期>.log`。
+- 主进程自己读写的只有 `profile.patch.json`（只读）、`window-state.json`、`logs/main-<日期>.log`、`%LOCALAPPDATA%\Sokami\bootstrap.json`，以及 GUI 更改位置时在 `src/main/home-migration.ts` 中执行的目录检查、迁移与 `Local State` 同步。
 
 ### 退出
 
@@ -163,7 +166,8 @@ v0.1 只有一个窗口，关闭它即退出应用。退出的流程由 `before-
 | 键 | 文案 |
 |---|---|
 | `error.title` | Sokami 无法启动 |
-| `error.dataDirNotAbsolute` | 环境变量 SOKAMI_DATA_DIR 必须是绝对路径。当前的值：{value} |
+| `error.homeNotAbsolute` | 环境变量 SOKAMI_HOME 必须是绝对路径。当前的值：{value} |
+| `error.bootstrapInvalid` | 数据目录配置文件 bootstrap.json 无效：{path}（{reason}） |
 | `error.dataDirUnusable` | 无法创建或写入数据目录：{path}（{reason}） |
 | `error.rendererLoadFailed` | 界面无法加载（{reason}）。 |
 | `renderer.gone` | 界面进程已停止。 |
@@ -430,10 +434,12 @@ preload 一侧的规则（总的规则在[安全页](../../docs/subsystems/secur
 | `native.dialog.pickFolder(options)` | `sokami:dialog:pick-folder` | 一个对象，只有 `title` 一个键：1–200 个字符的字符串 | `dialog.showOpenDialog(window, { title, properties: ["openDirectory"] })`，对话框挂在发起调用的窗口上 | 选定的那个绝对路径；取消时是 `null` |
 | `native.shell.openExternal(url)` | `sokami:shell:open-external` | 字符串，不超过 2048 个字符；`new URL(url)` 能解析；`protocol` 是 `https:` 或 `http:`；`username` 与 `password` 都为空 | `shell.openExternal(parsed.href)`，交出去的是解析之后的地址 | 无 |
 | `native.shell.showItemInFolder(path)` | `sokami:shell:show-item-in-folder` | 字符串，1–32767 个字符；不含 NUL；`path.isAbsolute(path)` 为真 | `shell.showItemInFolder(path)`。主进程不检查目标是否存在 | 无 |
-| `native.shell.openFolder(which)` | `sokami:shell:open-folder` | `"data"` 或 `"logs"` | `shell.openPath(<对应的目录>)`；它返回的错误文字不为空时拒绝 | 无 |
-| `native.paths()` | `sokami:paths` | 无参数 | 返回两个目录的绝对路径 | `{ data, logs }` |
+| `native.shell.openFolder(which)` | `sokami:shell:open-folder` | `"root"`、`"data"` 或 `"logs"` | `shell.openPath(<对应的目录>)`；它返回的错误文字不为空时拒绝 | 无 |
+| `native.storage.inspectTarget(target)` | `sokami:storage:inspect-target` | 字符串，1–32767 个字符，不含 NUL | 检查候选目标目录是否合法（排除相对、相同、嵌套与非目录）并分类为 `empty`、`has_sokami_data` 或 `non_empty` | `HomeTargetInspection` |
+| `native.storage.changeHome(options)` | `sokami:storage:change-home` | `{ target, mode: "migrate" \| "switch", removeOld?: boolean }` | 拒绝由 `SOKAMI_HOME` 接管的实例并校验目标合法性；在主进程挂在调用窗口上弹系统原生确认框（展示源/目标绝对路径，`removeOld` 为真时以警告样式提示永久删除原目录且默认选中取消），用户取消时返回 `false`；确认后正常停止 Host、停止窗口状态写入与日志，执行同级临时目录原子迁移（复制、校验、同步 `Local State`）或切换，原子写入 `bootstrap.json`，随后 `app.relaunch()` 并退出，返回 `true`；写入指针前失败时恢复启动 Host 并拒绝 | `boolean` |
+| `native.paths()` | `sokami:paths` | 无参数 | 返回根目录、数据目录、日志目录及根目录来源 | `{ root, data, logs, source }` |
 
-- `data` 是 `<根目录>/data`，`logs` 是 `<根目录>/logs`。两个路径由主进程自己掌握，页面传不进路径；`openFolder` 用 `shell.openPath` 打开的只有这两个目录。页面给的路径只能交给 `showItemInFolder`，它不会运行目标。
+- `root` 是当前 `<根目录>`，`data` 是 `<根目录>/data`，`logs` 是 `<根目录>/logs`，`source` 是 `"env" | "custom" | "default"`。三个路径由主进程自己掌握，页面传不进路径；`openFolder` 用 `shell.openPath` 打开的只有这三个目录。页面给的路径只能交给 `showItemInFolder` 或 `storage.*`。
 - 选择文件夹的对话框同一个窗口同时只开一个：对话框还开着时再次调用，得到同一个 Promise，不开第二个。做法取自 DSH 的 [`directory-picker.ts`](../../.references/dsh/apps/desktop/src/directory-picker.ts)。
 - 返回 Promise 的每个函数在主进程做完这件事之后才兑现。
 
@@ -691,7 +697,7 @@ electron-builder 的配置在 `package.json` 的 `build` 字段：
 | `utilityProcess.fork(path.join(import.meta.dirname, "host.js"))`；`fork` 之后立刻 `postMessage` 交付端口；`sandbox: true`、`contextIsolation: true`、`nodeIntegration: false` 的窗口；端口经 preload 转交；`safeStorage` 的异步加解密；`app.setPath` 改 `userData` 与 `sessionData` | 同上 |
 | `electronDist`；NSIS 安装包 | 探针里打出了安装包，没有执行安装器 |
 | `utilityProcess` 的 `spawn`、`exit` 事件、`kill()`、`stdio` 的数组形式；从 `sokami://app/` 加载；`additionalArguments`；单实例锁；`webContents.postMessage` 按页面的请求交付端口；preload 接口里除 `dialog.pickFolder`、`theme.onSystemChange`、参数合法的 `shell.openExternal` 与 `shell.showItemInFolder` 之外的每一个（含 `setTitleBarOverlay` 与对一个正常运行的 Host 的 `forceRestartHost`）；`electron-vite dev` 下的热更新；`electronDist` 打包后从仓库之外的目录运行 | 在这个包的构建产物上运行过（W01），经调试协议读页面的状态与主进程的日志确认 |
-| 打包后的产物走完整流程：`pnpm package:win` 之后把 `release\win-unpacked` 复制到 F 盘的独立目录，从那里启动（进程的可执行文件是复制出来的 `Sokami.exe`，页面在 `sokami://app/index.html`），添加模型服务与模型、添加工程、在工程里开会话、流式回复与思考内容、`Esc` 停止、失败后重试、写一段草稿并改主题；正常关窗（退出码 0，`data\` 里只剩 `sokami.db`）后重开，会话、三个轮次、草稿、主题、选定的模型与思考强度都在，草稿可以接着发出。标准输出里没有数据目录与日志目录的那两行 | W09，经调试协议；模型服务是本机的替身，不是真实服务。安装包（118 MB）打了出来，没有执行安装器 |
+| 打包后的产物走完整流程：`pnpm package:win` 之后把 `release\win-unpacked` 复制到 F 盘的独立目录，从那里启动（进程的可执行文件是复制出来的 `Sokami.exe`，页面在 `sokami://app/index.html`），添加模型服务与模型、添加项目、在项目里开会话、流式回复与思考内容、`Esc` 停止、失败后重试、写一段草稿并改主题；正常关窗（退出码 0，`data\` 里只剩 `sokami.db`）后重开，会话、三个轮次、草稿、主题、选定的模型与思考强度都在，草稿可以接着发出。标准输出里没有数据目录与日志目录的那两行 | W09，经调试协议；模型服务是本机的替身，不是真实服务。安装包（118 MB）打了出来，没有执行安装器 |
 | `utilityProcess` 的 `stderr` 的内容与先后；`safeStorage.isAsyncEncryptionAvailable()` 与 `decryptStringAsync` 返回的 `shouldReEncrypt`；`webContents` 的 `preload-error`、`render-process-gone`；`MessagePortMain` 在 `start()` 之前把消息留在队列里 | 对照 Electron 45.3.2 的类型声明与其中的文档确认接口存在；行为没有运行过 |
 | `titleBarOverlay` 的观感与贴靠布局；按 `Alt` 不出现菜单栏；菜单的加速键；深色主题下启动不闪白 | 要人看着窗口确认，没有做 |
 
@@ -706,7 +712,7 @@ electron-builder 的配置在 `package.json` 的 `build` 字段：
 | `pnpm start` | `electron .` | 运行 `out/` 里上一次构建的产物，页面从 `sokami://app/` 加载 |
 | `pnpm package:win` | `electron-vite build && electron-builder --win nsis --x64 --publish never` | 构建并打出安装包 |
 
-- 数据放在哪由环境变量 `SOKAMI_DATA_DIR` 决定。根命令 `pnpm dev` 与 `pnpm start` 都经仓库根的包装脚本 `scripts/run-app.ts` 启动这个包的脚本，它负责设好 `SOKAMI_DATA_DIR` 并清掉 `ELECTRON_RUN_AS_NODE`（[开发数据](../../docs/development.md#开发数据)）。这个包的脚本和代码不解析 `--data`。
+- 数据放在哪由环境变量 `SOKAMI_HOME`（最高优先级）、`bootstrap.json` 或默认 `~/.sokami` 决定。根命令 `pnpm dev` 与 `pnpm start` 都经仓库根的包装脚本 `scripts/run-app.ts` 启动这个包的脚本，它负责设好 `SOKAMI_HOME` 并清掉 `ELECTRON_RUN_AS_NODE`（[开发数据](../../docs/development.md#开发数据)）。这个包的脚本和代码不解析 `--data`。
 - 未打包运行（`pnpm dev` 与 `pnpm start`，`app.isPackaged` 为 `false`）与安装版的差别只有这几项：
 
 | 项 | 未打包 | 打包后 |
@@ -724,7 +730,7 @@ electron-builder 的配置在 `package.json` 的 `build` 字段：
 
 主进程的逻辑拆成不依赖 Electron 的纯函数，各有针对性测试，归 `tsconfig.host.json`（[测试](../../docs/testing.md)）：
 
-- 数据根目录：有无 `SOKAMI_DATA_DIR`、相对路径被拒绝、三个子目录的拼法。
+- 数据根目录与迁移：三层优先级（`SOKAMI_HOME` > `bootstrap.json` > `~/.sokami`）、相对路径与损坏引导文件被拒绝、Windows 路径归一化与 `runtimeHash`、候选目标检查、业务目录迁移与校验、`Local State` 一次性交接、直接切换。
 - `window-state.json`：合法的文件原样读出；缺字段、多余的键、不是 JSON 时当作没有；保存的位置不在任何显示器上时居中；超过工作区时收小。
 - 窗口大小的校正：创建时偏大的窗口校正到要求的大小；已经符合时不调用 `setBounds`；到不了时在四次之后停下。
 - preload 接口的每个参数规则各有通过与不通过的样例：`openExternal` 的协议、带用户名密码的地址、超长的地址；`showItemInFolder` 的相对路径与带 NUL 的路径；`setTitleBarOverlay` 的颜色格式与多余的键；`openFolder` 的枚举；`reportStartupFailure` 的两个长度上限与多余的键；多出的参数。

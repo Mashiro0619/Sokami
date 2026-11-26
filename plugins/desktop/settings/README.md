@@ -1,9 +1,8 @@
 # @sokami/desktop-settings
 
-桌面 GUI 插件 `settings` 做两件事：提供服务 `ctx.settings`，即 [Host 的 `settings`](../../host/settings/README.md) 那张键值表在界面一侧的镜像，桌面插件经它读、写、订阅设置；提供设置视图的框架（目录加页面区），各设置页由别的插件注册进来。它自己不注册任何设置页，也没有自己的设置键。
+桌面 GUI 插件 `settings` 做两件事：提供服务 `ctx.settings`，即 [Host 的 `settings`](../../host/settings/README.md) 那张键值表在界面一侧的镜像，桌面插件经它读、写、订阅设置；提供居中模态弹窗形态的设置面板（左侧带搜索的导航栏、右侧面包屑顶栏与页面区），各设置页由别的插件注册进来。它自己不注册任何设置页，也没有自己的设置键。
 
-- 依赖的服务：`host`、`slots`、`commands`、`i18n`、`shell`。`shell` 只用在两条命令里：读当前的顶层视图、切换它。
-- 与桌面 [`shell`](../shell/README.md) 互相使用而不成环：本插件把 `shell` 写进 `inject`；`shell` 自己的 `inject` 里没有 `settings`，它保存侧栏状态的那一部分是它在 `apply` 里挂载的同名子插件（`inject` 是 `["settings"]`），在 `ctx.settings` 出现之后才运行（[`shell` 的状态](../shell/README.md#状态)）。
+- 依赖的服务：`host`、`slots`、`commands`、`i18n`。注册到 [`shell`](../shell/README.md) 的 `shell.overlay` 与 `workbench.sidebar.bottom` 两个插槽，不再依赖 `ctx.shell` 运行时服务。
 - 消费的 Host 协议：[`@sokami/host-settings`](../../host/settings/README.md#协议) 的 `settings/get`、`settings/set` 与通知 `settings/changed`。只 `import type` 它的 `./protocol`。
 - 依赖的库：[`@sokami/store`](../../../packages/store/README.md)（`Source`、`createStore`、`defineStore`）、`@sokami/contracts`（`SettingKey`、`SettingValues`，只用类型）、`@sokami/rpc`（`businessCode`）、[`@sokami/ui-desktop`](../../../packages/ui-desktop/README.md)（组件）、`lucide-react`（图标）、`zod`（`Config`；`ViewSettingDefinition` 里 schema 的类型）。
 - 使用者：[`theme`](../theme/README.md)（`view.theme.mode`，外观页）、[`shell`](../shell/README.md)（`view.shell.sidebarWidth`、`view.shell.sidebarCollapsed`，关于页）、[`sessions`](../sessions/README.md#上次打开的会话)（`view.sessions.lastOpened`）、[`projects`](../projects/README.md)（`view.projects.collapsed`）、[`models`](../models/README.md)（Host 的键 `models.defaultModel`、`models.defaultReasoning`，模型页）。
@@ -11,18 +10,17 @@
 
 ## 界面
 
-设置是一个顶层视图：打开时整页替换工作台（侧栏和主区都换掉），标题栏不变。它不是对话框。视图分两栏：左边是目录，右边是页面区。
+设置是工作台之上的居中模态弹窗（`@sokami/ui-desktop` 的 `Dialog`，带 `data-sokami-modal`），打开时背景工作台保留可见并加暗色遮罩，不整页替换工作台。弹窗分两栏：左边是带搜索框（支持 `/` 快捷聚焦）的导航目录，右边是面包屑顶栏（`设置 / <当前页>` 与关闭按钮 `×`）加可滚动的页面区。
 
 ```text
-┌────────────────┬─────────────────────────────────────────────┐
-│ ← 返回          │                                             │
-│                │      外观                                    │
-│  外观           │                                             │
-│  模型           │      页面内容                                │
-│  关于           │      （内容列最宽 720px，水平居中）            │
-│                │                                             │
-│ 目录 240px      │ 页面区                                       │
-└────────────────┴─────────────────────────────────────────────┘
+┌───────────────────┬────────────────────────────────────────────┐
+│ [🔍 搜索       /] │ 设置 / 外观                             ×  │
+│                   ├────────────────────────────────────────────┤
+│  🎨 外观           │                                            │
+│  📦 模型           │  设置分组卡片（最宽 620px，水平居中）       │
+│  ℹ️ 关于           │                                            │
+│                   │                                            │
+└───────────────────┴────────────────────────────────────────────┘
 ```
 
 下面的尺寸是初值，第一次在真实界面上验收时按观感调整（[规范怎么用](../../../docs/design/README.md#规范怎么用)）。
@@ -138,9 +136,9 @@
 
 ```ts
 // 示意：plugins/desktop/settings/src/icons.ts —— 目录能用的图标
-import { Box, Info, Palette } from "lucide-react";
+import { Box, Info, MessageSquare, Palette } from "lucide-react";
 
-export const pageIcons = { Box, Info, Palette } as const;
+export const pageIcons = { Box, Info, MessageSquare, Palette } as const;
 export type SettingsPageIcon = keyof typeof pageIcons;
 
 // 示意：plugins/desktop/settings/src/slots.ts
@@ -170,11 +168,12 @@ declare module "@sokami/desktop-slots" {
 | `meta.title` | 标题的词典键，属于注册者自己的词典。目录项和页面标题都用它 |
 | `meta.icon` | 图标的名字（字符串），必须是图标表 `pageIcons` 里的一个；写了表里没有的名字在类型检查时报错。`meta` 只放普通数据，不放组件 |
 
-v0.1 的设置页只有三个，本插件不注册其中任何一个。每页的内容写在注册者的 README 里。
+设置页由各桌面插件注册到 `settings.page`，本插件不注册其中任何一个。每页的内容写在注册者的 README 里。
 
 | 页 | 注册者 | `key` | `order` | `meta.icon` |
 |---|---|---|---|---|
 | 外观 | [`theme`](../theme/README.md#外观页) | `appearance` | 10 | `Palette` |
+| 对话 | [`conversation`](../conversation/README.md) | `chat` | 15 | `MessageSquare` |
 | 模型 | [`models`](../models/README.md) | `models` | 20 | `Box` |
 | 关于 | [`shell`](../shell/README.md#关于页) | `about` | 30 | `Info` |
 
@@ -199,8 +198,8 @@ ctx.slots.register(
 
 | 插槽 | 声明者 | 注册项 | 用到的父给的 props |
 |---|---|---|---|
-| `shell.view` | [`shell`](../shell/README.md) | `key: "settings"`；`children: { "settings.page": "keyed" }`；`store` 是[视图 store](#视图-store) | 不使用 `narrow`：目录宽度固定 |
-| `workbench.sidebar.bottom` | `shell` | `id: "settings"`，`order: 10` | 不使用 `dismissSidebar` |
+| `shell.overlay` | [`shell`](../shell/README.md) | `id: "settings"`，`order: 10`；`children: { "settings.page": "keyed" }`；`store` 是[视图 store](#视图-store) | 不使用 `narrow` |
+| `workbench.sidebar.bottom` | `shell` | `id: "settings"`，`order: 10` | `dismissSidebar`（窄窗打开设置前先收回侧栏浮层） |
 
 ## 命令与快捷键
 
@@ -219,7 +218,7 @@ declare module "@sokami/desktop-commands" {
 | 命令 | 标题 | 默认键位 | 参数 | 可用条件 |
 |---|---|---|---|---|
 | `settings.open` | 打开设置 | `Ctrl+,` | `{ page?: string }`，可以不给 | 始终 |
-| `settings.close` | 返回工作台 | `Esc` | 无 | 当前的顶层视图是设置：`ctx.shell.view` 的快照是 `"settings"`；`watch` 里是这个源 |
+| `settings.close` | 关闭设置 | 无（弹窗自身的 `Esc`、遮罩点击与关闭按钮直接关闭） | 无 | 设置弹窗处于打开状态：`store.getSnapshot().open`；`watch` 里是视图 `store` |
 
 `settings.open` 的行为：
 

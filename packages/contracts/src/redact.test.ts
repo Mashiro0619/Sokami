@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { REDACTED, redact } from "./redact.ts";
-import { SokamiError } from "./sokami-error.ts";
+import { isSokamiError, SokamiError } from "./sokami-error.ts";
 
 const KEY = "gw-3f9a7c1e5b2d4f60";
 
@@ -165,4 +165,36 @@ test("a secret that straddles the length limit is redacted, not cut into a reada
   const byValue = redact(`${"x".repeat(16_384 - 12)}${secret} tail`, { secrets: [secret] });
   assert.equal(String(byValue).includes("plain-secret"), false);
   assert.equal(String(byValue).length <= 16_385, true);
+});
+
+test("URL userinfo and Gemini API keys are redacted by shape without touching normal URLs", () => {
+  assert.equal(
+    redact("connect via http://alice:hunter2@proxy.internal:8080/path"),
+    `connect via http://${REDACTED}@proxy.internal:8080/path`,
+  );
+  assert.equal(redact("socks5h://user:p%40ss@127.0.0.1:1080 failed"), `socks5h://${REDACTED}@127.0.0.1:1080 failed`);
+  assert.equal(
+    redact("https://api.example.com:8443/packages/@scope/pkg"),
+    "https://api.example.com:8443/packages/@scope/pkg",
+  );
+  const geminiKey = "AIzaSyA1234567890abcdefghijklmnopqrstuv";
+  assert.equal(redact(`bad key ${geminiKey} rejected`), `bad key ${REDACTED} rejected`);
+  assert.equal(redact("short AIzaShort kept"), "short AIzaShort kept");
+});
+
+test("isSokamiError recognizes SokamiError instances and cross-realm branded objects", () => {
+  const real = new SokamiError("model.unauthorized", "bad key");
+  assert.equal(isSokamiError(real), true);
+  assert.equal(isSokamiError(new Error("plain")), false);
+  assert.equal(isSokamiError(null), false);
+
+  const foreign = Object.assign(new Error("cross realm"), {
+    [Symbol.for("sokami.error")]: true,
+    code: "storage.busy",
+    details: { table: "x" },
+  });
+  assert.equal(isSokamiError(foreign), true);
+  const redacted = redact(foreign) as Record<string, unknown>;
+  assert.equal(redacted.code, "storage.busy");
+  assert.deepEqual(redacted.details, { table: "x" });
 });

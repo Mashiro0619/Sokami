@@ -1,15 +1,16 @@
 // PlatformService: directory paths and credential encryption, carried out by the platform over its connection.
 
 import { type Context, Service } from "@deepseek-ai/cordis";
-import { SokamiError } from "@sokami/contracts";
-import { type Connection, RPC_CODE, RpcError } from "@sokami/rpc";
+import { isSokamiError, SokamiError } from "@sokami/contracts";
+import { type Connection, isRpcError, RPC_CODE } from "@sokami/rpc";
 import { PlatformErrorCode, type PlatformRequests } from "./protocol.ts";
 
 /** How long a request to the platform may take. A protocol constant, not configuration. */
 export const PLATFORM_REQUEST_TIMEOUT_MS = 10_000;
 
-/** Absolute paths of the three directories under the application data root. */
+/** Absolute paths of the application data root and its three directories. */
 export interface PlatformPaths {
+  readonly root: string;
   readonly data: string;
   readonly credentials: string;
   readonly logs: string;
@@ -71,7 +72,7 @@ export class PlatformService extends Service {
       const failure = toPlatformError(error);
       // Neither plaintext nor ciphertext may reach the log: only the method and the code.
       const fields = { method, code: failure.code };
-      if (error instanceof RpcError && error.code === RPC_CODE.invalidParams) {
+      if (isRpcError(error) && error.code === RPC_CODE.invalidParams) {
         logger.error("platform rejected request params", fields);
       } else {
         logger.warn("platform request failed", fields);
@@ -84,8 +85,8 @@ export class PlatformService extends Service {
 }
 
 function toPlatformError(error: unknown): SokamiError {
-  if (error instanceof SokamiError) return error;
-  const code = error instanceof RpcError && error.code === RPC_CODE.application ? error.data?.code : undefined;
+  if (isSokamiError(error)) return error;
+  const code = isRpcError(error) && error.code === RPC_CODE.application ? error.data?.code : undefined;
   if (code !== undefined && PASSED_THROUGH.has(code)) {
     return new SokamiError(code, error instanceof Error ? error.message : code);
   }

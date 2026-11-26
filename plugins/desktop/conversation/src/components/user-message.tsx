@@ -1,6 +1,7 @@
-// A user message: a bubble on the right, folded after twelve lines, with its time, "copy" and "rewrite and
-// resend" below it.
+// A user message: shadcn Message + Bubble on the right, folded after twelve lines, with its time, "copy" and
+// "rewrite and resend" below it.
 
+import { Bubble, BubbleContent } from "@sokami/ui-desktop/components/bubble";
 import { Button } from "@sokami/ui-desktop/components/button";
 import {
   ContextMenu,
@@ -8,6 +9,7 @@ import {
   ContextMenuItem,
   ContextMenuTrigger,
 } from "@sokami/ui-desktop/components/context-menu";
+import { Message, MessageContent } from "@sokami/ui-desktop/components/message";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { Details } from "@sokami/ui-desktop/composed/details";
@@ -61,93 +63,102 @@ export function UserMessage({
   const rewriteLabel = t("conversation.user.rewrite");
 
   return (
-    <div className="group/user relative flex flex-col items-end">
-      <ContextMenu
-        onOpenChange={(next) => {
-          // What is selected inside the bubble when the menu opens is what "copy selection" copies.
-          if (!next) return;
-          const selected = window.getSelection();
-          const inside =
-            selected !== null && text.current?.contains(selected.anchorNode) === true ? selected.toString() : "";
-          setSelection(inside);
-        }}
-      >
-        <ContextMenuTrigger
-          // biome-ignore lint/a11y/noNoninteractiveTabindex: the bubble takes the focus so that its time and its actions show for the keyboard too.
-          render={<div tabIndex={0} />}
-          className="max-w-[80%] rounded-xl bg-card px-3.5 py-2.5 outline-none select-text focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          <div
-            ref={text}
-            className={cn(
-              "text-prose wrap-anywhere whitespace-pre-wrap",
-              long && !open && "max-h-[312px] overflow-hidden",
-            )}
+    <Message align="end" className="group/user">
+      <MessageContent className="relative items-end">
+        <Bubble variant="card" align="end">
+          <ContextMenu
+            onOpenChange={(next) => {
+              // What is selected inside the bubble when the menu opens is what "copy selection" copies.
+              if (!next) return;
+              const selected = window.getSelection();
+              const inside =
+                selected !== null && text.current?.contains(selected.anchorNode) === true ? selected.toString() : "";
+              setSelection(inside);
+            }}
           >
-            {item.text}
-          </div>
-          {long ? (
-            <Button
-              ref={place.ref}
-              variant="link"
-              size="xs"
-              className="mt-1 -ml-2"
-              aria-expanded={open}
-              onClick={() => {
-                place.mark();
-                actions.setUserMessageOpen(sessionId, item.id, !open);
-              }}
+            <ContextMenuTrigger
+              render={
+                <BubbleContent
+                  tabIndex={0}
+                  className="outline-none select-text focus-visible:ring-2 focus-visible:ring-ring"
+                />
+              }
             >
-              {open ? t("conversation.user.collapse") : t("conversation.user.expand")}
-            </Button>
-          ) : null}
-        </ContextMenuTrigger>
-        <ContextMenuContent className="w-auto min-w-44">
-          {selection === "" ? null : (
-            <ContextMenuItem onClick={() => void onCopy(selection)}>
-              {t("conversation.user.copySelection")}
-            </ContextMenuItem>
-          )}
-          <ContextMenuItem onClick={() => void onCopy(item.text)}>{t("conversation.user.copyMessage")}</ContextMenuItem>
-          <ContextMenuItem disabled={rewrite.disabled} onClick={() => onRewrite(sessionId, turn.id)}>
-            {rewriteLabel}
-          </ContextMenuItem>
-        </ContextMenuContent>
-      </ContextMenu>
-      {rewrite.error === null ? null : (
-        <div className="mt-1.5 flex max-w-[80%] flex-col items-end">
-          <RowError className="mt-0">{t(rewrite.error.message)}</RowError>
-          {rewrite.error.details === null ? null : <Details className="mt-1" text={rewrite.error.details} />}
-        </div>
-      )}
-      {/* Laid over the gap below the bubble, so that showing it moves nothing. It stays while its request runs. */}
-      <div
-        className={cn(
-          "absolute top-full right-0 z-10 flex h-6 items-center gap-1 text-xs text-muted-foreground",
-          !rewrite.pending && "opacity-0 group-focus-within/user:opacity-100 group-hover/user:opacity-100",
+              <div
+                ref={text}
+                className={cn(
+                  "text-prose wrap-anywhere whitespace-pre-wrap",
+                  long && !open && "max-h-[312px] overflow-hidden",
+                )}
+              >
+                {item.text}
+              </div>
+              {long ? (
+                <Button
+                  ref={place.ref}
+                  variant="link"
+                  size="xs"
+                  className="mt-1 -ml-2"
+                  aria-expanded={open}
+                  onClick={() => {
+                    place.mark();
+                    actions.setUserMessageOpen(sessionId, item.id, !open);
+                  }}
+                >
+                  {open ? t("conversation.user.collapse") : t("conversation.user.expand")}
+                </Button>
+              ) : null}
+            </ContextMenuTrigger>
+            <ContextMenuContent className="w-auto min-w-44">
+              {selection === "" ? null : (
+                <ContextMenuItem onClick={() => void onCopy(selection)}>
+                  {t("conversation.user.copySelection")}
+                </ContextMenuItem>
+              )}
+              <ContextMenuItem onClick={() => void onCopy(item.text)}>
+                {t("conversation.user.copyMessage")}
+              </ContextMenuItem>
+              <ContextMenuItem disabled={rewrite.disabled} onClick={() => onRewrite(sessionId, turn.id)}>
+                {rewriteLabel}
+              </ContextMenuItem>
+            </ContextMenuContent>
+          </ContextMenu>
+        </Bubble>
+        {rewrite.error === null ? null : (
+          <div className="flex max-w-[80%] flex-col items-end">
+            <RowError className="mt-0">{t(rewrite.error.message)}</RowError>
+            {rewrite.error.details === null ? null : <Details className="mt-1" text={rewrite.error.details} />}
+          </div>
         )}
-      >
-        <time dateTime={new Date(item.startedAt).toISOString()}>{formatRelativeTime(item.startedAt)}</time>
-        <CopyButton label={t("conversation.user.copy")} variant="icon" onCopy={() => onCopy(item.text)} />
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label={rewriteLabel}
-                disabled={rewrite.disabled}
-                // The focus stays on the button while its request runs.
-                focusableWhenDisabled={rewrite.pending}
-              />
-            }
-            onClick={() => onRewrite(sessionId, turn.id)}
-          >
-            {rewriteSlow ? <Spinner className="size-3" /> : <PencilLine />}
-          </TooltipTrigger>
-          <TooltipContent>{rewriteLabel}</TooltipContent>
-        </Tooltip>
-      </div>
-    </div>
+        {/* Laid over the gap below the bubble, so that showing it moves nothing. It stays while its request runs. */}
+        <div
+          className={cn(
+            "absolute top-full right-0 z-10 flex h-6 items-center gap-1 text-xs text-muted-foreground",
+            !rewrite.pending && "opacity-0 group-focus-within/user:opacity-100 group-hover/user:opacity-100",
+          )}
+        >
+          <time dateTime={new Date(item.startedAt).toISOString()}>{formatRelativeTime(item.startedAt)}</time>
+          <CopyButton label={t("conversation.user.copy")} variant="icon" onCopy={() => onCopy(item.text)} />
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={rewriteLabel}
+                  disabled={rewrite.disabled}
+                  // The focus stays on the button while its request runs.
+                  focusableWhenDisabled={rewrite.pending}
+                />
+              }
+              onClick={() => onRewrite(sessionId, turn.id)}
+            >
+              {rewriteSlow ? <Spinner className="size-3" /> : <PencilLine />}
+            </TooltipTrigger>
+            <TooltipContent>{rewriteLabel}</TooltipContent>
+          </Tooltip>
+        </div>
+      </MessageContent>
+    </Message>
   );
 }

@@ -67,10 +67,19 @@ export type NewEvent =
   | {
       type: "session.created";
       turnId: null;
-      body: { projectId: ProjectId | null; modelId: ModelId; reasoning: ReasoningLevel };
+      body: {
+        projectId: ProjectId | null;
+        modelId: ModelId;
+        protocol?: ModelProtocol | null;
+        reasoning: ReasoningLevel;
+      };
     }
   | { type: "session.renamed"; turnId: null; body: { title: string; source: "user" | "auto"; usage?: ModelUsage } }
-  | { type: "session.model_changed"; turnId: null; body: { modelId: ModelId; reasoning: ReasoningLevel } }
+  | {
+      type: "session.model_changed";
+      turnId: null;
+      body: { modelId: ModelId; protocol?: ModelProtocol | null; reasoning: ReasoningLevel };
+    }
   // Marks a fork: the events before it were copied from the session `from` names, cut at that turn, and the ones
   // after it are this session's own. A fork of a fork carries its source's marker along: the last one is its own.
   | { type: "session.forked"; turnId: null; body: { from: { sessionId: SessionId; turnId: TurnId; cut: ForkCut } } }
@@ -108,6 +117,14 @@ export interface EventRow {
 function oneOf<T extends string>(table: Record<T, true>): z.ZodType<T> {
   return z.custom<T>((value) => typeof value === "string" && Object.hasOwn(table, value));
 }
+
+/** One of the four wire protocols. Also the schema of the `protocol` parameter. */
+export const protocolSchema: z.ZodType<ModelProtocol> = oneOf<ModelProtocol>({
+  "openai-completions": true,
+  "openai-responses": true,
+  "anthropic-messages": true,
+  "google-generative-ai": true,
+});
 
 /** One of the seven reasoning levels. Also the schema of the `reasoning` parameter. */
 export const reasoningSchema: z.ZodType<ReasoningLevel> = oneOf<ReasoningLevel>({
@@ -182,17 +199,26 @@ const output: z.ZodType<AssistantOutput> = z.looseObject({
 const provider = z.strictObject({
   id: providerId,
   name: z.string(),
-  protocol: z.enum(["openai-completions", "openai-responses", "anthropic-messages"]),
+  protocol: protocolSchema,
   baseUrl: z.string(),
 });
 const model = z.strictObject({ id: modelId, modelId: z.string(), name: z.string() });
-const selection = z.strictObject({ modelId, reasoning: reasoningSchema });
+const selection = z.strictObject({
+  modelId,
+  protocol: protocolSchema.nullable().exactOptional(),
+  reasoning: reasoningSchema,
+});
 
 const eventSchema: z.ZodType<NewEvent> = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("session.created"),
     turnId: z.null(),
-    body: z.strictObject({ projectId: projectId.nullable(), modelId, reasoning: reasoningSchema }),
+    body: z.strictObject({
+      projectId: projectId.nullable(),
+      modelId,
+      protocol: protocolSchema.nullable().exactOptional(),
+      reasoning: reasoningSchema,
+    }),
   }),
   z.strictObject({
     type: z.literal("session.renamed"),

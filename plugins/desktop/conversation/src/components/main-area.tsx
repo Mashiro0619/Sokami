@@ -17,7 +17,7 @@ import { loadFailure } from "../errors.ts";
 import { composerLayout, type MainView, mainView } from "../main-view.ts";
 import { projectLocation } from "../project-location.ts";
 import { EMPTY_SESSION } from "../view-store.ts";
-import { NewSessionView } from "./new-session-view.tsx";
+import { NewSessionContextBar, NewSessionView } from "./new-session-view.tsx";
 import { SessionHeader } from "./session-header.tsx";
 import { SCROLL_EDGE_THRESHOLD, Transcript } from "./transcript.tsx";
 
@@ -175,6 +175,25 @@ function NewSession({ main, view }: { main: MainProps; view: Extract<MainView, {
   );
 }
 
+/** The attached top strip for the new-session composer, reading live project state. */
+function NewSessionHeader({ main, view }: { main: MainProps; view: Extract<MainView, { kind: "new" }> }) {
+  const projects = main.useProjects();
+  const adding = main.useProjectsState((state) => state.adding);
+  const connected = main.useConnection((connection) => connection.state === "connected");
+  return (
+    <NewSessionContextBar
+      projectId={view.projectId}
+      projects={projects}
+      connected={connected}
+      adding={adding}
+      t={main.t}
+      onPick={main.onPickProject}
+      onAdd={main.onAddProject}
+      onMenuOpen={() => main.actions.setAddProjectError(null)}
+    />
+  );
+}
+
 /**
  * Follows the current place of `ctx.sessions`. The input area keeps its position in the tree between the
  * new-session view and the session view: sending the first message does not remount it.
@@ -185,6 +204,8 @@ export function MainArea(props: MainProps) {
   const layout = composerLayout(view);
   // Before the last opened session is restored there is no place, and nothing to draw.
   if (view.kind === "none" || state.current === null) return null;
+
+  const header = view.kind === "new" ? <NewSessionHeader main={props} view={view} /> : undefined;
 
   return (
     <div className="flex size-full min-h-0 min-w-0 flex-col overflow-hidden">
@@ -200,11 +221,10 @@ export function MainArea(props: MainProps) {
         <NewSession main={props} view={view} />
       )}
       {layout === null ? null : (
-        <div key="composer" className={cn(COLUMN, "shrink-0", layout === "docked" && "pb-4")}>
-          {props.renderSlot("conversation.composer", { target: state.current, layout })}
+        <div key="composer" className={cn(COLUMN, "shrink-0", layout === "hero" ? "pb-5" : "pb-4")}>
+          {props.renderSlot("conversation.composer", { target: state.current, layout, header })}
         </div>
       )}
-      {view.kind === "new" ? <div className="flex-[3]" /> : null}
     </div>
   );
 }

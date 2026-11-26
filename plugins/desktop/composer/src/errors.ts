@@ -4,7 +4,7 @@ import type { MessageKey } from "@sokami/desktop-i18n";
 import type { ModelConfigErrorCode } from "@sokami/host-models/protocol";
 import type { ProjectErrorCode } from "@sokami/host-projects/protocol";
 import type { SessionErrorCode, TurnErrorCode } from "@sokami/host-sessions/protocol";
-import { businessCode, CONNECTION_CLOSED, RPC_CODE, RpcError } from "@sokami/rpc";
+import { businessCode, CONNECTION_CLOSED, isRpcError, RPC_CODE } from "@sokami/rpc";
 import type {} from "./locales/zh-CN.ts";
 
 /** An error as an alert above the input area. */
@@ -19,6 +19,7 @@ const TURN = {
   notRunning: "turn.not_running",
   alreadyRunning: "turn.already_running",
   modelUnavailable: "turn.model_unavailable",
+  protocolUnsupported: "turn.protocol_unsupported",
   reasoningUnsupported: "turn.reasoning_unsupported",
 } as const satisfies Record<string, TurnErrorCode>;
 const SESSION_NOT_FOUND: SessionErrorCode = "session.not_found";
@@ -30,7 +31,7 @@ export function errorText(error: unknown): string {
   const code = businessCode(error);
   const message = error instanceof Error ? error.message : String(error);
   const lines = [code === undefined ? message : `${code}: ${message}`];
-  if (error instanceof RpcError) {
+  if (isRpcError(error)) {
     for (const issue of error.data?.issues ?? []) lines.push(`${issue.path}: ${issue.message}`);
   }
   return lines.join("\n");
@@ -64,10 +65,12 @@ export function sendError(error: unknown): ShownError {
     case TURN.modelUnavailable:
     case MODEL_NOT_FOUND:
       return { message: "composer.error.modelUnavailable", details: null };
+    case TURN.protocolUnsupported:
+      return { message: "composer.error.protocolUnsupported", details: null };
     case TURN.reasoningUnsupported:
       return { message: "composer.error.reasoningUnsupported", details: null };
   }
-  if (error instanceof RpcError && error.code === RPC_CODE.invalidParams) {
+  if (isRpcError(error) && error.code === RPC_CODE.invalidParams) {
     return { message: "composer.error.invalid", details: errorText(error) };
   }
   return { message: "composer.error.failed", details: errorText(error) };

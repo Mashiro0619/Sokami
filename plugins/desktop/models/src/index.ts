@@ -7,6 +7,7 @@ import { createModelsCommands } from "./commands.ts";
 import { ModelPicker } from "./components/model-picker.tsx";
 import { ModelsPage } from "./components/models-page.tsx";
 import { OnboardingNotice } from "./components/onboarding-notice.tsx";
+import { ProtocolControl } from "./components/protocol-control.tsx";
 import { ReasoningControl } from "./components/reasoning-control.tsx";
 import type { ControlInjected, OnboardingInjected, PageInjected } from "./entries.ts";
 import { zhCN } from "./locales/zh-CN.ts";
@@ -46,12 +47,16 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const model = createModelsModel({
     request: (method, params, options) => host.request(method, params, options),
     defaultModel: () => settings.get("models.defaultModel"),
+    defaultProtocol: () => settings.get("models.defaultProtocol"),
     defaultReasoning: () => settings.get("models.defaultReasoning"),
     saveDefaultModel: (id) => settings.set("models.defaultModel", id),
+    saveDefaultProtocol: (protocol) => settings.set("models.defaultProtocol", protocol),
     saveDefaultReasoning: (level) => settings.set("models.defaultReasoning", level),
     sessionSelection: (id) => {
       const session = sessions.get(id);
-      return session === undefined ? undefined : { modelId: session.modelId, reasoning: session.reasoning };
+      return session === undefined
+        ? undefined
+        : { modelId: session.modelId, protocol: session.protocol, reasoning: session.reasoning };
     },
     logWarn: (message, fields) => logger.warn(message, fields),
     logError: (message, fields) => logger.error(message, fields),
@@ -88,6 +93,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   ctx.effect(() => {
     const stops = [
       settings.source("models.defaultModel").subscribe(() => model.selectionInputsChanged()),
+      settings.source("models.defaultProtocol").subscribe(() => model.selectionInputsChanged()),
       settings.source("models.defaultReasoning").subscribe(() => model.selectionInputsChanged()),
       sessions.listSource.subscribe(() => model.selectionInputsChanged()),
     ];
@@ -127,7 +133,23 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       meta: { title: "models.page.title", icon: "Box" },
       store,
       inject: (): PageInjected => ({
-        sources: { providers: model.providersSource, model: model.stateSource, connection: host.connection },
+        sources: {
+          providers: model.providersSource,
+          model: model.stateSource,
+          connection: host.connection,
+          proxyMode: settings.source("models.proxyMode"),
+          proxyUrl: settings.source("models.proxyUrl"),
+          noProxy: settings.source("models.noProxy"),
+          retryMaxAttempts: settings.source("models.retryMaxAttempts"),
+          retryStrategy: settings.source("models.retryStrategy"),
+          retryBaseDelayMs: settings.source("models.retryBaseDelayMs"),
+        },
+        onSetProxyMode: (mode) => settings.set("models.proxyMode", mode),
+        onSetProxyUrl: (url) => settings.set("models.proxyUrl", url),
+        onSetNoProxy: (noProxy) => settings.set("models.noProxy", noProxy),
+        onSetRetryMaxAttempts: (attempts) => settings.set("models.retryMaxAttempts", attempts),
+        onSetRetryStrategy: (strategy) => settings.set("models.retryStrategy", strategy),
+        onSetRetryBaseDelayMs: (delayMs) => settings.set("models.retryBaseDelayMs", delayMs),
         onAddProvider: () => void ctx.commands.run("models.addProvider"),
         onRetryLoad: () => void model.reload(),
         onShowList: commands.showList,
@@ -139,11 +161,17 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         onCancel: commands.cancel,
         onCheck: (target) => void commands.check(target),
         onCancelCheck: commands.cancelCheck,
+        onCheckModel: (modelId, protocol) => void commands.checkModel(modelId, protocol),
+        onCancelModelCheck: commands.cancelModelCheck,
+        onRevealApiKey: commands.revealApiKey,
         onOpenRemote: commands.openRemote,
         onRetryRemote: commands.retryRemote,
         onChangeRemote: commands.changeRemote,
         onSubmitRemote: () => void commands.submitRemote(),
         onStopRemote: commands.stopRemote,
+        onExportConfig: commands.exportConfig,
+        onImportConfig: commands.importConfigText,
+        onDismissTransferNotice: commands.dismissTransferNotice,
         onOpenAddModel: commands.openAddModel,
         onOpenEditModel: commands.openEditModel,
         onEditModelForm: commands.editModelForm,
@@ -194,6 +222,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     onFocusInput: () => void ctx.commands.run("composer.focus"),
   });
   ctx.slots.register({ name: "composer.controls", id: "model", order: 10, inject: controlInjected }, ModelPicker);
+  ctx.slots.register(
+    { name: "composer.controls", id: "protocol", order: 15, inject: controlInjected },
+    ProtocolControl,
+  );
   ctx.slots.register(
     { name: "composer.controls", id: "reasoning", order: 20, inject: controlInjected },
     ReasoningControl,

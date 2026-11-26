@@ -50,8 +50,23 @@ test("every event type survives the trip through a row", () => {
       usage: { inputTokens: 9, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0 },
     },
   });
-  log.add({ type: "session.model_changed", turnId: null, body: { modelId: MODEL_ID, reasoning: "high" } });
-  const second = addTurn(log, { text: "again", retryOf: first.turnId });
+  log.add({
+    type: "session.model_changed",
+    turnId: null,
+    body: { modelId: MODEL_ID, protocol: "google-generative-ai", reasoning: "high" },
+  });
+  const second = addTurn(log, {
+    text: "again",
+    retryOf: first.turnId,
+    step: {
+      provider: {
+        id: snapshot.provider.id,
+        name: "Gemini",
+        protocol: "google-generative-ai",
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      },
+    },
+  });
   endTurn(log, second, {
     blocks: [],
     outcome: "failed",

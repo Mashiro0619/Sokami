@@ -1,7 +1,7 @@
 // The view store of the desktop plugin `models`: what the models page shows beyond the configuration itself.
 
 import type { ModelId, ModelProviderId } from "@sokami/contracts";
-import type { Model, ModelProvider, RemoteModel } from "@sokami/host-models/protocol";
+import type { Model, ModelProtocol, ModelProvider, RemoteModel } from "@sokami/host-models/protocol";
 import { defineStore } from "@sokami/store";
 import type { Notice } from "./errors.ts";
 import {
@@ -23,19 +23,19 @@ export type PageView =
 /** Which form: a saved provider's, or the one for a provider being added. */
 export type FormTarget = ModelProviderId | "new";
 
-/** The connection check of one form. */
+/** The connection check of one form (always checks the provider via its model list endpoint). */
 export type CheckState =
   | { readonly status: "idle" }
   | { readonly status: "running" }
-  | {
-      readonly status: "ok";
-      readonly via: "request" | "list";
-      readonly latencyMs: number;
-      /** The display name of the model the request used; `null` with `list`. */
-      readonly modelName: string | null;
-    }
+  | { readonly status: "ok"; readonly latencyMs: number }
   | { readonly status: "failed"; readonly notice: Notice }
   | { readonly status: "removed" };
+
+/** The per-model connectivity test of one saved model. Absence from the map means idle. */
+export type ModelCheckState =
+  | { readonly status: "running"; readonly protocol?: ModelProtocol }
+  | { readonly status: "ok"; readonly latencyMs: number; readonly protocol?: ModelProtocol }
+  | { readonly status: "failed"; readonly notice: Notice; readonly protocol?: ModelProtocol };
 
 /** Why the last save did not go through. A lost connection is not kept here. */
 export type FormFailure =
@@ -72,6 +72,8 @@ export interface RemoteDialog {
   readonly query: string;
   /** The upstream ids ticked by the user. */
   readonly selected: readonly string[];
+  /** Opt-in toggle: assign native protocol (`Anthropic` / `Responses` / `Gemini`) by model name when adding. */
+  readonly autoMatchProtocol: boolean;
   /** The upstream ids added while the dialog was open. */
   readonly added: readonly string[];
   /** The error text of each model whose add failed, by upstream id. */
@@ -120,7 +122,7 @@ export type FocusTarget =
    * fetch dialog's main button, the model dialog's "cancel" (or "close").
    */
   | { readonly kind: "addProvider" | "back" | "fetch" | "addModel" | "removeProvider" | "remoteSubmit" | "modelClose" }
-  | { readonly kind: "modelRow" | "modelEdit" | "modelRemove"; readonly modelId: ModelId }
+  | { readonly kind: "modelRow" | "modelTest" | "modelEdit" | "modelRemove"; readonly modelId: ModelId }
   | { readonly kind: "remoteItem"; readonly modelId: string };
 
 /** The value of the `data-models-focus` attribute of the element a target names. */
@@ -132,6 +134,7 @@ export function focusKey(target: FocusTarget): string {
     case "providerRow":
       return `${target.kind}:${target.providerId}`;
     case "modelRow":
+    case "modelTest":
     case "modelEdit":
     case "modelRemove":
     case "remoteItem":
@@ -141,16 +144,25 @@ export function focusKey(target: FocusTarget): string {
   }
 }
 
+/** Transient inline status banner shown on the provider list after config import or export. */
+export type TransferNotice =
+  | { readonly kind: "ok"; readonly notice: Notice }
+  | { readonly kind: "error"; readonly notice: Notice };
+
 export interface ModelsViewState {
   readonly page: PageView;
   /** The forms that were touched, by provider. A provider without one shows its saved content. */
   readonly forms: Readonly<Partial<Record<ModelProviderId, FormState>>>;
   /** The form for a provider being added; `null` when there is none. */
   readonly newForm: FormState | null;
+  /** The per-model test state, by model id. Absence means idle. */
+  readonly modelChecks: Readonly<Partial<Record<ModelId, ModelCheckState>>>;
   readonly dialog: DialogState | null;
   /** Counts dialogs: a request answers only the dialog that started it. */
   readonly dialogSeq: number;
   readonly pendingFocus: FocusTarget | null;
+  /** Last config import/export result shown on the provider list. */
+  readonly transferNotice: TransferNotice | null;
 }
 
 const IDLE: CheckState = { status: "idle" };
@@ -206,9 +218,15 @@ export function sameConnection(a: ProviderForm, b: ProviderForm): boolean {
   return (
     a.protocol === b.protocol &&
     a.baseUrl === b.baseUrl &&
+    a.fullUrl === b.fullUrl &&
     a.apiKey === b.apiKey &&
+    a.apiKeyEnv === b.apiKeyEnv &&
+    a.authMode === b.authMode &&
+    a.promptCache === b.promptCache &&
     a.headers === b.headers &&
-    a.compat === b.compat
+    a.compat === b.compat &&
+    a.proxyMode === b.proxyMode &&
+    a.proxyUrl === b.proxyUrl
   );
 }
 
@@ -235,9 +253,11 @@ export function createModelsViewStore() {
       page: { kind: "list" },
       forms: {},
       newForm: null,
+      modelChecks: {},
       dialog: null,
       dialogSeq: 0,
       pendingFocus: null,
+      transferNotice: null,
     }),
     actions: {
       showList: (state) => show(state, { kind: "list" }),
@@ -317,6 +337,31 @@ export function createModelsViewStore() {
         return existing == null || existing.check.status !== "running" ? state : change(state, target, { check });
       },
 
+      modelCheckStarted: (state, modelId: ModelId, protocol?: ModelProtocol) =>
+        state.modelChecks[modelId]?.status === "running"
+          ? state
+          : {
+              ...state,
+              modelChecks: {
+                ...state.modelChecks,
+                [modelId]: { status: "running", ...(protocol === undefined ? {} : { protocol }) },
+              },
+            },
+      /** The per-model test ended; `null` when cancelled or no longer relevant. */
+      modelCheckFinished: (state, modelId: ModelId, result: ModelCheckState | null) => {
+        if (state.modelChecks[modelId]?.status !== "running") return state;
+        return result === null
+          ? { ...state, modelChecks: withoutKey(state.modelChecks, modelId) }
+          : { ...state, modelChecks: { ...state.modelChecks, [modelId]: result } };
+      },
+      clearModelChecks: (state, modelIds: readonly ModelId[]) => {
+        const drop = modelIds.filter((id) => id in state.modelChecks);
+        if (drop.length === 0) return state;
+        const next = { ...state.modelChecks };
+        for (const id of drop) delete next[id];
+        return { ...state, modelChecks: next };
+      },
+
       /**
        * `modelProvider/removed`. Nothing changes while this page's own removal of it is under way. A form with
        * changes that is being looked at becomes read-only; everything else about the provider is forgotten.
@@ -386,6 +431,8 @@ export function createModelsViewStore() {
 
       requestFocus: (state, target: FocusTarget) => ({ ...state, pendingFocus: target }),
       consumeFocus: (state) => (state.pendingFocus === null ? state : { ...state, pendingFocus: null }),
+      setTransferNotice: (state, transferNotice: TransferNotice | null) =>
+        state.transferNotice === transferNotice ? state : { ...state, transferNotice },
     },
   });
 }

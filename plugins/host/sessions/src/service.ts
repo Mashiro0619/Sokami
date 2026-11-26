@@ -3,7 +3,7 @@
 import { type Context, Service } from "@deepseek-ai/cordis";
 import { type ModelId, newId, type ProjectId, type SessionId, SokamiError, type TurnId } from "@sokami/contracts";
 import type { ModelService } from "@sokami/host-models";
-import type { ModelConfigErrorCode, ReasoningLevel } from "@sokami/host-models/protocol";
+import type { ModelConfigErrorCode, ModelProtocol, ReasoningLevel } from "@sokami/host-models/protocol";
 import type { ProjectErrorCode } from "@sokami/host-projects/protocol";
 import type { ConnectionId, RpcService } from "@sokami/host-rpc";
 import { RPC_CODE, RpcError } from "@sokami/rpc";
@@ -21,7 +21,7 @@ export interface SessionServiceParts {
   runner: TurnRunner;
   titles: AutoTitle;
   rpc: Pick<RpcService, "notify" | "subscribe" | "unsubscribe" | "clearTopic">;
-  models: Pick<ModelService, "getModel">;
+  models: Pick<ModelService, "getModel" | "getProvider" | "resolveProtocols">;
   project: ProjectLookup;
   now(): number;
 }
@@ -45,15 +45,25 @@ export class SessionService extends Service {
   }
 
   /** Creates a session without turns. Throws `project.not_found` and `model.not_found`. */
-  create(input: { projectId: ProjectId | null; modelId: ModelId; reasoning: ReasoningLevel }): SessionSummary {
+  create(input: {
+    projectId: ProjectId | null;
+    modelId: ModelId;
+    protocol?: ModelProtocol | null;
+    reasoning: ReasoningLevel;
+  }): SessionSummary {
     const { store, now } = this.parts;
     const { projectId, modelId, reasoning } = input;
+    const protocol = input.protocol ?? null;
     this.requireProject(projectId);
-    this.requireSelection(modelId, reasoning);
+    this.requireSelection(modelId, reasoning, protocol);
     const time = now();
     const sessionId = newId("ses", time);
     const { summary } = store.write(sessionId, time, (append) =>
-      append({ type: "session.created", turnId: null, body: { projectId, modelId, reasoning } }),
+      append({
+        type: "session.created",
+        turnId: null,
+        body: { projectId, modelId, ...(protocol === null ? {} : { protocol }), reasoning },
+      }),
     );
     return this.publish(summary);
   }
@@ -69,14 +79,25 @@ export class SessionService extends Service {
     return this.publish(summary);
   }
 
-  /** Changes the model and the reasoning level the next request uses. A request under way is not affected. */
-  setModel(sessionId: SessionId, modelId: ModelId, reasoning: ReasoningLevel): SessionSummary {
+  /** Changes the model, protocol, and reasoning level the next request uses. A request under way is not affected. */
+  setModel(
+    sessionId: SessionId,
+    modelId: ModelId,
+    reasoning: ReasoningLevel,
+    protocol: ModelProtocol | null = null,
+  ): SessionSummary {
     const { store, now } = this.parts;
     const current = store.requireSummary(sessionId);
-    this.requireSelection(modelId, reasoning);
-    if (current.modelId === modelId && current.reasoning === reasoning) return this.read(current);
+    this.requireSelection(modelId, reasoning, protocol);
+    if (current.modelId === modelId && current.protocol === protocol && current.reasoning === reasoning) {
+      return this.read(current);
+    }
     const { summary } = store.write(sessionId, now(), (append) =>
-      append({ type: "session.model_changed", turnId: null, body: { modelId, reasoning } }),
+      append({
+        type: "session.model_changed",
+        turnId: null,
+        body: { modelId, ...(protocol === null ? {} : { protocol }), reasoning },
+      }),
     );
     return this.publish(summary);
   }
@@ -118,11 +139,19 @@ export class SessionService extends Service {
             body: { title: source.title, source: byUser ? "user" : "auto" },
           });
         }
-        if (inherited.modelId !== source.modelId || inherited.reasoning !== source.reasoning) {
+        if (
+          inherited.modelId !== source.modelId ||
+          inherited.protocol !== source.protocol ||
+          inherited.reasoning !== source.reasoning
+        ) {
           append({
             type: "session.model_changed",
             turnId: null,
-            body: { modelId: source.modelId, reasoning: source.reasoning },
+            body: {
+              modelId: source.modelId,
+              ...(source.protocol === null ? {} : { protocol: source.protocol }),
+              reasoning: source.reasoning,
+            },
           });
         }
       },
@@ -218,12 +247,20 @@ export class SessionService extends Service {
     });
   }
 
-  private requireSelection(modelId: ModelId, reasoning: ReasoningLevel): void {
+  private requireSelection(modelId: ModelId, reasoning: ReasoningLevel, protocol: ModelProtocol | null): void {
     const model = this.parts.models.getModel(modelId);
     if (model === undefined) {
       throw new SokamiError("model.not_found" satisfies ModelConfigErrorCode, "the model does not exist", {
         details: { modelId },
       });
+    }
+    if (protocol !== null) {
+      const provider = this.parts.models.getProvider(model.providerId);
+      const supported =
+        provider === undefined ? [] : this.parts.models.resolveProtocols(provider.protocol, model).supported;
+      if (!supported.includes(protocol)) {
+        throw invalid("protocol", "the model does not have this wire protocol enabled");
+      }
     }
     if (reasoning !== "off" && !model.reasoningLevels.includes(reasoning)) {
       throw invalid("reasoning", "the model does not have this reasoning level");

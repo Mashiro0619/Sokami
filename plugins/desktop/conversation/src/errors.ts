@@ -93,6 +93,7 @@ const TURN = {
   notEnded: "turn.not_ended",
   alreadyRunning: "turn.already_running",
   modelUnavailable: "turn.model_unavailable",
+  protocolUnsupported: "turn.protocol_unsupported",
   reasoningUnsupported: "turn.reasoning_unsupported",
 } as const satisfies Record<string, TurnErrorCode>;
 const SESSION_NOT_FOUND: SessionErrorCode = "session.not_found";
@@ -116,6 +117,8 @@ export function retryError(error: unknown): ShownError {
   switch (businessCode(error)) {
     case TURN.modelUnavailable:
       return { message: "conversation.retry.modelUnavailable", details: null };
+    case TURN.protocolUnsupported:
+      return { message: "conversation.retry.protocolUnsupported", details: null };
     case TURN.reasoningUnsupported:
       return { message: "conversation.retry.reasoningUnsupported", details: null };
     case TURN.alreadyRunning:

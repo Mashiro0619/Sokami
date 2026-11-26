@@ -53,6 +53,7 @@ export const RPC_CODE = {
 export const CONNECTION_CLOSED = "protocol.connection_closed";
 export const REQUEST_CANCELLED = "protocol.request_cancelled";
 
+export function isRpcError(value: unknown): value is RpcError;
 export function toRpcError(error: unknown): RpcError;
 export function businessCode(error: unknown): string | undefined;
 

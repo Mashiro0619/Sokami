@@ -26,7 +26,7 @@ import { localDate, SYSTEM_PROMPT_VERSION } from "./system-prompt.ts";
 
 export interface TurnRunnerOptions {
   store: SessionStore;
-  models: Pick<ModelService, "getModel" | "getProvider" | "stream">;
+  models: Pick<ModelService, "getModel" | "getProvider" | "resolveProtocols" | "resolveEffectiveBaseUrl" | "stream">;
   rpc: Pick<RpcService, "notify" | "notifyTopic">;
   /** The name and path of the session's project when it is on the register. */
   project(summary: SummaryState): { name: string; path: string } | null;
@@ -110,6 +110,15 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
         modelId: summary.modelId,
       });
     }
+    const { supported, defaultProtocol } = models.resolveProtocols(provider.protocol, model);
+    if (summary.protocol !== null && !supported.includes(summary.protocol)) {
+      throw turnError(TurnErrorCode.protocolUnsupported, "the model does not have this wire protocol enabled", {
+        sessionId,
+        modelId: summary.modelId,
+        protocol: summary.protocol,
+      });
+    }
+    const effective = models.resolveEffectiveBaseUrl(provider, model, summary.protocol ?? defaultProtocol);
     const { reasoning } = summary;
     if (reasoning !== "off" && !model.reasoningLevels.includes(reasoning)) {
       throw turnError(TurnErrorCode.reasoningUnsupported, "the model does not have this reasoning level", {
@@ -131,7 +140,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       date: localDate(time),
       os: options.os(),
       project: options.project(summary),
-      provider: { id: provider.id, name: provider.name, protocol: provider.protocol, baseUrl: provider.baseUrl },
+      provider: { id: provider.id, name: provider.name, protocol: effective.protocol, baseUrl: effective.baseUrl },
       model: { id: model.id, modelId: model.modelId, name: model.name },
       reasoning,
       maxOutputTokens: model.maxOutputTokens,
@@ -319,6 +328,17 @@ function retriedText(sessionId: SessionId, events: readonly SessionEvent[], turn
 }
 
 function fold(item: AssistantMessageItem, event: ItemDelta): void {
+  if (event.type === "retrying") {
+    item.retrying = {
+      attempt: event.attempt,
+      maxAttempts: event.maxAttempts,
+      delayMs: event.delayMs,
+      retryAt: event.retryAt,
+      errorCode: event.errorCode,
+    };
+    return;
+  }
+  delete item.retrying;
   if (event.type === "block.end") {
     item.blocks[event.index] = event.block;
     return;

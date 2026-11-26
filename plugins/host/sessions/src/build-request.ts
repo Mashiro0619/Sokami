@@ -44,6 +44,7 @@ export function historyMessages(events: readonly SessionEvent[], retryOf?: TurnI
 export function stepRequest(step: StepSnapshot, messages: ModelMessage[]): ModelRequest {
   return {
     modelId: step.model.id,
+    protocol: step.provider.protocol,
     system: renderSystemPrompt(step.promptVersion, { date: step.date, os: step.os, project: step.project }),
     messages,
     reasoning: step.reasoning,

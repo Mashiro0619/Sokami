@@ -6,6 +6,7 @@ import type {
   AssistantBlock,
   AssistantOutcome,
   ModelError,
+  ModelProtocol,
   ModelStreamEvent,
   ModelUsage,
   ReasoningLevel,
@@ -53,6 +54,14 @@ export interface AssistantMessageItem {
   };
   /** While generating: what has arrived so far. */
   blocks: AssistantBlock[];
+  /** Present only while an automatic transient retry countdown is waiting before the next attempt. */
+  retrying?: {
+    attempt: number;
+    maxAttempts: number;
+    delayMs: number;
+    retryAt: number;
+    errorCode: ModelError["code"];
+  };
   /** There once the generation ended. */
   outcome?: AssistantOutcome;
   /** There with `failed`. */
@@ -73,6 +82,8 @@ export interface SessionSummary {
   /** Empty: no message yet and never renamed. */
   title: string;
   modelId: ModelId;
+  /** Selected wire protocol for multi-protocol models, or `null` to use the model's default protocol. */
+  protocol: ModelProtocol | null;
   reasoning: ReasoningLevel;
   /** When the session was created; for a fork, when it was forked. */
   createdAt: number;
@@ -103,19 +114,24 @@ export interface SessionContent {
 /** A place a draft belongs to: a session, or the "new session" place of a project or of no project. */
 export type DraftTarget = { kind: "session"; sessionId: SessionId } | { kind: "new"; projectId: ProjectId | null };
 
-/** What `item/delta` carries: one of three stream events of the model layer. */
-export type ItemDelta = Extract<ModelStreamEvent, { type: "text.delta" | "thinking.delta" | "block.end" }>;
+/** What `item/delta` carries: stream events of the model layer forwarded while generating. */
+export type ItemDelta = Extract<ModelStreamEvent, { type: "text.delta" | "thinking.delta" | "block.end" | "retrying" }>;
 
 declare module "@sokami/contracts" {
   interface Methods {
     "session/list": { params: Record<string, never>; result: { sessions: SessionSummary[] } };
     "session/create": {
-      params: { projectId: ProjectId | null; modelId: ModelId; reasoning: ReasoningLevel };
+      params: {
+        projectId: ProjectId | null;
+        modelId: ModelId;
+        protocol?: ModelProtocol | null;
+        reasoning: ReasoningLevel;
+      };
       result: { session: SessionSummary };
     };
     "session/rename": { params: { sessionId: SessionId; title: string }; result: { session: SessionSummary } };
     "session/setModel": {
-      params: { sessionId: SessionId; modelId: ModelId; reasoning: ReasoningLevel };
+      params: { sessionId: SessionId; modelId: ModelId; protocol?: ModelProtocol | null; reasoning: ReasoningLevel };
       result: { session: SessionSummary };
     };
     "session/fork": {
@@ -159,6 +175,7 @@ export const TurnErrorCode = {
   notLast: "turn.not_last",
   alreadyRunning: "turn.already_running",
   modelUnavailable: "turn.model_unavailable",
+  protocolUnsupported: "turn.protocol_unsupported",
   reasoningUnsupported: "turn.reasoning_unsupported",
 } as const;
 export type TurnErrorCode = (typeof TurnErrorCode)[keyof typeof TurnErrorCode];

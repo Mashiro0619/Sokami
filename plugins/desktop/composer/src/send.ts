@@ -3,7 +3,7 @@
 import type { MethodName, ModelId, ParamsOf, ResultOf, SessionId } from "@sokami/contracts";
 import type { ModelsStatus, ResolvedSelection } from "@sokami/desktop-models";
 import type { CurrentState, Target } from "@sokami/desktop-sessions";
-import type { ReasoningLevel } from "@sokami/host-models/protocol";
+import type { ModelProtocol, ReasoningLevel } from "@sokami/host-models/protocol";
 import type { Drafts } from "./draft.ts";
 import { isDisconnected, isNotRunning, sendError, stopError } from "./errors.ts";
 import { contentReady, runningTurn, type SendState, sendState, textToSend } from "./send-state.ts";
@@ -26,7 +26,7 @@ export interface ComposerFlowOptions {
   /** `ctx.models.selectionFor`. */
   selectionFor(target: Target): ResolvedSelection;
   /** `ctx.models.defaultSelection`. */
-  defaultSelection(): { modelId: ModelId; reasoning: ReasoningLevel } | null;
+  defaultSelection(): { modelId: ModelId; protocol?: ModelProtocol | null; reasoning: ReasoningLevel } | null;
 }
 
 export interface ComposerFlow {

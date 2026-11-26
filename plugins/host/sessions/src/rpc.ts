@@ -3,7 +3,7 @@
 import type { Context } from "@deepseek-ai/cordis";
 import { isId, type ModelId, type ParamsOf, type ProjectId, type SessionId, type TurnId } from "@sokami/contracts";
 import { z } from "zod";
-import { reasoningSchema } from "./events.ts";
+import { protocolSchema, reasoningSchema } from "./events.ts";
 import { type DraftTarget, SessionLimits } from "./protocol.ts";
 import type { SessionService } from "./service.ts";
 
@@ -24,6 +24,7 @@ export const sessionListSchema: z.ZodType<ParamsOf<"session/list">> = z.strictOb
 export const sessionCreateSchema: z.ZodType<ParamsOf<"session/create">> = z.strictObject({
   projectId: projectId.nullable(),
   modelId,
+  protocol: protocolSchema.nullable().exactOptional(),
   reasoning: reasoningSchema,
 });
 
@@ -37,6 +38,7 @@ export const sessionRenameSchema: z.ZodType<ParamsOf<"session/rename">> = z.stri
 export const sessionSetModelSchema: z.ZodType<ParamsOf<"session/setModel">> = z.strictObject({
   sessionId,
   modelId,
+  protocol: protocolSchema.nullable().exactOptional(),
   reasoning: reasoningSchema,
 });
 
@@ -103,7 +105,9 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
   });
   rpc.method("session/setModel", {
     params: sessionSetModelSchema,
-    handler: ({ sessionId: id, modelId: model, reasoning }) => ({ session: sessions.setModel(id, model, reasoning) }),
+    handler: ({ sessionId: id, modelId: model, protocol, reasoning }) => ({
+      session: sessions.setModel(id, model, reasoning, protocol ?? null),
+    }),
   });
   rpc.method("session/fork", {
     params: sessionForkSchema,

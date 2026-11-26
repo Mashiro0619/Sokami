@@ -11,20 +11,20 @@
 
 | 插件 | 提供 | 依赖的服务 | 职责 |
 |---|---|---|---|
-| [`native`](native/README.md) | `ctx.native` | — | preload 接口的封装：窗口控制、标题栏按钮区的颜色、系统主题、选择文件夹、打开链接、在文件管理器中显示、数据与日志目录的位置 |
+| [`native`](native/README.md) | `ctx.native` | — | preload 接口的封装：窗口控制、标题栏按钮区的颜色、系统主题、选择文件夹、打开链接、在文件管理器中显示、数据与日志目录位置及数据目录迁移 |
 | [`connection`](connection/README.md) | `ctx.host` | — | 与 Host 的连接：握手、类型化请求、订阅通知、连接状态、请主进程重新启动 Host |
 | [`logger`](logger/README.md) | —（`ctx.logger` 的输出端） | `host` | 控制台输出；把警告和错误转给 Host 落盘 |
 | [`i18n`](i18n/README.md) | `ctx.i18n` | — | 词典注册与取词；时间、时长、数量的格式化 |
 | [`slots`](slots/README.md) | `ctx.slots` | `i18n` | 插槽注册表与 React 渲染器；渲染 `root` |
 | [`commands`](commands/README.md) | `ctx.commands` | `i18n` | 命令注册表与快捷键的分发；按钮、菜单、快捷键调用同一个命令 |
-| [`shell`](shell/README.md) | `ctx.shell` | `slots`、`i18n`、`commands`、`host`、`native`；保存侧栏状态的子插件另依赖 `settings` | 窗口框架：标题栏、侧栏容器、主区容器、顶层视图切换、窄窗规则；断开提示条、Toaster、关于页 |
+| [`shell`](shell/README.md) | `ctx.shell` | `slots`、`i18n`、`commands`、`host`、`native`；保存侧栏状态的子插件另依赖 `settings` | 窗口框架：标题栏、侧栏容器、主区容器、顶层视图切换、窄窗规则；断开提示条、Toaster、关于页（含数据目录迁移） |
 | [`settings`](settings/README.md) | `ctx.settings` | `host`、`slots`、`commands`、`i18n`、`shell` | 设置的客户端镜像；设置视图的框架与目录。它自己不注册任何设置页 |
 | [`theme`](theme/README.md) | — | `settings`、`native`、`host`、`slots`、`i18n` | 主题切换（跟随系统、深色、浅色）；同步标题栏按钮区的颜色；外观页 |
-| [`projects`](projects/README.md) | `ctx.projects` | `host`、`slots`、`i18n`、`commands`、`native`、`settings` | 工程的客户端模型；侧栏的工程分组、添加工程、工程菜单 |
+| [`projects`](projects/README.md) | `ctx.projects` | `host`、`slots`、`i18n`、`commands`、`native`、`settings` | 项目的客户端模型；侧栏的项目分组、添加项目、项目菜单 |
 | [`sessions`](sessions/README.md) | `ctx.sessions` | `host`、`slots`、`i18n`、`commands`、`settings`、`projects`、`shell` | 会话的客户端模型（列表、订阅、当前会话）；侧栏的会话列表、新会话入口 |
-| [`conversation`](conversation/README.md) | — | `sessions`、`projects`、`host`、`slots`、`commands`、`i18n`、`native`、`shell` | 主区：新会话视图、对话记录、条目渲染、轮次状态、错误提示、滚动跟随 |
-| [`composer`](composer/README.md) | — | `host`、`sessions`、`models`、`slots`、`commands`、`i18n`、`shell` | 输入区：输入、发送与停止、草稿 |
-| [`models`](models/README.md) | `ctx.models` | `host`、`slots`、`i18n`、`commands`、`settings`、`sessions` | 模型配置的客户端模型；设置的模型页；输入区的模型选择器、思考强度、没有模型时的引导 |
+| [`conversation`](conversation/README.md) | — | `sessions`、`projects`、`host`、`slots`、`commands`、`i18n`、`native`、`shell`；对话设置另依赖 `settings` | 主区：新会话视图、对话记录、条目渲染、轮次状态、错误提示、滚动跟随、对话设置页 |
+| [`composer`](composer/README.md) | — | `host`、`sessions`、`models`、`slots`、`commands`、`i18n`、`shell`；输入设置另依赖 `settings` | 输入区：输入、发送与停止、草稿 |
+| [`models`](models/README.md) | `ctx.models` | `host`、`slots`、`i18n`、`commands`、`settings`、`sessions` | 模型配置的客户端模型；设置的模型页（含配置导入导出、代理与重试）；输入区的模型选择器、协议切换器、思考强度、没有模型时的引导 |
 
 - “依赖的服务”一列就是各插件 `inject` 的内容，写的是服务的键：`host` 由 `connection` 提供，其余的键与提供它的插件同名。
 - `ctx.logger` 不在其中：它是 Cordis 自带的，每个插件直接用，桌面 `logger` 只是它的输出端。
@@ -102,7 +102,7 @@
 | `sessions` | — | `sessions.*` | `view.sessions.lastOpened` |
 | `conversation` | `conversation.item`、`conversation.composer` | `conversation.*` | — |
 | `composer` | `composer.controls`、`composer.notice` | `composer.*` | — |
-| `models` | — | `models.*` | —（`models.defaultModel`、`models.defaultReasoning` 归 Host `models`） |
+| `models` | — | `models.*` | —（`models.defaultModel`、`models.defaultProtocol`、`models.defaultReasoning`、`models.proxy*`、`models.retry*` 归 Host `models`） |
 | `native`、`connection`、`logger`、`i18n`、`commands` | — | — | — |
 
 这张表只用来找到所有者，每一项的定义在所属插件的 README 里。谁往哪个插槽注册见[插槽表](../../docs/subsystems/desktop-gui.md#v01-的插槽)，全部命令与默认键位见 [`commands` 的总表](commands/README.md)。每个有界面文字的插件另有自己的词典，键的第一段是插件名。

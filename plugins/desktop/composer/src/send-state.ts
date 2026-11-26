@@ -66,6 +66,8 @@ export function sendState(input: SendStateInput): SendState {
       return { kind: "unavailable", reason: "composer.send.noModel" };
     case "model_missing":
       return { kind: "unavailable", reason: "composer.send.modelMissing" };
+    case "protocol_unsupported":
+      return { kind: "unavailable", reason: "composer.send.protocolUnsupported" };
     case "reasoning_unsupported":
       return { kind: "unavailable", reason: "composer.send.reasoningUnsupported" };
   }

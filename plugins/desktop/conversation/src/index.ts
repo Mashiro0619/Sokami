@@ -9,18 +9,20 @@ import { z } from "zod";
 import { createConversationActions } from "./actions.ts";
 import { COPY_LAST_REPLY } from "./commands.ts";
 import { AssistantMessage } from "./components/assistant-message.tsx";
+import { ChatSettingsPage } from "./components/chat-settings-page.tsx";
 import { MainArea } from "./components/main-area.tsx";
 import { UserMessage } from "./components/user-message.tsx";
-import type { AssistantItemInjected, MainInjected, UserItemInjected } from "./entries.ts";
+import type { AssistantItemInjected, ChatSettingsInjected, MainInjected, UserItemInjected } from "./entries.ts";
 import { createItemsSource } from "./items-source.ts";
 import { zhCN } from "./locales/zh-CN.ts";
-import { MAIN_CHILDREN } from "./slots.ts";
+import { THINKING_DISPLAY_KEY, thinkingDisplaySchema } from "./settings.ts";
+import { CHAT_SETTINGS_CHILDREN, MAIN_CHILDREN } from "./slots.ts";
 import { createConversationViewStore } from "./view-store.ts";
 
 export type { ConversationComposerProps, ConversationItemProps } from "./slots.ts";
 
 export const name = "conversation";
-export const inject = ["host", "sessions", "projects", "shell", "native", "slots", "commands", "i18n"];
+export const inject = ["host", "sessions", "projects", "shell", "native", "settings", "slots", "commands", "i18n"];
 
 export const Config = z.strictObject({});
 
@@ -32,8 +34,12 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const projects = ctx.projects;
   const shell = ctx.shell;
   const native = ctx.native;
+  const settings = ctx.settings;
   const i18n = ctx.i18n;
   i18n.register("zh-CN", zhCN);
+
+  settings.define(THINKING_DISPLAY_KEY, { schema: thinkingDisplaySchema, default: "preview" });
+  const thinkingDisplay = settings.source(THINKING_DISPLAY_KEY);
 
   const store = createConversationViewStore();
   const actions = createConversationActions({
@@ -132,7 +138,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       key: "assistantMessage",
       store,
       inject: (): AssistantItemInjected => ({
-        sources: { connection: host.connection, modelSettingsCommand, newCommand },
+        sources: { connection: host.connection, modelSettingsCommand, newCommand, thinkingDisplay },
         formatDuration: (ms) => i18n.formatDuration(ms),
         onCopy: copy,
         onOpenExternal: (url) => void actions.openLink(url),
@@ -141,5 +147,19 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       }),
     },
     AssistantMessage,
+  );
+  ctx.slots.register(
+    {
+      name: "settings.page",
+      key: "chat",
+      order: 15,
+      children: CHAT_SETTINGS_CHILDREN,
+      meta: { title: "conversation.settings.title", icon: "MessageSquare" },
+      inject: (): ChatSettingsInjected => ({
+        sources: { connection: host.connection, thinkingDisplay },
+        onSelectThinkingDisplay: (mode) => settings.set(THINKING_DISPLAY_KEY, mode),
+      }),
+    },
+    ChatSettingsPage,
   );
 }

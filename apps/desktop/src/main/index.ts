@@ -1,6 +1,6 @@
 // The main process entry: the start-up steps, the one window, and the exit flow.
 
-import { mkdirSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -20,8 +20,22 @@ import {
   shell,
   utilityProcess,
 } from "electron";
-import type { IpcEvents, Theme } from "../shared/ipc.ts";
-import { DataDirNotAbsoluteError, type DataPaths, resolveDataPaths } from "./data-root.ts";
+import type { ChangeHomeOptions, IpcEvents, Theme } from "../shared/ipc.ts";
+import {
+  BootstrapInvalidError,
+  completePendingLocalState,
+  type DataPaths,
+  HomeDirNotAbsoluteError,
+  resolveDataPaths,
+  runtimeDirForHome,
+} from "./data-root.ts";
+import {
+  HOME_CHANGE_CONFIRM_BUTTON,
+  homeChangeConfirmOptions,
+  inspectTargetHome,
+  migrateHomeDirectory,
+  switchHomeDirectory,
+} from "./home-migration.ts";
 import { createHostSupervisor } from "./host-process.ts";
 import { registerIpc } from "./ipc.ts";
 import { type MainLog, openMainLog } from "./log.ts";
@@ -45,29 +59,52 @@ function reasonOf(error: unknown): string {
 
 /** Steps 1 to 5: everything that has to happen before the app is ready. Returns nothing when the app is ending. */
 function prepare(): { paths: DataPaths; log: MainLog } | undefined {
-  // 1. The data root.
+  // 1. The home root (`SOKAMI_HOME` > `bootstrap.json` > `~/.sokami`) and separated Electron runtime path.
   let paths: DataPaths;
+  let pendingLocalStateFrom: string | undefined;
   try {
-    paths = resolveDataPaths(process.env, app.getPath("appData"));
+    const resolved = resolveDataPaths({
+      env: process.env,
+      homeDir: app.getPath("home"),
+      appData: app.getPath("appData"),
+    });
+    paths = resolved.paths;
+    pendingLocalStateFrom = resolved.pendingLocalStateFrom;
   } catch (error) {
-    if (!(error instanceof DataDirNotAbsoluteError)) throw error;
-    fatal(text("error.dataDirNotAbsolute", { value: error.value }));
-    return undefined;
+    if (error instanceof HomeDirNotAbsoluteError) {
+      fatal(text("error.homeNotAbsolute", { value: error.value }));
+      return undefined;
+    }
+    if (error instanceof BootstrapInvalidError) {
+      fatal(text("error.bootstrapInvalid", { path: error.path, reason: error.reason }));
+      return undefined;
+    }
+    throw error;
   }
   try {
     mkdirSync(paths.root, { recursive: true });
+    mkdirSync(paths.electron, { recursive: true });
   } catch (error) {
     fatal(text("error.dataDirUnusable", { path: paths.root, reason: reasonOf(error) }));
     return undefined;
   }
 
-  // 2. Electron's own data moves under the root. Before the lock: the lock is per userData directory.
+  // 2. Electron's own data lives in %LOCALAPPDATA%\Sokami\runtime\<hash>, keeping ~/.sokami clean.
+  // Must happen before the lock: the single-instance lock is per userData directory.
   app.setPath("userData", paths.electron);
   app.setPath("sessionData", paths.electron);
 
   // 3. One instance per data root.
   if (!app.requestSingleInstanceLock()) {
     app.exit(0);
+    return undefined;
+  }
+
+  // Finalize any pending `Local State` handoff under the single-instance lock, before `app.whenReady()` initializes `os_crypt`.
+  try {
+    completePendingLocalState(paths, pendingLocalStateFrom);
+  } catch (error) {
+    fatal(text("error.dataDirUnusable", { path: paths.electron, reason: reasonOf(error) }));
     return undefined;
   }
 
@@ -170,7 +207,7 @@ async function run(paths: DataPaths, log: MainLog): Promise<void> {
     crypto: safeStorage,
     start: {
       appVersion: app.getVersion(),
-      paths: { data: paths.data, credentials: paths.credentials, logs: paths.logs },
+      paths: { root: paths.root, data: paths.data, credentials: paths.credentials, logs: paths.logs },
       patch: patch.ok ? (patch.patch.host ?? {}) : {},
       consoleLog: !packaged,
     },
@@ -178,6 +215,93 @@ async function run(paths: DataPaths, log: MainLog): Promise<void> {
     log,
     onStatus: (status) => send("sokami:host:status-changed", status),
   });
+
+  let changingHomeBusy = false;
+  let migratingTask: Promise<void> | undefined;
+  let logClosed = false;
+  function closeLogOnce(): void {
+    if (logClosed) return;
+    logClosed = true;
+    log.close();
+  }
+
+  async function changeHome(change: ChangeHomeOptions, parentWindow: BrowserWindow): Promise<boolean> {
+    if (changingHomeBusy) throw new Error("sokami.home_change.busy");
+    if (paths.source === "env") {
+      throw new Error("sokami.home_change.env_controlled");
+    }
+    const inspection = inspectTargetHome(paths.root, change.target);
+    if (!inspection.ok) throw new Error(`sokami.home_change.invalid_target:${inspection.reason}`);
+    if (change.mode === "migrate" && inspection.state !== "empty") {
+      throw new Error("sokami.home_change.target_not_empty");
+    }
+
+    changingHomeBusy = true;
+    try {
+      const removeOld = change.mode === "migrate" && change.removeOld === true;
+      const choice = await dialog.showMessageBox(
+        parentWindow,
+        homeChangeConfirmOptions({
+          sourceHome: paths.root,
+          targetHome: inspection.target,
+          mode: change.mode,
+          removeOld,
+        }),
+      );
+      if (choice.response !== HOME_CHANGE_CONFIRM_BUTTON) {
+        return false;
+      }
+
+      const task = (async (): Promise<void> => {
+        try {
+          await host.stop();
+          if (change.mode === "migrate") {
+            await migrateHomeDirectory({
+              sourceHome: paths.root,
+              targetHome: inspection.target,
+              sourceElectron: paths.electron,
+              targetElectron: runtimeDirForHome(paths.runtimeRoot, inspection.target),
+              bootstrapPath: paths.bootstrap,
+            });
+          } else {
+            switchHomeDirectory({
+              sourceHome: paths.root,
+              targetHome: inspection.target,
+              bootstrapPath: paths.bootstrap,
+            });
+          }
+        } catch (error) {
+          log.error("storage", "home directory change failed", { mode: change.mode, target: change.target, error });
+          await host.restart().catch(() => {});
+          throw error;
+        }
+
+        // Committed: bootstrap.json now points to the new home. Prevent further writes into the old home and relaunch.
+        relaunch = true;
+        windowState.stop();
+        log.info("storage", "home directory changed, relaunching", { mode: change.mode, target: inspection.target });
+        closeLogOnce();
+        if (removeOld) {
+          try {
+            rmSync(paths.root, { recursive: true, force: true });
+          } catch {
+            // Best-effort cleanup: the new home is already committed, so a locked file in the old folder must not abort relaunch.
+          }
+        }
+        setImmediate(() => app.quit());
+      })();
+
+      migratingTask = task;
+      try {
+        await task;
+      } finally {
+        if (!relaunch) migratingTask = undefined;
+      }
+      return true;
+    } finally {
+      if (!relaunch) changingHomeBusy = false;
+    }
+  }
 
   registerIpc({
     ipcMain,
@@ -189,9 +313,27 @@ async function run(paths: DataPaths, log: MainLog): Promise<void> {
     windowOf: (sender) => BrowserWindow.fromWebContents(sender),
     desktopPatch: patch.ok ? (patch.patch.desktop ?? {}) : undefined,
     patchReadable: patch.ok,
-    host,
+    host: {
+      status: () => host.status(),
+      restart: async () => {
+        if (changingHomeBusy) throw new Error("sokami.home_change.busy");
+        await host.restart();
+      },
+      forceRestart: async () => {
+        if (changingHomeBusy) throw new Error("sokami.home_change.busy");
+        await host.forceRestart();
+      },
+      connect: (deliver) => {
+        if (changingHomeBusy) return;
+        host.connect(deliver);
+      },
+    },
     rememberTheme: (resolved) => windowState.rememberTheme(resolved),
-    paths: { data: paths.data, logs: paths.logs },
+    paths: { root: paths.root, data: paths.data, logs: paths.logs, source: paths.source },
+    storage: {
+      inspectTarget: (target) => inspectTargetHome(paths.root, target),
+      changeHome,
+    },
   });
 
   // The exit flow is one path, whatever started it: closing the window, Alt+F4, or a failure.
@@ -202,13 +344,19 @@ async function run(paths: DataPaths, log: MainLog): Promise<void> {
     // A quit that did not start with closing the window leaves it open: hide it, so the page's reaction to the
     // Host going away is never seen. It is closed, and its state saved, by the quit that follows.
     if (window !== undefined && !window.isDestroyed()) window.hide();
-    exiting ??= host.quit().then(() => {
+    exiting ??= (async () => {
+      if (migratingTask !== undefined && !relaunch) {
+        await migratingTask.catch(() => {});
+      }
+      await host.quit();
       exited = true;
-      log.info("main", "main exiting");
-      log.close();
+      if (!logClosed) {
+        log.info("main", "main exiting");
+        closeLogOnce();
+      }
       if (relaunch) app.relaunch();
       app.quit();
-    });
+    })();
   });
 
   // 9. The Host starts before the window and neither waits for the other.

@@ -9,12 +9,6 @@
   "dependencies": {
     "@deepseek-ai/cordis": "4.1.0",
     "@sokami/contracts": "workspace:*",
-    "@sokami/desktop-commands": "workspace:*",
-    "@sokami/desktop-connection": "workspace:*",
-    "@sokami/desktop-i18n": "workspace:*",
-    "@sokami/desktop-shell": "workspace:*",
-    "@sokami/desktop-slots": "workspace:*",
-    "@sokami/host-settings": "workspace:*",
     "@sokami/rpc": "workspace:*",
     "@sokami/store": "workspace:*",
     "@sokami/ui-desktop": "workspace:*",
@@ -23,6 +17,12 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@sokami/desktop-commands": "workspace:*",
+    "@sokami/desktop-connection": "workspace:*",
+    "@sokami/desktop-i18n": "workspace:*",
+    "@sokami/desktop-shell": "workspace:*",
+    "@sokami/desktop-slots": "workspace:*",
+    "@sokami/host-settings": "workspace:*",
     "@types/react": "19.3.0"
   }
 }

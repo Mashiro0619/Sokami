@@ -22,13 +22,17 @@ import type {
   ModelStreamEvent,
   ReasoningLevel,
 } from "@sokami/host-models/protocol";
-import { createAdapter, type ProtocolApi } from "./adapter.ts";
+import { createAdapter, type ProtocolApi, parseRetryAfterMs } from "./adapter.ts";
 import {
+  bareModelId,
   baseCompat,
   type CatalogEntry,
   createCatalogLookup,
+  createModelSpecLookup,
+  describeEntry,
   describeFromCatalog,
   FALLBACK_COMPAT_KEY,
+  filterCompatForProtocol,
   MODEL_INTRINSIC_COMPAT_KEYS,
   nativeLevel,
   readCatalog,
@@ -44,19 +48,30 @@ import { createFauxAdapter } from "./testing.ts";
 const PROVIDER = newId("mpr");
 const KEY = "sk-test-0123456789abcdef";
 const BASE = "https://relay.example.test/v1";
-const PROTOCOLS: readonly ModelProtocol[] = ["openai-completions", "openai-responses", "anthropic-messages"];
+const PROTOCOLS: readonly ModelProtocol[] = [
+  "openai-completions",
+  "openai-responses",
+  "anthropic-messages",
+  "google-generative-ai",
+];
 const LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
 const quiet = { warn: () => {} };
 
 interface CallOptions {
   protocol?: ModelProtocol;
   baseUrl?: string;
+  fullUrl?: boolean;
   apiKey?: string | undefined;
+  authMode?: "default" | "bearer";
+  promptCache?: boolean;
   headers?: Record<string, string>;
   compat?: JsonObject | null;
+  modelCompat?: JsonObject | null;
+  providerProtocol?: ModelProtocol;
   modelId?: string;
   maxOutputTokens?: number;
   levels?: AdapterCall["model"]["reasoningLevels"];
+  reasoningOffParam?: string | null;
   system?: string;
   messages?: ModelMessage[];
   reasoning?: ReasoningLevel;
@@ -68,15 +83,21 @@ function makeCall(options: CallOptions = {}): AdapterCall {
       providerId: PROVIDER,
       protocol: options.protocol ?? "anthropic-messages",
       baseUrl: options.baseUrl ?? BASE,
+      ...(options.fullUrl === undefined ? {} : { fullUrl: options.fullUrl }),
       apiKey: "apiKey" in options ? options.apiKey : KEY,
+      ...(options.authMode === undefined ? {} : { authMode: options.authMode }),
+      ...(options.promptCache === undefined ? {} : { promptCache: options.promptCache }),
       headers: options.headers ?? {},
       compat: options.compat ?? null,
+      ...(options.modelCompat === undefined ? {} : { modelCompat: options.modelCompat }),
+      ...(options.providerProtocol === undefined ? {} : { providerProtocol: options.providerProtocol }),
     },
     model: {
       modelId: options.modelId ?? "m-test",
       contextWindow: 200000,
       maxOutputTokens: options.maxOutputTokens ?? 8192,
       reasoningLevels: options.levels ?? [...LEVELS],
+      ...(options.reasoningOffParam === undefined ? {} : { reasoningOffParam: options.reasoningOffParam }),
       input: ["text"],
     },
     request: {
@@ -187,7 +208,12 @@ function scripted(events: readonly AssistantMessageEvent[]): ModelAdapter {
   return createAdapter({
     logger: quiet,
     fetch: () => Promise.reject(new Error("no network in this test")),
-    apis: { "openai-completions": api, "openai-responses": api, "anthropic-messages": api },
+    apis: {
+      "openai-completions": api,
+      "openai-responses": api,
+      "anthropic-messages": api,
+      "google-generative-ai": api,
+    },
   });
 }
 
@@ -541,11 +567,12 @@ test("each protocol sends one request to its own path, with its own auth header 
     `${BASE}/v1/messages?beta=true`,
   );
 
-  // An empty system prompt is left out of all three.
+  // An empty system prompt is left out of all four.
   for (const protocol of PROTOCOLS) {
     const { request } = await run({ protocol, system: "" });
     assert.ok(!JSON.stringify(request?.body).includes("developer"), protocol);
     assert.ok(!("system" in (request?.body ?? {})), protocol);
+    assert.ok(!("systemInstruction" in (request?.body ?? {})), protocol);
   }
 });
 
@@ -1257,8 +1284,340 @@ test("the plugin registers one adapter for the three protocols and withdraws it 
   assert.ok(models !== undefined);
   assert.equal(models.adapters.length, 1);
   assert.equal(models.adapters[0]?.id, "model-pi-ai");
-  assert.deepEqual(models.adapters[0]?.protocols, ["openai-completions", "openai-responses", "anthropic-messages"]);
+  assert.deepEqual(models.adapters[0]?.protocols, [
+    "openai-completions",
+    "openai-responses",
+    "anthropic-messages",
+    "google-generative-ai",
+  ]);
   await fiber.dispose();
   assert.equal(models.adapters.length, 0);
   await ctx.fiber.dispose();
+});
+
+test("gateway cross-protocol and vendor-prefixed model specs resolve consistently across protocols", () => {
+  assert.equal(bareModelId("openai/gpt-5.4"), "gpt-5.4");
+  assert.equal(bareModelId("anthropic/claude-opus-4-6:thinking"), "claude-opus-4-6");
+  const { adapter } = createFauxAdapter(quiet);
+
+  // Claude Opus 4.6 served over OpenAI Completions / Responses on a gateway still gets 1M / 128k, not 128k / 8k.
+  for (const protocol of PROTOCOLS) {
+    const opus = adapter.describeModel({ protocol, baseUrl: BASE }, "claude-opus-4-6");
+    assert.equal(opus.contextWindow, 1000000, `${protocol} claude-opus-4-6 contextWindow`);
+    assert.equal(opus.maxOutputTokens, 128000, `${protocol} claude-opus-4-6 maxOutputTokens`);
+    assert.ok(opus.reasoningLevels.length > 0, `${protocol} claude-opus-4-6 reasoning`);
+
+    const gpt54 = adapter.describeModel({ protocol, baseUrl: BASE }, "gpt-5.4");
+    const prefixedGpt54 = adapter.describeModel({ protocol, baseUrl: BASE }, "openai/gpt-5.4");
+    assert.equal(gpt54.contextWindow, 1050000, `${protocol} gpt-5.4 contextWindow`);
+    assert.equal(prefixedGpt54.contextWindow, 1050000, `${protocol} openai/gpt-5.4 contextWindow`);
+
+    // gpt-5 must pick 400k (OpenAI) instead of Cloudflare AI Gateway's stale 128k.
+    const gpt5 = adapter.describeModel({ protocol, baseUrl: BASE }, "gpt-5");
+    assert.equal(gpt5.contextWindow, 400000, `${protocol} gpt-5 contextWindow`);
+  }
+
+  // Model spec lookup prefers higher capacity and official providers on ties.
+  const lookup = createModelSpecLookup([
+    entry("cloudflare-ai-gateway", "https://cf.example", {
+      api: "openai-responses",
+      id: "m-cap",
+      contextWindow: 128000,
+      maxTokens: 16000,
+    }),
+    entry("openai", "https://api.openai.com/v1", {
+      api: "openai-responses",
+      id: "m-cap",
+      contextWindow: 400000,
+      maxTokens: 128000,
+    }),
+  ]);
+  const best = lookup("openai-completions", "vendor/m-cap");
+  assert.ok(best !== undefined);
+  assert.equal(describeEntry(best).contextWindow, 400000);
+});
+
+test("reasoningOffParam controls the wire reasoning parameter when reasoning is off", async () => {
+  // Responses protocol: default omits reasoning, custom "none" sends reasoning.effort = "none".
+  const w = wired();
+  const omitted = await w.run({ protocol: "openai-responses", reasoning: "off", reasoningOffParam: "" });
+  assert.equal(omitted.request?.body.reasoning, undefined);
+
+  const explicitNone = await w.run({ protocol: "openai-responses", reasoning: "off", reasoningOffParam: "none" });
+  assert.deepEqual(explicitNone.request?.body.reasoning, { effort: "none" });
+
+  // Chat Completions protocol: custom "off" sends reasoning_effort = "off", omit leaves it absent.
+  const ccOmit = await w.run({ protocol: "openai-completions", reasoning: "off", reasoningOffParam: "" });
+  assert.equal(ccOmit.request?.body.reasoning_effort, undefined);
+
+  const ccOff = await w.run({ protocol: "openai-completions", reasoning: "off", reasoningOffParam: "off" });
+  assert.equal(ccOff.request?.body.reasoning_effort, "off");
+});
+
+test("parseRetryAfterMs and 429 responses propagate Retry-After milliseconds onto ModelError", async () => {
+  assert.equal(parseRetryAfterMs("5"), 5000);
+  assert.equal(parseRetryAfterMs("1.5"), 1500);
+  assert.equal(parseRetryAfterMs("9999"), 120000);
+  assert.equal(parseRetryAfterMs("Wed, 21 Oct 2026 07:28:10 GMT", Date.parse("Wed, 21 Oct 2026 07:28:00 GMT")), 10000);
+  assert.equal(parseRetryAfterMs("not-a-date"), undefined);
+
+  const w = wired(
+    () =>
+      new Response(JSON.stringify({ error: { message: "Too Many Requests" } }), {
+        status: 429,
+        headers: { "content-type": "application/json", "retry-after": "7" },
+      }),
+  );
+  const { output } = await w.run({ protocol: "openai-completions" });
+  assert.equal(output.outcome, "failed");
+  assert.equal(output.error?.code, "model.rate_limited");
+  assert.equal(output.error?.retryAfterMs, 7000);
+});
+
+test("Google Gemini streams via scoped fetch with fullUrl, Bearer auth, Retry-After, and restores globalThis.fetch", async () => {
+  const beforeGlobalFetch = globalThis.fetch;
+  const w = wired();
+  const res = await w.run({
+    protocol: "google-generative-ai",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    modelId: "gemini-2.5-pro",
+    reasoning: "low",
+  });
+  assert.equal(globalThis.fetch, beforeGlobalFetch);
+  assert.equal(res.output.outcome, "completed");
+  assert.deepEqual(res.output.blocks, [{ type: "text", text: "hello" }]);
+  assert.equal(
+    res.request?.url,
+    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse",
+  );
+  assert.equal(res.request?.headers["x-goog-api-key"], KEY);
+  assert.equal(res.request?.headers.authorization, undefined);
+
+  // Bearer mode switches Gemini from x-goog-api-key to Authorization: Bearer.
+  const bearer = await w.run({
+    protocol: "google-generative-ai",
+    baseUrl: "https://relay.example.test/v1beta",
+    modelId: "gemini-2.5-pro",
+    authMode: "bearer",
+  });
+  assert.equal(bearer.output.outcome, "completed");
+  assert.equal(bearer.request?.headers.authorization, `Bearer ${KEY}`);
+  assert.equal(bearer.request?.headers["x-goog-api-key"], undefined);
+
+  // Full URL mode sends verbatim URL and ensures `alt=sse` only when missing.
+  const fullNoAlt = await w.run({
+    protocol: "google-generative-ai",
+    baseUrl: "https://gateway.example.test/gemini/custom?api-version=2026",
+    fullUrl: true,
+    modelId: "gemini-2.5-pro",
+  });
+  assert.equal(fullNoAlt.request?.url, "https://gateway.example.test/gemini/custom?api-version=2026&alt=sse");
+
+  // Custom x-goog-api-key header without apiKey strips NO_KEY.
+  const customHeader = await w.run({
+    protocol: "google-generative-ai",
+    baseUrl: "https://relay.example.test/v1beta",
+    apiKey: undefined,
+    headers: { "x-goog-api-key": "custom-google-key" },
+  });
+  assert.equal(customHeader.output.outcome, "completed");
+  assert.equal(customHeader.request?.headers["x-goog-api-key"], "custom-google-key");
+
+  // 429 on Gemini captures Retry-After and classifies properly.
+  const rateLimited = wired(
+    () =>
+      new Response(
+        JSON.stringify({ error: { code: 429, message: "Resource exhausted", status: "RESOURCE_EXHAUSTED" } }),
+        { status: 429, headers: { "content-type": "application/json", "retry-after": "9" } },
+      ),
+  );
+  const failed = await rateLimited.run({
+    protocol: "google-generative-ai",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    modelId: "gemini-2.5-pro",
+  });
+  assert.equal(failed.output.outcome, "failed");
+  assert.equal(failed.output.error?.code, "model.rate_limited");
+  assert.equal(failed.output.error?.retryAfterMs, 9000);
+  assert.equal(globalThis.fetch, beforeGlobalFetch);
+});
+
+test("Google Gemini listRemoteModels parses /models?pageSize=1000 and filters generateContent", async () => {
+  assert.equal(
+    listUrl({ protocol: "google-generative-ai", baseUrl: "https://generativelanguage.googleapis.com/v1beta/" }),
+    "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
+  );
+  const { fetch, requests } = fakeFetch(() =>
+    Response.json({
+      models: [
+        {
+          name: "models/gemini-2.5-pro",
+          displayName: "Gemini 2.5 Pro",
+          inputTokenLimit: 1048576,
+          outputTokenLimit: 65536,
+          supportedGenerationMethods: ["generateContent", "countTokens"],
+        },
+        {
+          name: "models/text-embedding-004",
+          displayName: "Text Embedding",
+          supportedGenerationMethods: ["embedContent"],
+        },
+      ],
+    }),
+  );
+  const adapter = createAdapter({ logger: quiet, fetch });
+  const models = await adapter.listRemoteModels(
+    endpoint({
+      protocol: "google-generative-ai",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    }),
+    live(),
+  );
+  assert.deepEqual(models, [
+    {
+      modelId: "gemini-2.5-pro",
+      name: "Gemini 2.5 Pro",
+      contextWindow: 1048576,
+      maxOutputTokens: 65536,
+    },
+  ]);
+  assert.equal(requests[0]?.headers["x-goog-api-key"], KEY);
+  assert.equal(requests[0]?.headers.authorization, undefined);
+
+  // Bearer authMode sends Authorization: Bearer on list too.
+  await adapter.listRemoteModels(
+    endpoint({
+      protocol: "google-generative-ai",
+      baseUrl: "https://relay.example.test/v1beta",
+      authMode: "bearer",
+    }),
+    live(),
+  );
+  assert.equal(requests[1]?.headers.authorization, `Bearer ${KEY}`);
+  assert.equal(requests[1]?.headers["x-goog-api-key"], undefined);
+});
+
+test("Anthropic Bearer auth, promptCache=false, fullUrl rewrite, and protocol-isolated compat merging", async () => {
+  const w = wired();
+
+  // Anthropic Bearer + promptCache=false + fullUrl.
+  const ant = await w.run({
+    protocol: "anthropic-messages",
+    baseUrl: "https://corp.example.test/anthropic/custom?api-version=2025",
+    fullUrl: true,
+    authMode: "bearer",
+    promptCache: false,
+  });
+  assert.equal(ant.output.outcome, "completed");
+  assert.equal(ant.request?.url, "https://corp.example.test/anthropic/custom?api-version=2025");
+  assert.equal(ant.request?.headers.authorization, `Bearer ${KEY}`);
+  assert.equal(ant.request?.headers["x-api-key"], undefined);
+  assert.ok(!JSON.stringify(ant.request?.body).includes("cache_control"));
+
+  // Anthropic listRemoteModels with authMode="bearer".
+  const { fetch, requests } = fakeFetch(() => Response.json({ data: [{ id: "claude-sonnet-4-5" }] }));
+  const listAdapter = createAdapter({ logger: quiet, fetch });
+  await listAdapter.listRemoteModels(
+    endpoint({ protocol: "anthropic-messages", baseUrl: "https://relay.example.test", authMode: "bearer" }),
+    live(),
+  );
+  assert.equal(requests[0]?.headers.authorization, `Bearer ${KEY}`);
+  assert.equal(requests[0]?.headers["x-api-key"], undefined);
+
+  // OpenAI fullUrl verbatim rewrite (does not append /chat/completions or /responses).
+  const ccFull = await w.run({
+    protocol: "openai-completions",
+    baseUrl: "https://azure.example.test/openai/deployments/gpt4/chat/completions?api-version=2025-01",
+    fullUrl: true,
+  });
+  assert.equal(
+    ccFull.request?.url,
+    "https://azure.example.test/openai/deployments/gpt4/chat/completions?api-version=2025-01",
+  );
+  const respFull = await w.run({
+    protocol: "openai-responses",
+    baseUrl: "https://azure.example.test/openai/responses?api-version=2025-04",
+    fullUrl: true,
+  });
+  assert.equal(respFull.request?.url, "https://azure.example.test/openai/responses?api-version=2025-04");
+
+  // Protocol-isolated compat filtering.
+  assert.deepEqual(
+    filterCompatForProtocol(
+      { supportsStore: false, supportsDeveloperRole: false, maxTokensField: "max_tokens", customFlag: 1 },
+      "openai-responses",
+      "openai-completions",
+    ),
+    { supportsStore: false, customFlag: 1 },
+  );
+  assert.deepEqual(
+    filterCompatForProtocol(
+      { supportsStore: false, supportsDeveloperRole: false, forceAdaptiveThinking: true },
+      "anthropic-messages",
+      "openai-completions",
+    ),
+    { forceAdaptiveThinking: true },
+  );
+  const crossModel = buildModel(
+    makeCall({
+      protocol: "anthropic-messages",
+      providerProtocol: "openai-completions",
+      compat: { supportsDeveloperRole: false, maxTokensField: "max_tokens" },
+      modelCompat: { forceAdaptiveThinking: true },
+    }),
+    undefined,
+  );
+  assert.deepEqual(crossModel.compat, { forceAdaptiveThinking: true });
+});
+
+test("OpenAI-compatible /models parses supported_endpoint_types and owned_by even for custom model names", async () => {
+  const { fetch } = fakeFetch(() =>
+    Response.json({
+      data: [
+        {
+          id: "my-custom-alias",
+          owned_by: "anthropic",
+          supported_endpoint_types: ["openai", "openai-response", "anthropic", "gemini", "unknown-future"],
+        },
+        {
+          id: "corp-claude-proxy",
+          owned_by: "Anthropic",
+        },
+        {
+          id: "corp-gemini-proxy",
+          owned_by: "google-vertex",
+        },
+        {
+          id: "generic-llm",
+          owned_by: "system",
+        },
+      ],
+    }),
+  );
+  const adapter = createAdapter({ logger: quiet, fetch });
+  const models = await adapter.listRemoteModels(
+    endpoint({ protocol: "openai-completions", baseUrl: "https://relay.example.test/v1" }),
+    live(),
+  );
+  assert.deepEqual(models, [
+    {
+      modelId: "my-custom-alias",
+      protocols: ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"],
+      ownedBy: "anthropic",
+    },
+    {
+      modelId: "corp-claude-proxy",
+      protocols: ["anthropic-messages"],
+      ownedBy: "Anthropic",
+    },
+    {
+      modelId: "corp-gemini-proxy",
+      protocols: ["google-generative-ai"],
+      ownedBy: "google-vertex",
+    },
+    {
+      modelId: "generic-llm",
+      ownedBy: "system",
+    },
+  ]);
 });

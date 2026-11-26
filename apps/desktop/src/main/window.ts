@@ -16,8 +16,8 @@ export const WINDOW_STATE_SAVE_DELAY_MS = 500;
  * tokens of `@sokami/ui-desktop`: the main process cannot read CSS variables. A test compares the two.
  */
 export const WINDOW_COLORS: Record<Theme, { background: string; symbol: string }> = {
-  light: { background: "#f3f3f3", symbol: "#1a1a1a" },
-  dark: { background: "#111111", symbol: "#ededed" },
+  light: { background: "#f6f6f7", symbol: "#18181b" },
+  dark: { background: "#0c0c0d", symbol: "#ededef" },
 };
 
 export interface WindowOptionsInput {
@@ -144,6 +144,8 @@ export interface WindowStateKeeper {
   track(window: TrackedWindow): void;
   /** Stores the resolved theme and writes at once when it changed. Throws when the write fails. */
   rememberTheme(theme: Theme): void;
+  /** Stops all further writes (used right before migrating or deleting the old home directory). */
+  stop(): void;
 }
 
 /** Creates the keeper of the one window's state. After the first read, the copy in memory is the truth. */
@@ -152,8 +154,10 @@ export function createWindowStateKeeper(options: WindowStateKeeperOptions): Wind
   const write = options.write ?? writeWindowState;
   let state = options.initial;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
 
   function save(): boolean {
+    if (stopped) return true;
     clearTimeout(timer);
     timer = undefined;
     try {
@@ -170,6 +174,7 @@ export function createWindowStateKeeper(options: WindowStateKeeperOptions): Wind
     current: () => state,
     track(window) {
       const changed = (): void => {
+        if (stopped) return;
         const bounds = window.getNormalBounds();
         state = {
           ...state,
@@ -191,6 +196,11 @@ export function createWindowStateKeeper(options: WindowStateKeeperOptions): Wind
       if (theme === state.theme) return;
       state = { ...state, theme };
       if (!save()) throw new Error("window-state.json could not be written");
+    },
+    stop() {
+      stopped = true;
+      clearTimeout(timer);
+      timer = undefined;
     },
   };
 }

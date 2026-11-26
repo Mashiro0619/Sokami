@@ -3,11 +3,15 @@
 import { type Context, Service } from "@deepseek-ai/cordis";
 import type { ModelId, ModelProviderId } from "@sokami/contracts";
 import type { AdapterRegistry, ModelAdapter } from "./adapter.ts";
+import { resolveEffectiveBaseUrl, resolveModelProtocols } from "./endpoint.ts";
 import type {
   CheckResult,
+  ExportedModelsConfig,
+  ImportModelsResult,
   Model,
   ModelInput,
   ModelPatch,
+  ModelProtocol,
   ModelProvider,
   ModelProviderDraft,
   ModelProviderInput,
@@ -50,6 +54,23 @@ export class ModelService extends Service {
     return this.store.getModel(id);
   }
 
+  /** Resolves the supported wire protocols and preferred default protocol for a model under its provider. */
+  resolveProtocols(
+    providerProtocol: ModelProtocol,
+    model: Pick<Model, "protocol" | "protocols">,
+  ): { supported: ModelProtocol[]; defaultProtocol: ModelProtocol } {
+    return resolveModelProtocols(providerProtocol, model);
+  }
+
+  /** Resolves the effective protocol, base URL, and `fullUrl` flag for a model under its provider. */
+  resolveEffectiveBaseUrl(
+    provider: Pick<ModelProvider, "protocol" | "baseUrl" | "fullUrl">,
+    model: Pick<Model, "protocol" | "protocols" | "baseUrl" | "fullUrl">,
+    protocolOverride?: ModelProtocol,
+  ): { protocol: ModelProtocol; baseUrl: string; fullUrl: boolean } {
+    return resolveEffectiveBaseUrl(provider, model, protocolOverride);
+  }
+
   /** Saves the key first, then the row. The new provider has no models. */
   createProvider(input: ModelProviderInput): Promise<ModelProvider> {
     return this.store.createProvider(input);
@@ -80,14 +101,34 @@ export class ModelService extends Service {
     this.store.deleteModel(id);
   }
 
+  /** Decrypts and returns a saved local API key on explicit user request, or `null` when none is saved. */
+  revealApiKey(id: ModelProviderId): Promise<string | null> {
+    return this.store.revealApiKey(id);
+  }
+
+  /** Exports all providers and models without any API key secrets. */
+  exportConfig(): ExportedModelsConfig {
+    return this.store.exportConfig();
+  }
+
+  /** Merges a zero-secret configuration export into the local store. */
+  importConfig(config: ExportedModelsConfig): ImportModelsResult {
+    return this.store.importConfig(config);
+  }
+
   /** Sends one model request. Never throws; always ends with exactly one `end`. */
   stream(request: ModelRequest, signal: AbortSignal): AsyncIterable<ModelStreamEvent> {
     return this.requests.stream(request, signal);
   }
 
-  /** Tries a provider configuration. A failed connection is a result; rejects only for an unknown `providerId` or an abort. */
+  /** Tries a provider connection via its model list endpoint. Rejects only for an unknown `providerId` or an abort. */
   check(draft: ModelProviderDraft, signal?: AbortSignal): Promise<CheckResult> {
     return this.requests.check(draft, signal);
+  }
+
+  /** Tests one saved model with a minimal completion request. Rejects only for an unknown `id` or an abort. */
+  checkModel(id: ModelId, signal?: AbortSignal, protocol?: ModelProtocol): Promise<CheckResult> {
+    return this.requests.checkModel(id, signal, protocol);
   }
 
   /** Asks the provider for its models. Writes nothing. */

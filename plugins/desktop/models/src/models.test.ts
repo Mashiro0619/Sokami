@@ -49,6 +49,7 @@ const NAMES: DefaultNames = {
   "openai-completions": "OpenAI 兼容服务",
   "openai-responses": "OpenAI Responses 服务",
   "anthropic-messages": "Anthropic 兼容服务",
+  "google-generative-ai": "Google Gemini 服务",
 };
 
 let clock = 1000;
@@ -59,10 +60,18 @@ function aModel(providerId: ModelProviderId, modelId: string, change: Partial<Mo
     providerId,
     modelId,
     name: modelId,
+    protocol: null,
+    protocols: null,
+    baseUrl: null,
+    fullUrl: false,
     contextWindow: 128000,
     maxOutputTokens: 8192,
     reasoningLevels: [],
+    reasoningOffParam: null,
     input: ["text"],
+    compat: null,
+    authMode: null,
+    promptCache: null,
     revision: "1",
     createdAt: clock,
     updatedAt: clock,
@@ -79,9 +88,13 @@ function aProvider(name: string, modelIds: string[] = [], change: Partial<ModelP
     name,
     protocol: "openai-completions",
     baseUrl: "https://gw.example.com/v1",
-    apiKey: { set: false, hint: null },
+    fullUrl: false,
+    apiKey: { set: false, hint: null, envVar: null, envSet: false, unreadable: false },
+    authMode: "default",
+    promptCache: true,
     headers: {},
     compat: null,
+    proxy: { mode: "inherit" },
     revision: "1",
     createdAt,
     updatedAt: createdAt,
@@ -464,6 +477,14 @@ test("check and list: the signal cancels the request; dispose aborts what is und
   const ok = h.model.checkProvider(draft, new AbortController().signal);
   await h.answer("modelProvider/check", { type: "failed", error: { code: "model.network", message: "m" } });
   assert.equal((await ok).type, "failed", "a failed connection is a result");
+
+  const modelAbort = new AbortController();
+  const testing = h.model.checkModel(newId("mdl", 99), modelAbort.signal);
+  modelAbort.abort();
+  await assert.rejects(testing, { data: { code: REQUEST_CANCELLED } });
+  const modelOk = h.model.checkModel(newId("mdl", 100), new AbortController().signal);
+  await h.answer("model/check", { type: "ok", via: "request", latencyMs: 42 });
+  assert.deepEqual(await modelOk, { type: "ok", via: "request", latencyMs: 42 });
 });
 
 test("default selection: the three steps", async () => {
@@ -515,17 +536,35 @@ test("the selection of a place: the four states", async () => {
 
   await h.load([]);
   assert.deepEqual(h.model.selectionFor(fresh), { state: "none" });
-  assert.deepEqual(h.model.selectionFor(target), { state: "model_missing", reasoning: "high" });
+  assert.deepEqual(h.model.selectionFor(target), { state: "model_missing", protocol: null, reasoning: "high" });
 
   await h.load([{ ...a, models: [plain, thinker] }]);
   const mirrored = h.model.getModel(thinker.id);
-  assert.deepEqual(h.model.selectionFor(target), { state: "ok", model: mirrored, reasoning: "high" });
+  assert.deepEqual(h.model.selectionFor(target), {
+    state: "ok",
+    model: mirrored,
+    protocol: "openai-completions",
+    supportedProtocols: ["openai-completions"],
+    reasoning: "high",
+  });
   // A new-session place uses the default selection, whatever its project.
-  assert.deepEqual(h.model.selectionFor(fresh), { state: "ok", model: h.model.getModel(plain.id), reasoning: "off" });
+  assert.deepEqual(h.model.selectionFor(fresh), {
+    state: "ok",
+    model: h.model.getModel(plain.id),
+    protocol: "openai-completions",
+    supportedProtocols: ["openai-completions"],
+    reasoning: "off",
+  });
   assert.deepEqual(h.model.selectionFor({ kind: "new", projectId: newId("prj") }), h.model.selectionFor(fresh));
 
   h.env.sessions.set(sessionId, { modelId: thinker.id, reasoning: "max" });
-  assert.deepEqual(h.model.selectionFor(target), { state: "reasoning_unsupported", model: mirrored, reasoning: "max" });
+  assert.deepEqual(h.model.selectionFor(target), {
+    state: "reasoning_unsupported",
+    model: mirrored,
+    protocol: "openai-completions",
+    supportedProtocols: ["openai-completions"],
+    reasoning: "max",
+  });
   h.env.sessions.set(sessionId, { modelId: plain.id, reasoning: "off" });
   assert.equal(h.model.selectionFor(target).state, "ok");
   h.env.sessions.set(sessionId, { modelId: plain.id, reasoning: "low" });
@@ -579,7 +618,13 @@ test("the selection source: one per place, told when the result changes, the sam
   // The session summary changes.
   h.env.sessions.set(sessionId, { modelId: thinker.id, reasoning: "high" });
   h.model.selectionInputsChanged();
-  assert.deepEqual(source.getSnapshot(), { state: "ok", model: h.model.getModel(thinker.id), reasoning: "high" });
+  assert.deepEqual(source.getSnapshot(), {
+    state: "ok",
+    model: h.model.getModel(thinker.id),
+    protocol: "openai-completions",
+    supportedProtocols: ["openai-completions"],
+    reasoning: "high",
+  });
   assert.equal(told, 2);
   assert.equal(toldNew, 1);
 
@@ -587,14 +632,26 @@ test("the selection source: one per place, told when the result changes, the sam
   h.env.defaultModel = thinker.id;
   h.env.defaultReasoning = "high";
   h.model.selectionInputsChanged();
-  assert.deepEqual(inProject.getSnapshot(), { state: "ok", model: h.model.getModel(thinker.id), reasoning: "high" });
+  assert.deepEqual(inProject.getSnapshot(), {
+    state: "ok",
+    model: h.model.getModel(thinker.id),
+    protocol: "openai-completions",
+    supportedProtocols: ["openai-completions"],
+    reasoning: "high",
+  });
   assert.equal(toldNew, 2);
   assert.equal(told, 2);
 
   // The model is removed elsewhere.
   h.model.applyModelRemoved(a.id, thinker.id);
-  assert.deepEqual(source.getSnapshot(), { state: "model_missing", reasoning: "high" });
-  assert.deepEqual(inProject.getSnapshot(), { state: "ok", model: h.model.getModel(plain.id), reasoning: "off" });
+  assert.deepEqual(source.getSnapshot(), { state: "model_missing", protocol: null, reasoning: "high" });
+  assert.deepEqual(inProject.getSnapshot(), {
+    state: "ok",
+    model: h.model.getModel(plain.id),
+    protocol: "openai-completions",
+    supportedProtocols: ["openai-completions"],
+    reasoning: "off",
+  });
   assert.equal(told, 3);
   assert.equal(toldNew, 3);
 });
@@ -763,7 +820,7 @@ test("form: the three hints, none for a local address", () => {
 
 test("form: the patch carries only what changed", () => {
   const saved = aProvider("A", [], {
-    apiKey: { set: true, hint: "abcd" },
+    apiKey: { set: true, hint: "abcd", envVar: null, envSet: false, unreadable: false },
     headers: { "X-One": "1", "X-Two": "2" },
     compat: { a: 1, b: { c: true } },
   });
@@ -822,7 +879,9 @@ test("form: the params of create", () => {
 });
 
 test("form: the draft of a check, row by row", () => {
-  const saved = aProvider("A", [], { apiKey: { set: true, hint: "abcd" } });
+  const saved = aProvider("A", [], {
+    apiKey: { set: true, hint: "abcd", envVar: null, envSet: false, unreadable: false },
+  });
   const draftOf = (form: ProviderForm, base: ModelProvider | null) =>
     checkDraft(valid(form, "check"), form.apiKey, base);
   const untouched = draftOf(formFromProvider(saved), saved);
@@ -848,7 +907,10 @@ test("form: the draft of a check, row by row", () => {
 });
 
 test("form: the fields of a conflict; the key never shows its content", () => {
-  const loaded = aProvider("A", [], { apiKey: { set: true, hint: "abcd" }, headers: { "X-One": "1" } });
+  const loaded = aProvider("A", [], {
+    apiKey: { set: true, hint: "abcd", envVar: null, envSet: false, unreadable: false },
+    headers: { "X-One": "1" },
+  });
   assert.deepEqual(conflictFields(loaded, { ...loaded, revision: "2" }), []);
   assert.deepEqual(
     conflictFields(loaded, {
@@ -856,7 +918,7 @@ test("form: the fields of a conflict; the key never shows its content", () => {
       name: "B",
       protocol: "openai-responses",
       baseUrl: "https://b.example.com/v1",
-      apiKey: { set: true, hint: "wxyz" },
+      apiKey: { set: true, hint: "wxyz", envVar: null, envSet: false, unreadable: false },
       headers: {},
       compat: { a: 1 },
     }),
@@ -869,12 +931,20 @@ test("form: the fields of a conflict; the key never shows its content", () => {
       { field: "compat", value: { a: 1 } },
     ],
   );
-  assert.deepEqual(conflictFields(loaded, { ...loaded, apiKey: { set: false, hint: null } }), [
-    { field: "apiKey", change: "cleared" },
-  ]);
-  assert.deepEqual(conflictFields({ ...loaded, apiKey: { set: false, hint: null } }, loaded), [
-    { field: "apiKey", change: "set" },
-  ]);
+  assert.deepEqual(
+    conflictFields(loaded, {
+      ...loaded,
+      apiKey: { set: false, hint: null, envVar: null, envSet: false, unreadable: false },
+    }),
+    [{ field: "apiKey", change: "cleared" }],
+  );
+  assert.deepEqual(
+    conflictFields(
+      { ...loaded, apiKey: { set: false, hint: null, envVar: null, envSet: false, unreadable: false } },
+      loaded,
+    ),
+    [{ field: "apiKey", change: "set" }],
+  );
 });
 
 // ---- Words ----
@@ -946,6 +1016,7 @@ test("errors: every classification of a failed check", () => {
 
   assert.deepEqual(requestRejection(closed()), { kind: "disconnected" });
   assert.deepEqual(requestRejection(failure("model_provider.not_found")), { kind: "removed" });
+  assert.deepEqual(requestRejection(failure("model.not_found")), { kind: "removed" });
   const other = requestRejection(failure("boom"));
   assert.ok(other.kind === "error");
   assert.equal(other.notice.message, "models.check.failed");
@@ -1193,6 +1264,8 @@ test("view store: operations that change nothing return the same state", () => {
   store.actions.rebaseForm(a);
   store.actions.saveFailed(a.id, { kind: "conflict" });
   store.actions.checkFinished(a.id, { status: "idle" });
+  store.actions.modelCheckFinished(newId("mdl", 1), null);
+  store.actions.clearModelChecks([newId("mdl", 1)]);
   store.actions.setFormErrors(a.id, a, {});
   store.actions.patchRemote(1, { query: "x" });
   assert.equal(store.getSnapshot(), before);
@@ -1202,7 +1275,7 @@ test("view store: a check result goes when the connection is edited, not when th
   const store = createModelsViewStore();
   const a = aProvider("A");
   store.actions.checkStarted(a.id, a);
-  store.actions.checkFinished(a.id, { status: "ok", via: "list", latencyMs: 12, modelName: null });
+  store.actions.checkFinished(a.id, { status: "ok", latencyMs: 12 });
   const form = store.getSnapshot().forms[a.id]?.form;
   assert.ok(form);
   store.actions.editForm(a.id, a, { ...form, name: "renamed" });
@@ -1215,7 +1288,7 @@ test("view store: a check result goes when the connection is edited, not when th
     { compat: "{}" },
   ] satisfies Partial<ProviderForm>[]) {
     store.actions.checkStarted(a.id, a);
-    store.actions.checkFinished(a.id, { status: "ok", via: "list", latencyMs: 12, modelName: null });
+    store.actions.checkFinished(a.id, { status: "ok", latencyMs: 12 });
     const current = store.getSnapshot().forms[a.id]?.form;
     assert.ok(current);
     store.actions.editForm(a.id, a, { ...current, ...change });
@@ -1284,6 +1357,7 @@ test("view store: a dialog only hears from the request that belongs to it", () =
     phase: { status: "loading" },
     query: "",
     selected: [],
+    autoMatchProtocol: false,
     added: [],
     failed: {},
     adding: null,
@@ -1365,7 +1439,9 @@ test("commands: adding a provider shows it and opens the fetch dialog", async ()
   });
   const saving = h.commands.save("new");
   assert.equal(h.store.getSnapshot().newForm?.saving, true);
-  const created = aProvider("OpenAI 兼容服务", [], { apiKey: { set: true, hint: "6789" } });
+  const created = aProvider("OpenAI 兼容服务", [], {
+    apiKey: { set: true, hint: "6789", envVar: null, envSet: false, unreadable: false },
+  });
   const request = await h.answer("modelProvider/create", { provider: created });
   await saving;
   assert.deepEqual(request.params, {
@@ -1473,23 +1549,20 @@ test("commands: a form without changes follows the provider, one with changes do
   assert.equal(state.forms[b.id]?.base?.revision, "1");
 });
 
-test("commands: checking the connection", async () => {
+test("commands: checking the connection always checks provider list", async () => {
   const h = setup();
-  const a = aProvider("A", ["first", "second"], { apiKey: { set: true, hint: "abcd" } });
+  const a = aProvider("A", ["first", "second"], {
+    apiKey: { set: true, hint: "abcd", envVar: null, envSet: false, unreadable: false },
+  });
   await h.load([a]);
   h.commands.showProvider(a.id);
 
   const ok = h.commands.check(a.id);
   assert.equal(h.store.getSnapshot().forms[a.id]?.check.status, "running");
-  const request = await h.answer("modelProvider/check", { type: "ok", via: "request", latencyMs: 321 });
+  const request = await h.answer("modelProvider/check", { type: "ok", via: "list", latencyMs: 321 });
   await ok;
   assert.equal((request.params as { providerId: string }).providerId, a.id);
-  assert.deepEqual(h.store.getSnapshot().forms[a.id]?.check, {
-    status: "ok",
-    via: "request",
-    latencyMs: 321,
-    modelName: "first",
-  });
+  assert.deepEqual(h.store.getSnapshot().forms[a.id]?.check, { status: "ok", latencyMs: 321 });
 
   const failed = h.commands.check(a.id);
   await h.answer("modelProvider/check", {
@@ -1499,7 +1572,7 @@ test("commands: checking the connection", async () => {
   await failed;
   assert.deepEqual(h.store.getSnapshot().forms[a.id]?.check, {
     status: "failed",
-    notice: { message: "models.check.error.notFoundWithModel", params: { modelId: "first" }, details: "404: nope" },
+    notice: { message: "models.check.error.notFound", details: "404: nope" },
   });
 
   // Cancelled: nothing is shown.
@@ -1531,6 +1604,90 @@ test("commands: checking the connection", async () => {
   await h.commands.check(a.id);
   assert.equal(h.store.getSnapshot().forms[a.id]?.errors.baseUrl, "models.form.error.urlInvalid");
   assert.equal(h.pending.length, 0);
+});
+
+test("commands: testing one model", async () => {
+  const h = setup();
+  const a = aProvider("A", ["first", "second"], {
+    apiKey: { set: true, hint: "abcd", envVar: null, envSet: false, unreadable: false },
+  });
+  await h.load([a]);
+  const [first, second] = a.models;
+  assert.ok(first && second);
+
+  const ok = h.commands.checkModel(second.id);
+  assert.deepEqual(h.store.getSnapshot().modelChecks[second.id], { status: "running" });
+  const req = await h.answer("model/check", { type: "ok", via: "request", latencyMs: 412 });
+  await ok;
+  assert.deepEqual(req.params, { modelId: second.id });
+  assert.deepEqual(h.store.getSnapshot().modelChecks[second.id], { status: "ok", latencyMs: 412 });
+
+  // 404 mentions this model's upstream modelId.
+  const notFound = h.commands.checkModel(first.id);
+  await h.answer("model/check", {
+    type: "failed",
+    error: { code: "model.not_found", message: "m", rawMessage: "404: missing" },
+  });
+  await notFound;
+  assert.deepEqual(h.store.getSnapshot().modelChecks[first.id], {
+    status: "failed",
+    notice: { message: "models.check.error.notFoundWithModel", params: { modelId: "first" }, details: "404: missing" },
+  });
+
+  // Renaming the provider keeps per-model check results; changing connection clears them.
+  h.commands.editForm(a.id, edited(a, { name: "Renamed" }));
+  const rename = h.commands.save(a.id);
+  const renamed = { ...a, name: "Renamed", revision: "2" };
+  await h.answer("modelProvider/update", { provider: renamed });
+  await rename;
+  assert.equal(h.store.getSnapshot().modelChecks[second.id]?.status, "ok");
+
+  h.commands.editForm(a.id, edited(renamed, { baseUrl: "https://other.example.com/v1" }));
+  const rewire = h.commands.save(a.id);
+  await h.answer("modelProvider/update", {
+    provider: { ...renamed, baseUrl: "https://other.example.com/v1", revision: "3" },
+  });
+  await rewire;
+  assert.equal(h.store.getSnapshot().modelChecks[first.id], undefined);
+  assert.equal(h.store.getSnapshot().modelChecks[second.id], undefined);
+
+  // Cancelling clears running test; disconnect clears; model.not_found reports removed.
+  const cancelling = h.commands.checkModel(first.id);
+  h.commands.cancelModelCheck(first.id);
+  await cancelling;
+  assert.equal(h.store.getSnapshot().modelChecks[first.id], undefined);
+  assert.equal(h.pending.length, 0);
+
+  const lost = h.commands.checkModel(first.id);
+  await h.reject("model/check", closed());
+  await lost;
+  assert.equal(h.store.getSnapshot().modelChecks[first.id], undefined);
+
+  const gone = h.commands.checkModel(first.id);
+  await h.reject("model/check", failure("model.not_found"));
+  await gone;
+  assert.deepEqual(h.store.getSnapshot().modelChecks[first.id], {
+    status: "failed",
+    notice: { message: "models.modelForm.removed", details: null },
+  });
+
+  // Removing a model elsewhere clears its check result.
+  h.model.applyModelRemoved(a.id, first.id);
+  assert.equal(h.store.getSnapshot().modelChecks[first.id], undefined);
+
+  // Editing a model clears its check result.
+  const okSecond = h.commands.checkModel(second.id);
+  await h.answer("model/check", { type: "ok", via: "request", latencyMs: 55 });
+  await okSecond;
+  assert.equal(h.store.getSnapshot().modelChecks[second.id]?.status, "ok");
+  h.commands.openEditModel(second.id);
+  const dialog = h.store.getSnapshot().dialog;
+  assert.ok(dialog?.kind === "model");
+  h.commands.editModelForm({ ...dialog.form, modelId: "second-v2" });
+  const savingModel = h.commands.submitModel();
+  await h.answer("model/update", { model: { ...second, modelId: "second-v2", revision: "2" } });
+  await savingModel;
+  assert.equal(h.store.getSnapshot().modelChecks[second.id], undefined);
 });
 
 test("commands: fetching and adding models", async () => {
@@ -1578,7 +1735,9 @@ test("commands: fetching and adding models", async () => {
 
 test("commands: stopping a batch, and the failures of fetching", async () => {
   const h = setup();
-  const a = aProvider("A", [], { apiKey: { set: false, hint: null } });
+  const a = aProvider("A", [], {
+    apiKey: { set: false, hint: null, envVar: null, envSet: false, unreadable: false },
+  });
   await h.load([a]);
   h.commands.openRemote(a.id);
   await h.answer("modelProvider/listRemoteModels", { type: "ok", models: [remote("m1"), remote("m2")] });
@@ -1826,4 +1985,336 @@ test("commands: where the focus goes when the page changes or a dialog is closed
   h.commands.consumeFocus();
   h.commands.closeDialog();
   assert.equal(focus(), null, "closing nothing asks for nothing");
+});
+
+test("presets, per-provider proxy, and model reasoningOffParam validate and patch cleanly", async () => {
+  const { matchPreset, PROVIDER_PRESETS } = await import("./presets.ts");
+  const { validateProxyUrl } = await import("./form.ts");
+  assert.equal(PROVIDER_PRESETS.length, 6);
+  assert.equal(matchPreset("openai-responses", "https://api.openai.com/v1/"), "openai");
+  assert.equal(matchPreset("anthropic-messages", "https://api.anthropic.com"), "anthropic");
+  assert.equal(matchPreset("google-generative-ai", "https://generativelanguage.googleapis.com/v1beta"), "gemini");
+  assert.equal(matchPreset("openai-completions", "https://api.deepseek.com/v1"), "deepseek");
+  assert.equal(matchPreset("openai-completions", "http://localhost:11434/v1"), "ollama");
+  assert.equal(matchPreset("openai-completions", "https://my-gateway.example/v1"), "custom");
+
+  assert.equal(validateProxyUrl("http://127.0.0.1:7890"), undefined);
+  assert.equal(validateProxyUrl("socks5://127.0.0.1:1080"), undefined);
+  assert.equal(validateProxyUrl(""), "models.form.error.proxyRequired");
+  assert.equal(validateProxyUrl("ftp://127.0.0.1:21"), "models.form.error.proxyInvalid");
+
+  const base = aProvider("Test");
+  const withProxy = { ...formFromProvider(base), proxyMode: "custom" as const, proxyUrl: "socks5://127.0.0.1:1080" };
+  assert.equal(isDirty(withProxy, base), true);
+  const valid = validateProviderForm(withProxy, NAMES, "save");
+  assert.equal(valid.ok, true);
+  if (valid.ok) {
+    assert.deepEqual(providerPatch(valid.values, withProxy.apiKey, base), {
+      proxy: { mode: "custom", url: "socks5://127.0.0.1:1080" },
+    });
+  }
+
+  const m = aModel(base.id, "gpt-5.4", { reasoningLevels: ["low", "high"] });
+  const edit = validateEdit({ ...formFromModel(m), reasoningOffParam: "none" }, m);
+  assert.equal(edit.ok, true);
+  if (edit.ok) assert.deepEqual(edit.patch, { reasoningOffParam: "none" });
+
+  // Custom retry attempts & base delay parsing.
+  const { formatDelaySeconds, parseRetryBaseDelaySeconds, parseRetryMaxAttempts } = await import("./form.ts");
+  assert.deepEqual(parseRetryMaxAttempts("0"), { ok: true, value: 0 });
+  assert.deepEqual(parseRetryMaxAttempts("25"), { ok: true, value: 25 });
+  assert.deepEqual(parseRetryMaxAttempts("100"), { ok: true, value: 100 });
+  assert.equal(parseRetryMaxAttempts("-1").ok, false);
+  assert.equal(parseRetryMaxAttempts("101").ok, false);
+  assert.equal(parseRetryMaxAttempts("2.5").ok, false);
+  assert.equal(parseRetryMaxAttempts("").ok, false);
+
+  assert.deepEqual(parseRetryBaseDelaySeconds("0.1"), { ok: true, value: 100 });
+  assert.deepEqual(parseRetryBaseDelaySeconds("1.5"), { ok: true, value: 1500 });
+  assert.deepEqual(parseRetryBaseDelaySeconds("120"), { ok: true, value: 120000 });
+  assert.equal(parseRetryBaseDelaySeconds("0.05").ok, false);
+  assert.equal(parseRetryBaseDelaySeconds("301").ok, false);
+  assert.equal(parseRetryBaseDelaySeconds("abc").ok, false);
+  assert.equal(formatDelaySeconds(2000), "2");
+  assert.equal(formatDelaySeconds(1500), "1.5");
+  assert.equal(formatDelaySeconds(100), "0.1");
+});
+
+test("multi-protocol overrides, fullUrl, apiKeyEnv, remote auto-match, and config import/export", async () => {
+  const { resolveEffectiveModelUrl } = await import("./form.ts");
+  const { hasAdvancedModelConfig } = await import("./model-form.ts");
+  const { effectiveRemoteProtocol, suggestNativeProtocol } = await import("./remote.ts");
+
+  // Effective URL normalization preview mirrors Host rules.
+  assert.deepEqual(
+    resolveEffectiveModelUrl(
+      { protocol: "openai-completions", baseUrl: "https://relay.example.com/v1", fullUrl: false },
+      { protocol: "anthropic-messages", baseUrl: null, fullUrl: false },
+    ),
+    { protocol: "anthropic-messages", baseUrl: "https://relay.example.com", fullUrl: false },
+  );
+  assert.deepEqual(
+    resolveEffectiveModelUrl(
+      { protocol: "openai-completions", baseUrl: "https://relay.example.com/v1", fullUrl: false },
+      { protocol: "google-generative-ai", baseUrl: null, fullUrl: false },
+    ),
+    { protocol: "google-generative-ai", baseUrl: "https://relay.example.com/v1beta", fullUrl: false },
+  );
+
+  // Full URL allows query strings and skips /v1 warnings, but rejects `#fragment`.
+  const fullForm: ProviderForm = {
+    ...newProviderForm(),
+    name: "Azure",
+    baseUrl: "https://azure.example.com/chat?api-version=2025",
+    fullUrl: true,
+    apiKeyEnv: "AZURE_KEY",
+    authMode: "bearer",
+    promptCache: false,
+  };
+  const validFull = validateProviderForm(fullForm, NAMES, "save");
+  assert.equal(validFull.ok, true);
+  if (validFull.ok) {
+    assert.deepEqual(providerInput(validFull.values), {
+      name: "Azure",
+      protocol: "openai-completions",
+      baseUrl: "https://azure.example.com/chat?api-version=2025",
+      fullUrl: true,
+      apiKeyEnv: "AZURE_KEY",
+      authMode: "bearer",
+      promptCache: false,
+      headers: {},
+      compat: null,
+    });
+  }
+  assert.deepEqual(urlWarnings("openai-completions", "https://azure.example.com/chat?api-version=2025", true), []);
+  assert.deepEqual(
+    urlWarnings("google-generative-ai", "https://generativelanguage.googleapis.com", false).map((w) => w.message),
+    ["models.form.warnGeminiNoPath"],
+  );
+  const badEnv = validateProviderForm({ ...fullForm, apiKeyEnv: "123-BAD" }, NAMES, "save");
+  assert.equal(badEnv.ok, false);
+  if (!badEnv.ok) assert.equal(badEnv.errors.apiKeyEnv, "models.form.error.apiKeyEnv");
+
+  // Edit model form patches protocol, baseUrl, fullUrl, supportsImage, authMode, promptCache, compat.
+  const baseModel = aModel(newId("mpr", 90), "claude-sonnet-4-5");
+  const modelForm = formFromModel(baseModel);
+  assert.equal(hasAdvancedModelConfig(modelForm), false);
+  const editedModel = validateEdit(
+    {
+      ...modelForm,
+      protocol: "anthropic-messages",
+      baseUrl: "https://gw.example.com/ant?v=1",
+      fullUrl: true,
+      supportsImage: true,
+      authMode: "bearer",
+      promptCache: false,
+      compat: '{"forceAdaptiveThinking":true}',
+    },
+    baseModel,
+  );
+  assert.equal(editedModel.ok, true);
+  if (editedModel.ok) {
+    assert.deepEqual(editedModel.patch, {
+      protocol: "anthropic-messages",
+      baseUrl: "https://gw.example.com/ant?v=1",
+      fullUrl: true,
+      input: ["text", "image"],
+      authMode: "bearer",
+      promptCache: false,
+      compat: { forceAdaptiveThinking: true },
+    });
+  }
+  assert.equal(hasAdvancedModelConfig({ ...modelForm, authMode: "bearer" }), true);
+
+  // Remote opt-in native protocol matching.
+  assert.equal(suggestNativeProtocol("anthropic/claude-sonnet-4-5"), "anthropic-messages");
+  assert.equal(suggestNativeProtocol("gpt-5.4"), "openai-responses");
+  assert.equal(suggestNativeProtocol("o3-mini"), "openai-responses");
+  assert.equal(suggestNativeProtocol("google/gemini-2.5-pro"), "google-generative-ai");
+  assert.equal(suggestNativeProtocol("deepseek-chat"), null);
+  assert.equal(effectiveRemoteProtocol("claude-sonnet-4-5", "openai-completions", false), null);
+  assert.equal(effectiveRemoteProtocol("claude-sonnet-4-5", "openai-completions", true), "anthropic-messages");
+  assert.equal(effectiveRemoteProtocol("claude-sonnet-4-5", "anthropic-messages", true), null);
+
+  // Commands: remote submit respects autoMatchProtocol, and config import/export updates transferNotice.
+  const h = setup();
+  const relay = aProvider("Relay");
+  await h.load([relay]);
+  h.commands.openRemote(relay.id);
+  await h.answer("modelProvider/listRemoteModels", {
+    type: "ok",
+    models: [remote("claude-sonnet-4-5"), remote("deepseek-chat")],
+  });
+  h.commands.changeRemote({ selected: ["claude-sonnet-4-5", "deepseek-chat"], autoMatchProtocol: true });
+  const submitting = h.commands.submitRemote();
+  const firstReq = await h.answer("model/create", {
+    model: aModel(relay.id, "claude-sonnet-4-5", { protocol: "anthropic-messages" }),
+  });
+  assert.equal((firstReq.params as { protocol?: string }).protocol, "anthropic-messages");
+  const secondReq = await h.answer("model/create", { model: aModel(relay.id, "deepseek-chat") });
+  assert.equal("protocol" in (secondReq.params as Record<string, unknown>), false);
+  await submitting;
+
+  // Export & import config via commands.
+  const exporting = h.commands.exportConfig();
+  await h.answer("modelProvider/exportConfig", { config: { version: 1, providers: [] } });
+  assert.deepEqual(await exporting, { version: 1, providers: [] });
+
+  await h.commands.importConfigText("not json");
+  assert.equal(h.store.getSnapshot().transferNotice?.kind, "error");
+  assert.equal(h.store.getSnapshot().transferNotice?.notice.message, "models.list.importInvalid");
+
+  const importing = h.commands.importConfigText(JSON.stringify({ version: 1, providers: [] }));
+  await h.answer("modelProvider/importConfig", {
+    importedProviders: 1,
+    importedModels: 2,
+    skippedModels: 0,
+    needsApiKeyCount: 1,
+  });
+  await importing;
+  assert.equal(h.store.getSnapshot().transferNotice?.kind, "ok");
+  assert.equal(h.store.getSnapshot().transferNotice?.notice.message, "models.list.importOkNeedsKey");
+});
+
+test("multi-protocol form editing, gateway metadata for custom model names, revealApiKey, and protocol_unsupported selection", async () => {
+  const { effectiveRemoteProtocols } = await import("./remote.ts");
+
+  // Authoritative gateway metadata takes priority even for arbitrary custom model names and autoMatchProtocol=false.
+  assert.deepEqual(
+    effectiveRemoteProtocols(
+      {
+        modelId: "my-corp-alias",
+        protocols: ["openai-completions", "anthropic-messages", "google-generative-ai"],
+      },
+      "openai-completions",
+      false,
+    ),
+    {
+      protocol: "openai-completions",
+      protocols: ["openai-completions", "anthropic-messages", "google-generative-ai"],
+      badges: ["openai-completions", "anthropic-messages", "google-generative-ai"],
+    },
+  );
+  assert.deepEqual(
+    effectiveRemoteProtocols(
+      { modelId: "my-claude-alias", protocols: ["anthropic-messages"] },
+      "openai-completions",
+      false,
+    ),
+    {
+      protocol: "anthropic-messages",
+      protocols: ["anthropic-messages"],
+      badges: ["anthropic-messages"],
+    },
+  );
+
+  // Model form patches multi-protocol arrays & preferred default cleanly.
+  const providerId = newId("mpr", 95);
+  const m = aModel(providerId, "my-corp-alias");
+  const editedMulti = validateEdit(
+    {
+      ...formFromModel(m),
+      protocols: ["openai-completions", "anthropic-messages", "google-generative-ai"],
+      protocol: "anthropic-messages",
+    },
+    m,
+  );
+  assert.equal(editedMulti.ok, true);
+  if (editedMulti.ok) {
+    assert.deepEqual(editedMulti.patch, {
+      protocol: "anthropic-messages",
+      protocols: ["openai-completions", "anthropic-messages", "google-generative-ai"],
+    });
+  }
+
+  // Commands submitRemote writes full protocols array from gateway metadata without name auto-matching.
+  const h = setup();
+  const relay = aProvider("Relay");
+  await h.load([relay]);
+  h.commands.openRemote(relay.id);
+  await h.answer("modelProvider/listRemoteModels", {
+    type: "ok",
+    models: [
+      {
+        modelId: "my-corp-alias",
+        name: "My Corp Alias",
+        contextWindow: 128000,
+        maxOutputTokens: 8192,
+        reasoningLevels: [],
+        input: ["text"],
+        protocols: ["openai-completions", "anthropic-messages", "google-generative-ai"],
+        ownedBy: "anthropic",
+        added: false,
+      },
+    ],
+  });
+  h.commands.changeRemote({ selected: ["my-corp-alias"], autoMatchProtocol: false });
+  const submitting = h.commands.submitRemote();
+  const req = await h.answer("model/create", {
+    model: aModel(relay.id, "my-corp-alias", {
+      protocol: "openai-completions",
+      protocols: ["openai-completions", "anthropic-messages", "google-generative-ai"],
+    }),
+  });
+  assert.deepEqual((req.params as { protocols?: string[] }).protocols, [
+    "openai-completions",
+    "anthropic-messages",
+    "google-generative-ai",
+  ]);
+  await submitting;
+
+  // On-demand revealApiKey passes providerId through RPC.
+  const revealing = h.model.revealApiKey(relay.id);
+  await h.answer("modelProvider/revealApiKey", { apiKey: "sk-revealed-secret" });
+  assert.equal(await revealing, "sk-revealed-secret");
+
+  // Selection resolves multi-protocol default and flags protocol_unsupported when unchecked later.
+  const multiModel = aModel(relay.id, "dual", {
+    protocol: "anthropic-messages",
+    protocols: ["openai-completions", "anthropic-messages"],
+  });
+  await h.load([{ ...relay, models: [multiModel] }]);
+  const sessionId = newId("ses");
+  h.env.sessions.set(sessionId, { modelId: multiModel.id, protocol: "google-generative-ai", reasoning: "off" });
+  assert.deepEqual(h.model.selectionFor({ kind: "session", sessionId }), {
+    state: "protocol_unsupported",
+    model: h.model.getModel(multiModel.id),
+    protocol: "google-generative-ai",
+    supportedProtocols: ["openai-completions", "anthropic-messages"],
+    reasoning: "off",
+  });
+
+  // Legacy single-override model (protocol !== null, protocols === null) is not dirty when untouched,
+  // and reordering protocols without changing the set produces an empty patch.
+  const legacySingle = aModel(relay.id, "legacy-claude", { protocol: "anthropic-messages", protocols: null });
+  const legacyForm = formFromModel(legacySingle);
+  assert.equal(modelFormDirty(legacyForm, legacySingle), false);
+  assert.deepEqual(validateEdit(legacyForm, legacySingle), { ok: true, patch: {} });
+
+  const multiForm = formFromModel(multiModel);
+  assert.equal(
+    modelFormDirty({ ...multiForm, protocols: ["anthropic-messages", "openai-completions"] }, multiModel),
+    false,
+  );
+  assert.deepEqual(
+    validateEdit({ ...multiForm, protocols: ["anthropic-messages", "openai-completions"] }, multiModel),
+    { ok: true, patch: {} },
+  );
+
+  // When gateway advertises 2+ protocols and autoMatchProtocol is enabled, the matched native protocol becomes preferred default.
+  assert.deepEqual(
+    effectiveRemoteProtocols(
+      {
+        modelId: "claude-sonnet-4-5",
+        protocols: ["openai-completions", "anthropic-messages", "google-generative-ai"],
+      },
+      "openai-completions",
+      true,
+    ),
+    {
+      protocol: "anthropic-messages",
+      protocols: ["anthropic-messages", "openai-completions", "google-generative-ai"],
+      badges: ["anthropic-messages", "openai-completions", "google-generative-ai"],
+    },
+  );
 });

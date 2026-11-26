@@ -73,6 +73,10 @@ const bridge: SokamiBridge = {
       showItemInFolder: (path) => invoke("sokami:shell:show-item-in-folder", path),
       openFolder: (which) => invoke("sokami:shell:open-folder", which),
     },
+    storage: {
+      inspectTarget: (target) => invoke("sokami:storage:inspect-target", target),
+      changeHome: (options) => invoke("sokami:storage:change-home", options),
+    },
     paths: () => invoke("sokami:paths"),
   },
 };
