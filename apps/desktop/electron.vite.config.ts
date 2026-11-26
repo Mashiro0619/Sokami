@@ -19,11 +19,19 @@ function devContentSecurityPolicy(): Plugin {
 }
 
 export default defineConfig({
-  // `dependencies` in package.json is empty, so nothing but electron and the Node built-ins stays external:
-  // internal packages are bundled from source, third-party packages from node_modules.
+  // Only packages listed in `dependencies` (native addons, WASM assets, platform binaries) and Electron/Node
+  // built-ins stay external; internal packages and pure-JS libraries are bundled from source.
   main: {
     build: {
       rollupOptions: {
+        external: [
+          "@silvia-odwyer/photon-node",
+          "@vscode/ripgrep",
+          "koffi",
+          "web-tree-sitter",
+          "tree-sitter-bash",
+          "tree-sitter-powershell",
+        ],
         input: {
           index: resolve(import.meta.dirname, "src/main/index.ts"),
           // The Host entry is built next to the main process, which forks it as `host.js`.

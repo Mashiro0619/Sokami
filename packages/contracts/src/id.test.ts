@@ -62,3 +62,11 @@ test("newId rejects timestamps outside 48 bits", () => {
   assert.throws(() => newId("ses", 2 ** 48), RangeError);
   assert.throws(() => newId("ses", 1.5), RangeError);
 });
+
+test("all Stage 1 object prefixes generate valid branded IDs", () => {
+  for (const prefix of ["res", "apr", "prl", "que", "job", "clr"] as const) {
+    const id = newId(prefix, T0 + 50_000);
+    assert.ok(isId(prefix, id), `expected valid ${prefix} id: ${id}`);
+    assert.equal(isId("ses", id), false);
+  }
+});

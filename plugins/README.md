@@ -4,9 +4,9 @@ Sokami 的能力和界面都是插件。这个目录按运行位置分成三组�
 
 | 组 | 是什么 | 包名 | 运行在 |
 |---|---|---|---|
-| [`host/`](host/README.md) | Host 插件：业务能力，各平台共用 | `@sokami/host-<name>` | Host 进程的 Cordis 上下文，只用 Node API |
+| [`host/`](host/README.md) | Host 插件：业务能力（桌面与远程连接复用） | `@sokami/host-<name>` | Host 进程的 Cordis 上下文，只用 Node API |
 | [`desktop/`](desktop/README.md) | 桌面 GUI 插件：React 界面 | `@sokami/desktop-<name>` | Electron 渲染进程的 Cordis 上下文，沙箱内 |
-| [`android/`](android/README.md) | Android 的界面：Kotlin 与 Jetpack Compose | — | Android 应用内，不在 Cordis 里 |
+| [`android/`](android/README.md) | Android 原生模块：Kotlin 引擎与 Jetpack Compose 界面 | — | Android 应用内，不在 Cordis 与 Node 中 |
 
 每组有哪些插件见各组的 README；应用装配哪些插件由[组合](../profiles/README.md)决定。规则在 [AGENTS.md](AGENTS.md)，机制在[插件体系](../docs/subsystems/plugins.md)，全局的位置关系在[架构地图](../docs/architecture.md)。
 
@@ -23,7 +23,7 @@ plugins/host/models/            @sokami/host-models
   src/migrations/               models_provider、models_model 两张表
 
 plugins/host/model-pi-ai/       @sokami/host-model-pi-ai
-  src/index.ts                  向 ctx.models 注册三种模型协议的适配器，没有界面
+  src/index.ts                  向 ctx.models 注册四种模型协议的适配器，没有界面
 
 plugins/desktop/models/         @sokami/desktop-models
   README.md                     界面规格：状态、操作、文案、插槽
@@ -34,7 +34,7 @@ plugins/desktop/models/         @sokami/desktop-models
 
 - 桌面的 `models` 只 `import type` Host `models` 的 `./protocol`，运行时经 `ctx.host` 调用 `modelProvider/list` 等方法并订阅通知。两边没有共享的运行时代码。
 - 两个 `ctx.models` 不是同一个东西：Host 的是模型服务，桌面的是它的客户端模型。Host 与桌面是两个 TypeScript 程序，各有自己的服务键。
-- 到了 Android，同一个 Host `models` 原样复用，界面在 `plugins/android/` 里另写，消费同一份协议。
+- Android 端是纯原生 Kotlin 应用，本机独立运行不复用 Node Host；远程操控电脑端时消费同一套 JSON-RPC 协议（[Android 提案](../.agents/notes/proposed/architecture/2026-11-16-android.md)）。
 
 两组不要求一一对应。只有业务的能力没有 GUI 插件，例如 Host 的 `storage`、`credentials`、`platform`、`model-pi-ai`；只有界面的部分没有同名的 Host 插件，例如桌面的 `shell`、`slots`、`commands`，以及消费 Host `sessions` 协议的 `conversation` 与 `composer`。
 

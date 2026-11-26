@@ -25,6 +25,8 @@ export function AssistantMessage(props: AssistantItemProps) {
   const detailsOpen = useStore((state) => state.sessions[sessionId]?.details[item.id]);
   if (item.type !== "assistantMessage") return null;
   const notice = failureNotice(item);
+  const hasVisibleBlock = item.blocks.some((block) => block !== undefined && block.type !== "toolCall");
+  if (!hasVisibleBlock && notice === null) return null;
   // A retried turn is history: its alert says what happened and offers nothing.
   const action = turn.superseded ? null : (notice?.action ?? null);
 
@@ -32,6 +34,7 @@ export function AssistantMessage(props: AssistantItemProps) {
     <Message align="start">
       <MessageContent className="gap-3">
         {item.blocks.map((block, index) => {
+          if (block === undefined) return null;
           // Blocks only ever get appended: the index is the block's identity.
           const key = thinkingKey(item.id, index);
           if (block.type === "thinking") {
@@ -51,6 +54,9 @@ export function AssistantMessage(props: AssistantItemProps) {
                 onCopy={props.onCopy}
               />
             );
+          }
+          if (block.type === "toolCall") {
+            return null;
           }
           return (
             <Markdown

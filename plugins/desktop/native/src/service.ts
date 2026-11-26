@@ -67,7 +67,14 @@ export interface NativeBridge {
     remember(resolved: SystemTheme): Promise<void>;
   };
   /** Resolves to `null` when the user cancels. */
-  dialog: { pickFolder(options: { title: string }): Promise<string | null> };
+  dialog: {
+    pickFolder(options: { title: string }): Promise<string | null>;
+    pickFiles?(options: { title: string; multiple?: boolean }): Promise<string[]>;
+  };
+  files?: {
+    /** Electron 45 `webUtils.getPathForFile(file)`: resolves a dropped `File` to its absolute host filesystem path. */
+    getPathForFile(file: File): string;
+  };
   shell: {
     openExternal(url: string): Promise<void>;
     showItemInFolder(path: string): Promise<void>;
@@ -105,7 +112,13 @@ export class NativeService extends Service {
   readonly maximized: Source<boolean>;
   /** Whether the system is light or dark right now; not the application's own theme. */
   readonly systemTheme: Source<SystemTheme>;
-  readonly dialog: NativeBridge["dialog"];
+  readonly dialog: {
+    pickFolder(options: { title: string }): Promise<string | null>;
+    pickFiles(options: { title: string; multiple?: boolean }): Promise<string[]>;
+  };
+  readonly files: {
+    getPathForFile(file: File): string;
+  };
   readonly shell: NativeBridge["shell"];
   readonly storage: NativeBridge["storage"];
   private readonly state: NativeState;
@@ -116,8 +129,14 @@ export class NativeService extends Service {
     this.appVersion = state.appVersion;
     this.maximized = state.maximized;
     this.systemTheme = state.systemTheme;
-    const { dialog, shell, storage } = state.bridge;
-    this.dialog = { pickFolder: (options) => dialog.pickFolder(options) };
+    const { dialog, files, shell, storage } = state.bridge;
+    this.dialog = {
+      pickFolder: (options) => dialog.pickFolder(options),
+      pickFiles: (options) => dialog.pickFiles?.(options) ?? Promise.resolve([]),
+    };
+    this.files = {
+      getPathForFile: (file) => files?.getPathForFile(file) ?? "",
+    };
     this.shell = {
       openExternal: (url) => shell.openExternal(url),
       showItemInFolder: (path) => shell.showItemInFolder(path),

@@ -1,17 +1,27 @@
-// Host plugin `sessions`: session events, summaries and drafts; runs turns. Provides ctx.sessions, session/*,
-// turn/* and draft/*.
+// Host plugin `sessions`: session events, summaries, drafts, queues, multi-step Agent Loop,
+// dual-metric Context Inspector, and Auto/Manual Compaction.
+// Provides ctx.sessions, session/*, turn/* and draft/*.
 
 import { release, version } from "node:os";
 import type { Context } from "@deepseek-ai/cordis";
-// Type only: they bring in the declarations of the services this plugin injects.
+import { isId, type ModelId, type ProjectId, type SessionId } from "@sokami/contracts";
+// Type only: they bring in the declarations of injected and optional Host services.
 import type {} from "@sokami/host-models";
+import type {} from "@sokami/host-platform";
 import type {} from "@sokami/host-projects";
+import type { PromptService } from "@sokami/host-prompts";
+import type { ResourceService } from "@sokami/host-resources";
 import type {} from "@sokami/host-rpc";
+import type { SettingsService } from "@sokami/host-settings";
 import type {} from "@sokami/host-storage";
+import type { ToolService } from "@sokami/host-tools";
 import { z } from "zod";
 import { createAutoTitle } from "./auto-title.ts";
 import { initial } from "./migrations/0001-initial.ts";
 import { sessionProtocol } from "./migrations/0002-session-protocol.ts";
+import { queuedMessages } from "./migrations/0003-queued-messages.ts";
+import { draftAttachments } from "./migrations/0004-draft-attachments.ts";
+import { SessionSettingsKey } from "./protocol.ts";
 import { recoverTurns } from "./recover-turns.ts";
 import { registerRpc } from "./rpc.ts";
 import { createTurnRunner } from "./run-turn.ts";
@@ -25,13 +35,21 @@ declare module "@deepseek-ai/cordis" {
   interface Context {
     sessions: SessionService;
   }
+  interface Events {
+    /** Emitted synchronously after a new or forked session is persisted so permissions can pin its initial mode. */
+    "sessions/created"(sessionId: SessionId): void;
+    /** Emitted after a session's rows have been removed so downstream plugins clean up jobs/resources. */
+    "sessions/deleted"(sessionId: SessionId): void;
+    /** Emitted after a tool batch modifies files or runs a shell command inside a project so indexes invalidate. */
+    "sessions/workspaceMutated"(projectId: ProjectId): void;
+  }
 }
 
 export const name = "sessions";
 export const inject = ["storage", "rpc", "projects", "models"];
 
 export const Config = z.strictObject({
-  /** Whether a title is requested after the first completed turn. */
+  /** Whether a title is requested after the first completed turn (overridden by `ctx.settings` when mounted). */
   autoTitle: z.boolean().default(true),
   /** The most graphemes an automatic title has. */
   autoTitleMaxLength: z.number().int().min(1).max(100).default(60),
@@ -39,10 +57,7 @@ export const Config = z.strictObject({
   autoTitleMaxOutputTokens: z.number().int().min(16).default(1024),
 });
 
-/**
- * Runs the migration, ends the turns the last run left open, drops drafts of projects that are gone, then
- * registers the methods and provides the service. All of it is synchronous: it is done before the first request.
- */
+/** Runs migrations, recovers interrupted turns, registers RPC methods and provides `ctx.sessions`. */
 export function apply(ctx: Context, config: z.output<typeof Config>): void {
   const logger = ctx.logger;
   const rpc = ctx.rpc;
@@ -50,7 +65,7 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
   const projects = ctx.projects;
   const project: ProjectLookup = (id) => projects.get(id);
 
-  ctx.storage.migrate("sessions", [initial, sessionProtocol]);
+  ctx.storage.migrate("sessions", [initial, sessionProtocol, queuedMessages, draftAttachments]);
   const store = createSessionStore(ctx.storage);
 
   const recovered = recoverTurns(store, Date.now);
@@ -59,6 +74,101 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     if (registeredProject(projectId, project) === null) store.setDraft("new", projectId, "");
   }
 
+  let tools: Pick<ToolService, "get" | "listModelDefinitions" | "execute"> | undefined;
+  let resources:
+    | Pick<
+        ResourceService,
+        "deleteForSession" | "ensureImageVariant" | "getBlobPath" | "cloneForSession" | "attachToSession"
+      >
+    | undefined;
+  let prompts:
+    | Pick<
+        PromptService,
+        | "resolveSlot"
+        | "renderSystem"
+        | "resolveToolDescriptionOverrides"
+        | "discoverRootRules"
+        | "discoverNestedRules"
+        | "formatRules"
+      >
+    | undefined;
+  let settings: Pick<SettingsService, "get"> | undefined;
+  let dataDir: string | undefined;
+  let permissionModeReader: ((sessionId: SessionId) => string | undefined) | undefined;
+
+  ctx.plugin({
+    name: "sessions",
+    inject: ["tools"],
+    apply(inner: Context) {
+      tools = inner.tools;
+      inner.effect(() => () => {
+        tools = undefined;
+      });
+    },
+  });
+  ctx.plugin({
+    name: "sessions",
+    inject: ["resources"],
+    apply(inner: Context) {
+      resources = inner.resources;
+      inner.effect(() => () => {
+        resources = undefined;
+      });
+    },
+  });
+  ctx.plugin({
+    name: "sessions",
+    inject: ["prompts"],
+    apply(inner: Context) {
+      prompts = inner.prompts;
+      inner.effect(() => () => {
+        prompts = undefined;
+      });
+    },
+  });
+  ctx.plugin({
+    name: "sessions",
+    inject: ["settings"],
+    apply(inner: Context) {
+      inner.settings.declare(SessionSettingsKey.autoTitle, {
+        schema: z.boolean(),
+        default: config.autoTitle,
+      });
+      inner.settings.declare(SessionSettingsKey.titleModel, {
+        schema: z.custom<ModelId>((value) => isId("mdl", value)).nullable(),
+        default: null,
+      });
+      inner.settings.declare(SessionSettingsKey.compactionEnabled, {
+        schema: z.boolean(),
+        default: true,
+      });
+      inner.settings.declare(SessionSettingsKey.compactionThreshold, {
+        schema: z.number().min(0.5).max(0.95),
+        default: 0.8,
+      });
+      inner.settings.declare(SessionSettingsKey.compactionModel, {
+        schema: z.custom<ModelId>((value) => isId("mdl", value)).nullable(),
+        default: null,
+      });
+      settings = inner.settings;
+      inner.effect(() => () => {
+        settings = undefined;
+      });
+    },
+  });
+  ctx.plugin({
+    name: "sessions",
+    inject: ["platform"],
+    apply(inner: Context) {
+      dataDir = inner.platform.paths().data;
+      inner.effect(() => () => {
+        dataDir = undefined;
+      });
+    },
+  });
+
+  const osString = (): string => `${version()} ${release()}`;
+
   const titles = createAutoTitle({
     store,
     models,
@@ -66,21 +176,68 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     summaryOf: (summary) => readSummary(summary, project),
     now: Date.now,
     config,
+    isEnabled: () => settings?.get(SessionSettingsKey.autoTitle) ?? config.autoTitle,
+    getTitleModelId: () => settings?.get(SessionSettingsKey.titleModel) ?? null,
+    getTitlePrompt: (projectId) => prompts?.resolveSlot("title", projectId).content,
     warn: (message, fields) => logger.warn(message, fields),
     error: (message, fields) => logger.error(message, fields),
   });
+
+  let sessionsRef: SessionService | undefined;
   const runner = createTurnRunner({
     store,
     models,
     rpc,
+    getTools: () => tools,
+    getPrompts: () => prompts,
+    getResources: () => resources,
+    getCompactionConfig: () => ({
+      enabled: settings?.get(SessionSettingsKey.compactionEnabled) ?? true,
+      threshold: settings?.get(SessionSettingsKey.compactionThreshold) ?? 0.8,
+      compactionModelId: settings?.get(SessionSettingsKey.compactionModel) ?? null,
+    }),
+    getPermissionMode: (sessionId) => permissionModeReader?.(sessionId),
+    isCompacting: (sessionId) => sessionsRef?.isCompacting(sessionId) ?? false,
+    onWorkspaceMutated: (projectId) => {
+      ctx.emit("sessions/workspaceMutated", projectId);
+    },
+    dataDir: () => dataDir,
     project: (summary) => registeredProject(summary.projectId, project),
     summaryOf: (summary) => readSummary(summary, project),
     now: Date.now,
-    os: () => `${version()} ${release()}`,
+    os: osString,
     error: (message, fields) => logger.error(message, fields),
     onCompleted: (sessionId, step) => titles.consider(sessionId, step),
   });
-  const sessions = new SessionService(ctx, { store, runner, titles, rpc, models, project, now: Date.now });
+  const sessions = new SessionService(ctx, {
+    store,
+    runner,
+    titles,
+    rpc,
+    models,
+    project,
+    getResources: () => resources,
+    getTools: () => tools,
+    getPrompts: () => prompts,
+    getSettings: () => settings,
+    dataDir: () => dataDir,
+    os: osString,
+    onSessionCreated: (sessionId) => {
+      ctx.emit("sessions/created", sessionId);
+    },
+    emitDeleted: async (sessionId) => {
+      try {
+        await ctx.parallel("sessions/deleted", sessionId);
+      } catch (error: unknown) {
+        logger.error("event listeners failed", { event: "sessions/deleted", error });
+      }
+    },
+    setPermissionModeReader: (reader) => {
+      permissionModeReader = reader;
+    },
+    now: Date.now,
+  });
+  sessionsRef = sessions;
 
   // Nothing is rewritten: the summaries of the project's sessions read differently now, so they are sent again.
   ctx.on("projects/removed", (projectId) => {
@@ -91,11 +248,12 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     store.setDraft("new", projectId, "");
   });
   registerRpc(ctx, sessions);
-  // One function, because the order matters: no new title request, then the turns, then the title requests.
+
   ctx.effect(() => async () => {
     titles.close();
     const turnsOver = runner.shutdown();
     const titlesOver = titles.shutdown();
-    await Promise.all([turnsOver, titlesOver]);
+    const compactionsOver = sessions.shutdown();
+    await Promise.all([turnsOver, titlesOver, compactionsOver]);
   });
 }

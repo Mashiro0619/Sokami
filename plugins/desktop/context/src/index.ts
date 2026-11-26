@@ -1,0 +1,237 @@
+// Desktop plugin `context`: bottom micro context ring + Popover, Context Inspector overlay,
+// 3-layer Prompts & Rules settings page, and Chat settings section for auto-title/compaction/auxiliary models.
+
+import type { Context } from "@deepseek-ai/cordis";
+import type { ProjectId, SessionId } from "@sokami/contracts";
+// Type only: brings in slot, service, and Host protocol declarations.
+import type {} from "@sokami/desktop-composer";
+import type {} from "@sokami/desktop-connection";
+import type {} from "@sokami/desktop-conversation";
+import type {} from "@sokami/desktop-i18n";
+import type {} from "@sokami/desktop-models";
+import type {} from "@sokami/desktop-native";
+import type {} from "@sokami/desktop-projects";
+import type {} from "@sokami/desktop-sessions";
+import type {} from "@sokami/desktop-settings";
+import type {} from "@sokami/desktop-shell";
+import type {} from "@sokami/desktop-slots";
+import type {} from "@sokami/host-prompts/protocol";
+import type {} from "@sokami/host-sessions/protocol";
+import { createStore } from "@sokami/store";
+import { z } from "zod";
+import { type ChatAuxSettingsInjected, ChatAuxSettingsSection } from "./components/chat-aux-settings.tsx";
+import { type ContextInspectorInjected, ContextInspectorModal } from "./components/context-inspector-modal.tsx";
+import { ContextRing, type ContextRingInjected } from "./components/context-ring.tsx";
+import { type PromptsSettingsInjected, PromptsSettingsPage } from "./components/prompts-settings.tsx";
+import { zhCN } from "./locales/zh-CN.ts";
+import { createContextViewStore } from "./store.ts";
+
+export const name = "context";
+export const inject = ["host", "sessions", "models", "settings", "native", "slots", "i18n"];
+
+export const Config = z.strictObject({});
+
+/** Wires context usage notifications, inspector modal, prompt editor, and chat automation settings. */
+export function apply(ctx: Context, _config: z.output<typeof Config>): void {
+  const host = ctx.host;
+  const sessions = ctx.sessions;
+  const models = ctx.models;
+  const settings = ctx.settings;
+  const native = ctx.native;
+  ctx.i18n.register("zh-CN", zhCN);
+
+  const store = createContextViewStore();
+
+  const fetchInspection = async (sessionId: SessionId): Promise<void> => {
+    if (host.connection.getSnapshot().state !== "connected") return;
+    store.actions.setLoadingInspection(sessionId, true);
+    try {
+      const inspection = await host.request("session/inspectContext", { sessionId });
+      store.actions.setInspection(sessionId, inspection);
+    } catch (error) {
+      store.actions.setLoadingInspection(sessionId, false);
+      throw error;
+    }
+  };
+
+  const runCompact = async (sessionId: SessionId, instructions?: string): Promise<void> => {
+    store.actions.setCompacting(sessionId);
+    try {
+      await host.request("session/compact", {
+        sessionId,
+        ...(instructions === undefined ? {} : { instructions }),
+      });
+      await fetchInspection(sessionId).catch(() => {});
+    } finally {
+      store.actions.setCompacting(null);
+    }
+  };
+
+  const refreshPrompt = async (sessionId: SessionId): Promise<void> => {
+    await host.request("session/refreshPrompt", { sessionId });
+    await fetchInspection(sessionId).catch(() => {});
+  };
+
+  const reloadPrompts = async (projectId?: ProjectId | null): Promise<void> => {
+    if (host.connection.getSnapshot().state !== "connected") return;
+    try {
+      const data = await host.request("prompt/list", projectId === undefined ? {} : { projectId });
+      store.actions.setPromptData(data);
+    } catch {
+      // Retries when reopened or reconnected.
+    }
+  };
+
+  host.onNotification("session/contextUsage", ({ sessionId, usage }) => {
+    store.actions.setUsage(sessionId, usage);
+  });
+
+  host.onNotification("prompt/updated", () => {
+    const current = sessions.currentSource.getSnapshot().current;
+    if (current?.kind === "session") void fetchInspection(current.sessionId).catch(() => {});
+  });
+
+  // Track active project ID for the project-layer prompt editor.
+  const resolveActiveProject = (): ProjectId | null => {
+    const current = sessions.currentSource.getSnapshot().current;
+    if (current === null) return null;
+    if (current.kind === "new") return current.projectId;
+    return sessions.list().find((s) => s.id === current.sessionId)?.projectId ?? null;
+  };
+  const activeProjectStore = createStore<ProjectId | null>(resolveActiveProject());
+  const syncActiveProject = (): void => {
+    const next = resolveActiveProject();
+    if (activeProjectStore.getSnapshot() !== next) activeProjectStore.set(next);
+  };
+  ctx.effect(() =>
+    sessions.currentSource.subscribe(() => {
+      syncActiveProject();
+      const current = sessions.currentSource.getSnapshot().current;
+      if (current?.kind === "session") {
+        if (store.getSnapshot().inspectorOpen) {
+          store.actions.openInspector(current.sessionId);
+        }
+        void fetchInspection(current.sessionId).catch(() => {});
+      } else if (store.getSnapshot().inspectorOpen) {
+        store.actions.closeInspector();
+      }
+    }),
+  );
+  ctx.effect(() => {
+    let known = new Set<SessionId>(sessions.list().map((s) => s.id));
+    return sessions.listSource.subscribe(() => {
+      syncActiveProject();
+      const now = new Set<SessionId>(sessions.list().map((s) => s.id));
+      for (const id of known) {
+        if (!now.has(id)) store.actions.dropSession(id);
+      }
+      known = now;
+    });
+  });
+
+  host.onConnected(() => {
+    const current = sessions.currentSource.getSnapshot().current;
+    if (current?.kind === "session") void fetchInspection(current.sessionId).catch(() => {});
+    void reloadPrompts(resolveActiveProject());
+  });
+
+  // 1. Micro context progress ring in `composer.controls`.
+  ctx.slots.register(
+    {
+      name: "composer.controls",
+      id: "context-ring",
+      order: 90,
+      store,
+      inject: (): ContextRingInjected => ({
+        sources: { connection: host.connection },
+        onFetchUsage: fetchInspection,
+        onOpenInspector: (sessionId) => {
+          store.actions.openInspector(sessionId);
+          void fetchInspection(sessionId).catch(() => {});
+        },
+        onCompact: (sessionId) => runCompact(sessionId),
+        onRefreshPrompt: refreshPrompt,
+      }),
+    },
+    ContextRing,
+  );
+
+  // 2. Full Context Inspector modal in `shell.overlay`.
+  ctx.slots.register(
+    {
+      name: "shell.overlay",
+      id: "context-inspector",
+      order: 20,
+      store,
+      inject: (): ContextInspectorInjected => ({
+        sources: { connection: host.connection },
+        onClose: () => store.actions.closeInspector(),
+        onRefresh: fetchInspection,
+        onCompact: runCompact,
+        onRefreshPrompt: refreshPrompt,
+        onRevealPath: (filePath) => native.shell.showItemInFolder(filePath),
+      }),
+    },
+    ContextInspectorModal,
+  );
+
+  // 3. 3-layer Prompts & Rules settings page in `settings.page`.
+  ctx.slots.register(
+    {
+      name: "settings.page",
+      key: "prompts",
+      order: 28,
+      meta: { title: "context.prompts.title", icon: "FileText" },
+      store,
+      inject: (): PromptsSettingsInjected => ({
+        sources: {
+          connection: host.connection,
+          activeProjectId: activeProjectStore,
+        },
+        onReload: reloadPrompts,
+        onSave: async (input) => {
+          await host.request("prompt/set", input);
+          await reloadPrompts(input.projectId);
+        },
+        onReset: async (input) => {
+          await host.request("prompt/reset", input);
+          await reloadPrompts(input.projectId);
+        },
+        onSetActivePreset: async (presetName, projectId) => {
+          await host.request("prompt/setActivePreset", {
+            presetName,
+            ...(projectId === undefined ? {} : { projectId }),
+          });
+          await reloadPrompts(projectId);
+        },
+      }),
+    },
+    PromptsSettingsPage,
+  );
+
+  // 4. Auto-title, compaction & auxiliary models section inside Chat settings (`settings.chat.section`).
+  ctx.slots.register(
+    {
+      name: "settings.chat.section",
+      id: "context-and-aux-models",
+      order: 30,
+      inject: (): ChatAuxSettingsInjected => ({
+        sources: {
+          connection: host.connection,
+          providers: models.providersSource,
+          autoTitle: settings.source("sessions.autoTitle"),
+          titleModel: settings.source("sessions.titleModel"),
+          compactionEnabled: settings.source("sessions.compactionEnabled"),
+          compactionThreshold: settings.source("sessions.compactionThreshold"),
+          compactionModel: settings.source("sessions.compactionModel"),
+        },
+        onSetAutoTitle: (enabled) => settings.set("sessions.autoTitle", enabled),
+        onSetTitleModel: (modelId) => settings.set("sessions.titleModel", modelId),
+        onSetCompactionEnabled: (enabled) => settings.set("sessions.compactionEnabled", enabled),
+        onSetCompactionThreshold: (threshold) => settings.set("sessions.compactionThreshold", threshold),
+        onSetCompactionModel: (modelId) => settings.set("sessions.compactionModel", modelId),
+      }),
+    },
+    ChatAuxSettingsSection,
+  );
+}

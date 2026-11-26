@@ -1,0 +1,470 @@
+// Tests for Slice 1D in `@sokami/host-sessions`:
+// - Dual-metric Context Inspector (provider usage anchor + tail heuristic + 6 buckets)
+// - Locked `system.snapshot`, `promptOutdated` flag, and explicit `session/refreshPrompt`
+// - Manual compaction (`prefix_replay` & auxiliary model `serialized_transcript`), cumulative `readFiles`/`modifiedFiles`
+// - Auto compaction on `model.context_overflow` (1x emergency retry)
+// - `session/fork` guard (`after` allowed, `before` rejected with `turn.not_forkable`)
+// - `recoverTurns` closing dangling `compaction.requested` on `host_restarted`
+
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { Context, Service } from "@deepseek-ai/cordis";
+import { type ModelId, newId, type ProjectId, type SessionId } from "@sokami/contracts";
+import type {
+  AssistantOutput,
+  Model,
+  ModelProvider,
+  ModelRequest,
+  ModelStreamEvent,
+} from "@sokami/host-models/protocol";
+import * as promptsPlugin from "@sokami/host-prompts";
+import * as storagePlugin from "@sokami/host-storage";
+import * as sessionsPlugin from "./index.ts";
+import { TurnErrorCode } from "./protocol.ts";
+import { recoverTurns } from "./recover-turns.ts";
+import { createSessionStore } from "./store.ts";
+
+class FakePlatform extends Service {
+  private readonly data: string;
+  constructor(ctx: Context, data: string) {
+    super(ctx, "platform");
+    this.data = data;
+  }
+  paths(): { data: string; credentials: string; logs: string } {
+    return { data: this.data, credentials: join(this.data, "..", "cred"), logs: join(this.data, "..", "logs") };
+  }
+}
+
+class FakeRpc extends Service {
+  readonly notifications: Array<{ method: string; params: unknown }> = [];
+  constructor(ctx: Context) {
+    super(ctx, "rpc");
+  }
+  method(): () => void {
+    return () => {};
+  }
+  notify(method: string, params: unknown): void {
+    this.notifications.push({ method, params });
+  }
+  notifyTopic(_topic: string, method: string, params: unknown): void {
+    this.notifications.push({ method, params });
+  }
+  subscribe(): void {}
+  unsubscribe(): void {}
+  clearTopic(): void {}
+}
+
+class FakeProjects extends Service {
+  constructor(ctx: Context) {
+    super(ctx, "projects");
+  }
+  get(_id: ProjectId) {
+    return undefined;
+  }
+}
+
+class FakeModels extends Service {
+  readonly requests: ModelRequest[] = [];
+  private readonly provider: ModelProvider;
+  private readonly modelsMap = new Map<ModelId, Model>();
+  private readonly handlers: Array<(req: ModelRequest) => AssistantOutput> = [];
+
+  constructor(ctx: Context) {
+    super(ctx, "models");
+    const pid = newId("mpr");
+    const m1: Model = {
+      id: newId("mdl"),
+      providerId: pid,
+      modelId: "main-model",
+      name: "Main Model",
+      protocol: "openai-completions",
+      protocols: null,
+      baseUrl: null,
+      fullUrl: false,
+      contextWindow: 10_000,
+      maxOutputTokens: 2048,
+      reasoningLevels: [],
+      reasoningOffParam: null,
+      input: ["text"],
+      compat: null,
+      authMode: null,
+      promptCache: null,
+      revision: "1",
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const m2: Model = {
+      ...m1,
+      id: newId("mdl"),
+      modelId: "aux-compact-model",
+      name: "Aux Compact",
+      contextWindow: 32_000,
+    };
+    this.modelsMap.set(m1.id, m1);
+    this.modelsMap.set(m2.id, m2);
+    this.provider = {
+      id: pid,
+      name: "Test Provider",
+      protocol: "openai-completions",
+      baseUrl: "https://api.example.com/v1",
+      fullUrl: false,
+      apiKey: { set: true, hint: "1234", envVar: null, envSet: false, unreadable: false },
+      authMode: "bearer",
+      promptCache: true,
+      headers: {},
+      compat: null,
+      proxy: { mode: "inherit" },
+      models: [m1, m2],
+      revision: "1",
+      createdAt: 1,
+      updatedAt: 1,
+    };
+  }
+
+  get mainModelId(): ModelId {
+    return this.provider.models[0]?.id as ModelId;
+  }
+
+  get auxModelId(): ModelId {
+    return this.provider.models[1]?.id as ModelId;
+  }
+
+  enqueueOutput(handler: (req: ModelRequest) => AssistantOutput): void {
+    this.handlers.push(handler);
+  }
+
+  getModel(id: ModelId) {
+    return this.modelsMap.get(id);
+  }
+
+  getProvider(id: typeof this.provider.id) {
+    return id === this.provider.id ? this.provider : undefined;
+  }
+
+  resolveProtocols() {
+    return { supported: ["openai-completions" as const], defaultProtocol: "openai-completions" as const };
+  }
+
+  resolveEffectiveBaseUrl() {
+    return { protocol: "openai-completions" as const, baseUrl: this.provider.baseUrl };
+  }
+
+  async *stream(request: ModelRequest): AsyncIterable<ModelStreamEvent> {
+    this.requests.push(request);
+    const next = this.handlers.shift();
+    const output: AssistantOutput =
+      next !== undefined
+        ? next(request)
+        : {
+            blocks: [{ type: "text", text: "Default reply" }],
+            outcome: "completed",
+            usage: { inputTokens: 1200, outputTokens: 80, cacheReadTokens: 300, cacheWriteTokens: 0 },
+          };
+    yield { type: "start" };
+    yield { type: "end", output };
+  }
+}
+
+async function mountSuite(t: test.TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), "sokami-ctx-compact-"));
+  const ctx = new Context();
+  new FakePlatform(ctx, dir);
+  const rpc = new FakeRpc(ctx);
+  new FakeProjects(ctx);
+  const models = new FakeModels(ctx);
+  await ctx.plugin(storagePlugin);
+  await ctx.plugin(promptsPlugin, {});
+  await ctx.plugin(sessionsPlugin, sessionsPlugin.Config.parse({ autoTitle: false }));
+
+  t.after(async () => {
+    await ctx.fiber.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const waitCompleted = (sessionId: SessionId, expectedCount = 1) =>
+    new Promise<void>((resolve, reject) => {
+      const deadline = setTimeout(() => reject(new Error("timed out waiting for turn/completed")), 5000);
+      const poll = setInterval(() => {
+        const count = rpc.notifications.filter(
+          (n) => n.method === "turn/completed" && (n.params as { sessionId?: string }).sessionId === sessionId,
+        ).length;
+        if (count >= expectedCount) {
+          clearInterval(poll);
+          clearTimeout(deadline);
+          resolve();
+        }
+      }, 15);
+    });
+
+  return { dir, ctx, rpc, models, waitCompleted };
+}
+
+test("Context Inspector anchors to provider usage, detects promptOutdated, and refreshes system.snapshot", async (t) => {
+  const { ctx, models, waitCompleted } = await mountSuite(t);
+  const session = ctx.sessions.create({ projectId: null, modelId: models.mainModelId, reasoning: "off" });
+
+  models.enqueueOutput(() => ({
+    blocks: [{ type: "text", text: "Hello!" }],
+    outcome: "completed",
+    usage: { inputTokens: 1000, outputTokens: 50, cacheReadTokens: 500, cacheWriteTokens: 200 },
+  }));
+
+  ctx.sessions.startTurn(session.id, { text: "Hi there" });
+  await waitCompleted(session.id, 1);
+
+  const insp1 = ctx.sessions.inspectContext(session.id);
+  assert.equal(insp1.usage.anchored, true);
+  // 1000 + 500 + 200 = 1700 anchor + assistant message tail tokens
+  assert.ok(insp1.usage.totalTokens >= 1700);
+  assert.equal(insp1.usage.promptOutdated, false);
+  assert.ok(insp1.usage.buckets.systemPrompt.tokens > 0);
+  assert.ok(insp1.usage.buckets.conversation.tokens > 0);
+
+  // Changing global system prompt marks existing session as outdated without silently mutating its cache prefix!
+  ctx.prompts.setTemplate({
+    slot: "system",
+    scope: "global",
+    content: "Always answer in bullet points.",
+    mode: "append",
+  });
+  const insp2 = ctx.sessions.inspectContext(session.id);
+  assert.equal(insp2.usage.promptOutdated, true);
+
+  // Explicit refresh appends a new system.snapshot and clears outdated flag
+  const refreshed = ctx.sessions.refreshPrompt(session.id);
+  assert.equal(refreshed.updated, true);
+  const insp3 = ctx.sessions.inspectContext(session.id);
+  assert.equal(insp3.usage.promptOutdated, false);
+  assert.ok(insp3.systemPromptPreview.includes("Always answer in bullet points."));
+});
+
+test("Manual compaction runs prefix_replay, guards fork(before) with turn.not_forkable, and recovers dangling compaction", async (t) => {
+  const { ctx, models, waitCompleted } = await mountSuite(t);
+  const session = ctx.sessions.create({ projectId: null, modelId: models.mainModelId, reasoning: "off" });
+
+  models.enqueueOutput(() => ({
+    blocks: [{ type: "text", text: "Turn 1 answer" }],
+    outcome: "completed",
+    usage: { inputTokens: 2000, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0 },
+  }));
+  const turn1Id = ctx.sessions.startTurn(session.id, { text: "Please implement feature X" });
+  await waitCompleted(session.id, 1);
+
+  // Manual compaction (uses session model -> prefix_replay)
+  models.enqueueOutput((req) => {
+    assert.ok(
+      req.messages.length >= 3,
+      "prefix_replay should include full conversation prefix + compaction instruction",
+    );
+    return {
+      blocks: [{ type: "text", text: "## Goal & Requirements\nImplement feature X." }],
+      outcome: "completed",
+    };
+  });
+  const compacted = await ctx.sessions.compact(session.id, "Keep feature X specs");
+  assert.equal(compacted.status, "completed");
+  assert.equal(compacted.mode, "prefix_replay");
+  assert.ok(compacted.summary.includes("Implement feature X."));
+
+  // Forking `after` compacted turn is allowed, while `before` is rejected with `turn.not_forkable`!
+  const forkedAfter = ctx.sessions.fork(session.id, turn1Id, "after");
+  assert.ok(forkedAfter.id !== session.id);
+  assert.throws(
+    () => ctx.sessions.fork(session.id, turn1Id, "before"),
+    (err: unknown) => (err as { code?: string })?.code === TurnErrorCode.notForkable,
+  );
+
+  // Next turn replays compacted summary cleanly instead of raw Turn 1 messages!
+  models.enqueueOutput((req) => {
+    assert.equal(req.messages.length, 2, "expected compacted summary + new user message");
+    assert.ok(
+      req.messages[0]?.role === "user" && req.messages[0].text.includes("Implement feature X."),
+      "first message must be compacted summary reminder",
+    );
+    return { blocks: [{ type: "text", text: "Continuing feature X!" }], outcome: "completed" };
+  });
+  ctx.sessions.startTurn(session.id, { text: "Continue" });
+  await waitCompleted(session.id, 2);
+
+  // Dangling compaction.requested recovery on host_restarted
+  const store = createSessionStore(ctx.storage);
+  const danglingItemId = newId("itm");
+  store.write(session.id, Date.now(), (append) =>
+    append({
+      type: "compaction.requested",
+      turnId: null,
+      body: {
+        itemId: danglingItemId,
+        mode: "prefix_replay",
+        trigger: "manual",
+        modelId: models.mainModelId,
+        firstKeptSeq: 1,
+      },
+    }),
+  );
+  recoverTurns(store, Date.now);
+  const eventsAfterRecover = store.events(session.id);
+  const closed = eventsAfterRecover.find((e) => e.type === "compaction.completed" && e.body.itemId === danglingItemId);
+  assert.ok(closed !== undefined && closed.type === "compaction.completed");
+  assert.equal(closed.body.status, "interrupted");
+});
+
+test("Emergency 1x auto-compaction triggers on model.context_overflow and retries step seamlessly", async (t) => {
+  const { ctx, models, waitCompleted } = await mountSuite(t);
+  const session = ctx.sessions.create({ projectId: null, modelId: models.mainModelId, reasoning: "off" });
+
+  // 1st call returns context_overflow
+  models.enqueueOutput(() => ({
+    blocks: [],
+    outcome: "failed",
+    error: { code: "model.context_overflow", message: "prompt too long" },
+  }));
+  // 2nd call is the emergency compaction summary
+  models.enqueueOutput(() => ({
+    blocks: [{ type: "text", text: "## Goal & Requirements\nRecovered after overflow." }],
+    outcome: "completed",
+  }));
+  // 3rd call is the retried step succeeding!
+  models.enqueueOutput(() => ({
+    blocks: [{ type: "text", text: "Recovered and answered!" }],
+    outcome: "completed",
+  }));
+
+  ctx.sessions.startTurn(session.id, { text: "Huge context question" });
+  await waitCompleted(session.id, 1);
+
+  const content = ctx.sessions.subscribe(
+    "conn-1" as unknown as Parameters<typeof ctx.sessions.subscribe>[0],
+    session.id,
+  );
+  assert.equal(content.turns[0]?.turn.status, "completed");
+  assert.ok((content.compactions?.length ?? 0) >= 1);
+  assert.equal(content.compactions?.[0]?.trigger, "overflow");
+});
+
+test("P0-3 & P1-16: Turn 2 overflow forces serialized_transcript, preserves Turn 2 user question, prefix_replay sets toolChoice none, and retry behind compaction is rejected", async (t) => {
+  const { ctx, models, waitCompleted } = await mountSuite(t);
+  const session = ctx.sessions.create({ projectId: null, modelId: models.mainModelId, reasoning: "off" });
+
+  // Turn 1 completes normally.
+  models.enqueueOutput(() => ({
+    blocks: [{ type: "text", text: "Turn 1 completed successfully." }],
+    outcome: "completed",
+  }));
+  const turn1Id = ctx.sessions.startTurn(session.id, { text: "Earlier task context" });
+  await waitCompleted(session.id, 1);
+
+  // Turn 2 hits context_overflow -> compaction MUST use serialized_transcript (no tools!) and retry MUST preserve Turn 2 question!
+  models.enqueueOutput(() => ({
+    blocks: [],
+    outcome: "failed",
+    error: { code: "model.context_overflow", message: "context length exceeded" },
+  }));
+  let compactionReqTools: unknown;
+  models.enqueueOutput((req) => {
+    compactionReqTools = req.tools;
+    return {
+      blocks: [{ type: "text", text: "## Goal & Requirements\nEarlier task summarized cleanly." }],
+      outcome: "completed",
+      usage: { inputTokens: 400, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    };
+  });
+  let retryReqMessages: ModelRequest["messages"] = [];
+  models.enqueueOutput((req) => {
+    retryReqMessages = req.messages;
+    return { blocks: [{ type: "text", text: "Answered Turn 2!" }], outcome: "completed" };
+  });
+
+  ctx.sessions.startTurn(session.id, { text: "CRITICAL_TURN2_QUESTION" });
+  await waitCompleted(session.id, 2);
+
+  assert.equal(compactionReqTools, undefined, "overflow serialized_transcript must omit tools");
+  assert.ok(
+    retryReqMessages.some((m) => m.role === "user" && m.text.includes("CRITICAL_TURN2_QUESTION")),
+    "overflow compaction must preserve the active turn's user question verbatim",
+  );
+  const content = ctx.sessions.subscribe(
+    "conn-overflow" as unknown as Parameters<typeof ctx.sessions.subscribe>[0],
+    session.id,
+  );
+  assert.equal(content.compactions?.[0]?.mode, "serialized_transcript");
+
+  // Manual compaction uses prefix_replay (omits toolChoice when no tools declared, sets toolChoice: "none" when tools exist)
+  // and rejects retry on turns behind compaction!
+  const lastTurnId = content.turns.at(-1)?.turn.id ?? turn1Id;
+  const storeForTools = createSessionStore(ctx.storage);
+  storeForTools.write(session.id, Date.now(), (append) =>
+    append({
+      type: "tools.declared",
+      turnId: lastTurnId,
+      body: {
+        tools: [
+          {
+            name: "read",
+            description: "Read file",
+            parameters: { type: "object", properties: {} },
+          },
+        ],
+      },
+    }),
+  );
+  let manualReqToolChoice: unknown;
+  models.enqueueOutput((req) => {
+    manualReqToolChoice = req.toolChoice;
+    return { blocks: [{ type: "text", text: "## Goal & Requirements\nManual checkpoint." }], outcome: "completed" };
+  });
+  const manual = await ctx.sessions.compact(session.id);
+  assert.equal(manual.mode, "prefix_replay");
+  assert.equal(manualReqToolChoice, "none");
+
+  assert.throws(
+    () => ctx.sessions.retryTurn(session.id, lastTurnId),
+    (err: unknown) => (err as { code?: string })?.code === TurnErrorCode.notRetryable,
+  );
+});
+
+test("P1-4: concurrent manual compaction is rejected and session/delete aborts in-flight compaction cleanly", async (t) => {
+  const { ctx, models, waitCompleted } = await mountSuite(t);
+  const session = ctx.sessions.create({ projectId: null, modelId: models.mainModelId, reasoning: "off" });
+  models.enqueueOutput(() => ({ blocks: [{ type: "text", text: "ok" }], outcome: "completed" }));
+  ctx.sessions.startTurn(session.id, { text: "seed message" });
+  await waitCompleted(session.id, 1);
+
+  // Override models.stream temporarily to hold compaction open until aborted.
+  const origStream = models.stream.bind(models);
+  let streamStarted!: () => void;
+  const startedPromise = new Promise<void>((r) => {
+    streamStarted = r;
+  });
+  models.stream = async function* (_req: ModelRequest, signal?: AbortSignal) {
+    yield { type: "start" };
+    streamStarted();
+    await new Promise<void>((resolve) => {
+      if (signal?.aborted) resolve();
+      else signal?.addEventListener("abort", () => resolve(), { once: true });
+    });
+    yield { type: "end", output: { blocks: [], outcome: "interrupted" } };
+  } as typeof models.stream;
+
+  const firstCompact = ctx.sessions.compact(session.id);
+  await startedPromise;
+
+  // Second concurrent compact AND turn/start must BOTH reject with session.compaction_running!
+  await assert.rejects(
+    () => ctx.sessions.compact(session.id),
+    (err: unknown) => (err as { code?: string })?.code === "session.compaction_running",
+  );
+  assert.throws(
+    () => ctx.sessions.startTurn(session.id, { text: "while compacting" }),
+    (err: unknown) => (err as { code?: string })?.code === "session.compaction_running",
+  );
+
+  // Deleting the session aborts and awaits the in-flight compaction cleanly without crashing!
+  await ctx.sessions.delete(session.id);
+  const settled = await firstCompact;
+  assert.equal(settled.status, "interrupted");
+  models.stream = origStream;
+});

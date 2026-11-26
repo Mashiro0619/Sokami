@@ -10,3 +10,6 @@ allowBuilds:
   electron-winstaller: false
   '@google/genai': false
   protobufjs: false
+  koffi: false
+  tree-sitter-bash: false
+  tree-sitter-powershell: false

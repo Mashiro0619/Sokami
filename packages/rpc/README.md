@@ -200,4 +200,4 @@ export interface PortLike {
 - 消息大小不设上限，不分片。
 - 没有重连、重发和去重：两种端口都有序、不丢失。
 - Android 阶段可能加 stdio 传输：Host 在那里作为子进程运行时，`"./node"` 增加一对流上的分帧（带 `Content-Length` 头的 UTF-8 JSON 文本）和按通道名把一对流分成多个 `Transport` 的函数。是否需要取决于探针的结果（[传输](../../docs/subsystems/protocol.md#传输)）。v0.1 不实现它。
-- Host 向 GUI 发请求：连接本身是双向的，但还没有使用者。v0.2 的操作确认用通知和方法（[确认请求](../../docs/subsystems/protocol.md#确认请求v02-起)），桌面的 `connection` 不给 `onRequest`。
+- Host 向 GUI 发请求：连接本身是双向的，但没有使用者。操作审批、澄清问答与 Plan 审阅均用通知和方法（[确认与交互请求](../../docs/subsystems/protocol.md#确认与交互请求)），桌面的 `connection` 不给 `onRequest`。

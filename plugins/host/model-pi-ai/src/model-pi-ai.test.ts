@@ -74,6 +74,10 @@ interface CallOptions {
   reasoningOffParam?: string | null;
   system?: string;
   messages?: ModelMessage[];
+  tools?: AdapterCall["request"]["tools"];
+  toolChoice?: AdapterCall["request"]["toolChoice"];
+  temperature?: number;
+  input?: AdapterCall["model"]["input"];
   reasoning?: ReasoningLevel;
 }
 
@@ -98,11 +102,14 @@ function makeCall(options: CallOptions = {}): AdapterCall {
       maxOutputTokens: options.maxOutputTokens ?? 8192,
       reasoningLevels: options.levels ?? [...LEVELS],
       ...(options.reasoningOffParam === undefined ? {} : { reasoningOffParam: options.reasoningOffParam }),
-      input: ["text"],
+      input: options.input ?? ["text"],
     },
     request: {
       system: options.system ?? "be brief",
       messages: options.messages ?? [{ role: "user", text: "hi" }],
+      ...(options.tools === undefined ? {} : { tools: options.tools }),
+      ...(options.toolChoice === undefined ? {} : { toolChoice: options.toolChoice }),
+      ...(options.temperature === undefined ? {} : { temperature: options.temperature }),
       reasoning: options.reasoning ?? "off",
     },
   };
@@ -252,7 +259,11 @@ test("thinking and text keep their indexes, and the signature goes into replay o
   const events = await collect(adapter.stream(makeCall({ protocol: "openai-responses", reasoning: "low" }), live()));
   const ends = events.flatMap((event) => (event.type === "block.end" ? [event] : []));
   assert.deepEqual(
-    ends.map((event) => [event.index, event.block.type, event.block.text]),
+    ends.map((event) => [
+      event.index,
+      event.block.type,
+      event.block.type === "toolCall" ? event.block.name : event.block.text,
+    ]),
     [
       [0, "thinking", "let me think"],
       [1, "text", "answer"],
@@ -302,7 +313,7 @@ test("an abort ends the stream as interrupted at once, with the text so far", as
   assert.equal(output.error, undefined);
   assert.equal(output.replay, undefined);
   const [block] = output.blocks;
-  assert.ok(block !== undefined && block.text.length > 0 && block.text.length < long.length);
+  assert.ok(block !== undefined && block.type === "text" && block.text.length > 0 && block.text.length < long.length);
   assert.ok(long.startsWith(block.text));
   // No block end for a block that did not finish.
   assert.ok(!events.some((event) => event.type === "block.end"));
@@ -326,17 +337,34 @@ test("abortAll ends the calls under way as interrupted", async () => {
   assert.equal(endOf(events).outcome, "interrupted");
 });
 
-test("a tool call, an end without text and a cut-off reply", async () => {
+test("a tool call succeeds with structured blocks, empty replies fail, and cut-off replies truncate", async () => {
   const { adapter, faux } = createFauxAdapter(quiet);
   faux.setResponses([
     fauxAssistantMessage([fauxText("calling"), fauxToolCall("read", { path: "a" })], { stopReason: "toolUse" }),
+    fauxAssistantMessage([fauxToolCall("glob", { pattern: "*.ts" })], { stopReason: "toolUse" }),
     fauxAssistantMessage([fauxThinking("only thinking")]),
     fauxAssistantMessage("   "),
     fauxAssistantMessage("cut", { stopReason: "length" }),
   ]);
-  const tool = endOf(await collect(adapter.stream(makeCall(), live())));
-  assert.equal(tool.error?.code, "model.unknown");
-  assert.deepEqual(tool.blocks, [{ type: "text", text: "calling" }]);
+  const toolEvents = await collect(adapter.stream(makeCall(), live()));
+  assert.ok(toolEvents.some((event) => event.type === "toolcall.start" && event.name === "read"));
+  const tool = endOf(toolEvents);
+  assert.equal(tool.outcome, "completed");
+  assert.equal(tool.error, undefined);
+  assert.equal(tool.blocks.length, 2);
+  assert.deepEqual(tool.blocks[0], { type: "text", text: "calling" });
+  assert.equal(tool.blocks[1]?.type, "toolCall");
+  if (tool.blocks[1]?.type === "toolCall") {
+    assert.equal(tool.blocks[1].name, "read");
+    assert.deepEqual(tool.blocks[1].arguments, { path: "a" });
+  }
+  assert.ok(tool.replay !== undefined);
+
+  // Tool-call-only response (no assistant text) must succeed and not be rejected as empty_response.
+  const toolOnly = endOf(await collect(adapter.stream(makeCall(), live())));
+  assert.equal(toolOnly.outcome, "completed");
+  assert.equal(toolOnly.blocks.length, 1);
+  assert.equal(toolOnly.blocks[0]?.type, "toolCall");
 
   const thinkingOnly = endOf(await collect(adapter.stream(makeCall(), live())));
   assert.equal(thinkingOnly.outcome, "failed");
@@ -1619,5 +1647,181 @@ test("OpenAI-compatible /models parses supported_endpoint_types and owned_by eve
       modelId: "generic-llm",
       ownedBy: "system",
     },
+  ]);
+});
+
+test("all four protocols transmit tools, toolChoice, temperature, user images, tool calls and tool results", async () => {
+  const { run } = wired();
+  const sampleTools = [
+    {
+      name: "read",
+      description: "Read a file from disk",
+      parameters: {
+        type: "object",
+        properties: { path: { type: "string" } },
+        required: ["path"],
+        additionalProperties: false,
+      },
+    },
+  ];
+  const sampleImage = {
+    type: "image" as const,
+    mimeType: "image/png",
+    data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC",
+  };
+  const history: ModelMessage[] = [
+    { role: "user", text: "inspect screenshot and read foo.ts", images: [sampleImage] },
+    {
+      role: "assistant",
+      source: { providerId: PROVIDER, modelId: "other-model" },
+      output: {
+        outcome: "completed",
+        blocks: [{ type: "toolCall", id: "call_abc|fc_999", name: "read", arguments: { path: "foo.ts" } }],
+      },
+    },
+    {
+      role: "toolResult",
+      toolCallId: "call_abc|fc_999",
+      toolName: "read",
+      content: [{ type: "text", text: "ENOENT: missing file" }],
+      isError: true,
+    },
+  ];
+
+  for (const protocol of PROTOCOLS) {
+    const { output, request } = await run({
+      protocol,
+      input: ["text", "image"],
+      tools: sampleTools,
+      toolChoice: "auto",
+      temperature: 0,
+      messages: history,
+    });
+    assert.equal(output.outcome, "completed", protocol);
+    const bodyStr = JSON.stringify(request?.body);
+    assert.ok(bodyStr.includes('"read"'), `${protocol} should declare tool`);
+    assert.ok(bodyStr.includes(sampleImage.data), `${protocol} should transmit user image`);
+    if (protocol === "openai-completions" || protocol === "openai-responses") {
+      assert.ok(bodyStr.includes("[Tool Error]"), `${protocol} should mark failed tool result`);
+    }
+    // Cross-model foreign origin causes pi-ai to strip `|fc_999` from Responses composite IDs when targeting other protocols.
+    if (protocol === "anthropic-messages" || protocol === "openai-completions") {
+      assert.ok(!bodyStr.includes("|fc_999"), `${protocol} should normalize foreign composite toolCallId`);
+    }
+  }
+});
+
+test("replay preserves Gemini thoughtSignature, empty signed text, OpenAI namespace, and Anthropic prefixFingerprint", () => {
+  const geminiCall = makeCall({ protocol: "google-generative-ai", modelId: "gemini-2.5-pro" });
+  const geminiOut: AssistantOutput = {
+    outcome: "completed",
+    blocks: [
+      { type: "text", text: "" },
+      { type: "toolCall", id: "call_1", name: "read", arguments: { path: "a.ts" } },
+    ],
+    replay: {
+      adapter: ADAPTER_ID,
+      version: 1,
+      data: {
+        protocol: "google-generative-ai",
+        baseUrl: BASE,
+        blocks: [
+          { type: "text", signature: "gem-empty-text-sig" },
+          { type: "toolCall", thoughtSignature: "gem-tc-sig", namespace: "fs" },
+        ],
+      },
+    },
+  };
+  const sameModelCtx = buildContext(
+    {
+      ...geminiCall,
+      request: {
+        ...geminiCall.request,
+        messages: [
+          { role: "user", text: "go" },
+          { role: "assistant", output: geminiOut, source: { providerId: PROVIDER, modelId: "gemini-2.5-pro" } },
+        ],
+      },
+    },
+    buildModel(geminiCall, undefined),
+    quiet,
+  );
+  const assistantMsg = sameModelCtx.messages[1];
+  assert.ok(assistantMsg !== undefined && assistantMsg.role === "assistant");
+  assert.equal(assistantMsg.api, "google-generative-ai");
+  assert.equal(assistantMsg.content.length, 2);
+  assert.deepEqual(assistantMsg.content[0], { type: "text", text: "", textSignature: "gem-empty-text-sig" });
+  assert.deepEqual(assistantMsg.content[1], {
+    type: "toolCall",
+    id: "call_1",
+    name: "read",
+    arguments: { path: "a.ts" },
+    thoughtSignature: "gem-tc-sig",
+    namespace: "fs",
+  });
+
+  // Cross-model switches origin to `sokami-foreign` and drops signatures.
+  const crossCall = makeCall({ protocol: "anthropic-messages", modelId: "claude-sonnet" });
+  const crossCtx = buildContext(
+    {
+      ...crossCall,
+      request: {
+        ...crossCall.request,
+        messages: [
+          { role: "user", text: "go" },
+          { role: "assistant", output: geminiOut, source: { providerId: PROVIDER, modelId: "gemini-2.5-pro" } },
+        ],
+      },
+    },
+    buildModel(crossCall, undefined),
+    quiet,
+  );
+  const crossAssistant = crossCtx.messages[1];
+  assert.ok(crossAssistant !== undefined && crossAssistant.role === "assistant");
+  assert.equal(crossAssistant.api, "sokami-foreign");
+  assert.equal(crossAssistant.content.length, 1);
+  assert.deepEqual(crossAssistant.content[0], {
+    type: "toolCall",
+    id: "call_1",
+    name: "read",
+    arguments: { path: "a.ts" },
+  });
+
+  // Anthropic prefixFingerprint distinguishes tool calls, tool results, and user images.
+  const fp1 = prefixFingerprint("sys", [
+    { role: "user", text: "hi" },
+    { role: "toolResult", toolCallId: "c1", toolName: "read", content: [{ type: "text", text: "ok" }], isError: false },
+  ]);
+  const fp2 = prefixFingerprint("sys", [
+    { role: "user", text: "hi" },
+    { role: "toolResult", toolCallId: "c1", toolName: "read", content: [{ type: "text", text: "ok" }], isError: true },
+  ]);
+  assert.notEqual(fp1, fp2);
+});
+
+test("malformed toolCall argumentsError is preserved on ToolCallBlock", async () => {
+  const tc = {
+    type: "toolCall" as const,
+    id: "call_bad",
+    name: "edit",
+    arguments: {},
+    argumentsError: "Unexpected end of JSON input",
+  };
+  const partial = piMessage({ content: [tc], stopReason: "toolUse" });
+  const events = await collect(
+    scripted([
+      { type: "start", partial: piMessage() },
+      { type: "toolcall_start", contentIndex: 0, partial },
+      { type: "toolcall_delta", contentIndex: 0, delta: '{"path":', partial },
+      { type: "toolcall_end", contentIndex: 0, toolCall: tc, partial },
+      { type: "done", reason: "toolUse", message: partial },
+    ]).stream(makeCall(), live()),
+  );
+  assert.ok(events.some((e) => e.type === "toolcall.start" && e.id === "call_bad" && e.name === "edit"));
+  assert.ok(events.some((e) => e.type === "toolcall.delta" && e.delta === '{"path":'));
+  const output = endOf(events);
+  assert.equal(output.outcome, "completed");
+  assert.deepEqual(output.blocks, [
+    { type: "toolCall", id: "call_bad", name: "edit", arguments: {}, argumentsError: "Unexpected end of JSON input" },
   ]);
 });

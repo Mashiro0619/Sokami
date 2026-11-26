@@ -322,3 +322,29 @@ test("unloading the plugin removes both bridge listeners", async () => {
   assert.equal(fake.maximizedListeners.size, 0);
   assert.equal(fake.themeListeners.size, 0);
 });
+
+test("dialog.pickFiles and files.getPathForFile forward when present and fall back safely when omitted", async () => {
+  const fakeWithout = fakeBridge();
+  const m1 = await mount(fakeWithout);
+  const dummyFile = new File(["hello"], "note.txt", { type: "text/plain" });
+  assert.deepEqual(await m1.service.dialog.pickFiles({ title: "Pick", multiple: true }), []);
+  assert.equal(m1.service.files.getPathForFile(dummyFile), "");
+  await m1.fiber.dispose();
+
+  const fakeWith = fakeBridge();
+  fakeWith.bridge.dialog.pickFiles = async (opts) => {
+    fakeWith.calls.push({ name: "dialog.pickFiles", args: [opts] });
+    return ["D:\\a.png", "D:\\b.txt"];
+  };
+  fakeWith.bridge.files = {
+    getPathForFile: (file) => {
+      fakeWith.calls.push({ name: "files.getPathForFile", args: [file.name] });
+      return `D:\\dropped\\${file.name}`;
+    },
+  };
+  const m2 = await mount(fakeWith);
+  const picked = await m2.service.dialog.pickFiles({ title: "选择附件", multiple: true });
+  assert.deepEqual(picked, ["D:\\a.png", "D:\\b.txt"]);
+  assert.equal(m2.service.files.getPathForFile(dummyFile), "D:\\dropped\\note.txt");
+  await m2.fiber.dispose();
+});

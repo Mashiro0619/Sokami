@@ -81,7 +81,11 @@ test("a reply without a text block that is not blank is left out, and the user m
 
   assert.deepEqual(
     historyMessages(log.events).map((message) =>
-      message.role === "user" ? message.text : `assistant:${message.output.outcome}`,
+      message.role === "user"
+        ? message.text
+        : message.role === "assistant"
+          ? `assistant:${message.output.outcome}`
+          : `tool:${message.toolName}`,
     ),
     ["message 0", "message 1", "message 2", "message 3", "assistant:interrupted", "message 4", "assistant:failed"],
   );

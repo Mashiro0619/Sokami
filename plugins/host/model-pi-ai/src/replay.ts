@@ -3,7 +3,13 @@
 import { createHash } from "node:crypto";
 import type { AssistantMessage as PiAssistantMessage } from "@earendil-works/pi-ai";
 import type { JsonValue } from "@sokami/contracts";
-import type { AssistantBlock, AssistantOutput, ModelMessage, ModelProtocol } from "@sokami/host-models/protocol";
+import type {
+  AssistantBlock,
+  AssistantOutput,
+  ModelMessage,
+  ModelProtocol,
+  ModelToolDefinition,
+} from "@sokami/host-models/protocol";
 import { z } from "zod";
 
 /** Written into `replay.adapter`. It does not change when the plugin is renamed. */
@@ -18,6 +24,11 @@ const replayBlock = z.discriminatedUnion("type", [
     type: z.literal("thinking"),
     signature: z.string().exactOptional(),
     redacted: z.literal(true).exactOptional(),
+  }),
+  z.strictObject({
+    type: z.literal("toolCall"),
+    thoughtSignature: z.string().exactOptional(),
+    namespace: z.string().exactOptional(),
   }),
 ]);
 
@@ -44,19 +55,53 @@ export type ReplayRead =
   | { type: "none" }
   | { type: "unreadable"; reason: ReplayProblem };
 
+function hashBase64(data: string): string {
+  return createHash("sha256").update(data, "utf8").digest("hex");
+}
+
 /**
  * The fingerprint of what a request carries before an assistant message: SHA-256 over
- * `JSON.stringify([system, ...earlier messages])`, users as `["user", text]`, assistants as
- * `["assistant", [[type, text], …]]`.
+ * `JSON.stringify([system, ...earlier messages])`, including user images, assistant tool calls
+ * and tool results so Anthropic thinking signatures stay strictly bound to the exact prefix.
  */
-export function prefixFingerprint(system: string, earlier: readonly ModelMessage[]): string {
-  const parts: unknown[] = [system];
+export function prefixFingerprint(
+  system: string,
+  earlier: readonly ModelMessage[],
+  tools?: readonly ModelToolDefinition[],
+): string {
+  const parts: unknown[] = [
+    system,
+    tools === undefined || tools.length === 0 ? null : tools.map((t) => [t.name, t.description, t.parameters]),
+  ];
   for (const message of earlier) {
-    parts.push(
-      message.role === "user"
-        ? ["user", message.text]
-        : ["assistant", message.output.blocks.map((block) => [block.type, block.text])],
-    );
+    if (message.role === "user") {
+      if (message.images !== undefined && message.images.length > 0) {
+        parts.push(["user", message.text, message.images.map((img) => [img.mimeType, hashBase64(img.data)])]);
+      } else {
+        parts.push(["user", message.text]);
+      }
+    } else if (message.role === "assistant") {
+      parts.push([
+        "assistant",
+        message.output.blocks.map((block) =>
+          block.type === "toolCall"
+            ? ["toolCall", block.id, block.name, block.arguments, block.argumentsError ?? null]
+            : block.type === "thinking"
+              ? ["thinking", block.text, block.redacted === true]
+              : [block.type, block.text],
+        ),
+      ]);
+    } else {
+      parts.push([
+        "toolResult",
+        message.toolCallId,
+        message.toolName,
+        message.isError,
+        message.content.map((part) =>
+          part.type === "text" ? ["text", part.text] : ["image", part.mimeType, hashBase64(part.data)],
+        ),
+      ]);
+    }
   }
   return createHash("sha256").update(JSON.stringify(parts), "utf8").digest("hex");
 }
@@ -100,6 +145,14 @@ export function writeReplay(
     if (block.type === "text") {
       const signature = source?.type === "text" ? source.textSignature : undefined;
       return signature === undefined ? { type: "text" } : { type: "text", signature };
+    }
+    if (block.type === "toolCall") {
+      const entry: ReplayBlock = { type: "toolCall" };
+      if (source?.type === "toolCall") {
+        if (source.thoughtSignature !== undefined) entry.thoughtSignature = source.thoughtSignature;
+        if (source.namespace !== undefined) entry.namespace = source.namespace;
+      }
+      return entry;
     }
     const signature = source?.type === "thinking" ? source.thinkingSignature : undefined;
     const entry: ReplayBlock = signature === undefined ? { type: "thinking" } : { type: "thinking", signature };

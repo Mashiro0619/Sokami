@@ -1,0 +1,1444 @@
+// PermissionService (`ctx.permissions`): 5-mode ToolGuard, per-session approval/clarification/plan queue,
+// syntax command analysis, persistent rules, Guardian integration, and audit event recording.
+
+import { type Context, Service } from "@deepseek-ai/cordis";
+import {
+  type ApprovalId,
+  type ClarificationId,
+  type ItemId,
+  isId,
+  type ModelId,
+  newId,
+  type PermissionRuleId,
+  type ProjectId,
+  type ResourceId,
+  type SessionId,
+  SokamiError,
+  type TurnId,
+} from "@sokami/contracts";
+import type { ModelService } from "@sokami/host-models";
+import type { ResourceService } from "@sokami/host-resources";
+import type { RpcService } from "@sokami/host-rpc";
+import type { SessionService } from "@sokami/host-sessions";
+import type { SettingsService } from "@sokami/host-settings";
+import type { ToolGuard, ToolGuardDecision, ToolService } from "@sokami/host-tools";
+import { analyzeCommand, extractCommandPathArgs, isBannedPrefix, type ShellFlavor } from "./command-parser.ts";
+import { createGuardianReviewer, type GuardianContextItem, type GuardianReviewer } from "./guardian.ts";
+import {
+  type ApprovalDecision,
+  type ClarificationAnswer,
+  type ClarificationQuestion,
+  type GuardianReviewSummary,
+  type PendingApproval,
+  type PendingClarification,
+  type PendingPlan,
+  PermissionErrorCode,
+  type PermissionMode,
+  type PermissionRule,
+  type PermissionRuleDecision,
+  type PermissionRulePattern,
+  type PermissionRuleScope,
+  PermissionSettingsKey,
+  type PlanDecision,
+  type RiskLevel,
+} from "./protocol.ts";
+import type { PermissionStore } from "./rules.ts";
+
+interface ApprovalWaiter {
+  pending: PendingApproval;
+  sessionKey: string;
+  projectId: ProjectId | null;
+  resolve(result: { decision: ApprovalDecision | "cancelled"; reason?: string }): void;
+}
+
+interface ClarificationWaiter {
+  pending: PendingClarification;
+  resolve(result: { cancelled: boolean; skippedAll: boolean; answers: ClarificationAnswer[] }): void;
+}
+
+interface PlanWaiter {
+  pending: PendingPlan;
+  itemId: ItemId | null;
+  resolve(result: {
+    decision: PlanDecision | "cancelled";
+    feedback?: string;
+    nextMode?: Exclude<PermissionMode, "plan">;
+  }): void;
+}
+
+/** Optional audit hooks provided by `SessionService` so approvals, clarifications, and mode switches persist to `sessions_event`. */
+export interface PermissionSessionsBridge
+  extends Pick<
+    SessionService,
+    "getSummary" | "appendContextMessage" | "recordPlanProposed" | "recordPlanResolved" | "adoptPlan"
+  > {
+  recentContextForGuardian(sessionId: SessionId, afterSeq?: number): GuardianContextItem[];
+  recordPermissionModeChanged?(
+    sessionId: SessionId,
+    input: { previousMode: PermissionMode; mode: PermissionMode; reason?: string },
+  ): void;
+  recordApprovalRequested?(
+    sessionId: SessionId,
+    turnId: TurnId,
+    input: {
+      approvalId: ApprovalId;
+      toolName: string;
+      summary: string;
+      riskLevel: RiskLevel;
+      reason: string;
+      command?: string;
+      paths?: string[];
+    },
+  ): void;
+  recordApprovalResolved?(
+    sessionId: SessionId,
+    turnId: TurnId,
+    input: {
+      approvalId: ApprovalId;
+      decision: ApprovalDecision | "cancelled";
+      reason?: string;
+    },
+  ): void;
+  recordClarificationRequested?(
+    sessionId: SessionId,
+    turnId: TurnId,
+    input: {
+      clarificationId: ClarificationId;
+      questionCount: number;
+      titles: string[];
+    },
+  ): void;
+  recordClarificationResolved?(
+    sessionId: SessionId,
+    turnId: TurnId,
+    input: {
+      clarificationId: ClarificationId;
+      cancelled: boolean;
+      skippedAll: boolean;
+      answerCount: number;
+    },
+  ): void;
+}
+
+export interface PermissionServiceDeps {
+  store: PermissionStore;
+  tools: Pick<ToolService, "validatePath" | "isWithinRoot" | "classifyProtectedPath">;
+  rpc: Pick<RpcService, "notify">;
+  settings: Pick<SettingsService, "get" | "set">;
+  getModels: () => Pick<ModelService, "stream" | "getModel" | "getProvider" | "resolveProtocols"> | undefined;
+  getSessions: () => PermissionSessionsBridge | undefined;
+  getResources: () =>
+    | Pick<ResourceService, "createFromBuffer" | "isOwnedBySession" | "isBlobOwnedBySession">
+    | undefined;
+  now?: () => number;
+  warn?: (message: string, fields: Record<string, unknown>) => void;
+}
+
+const META_EXEMPT_TOOLS = new Set(["ask_user", "propose_plan"]);
+const SESSION_JOB_READ_TOOLS = new Set(["shell_status", "shell_wait"]);
+
+const MODE_LABELS_FOR_MODEL: Record<PermissionMode, string> = {
+  plan: "Plan (read-only planning — file writes and mutating shell commands are blocked; use propose_plan when ready)",
+  ask: "Ask (manual confirmation required for file writes and non-readonly shell commands)",
+  workspace_auto:
+    "Workspace Auto (workspace file edits auto-allowed; sensitive paths, external paths, and non-readonly shell commands require approval)",
+  auto_review: "Auto Review (Guardian automatically reviews sensitive actions and shell commands)",
+  full_access: "Full Access (broad workspace and command access enabled)",
+};
+
+/** Strips glob wildcards from a path argument so the base directory can still be boundary-checked cleanly. */
+function stripTrailingWildcardPath(rawArg: string): string {
+  const idx = rawArg.search(/[*?[\]]/);
+  if (idx === -1) return rawArg;
+  const prefix = rawArg.slice(0, idx);
+  const lastSep = Math.max(prefix.lastIndexOf("/"), prefix.lastIndexOf("\\"));
+  if (lastSep === -1) return ".";
+  if (lastSep === 0) return prefix[0] ?? ".";
+  // Preserve `C:\`
+  if (lastSep === 2 && /^[a-z]:/i.test(prefix)) return prefix.slice(0, 3);
+  return prefix.slice(0, lastSep);
+}
+
+/** `ctx.permissions`: central authority for modes, rules, interactive approvals, clarifications and Plan mode. */
+export class PermissionService extends Service {
+  private readonly deps: PermissionServiceDeps;
+  private readonly now: () => number;
+  private readonly guardian: GuardianReviewer;
+  private readonly pendingApprovals = new Map<ApprovalId, ApprovalWaiter>();
+  private readonly pendingClarifications = new Map<ClarificationId, ClarificationWaiter>();
+  private readonly pendingPlans = new Map<ApprovalId, PlanWaiter>();
+  private readonly previousNonPlanModes = new Map<SessionId, Exclude<PermissionMode, "plan">>();
+  private readonly sessionQueues = new Map<SessionId, Promise<void>>();
+
+  constructor(ctx: Context, deps: PermissionServiceDeps) {
+    super(ctx, "permissions");
+    this.deps = deps;
+    this.now = deps.now ?? Date.now;
+    this.guardian = createGuardianReviewer({
+      getModels: deps.getModels,
+      ...(deps.warn === undefined ? {} : { warn: deps.warn }),
+    });
+  }
+
+  getDefaultMode(): PermissionMode {
+    const val = this.deps.settings.get(PermissionSettingsKey.defaultMode);
+    if (val === "plan" || val === "ask" || val === "workspace_auto" || val === "auto_review" || val === "full_access") {
+      return val;
+    }
+    return "workspace_auto";
+  }
+
+  getMode(sessionId?: SessionId): PermissionMode {
+    if (sessionId !== undefined) {
+      const saved = this.deps.store.getSessionMode(sessionId);
+      if (saved !== undefined) return saved;
+    }
+    return this.getDefaultMode();
+  }
+
+  /**
+   * Snapshots the initial permission mode for a newly created session so later global `defaultMode` changes
+   * NEVER silently escalate existing sessions!
+   */
+  initSessionMode(sessionId: SessionId, mode?: PermissionMode): PermissionMode {
+    const existing = this.deps.store.getSessionMode(sessionId);
+    if (existing !== undefined) return existing;
+    const effective = mode ?? this.getDefaultMode();
+    this.deps.store.setSessionMode(sessionId, effective, this.now());
+    if (effective !== "plan") {
+      this.previousNonPlanModes.set(sessionId, effective);
+    }
+    return effective;
+  }
+
+  setMode(mode: PermissionMode, sessionId?: SessionId): PermissionMode {
+    if (sessionId === undefined) {
+      this.deps.settings.set(PermissionSettingsKey.defaultMode, mode);
+      this.deps.rpc.notify("permission/modeChanged", { sessionId: null, mode });
+      return mode;
+    }
+    const sessions = this.deps.getSessions();
+    if (sessions !== undefined && sessions.getSummary(sessionId) === undefined) {
+      throw new SokamiError("session.not_found", "Session does not exist", { details: { sessionId } });
+    }
+    const previous = this.getMode(sessionId);
+    if (previous !== "plan") {
+      this.previousNonPlanModes.set(sessionId, previous);
+    }
+    if (mode !== "plan") {
+      this.previousNonPlanModes.set(sessionId, mode);
+    }
+    this.deps.store.setSessionMode(sessionId, mode, this.now());
+    this.deps.rpc.notify("permission/modeChanged", { sessionId, mode });
+    if (previous !== mode) {
+      sessions?.recordPermissionModeChanged?.(sessionId, { previousMode: previous, mode });
+      sessions?.appendContextMessage(sessionId, {
+        source: "permission-mode",
+        text: `Permission mode switched from "${previous}" to "${mode}": ${MODE_LABELS_FOR_MODEL[mode]}.`,
+      });
+    }
+    return mode;
+  }
+
+  listRules(projectId?: ProjectId | null): PermissionRule[] {
+    return this.deps.store.listRules(projectId);
+  }
+
+  addRule(input: {
+    scope: PermissionRuleScope;
+    projectId: ProjectId | null;
+    toolName: string;
+    pattern: PermissionRulePattern;
+    decision: PermissionRuleDecision;
+    note: string | null;
+  }): PermissionRule {
+    return this.deps.store.addRule(input, this.now());
+  }
+
+  removeRule(ruleId: PermissionRuleId): void {
+    this.deps.store.removeRule(ruleId);
+  }
+
+  deleteProjectRules(projectId: ProjectId): number {
+    return this.deps.store.deleteProjectRules(projectId);
+  }
+
+  listPending(sessionId?: SessionId): {
+    approvals: PendingApproval[];
+    clarifications: PendingClarification[];
+    plans: PendingPlan[];
+  } {
+    const filter = <T extends { sessionId: SessionId }>(items: Iterable<T>): T[] => {
+      const out: T[] = [];
+      for (const item of items) {
+        if (sessionId === undefined || item.sessionId === sessionId) out.push(item);
+      }
+      return out;
+    };
+    return {
+      approvals: filter([...this.pendingApprovals.values()].map((w) => w.pending)),
+      clarifications: filter([...this.pendingClarifications.values()].map((w) => w.pending)),
+      plans: filter([...this.pendingPlans.values()].map((w) => w.pending)),
+    };
+  }
+
+  respondApproval(input: {
+    approvalId: ApprovalId;
+    decision: ApprovalDecision;
+    ruleScope?: PermissionRuleScope;
+    customPrefix?: string[];
+    reason?: string;
+  }): void {
+    const waiter = this.pendingApprovals.get(input.approvalId);
+    if (waiter === undefined) {
+      throw new SokamiError(PermissionErrorCode.notFound, "Pending approval not found", {
+        details: { approvalId: input.approvalId },
+      });
+    }
+
+    const { pending, sessionKey, projectId } = waiter;
+
+    if (input.decision === "allow_always") {
+      if (!pending.canAlwaysAllow) {
+        throw new SokamiError(
+          PermissionErrorCode.bannedPrefix,
+          "This action is not eligible to be saved as a permanent always-allow rule.",
+        );
+      }
+      const prefix = input.customPrefix ?? pending.suggestedPrefix;
+      if (pending.toolName === "shell") {
+        if (prefix === undefined || prefix.length === 0 || isBannedPrefix(prefix)) {
+          throw new SokamiError(
+            PermissionErrorCode.bannedPrefix,
+            "This command cannot be saved as an overly broad always-allow rule.",
+          );
+        }
+        const scope: PermissionRuleScope = input.ruleScope ?? (projectId !== null ? "project" : "global");
+        this.deps.store.addRule(
+          {
+            scope,
+            projectId: scope === "project" ? projectId : null,
+            toolName: "shell",
+            pattern: { kind: "command_prefix", tokens: prefix },
+            decision: "allow",
+            note: `Approved from prompt: ${prefix.join(" ")}`,
+          },
+          this.now(),
+        );
+      } else if (pending.paths !== undefined && pending.paths.length > 0) {
+        const scope: PermissionRuleScope = input.ruleScope ?? (projectId !== null ? "project" : "global");
+        for (const p of pending.paths) {
+          this.deps.store.addRule(
+            {
+              scope,
+              projectId: scope === "project" ? projectId : null,
+              toolName: pending.toolName,
+              pattern: { kind: "path_prefix", path: p, access: "any" },
+              decision: "allow",
+              note: `Approved from prompt: ${pending.toolName}`,
+            },
+            this.now(),
+          );
+        }
+      }
+      this.deps.store.addSessionAllowKey(pending.sessionId, sessionKey);
+    } else if (input.decision === "allow_session") {
+      if (pending.riskLevel === "critical") {
+        throw new SokamiError(
+          PermissionErrorCode.bannedPrefix,
+          "Critical destructive commands cannot be allowlisted for the whole session.",
+        );
+      }
+      this.deps.store.addSessionAllowKey(pending.sessionId, sessionKey);
+    }
+
+    if (input.decision !== "deny") {
+      this.guardian.recordManualApproval(pending.sessionId);
+    }
+
+    this.deps.getSessions()?.recordApprovalResolved?.(pending.sessionId, pending.turnId, {
+      approvalId: input.approvalId,
+      decision: input.decision,
+      ...(input.reason === undefined ? {} : { reason: input.reason }),
+    });
+    this.pendingApprovals.delete(input.approvalId);
+    this.deps.rpc.notify("approval/resolved", {
+      approvalId: input.approvalId,
+      sessionId: pending.sessionId,
+      decision: input.decision,
+    });
+    waiter.resolve({
+      decision: input.decision,
+      ...(input.reason === undefined ? {} : { reason: input.reason }),
+    });
+  }
+
+  respondClarification(input: {
+    clarificationId: ClarificationId;
+    answers: ClarificationAnswer[];
+    skippedAll?: boolean;
+  }): void {
+    const waiter = this.pendingClarifications.get(input.clarificationId);
+    if (waiter === undefined) {
+      throw new SokamiError(PermissionErrorCode.notFound, "Pending clarification not found", {
+        details: { clarificationId: input.clarificationId },
+      });
+    }
+    this.deps.getSessions()?.recordClarificationResolved?.(waiter.pending.sessionId, waiter.pending.turnId, {
+      clarificationId: input.clarificationId,
+      cancelled: false,
+      skippedAll: input.skippedAll === true,
+      answerCount: input.answers.length,
+    });
+    this.pendingClarifications.delete(input.clarificationId);
+    this.deps.rpc.notify("clarification/resolved", {
+      clarificationId: input.clarificationId,
+      sessionId: waiter.pending.sessionId,
+    });
+    waiter.resolve({
+      cancelled: false,
+      skippedAll: input.skippedAll === true,
+      answers: input.answers,
+    });
+  }
+
+  respondPlan(input: {
+    planId: ApprovalId;
+    decision: PlanDecision;
+    feedback?: string;
+    nextMode?: Exclude<PermissionMode, "plan">;
+  }): void {
+    const waiter = this.pendingPlans.get(input.planId);
+    if (waiter === undefined) {
+      throw new SokamiError(PermissionErrorCode.notFound, "Pending plan not found", {
+        details: { planId: input.planId },
+      });
+    }
+    const { pending, itemId } = waiter;
+
+    const status =
+      input.decision === "execute_keep_context"
+        ? "approved_keep"
+        : input.decision === "execute_clear_context"
+          ? "approved_clear"
+          : "revised";
+
+    const sessions = this.deps.getSessions();
+    const defaultFallback = this.getDefaultMode();
+    const fallbackExecMode: Exclude<PermissionMode, "plan"> =
+      this.previousNonPlanModes.get(pending.sessionId) ??
+      (defaultFallback === "plan" ? "workspace_auto" : defaultFallback);
+    const nextMode: Exclude<PermissionMode, "plan"> = input.nextMode ?? fallbackExecMode;
+
+    // Persist DB updates BEFORE deleting from pendingPlans so a storage failure never silently drops the waiter!
+    if (sessions !== undefined && itemId !== null) {
+      sessions.recordPlanResolved(pending.sessionId, pending.turnId, {
+        itemId,
+        planId: pending.id,
+        title: pending.title,
+        markdown: pending.markdown,
+        resourceId: pending.resourceId,
+        startedAt: pending.createdAt,
+        status,
+        ...(input.feedback === undefined ? {} : { feedback: input.feedback }),
+      });
+    }
+
+    if (input.decision === "execute_keep_context" || input.decision === "execute_clear_context") {
+      // Adopt plan BEFORE setMode so when `clearContext: true`, `plan.adopted` resets context FIRST
+      // and the new `permission-mode` message lands right AFTER the clear (never wiped!).
+      sessions?.adoptPlan(pending.sessionId, {
+        planId: pending.id,
+        title: pending.title,
+        markdown: pending.markdown,
+        clearContext: input.decision === "execute_clear_context",
+        turnId: pending.turnId,
+      });
+      this.setMode(nextMode, pending.sessionId);
+    }
+
+    this.pendingPlans.delete(input.planId);
+    this.deps.rpc.notify("plan/resolved", {
+      planId: input.planId,
+      sessionId: pending.sessionId,
+      decision: input.decision,
+    });
+    waiter.resolve({
+      decision: input.decision,
+      ...(input.feedback === undefined ? {} : { feedback: input.feedback }),
+      ...(input.decision !== "revise" ? { nextMode } : {}),
+    });
+  }
+
+  /** Cancels every pending prompt for `sessionId` and cleans up its mode, session allowlist, and Guardian cache. */
+  clearSession(sessionId: SessionId): void {
+    const sessions = this.deps.getSessions();
+    for (const [id, waiter] of [...this.pendingApprovals.entries()]) {
+      if (waiter.pending.sessionId !== sessionId) continue;
+      this.pendingApprovals.delete(id);
+      this.deps.rpc.notify("approval/resolved", { approvalId: id, sessionId, decision: "cancelled" });
+      waiter.resolve({ decision: "cancelled" });
+    }
+    for (const [id, waiter] of [...this.pendingClarifications.entries()]) {
+      if (waiter.pending.sessionId !== sessionId) continue;
+      this.pendingClarifications.delete(id);
+      this.deps.rpc.notify("clarification/resolved", { clarificationId: id, sessionId, cancelled: true });
+      waiter.resolve({ cancelled: true, skippedAll: false, answers: [] });
+    }
+    for (const [id, waiter] of [...this.pendingPlans.entries()]) {
+      if (waiter.pending.sessionId !== sessionId) continue;
+      this.pendingPlans.delete(id);
+      if (sessions !== undefined && waiter.itemId !== null) {
+        try {
+          sessions.recordPlanResolved(sessionId, waiter.pending.turnId, {
+            itemId: waiter.itemId,
+            planId: waiter.pending.id,
+            title: waiter.pending.title,
+            markdown: waiter.pending.markdown,
+            resourceId: waiter.pending.resourceId,
+            startedAt: waiter.pending.createdAt,
+            status: "cancelled",
+          });
+        } catch {
+          // Session may already be deleted.
+        }
+      }
+      this.deps.rpc.notify("plan/resolved", { planId: id, sessionId, decision: "cancelled" });
+      waiter.resolve({ decision: "cancelled" });
+    }
+    this.deps.store.deleteSessionState(sessionId);
+    this.previousNonPlanModes.delete(sessionId);
+    this.guardian.clearSession(sessionId);
+    this.sessionQueues.delete(sessionId);
+  }
+
+  /** Cancels all pending interactive prompts across all sessions (used on Host dispose). */
+  cancelAllPending(): void {
+    const sessions = this.deps.getSessions();
+    for (const [id, waiter] of [...this.pendingApprovals.entries()]) {
+      this.pendingApprovals.delete(id);
+      try {
+        sessions?.recordApprovalResolved?.(waiter.pending.sessionId, waiter.pending.turnId, {
+          approvalId: id,
+          decision: "cancelled",
+        });
+      } catch {
+        // Ignore shutdown errors.
+      }
+      waiter.resolve({ decision: "cancelled" });
+    }
+    for (const [id, waiter] of [...this.pendingClarifications.entries()]) {
+      this.pendingClarifications.delete(id);
+      try {
+        sessions?.recordClarificationResolved?.(waiter.pending.sessionId, waiter.pending.turnId, {
+          clarificationId: id,
+          cancelled: true,
+          skippedAll: false,
+          answerCount: 0,
+        });
+      } catch {
+        // Ignore shutdown errors.
+      }
+      waiter.resolve({ cancelled: true, skippedAll: false, answers: [] });
+    }
+    for (const [id, waiter] of [...this.pendingPlans.entries()]) {
+      this.pendingPlans.delete(id);
+      if (sessions !== undefined && waiter.itemId !== null) {
+        try {
+          sessions.recordPlanResolved(waiter.pending.sessionId, waiter.pending.turnId, {
+            itemId: waiter.itemId,
+            planId: waiter.pending.id,
+            title: waiter.pending.title,
+            markdown: waiter.pending.markdown,
+            resourceId: waiter.pending.resourceId,
+            startedAt: waiter.pending.createdAt,
+            status: "cancelled",
+          });
+        } catch {
+          // Ignore shutdown errors.
+        }
+      }
+      waiter.resolve({ decision: "cancelled" });
+    }
+  }
+
+  /** Used by `ask_user` meta-tool to pause until the user submits or skips answers. */
+  requestClarification(input: {
+    sessionId: SessionId;
+    turnId: TurnId;
+    questions: ClarificationQuestion[];
+    signal: AbortSignal;
+  }): Promise<{
+    clarificationId: ClarificationId;
+    cancelled: boolean;
+    skippedAll: boolean;
+    answers: ClarificationAnswer[];
+  }> {
+    return this.enqueueInteractive(
+      input.sessionId,
+      input.signal,
+      () => ({ clarificationId: newId("clr", this.now()), cancelled: true, skippedAll: false, answers: [] }),
+      async () => {
+        const clarificationId = newId("clr", this.now());
+        if (input.signal.aborted) {
+          return { clarificationId, cancelled: true, skippedAll: false, answers: [] };
+        }
+        const pending: PendingClarification = {
+          id: clarificationId,
+          sessionId: input.sessionId,
+          turnId: input.turnId,
+          questions: input.questions,
+          createdAt: this.now(),
+        };
+        const sessions = this.deps.getSessions();
+        sessions?.recordClarificationRequested?.(input.sessionId, input.turnId, {
+          clarificationId,
+          questionCount: input.questions.length,
+          titles: input.questions.map((q) => q.title),
+        });
+        const outcome = await new Promise<{
+          cancelled: boolean;
+          skippedAll: boolean;
+          answers: ClarificationAnswer[];
+        }>((resolve) => {
+          const onAbort = (): void => {
+            if (!this.pendingClarifications.delete(clarificationId)) return;
+            sessions?.recordClarificationResolved?.(input.sessionId, input.turnId, {
+              clarificationId,
+              cancelled: true,
+              skippedAll: false,
+              answerCount: 0,
+            });
+            this.deps.rpc.notify("clarification/resolved", {
+              clarificationId,
+              sessionId: input.sessionId,
+              cancelled: true,
+            });
+            resolve({ cancelled: true, skippedAll: false, answers: [] });
+          };
+          input.signal.addEventListener("abort", onAbort, { once: true });
+          this.pendingClarifications.set(clarificationId, {
+            pending,
+            resolve: (res) => {
+              input.signal.removeEventListener("abort", onAbort);
+              resolve(res);
+            },
+          });
+          this.deps.rpc.notify("clarification/requested", { clarification: pending });
+        });
+        return { clarificationId, ...outcome };
+      },
+    );
+  }
+
+  /** Used by `propose_plan` meta-tool to save, present, and await user review of a Markdown plan. */
+  requestPlanReview(input: {
+    sessionId: SessionId;
+    turnId: TurnId;
+    title: string;
+    markdown: string;
+    resourceId: ResourceId | null;
+    signal: AbortSignal;
+  }): Promise<{
+    planId: ApprovalId;
+    decision: PlanDecision | "cancelled";
+    feedback?: string;
+    nextMode?: Exclude<PermissionMode, "plan">;
+  }> {
+    return this.enqueueInteractive(
+      input.sessionId,
+      input.signal,
+      () => ({ planId: newId("apr", this.now()), decision: "cancelled" as const }),
+      async () => {
+        const planId = newId("apr", this.now());
+        if (input.signal.aborted) {
+          return { planId, decision: "cancelled" };
+        }
+        const createdAt = this.now();
+        const pending: PendingPlan = {
+          id: planId,
+          sessionId: input.sessionId,
+          turnId: input.turnId,
+          title: input.title,
+          markdown: input.markdown,
+          resourceId: input.resourceId,
+          createdAt,
+        };
+        const sessions = this.deps.getSessions();
+        const itemId =
+          sessions?.recordPlanProposed(input.sessionId, input.turnId, {
+            planId,
+            title: input.title,
+            markdown: input.markdown,
+            resourceId: input.resourceId,
+          }) ?? null;
+
+        const outcome = await new Promise<{
+          decision: PlanDecision | "cancelled";
+          feedback?: string;
+          nextMode?: Exclude<PermissionMode, "plan">;
+        }>((resolve) => {
+          const onAbort = (): void => {
+            if (!this.pendingPlans.delete(planId)) return;
+            if (sessions !== undefined && itemId !== null) {
+              sessions.recordPlanResolved(input.sessionId, input.turnId, {
+                itemId,
+                planId,
+                title: input.title,
+                markdown: input.markdown,
+                resourceId: input.resourceId,
+                startedAt: createdAt,
+                status: "cancelled",
+              });
+            }
+            this.deps.rpc.notify("plan/resolved", { planId, sessionId: input.sessionId, decision: "cancelled" });
+            resolve({ decision: "cancelled" });
+          };
+          input.signal.addEventListener("abort", onAbort, { once: true });
+          this.pendingPlans.set(planId, {
+            pending,
+            itemId,
+            resolve: (res) => {
+              input.signal.removeEventListener("abort", onAbort);
+              resolve(res);
+            },
+          });
+          this.deps.rpc.notify("plan/proposed", { plan: pending });
+        });
+        return { planId, ...outcome };
+      },
+    );
+  }
+
+  /** Saves a plan Markdown document in `@sokami/host-resources` if available. */
+  async savePlanResource(sessionId: SessionId, title: string, markdown: string): Promise<ResourceId | null> {
+    const resources = this.deps.getResources();
+    if (resources === undefined) return null;
+    const saved = await resources.createFromBuffer({
+      data: Buffer.from(markdown, "utf8"),
+      kind: "plan",
+      mimeType: "text/markdown",
+      filename: `${title.replace(/[<>:"/\\|?*]/g, "_").slice(0, 60)}.md`,
+      sessionId,
+    });
+    return saved.id;
+  }
+
+  /** Creates the `ToolGuard` registered on `ctx.tools.addGuard(...)`. */
+  createGuard(): ToolGuard {
+    return async ({ tool, target, ctx: execCtx }): Promise<ToolGuardDecision> => {
+      if (META_EXEMPT_TOOLS.has(tool.name)) {
+        return { decision: "allow" };
+      }
+
+      const mode = this.getMode(execCtx.sessionId);
+      const summary = this.deps.getSessions()?.getSummary(execCtx.sessionId);
+      const projectId = summary?.projectId ?? null;
+
+      // Read-only background-job inspection for the caller's own session (`shell_status`, `shell_wait`).
+      if (SESSION_JOB_READ_TOOLS.has(tool.name)) {
+        const deny = this.deps.store.matchPath(
+          tool.name,
+          [],
+          "read",
+          projectId,
+          execCtx.sessionId,
+          `meta:${tool.name}`,
+        );
+        if (deny === "deny") {
+          return { decision: "deny", reason: `Blocked by permission deny rule for ${tool.name}.` };
+        }
+        return { decision: "allow" };
+      }
+
+      // `shell_kill` mutates running processes -> blocked in Plan mode, respects deny rules, asks in `ask` mode.
+      if (tool.name === "shell_kill") {
+        const sessionKey = `meta:shell_kill`;
+        const ruleVerdict = this.deps.store.matchPath(tool.name, [], "write", projectId, execCtx.sessionId, sessionKey);
+        if (ruleVerdict === "deny") {
+          return { decision: "deny", reason: `Blocked by permission deny rule for ${tool.name}.` };
+        }
+        if (mode === "plan") {
+          return {
+            decision: "deny",
+            reason: "Permission denied: terminating background shell jobs is disabled in Plan mode.",
+          };
+        }
+        if (mode === "ask" && ruleVerdict !== "allow") {
+          return this.requestManualApproval({
+            execCtx,
+            projectId,
+            toolName: tool.name,
+            summary: target.summary,
+            riskLevel: "medium",
+            reason: `Terminating a background shell job requires confirmation in "ask" mode`,
+            sessionKey,
+            canAlwaysAllow: false,
+          });
+        }
+        return { decision: "allow" };
+      }
+
+      if (target.kind === "shell_command" || tool.category === "execute") {
+        return this.guardShell({
+          toolName: tool.name,
+          command: target.command ?? "",
+          // Fail closed as opaque `cmd` whenever a tool omits its shell flavor!
+          shell: target.shell ?? "cmd",
+          cwdPaths: target.paths ?? [execCtx.cwd],
+          summary: target.summary,
+          mode,
+          projectId,
+          sessionModelId: summary?.modelId,
+          execCtx,
+        });
+      }
+
+      return this.guardFileOrGeneral({
+        toolName: tool.name,
+        isWrite: tool.category === "write" || target.kind === "write_file",
+        rawPaths: target.paths ?? [],
+        ...(target.resourceId === undefined ? {} : { resourceId: target.resourceId }),
+        summary: target.summary,
+        mode,
+        projectId,
+        sessionModelId: summary?.modelId,
+        execCtx,
+      });
+    };
+  }
+
+  private resolveGuardianModelId(sessionModelId: ModelId | undefined): ModelId | undefined {
+    const rawGuardianModel = this.deps.settings.get(PermissionSettingsKey.guardianModel);
+    if (typeof rawGuardianModel === "string" && isId("mdl", rawGuardianModel)) {
+      return rawGuardianModel;
+    }
+    return sessionModelId;
+  }
+
+  private async guardFileOrGeneral(input: {
+    toolName: string;
+    isWrite: boolean;
+    rawPaths: readonly string[];
+    resourceId?: ResourceId;
+    summary: string;
+    mode: PermissionMode;
+    projectId: ProjectId | null;
+    sessionModelId: ModelId | undefined;
+    execCtx: Parameters<ToolGuard>[0]["ctx"];
+  }): Promise<ToolGuardDecision> {
+    const { toolName, isWrite, rawPaths, resourceId, summary, mode, projectId, sessionModelId, execCtx } = input;
+    const access = isWrite ? "write" : "read";
+
+    // Direct session-owned resource read (`read({ resourceId })`): allowed in all modes (including Plan) unless denied by rule!
+    if (resourceId !== undefined && toolName === "read" && !isWrite) {
+      const ruleVerdict = this.deps.store.matchPath(
+        toolName,
+        [],
+        "read",
+        projectId,
+        execCtx.sessionId,
+        `res:${resourceId}`,
+      );
+      if (ruleVerdict === "deny") {
+        return { decision: "deny", reason: `Blocked by permission deny rule for ${toolName}.` };
+      }
+      const resources = this.deps.getResources();
+      if (resources?.isOwnedBySession(resourceId, execCtx.sessionId) === true) {
+        return { decision: "allow" };
+      }
+      return {
+        decision: "deny",
+        reason: `Blocked resource read: resource "${resourceId}" does not belong to this session.`,
+      };
+    }
+
+    const resources = this.deps.getResources();
+    const resolvedPaths: string[] = [];
+    let outsideWorkspace = false;
+    let protectedReason: string | undefined;
+
+    for (const raw of rawPaths) {
+      const validated = this.deps.tools.validatePath(raw, execCtx.cwd);
+      if (!validated.ok) {
+        return { decision: "deny", reason: `Blocked unsafe path: ${validated.message}` };
+      }
+      resolvedPaths.push(validated.realPath);
+
+      // Exempt this session's own offloaded tool outputs & attachment blobs when called via `read({ path })`!
+      if (
+        !isWrite &&
+        toolName === "read" &&
+        resources?.isBlobOwnedBySession(validated.realPath, execCtx.sessionId) === true
+      ) {
+        continue;
+      }
+
+      if (!this.deps.tools.isWithinRoot(validated.realPath, execCtx.workspaceRoot)) {
+        outsideWorkspace = true;
+      }
+      const prot = this.deps.tools.classifyProtectedPath(validated.lexicalPath, validated.realPath, {
+        workspaceRoot: execCtx.workspaceRoot,
+        sokamiDataRoot: execCtx.sokamiDataRoot,
+        allowedSessionWorkspace: execCtx.cwd,
+      });
+      if (prot.protected) {
+        protectedReason = prot.reason ?? "Sensitive path";
+      }
+    }
+
+    const sessionKey = `file:${toolName}:${isWrite ? "w" : "r"}:${resolvedPaths.join("|")}`;
+    const ruleVerdict = this.deps.store.matchPath(
+      toolName,
+      resolvedPaths,
+      access,
+      projectId,
+      execCtx.sessionId,
+      sessionKey,
+    );
+    if (ruleVerdict === "deny") {
+      return { decision: "deny", reason: `Blocked by permission deny rule for ${toolName}.` };
+    }
+
+    // Fail closed when a non-exempt tool reports zero target paths!
+    if (resolvedPaths.length === 0) {
+      if (mode === "plan") {
+        return {
+          decision: "deny",
+          reason: `Permission denied: "${toolName}" declared no verifiable target path in Plan mode.`,
+        };
+      }
+      if (mode === "full_access" || ruleVerdict === "allow") {
+        return { decision: "allow" };
+      }
+      return this.requestManualApproval({
+        execCtx,
+        projectId,
+        toolName,
+        summary,
+        riskLevel: "high",
+        reason: `Tool "${toolName}" has no verifiable target path and requires confirmation`,
+        sessionKey,
+        canAlwaysAllow: false,
+      });
+    }
+
+    const isNormalWorkspaceRead = !isWrite && !outsideWorkspace && protectedReason === undefined;
+    const isNormalWorkspaceWrite = isWrite && !outsideWorkspace && protectedReason === undefined;
+
+    if (mode === "plan") {
+      if (isWrite) {
+        return {
+          decision: "deny",
+          reason:
+            "Permission denied: session is in Plan (read-only) mode. Modifying files is disabled; finish analyzing and call propose_plan instead.",
+        };
+      }
+      if (outsideWorkspace) {
+        return {
+          decision: "deny",
+          reason: "Permission denied: reading files outside the active workspace is disabled in Plan mode.",
+        };
+      }
+      if (protectedReason !== undefined) {
+        if (ruleVerdict === "allow") return { decision: "allow" };
+        return this.requestManualApproval({
+          execCtx,
+          projectId,
+          toolName,
+          summary,
+          paths: resolvedPaths,
+          riskLevel: "high",
+          reason: `Protected path read in Plan mode (${protectedReason})`,
+          sessionKey,
+          canAlwaysAllow: true,
+        });
+      }
+      return { decision: "allow" };
+    }
+
+    if (mode === "full_access") {
+      return { decision: "allow" };
+    }
+
+    if (isNormalWorkspaceRead) {
+      return { decision: "allow" };
+    }
+
+    if ((mode === "workspace_auto" || mode === "auto_review") && isNormalWorkspaceWrite) {
+      return { decision: "allow" };
+    }
+
+    if (ruleVerdict === "allow") {
+      return { decision: "allow" };
+    }
+
+    const reason =
+      protectedReason !== undefined
+        ? `Protected path ${access} (${protectedReason})`
+        : outsideWorkspace
+          ? `Path ${access} outside workspace`
+          : `File ${access} requires confirmation in "${mode}" mode`;
+    const riskLevel: RiskLevel = protectedReason !== undefined ? "high" : outsideWorkspace ? "high" : "medium";
+
+    if (mode === "auto_review" && this.resolveGuardianModelId(sessionModelId) !== undefined) {
+      const reviewed = await this.runGuardian({
+        execCtx,
+        sessionModelId,
+        toolName,
+        summary,
+        paths: resolvedPaths,
+        ...(protectedReason === undefined ? {} : { dangerReasons: [protectedReason] }),
+      });
+      if (reviewed.cancelled) {
+        return { decision: "deny", reason: "Guardian review cancelled.", outcome: "interrupted" };
+      }
+      if (reviewed.action === "allow") return { decision: "allow" };
+      if (reviewed.action === "deny") {
+        return { decision: "deny", reason: `Guardian denied ${toolName}: ${reviewed.summary.rationale}` };
+      }
+      return this.requestManualApproval({
+        execCtx,
+        projectId,
+        toolName,
+        summary,
+        paths: resolvedPaths,
+        riskLevel: reviewed.summary.riskLevel,
+        reason,
+        guardian: reviewed.summary,
+        sessionKey,
+        canAlwaysAllow: true,
+      });
+    }
+
+    return this.requestManualApproval({
+      execCtx,
+      projectId,
+      toolName,
+      summary,
+      paths: resolvedPaths,
+      riskLevel,
+      reason,
+      sessionKey,
+      canAlwaysAllow: true,
+    });
+  }
+
+  private async guardShell(input: {
+    toolName: string;
+    command: string;
+    shell: ShellFlavor;
+    cwdPaths: readonly string[];
+    summary: string;
+    mode: PermissionMode;
+    projectId: ProjectId | null;
+    sessionModelId: ModelId | undefined;
+    execCtx: Parameters<ToolGuard>[0]["ctx"];
+  }): Promise<ToolGuardDecision> {
+    const { toolName, command, shell, cwdPaths, summary, mode, projectId, sessionModelId, execCtx } = input;
+
+    let outsideWorkspaceCwd = false;
+    let protectedCwdReason: string | undefined;
+    let effectiveCwd = execCtx.cwd;
+    for (const p of cwdPaths) {
+      const v = this.deps.tools.validatePath(p, execCtx.cwd);
+      if (!v.ok) return { decision: "deny", reason: `Blocked unsafe working directory: ${v.message}` };
+      effectiveCwd = v.realPath;
+      if (!this.deps.tools.isWithinRoot(v.realPath, execCtx.workspaceRoot)) {
+        outsideWorkspaceCwd = true;
+      }
+      const prot = this.deps.tools.classifyProtectedPath(v.lexicalPath, v.realPath, {
+        workspaceRoot: execCtx.workspaceRoot,
+        sokamiDataRoot: execCtx.sokamiDataRoot,
+        allowedSessionWorkspace: execCtx.cwd,
+      });
+      if (prot.protected) {
+        protectedCwdReason = prot.reason ?? "Protected working directory";
+      }
+    }
+
+    const analysis = await analyzeCommand(command, shell);
+
+    // Opaque commands MUST still honor explicit user `deny` rules!
+    let ruleVerdict: "allow" | "deny" | "none";
+    if (analysis.opaque) {
+      if (this.deps.store.matchOpaqueCommandDeny(command, projectId)) {
+        ruleVerdict = "deny";
+      } else if (
+        !analysis.danger.dangerous &&
+        this.deps.store.hasSessionAllowKey(execCtx.sessionId, analysis.sessionKey)
+      ) {
+        ruleVerdict = "allow";
+      } else {
+        ruleVerdict = "none";
+      }
+    } else {
+      ruleVerdict = this.deps.store.matchCommand(analysis.segments, projectId, execCtx.sessionId, analysis.sessionKey);
+    }
+
+    if (ruleVerdict === "deny") {
+      return { decision: "deny", reason: "Command blocked by a permission deny rule." };
+    }
+
+    // Validate every path argument of safe read-only commands against workspace containment & protected paths!
+    let safeReadPathIssue: string | undefined;
+    if (analysis.allSafeReadOnly) {
+      for (const seg of analysis.segments) {
+        const extracted = extractCommandPathArgs(seg);
+        if (extracted.blockedReason !== undefined) {
+          safeReadPathIssue = extracted.blockedReason;
+          break;
+        }
+        for (const rawArg of extracted.paths) {
+          const checkArg = stripTrailingWildcardPath(rawArg);
+          const validated = this.deps.tools.validatePath(checkArg, effectiveCwd);
+          if (!validated.ok) {
+            safeReadPathIssue = `Unsafe command path argument ("${rawArg}"): ${validated.message}`;
+            break;
+          }
+          if (!this.deps.tools.isWithinRoot(validated.realPath, execCtx.workspaceRoot)) {
+            safeReadPathIssue = `Command targets path outside workspace ("${rawArg}")`;
+            break;
+          }
+          const prot = this.deps.tools.classifyProtectedPath(validated.lexicalPath, validated.realPath, {
+            workspaceRoot: execCtx.workspaceRoot,
+            sokamiDataRoot: execCtx.sokamiDataRoot,
+            allowedSessionWorkspace: execCtx.cwd,
+          });
+          if (prot.protected) {
+            safeReadPathIssue = `Command targets protected path ("${rawArg}": ${prot.reason ?? "protected"})`;
+            break;
+          }
+        }
+        if (safeReadPathIssue !== undefined) break;
+      }
+    }
+
+    // Verified safe read-only command strictly inside non-protected workspace -> auto-allowed in all 5 modes!
+    if (
+      analysis.allSafeReadOnly &&
+      !outsideWorkspaceCwd &&
+      protectedCwdReason === undefined &&
+      safeReadPathIssue === undefined
+    ) {
+      return { decision: "allow" };
+    }
+
+    if (mode === "plan") {
+      const detail =
+        safeReadPathIssue !== undefined
+          ? ` (${safeReadPathIssue})`
+          : protectedCwdReason !== undefined
+            ? ` (${protectedCwdReason})`
+            : "";
+      return {
+        decision: "deny",
+        reason: `Permission denied: only verified workspace read-only shell commands are allowed in Plan mode${detail}. Complete your plan and call propose_plan to switch to execution.`,
+      };
+    }
+
+    if (mode === "full_access") {
+      const dangerConfirm = this.deps.settings.get(PermissionSettingsKey.fullAccessDangerConfirm) !== false;
+      if (analysis.danger.dangerous && analysis.danger.severity === "critical" && dangerConfirm) {
+        return this.requestManualApproval({
+          execCtx,
+          projectId,
+          toolName,
+          summary,
+          command,
+          riskLevel: "critical",
+          dangerousReason: analysis.danger.reasons.join("; "),
+          reason: "Critical destructive command requires explicit confirmation even in Full Access mode",
+          sessionKey: analysis.sessionKey,
+          canAlwaysAllow: false,
+        });
+      }
+      return { decision: "allow" };
+    }
+
+    // Only honor saved allow rules when the command is non-dangerous and didn't target protected paths/cwd.
+    if (
+      ruleVerdict === "allow" &&
+      !analysis.danger.dangerous &&
+      protectedCwdReason === undefined &&
+      safeReadPathIssue === undefined
+    ) {
+      return { decision: "allow" };
+    }
+
+    const riskLevel: RiskLevel = analysis.danger.dangerous
+      ? analysis.danger.severity
+      : analysis.opaque || outsideWorkspaceCwd || protectedCwdReason !== undefined || safeReadPathIssue !== undefined
+        ? "high"
+        : "medium";
+    const reason = analysis.danger.dangerous
+      ? `High-risk command detected: ${analysis.danger.reasons.join("; ")}`
+      : safeReadPathIssue !== undefined
+        ? safeReadPathIssue
+        : protectedCwdReason !== undefined
+          ? `Protected working directory (${protectedCwdReason})`
+          : analysis.opaque
+            ? `Command contains complex/opaque shell syntax (${analysis.opaqueReason ?? "opaque"}) and requires confirmation`
+            : outsideWorkspaceCwd
+              ? "Shell command targets a working directory outside the workspace"
+              : "Shell command may modify state and requires confirmation";
+
+    const canSuggestPrefix =
+      analysis.suggestedPrefix !== null &&
+      safeReadPathIssue === undefined &&
+      protectedCwdReason === undefined &&
+      !outsideWorkspaceCwd;
+
+    if (mode === "auto_review" && this.resolveGuardianModelId(sessionModelId) !== undefined) {
+      const extraReasons = [
+        ...analysis.danger.reasons,
+        ...(safeReadPathIssue === undefined ? [] : [safeReadPathIssue]),
+        ...(protectedCwdReason === undefined ? [] : [protectedCwdReason]),
+      ];
+      const reviewed = await this.runGuardian({
+        execCtx,
+        sessionModelId,
+        toolName,
+        summary,
+        command,
+        paths: cwdPaths,
+        ...(extraReasons.length > 0 ? { dangerReasons: extraReasons } : {}),
+      });
+      if (reviewed.cancelled) {
+        return { decision: "deny", reason: "Guardian review cancelled.", outcome: "interrupted" };
+      }
+      if (reviewed.action === "allow") return { decision: "allow" };
+      if (reviewed.action === "deny") {
+        return { decision: "deny", reason: `Guardian denied command: ${reviewed.summary.rationale}` };
+      }
+      return this.requestManualApproval({
+        execCtx,
+        projectId,
+        toolName,
+        summary,
+        command,
+        riskLevel: reviewed.summary.riskLevel,
+        ...(analysis.danger.dangerous ? { dangerousReason: analysis.danger.reasons.join("; ") } : {}),
+        reason,
+        guardian: reviewed.summary,
+        ...(canSuggestPrefix && analysis.suggestedPrefix !== null ? { suggestedPrefix: analysis.suggestedPrefix } : {}),
+        sessionKey: analysis.sessionKey,
+        canAlwaysAllow: canSuggestPrefix,
+      });
+    }
+
+    return this.requestManualApproval({
+      execCtx,
+      projectId,
+      toolName,
+      summary,
+      command,
+      riskLevel,
+      ...(analysis.danger.dangerous ? { dangerousReason: analysis.danger.reasons.join("; ") } : {}),
+      reason,
+      ...(canSuggestPrefix && analysis.suggestedPrefix !== null ? { suggestedPrefix: analysis.suggestedPrefix } : {}),
+      sessionKey: analysis.sessionKey,
+      canAlwaysAllow: canSuggestPrefix,
+    });
+  }
+
+  private async runGuardian(input: {
+    execCtx: Parameters<ToolGuard>[0]["ctx"];
+    sessionModelId: ModelId | undefined;
+    toolName: string;
+    summary: string;
+    command?: string;
+    paths?: readonly string[];
+    dangerReasons?: readonly string[];
+  }) {
+    const rawGuardianModel = this.deps.settings.get(PermissionSettingsKey.guardianModel);
+    const guardianModelId =
+      typeof rawGuardianModel === "string" && isId("mdl", rawGuardianModel) ? rawGuardianModel : null;
+    const rawTimeout = this.deps.settings.get(PermissionSettingsKey.guardianTimeoutMs);
+    const timeoutMs = typeof rawTimeout === "number" && rawTimeout >= 5_000 ? rawTimeout : 90_000;
+    const afterSeq = this.guardian.getLastEventSeq(input.execCtx.sessionId);
+    const contextItems = this.deps.getSessions()?.recentContextForGuardian(input.execCtx.sessionId, afterSeq) ?? [];
+
+    return this.guardian.review({
+      sessionId: input.execCtx.sessionId,
+      turnId: input.execCtx.turnId,
+      ...(input.sessionModelId === undefined ? {} : { sessionModelId: input.sessionModelId }),
+      guardianModelId,
+      timeoutMs,
+      contextItems,
+      toolName: input.toolName,
+      summary: input.summary,
+      ...(input.command === undefined ? {} : { command: input.command }),
+      ...(input.paths === undefined ? {} : { paths: input.paths }),
+      ...(input.dangerReasons === undefined ? {} : { dangerReasons: input.dangerReasons }),
+      signal: input.execCtx.signal,
+    });
+  }
+
+  private async requestManualApproval(input: {
+    execCtx: Parameters<ToolGuard>[0]["ctx"];
+    projectId: ProjectId | null;
+    toolName: string;
+    summary: string;
+    command?: string;
+    paths?: string[];
+    riskLevel: RiskLevel;
+    dangerousReason?: string;
+    reason: string;
+    guardian?: GuardianReviewSummary;
+    suggestedPrefix?: string[];
+    sessionKey: string;
+    canAlwaysAllow: boolean;
+  }): Promise<ToolGuardDecision> {
+    const outcome = await this.enqueueInteractive(
+      input.execCtx.sessionId,
+      input.execCtx.signal,
+      () => ({ decision: "cancelled" as const }),
+      async () => {
+        if (input.execCtx.signal.aborted) {
+          return { decision: "cancelled" as const };
+        }
+        // Re-check session allowlist (never bypass critical destructive commands!).
+        if (
+          input.riskLevel !== "critical" &&
+          this.deps.store.hasSessionAllowKey(input.execCtx.sessionId, input.sessionKey)
+        ) {
+          return { decision: "allow_session" as const };
+        }
+        const approvalId = newId("apr", this.now());
+        const pending: PendingApproval = {
+          id: approvalId,
+          sessionId: input.execCtx.sessionId,
+          turnId: input.execCtx.turnId,
+          toolName: input.toolName,
+          summary: input.summary,
+          ...(input.command === undefined ? {} : { command: input.command }),
+          ...(input.paths === undefined ? {} : { paths: input.paths }),
+          riskLevel: input.riskLevel,
+          ...(input.dangerousReason === undefined ? {} : { dangerousReason: input.dangerousReason }),
+          reason: input.reason,
+          ...(input.guardian === undefined ? {} : { guardian: input.guardian }),
+          ...(input.suggestedPrefix === undefined ? {} : { suggestedPrefix: input.suggestedPrefix }),
+          canAlwaysAllow: input.canAlwaysAllow && input.riskLevel !== "critical",
+          createdAt: this.now(),
+        };
+
+        const sessions = this.deps.getSessions();
+        sessions?.recordApprovalRequested?.(input.execCtx.sessionId, input.execCtx.turnId, {
+          approvalId,
+          toolName: input.toolName,
+          summary: input.summary,
+          riskLevel: input.riskLevel,
+          reason: input.reason,
+          ...(input.command === undefined ? {} : { command: input.command }),
+          ...(input.paths === undefined ? {} : { paths: input.paths }),
+        });
+
+        return await new Promise<{ decision: ApprovalDecision | "cancelled"; reason?: string }>((resolve) => {
+          const onAbort = (): void => {
+            if (!this.pendingApprovals.delete(approvalId)) return;
+            sessions?.recordApprovalResolved?.(input.execCtx.sessionId, input.execCtx.turnId, {
+              approvalId,
+              decision: "cancelled",
+            });
+            this.deps.rpc.notify("approval/resolved", {
+              approvalId,
+              sessionId: input.execCtx.sessionId,
+              decision: "cancelled",
+            });
+            resolve({ decision: "cancelled" });
+          };
+          input.execCtx.signal.addEventListener("abort", onAbort, { once: true });
+          this.pendingApprovals.set(approvalId, {
+            pending,
+            sessionKey: input.sessionKey,
+            projectId: input.projectId,
+            resolve: (res) => {
+              input.execCtx.signal.removeEventListener("abort", onAbort);
+              resolve(res);
+            },
+          });
+          this.deps.rpc.notify("approval/requested", { approval: pending });
+        });
+      },
+    );
+
+    if (outcome.decision === "cancelled") {
+      return { decision: "deny", reason: "Approval cancelled.", outcome: "interrupted" };
+    }
+    if (outcome.decision === "deny") {
+      const extra = outcome.reason?.trim();
+      return {
+        decision: "deny",
+        reason:
+          extra !== undefined && extra !== ""
+            ? `User denied ${input.toolName}: ${extra}`
+            : `User denied ${input.toolName}.`,
+        outcome: "denied",
+      };
+    }
+    return { decision: "allow" };
+  }
+
+  /** Serializes interactive user prompts per session while allowing immediate abort even while queued! */
+  private enqueueInteractive<T>(
+    sessionId: SessionId,
+    signal: AbortSignal,
+    onAborted: () => T,
+    task: () => Promise<T>,
+  ): Promise<T> {
+    if (signal.aborted) {
+      return Promise.resolve(onAborted());
+    }
+    const prev = this.sessionQueues.get(sessionId) ?? Promise.resolve();
+
+    let releaseTurn!: () => void;
+    const myTurnDone = new Promise<void>((resolve) => {
+      releaseTurn = resolve;
+    });
+    const nextTail = prev.catch(() => {}).then(() => myTurnDone);
+    this.sessionQueues.set(sessionId, nextTail);
+    void nextTail.finally(() => {
+      if (this.sessionQueues.get(sessionId) === nextTail) {
+        this.sessionQueues.delete(sessionId);
+      }
+    });
+
+    return new Promise<T>((resolve, reject) => {
+      let settled = false;
+      const finish = (value: T): void => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener("abort", handleAbort);
+        releaseTurn();
+        resolve(value);
+      };
+      const fail = (error: unknown): void => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener("abort", handleAbort);
+        releaseTurn();
+        reject(error);
+      };
+      const handleAbort = (): void => {
+        finish(onAborted());
+      };
+      signal.addEventListener("abort", handleAbort, { once: true });
+
+      void prev
+        .catch(() => {})
+        .then(async () => {
+          if (settled || signal.aborted) {
+            finish(onAborted());
+            return;
+          }
+          try {
+            const result = await task();
+            finish(result);
+          } catch (error) {
+            fail(error);
+          }
+        });
+    });
+  }
+}

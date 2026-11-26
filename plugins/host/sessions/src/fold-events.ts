@@ -5,9 +5,12 @@ import type { ModelProtocol, ReasoningLevel } from "@sokami/host-models/protocol
 import type { EventOf, SessionEvent } from "./events.ts";
 import type {
   AssistantMessageItem,
+  CompactionEntry,
   InterruptReason,
   Item,
+  PlanProposalItem,
   SessionContent,
+  ToolCallItem,
   Turn,
   TurnStatus,
   UserMessageItem,
@@ -76,8 +79,23 @@ export function applyToSummary(
       };
     }
     case "title.requested":
+    case "context.message":
+    case "tools.declared":
     case "step.started":
     case "assistant.message":
+    case "tool.call":
+    case "tool.result":
+    case "permission.mode_changed":
+    case "approval.requested":
+    case "approval.resolved":
+    case "clarification.requested":
+    case "clarification.resolved":
+    case "plan.proposed":
+    case "plan.resolved":
+    case "plan.adopted":
+    case "system.snapshot":
+    case "compaction.requested":
+    case "compaction.completed":
       return summary;
     default:
       return assertNever(event);
@@ -122,6 +140,10 @@ export function userMessageItem(event: EventOf<"user.message">): UserMessageItem
     startedAt: event.createdAt,
     completedAt: event.createdAt,
     text: event.body.text,
+    ...(event.body.attachments !== undefined && event.body.attachments.length > 0
+      ? { attachments: event.body.attachments }
+      : {}),
+    ...(event.body.delivery === undefined ? {} : { delivery: event.body.delivery }),
   };
 }
 
@@ -159,6 +181,37 @@ export function completedAssistantItem(
   };
 }
 
+/** The running tool call item announced by `tool.call`. */
+export function startedToolCallItem(event: EventOf<"tool.call">): ToolCallItem {
+  return {
+    type: "toolCall",
+    id: event.body.itemId,
+    stepId: event.body.stepId,
+    callId: event.body.callId,
+    toolName: event.body.toolName,
+    arguments: event.body.arguments,
+    cwd: event.body.cwd,
+    status: "running",
+    startedAt: event.createdAt,
+  };
+}
+
+/** `item` completed with its `tool.result` event. */
+export function completedToolCallItem(item: ToolCallItem, event: EventOf<"tool.result">): ToolCallItem {
+  const { outputPreview: _preview, ...rest } = item;
+  return {
+    ...rest,
+    status: event.body.outcome,
+    completedAt: event.createdAt,
+    content: event.body.content,
+    isError: event.body.isError,
+    durationMs: event.body.durationMs,
+    ...(event.body.truncated === undefined ? {} : { truncated: event.body.truncated }),
+    ...(event.body.resourceIds === undefined ? {} : { resourceIds: event.body.resourceIds }),
+    ...(event.body.details === undefined ? {} : { details: event.body.details }),
+  };
+}
+
 /**
  * The turns and items of a session. With `afterSeq`, only the turns that have an event after it and the turns
  * still running; each of them with all its items.
@@ -171,6 +224,8 @@ export function foldContent(sessionId: SessionId, events: readonly SessionEvent[
   }
   const entries: Entry[] = [];
   const byTurn = new Map<TurnId, Entry>();
+  const compactions: CompactionEntry[] = [];
+  const compactionById = new Map<string, CompactionEntry>();
   let forkedFrom: SessionContent["forkedFrom"];
   const entryOf = (event: SessionEvent & { turnId: TurnId }): Entry => {
     const entry = byTurn.get(event.turnId);
@@ -204,6 +259,48 @@ export function foldContent(sessionId: SessionId, events: readonly SessionEvent[
         items[index] = completedAssistantItem(item, event);
         break;
       }
+      case "tool.call":
+        entryOf(event).items.push(startedToolCallItem(event));
+        break;
+      case "tool.result": {
+        const { items } = entryOf(event);
+        const index = items.findIndex((item) => item.id === event.body.itemId);
+        const item = items[index];
+        if (item === undefined || item.type !== "toolCall") {
+          throw new Error(`Session ${sessionId}: tool result at seq ${event.seq} has no tool.call`);
+        }
+        items[index] = completedToolCallItem(item, event);
+        break;
+      }
+      case "plan.proposed": {
+        const proposal: PlanProposalItem = {
+          type: "planProposal",
+          id: event.body.itemId,
+          planId: event.body.planId,
+          title: event.body.title,
+          markdown: event.body.markdown,
+          resourceId: event.body.resourceId,
+          status: "pending",
+          startedAt: event.createdAt,
+        };
+        entryOf(event).items.push(proposal);
+        break;
+      }
+      case "plan.resolved": {
+        const { items } = entryOf(event);
+        const index = items.findIndex((item) => item.id === event.body.itemId);
+        const item = items[index];
+        if (item === undefined || item.type !== "planProposal") {
+          throw new Error(`Session ${sessionId}: plan.resolved at seq ${event.seq} has no plan.proposed`);
+        }
+        items[index] = {
+          ...item,
+          status: event.body.status,
+          ...(event.body.feedback === undefined ? {} : { feedback: event.body.feedback }),
+          completedAt: event.createdAt,
+        };
+        break;
+      }
       case "turn.completed": {
         const entry = entryOf(event);
         entry.turn = completedTurn(entry.turn, event);
@@ -212,10 +309,66 @@ export function foldContent(sessionId: SessionId, events: readonly SessionEvent[
       case "session.forked":
         forkedFrom = { ...event.body.from, inheritedTurns: entries.length };
         break;
+      case "compaction.requested": {
+        const afterTurnId = entries.at(-1)?.turn.id ?? null;
+        const rec: CompactionEntry = {
+          id: event.body.itemId,
+          afterTurnId,
+          afterSeq: event.seq,
+          firstKeptSeq: event.body.firstKeptSeq,
+          status: "running",
+          trigger: event.body.trigger,
+          mode: event.body.mode,
+          summary: "",
+          readFiles: [],
+          modifiedFiles: [],
+          createdAt: event.createdAt,
+        };
+        compactions.push(rec);
+        compactionById.set(rec.id, rec);
+        break;
+      }
+      case "compaction.completed": {
+        const existing = compactionById.get(event.body.itemId);
+        const updated: CompactionEntry = {
+          id: event.body.itemId,
+          afterTurnId: existing?.afterTurnId ?? entries.at(-1)?.turn.id ?? null,
+          afterSeq: event.seq,
+          firstKeptSeq: event.body.firstKeptSeq,
+          status: event.body.status,
+          trigger: existing?.trigger ?? "manual",
+          mode: existing?.mode ?? "prefix_replay",
+          summary: event.body.summary,
+          readFiles: event.body.readFiles,
+          modifiedFiles: event.body.modifiedFiles,
+          ...(event.body.tokensBefore === undefined ? {} : { tokensBefore: event.body.tokensBefore }),
+          ...(event.body.tokensAfter === undefined ? {} : { tokensAfter: event.body.tokensAfter }),
+          ...(event.body.error === undefined ? {} : { error: event.body.error }),
+          createdAt: existing?.createdAt ?? event.createdAt,
+          completedAt: event.createdAt,
+        };
+        if (existing !== undefined) {
+          const idx = compactions.indexOf(existing);
+          if (idx !== -1) compactions[idx] = updated;
+        } else {
+          compactions.push(updated);
+        }
+        compactionById.set(updated.id, updated);
+        break;
+      }
       case "session.created":
       case "session.renamed":
       case "session.model_changed":
       case "title.requested":
+      case "context.message":
+      case "tools.declared":
+      case "permission.mode_changed":
+      case "approval.requested":
+      case "approval.resolved":
+      case "clarification.requested":
+      case "clarification.resolved":
+      case "plan.adopted":
+      case "system.snapshot":
         break;
       default:
         assertNever(event);
@@ -228,6 +381,7 @@ export function foldContent(sessionId: SessionId, events: readonly SessionEvent[
   return {
     seq: events.at(-1)?.seq ?? 0,
     turns: kept.map(({ turn, items }) => ({ turn, items })),
+    ...(compactions.length > 0 ? { compactions } : {}),
     ...(forkedFrom === undefined ? {} : { forkedFrom }),
   };
 }

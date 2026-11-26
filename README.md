@@ -2,7 +2,7 @@
 
 开源的通用 Agent 应用：Coding First、GUI First、Windows First，功能与界面都由插件组合而成；Android 在后。
 
-项目处于开工前的准备阶段：仓库里是规格与文档，应用代码尚未建立。
+Windows 桌面端已完成基础对话闭环、分叉会话、阶段 0（界面改版与四协议模型层）及阶段 1（编程 Agent 核心内核：多步工具循环、5 档权限与 Guardian 审查、三层提示词与上下文压缩、附件与 `@` 引用），详见[当前状态](docs/STATUS.md)；Android 纯原生端排在桌面端主线之后。
 
 ## 从哪读起
 

@@ -1,0 +1,375 @@
+// Dual-metric Context Inspector (zero external tokenizer dependencies):
+// 1. Authoritative total: latest valid provider `usage` anchor (including anchor output tokens) + estimated tail tokens.
+// 2. 6-category real-time breakdown: systemPrompt, rulesAndEnv, toolDefinitions, conversation, toolOutputs, attachments.
+// 3. Reconstructed prompt & message preview so "what you see is what the model sees".
+
+import type { ResourceId } from "@sokami/contracts";
+import type { ModelMessage, ModelToolDefinition } from "@sokami/host-models/protocol";
+import {
+  formatSystemReminder,
+  formatUserTextWithAttachments,
+  historyMessages,
+  lastDeclaredTools,
+  latestSystemSnapshot,
+} from "./build-request.ts";
+import type { SessionEvent } from "./events.ts";
+import type { ContextBucketBreakdown, ContextInspection, ContextUsageSummary } from "./protocol.ts";
+
+/** Zero-dep heuristic token estimator calibrated for mixed ASCII + CJK text (`ceil(ascii/4 + nonAscii/1.5)`). */
+export function estimateTextTokens(text: string): number {
+  if (text.length === 0) return 0;
+  let ascii = 0;
+  let nonAscii = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) < 128) ascii += 1;
+    else nonAscii += 1;
+  }
+  return Math.ceil(ascii / 4 + nonAscii / 1.5);
+}
+
+/** Patch-based image token estimate (`min(2500, ceil(w/32) * ceil(h/32))`, fallback 1600 when dimensions unknown). */
+export function estimateImageTokens(width?: number | null, height?: number | null): number {
+  if (width === undefined || width === null || height === undefined || height === null || width <= 0 || height <= 0) {
+    return 1600;
+  }
+  return Math.min(2500, Math.ceil(width / 32) * Math.ceil(height / 32));
+}
+
+/** Estimates model tokens for one `ModelMessage` cleanly (without stringifying base64 images or replay metadata). */
+export function estimateMessageTokens(msg: ModelMessage): number {
+  let tokens = 4;
+  if (msg.role === "user") {
+    tokens += estimateTextTokens(msg.text);
+    if (msg.images !== undefined) {
+      for (const _img of msg.images) tokens += estimateImageTokens();
+    }
+  } else if (msg.role === "assistant") {
+    for (const block of msg.output.blocks) {
+      tokens += 4;
+      if (block.type === "text") tokens += estimateTextTokens(block.text);
+      else if (block.type === "thinking") tokens += estimateTextTokens(block.text);
+      else if (block.type === "toolCall") {
+        tokens += estimateTextTokens(block.name) + estimateTextTokens(JSON.stringify(block.arguments));
+      }
+    }
+  } else if (msg.role === "toolResult") {
+    tokens += estimateTextTokens(msg.toolName);
+    for (const part of msg.content) {
+      tokens += 4;
+      if (part.type === "text") tokens += estimateTextTokens(part.text);
+      else tokens += estimateImageTokens();
+    }
+  }
+  return tokens;
+}
+
+/** Returns the active window start sequence number (after the latest compaction or clear-context plan adoption). */
+export function activeWindowBoundarySeq(events: readonly SessionEvent[]): number {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const evt = events[i];
+    if (evt === undefined) continue;
+    if (evt.type === "compaction.completed" && evt.body.status === "completed") {
+      return Math.max(0, evt.body.firstKeptSeq - 1);
+    }
+    if (evt.type === "plan.adopted" && evt.body.clearContext) {
+      return evt.seq - 1;
+    }
+  }
+  return 0;
+}
+
+/**
+ * Extracts rule file paths from `# Instructions from <path>` headers inside active `project-rules` messages
+ * (scoped to the current active context window and skipping superseded retried turns!).
+ */
+export function extractLoadedRulePaths(events: readonly SessionEvent[]): string[] {
+  const boundarySeq = activeWindowBoundarySeq(events);
+  const superseded = new Set<string>();
+  for (const e of events) {
+    if (e.type === "turn.started" && e.body.retryOf !== undefined) superseded.add(e.body.retryOf);
+  }
+  const paths: string[] = [];
+  const seen = new Set<string>();
+  const re = /^# Instructions from (.+?)(?: \(truncated\))?$/gm;
+  for (const event of events) {
+    if (event.seq <= boundarySeq) continue;
+    if (event.type !== "context.message" || event.body.source !== "project-rules") continue;
+    if (event.turnId !== null && superseded.has(event.turnId)) continue;
+    for (const match of event.body.text.matchAll(re)) {
+      const p = match[1]?.trim();
+      if (p === undefined || p === "") continue;
+      const key = process.platform === "win32" ? p.toLowerCase() : p;
+      if (!seen.has(key)) {
+        seen.add(key);
+        paths.push(p);
+      }
+    }
+  }
+  return paths;
+}
+
+/** Computes cumulative unique `readFiles` and `modifiedFiles` across compaction history and tool results. */
+export function collectTrackedFiles(events: readonly SessionEvent[]): { readFiles: string[]; modifiedFiles: string[] } {
+  const readSet = new Set<string>();
+  const modSet = new Set<string>();
+  for (const event of events) {
+    if (event.type === "compaction.completed" && event.body.status === "completed") {
+      for (const f of event.body.readFiles) readSet.add(f);
+      for (const f of event.body.modifiedFiles) modSet.add(f);
+    } else if (event.type === "tool.result" && !event.body.isError) {
+      const details = event.body.details;
+      const pathVal = typeof details?.path === "string" ? details.path : undefined;
+      if (pathVal !== undefined && pathVal !== "") {
+        if (event.body.toolName === "write" || event.body.toolName === "edit") {
+          modSet.add(pathVal);
+        } else if (event.body.toolName === "read") {
+          readSet.add(pathVal);
+        }
+      }
+    }
+  }
+  return { readFiles: [...readSet], modifiedFiles: [...modSet] };
+}
+
+export interface InspectContextInput {
+  events: readonly SessionEvent[];
+  contextWindow: number;
+  currentSystemPrompt: string;
+  currentSystemRevision: string | null;
+  currentTools: readonly ModelToolDefinition[];
+  resolveBlobPath?: (resourceId: ResourceId) => string | undefined;
+}
+
+/** Builds the complete dual-metric `ContextInspection` (authoritative total + 6 buckets + live preview). */
+export function inspectSessionContext(input: InspectContextInput): ContextInspection {
+  const { events, contextWindow, currentSystemPrompt, currentSystemRevision, currentTools, resolveBlobPath } = input;
+  const lockedSnapshot = latestSystemSnapshot(events);
+  const effectiveSystem = lockedSnapshot?.content ?? currentSystemPrompt;
+  const effectiveTools = lastDeclaredTools(events) ?? currentTools;
+  const messages = historyMessages(events, undefined, resolveBlobPath === undefined ? undefined : { resolveBlobPath });
+
+  const boundarySeq = activeWindowBoundarySeq(events);
+  const superseded = new Set<string>();
+  for (const e of events) {
+    if (e.type === "turn.started" && e.body.retryOf !== undefined) superseded.add(e.body.retryOf);
+  }
+
+  // 1. Find latest valid provider usage anchor AFTER boundarySeq (skipping superseded turns!).
+  // Include the anchor assistant message's own `outputTokens` because that reply enters the NEXT request's context!
+  let anchorSeq = 0;
+  let anchorTotalTokens = 0;
+  let hasAnchor = false;
+  for (let i = events.length - 1; i >= 0; i--) {
+    const evt = events[i];
+    if (evt === undefined || evt.seq <= boundarySeq) break;
+    if (evt.type === "assistant.message" && !superseded.has(evt.turnId) && evt.body.output.usage !== undefined) {
+      const u = evt.body.output.usage;
+      const inputSum = u.inputTokens + u.cacheReadTokens + u.cacheWriteTokens;
+      if (inputSum > 0) {
+        anchorSeq = evt.seq;
+        anchorTotalTokens = inputSum + u.outputTokens;
+        hasAnchor = true;
+        break;
+      }
+    }
+  }
+
+  // 2. Compute 6 category buckets across the active model-visible request.
+  const buckets = {
+    systemPrompt: { tokens: 0, chars: 0, imageCount: 0 },
+    rulesAndEnv: { tokens: 0, chars: 0, imageCount: 0 },
+    toolDefinitions: { tokens: 0, chars: 0, imageCount: 0 },
+    conversation: { tokens: 0, chars: 0, imageCount: 0 },
+    toolOutputs: { tokens: 0, chars: 0, imageCount: 0 },
+    attachments: { tokens: 0, chars: 0, imageCount: 0 },
+  };
+
+  buckets.systemPrompt.chars = effectiveSystem.length;
+  buckets.systemPrompt.tokens = estimateTextTokens(effectiveSystem) + 4;
+
+  if (effectiveTools.length > 0) {
+    const toolsJson = JSON.stringify(effectiveTools);
+    buckets.toolDefinitions.chars = toolsJson.length;
+    buckets.toolDefinitions.tokens = estimateTextTokens(toolsJson) + effectiveTools.length * 8;
+  }
+
+  let tailEstimatedTokens = 0;
+  for (const evt of events) {
+    if (evt.seq <= boundarySeq) continue;
+    const isTail = hasAnchor && evt.seq > anchorSeq;
+    if (evt.type === "user.message") {
+      if (superseded.has(evt.turnId)) continue;
+      const baseTok = estimateTextTokens(evt.body.text) + 4;
+      buckets.conversation.chars += evt.body.text.length;
+      buckets.conversation.tokens += baseTok;
+      if (isTail) tailEstimatedTokens += baseTok;
+
+      // Count user attachments (images, inline pastes, file notices) in `attachments` bucket and tail!
+      if (evt.body.attachments !== undefined && evt.body.attachments.length > 0) {
+        let attTok = 0;
+        const formattedAll = formatUserTextWithAttachments("", evt.body.attachments, resolveBlobPath);
+        if (formattedAll !== "") {
+          buckets.attachments.chars += formattedAll.length;
+          attTok += estimateTextTokens(formattedAll);
+        }
+        for (const att of evt.body.attachments) {
+          if (att.kind === "image") {
+            buckets.attachments.imageCount += 1;
+            attTok += estimateImageTokens(att.width, att.height);
+          }
+        }
+        buckets.attachments.tokens += attTok;
+        if (isTail) tailEstimatedTokens += attTok;
+      }
+    } else if (evt.type === "plan.adopted") {
+      if (evt.turnId !== null && superseded.has(evt.turnId)) continue;
+      const planText = formatSystemReminder(
+        "plan-approved",
+        `Approved implementation plan ("${evt.body.title}"):\n\n${evt.body.markdown}`,
+      );
+      const t = estimateTextTokens(planText) + 4;
+      buckets.rulesAndEnv.chars += planText.length;
+      buckets.rulesAndEnv.tokens += t;
+      if (isTail) tailEstimatedTokens += t;
+    } else if (evt.type === "context.message") {
+      if (evt.turnId !== null && superseded.has(evt.turnId)) continue;
+      const formatted = formatSystemReminder(evt.body.source, evt.body.text);
+      const t = estimateTextTokens(formatted) + 4;
+      if (
+        evt.body.source === "project-rules" ||
+        evt.body.source === "permission-mode" ||
+        evt.body.source === "plan-approved"
+      ) {
+        buckets.rulesAndEnv.chars += formatted.length;
+        buckets.rulesAndEnv.tokens += t;
+      } else {
+        buckets.attachments.chars += formatted.length;
+        buckets.attachments.tokens += t;
+      }
+      if (isTail) tailEstimatedTokens += t;
+    } else if (evt.type === "assistant.message") {
+      if (superseded.has(evt.turnId)) continue;
+      let t = 4;
+      for (const block of evt.body.output.blocks) {
+        if (block.type === "text") {
+          buckets.conversation.chars += block.text.length;
+          t += estimateTextTokens(block.text) + 4;
+        } else if (block.type === "toolCall" && evt.body.output.outcome === "completed") {
+          const s = JSON.stringify(block.arguments);
+          buckets.conversation.chars += block.name.length + s.length;
+          t += estimateTextTokens(block.name) + estimateTextTokens(s) + 4;
+        }
+      }
+      buckets.conversation.tokens += t;
+      if (isTail) tailEstimatedTokens += t;
+    } else if (evt.type === "tool.result") {
+      if (superseded.has(evt.turnId)) continue;
+      let t = 4 + estimateTextTokens(evt.body.toolName);
+      for (const part of evt.body.content) {
+        if (part.type === "text") {
+          buckets.toolOutputs.chars += part.text.length;
+          t += estimateTextTokens(part.text) + 4;
+        } else {
+          const imgTok = estimateImageTokens();
+          buckets.attachments.imageCount += 1;
+          buckets.attachments.tokens += imgTok;
+          if (isTail) tailEstimatedTokens += imgTok;
+        }
+      }
+      buckets.toolOutputs.tokens += t;
+      if (isTail) tailEstimatedTokens += t;
+    } else if (evt.type === "compaction.completed" && evt.body.status === "completed") {
+      const filesText = [...evt.body.readFiles, ...evt.body.modifiedFiles].join("\n");
+      const totalStr = `${evt.body.summary}\n${filesText}`;
+      const t = estimateTextTokens(totalStr) + 16;
+      buckets.conversation.chars += totalStr.length;
+      buckets.conversation.tokens += t;
+      if (isTail) tailEstimatedTokens += t;
+    }
+  }
+
+  const estimatedTotal =
+    buckets.systemPrompt.tokens +
+    buckets.rulesAndEnv.tokens +
+    buckets.toolDefinitions.tokens +
+    buckets.conversation.tokens +
+    buckets.toolOutputs.tokens +
+    buckets.attachments.tokens;
+
+  const totalTokens = hasAnchor ? anchorTotalTokens + tailEstimatedTokens : estimatedTotal;
+  const safeWindow = Math.max(1, contextWindow);
+  const ratio = Math.min(1, totalTokens / safeWindow);
+
+  const bucketTotal = Math.max(1, estimatedTotal);
+  const toBreakdown = (b: { tokens: number; chars: number; imageCount: number }): ContextBucketBreakdown => ({
+    tokens: b.tokens,
+    chars: b.chars,
+    imageCount: b.imageCount,
+    ratio: b.tokens / bucketTotal,
+  });
+
+  const promptOutdated =
+    lockedSnapshot !== undefined && currentSystemRevision !== null && lockedSnapshot.revision !== currentSystemRevision;
+
+  const usage: ContextUsageSummary = {
+    totalTokens,
+    contextWindow,
+    ratio,
+    anchored: hasAnchor,
+    promptOutdated,
+    buckets: {
+      systemPrompt: toBreakdown(buckets.systemPrompt),
+      rulesAndEnv: toBreakdown(buckets.rulesAndEnv),
+      toolDefinitions: toBreakdown(buckets.toolDefinitions),
+      conversation: toBreakdown(buckets.conversation),
+      toolOutputs: toBreakdown(buckets.toolOutputs),
+      attachments: toBreakdown(buckets.attachments),
+    },
+  };
+
+  const previewMessages = messages.slice(-40).map((msg) => {
+    const tokens = estimateMessageTokens(msg);
+    if (msg.role === "user") {
+      return {
+        role: "user" as const,
+        preview: msg.text.length > 600 ? `${msg.text.slice(0, 600)}…` : msg.text,
+        estimatedTokens: tokens,
+      };
+    }
+    if (msg.role === "assistant") {
+      const parts: string[] = [];
+      for (const b of msg.output.blocks) {
+        if (b.type === "text" && b.text.trim() !== "") parts.push(b.text.slice(0, 400));
+        else if (b.type === "toolCall") parts.push(`[toolCall: ${b.name}]`);
+      }
+      const joined = parts.join("\n");
+      return {
+        role: "assistant" as const,
+        preview: joined.length > 600 ? `${joined.slice(0, 600)}…` : joined,
+        estimatedTokens: tokens,
+      };
+    }
+    const textPart = msg.content
+      .filter((p): p is Extract<typeof p, { type: "text" }> => p.type === "text")
+      .map((p) => p.text)
+      .join("\n");
+    const prefix = `[${msg.toolName}${msg.isError ? " ERROR" : ""}] `;
+    const snippet = textPart.length > 400 ? `${textPart.slice(0, 400)}…` : textPart;
+    return {
+      role: "toolResult" as const,
+      preview: prefix + snippet,
+      estimatedTokens: tokens,
+    };
+  });
+
+  return {
+    usage,
+    lockedPromptRevision: lockedSnapshot?.revision ?? null,
+    currentPromptRevision: currentSystemRevision,
+    loadedRuleFiles: extractLoadedRulePaths(events),
+    systemPromptPreview: effectiveSystem.length > 8000 ? `${effectiveSystem.slice(0, 8000)}…` : effectiveSystem,
+    toolCount: effectiveTools.length,
+    messageCount: messages.length,
+    messagesPreview: previewMessages,
+  };
+}

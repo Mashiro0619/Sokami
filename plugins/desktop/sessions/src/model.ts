@@ -11,7 +11,6 @@ import type {
   SessionId,
   TurnId,
 } from "@sokami/contracts";
-import type { AssistantBlock } from "@sokami/host-models/protocol";
 import type { ForkCut, Item, SessionContent, SessionSummary } from "@sokami/host-sessions/protocol";
 import { businessCode, CONNECTION_CLOSED, toRpcError } from "@sokami/rpc";
 import { createStore, type Source, type Store } from "@sokami/store";
@@ -80,6 +79,7 @@ export interface SessionsModel {
   applyItemDelta(payload: PayloadOf<"item/delta">): void;
   applyItemCompleted(payload: PayloadOf<"item/completed">): void;
   applyTurnCompleted(payload: PayloadOf<"turn/completed">): void;
+  applyCompactionUpdated(payload: PayloadOf<"session/compactionUpdated">): void;
 }
 
 function sameSummary(a: SessionSummary, b: SessionSummary): boolean {
@@ -125,6 +125,12 @@ export function toTurnViews(content: SessionContent): TurnView[] {
 
 /** `item` with one stream delta folded in. An item that takes no deltas comes back as it is. */
 export function foldDelta(item: Item, delta: PayloadOf<"item/delta">["delta"]): Item {
+  if (delta.type === "tool.delta") {
+    if (item.type !== "toolCall") return item;
+    const combined = `${item.outputPreview ?? ""}${delta.text}`;
+    const trimmed = combined.length > 8192 ? combined.slice(combined.length - 8192) : combined;
+    return { ...item, outputPreview: trimmed };
+  }
   if (item.type !== "assistantMessage") return item;
   if (delta.type === "retrying") {
     return {
@@ -141,10 +147,15 @@ export function foldDelta(item: Item, delta: PayloadOf<"item/delta">["delta"]): 
   const blocks = [...item.blocks];
   if (delta.type === "block.end") {
     blocks[delta.index] = delta.block;
+  } else if (delta.type === "toolcall.start") {
+    blocks[delta.index] = { type: "toolCall", id: delta.id, name: delta.name, arguments: {} };
+  } else if (delta.type === "toolcall.delta") {
+    // Wait for `block.end` for parsed tool call arguments.
   } else {
-    const fresh: AssistantBlock = { type: delta.type === "text.delta" ? "text" : "thinking", text: "" };
-    const block = blocks[delta.index] ?? fresh;
-    blocks[delta.index] = { ...block, text: block.text + delta.text };
+    const type = delta.type === "text.delta" ? "text" : "thinking";
+    const current = blocks[delta.index];
+    const prevText = current !== undefined && current.type === type ? current.text : "";
+    blocks[delta.index] = { type, text: prevText + delta.text };
   }
   const { retrying: _retrying, ...rest } = item;
   return { ...rest, blocks };
@@ -307,6 +318,7 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
           error: null,
           seq: content.seq,
           turns,
+          ...(content.compactions === undefined ? {} : { compactions: content.compactions }),
           forkedFrom: content.forkedFrom ?? null,
         });
       },
@@ -322,6 +334,7 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
           error,
           seq: before?.seq ?? 0,
           turns: before?.turns ?? [],
+          ...(before?.compactions === undefined ? {} : { compactions: before.compactions }),
           forkedFrom: before?.forkedFrom ?? null,
         });
       },
@@ -578,6 +591,15 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
         itemIds: existing.itemIds,
       }));
       setView({ ...view, seq, turns });
+    },
+
+    applyCompactionUpdated({ sessionId, compaction }) {
+      const view = liveView(sessionId);
+      if (view === undefined) return;
+      const prev = view.compactions ?? [];
+      const idx = prev.findIndex((c) => c.id === compaction.id);
+      const next = idx === -1 ? [...prev, compaction] : prev.map((c, i) => (i === idx ? compaction : c));
+      setView({ ...view, seq: Math.max(view.seq, compaction.afterSeq), compactions: next });
     },
   };
 }

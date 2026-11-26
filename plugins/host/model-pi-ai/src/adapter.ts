@@ -12,6 +12,7 @@ import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messag
 import { googleGenerativeAIApi } from "@earendil-works/pi-ai/api/google-generative-ai.lazy";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
+import type { JsonObject } from "@sokami/contracts";
 import type { AdapterCall, ModelAdapter } from "@sokami/host-models";
 import {
   type AssistantBlock,
@@ -81,7 +82,6 @@ export interface PiAiAdapter extends ModelAdapter {
   abortAll(): void;
 }
 
-/** Raw stop reasons that mean the provider's content policy stopped the reply. */
 const REFUSAL_REASONS: ReadonlySet<string> = new Set([
   "refusal",
   "sensitive",
@@ -95,25 +95,20 @@ const REFUSAL_REASONS: ReadonlySet<string> = new Set([
   "IMAGE_SAFETY",
 ]);
 
-/**
- * Raw stop reasons that mean the output limit cut the reply, in words pi-ai does not know and so reports as errors.
- * `incomplete.length`: a gateway serving the Responses protocol in front of other providers (seen 2026-11-24).
- */
 const TRUNCATION_REASONS: ReadonlySet<string> = new Set(["incomplete.length"]);
 
 interface OpenBlock {
-  type: "text" | "thinking";
-  /** pi-ai's index of the block in its message. */
+  type: "text" | "thinking" | "toolCall";
   contentIndex: number;
-  /** The deltas so far; replaced by the block's own end. */
   text: string;
+  toolCallId?: string;
+  toolCallName?: string;
   startedAt: number;
   ended: AssistantBlock | undefined;
 }
 
 function usageOf(usage: PiUsage | undefined): ModelUsage | undefined {
   if (usage === undefined) return undefined;
-  // pi-ai's zeros mean it got no usage, not that nothing was used.
   if (usage.input === 0 && usage.output === 0 && usage.cacheRead === 0 && usage.cacheWrite === 0) return undefined;
   const result: ModelUsage = {
     inputTokens: usage.input,
@@ -136,6 +131,22 @@ function rewriteFullUrl(protocol: ModelProtocol, baseUrl: string): string {
   return parsed.toString();
 }
 
+function cloneToolArguments(raw: unknown): { args: JsonObject; error?: string } {
+  if (raw === null || raw === undefined) return { args: {} };
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    return { args: {}, error: "Tool call arguments must be a JSON object" };
+  }
+  try {
+    const cloned: unknown = JSON.parse(JSON.stringify(raw));
+    if (cloned !== null && typeof cloned === "object" && !Array.isArray(cloned)) {
+      return { args: cloned as JsonObject };
+    }
+    return { args: {}, error: "Tool call arguments must be a JSON object" };
+  } catch (error) {
+    return { args: {}, error: `Invalid tool call arguments: ${messageOf(error)}` };
+  }
+}
+
 /** Creates the adapter. Reads pi-ai's catalogue once; nothing is sent until a method is called. */
 export function createAdapter(options: AdapterOptions): PiAiAdapter {
   const { logger } = options;
@@ -149,9 +160,7 @@ export function createAdapter(options: AdapterOptions): PiAiAdapter {
   const findCatalogEntry = options.findCatalogEntry ?? createCatalogLookup(readCatalog());
   const findModelSpec: FindModelSpec | undefined =
     options.findCatalogEntry === undefined ? createModelSpecLookup() : undefined;
-  /** Per-adapter Windows system proxy reader (avoids module-level global mutable cache). */
   const readWindowsProxy = createWindowsProxyReader();
-  /** The calls under way. */
   const active = new Set<AbortController>();
 
   async function* stream(call: AdapterCall, signal: AbortSignal): AsyncGenerator<ModelStreamEvent, void, void> {
@@ -168,7 +177,6 @@ export function createAdapter(options: AdapterOptions): PiAiAdapter {
 
     const blocks: OpenBlock[] = [];
     const indexes = new Map<number, number>();
-    /** pi-ai's response so far, as of the last event that carried it. */
     let partial: PiAssistantMessage | undefined;
     let started = false;
     let lastRetryAfterMs: number | undefined;
@@ -182,7 +190,18 @@ export function createAdapter(options: AdapterOptions): PiAiAdapter {
       return index;
     };
     const blockList = (): AssistantBlock[] =>
-      blocks.map((block) => block.ended ?? { type: block.type, text: block.text });
+      blocks.map((block): AssistantBlock => {
+        if (block.ended !== undefined) return block.ended;
+        if (block.type === "toolCall") {
+          return {
+            type: "toolCall",
+            id: block.toolCallId ?? "",
+            name: block.toolCallName ?? "",
+            arguments: {},
+          };
+        }
+        return { type: block.type, text: block.text };
+      });
     const withUsage = (output: AssistantOutput, usage: PiUsage | undefined): AssistantOutput => {
       const converted = usageOf(usage);
       return converted === undefined ? output : { ...output, usage: converted };
@@ -200,31 +219,40 @@ export function createAdapter(options: AdapterOptions): PiAiAdapter {
       return withUsage(output, (message ?? partial)?.usage);
     };
 
-    /** The output for pi-ai's terminal message. */
     const finish = (message: PiAssistantMessage): AssistantOutput => {
       const raw = message.errorMessage;
-      // Only the message, not the window: a silent overflow shows in the usage, which the turn can read itself.
       if (isContextOverflow(message)) return failed(ModelErrorCode.contextOverflow, raw, message);
       const list = blockList();
-      if (message.stopReason === "stop" || message.stopReason === "length") {
-        const hasText = list.some((block) => block.type === "text" && block.text.trim() !== "");
-        if (message.stopReason === "stop" && !hasText) return failed(ModelErrorCode.emptyResponse, raw, message);
+      if (message.stopReason === "stop" || message.stopReason === "toolUse" || message.stopReason === "length") {
+        const hasContent = list.some(
+          (block) => (block.type === "text" && block.text.trim() !== "") || block.type === "toolCall",
+        );
+        if ((message.stopReason === "stop" || message.stopReason === "toolUse") && !hasContent) {
+          return failed(ModelErrorCode.emptyResponse, raw, message);
+        }
+        const isTruncated = message.stopReason === "length";
+        const hasToolCalls = list.some((b) => b.type === "toolCall");
         const output: AssistantOutput = {
           blocks: list,
-          outcome: message.stopReason === "stop" ? "completed" : "truncated",
-          replay: writeReplay(
-            list,
-            blocks.map((block) => message.content[block.contentIndex]),
-            message.responseId,
-            {
-              protocol: endpoint.protocol,
-              baseUrl: endpoint.baseUrl,
-              prefix:
-                endpoint.protocol === "anthropic-messages"
-                  ? prefixFingerprint(request.system, request.messages)
-                  : undefined,
-            },
-          ),
+          outcome: isTruncated ? "truncated" : "completed",
+          // Omit native replay for truncated outputs containing open/partial tool calls.
+          ...(isTruncated && hasToolCalls
+            ? {}
+            : {
+                replay: writeReplay(
+                  list,
+                  blocks.map((block) => message.content[block.contentIndex]),
+                  message.responseId,
+                  {
+                    protocol: endpoint.protocol,
+                    baseUrl: endpoint.baseUrl,
+                    prefix:
+                      endpoint.protocol === "anthropic-messages"
+                        ? prefixFingerprint(request.system, request.messages, request.tools)
+                        : undefined,
+                  },
+                ),
+              }),
         };
         if (message.rawStopReason !== undefined) output.rawFinishReason = message.rawStopReason;
         return withUsage(output, message.usage);
@@ -234,7 +262,6 @@ export function createAdapter(options: AdapterOptions): PiAiAdapter {
           return failed(ModelErrorCode.refused, raw, message);
         }
         if (message.rawStopReason !== undefined && TRUNCATION_REASONS.has(message.rawStopReason)) {
-          // No replay: pi-ai's error message does not promise the native content of the blocks.
           const output: AssistantOutput = {
             blocks: list,
             outcome: "truncated",
@@ -244,11 +271,9 @@ export function createAdapter(options: AdapterOptions): PiAiAdapter {
         }
         return failed(classifyError(raw ?? ""), raw, message);
       }
-      // `toolUse`, `pending`, `deferred`: nothing this version asks for.
       return failed(ModelErrorCode.unknown, raw ?? `unexpected stop reason: ${message.stopReason}`, message);
     };
 
-    /** One pi-ai event as zero or more stream events. An `end` among them is the last one. */
     const convert = (event: AssistantMessageEvent): ModelStreamEvent[] => {
       if ("partial" in event) partial = event.partial;
       switch (event.type) {
@@ -294,11 +319,43 @@ export function createAdapter(options: AdapterOptions): PiAiAdapter {
                 };
           return [{ type: "block.end", index, block: block.ended }];
         }
-        case "toolcall_start":
-        case "toolcall_delta":
-        case "toolcall_end":
-          // No tools are declared in this version: a tool call cannot be answered.
-          return [{ type: "end", output: failed(ModelErrorCode.unknown, "the model returned a tool call") }];
+        case "toolcall_start": {
+          const index = indexOf(event.contentIndex, "toolCall");
+          const block = blocks[index];
+          const native = event.partial.content[event.contentIndex];
+          const id = native?.type === "toolCall" ? native.id : "";
+          const name = native?.type === "toolCall" ? native.name : "";
+          if (block !== undefined) {
+            block.toolCallId = id;
+            block.toolCallName = name;
+          }
+          return [{ type: "toolcall.start", index, id, name }];
+        }
+        case "toolcall_delta": {
+          const index = indexOf(event.contentIndex, "toolCall");
+          const block = blocks[index];
+          if (block === undefined || event.delta === "") return [];
+          block.text += event.delta;
+          return [{ type: "toolcall.delta", index, delta: event.delta }];
+        }
+        case "toolcall_end": {
+          const index = indexOf(event.contentIndex, "toolCall");
+          const block = blocks[index];
+          if (block === undefined) return [];
+          const tc = event.toolCall;
+          block.toolCallId = tc.id;
+          block.toolCallName = tc.name;
+          const cloned = cloneToolArguments(tc.arguments);
+          const argsError = tc.argumentsError ?? cloned.error;
+          block.ended = {
+            type: "toolCall",
+            id: tc.id,
+            name: tc.name,
+            arguments: cloned.args,
+            ...(argsError === undefined ? {} : { argumentsError: argsError }),
+          };
+          return [{ type: "block.end", index, block: block.ended }];
+        }
         case "done":
           return [{ type: "end", output: finish(event.message) }];
         case "error":
@@ -333,8 +390,15 @@ export function createAdapter(options: AdapterOptions): PiAiAdapter {
         if (endpoint.fullUrl === true) {
           const target = rewriteFullUrl(endpoint.protocol, endpoint.baseUrl);
           if (nextInput instanceof Request) {
-            const reqInit: RequestInit & { duplex?: "half" } = nextInput.body !== null ? { duplex: "half" } : {};
-            nextInput = new Request(target, Object.assign(reqInit, nextInput));
+            // Copy explicit Request properties (prototype getters are non-enumerable and lost by Object.assign!).
+            const reqInit: RequestInit & { duplex?: "half" } = {
+              method: nextInput.method,
+              headers: new Headers(nextInput.headers),
+              body: nextInput.body,
+              signal: nextInput.signal,
+              ...(nextInput.body !== null ? { duplex: "half" } : {}),
+            };
+            nextInput = new Request(target, reqInit);
           } else {
             nextInput = target;
           }
@@ -371,7 +435,6 @@ export function createAdapter(options: AdapterOptions): PiAiAdapter {
         : apis[endpoint.protocol].streamSimple(description, context, streamOptions);
       iterator = events[Symbol.asyncIterator]();
       while (true) {
-        // Not waiting for pi-ai's own end after an abort: it got the same signal and winds up by itself.
         const next = await Promise.race([iterator.next(), interrupted]);
         if (next === "interrupted" || controller.signal.aborted) {
           yield { type: "end", output: withUsage({ blocks: blockList(), outcome: "interrupted" }, partial?.usage) };
@@ -391,7 +454,6 @@ export function createAdapter(options: AdapterOptions): PiAiAdapter {
         ? { type: "end", output: withUsage({ blocks: blockList(), outcome: "interrupted" }, partial?.usage) }
         : { type: "end", output: failed(ModelErrorCode.unknown, messageOf(thrown)) };
     } finally {
-      // Releases the connection on every way out, the consumer's early `return()` included.
       signal.removeEventListener("abort", onAbort);
       active.delete(controller);
       controller.abort();

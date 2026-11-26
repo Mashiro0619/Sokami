@@ -1,0 +1,278 @@
+// Desktop plugin `permissions`: 5-mode selector with risk confirmation, bottom-docked approval/clarification bar,
+// Plan review card in the conversation stream, and permissions & Guardian settings page.
+
+import type { Context } from "@deepseek-ai/cordis";
+import type { SessionId } from "@sokami/contracts";
+// Type only: brings in slot, service, and Host protocol declarations.
+import type {} from "@sokami/desktop-composer";
+import type {} from "@sokami/desktop-connection";
+import type {} from "@sokami/desktop-conversation";
+import type {} from "@sokami/desktop-i18n";
+import type {} from "@sokami/desktop-models";
+import type {} from "@sokami/desktop-projects";
+import type {} from "@sokami/desktop-sessions";
+import type {} from "@sokami/desktop-settings";
+import type {} from "@sokami/desktop-slots";
+import type {} from "@sokami/host-permissions/protocol";
+import type {} from "@sokami/host-sessions/protocol";
+import { z } from "zod";
+import { ModeSelector, type ModeSelectorInjected } from "./components/mode-selector.tsx";
+import { type PermissionsSettingsInjected, PermissionsSettingsPage } from "./components/permissions-settings.tsx";
+import { PlanCard, type PlanCardInjected } from "./components/plan-card.tsx";
+import { PromptBar, type PromptBarInjected } from "./components/prompt-bar.tsx";
+import { zhCN } from "./locales/zh-CN.ts";
+import { createPermissionsStore } from "./store.ts";
+
+export const name = "permissions";
+export const inject = ["host", "sessions", "projects", "models", "settings", "slots", "i18n"];
+
+export const Config = z.strictObject({});
+
+/** Mirrors Host permission state and registers the 4 permission UI surfaces into Sokami slots. */
+export function apply(ctx: Context, _config: z.output<typeof Config>): void {
+  const host = ctx.host;
+  const sessions = ctx.sessions;
+  const projects = ctx.projects;
+  const models = ctx.models;
+  const settings = ctx.settings;
+  ctx.i18n.register("zh-CN", zhCN);
+
+  const store = createPermissionsStore();
+  let syncGen = 0;
+
+  const loadSessionMode = async (sessionId: SessionId): Promise<void> => {
+    if (host.connection.getSnapshot().state !== "connected") return;
+    try {
+      const res = await host.request("permission/getMode", { sessionId });
+      store.actions.setDefaultMode(res.defaultMode);
+      store.actions.setSessionMode(sessionId, res.mode);
+    } catch {
+      // Ignored on disconnect/stale session.
+    }
+  };
+
+  const syncAll = async (): Promise<void> => {
+    const gen = ++syncGen;
+    try {
+      const [modeRes, pendingRes, rulesRes] = await Promise.all([
+        host.request("permission/getMode", {}),
+        host.request("approval/listPending", {}),
+        host.request("permission/listRules", {}),
+      ]);
+      if (gen !== syncGen) return;
+      store.actions.setDefaultMode(modeRes.defaultMode);
+      store.actions.setPending(pendingRes);
+      store.actions.setRules(rulesRes.rules);
+      const current = sessions.currentSource.getSnapshot().current;
+      if (current?.kind === "session") {
+        await loadSessionMode(current.sessionId);
+      }
+    } catch {
+      // Will retry on next reconnect.
+    }
+  };
+
+  host.onConnected(() => void syncAll());
+  // Clear stale pending interactive prompts immediately when disconnected.
+  ctx.effect(() =>
+    host.connection.subscribe(() => {
+      if (host.connection.getSnapshot().state !== "connected") {
+        syncGen += 1;
+        store.actions.clearPending();
+      }
+    }),
+  );
+
+  host.onNotification("permission/modeChanged", ({ sessionId, mode }) => {
+    if (sessionId === null) store.actions.setDefaultMode(mode);
+    else store.actions.setSessionMode(sessionId, mode);
+  });
+  host.onNotification("approval/requested", ({ approval }) => store.actions.addApproval(approval));
+  host.onNotification("approval/resolved", ({ approvalId }) => store.actions.removeApproval(approvalId));
+  host.onNotification("clarification/requested", ({ clarification }) => store.actions.addClarification(clarification));
+  host.onNotification("clarification/resolved", ({ clarificationId }) =>
+    store.actions.removeClarification(clarificationId),
+  );
+  host.onNotification("plan/proposed", ({ plan }) => store.actions.addPlan(plan));
+  host.onNotification("plan/resolved", ({ planId }) => store.actions.removePlan(planId));
+
+  // Track known sessions so:
+  // 1. Deleted sessions drop cached state.
+  // 2. A brand-new session created from the New Session page inherits `newSessionMode` without ever mutating global `defaultMode`!
+  let known = new Set<SessionId>(sessions.list().map((s) => s.id));
+  const newlyCreated = new Set<SessionId>();
+
+  const applyDraftModeIfNewSession = (sessionId: SessionId): void => {
+    const draftMode = store.getSnapshot().newSessionMode;
+    if (draftMode === null || !newlyCreated.has(sessionId)) {
+      void loadSessionMode(sessionId);
+      return;
+    }
+    newlyCreated.delete(sessionId);
+    store.actions.setNewSessionMode(null);
+    store.actions.setSessionMode(sessionId, draftMode);
+    void host
+      .request("permission/setMode", { sessionId, mode: draftMode })
+      .then((res) => store.actions.setSessionMode(sessionId, res.mode))
+      .catch(() => void loadSessionMode(sessionId));
+  };
+
+  ctx.effect(() =>
+    sessions.listSource.subscribe(() => {
+      const list = sessions.list();
+      const now = new Set<SessionId>(list.map((s) => s.id));
+      for (const id of known) {
+        if (!now.has(id)) {
+          store.actions.dropSession(id);
+          newlyCreated.delete(id);
+        }
+      }
+      for (const id of now) {
+        if (!known.has(id)) {
+          newlyCreated.add(id);
+          const current = sessions.currentSource.getSnapshot().current;
+          if (current?.kind === "session" && current.sessionId === id) {
+            applyDraftModeIfNewSession(id);
+          }
+        }
+      }
+      known = now;
+    }),
+  );
+
+  // Fetch per-session mode whenever the user opens a session (or apply local new-session draft mode to a newly created session).
+  ctx.effect(() =>
+    sessions.currentSource.subscribe(() => {
+      const current = sessions.currentSource.getSnapshot().current;
+      if (current?.kind === "session") applyDraftModeIfNewSession(current.sessionId);
+    }),
+  );
+
+  // 1. 5-mode selector in `composer.controls` (order 30: after model/protocol/reasoning controls).
+  ctx.slots.register(
+    {
+      name: "composer.controls",
+      id: "permission-mode",
+      order: 30,
+      store,
+      inject: (): ModeSelectorInjected => ({
+        sources: { connection: host.connection },
+        onSelectSessionMode: async (mode, sessionId) => {
+          const res = await host.request("permission/setMode", { mode, sessionId });
+          store.actions.setSessionMode(sessionId, res.mode);
+        },
+        onSelectNewSessionMode: (mode) => {
+          store.actions.setNewSessionMode(mode);
+        },
+        onAcknowledgeRisk: (mode) => store.actions.acknowledgeRisk(mode),
+      }),
+    },
+    ModeSelector,
+  );
+
+  // 2. Bottom-docked Approval & Clarification bar in `composer.notice`.
+  ctx.slots.register(
+    {
+      name: "composer.notice",
+      id: "permission-prompt",
+      order: 10,
+      store,
+      inject: (): PromptBarInjected => ({
+        sources: { connection: host.connection },
+        onRespondApproval: async ({ approvalId, decision, reason }) => {
+          await host.request("approval/respond", {
+            approvalId,
+            decision,
+            ...(reason === undefined ? {} : { reason }),
+          });
+          if (decision === "allow_always") {
+            const rulesRes = await host.request("permission/listRules", {}).catch(() => null);
+            if (rulesRes !== null) store.actions.setRules(rulesRes.rules);
+          }
+        },
+        onRespondClarification: async ({ clarificationId, answers, skippedAll }) => {
+          await host.request("clarification/respond", {
+            clarificationId,
+            answers,
+            ...(skippedAll === undefined ? {} : { skippedAll }),
+          });
+        },
+      }),
+    },
+    PromptBar,
+  );
+
+  // 3. Plan review card in `conversation.item` (`key: "planProposal"`).
+  ctx.slots.register(
+    {
+      name: "conversation.item",
+      key: "planProposal",
+      inject: (): PlanCardInjected => ({
+        sources: { connection: host.connection },
+        onRespondPlan: async ({ planId, decision, feedback, nextMode }) => {
+          await host.request("plan/respond", {
+            planId,
+            decision,
+            ...(feedback === undefined ? {} : { feedback }),
+            ...(nextMode === undefined ? {} : { nextMode }),
+          });
+        },
+      }),
+    },
+    PlanCard,
+  );
+
+  // 4. Permissions & Guardian settings page in `settings.page`.
+  const guardianModelSource = settings.source("permissions.guardianModel");
+  const guardianTimeoutSource = settings.source("permissions.guardianTimeoutMs");
+  const fullAccessConfirmSource = settings.source("permissions.fullAccessDangerConfirm");
+
+  ctx.slots.register(
+    {
+      name: "settings.page",
+      key: "permissions",
+      order: 25,
+      meta: { title: "permissions.settings.title", icon: "Shield" },
+      store,
+      inject: (): PermissionsSettingsInjected => ({
+        sources: {
+          connection: host.connection,
+          providers: models.providersSource,
+          projects: projects.listSource,
+          guardianModel: guardianModelSource,
+          guardianTimeoutMs: guardianTimeoutSource,
+          fullAccessDangerConfirm: fullAccessConfirmSource,
+        },
+        onSetDefaultMode: async (mode) => {
+          const res = await host.request("permission/setMode", { mode });
+          store.actions.setDefaultMode(res.mode);
+        },
+        onAcknowledgeRisk: (mode) => store.actions.acknowledgeRisk(mode),
+        onSetGuardianModel: async (modelId) => {
+          await settings.set("permissions.guardianModel", modelId);
+        },
+        onSetGuardianTimeoutMs: async (ms) => {
+          await settings.set("permissions.guardianTimeoutMs", ms);
+        },
+        onSetFullAccessDangerConfirm: async (enabled) => {
+          await settings.set("permissions.fullAccessDangerConfirm", enabled);
+        },
+        onAddRule: async ({ scope, projectId, toolName, pattern, decision }) => {
+          const { rule } = await host.request("permission/addRule", {
+            scope,
+            ...(projectId !== undefined && projectId !== null ? { projectId } : {}),
+            toolName,
+            pattern,
+            decision,
+          });
+          store.actions.addRule(rule);
+        },
+        onRemoveRule: async (ruleId) => {
+          await host.request("permission/removeRule", { ruleId });
+          store.actions.removeRule(ruleId);
+        },
+      }),
+    },
+    PermissionsSettingsPage,
+  );
+}

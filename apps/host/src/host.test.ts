@@ -1,11 +1,15 @@
 // Tests for runHost(): a fake platform and fake GUI clients on in-memory transports, minimal plugins as the manifest.
 
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import type { Context } from "@deepseek-ai/cordis";
 import { PROTOCOL_VERSION, SokamiError } from "@sokami/contracts";
 import type { StartFailure } from "@sokami/host-platform/protocol";
 import { defineProfile, entry, type ProfileEntry } from "@sokami/profile-desktop";
+import hostProfile from "@sokami/profile-desktop/host";
 import { type Connection, RpcError, type Transport } from "@sokami/rpc";
 import { createConnection } from "@sokami/rpc/node";
 import { memoryTransportPair } from "@sokami/rpc/testing";
@@ -398,4 +402,34 @@ test("formatRecord: local time with milliseconds, padded level, fields omitted w
     }),
     '14:03:27.512 ERROR x bad {"unserializable":true}',
   );
+});
+
+test("real desktop host profile mounts every plugin with zero errors or warnings and declares tool-shell settings", async () => {
+  const root = mkdtempSync(join(tmpdir(), "sokami-host-profile-"));
+  const paths = {
+    root,
+    data: join(root, "data"),
+    credentials: join(root, "credentials"),
+    logs: join(root, "logs"),
+  };
+  mkdirSync(paths.data, { recursive: true });
+  mkdirSync(paths.credentials, { recursive: true });
+  mkdirSync(paths.logs, { recursive: true });
+
+  const h = boot(hostProfile);
+  try {
+    h.start({ paths });
+    const gui = h.client();
+    const init = (await gui.request("initialize", HELLO)) as { plugins: string[] };
+    assert.ok(init.plugins.includes("tool-shell"), `expected tool-shell in ${init.plugins.join(",")}`);
+    const settings = (await gui.request("settings/get", {})) as { values: Record<string, unknown> };
+    assert.equal(settings.values["tool-shell.preference"], "auto");
+    assert.equal(settings.values["permissions.defaultMode"], "workspace_auto");
+    assert.deepEqual(h.startFailures, []);
+    const badLines = h.lines().filter((line) => line.startsWith("ERROR ") || line.startsWith("WARN "));
+    assert.deepEqual(badLines, [], `unexpected host errors/warnings:\n${badLines.join("\n")}`);
+  } finally {
+    await h.stop();
+    rmSync(root, { recursive: true, force: true });
+  }
 });

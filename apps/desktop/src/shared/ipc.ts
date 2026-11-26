@@ -70,6 +70,7 @@ export interface IpcInvoke {
   "sokami:theme:system": { args: []; result: Theme };
   "sokami:theme:remember": { args: [resolved: Theme]; result: undefined };
   "sokami:dialog:pick-folder": { args: [options: { title: string }]; result: string | null };
+  "sokami:dialog:pick-files": { args: [options: { title: string; multiple?: boolean }]; result: string[] };
   "sokami:shell:open-external": { args: [url: string]; result: undefined };
   "sokami:shell:show-item-in-folder": { args: [path: string]; result: undefined };
   "sokami:shell:open-folder": { args: [which: "root" | "data" | "logs"]; result: undefined };

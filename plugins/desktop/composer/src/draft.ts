@@ -3,8 +3,9 @@
 
 import type { MethodName, ParamsOf, ResultOf, SessionId } from "@sokami/contracts";
 import type { Target } from "@sokami/desktop-sessions";
+import type { UserAttachment } from "@sokami/host-sessions/protocol";
 import { isDisconnected, isPlaceGone } from "./errors.ts";
-import { type ComposerViewStore, type PlaceKey, placeKey } from "./view-store.ts";
+import { type ComposerViewStore, type PlaceKey, placeKey, sameAttachments } from "./view-store.ts";
 
 /** How long the text has to rest before it is saved. */
 export const DRAFT_DEBOUNCE_MS = 500;
@@ -19,6 +20,8 @@ export interface DraftsOptions {
   setTimeout(callback: () => void, ms: number): Timer;
   clearTimeout(timer: Timer): void;
   logWarn(message: string, fields: Record<string, unknown>): void;
+  /** Optional hook invoked when draft attachments are restored from Host (e.g. to load image thumbnails). */
+  onDraftAttachmentsLoaded?(attachments: readonly UserAttachment[]): void;
 }
 
 export interface Drafts {
@@ -65,19 +68,28 @@ export function createDrafts(options: DraftsOptions): Drafts {
     timers.delete(key);
   };
 
-  /** Sends `draft/set` when the place's text is not what the Host has; one request per place at a time. */
+  /** Sends `draft/set` when the place's text or attachments differ from what the Host has; one request per place at a time. */
   const save = (key: PlaceKey): void => {
     unschedule(key);
-    const state = place(key);
+    const snapshot = store.getSnapshot();
+    const state = snapshot.places[key];
     if (disposed || state === undefined) return;
+    const attachments = snapshot.attachmentsByPlace[key] ?? [];
+    const savedAttachments = snapshot.savedAttachmentsByPlace[key] ?? [];
+    const sameAtts = sameAttachments(attachments, savedAttachments);
     // A request under way looks again when it returns: the Host ends up with the latest text. A send owns
     // the text until it is over. Before the draft has arrived there is nothing to compare with.
-    if (state.saving || state.sending || !state.loaded || state.text === state.saved) return;
+    if (state.saving || state.sending || !state.loaded || (state.text === state.saved && sameAtts)) return;
     const text = state.text;
     actions.setSaving(key, true);
-    request("draft/set", { target: state.target, text }).then(
+    const params =
+      attachments.length > 0 || savedAttachments.length > 0
+        ? { target: state.target, text, attachments: [...attachments] }
+        : { target: state.target, text };
+    request("draft/set", params).then(
       () => {
         actions.saved(key, text);
+        actions.attachmentsSaved(key, attachments);
         save(key);
       },
       (error: unknown) => {
@@ -108,9 +120,13 @@ export function createDrafts(options: DraftsOptions): Drafts {
     const callbacks = after === undefined ? [] : [after];
     loading.set(key, callbacks);
     request("draft/get", { target }).then(
-      ({ text }) => {
+      ({ text, attachments }) => {
         loading.delete(key);
         actions.draftLoaded(key, text);
+        if (attachments !== undefined && attachments.length > 0) {
+          actions.attachmentsLoaded(key, attachments);
+          options.onDraftAttachmentsLoaded?.(attachments);
+        }
         for (const callback of callbacks) callback();
         // What was typed before the draft arrived is unsaved text now.
         save(key);
@@ -134,13 +150,30 @@ export function createDrafts(options: DraftsOptions): Drafts {
       }
       // Taken along now: the place it was written at may be gone (its project removed) by the time the
       // draft of this one arrives. Nothing else writes to a place the input area has left.
-      const carried = place(origin)?.text ?? "";
+      const snap = store.getSnapshot();
+      const carried = snap.places[origin]?.text ?? "";
+      const carriedAttachments = snap.attachmentsByPlace[origin] ?? [];
       load(target, () => {
-        const here = place(key);
-        // The text follows only into a place without a draft; otherwise it stays where it was written.
-        if (here === undefined || here.text !== "" || carried === "") return;
-        actions.setText(key, carried);
-        actions.setText(origin, "");
+        const curSnap = store.getSnapshot();
+        const here = curSnap.places[key];
+        const hereAttachments = curSnap.attachmentsByPlace[key] ?? [];
+        // The text/attachments follow only into a place without a draft; otherwise they stay where written.
+        if (
+          here === undefined ||
+          here.text !== "" ||
+          hereAttachments.length > 0 ||
+          (carried === "" && carriedAttachments.length === 0)
+        ) {
+          return;
+        }
+        if (carried !== "") {
+          actions.setText(key, carried);
+          actions.setText(origin, "");
+        }
+        if (carriedAttachments.length > 0) {
+          actions.setAttachments(key, carriedAttachments);
+          actions.setAttachments(origin, []);
+        }
         save(key);
         save(origin);
       });

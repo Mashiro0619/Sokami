@@ -496,7 +496,7 @@ const patch = await bridge.profilePatch();
 const { result } = await assemble(ctx, [...fixed, ...resolveProfile(desktopEntries, patch, "desktop")]);
 ```
 
-- `native` 与 `connection` 不在清单里，不导出 `Config`，`apply` 收到的就是这里给的对象（[组合](../../docs/subsystems/plugins.md#组合)）。两个链接对象的类型归它们自己：`NativeLink`、`ConnectionLink`。清单是其余 12 个桌面插件。
+- `native` 与 `connection` 不在清单里，不导出 `Config`，`apply` 收到的就是这里给的对象（[组合](../../docs/subsystems/plugins.md#组合)）。两个链接对象的类型归它们自己：`NativeLink`、`ConnectionLink`。清单是其余 15 个桌面插件。
 - 入口不调用 `host.connect()`，也不碰端口：取得端口并握手是 `connection` 的 `apply` 做的事，握手成功后 `ctx.host` 才出现，依赖它的插件随之启动。
 - 入口不经 `i18n` 插件取文案，不经 `ctx.native` 调用系统能力：两个视图在插件体系起不来时也要能显示，所以它们直接用入口自己的词典和 `window.sokami`。
 
@@ -770,4 +770,4 @@ electron-builder 的配置在 `package.json` 的 `build` 字段：
 
 ### Android
 
-Android 应用是另一个入口（`apps/android`），不用这个包里的任何代码；Host 入口与 Host 插件两边共用（[Android 提案](../../.agents/notes/proposed/architecture/2026-11-16-android.md)）。
+Android 应用是独立的纯原生 Kotlin + Compose 工程（`apps/android`），不使用本包与 Node Host 代码，仅在远程操控场景下经加密 JSON-RPC 连接桌面端 Host（[Android 提案](../../.agents/notes/proposed/architecture/2026-11-16-android.md)）。

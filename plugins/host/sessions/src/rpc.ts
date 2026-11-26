@@ -1,9 +1,17 @@
 // The `session/*`, `turn/*` and `draft/*` methods: the params schemas and the handlers.
 
 import type { Context } from "@deepseek-ai/cordis";
-import { isId, type ModelId, type ParamsOf, type ProjectId, type SessionId, type TurnId } from "@sokami/contracts";
+import {
+  isId,
+  type ModelId,
+  type ParamsOf,
+  type ProjectId,
+  type QueuedMessageId,
+  type SessionId,
+  type TurnId,
+} from "@sokami/contracts";
 import { z } from "zod";
-import { protocolSchema, reasoningSchema } from "./events.ts";
+import { protocolSchema, reasoningSchema, userAttachmentSchema } from "./events.ts";
 import { type DraftTarget, SessionLimits } from "./protocol.ts";
 import type { SessionService } from "./service.ts";
 
@@ -11,16 +19,21 @@ const sessionId = z.custom<SessionId>((value) => isId("ses", value));
 const turnId = z.custom<TurnId>((value) => isId("trn", value));
 const projectId = z.custom<ProjectId>((value) => isId("prj", value));
 const modelId = z.custom<ModelId>((value) => isId("mdl", value));
+const queuedMessageId = z.custom<QueuedMessageId>((value) => isId("que", value));
+const nonBlankText = z
+  .string()
+  .min(1)
+  .max(SessionLimits.inputTextMaxLength)
+  .refine((value) => value.trim() !== "", "must not be blank");
+const queueMode = z.enum(["steer", "queue"]);
 
 const target: z.ZodType<DraftTarget> = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("session"), sessionId }),
   z.strictObject({ kind: z.literal("new"), projectId: projectId.nullable() }),
 ]);
 
-/** The params schema of `session/list`. */
 export const sessionListSchema: z.ZodType<ParamsOf<"session/list">> = z.strictObject({});
 
-/** The params schema of `session/create`. */
 export const sessionCreateSchema: z.ZodType<ParamsOf<"session/create">> = z.strictObject({
   projectId: projectId.nullable(),
   modelId,
@@ -28,13 +41,11 @@ export const sessionCreateSchema: z.ZodType<ParamsOf<"session/create">> = z.stri
   reasoning: reasoningSchema,
 });
 
-/** The params schema of `session/rename`. The handler gets the trimmed title. */
 export const sessionRenameSchema: z.ZodType<ParamsOf<"session/rename">> = z.strictObject({
   sessionId,
   title: z.string().trim().min(1).max(SessionLimits.titleMaxLength),
 });
 
-/** The params schema of `session/setModel`. */
 export const sessionSetModelSchema: z.ZodType<ParamsOf<"session/setModel">> = z.strictObject({
   sessionId,
   modelId,
@@ -42,53 +53,90 @@ export const sessionSetModelSchema: z.ZodType<ParamsOf<"session/setModel">> = z.
   reasoning: reasoningSchema,
 });
 
-/** The params schema of `session/fork`. */
 export const sessionForkSchema: z.ZodType<ParamsOf<"session/fork">> = z.strictObject({
   sessionId,
   turnId,
   cut: z.enum(["after", "before"]),
 });
 
-/** The params schema of `session/delete`. */
 export const sessionDeleteSchema: z.ZodType<ParamsOf<"session/delete">> = z.strictObject({ sessionId });
 
-/** The params schema of `session/subscribe`. */
 export const sessionSubscribeSchema: z.ZodType<ParamsOf<"session/subscribe">> = z.strictObject({
   sessionId,
   afterSeq: z.number().int().min(0).exactOptional(),
 });
 
-/** The params schema of `session/unsubscribe`. */
 export const sessionUnsubscribeSchema: z.ZodType<ParamsOf<"session/unsubscribe">> = z.strictObject({ sessionId });
 
-/** The params schema of `turn/start`. The text is kept as it came. */
-export const turnStartSchema: z.ZodType<ParamsOf<"turn/start">> = z.strictObject({
+export const sessionInspectContextSchema: z.ZodType<ParamsOf<"session/inspectContext">> = z.strictObject({ sessionId });
+
+export const sessionCompactSchema: z.ZodType<ParamsOf<"session/compact">> = z.strictObject({
   sessionId,
-  input: z.strictObject({
-    text: z
-      .string()
-      .min(1)
-      .max(SessionLimits.inputTextMaxLength)
-      .refine((value) => value.trim() !== "", "must not be blank"),
-  }),
+  instructions: z.string().max(4000).exactOptional(),
 });
 
-/** The params schema of `turn/interrupt`. */
+export const sessionRefreshPromptSchema: z.ZodType<ParamsOf<"session/refreshPrompt">> = z.strictObject({ sessionId });
+
+export const turnStartSchema: z.ZodType<ParamsOf<"turn/start">> = z.strictObject({
+  sessionId,
+  input: z
+    .strictObject({
+      text: z.string().max(SessionLimits.inputTextMaxLength),
+      attachments: z.array(userAttachmentSchema).max(20).exactOptional(),
+    })
+    .refine(
+      (v) => v.text.trim() !== "" || (v.attachments !== undefined && v.attachments.length > 0),
+      "must not be blank when no attachments are provided",
+    ),
+});
+
 export const turnInterruptSchema: z.ZodType<ParamsOf<"turn/interrupt">> = z.strictObject({ sessionId, turnId });
 
-/** The params schema of `turn/retry`. */
 export const turnRetrySchema: z.ZodType<ParamsOf<"turn/retry">> = z.strictObject({ sessionId, turnId });
 
-/** The params schema of `draft/get`. */
+export const turnEnqueueSchema: z.ZodType<ParamsOf<"turn/enqueue">> = z
+  .strictObject({
+    sessionId,
+    text: z.string().max(SessionLimits.inputTextMaxLength),
+    attachments: z.array(userAttachmentSchema).max(20).exactOptional(),
+    mode: queueMode,
+  })
+  .refine(
+    (v) => v.text.trim() !== "" || (v.attachments !== undefined && v.attachments.length > 0),
+    "must not be blank when no attachments are provided",
+  );
+
+export const turnQueueListSchema: z.ZodType<ParamsOf<"turn/queueList">> = z.strictObject({ sessionId });
+
+export const turnQueueUpdateSchema: z.ZodType<ParamsOf<"turn/queueUpdate">> = z
+  .strictObject({
+    sessionId,
+    messageId: queuedMessageId,
+    text: nonBlankText.exactOptional(),
+    mode: queueMode.exactOptional(),
+  })
+  .refine((v) => v.text !== undefined || v.mode !== undefined, "at least one of text or mode must be provided");
+
+export const turnQueueRemoveSchema: z.ZodType<ParamsOf<"turn/queueRemove">> = z.strictObject({
+  sessionId,
+  messageId: queuedMessageId,
+});
+
+export const turnQueuePromoteSchema: z.ZodType<ParamsOf<"turn/queuePromote">> = z.strictObject({
+  sessionId,
+  messageId: queuedMessageId,
+  mode: queueMode.exactOptional(),
+});
+
 export const draftGetSchema: z.ZodType<ParamsOf<"draft/get">> = z.strictObject({ target });
 
-/** The params schema of `draft/set`. */
 export const draftSetSchema: z.ZodType<ParamsOf<"draft/set">> = z.strictObject({
   target,
   text: z.string().max(SessionLimits.inputTextMaxLength),
+  attachments: z.array(userAttachmentSchema).max(20).exactOptional(),
 });
 
-/** Registers the thirteen methods. None of them answers a cancellation: a turn is stopped with `turn/interrupt`. */
+/** Registers all `session/*`, `turn/*`, and `draft/*` RPC methods. */
 export function registerRpc(ctx: Context, sessions: SessionService): void {
   const rpc = ctx.rpc;
   rpc.method("session/list", {
@@ -131,6 +179,20 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
       return {};
     },
   });
+  rpc.method("session/inspectContext", {
+    params: sessionInspectContextSchema,
+    handler: ({ sessionId: id }) => sessions.inspectContext(id),
+  });
+  rpc.method("session/compact", {
+    params: sessionCompactSchema,
+    handler: async ({ sessionId: id, instructions }) => ({
+      compaction: await sessions.compact(id, instructions),
+    }),
+  });
+  rpc.method("session/refreshPrompt", {
+    params: sessionRefreshPromptSchema,
+    handler: ({ sessionId: id }) => sessions.refreshPrompt(id),
+  });
   rpc.method("turn/start", {
     params: turnStartSchema,
     handler: ({ sessionId: id, input }) => ({ turnId: sessions.startTurn(id, input) }),
@@ -146,14 +208,48 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
     params: turnRetrySchema,
     handler: ({ sessionId: id, turnId: turn }) => ({ turnId: sessions.retryTurn(id, turn) }),
   });
+  rpc.method("turn/enqueue", {
+    params: turnEnqueueSchema,
+    handler: ({ sessionId: id, text, attachments, mode }) => ({
+      message: sessions.enqueueTurn(id, {
+        text,
+        ...(attachments === undefined ? {} : { attachments }),
+        mode,
+      }),
+    }),
+  });
+  rpc.method("turn/queueList", {
+    params: turnQueueListSchema,
+    handler: ({ sessionId: id }) => ({ messages: sessions.listQueue(id) }),
+  });
+  rpc.method("turn/queueUpdate", {
+    params: turnQueueUpdateSchema,
+    handler: ({ sessionId: id, messageId, text, mode }) => ({
+      message: sessions.updateQueue(id, messageId, {
+        ...(text === undefined ? {} : { text }),
+        ...(mode === undefined ? {} : { mode }),
+      }),
+    }),
+  });
+  rpc.method("turn/queueRemove", {
+    params: turnQueueRemoveSchema,
+    handler: ({ sessionId: id, messageId }) => {
+      sessions.removeQueue(id, messageId);
+      return {};
+    },
+  });
+  rpc.method("turn/queuePromote", {
+    params: turnQueuePromoteSchema,
+    handler: ({ sessionId: id, messageId, mode }) => ({ messages: sessions.promoteQueue(id, messageId, mode) }),
+  });
   rpc.method("draft/get", {
     params: draftGetSchema,
-    handler: ({ target: place }) => ({ text: sessions.getDraft(place) }),
+    handler: ({ target: place }) => sessions.getDraftRecord(place),
   });
   rpc.method("draft/set", {
     params: draftSetSchema,
-    handler: ({ target: place, text }) => {
-      sessions.setDraft(place, text);
+    handler: ({ target: place, text, attachments }) => {
+      sessions.setDraft(place, text, attachments);
       return {};
     },
   });

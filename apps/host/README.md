@@ -5,7 +5,7 @@ Host 进程的入口。桌面上主进程用 `utilityProcess.fork` 运行它：�
 - 包名 `@sokami/app-host`，私有，不发布。
 - 使用者：[`apps/desktop`](../desktop/README.md) 的主进程启动它，并 `import type` 它的 `./messages` 来构造进程消息。
 - 依赖：[`@sokami/profile-desktop`](../../profiles/README.md)（`./host` 的清单；`"."` 的 `resolveProfile` 与 `assemble`）、[`@sokami/host-platform`](../../plugins/host/platform/README.md) 与 [`@sokami/host-rpc`](../../plugins/host/rpc/README.md)（由入口固定挂载，入口实现它们的链接对象）、[`@sokami/rpc`](../../packages/rpc/README.md)（端口上的传输）、[`@sokami/contracts`](../../packages/contracts/README.md)（`SokamiError`、`redact`）、Cordis、Zod。
-- 入口是 Host 进程里唯一接触进程级资源的地方：`process.parentPort`、标准输出、标准错误、未捕获的异常、退出码。Host 插件都不碰这些，需要的东西从入口交来的链接对象得到，所以同一份插件在 Android 上不用改。
+- 入口是 Host 进程里唯一接触进程级资源的地方：`process.parentPort`、标准输出、标准错误、未捕获的异常、退出码。Host 插件都不碰这些，需要的东西从入口交来的链接对象得到，便于测试与扩展其他桌面/无头宿主。
 
 ## 结构
 
@@ -38,7 +38,7 @@ export function runHost(io: HostIo, entries: readonly ProfileEntry[]): void;
 
 ## 进程消息
 
-主进程经 `child.postMessage(message, [port])` 发来，`main.ts` 在 `process.parentPort` 的 `message` 事件上收：`event.data` 是消息，`event.ports` 是随消息转移来的 `MessagePortMain`。消息只有两种，都是主进程发给 Host。Host 不经进程消息向主进程发任何东西：它给平台的一切都走[平台连接](../../docs/subsystems/protocol.md#平台连接)，这样 Android 上不需要第二套通道。
+主进程经 `child.postMessage(message, [port])` 发来，`main.ts` 在 `process.parentPort` 的 `message` 事件上收：`event.data` 是消息，`event.ports` 是随消息转移来的 `MessagePortMain`。消息只有两种，都是主进程发给 Host。Host 不经进程消息向主进程发任何东西：它给平台的一切都走[平台连接](../../docs/subsystems/protocol.md#平台连接)，保持平台接口单一清晰。
 
 | 消息 | 随消息转移的端口 | 何时 |
 |---|---|---|
@@ -102,7 +102,7 @@ const { result, mounted } = await assemble(ctx, [...fixed, ...resolveProfile(hos
 ```
 
 - `platform` 与 `rpc` 不在清单里：它们需要入口交来的运行时对象，停用它们没有意义。两者都不导出 `Config`，`apply(ctx, link)` 收到的就是入口给的那个对象本身，里面的函数、Promise 和 `AbortSignal` 原样可用（[组合](../../docs/subsystems/plugins.md#组合)）。用户补丁里写 `host.platform` 或 `host.rpc`，`resolveProfile` 按“`id` 不在清单里”报错。
-- 清单是 8 个条目（[Host 插件的清单](../../profiles/desktop/README.md)），加上固定挂载的两个，装配的结果、失败报告和握手里的 `plugins` 覆盖全部 10 个。
+- 清单是 15 个条目（[Host 插件的清单](../../profiles/desktop/README.md)），加上固定挂载的两个（`platform`、`rpc`），装配的结果、失败报告和握手里的 `plugins` 覆盖全部 17 个。
 - 装配的先后只由各插件的 `inject` 决定。清单的顺序只在[退出](#退出)时有影响。
 - 入口不设任何时限。某个插件的 `apply` 一直不结束时装配一直没有结果（[装配的结果](../../docs/subsystems/plugins.md#装配的结果)），兜底是渲染入口等握手的时限（[`apps/desktop`](../desktop/README.md#渲染入口)）。
 
@@ -226,6 +226,6 @@ const { result, mounted } = await assemble(ctx, [...fixed, ...resolveProfile(hos
 - 清单是静态 `import` 的，增删第一方插件要重新构建（[组合的限制](../../profiles/README.md#限制与后续)）。
 - 入口的收尾和 `rpc` 关闭连接的记录不落盘（[`logger` 的限制](../../plugins/host/logger/README.md#限制与后续)）。
 
-### Android
+### 远程客户端（Android）
 
-Android 上入口要得到同样的三样东西：启动参数、平台连接的传输、GUI 连接的传输。从哪得到取决于 Host 在那里是子进程还是嵌入应用进程，待探针决定；两种情况下 `host.ts` 和 Host 插件都不变，换的只有 `main.ts` 这一层（[Android 提案](../../.agents/notes/proposed/architecture/2026-11-16-android.md)）。
+Android 端改为纯原生 Kotlin 实现，不在手机上运行本入口与 Node Host；手机端通过可选的桌面远程连接器插件，经加密 WebSocket 传输以普通 GUI 连接的方式接入本 Host（[Android 提案](../../.agents/notes/proposed/architecture/2026-11-16-android.md#远程连接桌面-host)）。

@@ -1,7 +1,8 @@
-// The view store of the desktop plugin `composer`: per place, the text, its draft's state, and sending and stopping.
+// The view store of the desktop plugin `composer`: per place, the text, its draft's state, attachments, and sending and stopping.
 
-import type { TurnId } from "@sokami/contracts";
+import type { ResourceId, SessionId, TurnId } from "@sokami/contracts";
 import type { Target } from "@sokami/desktop-sessions";
+import type { QueuedMessage, QueueMode, UserAttachment } from "@sokami/host-sessions/protocol";
 import { defineStore } from "@sokami/store";
 import type { ShownError } from "./errors.ts";
 
@@ -16,6 +17,15 @@ export function placeKey(target: Target): PlaceKey {
 /** Whether two places are the same one. */
 export function samePlace(a: Target | null, b: Target | null): boolean {
   return a === null || b === null ? a === b : placeKey(a) === placeKey(b);
+}
+
+/** Whether two attachment arrays hold the exact same resource IDs in order. */
+export function sameAttachments(a: readonly UserAttachment[], b: readonly UserAttachment[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i]?.resourceId !== b[i]?.resourceId) return false;
+  }
+  return true;
 }
 
 /** What the input area holds for one place. */
@@ -39,8 +49,18 @@ export interface PlaceState {
 
 export interface ComposerViewState {
   readonly places: Readonly<Partial<Record<PlaceKey, PlaceState>>>;
+  /** Staged attachments per place (kept separate from `PlaceState` so text-only draft state stays compact). */
+  readonly attachmentsByPlace: Readonly<Partial<Record<PlaceKey, readonly UserAttachment[]>>>;
+  /** Last attachment list confirmed saved to Host per place. */
+  readonly savedAttachmentsByPlace: Readonly<Partial<Record<PlaceKey, readonly UserAttachment[]>>>;
+  /** Cached thumbnail data URLs keyed by `ResourceId`. */
+  readonly thumbnails: Readonly<Record<string, string>>;
   /** Counts the requests to move the focus into the text area. */
   readonly focusRequests: number;
+  /** Mid-turn submission mode: defaults to `"steer"` (inject at next step boundary). */
+  readonly queueMode: QueueMode;
+  /** Live pending Steer/Queue messages per session mirrored from Host. */
+  readonly queues: Readonly<Partial<Record<SessionId, readonly QueuedMessage[]>>>;
 }
 
 function fresh(target: Target): PlaceState {
@@ -75,7 +95,15 @@ function withPlace(
 /** Creates the store. Every operation returns the same state when nothing changes. */
 export function createComposerViewStore() {
   return defineStore({
-    init: (): ComposerViewState => ({ places: {}, focusRequests: 0 }),
+    init: (): ComposerViewState => ({
+      places: {},
+      attachmentsByPlace: {},
+      savedAttachmentsByPlace: {},
+      thumbnails: {},
+      focusRequests: 0,
+      queueMode: "steer",
+      queues: {},
+    }),
     actions: {
       /** Makes sure the place has an entry. */
       ensure: (state, target: Target) => {
@@ -94,6 +122,62 @@ export function createComposerViewStore() {
       /** A `draft/set` was accepted: the Host has this text now. */
       saved: (state, key: PlaceKey, text: string) =>
         withPlace(state, key, (place) => ({ ...place, saving: false, saved: text })),
+      addAttachment: (state, key: PlaceKey, attachment: UserAttachment) => {
+        const existing = state.attachmentsByPlace[key] ?? [];
+        if (existing.some((item) => item.resourceId === attachment.resourceId)) return state;
+        return {
+          ...state,
+          attachmentsByPlace: { ...state.attachmentsByPlace, [key]: [...existing, attachment] },
+        };
+      },
+      removeAttachment: (state, key: PlaceKey, resourceId: ResourceId) => {
+        const existing = state.attachmentsByPlace[key];
+        if (existing === undefined) return state;
+        const next = existing.filter((item) => item.resourceId !== resourceId);
+        if (next.length === existing.length) return state;
+        if (next.length === 0) {
+          const { [key]: _removed, ...rest } = state.attachmentsByPlace;
+          return { ...state, attachmentsByPlace: rest };
+        }
+        return { ...state, attachmentsByPlace: { ...state.attachmentsByPlace, [key]: next } };
+      },
+      setAttachments: (state, key: PlaceKey, attachments: readonly UserAttachment[]) => {
+        const prev = state.attachmentsByPlace[key] ?? [];
+        if (sameAttachments(prev, attachments)) return state;
+        if (attachments.length === 0) {
+          const { [key]: _removed, ...rest } = state.attachmentsByPlace;
+          return { ...state, attachmentsByPlace: rest };
+        }
+        return { ...state, attachmentsByPlace: { ...state.attachmentsByPlace, [key]: attachments } };
+      },
+      attachmentsLoaded: (state, key: PlaceKey, loaded: readonly UserAttachment[]) => {
+        const current = state.attachmentsByPlace[key] ?? [];
+        const merged: UserAttachment[] = [...loaded];
+        for (const item of current) {
+          if (!merged.some((m) => m.resourceId === item.resourceId)) merged.push(item);
+        }
+        return {
+          ...state,
+          attachmentsByPlace:
+            merged.length === 0 ? state.attachmentsByPlace : { ...state.attachmentsByPlace, [key]: merged },
+          savedAttachmentsByPlace:
+            loaded.length === 0 ? state.savedAttachmentsByPlace : { ...state.savedAttachmentsByPlace, [key]: loaded },
+        };
+      },
+      attachmentsSaved: (state, key: PlaceKey, saved: readonly UserAttachment[]) => {
+        if (!(key in state.places)) return state;
+        const prev = state.savedAttachmentsByPlace[key] ?? [];
+        if (sameAttachments(prev, saved)) return state;
+        if (saved.length === 0) {
+          const { [key]: _removed, ...rest } = state.savedAttachmentsByPlace;
+          return { ...state, savedAttachmentsByPlace: rest };
+        }
+        return { ...state, savedAttachmentsByPlace: { ...state.savedAttachmentsByPlace, [key]: saved } };
+      },
+      setThumbnail: (state, resourceId: ResourceId, dataUrl: string) =>
+        state.thumbnails[resourceId] === dataUrl
+          ? state
+          : { ...state, thumbnails: { ...state.thumbnails, [resourceId]: dataUrl } },
       setSending: (state, key: PlaceKey, sending: boolean) =>
         withPlace(state, key, (place) => (place.sending === sending ? place : { ...place, sending })),
       setStopping: (state, key: PlaceKey, stopping: TurnId | null) =>
@@ -101,31 +185,56 @@ export function createComposerViewStore() {
       setError: (state, key: PlaceKey, error: ShownError | null) =>
         withPlace(state, key, (place) => (sameError(place.error, error) ? place : { ...place, error })),
       /**
-       * The session a "new session" place created takes over what was being sent: the text and the send
+       * The session a "new session" place created takes over what was being sent: the text, attachments, and the send
        * under way. It has no draft to load. The place it came from is left empty.
        */
       adopt: (state, from: PlaceKey, session: Target) => {
         const origin = state.places[from];
         if (origin === undefined) return state;
+        const sessionKey = placeKey(session);
         const adopted: PlaceState = { ...fresh(session), text: origin.text, loaded: true, sending: true };
+        const originAttachments = state.attachmentsByPlace[from];
+        let attachmentsByPlace = state.attachmentsByPlace;
+        if (originAttachments !== undefined && originAttachments.length > 0) {
+          const { [from]: _moved, ...rest } = state.attachmentsByPlace;
+          attachmentsByPlace = { ...rest, [sessionKey]: originAttachments };
+        }
         return {
           ...state,
           places: {
             ...state.places,
             [from]: { ...origin, text: "", sending: false },
-            [placeKey(session)]: adopted,
+            [sessionKey]: adopted,
           },
+          attachmentsByPlace,
         };
       },
-      /** The message was accepted: the text is gone and the send is over. */
-      sent: (state, key: PlaceKey) => withPlace(state, key, (place) => ({ ...place, text: "", sending: false })),
+      /** The message was accepted: the text and staged attachments are gone and the send is over. */
+      sent: (state, key: PlaceKey) => {
+        const next = withPlace(state, key, (place) => ({ ...place, text: "", sending: false }));
+        if (!(key in next.attachmentsByPlace)) return next;
+        const { [key]: _cleared, ...attachmentsByPlace } = next.attachmentsByPlace;
+        return { ...next, attachmentsByPlace };
+      },
       /** Forgets a place whose session or project no longer exists. */
       drop: (state, key: PlaceKey) => {
-        if (!(key in state.places)) return state;
+        if (!(key in state.places) && !(key in state.attachmentsByPlace)) return state;
         const { [key]: _dropped, ...places } = state.places;
-        return { ...state, places };
+        const { [key]: _droppedAtt, ...attachmentsByPlace } = state.attachmentsByPlace;
+        const { [key]: _droppedSavedAtt, ...savedAttachmentsByPlace } = state.savedAttachmentsByPlace;
+        return { ...state, places, attachmentsByPlace, savedAttachmentsByPlace };
       },
       requestFocus: (state) => ({ ...state, focusRequests: state.focusRequests + 1 }),
+      setQueueMode: (state, mode: QueueMode) => (state.queueMode === mode ? state : { ...state, queueMode: mode }),
+      setSessionQueue: (state, sessionId: SessionId, messages: readonly QueuedMessage[]) => ({
+        ...state,
+        queues: { ...state.queues, [sessionId]: messages },
+      }),
+      dropSessionQueue: (state, sessionId: SessionId) => {
+        if (!(sessionId in state.queues)) return state;
+        const { [sessionId]: _removed, ...queues } = state.queues;
+        return { ...state, queues };
+      },
     },
   });
 }

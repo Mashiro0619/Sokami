@@ -31,7 +31,7 @@
 
 - 开发用的 Node 与 Electron 内嵌的 Node 保持同一个版本（Electron 45.3.2 内嵌的是 24.22.2）。Host 运行在内嵌的那一个上，测试和构建跑在开发的这一个上；两者不同时，测试通过不说明应用里也对。实际遇到过两处差别：自带的 SQLite 版本不同；Windows 上删除里面有文件开着的目录，一个成功一个失败（[临时目录的收尾](testing.md#临时目录的收尾)）。
 - 项目不依赖系统 PATH 上的 Node：那里装的版本随本机的其他用途变化。所有项目命令都在[环境脚本](#环境脚本)之后运行，由它选中 `.node-version` 指定的版本。
-- 不需要 Visual Studio 的 C++ 工具链：v0.1 没有原生依赖（SQLite 用 Node 内置的 `node:sqlite`）；v0.3 的 node-pty 用它自带的预编译产物，不在本机编译。
+- 不需要 Visual Studio 的 C++ 工具链：SQLite 用 Node 内置的 `node:sqlite`；阶段 1 引入的 `koffi`、`@silvia-odwyer/photon-node`、`@vscode/ripgrep`、`web-tree-sitter` 及后续阶段 2 的 `node-pty` 均使用自带预编译产物或 WASM，不在本机编译。
 - 其余依赖（TypeScript、Electron、Vite、Biome 等）的版本以 `package.json` 和锁文件为准；选型的理由与探针结果在[工具链版本以联合探针为准](../.agents/notes/implemented/process/2026-11-16-toolchain.md)。
 
 准备 Node：
@@ -326,9 +326,11 @@ v0.1 没有原生依赖，这一条在 v0.3 引入 node-pty 时才会遇到。
   |---|---|---|
   | `@google/genai`、`protobufjs` | `false` | `pi-ai` 带入；`@google/genai` 用于 Google Gemini 原生协议，两者运行时均不需要执行安装脚本 |
   | `electron-winstaller` | `false` | electron-builder 带入，不使用这个打包目标 |
-  | `node-pty`（v0.3 引入时） | `true` | 检查并放置预编译产物；探针里的表态 |
+  | `koffi` | `false` | 自带 Windows x64 预编译 N-API 产物，不需运行本机编译脚本 |
+  | `tree-sitter-bash`、`tree-sitter-powershell` | `false` | 仅加载自带 `.wasm` 语法文件，不需构建原生绑定 |
+  | `node-pty`（阶段 2 引入时） | `true` | 检查并放置预编译产物；探针里的表态 |
 
-- 表里只列带安装脚本的包。装进来的包里带安装脚本的就是上面三个 `false`（2026-11-24 扫过 `node_modules`）。`electron` 45.3.2 没有安装脚本（[见上](#pnpm-install-之后没有-electron-的可执行文件)），`esbuild` 只是 Vite 8 的可选对等依赖，没有被装进来；探针给这两个写的 `true` 什么也不匹配，已经删掉。删掉之后在一份克隆上从头安装，再类型检查、测试、构建、启动、打包，全部通过；对照是再删掉 `protobufjs` 那一条，`pnpm install` 以 `ERR_PNPM_IGNORED_BUILDS` 失败并指出 `protobufjs@7.6.6`。
+- 表里只列带安装脚本的包。`electron` 45.3.2 没有安装脚本（[见上](#pnpm-install-之后没有-electron-的可执行文件)），`esbuild` 只是 Vite 8 的可选对等依赖，没有被装进来。
 
 ### `pnpm-workspace.yaml` 里多出 `minimumReleaseAgeExclude`
 

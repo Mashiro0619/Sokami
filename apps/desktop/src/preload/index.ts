@@ -1,6 +1,6 @@
 // The preload: builds window.sokami from ipcRenderer calls. Forwarding only, no checks and no decisions.
 
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { SokamiBridge } from "../shared/bridge.ts";
 import { BOOT_ARGUMENT, HOST_PORT_CHANNEL, type IpcEvents, type IpcInvoke } from "../shared/ipc.ts";
 
@@ -67,7 +67,13 @@ const bridge: SokamiBridge = {
       onSystemChange: events("sokami:theme:system-changed"),
       remember: (resolved) => invoke("sokami:theme:remember", resolved),
     },
-    dialog: { pickFolder: (options) => invoke("sokami:dialog:pick-folder", options) },
+    dialog: {
+      pickFolder: (options) => invoke("sokami:dialog:pick-folder", options),
+      pickFiles: (options) => invoke("sokami:dialog:pick-files", options),
+    },
+    files: {
+      getPathForFile: (file) => webUtils.getPathForFile(file),
+    },
     shell: {
       openExternal: (url) => invoke("sokami:shell:open-external", url),
       showItemInFolder: (path) => invoke("sokami:shell:show-item-in-folder", path),

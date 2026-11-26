@@ -38,7 +38,9 @@ export type {
   GlobalProxyMode,
   ImportModelsResult,
   Model,
+  ModelContentPart,
   ModelError,
+  ModelImagePart,
   ModelInput,
   ModelMessage,
   ModelPatch,
@@ -50,12 +52,16 @@ export type {
   ModelProviderPatch,
   ModelRequest,
   ModelStreamEvent,
+  ModelTextPart,
+  ModelToolDefinition,
   ModelUsage,
   ProviderProxy,
   ReasoningLevel,
   RemoteModel,
   RemoteModelsResult,
   RetryStrategy,
+  ToolCallBlock,
+  ToolChoice,
 } from "./protocol.ts";
 export { ModelConfigErrorCode, ModelErrorCode, ModelErrorMessage, ModelProviderErrorCode } from "./protocol.ts";
 export {

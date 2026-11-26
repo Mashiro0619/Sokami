@@ -1,7 +1,21 @@
 // Prefixed lowercase ULIDs: branded types, the generator and the single validation entry point.
 
 /** Object kinds that have IDs. */
-export type IdPrefix = "prj" | "ses" | "trn" | "stp" | "itm" | "mpr" | "mdl" | "crd" | "res";
+export type IdPrefix =
+  | "prj"
+  | "ses"
+  | "trn"
+  | "stp"
+  | "itm"
+  | "mpr"
+  | "mdl"
+  | "crd"
+  | "res"
+  | "apr"
+  | "prl"
+  | "que"
+  | "job"
+  | "clr";
 
 /** `<prefix>_<26 lowercase ULID chars>`, branded so one kind of ID cannot be passed as another. */
 export type Id<P extends IdPrefix> = string & { readonly __id: P };
@@ -15,6 +29,11 @@ export type ModelProviderId = Id<"mpr">;
 export type ModelId = Id<"mdl">;
 export type CredentialId = Id<"crd">;
 export type ResourceId = Id<"res">;
+export type ApprovalId = Id<"apr">;
+export type PermissionRuleId = Id<"prl">;
+export type QueuedMessageId = Id<"que">;
+export type BackgroundJobId = Id<"job">;
+export type ClarificationId = Id<"clr">;
 
 // Crockford Base32, lowercase: no i, l, o, u.
 const ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz";
@@ -60,13 +79,15 @@ export function isId<P extends IdPrefix>(prefix: P, value: unknown): value is Id
 function incrementRandom(): void {
   let index = RANDOM_DIGITS - 1;
   while (index >= 0 && lastRandom[index] === 31) {
-    lastRandom[index] = 0;
     index--;
   }
   if (index < 0) {
     throw new Error("ID space exhausted within one millisecond");
   }
   lastRandom[index] = (lastRandom[index] ?? 0) + 1;
+  for (let i = index + 1; i < RANDOM_DIGITS; i++) {
+    lastRandom[i] = 0;
+  }
 }
 
 function encodeTime(time: number): string {

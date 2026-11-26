@@ -91,12 +91,18 @@ export function failureNotice(item: AssistantMessageItem): FailureNotice | null 
 const TURN = {
   notLast: "turn.not_last",
   notEnded: "turn.not_ended",
+  notForkable: "turn.not_forkable",
+  notRetryable: "turn.not_retryable",
   alreadyRunning: "turn.already_running",
   modelUnavailable: "turn.model_unavailable",
   protocolUnsupported: "turn.protocol_unsupported",
   reasoningUnsupported: "turn.reasoning_unsupported",
 } as const satisfies Record<string, TurnErrorCode>;
-const SESSION_NOT_FOUND: SessionErrorCode = "session.not_found";
+const SESSION = {
+  notFound: "session.not_found",
+  compactionRunning: "session.compaction_running",
+} as const satisfies Record<string, SessionErrorCode>;
+const SESSION_NOT_FOUND: SessionErrorCode = SESSION.notFound;
 const PROJECT = {
   pathNotFound: "project.path_not_found",
   pathNotDirectory: "project.path_not_directory",
@@ -125,6 +131,10 @@ export function retryError(error: unknown): ShownError {
       return { message: "conversation.retry.alreadyRunning", details: null };
     case TURN.notLast:
       return { message: "conversation.retry.notLast", details: null };
+    case TURN.notRetryable:
+      return { message: "conversation.retry.notRetryable", details: null };
+    case SESSION.compactionRunning:
+      return { message: "conversation.retry.compactionRunning", details: null };
     case SESSION_NOT_FOUND:
       return { message: "conversation.retry.sessionNotFound", details: null };
     default:
@@ -137,6 +147,8 @@ export function forkError(error: unknown): ShownError {
   switch (businessCode(error)) {
     case TURN.notEnded:
       return { message: "conversation.fork.notEnded", details: null };
+    case TURN.notForkable:
+      return { message: "conversation.fork.notForkable", details: null };
     case SESSION_NOT_FOUND:
       return { message: "conversation.fork.sessionNotFound", details: null };
     default:

@@ -3,7 +3,7 @@
 
 import type { TurnId } from "@sokami/contracts";
 import type { TurnView } from "@sokami/desktop-sessions";
-import type { TurnStatus } from "@sokami/host-sessions/protocol";
+import type { CompactionEntry, TurnStatus } from "@sokami/host-sessions/protocol";
 import {
   MessageScrollerButton,
   MessageScrollerContent,
@@ -14,6 +14,7 @@ import {
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { forkBoundary, turnEntries } from "../turn-view.ts";
 import type { ScrollState } from "../view-store.ts";
+import { CompactionMarker } from "./compaction-marker.tsx";
 import { ForkBoundary } from "./fork-boundary.tsx";
 import { ReplacedTurns, Turn, type TurnContext } from "./turn.tsx";
 
@@ -28,6 +29,8 @@ const ANNOUNCEMENT = {
 
 export interface TranscriptProps extends TurnContext {
   turns: readonly TurnView[];
+  /** Compaction checkpoints rendered as collapsible timeline Markers. */
+  compactions?: readonly CompactionEntry[];
   /** The turns whose row of retried turns is expanded. */
   supersededOpen: readonly TurnId[];
   /** Where the session was scrolled to when it was left; `null` when it is opened for the first time. */
@@ -46,8 +49,17 @@ export interface TranscriptProps extends TurnContext {
 
 /** Mounted for one session: leaving it and coming back is a new mount that starts from `savedScroll`. */
 export function Transcript(props: TranscriptProps) {
-  const { turns, supersededOpen, savedScroll, origin, onSupersededOpenChange, onLeave, onOpenOrigin, ...context } =
-    props;
+  const {
+    turns,
+    compactions = [],
+    supersededOpen,
+    savedScroll,
+    origin,
+    onSupersededOpenChange,
+    onLeave,
+    onOpenOrigin,
+    ...context
+  } = props;
   const { t } = context;
   const scroller = useMessageScroller();
   const viewport = useRef<HTMLDivElement>(null);
@@ -126,6 +138,11 @@ export function Transcript(props: TranscriptProps) {
         }}
       >
         <MessageScrollerContent className="mx-auto w-full max-w-[808px] px-6 pt-2 pb-6">
+          {compactions
+            .filter((c) => c.afterTurnId === null)
+            .map((c) => (
+              <CompactionMarker key={c.id} compaction={c} t={t} />
+            ))}
           {entries.map(({ turn, replaced, last }, index) => (
             <Fragment key={turn.id}>
               {index === boundary ? boundaryRow : null}
@@ -140,6 +157,11 @@ export function Transcript(props: TranscriptProps) {
                 )}
                 <Turn {...turnContext} turn={turn} last={last} />
               </MessageScrollerItem>
+              {compactions
+                .filter((c) => c.afterTurnId === turn.id || replaced.some((r) => r.id === c.afterTurnId))
+                .map((c) => (
+                  <CompactionMarker key={c.id} compaction={c} t={t} />
+                ))}
             </Fragment>
           ))}
           {boundary === entries.length ? boundaryRow : null}

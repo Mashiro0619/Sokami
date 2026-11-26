@@ -1,26 +1,87 @@
-// Desktop plugin `composer`: the input area — writing, sending, stopping and keeping drafts.
+// Desktop plugin `composer`: the input area — writing, attachments, `@` mentions, sending, stopping and keeping drafts.
 
 import type { Context } from "@deepseek-ai/cordis";
-import type { SessionId } from "@sokami/contracts";
+import type { ResourceId, SessionId } from "@sokami/contracts";
+// Type only: brings in `ctx.native`, `reference/*`, and `resource/*` contracts.
+import type {} from "@sokami/desktop-native";
 import type { Target } from "@sokami/desktop-sessions";
+import type {} from "@sokami/host-references/protocol";
+import type { ResourceMeta } from "@sokami/host-resources/protocol";
+import type { UserAttachment } from "@sokami/host-sessions/protocol";
+import { toast } from "@sokami/ui-desktop/components/sonner";
 import { z } from "zod";
 import type {} from "./commands.ts";
 import { Composer } from "./components/composer.tsx";
 import { ComposerSettingsSection } from "./components/composer-settings.tsx";
+import type { MentionCandidate } from "./components/mention-popover.tsx";
 import { createDrafts } from "./draft.ts";
 import type { ComposerInjected, ComposerSettingsInjected } from "./entries.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { createComposerFlow } from "./send.ts";
-import { SEND_KEY_SETTING, sendKeySchema } from "./settings.ts";
+import {
+  DEFAULT_LARGE_PASTE_CHARS,
+  DEFAULT_LARGE_PASTE_LINES,
+  LARGE_PASTE_CHARS_SETTING,
+  LARGE_PASTE_LINES_SETTING,
+  largePasteCharsSchema,
+  largePasteLinesSchema,
+  SEND_KEY_SETTING,
+  sendKeySchema,
+} from "./settings.ts";
 import { COMPOSER_CHILDREN } from "./slots.ts";
-import { createComposerViewStore } from "./view-store.ts";
+import { createComposerViewStore, placeKey } from "./view-store.ts";
 
 export type { ComposerControlProps, ComposerHeaderProps, ComposerNoticeProps } from "./slots.ts";
 
 export const name = "composer";
-export const inject = ["host", "sessions", "models", "shell", "settings", "slots", "commands", "i18n"];
+export const inject = ["host", "sessions", "models", "shell", "native", "settings", "slots", "commands", "i18n"];
 
 export const Config = z.strictObject({});
+
+/** Maximum pasted-text payload kept inline inside `UserAttachment` (32 KiB; larger spills to disk-only resource). */
+const INLINE_PASTE_MAX_BYTES = 32 * 1024;
+/** Maximum attachments per message (mirrors Host `turnStartSchema` / `draftSetSchema`). */
+const MAX_ATTACHMENTS_PER_PLACE = 20;
+/** Maximum single attachment byte size (25 MiB — checked BEFORE reading into renderer memory). */
+const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+/** Only formats decoded by Host image pipeline and supported by LLM vision APIs (.bmp/.svg stay `"file"`). */
+const SUPPORTED_IMAGE_MIME = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)$/i;
+
+function bytesToBase64(bytes: Uint8Array): string {
+  const chunks: string[] = [];
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    chunks.push(String.fromCharCode(...bytes.subarray(i, i + step)));
+  }
+  return btoa(chunks.join(""));
+}
+
+function isImagePathOrMime(name: string, mimeType?: string): boolean {
+  if (mimeType !== undefined && mimeType !== "") {
+    return SUPPORTED_IMAGE_MIME.has(mimeType.toLowerCase());
+  }
+  return IMAGE_EXT_RE.test(name);
+}
+
+function toAttachment(
+  resource: ResourceMeta,
+  kind: "image" | "paste" | "file",
+  extra?: { inlineText?: string; lineCount?: number; charCount?: number },
+): UserAttachment {
+  return {
+    resourceId: resource.id,
+    kind,
+    filename: resource.filename,
+    mimeType: resource.mimeType,
+    sizeBytes: resource.sizeBytes,
+    ...(resource.width !== null ? { width: resource.width } : {}),
+    ...(resource.height !== null ? { height: resource.height } : {}),
+    ...(extra?.inlineText !== undefined ? { inlineText: extra.inlineText } : {}),
+    ...(extra?.lineCount !== undefined ? { lineCount: extra.lineCount } : {}),
+    ...(extra?.charCount !== undefined ? { charCount: extra.charCount } : {}),
+  };
+}
 
 /** Creates the view store and the flows, follows the current place, and registers the commands and the input area. */
 export function apply(ctx: Context, _config: z.output<typeof Config>): void {
@@ -29,19 +90,54 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const sessions = ctx.sessions;
   const models = ctx.models;
   const shell = ctx.shell;
+  const native = ctx.native;
   const settings = ctx.settings;
-  ctx.i18n.register("zh-CN", zhCN);
+  const i18n = ctx.i18n;
+  i18n.register("zh-CN", zhCN);
 
   settings.define(SEND_KEY_SETTING, { schema: sendKeySchema, default: "enter" });
+  settings.define(LARGE_PASTE_CHARS_SETTING, {
+    schema: largePasteCharsSchema,
+    default: DEFAULT_LARGE_PASTE_CHARS,
+  });
+  settings.define(LARGE_PASTE_LINES_SETTING, {
+    schema: largePasteLinesSchema,
+    default: DEFAULT_LARGE_PASTE_LINES,
+  });
   const sendKey = settings.source(SEND_KEY_SETTING);
+  const largePasteChars = settings.source(LARGE_PASTE_CHARS_SETTING);
+  const largePasteLines = settings.source(LARGE_PASTE_LINES_SETTING);
 
   const store = createComposerViewStore();
+  const loadingThumbs = new Set<ResourceId>();
+
+  const hydrateThumbnail = (resourceId: ResourceId): void => {
+    if (store.getSnapshot().thumbnails[resourceId] !== undefined || loadingThumbs.has(resourceId)) return;
+    loadingThumbs.add(resourceId);
+    void host
+      .request("resource/readImageDataUrl", { resourceId, maxDimension: 160 })
+      .then((res) => {
+        store.actions.setThumbnail(resourceId, res.dataUrl);
+      })
+      .catch(() => {
+        // Ignored if resource vanished or connection closed.
+      })
+      .finally(() => {
+        loadingThumbs.delete(resourceId);
+      });
+  };
+
   const drafts = createDrafts({
     request: (method, params) => host.request(method, params),
     store,
     setTimeout: (callback, ms) => setTimeout(callback, ms),
     clearTimeout: (timer) => clearTimeout(timer),
     logWarn: (message, fields) => logger.warn(message, fields),
+    onDraftAttachmentsLoaded: (attachments) => {
+      for (const att of attachments) {
+        if (att.kind === "image") hydrateThumbnail(att.resourceId);
+      }
+    },
   });
   const flow = createComposerFlow({
     request: (method, params) => host.request(method, params),
@@ -56,6 +152,195 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     defaultSelection: () => models.defaultSelection(),
   });
 
+  const canModifyAttachments = (target: Target): boolean => {
+    if (host.connection.getSnapshot().state !== "connected") return false;
+    const snap = store.getSnapshot();
+    const key = placeKey(target);
+    if (snap.places[key]?.sending === true) return false;
+    return true;
+  };
+
+  const remainingCapacity = (target: Target): number => {
+    const count = store.getSnapshot().attachmentsByPlace[placeKey(target)]?.length ?? 0;
+    return Math.max(0, MAX_ATTACHMENTS_PER_PLACE - count);
+  };
+
+  const attachStaged = (target: Target, att: UserAttachment): void => {
+    const key = placeKey(target);
+    store.actions.ensure(target);
+    store.actions.addAttachment(key, att);
+    if (att.kind === "image") hydrateThumbnail(att.resourceId);
+    drafts.save(target);
+  };
+
+  const onAttachFiles = async (target: Target, files: readonly File[]): Promise<void> => {
+    if (!canModifyAttachments(target)) return;
+    const sessionId = target.kind === "session" ? target.sessionId : null;
+    for (const file of files) {
+      if (remainingCapacity(target) <= 0) {
+        toast(i18n.t("composer.attach.maxReached", { max: MAX_ATTACHMENTS_PER_PLACE }));
+        break;
+      }
+      if (file.size > MAX_ATTACHMENT_BYTES) {
+        toast(i18n.t("composer.attach.fileTooLarge", { name: file.name || "file" }));
+        continue;
+      }
+      const isImage = isImagePathOrMime(file.name, file.type);
+      const kind = isImage ? "image" : "file";
+      try {
+        const diskPath = native.files.getPathForFile(file);
+        if (diskPath !== "") {
+          const { resource } = await host.request("resource/stageFile", { filePath: diskPath, kind, sessionId });
+          attachStaged(target, toAttachment(resource, kind));
+          continue;
+        }
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const dataBase64 = bytesToBase64(bytes);
+        const mimeType = file.type || (isImage ? "image/png" : "application/octet-stream");
+        const { resource } = await host.request("resource/stageUpload", {
+          dataBase64,
+          kind,
+          mimeType,
+          filename: file.name || (isImage ? "clipboard.png" : "attachment"),
+          sessionId,
+        });
+        attachStaged(target, toAttachment(resource, kind));
+      } catch (error) {
+        logger.warn("failed to attach file", { name: file.name, error });
+        toast(i18n.t("composer.attach.uploadFailed", { name: file.name || "file" }));
+      }
+    }
+  };
+
+  const onPickFiles = async (target: Target): Promise<void> => {
+    if (!canModifyAttachments(target)) return;
+    if (remainingCapacity(target) <= 0) {
+      toast(i18n.t("composer.attach.maxReached", { max: MAX_ATTACHMENTS_PER_PLACE }));
+      return;
+    }
+    let paths: string[];
+    try {
+      paths = await native.dialog.pickFiles({ title: i18n.t("composer.attach.pickTitle"), multiple: true });
+    } catch (error) {
+      logger.warn("file picker failed", { error });
+      return;
+    }
+    const sessionId = target.kind === "session" ? target.sessionId : null;
+    for (const filePath of paths) {
+      if (remainingCapacity(target) <= 0) {
+        toast(i18n.t("composer.attach.maxReached", { max: MAX_ATTACHMENTS_PER_PLACE }));
+        break;
+      }
+      const namePart = filePath.split(/[/\\]/).pop() ?? filePath;
+      const kind = isImagePathOrMime(namePart) ? "image" : "file";
+      try {
+        const { resource } = await host.request("resource/stageFile", { filePath, kind, sessionId });
+        attachStaged(target, toAttachment(resource, kind));
+      } catch (error) {
+        logger.warn("failed to stage picked file", { filePath, error });
+        toast(i18n.t("composer.attach.uploadFailed", { name: namePart }));
+      }
+    }
+  };
+
+  const onPasteLargeText = async (target: Target, text: string): Promise<void> => {
+    if (!canModifyAttachments(target)) return;
+    if (remainingCapacity(target) <= 0) {
+      toast(i18n.t("composer.attach.maxReached", { max: MAX_ATTACHMENTS_PER_PLACE }));
+      return;
+    }
+    const sessionId = target.kind === "session" ? target.sessionId : null;
+    const bytes = new TextEncoder().encode(text);
+    if (bytes.byteLength > MAX_ATTACHMENT_BYTES) {
+      toast(i18n.t("composer.attach.fileTooLarge", { name: "paste.txt" }));
+      return;
+    }
+    const lineCount = text.split(/\r?\n/).length;
+    const charCount = text.length;
+    try {
+      const { resource } = await host.request("resource/stageUpload", {
+        dataBase64: bytesToBase64(bytes),
+        kind: "paste",
+        mimeType: "text/plain",
+        filename: "paste.txt",
+        sessionId,
+        meta: { lineCount, charCount },
+      });
+      attachStaged(
+        target,
+        toAttachment(resource, "paste", {
+          ...(bytes.byteLength <= INLINE_PASTE_MAX_BYTES ? { inlineText: text } : {}),
+          lineCount,
+          charCount,
+        }),
+      );
+    } catch (error) {
+      logger.warn("failed to stage large paste", { error });
+      toast(i18n.t("composer.attach.uploadFailed", { name: "paste.txt" }));
+    }
+  };
+
+  const onRemoveAttachment = (target: Target, resourceId: ResourceId): void => {
+    store.actions.removeAttachment(placeKey(target), resourceId);
+    drafts.save(target);
+  };
+
+  const onReadResourceText = (resourceId: ResourceId): Promise<string | null> =>
+    host.request("resource/readText", { resourceId, maxBytes: 128 * 1024 }).then(
+      (res) => res.text,
+      () => null,
+    );
+
+  const onQueryMentions = async ({
+    target,
+    query,
+    dirPrefix,
+  }: {
+    target: Target;
+    query: string;
+    dirPrefix?: string;
+  }): Promise<MentionCandidate[]> => {
+    if (host.connection.getSnapshot().state !== "connected") return [];
+    const projectId =
+      target.kind === "new"
+        ? target.projectId
+        : (sessions.list().find((s) => s.id === target.sessionId)?.projectId ?? null);
+    const currentSessionId = target.kind === "session" ? target.sessionId : null;
+
+    const filesPromise =
+      projectId !== null
+        ? host.request("reference/listFiles", {
+            projectId,
+            query,
+            ...(dirPrefix === undefined ? {} : { dirPrefix }),
+            limit: 20,
+          })
+        : Promise.resolve({ entries: [], truncated: false });
+
+    const sessionsPromise =
+      dirPrefix === undefined
+        ? host.request("reference/listSessions", {
+            query,
+            ...(currentSessionId === null ? {} : { excludeSessionId: currentSessionId }),
+            limit: 6,
+          })
+        : Promise.resolve({ sessions: [] });
+
+    const [filesRes, sessionsRes] = await Promise.allSettled([filesPromise, sessionsPromise]);
+    const candidates: MentionCandidate[] = [];
+    if (filesRes.status === "fulfilled") {
+      for (const entry of filesRes.value.entries) {
+        candidates.push(entry.kind === "dir" ? { kind: "dir", entry } : { kind: "file", entry });
+      }
+    }
+    if (sessionsRes.status === "fulfilled") {
+      for (const entry of sessionsRes.value.sessions) {
+        candidates.push({ kind: "session", entry });
+      }
+    }
+    return candidates;
+  };
+
   // The place the input area is at follows `ctx.sessions`: its draft is read on entering, saved on leaving.
   let place: Target | null = null;
   const follow = (): void => {
@@ -67,13 +352,25 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   follow();
   ctx.effect(() => sessions.currentSource.subscribe(follow));
   // Connected, at first and again: unsaved drafts are sent, and a draft that could not be read is read.
-  host.onConnected(() => drafts.connected(place));
-  // A deleted session takes its draft with it.
+  host.onConnected(() => {
+    drafts.connected(place);
+    if (place?.kind === "session") void flow.refreshQueue(place.sessionId);
+  });
+  // Live Steer/Queue updates from Host.
+  host.onNotification("session/queueUpdated", ({ sessionId, messages }) => {
+    store.actions.setSessionQueue(sessionId, messages);
+  });
+  // A deleted session takes its draft and queue mirror with it.
   ctx.effect(() => {
     let known = new Set<SessionId>(sessions.list().map((session) => session.id));
     return sessions.listSource.subscribe(() => {
       const now = new Set<SessionId>(sessions.list().map((session) => session.id));
-      for (const id of known) if (!now.has(id)) drafts.sessionRemoved(id);
+      for (const id of known) {
+        if (!now.has(id)) {
+          drafts.sessionRemoved(id);
+          store.actions.dropSessionQueue(id);
+        }
+      }
       known = now;
     });
   });
@@ -133,12 +430,25 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           selection: (target) => models.selectionSource(target),
           stopCommand,
           sendKey,
+          largePasteChars,
+          largePasteLines,
         },
         onChange: (target, text, composing) => drafts.change(target, text, composing),
         onBlur: (target) => drafts.save(target),
         onSend: () => void ctx.commands.run("composer.send"),
+        onEnqueue: (mode) => void flow.enqueue(mode),
+        onSetQueueMode: (mode) => flow.setQueueMode(mode),
+        onUpdateQueued: (sessionId, messageId, text) => void flow.updateQueued(sessionId, messageId, text),
+        onRemoveQueued: (sessionId, messageId) => void flow.removeQueued(sessionId, messageId),
+        onPromoteQueued: (sessionId, messageId, mode) => void flow.promoteQueued(sessionId, messageId, mode),
         onStop: () => void ctx.commands.run("composer.stop"),
         onDismissError: flow.dismissError,
+        onAttachFiles,
+        onPickFiles,
+        onPasteLargeText,
+        onRemoveAttachment,
+        onReadResourceText,
+        onQueryMentions,
       }),
     },
     Composer,

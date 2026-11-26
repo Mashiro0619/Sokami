@@ -13,7 +13,7 @@ Sokami 作为个人借助 AI 全力打造的开源 Agent Harness，自 2026-11-2
 | **阶段 2** | 改动审查、可反悔回滚与完整工作台 | 每轮改动卡片完整捕获文件工具与命令行修改（DSH 双轨 Git 私有快照 + 自动降级）；PR 式并排/行内 Diff 审查并留行内批注一键发 AI 改；无冲突一键撤销、冲突二次确认「仍然撤销」且覆写前自动快照可 Redo；右侧按项目分组的工作台：带 Git 色标文件树 + CodeMirror 6 轻编辑（一键跳外部 IDE）、真实 PTY 多标签终端与后台持久进程、完整 Git 收口（按文件/块暂存丢弃、AI 写 commit、提交、分支、拉取推送、Worktree 视图）、代码诊断闭环（LSP/静态检查反馈） | 不离开应用走通“交办 → 审查批注 → 终端运行后台服务 → 诊断闭环 → Git 暂存提交”；shell 改动与可反悔回滚在 Windows 真仓库跑通；后台开发服务器跨轮次存活并可控 |
 | **阶段 3** | 生态、异步多 Agent、透明记忆与效率套件 | 兼容主流目录（`.agents/skills`、`.claude/skills`、`.codex/skills`）的 Skills 与输入框 `/` 斜杠菜单；现代 MCP（Stdio/HTTP、Tools/Resources/Prompts/OAuth/热重载、`.mcp.json` 信任确认、细粒度开关与按需加载）+ 可开关内置 `web_fetch`；生命周期钩子（Hooks）；异步并行子 Agent（可独立配模型、侧栏折叠、点进观察与直接插话）+ 原生 Git Worktree 隔离；全局/项目分层 Markdown 透明记忆（索引常驻、按需读、可选后台提炼防复生）+ 全量 SQLite FTS5 检索（含工具输出与模型查历史）；全局命令面板（`Ctrl+K`）、多会话并发总览与分屏、系统通知/提示音、会话归档置顶标签与导出 Markdown | 真实 Skills 与 MCP 跑通且工具列表不撑爆上下文；Hooks 在真实改动后自动触发；多子 Agent 在独立 Worktree 并行编码并审查合并；记忆删除后不复生、工具报错可被 FTS5 检索到 |
 | **阶段 4** | 外部插件与桌面分发 | 通过本地目录直挂、npm 或 Git 仓库安装外部插件（支持标准依赖、权限明示、安全模式防崩溃、重启生效）；Windows 安装包安装/升级/卸载（默认保留数据可选清空）、GitHub Releases 自动检查+手动安装更新、有后台任务关窗可留系统托盘、开源许可证清单 | 在干净 Windows 环境走通安装、升级、卸载与数据保留；真实外部插件的安装、停用、卸载和安全模式恢复走通 |
-| **阶段 5** | 外部 Agent（ACP）与 Android 双向端 | 经独立外部插件（ACP 协议）接入本机 Codex / Claude Code 等外部 Agent 并支持同会话换手；Android 端实现“连接电脑端 Sokami Host 远程操控（优先）+ Eta 风格手机本机独立运行与免 Root 系统能力” | 外部 Agent 插件不影响原生 Harness 架构独立运行与换手；Android 远程连电脑操控走通，本机 Host 与系统能力经 arm64 真机探针验证后落地 |
+| **阶段 5** | 外部 Agent（ACP）与 Android 纯原生双向端 | 经独立外部插件（ACP 协议）接入本机 Codex / Claude Code 等外部 Agent 并支持同会话换手；Android 端采用纯原生 Kotlin + Jetpack Compose，内置“手机本机独立运行（文件整理与免 Root 系统能力）+ 远程连接电脑端桌面 Host 操控”双后端 | 外部 Agent 插件不影响原生 Harness 架构独立运行与换手；Android 纯原生本机引擎（含文件整理、系统权限、后台前台服务）与远程连电脑操控均在 arm64 真机验证通过 |
 
 ## 历史版本记录
 
@@ -35,9 +35,9 @@ v0.1.0 排在最前面的理由见[第一个版本先做对话闭环](../../.age
 | 阶段 | 能力 | 现有提案 / 设计入口 |
 |---|---|---|
 | 阶段 0 | 蓝图与永久原则、交互与运行时细则、前端改版与存储/模型层增强 | [Harness 长期蓝图与工程原则](../../.agents/notes/implemented/product/2026-11-25-harness-blueprint-and-principles.md)、[Harness 交互与运行时细则](../../.agents/notes/implemented/product/2026-11-25-harness-ux-and-runtime-details.md)、[`~/.sokami` 默认数据目录与自定义路径方案](../../.agents/notes/implemented/architecture/2026-11-25-sokami-home-and-custom-data-dir.md) |
-| 阶段 1 | 工具、Agent 循环、Steer 与队列 | [工具与 Agent 循环](../../.agents/notes/proposed/feature/2026-11-16-tools-and-agent-loop.md)（开工时按蓝图升级） |
-| 阶段 1 | 5 档模式、语法级命令解析与自动审查 | [确认与权限](../../.agents/notes/proposed/feature/2026-11-16-approvals-and-permissions.md)（开工时按 5 档模式重写） |
-| 阶段 1 | 项目规则、三层自定义提示词、透视器、压缩、附件与 `@` 引用 | [上下文与压缩](../../.agents/notes/proposed/feature/2026-11-16-context-and-compaction.md)（开工时合并自定义提示词与附件/`@` 引用） |
+| 阶段 1 | 工具、Agent 循环、Steer 与队列 | 已落地，现行契约见 [`tools`](../../plugins/host/tools/README.md)、[`tool-files`](../../plugins/host/tool-files/README.md)、[`tool-shell`](../../plugins/host/tool-shell/README.md)、[`sessions`](../../plugins/host/sessions/README.md) 与 [架构地图](../architecture.md) |
+| 阶段 1 | 5 档模式、语法级命令解析与自动审查 | 已落地，现行契约见 [Host `permissions`](../../plugins/host/permissions/README.md) 与 [桌面 `permissions`](../../plugins/desktop/permissions/README.md) |
+| 阶段 1 | 项目规则、三层自定义提示词、透视器、压缩、附件与 `@` 引用 | 已落地，现行契约见 [`prompts`](../../plugins/host/prompts/README.md)、[`resources`](../../plugins/host/resources/README.md)、[`references`](../../plugins/host/references/README.md) 与 [桌面 `context`](../../plugins/desktop/context/README.md) |
 | 阶段 2 | DSH 双轨改动追踪、PR 批注 Diff、可反悔撤销、工作台与 LSP 闭环 | [工作台与改动审查](../../.agents/notes/proposed/feature/2026-11-16-workbench-and-change-review.md)（开工时按 DSH 双轨与完整工作台升级） |
 | 阶段 3 | Skills 与 `/` 菜单、现代 MCP 与 `web_fetch`、Hooks | [Skills](../../.agents/notes/proposed/feature/2026-11-16-skills.md)、[MCP](../../.agents/notes/proposed/feature/2026-11-16-mcp.md)（开工时按蓝图升级并补 Hooks 设计） |
 | 阶段 3 | 异步多 Agent 与 Worktree、透明 Markdown 记忆与全量 FTS5 搜索 | [子 Agent](../../.agents/notes/proposed/feature/2026-11-16-subagents.md)、[记忆与搜索](../../.agents/notes/proposed/feature/2026-11-16-memory-and-search.md)（开工时按异步协作与透明记忆升级） |

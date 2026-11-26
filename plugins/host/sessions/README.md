@@ -4,7 +4,7 @@
 
 依赖的服务：`storage`、`rpc`、`projects`、`models`。
 
-会话、轮次、条目的模型，会话事件的类型与不变量，发送、停止、重试、分叉、退出与重开的语义都在[会话](../../../docs/subsystems/sessions.md)，本页不重复。本页是这些语义落到这个插件上的契约：服务与 RPC 方法的签名、参数的限制、错误码、通知的载荷与先后、表结构、配置和提示词模板。v0.1 只有对话，没有工具。
+会话、轮次、条目的模型，会话事件的类型与不变量，发送、停止、重试、分叉、退出与重开的语义都在[会话](../../../docs/subsystems/sessions.md)，本页不重复。本页是这些语义落到这个插件上的契约：服务与 RPC 方法的签名、参数的限制、错误码、通知的载荷与先后、表结构、配置和提示词模板。
 
 ## 服务
 
@@ -588,4 +588,4 @@ You write titles for conversations in Sokami, a desktop AI assistant app. The us
 
 ### v0.2 起
 
-v0.2 加入工具与 Agent 循环：一个轮次有多个步骤，消息可以排队，项目规则与环境信息作为上下文消息进入历史，工具说明经工具声明进入请求，历史超出容量时压缩。届时新增事件类型和新版本的提示词模板。原则见[会话的 v0.2 一节](../../../docs/subsystems/sessions.md#v02-起)，设计在[工具与 Agent 循环](../../../.agents/notes/proposed/feature/2026-11-16-tools-and-agent-loop.md)、[上下文与压缩](../../../.agents/notes/proposed/feature/2026-11-16-context-and-compaction.md)、[子 Agent](../../../.agents/notes/proposed/feature/2026-11-16-subagents.md)和[确认与权限](../../../.agents/notes/proposed/feature/2026-11-16-approvals-and-permissions.md)。
+阶段 1（Slice 1A–1E）已落地多步 Agent 循环、工具批次调度（8 路并行只读 + 独占写入栅栏 + 批次后置事件缓冲）、运行期 Steer / Queue（含附件与 `@session` 冻结）、上下文检查器与自动/手动双轨压缩（`prefix_replay` + `serialized_transcript`）、权限/审批/澄清审计事件落盘（`permission.mode_changed`、`approval.requested`/`resolved`、`clarification.requested`/`resolved`、`step.started.permissionMode`）、附件草稿持久化（`0004-draft-attachments`）及防越界重试/分叉保护（`turn.not_retryable`、`turn.not_forkable`、`session.compaction_empty`、`session.compaction_running`）。精确协议契约以 [`src/protocol.ts`](src/protocol.ts) 与 [`src/events.ts`](src/events.ts) 为准；子 Agent 等后续能力见[会话的 v0.2 一节](../../../docs/subsystems/sessions.md#v02-起)与[路线图](../../../docs/product/roadmap.md#能力推进路线)。

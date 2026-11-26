@@ -1,6 +1,6 @@
 # @sokami/host-platform
 
-平台连接在 Host 一侧的一端。平台是承载 Host 的应用：桌面上是 Electron 主进程，Android 上是 Kotlin 应用。Host 自己做不了、又不需要窗口的事经它交给平台：凭据的加解密、报告启动失败；平台要求 Host 退出时也从这里进来。它提供 `ctx.platform`。
+平台连接在 Host 一侧的一端。平台是承载 Host 的桌面宿主应用（Electron 主进程）。Host 自己做不了、又不需要窗口的事经它交给平台：凭据的加解密、报告启动失败；平台要求 Host 退出时也从这里进来。它提供 `ctx.platform`。
 
 - 依赖的服务：无。
 - 使用者：[`storage`](../storage/README.md)、[`logger`](../logger/README.md)、[`credentials`](../credentials/README.md)（目录的路径）；`credentials`（加解密）。
@@ -137,4 +137,4 @@ export interface PlatformLink {
 
 - 平台一侧是无状态的：不缓存明文，不保存密文。密文文件归 [`credentials`](../credentials/README.md)。
 - 桌面上 `decryptStringAsync` 返回的 `shouldReEncrypt` 在什么情况下为真，Electron 的文档只说“密钥已经轮换或有了新的密钥”。重新加密的做法在 `credentials`，这条路径在真机上很难触发，实现时用假的平台测试它。
-- Android 上平台是 Kotlin 应用，实现同一组消息，Host 这一侧的代码不变。提案里它还经平台连接把手机的系统能力提供给 Host（`platform/tool/*`），那组消息在探针通过之后才写进本页（[Android 提案](../../../.agents/notes/proposed/architecture/2026-11-16-android.md#设备工具)）。
+- Android 端改为纯原生 Kotlin 应用（不运行 Node Host），不使用本平台连接（[Android 提案](../../../.agents/notes/proposed/architecture/2026-11-16-android.md)）。

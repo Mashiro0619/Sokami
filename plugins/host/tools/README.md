@@ -1,0 +1,11 @@
+# @sokami/host-tools
+
+Host 工具注册表、统一执行管线、输出截断落盘与 Windows 路径安全守卫。提供 `ctx.tools`。
+
+- 依赖的服务：`resources`（可选，用于将超长工具输出自动落盘为 `res_` 资源）。
+- 提供的服务：`ctx.tools`（[`ToolService`](src/service.ts)）。
+- 共享路径守卫（[`path-guard.ts`](src/path-guard.ts)）：
+  - 拒绝 NUL 字节、Windows 驱动器相对路径（`\foo`、`C:foo`）、Win32 设备路径（`\\.\`、`\\?\GLOBALROOT`、`\\?\Volume{...}`）、NTFS ADS 冒号（`:`）、保留设备名（`CON`/`PRN`/`AUX`/`NUL`/`COM0-9`/`LPT0-9`）、末尾点/空格及默认 UNC 路径。
+  - 双重校验词法路径与 `realpathSync.native`（含 Windows 8.3 短文件名 `(dev, ino)` 兜底、缺失目录父节点非目录检查）。
+  - 默认保护 `.git`（含 worktree `gitdir:` 指向目标）、`.sokami`、Sokami 数据目录（放行当前无项目会话专属工作区）、`.agents`/`.claude`/`.codex`、`.env*`（放行 `.env.example` 等模板）与常见私钥/凭据目录。
+- 预执行守卫链：`ctx.tools.addGuard(guard)` 供权限系统挂接（如 `@sokami/host-permissions`），任意守卫抛错一律 fail-closed 拒绝执行。

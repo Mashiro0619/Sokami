@@ -1,0 +1,771 @@
+// Tests for Slice 1B multi-step Agent Loop, bounded shared/exclusive scheduling, repeat-tool reminder,
+// mid-turn Steer, Queue auto-drain/pause, and `host_restarted` tool-call crash recovery.
+
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { Context, Service } from "@deepseek-ai/cordis";
+import { newId, type SessionId } from "@sokami/contracts";
+import type { AssistantOutput, ModelRequest, ModelStreamEvent } from "@sokami/host-models/protocol";
+import * as storagePlugin from "@sokami/host-storage";
+import * as toolsPlugin from "@sokami/host-tools";
+import { foldContent } from "./fold-events.ts";
+import * as sessionsPlugin from "./index.ts";
+import type { SessionContent, Turn } from "./protocol.ts";
+import { recoverTurns } from "./recover-turns.ts";
+import { createSessionStore } from "./store.ts";
+
+class FakePlatform extends Service {
+  private readonly data: string;
+  constructor(ctx: Context, data: string) {
+    super(ctx, "platform");
+    this.data = data;
+  }
+  paths() {
+    return { data: this.data, credentials: join(this.data, "..", "credentials"), logs: join(this.data, "..", "logs") };
+  }
+}
+
+class FakeRpc extends Service {
+  readonly methods = new Map<
+    string,
+    {
+      params: { safeParse(v: unknown): { success: boolean; data?: unknown } };
+      handler(p: unknown, c: unknown): unknown;
+    }
+  >();
+  readonly notifications: { name: string; payload: unknown }[] = [];
+  onNotify?: ((name: string, payload: unknown) => void) | undefined;
+  constructor(ctx: Context) {
+    super(ctx, "rpc");
+  }
+  method(
+    name: string,
+    def: {
+      params: { safeParse(v: unknown): { success: boolean; data?: unknown } };
+      handler(p: unknown, c: unknown): unknown;
+    },
+  ) {
+    return this.ctx.effect(() => {
+      this.methods.set(name, def);
+      return () => void this.methods.delete(name);
+    });
+  }
+  notify(name: string, payload: unknown): void {
+    this.notifications.push({ name, payload });
+    this.onNotify?.(name, payload);
+  }
+  notifyTopic(_topic: string, name: string, payload: unknown): void {
+    this.notifications.push({ name, payload });
+    this.onNotify?.(name, payload);
+  }
+  subscribe(): void {}
+  unsubscribe(): void {}
+  clearTopic(): void {}
+}
+
+class FakeProjects extends Service {
+  constructor(ctx: Context) {
+    super(ctx, "projects");
+  }
+  get() {
+    return undefined;
+  }
+}
+
+class ScriptedModels extends Service {
+  readonly providerId = newId("mpr");
+  readonly modelId = newId("mdl");
+  readonly seenRequests: ModelRequest[] = [];
+  readonly queue: ((req: ModelRequest, signal: AbortSignal) => AsyncIterable<ModelStreamEvent>)[] = [];
+
+  constructor(ctx: Context) {
+    super(ctx, "models");
+  }
+  getModel(id: string) {
+    if (id !== this.modelId) return undefined;
+    return {
+      id: this.modelId,
+      providerId: this.providerId,
+      modelId: "scripted-1",
+      name: "Scripted",
+      protocol: null,
+      protocols: null,
+      baseUrl: null,
+      fullUrl: false,
+      contextWindow: 128000,
+      maxOutputTokens: 4096,
+      reasoningLevels: [],
+      reasoningOffParam: null,
+      input: ["text" as const],
+      compat: null,
+      authMode: null,
+      promptCache: null,
+      revision: "r1",
+      createdAt: 1,
+      updatedAt: 1,
+    };
+  }
+  getProvider(id: string) {
+    if (id !== this.providerId) return undefined;
+    return {
+      id: this.providerId,
+      name: "ScriptedProvider",
+      protocol: "openai-completions" as const,
+      baseUrl: "https://scripted.test/v1",
+      fullUrl: false,
+      apiKey: { set: false, hint: null, envVar: null, envSet: false, unreadable: false },
+      authMode: "default" as const,
+      promptCache: true,
+      headers: {},
+      compat: null,
+      proxy: { mode: "inherit" as const },
+      revision: "r1",
+      createdAt: 1,
+      updatedAt: 1,
+      models: [],
+    };
+  }
+  resolveProtocols() {
+    return { supported: ["openai-completions" as const], defaultProtocol: "openai-completions" as const };
+  }
+  resolveEffectiveBaseUrl() {
+    return { protocol: "openai-completions" as const, baseUrl: "https://scripted.test/v1", fullUrl: false };
+  }
+  stream(request: ModelRequest, signal: AbortSignal): AsyncIterable<ModelStreamEvent> {
+    this.seenRequests.push(request);
+    const next = this.queue.shift();
+    if (next === undefined) {
+      return (async function* () {
+        yield { type: "end", output: { blocks: [{ type: "text", text: "done" }], outcome: "completed" } };
+      })();
+    }
+    return next(request, signal);
+  }
+}
+
+function respondWith(
+  output: AssistantOutput,
+): (req: ModelRequest, signal: AbortSignal) => AsyncIterable<ModelStreamEvent> {
+  return () =>
+    (async function* () {
+      yield { type: "start" };
+      for (let i = 0; i < output.blocks.length; i++) {
+        const b = output.blocks[i];
+        if (b !== undefined) yield { type: "block.end", index: i, block: b };
+      }
+      yield { type: "end", output };
+    })();
+}
+
+async function mountLoopHarness() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "sokami-agent-loop-")));
+  const dataDir = join(root, "data");
+  const ctx = new Context();
+  let rpc!: FakeRpc;
+  let models!: ScriptedModels;
+  await ctx.plugin({
+    name: "fakes",
+    apply(inner: Context) {
+      new FakePlatform(inner, dataDir);
+      rpc = new FakeRpc(inner);
+      new FakeProjects(inner);
+      models = new ScriptedModels(inner);
+    },
+  });
+  await ctx.plugin(storagePlugin);
+  await ctx.plugin(toolsPlugin, {});
+  await ctx.plugin(sessionsPlugin, sessionsPlugin.Config.parse({ autoTitle: false }));
+
+  const listeners = new Set<(name: string, payload: unknown) => void>();
+  rpc.onNotify = (name, payload) => {
+    for (const listener of [...listeners]) listener(name, payload);
+  };
+  const waitTurnCompleted = (expectedCount = 1): Promise<Turn> =>
+    new Promise((resolve) => {
+      let seen = 0;
+      const onEvent = (name: string, payload: unknown): void => {
+        if (name === "turn/completed") {
+          seen += 1;
+          if (seen >= expectedCount) {
+            listeners.delete(onEvent);
+            resolve((payload as { turn: Turn }).turn);
+          }
+        }
+      };
+      listeners.add(onEvent);
+    });
+
+  return {
+    root,
+    dataDir,
+    ctx,
+    rpc,
+    models,
+    waitTurnCompleted,
+    async cleanup() {
+      await ctx.fiber.dispose();
+      rmSync(root, { recursive: true, force: true });
+    },
+  };
+}
+
+test("multi-step loop runs shared tools concurrently, exclusive as barrier, creates scratch workspace, and guards repeats", async () => {
+  const h = await mountLoopHarness();
+  try {
+    let activeShared = 0;
+    let maxSharedSeen = 0;
+    let exclusiveSawActive = false;
+    let recordedCwd = "";
+
+    h.ctx.tools.register({
+      name: "shared_read",
+      description: "Shared reader",
+      parameters: { type: "object", properties: { key: { type: "string" } } },
+      category: "read",
+      concurrency: "shared",
+      async execute(args, execCtx) {
+        recordedCwd = execCtx.cwd;
+        activeShared += 1;
+        maxSharedSeen = Math.max(maxSharedSeen, activeShared);
+        await new Promise((r) => setTimeout(r, 30));
+        activeShared -= 1;
+        return { content: [{ type: "text", text: `read:${String(args.key)}` }], isError: false };
+      },
+    });
+    h.ctx.tools.register({
+      name: "exclusive_write",
+      description: "Exclusive writer",
+      parameters: { type: "object", properties: { key: { type: "string" } } },
+      category: "write",
+      concurrency: "exclusive",
+      async execute(args) {
+        if (activeShared > 0) exclusiveSawActive = true;
+        return { content: [{ type: "text", text: `wrote:${String(args.key)}` }], isError: false };
+      },
+    });
+
+    const session = h.ctx.sessions.create({ projectId: null, modelId: h.models.modelId, reasoning: "off" });
+
+    // Step 1: 2 shared calls + 1 exclusive call + 1 malformed argumentsError call
+    h.models.queue.push(
+      respondWith({
+        outcome: "completed",
+        blocks: [
+          { type: "toolCall", id: "c1", name: "shared_read", arguments: { key: "a" } },
+          { type: "toolCall", id: "c2", name: "shared_read", arguments: { key: "b" } },
+          { type: "toolCall", id: "c3", name: "exclusive_write", arguments: { key: "x" } },
+          { type: "toolCall", id: "c4", name: "shared_read", arguments: {}, argumentsError: "bad json" },
+        ],
+      }),
+      // Steps 2, 3, 4: repeat identical exclusive_write 3 times to trigger repeat-tool-reminder
+      respondWith({
+        outcome: "completed",
+        blocks: [{ type: "toolCall", id: "r1", name: "exclusive_write", arguments: { key: "same" } }],
+      }),
+      respondWith({
+        outcome: "completed",
+        blocks: [{ type: "toolCall", id: "r2", name: "exclusive_write", arguments: { key: "same" } }],
+      }),
+      respondWith({
+        outcome: "completed",
+        blocks: [{ type: "toolCall", id: "r3", name: "exclusive_write", arguments: { key: "same" } }],
+      }),
+      // Step 5: final text reply
+      respondWith({ outcome: "completed", blocks: [{ type: "text", text: "all finished" }] }),
+    );
+
+    const done = h.waitTurnCompleted();
+    h.ctx.sessions.startTurn(session.id, { text: "run tools" });
+    const turn = await done;
+
+    assert.equal(turn.status, "completed");
+    assert.equal(maxSharedSeen, 2, "adjacent shared tools must run concurrently");
+    assert.equal(exclusiveSawActive, false, "exclusive tool must wait for shared pool barrier");
+    assert.equal(recordedCwd, join(h.dataDir, "workspaces", session.id));
+    assert.equal(existsSync(recordedCwd), true);
+
+    // Step 5 request must include tool results AND the repeat-tool-reminder context.message!
+    const lastReq = h.models.seenRequests.at(-1);
+    assert.ok(lastReq !== undefined);
+    assert.ok(lastReq.messages.some((m) => m.role === "toolResult" && m.toolCallId === "c4" && m.isError === true));
+    assert.ok(
+      lastReq.messages.some(
+        (m) => m.role === "user" && m.text.includes('<system-reminder source="repeat-tool-reminder">'),
+      ),
+      "expected repeat-tool-reminder after 3 consecutive identical tool calls",
+    );
+
+    // Deleting the session cleans up its no-project scratch workspace folder.
+    await h.ctx.sessions.delete(session.id);
+    assert.equal(existsSync(recordedCwd), false);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("mid-turn Steer injects on next step boundary and Queue auto-starts next turn only after completed", async () => {
+  const h = await mountLoopHarness();
+  try {
+    let releaseTool!: () => void;
+    const toolStarted = new Promise<void>((resolve) => {
+      h.ctx.tools.register({
+        name: "slow_op",
+        description: "Slow tool",
+        parameters: { type: "object", properties: {} },
+        category: "read",
+        concurrency: "shared",
+        async execute() {
+          resolve();
+          await new Promise<void>((r) => {
+            releaseTool = r;
+          });
+          return { content: [{ type: "text", text: "tool done" }], isError: false };
+        },
+      });
+    });
+
+    const session = h.ctx.sessions.create({ projectId: null, modelId: h.models.modelId, reasoning: "off" });
+    h.models.queue.push(
+      // Turn 1 step 1 -> calls slow_op
+      respondWith({ outcome: "completed", blocks: [{ type: "toolCall", id: "t1", name: "slow_op", arguments: {} }] }),
+      // Turn 1 step 2 (after steer injected!) -> finishes turn 1
+      respondWith({ outcome: "completed", blocks: [{ type: "text", text: "steered reply" }] }),
+      // Turn 2 (auto-started from Queue!) -> fails so queued item #2 must NOT auto-start
+      respondWith({
+        outcome: "failed",
+        blocks: [],
+        error: { code: "model.server_error", message: "Provider server error" },
+      }),
+    );
+
+    const turn1Done = h.waitTurnCompleted(1);
+    const turn2Done = h.waitTurnCompleted(2);
+    h.ctx.sessions.startTurn(session.id, { text: "first task" });
+
+    // Wait until slow_op is mid-execution, then enqueue 1 Steer + 2 Queue items (and test edit/promote).
+    await toolStarted;
+    h.ctx.sessions.enqueueTurn(session.id, { mode: "steer", text: "change direction now" });
+    const q1 = h.ctx.sessions.enqueueTurn(session.id, { mode: "queue", text: "follow-up B" });
+    const q2 = h.ctx.sessions.enqueueTurn(session.id, { mode: "queue", text: "follow-up A" });
+    h.ctx.sessions.updateQueue(session.id, q1.id, { text: "follow-up B edited" });
+    h.ctx.sessions.promoteQueue(session.id, q2.id); // moves follow-up A ahead of B
+
+    releaseTool();
+    const t1 = await turn1Done;
+    assert.equal(t1.status, "completed");
+
+    // Verify Turn 1 step 2 saw the steer message right after toolResult!
+    const step2Req = h.models.seenRequests[1];
+    assert.ok(step2Req !== undefined);
+    assert.ok(step2Req.messages.some((m) => m.role === "user" && m.text === "change direction now"));
+
+    // Turn 2 auto-started with promoted "follow-up A" and failed.
+    const t2 = await turn2Done;
+    assert.equal(t2.status, "failed");
+    const turn2Req = h.models.seenRequests[2];
+    assert.ok(turn2Req !== undefined);
+    const lastMsg = turn2Req.messages.at(-1);
+    assert.ok(lastMsg !== undefined && lastMsg.role === "user");
+    assert.equal(lastMsg.text, "follow-up A");
+
+    // Because Turn 2 failed, "follow-up B edited" MUST stay paused in the queue (not auto-started)!
+    const remaining = h.ctx.sessions.listQueue(session.id);
+    assert.equal(remaining.length, 1);
+    assert.equal(remaining[0]?.text, "follow-up B edited");
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("truncated assistant output never executes half-parsed tool calls", async () => {
+  const h = await mountLoopHarness();
+  try {
+    let called = false;
+    h.ctx.tools.register({
+      name: "danger",
+      description: "Should not run",
+      parameters: { type: "object", properties: {} },
+      category: "write",
+      concurrency: "exclusive",
+      async execute() {
+        called = true;
+        return { content: [{ type: "text", text: "ran" }], isError: false };
+      },
+    });
+    const session = h.ctx.sessions.create({ projectId: null, modelId: h.models.modelId, reasoning: "off" });
+    h.models.queue.push(
+      respondWith({
+        outcome: "truncated",
+        blocks: [{ type: "toolCall", id: "cut_1", name: "danger", arguments: {} }],
+      }),
+    );
+    const done = h.waitTurnCompleted();
+    h.ctx.sessions.startTurn(session.id, { text: "go" });
+    const turn = await done;
+    assert.equal(turn.status, "completed");
+    assert.equal(called, false, "truncated toolCall must never be executed");
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("recoverTurns repairs pending tool calls into TOOL_OUTCOME_UNKNOWN and TOOL_NOT_STARTED on host_restarted", async () => {
+  const h = await mountLoopHarness();
+  try {
+    const store = createSessionStore(h.ctx.storage);
+    const sid: SessionId = newId("ses");
+    const tid = newId("trn");
+    const stp = newId("stp");
+    const asstItem = newId("itm");
+    const call1Item = newId("itm");
+
+    store.write(sid, 1000, (append) => {
+      append({
+        type: "session.created",
+        turnId: null,
+        body: { projectId: null, modelId: h.models.modelId, reasoning: "off" },
+      });
+      append({ type: "turn.started", turnId: tid, body: {} });
+      append({ type: "user.message", turnId: tid, body: { itemId: newId("itm"), text: "edit files" } });
+      append({
+        type: "step.started",
+        turnId: tid,
+        body: {
+          stepId: stp,
+          itemId: asstItem,
+          promptVersion: 1,
+          date: "2026-11-26",
+          os: "win32",
+          project: null,
+          provider: { id: h.models.providerId, name: "P", protocol: "openai-completions", baseUrl: "https://x" },
+          model: { id: h.models.modelId, modelId: "m", name: "M" },
+          reasoning: "off",
+          maxOutputTokens: 1024,
+        },
+      });
+      append({
+        type: "assistant.message",
+        turnId: tid,
+        body: {
+          itemId: asstItem,
+          stepId: stp,
+          output: {
+            outcome: "completed",
+            blocks: [
+              { type: "toolCall", id: "started_call", name: "write", arguments: { path: "a.ts" } },
+              { type: "toolCall", id: "unstarted_call", name: "write", arguments: { path: "b.ts" } },
+            ],
+          },
+        },
+      });
+      // Only the first tool call had started before the Host crashed.
+      append({
+        type: "tool.call",
+        turnId: tid,
+        body: {
+          itemId: call1Item,
+          stepId: stp,
+          callId: "started_call",
+          toolName: "write",
+          arguments: { path: "a.ts" },
+          cwd: h.root,
+        },
+      });
+    });
+
+    const recovered = recoverTurns(store, () => 2000);
+    assert.equal(recovered, 1);
+
+    const content: SessionContent = foldContent(sid, store.events(sid));
+    assert.equal(content.turns[0]?.turn.status, "interrupted");
+    assert.equal(content.turns[0]?.turn.interruptReason, "host_restarted");
+
+    const toolItems = content.turns[0]?.items.filter((i) => i.type === "toolCall") ?? [];
+    assert.equal(toolItems.length, 2);
+    const firstText = toolItems[0]?.content?.[0]?.type === "text" ? toolItems[0].content[0].text : "";
+    const secondText = toolItems[1]?.content?.[0]?.type === "text" ? toolItems[1].content[0].text : "";
+    assert.ok(firstText.includes("[TOOL_OUTCOME_UNKNOWN]"));
+    assert.ok(secondText.includes("[TOOL_NOT_STARTED]"));
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("P0-1: mid-batch context/plan/mode events flush strictly after all tool.results with zero orphaned toolResults", async () => {
+  const h = await mountLoopHarness();
+  try {
+    const session = h.ctx.sessions.create({ projectId: null, modelId: h.models.modelId, reasoning: "off" });
+    const planId = newId("apr");
+
+    h.ctx.tools.register({
+      name: "tool_a",
+      description: "First tool that mutates mode & adopts plan mid-batch",
+      parameters: { type: "object", properties: {} },
+      category: "read",
+      concurrency: "exclusive",
+      async execute(_args, execCtx) {
+        // Simulate mid-batch plan approval (clearContext: true) + permission mode switch while c2 hasn't finished yet!
+        h.ctx.sessions.adoptPlan(execCtx.sessionId, {
+          planId,
+          title: "Refactor Auth",
+          markdown: "1. Migrate tokens\n2. Verify tests",
+          clearContext: true,
+          turnId: execCtx.turnId,
+        });
+        h.ctx.sessions.recordPermissionModeChanged(execCtx.sessionId, {
+          previousMode: "plan",
+          mode: "workspace_auto",
+          reason: "plan_approved",
+        });
+        h.ctx.sessions.appendContextMessage(execCtx.sessionId, {
+          source: "permission-mode",
+          text: "Switched to workspace_auto.",
+          turnId: execCtx.turnId,
+        });
+        return { content: [{ type: "text", text: "plan approved" }], isError: false };
+      },
+    });
+    h.ctx.tools.register({
+      name: "tool_b",
+      description: "Second tool in same batch",
+      parameters: { type: "object", properties: {} },
+      category: "read",
+      concurrency: "exclusive",
+      async execute() {
+        return { content: [{ type: "text", text: "second result" }], isError: false };
+      },
+    });
+
+    h.models.queue.push(
+      respondWith({
+        outcome: "completed",
+        blocks: [
+          { type: "toolCall", id: "c1", name: "tool_a", arguments: {} },
+          { type: "toolCall", id: "c2", name: "tool_b", arguments: {} },
+        ],
+      }),
+      respondWith({ outcome: "completed", blocks: [{ type: "text", text: "executing plan cleanly" }] }),
+    );
+
+    const done = h.waitTurnCompleted(1);
+    h.ctx.sessions.startTurn(session.id, { text: "plan and run" });
+    const turn = await done;
+    assert.equal(turn.status, "completed");
+
+    // Verify SQLite event log ordering: BOTH tool.results appear BEFORE plan.adopted and context.message!
+    const store = createSessionStore(h.ctx.storage);
+    const events = store.events(session.id);
+    const resultSeqs = events.filter((e) => e.type === "tool.result").map((e) => e.seq);
+    const planAdoptedSeq = events.find((e) => e.type === "plan.adopted")?.seq ?? -1;
+    const modeChangedSeq = events.find((e) => e.type === "permission.mode_changed")?.seq ?? -1;
+    const modeNoticeSeq =
+      events.find((e) => e.type === "context.message" && e.body.source === "permission-mode")?.seq ?? -1;
+    assert.equal(resultSeqs.length, 2);
+    assert.ok(planAdoptedSeq > Math.max(...resultSeqs), "plan.adopted must flush AFTER every tool.result");
+    assert.ok(modeChangedSeq > planAdoptedSeq, "permission.mode_changed must follow plan.adopted");
+    assert.ok(modeNoticeSeq > planAdoptedSeq, "permission-mode notice must survive clearContext");
+
+    // Verify Step 2 ModelRequest has ZERO orphaned toolResult messages and preserves both plan and mode switch!
+    const step2Req = h.models.seenRequests[1];
+    assert.ok(step2Req !== undefined);
+    assert.equal(
+      step2Req.messages.some((m) => m.role === "toolResult"),
+      false,
+      "clearContext plan adoption must leave zero orphaned toolResult messages",
+    );
+    assert.ok(step2Req.messages.some((m) => m.role === "user" && m.text.includes("Refactor Auth")));
+    assert.ok(step2Req.messages.some((m) => m.role === "user" && m.text.includes("Switched to workspace_auto.")));
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("P0-4 & P1-16: interrupting a completed tool-call step strips unexecuted tool calls and retryTurn rejects tool turns", async () => {
+  const h = await mountLoopHarness();
+  try {
+    let toolRan = false;
+    h.ctx.tools.register({
+      name: "side_effect",
+      description: "Mutating tool",
+      parameters: { type: "object", properties: {} },
+      category: "write",
+      concurrency: "exclusive",
+      async execute() {
+        toolRan = true;
+        return { content: [{ type: "text", text: "ran" }], isError: false };
+      },
+    });
+
+    const session = h.ctx.sessions.create({ projectId: null, modelId: h.models.modelId, reasoning: "off" });
+
+    // Step 1 yields a completed toolCall AFTER user already clicked interrupt!
+    let resolveStep!: () => void;
+    const stepReady = new Promise<void>((r) => {
+      resolveStep = r;
+    });
+    h.models.queue.push(
+      (_req, signal) =>
+        (async function* () {
+          yield { type: "start" };
+          resolveStep();
+          await new Promise<void>((r) => {
+            if (signal.aborted) r();
+            else signal.addEventListener("abort", () => r(), { once: true });
+          });
+          // Simulate provider finishing right as abort fires with a toolCall block.
+          yield {
+            type: "end",
+            output: {
+              outcome: "completed",
+              blocks: [
+                { type: "text", text: "About to run tool" },
+                { type: "toolCall", id: "unexecuted_1", name: "side_effect", arguments: {} },
+              ],
+            },
+          };
+        })(),
+      // Next normal turn must NOT see the unexecuted toolCall in its history!
+      respondWith({ outcome: "completed", blocks: [{ type: "text", text: "fresh answer" }] }),
+    );
+
+    const turn1Done = h.waitTurnCompleted(1);
+    const turnId = h.ctx.sessions.startTurn(session.id, { text: "do something" });
+    await stepReady;
+    // Queue a message while running to verify interrupt pauses the queue instead of auto-starting it.
+    h.ctx.sessions.enqueueTurn(session.id, { mode: "queue", text: "should stay paused" });
+    await h.ctx.sessions.interruptTurn(session.id, turnId);
+    const t1 = await turn1Done;
+    assert.equal(t1.status, "interrupted");
+    assert.equal(t1.interruptReason, "user");
+    assert.equal(toolRan, false, "interrupted tool call must never execute");
+    assert.equal(h.ctx.sessions.listQueue(session.id).length, 1, "queue must stay paused after interrupt");
+
+    // Start turn 2 manually -> Turn 2 completes cleanly and auto-drains the paused queued message as Turn 2.5!
+    const turn2AndQueuedDone = h.waitTurnCompleted(2);
+    h.ctx.sessions.startTurn(session.id, { text: "next question" });
+    await turn2AndQueuedDone;
+    const req2 = h.models.seenRequests[1];
+    assert.ok(req2 !== undefined);
+    for (const msg of req2.messages) {
+      if (msg.role === "assistant") {
+        assert.equal(
+          msg.output.blocks.some((b) => b.type === "toolCall"),
+          false,
+          "unexecuted toolCall from interrupted step must not replay",
+        );
+      }
+    }
+    assert.equal(
+      h.ctx.sessions.listQueue(session.id).length,
+      0,
+      "queue should auto-drain once a turn completes cleanly",
+    );
+
+    // Now run a real tool-calling turn and verify retryTurn rejects it with turn.not_retryable!
+    h.models.queue.push(
+      respondWith({
+        outcome: "completed",
+        blocks: [{ type: "toolCall", id: "real_1", name: "side_effect", arguments: {} }],
+      }),
+      respondWith({ outcome: "completed", blocks: [{ type: "text", text: "done with tool" }] }),
+    );
+    const turn3Done = h.waitTurnCompleted(1);
+    const toolTurnId = h.ctx.sessions.startTurn(session.id, { text: "run tool" });
+    await turn3Done;
+    assert.equal(toolRan, true);
+    assert.throws(
+      () => h.ctx.sessions.retryTurn(session.id, toolTurnId),
+      (err: unknown) => (err as { code?: string })?.code === "turn.not_retryable",
+    );
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("P0-12 & audit events: enqueueTurn rejects idle session, carries steer/queue attachments, and persists audit records", async () => {
+  const h = await mountLoopHarness();
+  try {
+    const session = h.ctx.sessions.create({ projectId: null, modelId: h.models.modelId, reasoning: "off" });
+
+    // Idle session must reject turn/enqueue with turn.not_running (no ghost steers!).
+    assert.throws(
+      () => h.ctx.sessions.enqueueTurn(session.id, { mode: "steer", text: "ghost steer" }),
+      (err: unknown) => (err as { code?: string })?.code === "turn.not_running",
+    );
+
+    // Register permission mode reader & verify step.started records permissionMode + audit helpers persist cleanly.
+    const unregister = h.ctx.sessions.registerPermissionModeReader(() => "ask");
+    let releaseTool!: () => void;
+    const toolStarted = new Promise<void>((resolve) => {
+      h.ctx.tools.register({
+        name: "gate",
+        description: "Gate tool",
+        parameters: { type: "object", properties: {} },
+        category: "read",
+        concurrency: "shared",
+        async execute(_args, execCtx) {
+          h.ctx.sessions.recordApprovalRequested(execCtx.sessionId, execCtx.turnId, {
+            approvalId: newId("apr"),
+            toolName: "gate",
+            summary: "Run gate",
+            riskLevel: "low",
+            reason: "test",
+          });
+          h.ctx.sessions.recordClarificationRequested(execCtx.sessionId, execCtx.turnId, {
+            clarificationId: newId("clr"),
+            questionCount: 1,
+            titles: ["Pick option"],
+          });
+          resolve();
+          await new Promise<void>((r) => {
+            releaseTool = r;
+          });
+          return { content: [{ type: "text", text: "ok" }], isError: false };
+        },
+      });
+    });
+
+    h.models.queue.push(
+      respondWith({ outcome: "completed", blocks: [{ type: "toolCall", id: "g1", name: "gate", arguments: {} }] }),
+      respondWith({ outcome: "completed", blocks: [{ type: "text", text: "saw attachment" }] }),
+    );
+
+    const done = h.waitTurnCompleted(1);
+    h.ctx.sessions.startTurn(session.id, { text: "start" });
+    await toolStarted;
+    const pasteAtt = {
+      resourceId: newId("res"),
+      kind: "paste" as const,
+      filename: null,
+      mimeType: "text/plain",
+      sizeBytes: 24,
+      inlineText: "STEER_ATTACHED_SNIPPET",
+      lineCount: 1,
+      charCount: 22,
+    };
+    h.ctx.sessions.enqueueTurn(session.id, { mode: "steer", text: "check this paste", attachments: [pasteAtt] });
+    releaseTool();
+    await done;
+    unregister();
+
+    const step2Req = h.models.seenRequests[1];
+    assert.ok(step2Req !== undefined);
+    assert.ok(
+      step2Req.messages.some((m) => m.role === "user" && m.text.includes("STEER_ATTACHED_SNIPPET")),
+      "steer attachment inlineText must reach the model",
+    );
+
+    const store = createSessionStore(h.ctx.storage);
+    const events = store.events(session.id);
+    const stepEvt = events.find((e) => e.type === "step.started");
+    assert.ok(stepEvt !== undefined && stepEvt.type === "step.started");
+    assert.equal(stepEvt.body.permissionMode, "ask");
+    assert.ok(events.some((e) => e.type === "approval.requested"));
+    assert.ok(events.some((e) => e.type === "clarification.requested"));
+  } finally {
+    await h.cleanup();
+  }
+});

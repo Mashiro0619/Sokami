@@ -8,12 +8,13 @@ type FetchFn = typeof globalThis.fetch;
 const scopedFetch = new AsyncLocalStorage<FetchFn>();
 let activeScopes = 0;
 let savedGlobalFetch: FetchFn | undefined;
+let lastKnownFallbackFetch: FetchFn | undefined;
 
 function routedGlobalFetch(input: Parameters<FetchFn>[0], init?: Parameters<FetchFn>[1]): ReturnType<FetchFn> {
   const active = scopedFetch.getStore();
   if (active !== undefined) return active(input, init);
-  const fallback = savedGlobalFetch;
-  if (fallback === undefined) {
+  const fallback = savedGlobalFetch ?? lastKnownFallbackFetch;
+  if (fallback === undefined || fallback === routedGlobalFetch) {
     throw new Error("global fetch router invoked without a fallback fetch");
   }
   return fallback(input, init);
@@ -21,8 +22,9 @@ function routedGlobalFetch(input: Parameters<FetchFn>[0], init?: Parameters<Fetc
 
 /** Returns the real underlying fetch even if `candidate` was read while the router was installed. */
 export function unwrapRoutedFetch(candidate: FetchFn): FetchFn {
-  if (candidate === routedGlobalFetch && savedGlobalFetch !== undefined) {
-    return savedGlobalFetch;
+  if (candidate === routedGlobalFetch) {
+    const fallback = savedGlobalFetch ?? lastKnownFallbackFetch;
+    if (fallback !== undefined && fallback !== routedGlobalFetch) return fallback;
   }
   return candidate;
 }
@@ -34,6 +36,9 @@ export function unwrapRoutedFetch(candidate: FetchFn): FetchFn {
 export function acquireScopedFetch(): () => void {
   if (activeScopes === 0) {
     savedGlobalFetch = globalThis.fetch;
+    if (savedGlobalFetch !== routedGlobalFetch) {
+      lastKnownFallbackFetch = savedGlobalFetch;
+    }
     globalThis.fetch = routedGlobalFetch;
   }
   activeScopes += 1;

@@ -1,12 +1,12 @@
 # Host 插件
 
-`plugins/host/` 下是 Host 插件：业务能力，运行在 Host 进程的 Cordis 上下文里，只用 Node API，各平台共用同一份。界面经 [GUI 连接](../../docs/subsystems/protocol.md)上的 RPC 使用它们。
+`plugins/host/` 下是 Host 插件：业务能力，运行在 Host 进程的 Cordis 上下文里，只用 Node API，与界面彻底解耦。桌面界面与未来远程客户端经 [GUI 连接](../../docs/subsystems/protocol.md)上的 RPC 使用它们。
 
 - 对全部插件成立的规则在 [plugins/AGENTS.md](../AGENTS.md)，机制在[插件体系](../../docs/subsystems/plugins.md)。本页只有这一组的清单、依赖关系和这一组特有的约定。
 - 包名是 `@sokami/host-<name>`，`<name>` 与目录名相同，也是插件导出的 `name` 和它在[组合](../../profiles/desktop/README.md)里的 `id`。
 - 一个目录只有 `README.md`、没有 `package.json` 时，它是尚未实现的规格（[文档规范](../../docs/AGENTS.md#还没有代码的单元)）。
 
-## v0.1 的插件
+## 插件清单
 
 | 插件 | 提供 | 依赖的服务 | 职责 |
 |---|---|---|---|
@@ -16,12 +16,19 @@
 | [`storage`](storage/README.md) | `ctx.storage` | `platform` | 唯一的 SQLite 连接、各插件的迁移、预编译语句、事务 |
 | [`settings`](settings/README.md) | `ctx.settings` | `storage`、`rpc` | 键值设置：声明、校验、变化通知 |
 | [`credentials`](credentials/README.md) | `ctx.credentials` | `platform` | 凭据的存取：密文文件由它读写，加解密交给平台 |
+| [`resources`](resources/README.md) | `ctx.resources` | `platform`、`storage`、`rpc` | 内容寻址资源存储、引用计数回收与 Worker 图片懒缩放缓存 |
 | [`projects`](projects/README.md) | `ctx.projects` | `storage`、`rpc` | 项目的登记：添加、重命名、重定位、移除 |
 | [`models`](models/README.md) | `ctx.models` | `storage`、`rpc`、`credentials`、`settings` | 模型服务与模型的配置、模型请求的入口、适配器注册表 |
-| [`model-pi-ai`](model-pi-ai/README.md) | —（向 `ctx.models` 注册适配器） | `models` | 用 pi-ai 实现三种模型协议 |
-| [`sessions`](sessions/README.md) | `ctx.sessions` | `storage`、`rpc`、`projects`、`models` | 会话事件与投影、轮次的运行、上下文的构建、草稿 |
+| [`model-pi-ai`](model-pi-ai/README.md) | —（向 `ctx.models` 注册适配器） | `models` | 用 pi-ai 实现四种模型协议 |
+| [`tools`](tools/README.md) | `ctx.tools` | `resources`（可选） | 工具注册表、统一执行管线、输出落盘与 Windows 路径安全守卫 |
+| [`tool-files`](tool-files/README.md) | —（向 `ctx.tools` 注册文件工具） | `tools`、`resources`（可选） | `read`、`list`、`glob`、`grep`、`write`、`edit` 六个文件与代码检索工具 |
+| [`tool-shell`](tool-shell/README.md) | —（向 `ctx.tools` 注册命令工具） | `tools`、`rpc`、`settings`（可选） | Shell 命令执行、Win32 Job Object 进程树管理与自动后台任务 |
+| [`permissions`](permissions/README.md) | `ctx.permissions` | `storage`、`tools`、`rpc`、`settings`（可选挂接 `models`、`sessions`、`resources`） | 5 档权限模式、命令语法解析、规则引擎、Guardian 自动审查与 `ask_user` / `propose_plan` |
+| [`prompts`](prompts/README.md) | `ctx.prompts` | `storage`、`rpc` | 三层提示词模板覆写与 `AGENTS.md` / `CLAUDE.md` 规则发现 |
+| [`sessions`](sessions/README.md) | `ctx.sessions` | `storage`、`rpc`、`projects`、`models`（可选挂接 `settings`、`tools`、`prompts`、`resources`） | 会话事件与投影、多步 Agent 循环、Steer/Queue、上下文检查与压缩、附件与草稿 |
+| [`references`](references/README.md) | —（注册 `reference/*` RPC） | `projects`、`sessions`、`rpc` | 项目文件有界模糊索引与会话摘要搜索 |
 
-“依赖的服务”一列就是各插件 `inject` 的内容。`ctx.logger` 不在其中：它是 Cordis 自带的，每个插件直接用（[`logger`](logger/README.md#服务)）。
+“依赖的服务”一列就是各插件 `inject` 的内容（括号内为通过可选子插件延迟挂接的服务）。`ctx.logger` 不在其中：它是 Cordis 自带的，每个插件直接用（[`logger`](logger/README.md#服务)）。
 
 ## 依赖关系
 
@@ -30,12 +37,15 @@
 ```text
 入口固定挂载   platform                      rpc
 第 1 层        storage(platform)             credentials(platform)        logger(platform, rpc)
-第 2 层        settings(storage, rpc)        projects(storage, rpc)
-第 3 层        models(storage, rpc, credentials, settings)
-第 4 层        sessions(storage, rpc, projects, models)                   model-pi-ai(models)
+第 2 层        settings(storage, rpc)        projects(storage, rpc)       resources(platform, storage, rpc)
+               prompts(storage, rpc)
+第 3 层        models(storage, rpc, credentials, settings)                tools(resources?)
+第 4 层        model-pi-ai(models)           tool-files(tools)            tool-shell(tools, rpc)
+               permissions(storage, tools, rpc, settings)                 sessions(storage, rpc, projects, models)
+第 5 层        references(projects, sessions, rpc)
 ```
 
-- `platform` 与 `rpc` 是 Host 进程与外界的两个接口，不在组合的清单里，由 [`apps/host`](../../apps/host/README.md) 固定挂载并交给它们各自的连接；其余 8 个在[桌面应用的默认组合](../../profiles/desktop/README.md)里，可以经用户补丁改配置或停用。
+- `platform` 与 `rpc` 是 Host 进程与外界的两个接口，不在组合的清单里，由 [`apps/host`](../../apps/host/README.md) 固定挂载并交给它们各自的连接；其余 15 个在[桌面应用的默认组合](../../profiles/desktop/README.md)里，可以经用户补丁改配置或停用。
 - 同一层的插件之间没有先后。`model-pi-ai` 晚于 `sessions` 就绪也没有关系：适配器是在发请求时按协议查找的，查不到时这次请求以 `model.unavailable` 结束。
 - 退出时入口按挂载的逆序逐个卸载，每个插件在自己的清理函数里收尾：`sessions` 结束运行中的轮次，`storage` 做检查点并关闭数据库。Cordis 保证被依赖的插件在依赖它的插件清理完之后才开始清理（[生命周期](../../docs/subsystems/plugins.md#生命周期)，过程见 [`apps/host`](../../apps/host/README.md)）。
 - 任何一个插件启动失败，Host 的装配就以失败告终，界面显示启动失败视图（[装配的结果](../../docs/subsystems/plugins.md#装配的结果)）。
@@ -62,10 +72,17 @@
 | `storage` | `storage_migration` | — | `data/sokami.db` | — |
 | `settings` | `settings_entry` | — | — | `settings/*` |
 | `credentials` | — | — | `credentials/<所有者>/<凭据 ID>` | — |
+| `resources` | `resources_blob`、`resources_resource`、`resources_variant` | — | `data/resources/blobs/`、`data/resources/variants/` | `resource/*` |
 | `projects` | `projects_project` | — | — | `project/*` |
-| `models` | `models_provider`、`models_model` | `models.defaultModel`、`models.defaultReasoning` | — | `modelProvider/*`、`model/*` |
+| `models` | `models_provider`、`models_model` | `models.defaultModel`、`models.defaultProtocol`、`models.defaultReasoning`、`models.proxy*`、`models.retry*` | — | `modelProvider/*`、`model/*` |
 | `model-pi-ai` | — | — | — | — |
-| `sessions` | `sessions_event`、`sessions_summary`、`sessions_draft` | — | — | `session/*`、`turn/*`、`draft/*` |
+| `tools` | — | — | — | — |
+| `tool-files` | — | — | — | — |
+| `tool-shell` | — | `tool-shell.*` | — | `shell/*` |
+| `permissions` | `permissions_rule`、`permissions_session_mode` | `permissions.defaultMode`、`permissions.guardianModel`、`permissions.guardianTimeoutMs`、`permissions.fullAccessDangerConfirm` | — | `permission/*`、`approval/*`、`clarification/*`、`plan/*` |
+| `prompts` | `prompts_template`、`prompts_preset` | — | — | `prompt/*` |
+| `sessions` | `sessions_event`、`sessions_summary`、`sessions_draft`、`sessions_queued_message` | `sessions.autoTitle`、`sessions.titleModel`、`sessions.compactionEnabled`、`sessions.compactionThreshold`、`sessions.compactionModel` | `data/workspaces/<sessionId>/`（无项目会话临时工作区） | `session/*`、`turn/*`、`draft/*` |
+| `references` | — | — | — | `reference/*` |
 
 每一项的定义在所属插件的 README 里，这张表只用来找到所有者。别的插件的表、设置键、文件只经它的服务访问。
 

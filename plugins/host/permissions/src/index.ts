@@ -1,0 +1,139 @@
+// Host plugin `permissions`: 5-mode permission enforcement, syntax-level command analysis,
+// persistent rules, Guardian auto-review, and `ask_user` / `propose_plan` meta-tools.
+
+import type { Context } from "@deepseek-ai/cordis";
+import { isId, type ModelId, type ProjectId, type SessionId } from "@sokami/contracts";
+import type { ModelService } from "@sokami/host-models";
+import type {} from "@sokami/host-projects";
+import type { ResourceService } from "@sokami/host-resources";
+import type {} from "@sokami/host-rpc";
+import type {} from "@sokami/host-sessions";
+import type {} from "@sokami/host-settings";
+import type {} from "@sokami/host-storage";
+import type {} from "@sokami/host-tools";
+import { z } from "zod";
+import { createAskUserTool } from "./ask-user.ts";
+import { initial } from "./migrations/0001-initial.ts";
+import { createProposePlanTool } from "./plan.ts";
+import { PERMISSION_MODES, type PermissionMode, PermissionSettingsKey } from "./protocol.ts";
+import { registerPermissionsRpc } from "./rpc.ts";
+import { createPermissionStore } from "./rules.ts";
+import { PermissionService, type PermissionSessionsBridge } from "./service.ts";
+
+export type { CommandAnalysis, DangerReport, ParsedCommandSegment, ShellFlavor } from "./command-parser.ts";
+export type { PermissionService } from "./service.ts";
+
+declare module "@deepseek-ai/cordis" {
+  interface Context {
+    permissions: PermissionService;
+  }
+}
+
+export const name = "permissions";
+export const inject = ["storage", "tools", "rpc", "settings"];
+
+export const Config = z.strictObject({});
+
+/** Runs migrations, registers settings/RPC/guard/meta-tools, and provides `ctx.permissions`. */
+export function apply(ctx: Context, _config: z.output<typeof Config>): void {
+  ctx.storage.migrate("permissions", [initial]);
+  const store = createPermissionStore(ctx.storage);
+
+  ctx.settings.declare(PermissionSettingsKey.defaultMode, {
+    schema: z.enum(PERMISSION_MODES as [PermissionMode, ...PermissionMode[]]),
+    default: "workspace_auto",
+  });
+  ctx.settings.declare(PermissionSettingsKey.guardianModel, {
+    schema: z.custom<ModelId>((value) => isId("mdl", value)).nullable(),
+    default: null,
+  });
+  ctx.settings.declare(PermissionSettingsKey.guardianTimeoutMs, {
+    schema: z.number().int().min(5_000).max(300_000),
+    default: 90_000,
+  });
+  ctx.settings.declare(PermissionSettingsKey.fullAccessDangerConfirm, {
+    schema: z.boolean(),
+    default: true,
+  });
+
+  let models: Pick<ModelService, "stream" | "getModel" | "getProvider" | "resolveProtocols"> | undefined;
+  let sessions: PermissionSessionsBridge | undefined;
+  let resources: Pick<ResourceService, "createFromBuffer" | "isOwnedBySession" | "isBlobOwnedBySession"> | undefined;
+
+  ctx.plugin({
+    name: "permissions",
+    inject: ["models"],
+    apply(inner: Context) {
+      models = inner.models;
+      inner.effect(() => () => {
+        models = undefined;
+      });
+    },
+  });
+  let unregisterModeReader: (() => void) | undefined;
+  ctx.plugin({
+    name: "permissions",
+    inject: ["sessions"],
+    apply(inner: Context) {
+      sessions = inner.sessions;
+      unregisterModeReader = inner.sessions.registerPermissionModeReader((sid) => service.getMode(sid));
+      inner.effect(() => () => {
+        unregisterModeReader?.();
+        unregisterModeReader = undefined;
+        sessions = undefined;
+      });
+    },
+  });
+  ctx.plugin({
+    name: "permissions",
+    inject: ["resources"],
+    apply(inner: Context) {
+      resources = inner.resources;
+      inner.effect(() => () => {
+        resources = undefined;
+      });
+    },
+  });
+
+  const service = new PermissionService(ctx, {
+    store,
+    tools: ctx.tools,
+    rpc: ctx.rpc,
+    settings: ctx.settings,
+    getModels: () => models,
+    getSessions: () => sessions,
+    getResources: () => resources,
+    warn: (message, fields) => ctx.logger.warn(message, fields),
+  });
+
+  ctx.tools.addGuard(service.createGuard());
+  ctx.tools.register(
+    createAskUserTool({
+      requestClarification: (input) => service.requestClarification(input),
+    }),
+  );
+  ctx.tools.register(
+    createProposePlanTool({
+      savePlanResource: (sessionId, title, markdown) => service.savePlanResource(sessionId, title, markdown),
+      requestPlanReview: (input) => service.requestPlanReview(input),
+    }),
+  );
+
+  registerPermissionsRpc(ctx, service);
+
+  ctx.on("sessions/created", (sessionId: SessionId) => {
+    service.initSessionMode(sessionId);
+  });
+
+  ctx.on("sessions/deleted", (sessionId: SessionId) => {
+    service.clearSession(sessionId);
+  });
+
+  ctx.on("projects/removed", (projectId: ProjectId) => {
+    service.deleteProjectRules(projectId);
+  });
+
+  ctx.effect(() => () => {
+    service.cancelAllPending();
+  });
+}

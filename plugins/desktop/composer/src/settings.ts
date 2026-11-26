@@ -1,17 +1,26 @@
-// The desktop settings owned by `composer`: send-key shortcut (`Enter` vs `Ctrl+Enter`).
+// The desktop settings owned by `composer`: send-key shortcut and large-paste folding thresholds.
 
 import { z } from "zod";
 
 export const SEND_KEY_SETTING = "view.composer.sendKey" as const;
+export const LARGE_PASTE_CHARS_SETTING = "view.composer.largePasteChars" as const;
+export const LARGE_PASTE_LINES_SETTING = "view.composer.largePasteLines" as const;
+
+export const DEFAULT_LARGE_PASTE_CHARS = 4000;
+export const DEFAULT_LARGE_PASTE_LINES = 100;
 
 /** Which key submits the composer message. */
 export type SendKeyMode = "enter" | "ctrl+enter";
 
 export const sendKeySchema: z.ZodType<SendKeyMode> = z.enum(["enter", "ctrl+enter"]);
+export const largePasteCharsSchema: z.ZodType<number> = z.number().int().min(500).max(100_000);
+export const largePasteLinesSchema: z.ZodType<number> = z.number().int().min(10).max(5_000);
 
 declare module "@sokami/contracts" {
   interface SettingValues {
     "view.composer.sendKey": SendKeyMode;
+    "view.composer.largePasteChars": number;
+    "view.composer.largePasteLines": number;
   }
 }
 

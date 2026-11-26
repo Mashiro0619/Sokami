@@ -1,6 +1,6 @@
 // The props of the registrations of the desktop plugin `conversation`, derived from the slot map and what they inject.
 
-import type { ModelProviderId, ProjectId, SessionId, TurnId } from "@sokami/contracts";
+import type { ModelProviderId, ProjectId, ResourceId, SessionId, TurnId } from "@sokami/contracts";
 import type { CommandState } from "@sokami/desktop-commands";
 import type { ConnectionState } from "@sokami/desktop-connection";
 import type { ProjectsState } from "@sokami/desktop-projects";
@@ -68,6 +68,10 @@ export interface UserItemInjected {
    * text of the message in its input area.
    */
   onRewrite(sessionId: SessionId, turnId: TurnId): void;
+  /** Reads a data URL for an attached image resource (optionally downscaled for thumbnails). */
+  onReadImageDataUrl(resourceId: ResourceId, maxDimension?: number): Promise<string | null>;
+  /** Reads text preview for a large disk-backed paste attachment. */
+  onReadResourceText(resourceId: ResourceId): Promise<string | null>;
 }
 
 /** What the renderer of assistant messages is given. */

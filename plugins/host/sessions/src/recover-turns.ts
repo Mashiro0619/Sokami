@@ -1,26 +1,88 @@
 // What a start makes up for: turns a Host that went away without cleaning up left as running.
+// Recovers four interrupted states: open turn without step, open step without assistant message,
+// tool calls that had started (`TOOL_OUTCOME_UNKNOWN`) and tool calls that never started (`TOOL_NOT_STARTED`).
 
-import type { StepId } from "@sokami/contracts";
+import { type ItemId, newId, type StepId } from "@sokami/contracts";
+import type { EventOf } from "./events.ts";
 import type { SessionStore } from "./store.ts";
 
 /**
  * Ends every turn the summaries still call running as interrupted by `host_restarted`, each in its own
- * transaction: an empty interrupted assistant message for a step that has none, then `turn.completed`.
- * The activity time stays. Returns how many turns were ended.
+ * transaction, repairing any dangling steps or pending tool calls so model replay remains valid.
+ * Returns how many turns were ended.
  */
 export function recoverTurns(store: SessionStore, now: () => number): number {
   let count = 0;
   for (const summary of store.summaries()) {
+    const allEvents = store.events(summary.sessionId);
+
+    // Recover any dangling `compaction.requested` without matching `compaction.completed`.
+    const requestedCompactions = new Map<ItemId, EventOf<"compaction.requested">>();
+    const completedCompactions = new Set<ItemId>();
+    for (const evt of allEvents) {
+      if (evt.type === "compaction.requested") requestedCompactions.set(evt.body.itemId, evt);
+      else if (evt.type === "compaction.completed") completedCompactions.add(evt.body.itemId);
+    }
+    const danglingCompactions = [...requestedCompactions.values()].filter(
+      (evt) => !completedCompactions.has(evt.body.itemId),
+    );
+    if (danglingCompactions.length > 0) {
+      const time = now();
+      store.write(summary.sessionId, time, (append) => {
+        for (const req of danglingCompactions) {
+          append({
+            type: "compaction.completed",
+            turnId: null,
+            body: {
+              itemId: req.body.itemId,
+              summary: "",
+              firstKeptSeq: req.body.firstKeptSeq,
+              readFiles: [],
+              modifiedFiles: [],
+              promptUsed: "",
+              status: "interrupted",
+              error: "Host restarted during compaction",
+            },
+          });
+        }
+      });
+    }
+
     const turn = summary.lastTurn;
     if (turn?.status !== "running") continue;
-    const events = store.events(summary.sessionId).filter((event) => event.turnId === turn.id);
-    const answered = new Set<StepId>();
+    const events = allEvents.filter((event) => event.turnId === turn.id);
+
+    const answeredSteps = new Set<StepId>();
+    // Key by `${stepId}:${callId}` so identical callIds across multiple steps in one turn never collide!
+    const startedCalls = new Map<string, EventOf<"tool.call">>();
+    const resolvedCallKeys = new Set<string>();
+    const proposedPlans = new Map<string, EventOf<"plan.proposed">>();
+    const resolvedPlanIds = new Set<string>();
+    const assistantSteps: EventOf<"assistant.message">[] = [];
+    const stepCwds = new Map<StepId, string>();
+
     for (const event of events) {
-      if (event.type === "assistant.message") answered.add(event.body.stepId);
+      if (event.type === "step.started") {
+        stepCwds.set(event.body.stepId, event.body.project?.path ?? "");
+      } else if (event.type === "assistant.message") {
+        answeredSteps.add(event.body.stepId);
+        assistantSteps.push(event);
+      } else if (event.type === "tool.call") {
+        startedCalls.set(`${event.body.stepId}:${event.body.callId}`, event);
+      } else if (event.type === "tool.result") {
+        resolvedCallKeys.add(`${event.body.stepId}:${event.body.callId}`);
+      } else if (event.type === "plan.proposed") {
+        proposedPlans.set(event.body.planId, event);
+      } else if (event.type === "plan.resolved") {
+        resolvedPlanIds.add(event.body.planId);
+      }
     }
-    store.write(summary.sessionId, now(), (append) => {
+
+    const time = now();
+    store.write(summary.sessionId, time, (append) => {
+      // 1. Open step.started without assistant.message -> empty interrupted assistant message.
       for (const event of events) {
-        if (event.type !== "step.started" || answered.has(event.body.stepId)) continue;
+        if (event.type !== "step.started" || answeredSteps.has(event.body.stepId)) continue;
         append({
           type: "assistant.message",
           turnId: turn.id,
@@ -31,6 +93,88 @@ export function recoverTurns(store: SessionStore, now: () => number): number {
           },
         });
       }
+
+      // 2. Completed assistant.message with toolCalls missing tool.result -> repair with honest outcome.
+      for (const assistant of assistantSteps) {
+        if (assistant.body.output.outcome !== "completed") continue;
+        for (const block of assistant.body.output.blocks) {
+          if (block.type !== "toolCall") continue;
+          const callKey = `${assistant.body.stepId}:${block.id}`;
+          if (resolvedCallKeys.has(callKey)) continue;
+          const startedCall = startedCalls.get(callKey);
+          if (startedCall !== undefined) {
+            append({
+              type: "tool.result",
+              turnId: turn.id,
+              body: {
+                itemId: startedCall.body.itemId,
+                stepId: startedCall.body.stepId,
+                callId: block.id,
+                toolName: block.name,
+                content: [
+                  {
+                    type: "text",
+                    text: "[TOOL_OUTCOME_UNKNOWN] Host restarted while this tool was running; side effects may have occurred. Inspect workspace state before retrying.",
+                  },
+                ],
+                isError: true,
+                durationMs: 0,
+                outcome: "interrupted",
+              },
+            });
+          } else {
+            const syntheticItemId: ItemId = newId("itm", time);
+            append({
+              type: "tool.call",
+              turnId: turn.id,
+              body: {
+                itemId: syntheticItemId,
+                stepId: assistant.body.stepId,
+                callId: block.id,
+                toolName: block.name,
+                arguments: block.arguments,
+                cwd: stepCwds.get(assistant.body.stepId) ?? "",
+              },
+            });
+            append({
+              type: "tool.result",
+              turnId: turn.id,
+              body: {
+                itemId: syntheticItemId,
+                stepId: assistant.body.stepId,
+                callId: block.id,
+                toolName: block.name,
+                content: [
+                  {
+                    type: "text",
+                    text: "[TOOL_NOT_STARTED] Host restarted before this tool began executing.",
+                  },
+                ],
+                isError: true,
+                durationMs: 0,
+                outcome: "interrupted",
+              },
+            });
+          }
+          resolvedCallKeys.add(callKey);
+        }
+      }
+
+      // 3. Close any dangling plan proposals.
+      for (const [planId, proposal] of proposedPlans) {
+        if (resolvedPlanIds.has(planId)) continue;
+        append({
+          type: "plan.resolved",
+          turnId: turn.id,
+          body: {
+            itemId: proposal.body.itemId,
+            planId: proposal.body.planId,
+            status: "cancelled",
+          },
+        });
+      }
+
+      // 4. Close the open turn.
       append({
         type: "turn.completed",
         turnId: turn.id,

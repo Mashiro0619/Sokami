@@ -21,8 +21,13 @@ const TURN = {
   modelUnavailable: "turn.model_unavailable",
   protocolUnsupported: "turn.protocol_unsupported",
   reasoningUnsupported: "turn.reasoning_unsupported",
+  imagesUnsupported: "turn.images_unsupported",
 } as const satisfies Record<string, TurnErrorCode>;
-const SESSION_NOT_FOUND: SessionErrorCode = "session.not_found";
+const SESSION = {
+  notFound: "session.not_found",
+  compactionRunning: "session.compaction_running",
+} as const satisfies Record<string, SessionErrorCode>;
+const SESSION_NOT_FOUND: SessionErrorCode = SESSION.notFound;
 const PROJECT_NOT_FOUND: ProjectErrorCode = "project.not_found";
 const MODEL_NOT_FOUND: ModelConfigErrorCode = "model.not_found";
 
@@ -58,6 +63,8 @@ export function sendError(error: unknown): ShownError {
   switch (businessCode(error)) {
     case TURN.alreadyRunning:
       return { message: "composer.error.alreadyRunning", details: null };
+    case SESSION.compactionRunning:
+      return { message: "composer.error.compactionRunning", details: null };
     case SESSION_NOT_FOUND:
       return { message: "composer.error.sessionNotFound", details: null };
     case PROJECT_NOT_FOUND:
@@ -69,6 +76,8 @@ export function sendError(error: unknown): ShownError {
       return { message: "composer.error.protocolUnsupported", details: null };
     case TURN.reasoningUnsupported:
       return { message: "composer.error.reasoningUnsupported", details: null };
+    case TURN.imagesUnsupported:
+      return { message: "composer.error.imagesUnsupported", details: null };
   }
   if (isRpcError(error) && error.code === RPC_CODE.invalidParams) {
     return { message: "composer.error.invalid", details: errorText(error) };

@@ -121,6 +121,16 @@ function lastAssistant(items: readonly (Item | undefined)[]): AssistantMessageIt
 
 function runningLine(input: TurnFooterInput): StatusLine {
   if (!input.connected) return { kind: "disconnected" };
+  // While any tool call or pending plan proposal is actively running, the card itself shows live progress.
+  if (
+    input.items.some(
+      (entry) =>
+        (entry?.type === "toolCall" && entry.status === "running") ||
+        (entry?.type === "planProposal" && entry.status === "pending"),
+    )
+  ) {
+    return { kind: "hidden" };
+  }
   const item = lastAssistant(input.items);
   if (item?.retrying !== undefined) {
     const remainingMs = item.retrying.retryAt - input.now;

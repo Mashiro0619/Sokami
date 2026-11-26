@@ -84,6 +84,7 @@ function SessionView({ main, sessionId, content, view }: SessionViewProps) {
             <Transcript
               sessionId={sessionId}
               turns={view.turns}
+              {...(view.compactions === undefined ? {} : { compactions: view.compactions })}
               connected={connected}
               retry={retry}
               fork={fork}

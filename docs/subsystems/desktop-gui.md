@@ -225,24 +225,24 @@ ctx.slots.register(
 
 ## v0.1 的插槽
 
-| 插槽 | 声明者 | 基数 | 内容 | v0.1 的注册者 |
+| 插槽 | 声明者 | 基数 | 内容 | 注册者 |
 |---|---|---|---|---|
 | `root` | `slots` | 单个 | 整个应用 | `shell` |
 | `shell.view` | `shell` | 按键选一 | 顶层视图，键是 `workbench` | `shell`（`workbench`） |
-| `shell.overlay` | `shell` | 有序列表 | 盖在工作台之上的全局模态浮层 | `settings` |
+| `shell.overlay` | `shell` | 有序列表 | 盖在工作台之上的全局模态浮层 | `settings`、`context`（上下文检查器） |
 | `shell.titlebar.start`、`shell.titlebar.end` | `shell` | 有序列表 | 标题栏两侧的控件 | `shell` |
 | `workbench.sidebar.top` | `shell` | 有序列表 | 侧栏顶部的操作 | `sessions` |
 | `workbench.sidebar.section` | `shell` | 有序列表 | 侧栏的各个分组 | `projects`、`sessions` |
 | `workbench.sidebar.bottom` | `shell` | 有序列表 | 侧栏底部的入口 | `settings` |
 | `workbench.main` | `shell` | 单个 | 主区的内容 | `conversation` |
 | `projects.group.sessions` | `projects` | 单个 | 一个项目分组下的会话列表 | `sessions` |
-| `conversation.item` | `conversation` | 按键选一，键是条目类型 | 一个条目的渲染 | `conversation` |
+| `conversation.item` | `conversation` | 按键选一，键是条目类型 | 一个条目的渲染 | `conversation`（`userMessage`、`assistantMessage`）、`tools`（`toolCall`）、`permissions`（`planProposal`） |
 | `conversation.composer` | `conversation` | 单个 | 输入区 | `composer` |
 | `composer.header` | `composer` | 有序列表 | 输入区顶部附着上下文条 | — |
-| `composer.controls` | `composer` | 有序列表 | 输入区的控件行 | `models` |
-| `composer.notice` | `composer` | 有序列表 | 输入区上方的提示条 | `models` |
-| `settings.page` | `settings` | 按键选一，带目录项 | 一个设置页 | `theme`（外观）、`conversation`（对话）、`models`（模型）、`shell`（关于） |
-| `settings.chat.section` | `conversation` | 有序列表 | 设置「对话」页里的设置分组 | `composer`（输入） |
+| `composer.controls` | `composer` | 有序列表 | 输入区的控件行 | `models`（模型/协议/思考强度）、`permissions`（5 档权限模式）、`context`（微缩上下文环） |
+| `composer.notice` | `composer` | 有序列表 | 输入区上方的提示条 | `models`、`permissions`（底部停靠审批与澄清问答条） |
+| `settings.page` | `settings` | 按键选一，带目录项 | 一个设置页 | `theme`（外观）、`conversation`（对话）、`models`（模型）、`permissions`（权限）、`context`（提示词与规则）、`shell`（关于） |
+| `settings.chat.section` | `conversation` | 有序列表 | 设置「对话」页里的设置分组 | `composer`（输入）、`context`（自动标题/自动压缩/辅助模型） |
 
 每个插槽给注册者的数据、条目的 `order` 和 `meta` 写在声明者的 README 的“插槽”一节。启动视图与启动失败视图不在插槽里：它们属于 `apps/desktop` 的渲染入口，插件体系起不来时也要能显示。
 

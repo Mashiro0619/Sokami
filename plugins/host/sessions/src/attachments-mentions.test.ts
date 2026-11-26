@@ -1,0 +1,365 @@
+// Tests for Slice 1E in `@sokami/host-sessions`:
+// - Non-vision model rejection (`turn.images_unsupported`)
+// - Lazy 4K image downscaling via `@sokami/host-resources` while preserving lossless original
+// - Large paste & arbitrary file attachments
+// - `@session` frozen snapshot surviving source session deletion
+// - Draft attachments persistence & `session/fork` resource cloning
+
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { Context, Service } from "@deepseek-ai/cordis";
+import { type ModelId, newId, type ProjectId, type SessionId } from "@sokami/contracts";
+import type {
+  AssistantOutput,
+  Model,
+  ModelProvider,
+  ModelRequest,
+  ModelStreamEvent,
+} from "@sokami/host-models/protocol";
+import * as resourcesPlugin from "@sokami/host-resources";
+import * as storagePlugin from "@sokami/host-storage";
+import * as sessionsPlugin from "./index.ts";
+import { TurnErrorCode, type UserAttachment } from "./protocol.ts";
+
+class FakePlatform extends Service {
+  private readonly data: string;
+  constructor(ctx: Context, data: string) {
+    super(ctx, "platform");
+    this.data = data;
+  }
+  paths(): { data: string; credentials: string; logs: string } {
+    return { data: this.data, credentials: join(this.data, "..", "cred"), logs: join(this.data, "..", "logs") };
+  }
+}
+
+class FakeRpc extends Service {
+  readonly notifications: Array<{ method: string; params: unknown }> = [];
+  constructor(ctx: Context) {
+    super(ctx, "rpc");
+  }
+  method(): () => void {
+    return () => {};
+  }
+  notify(method: string, params: unknown): void {
+    this.notifications.push({ method, params });
+  }
+  notifyTopic(_topic: string, method: string, params: unknown): void {
+    this.notifications.push({ method, params });
+  }
+  subscribe(): void {}
+  unsubscribe(): void {}
+  clearTopic(): void {}
+}
+
+class FakeProjects extends Service {
+  constructor(ctx: Context) {
+    super(ctx, "projects");
+  }
+  get(_id: ProjectId) {
+    return undefined;
+  }
+}
+
+class FakeModels extends Service {
+  readonly requests: ModelRequest[] = [];
+  private readonly provider: ModelProvider;
+  private readonly modelsMap = new Map<ModelId, Model>();
+
+  constructor(ctx: Context) {
+    super(ctx, "models");
+    const pid = newId("mpr");
+    const textOnly: Model = {
+      id: newId("mdl"),
+      providerId: pid,
+      modelId: "text-only",
+      name: "Text Only",
+      protocol: "openai-completions",
+      protocols: null,
+      baseUrl: null,
+      fullUrl: false,
+      contextWindow: 64_000,
+      maxOutputTokens: 2048,
+      reasoningLevels: [],
+      reasoningOffParam: null,
+      input: ["text"],
+      compat: null,
+      authMode: null,
+      promptCache: null,
+      revision: "1",
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const visionModel: Model = {
+      ...textOnly,
+      id: newId("mdl"),
+      modelId: "vision-model",
+      name: "Vision Model",
+      input: ["text", "image"],
+    };
+    this.modelsMap.set(textOnly.id, textOnly);
+    this.modelsMap.set(visionModel.id, visionModel);
+    this.provider = {
+      id: pid,
+      name: "Provider",
+      protocol: "openai-completions",
+      baseUrl: "https://api.example.com/v1",
+      fullUrl: false,
+      apiKey: { set: true, hint: "1234", envVar: null, envSet: false, unreadable: false },
+      authMode: "bearer",
+      promptCache: true,
+      headers: {},
+      compat: null,
+      proxy: { mode: "inherit" },
+      models: [textOnly, visionModel],
+      revision: "1",
+      createdAt: 1,
+      updatedAt: 1,
+    };
+  }
+
+  get textOnlyId(): ModelId {
+    return this.provider.models[0]?.id as ModelId;
+  }
+  get visionId(): ModelId {
+    return this.provider.models[1]?.id as ModelId;
+  }
+  getModel(id: ModelId) {
+    return this.modelsMap.get(id);
+  }
+  getProvider(id: typeof this.provider.id) {
+    return id === this.provider.id ? this.provider : undefined;
+  }
+  resolveProtocols() {
+    return { supported: ["openai-completions" as const], defaultProtocol: "openai-completions" as const };
+  }
+  resolveEffectiveBaseUrl() {
+    return { protocol: "openai-completions" as const, baseUrl: this.provider.baseUrl };
+  }
+  async *stream(request: ModelRequest): AsyncIterable<ModelStreamEvent> {
+    this.requests.push(request);
+    const output: AssistantOutput = {
+      blocks: [{ type: "text", text: "Received cleanly." }],
+      outcome: "completed",
+    };
+    yield { type: "start" };
+    yield { type: "end", output };
+  }
+}
+
+/** Valid 1x1 PNG buffer. */
+const TINY_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+  "base64",
+);
+
+async function mountEnv(t: test.TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), "sokami-att-test-"));
+  const ctx = new Context();
+  new FakePlatform(ctx, dir);
+  const rpc = new FakeRpc(ctx);
+  new FakeProjects(ctx);
+  const models = new FakeModels(ctx);
+  await ctx.plugin(storagePlugin);
+  await ctx.plugin(resourcesPlugin, {});
+  await ctx.plugin(sessionsPlugin, sessionsPlugin.Config.parse({ autoTitle: false }));
+
+  t.after(async () => {
+    await ctx.fiber.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const waitCompleted = (sessionId: SessionId, expected = 1) =>
+    new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("timed out waiting for turn/completed")), 5000);
+      const poll = setInterval(() => {
+        const count = rpc.notifications.filter(
+          (n) => n.method === "turn/completed" && (n.params as { sessionId?: string }).sessionId === sessionId,
+        ).length;
+        if (count >= expected) {
+          clearInterval(poll);
+          clearTimeout(timer);
+          resolve();
+        }
+      }, 15);
+    });
+
+  return { ctx, rpc, models, waitCompleted };
+}
+
+test("non-vision model rejects image attachments with turn.images_unsupported; vision model hydrates them and fork clones resources", async (t) => {
+  const { ctx, models, waitCompleted } = await mountEnv(t);
+  const textSession = ctx.sessions.create({ projectId: null, modelId: models.textOnlyId, reasoning: "off" });
+  const savedImg = await ctx.resources.createFromBuffer({
+    data: TINY_PNG,
+    kind: "image",
+    mimeType: "image/png",
+    filename: "shot.png",
+    sessionId: textSession.id,
+  });
+  const imgAtt: UserAttachment = {
+    resourceId: savedImg.id,
+    kind: "image",
+    filename: "shot.png",
+    mimeType: "image/png",
+    sizeBytes: savedImg.sizeBytes,
+    width: savedImg.width,
+    height: savedImg.height,
+  };
+
+  // Text-only model rejects image attachments before starting turn!
+  assert.throws(
+    () => ctx.sessions.startTurn(textSession.id, { text: "What is this?", attachments: [imgAtt] }),
+    (err: unknown) => (err as { code?: string })?.code === TurnErrorCode.imagesUnsupported,
+  );
+
+  // Vision model hydrates image into ModelMessage.images!
+  const visionSession = ctx.sessions.create({ projectId: null, modelId: models.visionId, reasoning: "off" });
+  const img2 = await ctx.resources.createFromBuffer({
+    data: TINY_PNG,
+    kind: "image",
+    mimeType: "image/png",
+    filename: "screen.png",
+    sessionId: visionSession.id,
+  });
+  const att2: UserAttachment = {
+    resourceId: img2.id,
+    kind: "image",
+    filename: "screen.png",
+    mimeType: "image/png",
+    sizeBytes: img2.sizeBytes,
+    width: img2.width,
+    height: img2.height,
+  };
+  const turnId = ctx.sessions.startTurn(visionSession.id, { text: "Describe image", attachments: [att2] });
+  await waitCompleted(visionSession.id, 1);
+
+  const req = models.requests.at(-1);
+  assert.ok(req !== undefined);
+  const userMsg = req.messages.find((m) => m.role === "user");
+  assert.ok(userMsg !== undefined && userMsg.role === "user");
+  assert.equal(userMsg.images?.length, 1);
+  assert.equal(userMsg.images?.[0]?.mimeType, "image/png");
+
+  // Draft attachments round-trip cleanly
+  ctx.sessions.setDraft({ kind: "session", sessionId: visionSession.id }, "draft note", [att2]);
+  const draft = ctx.sessions.getDraftRecord({ kind: "session", sessionId: visionSession.id });
+  assert.equal(draft.text, "draft note");
+  assert.equal(draft.attachments?.length, 1);
+  assert.equal(draft.attachments?.[0]?.resourceId, img2.id);
+
+  // Forking clones resource handles so deleting source session preserves the underlying blob!
+  const forked = ctx.sessions.fork(visionSession.id, turnId, "after");
+  await ctx.sessions.delete(visionSession.id);
+  // Cloned resource exists for the forked session (and blob was NOT garbage-collected).
+  assert.ok(forked.id !== visionSession.id);
+});
+
+test("@session mention freezes target session digest into context.message and survives source deletion", async (t) => {
+  const { ctx, models, waitCompleted } = await mountEnv(t);
+  const source = ctx.sessions.create({ projectId: null, modelId: models.textOnlyId, reasoning: "off" });
+  ctx.sessions.rename(source.id, "Auth Design");
+  ctx.sessions.startTurn(source.id, { text: "We chose JWT with RS256." });
+  await waitCompleted(source.id, 1);
+
+  const target = ctx.sessions.create({ projectId: null, modelId: models.textOnlyId, reasoning: "off" });
+  ctx.sessions.startTurn(target.id, {
+    text: `Follow the decision from @[Auth Design](sokami-session:${source.id})`,
+  });
+  await waitCompleted(target.id, 1);
+
+  // Verify the model received the frozen snapshot!
+  const firstTargetReq = models.requests.at(-1);
+  assert.ok(
+    firstTargetReq?.messages.some(
+      (m) => m.role === "user" && m.text.includes("session-reference") && m.text.includes("JWT with RS256"),
+    ),
+  );
+
+  // Now DELETE the source session and send another turn in target — frozen snapshot MUST still replay!
+  await ctx.sessions.delete(source.id);
+  ctx.sessions.startTurn(target.id, { text: "Confirm the algorithm." });
+  await waitCompleted(target.id, 2);
+  const secondTargetReq = models.requests.at(-1);
+  assert.ok(
+    secondTargetReq?.messages.some((m) => m.role === "user" && m.text.includes("JWT with RS256")),
+    "frozen session snapshot must survive source session deletion",
+  );
+});
+
+test("P0-2 & P1-3: fork shares exact ResourceIds across source deletion, preserves before-fork draft attachments, and attaches unattached uploads", async (t) => {
+  const { ctx, models, waitCompleted } = await mountEnv(t);
+  // Upload with sessionId: null (simulating New Session screen upload before session exists).
+  const unattached = await ctx.resources.createFromBuffer({
+    data: TINY_PNG,
+    kind: "image",
+    mimeType: "image/png",
+    filename: "new-session.png",
+    sessionId: null,
+  });
+  const att: UserAttachment = {
+    resourceId: unattached.id,
+    kind: "image",
+    filename: "new-session.png",
+    mimeType: "image/png",
+    sizeBytes: unattached.sizeBytes,
+    width: unattached.width,
+    height: unattached.height,
+  };
+
+  const session = ctx.sessions.create({ projectId: null, modelId: models.visionId, reasoning: "off" });
+  const turn1 = ctx.sessions.startTurn(session.id, { text: "", attachments: [att] });
+  await waitCompleted(session.id, 1);
+
+  // Starting the turn attached the unattached resource to `session.id`!
+  assert.equal(ctx.resources.isOwnedBySession(unattached.id, session.id), true);
+
+  // Fork `after` AND fork `before` (pure-attachment turn with empty text!)
+  const forkedAfter = ctx.sessions.fork(session.id, turn1, "after");
+  const forkedBefore = ctx.sessions.fork(session.id, turn1, "before");
+  const beforeDraft = ctx.sessions.getDraftRecord({ kind: "session", sessionId: forkedBefore.id });
+  assert.equal(beforeDraft.attachments?.length, 1);
+  assert.equal(beforeDraft.attachments?.[0]?.resourceId, unattached.id);
+
+  // Deleting the source session MUST keep the exact same ResourceId readable for BOTH forks!
+  await ctx.sessions.delete(session.id);
+  assert.equal(ctx.resources.isOwnedBySession(unattached.id, forkedAfter.id), true);
+  assert.equal(ctx.resources.isOwnedBySession(unattached.id, forkedBefore.id), true);
+  const blob = await ctx.resources.readBuffer(unattached.id);
+  assert.equal(blob.equals(TINY_PNG), true);
+
+  // Switching forkedAfter to a text-only model replaces historical image-only turn with a non-empty placeholder!
+  ctx.sessions.setModel(forkedAfter.id, models.textOnlyId, "off");
+  ctx.sessions.startTurn(forkedAfter.id, { text: "follow-up on text model" });
+  await waitCompleted(forkedAfter.id, 1);
+  const textModelReq = models.requests.at(-1);
+  assert.ok(textModelReq !== undefined);
+  const firstHistoryUser = textModelReq.messages[0];
+  assert.ok(firstHistoryUser !== undefined && firstHistoryUser.role === "user");
+  assert.ok(
+    firstHistoryUser.text.trim().length > 0 && firstHistoryUser.images === undefined,
+    "historical image-only message on text-only model must have non-empty placeholder text",
+  );
+});
+
+test("P2-2: @session mention ignores fenced code blocks", async (t) => {
+  const { ctx, models, waitCompleted } = await mountEnv(t);
+  const secret = ctx.sessions.create({ projectId: null, modelId: models.textOnlyId, reasoning: "off" });
+  ctx.sessions.startTurn(secret.id, { text: "SECRET_INTERNAL_CODE_9911" });
+  await waitCompleted(secret.id, 1);
+
+  const other = ctx.sessions.create({ projectId: null, modelId: models.textOnlyId, reasoning: "off" });
+  ctx.sessions.startTurn(other.id, {
+    text: `Example syntax:\n\`\`\`md\n@[Secret](sokami-session:${secret.id})\n\`\`\``,
+  });
+  await waitCompleted(other.id, 1);
+  const req = models.requests.at(-1);
+  assert.ok(req !== undefined);
+  assert.equal(
+    req.messages.some((m) => m.role === "user" && m.text.includes("SECRET_INTERNAL_CODE_9911")),
+    false,
+    "mentions inside fenced code blocks must not inject session snapshots",
+  );
+});

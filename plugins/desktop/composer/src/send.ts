@@ -1,12 +1,16 @@
-// Sending, stopping and moving between places: the flows behind the three commands. No React, no Cordis.
+// Sending, stopping, mid-turn Steer/Queue management, and moving between places. No React, no Cordis.
 
-import type { MethodName, ModelId, ParamsOf, ResultOf, SessionId } from "@sokami/contracts";
+import type { MethodName, ModelId, ParamsOf, QueuedMessageId, ResultOf, SessionId } from "@sokami/contracts";
 import type { ModelsStatus, ResolvedSelection } from "@sokami/desktop-models";
 import type { CurrentState, Target } from "@sokami/desktop-sessions";
-import type { ModelProtocol, ReasoningLevel } from "@sokami/host-models/protocol";
+import type {
+  ModelProtocol as HostModelProtocol,
+  ReasoningLevel as HostReasoningLevel,
+} from "@sokami/host-models/protocol";
+import type { QueueMode as HostQueueMode, UserAttachment } from "@sokami/host-sessions/protocol";
 import type { Drafts } from "./draft.ts";
 import { isDisconnected, isNotRunning, sendError, stopError } from "./errors.ts";
-import { contentReady, runningTurn, type SendState, sendState, textToSend } from "./send-state.ts";
+import { canEnqueue, contentReady, runningTurn, type SendState, sendState, textToSend } from "./send-state.ts";
 import { type ComposerViewStore, placeKey, samePlace } from "./view-store.ts";
 
 export interface ComposerFlowOptions {
@@ -26,24 +30,24 @@ export interface ComposerFlowOptions {
   /** `ctx.models.selectionFor`. */
   selectionFor(target: Target): ResolvedSelection;
   /** `ctx.models.defaultSelection`. */
-  defaultSelection(): { modelId: ModelId; protocol?: ModelProtocol | null; reasoning: ReasoningLevel } | null;
+  defaultSelection(): { modelId: ModelId; protocol?: HostModelProtocol | null; reasoning: HostReasoningLevel } | null;
 }
 
 export interface ComposerFlow {
-  /** The state of the send button at a place. */
   stateOf(target: Target): SendState;
-  /** `composer.send`: sends the text of the current place. Its outcome is recorded at the place it started from. */
   send(): Promise<void>;
   sendEnabled(): boolean;
-  /** `composer.stop`: stops the running turn of the current session. */
+  enqueue(mode?: HostQueueMode): Promise<void>;
+  refreshQueue(sessionId: SessionId): Promise<void>;
+  updateQueued(sessionId: SessionId, messageId: QueuedMessageId, text: string): Promise<void>;
+  removeQueued(sessionId: SessionId, messageId: QueuedMessageId): Promise<void>;
+  promoteQueued(sessionId: SessionId, messageId: QueuedMessageId, mode?: HostQueueMode): Promise<void>;
+  setQueueMode(mode: HostQueueMode): void;
   stop(): Promise<void>;
   stopEnabled(): boolean;
-  /** `composer.focus`: asks the text area to take the focus. */
   focus(): void;
   focusEnabled(): boolean;
-  /** The alert's close button. */
   dismissError(target: Target): void;
-  /** The current place changed: the one that was left is saved and loses its error, the new one is entered. */
   placeChanged(from: Target | null, to: Target | null): void;
 }
 
@@ -52,35 +56,55 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
   const { request, store, drafts } = options;
   const actions = store.actions;
 
-  const stateOf = (target: Target): SendState => {
+  const stateInputOf = (target: Target) => {
     const current = options.current();
-    return sendState({
-      place: store.getSnapshot().places[placeKey(target)],
+    const snapshot = store.getSnapshot();
+    const key = placeKey(target);
+    const attachments = snapshot.attachmentsByPlace[key] ?? [];
+    return {
+      place: snapshot.places[key],
       connected: options.connected(),
       running: runningTurn(target, current),
       contentReady: contentReady(target, current),
       modelsStatus: options.modelsStatus(),
       selection: options.selectionFor(target),
-    });
+      attachmentsCount: attachments.length,
+      hasImageAttachments: attachments.some((item) => item.kind === "image"),
+    };
   };
 
-  /** `turn/start` for a session whose place holds `text` and is marked as sending. */
-  const startTurn = async (sessionId: SessionId, text: string): Promise<void> => {
+  const stateOf = (target: Target): SendState => sendState(stateInputOf(target));
+
+  const startTurn = async (
+    sessionId: SessionId,
+    text: string,
+    attachments: readonly UserAttachment[],
+  ): Promise<void> => {
     const target: Target = { kind: "session", sessionId };
     const key = placeKey(target);
     try {
-      await request("turn/start", { sessionId, input: { text } });
+      await request("turn/start", {
+        sessionId,
+        input: attachments.length > 0 ? { text, attachments: [...attachments] } : { text },
+      });
     } catch (error) {
-      // The text stays, editable again, and becomes the place's draft.
       actions.setSending(key, false);
-      // A lost connection is told by the button and the banner. The Host may have accepted the message.
       if (!isDisconnected(error)) actions.setError(key, sendError(error));
       drafts.save(target);
       return;
     }
-    // The new turn is in `ctx.sessions` already: its notification came before this response.
     actions.sent(key);
     drafts.save(target);
+  };
+
+  const refreshQueue = async (sessionId: SessionId): Promise<void> => {
+    if (!options.connected()) return;
+    try {
+      const res = await request("turn/queueList", { sessionId });
+      actions.setSessionQueue(sessionId, res.messages);
+    } catch {
+      // Ignored if session vanished or connection closed.
+    }
   };
 
   return {
@@ -88,20 +112,26 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
 
     async send() {
       const target = options.current().current;
-      if (target === null || stateOf(target).kind !== "send") return;
+      if (target === null) return;
+      const input = stateInputOf(target);
+      if (canEnqueue(input) && target.kind === "session") {
+        await this.enqueue();
+        return;
+      }
+      if (sendState(input).kind !== "send") return;
       const key = placeKey(target);
-      const text = textToSend(store.getSnapshot().places[key]?.text ?? "");
+      const snapshot = store.getSnapshot();
+      const text = textToSend(snapshot.places[key]?.text ?? "");
+      const attachments = snapshot.attachmentsByPlace[key] ?? [];
       actions.setSending(key, true);
       actions.setError(key, null);
-      // The send owns the text now: what was waiting to be saved is not sent any more.
       drafts.cancel(target);
       if (target.kind === "session") {
-        await startTurn(target.sessionId, text);
+        await startTurn(target.sessionId, text, attachments);
         return;
       }
 
       const selection = options.defaultSelection();
-      // The button is unavailable without a model; the configuration changed in between.
       if (selection === null) {
         actions.setSending(key, false);
         return;
@@ -116,19 +146,88 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
         drafts.save(target);
         return;
       }
-      // The session takes the text and the send over; the place it came from is empty from here on,
-      // however the message fares.
       actions.adopt(key, { kind: "session", sessionId });
       drafts.save(target);
-      // The user is still where the send started: the new session becomes the current place. The input area
-      // stays mounted, and the session's place counts as loaded, so no draft is read for it. Anyone who
-      // went elsewhere stays there; the message is sent all the same.
       if (samePlace(options.current().current, target)) options.open(sessionId);
-      await startTurn(sessionId, text);
+      await startTurn(sessionId, text, attachments);
     },
+
     sendEnabled() {
       const target = options.current().current;
-      return target !== null && stateOf(target).kind === "send";
+      if (target === null) return false;
+      const input = stateInputOf(target);
+      return sendState(input).kind === "send" || (target.kind === "session" && canEnqueue(input));
+    },
+
+    async enqueue(explicitMode) {
+      const target = options.current().current;
+      if (target === null || target.kind !== "session") return;
+      const input = stateInputOf(target);
+      if (!canEnqueue(input)) return;
+      const key = placeKey(target);
+      const snapshot = store.getSnapshot();
+      const text = textToSend(snapshot.places[key]?.text ?? "");
+      const attachments = snapshot.attachmentsByPlace[key] ?? [];
+      const mode = explicitMode ?? snapshot.queueMode;
+      actions.setSending(key, true);
+      actions.setError(key, null);
+      drafts.cancel(target);
+      try {
+        await request("turn/enqueue", {
+          sessionId: target.sessionId,
+          text,
+          ...(attachments.length > 0 ? { attachments: [...attachments] } : {}),
+          mode,
+        });
+      } catch (error) {
+        // Race: if the active turn finished right as the user clicked send, start a fresh turn cleanly!
+        if (isNotRunning(error)) {
+          await startTurn(target.sessionId, text, attachments);
+          return;
+        }
+        actions.setSending(key, false);
+        if (!isDisconnected(error)) actions.setError(key, sendError(error));
+        drafts.save(target);
+        return;
+      }
+      actions.sent(key);
+      drafts.save(target);
+    },
+
+    refreshQueue,
+
+    async updateQueued(sessionId, messageId, text) {
+      const clean = textToSend(text);
+      if (clean === "") return;
+      try {
+        await request("turn/queueUpdate", { sessionId, messageId, text: clean });
+      } catch {
+        // Queue state stays reconciled by Host notifications.
+      }
+    },
+
+    async removeQueued(sessionId, messageId) {
+      try {
+        await request("turn/queueRemove", { sessionId, messageId });
+      } catch {
+        // Ignored on disconnect/stale item.
+      }
+    },
+
+    async promoteQueued(sessionId, messageId, mode) {
+      try {
+        await request("turn/queuePromote", {
+          sessionId,
+          messageId,
+          ...(mode === undefined ? {} : { mode }),
+        });
+      } catch {
+        // Ignored on disconnect/stale item.
+      }
+    },
+
+    setQueueMode(mode) {
+      actions.setQueueMode(mode);
     },
 
     async stop() {
@@ -142,12 +241,9 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
       actions.setStopping(key, turnId);
       actions.setError(key, null);
       try {
-        // Answers once the turn has really ended. The button follows `ctx.sessions`, not this response.
         await request("turn/interrupt", { sessionId: target.sessionId, turnId });
       } catch (error) {
-        // The reply had ended by itself: the conversation shows how.
         if (isNotRunning(error)) return;
-        // Back to "stop", which can be pressed again.
         actions.setStopping(key, null);
         if (!isDisconnected(error)) actions.setError(key, stopError(error));
       }
@@ -162,7 +258,6 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
     },
     focusEnabled() {
       const { current, view } = options.current();
-      // The main area draws no input area for a session that failed to load.
       return options.inWorkbench() && current !== null && view?.status !== "error";
     },
 
@@ -173,11 +268,13 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
     placeChanged(from, to) {
       if (samePlace(from, to)) return;
       if (from !== null) {
-        // An error is shown at its place until the place is left; one that arrives later waits there.
         actions.setError(placeKey(from), null);
         drafts.save(from);
       }
-      if (to !== null) drafts.enter(to, from);
+      if (to !== null) {
+        drafts.enter(to, from);
+        if (to.kind === "session") void refreshQueue(to.sessionId);
+      }
     },
   };
 }

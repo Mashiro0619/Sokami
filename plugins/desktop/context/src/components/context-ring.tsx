@@ -1,0 +1,201 @@
+// Bottom-bar micro context progress ring registered into `composer.controls` with a compact 6-bucket Popover.
+
+import type { SessionId } from "@sokami/contracts";
+import type { ConnectionState } from "@sokami/desktop-connection";
+import type { SlotComponentProps } from "@sokami/desktop-slots";
+import type { Source } from "@sokami/store";
+import { Button } from "@sokami/ui-desktop/components/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@sokami/ui-desktop/components/popover";
+import { toast } from "@sokami/ui-desktop/components/sonner";
+import { cn } from "@sokami/ui-desktop/lib/utils";
+import { Eye, Minimize2, RefreshCw } from "lucide-react";
+import { useState } from "react";
+import type { ContextViewStore } from "../store.ts";
+
+export interface ContextRingInjected {
+  sources: {
+    connection: Source<ConnectionState>;
+  };
+  onFetchUsage(sessionId: SessionId): Promise<void>;
+  onOpenInspector(sessionId: SessionId): void;
+  onCompact(sessionId: SessionId): Promise<void>;
+  onRefreshPrompt(sessionId: SessionId): Promise<void>;
+}
+
+export type ContextRingProps = SlotComponentProps<
+  "composer.controls",
+  // biome-ignore lint/complexity/noBannedTypes: no child slots.
+  {},
+  ContextViewStore,
+  ContextRingInjected
+>;
+
+const BUCKET_META = [
+  { key: "systemPrompt", color: "bg-slate-500" },
+  { key: "rulesAndEnv", color: "bg-indigo-500" },
+  { key: "toolDefinitions", color: "bg-cyan-500" },
+  { key: "conversation", color: "bg-emerald-500" },
+  { key: "toolOutputs", color: "bg-amber-500" },
+  { key: "attachments", color: "bg-rose-500" },
+] as const;
+
+function formatCompactTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return String(n);
+}
+
+export function ContextRing({
+  target,
+  t,
+  useStore,
+  useConnection,
+  onFetchUsage,
+  onOpenInspector,
+  onCompact,
+  onRefreshPrompt,
+}: ContextRingProps) {
+  const connected = useConnection((c) => c.state === "connected");
+  const sessionId = target.kind === "session" ? target.sessionId : null;
+  const usage = useStore((s) => (sessionId === null ? undefined : s.usageBySession[sessionId]));
+  const compacting = useStore((s) => sessionId !== null && s.compactingSessionId === sessionId);
+  const [open, setOpen] = useState(false);
+
+  if (sessionId === null) return null;
+
+  const ratio = usage?.ratio ?? 0;
+  const percent = Math.round(ratio * 100);
+  const radius = 6.5;
+  const circumference = 2 * Math.PI * radius;
+  const dashOffset = circumference * (1 - Math.min(1, Math.max(0, ratio)));
+  const strokeClass =
+    ratio >= 0.9 ? "stroke-destructive" : ratio >= 0.75 ? "stroke-amber-500" : "stroke-muted-foreground";
+
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (next && connected) void onFetchUsage(sessionId).catch(() => {});
+      }}
+    >
+      <PopoverTrigger
+        render={
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            disabled={!connected}
+            aria-label={t("context.ring.label", { percent })}
+            className="relative h-7 gap-1.5 px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
+          >
+            <svg width="16" height="16" viewBox="0 0 18 18" className="-rotate-90" aria-hidden="true">
+              <circle cx="9" cy="9" r={radius} fill="none" strokeWidth="2" className="stroke-muted" />
+              <circle
+                cx="9"
+                cy="9"
+                r={radius}
+                fill="none"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeDasharray={circumference}
+                strokeDashoffset={dashOffset}
+                className={cn("transition-[stroke-dashoffset] duration-300", strokeClass)}
+              />
+            </svg>
+            <span className="tabular-nums text-[11px]">{percent}%</span>
+            {usage?.promptOutdated && <span className="size-1.5 rounded-full bg-blue-500" />}
+          </Button>
+        }
+      />
+
+      <PopoverContent align="end" side="top" className="w-76 p-3 text-xs">
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-medium text-foreground">{t("context.ring.title")}</span>
+          <span className="text-[11px] text-muted-foreground">
+            {usage?.anchored ? t("context.ring.anchored") : t("context.ring.estimated")}
+          </span>
+        </div>
+
+        <div className="mt-1 flex items-baseline justify-between tabular-nums">
+          <span className="text-sm font-semibold text-foreground">
+            {usage === undefined
+              ? "—"
+              : `${formatCompactTokens(usage.totalTokens)} / ${formatCompactTokens(usage.contextWindow)}`}
+          </span>
+          <span
+            className={cn(
+              "text-xs font-medium",
+              ratio >= 0.9 ? "text-destructive" : ratio >= 0.75 ? "text-amber-600" : "text-muted-foreground",
+            )}
+          >
+            {percent}%
+          </span>
+        </div>
+
+        {usage !== undefined && (
+          <>
+            <div className="mt-2 flex h-2 w-full overflow-hidden rounded-full bg-muted">
+              {BUCKET_META.map((b) => {
+                const pct = Math.max(0, usage.buckets[b.key].ratio * 100);
+                if (pct < 0.5) return null;
+                return <div key={b.key} className={cn("h-full", b.color)} style={{ width: `${pct}%` }} />;
+              })}
+            </div>
+
+            <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-[11px]">
+              {BUCKET_META.map((b) => {
+                const val = usage.buckets[b.key];
+                return (
+                  <div key={b.key} className="flex items-center gap-1.5">
+                    <span className={cn("size-2 shrink-0 rounded-full", b.color)} />
+                    <span className="truncate text-muted-foreground">{t(`context.bucket.${b.key}`)}</span>
+                    <span className="ml-auto tabular-nums text-foreground">{formatCompactTokens(val.tokens)}</span>
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        )}
+
+        <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-border pt-2.5">
+          <Button
+            type="button"
+            size="xs"
+            variant="secondary"
+            onClick={() => {
+              setOpen(false);
+              onOpenInspector(sessionId);
+            }}
+          >
+            <Eye className="mr-1 size-3" />
+            {t("context.ring.openInspector")}
+          </Button>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            disabled={!connected || compacting}
+            onClick={() => void onCompact(sessionId).catch(() => toast(t("context.ring.compactFailed")))}
+          >
+            <Minimize2 className="mr-1 size-3" />
+            {compacting ? t("context.ring.compacting") : t("context.ring.compact")}
+          </Button>
+          {usage?.promptOutdated && (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={!connected}
+              onClick={() => void onRefreshPrompt(sessionId).catch(() => toast(t("context.ring.refreshFailed")))}
+              className="border-blue-500/40 text-blue-600 dark:text-blue-400"
+            >
+              <RefreshCw className="mr-1 size-3" />
+              {t("context.ring.refreshPrompt")}
+            </Button>
+          )}
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}

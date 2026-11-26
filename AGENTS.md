@@ -14,9 +14,9 @@ Sokami 是开源的通用 Agent 应用：Coding First、GUI First、Windows Firs
 apps/        应用入口：desktop（Electron 壳）、host（Host 入口）、android（占位）
 packages/    不是插件的库：contracts、rpc、store、ui-desktop
 plugins/     插件
-  host/        Host 插件：业务能力，各平台共用      @sokami/host-<name>
+  host/        Host 插件：桌面与远程连接复用的业务能力 @sokami/host-<name>
   desktop/     桌面 GUI 插件：React               @sokami/desktop-<name>
-  android/     Android GUI：Compose（占位）
+  android/     Android 原生端：Kotlin + Compose（占位）
 profiles/    组合：一个应用装配哪些插件
 docs/        文档（docs/AGENTS.md）
 .agents/     notes（决策与提案）、skills（工作流程）
@@ -35,7 +35,7 @@ docs/        文档（docs/AGENTS.md）
 ## 规则
 
 - **万物皆插件。** 核心只有契约、装配和生命周期。新能力是插件，加在已有的扩展点上；没有合适的扩展点时，在拥有那块区域的插件里新增（[新行为放在哪](docs/architecture.md#新行为放在哪)）。
-- **Host 插件与 GUI 插件分开。** Host 插件不碰 Electron、DOM、React，各平台共用；GUI 插件只经 RPC 使用 Host，只 `import type` Host 插件的 `./protocol`（[插件规则](plugins/AGENTS.md)）。
+- **Host 插件与 GUI 插件分开。** Host 插件不碰 Electron、DOM、React，服务桌面端并保持协议可被远程客户端消费；GUI 插件只经 RPC 使用 Host，只 `import type` Host 插件的 `./protocol`（[插件规则](plugins/AGENTS.md)）。
 - **插件之间不互相 import 运行时代码。** 行为经服务和事件，界面经插槽，共享代码放 `packages/`。
 - **注册都是可撤销的副作用。** 经 `ctx.effect()`、`ctx.on()` 或返回清理函数的注册接口；不在模块顶层产生副作用。
 - **模型能看到的，一定有记录。** 进入模型请求的内容必须能从会话事件重建；新的模型可见输入先加事件类型（[会话](docs/subsystems/sessions.md)）。

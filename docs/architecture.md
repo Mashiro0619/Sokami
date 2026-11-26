@@ -54,9 +54,9 @@ packages/        不是插件的库
   store/         不依赖 React 的可观察状态原语，桌面界面的数据层用它
   ui-desktop/    桌面视觉系统：令牌、基础组件
 plugins/         插件，按运行位置分组
-  host/<name>/     Host 插件：业务能力，各平台共用        @sokami/host-<name>
+  host/<name>/     Host 插件：桌面与远程连接复用的业务能力 @sokami/host-<name>
   desktop/<name>/  桌面 GUI 插件：React                  @sokami/desktop-<name>
-  android/         Android GUI（Compose），占位
+  android/         Android 原生端（Kotlin + Compose），占位
 profiles/        组合：一个应用装配哪些插件
   desktop/       桌面应用的默认组合（host.ts、desktop.ts）
 docs/            文档，分层见 docs/AGENTS.md
@@ -68,9 +68,9 @@ docs/            文档，分层见 docs/AGENTS.md
 - 只有 `README.md`、没有 `package.json` 的目录是尚未实现的规格（[规则](AGENTS.md#还没有代码的单元)）。
 - 只建当前版本用得上的目录。
 
-## v0.1 的插件
+## 插件清单
 
-v0.1 有 10 个 Host 插件和 14 个桌面 GUI 插件。其中四个是进程与外界的接口，由入口固定挂载：Host 的 `platform`、`rpc`，桌面的 `native`、`connection`；其余的在[桌面应用的默认组合](../profiles/desktop/README.md)里（[组合](subsystems/plugins.md#组合)）。装配顺序只由各插件的 `inject` 决定，与表中的顺序无关；每个插件依赖哪些服务，见 [Host 插件](../plugins/host/README.md)与[桌面 GUI 插件](../plugins/desktop/README.md)两组的说明和各自的 README。
+当前默认桌面组合包含 17 个 Host 插件和 17 个桌面 GUI 插件。其中四个是进程与外界的接口，由入口固定挂载：Host 的 `platform`、`rpc`，桌面的 `native`、`connection`；其余 15 + 15 个在[桌面应用的默认组合](../profiles/desktop/README.md)里（[组合](subsystems/plugins.md#组合)）。装配顺序只由各插件的 `inject` 决定，与表中的顺序无关；每个插件依赖哪些服务，见 [Host 插件](../plugins/host/README.md)与[桌面 GUI 插件](../plugins/desktop/README.md)两组的说明和各自的 README。
 
 ### Host 插件
 
@@ -82,10 +82,17 @@ v0.1 有 10 个 Host 插件和 14 个桌面 GUI 插件。其中四个是进程�
 | [`storage`](../plugins/host/storage/README.md) | `ctx.storage` | SQLite 连接、迁移、事务 |
 | [`settings`](../plugins/host/settings/README.md) | `ctx.settings` | 键值设置 |
 | [`credentials`](../plugins/host/credentials/README.md) | `ctx.credentials` | 凭据的存取：密文文件由它读写，加解密交给平台 |
+| [`resources`](../plugins/host/resources/README.md) | `ctx.resources` | 内容寻址资源 Blob 存储、引用计数回收与 Worker 图片懒缩放缓存 |
 | [`projects`](../plugins/host/projects/README.md) | `ctx.projects` | 项目登记 |
 | [`models`](../plugins/host/models/README.md) | `ctx.models` | 模型服务与模型的配置、模型请求的入口、适配器注册表 |
-| [`model-pi-ai`](../plugins/host/model-pi-ai/README.md) | —（向 `ctx.models` 注册适配器） | 用 pi-ai 实现四种模型协议 |
-| [`sessions`](../plugins/host/sessions/README.md) | `ctx.sessions` | 会话事件与投影、轮次运行、上下文构建、草稿 |
+| [`model-pi-ai`](../plugins/host/model-pi-ai/README.md) | —（向 `ctx.models` 注册适配器） | 用 pi-ai 实现四种模型协议（含工具调用、图片输入与跨模型回放守卫） |
+| [`tools`](../plugins/host/tools/README.md) | `ctx.tools` | Agent 工具注册表、统一执行管线、输出截断落盘、Windows 路径守卫与预执行守卫链 |
+| [`tool-files`](../plugins/host/tool-files/README.md) | —（向 `ctx.tools` 注册文件工具） | `read`、`list`、`glob`、`grep`、`write`、`edit` 六个文件与代码检索工具 |
+| [`tool-shell`](../plugins/host/tool-shell/README.md) | —（向 `ctx.tools` 注册命令工具） | Windows 优先 Shell 执行、Win32 Job Object 进程树强杀、超时自动后台化与任务管理 |
+| [`permissions`](../plugins/host/permissions/README.md) | `ctx.permissions` | 5 档权限模式、fail-closed 命令语法解析、持久化规则、Guardian 自动审查与 `ask_user` / `propose_plan` 元工具 |
+| [`prompts`](../plugins/host/prompts/README.md) | `ctx.prompts` | 三层可自定义提示词体系与 `AGENTS.md` / `CLAUDE.md` 规则自动发现 |
+| [`sessions`](../plugins/host/sessions/README.md) | `ctx.sessions` | 会话事件与投影、多步 Agent 循环、Steer/Queue、上下文检查与压缩、附件与草稿 |
+| [`references`](../plugins/host/references/README.md) | —（注册 `reference/*` RPC） | `@file` / `@dir` 有界项目文件索引与 `@session` 模糊检索 |
 
 ### 桌面 GUI 插件
 
@@ -93,7 +100,7 @@ v0.1 有 10 个 Host 插件和 14 个桌面 GUI 插件。其中四个是进程�
 |---|---|---|---|
 | [`connection`](../plugins/desktop/connection/README.md) | `ctx.host` | 与 Host 的连接：握手、类型化请求、订阅通知、连接状态 | `rpc` |
 | [`logger`](../plugins/desktop/logger/README.md) | —（`ctx.logger` 的输出端） | 控制台输出；把警告和错误转给 Host 落盘 | `logger` |
-| [`native`](../plugins/desktop/native/README.md) | `ctx.native` | preload 接口的封装：窗口控制、选择文件夹、打开外部链接、在文件管理器中显示、系统主题 | — |
+| [`native`](../plugins/desktop/native/README.md) | `ctx.native` | preload 接口的封装：窗口控制、选择文件夹/文件、拖拽文件真实路径、打开链接、在文件管理器中显示、系统主题、数据目录迁移 | — |
 | [`slots`](../plugins/desktop/slots/README.md) | `ctx.slots` | 插槽注册表与 React 渲染器；渲染 `root` | — |
 | [`i18n`](../plugins/desktop/i18n/README.md) | `ctx.i18n` | 词典注册与取词 | — |
 | [`commands`](../plugins/desktop/commands/README.md) | `ctx.commands` | 命令注册表与快捷键绑定；按钮、菜单、快捷键调用同一个命令 | — |
@@ -102,11 +109,14 @@ v0.1 有 10 个 Host 插件和 14 个桌面 GUI 插件。其中四个是进程�
 | [`shell`](../plugins/desktop/shell/README.md) | `ctx.shell` | 窗口框架：标题栏、侧栏容器、主区容器、顶层视图切换、窄窗规则；与后台进程断开时的提示条；关于页 | — |
 | [`projects`](../plugins/desktop/projects/README.md) | `ctx.projects` | 项目的客户端模型；侧栏的项目分组、添加项目、项目菜单 | `projects` |
 | [`sessions`](../plugins/desktop/sessions/README.md) | `ctx.sessions` | 会话的客户端模型（列表、订阅、当前会话）；侧栏的会话列表、新会话入口 | `sessions` |
-| [`conversation`](../plugins/desktop/conversation/README.md) | — | 主区：新会话视图、对话记录、条目渲染、轮次状态、错误提示、滚动跟随 | `sessions` |
-| [`composer`](../plugins/desktop/composer/README.md) | — | 输入区：输入、发送与停止、草稿 | `sessions` |
-| [`models`](../plugins/desktop/models/README.md) | `ctx.models` | 模型配置的客户端模型；设置的模型页；输入区的模型选择器、思考强度、没有模型时的引导 | `models` |
+| [`conversation`](../plugins/desktop/conversation/README.md) | — | 主区：新会话视图、对话记录、消息与图片附件灯箱、只读工具分组、压缩分割线、轮次状态、错误提示、滚动跟随 | `sessions`、`resources` |
+| [`tools`](../plugins/desktop/tools/README.md) | — | 工具调用卡片渲染（语义单行摘要、彩色 Diff、流式输出、后台任务终止与完整输出加载） | `sessions`、`tool-shell`、`resources` |
+| [`permissions`](../plugins/desktop/permissions/README.md) | — | 5 档模式选择器、底部停靠审批与澄清问答条、对话内 Plan 审阅卡、权限与 Guardian 设置页 | `permissions`、`models` |
+| [`context`](../plugins/desktop/context/README.md) | — | 底部微缩上下文环形进度条与 Popover、完整上下文检查器弹窗、三层提示词设置页、自动标题/压缩/辅助模型设置 | `sessions`、`prompts`、`models` |
+| [`composer`](../plugins/desktop/composer/README.md) | — | 输入区：输入、附件与大段粘贴折叠、`@` 模糊引用补全、运行期 Steer/Queue 队列条、发送与停止、草稿 | `sessions`、`resources`、`references` |
+| [`models`](../plugins/desktop/models/README.md) | `ctx.models` | 模型配置的客户端模型；设置的模型页；输入区的模型选择器、协议切换器、思考强度、没有模型时的引导 | `models`、`sessions` |
 
-`credentials`、`storage`、`platform`、`model-pi-ai` 没有对应的 GUI 插件：它们没有 RPC 方法，只被其他 Host 插件使用。设置弹窗有外观、对话、模型、关于四页，分别由 `theme`、`conversation`、`models`、`shell` 注册到 `settings.page`（`composer` 往 `conversation` 声明的 `settings.chat.section` 注册输入设置）。启动视图与启动失败视图属于 `apps/desktop` 的渲染入口，不是插件，插件体系起不来时它们也能显示。各插槽由谁声明、谁注册见[桌面 GUI](subsystems/desktop-gui.md)。
+`credentials`、`storage`、`platform`、`model-pi-ai`、`tools`、`tool-files` 没有对应的独立 GUI 协议消费页（`tools`、`tool-files` 经 `sessions` 的 `toolCall` 条目呈现）。设置弹窗包含外观、对话、模型、权限、提示词与规则、关于六页，分别由 `theme`、`conversation`、`models`、`permissions`、`context`、`shell` 注册到 `settings.page`（`composer` 与 `context` 往 `conversation` 声明的 `settings.chat.section` 注册各自设置分组）。启动视图与启动失败视图属于 `apps/desktop` 的渲染入口，不是插件，插件体系起不来时它们也能显示。各插槽由谁声明、谁注册见[桌面 GUI](subsystems/desktop-gui.md)。
 
 ## 启动顺序
 
@@ -192,34 +202,31 @@ desktop conversation   按条目渲染对话记录和轮次状态，跟随滚动
 
 找不到合适位置时，先看 DSH 的[同名表格](../.references/dsh/docs/architecture.zh.md)和对应实现，再决定是加扩展点还是加插件。
 
-### v0.2 起
+### 工具与权限扩展
 
 | 要做的事 | 做法 |
 |---|---|
-| 加一个 Agent 工具 | 写一个 Host 插件，注册到 `ctx.tools`；它的结果卡片由桌面插件往 `conversation.item` 注册（[工具与 Agent 循环](../.agents/notes/proposed/feature/2026-11-16-tools-and-agent-loop.md)） |
-| 改变 Agent 的请求、工具执行或轮次行为 | 监听 `sessions` 发出的拦截事件，不直接改循环 |
-| 让某个操作先经用户同意 | 工具在定义里声明这次调用要访问什么，由 Host `permissions` 判定，需要时由它询问；工具不自己弹确认（[确认与权限](../.agents/notes/proposed/feature/2026-11-16-approvals-and-permissions.md)） |
+| 加一个 Agent 工具 | 写一个 Host 插件，向 `ctx.tools` 注册工具定义（`shared` 或 `exclusive`）；对话结果卡片由桌面插件往 `conversation.item` 注册 |
+| 让某个操作先经权限判定或用户确认 | 工具定义声明类别与路径/命令上下文，由 Host [`permissions`](../plugins/host/permissions/README.md) 经 `ctx.tools.addGuard()` 统一判定、走 5 档模式或 Guardian/审批条；工具不自己弹确认 |
+| 改变提示词或项目规则 | 经 Host [`prompts`](../plugins/host/prompts/README.md) 的三层模板与 `AGENTS.md` / `CLAUDE.md` 发现机制；模型可见的变更始终写入会话事件（`system.snapshot` / `context.message`） |
 
-## 各平台怎么共用
+## 跨端技术栈与共享边界
 
-Host 插件各平台共用，GUI 各平台各写各的，平台连接由各平台的应用实现。
+2026-11-26 由项目所有者拍板：**Windows 桌面端保持 `Electron + Node Host + React + TypeScript`；Android 端采用纯原生 `Kotlin + Jetpack Compose`，不在手机上运行 Node Host。** 两端通过开放标准（Skills、远程 MCP、提示词规范）和远程 JSON-RPC 协议互通。
 
-| 部分 | Windows 桌面 | Android（提案） |
+| 部分 | Windows 桌面（现行） | Android（提案） |
 |---|---|---|
-| Host 入口与 Host 插件 | `apps/host` 加 `plugins/host/*`，跑在 `utilityProcess` 里 | 同一份代码，由 Kotlin 应用承载，Node 跑在 Android 的原生环境里；是子进程还是嵌入应用进程，由探针决定 |
-| 平台连接的另一端 | `apps/desktop` 的主进程 | `apps/android` 的 Kotlin 应用 |
-| 连接的传输 | Electron 的 MessagePort | 随承载方式而定：子进程时是 stdio，嵌入时是进程内的通道 |
-| GUI | `plugins/desktop/*`：React，在渲染进程的 Cordis 上下文里 | `plugins/android/`：Kotlin 与 Jetpack Compose 的 Gradle 模块，编译期装配，不在 Cordis 里 |
-| 视觉系统 | [`packages/ui-desktop`](../packages/ui-desktop/README.md) | Android 自己的 UI 模块 |
-| 需要窗口的系统能力 | preload 接口，经桌面插件 `native` | 在 Android 界面一侧实现 |
+| 应用壳与界面 | Electron + `plugins/desktop/*`（React，Cordis 上下文） | 纯原生 Kotlin + `plugins/android/*`（Jetpack Compose + Material 3，Gradle 编译期装配） |
+| 本地核心引擎 | `apps/host` + `plugins/host/*`（Node `utilityProcess` + Cordis） | 进程内纯 Kotlin 协程引擎（`ForegroundService` + Ktor + 原生 SQLite/FTS5 + Keystore），无 Node |
+| 视觉系统 | [`packages/ui-desktop`](../packages/ui-desktop/README.md) | Android 原生 Material 3 UI 模块 |
+| 本地设备与系统能力 | 主进程 preload 接口（`native`）与 Host 工具插件 | Kotlin 进程内直调（文件整理、无障碍、通知、剪贴板、Shizuku / 无线 ADB） |
+| 远程协同 | 可选远程连接器插件对外提供加密 JSON-RPC 通道（默认关闭） | 同一界面内置远程后端，经加密 JSON-RPC 连接电脑端桌面 Host |
 
-- Host 插件只用 Node API，不碰 Electron、DOM、React，所以换平台不用改。
-- 各平台的 GUI 消费同一套 Host 协议：契约是各 Host 插件的 `src/protocol.ts`，Android 的 Kotlin 类型由它生成。协议变了，每个平台的 GUI 都要跟着改。
-- 手机的系统能力（文件、无障碍、通知、ADB）由 Kotlin 应用经平台连接提供给 Host，成为普通的工具；这组消息还是提案，不在现行协议里。
-- 平台连接的方法在各平台含义相同：`platform/credential/encrypt`、`platform/credential/decrypt`、Host 报告启动失败的 `host/startFailed`，以及平台发给 Host 的 `host/shutdown`。启动参数（各数据目录的路径、应用版本、用户补丁）的内容也相同，交付方式随传输而定。平台一侧只做无状态的加解密，密文文件由 Host 的 `credentials` 读写。
-- 名称、状态、文案各平台一致，布局和控件用各平台自己的方式（[设计](design/README.md)）。
+- 桌面 Host 插件只用 Node API，不碰 Electron、DOM、React，确保业务逻辑与 Electron 窗口完全解耦、且协议可被桌面窗口与未来远程移动端共同消费。
+- 协议载荷保持纯 JSON 可序列化与传输无关，使 Android 端远程操控电脑端桌面 Host 时可直接复用现有 `session/*`、`turn/*`、`permission/*` 等方法与通知。
+- 两端直接共享标准 Markdown Skills、远程 MCP（Streamable HTTP）、三层提示词规范，以及统一的产品概念、状态与文案（[设计](design/README.md)）；桌面第三方 JS/TS 插件仅限桌面端。
 
-Android 一列是提案，没有任何一部分在设备上运行过。定位、各项决定的状态、探针和对现在的要求见 [Android 提案](../.agents/notes/proposed/architecture/2026-11-16-android.md)。
+Android 一列是提案，没有任何一部分在设备上运行过。完整架构、选型取舍与验收标准见 [Android 提案](../.agents/notes/proposed/architecture/2026-11-16-android.md)。
 
 ## 子系统页
 

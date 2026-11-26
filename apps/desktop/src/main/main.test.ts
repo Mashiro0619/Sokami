@@ -791,3 +791,76 @@ test("registerIpc forwards the calling window to storage.changeHome and returns 
     { options: { target: "D:\\Sokami", mode: "migrate", removeOld: true }, window: fakeWindow },
   ]);
 });
+
+test("pickFiles validates schema and shares the per-window dialog lock with pickFolder", async () => {
+  assert.equal(accepts("sokami:dialog:pick-files", { title: "添加附件" }), true);
+  assert.equal(accepts("sokami:dialog:pick-files", { title: "添加附件", multiple: false }), true);
+  assert.equal(accepts("sokami:dialog:pick-files", { title: "" }), false);
+  assert.equal(accepts("sokami:dialog:pick-files", { title: "a".repeat(201) }), false);
+  assert.equal(accepts("sokami:dialog:pick-files", { title: "a", extra: true }), false);
+
+  const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
+  const fakeWindow = { id: "win-lock" } as unknown as Electron.BrowserWindow;
+  let dialogOpens = 0;
+  let resolveDialog!: (value: { canceled: boolean; filePaths: string[] }) => void;
+
+  registerIpc({
+    ipcMain: {
+      handle: (channel, listener) => {
+        handlers.set(channel, listener as (event: unknown, ...args: unknown[]) => unknown);
+      },
+    },
+    dialog: {
+      showOpenDialog: () => {
+        dialogOpens += 1;
+        return new Promise((resolve) => {
+          resolveDialog = resolve;
+        });
+      },
+    },
+    shell: {
+      openExternal: async () => {},
+      showItemInFolder: () => {},
+      openPath: async () => "",
+    },
+    nativeTheme: { shouldUseDarkColors: false },
+    log: silentLog,
+    origins: [APP_ORIGIN],
+    windowOf: () => fakeWindow,
+    desktopPatch: {},
+    patchReadable: true,
+    host: {
+      status: () => ({ state: "running" }),
+      restart: async () => {},
+      forceRestart: async () => {},
+      connect: () => {},
+    },
+    rememberTheme: () => {},
+    paths: {
+      root: "C:\\Users\\u\\.sokami",
+      data: "C:\\Users\\u\\.sokami\\data",
+      logs: "C:\\Users\\u\\.sokami\\logs",
+      source: "default",
+    },
+    storage: {
+      inspectTarget: () => ({ ok: true, target: "D:\\Sokami", state: "empty", recommendedMode: "migrate" }),
+      changeHome: async () => false,
+    },
+  });
+
+  const pickFiles = handlers.get("sokami:dialog:pick-files");
+  const pickFolder = handlers.get("sokami:dialog:pick-folder");
+  assert.ok(pickFiles !== undefined && pickFolder !== undefined);
+  const frame = { processId: 1, routingId: 1, url: "sokami://app/index.html" };
+  const ev = { senderFrame: frame, sender: { mainFrame: frame } };
+
+  const p1 = pickFiles(ev, { title: "选择文件", multiple: true }) as Promise<string[]>;
+  const p2 = pickFiles(ev, { title: "选择文件", multiple: true }) as Promise<string[]>;
+  const folderWhileFilesOpen = await (pickFolder(ev, { title: "选择文件夹" }) as Promise<string | null>);
+  assert.equal(dialogOpens, 1, "concurrent pick-files and pick-folder must open at most one modal dialog per window");
+  assert.equal(folderWhileFilesOpen, null);
+
+  resolveDialog({ canceled: false, filePaths: ["C:\\work\\a.png"] });
+  assert.deepEqual(await p1, ["C:\\work\\a.png"]);
+  assert.deepEqual(await p2, ["C:\\work\\a.png"]);
+});

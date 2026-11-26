@@ -1,10 +1,23 @@
-// The Host plugin's contract with the GUI: summaries, turns, items, the thirteen methods and seven notifications.
+// The Host plugin's contract with the GUI: summaries, turns, items, queue, RPC methods and notifications.
 // Types and constants only.
 
-import type { ItemId, ModelId, ModelProviderId, ProjectId, SessionId, StepId, TurnId } from "@sokami/contracts";
+import type {
+  ApprovalId,
+  ItemId,
+  JsonObject,
+  ModelId,
+  ModelProviderId,
+  ProjectId,
+  QueuedMessageId,
+  ResourceId,
+  SessionId,
+  StepId,
+  TurnId,
+} from "@sokami/contracts";
 import type {
   AssistantBlock,
   AssistantOutcome,
+  ModelContentPart,
   ModelError,
   ModelProtocol,
   ModelStreamEvent,
@@ -17,6 +30,15 @@ export type TurnStatus = "running" | "completed" | "interrupted" | "failed";
 
 /** Why a turn was cut short. */
 export type InterruptReason = "user" | "host_shutdown" | "host_restarted";
+
+/** How a user message was delivered into a session. */
+export type UserMessageDelivery = "normal" | "steer" | "queue";
+
+/** Queue mode when sending a message while a turn is already running. */
+export type QueueMode = "steer" | "queue";
+
+/** Lifecycle status of one tool call item. */
+export type ToolCallStatus = "running" | "completed" | "error" | "interrupted" | "denied";
 
 /** The work one user input led to. */
 export interface Turn {
@@ -31,12 +53,29 @@ export interface Turn {
   completedAt?: number;
 }
 
+/** One attachment carried by a user message or draft (always backed by `@sokami/host-resources` or inline paste). */
+export interface UserAttachment {
+  resourceId: ResourceId;
+  kind: "image" | "paste" | "file";
+  filename: string | null;
+  mimeType: string;
+  sizeBytes: number;
+  width?: number | null;
+  height?: number | null;
+  /** Small pasted text (<= 32 KiB) may carry inline text directly; larger pastes spill to `resources` on disk. */
+  inlineText?: string;
+  lineCount?: number;
+  charCount?: number;
+}
+
 export interface UserMessageItem {
   type: "userMessage";
   id: ItemId;
   startedAt: number;
   completedAt: number;
   text: string;
+  attachments?: UserAttachment[];
+  delivery?: UserMessageDelivery;
 }
 
 export interface AssistantMessageItem {
@@ -69,8 +108,56 @@ export interface AssistantMessageItem {
   usage?: ModelUsage;
 }
 
-/** What the conversation shows and the model context is made of. The union grows in later versions. */
-export type Item = UserMessageItem | AssistantMessageItem;
+export interface ToolCallItem {
+  type: "toolCall";
+  id: ItemId;
+  stepId: StepId;
+  callId: string;
+  toolName: string;
+  arguments: JsonObject;
+  cwd: string;
+  status: ToolCallStatus;
+  startedAt: number;
+  completedAt?: number;
+  /** Incremental streaming preview while running (not persisted; replaced by final content on completion). */
+  outputPreview?: string;
+  content?: ModelContentPart[];
+  isError?: boolean;
+  truncated?: boolean;
+  resourceIds?: ResourceId[];
+  details?: JsonObject;
+  durationMs?: number;
+}
+
+export type PlanProposalStatus = "pending" | "approved_keep" | "approved_clear" | "revised" | "cancelled";
+
+export interface PlanProposalItem {
+  type: "planProposal";
+  id: ItemId;
+  planId: ApprovalId;
+  title: string;
+  markdown: string;
+  resourceId: ResourceId | null;
+  status: PlanProposalStatus;
+  feedback?: string;
+  startedAt: number;
+  completedAt?: number;
+}
+
+/** What the conversation shows and the model context is made of. */
+export type Item = UserMessageItem | AssistantMessageItem | ToolCallItem | PlanProposalItem;
+
+/** A pending user message waiting to steer the current turn or run in the next turn. */
+export interface QueuedMessage {
+  id: QueuedMessageId;
+  sessionId: SessionId;
+  mode: QueueMode;
+  position: number;
+  text: string;
+  attachments?: UserAttachment[];
+  createdAt: number;
+  updatedAt: number;
+}
 
 /** The part of a session the sidebar and the title bar show. */
 export interface SessionSummary {
@@ -98,12 +185,94 @@ export interface SessionSummary {
  */
 export type ForkCut = "after" | "before";
 
+export type CompactionTrigger = "manual" | "threshold" | "overflow";
+export type CompactionMode = "prefix_replay" | "serialized_transcript";
+export type CompactionStatus = "running" | "completed" | "failed" | "interrupted";
+
+/** One compaction checkpoint in a session timeline (rendered as a collapsible Marker). */
+export interface CompactionEntry {
+  id: ItemId;
+  /** The turn immediately preceding this compaction, or `null` if none. */
+  afterTurnId: TurnId | null;
+  afterSeq: number;
+  firstKeptSeq: number;
+  status: CompactionStatus;
+  trigger: CompactionTrigger;
+  mode: CompactionMode;
+  summary: string;
+  readFiles: string[];
+  modifiedFiles: string[];
+  tokensBefore?: number;
+  tokensAfter?: number;
+  error?: string;
+  createdAt: number;
+  completedAt?: number;
+}
+
+export interface ContextBucketBreakdown {
+  tokens: number;
+  chars: number;
+  imageCount: number;
+  /** Share of total estimated tokens in `[0, 1]`. */
+  ratio: number;
+}
+
+/** Lightweight live context usage summary broadcast via `session/contextUsage`. */
+export interface ContextUsageSummary {
+  totalTokens: number;
+  contextWindow: number;
+  /** `totalTokens / contextWindow` clamped to `[0, 1]`. */
+  ratio: number;
+  /** True when `totalTokens` is anchored to a recent provider `usage` response rather than pure estimation. */
+  anchored: boolean;
+  /** True when the session's locked `system.snapshot` differs from the latest configured prompt revision. */
+  promptOutdated: boolean;
+  buckets: {
+    systemPrompt: ContextBucketBreakdown;
+    rulesAndEnv: ContextBucketBreakdown;
+    toolDefinitions: ContextBucketBreakdown;
+    conversation: ContextBucketBreakdown;
+    toolOutputs: ContextBucketBreakdown;
+    attachments: ContextBucketBreakdown;
+  };
+}
+
+export interface ContextMessagePreview {
+  role: "user" | "assistant" | "toolResult";
+  preview: string;
+  estimatedTokens: number;
+}
+
+/** Full context inspection payload returned by `session/inspectContext`. */
+export interface ContextInspection {
+  usage: ContextUsageSummary;
+  lockedPromptRevision: string | null;
+  currentPromptRevision: string | null;
+  loadedRuleFiles: string[];
+  systemPromptPreview: string;
+  toolCount: number;
+  messageCount: number;
+  messagesPreview: ContextMessagePreview[];
+}
+
+/** Settings keys owned by `@sokami/host-sessions`. */
+export const SessionSettingsKey = {
+  autoTitle: "sessions.autoTitle",
+  titleModel: "sessions.titleModel",
+  compactionEnabled: "sessions.compactionEnabled",
+  compactionThreshold: "sessions.compactionThreshold",
+  compactionModel: "sessions.compactionModel",
+} as const;
+export type SessionSettingsKey = (typeof SessionSettingsKey)[keyof typeof SessionSettingsKey];
+
 /** The content of a session as `session/subscribe` returns it. */
 export interface SessionContent {
   /** The `seq` of the session's last event: what the content corresponds to. */
   seq: number;
   /** In the order the turns started; each with all its items. */
   turns: { turn: Turn; items: Item[] }[];
+  /** Compaction checkpoints present in this session, when any exist. */
+  compactions?: CompactionEntry[];
   /**
    * There for a forked session: the session and the turn it was forked at, and how many of its turns, counted
    * from the first, were copied from there. The source may be gone by now.
@@ -114,10 +283,23 @@ export interface SessionContent {
 /** A place a draft belongs to: a session, or the "new session" place of a project or of no project. */
 export type DraftTarget = { kind: "session"; sessionId: SessionId } | { kind: "new"; projectId: ProjectId | null };
 
-/** What `item/delta` carries: stream events of the model layer forwarded while generating. */
-export type ItemDelta = Extract<ModelStreamEvent, { type: "text.delta" | "thinking.delta" | "block.end" | "retrying" }>;
+/** What `item/delta` carries: stream events of the model layer or live tool output while executing. */
+export type ItemDelta =
+  | Extract<
+      ModelStreamEvent,
+      { type: "text.delta" | "thinking.delta" | "toolcall.start" | "toolcall.delta" | "block.end" | "retrying" }
+    >
+  | { type: "tool.delta"; stream?: "stdout" | "stderr" | "info"; text: string };
 
 declare module "@sokami/contracts" {
+  interface SettingValues {
+    "sessions.autoTitle": boolean;
+    "sessions.titleModel": ModelId | null;
+    "sessions.compactionEnabled": boolean;
+    "sessions.compactionThreshold": number;
+    "sessions.compactionModel": ModelId | null;
+  }
+
   interface Methods {
     "session/list": { params: Record<string, never>; result: { sessions: SessionSummary[] } };
     "session/create": {
@@ -141,16 +323,54 @@ declare module "@sokami/contracts" {
     "session/delete": { params: { sessionId: SessionId }; result: Record<string, never> };
     "session/subscribe": { params: { sessionId: SessionId; afterSeq?: number }; result: SessionContent };
     "session/unsubscribe": { params: { sessionId: SessionId }; result: Record<string, never> };
-    "turn/start": { params: { sessionId: SessionId; input: { text: string } }; result: { turnId: TurnId } };
+    "session/inspectContext": { params: { sessionId: SessionId }; result: ContextInspection };
+    "session/compact": {
+      params: { sessionId: SessionId; instructions?: string };
+      result: { compaction: CompactionEntry };
+    };
+    "session/refreshPrompt": {
+      params: { sessionId: SessionId };
+      result: { revision: string; updated: boolean };
+    };
+    "turn/start": {
+      params: { sessionId: SessionId; input: { text: string; attachments?: UserAttachment[] } };
+      result: { turnId: TurnId };
+    };
     "turn/interrupt": { params: { sessionId: SessionId; turnId: TurnId }; result: Record<string, never> };
     "turn/retry": { params: { sessionId: SessionId; turnId: TurnId }; result: { turnId: TurnId } };
-    "draft/get": { params: { target: DraftTarget }; result: { text: string } };
-    "draft/set": { params: { target: DraftTarget; text: string }; result: Record<string, never> };
+    "turn/enqueue": {
+      params: { sessionId: SessionId; text: string; attachments?: UserAttachment[]; mode: QueueMode };
+      result: { message: QueuedMessage };
+    };
+    "turn/queueList": { params: { sessionId: SessionId }; result: { messages: QueuedMessage[] } };
+    "turn/queueUpdate": {
+      params: { sessionId: SessionId; messageId: QueuedMessageId; text?: string; mode?: QueueMode };
+      result: { message: QueuedMessage };
+    };
+    "turn/queueRemove": {
+      params: { sessionId: SessionId; messageId: QueuedMessageId };
+      result: Record<string, never>;
+    };
+    "turn/queuePromote": {
+      params: { sessionId: SessionId; messageId: QueuedMessageId; mode?: QueueMode };
+      result: { messages: QueuedMessage[] };
+    };
+    "draft/get": { params: { target: DraftTarget }; result: { text: string; attachments?: UserAttachment[] } };
+    "draft/set": {
+      params: { target: DraftTarget; text: string; attachments?: UserAttachment[] };
+      result: Record<string, never>;
+    };
   }
   interface Notifications {
     /** A summary was created or changed: insert or replace by `session.id`. Goes to every connection. */
     "session/updated": { session: SessionSummary };
     "session/removed": { sessionId: SessionId };
+    /** Pending steer/queue items changed for a session. */
+    "session/queueUpdated": { sessionId: SessionId; messages: QueuedMessage[] };
+    /** Live dual-metric context usage update pushed after steps or compactions. */
+    "session/contextUsage": { sessionId: SessionId; usage: ContextUsageSummary };
+    /** Compaction checkpoint started or finished for a subscribed session. */
+    "session/compactionUpdated": { sessionId: SessionId; compaction: CompactionEntry };
     /** The five below go to the connections subscribed to the session. `seq` is that of the event they stand for. */
     "turn/started": { sessionId: SessionId; seq: number; turn: Turn };
     "item/started": { sessionId: SessionId; seq: number; turnId: TurnId; item: Item };
@@ -164,6 +384,8 @@ declare module "@sokami/contracts" {
 /** `code` values of the `SokamiError` about a session. */
 export const SessionErrorCode = {
   notFound: "session.not_found",
+  compactionEmpty: "session.compaction_empty",
+  compactionRunning: "session.compaction_running",
 } as const;
 export type SessionErrorCode = (typeof SessionErrorCode)[keyof typeof SessionErrorCode];
 
@@ -173,16 +395,25 @@ export const TurnErrorCode = {
   notRunning: "turn.not_running",
   notEnded: "turn.not_ended",
   notLast: "turn.not_last",
+  notForkable: "turn.not_forkable",
+  notRetryable: "turn.not_retryable",
   alreadyRunning: "turn.already_running",
   modelUnavailable: "turn.model_unavailable",
   protocolUnsupported: "turn.protocol_unsupported",
   reasoningUnsupported: "turn.reasoning_unsupported",
+  imagesUnsupported: "turn.images_unsupported",
 } as const;
 export type TurnErrorCode = (typeof TurnErrorCode)[keyof typeof TurnErrorCode];
 
+/** `code` values of the `SokamiError` about queued messages. */
+export const QueueErrorCode = {
+  notFound: "queue.not_found",
+} as const;
+export type QueueErrorCode = (typeof QueueErrorCode)[keyof typeof QueueErrorCode];
+
 /** Limits the GUI aligns its inputs with, in UTF-16 code units. */
 export const SessionLimits = {
-  /** `input.text` of `turn/start` and `text` of `draft/set`. */
+  /** `input.text` of `turn/start`, `turn/enqueue` and `text` of `draft/set`. */
   inputTextMaxLength: 1048576,
   /** `title` of `session/rename`. */
   titleMaxLength: 100,

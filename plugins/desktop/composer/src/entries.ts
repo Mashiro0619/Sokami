@@ -1,5 +1,6 @@
 // The props of the input area's registration, derived from the slot map and what it injects.
 
+import type { QueuedMessageId, ResourceId, SessionId } from "@sokami/contracts";
 import type { CommandState } from "@sokami/desktop-commands";
 import type { ConnectionState } from "@sokami/desktop-connection";
 // Type only: brings in `conversation.composer`.
@@ -7,8 +8,9 @@ import type {} from "@sokami/desktop-conversation";
 import type { ModelsState, ResolvedSelection } from "@sokami/desktop-models";
 import type { CurrentState, Target } from "@sokami/desktop-sessions";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
-import type { SessionLimits } from "@sokami/host-sessions/protocol";
+import type { QueueMode, SessionLimits } from "@sokami/host-sessions/protocol";
 import type { Source } from "@sokami/store";
+import type { MentionCandidate } from "./components/mention-popover.tsx";
 import type { SendKeyMode } from "./settings.ts";
 import type { COMPOSER_CHILDREN } from "./slots.ts";
 import type { ComposerViewStore } from "./view-store.ts";
@@ -22,22 +24,28 @@ export interface ComposerInjected {
     current: Source<CurrentState>;
     connection: Source<ConnectionState>;
     models: Source<ModelsState>;
-    /** The model and reasoning level of a place, and whether they can be used. */
     selection: (target: Target) => Source<ResolvedSelection>;
-    /** The state of `composer.stop`: its key binding is shown on the button. */
     stopCommand: Source<CommandState>;
-    /** User-configured submit key (`Enter` vs `Ctrl+Enter`). */
     sendKey: Source<SendKeyMode | undefined>;
+    largePasteChars: Source<number | undefined>;
+    largePasteLines: Source<number | undefined>;
   };
-  /** The text of the place changed; `composing` while an input method has unconfirmed input. */
   onChange(target: Target, text: string, composing: boolean): void;
-  /** The text area lost the focus: what is unsaved is saved now. */
   onBlur(target: Target): void;
-  /** Runs `composer.send`. */
   onSend(): void;
-  /** Runs `composer.stop`. */
+  onEnqueue(mode?: QueueMode): void;
+  onSetQueueMode(mode: QueueMode): void;
+  onUpdateQueued(sessionId: SessionId, messageId: QueuedMessageId, text: string): void;
+  onRemoveQueued(sessionId: SessionId, messageId: QueuedMessageId): void;
+  onPromoteQueued(sessionId: SessionId, messageId: QueuedMessageId, mode?: QueueMode): void;
   onStop(): void;
   onDismissError(target: Target): void;
+  onAttachFiles(target: Target, files: readonly File[]): Promise<void>;
+  onPickFiles(target: Target): Promise<void>;
+  onPasteLargeText(target: Target, text: string): Promise<void>;
+  onRemoveAttachment(target: Target, resourceId: ResourceId): void;
+  onReadResourceText(resourceId: ResourceId): Promise<string | null>;
+  onQueryMentions(input: { target: Target; query: string; dirPrefix?: string }): Promise<MentionCandidate[]>;
 }
 
 export interface ComposerSettingsInjected {

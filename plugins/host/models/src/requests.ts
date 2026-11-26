@@ -377,6 +377,8 @@ export function createRequests(options: RequestsOptions): ModelRequests {
           const type = event.type === "text.delta" ? "text" : "thinking";
           const current = seen.get(event.index);
           seen.set(event.index, { type, text: (current?.type === type ? current.text : "") + event.text });
+        } else if (event.type === "toolcall.start") {
+          seen.set(event.index, { type: "toolCall", id: event.id, name: event.name, arguments: {} });
         } else if (event.type === "block.end") {
           seen.set(event.index, event.block);
         }
@@ -657,7 +659,13 @@ export function createRequests(options: RequestsOptions): ModelRequests {
               terminal = event.output;
               break;
             }
-            if (event.type === "text.delta" || event.type === "thinking.delta" || event.type === "block.end") {
+            if (
+              event.type === "text.delta" ||
+              event.type === "thinking.delta" ||
+              event.type === "toolcall.start" ||
+              event.type === "toolcall.delta" ||
+              event.type === "block.end"
+            ) {
               emittedContent = true;
             }
             yield event;

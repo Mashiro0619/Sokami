@@ -2,8 +2,9 @@
 
 import type { Context } from "@deepseek-ai/cordis";
 import type { SessionId } from "@sokami/contracts";
-// Type only: brings in `models.openSettings`.
+// Type only: brings in `models.openSettings` and `resource/*`.
 import type {} from "@sokami/desktop-models";
+import type {} from "@sokami/host-resources/protocol";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { z } from "zod";
 import { createConversationActions } from "./actions.ts";
@@ -128,6 +129,21 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         formatRelativeTime: (timestamp) => i18n.formatRelativeTime(timestamp),
         onCopy: copy,
         onRewrite: (sessionId, turnId) => void actions.fork(sessionId, turnId, "before"),
+        onReadImageDataUrl: (resourceId, maxDimension) =>
+          host
+            .request("resource/readImageDataUrl", {
+              resourceId,
+              ...(maxDimension === undefined ? {} : { maxDimension }),
+            })
+            .then(
+              (res) => res.dataUrl,
+              () => null,
+            ),
+        onReadResourceText: (resourceId) =>
+          host.request("resource/readText", { resourceId, maxBytes: 128 * 1024 }).then(
+            (res) => res.text,
+            () => null,
+          ),
       }),
     },
     UserMessage,

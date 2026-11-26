@@ -4,6 +4,7 @@ import type { SessionId, TurnId } from "@sokami/contracts";
 import type { Translate } from "@sokami/desktop-i18n";
 import type { TurnView } from "@sokami/desktop-sessions";
 import type { KeyedSourceHook } from "@sokami/desktop-slots";
+import type { Item, ToolCallItem } from "@sokami/host-sessions/protocol";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@sokami/ui-desktop/components/collapsible";
 import {
@@ -59,13 +60,114 @@ function useNow(active: boolean): number {
   return now;
 }
 
-/** Renders the items in the order they were produced, whatever their number and types. */
+const READ_ONLY_TOOL_NAMES = new Set(["read", "list", "glob", "grep"]);
+
+type RenderSegment = { kind: "single"; item: Item } | { kind: "readGroup"; key: string; items: ToolCallItem[] };
+
+function isInvisibleToolOnlyAssistant(item: Item | undefined): boolean {
+  return (
+    item !== undefined &&
+    item.type === "assistantMessage" &&
+    item.error === undefined &&
+    !item.blocks.some((block) => block !== undefined && block.type !== "toolCall")
+  );
+}
+
+function isCollapsibleReadTool(item: Item | undefined): item is ToolCallItem {
+  return (
+    item !== undefined &&
+    item.type === "toolCall" &&
+    item.status === "completed" &&
+    READ_ONLY_TOOL_NAMES.has(item.toolName)
+  );
+}
+
+function groupTurnItems(items: readonly (Item | undefined)[]): RenderSegment[] {
+  const segments: RenderSegment[] = [];
+  let i = 0;
+  while (i < items.length) {
+    const item = items[i];
+    if (item === undefined || isInvisibleToolOnlyAssistant(item)) {
+      i += 1;
+      continue;
+    }
+    if (isCollapsibleReadTool(item)) {
+      const run: ToolCallItem[] = [item];
+      let j = i + 1;
+      while (j < items.length) {
+        const next = items[j];
+        if (next === undefined || isInvisibleToolOnlyAssistant(next)) {
+          j += 1;
+          continue;
+        }
+        if (!isCollapsibleReadTool(next)) break;
+        run.push(next);
+        j += 1;
+      }
+      if (run.length >= 2) {
+        segments.push({ kind: "readGroup", key: `grp:${run[0]?.id ?? i}`, items: run });
+        i = j;
+        continue;
+      }
+    }
+    segments.push({ kind: "single", item });
+    i += 1;
+  }
+  return segments;
+}
+
+function ReadOnlyToolGroup({
+  items,
+  t,
+  renderTool,
+}: {
+  items: readonly ToolCallItem[];
+  t: Translate;
+  renderTool(item: ToolCallItem): ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const readCount = items.filter((item) => item.toolName === "read").length;
+  const searchCount = items.length - readCount;
+  const label =
+    readCount > 0 && searchCount > 0
+      ? t("conversation.tools.groupMixed", { files: readCount, searches: searchCount })
+      : readCount === items.length
+        ? t("conversation.tools.groupReadFiles", { files: readCount })
+        : t("conversation.tools.groupReadOnly", { count: items.length });
+
+  return (
+    <Collapsible open={open} onOpenChange={setOpen} className="flex flex-col gap-1.5">
+      <CollapsibleTrigger
+        render={
+          <button
+            type="button"
+            className="group/tgrp inline-flex w-fit items-center gap-1.5 rounded-lg px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+          />
+        }
+      >
+        <ChevronRight className="size-3.5 transition-transform duration-150 group-data-panel-open/tgrp:rotate-90" />
+        <span>{label}</span>
+      </CollapsibleTrigger>
+      <CollapsibleContent className="flex flex-col gap-1.5 border-l-2 border-border/70 pl-3">
+        {items.map((toolItem) => (
+          <div key={toolItem.id} className="min-w-0">
+            {renderTool(toolItem)}
+          </div>
+        ))}
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
+/** Renders the items in the order they were produced, grouping consecutive read-only tool calls cleanly. */
 export function Turn(props: TurnProps) {
   const { sessionId, turn, last, connected, retry, fork, t } = props;
   const items = props.useItems({ sessionId, ids: turn.itemIds });
+  const segments = groupTurnItems(items);
   // Only a turn that has nothing to show yet (or is counting down an auto-retry) ticks its clock.
   const waiting =
-    turn.status === "running" && !items.some((item) => item?.type === "assistantMessage" && item.blocks.length > 0);
+    turn.status === "running" &&
+    !items.some((item) => (item?.type === "assistantMessage" && item.blocks.length > 0) || item?.type === "toolCall");
   const retrying =
     turn.status === "running" && items.some((item) => item?.type === "assistantMessage" && item.retrying !== undefined);
   const now = useNow(waiting || retrying);
@@ -77,18 +179,23 @@ export function Turn(props: TurnProps) {
   const retryDisabled = footer.retry === "disabled" || mine?.phase === "pending";
   const forkBusy = fork?.phase === "pending";
 
+  const renderOne = (item: Item) =>
+    props.renderItem({
+      sessionId,
+      item,
+      turn: { id: turn.id, status: turn.status, superseded: turn.superseded, last },
+      streaming: item.completedAt === undefined,
+    });
+
   return (
     <ContextMenu disabled={!footer.copy && footer.retry === "hidden" && footer.fork === "hidden"}>
       <ContextMenuTrigger className="group/turn flex flex-col gap-4 select-text">
-        {items.map((item) =>
-          item === undefined ? null : (
-            <div key={item.id} className="min-w-0">
-              {props.renderItem({
-                sessionId,
-                item,
-                turn: { id: turn.id, status: turn.status, superseded: turn.superseded, last },
-                streaming: item.completedAt === undefined,
-              })}
+        {segments.map((segment) =>
+          segment.kind === "readGroup" ? (
+            <ReadOnlyToolGroup key={segment.key} items={segment.items} t={t} renderTool={renderOne} />
+          ) : (
+            <div key={segment.item.id} className="min-w-0">
+              {renderOne(segment.item)}
             </div>
           ),
         )}

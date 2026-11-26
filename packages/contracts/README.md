@@ -76,7 +76,12 @@ ID 的格式是 `<前缀>_<26 位小写 ULID>`，共 30 个字符，例如 `ses_
 | `mpr` | 模型服务 | `models` |
 | `mdl` | 模型 | `models` |
 | `crd` | 凭据 | `models`（凭据属于引用它的对象） |
-| `res` | 资源（v0.2 起） | `resources` |
+| `res` | 资源（附件、大段粘贴、截断工具输出、Plan 文档） | `resources` |
+| `apr` | 审批与 Plan 审阅请求 | `permissions` |
+| `prl` | 持久化权限规则 | `permissions` |
+| `que` | 运行期中途插入 / 待发排队消息 | `sessions` |
+| `job` | 后台 Shell 任务 | `tool-shell` |
+| `clr` | 结构化澄清问答请求（`ask_user`） | `permissions` |
 
 - ULID 的 26 个字符用 Crockford Base32 的小写字母表 `0123456789abcdefghjkmnpqrstvwxyz`（没有 `i`、`l`、`o`、`u`）：前 10 个是 48 位的毫秒时间戳，后 16 个是 80 位随机数。第一个字符只会是 `0` 到 `7`。
 - `newId(prefix)` 生成一个新 ID。同一类 ID 按字符串比较的顺序就是生成的顺序：时间戳在前；同一毫秒内再次调用时，随机部分在上一个的基础上加一。系统时钟回拨时沿用上一次的时间戳继续加一，所以顺序不会倒退。
@@ -179,4 +184,4 @@ ID 与脱敏都是纯逻辑，有针对性测试（[测试](../../docs/testing.m
 
 - `redact` 认不出没有固定形状、又没有经 `secrets` 给出的密钥。新接入一种凭据时，在持有明文的地方把它放进 `secrets`，并给它的形状补一条规则。
 - `Methods` 的登记靠 `import type` 带入。运行时没有方法清单，Host 的 `rpc` 以实际登记的处理函数为准。
-- v0.2 起：资源的 ID 前缀 `res` 已经留好；确认请求与权限规则到时增加前缀 `apr` 与 `prl`（[确认与权限](../../.agents/notes/proposed/feature/2026-11-16-approvals-and-permissions.md)）。操作确认用通知和方法，不需要 Host 向 GUI 发请求的登记接口。
+- 交互审批、澄清与 Plan 审阅均通过通知与普通 RPC 方法协作，不需要 Host 向 GUI 发请求的登记接口。

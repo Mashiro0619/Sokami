@@ -34,7 +34,13 @@ export interface NativeBridge {
     onSystemChange(listener: (theme: "light" | "dark") => void): () => void;
     remember(resolved: "light" | "dark"): Promise<void>;   // 记进 window-state.json，下次启动时用作底色
   };
-  dialog: { pickFolder(options: { title: string }): Promise<string | null> };   // 取消时是 null
+  dialog: {
+    pickFolder(options: { title: string }): Promise<string | null>;   // 取消时是 null
+    pickFiles?(options: { title: string; multiple?: boolean }): Promise<string[]>;
+  };
+  files?: {
+    getPathForFile(file: File): string;   // Electron 45 webUtils.getPathForFile
+  };
   shell: {
     openExternal(url: string): Promise<void>;
     showItemInFolder(path: string): Promise<void>;
@@ -110,6 +116,8 @@ declare module "@deepseek-ai/cordis" {
 | `theme.onSystemChange(listener)` | 系统主题变化时调用 `listener` | 不是 Promise：返回撤销函数 |
 | `theme.remember(resolved)` | 请主进程把解析后的明暗记进 `window-state.json`，下次启动时用作窗口底色 | 无 |
 | `dialog.pickFolder({ title })` | 打开系统的选择文件夹对话框，`title` 是对话框标题 | 选定的绝对路径；用户取消时是 `null` |
+| `dialog.pickFiles({ title, multiple? })` | 打开系统的选择文件对话框（供输入区添加附件） | 选定的绝对路径数组；取消时为空数组 |
+| `files.getPathForFile(file)` | 经 Electron `webUtils.getPathForFile` 解析拖放 `File` 对象的本机绝对路径 | 绝对路径字符串；无法解析时为空串 |
 | `shell.openExternal(url)` | 用系统浏览器打开一个 `http:` 或 `https:` 地址 | 无 |
 | `shell.showItemInFolder(path)` | 在系统的文件管理器里显示一个绝对路径 | 无 |
 | `shell.openFolder(which)` | 打开根目录（`"root"`）、数据文件夹（`"data"`）或日志文件夹（`"logs"`） | 无 |

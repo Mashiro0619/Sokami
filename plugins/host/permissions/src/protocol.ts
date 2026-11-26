@@ -1,0 +1,223 @@
+// The Host `permissions` plugin contract: 5 modes, rules, approvals, clarifications, plans, RPCs and notifications.
+// Types and constants only — zero Node-only globals so Desktop GUI can `import type` safely.
+
+import type {
+  ApprovalId,
+  ClarificationId,
+  ModelId,
+  PermissionRuleId,
+  ProjectId,
+  ResourceId,
+  SessionId,
+  TurnId,
+} from "@sokami/contracts";
+
+/** The five unified permission modes across the entire Sokami desktop experience. */
+export type PermissionMode = "plan" | "ask" | "workspace_auto" | "auto_review" | "full_access";
+
+export const PERMISSION_MODES: readonly PermissionMode[] = [
+  "plan",
+  "ask",
+  "workspace_auto",
+  "auto_review",
+  "full_access",
+] as const;
+
+export type PermissionRuleScope = "global" | "project";
+export type PermissionRuleDecision = "allow" | "deny";
+export type RiskLevel = "low" | "medium" | "high" | "critical";
+export type UserAuthorizationLevel = "unknown" | "low" | "medium" | "high";
+
+export type PermissionRulePattern =
+  | { kind: "command_prefix"; tokens: string[] }
+  | { kind: "path_prefix"; path: string; access: "read" | "write" | "any" }
+  | { kind: "tool"; toolName: string };
+
+export interface PermissionRule {
+  id: PermissionRuleId;
+  scope: PermissionRuleScope;
+  projectId: ProjectId | null;
+  toolName: string;
+  pattern: PermissionRulePattern;
+  decision: PermissionRuleDecision;
+  note: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** Structured summary produced by the Guardian auto-reviewer in `auto_review` mode. */
+export interface GuardianReviewSummary {
+  riskLevel: RiskLevel;
+  userAuthorization: UserAuthorizationLevel;
+  outcome: "allow" | "deny";
+  rationale: string;
+  fallbackToManual?: boolean;
+}
+
+/** A pending tool approval waiting for interactive user input. */
+export interface PendingApproval {
+  id: ApprovalId;
+  sessionId: SessionId;
+  turnId: TurnId;
+  toolName: string;
+  summary: string;
+  command?: string;
+  paths?: string[];
+  riskLevel: RiskLevel;
+  dangerousReason?: string;
+  reason: string;
+  guardian?: GuardianReviewSummary;
+  /** Safe narrow command prefix eligible for one-click "Always allow", if non-banned and cleanly parsed. */
+  suggestedPrefix?: string[];
+  canAlwaysAllow: boolean;
+  createdAt: number;
+}
+
+export type ApprovalDecision = "allow_once" | "allow_session" | "allow_always" | "deny";
+
+export interface ClarificationOption {
+  value: string;
+  label: string;
+  description?: string;
+}
+
+export interface ClarificationQuestion {
+  id: string;
+  title: string;
+  description?: string;
+  multiple?: boolean;
+  required?: boolean;
+  allowCustom?: boolean;
+  options?: ClarificationOption[];
+}
+
+export interface PendingClarification {
+  id: ClarificationId;
+  sessionId: SessionId;
+  turnId: TurnId;
+  questions: ClarificationQuestion[];
+  createdAt: number;
+}
+
+export interface ClarificationAnswer {
+  questionId: string;
+  selected: string[];
+  customText?: string;
+  skipped?: boolean;
+}
+
+export type PlanDecision = "execute_keep_context" | "execute_clear_context" | "revise";
+
+export interface PendingPlan {
+  id: ApprovalId;
+  sessionId: SessionId;
+  turnId: TurnId;
+  title: string;
+  markdown: string;
+  resourceId: ResourceId | null;
+  createdAt: number;
+}
+
+/** `code` values of `SokamiError` thrown by `permissions`. */
+export const PermissionErrorCode = {
+  notFound: "permission.not_found",
+  ruleNotFound: "permission.rule_not_found",
+  bannedPrefix: "permission.banned_prefix",
+  invalidPattern: "permission.invalid_pattern",
+  alreadyResolved: "permission.already_resolved",
+  guardianCircuitOpen: "permission.guardian_circuit_open",
+} as const;
+export type PermissionErrorCode = (typeof PermissionErrorCode)[keyof typeof PermissionErrorCode];
+
+/** Settings keys owned by `@sokami/host-permissions`. */
+export const PermissionSettingsKey = {
+  defaultMode: "permissions.defaultMode",
+  guardianModel: "permissions.guardianModel",
+  guardianTimeoutMs: "permissions.guardianTimeoutMs",
+  fullAccessDangerConfirm: "permissions.fullAccessDangerConfirm",
+} as const;
+export type PermissionSettingsKey = (typeof PermissionSettingsKey)[keyof typeof PermissionSettingsKey];
+
+declare module "@sokami/contracts" {
+  interface SettingValues {
+    "permissions.defaultMode": PermissionMode;
+    "permissions.guardianModel": ModelId | null;
+    "permissions.guardianTimeoutMs": number;
+    "permissions.fullAccessDangerConfirm": boolean;
+  }
+
+  interface Methods {
+    "permission/getMode": {
+      params: { sessionId?: SessionId };
+      result: { mode: PermissionMode; defaultMode: PermissionMode };
+    };
+    "permission/setMode": {
+      params: { sessionId?: SessionId; mode: PermissionMode };
+      result: { mode: PermissionMode };
+    };
+    "permission/listRules": {
+      params: { projectId?: ProjectId | null };
+      result: { rules: PermissionRule[] };
+    };
+    "permission/addRule": {
+      params: {
+        scope: PermissionRuleScope;
+        projectId?: ProjectId | null;
+        toolName: string;
+        pattern: PermissionRulePattern;
+        decision: PermissionRuleDecision;
+        note?: string | null;
+      };
+      result: { rule: PermissionRule };
+    };
+    "permission/removeRule": {
+      params: { ruleId: PermissionRuleId };
+      result: Record<string, never>;
+    };
+    "approval/listPending": {
+      params: { sessionId?: SessionId };
+      result: {
+        approvals: PendingApproval[];
+        clarifications: PendingClarification[];
+        plans: PendingPlan[];
+      };
+    };
+    "approval/respond": {
+      params: {
+        approvalId: ApprovalId;
+        decision: ApprovalDecision;
+        ruleScope?: PermissionRuleScope;
+        customPrefix?: string[];
+        reason?: string;
+      };
+      result: Record<string, never>;
+    };
+    "clarification/respond": {
+      params: {
+        clarificationId: ClarificationId;
+        answers: ClarificationAnswer[];
+        skippedAll?: boolean;
+      };
+      result: Record<string, never>;
+    };
+    "plan/respond": {
+      params: {
+        planId: ApprovalId;
+        decision: PlanDecision;
+        feedback?: string;
+        nextMode?: Exclude<PermissionMode, "plan">;
+      };
+      result: Record<string, never>;
+    };
+  }
+
+  interface Notifications {
+    "permission/modeChanged": { sessionId: SessionId | null; mode: PermissionMode };
+    "approval/requested": { approval: PendingApproval };
+    "approval/resolved": { approvalId: ApprovalId; sessionId: SessionId; decision: ApprovalDecision | "cancelled" };
+    "clarification/requested": { clarification: PendingClarification };
+    "clarification/resolved": { clarificationId: ClarificationId; sessionId: SessionId; cancelled?: boolean };
+    "plan/proposed": { plan: PendingPlan };
+    "plan/resolved": { planId: ApprovalId; sessionId: SessionId; decision: PlanDecision | "cancelled" };
+  }
+}

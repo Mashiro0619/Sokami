@@ -99,11 +99,14 @@ ctx.storage.transaction(() => {                                    // 回调里�
 |---|---|
 | `storage` | `storage_migration` |
 | `settings` | `settings_entry` |
+| `resources` | `resources_blob`、`resources_resource`、`resources_session_ref`、`resources_variant` |
 | `projects` | `projects_project` |
 | `models` | `models_provider`、`models_model` |
-| `sessions` | `sessions_event`、`sessions_summary`、`sessions_draft` |
+| `permissions` | `permissions_rule`、`permissions_session_mode` |
+| `prompts` | `prompts_template`、`prompts_preset` |
+| `sessions` | `sessions_event`、`sessions_summary`、`sessions_draft`、`sessions_queued_message` |
 
-`logger`、`rpc`、`platform`、`credentials`、`model-pi-ai` 没有表。
+`logger`、`rpc`、`platform`、`credentials`、`model-pi-ai`、`tools`、`tool-files`、`tool-shell`、`references` 没有表。
 
 - 表名是 `<插件名>_<对象的单数名>`。插件名里的短横线换成下划线。
 - 列名小写下划线。业务对象的主键是带前缀的字符串 ID（[ID 与时间](../conventions.md#id-与时间)）。
@@ -177,14 +180,13 @@ CREATE TABLE sessions_event (
 
 ## 资源（v0.2 起）
 
-不适合放进数据库的大块内容存成文件：附件、图片、命令的完整输出。v0.1 没有产生资源的功能，`resources` 插件随 v0.2 的工具一起加入。
+不适合放进数据库的大块内容存成文件：附件（图片、大段粘贴、任意文件）、超长工具输出与 Plan 文档，由 Host 插件 [`resources`](../../plugins/host/resources/README.md) 统一管理。
 
-- 每个资源有一个 `res_` 开头的 ID，文件在 `data/resources/<ID 的最后两个字符>/<ID>`。用末尾而不是开头分目录：ID 的开头是固定的前缀和变化很慢的时间部分，末尾才是随机的。
-- 表 `resources_resource` 记录：ID、所属对象、类型、字节数、创建时间。
+- 每个资源有一个 `res_` 开头的 ID，按内容 SHA-256 去重落盘在 `data/resources/blobs/<sha256 前两位>/<sha256>`（原子临时文件 + `rename`），图片按模型或预览尺寸生成的懒缩放变体缓存在 `data/resources/variants/<变体哈希前两位>/<变体哈希>`。
+- 表 `resources_blob` 维护内容引用计数与元信息；`resources_resource` 记录 `id`、`sha256`、`session_id`、`kind`、`filename`、`mime_type`、`size_bytes`、`width`、`height`、`meta_json`；`resources_session_ref` 维护 `(resource_id, session_id)` 多对多归属；`resources_variant` 缓存按 `(source_sha256, profile_key)` 索引的变体。
 - 会话事件里只存资源 ID 和必要的预览片段。
-- 先写文件、后写引用它的记录；先删记录、后删文件。中途崩溃只会留下没有记录的文件，不会留下指向空处的记录。
-- 删除会话时一并删除它的资源。
-- 读写经 `resources` 的服务，别的插件不自己拼路径。一个例外是文件工具的 `read`：模型按路径读被截断的输出全文时，它像读任何文件一样直接读资源文件（[工具与 Agent 循环](../../.agents/notes/proposed/feature/2026-11-16-tools-and-agent-loop.md)）。
+- 先写文件、后写数据库引用（按 `sha256` 进程内串行锁防写删竞态）；删会话时原子移除该会话在 `resources_session_ref` 中的引用，仅当最后一个会话引用移除且 Blob `ref_count` 归零时一并删除原 Blob 与全部无其他引用的变体。分叉会话时调用 `cloneForSession` 共享同一 `ResourceId` 而不复制大文件；未绑定会话的孤儿暂存资源可通过 `attachToSession` 关联或由 `gcOrphans()` 回收。
+- 读写经 `ctx.resources` 或 `resource/*` RPC，别的插件不自己拼路径。`read` 工具读取落盘超长工具输出或附件文件时经路径守卫放行受控路径。
 
 ## 凭据
 

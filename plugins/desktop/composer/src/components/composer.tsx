@@ -1,5 +1,6 @@
-// The input area: notices and send errors above, an attached context shelf, and an elevated InputGroup card.
+// The input area: notices, pending Steer/Queue strip, floating `@` mention popover, attachments bar, context shelf, and elevated InputGroup card.
 
+import type { UserAttachment } from "@sokami/host-sessions/protocol";
 import { Alert, AlertAction, AlertDescription } from "@sokami/ui-desktop/components/alert";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { InputGroup, InputGroupAddon, InputGroupTextarea } from "@sokami/ui-desktop/components/input-group";
@@ -7,20 +8,39 @@ import { toast } from "@sokami/ui-desktop/components/sonner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { Details } from "@sokami/ui-desktop/composed/details";
 import { cn } from "@sokami/ui-desktop/lib/utils";
-import { CircleAlert, X } from "lucide-react";
-import { type ClipboardEvent, type DragEvent, type KeyboardEvent, useEffect, useRef } from "react";
+import { ArrowUp, CircleAlert, Paperclip, X, Zap } from "lucide-react";
+import { type ClipboardEvent, type DragEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { type ComposerProps, INPUT_MAX_LENGTH } from "../entries.ts";
-import { contentReady, runningTurn, sendState, waitsForReply } from "../send-state.ts";
-import { shouldSendOnKeyDown } from "../settings.ts";
+import {
+  type ActiveMention,
+  applyMentionReplacement,
+  detectMentionAtCursor,
+  formatPathMention,
+  formatSessionMention,
+} from "../mention.ts";
+import { canEnqueue, contentReady, runningTurn, sendState } from "../send-state.ts";
+import { DEFAULT_LARGE_PASTE_CHARS, DEFAULT_LARGE_PASTE_LINES, shouldSendOnKeyDown } from "../settings.ts";
 import { placeKey } from "../view-store.ts";
+import { AttachmentsBar } from "./attachments-bar.tsx";
+import { type MentionCandidate, MentionPopover } from "./mention-popover.tsx";
+import { QueueBar } from "./queue-bar.tsx";
 import { SendButton } from "./send-button.tsx";
+
+const EMPTY_QUEUE: readonly never[] = [];
+const EMPTY_ATTACHMENTS: readonly UserAttachment[] = [];
 
 /** Keeps its place in the tree between the new-session view and a session: only `target`, `layout` and `header` change. */
 export function Composer(props: ComposerProps) {
   const { target, layout, header, t } = props;
   const key = placeKey(target);
   const place = props.useStore((state) => state.places[key]);
+  const attachments = props.useStore((state) => state.attachmentsByPlace[key] ?? EMPTY_ATTACHMENTS);
+  const thumbnails = props.useStore((state) => state.thumbnails);
   const focusRequests = props.useStore((state) => state.focusRequests);
+  const queueMode = props.useStore((state) => state.queueMode);
+  const sessionQueue = props.useStore((state) =>
+    target.kind === "session" ? (state.queues[target.sessionId] ?? EMPTY_QUEUE) : EMPTY_QUEUE,
+  );
   const connected = props.useConnection((connection) => connection.state === "connected");
   const running = props.useCurrent((current) => runningTurn(target, current));
   const ready = props.useCurrent((current) => contentReady(target, current));
@@ -28,16 +48,50 @@ export function Composer(props: ComposerProps) {
   const selection = props.useSelection(target);
   const [stopKey] = props.useStopCommand((command) => command.keys);
   const sendKey = props.useSendKey() ?? "enter";
+  const largePasteChars = props.useLargePasteChars() ?? DEFAULT_LARGE_PASTE_CHARS;
+  const largePasteLines = props.useLargePasteLines() ?? DEFAULT_LARGE_PASTE_LINES;
   const textarea = useRef<HTMLTextAreaElement>(null);
-  // An input method has unconfirmed input. Read in handlers only; nothing is drawn from it.
   const composing = useRef(false);
 
-  const input = { place, connected, running, contentReady: ready, modelsStatus, selection };
+  const [activeMention, setActiveMention] = useState<ActiveMention | null>(null);
+  const [dirPrefix, setDirPrefix] = useState<string | null>(null);
+  const [candidates, setCandidates] = useState<readonly MentionCandidate[]>([]);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [loadingMentions, setLoadingMentions] = useState(false);
+  const [dismissedSpan, setDismissedSpan] = useState<string | null>(null);
+  const querySeq = useRef(0);
+
+  const hasImageAttachments = attachments.some((item) => item.kind === "image");
+  const imagesUnsupported = hasImageAttachments && selection.state === "ok" && !selection.model.input.includes("image");
+
+  const input = {
+    place,
+    connected,
+    running,
+    contentReady: ready,
+    modelsStatus,
+    selection,
+    attachmentsCount: attachments.length,
+    hasImageAttachments,
+  };
   const state = sendState(input);
+  const enqueueable = target.kind === "session" && canEnqueue(input);
   const text = place?.text ?? "";
   const error = place?.error ?? null;
+  const inputBlocked = !connected || place?.sending === true;
 
-  // Focus is the browser's: taken on entering a place and whenever `composer.focus` asks, the caret at the end.
+  const mentionSpanKey = activeMention === null ? null : `${activeMention.start}:${activeMention.query}`;
+  const mentionOpen = activeMention !== null && mentionSpanKey !== dismissedSpan;
+
+  // Reset mention state when switching places.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: switching place resets the active mention popup.
+  useEffect(() => {
+    setActiveMention(null);
+    setDirPrefix(null);
+    setCandidates([]);
+    setDismissedSpan(null);
+  }, [key]);
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: the place and the request count are what trigger it.
   useEffect(() => {
     const element = textarea.current;
@@ -46,31 +100,172 @@ export function Composer(props: ComposerProps) {
     element.setSelectionRange(element.value.length, element.value.length);
   }, [key, focusRequests]);
 
+  // Fetch fuzzy `@` mention candidates when an active mention is open.
+  const mentionQuery = activeMention?.query ?? "";
+  useEffect(() => {
+    if (!mentionOpen) return;
+    const seq = ++querySeq.current;
+    setLoadingMentions(true);
+    const timer = setTimeout(() => {
+      void props
+        .onQueryMentions({
+          target,
+          query: mentionQuery,
+          ...(dirPrefix === null ? {} : { dirPrefix }),
+        })
+        .then((next) => {
+          if (querySeq.current !== seq) return;
+          setCandidates(next);
+          setActiveIndex(0);
+          setLoadingMentions(false);
+        })
+        .catch(() => {
+          if (querySeq.current !== seq) return;
+          setCandidates([]);
+          setLoadingMentions(false);
+        });
+    }, 50);
+    return () => clearTimeout(timer);
+  }, [mentionOpen, mentionQuery, dirPrefix, target, props.onQueryMentions]);
+
+  const syncMention = (nextText: string, cursor: number): void => {
+    if (composing.current) return;
+    const detected = detectMentionAtCursor(nextText, cursor);
+    if (detected === null) {
+      setActiveMention(null);
+      setDirPrefix(null);
+      setDismissedSpan(null);
+      return;
+    }
+    setActiveMention(detected);
+    if (dismissedSpan !== `${detected.start}:${detected.query}`) {
+      setDismissedSpan(null);
+    }
+  };
+
+  const applyCandidate = (candidate: MentionCandidate): void => {
+    if (activeMention === null) return;
+    const replacement =
+      candidate.kind === "session"
+        ? formatSessionMention(candidate.entry.id, candidate.entry.title)
+        : formatPathMention(candidate.entry.path, candidate.kind === "dir");
+    const { text: nextText, cursor } = applyMentionReplacement(text, activeMention, replacement);
+    props.onChange(target, nextText, false);
+    setActiveMention(null);
+    setDirPrefix(null);
+    setDismissedSpan(null);
+    requestAnimationFrame(() => {
+      const el = textarea.current;
+      if (el === null) return;
+      el.focus();
+      el.setSelectionRange(cursor, cursor);
+    });
+  };
+
+  const drillIntoDir = (dirPath: string): void => {
+    if (activeMention === null) return;
+    const prefixToken = activeMention.quoted ? `@"` : "@";
+    const { text: nextText, cursor } = applyMentionReplacement(text, activeMention, prefixToken);
+    props.onChange(target, nextText, false);
+    setDirPrefix(dirPath);
+    setActiveMention({
+      start: activeMention.start,
+      end: cursor,
+      query: "",
+      quoted: activeMention.quoted,
+    });
+    setActiveIndex(0);
+    requestAnimationFrame(() => {
+      const el = textarea.current;
+      if (el === null) return;
+      el.focus();
+      el.setSelectionRange(cursor, cursor);
+    });
+  };
+
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
-    // While composing, Enter and Esc are the input method's. Some input methods mark the key that confirms
-    // a candidate only with the key code, so both are checked.
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (mentionOpen) {
+      if (event.key === "Escape") {
+        // Consume Escape BEFORE global `composer.stop` can fire!
+        event.preventDefault();
+        event.stopPropagation();
+        setDismissedSpan(mentionSpanKey);
+        setDirPrefix(null);
+        return;
+      }
+      if (event.key === "ArrowDown" && candidates.length > 0) {
+        event.preventDefault();
+        setActiveIndex((idx) => (idx + 1) % candidates.length);
+        return;
+      }
+      if (event.key === "ArrowUp" && candidates.length > 0) {
+        event.preventDefault();
+        setActiveIndex((idx) => (idx - 1 + candidates.length) % candidates.length);
+        return;
+      }
+      if (event.key === "Tab" && candidates.length > 0) {
+        event.preventDefault();
+        const chosen = candidates[activeIndex] ?? candidates[0];
+        if (chosen !== undefined) {
+          if (chosen.kind === "dir") {
+            drillIntoDir(chosen.entry.path);
+          } else {
+            applyCandidate(chosen);
+          }
+        }
+        return;
+      }
+      if (event.key === "Enter" && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+        if (loadingMentions) {
+          // Do not accidentally send raw `@foo` while mention candidates are still loading!
+          event.preventDefault();
+          return;
+        }
+        if (candidates.length > 0) {
+          event.preventDefault();
+          const chosen = candidates[activeIndex] ?? candidates[0];
+          if (chosen !== undefined) applyCandidate(chosen);
+          return;
+        }
+      }
+      if (event.key === "Backspace" && dirPrefix !== null && activeMention?.query === "") {
+        event.preventDefault();
+        const slash = dirPrefix.lastIndexOf("/");
+        setDirPrefix(slash === -1 ? null : dirPrefix.slice(0, slash));
+        return;
+      }
+    }
     if (!shouldSendOnKeyDown(event, sendKey)) return;
-    // The configured submit shortcut never inserts a line break, whether or not anything can be sent.
     event.preventDefault();
-    // Holding the key down sends once.
     if (!event.repeat) props.onSend();
   };
+
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>): void => {
-    const pasted = event.clipboardData.getData("text/plain");
-    if (pasted === "" && event.clipboardData.files.length > 0) {
+    if (event.clipboardData.files.length > 0) {
       event.preventDefault();
-      toast(t("composer.input.noFiles"));
+      if (!inputBlocked) {
+        void props.onAttachFiles(target, Array.from(event.clipboardData.files));
+      }
       return;
+    }
+    const pasted = event.clipboardData.getData("text/plain");
+    if (pasted !== "") {
+      const lineCount = pasted.split(/\r?\n/).length;
+      if (pasted.length >= largePasteChars || lineCount >= largePasteLines) {
+        event.preventDefault();
+        if (!inputBlocked) {
+          void props.onPasteLargeText(target, pasted);
+        }
+        return;
+      }
     }
     const element = event.currentTarget;
     const kept = element.value.length - (element.selectionEnd - element.selectionStart);
-    // The text area cuts what does not fit; the user is told that it did.
     if (kept + pasted.length > INPUT_MAX_LENGTH) toast(t("composer.input.tooLong"));
   };
+
   const hasFiles = (event: DragEvent<HTMLTextAreaElement>): boolean => event.dataTransfer.types.includes("Files");
-  // A press of the button hands the focus to the text area: with nothing left to send, or with the turn
-  // stopped, the button becomes unavailable at once, and a disabled button cannot keep the focus.
   const fromButton = (run: () => void) => (): void => {
     run();
     textarea.current?.focus();
@@ -80,6 +275,17 @@ export function Composer(props: ComposerProps) {
     <div className="flex flex-col">
       <div className="flex flex-col gap-2 not-empty:mb-2.5">
         {props.renderSlot("composer.notice", { target, focusInput: () => textarea.current?.focus() })}
+        {target.kind === "session" && sessionQueue.length > 0 ? (
+          <QueueBar
+            sessionId={target.sessionId}
+            messages={sessionQueue}
+            connected={connected}
+            t={t}
+            onUpdate={props.onUpdateQueued}
+            onRemove={props.onRemoveQueued}
+            onPromote={props.onPromoteQueued}
+          />
+        ) : null}
         {error === null ? null : (
           <Alert variant="destructive">
             <CircleAlert aria-hidden="true" />
@@ -108,8 +314,23 @@ export function Composer(props: ComposerProps) {
         )}
       </div>
 
-      {/* Two-layer dock: optional stepped context shelf resting flush atop the elevated InputGroup card. */}
-      <div className="flex flex-col">
+      {/* Two-layer dock with floating MentionPopover anchored cleanly above the input card (zero layout jump). */}
+      <div className="relative flex flex-col">
+        {mentionOpen ? (
+          <div className="absolute right-0 bottom-full left-0 z-30 mb-1.5">
+            <MentionPopover
+              candidates={candidates}
+              activeIndex={activeIndex}
+              dirPrefix={dirPrefix}
+              loading={loadingMentions}
+              t={t}
+              onHover={setActiveIndex}
+              onSelect={applyCandidate}
+              onDrillDir={drillIntoDir}
+            />
+          </div>
+        ) : null}
+
         <div className="mx-4 flex flex-wrap items-center gap-1 rounded-t-xl border border-b-0 border-border/80 bg-muted/45 px-2.5 py-1.5 text-xs text-muted-foreground empty:hidden">
           {header}
           {props.renderSlot("composer.header", { target })}
@@ -121,11 +342,18 @@ export function Composer(props: ComposerProps) {
             "focus-within:border-foreground/25 has-[[data-slot=input-group-control]:focus-visible]:border-foreground/25 has-[[data-slot=input-group-control]:focus-visible]:ring-0",
           )}
         >
+          <AttachmentsBar
+            attachments={attachments}
+            thumbnails={thumbnails}
+            imagesUnsupported={imagesUnsupported}
+            t={t}
+            onRemove={(resourceId) => props.onRemoveAttachment(target, resourceId)}
+            onReadResourceText={props.onReadResourceText}
+          />
           <InputGroupTextarea
             ref={textarea}
             value={text}
             maxLength={INPUT_MAX_LENGTH}
-            // Read-only only while its send is under way.
             readOnly={place?.sending === true}
             spellCheck={false}
             rows={1}
@@ -135,33 +363,119 @@ export function Composer(props: ComposerProps) {
               "max-h-[min(300px,38vh)] w-full px-3.5 pt-3 pb-1 text-prose md:text-prose",
               layout === "hero" ? "min-h-[40px]" : "min-h-[32px]",
             )}
-            onChange={(event) => props.onChange(target, event.target.value, composing.current)}
+            onChange={(event) => {
+              const value = event.target.value;
+              const cursor = event.target.selectionStart ?? value.length;
+              props.onChange(target, value, composing.current);
+              syncMention(value, cursor);
+            }}
+            onClick={(event) => {
+              syncMention(event.currentTarget.value, event.currentTarget.selectionStart ?? 0);
+            }}
+            onKeyUp={(event) => {
+              if (
+                event.key === "ArrowLeft" ||
+                event.key === "ArrowRight" ||
+                event.key === "Home" ||
+                event.key === "End"
+              ) {
+                syncMention(event.currentTarget.value, event.currentTarget.selectionStart ?? 0);
+              }
+            }}
             onCompositionStart={() => {
               composing.current = true;
             }}
             onCompositionEnd={(event) => {
               composing.current = false;
-              // The confirmed text is a draft from here on: the debounce starts now.
-              props.onChange(target, event.currentTarget.value, false);
+              const value = event.currentTarget.value;
+              props.onChange(target, value, false);
+              syncMention(value, event.currentTarget.selectionStart ?? value.length);
             }}
             onKeyDown={onKeyDown}
             onPaste={onPaste}
             onDragOver={(event) => {
-              // Lets the drop arrive here instead of the window navigating to the file.
               if (hasFiles(event)) event.preventDefault();
             }}
             onDrop={(event) => {
               if (!hasFiles(event)) return;
               event.preventDefault();
-              toast(t("composer.input.noFiles"));
+              if (inputBlocked) return;
+              const files = Array.from(event.dataTransfer.files);
+              if (files.length > 0) void props.onAttachFiles(target, files);
             }}
-            onBlur={() => props.onBlur(target)}
+            onBlur={() => {
+              setActiveMention(null);
+              setDirPrefix(null);
+              props.onBlur(target);
+            }}
           />
           <InputGroupAddon align="block-end" className="w-full items-center gap-1 px-2.5 pt-1 pb-2.5 font-normal">
-            <div className="flex min-w-0 items-center gap-0.5">{props.renderSlot("composer.controls", { target })}</div>
-            <span className="min-w-0 flex-1 truncate px-1.5 text-xs text-muted-foreground">
-              {waitsForReply(input) ? t("composer.send.waitForReply") : null}
-            </span>
+            <div className="flex min-w-0 items-center gap-0.5">
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      className="size-7 text-muted-foreground hover:text-foreground"
+                      disabled={inputBlocked}
+                      aria-label={t("composer.attach.button")}
+                      onClick={() => void props.onPickFiles(target)}
+                    />
+                  }
+                >
+                  <Paperclip className="size-3.5" />
+                </TooltipTrigger>
+                <TooltipContent>{t("composer.attach.button")}</TooltipContent>
+              </Tooltip>
+              {props.renderSlot("composer.controls", { target })}
+            </div>
+            <div className="flex min-w-0 flex-1 items-center justify-end gap-1.5 px-1">
+              {running !== null && target.kind === "session" ? (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        className="h-6 gap-1 rounded-full px-2 text-[11px] text-muted-foreground hover:text-foreground"
+                        onClick={() => props.onSetQueueMode(queueMode === "steer" ? "queue" : "steer")}
+                      />
+                    }
+                  >
+                    {queueMode === "steer" ? <Zap className="size-3" /> : null}
+                    <span>{queueMode === "steer" ? t("composer.queue.modeSteer") : t("composer.queue.modeQueue")}</span>
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    {queueMode === "steer" ? t("composer.queue.steerHint") : t("composer.queue.queueHint")}
+                  </TooltipContent>
+                </Tooltip>
+              ) : null}
+
+              {enqueueable ? (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        size="icon-sm"
+                        variant="secondary"
+                        className="size-8 rounded-full"
+                        aria-label={
+                          queueMode === "steer" ? t("composer.queue.sendSteer") : t("composer.queue.sendQueue")
+                        }
+                        onClick={fromButton(() => props.onEnqueue())}
+                      />
+                    }
+                  >
+                    <ArrowUp className="size-4" />
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    {queueMode === "steer" ? t("composer.queue.sendSteer") : t("composer.queue.sendQueue")}
+                  </TooltipContent>
+                </Tooltip>
+              ) : null}
+            </div>
             <SendButton
               state={state}
               sendKey={sendKey}

@@ -1,6 +1,14 @@
-// The three tables of `sessions`: the event log, the summaries kept in step with it, and the drafts.
+// The four tables of `sessions`: event log, summaries, drafts, and pending Steer/Queue messages.
 
-import { isId, type ProjectId, type SessionId, SokamiError, type TurnId } from "@sokami/contracts";
+import {
+  isId,
+  newId,
+  type ProjectId,
+  type QueuedMessageId,
+  type SessionId,
+  SokamiError,
+  type TurnId,
+} from "@sokami/contracts";
 import type { StorageService } from "@sokami/host-storage";
 import { z } from "zod";
 import {
@@ -10,9 +18,16 @@ import {
   protocolSchema,
   reasoningSchema,
   type SessionEvent,
+  userAttachmentSchema,
 } from "./events.ts";
 import { applyToSummary, foldSummary, type SummaryState } from "./fold-events.ts";
-import { SessionErrorCode } from "./protocol.ts";
+import {
+  type QueuedMessage,
+  QueueErrorCode,
+  type QueueMode,
+  SessionErrorCode,
+  type UserAttachment,
+} from "./protocol.ts";
 
 /** Appends one event to the session being written and returns it as saved. */
 export type Append = <E extends NewEvent>(event: E) => E & { seq: number; createdAt: number };
@@ -22,54 +37,66 @@ export type DraftKind = "session" | "new";
 
 /** Reads and writes of the plugin's tables. Every method is synchronous. */
 export interface SessionStore {
-  /**
-   * How a session's own events are appended. Runs `fn` in a transaction: the events it appends get consecutive
-   * `seq` and the time `now`, and the summary row follows them. Nothing is kept when anything inside throws.
-   */
   write<T>(sessionId: SessionId, now: number, fn: (append: Append) => T): { result: T; summary: SummaryState };
-  /**
-   * The only other way events come to be: copies the source's events up to `throughSeq`, as they are, into the
-   * session `targetId`, which must be new, and then appends what `fn` appends, at the time `now`. `fn` gets the
-   * summary the copied events add up to. The summary row follows all of them; a `draft` that is not empty
-   * becomes the new session's draft. One transaction.
-   */
+  /** Atomically drains all pending `steer` messages and writes their events in one SQLite transaction. */
+  writeAndDrainSteer<T>(
+    sessionId: SessionId,
+    now: number,
+    fn: (steers: QueuedMessage[], append: Append) => T,
+  ): { steers: QueuedMessage[]; result: T; summary: SummaryState } | undefined;
   fork<T>(
-    input: { sourceId: SessionId; targetId: SessionId; throughSeq: number; now: number; draft: string },
+    input: {
+      sourceId: SessionId;
+      targetId: SessionId;
+      throughSeq: number;
+      now: number;
+      draft: string;
+      draftAttachments?: UserAttachment[];
+    },
     fn: (append: Append, inherited: SummaryState) => T,
   ): { result: T; summary: SummaryState };
-  /** All events of the session by `seq`. Throws for an event that cannot be read. */
   events(sessionId: SessionId): SessionEvent[];
-  /** The `seq` of the session's last event; 0 without events. */
   lastSeq(sessionId: SessionId): number;
-  /** Whether the session has an event of this turn. */
   hasTurn(sessionId: SessionId, turnId: TurnId): boolean;
-  /**
-   * Whether the session's automatic title is spoken for, by a recorded request or by an automatic title that is
-   * already there, and whether the user renamed it.
-   */
   titleMarks(sessionId: SessionId): { requested: boolean; renamedByUser: boolean };
-  /** The session's first `user.message`. */
   firstUserMessage(sessionId: SessionId): EventOf<"user.message"> | undefined;
   summary(sessionId: SessionId): SummaryState | undefined;
-  /** The summary, or `session.not_found`. */
   requireSummary(sessionId: SessionId): SummaryState;
   summaries(): SummaryState[];
-  /** Deletes the session's events, its summary and its own draft in one transaction. */
   remove(sessionId: SessionId): void;
-  /** The draft of a place; empty without one. */
   draft(kind: DraftKind, targetId: string): string;
-  /** Saves the draft as it is; an empty one deletes the row. */
-  setDraft(kind: DraftKind, targetId: string, text: string): void;
-  /** The projects that have a "new session" draft. */
+  draftAttachments(kind: DraftKind, targetId: string): UserAttachment[];
+  setDraft(kind: DraftKind, targetId: string, text: string, attachments?: UserAttachment[]): void;
   draftProjects(): ProjectId[];
+  listQueue(sessionId: SessionId, mode?: QueueMode): QueuedMessage[];
+  enqueueMessage(
+    sessionId: SessionId,
+    input: { mode: QueueMode; text: string; attachments?: UserAttachment[]; now: number },
+  ): QueuedMessage;
+  updateQueuedMessage(
+    sessionId: SessionId,
+    messageId: QueuedMessageId,
+    patch: { text?: string; mode?: QueueMode; now: number },
+  ): QueuedMessage;
+  removeQueuedMessage(sessionId: SessionId, messageId: QueuedMessageId): void;
+  removeQueuedMessageIfExists(sessionId: SessionId, messageId: QueuedMessageId): boolean;
+  promoteQueuedMessage(
+    sessionId: SessionId,
+    messageId: QueuedMessageId,
+    mode: QueueMode | undefined,
+    now: number,
+  ): QueuedMessage[];
+  drainSteer(sessionId: SessionId): QueuedMessage[];
+  peekNextQueued(sessionId: SessionId): QueuedMessage | undefined;
+  popNextQueued(sessionId: SessionId): QueuedMessage | undefined;
 }
 
 const EVENT_COLUMNS = "seq, type, turn_id, created_at, body_json";
 const SUMMARY_COLUMNS =
   "session_id, project_id, title, model_id, protocol, reasoning, created_at, last_activity_at, " +
   "last_turn_id, last_turn_status, last_turn_interrupt_reason";
+const QUEUE_COLUMNS = "id, session_id, mode, position, text, attachments_json, created_at, updated_at";
 
-// Rows come from the disk: checked once here, trusted afterwards.
 const summaryRow = z.object({
   session_id: z.custom<SessionId>((value) => isId("ses", value)),
   project_id: z.custom<ProjectId>((value) => isId("prj", value)).nullable(),
@@ -83,6 +110,27 @@ const summaryRow = z.object({
   last_turn_status: z.enum(["running", "completed", "interrupted", "failed"]).nullable(),
   last_turn_interrupt_reason: z.enum(["user", "host_shutdown", "host_restarted"]).nullable(),
 });
+
+const queueRow = z.object({
+  id: z.custom<QueuedMessageId>((value) => isId("que", value)),
+  session_id: z.custom<SessionId>((value) => isId("ses", value)),
+  mode: z.enum(["steer", "queue"]),
+  position: z.number().int(),
+  text: z.string(),
+  attachments_json: z.string().nullable().optional(),
+  created_at: z.number(),
+  updated_at: z.number(),
+});
+
+function parseAttachmentsJson(raw: string | null | undefined): UserAttachment[] | undefined {
+  if (typeof raw !== "string" || raw === "" || raw === "[]") return undefined;
+  try {
+    const parsed = z.array(userAttachmentSchema).safeParse(JSON.parse(raw));
+    return parsed.success && parsed.data.length > 0 ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 function toSummary(raw: Record<string, unknown>): SummaryState {
   const parsed = summaryRow.safeParse(raw);
@@ -108,6 +156,23 @@ function toSummary(raw: Record<string, unknown>): SummaryState {
             status: row.last_turn_status,
             ...(reason === null ? {} : { interruptReason: reason }),
           },
+  };
+}
+
+function toQueuedMessage(raw: Record<string, unknown>): QueuedMessage {
+  const parsed = queueRow.safeParse(raw);
+  if (!parsed.success) throw new Error(`sessions_queued_message has a malformed row: ${String(raw.id)}`);
+  const row = parsed.data;
+  const attachments = parseAttachmentsJson(row.attachments_json);
+  return {
+    id: row.id,
+    sessionId: row.session_id,
+    mode: row.mode,
+    position: row.position,
+    text: row.text,
+    ...(attachments === undefined ? {} : { attachments }),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
   };
 }
 
@@ -145,15 +210,42 @@ export function createSessionStore(storage: StorageService): SessionStore {
       "last_turn_interrupt_reason = excluded.last_turn_interrupt_reason",
   );
   const deleteSummary = storage.prepare("DELETE FROM sessions_summary WHERE session_id = ?");
-  const selectDraft = storage.prepare("SELECT text FROM sessions_draft WHERE kind = ? AND target_id = ?");
+  const selectDraft = storage.prepare(
+    "SELECT text, attachments_json FROM sessions_draft WHERE kind = ? AND target_id = ?",
+  );
   const upsertDraft = storage.prepare(
-    "INSERT INTO sessions_draft (kind, target_id, text) VALUES (?, ?, ?) " +
-      "ON CONFLICT (kind, target_id) DO UPDATE SET text = excluded.text",
+    "INSERT INTO sessions_draft (kind, target_id, text, attachments_json) VALUES (?, ?, ?, ?) " +
+      "ON CONFLICT (kind, target_id) DO UPDATE SET text = excluded.text, attachments_json = excluded.attachments_json",
   );
   const deleteDraft = storage.prepare("DELETE FROM sessions_draft WHERE kind = ? AND target_id = ?");
   const selectDraftProjects = storage.prepare(
     "SELECT target_id FROM sessions_draft WHERE kind = 'new' AND target_id <> ''",
   );
+
+  const selectAllQueue = storage.prepare(
+    `SELECT ${QUEUE_COLUMNS} FROM sessions_queued_message WHERE session_id = ? ORDER BY CASE mode WHEN 'steer' THEN 0 ELSE 1 END, position ASC`,
+  );
+  const selectModeQueue = storage.prepare(
+    `SELECT ${QUEUE_COLUMNS} FROM sessions_queued_message WHERE session_id = ? AND mode = ? ORDER BY position ASC`,
+  );
+  const selectQueueById = storage.prepare(
+    `SELECT ${QUEUE_COLUMNS} FROM sessions_queued_message WHERE session_id = ? AND id = ?`,
+  );
+  const selectMaxPos = storage.prepare(
+    "SELECT COALESCE(MAX(position), -1) AS max_pos FROM sessions_queued_message WHERE session_id = ? AND mode = ?",
+  );
+  const selectMinPos = storage.prepare(
+    "SELECT COALESCE(MIN(position), 0) AS min_pos FROM sessions_queued_message WHERE session_id = ? AND mode = ?",
+  );
+  const insertQueue = storage.prepare(
+    "INSERT INTO sessions_queued_message (id, session_id, mode, position, text, attachments_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+  );
+  const updateQueue = storage.prepare(
+    "UPDATE sessions_queued_message SET text = ?, mode = ?, position = ?, updated_at = ? WHERE session_id = ? AND id = ?",
+  );
+  const deleteQueueItem = storage.prepare("DELETE FROM sessions_queued_message WHERE session_id = ? AND id = ?");
+  const deleteQueueByMode = storage.prepare("DELETE FROM sessions_queued_message WHERE session_id = ? AND mode = ?");
+  const deleteQueueBySession = storage.prepare("DELETE FROM sessions_queued_message WHERE session_id = ?");
 
   function decode(sessionId: SessionId, raw: Record<string, unknown>): SessionEvent {
     const { seq, type, turn_id, created_at, body_json } = raw;
@@ -173,8 +265,6 @@ export function createSessionStore(storage: StorageService): SessionStore {
   const events = (sessionId: SessionId): SessionEvent[] =>
     selectEvents.all(sessionId).map((raw) => decode(sessionId, raw));
 
-  // Appends what `fn` appends after the event `after`, and saves the summary `start` has become with them.
-  // Runs inside a transaction.
   function appendAfter<T>(
     sessionId: SessionId,
     now: number,
@@ -209,17 +299,35 @@ export function createSessionStore(storage: StorageService): SessionStore {
     return { result, summary: state };
   }
 
+  function listQueue(sessionId: SessionId, mode?: QueueMode): QueuedMessage[] {
+    const rows = mode === undefined ? selectAllQueue.all(sessionId) : selectModeQueue.all(sessionId, mode);
+    return rows.map((raw) => toQueuedMessage(raw));
+  }
+
   return {
     write(sessionId, now, fn) {
       return storage.transaction(() => appendAfter(sessionId, now, lastSeq(sessionId), summary(sessionId), fn));
     },
+    writeAndDrainSteer(sessionId, now, fn) {
+      return storage.transaction(() => {
+        const steers = listQueue(sessionId, "steer");
+        if (steers.length === 0) return undefined;
+        deleteQueueByMode.run(sessionId, "steer");
+        const written = appendAfter(sessionId, now, lastSeq(sessionId), summary(sessionId), (append) =>
+          fn(steers, append),
+        );
+        return { steers, result: written.result, summary: written.summary };
+      });
+    },
     fork(input, fn) {
-      const { sourceId, targetId, throughSeq, now, draft } = input;
+      const { sourceId, targetId, throughSeq, now, draft, draftAttachments = [] } = input;
       return storage.transaction(() => {
         copyEvents.run(targetId, sourceId, throughSeq);
         const inherited = foldSummary(targetId, events(targetId));
         const written = appendAfter(targetId, now, throughSeq, inherited, (append) => fn(append, inherited));
-        if (draft !== "") upsertDraft.run("session", targetId, draft);
+        if (draft !== "" || draftAttachments.length > 0) {
+          upsertDraft.run("session", targetId, draft, JSON.stringify(draftAttachments));
+        }
         return written;
       });
     },
@@ -232,7 +340,6 @@ export function createSessionStore(storage: StorageService): SessionStore {
         const event = decode(sessionId, raw);
         if (event.type === "title.requested") marks.requested = true;
         if (event.type !== "session.renamed") continue;
-        // An automatic title without a request of its own came along with a fork: it is this session's one.
         if (event.body.source === "user") marks.renamedByUser = true;
         else marks.requested = true;
       }
@@ -257,20 +364,115 @@ export function createSessionStore(storage: StorageService): SessionStore {
         deleteEvents.run(sessionId);
         deleteSummary.run(sessionId);
         deleteDraft.run("session", sessionId);
+        deleteQueueBySession.run(sessionId);
       });
     },
     draft(kind, targetId) {
       const text = selectDraft.get(kind, targetId)?.text;
       return typeof text === "string" ? text : "";
     },
-    setDraft(kind, targetId, text) {
-      if (text === "") deleteDraft.run(kind, targetId);
-      else upsertDraft.run(kind, targetId, text);
+    draftAttachments(kind, targetId) {
+      const raw = selectDraft.get(kind, targetId)?.attachments_json;
+      return parseAttachmentsJson(typeof raw === "string" ? raw : null) ?? [];
+    },
+    setDraft(kind, targetId, text, attachments = []) {
+      if (text === "" && attachments.length === 0) deleteDraft.run(kind, targetId);
+      else upsertDraft.run(kind, targetId, text, JSON.stringify(attachments));
     },
     draftProjects() {
-      return selectDraftProjects.all().map(({ target_id: id }) => {
-        if (!isId("prj", id)) throw new Error(`sessions_draft has a malformed row: ${String(id)}`);
-        return id;
+      const ids: ProjectId[] = [];
+      for (const row of selectDraftProjects.all()) {
+        if (isId("prj", row.target_id)) ids.push(row.target_id);
+      }
+      return ids;
+    },
+    listQueue,
+    enqueueMessage(sessionId, input) {
+      return storage.transaction(() => {
+        const maxRow = selectMaxPos.get(sessionId, input.mode) as { max_pos?: unknown } | undefined;
+        const position = (typeof maxRow?.max_pos === "number" ? maxRow.max_pos : -1) + 1;
+        const id = newId("que", input.now);
+        const attachments =
+          input.attachments !== undefined && input.attachments.length > 0 ? input.attachments : undefined;
+        const attJson = attachments === undefined ? null : JSON.stringify(attachments);
+        insertQueue.run(id, sessionId, input.mode, position, input.text, attJson, input.now, input.now);
+        return {
+          id,
+          sessionId,
+          mode: input.mode,
+          position,
+          text: input.text,
+          ...(attachments === undefined ? {} : { attachments }),
+          createdAt: input.now,
+          updatedAt: input.now,
+        };
+      });
+    },
+    updateQueuedMessage(sessionId, messageId, patch) {
+      return storage.transaction(() => {
+        const raw = selectQueueById.get(sessionId, messageId);
+        if (raw === undefined) {
+          throw new SokamiError(QueueErrorCode.notFound, "queued message does not exist", {
+            details: { sessionId, messageId },
+          });
+        }
+        const current = toQueuedMessage(raw);
+        const nextMode = patch.mode ?? current.mode;
+        const nextText = patch.text ?? current.text;
+        let nextPosition = current.position;
+        if (nextMode !== current.mode) {
+          const maxRow = selectMaxPos.get(sessionId, nextMode) as { max_pos?: unknown } | undefined;
+          nextPosition = (typeof maxRow?.max_pos === "number" ? maxRow.max_pos : -1) + 1;
+        }
+        updateQueue.run(nextText, nextMode, nextPosition, patch.now, sessionId, messageId);
+        return { ...current, mode: nextMode, text: nextText, position: nextPosition, updatedAt: patch.now };
+      });
+    },
+    removeQueuedMessage(sessionId, messageId) {
+      const result = deleteQueueItem.run(sessionId, messageId);
+      if (result.changes === 0) {
+        throw new SokamiError(QueueErrorCode.notFound, "queued message does not exist", {
+          details: { sessionId, messageId },
+        });
+      }
+    },
+    removeQueuedMessageIfExists(sessionId, messageId) {
+      const result = deleteQueueItem.run(sessionId, messageId);
+      return Number(result.changes) > 0;
+    },
+    promoteQueuedMessage(sessionId, messageId, mode, now) {
+      return storage.transaction(() => {
+        const raw = selectQueueById.get(sessionId, messageId);
+        if (raw === undefined) {
+          throw new SokamiError(QueueErrorCode.notFound, "queued message does not exist", {
+            details: { sessionId, messageId },
+          });
+        }
+        const current = toQueuedMessage(raw);
+        const targetMode = mode ?? current.mode;
+        const minRow = selectMinPos.get(sessionId, targetMode) as { min_pos?: unknown } | undefined;
+        const nextPosition = (typeof minRow?.min_pos === "number" ? minRow.min_pos : 0) - 1;
+        updateQueue.run(current.text, targetMode, nextPosition, now, sessionId, messageId);
+        return listQueue(sessionId);
+      });
+    },
+    drainSteer(sessionId) {
+      return storage.transaction(() => {
+        const items = listQueue(sessionId, "steer");
+        if (items.length > 0) deleteQueueByMode.run(sessionId, "steer");
+        return items;
+      });
+    },
+    peekNextQueued(sessionId) {
+      return listQueue(sessionId, "queue")[0];
+    },
+    popNextQueued(sessionId) {
+      return storage.transaction(() => {
+        const items = listQueue(sessionId, "queue");
+        const first = items[0];
+        if (first === undefined) return undefined;
+        deleteQueueItem.run(sessionId, first.id);
+        return first;
       });
     },
   };

@@ -64,6 +64,9 @@ export const ipcSchemas = {
   "sokami:theme:system": none,
   "sokami:theme:remember": z.tuple([theme]),
   "sokami:dialog:pick-folder": z.tuple([z.strictObject({ title: z.string().min(1).max(200) })]),
+  "sokami:dialog:pick-files": z.tuple([
+    z.strictObject({ title: z.string().min(1).max(200), multiple: z.boolean().exactOptional() }),
+  ]),
   "sokami:shell:open-external": z.tuple([externalUrl]),
   "sokami:shell:show-item-in-folder": z.tuple([absolutePath]),
   "sokami:shell:open-folder": z.tuple([z.enum(["root", "data", "logs"])]),
@@ -153,7 +156,10 @@ export interface IpcOptions {
 /** Registers every handler of the preload interface. */
 export function registerIpc(options: IpcOptions): void {
   const { ipcMain, dialog, shell, nativeTheme, log, origins, host, paths } = options;
-  const openDialogs = new WeakMap<BrowserWindow, Promise<string | null>>();
+  const openDialogs = new WeakMap<
+    BrowserWindow,
+    { kind: "folder"; promise: Promise<string | null> } | { kind: "files"; promise: Promise<string[]> }
+  >();
 
   /** The one wrapper every handler goes through: sender, then arguments, then the handler. */
   function handle<C extends keyof IpcInvoke>(channel: C, handler: Handler<C>): void {
@@ -237,13 +243,26 @@ export function registerIpc(options: IpcOptions): void {
   handle("sokami:dialog:pick-folder", (event, pick) => {
     const window = windowOf(event);
     const open = openDialogs.get(window);
-    // One dialog per window: a second call while it is open gets the same answer.
-    if (open !== undefined) return open;
+    if (open !== undefined) return open.kind === "folder" ? open.promise : Promise.resolve(null);
     const pending = dialog
       .showOpenDialog(window, { title: pick.title, properties: ["openDirectory"] })
       .then((result) => (result.canceled ? null : (result.filePaths[0] ?? null)))
       .finally(() => openDialogs.delete(window));
-    openDialogs.set(window, pending);
+    openDialogs.set(window, { kind: "folder", promise: pending });
+    return pending;
+  });
+
+  handle("sokami:dialog:pick-files", (event, pick) => {
+    const window = windowOf(event);
+    const open = openDialogs.get(window);
+    if (open !== undefined) return open.kind === "files" ? open.promise : Promise.resolve([]);
+    const properties: ("openFile" | "multiSelections")[] =
+      pick.multiple === false ? ["openFile"] : ["openFile", "multiSelections"];
+    const pending = dialog
+      .showOpenDialog(window, { title: pick.title, properties })
+      .then((result) => (result.canceled ? [] : result.filePaths))
+      .finally(() => openDialogs.delete(window));
+    openDialogs.set(window, { kind: "files", promise: pending });
     return pending;
   });
 

@@ -47,6 +47,10 @@ export interface SendStateInput {
   contentReady: boolean;
   modelsStatus: ModelsStatus;
   selection: ResolvedSelection;
+  /** Number of staged attachments on the current place. */
+  attachmentsCount?: number;
+  /** Whether any staged attachment is an image. */
+  hasImageAttachments?: boolean;
 }
 
 const UNAVAILABLE: SendState = { kind: "unavailable", reason: null };
@@ -71,11 +75,28 @@ export function sendState(input: SendStateInput): SendState {
     case "reasoning_unsupported":
       return { kind: "unavailable", reason: "composer.send.reasoningUnsupported" };
   }
-  if (place === undefined || textToSend(place.text) === "") return UNAVAILABLE;
+  if (input.hasImageAttachments === true && !input.selection.model.input.includes("image")) {
+    return { kind: "unavailable", reason: "composer.send.imagesUnsupported" };
+  }
+  const hasContent = place !== undefined && (textToSend(place.text) !== "" || (input.attachmentsCount ?? 0) > 0);
+  if (!hasContent) return UNAVAILABLE;
   return { kind: "send" };
 }
 
 /** "A reply has to end first": a turn is running and there is something to send. */
 export function waitsForReply(input: SendStateInput): boolean {
   return input.connected && input.running !== null && textToSend(input.place?.text ?? "") !== "";
+}
+
+/** Whether the user can submit the current text/attachments as a mid-turn Steer or queued follow-up right now. */
+export function canEnqueue(input: SendStateInput): boolean {
+  if (!input.connected || input.running === null || input.place?.sending === true) return false;
+  if (
+    input.hasImageAttachments === true &&
+    input.selection.state === "ok" &&
+    !input.selection.model.input.includes("image")
+  ) {
+    return false;
+  }
+  return textToSend(input.place?.text ?? "") !== "" || (input.attachmentsCount ?? 0) > 0;
 }

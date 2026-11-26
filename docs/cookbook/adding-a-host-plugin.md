@@ -9,7 +9,7 @@
 先写规格，再写代码。在 `plugins/host/notes/README.md` 里按 [Host 插件的章节顺序](../AGENTS.md#readme-的结构)写出：提供什么服务、依赖哪些服务、RPC 方法与通知、错误码、表、配置、模型可见内容。
 
 - 让模型看到新内容的插件，先在[会话](../subsystems/sessions.md)里加会话事件类型。
-- 在 [Host 插件的清单](../../plugins/host/README.md#v01-的插件)和[架构地图](../architecture.md)的插件表里各加一行。
+- 在 [Host 插件的清单](../../plugins/host/README.md#插件清单)和[架构地图](../architecture.md)的插件表里各加一行。
 
 检查：[链接检查](../development.md#链接检查)通过；README 里每个方法都写了谁调用、返回什么、有哪些 `data.code`。
 

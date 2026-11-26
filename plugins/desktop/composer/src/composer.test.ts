@@ -11,6 +11,7 @@ import { CONNECTION_CLOSED, RPC_CODE, RpcError } from "@sokami/rpc";
 import { createDrafts, DRAFT_DEBOUNCE_MS } from "./draft.ts";
 import { errorText, sendError, stopError } from "./errors.ts";
 import { zhCN } from "./locales/zh-CN.ts";
+import { applyMentionReplacement, detectMentionAtCursor, formatPathMention, formatSessionMention } from "./mention.ts";
 import { createComposerFlow } from "./send.ts";
 import { contentReady, runningTurn, type SendStateInput, sendState, textToSend, waitsForReply } from "./send-state.ts";
 import { sendKeyLabel, shouldSendOnKeyDown } from "./settings.ts";
@@ -92,6 +93,9 @@ function setup() {
   };
   const request = (method: string, params: unknown): Promise<never> => {
     sent.push({ method, params });
+    if (method === "turn/queueList") {
+      return Promise.resolve({ messages: [] } as never);
+    }
     return new Promise((resolve, reject) => {
       pending.push({ method, params, resolve: resolve as (value: unknown) => void, reject });
     });
@@ -718,9 +722,10 @@ test("the three commands: their conditions", async () => {
   const h = setup();
   const sessionId: SessionId = newId("ses");
   await h.enter(sessionState(sessionId, [turn("running")]));
-  h.type("next");
   assert.equal(h.flow.stopEnabled(), true);
-  assert.equal(h.flow.sendEnabled(), false, "a turn is running");
+  assert.equal(h.flow.sendEnabled(), false, "empty input cannot enqueue while running");
+  h.type("next");
+  assert.equal(h.flow.sendEnabled(), true, "non-empty input can steer/queue while a turn is running");
   assert.equal(h.flow.focusEnabled(), true);
 
   // Without a connection neither sending nor stopping.
@@ -729,7 +734,10 @@ test("the three commands: their conditions", async () => {
   assert.equal(h.flow.sendEnabled(), false);
   await h.flow.stop();
   await h.flow.send();
-  assert.equal(h.sent.filter((request) => request.method !== "draft/get").length, 0);
+  assert.equal(
+    h.sent.filter((request) => request.method !== "draft/get" && request.method !== "turn/queueList").length,
+    0,
+  );
   h.env.connected = true;
 
   // In the settings view Esc is not "stop" and there is no input area to focus.
@@ -1015,4 +1023,133 @@ test("shouldSendOnKeyDown honors Enter vs Ctrl+Enter mode", () => {
   assert.equal(shouldSendOnKeyDown(key({ metaKey: true }), "ctrl+enter"), true);
   assert.equal(shouldSendOnKeyDown(key({ ctrlKey: true, shiftKey: true }), "ctrl+enter"), false);
   assert.equal(shouldSendOnKeyDown(key({ key: "a", ctrlKey: true }), "ctrl+enter"), false);
+});
+
+test("mid-turn send enqueues with Steer by default or Queue when toggled, and queue actions call Host RPCs", async () => {
+  const h = setup();
+  const sessionId: SessionId = newId("ses");
+  const target: Target = { kind: "session", sessionId };
+  await h.enter(sessionState(sessionId, [turn("running")]));
+  h.type("switch to plan B");
+  assert.equal(h.flow.sendEnabled(), true);
+
+  const sending = h.flow.send();
+  const enq = h.take("turn/enqueue");
+  assert.deepEqual(enq.params, { sessionId, text: "switch to plan B", mode: "steer" });
+  const msgId = newId("que");
+  enq.resolve({
+    message: { id: msgId, sessionId, mode: "steer", text: "switch to plan B", position: 1, createdAt: 1, updatedAt: 1 },
+  });
+  await sending;
+  assert.equal(h.placeOf(target)?.text, "");
+
+  h.flow.setQueueMode("queue");
+  h.type("next step after completion");
+  const sending2 = h.flow.send();
+  const enq2 = h.take("turn/enqueue");
+  assert.deepEqual(enq2.params, { sessionId, text: "next step after completion", mode: "queue" });
+  enq2.resolve({
+    message: {
+      id: newId("que"),
+      sessionId,
+      mode: "queue",
+      text: "next step after completion",
+      position: 2,
+      createdAt: 2,
+      updatedAt: 2,
+    },
+  });
+  await sending2;
+
+  const updating = h.flow.updateQueued(sessionId, msgId, "updated steer");
+  const upd = h.take("turn/queueUpdate");
+  assert.deepEqual(upd.params, { sessionId, messageId: msgId, text: "updated steer" });
+  upd.resolve({
+    message: { id: msgId, sessionId, mode: "steer", text: "updated steer", position: 1, createdAt: 1, updatedAt: 3 },
+  });
+  await updating;
+
+  const promoting = h.flow.promoteQueued(sessionId, msgId, "steer");
+  const prom = h.take("turn/queuePromote");
+  assert.deepEqual(prom.params, { sessionId, messageId: msgId, mode: "steer" });
+  prom.resolve({ messages: [] });
+  await promoting;
+
+  const removing = h.flow.removeQueued(sessionId, msgId);
+  const rem = h.take("turn/queueRemove");
+  assert.deepEqual(rem.params, { sessionId, messageId: msgId });
+  rem.resolve({});
+  await removing;
+});
+
+test("mention detection & formatting handles plain, quoted spaces, and session tokens", () => {
+  assert.deepEqual(detectMentionAtCursor("check @src/app", 14), {
+    start: 6,
+    end: 14,
+    query: "src/app",
+    quoted: false,
+  });
+  assert.deepEqual(detectMentionAtCursor('open @"my folder/file', 21), {
+    start: 5,
+    end: 21,
+    query: "my folder/file",
+    quoted: true,
+  });
+  // Email address must not trigger `@` mention.
+  assert.equal(detectMentionAtCursor("user@example.com", 16), null);
+  assert.equal(formatPathMention("src/index.ts", false), "@src/index.ts ");
+  assert.equal(formatPathMention("src/components", true), "@src/components/ ");
+  assert.equal(formatPathMention("my docs/plan v1.md", false), '@"my docs/plan v1.md" ');
+  assert.equal(formatSessionMention("ses_123", "Refactor [API]"), "@[Refactor API](sokami-session:ses_123) ");
+
+  const active = detectMentionAtCursor("see @src/in now", 11);
+  assert.ok(active !== null);
+  assert.deepEqual(applyMentionReplacement("see @src/in now", active, "@src/index.ts "), {
+    text: "see @src/index.ts  now",
+    cursor: 18,
+  });
+});
+
+test("non-vision model blocks image attachments in sendState while attachment-only text enables send", () => {
+  assert.deepEqual(
+    sendState(
+      input({
+        place: { text: "", sending: false, stopping: null },
+        attachmentsCount: 1,
+        hasImageAttachments: true,
+      }),
+    ),
+    { kind: "unavailable", reason: "composer.send.imagesUnsupported" },
+  );
+  // Vision-capable model allows image-only send with empty text.
+  const visionSelection: ResolvedSelection = {
+    ...OK,
+    model: { ...MODEL, input: ["text", "image"] },
+  };
+  assert.deepEqual(
+    sendState(
+      input({
+        place: { text: "", sending: false, stopping: null },
+        selection: visionSelection,
+        attachmentsCount: 1,
+        hasImageAttachments: true,
+      }),
+    ),
+    { kind: "send" },
+  );
+  // Non-image attachment (file/paste) is allowed on text-only models even with empty text.
+  assert.deepEqual(
+    sendState(
+      input({
+        place: { text: "", sending: false, stopping: null },
+        attachmentsCount: 1,
+        hasImageAttachments: false,
+      }),
+    ),
+    { kind: "send" },
+  );
+  assert.deepEqual(sendError(failure("turn.images_unsupported")), {
+    message: "composer.error.imagesUnsupported",
+    details: null,
+  });
 });

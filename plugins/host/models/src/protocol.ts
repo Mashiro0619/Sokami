@@ -288,9 +288,48 @@ export interface ModelUsage {
   reasoningTokens?: number;
 }
 
+/** A base64-encoded image passed to a vision-capable model (user input or tool output). */
+export interface ModelImagePart {
+  type: "image";
+  mimeType: string;
+  /** Raw base64 payload (no `data:` URI prefix). */
+  data: string;
+}
+
+/** A plain text content segment inside a multipart model message or tool result. */
+export interface ModelTextPart {
+  type: "text";
+  text: string;
+}
+
+/** One content segment inside a tool result. */
+export type ModelContentPart = ModelTextPart | ModelImagePart;
+
+/** A tool declaration sent to the model. */
+export interface ModelToolDefinition {
+  name: string;
+  description: string;
+  /** JSON Schema object describing the tool's arguments. */
+  parameters: JsonObject;
+}
+
+/** Provider-neutral tool choice directive. */
+export type ToolChoice = "auto" | "none";
+
+/** A tool invocation requested by the model. */
+export interface ToolCallBlock {
+  type: "toolCall";
+  id: string;
+  name: string;
+  arguments: JsonObject;
+  /** Present when the model emitted invalid JSON arguments; fed back as a structured tool error. */
+  argumentsError?: string;
+}
+
 export type AssistantBlock =
   | { type: "text"; text: string }
-  | { type: "thinking"; text: string; redacted?: boolean; durationMs?: number };
+  | { type: "thinking"; text: string; redacted?: boolean; durationMs?: number }
+  | ToolCallBlock;
 
 export type AssistantOutcome = "completed" | "truncated" | "interrupted" | "failed";
 
@@ -308,8 +347,16 @@ export interface AssistantOutput {
 }
 
 export type ModelMessage =
-  | { role: "user"; text: string }
-  | { role: "assistant"; output: AssistantOutput; source: { providerId: ModelProviderId; modelId: string } };
+  | { role: "user"; text: string; images?: ModelImagePart[] }
+  | { role: "assistant"; output: AssistantOutput; source: { providerId: ModelProviderId; modelId: string } }
+  | {
+      role: "toolResult";
+      toolCallId: string;
+      toolName: string;
+      content: ModelContentPart[];
+      isError: boolean;
+      durationMs?: number;
+    };
 
 export interface ModelRequest {
   modelId: ModelId;
@@ -317,7 +364,13 @@ export interface ModelRequest {
   protocol?: ModelProtocol;
   system: string;
   messages: ModelMessage[];
+  /** Tools declared for this request; omitted or empty means plain text generation. */
+  tools?: ModelToolDefinition[];
+  /** Optional provider-neutral tool choice (`"auto"` or `"none"`). */
+  toolChoice?: ToolChoice;
   reasoning: ReasoningLevel;
+  /** Optional sampling temperature override (e.g. `0` for deterministic auto-review). */
+  temperature?: number;
   /** Left out: the model's `maxOutputTokens`. */
   maxOutputTokens?: number;
 }
@@ -326,6 +379,8 @@ export type ModelStreamEvent =
   | { type: "start" }
   | { type: "text.delta"; index: number; text: string }
   | { type: "thinking.delta"; index: number; text: string }
+  | { type: "toolcall.start"; index: number; id: string; name: string }
+  | { type: "toolcall.delta"; index: number; delta: string }
   | { type: "block.end"; index: number; block: AssistantBlock }
   | {
       type: "retrying";

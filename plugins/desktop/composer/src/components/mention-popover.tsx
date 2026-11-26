@@ -1,0 +1,128 @@
+// `@` fuzzy mention popover (`@file`, `@dir` with Tab drill-down, and `@session`) floating above the composer textarea.
+
+import type { Translate } from "@sokami/desktop-i18n";
+import type { FileReferenceEntry, SessionReferenceEntry } from "@sokami/host-references/protocol";
+import { cn } from "@sokami/ui-desktop/lib/utils";
+import { FileCode, Folder, MessageSquare } from "lucide-react";
+import { useEffect, useRef } from "react";
+
+export type MentionCandidate =
+  | { kind: "file"; entry: FileReferenceEntry }
+  | { kind: "dir"; entry: FileReferenceEntry }
+  | { kind: "session"; entry: SessionReferenceEntry };
+
+export interface MentionPopoverProps {
+  readonly candidates: readonly MentionCandidate[];
+  readonly activeIndex: number;
+  readonly dirPrefix: string | null;
+  readonly loading: boolean;
+  readonly t: Translate;
+  onHover(index: number): void;
+  onSelect(candidate: MentionCandidate): void;
+  onDrillDir(dirPath: string): void;
+}
+
+export function MentionPopover({
+  candidates,
+  activeIndex,
+  dirPrefix,
+  loading,
+  t,
+  onHover,
+  onSelect,
+  onDrillDir,
+}: MentionPopoverProps) {
+  const itemRefs = useRef<(HTMLDivElement | null)[]>([]);
+
+  useEffect(() => {
+    itemRefs.current[activeIndex]?.scrollIntoView({ block: "nearest" });
+  }, [activeIndex]);
+
+  return (
+    <div
+      role="listbox"
+      aria-label={t("composer.mention.label")}
+      className="max-h-64 overflow-y-auto rounded-xl border border-border bg-popover p-1 text-xs text-popover-foreground shadow-lg"
+    >
+      {dirPrefix !== null && (
+        <div className="flex items-center gap-1.5 border-b border-border/60 px-2 py-1 text-[11px] text-muted-foreground">
+          <Folder className="size-3 shrink-0" />
+          <span className="truncate font-mono">{dirPrefix}/</span>
+          <span className="ml-auto text-[10px]">{t("composer.mention.tabDrillHint")}</span>
+        </div>
+      )}
+      {candidates.length === 0 ? (
+        <div className="px-2.5 py-2 text-muted-foreground">
+          {loading ? t("composer.mention.loading") : t("composer.mention.empty")}
+        </div>
+      ) : (
+        <div className="flex flex-col gap-0.5">
+          {candidates.map((item, idx) => {
+            const active = idx === activeIndex;
+            const key = item.kind === "session" ? `ses:${item.entry.id}` : `${item.kind}:${item.entry.path}`;
+            return (
+              <div
+                key={key}
+                ref={(el) => {
+                  itemRefs.current[idx] = el;
+                }}
+                className={cn(
+                  "flex w-full items-center gap-1 rounded-md transition-colors",
+                  active ? "bg-accent text-accent-foreground" : "hover:bg-muted/60",
+                )}
+              >
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  onMouseEnter={() => onHover(idx)}
+                  onMouseDown={(e) => {
+                    // Keep textarea focus intact on click!
+                    e.preventDefault();
+                    onSelect(item);
+                  }}
+                  className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left"
+                >
+                  {item.kind === "dir" ? (
+                    <Folder className="size-3.5 shrink-0 text-amber-500" />
+                  ) : item.kind === "file" ? (
+                    <FileCode className="size-3.5 shrink-0 text-muted-foreground" />
+                  ) : (
+                    <MessageSquare className="size-3.5 shrink-0 text-blue-500" />
+                  )}
+                  {item.kind === "session" ? (
+                    <>
+                      <span className="min-w-0 flex-1 truncate font-medium">
+                        {item.entry.title || t("composer.mention.untitledSession")}
+                      </span>
+                      <span className="shrink-0 text-[10px] text-muted-foreground">
+                        {t("composer.mention.sessionTag")}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="min-w-0 flex-1 truncate font-mono text-[11px]">
+                      {item.kind === "dir" ? `${item.entry.path}/` : item.entry.path}
+                    </span>
+                  )}
+                </button>
+                {item.kind === "dir" && (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onDrillDir(item.entry.path);
+                    }}
+                    className="mr-1.5 shrink-0 rounded border border-border px-1 text-[10px] text-muted-foreground hover:bg-background"
+                  >
+                    Tab
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

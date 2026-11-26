@@ -212,7 +212,7 @@ Codex 仓库根 `docs/` 下的 `agents_md.md`、`execpolicy.md`、`sandbox.md` �
 | Codex、DSH、Pi | 子会话与委派（v0.6） | [子 Agent](../.agents/notes/proposed/feature/2026-11-16-subagents.md) |
 | Codex、DSH | 记忆的形态；会话历史搜索与中文检索（v0.6） | [记忆与搜索](../.agents/notes/proposed/feature/2026-11-16-memory-and-search.md) |
 | DSH、Codex、Pi、PI-Desktop | 安装包与更新（v0.4）；外部插件的包、安装、界面加载（v0.5） | [分发与外部插件](../.agents/notes/proposed/feature/2026-11-16-distribution-and-external-plugins.md) |
-| Eta、Codex、DSH | 手机上运行 Host 的方式、后台运行、协议类型的生成（Android 阶段） | [Android](../.agents/notes/proposed/architecture/2026-11-16-android.md) |
+| Eta、Codex、T3 Code | 纯原生 Kotlin 本机执行、免 Root 系统能力、后台运行与远程连接桌面 Host（Android 阶段） | [Android](../.agents/notes/proposed/architecture/2026-11-16-android.md) |
 | T3 Code、Codex、DSH、Pi | 驱动外部 Agent：轮次执行者的扩展点、只说 ACP、换执行者时交接原文、记录的边界（提案，排在 v0.5 之后） | [驱动外部 Agent](../.agents/notes/proposed/feature/2026-11-24-external-agents.md) |
 | new-api | 网关用 `incomplete.length` 表示输出上限 | [`model-pi-ai` 的助手输出](../plugins/host/model-pi-ai/README.md#助手输出) |
 | Codex、DSH、Pi、T3 Code | 2026-11-25 长期蓝图与工程原则（取消死板版本号、5 档模式、DSH 双轨快照与 Windows 实测、多 Agent 与 Worktree、透明记忆） | [Harness 长期蓝图与工程原则](../.agents/notes/implemented/product/2026-11-25-harness-blueprint-and-principles.md) |

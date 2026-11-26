@@ -412,12 +412,13 @@ interface ModelUsage {
 
 ## 不做的事
 
-- 现阶段不做图片消息实际发送（模型能力开关已预留给阶段 1）、工具调用、结构化输出、服务端工具。
 - 不内置预设 Key 或 OAuth 登录（桌面端添加模型服务时提供原厂接口地址与协议的一键填充预设）。
 - 不做模型的自动路由或失败回退：请求发给用户选的那个模型，失败就报告失败。
 - 不估算费用，不汇总用量。
 - 不保存 pi-ai 的消息对象，也不保存服务返回的原始报文。
 
-## v0.2 起
+## 阶段 1 扩展（工具调用与图片输入）
 
-`ModelRequest` 增加工具声明和工具结果消息，流事件和内容块增加工具调用，用量增加费用估算。设计见[工具与 Agent 循环](../../.agents/notes/proposed/feature/2026-11-16-tools-and-agent-loop.md)。历史被压缩之后原生状态怎样处理，见[上下文与压缩](../../.agents/notes/proposed/feature/2026-11-16-context-and-compaction.md)。
+- `ModelRequest` 支持可选 `tools: ModelToolDefinition[]`，`ModelMessage` 支持用户消息带 `images: ModelImagePart[]` 以及 `role: "toolResult"`（文本 + 图片内容段）；`AssistantBlock` 新增 `toolCall` 块，流事件新增 `toolCall.delta`。
+- 跨模型/跨协议历史回放时，`model-pi-ai` 经 `FOREIGN_ORIGIN` 哨兵剥离原厂不兼容思考签名，对 Gemini `thoughtSignature` 与 Anthropic `prefixFingerprint` 分别执行协议原生绑定校验。
+- 非视觉模型收到图片附件时由 Host `sessions` 在写入任何事件前以 `turn.images_unsupported` 拒绝；桌面输入区同步拦截并提示切换模型或移除图片。历史被压缩之后原生状态怎样处理，见[上下文与压缩](../../.agents/notes/proposed/feature/2026-11-16-context-and-compaction.md)。

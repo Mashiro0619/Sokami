@@ -1,0 +1,35 @@
+# @sokami/host-resources
+
+内容寻址资源存储与图片懒缩放服务：为工具超长输出落盘、用户附件（图片 / 大段粘贴 / 任意文件）、Plan 文档提供统一的 `res_` 资源句柄、引用计数垃圾回收与按模型上限生成的图片变体缓存。
+
+- 依赖的服务：`platform`（数据目录路径）、`storage`（SQLite）、`rpc`（`resource/*` 方法）。
+- 提供的服务：`ctx.resources`（[`ResourceService`](src/service.ts)）。
+- 磁盘布局：
+  - 原文件 Blob：`<dataDir>/resources/blobs/<sha256[0..2]>/<sha256>`（原子临时文件 + `rename` 写入，按 `sha256` 去重）。
+  - 图片缩放变体：`<dataDir>/resources/variants/<variantSha[0..2]>/<variantSha>`（随源 Blob 引用归零一并删除）。
+- 图片处理：魔数与尺寸嗅探零外部依赖；超过分辨率或字节上限时在短生命周期 `worker_threads` 中调用 `@silvia-odwyer/photon-node`（WASM）缩放，不阻塞 Host 事件循环并在退出后即时回收 WASM 内存。
+
+## 数据表
+
+- `resources_blob`：`sha256` 主键、`size_bytes`、`mime_type`、`ref_count`、`created_at`。
+- `resources_resource`：`id`（`res_`）主键、`sha256` 外键、`session_id`（主归属会话，可空）、`kind`（`image` / `paste` / `file` / `tool_output` / `plan`）、`filename`、`mime_type`、`size_bytes`、`width`、`height`、`meta_json`、`created_at`。
+- `resources_session_ref`：`(resource_id, session_id)` 多对多关联表。分叉会话共享完全相同的 `ResourceId`，仅当最后一个会话引用移除时删除资源行并扣减 Blob 引用计数；未绑定会话的暂存资源可通过 `attachToSession()` 关联，并由 `gcOrphans()` 定期回收孤儿资源。
+- `resources_variant`：`(source_sha256, profile_key)` 复合主键、缓存按目标分辨率与字节上限生成的图片变体（受单飞去重、Worker 并发上限 2、15 秒超时、最大像素炸弹防护及严格 `maxBytes` 校验保护）。
+
+## RPC 方法
+
+| 方法 | 参数 | 返回 | 说明 |
+|---|---|---|---|
+| `resource/getMeta` | `{ resourceId }` | `{ resource }` | 读取单条资源元信息 |
+| `resource/readText` | `{ resourceId, offsetBytes?, maxBytes? }` | `{ text, totalBytes, truncated }` | 分片读取文本资源（UTF-8 安全截断），默认 64 KiB，单次上限 512 KiB |
+| `resource/readImageDataUrl` | `{ resourceId, maxDimension? }` | `{ dataUrl, width, height, mimeType }` | 返回图片 Data URL（支持按预览尺寸生成缓存变体） |
+| `resource/stageUpload` | `{ dataBase64, kind, mimeType, filename?, sessionId?, meta? }` | `{ resource }` | 暂存粘贴/上传资源（上限 25 MiB） |
+| `resource/stageFile` | `{ filePath, kind, sessionId? }` | `{ resource }` | 经路径守卫（拦截相对/UNC/设备/ADS/受保护路径与 Sokami 根目录）并按有界文件句柄复制暂存资源 |
+
+## 错误码
+
+- `resource.not_found`：资源不存在
+- `resource.invalid_image`：图像数据损坏或非 PNG/JPEG/GIF/WebP
+- `resource.too_large`：超出大小上限（25 MiB）
+- `resource.read_failed`：读取源文件或磁盘 Blob 失败
+- `resource.unsupported_format`：不支持的资源格式

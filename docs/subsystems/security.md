@@ -2,7 +2,7 @@
 
 Sokami 在用户的设备上保存 API Key 和对话，并把模型输出的内容显示在窗口里。本页是安全基线：各部分信任谁，渲染进程、preload、主进程、Host 各自必须满足的硬性规则，凭据的明文怎样流动，依赖怎样引入，应用会发出哪些网络请求。这些规则不做成配置项；改动其中任何一条，在同一次改动里改本页。
 
-当前版本没有工具：Agent 不读写用户的文件，不执行命令。工具执行、沙箱与操作确认从 v0.2 起，见 [v0.2 起](#v02-起)。
+当前版本包含编程 Agent 工具、Windows 路径守卫、5 档权限与 Guardian 审查。工具与命令在当前用户权限下执行，无操作系统级沙箱；核心不变量是项目目录内任何内容都不能放宽权限，也不会在未经策略放行或用户确认时执行高风险写入与命令。
 
 ## 信任边界
 
@@ -133,6 +133,8 @@ preload 一侧：
 |---|---|
 | 窗口控制：最小化、最大化与还原、关闭 | 没有参数，只作用于发起调用的窗口 |
 | 选择文件夹 | 对话框挂在发起调用的窗口上，同一个窗口同时只开一个。返回用户选定的一个绝对路径，或表示取消的空值。界面把路径交给 Host 的 `project/add`，Host 再校验一次 |
+| 选择文件（附件） | 对话框挂在发起调用的窗口上（支持多选）。返回绝对路径数组，界面经 `resource/stageFile` 交由 Host 校验大小上限后复制入库 |
+| 拖拽文件真实路径 | preload 通过 Electron `webUtils.getPathForFile(file)` 把拖放进窗口的 `File` 对象解析为本机绝对路径（沙箱下 `File.path` 不可读），随后经 `resource/stageFile` 交由 Host 读取 |
 | 用系统浏览器打开链接 | 参数是一个字符串：能被 `URL` 解析，协议是 `http:` 或 `https:`，不带用户名和密码，长度不超过上限。全部符合才调用 `shell.openExternal`，否则拒绝 |
 | 在文件管理器中显示 | 参数是一个绝对路径字符串，不含 NUL。调用 `shell.showItemInFolder`。不使用 `shell.openPath`：它按系统的关联方式打开目标，对可执行文件等于运行 |
 | 打开根目录、数据文件夹、日志文件夹 | 参数是枚举值 `root`、`data` 或 `logs`。路径由主进程自己掌握，不接受页面传来的路径 |
@@ -156,8 +158,8 @@ preload 一侧：
 - Host 不监听网络端口、命名管道或本地套接字。连接只来自主进程交给它的端口，本机的其他进程和网页都连不上（[通信协议](protocol.md#连接)）。
 - Host 在握手成功之前拒绝一切其他请求。每个请求的参数用严格的 schema 校验，出现没有声明的字段即失败（[通信协议](protocol.md#请求与通知)）。
 - Host 发给 GUI 的错误不带内部细节：未预期的异常只返回固定的消息，异常内容只进日志（[通信协议](protocol.md#错误)）。
-- Host 对用户文件系统的访问只有两处：应用数据根目录；检查项目文件夹是否存在（`stat`、`realpath`，不读文件夹里的内容）。
-- Host 不执行任意外部工具或用户命令。唯一的系统读取是在 Windows 且出站代理模式为 `system`、同时未设置代理环境变量时，经 `%SystemRoot%\System32\reg.exe` 只读查询当前用户的 `Internet Settings` 注册表项。
+- Host 对用户文件系统的访问与命令执行由 [`tools`](../../plugins/host/tools/README.md) 与 [`permissions`](../../plugins/host/permissions/README.md) 统一收口：Windows 路径守卫（`path-guard.ts`）拒绝驱动器相对路径、设备路径、NTFS ADS、保留设备名、默认 UNC，并默认保护 `.git`、`.sokami`、Sokami 数据目录、`.agents`/`.claude`/`.codex`、`.env*` 与常见私钥目录；Shell 命令经 `web-tree-sitter`（PowerShell / Bash）fail-closed 解析，按 5 档模式（`plan` / `ask` / `workspace_auto` / `auto_review` / `full_access`）结合持久化规则、用户审批或 Guardian 审查放行，并全部挂载至 `koffi` Win32 Job Object（`KILL_ON_JOB_CLOSE`）保证取消或退出时整棵进程树被内核回收。无操作系统级沙箱，被放行的命令以当前用户身份运行，项目内任何文件（如 `AGENTS.md`）都不能放宽权限。
+- 在 Windows 且出站代理模式为 `system`、同时未设置代理环境变量时，经 `%SystemRoot%\System32\reg.exe` 只读查询当前用户的 `Internet Settings` 注册表项。
 
 ## 凭据
 
@@ -194,8 +196,8 @@ API Key 等凭据加密保存。保存的位置、密文文件的读写顺序和
 
 | 请求 | 发起者 | 什么时候 |
 |---|---|---|
-| 模型请求 | Host | 用户发送消息、重试 |
-| 自动标题 | Host | 会话第一个完成的轮次结束之后发一次，发给那个轮次所用的模型（[自动标题](sessions.md#自动标题)） |
+| 模型请求 | Host | 用户发送消息、重试、多步工具循环 |
+| 辅助模型请求（自动标题、上下文压缩、Guardian 自动审查） | Host | 首个完成轮次后的自动标题、自动或手动上下文压缩、`auto_review` 模式下工具风险审查（默认走当前模型，可在设置中指定独立辅助模型） |
 | 连接检查、获取模型列表 | Host | 用户在模型设置里点对应的按钮 |
 
 - 渲染进程和主进程不发网络请求。渲染进程由 CSP 限制；主进程不调用 `crashReporter.start()`，不使用 `autoUpdater`。

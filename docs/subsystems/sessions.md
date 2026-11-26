@@ -698,16 +698,13 @@ type DraftTarget =
 
 ## v0.2 起
 
-v0.2 加入工具和 Agent 循环，届时写成规格。这里只列原则，设计在各自的提案里。
+阶段 1 已落地多步 Agent 循环、运行期 Steer/Queue、5 档权限与 Plan 模式、上下文检查器与自动/手动压缩、附件与 `@` 引用，跨插件契约如下：
 
-- 队列：轮次运行时发的消息进入队列，可编辑、可移除，当前轮次结束后依次处理；`turn/start` 不再返回 `turn.already_running`。见[工具与 Agent 循环](../../.agents/notes/proposed/feature/2026-11-16-tools-and-agent-loop.md)。
-- 步骤与工具：一个轮次有多个步骤，模型每要求一次工具调用就多一个步骤，每一步各有自己的 `step.started`。模型流结束后才执行工具调用；调用和结果各是一个事件，用同一个调用 ID 配对；工具结果已保存而回传模型失败时，之后的请求使用已保存的结果，不重新执行；含工具调用的轮次不能 `turn/retry`。见同一份提案。
-- 拦截点：v0.2 没有拦截事件。工具执行之前的确认是一次服务调用，不是事件；别的拦截点等出现第一个使用者时再加。见同一份提案。
-- 停止：v0.2 仍然只有一个动作，停止整个轮次，包括正在执行的工具；队列里的消息逐条移除。父会话与子会话组成的树怎样停止，见[子 Agent](../../.agents/notes/proposed/feature/2026-11-16-subagents.md) 的提案。见同一份提案。
-- 确认：需要用户同意的操作在执行之前生成一个确认请求。它是全局对象：所有窗口看到同一个请求，第一个回答生效（[确认请求](protocol.md#确认请求v02-起)）。会话增加一个确认方式（“需要时询问”“不询问”），属于会话摘要，变化记成事件。见[确认与权限](../../.agents/notes/proposed/feature/2026-11-16-approvals-and-permissions.md)。
-- 上下文：系统提示词只随模板版本变；项目规则与环境信息作为上下文消息进入历史，变了在末尾追加，工具说明经工具声明进入请求。历史超过模型容量时压缩：压缩是事件，原始会话事件保留，之后的请求从摘要加保留的部分折叠。见[上下文与压缩](../../.agents/notes/proposed/feature/2026-11-16-context-and-compaction.md)。
-- 自动重试：对明确的瞬时错误做有限次、界面可见的重试，记录在会话事件里。
-- 分叉：仍然只复制会话事件。会话有了工具之后，文件不随分叉复制，两个会话面对同一个文件夹；变更记录与撤销怎样对待分叉出来的会话，在 v0.2 的规格里定。
+- **多步 Agent 循环与工具调度**：一个轮次可含多个步骤（每步记录自己的 `step.started`）；连续 `shared` 只读工具在有界并行池（上限 8）并发执行，`exclusive` 写入或命令工具作为独占栅栏串行执行；工具调用与结果分别记录为 `tool.call` 与 `tool.result` 事件，并预留 `tools.declared` 工具声明事件与重复调用提醒。含工具调用的轮次不走单步 `turn/retry`；启动时 `host_restarted` 补记按 4 种崩溃场景完整收口悬空步骤、工具调用与压缩。
+- **Steer / Queue（`sessions_queued_message`）**：轮次运行期间可经 `turn/enqueue` 提交后续输入（默认 `steer` 在当前工具批次后立即注入并记录 `delivery: "steer"`；可选 `queue` 在本轮 `completed` 后依次自动启动并记录 `delivery: "queue"`），支持编辑、移除与置顶/提升模式（`turn/queueList` / `turn/queueUpdate` / `turn/queueRemove` / `turn/queuePromote`）。
+- **权限、Plan 与澄清问答**：由 Host [`permissions`](../../plugins/host/permissions/README.md) 统一守卫；权限切换与 `AGENTS.md` / `@session` 冻结快照写入 `context.message`；Plan 提案与采纳写入 `plan.proposed`、`plan.resolved`、`plan.adopted`（支持清空上下文执行）。
+- **提示词、上下文检查与压缩**：首步锁定 `system.snapshot` 保护前缀缓存，支持 `session/refreshPrompt` 显式刷新；`session/inspectContext` 以最新服务商 `usage` 为锚点加尾部估算返回 6 维度统计与实时重建预览；`session/compact`（及自动阈值/溢出 1 次紧急压缩）支持同模型 `prefix_replay` 与辅助模型 `serialized_transcript` 两条路径，记录 `compaction.requested` / `compaction.completed`（含累计 `readFiles`/`modifiedFiles`），`session/fork` 在 `cut: "before"` 落于压缩点之前时以 `turn.not_forkable` 拒绝。
+- **附件与 `@session` 引用**：`turn/start`、`user.message` 与 `sessions_draft` 支持 `attachments`（`image`/`paste`/`file`）；非视觉模型提交图片在写入事件前以 `turn.images_unsupported` 拒绝；图片按模型上限经 `ctx.resources` 懒缩放后送入模型；`@session` 引用在发送时将目标会话摘要冻结进 `context.message`；分叉会话时自动调用 `ctx.resources.cloneForSession` 共享资源引用计数。
 
 ## 与参考实现的对照
 

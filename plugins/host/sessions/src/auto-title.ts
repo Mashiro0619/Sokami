@@ -18,6 +18,12 @@ export interface AutoTitleOptions {
   summaryOf(summary: SummaryState): SessionSummary;
   now(): number;
   config: { autoTitle: boolean; autoTitleMaxLength: number; autoTitleMaxOutputTokens: number };
+  /** Dynamic runtime override from `ctx.settings` (`sessions.autoTitle`). */
+  isEnabled?: () => boolean;
+  /** Optional dedicated auxiliary model ID from `ctx.settings` (`sessions.titleModel`). */
+  getTitleModelId?: () => import("@sokami/contracts").ModelId | null;
+  /** Optional custom title system prompt from `@sokami/host-prompts`. */
+  getTitlePrompt?: (projectId: SummaryState["projectId"]) => string | undefined;
   warn(message: string, fields: Record<string, unknown>): void;
   error(message: string, fields: Record<string, unknown>): void;
 }
@@ -44,27 +50,38 @@ export function createAutoTitle(options: AutoTitleOptions): AutoTitle {
   let closed = false;
 
   function consider(sessionId: SessionId, step: StepSnapshot): void {
-    if (closed || !config.autoTitle) return;
+    const enabled = options.isEnabled?.() ?? config.autoTitle;
+    if (closed || !enabled) return;
     try {
       const marks = store.titleMarks(sessionId);
       if (marks.requested || marks.renamedByUser) return;
-      // The model that just answered. Gone by now: nothing is recorded, so the next completed turn asks again.
-      const model = models.getModel(step.model.id);
+      const summary = store.summary(sessionId);
+      const overrideModelId = options.getTitleModelId?.() ?? null;
+      const targetModelId = overrideModelId ?? step.model.id;
+      // The chosen model (auxiliary override or the model that just answered).
+      const model = models.getModel(targetModelId) ?? models.getModel(step.model.id);
       const provider = model === undefined ? undefined : models.getProvider(model.providerId);
       if (model === undefined || provider === undefined) return;
       const first = store.firstUserMessage(sessionId);
       if (first === undefined) throw new Error(`Session ${sessionId}: a completed turn without a user message`);
       const { supported, defaultProtocol } = models.resolveProtocols(provider.protocol, model);
-      const titleProtocol = supported.includes(step.provider.protocol) ? step.provider.protocol : defaultProtocol;
+      const titleProtocol =
+        model.id === step.model.id && supported.includes(step.provider.protocol)
+          ? step.provider.protocol
+          : defaultProtocol;
       const effective = models.resolveEffectiveBaseUrl(provider, model, titleProtocol);
+      const customPrompt = options.getTitlePrompt?.(summary?.projectId ?? null)?.trim();
       const snapshot: TitleSnapshot = {
         promptVersion: TITLE_PROMPT_VERSION,
         itemId: first.body.itemId,
         provider: { id: provider.id, name: provider.name, protocol: effective.protocol, baseUrl: effective.baseUrl },
         model: { id: model.id, modelId: model.modelId, name: model.name },
         maxOutputTokens: Math.min(config.autoTitleMaxOutputTokens, model.maxOutputTokens),
+        ...(customPrompt !== undefined && customPrompt !== "" ? { systemPrompt: customPrompt } : {}),
       };
-      const request = titleRequest(snapshot, first.body.text);
+      const baseReq = titleRequest(snapshot, first.body.text);
+      const request =
+        customPrompt !== undefined && customPrompt !== "" ? { ...baseReq, system: customPrompt } : baseReq;
       store.write(sessionId, options.now(), (append) =>
         append({ type: "title.requested", turnId: null, body: snapshot }),
       );

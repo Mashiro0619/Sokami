@@ -186,6 +186,25 @@ importers:
         version: 7.0.2
 
   apps/desktop:
+    dependencies:
+      '@silvia-odwyer/photon-node':
+        specifier: 0.3.4
+        version: 0.3.4
+      '@vscode/ripgrep':
+        specifier: 1.18.0
+        version: 1.18.0
+      koffi:
+        specifier: 3.3.8
+        version: 3.3.8
+      tree-sitter-bash:
+        specifier: 0.25.1
+        version: 0.25.1
+      tree-sitter-powershell:
+        specifier: 0.26.6
+        version: 0.26.6
+      web-tree-sitter:
+        specifier: 0.27.2
+        version: 0.27.2
     devDependencies:
       '@deepseek-ai/cordis':
         specifier: 4.1.0
@@ -315,9 +334,6 @@ importers:
       react:
         specifier: 19.3.1
         version: 19.3.1
-      react-dom:
-        specifier: 19.3.1
-        version: 19.3.1(react@19.3.1)
       sonner:
         specifier: 2.0.8
         version: 2.0.8(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -346,15 +362,16 @@ importers:
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
-      '@sokami/desktop-i18n':
-        specifier: workspace:*
-        version: link:../i18n
       '@sokami/store':
         specifier: workspace:*
         version: link:../../../packages/store
       zod:
         specifier: 4.6.7
         version: 4.6.7
+    devDependencies:
+      '@sokami/desktop-i18n':
+        specifier: workspace:*
+        version: link:../i18n
 
   plugins/desktop/composer:
     dependencies:
@@ -364,39 +381,6 @@ importers:
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
-      '@sokami/desktop-commands':
-        specifier: workspace:*
-        version: link:../commands
-      '@sokami/desktop-connection':
-        specifier: workspace:*
-        version: link:../connection
-      '@sokami/desktop-conversation':
-        specifier: workspace:*
-        version: link:../conversation
-      '@sokami/desktop-i18n':
-        specifier: workspace:*
-        version: link:../i18n
-      '@sokami/desktop-models':
-        specifier: workspace:*
-        version: link:../models
-      '@sokami/desktop-sessions':
-        specifier: workspace:*
-        version: link:../sessions
-      '@sokami/desktop-shell':
-        specifier: workspace:*
-        version: link:../shell
-      '@sokami/desktop-slots':
-        specifier: workspace:*
-        version: link:../slots
-      '@sokami/host-models':
-        specifier: workspace:*
-        version: link:../../host/models
-      '@sokami/host-projects':
-        specifier: workspace:*
-        version: link:../../host/projects
-      '@sokami/host-sessions':
-        specifier: workspace:*
-        version: link:../../host/sessions
       '@sokami/rpc':
         specifier: workspace:*
         version: link:../../../packages/rpc
@@ -416,6 +400,51 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
+      '@sokami/desktop-commands':
+        specifier: workspace:*
+        version: link:../commands
+      '@sokami/desktop-connection':
+        specifier: workspace:*
+        version: link:../connection
+      '@sokami/desktop-conversation':
+        specifier: workspace:*
+        version: link:../conversation
+      '@sokami/desktop-i18n':
+        specifier: workspace:*
+        version: link:../i18n
+      '@sokami/desktop-models':
+        specifier: workspace:*
+        version: link:../models
+      '@sokami/desktop-native':
+        specifier: workspace:*
+        version: link:../native
+      '@sokami/desktop-sessions':
+        specifier: workspace:*
+        version: link:../sessions
+      '@sokami/desktop-settings':
+        specifier: workspace:*
+        version: link:../settings
+      '@sokami/desktop-shell':
+        specifier: workspace:*
+        version: link:../shell
+      '@sokami/desktop-slots':
+        specifier: workspace:*
+        version: link:../slots
+      '@sokami/host-models':
+        specifier: workspace:*
+        version: link:../../host/models
+      '@sokami/host-projects':
+        specifier: workspace:*
+        version: link:../../host/projects
+      '@sokami/host-references':
+        specifier: workspace:*
+        version: link:../../host/references
+      '@sokami/host-resources':
+        specifier: workspace:*
+        version: link:../../host/resources
+      '@sokami/host-sessions':
+        specifier: workspace:*
+        version: link:../../host/sessions
       '@types/react':
         specifier: 19.3.0
         version: 19.3.0
@@ -428,20 +457,21 @@ importers:
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
-      '@sokami/host-platform':
-        specifier: workspace:*
-        version: link:../../host/platform
-      '@sokami/host-rpc':
-        specifier: workspace:*
-        version: link:../../host/rpc
       '@sokami/rpc':
         specifier: workspace:*
         version: link:../../../packages/rpc
       '@sokami/store':
         specifier: workspace:*
         version: link:../../../packages/store
+    devDependencies:
+      '@sokami/host-platform':
+        specifier: workspace:*
+        version: link:../../host/platform
+      '@sokami/host-rpc':
+        specifier: workspace:*
+        version: link:../../host/rpc
 
-  plugins/desktop/conversation:
+  plugins/desktop/context:
     dependencies:
       '@deepseek-ai/cordis':
         specifier: 4.1.0
@@ -449,12 +479,31 @@ importers:
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
-      '@sokami/desktop-commands':
+      '@sokami/store':
         specifier: workspace:*
-        version: link:../commands
+        version: link:../../../packages/store
+      '@sokami/ui-desktop':
+        specifier: workspace:*
+        version: link:../../../packages/ui-desktop
+      lucide-react:
+        specifier: 1.73.0
+        version: 1.73.0(@types/react@19.3.0)(react@19.3.1)
+      react:
+        specifier: 19.3.1
+        version: 19.3.1
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@sokami/desktop-composer':
+        specifier: workspace:*
+        version: link:../composer
       '@sokami/desktop-connection':
         specifier: workspace:*
         version: link:../connection
+      '@sokami/desktop-conversation':
+        specifier: workspace:*
+        version: link:../conversation
       '@sokami/desktop-i18n':
         specifier: workspace:*
         version: link:../i18n
@@ -470,6 +519,9 @@ importers:
       '@sokami/desktop-sessions':
         specifier: workspace:*
         version: link:../sessions
+      '@sokami/desktop-settings':
+        specifier: workspace:*
+        version: link:../settings
       '@sokami/desktop-shell':
         specifier: workspace:*
         version: link:../shell
@@ -479,12 +531,21 @@ importers:
       '@sokami/host-models':
         specifier: workspace:*
         version: link:../../host/models
-      '@sokami/host-projects':
+      '@sokami/host-prompts':
         specifier: workspace:*
-        version: link:../../host/projects
+        version: link:../../host/prompts
       '@sokami/host-sessions':
         specifier: workspace:*
         version: link:../../host/sessions
+
+  plugins/desktop/conversation:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.1.0
+        version: 4.1.0
+      '@sokami/contracts':
+        specifier: workspace:*
+        version: link:../../../packages/contracts
       '@sokami/rpc':
         specifier: workspace:*
         version: link:../../../packages/rpc
@@ -513,6 +574,48 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
+      '@sokami/desktop-commands':
+        specifier: workspace:*
+        version: link:../commands
+      '@sokami/desktop-connection':
+        specifier: workspace:*
+        version: link:../connection
+      '@sokami/desktop-i18n':
+        specifier: workspace:*
+        version: link:../i18n
+      '@sokami/desktop-models':
+        specifier: workspace:*
+        version: link:../models
+      '@sokami/desktop-native':
+        specifier: workspace:*
+        version: link:../native
+      '@sokami/desktop-projects':
+        specifier: workspace:*
+        version: link:../projects
+      '@sokami/desktop-sessions':
+        specifier: workspace:*
+        version: link:../sessions
+      '@sokami/desktop-settings':
+        specifier: workspace:*
+        version: link:../settings
+      '@sokami/desktop-shell':
+        specifier: workspace:*
+        version: link:../shell
+      '@sokami/desktop-slots':
+        specifier: workspace:*
+        version: link:../slots
+      '@sokami/host-models':
+        specifier: workspace:*
+        version: link:../../host/models
+      '@sokami/host-projects':
+        specifier: workspace:*
+        version: link:../../host/projects
+      '@sokami/host-resources':
+        specifier: workspace:*
+        version: link:../../host/resources
+      '@sokami/host-sessions':
+        specifier: workspace:*
+        version: link:../../host/sessions
       '@types/react':
         specifier: 19.3.0
         version: 19.3.0
@@ -540,18 +643,19 @@ importers:
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
-      '@sokami/desktop-connection':
-        specifier: workspace:*
-        version: link:../connection
-      '@sokami/host-logger':
-        specifier: workspace:*
-        version: link:../../host/logger
       '@sokami/rpc':
         specifier: workspace:*
         version: link:../../../packages/rpc
       zod:
         specifier: 4.6.7
         version: 4.6.7
+    devDependencies:
+      '@sokami/desktop-connection':
+        specifier: workspace:*
+        version: link:../connection
+      '@sokami/host-logger':
+        specifier: workspace:*
+        version: link:../../host/logger
 
   plugins/desktop/models:
     dependencies:
@@ -561,6 +665,25 @@ importers:
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
+      '@sokami/rpc':
+        specifier: workspace:*
+        version: link:../../../packages/rpc
+      '@sokami/store':
+        specifier: workspace:*
+        version: link:../../../packages/store
+      '@sokami/ui-desktop':
+        specifier: workspace:*
+        version: link:../../../packages/ui-desktop
+      lucide-react:
+        specifier: 1.73.0
+        version: 1.73.0(@types/react@19.3.0)(react@19.3.1)
+      react:
+        specifier: 19.3.1
+        version: 19.3.1
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
       '@sokami/desktop-commands':
         specifier: workspace:*
         version: link:../commands
@@ -588,6 +711,91 @@ importers:
       '@sokami/host-sessions':
         specifier: workspace:*
         version: link:../../host/sessions
+      '@types/react':
+        specifier: 19.3.0
+        version: 19.3.0
+
+  plugins/desktop/native:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.1.0
+        version: 4.1.0
+      '@sokami/store':
+        specifier: workspace:*
+        version: link:../../../packages/store
+
+  plugins/desktop/permissions:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.1.0
+        version: 4.1.0
+      '@sokami/contracts':
+        specifier: workspace:*
+        version: link:../../../packages/contracts
+      '@sokami/store':
+        specifier: workspace:*
+        version: link:../../../packages/store
+      '@sokami/ui-desktop':
+        specifier: workspace:*
+        version: link:../../../packages/ui-desktop
+      lucide-react:
+        specifier: 1.73.0
+        version: 1.73.0(@types/react@19.3.0)(react@19.3.1)
+      react:
+        specifier: 19.3.1
+        version: 19.3.1
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@sokami/desktop-composer':
+        specifier: workspace:*
+        version: link:../composer
+      '@sokami/desktop-connection':
+        specifier: workspace:*
+        version: link:../connection
+      '@sokami/desktop-conversation':
+        specifier: workspace:*
+        version: link:../conversation
+      '@sokami/desktop-i18n':
+        specifier: workspace:*
+        version: link:../i18n
+      '@sokami/desktop-models':
+        specifier: workspace:*
+        version: link:../models
+      '@sokami/desktop-projects':
+        specifier: workspace:*
+        version: link:../projects
+      '@sokami/desktop-sessions':
+        specifier: workspace:*
+        version: link:../sessions
+      '@sokami/desktop-settings':
+        specifier: workspace:*
+        version: link:../settings
+      '@sokami/desktop-slots':
+        specifier: workspace:*
+        version: link:../slots
+      '@sokami/host-models':
+        specifier: workspace:*
+        version: link:../../host/models
+      '@sokami/host-permissions':
+        specifier: workspace:*
+        version: link:../../host/permissions
+      '@sokami/host-sessions':
+        specifier: workspace:*
+        version: link:../../host/sessions
+      '@sokami/host-settings':
+        specifier: workspace:*
+        version: link:../../host/settings
+
+  plugins/desktop/projects:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.1.0
+        version: 4.1.0
+      '@sokami/contracts':
+        specifier: workspace:*
+        version: link:../../../packages/contracts
       '@sokami/rpc':
         specifier: workspace:*
         version: link:../../../packages/rpc
@@ -607,27 +815,6 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
-      '@types/react':
-        specifier: 19.3.0
-        version: 19.3.0
-
-  plugins/desktop/native:
-    dependencies:
-      '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
-      '@sokami/store':
-        specifier: workspace:*
-        version: link:../../../packages/store
-
-  plugins/desktop/projects:
-    dependencies:
-      '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
-      '@sokami/contracts':
-        specifier: workspace:*
-        version: link:../../../packages/contracts
       '@sokami/desktop-commands':
         specifier: workspace:*
         version: link:../commands
@@ -652,6 +839,18 @@ importers:
       '@sokami/host-projects':
         specifier: workspace:*
         version: link:../../host/projects
+      '@types/react':
+        specifier: 19.3.0
+        version: 19.3.0
+
+  plugins/desktop/sessions:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.1.0
+        version: 4.1.0
+      '@sokami/contracts':
+        specifier: workspace:*
+        version: link:../../../packages/contracts
       '@sokami/rpc':
         specifier: workspace:*
         version: link:../../../packages/rpc
@@ -671,18 +870,6 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
-      '@types/react':
-        specifier: 19.3.0
-        version: 19.3.0
-
-  plugins/desktop/sessions:
-    dependencies:
-      '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
-      '@sokami/contracts':
-        specifier: workspace:*
-        version: link:../../../packages/contracts
       '@sokami/desktop-commands':
         specifier: workspace:*
         version: link:../commands
@@ -710,6 +897,18 @@ importers:
       '@sokami/host-sessions':
         specifier: workspace:*
         version: link:../../host/sessions
+      '@types/react':
+        specifier: 19.3.0
+        version: 19.3.0
+
+  plugins/desktop/settings:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.1.0
+        version: 4.1.0
+      '@sokami/contracts':
+        specifier: workspace:*
+        version: link:../../../packages/contracts
       '@sokami/rpc':
         specifier: workspace:*
         version: link:../../../packages/rpc
@@ -729,18 +928,6 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
-      '@types/react':
-        specifier: 19.3.0
-        version: 19.3.0
-
-  plugins/desktop/settings:
-    dependencies:
-      '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
-      '@sokami/contracts':
-        specifier: workspace:*
-        version: link:../../../packages/contracts
       '@sokami/desktop-commands':
         specifier: workspace:*
         version: link:../commands
@@ -759,25 +946,6 @@ importers:
       '@sokami/host-settings':
         specifier: workspace:*
         version: link:../../host/settings
-      '@sokami/rpc':
-        specifier: workspace:*
-        version: link:../../../packages/rpc
-      '@sokami/store':
-        specifier: workspace:*
-        version: link:../../../packages/store
-      '@sokami/ui-desktop':
-        specifier: workspace:*
-        version: link:../../../packages/ui-desktop
-      lucide-react:
-        specifier: 1.73.0
-        version: 1.73.0(@types/react@19.3.0)(react@19.3.1)
-      react:
-        specifier: 19.3.1
-        version: 19.3.1
-      zod:
-        specifier: 4.6.7
-        version: 4.6.7
-    devDependencies:
       '@types/react':
         specifier: 19.3.0
         version: 19.3.0
@@ -790,21 +958,6 @@ importers:
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
-      '@sokami/desktop-commands':
-        specifier: workspace:*
-        version: link:../commands
-      '@sokami/desktop-connection':
-        specifier: workspace:*
-        version: link:../connection
-      '@sokami/desktop-i18n':
-        specifier: workspace:*
-        version: link:../i18n
-      '@sokami/desktop-native':
-        specifier: workspace:*
-        version: link:../native
-      '@sokami/desktop-slots':
-        specifier: workspace:*
-        version: link:../slots
       '@sokami/rpc':
         specifier: workspace:*
         version: link:../../../packages/rpc
@@ -824,6 +977,24 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
+      '@sokami/desktop-commands':
+        specifier: workspace:*
+        version: link:../commands
+      '@sokami/desktop-connection':
+        specifier: workspace:*
+        version: link:../connection
+      '@sokami/desktop-i18n':
+        specifier: workspace:*
+        version: link:../i18n
+      '@sokami/desktop-native':
+        specifier: workspace:*
+        version: link:../native
+      '@sokami/desktop-settings':
+        specifier: workspace:*
+        version: link:../settings
+      '@sokami/desktop-slots':
+        specifier: workspace:*
+        version: link:../slots
       '@types/react':
         specifier: 19.3.0
         version: 19.3.0
@@ -836,9 +1007,6 @@ importers:
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
-      '@sokami/desktop-i18n':
-        specifier: workspace:*
-        version: link:../i18n
       '@sokami/store':
         specifier: workspace:*
         version: link:../../../packages/store
@@ -855,6 +1023,9 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
+      '@sokami/desktop-i18n':
+        specifier: workspace:*
+        version: link:../i18n
       '@types/react':
         specifier: 19.3.0
         version: 19.3.0
@@ -870,6 +1041,19 @@ importers:
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
+      '@sokami/store':
+        specifier: workspace:*
+        version: link:../../../packages/store
+      '@sokami/ui-desktop':
+        specifier: workspace:*
+        version: link:../../../packages/ui-desktop
+      react:
+        specifier: 19.3.1
+        version: 19.3.1
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
       '@sokami/desktop-connection':
         specifier: workspace:*
         version: link:../connection
@@ -885,12 +1069,27 @@ importers:
       '@sokami/desktop-slots':
         specifier: workspace:*
         version: link:../slots
+      '@types/react':
+        specifier: 19.3.0
+        version: 19.3.0
+
+  plugins/desktop/tools:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.1.0
+        version: 4.1.0
+      '@sokami/contracts':
+        specifier: workspace:*
+        version: link:../../../packages/contracts
       '@sokami/store':
         specifier: workspace:*
         version: link:../../../packages/store
       '@sokami/ui-desktop':
         specifier: workspace:*
         version: link:../../../packages/ui-desktop
+      lucide-react:
+        specifier: 1.73.0
+        version: 1.73.0(@types/react@19.3.0)(react@19.3.1)
       react:
         specifier: 19.3.1
         version: 19.3.1
@@ -898,9 +1097,27 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
-      '@types/react':
-        specifier: 19.3.0
-        version: 19.3.0
+      '@sokami/desktop-connection':
+        specifier: workspace:*
+        version: link:../connection
+      '@sokami/desktop-conversation':
+        specifier: workspace:*
+        version: link:../conversation
+      '@sokami/desktop-i18n':
+        specifier: workspace:*
+        version: link:../i18n
+      '@sokami/desktop-slots':
+        specifier: workspace:*
+        version: link:../slots
+      '@sokami/host-resources':
+        specifier: workspace:*
+        version: link:../../host/resources
+      '@sokami/host-sessions':
+        specifier: workspace:*
+        version: link:../../host/sessions
+      '@sokami/host-tool-shell':
+        specifier: workspace:*
+        version: link:../../host/tool-shell
 
   plugins/host/credentials:
     dependencies:
@@ -910,6 +1127,7 @@ importers:
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
+    devDependencies:
       '@sokami/host-platform':
         specifier: workspace:*
         version: link:../platform
@@ -922,15 +1140,16 @@ importers:
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
       '@sokami/host-platform':
         specifier: workspace:*
         version: link:../platform
       '@sokami/host-rpc':
         specifier: workspace:*
         version: link:../rpc
-      zod:
-        specifier: 4.6.7
-        version: 4.6.7
 
   plugins/host/model-pi-ai:
     dependencies:
@@ -958,6 +1177,10 @@ importers:
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
       '@sokami/host-credentials':
         specifier: workspace:*
         version: link:../credentials
@@ -970,9 +1193,55 @@ importers:
       '@sokami/host-storage':
         specifier: workspace:*
         version: link:../storage
+
+  plugins/host/permissions:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.1.0
+        version: 4.1.0
+      '@sokami/contracts':
+        specifier: workspace:*
+        version: link:../../../packages/contracts
+      '@sokami/rpc':
+        specifier: workspace:*
+        version: link:../../../packages/rpc
+      tree-sitter-bash:
+        specifier: 0.25.1
+        version: 0.25.1
+      tree-sitter-powershell:
+        specifier: 0.26.6
+        version: 0.26.6
+      web-tree-sitter:
+        specifier: 0.27.2
+        version: 0.27.2
       zod:
         specifier: 4.6.7
         version: 4.6.7
+    devDependencies:
+      '@sokami/host-models':
+        specifier: workspace:*
+        version: link:../models
+      '@sokami/host-projects':
+        specifier: workspace:*
+        version: link:../projects
+      '@sokami/host-resources':
+        specifier: workspace:*
+        version: link:../resources
+      '@sokami/host-rpc':
+        specifier: workspace:*
+        version: link:../rpc
+      '@sokami/host-sessions':
+        specifier: workspace:*
+        version: link:../sessions
+      '@sokami/host-settings':
+        specifier: workspace:*
+        version: link:../settings
+      '@sokami/host-storage':
+        specifier: workspace:*
+        version: link:../storage
+      '@sokami/host-tools':
+        specifier: workspace:*
+        version: link:../tools
 
   plugins/host/platform:
     dependencies:
@@ -994,15 +1263,94 @@ importers:
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
       '@sokami/host-rpc':
         specifier: workspace:*
         version: link:../rpc
       '@sokami/host-storage':
         specifier: workspace:*
         version: link:../storage
+
+  plugins/host/prompts:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.1.0
+        version: 4.1.0
+      '@sokami/contracts':
+        specifier: workspace:*
+        version: link:../../../packages/contracts
+      '@sokami/rpc':
+        specifier: workspace:*
+        version: link:../../../packages/rpc
       zod:
         specifier: 4.6.7
         version: 4.6.7
+    devDependencies:
+      '@sokami/host-projects':
+        specifier: workspace:*
+        version: link:../projects
+      '@sokami/host-rpc':
+        specifier: workspace:*
+        version: link:../rpc
+      '@sokami/host-storage':
+        specifier: workspace:*
+        version: link:../storage
+      '@sokami/host-tools':
+        specifier: workspace:*
+        version: link:../tools
+
+  plugins/host/references:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.1.0
+        version: 4.1.0
+      '@sokami/contracts':
+        specifier: workspace:*
+        version: link:../../../packages/contracts
+      '@sokami/rpc':
+        specifier: workspace:*
+        version: link:../../../packages/rpc
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@sokami/host-projects':
+        specifier: workspace:*
+        version: link:../projects
+      '@sokami/host-rpc':
+        specifier: workspace:*
+        version: link:../rpc
+      '@sokami/host-sessions':
+        specifier: workspace:*
+        version: link:../sessions
+
+  plugins/host/resources:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.1.0
+        version: 4.1.0
+      '@silvia-odwyer/photon-node':
+        specifier: 0.3.4
+        version: 0.3.4
+      '@sokami/contracts':
+        specifier: workspace:*
+        version: link:../../../packages/contracts
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@sokami/host-platform':
+        specifier: workspace:*
+        version: link:../platform
+      '@sokami/host-rpc':
+        specifier: workspace:*
+        version: link:../rpc
+      '@sokami/host-storage':
+        specifier: workspace:*
+        version: link:../storage
 
   plugins/host/rpc:
     dependencies:
@@ -1027,18 +1375,6 @@ importers:
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
-      '@sokami/host-models':
-        specifier: workspace:*
-        version: link:../models
-      '@sokami/host-projects':
-        specifier: workspace:*
-        version: link:../projects
-      '@sokami/host-rpc':
-        specifier: workspace:*
-        version: link:../rpc
-      '@sokami/host-storage':
-        specifier: workspace:*
-        version: link:../storage
       '@sokami/rpc':
         specifier: workspace:*
         version: link:../../../packages/rpc
@@ -1049,6 +1385,33 @@ importers:
       '@sokami/host-model-pi-ai':
         specifier: workspace:*
         version: link:../model-pi-ai
+      '@sokami/host-models':
+        specifier: workspace:*
+        version: link:../models
+      '@sokami/host-platform':
+        specifier: workspace:*
+        version: link:../platform
+      '@sokami/host-projects':
+        specifier: workspace:*
+        version: link:../projects
+      '@sokami/host-prompts':
+        specifier: workspace:*
+        version: link:../prompts
+      '@sokami/host-resources':
+        specifier: workspace:*
+        version: link:../resources
+      '@sokami/host-rpc':
+        specifier: workspace:*
+        version: link:../rpc
+      '@sokami/host-settings':
+        specifier: workspace:*
+        version: link:../settings
+      '@sokami/host-storage':
+        specifier: workspace:*
+        version: link:../storage
+      '@sokami/host-tools':
+        specifier: workspace:*
+        version: link:../tools
 
   plugins/host/settings:
     dependencies:
@@ -1058,15 +1421,16 @@ importers:
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
       '@sokami/host-rpc':
         specifier: workspace:*
         version: link:../rpc
       '@sokami/host-storage':
         specifier: workspace:*
         version: link:../storage
-      zod:
-        specifier: 4.6.7
-        version: 4.6.7
 
   plugins/host/storage:
     dependencies:
@@ -1076,9 +1440,79 @@ importers:
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
+    devDependencies:
       '@sokami/host-platform':
         specifier: workspace:*
         version: link:../platform
+
+  plugins/host/tool-files:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.1.0
+        version: 4.1.0
+      '@sokami/contracts':
+        specifier: workspace:*
+        version: link:../../../packages/contracts
+      '@vscode/ripgrep':
+        specifier: 1.18.0
+        version: 1.18.0
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@sokami/host-models':
+        specifier: workspace:*
+        version: link:../models
+      '@sokami/host-resources':
+        specifier: workspace:*
+        version: link:../resources
+      '@sokami/host-tools':
+        specifier: workspace:*
+        version: link:../tools
+
+  plugins/host/tool-shell:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.1.0
+        version: 4.1.0
+      '@sokami/contracts':
+        specifier: workspace:*
+        version: link:../../../packages/contracts
+      koffi:
+        specifier: 3.3.8
+        version: 3.3.8
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@sokami/host-rpc':
+        specifier: workspace:*
+        version: link:../rpc
+      '@sokami/host-settings':
+        specifier: workspace:*
+        version: link:../settings
+      '@sokami/host-tools':
+        specifier: workspace:*
+        version: link:../tools
+
+  plugins/host/tools:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.1.0
+        version: 4.1.0
+      '@sokami/contracts':
+        specifier: workspace:*
+        version: link:../../../packages/contracts
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@sokami/host-models':
+        specifier: workspace:*
+        version: link:../models
+      '@sokami/host-resources':
+        specifier: workspace:*
+        version: link:../resources
 
   profiles/desktop:
     dependencies:
@@ -1094,6 +1528,9 @@ importers:
       '@sokami/desktop-composer':
         specifier: workspace:*
         version: link:../../plugins/desktop/composer
+      '@sokami/desktop-context':
+        specifier: workspace:*
+        version: link:../../plugins/desktop/context
       '@sokami/desktop-conversation':
         specifier: workspace:*
         version: link:../../plugins/desktop/conversation
@@ -1106,6 +1543,9 @@ importers:
       '@sokami/desktop-models':
         specifier: workspace:*
         version: link:../../plugins/desktop/models
+      '@sokami/desktop-permissions':
+        specifier: workspace:*
+        version: link:../../plugins/desktop/permissions
       '@sokami/desktop-projects':
         specifier: workspace:*
         version: link:../../plugins/desktop/projects
@@ -1124,6 +1564,9 @@ importers:
       '@sokami/desktop-theme':
         specifier: workspace:*
         version: link:../../plugins/desktop/theme
+      '@sokami/desktop-tools':
+        specifier: workspace:*
+        version: link:../../plugins/desktop/tools
       '@sokami/host-credentials':
         specifier: workspace:*
         version: link:../../plugins/host/credentials
@@ -1136,9 +1579,21 @@ importers:
       '@sokami/host-models':
         specifier: workspace:*
         version: link:../../plugins/host/models
+      '@sokami/host-permissions':
+        specifier: workspace:*
+        version: link:../../plugins/host/permissions
       '@sokami/host-projects':
         specifier: workspace:*
         version: link:../../plugins/host/projects
+      '@sokami/host-prompts':
+        specifier: workspace:*
+        version: link:../../plugins/host/prompts
+      '@sokami/host-references':
+        specifier: workspace:*
+        version: link:../../plugins/host/references
+      '@sokami/host-resources':
+        specifier: workspace:*
+        version: link:../../plugins/host/resources
       '@sokami/host-sessions':
         specifier: workspace:*
         version: link:../../plugins/host/sessions
@@ -1148,6 +1603,15 @@ importers:
       '@sokami/host-storage':
         specifier: workspace:*
         version: link:../../plugins/host/storage
+      '@sokami/host-tool-files':
+        specifier: workspace:*
+        version: link:../../plugins/host/tool-files
+      '@sokami/host-tool-shell':
+        specifier: workspace:*
+        version: link:../../plugins/host/tool-shell
+      '@sokami/host-tools':
+        specifier: workspace:*
+        version: link:../../plugins/host/tools
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -1613,6 +2077,106 @@ packages:
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
 
+  '@koromix/koffi-android-arm64@3.3.8':
+    resolution: {integrity: sha512-Y0lt2JexRGXlg1PxFuegfi5p6bIcLMj7Mig0WapZRKEM3Yv2L9J3Ej4XHPYMsB0TRNttBRHiliaJOH6EedEIXg==}
+    cpu: [arm64]
+    os: [android]
+
+  '@koromix/koffi-android-x64@3.3.8':
+    resolution: {integrity: sha512-ZOwUZJoQ7Xd0rRF85Qc5XyIBjZPKGNLNgoTFakWdxn55AoZ6zdGEYvOXQMIN8JLjQ6qYUiQMtlFlusddZr+pjA==}
+    cpu: [x64]
+    os: [android]
+
+  '@koromix/koffi-darwin-arm64@3.3.8':
+    resolution: {integrity: sha512-7tzlnYSePCQW66iEIi+wgN9HgTiF431KL9wIDhH9b+32KOYZXBdA+JyDgRVi2E5AIyJ1hdkQFNg7YCAOft2mKw==}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@koromix/koffi-darwin-x64@3.3.8':
+    resolution: {integrity: sha512-Pw1EsCT9Yov4Szo4joLhABbQfqNgYhwfkhWZiIbEZ2b3sGyv9Yj2N0p00jOpdTfQ+u9QFFi8XhNivJbBTqMTPA==}
+    cpu: [x64]
+    os: [darwin]
+
+  '@koromix/koffi-freebsd-arm64@3.3.8':
+    resolution: {integrity: sha512-bpkvHfxUn5EqaHQO9k42lqO8+5t9aF8McgJyOsXx+vd/xicA0Zc0vP2kz0MjQu760ZdsR3WI4VFiNh2xHRP6Lw==}
+    cpu: [arm64]
+    os: [freebsd]
+
+  '@koromix/koffi-freebsd-ia32@3.3.8':
+    resolution: {integrity: sha512-h2WI3Ofb+TioTqWDTMXPgtZ2LAghY2CPwZwMM3mZeGAzKygo9RxZ4PRGq8bvrdvinR4VN9ZK+H48m9GV3/u3mQ==}
+    cpu: [ia32]
+    os: [freebsd]
+
+  '@koromix/koffi-freebsd-x64@3.3.8':
+    resolution: {integrity: sha512-Z1VAr2CfWaHYfqJ1UlbZBH2IcPqZHilBSCgSqDmVhmyN/tSz5kSjaRfxcBGloJted3CCvsNFg8lOJiKkPiAUNQ==}
+    cpu: [x64]
+    os: [freebsd]
+
+  '@koromix/koffi-linux-arm64@3.3.8':
+    resolution: {integrity: sha512-7yknlwsy7X76+Qy7leuI+RTQfYHX1W8Uv+CFpyiMsdLnpaSCpNJDIpCr6/qnQzpLx93mRncB+VBBD2PB/IMX8g==}
+    cpu: [arm64]
+    os: [linux]
+
+  '@koromix/koffi-linux-arm@3.3.8':
+    resolution: {integrity: sha512-9c9IfIz5sFpzbuwV2HomSBWOakpbd9tJ3FChmE556KdPzw9iXrJoMT5JyzPnUe10Soag2NK6SMKrDafOsR6J2A==}
+    cpu: [arm]
+    os: [linux]
+
+  '@koromix/koffi-linux-ia32@3.3.8':
+    resolution: {integrity: sha512-/AqDOcvQzeSDnwDsdqfJP2LjBgCX6CJZwSuYJc+YZCFFtUvsIDq9sRfSvyDy6xTC3HTkJKaT1SrrlE6Ji1aZCA==}
+    cpu: [ia32]
+    os: [linux]
+
+  '@koromix/koffi-linux-loong64@3.3.8':
+    resolution: {integrity: sha512-XgqxynMlKdcPZ5Hu0EyhFqfvEMcqm1RzLj8vbhRTtwV/GhrAMoToExzcF5uHXqiVL/EsWE1V/BmdrCfjlUsqtA==}
+    cpu: [loong64]
+    os: [linux]
+
+  '@koromix/koffi-linux-ppc64@3.3.8':
+    resolution: {integrity: sha512-nzoG1pIu00cdwbMmQ+U4Tr1Xaej1L/XP39wG0nQMviDf/7tlZeM8i/yD1ggNHeSYao/CHcaJr0eW5IjmkfO10Q==}
+    cpu: [ppc64]
+    os: [linux]
+
+  '@koromix/koffi-linux-riscv64@3.3.8':
+    resolution: {integrity: sha512-i6CtjaydMXmhvUPz5gCCodgCBCQOA27Cs0mCTcodHzaJCmICqlmGr0y7ManHIeqTxzrDNIJERa0BFNBpoPpe4A==}
+    cpu: [riscv64]
+    os: [linux]
+
+  '@koromix/koffi-linux-x64@3.3.8':
+    resolution: {integrity: sha512-0KyTCxjxzjdwCxTA8HdEFCLeJLZPQdOqpJQVvf2KJA8izmnDlM/g2NZd6jNJ4lwvuU8+R6fN7zW0OrwSM6pHzA==}
+    cpu: [x64]
+    os: [linux]
+
+  '@koromix/koffi-openbsd-arm64@3.3.8':
+    resolution: {integrity: sha512-HY1pfpsHrHL248y3TRg0FAa8MlSLuVMABkkieiKINqNvIWWvuMekZO/zQM+BtmgFQHXO+t/Hd0W55fzH/U2EYA==}
+    cpu: [arm64]
+    os: [openbsd]
+
+  '@koromix/koffi-openbsd-ia32@3.3.8':
+    resolution: {integrity: sha512-745gBEJnFhO9N7mnRVRkd2NQnQGbBUKkEUsJcm2Di5KBkkTyfjf2BQSvzegJE+ab6gLnQ57ZEA0UwBBdS0MlrA==}
+    cpu: [ia32]
+    os: [openbsd]
+
+  '@koromix/koffi-openbsd-x64@3.3.8':
+    resolution: {integrity: sha512-bwcuk5PquAQGgR1DYAVrZwInSEeKuq0RXFylejAs5kQCJCBoyUOipkAJj4q4HYdOtCCxwqdrMm/+XwXrwtf3ZQ==}
+    cpu: [x64]
+    os: [openbsd]
+
+  '@koromix/koffi-win32-arm64@3.3.8':
+    resolution: {integrity: sha512-f43sCr9lxFIvkOEE0Br+Qr5+KH2XqRm/EAQgAflYprIsjCz4eBTPVwEjbuymyN/6iDEKyO7EDz/7xQgNiyvIyA==}
+    cpu: [arm64]
+    os: [win32]
+
+  '@koromix/koffi-win32-ia32@3.3.8':
+    resolution: {integrity: sha512-aBozU1HP1mWzanVAoo2fkJBLJsEVVs2b3/FbtqbotrgDFsBt8r71LNX+mKX7d4YASXMIAsUPG3iXBpNtk7+Y8Q==}
+    cpu: [ia32]
+    os: [win32]
+
+  '@koromix/koffi-win32-x64@3.3.8':
+    resolution: {integrity: sha512-Ef9XpIn/AfnZWMI1lvA6IOjCsTVRlako+BXosp4cRaLZZXkgjwiBVqYXXhqZix1G8e+27UAv97XBTmDEyfS7jA==}
+    cpu: [x64]
+    os: [win32]
+
   '@malept/cross-spawn-promise@2.0.0':
     resolution: {integrity: sha512-1DpKU0Z5ThltBwjNySMC14g0CkbyhCaz9FkhxqNsZI6uAPJXFS8cMXlBKo26FJ8ZuW6S9GCMcR9IO5k2X5/9Fg==}
     engines: {node: '>= 12.13.0'}
@@ -1849,6 +2413,9 @@ packages:
 
   '@shikijs/vscode-textmate@10.1.0':
     resolution: {integrity: sha512-cVBuhDQjBZaNMTwBquYfPydrUP+E3hE6oYGasx8h6ZrODIM7/r+gxLDXdd66oszbrggZHEntdE6j+5gYIVyMWQ==}
+
+  '@silvia-odwyer/photon-node@0.3.4':
+    resolution: {integrity: sha512-bnly4BKB3KDTFxrUIcgCLbaeVVS8lrAkri1pEzskpmxu9MdfGQTy8b8EgcD83ywD3RPMsIulY8xJH5Awa+t9fA==}
 
   '@sindresorhus/is@4.6.0':
     resolution: {integrity: sha512-t09vSN3MdfsyCHoFcTRCH/iUtG7OJ0CsjzB8cjAmKc/va/kIgeDI/TxsigdncE/4be734m0cvIYwNaV4i2XqAw==}
@@ -2200,6 +2767,69 @@ packages:
         optional: true
       oxc-transform-react:
         optional: true
+
+  '@vscode/ripgrep-darwin-arm64@1.18.0':
+    resolution: {integrity: sha512-r3ktHSvbFycQNF6sl7sNDPocpsI7J+mEzh1IaZFkY0spm3k2Z9t8hPAeOK7+p0l6p6/swkQC14XWX01low+94Q==}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@vscode/ripgrep-darwin-x64@1.18.0':
+    resolution: {integrity: sha512-25b4gWbL138dGuQU244ebCKKc0q05ULBMoFSz9oAEUHNeqK/lOJViDS7DRvbDazzAzSEdan391Znks/R5mkaTQ==}
+    cpu: [x64]
+    os: [darwin]
+
+  '@vscode/ripgrep-linux-arm64@1.18.0':
+    resolution: {integrity: sha512-lQ/5zTG++U0E3IhVgS4EPTTn/U4okncaRMM5GOFfOYZywS4nuD31GhkHbNYlDk5CuDC68+hYJ0/eQeyCKJDA+g==}
+    cpu: [arm64]
+    os: [linux]
+
+  '@vscode/ripgrep-linux-arm@1.18.0':
+    resolution: {integrity: sha512-GDAvufNDHu8zqLEmXstalQF0Wh6wQvdsBi/Vg3Yi3CK4a8XoFXqqXVEHEZ9xQz3t0NfoSEc9JbvK9DDS6FxyxQ==}
+    cpu: [arm]
+    os: [linux]
+
+  '@vscode/ripgrep-linux-ia32@1.18.0':
+    resolution: {integrity: sha512-YWLkSUtFd4Jh5EepIhA9RJSfv3uMAVMo+2rBIGHPBnvgLrZciIs2cDKei1/p6Wc/aCzUoHyMAg2R6tw4ZCBKGg==}
+    cpu: [ia32]
+    os: [linux]
+
+  '@vscode/ripgrep-linux-ppc64@1.18.0':
+    resolution: {integrity: sha512-quXVY8fwQ8O/lvU1yrSqSl3jlUzysRSb+AfUfCL/tRtphxsKlFvPAejryZ6vg4Bgvn8XL74xb4qMCDmWgYrT5w==}
+    cpu: [ppc64]
+    os: [linux]
+
+  '@vscode/ripgrep-linux-riscv64@1.18.0':
+    resolution: {integrity: sha512-f5kBQBrWfQt8Q7OhSORuNDei5dkYagBj3y4jImSUXGMy8B/Ke7SltSRcUtjPv166FAFfHCAmWuZp3+cWnX2/Vw==}
+    cpu: [riscv64]
+    os: [linux]
+
+  '@vscode/ripgrep-linux-s390x@1.18.0':
+    resolution: {integrity: sha512-rTOcJFGGcl2c07RUOWUo4U1ndnemKhY6A9hnMB18uk7jSgJc0d/QLBGWMWpumdtoJtpizn/wIv5mXIisJukusQ==}
+    cpu: [s390x]
+    os: [linux]
+
+  '@vscode/ripgrep-linux-x64@1.18.0':
+    resolution: {integrity: sha512-mQ3bVrUpnD2vs7QT0vX90Lt0cnUq467uFtEktIdsJJmW296RoSULRGqWgzG1AKxyBpNDD6l4ZO4qKf6SgyC23Q==}
+    cpu: [x64]
+    os: [linux]
+
+  '@vscode/ripgrep-win32-arm64@1.18.0':
+    resolution: {integrity: sha512-vfTIjq1OHnzUjxZcHVQAMbnggp8dpGf+0QKFOZHwWPqFwXxQC8eCWM+5NUdoJ6yrElCeMzoUTXoK/LdZaniB+Q==}
+    cpu: [arm64]
+    os: [win32]
+
+  '@vscode/ripgrep-win32-ia32@1.18.0':
+    resolution: {integrity: sha512-//rfAE+BOw5AC2EMmepmiE36jUuevtQYNQqqlw1s3m9FlRxjxEut97RkRPHAu9BG4mSojatZx+kXZXNdyI9caQ==}
+    cpu: [ia32]
+    os: [win32]
+
+  '@vscode/ripgrep-win32-x64@1.18.0':
+    resolution: {integrity: sha512-KNPvtElldqILHdnAetujPaowkNbpqJy3ssIGGN6F6Kve9Qi+nNLI2DN01O83JjCEVQbCzl8Ov3QZ9Eov3BR8Dg==}
+    cpu: [x64]
+    os: [win32]
+
+  '@vscode/ripgrep@1.18.0':
+    resolution: {integrity: sha512-ns5lWe44tSfbTMbVUsyB+I1819PVSw4AdpgK0RNkzfWfwy6+3IUNSxwSrfTno1/oWaS/hERNz+XLWVyga2aJBQ==}
 
   '@xmldom/xmldom@0.8.15':
     resolution: {integrity: sha512-/5NV/vDALVFDXgLmfsy9TRCBlKwO2LNBFzpzvb9iIj+jR+eSc6DLYYvVOdivT/jm7MtU6TebYuRmzEOI7w40UA==}
@@ -3201,6 +3831,9 @@ packages:
     resolution: {integrity: sha512-o+NO+8WrRiQEE4/7nwRJhN1HWpVmJm511pBHUxPLtp0BUISzlBplORYSmTclCnJvQq2tKu/sgl3xVpkc7ZWuQQ==}
     engines: {node: '>=6'}
 
+  koffi@3.3.8:
+    resolution: {integrity: sha512-CTDlV3BDh8LFyCgv9vamD+5eu49HQ5wBetAJ9wxERAoAy6rfodahgo28tqhz010l2OGcZvrnBC6MOTyQUt4EIQ==}
+
   lazy-val@1.0.5:
     resolution: {integrity: sha512-0/BnGCCfyUMkBpeDgWihanIAF9JmZhHBgUhEqzvf+adhNGLoP6TaiI5oF8oyb3I45P+PcnrqihSf01M0l0G5+Q==}
 
@@ -3599,6 +4232,10 @@ packages:
     resolution: {integrity: sha512-GuvqvtrOk+AC27RidBxBsMzVNkwNl7PjHgc4NXbmdvSVLgIUjpaqcG1FjNRYnt2Yn9Ytq+Ln37XsBaglUcte/w==}
     engines: {node: '>=22.12.0'}
 
+  node-addon-api@8.9.2:
+    resolution: {integrity: sha512-VijLXbi3UACN69I0JVXJsX4tjACjNoQDgv2gTF6sx2wWEi8tkSg2eX8p5gSIFi8z2+DL3oHmY6OyKce38SDolg==}
+    engines: {node: ^18 || ^20 || >= 21}
+
   node-api-version@0.2.1:
     resolution: {integrity: sha512-2xP/IGGMmmSQpI1+O/k72jF/ykvZ89JeuKX3TLJAYPDVLUalrshrLHkeVcCCZqG/eEa635cr8IBYzgnDvM2O8Q==}
 
@@ -3610,6 +4247,10 @@ packages:
   node-fetch@3.3.2:
     resolution: {integrity: sha512-dRB78srN/l6gqWulah9SrxeYnxeddIG30+GOqK/9OlLVyLg3HPnr6SqOWTWOXKRwC2eGYCkZ59NNuSgvSrpgOA==}
     engines: {node: ^12.20.0 || ^14.13.1 || >=16.0.0}
+
+  node-gyp-build@4.8.4:
+    resolution: {integrity: sha512-LA4ZjwlnUblHVgq0oBF3Jl/6h/Nvs5fzBLwdEF4nuxnFdsfajde4WfxtJr3CaiH+F6ewcIB/q4jQ4UzPyid+CQ==}
+    hasBin: true
 
   node-gyp@12.4.0:
     resolution: {integrity: sha512-OMcPNvqTCFUnNaBlmdgq+lfNqY7gTiSmNRDjY3uAXRyudeKZEZxu3CLtjMQrx4zZxCX2b/mpNqTtwuCJgXhHkw==}
@@ -4209,6 +4850,22 @@ packages:
     resolution: {integrity: sha512-65P7iz6X5yEr1cwcgvQxbbIw7Uk3gOy5dIdtZ4rDveLqhrdJP+Li/Hx6tyK0NEb+2GCyneCMJiGqrADCSNk8sQ==}
     engines: {node: '>=8.0'}
 
+  tree-sitter-bash@0.25.1:
+    resolution: {integrity: sha512-7hMytuYIMoXOq24yRulgIxthE9YmggZIOHCyPTTuJcu6EU54tYD+4G39cUb28kxC6jMf/AbPfWGLQtgPTdh3xw==}
+    peerDependencies:
+      tree-sitter: ^0.25.0
+    peerDependenciesMeta:
+      tree-sitter:
+        optional: true
+
+  tree-sitter-powershell@0.26.6:
+    resolution: {integrity: sha512-cIM7ltrLqaeCH+yqWQmtDoWASLQqLaDjK8JgZBCACN9qh1o6Blw06pG6ONlyoAWZYGy4Xu2T7PB/il1ZWy2gaQ==}
+    peerDependencies:
+      tree-sitter: ^0.25.0
+    peerDependenciesMeta:
+      tree-sitter:
+        optional: true
+
   trim-lines@3.0.1:
     resolution: {integrity: sha512-kRj8B+YHZCc9kQYdWfJB2/oUl9rA99qbowYYBtr4ui4mZyAQ2JpvVBd/6U2YloATfqBhBTSMhTpgBHtU0Mf3Rg==}
 
@@ -4374,6 +5031,9 @@ packages:
   web-streams-polyfill@3.3.3:
     resolution: {integrity: sha512-d2JWLCivmZYTSIoge9MsgFCZrt571BikcWGYkjC1khllbTeDlGqZ2D8vD8E/lJa8WGWbb7Plm8/XJYV7IJHZZw==}
     engines: {node: '>= 8'}
+
+  web-tree-sitter@0.27.2:
+    resolution: {integrity: sha512-ZRo86GKI4aOSBAqOrPmCtriExI3xIzu1sNw/V6v3b4QGxrEmO19FGwbMNdyhw3MJLAZIw0xAV0oSpqX361eAyQ==}
 
   webcrypto-core@1.9.2:
     resolution: {integrity: sha512-gsXecm82UQNlTBURJGuqOWy1Ww08S3kZUcr3aOJS02Pk0xLtkfeUAVC0u0xhgdonFme80edSJUIJyuvL/7250Q==}
@@ -5136,6 +5796,66 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.3
       '@jridgewell/sourcemap-codec': 1.6.0
 
+  '@koromix/koffi-android-arm64@3.3.8':
+    optional: true
+
+  '@koromix/koffi-android-x64@3.3.8':
+    optional: true
+
+  '@koromix/koffi-darwin-arm64@3.3.8':
+    optional: true
+
+  '@koromix/koffi-darwin-x64@3.3.8':
+    optional: true
+
+  '@koromix/koffi-freebsd-arm64@3.3.8':
+    optional: true
+
+  '@koromix/koffi-freebsd-ia32@3.3.8':
+    optional: true
+
+  '@koromix/koffi-freebsd-x64@3.3.8':
+    optional: true
+
+  '@koromix/koffi-linux-arm64@3.3.8':
+    optional: true
+
+  '@koromix/koffi-linux-arm@3.3.8':
+    optional: true
+
+  '@koromix/koffi-linux-ia32@3.3.8':
+    optional: true
+
+  '@koromix/koffi-linux-loong64@3.3.8':
+    optional: true
+
+  '@koromix/koffi-linux-ppc64@3.3.8':
+    optional: true
+
+  '@koromix/koffi-linux-riscv64@3.3.8':
+    optional: true
+
+  '@koromix/koffi-linux-x64@3.3.8':
+    optional: true
+
+  '@koromix/koffi-openbsd-arm64@3.3.8':
+    optional: true
+
+  '@koromix/koffi-openbsd-ia32@3.3.8':
+    optional: true
+
+  '@koromix/koffi-openbsd-x64@3.3.8':
+    optional: true
+
+  '@koromix/koffi-win32-arm64@3.3.8':
+    optional: true
+
+  '@koromix/koffi-win32-ia32@3.3.8':
+    optional: true
+
+  '@koromix/koffi-win32-x64@3.3.8':
+    optional: true
+
   '@malept/cross-spawn-promise@2.0.0':
     dependencies:
       cross-spawn: 7.0.6
@@ -5351,6 +6071,8 @@ snapshots:
       '@types/hast': 3.0.5
 
   '@shikijs/vscode-textmate@10.1.0': {}
+
+  '@silvia-odwyer/photon-node@0.3.4': {}
 
   '@sindresorhus/is@4.6.0': {}
 
@@ -5628,6 +6350,57 @@ snapshots:
     dependencies:
       '@rolldown/pluginutils': 1.1.1
       vite: 8.3.8(@types/node@24.19.2)(jiti@2.7.0)
+
+  '@vscode/ripgrep-darwin-arm64@1.18.0':
+    optional: true
+
+  '@vscode/ripgrep-darwin-x64@1.18.0':
+    optional: true
+
+  '@vscode/ripgrep-linux-arm64@1.18.0':
+    optional: true
+
+  '@vscode/ripgrep-linux-arm@1.18.0':
+    optional: true
+
+  '@vscode/ripgrep-linux-ia32@1.18.0':
+    optional: true
+
+  '@vscode/ripgrep-linux-ppc64@1.18.0':
+    optional: true
+
+  '@vscode/ripgrep-linux-riscv64@1.18.0':
+    optional: true
+
+  '@vscode/ripgrep-linux-s390x@1.18.0':
+    optional: true
+
+  '@vscode/ripgrep-linux-x64@1.18.0':
+    optional: true
+
+  '@vscode/ripgrep-win32-arm64@1.18.0':
+    optional: true
+
+  '@vscode/ripgrep-win32-ia32@1.18.0':
+    optional: true
+
+  '@vscode/ripgrep-win32-x64@1.18.0':
+    optional: true
+
+  '@vscode/ripgrep@1.18.0':
+    optionalDependencies:
+      '@vscode/ripgrep-darwin-arm64': 1.18.0
+      '@vscode/ripgrep-darwin-x64': 1.18.0
+      '@vscode/ripgrep-linux-arm': 1.18.0
+      '@vscode/ripgrep-linux-arm64': 1.18.0
+      '@vscode/ripgrep-linux-ia32': 1.18.0
+      '@vscode/ripgrep-linux-ppc64': 1.18.0
+      '@vscode/ripgrep-linux-riscv64': 1.18.0
+      '@vscode/ripgrep-linux-s390x': 1.18.0
+      '@vscode/ripgrep-linux-x64': 1.18.0
+      '@vscode/ripgrep-win32-arm64': 1.18.0
+      '@vscode/ripgrep-win32-ia32': 1.18.0
+      '@vscode/ripgrep-win32-x64': 1.18.0
 
   '@xmldom/xmldom@0.8.15': {}
 
@@ -6729,6 +7502,29 @@ snapshots:
 
   kleur@4.1.5: {}
 
+  koffi@3.3.8:
+    optionalDependencies:
+      '@koromix/koffi-android-arm64': 3.3.8
+      '@koromix/koffi-android-x64': 3.3.8
+      '@koromix/koffi-darwin-arm64': 3.3.8
+      '@koromix/koffi-darwin-x64': 3.3.8
+      '@koromix/koffi-freebsd-arm64': 3.3.8
+      '@koromix/koffi-freebsd-ia32': 3.3.8
+      '@koromix/koffi-freebsd-x64': 3.3.8
+      '@koromix/koffi-linux-arm': 3.3.8
+      '@koromix/koffi-linux-arm64': 3.3.8
+      '@koromix/koffi-linux-ia32': 3.3.8
+      '@koromix/koffi-linux-loong64': 3.3.8
+      '@koromix/koffi-linux-ppc64': 3.3.8
+      '@koromix/koffi-linux-riscv64': 3.3.8
+      '@koromix/koffi-linux-x64': 3.3.8
+      '@koromix/koffi-openbsd-arm64': 3.3.8
+      '@koromix/koffi-openbsd-ia32': 3.3.8
+      '@koromix/koffi-openbsd-x64': 3.3.8
+      '@koromix/koffi-win32-arm64': 3.3.8
+      '@koromix/koffi-win32-ia32': 3.3.8
+      '@koromix/koffi-win32-x64': 3.3.8
+
   lazy-val@1.0.5: {}
 
   lightningcss-android-arm64@1.33.0:
@@ -7299,6 +8095,8 @@ snapshots:
     dependencies:
       semver: 7.7.4
 
+  node-addon-api@8.9.2: {}
+
   node-api-version@0.2.1:
     dependencies:
       semver: 7.7.4
@@ -7310,6 +8108,8 @@ snapshots:
       data-uri-to-buffer: 4.0.1
       fetch-blob: 3.2.0
       formdata-polyfill: 4.0.10
+
+  node-gyp-build@4.8.4: {}
 
   node-gyp@12.4.0:
     dependencies:
@@ -7991,6 +8791,16 @@ snapshots:
     dependencies:
       is-number: 7.0.0
 
+  tree-sitter-bash@0.25.1:
+    dependencies:
+      node-addon-api: 8.9.2
+      node-gyp-build: 4.8.4
+
+  tree-sitter-powershell@0.26.6:
+    dependencies:
+      node-addon-api: 8.9.2
+      node-gyp-build: 4.8.4
+
   trim-lines@3.0.1: {}
 
   trough@2.2.0: {}
@@ -8145,6 +8955,8 @@ snapshots:
   web-namespaces@2.0.1: {}
 
   web-streams-polyfill@3.3.3: {}
+
+  web-tree-sitter@0.27.2: {}
 
   webcrypto-core@1.9.2:
     dependencies:

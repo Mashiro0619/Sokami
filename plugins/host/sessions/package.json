@@ -16,8 +16,13 @@
   "devDependencies": {
     "@sokami/host-model-pi-ai": "workspace:*",
     "@sokami/host-models": "workspace:*",
+    "@sokami/host-platform": "workspace:*",
     "@sokami/host-projects": "workspace:*",
+    "@sokami/host-prompts": "workspace:*",
+    "@sokami/host-resources": "workspace:*",
     "@sokami/host-rpc": "workspace:*",
-    "@sokami/host-storage": "workspace:*"
+    "@sokami/host-settings": "workspace:*",
+    "@sokami/host-storage": "workspace:*",
+    "@sokami/host-tools": "workspace:*"
   }
 }

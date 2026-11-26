@@ -7,11 +7,11 @@
 - 一个目录只有 `README.md`、没有 `package.json` 时，它是尚未实现的规格（[文档规范](../../docs/AGENTS.md#还没有代码的单元)）。
 - 一块界面的规格（有什么、各状态显示什么、文案初稿）在拥有它的插件的 README 里；颜色、字号、基础组件在[桌面视觉系统](../../packages/ui-desktop/README.md)；各平台一致的设计规则在[设计](../../docs/design/README.md)。
 
-## v0.1 的插件
+## 插件清单
 
 | 插件 | 提供 | 依赖的服务 | 职责 |
 |---|---|---|---|
-| [`native`](native/README.md) | `ctx.native` | — | preload 接口的封装：窗口控制、标题栏按钮区的颜色、系统主题、选择文件夹、打开链接、在文件管理器中显示、数据与日志目录位置及数据目录迁移 |
+| [`native`](native/README.md) | `ctx.native` | — | preload 接口的封装：窗口控制、标题栏按钮区的颜色、系统主题、选择文件夹/文件、拖拽文件真实路径、打开链接、在文件管理器中显示、数据与日志目录位置及数据目录迁移 |
 | [`connection`](connection/README.md) | `ctx.host` | — | 与 Host 的连接：握手、类型化请求、订阅通知、连接状态、请主进程重新启动 Host |
 | [`logger`](logger/README.md) | —（`ctx.logger` 的输出端） | `host` | 控制台输出；把警告和错误转给 Host 落盘 |
 | [`i18n`](i18n/README.md) | `ctx.i18n` | — | 词典注册与取词；时间、时长、数量的格式化 |
@@ -22,8 +22,11 @@
 | [`theme`](theme/README.md) | — | `settings`、`native`、`host`、`slots`、`i18n` | 主题切换（跟随系统、深色、浅色）；同步标题栏按钮区的颜色；外观页 |
 | [`projects`](projects/README.md) | `ctx.projects` | `host`、`slots`、`i18n`、`commands`、`native`、`settings` | 项目的客户端模型；侧栏的项目分组、添加项目、项目菜单 |
 | [`sessions`](sessions/README.md) | `ctx.sessions` | `host`、`slots`、`i18n`、`commands`、`settings`、`projects`、`shell` | 会话的客户端模型（列表、订阅、当前会话）；侧栏的会话列表、新会话入口 |
-| [`conversation`](conversation/README.md) | — | `sessions`、`projects`、`host`、`slots`、`commands`、`i18n`、`native`、`shell`；对话设置另依赖 `settings` | 主区：新会话视图、对话记录、条目渲染、轮次状态、错误提示、滚动跟随、对话设置页 |
-| [`composer`](composer/README.md) | — | `host`、`sessions`、`models`、`slots`、`commands`、`i18n`、`shell`；输入设置另依赖 `settings` | 输入区：输入、发送与停止、草稿 |
+| [`conversation`](conversation/README.md) | — | `sessions`、`projects`、`host`、`slots`、`commands`、`i18n`、`native`、`shell`、`settings` | 主区：新会话视图、对话记录、用户附件与图片灯箱、只读工具分组、压缩分割线、轮次状态、错误提示、滚动跟随、对话设置页 |
+| [`tools`](tools/README.md) | — | `host`、`slots`、`i18n` | 对话内工具调用条目卡片渲染（单行摘要、彩色 Diff、流式输出、后台任务终止与完整输出按需加载） |
+| [`permissions`](permissions/README.md) | — | `host`、`models`、`projects`、`sessions`、`settings`、`slots`、`i18n` | 5 档模式选择器、高风险确认弹窗、底部审批与澄清问答条、Plan 审阅卡、权限与 Guardian 设置页 |
+| [`context`](context/README.md) | — | `host`、`models`、`projects`、`sessions`、`settings`、`slots`、`i18n` | 微缩环形上下文进度指示与 Popover、上下文检查器弹窗、三层提示词设置页、自动标题/压缩/辅助模型设置 |
+| [`composer`](composer/README.md) | — | `host`、`sessions`、`models`、`shell`、`native`、`settings`、`slots`、`commands`、`i18n` | 输入区：输入、附件与大段粘贴折叠、`@` 模糊引用补全、运行期 Steer/Queue 队列条、发送与停止、草稿 |
 | [`models`](models/README.md) | `ctx.models` | `host`、`slots`、`i18n`、`commands`、`settings`、`sessions` | 模型配置的客户端模型；设置的模型页（含配置导入导出、代理与重试）；输入区的模型选择器、协议切换器、思考强度、没有模型时的引导 |
 
 - “依赖的服务”一列就是各插件 `inject` 的内容，写的是服务的键：`host` 由 `connection` 提供，其余的键与提供它的插件同名。
@@ -78,14 +81,17 @@
 | `settings` | [`settings`](../host/settings/README.md) | `settings/get`、`settings/set`，通知 `settings/changed` |
 | `projects` | [`projects`](../host/projects/README.md) | `project/*` 的全部方法与通知 |
 | `sessions` | [`sessions`](../host/sessions/README.md) | `session/list`、`session/rename`、`session/delete`、`session/subscribe`、`session/unsubscribe`，以及 `session/*`、`turn/*`、`item/*` 的全部通知 |
-| `conversation` | `sessions` | `turn/retry`。会话内容从桌面的 `ctx.sessions` 读 |
-| `composer` | `sessions` | `session/create`、`turn/start`、`turn/interrupt`、`draft/get`、`draft/set` |
+| `conversation` | `sessions`、`resources` | `turn/retry`、`session/fork`、`resource/readImageDataUrl`。会话内容从桌面的 `ctx.sessions` 读 |
+| `tools` | `sessions`、`tool-shell`、`resources` | `shell/killJob`、`resource/readText` |
+| `permissions` | [`permissions`](../host/permissions/README.md)、`models` | `permission/*`、`approval/*`、`clarification/*`、`plan/*` 的全部方法与通知 |
+| `context` | `sessions`、[`prompts`](../host/prompts/README.md)、`models` | `session/inspectContext`、`session/compact`、`session/refreshPrompt`、`prompt/*`、`session/contextUsage`、`session/compactionUpdated` |
+| `composer` | `sessions`、`resources`、[`references`](../host/references/README.md) | `session/create`、`turn/start`、`turn/interrupt`、`turn/enqueue`、`turn/queue*`、`draft/get`、`draft/set`、`resource/stageFile`、`resource/stageUpload`、`resource/readImageDataUrl`、`reference/*` |
 | `models` | [`models`](../host/models/README.md)、`sessions` | `modelProvider/*`、`model/*` 的全部方法与通知；`session/setModel` |
 | `theme`、`shell` | — | 不发请求。自己的 `view.` 设置键经桌面的 `ctx.settings` 读写 |
 | `native`、`i18n`、`slots`、`commands` | — | 不接触 Host |
 
-- Host 的 `platform`、`storage`、`credentials`、`model-pi-ai` 没有对应的桌面插件：它们没有 RPC 方法，只被其他 Host 插件使用。
-- 两组里有五对同名的插件：`logger`、`settings`、`projects`、`sessions`、`models`，服务的键也相同（`ctx.settings` 在 Host 和桌面各有一个）。文档里提到时带上“Host”或“桌面”。
+- Host 的 `platform`、`storage`、`credentials`、`model-pi-ai`、`tools`、`tool-files` 没有直接对应的桌面插件。
+- 两组里有七对同名的插件：`logger`、`settings`、`projects`、`sessions`、`models`、`tools`、`permissions`。文档里提到时带上“Host”或“桌面”。
 - 同一个功能的 Host 插件与桌面插件之间没有共享的运行时代码；两边都要用的放 `packages/`。
 - 一个 Host 插件在不在运行，桌面插件从 [`ctx.host.plugins`](connection/README.md#plugins) 判断。
 - 每个方法的参数、结果和错误码在 Host 插件的 README 里；桌面插件的 README 只写它调用哪些、失败时界面显示什么。
@@ -95,13 +101,16 @@
 | 插件 | 声明的插槽 | 命令的域 | 设置键 |
 |---|---|---|---|
 | `slots` | `root` | — | — |
-| `shell` | `shell.view`、`shell.titlebar.start`、`shell.titlebar.end`、`workbench.sidebar.top`、`workbench.sidebar.section`、`workbench.sidebar.bottom`、`workbench.main` | `shell.*` | `view.shell.sidebarWidth`、`view.shell.sidebarCollapsed` |
+| `shell` | `shell.view`、`shell.overlay`、`shell.titlebar.start`、`shell.titlebar.end`、`workbench.sidebar.top`、`workbench.sidebar.section`、`workbench.sidebar.bottom`、`workbench.main` | `shell.*` | `view.shell.sidebarWidth`、`view.shell.sidebarCollapsed` |
 | `settings` | `settings.page` | `settings.*` | — |
 | `theme` | — | — | `view.theme.mode` |
 | `projects` | `projects.group.sessions` | `projects.*` | `view.projects.collapsed` |
 | `sessions` | — | `sessions.*` | `view.sessions.lastOpened` |
-| `conversation` | `conversation.item`、`conversation.composer` | `conversation.*` | — |
-| `composer` | `composer.controls`、`composer.notice` | `composer.*` | — |
+| `conversation` | `conversation.item`、`conversation.composer`、`settings.chat.section` | `conversation.*` | `view.conversation.thinkingDisplay` |
+| `tools` | — | — | — |
+| `permissions` | — | — | —（权限设置键归 Host `permissions`） |
+| `context` | — | — | —（提示词与压缩设置键归 Host `prompts` / `sessions`） |
+| `composer` | `composer.header`、`composer.controls`、`composer.notice` | `composer.*` | `view.composer.sendKey`、`view.composer.largePasteChars`、`view.composer.largePasteLines` |
 | `models` | — | `models.*` | —（`models.defaultModel`、`models.defaultProtocol`、`models.defaultReasoning`、`models.proxy*`、`models.retry*` 归 Host `models`） |
 | `native`、`connection`、`logger`、`i18n`、`commands` | — | — | — |
 

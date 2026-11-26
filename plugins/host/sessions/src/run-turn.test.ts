@@ -586,20 +586,28 @@ test("the plugin declares its name, its services and a strict configuration", ()
   assert.equal(sessions.Config.safeParse({ title: true }).success, false);
 });
 
-test("the thirteen methods are registered; only delete and interrupt are asynchronous", async (t) => {
+test("the twenty-one methods are registered; only delete, compact and interrupt are asynchronous", async (t) => {
   const h = await mount(t);
   assert.deepEqual([...h.rpc.methods.keys()].filter((name) => /^(session|turn|draft)\//.test(name)).sort(), [
     "draft/get",
     "draft/set",
+    "session/compact",
     "session/create",
     "session/delete",
     "session/fork",
+    "session/inspectContext",
     "session/list",
+    "session/refreshPrompt",
     "session/rename",
     "session/setModel",
     "session/subscribe",
     "session/unsubscribe",
+    "turn/enqueue",
     "turn/interrupt",
+    "turn/queueList",
+    "turn/queuePromote",
+    "turn/queueRemove",
+    "turn/queueUpdate",
     "turn/retry",
     "turn/start",
   ]);
@@ -2046,8 +2054,28 @@ test("a start ends the turns the last run left open, without telling and without
   ]);
 });
 
-// Every member is listed: a new event type has to be brought into the scenario of the test below.
-const EVENT_TYPES: Record<SessionEvent["type"], true> = {
+// Every non-tool event type exercised by this single-step scenario (tool/context events are tested in agent-loop.test.ts).
+const EVENT_TYPES: Record<
+  Exclude<
+    SessionEvent["type"],
+    | "tools.declared"
+    | "context.message"
+    | "tool.call"
+    | "tool.result"
+    | "permission.mode_changed"
+    | "approval.requested"
+    | "approval.resolved"
+    | "clarification.requested"
+    | "clarification.resolved"
+    | "plan.proposed"
+    | "plan.resolved"
+    | "plan.adopted"
+    | "system.snapshot"
+    | "compaction.requested"
+    | "compaction.completed"
+  >,
+  true
+> = {
   "session.created": true,
   "session.renamed": true,
   "session.model_changed": true,
@@ -2691,7 +2719,7 @@ test("with the real models and the real adapter: a streamed reply, a stop and a 
   assert.equal(h.last("turn/completed").turn.status, "completed");
   assert.equal(lastItem().outcome, "completed");
   assert.deepEqual(
-    lastItem().blocks.map((block) => [block.type, block.text]),
+    lastItem().blocks.map((block) => [block.type, block.type === "toolCall" ? block.name : block.text]),
     [
       ["thinking", "let me think"],
       ["text", "the answer is 42"],
@@ -2727,7 +2755,7 @@ test("with the real models and the real adapter: a streamed reply, a stop and a 
   assert.equal(h.last("turn/completed").turn.interruptReason, "user");
   assert.equal(lastItem().outcome, "interrupted");
   const partial = lastItem()
-    .blocks.map((block) => block.text)
+    .blocks.map((block) => (block.type === "toolCall" ? "" : block.text))
     .join("");
   assert.ok(partial.length > 0 && partial.length < long.length && long.startsWith(partial), partial);
   assert.deepEqual(h.events(sessionId).at(-1)?.body, { status: "interrupted", interruptReason: "user" });

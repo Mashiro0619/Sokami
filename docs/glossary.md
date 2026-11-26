@@ -75,10 +75,10 @@
 
 | 术语 | 含义 |
 |---|---|
-| Host | 独立的 Node 进程，运行全部业务：会话、模型请求、存储、凭据、日志。各平台共用同一份代码。不译。 |
-| GUI | 用户操作的图形界面，泛指各平台。只经 RPC 使用 Host。 |
+| Host | 独立的 Node 进程，运行桌面端全部业务：会话、模型请求、存储、凭据、日志，并通过协议对外提供给桌面界面与未来远程移动端。不译。 |
+| GUI | 用户操作的图形界面，泛指各平台。桌面 GUI 只经 RPC 使用 Host。 |
 | 桌面界面（desktop GUI） | Windows 上的 GUI：窗口渲染进程里的 React 应用。 |
-| 平台（platform） | 承载 Host 和 GUI 的原生应用：桌面上是 Electron 主进程，Android 上是 Kotlin 应用。 |
+| 平台（platform） | 承载 Host 与窗口的宿主应用：桌面上是 Electron 主进程。 |
 | 主进程（main） | Electron 主进程。拥有窗口，启动 Host，实现平台连接和 preload 接口。不含业务逻辑。 |
 | 渲染进程（renderer） | 窗口里运行桌面界面的沙箱进程，不接触 Node。 |
 | GUI 连接（GUI connection） | 一个窗口与 Host 之间的 JSON-RPC 连接，承载全部业务调用和通知。每个窗口一条。 |
@@ -93,7 +93,7 @@
 | 术语 | 含义 |
 |---|---|
 | 插件（plugin） | 一个导出 `apply(ctx)` 的模块。向上下文贡献服务、事件监听和界面。 |
-| Host 插件（Host plugin） | 运行在 Host 里的插件，提供业务能力，各平台共用。在 `plugins/host/<name>`，包名 `@sokami/host-<name>`。 |
+| Host 插件（Host plugin） | 运行在 Host 里的插件，提供业务能力（与界面解耦，协议可被桌面窗口与远程客户端消费）。在 `plugins/host/<name>`，包名 `@sokami/host-<name>`。 |
 | GUI 插件（GUI plugin） | 一个平台上负责一块界面的插件。 |
 | 桌面 GUI 插件（desktop GUI plugin） | 运行在渲染进程里的 GUI 插件，用 React 写。在 `plugins/desktop/<name>`，包名 `@sokami/desktop-<name>`。简称桌面插件。 |
 | 上下文（ctx） | 插件收到的对象，服务的容器。Host 和桌面界面各有一个。 |

@@ -1,0 +1,45 @@
+# @sokami/host-permissions
+
+Host 插件：提供五档统一权限体系（`plan` / `ask` / `workspace_auto` / `auto_review` / `full_access`）、基于 `web-tree-sitter`（PowerShell + Bash WASM）的 fail-closed 语法级命令解析与危险识别、持久化前/后缀与路径规则引擎、Guardian 自动审查器，以及内置元工具 `ask_user` / `propose_plan`。
+
+## 服务与依赖
+
+- **提供服务**：`ctx.permissions`（`PermissionService`）。
+- **必须注入**：`storage`、`tools`、`rpc`、`settings`。
+- **可选接入**（子插件监听）：`models`（Guardian 审查）、`sessions`（注册权限模式读取器、`permission.mode_changed` / `approval.*` / `clarification.*` 审计事件落盘、模式切换增量 `context.message`、Plan 提案落盘与清空上下文切换）、`resources`（Plan Markdown 落盘及会话自有资源读取豁免）。
+- **扩展点**：向 `ctx.tools.addGuard(...)` 注册统一安全守卫；注册 `ask_user`、`propose_plan` 两个元工具；监听 `sessions/created` 锁定新会话初始模式、`sessions/deleted` 清理挂起提示与会话级放行集、`projects/removed` 清理对应项目级权限规则。
+
+## 协议（`./protocol`）
+
+### RPC 方法
+
+| 方法 | 说明 |
+|---|---|
+| `permission/getMode` | 查询会话或默认权限模式 |
+| `permission/setMode` | 切换会话或默认模式；切换会话模式同步落盘并追加 `context.message` |
+| `permission/listRules` | 列出全局及指定项目规则 |
+| `permission/addRule` | 新增持久化允许/拒绝规则（拦截 `BANNED_PREFIX_SUGGESTIONS` 宽泛前缀） |
+| `permission/removeRule` | 删除指定规则 |
+| `approval/listPending` | 查询挂起的审批、澄清问答与 Plan 审阅 |
+| `approval/respond` | 响应工具审批（`allow_once` / `allow_session` / `allow_always` / `deny`） |
+| `clarification/respond` | 提交或跳过 `ask_user` 回答 |
+| `plan/respond` | 批准执行（保留/清空上下文）或带反馈退回修改 Plan |
+
+### 通知
+
+- `permission/modeChanged`
+- `approval/requested` / `approval/resolved`
+- `clarification/requested` / `clarification/resolved`
+- `plan/proposed` / `plan/resolved`
+
+### 设置键
+
+- `permissions.defaultMode`（默认 `"workspace_auto"`）
+- `permissions.guardianModel`（默认 `null`，沿用当前会话模型）
+- `permissions.guardianTimeoutMs`（默认 `90000`）
+- `permissions.fullAccessDangerConfirm`（默认 `true`）
+
+## 表结构
+
+- `permissions_rule`：全局与项目级规则（`id`, `scope`, `project_id`, `tool_name`, `pattern_json`, `decision`, `note`, `created_at`, `updated_at`）。
+- `permissions_session_mode`：会话级当前权限模式（`session_id`, `mode`, `updated_at`）。

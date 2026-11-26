@@ -59,9 +59,9 @@ GUI 连接建立后的第一条请求必须是 `initialize`。它由 Host 的 [`
 - 参数和结果都是对象，不用位置参数。没有数据要返回的方法返回空对象 `{}`。
 - 字段小驼峰。时间是毫秒时间戳，字段名以 `At` 结尾；时长是毫秒，以 `Ms` 结尾。
 - ID 是 `<前缀>_<26 位小写 ULID>` 形式的字符串，例如 `ses_01jd3k8z5vq4w7r9t2y6n8b0ca`，都由 Host 生成。前缀表、品牌类型和校验函数在 [`@sokami/contracts`](../../packages/contracts/README.md)，使用规则在[代码规范](../conventions.md#id-与时间)。
-- 消息里只放 JSON 能表示的值：对象、数组、字符串、有限的数字、布尔、`null`。不放 `undefined`、`Date`、`Map`、`BigInt`、二进制缓冲区，即使 MessagePort 的结构化克隆能传它们，因为同一份协议在 Android 上以 JSON 文本传输。二进制内容用 base64 字符串。
+- 消息里只放 JSON 能表示的值：对象、数组、字符串、有限的数字、布尔、`null`。不放 `undefined`、`Date`、`Map`、`BigInt`、二进制缓冲区，即使 MessagePort 的结构化克隆能传它们，因为同一份协议需要支持经 JSON 文本远程传输（例如 Android 端远程连接电脑端桌面 Host）。二进制内容用 base64 字符串。
 - 没有值的可选字段省略不写。`null` 只用于“明确为空”本身是一个取值的字段，例如不属于任何项目的会话的 `projectId`。
-- 参数、结果、通知的载荷和设置的值，类型解析之后的形状限于：对象（字段可以可选）、数组、字符串、数字、布尔、与 `null` 的联合、字符串字面量的联合、带一个字面量标签字段（`type` 或 `kind`）的对象联合、`Record<string, T>`、ID 的品牌类型。元组、函数、不带标签字段的对象联合不用。写法不限：`Pick`、`Omit`、`Partial` 解析之后仍是对象。理由是 Android 的 Kotlin 类型由 `protocol.ts` 机械生成（[Android 提案](../../.agents/notes/proposed/architecture/2026-11-16-android.md#协议类型给-kotlin)）。
+- 参数、结果、通知的载荷和设置的值，类型解析之后的形状限于：对象（字段可以可选）、数组、字符串、数字、布尔、与 `null` 的联合、字符串字面量的联合、带一个字面量标签字段（`type` 或 `kind`）的对象联合、`Record<string, T>`、ID 的品牌类型。元组、函数、不带标签字段的对象联合不用。写法不限：`Pick`、`Omit`、`Partial` 解析之后仍是对象。这样同一套 JSON-RPC 协议易于跨语言解析（包括 Android 远程客户端，见 [Android 提案](../../.agents/notes/proposed/architecture/2026-11-16-android.md#远程连接桌面-host)）。
 
 每个域属于一个插件。一个插件的方法、通知、数据类型和错误码常量定义在它自己的 `src/protocol.ts`（包路径 `@sokami/host-<name>/protocol`），用声明合并登记到 `@sokami/contracts` 的 `Methods` 与 `Notifications`；GUI 一侧只 `import type` 这个入口（[插件体系](plugins.md)）。
 
@@ -98,7 +98,7 @@ GUI 连接上的消息方向：
 | 请求 | GUI → Host | 查询；发起动作 |
 | 通知 | Host → GUI | 报告已经发生的变化 |
 | `$/cancelRequest` 通知 | GUI → Host | 取消一次等待，见[取消](#取消)。GUI 不向 Host 发其他通知；Host 收到别的通知时忽略它并记一条 `warn` |
-| 请求 | Host → GUI | 没有。需要用户决定的事用通知加方法，见[确认请求](#确认请求v02-起) |
+| 请求 | Host → GUI | 没有。需要用户决定的事用通知加方法，见[确认与交互请求](#确认与交互请求) |
 
 请求：
 
@@ -274,25 +274,25 @@ GUI 连接上的消息方向：
 | 传输 | 用在 | 消息的形式 |
 |---|---|---|
 | MessagePort | 桌面的两条连接 | 每条消息是一个 JSON-RPC 对象，经结构化克隆传递，不序列化成文本、不分帧 |
-| stdio | 还没有使用者。Android 上 Host 作为子进程运行时用它（提案） | UTF-8 的 JSON 文本，每条消息前有 `Content-Length: <字节数>\r\n\r\n` 头（`vscode-jsonrpc` 的流读写器） |
+| stdio | 预留给未来命令行/子进程传输（目前无使用者） | UTF-8 的 JSON 文本，每条消息前有 `Content-Length: <字节数>\r\n\r\n` 头（`vscode-jsonrpc` 的流读写器） |
 
 - MessagePort 上，Host 一侧拿到的是 Electron 的 `MessagePortMain`，页面一侧是浏览器的 `MessagePort`；两种端口各有一个读写器实现，都在 `@sokami/rpc`。端口在挂上监听之后调用 `start()`。
 - 两种传输都保证有序、不丢失。协议不含重发、确认和去重。
 - 消息的大小不设上限。v0.1 的 `session/subscribe` 一次返回会话的全部内容，不分页。
-- Android 上两条连接的另一端都是 Kotlin 应用。用哪种传输取决于 Host 在那里怎样运行，这一点待探针决定：作为子进程时两条连接复用一对标准输入输出，每一帧的 JSON 外面多一层带通道名的信封，Host 的入口按通道分成两个 `Transport`；嵌入应用进程时是进程内的通道。两种情况下连接本身都不变（[Android 提案](../../.agents/notes/proposed/architecture/2026-11-16-android.md#传输)）。
+- Android 端不在手机上运行 Node Host，而是通过加密 WebSocket 远程连接器消费桌面 Host 的同一套 JSON-RPC 协议（[Android 提案](../../.agents/notes/proposed/architecture/2026-11-16-android.md#远程连接桌面-host)）。
 
-## 确认请求（v0.2 起）
+## 确认与交互请求
 
-v0.2 的操作确认需要用户作决定。它不用 Host 向 GUI 的请求：等待中的确认请求是 Host 拥有的全局对象，出现和解决各是一个通知，回答是一个普通的方法。`@sokami/rpc` 的连接本身是双向的，但 GUI 一侧始终没有登记处理函数，Host 发来的请求返回 `-32601`。
+操作审批、多题澄清问答（`ask_user`）与实现计划审阅（`propose_plan`）均需要用户作决定。它们不用 Host 向 GUI 发请求：挂起中的交互请求是 Host 拥有的全局对象，出现和解决各发一条通知，回答是一个普通的 RPC 方法。`@sokami/rpc` 的连接本身是双向的，但 GUI 一侧始终不登记处理函数，Host 发来的请求返回 `-32601`。
 
-原则（规格见[确认与权限提案](../../.agents/notes/proposed/feature/2026-11-16-approvals-and-permissions.md#确认请求)）：
+原则（完整方法与载荷见 [Host `permissions`](../../plugins/host/permissions/README.md)）：
 
-- 请求出现（`approval/requested`）和解决（`approval/resolved`）时通知所有完成握手的连接，不限于订阅了那个会话的：侧栏要能显示别的会话在等待确认。
-- GUI 在握手后调用 `approval/list` 取得全部等待中的请求，之后随通知更新。所以窗口关掉重开、或晚打开的窗口，都能看到并回答等待中的确认。
-- 任何连接都可以回答（`approval/respond`）。第一个到达的回答生效，之后的得到 `approval.not_found`；解决的通知先于那次响应发出，其余连接随通知收起界面。
-- 没有任何连接时请求一直等待，轮次停在等待确认的状态。Host 不替用户决定，也不因为超时自动拒绝。
-- 停止轮次会撤回它名下尚未解决的请求。
-- 不做成 Host 向 GUI 的请求，是因为回答不属于某一条连接：任何窗口都可以回答，窗口关了请求还在。做成请求就要另外补“已解决”的通知和重连时的重发，而全局对象现成地满足这两点。
+- 挂起对象出现（`approval/requested`、`clarification/requested`、`plan/proposed`）和解决（`approval/resolved`、`clarification/resolved`、`plan/resolved`）时通知所有完成握手的连接，不限于订阅了那个会话的：侧栏和远程客户端都能感知挂起状态。
+- GUI 在握手后调用 `approval/listPending` 取得全部挂起中的审批、澄清问答与 Plan 审阅，之后随通知更新。窗口关掉重开或晚连上的客户端都能看到并回答。
+- 任何连接都可以回答（`approval/respond`、`clarification/respond`、`plan/respond`）。第一个到达的回答生效，之后的得到 `permission.not_found` 或 `permission.already_resolved`；解决通知随状态提交发出，其余连接收起界面。
+- 没有任何连接时请求一直等待，轮次停在挂起状态；Host 不替用户放行，也不因无客户端而自动拒绝。
+- 停止轮次、删除会话或 Host 退出会撤回名下所有未决交互请求。
+- 不做成 Host 向 GUI 的请求，是因为回答不属于某一条连接：任何窗口或远程客户端都可以回答，窗口重开后请求仍在。做成请求就要另外补“已解决”通知和重连重发，而全局对象现成地满足这两点。
 
 ## 变更规则
 

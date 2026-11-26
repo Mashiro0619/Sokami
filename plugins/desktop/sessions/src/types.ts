@@ -1,7 +1,14 @@
 // The public types of the desktop plugin `sessions`: the client other desktop plugins use as ctx.sessions.
 
 import type { ItemId, ProjectId, SessionId, TurnId } from "@sokami/contracts";
-import type { ForkCut, Item, SessionContent, SessionSummary, Turn } from "@sokami/host-sessions/protocol";
+import type {
+  CompactionEntry,
+  ForkCut,
+  Item,
+  SessionContent,
+  SessionSummary,
+  Turn,
+} from "@sokami/host-sessions/protocol";
 import type { RpcError } from "@sokami/rpc";
 import type { Source } from "@sokami/store";
 
@@ -32,6 +39,8 @@ export interface SessionView {
   /** The session event the content corresponds to. */
   readonly seq: number;
   readonly turns: readonly TurnView[];
+  /** Compaction checkpoints in this session, when any exist. */
+  readonly compactions?: readonly CompactionEntry[];
   /**
    * Where the session was forked from: its first `inheritedTurns` turns are the copied ones. `null` for a
    * session that is not a fork, and before the content has arrived.
