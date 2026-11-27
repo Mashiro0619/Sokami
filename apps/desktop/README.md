@@ -190,7 +190,7 @@ v0.1 只有一个窗口，关闭它即退出应用。退出的流程由 `before-
 | `show` | `false` | `ready-to-show` 时才显示；保存的状态是最大化时先 `maximize()` 再显示 |
 | `backgroundColor` | 按上次的明暗取 `WINDOW_COLORS` 里的底色 | 页面第一次绘制之前窗口就是这个颜色，深色主题下不闪白 |
 | `titleBarStyle` | `"hidden"` | 标题栏由界面自己画 |
-| `titleBarOverlay` | `{ color, symbolColor, height: 40 }` | 最小化、最大化、关闭三个按钮仍由系统绘制 |
+| `titleBarOverlay` | `{ color, symbolColor, height: 32 }` | 最小化、最大化、关闭三个按钮仍由系统绘制 |
 | `title` | `"Sokami"` | 任务栏与切换窗口时显示 |
 | `icon` | `build/icon.ico` | 未打包运行时用；打包后图标来自可执行文件。v0.1.0 W01 在这个路径放一个占位图标并提交，正式图标在首次分发之前换掉（[还没有的东西](../../docs/design/README.md#还没有的东西)） |
 | `webPreferences.preload` | `path.join(import.meta.dirname, "../preload/index.cjs")` | 探针里运行过的写法 |
@@ -205,9 +205,9 @@ v0.1 只有一个窗口，关闭它即退出应用。退出的流程由 `before-
 
 标题栏用 `titleBarStyle: "hidden"` 加 `titleBarOverlay`：内容由桌面插件 [`shell`](../../plugins/desktop/shell/README.md) 画，右上角三个按钮是系统原生的，Windows 11 的贴靠布局因此保留。
 
-- 高度是常量 `TITLE_BAR_HEIGHT`，40 像素，与 `shell` 画的标题栏等高。可拖动区域、给原生按钮留出的宽度归 `shell`。
-- 颜色：建窗口时按上次的明暗取 `WINDOW_COLORS`（`color` 用 `background`，`symbolColor` 用 `symbol`）。之后由界面决定：桌面插件 [`theme`](../../plugins/desktop/theme/README.md) 每次解析出新的明暗，经 `ctx.native` 调用 `window.setTitleBarOverlay({ color, symbolColor })`，主进程校验后调用 `BrowserWindow.setTitleBarOverlay({ color, symbolColor, height: 40 })`。
-- 启动视图与启动失败视图期间没有 `shell`：渲染入口自己在窗口顶部留一条 40 像素高的可拖动区域（`-webkit-app-region: drag`），原生按钮照常可用，所以启动失败时窗口仍然可以移动和关闭。
+- 高度是常量 `TITLE_BAR_HEIGHT`，32 像素，与 `shell` 画的标题栏等高。可拖动区域、给原生按钮留出的宽度归 `shell`。
+- 颜色：建窗口时按上次的明暗取 `WINDOW_COLORS`（`color` 用 `background`，`symbolColor` 用 `symbol`）。之后由界面决定：桌面插件 [`theme`](../../plugins/desktop/theme/README.md) 每次解析出新的明暗，经 `ctx.native` 调用 `window.setTitleBarOverlay({ color, symbolColor })`，主进程校验后调用 `BrowserWindow.setTitleBarOverlay({ color, symbolColor, height: 32 })`。
+- 启动视图与启动失败视图期间没有 `shell`：渲染入口自己在窗口顶部留一条 32 像素高的可拖动区域（`-webkit-app-region: drag`），原生按钮照常可用，所以启动失败时窗口仍然可以移动和关闭。
 - 贴靠布局、三个按钮在两种主题下的颜色、显示缩放 150% 时的高度，要在真机上确认，列在 [v0.1.0 的工作项](../../docs/versions/v0.1.0.md)里。
 
 v0.1 不显示菜单栏。主进程仍然用 `Menu.setApplicationMenu` 设置一个应用菜单，只为它的加速键；窗口创建后调用 `setMenuBarVisibility(false)`，`autoHideMenuBar` 保持 `false`，按 `Alt` 也不出现。
@@ -429,7 +429,7 @@ preload 一侧的规则（总的规则在[安全页](../../docs/subsystems/secur
 | `native.window.toggleMaximize()` | `sokami:window:toggle-maximize` | 无参数 | 已最大化时 `unmaximize()`，否则 `maximize()` | 无 |
 | `native.window.close()` | `sokami:window:close` | 无参数 | `window.close()` | 无 |
 | `native.window.isMaximized()` | `sokami:window:is-maximized` | 无参数 | `window.isMaximized()` | 布尔值 |
-| `native.window.setTitleBarOverlay(colors)` | `sokami:window:set-title-bar-overlay` | 一个对象，只有 `color`、`symbolColor` 两个键，值都匹配 `^#[0-9a-fA-F]{6}$` | `window.setTitleBarOverlay({ color, symbolColor, height: 40 })` | 无 |
+| `native.window.setTitleBarOverlay(colors)` | `sokami:window:set-title-bar-overlay` | 一个对象，只有 `color`、`symbolColor` 两个键，值都匹配 `^#[0-9a-fA-F]{6}$` | `window.setTitleBarOverlay({ color, symbolColor, height: 32 })` | 无 |
 | `native.theme.system()` | `sokami:theme:system` | 无参数 | `nativeTheme.shouldUseDarkColors` 为真是 `"dark"`，否则 `"light"` | `"light"` 或 `"dark"` |
 | `native.theme.remember(resolved)` | `sokami:theme:remember` | `"light"` 或 `"dark"` | 写进 `window-state.json` 的 `theme` | 无 |
 | `native.fonts.list()` | `sokami:fonts:list` | 无参数 | 调用 `listSystemFonts` 枚举本机已安装字体族并标注 `cjk`/`monospace` | `readonly SystemFont[]` |

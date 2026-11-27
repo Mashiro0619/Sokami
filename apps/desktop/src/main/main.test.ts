@@ -33,6 +33,7 @@ import {
   switchHomeDirectory,
 } from "./home-migration.ts";
 import { checkArgs, isTrustedSender, registerIpc } from "./ipc.ts";
+import { createNotificationController, type NotificationLike } from "./notifications.ts";
 import { readProfilePatch } from "./profile-patch.ts";
 import { APP_ORIGIN, allowPermission, isOwnOrigin, originOf, resolveAsset, serveAsset } from "./security.ts";
 import { strings, text } from "./strings.ts";
@@ -621,7 +622,7 @@ test("window options carry the security baseline and the two boot arguments", ()
   });
   assert.equal(options.show, false);
   assert.equal(options.backgroundColor, "#171717");
-  assert.deepEqual(options.titleBarOverlay, { color: "#171717", symbolColor: "#fafafa", height: 40 });
+  assert.deepEqual(options.titleBarOverlay, { color: "#171717", symbolColor: "#fafafa", height: 32 });
   assert.deepEqual(options.webPreferences, {
     sandbox: true,
     contextIsolation: true,
@@ -1005,4 +1006,180 @@ test("external-ide builds safe launch args, tokenizes custom templates, and vali
     accepts("sokami:ide:open", { ideId: "vscode", path: "D:\\Project\\Sokami\\README.md", line: 10, col: 2 }),
     false,
   );
+});
+
+test("Stage 3 IPC channels validate schemas, lock save-text-file per window, and write saved content", async () => {
+  assert.equal(accepts("sokami:window:is-focused"), true);
+  assert.equal(accepts("sokami:window:is-focused", true), false);
+  assert.equal(accepts("sokami:window:flash-frame", true), true);
+  assert.equal(accepts("sokami:window:flash-frame", "yes"), false);
+  assert.equal(
+    accepts("sokami:notification:show", { tag: "turn:1", title: "Done", body: "Ready", silent: true }),
+    true,
+  );
+  assert.equal(accepts("sokami:notification:show", { tag: "", title: "Done", body: "" }), false);
+  assert.equal(accepts("sokami:notification:show", { tag: "t", title: "a".repeat(201), body: "" }), false);
+  assert.equal(accepts("sokami:notification:show", { tag: "t", title: "ok", body: "b".repeat(601) }), false);
+  assert.equal(
+    accepts("sokami:dialog:save-text-file", { title: "导出", defaultPath: "chat.md", content: "# hi" }),
+    true,
+  );
+  assert.equal(
+    accepts("sokami:dialog:save-text-file", { title: "导出", defaultPath: "bad\0name.md", content: "# hi" }),
+    false,
+  );
+
+  const outFile = join(scratch(), "exported.md");
+  const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
+  const flashes: boolean[] = [];
+  let shownNotif: unknown = null;
+  let saveDialogOpens = 0;
+  let resolveSave!: (value: { canceled: boolean; filePath: string }) => void;
+
+  const fakeWindow = {
+    isFocused: () => false,
+    flashFrame: (flag: boolean) => {
+      flashes.push(flag);
+    },
+  } as unknown as Electron.BrowserWindow;
+
+  registerIpc({
+    ipcMain: {
+      handle: (channel, listener) => {
+        handlers.set(channel, listener as (event: unknown, ...args: unknown[]) => unknown);
+      },
+    },
+    dialog: {
+      showOpenDialog: async () => ({ canceled: true, filePaths: [] }),
+      showSaveDialog: () => {
+        saveDialogOpens += 1;
+        return new Promise((resolve) => {
+          resolveSave = resolve;
+        });
+      },
+    },
+    shell: {
+      openExternal: async () => {},
+      showItemInFolder: () => {},
+      openPath: async () => "",
+    },
+    nativeTheme: { shouldUseDarkColors: false },
+    notifications: {
+      show: (payload) => {
+        shownNotif = payload;
+        return true;
+      },
+    },
+    log: silentLog,
+    origins: [APP_ORIGIN],
+    windowOf: () => fakeWindow,
+    desktopPatch: {},
+    patchReadable: true,
+    host: {
+      status: () => ({ state: "running" }),
+      restart: async () => {},
+      forceRestart: async () => {},
+      connect: () => {},
+    },
+    rememberTheme: () => {},
+    listFonts: () => [],
+    ide: {
+      detect: () => [],
+      open: async () => {},
+    },
+    paths: {
+      root: "C:\\Users\\u\\.sokami",
+      data: "C:\\Users\\u\\.sokami\\data",
+      logs: "C:\\Users\\u\\.sokami\\logs",
+      source: "default",
+    },
+    storage: {
+      inspectTarget: () => ({ ok: true, target: "D:\\Sokami", state: "empty", recommendedMode: "migrate" }),
+      changeHome: async () => false,
+    },
+  });
+
+  const frame = { processId: 1, routingId: 1, url: "sokami://app/index.html" };
+  const ev = { senderFrame: frame, sender: { mainFrame: frame } };
+
+  assert.equal(handlers.get("sokami:window:is-focused")?.(ev), false);
+  handlers.get("sokami:window:flash-frame")?.(ev, true);
+  assert.deepEqual(flashes, [true]);
+  assert.equal(handlers.get("sokami:notification:show")?.(ev, { tag: "t1", title: "Hi", body: "Body" }), true);
+  assert.deepEqual(shownNotif, { tag: "t1", title: "Hi", body: "Body" });
+
+  const saveHandler = handlers.get("sokami:dialog:save-text-file");
+  const pickFolderHandler = handlers.get("sokami:dialog:pick-folder");
+  assert.ok(saveHandler !== undefined && pickFolderHandler !== undefined);
+  const p1 = saveHandler(ev, { title: "导出", defaultPath: "a.md", content: "# Hello" }) as Promise<string | null>;
+  const p2 = saveHandler(ev, { title: "导出", defaultPath: "b.md", content: "# Second" }) as Promise<string | null>;
+  const folderWhileSaving = await (pickFolderHandler(ev, { title: "选文件夹" }) as Promise<string | null>);
+  assert.equal(saveDialogOpens, 1, "save-text-file shares the per-window modal dialog lock");
+  assert.equal(folderWhileSaving, null);
+
+  resolveSave({ canceled: false, filePath: outFile });
+  assert.equal(await p1, outFile);
+  assert.equal(await p2, outFile);
+  assert.equal(readFileSync(outFile, "utf8"), "# Hello");
+});
+
+test("createNotificationController caps active instances, deduplicates by tag, and clears flashFrame on click", () => {
+  interface FakeNotif extends NotificationLike {
+    readonly title: string;
+    closed: boolean;
+    shown: boolean;
+    emit(event: "click" | "close" | "failed"): void;
+  }
+  const created: FakeNotif[] = [];
+  const clicked: { tag: string; sessionId?: string }[] = [];
+  const winActions: string[] = [];
+
+  const controller = createNotificationController({
+    maxActive: 2,
+    getWindow: () => ({
+      isDestroyed: () => false,
+      isMinimized: () => true,
+      restore: () => void winActions.push("restore"),
+      show: () => void winActions.push("show"),
+      focus: () => void winActions.push("focus"),
+      flashFrame: (flag: boolean) => void winActions.push(`flash:${flag}`),
+    }),
+    onClicked: (event) => clicked.push(event),
+    factory: {
+      isSupported: () => true,
+      create: ({ title }) => {
+        const listeners = new Map<string, () => void>();
+        const notif: FakeNotif = {
+          title,
+          closed: false,
+          shown: false,
+          on: (event, listener) => void listeners.set(event, listener),
+          show: () => {
+            notif.shown = true;
+          },
+          close: () => {
+            notif.closed = true;
+          },
+          emit: (event) => listeners.get(event)?.(),
+        };
+        created.push(notif);
+        return notif;
+      },
+    },
+  });
+
+  assert.equal(controller.show({ tag: "a", title: "A1", body: "1" }), true);
+  assert.equal(controller.show({ tag: "a", title: "A2", body: "2" }), true);
+  assert.equal(created[0]?.closed, true, "same tag replaces and closes previous toast");
+
+  assert.equal(controller.show({ tag: "b", title: "B", body: "3" }), true);
+  assert.equal(controller.show({ tag: "c", title: "C", body: "4", sessionId: "ses_1" }), true);
+  assert.equal(created[1]?.closed, true, "exceeding maxActive evicts and closes oldest toast");
+
+  created[3]?.emit("click");
+  assert.deepEqual(winActions, ["flash:false", "restore", "show", "focus"]);
+  assert.deepEqual(clicked, [{ tag: "c", sessionId: "ses_1" }]);
+
+  controller.dispose();
+  assert.equal(created[2]?.closed, true);
 });

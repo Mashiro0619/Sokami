@@ -24,7 +24,7 @@ import { Details } from "@sokami/ui-desktop/composed/details";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { Ellipsis } from "lucide-react";
-import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { TITLE_MAX_LENGTH } from "../entries.ts";
 import type { Outcome, ShownError } from "../errors.ts";
 import type { ProjectLocation } from "../project-location.ts";
@@ -171,6 +171,8 @@ export interface SessionHeaderProps {
   connected: boolean;
   /** `sessions.delete` is registered. */
   canDelete: boolean;
+  /** Optional workbench-level trailing action controls (`workbench.main.actions`). */
+  actions?: ReactNode;
   t: Translate;
   onSubmitRename(title: string): Promise<Outcome>;
   onDelete(): void;
@@ -256,52 +258,57 @@ export function SessionHeader(props: SessionHeaderProps) {
           </BreadcrumbItem>
         </BreadcrumbList>
       </Breadcrumb>
-      <DropdownMenu onOpenChangeComplete={onMenuClosed}>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <DropdownMenuTrigger
-                render={
-                  <Button
-                    ref={moreButton}
-                    variant="ghost"
-                    size="icon-sm"
-                    className="shrink-0"
-                    aria-label={t("conversation.header.more")}
-                  />
-                }
-              />
-            }
-          >
-            <Ellipsis />
-          </TooltipTrigger>
-          <TooltipContent>{t("conversation.header.more")}</TooltipContent>
-        </Tooltip>
-        <DropdownMenuContent align="end" className="w-auto min-w-44" finalFocus={moreButton}>
-          <DropdownMenuItem
-            disabled={!connected || props.title === null}
-            onClick={() => {
-              chosen.current = () => setEditing(true);
-            }}
-          >
-            {t("conversation.header.rename")}
-          </DropdownMenuItem>
-          {props.canDelete ? (
-            <>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                variant="destructive"
-                disabled={!connected}
-                onClick={() => {
-                  chosen.current = props.onDelete;
-                }}
-              >
-                {t("conversation.header.delete")}
-              </DropdownMenuItem>
-            </>
-          ) : null}
-        </DropdownMenuContent>
-      </DropdownMenu>
+      <div data-slot="main-actions" className="flex h-full shrink-0 items-center gap-1">
+        <DropdownMenu onOpenChangeComplete={onMenuClosed}>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <DropdownMenuTrigger
+                  render={
+                    <Button
+                      ref={moreButton}
+                      variant="ghost"
+                      size="icon-sm"
+                      className="shrink-0 text-muted-foreground hover:text-foreground"
+                      aria-label={t("conversation.header.more")}
+                    />
+                  }
+                />
+              }
+            >
+              <Ellipsis />
+            </TooltipTrigger>
+            <TooltipContent side="bottom" sideOffset={6}>
+              {t("conversation.header.more")}
+            </TooltipContent>
+          </Tooltip>
+          <DropdownMenuContent align="end" className="w-auto min-w-44" finalFocus={moreButton}>
+            <DropdownMenuItem
+              disabled={!connected || props.title === null}
+              onClick={() => {
+                chosen.current = () => setEditing(true);
+              }}
+            >
+              {t("conversation.header.rename")}
+            </DropdownMenuItem>
+            {props.canDelete ? (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  variant="destructive"
+                  disabled={!connected}
+                  onClick={() => {
+                    chosen.current = props.onDelete;
+                  }}
+                >
+                  {t("conversation.header.delete")}
+                </DropdownMenuItem>
+              </>
+            ) : null}
+          </DropdownMenuContent>
+        </DropdownMenu>
+        {props.actions}
+      </div>
     </header>
   );
 }

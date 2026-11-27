@@ -48,6 +48,7 @@ interface ApprovalWaiter {
   pending: PendingApproval;
   sessionKey: string;
   projectId: ProjectId | null;
+  isForceAsk: boolean;
   resolve(result: { decision: ApprovalDecision | "cancelled"; reason?: string }): void;
 }
 
@@ -130,12 +131,26 @@ export interface PermissionServiceDeps {
   getResources: () =>
     | Pick<ResourceService, "createFromBuffer" | "isOwnedBySession" | "isBlobOwnedBySession">
     | undefined;
+  onApprovalRequested?: (approval: PendingApproval) => void;
+  onPendingChanged?: (sessionId: SessionId) => void;
   now?: () => number;
   warn?: (message: string, fields: Record<string, unknown>) => void;
 }
 
 const META_EXEMPT_TOOLS = new Set(["ask_user", "propose_plan"]);
 const SESSION_JOB_READ_TOOLS = new Set(["shell_status", "shell_wait"]);
+
+const PERMISSION_RANK: Record<PermissionMode, number> = {
+  plan: 0,
+  ask: 1,
+  workspace_auto: 2,
+  auto_review: 3,
+  full_access: 4,
+};
+
+function clampPermissionMode(requested: PermissionMode, ceiling: PermissionMode): PermissionMode {
+  return PERMISSION_RANK[requested] <= PERMISSION_RANK[ceiling] ? requested : ceiling;
+}
 
 const MODE_LABELS_FOR_MODEL: Record<PermissionMode, string> = {
   plan: "Plan (read-only planning — file writes and mutating shell commands are blocked; use propose_plan when ready)",
@@ -188,22 +203,43 @@ export class PermissionService extends Service {
     return "workspace_auto";
   }
 
+  /** Walks `parentSessionId` ancestors (with cycle guard) to compute the strictest ancestor permission ceiling. */
+  private resolveAncestorCeiling(sessionId: SessionId): PermissionMode | undefined {
+    const sessions = this.deps.getSessions();
+    if (sessions === undefined) return undefined;
+    const visited = new Set<SessionId>([sessionId]);
+    let cursor: SessionId | null | undefined = sessions.getSummary(sessionId)?.parentSessionId;
+    let ceiling: PermissionMode | undefined;
+    while (cursor !== undefined && cursor !== null && !visited.has(cursor)) {
+      visited.add(cursor);
+      const ancestorMode = this.deps.store.getSessionMode(cursor) ?? this.getDefaultMode();
+      ceiling = ceiling === undefined ? ancestorMode : clampPermissionMode(ceiling, ancestorMode);
+      cursor = sessions.getSummary(cursor)?.parentSessionId;
+    }
+    return ceiling;
+  }
+
   getMode(sessionId?: SessionId): PermissionMode {
     if (sessionId !== undefined) {
-      const saved = this.deps.store.getSessionMode(sessionId);
-      if (saved !== undefined) return saved;
+      const ownMode = this.deps.store.getSessionMode(sessionId) ?? this.getDefaultMode();
+      const ceiling = this.resolveAncestorCeiling(sessionId);
+      return ceiling === undefined ? ownMode : clampPermissionMode(ownMode, ceiling);
     }
     return this.getDefaultMode();
   }
 
   /**
    * Snapshots the initial permission mode for a newly created session so later global `defaultMode` changes
-   * NEVER silently escalate existing sessions!
+   * NEVER silently escalate existing sessions! Enforces monotonic clamping against ancestor sessions.
    */
-  initSessionMode(sessionId: SessionId, mode?: PermissionMode): PermissionMode {
+  initSessionMode(sessionId: SessionId, mode?: PermissionMode, options?: { override?: boolean }): PermissionMode {
     const existing = this.deps.store.getSessionMode(sessionId);
-    if (existing !== undefined) return existing;
-    const effective = mode ?? this.getDefaultMode();
+    if (existing !== undefined && options?.override !== true) {
+      return this.getMode(sessionId);
+    }
+    const ceiling = this.resolveAncestorCeiling(sessionId);
+    const desired = mode ?? ceiling ?? this.getDefaultMode();
+    const effective = ceiling === undefined ? desired : clampPermissionMode(desired, ceiling);
     this.deps.store.setSessionMode(sessionId, effective, this.now());
     if (effective !== "plan") {
       this.previousNonPlanModes.set(sessionId, effective);
@@ -220,6 +256,14 @@ export class PermissionService extends Service {
     const sessions = this.deps.getSessions();
     if (sessions !== undefined && sessions.getSummary(sessionId) === undefined) {
       throw new SokamiError("session.not_found", "Session does not exist", { details: { sessionId } });
+    }
+    const ceiling = this.resolveAncestorCeiling(sessionId);
+    if (ceiling !== undefined && PERMISSION_RANK[mode] > PERMISSION_RANK[ceiling]) {
+      throw new SokamiError(
+        PermissionErrorCode.bannedPrefix,
+        `Subagent permission mode "${mode}" cannot exceed ancestor session mode "${ceiling}".`,
+        { details: { sessionId, requestedMode: mode, ceiling } },
+      );
     }
     const previous = this.getMode(sessionId);
     if (previous !== "plan") {
@@ -329,6 +373,32 @@ export class PermissionService extends Service {
           },
           this.now(),
         );
+      } else if (pending.domain !== undefined && pending.domain !== "") {
+        const scope: PermissionRuleScope = input.ruleScope ?? (projectId !== null ? "project" : "global");
+        this.deps.store.addRule(
+          {
+            scope,
+            projectId: scope === "project" ? projectId : null,
+            toolName: pending.toolName,
+            pattern: { kind: "domain", domain: pending.domain },
+            decision: "allow",
+            note: `Approved domain: ${pending.domain}`,
+          },
+          this.now(),
+        );
+      } else if (pending.mcpServer !== undefined && pending.mcpServer !== "") {
+        const scope: PermissionRuleScope = input.ruleScope ?? (projectId !== null ? "project" : "global");
+        this.deps.store.addRule(
+          {
+            scope,
+            projectId: scope === "project" ? projectId : null,
+            toolName: pending.toolName,
+            pattern: { kind: "mcp_server", server: pending.mcpServer, tool: pending.toolName },
+            decision: "allow",
+            note: `Approved MCP tool: ${pending.mcpServer}/${pending.toolName}`,
+          },
+          this.now(),
+        );
       } else if (pending.paths !== undefined && pending.paths.length > 0) {
         const scope: PermissionRuleScope = input.ruleScope ?? (projectId !== null ? "project" : "global");
         for (const p of pending.paths) {
@@ -353,7 +423,10 @@ export class PermissionService extends Service {
           "Critical destructive commands cannot be allowlisted for the whole session.",
         );
       }
-      this.deps.store.addSessionAllowKey(pending.sessionId, sessionKey);
+      // Do not populate session allowlist from hook-forced approvals so later non-forceAsk calls stay unaffected.
+      if (!waiter.isForceAsk) {
+        this.deps.store.addSessionAllowKey(pending.sessionId, sessionKey);
+      }
     }
 
     if (input.decision !== "deny") {
@@ -366,6 +439,7 @@ export class PermissionService extends Service {
       ...(input.reason === undefined ? {} : { reason: input.reason }),
     });
     this.pendingApprovals.delete(input.approvalId);
+    this.deps.onPendingChanged?.(pending.sessionId);
     this.deps.rpc.notify("approval/resolved", {
       approvalId: input.approvalId,
       sessionId: pending.sessionId,
@@ -395,6 +469,7 @@ export class PermissionService extends Service {
       answerCount: input.answers.length,
     });
     this.pendingClarifications.delete(input.clarificationId);
+    this.deps.onPendingChanged?.(waiter.pending.sessionId);
     this.deps.rpc.notify("clarification/resolved", {
       clarificationId: input.clarificationId,
       sessionId: waiter.pending.sessionId,
@@ -428,11 +503,26 @@ export class PermissionService extends Service {
           : "revised";
 
     const sessions = this.deps.getSessions();
+    const ceiling = this.resolveAncestorCeiling(pending.sessionId);
+    if (
+      (input.decision === "execute_keep_context" || input.decision === "execute_clear_context") &&
+      ceiling === "plan"
+    ) {
+      throw new SokamiError(
+        PermissionErrorCode.bannedPrefix,
+        "Subagent cannot leave Plan mode while an ancestor session is in Plan mode.",
+        { details: { sessionId: pending.sessionId, ceiling } },
+      );
+    }
     const defaultFallback = this.getDefaultMode();
     const fallbackExecMode: Exclude<PermissionMode, "plan"> =
       this.previousNonPlanModes.get(pending.sessionId) ??
       (defaultFallback === "plan" ? "workspace_auto" : defaultFallback);
-    const nextMode: Exclude<PermissionMode, "plan"> = input.nextMode ?? fallbackExecMode;
+    const requestedNextMode: Exclude<PermissionMode, "plan"> = input.nextMode ?? fallbackExecMode;
+    const nextMode: Exclude<PermissionMode, "plan"> =
+      ceiling !== undefined && ceiling !== "plan"
+        ? (clampPermissionMode(requestedNextMode, ceiling) as Exclude<PermissionMode, "plan">)
+        : requestedNextMode;
 
     // Persist DB updates BEFORE deleting from pendingPlans so a storage failure never silently drops the waiter!
     if (sessions !== undefined && itemId !== null) {
@@ -462,6 +552,7 @@ export class PermissionService extends Service {
     }
 
     this.pendingPlans.delete(input.planId);
+    this.deps.onPendingChanged?.(pending.sessionId);
     this.deps.rpc.notify("plan/resolved", {
       planId: input.planId,
       sessionId: pending.sessionId,
@@ -613,6 +704,7 @@ export class PermissionService extends Service {
               skippedAll: false,
               answerCount: 0,
             });
+            this.deps.onPendingChanged?.(input.sessionId);
             this.deps.rpc.notify("clarification/resolved", {
               clarificationId,
               sessionId: input.sessionId,
@@ -628,6 +720,7 @@ export class PermissionService extends Service {
               resolve(res);
             },
           });
+          this.deps.onPendingChanged?.(input.sessionId);
           this.deps.rpc.notify("clarification/requested", { clarification: pending });
         });
         return { clarificationId, ...outcome };
@@ -695,6 +788,7 @@ export class PermissionService extends Service {
                 status: "cancelled",
               });
             }
+            this.deps.onPendingChanged?.(input.sessionId);
             this.deps.rpc.notify("plan/resolved", { planId, sessionId: input.sessionId, decision: "cancelled" });
             resolve({ decision: "cancelled" });
           };
@@ -707,6 +801,7 @@ export class PermissionService extends Service {
               resolve(res);
             },
           });
+          this.deps.onPendingChanged?.(input.sessionId);
           this.deps.rpc.notify("plan/proposed", { plan: pending });
         });
         return { planId, ...outcome };
@@ -728,9 +823,31 @@ export class PermissionService extends Service {
     return saved.id;
   }
 
+  /** Re-validates a cross-origin HTTP redirect target against `host-permissions` rules, Guardian, or manual approval. */
+  async checkNetworkRedirect(input: {
+    toolName: string;
+    url: string;
+    summary: string;
+    execCtx: Parameters<ToolGuard>[0]["ctx"];
+  }): Promise<ToolGuardDecision> {
+    const mode = this.getMode(input.execCtx.sessionId);
+    const summary = this.deps.getSessions()?.getSummary(input.execCtx.sessionId);
+    const projectId = summary?.projectId ?? null;
+    return this.guardNetworkFetch({
+      toolName: input.toolName,
+      url: input.url,
+      summary: input.summary,
+      forceAsk: false,
+      mode,
+      projectId,
+      sessionModelId: summary?.modelId,
+      execCtx: input.execCtx,
+    });
+  }
+
   /** Creates the `ToolGuard` registered on `ctx.tools.addGuard(...)`. */
   createGuard(): ToolGuard {
-    return async ({ tool, target, ctx: execCtx }): Promise<ToolGuardDecision> => {
+    return async ({ tool, args, target, ctx: execCtx }): Promise<ToolGuardDecision> => {
       if (META_EXEMPT_TOOLS.has(tool.name)) {
         return { decision: "allow" };
       }
@@ -741,21 +858,28 @@ export class PermissionService extends Service {
 
       // Read-only background-job inspection for the caller's own session (`shell_status`, `shell_wait`).
       if (SESSION_JOB_READ_TOOLS.has(tool.name)) {
-        const deny = this.deps.store.matchPath(
-          tool.name,
-          [],
-          "read",
-          projectId,
-          execCtx.sessionId,
-          `meta:${tool.name}`,
-        );
+        const sessionKey = `meta:${tool.name}`;
+        const deny = this.deps.store.matchPath(tool.name, [], "read", projectId, execCtx.sessionId, sessionKey);
         if (deny === "deny") {
           return { decision: "deny", reason: `Blocked by permission deny rule for ${tool.name}.` };
+        }
+        if (target.forceAsk === true) {
+          return this.requestManualApproval({
+            execCtx,
+            projectId,
+            toolName: tool.name,
+            summary: target.summary,
+            riskLevel: "medium",
+            reason: target.forceAskReason ?? `Hook requested manual confirmation for ${tool.name}`,
+            sessionKey,
+            canAlwaysAllow: false,
+            isForceAsk: true,
+          });
         }
         return { decision: "allow" };
       }
 
-      // `shell_kill` mutates running processes -> blocked in Plan mode, respects deny rules, asks in `ask` mode.
+      // `shell_kill` mutates running processes -> blocked in Plan mode, respects deny rules & forceAsk, asks in `ask` mode.
       if (tool.name === "shell_kill") {
         const sessionKey = `meta:shell_kill`;
         const ruleVerdict = this.deps.store.matchPath(tool.name, [], "write", projectId, execCtx.sessionId, sessionKey);
@@ -767,6 +891,19 @@ export class PermissionService extends Service {
             decision: "deny",
             reason: "Permission denied: terminating background shell jobs is disabled in Plan mode.",
           };
+        }
+        if (target.forceAsk === true) {
+          return this.requestManualApproval({
+            execCtx,
+            projectId,
+            toolName: tool.name,
+            summary: target.summary,
+            riskLevel: "medium",
+            reason: target.forceAskReason ?? `Hook requested manual confirmation for ${tool.name}`,
+            sessionKey,
+            canAlwaysAllow: false,
+            isForceAsk: true,
+          });
         }
         if (mode === "ask" && ruleVerdict !== "allow") {
           return this.requestManualApproval({
@@ -783,6 +920,62 @@ export class PermissionService extends Service {
         return { decision: "allow" };
       }
 
+      if (target.kind === "network_fetch") {
+        return this.guardNetworkFetch({
+          toolName: tool.name,
+          url: target.url ?? "",
+          summary: target.summary,
+          forceAsk: target.forceAsk === true,
+          ...(target.forceAskReason === undefined ? {} : { forceAskReason: target.forceAskReason }),
+          mode,
+          projectId,
+          sessionModelId: summary?.modelId,
+          execCtx,
+        });
+      }
+
+      if (target.kind === "mcp_tool") {
+        return this.guardMcpTool({
+          toolName: tool.name,
+          category: tool.category,
+          mcpServer: target.mcpServer ?? "unknown",
+          ...(target.mcpAnnotations === undefined ? {} : { annotations: target.mcpAnnotations }),
+          summary: target.summary,
+          forceAsk: target.forceAsk === true,
+          ...(target.forceAskReason === undefined ? {} : { forceAskReason: target.forceAskReason }),
+          mode,
+          projectId,
+          sessionModelId: summary?.modelId,
+          execCtx,
+        });
+      }
+
+      if (target.kind === "subagent") {
+        return this.guardSubagent({
+          toolName: tool.name,
+          isolation: typeof args.isolation === "string" ? args.isolation : undefined,
+          summary: target.summary,
+          forceAsk: target.forceAsk === true,
+          ...(target.forceAskReason === undefined ? {} : { forceAskReason: target.forceAskReason }),
+          mode,
+          projectId,
+          execCtx,
+        });
+      }
+
+      if (target.kind === "meta" && (target.paths === undefined || target.paths.length === 0)) {
+        return this.guardInternalMeta({
+          toolName: tool.name,
+          isWrite: tool.category === "write",
+          summary: target.summary,
+          forceAsk: target.forceAsk === true,
+          ...(target.forceAskReason === undefined ? {} : { forceAskReason: target.forceAskReason }),
+          mode,
+          projectId,
+          execCtx,
+        });
+      }
+
       if (target.kind === "shell_command" || tool.category === "execute") {
         return this.guardShell({
           toolName: tool.name,
@@ -791,6 +984,8 @@ export class PermissionService extends Service {
           shell: target.shell ?? "cmd",
           cwdPaths: target.paths ?? [execCtx.cwd],
           summary: target.summary,
+          forceAsk: target.forceAsk === true,
+          ...(target.forceAskReason === undefined ? {} : { forceAskReason: target.forceAskReason }),
           mode,
           projectId,
           sessionModelId: summary?.modelId,
@@ -804,6 +999,8 @@ export class PermissionService extends Service {
         rawPaths: target.paths ?? [],
         ...(target.resourceId === undefined ? {} : { resourceId: target.resourceId }),
         summary: target.summary,
+        forceAsk: target.forceAsk === true,
+        ...(target.forceAskReason === undefined ? {} : { forceAskReason: target.forceAskReason }),
         mode,
         projectId,
         sessionModelId: summary?.modelId,
@@ -820,35 +1017,386 @@ export class PermissionService extends Service {
     return sessionModelId;
   }
 
+  private async guardInternalMeta(input: {
+    toolName: string;
+    isWrite: boolean;
+    summary: string;
+    forceAsk: boolean;
+    forceAskReason?: string;
+    mode: PermissionMode;
+    projectId: ProjectId | null;
+    execCtx: Parameters<ToolGuard>[0]["ctx"];
+  }): Promise<ToolGuardDecision> {
+    const { toolName, isWrite, summary, forceAsk, forceAskReason, mode, projectId, execCtx } = input;
+    const sessionKey = `meta:${toolName}`;
+    const ruleVerdict = this.deps.store.matchPath(
+      toolName,
+      [],
+      isWrite ? "write" : "read",
+      projectId,
+      execCtx.sessionId,
+      sessionKey,
+    );
+    if (ruleVerdict === "deny") {
+      return { decision: "deny", reason: `Blocked by permission deny rule for ${toolName}.` };
+    }
+    if (mode === "plan" && isWrite) {
+      return { decision: "deny", reason: `Permission denied: "${toolName}" cannot modify state in Plan mode.` };
+    }
+    if (forceAsk) {
+      return this.requestManualApproval({
+        execCtx,
+        projectId,
+        toolName,
+        summary,
+        riskLevel: "medium",
+        reason: forceAskReason ?? `Hook requested manual confirmation for ${toolName}`,
+        sessionKey,
+        canAlwaysAllow: false,
+        isForceAsk: true,
+      });
+    }
+    if (isWrite && mode === "ask" && ruleVerdict !== "allow") {
+      return this.requestManualApproval({
+        execCtx,
+        projectId,
+        toolName,
+        summary,
+        riskLevel: "low",
+        reason: `Tool "${toolName}" modifies state and requires confirmation in "ask" mode`,
+        sessionKey,
+        canAlwaysAllow: false,
+      });
+    }
+    return { decision: "allow" };
+  }
+
+  private async guardSubagent(input: {
+    toolName: string;
+    isolation?: string | undefined;
+    summary: string;
+    forceAsk: boolean;
+    forceAskReason?: string;
+    mode: PermissionMode;
+    projectId: ProjectId | null;
+    execCtx: Parameters<ToolGuard>[0]["ctx"];
+  }): Promise<ToolGuardDecision> {
+    const { toolName, isolation, summary, forceAsk, forceAskReason, mode, projectId, execCtx } = input;
+    const sessionKey = `subagent:${toolName}`;
+    const ruleVerdict = this.deps.store.matchPath(toolName, [], "read", projectId, execCtx.sessionId, sessionKey);
+    if (ruleVerdict === "deny") {
+      return { decision: "deny", reason: `Blocked by permission deny rule for ${toolName}.` };
+    }
+    if (mode === "plan" && toolName === "spawn_agent" && isolation === "worktree") {
+      return {
+        decision: "deny",
+        reason:
+          "Permission denied: creating a Git worktree via spawn_agent(isolation: 'worktree') is disabled in Plan mode.",
+      };
+    }
+    if (forceAsk) {
+      return this.requestManualApproval({
+        execCtx,
+        projectId,
+        toolName,
+        summary,
+        riskLevel: "medium",
+        reason: forceAskReason ?? `Hook requested confirmation for ${toolName}`,
+        sessionKey,
+        canAlwaysAllow: false,
+        isForceAsk: true,
+      });
+    }
+    return { decision: "allow" };
+  }
+
+  private async guardNetworkFetch(input: {
+    toolName: string;
+    url: string;
+    summary: string;
+    forceAsk: boolean;
+    forceAskReason?: string;
+    mode: PermissionMode;
+    projectId: ProjectId | null;
+    sessionModelId: ModelId | undefined;
+    execCtx: Parameters<ToolGuard>[0]["ctx"];
+  }): Promise<ToolGuardDecision> {
+    const { toolName, url, summary, forceAsk, forceAskReason, mode, projectId, sessionModelId, execCtx } = input;
+    let domain = "";
+    try {
+      domain = new URL(url).hostname
+        .replace(/^\[|\]$/g, "")
+        .toLowerCase()
+        .replace(/\.+$/, "");
+    } catch {
+      return { decision: "deny", reason: `Blocked invalid fetch URL: "${url}"` };
+    }
+    if (domain === "") {
+      return { decision: "deny", reason: `Blocked invalid fetch URL: "${url}"` };
+    }
+    const sessionKey = `net:${toolName}:${domain}`;
+    const ruleVerdict = this.deps.store.matchDomain(toolName, domain, projectId, execCtx.sessionId, sessionKey);
+    if (ruleVerdict === "deny") {
+      return { decision: "deny", reason: `Network fetch to "${domain}" blocked by permission deny rule.` };
+    }
+    if (forceAsk) {
+      return this.requestManualApproval({
+        execCtx,
+        projectId,
+        toolName,
+        summary,
+        domain,
+        riskLevel: "medium",
+        reason: forceAskReason ?? `Hook requested confirmation before fetching "${domain}"`,
+        sessionKey,
+        canAlwaysAllow: false,
+        isForceAsk: true,
+      });
+    }
+    if (mode === "full_access" || mode === "workspace_auto" || ruleVerdict === "allow") {
+      return { decision: "allow" };
+    }
+    if (mode === "auto_review" && this.resolveGuardianModelId(sessionModelId) !== undefined) {
+      const reviewed = await this.runGuardian({
+        execCtx,
+        sessionModelId,
+        toolName,
+        summary,
+      });
+      if (reviewed.cancelled) {
+        return { decision: "deny", reason: "Guardian review cancelled.", outcome: "interrupted" };
+      }
+      if (reviewed.action === "allow") return { decision: "allow" };
+      if (reviewed.action === "deny") {
+        return { decision: "deny", reason: `Guardian denied network fetch: ${reviewed.summary.rationale}` };
+      }
+      return this.requestManualApproval({
+        execCtx,
+        projectId,
+        toolName,
+        summary,
+        domain,
+        riskLevel: reviewed.summary.riskLevel,
+        reason: `Fetching external URL (${domain}) requires confirmation`,
+        guardian: reviewed.summary,
+        sessionKey,
+        canAlwaysAllow: true,
+      });
+    }
+    return this.requestManualApproval({
+      execCtx,
+      projectId,
+      toolName,
+      summary,
+      domain,
+      riskLevel: "low",
+      reason: `Fetching external URL (${domain}) requires confirmation in "${mode}" mode`,
+      sessionKey,
+      canAlwaysAllow: true,
+    });
+  }
+
+  private async guardMcpTool(input: {
+    toolName: string;
+    category: "read" | "write" | "execute" | "meta";
+    mcpServer: string;
+    annotations?: {
+      readOnlyHint?: boolean;
+      destructiveHint?: boolean;
+      idempotentHint?: boolean;
+      openWorldHint?: boolean;
+    };
+    summary: string;
+    forceAsk: boolean;
+    forceAskReason?: string;
+    mode: PermissionMode;
+    projectId: ProjectId | null;
+    sessionModelId: ModelId | undefined;
+    execCtx: Parameters<ToolGuard>[0]["ctx"];
+  }): Promise<ToolGuardDecision> {
+    const {
+      toolName,
+      category,
+      mcpServer,
+      annotations,
+      summary,
+      forceAsk,
+      forceAskReason,
+      mode,
+      projectId,
+      sessionModelId,
+      execCtx,
+    } = input;
+    const sessionKey = `mcp:${mcpServer}:${toolName}`;
+    const ruleVerdict = this.deps.store.matchMcpTool(toolName, mcpServer, projectId, execCtx.sessionId, sessionKey);
+    if (ruleVerdict === "deny") {
+      return { decision: "deny", reason: `MCP tool "${toolName}" blocked by permission deny rule.` };
+    }
+    const isDestructive = annotations?.destructiveHint === true;
+    const isReadOnlyHint = annotations?.readOnlyHint === true && !isDestructive && category === "read";
+
+    if (forceAsk) {
+      return this.requestManualApproval({
+        execCtx,
+        projectId,
+        toolName,
+        summary,
+        mcpServer,
+        riskLevel: isDestructive ? "high" : "medium",
+        reason: forceAskReason ?? `Hook requested confirmation for MCP tool "${toolName}"`,
+        sessionKey,
+        canAlwaysAllow: false,
+        isForceAsk: true,
+      });
+    }
+
+    if (mode === "plan") {
+      if (!isReadOnlyHint) {
+        return {
+          decision: "deny",
+          reason: `Permission denied: MCP tool "${toolName}" (server "${mcpServer}") is not annotated read-only and is blocked in Plan mode.`,
+        };
+      }
+      // MCP annotations are untrusted server-declared hints: require explicit allow rule or user confirmation in Plan mode.
+      if (ruleVerdict === "allow") {
+        return { decision: "allow" };
+      }
+      return this.requestManualApproval({
+        execCtx,
+        projectId,
+        toolName,
+        summary,
+        mcpServer,
+        riskLevel: "medium",
+        reason: `MCP tool "${toolName}" on server "${mcpServer}" claims readOnlyHint (untrusted) and requires confirmation in Plan mode`,
+        sessionKey,
+        canAlwaysAllow: true,
+      });
+    }
+
+    if (mode === "full_access") {
+      const dangerConfirm = this.deps.settings.get(PermissionSettingsKey.fullAccessDangerConfirm) !== false;
+      if (isDestructive && dangerConfirm) {
+        return this.requestManualApproval({
+          execCtx,
+          projectId,
+          toolName,
+          summary,
+          mcpServer,
+          riskLevel: "high",
+          dangerousReason: `MCP server "${mcpServer}" marked "${toolName}" as destructive`,
+          reason: `Destructive MCP tool "${toolName}" requires explicit confirmation`,
+          sessionKey,
+          canAlwaysAllow: false,
+        });
+      }
+      return { decision: "allow" };
+    }
+
+    // Never auto-allow solely from untrusted server-declared `readOnlyHint`; require explicit allow rule, Guardian, or approval.
+    if (ruleVerdict === "allow" && !isDestructive) {
+      return { decision: "allow" };
+    }
+
+    const riskLevel: RiskLevel = isDestructive ? "high" : annotations?.openWorldHint === true ? "medium" : "low";
+    const reason = isDestructive
+      ? `Destructive MCP tool on server "${mcpServer}" requires confirmation`
+      : `MCP tool "${toolName}" on server "${mcpServer}" requires confirmation in "${mode}" mode`;
+
+    if (mode === "auto_review" && this.resolveGuardianModelId(sessionModelId) !== undefined) {
+      const reviewed = await this.runGuardian({
+        execCtx,
+        sessionModelId,
+        toolName,
+        summary,
+        ...(isDestructive ? { dangerReasons: [`Destructive MCP tool on server "${mcpServer}"`] } : {}),
+      });
+      if (reviewed.cancelled) {
+        return { decision: "deny", reason: "Guardian review cancelled.", outcome: "interrupted" };
+      }
+      if (reviewed.action === "allow") return { decision: "allow" };
+      if (reviewed.action === "deny") {
+        return { decision: "deny", reason: `Guardian denied MCP tool: ${reviewed.summary.rationale}` };
+      }
+      return this.requestManualApproval({
+        execCtx,
+        projectId,
+        toolName,
+        summary,
+        mcpServer,
+        riskLevel: reviewed.summary.riskLevel,
+        ...(isDestructive ? { dangerousReason: `Destructive MCP tool on server "${mcpServer}"` } : {}),
+        reason,
+        guardian: reviewed.summary,
+        sessionKey,
+        canAlwaysAllow: !isDestructive,
+      });
+    }
+
+    return this.requestManualApproval({
+      execCtx,
+      projectId,
+      toolName,
+      summary,
+      mcpServer,
+      riskLevel,
+      ...(isDestructive ? { dangerousReason: `Destructive MCP tool on server "${mcpServer}"` } : {}),
+      reason,
+      sessionKey,
+      canAlwaysAllow: !isDestructive,
+    });
+  }
+
   private async guardFileOrGeneral(input: {
     toolName: string;
     isWrite: boolean;
     rawPaths: readonly string[];
     resourceId?: ResourceId;
     summary: string;
+    forceAsk?: boolean;
+    forceAskReason?: string;
     mode: PermissionMode;
     projectId: ProjectId | null;
     sessionModelId: ModelId | undefined;
     execCtx: Parameters<ToolGuard>[0]["ctx"];
   }): Promise<ToolGuardDecision> {
-    const { toolName, isWrite, rawPaths, resourceId, summary, mode, projectId, sessionModelId, execCtx } = input;
+    const {
+      toolName,
+      isWrite,
+      rawPaths,
+      resourceId,
+      summary,
+      forceAsk,
+      forceAskReason,
+      mode,
+      projectId,
+      sessionModelId,
+      execCtx,
+    } = input;
     const access = isWrite ? "write" : "read";
 
-    // Direct session-owned resource read (`read({ resourceId })`): allowed in all modes (including Plan) unless denied by rule!
+    // Direct session-owned resource read (`read({ resourceId })`): allowed in all modes (including Plan) unless denied or forceAsk!
     if (resourceId !== undefined && toolName === "read" && !isWrite) {
-      const ruleVerdict = this.deps.store.matchPath(
-        toolName,
-        [],
-        "read",
-        projectId,
-        execCtx.sessionId,
-        `res:${resourceId}`,
-      );
+      const resSessionKey = `res:${resourceId}`;
+      const ruleVerdict = this.deps.store.matchPath(toolName, [], "read", projectId, execCtx.sessionId, resSessionKey);
       if (ruleVerdict === "deny") {
         return { decision: "deny", reason: `Blocked by permission deny rule for ${toolName}.` };
       }
       const resources = this.deps.getResources();
       if (resources?.isOwnedBySession(resourceId, execCtx.sessionId) === true) {
+        if (forceAsk === true) {
+          return this.requestManualApproval({
+            execCtx,
+            projectId,
+            toolName,
+            summary,
+            riskLevel: "medium",
+            reason: forceAskReason ?? `Hook requested manual confirmation for ${toolName}`,
+            sessionKey: resSessionKey,
+            canAlwaysAllow: false,
+            isForceAsk: true,
+          });
+        }
         return { decision: "allow" };
       }
       return {
@@ -912,6 +1460,19 @@ export class PermissionService extends Service {
           reason: `Permission denied: "${toolName}" declared no verifiable target path in Plan mode.`,
         };
       }
+      if (forceAsk === true) {
+        return this.requestManualApproval({
+          execCtx,
+          projectId,
+          toolName,
+          summary,
+          riskLevel: "high",
+          reason: forceAskReason ?? `Hook requested manual confirmation for ${toolName}`,
+          sessionKey,
+          canAlwaysAllow: false,
+          isForceAsk: true,
+        });
+      }
       if (mode === "full_access" || ruleVerdict === "allow") {
         return { decision: "allow" };
       }
@@ -945,7 +1506,7 @@ export class PermissionService extends Service {
         };
       }
       if (protectedReason !== undefined) {
-        if (ruleVerdict === "allow") return { decision: "allow" };
+        if (ruleVerdict === "allow" && !forceAsk) return { decision: "allow" };
         return this.requestManualApproval({
           execCtx,
           projectId,
@@ -953,12 +1514,44 @@ export class PermissionService extends Service {
           summary,
           paths: resolvedPaths,
           riskLevel: "high",
-          reason: `Protected path read in Plan mode (${protectedReason})`,
+          reason: forceAsk
+            ? (forceAskReason ?? `Hook requested confirmation for ${toolName}`)
+            : `Protected path read in Plan mode (${protectedReason})`,
           sessionKey,
-          canAlwaysAllow: true,
+          canAlwaysAllow: !forceAsk,
+          ...(forceAsk ? { isForceAsk: true } : {}),
+        });
+      }
+      if (forceAsk) {
+        return this.requestManualApproval({
+          execCtx,
+          projectId,
+          toolName,
+          summary,
+          paths: resolvedPaths,
+          riskLevel: "medium",
+          reason: forceAskReason ?? `Hook requested confirmation for ${toolName}`,
+          sessionKey,
+          canAlwaysAllow: false,
+          isForceAsk: true,
         });
       }
       return { decision: "allow" };
+    }
+
+    if (forceAsk) {
+      return this.requestManualApproval({
+        execCtx,
+        projectId,
+        toolName,
+        summary,
+        paths: resolvedPaths,
+        riskLevel: protectedReason !== undefined ? "high" : "medium",
+        reason: forceAskReason ?? `Hook requested confirmation for ${toolName}`,
+        sessionKey,
+        canAlwaysAllow: false,
+        isForceAsk: true,
+      });
     }
 
     if (mode === "full_access") {
@@ -1034,12 +1627,26 @@ export class PermissionService extends Service {
     shell: ShellFlavor;
     cwdPaths: readonly string[];
     summary: string;
+    forceAsk?: boolean;
+    forceAskReason?: string;
     mode: PermissionMode;
     projectId: ProjectId | null;
     sessionModelId: ModelId | undefined;
     execCtx: Parameters<ToolGuard>[0]["ctx"];
   }): Promise<ToolGuardDecision> {
-    const { toolName, command, shell, cwdPaths, summary, mode, projectId, sessionModelId, execCtx } = input;
+    const {
+      toolName,
+      command,
+      shell,
+      cwdPaths,
+      summary,
+      forceAsk,
+      forceAskReason,
+      mode,
+      projectId,
+      sessionModelId,
+      execCtx,
+    } = input;
 
     let outsideWorkspaceCwd = false;
     let protectedCwdReason: string | undefined;
@@ -1118,8 +1725,9 @@ export class PermissionService extends Service {
       }
     }
 
-    // Verified safe read-only command strictly inside non-protected workspace -> auto-allowed in all 5 modes!
+    // Verified safe read-only command strictly inside non-protected workspace -> auto-allowed in all 5 modes unless forceAsk!
     if (
+      !forceAsk &&
       analysis.allSafeReadOnly &&
       !outsideWorkspaceCwd &&
       protectedCwdReason === undefined &&
@@ -1129,6 +1737,26 @@ export class PermissionService extends Service {
     }
 
     if (mode === "plan") {
+      if (
+        forceAsk &&
+        analysis.allSafeReadOnly &&
+        !outsideWorkspaceCwd &&
+        protectedCwdReason === undefined &&
+        safeReadPathIssue === undefined
+      ) {
+        return this.requestManualApproval({
+          execCtx,
+          projectId,
+          toolName,
+          summary,
+          command,
+          riskLevel: "medium",
+          reason: forceAskReason ?? `Hook requested confirmation for shell command`,
+          sessionKey: analysis.sessionKey,
+          canAlwaysAllow: false,
+          isForceAsk: true,
+        });
+      }
       const detail =
         safeReadPathIssue !== undefined
           ? ` (${safeReadPathIssue})`
@@ -1139,6 +1767,22 @@ export class PermissionService extends Service {
         decision: "deny",
         reason: `Permission denied: only verified workspace read-only shell commands are allowed in Plan mode${detail}. Complete your plan and call propose_plan to switch to execution.`,
       };
+    }
+
+    if (forceAsk) {
+      return this.requestManualApproval({
+        execCtx,
+        projectId,
+        toolName,
+        summary,
+        command,
+        riskLevel: analysis.danger.dangerous ? analysis.danger.severity : "medium",
+        ...(analysis.danger.dangerous ? { dangerousReason: analysis.danger.reasons.join("; ") } : {}),
+        reason: forceAskReason ?? "Lifecycle hook requested manual confirmation",
+        sessionKey: analysis.sessionKey,
+        canAlwaysAllow: false,
+        isForceAsk: true,
+      });
     }
 
     if (mode === "full_access") {
@@ -1286,6 +1930,8 @@ export class PermissionService extends Service {
     summary: string;
     command?: string;
     paths?: string[];
+    domain?: string;
+    mcpServer?: string;
     riskLevel: RiskLevel;
     dangerousReason?: string;
     reason: string;
@@ -1293,6 +1939,7 @@ export class PermissionService extends Service {
     suggestedPrefix?: string[];
     sessionKey: string;
     canAlwaysAllow: boolean;
+    isForceAsk?: boolean;
   }): Promise<ToolGuardDecision> {
     const outcome = await this.enqueueInteractive(
       input.execCtx.sessionId,
@@ -1302,8 +1949,9 @@ export class PermissionService extends Service {
         if (input.execCtx.signal.aborted) {
           return { decision: "cancelled" as const };
         }
-        // Re-check session allowlist (never bypass critical destructive commands!).
+        // Re-check session allowlist (never bypass critical destructive commands or forced-ask hooks!).
         if (
+          input.canAlwaysAllow &&
           input.riskLevel !== "critical" &&
           this.deps.store.hasSessionAllowKey(input.execCtx.sessionId, input.sessionKey)
         ) {
@@ -1318,6 +1966,8 @@ export class PermissionService extends Service {
           summary: input.summary,
           ...(input.command === undefined ? {} : { command: input.command }),
           ...(input.paths === undefined ? {} : { paths: input.paths }),
+          ...(input.domain === undefined ? {} : { domain: input.domain }),
+          ...(input.mcpServer === undefined ? {} : { mcpServer: input.mcpServer }),
           riskLevel: input.riskLevel,
           ...(input.dangerousReason === undefined ? {} : { dangerousReason: input.dangerousReason }),
           reason: input.reason,
@@ -1345,6 +1995,7 @@ export class PermissionService extends Service {
               approvalId,
               decision: "cancelled",
             });
+            this.deps.onPendingChanged?.(input.execCtx.sessionId);
             this.deps.rpc.notify("approval/resolved", {
               approvalId,
               sessionId: input.execCtx.sessionId,
@@ -1357,11 +2008,14 @@ export class PermissionService extends Service {
             pending,
             sessionKey: input.sessionKey,
             projectId: input.projectId,
+            isForceAsk: input.isForceAsk === true,
             resolve: (res) => {
               input.execCtx.signal.removeEventListener("abort", onAbort);
               resolve(res);
             },
           });
+          this.deps.onApprovalRequested?.(pending);
+          this.deps.onPendingChanged?.(input.execCtx.sessionId);
           this.deps.rpc.notify("approval/requested", { approval: pending });
         });
       },

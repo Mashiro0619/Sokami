@@ -312,6 +312,64 @@ test("whether a turn runs and whether the content is there are read from the cur
   assert.equal(contentReady({ kind: "new", projectId: null }, newState()), true);
 });
 
+test("dual-pane flow resolves inactive pane view and targets send/enqueue/stop explicitly", async () => {
+  const sesPrimary: SessionId = newId("ses");
+  const sesSecondary: SessionId = newId("ses");
+  const targetPrimary: Target = { kind: "session", sessionId: sesPrimary };
+  const targetSecondary: Target = { kind: "session", sessionId: sesSecondary };
+  const liveTurn = turn("running");
+  const primaryState = sessionState(sesPrimary, [liveTurn]);
+  const secondaryState = sessionState(sesSecondary, []);
+  const pending: Pending[] = [];
+  const store = createComposerViewStore();
+  const request = (method: string, params: unknown): Promise<never> =>
+    new Promise((resolve, reject) => {
+      pending.push({ method, params, resolve: resolve as (value: unknown) => void, reject });
+    });
+  const drafts = createDrafts({
+    request,
+    store,
+    setTimeout: (cb, ms) => setTimeout(cb, ms),
+    clearTimeout: (timer) => clearTimeout(timer),
+    logWarn: () => {},
+  });
+  const flow = createComposerFlow({
+    request,
+    store,
+    drafts,
+    // Secondary is active, primary is INACTIVE!
+    current: () => secondaryState,
+    panes: () => ({
+      primary: { target: targetPrimary, view: primaryState.view },
+      secondary: { target: targetSecondary, view: secondaryState.view },
+      activePane: "secondary",
+    }),
+    open: () => {},
+    connected: () => true,
+    inWorkbench: () => true,
+    modelsStatus: () => "ready",
+    selectionFor: () => OK,
+    defaultSelection: () => ({ modelId: MODEL_ID, reasoning: "off" }),
+  });
+
+  // Inactive primary pane still shows "stop" while its turn is running and can be stopped directly.
+  assert.equal(flow.stateOf(targetPrimary).kind, "stop");
+  const stopping = flow.stop(targetPrimary);
+  assert.equal(pending[0]?.method, "turn/interrupt");
+  assert.deepEqual(pending[0]?.params, { sessionId: sesPrimary, turnId: liveTurn.id });
+  pending.shift()?.resolve({});
+  await stopping;
+
+  // Inactive primary pane can also enqueue while running without stealing activePane.
+  store.actions.ensure(targetPrimary);
+  store.actions.setText(placeKey(targetPrimary), "steer primary");
+  const enq = flow.enqueue("steer", targetPrimary);
+  assert.equal(pending[0]?.method, "turn/enqueue");
+  assert.deepEqual(pending[0]?.params, { sessionId: sesPrimary, text: "steer primary", mode: "steer" });
+  pending.shift()?.resolve({});
+  await enq;
+});
+
 test("the wording of failed sends and stops", () => {
   assert.deepEqual(sendError(failure("turn.already_running")), {
     message: "composer.error.alreadyRunning",

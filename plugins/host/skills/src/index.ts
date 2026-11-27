@@ -1,0 +1,378 @@
+// Host plugin `skills`: Sokami-managed SKILL.md discovery, read-only external discovery + explicit import, `skill` tool, catalog injection & `/` invocation.
+
+import type { Context } from "@deepseek-ai/cordis";
+import { isId, type ParamsOf, type ProjectId } from "@sokami/contracts";
+import type {} from "@sokami/host-platform";
+import type { ProjectService } from "@sokami/host-projects";
+import type { RpcService } from "@sokami/host-rpc";
+import type {} from "@sokami/host-sessions";
+import type { SettingsService } from "@sokami/host-settings";
+import type {} from "@sokami/host-tools";
+import { z } from "zod";
+import {
+  type ExternalSkillCandidate,
+  type ExternalSkillImportStatus,
+  type ExternalSkillOrigin,
+  type ExternalSkillRootInfo,
+  type ProjectSkillsTrustInfo,
+  type SkillDetail,
+  type SkillDiagnostic,
+  SkillErrorCode,
+  type SkillRootInfo,
+  SkillSettingsKey,
+  type SkillSourceKind,
+  type SkillSummary,
+} from "./protocol.ts";
+import { SkillsService } from "./service.ts";
+
+export {
+  buildExternalSkillRoots,
+  buildSkillRoots,
+  computeProjectSkillsDigest,
+  computeSkillContentHash,
+  discoverExternalSkills,
+  discoverSkills,
+  importExternalSkillDir,
+  listSkillCompanionFiles,
+  loadSkillDetail,
+  readSkillCompanionFile,
+  removeManagedSkillDir,
+} from "./discovery.ts";
+export { parseSkillDocument, repairFrontmatterScalarFields } from "./parser.ts";
+export { SkillsService } from "./service.ts";
+export type {
+  ExternalSkillCandidate,
+  ExternalSkillImportStatus,
+  ExternalSkillOrigin,
+  ExternalSkillRootInfo,
+  ProjectSkillsTrustInfo,
+  SkillDetail,
+  SkillDiagnostic,
+  SkillRootInfo,
+  SkillSourceKind,
+  SkillSummary,
+};
+export { SkillErrorCode, SkillSettingsKey };
+
+declare module "@deepseek-ai/cordis" {
+  interface Context {
+    skills: SkillsService;
+  }
+}
+
+export const name = "skills";
+export const inject: readonly string[] = [];
+export const Config = z.strictObject({});
+
+const projectIdSchema = z.custom<ProjectId>((value) => isId("prj", value));
+
+const listSchema: z.ZodType<ParamsOf<"skills/list">> = z.strictObject({
+  projectId: projectIdSchema.nullable().exactOptional(),
+  cwd: z.string().min(1).max(4096).exactOptional(),
+});
+
+const getSchema: z.ZodType<ParamsOf<"skills/get">> = z.strictObject({
+  name: z.string().min(1).max(64),
+  projectId: projectIdSchema.nullable().exactOptional(),
+  cwd: z.string().min(1).max(4096).exactOptional(),
+});
+
+const setEnabledSchema: z.ZodType<ParamsOf<"skills/setEnabled">> = z.strictObject({
+  skillKey: z.string().min(1).max(4096),
+  enabled: z.boolean(),
+});
+
+const setExtraDirsSchema: z.ZodType<ParamsOf<"skills/setExtraDirs">> = z.strictObject({
+  dirs: z.array(z.string().min(1).max(4096)).max(32),
+});
+
+const refreshSchema: z.ZodType<ParamsOf<"skills/refresh">> = z.strictObject({
+  projectId: projectIdSchema.nullable().exactOptional(),
+});
+
+const trustProjectSchema: z.ZodType<ParamsOf<"skills/trustProject">> = z.strictObject({
+  projectId: projectIdSchema,
+  digest: z.string().length(64),
+});
+
+const revokeTrustSchema: z.ZodType<ParamsOf<"skills/revokeProjectTrust">> = z.strictObject({
+  projectId: projectIdSchema,
+});
+
+const importSchema: z.ZodType<ParamsOf<"skills/import">> = z.strictObject({
+  sourceDirs: z.array(z.string().min(1).max(4096)).min(1).max(64),
+  overwrite: z.boolean().exactOptional(),
+});
+
+const removeSchema: z.ZodType<ParamsOf<"skills/remove">> = z.strictObject({
+  name: z.string().min(1).max(64),
+});
+
+const skillToolArgsSchema = z.object({
+  name: z.string().min(1).max(64),
+  file: z.string().min(1).max(512).optional(),
+});
+
+export function apply(ctx: Context, _config: z.output<typeof Config>): void {
+  let dataDir: string | undefined;
+  let projects: Pick<ProjectService, "get"> | undefined;
+  let settings: Pick<SettingsService, "get" | "set"> | undefined;
+  let rpc: Pick<RpcService, "notify"> | undefined;
+
+  const service = new SkillsService(ctx, {
+    getDataDir: () => dataDir,
+    getProjects: () => projects,
+    getSettings: () => settings,
+    getRpc: () => rpc,
+  });
+
+  ctx.effect(() => () => service.disposeWatchers());
+
+  ctx.plugin({
+    name: "skills",
+    inject: ["platform"],
+    apply(inner: Context) {
+      dataDir = inner.platform.paths().data;
+      inner.effect(() => () => {
+        dataDir = undefined;
+      });
+    },
+  });
+
+  ctx.plugin({
+    name: "skills",
+    inject: ["projects"],
+    apply(inner: Context) {
+      projects = inner.projects;
+      inner.effect(() => () => {
+        projects = undefined;
+      });
+    },
+  });
+
+  ctx.plugin({
+    name: "skills",
+    inject: ["settings"],
+    apply(inner: Context) {
+      inner.settings.declare(SkillSettingsKey.extraDirs, {
+        schema: z.array(z.string().min(1).max(4096)).max(32),
+        default: [],
+      });
+      inner.settings.declare(SkillSettingsKey.disabledKeys, {
+        schema: z.array(z.string().min(1).max(4096)).max(512),
+        default: [],
+      });
+      inner.settings.declare(SkillSettingsKey.trustedProjectDigests, {
+        schema: z.record(z.string().min(1).max(4096), z.string().length(64)),
+        default: {},
+      });
+      settings = inner.settings;
+      inner.effect(() => () => {
+        settings = undefined;
+      });
+    },
+  });
+
+  ctx.plugin({
+    name: "skills",
+    inject: ["rpc"],
+    apply(inner: Context) {
+      rpc = inner.rpc;
+      inner.rpc.method("skills/list", {
+        params: listSchema,
+        handler: ({ projectId, cwd }) => {
+          const out = service.list({
+            ...(projectId === undefined ? {} : { projectId }),
+            ...(cwd === undefined ? {} : { cwd }),
+          });
+          return {
+            skills: out.skills,
+            diagnostics: out.diagnostics,
+            roots: out.roots,
+            projectTrust: out.projectTrust,
+            externalCandidates: out.externalCandidates,
+            externalRoots: out.externalRoots,
+          };
+        },
+      });
+      inner.rpc.method("skills/get", {
+        params: getSchema,
+        handler: ({ name: skillName, projectId, cwd }) => ({
+          skill: service.get(skillName, {
+            ...(projectId === undefined ? {} : { projectId }),
+            ...(cwd === undefined ? {} : { cwd }),
+          }),
+        }),
+      });
+      inner.rpc.method("skills/setEnabled", {
+        params: setEnabledSchema,
+        handler: ({ skillKey, enabled }) => {
+          service.setEnabled(skillKey, enabled);
+          return { ok: true as const };
+        },
+      });
+      inner.rpc.method("skills/setExtraDirs", {
+        params: setExtraDirsSchema,
+        handler: ({ dirs }) => ({ dirs: service.setExtraDirs(dirs) }),
+      });
+      inner.rpc.method("skills/refresh", {
+        params: refreshSchema,
+        handler: ({ projectId }) => {
+          service.invalidate();
+          const out = service.list(projectId === undefined ? undefined : { projectId });
+          return { count: out.skills.length, externalCount: out.externalCandidates.length };
+        },
+      });
+      inner.rpc.method("skills/trustProject", {
+        params: trustProjectSchema,
+        handler: ({ projectId, digest }) => {
+          service.trustProject(projectId, digest);
+          return { ok: true as const };
+        },
+      });
+      inner.rpc.method("skills/revokeProjectTrust", {
+        params: revokeTrustSchema,
+        handler: ({ projectId }) => {
+          service.revokeProjectTrust(projectId);
+          return { ok: true as const };
+        },
+      });
+      inner.rpc.method("skills/import", {
+        params: importSchema,
+        handler: ({ sourceDirs, overwrite }) =>
+          service.importExternal(sourceDirs, overwrite === undefined ? undefined : { overwrite }),
+      });
+      inner.rpc.method("skills/remove", {
+        params: removeSchema,
+        handler: ({ name: skillName }) => {
+          service.removeManaged(skillName);
+          return { ok: true as const };
+        },
+      });
+      inner.effect(() => () => {
+        rpc = undefined;
+      });
+    },
+  });
+
+  // Register static `skill` tool so the model can load skill instructions and companion files on demand.
+  ctx.plugin({
+    name: "skills",
+    inject: ["tools"],
+    apply(inner: Context) {
+      inner.tools.register({
+        name: "skill",
+        description:
+          "Load an installed skill's full SKILL.md instructions by name, or read a companion reference/script file inside that skill's directory.",
+        category: "read",
+        concurrency: "shared",
+        parameters: {
+          type: "object",
+          properties: {
+            name: { type: "string", description: "Exact skill name from the Available Skills catalog." },
+            file: {
+              type: "string",
+              description:
+                "Optional relative path to a companion file inside the skill directory (e.g. references/guide.md).",
+            },
+          },
+          required: ["name"],
+          additionalProperties: false,
+        },
+        describeTarget(args) {
+          const skillName = typeof args.name === "string" ? args.name : "";
+          const file = typeof args.file === "string" ? args.file : undefined;
+          return {
+            kind: "meta",
+            summary: file ? `skill:${skillName} (${file})` : `skill:${skillName}`,
+          };
+        },
+        async execute(args, execCtx) {
+          const parsed = skillToolArgsSchema.safeParse(args);
+          if (!parsed.success) {
+            return {
+              content: [
+                { type: "text", text: `Invalid arguments for skill: ${parsed.error.issues[0]?.message ?? "invalid"}` },
+              ],
+              isError: true,
+              outcome: "error",
+            };
+          }
+          try {
+            const lookup = {
+              ...(execCtx.projectId === undefined ? {} : { projectId: execCtx.projectId }),
+              cwd: execCtx.cwd,
+            };
+            if (parsed.data.file !== undefined) {
+              const fileContent = service.readCompanionFile(parsed.data.name, parsed.data.file, {
+                ...lookup,
+                enforceModelAccess: true,
+              });
+              return {
+                content: [{ type: "text", text: fileContent }],
+                isError: false,
+                details: { skillName: parsed.data.name, file: parsed.data.file },
+              };
+            }
+            const detail = service.get(parsed.data.name, lookup);
+            if (!detail.enabled) {
+              return {
+                content: [{ type: "text", text: `Skill "${detail.name}" is currently disabled.` }],
+                isError: true,
+                outcome: "error",
+              };
+            }
+            if (detail.disableModelInvocation) {
+              return {
+                content: [
+                  {
+                    type: "text",
+                    text: `Skill "${detail.name}" disables automatic model invocation; ask the user to invoke /${detail.name}.`,
+                  },
+                ],
+                isError: true,
+                outcome: "error",
+              };
+            }
+            return {
+              content: [{ type: "text", text: service.formatSkillForModel(detail) }],
+              isError: false,
+              details: { skillName: detail.name, source: detail.sourceLabel, fileCount: detail.files.length },
+            };
+          } catch (error) {
+            return {
+              content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }],
+              isError: true,
+              outcome: "error",
+            };
+          }
+        },
+      });
+    },
+  });
+
+  // Wire skills catalog injection and `/<skill-name>` explicit slash invocation into `ctx.sessions`.
+  ctx.plugin({
+    name: "skills",
+    inject: ["sessions"],
+    apply(inner: Context) {
+      inner.sessions.registerContextSource({
+        id: "skills-catalog",
+        order: 20,
+        collect: ({ projectId, cwd }) => service.renderCatalogForContext({ projectId, cwd }),
+      });
+      inner.sessions.addBeforeUserMessageHook(({ projectId, cwd, text }) => {
+        const invoked = service.resolveSlashInvocation(text, { projectId, cwd });
+        if (invoked === null) return undefined;
+        return {
+          additionalContext: invoked.contextText,
+          source: `skill:${invoked.skillName}`,
+        };
+      });
+    },
+  });
+
+  ctx.on("projects/removed", (projectId: ProjectId) => {
+    service.handleProjectRemoved(projectId);
+  });
+}

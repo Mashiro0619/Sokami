@@ -1,0 +1,893 @@
+// MemoryService (`ctx.memory`): transparent Markdown CRUD, anti-resurrection tombstones, context source, tools, and opt-in distillation.
+
+import { type Context, Service } from "@deepseek-ai/cordis";
+import {
+  isId,
+  type MemoryTombstoneId,
+  type ModelId,
+  newId,
+  type ProjectId,
+  type SessionId,
+  SokamiError,
+} from "@sokami/contracts";
+import type { ModelService } from "@sokami/host-models";
+import type { AssistantOutput } from "@sokami/host-models/protocol";
+import type { RpcService } from "@sokami/host-rpc";
+import type { SessionService } from "@sokami/host-sessions";
+import type { SettingsService } from "@sokami/host-settings";
+import type { StorageService } from "@sokami/host-storage";
+import type { ToolDefinition, ToolScopeContext } from "@sokami/host-tools";
+import { z } from "zod";
+import {
+  clampMemoryIndexForContext,
+  computeMemoryContentHash,
+  deleteMemoryDocument,
+  formatMemoryIndexLines,
+  listMemoryFiles,
+  memoryTokenSimilarity,
+  normalizeMemoryForMatch,
+  normalizeMemorySlug,
+  readMemoryDocument,
+  resolveMemoryRootDir,
+  slicePrefixSafe,
+  sliceSuffixSafe,
+  writeMemoryDocument,
+} from "./files.ts";
+import {
+  type MemoryDocument,
+  MemoryErrorCode,
+  type MemoryScope,
+  MemorySettingsKey,
+  type MemorySummary,
+  type MemoryTombstone,
+  type MemoryType,
+} from "./protocol.ts";
+
+const DISTILL_IDLE_DELAY_MS = 5 * 60_000;
+const DISTILL_MIN_USER_TURNS = 4;
+const TOMBSTONE_SIMILARITY_THRESHOLD = 0.75;
+
+interface TombstoneRow {
+  id: string;
+  scope: string;
+  project_id: string | null;
+  slug: string;
+  title: string;
+  content_hash: string;
+  summary?: string;
+  deleted_at: number;
+}
+
+interface InternalTombstone extends MemoryTombstone {
+  readonly summary: string;
+}
+
+function extractJsonObject(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/, "")
+    .trim();
+  if (cleaned.startsWith("{") && cleaned.endsWith("}")) return cleaned;
+  const first = cleaned.indexOf("{");
+  const last = cleaned.lastIndexOf("}");
+  if (first !== -1 && last > first) {
+    return cleaned.slice(first, last + 1);
+  }
+  return cleaned;
+}
+
+export interface MemoryServiceDeps {
+  storage: StorageService;
+  getDataDir: () => string | undefined;
+  getSessions: () => Pick<SessionService, "getSummary" | "getEvents"> | undefined;
+  getModels: () => Pick<ModelService, "stream" | "getModel"> | undefined;
+  getSettings: () => Pick<SettingsService, "get"> | undefined;
+  getRpc: () => Pick<RpcService, "notify"> | undefined;
+  warn: (message: string, fields: Record<string, unknown>) => void;
+}
+
+const listToolArgs = z.strictObject({
+  scope: z.enum(["global", "project", "all"]).optional(),
+});
+const readToolArgs = z.strictObject({
+  scope: z.enum(["global", "project"]),
+  slug: z.string().min(1).max(128),
+});
+const saveToolArgs = z.strictObject({
+  scope: z.enum(["global", "project"]),
+  slug: z.string().min(1).max(128),
+  name: z.string().min(1).max(120),
+  description: z.string().max(300),
+  type: z.enum(["user", "feedback", "project", "reference"]),
+  body: z.string().min(1).max(16_000),
+});
+const deleteToolArgs = z.strictObject({
+  scope: z.enum(["global", "project"]),
+  slug: z.string().min(1).max(128),
+});
+
+const distilledEntrySchema = z.object({
+  scope: z.enum(["global", "project"]),
+  slug: z.string().min(1).max(80),
+  name: z.string().min(1).max(120),
+  description: z.string().max(300),
+  type: z.enum(["user", "feedback", "project", "reference"]),
+  body: z.string().min(1).max(4000),
+});
+
+const distilledResponseSchema = z.object({
+  memories: z.array(distilledEntrySchema).max(10),
+});
+
+export class MemoryService extends Service {
+  private readonly deps: MemoryServiceDeps;
+  private readonly idleTimers = new Map<SessionId, ReturnType<typeof setTimeout>>();
+  private readonly inFlightDistill = new Map<
+    SessionId,
+    Promise<{ savedCount: number; skippedTombstoneCount: number }>
+  >();
+
+  private readonly stmtInsertTombstone;
+  private readonly stmtDeleteTombstoneByKey;
+  private readonly stmtGetTombstoneById;
+  private readonly stmtListTombstonesAll;
+  private readonly stmtListTombstonesByScope;
+  private readonly stmtListTombstonesByProject;
+  private readonly stmtListTombstonesByNullProject;
+  private readonly stmtListTombstonesScoped;
+  private readonly stmtDeleteTombstone;
+  private readonly stmtGetWatermark;
+  private readonly stmtUpsertWatermark;
+  private readonly stmtDeleteWatermark;
+
+  constructor(ctx: Context, deps: MemoryServiceDeps) {
+    super(ctx, "memory");
+    this.deps = deps;
+
+    this.stmtInsertTombstone = deps.storage.prepare(
+      "INSERT INTO memory_tombstone (id, scope, project_id, slug, title, content_hash, summary, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    );
+    this.stmtDeleteTombstoneByKey = deps.storage.prepare(
+      "DELETE FROM memory_tombstone WHERE scope = ? AND project_id IS ? AND slug = ?",
+    );
+    this.stmtGetTombstoneById = deps.storage.prepare("SELECT * FROM memory_tombstone WHERE id = ?");
+    this.stmtListTombstonesAll = deps.storage.prepare("SELECT * FROM memory_tombstone ORDER BY deleted_at DESC");
+    this.stmtListTombstonesByScope = deps.storage.prepare(
+      "SELECT * FROM memory_tombstone WHERE scope = ? ORDER BY deleted_at DESC",
+    );
+    this.stmtListTombstonesByProject = deps.storage.prepare(
+      "SELECT * FROM memory_tombstone WHERE project_id = ? ORDER BY deleted_at DESC",
+    );
+    this.stmtListTombstonesByNullProject = deps.storage.prepare(
+      "SELECT * FROM memory_tombstone WHERE project_id IS NULL ORDER BY deleted_at DESC",
+    );
+    this.stmtListTombstonesScoped = deps.storage.prepare(
+      "SELECT * FROM memory_tombstone WHERE scope = ? AND project_id IS ? ORDER BY deleted_at DESC",
+    );
+    this.stmtDeleteTombstone = deps.storage.prepare("DELETE FROM memory_tombstone WHERE id = ?");
+    this.stmtGetWatermark = deps.storage.prepare("SELECT last_seq FROM memory_watermark WHERE session_id = ?");
+    this.stmtUpsertWatermark = deps.storage.prepare(
+      "INSERT INTO memory_watermark (session_id, last_seq, updated_at) VALUES (?, ?, ?) " +
+        "ON CONFLICT(session_id) DO UPDATE SET last_seq = MAX(memory_watermark.last_seq, excluded.last_seq), updated_at = excluded.updated_at",
+    );
+    this.stmtDeleteWatermark = deps.storage.prepare("DELETE FROM memory_watermark WHERE session_id = ?");
+  }
+
+  private requireDataDir(): string {
+    const dir = this.deps.getDataDir();
+    if (dir === undefined || dir === "") {
+      throw new SokamiError(MemoryErrorCode.unsafePath, "Host data directory is unavailable");
+    }
+    return dir;
+  }
+
+  private decodeInternalTombstone(row: TombstoneRow): InternalTombstone | null {
+    if (!isId("mem", row.id)) return null;
+    if (row.scope !== "global" && row.scope !== "project") return null;
+    const projectId = row.project_id !== null && isId("prj", row.project_id) ? row.project_id : null;
+    return {
+      id: row.id,
+      scope: row.scope,
+      projectId,
+      slug: row.slug,
+      title: row.title,
+      contentHash: row.content_hash,
+      summary: typeof row.summary === "string" ? row.summary : "",
+      deletedAt: row.deleted_at,
+    };
+  }
+
+  private listInternalTombstones(filter?: { scope?: MemoryScope; projectId?: ProjectId | null }): InternalTombstone[] {
+    let raw: TombstoneRow[];
+    if (filter?.scope !== undefined) {
+      if (filter.scope === "global") {
+        raw = this.stmtListTombstonesScoped.all("global", null) as unknown as TombstoneRow[];
+      } else if (filter.projectId !== undefined) {
+        raw = this.stmtListTombstonesScoped.all("project", filter.projectId) as unknown as TombstoneRow[];
+      } else {
+        raw = this.stmtListTombstonesByScope.all("project") as unknown as TombstoneRow[];
+      }
+    } else if (filter?.projectId !== undefined) {
+      raw =
+        filter.projectId === null
+          ? (this.stmtListTombstonesByNullProject.all() as unknown as TombstoneRow[])
+          : (this.stmtListTombstonesByProject.all(filter.projectId) as unknown as TombstoneRow[]);
+    } else {
+      raw = this.stmtListTombstonesAll.all() as unknown as TombstoneRow[];
+    }
+    const out: InternalTombstone[] = [];
+    for (const row of raw) {
+      const decoded = this.decodeInternalTombstone(row);
+      if (decoded !== null) out.push(decoded);
+    }
+    return out;
+  }
+
+  list(
+    scope: MemoryScope,
+    projectId: ProjectId | null = null,
+  ): { rootDir: string; indexMarkdown: string; items: MemorySummary[] } {
+    const dataDir = this.requireDataDir();
+    const effectiveProject = scope === "project" ? projectId : null;
+    const rootDir = resolveMemoryRootDir(dataDir, scope, effectiveProject);
+    const { items, indexMarkdown } = listMemoryFiles(rootDir, scope, effectiveProject, dataDir);
+    return { rootDir, indexMarkdown, items };
+  }
+
+  read(scope: MemoryScope, slug: string, projectId: ProjectId | null = null): MemoryDocument {
+    const dataDir = this.requireDataDir();
+    const effectiveProject = scope === "project" ? projectId : null;
+    const rootDir = resolveMemoryRootDir(dataDir, scope, effectiveProject);
+    return readMemoryDocument(rootDir, scope, effectiveProject, slug, dataDir);
+  }
+
+  write(
+    input: {
+      scope: MemoryScope;
+      projectId?: ProjectId | null;
+      slug: string;
+      name: string;
+      description: string;
+      type: MemoryType;
+      body: string;
+    },
+    options?: { clearMatchingTombstone?: boolean },
+  ): MemoryDocument {
+    const dataDir = this.requireDataDir();
+    const effectiveProject = input.scope === "project" ? (input.projectId ?? null) : null;
+    const rootDir = resolveMemoryRootDir(dataDir, input.scope, effectiveProject);
+    const doc = writeMemoryDocument(
+      rootDir,
+      {
+        scope: input.scope,
+        projectId: effectiveProject,
+        slug: input.slug,
+        name: input.name,
+        description: input.description,
+        type: input.type,
+        body: input.body,
+        now: Date.now(),
+      },
+      dataDir,
+    );
+    // Explicit user recreation via Settings clears any stale tombstone for the same (scope, projectId, slug).
+    if (options?.clearMatchingTombstone === true) {
+      this.stmtDeleteTombstoneByKey.run(input.scope, effectiveProject, doc.slug);
+    }
+    this.deps.getRpc()?.notify("memory/updated", { scope: input.scope, projectId: effectiveProject });
+    return doc;
+  }
+
+  /** Deletes a memory file AND persists a deduplicated anti-resurrection tombstone. */
+  delete(scope: MemoryScope, slug: string, projectId: ProjectId | null = null): MemoryTombstone {
+    const dataDir = this.requireDataDir();
+    const effectiveProject = scope === "project" ? projectId : null;
+    const rootDir = resolveMemoryRootDir(dataDir, scope, effectiveProject);
+    const deleted = deleteMemoryDocument(rootDir, scope, effectiveProject, slug, dataDir);
+    const now = Date.now();
+    const summaryText = slicePrefixSafe(deleted.body.replace(/\s+/g, " ").trim(), 400);
+    const tombstone: MemoryTombstone = {
+      id: newId("mem", now),
+      scope,
+      projectId: effectiveProject,
+      slug: deleted.slug,
+      title: deleted.name,
+      contentHash: computeMemoryContentHash(deleted.name, deleted.body),
+      deletedAt: now,
+    };
+    this.stmtDeleteTombstoneByKey.run(tombstone.scope, tombstone.projectId, tombstone.slug);
+    this.stmtInsertTombstone.run(
+      tombstone.id,
+      tombstone.scope,
+      tombstone.projectId,
+      tombstone.slug,
+      tombstone.title,
+      tombstone.contentHash,
+      summaryText,
+      tombstone.deletedAt,
+    );
+    this.deps.getRpc()?.notify("memory/updated", { scope, projectId: effectiveProject });
+    return tombstone;
+  }
+
+  listTombstones(filter?: { scope?: MemoryScope; projectId?: ProjectId | null }): MemoryTombstone[] {
+    return this.listInternalTombstones(filter).map(({ summary: _summary, ...rest }) => rest);
+  }
+
+  clearTombstone(id: MemoryTombstoneId): void {
+    const existingRow = this.stmtGetTombstoneById.get(id) as TombstoneRow | undefined;
+    const decoded = existingRow === undefined ? null : this.decodeInternalTombstone(existingRow);
+    const res = this.stmtDeleteTombstone.run(id);
+    if (Number(res.changes ?? 0) > 0 && decoded !== null) {
+      this.deps.getRpc()?.notify("memory/updated", { scope: decoded.scope, projectId: decoded.projectId });
+    }
+  }
+
+  /**
+   * Checks whether a candidate memory matches any active anti-resurrection tombstone across global AND project scopes
+   * by slug, normalized title, punctuation-normalized content hash, or token Dice similarity (>= 0.75).
+   */
+  matchesTombstone(input: {
+    scope: MemoryScope;
+    projectId: ProjectId | null;
+    slug: string;
+    name: string;
+    body: string;
+  }): boolean {
+    const tombstones = [
+      ...this.listInternalTombstones({ scope: "global", projectId: null }),
+      ...(input.projectId !== null
+        ? this.listInternalTombstones({ scope: "project", projectId: input.projectId })
+        : []),
+    ];
+    if (tombstones.length === 0) return false;
+    const cleanSlug = normalizeMemorySlug(input.slug);
+    const normTitle = normalizeMemoryForMatch(input.name);
+    const hash = computeMemoryContentHash(input.name, input.body);
+    const candidateText = `${input.name} ${input.body}`;
+
+    return tombstones.some((t) => {
+      if (t.slug === cleanSlug) return true;
+      if (t.contentHash === hash) return true;
+      if (normTitle !== "" && normalizeMemoryForMatch(t.title) === normTitle) return true;
+      if (
+        t.summary !== "" &&
+        memoryTokenSimilarity(`${t.title} ${t.summary}`, candidateText) >= TOMBSTONE_SIMILARITY_THRESHOLD
+      ) {
+        return true;
+      }
+      return false;
+    });
+  }
+
+  /** Renders capped global + project `MEMORY.md` indices (synthesizing fallback index for manually dropped `.md` files). */
+  renderIndexForContext(projectId: ProjectId | null): string | null {
+    const dataDir = this.deps.getDataDir();
+    if (dataDir === undefined || dataDir === "") return null;
+    const sections: string[] = [];
+
+    const appendScope = (scope: MemoryScope, pid: ProjectId | null): void => {
+      const listed = this.list(scope, pid);
+      const rawIndex =
+        listed.indexMarkdown.trim() !== ""
+          ? listed.indexMarkdown
+          : listed.items.length > 0
+            ? formatMemoryIndexLines(listed.items, scope)
+            : "";
+      if (rawIndex.trim() !== "") {
+        sections.push(clampMemoryIndexForContext(rawIndex));
+      }
+    };
+
+    appendScope("global", null);
+    if (projectId !== null) {
+      appendScope("project", projectId);
+    }
+    if (sections.length === 0) return null;
+    return [
+      "Persistent User & Project Memory Index (use `memory_read` to inspect full details, `memory_save` to remember durable preferences/facts):",
+      "",
+      ...sections,
+    ].join("\n\n");
+  }
+
+  /** Cancels any pending idle distillation timer (e.g. when a new turn starts on `sessionId`). */
+  cancelIdleDistillation(sessionId: SessionId): void {
+    const prev = this.idleTimers.get(sessionId);
+    if (prev !== undefined) {
+      clearTimeout(prev);
+      this.idleTimers.delete(sessionId);
+    }
+  }
+
+  /** Clears all pending idle distillation timers (e.g. when `memory.distillationEnabled` is toggled OFF). */
+  clearAllIdleTimers(): void {
+    for (const timer of this.idleTimers.values()) clearTimeout(timer);
+    this.idleTimers.clear();
+  }
+
+  /** Cleans up pending idle timers and SQLite watermark row when a session is deleted. */
+  onSessionDeleted(sessionId: SessionId): void {
+    this.cancelIdleDistillation(sessionId);
+    this.stmtDeleteWatermark.run(sessionId);
+  }
+
+  /** Schedules opt-in background distillation after 5 minutes of idle when `memory.distillationEnabled` is true. */
+  scheduleDistillationIfEligible(sessionId: SessionId): void {
+    const enabled = this.deps.getSettings()?.get(MemorySettingsKey.distillationEnabled) === true;
+    if (!enabled) return;
+    this.cancelIdleDistillation(sessionId);
+
+    const timer = setTimeout(() => {
+      this.idleTimers.delete(sessionId);
+      // Re-verify opt-in setting right before making an LLM call in case user toggled it OFF while timer waited.
+      if (this.deps.getSettings()?.get(MemorySettingsKey.distillationEnabled) !== true) return;
+      void this.distillSession(sessionId, { requireMinTurns: true }).catch((error) => {
+        this.deps.warn("background memory distillation failed", {
+          sessionId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }, DISTILL_IDLE_DELAY_MS);
+    timer.unref?.();
+    this.idleTimers.set(sessionId, timer);
+  }
+
+  /** Distills durable memories from `sessionId` past its watermark, serialized per session and strictly honoring tombstones. */
+  async distillSession(
+    sessionId: SessionId,
+    options?: { requireMinTurns?: boolean },
+  ): Promise<{ savedCount: number; skippedTombstoneCount: number }> {
+    const existing = this.inFlightDistill.get(sessionId);
+    if (existing !== undefined) {
+      return existing;
+    }
+    const run = this.runDistillSession(sessionId, options);
+    this.inFlightDistill.set(sessionId, run);
+    try {
+      return await run;
+    } finally {
+      if (this.inFlightDistill.get(sessionId) === run) {
+        this.inFlightDistill.delete(sessionId);
+      }
+    }
+  }
+
+  private async runDistillSession(
+    sessionId: SessionId,
+    options?: { requireMinTurns?: boolean },
+  ): Promise<{ savedCount: number; skippedTombstoneCount: number }> {
+    const sessions = this.deps.getSessions();
+    const models = this.deps.getModels();
+    if (sessions === undefined || models === undefined) {
+      throw new SokamiError(MemoryErrorCode.distillFailed, "Sessions or Models service unavailable");
+    }
+    const summary = sessions.getSummary(sessionId);
+    if (summary === undefined) {
+      throw new SokamiError(MemoryErrorCode.notFound, `Session "${sessionId}" not found`);
+    }
+    const events = sessions.getEvents(sessionId);
+    const watermarkRow = this.stmtGetWatermark.get(sessionId) as { last_seq?: number } | undefined;
+    const lastSeq = watermarkRow?.last_seq ?? 0;
+
+    // Exclude superseded (retried) and failed turns so distillation only learns from clean exchanges.
+    const skipTurns = new Set<string>();
+    for (const ev of events) {
+      if (ev.type === "turn.started" && ev.body.retryOf !== undefined) {
+        skipTurns.add(ev.body.retryOf);
+      } else if (ev.type === "turn.completed" && ev.body.status === "failed") {
+        skipTurns.add(ev.turnId);
+      }
+    }
+
+    const newEvents = events.filter((e) => e.seq > lastSeq);
+    const eligibleEvents = newEvents.filter((e) => e.turnId === null || !skipTurns.has(e.turnId));
+    const userCount = eligibleEvents.filter((e) => e.type === "user.message").length;
+    if (options?.requireMinTurns === true && userCount < DISTILL_MIN_USER_TURNS) {
+      return { savedCount: 0, skippedTombstoneCount: 0 };
+    }
+    if (newEvents.length === 0) return { savedCount: 0, skippedTombstoneCount: 0 };
+
+    const rawModelSetting = this.deps.getSettings()?.get(MemorySettingsKey.distillationModel);
+    const modelId: ModelId =
+      typeof rawModelSetting === "string" && isId("mdl", rawModelSetting) ? rawModelSetting : summary.modelId;
+    if (models.getModel(modelId) === undefined) {
+      throw new SokamiError(MemoryErrorCode.noModel, "No valid model configured for memory distillation");
+    }
+
+    const transcriptLines: string[] = [];
+    for (const ev of eligibleEvents) {
+      if (ev.type === "user.message") {
+        transcriptLines.push(`USER: ${slicePrefixSafe(ev.body.text, 1200)}`);
+      } else if (ev.type === "assistant.message" && ev.body.output.outcome === "completed") {
+        const text = ev.body.output.blocks
+          .filter((b): b is { type: "text"; text: string } => b.type === "text")
+          .map((b) => b.text)
+          .join("\n")
+          .trim();
+        if (text !== "") transcriptLines.push(`ASSISTANT: ${slicePrefixSafe(text, 1200)}`);
+      }
+    }
+    const transcript = sliceSuffixSafe(transcriptLines.join("\n\n"), 16_000);
+    if (transcript.trim() === "") return { savedCount: 0, skippedTombstoneCount: 0 };
+
+    const activeTombstones = [
+      ...this.listInternalTombstones({ scope: "global", projectId: null }),
+      ...(summary.projectId !== null
+        ? this.listInternalTombstones({ scope: "project", projectId: summary.projectId })
+        : []),
+    ];
+    const tombstoneLines =
+      activeTombstones.length === 0
+        ? "(none)"
+        : activeTombstones
+            .map((t) => {
+              const hint = t.summary !== "" ? ` summary="${slicePrefixSafe(t.summary, 120)}"` : "";
+              return `- [${t.scope}] slug="${t.slug}" title="${t.title}"${hint}`;
+            })
+            .join("\n");
+
+    const allowedScopesInstruction =
+      summary.projectId === null
+        ? 'This session has no project; ONLY "scope": "global" is allowed.'
+        : 'Use "scope": "project" for project-specific facts and "scope": "global" for cross-project user preferences.';
+
+    const systemPrompt = [
+      "You extract durable, long-term user preferences, recurring feedback, and stable project facts into concise Markdown memories.",
+      "NEVER extract secrets, API keys, ephemeral debugging state, or code snippets.",
+      allowedScopesInstruction,
+      "STRICT ANTI-RESURRECTION RULE: NEVER recreate or rephrase any memory listed in DELETED TOMBSTONES below.",
+      'Return ONLY valid JSON: { "memories": [{ "scope": "global"|"project", "slug": "kebab-slug", "name": "...", "description": "one line", "type": "user"|"feedback"|"project"|"reference", "body": "..." }] }.',
+      'If nothing durable is worth saving, return { "memories": [] }.',
+    ].join("\n");
+
+    const userPrompt = `DELETED TOMBSTONES (DO NOT RECREATE):\n${tombstoneLines}\n\nSESSION EXCERPT:\n${transcript}`;
+
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 45_000);
+    timer.unref?.();
+    let rawOutput = "";
+    let endOutput: AssistantOutput | undefined;
+    try {
+      for await (const ev of models.stream(
+        {
+          modelId,
+          reasoning: "off",
+          system: systemPrompt,
+          messages: [{ role: "user", text: userPrompt }],
+          maxOutputTokens: 1024,
+        },
+        ac.signal,
+      )) {
+        if (ev.type === "retrying") {
+          rawOutput = "";
+        } else if (ev.type === "text.delta") {
+          rawOutput += ev.text;
+        } else if (ev.type === "end") {
+          endOutput = ev.output;
+        }
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (endOutput !== undefined && endOutput.outcome !== "completed") {
+      throw new SokamiError(
+        MemoryErrorCode.distillFailed,
+        endOutput.error?.message ?? `Memory distillation ended with outcome "${endOutput.outcome}"`,
+      );
+    }
+
+    const cleaned = extractJsonObject(rawOutput);
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(cleaned);
+    } catch (error) {
+      throw new SokamiError(
+        MemoryErrorCode.distillFailed,
+        `Distillation model returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    const parsed = distilledResponseSchema.safeParse(parsedJson);
+    if (!parsed.success) {
+      throw new SokamiError(
+        MemoryErrorCode.distillFailed,
+        `Distillation model returned malformed schema: ${parsed.error.message}`,
+      );
+    }
+
+    let savedCount = 0;
+    let skippedTombstoneCount = 0;
+
+    for (const item of parsed.data.memories) {
+      // Never silently redirect a project-scoped item into global scope when session has no project!
+      if (item.scope === "project" && summary.projectId === null) {
+        continue;
+      }
+      const scope: MemoryScope = item.scope;
+      const targetProjectId = scope === "project" ? summary.projectId : null;
+      try {
+        // Check tombstones across BOTH global and current session's project so cross-scope resurrection is blocked!
+        if (
+          this.matchesTombstone({
+            scope,
+            projectId: summary.projectId,
+            slug: item.slug,
+            name: item.name,
+            body: item.body,
+          })
+        ) {
+          skippedTombstoneCount += 1;
+          continue;
+        }
+        this.write({
+          scope,
+          projectId: targetProjectId,
+          slug: item.slug,
+          name: item.name,
+          description: item.description,
+          type: item.type,
+          body: item.body,
+        });
+        savedCount += 1;
+      } catch (error) {
+        // Isolate per-item malformed slug/write errors so valid memories in the same batch still persist!
+        this.deps.warn("skipped malformed distilled memory entry", {
+          sessionId,
+          slug: item.slug,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+
+    // Advance watermark ONLY after stream completion AND validated JSON parsing succeed!
+    const maxSeq = newEvents[newEvents.length - 1]?.seq ?? lastSeq;
+    this.stmtUpsertWatermark.run(sessionId, maxSeq, Date.now());
+    return { savedCount, skippedTombstoneCount };
+  }
+
+  /** Builds session-scoped memory tools (hiding mutating `memory_save`/`memory_delete` from delegated subagents). */
+  buildToolsForSession(scope: ToolScopeContext): ToolDefinition[] {
+    const tools: ToolDefinition[] = [
+      {
+        name: "memory_list",
+        description: "List persistent transparent Markdown memories in global and/or current project scope.",
+        parameters: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            scope: { type: "string", enum: ["global", "project", "all"] },
+          },
+        },
+        category: "read",
+        concurrency: "shared",
+        describeTarget: () => ({ kind: "meta", summary: "List persistent memories" }),
+        execute: async (rawArgs, execCtx) => {
+          const parsed = listToolArgs.safeParse(rawArgs);
+          if (!parsed.success) {
+            return { content: [{ type: "text", text: parsed.error.message }], isError: true, outcome: "error" };
+          }
+          const reqScope = parsed.data.scope ?? "all";
+          if (reqScope === "project" && (execCtx.projectId === undefined || execCtx.projectId === null)) {
+            return {
+              content: [{ type: "text", text: 'Current session has no active project; use scope "global" instead.' }],
+              isError: true,
+              outcome: "error",
+            };
+          }
+          const out: MemorySummary[] = [];
+          if (reqScope === "global" || reqScope === "all") out.push(...this.list("global", null).items);
+          if (
+            (reqScope === "project" || reqScope === "all") &&
+            execCtx.projectId !== undefined &&
+            execCtx.projectId !== null
+          ) {
+            out.push(...this.list("project", execCtx.projectId).items);
+          }
+          const text =
+            out.length === 0
+              ? "No persistent memories saved yet."
+              : out.map((m) => `- [${m.scope}] \`${m.slug}\` (${m.type}) — **${m.name}**: ${m.description}`).join("\n");
+          return { content: [{ type: "text", text }], isError: false };
+        },
+      },
+      {
+        name: "memory_read",
+        description: "Read the full Markdown body of a specific memory topic by scope and slug.",
+        parameters: {
+          type: "object",
+          additionalProperties: false,
+          required: ["scope", "slug"],
+          properties: {
+            scope: { type: "string", enum: ["global", "project"] },
+            slug: { type: "string" },
+          },
+        },
+        category: "read",
+        concurrency: "shared",
+        describeTarget: (args) => ({
+          kind: "meta",
+          summary: `Read memory ${String(args.scope ?? "")}/${String(args.slug ?? "")}`,
+        }),
+        execute: async (rawArgs, execCtx) => {
+          const parsed = readToolArgs.safeParse(rawArgs);
+          if (!parsed.success) {
+            return { content: [{ type: "text", text: parsed.error.message }], isError: true, outcome: "error" };
+          }
+          if (parsed.data.scope === "project" && (execCtx.projectId === undefined || execCtx.projectId === null)) {
+            return {
+              content: [{ type: "text", text: 'Current session has no active project; use scope "global" instead.' }],
+              isError: true,
+              outcome: "error",
+            };
+          }
+          try {
+            const doc = this.read(parsed.data.scope, parsed.data.slug, execCtx.projectId ?? null);
+            return {
+              content: [{ type: "text", text: `# ${doc.name} (${doc.scope}/${doc.slug}, ${doc.type})\n\n${doc.body}` }],
+              isError: false,
+            };
+          } catch (error) {
+            return {
+              content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }],
+              isError: true,
+              outcome: "error",
+            };
+          }
+        },
+      },
+    ];
+
+    // Restrict persistent memory writes/deletes to root sessions (prevent delegated subagents mutating user memories).
+    if ((scope.delegationDepth ?? 0) > 0) {
+      return tools;
+    }
+
+    tools.push(
+      {
+        name: "memory_save",
+        description:
+          "Save or update a durable Markdown memory topic (user preference, feedback, project architecture fact, or reference) and update MEMORY.md.",
+        parameters: {
+          type: "object",
+          additionalProperties: false,
+          required: ["scope", "slug", "name", "description", "type", "body"],
+          properties: {
+            scope: { type: "string", enum: ["global", "project"] },
+            slug: { type: "string", description: "Kebab-case identifier (e.g. 'code-style-prefs')." },
+            name: { type: "string", description: "Human-readable title." },
+            description: { type: "string", description: "Concise one-line index summary." },
+            type: { type: "string", enum: ["user", "feedback", "project", "reference"] },
+            body: { type: "string", description: "Detailed Markdown content." },
+          },
+        },
+        category: "write",
+        concurrency: "exclusive",
+        describeTarget: (args) => ({
+          kind: "meta",
+          summary: `Save memory ${String(args.scope ?? "")}/${String(args.slug ?? "")}`,
+          ...(args.scope === "global"
+            ? {
+                forceAsk: true,
+                forceAskReason: "Saving a global cross-project memory requires user confirmation.",
+              }
+            : {}),
+        }),
+        execute: async (rawArgs, execCtx) => {
+          const parsed = saveToolArgs.safeParse(rawArgs);
+          if (!parsed.success) {
+            return { content: [{ type: "text", text: parsed.error.message }], isError: true, outcome: "error" };
+          }
+          if (parsed.data.scope === "project" && (execCtx.projectId === undefined || execCtx.projectId === null)) {
+            return {
+              content: [{ type: "text", text: 'Current session has no active project; use scope "global" instead.' }],
+              isError: true,
+              outcome: "error",
+            };
+          }
+          try {
+            const targetProjectId = parsed.data.scope === "project" ? (execCtx.projectId ?? null) : null;
+            if (
+              this.matchesTombstone({
+                scope: parsed.data.scope,
+                projectId: execCtx.projectId ?? null,
+                slug: parsed.data.slug,
+                name: parsed.data.name,
+                body: parsed.data.body,
+              })
+            ) {
+              return {
+                content: [
+                  {
+                    type: "text",
+                    text: `Refused to save "${parsed.data.slug}": this memory matches a user-deleted tombstone. Ask the user to clear the tombstone in Memory settings first.`,
+                  },
+                ],
+                isError: true,
+                outcome: "denied",
+              };
+            }
+            const doc = this.write({
+              scope: parsed.data.scope,
+              projectId: targetProjectId,
+              slug: parsed.data.slug,
+              name: parsed.data.name,
+              description: parsed.data.description,
+              type: parsed.data.type,
+              body: parsed.data.body,
+            });
+            return {
+              content: [{ type: "text", text: `Saved memory ${doc.scope}/${doc.slug} ("${doc.name}").` }],
+              isError: false,
+            };
+          } catch (error) {
+            return {
+              content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }],
+              isError: true,
+              outcome: "error",
+            };
+          }
+        },
+      },
+      {
+        name: "memory_delete",
+        description: "Delete a persistent memory topic and record an anti-resurrection tombstone.",
+        parameters: {
+          type: "object",
+          additionalProperties: false,
+          required: ["scope", "slug"],
+          properties: {
+            scope: { type: "string", enum: ["global", "project"] },
+            slug: { type: "string" },
+          },
+        },
+        category: "write",
+        concurrency: "exclusive",
+        describeTarget: (args) => ({
+          kind: "meta",
+          summary: `Delete memory ${String(args.scope ?? "")}/${String(args.slug ?? "")}`,
+          forceAsk: true,
+          forceAskReason: "Deleting a persistent memory requires user confirmation.",
+        }),
+        execute: async (rawArgs, execCtx) => {
+          const parsed = deleteToolArgs.safeParse(rawArgs);
+          if (!parsed.success) {
+            return { content: [{ type: "text", text: parsed.error.message }], isError: true, outcome: "error" };
+          }
+          if (parsed.data.scope === "project" && (execCtx.projectId === undefined || execCtx.projectId === null)) {
+            return {
+              content: [{ type: "text", text: 'Current session has no active project; use scope "global" instead.' }],
+              isError: true,
+              outcome: "error",
+            };
+          }
+          try {
+            const tomb = this.delete(parsed.data.scope, parsed.data.slug, execCtx.projectId ?? null);
+            return {
+              content: [{ type: "text", text: `Deleted memory ${tomb.scope}/${tomb.slug} (tombstone recorded).` }],
+              isError: false,
+            };
+          } catch (error) {
+            return {
+              content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }],
+              isError: true,
+              outcome: "error",
+            };
+          }
+        },
+      },
+    );
+
+    return tools;
+  }
+
+  /** @deprecated Use `buildToolsForSession` via dynamic provider so subagents do not receive mutating memory tools. */
+  createTools(): ToolDefinition[] {
+    return this.buildToolsForSession({ sessionId: newId("ses", 0), projectId: null, cwd: "", delegationDepth: 0 });
+  }
+
+  dispose(): void {
+    this.clearAllIdleTimers();
+  }
+}

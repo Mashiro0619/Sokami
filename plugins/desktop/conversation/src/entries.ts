@@ -4,7 +4,7 @@ import type { ModelProviderId, ProjectId, ResourceId, SessionId, TurnId } from "
 import type { CommandState } from "@sokami/desktop-commands";
 import type { ConnectionState } from "@sokami/desktop-connection";
 import type { ProjectsState } from "@sokami/desktop-projects";
-import type { CurrentState } from "@sokami/desktop-sessions";
+import type { CurrentState, ListState, PaneId, PanesState, WorkbenchViewMode } from "@sokami/desktop-sessions";
 // Type only: brings in `workbench.main`.
 import type {} from "@sokami/desktop-shell";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
@@ -24,6 +24,9 @@ export const TITLE_MAX_LENGTH: SessionLimits["titleMaxLength"] = 100;
 export interface MainInjected {
   sources: {
     current: Source<CurrentState>;
+    panes: Source<PanesState>;
+    viewMode: Source<WorkbenchViewMode>;
+    listState: Source<ListState>;
     sessions: Source<readonly SessionSummary[]>;
     projects: Source<readonly Project[]>;
     projectsState: Source<ProjectsState>;
@@ -34,6 +37,7 @@ export interface MainInjected {
     deleteCommand: Source<CommandState>;
     newCommand: Source<CommandState>;
     showTraceIcons: Source<boolean | undefined>;
+    thinkingDisplay: Source<ThinkingDisplayMode | undefined>;
   };
   formatDuration(ms: number): string;
   /** Runs `sessions.new` for a project, or for none: the place changes and the focus goes to the input area. */
@@ -46,13 +50,23 @@ export interface MainInjected {
   onDelete(sessionId: SessionId): void;
   /** Runs `sessions.new` without arguments. */
   onNewSession(): void;
-  /** Subscribes to the current session again. */
-  onResubscribe(): void;
+  /** Subscribes to the given (or active) session again. */
+  onResubscribe(sessionId?: SessionId): void;
   onRetry(sessionId: SessionId, turnId: TurnId): void;
   /** Forks the session after the turn; the new session is opened once it is made. */
   onFork(sessionId: SessionId, turnId: TurnId): void;
   /** Runs `sessions.open` for the session. */
   onOpenSession(sessionId: SessionId): void;
+  /** Opens `sessionId` in the secondary side-by-side Split View pane. */
+  onOpenInSplit(sessionId: SessionId): void;
+  /** Closes the secondary Split View pane. */
+  onCloseSplit(): void;
+  /** Focuses either the primary or secondary Split View pane. */
+  onFocusPane(pane: PaneId): void;
+  /** Exits Multi-Session Overview back to chat. */
+  onExitOverview(): void;
+  /** Stops a running turn from the Overview card. */
+  onStopTurn(sessionId: SessionId): void;
   /** Writes to the clipboard; `false` when it failed, which the user has been told. */
   onCopy(text: string): Promise<boolean>;
 }

@@ -266,7 +266,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const bottomCommand = ctx.commands.state(TOGGLE_BOTTOM);
   ctx.slots.register(
     {
-      name: "shell.titlebar.end",
+      name: "workbench.main.actions",
       id: "workbench-toggles",
       order: 50,
       store,
@@ -288,7 +288,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     {
       name: "settings.page",
       key: "about",
-      order: 30,
+      order: 99,
       meta: { title: "shell.about.title", icon: "Info", keywords: "shell.about.keywords" },
       store,
       inject: (): AboutInjected => ({

@@ -12,6 +12,7 @@ import { createShellJobManager, type ShellJobManager } from "./jobs.ts";
 import { type BackgroundJobInfo, ShellLimits, type ShellPreference } from "./protocol.ts";
 import { createShellTools } from "./tools.ts";
 
+export { attachProcessTreeGuard, type ProcessTreeGuard } from "@sokami/process-tree";
 export { createShellJobManager, type ShellJobManager, type ShellRunOutcome, type ShellRunRequest } from "./jobs.ts";
 export type { BackgroundJobInfo, BackgroundJobStatus, ResolvedShellKind, ShellPreference } from "./protocol.ts";
 export { ShellErrorCode, ShellLimits } from "./protocol.ts";
@@ -22,7 +23,6 @@ export {
   type ShellInvocation,
 } from "./shell-detect.ts";
 export { createShellTools } from "./tools.ts";
-export { attachProcessTreeGuard, type ProcessTreeGuard } from "./win32-job.ts";
 
 export const name = "tool-shell";
 export const inject = ["tools"];

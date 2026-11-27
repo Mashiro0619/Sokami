@@ -1,11 +1,13 @@
 // Slot props for the components registered by `@sokami/desktop-panel`.
 
+import type { SessionId } from "@sokami/contracts";
 import type { ConnectionState } from "@sokami/desktop-connection";
 import type { ExternalIde } from "@sokami/desktop-native";
 import type {} from "@sokami/desktop-settings";
 import type {} from "@sokami/desktop-shell";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
 import type { Source } from "@sokami/store";
+import type { OverviewChangedFile, OverviewSnapshot } from "./overview-data.ts";
 import type { WORKBENCH_SETTINGS_CHILDREN } from "./slots.ts";
 import type { PanelScope, PanelTab, PanelTabPatch, StoredPanelKindDefinition } from "./types.ts";
 
@@ -53,9 +55,34 @@ export interface WorkbenchSettingsInjected {
   onRefreshIdes(): void;
 }
 
+export interface OverviewCardInjected {
+  sources: {
+    scope: Source<PanelScope>;
+    kinds: Source<readonly StoredPanelKindDefinition[]>;
+    overview: Source<OverviewSnapshot>;
+  };
+  onOpenChange(open: boolean): void;
+  onLaunch(kind: StoredPanelKindDefinition, scope: PanelScope): void;
+  onOpenChangeFile(file: OverviewChangedFile): void;
+  onOpenSession(sessionId: SessionId): void;
+  onOpenSettingsPage(page: string): void;
+}
+
 export type PanelShellProps = SlotComponentProps<"workbench.aside", NoChildren, undefined, PanelShellInjected>;
 
-export type OpenInIdeButtonProps = SlotComponentProps<"shell.titlebar.end", NoChildren, undefined, OpenInIdeInjected>;
+export type OpenInIdeButtonProps = SlotComponentProps<
+  "workbench.main.actions",
+  NoChildren,
+  undefined,
+  OpenInIdeInjected
+>;
+
+export type OverviewCardProps = SlotComponentProps<
+  "workbench.main.actions",
+  NoChildren,
+  undefined,
+  OverviewCardInjected
+>;
 
 export type WorkbenchSettingsPageProps = SlotComponentProps<
   "settings.page",

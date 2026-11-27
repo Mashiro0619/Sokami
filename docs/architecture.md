@@ -50,6 +50,7 @@ apps/            应用入口，只做启动与装配
   android/       Android 应用（Kotlin），占位
 packages/        不是插件的库
   contracts/     跨进程基础类型：ID、错误、Methods 与 Notifications、协议版本
+  process-tree/  Win32 Job Object 子进程树强杀（koffi）与子进程环境变量清洗，供 tool-shell / mcp / hooks 共用
   rpc/           JSON-RPC 连接与传输（MessagePort、stdio）
   store/         不依赖 React 的可观察状态原语，桌面界面的数据层用它
   text-io/       共享文本编码检测（UTF-8/BOM/CRLF）、二进制嗅探、SHA-256 与 Windows 重试原子写
@@ -71,7 +72,7 @@ docs/            文档，分层见 docs/AGENTS.md
 
 ## 插件清单
 
-当前默认桌面组合包含 23 个 Host 插件和 23 个桌面 GUI 插件。其中四个是进程与外界的接口，由入口固定挂载：Host 的 `platform`、`rpc`，桌面的 `native`、`connection`；其余 21 + 21 个在[桌面应用的默认组合](../profiles/desktop/README.md)里（[组合](subsystems/plugins.md#组合)）。装配顺序只由各插件的 `inject` 决定，与表中的顺序无关；每个插件依赖哪些服务，见 [Host 插件](../plugins/host/README.md)与[桌面 GUI 插件](../plugins/desktop/README.md)两组的说明和各自的 README。
+当前默认桌面组合包含 30 个 Host 插件和 31 个桌面 GUI 插件。其中四个是进程与外界的接口，由入口固定挂载：Host 的 `platform`、`rpc`，桌面的 `native`、`connection`；其余 28 + 29 个在[桌面应用的默认组合](../profiles/desktop/README.md)里（[组合](subsystems/plugins.md#组合)）。装配顺序只由各插件的 `inject` 决定，与表中的顺序无关；每个插件依赖哪些服务，见 [Host 插件](../plugins/host/README.md)与[桌面 GUI 插件](../plugins/desktop/README.md)两组的说明和各自的 README。
 
 ### Host 插件
 
@@ -90,6 +91,7 @@ docs/            文档，分层见 docs/AGENTS.md
 | [`tools`](../plugins/host/tools/README.md) | `ctx.tools` | Agent 工具注册表、统一执行管线、输出截断落盘、Windows 路径守卫与预执行守卫链 |
 | [`tool-files`](../plugins/host/tool-files/README.md) | —（向 `ctx.tools` 注册文件工具） | `read`、`list`、`glob`、`grep`、`write`、`edit` 六个文件与代码检索工具 |
 | [`tool-shell`](../plugins/host/tool-shell/README.md) | —（向 `ctx.tools` 注册命令工具） | Windows 优先 Shell 执行、Win32 Job Object 进程树强杀、超时自动后台化与任务管理 |
+| [`tool-web`](../plugins/host/tool-web/README.md) | —（向 `ctx.tools` 注册动态 `web_fetch`） | 可开关的内置网页抓取工具，含完整 IPv4/IPv6/Metadata/CGNAT 防 SSRF 与逐跳重定向 DNS 校验 |
 | [`permissions`](../plugins/host/permissions/README.md) | `ctx.permissions` | 5 档权限模式、fail-closed 命令语法解析、持久化规则、Guardian 自动审查与 `ask_user` / `propose_plan` 元工具 |
 | [`prompts`](../plugins/host/prompts/README.md) | `ctx.prompts` | 三层可自定义提示词体系与 `AGENTS.md` / `CLAUDE.md` 规则自动发现 |
 | [`sessions`](../plugins/host/sessions/README.md) | `ctx.sessions` | 会话事件与投影、多步 Agent 循环、Steer/Queue、上下文检查与压缩、附件与草稿 |
@@ -99,7 +101,13 @@ docs/            文档，分层见 docs/AGENTS.md
 | [`git`](../plugins/host/git/README.md) | `ctx.git` | 完整 Git 工作流（状态、按文件/按块暂存与丢弃、AI 生成提交说明、分支、远程与 Worktree） |
 | [`lsp`](../plugins/host/lsp/README.md) | `ctx.lsp` | 可选 Tier 2 Stdio LSP 客户端（仅连接本机已安装/配置服务器，不自动下载） |
 | [`diagnostics`](../plugins/host/diagnostics/README.md) | `ctx.diagnostics` | 双层代码诊断（Tier 1 零配置 Biome/Oxlint/ESLint/Ruff/tsc/Cargo/Go + 可选 Tier 2 LSP + 编辑后自动注入） |
-| [`references`](../plugins/host/references/README.md) | —（注册 `reference/*` RPC） | `@file` / `@dir` 有界项目文件索引与 `@session` 模糊检索 |
+| [`references`](../plugins/host/references/README.md) | `ctx.references`（注册 `reference/*` RPC） | `@file` / `@dir` 有界项目文件索引、`@session` 模糊检索与 `@mcp:` 等外部引用扩展点 |
+| [`skills`](../plugins/host/skills/README.md) | `ctx.skills` | 多源 Skills 发现与符号链接守卫、`skills-catalog`、`skill` 工具与 `/<name>` 展开 |
+| [`mcp`](../plugins/host/mcp/README.md) | `ctx.mcp` | 现代 MCP 客户端（Stdio + Job Object / Streamable HTTP + OAuth 2.1）、`.mcp.json` 信任门禁、延迟加载、Resources/Prompts |
+| [`hooks`](../plugins/host/hooks/README.md) | `ctx.hooks` | 8 生命周期节点命令钩子引擎、项目 SHA-256 信任门禁与审计日志 |
+| [`subagents`](../plugins/host/subagents/README.md) | `ctx.subagents` | 异步并行子 Agent 编排（5 工具 + 单调权限夹紧 + 邮箱合并唤醒）与托管 Git Worktree 会话 |
+| [`memory`](../plugins/host/memory/README.md) | `ctx.memory` | 全局/项目透明 Markdown 分层记忆、`MEMORY.md` 索引、防复活墓碑与可选后台提炼 |
+| [`search`](../plugins/host/search/README.md) | `ctx.search` | 独立衍生 SQLite FTS5 中英全量检索（`<dataDir>/search-index.db`）与 `session_search` 动态工具 |
 
 ### 桌面 GUI 插件
 
@@ -107,29 +115,37 @@ docs/            文档，分层见 docs/AGENTS.md
 |---|---|---|---|
 | [`connection`](../plugins/desktop/connection/README.md) | `ctx.host` | 与 Host 的连接：握手、类型化请求、订阅通知、连接状态 | `rpc` |
 | [`logger`](../plugins/desktop/logger/README.md) | —（`ctx.logger` 的输出端） | 控制台输出；把警告和错误转给 Host 落盘 | `logger` |
-| [`native`](../plugins/desktop/native/README.md) | `ctx.native` | preload 接口的封装：窗口控制、选择文件夹/文件、拖拽文件真实路径、外部 IDE 探测与拉起、打开链接、在文件管理器中显示、系统主题、数据目录迁移 | — |
+| [`native`](../plugins/desktop/native/README.md) | `ctx.native` | preload 接口的封装：窗口控制与焦点/闪灯、系统通知、选择文件夹/文件、文本另存为、拖拽文件真实路径、外部 IDE 探测与拉起、打开链接、在文件管理器中显示、系统主题、数据目录迁移 | — |
 | [`slots`](../plugins/desktop/slots/README.md) | `ctx.slots` | 插槽注册表与 React 渲染器；渲染 `root` | — |
 | [`i18n`](../plugins/desktop/i18n/README.md) | `ctx.i18n` | 词典注册与取词 | — |
-| [`commands`](../plugins/desktop/commands/README.md) | `ctx.commands` | 命令注册表与快捷键绑定；按钮、菜单、快捷键调用同一个命令 | — |
+| [`commands`](../plugins/desktop/commands/README.md) | `ctx.commands` | 命令注册表、自定义快捷键覆写与冲突检测；按钮、菜单、快捷键调用同一个命令 | — |
 | [`settings`](../plugins/desktop/settings/README.md) | `ctx.settings` | 设置的客户端镜像；设置视图的框架与目录。它自己不注册任何设置页 | `settings` |
 | [`theme`](../plugins/desktop/theme/README.md) | — | 主题切换（跟随系统／深色／浅色）；同步标题栏按钮区的颜色；外观页 | — |
 | [`shell`](../plugins/desktop/shell/README.md) | `ctx.shell` | 窗口框架：标题栏、侧栏容器、主区容器、右侧工作台与底部终端抽屉分屏、顶层视图切换、窄窗浮层；断开提示条；关于页 | — |
 | [`projects`](../plugins/desktop/projects/README.md) | `ctx.projects` | 项目的客户端模型；侧栏的项目分组、添加项目、项目菜单 | `projects` |
-| [`sessions`](../plugins/desktop/sessions/README.md) | `ctx.sessions` | 会话的客户端模型（列表、订阅、当前会话）；侧栏的会话列表、新会话入口 | `sessions` |
+| [`sessions`](../plugins/desktop/sessions/README.md) | `ctx.sessions` | 会话的客户端模型（列表、双栏分屏并发订阅、总览模式、置顶/标签/归档/导出 Markdown）；侧栏会话列表与新会话入口 | `sessions` |
 | [`panel`](../plugins/desktop/panel/README.md) | `ctx.panel` | 右侧工作台按项目分组多标签容器、顶栏「打开」外部 IDE 拆分按钮与设置「工作台」页框架 | — |
-| [`conversation`](../plugins/desktop/conversation/README.md) | — | 主区：新会话视图、对话记录、消息与图片附件灯箱、只读工具分组、压缩分割线、轮次页脚插槽、轮次状态、错误提示、滚动跟随 | `sessions`、`resources` |
+| [`conversation`](../plugins/desktop/conversation/README.md) | — | 主区：单栏与双栏分屏对话、多会话总览卡片网格、新会话视图、对话记录、附件灯箱、只读工具分组、压缩分割线、轮次页脚插槽、滚动跟随 | `sessions`、`resources` |
 | [`tools`](../plugins/desktop/tools/README.md) | — | 工具调用卡片渲染（语义单行摘要、彩色 Diff、内联诊断错误、流式输出、后台任务终止与完整输出加载） | `sessions`、`tool-shell`、`resources` |
 | [`permissions`](../plugins/desktop/permissions/README.md) | — | 5 档模式选择器、底部停靠审批与澄清问答条、对话内 Plan 审阅卡、权限与 Guardian 设置页 | `permissions`、`models` |
 | [`context`](../plugins/desktop/context/README.md) | — | 底部微缩上下文环形进度条与 Popover、完整上下文检查器弹窗、三层提示词设置页、自动标题/压缩/辅助模型设置 | `sessions`、`prompts`、`models` |
-| [`composer`](../plugins/desktop/composer/README.md) | `ctx.composer` | 输入区：输入、结构化引用芯片、附件与大段粘贴折叠、`@` 模糊引用补全、运行期 Steer/Queue 队列条、发送与停止、草稿 | `sessions`、`resources`、`references` |
+| [`composer`](../plugins/desktop/composer/README.md) | `ctx.composer` | 输入区：输入、结构化引用芯片、附件与大段粘贴折叠、`@` 模糊引用与 `/` 斜杠命令菜单、运行期 Steer/Queue 队列条、发送与停止、草稿 | `sessions`、`resources`、`references` |
 | [`models`](../plugins/desktop/models/README.md) | `ctx.models` | 模型配置的客户端模型；设置的模型页；输入区的模型选择器、协议切换器、思考强度、没有模型时的引导 | `models`、`sessions` |
 | [`changes`](../plugins/desktop/changes/README.md) | — | 轮次改动摘要卡、PR 风格 Diff 审查页、行内批注引用、冲突确认弹窗与可反悔 Undo/Redo | `changes`、`sessions` |
 | [`files`](../plugins/desktop/files/README.md) | `ctx.files` | 项目文件树（按需展开与搜索）、CodeMirror 6 轻编辑、冲突保存与未保存守卫、选区引用与诊断标记同步 | `workspace` |
 | [`terminal`](../plugins/desktop/terminal/README.md) | — | 懒加载 `xterm.js` 多标签交互终端（底部抽屉与右侧面板停靠切换）及 `tool-shell` 后台任务统一视图 | `terminals`、`tool-shell` |
 | [`git`](../plugins/desktop/git/README.md) | — | Git 工作流面板（按文件/按块暂存与丢弃、AI 生成提交说明与提交、分支与 Worktree 管理） | `git`、`workspace`、`changes` |
-| [`diagnostics`](../plugins/desktop/diagnostics/README.md) | — | 「问题」诊断面板、一键发送给 AI 修复、文件树与编辑器波浪线联动、诊断与 Tier 2 LSP 设置分组 | `diagnostics`、`lsp` |
+| [`diagnostics`](../plugins/desktop/diagnostics/README.md) | — | 「问题」面板、一键发送给 AI 修复、文件树与编辑器波浪线联动、诊断与 Tier 2 LSP 设置分组 | `diagnostics`、`lsp` |
+| [`skills`](../plugins/desktop/skills/README.md) | — | Composer `/` 斜杠 Skills 提供者与「技能」设置页 | `skills` |
+| [`mcp`](../plugins/desktop/mcp/README.md) | — | Composer `/` MCP Prompts 提供者（含弹窗参数填写）与「MCP 与网页工具」设置页 | `mcp`、`tool-web` |
+| [`hooks`](../plugins/desktop/hooks/README.md) | — | 「生命周期钩子」设置页（全局/项目编辑、信任授权、测试运行与审计日志） | `hooks` |
+| [`subagents`](../plugins/desktop/subagents/README.md) | — | 输入区父子会话导航与审批冒泡条、子 Agent 一键停止、Worktree 新建与集成管理抽屉 | `subagents`、`git`、`sessions` |
+| [`memory`](../plugins/desktop/memory/README.md) | — | 「透明记忆」设置页（全局/项目 Markdown 在线编辑、`MEMORY.md` 预览、墓碑清理与提炼控制） | `memory`、`models` |
+| [`search`](../plugins/desktop/search/README.md) | `ctx.search` | `Ctrl+Shift+F` 全量检索弹窗（中英高亮片段、项目/工具输出筛选与索引重建）及侧栏入口 | `search` |
+| [`palette`](../plugins/desktop/palette/README.md) | — | `Ctrl+K` 统一命令面板与「快捷键」自定义录制/冲突检测设置页 | — |
+| [`notifications`](../plugins/desktop/notifications/README.md) | — | 焦点与分屏可见性免打扰 Windows 原生通知、点击直达、可选提示音与「通知与提示音」设置页 | `permissions`、`sessions` |
 
-`credentials`、`storage`、`platform`、`model-pi-ai`、`tools`、`tool-files` 没有对应的独立 GUI 协议消费页（`tools`、`tool-files` 经 `sessions` 的 `toolCall` 条目呈现）。设置弹窗包含外观、对话、模型、工作台、权限、提示词与规则、关于七页，分别由 `theme`、`conversation`、`models`、`panel`、`permissions`、`context`、`shell` 注册到 `settings.page`（`composer` 与 `context` 往 `settings.chat.section` 注册；`changes`、`terminal`、`diagnostics` 往 `settings.workbench.section` 注册）。启动视图与启动失败视图属于 `apps/desktop` 的渲染入口，不是插件，插件体系起不来时它们也能显示。各插槽由谁声明、谁注册见[桌面 GUI](subsystems/desktop-gui.md)。
+`credentials`、`storage`、`platform`、`model-pi-ai`、`tools`、`tool-files` 没有对应的独立 GUI 协议消费页（`tools`、`tool-files`、`tool-web` 的调用结果经 `sessions` 的 `toolCall` 条目呈现，`tool-web` 的开关由桌面 `mcp` 设置页管理）。设置弹窗包含外观、对话、模型、工作台、权限、提示词与规则、技能、MCP 与网页工具、生命周期钩子、透明记忆、快捷键、通知与提示音、关于等设置页，均通过 `settings.page` 插槽注册。启动视图与启动失败视图属于 `apps/desktop` 的渲染入口，不是插件，插件体系起不来时它们也能显示。各插槽由谁声明、谁注册见[桌面 GUI](subsystems/desktop-gui.md)。
 
 ## 启动顺序
 

@@ -1,5 +1,6 @@
 // The ipcMain handlers behind window.sokami: the sender check, the argument schemas, and what each channel does.
 
+import { writeFile } from "node:fs/promises";
 import type { BrowserWindow, Dialog, IpcMain, IpcMainInvokeEvent, NativeTheme, Shell, WebContents } from "electron";
 import { z } from "zod";
 import {
@@ -9,6 +10,7 @@ import {
   type HomeTargetInspection,
   type HostStatus,
   type IpcInvoke,
+  type NativeNotificationPayload,
   type NativePaths,
   type OpenInIdeRequest,
   type SystemFont,
@@ -63,6 +65,8 @@ export const ipcSchemas = {
   "sokami:window:toggle-maximize": none,
   "sokami:window:close": none,
   "sokami:window:is-maximized": none,
+  "sokami:window:is-focused": none,
+  "sokami:window:flash-frame": z.tuple([z.boolean()]),
   "sokami:window:set-title-bar-overlay": z.tuple([z.strictObject({ color, symbolColor: color })]),
   "sokami:theme:system": none,
   "sokami:theme:remember": z.tuple([theme]),
@@ -85,6 +89,35 @@ export const ipcSchemas = {
   "sokami:dialog:pick-folder": z.tuple([z.strictObject({ title: z.string().min(1).max(200) })]),
   "sokami:dialog:pick-files": z.tuple([
     z.strictObject({ title: z.string().min(1).max(200), multiple: z.boolean().exactOptional() }),
+  ]),
+  "sokami:dialog:save-text-file": z.tuple([
+    z.strictObject({
+      title: z.string().min(1).max(200),
+      defaultPath: z
+        .string()
+        .max(400)
+        .refine((value) => !value.includes("\0"), "must not contain NUL")
+        .exactOptional(),
+      content: z.string().max(20 * 1024 * 1024),
+      filters: z
+        .array(
+          z.strictObject({
+            name: z.string().min(1).max(100),
+            extensions: z.array(z.string().min(1).max(16)).min(1).max(16),
+          }),
+        )
+        .max(16)
+        .exactOptional(),
+    }),
+  ]),
+  "sokami:notification:show": z.tuple([
+    z.strictObject({
+      tag: z.string().min(1).max(160),
+      title: z.string().min(1).max(200),
+      body: z.string().max(600),
+      silent: z.boolean().exactOptional(),
+      sessionId: z.string().max(100).exactOptional(),
+    }),
   ]),
   "sokami:shell:open-external": z.tuple([externalUrl]),
   "sokami:shell:show-item-in-folder": z.tuple([absolutePath]),
@@ -147,9 +180,12 @@ type Handler<C extends keyof IpcInvoke> = (
 /** What the handlers act on. Everything Electron is handed in, so this module loads without it. */
 export interface IpcOptions {
   ipcMain: Pick<IpcMain, "handle">;
-  dialog: Pick<Dialog, "showOpenDialog">;
+  dialog: Pick<Dialog, "showOpenDialog"> & Partial<Pick<Dialog, "showSaveDialog">>;
   shell: Pick<Shell, "openExternal" | "showItemInFolder" | "openPath">;
   nativeTheme: Pick<NativeTheme, "shouldUseDarkColors">;
+  notifications?: {
+    show(payload: NativeNotificationPayload): boolean;
+  };
   log: MainLog;
   origins: readonly PageOrigin[];
   /** `BrowserWindow.fromWebContents`. */
@@ -184,7 +220,9 @@ export function registerIpc(options: IpcOptions): void {
   const { ipcMain, dialog, shell, nativeTheme, log, origins, host, paths } = options;
   const openDialogs = new WeakMap<
     BrowserWindow,
-    { kind: "folder"; promise: Promise<string | null> } | { kind: "files"; promise: Promise<string[]> }
+    | { kind: "folder"; promise: Promise<string | null> }
+    | { kind: "files"; promise: Promise<string[]> }
+    | { kind: "save"; promise: Promise<string | null> }
   >();
 
   /** The one wrapper every handler goes through: sender, then arguments, then the handler. */
@@ -251,6 +289,11 @@ export function registerIpc(options: IpcOptions): void {
     return undefined;
   });
   handle("sokami:window:is-maximized", (event) => windowOf(event).isMaximized());
+  handle("sokami:window:is-focused", (event) => windowOf(event).isFocused());
+  handle("sokami:window:flash-frame", (event, flash) => {
+    windowOf(event).flashFrame(flash);
+    return undefined;
+  });
   handle("sokami:window:set-title-bar-overlay", (event, colors) => {
     windowOf(event).setTitleBarOverlay({
       color: colors.color,
@@ -296,6 +339,33 @@ export function registerIpc(options: IpcOptions): void {
       .finally(() => openDialogs.delete(window));
     openDialogs.set(window, { kind: "files", promise: pending });
     return pending;
+  });
+
+  handle("sokami:dialog:save-text-file", (event, save) => {
+    if (dialog.showSaveDialog === undefined) return Promise.resolve(null);
+    const window = windowOf(event);
+    const open = openDialogs.get(window);
+    if (open !== undefined) return open.kind === "save" ? open.promise : Promise.resolve(null);
+    const pending = dialog
+      .showSaveDialog(window, {
+        title: save.title,
+        ...(save.defaultPath !== undefined ? { defaultPath: save.defaultPath } : {}),
+        ...(save.filters !== undefined
+          ? { filters: save.filters.map((f) => ({ name: f.name, extensions: [...f.extensions] })) }
+          : {}),
+      })
+      .then(async (result) => {
+        if (result.canceled || result.filePath === undefined || result.filePath === "") return null;
+        await writeFile(result.filePath, save.content, "utf8");
+        return result.filePath;
+      })
+      .finally(() => openDialogs.delete(window));
+    openDialogs.set(window, { kind: "save", promise: pending });
+    return pending;
+  });
+
+  handle("sokami:notification:show", (_event, payload) => {
+    return options.notifications?.show(payload) ?? false;
   });
 
   handle("sokami:shell:open-external", async (_event, url) => {

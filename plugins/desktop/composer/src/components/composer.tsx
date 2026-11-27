@@ -20,13 +20,15 @@ import {
 } from "../mention.ts";
 import { canEnqueue, contentReady, runningTurn, sendState } from "../send-state.ts";
 import { DEFAULT_LARGE_PASTE_CHARS, DEFAULT_LARGE_PASTE_LINES, shouldSendOnKeyDown } from "../settings.ts";
-import type { ComposerQuote } from "../types.ts";
+import { type ActiveSlash, applySlashReplacement, detectSlashAtCursor } from "../slash.ts";
+import type { ComposerQuote, SlashCommandItem } from "../types.ts";
 import { placeKey } from "../view-store.ts";
 import { AttachmentsBar } from "./attachments-bar.tsx";
 import { type MentionCandidate, MentionPopover } from "./mention-popover.tsx";
 import { QueueBar } from "./queue-bar.tsx";
 import { QuotesBar } from "./quotes-bar.tsx";
 import { SendButton } from "./send-button.tsx";
+import { SlashPopover } from "./slash-popover.tsx";
 
 const EMPTY_QUEUE: readonly never[] = [];
 const EMPTY_ATTACHMENTS: readonly UserAttachment[] = [];
@@ -46,8 +48,15 @@ export function Composer(props: ComposerProps) {
     target.kind === "session" ? (state.queues[target.sessionId] ?? EMPTY_QUEUE) : EMPTY_QUEUE,
   );
   const connected = props.useConnection((connection) => connection.state === "connected");
-  const running = props.useCurrent((current) => runningTurn(target, current));
-  const ready = props.useCurrent((current) => contentReady(target, current));
+  const paneView = props.usePanes((panes) => {
+    if (target.kind !== "session") return null;
+    if (panes.primary.view?.sessionId === target.sessionId) return panes.primary.view;
+    if (panes.secondary?.view?.sessionId === target.sessionId) return panes.secondary.view;
+    return null;
+  });
+  const isActive = props.active ?? true;
+  const running = runningTurn(target, { view: paneView });
+  const ready = contentReady(target, { view: paneView });
   const modelsStatus = props.useModels((models) => models.status);
   const selection = props.useSelection(target);
   const [stopKey] = props.useStopCommand((command) => command.keys);
@@ -64,6 +73,13 @@ export function Composer(props: ComposerProps) {
   const [loadingMentions, setLoadingMentions] = useState(false);
   const [dismissedSpan, setDismissedSpan] = useState<string | null>(null);
   const querySeq = useRef(0);
+
+  const [activeSlash, setActiveSlash] = useState<ActiveSlash | null>(null);
+  const [slashItems, setSlashItems] = useState<readonly SlashCommandItem[]>([]);
+  const [slashActiveIndex, setSlashActiveIndex] = useState(0);
+  const [loadingSlash, setLoadingSlash] = useState(false);
+  const [dismissedSlashSpan, setDismissedSlashSpan] = useState<string | null>(null);
+  const slashSeq = useRef(0);
 
   const hasImageAttachments = attachments.some((item) => item.kind === "image");
   const imagesUnsupported = hasImageAttachments && selection.state === "ok" && !selection.model.input.includes("image");
@@ -87,23 +103,35 @@ export function Composer(props: ComposerProps) {
 
   const mentionSpanKey = activeMention === null ? null : `${activeMention.start}:${activeMention.query}`;
   const mentionOpen = activeMention !== null && mentionSpanKey !== dismissedSpan;
+  const slashSpanKey = activeSlash === null ? null : `${activeSlash.start}:${activeSlash.query}`;
+  const slashOpen = !mentionOpen && activeSlash !== null && slashSpanKey !== dismissedSlashSpan;
 
-  // Reset mention state when switching places.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: switching place resets the active mention popup.
+  // Reset mention and slash popover state when switching places.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: switching place resets active popovers.
   useEffect(() => {
     setActiveMention(null);
     setDirPrefix(null);
     setCandidates([]);
     setDismissedSpan(null);
+    setActiveSlash(null);
+    setSlashItems([]);
+    setDismissedSlashSpan(null);
   }, [key]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the place and the request count are what trigger it.
+  const prevKeyRef = useRef<string | null>(null);
+  const prevFocusSeqRef = useRef<number>(focusRequests);
+  // Only focus this pane's textarea when this pane is active AND either its place changed or an explicit focus request arrived.
   useEffect(() => {
+    const keyChanged = prevKeyRef.current !== key;
+    const focusRequested = prevFocusSeqRef.current !== focusRequests;
+    prevKeyRef.current = key;
+    prevFocusSeqRef.current = focusRequests;
+    if (!isActive || (!keyChanged && !focusRequested)) return;
     const element = textarea.current;
     if (element === null) return;
     element.focus();
     element.setSelectionRange(element.value.length, element.value.length);
-  }, [key, focusRequests]);
+  }, [key, focusRequests, isActive]);
 
   // Fetch fuzzy `@` mention candidates when an active mention is open.
   const mentionQuery = activeMention?.query ?? "";
@@ -133,19 +161,78 @@ export function Composer(props: ComposerProps) {
     return () => clearTimeout(timer);
   }, [mentionOpen, mentionQuery, dirPrefix, target, props.onQueryMentions]);
 
+  // Fetch unified `/` slash items when slash popover is open.
+  const slashQuery = activeSlash?.query ?? "";
+  useEffect(() => {
+    if (!slashOpen) return;
+    const seq = ++slashSeq.current;
+    setLoadingSlash(true);
+    const timer = setTimeout(() => {
+      void props
+        .onQuerySlash({ target, query: slashQuery })
+        .then((next) => {
+          if (slashSeq.current !== seq) return;
+          setSlashItems(next);
+          setSlashActiveIndex(0);
+          setLoadingSlash(false);
+        })
+        .catch(() => {
+          if (slashSeq.current !== seq) return;
+          setSlashItems([]);
+          setLoadingSlash(false);
+        });
+    }, 30);
+    return () => clearTimeout(timer);
+  }, [slashOpen, slashQuery, target, props.onQuerySlash]);
+
   const syncMention = (nextText: string, cursor: number): void => {
     if (composing.current) return;
     const detected = detectMentionAtCursor(nextText, cursor);
-    if (detected === null) {
-      setActiveMention(null);
-      setDirPrefix(null);
-      setDismissedSpan(null);
+    if (detected !== null) {
+      setActiveMention(detected);
+      if (dismissedSpan !== `${detected.start}:${detected.query}`) {
+        setDismissedSpan(null);
+      }
+      setActiveSlash(null);
+      setDismissedSlashSpan(null);
       return;
     }
-    setActiveMention(detected);
-    if (dismissedSpan !== `${detected.start}:${detected.query}`) {
-      setDismissedSpan(null);
+    setActiveMention(null);
+    setDirPrefix(null);
+    setDismissedSpan(null);
+
+    const detectedSlash = detectSlashAtCursor(nextText, cursor);
+    if (detectedSlash === null) {
+      setActiveSlash(null);
+      setDismissedSlashSpan(null);
+      return;
     }
+    setActiveSlash(detectedSlash);
+    if (dismissedSlashSpan !== `${detectedSlash.start}:${detectedSlash.query}`) {
+      setDismissedSlashSpan(null);
+    }
+  };
+
+  const applySlashItem = (item: SlashCommandItem): void => {
+    if (activeSlash === null) return;
+    setActiveSlash(null);
+    setDismissedSlashSpan(null);
+    if (item.run !== undefined) {
+      const { text: cleared } = applySlashReplacement(text, activeSlash, "");
+      props.onChange(target, cleared.trimStart(), false);
+      void item.run({ target });
+      requestAnimationFrame(() => textarea.current?.focus());
+      return;
+    }
+    const replacement = item.insertText ?? `/${item.name} `;
+    const { text: nextText, cursor } = applySlashReplacement(text, activeSlash, replacement);
+    props.onChange(target, nextText, false);
+    requestAnimationFrame(() => {
+      const el = textarea.current;
+      if (el === null) return;
+      el.focus();
+      el.setSelectionRange(cursor, cursor);
+    });
   };
 
   const applyCandidate = (candidate: MentionCandidate): void => {
@@ -153,7 +240,9 @@ export function Composer(props: ComposerProps) {
     const replacement =
       candidate.kind === "session"
         ? formatSessionMention(candidate.entry.id, candidate.entry.title)
-        : formatPathMention(candidate.entry.path, candidate.kind === "dir");
+        : candidate.kind === "external"
+          ? `@${candidate.entry.token} `
+          : formatPathMention(candidate.entry.path, candidate.kind === "dir");
     const { text: nextText, cursor } = applyMentionReplacement(text, activeMention, replacement);
     props.onChange(target, nextText, false);
     setActiveMention(null);
@@ -241,9 +330,38 @@ export function Composer(props: ComposerProps) {
         return;
       }
     }
+    if (slashOpen) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setDismissedSlashSpan(slashSpanKey);
+        return;
+      }
+      if (event.key === "ArrowDown" && slashItems.length > 0) {
+        event.preventDefault();
+        setSlashActiveIndex((idx) => (idx + 1) % slashItems.length);
+        return;
+      }
+      if (event.key === "ArrowUp" && slashItems.length > 0) {
+        event.preventDefault();
+        setSlashActiveIndex((idx) => (idx - 1 + slashItems.length) % slashItems.length);
+        return;
+      }
+      if (
+        (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey && !event.ctrlKey && !event.metaKey)) &&
+        (loadingSlash || slashItems.length > 0)
+      ) {
+        event.preventDefault();
+        if (!loadingSlash) {
+          const chosen = slashItems[slashActiveIndex] ?? slashItems[0];
+          if (chosen !== undefined) applySlashItem(chosen);
+        }
+        return;
+      }
+    }
     if (!shouldSendOnKeyDown(event, sendKey)) return;
     event.preventDefault();
-    if (!event.repeat) props.onSend();
+    if (!event.repeat) props.onSend(target);
   };
 
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>): void => {
@@ -334,6 +452,17 @@ export function Composer(props: ComposerProps) {
               onDrillDir={drillIntoDir}
             />
           </div>
+        ) : slashOpen ? (
+          <div className="absolute right-0 bottom-full left-0 z-30 mb-1.5">
+            <SlashPopover
+              items={slashItems}
+              activeIndex={slashActiveIndex}
+              loading={loadingSlash}
+              t={t}
+              onHover={setSlashActiveIndex}
+              onSelect={applySlashItem}
+            />
+          </div>
         ) : null}
 
         <div className="mx-4 flex flex-wrap items-center gap-1 rounded-t-xl border border-b-0 border-border/80 bg-muted/45 px-2.5 py-1.5 text-xs text-muted-foreground empty:hidden">
@@ -417,6 +546,7 @@ export function Composer(props: ComposerProps) {
             onBlur={() => {
               setActiveMention(null);
               setDirPrefix(null);
+              setActiveSlash(null);
               props.onBlur(target);
             }}
           />
@@ -475,7 +605,7 @@ export function Composer(props: ComposerProps) {
                         aria-label={
                           queueMode === "steer" ? t("composer.queue.sendSteer") : t("composer.queue.sendQueue")
                         }
-                        onClick={fromButton(() => props.onEnqueue())}
+                        onClick={fromButton(() => props.onEnqueue(target))}
                       />
                     }
                   >
@@ -492,8 +622,8 @@ export function Composer(props: ComposerProps) {
               sendKey={sendKey}
               stopKey={stopKey}
               t={t}
-              onSend={fromButton(props.onSend)}
-              onStop={fromButton(props.onStop)}
+              onSend={fromButton(() => props.onSend(target))}
+              onStop={fromButton(() => props.onStop(target))}
             />
           </InputGroupAddon>
         </InputGroup>

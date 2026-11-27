@@ -86,6 +86,29 @@ export interface ChangeHomeOptions {
   readonly removeOld?: boolean;
 }
 
+/** Options for saving a UTF-8 text file via a native save dialog. */
+export interface SaveTextFileOptions {
+  readonly title: string;
+  readonly defaultPath?: string;
+  readonly content: string;
+  readonly filters?: readonly { readonly name: string; readonly extensions: readonly string[] }[];
+}
+
+/** Payload for a native OS notification toast. */
+export interface NativeNotificationPayload {
+  readonly tag: string;
+  readonly title: string;
+  readonly body: string;
+  readonly silent?: boolean;
+  readonly sessionId?: string;
+}
+
+/** Event fired when the user clicks a native OS notification. */
+export interface NativeNotificationClickEvent {
+  readonly tag: string;
+  readonly sessionId?: string;
+}
+
 /** The system capabilities the preload exposes; implemented by `apps/desktop`. */
 export interface NativeBridge {
   window: {
@@ -93,6 +116,8 @@ export interface NativeBridge {
     toggleMaximize(): Promise<void>;
     close(): Promise<void>;
     isMaximized(): Promise<boolean>;
+    isFocused?(): Promise<boolean>;
+    flashFrame?(flash: boolean): Promise<void>;
     onMaximizedChange(listener: (maximized: boolean) => void): () => void;
     /** Both colours are `#rrggbb`. */
     setTitleBarOverlay(colors: { color: string; symbolColor: string }): Promise<void>;
@@ -114,6 +139,11 @@ export interface NativeBridge {
   dialog: {
     pickFolder(options: { title: string }): Promise<string | null>;
     pickFiles?(options: { title: string; multiple?: boolean }): Promise<string[]>;
+    saveTextFile?(options: SaveTextFileOptions): Promise<string | null>;
+  };
+  notifications?: {
+    show(payload: NativeNotificationPayload): Promise<boolean>;
+    onClicked(listener: (event: NativeNotificationClickEvent) => void): () => void;
   };
   files?: {
     /** Electron 45 `webUtils.getPathForFile(file)`: resolves a dropped `File` to its absolute host filesystem path. */
@@ -146,6 +176,7 @@ export interface NativeState {
   readonly systemTheme: Source<SystemTheme>;
   readonly maximizedListeners: Set<ListenerEntry<boolean>>;
   readonly systemThemeListeners: Set<ListenerEntry<SystemTheme>>;
+  readonly notificationClickListeners: Set<ListenerEntry<NativeNotificationClickEvent>>;
 }
 
 /** `ctx.native`. */
@@ -159,6 +190,7 @@ export class NativeService extends Service {
   readonly dialog: {
     pickFolder(options: { title: string }): Promise<string | null>;
     pickFiles(options: { title: string; multiple?: boolean }): Promise<string[]>;
+    saveTextFile(options: SaveTextFileOptions): Promise<string | null>;
   };
   readonly files: {
     getPathForFile(file: File): string;
@@ -184,6 +216,7 @@ export class NativeService extends Service {
     this.dialog = {
       pickFolder: (options) => dialog.pickFolder(options),
       pickFiles: (options) => dialog.pickFiles?.(options) ?? Promise.resolve([]),
+      saveTextFile: (options) => dialog.saveTextFile?.(options) ?? Promise.resolve(null),
     };
     this.files = {
       getPathForFile: (file) => files?.getPathForFile(file) ?? "",
@@ -207,7 +240,16 @@ export class NativeService extends Service {
   }
 
   /** Window control. A getter so that a listener registration belongs to the plugin that reads it. */
-  get window(): NativeBridge["window"] {
+  get window(): {
+    minimize(): Promise<void>;
+    toggleMaximize(): Promise<void>;
+    close(): Promise<void>;
+    isMaximized(): Promise<boolean>;
+    isFocused(): Promise<boolean>;
+    flashFrame(flash: boolean): Promise<void>;
+    setTitleBarOverlay(colors: { color: string; symbolColor: string }): Promise<void>;
+    onMaximizedChange(listener: (maximized: boolean) => void): () => void;
+  } {
     // Inside a getter `this.ctx` is the caller's context.
     const ctx = this.ctx;
     const { bridge, maximizedListeners } = this.state;
@@ -216,8 +258,23 @@ export class NativeService extends Service {
       toggleMaximize: () => bridge.window.toggleMaximize(),
       close: () => bridge.window.close(),
       isMaximized: () => bridge.window.isMaximized(),
+      isFocused: () => bridge.window.isFocused?.() ?? Promise.resolve(true),
+      flashFrame: (flash) => bridge.window.flashFrame?.(flash) ?? Promise.resolve(),
       setTitleBarOverlay: (colors) => bridge.window.setTitleBarOverlay(colors),
       onMaximizedChange: (listener) => register(ctx, maximizedListeners, listener),
+    };
+  }
+
+  /** Native OS notifications. A getter so click listeners belong to the registering plugin. */
+  get notifications(): {
+    show(payload: NativeNotificationPayload): Promise<boolean>;
+    onClicked(listener: (event: NativeNotificationClickEvent) => void): () => void;
+  } {
+    const ctx = this.ctx;
+    const { bridge, notificationClickListeners } = this.state;
+    return {
+      show: (payload) => bridge.notifications?.show(payload) ?? Promise.resolve(false),
+      onClicked: (listener) => register(ctx, notificationClickListeners, listener),
     };
   }
 

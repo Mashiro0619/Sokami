@@ -24,11 +24,20 @@ import {
   TraceLine,
   TraceTitle,
 } from "@sokami/ui-desktop/components/trace";
-import { ChevronRight, FilePenLine, FolderSearch, Layers, Terminal } from "lucide-react";
+import { ChevronRight, CircleAlert, FilePenLine, FolderSearch, Layers, Terminal } from "lucide-react";
 import { Fragment, type ReactNode, useEffect, useState } from "react";
 import type { TurnItems, TurnItemsKey } from "../items-source.ts";
+import type { ThinkingDisplayMode } from "../settings.ts";
 import type { ConversationItemProps, ConversationTurnFooterProps } from "../slots.ts";
-import { groupTurnItems, type ToolBatchStats, type ToolBatchSubEntry, type ToolGroupKind } from "../trace-grouping.ts";
+import {
+  groupTurnItems,
+  type ItemRenderMode,
+  type RenderSegment,
+  type ToolGroupKind,
+  type ToolGroupStats,
+  type TraceEntry,
+  type TraceSegmentSummary,
+} from "../trace-grouping.ts";
 import { replyText, turnFooter } from "../turn-view.ts";
 import type { ForkState, RetryState } from "../view-store.ts";
 import { SessionSwitchMarkerGroup } from "./session-switch-marker.tsx";
@@ -41,6 +50,10 @@ export interface TurnContext {
   connected: boolean;
   /** Whether completed trace rows show leading semantic icons. */
   showTraceIcons: boolean;
+  /** User preference for thinking block expansion (`"expanded"` keeps thinking traces open by default). */
+  thinkingDisplay: ThinkingDisplayMode;
+  /** Persisted fold state per trace segment / inner tool group key for this session. */
+  traceOpen: Readonly<Record<string, boolean>>;
   /** The retry of the session's last turn, under way or failed. */
   retry: RetryState | null;
   /** The fork of the session, at whichever turn, under way or failed. */
@@ -56,6 +69,7 @@ export interface TurnContext {
   onRetry(turnId: TurnId): void;
   /** Forks the session after the turn. */
   onFork(turnId: TurnId): void;
+  onTraceOpenChange(traceKey: string, open: boolean): void;
 }
 
 export interface TurnProps extends TurnContext {
@@ -79,100 +93,222 @@ function useNow(active: boolean): number {
   return now;
 }
 
-function toolBatchLabel(groupKind: ToolGroupKind, stats: ToolBatchStats, t: Translate): string {
+function toolGroupLabel(groupKind: ToolGroupKind, stats: ToolGroupStats, t: Translate): string {
   if (groupKind === "shell") {
     return t("conversation.tools.groupShell", { count: stats.count });
   }
   if (groupKind === "edit") {
     if (stats.addedLines > 0 || stats.removedLines > 0) {
       return t("conversation.tools.groupEditFilesStats", {
-        files: stats.editFileCount,
+        files: stats.fileCount,
         added: stats.addedLines,
         removed: stats.removedLines,
       });
     }
-    return t("conversation.tools.groupEditFiles", { files: stats.editFileCount });
+    return t("conversation.tools.groupEditFiles", { files: stats.fileCount });
   }
-  if (groupKind === "read") {
-    if (stats.readCount > 0 && stats.searchCount > 0) {
-      return t("conversation.tools.groupMixed", { files: stats.readCount, searches: stats.searchCount });
-    }
-    if (stats.readCount === stats.count) {
-      return t("conversation.tools.groupReadFiles", { files: stats.readCount });
-    }
-    return t("conversation.tools.groupReadOnly", { count: stats.count });
+  if (stats.readCount > 0 && stats.searchCount > 0) {
+    return t("conversation.tools.groupMixed", { files: stats.readCount, searches: stats.searchCount });
   }
-  const parts: string[] = [];
-  if (stats.shellCount > 0) parts.push(t("conversation.trace.partShell", { count: stats.shellCount }));
-  if (stats.editCallCount > 0) parts.push(t("conversation.trace.partEdit", { count: stats.editFileCount }));
-  if (stats.readCount > 0) parts.push(t("conversation.trace.partRead", { count: stats.readCount }));
-  if (stats.searchCount > 0) parts.push(t("conversation.trace.partSearch", { count: stats.searchCount }));
-  if (stats.otherToolCount > 0) parts.push(t("conversation.trace.partOther", { count: stats.otherToolCount }));
-  return t("conversation.trace.summaryPrefix", { parts: parts.join(" · ") });
+  if (stats.readCount === stats.count) {
+    return t("conversation.tools.groupReadFiles", { files: stats.readCount });
+  }
+  return t("conversation.tools.groupReadOnly", { count: stats.count });
 }
 
-function toolBatchIcon(groupKind: ToolGroupKind): ReactNode {
+function toolGroupIcon(groupKind: ToolGroupKind): ReactNode {
   if (groupKind === "shell") return <Terminal />;
   if (groupKind === "edit") return <FilePenLine />;
-  if (groupKind === "read") return <FolderSearch />;
-  return <Layers />;
+  return <FolderSearch />;
 }
 
-function ToolBatchRow({
+function ToolGroupRow({
+  groupKey,
   groupKind,
-  subEntries,
+  items,
   stats,
   showIcons,
+  open,
+  onOpenChange,
   t,
   formatDuration,
   renderTool,
 }: {
+  groupKey: string;
   groupKind: ToolGroupKind;
-  subEntries: readonly ToolBatchSubEntry[];
-  stats: ToolBatchStats;
+  items: readonly ToolCallItem[];
+  stats: ToolGroupStats;
   showIcons: boolean;
+  open: boolean;
+  onOpenChange(key: string, open: boolean): void;
   t: Translate;
   formatDuration(ms: number): string;
   renderTool(item: ToolCallItem): ReactNode;
 }) {
-  const [open, setOpen] = useState(false);
-  const label = toolBatchLabel(groupKind, stats, t);
-  const showDuration = (groupKind === "shell" || groupKind === "mixed") && stats.totalDurationMs >= 1000;
+  const label = toolGroupLabel(groupKind, stats, t);
+  const showDuration = groupKind === "shell" && stats.totalDurationMs >= 1000;
 
   return (
-    <TraceCollapsible open={open} onOpenChange={setOpen}>
+    <TraceCollapsible open={open} onOpenChange={(next) => onOpenChange(groupKey, next)}>
       <TraceCollapsibleTrigger>
         <TraceLine>
-          {showIcons ? <TraceIcon>{toolBatchIcon(groupKind)}</TraceIcon> : null}
+          {showIcons ? <TraceIcon>{toolGroupIcon(groupKind)}</TraceIcon> : null}
           <TraceTitle>{label}</TraceTitle>
           {showDuration ? <TraceDescription>{formatDuration(stats.totalDurationMs)}</TraceDescription> : null}
         </TraceLine>
       </TraceCollapsibleTrigger>
       <TraceCollapsibleContent>
         <Trace>
-          {subEntries.map((sub) =>
-            sub.kind === "subGroup" ? (
-              <ToolBatchRow
-                key={sub.key}
-                groupKind={sub.groupKind}
-                subEntries={sub.items.map((item) => ({ kind: "item" as const, item }))}
-                stats={sub.stats}
-                showIcons={showIcons}
-                t={t}
-                formatDuration={formatDuration}
-                renderTool={renderTool}
-              />
-            ) : (
-              <Fragment key={sub.item.id}>{renderTool(sub.item)}</Fragment>
-            ),
-          )}
+          {items.map((toolItem) => (
+            <Fragment key={toolItem.id}>{renderTool(toolItem)}</Fragment>
+          ))}
         </Trace>
       </TraceCollapsibleContent>
     </TraceCollapsible>
   );
 }
 
-/** Renders the items in the order they were produced, keeping thinking milestones outside collapsed tool batches. */
+function traceSummaryLabel(summary: TraceSegmentSummary, t: Translate): string {
+  const parts: string[] = [];
+  if (summary.shellCount > 0) parts.push(t("conversation.trace.partShell", { count: summary.shellCount }));
+  if (summary.editCallCount > 0) parts.push(t("conversation.trace.partEdit", { count: summary.editFileCount }));
+  if (summary.readCount > 0) parts.push(t("conversation.trace.partRead", { count: summary.readCount }));
+  if (summary.searchCount > 0) parts.push(t("conversation.trace.partSearch", { count: summary.searchCount }));
+  if (summary.otherToolCount > 0) parts.push(t("conversation.trace.partOther", { count: summary.otherToolCount }));
+  if (parts.length === 0 && summary.thinkingCount > 0) {
+    parts.push(t("conversation.trace.partThinking", { count: summary.thinkingCount }));
+  }
+  return t("conversation.trace.summaryPrefix", { parts: parts.join(" · ") });
+}
+
+function TraceEntriesList({
+  entries,
+  showIcons,
+  traceOpen,
+  onTraceOpenChange,
+  t,
+  formatDuration,
+  renderOne,
+}: {
+  entries: readonly TraceEntry[];
+  showIcons: boolean;
+  traceOpen: Readonly<Record<string, boolean>>;
+  onTraceOpenChange(key: string, open: boolean): void;
+  t: Translate;
+  formatDuration(ms: number): string;
+  renderOne(item: Item, renderMode?: ItemRenderMode): ReactNode;
+}) {
+  return (
+    <Trace>
+      {entries.map((entry) =>
+        entry.kind === "toolGroup" ? (
+          <ToolGroupRow
+            key={entry.key}
+            groupKey={entry.key}
+            groupKind={entry.groupKind}
+            items={entry.items}
+            stats={entry.stats}
+            showIcons={showIcons}
+            open={traceOpen[entry.key] === true}
+            onOpenChange={onTraceOpenChange}
+            t={t}
+            formatDuration={formatDuration}
+            renderTool={(tool) => renderOne(tool, "all")}
+          />
+        ) : (
+          <Fragment key={entry.renderMode === "leadingThinkingOnly" ? `thinking:${entry.item.id}` : entry.item.id}>
+            {renderOne(entry.item, entry.renderMode)}
+          </Fragment>
+        ),
+      )}
+    </Trace>
+  );
+}
+
+function TraceSegmentView({
+  segment,
+  showIcons,
+  thinkingDisplay,
+  traceOpen,
+  onTraceOpenChange,
+  t,
+  formatDuration,
+  renderOne,
+}: {
+  segment: Extract<RenderSegment, { kind: "trace" }>;
+  showIcons: boolean;
+  thinkingDisplay: ThinkingDisplayMode;
+  traceOpen: Readonly<Record<string, boolean>>;
+  onTraceOpenChange(key: string, open: boolean): void;
+  t: Translate;
+  formatDuration(ms: number): string;
+  renderOne(item: Item, renderMode?: ItemRenderMode): ReactNode;
+}) {
+  if (!segment.shouldAutoCollapse) {
+    return (
+      <TraceEntriesList
+        entries={segment.entries}
+        showIcons={showIcons}
+        traceOpen={traceOpen}
+        onTraceOpenChange={onTraceOpenChange}
+        t={t}
+        formatDuration={formatDuration}
+        renderOne={renderOne}
+      />
+    );
+  }
+
+  const hasExpandedInnerGroup = segment.entries.some(
+    (entry) => entry.kind === "toolGroup" && traceOpen[entry.key] === true,
+  );
+  const defaultOpen = hasExpandedInnerGroup || (thinkingDisplay === "expanded" && segment.summary.thinkingCount > 0);
+  const open = traceOpen[segment.key] ?? defaultOpen;
+  const label = traceSummaryLabel(segment.summary, t);
+  const hasErrors = segment.summary.errorCount > 0;
+  const showDuration = segment.summary.totalDurationMs >= 1000;
+
+  return (
+    <Trace>
+      <TraceCollapsible open={open} onOpenChange={(next) => onTraceOpenChange(segment.key, next)}>
+        <TraceCollapsibleTrigger>
+          <TraceLine>
+            {hasErrors ? (
+              <TraceIcon className="text-destructive">
+                <CircleAlert />
+              </TraceIcon>
+            ) : showIcons ? (
+              <TraceIcon>
+                <Layers />
+              </TraceIcon>
+            ) : null}
+            <TraceTitle>{label}</TraceTitle>
+            {hasErrors ? (
+              <TraceDescription className="text-destructive">
+                {t("conversation.trace.errorCount", { count: segment.summary.errorCount })}
+              </TraceDescription>
+            ) : null}
+            {showDuration ? (
+              <TraceDescription>{formatDuration(segment.summary.totalDurationMs)}</TraceDescription>
+            ) : null}
+          </TraceLine>
+        </TraceCollapsibleTrigger>
+        <TraceCollapsibleContent>
+          <TraceEntriesList
+            entries={segment.entries}
+            showIcons={showIcons}
+            traceOpen={traceOpen}
+            onTraceOpenChange={onTraceOpenChange}
+            t={t}
+            formatDuration={formatDuration}
+            renderOne={renderOne}
+          />
+        </TraceCollapsibleContent>
+      </TraceCollapsible>
+    </Trace>
+  );
+}
+
+/** Renders the items in the order they were produced, collapsing settled multi-step thinking & tool traces cleanly. */
 export function Turn(props: TurnProps) {
   const { sessionId, turn, last, connected, retry, fork, t, inlineMarkers = [] } = props;
   const items = props.useItems({ sessionId, ids: turn.itemIds });
@@ -192,13 +328,14 @@ export function Turn(props: TurnProps) {
   const retryDisabled = footer.retry === "disabled" || mine?.phase === "pending";
   const forkBusy = fork?.phase === "pending";
 
-  const renderOne = (item: Item) =>
+  const renderOne = (item: Item, renderMode: ItemRenderMode = "all") =>
     props.renderItem({
       sessionId,
       item,
       turn: { id: turn.id, status: turn.status, superseded: turn.superseded, last },
       streaming: item.completedAt === undefined,
       showTraceIcons: props.showTraceIcons,
+      ...(renderMode === "all" ? {} : { renderMode }),
     });
 
   return (
@@ -206,29 +343,22 @@ export function Turn(props: TurnProps) {
       <ContextMenuTrigger className="group/turn flex flex-col gap-4 select-text">
         {segments.map((segment) =>
           segment.kind === "trace" ? (
-            <Trace key={segment.key}>
-              {segment.entries.map((entry) =>
-                entry.kind === "toolBatch" ? (
-                  <ToolBatchRow
-                    key={entry.key}
-                    groupKind={entry.groupKind}
-                    subEntries={entry.subEntries}
-                    stats={entry.stats}
-                    showIcons={props.showTraceIcons}
-                    t={t}
-                    formatDuration={props.formatDuration}
-                    renderTool={renderOne}
-                  />
-                ) : (
-                  <Fragment key={entry.item.id}>{renderOne(entry.item)}</Fragment>
-                ),
-              )}
-            </Trace>
+            <TraceSegmentView
+              key={segment.key}
+              segment={segment}
+              showIcons={props.showTraceIcons}
+              thinkingDisplay={props.thinkingDisplay}
+              traceOpen={props.traceOpen}
+              onTraceOpenChange={props.onTraceOpenChange}
+              t={t}
+              formatDuration={props.formatDuration}
+              renderOne={renderOne}
+            />
           ) : segment.kind === "markers" ? (
             <SessionSwitchMarkerGroup key={segment.key} markers={segment.markers} t={t} />
           ) : (
             <div key={segment.item.id} className="min-w-0">
-              {renderOne(segment.item)}
+              {renderOne(segment.item, segment.renderMode)}
             </div>
           ),
         )}

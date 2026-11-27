@@ -16,7 +16,11 @@ export type IdPrefix =
   | "que"
   | "job"
   | "clr"
-  | "trm";
+  | "trm"
+  | "mcp"
+  | "wkt"
+  | "mem"
+  | "hok";
 
 /** `<prefix>_<26 lowercase ULID chars>`, branded so one kind of ID cannot be passed as another. */
 export type Id<P extends IdPrefix> = string & { readonly __id: P };
@@ -36,6 +40,10 @@ export type QueuedMessageId = Id<"que">;
 export type BackgroundJobId = Id<"job">;
 export type ClarificationId = Id<"clr">;
 export type TerminalId = Id<"trm">;
+export type McpServerId = Id<"mcp">;
+export type WorktreeId = Id<"wkt">;
+export type MemoryTombstoneId = Id<"mem">;
+export type HookRunId = Id<"hok">;
 
 // Crockford Base32, lowercase: no i, l, o, u.
 const ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz";

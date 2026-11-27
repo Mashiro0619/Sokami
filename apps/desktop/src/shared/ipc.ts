@@ -91,6 +91,29 @@ export interface OpenInIdeRequest {
   readonly customCommand?: string;
 }
 
+/** Request to save a UTF-8 text file via a native save dialog. Must stay assignable to `SaveTextFileOptions` of `desktop-native`. */
+export interface SaveTextFileOptions {
+  readonly title: string;
+  readonly defaultPath?: string;
+  readonly content: string;
+  readonly filters?: readonly { readonly name: string; readonly extensions: readonly string[] }[];
+}
+
+/** Payload for a native OS notification toast. Must stay assignable to `NativeNotificationPayload` of `desktop-native`. */
+export interface NativeNotificationPayload {
+  readonly tag: string;
+  readonly title: string;
+  readonly body: string;
+  readonly silent?: boolean;
+  readonly sessionId?: string;
+}
+
+/** Event sent when the user clicks an OS notification toast. */
+export interface NativeNotificationClickEvent {
+  readonly tag: string;
+  readonly sessionId?: string;
+}
+
 /** Every `ipcRenderer.invoke` channel: its arguments and what the call fulfils with. */
 export interface IpcInvoke {
   "sokami:profile-patch": { args: []; result: unknown };
@@ -103,6 +126,8 @@ export interface IpcInvoke {
   "sokami:window:toggle-maximize": { args: []; result: undefined };
   "sokami:window:close": { args: []; result: undefined };
   "sokami:window:is-maximized": { args: []; result: boolean };
+  "sokami:window:is-focused": { args: []; result: boolean };
+  "sokami:window:flash-frame": { args: [flash: boolean]; result: undefined };
   "sokami:window:set-title-bar-overlay": { args: [colors: { color: string; symbolColor: string }]; result: undefined };
   "sokami:theme:system": { args: []; result: Theme };
   "sokami:theme:remember": { args: [resolved: Theme]; result: undefined };
@@ -111,6 +136,8 @@ export interface IpcInvoke {
   "sokami:ide:open": { args: [request: OpenInIdeRequest]; result: undefined };
   "sokami:dialog:pick-folder": { args: [options: { title: string }]; result: string | null };
   "sokami:dialog:pick-files": { args: [options: { title: string; multiple?: boolean }]; result: string[] };
+  "sokami:dialog:save-text-file": { args: [options: SaveTextFileOptions]; result: string | null };
+  "sokami:notification:show": { args: [payload: NativeNotificationPayload]; result: boolean };
   "sokami:shell:open-external": { args: [url: string]; result: undefined };
   "sokami:shell:show-item-in-folder": { args: [path: string]; result: undefined };
   "sokami:shell:open-folder": { args: [which: "root" | "data" | "logs"]; result: undefined };
@@ -124,6 +151,7 @@ export interface IpcEvents {
   "sokami:host:status-changed": HostStatus;
   "sokami:window:maximized-changed": boolean;
   "sokami:theme:system-changed": Theme;
+  "sokami:notification:clicked": NativeNotificationClickEvent;
 }
 
 /** The channel that carries the GUI connection's port to the preload, and the message the preload re-posts to the page. */

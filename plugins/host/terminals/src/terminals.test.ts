@@ -82,6 +82,6 @@ test("detectAvailableShells finds at least one Windows shell and PTY executes UT
     assert.equal(service.list(projectId).length, 0);
   } finally {
     await service.disposeAll();
-    rmSync(projectDir, { recursive: true, force: true });
+    rmSync(projectDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

@@ -1,15 +1,17 @@
-// Win32 Job Object process-tree controller via `koffi` FFI (verified in Node 24 & Electron 45).
-// Assigning every spawned shell to a Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` guarantees:
-//   1. `terminate()` kills the entire process tree including detached/orphaned grandchildren.
-//   2. If the Host crashes unexpectedly, the Windows kernel closes the handle and kills all children automatically.
+// Shared Win32 Job Object process-tree controller (via `koffi` FFI) and child-process environment scrubbing.
+// Used by `host-tool-shell`, `host-mcp` (stdio servers), and `host-hooks` (command hooks) so closing, timing out,
+// or crashing the Host never leaks orphaned grandchild processes on Windows.
 
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 
 export interface ProcessTreeGuard {
   /** Kills the entire process tree cleanly and closes the underlying handle. */
   terminate(): void;
-  /** Closes the handle without killing (only call AFTER the child tree has naturally exited). */
+  /**
+   * Releases the underlying handle once the child process has already exited.
+   * Note: on Windows with `KILL_ON_JOB_CLOSE`, closing the Job handle also terminates any lingering descendants.
+   */
   close(): void;
 }
 
@@ -27,6 +29,9 @@ const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
 const JOB_OBJECT_EXTENDED_LIMIT_INFO_CLASS = 9;
 const PROCESS_SET_QUOTA = 0x0100;
 const PROCESS_TERMINATE = 0x0001;
+
+const SCRUBBED_ENV_KEY_RE =
+  /^(?:SOKAMI_|ELECTRON_RUN_AS_NODE$|AWS_ACCESS_KEY_ID$|AWS_SESSION_TOKEN$|SSH_AUTH_SOCK$|GPG_AGENT_INFO$|KUBECONFIG$|DOCKER_AUTH_CONFIG$|DATABASE_URL$|DIRECT_URL$|REDIS_URL$|MONGODB_URI$)|(?:^|_)(?:SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|APIKEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIAL|CREDENTIALS|COOKIE|PAT)(?:_|$)/i;
 
 let cachedBindings: Win32JobBindings | null | undefined;
 let warnedKoffiFailure = false;
@@ -105,7 +110,16 @@ function loadWin32JobBindings(
 
 function fallbackKillTree(pid: number): void {
   if (process.platform === "win32") {
-    spawnSync("taskkill.exe", ["/F", "/T", "/PID", String(pid)], { windowsHide: true, timeout: 5000 });
+    try {
+      const killer = spawn("taskkill.exe", ["/F", "/T", "/PID", String(pid)], {
+        windowsHide: true,
+        stdio: "ignore",
+      });
+      killer.on("error", () => {});
+      killer.unref();
+    } catch {
+      // Best-effort non-blocking process-tree cleanup.
+    }
     return;
   }
   try {
@@ -187,6 +201,11 @@ export function attachProcessTreeGuard(
         }
       } else if (procHandle) {
         bindings.CloseHandle(procHandle);
+      } else {
+        // `OpenProcess` failed (typically because the child already exited before attach):
+        // do NOT return a PID-based fallback killer that could later terminate a recycled PID.
+        bindings.CloseHandle(job);
+        return { terminate() {}, close() {} };
       }
       bindings.CloseHandle(job);
     }
@@ -203,4 +222,26 @@ export function attachProcessTreeGuard(
       terminated = true;
     },
   };
+}
+
+/**
+ * Returns a copy of `baseEnv` (defaults to `process.env`) with Sokami internal variables, `ELECTRON_RUN_AS_NODE`,
+ * and credential-shaped variables removed, merged with caller-supplied `extra` variables.
+ */
+export function scrubbedChildEnv(
+  extra?: Readonly<Record<string, string>>,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (value === undefined) continue;
+    if (SCRUBBED_ENV_KEY_RE.test(key)) continue;
+    out[key] = value;
+  }
+  if (extra !== undefined) {
+    for (const [key, value] of Object.entries(extra)) {
+      out[key] = value;
+    }
+  }
+  return out;
 }

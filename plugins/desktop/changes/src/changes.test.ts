@@ -5,6 +5,18 @@ import { test } from "node:test";
 import { newId, type SessionId, type TurnId } from "@sokami/contracts";
 import type { TurnChanges } from "@sokami/host-changes/protocol";
 import {
+  ALL_TURNS_VALUE,
+  areAllFilesCollapsed,
+  buildReviewEntries,
+  computeInitialEagerKeys,
+  fileItemKey,
+  formatBusyActionKey,
+  hasPrecedingPendingDiff,
+  orderEntriesForLoading,
+  pickVisibleFileKey,
+  toggleCollapseAll,
+} from "./review-helpers.ts";
+import {
   buildReviewCommentQuote,
   createChangesStore,
   findLatestUndoableTurn,
@@ -126,5 +138,180 @@ test("syncSessionCommentIds prunes inline review comments removed from composer"
   assert.deepEqual(
     store.getSnapshot().comments.map((c) => c.id),
     ["c2", "c3"],
+  );
+});
+
+test("buildReviewEntries resolves single-turn all-files and multi-turn all-turns scopes", () => {
+  const sessionId: SessionId = newId("ses");
+  const t1: TurnId = newId("trn");
+  const t2: TurnId = newId("trn");
+  const turn1: TurnChanges = {
+    ...makeTurn(sessionId, t1, true),
+    files: [
+      {
+        path: "D:/repo/src/greet.js",
+        display: "src/greet.js",
+        status: "added",
+        additions: 14,
+        deletions: 0,
+        stored: true,
+        state: "applied",
+        source: "tool",
+      },
+      {
+        path: "D:/repo/test/greet.test.js",
+        display: "test/greet.test.js",
+        status: "added",
+        additions: 24,
+        deletions: 0,
+        stored: true,
+        state: "applied",
+        source: "tool",
+      },
+    ],
+    additions: 38,
+    deletions: 0,
+  };
+  const turn2 = makeTurn(sessionId, t2, true);
+
+  // Default null selection picks the latest turn and exposes all of its files.
+  const latest = buildReviewEntries([turn1, turn2], null);
+  assert.equal(latest.scope, "single");
+  assert.equal(latest.singleTurn?.turnId, t2);
+  assert.equal(latest.entries.length, 1);
+
+  // Explicit single turn exposes every changed file in that turn together.
+  const first = buildReviewEntries([turn1, turn2], t1);
+  assert.equal(first.scope, "single");
+  assert.deepEqual(
+    first.entries.map((entry) => entry.file.display),
+    ["src/greet.js", "test/greet.test.js"],
+  );
+  assert.equal(first.totalAdditions, 38);
+
+  // ALL_TURNS_VALUE flattens every turn's files in chronological order.
+  const all = buildReviewEntries([turn1, turn2], ALL_TURNS_VALUE);
+  assert.equal(all.scope, "all");
+  assert.equal(all.singleTurn, null);
+  assert.equal(all.entries.length, 3);
+  assert.equal(all.totalAdditions, 41);
+  assert.equal(all.totalDeletions, 1);
+  assert.deepEqual(
+    all.entries.map((entry) => `${entry.turnIndex}:${entry.file.display}`),
+    ["1:src/greet.js", "1:test/greet.test.js", "2:src/a.ts"],
+  );
+});
+
+test("eager key batching, collapse-all toggle, and scroll-spy visibility picker behave deterministically", () => {
+  const sessionId: SessionId = newId("ses");
+  const t1: TurnId = newId("trn");
+  const files = Array.from({ length: 15 }, (_, idx) => ({
+    path: `D:/repo/file-${idx}.ts`,
+    display: `file-${idx}.ts`,
+    status: "added" as const,
+    additions: 5,
+    deletions: 0,
+    stored: true,
+    state: "applied" as const,
+    source: "tool" as const,
+  }));
+  const turn: TurnChanges = {
+    ...makeTurn(sessionId, t1, true),
+    files,
+    additions: 75,
+    deletions: 0,
+  };
+  const { entries } = buildReviewEntries([turn], t1);
+  const focusKey = fileItemKey(t1, "D:/repo/file-14.ts");
+  const eager = computeInitialEagerKeys(entries, focusKey, 4);
+  assert.equal(eager.length, 4);
+  assert.equal(eager[0], focusKey);
+  assert.equal(eager[1], fileItemKey(t1, "D:/repo/file-0.ts"));
+
+  const collapsedAll = toggleCollapseAll(entries, new Set());
+  assert.equal(areAllFilesCollapsed(entries, collapsedAll), true);
+  assert.equal(collapsedAll.size, 15);
+  const expandedAll = toggleCollapseAll(entries, collapsedAll);
+  assert.equal(areAllFilesCollapsed(entries, expandedAll), false);
+  assert.equal(expandedAll.size, 0);
+
+  assert.equal(
+    pickVisibleFileKey([
+      { key: "a", top: -220, bottom: -10 },
+      { key: "b", top: -5, bottom: 260 },
+      { key: "c", top: 272, bottom: 520 },
+    ]),
+    "b",
+  );
+  assert.equal(
+    pickVisibleFileKey([
+      { key: "a", top: 10, bottom: 180 },
+      { key: "b", top: 192, bottom: 400 },
+    ]),
+    "a",
+  );
+  assert.equal(pickVisibleFileKey([]), null);
+  assert.equal(
+    pickVisibleFileKey([
+      { key: "a", top: -400, bottom: -100 },
+      { key: "b", top: -90, bottom: -5 },
+    ]),
+    "b",
+  );
+  assert.equal(
+    pickVisibleFileKey([
+      { key: "a", top: 80, bottom: 160 },
+      { key: "b", top: 170, bottom: 300 },
+    ]),
+    "a",
+  );
+});
+
+test("review-helpers covers empty/single-turn fallback, priority loading order, busy keys, and preceding pending checks", () => {
+  const sessionId: SessionId = newId("ses");
+  const t1: TurnId = newId("trn");
+  const staleTurn: TurnId = newId("trn");
+  const turn1 = makeTurn(sessionId, t1, true);
+
+  assert.equal(buildReviewEntries([], null).entries.length, 0);
+  // ALL_TURNS_VALUE downgrades to single when only one turn exists.
+  const downgraded = buildReviewEntries([turn1], ALL_TURNS_VALUE);
+  assert.equal(downgraded.scope, "single");
+  assert.equal(downgraded.singleTurn?.turnId, t1);
+  // Stale turn id falls back to latest turn.
+  assert.equal(buildReviewEntries([turn1], staleTurn).singleTurn?.turnId, t1);
+
+  const files = Array.from({ length: 4 }, (_, i) => ({
+    path: `D:/repo/f${i}.ts`,
+    display: `f${i}.ts`,
+    status: "added" as const,
+    additions: 1,
+    deletions: 0,
+    stored: true,
+    state: "applied" as const,
+    source: "tool" as const,
+  }));
+  const { entries } = buildReviewEntries([{ ...turn1, files }], t1);
+  const [e0, e1, e2, e3] = entries;
+  assert.ok(e0 && e1 && e2 && e3);
+  assert.deepEqual(computeInitialEagerKeys(entries, null, 0), []);
+  assert.deepEqual(computeInitialEagerKeys(entries, "missing", 2), [e0.key, e1.key]);
+
+  const ordered = orderEntriesForLoading(entries, e3.key);
+  assert.deepEqual(
+    ordered.map((e) => e.file.display),
+    ["f3.ts", "f0.ts", "f1.ts", "f2.ts"],
+  );
+
+  assert.notEqual(formatBusyActionKey(t1, "undo"), formatBusyActionKey(t1, "undo", ["D:/repo/f0.ts"]));
+
+  const settled = new Set([e0.key]);
+  assert.equal(
+    hasPrecedingPendingDiff(entries, e2.key, new Set([e1.key]), (k) => settled.has(k)),
+    false,
+  );
+  assert.equal(
+    hasPrecedingPendingDiff(entries, e2.key, new Set(), (k) => settled.has(k)),
+    true,
   );
 });

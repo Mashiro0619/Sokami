@@ -1,7 +1,7 @@
 // Contract of `@sokami/host-git`: status, file & hunk staging, discard, AI commit messages, branches, remotes, worktrees.
 // Types and constants only.
 
-import type { ModelId, ProjectId } from "@sokami/contracts";
+import type { ModelId, ProjectId, WorktreeId } from "@sokami/contracts";
 
 export type GitFileStatusKind = "added" | "modified" | "deleted" | "renamed" | "copied" | "untracked" | "conflicted";
 
@@ -69,6 +69,38 @@ export interface GitWorktreeInfo {
   readonly prunable: boolean;
 }
 
+export type GitIntegrateStrategy = "merge" | "squash" | "cherry_pick" | "patch";
+
+export interface ManagedWorktreeCreateResult {
+  readonly worktreeId: WorktreeId;
+  readonly path: string;
+  readonly branch: string;
+  readonly baseBranch: string;
+  readonly headSha: string;
+  readonly mainDirtyWarning: boolean;
+}
+
+export interface ManagedWorktreeInspectResult {
+  readonly path: string;
+  readonly branch: string;
+  readonly baseBranch: string;
+  readonly aheadCount: number;
+  readonly behindCount: number;
+  readonly dirtyCount: number;
+  readonly untrackedCount: number;
+  readonly changedFiles: readonly { readonly path: string; readonly status: string }[];
+  readonly diffStat: string;
+}
+
+export interface ManagedWorktreeIntegrateResult {
+  readonly ok: boolean;
+  readonly strategy: GitIntegrateStrategy;
+  readonly targetBranch: string;
+  readonly mergedSha?: string;
+  readonly conflicts?: readonly string[];
+  readonly message: string;
+}
+
 export const GitErrorCode = {
   projectNotFound: "git.project_not_found",
   notRepo: "git.not_repo",
@@ -76,35 +108,51 @@ export const GitErrorCode = {
   nothingToCommit: "git.nothing_to_commit",
   noModel: "git.no_model",
   commandFailed: "git.command_failed",
+  dirtyWorktree: "git.dirty_worktree",
 } as const;
 export type GitErrorCode = (typeof GitErrorCode)[keyof typeof GitErrorCode];
 
 declare module "@sokami/contracts" {
   interface Methods {
-    "git/status": { params: { projectId: ProjectId }; result: GitStatusResult };
-    "git/diff": { params: { projectId: ProjectId; path: string; staged: boolean }; result: GitDiffResult };
-    "git/stage": { params: { projectId: ProjectId; paths?: string[]; all?: boolean }; result: { ok: true } };
-    "git/unstage": { params: { projectId: ProjectId; paths?: string[]; all?: boolean }; result: { ok: true } };
-    "git/stageHunk": { params: { projectId: ProjectId; path: string; hunkIndex: number }; result: { ok: true } };
-    "git/unstageHunk": { params: { projectId: ProjectId; path: string; hunkIndex: number }; result: { ok: true } };
-    "git/discard": { params: { projectId: ProjectId; paths: string[] }; result: { ok: true } };
+    "git/status": { params: { projectId: ProjectId; cwd?: string }; result: GitStatusResult };
+    "git/diff": {
+      params: { projectId: ProjectId; path: string; staged: boolean; cwd?: string };
+      result: GitDiffResult;
+    };
+    "git/stage": {
+      params: { projectId: ProjectId; paths?: string[]; all?: boolean; cwd?: string };
+      result: { ok: true };
+    };
+    "git/unstage": {
+      params: { projectId: ProjectId; paths?: string[]; all?: boolean; cwd?: string };
+      result: { ok: true };
+    };
+    "git/stageHunk": {
+      params: { projectId: ProjectId; path: string; hunkIndex: number; cwd?: string };
+      result: { ok: true };
+    };
+    "git/unstageHunk": {
+      params: { projectId: ProjectId; path: string; hunkIndex: number; cwd?: string };
+      result: { ok: true };
+    };
+    "git/discard": { params: { projectId: ProjectId; paths: string[]; cwd?: string }; result: { ok: true } };
     "git/generateCommitMessage": {
-      params: { projectId: ProjectId; modelId?: ModelId };
+      params: { projectId: ProjectId; modelId?: ModelId; cwd?: string };
       result: { message: string };
     };
     "git/commit": {
-      params: { projectId: ProjectId; message: string; amend?: boolean };
+      params: { projectId: ProjectId; message: string; amend?: boolean; cwd?: string };
       result: { sha: string; summary: string };
     };
-    "git/branches": { params: { projectId: ProjectId }; result: GitBranchesResult };
-    "git/checkout": { params: { projectId: ProjectId; branch: string }; result: { ok: true } };
+    "git/branches": { params: { projectId: ProjectId; cwd?: string }; result: GitBranchesResult };
+    "git/checkout": { params: { projectId: ProjectId; branch: string; cwd?: string }; result: { ok: true } };
     "git/createBranch": {
-      params: { projectId: ProjectId; name: string; startPoint?: string; checkout?: boolean };
+      params: { projectId: ProjectId; name: string; startPoint?: string; checkout?: boolean; cwd?: string };
       result: { ok: true };
     };
-    "git/fetch": { params: { projectId: ProjectId }; result: { output: string } };
-    "git/pull": { params: { projectId: ProjectId }; result: { output: string } };
-    "git/push": { params: { projectId: ProjectId; setUpstream?: boolean }; result: { output: string } };
+    "git/fetch": { params: { projectId: ProjectId; cwd?: string }; result: { output: string } };
+    "git/pull": { params: { projectId: ProjectId; cwd?: string }; result: { output: string } };
+    "git/push": { params: { projectId: ProjectId; setUpstream?: boolean; cwd?: string }; result: { output: string } };
     "git/worktrees": { params: { projectId: ProjectId }; result: { worktrees: readonly GitWorktreeInfo[] } };
     "git/createWorktree": {
       params: {
@@ -119,6 +167,27 @@ declare module "@sokami/contracts" {
     "git/removeWorktree": {
       params: { projectId: ProjectId; path: string; force?: boolean };
       result: { ok: true };
+    };
+    "git/createManagedWorktree": {
+      params: { projectId: ProjectId; baseRef?: string; slug?: string };
+      result: ManagedWorktreeCreateResult;
+    };
+    "git/inspectWorktree": {
+      params: { projectId: ProjectId; path: string; baseBranch?: string };
+      result: ManagedWorktreeInspectResult;
+    };
+    "git/integrateWorktree": {
+      params: {
+        projectId: ProjectId;
+        path: string;
+        targetBranch?: string;
+        strategy: GitIntegrateStrategy;
+      };
+      result: ManagedWorktreeIntegrateResult;
+    };
+    "git/cleanupManagedWorktree": {
+      params: { projectId: ProjectId; path: string; deleteBranch?: boolean; force?: boolean };
+      result: { ok: true; branchDeleted: boolean };
     };
   }
 }

@@ -51,6 +51,15 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     }
   };
 
+  const visibleSessionIds = (): SessionId[] => {
+    const panes = sessions.panesSource.getSnapshot();
+    const ids: SessionId[] = [];
+    if (panes.primary.target?.kind === "session") ids.push(panes.primary.target.sessionId);
+    const sec = panes.secondary?.target;
+    if (sec?.kind === "session" && !ids.includes(sec.sessionId)) ids.push(sec.sessionId);
+    return ids;
+  };
+
   const syncAll = async (): Promise<void> => {
     const gen = ++syncGen;
     try {
@@ -63,10 +72,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       store.actions.setDefaultMode(modeRes.defaultMode);
       store.actions.setPending(pendingRes);
       store.actions.setRules(rulesRes.rules);
-      const current = sessions.currentSource.getSnapshot().current;
-      if (current?.kind === "session") {
-        await loadSessionMode(current.sessionId);
-      }
+      await Promise.all(visibleSessionIds().map((sid) => loadSessionMode(sid)));
     } catch {
       // Will retry on next reconnect.
     }
@@ -130,8 +136,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       for (const id of now) {
         if (!known.has(id)) {
           newlyCreated.add(id);
-          const current = sessions.currentSource.getSnapshot().current;
-          if (current?.kind === "session" && current.sessionId === id) {
+          if (visibleSessionIds().includes(id)) {
             applyDraftModeIfNewSession(id);
           }
         }
@@ -140,11 +145,17 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     }),
   );
 
-  // Fetch per-session mode whenever the user opens a session (or apply local new-session draft mode to a newly created session).
+  // Fetch per-session mode whenever any Split View pane opens a session (or apply draft mode to a newly created session).
+  let prevVisibleIds = new Set<SessionId>(visibleSessionIds());
   ctx.effect(() =>
-    sessions.currentSource.subscribe(() => {
-      const current = sessions.currentSource.getSnapshot().current;
-      if (current?.kind === "session") applyDraftModeIfNewSession(current.sessionId);
+    sessions.panesSource.subscribe(() => {
+      const nextIds = visibleSessionIds();
+      for (const sid of nextIds) {
+        if (!prevVisibleIds.has(sid) || newlyCreated.has(sid)) {
+          applyDraftModeIfNewSession(sid);
+        }
+      }
+      prevVisibleIds = new Set(nextIds);
     }),
   );
 

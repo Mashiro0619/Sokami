@@ -13,16 +13,16 @@ export function textToSend(text: string): string {
 }
 
 /** The turn of the place that is running, as `ctx.sessions` has it; `null` for anything else. */
-export function runningTurn(target: Target, current: CurrentState): TurnId | null {
-  if (target.kind !== "session" || current.view?.sessionId !== target.sessionId) return null;
-  const last = current.view.turns.at(-1);
+export function runningTurn(target: Target, state: CurrentState | Pick<CurrentState, "view">): TurnId | null {
+  if (target.kind !== "session" || state.view?.sessionId !== target.sessionId) return null;
+  const last = state.view.turns.at(-1);
   return last?.status === "running" ? last.id : null;
 }
 
 /** Whether the place's content is there: always for a "new session" place, after the subscription for a session. */
-export function contentReady(target: Target, current: CurrentState): boolean {
+export function contentReady(target: Target, state: CurrentState | Pick<CurrentState, "view">): boolean {
   if (target.kind === "new") return true;
-  return current.view?.sessionId === target.sessionId && current.view.status === "ready";
+  return state.view?.sessionId === target.sessionId && state.view.status === "ready";
 }
 
 /** The send button. `reason` is the dictionary key of what pointing at it says. */

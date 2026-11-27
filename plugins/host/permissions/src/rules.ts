@@ -1,5 +1,6 @@
 // Persistent allow/deny permission rules, session-scoped allowlists, and per-session permission modes.
 
+import { isIP } from "node:net";
 import { normalize } from "node:path";
 import { isId, newId, type PermissionRuleId, type ProjectId, type SessionId, SokamiError } from "@sokami/contracts";
 import type { StorageService } from "@sokami/host-storage";
@@ -29,6 +30,15 @@ const patternSchema: z.ZodType<PermissionRulePattern> = z.discriminatedUnion("ki
     kind: z.literal("tool"),
     toolName: z.string().min(1).max(128),
   }),
+  z.strictObject({
+    kind: z.literal("domain"),
+    domain: z.string().min(1).max(255),
+  }),
+  z.strictObject({
+    kind: z.literal("mcp_server"),
+    server: z.string().min(1).max(128),
+    tool: z.string().min(1).max(128).exactOptional(),
+  }),
 ]);
 
 export const permissionRulePatternSchema = patternSchema;
@@ -38,6 +48,19 @@ function normalizePathForMatch(p: string): string {
   // Preserve drive roots (`C:\`) and POSIX root (`\`) without stripping down to `C:` or `""`.
   const stripped = /^[a-z]:\\$/i.test(norm) || norm === "\\" ? norm : norm.replace(/\\+$/, "");
   return process.platform === "win32" ? stripped.toLowerCase() : stripped;
+}
+
+function normalizeDomainForMatch(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^\[|\]$/g, "")
+    .toLowerCase()
+    .replace(/^\.+|\.+$/g, "");
+}
+
+function isRootPathPrefix(raw: string): boolean {
+  const norm = normalizePathForMatch(raw);
+  return norm === "\\" || norm === "/" || /^[a-z]:\\$/i.test(norm) || norm === "";
 }
 
 function pathStartsWithPrefix(targetPath: string, prefixPath: string): boolean {
@@ -138,6 +161,22 @@ export interface PermissionStore {
     toolName: string,
     paths: readonly string[],
     access: "read" | "write",
+    projectId: ProjectId | null,
+    sessionId: SessionId,
+    sessionKey: string,
+  ): RuleMatchVerdict;
+
+  matchDomain(
+    toolName: string,
+    domain: string,
+    projectId: ProjectId | null,
+    sessionId: SessionId,
+    sessionKey: string,
+  ): RuleMatchVerdict;
+
+  matchMcpTool(
+    toolName: string,
+    server: string,
     projectId: ProjectId | null,
     sessionId: SessionId,
     sessionKey: string,
@@ -250,26 +289,53 @@ export function createPermissionStore(storage: StorageService): PermissionStore 
       if (!parsedPattern.success) {
         throw new SokamiError(PermissionErrorCode.invalidPattern, "Invalid permission rule pattern");
       }
-      if (
-        input.decision === "allow" &&
-        parsedPattern.data.kind === "command_prefix" &&
-        isBannedPrefix(parsedPattern.data.tokens)
-      ) {
+      let finalPattern: PermissionRulePattern = parsedPattern.data;
+      if (finalPattern.kind === "domain") {
+        const normDomain = normalizeDomainForMatch(finalPattern.domain);
+        if (
+          normDomain === "" ||
+          /\s/.test(normDomain) ||
+          normDomain.includes("/") ||
+          normDomain.includes("\\") ||
+          normDomain.includes("..") ||
+          (!normDomain.includes(".") && normDomain !== "localhost" && isIP(normDomain) === 0)
+        ) {
+          throw new SokamiError(
+            PermissionErrorCode.invalidPattern,
+            `Invalid domain pattern "${finalPattern.domain}" (must be a valid hostname, subdomain, or IP)`,
+          );
+        }
+        finalPattern = { kind: "domain", domain: normDomain };
+      }
+      if (finalPattern.kind === "path_prefix") {
+        const trimmedPath = finalPattern.path.trim();
+        if (trimmedPath === "") {
+          throw new SokamiError(PermissionErrorCode.invalidPattern, "Path prefix cannot be empty");
+        }
+        if (input.decision === "allow" && isRootPathPrefix(trimmedPath)) {
+          throw new SokamiError(
+            PermissionErrorCode.bannedPrefix,
+            `Cannot save overly broad allow path prefix "${finalPattern.path}"`,
+          );
+        }
+        finalPattern = { ...finalPattern, path: trimmedPath };
+      }
+      if (input.decision === "allow" && finalPattern.kind === "command_prefix" && isBannedPrefix(finalPattern.tokens)) {
         throw new SokamiError(
           PermissionErrorCode.bannedPrefix,
-          `Cannot save overly broad allow prefix "${parsedPattern.data.tokens.join(" ")}"`,
-          { details: { tokens: parsedPattern.data.tokens } },
+          `Cannot save overly broad allow prefix "${finalPattern.tokens.join(" ")}"`,
+          { details: { tokens: finalPattern.tokens } },
         );
       }
       if (
         input.decision === "allow" &&
-        parsedPattern.data.kind === "tool" &&
-        (parsedPattern.data.toolName === "shell" || parsedPattern.data.toolName === "*")
+        finalPattern.kind === "tool" &&
+        (finalPattern.toolName === "shell" || finalPattern.toolName === "*")
       ) {
         throw new SokamiError(
           PermissionErrorCode.bannedPrefix,
-          `Cannot save blanket allow rule for tool "${parsedPattern.data.toolName}"`,
-          { details: { toolName: parsedPattern.data.toolName } },
+          `Cannot save blanket allow rule for tool "${finalPattern.toolName}"`,
+          { details: { toolName: finalPattern.toolName } },
         );
       }
 
@@ -280,7 +346,7 @@ export function createPermissionStore(storage: StorageService): PermissionStore 
         input.scope,
         normalizedProject,
         input.toolName,
-        JSON.stringify(parsedPattern.data),
+        JSON.stringify(finalPattern),
         input.decision,
         input.note,
         now,
@@ -291,7 +357,7 @@ export function createPermissionStore(storage: StorageService): PermissionStore 
         scope: input.scope,
         projectId: normalizedProject,
         toolName: input.toolName,
-        pattern: parsedPattern.data,
+        pattern: finalPattern,
         decision: input.decision,
         note: input.note,
         createdAt: now,
@@ -410,6 +476,53 @@ export function createPermissionStore(storage: StorageService): PermissionStore 
       }
 
       if (allAllowed && paths.length > 0) return "allow";
+      if (this.hasSessionAllowKey(sessionId, sessionKey)) return "allow";
+      return "none";
+    },
+
+    matchDomain(toolName, domain, projectId, sessionId, sessionKey) {
+      const normalized = normalizeDomainForMatch(domain);
+      if (normalized === "") return "none";
+      const rules = listRules(projectId).filter((r) => r.toolName === toolName || r.toolName === "*");
+      let allowed = false;
+      for (const rule of rules) {
+        let matches = false;
+        if (rule.pattern.kind === "tool") {
+          matches = rule.pattern.toolName === toolName || rule.pattern.toolName === "*";
+        } else if (rule.pattern.kind === "domain") {
+          const ruleDomain = normalizeDomainForMatch(rule.pattern.domain);
+          if (ruleDomain !== "") {
+            matches = normalized === ruleDomain || normalized.endsWith(`.${ruleDomain}`);
+          }
+        }
+        if (!matches) continue;
+        if (rule.decision === "deny") return "deny";
+        allowed = true;
+      }
+      if (allowed) return "allow";
+      if (this.hasSessionAllowKey(sessionId, sessionKey)) return "allow";
+      return "none";
+    },
+
+    matchMcpTool(toolName, server, projectId, sessionId, sessionKey) {
+      const rules = listRules(projectId).filter(
+        (r) => r.toolName === toolName || r.toolName === "*" || r.toolName === `mcp:${server}`,
+      );
+      let allowed = false;
+      for (const rule of rules) {
+        let matches = false;
+        if (rule.pattern.kind === "tool") {
+          matches = rule.pattern.toolName === toolName || rule.pattern.toolName === "*";
+        } else if (rule.pattern.kind === "mcp_server") {
+          matches =
+            rule.pattern.server === server &&
+            (rule.pattern.tool === undefined || rule.pattern.tool === toolName || rule.pattern.tool === "*");
+        }
+        if (!matches) continue;
+        if (rule.decision === "deny") return "deny";
+        allowed = true;
+      }
+      if (allowed) return "allow";
       if (this.hasSessionAllowKey(sessionId, sessionKey)) return "allow";
       return "none";
     },

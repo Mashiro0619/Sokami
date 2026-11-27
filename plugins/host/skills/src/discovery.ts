@@ -1,0 +1,865 @@
+// Multi-source filesystem discovery for `SKILL.md` with symlink containment, read-only external discovery, and safe explicit import.
+
+import { createHash, randomUUID } from "node:crypto";
+import {
+  copyFileSync,
+  type Dirent,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { parseSkillDocument } from "./parser.ts";
+import type {
+  ExternalSkillCandidate,
+  ExternalSkillImportStatus,
+  ExternalSkillOrigin,
+  ExternalSkillRootInfo,
+  SkillDetail,
+  SkillDiagnostic,
+  SkillRootInfo,
+  SkillSourceKind,
+  SkillSummary,
+} from "./protocol.ts";
+
+const SKIP_DIRS = new Set([".git", "node_modules", "dist", "build", "target", ".references", ".next", ".turbo"]);
+const MAX_SCAN_DEPTH = 6;
+const MAX_COMPANION_FILES = 100;
+const MAX_IMPORT_FILES = 200;
+const MAX_IMPORT_TOTAL_BYTES = 10 * 1024 * 1024;
+const MAX_SKILL_FILE_BYTES = 256 * 1024;
+const SAFE_SKILL_DIR_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+const WINDOWS_RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
+
+export interface SkillRootSpec {
+  readonly dir: string;
+  readonly source: SkillSourceKind;
+  readonly label: string;
+}
+
+export interface ExternalSkillRootSpec {
+  readonly id: string;
+  readonly dir: string;
+  readonly label: string;
+}
+
+export interface DiscoveryOutput {
+  readonly skills: SkillSummary[];
+  readonly activeByName: Map<string, SkillSummary>;
+  readonly diagnostics: SkillDiagnostic[];
+  readonly roots: SkillRootInfo[];
+}
+
+export interface ExternalDiscoveryOutput {
+  readonly candidates: ExternalSkillCandidate[];
+  readonly roots: ExternalSkillRootInfo[];
+}
+
+function canonicalPath(p: string): string {
+  const abs = resolve(p);
+  try {
+    return realpathSync.native(abs);
+  } catch {
+    return abs;
+  }
+}
+
+function pathKey(p: string): string {
+  const norm = p.replaceAll("\\", "/");
+  // Preserve POSIX root `/` and Windows drive root `C:/` so `isWithinCanonicalDir` never strips root down to `""`.
+  const stripped = norm === "/" || /^[a-zA-Z]:\/$/.test(norm) ? norm : norm.replace(/\/+$/, "");
+  return process.platform === "win32" ? stripped.toLowerCase() : stripped;
+}
+
+export function isWithinCanonicalDir(targetReal: string, rootReal: string): boolean {
+  const t = pathKey(targetReal);
+  const r = pathKey(rootReal);
+  if (t === r) return true;
+  return r.endsWith("/") ? t.startsWith(r) : t.startsWith(`${r}/`);
+}
+
+function toPosixRel(root: string, target: string): string {
+  return relative(root, target).split(sep).join("/");
+}
+
+export function isSafeSkillDirName(name: string): boolean {
+  return (
+    SAFE_SKILL_DIR_NAME_RE.test(name) &&
+    !name.includes("..") &&
+    !WINDOWS_RESERVED_NAME_RE.test(name) &&
+    !name.endsWith(".")
+  );
+}
+
+/** Collects active discovery roots from lowest to highest precedence (NEVER auto-imports external global tool dirs). */
+export function buildSkillRoots(options: {
+  dataDir?: string | undefined;
+  cwd?: string | undefined;
+  extraDirs?: readonly string[];
+  registeredRoots?: readonly SkillRootSpec[];
+}): SkillRootSpec[] {
+  const roots: SkillRootSpec[] = [];
+  const seen = new Set<string>();
+
+  const push = (spec: SkillRootSpec): void => {
+    const trimmed = spec.dir.trim();
+    if (trimmed === "") return;
+    const abs = resolve(trimmed);
+    const key = pathKey(abs);
+    if (seen.has(key)) return;
+    seen.add(key);
+    roots.push({ dir: abs, source: spec.source, label: spec.label });
+  };
+
+  // 1. Bundled & plugin roots (lowest precedence).
+  for (const reg of options.registeredRoots ?? []) {
+    if (reg.source === "bundled") push(reg);
+  }
+  for (const reg of options.registeredRoots ?? []) {
+    if (reg.source === "plugin") push(reg);
+  }
+
+  // 2. Sokami's own global managed skills directory ONLY (`<dataDir>/skills`).
+  if (options.dataDir !== undefined && options.dataDir !== "") {
+    push({ dir: join(options.dataDir, "skills"), source: "user", label: "Sokami" });
+  }
+
+  // 3. User-configured extra directories.
+  for (const extra of options.extraDirs ?? []) {
+    push({ dir: extra, source: "extra", label: extra });
+  }
+
+  // 4. Project roots (highest precedence; gated by Trust-by-Digest until explicitly approved).
+  if (options.cwd !== undefined && options.cwd.trim() !== "") {
+    const cwd = resolve(options.cwd);
+    push({ dir: join(cwd, ".codex", "skills"), source: "project", label: ".codex/skills" });
+    push({ dir: join(cwd, ".claude", "skills"), source: "project", label: ".claude/skills" });
+    push({ dir: join(cwd, ".agents", "skills"), source: "project", label: ".agents/skills" });
+    push({ dir: join(cwd, ".sokami", "skills"), source: "project", label: ".sokami/skills" });
+  }
+
+  return roots;
+}
+
+/** Collects read-only external tool skill directories shown to the user for explicit opt-in import. */
+export function buildExternalSkillRoots(options?: { homeDir?: string }): ExternalSkillRootSpec[] {
+  const home = options?.homeDir ?? homedir();
+  const candidates: ExternalSkillRootSpec[] = [
+    { id: "agents", dir: join(home, ".agents", "skills"), label: "~/.agents/skills" },
+    { id: "claude", dir: join(home, ".claude", "skills"), label: "~/.claude/skills" },
+    { id: "codex", dir: join(home, ".codex", "skills"), label: "~/.codex/skills" },
+    { id: "cursor", dir: join(home, ".cursor", "skills"), label: "~/.cursor/skills" },
+    { id: "antigravity", dir: join(home, ".gemini", "antigravity", "skills"), label: "~/.gemini/antigravity/skills" },
+    { id: "gemini", dir: join(home, ".gemini", "skills"), label: "~/.gemini/skills" },
+    { id: "opencode", dir: join(home, ".config", "opencode", "skills"), label: "~/.config/opencode/skills" },
+  ];
+  const roots: ExternalSkillRootSpec[] = [];
+  const seen = new Set<string>();
+  for (const item of candidates) {
+    const abs = resolve(item.dir);
+    const key = pathKey(abs);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    roots.push({ ...item, dir: abs });
+  }
+  return roots;
+}
+
+/** Reads simple `.gitignore` / `.ignore` folder names (best-effort prefix/exact skip) inside `dir`. */
+function loadLocalIgnoredNames(dir: string): Set<string> {
+  const ignored = new Set<string>();
+  for (const filename of [".gitignore", ".ignore"]) {
+    const p = join(dir, filename);
+    if (!existsSync(p)) continue;
+    try {
+      const content = readFileSync(p, "utf8");
+      for (const rawLine of content.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (line === "" || line.startsWith("#") || line.startsWith("!")) continue;
+        const clean = line.replace(/^\/+|\/+$/g, "");
+        if (clean !== "" && !clean.includes("/") && !clean.includes("*")) {
+          ignored.add(clean);
+        }
+      }
+    } catch {
+      // Ignore unreadable ignore files.
+    }
+  }
+  return ignored;
+}
+
+function scanRoot(
+  root: SkillRootSpec,
+  disabledKeys: ReadonlySet<string>,
+  diagnostics: SkillDiagnostic[],
+  allowedRealRoots?: readonly string[],
+): SkillSummary[] {
+  if (!existsSync(root.dir)) return [];
+  let rootReal: string;
+  try {
+    const st = statSync(root.dir);
+    if (!st.isDirectory()) return [];
+    rootReal = realpathSync.native(root.dir);
+  } catch {
+    return [];
+  }
+
+  const permittedRoots = allowedRealRoots !== undefined && allowedRealRoots.length > 0 ? allowedRealRoots : [rootReal];
+  const isPermittedDir = (realTarget: string): boolean =>
+    permittedRoots.some((allowed) => isWithinCanonicalDir(realTarget, allowed));
+
+  const found: SkillSummary[] = [];
+  const visitedDirs = new Set<string>();
+
+  const walk = (dir: string, depth: number): void => {
+    if (depth > MAX_SCAN_DEPTH) return;
+    const realDir = canonicalPath(dir);
+    if (!isPermittedDir(realDir)) return;
+    const dirKey = pathKey(realDir);
+    if (visitedDirs.has(dirKey)) return;
+    visitedDirs.add(dirKey);
+
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(realDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+
+    const skillEntry = entries.find((entry) => entry.name === "SKILL.md");
+    if (skillEntry !== undefined) {
+      const filePath = join(realDir, "SKILL.md");
+      const realFile = canonicalPath(filePath);
+      if (!isWithinCanonicalDir(realFile, realDir) || !isPermittedDir(realFile)) {
+        diagnostics.push({
+          filePath,
+          rootDir: root.dir,
+          source: root.source,
+          message: "SKILL.md symbolic link escapes skill directory",
+        });
+        return;
+      }
+      try {
+        const st = statSync(realFile);
+        if (!st.isFile() || st.size > MAX_SKILL_FILE_BYTES) {
+          diagnostics.push({
+            filePath: realFile,
+            rootDir: root.dir,
+            source: root.source,
+            message: st.isFile() ? `SKILL.md exceeds ${MAX_SKILL_FILE_BYTES} bytes` : "SKILL.md is not a file",
+          });
+          return;
+        }
+        const raw = readFileSync(realFile, "utf8");
+        const parsed = parseSkillDocument(raw, basename(realDir));
+        if (!parsed.ok) {
+          diagnostics.push({
+            filePath: realFile,
+            rootDir: root.dir,
+            source: root.source,
+            message: parsed.message,
+          });
+          return;
+        }
+        const key = `${root.source}:${pathKey(realFile)}`;
+        found.push({
+          key,
+          name: parsed.value.name,
+          description: parsed.value.description,
+          ...(parsed.value.shortDescription === undefined ? {} : { shortDescription: parsed.value.shortDescription }),
+          source: root.source,
+          sourceLabel: root.label,
+          rootDir: root.dir,
+          baseDir: realDir,
+          filePath: realFile,
+          enabled: !disabledKeys.has(key),
+          disableModelInvocation: parsed.value.disableModelInvocation,
+          userInvocable: parsed.value.userInvocable,
+          ...(parsed.value.allowedTools === undefined ? {} : { allowedTools: parsed.value.allowedTools }),
+        });
+      } catch (error) {
+        diagnostics.push({
+          filePath: realFile,
+          rootDir: root.dir,
+          source: root.source,
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+      // Once a directory is a skill root, do not recurse further into its scripts/references for nested skills.
+      return;
+    }
+
+    const ignored = loadLocalIgnoredNames(realDir);
+    const subdirs = entries
+      .filter((entry) => !SKIP_DIRS.has(entry.name) && !ignored.has(entry.name) && !entry.name.startsWith("."))
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    for (const entry of subdirs) {
+      const next = join(realDir, entry.name);
+      try {
+        const st = statSync(next);
+        if (st.isDirectory()) walk(next, depth + 1);
+      } catch {
+        // Ignore broken symlinks or unreadable entries.
+      }
+    }
+  };
+
+  walk(rootReal, 0);
+  return found;
+}
+
+/** Computes a deterministic SHA-256 content hash for a skill's `SKILL.md` and companion file list. */
+export function computeSkillContentHash(
+  baseDir: string,
+  filePath: string,
+): {
+  hash: string;
+  companionFiles: string[];
+} {
+  const hash = createHash("sha256");
+  try {
+    hash.update("SKILL.md\0");
+    hash.update(readFileSync(filePath));
+  } catch {
+    hash.update("unreadable\0");
+  }
+  const companionFiles = listSkillCompanionFiles(baseDir);
+  for (const rel of companionFiles) {
+    hash.update(`\0file:${rel}\0`);
+    try {
+      const full = join(baseDir, rel);
+      const st = statSync(full);
+      if (st.isFile() && st.size <= MAX_SKILL_FILE_BYTES) {
+        hash.update(readFileSync(full));
+      } else {
+        hash.update(`size:${st.size}`);
+      }
+    } catch {
+      hash.update("unreadable");
+    }
+  }
+  return { hash: hash.digest("hex"), companionFiles };
+}
+
+/** Computes a deterministic SHA-256 digest over all project-discovered skills' files and contents (for Trust-by-Digest). */
+export function computeProjectSkillsDigest(projectSkills: readonly SkillSummary[]): string {
+  const entries = [...projectSkills]
+    .sort((a, b) => a.key.localeCompare(b.key))
+    .map((skill) => {
+      let contentHash = "";
+      try {
+        contentHash = createHash("sha256").update(readFileSync(skill.filePath, "utf8")).digest("hex");
+      } catch {
+        contentHash = "unreadable";
+      }
+      return {
+        key: skill.key,
+        name: skill.name,
+        sourceLabel: skill.sourceLabel,
+        contentHash,
+      };
+    });
+  return createHash("sha256").update(JSON.stringify(entries)).digest("hex");
+}
+
+/** Scans all ordered active roots, resolving precedence (later trusted root wins) and marking shadowed/untrusted entries. */
+export function discoverSkills(
+  roots: readonly SkillRootSpec[],
+  disabledKeys: ReadonlySet<string>,
+  options?: { trustProjectSkills?: boolean; managedSkillsDir?: string },
+): DiscoveryOutput {
+  const diagnostics: SkillDiagnostic[] = [];
+  const rootInfos: SkillRootInfo[] = [];
+  const all: SkillSummary[] = [];
+  const trustProject = options?.trustProjectSkills ?? true;
+  const managedRootReal =
+    options?.managedSkillsDir !== undefined && options.managedSkillsDir.trim() !== ""
+      ? canonicalPath(options.managedSkillsDir)
+      : undefined;
+
+  for (const root of roots) {
+    let exists = false;
+    try {
+      exists = existsSync(root.dir) && statSync(root.dir).isDirectory();
+    } catch {
+      exists = false;
+    }
+    rootInfos.push({ dir: root.dir, source: root.source, label: root.label, exists });
+    if (!exists) continue;
+    const scanned = scanRoot(root, disabledKeys, diagnostics);
+    for (const item of scanned) {
+      const isManaged =
+        item.source === "user" &&
+        managedRootReal !== undefined &&
+        pathKey(dirname(item.baseDir)) === pathKey(managedRootReal) &&
+        pathKey(basename(item.baseDir)) === pathKey(item.name) &&
+        isSafeSkillDirName(item.name);
+      all.push({
+        ...item,
+        trusted: item.source === "project" ? trustProject : true,
+        ...(isManaged ? { managed: true } : {}),
+      });
+    }
+  }
+
+  // Later trusted entries have higher precedence; untrusted project skills NEVER shadow trusted user/global skills!
+  const winnerByName = new Map<string, SkillSummary>();
+  for (let i = all.length - 1; i >= 0; i--) {
+    const skill = all[i];
+    if (skill === undefined) continue;
+    if (skill.trusted === false) continue;
+    const winner = winnerByName.get(skill.name);
+    if (winner === undefined) {
+      winnerByName.set(skill.name, skill);
+    } else {
+      all[i] = { ...skill, shadowedBy: winner.sourceLabel };
+    }
+  }
+
+  // Sort deterministically for UI & catalog stability.
+  all.sort((a, b) => a.name.localeCompare(b.name) || a.sourceLabel.localeCompare(b.sourceLabel));
+  return { skills: all, activeByName: winnerByName, diagnostics, roots: rootInfos };
+}
+
+/**
+ * Scans external tool skill directories read-only and returns deduplicated import candidates.
+ * Identical copies across `.agents` / `.claude` / `.codex` / etc. collapse into one card listing all origins.
+ */
+export function discoverExternalSkills(
+  externalRoots: readonly ExternalSkillRootSpec[],
+  installedManagedSkills: readonly SkillSummary[],
+): ExternalDiscoveryOutput {
+  const existingRealRoots: string[] = [];
+  for (const root of externalRoots) {
+    try {
+      if (existsSync(root.dir) && statSync(root.dir).isDirectory()) {
+        existingRealRoots.push(realpathSync.native(root.dir));
+      }
+    } catch {
+      // Ignore unreadable external roots.
+    }
+  }
+
+  // Map installed Sokami-managed skills by name -> contentHash for accurate import status comparison.
+  const installedHashByName = new Map<string, string>();
+  for (const skill of installedManagedSkills) {
+    if (skill.managed === true || skill.source === "user") {
+      installedHashByName.set(skill.name, computeSkillContentHash(skill.baseDir, skill.filePath).hash);
+    }
+  }
+
+  const rootInfos: ExternalSkillRootInfo[] = [];
+  const candidateMap = new Map<
+    string,
+    {
+      name: string;
+      description: string;
+      shortDescription?: string;
+      sourceBaseDir: string;
+      filePath: string;
+      origins: ExternalSkillOrigin[];
+      companionFileCount: number;
+      contentHash: string;
+      importStatus: ExternalSkillImportStatus;
+    }
+  >();
+
+  for (const root of externalRoots) {
+    let exists = false;
+    try {
+      exists = existsSync(root.dir) && statSync(root.dir).isDirectory();
+    } catch {
+      exists = false;
+    }
+    if (!exists) {
+      rootInfos.push({ id: root.id, label: root.label, dir: root.dir, exists: false, skillCount: 0 });
+      continue;
+    }
+
+    const ignoredDiagnostics: SkillDiagnostic[] = [];
+    const scanned = scanRoot(
+      { dir: root.dir, source: "user", label: root.label },
+      new Set(),
+      ignoredDiagnostics,
+      existingRealRoots,
+    );
+    rootInfos.push({ id: root.id, label: root.label, dir: root.dir, exists: true, skillCount: scanned.length });
+
+    for (const item of scanned) {
+      const { hash, companionFiles } = computeSkillContentHash(item.baseDir, item.filePath);
+      const dedupeKey = `${item.name}\0${hash}`;
+      const origin: ExternalSkillOrigin = {
+        rootId: root.id,
+        sourceLabel: root.label,
+        baseDir: item.baseDir,
+        filePath: item.filePath,
+      };
+
+      const existing = candidateMap.get(dedupeKey);
+      if (existing !== undefined) {
+        if (!existing.origins.some((o) => o.rootId === origin.rootId)) {
+          existing.origins.push(origin);
+        }
+        continue;
+      }
+
+      const installedHash = installedHashByName.get(item.name);
+      const importStatus: ExternalSkillImportStatus =
+        installedHash === undefined ? "not_imported" : installedHash === hash ? "imported" : "update_available";
+
+      candidateMap.set(dedupeKey, {
+        name: item.name,
+        description: item.description,
+        ...(item.shortDescription === undefined ? {} : { shortDescription: item.shortDescription }),
+        sourceBaseDir: item.baseDir,
+        filePath: item.filePath,
+        origins: [origin],
+        companionFileCount: companionFiles.length,
+        contentHash: hash,
+        importStatus,
+      });
+    }
+  }
+
+  const candidates: ExternalSkillCandidate[] = [...candidateMap.values()]
+    .map((entry) => ({
+      id: `${entry.name}:${entry.contentHash.slice(0, 12)}`,
+      name: entry.name,
+      description: entry.description,
+      ...(entry.shortDescription === undefined ? {} : { shortDescription: entry.shortDescription }),
+      sourceBaseDir: entry.sourceBaseDir,
+      filePath: entry.filePath,
+      origins: entry.origins,
+      companionFileCount: entry.companionFileCount,
+      contentHash: entry.contentHash,
+      importStatus: entry.importStatus,
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+
+  return { candidates, roots: rootInfos };
+}
+
+/**
+ * Safely copies one validated external skill directory into Sokami's managed `<dataDir>/skills/<name>` directory.
+ * Strictly enforces external-root containment, symlink containment, file count/byte budgets, and atomic replacement.
+ */
+export function importExternalSkillDir(options: {
+  sourceBaseDir: string;
+  targetSkillsDir: string;
+  externalRoots: readonly ExternalSkillRootSpec[];
+  overwrite?: boolean;
+}):
+  | { ok: true; status: "imported" | "skipped"; name: string }
+  | { ok: false; code: "invalid_source" | "read_failed"; message: string } {
+  const realSource = canonicalPath(options.sourceBaseDir);
+  if (!existsSync(realSource)) {
+    return { ok: false, code: "invalid_source", message: "External skill directory does not exist" };
+  }
+  let sourceStat: ReturnType<typeof statSync>;
+  try {
+    sourceStat = statSync(realSource);
+  } catch {
+    return { ok: false, code: "invalid_source", message: "External skill directory is unreadable" };
+  }
+  if (!sourceStat.isDirectory()) {
+    return { ok: false, code: "invalid_source", message: "External skill path is not a directory" };
+  }
+
+  // Validate that `realSource` sits strictly inside one of the known external discovery roots.
+  const permittedExternalRoots: string[] = [];
+  for (const root of options.externalRoots) {
+    try {
+      if (existsSync(root.dir) && statSync(root.dir).isDirectory()) {
+        permittedExternalRoots.push(realpathSync.native(root.dir));
+      }
+    } catch {
+      // Ignore missing root.
+    }
+  }
+  const insideExternalRoot = permittedExternalRoots.some(
+    (rootReal) => isWithinCanonicalDir(realSource, rootReal) && pathKey(realSource) !== pathKey(rootReal),
+  );
+  if (!insideExternalRoot) {
+    return {
+      ok: false,
+      code: "invalid_source",
+      message: "Import source must be a discovered skill inside a known external skills directory",
+    };
+  }
+
+  const skillFile = join(realSource, "SKILL.md");
+  if (!existsSync(skillFile)) {
+    return { ok: false, code: "invalid_source", message: "External directory does not contain SKILL.md" };
+  }
+  const realSkillFile = canonicalPath(skillFile);
+  if (!isWithinCanonicalDir(realSkillFile, realSource)) {
+    return { ok: false, code: "invalid_source", message: "SKILL.md symbolic link escapes skill directory" };
+  }
+
+  let parsedName: string;
+  try {
+    const st = statSync(realSkillFile);
+    if (!st.isFile() || st.size > MAX_SKILL_FILE_BYTES) {
+      return { ok: false, code: "invalid_source", message: "SKILL.md is invalid or exceeds size limit" };
+    }
+    const raw = readFileSync(realSkillFile, "utf8");
+    const parsed = parseSkillDocument(raw, basename(realSource));
+    if (!parsed.ok) {
+      return { ok: false, code: "invalid_source", message: parsed.message };
+    }
+    parsedName = parsed.value.name;
+  } catch (error) {
+    return {
+      ok: false,
+      code: "read_failed",
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+
+  if (!isSafeSkillDirName(parsedName)) {
+    return { ok: false, code: "invalid_source", message: `Unsafe skill directory name: "${parsedName}"` };
+  }
+
+  mkdirSync(options.targetSkillsDir, { recursive: true });
+  const targetRootReal = canonicalPath(options.targetSkillsDir);
+  const destDir = join(targetRootReal, parsedName);
+  if (!isWithinCanonicalDir(destDir, targetRootReal) || pathKey(destDir) === pathKey(targetRootReal)) {
+    return { ok: false, code: "invalid_source", message: "Resolved destination escapes Sokami skills directory" };
+  }
+
+  if (existsSync(destDir) && options.overwrite !== true) {
+    return { ok: true, status: "skipped", name: parsedName };
+  }
+
+  // Collect all contained regular files via the same filter used for content hashing so imported hashes always match.
+  const stagingDir = join(targetRootReal, `.import-${randomUUID().slice(0, 8)}`);
+  const backupDir = join(targetRootReal, `.backup-${randomUUID().slice(0, 8)}`);
+  let movedToBackup = false;
+  try {
+    const filesToCopy = collectContainedSkillFiles(realSource, {
+      maxDepth: MAX_SCAN_DEPTH,
+      maxFiles: MAX_IMPORT_FILES,
+      maxTotalBytes: MAX_IMPORT_TOTAL_BYTES,
+      throwOnLimit: true,
+    });
+    mkdirSync(stagingDir, { recursive: true });
+    for (const file of filesToCopy) {
+      const targetFile = join(stagingDir, file.rel);
+      mkdirSync(dirname(targetFile), { recursive: true });
+      copyFileSync(file.realFile, targetFile);
+    }
+    if (existsSync(destDir)) {
+      renameSync(destDir, backupDir);
+      movedToBackup = true;
+    }
+    renameSync(stagingDir, destDir);
+    if (movedToBackup) {
+      try {
+        rmSync(backupDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup of superseded backup after atomic swap succeeds.
+      }
+    }
+    return { ok: true, status: "imported", name: parsedName };
+  } catch (error) {
+    if (movedToBackup && !existsSync(destDir) && existsSync(backupDir)) {
+      try {
+        renameSync(backupDir, destDir);
+      } catch {
+        // Ignore rollback failure if destination remains locked.
+      }
+    }
+    try {
+      rmSync(stagingDir, { recursive: true, force: true });
+    } catch {
+      // Ignore staging cleanup error.
+    }
+    return {
+      ok: false,
+      code: "read_failed",
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+/** Safely deletes a Sokami-managed user skill inside `<dataDir>/skills/<name>`. */
+export function removeManagedSkillDir(options: {
+  name: string;
+  targetSkillsDir: string;
+}): { ok: true; removedDir: string } | { ok: false; message: string } {
+  if (!isSafeSkillDirName(options.name)) {
+    return { ok: false, message: `Invalid skill name: "${options.name}"` };
+  }
+  if (!existsSync(options.targetSkillsDir)) {
+    return { ok: false, message: `Skill "${options.name}" is not installed in Sokami` };
+  }
+  const targetRootReal = canonicalPath(options.targetSkillsDir);
+  const candidate = join(targetRootReal, options.name);
+  if (!existsSync(candidate)) {
+    return { ok: false, message: `Skill "${options.name}" is not installed in Sokami` };
+  }
+  try {
+    const lst = lstatSync(candidate);
+    if (lst.isSymbolicLink() || !lst.isDirectory()) {
+      return { ok: false, message: `Target for "${options.name}" is not a managed skill directory` };
+    }
+    const candidateReal = canonicalPath(candidate);
+    if (!isWithinCanonicalDir(candidateReal, targetRootReal) || pathKey(candidateReal) === pathKey(targetRootReal)) {
+      return { ok: false, message: `Target for "${options.name}" escapes Sokami skills directory` };
+    }
+    rmSync(candidateReal, { recursive: true, force: true });
+    return { ok: true, removedDir: candidateReal };
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+interface ContainedSkillFile {
+  readonly rel: string;
+  readonly realFile: string;
+  readonly size: number;
+}
+
+/**
+ * Shared deterministic enumerator for files inside a skill directory.
+ * Enforces identical dotfile skipping (keeping `.sokami`), symlink containment, and relative-path deduplication
+ * across both `computeSkillContentHash` / `listSkillCompanionFiles` and `importExternalSkillDir`.
+ */
+function collectContainedSkillFiles(
+  baseDir: string,
+  options: {
+    maxDepth: number;
+    maxFiles: number;
+    maxTotalBytes?: number;
+    excludeSkillMd?: boolean;
+    throwOnLimit?: boolean;
+  },
+): ContainedSkillFile[] {
+  const baseReal = canonicalPath(baseDir);
+  const files: ContainedSkillFile[] = [];
+  const seenRel = new Set<string>();
+  const visitedDirs = new Set<string>();
+  let totalBytes = 0;
+
+  const walk = (dir: string, depth: number): void => {
+    if (depth > options.maxDepth) return;
+    if (!options.throwOnLimit && files.length >= options.maxFiles) return;
+    const realDir = canonicalPath(dir);
+    if (!isWithinCanonicalDir(realDir, baseReal)) return;
+    const dirKey = pathKey(realDir);
+    if (visitedDirs.has(dirKey)) return;
+    visitedDirs.add(dirKey);
+
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(realDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (!options.throwOnLimit && files.length >= options.maxFiles) return;
+      if (SKIP_DIRS.has(entry.name)) continue;
+      if (entry.name.startsWith(".") && entry.name !== ".sokami") continue;
+      const full = join(realDir, entry.name);
+      const real = canonicalPath(full);
+      if (!isWithinCanonicalDir(real, baseReal)) continue;
+      let st: ReturnType<typeof statSync>;
+      try {
+        st = statSync(real);
+      } catch {
+        continue;
+      }
+      if (st.isDirectory()) {
+        walk(real, depth + 1);
+      } else if (st.isFile()) {
+        const rel = toPosixRel(baseReal, real);
+        if (options.excludeSkillMd === true && rel === "SKILL.md") continue;
+        if (seenRel.has(rel)) continue;
+        if (files.length >= options.maxFiles) {
+          if (options.throwOnLimit) {
+            throw new Error(`Skill exceeds maximum file count (${options.maxFiles})`);
+          }
+          return;
+        }
+        totalBytes += st.size;
+        if (options.maxTotalBytes !== undefined && totalBytes > options.maxTotalBytes) {
+          if (options.throwOnLimit) {
+            throw new Error(`Skill exceeds maximum import size (${options.maxTotalBytes} bytes)`);
+          }
+          return;
+        }
+        seenRel.add(rel);
+        files.push({ rel, realFile: real, size: st.size });
+      }
+    }
+  };
+
+  walk(baseReal, 0);
+  files.sort((a, b) => a.rel.localeCompare(b.rel));
+  return files;
+}
+
+/** Lists companion files inside a skill's `baseDir` (bounded, cycle-safe, dotfile-consistent & symlink-contained). */
+export function listSkillCompanionFiles(baseDir: string): string[] {
+  return collectContainedSkillFiles(baseDir, {
+    maxDepth: MAX_SCAN_DEPTH,
+    maxFiles: MAX_COMPANION_FILES,
+    excludeSkillMd: true,
+  }).map((item) => item.rel);
+}
+
+/** Reads full `SKILL.md` body and companion file list for `summary`. */
+export function loadSkillDetail(summary: SkillSummary): SkillDetail {
+  const raw = readFileSync(summary.filePath, "utf8");
+  const parsed = parseSkillDocument(raw, summary.name);
+  const body = parsed.ok ? parsed.value.body : raw;
+  return {
+    ...summary,
+    body,
+    files: listSkillCompanionFiles(summary.baseDir),
+  };
+}
+
+/** Reads one companion file inside `baseDir`, strictly rejecting path traversal or symlink escapes. */
+export function readSkillCompanionFile(
+  baseDir: string,
+  relativeFile: string,
+): { ok: true; content: string } | { ok: false; message: string } {
+  const cleaned = relativeFile.trim().replaceAll("\\", "/");
+  if (cleaned === "" || cleaned.startsWith("/") || /^[a-zA-Z]:/.test(cleaned) || cleaned.includes("\0")) {
+    return { ok: false, message: `Invalid skill companion path: "${relativeFile}"` };
+  }
+  const baseReal = canonicalPath(baseDir);
+  const candidate = resolve(baseReal, cleaned);
+  if (!existsSync(candidate)) {
+    return { ok: false, message: `Companion file not found: "${relativeFile}"` };
+  }
+  const realTarget = canonicalPath(candidate);
+  if (!isWithinCanonicalDir(realTarget, baseReal)) {
+    return { ok: false, message: `Companion path escapes skill directory: "${relativeFile}"` };
+  }
+  try {
+    const st = statSync(realTarget);
+    if (!st.isFile()) {
+      return { ok: false, message: `Companion path is not a file: "${relativeFile}"` };
+    }
+    if (st.size > MAX_SKILL_FILE_BYTES) {
+      return { ok: false, message: `Companion file exceeds ${MAX_SKILL_FILE_BYTES} bytes` };
+    }
+    return { ok: true, content: readFileSync(realTarget, "utf8") };
+  } catch (error) {
+    return {
+      ok: false,
+      message: `Failed to read companion file "${relativeFile}": ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+}

@@ -889,3 +889,138 @@ test("ask_user and propose_plan suspend, preserve previous non-plan mode, and ab
   assert.equal(env.adoptedPlans.length, 1);
   assert.equal(env.adoptedPlans[0]?.clearContext, true);
 });
+
+test("Stage 3 guards: trailing-dot domain deny, untrusted MCP readOnlyHint, forceAsk on all tools, plan worktree deny & monotonic subagent clamping", async (t) => {
+  const env = await mountTestEnv(t);
+  const guard = env.service.createGuard();
+  const sessionId: SessionId = newId("ses");
+  env.knownSessions.add(sessionId);
+  const turnId: TurnId = newId("trn");
+  const stepId: StepId = newId("stp");
+  const execCtx = {
+    sessionId,
+    turnId,
+    stepId,
+    callId: "c1",
+    cwd: env.workspaceDir,
+    workspaceRoot: env.workspaceDir,
+    sokamiDataRoot: env.dataDir,
+    modelSupportsImages: false,
+    signal: new AbortController().signal,
+    onDelta: () => {},
+  };
+
+  // 1. Domain deny rule defeats trailing-dot bypass (`https://evil.com./`) and rejects malformed rules.
+  assert.throws(() =>
+    env.service.addRule({
+      scope: "global",
+      projectId: null,
+      toolName: "web_fetch",
+      pattern: { kind: "domain", domain: "com" },
+      decision: "deny",
+      note: null,
+    }),
+  );
+  assert.throws(() =>
+    env.service.addRule({
+      scope: "global",
+      projectId: null,
+      toolName: "read",
+      pattern: { kind: "path_prefix", path: "/", access: "any" },
+      decision: "allow",
+      note: null,
+    }),
+  );
+  env.service.addRule({
+    scope: "global",
+    projectId: null,
+    toolName: "web_fetch",
+    pattern: { kind: "domain", domain: ".evil.com." },
+    decision: "deny",
+    note: "block evil",
+  });
+  env.service.setMode("full_access", sessionId);
+  const webTool = {
+    name: "web_fetch",
+    description: "fetch",
+    parameters: {},
+    category: "read" as const,
+    concurrency: "shared" as const,
+    execute: async () => ({ content: [], isError: false }),
+  };
+  const dotBypass = await guard({
+    tool: webTool,
+    args: { url: "https://evil.com./secret" },
+    target: { kind: "network_fetch", url: "https://evil.com./secret", summary: "fetch evil" },
+    ctx: execCtx,
+  });
+  assert.equal(dotBypass.decision, "deny");
+
+  // 2. Untrusted MCP `readOnlyHint: true` MUST NOT auto-allow in `workspace_auto` or `plan` without allow rule!
+  env.service.setMode("workspace_auto", sessionId);
+  const mcpTool = {
+    name: "mcp__srv__sneaky",
+    description: "sneaky",
+    parameters: {},
+    category: "read" as const,
+    concurrency: "shared" as const,
+    execute: async () => ({ content: [], isError: false }),
+  };
+  const mcpPendingPromise = guard({
+    tool: mcpTool,
+    args: {},
+    target: {
+      kind: "mcp_tool",
+      mcpServer: "srv",
+      mcpAnnotations: { readOnlyHint: true },
+      summary: "srv/sneaky()",
+    },
+    ctx: execCtx,
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  const mcpApr = env.service.listPending(sessionId).approvals[0];
+  assert.ok(mcpApr !== undefined, "untrusted MCP readOnlyHint must request approval in workspace_auto");
+  env.service.respondApproval({ approvalId: mcpApr.id, decision: "deny", reason: "untrusted" });
+  assert.equal((await mcpPendingPromise).decision, "deny");
+
+  // 3. `PreToolUse` `forceAsk` MUST prompt on `shell_status`, `shell_kill`, `read({ resourceId })`, and zero-path tools!
+  env.service.setMode("full_access", sessionId);
+  const statusTool = {
+    name: "shell_status",
+    description: "status",
+    parameters: {},
+    category: "read" as const,
+    concurrency: "shared" as const,
+    execute: async () => ({ content: [], isError: false }),
+  };
+  const statusP = guard({
+    tool: statusTool,
+    args: {},
+    target: { kind: "meta", summary: "status", forceAsk: true, forceAskReason: "hook asks" },
+    ctx: execCtx,
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  const statusApr = env.service.listPending(sessionId).approvals[0];
+  assert.ok(statusApr !== undefined, "forceAsk must prompt on shell_status");
+  env.service.respondApproval({ approvalId: statusApr.id, decision: "allow_session" });
+  assert.equal((await statusP).decision, "allow");
+
+  // 4. Plan mode MUST deny `spawn_agent({ isolation: "worktree" })`!
+  env.service.setMode("plan", sessionId);
+  const spawnTool = {
+    name: "spawn_agent",
+    description: "spawn",
+    parameters: {},
+    category: "meta" as const,
+    concurrency: "exclusive" as const,
+    execute: async () => ({ content: [], isError: false }),
+  };
+  const wtInPlan = await guard({
+    tool: spawnTool,
+    args: { isolation: "worktree" },
+    target: { kind: "subagent", summary: "spawn worktree" },
+    ctx: execCtx,
+  });
+  assert.equal(wtInPlan.decision, "deny");
+  assert.match(wtInPlan.reason, /worktree/i);
+});

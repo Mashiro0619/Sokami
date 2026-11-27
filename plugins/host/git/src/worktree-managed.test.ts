@@ -1,0 +1,240 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it } from "node:test";
+import { Context } from "@deepseek-ai/cordis";
+import { newId } from "@sokami/contracts";
+import { GitService } from "./service.ts";
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+}
+
+describe("host-git managed worktrees", () => {
+  it("creates, inspects, validates cwd override, integrates (squash), and cleans up managed worktree safely", async () => {
+    const root = mkdtempSync(join(tmpdir(), "sokami-wt-test-"));
+    const repo = join(root, "repo");
+    const dataDir = join(root, "data");
+    const outside = join(root, "outside");
+    mkdirSync(repo, { recursive: true });
+    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(outside, { recursive: true });
+
+    try {
+      git(repo, "init", "-b", "main");
+      git(repo, "config", "user.email", "test@sokami.local");
+      git(repo, "config", "user.name", "Sokami Test");
+      git(repo, "config", "commit.gpgsign", "false");
+      writeFileSync(join(repo, "README.md"), "hello\n", "utf8");
+      git(repo, "add", "-A");
+      git(repo, "commit", "-m", "init");
+
+      const projectId = newId("prj", Date.now());
+      const ctx = new Context();
+      const service = new GitService(ctx, {
+        projects: {
+          get: (id) =>
+            id === projectId
+              ? { id: projectId, path: repo, name: "repo", folderStatus: "available", createdAt: 0, updatedAt: 0 }
+              : undefined,
+          add: async () => {
+            throw new Error("unused");
+          },
+        },
+        models: {
+          listProviders: () => [],
+          getModel: () => undefined,
+          stream: async function* () {},
+        },
+        getDefaultModelId: () => null,
+        getDataDir: () => dataDir,
+      });
+
+      // 1. Create managed worktree under `<dataDir>/worktrees/<projectId>/<short>`.
+      const created = await service.createManagedWorktree(projectId, { slug: "feature-x" });
+      assert.equal(created.baseBranch, "main");
+      assert.match(created.branch, /^sokami\/feature-x-/);
+      assert.ok(existsSync(created.path));
+
+      // 2. Rejects arbitrary outside `cwd` override!
+      await assert.rejects(() => service.status(projectId, outside), /neither the project root nor a registered/);
+
+      // 3. Make an edit & commit inside the worktree via cwd override.
+      writeFileSync(join(created.path, "feature.txt"), "new feature\n", "utf8");
+      const wtDirty = await service.status(projectId, created.path);
+      assert.equal(wtDirty.untracked.length, 1);
+
+      // Refuses non-forced cleanup while dirty!
+      await assert.rejects(() => service.cleanupManagedWorktree(projectId, { path: created.path }), /uncommitted/);
+
+      await service.stage(projectId, { all: true, cwd: created.path });
+      await service.commit(projectId, "add feature", false, created.path);
+
+      // 4. Inspect worktree shows 1 commit ahead and feature.txt changed.
+      const inspected = await service.inspectWorktree(projectId, created.path, "main");
+      assert.equal(inspected.aheadCount, 1);
+      assert.equal(inspected.dirtyCount, 0);
+      assert.ok(inspected.changedFiles.some((f) => f.path === "feature.txt"));
+
+      // 5. Squash-integrate back into `main`.
+      const merged = await service.integrateWorktree(projectId, {
+        path: created.path,
+        targetBranch: "main",
+        strategy: "squash",
+      });
+      assert.equal(merged.ok, true);
+      assert.equal(readFileSync(join(repo, "feature.txt"), "utf8").replace(/\r\n/g, "\n"), "new feature\n");
+
+      // 6. Cleanup removes worktree directory & deletes branch cleanly!
+      const cleaned = await service.cleanupManagedWorktree(projectId, {
+        path: created.path,
+        deleteBranch: true,
+        force: true,
+      });
+      assert.equal(cleaned.ok, true);
+      assert.equal(cleaned.branchDeleted, true);
+      assert.equal(existsSync(created.path), false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects dirty worktree integration, cleanly rolls back patch/squash conflicts, blocks non-managed cleanup, and handles detached HEAD & renames", async () => {
+    const root = mkdtempSync(join(tmpdir(), "sokami-wt-hard-"));
+    const repo = join(root, "repo");
+    const dataDir = join(root, "data");
+    const manualWt = join(root, "manual-wt");
+    mkdirSync(repo, { recursive: true });
+    mkdirSync(dataDir, { recursive: true });
+
+    try {
+      git(repo, "init", "-b", "main");
+      git(repo, "config", "user.email", "test@sokami.local");
+      git(repo, "config", "user.name", "Sokami Test");
+      git(repo, "config", "commit.gpgsign", "false");
+      writeFileSync(join(repo, "shared.txt"), "base line 1\nbase line 2\n", "utf8");
+      writeFileSync(join(repo, "old-name.txt"), "rename content\n", "utf8");
+      git(repo, "add", "-A");
+      git(repo, "commit", "-m", "init");
+
+      const projectId = newId("prj", Date.now());
+      const ctx = new Context();
+      const service = new GitService(ctx, {
+        projects: {
+          get: (id) =>
+            id === projectId
+              ? { id: projectId, path: repo, name: "repo", folderStatus: "available", createdAt: 0, updatedAt: 0 }
+              : undefined,
+          add: async () => {
+            throw new Error("unused");
+          },
+        },
+        models: {
+          listProviders: () => [],
+          getModel: () => undefined,
+          stream: async function* () {},
+        },
+        getDefaultModelId: () => null,
+        getDataDir: () => dataDir,
+      });
+
+      // 1. Refuse cleanup of a manually created worktree outside the managed pool.
+      await service.createWorktree(projectId, { path: manualWt, branch: "user-feature", createBranch: true });
+      await assert.rejects(
+        () => service.cleanupManagedWorktree(projectId, { path: manualWt, deleteBranch: true, force: true }),
+        /outside Sokami managed pool/,
+      );
+      await service.removeWorktree(projectId, manualWt, true);
+
+      // 2. Dirty worktree integration must be rejected (no silent loss of uncommitted edits).
+      const wt1 = await service.createManagedWorktree(projectId, { slug: "conflict-test" });
+      assert.match(wt1.branch, /^sokami\/conflict-test-[a-z0-9]{8}$/);
+      writeFileSync(join(wt1.path, "shared.txt"), "worktree edit\nbase line 2\n", "utf8");
+      writeFileSync(join(wt1.path, "added-in-wt.txt"), "new file\n", "utf8");
+      await assert.rejects(
+        () => service.integrateWorktree(projectId, { path: wt1.path, targetBranch: "main", strategy: "patch" }),
+        /uncommitted or untracked/,
+      );
+
+      // Commit worktree changes (including a rename) & verify inspectWorktree parses renames cleanly.
+      git(wt1.path, "mv", "old-name.txt", "new-name.txt");
+      await service.stage(projectId, { all: true, cwd: wt1.path });
+      await service.commit(projectId, "wt changes + rename", false, wt1.path);
+      const inspectRename = await service.inspectWorktree(projectId, wt1.path, "main");
+      assert.ok(inspectRename.changedFiles.some((f) => f.path === "new-name.txt"));
+      assert.equal(
+        inspectRename.changedFiles.some((f) => f.path.includes("\t")),
+        false,
+      );
+
+      // Create conflicting commit on `main`.
+      writeFileSync(join(repo, "shared.txt"), "main conflicting edit\nbase line 2\n", "utf8");
+      git(repo, "add", "-A");
+      git(repo, "commit", "-m", "main conflict");
+
+      // 3. `patch` conflict MUST roll back completely (no dirty tracked files, no stranded new untracked files).
+      const patchRes = await service.integrateWorktree(projectId, {
+        path: wt1.path,
+        targetBranch: "main",
+        strategy: "patch",
+      });
+      assert.equal(patchRes.ok, false);
+      const afterPatchStatus = await service.status(projectId);
+      assert.equal(afterPatchStatus.staged.length, 0);
+      assert.equal(afterPatchStatus.unstaged.length, 0);
+      assert.equal(afterPatchStatus.conflicted.length, 0);
+      assert.equal(existsSync(join(repo, "added-in-wt.txt")), false);
+
+      // 4. `squash` conflict MUST roll back cleanly including removing SQUASH_MSG.
+      const sqRes = await service.integrateWorktree(projectId, {
+        path: wt1.path,
+        targetBranch: "main",
+        strategy: "squash",
+      });
+      assert.equal(sqRes.ok, false);
+      const afterSqStatus = await service.status(projectId);
+      assert.equal(afterSqStatus.staged.length, 0);
+      assert.equal(afterSqStatus.conflicted.length, 0);
+      assert.equal(existsSync(join(repo, ".git", "SQUASH_MSG")), false);
+
+      // 5. `merge` happy path on a non-conflicting worktree.
+      const wt2 = await service.createManagedWorktree(projectId, { slug: "merge-ok" });
+      writeFileSync(join(wt2.path, "merge-ok.txt"), "ok\n", "utf8");
+      await service.stage(projectId, { all: true, cwd: wt2.path });
+      await service.commit(projectId, "add merge-ok", false, wt2.path);
+      const mergeRes = await service.integrateWorktree(projectId, {
+        path: wt2.path,
+        targetBranch: "main",
+        strategy: "merge",
+      });
+      assert.equal(mergeRes.ok, true);
+      assert.ok(existsSync(join(repo, "merge-ok.txt")));
+
+      // 6. Detached HEAD main repo records real commit SHA as baseBranch (not literal "HEAD") so aheadCount works.
+      const mainHeadSha = git(repo, "rev-parse", "HEAD");
+      git(repo, "checkout", "--detach", mainHeadSha);
+      const wtDetached = await service.createManagedWorktree(projectId, { slug: "detached" });
+      assert.equal(wtDetached.baseBranch, mainHeadSha);
+      writeFileSync(join(wtDetached.path, "det.txt"), "detached work\n", "utf8");
+      await service.stage(projectId, { all: true, cwd: wtDetached.path });
+      await service.commit(projectId, "detached commit", false, wtDetached.path);
+      const detInspect = await service.inspectWorktree(projectId, wtDetached.path, wtDetached.baseBranch);
+      assert.equal(detInspect.aheadCount, 1);
+
+      // Refuses integrate when main is detached and targetBranch omitted.
+      await assert.rejects(
+        () => service.integrateWorktree(projectId, { path: wtDetached.path, strategy: "merge" }),
+        /detached HEAD/,
+      );
+
+      // Clean up all managed worktrees.
+      await service.cleanupManagedWorktree(projectId, { path: wt1.path, deleteBranch: true, force: true });
+      await service.cleanupManagedWorktree(projectId, { path: wt2.path, deleteBranch: true, force: true });
+      await service.cleanupManagedWorktree(projectId, { path: wtDetached.path, deleteBranch: true, force: true });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

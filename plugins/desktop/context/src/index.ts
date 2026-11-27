@@ -82,13 +82,23 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     }
   };
 
+  const visibleSessionIds = (): SessionId[] => {
+    const panes = sessions.panesSource.getSnapshot();
+    const ids: SessionId[] = [];
+    if (panes.primary.target?.kind === "session") ids.push(panes.primary.target.sessionId);
+    const sec = panes.secondary?.target;
+    if (sec?.kind === "session" && !ids.includes(sec.sessionId)) ids.push(sec.sessionId);
+    return ids;
+  };
+
   host.onNotification("session/contextUsage", ({ sessionId, usage }) => {
     store.actions.setUsage(sessionId, usage);
   });
 
   host.onNotification("prompt/updated", () => {
-    const current = sessions.currentSource.getSnapshot().current;
-    if (current?.kind === "session") void fetchInspection(current.sessionId).catch(() => {});
+    for (const sid of visibleSessionIds()) {
+      void fetchInspection(sid).catch(() => {});
+    }
   });
 
   // Track active project ID for the project-layer prompt editor.
@@ -103,15 +113,22 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     const next = resolveActiveProject();
     if (activeProjectStore.getSnapshot() !== next) activeProjectStore.set(next);
   };
+  let prevVisibleIds = new Set<SessionId>(visibleSessionIds());
   ctx.effect(() =>
-    sessions.currentSource.subscribe(() => {
+    sessions.panesSource.subscribe(() => {
       syncActiveProject();
+      const nextIds = visibleSessionIds();
+      for (const sid of nextIds) {
+        if (!prevVisibleIds.has(sid)) {
+          void fetchInspection(sid).catch(() => {});
+        }
+      }
+      prevVisibleIds = new Set(nextIds);
       const current = sessions.currentSource.getSnapshot().current;
       if (current?.kind === "session") {
         if (store.getSnapshot().inspectorOpen) {
           store.actions.openInspector(current.sessionId);
         }
-        void fetchInspection(current.sessionId).catch(() => {});
       } else if (store.getSnapshot().inspectorOpen) {
         store.actions.closeInspector();
       }
@@ -130,8 +147,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
 
   host.onConnected(() => {
-    const current = sessions.currentSource.getSnapshot().current;
-    if (current?.kind === "session") void fetchInspection(current.sessionId).catch(() => {});
+    for (const sid of visibleSessionIds()) {
+      void fetchInspection(sid).catch(() => {});
+    }
     void reloadPrompts(resolveActiveProject());
   });
 

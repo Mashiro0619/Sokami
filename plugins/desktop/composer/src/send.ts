@@ -2,7 +2,7 @@
 
 import type { MethodName, ModelId, ParamsOf, QueuedMessageId, ResultOf, SessionId } from "@sokami/contracts";
 import type { ModelsStatus, ResolvedSelection } from "@sokami/desktop-models";
-import type { CurrentState, Target } from "@sokami/desktop-sessions";
+import type { CurrentState, PanesState, SessionView, Target } from "@sokami/desktop-sessions";
 import type {
   ModelProtocol as HostModelProtocol,
   ReasoningLevel as HostReasoningLevel,
@@ -21,8 +21,12 @@ export interface ComposerFlowOptions {
   drafts: Pick<Drafts, "enter" | "save" | "cancel">;
   /** The snapshot of `ctx.sessions.currentSource`. */
   current(): CurrentState;
+  /** Optional snapshot of `ctx.sessions.panesSource` so inactive Split View panes resolve their own view. */
+  panes?(): PanesState;
   /** `ctx.sessions.open`. */
   open(sessionId: SessionId): void;
+  /** Optional pane-aware opener when a new-session send finishes from a specific pane. */
+  openFromTarget?(from: Target, sessionId: SessionId): void;
   connected(): boolean;
   /** The snapshot of `ctx.shell.view` is the workbench. */
   inWorkbench(): boolean;
@@ -36,15 +40,15 @@ export interface ComposerFlowOptions {
 
 export interface ComposerFlow {
   stateOf(target: Target): SendState;
-  send(): Promise<void>;
+  send(target?: Target): Promise<void>;
   sendEnabled(): boolean;
-  enqueue(mode?: HostQueueMode): Promise<void>;
+  enqueue(mode?: HostQueueMode, target?: Target): Promise<void>;
   refreshQueue(sessionId: SessionId): Promise<void>;
   updateQueued(sessionId: SessionId, messageId: QueuedMessageId, text: string): Promise<void>;
   removeQueued(sessionId: SessionId, messageId: QueuedMessageId): Promise<void>;
   promoteQueued(sessionId: SessionId, messageId: QueuedMessageId, mode?: HostQueueMode): Promise<void>;
   setQueueMode(mode: HostQueueMode): void;
-  stop(): Promise<void>;
+  stop(target?: Target): Promise<void>;
   stopEnabled(): boolean;
   focus(): void;
   focusEnabled(): boolean;
@@ -57,8 +61,19 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
   const { request, store, drafts } = options;
   const actions = store.actions;
 
+  const viewFor = (target: Target): SessionView | null => {
+    if (target.kind !== "session") return null;
+    if (options.panes !== undefined) {
+      const panes = options.panes();
+      if (panes.primary.view?.sessionId === target.sessionId) return panes.primary.view;
+      if (panes.secondary?.view?.sessionId === target.sessionId) return panes.secondary.view;
+    }
+    const currentView = options.current().view;
+    return currentView?.sessionId === target.sessionId ? currentView : null;
+  };
+
   const stateInputOf = (target: Target) => {
-    const current = options.current();
+    const view = viewFor(target);
     const snapshot = store.getSnapshot();
     const key = placeKey(target);
     const attachments = snapshot.attachmentsByPlace[key] ?? [];
@@ -66,8 +81,8 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
     return {
       place: snapshot.places[key],
       connected: options.connected(),
-      running: runningTurn(target, current),
-      contentReady: contentReady(target, current),
+      running: runningTurn(target, { view }),
+      contentReady: contentReady(target, { view }),
       modelsStatus: options.modelsStatus(),
       selection: options.selectionFor(target),
       attachmentsCount: attachments.length,
@@ -113,12 +128,12 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
   return {
     stateOf,
 
-    async send() {
-      const target = options.current().current;
+    async send(explicitTarget) {
+      const target = explicitTarget ?? options.current().current;
       if (target === null) return;
       const input = stateInputOf(target);
       if (canEnqueue(input) && target.kind === "session") {
-        await this.enqueue();
+        await this.enqueue(undefined, target);
         return;
       }
       if (sendState(input).kind !== "send") return;
@@ -152,7 +167,11 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
       }
       actions.adopt(key, { kind: "session", sessionId });
       drafts.save(target);
-      if (samePlace(options.current().current, target)) options.open(sessionId);
+      if (options.openFromTarget !== undefined) {
+        options.openFromTarget(target, sessionId);
+      } else if (samePlace(options.current().current, target)) {
+        options.open(sessionId);
+      }
       await startTurn(sessionId, text, attachments);
     },
 
@@ -163,8 +182,8 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
       return sendState(input).kind === "send" || (target.kind === "session" && canEnqueue(input));
     },
 
-    async enqueue(explicitMode) {
-      const target = options.current().current;
+    async enqueue(explicitMode, explicitTarget) {
+      const target = explicitTarget ?? options.current().current;
       if (target === null || target.kind !== "session") return;
       const input = stateInputOf(target);
       if (!canEnqueue(input)) return;
@@ -235,11 +254,10 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
       actions.setQueueMode(mode);
     },
 
-    async stop() {
-      const current = options.current();
-      const target = current.current;
+    async stop(explicitTarget) {
+      const target = explicitTarget ?? options.current().current;
       if (target === null || target.kind !== "session" || stateOf(target).kind !== "stop") return;
-      const turnId = runningTurn(target, current);
+      const turnId = runningTurn(target, { view: viewFor(target) });
       if (turnId === null) return;
       const key = placeKey(target);
       actions.ensure(target);

@@ -94,7 +94,7 @@ export function ContextInspectorModal({
       <DialogContent
         showCloseButton
         closeLabel={t("context.inspector.close")}
-        className="flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl"
+        className="flex max-h-[85dvh] w-[min(780px,calc(100vw-2rem))] max-w-none flex-col gap-0 overflow-hidden p-0 sm:max-w-none"
       >
         <DialogHeader className="flex-row items-center justify-between gap-2 px-4 py-3 pr-12">
           <div className="flex min-w-0 items-center gap-2">

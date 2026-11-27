@@ -27,6 +27,12 @@ declare module "@deepseek-ai/cordis" {
   interface Context {
     permissions: PermissionService;
   }
+  interface Events {
+    /** Emitted whenever an interactive tool approval is queued (consumed by lifecycle hooks and notifications). */
+    "permissions/approvalRequested"(approval: import("./protocol.ts").PendingApproval): void;
+    /** Emitted whenever a session's pending approvals/clarifications/plans set changes. */
+    "permissions/pendingChanged"(sessionId: SessionId): void;
+  }
 }
 
 export const name = "permissions";
@@ -103,6 +109,12 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     getModels: () => models,
     getSessions: () => sessions,
     getResources: () => resources,
+    onApprovalRequested: (approval) => {
+      ctx.emit("permissions/approvalRequested", approval);
+    },
+    onPendingChanged: (sessionId) => {
+      ctx.emit("permissions/pendingChanged", sessionId);
+    },
     warn: (message, fields) => ctx.logger.warn(message, fields),
   });
 

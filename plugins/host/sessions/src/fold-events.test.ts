@@ -19,6 +19,14 @@ test("session.created makes the summary of a session without turns", () => {
     createdAt: 1000,
     lastActivityAt: 1000,
     lastTurn: null,
+    parentSessionId: null,
+    kind: "root",
+    agentRole: null,
+    delegationDepth: 0,
+    worktree: null,
+    archivedAt: null,
+    pinned: false,
+    tags: [],
   });
 });
 

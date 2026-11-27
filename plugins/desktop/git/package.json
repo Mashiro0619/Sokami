@@ -21,6 +21,7 @@
     "@sokami/desktop-files": "workspace:*",
     "@sokami/desktop-i18n": "workspace:*",
     "@sokami/desktop-panel": "workspace:*",
+    "@sokami/desktop-sessions": "workspace:*",
     "@sokami/desktop-settings": "workspace:*",
     "@sokami/host-changes": "workspace:*",
     "@sokami/host-git": "workspace:*",

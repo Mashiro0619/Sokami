@@ -26,7 +26,7 @@ import type {
 import type { PromptService } from "@sokami/host-prompts";
 import type { ResourceService } from "@sokami/host-resources";
 import type { RpcService } from "@sokami/host-rpc";
-import type { ToolExecutionContext, ToolResult, ToolService } from "@sokami/host-tools";
+import type { ToolExecutionContext, ToolResult, ToolScopeContext, ToolService } from "@sokami/host-tools";
 import {
   extractValidSessionMentionIds,
   formatSystemReminder,
@@ -53,6 +53,7 @@ import {
 import {
   type AssistantMessageItem,
   type ItemDelta,
+  type QueuedMessage,
   SessionErrorCode,
   type SessionSummary,
   type ToolCallItem,
@@ -79,12 +80,37 @@ export interface CompactionConfig {
   compactionModelId: ModelId | null;
 }
 
+/** Contributor that injects a budgeted, immutable `context.message` once per active context window. */
+export interface SessionContextSource {
+  readonly id: string;
+  readonly order?: number;
+  collect(ctx: {
+    sessionId: SessionId;
+    projectId: ProjectId | null;
+    cwd: string;
+    events: readonly SessionEvent[];
+  }): string | null;
+}
+
+/** Optional gate awaited before a clean completion turn ends (e.g. sync `Stop` lifecycle hook). */
+export type StopGateHook = (info: {
+  sessionId: SessionId;
+  turnId: TurnId;
+  cwd: string;
+  projectId: ProjectId | null;
+  stopHookActive: boolean;
+  signal: AbortSignal;
+}) => Promise<{ block: boolean; reason?: string; source?: string } | undefined>;
+
 export interface TurnRunnerOptions {
   store: SessionStore;
   models: Pick<ModelService, "getModel" | "getProvider" | "resolveProtocols" | "resolveEffectiveBaseUrl" | "stream">;
   rpc: Pick<RpcService, "notify" | "notifyTopic">;
   /** Optional Host tool registry; when absent or empty, turns run as plain text conversations. */
-  getTools?: () => Pick<ToolService, "get" | "listModelDefinitions" | "execute"> | undefined;
+  getTools?: () =>
+    | (Pick<ToolService, "get" | "listModelDefinitions" | "execute"> &
+        Partial<Pick<ToolService, "getForSession" | "resolveModelDefinitions">>)
+    | undefined;
   /** Optional 3-layer prompt & AGENTS.md discovery service. */
   getPrompts?: () =>
     | Pick<
@@ -105,6 +131,18 @@ export interface TurnRunnerOptions {
   getPermissionMode?: (sessionId: SessionId) => string | undefined;
   /** Optional guard reporting whether a manual compaction is currently active on `sessionId`. */
   isCompacting?: (sessionId: SessionId) => boolean;
+  /** Optional pluggable context sources (skills catalog, memory index, deferred MCP catalog, etc.). */
+  getContextSources?: () => readonly SessionContextSource[];
+  /** Optional stop-gate hooks evaluated right before a clean completion finish (e.g. `Stop` hooks). */
+  getStopGates?: () => readonly StopGateHook[];
+  /** Optional async `UserPromptSubmit` hook evaluator applied to mid-turn Steer and auto-started Queue messages. */
+  evaluateBeforeUserMessage?: (info: {
+    sessionId: SessionId;
+    text: string;
+    signal?: AbortSignal;
+  }) => Promise<{ blockReason?: string; extraContexts: Array<{ source: string; text: string }> }>;
+  /** Optional callback used to auto-start the next queued turn (running `UserPromptSubmit` hooks when registered). */
+  startQueuedTurn?: (sessionId: SessionId, queued: QueuedMessage) => void;
   /** Optional callback fired synchronously when a turn starts. */
   onTurnStarted?: (info: { sessionId: SessionId; turnId: TurnId; cwd: string; projectId: ProjectId | null }) => void;
   /** Optional async callback awaited right before `turn.completed` commits and queued turns auto-start. */
@@ -114,6 +152,24 @@ export interface TurnRunnerOptions {
     cwd: string;
     projectId: ProjectId | null;
     status: "completed" | "interrupted" | "failed";
+  }) => Promise<void> | void;
+  /** Optional callback fired after `turn.completed` commits and notifications are sent. */
+  onTurnCompleted?: (info: {
+    sessionId: SessionId;
+    turnId: TurnId;
+    cwd: string;
+    projectId: ProjectId | null;
+    status: "completed" | "interrupted" | "failed";
+    summary: SummaryState;
+    hasQueuedMessages?: boolean;
+  }) => void;
+  /** Optional async hook awaited right before auto-compaction runs (`PreCompact`). */
+  onPreCompact?: (info: {
+    sessionId: SessionId;
+    cwd: string;
+    projectId: ProjectId | null;
+    trigger: "threshold" | "overflow";
+    signal?: AbortSignal;
   }) => Promise<void> | void;
   /** Optional callback fired when a tool batch modifies project files or executes a shell command. */
   onWorkspaceMutated?: (projectId: ProjectId) => void;
@@ -134,15 +190,28 @@ export interface TurnRunnerOptions {
 export interface TurnRunner {
   start(
     sessionId: SessionId,
-    input: { text: string; attachments?: UserAttachment[]; delivery?: UserMessageDelivery } | { retryOf: TurnId },
+    input:
+      | {
+          text: string;
+          attachments?: UserAttachment[];
+          delivery?: UserMessageDelivery;
+          extraContexts?: ReadonlyArray<{ source: string; text: string }>;
+        }
+      | { systemContexts: ReadonlyArray<{ source: string; text: string }> }
+      | { retryOf: TurnId },
   ): TurnId;
   interrupt(sessionId: SessionId, turnId: TurnId): Promise<void>;
   stop(sessionId: SessionId): Promise<void>;
   has(sessionId: SessionId): boolean;
   /** True while `sessionId` is actively executing a tool batch (between `assistant.message` and final `tool.result`). */
   isInToolBatch(sessionId: SessionId): boolean;
-  /** Queues a post-batch event writer if `sessionId` is mid-tool-batch; returns `true` if queued, `false` otherwise. */
+  /** Queues a post-batch/post-step event writer while a step stream or tool batch is in flight; returns `true` if queued. */
   enqueuePostBatch(sessionId: SessionId, fn: () => void): boolean;
+  /**
+   * Buffers a system/subagent continuation context for delivery after the current step's `assistant.message`
+   * (and forces a continuation step if the model was ending with text-only output). Returns `false` if unavailable.
+   */
+  enqueuePostStepContext(sessionId: SessionId, ctx: { source: string; text: string }): boolean;
   /** All live in-memory running items of the session's active turn (assistant message & running tool calls). */
   running(
     sessionId: SessionId,
@@ -163,10 +232,16 @@ interface RunningTurn {
   item: AssistantMessageItem;
   /** Running tool call items for the current step, keyed by itemId (rehydrated on session/subscribe). */
   runningTools: Map<string, ToolCallItem>;
+  /** True while consuming a model stream between `step.started` and `assistant.message`. */
+  inStreamingStep: boolean;
   /** True while tool calls of the current step are executing; buffers context/plan events until all tool.results commit. */
   inToolBatch: boolean;
-  /** Post-batch callbacks flushed immediately after the last `tool.result` of the current batch commits. */
+  /** True once the turn has entered `finishTurn` and can no longer accept in-turn continuation contexts. */
+  finishing: boolean;
+  /** Post-batch / post-step callbacks flushed immediately after `assistant.message` or the final `tool.result`. */
   postBatchQueue: Array<() => void>;
+  /** Buffered system/subagent continuation contexts committed after threshold compaction before next step. */
+  pendingContinuationContexts: Array<{ source: string; text: string }>;
   controller: AbortController;
   interruptReason?: "user" | "host_shutdown";
   /** Pending terminal commit when a save failed and needs a retry on interrupt/shutdown. */
@@ -231,9 +306,20 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     return { model, provider, effective, reasoning };
   }
 
+  function effectiveProject(summary: SummaryState): { name: string; path: string } | null {
+    const base = options.project(summary);
+    if (base !== null && summary.worktree !== null && summary.worktree.path !== "") {
+      return { name: base.name, path: summary.worktree.path };
+    }
+    return base;
+  }
+
   function resolveWorkspaceDir(sessionId: SessionId, summary: SummaryState): { cwd: string; sokamiDataRoot: string } {
-    const proj = options.project(summary);
     const dataRoot = options.dataDir?.() ?? "";
+    if (summary.worktree !== null && summary.worktree.path !== "") {
+      return { cwd: summary.worktree.path, sokamiDataRoot: dataRoot };
+    }
+    const proj = options.project(summary);
     if (proj !== null) {
       return { cwd: proj.path, sokamiDataRoot: dataRoot };
     }
@@ -243,6 +329,60 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       return { cwd: scratch, sokamiDataRoot: dataRoot };
     }
     return { cwd: process.cwd(), sokamiDataRoot: "" };
+  }
+
+  function buildToolScope(sessionId: SessionId, summary: SummaryState, cwd: string): ToolScopeContext {
+    return {
+      sessionId,
+      projectId: summary.projectId,
+      cwd,
+      delegationDepth: summary.delegationDepth,
+    };
+  }
+
+  function resolveSessionTools(
+    sessionId: SessionId,
+    summary: SummaryState,
+    cwd: string,
+    overrides?: ReadonlyMap<string, string>,
+  ): ModelToolDefinition[] {
+    const toolService = options.getTools?.();
+    if (toolService === undefined) return [];
+    if (toolService.resolveModelDefinitions !== undefined) {
+      return toolService.resolveModelDefinitions(buildToolScope(sessionId, summary, cwd), overrides);
+    }
+    return toolService.listModelDefinitions(overrides);
+  }
+
+  function collectInitialContextSources(
+    sessionId: SessionId,
+    summary: SummaryState,
+    cwd: string,
+    events: readonly SessionEvent[],
+  ): Array<{ source: string; text: string }> {
+    const sources = options.getContextSources?.();
+    if (sources === undefined || sources.length === 0) return [];
+    const boundarySeq = activeWindowBoundarySeq(events);
+    const alreadyPresent = new Set<string>();
+    for (const evt of events) {
+      if (evt.seq > boundarySeq && evt.type === "context.message") {
+        alreadyPresent.add(evt.body.source);
+      }
+    }
+    const ordered = [...sources].sort((a, b) => (a.order ?? 100) - (b.order ?? 100) || a.id.localeCompare(b.id));
+    const collected: Array<{ source: string; text: string }> = [];
+    for (const src of ordered) {
+      if (alreadyPresent.has(src.id)) continue;
+      try {
+        const text = src.collect({ sessionId, projectId: summary.projectId, cwd, events });
+        if (text !== null && text.trim() !== "") {
+          collected.push({ source: src.id, text });
+        }
+      } catch (error) {
+        options.error("session context source failed", { sessionId, source: src.id, error });
+      }
+    }
+    return collected;
   }
 
   /**
@@ -392,7 +532,15 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
 
   function start(
     sessionId: SessionId,
-    input: { text: string; attachments?: UserAttachment[]; delivery?: UserMessageDelivery } | { retryOf: TurnId },
+    input:
+      | {
+          text: string;
+          attachments?: UserAttachment[];
+          delivery?: UserMessageDelivery;
+          extraContexts?: ReadonlyArray<{ source: string; text: string }>;
+        }
+      | { systemContexts: ReadonlyArray<{ source: string; text: string }> }
+      | { retryOf: TurnId },
   ): TurnId {
     const summary = store.requireSummary(sessionId);
     const retryOf = "retryOf" in input ? input.retryOf : undefined;
@@ -424,19 +572,28 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     const time = now();
     const events = store.events(sessionId);
 
-    // Guard `retryOf`: reject turns that executed tools (irreversible side effects) or sit behind a compaction/clear boundary.
+    // Guard `retryOf`: reject turns that executed tools (irreversible side effects), sit behind a compaction/clear
+    // boundary, or are system-initiated turns without a `user.message`.
     if (retryOf !== undefined) {
       const boundarySeq = activeWindowBoundarySeq(events);
       let firstSeqOfTurn = Number.POSITIVE_INFINITY;
+      let hasUserMsg = false;
       for (const evt of events) {
         if (evt.turnId !== retryOf) continue;
         if (evt.seq < firstSeqOfTurn) firstSeqOfTurn = evt.seq;
+        if (evt.type === "user.message") hasUserMsg = true;
         if (evt.type === "tool.call" || evt.type === "tool.result") {
           throw turnError(TurnErrorCode.notRetryable, "cannot retry a turn that executed tool calls", {
             sessionId,
             turnId: retryOf,
           });
         }
+      }
+      if (!hasUserMsg) {
+        throw turnError(TurnErrorCode.notRetryable, "cannot retry a system-initiated turn", {
+          sessionId,
+          turnId: retryOf,
+        });
       }
       if (firstSeqOfTurn <= boundarySeq) {
         throw turnError(TurnErrorCode.notRetryable, "cannot retry a turn before a compaction or plan reset boundary", {
@@ -446,9 +603,23 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       }
     }
 
-    const text = "text" in input ? input.text : retriedText(sessionId, events, input.retryOf);
-    const attachments = "text" in input ? input.attachments : retriedAttachments(sessionId, events, input.retryOf);
+    const isSystemTurn = "systemContexts" in input;
+    const text = isSystemTurn
+      ? undefined
+      : "text" in input
+        ? input.text
+        : retriedText(sessionId, events, input.retryOf);
+    const attachments = isSystemTurn
+      ? undefined
+      : "text" in input
+        ? input.attachments
+        : retriedAttachments(sessionId, events, input.retryOf);
     const delivery = "text" in input ? input.delivery : undefined;
+    const extraContexts = isSystemTurn
+      ? input.systemContexts
+      : "text" in input
+        ? (input.extraContexts ?? [])
+        : retriedExtraContexts(events, input.retryOf);
 
     // Non-vision guard: reject image attachments before writing any turn events if the model lacks image input!
     const hasInputImages = attachments?.some((a) => a.kind === "image") ?? false;
@@ -460,7 +631,6 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     }
 
     const prompts = options.getPrompts?.();
-    const toolService = options.getTools?.();
     const resources = options.getResources?.();
     // Attach any unattached resources (e.g. uploaded on the New Session screen) to this session for lifecycle GC.
     if (resources !== undefined && attachments !== undefined && attachments.length > 0) {
@@ -470,16 +640,18 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       );
     }
 
+    const { cwd } = resolveWorkspaceDir(sessionId, summary);
     const turnId = newId("trn", time);
     const userItemId = newId("itm", time);
     const permissionMode = options.getPermissionMode?.(sessionId);
+    const stepProject = effectiveProject(summary);
     const step: StepSnapshot = {
       stepId: newId("stp", time),
       itemId: newId("itm", time),
       promptVersion: SYSTEM_PROMPT_VERSION,
       date: localDate(time),
       os: options.os(),
-      project: options.project(summary),
+      project: stepProject,
       provider: { id: provider.id, name: provider.name, protocol: effective.protocol, baseUrl: effective.baseUrl },
       model: { id: model.id, modelId: model.modelId, name: model.name },
       reasoning,
@@ -488,7 +660,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     };
 
     const toolOverrides = prompts?.resolveToolDescriptionOverrides(summary.projectId);
-    const declaredTools = toolService?.listModelDefinitions(toolOverrides) ?? [];
+    const declaredTools = resolveSessionTools(sessionId, summary, cwd, toolOverrides);
     const prevDeclared = lastDeclaredTools(events);
     const needDeclare =
       prevDeclared === undefined ? declaredTools.length > 0 : !toolsEqual(prevDeclared, declaredTools);
@@ -517,8 +689,11 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       }
     }
 
+    // Collect pluggable window-scoped context sources (skills catalog, memory index, deferred MCP catalog).
+    const initialContextEntries = collectInitialContextSources(sessionId, summary, cwd, events);
+
     // Freeze any `@session` mentions into immutable `context.message(source: "session-reference")` events.
-    const sessionSnapshots = extractSessionMentions(text, sessionId);
+    const sessionSnapshots = text === undefined ? [] : extractSessionMentions(text, sessionId);
 
     const written = store.write(sessionId, time, (append) => {
       if (initialSnapshot !== undefined) {
@@ -531,6 +706,13 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
           body: { itemId: newId("itm", time), source: "project-rules", text: initialRulesBlock },
         });
       }
+      for (const ctxEntry of initialContextEntries) {
+        append({
+          type: "context.message",
+          turnId: null,
+          body: { itemId: newId("itm", time), source: ctxEntry.source, text: ctxEntry.text },
+        });
+      }
       const started = append({ type: "turn.started", turnId, body: retryOf === undefined ? {} : { retryOf } });
       for (const snap of sessionSnapshots) {
         append({
@@ -539,16 +721,26 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
           body: { itemId: newId("itm", time), source: "session-reference", text: snap },
         });
       }
-      const user = append({
-        type: "user.message",
-        turnId,
-        body: {
-          itemId: userItemId,
-          text,
-          ...(attachments !== undefined && attachments.length > 0 ? { attachments } : {}),
-          ...(delivery === undefined ? {} : { delivery }),
-        },
-      });
+      for (const extra of extraContexts) {
+        append({
+          type: "context.message",
+          turnId,
+          body: { itemId: newId("itm", time), source: extra.source, text: extra.text },
+        });
+      }
+      const user =
+        text === undefined
+          ? undefined
+          : append({
+              type: "user.message",
+              turnId,
+              body: {
+                itemId: userItemId,
+                text,
+                ...(attachments !== undefined && attachments.length > 0 ? { attachments } : {}),
+                ...(delivery === undefined ? {} : { delivery }),
+              },
+            });
       if (needDeclare) {
         append({ type: "tools.declared", turnId, body: { tools: declaredTools } });
       }
@@ -562,15 +754,17 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     const controller = new AbortController();
     const { promise: ended, resolve, reject } = Promise.withResolvers<void>();
     ended.catch(() => {});
-    const { cwd } = resolveWorkspaceDir(sessionId, summary);
     const entry: RunningTurn = {
       sessionId,
       turn,
       step,
       item: { ...item, blocks: [] },
       runningTools: new Map(),
+      inStreamingStep: true,
       inToolBatch: false,
+      finishing: false,
       postBatchQueue: [],
+      pendingContinuationContexts: [],
       controller,
       finishingRan: false,
       cwd,
@@ -582,10 +776,12 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     options.onTurnStarted?.({ sessionId, turnId, cwd, projectId: summary.projectId });
 
     const topic = sessionTopic(sessionId);
-    const userItem = userMessageItem(saved.user);
     rpc.notifyTopic(topic, "turn/started", { sessionId, seq: saved.started.seq, turn });
-    rpc.notifyTopic(topic, "item/started", { sessionId, seq: saved.user.seq, turnId, item: userItem });
-    rpc.notifyTopic(topic, "item/completed", { sessionId, seq: saved.user.seq, turnId, item: userItem });
+    if (saved.user !== undefined) {
+      const userItem = userMessageItem(saved.user);
+      rpc.notifyTopic(topic, "item/started", { sessionId, seq: saved.user.seq, turnId, item: userItem });
+      rpc.notifyTopic(topic, "item/completed", { sessionId, seq: saved.user.seq, turnId, item: userItem });
+    }
     rpc.notifyTopic(topic, "item/started", { sessionId, seq: saved.step.seq, turnId, item });
     rpc.notify("session/updated", { session: summaryOf(written.summary) });
 
@@ -601,14 +797,26 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
         ...(initialRulesBlock === undefined
           ? []
           : [{ role: "user" as const, text: formatSystemReminder("project-rules", initialRulesBlock) }]),
+        ...initialContextEntries.map((c) => ({
+          role: "user" as const,
+          text: formatSystemReminder(c.source, c.text),
+        })),
         ...sessionSnapshots.map((s) => ({
           role: "user" as const,
           text: formatSystemReminder("session-reference", s),
         })),
-        {
+        ...extraContexts.map((c) => ({
           role: "user" as const,
-          text: formatUserTextWithAttachments(text, attachments, resolveBlobPath),
-        },
+          text: formatSystemReminder(c.source, c.text),
+        })),
+        ...(text === undefined
+          ? []
+          : [
+              {
+                role: "user" as const,
+                text: formatUserTextWithAttachments(text, attachments, resolveBlobPath),
+              },
+            ]),
       ];
       const request = stepRequest(
         step,
@@ -701,12 +909,18 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     const model = models.getModel(summary.modelId);
     const modelSupportsImages = model?.input.includes("image") ?? false;
     const { cwd, sokamiDataRoot } = resolveWorkspaceDir(sessionId, summary);
+    const toolScope = buildToolScope(sessionId, summary, cwd);
 
     // Partition into ordered execution groups: consecutive `shared` calls run concurrently (bounded pool),
     // while `exclusive` (or unknown/malformed) calls run alone as full barriers.
     const groups: { parallel: boolean; calls: ToolCallBlock[] }[] = [];
+    const resolvedToolCache = new Map<string, ReturnType<NonNullable<typeof toolService>["get"]>>();
     for (const call of toolCalls) {
-      const def = toolService?.get(call.name);
+      let def = resolvedToolCache.get(call.name);
+      if (def === undefined && !resolvedToolCache.has(call.name)) {
+        def = toolService?.getForSession?.(call.name, toolScope) ?? toolService?.get(call.name);
+        resolvedToolCache.set(call.name, def);
+      }
       const isShared = call.argumentsError === undefined && def?.concurrency === "shared";
       const prev = groups.at(-1);
       if (isShared && prev?.parallel) {
@@ -716,11 +930,12 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       }
     }
 
-    // Buffer all post-batch notices (nested AGENTS.md, repeat-tool reminders, mode changes, plan adoptions)
+    // Buffer all post-batch notices (nested AGENTS.md, repeat-tool reminders, hook contexts, mode changes, plan adoptions)
     // so NOTHING ever interleaves between `assistant(toolCall)` and all its `tool.result`s!
     const batchStartSeq = store.lastSeq(sessionId);
     const pendingNestedRulePaths: string[] = [];
     const pendingRepeatReminders: string[] = [];
+    const pendingHookContexts: Array<{ source: string; text: string }> = [];
     let workspaceMutated = false;
 
     const runSingleCall = async (
@@ -807,9 +1022,11 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
         turnId,
         stepId: step.stepId,
         callId: call.id,
+        projectId: summary.projectId,
         cwd,
         workspaceRoot: cwd,
         sokamiDataRoot,
+        delegationDepth: summary.delegationDepth,
         modelSupportsImages,
         signal: entry.controller.signal,
         onDelta(delta) {
@@ -871,6 +1088,9 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       if (result.paths?.modified !== undefined) {
         pendingNestedRulePaths.push(...result.paths.modified);
         if (result.paths.modified.length > 0) workspaceMutated = true;
+      }
+      if (result.hookContext !== undefined && result.hookContext.length > 0) {
+        pendingHookContexts.push(...result.hookContext);
       }
       if (!result.isError && (item.toolName === "shell" || item.toolName === "write" || item.toolName === "edit")) {
         workspaceMutated = true;
@@ -1022,7 +1242,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       }
     }
 
-    if (entry.interruptReason === undefined && pendingRepeatReminders.length > 0) {
+    if (entry.interruptReason === undefined && (pendingRepeatReminders.length > 0 || pendingHookContexts.length > 0)) {
       const t = now();
       store.write(sessionId, t, (append) => {
         for (const reminder of pendingRepeatReminders) {
@@ -1030,6 +1250,13 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
             type: "context.message",
             turnId,
             body: { itemId: newId("itm", t), source: "repeat-tool-reminder", text: reminder },
+          });
+        }
+        for (const hc of pendingHookContexts) {
+          append({
+            type: "context.message",
+            turnId,
+            body: { itemId: newId("itm", t), source: hc.source, text: hc.text },
           });
         }
       });
@@ -1040,14 +1267,45 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     }
   }
 
-  /** Atomically drains pending mid-turn Steer messages (with attachments & `@session` snapshots) into the active turn. */
-  function drainSteerIntoTurn(entry: RunningTurn): boolean {
+  /** Atomically drains pending mid-turn Steer messages (evaluating `UserPromptSubmit` hooks, attachments & `@session` snapshots). */
+  async function drainSteerIntoTurn(entry: RunningTurn): Promise<boolean> {
+    const peeked = store.listQueue(entry.sessionId, "steer");
+    if (peeked.length === 0) return false;
+
+    const extrasById = new Map<string, Array<{ source: string; text: string }>>();
+    const blockedIds = new Set<string>();
+    if (options.evaluateBeforeUserMessage !== undefined) {
+      for (const msg of peeked) {
+        if (entry.controller.signal.aborted || entry.interruptReason !== undefined) break;
+        try {
+          const evaluated = await options.evaluateBeforeUserMessage({
+            sessionId: entry.sessionId,
+            text: msg.text,
+            signal: entry.controller.signal,
+          });
+          if (evaluated.blockReason !== undefined) {
+            blockedIds.add(msg.id);
+          } else if (evaluated.extraContexts.length > 0) {
+            extrasById.set(msg.id, evaluated.extraContexts);
+          }
+        } catch (error) {
+          options.error("steer before-user-message hook failed", {
+            sessionId: entry.sessionId,
+            messageId: msg.id,
+            error,
+          });
+        }
+      }
+    }
+    if (entry.controller.signal.aborted || entry.interruptReason !== undefined) return false;
+
     const topic = sessionTopic(entry.sessionId);
     const turnId = entry.turn.id;
     const time = now();
     const drained = store.writeAndDrainSteer(entry.sessionId, time, (steers, append) => {
       const userEvents: EventOf<"user.message">[] = [];
       for (const msg of steers) {
+        if (blockedIds.has(msg.id)) continue;
         const snapshots = extractSessionMentions(msg.text, entry.sessionId);
         for (const snap of snapshots) {
           append({
@@ -1055,6 +1313,16 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
             turnId,
             body: { itemId: newId("itm", time), source: "session-reference", text: snap },
           });
+        }
+        const hookContexts = extrasById.get(msg.id);
+        if (hookContexts !== undefined) {
+          for (const hc of hookContexts) {
+            append({
+              type: "context.message",
+              turnId,
+              body: { itemId: newId("itm", time), source: hc.source, text: hc.text },
+            });
+          }
         }
         userEvents.push(
           append({
@@ -1077,6 +1345,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     if (resources !== undefined) {
       const attIds: ResourceId[] = [];
       for (const msg of drained.steers) {
+        if (blockedIds.has(msg.id)) continue;
         if (msg.attachments !== undefined) {
           for (const att of msg.attachments) attIds.push(att.resourceId);
         }
@@ -1090,7 +1359,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       rpc.notifyTopic(topic, "item/completed", { sessionId: entry.sessionId, seq: evt.seq, turnId, item: userItem });
     }
     rpc.notify("session/queueUpdated", { sessionId: entry.sessionId, messages: store.listQueue(entry.sessionId) });
-    return true;
+    return drained.result.length > 0;
   }
 
   /** Broadcasts lightweight dual-metric context usage when prompts or tools are active. */
@@ -1100,9 +1369,10 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     if (prompts === undefined && tools === undefined) return;
     const model = models.getModel(summary.modelId);
     const contextWindow = model?.contextWindow ?? 128_000;
-    const proj = options.project(summary);
+    const proj = effectiveProject(summary);
+    const { cwd } = resolveWorkspaceDir(sessionId, summary);
     const overrides = prompts?.resolveToolDescriptionOverrides(summary.projectId);
-    const currentTools = tools?.listModelDefinitions(overrides) ?? [];
+    const currentTools = resolveSessionTools(sessionId, summary, cwd, overrides);
     const resources = options.getResources?.();
     const resolveBlobPath = resources !== undefined ? (id: ResourceId) => resources.getBlobPath(id) : undefined;
     const currentSystem =
@@ -1138,16 +1408,16 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     if (!cfg.enabled) return false;
     const summary = store.requireSummary(entry.sessionId);
     const prompts = options.getPrompts?.();
-    const tools = options.getTools?.();
     const resources = options.getResources?.();
     const resolveBlobPath = resources !== undefined ? (id: ResourceId) => resources.getBlobPath(id) : undefined;
-    const proj = options.project(summary);
+    const proj = effectiveProject(summary);
+    const { cwd } = resolveWorkspaceDir(entry.sessionId, summary);
 
     if (trigger === "threshold") {
       const model = models.getModel(summary.modelId);
       const contextWindow = model?.contextWindow ?? 128_000;
       const overrides = prompts?.resolveToolDescriptionOverrides(summary.projectId);
-      const currentTools = tools?.listModelDefinitions(overrides) ?? [];
+      const currentTools = resolveSessionTools(entry.sessionId, summary, cwd, overrides);
       const fallbackSys =
         prompts !== undefined
           ? prompts.renderSystem(summary.projectId, {
@@ -1172,7 +1442,30 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       if (inspection.usage.ratio < cfg.threshold) return false;
     }
 
+    if (options.onPreCompact !== undefined) {
+      try {
+        await options.onPreCompact({
+          sessionId: entry.sessionId,
+          cwd,
+          projectId: summary.projectId,
+          trigger,
+          signal: entry.controller.signal,
+        });
+      } catch (error) {
+        options.error("pre-compact hook failed", { sessionId: entry.sessionId, trigger, error });
+      }
+    }
+    if (entry.controller.signal.aborted || entry.interruptReason !== undefined) {
+      return false;
+    }
+
     try {
+      const resolvedTools = resolveSessionTools(
+        entry.sessionId,
+        summary,
+        cwd,
+        prompts?.resolveToolDescriptionOverrides(summary.projectId),
+      );
       const result = await runSessionCompaction(
         {
           store,
@@ -1188,7 +1481,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
                 date: localDate(now()),
                 os: options.os(),
                 project: proj,
-                hasTools: (tools?.listModelDefinitions().length ?? 0) > 0,
+                hasTools: resolvedTools.length > 0,
               }).content;
             }
             return renderSystemPrompt(SYSTEM_PROMPT_VERSION, {
@@ -1197,8 +1490,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
               project: proj,
             });
           },
-          getTools: () =>
-            tools?.listModelDefinitions(prompts?.resolveToolDescriptionOverrides(summary.projectId)) ?? [],
+          getTools: () => resolvedTools,
           ...(resolveBlobPath === undefined ? {} : { resolveBlobPath }),
           hydrateImages: (imageIds, signal) => hydrateImageMap(imageIds, signal),
         },
@@ -1225,7 +1517,22 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     const summary = store.requireSummary(sessionId);
     const { model, provider, effective, reasoning } = resolveStepConfig(sessionId, summary);
     const time = now();
-    const events = store.events(sessionId);
+    const prompts = options.getPrompts?.();
+    const stepProject = effectiveProject(summary);
+    const preEvents = store.events(sessionId);
+
+    // Ensure root project rules and window-scoped context sources (`skills-catalog`, `memory-index`, `mcp-catalog`)
+    // are present in the active window (re-injecting cleanly after mid-turn compaction or clearContext plan adoption).
+    let missingRulesBlock: string | undefined;
+    if (prompts !== undefined && stepProject !== null) {
+      const loadedPaths = new Set(extractLoadedRulePaths(preEvents));
+      const rootFiles = prompts.discoverRootRules(stepProject.path).filter((f) => !loadedPaths.has(f.path));
+      if (rootFiles.length > 0) {
+        missingRulesBlock = prompts.formatRules(rootFiles);
+      }
+    }
+    const missingContextSources = collectInitialContextSources(sessionId, summary, entry.cwd, preEvents);
+
     const permissionMode = options.getPermissionMode?.(sessionId);
     const step: StepSnapshot = {
       stepId: newId("stp", time),
@@ -1233,32 +1540,51 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       promptVersion: SYSTEM_PROMPT_VERSION,
       date: localDate(time),
       os: options.os(),
-      project: options.project(summary),
+      project: stepProject,
       provider: { id: provider.id, name: provider.name, protocol: effective.protocol, baseUrl: effective.baseUrl },
       model: { id: model.id, modelId: model.modelId, name: model.name },
       reasoning,
       maxOutputTokens: model.maxOutputTokens,
       ...(permissionMode === undefined ? {} : { permissionMode }),
     };
-    const prompts = options.getPrompts?.();
-    const toolService = options.getTools?.();
-    const declaredTools =
-      toolService?.listModelDefinitions(prompts?.resolveToolDescriptionOverrides(summary.projectId)) ?? [];
-    const prevDeclared = lastDeclaredTools(events);
+    const declaredTools = resolveSessionTools(
+      sessionId,
+      summary,
+      entry.cwd,
+      prompts?.resolveToolDescriptionOverrides(summary.projectId),
+    );
+    const prevDeclared = lastDeclaredTools(preEvents);
     const needDeclare =
       prevDeclared === undefined ? declaredTools.length > 0 : !toolsEqual(prevDeclared, declaredTools);
+
+    const written = store.write(sessionId, time, (append) => {
+      if (missingRulesBlock !== undefined) {
+        append({
+          type: "context.message",
+          turnId: null,
+          body: { itemId: newId("itm", time), source: "project-rules", text: missingRulesBlock },
+        });
+      }
+      for (const ctxEntry of missingContextSources) {
+        append({
+          type: "context.message",
+          turnId: null,
+          body: { itemId: newId("itm", time), source: ctxEntry.source, text: ctxEntry.text },
+        });
+      }
+      if (needDeclare) append({ type: "tools.declared", turnId, body: { tools: declaredTools } });
+      return append({ type: "step.started", turnId, body: step });
+    });
+    const events = store.events(sessionId);
     const lockedPrompt = latestSystemSnapshot(events)?.content;
     const resources = options.getResources?.();
     const imageIds = model.input.includes("image") ? collectImageResourceIds(events) : [];
     const resolveBlobPath = resources !== undefined ? (id: ResourceId) => resources.getBlobPath(id) : undefined;
 
-    const written = store.write(sessionId, time, (append) => {
-      if (needDeclare) append({ type: "tools.declared", turnId, body: { tools: declaredTools } });
-      return append({ type: "step.started", turnId, body: step });
-    });
     const item = startedAssistantItem(written.result);
     entry.step = step;
     entry.item = { ...item, blocks: [] };
+    entry.inStreamingStep = true;
     rpc.notifyTopic(sessionTopic(sessionId), "item/started", {
       sessionId,
       seq: written.result.seq,
@@ -1301,6 +1627,8 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
   ): Promise<void> {
     const { sessionId } = entry;
     const turnId = entry.turn.id;
+    entry.finishing = true;
+    entry.inStreamingStep = false;
 
     if (!entry.finishingRan && options.onTurnFinishing !== undefined) {
       entry.finishingRan = true;
@@ -1318,6 +1646,17 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     }
 
     commitTurnEnd(entry, finalAssistant, completion);
+  }
+
+  function flushPostBatchQueue(entry: RunningTurn): void {
+    const queuedPostBatch = entry.postBatchQueue.splice(0);
+    for (const fn of queuedPostBatch) {
+      try {
+        fn();
+      } catch (error) {
+        options.error("post-batch callback failed", { sessionId: entry.sessionId, error });
+      }
+    }
   }
 
   function commitTurnEnd(
@@ -1352,6 +1691,9 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
 
     entry.pendingSave = undefined;
     turns.delete(sessionId);
+    // Flush any deferred callbacks (e.g. mid-stream permission-mode notices) strictly AFTER assistant.message committed.
+    flushPostBatchQueue(entry);
+
     const { message, completed } = written.result;
     const topic = sessionTopic(sessionId);
     if (message !== undefined) {
@@ -1364,13 +1706,36 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     emitContextUsageIfActive(sessionId, written.summary);
     entry.settle.resolve();
 
+    const nextQueued =
+      turn.status === "completed" && entry.interruptReason === undefined ? store.peekNextQueued(sessionId) : undefined;
+    const hasQueuedMessages = nextQueued !== undefined;
+
+    try {
+      options.onTurnCompleted?.({
+        sessionId,
+        turnId,
+        cwd: entry.cwd,
+        projectId: entry.projectId,
+        status: completion.status,
+        summary: written.summary,
+        hasQueuedMessages,
+      });
+    } catch (error) {
+      options.error("onTurnCompleted listener failed", { sessionId, turnId, error });
+    }
+
     if (turn.status === "completed") {
-      options.onCompleted(sessionId, step);
+      try {
+        options.onCompleted(sessionId, step);
+      } catch (error) {
+        options.error("onCompleted listener failed", { sessionId, turnId, error });
+      }
       // Auto-drain next `queue` message ONLY after a clean, un-interrupted completion.
       // Peek first and delete ONLY AFTER `start()` succeeds so failed validation never loses the queued message!
-      if (entry.interruptReason === undefined) {
-        const nextQueued = store.peekNextQueued(sessionId);
-        if (nextQueued !== undefined) {
+      if (nextQueued !== undefined) {
+        if (options.startQueuedTurn !== undefined) {
+          options.startQueuedTurn(sessionId, nextQueued);
+        } else {
           try {
             start(sessionId, {
               text: nextQueued.text,
@@ -1392,10 +1757,13 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     const repeatTracker = { lastKey: "", consecutive: 0 };
     let currentStream: AsyncIterable<ModelStreamEvent> | undefined = initialStream;
     let overflowCompacted = false;
+    let stopHookActive = false;
 
     try {
       while (true) {
+        entry.inStreamingStep = true;
         const { output, completionStatus } = await consumeOneStep(entry, currentStream);
+        entry.inStreamingStep = false;
         currentStream = undefined;
 
         // Emergency 1x auto-compaction on `model.context_overflow`: persist failed step, compact, and retry seamlessly!
@@ -1413,6 +1781,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
               body: { itemId: entry.step.itemId, stepId: entry.step.stepId, output },
             }),
           );
+          flushPostBatchQueue(entry);
           rpc.notifyTopic(sessionTopic(entry.sessionId), "item/completed", {
             sessionId: entry.sessionId,
             seq: writtenFail.result.seq,
@@ -1475,10 +1844,52 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
           return;
         }
 
+        let pendingStopBlock: { reason: string; source: string } | undefined;
+        let endedTextOnlyStep = false;
+
         if (toolCalls.length === 0) {
-          // Check if mid-turn Steer arrived while the model generated its final response.
-          const hasSteer = store.listQueue(entry.sessionId, "steer").length > 0;
-          if (!hasSteer) {
+          endedTextOnlyStep = true;
+          // Check if mid-turn Steer or async subagent completion arrived while the model generated its final response.
+          let hasSteer = store.listQueue(entry.sessionId, "steer").length > 0;
+          let hasContinuation = entry.pendingContinuationContexts.length > 0;
+          if (!hasSteer && !hasContinuation && !stopHookActive) {
+            const gates = options.getStopGates?.() ?? [];
+            for (const gate of gates) {
+              if (entry.interruptReason !== undefined || entry.controller.signal.aborted) break;
+              try {
+                const verdict = await gate({
+                  sessionId: entry.sessionId,
+                  turnId: entry.turn.id,
+                  cwd: entry.cwd,
+                  projectId: entry.projectId,
+                  stopHookActive,
+                  signal: entry.controller.signal,
+                });
+                if (entry.interruptReason !== undefined || entry.controller.signal.aborted) break;
+                if (verdict?.block === true) {
+                  pendingStopBlock = {
+                    reason: verdict.reason?.trim() || "Stop hook requested continuation before finishing the turn.",
+                    source: verdict.source ?? "hook:Stop",
+                  };
+                  break;
+                }
+              } catch (error) {
+                options.error("stop gate hook failed", { sessionId: entry.sessionId, turnId: entry.turn.id, error });
+              }
+            }
+          }
+          // Re-check interrupt, steer, and async subagent deliveries AFTER awaiting Stop gates!
+          if (entry.interruptReason !== undefined) {
+            try {
+              await finishTurn(entry, output, { status: "interrupted", interruptReason: entry.interruptReason });
+            } catch {
+              // Recorded in finishTurn.
+            }
+            return;
+          }
+          hasSteer = store.listQueue(entry.sessionId, "steer").length > 0;
+          hasContinuation = entry.pendingContinuationContexts.length > 0;
+          if (!hasSteer && !hasContinuation && pendingStopBlock === undefined) {
             try {
               await finishTurn(entry, output, { status: "completed" });
             } catch {
@@ -1486,7 +1897,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
             }
             return;
           }
-          // Persist this step's assistant message, run threshold compaction BEFORE injecting Steer so Steer isn't compacted away!
+          // Persist this step's assistant message; threshold compaction runs BEFORE injecting Stop/Subagent/Steer!
           const writtenMsg = store.write(entry.sessionId, now(), (append) =>
             append({
               type: "assistant.message",
@@ -1494,12 +1905,16 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
               body: { itemId: entry.step.itemId, stepId: entry.step.stepId, output },
             }),
           );
+          flushPostBatchQueue(entry);
           rpc.notifyTopic(sessionTopic(entry.sessionId), "item/completed", {
             sessionId: entry.sessionId,
             seq: writtenMsg.result.seq,
             turnId: entry.turn.id,
             item: completedAssistantItem(entry.item, writtenMsg.result),
           });
+          if (pendingStopBlock !== undefined) {
+            stopHookActive = true;
+          }
         } else {
           // Persist assistant message containing tool calls before running the tool batch.
           const writtenMsg = store.write(entry.sessionId, now(), (append) =>
@@ -1529,7 +1944,8 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
           }
         }
 
-        // Proactive auto-compaction check BEFORE draining mid-turn Steer so fresh Steer instructions stay verbatim!
+        // Proactive auto-compaction check BEFORE injecting Stop feedback, subagent receipts, or Steer messages
+        // so fresh continuation instructions stay verbatim after any compaction boundary!
         await tryAutoCompact(entry, "threshold");
 
         if (entry.interruptReason !== undefined) {
@@ -1541,8 +1957,49 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
           return;
         }
 
+        const continuationContexts = entry.pendingContinuationContexts.splice(0);
+        if (pendingStopBlock !== undefined || continuationContexts.length > 0) {
+          const t = now();
+          store.write(entry.sessionId, t, (append) => {
+            if (pendingStopBlock !== undefined) {
+              append({
+                type: "context.message",
+                turnId: entry.turn.id,
+                body: { itemId: newId("itm", t), source: pendingStopBlock.source, text: pendingStopBlock.reason },
+              });
+            }
+            for (const ctxMsg of continuationContexts) {
+              append({
+                type: "context.message",
+                turnId: entry.turn.id,
+                body: { itemId: newId("itm", t), source: ctxMsg.source, text: ctxMsg.text },
+              });
+            }
+          });
+        }
+
         // Drain any Steer messages that arrived during step/tool/compaction before calling the model again.
-        drainSteerIntoTurn(entry);
+        const steerDrained = await drainSteerIntoTurn(entry);
+
+        if (entry.interruptReason !== undefined) {
+          try {
+            await finishTurn(entry, undefined, { status: "interrupted", interruptReason: entry.interruptReason });
+          } catch {
+            // Recorded in finishTurn.
+          }
+          return;
+        }
+
+        // If this was a text-only step and the only reason to continue was a Steer message that a hook blocked,
+        // finish cleanly instead of starting a redundant model step with no new input.
+        if (endedTextOnlyStep && pendingStopBlock === undefined && continuationContexts.length === 0 && !steerDrained) {
+          try {
+            await finishTurn(entry, undefined, { status: "completed" });
+          } catch {
+            // Recorded in finishTurn.
+          }
+          return;
+        }
 
         // Start the next model step in the loop.
         try {
@@ -1571,8 +2028,11 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
         }
       }
     } finally {
+      entry.inStreamingStep = false;
       entry.inToolBatch = false;
+      entry.finishing = true;
       entry.postBatchQueue.length = 0;
+      entry.pendingContinuationContexts.length = 0;
       if (turns.get(entry.sessionId) === entry && entry.pendingSave === undefined) {
         turns.delete(entry.sessionId);
         entry.settle.resolve();
@@ -1612,8 +2072,14 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     isInToolBatch: (sessionId) => turns.get(sessionId)?.inToolBatch ?? false,
     enqueuePostBatch(sessionId, fn) {
       const entry = turns.get(sessionId);
-      if (entry === undefined || !entry.inToolBatch) return false;
+      if (entry === undefined || (!entry.inToolBatch && !entry.inStreamingStep)) return false;
       entry.postBatchQueue.push(fn);
+      return true;
+    },
+    enqueuePostStepContext(sessionId, ctxMsg) {
+      const entry = turns.get(sessionId);
+      if (entry === undefined || entry.finishing || entry.interruptReason !== undefined) return false;
+      entry.pendingContinuationContexts.push(ctxMsg);
       return true;
     },
     running(sessionId) {
@@ -1653,6 +2119,22 @@ function retriedAttachments(
     if (event.type === "user.message" && event.turnId === turnId) return event.body.attachments;
   }
   return undefined;
+}
+
+/** Preserves turn-scoped pre-user-message contexts (e.g. `skill:*`, `hook:UserPromptSubmit`) when retrying a turn. */
+function retriedExtraContexts(
+  events: readonly SessionEvent[],
+  turnId: TurnId,
+): Array<{ source: string; text: string }> {
+  const out: Array<{ source: string; text: string }> = [];
+  for (const event of events) {
+    if (event.turnId !== turnId) continue;
+    if (event.type === "user.message") break;
+    if (event.type === "context.message" && event.body.source !== "session-reference") {
+      out.push({ source: event.body.source, text: event.body.text });
+    }
+  }
+  return out;
 }
 
 function fold(item: AssistantMessageItem, event: ItemDelta): void {

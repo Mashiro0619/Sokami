@@ -13,6 +13,7 @@ import type {
   SessionId,
   StepId,
   TurnId,
+  WorktreeId,
 } from "@sokami/contracts";
 import type {
   AssistantBlock,
@@ -159,6 +160,14 @@ export interface QueuedMessage {
   updatedAt: number;
 }
 
+/** Managed Git worktree bound to an isolated root session or subagent session. */
+export interface SessionWorktreeInfo {
+  id: WorktreeId;
+  path: string;
+  branch: string;
+  baseBranch: string;
+}
+
 /** The part of a session the sidebar and the title bar show. */
 export interface SessionSummary {
   id: SessionId;
@@ -177,6 +186,22 @@ export interface SessionSummary {
   /** When the last turn started; `createdAt` when none has started since the session was created or forked. */
   lastActivityAt: number;
   lastTurn: { id: TurnId; status: TurnStatus; interruptReason?: InterruptReason } | null;
+  /** Present when this session is a child subagent spawned by another session. */
+  parentSessionId?: SessionId;
+  /** Present (`"subagent"`) when this session is a delegated child agent; omitted for root sessions. */
+  kind?: "subagent";
+  /** Human-readable role label for a subagent session (e.g. `"researcher"`, `"coder"`). */
+  agentRole?: string;
+  /** Nesting depth (`>= 1`) for subagent sessions; omitted for root sessions (`0`). */
+  delegationDepth?: number;
+  /** Managed Git worktree bound to this session when created in worktree-isolated mode. */
+  worktree?: SessionWorktreeInfo;
+  /** Epoch ms when the session was archived; omitted when active. */
+  archivedAt?: number;
+  /** Present (`true`) when pinned to the top of its sidebar section. */
+  pinned?: boolean;
+  /** User-assigned tags for filtering and organization; omitted when empty. */
+  tags?: string[];
 }
 
 /**
@@ -353,6 +378,24 @@ declare module "@sokami/contracts" {
       result: { session: SessionSummary };
     };
     "session/rename": { params: { sessionId: SessionId; title: string }; result: { session: SessionSummary } };
+    "session/updateMeta": {
+      params: {
+        sessionId: SessionId;
+        archived?: boolean;
+        pinned?: boolean;
+        tags?: string[];
+        worktree?: null;
+      };
+      result: { session: SessionSummary };
+    };
+    "session/exportMarkdown": {
+      params: {
+        sessionId: SessionId;
+        includeThinking?: boolean;
+        includeToolOutputs?: boolean;
+      };
+      result: { markdown: string; suggestedFilename: string };
+    };
     "session/setModel": {
       params: { sessionId: SessionId; modelId: ModelId; protocol?: ModelProtocol | null; reasoning: ReasoningLevel };
       result: { session: SessionSummary };
@@ -445,6 +488,7 @@ export const TurnErrorCode = {
   protocolUnsupported: "turn.protocol_unsupported",
   reasoningUnsupported: "turn.reasoning_unsupported",
   imagesUnsupported: "turn.images_unsupported",
+  blockedByHook: "turn.blocked_by_hook",
 } as const;
 export type TurnErrorCode = (typeof TurnErrorCode)[keyof typeof TurnErrorCode];
 

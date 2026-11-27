@@ -9,8 +9,8 @@ import type { RootProps } from "../entries.ts";
 import { ConnectionBanner } from "./connection-banner.tsx";
 
 /** The title bar's content stays clear of the system buttons; 138px is the fallback width of their area. */
-/** Toasts start below the title bar (40px, `h-10` below), which is a drag region and takes every click. */
-const TOAST_TOP = 48;
+/** Toasts start below the title bar (32px, `h-8` below), which is a drag region and takes every click. */
+const TOAST_TOP = 40;
 
 const TITLEBAR_PADDING_RIGHT =
   "calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 138px)))";
@@ -55,14 +55,14 @@ export function ShellRoot({
     <UiProvider labels={labels}>
       <div className="flex h-screen w-screen flex-col overflow-hidden bg-sidebar text-sm text-foreground">
         <header
-          className="flex h-10 shrink-0 items-center pl-2 text-sidebar-foreground select-none [-webkit-app-region:drag]"
+          className="flex h-8 shrink-0 items-center pl-3 text-sidebar-foreground select-none [-webkit-app-region:drag]"
           style={{ paddingRight: TITLEBAR_PADDING_RIGHT }}
         >
           <div className="flex items-center gap-1 [-webkit-app-region:no-drag]">
             {renderSlot("shell.titlebar.start", { view, narrow })}
           </div>
           <div className="min-w-0 flex-1" />
-          <div className="flex items-center gap-1 [-webkit-app-region:no-drag]">
+          <div className="mr-2 flex items-center gap-1 [-webkit-app-region:no-drag]">
             {renderSlot("shell.titlebar.end", { view, narrow })}
           </div>
         </header>

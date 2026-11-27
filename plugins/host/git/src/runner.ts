@@ -116,6 +116,9 @@ export function runGit(args: readonly string[], options: GitRunOptions): Promise
       });
     });
 
+    child.stdin.on("error", () => {
+      // Ignore EPIPE when git exits early (e.g. invalid patch or quick failure while stdin is still writing).
+    });
     if (options.stdin !== undefined) {
       child.stdin.end(options.stdin);
     } else {

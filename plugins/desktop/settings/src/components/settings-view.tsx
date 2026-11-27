@@ -129,13 +129,13 @@ export function SettingsView({
       <DialogContent
         initialFocus={() => panelRef.current}
         onKeyDown={onDialogKeyDown}
-        className="flex h-[min(660px,calc(100dvh-3.5rem))] w-[min(960px,calc(100vw-3rem))] max-w-none flex-row gap-0 overflow-hidden rounded-2xl border border-border bg-background p-0 shadow-2xl ring-0 sm:max-w-none"
+        className="flex h-[clamp(480px,84dvh,940px)] max-h-[calc(100dvh-3rem)] w-[clamp(680px,82vw,1360px)] max-w-[calc(100vw-2.5rem)] flex-row gap-0 overflow-hidden rounded-2xl border border-border bg-background p-0 shadow-2xl ring-0 sm:max-w-[calc(100vw-2.5rem)]"
       >
         <DialogTitle className="sr-only">{t("settings.view.label")}</DialogTitle>
         <DialogDescription className="sr-only">{title ?? t("settings.view.label")}</DialogDescription>
 
         {/* Left navigation rail */}
-        <aside className="flex w-48 shrink-0 flex-col gap-2.5 border-r border-border/80 bg-sidebar p-2.5 text-sidebar-foreground sm:w-56">
+        <aside className="flex w-48 shrink-0 flex-col gap-2.5 border-r border-border/80 bg-sidebar p-2.5 text-sidebar-foreground sm:w-56 lg:w-64">
           <InputGroup className="h-8 rounded-lg border-border/80 bg-background/60">
             <InputGroupAddon align="inline-start" className="pr-0 text-muted-foreground">
               <Search className="size-3.5" />
@@ -266,9 +266,9 @@ export function SettingsView({
             role="tabpanel"
             tabIndex={-1}
             aria-labelledby={page === undefined ? undefined : TAB_ID + page.key}
-            className="min-h-0 flex-1 overflow-y-auto px-6 py-5 outline-none"
+            className="min-h-0 flex-1 overflow-y-auto px-6 py-5 outline-none lg:px-8 lg:py-6"
           >
-            <div className="mx-auto flex w-full max-w-[660px] flex-col gap-5">
+            <div className="mx-auto flex w-full max-w-[820px] flex-col gap-5">
               {page === undefined || title === null ? (
                 <p className="text-muted-foreground">{t("settings.view.empty")}</p>
               ) : (

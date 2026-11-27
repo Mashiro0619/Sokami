@@ -187,6 +187,7 @@ test("a session that is gone takes everything the view store knew about it", () 
   actions.focusSession(gone);
   actions.startRename(gone);
   actions.askRemove(gone);
+  actions.openEditTags(gone);
   actions.requestFocus(gone);
   let notified = 0;
   store.subscribe(() => {
@@ -201,6 +202,7 @@ test("a session that is gone takes everything the view store knew about it", () 
     focusedSessionId: null,
     renamingId: null,
     removing: null,
+    editingTagsId: null,
     pendingFocus: null,
   });
   assert.equal(notified, 1);

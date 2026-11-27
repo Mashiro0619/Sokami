@@ -111,7 +111,7 @@ export type SidebarToggleProps = SlotComponentProps<
   SidebarToggleInjected
 >;
 export type WorkbenchTogglesProps = SlotComponentProps<
-  "shell.titlebar.end",
+  "workbench.main.actions",
   // biome-ignore lint/complexity/noBannedTypes: `{}` is "declares no slots", as the slot types write it.
   {},
   ShellViewStore,

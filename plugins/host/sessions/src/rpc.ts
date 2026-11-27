@@ -46,6 +46,25 @@ export const sessionRenameSchema: z.ZodType<ParamsOf<"session/rename">> = z.stri
   title: z.string().trim().min(1).max(SessionLimits.titleMaxLength),
 });
 
+export const sessionUpdateMetaSchema: z.ZodType<ParamsOf<"session/updateMeta">> = z
+  .strictObject({
+    sessionId,
+    archived: z.boolean().exactOptional(),
+    pinned: z.boolean().exactOptional(),
+    tags: z.array(z.string().trim().min(1).max(32)).max(20).exactOptional(),
+    worktree: z.null().exactOptional(),
+  })
+  .refine(
+    (v) => v.archived !== undefined || v.pinned !== undefined || v.tags !== undefined || v.worktree !== undefined,
+    "at least one of archived, pinned, tags, or worktree must be provided",
+  );
+
+export const sessionExportMarkdownSchema: z.ZodType<ParamsOf<"session/exportMarkdown">> = z.strictObject({
+  sessionId,
+  includeThinking: z.boolean().exactOptional(),
+  includeToolOutputs: z.boolean().exactOptional(),
+});
+
 export const sessionSetModelSchema: z.ZodType<ParamsOf<"session/setModel">> = z.strictObject({
   sessionId,
   modelId,
@@ -151,6 +170,25 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
     params: sessionRenameSchema,
     handler: ({ sessionId: id, title }) => ({ session: sessions.rename(id, title) }),
   });
+  rpc.method("session/updateMeta", {
+    params: sessionUpdateMetaSchema,
+    handler: ({ sessionId: id, archived, pinned, tags, worktree }) => ({
+      session: sessions.updateMeta(id, {
+        ...(archived === undefined ? {} : { archived }),
+        ...(pinned === undefined ? {} : { pinned }),
+        ...(tags === undefined ? {} : { tags }),
+        ...(worktree === undefined ? {} : { worktree }),
+      }),
+    }),
+  });
+  rpc.method("session/exportMarkdown", {
+    params: sessionExportMarkdownSchema,
+    handler: ({ sessionId: id, includeThinking, includeToolOutputs }) =>
+      sessions.exportMarkdown(id, {
+        ...(includeThinking === undefined ? {} : { includeThinking }),
+        ...(includeToolOutputs === undefined ? {} : { includeToolOutputs }),
+      }),
+  });
   rpc.method("session/setModel", {
     params: sessionSetModelSchema,
     handler: ({ sessionId: id, modelId: model, protocol, reasoning }) => ({
@@ -195,7 +233,10 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
   });
   rpc.method("turn/start", {
     params: turnStartSchema,
-    handler: ({ sessionId: id, input }) => ({ turnId: sessions.startTurn(id, input) }),
+    handler: ({ sessionId: id, input }) =>
+      sessions.hasBeforeUserMessageHooks()
+        ? sessions.startTurnAsync(id, input).then((turnId) => ({ turnId }))
+        : { turnId: sessions.startTurn(id, input) },
   });
   rpc.method("turn/interrupt", {
     params: turnInterruptSchema,

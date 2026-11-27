@@ -1,20 +1,42 @@
-// Desktop plugin `panel`: per-project workbench tabs (`ctx.panel`), external IDE titlebar launcher, and workbench settings page.
+// Desktop plugin `panel`: per-project workbench tabs (`ctx.panel`), floating Overview Card, external IDE launcher, and workbench settings page.
 
 import type { Context } from "@deepseek-ai/cordis";
-import type { ProjectId } from "@sokami/contracts";
+import type { ProjectId, SessionId } from "@sokami/contracts";
 import type { ExternalIde } from "@sokami/desktop-native";
 import type {} from "@sokami/desktop-projects";
 import type {} from "@sokami/desktop-sessions";
 import type {} from "@sokami/desktop-settings";
 import type {} from "@sokami/desktop-shell";
+import type {} from "@sokami/host-changes/protocol";
+import type {} from "@sokami/host-diagnostics/protocol";
+import type {} from "@sokami/host-git/protocol";
+import type {} from "@sokami/host-mcp/protocol";
+import type {} from "@sokami/host-skills/protocol";
+import type {} from "@sokami/host-subagents/protocol";
 import { createStore } from "@sokami/store";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { z } from "zod";
 import { OpenInIdeButton } from "./components/open-in-ide-button.tsx";
+import { OverviewCardButton } from "./components/overview-card-button.tsx";
 import { PanelShell } from "./components/panel-shell.tsx";
 import { WorkbenchSettingsPage } from "./components/workbench-settings-page.tsx";
-import type { OpenInIdeInjected, PanelShellInjected, WorkbenchSettingsInjected } from "./entries.ts";
+import type {
+  OpenInIdeInjected,
+  OverviewCardInjected,
+  PanelShellInjected,
+  WorkbenchSettingsInjected,
+} from "./entries.ts";
 import { zhCN } from "./locales/zh-CN.ts";
+import {
+  aggregateSessionChanges,
+  EMPTY_CHANGES,
+  EMPTY_OVERVIEW,
+  type OverviewSnapshot,
+  summarizeDiagnostics,
+  summarizeGitStatus,
+  summarizeMcp,
+  summarizeSkills,
+} from "./overview-data.ts";
 import { PanelService } from "./service.ts";
 import {
   CUSTOM_IDE_COMMAND_KEY,
@@ -252,6 +274,205 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       ...(explicitIdeId !== undefined ? { explicitIdeId } : {}),
     });
 
+  // Live snapshot backing the floating Overview Card.
+  const overviewStore = createStore<OverviewSnapshot>(EMPTY_OVERVIEW);
+  let overviewOpen = false;
+  let lightOverviewGen = 0;
+  let fullOverviewGen = 0;
+  let lastOverviewContextKey = "";
+
+  const resolveActiveSessionId = (): SessionId | null => {
+    const current = sessions.currentSource.getSnapshot().current;
+    return current?.kind === "session" ? current.sessionId : null;
+  };
+
+  const resolveActiveWorktreeCwd = (projectId: ProjectId): string | undefined => {
+    const sessionId = resolveActiveSessionId();
+    if (sessionId === null) return undefined;
+    const summary = sessions.get(sessionId);
+    if (summary?.projectId !== projectId) return undefined;
+    return summary.worktree?.path;
+  };
+
+  /** Immediately clears stale project/session slices whenever context changes or Host disconnects. */
+  const sanitizeOverviewForContext = (sessionId: SessionId | null, projectId: ProjectId | null): OverviewSnapshot => {
+    const prev = overviewStore.getSnapshot();
+    const sessionChanged = prev.sessionId !== sessionId;
+    const projectChanged = prev.projectId !== projectId;
+    if (!sessionChanged && !projectChanged) return prev;
+    const next: OverviewSnapshot = {
+      ...prev,
+      sessionId,
+      projectId,
+      ...(sessionChanged ? { changes: EMPTY_CHANGES, subagents: [] } : {}),
+      ...(projectChanged ? { git: null, diagnostics: null, skills: null, mcp: null } : {}),
+    };
+    overviewStore.set(next);
+    return next;
+  };
+
+  const refreshOverview = (full: boolean): void => {
+    if (!loaded) return;
+    const sessionId = resolveActiveSessionId();
+    const scope = model.scopeSource.getSnapshot();
+    const projectId = scope.projectId;
+    if (host.connection.getSnapshot().state !== "connected") {
+      lightOverviewGen += 1;
+      fullOverviewGen += 1;
+      overviewStore.set({ ...EMPTY_OVERVIEW, sessionId, projectId });
+      return;
+    }
+
+    const base = sanitizeOverviewForContext(sessionId, projectId);
+    const changesPromise =
+      sessionId === null
+        ? Promise.resolve(EMPTY_CHANGES)
+        : host
+            .request("changes/listSession", { sessionId })
+            .then(({ turns }) => aggregateSessionChanges(turns))
+            .catch(() => EMPTY_CHANGES);
+
+    const subagentsPromise =
+      sessionId === null
+        ? Promise.resolve([] as OverviewSnapshot["subagents"])
+        : host
+            .request("subagents/list", { parentSessionId: sessionId })
+            .then(({ subagents }) => subagents)
+            .catch(() => [] as OverviewSnapshot["subagents"]);
+
+    if (!full) {
+      const gen = ++lightOverviewGen;
+      void Promise.all([changesPromise, subagentsPromise]).then(([changes, subagents]) => {
+        if (!loaded || gen !== lightOverviewGen) return;
+        if (resolveActiveSessionId() !== sessionId) return;
+        const latest = overviewStore.getSnapshot();
+        overviewStore.set({
+          ...latest,
+          sessionId,
+          changes,
+          subagents,
+        });
+      });
+      return;
+    }
+
+    const gen = ++fullOverviewGen;
+    lightOverviewGen += 1;
+    overviewStore.set({ ...base, loading: true, sessionId, projectId });
+
+    const gitCwd = projectId === null ? undefined : resolveActiveWorktreeCwd(projectId);
+    const gitPromise =
+      projectId === null
+        ? Promise.resolve(null)
+        : host
+            .request("git/status", { projectId, ...(gitCwd === undefined ? {} : { cwd: gitCwd }) })
+            .then((status) => summarizeGitStatus(status))
+            .catch(() => null);
+
+    const diagnosticsPromise =
+      projectId === null
+        ? Promise.resolve(null)
+        : host
+            .request("diagnostics/list", { projectId })
+            .then((snap) => summarizeDiagnostics(snap))
+            .catch(() => null);
+
+    const skillsPromise = host
+      .request("skills/list", { projectId })
+      .then((res) => summarizeSkills(res.skills))
+      .catch(() => null);
+
+    const mcpPromise = host
+      .request("mcp/listServers", { projectId })
+      .then((res) => summarizeMcp(res))
+      .catch(() => null);
+
+    void Promise.all([
+      changesPromise,
+      subagentsPromise,
+      gitPromise,
+      diagnosticsPromise,
+      skillsPromise,
+      mcpPromise,
+    ]).then(([changes, subagents, git, diagnostics, skills, mcp]) => {
+      if (!loaded || gen !== fullOverviewGen) return;
+      overviewStore.set({
+        loading: false,
+        sessionId,
+        projectId,
+        changes,
+        subagents,
+        git,
+        diagnostics,
+        skills,
+        mcp,
+      });
+    });
+  };
+
+  const syncOverviewContext = (): void => {
+    const sessionId = resolveActiveSessionId();
+    const projectId = model.scopeSource.getSnapshot().projectId;
+    const contextKey = `${sessionId ?? ""}\0${projectId ?? ""}\0${overviewOpen ? "1" : "0"}`;
+    if (contextKey === lastOverviewContextKey) return;
+    lastOverviewContextKey = contextKey;
+    refreshOverview(overviewOpen);
+  };
+
+  host.onConnected(() => {
+    lastOverviewContextKey = "";
+    syncOverviewContext();
+  });
+  ctx.effect(() =>
+    host.connection.subscribe(() => {
+      if (host.connection.getSnapshot().state !== "connected") {
+        lastOverviewContextKey = "";
+        lightOverviewGen += 1;
+        fullOverviewGen += 1;
+        overviewStore.set(EMPTY_OVERVIEW);
+      }
+    }),
+  );
+  host.onNotification("changes/updated", ({ sessionId }) => {
+    if (sessionId === resolveActiveSessionId()) refreshOverview(overviewOpen);
+  });
+  host.onNotification("subagents/updated", ({ parentSessionId }) => {
+    if (parentSessionId === resolveActiveSessionId()) refreshOverview(overviewOpen);
+  });
+  host.onNotification("diagnostics/updated", (snap) => {
+    if (overviewOpen && snap.projectId === model.scopeSource.getSnapshot().projectId) {
+      overviewStore.set({ ...overviewStore.getSnapshot(), diagnostics: summarizeDiagnostics(snap) });
+    }
+  });
+  host.onNotification("skills/updated", () => {
+    if (overviewOpen) refreshOverview(true);
+  });
+  host.onNotification("mcp/updated", () => {
+    if (overviewOpen) refreshOverview(true);
+  });
+  ctx.effect(() =>
+    sessions.currentSource.subscribe(() => {
+      syncOverviewContext();
+    }),
+  );
+  ctx.effect(() =>
+    model.scopeSource.subscribe(() => {
+      syncOverviewContext();
+    }),
+  );
+
+  const launchPanelKind = (
+    def: Parameters<PanelShellInjected["onLaunch"]>[0],
+    scope: Parameters<PanelShellInjected["onLaunch"]>[1],
+  ): void => {
+    if (def.launcher === undefined) return;
+    model.open({
+      kind: def.kind,
+      key: def.launcher.defaultKey,
+      params: def.launcher.defaultParams(scope),
+    });
+  };
+
   ctx.slots.register(
     {
       name: "workbench.aside",
@@ -265,14 +486,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         onActivate: (kind, key) => model.activate(kind, key),
         onCloseTab: (kind, key) => void model.close(kind, key),
         onUpdateTab: (kind, key, patch) => model.updateTab(kind, key, patch),
-        onLaunch: (def, scope) => {
-          if (def.launcher === undefined) return;
-          model.open({
-            kind: def.kind,
-            key: def.launcher.defaultKey,
-            params: def.launcher.defaultParams(scope),
-          });
-        },
+        onLaunch: launchPanelKind,
         onOpenPreferredIde: (projectPath) => openProjectInIde(projectPath),
       }),
     },
@@ -281,7 +495,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   ctx.slots.register(
     {
-      name: "shell.titlebar.end",
+      name: "workbench.main.actions",
       id: "open-in-ide",
       order: 10,
       inject: (): OpenInIdeInjected => ({
@@ -303,6 +517,44 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       }),
     },
     OpenInIdeButton,
+  );
+
+  ctx.slots.register(
+    {
+      name: "workbench.main.actions",
+      id: "overview-card",
+      order: 30,
+      inject: (): OverviewCardInjected => ({
+        sources: {
+          scope: model.scopeSource,
+          kinds: model.kindsSource,
+          overview: overviewStore,
+        },
+        onOpenChange: (open) => {
+          overviewOpen = open;
+          if (open) refreshOverview(true);
+        },
+        onLaunch: launchPanelKind,
+        onOpenChangeFile: (file) => {
+          const params = { sessionId: file.sessionId, turnId: file.turnId, path: file.path };
+          model.open({
+            kind: "changes.review",
+            key: "active",
+            params,
+            reveal: true,
+          });
+          model.updateTab("changes.review", "active", { params });
+        },
+        onOpenSession: (sessionId) => {
+          shell.showView("workbench");
+          sessions.open(sessionId);
+        },
+        onOpenSettingsPage: (page) => {
+          void ctx.commands.run("settings.open", { page });
+        },
+      }),
+    },
+    OverviewCardButton,
   );
 
   ctx.slots.register(

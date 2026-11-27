@@ -17,11 +17,13 @@ import type {} from "@sokami/host-storage";
 import type { ToolService } from "@sokami/host-tools";
 import { z } from "zod";
 import { createAutoTitle } from "./auto-title.ts";
+import type { SessionEvent } from "./events.ts";
 import { initial } from "./migrations/0001-initial.ts";
 import { sessionProtocol } from "./migrations/0002-session-protocol.ts";
 import { queuedMessages } from "./migrations/0003-queued-messages.ts";
 import { draftAttachments } from "./migrations/0004-draft-attachments.ts";
-import { SessionSettingsKey, type TurnStatus } from "./protocol.ts";
+import { stage3SessionMeta } from "./migrations/0005-stage3-session-meta.ts";
+import { SessionSettingsKey, type SessionSummary, type TurnStatus } from "./protocol.ts";
 import { recoverTurns } from "./recover-turns.ts";
 import { registerRpc } from "./rpc.ts";
 import { createTurnRunner } from "./run-turn.ts";
@@ -29,7 +31,9 @@ import { SessionService } from "./service.ts";
 import { createSessionStore } from "./store.ts";
 import { type ProjectLookup, readSummary, registeredProject } from "./summary.ts";
 
-export type { SessionService } from "./service.ts";
+export type { SessionEvent } from "./events.ts";
+export type { SessionContextSource, StopGateHook } from "./run-turn.ts";
+export type { BeforeUserMessageDecision, BeforeUserMessageHook, SessionService } from "./service.ts";
 
 declare module "@deepseek-ai/cordis" {
   interface Context {
@@ -38,8 +42,10 @@ declare module "@deepseek-ai/cordis" {
   interface Events {
     /** Emitted synchronously after a new or forked session is persisted so permissions can pin its initial mode. */
     "sessions/created"(sessionId: SessionId): void;
-    /** Emitted after a session's rows have been removed so downstream plugins clean up jobs/resources. */
-    "sessions/deleted"(sessionId: SessionId): void;
+    /** Emitted after a session's rows have been removed so downstream plugins clean up jobs/resources/worktrees. */
+    "sessions/deleted"(sessionId: SessionId, deletedSummary?: SessionSummary): Promise<void> | void;
+    /** Emitted after one or more immutable session events commit (for incremental FTS5 search & memory watermarks). */
+    "sessions/eventAppended"(info: { sessionId: SessionId; event: SessionEvent; summary: SessionSummary }): void;
     /** Emitted synchronously when a turn starts so change tracking can prepare its workspace baseline. */
     "sessions/turnStarted"(info: {
       sessionId: SessionId;
@@ -57,6 +63,24 @@ declare module "@deepseek-ai/cordis" {
       cwd: string;
       projectId: ProjectId | null;
       status: Exclude<TurnStatus, "running">;
+    }): Promise<void> | void;
+    /** Emitted after `turn/completed` commits (used by subagent mailbox wakeup, hooks, memory distillation). */
+    "sessions/turnCompleted"(info: {
+      sessionId: SessionId;
+      turnId: TurnId;
+      cwd: string;
+      projectId: ProjectId | null;
+      status: Exclude<TurnStatus, "running">;
+      summary: SessionSummary;
+      hasQueuedMessages?: boolean;
+    }): void;
+    /** Awaited before manual or automatic compaction runs (`PreCompact` lifecycle hook). */
+    "sessions/preCompact"(info: {
+      sessionId: SessionId;
+      cwd: string;
+      projectId: ProjectId | null;
+      trigger: "manual" | "threshold" | "overflow";
+      signal?: AbortSignal;
     }): Promise<void> | void;
     /** Emitted after a tool batch modifies files or runs a shell command inside a project so indexes invalidate. */
     "sessions/workspaceMutated"(projectId: ProjectId): void;
@@ -83,8 +107,15 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
   const projects = ctx.projects;
   const project: ProjectLookup = (id) => projects.get(id);
 
-  ctx.storage.migrate("sessions", [initial, sessionProtocol, queuedMessages, draftAttachments]);
-  const store = createSessionStore(ctx.storage);
+  ctx.storage.migrate("sessions", [initial, sessionProtocol, queuedMessages, draftAttachments, stage3SessionMeta]);
+  const store = createSessionStore(ctx.storage, {
+    onEventsCommitted: (sessionId, committed, summary) => {
+      const resolved = readSummary(summary, project);
+      for (const event of committed) {
+        ctx.emit("sessions/eventAppended", { sessionId, event, summary: resolved });
+      }
+    },
+  });
 
   const recovered = recoverTurns(store, Date.now);
   if (recovered > 0) logger.info("interrupted turns recovered", { count: recovered });
@@ -92,7 +123,9 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     if (registeredProject(projectId, project) === null) store.setDraft("new", projectId, "");
   }
 
-  let tools: Pick<ToolService, "get" | "listModelDefinitions" | "execute"> | undefined;
+  let tools:
+    | Pick<ToolService, "get" | "getForSession" | "listModelDefinitions" | "resolveModelDefinitions" | "execute">
+    | undefined;
   let resources:
     | Pick<
         ResourceService,
@@ -216,6 +249,15 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     }),
     getPermissionMode: (sessionId) => permissionModeReader?.(sessionId),
     isCompacting: (sessionId) => sessionsRef?.isCompacting(sessionId) ?? false,
+    getContextSources: () => sessionsRef?.listContextSources() ?? [],
+    getStopGates: () => sessionsRef?.listStopGates() ?? [],
+    evaluateBeforeUserMessage: (info) =>
+      sessionsRef !== undefined
+        ? sessionsRef.evaluateBeforeUserMessage(info.sessionId, info.text, info.signal)
+        : Promise.resolve({ extraContexts: [] }),
+    startQueuedTurn: (sessionId, queuedMessage) => {
+      sessionsRef?.startQueuedTurn(sessionId, queuedMessage);
+    },
     onTurnStarted: (info) => {
       ctx.emit("sessions/turnStarted", info);
     },
@@ -224,6 +266,24 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
         await ctx.parallel("sessions/turnFinishing", info);
       } catch (error: unknown) {
         logger.error("event listeners failed", { event: "sessions/turnFinishing", error });
+      }
+    },
+    onTurnCompleted: (info) => {
+      ctx.emit("sessions/turnCompleted", {
+        sessionId: info.sessionId,
+        turnId: info.turnId,
+        cwd: info.cwd,
+        projectId: info.projectId,
+        status: info.status,
+        summary: readSummary(info.summary, project),
+        ...(info.hasQueuedMessages === undefined ? {} : { hasQueuedMessages: info.hasQueuedMessages }),
+      });
+    },
+    onPreCompact: async (info) => {
+      try {
+        await ctx.parallel("sessions/preCompact", info);
+      } catch (error: unknown) {
+        logger.error("event listeners failed", { event: "sessions/preCompact", error });
       }
     },
     onWorkspaceMutated: (projectId) => {
@@ -253,11 +313,18 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     onSessionCreated: (sessionId) => {
       ctx.emit("sessions/created", sessionId);
     },
-    emitDeleted: async (sessionId) => {
+    emitDeleted: async (sessionId, deletedSummary) => {
       try {
-        await ctx.parallel("sessions/deleted", sessionId);
+        await ctx.parallel("sessions/deleted", sessionId, deletedSummary);
       } catch (error: unknown) {
         logger.error("event listeners failed", { event: "sessions/deleted", error });
+      }
+    },
+    onPreCompact: async (info) => {
+      try {
+        await ctx.parallel("sessions/preCompact", info);
+      } catch (error: unknown) {
+        logger.error("event listeners failed", { event: "sessions/preCompact", error });
       }
     },
     setPermissionModeReader: (reader) => {

@@ -2,12 +2,16 @@
 
 import type { Context } from "@deepseek-ai/cordis";
 import type { SessionId } from "@sokami/contracts";
+// Type only: brings in optional ctx.native for Save File dialogs.
+import type { NativeService } from "@sokami/desktop-native";
+import { toast } from "@sokami/ui-desktop/components/sonner";
 import { z } from "zod";
 import { createSessionsCommands } from "./commands.ts";
 import { NewSessionButton } from "./components/new-session-button.tsx";
+import { OverviewButton } from "./components/overview-button.tsx";
 import { ProjectSessions } from "./components/project-sessions.tsx";
 import { SessionsSection } from "./components/sessions-section.tsx";
-import type { ListInjected, NewSessionInjected } from "./entries.ts";
+import type { ListInjected, NewSessionInjected, OverviewButtonInjected } from "./entries.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { createSessionsModel } from "./model.ts";
 import { SessionsService } from "./service.ts";
@@ -19,10 +23,15 @@ export type {
   ForkOrigin,
   ListState,
   ListStatus,
+  PaneId,
+  PaneState,
+  PanesState,
+  SessionMetaPatch,
   SessionsClient,
   SessionView,
   Target,
   TurnView,
+  WorkbenchViewMode,
 } from "./types.ts";
 
 declare module "@deepseek-ai/cordis" {
@@ -43,8 +52,21 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const settings = ctx.settings;
   const shell = ctx.shell;
   const projects = ctx.projects;
-  ctx.i18n.register("zh-CN", zhCN);
+  const i18n = ctx.i18n;
+  i18n.register("zh-CN", zhCN);
   settings.define(LAST_OPENED_KEY, { schema: lastOpenedSchema, default: null });
+
+  let native: NativeService | undefined;
+  ctx.plugin({
+    name: "sessions",
+    inject: ["native"],
+    apply(inner: Context) {
+      native = inner.native;
+      inner.effect(() => () => {
+        native = undefined;
+      });
+    },
+  });
 
   const connected = (): boolean => host.connection.getSnapshot().state === "connected";
   const model = createSessionsModel({
@@ -76,7 +98,6 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   host.onNotification("session/markersUpdated", (payload) => model.applyMarkersUpdated(payload));
   host.onConnected(() => model.connected());
 
-  // The last opened session is restored once the settings are there, however they turned out.
   ctx.effect(() => settings.status.subscribe(() => model.settingsChanged()));
   ctx.effect(() => {
     const offList = projects.listSource.subscribe(() => model.projectsChanged());
@@ -86,7 +107,6 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       offState();
     };
   });
-  // What the view store knows about a session goes when the session does.
   ctx.effect(() => {
     let known = new Set<SessionId>(model.list().map((session) => session.id));
     return model.listSource.subscribe(() => {
@@ -95,7 +115,6 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       known = now;
     });
   });
-  // Unloading ends the subscription of the session that is open.
   ctx.effect(() => () => model.dispose());
 
   const commands = createSessionsCommands({
@@ -105,7 +124,6 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     sidebarVisible: () => shell.sidebarVisible.getSnapshot(),
     showWorkbench: () => shell.showView("workbench"),
     showProject: (projectId) => projects.showInSidebar(projectId),
-    // The command is the desktop plugin `composer`'s; without that plugin nothing happens.
     focusComposer: () => void ctx.commands.run("composer.focus"),
   });
   ctx.commands.register({
@@ -119,7 +137,38 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     title: "sessions.command.open",
     enabled: commands.openEnabled,
     watch: [model.listSource],
+    requiresArgs: true,
+    allowCustomKeybinding: false,
     run: commands.open,
+  });
+  ctx.commands.register({
+    id: "sessions.openInSplit",
+    title: "sessions.command.openInSplit",
+    enabled: commands.openEnabled,
+    watch: [model.listSource],
+    requiresArgs: true,
+    allowCustomKeybinding: false,
+    run: ({ sessionId }) => {
+      shell.showView("workbench");
+      model.openInSplit(sessionId);
+    },
+  });
+  ctx.commands.register({
+    id: "sessions.closeSplit",
+    title: "sessions.command.closeSplit",
+    enabled: () => model.panesSource.getSnapshot().secondary !== null,
+    watch: [model.panesSource],
+    run: () => model.closeSplit(),
+  });
+  ctx.commands.register({
+    id: "sessions.toggleOverview",
+    title: "sessions.command.toggleOverview",
+    keys: ["Ctrl+Shift+O"],
+    run: () => {
+      shell.showView("workbench");
+      const currentMode = model.viewModeSource.getSnapshot();
+      model.setViewMode(currentMode === "overview" ? "chat" : "overview");
+    },
   });
   ctx.commands.register({
     id: "sessions.rename",
@@ -138,6 +187,28 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     run: commands.remove,
   });
 
+  const exportSessionMarkdown = async (sessionId: SessionId): Promise<void> => {
+    try {
+      const { markdown, suggestedFilename } = await model.exportMarkdown(sessionId, true);
+      if (native !== undefined) {
+        const savedPath = await native.dialog.saveTextFile({
+          title: i18n.t("sessions.export.dialogTitle"),
+          defaultPath: suggestedFilename,
+          content: markdown,
+          filters: [{ name: "Markdown", extensions: ["md"] }],
+        });
+        if (savedPath !== null) {
+          toast(i18n.t("sessions.export.done", { path: savedPath }));
+        }
+      } else if (typeof navigator !== "undefined" && navigator.clipboard !== undefined) {
+        await navigator.clipboard.writeText(markdown);
+        toast(i18n.t("sessions.export.done", { path: suggestedFilename }));
+      }
+    } catch (error) {
+      toast(i18n.t("sessions.export.failed", { message: error instanceof Error ? error.message : String(error) }));
+    }
+  };
+
   const newCommand = ctx.commands.state("sessions.new");
   ctx.slots.register(
     {
@@ -152,14 +223,51 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     },
     NewSessionButton,
   );
+  ctx.slots.register(
+    {
+      name: "workbench.sidebar.top",
+      id: "overview-toggle",
+      order: 15,
+      inject: (): OverviewButtonInjected => ({
+        sources: { viewMode: model.viewModeSource, sessions: model.listSource },
+        onToggleOverview: () => void ctx.commands.run("sessions.toggleOverview"),
+      }),
+    },
+    OverviewButton,
+  );
+  const renameCommand = ctx.commands.state("sessions.rename", undefined);
+  const deleteCommand = ctx.commands.state("sessions.delete", undefined);
   const listInjected = (): ListInjected => ({
     sources: {
       sessions: model.listSource,
       listState: model.listStateSource,
       current: model.currentSource,
+      panes: model.panesSource,
       connection: host.connection,
+      renameCommand,
+      deleteCommand,
     },
     onOpen: (sessionId) => void ctx.commands.run("sessions.open", { sessionId }),
+    onOpenInSplit: (sessionId) => void ctx.commands.run("sessions.openInSplit", { sessionId }),
+    onTogglePin: (sessionId, pinned) =>
+      void model.updateMeta(sessionId, { pinned }).catch((error) => {
+        toast(i18n.t("sessions.meta.failed", { message: error instanceof Error ? error.message : String(error) }));
+      }),
+    onToggleArchive: (sessionId, archived) =>
+      void model.updateMeta(sessionId, { archived }).catch((error) => {
+        toast(i18n.t("sessions.meta.failed", { message: error instanceof Error ? error.message : String(error) }));
+      }),
+    onEditTags: (sessionId) => store.actions.openEditTags(sessionId),
+    onSaveTags: async (sessionId, tags) => {
+      try {
+        await model.updateMeta(sessionId, { tags });
+        toast(i18n.t("sessions.tags.saved"));
+      } catch (error) {
+        toast(i18n.t("sessions.meta.failed", { message: error instanceof Error ? error.message : String(error) }));
+        throw error;
+      }
+    },
+    onExportMarkdown: (sessionId) => void exportSessionMarkdown(sessionId),
     onRename: (sessionId) => void ctx.commands.run("sessions.rename", { sessionId }),
     onDelete: (sessionId) => void ctx.commands.run("sessions.delete", { sessionId }),
     onSubmitRename: commands.submitRename,

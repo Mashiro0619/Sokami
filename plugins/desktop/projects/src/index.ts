@@ -112,6 +112,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     title: "projects.command.reveal",
     enabled: commands.revealEnabled,
     watch: [model.listSource],
+    requiresArgs: true,
+    allowCustomKeybinding: false,
     run: commands.reveal,
   });
   ctx.commands.register({
@@ -119,6 +121,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     title: "projects.command.relocate",
     enabled: commands.connectedEnabled,
     watch: [host.connection],
+    requiresArgs: true,
+    allowCustomKeybinding: false,
     run: commands.relocate,
   });
   ctx.commands.register({
@@ -126,6 +130,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     title: "projects.command.remove",
     enabled: commands.connectedEnabled,
     watch: [host.connection],
+    requiresArgs: true,
+    allowCustomKeybinding: false,
     run: commands.remove,
   });
 

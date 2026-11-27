@@ -23,7 +23,30 @@ export interface ComposerQuote {
   readonly endLine?: number;
 }
 
-/** `ctx.composer`: cross-plugin bridge for staging structured quotes and focusing the chat input. */
+export type SlashCommandGroup = "builtin" | "skill" | "mcp";
+
+/** One entry shown in the unified Composer `/` slash menu. */
+export interface SlashCommandItem {
+  readonly id: string;
+  /** Command name without leading `/` (e.g. `compact`, `sokami-doc-writing`, `mcp:github:pr`). */
+  readonly name: string;
+  readonly group: SlashCommandGroup;
+  readonly description: string;
+  /** Optional short source/category tag shown on the right. */
+  readonly badge?: string;
+  /** Text inserted into the composer (replaces `/query`) when selected without immediate `run`. */
+  readonly insertText?: string;
+  /** Immediate action executed on selection (clears the `/query` span). */
+  readonly run?: (ctx: { target: Target }) => void | Promise<void>;
+}
+
+/** Provider that supplies slash menu entries for the active composer target and query. */
+export type SlashCommandProvider = (input: {
+  target: Target;
+  query: string;
+}) => Promise<readonly SlashCommandItem[]> | readonly SlashCommandItem[];
+
+/** `ctx.composer`: cross-plugin bridge for staging structured quotes, slash providers, and focusing the chat input. */
 export interface ComposerService {
   /** Adds or updates a quote chip on `target` (defaults to the active session/new-session place). */
   addQuote(quote: ComposerQuote, target?: Target): void;
@@ -37,6 +60,8 @@ export interface ComposerService {
   quotesSource(target?: Target): Source<readonly ComposerQuote[]>;
   /** Appends text into the composer draft for `target` (defaults to the active place). */
   insertText(text: string, target?: Target): void;
+  /** Registers a disposable provider contributing items to the Composer `/` slash menu. */
+  registerSlashProvider(provider: SlashCommandProvider): () => void;
   /** Moves keyboard focus into the composer textarea. */
   focus(): void;
 }

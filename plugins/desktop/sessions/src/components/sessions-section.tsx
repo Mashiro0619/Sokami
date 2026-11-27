@@ -8,6 +8,7 @@ import { type FocusEvent, type KeyboardEvent, type ReactNode, useState } from "r
 import type { SectionProps } from "../entries.ts";
 import { DeleteDialog } from "./delete-dialog.tsx";
 import { SessionList } from "./session-list.tsx";
+import { TagsDialog } from "./tags-dialog.tsx";
 
 const TREE_ITEM = '[role="treeitem"]';
 const TITLE_ID = "sokami-sessions-section-title";
@@ -19,10 +20,19 @@ export function SessionsSection({
   useSessions,
   useListState,
   useCurrent,
+  usePanes,
   useConnection,
+  useRenameCommand,
+  useDeleteCommand,
   useStore,
   actions,
   onOpen,
+  onOpenInSplit,
+  onTogglePin,
+  onToggleArchive,
+  onEditTags,
+  onSaveTags,
+  onExportMarkdown,
   onRename,
   onDelete,
   onSubmitRename,
@@ -32,6 +42,13 @@ export function SessionsSection({
   const sessions = useSessions();
   const listState = useListState();
   const currentId = useCurrent((state) => (state.current?.kind === "session" ? state.current.sessionId : null));
+  const splitId = usePanes((panes) => {
+    if (panes.secondary === null) return null;
+    const other = panes.activePane === "primary" ? panes.secondary.target : panes.primary.target;
+    return other?.kind === "session" ? other.sessionId : null;
+  });
+  const renameShortcut = useRenameCommand((cmd) => cmd.keys[0] ?? "");
+  const deleteShortcut = useDeleteCommand((cmd) => cmd.keys[0] ?? "");
   const connected = useConnection((connection) => connection.state === "connected");
   const view = useStore();
   const loadingSlow = useLasting(listState.status === "loading");
@@ -125,12 +142,20 @@ export function SessionsSection({
               listKey="none"
               nested={false}
               currentId={currentId}
+              splitId={splitId}
+              renameShortcut={renameShortcut}
+              deleteShortcut={deleteShortcut}
               unread={listState.unread}
               connected={connected}
               view={view}
               actions={actions}
               t={t}
               onOpen={onOpen}
+              onOpenInSplit={onOpenInSplit}
+              onTogglePin={onTogglePin}
+              onToggleArchive={onToggleArchive}
+              onEditTags={onEditTags}
+              onExportMarkdown={onExportMarkdown}
               onRename={onRename}
               onDelete={onDelete}
               onSubmitRename={onSubmitRename}
@@ -141,9 +166,11 @@ export function SessionsSection({
       );
   }
 
-  // The dialog of every list is drawn here: this component is there whatever the lists show.
+  // The dialogs of every list are drawn here: this component is there whatever the lists show.
   const removing = view.removing;
   const target = removing === null ? undefined : sessions.find((session) => session.id === removing.id);
+  const tagTarget =
+    view.editingTagsId === null ? undefined : sessions.find((session) => session.id === view.editingTagsId);
   return (
     <>
       {body}
@@ -160,6 +187,16 @@ export function SessionsSection({
             // Cancelled: back to the row the dialog was asked for from.
             if (removing.refocus) actions.requestFocus(target.id);
           }}
+        />
+      )}
+      {tagTarget === undefined ? null : (
+        <TagsDialog
+          key={tagTarget.id}
+          initialTags={tagTarget.tags ?? []}
+          connected={connected}
+          t={t}
+          onSave={(tags) => onSaveTags(tagTarget.id, tags)}
+          onClose={() => actions.closeEditTags()}
         />
       )}
     </>

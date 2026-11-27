@@ -1054,8 +1054,13 @@ test("thinking block display mode supports streaming preview, collapsed, expande
 });
 
 function toolItem(toolName: string, change: Partial<ToolCallItem> = {}): ToolCallItem {
-  clock += 1;
   const status = change.status ?? "completed";
+  const dur = change.durationMs ?? 100;
+  clock += 1;
+  const startedAt = change.startedAt ?? clock;
+  const completedAt = status === "running" ? undefined : (change.completedAt ?? startedAt + dur);
+  if (completedAt !== undefined && completedAt > clock) clock = completedAt;
+  clock += 1;
   return {
     type: "toolCall",
     id: newId("itm", clock),
@@ -1065,32 +1070,31 @@ function toolItem(toolName: string, change: Partial<ToolCallItem> = {}): ToolCal
     arguments: {},
     cwd: "D:/repo",
     status,
-    startedAt: clock,
-    ...(status === "running" ? {} : { completedAt: clock + 100, durationMs: 100 }),
+    startedAt,
+    ...(completedAt === undefined ? {} : { completedAt, durationMs: dur }),
     ...change,
   };
 }
 
-test("groupTurnItems keeps thinking milestones outside folds and collapses tool runs between thoughts", () => {
+test("groupTurnItems folds settled multi-step thinking and tool traces into one summary with inner same-category groups", () => {
   const items: Item[] = [
     userItem("run checks"),
-    // Mixed 3-tool batch before first thought -> folds into 1 mixed batch!
     toolItem("shell", { arguments: { command: "echo 1" }, durationMs: 1200 }),
     toolItem("write", { details: { path: "src/probe.txt" } }),
     toolItem("glob", { arguments: { pattern: "**/*.ts" } }),
-    // Thinking block MUST break out of folding!
+    // Intermediate thinking step folds inside the trace segment!
     assistantItem({ blocks: [{ type: "thinking", text: "analyze", durationMs: 400 }], completedAt: clock + 1 }),
-    // Same-category read/search batch -> folds into 1 read batch!
+    // Consecutive read/search tools group inside the trace!
     toolItem("read", { arguments: { path: "a.ts" } }),
     toolItem("grep", { arguments: { pattern: "foo" } }),
     toolItem("glob", { arguments: { pattern: "*.ts" } }),
-    // Second thinking block breaks out of folding again!
+    // Second intermediate thinking step also stays inside the trace fold!
     assistantItem({ blocks: [{ type: "thinking", text: "next", durationMs: 300 }], completedAt: clock + 2 }),
-    // 3 consecutive shell commands -> folds into 1 shell batch!
+    // 3 consecutive shell commands group inside the trace!
     toolItem("shell", { arguments: { command: "cmd1" }, durationMs: 1000 }),
     toolItem("shell_wait", { arguments: { jobId: "job_1" }, durationMs: 2800 }),
     toolItem("shell_kill", { arguments: { jobId: "job_1" }, durationMs: 50 }),
-    // Edit with inline diagnostics and failed shell stay standalone!
+    // Edit with inline diagnostics and failed shell stay ungrouped inside the expanded trace!
     toolItem("edit", {
       details: {
         path: "src/c.ts",
@@ -1098,54 +1102,60 @@ test("groupTurnItems keeps thinking milestones outside folds and collapses tool 
       },
     }),
     toolItem("shell", { status: "error", isError: true }),
-    assistantItem({ blocks: [{ type: "text", text: "done" }], completedAt: clock + 3 }),
+    // Leading thinking of the final reply also folds into the trace, leaving clean text in `single`!
+    assistantItem({
+      blocks: [
+        { type: "thinking", text: "final thoughts", durationMs: 500 },
+        { type: "text", text: "done" },
+      ],
+      completedAt: clock + 3,
+    }),
   ];
 
   const segments = groupTurnItems(items, "completed");
   assert.equal(segments.length, 3);
   assert.equal(segments[1]?.kind, "trace");
+  assert.equal(segments[2]?.kind, "single");
+  if (segments[2]?.kind === "single") {
+    assert.equal(segments[2].renderMode, "withoutLeadingThinking");
+  }
 
   if (segments[1]?.kind === "trace") {
-    // Expected trace entries: [mixed(3), thinking1, read(3), thinking2, shell(3), edit(diag), shell(error)] = 7!
-    assert.equal(segments[1].entries.length, 7);
+    assert.equal(segments[1].shouldAutoCollapse, true);
+    assert.equal(segments[1].summary.thinkingCount, 3);
+    assert.equal(segments[1].summary.shellCount, 5);
+    assert.equal(segments[1].summary.editFileCount, 2);
+    assert.equal(segments[1].summary.readCount, 1);
+    assert.equal(segments[1].summary.searchCount, 3);
+    assert.equal(segments[1].summary.errorCount, 1);
+    assert.equal(segments[1].summary.totalDurationMs, 1200 + 700 + 400 + 300 + 3850 + 500);
 
-    const e0 = segments[1].entries[0];
-    assert.equal(e0?.kind, "toolBatch");
-    if (e0?.kind === "toolBatch") {
-      assert.equal(e0.groupKind, "mixed");
-      assert.equal(e0.stats.shellCount, 1);
-      assert.equal(e0.stats.editFileCount, 1);
-      assert.equal(e0.stats.searchCount, 1);
+    // Entries: [shell1, write, glob, thinking1, readGroup(3), thinking2, shellGroup(3), edit(diag), shell(err), leadingThinking] = 10
+    assert.equal(segments[1].entries.length, 10);
+    const readGrp = segments[1].entries[4];
+    assert.equal(readGrp?.kind, "toolGroup");
+    if (readGrp?.kind === "toolGroup") {
+      assert.equal(readGrp.groupKind, "read");
+      assert.equal(readGrp.stats.readCount, 1);
+      assert.equal(readGrp.stats.searchCount, 2);
     }
-
-    // Thinking blocks stand outside folds as standalone items.
-    assert.equal(segments[1].entries[1]?.kind, "item");
-    assert.equal(segments[1].entries[3]?.kind, "item");
-
-    const e2 = segments[1].entries[2];
-    assert.equal(e2?.kind, "toolBatch");
-    if (e2?.kind === "toolBatch") {
-      assert.equal(e2.groupKind, "read");
-      assert.equal(e2.stats.readCount, 1);
-      assert.equal(e2.stats.searchCount, 2);
+    const shellGrp = segments[1].entries[6];
+    assert.equal(shellGrp?.kind, "toolGroup");
+    if (shellGrp?.kind === "toolGroup") {
+      assert.equal(shellGrp.groupKind, "shell");
+      assert.equal(shellGrp.stats.count, 3);
+      assert.equal(shellGrp.stats.totalDurationMs, 3850);
     }
-
-    const e4 = segments[1].entries[4];
-    assert.equal(e4?.kind, "toolBatch");
-    if (e4?.kind === "toolBatch") {
-      assert.equal(e4.groupKind, "shell");
-      assert.equal(e4.stats.count, 3);
-      assert.equal(e4.stats.totalDurationMs, 3850);
+    const trailingThinking = segments[1].entries[9];
+    assert.equal(trailingThinking?.kind, "item");
+    if (trailingThinking?.kind === "item") {
+      assert.equal(trailingThinking.renderMode, "leadingThinkingOnly");
     }
-
-    // Diagnostic edit and failed shell stay ungrouped.
-    assert.equal(segments[1].entries[5]?.kind, "item");
-    assert.equal(segments[1].entries[6]?.kind, "item");
   }
 });
 
-test("groupTurnItems keeps trailing mixed runs expanded while running and collapses same-category runs", () => {
-  // Trailing live mixed run while turn is still running: stays un-merged as mixed, while same-category sub-runs group.
+test("groupTurnItems keeps running traces expanded, avoids double-wrapping single groups, and keeps pure chat thoughts standalone", () => {
+  // Running tail stays uncollapsed (`shouldAutoCollapse: false`), while consecutive same-category tools still group.
   const runningTail: Item[] = [
     userItem("work"),
     toolItem("read", { arguments: { path: "a.ts" } }),
@@ -1157,14 +1167,16 @@ test("groupTurnItems keeps trailing mixed runs expanded while running and collap
   const trace = runningSegments[1];
   assert.equal(trace?.kind, "trace");
   if (trace?.kind === "trace") {
-    // [readBatch(2), edit(1), runningShell(1)] -> never hides live progress!
+    assert.equal(trace.shouldAutoCollapse, false);
+    assert.equal(trace.summary.hasRunning, true);
+    // [readGroup(2), edit(1), runningShell(1)] -> never hides live progress!
     assert.equal(trace.entries.length, 3);
-    assert.equal(trace.entries[0]?.kind, "toolBatch");
+    assert.equal(trace.entries[0]?.kind, "toolGroup");
     assert.equal(trace.entries[1]?.kind, "item");
     assert.equal(trace.entries[2]?.kind, "item");
   }
 
-  // Consecutive clean edits collapse into an edit batch with distinct file count and diff stats.
+  // Consecutive clean edits with no other steps collapse into a single edit group without outer double-wrap.
   const editRun: Item[] = [
     userItem("edit"),
     toolItem("edit", { details: { path: "src/a.ts", addedLines: 3, removedLines: 1 } }),
@@ -1175,16 +1187,45 @@ test("groupTurnItems keeps trailing mixed runs expanded while running and collap
   const editSegs = groupTurnItems(editRun, "completed");
   assert.equal(editSegs[1]?.kind, "trace");
   if (editSegs[1]?.kind === "trace") {
+    assert.equal(editSegs[1].shouldAutoCollapse, false);
     assert.equal(editSegs[1].entries.length, 1);
-    const batch = editSegs[1].entries[0];
-    assert.equal(batch?.kind, "toolBatch");
-    if (batch?.kind === "toolBatch") {
-      assert.equal(batch.groupKind, "edit");
-      assert.equal(batch.stats.editFileCount, 2);
-      assert.equal(batch.stats.addedLines, 5);
-      assert.equal(batch.stats.removedLines, 1);
+    const group = editSegs[1].entries[0];
+    assert.equal(group?.kind, "toolGroup");
+    if (group?.kind === "toolGroup") {
+      assert.equal(group.groupKind, "edit");
+      assert.equal(group.stats.fileCount, 2);
+      assert.equal(group.stats.addedLines, 5);
+      assert.equal(group.stats.removedLines, 1);
     }
   }
+
+  // Pure chat turn with thinking + text (no preceding tools) keeps a single standalone reply segment.
+  const pureChat: Item[] = [
+    userItem("hello"),
+    assistantItem({
+      blocks: [
+        { type: "thinking", text: "greet", durationMs: 200 },
+        { type: "text", text: "hi!" },
+      ],
+      completedAt: clock + 2,
+    }),
+  ];
+  const chatSegs = groupTurnItems(pureChat, "completed");
+  assert.equal(chatSegs.length, 2);
+  assert.equal(chatSegs[1]?.kind, "single");
+  if (chatSegs[1]?.kind === "single") {
+    assert.equal(chatSegs[1].renderMode, "all");
+  }
+
+  // Interactive `ask_user` stays standalone (`single`) rather than swallowed into a trace fold.
+  const withAsk: Item[] = [
+    userItem("setup"),
+    toolItem("read", { arguments: { path: "a.ts" } }),
+    toolItem("ask_user", { arguments: { question: "which?" } }),
+  ];
+  const askSegs = groupTurnItems(withAsk, "completed");
+  assert.equal(askSegs.length, 3);
+  assert.equal(askSegs[2]?.kind, "single");
 });
 
 test("groupTurnItems breaks tool folding around inline switch markers and preserves markers after invisible steps", () => {
@@ -1238,8 +1279,8 @@ test("groupTurnItems breaks tool folding around inline switch markers and preser
   if (segments[2]?.kind === "trace" && segments[4]?.kind === "trace") {
     assert.equal(segments[2].entries.length, 1);
     assert.equal(segments[4].entries.length, 1);
-    assert.equal(segments[2].entries[0]?.kind, "toolBatch");
-    assert.equal(segments[4].entries[0]?.kind, "toolBatch");
+    assert.equal(segments[2].entries[0]?.kind, "toolGroup");
+    assert.equal(segments[4].entries[0]?.kind, "toolGroup");
   }
 });
 
@@ -1469,10 +1510,76 @@ test("groupTurnItems does not prematurely collapse a mixed batch before a runnin
   assert.equal(segments[1]?.kind, "trace");
   assert.equal(segments[2]?.kind, "markers");
   if (segments[1]?.kind === "trace") {
-    // `read1` + `edit1` precede a still-running shell (not the segment end), so they stay un-merged as 3 entries!
+    // `read1` + `edit1` precede a still-running shell (not settled), so the trace stays expanded with 3 entries!
+    assert.equal(segments[1].shouldAutoCollapse, false);
     assert.equal(segments[1].entries.length, 3);
     assert.equal(segments[1].entries[0]?.kind, "item");
     assert.equal(segments[1].entries[1]?.kind, "item");
     assert.equal(segments[1].entries[2]?.kind, "item");
   }
+});
+
+test("groupTurnItems ignores empty thinking & whitespace text, settles stopped/failed turns, and merges parallel tool durations", () => {
+  const user = userItem("audit");
+  // Empty completed thinking block between two reads must NOT break inner read grouping or trigger outer double-wrap.
+  const emptyThought = assistantItem({
+    blocks: [{ type: "thinking", text: "   ", durationMs: 50 }],
+    completedAt: clock + 1,
+  });
+  const blankTextStep = assistantItem({
+    blocks: [{ type: "text", text: "\n  " }],
+    completedAt: clock + 2,
+  });
+  const r1 = toolItem("read", {
+    arguments: { path: "a.ts" },
+    startedAt: 100_000,
+    completedAt: 102_000,
+    durationMs: 2000,
+  });
+  const r2 = toolItem("read", {
+    arguments: { path: "b.ts" },
+    startedAt: 100_000,
+    completedAt: 102_000,
+    durationMs: 2000,
+  });
+  const r3 = toolItem("read", {
+    arguments: { path: "c.ts" },
+    startedAt: 100_500,
+    completedAt: 102_500,
+    durationMs: 2000,
+  });
+
+  const cleanSegs = groupTurnItems([user, emptyThought, r1, blankTextStep, r2, r3], "completed");
+  assert.equal(cleanSegs.length, 2);
+  assert.equal(cleanSegs[1]?.kind, "trace");
+  if (cleanSegs[1]?.kind === "trace") {
+    // Only 1 entry (`toolGroup` of all 3 reads) -> NO double-wrap!
+    assert.equal(cleanSegs[1].entries.length, 1);
+    assert.equal(cleanSegs[1].entries[0]?.kind, "toolGroup");
+    assert.equal(cleanSegs[1].shouldAutoCollapse, false);
+    // Wall-clock span [100_000..102_500] = 2500ms (NOT 6000ms sum!).
+    assert.equal(cleanSegs[1].summary.totalDurationMs, 2500);
+  }
+
+  // Interrupted / failed multi-step turn with no trailing reply settles and folds cleanly.
+  const s1 = toolItem("shell", { status: "completed", durationMs: 500 });
+  const s2 = toolItem("edit", { status: "interrupted", durationMs: 200 });
+  const stoppedSegs = groupTurnItems([user, s1, s2], "interrupted");
+  assert.equal(stoppedSegs[1]?.kind, "trace");
+  if (stoppedSegs[1]?.kind === "trace") {
+    assert.equal(stoppedSegs[1].shouldAutoCollapse, true);
+    assert.equal(stoppedSegs[1].summary.errorCount, 1);
+  }
+
+  // View store persists `traceOpen` per session and is idempotent.
+  const store = createConversationViewStore();
+  const ses = newId("ses");
+  let count = 0;
+  store.subscribe(() => {
+    count += 1;
+  });
+  store.actions.setTraceOpen(ses, "trace:1", true);
+  store.actions.setTraceOpen(ses, "trace:1", true);
+  assert.equal(store.getSnapshot().sessions[ses]?.traceOpen["trace:1"], true);
+  assert.equal(count, 1);
 });

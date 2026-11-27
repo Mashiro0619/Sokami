@@ -1,0 +1,85 @@
+// Simplified Chinese strings for `@sokami/desktop-mcp`.
+
+import type { Dictionary } from "@sokami/desktop-i18n";
+
+export const zhCN = {
+  "mcp.settings.title": "MCP 与网页工具",
+  "mcp.settings.keywords": "mcp 服务器 工具 oauth stdio http web_fetch 抓取 延迟加载",
+  "mcp.settings.subtitle":
+    "管理外部 MCP 工具服务器（支持全局与项目 .mcp.json 信任门禁）、按需延迟加载策略及内置网页抓取工具。",
+  "mcp.settings.webFetchTitle": "内置网页抓取工具（web_fetch）",
+  "mcp.settings.webFetchDesc":
+    "启用后 Agent 可直接抓取公开网页并转为 Markdown；默认阻断私网与云元数据地址以防止 SSRF。",
+  "mcp.settings.webFetchLocalhost": "允许抓取本地回环地址（127.0.0.1 / localhost）",
+  "mcp.settings.webFetchLocalhostDesc":
+    "用于调试本地开发服务器；开启后仍持续阻断云元数据（169.254.169.254）与内网 RFC1918 地址。",
+  "mcp.settings.deferThreshold": "MCP 延迟加载阈值",
+  "mcp.settings.deferThresholdDesc":
+    "当已启用的 MCP 工具总数超过此阈值时，设为「自动」的服务器将切换为按需延迟加载，避免撑爆上下文。",
+  "mcp.settings.deferStatus": "当前共启用 {total} 个 MCP 工具（阈值 {threshold}）",
+  "mcp.settings.addServer": "添加 MCP 服务器",
+  "mcp.settings.refresh": "刷新状态",
+  "mcp.settings.cancel": "取消",
+  "mcp.settings.save": "保存并连接",
+  "mcp.settings.formName": "服务器名称",
+  "mcp.settings.formNamePlaceholder": "例如 github、postgres、docs",
+  "mcp.settings.formTransport": "传输方式",
+  "mcp.settings.transportStdio": "Stdio（本地子进程）",
+  "mcp.settings.transportHttp": "Streamable HTTP（远程服务）",
+  "mcp.settings.formCommand": "启动命令",
+  "mcp.settings.formCommandPlaceholder": "例如 npx 或 uvx",
+  "mcp.settings.formArgs": "命令参数（每行一个）",
+  "mcp.settings.formArgsPlaceholder": "-y\n@modelcontextprotocol/server-filesystem\nD:\\Projects",
+  "mcp.settings.formCwd": "工作目录（可选）",
+  "mcp.settings.formEnv": `环境变量（每行 KEY=VALUE，支持 \${secret:crd_...}）`,
+  "mcp.settings.formUrl": "服务 URL",
+  "mcp.settings.formUrlPlaceholder": "https://mcp.example.com/mcp",
+  "mcp.settings.formHeaders": "自定义请求头（每行 Header: Value）",
+  "mcp.settings.formOAuth": "启用 OAuth 2.1 浏览器登录",
+  "mcp.settings.empty": "尚未配置任何 MCP 服务器。点击上方「添加 MCP 服务器」，或在项目根目录放置 .mcp.json。",
+  "mcp.settings.sourceGlobal": "全局",
+  "mcp.settings.sourceProject": "项目 .mcp.json",
+  "mcp.settings.statusConnected": "已连接",
+  "mcp.settings.statusConnecting": "连接中",
+  "mcp.settings.statusDisconnected": "已断开",
+  "mcp.settings.statusUntrusted": "待信任",
+  "mcp.settings.statusAuthRequired": "需授权",
+  "mcp.settings.statusError": "连接错误",
+  "mcp.settings.trustWarning": "此服务器来自当前项目的 .mcp.json（SHA-256: {digest}）。确认来源可信后再授权启动：",
+  "mcp.settings.trustApprove": "信任并启动",
+  "mcp.settings.trustRevoke": "撤销信任",
+  "mcp.settings.reconnect": "重新连接",
+  "mcp.settings.remove": "删除",
+  "mcp.settings.oauthLogin": "OAuth 登录",
+  "mcp.settings.oauthRevoke": "注销 OAuth",
+  "mcp.settings.oauthOpened": "已在系统浏览器中打开授权页面，完成登录后将自动连接。",
+  "mcp.settings.oauthReady": "已完成授权并连接。",
+  "mcp.settings.loadingAuto": "自动",
+  "mcp.settings.loadingEager": "始终加载",
+  "mcp.settings.loadingDeferred": "按需延迟",
+  "mcp.settings.deferredBadge": "已延迟按需加载",
+  "mcp.settings.statsSummary": "{tools} 工具 · {resources} 资源 · {prompts} 提示词",
+  "mcp.settings.expandTools": "管理单个工具（{count}）",
+  "mcp.settings.hideTools": "收起工具列表",
+  "mcp.settings.annotationReadOnly": "只读",
+  "mcp.settings.annotationDestructive": "破坏性",
+  "mcp.settings.saveSuccess": "已保存 MCP 服务器「{name}」",
+  "mcp.settings.actionFailed": "操作失败：{message}",
+  "mcp.slash.promptBadge": "MCP · {server}",
+  "mcp.slash.promptInserted": "已载入 MCP 提示词：{name}",
+  "mcp.slash.promptFailed": "获取 MCP 提示词失败",
+  "mcp.promptDialog.title": "填写 MCP 提示词参数",
+  "mcp.promptDialog.description": "为 {name} 填写所需参数，确认后将载入输入框。",
+  "mcp.promptDialog.required": "必填",
+  "mcp.promptDialog.optional": "可选",
+  "mcp.promptDialog.placeholder": "输入 {name}…",
+  "mcp.promptDialog.cancel": "取消",
+  "mcp.promptDialog.submit": "载入提示词",
+  "mcp.promptDialog.loading": "载入中…",
+} satisfies Dictionary<"mcp">;
+
+declare module "@sokami/desktop-i18n" {
+  interface Messages {
+    mcp: typeof zhCN;
+  }
+}

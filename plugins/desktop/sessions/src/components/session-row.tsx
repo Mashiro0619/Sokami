@@ -11,7 +11,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/comp
 import { Details } from "@sokami/ui-desktop/composed/details";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { cn } from "@sokami/ui-desktop/lib/utils";
-import { CircleAlert, Ellipsis, TriangleAlert } from "lucide-react";
+import { CircleAlert, Columns2, Ellipsis, Pin, TriangleAlert } from "lucide-react";
 import { type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { TITLE_MAX_LENGTH } from "../entries.ts";
 import type { Outcome, ShownError } from "../errors.ts";
@@ -28,6 +28,12 @@ export interface SessionRowProps {
   nested: boolean;
   /** The session is the current place. */
   current: boolean;
+  /** The session is open in the inactive Split View pane. */
+  inSplit?: boolean;
+  pinned?: boolean;
+  archived?: boolean;
+  renameShortcut?: string;
+  deleteShortcut?: string;
   status: RowStatus;
   renaming: boolean;
   connected: boolean;
@@ -35,6 +41,11 @@ export interface SessionRowProps {
   focusRequested: boolean;
   t: Translate;
   onOpen(): void;
+  onOpenInSplit(): void;
+  onTogglePin(): void;
+  onEditTags(): void;
+  onExportMarkdown(): void;
+  onToggleArchive(): void;
   onRename(): void;
   onDelete(): void;
   onSubmitRename(title: string): Promise<Outcome>;
@@ -191,6 +202,15 @@ export function SessionRow(props: SessionRowProps) {
   const entries = menuEntries({
     t,
     connected,
+    pinned: props.pinned === true,
+    archived: props.archived === true,
+    ...(props.renameShortcut !== undefined ? { renameShortcut: props.renameShortcut } : {}),
+    ...(props.deleteShortcut !== undefined ? { deleteShortcut: props.deleteShortcut } : {}),
+    onTogglePin: () => afterClose(props.onTogglePin),
+    onEditTags: () => afterClose(props.onEditTags),
+    onOpenInSplit: () => afterClose(props.onOpenInSplit),
+    onExportMarkdown: () => afterClose(props.onExportMarkdown),
+    onToggleArchive: () => afterClose(props.onToggleArchive),
     onRename: () => afterClose(props.onRename),
     onDelete: () => afterClose(props.onDelete),
   });
@@ -224,7 +244,11 @@ export function SessionRow(props: SessionRowProps) {
           "group/row flex h-8 cursor-default items-center gap-1.5 rounded-lg px-2 text-[13px] outline-none",
           "hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring",
           props.nested && "pl-7",
-          current ? "bg-sidebar-accent text-sidebar-accent-foreground" : "text-sidebar-foreground/75",
+          current
+            ? "bg-sidebar-accent text-sidebar-accent-foreground"
+            : props.inSplit === true
+              ? "bg-sidebar-accent/45 text-sidebar-foreground"
+              : "text-sidebar-foreground/75",
           renaming && "h-auto min-h-8 items-start py-1",
         )}
         onClick={() => {
@@ -246,6 +270,12 @@ export function SessionRow(props: SessionRowProps) {
           />
         ) : (
           <>
+            {props.pinned === true ? (
+              <Pin className="size-3 shrink-0 text-warning" aria-label={t("sessions.row.pinned")} />
+            ) : null}
+            {props.inSplit === true && !current ? (
+              <Columns2 className="size-3 shrink-0 text-muted-foreground" aria-label={t("sessions.row.inSplit")} />
+            ) : null}
             <Tooltip
               open={titleTip}
               onOpenChange={(open) => {

@@ -98,6 +98,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       inject: (): MainInjected => ({
         sources: {
           current: sessions.currentSource,
+          panes: sessions.panesSource,
+          viewMode: sessions.viewModeSource,
+          listState: sessions.listStateSource,
           sessions: sessions.listSource,
           projects: projects.listSource,
           projectsState: projects.stateSource,
@@ -106,6 +109,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           deleteCommand,
           newCommand,
           showTraceIcons,
+          thinkingDisplay,
         },
         formatDuration: (ms) => i18n.formatDuration(ms),
         onPickProject: (projectId) => void ctx.commands.run("sessions.new", { projectId }),
@@ -113,10 +117,19 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         onSubmitRename: actions.submitRename,
         onDelete: (sessionId) => void ctx.commands.run("sessions.delete", { sessionId }),
         onNewSession: openNew,
-        onResubscribe: () => sessions.resubscribe(),
+        onResubscribe: (sessionId) => sessions.resubscribe(sessionId),
         onRetry: (sessionId, turnId) => void actions.retry(sessionId, turnId),
         onFork: (sessionId, turnId) => void actions.fork(sessionId, turnId, "after"),
         onOpenSession: (sessionId) => void ctx.commands.run("sessions.open", { sessionId }),
+        onOpenInSplit: (sessionId) => void ctx.commands.run("sessions.openInSplit", { sessionId }),
+        onCloseSplit: () => sessions.closeSplit(),
+        onFocusPane: (pane) => sessions.focusPane(pane),
+        onExitOverview: () => sessions.setViewMode("chat"),
+        onStopTurn: (sessionId) => {
+          const turnId = sessions.get(sessionId)?.lastTurn?.id;
+          if (turnId === undefined) return;
+          void host.request("turn/interrupt", { sessionId, turnId }).catch(() => {});
+        },
         onCopy: copy,
       }),
     },

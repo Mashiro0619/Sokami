@@ -179,3 +179,49 @@ export function buildSplitRows(hunk: DiffViewHunk): SplitDiffRow[] {
 export function formatHunkHeader(hunk: DiffViewHunk): string {
   return `@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`;
 }
+
+export interface DiffGutterLayout {
+  readonly showOldLine: boolean;
+  readonly showNewLine: boolean;
+  /** Compact pixel width for the old-line gutter column (sized to max line digits). */
+  readonly oldColumnWidth: number;
+  /** Compact pixel width for the new-line gutter column (sized to max line digits). */
+  readonly newColumnWidth: number;
+  /** Pixel width for the unified `+` / `−` sign + inline-comment trigger column. */
+  readonly signColumnWidth: number;
+  /** Pixel width for each split-pane sign column. */
+  readonly splitSignColumnWidth: number;
+}
+
+function lineNumberColumnWidth(maxLine: number): number {
+  const digits = Math.max(2, String(Math.max(1, maxLine)).length);
+  return digits * 7 + 14;
+}
+
+/**
+ * Computes compact, adaptive gutter column visibility and widths across all hunks of a file.
+ * Purely added files hide the empty old-line column; purely deleted files hide the empty new-line column.
+ */
+export function computeDiffGutterLayout(hunks: readonly DiffViewHunk[]): DiffGutterLayout {
+  let maxOldLine = 0;
+  let maxNewLine = 0;
+
+  for (const hunk of hunks) {
+    for (const row of buildUnifiedRows(hunk)) {
+      if (row.oldLine !== null && row.oldLine > maxOldLine) maxOldLine = row.oldLine;
+      if (row.newLine !== null && row.newLine > maxNewLine) maxNewLine = row.newLine;
+    }
+  }
+
+  const showOldLine = maxOldLine > 0;
+  const showNewLine = maxNewLine > 0 || !showOldLine;
+
+  return {
+    showOldLine,
+    showNewLine,
+    oldColumnWidth: lineNumberColumnWidth(maxOldLine),
+    newColumnWidth: lineNumberColumnWidth(maxNewLine),
+    signColumnWidth: 24,
+    splitSignColumnWidth: 22,
+  };
+}

@@ -1,4 +1,4 @@
-// Title bar split button for launching the active project folder in an installed external IDE or Explorer.
+// Main-area header split button for launching the active project folder in an installed external IDE or Explorer.
 
 import { Button } from "@sokami/ui-desktop/components/button";
 import {
@@ -15,9 +15,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/comp
 import { Check, ChevronDown, Code2, FolderOpen, RefreshCw, Settings2, Terminal } from "lucide-react";
 import type { OpenInIdeButtonProps } from "../entries.ts";
 
-/** Visible in the workbench titlebar whenever the active session belongs to a local project. */
+/** Visible in the workbench header whenever the active session belongs to a local project. */
 export function OpenInIdeButton({
-  view,
   t,
   useScope,
   useIdes,
@@ -35,7 +34,7 @@ export function OpenInIdeButton({
   const preferredIde = usePreferredIde() ?? "";
   const customCommand = (useCustomCommand() ?? "").trim();
 
-  if (view !== "workbench" || scope.projectPath === null) return null;
+  if (scope.projectPath === null) return null;
 
   const projectPath = scope.projectPath;
   const resolvedIde =
@@ -63,7 +62,7 @@ export function OpenInIdeButton({
   };
 
   return (
-    <div className="inline-flex h-7 items-center rounded-md border border-border/70 bg-background/70">
+    <div className="inline-flex h-7 items-center rounded-md border border-border/70 bg-background/60 transition-colors hover:border-border hover:bg-background/90">
       <Tooltip>
         <TooltipTrigger render={<span className="inline-flex" />}>
           <Button
@@ -80,7 +79,9 @@ export function OpenInIdeButton({
             <span>{t("panel.ide.open")}</span>
           </Button>
         </TooltipTrigger>
-        <TooltipContent>{primaryLabel}</TooltipContent>
+        <TooltipContent side="bottom" sideOffset={6}>
+          {primaryLabel}
+        </TooltipContent>
       </Tooltip>
 
       <div className="h-3.5 w-px bg-border/80" aria-hidden="true" />

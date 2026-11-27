@@ -18,6 +18,8 @@ export interface SessionsViewState {
    * the focus belongs in the list again when the dialog is gone.
    */
   readonly removing: { readonly id: SessionId; readonly refocus: boolean } | null;
+  /** The session whose tags dialog is open. */
+  readonly editingTagsId: SessionId | null;
   /** One focus the interface still has to carry out, once the element is in the document. */
   readonly pendingFocus: FocusTarget | null;
 }
@@ -30,6 +32,7 @@ export function createSessionsViewStore() {
       focusedSessionId: null,
       renamingId: null,
       removing: null,
+      editingTagsId: null,
       pendingFocus: null,
     }),
     actions: {
@@ -53,6 +56,8 @@ export function createSessionsViewStore() {
       askRemove: (state, id: SessionId) =>
         state.removing?.id === id ? state : { ...state, removing: { id, refocus: state.focusedSessionId === id } },
       closeRemove: (state) => (state.removing === null ? state : { ...state, removing: null }),
+      openEditTags: (state, id: SessionId) => (state.editingTagsId === id ? state : { ...state, editingTagsId: id }),
+      closeEditTags: (state) => (state.editingTagsId === null ? state : { ...state, editingTagsId: null }),
       requestFocus: (state, target: FocusTarget) =>
         state.pendingFocus === target ? state : { ...state, pendingFocus: target },
       consumeFocus: (state) => (state.pendingFocus === null ? state : { ...state, pendingFocus: null }),
@@ -62,6 +67,7 @@ export function createSessionsViewStore() {
           state.focusedSessionId === id ||
           state.renamingId === id ||
           state.removing?.id === id ||
+          state.editingTagsId === id ||
           state.pendingFocus === id;
         if (!touched) return state;
         return {
@@ -69,6 +75,7 @@ export function createSessionsViewStore() {
           focusedSessionId: state.focusedSessionId === id ? null : state.focusedSessionId,
           renamingId: state.renamingId === id ? null : state.renamingId,
           removing: state.removing?.id === id ? null : state.removing,
+          editingTagsId: state.editingTagsId === id ? null : state.editingTagsId,
           pendingFocus: state.pendingFocus === id ? null : state.pendingFocus,
         };
       },

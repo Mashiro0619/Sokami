@@ -4,6 +4,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 import { type BackgroundJobId, newId, type SessionId } from "@sokami/contracts";
+import { attachProcessTreeGuard, type ProcessTreeGuard } from "@sokami/process-tree";
 import {
   type BackgroundJobInfo,
   type BackgroundJobStatus,
@@ -12,7 +13,6 @@ import {
   type ShellPreference,
 } from "./protocol.ts";
 import { resolveShellInvocation } from "./shell-detect.ts";
-import { attachProcessTreeGuard, type ProcessTreeGuard } from "./win32-job.ts";
 
 /** Milliseconds to let inherited stdio pipes flush after the direct child exits (prevents detached-child hangs). */
 const STDIO_EXIT_GRACE_MS = 100;

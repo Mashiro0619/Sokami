@@ -10,6 +10,9 @@ declare module "@sokami/desktop-commands" {
   interface CommandMap {
     "sessions.new": { projectId?: ProjectId | null } | undefined;
     "sessions.open": { sessionId: SessionId };
+    "sessions.openInSplit": { sessionId: SessionId };
+    "sessions.closeSplit": undefined;
+    "sessions.toggleOverview": undefined;
     "sessions.rename": { sessionId?: SessionId } | undefined;
     "sessions.delete": { sessionId?: SessionId } | undefined;
   }
@@ -69,11 +72,11 @@ export function createSessionsCommands(options: SessionsCommandsOptions): Sessio
     open({ sessionId }) {
       if (model.get(sessionId) === undefined) return;
       options.showWorkbench();
-      // Already open: all that is left to do is to take the user to where they type.
-      if (currentSessionId() === sessionId) options.focusComposer();
+      // Already open in chat view: all that is left to do is to take the user to where they type.
+      if (model.viewModeSource.getSnapshot() === "chat" && currentSessionId() === sessionId) options.focusComposer();
       else model.open(sessionId);
     },
-    openEnabled: ({ sessionId }) => model.get(sessionId) !== undefined,
+    openEnabled: (args) => args !== undefined && model.get(args.sessionId) !== undefined,
 
     rename(args) {
       const id = args?.sessionId ?? store.getSnapshot().focusedSessionId;

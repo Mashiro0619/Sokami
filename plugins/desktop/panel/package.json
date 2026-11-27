@@ -25,8 +25,14 @@
     "@sokami/desktop-settings": "workspace:*",
     "@sokami/desktop-shell": "workspace:*",
     "@sokami/desktop-slots": "workspace:*",
+    "@sokami/host-changes": "workspace:*",
+    "@sokami/host-diagnostics": "workspace:*",
+    "@sokami/host-git": "workspace:*",
+    "@sokami/host-mcp": "workspace:*",
     "@sokami/host-projects": "workspace:*",
     "@sokami/host-sessions": "workspace:*",
+    "@sokami/host-skills": "workspace:*",
+    "@sokami/host-subagents": "workspace:*",
     "@types/react": "19.3.0"
   }
 }

@@ -1,0 +1,433 @@
+// Collapsible PR-style file diff card with sticky header, lazy viewport loading, inline comments, and undo/redo.
+
+import type { SessionId } from "@sokami/contracts";
+import type { Translate } from "@sokami/desktop-i18n";
+import type { ChangedFile, FileDiff, TurnChanges, UnstoredReason } from "@sokami/host-changes/protocol";
+import { Badge } from "@sokami/ui-desktop/components/badge";
+import { Button } from "@sokami/ui-desktop/components/button";
+import { Spinner } from "@sokami/ui-desktop/components/spinner";
+import { Textarea } from "@sokami/ui-desktop/components/textarea";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
+import {
+  type DiffLineSelection,
+  type DiffLineTarget,
+  DiffView,
+  type DiffViewMode,
+} from "@sokami/ui-desktop/composed/diff-view";
+import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
+import { cn } from "@sokami/ui-desktop/lib/utils";
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronRight,
+  ExternalLink,
+  FileMinus,
+  FilePen,
+  FilePlus,
+  MessageSquareQuote,
+  Redo2,
+  Trash2,
+  Undo2,
+} from "lucide-react";
+import { memo, useCallback, useEffect, useRef } from "react";
+import type { ReviewFileEntry } from "../review-helpers.ts";
+import { formatLineRangeLabel, type InlineReviewComment } from "../store.ts";
+
+export type DiffLoadState =
+  | { readonly status: "idle" }
+  | { readonly status: "loading" }
+  | { readonly status: "ready"; readonly diff: FileDiff }
+  | { readonly status: "error"; readonly message: string };
+
+export function FileStatusBadge({ status }: { readonly status: ChangedFile["status"] }) {
+  if (status === "added") return <FilePlus className="size-3.5 shrink-0 text-success" aria-hidden="true" />;
+  if (status === "deleted") return <FileMinus className="size-3.5 shrink-0 text-destructive" aria-hidden="true" />;
+  return <FilePen className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />;
+}
+
+function unstoredText(t: Translate, reason: UnstoredReason): string {
+  if (reason === "oversized") return t("changes.review.unavailableOversized");
+  if (reason === "budget") return t("changes.review.unavailableBudget");
+  return t("changes.review.unavailableIncomplete");
+}
+
+export interface ReviewFileCardProps {
+  readonly entry: ReviewFileEntry;
+  readonly diffState: DiffLoadState;
+  readonly viewMode: DiffViewMode;
+  readonly wrap: boolean;
+  readonly collapsed: boolean;
+  readonly actionDisabled: boolean;
+  readonly busyMode: "undo" | "redo" | null;
+  readonly disabledReason: string | null;
+  readonly scrollRoot: HTMLDivElement | null;
+  readonly fileComments: readonly InlineReviewComment[];
+  readonly selectedRange: DiffLineSelection | null;
+  readonly draftComment: DiffLineSelection | null;
+  readonly commentText: string;
+  readonly t: Translate;
+  readonly registerRef: (key: string, node: HTMLElement | null) => void;
+  readonly onToggleCollapse: (key: string) => void;
+  readonly onRequestLoad: (key: string) => void;
+  readonly onRetry: (key: string) => void;
+  readonly onUndoFile: (turn: TurnChanges, path: string) => void;
+  readonly onRedoFile: (turn: TurnChanges, path: string) => void;
+  readonly onOpenInIde: (path: string, line?: number) => void;
+  readonly onSelectRange: (key: string, selection: DiffLineSelection | null) => void;
+  readonly onStartComment: (entry: ReviewFileEntry, selection: DiffLineSelection) => void;
+  readonly onCommentTextChange: (text: string) => void;
+  readonly onCancelComment: () => void;
+  readonly onSubmitComment: () => void;
+  readonly onRemoveComment: (sessionId: SessionId, commentId: string) => void;
+}
+
+export const ReviewFileCard = memo(function ReviewFileCard({
+  entry,
+  diffState,
+  viewMode,
+  wrap,
+  collapsed,
+  actionDisabled,
+  busyMode,
+  disabledReason,
+  scrollRoot,
+  fileComments,
+  selectedRange,
+  draftComment,
+  commentText,
+  t,
+  registerRef,
+  onToggleCollapse,
+  onRequestLoad,
+  onRetry,
+  onUndoFile,
+  onRedoFile,
+  onOpenInIde,
+  onSelectRange,
+  onStartComment,
+  onCommentTextChange,
+  onCancelComment,
+  onSubmitComment,
+  onRemoveComment,
+}: ReviewFileCardProps) {
+  const { turn, file } = entry;
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const showLoadingSpinner = useLasting(diffState.status === "loading");
+
+  const setSectionNode = useCallback(
+    (node: HTMLElement | null) => {
+      sectionRef.current = node;
+      registerRef(entry.key, node);
+    },
+    [entry.key, registerRef],
+  );
+
+  // Lazy-load diffs beyond the initial eager batch once the real scroll root has mounted.
+  useEffect(() => {
+    if (collapsed || diffState.status !== "idle" || scrollRoot === null) return;
+    const node = sectionRef.current;
+    if (node === null) return;
+    if (typeof IntersectionObserver === "undefined") {
+      onRequestLoad(entry.key);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (records) => {
+        if (records.some((record) => record.isIntersecting)) {
+          onRequestLoad(entry.key);
+          observer.disconnect();
+        }
+      },
+      { root: scrollRoot, rootMargin: "600px 0px" },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [collapsed, diffState.status, entry.key, onRequestLoad, scrollRoot]);
+
+  const renderAfterLine = (target: DiffLineTarget) => {
+    const matchingSaved = fileComments.filter((item) => item.side === target.side && item.endLine === target.line);
+    const showComposer =
+      draftComment !== null && draftComment.side === target.side && draftComment.endLine === target.line;
+
+    if (matchingSaved.length === 0 && !showComposer) return null;
+
+    return (
+      <div className="flex flex-col gap-2 px-3 py-2.5 font-sans">
+        {matchingSaved.map((item) => (
+          <div
+            key={item.id}
+            data-slot="inline-review-comment"
+            className="flex items-start gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs shadow-xs"
+          >
+            <MessageSquareQuote className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <div className="min-w-0 flex-1">
+              <div className="mb-1 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                <span className="font-mono font-medium text-foreground">
+                  {formatLineRangeLabel(item.display, item.startLine, item.endLine)}
+                </span>
+                <span>·</span>
+                <span>{item.side === "old" ? t("changes.review.sideOld") : t("changes.review.sideNew")}</span>
+              </div>
+              <p className="whitespace-pre-wrap text-foreground">{item.comment}</p>
+            </div>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={t("changes.review.commentRemove")}
+                    className="shrink-0 text-muted-foreground hover:text-destructive"
+                    onClick={() => onRemoveComment(item.sessionId, item.id)}
+                  />
+                }
+              >
+                <Trash2 className="size-3.5" />
+              </TooltipTrigger>
+              <TooltipContent>{t("changes.review.commentRemove")}</TooltipContent>
+            </Tooltip>
+          </div>
+        ))}
+
+        {showComposer && draftComment !== null ? (
+          <div
+            data-slot="inline-review-composer"
+            className="flex flex-col gap-2 rounded-lg border border-foreground/20 bg-card p-2.5 shadow-sm"
+          >
+            <div className="flex items-center justify-between text-[11.5px] text-muted-foreground">
+              <span className="font-medium text-foreground">
+                {t("changes.review.commentTitle", {
+                  location: formatLineRangeLabel(file.display, draftComment.startLine, draftComment.endLine),
+                })}
+              </span>
+              <span>{draftComment.side === "old" ? t("changes.review.sideOld") : t("changes.review.sideNew")}</span>
+            </div>
+            <Textarea
+              autoFocus
+              rows={2}
+              value={commentText}
+              placeholder={t("changes.review.commentPlaceholder")}
+              className="min-h-14 resize-y text-xs"
+              onChange={(event) => onCommentTextChange(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  onCancelComment();
+                } else if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+                  event.preventDefault();
+                  onSubmitComment();
+                }
+              }}
+            />
+            <div className="flex items-center justify-end gap-1.5">
+              <Button type="button" variant="ghost" size="xs" onClick={onCancelComment}>
+                {t("changes.review.commentCancel")}
+              </Button>
+              <Button
+                type="button"
+                variant="default"
+                size="xs"
+                disabled={commentText.trim() === ""}
+                onClick={onSubmitComment}
+              >
+                {t("changes.review.commentSubmit")}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+
+  return (
+    <section
+      ref={setSectionNode}
+      data-slot="changes-file-section"
+      data-file-path={file.path}
+      data-turn-id={turn.turnId}
+      className="scroll-mt-2.5 rounded-lg border border-border bg-background"
+    >
+      {/* Sticky collapsible file header */}
+      <div
+        data-slot="changes-file-header"
+        className={cn(
+          "sticky top-0 z-10 flex flex-wrap items-center gap-1.5 bg-card px-2.5 py-1.5 text-xs shadow-[0_-4px_0_0_var(--background)]",
+          collapsed ? "rounded-lg" : "rounded-t-lg border-b border-border/70",
+        )}
+      >
+        <button
+          type="button"
+          aria-expanded={!collapsed}
+          aria-label={
+            collapsed
+              ? t("changes.review.expandFile", { path: file.display })
+              : t("changes.review.collapseFile", { path: file.display })
+          }
+          onClick={() => onToggleCollapse(entry.key)}
+          className="flex min-w-36 flex-1 cursor-pointer items-center gap-1.5 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {collapsed ? (
+            <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          ) : (
+            <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          )}
+          <FileStatusBadge status={file.status} />
+          <span
+            className={cn(
+              "min-w-0 truncate font-mono text-[12px] font-medium text-foreground",
+              file.state === "reverted" && "text-muted-foreground line-through",
+            )}
+            title={file.path}
+          >
+            {file.display}
+          </span>
+          {file.stored && file.binary !== true ? (
+            <span className="shrink-0 font-mono text-[11px] tabular-nums">
+              {file.additions !== null && file.additions > 0 ? (
+                <span className="text-success">+{file.additions}</span>
+              ) : null}
+              {file.deletions !== null && file.deletions > 0 ? (
+                <span className="ms-1 text-destructive">−{file.deletions}</span>
+              ) : null}
+            </span>
+          ) : null}
+        </button>
+
+        {fileComments.length > 0 ? (
+          <Badge variant="secondary" className="h-5 gap-1 px-1.5 text-[10.5px] font-normal">
+            <MessageSquareQuote className="size-3" aria-hidden="true" />
+            <span>{fileComments.length}</span>
+          </Badge>
+        ) : null}
+
+        {file.state === "reverted" ? (
+          <Badge variant="secondary" className="h-5 px-1.5 text-[10.5px] font-normal">
+            {t("changes.card.revertedBadge")}
+          </Badge>
+        ) : null}
+
+        <div className="flex shrink-0 items-center gap-1">
+          {file.stored
+            ? (() => {
+                const isApplied = file.state === "applied";
+                const mode: "undo" | "redo" = isApplied ? "undo" : "redo";
+                const isBusy = busyMode === mode;
+                const btn = (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    className="h-6 gap-1 px-2 text-[11.5px]"
+                    disabled={actionDisabled}
+                    focusableWhenDisabled={actionDisabled && disabledReason !== null}
+                    onClick={() => (isApplied ? onUndoFile(turn, file.path) : onRedoFile(turn, file.path))}
+                  >
+                    {isBusy ? (
+                      <Spinner className="size-3" />
+                    ) : isApplied ? (
+                      <Undo2 className="size-3" />
+                    ) : (
+                      <Redo2 className="size-3" />
+                    )}
+                    <span>{isApplied ? t("changes.review.undoFile") : t("changes.review.redoFile")}</span>
+                  </Button>
+                );
+                return actionDisabled && disabledReason !== null ? (
+                  <Tooltip>
+                    <TooltipTrigger render={<span className="inline-flex">{btn}</span>} />
+                    <TooltipContent>{disabledReason}</TooltipContent>
+                  </Tooltip>
+                ) : (
+                  btn
+                );
+              })()
+            : null}
+
+          {file.status !== "deleted" ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    className="size-6 text-muted-foreground hover:text-foreground"
+                    aria-label={t("changes.review.openInIde")}
+                    onClick={() =>
+                      onOpenInIde(file.path, selectedRange?.side === "new" ? selectedRange.startLine : undefined)
+                    }
+                  />
+                }
+              >
+                <ExternalLink className="size-3.5" />
+              </TooltipTrigger>
+              <TooltipContent>{t("changes.review.openInIde")}</TooltipContent>
+            </Tooltip>
+          ) : null}
+        </div>
+      </div>
+
+      {/* Collapsible diff body */}
+      {!collapsed ? (
+        <div className="rounded-b-lg">
+          {diffState.status === "idle" || diffState.status === "loading" ? (
+            <div className="flex h-16 items-center justify-center gap-2 text-xs text-muted-foreground">
+              {showLoadingSpinner ? (
+                <>
+                  <Spinner className="size-3.5" />
+                  <span>{t("changes.review.loadingDiff")}</span>
+                </>
+              ) : null}
+            </div>
+          ) : diffState.status === "error" ? (
+            <div className="flex flex-col items-center justify-center gap-2 px-4 py-6 text-xs text-muted-foreground">
+              <span>{t("changes.review.diffFailed")}</span>
+              <span className="max-w-md truncate font-mono text-[11px]">{diffState.message}</span>
+              <Button type="button" variant="outline" size="xs" onClick={() => onRetry(entry.key)}>
+                {t("changes.review.retry")}
+              </Button>
+            </div>
+          ) : diffState.diff.kind === "binary" ? (
+            <div className="flex flex-col items-center justify-center gap-1 px-4 py-6 text-center text-xs">
+              <span className="font-medium text-foreground">{t("changes.review.binaryTitle")}</span>
+              <span className="text-muted-foreground">{t("changes.review.binaryDescription")}</span>
+            </div>
+          ) : diffState.diff.kind === "unavailable" ? (
+            <div className="flex items-center justify-center gap-2 px-4 py-6 text-xs text-muted-foreground">
+              <AlertTriangle className="size-3.5 shrink-0 text-warning" aria-hidden="true" />
+              <span>{unstoredText(t, diffState.diff.reason)}</span>
+            </div>
+          ) : diffState.diff.hunks.length === 0 ? (
+            <div className="flex items-center justify-center px-4 py-6 text-xs text-muted-foreground">
+              {t("changes.review.noDiffLines")}
+            </div>
+          ) : (
+            <div className="flex flex-col">
+              {diffState.diff.coarse ? (
+                <div className="flex items-center gap-1.5 border-b border-border/70 bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
+                  <AlertTriangle className="size-3.5 shrink-0 text-warning" aria-hidden="true" />
+                  <span>{t("changes.review.coarseNotice")}</span>
+                </div>
+              ) : null}
+
+              <DiffView
+                className="overflow-x-auto overflow-y-hidden rounded-none rounded-b-lg border-0"
+                hunks={diffState.diff.hunks}
+                viewMode={viewMode}
+                wrap={wrap}
+                filePath={file.display}
+                selectedRange={selectedRange}
+                onSelectRange={(selection) => onSelectRange(entry.key, selection)}
+                onAddComment={(selection) => onStartComment(entry, selection)}
+                addCommentLabel={t("changes.review.addComment")}
+                renderAfterLine={renderAfterLine}
+              />
+            </div>
+          )}
+        </div>
+      ) : null}
+    </section>
+  );
+});

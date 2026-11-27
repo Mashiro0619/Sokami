@@ -6,9 +6,9 @@ import { useEffect, useState } from "react";
 import { STARTUP_TEXT_DELAY_MS, type StartupFailure } from "./startup.ts";
 import { t } from "./strings.ts";
 
-/** The 40 pixel strip the window can be dragged by while no plugin draws a title bar. */
+/** The 32 pixel strip the window can be dragged by while no plugin draws a title bar. */
 function DragRegion() {
-  return <div className="fixed inset-x-0 top-0 h-10 [-webkit-app-region:drag]" />;
+  return <div className="fixed inset-x-0 top-0 h-8 [-webkit-app-region:drag]" />;
 }
 
 /** The application name and one status line; both appear only after a short delay, so a fast start shows neither. */

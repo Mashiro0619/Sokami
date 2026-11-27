@@ -1,15 +1,17 @@
-// The command registry without the DOM: registration, running, and the state sources the interface reads.
+// The command registry without the DOM: registration, running, custom keybinding overrides, and state sources.
 
 import { SokamiError } from "@sokami/contracts";
 import type { Source } from "@sokami/store";
 import { isReservedKey, parseKey } from "./keys.ts";
-import type { CommandResult, CommandState } from "./types.ts";
+import type { CommandDescriptor, CommandResult, CommandState, KeybindingOverrides } from "./types.ts";
 
-/** `code` of the errors `register` throws. */
+/** `code` of the errors `register` / `setKeybinding` throws. */
 export const CommandsErrorCode = {
   duplicateId: "commands.duplicate_id",
   invalidKey: "commands.invalid_key",
   reservedKey: "commands.reserved_key",
+  notCustomizable: "commands.not_customizable",
+  settingsNotReady: "commands.settings_not_ready",
 } as const;
 
 /** A command as the registry keeps it: the typed `Command` with its argument type erased. */
@@ -20,6 +22,10 @@ export interface StoredCommand {
   readonly enabled?: ((args: unknown) => boolean) | undefined;
   readonly watch?: readonly Source<unknown>[] | undefined;
   readonly keys?: readonly string[] | undefined;
+  readonly category?: string | undefined;
+  readonly keywords?: string | undefined;
+  readonly requiresArgs?: boolean | undefined;
+  readonly allowCustomKeybinding?: boolean | undefined;
 }
 
 export interface CoreOptions {
@@ -34,8 +40,20 @@ export interface CommandsCore {
   register(plugin: string, command: StoredCommand): () => void;
   run(id: string, args: unknown): Promise<CommandResult>;
   state(id: string, args: unknown): Source<CommandState>;
-  /** The commands bound to a key, in the order they were registered, with whether each can run without arguments. */
+  /** The commands bound to a key (respecting overrides), in the order they were registered. */
   candidates(key: string): { id: string; enabled: boolean }[];
+  /** Applies an updated map of user keybinding overrides and notifies all watchers. */
+  setOverrides(overrides: KeybindingOverrides): void;
+  /** Validates a list of canonical non-reserved keys for `id`; throws `SokamiError` on invalid or reserved keys. */
+  validateKeys(id: string, keys: readonly string[]): readonly string[];
+  /** Returns true when `id` is registered and allows custom keybindings. */
+  canCustomize(id: string): boolean;
+  /** Lists all registered commands with effective keys and availability. */
+  list(): readonly CommandDescriptor[];
+  /** Returns commands whose effective keys include `key`, excluding `excludeId`. */
+  conflictsFor(key: string, excludeId?: string): readonly CommandDescriptor[];
+  /** Subscribes to any registry or keybinding change. */
+  subscribeRegistry(listener: () => void): () => void;
 }
 
 interface Registered {
@@ -61,15 +79,47 @@ function sameState(a: CommandState, b: CommandState): boolean {
   );
 }
 
+/** Validates canonical non-reserved unique keys for a command. */
+export function validateCommandKeys(id: string, keys: readonly string[]): readonly string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const key of keys) {
+    if (parseKey(key) === null || seen.has(key)) {
+      throw new SokamiError(CommandsErrorCode.invalidKey, `command "${id}": invalid key "${key}"`, {
+        details: { id, key },
+      });
+    }
+    if (isReservedKey(key)) {
+      throw new SokamiError(CommandsErrorCode.reservedKey, `command "${id}": reserved key "${key}"`, {
+        details: { id, key },
+      });
+    }
+    seen.add(key);
+    out.push(key);
+  }
+  return out;
+}
+
 /** Creates an empty registry. */
 export function createCore(options: CoreOptions): CommandsCore {
   // A Map keeps insertion order: the order of registration.
   const commands = new Map<string, Registered>();
-  /** Called with the id of a command that was registered or undone. */
+  /** Called with the id of a command that changed (`"*"` notifies all). */
   const watchers = new Set<(id: string) => void>();
+  const registryListeners = new Set<() => void>();
+  let overrides: KeybindingOverrides = {};
 
   const changed = (id: string): void => {
     for (const watcher of [...watchers]) watcher(id);
+    for (const listener of [...registryListeners]) listener();
+  };
+
+  /** Effective keys for `command`, applying valid user overrides when present. */
+  const effectiveKeys = (command: StoredCommand): readonly string[] => {
+    if (Object.hasOwn(overrides, command.id)) {
+      return overrides[command.id] ?? NO_KEYS;
+    }
+    return command.keys ?? NO_KEYS;
   };
 
   /** `enabled(args)`; a condition that throws counts as not enabled and is logged. */
@@ -91,7 +141,38 @@ export function createCore(options: CoreOptions): CommandsCore {
       registered: true,
       enabled: check(command, args) === true,
       title: options.t(command.title),
-      keys: command.keys ?? NO_KEYS,
+      keys: effectiveKeys(command),
+    };
+  };
+
+  /** Silent zero-arg availability probe for `list()`: required-arg commands safely return `false` without logging errors. */
+  const checkZeroArgSilent = (command: StoredCommand): { enabled: boolean; requiresArgs: boolean } => {
+    if (command.requiresArgs === true) return { enabled: false, requiresArgs: true };
+    if (command.enabled === undefined) return { enabled: true, requiresArgs: false };
+    try {
+      return { enabled: command.enabled(undefined), requiresArgs: false };
+    } catch {
+      return { enabled: false, requiresArgs: true };
+    }
+  };
+
+  const toDescriptor = ({ command, plugin }: Registered): CommandDescriptor => {
+    const defaultKeys = command.keys ?? NO_KEYS;
+    const keys = effectiveKeys(command);
+    const probe = checkZeroArgSilent(command);
+    const requiresArgs = command.requiresArgs === true || probe.requiresArgs;
+    return {
+      id: command.id,
+      plugin,
+      title: options.t(command.title),
+      category: command.category ?? plugin,
+      keywords: command.keywords ?? "",
+      defaultKeys,
+      keys,
+      customized: Object.hasOwn(overrides, command.id),
+      requiresArgs,
+      allowCustomKeybinding: requiresArgs ? false : (command.allowCustomKeybinding ?? true),
+      enabled: probe.enabled,
     };
   };
 
@@ -103,20 +184,7 @@ export function createCore(options: CoreOptions): CommandsCore {
           details: { id: command.id, registeredBy: existing.plugin, plugin },
         });
       }
-      const seen = new Set<string>();
-      for (const key of command.keys ?? []) {
-        if (parseKey(key) === null || seen.has(key)) {
-          throw new SokamiError(CommandsErrorCode.invalidKey, `command "${command.id}": invalid key "${key}"`, {
-            details: { id: command.id, key },
-          });
-        }
-        if (isReservedKey(key)) {
-          throw new SokamiError(CommandsErrorCode.reservedKey, `command "${command.id}": reserved key "${key}"`, {
-            details: { id: command.id, key },
-          });
-        }
-        seen.add(key);
-      }
+      validateCommandKeys(command.id, command.keys ?? []);
       const registered: Registered = { command, plugin };
       commands.set(command.id, registered);
       changed(command.id);
@@ -172,7 +240,7 @@ export function createCore(options: CoreOptions): CommandsCore {
       };
       const connect = (): (() => void) => {
         const onRegistry = (changedId: string): void => {
-          if (changedId !== id) return;
+          if (changedId !== "*" && changedId !== id) return;
           rewatch();
           update();
         };
@@ -208,11 +276,58 @@ export function createCore(options: CoreOptions): CommandsCore {
     candidates(key) {
       const found: { id: string; enabled: boolean }[] = [];
       for (const { command } of commands.values()) {
-        if (command.keys?.includes(key) === true) {
+        if (effectiveKeys(command).includes(key)) {
           found.push({ id: command.id, enabled: check(command, undefined) === true });
         }
       }
       return found;
+    },
+
+    setOverrides(nextOverrides) {
+      const sanitized: Record<string, readonly string[]> = {};
+      for (const [id, keys] of Object.entries(nextOverrides)) {
+        const valid: string[] = [];
+        const seen = new Set<string>();
+        for (const key of keys) {
+          if (parseKey(key) !== null && !isReservedKey(key) && !seen.has(key)) {
+            seen.add(key);
+            valid.push(key);
+          }
+        }
+        sanitized[id] = Object.freeze(valid);
+      }
+      overrides = Object.freeze(sanitized);
+      changed("*");
+    },
+
+    validateKeys: validateCommandKeys,
+
+    canCustomize(id) {
+      const registered = commands.get(id);
+      if (registered === undefined) return false;
+      return toDescriptor(registered).allowCustomKeybinding;
+    },
+
+    list() {
+      return [...commands.values()].map(toDescriptor);
+    },
+
+    conflictsFor(key, excludeId) {
+      const conflicts: CommandDescriptor[] = [];
+      for (const registered of commands.values()) {
+        if (registered.command.id === excludeId) continue;
+        if (effectiveKeys(registered.command).includes(key)) {
+          conflicts.push(toDescriptor(registered));
+        }
+      }
+      return conflicts;
+    },
+
+    subscribeRegistry(listener) {
+      registryListeners.add(listener);
+      return () => {
+        registryListeners.delete(listener);
+      };
     },
   };
 }

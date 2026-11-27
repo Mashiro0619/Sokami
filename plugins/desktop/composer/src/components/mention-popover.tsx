@@ -1,17 +1,22 @@
 // `@` fuzzy mention popover (`@file`, `@dir` with Tab drill-down, and `@session`) floating above the composer textarea.
 
 import type { Translate } from "@sokami/desktop-i18n";
-import type { FileReferenceEntry, SessionReferenceEntry } from "@sokami/host-references/protocol";
+import type {
+  ExternalReferenceEntry,
+  FileReferenceEntry,
+  SessionReferenceEntry,
+} from "@sokami/host-references/protocol";
 import { Kbd } from "@sokami/ui-desktop/components/kbd";
 import { Separator } from "@sokami/ui-desktop/components/separator";
 import { cn } from "@sokami/ui-desktop/lib/utils";
-import { FileCode, Folder, MessageSquare } from "lucide-react";
+import { FileCode, Folder, MessageSquare, Plug } from "lucide-react";
 import { useEffect, useRef } from "react";
 
 export type MentionCandidate =
   | { kind: "file"; entry: FileReferenceEntry }
   | { kind: "dir"; entry: FileReferenceEntry }
-  | { kind: "session"; entry: SessionReferenceEntry };
+  | { kind: "session"; entry: SessionReferenceEntry }
+  | { kind: "external"; entry: ExternalReferenceEntry };
 
 export interface MentionPopoverProps {
   readonly candidates: readonly MentionCandidate[];
@@ -64,7 +69,12 @@ export function MentionPopover({
         <div className="flex flex-col gap-0.5">
           {candidates.map((item, idx) => {
             const active = idx === activeIndex;
-            const key = item.kind === "session" ? `ses:${item.entry.id}` : `${item.kind}:${item.entry.path}`;
+            const key =
+              item.kind === "session"
+                ? `ses:${item.entry.id}`
+                : item.kind === "external"
+                  ? `ext:${item.entry.token}`
+                  : `${item.kind}:${item.entry.path}`;
             return (
               <div
                 key={key}
@@ -92,6 +102,8 @@ export function MentionPopover({
                     <Folder className="size-3.5 shrink-0 text-warning" />
                   ) : item.kind === "file" ? (
                     <FileCode className="size-3.5 shrink-0 text-muted-foreground" />
+                  ) : item.kind === "external" ? (
+                    <Plug className="size-3.5 shrink-0 text-primary" />
                   ) : (
                     <MessageSquare className="size-3.5 shrink-0 text-link" />
                   )}
@@ -101,6 +113,13 @@ export function MentionPopover({
                         {item.entry.title || t("composer.mention.untitledSession")}
                       </span>
                       <span className="shrink-0 text-xs text-muted-foreground">{t("composer.mention.sessionTag")}</span>
+                    </>
+                  ) : item.kind === "external" ? (
+                    <>
+                      <span className="min-w-0 flex-1 truncate font-mono text-xs">{item.entry.label}</span>
+                      {item.entry.badge !== undefined && (
+                        <span className="shrink-0 text-xs text-muted-foreground">{item.entry.badge}</span>
+                      )}
                     </>
                   ) : (
                     <span className="min-w-0 flex-1 truncate font-mono text-xs">

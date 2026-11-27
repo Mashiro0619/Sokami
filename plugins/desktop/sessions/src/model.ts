@@ -1,5 +1,5 @@
-// The client model of sessions: the list, the current place, and the content of the current session folded
-// from notifications. No React, no Cordis.
+// The client model of sessions: list, dual-pane split view, overview mode, and ref-counted concurrent
+// subscriptions folded from Host notifications. No React, no Cordis.
 
 import type {
   ItemId,
@@ -14,9 +14,20 @@ import type {
 import type { ForkCut, Item, SessionContent, SessionSummary } from "@sokami/host-sessions/protocol";
 import { businessCode, CONNECTION_CLOSED, toRpcError } from "@sokami/rpc";
 import { createStore, type Source, type Store } from "@sokami/store";
-import type { CurrentState, ListState, SessionView, Target, TurnView } from "./types.ts";
+import type {
+  CurrentState,
+  ListState,
+  PaneId,
+  PaneState,
+  PanesState,
+  SessionMetaPatch,
+  SessionView,
+  Target,
+  TurnView,
+  WorkbenchViewMode,
+} from "./types.ts";
 
-/** How many sessions' content is kept in memory, the current one included. */
+/** How many sessions' content is kept in memory, currently subscribed ones included. */
 export const VIEW_CACHE_SIZE = 8;
 
 export interface SessionsModelOptions {
@@ -45,6 +56,8 @@ export interface SessionsModel {
   readonly listSource: Source<readonly SessionSummary[]>;
   readonly listStateSource: Source<ListState>;
   readonly currentSource: Source<CurrentState>;
+  readonly panesSource: Source<PanesState>;
+  readonly viewModeSource: Source<WorkbenchViewMode>;
   /** One item of one session; the same source for the same pair. */
   itemSource(sessionId: SessionId, id: ItemId): Source<Item | undefined>;
   list(): readonly SessionSummary[];
@@ -56,21 +69,25 @@ export interface SessionsModel {
   reload(): Promise<void>;
   open(sessionId: SessionId): void;
   openNew(projectId: ProjectId | null): void;
-  resubscribe(): void;
+  openInSplit(sessionId: SessionId): void;
+  closeSplit(): void;
+  focusPane(pane: PaneId): void;
+  setViewMode(mode: WorkbenchViewMode): void;
+  isSessionVisible(sessionId: SessionId): boolean;
+  resubscribe(sessionId?: SessionId): void;
   rename(id: SessionId, title: string): Promise<void>;
   remove(id: SessionId): Promise<void>;
+  updateMeta(id: SessionId, patch: SessionMetaPatch): Promise<void>;
+  exportMarkdown(id: SessionId, includeToolOutputs?: boolean): Promise<{ markdown: string; suggestedFilename: string }>;
   /** Resolves with the id of the new session, which is in the list by then. The place does not change. */
   fork(id: SessionId, turnId: TurnId, cut: ForkCut): Promise<SessionId>;
   /** The connection is up, for the first time or again: reads the list and subscribes anew. */
   connected(): Promise<void>;
   /** The settings arrived or failed: the last opened session may be restorable now. */
   settingsChanged(): void;
-  /**
-   * The project list changed: the sessions of a project that left it leave the project, and a "new session"
-   * place of a project that is gone loses its project.
-   */
+  /** The project list changed. */
   projectsChanged(): void;
-  /** Ends the subscription of the current session, when the plugin unloads. */
+  /** Ends every live subscription when the plugin unloads. */
   dispose(): void;
   applySessionUpdated(payload: PayloadOf<"session/updated">): void;
   applySessionRemoved(payload: PayloadOf<"session/removed">): void;
@@ -81,6 +98,12 @@ export interface SessionsModel {
   applyTurnCompleted(payload: PayloadOf<"turn/completed">): void;
   applyCompactionUpdated(payload: PayloadOf<"session/compactionUpdated">): void;
   applyMarkersUpdated(payload: PayloadOf<"session/markersUpdated">): void;
+}
+
+function sameTags(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  const left = a ?? [];
+  const right = b ?? [];
+  return left.length === right.length && left.every((tag, idx) => tag === right[idx]);
 }
 
 function sameSummary(a: SessionSummary, b: SessionSummary): boolean {
@@ -98,7 +121,18 @@ function sameSummary(a: SessionSummary, b: SessionSummary): boolean {
     a.lastActivityAt === b.lastActivityAt &&
     a.lastTurn?.id === b.lastTurn?.id &&
     a.lastTurn?.status === b.lastTurn?.status &&
-    a.lastTurn?.interruptReason === b.lastTurn?.interruptReason
+    a.lastTurn?.interruptReason === b.lastTurn?.interruptReason &&
+    a.parentSessionId === b.parentSessionId &&
+    a.kind === b.kind &&
+    a.agentRole === b.agentRole &&
+    a.delegationDepth === b.delegationDepth &&
+    a.worktree?.id === b.worktree?.id &&
+    a.worktree?.path === b.worktree?.path &&
+    a.worktree?.branch === b.worktree?.branch &&
+    a.worktree?.baseBranch === b.worktree?.baseBranch &&
+    a.archivedAt === b.archivedAt &&
+    a.pinned === b.pinned &&
+    sameTags(a.tags, b.tags)
   );
 }
 
@@ -112,6 +146,10 @@ function sameTarget(a: Target | null, b: Target): boolean {
   return a.kind === "session"
     ? b.kind === "session" && a.sessionId === b.sessionId
     : b.kind === "new" && a.projectId === b.projectId;
+}
+
+function sessionIdOf(target: Target | null): SessionId | undefined {
+  return target?.kind === "session" ? target.sessionId : undefined;
 }
 
 /** The turns of a subscription response as the view holds them. */
@@ -162,34 +200,37 @@ export function foldDelta(item: Item, delta: PayloadOf<"item/delta">["delta"]): 
   return { ...rest, blocks };
 }
 
+interface LiveSubscription {
+  refs: number;
+  generation: number;
+  live: boolean;
+}
+
 /** Creates an empty model: the list is loading and nothing is open. */
 export function createSessionsModel(options: SessionsModelOptions): SessionsModel {
   const { request, projects, settings, logWarn } = options;
   const list = createStore<readonly SessionSummary[]>([]);
   const listState = createStore<ListState>({ status: "loading", error: null, unread: [] });
   const currentStore = createStore<CurrentState>({ current: null, view: null }, { notify: "microtask" });
+  const panesStore = createStore<PanesState>(
+    { primary: { target: null, view: null }, secondary: null, activePane: "primary" },
+    { notify: "microtask" },
+  );
+  const viewModeStore = createStore<WorkbenchViewMode>("chat");
+
   /** The items of the sessions whose content is held, by session: item ids are unique within one session only. */
   const items = new Map<SessionId, Map<ItemId, Store<Item | undefined>>>();
   /** The content of the sessions opened in this run, least recently opened first. */
   const views = new Map<SessionId, SessionView>();
-  /** Counts list reads: only the result of the latest one is used. */
+  /** Ref-counted live Host subscriptions so dual-pane Split View streams multiple sessions concurrently. */
+  const liveSubs = new Map<SessionId, LiveSubscription>();
+
   let reads = 0;
-  /** Counts subscriptions: a response of an earlier one is dropped. */
-  let subscriptions = 0;
-  /** The current session's subscription has answered: content notifications apply from then on. */
-  let live = false;
+  let subSeq = 0;
   let restored = false;
-  /** What `view.sessions.lastOpened` holds as far as this model knows; `undefined` before the restore. */
   let savedLastOpened: SessionId | null | undefined;
-  /** The summaries the Host sent for the sessions that `resolve` keeps under a project it has removed. */
   const held = new Map<SessionId, SessionSummary>();
 
-  /**
-   * The summary as this client holds it. The Host resolves a session's project against its register; here it
-   * is resolved against the mirror of that register. A removal reaches the two in separate notifications, the
-   * session's first: while the mirror still lists the project, the session stays in it, so the session and
-   * its project leave the tree in one render.
-   */
   const resolve = (sent: SessionSummary): SessionSummary => {
     const removed = sent.removedProject;
     if (removed === null || !projects.registered(removed.id)) {
@@ -227,18 +268,44 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
     patchListState({ unread: unread ? [...current, id] : current.filter((other) => other !== id) });
   };
 
-  const currentSessionId = (): SessionId | undefined => {
-    const { current } = currentStore.getSnapshot();
-    return current?.kind === "session" ? current.sessionId : undefined;
+  const viewForTarget = (target: Target | null): SessionView | null => {
+    const sid = sessionIdOf(target);
+    return sid === undefined ? null : (views.get(sid) ?? null);
   };
 
-  /** Replaces the view of the current session, in the cache and in the snapshot. */
+  const syncStores = (nextPanes: PanesState): void => {
+    const primary: PaneState = { target: nextPanes.primary.target, view: viewForTarget(nextPanes.primary.target) };
+    const secondary: PaneState | null =
+      nextPanes.secondary === null
+        ? null
+        : { target: nextPanes.secondary.target, view: viewForTarget(nextPanes.secondary.target) };
+    const activePane: PaneId = secondary === null ? "primary" : nextPanes.activePane;
+    const resolvedPanes: PanesState = { primary, secondary, activePane };
+    panesStore.set(resolvedPanes);
+    const active = activePane === "secondary" && secondary !== null ? secondary : primary;
+    currentStore.set({ current: active.target, view: active.view });
+  };
+
+  const activeSessionId = (): SessionId | undefined => sessionIdOf(currentStore.getSnapshot().current);
+
+  const isSessionVisible = (sessionId: SessionId): boolean => {
+    if (viewModeStore.getSnapshot() !== "chat") return false;
+    const panes = panesStore.getSnapshot();
+    return (
+      sessionIdOf(panes.primary.target) === sessionId || sessionIdOf(panes.secondary?.target ?? null) === sessionId
+    );
+  };
+
   const setView = (view: SessionView): void => {
     views.set(view.sessionId, view);
-    if (currentSessionId() === view.sessionId) currentStore.update((state) => ({ ...state, view }));
+    const panes = panesStore.getSnapshot();
+    const touchesPrimary = sessionIdOf(panes.primary.target) === view.sessionId;
+    const touchesSecondary = sessionIdOf(panes.secondary?.target ?? null) === view.sessionId;
+    if (touchesPrimary || touchesSecondary) {
+      syncStores(panes);
+    }
   };
 
-  /** Lets go of a session's content: its view and its items, which read as gone to whoever still holds them. */
   const dropView = (id: SessionId): void => {
     views.delete(id);
     const stores = items.get(id);
@@ -253,48 +320,44 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
     savedLastOpened = value;
     settings.saveLastOpened(value).catch((error: unknown) => {
       const code = businessCode(error);
-      // Not connected: the next change writes again.
       if (code === CONNECTION_CLOSED) return;
       logWarn("last opened session not saved", { code: code ?? String(error) });
     });
   };
 
-  function unsubscribe(sessionId: SessionId): void {
+  function sendUnsubscribe(sessionId: SessionId): void {
     request("session/unsubscribe", { sessionId }).catch((error: unknown) => {
-      // The subscription went with the connection.
       if (businessCode(error) === CONNECTION_CLOSED) return;
       logWarn("session unsubscribe failed", { sessionId, error });
     });
   }
 
-  /** Leaves the current session, if there is one: its content stays in the cache. */
-  function leave(): void {
-    const sessionId = currentSessionId();
-    if (sessionId === undefined) return;
-    subscriptions += 1;
-    live = false;
-    // Sent whether or not the subscription has answered: requests are handled in the order they were sent.
-    unsubscribe(sessionId);
+  function evictOldViews(): void {
+    for (const oldest of [...views.keys()]) {
+      if (views.size <= VIEW_CACHE_SIZE) break;
+      if (liveSubs.has(oldest)) continue;
+      dropView(oldest);
+    }
   }
 
-  function subscribe(sessionId: SessionId): void {
-    subscriptions += 1;
-    const subscription = subscriptions;
-    live = false;
+  function runSubscribeRequest(sessionId: SessionId, entry: LiveSubscription): void {
+    const generation = ++subSeq;
+    entry.generation = generation;
+    entry.live = false;
+
     const cached = views.get(sessionId);
-    // Opened most recently: it moves to the end of the cache.
     views.delete(sessionId);
     const shown: SessionView =
       cached === undefined || cached.status !== "ready"
         ? { sessionId, status: "loading", error: null, seq: 0, turns: [], forkedFrom: null }
         : cached;
     views.set(sessionId, shown);
-    for (const oldest of [...views.keys()].slice(0, Math.max(0, views.size - VIEW_CACHE_SIZE))) dropView(oldest);
-    currentStore.update((state) => ({ ...state, view: shown }));
+    evictOldViews();
+    syncStores(panesStore.getSnapshot());
+
     request("session/subscribe", { sessionId }).then(
       (content) => {
-        // The place was changed since: the unsubscribe sent then comes after this on the connection.
-        if (subscription !== subscriptions) return;
+        if (liveSubs.get(sessionId) !== entry || entry.generation !== generation) return;
         const before = views.get(sessionId);
         const turns = toTurnViews(content);
         const kept = new Set<ItemId>();
@@ -312,7 +375,7 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
             stores?.delete(itemId);
           }
         }
-        live = true;
+        entry.live = true;
         setView({
           sessionId,
           status: "ready",
@@ -325,9 +388,8 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
         });
       },
       (thrown: unknown) => {
-        if (subscription !== subscriptions) return;
+        if (liveSubs.get(sessionId) !== entry || entry.generation !== generation) return;
         const error = toRpcError(thrown);
-        // The connection ended: the next handshake subscribes again, and what is shown stays.
         if (businessCode(error) === CONNECTION_CLOSED) return;
         const before = views.get(sessionId);
         setView({
@@ -344,46 +406,151 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
     );
   }
 
-  function setCurrent(target: Target, save: boolean): void {
-    // The view of a session follows at once, in subscribe().
-    currentStore.set({ current: target, view: null });
-    if (save && restored) saveCurrent(target);
+  function acquireSub(sessionId: SessionId): void {
+    const existing = liveSubs.get(sessionId);
+    if (existing !== undefined) {
+      existing.refs += 1;
+      syncStores(panesStore.getSnapshot());
+      return;
+    }
+    const entry: LiveSubscription = { refs: 1, generation: 0, live: false };
+    liveSubs.set(sessionId, entry);
+    runSubscribeRequest(sessionId, entry);
+  }
+
+  function releaseSub(sessionId: SessionId): void {
+    const existing = liveSubs.get(sessionId);
+    if (existing === undefined) return;
+    existing.refs -= 1;
+    if (existing.refs > 0) return;
+    liveSubs.delete(sessionId);
+    existing.live = false;
+    sendUnsubscribe(sessionId);
+  }
+
+  function setPaneTarget(pane: PaneId, target: Target, save: boolean): void {
+    const prevPanes = panesStore.getSnapshot();
+    const prevTarget = pane === "primary" ? prevPanes.primary.target : (prevPanes.secondary?.target ?? null);
+    if (sameTarget(prevTarget, target)) {
+      const sid = sessionIdOf(target);
+      if (sid !== undefined) setUnread(sid, false);
+      if (prevPanes.activePane !== pane && (pane === "primary" || prevPanes.secondary !== null)) {
+        syncStores({ ...prevPanes, activePane: pane });
+      }
+      return;
+    }
+    const prevSid = sessionIdOf(prevTarget);
+    const nextSid = sessionIdOf(target);
+
+    if (prevSid !== undefined) releaseSub(prevSid);
+
+    const nextPanes: PanesState =
+      pane === "primary"
+        ? { ...prevPanes, primary: { target, view: null }, activePane: "primary" }
+        : { ...prevPanes, secondary: { target, view: null }, activePane: "secondary" };
+    syncStores(nextPanes);
+
+    if (nextSid !== undefined) {
+      setUnread(nextSid, false);
+      acquireSub(nextSid);
+    }
+    if (save && restored && pane === "primary") saveCurrent(target);
   }
 
   function open(sessionId: SessionId): void {
-    const target: Target = { kind: "session", sessionId };
-    if (sameTarget(currentStore.getSnapshot().current, target)) return;
-    leave();
-    setCurrent(target, true);
-    setUnread(sessionId, false);
-    subscribe(sessionId);
+    viewModeStore.set("chat");
+    const panes = panesStore.getSnapshot();
+    // If session is already visible in either pane, just focus that pane instead of duplicating it!
+    if (sessionIdOf(panes.primary.target) === sessionId) {
+      setUnread(sessionId, false);
+      if (panes.activePane !== "primary") syncStores({ ...panes, activePane: "primary" });
+      return;
+    }
+    if (sessionIdOf(panes.secondary?.target ?? null) === sessionId) {
+      setUnread(sessionId, false);
+      if (panes.activePane !== "secondary") syncStores({ ...panes, activePane: "secondary" });
+      return;
+    }
+    setPaneTarget(panes.activePane, { kind: "session", sessionId }, true);
   }
 
   function openNew(projectId: ProjectId | null, save = true): void {
+    viewModeStore.set("chat");
+    const panes = panesStore.getSnapshot();
     const target: Target = { kind: "new", projectId };
-    if (sameTarget(currentStore.getSnapshot().current, target)) return;
-    leave();
-    setCurrent(target, save);
+    // Never mount the exact same "new" target in both panes simultaneously (avoids colliding composer drafts).
+    if (sameTarget(panes.primary.target, target)) {
+      if (panes.activePane !== "primary") syncStores({ ...panes, activePane: "primary" });
+      return;
+    }
+    if (panes.secondary !== null && sameTarget(panes.secondary.target, target)) {
+      if (panes.activePane !== "secondary") syncStores({ ...panes, activePane: "secondary" });
+      return;
+    }
+    setPaneTarget(panes.activePane, target, save);
   }
 
-  /** Forgets a session that no longer exists; the current place moves to "new session" in its project. */
+  function openInSplit(sessionId: SessionId): void {
+    viewModeStore.set("chat");
+    const panes = panesStore.getSnapshot();
+    if (sessionIdOf(panes.primary.target) === sessionId) {
+      setUnread(sessionId, false);
+      syncStores({ ...panes, activePane: "primary" });
+      return;
+    }
+    setPaneTarget("secondary", { kind: "session", sessionId }, false);
+  }
+
+  function closeSplit(): void {
+    const panes = panesStore.getSnapshot();
+    if (panes.secondary === null) return;
+    const secSid = sessionIdOf(panes.secondary.target);
+    if (secSid !== undefined) releaseSub(secSid);
+    syncStores({ primary: panes.primary, secondary: null, activePane: "primary" });
+  }
+
+  function focusPane(pane: PaneId): void {
+    const panes = panesStore.getSnapshot();
+    if (pane === "secondary" && panes.secondary === null) return;
+    if (panes.activePane === pane) return;
+    syncStores({ ...panes, activePane: pane });
+  }
+
   function forget(id: SessionId): void {
     const summary = list.getSnapshot().find((item) => item.id === id);
     if (summary !== undefined) list.update((current) => current.filter((item) => item.id !== id));
     held.delete(id);
     setUnread(id, false);
-    if (currentSessionId() === id) {
-      // No unsubscribe: the Host dropped the subscriptions with the session.
-      subscriptions += 1;
-      live = false;
-      dropView(id);
-      setCurrent({ kind: "new", projectId: summary?.projectId ?? null }, true);
-      return;
-    }
+    // Host dropped subscriptions with the session; remove local entry without sending unsubscribe.
+    liveSubs.delete(id);
     dropView(id);
+
+    const panes = panesStore.getSnapshot();
+    let primary = panes.primary;
+    let secondary = panes.secondary;
+    let activePane = panes.activePane;
+    let changed = false;
+
+    if (sessionIdOf(secondary?.target ?? null) === id) {
+      secondary = null;
+      activePane = "primary";
+      changed = true;
+    }
+    if (sessionIdOf(primary.target) === id) {
+      const fallback: Target = { kind: "new", projectId: summary?.projectId ?? null };
+      primary = { target: fallback, view: null };
+      if (secondary !== null && sameTarget(secondary.target, fallback)) {
+        secondary = null;
+        activePane = "primary";
+      }
+      if (restored) saveCurrent(fallback);
+      changed = true;
+    }
+    if (changed) {
+      syncStores({ primary, secondary, activePane });
+    }
   }
 
-  /** Puts a summary the Host sent into the list. */
   const upsert = (sent: SessionSummary): void => {
     const summary = resolve(sent);
     list.update((current) => {
@@ -414,7 +581,6 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
     });
   };
 
-  /** Opens what was open last time, once the settings and the list are both there. */
   function restore(): void {
     if (restored) return;
     const status = listState.getSnapshot().status;
@@ -422,8 +588,6 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
     restored = true;
     const saved = settings.lastOpened();
     if (status === "error" || saved === undefined) {
-      // The list or the record could not be read. The record stays as it is: the next start can still go
-      // back to that session.
       savedLastOpened = null;
       openNew(null, false);
       return;
@@ -441,11 +605,9 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
     try {
       ({ sessions } = await request("session/list", {}));
     } catch (thrown) {
-      // An earlier read that arrives late is dropped, failed or not.
       if (read !== reads) return;
       const error = toRpcError(thrown);
       const code = businessCode(error);
-      // The connection ended: the next handshake reads again.
       if (code === CONNECTION_CLOSED) return;
       if (listState.getSnapshot().status === "ready") {
         logWarn("session list reload failed", { code: code ?? error.message });
@@ -461,14 +623,13 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
     restore();
   }
 
-  /** The view a content notification applies to: that of the current session, once its subscription answered. */
   function liveView(sessionId: SessionId): SessionView | undefined {
-    if (!live || currentSessionId() !== sessionId) return undefined;
+    const sub = liveSubs.get(sessionId);
+    if (sub === undefined || !sub.live) return undefined;
     const view = views.get(sessionId);
     return view?.status === "ready" ? view : undefined;
   }
 
-  /** Replaces one turn of the view; the other turns keep their objects. */
   function withTurn(view: SessionView, turnId: string, change: (turn: TurnView) => TurnView): readonly TurnView[] {
     return view.turns.map((turn) => (turn.id === turnId ? change(turn) : turn));
   }
@@ -477,6 +638,8 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
     listSource: list,
     listStateSource: listState,
     currentSource: currentStore,
+    panesSource: panesStore,
+    viewModeSource: viewModeStore,
     itemSource: itemStore,
     list: () => list.getSnapshot(),
     listByProject: (projectId) => list.getSnapshot().filter((summary) => summary.projectId === projectId),
@@ -485,7 +648,6 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
     getItem: (sessionId, id) => items.get(sessionId)?.get(id)?.getSnapshot(),
     reload,
 
-    // Going somewhere before the restore is the user's choice: it stands, and the restore is not done any more.
     open(sessionId) {
       restored = true;
       open(sessionId);
@@ -494,10 +656,37 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
       restored = true;
       openNew(projectId);
     },
+    openInSplit(sessionId) {
+      restored = true;
+      openInSplit(sessionId);
+    },
+    closeSplit,
+    focusPane,
+    setViewMode(mode) {
+      viewModeStore.set(mode);
+      if (mode === "chat") {
+        const panes = panesStore.getSnapshot();
+        const primarySid = sessionIdOf(panes.primary.target);
+        const secondarySid = sessionIdOf(panes.secondary?.target ?? null);
+        if (primarySid !== undefined) setUnread(primarySid, false);
+        if (secondarySid !== undefined) setUnread(secondarySid, false);
+      }
+    },
+    isSessionVisible,
 
-    resubscribe() {
-      const sessionId = currentSessionId();
-      if (sessionId !== undefined) subscribe(sessionId);
+    resubscribe(sessionId) {
+      const targetId = sessionId ?? activeSessionId();
+      if (targetId === undefined) return;
+      const panes = panesStore.getSnapshot();
+      const mounted =
+        sessionIdOf(panes.primary.target) === targetId || sessionIdOf(panes.secondary?.target ?? null) === targetId;
+      if (!mounted) return;
+      const entry = liveSubs.get(targetId);
+      if (entry !== undefined) {
+        runSubscribeRequest(targetId, entry);
+      } else {
+        acquireSub(targetId);
+      }
     },
 
     async rename(id, title) {
@@ -509,6 +698,23 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
       forget(id);
     },
 
+    async updateMeta(id, patch) {
+      const { session } = await request("session/updateMeta", {
+        sessionId: id,
+        ...(patch.archived !== undefined ? { archived: patch.archived } : {}),
+        ...(patch.pinned !== undefined ? { pinned: patch.pinned } : {}),
+        ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
+      });
+      upsert(session);
+    },
+
+    async exportMarkdown(id, includeToolOutputs) {
+      return await request("session/exportMarkdown", {
+        sessionId: id,
+        ...(includeToolOutputs !== undefined ? { includeToolOutputs } : {}),
+      });
+    },
+
     async fork(id, turnId, cut) {
       const { session } = await request("session/fork", { sessionId: id, turnId, cut });
       upsert(session);
@@ -517,31 +723,53 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
 
     async connected() {
       const reading = reload();
-      const sessionId = currentSessionId();
-      // Subscriptions are kept per connection: whatever was cached may have missed something.
-      for (const cached of [...views.keys()]) if (cached !== sessionId) dropView(cached);
-      if (sessionId !== undefined) subscribe(sessionId);
+      const activeIds = new Set(liveSubs.keys());
+      for (const cached of [...views.keys()]) {
+        if (!activeIds.has(cached)) dropView(cached);
+      }
+      for (const [sid, entry] of liveSubs.entries()) {
+        runSubscribeRequest(sid, entry);
+      }
       await reading;
     },
 
     settingsChanged: restore,
 
     projectsChanged() {
-      // Resolved again: a session whose project left the mirror becomes what the Host sent.
       for (const sent of [...held.values()]) upsert(sent);
-      const { current } = currentStore.getSnapshot();
-      if (current?.kind !== "new" || current.projectId === null) return;
-      if (projects.status() !== "ready" || projects.registered(current.projectId)) return;
-      setCurrent({ kind: "new", projectId: null }, true);
+      const panes = panesStore.getSnapshot();
+      const checkNew = (target: Target | null): boolean =>
+        target?.kind === "new" &&
+        target.projectId !== null &&
+        projects.status() === "ready" &&
+        !projects.registered(target.projectId);
+      const primaryNeedsReset = checkNew(panes.primary.target);
+      const secondaryNeedsReset = panes.secondary !== null && checkNew(panes.secondary.target);
+      if (primaryNeedsReset) {
+        setPaneTarget("primary", { kind: "new", projectId: null }, true);
+      }
+      if (secondaryNeedsReset) {
+        const afterPrimary = panesStore.getSnapshot();
+        if (sameTarget(afterPrimary.primary.target, { kind: "new", projectId: null })) {
+          closeSplit();
+        } else {
+          setPaneTarget("secondary", { kind: "new", projectId: null }, false);
+        }
+      }
     },
 
-    dispose: leave,
+    dispose() {
+      for (const sid of [...liveSubs.keys()]) {
+        liveSubs.delete(sid);
+        sendUnsubscribe(sid);
+      }
+    },
 
     applySessionUpdated({ session }) {
       const before = list.getSnapshot().find((item) => item.id === session.id);
       upsert(session);
       if (
-        currentSessionId() !== session.id &&
+        !isSessionVisible(session.id) &&
         before?.lastTurn?.status === "running" &&
         session.lastTurn?.status === "completed"
       ) {
@@ -597,8 +825,6 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
           itemIds: existing.itemIds,
         };
       });
-      // Mirror Host `foldMarkers` normalization so trailing mid-turn markers with no subsequent items
-      // immediately settle to `afterItemId: null` without waiting for another switch or resubscribe.
       const markers =
         view.markers === undefined || completedLastItemId === null
           ? view.markers

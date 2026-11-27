@@ -12,10 +12,18 @@ export function ProjectSessions({
   useSessions,
   useListState,
   useCurrent,
+  usePanes,
   useConnection,
+  useRenameCommand,
+  useDeleteCommand,
   useStore,
   actions,
   onOpen,
+  onOpenInSplit,
+  onTogglePin,
+  onToggleArchive,
+  onEditTags,
+  onExportMarkdown,
   onRename,
   onDelete,
   onSubmitRename,
@@ -24,6 +32,13 @@ export function ProjectSessions({
   const ready = useListState((state) => state.status === "ready");
   const unread = useListState((state) => state.unread);
   const currentId = useCurrent((state) => (state.current?.kind === "session" ? state.current.sessionId : null));
+  const splitId = usePanes((panes) => {
+    if (panes.secondary === null) return null;
+    const other = panes.activePane === "primary" ? panes.secondary.target : panes.primary.target;
+    return other?.kind === "session" ? other.sessionId : null;
+  });
+  const renameShortcut = useRenameCommand((cmd) => cmd.keys[0] ?? "");
+  const deleteShortcut = useDeleteCommand((cmd) => cmd.keys[0] ?? "");
   const connected = useConnection((connection) => connection.state === "connected");
   const view = useStore();
 
@@ -35,12 +50,20 @@ export function ProjectSessions({
       listKey={projectId}
       nested
       currentId={currentId}
+      splitId={splitId}
+      renameShortcut={renameShortcut}
+      deleteShortcut={deleteShortcut}
       unread={unread}
       connected={connected}
       view={view}
       actions={actions}
       t={t}
       onOpen={onOpen}
+      onOpenInSplit={onOpenInSplit}
+      onTogglePin={onTogglePin}
+      onToggleArchive={onToggleArchive}
+      onEditTags={onEditTags}
+      onExportMarkdown={onExportMarkdown}
       onRename={onRename}
       onDelete={onDelete}
       onSubmitRename={onSubmitRename}

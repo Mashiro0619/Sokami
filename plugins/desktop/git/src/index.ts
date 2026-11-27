@@ -1,11 +1,13 @@
 // Desktop plugin `git`: Git workbench tab with per-file/hunk staging, AI commit generation, branches, and worktrees.
 
 import type { Context } from "@deepseek-ai/cordis";
-// Type-only imports bring in `ctx.panel`, `ctx.files`, and Host RPC/notification contracts.
+import type { ProjectId } from "@sokami/contracts";
+// Type-only imports bring in `ctx.panel`, `ctx.files`, `ctx.sessions`, and Host RPC/notification contracts.
 import type {} from "@sokami/desktop-connection";
 import type {} from "@sokami/desktop-files";
 import type {} from "@sokami/desktop-i18n";
 import type {} from "@sokami/desktop-panel";
+import type {} from "@sokami/desktop-sessions";
 import type {} from "@sokami/host-changes/protocol";
 import type {} from "@sokami/host-git/protocol";
 import type {} from "@sokami/host-workspace/protocol";
@@ -26,7 +28,7 @@ export {
 } from "./helpers.ts";
 
 export const name = "git";
-export const inject = ["host", "panel", "files", "i18n"];
+export const inject = ["host", "panel", "files", "sessions", "i18n"];
 
 export const Config = z.strictObject({});
 
@@ -37,8 +39,17 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const host = ctx.host;
   const panel = ctx.panel;
   const files = ctx.files;
+  const sessions = ctx.sessions;
   const i18n = ctx.i18n;
   i18n.register("zh-CN", zhCN);
+
+  const activeWorktreeCwd = (projectId: ProjectId): string | undefined => {
+    const cur = sessions.currentSource.getSnapshot().current;
+    if (cur?.kind !== "session") return undefined;
+    const summary = sessions.list().find((s) => s.id === cur.sessionId);
+    if (summary?.projectId !== projectId) return undefined;
+    return summary.worktree?.path;
+  };
 
   // Debounced per-project refresh map (`"*"` for session-level `changes/updated`, `projectId` for `workspace/changed`).
   const refreshStore = createStore<Readonly<Record<string, number>>>({});
@@ -74,41 +85,57 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   host.onNotification("changes/updated", () => {
     scheduleRefresh("*");
   });
+  ctx.effect(() =>
+    sessions.currentSource.subscribe(() => {
+      scheduleRefresh("*");
+    }),
+  );
+
+  const cwdOf = (projectId: ProjectId): { cwd?: string } => {
+    const cwd = activeWorktreeCwd(projectId);
+    return cwd === undefined ? {} : { cwd };
+  };
 
   const actions: GitPanelActions = {
-    status: (projectId) => host.request("git/status", { projectId }),
-    diff: (projectId, path, staged) => host.request("git/diff", { projectId, path, staged }),
+    status: (projectId) => host.request("git/status", { projectId, ...cwdOf(projectId) }),
+    diff: (projectId, path, staged) => host.request("git/diff", { projectId, path, staged, ...cwdOf(projectId) }),
     stage: async (projectId, options) => {
-      await host.request("git/stage", { projectId, ...options });
+      await host.request("git/stage", { projectId, ...options, ...cwdOf(projectId) });
     },
     unstage: async (projectId, options) => {
-      await host.request("git/unstage", { projectId, ...options });
+      await host.request("git/unstage", { projectId, ...options, ...cwdOf(projectId) });
     },
     stageHunk: async (projectId, path, hunkIndex) => {
-      await host.request("git/stageHunk", { projectId, path, hunkIndex });
+      await host.request("git/stageHunk", { projectId, path, hunkIndex, ...cwdOf(projectId) });
     },
     unstageHunk: async (projectId, path, hunkIndex) => {
-      await host.request("git/unstageHunk", { projectId, path, hunkIndex });
+      await host.request("git/unstageHunk", { projectId, path, hunkIndex, ...cwdOf(projectId) });
     },
     discard: async (projectId, paths) => {
-      await host.request("git/discard", { projectId, paths });
+      await host.request("git/discard", { projectId, paths, ...cwdOf(projectId) });
     },
     generateCommitMessage: async (projectId) => {
-      const res = await host.request("git/generateCommitMessage", { projectId });
+      const res = await host.request("git/generateCommitMessage", { projectId, ...cwdOf(projectId) });
       return res.message;
     },
-    commit: (projectId, message) => host.request("git/commit", { projectId, message }),
-    branches: (projectId) => host.request("git/branches", { projectId }),
+    commit: (projectId, message) => host.request("git/commit", { projectId, message, ...cwdOf(projectId) }),
+    branches: (projectId) => host.request("git/branches", { projectId, ...cwdOf(projectId) }),
     checkout: async (projectId, branch) => {
-      await host.request("git/checkout", { projectId, branch });
+      await host.request("git/checkout", { projectId, branch, ...cwdOf(projectId) });
     },
     createBranch: async (projectId, branchName, checkout = true) => {
-      await host.request("git/createBranch", { projectId, name: branchName, checkout });
+      await host.request("git/createBranch", { projectId, name: branchName, checkout, ...cwdOf(projectId) });
     },
-    fetch: async (projectId) => (await host.request("git/fetch", { projectId })).output,
-    pull: async (projectId) => (await host.request("git/pull", { projectId })).output,
+    fetch: async (projectId) => (await host.request("git/fetch", { projectId, ...cwdOf(projectId) })).output,
+    pull: async (projectId) => (await host.request("git/pull", { projectId, ...cwdOf(projectId) })).output,
     push: async (projectId, setUpstream) =>
-      (await host.request("git/push", { projectId, ...(setUpstream !== undefined ? { setUpstream } : {}) })).output,
+      (
+        await host.request("git/push", {
+          projectId,
+          ...(setUpstream !== undefined ? { setUpstream } : {}),
+          ...cwdOf(projectId),
+        })
+      ).output,
     worktrees: async (projectId) => (await host.request("git/worktrees", { projectId })).worktrees,
     createWorktree: (projectId, input) => host.request("git/createWorktree", { projectId, ...input }),
     removeWorktree: async (projectId, path, force) => {

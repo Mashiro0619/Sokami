@@ -1,0 +1,12 @@
+{
+  "name": "@sokami/process-tree",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "koffi": "3.3.8"
+  }
+}

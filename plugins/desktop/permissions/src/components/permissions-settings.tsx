@@ -91,6 +91,12 @@ function formatRulePattern(rule: PermissionRule): string {
       return `${rule.pattern.access}: ${rule.pattern.path}`;
     case "tool":
       return rule.pattern.toolName;
+    case "domain":
+      return `domain: ${rule.pattern.domain}`;
+    case "mcp_server":
+      return rule.pattern.tool !== undefined
+        ? `mcp: ${rule.pattern.server}/${rule.pattern.tool}`
+        : `mcp: ${rule.pattern.server}`;
   }
 }
 

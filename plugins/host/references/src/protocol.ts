@@ -18,6 +18,19 @@ export interface SessionReferenceEntry {
   lastActivityAt: number;
 }
 
+/** An external mentionable reference provided by another Host plugin (e.g. `@mcp:<server>:<uri>`). */
+export interface ExternalReferenceEntry {
+  kind: string;
+  /** Token inserted after `@` (e.g. `mcp:docs:file:///readme.md`). */
+  token: string;
+  /** Short primary label shown in the mention popover. */
+  label: string;
+  /** Optional secondary description. */
+  description?: string;
+  /** Optional category badge (e.g. server name). */
+  badge?: string;
+}
+
 declare module "@sokami/contracts" {
   interface Methods {
     "reference/listFiles": {
@@ -37,6 +50,14 @@ declare module "@sokami/contracts" {
         limit?: number;
       };
       result: { sessions: SessionReferenceEntry[] };
+    };
+    "reference/listExternal": {
+      params: {
+        projectId?: ProjectId | null;
+        query?: string;
+        limit?: number;
+      };
+      result: { entries: ExternalReferenceEntry[] };
     };
   }
 }

@@ -22,6 +22,8 @@ export interface ConversationItemProps {
   readonly streaming: boolean;
   /** Whether completed trace rows show leading semantic icons. */
   readonly showTraceIcons: boolean;
+  /** Optional slice mode when an assistant message's leading thinking blocks are folded into the preceding trace. */
+  readonly renderMode?: "all" | "leadingThinkingOnly" | "withoutLeadingThinking";
 }
 
 /** What the turn-footer slot entries are given for each finished turn. */
@@ -42,6 +44,8 @@ export interface ConversationComposerProps {
   readonly layout: "hero" | "docked";
   /** Context controls attached to the top shelf of the input card. */
   readonly header?: ReactNode;
+  /** True when this composer belongs to the currently active pane in Split View (defaults to `true`). */
+  readonly active?: boolean;
 }
 
 declare module "@sokami/desktop-slots" {
@@ -59,6 +63,7 @@ export const MAIN_CHILDREN = {
   "conversation.item": "keyed",
   "conversation.turn.footer": "list",
   "conversation.composer": "single",
+  "workbench.main.actions": "list",
 } as const;
 
 /** The child slot rendered by the chat settings page. */

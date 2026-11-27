@@ -1,4 +1,4 @@
-// Title bar buttons on the right: toggle the bottom terminal drawer and the right workbench aside panel.
+// Main-area header buttons on the right: toggle the bottom terminal drawer and the right workbench aside panel.
 
 import { Button } from "@sokami/ui-desktop/components/button";
 import { Kbd, KbdGroup } from "@sokami/ui-desktop/components/kbd";
@@ -7,7 +7,7 @@ import { cn } from "@sokami/ui-desktop/lib/utils";
 import { PanelRight, SquareTerminal } from "lucide-react";
 import { ASIDE_ID, ASIDE_TOGGLE_ID, BOTTOM_ID, BOTTOM_TOGGLE_ID, type WorkbenchTogglesProps } from "../entries.ts";
 
-/** Renders the bottom drawer & right workbench toggle buttons in `shell.titlebar.end`. */
+/** Renders the bottom drawer & right workbench toggle buttons in `workbench.main.actions`. */
 export function WorkbenchToggles({
   t,
   useAsideCommand,
@@ -48,13 +48,18 @@ export function WorkbenchToggles({
               aria-controls={BOTTOM_ID}
               disabled={!bottomCmd.enabled}
               focusableWhenDisabled
-              className={cn(bottomOpen && bottomCmd.enabled && "bg-accent text-accent-foreground")}
+              className={cn(
+                "text-muted-foreground hover:bg-muted hover:text-foreground aria-expanded:bg-transparent aria-expanded:hover:bg-muted dark:hover:bg-muted/60",
+                bottomOpen && bottomCmd.enabled
+                  ? "text-foreground aria-expanded:text-foreground"
+                  : "aria-expanded:text-muted-foreground",
+              )}
               onClick={onToggleBottom}
             >
               <SquareTerminal />
             </Button>
           </TooltipTrigger>
-          <TooltipContent>
+          <TooltipContent side="bottom" sideOffset={6}>
             {bottomCmd.enabled ? bottomLabel : t("shell.titlebar.workbenchUnavailable")}
             {bottomCmd.enabled && bottomKey !== undefined ? (
               <KbdGroup>
@@ -78,13 +83,18 @@ export function WorkbenchToggles({
               aria-controls={ASIDE_ID}
               disabled={!asideCmd.enabled}
               focusableWhenDisabled
-              className={cn(asideOpen && asideCmd.enabled && "bg-accent text-accent-foreground")}
+              className={cn(
+                "text-muted-foreground hover:bg-muted hover:text-foreground aria-expanded:bg-transparent aria-expanded:hover:bg-muted dark:hover:bg-muted/60",
+                asideOpen && asideCmd.enabled
+                  ? "text-foreground aria-expanded:text-foreground"
+                  : "aria-expanded:text-muted-foreground",
+              )}
               onClick={onToggleAside}
             >
               <PanelRight />
             </Button>
           </TooltipTrigger>
-          <TooltipContent>
+          <TooltipContent side="bottom" sideOffset={6}>
             {asideCmd.enabled ? asideLabel : t("shell.titlebar.workbenchUnavailable")}
             {asideCmd.enabled && asideKey !== undefined ? (
               <KbdGroup>

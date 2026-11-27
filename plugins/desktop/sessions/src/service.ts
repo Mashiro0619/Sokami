@@ -6,13 +6,26 @@ import type { ForkCut, Item, SessionSummary } from "@sokami/host-sessions/protoc
 import type { RpcError } from "@sokami/rpc";
 import type { Source } from "@sokami/store";
 import type { SessionsModel } from "./model.ts";
-import type { CurrentState, ListState, ListStatus, SessionsClient, SessionView, Target } from "./types.ts";
+import type {
+  CurrentState,
+  ListState,
+  ListStatus,
+  PaneId,
+  PanesState,
+  SessionMetaPatch,
+  SessionsClient,
+  SessionView,
+  Target,
+  WorkbenchViewMode,
+} from "./types.ts";
 
 /** `ctx.sessions`. */
 export class SessionsService extends Service implements SessionsClient {
   readonly listSource: Source<readonly SessionSummary[]>;
   readonly listStateSource: Source<ListState>;
   readonly currentSource: Source<CurrentState>;
+  readonly panesSource: Source<PanesState>;
+  readonly viewModeSource: Source<WorkbenchViewMode>;
   private readonly model: SessionsModel;
 
   constructor(ctx: Context, model: SessionsModel) {
@@ -21,6 +34,8 @@ export class SessionsService extends Service implements SessionsClient {
     this.listSource = model.listSource;
     this.listStateSource = model.listStateSource;
     this.currentSource = model.currentSource;
+    this.panesSource = model.panesSource;
+    this.viewModeSource = model.viewModeSource;
   }
 
   get listStatus(): ListStatus {
@@ -67,12 +82,32 @@ export class SessionsService extends Service implements SessionsClient {
     this.model.openNew(projectId);
   }
 
+  openInSplit(sessionId: SessionId): void {
+    this.model.openInSplit(sessionId);
+  }
+
+  closeSplit(): void {
+    this.model.closeSplit();
+  }
+
+  focusPane(pane: PaneId): void {
+    this.model.focusPane(pane);
+  }
+
+  setViewMode(mode: WorkbenchViewMode): void {
+    this.model.setViewMode(mode);
+  }
+
+  isSessionVisible(sessionId: SessionId): boolean {
+    return this.model.isSessionVisible(sessionId);
+  }
+
   getItem(sessionId: SessionId, id: ItemId): Item | undefined {
     return this.model.getItem(sessionId, id);
   }
 
-  resubscribe(): void {
-    this.model.resubscribe();
+  resubscribe(sessionId?: SessionId): void {
+    this.model.resubscribe(sessionId);
   }
 
   rename(id: SessionId, title: string): Promise<void> {
@@ -81,6 +116,17 @@ export class SessionsService extends Service implements SessionsClient {
 
   remove(id: SessionId): Promise<void> {
     return this.model.remove(id);
+  }
+
+  updateMeta(id: SessionId, patch: SessionMetaPatch): Promise<void> {
+    return this.model.updateMeta(id, patch);
+  }
+
+  exportMarkdown(
+    id: SessionId,
+    includeToolOutputs?: boolean,
+  ): Promise<{ markdown: string; suggestedFilename: string }> {
+    return this.model.exportMarkdown(id, includeToolOutputs);
   }
 
   fork(id: SessionId, turnId: TurnId, cut: ForkCut): Promise<SessionId> {

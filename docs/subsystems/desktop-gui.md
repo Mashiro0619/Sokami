@@ -230,11 +230,12 @@ ctx.slots.register(
 | `root` | `slots` | 单个 | 整个应用 | `shell` |
 | `shell.view` | `shell` | 按键选一 | 顶层视图，键是 `workbench` | `shell`（`workbench`） |
 | `shell.overlay` | `shell` | 有序列表 | 盖在工作台之上的全局模态浮层 | `settings`、`context`（上下文检查器） |
-| `shell.titlebar.start`、`shell.titlebar.end` | `shell` | 有序列表 | 标题栏两侧的控件 | `shell`、`panel`（外部 IDE「打开」按钮） |
+| `shell.titlebar.start`、`shell.titlebar.end` | `shell` | 有序列表 | 标题栏两侧的控件 | `shell` |
 | `workbench.sidebar.top` | `shell` | 有序列表 | 侧栏顶部的操作 | `sessions` |
 | `workbench.sidebar.section` | `shell` | 有序列表 | 侧栏的各个分组 | `projects`、`sessions` |
 | `workbench.sidebar.bottom` | `shell` | 有序列表 | 侧栏底部的入口 | `settings` |
 | `workbench.main` | `shell` | 单个 | 主区的内容 | `conversation` |
+| `workbench.main.actions` | `shell` | 有序列表 | 主区顶部右侧的操作按钮组 | `panel`（外部 IDE「打开」按钮、实时悬浮总览卡片）、`shell`（终端抽屉与工作台开关） |
 | `workbench.aside` | `shell` | 单个 | 主区右侧可调宽工作台面板 | `panel` |
 | `workbench.bottom` | `shell` | 单个 | 主区底部可调高抽屉面板 | `terminal` |
 | `projects.group.sessions` | `projects` | 单个 | 一个项目分组下的会话列表 | `sessions` |

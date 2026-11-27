@@ -4,10 +4,16 @@ import { type Context, Service } from "@deepseek-ai/cordis";
 import type { CurrentState, Target } from "@sokami/desktop-sessions";
 import type { Source } from "@sokami/store";
 import type { Drafts } from "./draft.ts";
-import type { ComposerQuote, ComposerService as ComposerServiceContract } from "./types.ts";
+import type {
+  ComposerQuote,
+  ComposerService as ComposerServiceContract,
+  SlashCommandItem,
+  SlashCommandProvider,
+} from "./types.ts";
 import { type ComposerViewStore, placeKey } from "./view-store.ts";
 
 const EMPTY_QUOTES: readonly ComposerQuote[] = [];
+const GROUP_RANK: Record<SlashCommandItem["group"], number> = { builtin: 0, skill: 1, mcp: 2 };
 
 export interface ComposerServiceDeps {
   readonly store: ComposerViewStore;
@@ -19,10 +25,38 @@ export interface ComposerServiceDeps {
 /** `ctx.composer`. */
 export class ComposerService extends Service implements ComposerServiceContract {
   private readonly deps: ComposerServiceDeps;
+  private readonly slashProviders: SlashCommandProvider[] = [];
 
   constructor(ctx: Context, deps: ComposerServiceDeps) {
     super(ctx, "composer");
     this.deps = deps;
+  }
+
+  registerSlashProvider(provider: SlashCommandProvider): () => void {
+    return this.ctx.effect(() => {
+      this.slashProviders.push(provider);
+      return () => {
+        const idx = this.slashProviders.indexOf(provider);
+        if (idx !== -1) this.slashProviders.splice(idx, 1);
+      };
+    });
+  }
+
+  /** Queries all registered slash providers in parallel, deduplicates by id, and sorts cleanly by group. */
+  async querySlashCommands(input: { target: Target; query: string }): Promise<SlashCommandItem[]> {
+    const settled = await Promise.allSettled([...this.slashProviders].map((provider) => provider(input)));
+    const seen = new Set<string>();
+    const items: SlashCommandItem[] = [];
+    for (const res of settled) {
+      if (res.status !== "fulfilled") continue;
+      for (const item of res.value) {
+        if (seen.has(item.id)) continue;
+        seen.add(item.id);
+        items.push(item);
+      }
+    }
+    items.sort((a, b) => GROUP_RANK[a.group] - GROUP_RANK[b.group] || a.name.localeCompare(b.name));
+    return items;
   }
 
   private resolveTarget(target?: Target): Target | null {

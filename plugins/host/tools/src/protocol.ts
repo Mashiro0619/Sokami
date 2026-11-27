@@ -1,7 +1,7 @@
 // The Host `tools` plugin contract: categories, concurrency modes, error codes and shared limits.
 // Types and constants only.
 
-import type { JsonObject, ResourceId, SessionId, StepId, TurnId } from "@sokami/contracts";
+import type { JsonObject, ProjectId, ResourceId, SessionId, StepId, TurnId } from "@sokami/contracts";
 import type { ModelContentPart } from "@sokami/host-models/protocol";
 
 /** Broad security/display class of a tool. */
@@ -14,9 +14,37 @@ export type ToolCategory = "read" | "write" | "execute" | "meta";
  */
 export type ToolConcurrency = "shared" | "exclusive";
 
-/** Descriptor of what a tool call intends to touch, used by permission guards (Slice 1C). */
+/** MCP-style behavioral annotations used by permission guards and UI badges. */
+export interface ToolBehavioralAnnotations {
+  readOnlyHint?: boolean;
+  destructiveHint?: boolean;
+  idempotentHint?: boolean;
+  openWorldHint?: boolean;
+}
+
+/** Session-level scope passed when resolving dynamic per-session tools. */
+export interface ToolScopeContext {
+  sessionId: SessionId;
+  projectId: ProjectId | null;
+  cwd: string;
+  delegationDepth?: number;
+}
+
+/** Provider that supplies dynamic tools scoped to a specific session (e.g. deferred MCP, toggleable web_fetch, subagent tools). */
+export type DynamicToolProvider = (scope: ToolScopeContext) => readonly ToolDefinition[];
+
+/** Descriptor of what a tool call intends to touch, used by permission guards (Slice 1C) and lifecycle hooks. */
 export interface ToolTargetDescriptor {
-  kind: "read_file" | "write_file" | "list_dir" | "search" | "shell_command" | "meta";
+  kind:
+    | "read_file"
+    | "write_file"
+    | "list_dir"
+    | "search"
+    | "shell_command"
+    | "network_fetch"
+    | "mcp_tool"
+    | "subagent"
+    | "meta";
   /** Target paths (raw or resolved) touched by the call, if applicable. */
   paths?: string[];
   /** Resource ID directly targeted by the call (e.g. `read` on an offloaded tool output or attachment). */
@@ -25,6 +53,16 @@ export interface ToolTargetDescriptor {
   command?: string;
   /** Shell flavor when `kind === "shell_command"`. */
   shell?: "powershell" | "pwsh" | "cmd" | "bash" | "wsl";
+  /** Target URL when `kind === "network_fetch"`. */
+  url?: string;
+  /** Owning MCP server name when `kind === "mcp_tool"`. */
+  mcpServer?: string;
+  /** Optional MCP behavioral hints for risk evaluation. */
+  mcpAnnotations?: ToolBehavioralAnnotations;
+  /** Set by a pre-guard lifecycle hook (`ask`) to force interactive approval even when normally auto-allowed. */
+  forceAsk?: boolean;
+  /** Human-readable reason accompanying `forceAsk`. */
+  forceAskReason?: string;
   /** Human-readable one-line summary for approval/audit logs. */
   summary: string;
 }
@@ -35,17 +73,27 @@ export interface ToolExecutionContext {
   turnId: TurnId;
   stepId: StepId;
   callId: string;
-  /** Active working directory (project root, or `<dataDir>/workspaces/<sessionId>` when no project). */
+  /** Project ID of the owning session, or `null` when unscoped. */
+  projectId?: ProjectId | null;
+  /** Active working directory (project root, session worktree, or `<dataDir>/workspaces/<sessionId>`). */
   cwd: string;
   /** Effective workspace boundary root (normally equal to `cwd`). */
   workspaceRoot: string;
   /** Sokami data directory root (protected from arbitrary access outside this session's own workspace). */
   sokamiDataRoot: string;
+  /** Subagent nesting depth (`0` for root sessions). */
+  delegationDepth?: number;
   /** Whether the active session model accepts image parts in tool results. */
   modelSupportsImages: boolean;
   signal: AbortSignal;
   /** Emits incremental live preview output (e.g. shell stdout/stderr) to subscribed clients. */
   onDelta(delta: { stream?: "stdout" | "stderr" | "info"; text: string }): void;
+}
+
+/** Additional model-visible context returned by a lifecycle hook to be persisted as `context.message` post-batch. */
+export interface ToolHookContextEntry {
+  source: string;
+  text: string;
 }
 
 /** Normalized return value of a tool invocation. */
@@ -61,6 +109,8 @@ export interface ToolResult {
   truncated?: boolean;
   /** Explicit terminal outcome when not inferred from `isError`. */
   outcome?: "completed" | "error" | "interrupted" | "denied";
+  /** Optional hook-injected model-visible context entries recorded post-batch as `context.message`. */
+  hookContext?: ToolHookContextEntry[];
 }
 
 /** Complete specification of one registered Host tool. */
@@ -75,6 +125,26 @@ export interface ToolDefinition {
   describeTarget?(args: JsonObject, cwd: string): ToolTargetDescriptor;
   execute(args: JsonObject, ctx: ToolExecutionContext): Promise<ToolResult>;
 }
+
+/** Decision returned by a pre-guard lifecycle hook (`PreToolUse`). Cannot bypass downstream permission guards. */
+export type ToolPreGuardDecision =
+  | { decision: "allow"; updatedArgs?: JsonObject; additionalContext?: string; source?: string }
+  | { decision: "ask"; reason?: string; updatedArgs?: JsonObject; additionalContext?: string; source?: string }
+  | {
+      decision: "deny";
+      reason: string;
+      outcome?: "denied" | "interrupted";
+      additionalContext?: string;
+      source?: string;
+    };
+
+/** Hook invoked BEFORE permission guards so lifecycle hooks can deny, force approval, or rewrite args before checking. */
+export type ToolPreGuardHook = (input: {
+  tool: ToolDefinition;
+  args: JsonObject;
+  target: ToolTargetDescriptor;
+  ctx: ToolExecutionContext;
+}) => Promise<ToolPreGuardDecision | undefined> | ToolPreGuardDecision | undefined;
 
 /** Decision returned by a registered pre-execute guard (e.g. `@sokami/host-permissions`). */
 export type ToolGuardDecision =

@@ -27,6 +27,14 @@ export function readSummary(state: SummaryState, project: ProjectLookup): Sessio
     createdAt: state.createdAt,
     lastActivityAt: state.lastActivityAt,
     lastTurn: state.lastTurn,
+    ...(state.parentSessionId !== null ? { parentSessionId: state.parentSessionId } : {}),
+    ...(state.kind === "subagent" ? { kind: "subagent" as const } : {}),
+    ...(state.agentRole !== null ? { agentRole: state.agentRole } : {}),
+    ...(state.delegationDepth > 0 ? { delegationDepth: state.delegationDepth } : {}),
+    ...(state.worktree !== null ? { worktree: state.worktree } : {}),
+    ...(state.archivedAt !== null ? { archivedAt: state.archivedAt } : {}),
+    ...(state.pinned ? { pinned: true } : {}),
+    ...(state.tags.length > 0 ? { tags: [...state.tags] } : {}),
   };
 }
 

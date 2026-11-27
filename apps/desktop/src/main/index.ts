@@ -11,6 +11,7 @@ import {
   Menu,
   MessageChannelMain,
   type MessagePortMain,
+  Notification,
   nativeTheme,
   net,
   protocol,
@@ -41,6 +42,7 @@ import {
 import { createHostSupervisor } from "./host-process.ts";
 import { registerIpc } from "./ipc.ts";
 import { type MainLog, openMainLog } from "./log.ts";
+import { createNotificationController } from "./notifications.ts";
 import { readProfilePatch } from "./profile-patch.ts";
 import { APP_ORIGIN, APP_URL, installSecurity, originOf, registerAppScheme } from "./security.ts";
 import { text } from "./strings.ts";
@@ -110,8 +112,11 @@ function prepare(): { paths: DataPaths; log: MainLog } | undefined {
     return undefined;
   }
 
-  // 4. The page's scheme.
+  // 4. The page's scheme & Windows AppUserModelId (required for native Windows 10/11 toasts).
   registerAppScheme(protocol);
+  if (process.platform === "win32") {
+    app.setAppUserModelId("com.mashiro.sokami");
+  }
 
   // 5. The log.
   let log: MainLog;
@@ -306,12 +311,21 @@ async function run(paths: DataPaths, log: MainLog): Promise<void> {
   }
 
   const externalIde = createExternalIdeController(log);
+  const notifications = createNotificationController({
+    getWindow: () => window,
+    onClicked: (event) => send("sokami:notification:clicked", event),
+    factory: {
+      isSupported: () => Notification.isSupported(),
+      create: (opts) => new Notification(opts),
+    },
+  });
 
   registerIpc({
     ipcMain,
     dialog,
     shell,
     nativeTheme,
+    notifications,
     log,
     origins,
     windowOf: (sender) => BrowserWindow.fromWebContents(sender),
@@ -355,6 +369,7 @@ async function run(paths: DataPaths, log: MainLog): Promise<void> {
         await migratingTask.catch(() => {});
       }
       await host.quit();
+      notifications.dispose();
       exited = true;
       if (!logClosed) {
         log.info("main", "main exiting");
@@ -388,6 +403,7 @@ async function run(paths: DataPaths, log: MainLog): Promise<void> {
     if (state.maximized) created.maximize();
     created.show();
   });
+  created.on("focus", () => created.flashFrame(false));
   created.on("maximize", () => send("sokami:window:maximized-changed", true));
   created.on("unmaximize", () => send("sokami:window:maximized-changed", false));
 

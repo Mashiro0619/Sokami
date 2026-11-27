@@ -1,48 +1,64 @@
-// Workbench panel tab (`changes.review`): file selector, Unified/Split Shiki DiffView, inline comments, and undo/redo.
+// Workbench panel tab (`changes.review`): PR-style continuous all-files diff review, sidebar jump outline, inline comments, and undo/redo.
 
 import type { SessionId, TurnId } from "@sokami/contracts";
 import type { ConnectionState } from "@sokami/desktop-connection";
 import type { Translate } from "@sokami/desktop-i18n";
 import type { PanelTabComponentProps } from "@sokami/desktop-panel";
 import type { CurrentState } from "@sokami/desktop-sessions";
-import type { ChangedFile, FileDiff, TurnChanges, UnstoredReason } from "@sokami/host-changes/protocol";
+import type { TurnChanges } from "@sokami/host-changes/protocol";
 import type { Source } from "@sokami/store";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@sokami/ui-desktop/components/empty";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@sokami/ui-desktop/components/select";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
-import { Textarea } from "@sokami/ui-desktop/components/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@sokami/ui-desktop/components/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
-import {
-  type DiffLineSelection,
-  type DiffLineTarget,
-  DiffView,
-  type DiffViewMode,
-} from "@sokami/ui-desktop/composed/diff-view";
+import type { DiffLineSelection, DiffViewMode } from "@sokami/ui-desktop/composed/diff-view";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import {
-  AlertTriangle,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Columns2,
-  ExternalLink,
-  FileMinus,
-  FilePen,
-  FilePlus,
   GitCompareArrows,
   MessageSquareQuote,
+  PanelLeft,
   Redo2,
   Rows2,
   Send,
-  Trash2,
   Undo2,
   WrapText,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  Fragment,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { ReviewTabActions } from "../entries.ts";
+import {
+  ALL_TURNS_VALUE,
+  areAllFilesCollapsed,
+  buildReviewEntries,
+  computeInitialEagerKeys,
+  type FileSectionMeasurement,
+  fileItemKey,
+  formatBusyActionKey,
+  hasPrecedingPendingDiff,
+  orderEntriesForLoading,
+  pickVisibleFileKey,
+  type ReviewFileEntry,
+  type ReviewTurnSelection,
+  toggleCollapseAll,
+} from "../review-helpers.ts";
 import type { DiffModeSetting } from "../settings.ts";
-import { type ChangesStore, formatLineRangeLabel, turnRevisionKey } from "../store.ts";
+import { type ChangesStore, type InlineReviewComment, turnRevisionKey } from "../store.ts";
 import { ConflictDialog, type ConflictDialogState } from "./conflict-dialog.tsx";
+import { type DiffLoadState, FileStatusBadge, ReviewFileCard } from "./review-file-card.tsx";
 
 export interface ChangesReviewTabDeps {
   readonly store: ChangesStore;
@@ -53,29 +69,40 @@ export interface ChangesReviewTabDeps {
   readonly actions: ReviewTabActions;
 }
 
-type DiffLoadState =
-  | { readonly status: "idle" }
-  | { readonly status: "loading" }
-  | { readonly status: "ready"; readonly diff: FileDiff }
-  | { readonly status: "error"; readonly message: string };
+const MAX_CONCURRENT_DIFFS = 4;
+const INITIAL_EAGER_FILE_LIMIT = 12;
+const IDLE_DIFF_STATE: DiffLoadState = { status: "idle" };
+const EMPTY_COMMENTS: readonly InlineReviewComment[] = [];
 
-function FileStatusBadge({ status }: { status: ChangedFile["status"] }) {
-  if (status === "added") return <FilePlus className="size-3.5 shrink-0 text-success" aria-hidden="true" />;
-  if (status === "deleted") return <FileMinus className="size-3.5 shrink-0 text-destructive" aria-hidden="true" />;
-  return <FilePen className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />;
+interface CachedDiffEntry {
+  readonly tag: string;
+  readonly state: DiffLoadState;
 }
 
-function unstoredText(t: Translate, reason: UnstoredReason): string {
-  if (reason === "oversized") return t("changes.review.unavailableOversized");
-  if (reason === "budget") return t("changes.review.unavailableBudget");
-  return t("changes.review.unavailableIncomplete");
+interface ActiveConflictState {
+  readonly turn: TurnChanges;
+  readonly dialog: ConflictDialogState;
 }
 
 function readParamString(value: unknown): string | undefined {
   return typeof value === "string" && value !== "" ? value : undefined;
 }
 
-export function ChangesReviewTab({ tab, deps }: PanelTabComponentProps & { readonly deps: ChangesReviewTabDeps }) {
+function withDisabledTooltip(button: ReactNode, disabled: boolean, reason: string | null): ReactNode {
+  if (!disabled || reason === null) return button;
+  return (
+    <Tooltip>
+      <TooltipTrigger render={<span className="inline-flex">{button}</span>} />
+      <TooltipContent>{reason}</TooltipContent>
+    </Tooltip>
+  );
+}
+
+export function ChangesReviewTab({
+  tab,
+  active,
+  deps,
+}: PanelTabComponentProps & { readonly deps: ChangesReviewTabDeps }) {
   const { store, currentSource, connectionSource, diffModeSource, t, actions } = deps;
   const changesState = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const currentState = useSyncExternalStore(currentSource.subscribe, currentSource.getSnapshot);
@@ -95,239 +122,536 @@ export function ChangesReviewTab({ tab, deps }: PanelTabComponentProps & { reado
     return (changesState.bySession[activeSessionId] ?? []).filter((item) => item.files.length > 0);
   }, [activeSessionId, changesState.bySession]);
 
-  const [selectedTurnId, setSelectedTurnId] = useState<TurnId | null>(paramTurnId ?? null);
-  const [selectedPath, setSelectedPath] = useState<string | null>(paramPath ?? null);
+  const [selectedTurnId, setSelectedTurnId] = useState<ReviewTurnSelection | null>(paramTurnId ?? null);
+  const [activeFileKey, setActiveFileKey] = useState<string | null>(
+    paramTurnId !== undefined && paramPath !== undefined ? fileItemKey(paramTurnId, paramPath) : null,
+  );
+  const [sidebarOpen, setSidebarOpen] = useState(true);
   const [wrap, setWrap] = useState(false);
-  const [diffState, setDiffState] = useState<DiffLoadState>({ status: "idle" });
-  const [reloadNonce, setReloadNonce] = useState(0);
-  const [selectedRange, setSelectedRange] = useState<DiffLineSelection | null>(null);
-  const [draftComment, setDraftComment] = useState<DiffLineSelection | null>(null);
+  const [collapsedKeys, setCollapsedKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [requestedKeys, setRequestedKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [diffCache, setDiffCache] = useState<Readonly<Record<string, CachedDiffEntry>>>({});
+  const [retryNonces, setRetryNonces] = useState<Readonly<Record<string, number>>>({});
+  const [pumpTick, setPumpTick] = useState(0);
+
+  const [selectedLine, setSelectedLine] = useState<{
+    readonly key: string;
+    readonly range: DiffLineSelection;
+  } | null>(null);
+  const [draftComment, setDraftComment] = useState<{
+    readonly entry: ReviewFileEntry;
+    readonly range: DiffLineSelection;
+  } | null>(null);
   const [commentText, setCommentText] = useState("");
-  const [busyMode, setBusyMode] = useState<"undo" | "redo" | null>(null);
-  const [conflict, setConflict] = useState<ConflictDialogState | null>(null);
-  const requestSeq = useRef(0);
+  const [busyActionKey, setBusyActionKey] = useState<string | null>(null);
+  const [activeConflict, setActiveConflict] = useState<ActiveConflictState | null>(null);
+  const [scrollRoot, setScrollRoot] = useState<HTMLDivElement | null>(null);
+  const [pendingScrollTarget, setPendingScrollTarget] = useState<{
+    readonly key: string;
+    readonly nonce: number;
+  } | null>(
+    paramTurnId !== undefined && paramPath !== undefined
+      ? { key: fileItemKey(paramTurnId, paramPath), nonce: 0 }
+      : null,
+  );
+  const [pendingUnresolvedPath, setPendingUnresolvedPath] = useState<string | null>(
+    paramTurnId === undefined && paramPath !== undefined ? paramPath : null,
+  );
 
-  // Sync explicit panel params when user clicks a turn card or file row.
+  const sectionNodesRef = useRef<Map<string, HTMLElement>>(new Map());
+  const outlineNodesRef = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const inFlightRef = useRef<Map<string, string>>(new Map());
+  const sessionGenRef = useRef(0);
+  const scrollSpySuppressUntilRef = useRef(0);
+  const scrollAnchorRef = useRef<string | null>(null);
+
+  const resolved = useMemo(() => buildReviewEntries(sessionTurns, selectedTurnId), [sessionTurns, selectedTurnId]);
+  const { scope, activeTurns, singleTurn, entries, totalAdditions, totalDeletions } = resolved;
+
+  const activateTargetKey = useCallback((key: string) => {
+    setActiveFileKey(key);
+    setCollapsedKeys((prev) => {
+      if (!prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.delete(key);
+      return next;
+    });
+    setRequestedKeys((prev) => {
+      if (prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+    setPendingScrollTarget((prev) => ({ key, nonce: (prev?.nonce ?? 0) + 1 }));
+  }, []);
+
+  // Invalidate in-flight requests on unmount.
   useEffect(() => {
-    if (paramTurnId !== undefined) setSelectedTurnId(paramTurnId);
-    if (paramPath !== undefined) setSelectedPath(paramPath);
-  }, [paramTurnId, paramPath]);
+    return () => {
+      sessionGenRef.current += 1;
+      inFlightRef.current.clear();
+    };
+  }, []);
 
-  const activeTurn: TurnChanges | null = useMemo(() => {
-    if (sessionTurns.length === 0) return null;
-    if (selectedTurnId !== null) {
-      const matched = sessionTurns.find((item) => item.turnId === selectedTurnId);
-      if (matched !== undefined) return matched;
-    }
-    return sessionTurns.at(-1) ?? null;
-  }, [sessionTurns, selectedTurnId]);
-
-  const activeFile: ChangedFile | null = useMemo(() => {
-    if (activeTurn === null || activeTurn.files.length === 0) return null;
-    if (selectedPath !== null) {
-      const matched = activeTurn.files.find((file) => file.path === selectedPath);
-      if (matched !== undefined) return matched;
-    }
-    return activeTurn.files[0] ?? null;
-  }, [activeTurn, selectedPath]);
-
-  const turnRev =
-    activeTurn === null ? 0 : (changesState.revisions[turnRevisionKey(activeTurn.sessionId, activeTurn.turnId)] ?? 0);
-
-  const sessionRunning =
-    activeTurn !== null &&
-    currentState.view?.sessionId === activeTurn.sessionId &&
-    currentState.view.turns.at(-1)?.status === "running";
-
-  // Reset transient selection/draft when switching files or turns.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: explicit reset when target file changes.
+  // Reset per-session transient caches when switching sessions.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: explicit reset when session changes.
   useEffect(() => {
-    setSelectedRange(null);
+    sessionGenRef.current += 1;
+    inFlightRef.current.clear();
+    scrollAnchorRef.current = null;
+    setDiffCache({});
+    setRequestedKeys(new Set());
+    setCollapsedKeys(new Set());
+    setRetryNonces({});
+    setSelectedLine(null);
     setDraftComment(null);
     setCommentText("");
-  }, [activeTurn?.sessionId, activeTurn?.turnId, activeFile?.path]);
+    setActiveConflict(null);
+    if (paramTurnId === undefined) setSelectedTurnId(null);
+    if (paramPath === undefined) {
+      setActiveFileKey(null);
+      setPendingScrollTarget(null);
+      setPendingUnresolvedPath(null);
+    }
+  }, [activeSessionId]);
 
-  // Fetch file diff whenever target file, revision, or retry nonce changes.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: turnRev & reloadNonce intentionally re-trigger diff fetch.
+  // Sync explicit panel params when user clicks a turn card or file row in conversation.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: tab.params reference updates on explicit navigation.
   useEffect(() => {
-    if (activeTurn === null || activeFile === null) {
-      setDiffState({ status: "idle" });
+    if (paramTurnId !== undefined) setSelectedTurnId(paramTurnId);
+    if (paramPath !== undefined) {
+      if (paramTurnId !== undefined) {
+        setPendingUnresolvedPath(null);
+        activateTargetKey(fileItemKey(paramTurnId, paramPath));
+      } else {
+        setPendingUnresolvedPath(paramPath);
+      }
       return;
     }
-    const seq = ++requestSeq.current;
-    setDiffState({ status: "loading" });
-    void actions
-      .loadDiff(activeTurn.sessionId, activeTurn.turnId, activeFile.path)
-      .then((diff) => {
-        if (requestSeq.current !== seq) return;
-        setDiffState({ status: "ready", diff });
-      })
-      .catch((error: unknown) => {
-        if (requestSeq.current !== seq) return;
-        const message = error instanceof Error ? error.message : String(error);
-        setDiffState({ status: "error", message });
+    setPendingUnresolvedPath(null);
+    if (paramTurnId !== undefined) {
+      scrollAnchorRef.current = null;
+      setPendingScrollTarget(null);
+      setActiveFileKey(null);
+      setSelectedLine(null);
+      setDraftComment(null);
+      setCommentText("");
+      scrollRoot?.scrollTo({ top: 0 });
+    }
+  }, [tab.params, paramTurnId, paramPath, activateTargetKey]);
+
+  // Resolve deep-linked `path` without `turnId` as soon as `sessionTurns` hydrates.
+  useEffect(() => {
+    if (pendingUnresolvedPath === null) return;
+    const targetTurn = singleTurn ?? sessionTurns.at(-1);
+    if (targetTurn === undefined) return;
+    const key = fileItemKey(targetTurn.turnId, pendingUnresolvedPath);
+    setPendingUnresolvedPath(null);
+    activateTargetKey(key);
+  }, [pendingUnresolvedPath, singleTurn, sessionTurns, activateTargetKey]);
+
+  // Keep activeFileKey pointing to a valid entry in the current scope.
+  const effectiveActiveFileKey = useMemo(() => {
+    if (entries.length === 0) return null;
+    if (activeFileKey !== null && entries.some((entry) => entry.key === activeFileKey)) {
+      return activeFileKey;
+    }
+    return entries[0]?.key ?? null;
+  }, [entries, activeFileKey]);
+
+  // Keep the highlighted outline item visible inside the sidebar scroll viewport.
+  useEffect(() => {
+    if (!sidebarOpen || effectiveActiveFileKey === null) return;
+    const btn = outlineNodesRef.current.get(effectiveActiveFileKey);
+    if (btn !== undefined && typeof btn.scrollIntoView === "function") {
+      btn.scrollIntoView({ block: "nearest" });
+    }
+  }, [sidebarOpen, effectiveActiveFileKey]);
+
+  // Seed eager loading for the initial visible batch whenever entries or focused target changes.
+  useEffect(() => {
+    if (entries.length === 0) return;
+    const focusKey = pendingScrollTarget?.key ?? effectiveActiveFileKey;
+    const eager = computeInitialEagerKeys(entries, focusKey, INITIAL_EAGER_FILE_LIMIT);
+    setRequestedKeys((prev) => {
+      let changed = false;
+      for (const key of eager) {
+        if (!prev.has(key)) {
+          changed = true;
+          break;
+        }
+      }
+      if (!changed) return prev;
+      const next = new Set(prev);
+      for (const key of eager) next.add(key);
+      return next;
+    });
+  }, [entries, effectiveActiveFileKey, pendingScrollTarget]);
+
+  const scrollSectionIntoStream = useCallback(
+    (key: string, behavior: ScrollBehavior = "smooth") => {
+      const root = scrollRoot;
+      const node = sectionNodesRef.current.get(key);
+      if (root === null || node === undefined) return;
+      const rootRect = root.getBoundingClientRect();
+      const nodeRect = node.getBoundingClientRect();
+      const targetTop = Math.max(0, root.scrollTop + (nodeRect.top - rootRect.top) - 10);
+      root.scrollTo({ top: targetTop, behavior });
+    },
+    [scrollRoot],
+  );
+
+  // Cancel programmatic scroll anchor as soon as the user manually scrolls or interacts with the stream.
+  useEffect(() => {
+    if (scrollRoot === null) return;
+    const cancelAnchor = (): void => {
+      scrollAnchorRef.current = null;
+    };
+    scrollRoot.addEventListener("wheel", cancelAnchor, { passive: true });
+    scrollRoot.addEventListener("pointerdown", cancelAnchor, { passive: true });
+    scrollRoot.addEventListener("keydown", cancelAnchor);
+    return () => {
+      scrollRoot.removeEventListener("wheel", cancelAnchor);
+      scrollRoot.removeEventListener("pointerdown", cancelAnchor);
+      scrollRoot.removeEventListener("keydown", cancelAnchor);
+    };
+  }, [scrollRoot]);
+
+  // Execute deferred smooth scroll to a deep-linked file section once rendered and visible.
+  useEffect(() => {
+    if (!active || pendingScrollTarget === null) return;
+    if (!entries.some((entry) => entry.key === pendingScrollTarget.key)) return;
+    if (scrollRoot === null || !sectionNodesRef.current.has(pendingScrollTarget.key)) return;
+    const targetKey = pendingScrollTarget.key;
+    setPendingScrollTarget(null);
+    scrollAnchorRef.current = targetKey;
+    scrollSpySuppressUntilRef.current = performance.now() + 450;
+    requestAnimationFrame(() => {
+      scrollSectionIntoStream(targetKey, "smooth");
+    });
+  }, [active, entries, pendingScrollTarget, scrollRoot, scrollSectionIntoStream]);
+
+  // Re-pin programmatic jump target if cards above it expand from loading placeholders into full diffs.
+  useEffect(() => {
+    const anchorKey = scrollAnchorRef.current;
+    if (!active || anchorKey === null || scrollRoot === null) return;
+    if (!entries.some((entry) => entry.key === anchorKey)) {
+      scrollAnchorRef.current = null;
+      return;
+    }
+    scrollSpySuppressUntilRef.current = performance.now() + 300;
+    requestAnimationFrame(() => {
+      if (scrollAnchorRef.current !== anchorKey) return;
+      scrollSectionIntoStream(anchorKey, "instant");
+    });
+
+    const stillPendingAbove = hasPrecedingPendingDiff(entries, anchorKey, collapsedKeys, (key) => {
+      const status = diffCache[key]?.state.status;
+      return status === "ready" || status === "error";
+    });
+    const anchorStatus = diffCache[anchorKey]?.state.status;
+    if (!stillPendingAbove && (anchorStatus === "ready" || anchorStatus === "error")) {
+      scrollAnchorRef.current = null;
+    }
+  }, [active, entries, collapsedKeys, diffCache, scrollRoot, scrollSectionIntoStream]);
+
+  // Bounded concurrent diff loader: prioritizes target file, prunes non-visible in-flight slots, and skips while offline/hidden.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: pumpTick advances queued files when slots free up.
+  useEffect(() => {
+    if (!connected || !active || entries.length === 0) return;
+    const currentGen = sessionGenRef.current;
+    const inFlight = inFlightRef.current;
+
+    const visibleExpandedKeys = new Set<string>();
+    for (const entry of entries) {
+      if (!collapsedKeys.has(entry.key)) visibleExpandedKeys.add(entry.key);
+    }
+    for (const key of Array.from(inFlight.keys())) {
+      if (!visibleExpandedKeys.has(key)) inFlight.delete(key);
+    }
+
+    const priorityKey = scrollAnchorRef.current ?? pendingScrollTarget?.key ?? effectiveActiveFileKey;
+    const orderedEntries = orderEntriesForLoading(entries, priorityKey);
+    let activeCount = inFlight.size;
+
+    for (const entry of orderedEntries) {
+      if (activeCount >= MAX_CONCURRENT_DIFFS) break;
+      if (!requestedKeys.has(entry.key) || collapsedKeys.has(entry.key)) continue;
+
+      const rev = changesState.revisions[turnRevisionKey(entry.turn.sessionId, entry.turn.turnId)] ?? 0;
+      const retry = retryNonces[entry.key] ?? 0;
+      const tag = `${rev}:${retry}`;
+      const cached = diffCache[entry.key];
+
+      if (cached !== undefined && cached.tag === tag) continue;
+      if (inFlight.get(entry.key) === tag) continue;
+
+      const alreadyTracked = inFlight.has(entry.key);
+      inFlight.set(entry.key, tag);
+      if (!alreadyTracked) activeCount += 1;
+
+      if (cached === undefined || cached.state.status === "error") {
+        setDiffCache((prev) => ({
+          ...prev,
+          [entry.key]: { tag, state: { status: "loading" } },
+        }));
+      }
+
+      void actions
+        .loadDiff(entry.turn.sessionId, entry.turn.turnId, entry.file.path)
+        .then((diff) => {
+          if (sessionGenRef.current !== currentGen) return;
+          if (inFlightRef.current.get(entry.key) !== tag) return;
+          inFlightRef.current.delete(entry.key);
+          setDiffCache((prev) => ({
+            ...prev,
+            [entry.key]: { tag, state: { status: "ready", diff } },
+          }));
+          setPumpTick((n) => n + 1);
+        })
+        .catch((error: unknown) => {
+          if (sessionGenRef.current !== currentGen) return;
+          if (inFlightRef.current.get(entry.key) !== tag) return;
+          inFlightRef.current.delete(entry.key);
+          const message = error instanceof Error ? error.message : String(error);
+          setDiffCache((prev) => ({
+            ...prev,
+            [entry.key]: { tag, state: { status: "error", message } },
+          }));
+          setPumpTick((n) => n + 1);
+        });
+    }
+  }, [
+    connected,
+    active,
+    entries,
+    requestedKeys,
+    collapsedKeys,
+    changesState.revisions,
+    retryNonces,
+    diffCache,
+    actions,
+    pumpTick,
+    pendingScrollTarget,
+    effectiveActiveFileKey,
+  ]);
+
+  // Synchronize left sidebar highlight as the user scrolls through all files.
+  useEffect(() => {
+    if (scrollRoot === null || entries.length <= 1) return;
+    let rafId = 0;
+
+    const handleScroll = (): void => {
+      if (rafId !== 0) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        if (performance.now() < scrollSpySuppressUntilRef.current) return;
+        const rootTop = scrollRoot.getBoundingClientRect().top;
+        const measurements: FileSectionMeasurement[] = [];
+        for (const entry of entries) {
+          const node = sectionNodesRef.current.get(entry.key);
+          if (node === undefined) continue;
+          const rect = node.getBoundingClientRect();
+          measurements.push({
+            key: entry.key,
+            top: rect.top - rootTop,
+            bottom: rect.bottom - rootTop,
+          });
+        }
+        const visibleKey = pickVisibleFileKey(measurements);
+        if (visibleKey !== null) {
+          setActiveFileKey((prev) => (prev === visibleKey ? prev : visibleKey));
+        }
       });
-  }, [activeTurn?.sessionId, activeTurn?.turnId, activeFile?.path, turnRev, reloadNonce, actions]);
+    };
+
+    scrollRoot.addEventListener("scroll", handleScroll, { passive: true });
+    return () => {
+      scrollRoot.removeEventListener("scroll", handleScroll);
+      if (rafId !== 0) cancelAnimationFrame(rafId);
+    };
+  }, [scrollRoot, entries]);
 
   const sessionComments = useMemo(() => {
-    if (activeSessionId === null) return [];
+    if (activeSessionId === null) return EMPTY_COMMENTS;
     return changesState.comments.filter((item) => item.sessionId === activeSessionId);
   }, [activeSessionId, changesState.comments]);
 
-  const fileComments = useMemo(() => {
-    if (activeTurn === null || activeFile === null) return [];
-    return sessionComments.filter((item) => item.turnId === activeTurn.turnId && item.path === activeFile.path);
-  }, [sessionComments, activeTurn, activeFile]);
-
-  const runAction = async (mode: "undo" | "redo", paths?: string[], force = false): Promise<void> => {
-    if (activeTurn === null) return;
-    setBusyMode(mode);
-    try {
-      const result =
-        mode === "undo"
-          ? await actions.undo(activeTurn.sessionId, activeTurn.turnId, paths, force)
-          : await actions.redo(activeTurn.sessionId, activeTurn.turnId, paths, force);
-      if (result === null) return;
-      if (!force && result.conflictCount > 0) {
-        setConflict({
-          mode,
-          items: result.results.filter((item) => item.outcome === "conflict"),
-          ...(paths !== undefined ? { paths } : {}),
-        });
-      } else {
-        setConflict(null);
-      }
-    } finally {
-      setBusyMode(null);
+  const commentsByFileKey = useMemo(() => {
+    const map = new Map<string, InlineReviewComment[]>();
+    for (const comment of sessionComments) {
+      const key = fileItemKey(comment.turnId, comment.path);
+      const list = map.get(key);
+      if (list === undefined) map.set(key, [comment]);
+      else list.push(comment);
     }
-  };
+    return map;
+  }, [sessionComments]);
 
-  const submitComment = (): void => {
-    if (activeTurn === null || activeFile === null || draftComment === null) return;
+  const sessionRunning =
+    activeSessionId !== null &&
+    currentState.view?.sessionId === activeSessionId &&
+    currentState.view.turns.at(-1)?.status === "running";
+
+  const disabledReason: string | null = !connected
+    ? t("changes.review.disabledDisconnected")
+    : sessionRunning
+      ? t("changes.review.disabledTurnRunning")
+      : null;
+
+  const registerSectionRef = useCallback((key: string, node: HTMLElement | null) => {
+    if (node === null) sectionNodesRef.current.delete(key);
+    else sectionNodesRef.current.set(key, node);
+  }, []);
+
+  const handleRequestLoad = useCallback((key: string) => {
+    setRequestedKeys((prev) => {
+      if (prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+  }, []);
+
+  const handleToggleCollapse = useCallback((key: string) => {
+    setCollapsedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) {
+        next.delete(key);
+      } else {
+        next.add(key);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleRetryFile = useCallback((key: string) => {
+    setRetryNonces((prev) => ({ ...prev, [key]: (prev[key] ?? 0) + 1 }));
+    setRequestedKeys((prev) => {
+      if (prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+  }, []);
+
+  const jumpToFile = useCallback(
+    (key: string) => {
+      setActiveFileKey(key);
+      setCollapsedKeys((prev) => {
+        if (!prev.has(key)) return prev;
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
+      });
+      setRequestedKeys((prev) => {
+        if (prev.has(key)) return prev;
+        const next = new Set(prev);
+        next.add(key);
+        return next;
+      });
+      scrollAnchorRef.current = key;
+      scrollSpySuppressUntilRef.current = performance.now() + 450;
+      requestAnimationFrame(() => {
+        scrollSectionIntoStream(key, "smooth");
+      });
+    },
+    [scrollSectionIntoStream],
+  );
+
+  const runAction = useCallback(
+    async (turn: TurnChanges, mode: "undo" | "redo", paths?: string[], force = false): Promise<void> => {
+      const key = formatBusyActionKey(turn.turnId, mode, paths);
+      setBusyActionKey(key);
+      try {
+        const result =
+          mode === "undo"
+            ? await actions.undo(turn.sessionId, turn.turnId, paths, force)
+            : await actions.redo(turn.sessionId, turn.turnId, paths, force);
+        if (result === null) return;
+        if (!force && result.conflictCount > 0) {
+          setActiveConflict({
+            turn,
+            dialog: {
+              mode,
+              items: result.results.filter((item) => item.outcome === "conflict"),
+              ...(paths !== undefined ? { paths } : {}),
+            },
+          });
+        } else {
+          setActiveConflict(null);
+        }
+      } finally {
+        setBusyActionKey(null);
+      }
+    },
+    [actions],
+  );
+
+  const handleUndoFile = useCallback(
+    (turn: TurnChanges, path: string) => {
+      void runAction(turn, "undo", [path]);
+    },
+    [runAction],
+  );
+
+  const handleRedoFile = useCallback(
+    (turn: TurnChanges, path: string) => {
+      void runAction(turn, "redo", [path]);
+    },
+    [runAction],
+  );
+
+  const handleOpenInIde = useCallback(
+    (path: string, line?: number) => {
+      actions.openInIde(path, line);
+    },
+    [actions],
+  );
+
+  const handleSelectRange = useCallback((key: string, selection: DiffLineSelection | null) => {
+    setSelectedLine(selection === null ? null : { key, range: selection });
+  }, []);
+
+  const handleStartComment = useCallback((entry: ReviewFileEntry, selection: DiffLineSelection) => {
+    setSelectedLine({ key: entry.key, range: selection });
+    setDraftComment({ entry, range: selection });
+    setCommentText("");
+  }, []);
+
+  const handleCancelComment = useCallback(() => {
+    setDraftComment(null);
+    setCommentText("");
+  }, []);
+
+  const handleSubmitComment = useCallback(() => {
+    if (draftComment === null) return;
     const trimmed = commentText.trim();
     if (trimmed === "") return;
+    const { entry, range } = draftComment;
     actions.addComment({
-      sessionId: activeTurn.sessionId,
-      turnId: activeTurn.turnId,
-      path: activeFile.path,
-      display: activeFile.display,
-      side: draftComment.side,
-      startLine: draftComment.startLine,
-      endLine: draftComment.endLine,
-      lines: draftComment.lines,
+      sessionId: entry.turn.sessionId,
+      turnId: entry.turn.turnId,
+      path: entry.file.path,
+      display: entry.file.display,
+      side: range.side,
+      startLine: range.startLine,
+      endLine: range.endLine,
+      lines: range.lines,
       comment: trimmed,
     });
     setDraftComment(null);
     setCommentText("");
-  };
+  }, [actions, commentText, draftComment]);
 
-  const renderAfterLine = (target: DiffLineTarget) => {
-    const matchingSaved = fileComments.filter((item) => item.side === target.side && item.endLine === target.line);
-    const showComposer =
-      draftComment !== null && draftComment.side === target.side && draftComment.endLine === target.line;
+  const handleRemoveComment = useCallback(
+    (sessionId: SessionId, commentId: string) => {
+      actions.removeComment(sessionId, commentId);
+    },
+    [actions],
+  );
 
-    if (matchingSaved.length === 0 && !showComposer) return null;
-
-    return (
-      <div className="flex flex-col gap-2 px-3 py-2.5 font-sans">
-        {matchingSaved.map((item) => (
-          <div
-            key={item.id}
-            data-slot="inline-review-comment"
-            className="flex items-start gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs shadow-xs"
-          >
-            <MessageSquareQuote className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-            <div className="min-w-0 flex-1">
-              <div className="mb-1 flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                <span className="font-mono font-medium text-foreground">
-                  {formatLineRangeLabel(item.display, item.startLine, item.endLine)}
-                </span>
-                <span>·</span>
-                <span>{item.side === "old" ? t("changes.review.sideOld") : t("changes.review.sideNew")}</span>
-              </div>
-              <p className="whitespace-pre-wrap text-foreground">{item.comment}</p>
-            </div>
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label={t("changes.review.commentRemove")}
-                    className="shrink-0 text-muted-foreground hover:text-destructive"
-                    onClick={() => actions.removeComment(item.sessionId, item.id)}
-                  />
-                }
-              >
-                <Trash2 className="size-3.5" />
-              </TooltipTrigger>
-              <TooltipContent>{t("changes.review.commentRemove")}</TooltipContent>
-            </Tooltip>
-          </div>
-        ))}
-
-        {showComposer && activeFile !== null && draftComment !== null ? (
-          <div
-            data-slot="inline-review-composer"
-            className="flex flex-col gap-2 rounded-lg border border-foreground/20 bg-card p-2.5 shadow-sm"
-          >
-            <div className="flex items-center justify-between text-[11.5px] text-muted-foreground">
-              <span className="font-medium text-foreground">
-                {t("changes.review.commentTitle", {
-                  location: formatLineRangeLabel(activeFile.display, draftComment.startLine, draftComment.endLine),
-                })}
-              </span>
-              <span>{draftComment.side === "old" ? t("changes.review.sideOld") : t("changes.review.sideNew")}</span>
-            </div>
-            <Textarea
-              autoFocus
-              rows={2}
-              value={commentText}
-              placeholder={t("changes.review.commentPlaceholder")}
-              className="min-h-14 resize-y text-xs"
-              onChange={(event) => setCommentText(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-                if (event.key === "Escape") {
-                  event.preventDefault();
-                  setDraftComment(null);
-                  setCommentText("");
-                } else if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
-                  event.preventDefault();
-                  submitComment();
-                }
-              }}
-            />
-            <div className="flex items-center justify-end gap-1.5">
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                onClick={() => {
-                  setDraftComment(null);
-                  setCommentText("");
-                }}
-              >
-                {t("changes.review.commentCancel")}
-              </Button>
-              <Button
-                type="button"
-                variant="default"
-                size="xs"
-                disabled={commentText.trim() === ""}
-                onClick={submitComment}
-              >
-                {t("changes.review.commentSubmit")}
-              </Button>
-            </div>
-          </div>
-        ) : null}
-      </div>
-    );
-  };
-
-  if (activeTurn === null || activeFile === null) {
+  if (entries.length === 0) {
     return (
       <div className="flex size-full items-center justify-center p-6">
         <Empty>
@@ -343,28 +667,47 @@ export function ChangesReviewTab({ tab, deps }: PanelTabComponentProps & { reado
     );
   }
 
-  const actionDisabled = !connected || sessionRunning || busyMode !== null;
-  const activeTurnIndex = sessionTurns.findIndex((item) => item.turnId === activeTurn.turnId);
-  const turnDisplayLabel = t("changes.review.turnLabel", { index: activeTurnIndex + 1 });
+  const actionDisabled = !connected || sessionRunning || busyActionKey !== null;
+  const allCollapsed = areAllFilesCollapsed(entries, collapsedKeys);
+  const totalSessionFiles = sessionTurns.reduce((sum, item) => sum + item.files.length, 0);
+  const selectValue: ReviewTurnSelection = scope === "all" ? ALL_TURNS_VALUE : (singleTurn?.turnId ?? ALL_TURNS_VALUE);
+  const activeTurnIndex =
+    singleTurn === null ? -1 : sessionTurns.findIndex((item) => item.turnId === singleTurn.turnId);
+  const selectDisplayLabel =
+    scope === "all"
+      ? `${t("changes.review.allTurns")} (${t("changes.review.filesCount", { count: totalSessionFiles })})`
+      : `${t("changes.review.turnLabel", { index: activeTurnIndex + 1 })} (${t("changes.review.filesCount", { count: singleTurn?.files.length ?? entries.length })})`;
 
   return (
     <div data-slot="changes-review-tab" className="@container flex size-full min-h-0 flex-col bg-background">
       {/* Top toolbar */}
       <div className="flex flex-wrap items-center gap-1.5 border-b border-border px-2.5 py-2">
         {sessionTurns.length > 1 ? (
-          <Select
-            value={activeTurn.turnId}
+          <Select<ReviewTurnSelection>
+            value={selectValue}
             onValueChange={(next) => {
               if (next !== null) {
-                setSelectedTurnId(next as TurnId);
-                setSelectedPath(null);
+                scrollAnchorRef.current = null;
+                setSelectedTurnId(next);
+                setActiveFileKey(null);
+                setSelectedLine(null);
+                setDraftComment(null);
+                setCommentText("");
+                scrollRoot?.scrollTo({ top: 0 });
               }
             }}
           >
-            <SelectTrigger size="sm" className="h-7 w-auto min-w-28 text-xs">
-              <SelectValue>{turnDisplayLabel}</SelectValue>
+            <SelectTrigger
+              size="sm"
+              className="h-7 w-auto min-w-28 text-xs"
+              aria-label={t("changes.review.turnSelectLabel")}
+            >
+              <SelectValue>{selectDisplayLabel}</SelectValue>
             </SelectTrigger>
-            <SelectContent align="start">
+            <SelectContent align="start" aria-label={t("changes.review.turnSelectLabel")}>
+              <SelectItem value={ALL_TURNS_VALUE}>
+                {t("changes.review.allTurns")} ({t("changes.review.filesCount", { count: totalSessionFiles })})
+              </SelectItem>
               {sessionTurns.map((item, idx) => (
                 <SelectItem key={item.turnId} value={item.turnId}>
                   {t("changes.review.turnLabel", { index: idx + 1 })} (
@@ -375,16 +718,59 @@ export function ChangesReviewTab({ tab, deps }: PanelTabComponentProps & { reado
           </Select>
         ) : (
           <span className="px-1 text-xs font-medium text-muted-foreground">
-            {t("changes.review.filesCount", { count: activeTurn.files.length })}
+            {t("changes.review.filesCount", { count: entries.length })}
           </span>
         )}
 
         <span className="inline-flex items-center gap-1 font-mono text-[11.5px] tabular-nums">
-          {activeTurn.additions > 0 ? <span className="text-success">+{activeTurn.additions}</span> : null}
-          {activeTurn.deletions > 0 ? <span className="text-destructive">−{activeTurn.deletions}</span> : null}
+          {totalAdditions > 0 ? <span className="text-success">+{totalAdditions}</span> : null}
+          {totalDeletions > 0 ? <span className="text-destructive">−{totalDeletions}</span> : null}
         </span>
 
         <div className="ms-auto flex flex-wrap items-center gap-1">
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant={sidebarOpen ? "secondary" : "ghost"}
+                  size="icon-sm"
+                  className="size-7"
+                  aria-label={sidebarOpen ? t("changes.review.hideFileList") : t("changes.review.showFileList")}
+                  aria-pressed={sidebarOpen}
+                  onClick={() => setSidebarOpen((prev) => !prev)}
+                />
+              }
+            >
+              <PanelLeft className="size-3.5" />
+            </TooltipTrigger>
+            <TooltipContent>
+              {sidebarOpen ? t("changes.review.hideFileList") : t("changes.review.showFileList")}
+            </TooltipContent>
+          </Tooltip>
+
+          {entries.length > 1 ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    className="size-7"
+                    aria-label={allCollapsed ? t("changes.review.expandAll") : t("changes.review.collapseAll")}
+                    onClick={() => setCollapsedKeys((prev) => toggleCollapseAll(entries, prev))}
+                  />
+                }
+              >
+                {allCollapsed ? <ChevronsUpDown className="size-3.5" /> : <ChevronsDownUp className="size-3.5" />}
+              </TooltipTrigger>
+              <TooltipContent>
+                {allCollapsed ? t("changes.review.expandAll") : t("changes.review.collapseAll")}
+              </TooltipContent>
+            </Tooltip>
+          ) : null}
+
           <ToggleGroup
             spacing={0}
             size="sm"
@@ -424,33 +810,51 @@ export function ChangesReviewTab({ tab, deps }: PanelTabComponentProps & { reado
             <TooltipContent>{t("changes.review.wrap")}</TooltipContent>
           </Tooltip>
 
-          {activeTurn.canUndo ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              className="h-7 gap-1 px-2 text-xs"
-              disabled={actionDisabled}
-              onClick={() => void runAction("undo")}
-            >
-              {busyMode === "undo" ? <Spinner className="size-3" /> : <Undo2 className="size-3.5" />}
-              <span>{t("changes.review.undoTurn")}</span>
-            </Button>
-          ) : null}
+          {scope === "single" && singleTurn !== null && singleTurn.canUndo
+            ? withDisabledTooltip(
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  className="h-7 gap-1 px-2 text-xs"
+                  disabled={actionDisabled}
+                  focusableWhenDisabled={actionDisabled && disabledReason !== null}
+                  onClick={() => void runAction(singleTurn, "undo")}
+                >
+                  {busyActionKey === formatBusyActionKey(singleTurn.turnId, "undo") ? (
+                    <Spinner className="size-3" />
+                  ) : (
+                    <Undo2 className="size-3.5" />
+                  )}
+                  <span>{t("changes.review.undoTurn")}</span>
+                </Button>,
+                actionDisabled,
+                disabledReason,
+              )
+            : null}
 
-          {activeTurn.canRedo ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              className="h-7 gap-1 px-2 text-xs"
-              disabled={actionDisabled}
-              onClick={() => void runAction("redo")}
-            >
-              {busyMode === "redo" ? <Spinner className="size-3" /> : <Redo2 className="size-3.5" />}
-              <span>{t("changes.review.redoTurn")}</span>
-            </Button>
-          ) : null}
+          {scope === "single" && singleTurn !== null && singleTurn.canRedo
+            ? withDisabledTooltip(
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  className="h-7 gap-1 px-2 text-xs"
+                  disabled={actionDisabled}
+                  focusableWhenDisabled={actionDisabled && disabledReason !== null}
+                  onClick={() => void runAction(singleTurn, "redo")}
+                >
+                  {busyActionKey === formatBusyActionKey(singleTurn.turnId, "redo") ? (
+                    <Spinner className="size-3" />
+                  ) : (
+                    <Redo2 className="size-3.5" />
+                  )}
+                  <span>{t("changes.review.redoTurn")}</span>
+                </Button>,
+                actionDisabled,
+                disabledReason,
+              )
+            : null}
         </div>
       </div>
 
@@ -474,197 +878,226 @@ export function ChangesReviewTab({ tab, deps }: PanelTabComponentProps & { reado
         </div>
       ) : null}
 
-      {/* Responsive body: stacked below @2xl (672px), two-column sidebar + diff above @2xl */}
-      <div className="grid min-h-0 flex-1 grid-rows-[auto_1fr] @2xl:grid-cols-[220px_1fr] @2xl:grid-rows-1">
-        {/* File list */}
-        <div className="max-h-36 overflow-y-auto border-b border-border bg-muted/20 p-1.5 @2xl:max-h-none @2xl:border-r @2xl:border-b-0">
-          <div className="flex flex-col gap-0.5">
-            {activeTurn.files.map((file) => {
-              const isSelected = file.path === activeFile.path;
-              const commentCount = sessionComments.filter(
-                (item) => item.turnId === activeTurn.turnId && item.path === file.path,
-              ).length;
+      {/* Responsive body: stacked below @2xl (672px), two-column outline + all-files diff stream above @2xl */}
+      <div
+        className={cn(
+          "min-h-0 flex-1",
+          sidebarOpen ? "grid grid-rows-[auto_1fr] @2xl:grid-cols-[220px_1fr] @2xl:grid-rows-1" : "flex flex-col",
+        )}
+      >
+        {/* Left file outline navigator */}
+        {sidebarOpen ? (
+          <nav
+            aria-label={t("changes.review.fileListLabel")}
+            className="max-h-36 overflow-y-auto border-b border-border bg-muted/20 p-1.5 @2xl:max-h-none @2xl:border-r @2xl:border-b-0"
+          >
+            <div className="flex flex-col gap-0.5">
+              {activeTurns.map((turn) => {
+                const turnIndex = sessionTurns.findIndex((item) => item.turnId === turn.turnId) + 1;
+                return (
+                  <Fragment key={turn.turnId}>
+                    {scope === "all" ? (
+                      <div className="px-2 pt-2 pb-1 text-[11px] font-medium text-muted-foreground first:pt-1">
+                        {t("changes.review.turnLabel", { index: turnIndex })}
+                      </div>
+                    ) : null}
+                    {turn.files.map((file) => {
+                      const key = fileItemKey(turn.turnId, file.path);
+                      const isActive = key === effectiveActiveFileKey;
+                      const commentCount = commentsByFileKey.get(key)?.length ?? 0;
+                      return (
+                        <button
+                          key={key}
+                          ref={(node) => {
+                            if (node === null) outlineNodesRef.current.delete(key);
+                            else outlineNodesRef.current.set(key, node);
+                          }}
+                          type="button"
+                          aria-current={isActive ? "true" : undefined}
+                          className={cn(
+                            "flex w-full cursor-pointer items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs transition-colors",
+                            isActive
+                              ? "bg-accent font-medium text-accent-foreground"
+                              : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
+                          )}
+                          onClick={() => jumpToFile(key)}
+                        >
+                          <FileStatusBadge status={file.status} />
+                          <span
+                            className={cn(
+                              "min-w-0 flex-1 truncate font-mono text-[11.5px]",
+                              file.state === "reverted" && "line-through opacity-75",
+                            )}
+                            title={file.display}
+                          >
+                            {file.display}
+                          </span>
+                          {commentCount > 0 ? (
+                            <Badge variant="secondary" className="h-4 min-w-4 px-1 text-[10px]">
+                              {commentCount}
+                            </Badge>
+                          ) : null}
+                          {file.stored && file.binary !== true ? (
+                            <span className="shrink-0 font-mono text-[10.5px] tabular-nums">
+                              {file.additions !== null && file.additions > 0 ? (
+                                <span className="text-success">+{file.additions}</span>
+                              ) : null}
+                              {file.deletions !== null && file.deletions > 0 ? (
+                                <span className="ms-1 text-destructive">−{file.deletions}</span>
+                              ) : null}
+                            </span>
+                          ) : null}
+                        </button>
+                      );
+                    })}
+                  </Fragment>
+                );
+              })}
+            </div>
+          </nav>
+        ) : null}
+
+        {/* Continuous PR-style all-files diff stream */}
+        <div
+          ref={setScrollRoot}
+          data-slot="changes-diff-stream"
+          className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden"
+        >
+          <div className="flex flex-col gap-3 px-2.5 pt-2.5 pb-4">
+            {entries.map((entry, index) => {
+              const prevEntry = index > 0 ? entries[index - 1] : undefined;
+              const showTurnDivider = scope === "all" && prevEntry?.turn.turnId !== entry.turn.turnId;
+              const diffState = diffCache[entry.key]?.state ?? IDLE_DIFF_STATE;
+              const fileComments = commentsByFileKey.get(entry.key) ?? EMPTY_COMMENTS;
+              const isDraftTarget = draftComment?.entry.key === entry.key;
+              const fileBusyMode: "undo" | "redo" | null =
+                busyActionKey === formatBusyActionKey(entry.turn.turnId, "undo", [entry.file.path])
+                  ? "undo"
+                  : busyActionKey === formatBusyActionKey(entry.turn.turnId, "redo", [entry.file.path])
+                    ? "redo"
+                    : null;
+
               return (
-                <button
-                  key={file.path}
-                  type="button"
-                  aria-current={isSelected ? "true" : undefined}
-                  className={cn(
-                    "flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs transition-colors",
-                    isSelected
-                      ? "bg-accent text-accent-foreground font-medium"
-                      : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
-                  )}
-                  onClick={() => setSelectedPath(file.path)}
-                >
-                  <FileStatusBadge status={file.status} />
-                  <span
-                    className={cn(
-                      "min-w-0 flex-1 truncate font-mono text-[11.5px]",
-                      file.state === "reverted" && "line-through opacity-75",
-                    )}
-                    title={file.display}
-                  >
-                    {file.display}
-                  </span>
-                  {commentCount > 0 ? (
-                    <Badge variant="secondary" className="h-4 min-w-4 px-1 text-[10px]">
-                      {commentCount}
-                    </Badge>
+                <Fragment key={entry.key}>
+                  {showTurnDivider ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 first:pt-0">
+                      <div className="flex items-center gap-2 text-xs">
+                        <span className="font-medium text-foreground">
+                          {t("changes.review.turnLabel", { index: entry.turnIndex })}
+                        </span>
+                        <span className="text-muted-foreground">
+                          {t("changes.review.filesCount", { count: entry.turn.files.length })}
+                        </span>
+                        <span className="inline-flex items-center gap-1 font-mono text-[11px] tabular-nums">
+                          {entry.turn.additions > 0 ? (
+                            <span className="text-success">+{entry.turn.additions}</span>
+                          ) : null}
+                          {entry.turn.deletions > 0 ? (
+                            <span className="text-destructive">−{entry.turn.deletions}</span>
+                          ) : null}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-1">
+                        {entry.turn.canUndo
+                          ? withDisabledTooltip(
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="xs"
+                                className="h-6 gap-1 px-2 text-[11.5px]"
+                                disabled={actionDisabled}
+                                focusableWhenDisabled={actionDisabled && disabledReason !== null}
+                                onClick={() => void runAction(entry.turn, "undo")}
+                              >
+                                {busyActionKey === formatBusyActionKey(entry.turn.turnId, "undo") ? (
+                                  <Spinner className="size-3" />
+                                ) : (
+                                  <Undo2 className="size-3" />
+                                )}
+                                <span>{t("changes.review.undoTurn")}</span>
+                              </Button>,
+                              actionDisabled,
+                              disabledReason,
+                            )
+                          : null}
+                        {entry.turn.canRedo
+                          ? withDisabledTooltip(
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="xs"
+                                className="h-6 gap-1 px-2 text-[11.5px]"
+                                disabled={actionDisabled}
+                                focusableWhenDisabled={actionDisabled && disabledReason !== null}
+                                onClick={() => void runAction(entry.turn, "redo")}
+                              >
+                                {busyActionKey === formatBusyActionKey(entry.turn.turnId, "redo") ? (
+                                  <Spinner className="size-3" />
+                                ) : (
+                                  <Redo2 className="size-3" />
+                                )}
+                                <span>{t("changes.review.redoTurn")}</span>
+                              </Button>,
+                              actionDisabled,
+                              disabledReason,
+                            )
+                          : null}
+                      </div>
+                    </div>
                   ) : null}
-                  {file.stored && file.binary !== true ? (
-                    <span className="shrink-0 font-mono text-[10.5px] tabular-nums">
-                      {file.additions !== null && file.additions > 0 ? (
-                        <span className="text-success">+{file.additions}</span>
-                      ) : null}
-                      {file.deletions !== null && file.deletions > 0 ? (
-                        <span className="ms-1 text-destructive">−{file.deletions}</span>
-                      ) : null}
-                    </span>
-                  ) : null}
-                </button>
+
+                  <ReviewFileCard
+                    entry={entry}
+                    diffState={diffState}
+                    viewMode={diffMode}
+                    wrap={wrap}
+                    collapsed={collapsedKeys.has(entry.key)}
+                    actionDisabled={actionDisabled}
+                    busyMode={fileBusyMode}
+                    disabledReason={disabledReason}
+                    scrollRoot={scrollRoot}
+                    fileComments={fileComments}
+                    selectedRange={selectedLine?.key === entry.key ? selectedLine.range : null}
+                    draftComment={isDraftTarget ? draftComment.range : null}
+                    commentText={isDraftTarget ? commentText : ""}
+                    t={t}
+                    registerRef={registerSectionRef}
+                    onToggleCollapse={handleToggleCollapse}
+                    onRequestLoad={handleRequestLoad}
+                    onRetry={handleRetryFile}
+                    onUndoFile={handleUndoFile}
+                    onRedoFile={handleRedoFile}
+                    onOpenInIde={handleOpenInIde}
+                    onSelectRange={handleSelectRange}
+                    onStartComment={handleStartComment}
+                    onCommentTextChange={setCommentText}
+                    onCancelComment={handleCancelComment}
+                    onSubmitComment={handleSubmitComment}
+                    onRemoveComment={handleRemoveComment}
+                  />
+                </Fragment>
               );
             })}
-          </div>
-        </div>
-
-        {/* Selected file header + diff body */}
-        <div className="flex min-h-0 min-w-0 flex-col overflow-hidden">
-          <div className="flex flex-wrap items-center gap-2 border-b border-border/70 bg-muted/15 px-3 py-1.5 text-xs">
-            <span className="min-w-0 flex-1 truncate font-mono text-[12px] font-medium" title={activeFile.path}>
-              {activeFile.display}
-            </span>
-            {activeFile.state === "reverted" ? (
-              <Badge variant="secondary" className="h-5 px-1.5 text-[10.5px] font-normal">
-                {t("changes.card.revertedBadge")}
-              </Badge>
-            ) : null}
-            <div className="flex shrink-0 items-center gap-1">
-              {activeFile.stored ? (
-                activeFile.state === "applied" ? (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    className="h-6 gap-1 px-2 text-[11.5px]"
-                    disabled={actionDisabled}
-                    onClick={() => void runAction("undo", [activeFile.path])}
-                  >
-                    <Undo2 className="size-3" />
-                    <span>{t("changes.review.undoFile")}</span>
-                  </Button>
-                ) : (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    className="h-6 gap-1 px-2 text-[11.5px]"
-                    disabled={actionDisabled}
-                    onClick={() => void runAction("redo", [activeFile.path])}
-                  >
-                    <Redo2 className="size-3" />
-                    <span>{t("changes.review.redoFile")}</span>
-                  </Button>
-                )
-              ) : null}
-
-              {activeFile.status !== "deleted" ? (
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-xs"
-                        className="size-6 text-muted-foreground hover:text-foreground"
-                        aria-label={t("changes.review.openInIde")}
-                        onClick={() => actions.openInIde(activeFile.path, selectedRange?.startLine)}
-                      />
-                    }
-                  >
-                    <ExternalLink className="size-3.5" />
-                  </TooltipTrigger>
-                  <TooltipContent>{t("changes.review.openInIde")}</TooltipContent>
-                </Tooltip>
-              ) : null}
-            </div>
-          </div>
-
-          <div className="min-h-0 flex-1 overflow-auto p-2.5">
-            {diffState.status === "loading" || diffState.status === "idle" ? (
-              <div className="flex h-40 items-center justify-center gap-2 text-xs text-muted-foreground">
-                <Spinner className="size-4" />
-                <span>{t("changes.review.loadingDiff")}</span>
-              </div>
-            ) : diffState.status === "error" ? (
-              <div className="flex h-40 flex-col items-center justify-center gap-2 text-xs text-muted-foreground">
-                <span>{t("changes.review.diffFailed")}</span>
-                <span className="max-w-sm truncate font-mono text-[11px]">{diffState.message}</span>
-                <Button type="button" variant="outline" size="xs" onClick={() => setReloadNonce((n) => n + 1)}>
-                  {t("changes.review.retry")}
-                </Button>
-              </div>
-            ) : diffState.diff.kind === "binary" ? (
-              <div className="flex h-48 items-center justify-center p-4">
-                <Empty>
-                  <EmptyHeader>
-                    <EmptyTitle>{t("changes.review.binaryTitle")}</EmptyTitle>
-                    <EmptyDescription>{t("changes.review.binaryDescription")}</EmptyDescription>
-                  </EmptyHeader>
-                </Empty>
-              </div>
-            ) : diffState.diff.kind === "unavailable" ? (
-              <div className="flex h-48 items-center justify-center p-4">
-                <Empty>
-                  <EmptyMedia variant="icon">
-                    <AlertTriangle className="size-4" />
-                  </EmptyMedia>
-                  <EmptyHeader>
-                    <EmptyTitle>{t("changes.card.unstored")}</EmptyTitle>
-                    <EmptyDescription>{unstoredText(t, diffState.diff.reason)}</EmptyDescription>
-                  </EmptyHeader>
-                </Empty>
-              </div>
-            ) : diffState.diff.hunks.length === 0 ? (
-              <div className="flex h-40 items-center justify-center text-xs text-muted-foreground">
-                {t("changes.review.noDiffLines")}
-              </div>
-            ) : (
-              <div className="flex flex-col gap-2">
-                {diffState.diff.coarse ? (
-                  <div className="flex items-center gap-1.5 rounded-lg border border-border bg-muted/50 px-3 py-1.5 text-xs text-muted-foreground">
-                    <AlertTriangle className="size-3.5 shrink-0 text-warning" aria-hidden="true" />
-                    <span>{t("changes.review.coarseNotice")}</span>
-                  </div>
-                ) : null}
-
-                <DiffView
-                  hunks={diffState.diff.hunks}
-                  viewMode={diffMode}
-                  wrap={wrap}
-                  filePath={activeFile.display}
-                  selectedRange={selectedRange}
-                  onSelectRange={setSelectedRange}
-                  onAddComment={(selection) => {
-                    setDraftComment(selection);
-                    setCommentText("");
-                  }}
-                  addCommentLabel={t("changes.review.addComment")}
-                  renderAfterLine={renderAfterLine}
-                />
-              </div>
-            )}
           </div>
         </div>
       </div>
 
       <ConflictDialog
-        state={conflict}
-        busy={busyMode !== null}
+        state={activeConflict?.dialog ?? null}
+        busy={busyActionKey !== null}
         t={t}
-        onClose={() => setConflict(null)}
+        onClose={() => setActiveConflict(null)}
+        onViewDiff={(filePath) => {
+          if (activeConflict !== null) {
+            setActiveConflict(null);
+            jumpToFile(fileItemKey(activeConflict.turn.turnId, filePath));
+          }
+        }}
         onForceConfirm={() => {
-          if (conflict !== null) void runAction(conflict.mode, conflict.paths, true);
+          if (activeConflict !== null) {
+            void runAction(activeConflict.turn, activeConflict.dialog.mode, activeConflict.dialog.paths, true);
+          }
         }}
       />
     </div>

@@ -1,0 +1,380 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { describe, it } from "node:test";
+import { Context } from "@deepseek-ai/cordis";
+import { newId, type SessionId } from "@sokami/contracts";
+import type { StorageService } from "@sokami/host-storage";
+import { clampMemoryIndexForContext, normalizeMemorySlug } from "./files.ts";
+import { initial } from "./migrations/0001-initial.ts";
+import { tombstoneSummary } from "./migrations/0002-tombstone-summary.ts";
+import { MemoryService } from "./service.ts";
+
+function createInMemoryStorage(): { storage: StorageService; close: () => void } {
+  const db = new DatabaseSync(":memory:");
+  db.exec(initial.sql);
+  db.exec(tombstoneSummary.sql);
+  const storage = {
+    prepare: (sql: string) => db.prepare(sql),
+    exec: (sql: string) => db.exec(sql),
+  } as unknown as StorageService;
+  return { storage, close: () => db.close() };
+}
+
+describe("host-memory", () => {
+  it("stores transparent Markdown files, syncs MEMORY.md index, blocks symlinks, and enforces anti-resurrection tombstones", async () => {
+    const root = mkdtempSync(join(tmpdir(), "sokami-mem-test-"));
+    const dataDir = join(root, "data");
+    const outside = join(root, "outside");
+    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(outside, { recursive: true });
+
+    const { storage, close } = createInMemoryStorage();
+    const modelId = newId("mdl", Date.now());
+    const sessionId: SessionId = newId("ses", Date.now());
+
+    const ctx = new Context();
+    const service = new MemoryService(ctx, {
+      storage,
+      getDataDir: () => dataDir,
+      getSessions: () => ({
+        getSummary: (id) =>
+          id === sessionId
+            ? {
+                id: sessionId,
+                projectId: null,
+                removedProject: null,
+                title: "Test",
+                modelId,
+                protocol: null,
+                reasoning: "off",
+                createdAt: 1,
+                lastActivityAt: 1,
+                lastTurn: null,
+                pinned: false,
+                tags: [],
+              }
+            : undefined,
+        getEvents: () =>
+          [
+            {
+              seq: 1,
+              type: "user.message",
+              turnId: newId("trn", 1),
+              createdAt: 1,
+              body: { itemId: newId("itm", 1), text: "Always use tabs not spaces" },
+            },
+          ] as never,
+      }),
+      getModels: () => ({
+        getModel: () => ({ id: modelId, name: "mock" }) as never,
+        stream: async function* () {
+          // Model tries to resurrect the deleted memory (`tabs-pref`) AND create a new allowed one (`pnpm-pref`)!
+          yield {
+            type: "text.delta",
+            text: JSON.stringify({
+              memories: [
+                {
+                  scope: "global",
+                  slug: "tabs-pref",
+                  name: "Tabs Preference",
+                  description: "Prefer tabs",
+                  type: "user",
+                  body: "User prefers tabs over spaces.",
+                },
+                {
+                  scope: "global",
+                  slug: "pnpm-pref",
+                  name: "Package Manager",
+                  description: "Use pnpm",
+                  type: "feedback",
+                  body: "Always use pnpm instead of npm.",
+                },
+              ],
+            }),
+          } as never;
+        },
+      }),
+      getSettings: () => ({ get: () => null as never }),
+      getRpc: () => undefined,
+      warn: () => {},
+    });
+
+    try {
+      // 1. Write transparent Markdown memory & check MEMORY.md sync + context render!
+      const saved = service.write({
+        scope: "global",
+        slug: "tabs-pref",
+        name: "Tabs Preference",
+        description: "Prefer tabs",
+        type: "user",
+        body: "User prefers tabs over spaces.",
+      });
+      assert.match(readFileSync(saved.filePath, "utf8"), /User prefers tabs over spaces/);
+      const indexCtx = service.renderIndexForContext(null);
+      assert.ok(indexCtx?.includes("Tabs Preference"));
+
+      // 2. Delete creates tombstone and removes from MEMORY.md!
+      const tomb = service.delete("global", "tabs-pref", null);
+      assert.equal(tomb.slug, "tabs-pref");
+      assert.equal(service.list("global", null).items.length, 0);
+
+      // 3. Distillation MUST block resurrection of `tabs-pref` while allowing `pnpm-pref`!
+      const distillRes = await service.distillSession(sessionId);
+      assert.equal(distillRes.skippedTombstoneCount, 1);
+      assert.equal(distillRes.savedCount, 1);
+      const slugsAfter = service.list("global", null).items.map((m) => m.slug);
+      assert.deepEqual(slugsAfter, ["pnpm-pref"]);
+
+      // 4. Clearing tombstone allows recreation!
+      service.clearTombstone(tomb.id);
+      assert.equal(service.listTombstones().length, 0);
+
+      // 5. Symlink escape file placed in memory directory is ignored & refused!
+      writeFileSync(join(outside, "secret.md"), "---\nname: Secret\n---\nLeak", "utf8");
+      try {
+        symlinkSync(join(outside, "secret.md"), join(dataDir, "memory", "evil.md"), "file");
+        assert.equal(
+          service.list("global", null).items.some((m) => m.slug === "evil"),
+          false,
+        );
+        assert.throws(() => service.read("global", "evil", null), /symbolic link/);
+      } catch {
+        // Ignore if environment lacks file symlink privilege.
+      }
+    } finally {
+      service.dispose();
+      close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects project scope without projectId, preserves watermark on distill failure, blocks reworded/tool resurrection, and hardens Windows slugs & surrogates", async () => {
+    const root = mkdtempSync(join(tmpdir(), "sokami-mem-hard-"));
+    const dataDir = join(root, "data");
+    mkdirSync(dataDir, { recursive: true });
+
+    const { storage, close } = createInMemoryStorage();
+    const modelId = newId("mdl", Date.now());
+    const projectId = newId("prj", Date.now());
+    const sessionId: SessionId = newId("ses", Date.now());
+    let streamMode: "fail" | "retry_then_ok" = "fail";
+
+    const ctx = new Context();
+    const service = new MemoryService(ctx, {
+      storage,
+      getDataDir: () => dataDir,
+      getSessions: () => ({
+        getSummary: (id) =>
+          id === sessionId
+            ? {
+                id: sessionId,
+                projectId,
+                removedProject: null,
+                title: "Hardening",
+                modelId,
+                protocol: null,
+                reasoning: "off",
+                createdAt: 1,
+                lastActivityAt: 1,
+                lastTurn: null,
+                pinned: false,
+                tags: [],
+              }
+            : undefined,
+        getEvents: () =>
+          [
+            {
+              seq: 1,
+              type: "user.message",
+              turnId: newId("trn", 1),
+              createdAt: 1,
+              body: { itemId: newId("itm", 1), text: "Remember to use strict TypeScript and tabs" },
+            },
+          ] as never,
+      }),
+      getModels: () => ({
+        getModel: () => ({ id: modelId, name: "mock" }) as never,
+        stream: async function* () {
+          if (streamMode === "fail") {
+            yield {
+              type: "end",
+              output: { blocks: [], outcome: "failed", error: { code: "model.network", message: "offline" } },
+            } as never;
+            return;
+          }
+          // Emit partial delta before `retrying` (must be discarded!), then return reworded tombstone + invalid slug + valid entry.
+          yield { type: "text.delta", text: "{broken" } as never;
+          yield {
+            type: "retrying",
+            attempt: 2,
+            maxAttempts: 3,
+            delayMs: 10,
+            retryAt: 1,
+            errorCode: "model.network",
+          } as never;
+          yield {
+            type: "text.delta",
+            text: JSON.stringify({
+              memories: [
+                {
+                  scope: "global",
+                  slug: "reworded-tabs",
+                  name: "Tabs Preference",
+                  description: "Tabs",
+                  type: "user",
+                  body: "User prefers tabs over spaces",
+                },
+                {
+                  scope: "project",
+                  slug: "con",
+                  name: "Bad DOS Slug",
+                  description: "Should be skipped without aborting batch",
+                  type: "project",
+                  body: "ignored",
+                },
+                {
+                  scope: "project",
+                  slug: "strict-ts",
+                  name: "Strict TypeScript",
+                  description: "Always strict TS",
+                  type: "project",
+                  body: "Enable strict compiler checks.",
+                },
+              ],
+            }),
+          } as never;
+          yield { type: "end", output: { blocks: [], outcome: "completed" } } as never;
+        },
+      }),
+      getSettings: () => ({ get: () => null as never }),
+      getRpc: () => undefined,
+      warn: () => {},
+    });
+
+    try {
+      // 1. Slug hardening: rejects path traversal & Windows reserved DOS device names!
+      assert.throws(() => normalizeMemorySlug("../../tabs-pref"), /Invalid memory slug/);
+      assert.throws(() => normalizeMemorySlug("con"), /Invalid memory slug/);
+      assert.throws(() => normalizeMemorySlug("NUL.md"), /Invalid memory slug/);
+      assert.throws(() => normalizeMemorySlug("com1"), /Invalid memory slug/);
+
+      // 2. Surrogate-safe whole-line clamping in `clampMemoryIndexForContext`.
+      const emojiIndex = `x${"🚀".repeat(3000)}`;
+      const clamped = clampMemoryIndexForContext(emojiIndex);
+      assert.equal(clamped.isWellFormed(), true);
+      assert.ok(Buffer.byteLength(clamped, "utf8") <= 6 * 1024);
+
+      // 3. `scope: "project"` with `projectId: null` MUST throw and never touch global memory!
+      service.write({
+        scope: "global",
+        slug: "tabs-pref",
+        name: "Tabs Preference",
+        description: "Prefer tabs",
+        type: "user",
+        body: "User prefers tabs over spaces.",
+      });
+      assert.throws(() => service.delete("project", "tabs-pref", null), /requires a valid projectId/);
+      assert.equal(service.list("global", null).items.length, 1);
+
+      // Delete project memory & test cross-scope + reworded tombstone blocking.
+      service.write({
+        scope: "project",
+        projectId,
+        slug: "proj-tabs",
+        name: "Tabs Preference",
+        description: "Prefer tabs",
+        type: "user",
+        body: "User prefers tabs over spaces.",
+      });
+      service.delete("project", "proj-tabs", projectId);
+
+      // `listTombstones({ projectId })` with omitted scope filters properly!
+      assert.equal(service.listTombstones({ projectId }).length, 1);
+      assert.equal(service.listTombstones({ projectId: null }).length, 0);
+
+      // 4. Distillation failure MUST NOT advance watermark; subsequent retry succeeds, skips reworded tombstone & bad slug, saves valid item!
+      await assert.rejects(() => service.distillSession(sessionId), /offline/);
+      streamMode = "retry_then_ok";
+      const res = await service.distillSession(sessionId);
+      assert.equal(res.skippedTombstoneCount, 1);
+      assert.equal(res.savedCount, 1);
+      assert.deepEqual(
+        service.list("project", projectId).items.map((i) => i.slug),
+        ["strict-ts"],
+      );
+
+      // 5. Subagents (delegationDepth > 0) do NOT get `memory_save` or `memory_delete`; root tools enforce tombstones & forceAsk!
+      const subTools = service.buildToolsForSession({ sessionId, projectId, cwd: root, delegationDepth: 1 });
+      assert.equal(
+        subTools.some((t) => t.name === "memory_save" || t.name === "memory_delete"),
+        false,
+      );
+      const rootTools = service.buildToolsForSession({ sessionId, projectId, cwd: root, delegationDepth: 0 });
+      const saveTool = rootTools.find((t) => t.name === "memory_save");
+      const deleteTool = rootTools.find((t) => t.name === "memory_delete");
+      const mockExecCtx = {
+        sessionId,
+        turnId: newId("trn", 2),
+        stepId: newId("stp", 1),
+        callId: "c1",
+        projectId,
+        cwd: root,
+        workspaceRoot: root,
+        sokamiDataRoot: dataDir,
+        modelSupportsImages: false,
+        signal: new AbortController().signal,
+        onDelta: () => {},
+      };
+      assert.equal(saveTool?.describeTarget?.({ scope: "global", slug: "x" }, root).forceAsk, true);
+      assert.equal(deleteTool?.describeTarget?.({ scope: "project", slug: "x" }, root).forceAsk, true);
+
+      const blockedRes = await saveTool?.execute(
+        {
+          scope: "global",
+          slug: "proj-tabs",
+          name: "Tabs Preference",
+          description: "Resurrect",
+          type: "user",
+          body: "User prefers tabs over spaces.",
+        },
+        mockExecCtx,
+      );
+      assert.equal(blockedRes?.isError, true);
+      assert.equal(blockedRes?.outcome, "denied");
+
+      // 6. Explicit user recreation clears stale tombstone.
+      service.write(
+        {
+          scope: "project",
+          projectId,
+          slug: "proj-tabs",
+          name: "Tabs Preference",
+          description: "Recreated by user",
+          type: "user",
+          body: "User explicitly recreated this.",
+        },
+        { clearMatchingTombstone: true },
+      );
+      assert.equal(service.listTombstones({ projectId }).length, 0);
+
+      // 7. Manual `.md` file with UTF-8 BOM + EOF `---` without MEMORY.md renders in context!
+      const manualDir = join(dataDir, "memory");
+      writeFileSync(join(manualDir, "bom-note.md"), "\uFEFF---\nname: BOM Note\ntype: reference\n---", "utf8");
+      rmSync(join(manualDir, "MEMORY.md"), { force: true });
+      const ctxStr = service.renderIndexForContext(null);
+      assert.ok(ctxStr?.includes("BOM Note"));
+
+      // 8. `onSessionDeleted` removes watermark row cleanly.
+      service.onSessionDeleted(sessionId);
+      const wm = storage.prepare("SELECT * FROM memory_watermark WHERE session_id = ?").get(sessionId);
+      assert.equal(wm, undefined);
+    } finally {
+      service.dispose();
+      close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

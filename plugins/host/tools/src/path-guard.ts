@@ -49,7 +49,7 @@ export interface ProtectedPathResult {
 const WINDOWS_RESERVED_STEM =
   /^(?:con|prn|aux|nul|clock\$|conin\$|conout\$|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])$/iu;
 const SAFE_ENV_TEMPLATES = new Set([".env.example", ".env.sample", ".env.template", ".env.dist", ".env.schema"]);
-const AGENT_CONFIG_NAMES = new Set([".sokami", ".agents", ".claude", ".codex"]);
+const AGENT_CONFIG_NAMES = new Set([".sokami", ".agents", ".claude", ".codex", ".mcp.json"]);
 const SECRET_DIR_NAMES = new Set([".ssh", ".aws", ".gnupg"]);
 const SECRET_FILE_NAMES = new Set([".npmrc", ".pypirc", ".netrc", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"]);
 const MAX_SYMLINK_DEPTH = 16;

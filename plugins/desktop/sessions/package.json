@@ -20,6 +20,7 @@
     "@sokami/desktop-commands": "workspace:*",
     "@sokami/desktop-connection": "workspace:*",
     "@sokami/desktop-i18n": "workspace:*",
+    "@sokami/desktop-native": "workspace:*",
     "@sokami/desktop-projects": "workspace:*",
     "@sokami/desktop-settings": "workspace:*",
     "@sokami/desktop-shell": "workspace:*",

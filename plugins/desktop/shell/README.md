@@ -55,7 +55,7 @@ declare module "@deepseek-ai/cordis" {
 
 ```text
 ┌──────────────────────────────────────────────────────────────────┐
-│ [start]            可拖动区域            [end] │ 系统按钮区 - □ x │  标题栏 40px
+│ [start]            可拖动区域            [end] │ 系统按钮区 - □ x │  标题栏 32px
 ├──────────────────────────────────────────────────────────────────┤
 │ 断开提示条（与后台进程断开时才有）                               │
 ├─────────────────┬────────────────────────────────────────────────┤
@@ -74,7 +74,7 @@ declare module "@deepseek-ai/cordis" {
 | 项 | 取值 | 说明 |
 |---|---|---|
 | 窗口最小尺寸 | 720 × 480 | 由 `apps/desktop` 建窗口时设置；本页的布局在这个尺寸下不破裂 |
-| 标题栏高度 | 40px | 与 `titleBarOverlay` 的高度相同，两处一起改；[Toaster](#toaster) 的 `top` 跟着它 |
+| 标题栏高度 | 32px | 与 `titleBarOverlay` 的高度相同，两处一起改；[Toaster](#toaster) 的 `top` 跟着它 |
 | 系统按钮区 | 位置与宽度取 CSS 环境变量 `titlebar-area-*`；取不到时按右侧 138px | 见[标题栏](#标题栏) |
 | 侧栏宽度 | 默认 260px，可调范围 200–420px，整数 | 存成设置键 `view.shell.sidebarWidth` |
 | 调整手柄 | 可操作的宽度 8px，中线压在侧栏的右边线上 | 键盘每次 16px |
@@ -97,9 +97,9 @@ declare module "@deepseek-ai/cordis" {
 
 ### 标题栏
 
-标题栏高 40px，占满窗口宽度，背景 `--sidebar`，不显示文字。它与侧栏同色、之间没有分隔线；它们与主区之间各有一条 1px 的 `--border`。
+标题栏高 32px，占满窗口宽度，背景 `--sidebar`，不显示文字。它与侧栏同色、之间没有分隔线；它们与主区之间各有一条 1px 的 `--border`。
 
-- 从左到右：`shell.titlebar.start` 的条目、空白、`shell.titlebar.end` 的条目、给系统按钮留出的区域。左内边距 8px，条目之间相隔 4px，垂直居中。
+- 从左到右：`shell.titlebar.start` 的条目、空白、`shell.titlebar.end` 的条目、给系统按钮留出的区域。左内边距 12px（`pl-3`，与侧栏行图标对齐），条目之间相隔 4px，垂直居中。
 - 整条标题栏是可拖动区域（`-webkit-app-region: drag`），并且不能选中文字。两个插槽的出口容器整体是 `no-drag`，注册进来的控件不用自己处理拖动区域。
 - 系统按钮区不放任何内容。标题栏的内容限制在 `env(titlebar-area-x)`、`env(titlebar-area-width)` 给出的范围里：右内边距是 `calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 138px)))`。这组环境变量来自 Electron 文档对 `titleBarOverlay` 的说明（设置它之后页面可以使用 Window Controls Overlay 的环境变量），本项目的探针没有运行过这一项：变量是否存在、数值与三个按钮的实际宽度是否一致，实现时在真机上确认。
 - 双击可拖动区域最大化或还原、右键出现系统菜单、拖到屏幕边缘贴靠，都是系统对可拖动区域的行为，`shell` 不处理。
@@ -212,7 +212,7 @@ v0.1 的标题栏里只有一个控件：`shell` 自己注册到 `shell.titlebar
 
 ### Toaster
 
-`shell` 的根组件最外层是 `@sokami/ui-desktop` 的 [`UiProvider`](../../../packages/ui-desktop/README.md#uiprovider)（图标线宽、提示的延迟，以及“详情”组件的四个词：`labels` 取词典的 `shell.ui.details`、`shell.ui.copy`、`shell.ui.copied`、`shell.ui.copyFailed`），末尾挂载一次 `Toaster`，全应用只有这一个。别的插件不挂载 Toaster，发消息用 `@sokami/ui-desktop` 导出的 `toast`。toast 出现在窗口顶部居中，`shell` 给 `Toaster` 的 `top` 是 48px：标题栏 40px 加 8px 的间距。标题栏是可拖动区域，落在它上面的点击都被系统当成拖动窗口，toast 不能压在上面；标题栏的高度变了，这个数一起改。位置的理由、同时最多 3 条、停留时长与样式在[桌面视觉系统](../../../packages/ui-desktop/README.md#toast)；什么情况用 toast 在[交互](../../../docs/design/interaction.md#反馈)。`shell` 自己不发任何 toast。
+`shell` 的根组件最外层是 `@sokami/ui-desktop` 的 [`UiProvider`](../../../packages/ui-desktop/README.md#uiprovider)（图标线宽、提示的延迟，以及“详情”组件的四个词：`labels` 取词典的 `shell.ui.details`、`shell.ui.copy`、`shell.ui.copied`、`shell.ui.copyFailed`），末尾挂载一次 `Toaster`，全应用只有这一个。别的插件不挂载 Toaster，发消息用 `@sokami/ui-desktop` 导出的 `toast`。toast 出现在窗口顶部居中，`shell` 给 `Toaster` 的 `top` 是 40px：标题栏 32px 加 8px 的间距。标题栏是可拖动区域，落在它上面的点击都被系统当成拖动窗口，toast 不能压在上面；标题栏的高度变了，这个数一起改。位置的理由、同时最多 3 条、停留时长与样式在[桌面视觉系统](../../../packages/ui-desktop/README.md#toast)；什么情况用 toast 在[交互](../../../docs/design/interaction.md#反馈)。`shell` 自己不发任何 toast。
 
 ### 关于页
 
@@ -293,21 +293,25 @@ v0.1 的标题栏里只有一个控件：`shell` 自己注册到 `shell.titlebar
 
 ### 声明
 
-`shell` 声明七个插槽。`shell.view`、`shell.titlebar.start`、`shell.titlebar.end` 写在根组件注册项的 `children` 里；四个 `workbench.*` 写在工作台视图注册项的 `children` 里。
+`shell` 声明十一个插槽。`shell.view`、`shell.overlay`、`shell.titlebar.start`、`shell.titlebar.end` 写在根组件注册项的 `children` 里；七个 `workbench.*` 写在工作台视图注册项的 `children` 里。
 
 | 插槽 | 基数 | 给注册者的 props | 后备内容 |
 |---|---|---|---|
 | `shell.view` | 按键选一，键是 `workbench`、`settings` | `{ narrow: boolean }` | 键没有注册者时视图区为空，只有背景 `--background` |
+| `shell.overlay` | 有序列表 | `{ narrow: boolean }` | 无，全局模态浮层按顺序挂载在工作台之上 |
 | `shell.titlebar.start` | 有序列表 | `{ view: ShellView; narrow: boolean }` | 无，不占宽度 |
 | `shell.titlebar.end` | 有序列表 | `{ view: ShellView; narrow: boolean }` | 无，不占宽度 |
 | `workbench.sidebar.top` | 有序列表 | `{ dismissSidebar: () => void }` | 无，不占高度 |
 | `workbench.sidebar.section` | 有序列表 | `{ dismissSidebar: () => void }` | 无，分组区域为空 |
 | `workbench.sidebar.bottom` | 有序列表 | `{ dismissSidebar: () => void }` | 无，不占高度 |
 | `workbench.main` | 单个 | `{}` | 无，主区只有背景 |
+| `workbench.main.actions` | 有序列表 | `{}` | 无，不占宽度（由主区顶部右侧渲染，承载外部打开、悬浮总览卡片、终端与工作台开关） |
+| `workbench.aside` | 单个 | `{ narrow: boolean; closeAside: () => void }` | 无，右侧可调宽工作台抽屉 |
+| `workbench.bottom` | 单个 | `{ closeBottom: () => void }` | 无，主区底部可调高终端抽屉 |
 
 - `narrow`：窗口此刻是否窄于 900px。`view`：当前的顶层视图。两者都是渲染时的值，变化时注册者随父组件重新渲染。
 - `dismissSidebar`：收回侧栏浮层，规则见[窄窗](#窄窗)。
-- 这七个插槽都没有 `meta`。
+- 这十一个插槽都没有 `meta`。
 - v0.1 往这些插槽注册的插件见[插槽表](../../../docs/subsystems/desktop-gui.md#v01-的插槽)；各自的 `id` 与 `order` 写在注册者的 README。`workbench.sidebar.section` 里项目分组是 `order: 10`，“会话”分组是 `order: 20`。
 
 类型登记在 `SlotMap`：
@@ -325,6 +329,7 @@ declare module "@sokami/desktop-slots" {
     "workbench.sidebar.section": { kind: "list"; props: { dismissSidebar: () => void } };
     "workbench.sidebar.bottom": { kind: "list"; props: { dismissSidebar: () => void } };
     "workbench.main": { kind: "single"; props: {} };
+    "workbench.main.actions": { kind: "list"; props: {} };
   }
 }
 ```

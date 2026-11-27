@@ -8,6 +8,7 @@ import {
   type SessionId,
   SokamiError,
   type TurnId,
+  type WorktreeId,
 } from "@sokami/contracts";
 import type { StorageService } from "@sokami/host-storage";
 import { z } from "zod";
@@ -94,7 +95,10 @@ export interface SessionStore {
 const EVENT_COLUMNS = "seq, type, turn_id, created_at, body_json";
 const SUMMARY_COLUMNS =
   "session_id, project_id, title, model_id, protocol, reasoning, created_at, last_activity_at, " +
-  "last_turn_id, last_turn_status, last_turn_interrupt_reason";
+  "last_turn_id, last_turn_status, last_turn_interrupt_reason, " +
+  "parent_session_id, kind, agent_role, delegation_depth, " +
+  "worktree_id, worktree_path, worktree_branch, worktree_base_branch, " +
+  "archived_at, pinned, tags_json";
 const QUEUE_COLUMNS = "id, session_id, mode, position, text, attachments_json, created_at, updated_at";
 
 const summaryRow = z.object({
@@ -109,6 +113,17 @@ const summaryRow = z.object({
   last_turn_id: z.custom<TurnId>((value) => isId("trn", value)).nullable(),
   last_turn_status: z.enum(["running", "completed", "interrupted", "failed"]).nullable(),
   last_turn_interrupt_reason: z.enum(["user", "host_shutdown", "host_restarted"]).nullable(),
+  parent_session_id: z.custom<SessionId>((value) => isId("ses", value)).nullable(),
+  kind: z.enum(["root", "subagent"]),
+  agent_role: z.string().nullable(),
+  delegation_depth: z.number().int().min(0),
+  worktree_id: z.custom<WorktreeId>((value) => isId("wkt", value)).nullable(),
+  worktree_path: z.string().nullable(),
+  worktree_branch: z.string().nullable(),
+  worktree_base_branch: z.string().nullable(),
+  archived_at: z.number().nullable(),
+  pinned: z.number().int(),
+  tags_json: z.string(),
 });
 
 const queueRow = z.object({
@@ -132,6 +147,16 @@ function parseAttachmentsJson(raw: string | null | undefined): UserAttachment[] 
   }
 }
 
+function parseTagsJson(raw: string): string[] {
+  if (raw === "" || raw === "[]") return [];
+  try {
+    const parsed = z.array(z.string()).safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : [];
+  } catch {
+    return [];
+  }
+}
+
 function toSummary(raw: Record<string, unknown>): SummaryState {
   const parsed = summaryRow.safeParse(raw);
   const row = parsed.success ? parsed.data : undefined;
@@ -139,6 +164,18 @@ function toSummary(raw: Record<string, unknown>): SummaryState {
     throw new Error(`sessions_summary has a malformed row: ${String(raw.session_id)}`);
   }
   const reason = row.last_turn_interrupt_reason;
+  const worktree =
+    row.worktree_id !== null &&
+    row.worktree_path !== null &&
+    row.worktree_branch !== null &&
+    row.worktree_base_branch !== null
+      ? {
+          id: row.worktree_id,
+          path: row.worktree_path,
+          branch: row.worktree_branch,
+          baseBranch: row.worktree_base_branch,
+        }
+      : null;
   return {
     sessionId: row.session_id,
     projectId: row.project_id,
@@ -156,6 +193,14 @@ function toSummary(raw: Record<string, unknown>): SummaryState {
             status: row.last_turn_status,
             ...(reason === null ? {} : { interruptReason: reason }),
           },
+    parentSessionId: row.parent_session_id,
+    kind: row.kind,
+    agentRole: row.agent_role,
+    delegationDepth: row.delegation_depth,
+    worktree,
+    archivedAt: row.archived_at,
+    pinned: row.pinned !== 0,
+    tags: parseTagsJson(row.tags_json),
   };
 }
 
@@ -176,8 +221,12 @@ function toQueuedMessage(raw: Record<string, unknown>): QueuedMessage {
   };
 }
 
+export interface SessionStoreOptions {
+  onEventsCommitted?: (sessionId: SessionId, events: readonly SessionEvent[], summary: SummaryState) => void;
+}
+
 /** Compiles the statements and returns the store. The migration has run. */
-export function createSessionStore(storage: StorageService): SessionStore {
+export function createSessionStore(storage: StorageService, options?: SessionStoreOptions): SessionStore {
   const selectLastSeq = storage.prepare(
     "SELECT seq FROM sessions_event WHERE session_id = ? ORDER BY seq DESC LIMIT 1",
   );
@@ -203,11 +252,14 @@ export function createSessionStore(storage: StorageService): SessionStore {
   const selectSummary = storage.prepare(`SELECT ${SUMMARY_COLUMNS} FROM sessions_summary WHERE session_id = ?`);
   const selectSummaries = storage.prepare(`SELECT ${SUMMARY_COLUMNS} FROM sessions_summary`);
   const upsertSummary = storage.prepare(
-    `INSERT INTO sessions_summary (${SUMMARY_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ` +
+    `INSERT INTO sessions_summary (${SUMMARY_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ` +
       "ON CONFLICT (session_id) DO UPDATE SET title = excluded.title, model_id = excluded.model_id, " +
       "protocol = excluded.protocol, reasoning = excluded.reasoning, last_activity_at = excluded.last_activity_at, " +
       "last_turn_id = excluded.last_turn_id, last_turn_status = excluded.last_turn_status, " +
-      "last_turn_interrupt_reason = excluded.last_turn_interrupt_reason",
+      "last_turn_interrupt_reason = excluded.last_turn_interrupt_reason, " +
+      "worktree_id = excluded.worktree_id, worktree_path = excluded.worktree_path, " +
+      "worktree_branch = excluded.worktree_branch, worktree_base_branch = excluded.worktree_base_branch, " +
+      "archived_at = excluded.archived_at, pinned = excluded.pinned, tags_json = excluded.tags_json",
   );
   const deleteSummary = storage.prepare("DELETE FROM sessions_summary WHERE session_id = ?");
   const selectDraft = storage.prepare(
@@ -271,18 +323,21 @@ export function createSessionStore(storage: StorageService): SessionStore {
     after: number,
     start: SummaryState | undefined,
     fn: (append: Append) => T,
-  ): { result: T; summary: SummaryState } {
+  ): { result: T; summary: SummaryState; committed: SessionEvent[] } {
     let seq = after;
     let state = start;
+    const committed: SessionEvent[] = [];
     const result = fn((event) => {
       seq += 1;
       insertEvent.run(sessionId, seq, event.type, event.turnId, now, JSON.stringify(event.body));
       const saved = { ...event, seq, createdAt: now };
+      committed.push(saved);
       state = applyToSummary(state, sessionId, saved);
       return saved;
     });
     if (state === undefined) throw new Error(`Session ${sessionId}: written without session.created`);
     const turn = state.lastTurn;
+    const wt = state.worktree;
     upsertSummary.run(
       state.sessionId,
       state.projectId,
@@ -295,8 +350,19 @@ export function createSessionStore(storage: StorageService): SessionStore {
       turn?.id ?? null,
       turn?.status ?? null,
       turn?.interruptReason ?? null,
+      state.parentSessionId,
+      state.kind,
+      state.agentRole,
+      state.delegationDepth,
+      wt?.id ?? null,
+      wt?.path ?? null,
+      wt?.branch ?? null,
+      wt?.baseBranch ?? null,
+      state.archivedAt,
+      state.pinned ? 1 : 0,
+      JSON.stringify(state.tags),
     );
-    return { result, summary: state };
+    return { result, summary: state, committed };
   }
 
   function listQueue(sessionId: SessionId, mode?: QueueMode): QueuedMessage[] {
@@ -306,30 +372,45 @@ export function createSessionStore(storage: StorageService): SessionStore {
 
   return {
     write(sessionId, now, fn) {
-      return storage.transaction(() => appendAfter(sessionId, now, lastSeq(sessionId), summary(sessionId), fn));
+      const written = storage.transaction(() =>
+        appendAfter(sessionId, now, lastSeq(sessionId), summary(sessionId), fn),
+      );
+      if (written.committed.length > 0) {
+        options?.onEventsCommitted?.(sessionId, written.committed, written.summary);
+      }
+      return { result: written.result, summary: written.summary };
     },
     writeAndDrainSteer(sessionId, now, fn) {
-      return storage.transaction(() => {
+      const written = storage.transaction(() => {
         const steers = listQueue(sessionId, "steer");
         if (steers.length === 0) return undefined;
         deleteQueueByMode.run(sessionId, "steer");
-        const written = appendAfter(sessionId, now, lastSeq(sessionId), summary(sessionId), (append) =>
+        const appended = appendAfter(sessionId, now, lastSeq(sessionId), summary(sessionId), (append) =>
           fn(steers, append),
         );
-        return { steers, result: written.result, summary: written.summary };
+        return { steers, ...appended };
       });
+      if (written === undefined) return undefined;
+      if (written.committed.length > 0) {
+        options?.onEventsCommitted?.(sessionId, written.committed, written.summary);
+      }
+      return { steers: written.steers, result: written.result, summary: written.summary };
     },
     fork(input, fn) {
       const { sourceId, targetId, throughSeq, now, draft, draftAttachments = [] } = input;
-      return storage.transaction(() => {
+      const written = storage.transaction(() => {
         copyEvents.run(targetId, sourceId, throughSeq);
         const inherited = foldSummary(targetId, events(targetId));
-        const written = appendAfter(targetId, now, throughSeq, inherited, (append) => fn(append, inherited));
+        const appended = appendAfter(targetId, now, throughSeq, inherited, (append) => fn(append, inherited));
         if (draft !== "" || draftAttachments.length > 0) {
           upsertDraft.run("session", targetId, draft, JSON.stringify(draftAttachments));
         }
-        return written;
+        return appended;
       });
+      if (written.committed.length > 0) {
+        options?.onEventsCommitted?.(targetId, written.committed, written.summary);
+      }
+      return { result: written.result, summary: written.summary };
     },
     events,
     lastSeq,

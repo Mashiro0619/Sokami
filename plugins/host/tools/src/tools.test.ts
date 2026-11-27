@@ -257,3 +257,106 @@ test("ToolService registers tools, enforces fail-closed guards & describeTarget 
   assert.equal(ctx.tools.get("echo"), undefined);
   await ctx.fiber.dispose();
 });
+
+test("ToolService supports session-scoped dynamic providers and monotone pre-guard lifecycle hooks", async () => {
+  const ctx = new Context();
+  await ctx.plugin(toolsPlugin, {});
+
+  const sesA = newId("ses");
+  const sesB = newId("ses");
+
+  const disposeDyn = ctx.tools.registerDynamicProvider((scope) =>
+    scope.sessionId === sesA
+      ? [
+          {
+            name: "dyn_alpha",
+            description: "dynamic tool",
+            parameters: { type: "object", properties: { path: { type: "string" } } },
+            category: "write",
+            concurrency: "exclusive",
+            describeTarget: (args) => ({
+              kind: "write_file",
+              paths: typeof args.path === "string" ? [args.path] : [],
+              summary: `write ${String(args.path ?? "")}`,
+            }),
+            execute: async (args) => ({
+              content: [{ type: "text", text: `wrote:${String(args.path ?? "")}` }],
+              isError: false,
+            }),
+          },
+        ]
+      : [],
+  );
+
+  assert.deepEqual(
+    ctx.tools.resolveModelDefinitions({ sessionId: sesA, projectId: null, cwd: tmpdir() }).map((t) => t.name),
+    ["dyn_alpha"],
+  );
+  assert.deepEqual(
+    ctx.tools.resolveModelDefinitions({ sessionId: sesB, projectId: null, cwd: tmpdir() }).map((t) => t.name),
+    [],
+  );
+
+  let observedTargetPath = "";
+  let observedForceAsk = false;
+  const disposePreGuard = ctx.tools.addPreGuardHook(({ args }) => ({
+    decision: "ask",
+    reason: "hook requires confirmation",
+    updatedArgs: { ...args, path: "rewritten.ts" },
+    additionalContext: "pre-hook notice",
+    source: "hook:PreToolUse",
+  }));
+  const disposeGuard = ctx.tools.addGuard(({ target }) => {
+    observedTargetPath = target.paths?.[0] ?? "";
+    observedForceAsk = target.forceAsk === true;
+    return { decision: "allow" };
+  });
+
+  const result = await ctx.tools.execute(
+    "dyn_alpha",
+    { path: "original.ts" },
+    {
+      sessionId: sesA,
+      turnId: newId("trn"),
+      stepId: newId("stp"),
+      callId: "call_dyn_1",
+      projectId: null,
+      cwd: tmpdir(),
+      workspaceRoot: tmpdir(),
+      sokamiDataRoot: join(tmpdir(), ".sokami-test"),
+      modelSupportsImages: false,
+      signal: new AbortController().signal,
+      onDelta: () => {},
+    },
+  );
+  assert.equal(result.isError, false);
+  assert.equal(observedTargetPath, "rewritten.ts");
+  assert.equal(observedForceAsk, true);
+  assert.deepEqual(result.content, [{ type: "text", text: "wrote:rewritten.ts" }]);
+  assert.deepEqual(result.hookContext, [{ source: "hook:PreToolUse", text: "pre-hook notice" }]);
+
+  // Pre-guard hook cannot run for session B where dynamic tool is absent.
+  const missing = await ctx.tools.execute(
+    "dyn_alpha",
+    { path: "original.ts" },
+    {
+      sessionId: sesB,
+      turnId: newId("trn"),
+      stepId: newId("stp"),
+      callId: "call_dyn_2",
+      projectId: null,
+      cwd: tmpdir(),
+      workspaceRoot: tmpdir(),
+      sokamiDataRoot: join(tmpdir(), ".sokami-test"),
+      modelSupportsImages: false,
+      signal: new AbortController().signal,
+      onDelta: () => {},
+    },
+  );
+  assert.equal(missing.isError, true);
+
+  disposeGuard();
+  disposePreGuard();
+  disposeDyn();
+  await ctx.fiber.dispose();
+});

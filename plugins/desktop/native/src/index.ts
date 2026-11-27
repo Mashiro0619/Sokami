@@ -2,7 +2,13 @@
 
 import type { Context } from "@deepseek-ai/cordis";
 import { createStore, type Store } from "@sokami/store";
-import { type ListenerEntry, type NativeBridge, NativeService, type SystemTheme } from "./service.ts";
+import {
+  type ListenerEntry,
+  type NativeBridge,
+  type NativeNotificationClickEvent,
+  NativeService,
+  type SystemTheme,
+} from "./service.ts";
 
 export type {
   ChangeHomeOptions,
@@ -14,9 +20,12 @@ export type {
   HomeTargetRejectReason,
   HomeTargetState,
   NativeBridge,
+  NativeNotificationClickEvent,
+  NativeNotificationPayload,
   NativePaths,
   NativeService,
   OpenInIdeRequest,
+  SaveTextFileOptions,
   SystemFont,
   SystemTheme,
 } from "./service.ts";
@@ -51,6 +60,7 @@ export async function apply(ctx: Context, link: NativeLink): Promise<void> {
   const logger = ctx.logger;
   const maximized: Mirror<boolean> = { store: undefined, early: undefined, listeners: new Set() };
   const systemTheme: Mirror<SystemTheme> = { store: undefined, early: undefined, listeners: new Set() };
+  const notificationClickListeners = new Set<ListenerEntry<NativeNotificationClickEvent>>();
 
   function report<T>(mirror: Mirror<T>, event: "maximized" | "systemTheme", value: T): void {
     if (mirror.store === undefined) {
@@ -72,6 +82,20 @@ export async function apply(ctx: Context, link: NativeLink): Promise<void> {
   // One listener per event on the bridge; plugin listeners hang off the two sets.
   ctx.effect(() => bridge.window.onMaximizedChange((value) => report(maximized, "maximized", value)));
   ctx.effect(() => bridge.theme.onSystemChange((value) => report(systemTheme, "systemTheme", value)));
+  if (bridge.notifications !== undefined) {
+    const notifications = bridge.notifications;
+    ctx.effect(() =>
+      notifications.onClicked((event) => {
+        for (const entry of [...notificationClickListeners]) {
+          try {
+            entry.listener(event);
+          } catch (error) {
+            logger.error("native listener failed", { event: "notificationClick", plugin: entry.owner, error });
+          }
+        }
+      }),
+    );
+  }
 
   const [isMaximized, theme] = await Promise.all([bridge.window.isMaximized(), bridge.theme.system()]);
   // A change that arrived while the query was in flight is newer than its result.
@@ -85,5 +109,6 @@ export async function apply(ctx: Context, link: NativeLink): Promise<void> {
     systemTheme: systemTheme.store,
     maximizedListeners: maximized.listeners,
     systemThemeListeners: systemTheme.listeners,
+    notificationClickListeners,
   });
 }

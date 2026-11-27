@@ -49,9 +49,12 @@ export type {
   BackgroundJobId,
   ClarificationId,
   CredentialId,
+  HookRunId,
   Id,
   IdPrefix,
   ItemId,
+  McpServerId,
+  MemoryTombstoneId,
   ModelId,
   ModelProviderId,
   PermissionRuleId,
@@ -62,6 +65,7 @@ export type {
   StepId,
   TerminalId,
   TurnId,
+  WorktreeId,
 } from "./id.ts";
 export { isId, newId } from "./id.ts";
 export type { LogArgs } from "./log-args.ts";

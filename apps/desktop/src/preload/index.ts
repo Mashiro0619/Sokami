@@ -59,6 +59,8 @@ const bridge: SokamiBridge = {
       toggleMaximize: () => invoke("sokami:window:toggle-maximize"),
       close: () => invoke("sokami:window:close"),
       isMaximized: () => invoke("sokami:window:is-maximized"),
+      isFocused: () => invoke("sokami:window:is-focused"),
+      flashFrame: (flash) => invoke("sokami:window:flash-frame", flash),
       onMaximizedChange: events("sokami:window:maximized-changed"),
       setTitleBarOverlay: (colors) => invoke("sokami:window:set-title-bar-overlay", colors),
     },
@@ -77,6 +79,11 @@ const bridge: SokamiBridge = {
     dialog: {
       pickFolder: (options) => invoke("sokami:dialog:pick-folder", options),
       pickFiles: (options) => invoke("sokami:dialog:pick-files", options),
+      saveTextFile: (options) => invoke("sokami:dialog:save-text-file", options),
+    },
+    notifications: {
+      show: (payload) => invoke("sokami:notification:show", payload),
+      onClicked: events("sokami:notification:clicked"),
     },
     files: {
       getPathForFile: (file) => webUtils.getPathForFile(file),

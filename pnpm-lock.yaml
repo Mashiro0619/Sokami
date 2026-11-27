@@ -241,7 +241,7 @@ importers:
         version: link:../../packages/ui-desktop
       '@tailwindcss/vite':
         specifier: 4.3.5
-        version: 4.3.5(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+        version: 4.3.5(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0)(yaml@2.9.1))
       '@types/react':
         specifier: 19.3.0
         version: 19.3.0
@@ -250,7 +250,7 @@ importers:
         version: 19.3.0(@types/react@19.3.0)
       '@vitejs/plugin-react':
         specifier: 6.3.0
-        version: 6.3.0(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+        version: 6.3.0(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0)(yaml@2.9.1))
       electron:
         specifier: 45.3.2
         version: 45.3.2(supports-color@7.2.0)
@@ -259,7 +259,7 @@ importers:
         version: 26.18.0(electron-builder-squirrel-windows@26.18.0)(supports-color@7.2.0)
       electron-vite:
         specifier: 6.0.0
-        version: 6.0.0(supports-color@7.2.0)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+        version: 6.0.0(supports-color@7.2.0)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0)(yaml@2.9.1))
       react:
         specifier: 19.3.1
         version: 19.3.1
@@ -271,7 +271,7 @@ importers:
         version: 4.3.5
       vite:
         specifier: 8.3.8
-        version: 8.3.8(@types/node@24.19.2)(jiti@2.7.0)
+        version: 8.3.8(@types/node@24.19.2)(jiti@2.7.0)(yaml@2.9.1)
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -306,6 +306,12 @@ importers:
 
   packages/contracts: {}
 
+  packages/process-tree:
+    dependencies:
+      koffi:
+        specifier: 3.3.8
+        version: 3.3.8
+
   packages/rpc:
     dependencies:
       '@sokami/contracts':
@@ -336,6 +342,9 @@ importers:
       class-variance-authority:
         specifier: 0.7.1
         version: 0.7.1
+      cmdk:
+        specifier: 1.1.1
+        version: 1.1.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       cn:
         specifier: 0.5.2
         version: 0.5.2
@@ -453,6 +462,9 @@ importers:
       '@sokami/desktop-i18n':
         specifier: workspace:*
         version: link:../i18n
+      '@sokami/desktop-settings':
+        specifier: workspace:*
+        version: link:../settings
 
   plugins/desktop/composer:
     dependencies:
@@ -901,6 +913,9 @@ importers:
       '@sokami/desktop-panel':
         specifier: workspace:*
         version: link:../panel
+      '@sokami/desktop-sessions':
+        specifier: workspace:*
+        version: link:../sessions
       '@sokami/desktop-settings':
         specifier: workspace:*
         version: link:../settings
@@ -916,6 +931,52 @@ importers:
       '@types/react':
         specifier: 19.3.0
         version: 19.3.0
+
+  plugins/desktop/hooks:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.1.0
+        version: 4.1.0
+      '@sokami/contracts':
+        specifier: workspace:*
+        version: link:../../../packages/contracts
+      '@sokami/store':
+        specifier: workspace:*
+        version: link:../../../packages/store
+      '@sokami/ui-desktop':
+        specifier: workspace:*
+        version: link:../../../packages/ui-desktop
+      lucide-react:
+        specifier: 1.73.0
+        version: 1.73.0(@types/react@19.3.0)(react@19.3.1)
+      react:
+        specifier: 19.3.1
+        version: 19.3.1
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@sokami/desktop-connection':
+        specifier: workspace:*
+        version: link:../connection
+      '@sokami/desktop-i18n':
+        specifier: workspace:*
+        version: link:../i18n
+      '@sokami/desktop-native':
+        specifier: workspace:*
+        version: link:../native
+      '@sokami/desktop-sessions':
+        specifier: workspace:*
+        version: link:../sessions
+      '@sokami/desktop-settings':
+        specifier: workspace:*
+        version: link:../settings
+      '@sokami/desktop-slots':
+        specifier: workspace:*
+        version: link:../slots
+      '@sokami/host-hooks':
+        specifier: workspace:*
+        version: link:../../host/hooks
 
   plugins/desktop/i18n:
     dependencies:
@@ -953,6 +1014,113 @@ importers:
       '@sokami/host-logger':
         specifier: workspace:*
         version: link:../../host/logger
+
+  plugins/desktop/mcp:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.1.0
+        version: 4.1.0
+      '@sokami/contracts':
+        specifier: workspace:*
+        version: link:../../../packages/contracts
+      '@sokami/store':
+        specifier: workspace:*
+        version: link:../../../packages/store
+      '@sokami/ui-desktop':
+        specifier: workspace:*
+        version: link:../../../packages/ui-desktop
+      lucide-react:
+        specifier: 1.73.0
+        version: 1.73.0(@types/react@19.3.0)(react@19.3.1)
+      react:
+        specifier: 19.3.1
+        version: 19.3.1
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@sokami/desktop-composer':
+        specifier: workspace:*
+        version: link:../composer
+      '@sokami/desktop-connection':
+        specifier: workspace:*
+        version: link:../connection
+      '@sokami/desktop-i18n':
+        specifier: workspace:*
+        version: link:../i18n
+      '@sokami/desktop-native':
+        specifier: workspace:*
+        version: link:../native
+      '@sokami/desktop-sessions':
+        specifier: workspace:*
+        version: link:../sessions
+      '@sokami/desktop-settings':
+        specifier: workspace:*
+        version: link:../settings
+      '@sokami/desktop-shell':
+        specifier: workspace:*
+        version: link:../shell
+      '@sokami/desktop-slots':
+        specifier: workspace:*
+        version: link:../slots
+      '@sokami/host-mcp':
+        specifier: workspace:*
+        version: link:../../host/mcp
+      '@sokami/host-tool-web':
+        specifier: workspace:*
+        version: link:../../host/tool-web
+
+  plugins/desktop/memory:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.1.0
+        version: 4.1.0
+      '@sokami/contracts':
+        specifier: workspace:*
+        version: link:../../../packages/contracts
+      '@sokami/store':
+        specifier: workspace:*
+        version: link:../../../packages/store
+      '@sokami/ui-desktop':
+        specifier: workspace:*
+        version: link:../../../packages/ui-desktop
+      lucide-react:
+        specifier: 1.73.0
+        version: 1.73.0(@types/react@19.3.0)(react@19.3.1)
+      react:
+        specifier: 19.3.1
+        version: 19.3.1
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@sokami/desktop-connection':
+        specifier: workspace:*
+        version: link:../connection
+      '@sokami/desktop-i18n':
+        specifier: workspace:*
+        version: link:../i18n
+      '@sokami/desktop-models':
+        specifier: workspace:*
+        version: link:../models
+      '@sokami/desktop-native':
+        specifier: workspace:*
+        version: link:../native
+      '@sokami/desktop-sessions':
+        specifier: workspace:*
+        version: link:../sessions
+      '@sokami/desktop-settings':
+        specifier: workspace:*
+        version: link:../settings
+      '@sokami/desktop-slots':
+        specifier: workspace:*
+        version: link:../slots
+      '@sokami/host-memory':
+        specifier: workspace:*
+        version: link:../../host/memory
+      '@sokami/host-models':
+        specifier: workspace:*
+        version: link:../../host/models
 
   plugins/desktop/models:
     dependencies:
@@ -1021,6 +1189,113 @@ importers:
         specifier: workspace:*
         version: link:../../../packages/store
 
+  plugins/desktop/notifications:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.1.0
+        version: 4.1.0
+      '@sokami/contracts':
+        specifier: workspace:*
+        version: link:../../../packages/contracts
+      '@sokami/store':
+        specifier: workspace:*
+        version: link:../../../packages/store
+      '@sokami/ui-desktop':
+        specifier: workspace:*
+        version: link:../../../packages/ui-desktop
+      lucide-react:
+        specifier: 1.73.0
+        version: 1.73.0(@types/react@19.3.0)(react@19.3.1)
+      react:
+        specifier: 19.3.1
+        version: 19.3.1
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@sokami/desktop-connection':
+        specifier: workspace:*
+        version: link:../connection
+      '@sokami/desktop-i18n':
+        specifier: workspace:*
+        version: link:../i18n
+      '@sokami/desktop-native':
+        specifier: workspace:*
+        version: link:../native
+      '@sokami/desktop-sessions':
+        specifier: workspace:*
+        version: link:../sessions
+      '@sokami/desktop-settings':
+        specifier: workspace:*
+        version: link:../settings
+      '@sokami/desktop-shell':
+        specifier: workspace:*
+        version: link:../shell
+      '@sokami/desktop-slots':
+        specifier: workspace:*
+        version: link:../slots
+      '@sokami/host-permissions':
+        specifier: workspace:*
+        version: link:../../host/permissions
+      '@sokami/host-sessions':
+        specifier: workspace:*
+        version: link:../../host/sessions
+
+  plugins/desktop/palette:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.1.0
+        version: 4.1.0
+      '@sokami/contracts':
+        specifier: workspace:*
+        version: link:../../../packages/contracts
+      '@sokami/store':
+        specifier: workspace:*
+        version: link:../../../packages/store
+      '@sokami/ui-desktop':
+        specifier: workspace:*
+        version: link:../../../packages/ui-desktop
+      lucide-react:
+        specifier: 1.73.0
+        version: 1.73.0(@types/react@19.3.0)(react@19.3.1)
+      react:
+        specifier: 19.3.1
+        version: 19.3.1
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@sokami/desktop-commands':
+        specifier: workspace:*
+        version: link:../commands
+      '@sokami/desktop-connection':
+        specifier: workspace:*
+        version: link:../connection
+      '@sokami/desktop-i18n':
+        specifier: workspace:*
+        version: link:../i18n
+      '@sokami/desktop-projects':
+        specifier: workspace:*
+        version: link:../projects
+      '@sokami/desktop-sessions':
+        specifier: workspace:*
+        version: link:../sessions
+      '@sokami/desktop-settings':
+        specifier: workspace:*
+        version: link:../settings
+      '@sokami/desktop-shell':
+        specifier: workspace:*
+        version: link:../shell
+      '@sokami/desktop-slots':
+        specifier: workspace:*
+        version: link:../slots
+      '@sokami/host-projects':
+        specifier: workspace:*
+        version: link:../../host/projects
+      '@sokami/host-sessions':
+        specifier: workspace:*
+        version: link:../../host/sessions
+
   plugins/desktop/panel:
     dependencies:
       '@deepseek-ai/cordis':
@@ -1072,12 +1347,30 @@ importers:
       '@sokami/desktop-slots':
         specifier: workspace:*
         version: link:../slots
+      '@sokami/host-changes':
+        specifier: workspace:*
+        version: link:../../host/changes
+      '@sokami/host-diagnostics':
+        specifier: workspace:*
+        version: link:../../host/diagnostics
+      '@sokami/host-git':
+        specifier: workspace:*
+        version: link:../../host/git
+      '@sokami/host-mcp':
+        specifier: workspace:*
+        version: link:../../host/mcp
       '@sokami/host-projects':
         specifier: workspace:*
         version: link:../../host/projects
       '@sokami/host-sessions':
         specifier: workspace:*
         version: link:../../host/sessions
+      '@sokami/host-skills':
+        specifier: workspace:*
+        version: link:../../host/skills
+      '@sokami/host-subagents':
+        specifier: workspace:*
+        version: link:../../host/subagents
       '@types/react':
         specifier: 19.3.0
         version: 19.3.0
@@ -1204,6 +1497,55 @@ importers:
         specifier: 19.3.0
         version: 19.3.0
 
+  plugins/desktop/search:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.1.0
+        version: 4.1.0
+      '@sokami/contracts':
+        specifier: workspace:*
+        version: link:../../../packages/contracts
+      '@sokami/store':
+        specifier: workspace:*
+        version: link:../../../packages/store
+      '@sokami/ui-desktop':
+        specifier: workspace:*
+        version: link:../../../packages/ui-desktop
+      lucide-react:
+        specifier: 1.73.0
+        version: 1.73.0(@types/react@19.3.0)(react@19.3.1)
+      react:
+        specifier: 19.3.1
+        version: 19.3.1
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@sokami/desktop-commands':
+        specifier: workspace:*
+        version: link:../commands
+      '@sokami/desktop-connection':
+        specifier: workspace:*
+        version: link:../connection
+      '@sokami/desktop-i18n':
+        specifier: workspace:*
+        version: link:../i18n
+      '@sokami/desktop-sessions':
+        specifier: workspace:*
+        version: link:../sessions
+      '@sokami/desktop-settings':
+        specifier: workspace:*
+        version: link:../settings
+      '@sokami/desktop-shell':
+        specifier: workspace:*
+        version: link:../shell
+      '@sokami/desktop-slots':
+        specifier: workspace:*
+        version: link:../slots
+      '@sokami/host-search':
+        specifier: workspace:*
+        version: link:../../host/search
+
   plugins/desktop/sessions:
     dependencies:
       '@deepseek-ai/cordis':
@@ -1240,6 +1582,9 @@ importers:
       '@sokami/desktop-i18n':
         specifier: workspace:*
         version: link:../i18n
+      '@sokami/desktop-native':
+        specifier: workspace:*
+        version: link:../native
       '@sokami/desktop-projects':
         specifier: workspace:*
         version: link:../projects
@@ -1360,6 +1705,55 @@ importers:
         specifier: 19.3.0
         version: 19.3.0
 
+  plugins/desktop/skills:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.1.0
+        version: 4.1.0
+      '@sokami/contracts':
+        specifier: workspace:*
+        version: link:../../../packages/contracts
+      '@sokami/store':
+        specifier: workspace:*
+        version: link:../../../packages/store
+      '@sokami/ui-desktop':
+        specifier: workspace:*
+        version: link:../../../packages/ui-desktop
+      lucide-react:
+        specifier: 1.73.0
+        version: 1.73.0(@types/react@19.3.0)(react@19.3.1)
+      react:
+        specifier: 19.3.1
+        version: 19.3.1
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@sokami/desktop-composer':
+        specifier: workspace:*
+        version: link:../composer
+      '@sokami/desktop-connection':
+        specifier: workspace:*
+        version: link:../connection
+      '@sokami/desktop-i18n':
+        specifier: workspace:*
+        version: link:../i18n
+      '@sokami/desktop-native':
+        specifier: workspace:*
+        version: link:../native
+      '@sokami/desktop-sessions':
+        specifier: workspace:*
+        version: link:../sessions
+      '@sokami/desktop-settings':
+        specifier: workspace:*
+        version: link:../settings
+      '@sokami/desktop-slots':
+        specifier: workspace:*
+        version: link:../slots
+      '@sokami/host-skills':
+        specifier: workspace:*
+        version: link:../../host/skills
+
   plugins/desktop/slots:
     dependencies:
       '@deepseek-ai/cordis':
@@ -1393,6 +1787,58 @@ importers:
       '@types/react-dom':
         specifier: 19.3.0
         version: 19.3.0(@types/react@19.3.0)
+
+  plugins/desktop/subagents:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.1.0
+        version: 4.1.0
+      '@sokami/contracts':
+        specifier: workspace:*
+        version: link:../../../packages/contracts
+      '@sokami/store':
+        specifier: workspace:*
+        version: link:../../../packages/store
+      '@sokami/ui-desktop':
+        specifier: workspace:*
+        version: link:../../../packages/ui-desktop
+      lucide-react:
+        specifier: 1.73.0
+        version: 1.73.0(@types/react@19.3.0)(react@19.3.1)
+      react:
+        specifier: 19.3.1
+        version: 19.3.1
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@sokami/desktop-composer':
+        specifier: workspace:*
+        version: link:../composer
+      '@sokami/desktop-connection':
+        specifier: workspace:*
+        version: link:../connection
+      '@sokami/desktop-i18n':
+        specifier: workspace:*
+        version: link:../i18n
+      '@sokami/desktop-models':
+        specifier: workspace:*
+        version: link:../models
+      '@sokami/desktop-sessions':
+        specifier: workspace:*
+        version: link:../sessions
+      '@sokami/desktop-slots':
+        specifier: workspace:*
+        version: link:../slots
+      '@sokami/host-git':
+        specifier: workspace:*
+        version: link:../../host/git
+      '@sokami/host-sessions':
+        specifier: workspace:*
+        version: link:../../host/sessions
+      '@sokami/host-subagents':
+        specifier: workspace:*
+        version: link:../../host/subagents
 
   plugins/desktop/terminal:
     dependencies:
@@ -1652,6 +2098,9 @@ importers:
       '@sokami/host-models':
         specifier: workspace:*
         version: link:../models
+      '@sokami/host-platform':
+        specifier: workspace:*
+        version: link:../platform
       '@sokami/host-projects':
         specifier: workspace:*
         version: link:../projects
@@ -1664,6 +2113,46 @@ importers:
       '@types/node':
         specifier: 24.12.2
         version: 24.12.2
+
+  plugins/host/hooks:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.1.0
+        version: 4.1.0
+      '@sokami/contracts':
+        specifier: workspace:*
+        version: link:../../../packages/contracts
+      '@sokami/process-tree':
+        specifier: workspace:*
+        version: link:../../../packages/process-tree
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@sokami/host-permissions':
+        specifier: workspace:*
+        version: link:../permissions
+      '@sokami/host-platform':
+        specifier: workspace:*
+        version: link:../platform
+      '@sokami/host-projects':
+        specifier: workspace:*
+        version: link:../projects
+      '@sokami/host-rpc':
+        specifier: workspace:*
+        version: link:../rpc
+      '@sokami/host-sessions':
+        specifier: workspace:*
+        version: link:../sessions
+      '@sokami/host-settings':
+        specifier: workspace:*
+        version: link:../settings
+      '@sokami/host-storage':
+        specifier: workspace:*
+        version: link:../storage
+      '@sokami/host-tools':
+        specifier: workspace:*
+        version: link:../tools
 
   plugins/host/logger:
     dependencies:
@@ -1708,6 +2197,95 @@ importers:
       '@types/node':
         specifier: 24.12.2
         version: 24.12.2
+
+  plugins/host/mcp:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.1.0
+        version: 4.1.0
+      '@modelcontextprotocol/client':
+        specifier: 2.4.0
+        version: 2.4.0
+      '@sokami/contracts':
+        specifier: workspace:*
+        version: link:../../../packages/contracts
+      '@sokami/process-tree':
+        specifier: workspace:*
+        version: link:../../../packages/process-tree
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@sokami/host-credentials':
+        specifier: workspace:*
+        version: link:../credentials
+      '@sokami/host-models':
+        specifier: workspace:*
+        version: link:../models
+      '@sokami/host-platform':
+        specifier: workspace:*
+        version: link:../platform
+      '@sokami/host-projects':
+        specifier: workspace:*
+        version: link:../projects
+      '@sokami/host-references':
+        specifier: workspace:*
+        version: link:../references
+      '@sokami/host-rpc':
+        specifier: workspace:*
+        version: link:../rpc
+      '@sokami/host-sessions':
+        specifier: workspace:*
+        version: link:../sessions
+      '@sokami/host-settings':
+        specifier: workspace:*
+        version: link:../settings
+      '@sokami/host-storage':
+        specifier: workspace:*
+        version: link:../storage
+      '@sokami/host-tools':
+        specifier: workspace:*
+        version: link:../tools
+
+  plugins/host/memory:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.1.0
+        version: 4.1.0
+      '@sokami/contracts':
+        specifier: workspace:*
+        version: link:../../../packages/contracts
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@sokami/host-models':
+        specifier: workspace:*
+        version: link:../models
+      '@sokami/host-platform':
+        specifier: workspace:*
+        version: link:../platform
+      '@sokami/host-projects':
+        specifier: workspace:*
+        version: link:../projects
+      '@sokami/host-rpc':
+        specifier: workspace:*
+        version: link:../rpc
+      '@sokami/host-sessions':
+        specifier: workspace:*
+        version: link:../sessions
+      '@sokami/host-settings':
+        specifier: workspace:*
+        version: link:../settings
+      '@sokami/host-storage':
+        specifier: workspace:*
+        version: link:../storage
+      '@sokami/host-tools':
+        specifier: workspace:*
+        version: link:../tools
 
   plugins/host/model-pi-ai:
     dependencies:
@@ -1925,6 +2503,34 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
 
+  plugins/host/search:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.1.0
+        version: 4.1.0
+      '@sokami/contracts':
+        specifier: workspace:*
+        version: link:../../../packages/contracts
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@sokami/host-platform':
+        specifier: workspace:*
+        version: link:../platform
+      '@sokami/host-rpc':
+        specifier: workspace:*
+        version: link:../rpc
+      '@sokami/host-sessions':
+        specifier: workspace:*
+        version: link:../sessions
+      '@sokami/host-settings':
+        specifier: workspace:*
+        version: link:../settings
+      '@sokami/host-tools':
+        specifier: workspace:*
+        version: link:../tools
+
   plugins/host/sessions:
     dependencies:
       '@deepseek-ai/cordis':
@@ -1990,6 +2596,40 @@ importers:
         specifier: workspace:*
         version: link:../storage
 
+  plugins/host/skills:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.1.0
+        version: 4.1.0
+      '@sokami/contracts':
+        specifier: workspace:*
+        version: link:../../../packages/contracts
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@sokami/host-platform':
+        specifier: workspace:*
+        version: link:../platform
+      '@sokami/host-projects':
+        specifier: workspace:*
+        version: link:../projects
+      '@sokami/host-rpc':
+        specifier: workspace:*
+        version: link:../rpc
+      '@sokami/host-sessions':
+        specifier: workspace:*
+        version: link:../sessions
+      '@sokami/host-settings':
+        specifier: workspace:*
+        version: link:../settings
+      '@sokami/host-tools':
+        specifier: workspace:*
+        version: link:../tools
+
   plugins/host/storage:
     dependencies:
       '@deepseek-ai/cordis':
@@ -2002,6 +2642,40 @@ importers:
       '@sokami/host-platform':
         specifier: workspace:*
         version: link:../platform
+
+  plugins/host/subagents:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.1.0
+        version: 4.1.0
+      '@sokami/contracts':
+        specifier: workspace:*
+        version: link:../../../packages/contracts
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@sokami/host-git':
+        specifier: workspace:*
+        version: link:../git
+      '@sokami/host-models':
+        specifier: workspace:*
+        version: link:../models
+      '@sokami/host-permissions':
+        specifier: workspace:*
+        version: link:../permissions
+      '@sokami/host-rpc':
+        specifier: workspace:*
+        version: link:../rpc
+      '@sokami/host-sessions':
+        specifier: workspace:*
+        version: link:../sessions
+      '@sokami/host-settings':
+        specifier: workspace:*
+        version: link:../settings
+      '@sokami/host-tools':
+        specifier: workspace:*
+        version: link:../tools
 
   plugins/host/terminals:
     dependencies:
@@ -2073,9 +2747,9 @@ importers:
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
-      koffi:
-        specifier: 3.3.8
-        version: 3.3.8
+      '@sokami/process-tree':
+        specifier: workspace:*
+        version: link:../../../packages/process-tree
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -2083,6 +2757,31 @@ importers:
       '@sokami/host-rpc':
         specifier: workspace:*
         version: link:../rpc
+      '@sokami/host-settings':
+        specifier: workspace:*
+        version: link:../settings
+      '@sokami/host-tools':
+        specifier: workspace:*
+        version: link:../tools
+
+  plugins/host/tool-web:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.1.0
+        version: 4.1.0
+      '@sokami/contracts':
+        specifier: workspace:*
+        version: link:../../../packages/contracts
+      htmlparser2:
+        specifier: 12.0.0
+        version: 12.0.0
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@sokami/host-permissions':
+        specifier: workspace:*
+        version: link:../permissions
       '@sokami/host-settings':
         specifier: workspace:*
         version: link:../settings
@@ -2175,15 +2874,30 @@ importers:
       '@sokami/desktop-git':
         specifier: workspace:*
         version: link:../../plugins/desktop/git
+      '@sokami/desktop-hooks':
+        specifier: workspace:*
+        version: link:../../plugins/desktop/hooks
       '@sokami/desktop-i18n':
         specifier: workspace:*
         version: link:../../plugins/desktop/i18n
       '@sokami/desktop-logger':
         specifier: workspace:*
         version: link:../../plugins/desktop/logger
+      '@sokami/desktop-mcp':
+        specifier: workspace:*
+        version: link:../../plugins/desktop/mcp
+      '@sokami/desktop-memory':
+        specifier: workspace:*
+        version: link:../../plugins/desktop/memory
       '@sokami/desktop-models':
         specifier: workspace:*
         version: link:../../plugins/desktop/models
+      '@sokami/desktop-notifications':
+        specifier: workspace:*
+        version: link:../../plugins/desktop/notifications
+      '@sokami/desktop-palette':
+        specifier: workspace:*
+        version: link:../../plugins/desktop/palette
       '@sokami/desktop-panel':
         specifier: workspace:*
         version: link:../../plugins/desktop/panel
@@ -2193,6 +2907,9 @@ importers:
       '@sokami/desktop-projects':
         specifier: workspace:*
         version: link:../../plugins/desktop/projects
+      '@sokami/desktop-search':
+        specifier: workspace:*
+        version: link:../../plugins/desktop/search
       '@sokami/desktop-sessions':
         specifier: workspace:*
         version: link:../../plugins/desktop/sessions
@@ -2202,9 +2919,15 @@ importers:
       '@sokami/desktop-shell':
         specifier: workspace:*
         version: link:../../plugins/desktop/shell
+      '@sokami/desktop-skills':
+        specifier: workspace:*
+        version: link:../../plugins/desktop/skills
       '@sokami/desktop-slots':
         specifier: workspace:*
         version: link:../../plugins/desktop/slots
+      '@sokami/desktop-subagents':
+        specifier: workspace:*
+        version: link:../../plugins/desktop/subagents
       '@sokami/desktop-terminal':
         specifier: workspace:*
         version: link:../../plugins/desktop/terminal
@@ -2226,12 +2949,21 @@ importers:
       '@sokami/host-git':
         specifier: workspace:*
         version: link:../../plugins/host/git
+      '@sokami/host-hooks':
+        specifier: workspace:*
+        version: link:../../plugins/host/hooks
       '@sokami/host-logger':
         specifier: workspace:*
         version: link:../../plugins/host/logger
       '@sokami/host-lsp':
         specifier: workspace:*
         version: link:../../plugins/host/lsp
+      '@sokami/host-mcp':
+        specifier: workspace:*
+        version: link:../../plugins/host/mcp
+      '@sokami/host-memory':
+        specifier: workspace:*
+        version: link:../../plugins/host/memory
       '@sokami/host-model-pi-ai':
         specifier: workspace:*
         version: link:../../plugins/host/model-pi-ai
@@ -2253,15 +2985,24 @@ importers:
       '@sokami/host-resources':
         specifier: workspace:*
         version: link:../../plugins/host/resources
+      '@sokami/host-search':
+        specifier: workspace:*
+        version: link:../../plugins/host/search
       '@sokami/host-sessions':
         specifier: workspace:*
         version: link:../../plugins/host/sessions
       '@sokami/host-settings':
         specifier: workspace:*
         version: link:../../plugins/host/settings
+      '@sokami/host-skills':
+        specifier: workspace:*
+        version: link:../../plugins/host/skills
       '@sokami/host-storage':
         specifier: workspace:*
         version: link:../../plugins/host/storage
+      '@sokami/host-subagents':
+        specifier: workspace:*
+        version: link:../../plugins/host/subagents
       '@sokami/host-terminals':
         specifier: workspace:*
         version: link:../../plugins/host/terminals
@@ -2271,6 +3012,9 @@ importers:
       '@sokami/host-tool-shell':
         specifier: workspace:*
         version: link:../../plugins/host/tool-shell
+      '@sokami/host-tool-web':
+        specifier: workspace:*
+        version: link:../../plugins/host/tool-web
       '@sokami/host-tools':
         specifier: workspace:*
         version: link:../../plugins/host/tools
@@ -2934,6 +3678,10 @@ packages:
   '@marijn/find-cluster-break@1.0.4':
     resolution: {integrity: sha512-Wy0V7+SGUjnF9/TkiM1hKVDPj7jKXduPNboMVtHTA8dySMURWqfg/JZ9E2Sq8JgSJmkl7k7Qe9FLeMSrSraWmQ==}
 
+  '@modelcontextprotocol/client@2.4.0':
+    resolution: {integrity: sha512-LgrD2OphHuG12vfKFKz6SOnq7bKHQmhGJIAYdD+MZBn2npHEyry6uD8zvktodtl5CQM85MO0anUyD9JwmUmxww==}
+    engines: {node: '>=20'}
+
   '@modelcontextprotocol/core@2.4.0':
     resolution: {integrity: sha512-z8QBKqdfXLPzkLQuG4xp8hrVEMm1PZ1IgxMN2sMbJiFiAKOWXnAzogXn2W4aqIBlP1ea6U5yiqVquvUNM1Cj6Q==}
     engines: {node: '>=20'}
@@ -3009,6 +3757,168 @@ packages:
 
   '@protobufjs/utf8@1.1.2':
     resolution: {integrity: sha512-b1UQwcEZ4yCnMCD8DAL1VlbvBJE9/IX4FTIp7BG1xYpf29SLazLSrqUkj4w7Y5y7cCVP6E5tcqqcI0xemPkHug==}
+
+  '@radix-ui/primitive@1.2.0':
+    resolution: {integrity: sha512-KABY+VMIRPJL+Vyzv/335FEhXXD/xDv8BMb1kl48/aXJZMH0LtHCTx5ga5RnxaEP3nZHtmTLf1P9vanmFX46bw==}
+
+  '@radix-ui/react-compose-refs@1.1.5':
+    resolution: {integrity: sha512-+48PbAAbq3didjJxa+OaWY2ZwgAKsNiRGyeHKszblZMQ+kcpd9pAaT11cMkGEie0vsOi3QdeTE6d5Fe3Gn61kA==}
+    peerDependencies:
+      '@types/react': '*'
+      react: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
+
+  '@radix-ui/react-context@1.3.0':
+    resolution: {integrity: sha512-v5AYEocMISkbJ+1fTXzZpiFv7NRr3D2WiYbLIKf+FkmJ8VkP6d503eV2n34MFussHXY1pcoq3yfJiQH77dc4Mg==}
+    peerDependencies:
+      '@types/react': '*'
+      react: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
+
+  '@radix-ui/react-dialog@1.3.1':
+    resolution: {integrity: sha512-+0E4qvVTwjAWra9sEhJ+9BTsvHE00zkUuNw1VGh7S+Gc13dfYk+S1PVQdchWDj+XYHhAai7Z7IpzXVDCGsDplg==}
+    peerDependencies:
+      '@types/react': '*'
+      '@types/react-dom': '*'
+      react: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+      react-dom: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
+      '@types/react-dom':
+        optional: true
+
+  '@radix-ui/react-dismissable-layer@1.2.1':
+    resolution: {integrity: sha512-KIfDcAsx+oVylFZ4xryVKusJUrLLhTQmfnJW4kwk4Km5myvhHCrj04hnWWUC166+xD4DHdH8tQGylwYX1h6+Pg==}
+    peerDependencies:
+      '@types/react': '*'
+      '@types/react-dom': '*'
+      react: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+      react-dom: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
+      '@types/react-dom':
+        optional: true
+
+  '@radix-ui/react-focus-guards@1.2.0':
+    resolution: {integrity: sha512-MPm5R0iRGUDrDnPNxmLBkv+X7pN4XKzt+MbWJEuJQsH3NFH4omrbpXpucyYCCKTSt+na/ZxGhEWQrWTZ0285cA==}
+    peerDependencies:
+      '@types/react': '*'
+      react: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
+
+  '@radix-ui/react-focus-scope@1.3.1':
+    resolution: {integrity: sha512-ugeMhbXt4y5S2T1GnIqbWDKEN962PDwnX1fN0eKOOgf5f63Dh2mn8F1FUySlgW0iF6GiVsRF32DzuDIWTUyQJg==}
+    peerDependencies:
+      '@types/react': '*'
+      '@types/react-dom': '*'
+      react: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+      react-dom: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
+      '@types/react-dom':
+        optional: true
+
+  '@radix-ui/react-id@1.1.4':
+    resolution: {integrity: sha512-TMQp2llA+RYn7JcjnrMnz7wN4pcVttPZnRZo52PLQsoLVKzNlVwUeHmfePgTgRluXFvlD3GD5g5MOVVTJCO0qA==}
+    peerDependencies:
+      '@types/react': '*'
+      react: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
+
+  '@radix-ui/react-portal@1.2.0':
+    resolution: {integrity: sha512-StX7xXnaRU41VvFtMm9zlhVGz8XF6GmWWTXftkQaY+tqVkbs/R9UmAp5mLzHHapk5hM9RMZQvO/3usyIP/g42g==}
+    peerDependencies:
+      '@types/react': '*'
+      '@types/react-dom': '*'
+      react: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+      react-dom: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
+      '@types/react-dom':
+        optional: true
+
+  '@radix-ui/react-presence@1.1.11':
+    resolution: {integrity: sha512-Z7/atlkab36Z8hm+V8zYc79r0W+tiOB1o0tun1By94JyadkekLQmtEAnBSP9XKXBNQsStoStS4+gX10JpS5akA==}
+    peerDependencies:
+      '@types/react': '*'
+      '@types/react-dom': '*'
+      react: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+      react-dom: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
+      '@types/react-dom':
+        optional: true
+
+  '@radix-ui/react-primitive@2.2.0':
+    resolution: {integrity: sha512-HCTSPMNqv55Qk0IX4geJbpyXazmqulcimwuyjxTkKi29v+QZbG2Zho9BnbBq4YS2PF+KlNb2CXoLz66uUmblkg==}
+    peerDependencies:
+      '@types/react': '*'
+      '@types/react-dom': '*'
+      react: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+      react-dom: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
+      '@types/react-dom':
+        optional: true
+
+  '@radix-ui/react-slot@1.5.0':
+    resolution: {integrity: sha512-tyYd9ddPXAysAbdbD9eYxgwpCSv6f3PncqVSNKQFSR5lcJVLz3cb/pANDoYrLiHBpXv7skortyUgGUWsYuPPFQ==}
+    peerDependencies:
+      '@types/react': '*'
+      react: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
+
+  '@radix-ui/react-use-callback-ref@1.1.5':
+    resolution: {integrity: sha512-Y5GBf4NKeADoXI1geiMlMuMoURT3k9MizzzKhGb/m55H94aGigZ01PIpkvsO6lML13BA6XYAXSJ6gza7vTn5nw==}
+    peerDependencies:
+      '@types/react': '*'
+      react: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
+
+  '@radix-ui/react-use-controllable-state@1.3.0':
+    resolution: {integrity: sha512-TAcBI7bw2ljYCbv4+zuTSd6zICu8pRt6SDN2vJ/Z06K2MXh6I9WYFe/A9ovlFDtR5HVHGm5iDxDoABm/++dbKg==}
+    peerDependencies:
+      '@types/react': '*'
+      react: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
+
+  '@radix-ui/react-use-effect-event@0.0.5':
+    resolution: {integrity: sha512-7cshFL8HGS/7HEiHH+9kL9HBwp2sa9yX18Knwek6KYWmXwM7pegMgta2AXMQKI+rq3JnfSj9x8wYqFMTdG1Jgg==}
+    peerDependencies:
+      '@types/react': '*'
+      react: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
+
+  '@radix-ui/react-use-layout-effect@1.1.4':
+    resolution: {integrity: sha512-K20DkRkUwDnxEYMBPcg3Y6voLkEy5p5QQmszZgLngKKiC7dzBR/aEuK3w1qlx2JWDUNH6FluahYdgR3BP+QbYw==}
+    peerDependencies:
+      '@types/react': '*'
+      react: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
 
   '@rolldown/binding-android-arm-eabi@1.2.19':
     resolution: {integrity: sha512-e+Ebe0WT+9tbXmNKPIiC8YrWAHYwug3m6i4p3rZGGulfZri1jtI4HslT+OZnFf/OIHowWF71DTlHwXBP2SiA7A==}
@@ -3651,6 +4561,10 @@ packages:
   argparse@2.0.1:
     resolution: {integrity: sha512-8+9WqebbFzpX9OR+Wa6O29asIogeRMzcGtAINdpMHHyAg10f05aSFVBbcEqGf/PXw1EjAZ+q2/bEBg3DvurK3Q==}
 
+  aria-hidden@1.2.6:
+    resolution: {integrity: sha512-ik3ZgC9dY/lYVVM++OISsaYDeg1tb0VtP5uL3ouh1koGOaUMDPpbFIei4JkFimWUFPn90sbMNMXQAIVOlnYKJA==}
+    engines: {node: '>=10'}
+
   asn1js@3.1.0:
     resolution: {integrity: sha512-HWYi1THkOqguCiO+vwj09ZkQFD2kKEsejYHAYCtX0D80WVdoDnvRc9IukXX/jeb0T9NRWJnRtqwdbHltnFjwXA==}
     engines: {node: '>=12.0.0'}
@@ -3835,6 +4749,12 @@ packages:
     resolution: {integrity: sha512-eYm0QWBtUrBWZWG0d386OGAw16Z995PiOVo2B7bjWSbHedGl5e0ZWaq65kOGgUSNesEIDkB9ISbTg/JK9dhCZA==}
     engines: {node: '>=6'}
 
+  cmdk@1.1.1:
+    resolution: {integrity: sha512-Vsv7kFaXm+ptHDMZ7izaRsP70GgrW9NBNGswt9OZaVBLlE0SNpDq8eu/VGXyF9r7M0azK3Wy7OlYXsuyYLFzHg==}
+    peerDependencies:
+      react: ^18 || ^19 || ^19.0.0-rc
+      react-dom: ^18 || ^19 || ^19.0.0-rc
+
   cn@0.2.6:
     resolution: {integrity: sha512-+i4L0zUGgRcEnhsxueVrP7iBGxBx5iD0WOTYg1MwFEu2ZyCmH5Ov2V1cul2Ht5UchRQQgftCf4be/RxspuW6QQ==}
     engines: {node: '>=20'}
@@ -3984,6 +4904,9 @@ packages:
     resolution: {integrity: sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ==}
     engines: {node: '>=8'}
 
+  detect-node-es@1.1.0:
+    resolution: {integrity: sha512-ypdmJU/TbBby2Dxibuv7ZLW3Bs1QEmM7nHjEANfohJLvE0XVujisn1qPJcZxg+qDucsr+bP6fLD1rPS3AhJ7EQ==}
+
   detect-node@2.1.0:
     resolution: {integrity: sha512-T0NIuQpnTvFDATNuHN5roPwSBG83rFsuO+MXXH9/3N1eFbn4wcPjttvjMLEPWJ0RGUYgQE7cGgS3tNxbqCGM7g==}
 
@@ -4003,6 +4926,22 @@ packages:
 
   dmg-builder@26.18.0:
     resolution: {integrity: sha512-ozCGC54wi2C1RkS2v69y9lQxvoQ1Coh+iT8CmWiyY8y1ZuOKVvuNson2Hd+HEOs9+EZNNsOBbzKgQZ4SNqWd0w==}
+
+  dom-serializer@3.1.1:
+    resolution: {integrity: sha512-4MEa38/QexBob6gFNwu+EGdWvhJ1OKuNwdYY3Y3NyeWDQfnGeDYQUDfIRzWu5B5gsv03so2Uxd28YC6zrsx3Lw==}
+    engines: {node: '>=20.19.0'}
+
+  domelementtype@3.0.0:
+    resolution: {integrity: sha512-umCQid3jKbDmVjx8jGaW7uUykm4DEUeyV21hPxNMo2nV955DhUThwqyOIDtreepP31hl84X7G5U9ZfsWvIB3Pg==}
+    engines: {node: '>=20.19.0'}
+
+  domhandler@6.0.1:
+    resolution: {integrity: sha512-gYzvtM72ZtxQO0T048kd6HWSbbGCNOUwcnfQ01cqIJ4X2IYKFFHZ5mKvrQETcFXxsRObZulDaKmy//R7TPtsBg==}
+    engines: {node: '>=20.19.0'}
+
+  domutils@4.0.2:
+    resolution: {integrity: sha512-qI4JLRKnSzqFqr7hAlS5xQDusBCjKSEG4t4+7aNrIQMHBcsC2TGEhuyABJdYkgSewL57PNLYEiibY2iPKhKpaA==}
+    engines: {node: '>=20.19.0'}
 
   dot-prop@6.0.1:
     resolution: {integrity: sha512-tE7ztYzXHIeyvc7N+hR3oi7FIbf/NIjVP9hmAt3yMXzrQ072/fpjGLx2GxNxGxUl5V73MEqYzioOMoVhGMJ5cA==}
@@ -4086,6 +5025,10 @@ packages:
     resolution: {integrity: sha512-rRqJg/6gd538VHvR3PSrdRBb/1Vy2YfzHqzvbhGIQpDRKIa4FgV/54b5Q1xYSxOOwKvjXweS26E0Q+nAMwp2pQ==}
     engines: {node: '>=8.6'}
 
+  entities@8.1.0:
+    resolution: {integrity: sha512-kxL7msIffSuh9aaFAMD7rxAIuTRMAHMeBtgHW2yUdWw732ZNh4MehkF2gdjvtdmikkaIP9bFDDJOPlsvm7avrA==}
+    engines: {node: '>=20.19.0'}
+
   entities@9.0.0:
     resolution: {integrity: sha512-oJFNDJg3kTPwAD1cNn2+WmUq4wFoo09npc3Ydf1D7ED4smRiWrsKnaLxykrTWgyGEcusc87P5dxlAleol9kpkg==}
     engines: {node: '>=20.19.0'}
@@ -4139,6 +5082,14 @@ packages:
 
   estree-util-is-identifier-name@3.0.0:
     resolution: {integrity: sha512-hFtqIDZTIUZ9BXLb8y4pYGyk6+wekIivNVTcmvk8NoOh+VeRn5y6cEHzbURrWbfp1fIqdVipilzj+lfaadNZmg==}
+
+  eventsource-parser@3.1.1:
+    resolution: {integrity: sha512-EKN1vKAMcZ8MlYMpaNuxN6R9yakzH6uajHcHVTqWJzvu5pWw9DyhbP35HH8MVBQ+dZjAfDxk+A8NiR9KWaXiyQ==}
+    engines: {node: '>=18.0.0'}
+
+  eventsource@3.0.7:
+    resolution: {integrity: sha512-CRT1WTyuQoD771GW56XEZFQ/ZoSfWid1alKGDYMmkt2yl8UXrVR4pspqWNEcqKvVIzg6PAltWjxcSSPrboA4iA==}
+    engines: {node: '>=18.0.0'}
 
   execa@5.1.1:
     resolution: {integrity: sha512-8uSpZZocAZRBAPIEINJj3Lo9HyGitllczc27Eh5YYojjMFMn8yHMDMaUHE2Jqfq05D/wucwI4JGURyXt1vchyg==}
@@ -4268,6 +5219,10 @@ packages:
     resolution: {integrity: sha512-9fSjSaos/fRIVIp+xSJlE6lfwhES7LNtKaCBIamHsjr2na1BiABJPo0mOjjz8GJDURarmCPGqaiVg5mfjb98CQ==}
     engines: {node: '>= 0.4'}
 
+  get-nonce@1.0.1:
+    resolution: {integrity: sha512-FJhYRoDaiatfEkUK8HKlicmu/3SGFD51q3itKDGoSTysQJBnfOcxU5GxnhE1E6soB76MbT0MBtnKJuXyAx+96Q==}
+    engines: {node: '>=6'}
+
   get-own-enumerable-keys@1.0.0:
     resolution: {integrity: sha512-PKsK2FSrQCyxcGHsGrLDcK0lx+0Ke+6e8KFFozA9/fIQLhQzPaRvJFdcz7+Axg3jUH/Mq+NI4xa5u/UT2tQskA==}
     engines: {node: '>=14.16'}
@@ -4378,6 +5333,10 @@ packages:
 
   html-void-elements@3.0.0:
     resolution: {integrity: sha512-bEqo66MRXsUGxWHV5IP0PUiAWwoEjba4VCzg0LjFJBpchPaTfyfCKTG6bc5F8ucKec3q5y6qOdGyYTSBEvhCrg==}
+
+  htmlparser2@12.0.0:
+    resolution: {integrity: sha512-Tz7u1i95/g2x2jz81+x0FBVhBhY5aRTvD3tXXdFaljuNdzDLJ8UGNRrTcj2cgQvAg3iW/h77Fz15nLW0L0CrZw==}
+    engines: {node: '>=20.19.0'}
 
   http-cache-semantics@4.3.0:
     resolution: {integrity: sha512-M5t5LlJpS1UHMjvwRQVdFHvPISGeLAxNcrWuJkeGh0KxsqCHZ1O3NXZU/8x7cD0BDcGW8kapxMKTvwlqrNkHkA==}
@@ -4549,6 +5508,9 @@ packages:
   jiti@2.7.0:
     resolution: {integrity: sha512-AC/7JofJvZGrrneWNaEnJeOLUx+JlGt7tNa0wZiRPT4MY1wmfKjt2+6O2p2uz2+skll8OZZmJMNqeke7kKbNgQ==}
     hasBin: true
+
+  jose@6.2.18:
+    resolution: {integrity: sha512-doV4thUwgkrycJH4yLeqwTGIIZphHl+pk7CPReuMIhYhncmgzdko85MaCG4YQFTxqMFr1/oEH32tZuKKovcDEg==}
 
   js-tokens@4.0.0:
     resolution: {integrity: sha512-RdJUflcE3cUzKiMqQgsCu06FPu9UdIJO0beYbPhHN4k6apgJtifcoCtT9bcxOpYBtpD2kCM6Sbzg4CausW/PKQ==}
@@ -5197,6 +6159,10 @@ packages:
     resolution: {integrity: sha512-qcJu88Q2IWqJsDD529JKMdwGm/dvInW4HvQnRwiH9JtihJvzGOscDtHE3x1pBKeUOTysQ8kVmLnJ2kJu7yhcGA==}
     engines: {node: '>=12'}
 
+  pkce-challenge@5.0.2:
+    resolution: {integrity: sha512-vCc54+qyIfKC5e2UN28AZKElwqjLINgiIV3RKI8pDu93TjaAJoB3QrgMzEBouy8yOKsXVXdAinO1QArJf9x5WA==}
+    engines: {node: '>=16.20.0'}
+
   pkg-up@3.1.0:
     resolution: {integrity: sha512-nDywThFk1i4BQK4twPQ6TA4RT8bDY96yeuCVBWL3ePARCiEKDRSrNGbFIgUJpLp+XeIR65v8ra7WuJOFUBtkMA==}
     engines: {node: '>=8'}
@@ -5289,6 +6255,36 @@ packages:
     resolution: {integrity: sha512-Y0bARz53lhEC1NMCASs0/j+faB/zqt3R8hpvg1e8+61ZVJ4UL0UdC4cBbXfZMcIuhrfgeILTLe+ZeBCavQPtKQ==}
     peerDependencies:
       react: ^19.3.1
+
+  react-remove-scroll-bar@2.3.8:
+    resolution: {integrity: sha512-9r+yi9+mgU33AKcj6IbT9oRCO78WriSj6t/cF8DWBZJ9aOGPOTEDvdUDz1FwKim7QXWwmHqtdHnRJfhAxEG46Q==}
+    engines: {node: '>=10'}
+    peerDependencies:
+      '@types/react': '*'
+      react: ^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
+
+  react-remove-scroll@2.7.2:
+    resolution: {integrity: sha512-Iqb9NjCCTt6Hf+vOdNIZGdTiH1QSqr27H/Ek9sv/a97gfueI/5h1s3yRi1nngzMUaOOToin5dI1dXKdXiF+u0Q==}
+    engines: {node: '>=10'}
+    peerDependencies:
+      '@types/react': '*'
+      react: ^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0 || ^19.0.0-rc
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
+
+  react-style-singleton@2.2.3:
+    resolution: {integrity: sha512-b6jSvxvVnyptAiLjbkWLE/lOnR4lfTtDAl+eUC7RZy+QQWc6wRzIV2CE6xBuMmDxc2qIihtDCZD5NPOFl7fRBQ==}
+    engines: {node: '>=10'}
+    peerDependencies:
+      '@types/react': '*'
+      react: ^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0 || ^19.0.0-rc
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
 
   react@19.3.1:
     resolution: {integrity: sha512-QNhWdt7nrgVWWQG58QuGsAR3jv3Hbe4mb4vz7w2csnHavciZJgda1CPNaldF6eVxv90ud3jUXpKlHL69gO38yw==}
@@ -5748,6 +6744,26 @@ packages:
     peerDependencies:
       browserslist: '>= 4.21.0'
 
+  use-callback-ref@1.3.3:
+    resolution: {integrity: sha512-jQL3lRnocaFtu3V00JToYz/4QkNWswxijDaCVNZRiRTO3HQDLsdu1ZtmIUvV4yPp+rvWm5j0y0TG/S61cuijTg==}
+    engines: {node: '>=10'}
+    peerDependencies:
+      '@types/react': '*'
+      react: ^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0 || ^19.0.0-rc
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
+
+  use-sidecar@1.1.3:
+    resolution: {integrity: sha512-Fedw0aZvkhynoPYlA5WXrMCAMm+nSWdZt6lzJQ7Ok8S6Q+VsHmHpRWndVRJ8Be0ZbkfPc5LRYH+5XrzXcEeLRQ==}
+    engines: {node: '>=10'}
+    peerDependencies:
+      '@types/react': '*'
+      react: ^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0 || ^19.0.0-rc
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
+
   use-sync-external-store@1.7.0:
     resolution: {integrity: sha512-6L+EeigHMQhdaIPNIFUKwfWJSwWFQ8gJbJ2DLOs5sDIegTwR9fRxvnM3uciHKjIZhFz+KAv2emhWMRvDmMcY8A==}
     peerDependencies:
@@ -5895,6 +6911,11 @@ packages:
   yallist@5.0.0:
     resolution: {integrity: sha512-YgvUTfwqyc7UXVMrB+SImsVYSmTS8X/tSrtdNZMImM+n7+QTriRXyXim0mBrTXNeqzVF0KWGgHPeiyViFFrNDw==}
     engines: {node: '>=18'}
+
+  yaml@2.9.1:
+    resolution: {integrity: sha512-3NxN8+78OdzbT7C/WjGsyfPAtJaN3FNDsWxv7Y7mcDsT/oOmgW8BpyQQFFBnvZE3j9Y2Sdz1ULFLezL7Eb2yFw==}
+    engines: {node: '>= 14.6'}
+    hasBin: true
 
   yargs-parser@21.1.1:
     resolution: {integrity: sha512-tVpsJW7DdjecAiFpbIB1e3qxIQsE6NoPc5/eTdrbbIC4h0LVsWhnoa3g+m2HclBIujHzsxZ4VJVA+GUuc2/LBw==}
@@ -6830,6 +7851,16 @@ snapshots:
 
   '@marijn/find-cluster-break@1.0.4': {}
 
+  '@modelcontextprotocol/client@2.4.0':
+    dependencies:
+      '@modelcontextprotocol/core': 2.4.0
+      cross-spawn: 7.0.6
+      eventsource: 3.0.7
+      eventsource-parser: 3.1.1
+      jose: 6.2.18
+      pkce-challenge: 5.0.2
+      zod: 4.6.7
+
   '@modelcontextprotocol/core@2.4.0':
     dependencies:
       zod: 4.6.7
@@ -6903,6 +7934,144 @@ snapshots:
   '@protobufjs/pool@1.1.0': {}
 
   '@protobufjs/utf8@1.1.2': {}
+
+  '@radix-ui/primitive@1.2.0': {}
+
+  '@radix-ui/react-compose-refs@1.1.5(@types/react@19.3.0)(react@19.3.1)':
+    dependencies:
+      react: 19.3.1
+    optionalDependencies:
+      '@types/react': 19.3.0
+
+  '@radix-ui/react-context@1.3.0(@types/react@19.3.0)(react@19.3.1)':
+    dependencies:
+      react: 19.3.1
+    optionalDependencies:
+      '@types/react': 19.3.0
+
+  '@radix-ui/react-dialog@1.3.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+    dependencies:
+      '@radix-ui/primitive': 1.2.0
+      '@radix-ui/react-compose-refs': 1.1.5(@types/react@19.3.0)(react@19.3.1)
+      '@radix-ui/react-context': 1.3.0(@types/react@19.3.0)(react@19.3.1)
+      '@radix-ui/react-dismissable-layer': 1.2.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@radix-ui/react-focus-guards': 1.2.0(@types/react@19.3.0)(react@19.3.1)
+      '@radix-ui/react-focus-scope': 1.3.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@radix-ui/react-id': 1.1.4(@types/react@19.3.0)(react@19.3.1)
+      '@radix-ui/react-portal': 1.2.0(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@radix-ui/react-presence': 1.1.11(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@radix-ui/react-primitive': 2.2.0(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@radix-ui/react-slot': 1.5.0(@types/react@19.3.0)(react@19.3.1)
+      '@radix-ui/react-use-controllable-state': 1.3.0(@types/react@19.3.0)(react@19.3.1)
+      '@radix-ui/react-use-layout-effect': 1.1.4(@types/react@19.3.0)(react@19.3.1)
+      aria-hidden: 1.2.6
+      react: 19.3.1
+      react-dom: 19.3.1(react@19.3.1)
+      react-remove-scroll: 2.7.2(@types/react@19.3.0)(react@19.3.1)
+    optionalDependencies:
+      '@types/react': 19.3.0
+      '@types/react-dom': 19.3.0(@types/react@19.3.0)
+
+  '@radix-ui/react-dismissable-layer@1.2.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+    dependencies:
+      '@radix-ui/primitive': 1.2.0
+      '@radix-ui/react-compose-refs': 1.1.5(@types/react@19.3.0)(react@19.3.1)
+      '@radix-ui/react-primitive': 2.2.0(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@radix-ui/react-use-callback-ref': 1.1.5(@types/react@19.3.0)(react@19.3.1)
+      '@radix-ui/react-use-effect-event': 0.0.5(@types/react@19.3.0)(react@19.3.1)
+      react: 19.3.1
+      react-dom: 19.3.1(react@19.3.1)
+    optionalDependencies:
+      '@types/react': 19.3.0
+      '@types/react-dom': 19.3.0(@types/react@19.3.0)
+
+  '@radix-ui/react-focus-guards@1.2.0(@types/react@19.3.0)(react@19.3.1)':
+    dependencies:
+      react: 19.3.1
+    optionalDependencies:
+      '@types/react': 19.3.0
+
+  '@radix-ui/react-focus-scope@1.3.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+    dependencies:
+      '@radix-ui/react-compose-refs': 1.1.5(@types/react@19.3.0)(react@19.3.1)
+      '@radix-ui/react-primitive': 2.2.0(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@radix-ui/react-use-callback-ref': 1.1.5(@types/react@19.3.0)(react@19.3.1)
+      react: 19.3.1
+      react-dom: 19.3.1(react@19.3.1)
+    optionalDependencies:
+      '@types/react': 19.3.0
+      '@types/react-dom': 19.3.0(@types/react@19.3.0)
+
+  '@radix-ui/react-id@1.1.4(@types/react@19.3.0)(react@19.3.1)':
+    dependencies:
+      '@radix-ui/react-use-layout-effect': 1.1.4(@types/react@19.3.0)(react@19.3.1)
+      react: 19.3.1
+    optionalDependencies:
+      '@types/react': 19.3.0
+
+  '@radix-ui/react-portal@1.2.0(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+    dependencies:
+      '@radix-ui/react-primitive': 2.2.0(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@radix-ui/react-use-layout-effect': 1.1.4(@types/react@19.3.0)(react@19.3.1)
+      react: 19.3.1
+      react-dom: 19.3.1(react@19.3.1)
+    optionalDependencies:
+      '@types/react': 19.3.0
+      '@types/react-dom': 19.3.0(@types/react@19.3.0)
+
+  '@radix-ui/react-presence@1.1.11(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+    dependencies:
+      '@radix-ui/react-use-layout-effect': 1.1.4(@types/react@19.3.0)(react@19.3.1)
+      react: 19.3.1
+      react-dom: 19.3.1(react@19.3.1)
+    optionalDependencies:
+      '@types/react': 19.3.0
+      '@types/react-dom': 19.3.0(@types/react@19.3.0)
+
+  '@radix-ui/react-primitive@2.2.0(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+    dependencies:
+      '@radix-ui/react-slot': 1.5.0(@types/react@19.3.0)(react@19.3.1)
+      react: 19.3.1
+      react-dom: 19.3.1(react@19.3.1)
+    optionalDependencies:
+      '@types/react': 19.3.0
+      '@types/react-dom': 19.3.0(@types/react@19.3.0)
+
+  '@radix-ui/react-slot@1.5.0(@types/react@19.3.0)(react@19.3.1)':
+    dependencies:
+      '@radix-ui/react-compose-refs': 1.1.5(@types/react@19.3.0)(react@19.3.1)
+      react: 19.3.1
+    optionalDependencies:
+      '@types/react': 19.3.0
+
+  '@radix-ui/react-use-callback-ref@1.1.5(@types/react@19.3.0)(react@19.3.1)':
+    dependencies:
+      '@radix-ui/react-use-layout-effect': 1.1.4(@types/react@19.3.0)(react@19.3.1)
+      react: 19.3.1
+    optionalDependencies:
+      '@types/react': 19.3.0
+
+  '@radix-ui/react-use-controllable-state@1.3.0(@types/react@19.3.0)(react@19.3.1)':
+    dependencies:
+      '@radix-ui/primitive': 1.2.0
+      '@radix-ui/react-use-effect-event': 0.0.5(@types/react@19.3.0)(react@19.3.1)
+      '@radix-ui/react-use-layout-effect': 1.1.4(@types/react@19.3.0)(react@19.3.1)
+      react: 19.3.1
+    optionalDependencies:
+      '@types/react': 19.3.0
+
+  '@radix-ui/react-use-effect-event@0.0.5(@types/react@19.3.0)(react@19.3.1)':
+    dependencies:
+      '@radix-ui/react-use-layout-effect': 1.1.4(@types/react@19.3.0)(react@19.3.1)
+      react: 19.3.1
+    optionalDependencies:
+      '@types/react': 19.3.0
+
+  '@radix-ui/react-use-layout-effect@1.1.4(@types/react@19.3.0)(react@19.3.1)':
+    dependencies:
+      react: 19.3.1
+    optionalDependencies:
+      '@types/react': 19.3.0
 
   '@rolldown/binding-android-arm-eabi@1.2.19':
     optional: true
@@ -7166,12 +8335,12 @@ snapshots:
       '@tailwindcss/oxide-win32-arm64-msvc': 4.3.5
       '@tailwindcss/oxide-win32-x64-msvc': 4.3.5
 
-  '@tailwindcss/vite@4.3.5(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))':
+  '@tailwindcss/vite@4.3.5(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0)(yaml@2.9.1))':
     dependencies:
       '@tailwindcss/node': 4.3.5
       '@tailwindcss/oxide': 4.3.5
       tailwindcss: 4.3.5
-      vite: 8.3.8(@types/node@24.19.2)(jiti@2.7.0)
+      vite: 8.3.8(@types/node@24.19.2)(jiti@2.7.0)(yaml@2.9.1)
 
   '@ts-morph/common@0.27.0':
     dependencies:
@@ -7311,10 +8480,10 @@ snapshots:
 
   '@ungap/structured-clone@1.4.0': {}
 
-  '@vitejs/plugin-react@6.3.0(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))':
+  '@vitejs/plugin-react@6.3.0(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0)(yaml@2.9.1))':
     dependencies:
       '@rolldown/pluginutils': 1.1.1
-      vite: 8.3.8(@types/node@24.19.2)(jiti@2.7.0)
+      vite: 8.3.8(@types/node@24.19.2)(jiti@2.7.0)(yaml@2.9.1)
 
   '@vscode/ripgrep-darwin-arm64@1.18.0':
     optional: true
@@ -7455,6 +8624,10 @@ snapshots:
       - supports-color
 
   argparse@2.0.1: {}
+
+  aria-hidden@1.2.6:
+    dependencies:
+      tslib: 2.9.1
 
   asn1js@3.1.0:
     dependencies:
@@ -7630,6 +8803,18 @@ snapshots:
 
   clsx@2.1.1: {}
 
+  cmdk@1.1.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1):
+    dependencies:
+      '@radix-ui/react-compose-refs': 1.1.5(@types/react@19.3.0)(react@19.3.1)
+      '@radix-ui/react-dialog': 1.3.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@radix-ui/react-id': 1.1.4(@types/react@19.3.0)(react@19.3.1)
+      '@radix-ui/react-primitive': 2.2.0(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      react: 19.3.1
+      react-dom: 19.3.1(react@19.3.1)
+    transitivePeerDependencies:
+      - '@types/react'
+      - '@types/react-dom'
+
   cn@0.2.6: {}
 
   cn@0.5.2: {}
@@ -7748,6 +8933,8 @@ snapshots:
 
   detect-libc@2.1.2: {}
 
+  detect-node-es@1.1.0: {}
+
   detect-node@2.1.0:
     optional: true
 
@@ -7773,6 +8960,24 @@ snapshots:
     transitivePeerDependencies:
       - electron-builder-squirrel-windows
       - supports-color
+
+  dom-serializer@3.1.1:
+    dependencies:
+      domelementtype: 3.0.0
+      domhandler: 6.0.1
+      entities: 8.1.0
+
+  domelementtype@3.0.0: {}
+
+  domhandler@6.0.1:
+    dependencies:
+      domelementtype: 3.0.0
+
+  domutils@4.0.2:
+    dependencies:
+      dom-serializer: 3.1.1
+      domelementtype: 3.0.0
+      domhandler: 6.0.1
 
   dot-prop@6.0.1:
     dependencies:
@@ -7845,7 +9050,7 @@ snapshots:
 
   electron-to-chromium@1.5.489: {}
 
-  electron-vite@6.0.0(supports-color@7.2.0)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0)):
+  electron-vite@6.0.0(supports-color@7.2.0)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0)(yaml@2.9.1)):
     dependencies:
       '@babel/core': 7.29.13(supports-color@7.2.0)
       '@babel/plugin-transform-arrow-functions': 7.29.7(@babel/core@7.29.13(supports-color@7.2.0))
@@ -7853,7 +9058,7 @@ snapshots:
       magic-string: 1.4.5
       picocolors: 1.1.1
       rolldown: 1.2.19
-      vite: 8.3.8(@types/node@24.19.2)(jiti@2.7.0)
+      vite: 8.3.8(@types/node@24.19.2)(jiti@2.7.0)(yaml@2.9.1)
     transitivePeerDependencies:
       - supports-color
 
@@ -7895,6 +9100,8 @@ snapshots:
       ansi-colors: 4.1.3
       strip-ansi: 6.0.1
 
+  entities@8.1.0: {}
+
   entities@9.0.0: {}
 
   env-paths@2.2.1: {}
@@ -7931,6 +9138,12 @@ snapshots:
   esprima@4.0.1: {}
 
   estree-util-is-identifier-name@3.0.0: {}
+
+  eventsource-parser@3.1.1: {}
+
+  eventsource@3.0.7:
+    dependencies:
+      eventsource-parser: 3.1.1
 
   execa@5.1.1:
     dependencies:
@@ -8098,6 +9311,8 @@ snapshots:
       has-symbols: 1.1.0
       hasown: 2.0.4
       math-intrinsics: 1.1.0
+
+  get-nonce@1.0.1: {}
 
   get-own-enumerable-keys@1.0.0: {}
 
@@ -8295,6 +9510,13 @@ snapshots:
 
   html-void-elements@3.0.0: {}
 
+  htmlparser2@12.0.0:
+    dependencies:
+      domelementtype: 3.0.0
+      domhandler: 6.0.1
+      domutils: 4.0.2
+      entities: 8.1.0
+
   http-cache-semantics@4.3.0: {}
 
   http-proxy-agent@7.0.2(supports-color@7.2.0):
@@ -8427,6 +9649,8 @@ snapshots:
       picocolors: 1.1.1
 
   jiti@2.7.0: {}
+
+  jose@6.2.18: {}
 
   js-tokens@4.0.0: {}
 
@@ -9249,6 +10473,8 @@ snapshots:
 
   picomatch@4.0.7: {}
 
+  pkce-challenge@5.0.2: {}
+
   pkg-up@3.1.0:
     dependencies:
       find-up: 3.0.0
@@ -9348,6 +10574,33 @@ snapshots:
     dependencies:
       react: 19.3.1
       scheduler: 0.28.0
+
+  react-remove-scroll-bar@2.3.8(@types/react@19.3.0)(react@19.3.1):
+    dependencies:
+      react: 19.3.1
+      react-style-singleton: 2.2.3(@types/react@19.3.0)(react@19.3.1)
+      tslib: 2.9.1
+    optionalDependencies:
+      '@types/react': 19.3.0
+
+  react-remove-scroll@2.7.2(@types/react@19.3.0)(react@19.3.1):
+    dependencies:
+      react: 19.3.1
+      react-remove-scroll-bar: 2.3.8(@types/react@19.3.0)(react@19.3.1)
+      react-style-singleton: 2.2.3(@types/react@19.3.0)(react@19.3.1)
+      tslib: 2.9.1
+      use-callback-ref: 1.3.3(@types/react@19.3.0)(react@19.3.1)
+      use-sidecar: 1.1.3(@types/react@19.3.0)(react@19.3.1)
+    optionalDependencies:
+      '@types/react': 19.3.0
+
+  react-style-singleton@2.2.3(@types/react@19.3.0)(react@19.3.1):
+    dependencies:
+      get-nonce: 1.0.1
+      react: 19.3.1
+      tslib: 2.9.1
+    optionalDependencies:
+      '@types/react': 19.3.0
 
   react@19.3.1: {}
 
@@ -9908,6 +11161,21 @@ snapshots:
       escalade: 3.2.0
       picocolors: 1.1.1
 
+  use-callback-ref@1.3.3(@types/react@19.3.0)(react@19.3.1):
+    dependencies:
+      react: 19.3.1
+      tslib: 2.9.1
+    optionalDependencies:
+      '@types/react': 19.3.0
+
+  use-sidecar@1.1.3(@types/react@19.3.0)(react@19.3.1):
+    dependencies:
+      detect-node-es: 1.1.0
+      react: 19.3.1
+      tslib: 2.9.1
+    optionalDependencies:
+      '@types/react': 19.3.0
+
   use-sync-external-store@1.7.0(react@19.3.1):
     dependencies:
       react: 19.3.1
@@ -9933,7 +11201,7 @@ snapshots:
       '@types/unist': 3.0.3
       vfile-message: 4.0.4
 
-  vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0):
+  vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0)(yaml@2.9.1):
     dependencies:
       lightningcss: 1.33.0
       picomatch: 4.0.7
@@ -9944,6 +11212,7 @@ snapshots:
       '@types/node': 24.19.2
       fsevents: 2.3.3
       jiti: 2.7.0
+      yaml: 2.9.1
 
   vscode-jsonrpc@10.0.0: {}
 
@@ -10003,6 +11272,8 @@ snapshots:
   yallist@4.0.0: {}
 
   yallist@5.0.0: {}
+
+  yaml@2.9.1: {}
 
   yargs-parser@21.1.1: {}
 

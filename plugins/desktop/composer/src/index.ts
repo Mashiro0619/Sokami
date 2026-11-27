@@ -29,12 +29,20 @@ import {
   SEND_KEY_SETTING,
   sendKeySchema,
 } from "./settings.ts";
+import { scoreSlashMatch } from "./slash.ts";
 import { COMPOSER_CHILDREN } from "./slots.ts";
-import type { ComposerService as ComposerServiceContract } from "./types.ts";
-import { createComposerViewStore, placeKey } from "./view-store.ts";
+import type { ComposerService as ComposerServiceContract, SlashCommandItem } from "./types.ts";
+import { createComposerViewStore, placeKey, samePlace } from "./view-store.ts";
 
 export type { ComposerControlProps, ComposerHeaderProps, ComposerNoticeProps } from "./slots.ts";
-export type { ComposerQuote, ComposerQuoteKind, ComposerService } from "./types.ts";
+export type {
+  ComposerQuote,
+  ComposerQuoteKind,
+  ComposerService,
+  SlashCommandGroup,
+  SlashCommandItem,
+  SlashCommandProvider,
+} from "./types.ts";
 
 declare module "@deepseek-ai/cordis" {
   interface Context {
@@ -153,18 +161,94 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     store,
     drafts,
     current: () => sessions.currentSource.getSnapshot(),
+    panes: () => sessions.panesSource.getSnapshot(),
     open: (sessionId) => sessions.open(sessionId),
+    openFromTarget: (from, sessionId) => {
+      const panes = sessions.panesSource.getSnapshot();
+      if (panes.secondary !== null && samePlace(panes.secondary.target, from)) {
+        sessions.openInSplit(sessionId);
+      } else if (samePlace(panes.primary.target, from)) {
+        if (panes.activePane !== "primary") sessions.focusPane("primary");
+        sessions.open(sessionId);
+      }
+    },
     connected: () => host.connection.getSnapshot().state === "connected",
     inWorkbench: () => shell.view.getSnapshot() === "workbench",
     modelsStatus: () => models.status,
     selectionFor: (target) => models.selectionFor(target),
     defaultSelection: () => models.defaultSelection(),
   });
-  new ComposerService(ctx, {
+  const composerService = new ComposerService(ctx, {
     store,
     drafts,
     currentSource: sessions.currentSource,
     focus: () => flow.focus(),
+  });
+
+  // Built-in slash commands always available in the unified `/` menu.
+  composerService.registerSlashProvider(({ target, query }) => {
+    const builtins: SlashCommandItem[] = [
+      {
+        id: "builtin:new",
+        name: "new",
+        group: "builtin",
+        description: i18n.t("composer.slash.builtinNew"),
+        run: ({ target: activeTarget }) => {
+          const projectId =
+            activeTarget.kind === "new"
+              ? activeTarget.projectId
+              : (sessions.list().find((s) => s.id === activeTarget.sessionId)?.projectId ?? null);
+          sessions.openNew(projectId);
+        },
+      },
+      {
+        id: "builtin:settings",
+        name: "settings",
+        group: "builtin",
+        description: i18n.t("composer.slash.builtinSettings"),
+        run: () => {
+          shell.showView("settings");
+        },
+      },
+    ];
+    if (target.kind === "session") {
+      const sid = target.sessionId;
+      builtins.push(
+        {
+          id: "builtin:compact",
+          name: "compact",
+          group: "builtin",
+          description: i18n.t("composer.slash.builtinCompact"),
+          run: async () => {
+            try {
+              await host.request("session/compact", { sessionId: sid });
+              toast(i18n.t("composer.slash.builtinCompactDone"));
+            } catch {
+              toast(i18n.t("composer.slash.builtinCompactFailed"));
+            }
+          },
+        },
+        {
+          id: "builtin:refresh-prompt",
+          name: "refresh-prompt",
+          group: "builtin",
+          description: i18n.t("composer.slash.builtinRefreshPrompt"),
+          run: async () => {
+            try {
+              const res = await host.request("session/refreshPrompt", { sessionId: sid });
+              toast(
+                res.updated
+                  ? i18n.t("composer.slash.builtinRefreshDone")
+                  : i18n.t("composer.slash.builtinRefreshUnchanged"),
+              );
+            } catch {
+              toast(i18n.t("composer.slash.builtinRefreshFailed"));
+            }
+          },
+        },
+      );
+    }
+    return builtins.filter((item) => scoreSlashMatch(item.name, item.description, query) >= 0);
   });
 
   const canModifyAttachments = (target: Target): boolean => {
@@ -349,11 +433,29 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           })
         : Promise.resolve({ sessions: [] });
 
-    const [filesRes, sessionsRes] = await Promise.allSettled([filesPromise, sessionsPromise]);
+    const externalPromise =
+      dirPrefix === undefined
+        ? host.request("reference/listExternal", {
+            projectId,
+            query,
+            limit: 8,
+          })
+        : Promise.resolve({ entries: [] });
+
+    const [filesRes, sessionsRes, externalRes] = await Promise.allSettled([
+      filesPromise,
+      sessionsPromise,
+      externalPromise,
+    ]);
     const candidates: MentionCandidate[] = [];
     if (filesRes.status === "fulfilled") {
       for (const entry of filesRes.value.entries) {
         candidates.push(entry.kind === "dir" ? { kind: "dir", entry } : { kind: "file", entry });
+      }
+    }
+    if (externalRes.status === "fulfilled") {
+      for (const entry of externalRes.value.entries) {
+        candidates.push({ kind: "external", entry });
       }
     }
     if (sessionsRes.status === "fulfilled") {
@@ -364,20 +466,47 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     return candidates;
   };
 
-  // The place the input area is at follows `ctx.sessions`: its draft is read on entering, saved on leaving.
-  let place: Target | null = null;
-  const follow = (): void => {
-    const next = sessions.currentSource.getSnapshot().current;
-    const from = place;
-    place = next;
-    flow.placeChanged(from, next);
+  // Follow BOTH visible Split View panes independently so switching activePane never steals drafts across panes.
+  let prevPrimary: Target | null = null;
+  let prevSecondary: Target | null = null;
+  const syncPane = (from: Target | null, to: Target | null, otherTargets: readonly (Target | null)[]): void => {
+    if (samePlace(from, to)) return;
+    const fromStillMounted = from !== null && otherTargets.some((other) => samePlace(other, from));
+    if (from !== null && !fromStillMounted) {
+      store.actions.setError(placeKey(from), null);
+      drafts.save(from);
+    }
+    if (to !== null) {
+      // Carry draft across "new" project switches only within the same pane when `from` is not mounted elsewhere.
+      drafts.enter(to, from !== null && !fromStillMounted ? from : null);
+      if (to.kind === "session") void flow.refreshQueue(to.sessionId);
+    }
   };
-  follow();
-  ctx.effect(() => sessions.currentSource.subscribe(follow));
-  // Connected, at first and again: unsaved drafts are sent, and a draft that could not be read is read.
+  const followPanes = (): void => {
+    const panes = sessions.panesSource.getSnapshot();
+    const nextPrimary = panes.primary.target;
+    const nextSecondary = panes.secondary?.target ?? null;
+    const oldPrimary = prevPrimary;
+    const oldSecondary = prevSecondary;
+    prevPrimary = nextPrimary;
+    prevSecondary = nextSecondary;
+    syncPane(oldPrimary, nextPrimary, [nextSecondary]);
+    syncPane(oldSecondary, nextSecondary, [nextPrimary]);
+  };
+  followPanes();
+  ctx.effect(() => sessions.panesSource.subscribe(followPanes));
+  // Connected, at first and again: unsaved drafts are sent, and every visible pane's draft & queue are synced.
   host.onConnected(() => {
-    drafts.connected(place);
-    if (place?.kind === "session") void flow.refreshQueue(place.sessionId);
+    const panes = sessions.panesSource.getSnapshot();
+    const visible = [panes.primary.target, panes.secondary?.target ?? null].filter((t): t is Target => t !== null);
+    if (visible.length === 0) {
+      drafts.connected(null);
+      return;
+    }
+    for (const target of visible) {
+      drafts.connected(target);
+      if (target.kind === "session") void flow.refreshQueue(target.sessionId);
+    }
   });
   // Live Steer/Queue updates from Host.
   host.onNotification("session/queueUpdated", ({ sessionId, messages }) => {
@@ -448,6 +577,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       inject: (): ComposerInjected => ({
         sources: {
           current: sessions.currentSource,
+          panes: sessions.panesSource,
           connection: host.connection,
           models: models.stateSource,
           selection: (target) => models.selectionSource(target),
@@ -458,13 +588,13 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         },
         onChange: (target, text, composing) => drafts.change(target, text, composing),
         onBlur: (target) => drafts.save(target),
-        onSend: () => void ctx.commands.run("composer.send"),
-        onEnqueue: (mode) => void flow.enqueue(mode),
+        onSend: (target) => void flow.send(target),
+        onEnqueue: (target, mode) => void flow.enqueue(mode, target),
         onSetQueueMode: (mode) => flow.setQueueMode(mode),
         onUpdateQueued: (sessionId, messageId, text) => void flow.updateQueued(sessionId, messageId, text),
         onRemoveQueued: (sessionId, messageId) => void flow.removeQueued(sessionId, messageId),
         onPromoteQueued: (sessionId, messageId, mode) => void flow.promoteQueued(sessionId, messageId, mode),
-        onStop: () => void ctx.commands.run("composer.stop"),
+        onStop: (target) => void flow.stop(target),
         onDismissError: flow.dismissError,
         onAttachFiles,
         onPickFiles,
@@ -474,6 +604,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         onClearQuotes,
         onReadResourceText,
         onQueryMentions,
+        onQuerySlash: (input) => composerService.querySlashCommands(input),
       }),
     },
     Composer,

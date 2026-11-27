@@ -14,6 +14,7 @@ import {
   type SessionId,
   type StepId,
   type TurnId,
+  type WorktreeId,
 } from "@sokami/contracts";
 import type {
   AssistantOutput,
@@ -25,7 +26,7 @@ import type {
   ReasoningLevel,
 } from "@sokami/host-models/protocol";
 import { z } from "zod";
-import type { ForkCut, InterruptReason, UserAttachment, UserMessageDelivery } from "./protocol.ts";
+import type { ForkCut, InterruptReason, SessionWorktreeInfo, UserAttachment, UserMessageDelivery } from "./protocol.ts";
 
 /** The provider a request went to, as it was then. No headers, switches or key: they are not model-visible. */
 export interface ProviderSnapshot {
@@ -83,9 +84,24 @@ export type NewEvent =
         modelName?: string;
         protocol?: ModelProtocol | null;
         reasoning: ReasoningLevel;
+        parentSessionId?: SessionId;
+        kind?: "root" | "subagent";
+        agentRole?: string;
+        delegationDepth?: number;
+        worktree?: SessionWorktreeInfo;
       };
     }
   | { type: "session.renamed"; turnId: null; body: { title: string; source: "user" | "auto"; usage?: ModelUsage } }
+  | {
+      type: "session.meta_updated";
+      turnId: null;
+      body: {
+        archivedAt?: number | null;
+        pinned?: boolean;
+        tags?: string[];
+        worktree?: SessionWorktreeInfo | null;
+      };
+    }
   | {
       type: "session.model_changed";
       turnId: null;
@@ -318,6 +334,13 @@ const modelId = z.custom<ModelId>((value) => isId("mdl", value));
 const providerId = z.custom<ModelProviderId>((value) => isId("mpr", value));
 const projectId = z.custom<ProjectId>((value) => isId("prj", value));
 const resourceId = z.custom<ResourceId>((value) => isId("res", value));
+const worktreeId = z.custom<WorktreeId>((value) => isId("wkt", value));
+export const sessionWorktreeSchema: z.ZodType<SessionWorktreeInfo> = z.strictObject({
+  id: worktreeId,
+  path: z.string().min(1).max(4096),
+  branch: z.string().min(1).max(256),
+  baseBranch: z.string().min(1).max(256),
+});
 const json = z.custom<JsonValue>((value) => value !== undefined);
 const jsonObject = z.custom<JsonObject>(
   (value) => typeof value === "object" && value !== null && !Array.isArray(value),
@@ -411,12 +434,27 @@ const eventSchema: z.ZodType<NewEvent> = z.discriminatedUnion("type", [
       modelName: z.string().exactOptional(),
       protocol: protocolSchema.nullable().exactOptional(),
       reasoning: reasoningSchema,
+      parentSessionId: sessionId.exactOptional(),
+      kind: z.enum(["root", "subagent"]).exactOptional(),
+      agentRole: z.string().min(1).max(100).exactOptional(),
+      delegationDepth: z.number().int().min(0).max(16).exactOptional(),
+      worktree: sessionWorktreeSchema.exactOptional(),
     }),
   }),
   z.strictObject({
     type: z.literal("session.renamed"),
     turnId: z.null(),
     body: z.strictObject({ title: z.string().min(1), source: z.enum(["user", "auto"]), usage: usage.exactOptional() }),
+  }),
+  z.strictObject({
+    type: z.literal("session.meta_updated"),
+    turnId: z.null(),
+    body: z.strictObject({
+      archivedAt: z.number().int().min(0).nullable().exactOptional(),
+      pinned: z.boolean().exactOptional(),
+      tags: z.array(z.string().trim().min(1).max(32)).max(20).exactOptional(),
+      worktree: sessionWorktreeSchema.nullable().exactOptional(),
+    }),
   }),
   z.strictObject({ type: z.literal("session.model_changed"), turnId: z.null(), body: selection }),
   z.strictObject({

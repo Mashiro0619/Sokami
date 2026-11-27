@@ -16,6 +16,12 @@ import type { Source } from "@sokami/store";
 /** What is open: a session, or the "new session" place of a project or of no project. */
 export type Target = { kind: "session"; sessionId: SessionId } | { kind: "new"; projectId: ProjectId | null };
 
+/** Which pane in dual-pane Split View is targeted or focused. */
+export type PaneId = "primary" | "secondary";
+
+/** Workbench center mode: normal/split conversation vs multi-session overview card grid. */
+export type WorkbenchViewMode = "chat" | "overview";
+
 /** Whether the list has been read. `ready` is never left again. */
 export type ListStatus = "loading" | "ready" | "error";
 
@@ -30,7 +36,7 @@ export type TurnView = Turn & {
 /** Where a forked session came from: the source session, the turn and the cut, and how many turns were copied. */
 export type ForkOrigin = NonNullable<SessionContent["forkedFrom"]>;
 
-/** The content of the current session as the interface holds it. */
+/** The content of an open session as the interface holds it. */
 export interface SessionView {
   readonly sessionId: SessionId;
   /** `loading`: subscribed and nothing to show yet. `ready` also while a cached copy is being refreshed. */
@@ -55,7 +61,7 @@ export interface ListState {
   readonly status: ListStatus;
   /** The error of the failed read; only with `error`. */
   readonly error: RpcError | null;
-  /** The sessions whose reply finished while they were not open. */
+  /** The sessions whose reply finished while they were not visible. */
   readonly unread: readonly SessionId[];
 }
 
@@ -66,9 +72,26 @@ export interface CurrentState {
   readonly view: SessionView | null;
 }
 
+export interface PaneState {
+  readonly target: Target | null;
+  readonly view: SessionView | null;
+}
+
+export interface PanesState {
+  readonly primary: PaneState;
+  readonly secondary: PaneState | null;
+  readonly activePane: PaneId;
+}
+
+export interface SessionMetaPatch {
+  readonly archived?: boolean;
+  readonly pinned?: boolean;
+  readonly tags?: string[];
+}
+
 /**
- * `ctx.sessions`: the mirror of the Host's sessions, what is open, and the content of the open session. It
- * changes only when a response or a notification arrives. Write methods reject with an `RpcError`.
+ * `ctx.sessions`: the mirror of the Host's sessions, single or dual-pane split view, overview mode,
+ * and live ref-counted subscriptions folded from notifications.
  */
 export interface SessionsClient {
   readonly listStatus: ListStatus;
@@ -83,19 +106,33 @@ export interface SessionsClient {
   reload(): Promise<void>;
 
   readonly current: Target | null;
-  /** Makes the session the current place and subscribes to it. Nothing happens when it already is. */
+  /** Makes the session the active pane's current place and subscribes to it. */
   open(sessionId: SessionId): void;
-  /** Goes to a "new session" place. */
+  /** Goes to a "new session" place in the active pane. */
   openNew(projectId: ProjectId | null): void;
+  /** Opens `sessionId` in the secondary side-by-side Split View pane (and focuses it). */
+  openInSplit(sessionId: SessionId): void;
+  /** Closes the secondary Split View pane and focuses primary. */
+  closeSplit(): void;
+  /** Switches active focus between `primary` and `secondary` panes (syncing `currentSource`). */
+  focusPane(pane: PaneId): void;
+  /** Switches workbench center between `"chat"` and `"overview"` card grid. */
+  setViewMode(mode: WorkbenchViewMode): void;
+  /** True when `viewMode === "chat"` and `sessionId` is displayed in either `primary` or `secondary`. */
+  isSessionVisible(sessionId: SessionId): boolean;
 
   readonly view: SessionView | null;
   /** An item of a session whose content is held. Item ids are unique within one session only. */
   getItem(sessionId: SessionId, id: ItemId): Item | undefined;
-  /** Subscribes to the current session again, after a failure. */
-  resubscribe(): void;
+  /** Subscribes to the active pane's session (or given session) again, after a failure. */
+  resubscribe(sessionId?: SessionId): void;
 
   rename(id: SessionId, title: string): Promise<void>;
   remove(id: SessionId): Promise<void>;
+  /** Updates archive, pin, or tags metadata via `session/updateMeta`. */
+  updateMeta(id: SessionId, patch: SessionMetaPatch): Promise<void>;
+  /** Exports a session transcript to Markdown via `session/exportMarkdown`. */
+  exportMarkdown(id: SessionId, includeToolOutputs?: boolean): Promise<{ markdown: string; suggestedFilename: string }>;
   /**
    * Forks the session at one of its turns. Resolves with the id of the new session once it is in the list;
    * the current place stays where it is.
@@ -105,6 +142,8 @@ export interface SessionsClient {
   readonly listSource: Source<readonly SessionSummary[]>;
   readonly listStateSource: Source<ListState>;
   readonly currentSource: Source<CurrentState>;
+  readonly panesSource: Source<PanesState>;
+  readonly viewModeSource: Source<WorkbenchViewMode>;
   /** One item's content; the same source for the same session and id. */
   itemSource(sessionId: SessionId, id: ItemId): Source<Item | undefined>;
 }

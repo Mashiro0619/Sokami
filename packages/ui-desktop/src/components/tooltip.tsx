@@ -15,21 +15,26 @@ function TooltipTrigger({ ...props }: TooltipPrimitive.Trigger.Props) {
   return <TooltipPrimitive.Trigger data-slot="tooltip-trigger" {...props} />;
 }
 
+/** Reserves the 32px Electron Windows `titleBarOverlay` strip plus breathing room so tooltips never hide behind OS window buttons. */
+const DEFAULT_COLLISION_PADDING = { top: 36, right: 8, bottom: 8, left: 8 } as const;
+
 function TooltipContent({
   className,
   side = "top",
   sideOffset = 4,
   align = "center",
   alignOffset = 0,
+  collisionPadding = DEFAULT_COLLISION_PADDING,
   children,
   ...props
 }: TooltipPrimitive.Popup.Props &
-  Pick<TooltipPrimitive.Positioner.Props, "align" | "alignOffset" | "side" | "sideOffset">) {
+  Pick<TooltipPrimitive.Positioner.Props, "align" | "alignOffset" | "collisionPadding" | "side" | "sideOffset">) {
   return (
     <TooltipPrimitive.Portal>
       <TooltipPrimitive.Positioner
         align={align}
         alignOffset={alignOffset}
+        collisionPadding={collisionPadding}
         side={side}
         sideOffset={sideOffset}
         className="isolate z-50"

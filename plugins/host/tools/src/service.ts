@@ -14,19 +14,25 @@ import {
   validateAndResolvePath,
 } from "./path-guard.ts";
 import {
+  type DynamicToolProvider,
   type ToolDefinition,
   ToolErrorCode,
   type ToolExecutionContext,
   type ToolGuard,
+  type ToolHookContextEntry,
   type ToolPostExecuteHook,
   type ToolPreExecuteHook,
+  type ToolPreGuardHook,
   type ToolResult,
+  type ToolScopeContext,
   type ToolTargetDescriptor,
 } from "./protocol.ts";
 
 /** `ctx.tools`: shared tool registry and execution pipeline consumed by `sessions` and tool-providing plugins. */
 export class ToolService extends Service {
   private readonly definitions = new Map<string, ToolDefinition>();
+  private readonly dynamicProviders: DynamicToolProvider[] = [];
+  private readonly preGuardHooks: ToolPreGuardHook[] = [];
   private readonly guards: ToolGuard[] = [];
   private readonly preHooks: ToolPreExecuteHook[] = [];
   private readonly postHooks: ToolPostExecuteHook[] = [];
@@ -56,6 +62,28 @@ export class ToolService extends Service {
         if (this.definitions.get(definition.name) === definition) {
           this.definitions.delete(definition.name);
         }
+      };
+    });
+  }
+
+  /** Registers a dynamic per-session tool provider (e.g. deferred MCP tools, toggleable web_fetch, depth-gated subagents). */
+  registerDynamicProvider(provider: DynamicToolProvider): () => void {
+    return this.ctx.effect(() => {
+      this.dynamicProviders.push(provider);
+      return () => {
+        const index = this.dynamicProviders.indexOf(provider);
+        if (index !== -1) this.dynamicProviders.splice(index, 1);
+      };
+    });
+  }
+
+  /** Registers a lifecycle hook invoked BEFORE permission guards (e.g. `PreToolUse`). Cannot bypass guards. */
+  addPreGuardHook(hook: ToolPreGuardHook): () => void {
+    return this.ctx.effect(() => {
+      this.preGuardHooks.push(hook);
+      return () => {
+        const index = this.preGuardHooks.indexOf(hook);
+        if (index !== -1) this.preGuardHooks.splice(index, 1);
       };
     });
   }
@@ -97,8 +125,44 @@ export class ToolService extends Service {
     return this.definitions.get(name);
   }
 
+  /** Looks up a static or session-scoped dynamic tool by name. Static registrations win on name collision. */
+  getForSession(name: string, scope?: ToolScopeContext): ToolDefinition | undefined {
+    const direct = this.definitions.get(name);
+    if (direct !== undefined) return direct;
+    if (scope === undefined) return undefined;
+    for (const provider of [...this.dynamicProviders]) {
+      try {
+        for (const def of provider(scope)) {
+          if (def.name === name) return def;
+        }
+      } catch (error) {
+        this.ctx.logger.warn("dynamic tool provider failed during lookup", { name, error });
+      }
+    }
+    return undefined;
+  }
+
   list(): ToolDefinition[] {
     return [...this.definitions.values()];
+  }
+
+  /** Lists static tools merged with dynamic tools available for `scope` (static tools take precedence). */
+  listForSession(scope?: ToolScopeContext): ToolDefinition[] {
+    const merged = new Map<string, ToolDefinition>(this.definitions);
+    if (scope !== undefined) {
+      for (const provider of [...this.dynamicProviders]) {
+        try {
+          for (const def of provider(scope)) {
+            if (!merged.has(def.name)) {
+              merged.set(def.name, def);
+            }
+          }
+        } catch (error) {
+          this.ctx.logger.warn("dynamic tool provider failed during list", { error });
+        }
+      }
+    }
+    return [...merged.values()];
   }
 
   /** Validates and canonicalizes a path relative to `baseDir` via `realpath.native` and Windows safety rules. */
@@ -120,9 +184,9 @@ export class ToolService extends Service {
     return classifyProtectedPath(lexicalPath, realPath, options);
   }
 
-  /** Returns model-facing tool declarations sorted deterministically by name (protects Prompt Cache stability). */
-  listModelDefinitions(overrides?: ReadonlyMap<string, string>): ModelToolDefinition[] {
-    return [...this.definitions.values()]
+  /** Returns model-facing tool declarations for `scope` sorted deterministically by name (protects Prompt Cache stability). */
+  resolveModelDefinitions(scope?: ToolScopeContext, overrides?: ReadonlyMap<string, string>): ModelToolDefinition[] {
+    return this.listForSession(scope)
       .sort((a, b) => a.name.localeCompare(b.name))
       .map((tool) => ({
         name: tool.name,
@@ -131,9 +195,20 @@ export class ToolService extends Service {
       }));
   }
 
-  /** Executes a single named tool through all registered guards and the output truncation/offload pipeline. */
+  /** Returns model-facing static tool declarations sorted deterministically by name (protects Prompt Cache stability). */
+  listModelDefinitions(overrides?: ReadonlyMap<string, string>): ModelToolDefinition[] {
+    return this.resolveModelDefinitions(undefined, overrides);
+  }
+
+  /** Executes a single named tool through pre-guard hooks, permission guards, pre/post hooks, and output budgeting. */
   async execute(name: string, args: JsonObject, execCtx: ToolExecutionContext): Promise<ToolResult> {
-    const tool = this.definitions.get(name);
+    const scope: ToolScopeContext = {
+      sessionId: execCtx.sessionId,
+      projectId: execCtx.projectId ?? null,
+      cwd: execCtx.cwd,
+      ...(execCtx.delegationDepth === undefined ? {} : { delegationDepth: execCtx.delegationDepth }),
+    };
+    const tool = this.getForSession(name, scope);
     if (tool === undefined) {
       return {
         content: [{ type: "text", text: `Unknown tool "${name}".` }],
@@ -150,12 +225,17 @@ export class ToolService extends Service {
       };
     }
 
+    const describe = (currentArgs: JsonObject): ToolTargetDescriptor =>
+      tool.describeTarget?.(currentArgs, execCtx.cwd) ?? {
+        kind: tool.category === "execute" ? "shell_command" : tool.category === "write" ? "write_file" : "meta",
+        summary: `${tool.name}(${JSON.stringify(currentArgs).slice(0, 120)})`,
+      };
+
+    let effectiveArgs = args;
+    let argsRewritten = false;
     let target: ToolTargetDescriptor;
     try {
-      target = tool.describeTarget?.(args, execCtx.cwd) ?? {
-        kind: tool.category === "execute" ? "shell_command" : tool.category === "write" ? "write_file" : "meta",
-        summary: `${tool.name}(${JSON.stringify(args).slice(0, 120)})`,
-      };
+      target = describe(effectiveArgs);
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       return {
@@ -165,10 +245,91 @@ export class ToolService extends Service {
       };
     }
 
+    const cancelledResult = (): ToolResult => ({
+      content: [{ type: "text", text: "Tool execution was cancelled before starting." }],
+      isError: true,
+      outcome: "interrupted",
+      ...(hookContext.length > 0 ? { hookContext } : {}),
+    });
+
+    const hookContext: ToolHookContextEntry[] = [];
+    let forcedAsk = false;
+    let forcedAskReason: string | undefined;
+
+    for (const preGuard of [...this.preGuardHooks]) {
+      if (execCtx.signal.aborted) return cancelledResult();
+      let verdict: Awaited<ReturnType<ToolPreGuardHook>>;
+      try {
+        verdict = await preGuard({ tool, args: effectiveArgs, target, ctx: execCtx });
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        return {
+          content: [{ type: "text", text: `Pre-tool hook failed closed: ${msg}` }],
+          isError: true,
+          outcome: "denied",
+          ...(hookContext.length > 0 ? { hookContext } : {}),
+        };
+      }
+      if (execCtx.signal.aborted) return cancelledResult();
+      if (verdict === undefined) continue;
+      if (verdict.additionalContext !== undefined && verdict.additionalContext.trim() !== "") {
+        hookContext.push({ source: verdict.source ?? "hook:PreToolUse", text: verdict.additionalContext });
+      }
+      if (verdict.decision === "deny") {
+        return {
+          content: [{ type: "text", text: verdict.reason }],
+          isError: true,
+          outcome: verdict.outcome ?? "denied",
+          ...(hookContext.length > 0 ? { hookContext } : {}),
+        };
+      }
+      if (verdict.updatedArgs !== undefined) {
+        if (
+          typeof verdict.updatedArgs !== "object" ||
+          verdict.updatedArgs === null ||
+          Array.isArray(verdict.updatedArgs)
+        ) {
+          return {
+            content: [{ type: "text", text: "Pre-tool hook returned invalid updatedArgs (must be a JSON object)." }],
+            isError: true,
+            outcome: "denied",
+            ...(hookContext.length > 0 ? { hookContext } : {}),
+          };
+        }
+        effectiveArgs = verdict.updatedArgs;
+        argsRewritten = true;
+        try {
+          target = describe(effectiveArgs);
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : String(error);
+          return {
+            content: [{ type: "text", text: `Re-inspecting hook-updated tool arguments failed closed: ${msg}` }],
+            isError: true,
+            outcome: "denied",
+            ...(hookContext.length > 0 ? { hookContext } : {}),
+          };
+        }
+      }
+      if (verdict.decision === "ask") {
+        forcedAsk = true;
+        if (verdict.reason !== undefined && verdict.reason.trim() !== "") {
+          forcedAskReason = verdict.reason;
+        }
+      }
+      if (forcedAsk) {
+        target = {
+          ...target,
+          forceAsk: true,
+          ...(forcedAskReason === undefined ? {} : { forceAskReason: forcedAskReason }),
+        };
+      }
+    }
+
     for (const guard of [...this.guards]) {
+      if (execCtx.signal.aborted) return cancelledResult();
       let verdict: Awaited<ReturnType<ToolGuard>>;
       try {
-        verdict = await guard({ tool, args, target, ctx: execCtx });
+        verdict = await guard({ tool, args: effectiveArgs, target, ctx: execCtx });
       } catch (error) {
         // Fail closed when any permission guard throws unexpectedly.
         const msg = error instanceof Error ? error.message : String(error);
@@ -176,56 +337,77 @@ export class ToolService extends Service {
           content: [{ type: "text", text: `Permission check failed closed: ${msg}` }],
           isError: true,
           outcome: "denied",
+          ...(hookContext.length > 0 ? { hookContext } : {}),
         };
       }
+      if (execCtx.signal.aborted) return cancelledResult();
       if (verdict.decision === "deny") {
         return {
           content: [{ type: "text", text: verdict.reason }],
           isError: true,
           outcome: verdict.outcome ?? "denied",
+          ...(hookContext.length > 0 ? { hookContext } : {}),
         };
       }
     }
 
     for (const hook of [...this.preHooks]) {
+      if (execCtx.signal.aborted) return cancelledResult();
       try {
-        await hook({ tool, args, target, ctx: execCtx });
+        await hook({ tool, args: effectiveArgs, target, ctx: execCtx });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         return {
           content: [{ type: "text", text: `Pre-execute hook failed before running "${name}": ${message}` }],
           isError: true,
           outcome: "error",
+          ...(hookContext.length > 0 ? { hookContext } : {}),
         };
       }
+      if (execCtx.signal.aborted) return cancelledResult();
     }
+
+    if (execCtx.signal.aborted) return cancelledResult();
 
     let rawResult: ToolResult;
     try {
-      rawResult = await tool.execute(args, execCtx);
+      rawResult = await tool.execute(effectiveArgs, execCtx);
     } catch (error) {
       if (execCtx.signal.aborted) {
-        return {
+        rawResult = {
           content: [{ type: "text", text: "Tool execution was stopped." }],
           isError: true,
           outcome: "interrupted",
         };
+      } else {
+        const message = error instanceof Error ? error.message : String(error);
+        rawResult = {
+          content: [{ type: "text", text: `Tool "${name}" failed: ${message}` }],
+          isError: true,
+          outcome: "error",
+        };
       }
-      const message = error instanceof Error ? error.message : String(error);
-      return {
-        content: [{ type: "text", text: `Tool "${name}" failed: ${message}` }],
-        isError: true,
-        outcome: "error",
-      };
     }
 
     for (const hook of [...this.postHooks]) {
       try {
-        const updated = await hook({ tool, args, target, ctx: execCtx, result: rawResult });
+        const updated = await hook({ tool, args: effectiveArgs, target, ctx: execCtx, result: rawResult });
         if (updated !== undefined) rawResult = updated;
       } catch (error) {
         this.ctx.logger.warn("tool post-execute hook failed", { tool: name, error });
       }
+    }
+
+    if (argsRewritten) {
+      rawResult = {
+        ...rawResult,
+        details: { ...(rawResult.details ?? {}), hookUpdatedArgs: effectiveArgs },
+      };
+    }
+
+    if (hookContext.length > 0) {
+      const merged = [...hookContext, ...(rawResult.hookContext ?? [])];
+      rawResult = { ...rawResult, hookContext: merged };
     }
 
     return applyOutputBudget(rawResult, {

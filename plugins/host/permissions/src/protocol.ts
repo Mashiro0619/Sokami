@@ -31,7 +31,9 @@ export type UserAuthorizationLevel = "unknown" | "low" | "medium" | "high";
 export type PermissionRulePattern =
   | { kind: "command_prefix"; tokens: string[] }
   | { kind: "path_prefix"; path: string; access: "read" | "write" | "any" }
-  | { kind: "tool"; toolName: string };
+  | { kind: "tool"; toolName: string }
+  | { kind: "domain"; domain: string }
+  | { kind: "mcp_server"; server: string; tool?: string };
 
 export interface PermissionRule {
   id: PermissionRuleId;
@@ -63,6 +65,8 @@ export interface PendingApproval {
   summary: string;
   command?: string;
   paths?: string[];
+  domain?: string;
+  mcpServer?: string;
   riskLevel: RiskLevel;
   dangerousReason?: string;
   reason: string;

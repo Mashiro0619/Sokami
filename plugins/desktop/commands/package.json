@@ -13,6 +13,7 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@sokami/desktop-i18n": "workspace:*"
+    "@sokami/desktop-i18n": "workspace:*",
+    "@sokami/desktop-settings": "workspace:*"
   }
 }

@@ -36,6 +36,8 @@ export interface SessionViewState {
   readonly superseded: readonly TurnId[];
   /** The error details the user opened or closed; without an entry the default of the error applies. */
   readonly details: Readonly<Partial<Record<ItemId, boolean>>>;
+  /** Fold state remembered per trace segment / inner tool group key so session switches & settling keep user choices. */
+  readonly traceOpen: Readonly<Record<string, boolean>>;
   readonly retry: RetryState | null;
   readonly fork: ForkState | null;
 }
@@ -54,6 +56,7 @@ export const EMPTY_SESSION: SessionViewState = {
   userMessages: [],
   superseded: [],
   details: {},
+  traceOpen: {},
   retry: null,
   fork: null,
 };
@@ -127,6 +130,12 @@ export function createConversationViewStore() {
       setDetailsOpen: (state, sessionId: SessionId, itemId: ItemId, open: boolean) =>
         withSession(state, sessionId, (session) =>
           session.details[itemId] === open ? session : { ...session, details: { ...session.details, [itemId]: open } },
+        ),
+      setTraceOpen: (state, sessionId: SessionId, traceKey: string, open: boolean) =>
+        withSession(state, sessionId, (session) =>
+          session.traceOpen[traceKey] === open
+            ? session
+            : { ...session, traceOpen: { ...session.traceOpen, [traceKey]: open } },
         ),
       setRetry: (state, sessionId: SessionId, retry: RetryState | null) =>
         withSession(state, sessionId, (session) => (sameRetry(session.retry, retry) ? session : { ...session, retry })),

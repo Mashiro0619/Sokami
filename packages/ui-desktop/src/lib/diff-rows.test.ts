@@ -5,6 +5,7 @@ import { test } from "node:test";
 import {
   buildSplitRows,
   buildUnifiedRows,
+  computeDiffGutterLayout,
   type DiffViewHunk,
   detectDiffLanguage,
   formatHunkHeader,
@@ -63,4 +64,69 @@ test("buildSplitRows pairs deletions and additions side-by-side with null paddin
       right: { kind: "context", line: 4, content: "c" },
     },
   ]);
+});
+
+test("computeDiffGutterLayout hides empty side on added/deleted files and adapts width to line digits", () => {
+  const added = computeDiffGutterLayout([
+    {
+      oldStart: 1,
+      oldLines: 0,
+      newStart: 1,
+      newLines: 14,
+      lines: Array.from({ length: 14 }, (_, i) => `+line ${i + 1}`),
+    },
+  ]);
+  assert.equal(added.showOldLine, false);
+  assert.equal(added.showNewLine, true);
+  assert.equal(added.newColumnWidth, 28);
+
+  const deleted = computeDiffGutterLayout([
+    {
+      oldStart: 1,
+      oldLines: 120,
+      newStart: 1,
+      newLines: 0,
+      lines: Array.from({ length: 120 }, (_, i) => `-old ${i + 1}`),
+    },
+  ]);
+  assert.equal(deleted.showOldLine, true);
+  assert.equal(deleted.showNewLine, false);
+  assert.equal(deleted.oldColumnWidth, 35);
+
+  const modified = computeDiffGutterLayout([
+    {
+      oldStart: 998,
+      oldLines: 3,
+      newStart: 999,
+      newLines: 4,
+      lines: [" ctx", "-del", "+add1", "+add2", " tail"],
+    },
+  ]);
+  assert.equal(modified.showOldLine, true);
+  assert.equal(modified.showNewLine, true);
+  assert.equal(modified.oldColumnWidth, 42);
+  assert.equal(modified.newColumnWidth, 42);
+
+  // Empty hunks fall back to showing a single compact new-line column.
+  const empty = computeDiffGutterLayout([]);
+  assert.equal(empty.showOldLine, false);
+  assert.equal(empty.showNewLine, true);
+  assert.equal(empty.newColumnWidth, 28);
+
+  // Hunk containing only a no-newline marker falls back cleanly.
+  const markerOnly = computeDiffGutterLayout([
+    { oldStart: 1, oldLines: 0, newStart: 1, newLines: 0, lines: ["\\ No newline at end of file"] },
+  ]);
+  assert.equal(markerOnly.showOldLine, false);
+  assert.equal(markerOnly.showNewLine, true);
+
+  // Multi-hunk file with differing old vs new max digit counts sizes each side independently.
+  const multi = computeDiffGutterLayout([
+    { oldStart: 5, oldLines: 1, newStart: 5, newLines: 0, lines: ["-removed"] },
+    { oldStart: 90, oldLines: 0, newStart: 1200, newLines: 2, lines: ["+a", "+b"] },
+  ]);
+  assert.equal(multi.showOldLine, true);
+  assert.equal(multi.showNewLine, true);
+  assert.equal(multi.oldColumnWidth, 28);
+  assert.equal(multi.newColumnWidth, 42);
 });

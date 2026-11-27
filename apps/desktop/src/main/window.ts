@@ -6,7 +6,7 @@ import type { MainLog } from "./log.ts";
 import { MIN_HEIGHT, MIN_WIDTH, type Rect, type WindowState, writeWindowState } from "./window-state.ts";
 
 /** Height of the title bar in pixels; the desktop plugin `shell` draws its bar at the same height. */
-export const TITLE_BAR_HEIGHT = 40;
+export const TITLE_BAR_HEIGHT = 32;
 
 /** How long the window must stay still before its bounds are written to disk. */
 export const WINDOW_STATE_SAVE_DELAY_MS = 500;

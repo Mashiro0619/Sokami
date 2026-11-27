@@ -38,7 +38,6 @@ export function planFork(events: readonly SessionEvent[], turnId: TurnId, cut: F
   const own = started.get(turnId);
   if (own === undefined) return "not_found";
   if (cut === "after") return completedSeq === undefined ? "not_ended" : { throughSeq: completedSeq };
-  if (firstUserMsg === undefined) throw new Error(`Turn ${turnId}: no user message`);
   let first: EventOf<"turn.started"> = own;
   while (first.body.retryOf !== undefined) {
     const earlier = started.get(first.body.retryOf);
@@ -47,6 +46,9 @@ export function planFork(events: readonly SessionEvent[], turnId: TurnId, cut: F
   }
   if (maxCompactedFirstKeptSeq > 0 && first.seq < maxCompactedFirstKeptSeq) {
     return "not_forkable";
+  }
+  if (firstUserMsg === undefined) {
+    return { throughSeq: first.seq - 1 };
   }
   const attachments = firstUserMsg.body.attachments;
   return {

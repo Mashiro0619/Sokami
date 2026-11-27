@@ -1,8 +1,9 @@
 // The main area: the new-session view or a session (title bar, transcript and its states), and the input area below.
 
 import type { SessionId } from "@sokami/contracts";
-import type { SessionView as SessionContent } from "@sokami/desktop-sessions";
+import type { PaneId, PaneState, SessionView as SessionContent } from "@sokami/desktop-sessions";
 import { Alert, AlertDescription } from "@sokami/ui-desktop/components/alert";
+import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from "@sokami/ui-desktop/components/empty";
 import { MessageScroller, MessageScrollerProvider } from "@sokami/ui-desktop/components/message-scroller";
@@ -10,7 +11,7 @@ import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Details } from "@sokami/ui-desktop/composed/details";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { cn } from "@sokami/ui-desktop/lib/utils";
-import { CircleAlert } from "lucide-react";
+import { CircleAlert, X } from "lucide-react";
 import { useState } from "react";
 import type { MainProps } from "../entries.ts";
 import { loadFailure } from "../errors.ts";
@@ -19,6 +20,7 @@ import { projectLocation } from "../project-location.ts";
 import { EMPTY_SESSION } from "../view-store.ts";
 import { NewSessionContextBar, NewSessionView } from "./new-session-view.tsx";
 import { SessionHeader } from "./session-header.tsx";
+import { SessionOverview } from "./session-overview.tsx";
 import { SCROLL_EDGE_THRESHOLD, Transcript } from "./transcript.tsx";
 
 /** The content column: at most 760px wide with 24px on either side. */
@@ -30,15 +32,18 @@ interface SessionViewProps {
   content: Extract<MainView, { kind: "session" }>["content"];
   /** The content of this session; `null` while there is none yet. */
   view: SessionContent | null;
+  /** Whether this pane owns the top-right workbench action bar (`workbench.main.actions`). */
+  showMainActions: boolean;
 }
 
 /** One session. Mounted per session: what it remembers about scrolling and renaming goes with it. */
-function SessionView({ main, sessionId, content, view }: SessionViewProps) {
+function SessionView({ main, sessionId, content, view, showMainActions }: SessionViewProps) {
   const { t, actions } = main;
   const session = main.useSessions((sessions) => sessions.find((entry) => entry.id === sessionId));
   const projects = main.useProjects();
   const connected = main.useConnection((connection) => connection.state === "connected");
   const showTraceIcons = main.useShowTraceIcons() ?? false;
+  const thinkingDisplay = main.useThinkingDisplay() ?? "preview";
   const canDelete = main.useDeleteCommand((command) => command.registered);
   const canOpenNew = main.useNewCommand((command) => command.registered);
   const retry = main.useStore((state) => state.sessions[sessionId]?.retry ?? null);
@@ -56,6 +61,7 @@ function SessionView({ main, sessionId, content, view }: SessionViewProps) {
           title: source === undefined ? null : source.title === "" ? t("conversation.header.untitled") : source.title,
         };
   const supersededOpen = main.useStore((state) => state.sessions[sessionId]?.superseded ?? EMPTY_SESSION.superseded);
+  const traceOpen = main.useStore((state) => state.sessions[sessionId]?.traceOpen ?? EMPTY_SESSION.traceOpen);
   // Where the session was left, as it was when this view was mounted: later changes are this view's own.
   const stored = main.useStore((state) => state.sessions[sessionId]?.scroll ?? null);
   const [savedScroll] = useState(stored);
@@ -76,6 +82,7 @@ function SessionView({ main, sessionId, content, view }: SessionViewProps) {
           location={location}
           connected={connected}
           canDelete={canDelete}
+          actions={showMainActions ? main.renderSlot("workbench.main.actions", {}) : undefined}
           t={t}
           onSubmitRename={(title) => main.onSubmitRename(sessionId, title)}
           onDelete={() => main.onDelete(sessionId)}
@@ -89,6 +96,8 @@ function SessionView({ main, sessionId, content, view }: SessionViewProps) {
               {...(view.markers === undefined ? {} : { markers: view.markers })}
               connected={connected}
               showTraceIcons={showTraceIcons}
+              thinkingDisplay={thinkingDisplay}
+              traceOpen={traceOpen}
               retry={retry}
               fork={fork}
               origin={origin}
@@ -111,6 +120,7 @@ function SessionView({ main, sessionId, content, view }: SessionViewProps) {
               onCopy={main.onCopy}
               onRetry={(turnId) => main.onRetry(sessionId, turnId)}
               onFork={(turnId) => main.onFork(sessionId, turnId)}
+              onTraceOpenChange={(traceKey, open) => actions.setTraceOpen(sessionId, traceKey, open)}
               onOpenOrigin={() => {
                 if (forkedFrom !== null) main.onOpenSession(forkedFrom.sessionId);
               }}
@@ -145,7 +155,12 @@ function SessionView({ main, sessionId, content, view }: SessionViewProps) {
                 <CircleAlert aria-hidden="true" />
                 <AlertDescription className="flex flex-col items-start gap-2">
                   <span>{t("conversation.transcript.loadFailed")}</span>
-                  <Button variant="outline" size="sm" disabled={!connected} onClick={main.onResubscribe}>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={!connected}
+                    onClick={() => main.onResubscribe(sessionId)}
+                  >
                     {t("conversation.transcript.retryLoad")}
                   </Button>
                   <Details className="w-full" text={failure.details} />
@@ -199,37 +214,145 @@ function NewSessionHeader({ main, view }: { main: MainProps; view: Extract<MainV
   );
 }
 
-/**
- * Follows the current place of `ctx.sessions`. The input area keeps its position in the tree between the
- * new-session view and the session view: sending the first message does not remount it.
- */
-export function MainArea(props: MainProps) {
-  const state = props.useCurrent();
-  const view = mainView(state);
+function ConversationPane({
+  props,
+  paneId,
+  pane,
+  splitMode,
+  active,
+}: {
+  props: MainProps;
+  paneId: PaneId;
+  pane: PaneState;
+  splitMode: boolean;
+  active: boolean;
+}) {
+  const view = mainView({ current: pane.target, view: pane.view });
   const layout = composerLayout(view);
-  // Before the last opened session is restored there is no place, and nothing to draw.
-  if (view.kind === "none" || state.current === null) return null;
+  if (view.kind === "none" || pane.target === null) return null;
 
   const header = view.kind === "new" ? <NewSessionHeader main={props} view={view} /> : undefined;
 
   return (
-    <div className="flex size-full min-h-0 min-w-0 flex-col overflow-hidden">
+    <div
+      onMouseDownCapture={(event) => {
+        if (!splitMode || active) return;
+        if (event.target instanceof Element && event.target.closest('[data-slot="main-actions"]') !== null) return;
+        props.onFocusPane(paneId);
+      }}
+      onFocusCapture={(event) => {
+        if (!splitMode || active) return;
+        if (event.target instanceof Element && event.target.closest('[data-slot="main-actions"]') !== null) return;
+        props.onFocusPane(paneId);
+      }}
+      className={cn(
+        "flex size-full min-h-0 min-w-0 flex-col overflow-hidden",
+        splitMode && (active ? "border-t-2 border-t-primary" : "border-t-2 border-t-transparent opacity-95"),
+      )}
+    >
+      {splitMode ? (
+        <div className="flex h-7 shrink-0 items-center justify-between border-b border-border bg-muted/25 px-3 text-[11px] text-muted-foreground">
+          <button
+            type="button"
+            className="flex flex-1 items-center gap-1.5 text-left hover:text-foreground"
+            onClick={() => props.onFocusPane(paneId)}
+          >
+            <span>
+              {paneId === "primary" ? props.t("conversation.split.primary") : props.t("conversation.split.secondary")}
+            </span>
+            {active ? (
+              <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
+                {props.t("conversation.split.active")}
+              </Badge>
+            ) : null}
+          </button>
+          {paneId === "secondary" ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label={props.t("conversation.split.close")}
+              title={props.t("conversation.split.close")}
+              onClick={(e) => {
+                e.stopPropagation();
+                props.onCloseSplit();
+              }}
+            >
+              <X className="size-3.5" />
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+
       {view.kind === "session" ? (
         <SessionView
           key={view.sessionId}
           main={props}
           sessionId={view.sessionId}
           content={view.content}
-          view={state.view?.sessionId === view.sessionId ? state.view : null}
+          view={pane.view?.sessionId === view.sessionId ? pane.view : null}
+          showMainActions={!splitMode || paneId === "secondary"}
         />
       ) : (
-        <NewSession main={props} view={view} />
+        <>
+          {!splitMode || paneId === "secondary" ? (
+            <header className="flex h-11 shrink-0 items-center justify-end px-4 text-muted-foreground">
+              <div data-slot="main-actions" className="flex h-full shrink-0 items-center gap-1">
+                {props.renderSlot("workbench.main.actions", {})}
+              </div>
+            </header>
+          ) : null}
+          <NewSession main={props} view={view} />
+        </>
       )}
       {layout === null ? null : (
         <div key="composer" className={cn(COLUMN, "shrink-0", layout === "hero" ? "pb-5" : "pb-4")}>
-          {props.renderSlot("conversation.composer", { target: state.current, layout, header })}
+          {props.renderSlot("conversation.composer", { target: pane.target, layout, header, active })}
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * Follows `ctx.sessions`: renders Multi-Session Overview when active, Dual-Pane Split View when a secondary
+ * pane is open, or a single conversation pane keeping composer mounted across new -> session transitions.
+ */
+export function MainArea(props: MainProps) {
+  const viewMode = props.useViewMode();
+  const panes = props.usePanes();
+
+  if (viewMode === "overview") {
+    return <SessionOverview main={props} />;
+  }
+
+  const splitMode = panes.secondary !== null;
+
+  return (
+    <div
+      className={cn(
+        "grid size-full min-h-0 min-w-0 overflow-hidden",
+        splitMode ? "grid-cols-1 divide-border md:grid-cols-2 md:divide-x" : "grid-cols-1",
+      )}
+    >
+      <ConversationPane
+        key="primary"
+        props={props}
+        paneId="primary"
+        pane={panes.primary}
+        splitMode={splitMode}
+        active={!splitMode || panes.activePane === "primary"}
+      />
+      {panes.secondary !== null ? (
+        <ConversationPane
+          key="secondary"
+          props={props}
+          paneId="secondary"
+          pane={panes.secondary}
+          splitMode
+          active={panes.activePane === "secondary"}
+        />
+      ) : null}
     </div>
   );
 }

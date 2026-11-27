@@ -5,6 +5,7 @@ import { type DiffColorTheme, type HighlightedSpan, highlightDiffLines } from "@
 import {
   buildSplitRows,
   buildUnifiedRows,
+  computeDiffGutterLayout,
   type DiffRowKind,
   type DiffViewHunk,
   detectDiffLanguage,
@@ -151,6 +152,33 @@ export function DiffView({
     [hunks],
   );
 
+  const gutter = useMemo(() => computeDiffGutterLayout(hunks), [hunks]);
+  const unifiedColCount = (gutter.showOldLine ? 1 : 0) + (gutter.showNewLine ? 1 : 0) + 2;
+  const oldColStyle = useMemo(
+    () => ({
+      width: `${gutter.oldColumnWidth}px`,
+      minWidth: `${gutter.oldColumnWidth}px`,
+      maxWidth: `${gutter.oldColumnWidth}px`,
+    }),
+    [gutter.oldColumnWidth],
+  );
+  const newColStyle = useMemo(
+    () => ({
+      width: `${gutter.newColumnWidth}px`,
+      minWidth: `${gutter.newColumnWidth}px`,
+      maxWidth: `${gutter.newColumnWidth}px`,
+    }),
+    [gutter.newColumnWidth],
+  );
+  const signColStyle = useMemo(
+    () => ({
+      width: `${gutter.signColumnWidth}px`,
+      minWidth: `${gutter.signColumnWidth}px`,
+      maxWidth: `${gutter.signColumnWidth}px`,
+    }),
+    [gutter.signColumnWidth],
+  );
+
   // Lookup map `${side}:${line}` -> line content so Shift+Click range selections carry exact source snippets.
   const lineLookup = useMemo(() => {
     const map = new Map<string, string>();
@@ -242,16 +270,19 @@ export function DiffView({
       data-view-mode={viewMode}
       dir="ltr"
       className={cn(
-        "min-w-0 overflow-auto rounded-lg border border-border bg-background font-mono text-[12.5px] leading-[1.55]",
+        "@container min-w-0 overflow-auto rounded-lg border border-border bg-background font-mono text-[12.5px] leading-[1.55]",
         className,
       )}
     >
       {viewMode === "unified" ? (
-        <table className={cn("w-full border-collapse", wrap ? "table-fixed" : "min-w-max")}>
+        <table
+          data-gutter-cols={gutter.showOldLine && gutter.showNewLine ? "dual" : "single"}
+          className={cn("w-full border-collapse", wrap && "table-fixed")}
+        >
           <colgroup>
-            <col className="w-11" />
-            <col className="w-11" />
-            <col className="w-7" />
+            {gutter.showOldLine ? <col style={{ width: `${gutter.oldColumnWidth}px` }} /> : null}
+            {gutter.showNewLine ? <col style={{ width: `${gutter.newColumnWidth}px` }} /> : null}
+            <col style={{ width: `${gutter.signColumnWidth}px` }} />
             <col />
           </colgroup>
           <tbody>
@@ -260,9 +291,9 @@ export function DiffView({
                 key={`${group.hunk.oldStart}:${group.hunk.oldLines}:${group.hunk.newStart}:${group.hunk.newLines}`}
               >
                 <tr className="border-y border-border/70 bg-diff-hunk first:border-t-0">
-                  <td colSpan={4} className="px-3 py-1 text-[11.5px] text-muted-foreground select-none">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="truncate font-mono">{group.header}</span>
+                  <td colSpan={unifiedColCount} className="p-0 text-[11.5px] text-muted-foreground select-none">
+                    <div className="sticky left-0 flex w-[100cqi] max-w-full items-center justify-between gap-2 px-3 py-1">
+                      <span className="min-w-0 truncate font-mono">{group.header}</span>
                       {renderHunkHeaderActions !== undefined ? (
                         <div className="flex shrink-0 items-center gap-1">
                           {renderHunkHeaderActions(hunkIndex, group.hunk)}
@@ -283,6 +314,12 @@ export function DiffView({
                   const after = target !== null ? renderAfterLine?.(target) : null;
                   const sign = row.kind === "add" ? "+" : row.kind === "del" ? "−" : " ";
                   const rowKey = `${row.kind}:${row.oldLine ?? "x"}:${row.newLine ?? "x"}`;
+                  const oldIsInteractiveButton =
+                    onSelectRange !== undefined &&
+                    target !== null &&
+                    row.oldLine !== null &&
+                    (row.kind === "del" || !gutter.showNewLine);
+                  const newIsInteractiveButton = onSelectRange !== undefined && target !== null && row.newLine !== null;
 
                   return (
                     <Fragment key={rowKey}>
@@ -291,45 +328,62 @@ export function DiffView({
                         data-selected={selected || undefined}
                         className={cn("group/diff-row", rowBgClass(row.kind, selected))}
                       >
+                        {gutter.showOldLine ? (
+                          <td
+                            style={oldColStyle}
+                            className={cn(
+                              "whitespace-nowrap p-0 text-right text-[11px] tabular-nums select-none align-top",
+                              !gutter.showNewLine && "border-r border-border/50",
+                              gutterBgClass(row.kind, selected),
+                            )}
+                          >
+                            {oldIsInteractiveButton ? (
+                              <button
+                                type="button"
+                                className="block w-full cursor-pointer px-1.5 text-right outline-none focus-visible:underline"
+                                onClick={(event) => handleLineClick(event, target)}
+                              >
+                                {row.oldLine}
+                              </button>
+                            ) : onSelectRange !== undefined && target !== null && row.oldLine !== null ? (
+                              // biome-ignore lint/a11y/useKeyWithClickEvents: paired new-line cell provides the single keyboard focus stop per context row.
+                              // biome-ignore lint/a11y/noStaticElementInteractions: pointer convenience mirrored by the focusable new-line button.
+                              <span
+                                className="block cursor-pointer px-1.5"
+                                onClick={(event) => handleLineClick(event, target)}
+                              >
+                                {row.oldLine}
+                              </span>
+                            ) : (
+                              <span className="block px-1.5">{row.oldLine ?? ""}</span>
+                            )}
+                          </td>
+                        ) : null}
+                        {gutter.showNewLine ? (
+                          <td
+                            style={newColStyle}
+                            className={cn(
+                              "whitespace-nowrap border-r border-border/50 p-0 text-right text-[11px] tabular-nums select-none align-top",
+                              gutterBgClass(row.kind, selected),
+                            )}
+                          >
+                            {newIsInteractiveButton ? (
+                              <button
+                                type="button"
+                                className="block w-full cursor-pointer px-1.5 text-right outline-none focus-visible:underline"
+                                onClick={(event) => handleLineClick(event, target)}
+                              >
+                                {row.newLine}
+                              </button>
+                            ) : (
+                              <span className="block px-1.5">{row.newLine ?? ""}</span>
+                            )}
+                          </td>
+                        ) : null}
                         <td
+                          style={signColStyle}
                           className={cn(
-                            "p-0 text-right text-[11px] tabular-nums select-none align-top",
-                            gutterBgClass(row.kind, selected),
-                          )}
-                        >
-                          {onSelectRange !== undefined && target !== null ? (
-                            <button
-                              type="button"
-                              className="block w-full cursor-pointer px-1.5 text-right outline-none focus-visible:underline"
-                              onClick={(event) => handleLineClick(event, target)}
-                            >
-                              {row.oldLine ?? "\u00a0"}
-                            </button>
-                          ) : (
-                            <span className="block px-1.5">{row.oldLine ?? ""}</span>
-                          )}
-                        </td>
-                        <td
-                          className={cn(
-                            "border-r border-border/50 p-0 text-right text-[11px] tabular-nums select-none align-top",
-                            gutterBgClass(row.kind, selected),
-                          )}
-                        >
-                          {onSelectRange !== undefined && target !== null ? (
-                            <button
-                              type="button"
-                              className="block w-full cursor-pointer px-1.5 text-right outline-none focus-visible:underline"
-                              onClick={(event) => handleLineClick(event, target)}
-                            >
-                              {row.newLine ?? "\u00a0"}
-                            </button>
-                          ) : (
-                            <span className="block px-1.5">{row.newLine ?? ""}</span>
-                          )}
-                        </td>
-                        <td
-                          className={cn(
-                            "relative px-1 text-center select-none align-top",
+                            "relative whitespace-nowrap px-0.5 text-center select-none align-top",
                             row.kind === "add"
                               ? "text-success"
                               : row.kind === "del"
@@ -344,7 +398,7 @@ export function DiffView({
                               size="icon-xs"
                               aria-label={addCommentLabel ?? "+"}
                               title={addCommentLabel}
-                              className="absolute top-0.5 left-1 size-4.5 rounded-sm p-0 opacity-0 shadow-xs transition-opacity group-hover/diff-row:opacity-100 focus-visible:opacity-100"
+                              className="absolute top-px left-1/2 size-4 -translate-x-1/2 rounded-sm p-0 opacity-0 shadow-xs transition-opacity group-hover/diff-row:opacity-100 focus-visible:opacity-100"
                               onClick={(event) => {
                                 event.stopPropagation();
                                 triggerComment(target);
@@ -355,14 +409,14 @@ export function DiffView({
                           ) : null}
                           <span>{sign}</span>
                         </td>
-                        <td className={cn("pr-3 pl-1 align-top select-text", codeCellClass)}>
+                        <td className={cn(!wrap && "w-full", "pr-3 pl-1 align-top select-text", codeCellClass)}>
                           {renderCodeLine(row.content, tokens)}
                         </td>
                       </tr>
                       {after !== null && after !== undefined ? (
                         <tr className="border-y border-border/70 bg-muted/30">
-                          <td colSpan={4} className="p-0">
-                            <div className="sticky left-0 max-w-full">{after}</div>
+                          <td colSpan={unifiedColCount} className="p-0">
+                            <div className="sticky left-0 w-[100cqi] max-w-full">{after}</div>
                           </td>
                         </tr>
                       ) : null}
@@ -376,12 +430,12 @@ export function DiffView({
       ) : (
         <table className={cn("w-full border-collapse table-fixed", !wrap && "min-w-[600px]")}>
           <colgroup>
-            <col className="w-10" />
-            <col className="w-5" />
-            <col className="w-[calc(50%-60px)]" />
-            <col className="w-10" />
-            <col className="w-5" />
-            <col className="w-[calc(50%-60px)]" />
+            <col style={{ width: `${gutter.oldColumnWidth}px` }} />
+            <col style={{ width: `${gutter.splitSignColumnWidth}px` }} />
+            <col style={{ width: `calc(50% - ${gutter.oldColumnWidth + gutter.splitSignColumnWidth}px)` }} />
+            <col style={{ width: `${gutter.newColumnWidth}px` }} />
+            <col style={{ width: `${gutter.splitSignColumnWidth}px` }} />
+            <col style={{ width: `calc(50% - ${gutter.newColumnWidth + gutter.splitSignColumnWidth}px)` }} />
           </colgroup>
           <tbody>
             {prepared.map((group, hunkIndex) => (
@@ -389,9 +443,9 @@ export function DiffView({
                 key={`${group.hunk.oldStart}:${group.hunk.oldLines}:${group.hunk.newStart}:${group.hunk.newLines}`}
               >
                 <tr className="border-y border-border/70 bg-diff-hunk first:border-t-0">
-                  <td colSpan={6} className="px-3 py-1 text-[11.5px] text-muted-foreground select-none">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="truncate font-mono">{group.header}</span>
+                  <td colSpan={6} className="p-0 text-[11.5px] text-muted-foreground select-none">
+                    <div className="sticky left-0 flex w-[100cqi] max-w-full items-center justify-between gap-2 px-3 py-1">
+                      <span className="min-w-0 truncate font-mono">{group.header}</span>
                       {renderHunkHeaderActions !== undefined ? (
                         <div className="flex shrink-0 items-center gap-1">
                           {renderHunkHeaderActions(hunkIndex, group.hunk)}
@@ -429,7 +483,7 @@ export function DiffView({
                         {/* Left (old) pane */}
                         <td
                           className={cn(
-                            "p-0 text-right text-[11px] tabular-nums select-none align-top",
+                            "border-r border-border/50 p-0 text-right text-[11px] tabular-nums select-none align-top",
                             leftCell === null ? "bg-muted/35" : gutterBgClass(leftCell.kind, leftSelected),
                           )}
                         >
@@ -463,7 +517,7 @@ export function DiffView({
                               size="icon-xs"
                               aria-label={addCommentLabel ?? "+"}
                               title={addCommentLabel}
-                              className="absolute top-0.5 left-0.5 size-4.5 rounded-sm p-0 opacity-0 shadow-xs transition-opacity group-hover/diff-row:opacity-100 focus-visible:opacity-100"
+                              className="absolute top-px left-1/2 size-4 -translate-x-1/2 rounded-sm p-0 opacity-0 shadow-xs transition-opacity group-hover/diff-row:opacity-100 focus-visible:opacity-100"
                               onClick={(event) => {
                                 event.stopPropagation();
                                 triggerComment(leftTarget);
@@ -489,7 +543,7 @@ export function DiffView({
                         {/* Right (new) pane */}
                         <td
                           className={cn(
-                            "p-0 text-right text-[11px] tabular-nums select-none align-top",
+                            "border-r border-border/50 p-0 text-right text-[11px] tabular-nums select-none align-top",
                             rightCell === null ? "bg-muted/35" : gutterBgClass(rightCell.kind, rightSelected),
                           )}
                         >
@@ -523,7 +577,7 @@ export function DiffView({
                               size="icon-xs"
                               aria-label={addCommentLabel ?? "+"}
                               title={addCommentLabel}
-                              className="absolute top-0.5 left-0.5 size-4.5 rounded-sm p-0 opacity-0 shadow-xs transition-opacity group-hover/diff-row:opacity-100 focus-visible:opacity-100"
+                              className="absolute top-px left-1/2 size-4 -translate-x-1/2 rounded-sm p-0 opacity-0 shadow-xs transition-opacity group-hover/diff-row:opacity-100 focus-visible:opacity-100"
                               onClick={(event) => {
                                 event.stopPropagation();
                                 triggerComment(rightTarget);
@@ -550,14 +604,14 @@ export function DiffView({
                       {afterLeft !== null && afterLeft !== undefined ? (
                         <tr className="border-y border-border/70 bg-muted/30">
                           <td colSpan={6} className="p-0">
-                            <div className="sticky left-0 max-w-full">{afterLeft}</div>
+                            <div className="sticky left-0 w-[100cqi] max-w-full">{afterLeft}</div>
                           </td>
                         </tr>
                       ) : null}
                       {afterRight !== null && afterRight !== undefined ? (
                         <tr className="border-y border-border/70 bg-muted/30">
                           <td colSpan={6} className="p-0">
-                            <div className="sticky left-0 max-w-full">{afterRight}</div>
+                            <div className="sticky left-0 w-[100cqi] max-w-full">{afterRight}</div>
                           </td>
                         </tr>
                       ) : null}

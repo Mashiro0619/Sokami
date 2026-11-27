@@ -6,13 +6,14 @@ import type { ConnectionState } from "@sokami/desktop-connection";
 // Type only: brings in `conversation.composer`.
 import type {} from "@sokami/desktop-conversation";
 import type { ModelsState, ResolvedSelection } from "@sokami/desktop-models";
-import type { CurrentState, Target } from "@sokami/desktop-sessions";
+import type { CurrentState, PanesState, Target } from "@sokami/desktop-sessions";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
 import type { QueueMode, SessionLimits } from "@sokami/host-sessions/protocol";
 import type { Source } from "@sokami/store";
 import type { MentionCandidate } from "./components/mention-popover.tsx";
 import type { SendKeyMode } from "./settings.ts";
 import type { COMPOSER_CHILDREN } from "./slots.ts";
+import type { SlashCommandItem } from "./types.ts";
 import type { ComposerViewStore } from "./view-store.ts";
 
 /** The longest message, as the Host limits it; the two ends disagreeing is a type error. */
@@ -22,6 +23,7 @@ export const INPUT_MAX_LENGTH: SessionLimits["inputTextMaxLength"] = 1048576;
 export interface ComposerInjected {
   sources: {
     current: Source<CurrentState>;
+    panes: Source<PanesState>;
     connection: Source<ConnectionState>;
     models: Source<ModelsState>;
     selection: (target: Target) => Source<ResolvedSelection>;
@@ -32,13 +34,13 @@ export interface ComposerInjected {
   };
   onChange(target: Target, text: string, composing: boolean): void;
   onBlur(target: Target): void;
-  onSend(): void;
-  onEnqueue(mode?: QueueMode): void;
+  onSend(target: Target): void;
+  onEnqueue(target: Target, mode?: QueueMode): void;
   onSetQueueMode(mode: QueueMode): void;
   onUpdateQueued(sessionId: SessionId, messageId: QueuedMessageId, text: string): void;
   onRemoveQueued(sessionId: SessionId, messageId: QueuedMessageId): void;
   onPromoteQueued(sessionId: SessionId, messageId: QueuedMessageId, mode?: QueueMode): void;
-  onStop(): void;
+  onStop(target: Target): void;
   onDismissError(target: Target): void;
   onAttachFiles(target: Target, files: readonly File[]): Promise<void>;
   onPickFiles(target: Target): Promise<void>;
@@ -48,6 +50,7 @@ export interface ComposerInjected {
   onClearQuotes(target: Target): void;
   onReadResourceText(resourceId: ResourceId): Promise<string | null>;
   onQueryMentions(input: { target: Target; query: string; dirPrefix?: string }): Promise<MentionCandidate[]>;
+  onQuerySlash(input: { target: Target; query: string }): Promise<SlashCommandItem[]>;
 }
 
 export interface ComposerSettingsInjected {

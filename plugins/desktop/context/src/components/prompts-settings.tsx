@@ -4,7 +4,12 @@
 import type { ProjectId } from "@sokami/contracts";
 import type { ConnectionState } from "@sokami/desktop-connection";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
-import type { PromptLayerScope, PromptOverlayMode, PromptSlot } from "@sokami/host-prompts/protocol";
+import type {
+  PromptLayerScope,
+  PromptOverlayMode,
+  PromptSlot,
+  PromptTemplateEntry,
+} from "@sokami/host-prompts/protocol";
 import type { Source } from "@sokami/store";
 import { Button } from "@sokami/ui-desktop/components/button";
 import {
@@ -61,6 +66,35 @@ export type PromptsSettingsProps = SlotComponentProps<
 const SLOTS: readonly ("system" | "compaction" | "title")[] = ["system", "compaction", "title"];
 const NO_PRESET_SENTINEL = "__none__";
 
+function applyOverlay(base: string, entry: PromptTemplateEntry | undefined): string {
+  if (entry === undefined) return base;
+  const trimmed = entry.content.trim();
+  if (trimmed === "") return base;
+  if (entry.mode === "replace") return trimmed;
+  return base === "" ? trimmed : `${base}\n\n${trimmed}`;
+}
+
+function resolveBaseBeforeScope(
+  slot: "system" | "compaction" | "title",
+  scope: PromptLayerScope,
+  activeProjectId: ProjectId | null,
+  defaults: Readonly<Record<"system" | "compaction" | "title", string>>,
+  templates: readonly PromptTemplateEntry[],
+): string {
+  let base = defaults[slot];
+  if (scope === "global") return base;
+  const globalEntry = templates.find((entry) => entry.slot === slot && entry.scope === "global");
+  base = applyOverlay(base, globalEntry);
+  if (scope === "project") return base;
+  const projectEntry =
+    activeProjectId !== null
+      ? templates.find(
+          (entry) => entry.slot === slot && entry.scope === "project" && entry.projectId === activeProjectId,
+        )
+      : undefined;
+  return applyOverlay(base, projectEntry);
+}
+
 export function PromptsSettingsPage({
   t,
   useStore,
@@ -91,6 +125,16 @@ export function PromptsSettingsPage({
 
   const selectionKey = `${slot}:${scope}:${scope === "project" ? (activeProjectId ?? "") : scope === "preset" ? presetName.trim() : ""}`;
   const lastSelectionKeyRef = useRef<string | null>(null);
+  const autoPrefilledRef = useRef<string | null>(null);
+
+  const currentMatch = templates.find(
+    (entry) =>
+      entry.slot === slot &&
+      entry.scope === scope &&
+      (scope !== "project" || entry.projectId === activeProjectId) &&
+      (scope !== "preset" || entry.presetName === presetName.trim()),
+  );
+  const baseBeforeScope = resolveBaseBeforeScope(slot, scope, activeProjectId, defaults, templates);
 
   useEffect(() => {
     if (connected) void onReload(activeProjectId);
@@ -103,21 +147,15 @@ export function PromptsSettingsPage({
 
     if (!selectionChanged && dirty) return;
 
-    const match = templates.find(
-      (entry) =>
-        entry.slot === slot &&
-        entry.scope === scope &&
-        (scope !== "project" || entry.projectId === activeProjectId) &&
-        (scope !== "preset" || entry.presetName === presetName.trim()),
-    );
-    setContent(match?.content ?? "");
-    setMode(match?.mode ?? "append");
+    setContent(currentMatch?.content ?? "");
+    setMode(currentMatch?.mode ?? "append");
     if (selectionChanged) {
+      autoPrefilledRef.current = null;
       setDirty(false);
       setSavedHint(false);
       setErrorText(null);
     }
-  }, [selectionKey, slot, scope, presetName, activeProjectId, templates, dirty]);
+  }, [selectionKey, currentMatch, dirty]);
 
   const canUseScope =
     scope === "global" ||
@@ -151,6 +189,7 @@ export function PromptsSettingsPage({
       mode,
     })
       .then(() => {
+        autoPrefilledRef.current = null;
         setDirty(false);
         setSavedHint(true);
       })
@@ -171,6 +210,7 @@ export function PromptsSettingsPage({
       ...(scope === "preset" ? { presetName: presetName.trim() } : {}),
     })
       .then(() => {
+        autoPrefilledRef.current = null;
         setContent("");
         setMode("append");
         setDirty(false);
@@ -294,9 +334,26 @@ export function PromptsSettingsPage({
             value={[mode]}
             onValueChange={(value) => {
               const next = value[0];
-              if (next === "append" || next === "replace") {
-                setMode(next);
+              if (next === "replace" && mode !== "replace") {
+                if (content.trim() === "" && baseBeforeScope.trim() !== "") {
+                  setContent(baseBeforeScope);
+                  autoPrefilledRef.current = baseBeforeScope;
+                } else {
+                  autoPrefilledRef.current = null;
+                }
+                setMode("replace");
                 setDirty(true);
+                setSavedHint(false);
+              } else if (next === "append" && mode !== "append") {
+                if (autoPrefilledRef.current !== null && content === autoPrefilledRef.current) {
+                  setContent("");
+                  autoPrefilledRef.current = null;
+                  setDirty(currentMatch !== undefined && currentMatch.mode !== "append");
+                } else {
+                  autoPrefilledRef.current = null;
+                  setDirty(true);
+                }
+                setMode("append");
                 setSavedHint(false);
               }
             }}
@@ -313,17 +370,18 @@ export function PromptsSettingsPage({
 
         <div className="flex flex-col gap-3 px-4 py-3.5">
           <Textarea
-            rows={7}
+            rows={mode === "replace" ? 11 : 7}
             aria-label={t("context.prompts.title")}
             disabled={!connected || !canUseScope || busy}
             value={content}
             onChange={(e) => {
+              autoPrefilledRef.current = null;
               setContent(e.target.value);
               setDirty(true);
               setSavedHint(false);
             }}
             placeholder={t("context.prompts.contentPlaceholder")}
-            className="min-h-40 font-mono text-code"
+            className={cn("font-mono text-code", mode === "replace" ? "min-h-56" : "min-h-40")}
           />
           {errorText !== null && <RowError className="mt-0">{errorText}</RowError>}
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -335,6 +393,22 @@ export function PromptsSettingsPage({
               ) : null}
             </div>
             <div className="flex items-center gap-2">
+              {mode === "replace" && content !== baseBeforeScope && baseBeforeScope.trim() !== "" ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={!connected || !canUseScope || busy}
+                  onClick={() => {
+                    autoPrefilledRef.current = null;
+                    setContent(baseBeforeScope);
+                    setDirty(true);
+                    setSavedHint(false);
+                  }}
+                >
+                  {t("context.prompts.loadBase")}
+                </Button>
+              ) : null}
               <Button
                 type="button"
                 size="sm"

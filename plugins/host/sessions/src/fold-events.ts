@@ -11,6 +11,7 @@ import type {
   PlanProposalItem,
   SessionContent,
   SessionMarker,
+  SessionWorktreeInfo,
   ToolCallItem,
   Turn,
   TurnStatus,
@@ -29,6 +30,14 @@ export interface SummaryState {
   createdAt: number;
   lastActivityAt: number;
   lastTurn: { id: TurnId; status: TurnStatus; interruptReason?: InterruptReason } | null;
+  parentSessionId: SessionId | null;
+  kind: "root" | "subagent";
+  agentRole: string | null;
+  delegationDepth: number;
+  worktree: SessionWorktreeInfo | null;
+  archivedAt: number | null;
+  pinned: boolean;
+  tags: string[];
 }
 
 /** The summary after `event`. `summary` is `undefined` only before `session.created`. */
@@ -49,6 +58,14 @@ export function applyToSummary(
       createdAt: event.createdAt,
       lastActivityAt: event.createdAt,
       lastTurn: null,
+      parentSessionId: event.body.parentSessionId ?? null,
+      kind: event.body.kind ?? "root",
+      agentRole: event.body.agentRole ?? null,
+      delegationDepth: event.body.delegationDepth ?? 0,
+      worktree: event.body.worktree ?? null,
+      archivedAt: null,
+      pinned: false,
+      tags: [],
     };
   }
   if (summary === undefined) {
@@ -57,6 +74,14 @@ export function applyToSummary(
   switch (event.type) {
     case "session.renamed":
       return { ...summary, title: event.body.title };
+    case "session.meta_updated":
+      return {
+        ...summary,
+        ...(event.body.archivedAt !== undefined ? { archivedAt: event.body.archivedAt } : {}),
+        ...(event.body.pinned !== undefined ? { pinned: event.body.pinned } : {}),
+        ...(event.body.tags !== undefined ? { tags: [...event.body.tags] } : {}),
+        ...(event.body.worktree !== undefined ? { worktree: event.body.worktree } : {}),
+      };
     case "session.model_changed":
       return {
         ...summary,
@@ -65,8 +90,19 @@ export function applyToSummary(
         reasoning: event.body.reasoning,
       };
     case "session.forked":
-      // What came before was copied: the session itself begins here.
-      return { ...summary, createdAt: event.createdAt, lastActivityAt: event.createdAt };
+      // What came before was copied: the forked session begins as an independent active root session here.
+      return {
+        ...summary,
+        createdAt: event.createdAt,
+        lastActivityAt: event.createdAt,
+        kind: "root",
+        parentSessionId: null,
+        agentRole: null,
+        delegationDepth: 0,
+        worktree: null,
+        archivedAt: null,
+        pinned: false,
+      };
     case "turn.started":
       return { ...summary, lastActivityAt: event.createdAt, lastTurn: { id: event.turnId, status: "running" } };
     case "user.message":
@@ -424,6 +460,7 @@ export function foldMarkers(
         break;
       }
       case "session.renamed":
+      case "session.meta_updated":
       case "title.requested":
       case "context.message":
       case "tools.declared":
@@ -610,6 +647,7 @@ export function foldContent(
       }
       case "session.created":
       case "session.renamed":
+      case "session.meta_updated":
       case "session.model_changed":
       case "title.requested":
       case "context.message":

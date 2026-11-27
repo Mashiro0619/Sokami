@@ -1,0 +1,28 @@
+{
+  "name": "@sokami/desktop-search",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@deepseek-ai/cordis": "4.1.0",
+    "@sokami/contracts": "workspace:*",
+    "@sokami/store": "workspace:*",
+    "@sokami/ui-desktop": "workspace:*",
+    "lucide-react": "1.73.0",
+    "react": "19.3.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@sokami/desktop-commands": "workspace:*",
+    "@sokami/desktop-connection": "workspace:*",
+    "@sokami/desktop-i18n": "workspace:*",
+    "@sokami/desktop-sessions": "workspace:*",
+    "@sokami/desktop-settings": "workspace:*",
+    "@sokami/desktop-shell": "workspace:*",
+    "@sokami/desktop-slots": "workspace:*",
+    "@sokami/host-search": "workspace:*"
+  }
+}

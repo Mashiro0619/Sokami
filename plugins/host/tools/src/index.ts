@@ -21,15 +21,21 @@ export {
   validateAndResolvePath,
 } from "./path-guard.ts";
 export type {
+  DynamicToolProvider,
+  ToolBehavioralAnnotations,
   ToolCategory,
   ToolConcurrency,
   ToolDefinition,
   ToolExecutionContext,
   ToolGuard,
   ToolGuardDecision,
+  ToolHookContextEntry,
   ToolPostExecuteHook,
   ToolPreExecuteHook,
+  ToolPreGuardDecision,
+  ToolPreGuardHook,
   ToolResult,
+  ToolScopeContext,
   ToolTargetDescriptor,
 } from "./protocol.ts";
 export { ToolErrorCode, ToolLimits } from "./protocol.ts";

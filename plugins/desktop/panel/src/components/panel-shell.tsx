@@ -84,6 +84,12 @@ export function PanelShell({
     [kinds],
   );
 
+  const enabledLaunchers = useMemo(
+    () => launchers.filter((def) => def.launcher.enabled?.(scope) ?? true),
+    [launchers, scope],
+  );
+  const emptyActionCount = enabledLaunchers.length + (scope.projectPath !== null ? 1 : 0);
+
   const activeId = activeTab === null ? null : panelTabId(activeTab.kind, activeTab.key);
 
   return (
@@ -182,7 +188,7 @@ export function PanelShell({
                     <Icon className="size-3.5" />
                   </Button>
                 </TooltipTrigger>
-                <TooltipContent>{label}</TooltipContent>
+                <TooltipContent side="bottom">{label}</TooltipContent>
               </Tooltip>
             );
           })}
@@ -193,7 +199,7 @@ export function PanelShell({
                   <X className="size-3.5" />
                 </Button>
               </TooltipTrigger>
-              <TooltipContent>{t("panel.closePanel")}</TooltipContent>
+              <TooltipContent side="bottom">{t("panel.closePanel")}</TooltipContent>
             </Tooltip>
           ) : null}
         </div>
@@ -202,46 +208,53 @@ export function PanelShell({
       <div className="relative min-h-0 flex-1 overflow-hidden">
         {tabs.length === 0 ? (
           <div className="flex size-full items-center justify-center p-6">
-            <Empty>
-              <EmptyMedia variant="icon">
-                <PanelRight className="size-4" />
-              </EmptyMedia>
+            <Empty className="gap-5">
               <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <PanelRight className="size-4" />
+                </EmptyMedia>
                 <EmptyTitle>{t("panel.emptyTitle")}</EmptyTitle>
                 <EmptyDescription>
                   {scope.projectPath === null ? t("panel.emptyNoProject") : t("panel.emptyDescription")}
                 </EmptyDescription>
               </EmptyHeader>
-              <EmptyContent className="flex flex-wrap items-center justify-center gap-2">
-                {launchers.map((def) => {
-                  const Icon = PANEL_ICONS[def.icon];
-                  const enabled = def.launcher.enabled?.(scope) ?? true;
-                  return (
+              {emptyActionCount > 0 ? (
+                <EmptyContent
+                  className={cn(
+                    "grid w-full gap-2",
+                    emptyActionCount === 1 ? "max-w-[140px] grid-cols-1" : "max-w-[264px] grid-cols-2",
+                  )}
+                >
+                  {enabledLaunchers.map((def) => {
+                    const Icon = PANEL_ICONS[def.icon];
+                    return (
+                      <Button
+                        key={def.launcher.id}
+                        variant="outline"
+                        size="sm"
+                        className="h-8 w-full justify-start gap-2 rounded-lg border-border/70 bg-transparent px-2.5 text-xs font-normal text-foreground/90 hover:bg-accent/60 hover:text-foreground"
+                        onClick={() => onLaunch(def, scope)}
+                      >
+                        <Icon className="size-3.5 shrink-0 text-muted-foreground" />
+                        <span className="truncate">{def.launcher.label()}</span>
+                      </Button>
+                    );
+                  })}
+                  {scope.projectPath !== null ? (
                     <Button
-                      key={def.launcher.id}
                       variant="outline"
                       size="sm"
-                      disabled={!enabled}
-                      onClick={() => onLaunch(def, scope)}
+                      className="h-8 w-full justify-start gap-2 rounded-lg border-border/70 bg-transparent px-2.5 text-xs font-normal text-foreground/90 hover:bg-accent/60 hover:text-foreground"
+                      onClick={() => {
+                        if (scope.projectPath !== null) onOpenPreferredIde(scope.projectPath);
+                      }}
                     >
-                      <Icon className="size-3.5" />
-                      <span>{def.launcher.label()}</span>
+                      <ExternalLink className="size-3.5 shrink-0 text-muted-foreground" />
+                      <span className="truncate">{t("panel.ide.open")}</span>
                     </Button>
-                  );
-                })}
-                {scope.projectPath !== null ? (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      if (scope.projectPath !== null) onOpenPreferredIde(scope.projectPath);
-                    }}
-                  >
-                    <ExternalLink className="size-3.5" />
-                    <span>{t("panel.ide.open")}</span>
-                  </Button>
-                ) : null}
-              </EmptyContent>
+                  ) : null}
+                </EmptyContent>
+              ) : null}
             </Empty>
           </div>
         ) : (
