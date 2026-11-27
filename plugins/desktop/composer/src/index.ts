@@ -18,6 +18,7 @@ import { createDrafts } from "./draft.ts";
 import type { ComposerInjected, ComposerSettingsInjected } from "./entries.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { createComposerFlow } from "./send.ts";
+import { ComposerService } from "./service.ts";
 import {
   DEFAULT_LARGE_PASTE_CHARS,
   DEFAULT_LARGE_PASTE_LINES,
@@ -29,9 +30,17 @@ import {
   sendKeySchema,
 } from "./settings.ts";
 import { COMPOSER_CHILDREN } from "./slots.ts";
+import type { ComposerService as ComposerServiceContract } from "./types.ts";
 import { createComposerViewStore, placeKey } from "./view-store.ts";
 
 export type { ComposerControlProps, ComposerHeaderProps, ComposerNoticeProps } from "./slots.ts";
+export type { ComposerQuote, ComposerQuoteKind, ComposerService } from "./types.ts";
+
+declare module "@deepseek-ai/cordis" {
+  interface Context {
+    composer: ComposerServiceContract;
+  }
+}
 
 export const name = "composer";
 export const inject = ["host", "sessions", "models", "shell", "native", "settings", "slots", "commands", "i18n"];
@@ -150,6 +159,12 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     modelsStatus: () => models.status,
     selectionFor: (target) => models.selectionFor(target),
     defaultSelection: () => models.defaultSelection(),
+  });
+  new ComposerService(ctx, {
+    store,
+    drafts,
+    currentSource: sessions.currentSource,
+    focus: () => flow.focus(),
   });
 
   const canModifyAttachments = (target: Target): boolean => {
@@ -283,6 +298,14 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const onRemoveAttachment = (target: Target, resourceId: ResourceId): void => {
     store.actions.removeAttachment(placeKey(target), resourceId);
     drafts.save(target);
+  };
+
+  const onRemoveQuote = (target: Target, quoteId: string): void => {
+    store.actions.removeQuote(placeKey(target), quoteId);
+  };
+
+  const onClearQuotes = (target: Target): void => {
+    store.actions.clearQuotes(placeKey(target));
   };
 
   const onReadResourceText = (resourceId: ResourceId): Promise<string | null> =>
@@ -447,6 +470,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         onPickFiles,
         onPasteLargeText,
         onRemoveAttachment,
+        onRemoveQuote,
+        onClearQuotes,
         onReadResourceText,
         onQueryMentions,
       }),

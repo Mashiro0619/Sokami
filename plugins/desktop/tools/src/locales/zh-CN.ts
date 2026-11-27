@@ -30,7 +30,8 @@ export const zhCN = {
   "tools.summary.shell": "运行 {command}",
   "tools.summary.shellBg": "后台运行 {command}",
   "tools.status.running": "运行中…",
-  "tools.status.backgrounded": "已转后台",
+  "tools.status.backgrounded": "后台运行中",
+  "tools.status.jobEnded": "后台已结束",
   "tools.status.jobCompleted": "后台已完成",
   "tools.status.jobFailed": "后台失败（退出码 {code}）",
   "tools.status.error": "失败",
@@ -47,6 +48,8 @@ export const zhCN = {
   "tools.action.copied": "已复制",
   "tools.output.empty": "（无输出）",
   "tools.output.image": "（图片：{mimeType}）",
+  "tools.diagnostics.badge": "{count} 个问题",
+  "tools.diagnostics.more": "另有 {count} 条诊断，可在「问题」面板查看",
 } satisfies Dictionary<"tools">;
 
 declare module "@sokami/desktop-i18n" {

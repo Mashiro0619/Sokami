@@ -329,6 +329,9 @@ test("dialog.pickFiles and files.getPathForFile forward when present and fall ba
   const dummyFile = new File(["hello"], "note.txt", { type: "text/plain" });
   assert.deepEqual(await m1.service.dialog.pickFiles({ title: "Pick", multiple: true }), []);
   assert.equal(m1.service.files.getPathForFile(dummyFile), "");
+  assert.deepEqual(await m1.service.fonts.list(), []);
+  assert.deepEqual(await m1.service.ide.detect(), []);
+  await assert.rejects(m1.service.ide.open({ ideId: "vscode", path: "D:\\work" }));
   await m1.fiber.dispose();
 
   const fakeWith = fakeBridge();
@@ -342,9 +345,29 @@ test("dialog.pickFiles and files.getPathForFile forward when present and fall ba
       return `D:\\dropped\\${file.name}`;
     },
   };
+  fakeWith.bridge.fonts = {
+    list: async () => {
+      fakeWith.calls.push({ name: "fonts.list", args: [] });
+      return [{ name: "Noto Sans SC", monospace: false, cjk: true }];
+    },
+  };
+  fakeWith.bridge.ide = {
+    detect: async (opts) => {
+      fakeWith.calls.push({ name: "ide.detect", args: [opts] });
+      return [{ id: "vscode", name: "VS Code", kind: "vscode", executable: "D:\\Code.exe" }];
+    },
+    open: async (req) => {
+      fakeWith.calls.push({ name: "ide.open", args: [req] });
+    },
+  };
   const m2 = await mount(fakeWith);
   const picked = await m2.service.dialog.pickFiles({ title: "选择附件", multiple: true });
   assert.deepEqual(picked, ["D:\\a.png", "D:\\b.txt"]);
   assert.equal(m2.service.files.getPathForFile(dummyFile), "D:\\dropped\\note.txt");
+  assert.deepEqual(await m2.service.fonts.list(), [{ name: "Noto Sans SC", monospace: false, cjk: true }]);
+  assert.deepEqual(await m2.service.ide.detect({ refresh: true }), [
+    { id: "vscode", name: "VS Code", kind: "vscode", executable: "D:\\Code.exe" },
+  ]);
+  await m2.service.ide.open({ ideId: "vscode", path: "D:\\work" });
   await m2.fiber.dispose();
 });

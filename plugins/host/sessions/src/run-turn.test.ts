@@ -687,7 +687,7 @@ test("create saves session.created as seq 1 and announces the summary it returns
       type: "session.created",
       turnId: null,
       createdAt: session.createdAt,
-      body: { projectId: project.id, modelId: model.id, reasoning: "high" },
+      body: { projectId: project.id, modelId: model.id, modelName: model.name, reasoning: "high" },
     },
   ]);
   assert.deepEqual(h.call("session/list", {}), { sessions: [session] });
@@ -751,13 +751,31 @@ test("setModel changes the selection for the next request, not the one under way
   assert.equal(session.modelId, other.id);
   assert.equal(session.reasoning, "medium");
   assert.equal(session.lastTurn?.status, "running");
-  assert.deepEqual(h.trace, [{ kind: "notify", name: "session/updated", payload: { session } }]);
+  assert.equal(h.trace.length, 2);
+  assert.deepEqual(h.trace[0], { kind: "notify", name: "session/updated", payload: { session } });
+  assert.equal(h.trace[1]?.kind, "topic");
+  if (h.trace[1]?.kind === "topic") {
+    assert.equal(h.trace[1].topic, `session:${sessionId}`);
+    assert.equal(h.trace[1].name, "session/markersUpdated");
+    const payload = h.trace[1].payload as {
+      sessionId: SessionId;
+      seq: number;
+      markers: { kind: string; modelId?: ModelId; modelName?: string; reasoning?: string }[];
+    };
+    assert.equal(payload.sessionId, sessionId);
+    assert.equal(payload.seq, 5);
+    assert.equal(payload.markers.length, 1);
+    assert.equal(payload.markers[0]?.kind, "model");
+    assert.equal(payload.markers[0]?.modelId, other.id);
+    assert.equal(payload.markers[0]?.modelName, other.name);
+    assert.equal(payload.markers[0]?.reasoning, "medium");
+  }
   assert.deepEqual(h.events(sessionId).at(-1), {
     seq: 5,
     type: "session.model_changed",
     turnId: null,
     createdAt: h.events(sessionId).at(-1)?.createdAt,
-    body: { modelId: other.id, reasoning: "medium" },
+    body: { modelId: other.id, modelName: other.name, reasoning: "medium" },
   });
   assert.equal(stream.request.modelId, model.id);
 
@@ -1570,7 +1588,7 @@ test("a fork before the first message has no turn and no title, and the selectio
     h.events(session.id).map((event) => `${event.seq} ${event.type}`),
     ["1 session.created", "2 session.forked", "3 session.model_changed"],
   );
-  assert.deepEqual(h.events(session.id)[2]?.body, { modelId: other.id, reasoning: "medium" });
+  assert.deepEqual(h.events(session.id)[2]?.body, { modelId: other.id, modelName: other.name, reasoning: "medium" });
   assert.equal(session.projectId, project.id);
   assert.equal(session.title, "");
   assert.equal(session.modelId, other.id);

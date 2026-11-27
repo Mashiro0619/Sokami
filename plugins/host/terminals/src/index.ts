@@ -1,0 +1,137 @@
+// Host plugin `terminals`: interactive Windows-first multi-tab PTY service with headless reattach snapshots.
+
+import type { Context } from "@deepseek-ai/cordis";
+import { isId, type ParamsOf, type ProjectId, type TerminalId } from "@sokami/contracts";
+import type {} from "@sokami/host-projects";
+import type {} from "@sokami/host-rpc";
+import type {} from "@sokami/host-settings";
+import { z } from "zod";
+import { TerminalLimits, type TerminalShellPreference } from "./protocol.ts";
+import { TerminalService } from "./service.ts";
+
+export type {
+  AvailableTerminalShell,
+  TerminalInfo,
+  TerminalShellKind,
+  TerminalShellPreference,
+  TerminalStatus,
+} from "./protocol.ts";
+export { TerminalErrorCode, TerminalLimits } from "./protocol.ts";
+export { TerminalService } from "./service.ts";
+export { buildCleanPtyEnv, detectAvailableShells, resolveTerminalShell } from "./shells.ts";
+
+declare module "@deepseek-ai/cordis" {
+  interface Context {
+    terminals: TerminalService;
+  }
+}
+
+export const name = "terminals";
+export const inject = ["projects", "settings", "rpc"];
+
+export const Config = z.strictObject({});
+
+const projectIdSchema = z.custom<ProjectId>((value) => isId("prj", value), "must be a project ID");
+const terminalIdSchema = z.custom<TerminalId>((value) => isId("trm", value), "must be a terminal ID");
+const shellPrefSchema = z.enum(["auto", "pwsh", "powershell", "cmd", "git-bash", "wsl"]);
+
+const createSchema: z.ZodType<ParamsOf<"terminal/create">> = z.strictObject({
+  projectId: projectIdSchema.nullable().exactOptional(),
+  shell: shellPrefSchema.exactOptional(),
+  cols: z.number().int().min(TerminalLimits.minCols).max(TerminalLimits.maxCols).exactOptional(),
+  rows: z.number().int().min(TerminalLimits.minRows).max(TerminalLimits.maxRows).exactOptional(),
+  title: z.string().max(120).exactOptional(),
+});
+
+const listSchema: z.ZodType<ParamsOf<"terminal/list">> = z.strictObject({
+  projectId: projectIdSchema.nullable().exactOptional(),
+});
+
+const attachSchema: z.ZodType<ParamsOf<"terminal/attach">> = z.strictObject({
+  terminalId: terminalIdSchema,
+  cols: z.number().int().min(TerminalLimits.minCols).max(TerminalLimits.maxCols).exactOptional(),
+  rows: z.number().int().min(TerminalLimits.minRows).max(TerminalLimits.maxRows).exactOptional(),
+});
+
+const writeSchema: z.ZodType<ParamsOf<"terminal/write">> = z.strictObject({
+  terminalId: terminalIdSchema,
+  data: z.string().max(TerminalLimits.maxWriteChars),
+});
+
+const resizeSchema: z.ZodType<ParamsOf<"terminal/resize">> = z.strictObject({
+  terminalId: terminalIdSchema,
+  cols: z.number().int().min(TerminalLimits.minCols).max(TerminalLimits.maxCols),
+  rows: z.number().int().min(TerminalLimits.minRows).max(TerminalLimits.maxRows),
+});
+
+const idOnlySchema: z.ZodType<ParamsOf<"terminal/kill">> = z.strictObject({
+  terminalId: terminalIdSchema,
+});
+
+const emptySchema = z.strictObject({});
+
+export function apply(ctx: Context, _config: z.output<typeof Config>): void {
+  const logger = ctx.logger;
+
+  ctx.settings.declare("terminals.defaultShell", {
+    schema: shellPrefSchema,
+    default: "auto" satisfies TerminalShellPreference,
+  });
+
+  const service = new TerminalService(ctx, {
+    projects: ctx.projects,
+    getDefaultShell: () => ctx.settings.get("terminals.defaultShell"),
+    now: Date.now,
+    onData: (terminalId, data) => ctx.rpc.notify("terminal/data", { terminalId, data }),
+    onExit: (terminalId, exitCode) => ctx.rpc.notify("terminal/exit", { terminalId, exitCode }),
+    onUpdated: (terminal) => ctx.rpc.notify("terminal/updated", { terminal }),
+    logWarn: (message, fields) => logger.warn(message, fields),
+  });
+
+  ctx.effect(() => () => {
+    void service.disposeAll();
+  });
+
+  ctx.on("projects/removed", (projectId) => {
+    void service.closeProject(projectId);
+  });
+
+  ctx.rpc.method("terminal/create", {
+    params: createSchema,
+    handler: (params) => ({ terminal: service.create(params) }),
+  });
+  ctx.rpc.method("terminal/list", {
+    params: listSchema,
+    handler: ({ projectId }) => ({ terminals: service.list(projectId) }),
+  });
+  ctx.rpc.method("terminal/attach", {
+    params: attachSchema,
+    handler: ({ terminalId, cols, rows }) => service.attach(terminalId, cols, rows),
+  });
+  ctx.rpc.method("terminal/write", {
+    params: writeSchema,
+    handler: ({ terminalId, data }) => {
+      service.write(terminalId, data);
+      return { ok: true as const };
+    },
+  });
+  ctx.rpc.method("terminal/resize", {
+    params: resizeSchema,
+    handler: ({ terminalId, cols, rows }) => {
+      service.resize(terminalId, cols, rows);
+      return { ok: true as const };
+    },
+  });
+  ctx.rpc.method("terminal/kill", {
+    params: idOnlySchema,
+    handler: async ({ terminalId }) => ({ killed: await service.kill(terminalId) }),
+  });
+  ctx.rpc.method("terminal/close", {
+    params: idOnlySchema,
+    handler: async ({ terminalId }) => ({ closed: await service.close(terminalId) }),
+  });
+  ctx.rpc.method("terminal/shells", {
+    params: emptySchema,
+    handler: () => ({ shells: service.listShells() }),
+  });
+}

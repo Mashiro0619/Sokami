@@ -1,0 +1,74 @@
+// Public service contract and diagnostic/quote types of `@sokami/desktop-files`.
+
+import type { ProjectId } from "@sokami/contracts";
+import type { ComposerQuote } from "@sokami/desktop-composer";
+
+export type FileDiagnosticSeverity = "error" | "warning" | "info" | "hint";
+
+export interface FileDiagnosticItem {
+  readonly filePath: string;
+  readonly relPath?: string;
+  readonly line: number;
+  readonly col?: number;
+  readonly endLine?: number;
+  readonly endCol?: number;
+  readonly severity: FileDiagnosticSeverity;
+  readonly message: string;
+  readonly source?: string;
+  readonly code?: string;
+}
+
+export interface OpenWorkspaceFileOptions {
+  readonly line?: number;
+  readonly col?: number;
+  readonly reveal?: boolean;
+}
+
+/** `ctx.files`: cross-plugin service for opening project files in the light editor and pushing diagnostic markers. */
+export interface FilesService {
+  openFile(projectId: ProjectId, relPath: string, options?: OpenWorkspaceFileOptions): void;
+  openTree(projectId?: ProjectId, focusSearch?: boolean): void;
+  /** Replaces diagnostic markers for a project (used by `desktop-diagnostics` for tree badges and CM6 squiggles). */
+  setProjectDiagnostics(projectId: ProjectId, items: readonly FileDiagnosticItem[]): void;
+  clearProjectDiagnostics(projectId: ProjectId): void;
+}
+
+export function editorTabKey(projectId: ProjectId, relPath: string): string {
+  return `${projectId}\0${relPath.replaceAll("\\", "/")}`;
+}
+
+/** Formats a code selection from the editor into a `ComposerQuote` chip. */
+export function buildCodeSelectionQuote(input: {
+  readonly id: string;
+  readonly absPath: string;
+  readonly relPath: string;
+  readonly startLine: number;
+  readonly endLine: number;
+  readonly code: string;
+  readonly lang?: string;
+}): ComposerQuote {
+  const location =
+    input.startLine === input.endLine
+      ? `${input.relPath}:${input.startLine}`
+      : `${input.relPath}:${input.startLine}-${input.endLine}`;
+  const trimmed = input.code.replace(/\r\n/g, "\n");
+  const preview =
+    trimmed
+      .split("\n")
+      .map((line) => line.trim())
+      .find((line) => line !== "") ?? "";
+  const fence = trimmed.includes("```") ? "~~~~" : "```";
+  const langTag = input.lang ?? "";
+  const markdown = `> 引用代码 \`${location}\`\n${fence}${langTag}\n${trimmed}\n${fence}`;
+
+  return {
+    id: input.id,
+    kind: "code",
+    label: location,
+    ...(preview !== "" ? { detail: preview.slice(0, 60) } : {}),
+    markdown,
+    filePath: input.absPath,
+    startLine: input.startLine,
+    endLine: input.endLine,
+  };
+}

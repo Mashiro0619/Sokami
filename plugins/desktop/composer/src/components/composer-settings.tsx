@@ -30,6 +30,9 @@ export function ComposerSettingsSection({ t, useConnection, useSendKey, onSelect
     <SettingGroup title={t("composer.settings.inputGroup")}>
       <SettingRow
         title={t("composer.settings.sendKey")}
+        description={t(
+          mode === "enter" ? "composer.settings.sendKeyHint.enter" : "composer.settings.sendKeyHint.ctrlEnter",
+        )}
         below={failed ? <RowError>{t("composer.settings.saveFailed")}</RowError> : undefined}
       >
         <ToggleGroup

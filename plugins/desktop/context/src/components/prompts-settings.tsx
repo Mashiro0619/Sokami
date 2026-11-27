@@ -1,4 +1,5 @@
 // 3-layer Prompts & Rules editor registered into `settings.page` (`key: "prompts"`).
+// Built on official shadcn `Select`, `ToggleGroup`, `Input`, `Textarea`, `Button`, `Collapsible`, `CodeBlock`, `RowError`, and `SettingGroup`/`SettingRow`.
 
 import type { ProjectId } from "@sokami/contracts";
 import type { ConnectionState } from "@sokami/desktop-connection";
@@ -6,8 +7,23 @@ import type { SlotComponentProps } from "@sokami/desktop-slots";
 import type { PromptLayerScope, PromptOverlayMode, PromptSlot } from "@sokami/host-prompts/protocol";
 import type { Source } from "@sokami/store";
 import { Button } from "@sokami/ui-desktop/components/button";
+import {
+  CodeBlock,
+  CodeBlockActions,
+  CodeBlockContent,
+  CodeBlockCopyButton,
+} from "@sokami/ui-desktop/components/code-block";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@sokami/ui-desktop/components/collapsible";
+import { Input } from "@sokami/ui-desktop/components/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@sokami/ui-desktop/components/select";
+import { Separator } from "@sokami/ui-desktop/components/separator";
 import { toast } from "@sokami/ui-desktop/components/sonner";
+import { Textarea } from "@sokami/ui-desktop/components/textarea";
+import { ToggleGroup, ToggleGroupItem } from "@sokami/ui-desktop/components/toggle-group";
+import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { SettingGroup, SettingRow } from "@sokami/ui-desktop/composed/setting-row";
+import { cn } from "@sokami/ui-desktop/lib/utils";
+import { ChevronRight } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ContextViewStore } from "../store.ts";
 
@@ -43,6 +59,7 @@ export type PromptsSettingsProps = SlotComponentProps<
 >;
 
 const SLOTS: readonly ("system" | "compaction" | "title")[] = ["system", "compaction", "title"];
+const NO_PRESET_SENTINEL = "__none__";
 
 export function PromptsSettingsPage({
   t,
@@ -70,6 +87,7 @@ export function PromptsSettingsPage({
   const [savedHint, setSavedHint] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
 
   const selectionKey = `${slot}:${scope}:${scope === "project" ? (activeProjectId ?? "") : scope === "preset" ? presetName.trim() : ""}`;
   const lastSelectionKeyRef = useRef<string | null>(null);
@@ -105,6 +123,20 @@ export function PromptsSettingsPage({
     scope === "global" ||
     (scope === "project" && activeProjectId !== null) ||
     (scope === "preset" && presetName.trim() !== "");
+
+  const presetItems = [
+    { value: NO_PRESET_SENTINEL, label: t("context.prompts.noPreset") },
+    ...presets.map((p) => ({ value: p, label: p })),
+  ];
+  const scopeItems: { value: PromptLayerScope; label: string }[] = [
+    { value: "global", label: t("context.prompts.scope.global") },
+    ...(activeProjectId !== null ? [{ value: "project" as const, label: t("context.prompts.scope.project") }] : []),
+    { value: "preset", label: t("context.prompts.scope.preset") },
+  ];
+  const modeItems: { value: PromptOverlayMode; label: string }[] = [
+    { value: "append", label: t("context.prompts.modeShort.append") },
+    { value: "replace", label: t("context.prompts.modeShort.replace") },
+  ];
 
   const handleSave = (): void => {
     if (!canUseScope || busy) return;
@@ -152,87 +184,135 @@ export function PromptsSettingsPage({
 
   return (
     <div className="flex flex-col gap-6">
-      <SettingGroup title={t("context.prompts.title")}>
-        <SettingRow title={t("context.prompts.activePreset")}>
-          <select
-            aria-label={t("context.prompts.activePreset")}
+      <SettingGroup title={t("context.prompts.activePresetGroup")}>
+        <SettingRow title={t("context.prompts.activePreset")} description={t("context.prompts.activePresetHint")}>
+          <Select
+            items={presetItems}
             disabled={!connected}
-            value={activePreset ?? ""}
-            onChange={(e) =>
-              void onSetActivePreset(e.target.value === "" ? null : e.target.value, activeProjectId).catch(() =>
+            value={activePreset ?? NO_PRESET_SENTINEL}
+            onValueChange={(value) => {
+              if (value === null) return;
+              void onSetActivePreset(value === NO_PRESET_SENTINEL ? null : value, activeProjectId).catch(() =>
                 toast(t("context.prompts.saveFailed")),
-              )
-            }
-            className="h-8 max-w-52 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+              );
+            }}
           >
-            <option value="">{t("context.prompts.noPreset")}</option>
-            {presets.map((p) => (
-              <option key={p} value={p}>
-                {p}
-              </option>
-            ))}
-          </select>
+            <SelectTrigger aria-label={t("context.prompts.activePreset")} className="min-w-52 max-w-64">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent aria-label={t("context.prompts.activePreset")}>
+              {presetItems.map((entry) => (
+                <SelectItem key={entry.value} value={entry.value}>
+                  {entry.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </SettingRow>
+      </SettingGroup>
 
+      <SettingGroup title={t("context.prompts.editorGroup")}>
         <SettingRow title={t("context.prompts.slot")}>
-          <select
+          <ToggleGroup
+            variant="outline"
+            spacing={0}
             aria-label={t("context.prompts.slot")}
-            value={slot}
-            onChange={(e) => setSlot(e.target.value as "system" | "compaction" | "title")}
-            className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+            value={[slot]}
+            onValueChange={(value) => {
+              const found = SLOTS.find((s) => s === value[0]);
+              if (found !== undefined) setSlot(found);
+            }}
           >
-            {SLOTS.map((s) => (
-              <option key={s} value={s}>
-                {t(`context.prompts.slot.${s}`)}
-              </option>
+            {SLOTS.map((entry) => (
+              <ToggleGroupItem key={entry} value={entry}>
+                {t(`context.prompts.slotShort.${entry}`)}
+              </ToggleGroupItem>
             ))}
-          </select>
+          </ToggleGroup>
         </SettingRow>
 
         <SettingRow title={t("context.prompts.scope")}>
-          <select
+          <ToggleGroup
+            variant="outline"
+            spacing={0}
             aria-label={t("context.prompts.scope")}
-            value={scope}
-            onChange={(e) => setScope(e.target.value as PromptLayerScope)}
-            className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+            value={[scope]}
+            onValueChange={(value) => {
+              const next = value[0];
+              if (next === "global" || next === "project" || next === "preset") setScope(next);
+            }}
           >
-            <option value="global">{t("context.prompts.scope.global")}</option>
-            {activeProjectId !== null && <option value="project">{t("context.prompts.scope.project")}</option>}
-            <option value="preset">{t("context.prompts.scope.preset")}</option>
-          </select>
+            {scopeItems.map((entry) => (
+              <ToggleGroupItem key={entry.value} value={entry.value}>
+                {entry.label}
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
         </SettingRow>
 
-        {scope === "preset" && (
-          <SettingRow title={t("context.prompts.presetName")}>
-            <input
+        {scope === "preset" ? (
+          <SettingRow
+            title={t("context.prompts.presetName")}
+            below={
+              presets.length > 0 ? (
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs text-muted-foreground">{t("context.prompts.existingPresets")}</span>
+                  {presets.map((name) => (
+                    <Button
+                      key={name}
+                      type="button"
+                      size="xs"
+                      variant={presetName.trim() === name ? "secondary" : "outline"}
+                      onClick={() => setPresetName(name)}
+                    >
+                      {name}
+                    </Button>
+                  ))}
+                </div>
+              ) : undefined
+            }
+          >
+            <Input
               type="text"
               aria-label={t("context.prompts.presetName")}
               value={presetName}
               onChange={(e) => setPresetName(e.target.value)}
               placeholder={t("context.prompts.presetPlaceholder")}
-              className="h-8 w-48 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+              className="w-56"
             />
           </SettingRow>
-        )}
+        ) : null}
 
-        <SettingRow title={t("context.prompts.mode")}>
-          <select
+        <SettingRow
+          title={t("context.prompts.mode")}
+          description={t(mode === "append" ? "context.prompts.modeHint.append" : "context.prompts.modeHint.replace")}
+        >
+          <ToggleGroup
+            variant="outline"
+            spacing={0}
             aria-label={t("context.prompts.mode")}
-            value={mode}
-            onChange={(e) => {
-              setMode(e.target.value as PromptOverlayMode);
-              setDirty(true);
-              setSavedHint(false);
+            value={[mode]}
+            onValueChange={(value) => {
+              const next = value[0];
+              if (next === "append" || next === "replace") {
+                setMode(next);
+                setDirty(true);
+                setSavedHint(false);
+              }
             }}
-            className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
           >
-            <option value="append">{t("context.prompts.mode.append")}</option>
-            <option value="replace">{t("context.prompts.mode.replace")}</option>
-          </select>
+            {modeItems.map((entry) => (
+              <ToggleGroupItem key={entry.value} value={entry.value}>
+                {entry.label}
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
         </SettingRow>
 
-        <div className="flex flex-col gap-2.5 border-t border-border/70 px-4 py-3">
-          <textarea
+        <Separator />
+
+        <div className="flex flex-col gap-3 px-4 py-3.5">
+          <Textarea
             rows={7}
             aria-label={t("context.prompts.title")}
             disabled={!connected || !canUseScope || busy}
@@ -243,37 +323,74 @@ export function PromptsSettingsPage({
               setSavedHint(false);
             }}
             placeholder={t("context.prompts.contentPlaceholder")}
-            className="w-full rounded-md border border-input bg-background p-2.5 font-mono text-xs text-foreground placeholder:text-muted-foreground"
+            className="min-h-40 font-mono text-code"
           />
-          {errorText !== null && (
-            <p role="alert" className="text-xs text-destructive">
-              {errorText}
-            </p>
-          )}
-          <div className="flex items-center gap-2">
-            <Button type="button" size="xs" disabled={!connected || !canUseScope || busy} onClick={handleSave}>
-              {t("context.prompts.save")}
-            </Button>
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              disabled={!connected || !canUseScope || busy}
-              onClick={handleReset}
-            >
-              {t("context.prompts.reset")}
-            </Button>
-            {savedHint && (
-              <span className="text-[11px] text-emerald-600 dark:text-emerald-400">{t("context.prompts.saved")}</span>
-            )}
+          {errorText !== null && <RowError className="mt-0">{errorText}</RowError>}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-h-4 text-xs">
+              {dirty ? (
+                <span className="text-muted-foreground">{t("context.prompts.unsaved")}</span>
+              ) : savedHint ? (
+                <span className="text-success">{t("context.prompts.saved")}</span>
+              ) : null}
+            </div>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={!connected || !canUseScope || busy}
+                onClick={handleReset}
+              >
+                {t("context.prompts.reset")}
+              </Button>
+              <Button type="button" size="sm" disabled={!connected || !canUseScope || busy} onClick={handleSave}>
+                {t("context.prompts.save")}
+              </Button>
+            </div>
           </div>
         </div>
       </SettingGroup>
 
-      <SettingGroup title={t("context.prompts.defaultPreview")}>
-        <pre className="max-h-52 overflow-auto px-4 py-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-muted-foreground">
-          {defaults[slot]}
-        </pre>
+      <SettingGroup>
+        <Collapsible open={previewOpen} onOpenChange={setPreviewOpen}>
+          <CollapsibleTrigger
+            render={
+              <button
+                type="button"
+                className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors outline-none hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring/50"
+              />
+            }
+          >
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-medium text-foreground">{t("context.prompts.defaultPreview")}</div>
+              <div className="mt-0.5 text-xs text-muted-foreground">
+                {t("context.prompts.defaultPreviewHint", { slot: t(`context.prompts.slot.${slot}`) })}
+              </div>
+            </div>
+            <ChevronRight
+              aria-hidden="true"
+              className={cn(
+                "size-4 shrink-0 text-muted-foreground transition-transform duration-150",
+                previewOpen && "rotate-90",
+              )}
+            />
+          </CollapsibleTrigger>
+          <CollapsibleContent className="border-t border-border p-4">
+            <CodeBlock size="sm">
+              <CodeBlockActions>
+                <CodeBlockCopyButton
+                  value={defaults[slot]}
+                  copyLabel={t("context.prompts.copyDefault")}
+                  copiedLabel={t("context.prompts.copied")}
+                />
+              </CodeBlockActions>
+              <CodeBlockContent wrap className="max-h-56 text-muted-foreground">
+                {defaults[slot]}
+              </CodeBlockContent>
+            </CodeBlock>
+          </CollapsibleContent>
+        </Collapsible>
       </SettingGroup>
     </div>
   );

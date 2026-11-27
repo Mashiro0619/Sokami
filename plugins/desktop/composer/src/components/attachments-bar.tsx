@@ -1,11 +1,22 @@
-// Pending attachment chips above the composer textarea: image thumbnails, expandable large-paste chips, and file/PDF chips.
+// Pending attachment strip above the composer textarea built on official shadcn `Attachment`, `Alert`, and `CodeBlock`.
 
 import type { ResourceId } from "@sokami/contracts";
 import type { Translate } from "@sokami/desktop-i18n";
 import type { UserAttachment } from "@sokami/host-sessions/protocol";
-import { Button } from "@sokami/ui-desktop/components/button";
+import { Alert, AlertDescription } from "@sokami/ui-desktop/components/alert";
+import {
+  Attachment,
+  AttachmentAction,
+  AttachmentActions,
+  AttachmentContent,
+  AttachmentDescription,
+  AttachmentMedia,
+  AttachmentTitle,
+  AttachmentTrigger,
+} from "@sokami/ui-desktop/components/attachment";
+import { CodeBlock, CodeBlockContent } from "@sokami/ui-desktop/components/code-block";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
-import { ClipboardPaste, FileText, ImageIcon, X } from "lucide-react";
+import { CircleAlert, ClipboardPaste, FileText, ImageIcon, X } from "lucide-react";
 import { useState } from "react";
 
 export interface AttachmentsBarProps {
@@ -54,133 +65,114 @@ export function AttachmentsBar({
     });
   };
 
+  const expandedPaste =
+    expandedPasteId === null
+      ? undefined
+      : attachments.find((att) => att.resourceId === expandedPasteId && att.kind === "paste");
+  const expandedState = expandedPaste === undefined ? undefined : loadedText[expandedPaste.resourceId];
+  const expandedPreview = expandedPaste === undefined ? undefined : (expandedPaste.inlineText ?? expandedState?.text);
+
   return (
-    <div className="flex flex-col gap-1.5 px-3 pt-2.5">
+    <div className="flex flex-col gap-2 px-3 pt-2.5">
       {imagesUnsupported && (
-        <div className="rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-[11px] text-destructive">
-          {t("composer.attach.imagesUnsupported")}
-        </div>
+        <Alert variant="destructive">
+          <CircleAlert aria-hidden="true" />
+          <AlertDescription className="text-xs">{t("composer.attach.imagesUnsupported")}</AlertDescription>
+        </Alert>
       )}
-      <div className="flex flex-wrap items-center gap-1.5">
+      <div className="flex flex-wrap items-center gap-2">
         {attachments.map((att) => {
           const thumb = thumbnails[att.resourceId];
           if (att.kind === "image") {
+            const label = att.filename ?? t("composer.attach.imageDefault");
             return (
-              <div
-                key={att.resourceId}
-                className="group relative flex items-center gap-1.5 rounded-lg border border-border bg-muted/40 p-1 pr-2 text-[11px]"
-              >
-                {thumb !== undefined ? (
-                  <img
-                    src={thumb}
-                    alt={att.filename ?? t("composer.attach.imageDefault")}
-                    className="size-9 rounded object-cover"
-                  />
-                ) : (
-                  <div className="flex size-9 items-center justify-center rounded bg-muted">
-                    <ImageIcon className="size-4 text-muted-foreground" />
-                  </div>
-                )}
-                <div className="flex max-w-32 flex-col">
-                  <span className="truncate font-medium text-foreground">
-                    {att.filename ?? t("composer.attach.imageDefault")}
-                  </span>
-                  <span className="text-[10px] text-muted-foreground">
+              <Attachment key={att.resourceId} size="sm" className="max-w-56 min-w-0">
+                <AttachmentMedia variant={thumb !== undefined ? "image" : "icon"}>
+                  {thumb !== undefined ? <img src={thumb} alt={label} /> : <ImageIcon />}
+                </AttachmentMedia>
+                <AttachmentContent>
+                  <AttachmentTitle>{label}</AttachmentTitle>
+                  <AttachmentDescription>
                     {att.width && att.height ? `${att.width}×${att.height} · ` : ""}
                     {formatBytes(att.sizeBytes)}
-                  </span>
-                </div>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label={t("composer.attach.remove")}
-                  onClick={() => onRemove(att.resourceId)}
-                  className="size-5 text-muted-foreground hover:text-foreground"
-                >
-                  <X className="size-3" />
-                </Button>
-              </div>
+                  </AttachmentDescription>
+                </AttachmentContent>
+                <AttachmentActions>
+                  <AttachmentAction aria-label={t("composer.attach.remove")} onClick={() => onRemove(att.resourceId)}>
+                    <X />
+                  </AttachmentAction>
+                </AttachmentActions>
+              </Attachment>
             );
           }
 
           if (att.kind === "paste") {
             const expanded = expandedPasteId === att.resourceId;
-            const diskState = loadedText[att.resourceId];
-            const previewText = att.inlineText ?? diskState?.text;
             return (
-              <div
-                key={att.resourceId}
-                className="flex flex-col rounded-lg border border-border bg-muted/40 text-[11px]"
-              >
-                <div className="flex items-center gap-1.5 px-2 py-1">
-                  <button
-                    type="button"
-                    aria-expanded={expanded}
-                    onClick={() => togglePaste(att)}
-                    className="flex items-center gap-1.5 text-left hover:text-foreground"
-                  >
-                    <ClipboardPaste className="size-3.5 shrink-0 text-primary" />
-                    <span className="font-medium text-foreground">
-                      {t("composer.attach.pasteChip", {
-                        lines: att.lineCount ?? 0,
-                        chars: att.charCount ?? att.sizeBytes,
-                      })}
-                    </span>
-                  </button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label={t("composer.attach.remove")}
-                    onClick={() => onRemove(att.resourceId)}
-                    className="size-5 text-muted-foreground hover:text-foreground"
-                  >
-                    <X className="size-3" />
-                  </Button>
-                </div>
-                {expanded && (
-                  <div className="max-h-36 max-w-md overflow-auto border-t border-border/60 p-2">
-                    {previewText !== undefined ? (
-                      <pre className="font-mono text-[10px] whitespace-pre-wrap text-muted-foreground">
-                        {previewText.slice(0, 8000)}
-                      </pre>
-                    ) : diskState?.status === "error" ? (
-                      <span className="text-[11px] text-destructive">{t("composer.attach.pasteLoadFailed")}</span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                        <Spinner className="size-3" />
-                        {t("composer.attach.pasteLoading")}
-                      </span>
-                    )}
-                  </div>
-                )}
-              </div>
+              <Attachment key={att.resourceId} size="sm" className="max-w-64 min-w-0">
+                <AttachmentMedia>
+                  <ClipboardPaste />
+                </AttachmentMedia>
+                <AttachmentContent>
+                  <AttachmentTitle>
+                    {t("composer.attach.pasteChip", {
+                      lines: att.lineCount ?? 0,
+                      chars: att.charCount ?? att.sizeBytes,
+                    })}
+                  </AttachmentTitle>
+                </AttachmentContent>
+                <AttachmentTrigger
+                  aria-expanded={expanded}
+                  aria-label={t("composer.attach.pasteChip", {
+                    lines: att.lineCount ?? 0,
+                    chars: att.charCount ?? att.sizeBytes,
+                  })}
+                  onClick={() => togglePaste(att)}
+                />
+                <AttachmentActions>
+                  <AttachmentAction aria-label={t("composer.attach.remove")} onClick={() => onRemove(att.resourceId)}>
+                    <X />
+                  </AttachmentAction>
+                </AttachmentActions>
+              </Attachment>
             );
           }
 
           return (
-            <div
-              key={att.resourceId}
-              className="flex items-center gap-1.5 rounded-lg border border-border bg-muted/40 px-2 py-1 text-[11px]"
-            >
-              <FileText className="size-3.5 shrink-0 text-muted-foreground" />
-              <span className="max-w-40 truncate font-medium text-foreground">{att.filename ?? att.resourceId}</span>
-              <span className="text-[10px] text-muted-foreground">{formatBytes(att.sizeBytes)}</span>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                aria-label={t("composer.attach.remove")}
-                onClick={() => onRemove(att.resourceId)}
-                className="size-5 text-muted-foreground hover:text-foreground"
-              >
-                <X className="size-3" />
-              </Button>
-            </div>
+            <Attachment key={att.resourceId} size="sm" className="max-w-60 min-w-0">
+              <AttachmentMedia>
+                <FileText />
+              </AttachmentMedia>
+              <AttachmentContent>
+                <AttachmentTitle>{att.filename ?? att.resourceId}</AttachmentTitle>
+                <AttachmentDescription>{formatBytes(att.sizeBytes)}</AttachmentDescription>
+              </AttachmentContent>
+              <AttachmentActions>
+                <AttachmentAction aria-label={t("composer.attach.remove")} onClick={() => onRemove(att.resourceId)}>
+                  <X />
+                </AttachmentAction>
+              </AttachmentActions>
+            </Attachment>
           );
         })}
       </div>
+
+      {expandedPaste !== undefined ? (
+        <CodeBlock size="sm">
+          {expandedPreview !== undefined ? (
+            <CodeBlockContent wrap className="max-h-36">
+              {expandedPreview.slice(0, 8000)}
+            </CodeBlockContent>
+          ) : expandedState?.status === "error" ? (
+            <div className="px-2.5 py-2 text-xs text-destructive">{t("composer.attach.pasteLoadFailed")}</div>
+          ) : (
+            <div className="flex items-center gap-1.5 px-2.5 py-2 text-xs text-muted-foreground">
+              <Spinner className="size-3.5" />
+              <span>{t("composer.attach.pasteLoading")}</span>
+            </div>
+          )}
+        </CodeBlock>
+      ) : null}
     </div>
   );
 }

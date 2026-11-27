@@ -1,7 +1,11 @@
 // The Host plugin manifest of the desktop profile. Each work item of v0.1.0 adds the plugins it delivers.
 
+import * as changes from "@sokami/host-changes";
 import * as credentials from "@sokami/host-credentials";
+import * as diagnostics from "@sokami/host-diagnostics";
+import * as git from "@sokami/host-git";
 import * as logger from "@sokami/host-logger";
+import * as lsp from "@sokami/host-lsp";
 import * as modelPiAi from "@sokami/host-model-pi-ai";
 import * as models from "@sokami/host-models";
 import * as permissions from "@sokami/host-permissions";
@@ -12,9 +16,11 @@ import * as resources from "@sokami/host-resources";
 import * as sessions from "@sokami/host-sessions";
 import * as settings from "@sokami/host-settings";
 import * as storage from "@sokami/host-storage";
+import * as terminals from "@sokami/host-terminals";
 import * as toolFiles from "@sokami/host-tool-files";
 import * as toolShell from "@sokami/host-tool-shell";
 import * as tools from "@sokami/host-tools";
+import * as workspace from "@sokami/host-workspace";
 import { defineProfile, entry } from "./src/profile.ts";
 
 // `logger` comes first on purpose: the Host unloads in reverse order, so it is the last one to go and the
@@ -36,5 +42,11 @@ export default defineProfile([
   // BEFORE `permissions` cancels pending interactive approvals/plans!
   entry({ id: "permissions", plugin: permissions }),
   entry({ id: "sessions", plugin: sessions }),
+  entry({ id: "changes", plugin: changes }),
+  entry({ id: "workspace", plugin: workspace }),
+  entry({ id: "terminals", plugin: terminals }),
+  entry({ id: "git", plugin: git }),
+  entry({ id: "lsp", plugin: lsp }),
+  entry({ id: "diagnostics", plugin: diagnostics }),
   entry({ id: "references", plugin: references }),
 ]);

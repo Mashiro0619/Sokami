@@ -60,6 +60,7 @@ export type {
   ResourceId,
   SessionId,
   StepId,
+  TerminalId,
   TurnId,
 } from "./id.ts";
 export { isId, newId } from "./id.ts";

@@ -6,6 +6,8 @@ import { type ListenerEntry, type NativeBridge, NativeService, type SystemTheme 
 
 export type {
   ChangeHomeOptions,
+  ExternalIde,
+  ExternalIdeKind,
   HomeChangeMode,
   HomeSource,
   HomeTargetInspection,
@@ -14,6 +16,8 @@ export type {
   NativeBridge,
   NativePaths,
   NativeService,
+  OpenInIdeRequest,
+  SystemFont,
   SystemTheme,
 } from "./service.ts";
 

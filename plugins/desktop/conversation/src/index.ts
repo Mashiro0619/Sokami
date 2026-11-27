@@ -16,11 +16,11 @@ import { UserMessage } from "./components/user-message.tsx";
 import type { AssistantItemInjected, ChatSettingsInjected, MainInjected, UserItemInjected } from "./entries.ts";
 import { createItemsSource } from "./items-source.ts";
 import { zhCN } from "./locales/zh-CN.ts";
-import { THINKING_DISPLAY_KEY, thinkingDisplaySchema } from "./settings.ts";
+import { SHOW_TRACE_ICONS_KEY, showTraceIconsSchema, THINKING_DISPLAY_KEY, thinkingDisplaySchema } from "./settings.ts";
 import { CHAT_SETTINGS_CHILDREN, MAIN_CHILDREN } from "./slots.ts";
 import { createConversationViewStore } from "./view-store.ts";
 
-export type { ConversationComposerProps, ConversationItemProps } from "./slots.ts";
+export type { ConversationComposerProps, ConversationItemProps, ConversationTurnFooterProps } from "./slots.ts";
 
 export const name = "conversation";
 export const inject = ["host", "sessions", "projects", "shell", "native", "settings", "slots", "commands", "i18n"];
@@ -40,7 +40,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   i18n.register("zh-CN", zhCN);
 
   settings.define(THINKING_DISPLAY_KEY, { schema: thinkingDisplaySchema, default: "preview" });
+  settings.define(SHOW_TRACE_ICONS_KEY, { schema: showTraceIconsSchema, default: false });
   const thinkingDisplay = settings.source(THINKING_DISPLAY_KEY);
+  const showTraceIcons = settings.source(SHOW_TRACE_ICONS_KEY);
 
   const store = createConversationViewStore();
   const actions = createConversationActions({
@@ -103,6 +105,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           items: itemsSource,
           deleteCommand,
           newCommand,
+          showTraceIcons,
         },
         formatDuration: (ms) => i18n.formatDuration(ms),
         onPickProject: (projectId) => void ctx.commands.run("sessions.new", { projectId }),
@@ -170,10 +173,15 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       key: "chat",
       order: 15,
       children: CHAT_SETTINGS_CHILDREN,
-      meta: { title: "conversation.settings.title", icon: "MessageSquare" },
+      meta: {
+        title: "conversation.settings.title",
+        icon: "MessageSquare",
+        keywords: "conversation.settings.keywords",
+      },
       inject: (): ChatSettingsInjected => ({
-        sources: { connection: host.connection, thinkingDisplay },
+        sources: { connection: host.connection, thinkingDisplay, showTraceIcons },
         onSelectThinkingDisplay: (mode) => settings.set(THINKING_DISPLAY_KEY, mode),
+        onToggleTraceIcons: (show) => settings.set(SHOW_TRACE_ICONS_KEY, show),
       }),
     },
     ChatSettingsPage,

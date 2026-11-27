@@ -1,11 +1,19 @@
-// A user message: shadcn Message + Bubble on the right, optional attachments strip & Portal image lightbox,
-// expandable paste chips, folded after twelve lines, with its time, "copy" and "rewrite and resend" below it.
+// A user message: shadcn Message + Bubble on the right, official Attachment strip & Portal image lightbox,
+// expandable paste preview via CodeBlock, folded after twelve lines, with its time, "copy" and "rewrite and resend".
 
 import type { ResourceId } from "@sokami/contracts";
 import type { UserAttachment } from "@sokami/host-sessions/protocol";
+import {
+  Attachment,
+  AttachmentContent,
+  AttachmentMedia,
+  AttachmentTitle,
+  AttachmentTrigger,
+} from "@sokami/ui-desktop/components/attachment";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Bubble, BubbleContent } from "@sokami/ui-desktop/components/bubble";
 import { Button } from "@sokami/ui-desktop/components/button";
+import { CodeBlock, CodeBlockContent } from "@sokami/ui-desktop/components/code-block";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -54,19 +62,12 @@ function UserImageThumbnail({
 
   const label = attachment.filename ?? altFallback;
   return (
-    <button
-      type="button"
-      onClick={() => onOpenLightbox(attachment.resourceId, label)}
-      className="group relative overflow-hidden rounded-xl border border-border bg-muted/40 transition-opacity hover:opacity-90"
-    >
-      {src !== null ? (
-        <img src={src} alt={label} className="max-h-36 max-w-48 object-cover" />
-      ) : (
-        <div className="flex size-24 items-center justify-center text-muted-foreground">
-          <ImageIcon className="size-5" />
-        </div>
-      )}
-    </button>
+    <Attachment orientation="vertical" size="default" className="w-20">
+      <AttachmentMedia variant={src !== null ? "image" : "icon"}>
+        {src !== null ? <img src={src} alt={label} /> : <ImageIcon />}
+      </AttachmentMedia>
+      <AttachmentTrigger aria-label={label} onClick={() => onOpenLightbox(attachment.resourceId, label)} />
+    </Attachment>
   );
 }
 
@@ -167,14 +168,14 @@ export function UserMessage({
     <Message align="end" className="group/user">
       <MessageContent className="relative items-end">
         {item.delivery === "steer" || item.delivery === "queue" ? (
-          <Badge variant="outline" className="mb-1 h-5 px-1.5 text-[11px] font-normal text-muted-foreground">
+          <Badge variant="outline" className="mb-1 text-muted-foreground">
             {item.delivery === "steer" ? t("conversation.user.deliverySteer") : t("conversation.user.deliveryQueue")}
           </Badge>
         ) : null}
 
         {attachments.length > 0 ? (
-          <div className="mb-1.5 flex max-w-[85%] flex-col items-end gap-1.5">
-            <div className="flex flex-wrap justify-end gap-1.5">
+          <div className="mb-1.5 flex max-w-[85%] flex-col items-end gap-2">
+            <div className="flex flex-wrap justify-end gap-2">
               {attachments.map((att) =>
                 att.kind === "image" ? (
                   <UserImageThumbnail
@@ -187,25 +188,30 @@ export function UserMessage({
                     }
                   />
                 ) : att.kind === "paste" ? (
-                  <button
-                    key={att.resourceId}
-                    type="button"
-                    aria-expanded={expandedPasteId === att.resourceId}
-                    onClick={() => togglePaste(att)}
-                    className="inline-flex h-6 items-center gap-1 rounded-lg border border-border bg-secondary px-2 text-[11px] font-normal text-secondary-foreground transition-colors hover:bg-secondary/80"
-                  >
-                    <ClipboardPaste className="size-3 shrink-0" />
-                    <span>{t("conversation.user.attachmentPaste", { lines: att.lineCount ?? 0 })}</span>
-                  </button>
+                  <Attachment key={att.resourceId} size="xs" className="min-w-0">
+                    <AttachmentMedia>
+                      <ClipboardPaste />
+                    </AttachmentMedia>
+                    <AttachmentContent>
+                      <AttachmentTitle>
+                        {t("conversation.user.attachmentPaste", { lines: att.lineCount ?? 0 })}
+                      </AttachmentTitle>
+                    </AttachmentContent>
+                    <AttachmentTrigger
+                      aria-expanded={expandedPasteId === att.resourceId}
+                      aria-label={t("conversation.user.attachmentPaste", { lines: att.lineCount ?? 0 })}
+                      onClick={() => togglePaste(att)}
+                    />
+                  </Attachment>
                 ) : (
-                  <Badge
-                    key={att.resourceId}
-                    variant="secondary"
-                    className="h-6 gap-1 rounded-lg px-2 text-[11px] font-normal"
-                  >
-                    <FileText className="size-3 shrink-0" />
-                    <span className="max-w-44 truncate">{att.filename ?? att.resourceId}</span>
-                  </Badge>
+                  <Attachment key={att.resourceId} size="xs" className="max-w-56 min-w-0">
+                    <AttachmentMedia>
+                      <FileText />
+                    </AttachmentMedia>
+                    <AttachmentContent>
+                      <AttachmentTitle>{att.filename ?? att.resourceId}</AttachmentTitle>
+                    </AttachmentContent>
+                  </Attachment>
                 ),
               )}
             </div>
@@ -216,20 +222,20 @@ export function UserMessage({
                   const state = loadedPasteText[att.resourceId];
                   const body = att.inlineText ?? state?.text;
                   return (
-                    <div className="w-full max-w-lg rounded-lg border border-border bg-muted/50 p-2.5 text-left text-xs">
+                    <CodeBlock size="sm" className="max-w-lg text-left">
                       {body !== undefined ? (
-                        <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] text-foreground">
+                        <CodeBlockContent wrap className="max-h-56">
                           {body.slice(0, 16_000)}
-                        </pre>
+                        </CodeBlockContent>
                       ) : state?.status === "error" ? (
-                        <p className="text-destructive">{t("conversation.user.pasteLoadFailed")}</p>
+                        <p className="px-2.5 py-2 text-xs text-destructive">{t("conversation.user.pasteLoadFailed")}</p>
                       ) : (
-                        <div className="flex items-center gap-1.5 text-muted-foreground">
-                          <Spinner className="size-3" />
+                        <div className="flex items-center gap-1.5 px-2.5 py-2 text-xs text-muted-foreground">
+                          <Spinner className="size-3.5" />
                           <span>{t("conversation.user.pasteLoading")}</span>
                         </div>
                       )}
-                    </div>
+                    </CodeBlock>
                   );
                 })()
               : null}
@@ -237,24 +243,20 @@ export function UserMessage({
         ) : null}
 
         {item.text !== "" || attachments.length === 0 ? (
-          <Bubble variant="card" align="end">
-            <ContextMenu
-              onOpenChange={(next) => {
-                // What is selected inside the bubble when the menu opens is what "copy selection" copies.
-                if (!next) return;
-                const selected = window.getSelection();
-                const inside =
-                  selected !== null && text.current?.contains(selected.anchorNode) === true ? selected.toString() : "";
-                setSelection(inside);
-              }}
-            >
-              <ContextMenuTrigger
-                render={
-                  <BubbleContent
-                    tabIndex={0}
-                    className="outline-none select-text focus-visible:ring-2 focus-visible:ring-ring"
-                  />
-                }
+          <ContextMenu
+            onOpenChange={(next) => {
+              // What is selected inside the bubble when the menu opens is what "copy selection" copies.
+              if (!next) return;
+              const selected = window.getSelection();
+              const inside =
+                selected !== null && text.current?.contains(selected.anchorNode) === true ? selected.toString() : "";
+              setSelection(inside);
+            }}
+          >
+            <ContextMenuTrigger render={<Bubble variant="secondary" align="end" />}>
+              <BubbleContent
+                tabIndex={0}
+                className="outline-none select-text focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <div
                   ref={text}
@@ -280,24 +282,24 @@ export function UserMessage({
                     {open ? t("conversation.user.collapse") : t("conversation.user.expand")}
                   </Button>
                 ) : null}
-              </ContextMenuTrigger>
-              <ContextMenuContent className="w-auto min-w-44">
-                {selection === "" ? null : (
-                  <ContextMenuItem onClick={() => void onCopy(selection)}>
-                    {t("conversation.user.copySelection")}
-                  </ContextMenuItem>
-                )}
-                {item.text !== "" ? (
-                  <ContextMenuItem onClick={() => void onCopy(item.text)}>
-                    {t("conversation.user.copyMessage")}
-                  </ContextMenuItem>
-                ) : null}
-                <ContextMenuItem disabled={rewrite.disabled} onClick={() => onRewrite(sessionId, turn.id)}>
-                  {rewriteLabel}
+              </BubbleContent>
+            </ContextMenuTrigger>
+            <ContextMenuContent className="w-auto min-w-44">
+              {selection === "" ? null : (
+                <ContextMenuItem onClick={() => void onCopy(selection)}>
+                  {t("conversation.user.copySelection")}
                 </ContextMenuItem>
-              </ContextMenuContent>
-            </ContextMenu>
-          </Bubble>
+              )}
+              {item.text !== "" ? (
+                <ContextMenuItem onClick={() => void onCopy(item.text)}>
+                  {t("conversation.user.copyMessage")}
+                </ContextMenuItem>
+              ) : null}
+              <ContextMenuItem disabled={rewrite.disabled} onClick={() => onRewrite(sessionId, turn.id)}>
+                {rewriteLabel}
+              </ContextMenuItem>
+            </ContextMenuContent>
+          </ContextMenu>
         ) : null}
 
         {/* Portal-backed image lightbox: escapes `ReplacedTurns(opacity-60)` stacking context and traps focus/Esc. */}

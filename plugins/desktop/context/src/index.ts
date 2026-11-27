@@ -181,7 +181,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       name: "settings.page",
       key: "prompts",
       order: 28,
-      meta: { title: "context.prompts.title", icon: "FileText" },
+      meta: { title: "context.prompts.title", icon: "FileText", keywords: "context.prompts.keywords" },
       store,
       inject: (): PromptsSettingsInjected => ({
         sources: {

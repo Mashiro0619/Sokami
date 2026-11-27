@@ -1,5 +1,9 @@
 // Diff, non-overlapping fuzzy matching, and BOM / per-line CRLF-LF preserving atomic edit logic for the `edit` tool.
 
+import { detectTextFormat } from "@sokami/text-io";
+
+export { detectTextFormat };
+
 export interface EditHunk {
   oldText: string;
   newText: string;
@@ -31,22 +35,6 @@ function normalizeFuzzyLine(line: string): string {
     .replaceAll("\u201d", '"')
     .replaceAll("\u2013", "-")
     .replaceAll("\u2014", "-");
-}
-
-/** Detects whether a file uses UTF-8 BOM, dominant CRLF vs LF line endings, and whether endings are mixed. */
-export function detectTextFormat(raw: string): {
-  hasBom: boolean;
-  eol: "\r\n" | "\n";
-  mixedEol: boolean;
-  body: string;
-} {
-  const hasBom = raw.startsWith("\uFEFF");
-  const body = hasBom ? raw.slice(1) : raw;
-  const crlfCount = (body.match(/\r\n/g) ?? []).length;
-  const lfOnlyCount = (body.match(/(?<!\r)\n/g) ?? []).length;
-  const eol: "\r\n" | "\n" = crlfCount > lfOnlyCount ? "\r\n" : "\n";
-  const mixedEol = crlfCount > 0 && lfOnlyCount > 0;
-  return { hasBom, eol, mixedEol, body };
 }
 
 /** Extracts each line's exact original line ending (`"\r\n"`, `"\n"`, or `""` for the final unterminated line). */

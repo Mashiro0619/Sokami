@@ -7,7 +7,8 @@
 | [`contracts`](contracts/README.md) | `@sokami/contracts` | Host、GUI 和主进程共同依赖的最小约定：ID、`SokamiError`、协议版本、方法与通知和设置键的类型登记、JSON 值类型、`redact` | 所有 Host 插件、`@sokami/rpc`、两个应用；桌面插件主要用它的类型 |
 | [`rpc`](rpc/README.md) | `@sokami/rpc` | JSON-RPC 2.0 连接：把一条传输包成能发请求、发通知、登记处理函数的连接，错误对象的编解码 | Host 的 `rpc` 与 `platform`、桌面的 `connection`、两个应用 |
 | [`store`](store/README.md) | `@sokami/store` | 不依赖 React 的可观察状态：快照源、可写的存储、视图 store、浅比较 | 桌面插件的客户端模型与视图 store、`slots` 的渲染器 |
-| [`ui-desktop`](ui-desktop/README.md) | `@sokami/ui-desktop` | 桌面的视觉系统：设计令牌、基础组件、组件目录 | 全部有界面的桌面插件、`apps/desktop` 的渲染入口 |
+| [`text-io`](text-io/README.md) | `@sokami/text-io` | UTF-8/BOM/CRLF 编码检测与还原、二进制嗅探、SHA-256、Windows 重试原子写 | Host 的 `tool-files`、`changes`、`workspace` |
+| [`ui-desktop`](ui-desktop/README.md) | `@sokami/ui-desktop` | 桌面的视觉系统：设计令牌、基础组件、组件目录与 `DiffView` | 全部有界面的桌面插件、`apps/desktop` 的渲染入口 |
 
 组合（一个应用装配哪些插件）不在这里，在 [`profiles/`](../profiles/README.md)。
 
@@ -27,7 +28,8 @@
 contracts          不依赖任何包
 rpc                依赖 contracts、vscode-jsonrpc
 store              不依赖任何包
-ui-desktop         依赖 React、Tailwind CSS、Base UI 等界面依赖；不依赖 rpc
+text-io            只使用 Node 内置模块（node:crypto、node:fs）
+ui-desktop         依赖 React、Tailwind CSS、Base UI、Shiki 等界面依赖；不依赖 rpc
 ```
 
 - 库不依赖插件、应用和组合。

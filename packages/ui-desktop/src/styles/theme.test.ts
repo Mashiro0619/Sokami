@@ -33,6 +33,29 @@ const COLOR_TOKENS = [
   "--link",
 ];
 
+const DIFF_TOKENS = [
+  "--diff-add-bg",
+  "--diff-add-gutter",
+  "--diff-del-bg",
+  "--diff-del-gutter",
+  "--diff-hunk-bg",
+  "--diff-select-bg",
+];
+
+const EDITOR_SYNTAX_TOKENS = [
+  "--cm-tok-keyword",
+  "--cm-tok-string",
+  "--cm-tok-number",
+  "--cm-tok-comment",
+  "--cm-tok-type",
+  "--cm-tok-function",
+  "--cm-tok-property",
+  "--cm-tok-operator",
+  "--cm-tok-meta",
+];
+
+const ALL_THEME_TOKENS = [...COLOR_TOKENS, ...DIFF_TOKENS, ...EDITOR_SYNTAX_TOKENS];
+
 const css = readFileSync(new URL("./theme.css", import.meta.url), "utf8");
 
 function declarations(selector: string): Map<string, string> {
@@ -50,16 +73,19 @@ const light = declarations(":root");
 const dark = declarations(".dark");
 
 test(":root holds exactly the documented colour tokens plus --radius", () => {
-  assert.deepEqual([...light.keys()].sort(), [...COLOR_TOKENS, "--radius"].sort());
+  assert.deepEqual([...light.keys()].sort(), [...ALL_THEME_TOKENS, "--radius"].sort());
 });
 
 test(".dark redefines exactly the colour tokens", () => {
-  assert.deepEqual([...dark.keys()].sort(), [...COLOR_TOKENS].sort());
+  assert.deepEqual([...dark.keys()].sort(), [...ALL_THEME_TOKENS].sort());
 });
 
 test("every colour token is mapped to a Tailwind colour", () => {
   for (const token of COLOR_TOKENS) {
     assert.ok(css.includes(`--color-${token.slice(2)}: var(${token});`), token);
+  }
+  for (const token of DIFF_TOKENS) {
+    assert.ok(css.includes(`var(${token});`), token);
   }
 });
 

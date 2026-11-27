@@ -194,6 +194,8 @@ export interface CompactionEntry {
   id: ItemId;
   /** The turn immediately preceding this compaction, or `null` if none. */
   afterTurnId: TurnId | null;
+  /** Present (`true`) when compacted after `session.forked` before the forked session's first own turn. */
+  afterFork?: true;
   afterSeq: number;
   firstKeptSeq: number;
   status: CompactionStatus;
@@ -208,6 +210,43 @@ export interface CompactionEntry {
   createdAt: number;
   completedAt?: number;
 }
+
+/** A visual divider in the conversation timeline marking a model/reasoning/protocol or permission mode switch. */
+export type SessionMarker =
+  | {
+      kind: "model";
+      /** `seq` of the latest underlying `session.model_changed` event represented by this marker. */
+      seq: number;
+      createdAt: number;
+      /** Turn this switch belongs inside (mid-turn) or immediately after (between turns). */
+      turnId: TurnId;
+      /** Last item started before the switch when switched mid-turn; `null` between turns or at turn end. */
+      afterItemId: ItemId | null;
+      /** Present (`true`) when the switch happened after `session.forked` before the forked session's first own turn. */
+      afterFork?: true;
+      modelId: ModelId;
+      modelName: string;
+      protocol: ModelProtocol | null;
+      reasoning: ReasoningLevel;
+      previousModelId: ModelId;
+      previousModelName: string;
+      previousProtocol: ModelProtocol | null;
+      previousReasoning: ReasoningLevel;
+    }
+  | {
+      kind: "permissionMode";
+      /** `seq` of the latest underlying `permission.mode_changed` event represented by this marker. */
+      seq: number;
+      createdAt: number;
+      /** Turn this switch belongs inside (mid-turn) or immediately after (between turns). */
+      turnId: TurnId;
+      /** Last item started before the switch when switched mid-turn; `null` between turns or at turn end. */
+      afterItemId: ItemId | null;
+      /** Present (`true`) when the switch happened after `session.forked` before the forked session's first own turn. */
+      afterFork?: true;
+      previousMode: string;
+      mode: string;
+    };
 
 export interface ContextBucketBreakdown {
   tokens: number;
@@ -273,6 +312,8 @@ export interface SessionContent {
   turns: { turn: Turn; items: Item[] }[];
   /** Compaction checkpoints present in this session, when any exist. */
   compactions?: CompactionEntry[];
+  /** Coalesced model / reasoning / protocol and permission-mode switch markers in chronological order. */
+  markers?: SessionMarker[];
   /**
    * There for a forked session: the session and the turn it was forked at, and how many of its turns, counted
    * from the first, were copied from there. The source may be gone by now.
@@ -371,6 +412,8 @@ declare module "@sokami/contracts" {
     "session/contextUsage": { sessionId: SessionId; usage: ContextUsageSummary };
     /** Compaction checkpoint started or finished for a subscribed session. */
     "session/compactionUpdated": { sessionId: SessionId; compaction: CompactionEntry };
+    /** Switch timeline markers changed for a subscribed session (after model/reasoning/protocol or permission switch). */
+    "session/markersUpdated": { sessionId: SessionId; seq: number; markers: SessionMarker[] };
     /** The five below go to the connections subscribed to the session. `seq` is that of the event they stand for. */
     "turn/started": { sessionId: SessionId; seq: number; turn: Turn };
     "item/started": { sessionId: SessionId; seq: number; turnId: TurnId; item: Item };

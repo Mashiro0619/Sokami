@@ -284,7 +284,7 @@ type ToolResult = Pick<ToolResultBody, "outcome" | "content" | "isError" | "erro
 
 - `edit` 是字面量替换：`old_string` 在文件里必须恰好出现一次，`replace_all` 为真时替换全部；找不到或不唯一时以 `files.no_match`、`files.ambiguous_match` 失败，`content` 告诉模型先 `read` 再重试。v0.2 不提供 `apply_patch`：它的补丁语法是为特定模型训练的，对其他模型服务的模型不可靠（见替代方案）。
 - 文件按 UTF-8 读写。`read` 把 CRLF 统一成 LF 给模型；`edit` 在统一成 LF 的文本上匹配，写回时恢复文件原有的换行符和 BOM。不是合法 UTF-8 或含 NUL 的文件以 `files.not_text` 失败。
-- `write` 与 `edit` 在写盘之前把原内容交给 `ctx.changes.begin()`，写完后提交新内容；一轮改了哪些文件、怎样撤销，见[工作台与改动审查](2026-11-16-workbench-and-change-review.md#改动记录v02)。
+- `write` 与 `edit` 在写盘之前把原内容交给 `ctx.changes.begin()`，写完后提交新内容；一轮改了哪些文件、怎样撤销，见[工作台与改动审查](../../implemented/feature/2026-11-16-workbench-and-change-review.md#核心设计决策)。
 - `read`、`write`、`edit` 成功时经 `ToolOutput.paths` 给出目标文件的绝对路径（[嵌套的工程规则](2026-11-16-context-and-compaction.md#工程规则)靠它发现）。
 - `meta.diff` 是统一格式的差异，超过 12 KiB 时截断并置 `truncated`；界面用它画改动，不重新读文件。
 - `grep` 与 `glob` 遵守 `.gitignore`，实现用随应用分发的 ripgrep（依赖与分发方式未核对，实现前确认）。
@@ -442,7 +442,7 @@ interface QueuedMessage { id: QueuedMessageId; text: string; mode: "turn" | "ste
 - 进程树的终止：Job Object 需要 FFI 库或随应用分发的启动器，两者都是新的原生依赖，要在打包后的应用里验证。退到 `taskkill /T` 时，父进程先退出的孙进程会漏掉：命令已报告结束而进程还在。
 - 不遵守 `exec.signal` 的第三方工具会让停止多等 `abortGraceMs`，之后它的副作用可能仍在继续；Host 只能如实记 `unknown`。
 - 没有步骤数上限：模型陷入循环时只有用户停止能结束它，费用由用户承担。
-- 没有“先读后改”的门禁：用户在编辑器里改了文件、模型随后 `write` 覆盖，用户的改动被盖掉；`meta.diff` 让它被看见，[改动记录](2026-11-16-workbench-and-change-review.md#改动记录v02)保存了被覆盖的内容，撤销这一轮可以找回。
+- 没有“先读后改”的门禁：用户在编辑器里改了文件、模型随后 `write` 覆盖，用户的改动被盖掉；`meta.diff` 让它被看见，[改动记录](../../implemented/feature/2026-11-16-workbench-and-change-review.md#核心设计决策)保存了被覆盖的内容，撤销这一轮可以找回。
 - `turn/retry` 在含工具的轮次上不可用，失败之后要用户自己发一条消息才能继续，比一个按钮多一步。
 - 不属于工程的会话没有工具。
 - `callId` 在一个输出里是否总是唯一、非空，取决于各模型服务和 pi-ai 的各个协议实现，没有逐个核对；适配器兜底生成 ID 的规则因此是必需的。pi-ai 的 `pending`、`deferred` 两个结束原因的含义没有核对，`model-pi-ai` 实现工具之前要确认它们各自映射到哪个 `outcome`。

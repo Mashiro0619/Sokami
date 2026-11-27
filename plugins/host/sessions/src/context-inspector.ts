@@ -238,7 +238,8 @@ export function inspectSessionContext(input: InspectContextInput): ContextInspec
       if (
         evt.body.source === "project-rules" ||
         evt.body.source === "permission-mode" ||
-        evt.body.source === "plan-approved"
+        evt.body.source === "plan-approved" ||
+        evt.body.source === "workspace-changes"
       ) {
         buckets.rulesAndEnv.chars += formatted.length;
         buckets.rulesAndEnv.tokens += t;

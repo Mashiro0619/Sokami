@@ -1,6 +1,6 @@
 // Folds session events into the two things read from them: the summary row and the turns with their items.
 
-import { assertNever, type ModelId, type ProjectId, type SessionId, type TurnId } from "@sokami/contracts";
+import { assertNever, type ItemId, type ModelId, type ProjectId, type SessionId, type TurnId } from "@sokami/contracts";
 import type { ModelProtocol, ReasoningLevel } from "@sokami/host-models/protocol";
 import type { EventOf, SessionEvent } from "./events.ts";
 import type {
@@ -10,6 +10,7 @@ import type {
   Item,
   PlanProposalItem,
   SessionContent,
+  SessionMarker,
   ToolCallItem,
   Turn,
   TurnStatus,
@@ -212,11 +213,247 @@ export function completedToolCallItem(item: ToolCallItem, event: EventOf<"tool.r
   };
 }
 
+/** Options for folding session content and timeline markers. */
+export interface FoldContentOptions {
+  /** Optional live lookup for model display names on legacy events that predate `modelName` snapshots. */
+  resolveModelName?: (modelId: ModelId) => string | undefined;
+}
+
+function sameMarkerAnchor(a: SessionMarker, b: SessionMarker): boolean {
+  return a.turnId === b.turnId && a.afterItemId === b.afterItemId && (a.afterFork === true) === (b.afterFork === true);
+}
+
+function isNoopMarker(marker: SessionMarker): boolean {
+  if (marker.kind === "permissionMode") {
+    return marker.previousMode === marker.mode;
+  }
+  return (
+    marker.previousModelId === marker.modelId &&
+    marker.previousProtocol === marker.protocol &&
+    marker.previousReasoning === marker.reasoning
+  );
+}
+
+function pushCoalescedMarker(markers: SessionMarker[], incoming: SessionMarker, barrierSeq: number): void {
+  for (let i = markers.length - 1; i >= 0; i--) {
+    const existing = markers[i];
+    if (existing === undefined) continue;
+    if (existing.seq <= barrierSeq || !sameMarkerAnchor(existing, incoming)) break;
+    if (existing.kind !== incoming.kind) continue;
+
+    const merged: SessionMarker =
+      existing.kind === "model" && incoming.kind === "model"
+        ? {
+            ...incoming,
+            previousModelId: existing.previousModelId,
+            previousModelName: existing.previousModelName,
+            previousProtocol: existing.previousProtocol,
+            previousReasoning: existing.previousReasoning,
+          }
+        : existing.kind === "permissionMode" && incoming.kind === "permissionMode"
+          ? {
+              ...incoming,
+              previousMode: existing.previousMode,
+            }
+          : incoming;
+
+    markers.splice(i, 1);
+    if (!isNoopMarker(merged)) {
+      markers.push(merged);
+    }
+    return;
+  }
+  if (!isNoopMarker(incoming)) {
+    markers.push(incoming);
+  }
+}
+
+/**
+ * Extracts coalesced timeline switch markers (`session.model_changed` and `permission.mode_changed`) from `events`:
+ * - Switches before the first turn never produce a floating marker.
+ * - Mid-turn switches anchor to the last item started before the switch; if the turn finishes with no further items
+ *   after the switch, the trailing marker normalizes to the turn boundary (`afterItemId: null`) so it renders after
+ *   the turn footer and coalesces with any subsequent idle switches.
+ * - Consecutive switches of the same kind at the same anchor (without crossing a fork or compaction) coalesce into
+ *   one net change, and net no-ops (e.g. A -> B -> A) disappear cleanly.
+ */
+export function foldMarkers(
+  events: readonly SessionEvent[],
+  resolveModelName?: (modelId: ModelId) => string | undefined,
+): SessionMarker[] {
+  // Pre-pass: gather recorded model display names from step snapshots and model-change snapshots so even legacy
+  // events without `modelName` render human-readable names when the model was used anywhere in the session.
+  const knownModelNames = new Map<ModelId, string>();
+  for (const event of events) {
+    if (event.type === "step.started") {
+      knownModelNames.set(event.body.model.id, event.body.model.name);
+    } else if ((event.type === "session.created" || event.type === "session.model_changed") && event.body.modelName) {
+      knownModelNames.set(event.body.modelId, event.body.modelName);
+    }
+  }
+  const nameOf = (modelId: ModelId, explicit?: string): string =>
+    explicit ?? knownModelNames.get(modelId) ?? resolveModelName?.(modelId) ?? modelId;
+
+  const markers: SessionMarker[] = [];
+  let currentModelId: ModelId | undefined;
+  let currentModelName = "";
+  let currentProtocol: ModelProtocol | null = null;
+  let currentReasoning: ReasoningLevel = "off";
+
+  let activeTurnId: TurnId | null = null;
+  let lastTurnId: TurnId | null = null;
+  let activeTurnLastItemId: ItemId | null = null;
+  let lastForkSeq = 0;
+  let lastCompactionSeq = 0;
+  let hasTurnAfterFork = false;
+
+  for (const event of events) {
+    switch (event.type) {
+      case "session.created":
+        currentModelId = event.body.modelId;
+        currentModelName = nameOf(event.body.modelId, event.body.modelName);
+        currentProtocol = event.body.protocol ?? null;
+        currentReasoning = event.body.reasoning;
+        break;
+      case "turn.started":
+        activeTurnId = event.turnId;
+        lastTurnId = event.turnId;
+        activeTurnLastItemId = null;
+        hasTurnAfterFork = true;
+        break;
+      case "user.message":
+      case "step.started":
+      case "tool.call":
+      case "plan.proposed":
+        if (event.turnId === activeTurnId) {
+          activeTurnLastItemId = event.body.itemId;
+        }
+        break;
+      case "turn.completed":
+        if (event.turnId === activeTurnId) {
+          // Any switch that happened after the last item of this turn had no subsequent step/tool inside the turn;
+          // normalize it to the turn boundary so it displays below the turn footer and coalesces with idle switches.
+          for (let i = markers.length - 1; i >= 0; i--) {
+            const m = markers[i];
+            if (m === undefined || m.turnId !== activeTurnId) break;
+            if (m.afterItemId !== null && m.afterItemId === activeTurnLastItemId) {
+              markers[i] = { ...m, afterItemId: null };
+            }
+          }
+          activeTurnId = null;
+          activeTurnLastItemId = null;
+        }
+        break;
+      case "session.forked":
+        // Only the latest fork is represented by `forkedFrom`; clear `afterFork` from markers of any earlier fork.
+        for (let i = 0; i < markers.length; i++) {
+          const prev = markers[i];
+          if (prev?.afterFork === true) {
+            const { afterFork: _dropped, ...rest } = prev;
+            markers[i] = rest;
+          }
+        }
+        lastForkSeq = event.seq;
+        hasTurnAfterFork = false;
+        break;
+      case "compaction.requested":
+      case "compaction.completed":
+        lastCompactionSeq = event.seq;
+        break;
+      case "session.model_changed": {
+        const previousModelId = currentModelId;
+        const previousModelName = currentModelName;
+        const previousProtocol = currentProtocol;
+        const previousReasoning = currentReasoning;
+        const nextModelId = event.body.modelId;
+        const nextModelName = nameOf(nextModelId, event.body.modelName);
+        const nextProtocol = event.body.protocol ?? null;
+        const nextReasoning = event.body.reasoning;
+
+        currentModelId = nextModelId;
+        currentModelName = nextModelName;
+        currentProtocol = nextProtocol;
+        currentReasoning = nextReasoning;
+
+        const turnId = activeTurnId ?? lastTurnId;
+        if (turnId === null || previousModelId === undefined) break;
+
+        const afterFork = activeTurnId === null && lastForkSeq > 0 && !hasTurnAfterFork;
+        const barrierSeq = Math.max(lastForkSeq, lastCompactionSeq);
+        pushCoalescedMarker(
+          markers,
+          {
+            kind: "model",
+            seq: event.seq,
+            createdAt: event.createdAt,
+            turnId,
+            afterItemId: activeTurnId !== null ? activeTurnLastItemId : null,
+            ...(afterFork ? { afterFork: true as const } : {}),
+            modelId: nextModelId,
+            modelName: nextModelName,
+            protocol: nextProtocol,
+            reasoning: nextReasoning,
+            previousModelId,
+            previousModelName,
+            previousProtocol,
+            previousReasoning,
+          },
+          barrierSeq,
+        );
+        break;
+      }
+      case "permission.mode_changed": {
+        const turnId = activeTurnId ?? lastTurnId;
+        if (turnId === null) break;
+        const afterFork = activeTurnId === null && lastForkSeq > 0 && !hasTurnAfterFork;
+        const barrierSeq = Math.max(lastForkSeq, lastCompactionSeq);
+        pushCoalescedMarker(
+          markers,
+          {
+            kind: "permissionMode",
+            seq: event.seq,
+            createdAt: event.createdAt,
+            turnId,
+            afterItemId: activeTurnId !== null ? activeTurnLastItemId : null,
+            ...(afterFork ? { afterFork: true as const } : {}),
+            previousMode: event.body.previousMode,
+            mode: event.body.mode,
+          },
+          barrierSeq,
+        );
+        break;
+      }
+      case "session.renamed":
+      case "title.requested":
+      case "context.message":
+      case "tools.declared":
+      case "assistant.message":
+      case "tool.result":
+      case "approval.requested":
+      case "approval.resolved":
+      case "clarification.requested":
+      case "clarification.resolved":
+      case "plan.resolved":
+      case "plan.adopted":
+      case "system.snapshot":
+        break;
+      default:
+        assertNever(event);
+    }
+  }
+  return markers;
+}
+
 /**
  * The turns and items of a session. With `afterSeq`, only the turns that have an event after it and the turns
  * still running; each of them with all its items.
  */
-export function foldContent(sessionId: SessionId, events: readonly SessionEvent[], afterSeq?: number): SessionContent {
+export function foldContent(
+  sessionId: SessionId,
+  events: readonly SessionEvent[],
+  afterSeq?: number,
+  options?: FoldContentOptions,
+): SessionContent {
   interface Entry {
     turn: Turn;
     items: Item[];
@@ -227,6 +464,7 @@ export function foldContent(sessionId: SessionId, events: readonly SessionEvent[
   const compactions: CompactionEntry[] = [];
   const compactionById = new Map<string, CompactionEntry>();
   let forkedFrom: SessionContent["forkedFrom"];
+  let hasTurnAfterFork = false;
   const entryOf = (event: SessionEvent & { turnId: TurnId }): Entry => {
     const entry = byTurn.get(event.turnId);
     if (entry === undefined) {
@@ -241,6 +479,7 @@ export function foldContent(sessionId: SessionId, events: readonly SessionEvent[
         const entry: Entry = { turn: startedTurn(event), items: [], lastSeq: event.seq };
         entries.push(entry);
         byTurn.set(event.turnId, entry);
+        hasTurnAfterFork = true;
         break;
       }
       case "user.message":
@@ -307,13 +546,24 @@ export function foldContent(sessionId: SessionId, events: readonly SessionEvent[
         break;
       }
       case "session.forked":
+        for (let i = 0; i < compactions.length; i++) {
+          const prev = compactions[i];
+          if (prev?.afterFork === true) {
+            const { afterFork: _dropped, ...rest } = prev;
+            compactions[i] = rest;
+            compactionById.set(rest.id, rest);
+          }
+        }
         forkedFrom = { ...event.body.from, inheritedTurns: entries.length };
+        hasTurnAfterFork = false;
         break;
       case "compaction.requested": {
         const afterTurnId = entries.at(-1)?.turn.id ?? null;
+        const afterFork = forkedFrom !== undefined && !hasTurnAfterFork;
         const rec: CompactionEntry = {
           id: event.body.itemId,
           afterTurnId,
+          ...(afterFork ? { afterFork: true as const } : {}),
           afterSeq: event.seq,
           firstKeptSeq: event.body.firstKeptSeq,
           status: "running",
@@ -330,9 +580,11 @@ export function foldContent(sessionId: SessionId, events: readonly SessionEvent[
       }
       case "compaction.completed": {
         const existing = compactionById.get(event.body.itemId);
+        const afterFork = existing?.afterFork === true || (forkedFrom !== undefined && !hasTurnAfterFork);
         const updated: CompactionEntry = {
           id: event.body.itemId,
           afterTurnId: existing?.afterTurnId ?? entries.at(-1)?.turn.id ?? null,
+          ...(afterFork ? { afterFork: true as const } : {}),
           afterSeq: event.seq,
           firstKeptSeq: event.body.firstKeptSeq,
           status: event.body.status,
@@ -378,10 +630,12 @@ export function foldContent(sessionId: SessionId, events: readonly SessionEvent[
     afterSeq === undefined
       ? entries
       : entries.filter((entry) => entry.lastSeq > afterSeq || entry.turn.status === "running");
+  const markers = foldMarkers(events, options?.resolveModelName);
   return {
     seq: events.at(-1)?.seq ?? 0,
     turns: kept.map(({ turn, items }) => ({ turn, items })),
     ...(compactions.length > 0 ? { compactions } : {}),
+    ...(markers.length > 0 ? { markers } : {}),
     ...(forkedFrom === undefined ? {} : { forkedFrom }),
   };
 }

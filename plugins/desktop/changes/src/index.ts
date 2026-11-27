@@ -1,0 +1,343 @@
+// Desktop plugin `changes`: per-turn summary cards, PR diff review panel, inline comments, and reversible undo/redo.
+
+import type { Context } from "@deepseek-ai/cordis";
+import type { SessionId, TurnId } from "@sokami/contracts";
+// Type only: brings in `ctx.composer`, `ctx.panel`, and `changes/*` RPCs.
+import type {} from "@sokami/desktop-composer";
+import type {} from "@sokami/desktop-panel";
+import type {} from "@sokami/desktop-sessions";
+import type {} from "@sokami/desktop-settings";
+import type {} from "@sokami/desktop-shell";
+import type { ChangeActionResult } from "@sokami/host-changes/protocol";
+import { RpcError } from "@sokami/rpc";
+import { toast } from "@sokami/ui-desktop/components/sonner";
+import { z } from "zod";
+import type {} from "./commands.ts";
+import { ChangesReviewTab, type ChangesReviewTabDeps } from "./components/changes-review-tab.tsx";
+import { ChangesSettingsSection } from "./components/changes-settings-section.tsx";
+import { TurnChangesCard } from "./components/turn-changes-card.tsx";
+import type { ChangesSettingsInjected, ReviewTabActions, TurnChangesCardInjected } from "./entries.ts";
+import { zhCN } from "./locales/zh-CN.ts";
+import {
+  AUTO_OPEN_REVIEW_SETTING,
+  autoOpenReviewSchema,
+  DIFF_MODE_SETTING,
+  type DiffModeSetting,
+  diffModeSchema,
+} from "./settings.ts";
+import { buildReviewCommentQuote, createChangesStore, findLatestUndoableTurn } from "./store.ts";
+
+export const name = "changes";
+export const inject = ["host", "sessions", "panel", "composer", "settings", "slots", "commands", "i18n"];
+
+export const Config = z.strictObject({});
+
+const REVIEW_TAB_KIND = "changes.review";
+const REVIEW_TAB_KEY = "active";
+
+function isRpcCode(error: unknown, code: string): boolean {
+  if (!(error instanceof RpcError)) return false;
+  const data = error.data as { code?: unknown } | undefined;
+  return data?.code === code;
+}
+
+export function apply(ctx: Context, _config: z.output<typeof Config>): void {
+  const logger = ctx.logger;
+  const host = ctx.host;
+  const sessions = ctx.sessions;
+  const panel = ctx.panel;
+  const composer = ctx.composer;
+  const settings = ctx.settings;
+  const i18n = ctx.i18n;
+  i18n.register("zh-CN", zhCN);
+
+  settings.define(DIFF_MODE_SETTING, { schema: diffModeSchema, default: "unified" });
+  settings.define(AUTO_OPEN_REVIEW_SETTING, { schema: autoOpenReviewSchema, default: false });
+
+  const diffModeSetting = settings.source(DIFF_MODE_SETTING);
+  const autoOpenSetting = settings.source(AUTO_OPEN_REVIEW_SETTING);
+
+  const store = createChangesStore();
+  let disposed = false;
+  ctx.effect(() => () => {
+    disposed = true;
+  });
+
+  const hydrateSession = (sessionId: SessionId): void => {
+    if (host.connection.getSnapshot().state !== "connected") return;
+    void host
+      .request("changes/listSession", { sessionId })
+      .then(({ turns }) => {
+        if (!disposed) store.actions.setSessionTurns(sessionId, turns);
+      })
+      .catch((error: unknown) => {
+        if (!disposed) logger.warn("failed to load session changes", { sessionId, error });
+      });
+  };
+
+  const openReview = (sessionId: SessionId, turnId: TurnId, filePath?: string): void => {
+    const params = {
+      sessionId,
+      turnId,
+      ...(filePath !== undefined ? { path: filePath } : {}),
+    };
+    panel.open({
+      kind: REVIEW_TAB_KIND,
+      key: REVIEW_TAB_KEY,
+      params,
+      reveal: true,
+    });
+    panel.updateTab(REVIEW_TAB_KIND, REVIEW_TAB_KEY, { params });
+  };
+
+  const performUndoOrRedo = async (
+    mode: "undo" | "redo",
+    sessionId: SessionId,
+    turnId: TurnId,
+    paths?: string[],
+    force?: boolean,
+  ): Promise<ChangeActionResult | null> => {
+    try {
+      const result =
+        mode === "undo"
+          ? await host.request("changes/undo", {
+              sessionId,
+              turnId,
+              ...(paths !== undefined ? { paths } : {}),
+              ...(force === true ? { force: true } : {}),
+            })
+          : await host.request("changes/redo", {
+              sessionId,
+              turnId,
+              ...(paths !== undefined ? { paths } : {}),
+              ...(force === true ? { force: true } : {}),
+            });
+
+      // Refresh the turn summary immediately so badges & buttons reflect the latest state.
+      void host
+        .request("changes/list", { sessionId, turnId })
+        .then((turnChanges) => {
+          if (!disposed) store.actions.upsertTurn(turnChanges);
+        })
+        .catch(() => {});
+
+      if (result.conflictCount === 0 || force === true) {
+        if (result.changedCount === 0) {
+          toast(i18n.t("changes.toast.nothingChanged"));
+        } else if (mode === "undo") {
+          const backedUp = result.results.some((item) => item.hadOverrideBackup === true);
+          toast(
+            backedUp
+              ? i18n.t("changes.toast.undoDoneWithBackup", { count: result.changedCount })
+              : i18n.t("changes.toast.undoDone", { count: result.changedCount }),
+          );
+        } else {
+          toast(i18n.t("changes.toast.redoDone", { count: result.changedCount }));
+        }
+      }
+      return result;
+    } catch (error) {
+      if (isRpcCode(error, "changes.turn_running")) {
+        toast.error(i18n.t("changes.toast.turnRunning"));
+      } else {
+        const reason = error instanceof Error ? error.message : String(error);
+        toast.error(i18n.t("changes.toast.actionFailed", { reason }));
+      }
+      return null;
+    }
+  };
+
+  // Hydrate changes for the active session on switch and on reconnect.
+  const hydrateActive = (): void => {
+    const current = sessions.currentSource.getSnapshot().current;
+    if (current?.kind === "session") hydrateSession(current.sessionId);
+  };
+  hydrateActive();
+  ctx.effect(() => sessions.currentSource.subscribe(hydrateActive));
+  host.onConnected(() => {
+    hydrateActive();
+  });
+
+  // Refresh turn summary whenever Host notifies `changes/updated`.
+  host.onNotification("changes/updated", ({ sessionId, turnId }) => {
+    void host
+      .request("changes/list", { sessionId, turnId })
+      .then((turnChanges) => {
+        if (disposed) return;
+        const existed = store.getSnapshot().bySession[sessionId]?.some((item) => item.turnId === turnId) ?? false;
+        store.actions.upsertTurn(turnChanges);
+
+        const current = sessions.currentSource.getSnapshot().current;
+        if (
+          !existed &&
+          autoOpenSetting.getSnapshot() === true &&
+          current?.kind === "session" &&
+          current.sessionId === sessionId &&
+          turnChanges.files.length > 0
+        ) {
+          openReview(sessionId, turnId);
+        }
+      })
+      .catch((error: unknown) => {
+        if (!disposed) logger.warn("failed to refresh turn changes", { sessionId, turnId, error });
+      });
+  });
+
+  // Drop cached changes for removed sessions.
+  ctx.effect(() => {
+    let known = new Set<SessionId>(sessions.list().map((session) => session.id));
+    return sessions.listSource.subscribe(() => {
+      const now = new Set<SessionId>(sessions.list().map((session) => session.id));
+      for (const id of known) {
+        if (!now.has(id)) store.actions.dropSession(id);
+      }
+      known = now;
+    });
+  });
+
+  // Keep inline diff comments synchronized with `ctx.composer` staged quote chips (deleting/sending clears inline cards).
+  const activeQuotesSource = composer.quotesSource();
+  ctx.effect(() =>
+    activeQuotesSource.subscribe(() => {
+      const current = sessions.currentSource.getSnapshot().current;
+      if (current?.kind !== "session") return;
+      const activeIds = new Set(activeQuotesSource.getSnapshot().map((quote) => quote.id));
+      store.actions.syncSessionCommentIds(current.sessionId, activeIds);
+    }),
+  );
+
+  // Command: undo the latest undoable turn in the active session.
+  ctx.commands.register({
+    id: "changes.undoLastTurn",
+    title: "changes.command.undoLastTurn",
+    enabled: () => {
+      if (host.connection.getSnapshot().state !== "connected") return false;
+      const current = sessions.currentSource.getSnapshot();
+      if (current.current?.kind !== "session") return false;
+      if (current.view?.turns.at(-1)?.status === "running") return false;
+      return findLatestUndoableTurn(store.getSnapshot(), current.current.sessionId) !== undefined;
+    },
+    watch: [host.connection, sessions.currentSource, store],
+    run: async () => {
+      const current = sessions.currentSource.getSnapshot().current;
+      if (current?.kind !== "session") return;
+      const targetTurn = findLatestUndoableTurn(store.getSnapshot(), current.sessionId);
+      if (targetTurn === undefined) return;
+      const result = await performUndoOrRedo("undo", current.sessionId, targetTurn.turnId);
+      if (result !== null && result.conflictCount > 0) {
+        const firstConflict = result.results.find((item) => item.outcome === "conflict");
+        openReview(current.sessionId, targetTurn.turnId, firstConflict?.path);
+      }
+    },
+  });
+
+  // Register turn summary card in `conversation.turn.footer`.
+  ctx.slots.register(
+    {
+      name: "conversation.turn.footer",
+      id: "changes-summary",
+      order: 10,
+      store,
+      inject: (): TurnChangesCardInjected => ({
+        sources: {
+          connection: host.connection,
+          current: sessions.currentSource,
+        },
+        onOpenReview: openReview,
+        onUndo: (sessionId, turnId, paths, force) => performUndoOrRedo("undo", sessionId, turnId, paths, force),
+        onRedo: (sessionId, turnId, paths, force) => performUndoOrRedo("redo", sessionId, turnId, paths, force),
+      }),
+    },
+    TurnChangesCard,
+  );
+
+  // Register `changes.review` tab kind in `ctx.panel`.
+  const reviewActions: ReviewTabActions = {
+    loadDiff: (sessionId, turnId, path) => host.request("changes/diff", { sessionId, turnId, path }),
+    undo: (sessionId, turnId, paths, force) => performUndoOrRedo("undo", sessionId, turnId, paths, force),
+    redo: (sessionId, turnId, paths, force) => performUndoOrRedo("redo", sessionId, turnId, paths, force),
+    openInIde: (filePath, line) => {
+      panel.openInPreferredIde(filePath, line);
+    },
+    setDiffMode: (mode: DiffModeSetting) => {
+      settings.set(DIFF_MODE_SETTING, mode).catch((error: unknown) => {
+        logger.warn("diff mode setting not saved", { error });
+      });
+    },
+    addComment: (input) => {
+      const id = `diff-comment:${crypto.randomUUID()}`;
+      const sideLabel = input.side === "old" ? i18n.t("changes.review.sideOld") : i18n.t("changes.review.sideNew");
+      const quote = buildReviewCommentQuote({ ...input, id, sideLabel });
+      composer.addQuote(quote, { kind: "session", sessionId: input.sessionId });
+      store.actions.addComment({
+        id,
+        sessionId: input.sessionId,
+        turnId: input.turnId,
+        path: input.path,
+        display: input.display,
+        side: input.side,
+        startLine: input.startLine,
+        endLine: input.endLine,
+        comment: input.comment,
+      });
+      toast(i18n.t("changes.toast.commentAdded"));
+    },
+    removeComment: (sessionId, commentId) => {
+      store.actions.removeComment(commentId);
+      composer.removeQuote(commentId, { kind: "session", sessionId });
+    },
+    focusComposer: () => {
+      composer.focus();
+    },
+  };
+
+  const reviewDeps: ChangesReviewTabDeps = {
+    store,
+    currentSource: sessions.currentSource,
+    connectionSource: host.connection,
+    diffModeSource: diffModeSetting,
+    t: i18n.t,
+    actions: reviewActions,
+  };
+
+  panel.registerKind({
+    kind: REVIEW_TAB_KIND,
+    icon: "GitCompareArrows",
+    title: () => i18n.t("changes.review.tabTitle"),
+    component: ChangesReviewTab,
+    deps: reviewDeps,
+    launcher: {
+      id: "changes-review",
+      order: 10,
+      label: () => i18n.t("changes.review.launcher"),
+      defaultKey: REVIEW_TAB_KEY,
+      defaultParams: () => {
+        const current = sessions.currentSource.getSnapshot().current;
+        if (current?.kind !== "session") return {};
+        const turns = store.getSnapshot().bySession[current.sessionId] ?? [];
+        const latest = [...turns].reverse().find((item) => item.files.length > 0);
+        if (latest === undefined) return { sessionId: current.sessionId };
+        return { sessionId: current.sessionId, turnId: latest.turnId };
+      },
+    },
+  });
+
+  // Register settings section inside Settings -> "工作台".
+  ctx.slots.register(
+    {
+      name: "settings.workbench.section",
+      id: "changes-review",
+      order: 10,
+      inject: (): ChangesSettingsInjected => ({
+        sources: {
+          connection: host.connection,
+          diffMode: diffModeSetting,
+          autoOpen: autoOpenSetting,
+        },
+        onSetDiffMode: (mode) => settings.set(DIFF_MODE_SETTING, mode),
+        onSetAutoOpen: (enabled) => settings.set(AUTO_OPEN_REVIEW_SETTING, enabled),
+      }),
+    },
+    ChangesSettingsSection,
+  );
+}

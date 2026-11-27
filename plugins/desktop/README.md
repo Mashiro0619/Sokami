@@ -22,12 +22,18 @@
 | [`theme`](theme/README.md) | — | `settings`、`native`、`host`、`slots`、`i18n` | 主题切换（跟随系统、深色、浅色）；同步标题栏按钮区的颜色；外观页 |
 | [`projects`](projects/README.md) | `ctx.projects` | `host`、`slots`、`i18n`、`commands`、`native`、`settings` | 项目的客户端模型；侧栏的项目分组、添加项目、项目菜单 |
 | [`sessions`](sessions/README.md) | `ctx.sessions` | `host`、`slots`、`i18n`、`commands`、`settings`、`projects`、`shell` | 会话的客户端模型（列表、订阅、当前会话）；侧栏的会话列表、新会话入口 |
-| [`conversation`](conversation/README.md) | — | `sessions`、`projects`、`host`、`slots`、`commands`、`i18n`、`native`、`shell`、`settings` | 主区：新会话视图、对话记录、用户附件与图片灯箱、只读工具分组、压缩分割线、轮次状态、错误提示、滚动跟随、对话设置页 |
-| [`tools`](tools/README.md) | — | `host`、`slots`、`i18n` | 对话内工具调用条目卡片渲染（单行摘要、彩色 Diff、流式输出、后台任务终止与完整输出按需加载） |
+| [`panel`](panel/README.md) | `ctx.panel` | `host`、`shell`、`projects`、`sessions`、`native`、`settings`、`slots`、`commands`、`i18n` | 右侧工作台按项目分组多标签容器、顶栏外部 IDE「打开」按钮、设置「工作台」页框架 |
+| [`conversation`](conversation/README.md) | — | `sessions`、`projects`、`host`、`slots`、`commands`、`i18n`、`native`、`shell`、`settings` | 主区：新会话视图、对话记录、用户附件与图片灯箱、只读工具分组、压缩分割线、轮次页脚插槽、轮次状态、错误提示、滚动跟随、对话设置页 |
+| [`tools`](tools/README.md) | — | `host`、`slots`、`i18n` | 对话内工具调用条目卡片渲染（单行摘要、彩色 Diff、内联诊断错误、流式输出、后台任务终止与完整输出按需加载） |
 | [`permissions`](permissions/README.md) | — | `host`、`models`、`projects`、`sessions`、`settings`、`slots`、`i18n` | 5 档模式选择器、高风险确认弹窗、底部审批与澄清问答条、Plan 审阅卡、权限与 Guardian 设置页 |
 | [`context`](context/README.md) | — | `host`、`models`、`projects`、`sessions`、`settings`、`slots`、`i18n` | 微缩环形上下文进度指示与 Popover、上下文检查器弹窗、三层提示词设置页、自动标题/压缩/辅助模型设置 |
-| [`composer`](composer/README.md) | — | `host`、`sessions`、`models`、`shell`、`native`、`settings`、`slots`、`commands`、`i18n` | 输入区：输入、附件与大段粘贴折叠、`@` 模糊引用补全、运行期 Steer/Queue 队列条、发送与停止、草稿 |
+| [`composer`](composer/README.md) | `ctx.composer` | `host`、`sessions`、`models`、`shell`、`native`、`settings`、`slots`、`commands`、`i18n` | 输入区：输入、结构化引用芯片、附件与大段粘贴折叠、`@` 模糊引用补全、运行期 Steer/Queue 队列条、发送与停止、草稿 |
 | [`models`](models/README.md) | `ctx.models` | `host`、`slots`、`i18n`、`commands`、`settings`、`sessions` | 模型配置的客户端模型；设置的模型页（含配置导入导出、代理与重试）；输入区的模型选择器、协议切换器、思考强度、没有模型时的引导 |
+| [`changes`](changes/README.md) | — | `host`、`sessions`、`panel`、`composer`、`settings`、`slots`、`commands`、`i18n` | 轮次改动摘要卡、PR 级 Diff 审查页、行内批注引用、中文冲突确认弹窗与可反悔 Undo/Redo |
+| [`files`](files/README.md) | `ctx.files` | `host`、`panel`、`composer`、`i18n` | 项目文件树、CodeMirror 6 轻编辑、冲突保存与未保存守卫、选区引用与诊断标记渲染 |
+| [`terminal`](terminal/README.md) | — | `host`、`shell`、`panel`、`native`、`settings`、`slots`、`i18n` | 懒加载 `xterm.js` 多标签交互终端（底部抽屉与右侧停靠切换）及后台任务统一视图 |
+| [`git`](git/README.md) | — | `host`、`panel`、`files`、`i18n` | Git 工作流面板（按文件/按块暂存、AI 提交说明生成、提交、分支与 Worktree 管理） |
+| [`diagnostics`](diagnostics/README.md) | — | `host`、`panel`、`files`、`composer`、`settings`、`slots`、`i18n` | 「问题」面板、文件树/编辑器波浪线同步、一键发给 AI 修复与代码诊断/LSP 设置分组 |
 
 - “依赖的服务”一列就是各插件 `inject` 的内容，写的是服务的键：`host` 由 `connection` 提供，其余的键与提供它的插件同名。
 - `ctx.logger` 不在其中：它是 Cordis 自带的，每个插件直接用，桌面 `logger` 只是它的输出端。
@@ -59,7 +65,7 @@
 
 ## 入口固定挂载的两个
 
-`native` 与 `connection` 是渲染进程与外界的两个接口，由 [`apps/desktop`](../../apps/desktop/README.md#渲染入口) 的渲染入口固定挂载，不在组合的清单里，不能经用户补丁停用。其余 12 个在[桌面应用的默认组合](../../profiles/desktop/README.md)里。
+`native` 与 `connection` 是渲染进程与外界的两个接口，由 [`apps/desktop`](../../apps/desktop/README.md#渲染入口) 的渲染入口固定挂载，不在组合的清单里，不能经用户补丁停用。其余 21 个在[桌面应用的默认组合](../../profiles/desktop/README.md)里。
 
 | 插件 | 入口交给它的 | 它转成什么 |
 |---|---|---|
@@ -87,7 +93,12 @@
 | `context` | `sessions`、[`prompts`](../host/prompts/README.md)、`models` | `session/inspectContext`、`session/compact`、`session/refreshPrompt`、`prompt/*`、`session/contextUsage`、`session/compactionUpdated` |
 | `composer` | `sessions`、`resources`、[`references`](../host/references/README.md) | `session/create`、`turn/start`、`turn/interrupt`、`turn/enqueue`、`turn/queue*`、`draft/get`、`draft/set`、`resource/stageFile`、`resource/stageUpload`、`resource/readImageDataUrl`、`reference/*` |
 | `models` | [`models`](../host/models/README.md)、`sessions` | `modelProvider/*`、`model/*` 的全部方法与通知；`session/setModel` |
-| `theme`、`shell` | — | 不发请求。自己的 `view.` 设置键经桌面的 `ctx.settings` 读写 |
+| `changes` | [`changes`](../host/changes/README.md)、`sessions` | `changes/*` 的全部方法与通知 |
+| `files` | [`workspace`](../host/workspace/README.md) | `workspace/*` 的全部方法与通知 |
+| `terminal` | [`terminals`](../host/terminals/README.md)、`tool-shell` | `terminal/*`、`shell/listJobs`、`shell/killJob`、`shell/jobUpdated` |
+| `git` | [`git`](../host/git/README.md)、`workspace`、`changes` | `git/*`、`workspace/changed`、`changes/updated` |
+| `diagnostics` | [`diagnostics`](../host/diagnostics/README.md)、[`lsp`](../host/lsp/README.md) | `diagnostics/*`、`lsp/*` 设置镜像 |
+| `theme`、`shell`、`panel` | — | 不发业务请求。自己的 `view.` 设置键经桌面的 `ctx.settings` 读写 |
 | `native`、`i18n`、`slots`、`commands` | — | 不接触 Host |
 
 - Host 的 `platform`、`storage`、`credentials`、`model-pi-ai`、`tools`、`tool-files` 没有直接对应的桌面插件。
@@ -101,17 +112,23 @@
 | 插件 | 声明的插槽 | 命令的域 | 设置键 |
 |---|---|---|---|
 | `slots` | `root` | — | — |
-| `shell` | `shell.view`、`shell.overlay`、`shell.titlebar.start`、`shell.titlebar.end`、`workbench.sidebar.top`、`workbench.sidebar.section`、`workbench.sidebar.bottom`、`workbench.main` | `shell.*` | `view.shell.sidebarWidth`、`view.shell.sidebarCollapsed` |
+| `shell` | `shell.view`、`shell.overlay`、`shell.titlebar.start`、`shell.titlebar.end`、`workbench.sidebar.top`、`workbench.sidebar.section`、`workbench.sidebar.bottom`、`workbench.main`、`workbench.aside`、`workbench.bottom` | `shell.*` | `view.shell.sidebarWidth`、`view.shell.sidebarCollapsed`、`view.shell.asideOpen`、`view.shell.asideWidth`、`view.shell.bottomOpen`、`view.shell.bottomHeight`、`view.shell.terminalDock` |
 | `settings` | `settings.page` | `settings.*` | — |
-| `theme` | — | — | `view.theme.mode` |
+| `theme` | — | — | `view.theme.mode`、`view.theme.fontZh`、`view.theme.fontOther`、`view.theme.fontMono` |
 | `projects` | `projects.group.sessions` | `projects.*` | `view.projects.collapsed` |
 | `sessions` | — | `sessions.*` | `view.sessions.lastOpened` |
-| `conversation` | `conversation.item`、`conversation.composer`、`settings.chat.section` | `conversation.*` | `view.conversation.thinkingDisplay` |
+| `panel` | `settings.workbench.section` | `panel.*` | `view.panel.layout`、`view.panel.externalIde`、`view.panel.customIdeCommand` |
+| `conversation` | `conversation.item`、`conversation.turn.footer`、`conversation.composer`、`settings.chat.section` | `conversation.*` | `view.conversation.thinkingDisplay`、`view.conversation.showTraceIcons` |
 | `tools` | — | — | — |
 | `permissions` | — | — | —（权限设置键归 Host `permissions`） |
 | `context` | — | — | —（提示词与压缩设置键归 Host `prompts` / `sessions`） |
 | `composer` | `composer.header`、`composer.controls`、`composer.notice` | `composer.*` | `view.composer.sendKey`、`view.composer.largePasteChars`、`view.composer.largePasteLines` |
 | `models` | — | `models.*` | —（`models.defaultModel`、`models.defaultProtocol`、`models.defaultReasoning`、`models.proxy*`、`models.retry*` 归 Host `models`） |
+| `changes` | — | `changes.*` | `view.changes.diffMode`、`view.changes.autoOpenReview` |
+| `files` | — | `files.*` | — |
+| `terminal` | — | — | —（`terminals.defaultShell` 归 Host `terminals`） |
+| `git` | — | — | — |
+| `diagnostics` | — | — | —（`diagnostics.*` 与 `lsp.*` 归 Host `diagnostics` / `lsp`） |
 | `native`、`connection`、`logger`、`i18n`、`commands` | — | — | — |
 
 这张表只用来找到所有者，每一项的定义在所属插件的 README 里。谁往哪个插槽注册见[插槽表](../../docs/subsystems/desktop-gui.md#v01-的插槽)，全部命令与默认键位见 [`commands` 的总表](commands/README.md)。每个有界面文字的插件另有自己的词典，键的第一段是插件名。

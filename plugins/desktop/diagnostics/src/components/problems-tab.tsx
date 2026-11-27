@@ -1,0 +1,283 @@
+// Workbench Problems tab: lists Tier 1 + Tier 2 diagnostics, jumps into CM6 editor, and sends errors to AI.
+
+import type { ProjectId } from "@sokami/contracts";
+import type { ConnectionState } from "@sokami/desktop-connection";
+import type { Translate } from "@sokami/desktop-i18n";
+import type { PanelTabComponentProps } from "@sokami/desktop-panel";
+import type { DiagnosticItem, ProjectDiagnosticsSnapshot } from "@sokami/host-diagnostics/protocol";
+import type { Source } from "@sokami/store";
+import { Badge } from "@sokami/ui-desktop/components/badge";
+import { Button } from "@sokami/ui-desktop/components/button";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@sokami/ui-desktop/components/empty";
+import { Input } from "@sokami/ui-desktop/components/input";
+import { toast } from "@sokami/ui-desktop/components/sonner";
+import { Spinner } from "@sokami/ui-desktop/components/spinner";
+import { cn } from "@sokami/ui-desktop/lib/utils";
+import { AlertTriangle, CheckCircle2, CircleAlert, Info, Play, Search, Sparkles } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { type DiagnosticFilterMode, filterDiagnostics } from "../helpers.ts";
+import type { DiagnosticsStore } from "../store.ts";
+
+export interface ProblemsTabActions {
+  hydrate(projectId: ProjectId): Promise<void>;
+  runCheck(projectId: ProjectId): Promise<ProjectDiagnosticsSnapshot>;
+  openLocation(projectId: ProjectId, item: DiagnosticItem): void;
+  sendOneToAi(item: DiagnosticItem): void;
+  sendAllErrorsToAi(items: readonly DiagnosticItem[]): void;
+}
+
+export interface ProblemsTabDeps {
+  readonly store: DiagnosticsStore;
+  readonly connectionSource: Source<ConnectionState>;
+  readonly t: Translate;
+  readonly actions: ProblemsTabActions;
+}
+
+export type ProblemsTabProps = PanelTabComponentProps & {
+  readonly deps: ProblemsTabDeps;
+};
+
+export function ProblemsTab({ scope, updateTab, deps }: ProblemsTabProps) {
+  const { store, connectionSource, t, actions } = deps;
+  const connection = useSyncExternalStore(connectionSource.subscribe, connectionSource.getSnapshot);
+  const connected = connection.state === "connected";
+  const storeState = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const projectId = scope.projectId;
+  const snapshot = projectId !== null ? storeState.byProject[projectId] : undefined;
+  const runners = projectId !== null ? (storeState.runnersByProject[projectId] ?? []) : [];
+
+  const [mode, setMode] = useState<DiagnosticFilterMode>("all");
+  const [query, setQuery] = useState("");
+  const [triggering, setTriggering] = useState(false);
+
+  const updateTabRef = useRef(updateTab);
+  updateTabRef.current = updateTab;
+  const lastBadgeRef = useRef<number | undefined>(undefined);
+
+  // Sync panel tab badge with live error count.
+  useEffect(() => {
+    const count = snapshot?.errorCount ?? 0;
+    if (lastBadgeRef.current !== count) {
+      lastBadgeRef.current = count;
+      updateTabRef.current({ badge: count });
+    }
+  }, [snapshot?.errorCount]);
+
+  // Hydrate snapshot and available runners when project changes or reconnects.
+  useEffect(() => {
+    if (projectId === null || !connected) return;
+    void actions.hydrate(projectId);
+  }, [actions, connected, projectId]);
+
+  const items = snapshot?.items ?? [];
+  const filtered = useMemo(() => filterDiagnostics(items, mode, query), [items, mode, query]);
+  const availableRunners = useMemo(() => runners.filter((r) => r.available), [runners]);
+  const isRunning = triggering || snapshot?.running === true;
+
+  const handleRun = async (): Promise<void> => {
+    if (projectId === null || !connected || isRunning) return;
+    setTriggering(true);
+    try {
+      await actions.runCheck(projectId);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      toast.error(t("diagnostics.toast.runFailed", { reason }));
+    } finally {
+      setTriggering(false);
+    }
+  };
+
+  if (projectId === null) {
+    return (
+      <div className="flex h-full items-center justify-center p-6">
+        <Empty>
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <AlertTriangle />
+            </EmptyMedia>
+            <EmptyTitle>{t("diagnostics.empty.noProjectTitle")}</EmptyTitle>
+            <EmptyDescription>{t("diagnostics.empty.noProjectDesc")}</EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      </div>
+    );
+  }
+
+  const errorCount = snapshot?.errorCount ?? 0;
+  const warningCount = snapshot?.warningCount ?? 0;
+  const hasEverRun = snapshot !== undefined && snapshot.updatedAt > 0;
+
+  return (
+    <div data-slot="diagnostics-problems" className="flex h-full min-h-0 flex-col bg-background">
+      {/* Toolbar */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
+        <div className="flex items-center gap-1">
+          <Button
+            type="button"
+            size="xs"
+            variant={mode === "all" ? "secondary" : "ghost"}
+            onClick={() => setMode("all")}
+          >
+            {t("diagnostics.filter.all", { count: items.length })}
+          </Button>
+          <Button
+            type="button"
+            size="xs"
+            variant={mode === "error" ? "secondary" : "ghost"}
+            className={cn(errorCount > 0 && "text-destructive")}
+            onClick={() => setMode("error")}
+          >
+            {t("diagnostics.filter.errors", { count: errorCount })}
+          </Button>
+          <Button
+            type="button"
+            size="xs"
+            variant={mode === "warning" ? "secondary" : "ghost"}
+            className={cn(warningCount > 0 && "text-warning")}
+            onClick={() => setMode("warning")}
+          >
+            {t("diagnostics.filter.warnings", { count: warningCount })}
+          </Button>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          {errorCount > 0 ? (
+            <Button type="button" size="xs" variant="outline" onClick={() => actions.sendAllErrorsToAi(items)}>
+              <Sparkles className="size-3" />
+              <span>{t("diagnostics.action.sendAllErrors", { count: errorCount })}</span>
+            </Button>
+          ) : null}
+          <Button
+            type="button"
+            size="xs"
+            variant="default"
+            disabled={!connected || isRunning}
+            onClick={() => void handleRun()}
+          >
+            {isRunning ? <Spinner className="size-3" /> : <Play className="size-3" />}
+            <span>{isRunning ? t("diagnostics.action.running") : t("diagnostics.action.run")}</span>
+          </Button>
+        </div>
+      </div>
+
+      {/* Filter input + runners strip */}
+      <div className="shrink-0 space-y-1.5 border-b border-border bg-muted/20 px-3 py-2">
+        <div className="relative">
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder={t("diagnostics.filter.searchPlaceholder")}
+            className="h-7 pl-8 text-xs"
+          />
+        </div>
+        <div className="flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground">
+          {availableRunners.length > 0 ? (
+            <>
+              <span>{t("diagnostics.runners.label")}</span>
+              {availableRunners.map((runner) => (
+                <Badge key={runner.id} variant="outline" className="h-4.5 px-1.5 font-mono text-[10px]">
+                  {runner.name}
+                </Badge>
+              ))}
+            </>
+          ) : (
+            <span>{t("diagnostics.runners.none")}</span>
+          )}
+        </div>
+      </div>
+
+      {/* Diagnostic items list */}
+      <div className="min-h-0 flex-1 overflow-y-auto p-2">
+        {!hasEverRun && items.length === 0 ? (
+          <div className="flex h-full items-center justify-center p-4">
+            <Empty>
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <AlertTriangle />
+                </EmptyMedia>
+                <EmptyTitle>{t("diagnostics.empty.notRunTitle")}</EmptyTitle>
+                <EmptyDescription>{t("diagnostics.empty.notRunDesc")}</EmptyDescription>
+              </EmptyHeader>
+              <Button type="button" size="sm" disabled={!connected || isRunning} onClick={() => void handleRun()}>
+                {isRunning ? <Spinner className="size-3.5" /> : <Play className="size-3.5" />}
+                <span>{t("diagnostics.action.run")}</span>
+              </Button>
+            </Empty>
+          </div>
+        ) : items.length === 0 ? (
+          <div className="flex h-full items-center justify-center p-4">
+            <Empty>
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <CheckCircle2 className="text-success" />
+                </EmptyMedia>
+                <EmptyTitle>{t("diagnostics.empty.cleanTitle")}</EmptyTitle>
+                <EmptyDescription>{t("diagnostics.empty.cleanDesc")}</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          </div>
+        ) : filtered.length === 0 ? (
+          <div className="flex h-full items-center justify-center p-4">
+            <Empty>
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <Search />
+                </EmptyMedia>
+                <EmptyTitle>{t("diagnostics.empty.filteredTitle")}</EmptyTitle>
+                <EmptyDescription>{t("diagnostics.empty.filteredDesc")}</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          </div>
+        ) : (
+          <div className="space-y-1">
+            {filtered.map((item) => (
+              <div
+                key={item.id}
+                data-diagnostic-severity={item.severity}
+                className="group/diag flex items-start gap-2 rounded-lg border border-transparent px-2.5 py-2 text-xs transition-colors hover:border-border hover:bg-muted/40"
+              >
+                <button
+                  type="button"
+                  onClick={() => actions.openLocation(projectId, item)}
+                  className="flex min-w-0 flex-1 items-start gap-2 text-left outline-none focus-visible:underline"
+                >
+                  {item.severity === "error" ? (
+                    <CircleAlert className="mt-0.5 size-3.5 shrink-0 text-destructive" />
+                  ) : item.severity === "warning" ? (
+                    <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" />
+                  ) : (
+                    <Info className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+                  )}
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <p className="break-words text-foreground">{item.message}</p>
+                    <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
+                      <span className="truncate">
+                        {item.relPath}:{item.line}
+                        {item.col !== undefined ? `:${item.col}` : ""}
+                      </span>
+                      <Badge variant="secondary" className="h-4 px-1 font-mono text-[10px]">
+                        {item.code !== undefined ? `${item.source}/${item.code}` : item.source}
+                      </Badge>
+                    </div>
+                  </div>
+                </button>
+
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  className="h-6 shrink-0 gap-1 px-1.5 text-[11px] opacity-85 group-hover/diag:opacity-100"
+                  onClick={() => actions.sendOneToAi(item)}
+                >
+                  <Sparkles className="size-3" />
+                  <span>{t("diagnostics.action.sendOne")}</span>
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,37 @@
+// Builds `@sokami/app-desktop` and invokes `electron-builder` without pnpm's `npm_execpath`
+// so `pnpm --filter @sokami/app-desktop package:win` never hangs in electron-builder's pnpm collector.
+
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const desktopDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const repoRoot = resolve(desktopDir, "..", "..");
+
+function runStep(binName: string, args: readonly string[], env: NodeJS.ProcessEnv): Promise<void> {
+  const rel = binName === "electron-vite" ? "electron-vite/bin/electron-vite.js" : "electron-builder/cli.js";
+  const entry = [join(desktopDir, "node_modules", rel), join(repoRoot, "node_modules", rel)].find((p) => existsSync(p));
+  if (entry === undefined) throw new Error(`Missing ${binName} entry (${rel})`);
+
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn(process.execPath, [entry, ...args], {
+      cwd: desktopDir,
+      env,
+      stdio: "inherit",
+    });
+    child.once("error", reject);
+    child.once("exit", (code) => {
+      if (code === 0) resolvePromise();
+      else reject(new Error(`${binName} exited with code ${code ?? "null"}`));
+    });
+  });
+}
+
+const cleanEnv: NodeJS.ProcessEnv = { ...process.env };
+delete cleanEnv.ELECTRON_RUN_AS_NODE;
+delete cleanEnv.npm_execpath;
+delete cleanEnv.npm_config_user_agent;
+
+await runStep("electron-vite", ["build"], cleanEnv);
+await runStep("electron-builder", ["--win", "nsis", "--x64", "--publish", "never"], cleanEnv);

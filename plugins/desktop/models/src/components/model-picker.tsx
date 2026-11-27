@@ -20,7 +20,7 @@ import { Separator } from "@sokami/ui-desktop/components/separator";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
-import { TriangleAlert } from "lucide-react";
+import { Settings2, TriangleAlert } from "lucide-react";
 import { useRef, useState } from "react";
 import type { ControlProps } from "../entries.ts";
 import type { Notice } from "../errors.ts";
@@ -220,7 +220,7 @@ export function ModelPicker({
         className="flex w-80 min-w-0 flex-col"
         finalFocus={() => handOverFor.current !== place}
       >
-        <ComboboxInput showTrigger={false} placeholder={t("models.picker.search")} />
+        <ComboboxInput showTrigger={false} showSearch placeholder={t("models.picker.search")} />
         <ComboboxEmpty>{t("models.picker.empty")}</ComboboxEmpty>
         <ComboboxList className="max-h-80">
           {(group: ListGroup) => (
@@ -256,13 +256,14 @@ export function ModelPicker({
           <Button
             variant="ghost"
             size="sm"
-            className="w-full justify-start"
+            className="w-full justify-start gap-2 font-normal text-muted-foreground hover:text-foreground"
             onClick={() => {
               if (busy.current === place) return;
               leaving.current = true;
               setOpenFor(null);
             }}
           >
+            <Settings2 className="size-3.5" />
             {t("models.picker.manage")}
           </Button>
         </div>

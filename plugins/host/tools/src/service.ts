@@ -18,6 +18,8 @@ import {
   ToolErrorCode,
   type ToolExecutionContext,
   type ToolGuard,
+  type ToolPostExecuteHook,
+  type ToolPreExecuteHook,
   type ToolResult,
   type ToolTargetDescriptor,
 } from "./protocol.ts";
@@ -26,6 +28,8 @@ import {
 export class ToolService extends Service {
   private readonly definitions = new Map<string, ToolDefinition>();
   private readonly guards: ToolGuard[] = [];
+  private readonly preHooks: ToolPreExecuteHook[] = [];
+  private readonly postHooks: ToolPostExecuteHook[] = [];
   private resources: Pick<ResourceService, "createFromBuffer" | "getBlobPath"> | undefined;
 
   constructor(ctx: Context, resources?: Pick<ResourceService, "createFromBuffer" | "getBlobPath">) {
@@ -63,6 +67,28 @@ export class ToolService extends Service {
       return () => {
         const index = this.guards.indexOf(guard);
         if (index !== -1) this.guards.splice(index, 1);
+      };
+    });
+  }
+
+  /** Registers a hook invoked strictly after all guards allow and before `tool.execute()` runs (e.g. change baseline capture). */
+  addPreExecuteHook(hook: ToolPreExecuteHook): () => void {
+    return this.ctx.effect(() => {
+      this.preHooks.push(hook);
+      return () => {
+        const index = this.preHooks.indexOf(hook);
+        if (index !== -1) this.preHooks.splice(index, 1);
+      };
+    });
+  }
+
+  /** Registers a hook invoked after `tool.execute()` returns and before output budget truncation (e.g. per-edit diagnostics). */
+  addPostExecuteHook(hook: ToolPostExecuteHook): () => void {
+    return this.ctx.effect(() => {
+      this.postHooks.push(hook);
+      return () => {
+        const index = this.postHooks.indexOf(hook);
+        if (index !== -1) this.postHooks.splice(index, 1);
       };
     });
   }
@@ -161,6 +187,19 @@ export class ToolService extends Service {
       }
     }
 
+    for (const hook of [...this.preHooks]) {
+      try {
+        await hook({ tool, args, target, ctx: execCtx });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        return {
+          content: [{ type: "text", text: `Pre-execute hook failed before running "${name}": ${message}` }],
+          isError: true,
+          outcome: "error",
+        };
+      }
+    }
+
     let rawResult: ToolResult;
     try {
       rawResult = await tool.execute(args, execCtx);
@@ -178,6 +217,15 @@ export class ToolService extends Service {
         isError: true,
         outcome: "error",
       };
+    }
+
+    for (const hook of [...this.postHooks]) {
+      try {
+        const updated = await hook({ tool, args, target, ctx: execCtx, result: rawResult });
+        if (updated !== undefined) rawResult = updated;
+      } catch (error) {
+        this.ctx.logger.warn("tool post-execute hook failed", { tool: name, error });
+      }
     }
 
     return applyOutputBudget(rawResult, {

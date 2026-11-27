@@ -28,6 +28,7 @@ export default defineConfig({
           "@silvia-odwyer/photon-node",
           "@vscode/ripgrep",
           "koffi",
+          "node-pty",
           "web-tree-sitter",
           "tree-sitter-bash",
           "tree-sitter-powershell",

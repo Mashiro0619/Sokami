@@ -42,6 +42,7 @@ apps/desktop/
       platform.ts            平台连接在主进程的一端
       profile-patch.ts       读 profile.patch.json，把读不懂的情况变成启动失败的报告
       ipc.ts                 ipcMain 的处理函数：来源核对、参数校验
+      fonts.ts               Windows 字体枚举（经 koffi 调用 gdi32 EnumFontFamiliesExW）
       strings.ts             系统对话框用的文案
     preload/
       index.ts               window.sokami
@@ -195,7 +196,7 @@ v0.1 只有一个窗口，关闭它即退出应用。退出的流程由 `before-
 | `webPreferences.preload` | `path.join(import.meta.dirname, "../preload/index.cjs")` | 探针里运行过的写法 |
 | `webPreferences.additionalArguments` | `["--sokami-app-version=<版本>", "--sokami-theme=<light 或 dark>"]` | preload 从 `process.argv` 读出，成为 `window.sokami.boot` |
 
-- `WINDOW_COLORS` 是主进程里的常量：`light` 与 `dark` 各有 `background`、`symbol` 两个 `#rrggbb`。它们等于 [`@sokami/ui-desktop`](../../packages/ui-desktop/README.md#颜色) 的令牌 `--sidebar`（`background`）与 `--sidebar-foreground`（`symbol`）在两种主题下的值：浅色 `#f3f3f3`、`#1a1a1a`，深色 `#111111`、`#ededed`。主进程读不到 CSS 变量，所以这里有一份副本；一个针对性测试从样式源文件 `packages/ui-desktop/src/styles/theme.css` 里取出这两个令牌，与这组常量比较，改了令牌而没改常量时测试失败。
+- `WINDOW_COLORS` 是主进程里的常量：`light` 与 `dark` 各有 `background`、`symbol` 两个 `#rrggbb`。它们等于 [`@sokami/ui-desktop`](../../packages/ui-desktop/README.md#颜色) 的令牌 `--sidebar`（`background`）与 `--sidebar-foreground`（`symbol`）在两种主题下的值：浅色 `#fafafa`、`#0a0a0a`，深色 `#171717`、`#fafafa`。主进程读不到 CSS 变量，所以这里有一份副本；一个针对性测试从样式源文件 `packages/ui-desktop/src/styles/theme.css` 里取出这两个令牌，与这组常量比较，改了令牌而没改常量时测试失败。
 - 版本号取 `app.getVersion()`。两个启动参数分开传，不传一段 JSON：命令行参数里的引号在 Windows 上会被改写。
 - 建窗口前检查保存的位置还在不在屏幕上，规则见 [window-state.json](#window-statejson)。
 - 窗口建出来之后立刻核对并校正大小与位置（`applyBounds`）。实测（Electron 45.3.2，显示缩放 125%）：`titleBarStyle: "hidden"` 的窗口按 1000 × 700 创建，得到的是 1006 × 707，`setBounds` 也有 2 像素的偏差；不校正时每次启动窗口都比上一次大几个像素。校正是按上一次的偏差反向调整再设一次，最多四次；最小尺寸或屏幕让窗口到不了要求的大小时停下，用实际得到的。
@@ -431,6 +432,7 @@ preload 一侧的规则（总的规则在[安全页](../../docs/subsystems/secur
 | `native.window.setTitleBarOverlay(colors)` | `sokami:window:set-title-bar-overlay` | 一个对象，只有 `color`、`symbolColor` 两个键，值都匹配 `^#[0-9a-fA-F]{6}$` | `window.setTitleBarOverlay({ color, symbolColor, height: 40 })` | 无 |
 | `native.theme.system()` | `sokami:theme:system` | 无参数 | `nativeTheme.shouldUseDarkColors` 为真是 `"dark"`，否则 `"light"` | `"light"` 或 `"dark"` |
 | `native.theme.remember(resolved)` | `sokami:theme:remember` | `"light"` 或 `"dark"` | 写进 `window-state.json` 的 `theme` | 无 |
+| `native.fonts.list()` | `sokami:fonts:list` | 无参数 | 调用 `listSystemFonts` 枚举本机已安装字体族并标注 `cjk`/`monospace` | `readonly SystemFont[]` |
 | `native.dialog.pickFolder(options)` | `sokami:dialog:pick-folder` | 一个对象，只有 `title` 一个键：1–200 个字符的字符串 | `dialog.showOpenDialog(window, { title, properties: ["openDirectory"] })`，对话框挂在发起调用的窗口上 | 选定的那个绝对路径；取消时是 `null` |
 | `native.shell.openExternal(url)` | `sokami:shell:open-external` | 字符串，不超过 2048 个字符；`new URL(url)` 能解析；`protocol` 是 `https:` 或 `http:`；`username` 与 `password` 都为空 | `shell.openExternal(parsed.href)`，交出去的是解析之后的地址 | 无 |
 | `native.shell.showItemInFolder(path)` | `sokami:shell:show-item-in-folder` | 字符串，1–32767 个字符；不含 NUL；`path.isAbsolute(path)` 为真 | `shell.showItemInFolder(path)`。主进程不检查目标是否存在 | 无 |

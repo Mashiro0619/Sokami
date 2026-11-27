@@ -2,6 +2,8 @@
 
 import type { Translate } from "@sokami/desktop-i18n";
 import type { FileReferenceEntry, SessionReferenceEntry } from "@sokami/host-references/protocol";
+import { Kbd } from "@sokami/ui-desktop/components/kbd";
+import { Separator } from "@sokami/ui-desktop/components/separator";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { FileCode, Folder, MessageSquare } from "lucide-react";
 import { useEffect, useRef } from "react";
@@ -42,17 +44,20 @@ export function MentionPopover({
     <div
       role="listbox"
       aria-label={t("composer.mention.label")}
-      className="max-h-64 overflow-y-auto rounded-xl border border-border bg-popover p-1 text-xs text-popover-foreground shadow-lg"
+      className="max-h-64 overflow-y-auto rounded-lg bg-popover p-1 text-sm text-popover-foreground shadow-md ring-1 ring-foreground/10"
     >
       {dirPrefix !== null && (
-        <div className="flex items-center gap-1.5 border-b border-border/60 px-2 py-1 text-[11px] text-muted-foreground">
-          <Folder className="size-3 shrink-0" />
-          <span className="truncate font-mono">{dirPrefix}/</span>
-          <span className="ml-auto text-[10px]">{t("composer.mention.tabDrillHint")}</span>
-        </div>
+        <>
+          <div className="flex items-center gap-1.5 px-2 py-1 text-xs text-muted-foreground">
+            <Folder className="size-3.5 shrink-0" />
+            <span className="truncate font-mono">{dirPrefix}/</span>
+            <span className="ml-auto text-xs">{t("composer.mention.tabDrillHint")}</span>
+          </div>
+          <Separator className="my-1" />
+        </>
       )}
       {candidates.length === 0 ? (
-        <div className="px-2.5 py-2 text-muted-foreground">
+        <div className="px-2.5 py-2 text-xs text-muted-foreground">
           {loading ? t("composer.mention.loading") : t("composer.mention.empty")}
         </div>
       ) : (
@@ -68,7 +73,7 @@ export function MentionPopover({
                 }}
                 className={cn(
                   "flex w-full items-center gap-1 rounded-md transition-colors",
-                  active ? "bg-accent text-accent-foreground" : "hover:bg-muted/60",
+                  active ? "bg-accent text-accent-foreground" : "hover:bg-muted",
                 )}
               >
                 <button
@@ -84,23 +89,21 @@ export function MentionPopover({
                   className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left"
                 >
                   {item.kind === "dir" ? (
-                    <Folder className="size-3.5 shrink-0 text-amber-500" />
+                    <Folder className="size-3.5 shrink-0 text-warning" />
                   ) : item.kind === "file" ? (
                     <FileCode className="size-3.5 shrink-0 text-muted-foreground" />
                   ) : (
-                    <MessageSquare className="size-3.5 shrink-0 text-blue-500" />
+                    <MessageSquare className="size-3.5 shrink-0 text-link" />
                   )}
                   {item.kind === "session" ? (
                     <>
-                      <span className="min-w-0 flex-1 truncate font-medium">
+                      <span className="min-w-0 flex-1 truncate text-xs">
                         {item.entry.title || t("composer.mention.untitledSession")}
                       </span>
-                      <span className="shrink-0 text-[10px] text-muted-foreground">
-                        {t("composer.mention.sessionTag")}
-                      </span>
+                      <span className="shrink-0 text-xs text-muted-foreground">{t("composer.mention.sessionTag")}</span>
                     </>
                   ) : (
-                    <span className="min-w-0 flex-1 truncate font-mono text-[11px]">
+                    <span className="min-w-0 flex-1 truncate font-mono text-xs">
                       {item.kind === "dir" ? `${item.entry.path}/` : item.entry.path}
                     </span>
                   )}
@@ -113,9 +116,9 @@ export function MentionPopover({
                       e.stopPropagation();
                       onDrillDir(item.entry.path);
                     }}
-                    className="mr-1.5 shrink-0 rounded border border-border px-1 text-[10px] text-muted-foreground hover:bg-background"
+                    className="mr-1.5 shrink-0 cursor-pointer"
                   >
-                    Tab
+                    <Kbd>Tab</Kbd>
                   </button>
                 )}
               </div>

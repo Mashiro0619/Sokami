@@ -130,7 +130,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       name: "settings.page",
       key: "models",
       order: 20,
-      meta: { title: "models.page.title", icon: "Box" },
+      meta: { title: "models.page.title", icon: "Box", keywords: "models.page.keywords" },
       store,
       inject: (): PageInjected => ({
         sources: {

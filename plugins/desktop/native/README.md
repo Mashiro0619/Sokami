@@ -34,6 +34,13 @@ export interface NativeBridge {
     onSystemChange(listener: (theme: "light" | "dark") => void): () => void;
     remember(resolved: "light" | "dark"): Promise<void>;   // 记进 window-state.json，下次启动时用作底色
   };
+  fonts?: {
+    list(): Promise<readonly SystemFont[]>;   // 枚举本机已安装字体族（Windows 经 GDI EnumFontFamiliesExW）
+  };
+  ide?: {
+    detect(options?: { readonly refresh?: boolean }): Promise<readonly ExternalIde[]>;   // 检测本机已安装外部编辑器与终端
+    open(request: OpenInIdeRequest): Promise<void>;                                       // 拉起外部编辑器打开工程或文件定位
+  };
   dialog: {
     pickFolder(options: { title: string }): Promise<string | null>;   // 取消时是 null
     pickFiles?(options: { title: string; multiple?: boolean }): Promise<string[]>;
@@ -115,6 +122,9 @@ declare module "@deepseek-ai/cordis" {
 | `theme.system()` | 问主进程系统此刻是深色还是浅色 | `"light"` 或 `"dark"` |
 | `theme.onSystemChange(listener)` | 系统主题变化时调用 `listener` | 不是 Promise：返回撤销函数 |
 | `theme.remember(resolved)` | 请主进程把解析后的明暗记进 `window-state.json`，下次启动时用作窗口底色 | 无 |
+| `fonts.list()` | 枚举本机已安装字体族，返回 `{ name, monospace, cjk }[]`（过滤 `@` 竖排变体并去重排序） | `readonly SystemFont[]` |
+| `ide.detect(options?)` | 探测本机已安装外部 IDE 与 Windows Terminal（内存缓存，`refresh: true` 强制刷新） | `readonly ExternalIde[]` |
+| `ide.open(request)` | 拉起选定编辑器或自定义命令打开目录或 `file[:line[:column]]`（Windows 自动剥离 `ELECTRON_RUN_AS_NODE`） | 无 |
 | `dialog.pickFolder({ title })` | 打开系统的选择文件夹对话框，`title` 是对话框标题 | 选定的绝对路径；用户取消时是 `null` |
 | `dialog.pickFiles({ title, multiple? })` | 打开系统的选择文件对话框（供输入区添加附件） | 选定的绝对路径数组；取消时为空数组 |
 | `files.getPathForFile(file)` | 经 Electron `webUtils.getPathForFile` 解析拖放 `File` 对象的本机绝对路径 | 绝对路径字符串；无法解析时为空串 |

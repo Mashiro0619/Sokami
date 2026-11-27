@@ -80,6 +80,7 @@ export interface SessionsModel {
   applyItemCompleted(payload: PayloadOf<"item/completed">): void;
   applyTurnCompleted(payload: PayloadOf<"turn/completed">): void;
   applyCompactionUpdated(payload: PayloadOf<"session/compactionUpdated">): void;
+  applyMarkersUpdated(payload: PayloadOf<"session/markersUpdated">): void;
 }
 
 function sameSummary(a: SessionSummary, b: SessionSummary): boolean {
@@ -319,6 +320,7 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
           seq: content.seq,
           turns,
           ...(content.compactions === undefined ? {} : { compactions: content.compactions }),
+          ...(content.markers === undefined ? {} : { markers: content.markers }),
           forkedFrom: content.forkedFrom ?? null,
         });
       },
@@ -335,6 +337,7 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
           seq: before?.seq ?? 0,
           turns: before?.turns ?? [],
           ...(before?.compactions === undefined ? {} : { compactions: before.compactions }),
+          ...(before?.markers === undefined ? {} : { markers: before.markers }),
           forkedFrom: before?.forkedFrom ?? null,
         });
       },
@@ -585,12 +588,26 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
     applyTurnCompleted({ sessionId, seq, turn }) {
       const view = liveView(sessionId);
       if (view === undefined) return;
-      const turns = withTurn(view, turn.id, (existing) => ({
-        ...turn,
-        superseded: existing.superseded,
-        itemIds: existing.itemIds,
-      }));
-      setView({ ...view, seq, turns });
+      let completedLastItemId: ItemId | null = null;
+      const turns = withTurn(view, turn.id, (existing) => {
+        completedLastItemId = existing.itemIds.at(-1) ?? null;
+        return {
+          ...turn,
+          superseded: existing.superseded,
+          itemIds: existing.itemIds,
+        };
+      });
+      // Mirror Host `foldMarkers` normalization so trailing mid-turn markers with no subsequent items
+      // immediately settle to `afterItemId: null` without waiting for another switch or resubscribe.
+      const markers =
+        view.markers === undefined || completedLastItemId === null
+          ? view.markers
+          : view.markers.map((marker) =>
+              marker.turnId === turn.id && marker.afterItemId === completedLastItemId
+                ? { ...marker, afterItemId: null }
+                : marker,
+            );
+      setView({ ...view, seq, turns, ...(markers === undefined ? {} : { markers }) });
     },
 
     applyCompactionUpdated({ sessionId, compaction }) {
@@ -600,6 +617,17 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
       const idx = prev.findIndex((c) => c.id === compaction.id);
       const next = idx === -1 ? [...prev, compaction] : prev.map((c, i) => (i === idx ? compaction : c));
       setView({ ...view, seq: Math.max(view.seq, compaction.afterSeq), compactions: next });
+    },
+
+    applyMarkersUpdated({ sessionId, seq, markers }) {
+      const view = liveView(sessionId);
+      if (view === undefined) return;
+      const { markers: _prev, ...rest } = view;
+      setView({
+        ...rest,
+        seq: Math.max(view.seq, seq),
+        ...(markers.length > 0 ? { markers } : {}),
+      });
     },
   };
 }

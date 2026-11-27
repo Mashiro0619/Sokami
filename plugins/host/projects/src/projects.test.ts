@@ -641,8 +641,7 @@ test("stop prevents in-flight add and relocate from mutating SQLite or notifying
   const pendingRelocate = slow.relocate(existing.project.id, targetB);
   slow.stop();
   release?.();
-  await assert.rejects(pendingAdd, /stopped/);
-  await assert.rejects(pendingRelocate, /stopped/);
+  await Promise.all([assert.rejects(pendingAdd, /stopped/), assert.rejects(pendingRelocate, /stopped/)]);
   assert.deepEqual(h.trace, []);
   assert.equal(h.sql("SELECT count(*) AS n FROM projects_project")[0]?.n, 1);
   assert.equal(h.sql("SELECT path FROM projects_project")[0]?.path, existing.project.path);

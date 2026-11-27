@@ -150,6 +150,7 @@ export type SettingsPageProps = {};   // 框架不给页面数据
 export interface SettingsPageMeta {
   title: MessageKey;        // 目录项与页面标题：词典的键
   icon: SettingsPageIcon;   // 图标表里的名字，即 Lucide 图标的名字
+  keywords?: MessageKey;    // 可选：空格分隔的设置搜索关键词（词典的键）
 }
 
 declare module "@sokami/desktop-slots" {
@@ -167,6 +168,7 @@ declare module "@sokami/desktop-slots" {
 | `order` | 在目录里的位置，升序，取 10 的倍数 |
 | `meta.title` | 标题的词典键，属于注册者自己的词典。目录项和页面标题都用它 |
 | `meta.icon` | 图标的名字（字符串），必须是图标表 `pageIcons` 里的一个；写了表里没有的名字在类型检查时报错。`meta` 只放普通数据，不放组件 |
+| `meta.keywords` | 可选，空格分隔的搜索关键词的词典键；用于设置弹窗左侧搜索框按页内设置项（如字体、压缩、Guardian、快捷键）过滤目录，按 `Enter` 直达首个匹配页 |
 
 设置页由各桌面插件注册到 `settings.page`，本插件不注册其中任何一个。每页的内容写在注册者的 README 里。
 
@@ -175,6 +177,8 @@ declare module "@sokami/desktop-slots" {
 | 外观 | [`theme`](../theme/README.md#外观页) | `appearance` | 10 | `Palette` |
 | 对话 | [`conversation`](../conversation/README.md) | `chat` | 15 | `MessageSquare` |
 | 模型 | [`models`](../models/README.md) | `models` | 20 | `Box` |
+| 权限与安全 | [`permissions`](../permissions/README.md) | `permissions` | 25 | `Shield` |
+| 提示词与规则 | [`context`](../context/README.md) | `prompts` | 28 | `FileText` |
 | 关于 | [`shell`](../shell/README.md#关于页) | `about` | 30 | `Info` |
 
 ```ts
@@ -441,7 +445,7 @@ export function createSettingsViewStore() {
 
 ## 限制与后续
 
-- 没有搜索设置的入口。
+- 搜索框目前按页标题与 `meta.keywords` 过滤目录页，不定位到单个设置行。
 - 本插件依赖 `shell`：组合里停用 `shell` 时本插件不启动，把 `settings` 写进 `inject` 的桌面插件也都不启动。
 - 没有“恢复默认”：Host 没有删除一个键的方法，要回到默认值就把默认值写进去。
 - 当前页不跨启动保存，每次从工作台打开都从第一页开始。

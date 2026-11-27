@@ -6,6 +6,7 @@ import type {
   ForkCut,
   Item,
   SessionContent,
+  SessionMarker,
   SessionSummary,
   Turn,
 } from "@sokami/host-sessions/protocol";
@@ -41,6 +42,8 @@ export interface SessionView {
   readonly turns: readonly TurnView[];
   /** Compaction checkpoints in this session, when any exist. */
   readonly compactions?: readonly CompactionEntry[];
+  /** Coalesced model/reasoning/protocol and permission-mode switch markers, when any exist. */
+  readonly markers?: readonly SessionMarker[];
   /**
    * Where the session was forked from: its first `inheritedTurns` turns are the copied ones. `null` for a
    * session that is not a fork, and before the content has arrived.

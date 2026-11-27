@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { newId } from "@sokami/contracts";
 import type { SessionEvent } from "./events.ts";
-import { applyToSummary, foldContent, foldSummary } from "./fold-events.ts";
+import { applyToSummary, foldContent, foldMarkers, foldSummary } from "./fold-events.ts";
 import { addTurn, createLog, endTurn, MODEL_ID, PROVIDER_ID, stepSnapshot, textOutput } from "./testing.ts";
 
 test("session.created makes the summary of a session without turns", () => {
@@ -357,4 +357,186 @@ test("an event of a turn that never started fails with the session and the seq",
     () => foldContent(log.sessionId, [...withoutStep, orphan]),
     new RegExp(`Session ${log.sessionId}: assistant message at seq 5 has no step`),
   );
+});
+
+test("foldMarkers skips pre-first-turn switches, coalesces bursts, drops net no-ops, and respects fork/compaction barriers", () => {
+  const log = createLog();
+  const modelB = newId("mdl");
+  const modelC = newId("mdl");
+
+  // Switching before any turn starts produces no floating divider.
+  log.add({
+    type: "session.model_changed",
+    turnId: null,
+    body: { modelId: modelB, modelName: "Model B", reasoning: "low" },
+  });
+  log.add({
+    type: "permission.mode_changed",
+    turnId: null,
+    body: { previousMode: "workspace_auto", mode: "ask" },
+  });
+  assert.deepEqual(foldMarkers(log.events), []);
+  assert.equal("markers" in foldContent(log.sessionId, log.events), false);
+
+  // Turn 1 starts & finishes with Model B.
+  const t1 = addTurn(log, {
+    text: "hi",
+    step: { model: { id: modelB, modelId: "b", name: "Model B" }, reasoning: "low" },
+  });
+  endTurn(log, t1, textOutput("hello"));
+
+  // Burst switches while idle after Turn 1: B/low -> C/low -> C/high, plus permission ask -> full_access.
+  log.add({
+    type: "session.model_changed",
+    turnId: null,
+    body: { modelId: modelC, modelName: "Model C", reasoning: "low" },
+  });
+  log.add({
+    type: "permission.mode_changed",
+    turnId: null,
+    body: { previousMode: "ask", mode: "full_access" },
+  });
+  log.add({
+    type: "session.model_changed",
+    turnId: null,
+    body: { modelId: modelC, modelName: "Model C", reasoning: "high" },
+  });
+
+  const markers = foldMarkers(log.events);
+  assert.equal(markers.length, 2);
+  assert.equal(markers[0]?.kind, "permissionMode");
+  if (markers[0]?.kind === "permissionMode") {
+    assert.equal(markers[0].turnId, t1.turnId);
+    assert.equal(markers[0].afterItemId, null);
+    assert.equal(markers[0].previousMode, "ask");
+    assert.equal(markers[0].mode, "full_access");
+  }
+  assert.equal(markers[1]?.kind, "model");
+  if (markers[1]?.kind === "model") {
+    assert.equal(markers[1].turnId, t1.turnId);
+    assert.equal(markers[1].afterItemId, null);
+    assert.equal(markers[1].previousModelId, modelB);
+    assert.equal(markers[1].previousModelName, "Model B");
+    assert.equal(markers[1].previousReasoning, "low");
+    assert.equal(markers[1].modelId, modelC);
+    assert.equal(markers[1].modelName, "Model C");
+    assert.equal(markers[1].reasoning, "high");
+  }
+
+  // Reverting permission back to `ask` before anything happens cancels the permission divider cleanly.
+  log.add({
+    type: "permission.mode_changed",
+    turnId: null,
+    body: { previousMode: "full_access", mode: "ask" },
+  });
+  assert.equal(foldMarkers(log.events).length, 1);
+  assert.equal(foldMarkers(log.events)[0]?.kind, "model");
+
+  // Fork barrier: a switch after `session.forked` carries `afterFork: true` and does not coalesce with pre-fork markers.
+  log.add({
+    type: "session.forked",
+    turnId: null,
+    body: { from: { sessionId: newId("ses"), turnId: t1.turnId, cut: "after" } },
+  });
+  log.add({
+    type: "session.model_changed",
+    turnId: null,
+    body: { modelId: modelB, modelName: "Model B", reasoning: "low" },
+  });
+  const afterFork = foldMarkers(log.events);
+  assert.equal(afterFork.length, 2);
+  assert.equal(afterFork[0]?.afterFork, undefined);
+  assert.equal(afterFork[1]?.afterFork, true);
+
+  // Fork-of-a-fork: a second `session.forked` clears `afterFork` from earlier forks' markers & compactions
+  // so old post-fork markers never teleport to the latest ForkBoundary!
+  const compactionItemId = newId("itm");
+  log.add({
+    type: "compaction.completed",
+    turnId: null,
+    body: {
+      itemId: compactionItemId,
+      summary: "summary after first fork",
+      firstKeptSeq: 1,
+      readFiles: [],
+      modifiedFiles: [],
+      promptUsed: "p",
+      status: "completed",
+    },
+  });
+  assert.equal(foldContent(log.sessionId, log.events).compactions?.[0]?.afterFork, true);
+
+  const t2 = addTurn(log, { text: "second turn" });
+  endTurn(log, t2, textOutput("ok"));
+  log.add({
+    type: "session.forked",
+    turnId: null,
+    body: { from: { sessionId: newId("ses"), turnId: t2.turnId, cut: "after" } },
+  });
+  log.add({
+    type: "permission.mode_changed",
+    turnId: null,
+    body: { previousMode: "ask", mode: "plan" },
+  });
+  const secondForkContent = foldContent(log.sessionId, log.events);
+  assert.equal(secondForkContent.compactions?.[0]?.afterFork, undefined);
+  assert.equal(secondForkContent.markers?.length, 3);
+  assert.equal(secondForkContent.markers?.[0]?.afterFork, undefined);
+  assert.equal(secondForkContent.markers?.[1]?.afterFork, undefined);
+  assert.equal(secondForkContent.markers?.[2]?.afterFork, true);
+});
+
+test("foldMarkers anchors mid-turn switches inline and normalizes trailing switches when the turn ends", () => {
+  const log = createLog();
+  const modelB = newId("mdl");
+
+  // Running turn with Step 1 -> mid-turn permission switch -> Step 2 (tool call) -> stays inline!
+  const t1 = addTurn(log, { text: "run tools" });
+  log.add({
+    type: "permission.mode_changed",
+    turnId: null,
+    body: { previousMode: "ask", mode: "workspace_auto" },
+  });
+  const toolItemId = newId("itm");
+  log.add({
+    type: "tool.call",
+    turnId: t1.turnId,
+    body: { itemId: toolItemId, stepId: t1.stepId, callId: "c1", toolName: "read", arguments: {}, cwd: "." },
+  });
+  // Mid-turn model switch after the last item (toolItemId) with NO further items before turn.completed!
+  log.add({
+    type: "session.model_changed",
+    turnId: null,
+    body: { modelId: modelB, modelName: "Model B", reasoning: "high" },
+  });
+
+  // While running, BOTH markers anchor to their exact item.
+  const liveMarkers = foldMarkers(log.events);
+  assert.equal(liveMarkers.length, 2);
+  assert.equal(liveMarkers[0]?.afterItemId, t1.itemId);
+  assert.equal(liveMarkers[1]?.afterItemId, toolItemId);
+
+  // Once Turn 1 completes: the first switch keeps its inline anchor (toolItemId came after it),
+  // while the trailing model switch normalizes to `afterItemId: null` so it renders below Turn 1's footer.
+  log.add({ type: "turn.completed", turnId: t1.turnId, body: { status: "completed" } });
+  const settled = foldMarkers(log.events);
+  assert.equal(settled.length, 2);
+  assert.equal(settled[0]?.afterItemId, t1.itemId);
+  assert.equal(settled[1]?.afterItemId, null);
+
+  // A follow-up idle reasoning switch coalesces cleanly with the normalized trailing model switch!
+  log.add({
+    type: "session.model_changed",
+    turnId: null,
+    body: { modelId: modelB, modelName: "Model B", reasoning: "medium" },
+  });
+  const coalesced = foldMarkers(log.events);
+  assert.equal(coalesced.length, 2);
+  assert.equal(coalesced[1]?.kind, "model");
+  if (coalesced[1]?.kind === "model") {
+    assert.equal(coalesced[1].previousModelId, MODEL_ID);
+    assert.equal(coalesced[1].modelId, modelB);
+    assert.equal(coalesced[1].reasoning, "medium");
+    assert.equal(coalesced[1].afterItemId, null);
+  }
 });

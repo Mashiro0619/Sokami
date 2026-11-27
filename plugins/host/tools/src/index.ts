@@ -27,6 +27,8 @@ export type {
   ToolExecutionContext,
   ToolGuard,
   ToolGuardDecision,
+  ToolPostExecuteHook,
+  ToolPreExecuteHook,
   ToolResult,
   ToolTargetDescriptor,
 } from "./protocol.ts";

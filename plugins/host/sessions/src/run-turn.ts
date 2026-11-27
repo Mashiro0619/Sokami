@@ -105,6 +105,16 @@ export interface TurnRunnerOptions {
   getPermissionMode?: (sessionId: SessionId) => string | undefined;
   /** Optional guard reporting whether a manual compaction is currently active on `sessionId`. */
   isCompacting?: (sessionId: SessionId) => boolean;
+  /** Optional callback fired synchronously when a turn starts. */
+  onTurnStarted?: (info: { sessionId: SessionId; turnId: TurnId; cwd: string; projectId: ProjectId | null }) => void;
+  /** Optional async callback awaited right before `turn.completed` commits and queued turns auto-start. */
+  onTurnFinishing?: (info: {
+    sessionId: SessionId;
+    turnId: TurnId;
+    cwd: string;
+    projectId: ProjectId | null;
+    status: "completed" | "interrupted" | "failed";
+  }) => Promise<void> | void;
   /** Optional callback fired when a tool batch modifies project files or executes a shell command. */
   onWorkspaceMutated?: (projectId: ProjectId) => void;
   /** Optional Sokami data directory root (used for no-project session workspaces `<dataDir>/workspaces/<sessionId>`). */
@@ -161,6 +171,11 @@ interface RunningTurn {
   interruptReason?: "user" | "host_shutdown";
   /** Pending terminal commit when a save failed and needs a retry on interrupt/shutdown. */
   pendingSave?: (() => void) | undefined;
+  /** Ensures `onTurnFinishing` runs at most once even if `save()` is retried. */
+  finishingRan: boolean;
+  /** Workspace root resolved for this turn. */
+  cwd: string;
+  projectId: ProjectId | null;
   ended: Promise<void>;
   settle: { resolve(): void; reject(error: unknown): void };
 }
@@ -547,6 +562,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     const controller = new AbortController();
     const { promise: ended, resolve, reject } = Promise.withResolvers<void>();
     ended.catch(() => {});
+    const { cwd } = resolveWorkspaceDir(sessionId, summary);
     const entry: RunningTurn = {
       sessionId,
       turn,
@@ -556,10 +572,14 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       inToolBatch: false,
       postBatchQueue: [],
       controller,
+      finishingRan: false,
+      cwd,
+      projectId: summary.projectId,
       ended,
       settle: { resolve, reject },
     };
     turns.set(sessionId, entry);
+    options.onTurnStarted?.({ sessionId, turnId, cwd, projectId: summary.projectId });
 
     const topic = sessionTopic(sessionId);
     const userItem = userMessageItem(saved.user);
@@ -1273,8 +1293,34 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     })();
   }
 
-  /** Finalizes the turn atomically, emits notifications, and auto-starts next `queue` message on `completed`. */
-  function finishTurn(
+  /** Finalizes the turn atomically, awaiting `onTurnFinishing`, emitting notifications, and draining next `queue`. */
+  async function finishTurn(
+    entry: RunningTurn,
+    finalAssistant: AssistantOutput | undefined,
+    completion: EventOf<"turn.completed">["body"],
+  ): Promise<void> {
+    const { sessionId } = entry;
+    const turnId = entry.turn.id;
+
+    if (!entry.finishingRan && options.onTurnFinishing !== undefined) {
+      entry.finishingRan = true;
+      try {
+        await options.onTurnFinishing({
+          sessionId,
+          turnId,
+          cwd: entry.cwd,
+          projectId: entry.projectId,
+          status: completion.status,
+        });
+      } catch (error) {
+        options.error("turn finishing hook failed", { sessionId, turnId, error });
+      }
+    }
+
+    commitTurnEnd(entry, finalAssistant, completion);
+  }
+
+  function commitTurnEnd(
     entry: RunningTurn,
     finalAssistant: AssistantOutput | undefined,
     completion: EventOf<"turn.completed">["body"],
@@ -1299,7 +1345,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       written = save();
     } catch (error) {
       options.error("turn end not saved", { sessionId, turnId, error });
-      entry.pendingSave = () => finishTurn(entry, finalAssistant, completion);
+      entry.pendingSave = () => commitTurnEnd(entry, finalAssistant, completion);
       entry.settle.reject(error);
       throw error;
     }
@@ -1376,7 +1422,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
           const compacted = await tryAutoCompact(entry, "overflow");
           if (entry.interruptReason !== undefined) {
             try {
-              finishTurn(entry, undefined, { status: "interrupted", interruptReason: entry.interruptReason });
+              await finishTurn(entry, undefined, { status: "interrupted", interruptReason: entry.interruptReason });
             } catch {
               // Recorded in finishTurn.
             }
@@ -1395,7 +1441,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
             }
           }
           try {
-            finishTurn(entry, undefined, { status: "failed" });
+            await finishTurn(entry, undefined, { status: "failed" });
           } catch {
             // Recorded in finishTurn.
           }
@@ -1422,7 +1468,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
             completion = { status: completionStatus === "failed" ? "failed" : "completed" };
           }
           try {
-            finishTurn(entry, finalOutput, completion);
+            await finishTurn(entry, finalOutput, completion);
           } catch {
             // Recorded in finishTurn; retried on stop/shutdown.
           }
@@ -1434,7 +1480,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
           const hasSteer = store.listQueue(entry.sessionId, "steer").length > 0;
           if (!hasSteer) {
             try {
-              finishTurn(entry, output, { status: "completed" });
+              await finishTurn(entry, output, { status: "completed" });
             } catch {
               // Recorded in finishTurn.
             }
@@ -1475,7 +1521,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
 
           if (entry.interruptReason !== undefined) {
             try {
-              finishTurn(entry, undefined, { status: "interrupted", interruptReason: entry.interruptReason });
+              await finishTurn(entry, undefined, { status: "interrupted", interruptReason: entry.interruptReason });
             } catch {
               // Recorded in finishTurn.
             }
@@ -1488,7 +1534,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
 
         if (entry.interruptReason !== undefined) {
           try {
-            finishTurn(entry, undefined, { status: "interrupted", interruptReason: entry.interruptReason });
+            await finishTurn(entry, undefined, { status: "interrupted", interruptReason: entry.interruptReason });
           } catch {
             // Recorded in finishTurn.
           }
@@ -1508,7 +1554,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
             error,
           });
           try {
-            finishTurn(entry, undefined, { status: "failed" });
+            await finishTurn(entry, undefined, { status: "failed" });
           } catch {
             // Recorded in finishTurn.
           }
@@ -1519,7 +1565,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       options.error("unexpected turn loop failure", { sessionId: entry.sessionId, turnId: entry.turn.id, error });
       if (turns.get(entry.sessionId) === entry && entry.pendingSave === undefined) {
         try {
-          finishTurn(entry, undefined, { status: "failed" });
+          await finishTurn(entry, undefined, { status: "failed" });
         } catch {
           // Recorded in finishTurn (sets pendingSave).
         }

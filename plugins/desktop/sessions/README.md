@@ -3,7 +3,7 @@
 会话在界面一侧的模型和侧栏里的会话：提供客户端模型 `ctx.sessions`（会话列表、当前位置、订阅、把通知折叠成界面状态），并渲染侧栏的“新会话”入口、各项目下的会话列表和不属于任何项目的“会话”分组。主区的对话记录属于 [conversation](../conversation/README.md)，输入区属于 [composer](../composer/README.md)，它们从 `ctx.sessions` 读状态。
 
 - 依赖的服务：`host`（[connection](../connection/README.md)）、`slots`、`i18n`、`commands`、`settings`、`shell`（[shell](../shell/README.md)：`showView` 与 `sidebarVisible`）、`projects`（[项目的客户端模型](../projects/README.md)）。
-- 消费的 Host 协议：[`@sokami/host-sessions`](../../host/sessions/README.md) 的 `session/list`、`session/rename`、`session/delete`、`session/fork`、`session/subscribe`、`session/unsubscribe`，以及全部通知：`session/updated`、`session/removed`、`turn/started`、`turn/completed`、`item/started`、`item/delta`、`item/completed`。只 `import type` 它的 `./protocol`。
+- 消费的 Host 协议：[`@sokami/host-sessions`](../../host/sessions/README.md) 的 `session/list`、`session/rename`、`session/delete`、`session/fork`、`session/subscribe`、`session/unsubscribe`，以及全部通知：`session/updated`、`session/removed`、`session/compactionUpdated`、`session/markersUpdated`、`turn/started`、`turn/completed`、`item/started`、`item/delta`、`item/completed`。只 `import type` 它的 `./protocol`。
 - 会话、轮次、条目的模型，轮次的状态，订阅与通知的时序见[会话](../../../docs/subsystems/sessions.md)；状态用词见[术语表](../../../docs/glossary.md)。
 
 `session/create`、`turn/start`、`turn/interrupt`、`draft/get`、`draft/set` 由 [composer](../composer/README.md) 调用，`turn/retry` 由 [conversation](../conversation/README.md) 调用，`session/setModel` 由 [models](../models/README.md) 调用。它们对会话的影响都以通知的形式回到 `ctx.sessions`，所以这些插件不需要互相知道对方。`session/rename`、`session/delete` 与 `session/fork` 只由本插件调用，别的插件经 `ctx.sessions.rename()`、命令 `sessions.delete` 和 `ctx.sessions.fork()` 使用。

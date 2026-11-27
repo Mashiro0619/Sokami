@@ -1,4 +1,5 @@
 // Plan Review Card registered into `conversation.item` for `key: "planProposal"`.
+// Built on official shadcn `Card`, `Collapsible`, `CodeBlock`, `Textarea`, `Select`, and `Separator`.
 
 import type { ApprovalId } from "@sokami/contracts";
 import type { ConnectionState } from "@sokami/desktop-connection";
@@ -7,7 +8,13 @@ import type { PermissionMode, PlanDecision } from "@sokami/host-permissions/prot
 import type { Source } from "@sokami/store";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
+import { Card } from "@sokami/ui-desktop/components/card";
+import { CodeBlock, CodeBlockContent } from "@sokami/ui-desktop/components/code-block";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@sokami/ui-desktop/components/collapsible";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@sokami/ui-desktop/components/select";
+import { Separator } from "@sokami/ui-desktop/components/separator";
+import { Textarea } from "@sokami/ui-desktop/components/textarea";
+import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { ChevronRight, ClipboardList, Play, RotateCcw, Sparkles } from "lucide-react";
 import { Fragment, type ReactNode, useEffect, useState } from "react";
@@ -32,6 +39,8 @@ export type PlanCardProps = SlotComponentProps<
   PlanCardInjected
 >;
 
+const NEXT_MODES = ["workspace_auto", "ask"] as const;
+
 /** Renders inline code, bold, and italic spans safely with zero HTML injection. */
 function renderInlineMarkdown(text: string): ReactNode[] {
   const parts: ReactNode[] = [];
@@ -44,13 +53,13 @@ function renderInlineMarkdown(text: string): ReactNode[] {
     const raw = match[0];
     if (raw.startsWith("`")) {
       parts.push(
-        <code key={`c${idx++}`} className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground">
+        <code key={`c${idx++}`} className="rounded-sm bg-muted px-1 py-0.5 font-mono text-xs text-foreground">
           {raw.slice(1, -1)}
         </code>,
       );
     } else if (raw.startsWith("**")) {
       parts.push(
-        <strong key={`b${idx++}`} className="font-semibold text-foreground">
+        <strong key={`b${idx++}`} className="font-bold text-foreground">
           {raw.slice(2, -2)}
         </strong>,
       );
@@ -92,12 +101,9 @@ function PlanMarkdownBody({ markdown }: { markdown: string }) {
       }
       if (i < lines.length) i += 1;
       blocks.push(
-        <pre
-          key={`code-${keyIdx++}`}
-          className="overflow-x-auto rounded-md border border-border/70 bg-muted/50 px-2.5 py-2 font-mono text-[11px] leading-relaxed text-foreground"
-        >
-          {codeLines.join("\n")}
-        </pre>,
+        <CodeBlock key={`code-${keyIdx++}`} size="sm">
+          <CodeBlockContent>{codeLines.join("\n")}</CodeBlockContent>
+        </CodeBlock>,
       );
       continue;
     }
@@ -108,10 +114,10 @@ function PlanMarkdownBody({ markdown }: { markdown: string }) {
       const content = renderInlineMarkdown(heading[2] ?? "");
       const cls =
         level === 1
-          ? "text-sm font-semibold text-foreground pt-1"
+          ? "pt-1 text-base font-bold text-foreground"
           : level === 2
-            ? "text-[13px] font-semibold text-foreground pt-1"
-            : "text-xs font-semibold text-foreground pt-0.5";
+            ? "pt-1 text-sm font-bold text-foreground"
+            : "pt-0.5 text-xs font-bold text-foreground";
       blocks.push(
         <div key={`h-${keyIdx++}`} className={cls}>
           {content}
@@ -122,7 +128,7 @@ function PlanMarkdownBody({ markdown }: { markdown: string }) {
     }
 
     if (/^[-*_]{3,}$/.test(trimmed)) {
-      blocks.push(<hr key={`hr-${keyIdx++}`} className="border-border/70" />);
+      blocks.push(<Separator key={`hr-${keyIdx++}`} />);
       i += 1;
       continue;
     }
@@ -134,7 +140,7 @@ function PlanMarkdownBody({ markdown }: { markdown: string }) {
         i += 1;
       }
       blocks.push(
-        <blockquote key={`bq-${keyIdx++}`} className="border-l-2 border-blue-500/40 pl-2.5 text-muted-foreground">
+        <blockquote key={`bq-${keyIdx++}`} className="border-l-2 border-link/40 pl-3 text-muted-foreground">
           {renderInlineMarkdown(quoteLines.join(" "))}
         </blockquote>,
       );
@@ -204,7 +210,7 @@ function PlanMarkdownBody({ markdown }: { markdown: string }) {
     );
   }
 
-  return <div className="max-h-96 space-y-2 overflow-auto pr-1 text-xs">{blocks}</div>;
+  return <div className="max-h-96 space-y-2 overflow-auto pr-1 text-sm">{blocks}</div>;
 }
 
 export function PlanCard({ item, t, useConnection, onRespondPlan }: PlanCardProps) {
@@ -226,6 +232,8 @@ export function PlanCard({ item, t, useConnection, onRespondPlan }: PlanCardProp
   const proposal = item;
   const disabled = !connected || busy;
 
+  const nextModeItems = NEXT_MODES.map((m) => ({ value: m, label: t(`permissions.mode.${m}.short`) }));
+
   const act = (decision: PlanDecision): void => {
     if (disabled) return;
     setBusy(true);
@@ -244,27 +252,30 @@ export function PlanCard({ item, t, useConnection, onRespondPlan }: PlanCardProp
   };
 
   return (
-    <section
+    <Card
+      size="sm"
+      role="region"
       aria-label={`${t("permissions.plan.badge")}：${proposal.title}`}
-      className="my-2 overflow-hidden rounded-lg border border-blue-500/30 bg-card text-xs shadow-xs"
+      className="my-2 gap-0 py-0 ring-link/30"
     >
       <Collapsible open={expanded} onOpenChange={setExpanded}>
         <CollapsibleTrigger
           render={
             <button
               type="button"
-              className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-muted/40"
+              className="flex w-full cursor-pointer items-center gap-2 px-3 py-2.5 text-left transition-colors outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
             >
               <ChevronRight
                 aria-hidden="true"
-                className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", expanded && "rotate-90")}
+                className={cn(
+                  "size-4 shrink-0 text-muted-foreground transition-transform duration-150",
+                  expanded && "rotate-90",
+                )}
               />
-              <ClipboardList aria-hidden="true" className="size-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
-              <Badge variant="outline" className="h-5 px-1.5 text-[11px]">
-                {t("permissions.plan.badge")}
-              </Badge>
-              <span className="min-w-0 flex-1 truncate font-medium text-foreground">{proposal.title}</span>
-              <span className="shrink-0 text-[11px] text-muted-foreground">
+              <ClipboardList aria-hidden="true" className="size-4 shrink-0 text-link" />
+              <Badge variant="outline">{t("permissions.plan.badge")}</Badge>
+              <span className="min-w-0 flex-1 truncate text-sm text-foreground">{proposal.title}</span>
+              <span className="shrink-0 text-xs text-muted-foreground">
                 {t(`permissions.plan.status.${proposal.status}`)}
               </span>
             </button>
@@ -272,76 +283,83 @@ export function PlanCard({ item, t, useConnection, onRespondPlan }: PlanCardProp
         />
 
         <CollapsibleContent>
-          <div className="border-t border-border/70 px-3 py-2.5">
+          <Separator />
+          <div className="flex flex-col gap-3 px-4 py-3">
             <PlanMarkdownBody markdown={proposal.markdown} />
 
             {proposal.feedback !== undefined && proposal.feedback !== "" && !isPending && (
-              <div className="mt-2 rounded-md bg-muted/60 px-2.5 py-1.5 text-[11px] text-muted-foreground">
-                {proposal.feedback}
-              </div>
+              <div className="rounded-lg bg-muted px-3 py-2 text-xs text-muted-foreground">{proposal.feedback}</div>
             )}
 
             {isPending && (
-              <div className="mt-3 flex flex-col gap-2 border-t border-border/70 pt-2.5">
-                <textarea
-                  rows={2}
-                  aria-label={t("permissions.plan.feedbackLabel")}
-                  value={feedback}
-                  disabled={disabled}
-                  onChange={(e) => setFeedback(e.target.value)}
-                  placeholder={t("permissions.plan.feedbackPlaceholder")}
-                  className="w-full resize-none rounded-md border border-input bg-background px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                />
-                {errorText !== null && (
-                  <p role="alert" className="text-[11px] text-destructive">
-                    {errorText}
-                  </p>
-                )}
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                    <span>{t("permissions.plan.nextModeLabel")}</span>
-                    <select
-                      aria-label={t("permissions.plan.nextModeLabel")}
+              <>
+                <Separator />
+                <div className="flex flex-col gap-2.5">
+                  <Textarea
+                    rows={2}
+                    aria-label={t("permissions.plan.feedbackLabel")}
+                    value={feedback}
+                    disabled={disabled}
+                    onChange={(e) => setFeedback(e.target.value)}
+                    placeholder={t("permissions.plan.feedbackPlaceholder")}
+                    className="min-h-14 resize-none text-xs"
+                  />
+                  {errorText !== null && <RowError className="mt-0">{errorText}</RowError>}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                      <span>{t("permissions.plan.nextModeLabel")}</span>
+                      <Select
+                        items={nextModeItems}
+                        value={nextMode}
+                        disabled={disabled}
+                        onValueChange={(value) => {
+                          if (value === "workspace_auto" || value === "ask") setNextMode(value);
+                        }}
+                      >
+                        <SelectTrigger size="sm" aria-label={t("permissions.plan.nextModeLabel")}>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent aria-label={t("permissions.plan.nextModeLabel")}>
+                          {nextModeItems.map((entry) => (
+                            <SelectItem key={entry.value} value={entry.value}>
+                              {entry.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <Button type="button" size="sm" disabled={disabled} onClick={() => act("execute_keep_context")}>
+                      <Play className="size-3.5" />
+                      {t("permissions.plan.executeKeep")}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
                       disabled={disabled}
-                      value={nextMode}
-                      onChange={(e) => setNextMode(e.target.value as "workspace_auto" | "ask")}
-                      className="h-6 rounded border border-input bg-background px-1.5 text-[11px] text-foreground"
+                      onClick={() => act("execute_clear_context")}
                     >
-                      <option value="workspace_auto">{t("permissions.mode.workspace_auto.short")}</option>
-                      <option value="ask">{t("permissions.mode.ask.short")}</option>
-                    </select>
-                  </label>
-                  <Button type="button" size="xs" disabled={disabled} onClick={() => act("execute_keep_context")}>
-                    <Play className="mr-1 size-3" />
-                    {t("permissions.plan.executeKeep")}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="secondary"
-                    disabled={disabled}
-                    onClick={() => act("execute_clear_context")}
-                  >
-                    <Sparkles className="mr-1 size-3" />
-                    {t("permissions.plan.executeClear")}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    disabled={disabled}
-                    onClick={() => act("revise")}
-                    className="ml-auto"
-                  >
-                    <RotateCcw className="mr-1 size-3" />
-                    {t("permissions.plan.revise")}
-                  </Button>
+                      <Sparkles className="size-3.5" />
+                      {t("permissions.plan.executeClear")}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={disabled}
+                      onClick={() => act("revise")}
+                      className="ml-auto"
+                    >
+                      <RotateCcw className="size-3.5" />
+                      {t("permissions.plan.revise")}
+                    </Button>
+                  </div>
                 </div>
-              </div>
+              </>
             )}
           </div>
         </CollapsibleContent>
       </Collapsible>
-    </section>
+    </Card>
   );
 }

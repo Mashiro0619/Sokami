@@ -80,6 +80,7 @@ export type NewEvent =
       body: {
         projectId: ProjectId | null;
         modelId: ModelId;
+        modelName?: string;
         protocol?: ModelProtocol | null;
         reasoning: ReasoningLevel;
       };
@@ -88,7 +89,7 @@ export type NewEvent =
   | {
       type: "session.model_changed";
       turnId: null;
-      body: { modelId: ModelId; protocol?: ModelProtocol | null; reasoning: ReasoningLevel };
+      body: { modelId: ModelId; modelName?: string; protocol?: ModelProtocol | null; reasoning: ReasoningLevel };
     }
   | { type: "session.forked"; turnId: null; body: { from: { sessionId: SessionId; turnId: TurnId; cut: ForkCut } } }
   | { type: "title.requested"; turnId: null; body: TitleSnapshot }
@@ -395,6 +396,7 @@ const provider = z.strictObject({
 const model = z.strictObject({ id: modelId, modelId: z.string(), name: z.string() });
 const selection = z.strictObject({
   modelId,
+  modelName: z.string().exactOptional(),
   protocol: protocolSchema.nullable().exactOptional(),
   reasoning: reasoningSchema,
 });
@@ -406,6 +408,7 @@ const eventSchema: z.ZodType<NewEvent> = z.discriminatedUnion("type", [
     body: z.strictObject({
       projectId: projectId.nullable(),
       modelId,
+      modelName: z.string().exactOptional(),
       protocol: protocolSchema.nullable().exactOptional(),
       reasoning: reasoningSchema,
     }),

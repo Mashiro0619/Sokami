@@ -1,13 +1,18 @@
-// A thinking block of an assistant message: supports live ~5-line auto-scrolling preview while streaming,
-// collapsing automatically when thinking completes, plus user-controlled collapsed/expanded modes.
+// A thinking block of an assistant message rendered via official shadcn `Trace`:
+// iconless by default (spinning indicator while running; optional semantic Brain icon when enabled), live ~5-line auto-scrolling preview.
 
 import type { Translate } from "@sokami/desktop-i18n";
 import type { AssistantBlock } from "@sokami/host-models/protocol";
-import { Button } from "@sokami/ui-desktop/components/button";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@sokami/ui-desktop/components/collapsible";
-import { Spinner } from "@sokami/ui-desktop/components/spinner";
+import {
+  TraceCollapsible,
+  TraceCollapsibleContent,
+  TraceCollapsibleTrigger,
+  TraceIcon,
+  TraceLine,
+  TraceTitle,
+} from "@sokami/ui-desktop/components/trace";
 import { cn } from "@sokami/ui-desktop/lib/utils";
-import { ChevronRight } from "lucide-react";
+import { Brain, LoaderCircle } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { resolveThinkingDisplay, type ThinkingDisplayMode } from "../settings.ts";
 import { thinkingLabel } from "../turn-view.ts";
@@ -22,6 +27,8 @@ export interface ThinkingBlockProps {
   connected: boolean;
   /** Configured display preference (`"preview"` by default). */
   displayMode: ThinkingDisplayMode;
+  /** Whether to show a semantic icon before completed steps (`false` by default). */
+  showIcons: boolean;
   /** Explicit user toggle for this block; `undefined` lets `displayMode` decide. */
   userOverride: boolean | undefined;
   t: Translate;
@@ -31,9 +38,9 @@ export interface ThinkingBlockProps {
   onCopy(text: string): Promise<boolean>;
 }
 
-/** Renders one thinking block with live auto-scrolling preview when streaming in `"preview"` mode. */
+/** Renders one thinking block using official shadcn `Trace` primitives. */
 export function ThinkingBlock(props: ThinkingBlockProps) {
-  const { block, inProgress, connected, displayMode, userOverride, t } = props;
+  const { block, inProgress, connected, displayMode, showIcons, userOverride, t } = props;
   const empty = block.text.trim() === "";
   const { open, previewing } = resolveThinkingDisplay({ displayMode, userOverride, inProgress, connected, empty });
   const place = useStayInPlace<HTMLButtonElement>(open);
@@ -48,10 +55,20 @@ export function ThinkingBlock(props: ThinkingBlockProps) {
   }, [previewing, block.text]);
 
   if (block.redacted === true) {
-    return <p className="text-sm text-muted-foreground">{t("conversation.thinking.redacted")}</p>;
+    return (
+      <TraceLine>
+        {showIcons ? (
+          <TraceIcon>
+            <Brain />
+          </TraceIcon>
+        ) : null}
+        <TraceTitle>{t("conversation.thinking.redacted")}</TraceTitle>
+      </TraceLine>
+    );
   }
   // Nothing to show and nothing going on: the block is left out.
   if (empty && !inProgress) return null;
+
   const label = thinkingLabel(block, inProgress);
   const text =
     label.kind === "inProgress"
@@ -62,36 +79,46 @@ export function ThinkingBlock(props: ThinkingBlockProps) {
           ? t("conversation.thinking.underSecond")
           : t("conversation.thinking.took", { duration: props.formatDuration(label.durationMs) });
 
+  const running = inProgress && connected;
+  const icon = running ? <LoaderCircle className="animate-spin" /> : showIcons ? <Brain /> : null;
+  const line = (
+    <TraceLine status={running ? "running" : undefined}>
+      {icon !== null ? <TraceIcon>{icon}</TraceIcon> : null}
+      <TraceTitle>{text}</TraceTitle>
+    </TraceLine>
+  );
+
+  if (empty) {
+    return line;
+  }
+
   return (
-    <Collapsible
+    <TraceCollapsible
       open={open}
       onOpenChange={(next) => {
         place.mark();
         props.onOpenChange(next);
       }}
-      className="flex flex-col items-start gap-2"
     >
-      <CollapsibleTrigger
-        render={
-          <Button ref={place.ref} variant="ghost" size="sm" className="group/thinking -ml-2 text-muted-foreground" />
-        }
-      >
-        <ChevronRight className="transition-transform duration-150 ease-out group-data-panel-open/thinking:rotate-90" />
-        {inProgress && connected ? <Spinner className="size-3.5" /> : null}
-        {text}
-      </CollapsibleTrigger>
-      <CollapsibleContent className="w-full border-l-2 border-border pl-3">
-        <div ref={previewRef} className={cn(previewing && "max-h-[120px] overflow-y-auto pr-1")}>
+      <TraceCollapsibleTrigger ref={place.ref}>{line}</TraceCollapsibleTrigger>
+      <TraceCollapsibleContent>
+        <div
+          ref={previewRef}
+          className={cn(
+            "[&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_p:first-child]:mt-0 [&_p:last-child]:mb-0",
+            previewing && "max-h-[120px] overflow-y-auto pr-1",
+          )}
+        >
           <Markdown
             text={block.text}
-            streaming={inProgress && connected}
+            streaming={running}
             quiet
             t={t}
             onOpenExternal={props.onOpenExternal}
             onCopy={props.onCopy}
           />
         </div>
-      </CollapsibleContent>
-    </Collapsible>
+      </TraceCollapsibleContent>
+    </TraceCollapsible>
   );
 }

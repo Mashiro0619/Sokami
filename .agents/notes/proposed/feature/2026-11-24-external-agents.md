@@ -258,7 +258,7 @@ interface ExecutorChoice { label: string; kind: "allow_once" | "allow_always" | 
 
 第一版只显示外部 Agent 报告的改动，不能在 Sokami 里撤销；外部轮次也没有“重试”。两样都不为它做。
 
-- [改动记录](2026-11-16-workbench-and-change-review.md#改动记录v02)靠 Sokami 的文件工具在写盘前后调用 `ctx.changes`；外部 Agent 自己写盘，Sokami 拿不到写之前的内容。外部 Agent 报告了路径和差异的改动显示在活动卡片上（ACP 的 `tool_call` 里 `diff` 类型的内容）；轮次末尾的改动卡片和“撤销”在外部轮次上没有，界面写明原因。撤销用用户自己的 Git。
+- [改动记录](../../implemented/feature/2026-11-16-workbench-and-change-review.md#核心设计决策)靠 Sokami 的文件工具在写盘前后调用 `ctx.changes`；外部 Agent 自己写盘，Sokami 拿不到写之前的内容。外部 Agent 报告了路径和差异的改动显示在活动卡片上（ACP 的 `tool_call` 里 `diff` 类型的内容）；轮次末尾的改动卡片和“撤销”在外部轮次上没有，界面写明原因。撤销用用户自己的 Git。
 - 这与 v0.2 留着的一个缺口是同一个：自己的 Agent 用命令造成的修改也不在改动记录里，补上它要在轮次的两端给工作区拍快照（T3 Code 用隐藏的 Git 引用做检查点，只读了它的文档）。哪天 Sokami 为自己的 Agent 做了快照，外部轮次的撤销随之就有；在那之前不单独为外部 Agent 做。v0.2 把 `changes` 写成规格之前，把“逐次写入时记录”与“轮次两端拍快照”放在一起比较一次，这是它自己的缺口要求的，与这份提案无关。
 - 重试要求外部 Agent 把它自己的会话退回一轮。ACP 第 1 版没有这样的方法；第 2 版预览有分叉。第一版不接：`turn/retry` 对外部轮次以 `turn.retry_unsupported` 拒绝，界面不显示按钮。再发一条消息即可。
 

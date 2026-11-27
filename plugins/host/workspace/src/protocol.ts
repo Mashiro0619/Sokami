@@ -1,0 +1,145 @@
+// Contract of `@sokami/host-workspace`: directory listing, optimistic-lock file I/O, ripgrep search, shallow watch.
+// Types and constants only.
+
+import type { ProjectId } from "@sokami/contracts";
+
+export type WorkspaceEntryKind = "file" | "dir" | "symlink";
+
+export interface WorkspaceEntry {
+  readonly name: string;
+  /** Project-relative path using forward slashes (`""` only for root). */
+  readonly relPath: string;
+  /** Canonical absolute path (forward slashes). */
+  readonly path: string;
+  readonly kind: WorkspaceEntryKind;
+  readonly size?: number;
+  readonly mtimeMs?: number;
+  /** True for noisy build/dependency directories such as `node_modules`, `.git`, `dist`, `out`, `target`. */
+  readonly dimmed?: boolean;
+}
+
+export interface WorkspaceListResult {
+  readonly entries: readonly WorkspaceEntry[];
+  readonly truncated: boolean;
+}
+
+export type WorkspaceReadFileResult =
+  | {
+      readonly kind: "text";
+      readonly relPath: string;
+      readonly path: string;
+      readonly text: string;
+      readonly hash: string;
+      readonly sizeBytes: number;
+      readonly mtimeMs: number;
+      readonly lineEnding: "crlf" | "lf";
+      readonly bom: boolean;
+    }
+  | {
+      readonly kind: "binary";
+      readonly relPath: string;
+      readonly path: string;
+      readonly sizeBytes: number;
+    }
+  | {
+      readonly kind: "too_large";
+      readonly relPath: string;
+      readonly path: string;
+      readonly sizeBytes: number;
+      readonly maxBytes: number;
+    };
+
+export type WorkspaceWriteFileResult =
+  | {
+      readonly ok: true;
+      readonly relPath: string;
+      readonly path: string;
+      readonly hash: string;
+      readonly sizeBytes: number;
+      readonly mtimeMs: number;
+    }
+  | {
+      readonly ok: false;
+      readonly conflict: true;
+      readonly relPath: string;
+      readonly path: string;
+      readonly diskHash: string;
+      readonly diskContent: string;
+      readonly diskMtimeMs: number;
+    };
+
+export interface WorkspaceFindFileMatch {
+  readonly name: string;
+  readonly relPath: string;
+  readonly path: string;
+}
+
+export interface WorkspaceFindFilesResult {
+  readonly files: readonly WorkspaceFindFileMatch[];
+  readonly truncated: boolean;
+}
+
+export interface WorkspaceChangedNotification {
+  readonly projectId: ProjectId;
+  /** Project-relative directory paths (`""` for project root) whose immediate listing may have changed. */
+  readonly dirs: readonly string[];
+  /** Project-relative file/entry paths touched by fs events. */
+  readonly paths: readonly string[];
+}
+
+export const WorkspaceLimits = {
+  maxReadBytes: 2 * 1024 * 1024,
+  maxListEntries: 2000,
+  maxFindResults: 200,
+  maxWatchedDirsPerProject: 64,
+} as const;
+
+export const WorkspaceErrorCode = {
+  projectNotFound: "workspace.project_not_found",
+  invalidPath: "workspace.invalid_path",
+  outsideProject: "workspace.outside_project",
+  notFound: "workspace.not_found",
+  notFile: "workspace.not_file",
+  notDirectory: "workspace.not_directory",
+  ioFailed: "workspace.io_failed",
+} as const;
+export type WorkspaceErrorCode = (typeof WorkspaceErrorCode)[keyof typeof WorkspaceErrorCode];
+
+declare module "@sokami/contracts" {
+  interface Methods {
+    "workspace/list": {
+      params: { projectId: ProjectId; relPath?: string; showHidden?: boolean };
+      result: WorkspaceListResult;
+    };
+    "workspace/readFile": {
+      params: { projectId: ProjectId; relPath: string };
+      result: WorkspaceReadFileResult;
+    };
+    "workspace/writeFile": {
+      params: {
+        projectId: ProjectId;
+        relPath: string;
+        content: string;
+        baseHash?: string;
+        force?: boolean;
+      };
+      result: WorkspaceWriteFileResult;
+    };
+    "workspace/findFiles": {
+      params: { projectId: ProjectId; query: string; limit?: number };
+      result: WorkspaceFindFilesResult;
+    };
+    "workspace/watch": {
+      params: { projectId: ProjectId; relPaths: string[] };
+      result: { watched: readonly string[] };
+    };
+    "workspace/unwatch": {
+      params: { projectId: ProjectId; relPaths: string[] };
+      result: { watched: readonly string[] };
+    };
+  }
+
+  interface Notifications {
+    "workspace/changed": WorkspaceChangedNotification;
+  }
+}

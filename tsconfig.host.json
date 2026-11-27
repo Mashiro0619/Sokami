@@ -16,6 +16,7 @@
     "profiles/desktop/src",
     "packages/contracts/src/**/*.test.ts",
     "packages/rpc/src/**/*.test.ts",
+    "packages/text-io/src",
     "scripts"
   ]
 }

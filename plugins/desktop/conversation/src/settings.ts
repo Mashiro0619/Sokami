@@ -1,17 +1,20 @@
-// The desktop settings owned by `conversation`: how thinking blocks display during and after streaming.
+// The desktop settings owned by `conversation`: thinking display and optional step icons in AI traces.
 
 import { z } from "zod";
 
 export const THINKING_DISPLAY_KEY = "view.conversation.thinkingDisplay" as const;
+export const SHOW_TRACE_ICONS_KEY = "view.conversation.showTraceIcons" as const;
 
 /** How thinking blocks appear in the transcript: live preview while thinking, always collapsed, or always expanded. */
 export type ThinkingDisplayMode = "preview" | "collapsed" | "expanded";
 
 export const thinkingDisplaySchema: z.ZodType<ThinkingDisplayMode> = z.enum(["preview", "collapsed", "expanded"]);
+export const showTraceIconsSchema: z.ZodType<boolean> = z.boolean();
 
 declare module "@sokami/contracts" {
   interface SettingValues {
     "view.conversation.thinkingDisplay": ThinkingDisplayMode;
+    "view.conversation.showTraceIcons": boolean;
   }
 }
 

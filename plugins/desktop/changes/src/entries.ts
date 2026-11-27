@@ -1,0 +1,71 @@
+// Slot prop definitions for `@sokami/desktop-changes`.
+
+import type { SessionId, TurnId } from "@sokami/contracts";
+import type { ConnectionState } from "@sokami/desktop-connection";
+// Type only: brings in `conversation.turn.footer` and `settings.workbench.section`.
+import type {} from "@sokami/desktop-conversation";
+import type {} from "@sokami/desktop-panel";
+import type { CurrentState } from "@sokami/desktop-sessions";
+import type { SlotComponentProps } from "@sokami/desktop-slots";
+import type { ChangeActionResult, FileDiff } from "@sokami/host-changes/protocol";
+import type { Source } from "@sokami/store";
+import type { DiffSide } from "@sokami/ui-desktop/composed/diff-view";
+import type { DiffModeSetting } from "./settings.ts";
+import type { ChangesStore } from "./store.ts";
+
+export interface TurnChangesCardInjected {
+  sources: {
+    connection: Source<ConnectionState>;
+    current: Source<CurrentState>;
+  };
+  onOpenReview(sessionId: SessionId, turnId: TurnId, filePath?: string): void;
+  onUndo(sessionId: SessionId, turnId: TurnId, paths?: string[], force?: boolean): Promise<ChangeActionResult | null>;
+  onRedo(sessionId: SessionId, turnId: TurnId, paths?: string[], force?: boolean): Promise<ChangeActionResult | null>;
+}
+
+export type TurnChangesCardProps = SlotComponentProps<
+  "conversation.turn.footer",
+  // biome-ignore lint/complexity/noBannedTypes: `{}` means the card declares no child slots.
+  {},
+  ChangesStore,
+  TurnChangesCardInjected
+>;
+
+export interface ChangesSettingsInjected {
+  sources: {
+    connection: Source<ConnectionState>;
+    diffMode: Source<DiffModeSetting | undefined>;
+    autoOpen: Source<boolean | undefined>;
+  };
+  onSetDiffMode(mode: DiffModeSetting): Promise<void>;
+  onSetAutoOpen(enabled: boolean): Promise<void>;
+}
+
+export type ChangesSettingsProps = SlotComponentProps<
+  "settings.workbench.section",
+  // biome-ignore lint/complexity/noBannedTypes: `{}` means the section declares no child slots.
+  {},
+  undefined,
+  ChangesSettingsInjected
+>;
+
+export interface ReviewTabActions {
+  loadDiff(sessionId: SessionId, turnId: TurnId, path: string): Promise<FileDiff>;
+  undo(sessionId: SessionId, turnId: TurnId, paths?: string[], force?: boolean): Promise<ChangeActionResult | null>;
+  redo(sessionId: SessionId, turnId: TurnId, paths?: string[], force?: boolean): Promise<ChangeActionResult | null>;
+  openInIde(filePath: string, line?: number): void;
+  setDiffMode(mode: DiffModeSetting): void;
+  addComment(input: {
+    sessionId: SessionId;
+    turnId: TurnId;
+    path: string;
+    display: string;
+    side: DiffSide;
+    startLine: number;
+    endLine: number;
+    lines: readonly string[];
+    comment: string;
+  }): void;
+  removeComment(sessionId: SessionId, commentId: string): void;
+  focusComposer(): void;
+}

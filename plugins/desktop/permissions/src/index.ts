@@ -232,7 +232,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       name: "settings.page",
       key: "permissions",
       order: 25,
-      meta: { title: "permissions.settings.title", icon: "Shield" },
+      meta: { title: "permissions.settings.title", icon: "Shield", keywords: "permissions.settings.keywords" },
       store,
       inject: (): PermissionsSettingsInjected => ({
         sources: {

@@ -1,12 +1,20 @@
-// Desktop plugin `theme`: decides light or dark, keeps the root element's class and the window in step with it.
+// Desktop plugin `theme`: decides light or dark, applies custom font preferences, and registers the appearance page.
 
 import type { Context } from "@deepseek-ai/cordis";
 import { z } from "zod";
 import { AppearancePage } from "./components/appearance-page.tsx";
 import type { AppearanceInjected } from "./entries.ts";
+import { createFontModel, type FontSlotKind } from "./fonts.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { createThemeModel } from "./model.ts";
-import { THEME_MODE_KEY, themeModeSchema } from "./settings.ts";
+import {
+  FONT_CJK_KEY,
+  FONT_LATIN_KEY,
+  FONT_MONO_KEY,
+  fontNameSchema,
+  THEME_MODE_KEY,
+  themeModeSchema,
+} from "./settings.ts";
 import { readTokenColor } from "./token-color.ts";
 
 export type { ResolvedTheme, ThemeMode } from "./types.ts";
@@ -16,7 +24,25 @@ export const inject = ["settings", "native", "host", "slots", "i18n"];
 
 export const Config = z.strictObject({});
 
-/** Declares the setting, starts resolving, and registers the appearance page. */
+const CUSTOM_FONT_STYLE_ID = "sokami-custom-fonts";
+
+function syncFontStyleTag(css: string): void {
+  const existing = document.getElementById(CUSTOM_FONT_STYLE_ID);
+  if (css === "") {
+    existing?.remove();
+    return;
+  }
+  if (existing !== null) {
+    existing.textContent = css;
+    return;
+  }
+  const style = document.createElement("style");
+  style.id = CUSTOM_FONT_STYLE_ID;
+  style.textContent = css;
+  document.head.appendChild(style);
+}
+
+/** Declares theme & font settings, starts resolving, and registers the appearance page. */
 export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const logger = ctx.logger;
   const settings = ctx.settings;
@@ -25,10 +51,17 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   ctx.i18n.register("zh-CN", zhCN);
 
   settings.define(THEME_MODE_KEY, { schema: themeModeSchema, default: "system" });
+  settings.define(FONT_CJK_KEY, { schema: fontNameSchema, default: "" });
+  settings.define(FONT_LATIN_KEY, { schema: fontNameSchema, default: "" });
+  settings.define(FONT_MONO_KEY, { schema: fontNameSchema, default: "" });
+
   const mode = settings.source(THEME_MODE_KEY);
+  const fontCjk = settings.source(FONT_CJK_KEY);
+  const fontLatin = settings.source(FONT_LATIN_KEY);
+  const fontMono = settings.source(FONT_MONO_KEY);
 
   const root = document.documentElement;
-  const stop = createThemeModel({
+  const stopTheme = createThemeModel({
     mode,
     systemTheme: native.systemTheme,
     // The renderer entry set the class from the main process's cache before any plugin ran.
@@ -41,17 +74,43 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     setTitleBarOverlay: (colors) => native.window.setTitleBarOverlay(colors),
     logError: (message, fields) => logger.error(message, fields),
   });
-  ctx.effect(() => stop);
+  ctx.effect(() => stopTheme);
+
+  const stopFonts = createFontModel({
+    cjk: fontCjk,
+    latin: fontLatin,
+    mono: fontMono,
+    listFonts: () => native.fonts.list(),
+    setVar: (varName, value) => {
+      if (value === null) root.style.removeProperty(varName);
+      else root.style.setProperty(varName, value);
+    },
+    setFontFaceCss: syncFontStyleTag,
+    logError: (message, fields) => logger.error(message, fields),
+  });
+  ctx.effect(() => stopFonts);
+
+  const fontKey = (kind: FontSlotKind) =>
+    kind === "cjk" ? FONT_CJK_KEY : kind === "latin" ? FONT_LATIN_KEY : FONT_MONO_KEY;
 
   ctx.slots.register(
     {
       name: "settings.page",
       key: "appearance",
       order: 10,
-      meta: { title: "theme.appearance.title", icon: "Palette" },
+      meta: { title: "theme.appearance.title", icon: "Palette", keywords: "theme.appearance.keywords" },
       inject: (): AppearanceInjected => ({
-        sources: { mode, systemTheme: native.systemTheme, connection: host.connection },
+        sources: { mode, fontCjk, fontLatin, fontMono, systemTheme: native.systemTheme, connection: host.connection },
         onSelectMode: (next) => settings.set(THEME_MODE_KEY, next),
+        onSelectFont: (kind, family) => settings.set(fontKey(kind), family),
+        onResetFonts: async () => {
+          await Promise.all([
+            settings.set(FONT_CJK_KEY, ""),
+            settings.set(FONT_LATIN_KEY, ""),
+            settings.set(FONT_MONO_KEY, ""),
+          ]);
+        },
+        listFonts: () => native.fonts.list(),
       }),
     },
     AppearancePage,

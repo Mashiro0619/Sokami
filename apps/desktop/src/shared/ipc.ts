@@ -54,6 +54,43 @@ export type HostStatus =
 /** Light or dark. */
 export type Theme = "light" | "dark";
 
+/** One font family installed on the host OS. Must stay assignable to `SystemFont` of `desktop-native`. */
+export interface SystemFont {
+  readonly name: string;
+  readonly monospace: boolean;
+  readonly cjk: boolean;
+}
+
+/** Category of an installed external editor or terminal. Must stay assignable to `ExternalIdeKind` of `desktop-native`. */
+export type ExternalIdeKind =
+  | "vscode"
+  | "vscode-insiders"
+  | "cursor"
+  | "windsurf"
+  | "antigravity"
+  | "jetbrains"
+  | "visual-studio"
+  | "windows-terminal"
+  | "custom";
+
+/** One detected external editor or terminal on the host OS. Must stay assignable to `ExternalIde` of `desktop-native`. */
+export interface ExternalIde {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: ExternalIdeKind;
+  readonly executable: string;
+}
+
+/** Request to open a directory or file[:line[:column]] in an external editor. Must stay assignable to `OpenInIdeRequest` of `desktop-native`. */
+export interface OpenInIdeRequest {
+  readonly ideId: string;
+  readonly path: string;
+  readonly file?: string;
+  readonly line?: number;
+  readonly column?: number;
+  readonly customCommand?: string;
+}
+
 /** Every `ipcRenderer.invoke` channel: its arguments and what the call fulfils with. */
 export interface IpcInvoke {
   "sokami:profile-patch": { args: []; result: unknown };
@@ -69,6 +106,9 @@ export interface IpcInvoke {
   "sokami:window:set-title-bar-overlay": { args: [colors: { color: string; symbolColor: string }]; result: undefined };
   "sokami:theme:system": { args: []; result: Theme };
   "sokami:theme:remember": { args: [resolved: Theme]; result: undefined };
+  "sokami:fonts:list": { args: []; result: readonly SystemFont[] };
+  "sokami:ide:detect": { args: [options?: { readonly refresh?: boolean }]; result: readonly ExternalIde[] };
+  "sokami:ide:open": { args: [request: OpenInIdeRequest]; result: undefined };
   "sokami:dialog:pick-folder": { args: [options: { title: string }]; result: string | null };
   "sokami:dialog:pick-files": { args: [options: { title: string; multiple?: boolean }]; result: string[] };
   "sokami:shell:open-external": { args: [url: string]; result: undefined };

@@ -11,6 +11,7 @@ import type { QueueMode as HostQueueMode, UserAttachment } from "@sokami/host-se
 import type { Drafts } from "./draft.ts";
 import { isDisconnected, isNotRunning, sendError, stopError } from "./errors.ts";
 import { canEnqueue, contentReady, runningTurn, type SendState, sendState, textToSend } from "./send-state.ts";
+import { composeMessageWithQuotes } from "./types.ts";
 import { type ComposerViewStore, placeKey, samePlace } from "./view-store.ts";
 
 export interface ComposerFlowOptions {
@@ -61,6 +62,7 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
     const snapshot = store.getSnapshot();
     const key = placeKey(target);
     const attachments = snapshot.attachmentsByPlace[key] ?? [];
+    const quotes = snapshot.quotesByPlace[key] ?? [];
     return {
       place: snapshot.places[key],
       connected: options.connected(),
@@ -69,6 +71,7 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
       modelsStatus: options.modelsStatus(),
       selection: options.selectionFor(target),
       attachmentsCount: attachments.length,
+      quotesCount: quotes.length,
       hasImageAttachments: attachments.some((item) => item.kind === "image"),
     };
   };
@@ -121,7 +124,8 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
       if (sendState(input).kind !== "send") return;
       const key = placeKey(target);
       const snapshot = store.getSnapshot();
-      const text = textToSend(snapshot.places[key]?.text ?? "");
+      const quotes = snapshot.quotesByPlace[key] ?? [];
+      const text = composeMessageWithQuotes(quotes, snapshot.places[key]?.text ?? "");
       const attachments = snapshot.attachmentsByPlace[key] ?? [];
       actions.setSending(key, true);
       actions.setError(key, null);
@@ -166,7 +170,8 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
       if (!canEnqueue(input)) return;
       const key = placeKey(target);
       const snapshot = store.getSnapshot();
-      const text = textToSend(snapshot.places[key]?.text ?? "");
+      const quotes = snapshot.quotesByPlace[key] ?? [];
+      const text = composeMessageWithQuotes(quotes, snapshot.places[key]?.text ?? "");
       const attachments = snapshot.attachmentsByPlace[key] ?? [];
       const mode = explicitMode ?? snapshot.queueMode;
       actions.setSending(key, true);

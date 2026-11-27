@@ -89,6 +89,23 @@ export type ToolGuard = (input: {
   ctx: ToolExecutionContext;
 }) => Promise<ToolGuardDecision> | ToolGuardDecision;
 
+/** Hook invoked strictly AFTER all permission guards allow and BEFORE `tool.execute()` runs. */
+export type ToolPreExecuteHook = (input: {
+  tool: ToolDefinition;
+  args: JsonObject;
+  target: ToolTargetDescriptor;
+  ctx: ToolExecutionContext;
+}) => Promise<void> | void;
+
+/** Hook invoked AFTER `tool.execute()` returns and BEFORE output budget truncation (may return an enriched `ToolResult`). */
+export type ToolPostExecuteHook = (input: {
+  tool: ToolDefinition;
+  args: JsonObject;
+  target: ToolTargetDescriptor;
+  ctx: ToolExecutionContext;
+  result: ToolResult;
+}) => Promise<ToolResult | undefined> | ToolResult | undefined;
+
 /** `code` values of `SokamiError` thrown by `tools`. */
 export const ToolErrorCode = {
   notFound: "tool.not_found",

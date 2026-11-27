@@ -29,6 +29,8 @@ import {
   resolveDataPaths,
   runtimeDirForHome,
 } from "./data-root.ts";
+import { createExternalIdeController } from "./external-ide.ts";
+import { listSystemFonts } from "./fonts.ts";
 import {
   HOME_CHANGE_CONFIRM_BUTTON,
   homeChangeConfirmOptions,
@@ -303,6 +305,8 @@ async function run(paths: DataPaths, log: MainLog): Promise<void> {
     }
   }
 
+  const externalIde = createExternalIdeController(log);
+
   registerIpc({
     ipcMain,
     dialog,
@@ -329,6 +333,8 @@ async function run(paths: DataPaths, log: MainLog): Promise<void> {
       },
     },
     rememberTheme: (resolved) => windowState.rememberTheme(resolved),
+    listFonts: () => listSystemFonts(log),
+    ide: externalIde,
     paths: { root: paths.root, data: paths.data, logs: paths.logs, source: paths.source },
     storage: {
       inspectTarget: (target) => inspectTargetHome(paths.root, target),

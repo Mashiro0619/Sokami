@@ -1,5 +1,5 @@
 // Bottom-docked Approval Bar and Clarification Bar registered into `composer.notice`.
-// Non-blocking: sits neatly above the composer input, guards IME composition, and wraps `@shadcn/react` Questionnaire.
+// Built on official shadcn `Card`, `CodeBlock`, `Input`, `Alert`, and `Questionnaire` (`base-nova`).
 
 import type { ApprovalId, ClarificationId } from "@sokami/contracts";
 import type { ConnectionState } from "@sokami/desktop-connection";
@@ -11,14 +11,17 @@ import type {
   PendingClarification,
 } from "@sokami/host-permissions/protocol";
 import type { Source } from "@sokami/store";
+import { Alert, AlertDescription } from "@sokami/ui-desktop/components/alert";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
+import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@sokami/ui-desktop/components/card";
+import { CodeBlock, CodeBlockContent } from "@sokami/ui-desktop/components/code-block";
+import { Input } from "@sokami/ui-desktop/components/input";
 import {
   Questionnaire,
+  QuestionnaireActions,
   QuestionnaireChoice,
-  QuestionnaireChoiceInput,
-  QuestionnaireChoiceLabel,
-  QuestionnaireChoiceShortcut,
+  QuestionnaireChoiceDescription,
   QuestionnaireChoices,
   QuestionnaireDescription,
   QuestionnaireError,
@@ -32,7 +35,7 @@ import {
   QuestionnaireTitle,
 } from "@sokami/ui-desktop/components/questionnaire";
 import { cn } from "@sokami/ui-desktop/lib/utils";
-import { HelpCircle, ShieldAlert, ShieldCheck } from "lucide-react";
+import { CircleAlert, HelpCircle, ShieldAlert, ShieldCheck } from "lucide-react";
 import { useState } from "react";
 import type { PermissionsStore } from "../store.ts";
 
@@ -130,124 +133,127 @@ function ApprovalCard({
   const isCritical = approval.riskLevel === "critical";
   const isHigh = approval.riskLevel === "high" || approval.dangerousReason !== undefined;
   const localizedReason = localizeApprovalReason(approval.reason, t);
+  const targetPreview =
+    approval.command !== undefined
+      ? approval.command
+      : approval.paths !== undefined && approval.paths.length > 0
+        ? approval.paths.join("\n")
+        : approval.summary;
 
   return (
-    <section
+    <Card
+      size="sm"
+      role="region"
       aria-label={t("permissions.approval.title")}
-      className={cn(
-        "flex flex-col gap-2 rounded-lg border px-3 py-2.5 text-xs shadow-xs",
-        isCritical
-          ? "border-destructive/60 bg-destructive/10"
-          : isHigh
-            ? "border-amber-500/50 bg-amber-500/5"
-            : "border-border bg-card",
-      )}
+      className={cn(isCritical ? "ring-destructive/40" : isHigh ? "ring-warning/40" : undefined)}
     >
-      <div className="flex flex-wrap items-center gap-2">
-        {isHigh || isCritical ? (
-          <ShieldAlert className={cn("size-4 shrink-0", isCritical ? "text-destructive" : "text-amber-500")} />
-        ) : (
-          <ShieldCheck className="size-4 shrink-0 text-primary" />
-        )}
-        <span className="font-medium text-foreground">{t("permissions.approval.title")}</span>
-        <Badge variant="outline" className="h-5 px-1.5 font-mono text-[11px]">
-          {approval.toolName}
-        </Badge>
-        {isCritical && (
-          <Badge variant="destructive" className="h-5 px-1.5 text-[11px]">
-            {t("permissions.approval.criticalRisk")}
+      <CardHeader>
+        <CardTitle className="flex flex-wrap items-center gap-2 text-sm">
+          {isHigh || isCritical ? (
+            <ShieldAlert className={cn("size-4 shrink-0", isCritical ? "text-destructive" : "text-warning")} />
+          ) : (
+            <ShieldCheck className="size-4 shrink-0 text-link" />
+          )}
+          <span>{t("permissions.approval.title")}</span>
+          <Badge variant="outline" className="font-mono">
+            {approval.toolName}
           </Badge>
-        )}
-        {!isCritical && isHigh && (
-          <Badge
-            variant="secondary"
-            className="h-5 bg-amber-500/20 px-1.5 text-[11px] text-amber-700 dark:text-amber-300"
-          >
-            {t("permissions.approval.highRisk")}
-          </Badge>
-        )}
+          {isCritical && <Badge variant="destructive">{t("permissions.approval.criticalRisk")}</Badge>}
+          {!isCritical && isHigh && (
+            <Badge variant="outline" className="border-warning/40 text-warning">
+              {t("permissions.approval.highRisk")}
+            </Badge>
+          )}
+        </CardTitle>
         {remainingCount > 0 && (
-          <span className="ml-auto text-[11px] text-muted-foreground">
-            {t("permissions.approval.queueCount", { count: remainingCount })}
-          </span>
+          <CardAction>
+            <span className="text-xs text-muted-foreground">
+              {t("permissions.approval.queueCount", { count: remainingCount })}
+            </span>
+          </CardAction>
         )}
-      </div>
+      </CardHeader>
 
-      {approval.command !== undefined ? (
-        <pre className="max-h-28 overflow-auto rounded-md border border-border/70 bg-muted/60 px-2.5 py-1.5 font-mono text-[11px] whitespace-pre-wrap break-all text-foreground">
-          {approval.command}
-        </pre>
-      ) : (
-        <div className="rounded-md border border-border/70 bg-muted/40 px-2.5 py-1.5 font-mono text-[11px] break-all text-foreground">
-          {approval.paths !== undefined && approval.paths.length > 0 ? approval.paths.join("\n") : approval.summary}
+      <CardContent className="flex flex-col gap-2.5 text-xs">
+        <CodeBlock size="sm" variant={isCritical ? "destructive" : "default"}>
+          <CodeBlockContent wrap className="max-h-28">
+            {targetPreview}
+          </CodeBlockContent>
+        </CodeBlock>
+
+        <div className="flex flex-col gap-0.5">
+          {approval.dangerousReason !== undefined && (
+            <div className="font-medium text-destructive">{approval.dangerousReason}</div>
+          )}
+          <div className="text-muted-foreground">{localizedReason}</div>
         </div>
-      )}
 
-      <div className="flex flex-col gap-0.5 text-[11px]">
-        {approval.dangerousReason !== undefined && (
-          <div className="font-medium text-destructive">{approval.dangerousReason}</div>
+        {approval.guardian !== undefined && (
+          <div className="rounded-lg bg-muted px-2.5 py-1.5 text-xs text-muted-foreground">
+            <span className="font-medium text-foreground">{t("permissions.approval.guardianNote")}</span>
+            {approval.guardian.rationale}
+          </div>
         )}
-        <div className="text-muted-foreground">{localizedReason}</div>
-      </div>
 
-      {approval.guardian !== undefined && (
-        <div className="rounded-md bg-muted/50 px-2 py-1 text-[11px] text-muted-foreground">
-          <span className="font-medium text-foreground">{t("permissions.approval.guardianNote")}</span>
-          {approval.guardian.rationale}
-        </div>
-      )}
+        {errorText !== null && (
+          <Alert variant="destructive">
+            <CircleAlert aria-hidden="true" />
+            <AlertDescription className="text-xs">{errorText}</AlertDescription>
+          </Alert>
+        )}
 
-      {errorText !== null && (
-        <div role="alert" className="text-[11px] text-destructive">
-          {errorText}
-        </div>
-      )}
-
-      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-        <Button type="button" size="xs" disabled={disabled} onClick={() => submit("allow_once")}>
-          {t("permissions.approval.allowOnce")}
-        </Button>
-        {!isCritical && (
-          <Button
-            type="button"
-            size="xs"
-            variant="secondary"
-            disabled={disabled}
-            onClick={() => submit("allow_session")}
-          >
-            {t("permissions.approval.allowSession")}
+        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+          <Button type="button" size="sm" disabled={disabled} onClick={() => submit("allow_once")}>
+            {t("permissions.approval.allowOnce")}
           </Button>
-        )}
-        {approval.canAlwaysAllow && !isCritical && (
-          <Button type="button" size="xs" variant="outline" disabled={disabled} onClick={() => submit("allow_always")}>
-            {approval.suggestedPrefix !== undefined
-              ? t("permissions.approval.allowAlways", { prefix: approval.suggestedPrefix.join(" ") })
-              : t("permissions.approval.allowAlwaysPath")}
-          </Button>
-        )}
-        <div className="ml-auto flex min-w-44 flex-1 items-center gap-1.5 sm:max-w-72">
-          <input
-            type="text"
-            aria-label={t("permissions.approval.denyInputLabel")}
-            value={denyReason}
-            disabled={disabled}
-            placeholder={t("permissions.approval.denyPlaceholder")}
-            onChange={(e) => setDenyReason(e.target.value)}
-            onKeyDown={(e) => {
-              if (isImeEvent(e)) return;
-              if (e.key === "Enter") {
-                e.preventDefault();
-                submit("deny");
-              }
-            }}
-            className="h-7 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          />
-          <Button type="button" size="xs" variant="destructive" disabled={disabled} onClick={() => submit("deny")}>
-            {t("permissions.approval.deny")}
-          </Button>
+          {!isCritical && (
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              disabled={disabled}
+              onClick={() => submit("allow_session")}
+            >
+              {t("permissions.approval.allowSession")}
+            </Button>
+          )}
+          {approval.canAlwaysAllow && !isCritical && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={disabled}
+              onClick={() => submit("allow_always")}
+            >
+              {approval.suggestedPrefix !== undefined
+                ? t("permissions.approval.allowAlways", { prefix: approval.suggestedPrefix.join(" ") })
+                : t("permissions.approval.allowAlwaysPath")}
+            </Button>
+          )}
+          <div className="ml-auto flex min-w-44 flex-1 items-center gap-1.5 sm:max-w-72">
+            <Input
+              type="text"
+              aria-label={t("permissions.approval.denyInputLabel")}
+              value={denyReason}
+              disabled={disabled}
+              placeholder={t("permissions.approval.denyPlaceholder")}
+              onChange={(e) => setDenyReason(e.target.value)}
+              onKeyDown={(e) => {
+                if (isImeEvent(e)) return;
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  submit("deny");
+                }
+              }}
+              className="h-7 min-w-0 flex-1 text-xs"
+            />
+            <Button type="button" size="sm" variant="destructive" disabled={disabled} onClick={() => submit("deny")}>
+              {t("permissions.approval.deny")}
+            </Button>
+          </div>
         </div>
-      </div>
-    </section>
+      </CardContent>
+    </Card>
   );
 }
 
@@ -328,128 +334,144 @@ function ClarificationCard({
   }));
 
   return (
-    <section
-      aria-label={t("permissions.clarification.title")}
-      className="flex flex-col gap-2 rounded-lg border border-primary/30 bg-card px-3 py-2.5 text-xs shadow-xs"
-    >
-      <div className="flex items-center gap-2">
-        <HelpCircle className="size-4 shrink-0 text-primary" />
-        <span className="font-medium text-foreground">{t("permissions.clarification.title")}</span>
-        <Button
-          type="button"
-          variant="ghost"
-          size="xs"
-          disabled={disabled}
-          onClick={handleSkipAll}
-          className="ml-auto h-6 text-[11px] text-muted-foreground"
-        >
-          {t("permissions.clarification.skipAll")}
-        </Button>
-      </div>
+    <Card size="sm" role="region" aria-label={t("permissions.clarification.title")}>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-sm">
+          <HelpCircle className="size-4 shrink-0 text-link" />
+          <span>{t("permissions.clarification.title")}</span>
+        </CardTitle>
+        <CardAction>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            disabled={disabled}
+            onClick={handleSkipAll}
+            className="text-muted-foreground"
+          >
+            {t("permissions.clarification.skipAll")}
+          </Button>
+        </CardAction>
+      </CardHeader>
 
-      {errorText !== null && (
-        <div role="alert" className="text-[11px] text-destructive">
-          {errorText}
-        </div>
-      )}
+      <CardContent className="flex flex-col gap-3">
+        {errorText !== null && (
+          <Alert variant="destructive">
+            <CircleAlert aria-hidden="true" />
+            <AlertDescription className="text-xs">{errorText}</AlertDescription>
+          </Alert>
+        )}
 
-      <Questionnaire items={items} shortcuts="numbers" onSubmit={handleSubmit}>
-        <QuestionnaireProgress
-          render={(props, state) => {
-            const label =
-              state.total > 0
-                ? t("permissions.clarification.progress", { current: state.current, total: state.total })
-                : undefined;
+        <Questionnaire items={items} shortcuts="numbers" onSubmit={handleSubmit} className="gap-3">
+          <QuestionnaireProgress
+            render={(props, state) => {
+              const label =
+                state.total > 0
+                  ? t("permissions.clarification.progress", { current: state.current, total: state.total })
+                  : undefined;
+              return (
+                <div
+                  {...props}
+                  role="progressbar"
+                  aria-label={t("permissions.clarification.progressLabel")}
+                  aria-valuetext={label}
+                >
+                  {label}
+                </div>
+              );
+            }}
+          />
+
+          {clarification.questions.map((q) => {
+            const multiple = q.multiple === true;
+            const selected = selectedByQ[q.id] ?? [];
+            const hasOptions = q.options !== undefined && q.options.length > 0;
+            const showInput = !hasOptions || q.allowCustom !== false;
             return (
-              <div
-                {...props}
-                role="progressbar"
-                aria-label={t("permissions.clarification.progressLabel")}
-                aria-valuetext={label}
+              <QuestionnaireItem
+                key={q.id}
+                name={q.id}
+                multiple={multiple}
+                required={q.required === true}
+                className="gap-3"
+                onStatusChange={(status) => {
+                  if (status === "skipped") {
+                    setSkippedByQ((prev) => ({ ...prev, [q.id]: true }));
+                    setSelectedByQ((prev) => ({ ...prev, [q.id]: [] }));
+                    setCustomByQ((prev) => ({ ...prev, [q.id]: "" }));
+                  } else {
+                    setSkippedByQ((prev) => (prev[q.id] ? { ...prev, [q.id]: false } : prev));
+                  }
+                }}
               >
-                {label}
-              </div>
-            );
-          }}
-        />
-
-        {clarification.questions.map((q) => {
-          const multiple = q.multiple === true;
-          const selected = selectedByQ[q.id] ?? [];
-          const hasOptions = q.options !== undefined && q.options.length > 0;
-          const showInput = !hasOptions || q.allowCustom !== false;
-          return (
-            <QuestionnaireItem
-              key={q.id}
-              name={q.id}
-              multiple={multiple}
-              required={q.required === true}
-              onStatusChange={(status) => {
-                if (status === "skipped") {
-                  setSkippedByQ((prev) => ({ ...prev, [q.id]: true }));
-                  setSelectedByQ((prev) => ({ ...prev, [q.id]: [] }));
-                  setCustomByQ((prev) => ({ ...prev, [q.id]: "" }));
-                } else {
-                  setSkippedByQ((prev) => (prev[q.id] ? { ...prev, [q.id]: false } : prev));
-                }
-              }}
-            >
-              <QuestionnaireTitle>{q.title}</QuestionnaireTitle>
-              {q.description !== undefined && <QuestionnaireDescription>{q.description}</QuestionnaireDescription>}
-              {hasOptions && q.options !== undefined && (
-                <QuestionnaireChoices>
-                  {q.options.map((opt) => (
-                    <QuestionnaireChoice
-                      key={opt.value}
-                      value={opt.value}
-                      disabled={disabled}
-                      checked={selected.includes(opt.value)}
-                      onChange={() => toggleChoice(q.id, opt.value, multiple)}
-                    >
-                      <QuestionnaireChoiceInput />
-                      <QuestionnaireChoiceLabel>
+                <QuestionnaireTitle className="text-sm [&:not(:has(~[data-slot=questionnaire-description]))]:mb-0">
+                  {q.title}
+                </QuestionnaireTitle>
+                {q.description !== undefined && (
+                  <QuestionnaireDescription className="text-xs">{q.description}</QuestionnaireDescription>
+                )}
+                {hasOptions && q.options !== undefined && (
+                  <QuestionnaireChoices>
+                    {q.options.map((opt) => (
+                      <QuestionnaireChoice
+                        key={opt.value}
+                        value={opt.value}
+                        disabled={disabled}
+                        checked={selected.includes(opt.value)}
+                        onChange={() => toggleChoice(q.id, opt.value, multiple)}
+                        className="min-h-9 py-2"
+                      >
                         <span>{opt.label}</span>
                         {opt.description !== undefined && (
-                          <span className="ml-1.5 text-[11px] text-muted-foreground">{opt.description}</span>
+                          <QuestionnaireChoiceDescription className="text-xs">
+                            {opt.description}
+                          </QuestionnaireChoiceDescription>
                         )}
-                      </QuestionnaireChoiceLabel>
-                      <QuestionnaireChoiceShortcut />
-                    </QuestionnaireChoice>
-                  ))}
-                </QuestionnaireChoices>
-              )}
-              {showInput && (
-                <QuestionnaireInput
-                  disabled={disabled}
-                  value={customByQ[q.id] ?? ""}
-                  onChange={(e) => {
-                    const nextVal = e.target.value;
-                    setSkippedByQ((prev) => (prev[q.id] ? { ...prev, [q.id]: false } : prev));
-                    setCustomByQ((prev) => ({ ...prev, [q.id]: nextVal }));
-                  }}
-                  onKeyDown={(e) => {
-                    if (isImeEvent(e)) e.stopPropagation();
-                  }}
-                  placeholder={t("permissions.clarification.customPlaceholder")}
-                />
-              )}
-              <QuestionnaireError>
-                {q.required === true
-                  ? t("permissions.clarification.errorRequired")
-                  : t("permissions.clarification.errorOptional")}
-              </QuestionnaireError>
-            </QuestionnaireItem>
-          );
-        })}
+                      </QuestionnaireChoice>
+                    ))}
+                  </QuestionnaireChoices>
+                )}
+                {showInput && (
+                  <QuestionnaireInput
+                    disabled={disabled}
+                    value={customByQ[q.id] ?? ""}
+                    onChange={(e) => {
+                      const nextVal = e.target.value;
+                      setSkippedByQ((prev) => (prev[q.id] ? { ...prev, [q.id]: false } : prev));
+                      setCustomByQ((prev) => ({ ...prev, [q.id]: nextVal }));
+                    }}
+                    onKeyDown={(e) => {
+                      if (isImeEvent(e)) e.stopPropagation();
+                    }}
+                    placeholder={t("permissions.clarification.customPlaceholder")}
+                  />
+                )}
+                <QuestionnaireError className="mt-0 text-xs">
+                  {q.required === true
+                    ? t("permissions.clarification.errorRequired")
+                    : t("permissions.clarification.errorOptional")}
+                </QuestionnaireError>
+              </QuestionnaireItem>
+            );
+          })}
 
-        <div className="flex items-center justify-end gap-1.5 pt-1">
-          <QuestionnairePrevious disabled={disabled}>{t("permissions.clarification.previous")}</QuestionnairePrevious>
-          <QuestionnaireSkip disabled={disabled}>{t("permissions.clarification.skip")}</QuestionnaireSkip>
-          <QuestionnaireNext disabled={disabled}>{t("permissions.clarification.next")}</QuestionnaireNext>
-          <QuestionnaireSubmit disabled={disabled}>{t("permissions.clarification.submit")}</QuestionnaireSubmit>
-        </div>
-      </Questionnaire>
-    </section>
+          <QuestionnaireActions>
+            <QuestionnairePrevious size="sm" disabled={disabled}>
+              {t("permissions.clarification.previous")}
+            </QuestionnairePrevious>
+            <QuestionnaireSkip size="sm" disabled={disabled}>
+              {t("permissions.clarification.skip")}
+            </QuestionnaireSkip>
+            <QuestionnaireNext size="sm" disabled={disabled}>
+              {t("permissions.clarification.next")}
+            </QuestionnaireNext>
+            <QuestionnaireSubmit size="sm" disabled={disabled}>
+              {t("permissions.clarification.submit")}
+            </QuestionnaireSubmit>
+          </QuestionnaireActions>
+        </Questionnaire>
+      </CardContent>
+    </Card>
   );
 }
 

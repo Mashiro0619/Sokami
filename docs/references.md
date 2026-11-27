@@ -206,7 +206,7 @@ Codex 仓库根 `docs/` 下的 `agents_md.md`、`execpolicy.md`、`sandbox.md` �
 | DSH、Codex | 工具与 Agent 循环（v0.2） | [工具与 Agent 循环](../.agents/notes/proposed/feature/2026-11-16-tools-and-agent-loop.md) |
 | Codex、DSH、OpenCode、Pi | 确认请求、同意的范围、命令规则、项目信任（v0.2） | [确认与权限](../.agents/notes/proposed/feature/2026-11-16-approvals-and-permissions.md) |
 | Codex、DSH、Pi | 项目规则、请求的可重建、压缩（v0.2） | [上下文构建、项目规则与压缩](../.agents/notes/proposed/feature/2026-11-16-context-and-compaction.md) |
-| PI-Desktop、DSH、OpenCode、Codex | 一轮改动的记录与撤销；终端、文件、Git 的归属（v0.2、v0.3） | [工作台与改动审查](../.agents/notes/proposed/feature/2026-11-16-workbench-and-change-review.md) |
+| DSH、OpenCode、T3 Code、Codex、PI-Desktop | 阶段 2 工作台与改动审查（DSH 加固双轨快照、可反悔撤销、PR Diff 与行内批注、CM6、node-pty + xterm headless、完整 Git 工作流、双层代码诊断） | [工作台、改动审查与代码诊断](../.agents/notes/implemented/feature/2026-11-16-workbench-and-change-review.md) |
 | DSH、Codex、Pi | MCP 的连接、命名、重连与登录（v0.5） | [MCP](../.agents/notes/proposed/feature/2026-11-16-mcp.md) |
 | DSH、Pi、Codex | Skills 的格式、来源、目录与加载（v0.5） | [Skills](../.agents/notes/proposed/feature/2026-11-16-skills.md) |
 | Codex、DSH、Pi | 子会话与委派（v0.6） | [子 Agent](../.agents/notes/proposed/feature/2026-11-16-subagents.md) |

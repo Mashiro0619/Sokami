@@ -13,6 +13,8 @@ export interface SettingsPageMeta {
   title: MessageKey;
   /** A name from the icon table. */
   icon: SettingsPageIcon;
+  /** Optional dictionary key holding space-separated search terms matching settings inside this page. */
+  keywords?: MessageKey;
 }
 
 declare module "@sokami/desktop-slots" {

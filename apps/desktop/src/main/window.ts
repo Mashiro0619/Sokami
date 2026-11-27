@@ -16,8 +16,8 @@ export const WINDOW_STATE_SAVE_DELAY_MS = 500;
  * tokens of `@sokami/ui-desktop`: the main process cannot read CSS variables. A test compares the two.
  */
 export const WINDOW_COLORS: Record<Theme, { background: string; symbol: string }> = {
-  light: { background: "#f6f6f7", symbol: "#18181b" },
-  dark: { background: "#0c0c0d", symbol: "#ededef" },
+  light: { background: "#fafafa", symbol: "#0a0a0a" },
+  dark: { background: "#171717", symbol: "#fafafa" },
 };
 
 export interface WindowOptionsInput {

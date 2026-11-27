@@ -1,0 +1,414 @@
+// SQLite metadata store and content-addressed blob storage (`<dataDir>/changes/<sessionId>/<sha256>`) for `host-changes`.
+
+import { existsSync, readdirSync, statSync } from "node:fs";
+import { mkdir, readFile, rm, stat } from "node:fs/promises";
+import { join } from "node:path";
+import type { SessionId, TurnId } from "@sokami/contracts";
+import type { StorageService } from "@sokami/host-storage";
+import { atomicWriteBytes, sha256Hex } from "@sokami/text-io";
+import {
+  type ChangedFile,
+  type ChangedFileStatus,
+  type ChangeFileState,
+  ChangesLimits,
+  type ChangeTrackSource,
+  type TurnChanges,
+  type UnstoredReason,
+} from "./protocol.ts";
+
+/** Sentinel stored in `override_hash` when forced undo replaced a file that had been externally deleted. */
+export const OVERRIDE_ABSENT_SENTINEL = "__absent__";
+
+export interface StoredChangeTurnRow {
+  readonly sessionId: SessionId;
+  readonly turnId: TurnId;
+  readonly cwd: string;
+  readonly trackedByGit: boolean;
+  readonly shellCalls: number;
+  readonly updatedAt: number;
+}
+
+export interface StoredChangeFileRow {
+  readonly sessionId: SessionId;
+  readonly turnId: TurnId;
+  readonly path: string;
+  readonly display: string;
+  readonly status: ChangedFileStatus;
+  readonly beforeHash: string | null;
+  readonly afterHash: string | null;
+  readonly overrideHash: string | null;
+  readonly beforeSize: number | null;
+  readonly afterSize: number | null;
+  readonly stored: boolean;
+  readonly unstoredReason: UnstoredReason | null;
+  readonly binary: boolean;
+  readonly additions: number | null;
+  readonly deletions: number | null;
+  readonly source: ChangeTrackSource;
+  readonly state: ChangeFileState;
+  readonly updatedAt: number;
+}
+
+export interface ChangesStoreOptions {
+  storage: Pick<StorageService, "prepare" | "transaction">;
+  changesRootDir: string;
+  maxFileBytes?: number;
+  maxSessionBytes?: number;
+}
+
+function toChangedFile(row: StoredChangeFileRow): ChangedFile {
+  return {
+    path: row.path,
+    display: row.display,
+    status: row.status,
+    additions: row.additions,
+    deletions: row.deletions,
+    stored: row.stored,
+    ...(row.unstoredReason !== null ? { unstoredReason: row.unstoredReason } : {}),
+    ...(row.binary ? { binary: true } : {}),
+    state: row.state,
+    source: row.source,
+    ...(row.overrideHash !== null ? { hasOverrideBackup: true } : {}),
+  };
+}
+
+function mapFileRow(raw: Record<string, unknown>): StoredChangeFileRow {
+  return {
+    sessionId: raw.session_id as SessionId,
+    turnId: raw.turn_id as TurnId,
+    path: String(raw.path),
+    display: String(raw.display),
+    status: raw.status as ChangedFileStatus,
+    beforeHash: raw.before_hash === null ? null : String(raw.before_hash),
+    afterHash: raw.after_hash === null ? null : String(raw.after_hash),
+    overrideHash: raw.override_hash === null ? null : String(raw.override_hash),
+    beforeSize: raw.before_size === null ? null : Number(raw.before_size),
+    afterSize: raw.after_size === null ? null : Number(raw.after_size),
+    stored: Number(raw.stored) === 1,
+    unstoredReason: raw.unstored_reason === null ? null : (raw.unstored_reason as UnstoredReason),
+    binary: Number(raw.binary) === 1,
+    additions: raw.additions === null ? null : Number(raw.additions),
+    deletions: raw.deletions === null ? null : Number(raw.deletions),
+    source: raw.source as ChangeTrackSource,
+    state: raw.state as ChangeFileState,
+    updatedAt: Number(raw.updated_at),
+  };
+}
+
+export function createChangesStore(options: ChangesStoreOptions) {
+  const { storage, changesRootDir } = options;
+  const maxFileBytes = options.maxFileBytes ?? ChangesLimits.maxFileBytes;
+  const maxSessionBytes = options.maxSessionBytes ?? ChangesLimits.maxSessionBytes;
+  const sessionBytesCache = new Map<string, number>();
+
+  const sessionDir = (sessionId: SessionId): string => join(changesRootDir, sessionId);
+  const blobPath = (sessionId: SessionId, hash: string): string => join(sessionDir(sessionId), hash);
+
+  function measureSessionBytes(sessionId: SessionId): number {
+    const cached = sessionBytesCache.get(sessionId);
+    if (cached !== undefined) return cached;
+    const dir = sessionDir(sessionId);
+    let total = 0;
+    if (existsSync(dir)) {
+      try {
+        for (const name of readdirSync(dir)) {
+          try {
+            const info = statSync(join(dir, name));
+            if (info.isFile()) total += info.size;
+          } catch {
+            // Skip unreadable entry.
+          }
+        }
+      } catch {
+        // Skip unreadable dir.
+      }
+    }
+    sessionBytesCache.set(sessionId, total);
+    return total;
+  }
+
+  /** Persists a content-addressed blob under `<changesRootDir>/<sessionId>/<sha256>`. */
+  async function writeBlob(
+    sessionId: SessionId,
+    data: Uint8Array,
+  ): Promise<{ ok: true; hash: string; size: number } | { ok: false; reason: "oversized" | "budget" }> {
+    if (data.byteLength > maxFileBytes) {
+      return { ok: false, reason: "oversized" };
+    }
+    const hash = sha256Hex(data);
+    const target = blobPath(sessionId, hash);
+    try {
+      const existing = await stat(target);
+      if (existing.isFile()) {
+        return { ok: true, hash, size: data.byteLength };
+      }
+    } catch {
+      // Not stored yet.
+    }
+    const used = measureSessionBytes(sessionId);
+    if (used + data.byteLength > maxSessionBytes) {
+      return { ok: false, reason: "budget" };
+    }
+    await mkdir(sessionDir(sessionId), { recursive: true });
+    await atomicWriteBytes(target, data);
+    sessionBytesCache.set(sessionId, used + data.byteLength);
+    return { ok: true, hash, size: data.byteLength };
+  }
+
+  async function readBlob(sessionId: SessionId, hash: string): Promise<Uint8Array | null> {
+    try {
+      return await readFile(blobPath(sessionId, hash));
+    } catch {
+      return null;
+    }
+  }
+
+  const upsertTurnStmt = storage.prepare(`
+    INSERT INTO changes_turn (session_id, turn_id, cwd, tracked_by_git, shell_calls, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT (session_id, turn_id) DO UPDATE SET
+      cwd = excluded.cwd,
+      tracked_by_git = excluded.tracked_by_git,
+      shell_calls = excluded.shell_calls,
+      updated_at = excluded.updated_at
+  `);
+
+  const upsertFileStmt = storage.prepare(`
+    INSERT INTO changes_file (
+      session_id, turn_id, path, display, status,
+      before_hash, after_hash, override_hash,
+      before_size, after_size, stored, unstored_reason,
+      binary, additions, deletions, source, state, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT (session_id, turn_id, path) DO UPDATE SET
+      display = excluded.display,
+      status = excluded.status,
+      before_hash = excluded.before_hash,
+      after_hash = excluded.after_hash,
+      override_hash = excluded.override_hash,
+      before_size = excluded.before_size,
+      after_size = excluded.after_size,
+      stored = excluded.stored,
+      unstored_reason = excluded.unstored_reason,
+      binary = excluded.binary,
+      additions = excluded.additions,
+      deletions = excluded.deletions,
+      source = excluded.source,
+      state = excluded.state,
+      updated_at = excluded.updated_at
+  `);
+
+  const selectTurnStmt = storage.prepare(
+    `SELECT session_id, turn_id, cwd, tracked_by_git, shell_calls, updated_at FROM changes_turn WHERE session_id = ? AND turn_id = ?`,
+  );
+  const selectSessionTurnsStmt = storage.prepare(
+    `SELECT session_id, turn_id, cwd, tracked_by_git, shell_calls, updated_at FROM changes_turn WHERE session_id = ? ORDER BY updated_at ASC`,
+  );
+  const selectFilesByTurnStmt = storage.prepare(
+    `SELECT * FROM changes_file WHERE session_id = ? AND turn_id = ? ORDER BY display ASC`,
+  );
+  const selectFileStmt = storage.prepare(
+    `SELECT * FROM changes_file WHERE session_id = ? AND turn_id = ? AND path = ?`,
+  );
+  const updateFileStateStmt = storage.prepare(
+    `UPDATE changes_file SET state = ?, override_hash = ?, updated_at = ? WHERE session_id = ? AND turn_id = ? AND path = ?`,
+  );
+  const maxActionSeqStmt = storage.prepare(
+    `SELECT COALESCE(MAX(seq), 0) AS max_seq FROM changes_action WHERE session_id = ?`,
+  );
+  const insertActionStmt = storage.prepare(
+    `INSERT INTO changes_action (session_id, seq, turn_id, action, forced, paths_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  );
+  const deleteFilesBySessionStmt = storage.prepare(`DELETE FROM changes_file WHERE session_id = ?`);
+  const deleteTurnsBySessionStmt = storage.prepare(`DELETE FROM changes_turn WHERE session_id = ?`);
+  const deleteActionsBySessionStmt = storage.prepare(`DELETE FROM changes_action WHERE session_id = ?`);
+
+  function saveTurnChanges(
+    turn: StoredChangeTurnRow,
+    files: readonly Omit<StoredChangeFileRow, "sessionId" | "turnId" | "updatedAt">[],
+  ): void {
+    storage.transaction(() => {
+      upsertTurnStmt.run(
+        turn.sessionId,
+        turn.turnId,
+        turn.cwd,
+        turn.trackedByGit ? 1 : 0,
+        turn.shellCalls,
+        turn.updatedAt,
+      );
+      for (const file of files) {
+        upsertFileStmt.run(
+          turn.sessionId,
+          turn.turnId,
+          file.path,
+          file.display,
+          file.status,
+          file.beforeHash,
+          file.afterHash,
+          file.overrideHash,
+          file.beforeSize,
+          file.afterSize,
+          file.stored ? 1 : 0,
+          file.unstoredReason,
+          file.binary ? 1 : 0,
+          file.additions,
+          file.deletions,
+          file.source,
+          file.state,
+          turn.updatedAt,
+        );
+      }
+    });
+  }
+
+  function buildTurnChanges(turn: StoredChangeTurnRow, rows: readonly StoredChangeFileRow[]): TurnChanges {
+    let additions = 0;
+    let deletions = 0;
+    let canUndo = false;
+    let canRedo = false;
+    const files: ChangedFile[] = [];
+    for (const row of rows) {
+      if (row.additions !== null) additions += row.additions;
+      if (row.deletions !== null) deletions += row.deletions;
+      if (row.stored && row.state === "applied") canUndo = true;
+      if (row.stored && row.state === "reverted") canRedo = true;
+      files.push(toChangedFile(row));
+    }
+    return {
+      sessionId: turn.sessionId,
+      turnId: turn.turnId,
+      trackedByGit: turn.trackedByGit,
+      files,
+      additions,
+      deletions,
+      shellCalls: turn.shellCalls,
+      canUndo,
+      canRedo,
+    };
+  }
+
+  function getTurnChanges(sessionId: SessionId, turnId: TurnId): TurnChanges {
+    const rawTurn = selectTurnStmt.get(sessionId, turnId) as Record<string, unknown> | undefined;
+    if (rawTurn === undefined) {
+      return {
+        sessionId,
+        turnId,
+        trackedByGit: false,
+        files: [],
+        additions: 0,
+        deletions: 0,
+        shellCalls: 0,
+        canUndo: false,
+        canRedo: false,
+      };
+    }
+    const turn: StoredChangeTurnRow = {
+      sessionId: rawTurn.session_id as SessionId,
+      turnId: rawTurn.turn_id as TurnId,
+      cwd: String(rawTurn.cwd),
+      trackedByGit: Number(rawTurn.tracked_by_git) === 1,
+      shellCalls: Number(rawTurn.shell_calls),
+      updatedAt: Number(rawTurn.updated_at),
+    };
+    const rows = (selectFilesByTurnStmt.all(sessionId, turnId) as Record<string, unknown>[]).map(mapFileRow);
+    return buildTurnChanges(turn, rows);
+  }
+
+  function listSessionTurnChanges(sessionId: SessionId): TurnChanges[] {
+    const rawTurns = selectSessionTurnsStmt.all(sessionId) as Record<string, unknown>[];
+    const results: TurnChanges[] = [];
+    for (const rawTurn of rawTurns) {
+      const turn: StoredChangeTurnRow = {
+        sessionId: rawTurn.session_id as SessionId,
+        turnId: rawTurn.turn_id as TurnId,
+        cwd: String(rawTurn.cwd),
+        trackedByGit: Number(rawTurn.tracked_by_git) === 1,
+        shellCalls: Number(rawTurn.shell_calls),
+        updatedAt: Number(rawTurn.updated_at),
+      };
+      const rows = (selectFilesByTurnStmt.all(sessionId, turn.turnId) as Record<string, unknown>[]).map(mapFileRow);
+      if (rows.length === 0 && turn.shellCalls === 0) continue;
+      results.push(buildTurnChanges(turn, rows));
+    }
+    return results;
+  }
+
+  function getFileRows(sessionId: SessionId, turnId: TurnId): StoredChangeFileRow[] {
+    return (selectFilesByTurnStmt.all(sessionId, turnId) as Record<string, unknown>[]).map(mapFileRow);
+  }
+
+  function getFileRow(sessionId: SessionId, turnId: TurnId, path: string): StoredChangeFileRow | undefined {
+    const raw = selectFileStmt.get(sessionId, turnId, path) as Record<string, unknown> | undefined;
+    return raw === undefined ? undefined : mapFileRow(raw);
+  }
+
+  function recordFileStateUpdates(
+    sessionId: SessionId,
+    turnId: TurnId,
+    action: "undo" | "redo",
+    forced: boolean,
+    updates: readonly {
+      readonly path: string;
+      readonly state: ChangeFileState;
+      readonly overrideHash: string | null;
+    }[],
+    now: number,
+  ): void {
+    if (updates.length === 0) return;
+    storage.transaction(() => {
+      for (const item of updates) {
+        updateFileStateStmt.run(item.state, item.overrideHash, now, sessionId, turnId, item.path);
+      }
+      const seqRow = maxActionSeqStmt.get(sessionId) as { max_seq?: number } | undefined;
+      const nextSeq = Number(seqRow?.max_seq ?? 0) + 1;
+      insertActionStmt.run(
+        sessionId,
+        nextSeq,
+        turnId,
+        action,
+        forced ? 1 : 0,
+        JSON.stringify(updates.map((u) => u.path)),
+        now,
+      );
+    });
+  }
+
+  async function deleteSession(sessionId: SessionId): Promise<void> {
+    storage.transaction(() => {
+      deleteFilesBySessionStmt.run(sessionId);
+      deleteTurnsBySessionStmt.run(sessionId);
+      deleteActionsBySessionStmt.run(sessionId);
+    });
+    sessionBytesCache.delete(sessionId);
+    await rm(sessionDir(sessionId), { recursive: true, force: true }).catch(() => {});
+  }
+
+  async function pruneOrphanDirectories(validSessions: ReadonlySet<string>): Promise<void> {
+    if (!existsSync(changesRootDir)) return;
+    let entries: string[];
+    try {
+      entries = readdirSync(changesRootDir);
+    } catch {
+      return;
+    }
+    for (const name of entries) {
+      if (validSessions.has(name)) continue;
+      await rm(join(changesRootDir, name), { recursive: true, force: true }).catch(() => {});
+    }
+  }
+
+  return {
+    writeBlob,
+    readBlob,
+    saveTurnChanges,
+    getTurnChanges,
+    listSessionTurnChanges,
+    getFileRows,
+    getFileRow,
+    recordFileStateUpdates,
+    deleteSession,
+    pruneOrphanDirectories,
+  };
+}
+
+export type ChangesStore = ReturnType<typeof createChangesStore>;

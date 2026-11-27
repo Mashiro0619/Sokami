@@ -9,7 +9,7 @@ import { bannerOf } from "./banner.ts";
 import { createShellModel, sidebarMode } from "./model.ts";
 import { createRestartControl } from "./restart.ts";
 import { createSidebarPersistence } from "./settings.ts";
-import { clampSidebarWidth, createShellViewStore } from "./view-store.ts";
+import { clampAsideWidth, clampBottomHeight, clampSidebarWidth, createShellViewStore } from "./view-store.ts";
 
 function setup(narrowAtStart = false) {
   const narrow = createStore(narrowAtStart);
@@ -426,4 +426,92 @@ test("a failed write keeps the store; connection_closed is silent, anything else
   undo();
   store.actions.setSidebarWidth(400);
   assert.equal(writes.length, 2);
+});
+
+test("workbench aside, bottom drawer, and terminalDock clamp, toggle, and persist cleanly", () => {
+  assert.equal(clampAsideWidth(100), 320);
+  assert.equal(clampAsideWidth(800, 600), 600);
+  assert.equal(clampAsideWidth(1200), 960);
+  assert.equal(clampBottomHeight(50), 140);
+  assert.equal(clampBottomHeight(400, 300), 300);
+
+  const { store, model } = setup();
+  const asideChanges = count(model.asideOpen);
+  const bottomChanges = count(model.bottomOpen);
+  const dockChanges = count(model.terminalDock);
+
+  assert.equal(model.asideOpen.getSnapshot(), false);
+  assert.equal(model.bottomOpen.getSnapshot(), false);
+  assert.equal(model.terminalDock.getSnapshot(), "bottom");
+
+  model.toggleAside();
+  assert.equal(model.asideOpen.getSnapshot(), true);
+  assert.equal(asideChanges.calls, 1);
+
+  model.closeAside();
+  assert.equal(model.asideOpen.getSnapshot(), false);
+  assert.equal(asideChanges.calls, 2);
+
+  model.toggleBottom();
+  assert.equal(model.bottomOpen.getSnapshot(), true);
+  assert.equal(bottomChanges.calls, 1);
+
+  model.setTerminalDock("aside");
+  assert.equal(model.terminalDock.getSnapshot(), "aside");
+  assert.equal(dockChanges.calls, 1);
+
+  const writes: { key: string; value: unknown }[] = [];
+  const asideWidthSaved = createStore<number | undefined>(540);
+  const asideOpenSaved = createStore<boolean | undefined>(true);
+  const bottomHeightSaved = createStore<number | undefined>(220);
+  const bottomOpenSaved = createStore<boolean | undefined>(false);
+  const terminalDockSaved = createStore<"bottom" | "aside" | undefined>("bottom");
+
+  const undo = createSidebarPersistence({
+    store,
+    width: { key: "w", source: createStore<number | undefined>(260), write: async () => {} },
+    collapsed: { key: "c", source: createStore<boolean | undefined>(false), write: async () => {} },
+    asideWidth: {
+      key: "view.shell.asideWidth",
+      source: asideWidthSaved,
+      write: async (value) => void writes.push({ key: "view.shell.asideWidth", value }),
+    },
+    asideOpen: {
+      key: "view.shell.asideOpen",
+      source: asideOpenSaved,
+      write: async (value) => void writes.push({ key: "view.shell.asideOpen", value }),
+    },
+    bottomHeight: {
+      key: "view.shell.bottomHeight",
+      source: bottomHeightSaved,
+      write: async (value) => void writes.push({ key: "view.shell.bottomHeight", value }),
+    },
+    bottomOpen: {
+      key: "view.shell.bottomOpen",
+      source: bottomOpenSaved,
+      write: async (value) => void writes.push({ key: "view.shell.bottomOpen", value }),
+    },
+    terminalDock: {
+      key: "view.shell.terminalDock",
+      source: terminalDockSaved,
+      write: async (value) => void writes.push({ key: "view.shell.terminalDock", value }),
+    },
+    logWarn: () => {},
+  });
+
+  assert.equal(store.getSnapshot().asideWidth, 540);
+  assert.equal(store.getSnapshot().asideOpen, true);
+  assert.equal(store.getSnapshot().bottomHeight, 220);
+  assert.equal(store.getSnapshot().bottomOpen, false);
+  assert.equal(store.getSnapshot().terminalDock, "bottom");
+
+  store.actions.setAsideWidth(620);
+  store.actions.setBottomHeight(300);
+  store.actions.setTerminalDock("aside");
+  assert.deepEqual(writes, [
+    { key: "view.shell.asideWidth", value: 620 },
+    { key: "view.shell.bottomHeight", value: 300 },
+    { key: "view.shell.terminalDock", value: "aside" },
+  ]);
+  undo();
 });

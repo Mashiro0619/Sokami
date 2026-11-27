@@ -18,6 +18,14 @@ import {
   writeBootstrap,
 } from "./data-root.ts";
 import {
+  buildIdeLaunchArgs,
+  extractExecutableFromRegValue,
+  parseCustomCommandTemplate,
+  parseRegQueryOutput,
+  stripElectronRunAsNode,
+} from "./external-ide.ts";
+import { aggregateFontRecords, listSystemFonts } from "./fonts.ts";
+import {
   HOME_CHANGE_CONFIRM_BUTTON,
   homeChangeConfirmOptions,
   inspectTargetHome,
@@ -612,8 +620,8 @@ test("window options carry the security baseline and the two boot arguments", ()
     icon: "C:\\app\\build\\icon.ico",
   });
   assert.equal(options.show, false);
-  assert.equal(options.backgroundColor, "#0c0c0d");
-  assert.deepEqual(options.titleBarOverlay, { color: "#0c0c0d", symbolColor: "#ededef", height: 40 });
+  assert.equal(options.backgroundColor, "#171717");
+  assert.deepEqual(options.titleBarOverlay, { color: "#171717", symbolColor: "#fafafa", height: 40 });
   assert.deepEqual(options.webPreferences, {
     sandbox: true,
     contextIsolation: true,
@@ -760,6 +768,11 @@ test("registerIpc forwards the calling window to storage.changeHome and returns 
       connect: () => {},
     },
     rememberTheme: () => {},
+    listFonts: () => [],
+    ide: {
+      detect: () => [],
+      open: async () => {},
+    },
     paths: {
       root: "C:\\Users\\u\\.sokami",
       data: "C:\\Users\\u\\.sokami\\data",
@@ -836,6 +849,11 @@ test("pickFiles validates schema and shares the per-window dialog lock with pick
       connect: () => {},
     },
     rememberTheme: () => {},
+    listFonts: () => [],
+    ide: {
+      detect: () => [],
+      open: async () => {},
+    },
     paths: {
       root: "C:\\Users\\u\\.sokami",
       data: "C:\\Users\\u\\.sokami\\data",
@@ -863,4 +881,128 @@ test("pickFiles validates schema and shares the per-window dialog lock with pick
   resolveDialog({ canceled: false, filePaths: ["C:\\work\\a.png"] });
   assert.deepEqual(await p1, ["C:\\work\\a.png"]);
   assert.deepEqual(await p2, ["C:\\work\\a.png"]);
+});
+
+test("aggregateFontRecords deduplicates, merges charset/pitch flags, and filters vertical @ fonts", () => {
+  const result = aggregateFontRecords([
+    { name: "@Microsoft YaHei", charSet: 134, pitchAndFamily: 0x22 },
+    { name: "Microsoft YaHei", charSet: 0, pitchAndFamily: 0x22 },
+    { name: "Microsoft YaHei", charSet: 134, pitchAndFamily: 0x22 },
+    { name: "Consolas", charSet: 0, pitchAndFamily: 0x31 },
+    { name: "Maple Mono NF CN", charSet: 0, pitchAndFamily: 0x31 },
+    { name: "Maple Mono NF CN", charSet: 134, pitchAndFamily: 0x31 },
+    { name: "  ", charSet: 0, pitchAndFamily: 0 },
+    { name: "Bad\u0007Name", charSet: 0, pitchAndFamily: 0 },
+  ]);
+  assert.deepEqual(result, [
+    { name: "Consolas", monospace: true, cjk: false },
+    { name: "Maple Mono NF CN", monospace: true, cjk: true },
+    { name: "Microsoft YaHei", monospace: false, cjk: true },
+  ]);
+});
+
+test("listSystemFonts enumerates installed fonts on Windows and sokami:fonts:list accepts empty args", () => {
+  assert.equal(accepts("sokami:fonts:list"), true);
+  assert.equal(accepts("sokami:fonts:list", "extra"), false);
+  if (process.platform === "win32") {
+    const fonts = listSystemFonts(silentLog);
+    assert.ok(fonts.length > 0, "expected at least one installed Windows font");
+    assert.equal(
+      fonts.some((font) => font.name.startsWith("@")),
+      false,
+      "vertical @-prefixed fonts must be filtered",
+    );
+    assert.ok(
+      fonts.some((font) => font.cjk),
+      "expected at least one CJK font on Windows",
+    );
+    assert.ok(
+      fonts.some((font) => font.monospace),
+      "expected at least one monospace font on Windows",
+    );
+  }
+});
+
+test("external-ide strips ELECTRON_RUN_AS_NODE case-insensitively and parses zh-CN/en-US registry output", () => {
+  const clean = stripElectronRunAsNode({
+    PATH: "C:\\Windows",
+    ELECTRON_RUN_AS_NODE: "1",
+    Electron_Run_As_Node: "1",
+  });
+  assert.deepEqual(clean, { PATH: "C:\\Windows" });
+
+  const regSample = [
+    "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\Code.exe",
+    '    (默认)    REG_SZ    "D:\\Soft\\Microsoft VS Code\\Code.exe"',
+    "",
+    "HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Sample",
+    "    DisplayName    REG_SZ    Microsoft Visual Studio Code",
+    '    DisplayIcon    REG_EXPAND_SZ    "%LOCALAPPDATA%\\Programs\\VS Code\\Code.exe",0',
+  ].join("\r\n");
+
+  const blocks = parseRegQueryOutput(regSample);
+  assert.equal(blocks.length, 2);
+  assert.equal(extractExecutableFromRegValue(blocks[0]?.defaultValue ?? ""), "D:\\Soft\\Microsoft VS Code\\Code.exe");
+  assert.equal(
+    extractExecutableFromRegValue(blocks[1]?.values.displayicon ?? "", {
+      LOCALAPPDATA: "C:\\Users\\u\\AppData\\Local",
+    }),
+    "C:\\Users\\u\\AppData\\Local\\Programs\\VS Code\\Code.exe",
+  );
+});
+
+test("external-ide builds safe launch args, tokenizes custom templates, and validates IDE IPC schemas", () => {
+  assert.deepEqual(
+    buildIdeLaunchArgs({ kind: "vscode" }, { path: "D:\\proj", file: "D:\\proj\\a.ts", line: 12, column: 4 }),
+    ["D:\\proj", "--goto", "D:\\proj\\a.ts:12:4"],
+  );
+  assert.deepEqual(
+    buildIdeLaunchArgs({ kind: "jetbrains" }, { path: "D:\\proj", file: "D:\\proj\\a.ts", line: 8, column: 2 }),
+    ["D:\\proj", "--line", "8", "--column", "2", "D:\\proj\\a.ts"],
+  );
+  assert.deepEqual(buildIdeLaunchArgs({ kind: "vscode" }, { path: "D:\\proj\\a.ts", line: 12, column: 4 }, false), [
+    "D:\\proj",
+    "--goto",
+    "D:\\proj\\a.ts:12:4",
+  ]);
+  assert.deepEqual(buildIdeLaunchArgs({ kind: "windows-terminal" }, { path: "D:\\proj\\file.ts" }, false), [
+    "-d",
+    "D:\\proj",
+  ]);
+
+  assert.deepEqual(
+    parseCustomCommandTemplate('"D:\\My Tools\\ed.exe" --open "{dir}" "{file}:{line}:{col}"', {
+      dir: "D:\\My Project",
+      file: "D:\\My Project\\a.ts",
+      line: "7",
+      col: "3",
+    }),
+    {
+      executable: "D:\\My Tools\\ed.exe",
+      args: ["--open", "D:\\My Project", "D:\\My Project\\a.ts:7:3"],
+    },
+  );
+  assert.equal(parseCustomCommandTemplate('"unclosed quote', { dir: "", file: "", line: "1", col: "1" }), null);
+
+  assert.equal(accepts("sokami:ide:detect"), true);
+  assert.equal(accepts("sokami:ide:detect", { refresh: true }), true);
+  assert.equal(accepts("sokami:ide:detect", { extra: 1 }), false);
+  assert.equal(accepts("sokami:ide:open", { ideId: "vscode", path: "D:\\Project\\Sokami" }), true);
+  assert.equal(
+    accepts("sokami:ide:open", {
+      ideId: "vscode",
+      path: "D:\\Project\\Sokami",
+      file: "D:\\Project\\Sokami\\README.md",
+      line: 10,
+      column: 2,
+    }),
+    true,
+  );
+  assert.equal(accepts("sokami:ide:open", { ideId: "vscode", path: "relative\\path" }), false);
+  assert.equal(accepts("sokami:ide:open", { ideId: "", path: "D:\\Project\\Sokami" }), false);
+  // Regression guard: `col` is rejected by strict IPC schema; callers must send `column`.
+  assert.equal(
+    accepts("sokami:ide:open", { ideId: "vscode", path: "D:\\Project\\Sokami\\README.md", line: 10, col: 2 }),
+    false,
+  );
 });

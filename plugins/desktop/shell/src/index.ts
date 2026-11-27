@@ -4,11 +4,12 @@ import { type Context, Service } from "@deepseek-ai/cordis";
 import { createStore, type Source } from "@sokami/store";
 import { z } from "zod";
 import { LICENSE, PROJECT_URL } from "./about.ts";
-import { TOGGLE_SIDEBAR } from "./commands.ts";
+import { TOGGLE_ASIDE, TOGGLE_BOTTOM, TOGGLE_SIDEBAR } from "./commands.ts";
 import { AboutPage } from "./components/about-page.tsx";
 import { ShellRoot } from "./components/root.tsx";
 import { SidebarToggle } from "./components/sidebar-toggle.tsx";
 import { Workbench } from "./components/workbench.tsx";
+import { WorkbenchToggles } from "./components/workbench-toggles.tsx";
 import {
   type AboutInjected,
   ROOT_CHILDREN,
@@ -17,16 +18,17 @@ import {
   type SidebarToggleInjected,
   WORKBENCH_CHILDREN,
   type WorkbenchInjected,
+  type WorkbenchTogglesInjected,
 } from "./entries.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { createShellModel } from "./model.ts";
 import { createRestartControl } from "./restart.ts";
 import { createSidebarPersistence, sidebarSettings } from "./settings.ts";
 import type {} from "./slots.ts";
-import type { ShellService, ShellView } from "./types.ts";
+import type { ShellService, ShellView, TerminalDock } from "./types.ts";
 import { createShellViewStore } from "./view-store.ts";
 
-export type { ShellService, ShellView } from "./types.ts";
+export type { ShellService, ShellView, TerminalDock } from "./types.ts";
 
 declare module "@deepseek-ai/cordis" {
   interface Context {
@@ -45,26 +47,70 @@ const WIDE_QUERY = "(min-width: 900px)";
 class Shell extends Service implements ShellService {
   readonly view: Source<ShellView>;
   readonly sidebarVisible: Source<boolean>;
-  private readonly switchView: (view: ShellView) => void;
+  readonly asideOpen: Source<boolean>;
+  readonly bottomOpen: Source<boolean>;
+  readonly terminalDock: Source<TerminalDock>;
+  private readonly ops: {
+    showView(view: ShellView): void;
+    setAsideOpen(open: boolean): void;
+    toggleAside(): void;
+    setBottomOpen(open: boolean): void;
+    toggleBottom(): void;
+    setTerminalDock(dock: TerminalDock): void;
+  };
 
   constructor(
     ctx: Context,
-    view: Source<ShellView>,
-    sidebarVisible: Source<boolean>,
-    switchView: (view: ShellView) => void,
+    sources: {
+      view: Source<ShellView>;
+      sidebarVisible: Source<boolean>;
+      asideOpen: Source<boolean>;
+      bottomOpen: Source<boolean>;
+      terminalDock: Source<TerminalDock>;
+    },
+    ops: Shell["ops"],
   ) {
     super(ctx, "shell");
-    this.view = view;
-    this.sidebarVisible = sidebarVisible;
-    this.switchView = switchView;
+    this.view = sources.view;
+    this.sidebarVisible = sources.sidebarVisible;
+    this.asideOpen = sources.asideOpen;
+    this.bottomOpen = sources.bottomOpen;
+    this.terminalDock = sources.terminalDock;
+    this.ops = ops;
   }
 
   showView(view: ShellView): void {
-    this.switchView(view);
+    this.ops.showView(view);
+  }
+
+  setAsideOpen(open: boolean): void {
+    this.ops.setAsideOpen(open);
+  }
+
+  toggleAside(): void {
+    this.ops.toggleAside();
+  }
+
+  setBottomOpen(open: boolean): void {
+    this.ops.setBottomOpen(open);
+  }
+
+  toggleBottom(): void {
+    this.ops.toggleBottom();
+  }
+
+  setTerminalDock(dock: TerminalDock): void {
+    this.ops.setTerminalDock(dock);
   }
 }
 
-/** Creates the state, provides the service, and registers the command and the components. */
+function presenceSource<T>(entries: Source<readonly T[]>): { source: Source<boolean>; dispose(): void } {
+  const store = createStore(entries.getSnapshot().length > 0);
+  const dispose = entries.subscribe(() => store.set(entries.getSnapshot().length > 0));
+  return { source: store, dispose };
+}
+
+/** Creates the state, provides the service, and registers the commands and the components. */
 export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const logger = ctx.logger;
   const host = ctx.host;
@@ -83,6 +129,13 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const model = createShellModel({ narrow, store });
   ctx.effect(() => () => model.dispose());
 
+  const asidePresence = presenceSource(ctx.slots.entries("workbench.aside"));
+  const bottomPresence = presenceSource(ctx.slots.entries("workbench.bottom"));
+  ctx.effect(() => () => {
+    asidePresence.dispose();
+    bottomPresence.dispose();
+  });
+
   /** What had the focus in the workbench when another view took its place. */
   let focusBeforeLeaving: Element | null = null;
   const showView = (view: ShellView): void => {
@@ -92,11 +145,28 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const onWorkbenchShown = (): void => {
     const target = focusBeforeLeaving;
     focusBeforeLeaving = null;
-    // The body is what "nothing has the focus" looks like: giving it back would leave the keyboard nowhere.
     if (target instanceof HTMLElement && target !== document.body && target.isConnected) target.focus();
     else document.getElementById(SIDEBAR_TOGGLE_ID)?.focus();
   };
-  new Shell(ctx, model.view, model.sidebarVisible, showView);
+
+  new Shell(
+    ctx,
+    {
+      view: model.view,
+      sidebarVisible: model.sidebarVisible,
+      asideOpen: model.asideOpen,
+      bottomOpen: model.bottomOpen,
+      terminalDock: model.terminalDock,
+    },
+    {
+      showView,
+      setAsideOpen: (open) => model.setAsideOpen(open),
+      toggleAside: () => model.toggleAside(),
+      setBottomOpen: (open) => model.setBottomOpen(open),
+      toggleBottom: () => model.toggleBottom(),
+      setTerminalDock: (dock) => model.setTerminalDock(dock),
+    },
+  );
 
   ctx.commands.register({
     id: TOGGLE_SIDEBAR,
@@ -106,9 +176,23 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     watch: [model.view],
     run: () => model.toggleSidebar(),
   });
+  ctx.commands.register({
+    id: TOGGLE_ASIDE,
+    title: "shell.command.toggleAside",
+    keys: ["Ctrl+Shift+B"],
+    enabled: () => model.view.getSnapshot() === "workbench" && asidePresence.source.getSnapshot(),
+    watch: [model.view, asidePresence.source],
+    run: () => model.toggleAside(),
+  });
+  ctx.commands.register({
+    id: TOGGLE_BOTTOM,
+    title: "shell.command.toggleBottom",
+    keys: ["Ctrl+`"],
+    enabled: () => model.view.getSnapshot() === "workbench" && bottomPresence.source.getSnapshot(),
+    watch: [model.view, bottomPresence.source],
+    run: () => model.toggleBottom(),
+  });
 
-  // An Esc no control has handled closes the sidebar overlay. On the document: after the controls' own handlers,
-  // before the dispatch of commands on the window, and also when the focus is on the body.
   ctx.effect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
@@ -149,8 +233,16 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       children: WORKBENCH_CHILDREN,
       store,
       inject: (): WorkbenchInjected => ({
+        sources: {
+          hasAside: asidePresence.source,
+          hasBottom: bottomPresence.source,
+        },
         onSidebarResize: (width) => store.actions.setSidebarWidth(width),
+        onAsideResize: (width) => store.actions.setAsideWidth(width),
+        onBottomResize: (height) => store.actions.setBottomHeight(height),
         dismissSidebar: model.dismissSidebar,
+        closeAside: model.closeAside,
+        closeBottom: model.closeBottom,
       }),
     },
     Workbench,
@@ -170,19 +262,40 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     SidebarToggle,
   );
 
+  const asideCommand = ctx.commands.state(TOGGLE_ASIDE);
+  const bottomCommand = ctx.commands.state(TOGGLE_BOTTOM);
+  ctx.slots.register(
+    {
+      name: "shell.titlebar.end",
+      id: "workbench-toggles",
+      order: 50,
+      store,
+      inject: (): WorkbenchTogglesInjected => ({
+        sources: {
+          asideCommand,
+          bottomCommand,
+          hasAside: asidePresence.source,
+          hasBottom: bottomPresence.source,
+        },
+        onToggleAside: () => void ctx.commands.run(TOGGLE_ASIDE),
+        onToggleBottom: () => void ctx.commands.run(TOGGLE_BOTTOM),
+      }),
+    },
+    WorkbenchToggles,
+  );
+
   ctx.slots.register(
     {
       name: "settings.page",
       key: "about",
       order: 30,
-      meta: { title: "shell.about.title", icon: "Info" },
+      meta: { title: "shell.about.title", icon: "Info", keywords: "shell.about.keywords" },
       store,
       inject: (): AboutInjected => ({
         appVersion: native.appVersion,
         license: LICENSE,
         projectUrl: PROJECT_URL,
         onOpenFolder: (which) => {
-          // A rejection is a defect in the code; there are no words for it in the interface.
           native.shell
             .openFolder(which)
             .catch((error: unknown) => logger.error("open folder failed", { which, error }));
@@ -205,24 +318,25 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
   native.paths().then(
     (paths) => {
-      // A result that arrives after the plugin was unloaded is dropped.
       if (loaded) store.actions.setPaths(paths);
     },
     (error: unknown) => logger.error("native paths failed", { error }),
   );
 
-  // The saving of the sidebar's state needs ctx.settings, and the desktop `settings` needs ctx.shell: a child
-  // plugin of the same name waits for `settings` without holding `shell` back. Its failure is not part of the
-  // verdict of assembly, so it is caught here: the sidebar works, it is just not saved in this run.
   ctx.plugin({
     name,
     inject: ["settings"],
     apply(child: Context): void {
       try {
         const settings = child.settings;
-        const { width, collapsed } = sidebarSettings;
+        const { width, collapsed, asideWidth, asideOpen, bottomHeight, bottomOpen, terminalDock } = sidebarSettings;
         settings.define(width.key, { schema: width.schema, default: width.default });
         settings.define(collapsed.key, { schema: collapsed.schema, default: collapsed.default });
+        settings.define(asideWidth.key, { schema: asideWidth.schema, default: asideWidth.default });
+        settings.define(asideOpen.key, { schema: asideOpen.schema, default: asideOpen.default });
+        settings.define(bottomHeight.key, { schema: bottomHeight.schema, default: bottomHeight.default });
+        settings.define(bottomOpen.key, { schema: bottomOpen.schema, default: bottomOpen.default });
+        settings.define(terminalDock.key, { schema: terminalDock.schema, default: terminalDock.default });
         const undo = createSidebarPersistence({
           store,
           width: {
@@ -234,6 +348,31 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
             key: collapsed.key,
             source: settings.source(collapsed.key),
             write: (value) => settings.set(collapsed.key, value),
+          },
+          asideWidth: {
+            key: asideWidth.key,
+            source: settings.source(asideWidth.key),
+            write: (value) => settings.set(asideWidth.key, value),
+          },
+          asideOpen: {
+            key: asideOpen.key,
+            source: settings.source(asideOpen.key),
+            write: (value) => settings.set(asideOpen.key, value),
+          },
+          bottomHeight: {
+            key: bottomHeight.key,
+            source: settings.source(bottomHeight.key),
+            write: (value) => settings.set(bottomHeight.key, value),
+          },
+          bottomOpen: {
+            key: bottomOpen.key,
+            source: settings.source(bottomOpen.key),
+            write: (value) => settings.set(bottomOpen.key, value),
+          },
+          terminalDock: {
+            key: terminalDock.key,
+            source: settings.source(terminalDock.key),
+            write: (value) => settings.set(terminalDock.key, value),
           },
           logWarn: (message, fields) => logger.warn(message, fields),
         });

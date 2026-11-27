@@ -3,7 +3,7 @@
 
 import type { TurnId } from "@sokami/contracts";
 import type { TurnView } from "@sokami/desktop-sessions";
-import type { CompactionEntry, TurnStatus } from "@sokami/host-sessions/protocol";
+import type { CompactionEntry, SessionMarker, TurnStatus } from "@sokami/host-sessions/protocol";
 import {
   MessageScrollerButton,
   MessageScrollerContent,
@@ -12,10 +12,11 @@ import {
   useMessageScroller,
 } from "@sokami/ui-desktop/components/message-scroller";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { forkBoundary, turnEntries } from "../turn-view.ts";
+import { forkBoundary, partitionSessionMarkers, turnEntries } from "../turn-view.ts";
 import type { ScrollState } from "../view-store.ts";
 import { CompactionMarker } from "./compaction-marker.tsx";
 import { ForkBoundary } from "./fork-boundary.tsx";
+import { SessionSwitchMarkerGroup } from "./session-switch-marker.tsx";
 import { ReplacedTurns, Turn, type TurnContext } from "./turn.tsx";
 
 /** How close to the end still counts as being there; the same number the scroller is given. */
@@ -31,6 +32,8 @@ export interface TranscriptProps extends TurnContext {
   turns: readonly TurnView[];
   /** Compaction checkpoints rendered as collapsible timeline Markers. */
   compactions?: readonly CompactionEntry[];
+  /** Model / reasoning / protocol and permission-mode switch markers in chronological order. */
+  markers?: readonly SessionMarker[];
   /** The turns whose row of retried turns is expanded. */
   supersededOpen: readonly TurnId[];
   /** Where the session was scrolled to when it was left; `null` when it is opened for the first time. */
@@ -47,11 +50,48 @@ export interface TranscriptProps extends TurnContext {
   onOpenOrigin(): void;
 }
 
+/** Groups consecutive switch markers while interleaving compaction checkpoints in strict `seq` order. */
+function interleaveBoundaryItems(
+  compactions: readonly CompactionEntry[],
+  markers: readonly SessionMarker[],
+): (
+  | { readonly kind: "compaction"; readonly seq: number; readonly compaction: CompactionEntry }
+  | { readonly kind: "markers"; readonly seq: number; readonly markers: SessionMarker[] }
+)[] {
+  const flat: (
+    | { readonly kind: "compaction"; readonly seq: number; readonly compaction: CompactionEntry }
+    | { readonly kind: "marker"; readonly seq: number; readonly marker: SessionMarker }
+  )[] = [
+    ...compactions.map((compaction) => ({ kind: "compaction" as const, seq: compaction.afterSeq, compaction })),
+    ...markers.map((marker) => ({ kind: "marker" as const, seq: marker.seq, marker })),
+  ];
+  flat.sort((a, b) => a.seq - b.seq);
+
+  const grouped: (
+    | { readonly kind: "compaction"; readonly seq: number; readonly compaction: CompactionEntry }
+    | { readonly kind: "markers"; readonly seq: number; readonly markers: SessionMarker[] }
+  )[] = [];
+  for (const item of flat) {
+    if (item.kind === "compaction") {
+      grouped.push(item);
+      continue;
+    }
+    const prev = grouped.at(-1);
+    if (prev?.kind === "markers") {
+      prev.markers.push(item.marker);
+    } else {
+      grouped.push({ kind: "markers", seq: item.seq, markers: [item.marker] });
+    }
+  }
+  return grouped;
+}
+
 /** Mounted for one session: leaving it and coming back is a new mount that starts from `savedScroll`. */
 export function Transcript(props: TranscriptProps) {
   const {
     turns,
     compactions = [],
+    markers = [],
     supersededOpen,
     savedScroll,
     origin,
@@ -69,7 +109,28 @@ export function Transcript(props: TranscriptProps) {
   const lastTurn = turns.at(-1);
   // The entry the boundary of a fork stands above; past the last one while the session has no turn of its own.
   const boundary = origin === null ? null : forkBoundary(entries, origin.inheritedTurns);
-  const boundaryRow = origin === null ? null : <ForkBoundary title={origin.title} t={t} onOpen={onOpenOrigin} />;
+  const partitioned = useMemo(() => partitionSessionMarkers(entries, markers, boundary), [entries, markers, boundary]);
+  const afterForkCompactions = useMemo(
+    () => (boundary === null ? [] : compactions.filter((c) => c.afterFork === true)),
+    [compactions, boundary],
+  );
+  const afterForkItems = useMemo(
+    () => interleaveBoundaryItems(afterForkCompactions, partitioned.afterForkBoundary),
+    [afterForkCompactions, partitioned.afterForkBoundary],
+  );
+  const boundaryRow =
+    origin === null ? null : (
+      <>
+        <ForkBoundary title={origin.title} t={t} onOpen={onOpenOrigin} />
+        {afterForkItems.map((entry) =>
+          entry.kind === "compaction" ? (
+            <CompactionMarker key={entry.compaction.id} compaction={entry.compaction} t={t} />
+          ) : (
+            <SessionSwitchMarkerGroup key={`af:${entry.seq}`} markers={entry.markers} t={t} />
+          ),
+        )}
+      </>
+    );
 
   // A control that goes away once it is pressed ("to bottom", and "retry", whose turn is folded) would leave
   // the focus nowhere: it is handed to the scrolling region the control was in.
@@ -143,27 +204,48 @@ export function Transcript(props: TranscriptProps) {
             .map((c) => (
               <CompactionMarker key={c.id} compaction={c} t={t} />
             ))}
-          {entries.map(({ turn, replaced, last }, index) => (
-            <Fragment key={turn.id}>
-              {index === boundary ? boundaryRow : null}
-              <MessageScrollerItem messageId={turn.id} className="flex flex-col gap-3">
-                {replaced.length === 0 ? null : (
-                  <ReplacedTurns
+          {entries.map(({ turn, replaced, last }, index) => {
+            const inlineMarkers = partitioned.inlineByTurn.get(turn.id);
+            const afterReplaced = partitioned.afterReplacedByEntry.get(turn.id);
+            const turnCompactions = compactions.filter(
+              (c) =>
+                !(boundary !== null && c.afterFork === true) &&
+                (c.afterTurnId === turn.id || replaced.some((r) => r.id === c.afterTurnId)),
+            );
+            const afterTurnMarkers = partitioned.afterTurnByEntry.get(turn.id) ?? [];
+            const boundaryItems = interleaveBoundaryItems(turnCompactions, afterTurnMarkers);
+            return (
+              <Fragment key={turn.id}>
+                {index === boundary ? boundaryRow : null}
+                <MessageScrollerItem messageId={turn.id} className="flex flex-col gap-3">
+                  {replaced.length === 0 ? null : (
+                    <ReplacedTurns
+                      {...turnContext}
+                      turns={replaced}
+                      inlineByTurn={partitioned.inlineByTurn}
+                      afterTurn={partitioned.afterReplacedTurn}
+                      open={supersededOpen.includes(turn.id)}
+                      onOpenChange={(open) => onSupersededOpenChange(turn.id, open)}
+                    />
+                  )}
+                  {afterReplaced === undefined ? null : <SessionSwitchMarkerGroup markers={afterReplaced} t={t} />}
+                  <Turn
                     {...turnContext}
-                    turns={replaced}
-                    open={supersededOpen.includes(turn.id)}
-                    onOpenChange={(open) => onSupersededOpenChange(turn.id, open)}
+                    turn={turn}
+                    last={last}
+                    {...(inlineMarkers === undefined ? {} : { inlineMarkers })}
                   />
+                </MessageScrollerItem>
+                {boundaryItems.map((entry) =>
+                  entry.kind === "compaction" ? (
+                    <CompactionMarker key={entry.compaction.id} compaction={entry.compaction} t={t} />
+                  ) : (
+                    <SessionSwitchMarkerGroup key={`ms:${entry.seq}`} markers={entry.markers} t={t} />
+                  ),
                 )}
-                <Turn {...turnContext} turn={turn} last={last} />
-              </MessageScrollerItem>
-              {compactions
-                .filter((c) => c.afterTurnId === turn.id || replaced.some((r) => r.id === c.afterTurnId))
-                .map((c) => (
-                  <CompactionMarker key={c.id} compaction={c} t={t} />
-                ))}
-            </Fragment>
-          ))}
+              </Fragment>
+            );
+          })}
           {boundary === entries.length ? boundaryRow : null}
         </MessageScrollerContent>
       </MessageScrollerViewport>

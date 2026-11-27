@@ -26,6 +26,12 @@
 | [`permissions`](permissions/README.md) | `ctx.permissions` | `storage`、`tools`、`rpc`、`settings`（可选挂接 `models`、`sessions`、`resources`） | 5 档权限模式、命令语法解析、规则引擎、Guardian 自动审查与 `ask_user` / `propose_plan` |
 | [`prompts`](prompts/README.md) | `ctx.prompts` | `storage`、`rpc` | 三层提示词模板覆写与 `AGENTS.md` / `CLAUDE.md` 规则发现 |
 | [`sessions`](sessions/README.md) | `ctx.sessions` | `storage`、`rpc`、`projects`、`models`（可选挂接 `settings`、`tools`、`prompts`、`resources`） | 会话事件与投影、多步 Agent 循环、Steer/Queue、上下文检查与压缩、附件与草稿 |
+| [`changes`](changes/README.md) | `ctx.changes` | `platform`、`storage`、`rpc`、`sessions`、`tools` | DSH 加固双轨改动追踪（私有 Git 树快照 + 文件工具前捕获）、持久化快照与可反悔 Undo/Redo |
+| [`workspace`](workspace/README.md) | `ctx.workspace` | `projects`、`tools`、`rpc` | 项目目录树、带 `baseHash` 乐观锁与编码保留的读写、`chokidar` 局部监听与 `ripgrep` 文件名搜索 |
+| [`terminals`](terminals/README.md) | `ctx.terminals` | `projects`、`settings`、`rpc` | Windows 优先多标签交互式 PTY（`node-pty` + `@xterm/headless` 重连快照与进程树清理） |
+| [`git`](git/README.md) | `ctx.git` | `projects`、`models`、`settings`、`rpc` | Git 状态、文件/块级暂存与丢弃、AI 提交说明生成与提交、分支/远程与 Worktree 管理 |
+| [`lsp`](lsp/README.md) | `ctx.lsp` | `projects`、`settings`、`rpc` | 可选 Tier 2 Stdio LSP 客户端（仅连接本机已装/配置服务器，不自动下载） |
+| [`diagnostics`](diagnostics/README.md) | `ctx.diagnostics` | `projects`、`tools`、`settings`、`rpc`、`lsp` | Tier 1 静态检查器与 Tier 2 LSP 合并诊断，编辑后自动注入错误摘要与 `diagnostics/updated` |
 | [`references`](references/README.md) | —（注册 `reference/*` RPC） | `projects`、`sessions`、`rpc` | 项目文件有界模糊索引与会话摘要搜索 |
 
 “依赖的服务”一列就是各插件 `inject` 的内容（括号内为通过可选子插件延迟挂接的服务）。`ctx.logger` 不在其中：它是 Cordis 自带的，每个插件直接用（[`logger`](logger/README.md#服务)）。
@@ -42,10 +48,13 @@
 第 3 层        models(storage, rpc, credentials, settings)                tools(resources?)
 第 4 层        model-pi-ai(models)           tool-files(tools)            tool-shell(tools, rpc)
                permissions(storage, tools, rpc, settings)                 sessions(storage, rpc, projects, models)
-第 5 层        references(projects, sessions, rpc)
+第 5 层        references(projects, sessions, rpc)        changes(platform, storage, rpc, sessions, tools)
+               workspace(projects, tools, rpc)            terminals(projects, settings, rpc)
+               git(projects, models, settings, rpc)       lsp(projects, settings, rpc)
+第 6 层        diagnostics(projects, tools, settings, rpc, lsp)
 ```
 
-- `platform` 与 `rpc` 是 Host 进程与外界的两个接口，不在组合的清单里，由 [`apps/host`](../../apps/host/README.md) 固定挂载并交给它们各自的连接；其余 15 个在[桌面应用的默认组合](../../profiles/desktop/README.md)里，可以经用户补丁改配置或停用。
+- `platform` 与 `rpc` 是 Host 进程与外界的两个接口，不在组合的清单里，由 [`apps/host`](../../apps/host/README.md) 固定挂载并交给它们各自的连接；其余 21 个在[桌面应用的默认组合](../../profiles/desktop/README.md)里，可以经用户补丁改配置或停用。
 - 同一层的插件之间没有先后。`model-pi-ai` 晚于 `sessions` 就绪也没有关系：适配器是在发请求时按协议查找的，查不到时这次请求以 `model.unavailable` 结束。
 - 退出时入口按挂载的逆序逐个卸载，每个插件在自己的清理函数里收尾：`sessions` 结束运行中的轮次，`storage` 做检查点并关闭数据库。Cordis 保证被依赖的插件在依赖它的插件清理完之后才开始清理（[生命周期](../../docs/subsystems/plugins.md#生命周期)，过程见 [`apps/host`](../../apps/host/README.md)）。
 - 任何一个插件启动失败，Host 的装配就以失败告终，界面显示启动失败视图（[装配的结果](../../docs/subsystems/plugins.md#装配的结果)）。
@@ -82,6 +91,12 @@
 | `permissions` | `permissions_rule`、`permissions_session_mode` | `permissions.defaultMode`、`permissions.guardianModel`、`permissions.guardianTimeoutMs`、`permissions.fullAccessDangerConfirm` | — | `permission/*`、`approval/*`、`clarification/*`、`plan/*` |
 | `prompts` | `prompts_template`、`prompts_preset` | — | — | `prompt/*` |
 | `sessions` | `sessions_event`、`sessions_summary`、`sessions_draft`、`sessions_queued_message` | `sessions.autoTitle`、`sessions.titleModel`、`sessions.compactionEnabled`、`sessions.compactionThreshold`、`sessions.compactionModel` | `data/workspaces/<sessionId>/`（无项目会话临时工作区） | `session/*`、`turn/*`、`draft/*` |
+| `changes` | `changes_turn`、`changes_file` | — | `data/changes/<sessionId>/`（按 SHA-256 存快照） | `changes/*` |
+| `workspace` | — | — | — | `workspace/*` |
+| `terminals` | — | `terminals.defaultShell` | — | `terminal/*` |
+| `git` | — | — | — | `git/*` |
+| `lsp` | — | `lsp.enabled`、`lsp.servers` | — | `lsp/*` |
+| `diagnostics` | — | `diagnostics.enabled`、`diagnostics.autoAfterEdit`、`diagnostics.customCommand` | — | `diagnostics/*` |
 | `references` | — | — | — | `reference/*` |
 
 每一项的定义在所属插件的 README 里，这张表只用来找到所有者。别的插件的表、设置键、文件只经它的服务访问。

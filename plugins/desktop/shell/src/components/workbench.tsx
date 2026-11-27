@@ -1,4 +1,4 @@
-// The workbench view: the sidebar with its three regions and resize handle, and the main area.
+// The workbench view: left sidebar, center column (main conversation + bottom drawer), and right workbench aside.
 
 import { ScrollArea } from "@sokami/ui-desktop/components/scroll-area";
 import { cn } from "@sokami/ui-desktop/lib/utils";
@@ -11,34 +11,106 @@ import {
   useRef,
   useState,
 } from "react";
-import { SIDEBAR_ID, SIDEBAR_TOGGLE_ID, type WorkbenchProps } from "../entries.ts";
+import {
+  ASIDE_ID,
+  ASIDE_TOGGLE_ID,
+  BOTTOM_ID,
+  BOTTOM_TOGGLE_ID,
+  SIDEBAR_ID,
+  SIDEBAR_TOGGLE_ID,
+  type WorkbenchProps,
+} from "../entries.ts";
 import { sidebarMode } from "../model.ts";
-import { clampSidebarWidth, SIDEBAR_WIDTH } from "../view-store.ts";
+import {
+  ASIDE_WIDTH,
+  BOTTOM_HEIGHT,
+  clampAsideWidth,
+  clampBottomHeight,
+  clampSidebarWidth,
+  MAIN_MIN_WIDTH,
+  SIDEBAR_WIDTH,
+} from "../view-store.ts";
 
 const FOCUSABLE = 'a[href], button:not([disabled]), input, select, textarea, [tabindex]:not([tabindex="-1"])';
+const MAIN_MIN_HEIGHT = 200;
 
-/** A drag of the resize handle: where it started and the width it has reached. */
 interface Drag {
-  readonly startX: number;
+  readonly start: number;
   readonly from: number;
-  readonly width: number;
+  readonly current: number;
 }
 
-/** The sidebar stays in the document in all three modes, so its components keep their state. */
-export function Workbench({ narrow, t, useStore, onSidebarResize, dismissSidebar, renderSlot }: WorkbenchProps) {
+/** Keeps sidebar, main, bottom drawer, and right aside mounted so components never lose local state on toggle. */
+export function Workbench({
+  narrow,
+  t,
+  useStore,
+  useHasAside,
+  useHasBottom,
+  onSidebarResize,
+  onAsideResize,
+  onBottomResize,
+  dismissSidebar,
+  closeAside,
+  closeBottom,
+  renderSlot,
+}: WorkbenchProps) {
   const savedWidth = useStore((state) => state.sidebarWidth);
   const collapsed = useStore((state) => state.sidebarCollapsed);
   const overlayOpen = useStore((state) => state.overlayOpen);
+  const savedAsideWidth = useStore((state) => state.asideWidth);
+  const asideOpen = useStore((state) => state.asideOpen);
+  const savedBottomHeight = useStore((state) => state.bottomHeight);
+  const bottomOpen = useStore((state) => state.bottomOpen);
+  const terminalDock = useStore((state) => state.terminalDock);
+
+  const hasAside = useHasAside();
+  const hasBottom = useHasBottom();
+
   const mode = sidebarMode(narrow, collapsed, overlayOpen);
   const visible = mode !== "hidden";
 
-  // The width during a drag is the component's own; the store and the setting change once, when the drag ends.
-  const [drag, setDrag] = useState<Drag | null>(null);
-  const width = drag?.width ?? savedWidth;
+  // Measure available workspace area (right of the sidebar) so docked aside always reserves MAIN_MIN_WIDTH.
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const [workspaceSize, setWorkspaceSize] = useState({ width: 0, height: 0 });
+  useEffect(() => {
+    const el = workspaceRef.current;
+    if (el === null) return;
+    const sync = (): void => {
+      const rect = el.getBoundingClientRect();
+      const width = Math.round(rect.width);
+      const height = Math.round(rect.height);
+      setWorkspaceSize((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
+    };
+    sync();
+    const observer = new ResizeObserver(sync);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  const asideOverlay = narrow || (workspaceSize.width > 0 && workspaceSize.width < MAIN_MIN_WIDTH + ASIDE_WIDTH.min);
+  const maxAsideWidth =
+    workspaceSize.width > 0
+      ? Math.min(ASIDE_WIDTH.max, Math.max(ASIDE_WIDTH.min, workspaceSize.width - MAIN_MIN_WIDTH))
+      : ASIDE_WIDTH.max;
+  const maxBottomHeight =
+    workspaceSize.height > 0
+      ? Math.min(BOTTOM_HEIGHT.max, Math.max(BOTTOM_HEIGHT.min, workspaceSize.height - MAIN_MIN_HEIGHT))
+      : BOTTOM_HEIGHT.max;
+
+  const [sidebarDrag, setSidebarDrag] = useState<Drag | null>(null);
+  const [asideDrag, setAsideDrag] = useState<Drag | null>(null);
+  const [bottomDrag, setBottomDrag] = useState<Drag | null>(null);
+
+  const sidebarWidth = sidebarDrag?.current ?? savedWidth;
+  const asideWidth = clampAsideWidth(asideDrag?.current ?? savedAsideWidth, maxAsideWidth);
+  const bottomHeight = clampBottomHeight(bottomDrag?.current ?? savedBottomHeight, maxBottomHeight);
+
+  const asideVisible = hasAside && asideOpen;
+  const bottomVisible = hasBottom && terminalDock === "bottom" && bottomOpen;
 
   const sidebar = useRef<HTMLElement>(null);
   const wasVisible = useRef(visible);
-  // Focus is the browser's: into the overlay when it opens, to the toggle when the sidebar it was in goes away.
   useLayoutEffect(() => {
     const element = sidebar.current;
     if (element !== null && visible !== wasVisible.current) {
@@ -48,7 +120,31 @@ export function Workbench({ narrow, t, useStore, onSidebarResize, dismissSidebar
     wasVisible.current = visible;
   }, [visible, mode]);
 
-  // Whether the scrolled region's content is cut off by the region above or below it.
+  const asideRef = useRef<HTMLElement>(null);
+  const wasAsideVisible = useRef(asideVisible);
+  useLayoutEffect(() => {
+    const element = asideRef.current;
+    if (element !== null && asideVisible !== wasAsideVisible.current) {
+      if (!asideVisible && element.contains(document.activeElement)) {
+        document.getElementById(ASIDE_TOGGLE_ID)?.focus();
+      }
+    }
+    wasAsideVisible.current = asideVisible;
+  }, [asideVisible]);
+
+  const bottomRef = useRef<HTMLDivElement>(null);
+  const wasBottomVisible = useRef(bottomVisible);
+  useLayoutEffect(() => {
+    const element = bottomRef.current;
+    if (element !== null && bottomVisible !== wasBottomVisible.current) {
+      if (!bottomVisible && element.contains(document.activeElement)) {
+        document.getElementById(BOTTOM_TOGGLE_ID)?.focus();
+      }
+    }
+    wasBottomVisible.current = bottomVisible;
+  }, [bottomVisible]);
+
+  // Sidebar scroll dividers.
   const [edges, setEdges] = useState({ top: false, bottom: false });
   const section = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -57,7 +153,6 @@ export function Workbench({ narrow, t, useStore, onSidebarResize, dismissSidebar
     const bottom = viewport.scrollTop + viewport.clientHeight < viewport.scrollHeight - 1;
     setEdges((current) => (current.top === top && current.bottom === bottom ? current : { top, bottom }));
   }, []);
-  // The sizes are the browser's: measured again when the region or its content changes size.
   useEffect(() => {
     const viewport = section.current?.querySelector('[data-slot="scroll-area-viewport"]');
     if (viewport === null || viewport === undefined) return;
@@ -67,28 +162,31 @@ export function Workbench({ narrow, t, useStore, onSidebarResize, dismissSidebar
     return () => observer.disconnect();
   }, [measure]);
 
-  const onPointerDown = (event: PointerEvent<HTMLDivElement>): void => {
+  // Sidebar resize handlers.
+  const onSidebarPointerDown = (event: PointerEvent<HTMLDivElement>): void => {
     if (event.button !== 0) return;
-    // No text selection while dragging; the default would also have given the handle the focus.
     event.preventDefault();
     event.currentTarget.focus();
     event.currentTarget.setPointerCapture(event.pointerId);
-    setDrag({ startX: event.clientX, from: savedWidth, width: savedWidth });
+    setSidebarDrag({ start: event.clientX, from: savedWidth, current: savedWidth });
   };
-  const onPointerMove = (event: PointerEvent<HTMLDivElement>): void => {
-    if (drag === null) return;
-    setDrag({ ...drag, width: clampSidebarWidth(drag.from + event.clientX - drag.startX) });
+  const onSidebarPointerMove = (event: PointerEvent<HTMLDivElement>): void => {
+    if (sidebarDrag === null) return;
+    setSidebarDrag({
+      ...sidebarDrag,
+      current: clampSidebarWidth(sidebarDrag.from + event.clientX - sidebarDrag.start),
+    });
   };
-  const onPointerUp = (): void => {
-    if (drag === null) return;
-    if (drag.width !== drag.from) onSidebarResize(drag.width);
-    setDrag(null);
+  const onSidebarPointerUp = (): void => {
+    if (sidebarDrag === null) return;
+    if (sidebarDrag.current !== sidebarDrag.from) onSidebarResize(sidebarDrag.current);
+    setSidebarDrag(null);
   };
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+  const onSidebarKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (event.key === "Escape") {
-      if (drag === null) return;
+      if (sidebarDrag === null) return;
       event.preventDefault();
-      setDrag(null);
+      setSidebarDrag(null);
       return;
     }
     const target =
@@ -102,9 +200,92 @@ export function Workbench({ narrow, t, useStore, onSidebarResize, dismissSidebar
               ? SIDEBAR_WIDTH.max
               : null;
     if (target === null) return;
-    // Handled here: the key is not dispatched as a command.
     event.preventDefault();
     onSidebarResize(clampSidebarWidth(target));
+  };
+
+  // Right aside resize handlers (dragging left widens aside).
+  const onAsidePointerDown = (event: PointerEvent<HTMLDivElement>): void => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.currentTarget.focus();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    setAsideDrag({ start: event.clientX, from: asideWidth, current: asideWidth });
+  };
+  const onAsidePointerMove = (event: PointerEvent<HTMLDivElement>): void => {
+    if (asideDrag === null) return;
+    setAsideDrag({
+      ...asideDrag,
+      current: clampAsideWidth(asideDrag.from + (asideDrag.start - event.clientX), maxAsideWidth),
+    });
+  };
+  const onAsidePointerUp = (): void => {
+    if (asideDrag === null) return;
+    if (asideDrag.current !== asideDrag.from) onAsideResize(asideDrag.current);
+    setAsideDrag(null);
+  };
+  const onAsideKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (event.key === "Escape") {
+      if (asideDrag === null) return;
+      event.preventDefault();
+      setAsideDrag(null);
+      return;
+    }
+    const target =
+      event.key === "ArrowLeft"
+        ? asideWidth + ASIDE_WIDTH.step
+        : event.key === "ArrowRight"
+          ? asideWidth - ASIDE_WIDTH.step
+          : event.key === "Home"
+            ? ASIDE_WIDTH.min
+            : event.key === "End"
+              ? maxAsideWidth
+              : null;
+    if (target === null) return;
+    event.preventDefault();
+    onAsideResize(clampAsideWidth(target, maxAsideWidth));
+  };
+
+  // Bottom drawer resize handlers (dragging up increases drawer height).
+  const onBottomPointerDown = (event: PointerEvent<HTMLDivElement>): void => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.currentTarget.focus();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    setBottomDrag({ start: event.clientY, from: bottomHeight, current: bottomHeight });
+  };
+  const onBottomPointerMove = (event: PointerEvent<HTMLDivElement>): void => {
+    if (bottomDrag === null) return;
+    setBottomDrag({
+      ...bottomDrag,
+      current: clampBottomHeight(bottomDrag.from + (bottomDrag.start - event.clientY), maxBottomHeight),
+    });
+  };
+  const onBottomPointerUp = (): void => {
+    if (bottomDrag === null) return;
+    if (bottomDrag.current !== bottomDrag.from) onBottomResize(bottomDrag.current);
+    setBottomDrag(null);
+  };
+  const onBottomKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (event.key === "Escape") {
+      if (bottomDrag === null) return;
+      event.preventDefault();
+      setBottomDrag(null);
+      return;
+    }
+    const target =
+      event.key === "ArrowUp"
+        ? bottomHeight + BOTTOM_HEIGHT.step
+        : event.key === "ArrowDown"
+          ? bottomHeight - BOTTOM_HEIGHT.step
+          : event.key === "Home"
+            ? BOTTOM_HEIGHT.min
+            : event.key === "End"
+              ? maxBottomHeight
+              : null;
+    if (target === null) return;
+    event.preventDefault();
+    onBottomResize(clampBottomHeight(target, maxBottomHeight));
   };
 
   return (
@@ -113,9 +294,9 @@ export function Workbench({ narrow, t, useStore, onSidebarResize, dismissSidebar
         className={cn(
           "shrink-0 transition-[width] duration-150 ease-out",
           !narrow && "overflow-hidden",
-          drag !== null && "transition-none",
+          sidebarDrag !== null && "transition-none",
         )}
-        style={{ width: mode === "docked" ? width : 0 }}
+        style={{ width: mode === "docked" ? sidebarWidth : 0 }}
       >
         <nav
           ref={sidebar}
@@ -128,7 +309,7 @@ export function Workbench({ narrow, t, useStore, onSidebarResize, dismissSidebar
               "absolute inset-y-0 left-0 z-40 border-r border-sidebar-border transition-transform duration-150 ease-out",
             narrow && (visible ? "translate-x-0 shadow-lg" : "-translate-x-full"),
           )}
-          style={{ width }}
+          style={{ width: sidebarWidth }}
         >
           <div className="flex shrink-0 flex-col gap-1 px-2 pt-2 pb-1 empty:hidden">
             {renderSlot("workbench.sidebar.top", { dismissSidebar })}
@@ -159,37 +340,155 @@ export function Workbench({ narrow, t, useStore, onSidebarResize, dismissSidebar
           aria-orientation="vertical"
           aria-valuemin={SIDEBAR_WIDTH.min}
           aria-valuemax={SIDEBAR_WIDTH.max}
-          aria-valuenow={width}
+          aria-valuenow={sidebarWidth}
           aria-label={t("shell.sidebar.resize")}
           aria-controls={SIDEBAR_ID}
           className="group absolute inset-y-0 z-10 w-2 -translate-x-1/2 cursor-col-resize touch-none outline-none"
-          style={{ left: width }}
-          onPointerDown={onPointerDown}
-          onPointerMove={onPointerMove}
-          onPointerUp={onPointerUp}
-          onPointerCancel={() => setDrag(null)}
+          style={{ left: sidebarWidth }}
+          onPointerDown={onSidebarPointerDown}
+          onPointerMove={onSidebarPointerMove}
+          onPointerUp={onSidebarPointerUp}
+          onPointerCancel={() => setSidebarDrag(null)}
           onDoubleClick={() => onSidebarResize(SIDEBAR_WIDTH.initial)}
-          onKeyDown={onKeyDown}
+          onKeyDown={onSidebarKeyDown}
         >
           <div
             className={cn(
               "mx-auto h-full w-0.5 group-hover:bg-ring group-focus-visible:bg-ring",
-              drag !== null && "bg-ring",
+              sidebarDrag !== null && "bg-ring",
             )}
           />
         </div>
       ) : null}
-      <div className="relative min-w-0 flex-1">
-        <main
-          inert={mode === "overlay"}
-          className={cn("isolate size-full border-t border-border bg-background", mode === "docked" && "border-l")}
-        >
-          {renderSlot("workbench.main")}
-        </main>
+
+      <div ref={workspaceRef} className="relative flex min-w-0 flex-1 overflow-hidden">
+        <div inert={mode === "overlay"} className="flex size-full min-w-0 overflow-hidden">
+          <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
+            <main
+              inert={asideOverlay && asideVisible}
+              className={cn(
+                "isolate min-h-0 flex-1 overflow-hidden border-t border-border bg-background",
+                mode === "docked" && "border-l",
+              )}
+            >
+              {renderSlot("workbench.main")}
+            </main>
+
+            {hasBottom && terminalDock === "bottom" ? (
+              <div
+                ref={bottomRef}
+                id={BOTTOM_ID}
+                inert={!bottomVisible}
+                className={cn(
+                  "relative shrink-0 overflow-hidden bg-background transition-[height] duration-150 ease-out",
+                  bottomVisible && "border-t border-border",
+                  mode === "docked" && "border-l border-border",
+                  bottomDrag !== null && "transition-none",
+                )}
+                style={{ height: bottomVisible ? bottomHeight : 0 }}
+              >
+                {bottomVisible ? (
+                  // biome-ignore lint/a11y/useSemanticElements: a focusable separator is a widget with a value; `hr` is not.
+                  <div
+                    role="separator"
+                    tabIndex={0}
+                    aria-orientation="horizontal"
+                    aria-valuemin={BOTTOM_HEIGHT.min}
+                    aria-valuemax={maxBottomHeight}
+                    aria-valuenow={bottomHeight}
+                    aria-label={t("shell.bottom.resize")}
+                    aria-controls={BOTTOM_ID}
+                    className="group absolute inset-x-0 top-0 z-10 h-2 -translate-y-1/2 cursor-row-resize touch-none outline-none"
+                    onPointerDown={onBottomPointerDown}
+                    onPointerMove={onBottomPointerMove}
+                    onPointerUp={onBottomPointerUp}
+                    onPointerCancel={() => setBottomDrag(null)}
+                    onDoubleClick={() => onBottomResize(BOTTOM_HEIGHT.initial)}
+                    onKeyDown={onBottomKeyDown}
+                  >
+                    <div
+                      className={cn(
+                        "my-auto h-0.5 w-full group-hover:bg-ring group-focus-visible:bg-ring",
+                        bottomDrag !== null && "bg-ring",
+                      )}
+                    />
+                  </div>
+                ) : null}
+                <div className="size-full overflow-hidden" style={{ height: bottomHeight }}>
+                  {renderSlot("workbench.bottom", { closeBottom })}
+                </div>
+              </div>
+            ) : null}
+          </div>
+
+          {hasAside ? (
+            asideOverlay ? (
+              <aside
+                ref={asideRef}
+                id={ASIDE_ID}
+                aria-label={t("shell.aside.label")}
+                inert={!asideVisible}
+                className={cn(
+                  "absolute inset-0 z-30 border-t border-border bg-background transition-transform duration-150 ease-out",
+                  asideVisible ? "translate-x-0" : "pointer-events-none translate-x-full",
+                )}
+              >
+                {renderSlot("workbench.aside", { narrow: true, closeAside })}
+              </aside>
+            ) : (
+              <div
+                className={cn(
+                  "relative shrink-0 overflow-hidden transition-[width] duration-150 ease-out",
+                  asideDrag !== null && "transition-none",
+                )}
+                style={{ width: asideVisible ? asideWidth : 0 }}
+              >
+                {asideVisible ? (
+                  // biome-ignore lint/a11y/useSemanticElements: a focusable separator is a widget with a value; `hr` is not.
+                  <div
+                    role="separator"
+                    tabIndex={0}
+                    aria-orientation="vertical"
+                    aria-valuemin={ASIDE_WIDTH.min}
+                    aria-valuemax={maxAsideWidth}
+                    aria-valuenow={asideWidth}
+                    aria-label={t("shell.aside.resize")}
+                    aria-controls={ASIDE_ID}
+                    className="group absolute inset-y-0 left-0 z-10 w-2 -translate-x-1/2 cursor-col-resize touch-none outline-none"
+                    onPointerDown={onAsidePointerDown}
+                    onPointerMove={onAsidePointerMove}
+                    onPointerUp={onAsidePointerUp}
+                    onPointerCancel={() => setAsideDrag(null)}
+                    onDoubleClick={() => onAsideResize(ASIDE_WIDTH.initial)}
+                    onKeyDown={onAsideKeyDown}
+                  >
+                    <div
+                      className={cn(
+                        "mx-auto h-full w-0.5 group-hover:bg-ring group-focus-visible:bg-ring",
+                        asideDrag !== null && "bg-ring",
+                      )}
+                    />
+                  </div>
+                ) : null}
+                <aside
+                  ref={asideRef}
+                  id={ASIDE_ID}
+                  aria-label={t("shell.aside.label")}
+                  inert={!asideVisible}
+                  className="size-full border-t border-l border-border bg-background"
+                  style={{ width: asideWidth }}
+                >
+                  {renderSlot("workbench.aside", { narrow: false, closeAside })}
+                </aside>
+              </div>
+            )
+          ) : null}
+        </div>
+
         {mode === "overlay" ? (
           // biome-ignore lint/a11y/noStaticElementInteractions: the scrim is a pointer shortcut; the keyboard closes the overlay with Esc or the toggle.
           // biome-ignore lint/a11y/useKeyWithClickEvents: same reason.
-          <div className="absolute inset-0 bg-background/60" onClick={dismissSidebar} />
+          <div className="absolute inset-0 z-35 bg-background/60" onClick={dismissSidebar} />
         ) : null}
       </div>
     </div>

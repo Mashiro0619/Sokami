@@ -6,6 +6,43 @@ import type { Source } from "@sokami/store";
 /** Light or dark. */
 export type SystemTheme = "light" | "dark";
 
+/** One font family installed on the host OS. */
+export interface SystemFont {
+  readonly name: string;
+  readonly monospace: boolean;
+  readonly cjk: boolean;
+}
+
+/** Category of an installed external editor or terminal. */
+export type ExternalIdeKind =
+  | "vscode"
+  | "vscode-insiders"
+  | "cursor"
+  | "windsurf"
+  | "antigravity"
+  | "jetbrains"
+  | "visual-studio"
+  | "windows-terminal"
+  | "custom";
+
+/** One detected external editor or terminal on the host OS. */
+export interface ExternalIde {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: ExternalIdeKind;
+  readonly executable: string;
+}
+
+/** Request to open a directory or file[:line[:column]] in an external editor. */
+export interface OpenInIdeRequest {
+  readonly ideId: string;
+  readonly path: string;
+  readonly file?: string;
+  readonly line?: number;
+  readonly column?: number;
+  readonly customCommand?: string;
+}
+
 /** Where the active Sokami home directory came from. */
 export type HomeSource = "env" | "custom" | "default";
 
@@ -66,6 +103,13 @@ export interface NativeBridge {
     /** Stored in `window-state.json` and used as the window background at the next start. */
     remember(resolved: SystemTheme): Promise<void>;
   };
+  fonts?: {
+    list(): Promise<readonly SystemFont[]>;
+  };
+  ide?: {
+    detect(options?: { readonly refresh?: boolean }): Promise<readonly ExternalIde[]>;
+    open(request: OpenInIdeRequest): Promise<void>;
+  };
   /** Resolves to `null` when the user cancels. */
   dialog: {
     pickFolder(options: { title: string }): Promise<string | null>;
@@ -119,6 +163,13 @@ export class NativeService extends Service {
   readonly files: {
     getPathForFile(file: File): string;
   };
+  readonly fonts: {
+    list(): Promise<readonly SystemFont[]>;
+  };
+  readonly ide: {
+    detect(options?: { readonly refresh?: boolean }): Promise<readonly ExternalIde[]>;
+    open(request: OpenInIdeRequest): Promise<void>;
+  };
   readonly shell: NativeBridge["shell"];
   readonly storage: NativeBridge["storage"];
   private readonly state: NativeState;
@@ -129,13 +180,20 @@ export class NativeService extends Service {
     this.appVersion = state.appVersion;
     this.maximized = state.maximized;
     this.systemTheme = state.systemTheme;
-    const { dialog, files, shell, storage } = state.bridge;
+    const { dialog, files, fonts, ide, shell, storage } = state.bridge;
     this.dialog = {
       pickFolder: (options) => dialog.pickFolder(options),
       pickFiles: (options) => dialog.pickFiles?.(options) ?? Promise.resolve([]),
     };
     this.files = {
       getPathForFile: (file) => files?.getPathForFile(file) ?? "",
+    };
+    this.fonts = {
+      list: () => fonts?.list() ?? Promise.resolve([]),
+    };
+    this.ide = {
+      detect: (options) => ide?.detect(options) ?? Promise.resolve([]),
+      open: (request) => (ide !== undefined ? ide.open(request) : Promise.reject(new Error("sokami.ide.unsupported"))),
     };
     this.shell = {
       openExternal: (url) => shell.openExternal(url),

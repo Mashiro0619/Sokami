@@ -33,6 +33,7 @@ export interface MainInjected {
     /** The states of `sessions.delete` and `sessions.new`: what is not registered is not offered. */
     deleteCommand: Source<CommandState>;
     newCommand: Source<CommandState>;
+    showTraceIcons: Source<boolean | undefined>;
   };
   formatDuration(ms: number): string;
   /** Runs `sessions.new` for a project, or for none: the place changes and the focus goes to the input area. */
@@ -98,8 +99,10 @@ export interface ChatSettingsInjected {
   sources: {
     connection: Source<ConnectionState>;
     thinkingDisplay: Source<ThinkingDisplayMode | undefined>;
+    showTraceIcons: Source<boolean | undefined>;
   };
   onSelectThinkingDisplay(mode: ThinkingDisplayMode): Promise<void>;
+  onToggleTraceIcons(show: boolean): Promise<void>;
 }
 
 // biome-ignore lint/complexity/noBannedTypes: `{}` is "declares no slots", as the slot contract writes it.

@@ -6,6 +6,7 @@ export const zhCN = {
   "models.command.openSettings": "打开模型设置",
   "models.command.addProvider": "添加模型服务",
   "models.page.title": "模型",
+  "models.page.keywords": "模型 服务 提供商 API Key OpenAI Anthropic Gemini DeepSeek Ollama 代理 Proxy 重试 导出 导入",
   "models.common.details": "详情",
   "models.common.cancel": "取消",
   "models.common.close": "关闭",

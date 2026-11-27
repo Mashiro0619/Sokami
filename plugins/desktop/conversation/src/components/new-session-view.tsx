@@ -6,7 +6,7 @@ import type { Project } from "@sokami/host-projects/protocol";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { Details } from "@sokami/ui-desktop/composed/details";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
-import { ChevronDown, Folder, Laptop } from "lucide-react";
+import { ChevronDown, Folder, Laptop, SquareTerminal } from "lucide-react";
 import type { ShownError } from "../errors.ts";
 import { ProjectPickerMenu } from "./project-picker.tsx";
 
@@ -31,20 +31,9 @@ function BrandMark() {
   return (
     <div
       aria-hidden="true"
-      className="flex size-10 items-center justify-center rounded-2xl border border-border/80 bg-card/70 text-muted-foreground shadow-xs"
+      className="flex size-10 items-center justify-center rounded-2xl border border-border bg-card text-muted-foreground shadow-xs"
     >
-      <svg
-        aria-hidden="true"
-        viewBox="0 0 24 24"
-        fill="none"
-        className="size-5"
-        stroke="currentColor"
-        strokeWidth="1.75"
-      >
-        <path d="M8 9l3 3-3 3" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M13 15h3" strokeLinecap="round" />
-        <rect x="3" y="4" width="18" height="16" rx="4" />
-      </svg>
+      <SquareTerminal className="size-5" />
     </div>
   );
 }

@@ -20,7 +20,7 @@
 
 - 数据层不导入 React。客户端模型和 store 可以在 `node --test` 里直接测试。
 - 组件不接触 `ctx`。`ctx` 只在 `apply` 和它闭包里的函数中使用；组件不调用任何能拿到 `ctx` 的钩子，不 import 服务类，不读 React context。组件需要的一切经 props 到达。
-- 订阅只发生在渲染机制里。组件里没有 `useSyncExternalStore`，没有手写的订阅，也不把外部快照抄进本地状态。
+- 订阅边界清晰：普通插槽组件经 `ctx.slots` 渲染机制把源转换为钩子注入，组件内不手写订阅；挂载在 `ctx.panel` 的动态多标签工作台组件通过 `panel.registerKind({ component, deps })` 由面板壳注入当次 `apply()` 的只读 `deps`（严禁使用模块级可变单例保存依赖，组件保持模块顶层声明），同样不接触 `ctx`，并在插件卸载时随清理函数自动撤销。
 
 业务数据以 Host 为准，在客户端模型里有一份只读的镜像；store 只放视图与交互状态。展示组件可以整块重写而不动数据层。
 
@@ -230,19 +230,23 @@ ctx.slots.register(
 | `root` | `slots` | 单个 | 整个应用 | `shell` |
 | `shell.view` | `shell` | 按键选一 | 顶层视图，键是 `workbench` | `shell`（`workbench`） |
 | `shell.overlay` | `shell` | 有序列表 | 盖在工作台之上的全局模态浮层 | `settings`、`context`（上下文检查器） |
-| `shell.titlebar.start`、`shell.titlebar.end` | `shell` | 有序列表 | 标题栏两侧的控件 | `shell` |
+| `shell.titlebar.start`、`shell.titlebar.end` | `shell` | 有序列表 | 标题栏两侧的控件 | `shell`、`panel`（外部 IDE「打开」按钮） |
 | `workbench.sidebar.top` | `shell` | 有序列表 | 侧栏顶部的操作 | `sessions` |
 | `workbench.sidebar.section` | `shell` | 有序列表 | 侧栏的各个分组 | `projects`、`sessions` |
 | `workbench.sidebar.bottom` | `shell` | 有序列表 | 侧栏底部的入口 | `settings` |
 | `workbench.main` | `shell` | 单个 | 主区的内容 | `conversation` |
+| `workbench.aside` | `shell` | 单个 | 主区右侧可调宽工作台面板 | `panel` |
+| `workbench.bottom` | `shell` | 单个 | 主区底部可调高抽屉面板 | `terminal` |
 | `projects.group.sessions` | `projects` | 单个 | 一个项目分组下的会话列表 | `sessions` |
 | `conversation.item` | `conversation` | 按键选一，键是条目类型 | 一个条目的渲染 | `conversation`（`userMessage`、`assistantMessage`）、`tools`（`toolCall`）、`permissions`（`planProposal`） |
+| `conversation.turn.footer` | `conversation` | 有序列表 | 每轮对话结束后的页脚卡片 | `changes`（轮次改动摘要卡） |
 | `conversation.composer` | `conversation` | 单个 | 输入区 | `composer` |
 | `composer.header` | `composer` | 有序列表 | 输入区顶部附着上下文条 | — |
 | `composer.controls` | `composer` | 有序列表 | 输入区的控件行 | `models`（模型/协议/思考强度）、`permissions`（5 档权限模式）、`context`（微缩上下文环） |
 | `composer.notice` | `composer` | 有序列表 | 输入区上方的提示条 | `models`、`permissions`（底部停靠审批与澄清问答条） |
-| `settings.page` | `settings` | 按键选一，带目录项 | 一个设置页 | `theme`（外观）、`conversation`（对话）、`models`（模型）、`permissions`（权限）、`context`（提示词与规则）、`shell`（关于） |
+| `settings.page` | `settings` | 按键选一，带目录项 | 一个设置页 | `theme`（外观）、`conversation`（对话）、`models`（模型）、`panel`（工作台）、`permissions`（权限）、`context`（提示词与规则）、`shell`（关于） |
 | `settings.chat.section` | `conversation` | 有序列表 | 设置「对话」页里的设置分组 | `composer`（输入）、`context`（自动标题/自动压缩/辅助模型） |
+| `settings.workbench.section` | `panel` | 有序列表 | 设置「工作台」页里的设置分组 | `changes`（改动审查）、`terminal`（内置终端）、`diagnostics`（代码诊断与 LSP） |
 
 每个插槽给注册者的数据、条目的 `order` 和 `meta` 写在声明者的 README 的“插槽”一节。启动视图与启动失败视图不在插槽里：它们属于 `apps/desktop` 的渲染入口，插件体系起不来时也要能显示。
 

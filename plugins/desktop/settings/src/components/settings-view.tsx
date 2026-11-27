@@ -61,6 +61,7 @@ export function SettingsView({
   const [query, setQuery] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
   const directoryRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
 
   // Reset search text each time the dialog closes so reopening starts clean.
   useEffect(() => {
@@ -68,16 +69,16 @@ export function SettingsView({
   }, [open]);
 
   const normalized = query.trim().toLowerCase();
-  const visiblePages = useMemo(
-    () =>
-      normalized === ""
-        ? pages
-        : pages.filter((item) => {
-            const label = t(item.meta.title).toLowerCase();
-            return label.includes(normalized) || item.key.toLowerCase().includes(normalized);
-          }),
-    [pages, normalized, t],
-  );
+  const visiblePages = useMemo(() => {
+    if (normalized === "") return pages;
+    const terms = normalized.split(/\s+/);
+    return pages.filter((item) => {
+      const haystack = [t(item.meta.title), item.key, item.meta.keywords === undefined ? "" : t(item.meta.keywords)]
+        .join(" ")
+        .toLowerCase();
+      return terms.every((term) => haystack.includes(term));
+    });
+  }, [pages, normalized, t]);
 
   // The page on display is computed, not stored: an unknown key falls back to the first page.
   const page = pages.find((item) => item.key === wanted) ?? pages[0];
@@ -126,11 +127,9 @@ export function SettingsView({
       }}
     >
       <DialogContent
-        initialFocus={() =>
-          directoryRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]') ?? null
-        }
+        initialFocus={() => panelRef.current}
         onKeyDown={onDialogKeyDown}
-        className="flex h-[min(640px,calc(100dvh-3.5rem))] w-[min(920px,calc(100vw-3rem))] max-w-none flex-row gap-0 overflow-hidden rounded-2xl border border-border bg-background p-0 shadow-2xl ring-0 sm:max-w-none"
+        className="flex h-[min(660px,calc(100dvh-3.5rem))] w-[min(960px,calc(100vw-3rem))] max-w-none flex-row gap-0 overflow-hidden rounded-2xl border border-border bg-background p-0 shadow-2xl ring-0 sm:max-w-none"
       >
         <DialogTitle className="sr-only">{t("settings.view.label")}</DialogTitle>
         <DialogDescription className="sr-only">{title ?? t("settings.view.label")}</DialogDescription>
@@ -154,6 +153,13 @@ export function SettingsView({
                   event.preventDefault();
                   event.stopPropagation();
                   setQuery("");
+                } else if (event.key === "Enter" && visiblePages.length > 0) {
+                  event.preventDefault();
+                  const first = visiblePages[0];
+                  if (first !== undefined) {
+                    actions.showPage(first.key);
+                    document.getElementById(TAB_ID + first.key)?.focus();
+                  }
                 }
               }}
             />
@@ -253,14 +259,16 @@ export function SettingsView({
           </header>
 
           <div
+            ref={panelRef}
             // A new page starts at the top: the scroll container is the page's.
             key={page?.key ?? ""}
             id={PANEL_ID}
             role="tabpanel"
+            tabIndex={-1}
             aria-labelledby={page === undefined ? undefined : TAB_ID + page.key}
-            className="min-h-0 flex-1 overflow-y-auto px-6 py-5"
+            className="min-h-0 flex-1 overflow-y-auto px-6 py-5 outline-none"
           >
-            <div className="mx-auto flex w-full max-w-[620px] flex-col gap-5">
+            <div className="mx-auto flex w-full max-w-[660px] flex-col gap-5">
               {page === undefined || title === null ? (
                 <p className="text-muted-foreground">{t("settings.view.empty")}</p>
               ) : (

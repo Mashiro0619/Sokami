@@ -1,5 +1,6 @@
-// The chat settings page: renders contributed input sections first, then thinking block display preferences.
+// The chat settings page: renders contributed input & automation sections, plus thinking and trace display preferences.
 
+import { Switch } from "@sokami/ui-desktop/components/switch";
 import { ToggleGroup, ToggleGroupItem } from "@sokami/ui-desktop/components/toggle-group";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { SettingGroup, SettingRow } from "@sokami/ui-desktop/composed/setting-row";
@@ -14,18 +15,30 @@ export function ChatSettingsPage({
   t,
   useConnection,
   useThinkingDisplay,
+  useShowTraceIcons,
   onSelectThinkingDisplay,
+  onToggleTraceIcons,
   renderSlot,
 }: ChatSettingsPageProps) {
   const connected = useConnection((connection) => connection.state === "connected");
   const mode = useThinkingDisplay() ?? "preview";
-  const [failed, setFailed] = useState(false);
+  const showTraceIcons = useShowTraceIcons() ?? false;
+  const [displayFailed, setDisplayFailed] = useState(false);
+  const [iconsFailed, setIconsFailed] = useState(false);
 
   const select = (next: ThinkingDisplayMode): void => {
     if (next === mode) return;
     onSelectThinkingDisplay(next).then(
-      () => setFailed(false),
-      () => setFailed(true),
+      () => setDisplayFailed(false),
+      () => setDisplayFailed(true),
+    );
+  };
+
+  const toggleIcons = (next: boolean): void => {
+    if (next === showTraceIcons) return;
+    onToggleTraceIcons(next).then(
+      () => setIconsFailed(false),
+      () => setIconsFailed(true),
     );
   };
 
@@ -35,7 +48,8 @@ export function ChatSettingsPage({
       <SettingGroup title={t("conversation.settings.thinkingGroup")}>
         <SettingRow
           title={t("conversation.settings.thinkingDisplay")}
-          below={failed ? <RowError>{t("conversation.settings.saveFailed")}</RowError> : undefined}
+          description={t("conversation.settings.thinkingDisplayHint")}
+          below={displayFailed ? <RowError>{t("conversation.settings.saveFailed")}</RowError> : undefined}
         >
           <ToggleGroup
             variant="outline"
@@ -54,6 +68,18 @@ export function ChatSettingsPage({
               </ToggleGroupItem>
             ))}
           </ToggleGroup>
+        </SettingRow>
+        <SettingRow
+          title={t("conversation.settings.showTraceIcons")}
+          description={t("conversation.settings.showTraceIconsHint")}
+          below={iconsFailed ? <RowError>{t("conversation.settings.saveFailed")}</RowError> : undefined}
+        >
+          <Switch
+            aria-label={t("conversation.settings.showTraceIcons")}
+            disabled={!connected}
+            checked={showTraceIcons}
+            onCheckedChange={toggleIcons}
+          />
         </SettingRow>
       </SettingGroup>
     </div>

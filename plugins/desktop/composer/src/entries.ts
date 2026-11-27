@@ -44,6 +44,8 @@ export interface ComposerInjected {
   onPickFiles(target: Target): Promise<void>;
   onPasteLargeText(target: Target, text: string): Promise<void>;
   onRemoveAttachment(target: Target, resourceId: ResourceId): void;
+  onRemoveQuote(target: Target, quoteId: string): void;
+  onClearQuotes(target: Target): void;
   onReadResourceText(resourceId: ResourceId): Promise<string | null>;
   onQueryMentions(input: { target: Target; query: string; dirPrefix?: string }): Promise<MentionCandidate[]>;
 }

@@ -29,7 +29,7 @@ import type { AutoTitle } from "./auto-title.ts";
 import { latestSystemSnapshot } from "./build-request.ts";
 import { runSessionCompaction } from "./compaction.ts";
 import { inspectSessionContext } from "./context-inspector.ts";
-import { foldContent, type SummaryState } from "./fold-events.ts";
+import { foldContent, foldMarkers, type SummaryState } from "./fold-events.ts";
 import { planFork } from "./fork.ts";
 import {
   type CompactionEntry,
@@ -107,6 +107,11 @@ export class SessionService extends Service {
     };
   }
 
+  /** True when a turn is currently running on `sessionId`. */
+  isRunning(sessionId: SessionId): boolean {
+    return this.parts.runner.has(sessionId);
+  }
+
   /** True when a manual compaction is currently executing on `sessionId`. */
   isCompacting(sessionId: SessionId): boolean {
     return this.inflightCompactions.has(sessionId);
@@ -152,7 +157,11 @@ export class SessionService extends Service {
     write();
   }
 
-  /** Records an immutable `permission.mode_changed` audit event (deferred post-batch when mid-tool-batch). */
+  /**
+   * Records an immutable `permission.mode_changed` audit event and pushes updated timeline markers.
+   * Plan-approval mode transitions defer post-batch so `plan.adopted -> permission.mode_changed -> permission-mode`
+   * stay strictly ordered; manual mid-batch switches record and broadcast immediately for instant UI feedback.
+   */
   recordPermissionModeChanged(
     sessionId: SessionId,
     input: { previousMode: string; mode: string; reason?: string },
@@ -160,7 +169,7 @@ export class SessionService extends Service {
     const write = (): void => {
       const { store, now } = this.parts;
       if (store.summary(sessionId) === undefined) return;
-      store.write(sessionId, now(), (append) => {
+      const { result, summary } = store.write(sessionId, now(), (append) =>
         append({
           type: "permission.mode_changed",
           turnId: null,
@@ -169,10 +178,13 @@ export class SessionService extends Service {
             mode: input.mode,
             ...(input.reason === undefined ? {} : { reason: input.reason }),
           },
-        });
-      });
+        }),
+      );
+      if (summary.lastTurn !== null) {
+        this.publishMarkers(sessionId, result.seq);
+      }
     };
-    if (this.parts.runner.enqueuePostBatch(sessionId, write)) return;
+    if (input.reason === "plan_approved" && this.parts.runner.enqueuePostBatch(sessionId, write)) return;
     write();
   }
 
@@ -437,14 +449,14 @@ export class SessionService extends Service {
     const { projectId, modelId, reasoning } = input;
     const protocol = input.protocol ?? null;
     this.requireProject(projectId);
-    this.requireSelection(modelId, reasoning, protocol);
+    const model = this.requireSelection(modelId, reasoning, protocol);
     const time = now();
     const sessionId = newId("ses", time);
     const { summary } = store.write(sessionId, time, (append) =>
       append({
         type: "session.created",
         turnId: null,
-        body: { projectId, modelId, ...(protocol === null ? {} : { protocol }), reasoning },
+        body: { projectId, modelId, modelName: model.name, ...(protocol === null ? {} : { protocol }), reasoning },
       }),
     );
     this.parts.onSessionCreated?.(sessionId);
@@ -469,18 +481,22 @@ export class SessionService extends Service {
   ): SessionSummary {
     const { store, now } = this.parts;
     const current = store.requireSummary(sessionId);
-    this.requireSelection(modelId, reasoning, protocol);
+    const model = this.requireSelection(modelId, reasoning, protocol);
     if (current.modelId === modelId && current.protocol === protocol && current.reasoning === reasoning) {
       return this.read(current);
     }
-    const { summary } = store.write(sessionId, now(), (append) =>
+    const { result, summary } = store.write(sessionId, now(), (append) =>
       append({
         type: "session.model_changed",
         turnId: null,
-        body: { modelId, ...(protocol === null ? {} : { protocol }), reasoning },
+        body: { modelId, modelName: model.name, ...(protocol === null ? {} : { protocol }), reasoning },
       }),
     );
-    return this.publish(summary);
+    const published = this.publish(summary);
+    if (summary.lastTurn !== null) {
+      this.publishMarkers(sessionId, result.seq);
+    }
+    return published;
   }
 
   fork(sessionId: SessionId, turnId: TurnId, cut: ForkCut): SessionSummary {
@@ -524,11 +540,13 @@ export class SessionService extends Service {
           inherited.protocol !== source.protocol ||
           inherited.reasoning !== source.reasoning
         ) {
+          const modelName = this.parts.models.getModel(source.modelId)?.name;
           append({
             type: "session.model_changed",
             turnId: null,
             body: {
               modelId: source.modelId,
+              ...(modelName === undefined ? {} : { modelName }),
               ...(source.protocol === null ? {} : { protocol: source.protocol }),
               reasoning: source.reasoning,
             },
@@ -610,7 +628,9 @@ export class SessionService extends Service {
     if (afterSeq !== undefined && afterSeq > store.lastSeq(sessionId)) {
       throw invalid("afterSeq", "must not be greater than the session's seq");
     }
-    const content = foldContent(sessionId, store.events(sessionId), afterSeq);
+    const content = foldContent(sessionId, store.events(sessionId), afterSeq, {
+      resolveModelName: (id) => this.parts.models.getModel(id)?.name,
+    });
     const running = runner.running(sessionId);
     if (running !== undefined) {
       for (const { turn, items } of content.turns) {
@@ -942,6 +962,15 @@ export class SessionService extends Service {
     return session;
   }
 
+  private publishMarkers(sessionId: SessionId, seq: number): void {
+    const markers = foldMarkers(this.parts.store.events(sessionId), (id) => this.parts.models.getModel(id)?.name);
+    this.parts.rpc.notifyTopic(sessionTopic(sessionId), "session/markersUpdated", {
+      sessionId,
+      seq,
+      markers,
+    });
+  }
+
   private requireProject(projectId: ProjectId | null): void {
     if (projectId === null || registeredProject(projectId, this.parts.project) !== null) return;
     throw new SokamiError("project.not_found" satisfies ProjectErrorCode, "the project does not exist or was removed", {
@@ -949,7 +978,11 @@ export class SessionService extends Service {
     });
   }
 
-  private requireSelection(modelId: ModelId, reasoning: ReasoningLevel, protocol: ModelProtocol | null): void {
+  private requireSelection(
+    modelId: ModelId,
+    reasoning: ReasoningLevel,
+    protocol: ModelProtocol | null,
+  ): NonNullable<ReturnType<SessionServiceParts["models"]["getModel"]>> {
     const model = this.parts.models.getModel(modelId);
     if (model === undefined) {
       throw new SokamiError("model.not_found" satisfies ModelConfigErrorCode, "the model does not exist", {
@@ -967,6 +1000,7 @@ export class SessionService extends Service {
     if (reasoning !== "off" && !model.reasoningLevels.includes(reasoning)) {
       throw invalid("reasoning", "the model does not have this reasoning level");
     }
+    return model;
   }
 
   private draftKey(target: DraftTarget): [DraftKind, string] {

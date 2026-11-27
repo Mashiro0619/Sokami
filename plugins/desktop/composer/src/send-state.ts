@@ -49,6 +49,8 @@ export interface SendStateInput {
   selection: ResolvedSelection;
   /** Number of staged attachments on the current place. */
   attachmentsCount?: number;
+  /** Number of staged quote chips on the current place. */
+  quotesCount?: number;
   /** Whether any staged attachment is an image. */
   hasImageAttachments?: boolean;
 }
@@ -78,17 +80,23 @@ export function sendState(input: SendStateInput): SendState {
   if (input.hasImageAttachments === true && !input.selection.model.input.includes("image")) {
     return { kind: "unavailable", reason: "composer.send.imagesUnsupported" };
   }
-  const hasContent = place !== undefined && (textToSend(place.text) !== "" || (input.attachmentsCount ?? 0) > 0);
+  const hasContent =
+    place !== undefined &&
+    (textToSend(place.text) !== "" || (input.attachmentsCount ?? 0) > 0 || (input.quotesCount ?? 0) > 0);
   if (!hasContent) return UNAVAILABLE;
   return { kind: "send" };
 }
 
 /** "A reply has to end first": a turn is running and there is something to send. */
 export function waitsForReply(input: SendStateInput): boolean {
-  return input.connected && input.running !== null && textToSend(input.place?.text ?? "") !== "";
+  return (
+    input.connected &&
+    input.running !== null &&
+    (textToSend(input.place?.text ?? "") !== "" || (input.quotesCount ?? 0) > 0)
+  );
 }
 
-/** Whether the user can submit the current text/attachments as a mid-turn Steer or queued follow-up right now. */
+/** Whether the user can submit the current text/attachments/quotes as a mid-turn Steer or queued follow-up right now. */
 export function canEnqueue(input: SendStateInput): boolean {
   if (!input.connected || input.running === null || input.place?.sending === true) return false;
   if (
@@ -98,5 +106,7 @@ export function canEnqueue(input: SendStateInput): boolean {
   ) {
     return false;
   }
-  return textToSend(input.place?.text ?? "") !== "" || (input.attachmentsCount ?? 0) > 0;
+  return (
+    textToSend(input.place?.text ?? "") !== "" || (input.attachmentsCount ?? 0) > 0 || (input.quotesCount ?? 0) > 0
+  );
 }

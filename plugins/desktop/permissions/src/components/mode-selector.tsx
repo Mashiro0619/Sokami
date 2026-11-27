@@ -1,5 +1,5 @@
-// 5-mode permission selector registered into `composer.controls` with a `<RiskConfirmation>` dialog
-// when switching into `auto_review` or `full_access` for the first time.
+// 5-mode permission selector registered into `composer.controls` built on official shadcn
+// `DropdownMenu` (`DropdownMenuRadioGroup`) + `AlertDialog` + `Checkbox`.
 
 import type { SessionId } from "@sokami/contracts";
 import type { ConnectionState } from "@sokami/desktop-connection";
@@ -17,11 +17,19 @@ import {
   AlertDialogTitle,
 } from "@sokami/ui-desktop/components/alert-dialog";
 import { Button } from "@sokami/ui-desktop/components/button";
-import { Popover, PopoverContent, PopoverTrigger } from "@sokami/ui-desktop/components/popover";
+import { Checkbox } from "@sokami/ui-desktop/components/checkbox";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "@sokami/ui-desktop/components/dropdown-menu";
+import { Label } from "@sokami/ui-desktop/components/label";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { cn } from "@sokami/ui-desktop/lib/utils";
-import { Check, ChevronDown, ClipboardList, Shield, ShieldAlert, ShieldCheck, ShieldQuestion } from "lucide-react";
-import { useState } from "react";
+import { ChevronDown, ClipboardList, Shield, ShieldAlert, ShieldCheck, ShieldQuestion } from "lucide-react";
+import { useId, useState } from "react";
 import type { PermissionsStore } from "../store.ts";
 
 export interface ModeSelectorInjected {
@@ -46,10 +54,10 @@ const MODES: readonly {
   highRisk?: boolean;
   tint: string;
 }[] = [
-  { mode: "plan", tint: "text-blue-600 dark:text-blue-400" },
+  { mode: "plan", tint: "text-link" },
   { mode: "ask", tint: "text-muted-foreground" },
   { mode: "workspace_auto", tint: "text-foreground" },
-  { mode: "auto_review", highRisk: true, tint: "text-amber-600 dark:text-amber-400" },
+  { mode: "auto_review", highRisk: true, tint: "text-warning" },
   { mode: "full_access", highRisk: true, tint: "text-destructive" },
 ];
 
@@ -89,6 +97,7 @@ export function ModeSelector({
   const [confirmMode, setConfirmMode] = useState<"auto_review" | "full_access" | null>(null);
   const [checked, setChecked] = useState(false);
   const [switching, setSwitching] = useState(false);
+  const checkboxId = useId();
 
   const activeMeta = MODES.find((m) => m.mode === activeMode) ?? { mode: "workspace_auto", tint: "text-foreground" };
 
@@ -130,8 +139,8 @@ export function ModeSelector({
 
   return (
     <>
-      <Popover open={open} onOpenChange={setOpen}>
-        <PopoverTrigger
+      <DropdownMenu open={open} onOpenChange={setOpen}>
+        <DropdownMenuTrigger
           render={
             <Button
               type="button"
@@ -147,38 +156,29 @@ export function ModeSelector({
             </Button>
           }
         />
-        <PopoverContent align="start" side="top" className="w-72 p-1">
-          <div role="menu" aria-label={t("permissions.mode.label")} className="flex flex-col gap-0.5">
-            {MODES.map((entry) => {
-              const selected = entry.mode === activeMode;
-              return (
-                <button
-                  key={entry.mode}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={selected}
-                  onClick={() => handleChoose(entry.mode)}
-                  className={cn(
-                    "flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-muted/70",
-                    selected && "bg-muted",
-                  )}
-                >
-                  <ModeIcon mode={entry.mode} className={cn("mt-0.5", entry.tint)} />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-                      <span>{t(`permissions.mode.${entry.mode}`)}</span>
-                      {selected && <Check className="ml-auto size-3.5 text-primary" aria-hidden="true" />}
-                    </div>
-                    <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
-                      {t(`permissions.mode.${entry.mode}.desc`)}
-                    </p>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </PopoverContent>
-      </Popover>
+        <DropdownMenuContent align="start" side="top" className="w-76">
+          <DropdownMenuRadioGroup
+            aria-label={t("permissions.mode.label")}
+            value={activeMode}
+            onValueChange={(value) => {
+              const chosen = MODES.find((m) => m.mode === value)?.mode;
+              if (chosen !== undefined) handleChoose(chosen);
+            }}
+          >
+            {MODES.map((entry) => (
+              <DropdownMenuRadioItem key={entry.mode} value={entry.mode} closeOnClick className="items-start py-2">
+                <ModeIcon mode={entry.mode} className={cn("mt-0.5", entry.tint)} />
+                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="text-xs font-medium text-foreground">{t(`permissions.mode.${entry.mode}`)}</span>
+                  <span className="text-xs leading-snug text-muted-foreground">
+                    {t(`permissions.mode.${entry.mode}.desc`)}
+                  </span>
+                </div>
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>
 
       <AlertDialog
         open={confirmMode !== null}
@@ -202,15 +202,12 @@ export function ModeSelector({
                 : t("permissions.risk.body.auto_review")}
             </AlertDialogDescription>
           </AlertDialogHeader>
-          <label className="flex cursor-pointer items-center gap-2 rounded-md border border-border bg-muted/40 px-2.5 py-2 text-xs text-foreground">
-            <input
-              type="checkbox"
-              checked={checked}
-              onChange={(e) => setChecked(e.target.checked)}
-              className="size-3.5 accent-primary"
-            />
-            <span>{t("permissions.risk.checkbox")}</span>
-          </label>
+          <div className="flex items-center gap-2.5 rounded-lg border border-border bg-muted px-3 py-2.5">
+            <Checkbox id={checkboxId} checked={checked} onCheckedChange={(val) => setChecked(val === true)} />
+            <Label htmlFor={checkboxId} className="cursor-pointer text-xs font-normal leading-snug text-foreground">
+              {t("permissions.risk.checkbox")}
+            </Label>
+          </div>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("permissions.risk.cancel")}</AlertDialogCancel>
             <AlertDialogAction disabled={!checked || switching} onClick={confirmSwitch}>

@@ -7,7 +7,13 @@ import { test } from "node:test";
 import { type ItemId, type ModelId, newId, type ProjectId, type SessionId, type TurnId } from "@sokami/contracts";
 import type { CurrentState, SessionView, TurnView } from "@sokami/desktop-sessions";
 import type { ModelErrorCode } from "@sokami/host-models/protocol";
-import type { AssistantMessageItem, Item, UserMessageItem } from "@sokami/host-sessions/protocol";
+import type {
+  AssistantMessageItem,
+  Item,
+  SessionMarker,
+  ToolCallItem,
+  UserMessageItem,
+} from "@sokami/host-sessions/protocol";
 import { CONNECTION_CLOSED, RPC_CODE, RpcError } from "@sokami/rpc";
 import { createStore, type Source } from "@sokami/store";
 import { createConversationActions } from "./actions.ts";
@@ -17,10 +23,13 @@ import { zhCN } from "./locales/zh-CN.ts";
 import { composerLayout, mainView } from "./main-view.ts";
 import { type HastNode, isInPageLink, isWebUrl, plainLinks } from "./plain-links.ts";
 import { projectLocation, splitPath } from "./project-location.ts";
+import { groupTurnItems } from "./trace-grouping.ts";
 import {
   forkBoundary,
+  formatSwitchMarker,
   inputTokens,
   lastReplyText,
+  partitionSessionMarkers,
   replyText,
   rewriteAction,
   thinkingInProgress,
@@ -1042,4 +1051,428 @@ test("thinking block display mode supports streaming preview, collapsed, expande
     }),
     { open: false, previewing: false },
   );
+});
+
+function toolItem(toolName: string, change: Partial<ToolCallItem> = {}): ToolCallItem {
+  clock += 1;
+  const status = change.status ?? "completed";
+  return {
+    type: "toolCall",
+    id: newId("itm", clock),
+    stepId: newId("stp", clock),
+    callId: `call_${clock}`,
+    toolName,
+    arguments: {},
+    cwd: "D:/repo",
+    status,
+    startedAt: clock,
+    ...(status === "running" ? {} : { completedAt: clock + 100, durationMs: 100 }),
+    ...change,
+  };
+}
+
+test("groupTurnItems keeps thinking milestones outside folds and collapses tool runs between thoughts", () => {
+  const items: Item[] = [
+    userItem("run checks"),
+    // Mixed 3-tool batch before first thought -> folds into 1 mixed batch!
+    toolItem("shell", { arguments: { command: "echo 1" }, durationMs: 1200 }),
+    toolItem("write", { details: { path: "src/probe.txt" } }),
+    toolItem("glob", { arguments: { pattern: "**/*.ts" } }),
+    // Thinking block MUST break out of folding!
+    assistantItem({ blocks: [{ type: "thinking", text: "analyze", durationMs: 400 }], completedAt: clock + 1 }),
+    // Same-category read/search batch -> folds into 1 read batch!
+    toolItem("read", { arguments: { path: "a.ts" } }),
+    toolItem("grep", { arguments: { pattern: "foo" } }),
+    toolItem("glob", { arguments: { pattern: "*.ts" } }),
+    // Second thinking block breaks out of folding again!
+    assistantItem({ blocks: [{ type: "thinking", text: "next", durationMs: 300 }], completedAt: clock + 2 }),
+    // 3 consecutive shell commands -> folds into 1 shell batch!
+    toolItem("shell", { arguments: { command: "cmd1" }, durationMs: 1000 }),
+    toolItem("shell_wait", { arguments: { jobId: "job_1" }, durationMs: 2800 }),
+    toolItem("shell_kill", { arguments: { jobId: "job_1" }, durationMs: 50 }),
+    // Edit with inline diagnostics and failed shell stay standalone!
+    toolItem("edit", {
+      details: {
+        path: "src/c.ts",
+        diagnostics: [{ relPath: "src/c.ts", line: 1, severity: "error", message: "bad", source: "biome" }],
+      },
+    }),
+    toolItem("shell", { status: "error", isError: true }),
+    assistantItem({ blocks: [{ type: "text", text: "done" }], completedAt: clock + 3 }),
+  ];
+
+  const segments = groupTurnItems(items, "completed");
+  assert.equal(segments.length, 3);
+  assert.equal(segments[1]?.kind, "trace");
+
+  if (segments[1]?.kind === "trace") {
+    // Expected trace entries: [mixed(3), thinking1, read(3), thinking2, shell(3), edit(diag), shell(error)] = 7!
+    assert.equal(segments[1].entries.length, 7);
+
+    const e0 = segments[1].entries[0];
+    assert.equal(e0?.kind, "toolBatch");
+    if (e0?.kind === "toolBatch") {
+      assert.equal(e0.groupKind, "mixed");
+      assert.equal(e0.stats.shellCount, 1);
+      assert.equal(e0.stats.editFileCount, 1);
+      assert.equal(e0.stats.searchCount, 1);
+    }
+
+    // Thinking blocks stand outside folds as standalone items.
+    assert.equal(segments[1].entries[1]?.kind, "item");
+    assert.equal(segments[1].entries[3]?.kind, "item");
+
+    const e2 = segments[1].entries[2];
+    assert.equal(e2?.kind, "toolBatch");
+    if (e2?.kind === "toolBatch") {
+      assert.equal(e2.groupKind, "read");
+      assert.equal(e2.stats.readCount, 1);
+      assert.equal(e2.stats.searchCount, 2);
+    }
+
+    const e4 = segments[1].entries[4];
+    assert.equal(e4?.kind, "toolBatch");
+    if (e4?.kind === "toolBatch") {
+      assert.equal(e4.groupKind, "shell");
+      assert.equal(e4.stats.count, 3);
+      assert.equal(e4.stats.totalDurationMs, 3850);
+    }
+
+    // Diagnostic edit and failed shell stay ungrouped.
+    assert.equal(segments[1].entries[5]?.kind, "item");
+    assert.equal(segments[1].entries[6]?.kind, "item");
+  }
+});
+
+test("groupTurnItems keeps trailing mixed runs expanded while running and collapses same-category runs", () => {
+  // Trailing live mixed run while turn is still running: stays un-merged as mixed, while same-category sub-runs group.
+  const runningTail: Item[] = [
+    userItem("work"),
+    toolItem("read", { arguments: { path: "a.ts" } }),
+    toolItem("grep", { arguments: { pattern: "x" } }),
+    toolItem("edit", { details: { path: "a.ts", addedLines: 2, removedLines: 1 } }),
+    toolItem("shell", { status: "running" }),
+  ];
+  const runningSegments = groupTurnItems(runningTail, "running");
+  const trace = runningSegments[1];
+  assert.equal(trace?.kind, "trace");
+  if (trace?.kind === "trace") {
+    // [readBatch(2), edit(1), runningShell(1)] -> never hides live progress!
+    assert.equal(trace.entries.length, 3);
+    assert.equal(trace.entries[0]?.kind, "toolBatch");
+    assert.equal(trace.entries[1]?.kind, "item");
+    assert.equal(trace.entries[2]?.kind, "item");
+  }
+
+  // Consecutive clean edits collapse into an edit batch with distinct file count and diff stats.
+  const editRun: Item[] = [
+    userItem("edit"),
+    toolItem("edit", { details: { path: "src/a.ts", addedLines: 3, removedLines: 1 } }),
+    toolItem("edit", { details: { path: "src/a.ts", addedLines: 2, removedLines: 0 } }),
+    toolItem("write", { details: { path: "src/b.ts" } }),
+    assistantItem({ blocks: [{ type: "text", text: "ok" }], completedAt: clock + 1 }),
+  ];
+  const editSegs = groupTurnItems(editRun, "completed");
+  assert.equal(editSegs[1]?.kind, "trace");
+  if (editSegs[1]?.kind === "trace") {
+    assert.equal(editSegs[1].entries.length, 1);
+    const batch = editSegs[1].entries[0];
+    assert.equal(batch?.kind, "toolBatch");
+    if (batch?.kind === "toolBatch") {
+      assert.equal(batch.groupKind, "edit");
+      assert.equal(batch.stats.editFileCount, 2);
+      assert.equal(batch.stats.addedLines, 5);
+      assert.equal(batch.stats.removedLines, 1);
+    }
+  }
+});
+
+test("groupTurnItems breaks tool folding around inline switch markers and preserves markers after invisible steps", () => {
+  const user = userItem("work");
+  const invisibleStep = assistantItem({
+    blocks: [{ type: "toolCall", id: "c1", name: "read", arguments: {} }],
+    completedAt: clock + 1,
+  });
+  const read1 = toolItem("read", { arguments: { path: "a.ts" } });
+  const read2 = toolItem("read", { arguments: { path: "b.ts" } });
+  const read3 = toolItem("read", { arguments: { path: "c.ts" } });
+  const read4 = toolItem("read", { arguments: { path: "d.ts" } });
+
+  const turnId = newId("trn");
+  const afterInvisible: SessionMarker = {
+    kind: "permissionMode",
+    seq: 10,
+    createdAt: 1000,
+    turnId,
+    afterItemId: invisibleStep.id,
+    previousMode: "ask",
+    mode: "workspace_auto",
+  };
+  const midReads: SessionMarker = {
+    kind: "model",
+    seq: 15,
+    createdAt: 2000,
+    turnId,
+    afterItemId: read2.id,
+    modelId: newId("mdl"),
+    modelName: "Claude Opus",
+    protocol: null,
+    reasoning: "high",
+    previousModelId: MODEL_ID,
+    previousModelName: "GPT-5",
+    previousProtocol: null,
+    previousReasoning: "medium",
+  };
+
+  const segments = groupTurnItems([user, invisibleStep, read1, read2, read3, read4], "completed", [
+    afterInvisible,
+    midReads,
+  ]);
+  // [single(user), markers(afterInvisible), trace(read1+read2), markers(midReads), trace(read3+read4)]
+  assert.equal(segments.length, 5);
+  assert.equal(segments[0]?.kind, "single");
+  assert.equal(segments[1]?.kind, "markers");
+  assert.equal(segments[2]?.kind, "trace");
+  assert.equal(segments[3]?.kind, "markers");
+  assert.equal(segments[4]?.kind, "trace");
+  if (segments[2]?.kind === "trace" && segments[4]?.kind === "trace") {
+    assert.equal(segments[2].entries.length, 1);
+    assert.equal(segments[4].entries.length, 1);
+    assert.equal(segments[2].entries[0]?.kind, "toolBatch");
+    assert.equal(segments[4].entries[0]?.kind, "toolBatch");
+  }
+});
+
+test("partitionSessionMarkers places inline, trailing-ended, retried, and post-fork markers accurately", () => {
+  const itemA = newId("itm");
+  const itemB = newId("itm");
+  const repTurn = turnView({ superseded: true, itemIds: [itemA] });
+  const activeTurn = running({ itemIds: [itemA] });
+  const finishedTurn = turnView({ itemIds: [itemA, itemB] });
+  const entries = turnEntries([finishedTurn, repTurn, activeTurn]);
+  const boundary = forkBoundary(entries, 1);
+
+  const markers: SessionMarker[] = [
+    // Mid-turn switch inside finishedTurn with itemB following -> stays inline!
+    {
+      kind: "permissionMode",
+      seq: 5,
+      createdAt: 100,
+      turnId: finishedTurn.id,
+      afterItemId: itemA,
+      previousMode: "ask",
+      mode: "workspace_auto",
+    },
+    // Trailing switch after finishedTurn's last item (itemB) once turn ended -> moves after turn footer!
+    {
+      kind: "permissionMode",
+      seq: 8,
+      createdAt: 200,
+      turnId: finishedTurn.id,
+      afterItemId: itemB,
+      previousMode: "workspace_auto",
+      mode: "full_access",
+    },
+    // Post-fork switch -> renders right below ForkBoundary!
+    {
+      kind: "permissionMode",
+      seq: 9,
+      createdAt: 250,
+      turnId: finishedTurn.id,
+      afterItemId: null,
+      afterFork: true,
+      previousMode: "full_access",
+      mode: "plan",
+    },
+    // Switch after replaced turn before retry -> renders between <ReplacedTurns> and replacement <Turn>!
+    {
+      kind: "permissionMode",
+      seq: 12,
+      createdAt: 300,
+      turnId: repTurn.id,
+      afterItemId: null,
+      previousMode: "plan",
+      mode: "workspace_auto",
+    },
+    // Trailing switch on currently RUNNING turn -> renders inline immediately!
+    {
+      kind: "permissionMode",
+      seq: 15,
+      createdAt: 400,
+      turnId: activeTurn.id,
+      afterItemId: itemA,
+      previousMode: "workspace_auto",
+      mode: "full_access",
+    },
+  ];
+
+  const partitioned = partitionSessionMarkers(entries, markers, boundary);
+  assert.equal(partitioned.inlineByTurn.get(finishedTurn.id)?.[0]?.seq, 5);
+  assert.equal(partitioned.afterTurnByEntry.get(finishedTurn.id)?.[0]?.seq, 8);
+  assert.equal(partitioned.afterForkBoundary[0]?.seq, 9);
+  assert.equal(partitioned.afterReplacedByEntry.get(activeTurn.id)?.[0]?.seq, 12);
+  assert.equal(partitioned.inlineByTurn.get(activeTurn.id)?.[0]?.seq, 15);
+});
+
+test("formatSwitchMarker formats permission, model, reasoning, and protocol switches cleanly", () => {
+  const t = (key: string, params?: Record<string, string | number>): string => {
+    const raw = (zhCN as Record<string, string>)[key] ?? key;
+    if (params === undefined) return raw;
+    return raw.replace(/\{(\w+)\}/g, (_, k: string) => String(params[k] ?? ""));
+  };
+  const turnId = newId("trn");
+  const mdlA = newId("mdl");
+  const mdlB = newId("mdl");
+
+  const perm = formatSwitchMarker(
+    {
+      kind: "permissionMode",
+      seq: 1,
+      createdAt: 1,
+      turnId,
+      afterItemId: null,
+      previousMode: "ask",
+      mode: "full_access",
+    },
+    t as never,
+  );
+  assert.equal(perm.icon, "full_access");
+  assert.equal(perm.label, "权限模式已切换为 完全权限");
+  assert.equal(perm.detail, "权限模式从「手动确认」切换为「完全权限」");
+
+  const reasoningOnly = formatSwitchMarker(
+    {
+      kind: "model",
+      seq: 2,
+      createdAt: 2,
+      turnId,
+      afterItemId: null,
+      modelId: mdlA,
+      modelName: "GPT-5",
+      protocol: null,
+      reasoning: "high",
+      previousModelId: mdlA,
+      previousModelName: "GPT-5",
+      previousProtocol: null,
+      previousReasoning: "medium",
+    },
+    t as never,
+  );
+  assert.equal(reasoningOnly.icon, "reasoning");
+  assert.equal(reasoningOnly.label, "思考强度已切换为 High");
+
+  const modelOnly = formatSwitchMarker(
+    {
+      kind: "model",
+      seq: 3,
+      createdAt: 3,
+      turnId,
+      afterItemId: null,
+      modelId: mdlB,
+      modelName: "Claude Opus 4.6",
+      protocol: null,
+      reasoning: "high",
+      previousModelId: mdlA,
+      previousModelName: "GPT-5",
+      previousProtocol: null,
+      previousReasoning: "high",
+    },
+    t as never,
+  );
+  assert.equal(modelOnly.icon, "model");
+  assert.equal(modelOnly.label, "模型已切换为 Claude Opus 4.6");
+
+  const modelAndReasoning = formatSwitchMarker(
+    {
+      kind: "model",
+      seq: 4,
+      createdAt: 4,
+      turnId,
+      afterItemId: null,
+      modelId: mdlB,
+      modelName: "Claude Opus 4.6",
+      protocol: "anthropic-messages",
+      reasoning: "max",
+      previousModelId: mdlA,
+      previousModelName: "GPT-5",
+      previousProtocol: null,
+      previousReasoning: "medium",
+    },
+    t as never,
+  );
+  assert.equal(modelAndReasoning.icon, "model");
+  assert.equal(modelAndReasoning.label, "已切换为 Claude Opus 4.6（Anthropic） · Max");
+
+  const protocolOnly = formatSwitchMarker(
+    {
+      kind: "model",
+      seq: 5,
+      createdAt: 5,
+      turnId,
+      afterItemId: null,
+      modelId: mdlB,
+      modelName: "GPT-5",
+      protocol: "openai-responses",
+      reasoning: "medium",
+      previousModelId: mdlB,
+      previousModelName: "GPT-5",
+      previousProtocol: "openai-completions",
+      previousReasoning: "medium",
+    },
+    t as never,
+  );
+  assert.equal(protocolOnly.icon, "protocol");
+  assert.equal(protocolOnly.label, "协议已切换为 Responses");
+
+  // Same model switching protocol back to default (`null`) AND changing reasoning shows both changes symmetrically.
+  const protocolToDefaultAndReasoning = formatSwitchMarker(
+    {
+      kind: "model",
+      seq: 6,
+      createdAt: 6,
+      turnId,
+      afterItemId: null,
+      modelId: mdlB,
+      modelName: "GPT-5",
+      protocol: null,
+      reasoning: "high",
+      previousModelId: mdlB,
+      previousModelName: "GPT-5",
+      previousProtocol: "openai-responses",
+      previousReasoning: "medium",
+    },
+    t as never,
+  );
+  assert.equal(protocolToDefaultAndReasoning.icon, "protocol");
+  assert.equal(protocolToDefaultAndReasoning.label, "已切换为 默认协议 · High");
+  assert.equal(
+    protocolToDefaultAndReasoning.detail,
+    "从「GPT-5（Responses） · Medium」切换为「GPT-5（默认协议） · High」",
+  );
+});
+
+test("groupTurnItems does not prematurely collapse a mixed batch before a running tool when a later marker segment exists", () => {
+  const user = userItem("work");
+  const read1 = toolItem("read", { arguments: { path: "a.ts" } });
+  const edit1 = toolItem("edit", { details: { path: "a.ts", addedLines: 1, removedLines: 0 } });
+  const runningShell = toolItem("shell", { status: "running" });
+  const midSwitch: SessionMarker = {
+    kind: "permissionMode",
+    seq: 20,
+    createdAt: 5000,
+    turnId: newId("trn"),
+    afterItemId: runningShell.id,
+    previousMode: "ask",
+    mode: "workspace_auto",
+  };
+  const segments = groupTurnItems([user, read1, edit1, runningShell], "running", [midSwitch]);
+  assert.equal(segments[1]?.kind, "trace");
+  assert.equal(segments[2]?.kind, "markers");
+  if (segments[1]?.kind === "trace") {
+    // `read1` + `edit1` precede a still-running shell (not the segment end), so they stay un-merged as 3 entries!
+    assert.equal(segments[1].entries.length, 3);
+    assert.equal(segments[1].entries[0]?.kind, "item");
+    assert.equal(segments[1].entries[1]?.kind, "item");
+    assert.equal(segments[1].entries[2]?.kind, "item");
+  }
 });

@@ -2,9 +2,10 @@
 // of retried turns, and where a fork's boundary stands.
 
 import type { TurnId } from "@sokami/contracts";
+import type { Translate } from "@sokami/desktop-i18n";
 import type { TurnView } from "@sokami/desktop-sessions";
-import type { AssistantBlock, ModelErrorCode } from "@sokami/host-models/protocol";
-import type { AssistantMessageItem, Item } from "@sokami/host-sessions/protocol";
+import type { AssistantBlock, ModelErrorCode, ModelProtocol } from "@sokami/host-models/protocol";
+import type { AssistantMessageItem, Item, SessionMarker } from "@sokami/host-sessions/protocol";
 import type { ShownError } from "./errors.ts";
 import type { ForkState } from "./view-store.ts";
 
@@ -243,4 +244,216 @@ export function forkBoundary(entries: readonly TurnEntry[], inheritedTurns: numb
 /** The input tokens of a request: what was sent, whether or not the cache was involved. */
 export function inputTokens(usage: NonNullable<AssistantMessageItem["usage"]>): number {
   return usage.inputTokens + usage.cacheReadTokens + usage.cacheWriteTokens;
+}
+
+/** How session switch markers are partitioned across turns, retry chains, and fork boundaries. */
+export interface PartitionedMarkers {
+  /** Mid-turn switches rendered inline inside their turn (keyed by `turn.id`). */
+  readonly inlineByTurn: ReadonlyMap<TurnId, readonly SessionMarker[]>;
+  /** Switches between consecutive replaced turns inside a collapsed retry chain (keyed by replaced `turn.id`). */
+  readonly afterReplacedTurn: ReadonlyMap<TurnId, readonly SessionMarker[]>;
+  /** Switches between the last replaced turn and its replacement turn (keyed by replacement `entry.turn.id`). */
+  readonly afterReplacedByEntry: ReadonlyMap<TurnId, readonly SessionMarker[]>;
+  /** Switches rendered after an entry's turn and before any fork boundary (keyed by `entry.turn.id`). */
+  readonly afterTurnByEntry: ReadonlyMap<TurnId, readonly SessionMarker[]>;
+  /** Switches rendered right after the fork boundary (`afterFork === true`). */
+  readonly afterForkBoundary: readonly SessionMarker[];
+}
+
+function pushMap(map: Map<TurnId, SessionMarker[]>, key: TurnId, marker: SessionMarker): void {
+  const list = map.get(key);
+  if (list !== undefined) list.push(marker);
+  else map.set(key, [marker]);
+}
+
+/**
+ * Splits `markers` into exact render positions:
+ * - A marker with `afterItemId !== null` stays inline inside its turn while that turn is still running OR whenever
+ *   at least one item follows `afterItemId` inside the turn.
+ * - Otherwise it renders at the turn boundary (after the turn footer, between retry attempts, or after `ForkBoundary`).
+ */
+export function partitionSessionMarkers(
+  entries: readonly TurnEntry[],
+  markers: readonly SessionMarker[],
+  boundary: number | null,
+): PartitionedMarkers {
+  const inlineByTurn = new Map<TurnId, SessionMarker[]>();
+  const afterReplacedTurn = new Map<TurnId, SessionMarker[]>();
+  const afterReplacedByEntry = new Map<TurnId, SessionMarker[]>();
+  const afterTurnByEntry = new Map<TurnId, SessionMarker[]>();
+  const afterForkBoundary: SessionMarker[] = [];
+
+  if (markers.length === 0) {
+    return { inlineByTurn, afterReplacedTurn, afterReplacedByEntry, afterTurnByEntry, afterForkBoundary };
+  }
+
+  const turnById = new Map<TurnId, TurnView>();
+  const replacedOwner = new Map<TurnId, { entryTurnId: TurnId; isLastReplaced: boolean }>();
+  for (const entry of entries) {
+    turnById.set(entry.turn.id, entry.turn);
+    entry.replaced.forEach((rep, idx) => {
+      turnById.set(rep.id, rep);
+      replacedOwner.set(rep.id, {
+        entryTurnId: entry.turn.id,
+        isLastReplaced: idx === entry.replaced.length - 1,
+      });
+    });
+  }
+
+  for (const marker of markers) {
+    const turn = turnById.get(marker.turnId);
+    if (turn === undefined) continue;
+    const itemIndex = marker.afterItemId === null ? -1 : turn.itemIds.indexOf(marker.afterItemId);
+    const hasLaterItem = itemIndex !== -1 && itemIndex < turn.itemIds.length - 1;
+    const isInline = marker.afterItemId !== null && (turn.status === "running" || hasLaterItem);
+    if (isInline) {
+      pushMap(inlineByTurn, turn.id, marker);
+      continue;
+    }
+    if (marker.afterFork === true && boundary !== null) {
+      afterForkBoundary.push(marker);
+      continue;
+    }
+    const owner = replacedOwner.get(turn.id);
+    if (owner !== undefined) {
+      if (owner.isLastReplaced) pushMap(afterReplacedByEntry, owner.entryTurnId, marker);
+      else pushMap(afterReplacedTurn, turn.id, marker);
+      continue;
+    }
+    pushMap(afterTurnByEntry, turn.id, marker);
+  }
+
+  return { inlineByTurn, afterReplacedTurn, afterReplacedByEntry, afterTurnByEntry, afterForkBoundary };
+}
+
+export type SwitchMarkerIconKind =
+  | "model"
+  | "reasoning"
+  | "protocol"
+  | "plan"
+  | "ask"
+  | "workspace_auto"
+  | "auto_review"
+  | "full_access"
+  | "permission_other";
+
+export interface FormattedSwitchMarker {
+  readonly icon: SwitchMarkerIconKind;
+  readonly label: string;
+  readonly detail: string;
+}
+
+const KNOWN_PERMISSION_MODES = new Set(["plan", "ask", "workspace_auto", "auto_review", "full_access"]);
+
+function permissionModeLabel(mode: string, t: Translate): string {
+  switch (mode) {
+    case "plan":
+      return t("conversation.permissionMode.plan");
+    case "ask":
+      return t("conversation.permissionMode.ask");
+    case "workspace_auto":
+      return t("conversation.permissionMode.workspace_auto");
+    case "auto_review":
+      return t("conversation.permissionMode.auto_review");
+    case "full_access":
+      return t("conversation.permissionMode.full_access");
+    default:
+      return mode;
+  }
+}
+
+function protocolLabel(protocol: ModelProtocol | null, t: Translate): string {
+  switch (protocol) {
+    case "openai-completions":
+      return t("conversation.protocol.openai-completions");
+    case "openai-responses":
+      return t("conversation.protocol.openai-responses");
+    case "anthropic-messages":
+      return t("conversation.protocol.anthropic-messages");
+    case "google-generative-ai":
+      return t("conversation.protocol.google-generative-ai");
+    case null:
+      return t("conversation.protocol.default");
+  }
+}
+
+/** Formats a `SessionMarker` into its concise timeline divider label, semantic icon, and hover detail. */
+export function formatSwitchMarker(marker: SessionMarker, t: Translate): FormattedSwitchMarker {
+  if (marker.kind === "permissionMode") {
+    const from = permissionModeLabel(marker.previousMode, t);
+    const to = permissionModeLabel(marker.mode, t);
+    const icon: SwitchMarkerIconKind = KNOWN_PERMISSION_MODES.has(marker.mode)
+      ? (marker.mode as Extract<
+          SwitchMarkerIconKind,
+          "plan" | "ask" | "workspace_auto" | "auto_review" | "full_access"
+        >)
+      : "permission_other";
+    return {
+      icon,
+      label: t("conversation.switch.permissionMode", { mode: to }),
+      detail: t("conversation.switch.permissionModeDetail", { from, to }),
+    };
+  }
+
+  const modelChanged = marker.modelId !== marker.previousModelId;
+  const protocolChanged = marker.protocol !== marker.previousProtocol;
+  const reasoningChanged = marker.reasoning !== marker.previousReasoning;
+
+  const toReasoning = t(`conversation.reasoning.${marker.reasoning}`);
+  const fromReasoning = t(`conversation.reasoning.${marker.previousReasoning}`);
+  const toProtocol = protocolLabel(marker.protocol, t);
+  const fromProtocol = protocolLabel(marker.previousProtocol, t);
+
+  const formatSide = (name: string, protoText: string, reasoning: string): string => {
+    const withProto = protocolChanged
+      ? t("conversation.switch.modelWithProtocol", { model: name, protocol: protoText })
+      : name;
+    return reasoningChanged || marker.reasoning !== "off" || marker.previousReasoning !== "off"
+      ? `${withProto} · ${reasoning}`
+      : withProto;
+  };
+  const detail = t("conversation.switch.modelDetail", {
+    from: formatSide(marker.previousModelName, fromProtocol, fromReasoning),
+    to: formatSide(marker.modelName, toProtocol, toReasoning),
+  });
+
+  if (!modelChanged && !protocolChanged && reasoningChanged) {
+    return {
+      icon: "reasoning",
+      label: t("conversation.switch.reasoning", { reasoning: toReasoning }),
+      detail,
+    };
+  }
+  if (!modelChanged && protocolChanged && !reasoningChanged) {
+    return {
+      icon: "protocol",
+      label: t("conversation.switch.protocol", { protocol: toProtocol }),
+      detail,
+    };
+  }
+  if (!modelChanged && protocolChanged && reasoningChanged) {
+    return {
+      icon: "protocol",
+      label: t("conversation.switch.protocolAndReasoning", { protocol: toProtocol, reasoning: toReasoning }),
+      detail,
+    };
+  }
+
+  const modelDisplay =
+    protocolChanged && marker.protocol !== null
+      ? t("conversation.switch.modelWithProtocol", { model: marker.modelName, protocol: toProtocol })
+      : marker.modelName;
+
+  if (reasoningChanged) {
+    return {
+      icon: "model",
+      label: t("conversation.switch.modelAndReasoning", { model: modelDisplay, reasoning: toReasoning }),
+      detail,
+    };
+  }
+  return {
+    icon: "model",
+    label: t("conversation.switch.model", { model: modelDisplay }),
+    detail,
+  };
 }

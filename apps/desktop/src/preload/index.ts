@@ -67,6 +67,13 @@ const bridge: SokamiBridge = {
       onSystemChange: events("sokami:theme:system-changed"),
       remember: (resolved) => invoke("sokami:theme:remember", resolved),
     },
+    fonts: {
+      list: () => invoke("sokami:fonts:list"),
+    },
+    ide: {
+      detect: (options) => (options === undefined ? invoke("sokami:ide:detect") : invoke("sokami:ide:detect", options)),
+      open: (request) => invoke("sokami:ide:open", request),
+    },
     dialog: {
       pickFolder: (options) => invoke("sokami:dialog:pick-folder", options),
       pickFiles: (options) => invoke("sokami:dialog:pick-files", options),

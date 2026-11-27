@@ -12,6 +12,14 @@ import type { ShellViewStore } from "./view-store.ts";
 export const SIDEBAR_ID = "sokami-sidebar";
 /** The `id` of the sidebar toggle; focus goes there when the sidebar it was in is hidden. */
 export const SIDEBAR_TOGGLE_ID = "sokami-sidebar-toggle";
+/** The `id` of the right workbench panel container. */
+export const ASIDE_ID = "sokami-workbench-aside";
+/** The `id` of the right workbench toggle button. */
+export const ASIDE_TOGGLE_ID = "sokami-aside-toggle";
+/** The `id` of the bottom workbench drawer container. */
+export const BOTTOM_ID = "sokami-workbench-bottom";
+/** The `id` of the bottom drawer toggle button. */
+export const BOTTOM_TOGGLE_ID = "sokami-bottom-toggle";
 
 /** The slots the root component renders. */
 export const ROOT_CHILDREN = {
@@ -27,6 +35,8 @@ export const WORKBENCH_CHILDREN = {
   "workbench.sidebar.section": "list",
   "workbench.sidebar.bottom": "list",
   "workbench.main": "single",
+  "workbench.aside": "single",
+  "workbench.bottom": "single",
 } as const;
 
 export interface RootInjected {
@@ -42,14 +52,35 @@ export interface RootInjected {
 }
 
 export interface WorkbenchInjected {
-  /** Called once when a change of the width ends. */
+  sources: {
+    hasAside: Source<boolean>;
+    hasBottom: Source<boolean>;
+  };
+  /** Called once when a change of the sidebar width ends. */
   onSidebarResize(width: number): void;
+  /** Called once when a change of the aside width ends. */
+  onAsideResize(width: number): void;
+  /** Called once when a change of the bottom drawer height ends. */
+  onBottomResize(height: number): void;
   dismissSidebar(): void;
+  closeAside(): void;
+  closeBottom(): void;
 }
 
 export interface SidebarToggleInjected {
   sources: { toggle: Source<CommandState> };
   onToggle(): void;
+}
+
+export interface WorkbenchTogglesInjected {
+  sources: {
+    asideCommand: Source<CommandState>;
+    bottomCommand: Source<CommandState>;
+    hasAside: Source<boolean>;
+    hasBottom: Source<boolean>;
+  };
+  onToggleAside(): void;
+  onToggleBottom(): void;
 }
 
 export interface AboutInjected {
@@ -78,6 +109,13 @@ export type SidebarToggleProps = SlotComponentProps<
   {},
   ShellViewStore,
   SidebarToggleInjected
+>;
+export type WorkbenchTogglesProps = SlotComponentProps<
+  "shell.titlebar.end",
+  // biome-ignore lint/complexity/noBannedTypes: `{}` is "declares no slots", as the slot types write it.
+  {},
+  ShellViewStore,
+  WorkbenchTogglesInjected
 >;
 export type AboutPageProps = SlotComponentProps<
   "settings.page",

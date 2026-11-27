@@ -1,12 +1,12 @@
 // Built-in file & search tools: `read` (files + session-owned resources + images), `list`, `glob`, `grep`, `write`, `edit`.
 
-import { randomBytes } from "node:crypto";
 import type { Dirent } from "node:fs";
-import { mkdir, open, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { open, readdir, readFile, stat } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { isId, type JsonObject, type SessionId } from "@sokami/contracts";
 import type { ResourceService } from "@sokami/host-resources";
 import type { ToolDefinition, ToolExecutionContext, ToolResult, ToolService } from "@sokami/host-tools";
+import { atomicWriteUtf8, isLikelyBinary } from "@sokami/text-io";
 import { z } from "zod";
 import { applyEditsToText } from "./edit-engine.ts";
 import { parseRipgrepJson, runRipgrep } from "./ripgrep.ts";
@@ -47,14 +47,6 @@ function isLikelyImageHeader(buf: Uint8Array): boolean {
   return false;
 }
 
-function isLikelyBinary(buf: Buffer): boolean {
-  const sampleLen = Math.min(buf.byteLength, 8192);
-  for (let i = 0; i < sampleLen; i++) {
-    if (buf[i] === 0) return true;
-  }
-  return false;
-}
-
 async function sniffFileHeader(filePath: string): Promise<Buffer> {
   const handle = await open(filePath, "r");
   try {
@@ -75,34 +67,6 @@ function displayRel(absPath: string, cwd: string): string {
 
 function errResult(text: string): ToolResult {
   return { content: [{ type: "text", text }], isError: true, outcome: "error" };
-}
-
-/** Atomic write-file helper with Windows transient EPERM/EBUSY retry on rename. */
-async function atomicWriteUtf8(targetPath: string, content: string): Promise<void> {
-  const dir = dirname(targetPath);
-  await mkdir(dir, { recursive: true });
-  const tempPath = join(dir, `.sokami-tmp-${randomBytes(8).toString("hex")}`);
-  await writeFile(tempPath, content, "utf8");
-  try {
-    let lastError: unknown;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        await rename(tempPath, targetPath);
-        return;
-      } catch (error) {
-        lastError = error;
-        const code = (error as NodeJS.ErrnoException)?.code;
-        if (code !== "EPERM" && code !== "EBUSY") throw error;
-        await new Promise((r) => setTimeout(r, 25 * (attempt + 1)));
-      }
-    }
-    await writeFile(targetPath, content, "utf8");
-    await unlink(tempPath).catch(() => {});
-    if (lastError !== undefined) return;
-  } catch (error) {
-    await unlink(tempPath).catch(() => {});
-    throw error;
-  }
 }
 
 function formatPaginatedText(

@@ -1,6 +1,6 @@
 # @sokami/profile-desktop
 
-桌面应用的默认组合：15 个 Host 插件和 15 个桌面 GUI 插件的清单。另有四个插件由入口固定挂载，不在清单里：Host 的 `platform`、`rpc`，桌面的 `native`、`connection`（[组合](../../docs/subsystems/plugins.md#组合)）。[`apps/host`](../../apps/host/README.md) 装配 `./host` 的清单，[`apps/desktop`](../../apps/desktop/README.md) 的渲染入口装配 `./desktop` 的清单。清单的写法、用户补丁 `profile.patch.json` 和 `"."` 导出的接口见[组合](../README.md)。
+桌面应用的默认组合：21 个 Host 插件和 21 个桌面 GUI 插件的清单。另有四个插件由入口固定挂载，不在清单里：Host 的 `platform`、`rpc`，桌面的 `native`、`connection`（[组合](../../docs/subsystems/plugins.md#组合)）。[`apps/host`](../../apps/host/README.md) 装配 `./host` 的清单，[`apps/desktop`](../../apps/desktop/README.md) 的渲染入口装配 `./desktop` 的清单。清单的写法、用户补丁 `profile.patch.json` 和 `"."` 导出的接口见[组合](../README.md)。
 
 - 两份清单里的条目都不带 `config`：每个插件的默认值写在它自己的 `Config` 里，这个组合不覆盖任何一个。字段与默认值见各插件 README 的“配置”一节。
 - 没有停用的条目。
@@ -25,6 +25,12 @@
 | `permissions` | [`@sokami/host-permissions`](../../plugins/host/permissions/README.md) | `ctx.permissions`；安全守卫、Guardian、`ask_user` / `propose_plan` |
 | `prompts` | [`@sokami/host-prompts`](../../plugins/host/prompts/README.md) | `ctx.prompts`；三层提示词与 `AGENTS.md` 发现 |
 | `sessions` | [`@sokami/host-sessions`](../../plugins/host/sessions/README.md) | `ctx.sessions` |
+| `changes` | [`@sokami/host-changes`](../../plugins/host/changes/README.md) | `ctx.changes`；双轨改动追踪与可反悔 Undo/Redo |
+| `workspace` | [`@sokami/host-workspace`](../../plugins/host/workspace/README.md) | `ctx.workspace`；文件树、乐观锁读写、局部监听与文件名搜索 |
+| `terminals` | [`@sokami/host-terminals`](../../plugins/host/terminals/README.md) | `ctx.terminals`；多标签 PTY 与无头重连快照 |
+| `git` | [`@sokami/host-git`](../../plugins/host/git/README.md) | `ctx.git`；状态、文件/块暂存、AI Commit、分支与 Worktree |
+| `lsp` | [`@sokami/host-lsp`](../../plugins/host/lsp/README.md) | `ctx.lsp`；可选 Tier 2 本地 Stdio LSP 客户端 |
+| `diagnostics` | [`@sokami/host-diagnostics`](../../plugins/host/diagnostics/README.md) | `ctx.diagnostics`；双层代码诊断与编辑后自动注入 |
 | `references` | [`@sokami/host-references`](../../plugins/host/references/README.md) | `reference/listFiles`、`reference/listSessions` |
 
 由 [`apps/host`](../../apps/host/README.md) 固定挂载、不在这份清单里的两个：[`platform`](../../plugins/host/platform/README.md)（`ctx.platform`）、[`rpc`](../../plugins/host/rpc/README.md)（`ctx.rpc`）。各插件之间的依赖关系见 [Host 插件](../../plugins/host/README.md)。
@@ -44,12 +50,18 @@
 | `theme` | [`@sokami/desktop-theme`](../../plugins/desktop/theme/README.md) | 明暗的切换；外观页（不提供服务） |
 | `projects` | [`@sokami/desktop-projects`](../../plugins/desktop/projects/README.md) | `ctx.projects`；侧栏的项目分组 |
 | `sessions` | [`@sokami/desktop-sessions`](../../plugins/desktop/sessions/README.md) | `ctx.sessions`；侧栏的会话列表 |
+| `panel` | [`@sokami/desktop-panel`](../../plugins/desktop/panel/README.md) | `ctx.panel`；右侧工作台多标签容器、外部 IDE「打开」按钮与工作台设置页 |
 | `models` | [`@sokami/desktop-models`](../../plugins/desktop/models/README.md) | `ctx.models`；模型页；输入区的模型与协议选择器 |
 | `conversation` | [`@sokami/desktop-conversation`](../../plugins/desktop/conversation/README.md) | 主区、对话设置页 |
-| `tools` | [`@sokami/desktop-tools`](../../plugins/desktop/tools/README.md) | 工具调用卡片渲染 |
+| `tools` | [`@sokami/desktop-tools`](../../plugins/desktop/tools/README.md) | 工具调用卡片渲染（含内联诊断错误） |
 | `permissions` | [`@sokami/desktop-permissions`](../../plugins/desktop/permissions/README.md) | 权限模式、底部审批与澄清问答条、Plan 卡、权限设置页 |
 | `context` | [`@sokami/desktop-context`](../../plugins/desktop/context/README.md) | 上下文环与检查器、三层提示词设置页、自动压缩与辅助模型设置 |
-| `composer` | [`@sokami/desktop-composer`](../../plugins/desktop/composer/README.md) | 输入区、附件与 `@` 引用、Steer/Queue 队列条 |
+| `composer` | [`@sokami/desktop-composer`](../../plugins/desktop/composer/README.md) | `ctx.composer`；输入区、引用芯片、附件与 `@` 引用、Steer/Queue 队列条 |
+| `changes` | [`@sokami/desktop-changes`](../../plugins/desktop/changes/README.md) | 轮次改动卡、PR Diff 审查页、行内批注与可反悔 Undo/Redo |
+| `files` | [`@sokami/desktop-files`](../../plugins/desktop/files/README.md) | `ctx.files`；项目文件树、CodeMirror 6 轻编辑与诊断标记同步 |
+| `terminal` | [`@sokami/desktop-terminal`](../../plugins/desktop/terminal/README.md) | 懒加载 `xterm.js` 多标签终端与后台任务统一视图 |
+| `git` | [`@sokami/desktop-git`](../../plugins/desktop/git/README.md) | Git 工作流面板（按块暂存、AI 提交说明、分支与 Worktree） |
+| `diagnostics` | [`@sokami/desktop-diagnostics`](../../plugins/desktop/diagnostics/README.md) | 「问题」面板、文件树/编辑器波浪线联动与诊断/LSP 设置 |
 
 由 [`apps/desktop`](../../apps/desktop/README.md) 的渲染入口固定挂载、不在这份清单里的两个：[`native`](../../plugins/desktop/native/README.md)（`ctx.native`）、[`connection`](../../plugins/desktop/connection/README.md)（`ctx.host`）。各插件之间的依赖关系见[桌面 GUI 插件](../../plugins/desktop/README.md)，各插槽由谁声明、谁注册见[桌面 GUI](../../docs/subsystems/desktop-gui.md#v01-的插槽)。
 
@@ -66,7 +78,7 @@
 
 改这个包之后：
 
-- Host 清单有针对性测试：`id` 没有重复；每个条目的 `id` 等于它的插件导出的 `name`；`resolveProfile` 在没有补丁时原样返回全部条目。当前默认组合为 15 个 Host 插件与 15 个桌面插件（`apps/host/src/host.test.ts` 另覆盖真实 Host 全清单冷启零报错装配）。
+- Host 清单有针对性测试：`id` 没有重复；每个条目的 `id` 等于它的插件导出的 `name`；`resolveProfile` 在没有补丁时原样返回全部条目。当前默认组合为 21 个 Host 插件与 21 个桌面插件（`apps/host/src/host.test.ts` 另覆盖真实 Host 全清单冷启零报错装配）。
 - 桌面清单没有测试文件：它导入的桌面插件带 `.tsx`，Node 加载不了（[测试](../../docs/testing.md)）。`id` 没有重复、`id` 等于插件导出的 `name` 由 `defineProfile()` 在清单加载时检查，两份清单都一样；桌面清单靠类型检查和启动应用确认。
 - 类型检查能发现写错的 `config` 字段。
 - 启动应用，确认装配成功；调换清单里任意两项再启动一次，结果相同。

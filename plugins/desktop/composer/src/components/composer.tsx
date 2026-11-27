@@ -20,14 +20,17 @@ import {
 } from "../mention.ts";
 import { canEnqueue, contentReady, runningTurn, sendState } from "../send-state.ts";
 import { DEFAULT_LARGE_PASTE_CHARS, DEFAULT_LARGE_PASTE_LINES, shouldSendOnKeyDown } from "../settings.ts";
+import type { ComposerQuote } from "../types.ts";
 import { placeKey } from "../view-store.ts";
 import { AttachmentsBar } from "./attachments-bar.tsx";
 import { type MentionCandidate, MentionPopover } from "./mention-popover.tsx";
 import { QueueBar } from "./queue-bar.tsx";
+import { QuotesBar } from "./quotes-bar.tsx";
 import { SendButton } from "./send-button.tsx";
 
 const EMPTY_QUEUE: readonly never[] = [];
 const EMPTY_ATTACHMENTS: readonly UserAttachment[] = [];
+const EMPTY_QUOTES: readonly ComposerQuote[] = [];
 
 /** Keeps its place in the tree between the new-session view and a session: only `target`, `layout` and `header` change. */
 export function Composer(props: ComposerProps) {
@@ -35,6 +38,7 @@ export function Composer(props: ComposerProps) {
   const key = placeKey(target);
   const place = props.useStore((state) => state.places[key]);
   const attachments = props.useStore((state) => state.attachmentsByPlace[key] ?? EMPTY_ATTACHMENTS);
+  const quotes = props.useStore((state) => state.quotesByPlace[key] ?? EMPTY_QUOTES);
   const thumbnails = props.useStore((state) => state.thumbnails);
   const focusRequests = props.useStore((state) => state.focusRequests);
   const queueMode = props.useStore((state) => state.queueMode);
@@ -72,6 +76,7 @@ export function Composer(props: ComposerProps) {
     modelsStatus,
     selection,
     attachmentsCount: attachments.length,
+    quotesCount: quotes.length,
     hasImageAttachments,
   };
   const state = sendState(input);
@@ -342,6 +347,12 @@ export function Composer(props: ComposerProps) {
             "focus-within:border-foreground/25 has-[[data-slot=input-group-control]:focus-visible]:border-foreground/25 has-[[data-slot=input-group-control]:focus-visible]:ring-0",
           )}
         >
+          <QuotesBar
+            quotes={quotes}
+            t={t}
+            onRemove={(quoteId) => props.onRemoveQuote(target, quoteId)}
+            onClearAll={() => props.onClearQuotes(target)}
+          />
           <AttachmentsBar
             attachments={attachments}
             thumbnails={thumbnails}

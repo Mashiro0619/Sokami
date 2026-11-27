@@ -1,4 +1,5 @@
 // Permissions & Guardian settings page registered into `settings.page` (`key: "permissions"`).
+// Built on official shadcn `Select`, `Input`, `Switch`, `Checkbox`, `Button`, `Badge`, `AlertDialog`, and `SettingGroup`/`SettingRow`.
 
 import type { ModelId, PermissionRuleId, ProjectId } from "@sokami/contracts";
 import type { ConnectionState } from "@sokami/desktop-connection";
@@ -26,11 +27,17 @@ import {
 } from "@sokami/ui-desktop/components/alert-dialog";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
+import { Checkbox } from "@sokami/ui-desktop/components/checkbox";
+import { Input } from "@sokami/ui-desktop/components/input";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@sokami/ui-desktop/components/input-group";
+import { Label } from "@sokami/ui-desktop/components/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@sokami/ui-desktop/components/select";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { Switch } from "@sokami/ui-desktop/components/switch";
+import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { SettingGroup, SettingRow } from "@sokami/ui-desktop/composed/setting-row";
 import { Trash2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import type { PermissionsStore } from "../store.ts";
 
 export interface PermissionsSettingsInjected {
@@ -66,6 +73,7 @@ export type PermissionsSettingsProps = SlotComponentProps<
 >;
 
 const MODES: readonly PermissionMode[] = ["plan", "ask", "workspace_auto", "auto_review", "full_access"];
+const DEFAULT_MODEL_SENTINEL = "__default__";
 
 function extractErrorCode(err: unknown): string | undefined {
   if (typeof err !== "object" || err === null) return undefined;
@@ -122,6 +130,7 @@ export function PermissionsSettingsPage({
   const [ruleError, setRuleError] = useState<string | null>(null);
   const [confirmMode, setConfirmMode] = useState<"auto_review" | "full_access" | null>(null);
   const [confirmChecked, setConfirmChecked] = useState(false);
+  const confirmCheckboxId = useId();
 
   const timeoutSec = typeof guardianTimeoutMs === "number" ? Math.round(guardianTimeoutMs / 1000) : 90;
   const [timeoutDraft, setTimeoutDraft] = useState(String(timeoutSec));
@@ -131,6 +140,27 @@ export function PermissionsSettingsPage({
 
   const effectiveProjectId =
     ruleScope === "project" ? (ruleProjectId !== "" ? ruleProjectId : (projects[0]?.id ?? null)) : null;
+
+  const modeItems = MODES.map((m) => ({ value: m, label: t(`permissions.mode.${m}`) }));
+  const guardianModelValue =
+    typeof guardianModel === "string" && guardianModel !== "" ? guardianModel : DEFAULT_MODEL_SENTINEL;
+  const guardianModelItems = [
+    { value: DEFAULT_MODEL_SENTINEL, label: t("permissions.settings.guardianModelDefault") },
+    ...models.map((m) => ({ value: m.id, label: m.name })),
+  ];
+  const decisionItems: { value: PermissionRuleDecision; label: string }[] = [
+    { value: "allow", label: t("permissions.settings.ruleDecision.allow") },
+    { value: "deny", label: t("permissions.settings.ruleDecision.deny") },
+  ];
+  const scopeItems: { value: PermissionRuleScope; label: string }[] = [
+    { value: "global", label: t("permissions.settings.ruleScope.global") },
+    ...(projects.length > 0 ? [{ value: "project" as const, label: t("permissions.settings.ruleScope.project") }] : []),
+  ];
+  const projectItems = projects.map((p) => ({ value: p.id, label: p.name }));
+  const patternKindItems: { value: "command" | "path"; label: string }[] = [
+    { value: "command", label: t("permissions.settings.rulePatternKind.command") },
+    { value: "path", label: t("permissions.settings.rulePatternKind.path") },
+  ];
 
   const commitTimeout = (): void => {
     const parsed = Number(timeoutDraft.trim());
@@ -213,21 +243,28 @@ export function PermissionsSettingsPage({
       <SettingGroup title={t("permissions.settings.title")}>
         <SettingRow
           title={t("permissions.settings.defaultMode")}
-          description={t("permissions.settings.defaultModeHint")}
+          description={t(`permissions.mode.${defaultMode}.desc`)}
         >
-          <select
-            aria-label={t("permissions.settings.defaultMode")}
+          <Select
+            items={modeItems}
             disabled={!connected}
             value={defaultMode}
-            onChange={(e) => handleDefaultModeChange(e.target.value as PermissionMode)}
-            className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+            onValueChange={(value) => {
+              const mode = MODES.find((m) => m === value);
+              if (mode !== undefined) handleDefaultModeChange(mode);
+            }}
           >
-            {MODES.map((m) => (
-              <option key={m} value={m}>
-                {t(`permissions.mode.${m}`)}
-              </option>
-            ))}
-          </select>
+            <SelectTrigger aria-label={t("permissions.settings.defaultMode")} className="min-w-44">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent aria-label={t("permissions.settings.defaultMode")}>
+              {modeItems.map((entry) => (
+                <SelectItem key={entry.value} value={entry.value}>
+                  {entry.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </SettingRow>
 
         <SettingRow
@@ -246,154 +283,203 @@ export function PermissionsSettingsPage({
       </SettingGroup>
 
       <SettingGroup title={t("permissions.settings.guardianSection")}>
-        <SettingRow title={t("permissions.settings.guardianModel")}>
-          <select
-            aria-label={t("permissions.settings.guardianModel")}
+        <SettingRow
+          title={t("permissions.settings.guardianModel")}
+          description={t("permissions.settings.guardianModelHint")}
+        >
+          <Select
+            items={guardianModelItems}
             disabled={!connected}
-            value={typeof guardianModel === "string" ? guardianModel : ""}
-            onChange={(e) =>
-              void onSetGuardianModel(e.target.value === "" ? null : (e.target.value as ModelId)).catch(() =>
+            value={guardianModelValue}
+            onValueChange={(value) => {
+              if (value === null) return;
+              void onSetGuardianModel(value === DEFAULT_MODEL_SENTINEL ? null : (value as ModelId)).catch(() =>
                 toast(t("permissions.settings.saveFailed")),
-              )
-            }
-            className="h-8 max-w-56 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+              );
+            }}
           >
-            <option value="">{t("permissions.settings.guardianModelDefault")}</option>
-            {models.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.name}
-              </option>
-            ))}
-          </select>
+            <SelectTrigger aria-label={t("permissions.settings.guardianModel")} className="min-w-48 max-w-60">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent aria-label={t("permissions.settings.guardianModel")}>
+              {guardianModelItems.map((entry) => (
+                <SelectItem key={entry.value} value={entry.value}>
+                  {entry.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </SettingRow>
 
-        <SettingRow title={t("permissions.settings.guardianTimeout")}>
-          <input
-            type="text"
-            inputMode="numeric"
-            aria-label={t("permissions.settings.guardianTimeout")}
-            disabled={!connected}
-            value={timeoutDraft}
-            onChange={(e) => setTimeoutDraft(e.target.value.replace(/[^\d]/g, ""))}
-            onBlur={commitTimeout}
-            onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-              if (e.key === "Enter") {
-                e.preventDefault();
-                commitTimeout();
-              }
-            }}
-            className="h-8 w-24 rounded-md border border-input bg-background px-2 text-xs tabular-nums text-foreground"
-          />
+        <SettingRow
+          title={t("permissions.settings.guardianTimeout")}
+          description={t("permissions.settings.guardianTimeoutHint")}
+        >
+          <InputGroup className="w-28">
+            <InputGroupInput
+              type="text"
+              inputMode="numeric"
+              aria-label={t("permissions.settings.guardianTimeout")}
+              disabled={!connected}
+              value={timeoutDraft}
+              onChange={(e) => setTimeoutDraft(e.target.value.replace(/[^\d]/g, ""))}
+              onBlur={commitTimeout}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  commitTimeout();
+                }
+              }}
+              className="tabular-nums"
+            />
+            <InputGroupAddon align="inline-end">{t("permissions.settings.secondsUnit")}</InputGroupAddon>
+          </InputGroup>
         </SettingRow>
       </SettingGroup>
 
       <SettingGroup title={t("permissions.settings.rulesSection")}>
-        <div className="flex flex-col gap-3 px-4 py-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              aria-label={t("permissions.settings.ruleDecisionLabel")}
-              disabled={!connected}
-              value={decision}
-              onChange={(e) => setDecision(e.target.value as PermissionRuleDecision)}
-              className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
-            >
-              <option value="allow">{t("permissions.settings.ruleDecision.allow")}</option>
-              <option value="deny">{t("permissions.settings.ruleDecision.deny")}</option>
-            </select>
-            <select
-              aria-label={t("permissions.settings.ruleScopeLabel")}
-              disabled={!connected}
-              value={ruleScope}
-              onChange={(e) => setRuleScope(e.target.value as PermissionRuleScope)}
-              className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
-            >
-              <option value="global">{t("permissions.settings.ruleScope.global")}</option>
-              {projects.length > 0 && <option value="project">{t("permissions.settings.ruleScope.project")}</option>}
-            </select>
-            {ruleScope === "project" && projects.length > 0 && (
-              <select
-                aria-label={t("permissions.settings.ruleProjectLabel")}
+        <div className="flex flex-col gap-3 px-4 py-3.5">
+          <div className="flex flex-col gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Select
+                items={decisionItems}
                 disabled={!connected}
-                value={effectiveProjectId ?? ""}
-                onChange={(e) => setRuleProjectId(e.target.value as ProjectId)}
-                className="h-8 max-w-40 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+                value={decision}
+                onValueChange={(value) => {
+                  if (value === "allow" || value === "deny") setDecision(value);
+                }}
               >
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-            )}
-            <select
-              aria-label={t("permissions.settings.rulePatternKindLabel")}
-              disabled={!connected}
-              value={patternKind}
-              onChange={(e) => setPatternKind(e.target.value as "command" | "path")}
-              className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
-            >
-              <option value="command">{t("permissions.settings.rulePatternKind.command")}</option>
-              <option value="path">{t("permissions.settings.rulePatternKind.path")}</option>
-            </select>
-            <input
-              type="text"
-              aria-label={
-                patternKind === "command"
-                  ? t("permissions.settings.addRulePlaceholder")
-                  : t("permissions.settings.addPathPlaceholder")
-              }
-              disabled={!connected}
-              value={ruleInput}
-              onChange={(e) => setRuleInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (!e.nativeEvent.isComposing && e.keyCode !== 229 && e.key === "Enter") {
-                  e.preventDefault();
-                  handleAdd();
+                <SelectTrigger aria-label={t("permissions.settings.ruleDecisionLabel")}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent aria-label={t("permissions.settings.ruleDecisionLabel")}>
+                  {decisionItems.map((entry) => (
+                    <SelectItem key={entry.value} value={entry.value}>
+                      {entry.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+
+              <Select
+                items={scopeItems}
+                disabled={!connected}
+                value={ruleScope}
+                onValueChange={(value) => {
+                  if (value === "global" || value === "project") setRuleScope(value);
+                }}
+              >
+                <SelectTrigger aria-label={t("permissions.settings.ruleScopeLabel")}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent aria-label={t("permissions.settings.ruleScopeLabel")}>
+                  {scopeItems.map((entry) => (
+                    <SelectItem key={entry.value} value={entry.value}>
+                      {entry.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+
+              {ruleScope === "project" && projects.length > 0 && effectiveProjectId !== null && (
+                <Select
+                  items={projectItems}
+                  disabled={!connected}
+                  value={effectiveProjectId}
+                  onValueChange={(value) => {
+                    if (value !== null) setRuleProjectId(value as ProjectId);
+                  }}
+                >
+                  <SelectTrigger aria-label={t("permissions.settings.ruleProjectLabel")} className="max-w-44">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent aria-label={t("permissions.settings.ruleProjectLabel")}>
+                    {projectItems.map((entry) => (
+                      <SelectItem key={entry.value} value={entry.value}>
+                        {entry.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
+
+              <Select
+                items={patternKindItems}
+                disabled={!connected}
+                value={patternKind}
+                onValueChange={(value) => {
+                  if (value === "command" || value === "path") setPatternKind(value);
+                }}
+              >
+                <SelectTrigger aria-label={t("permissions.settings.rulePatternKindLabel")}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent aria-label={t("permissions.settings.rulePatternKindLabel")}>
+                  {patternKindItems.map((entry) => (
+                    <SelectItem key={entry.value} value={entry.value}>
+                      {entry.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <Input
+                type="text"
+                aria-label={
+                  patternKind === "command"
+                    ? t("permissions.settings.addRulePlaceholder")
+                    : t("permissions.settings.addPathPlaceholder")
                 }
-              }}
-              placeholder={
-                patternKind === "command"
-                  ? t("permissions.settings.addRulePlaceholder")
-                  : t("permissions.settings.addPathPlaceholder")
-              }
-              className="h-8 min-w-44 flex-1 rounded-md border border-input bg-background px-2.5 text-xs text-foreground placeholder:text-muted-foreground"
-            />
-            <Button
-              type="button"
-              size="xs"
-              disabled={
-                !connected || ruleInput.trim() === "" || (ruleScope === "project" && effectiveProjectId === null)
-              }
-              onClick={handleAdd}
-            >
-              {t("permissions.settings.addRuleButton")}
-            </Button>
+                disabled={!connected}
+                value={ruleInput}
+                onChange={(e) => setRuleInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (!e.nativeEvent.isComposing && e.keyCode !== 229 && e.key === "Enter") {
+                    e.preventDefault();
+                    handleAdd();
+                  }
+                }}
+                placeholder={
+                  patternKind === "command"
+                    ? t("permissions.settings.addRulePlaceholder")
+                    : t("permissions.settings.addPathPlaceholder")
+                }
+                className="min-w-0 flex-1 font-mono text-code"
+              />
+
+              <Button
+                type="button"
+                size="default"
+                disabled={
+                  !connected || ruleInput.trim() === "" || (ruleScope === "project" && effectiveProjectId === null)
+                }
+                onClick={handleAdd}
+              >
+                {t("permissions.settings.addRuleButton")}
+              </Button>
+            </div>
           </div>
-          {ruleError !== null && (
-            <p role="alert" className="text-xs text-destructive">
-              {ruleError}
-            </p>
-          )}
+
+          {ruleError !== null && <RowError className="mt-0">{ruleError}</RowError>}
 
           {rules.length === 0 ? (
             <p className="text-xs text-muted-foreground">{t("permissions.settings.rulesEmpty")}</p>
           ) : (
-            <div className="flex flex-col divide-y divide-border rounded-md border border-border">
+            <div className="flex flex-col divide-y divide-border rounded-lg border border-border">
               {rules.map((rule) => {
                 const projLabel =
                   rule.scope === "project" && rule.projectId !== null
                     ? (projectNameById.get(rule.projectId) ?? rule.projectId)
                     : null;
                 return (
-                  <div key={rule.id} className="flex items-center gap-2 px-2.5 py-2 text-xs">
-                    <Badge
-                      variant={rule.decision === "allow" ? "secondary" : "destructive"}
-                      className="h-5 px-1.5 text-[11px]"
-                    >
+                  <div key={rule.id} className="flex items-center gap-2 px-3 py-2 text-xs">
+                    <Badge variant={rule.decision === "allow" ? "secondary" : "destructive"}>
                       {t(`permissions.settings.ruleDecision.${rule.decision}`)}
                     </Badge>
-                    <Badge variant="outline" className="h-5 px-1.5 text-[11px]">
+                    <Badge variant="outline">
                       {projLabel !== null
                         ? `${t("permissions.settings.ruleScope.project")}: ${projLabel}`
                         : t(`permissions.settings.ruleScope.${rule.scope}`)}
@@ -442,15 +528,19 @@ export function PermissionsSettingsPage({
                 : t("permissions.risk.body.auto_review")}
             </AlertDialogDescription>
           </AlertDialogHeader>
-          <label className="flex cursor-pointer items-center gap-2 rounded-md border border-border bg-muted/40 px-2.5 py-2 text-xs text-foreground">
-            <input
-              type="checkbox"
+          <div className="flex items-center gap-2.5 rounded-lg border border-border bg-muted px-3 py-2.5">
+            <Checkbox
+              id={confirmCheckboxId}
               checked={confirmChecked}
-              onChange={(e) => setConfirmChecked(e.target.checked)}
-              className="size-3.5 accent-primary"
+              onCheckedChange={(val) => setConfirmChecked(val === true)}
             />
-            <span>{t("permissions.risk.checkbox")}</span>
-          </label>
+            <Label
+              htmlFor={confirmCheckboxId}
+              className="cursor-pointer text-xs font-normal leading-snug text-foreground"
+            >
+              {t("permissions.risk.checkbox")}
+            </Label>
+          </div>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("permissions.risk.cancel")}</AlertDialogCancel>
             <AlertDialogAction disabled={!confirmChecked} onClick={confirmDefaultMode}>

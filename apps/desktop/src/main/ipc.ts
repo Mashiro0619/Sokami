@@ -4,11 +4,14 @@ import type { BrowserWindow, Dialog, IpcMain, IpcMainInvokeEvent, NativeTheme, S
 import { z } from "zod";
 import {
   type ChangeHomeOptions,
+  type ExternalIde,
   HOST_PORT_CHANNEL,
   type HomeTargetInspection,
   type HostStatus,
   type IpcInvoke,
   type NativePaths,
+  type OpenInIdeRequest,
+  type SystemFont,
   type Theme,
 } from "../shared/ipc.ts";
 import { isFullAbsolutePath } from "./data-root.ts";
@@ -63,6 +66,22 @@ export const ipcSchemas = {
   "sokami:window:set-title-bar-overlay": z.tuple([z.strictObject({ color, symbolColor: color })]),
   "sokami:theme:system": none,
   "sokami:theme:remember": z.tuple([theme]),
+  "sokami:fonts:list": none,
+  "sokami:ide:detect": z.union([z.tuple([]), z.tuple([z.strictObject({ refresh: z.boolean().exactOptional() })])]),
+  "sokami:ide:open": z.tuple([
+    z.strictObject({
+      ideId: z.string().min(1).max(128),
+      path: absolutePath,
+      file: absolutePath.exactOptional(),
+      line: z.number().int().min(1).max(10_000_000).exactOptional(),
+      column: z.number().int().min(1).max(10_000_000).exactOptional(),
+      customCommand: z
+        .string()
+        .max(1024)
+        .refine((value) => !value.includes("\0"), "must not contain NUL")
+        .exactOptional(),
+    }),
+  ]),
   "sokami:dialog:pick-folder": z.tuple([z.strictObject({ title: z.string().min(1).max(200) })]),
   "sokami:dialog:pick-files": z.tuple([
     z.strictObject({ title: z.string().min(1).max(200), multiple: z.boolean().exactOptional() }),
@@ -146,6 +165,13 @@ export interface IpcOptions {
   };
   /** Stores the resolved theme in window-state.json; throws when the file cannot be written. */
   rememberTheme(resolved: Theme): void;
+  /** Enumerates font families installed on the OS. */
+  listFonts(): readonly SystemFont[] | Promise<readonly SystemFont[]>;
+  /** Detects installed external IDEs and opens directories or files in them. */
+  ide: {
+    detect(options?: { readonly refresh?: boolean }): readonly ExternalIde[] | Promise<readonly ExternalIde[]>;
+    open(request: OpenInIdeRequest): Promise<void>;
+  };
   paths: NativePaths;
   storage: {
     inspectTarget(target: string): HomeTargetInspection;
@@ -237,6 +263,12 @@ export function registerIpc(options: IpcOptions): void {
   handle("sokami:theme:system", () => (nativeTheme.shouldUseDarkColors ? "dark" : "light"));
   handle("sokami:theme:remember", (_event, resolved) => {
     options.rememberTheme(resolved);
+    return undefined;
+  });
+  handle("sokami:fonts:list", () => options.listFonts());
+  handle("sokami:ide:detect", (_event, detectOptions) => options.ide.detect(detectOptions));
+  handle("sokami:ide:open", async (_event, request) => {
+    await options.ide.open(request);
     return undefined;
   });
 

@@ -38,7 +38,7 @@ v0.1.0 排在最前面的理由见[第一个版本先做对话闭环](../../.age
 | 阶段 1 | 工具、Agent 循环、Steer 与队列 | 已落地，现行契约见 [`tools`](../../plugins/host/tools/README.md)、[`tool-files`](../../plugins/host/tool-files/README.md)、[`tool-shell`](../../plugins/host/tool-shell/README.md)、[`sessions`](../../plugins/host/sessions/README.md) 与 [架构地图](../architecture.md) |
 | 阶段 1 | 5 档模式、语法级命令解析与自动审查 | 已落地，现行契约见 [Host `permissions`](../../plugins/host/permissions/README.md) 与 [桌面 `permissions`](../../plugins/desktop/permissions/README.md) |
 | 阶段 1 | 项目规则、三层自定义提示词、透视器、压缩、附件与 `@` 引用 | 已落地，现行契约见 [`prompts`](../../plugins/host/prompts/README.md)、[`resources`](../../plugins/host/resources/README.md)、[`references`](../../plugins/host/references/README.md) 与 [桌面 `context`](../../plugins/desktop/context/README.md) |
-| 阶段 2 | DSH 双轨改动追踪、PR 批注 Diff、可反悔撤销、工作台与 LSP 闭环 | [工作台与改动审查](../../.agents/notes/proposed/feature/2026-11-16-workbench-and-change-review.md)（开工时按 DSH 双轨与完整工作台升级） |
+| 阶段 2 | DSH 双轨改动追踪、PR 批注 Diff、可反悔撤销、工作台与 LSP 闭环 | 已落地，决策与实测记录见[工作台、改动审查与代码诊断](../../.agents/notes/implemented/feature/2026-11-16-workbench-and-change-review.md)，现行契约见[架构地图](../architecture.md) |
 | 阶段 3 | Skills 与 `/` 菜单、现代 MCP 与 `web_fetch`、Hooks | [Skills](../../.agents/notes/proposed/feature/2026-11-16-skills.md)、[MCP](../../.agents/notes/proposed/feature/2026-11-16-mcp.md)（开工时按蓝图升级并补 Hooks 设计） |
 | 阶段 3 | 异步多 Agent 与 Worktree、透明 Markdown 记忆与全量 FTS5 搜索 | [子 Agent](../../.agents/notes/proposed/feature/2026-11-16-subagents.md)、[记忆与搜索](../../.agents/notes/proposed/feature/2026-11-16-memory-and-search.md)（开工时按异步协作与透明记忆升级） |
 | 阶段 4 | 安装包、更新、托盘与外部插件 | [分发与外部插件](../../.agents/notes/proposed/feature/2026-11-16-distribution-and-external-plugins.md)（开工时按蓝图升级） |

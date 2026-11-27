@@ -7,7 +7,7 @@ export const zhCN = {
   "settings.command.open": "打开设置",
   "settings.command.close": "关闭设置",
   "settings.view.label": "设置",
-  "settings.view.search": "搜索",
+  "settings.view.search": "搜索设置…",
   "settings.view.clearSearch": "清除搜索",
   "settings.view.noMatch": "无匹配项",
   "settings.view.commandHint": "{title}（{key}）",

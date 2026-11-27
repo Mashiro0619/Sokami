@@ -1,0 +1,46 @@
+{
+  "name": "@sokami/desktop-files",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@codemirror/commands": "6.11.2",
+    "@codemirror/lang-css": "6.3.1",
+    "@codemirror/lang-html": "6.4.12",
+    "@codemirror/lang-javascript": "6.2.5",
+    "@codemirror/lang-json": "6.0.2",
+    "@codemirror/lang-markdown": "6.5.2",
+    "@codemirror/lang-python": "6.2.1",
+    "@codemirror/lang-rust": "6.0.2",
+    "@codemirror/language": "6.13.1",
+    "@codemirror/lint": "6.9.8",
+    "@codemirror/search": "6.7.3",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.44.0",
+    "@deepseek-ai/cordis": "4.1.0",
+    "@lezer/highlight": "1.2.5",
+    "@sokami/contracts": "workspace:*",
+    "@sokami/rpc": "workspace:*",
+    "@sokami/store": "workspace:*",
+    "@sokami/ui-desktop": "workspace:*",
+    "lucide-react": "1.73.0",
+    "react": "19.3.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@sokami/desktop-commands": "workspace:*",
+    "@sokami/desktop-composer": "workspace:*",
+    "@sokami/desktop-connection": "workspace:*",
+    "@sokami/desktop-i18n": "workspace:*",
+    "@sokami/desktop-native": "workspace:*",
+    "@sokami/desktop-panel": "workspace:*",
+    "@sokami/desktop-projects": "workspace:*",
+    "@sokami/desktop-sessions": "workspace:*",
+    "@sokami/desktop-shell": "workspace:*",
+    "@sokami/host-workspace": "workspace:*",
+    "@types/react": "19.3.0"
+  }
+}

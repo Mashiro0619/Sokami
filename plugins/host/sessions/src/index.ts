@@ -4,7 +4,7 @@
 
 import { release, version } from "node:os";
 import type { Context } from "@deepseek-ai/cordis";
-import { isId, type ModelId, type ProjectId, type SessionId } from "@sokami/contracts";
+import { isId, type ModelId, type ProjectId, type SessionId, type TurnId } from "@sokami/contracts";
 // Type only: they bring in the declarations of injected and optional Host services.
 import type {} from "@sokami/host-models";
 import type {} from "@sokami/host-platform";
@@ -21,7 +21,7 @@ import { initial } from "./migrations/0001-initial.ts";
 import { sessionProtocol } from "./migrations/0002-session-protocol.ts";
 import { queuedMessages } from "./migrations/0003-queued-messages.ts";
 import { draftAttachments } from "./migrations/0004-draft-attachments.ts";
-import { SessionSettingsKey } from "./protocol.ts";
+import { SessionSettingsKey, type TurnStatus } from "./protocol.ts";
 import { recoverTurns } from "./recover-turns.ts";
 import { registerRpc } from "./rpc.ts";
 import { createTurnRunner } from "./run-turn.ts";
@@ -40,6 +40,24 @@ declare module "@deepseek-ai/cordis" {
     "sessions/created"(sessionId: SessionId): void;
     /** Emitted after a session's rows have been removed so downstream plugins clean up jobs/resources. */
     "sessions/deleted"(sessionId: SessionId): void;
+    /** Emitted synchronously when a turn starts so change tracking can prepare its workspace baseline. */
+    "sessions/turnStarted"(info: {
+      sessionId: SessionId;
+      turnId: TurnId;
+      cwd: string;
+      projectId: ProjectId | null;
+    }): void;
+    /**
+     * Awaited before `turn/completed` is broadcast and before queued turns auto-start so change tracking
+     * and end-of-turn checks settle atomically against the finished workspace state.
+     */
+    "sessions/turnFinishing"(info: {
+      sessionId: SessionId;
+      turnId: TurnId;
+      cwd: string;
+      projectId: ProjectId | null;
+      status: Exclude<TurnStatus, "running">;
+    }): Promise<void> | void;
     /** Emitted after a tool batch modifies files or runs a shell command inside a project so indexes invalidate. */
     "sessions/workspaceMutated"(projectId: ProjectId): void;
   }
@@ -198,6 +216,16 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     }),
     getPermissionMode: (sessionId) => permissionModeReader?.(sessionId),
     isCompacting: (sessionId) => sessionsRef?.isCompacting(sessionId) ?? false,
+    onTurnStarted: (info) => {
+      ctx.emit("sessions/turnStarted", info);
+    },
+    onTurnFinishing: async (info) => {
+      try {
+        await ctx.parallel("sessions/turnFinishing", info);
+      } catch (error: unknown) {
+        logger.error("event listeners failed", { event: "sessions/turnFinishing", error });
+      }
+    },
     onWorkspaceMutated: (projectId) => {
       ctx.emit("sessions/workspaceMutated", projectId);
     },

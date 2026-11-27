@@ -1152,6 +1152,76 @@ test("session/updated notifies listSource when only protocol changes", async () 
   assert.equal(h.model.get(s.id)?.protocol, "google-generative-ai");
 });
 
+test("session/subscribe loads markers and session/markersUpdated replaces or clears them live", async () => {
+  const firstTurn = exchange("hello", "world");
+  const initialMarker = {
+    kind: "permissionMode" as const,
+    seq: 7,
+    createdAt: 2000,
+    turnId: firstTurn.turn.id,
+    afterItemId: null,
+    previousMode: "ask",
+    mode: "workspace_auto",
+  };
+  const h = await opened({ seq: 7, turns: [firstTurn], markers: [initialMarker] });
+  assert.deepEqual(h.model.currentSource.getSnapshot().view?.markers, [initialMarker]);
+
+  const modelMarker = {
+    kind: "model" as const,
+    seq: 8,
+    createdAt: 2100,
+    turnId: firstTurn.turn.id,
+    afterItemId: null,
+    modelId: MODEL_ID,
+    modelName: "Claude Opus",
+    protocol: null,
+    reasoning: "high" as const,
+    previousModelId: MODEL_ID,
+    previousModelName: "Claude Opus",
+    previousProtocol: null,
+    previousReasoning: "medium" as const,
+  };
+  h.model.applyMarkersUpdated({ sessionId: h.sessionId, seq: 8, markers: [initialMarker, modelMarker] });
+  assert.deepEqual(h.model.currentSource.getSnapshot().view?.markers, [initialMarker, modelMarker]);
+  assert.equal(h.model.currentSource.getSnapshot().view?.seq, 8);
+
+  // Reverting to net no-op clears `markers` cleanly.
+  h.model.applyMarkersUpdated({ sessionId: h.sessionId, seq: 9, markers: [] });
+  assert.equal(h.model.currentSource.getSnapshot().view?.markers, undefined);
+  assert.equal(h.model.currentSource.getSnapshot().view?.seq, 9);
+
+  // Completing a running turn normalizes any trailing mid-turn marker on its last item to `afterItemId: null`.
+  const runningTurn = turn({ status: "running" });
+  const { completedAt: _drop, ...liveRunningTurn } = runningTurn;
+  const userMsg = userItem("go");
+  const asstMsg = assistantItem();
+  h.model.applyTurnStarted({ sessionId: h.sessionId, seq: 10, turn: liveRunningTurn });
+  h.model.applyItemStarted({ sessionId: h.sessionId, seq: 11, turnId: liveRunningTurn.id, item: userMsg });
+  h.model.applyItemStarted({ sessionId: h.sessionId, seq: 12, turnId: liveRunningTurn.id, item: asstMsg });
+  h.model.applyMarkersUpdated({
+    sessionId: h.sessionId,
+    seq: 13,
+    markers: [
+      {
+        kind: "permissionMode",
+        seq: 13,
+        createdAt: 2200,
+        turnId: liveRunningTurn.id,
+        afterItemId: asstMsg.id,
+        previousMode: "ask",
+        mode: "workspace_auto",
+      },
+    ],
+  });
+  assert.equal(h.model.currentSource.getSnapshot().view?.markers?.[0]?.afterItemId, asstMsg.id);
+  h.model.applyTurnCompleted({
+    sessionId: h.sessionId,
+    seq: 14,
+    turn: { ...liveRunningTurn, status: "completed", completedAt: 2300 },
+  });
+  assert.equal(h.model.currentSource.getSnapshot().view?.markers?.[0]?.afterItemId, null);
+});
+
 // Keeps the helper types honest: a turn id is not an item id.
 const _turnId: TurnId = newId("trn");
 const _itemId: ItemId = newId("itm");

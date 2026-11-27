@@ -2,7 +2,7 @@
 // unified diffs, streaming shell output, live background job status sync/kill controls, and offloaded output loading.
 
 import type { Context } from "@deepseek-ai/cordis";
-// Type only: brings in `conversation.item`, `resource/readText`, `shell/*` declarations.
+// Type only: brings in `conversation.item`, `resource/readText`, `shell/*`.
 import type {} from "@sokami/desktop-conversation";
 import type {} from "@sokami/host-resources/protocol";
 import type { BackgroundJobInfo } from "@sokami/host-tool-shell/protocol";
@@ -25,13 +25,28 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   i18n.register("zh-CN", zhCN);
 
   const jobsStore = createStore<Readonly<Record<string, BackgroundJobInfo>>>({});
+  let jobEventSeq = 0;
+  let latestSyncId = 0;
+  const liveOverrides = new Map<string, { seq: number; job: BackgroundJobInfo }>();
+  let disposed = false;
+  ctx.effect(() => () => {
+    disposed = true;
+  });
 
   const syncJobs = async (): Promise<void> => {
+    const syncId = ++latestSyncId;
+    const startedAtSeq = jobEventSeq;
     try {
       const res = await host.request("shell/listJobs", {});
+      if (disposed || syncId !== latestSyncId) return;
       const map: Record<string, BackgroundJobInfo> = {};
       for (const job of res.jobs) {
         map[job.id] = job;
+      }
+      // Keep any live `shell/jobUpdated` push that arrived while `shell/listJobs` was in-flight.
+      for (const [id, entry] of liveOverrides) {
+        if (entry.seq > startedAtSeq) map[id] = entry.job;
+        else liveOverrides.delete(id);
       }
       jobsStore.set(map);
     } catch {
@@ -39,8 +54,13 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     }
   };
 
+  if (host.connection.getSnapshot().state === "connected") {
+    void syncJobs();
+  }
   host.onConnected(() => void syncJobs());
   host.onNotification("shell/jobUpdated", ({ job }) => {
+    jobEventSeq += 1;
+    liveOverrides.set(job.id, { seq: jobEventSeq, job });
     jobsStore.update((prev) => ({ ...prev, [job.id]: job }));
   });
 

@@ -211,7 +211,7 @@ export class PermissionService extends Service {
     return effective;
   }
 
-  setMode(mode: PermissionMode, sessionId?: SessionId): PermissionMode {
+  setMode(mode: PermissionMode, sessionId?: SessionId, options?: { reason?: string }): PermissionMode {
     if (sessionId === undefined) {
       this.deps.settings.set(PermissionSettingsKey.defaultMode, mode);
       this.deps.rpc.notify("permission/modeChanged", { sessionId: null, mode });
@@ -231,7 +231,11 @@ export class PermissionService extends Service {
     this.deps.store.setSessionMode(sessionId, mode, this.now());
     this.deps.rpc.notify("permission/modeChanged", { sessionId, mode });
     if (previous !== mode) {
-      sessions?.recordPermissionModeChanged?.(sessionId, { previousMode: previous, mode });
+      sessions?.recordPermissionModeChanged?.(sessionId, {
+        previousMode: previous,
+        mode,
+        ...(options?.reason === undefined ? {} : { reason: options.reason }),
+      });
       sessions?.appendContextMessage(sessionId, {
         source: "permission-mode",
         text: `Permission mode switched from "${previous}" to "${mode}": ${MODE_LABELS_FOR_MODEL[mode]}.`,
@@ -454,7 +458,7 @@ export class PermissionService extends Service {
         clearContext: input.decision === "execute_clear_context",
         turnId: pending.turnId,
       });
-      this.setMode(nextMode, pending.sessionId);
+      this.setMode(nextMode, pending.sessionId, { reason: "plan_approved" });
     }
 
     this.pendingPlans.delete(input.planId);

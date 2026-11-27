@@ -6,6 +6,7 @@ import type { SlotComponentProps } from "@sokami/desktop-slots";
 import type { Source } from "@sokami/store";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@sokami/ui-desktop/components/popover";
+import { Separator } from "@sokami/ui-desktop/components/separator";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { Eye, Minimize2, RefreshCw } from "lucide-react";
@@ -31,12 +32,12 @@ export type ContextRingProps = SlotComponentProps<
 >;
 
 const BUCKET_META = [
-  { key: "systemPrompt", color: "bg-slate-500" },
-  { key: "rulesAndEnv", color: "bg-indigo-500" },
-  { key: "toolDefinitions", color: "bg-cyan-500" },
-  { key: "conversation", color: "bg-emerald-500" },
-  { key: "toolOutputs", color: "bg-amber-500" },
-  { key: "attachments", color: "bg-rose-500" },
+  { key: "systemPrompt", color: "bg-muted-foreground/70" },
+  { key: "rulesAndEnv", color: "bg-link" },
+  { key: "toolDefinitions", color: "bg-primary/65" },
+  { key: "conversation", color: "bg-success" },
+  { key: "toolOutputs", color: "bg-warning" },
+  { key: "attachments", color: "bg-destructive" },
 ] as const;
 
 function formatCompactTokens(n: number): string {
@@ -69,7 +70,7 @@ export function ContextRing({
   const circumference = 2 * Math.PI * radius;
   const dashOffset = circumference * (1 - Math.min(1, Math.max(0, ratio)));
   const strokeClass =
-    ratio >= 0.9 ? "stroke-destructive" : ratio >= 0.75 ? "stroke-amber-500" : "stroke-muted-foreground";
+    ratio >= 0.9 ? "stroke-destructive" : ratio >= 0.75 ? "stroke-warning" : "stroke-muted-foreground";
 
   return (
     <Popover
@@ -103,8 +104,8 @@ export function ContextRing({
                 className={cn("transition-[stroke-dashoffset] duration-300", strokeClass)}
               />
             </svg>
-            <span className="tabular-nums text-[11px]">{percent}%</span>
-            {usage?.promptOutdated && <span className="size-1.5 rounded-full bg-blue-500" />}
+            <span className="tabular-nums text-xs">{percent}%</span>
+            {usage?.promptOutdated && <span className="size-1.5 rounded-full bg-link" />}
           </Button>
         }
       />
@@ -112,13 +113,13 @@ export function ContextRing({
       <PopoverContent align="end" side="top" className="w-76 p-3 text-xs">
         <div className="flex items-center justify-between gap-2">
           <span className="font-medium text-foreground">{t("context.ring.title")}</span>
-          <span className="text-[11px] text-muted-foreground">
+          <span className="text-xs text-muted-foreground">
             {usage?.anchored ? t("context.ring.anchored") : t("context.ring.estimated")}
           </span>
         </div>
 
         <div className="mt-1 flex items-baseline justify-between tabular-nums">
-          <span className="text-sm font-semibold text-foreground">
+          <span className="text-sm font-bold text-foreground">
             {usage === undefined
               ? "—"
               : `${formatCompactTokens(usage.totalTokens)} / ${formatCompactTokens(usage.contextWindow)}`}
@@ -126,7 +127,7 @@ export function ContextRing({
           <span
             className={cn(
               "text-xs font-medium",
-              ratio >= 0.9 ? "text-destructive" : ratio >= 0.75 ? "text-amber-600" : "text-muted-foreground",
+              ratio >= 0.9 ? "text-destructive" : ratio >= 0.75 ? "text-warning" : "text-muted-foreground",
             )}
           >
             {percent}%
@@ -143,7 +144,7 @@ export function ContextRing({
               })}
             </div>
 
-            <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-[11px]">
+            <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
               {BUCKET_META.map((b) => {
                 const val = usage.buckets[b.key];
                 return (
@@ -158,7 +159,9 @@ export function ContextRing({
           </>
         )}
 
-        <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-border pt-2.5">
+        <Separator className="my-3" />
+
+        <div className="flex flex-wrap items-center gap-1.5">
           <Button
             type="button"
             size="xs"
@@ -168,7 +171,7 @@ export function ContextRing({
               onOpenInspector(sessionId);
             }}
           >
-            <Eye className="mr-1 size-3" />
+            <Eye className="size-3.5" />
             {t("context.ring.openInspector")}
           </Button>
           <Button
@@ -178,7 +181,7 @@ export function ContextRing({
             disabled={!connected || compacting}
             onClick={() => void onCompact(sessionId).catch(() => toast(t("context.ring.compactFailed")))}
           >
-            <Minimize2 className="mr-1 size-3" />
+            <Minimize2 className="size-3.5" />
             {compacting ? t("context.ring.compacting") : t("context.ring.compact")}
           </Button>
           {usage?.promptOutdated && (
@@ -188,9 +191,9 @@ export function ContextRing({
               variant="outline"
               disabled={!connected}
               onClick={() => void onRefreshPrompt(sessionId).catch(() => toast(t("context.ring.refreshFailed")))}
-              className="border-blue-500/40 text-blue-600 dark:text-blue-400"
+              className="border-link/40 text-link"
             >
-              <RefreshCw className="mr-1 size-3" />
+              <RefreshCw className="size-3.5" />
               {t("context.ring.refreshPrompt")}
             </Button>
           )}

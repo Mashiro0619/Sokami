@@ -261,9 +261,18 @@ export async function runSessionCompaction(
     }),
   );
 
+  let lastForkSeq = 0;
+  let lastTurnStartedSeq = 0;
+  for (const evt of events) {
+    if (evt.type === "session.forked") lastForkSeq = evt.seq;
+    else if (evt.type === "turn.started") lastTurnStartedSeq = evt.seq;
+  }
+  const afterFork = lastForkSeq > 0 && lastTurnStartedSeq < lastForkSeq;
+
   const pendingEntry: CompactionEntry = {
     id: itemId,
     afterTurnId,
+    ...(afterFork ? { afterFork: true as const } : {}),
     afterSeq: reqWrite.result.seq,
     firstKeptSeq,
     status: "running",
@@ -417,6 +426,7 @@ export async function runSessionCompaction(
   const finalEntry: CompactionEntry = {
     id: itemId,
     afterTurnId,
+    ...(afterFork ? { afterFork: true as const } : {}),
     afterSeq: doneWrite.result.seq,
     firstKeptSeq,
     status,

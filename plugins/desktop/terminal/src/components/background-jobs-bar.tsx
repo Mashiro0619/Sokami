@@ -1,0 +1,111 @@
+// Persistent running background shell tasks bar rendered flush above the Composer input card (`composer.notice`).
+
+import type { BackgroundJobId } from "@sokami/contracts";
+import { Badge } from "@sokami/ui-desktop/components/badge";
+import { Button } from "@sokami/ui-desktop/components/button";
+import { Card, CardContent } from "@sokami/ui-desktop/components/card";
+import { LoaderCircle, Square, Terminal } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import type { BackgroundJobsBarProps } from "../entries.ts";
+import { filterBarBackgroundJobs } from "../store.ts";
+
+/** Compact live strip showing every running background shell task for the active session/project, with 1-click inspect & stop. */
+export function BackgroundJobsBar({
+  target,
+  t,
+  useStore,
+  useConnection,
+  useScope,
+  formatDuration,
+  onInspectJob,
+  onKillJob,
+}: BackgroundJobsBarProps) {
+  const jobs = useStore((state) => state.jobs);
+  const scope = useScope();
+  const connected = useConnection((connection) => connection.state === "connected");
+  const [killingIds, setKillingIds] = useState<ReadonlySet<BackgroundJobId>>(() => new Set());
+  const [now, setNow] = useState(() => Date.now());
+
+  const runningJobs = useMemo(
+    () => filterBarBackgroundJobs(jobs, target, scope.projectPath),
+    [jobs, target, scope.projectPath],
+  );
+
+  const hasRunning = runningJobs.length > 0;
+  useEffect(() => {
+    if (!hasRunning) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [hasRunning]);
+
+  if (!hasRunning) return null;
+
+  const handleKill = async (jobId: BackgroundJobId): Promise<void> => {
+    if (!connected || killingIds.has(jobId)) return;
+    setKillingIds((prev) => new Set(prev).add(jobId));
+    try {
+      await onKillJob(jobId);
+    } finally {
+      setKillingIds((prev) => {
+        if (!prev.has(jobId)) return prev;
+        const next = new Set(prev);
+        next.delete(jobId);
+        return next;
+      });
+    }
+  };
+
+  return (
+    <Card size="sm" data-slot="background-jobs-bar" className="py-2">
+      <CardContent className="flex max-h-32 flex-col gap-1.5 overflow-y-auto px-2.5 text-xs">
+        {runningJobs.map((job) => {
+          const killing = killingIds.has(job.id);
+          const elapsedMs = Math.max(0, now - job.startedAt);
+          return (
+            <div key={job.id} data-bg-job-id={job.id} className="flex min-w-0 items-center gap-2">
+              <LoaderCircle className="size-3.5 shrink-0 animate-spin text-muted-foreground" aria-hidden="true" />
+              <Badge variant="secondary" className="shrink-0 font-normal">
+                {t("terminal.jobs.barBadge")}
+              </Badge>
+              <button
+                type="button"
+                className="min-w-0 flex-1 truncate text-left font-mono text-[11.5px] text-foreground/90 hover:underline"
+                title={job.command}
+                onClick={() => onInspectJob(job.id)}
+              >
+                {job.command}
+              </button>
+              <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
+                {formatDuration(elapsedMs)}
+              </span>
+              <div className="flex shrink-0 items-center gap-0.5">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  className="h-6 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+                  onClick={() => onInspectJob(job.id)}
+                >
+                  <Terminal className="size-3" />
+                  <span>{t("terminal.jobs.inspect")}</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  className="h-6 gap-1 px-1.5 text-[11px] text-destructive hover:text-destructive"
+                  disabled={!connected || killing}
+                  onClick={() => void handleKill(job.id)}
+                >
+                  <Square className="size-2.5 fill-current" />
+                  <span>{killing ? t("terminal.jobs.stopping") : t("terminal.jobs.stop")}</span>
+                </Button>
+              </div>
+            </div>
+          );
+        })}
+      </CardContent>
+    </Card>
+  );
+}

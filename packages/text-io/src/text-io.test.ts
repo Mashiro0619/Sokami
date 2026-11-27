@@ -1,0 +1,62 @@
+// Tests for @sokami/text-io: binary detection, BOM/EOL formatting, SHA-256, and atomic file writes.
+
+import assert from "node:assert/strict";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import {
+  atomicWriteBytes,
+  atomicWriteUtf8,
+  detectTextFormat,
+  encodeTextWithFormat,
+  isLikelyBinary,
+  sha256Hex,
+} from "./index.ts";
+
+test("isLikelyBinary detects NUL bytes within the sampled prefix and passes UTF-8 text", () => {
+  assert.equal(isLikelyBinary(Buffer.from("hello 世界\r\n", "utf8")), false);
+  assert.equal(isLikelyBinary(new Uint8Array([0x41, 0x00, 0x42])), true);
+  const trailingNul = new Uint8Array(9000);
+  trailingNul.fill(0x61);
+  trailingNul[8999] = 0x00;
+  assert.equal(isLikelyBinary(trailingNul), false);
+  assert.equal(isLikelyBinary(trailingNul, 9000), true);
+});
+
+test("detectTextFormat and encodeTextWithFormat preserve BOM, CRLF/LF, and detect mixed EOL", () => {
+  const crlfBom = detectTextFormat("\uFEFFa\r\nb\r\nc");
+  assert.deepEqual(crlfBom, { hasBom: true, eol: "\r\n", mixedEol: false, body: "a\r\nb\r\nc" });
+
+  const lfPlain = detectTextFormat("a\nb\n");
+  assert.deepEqual(lfPlain, { hasBom: false, eol: "\n", mixedEol: false, body: "a\nb\n" });
+
+  const mixed = detectTextFormat("a\r\nb\nc\r\n");
+  assert.equal(mixed.mixedEol, true);
+  assert.equal(mixed.eol, "\r\n");
+
+  assert.equal(encodeTextWithFormat("x\ny\n", { hasBom: true, eol: "\r\n" }), "\uFEFFx\r\ny\r\n");
+  assert.equal(encodeTextWithFormat("\uFEFFx\r\ny\r\n", { hasBom: false, eol: "\n" }), "x\ny\n");
+});
+
+test("sha256Hex hashes UTF-8 strings and raw bytes identically", () => {
+  const text = "sokami-你好";
+  assert.equal(sha256Hex(text), sha256Hex(Buffer.from(text, "utf8")));
+  assert.equal(sha256Hex(""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+});
+
+test("atomicWriteBytes and atomicWriteUtf8 create parent dirs, overwrite cleanly, and leave no temp files", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sokami-text-io-"));
+  try {
+    const target = join(dir, "nested", "sample.txt");
+    await atomicWriteUtf8(target, "\uFEFFline1\r\nline2\r\n");
+    assert.deepEqual(readFileSync(target), Buffer.from("\uFEFFline1\r\nline2\r\n", "utf8"));
+
+    const raw = new Uint8Array([0x00, 0x01, 0x02, 0xff]);
+    await atomicWriteBytes(target, raw);
+    assert.deepEqual(new Uint8Array(readFileSync(target)), raw);
+    assert.deepEqual(readdirSync(join(dir, "nested")), ["sample.txt"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

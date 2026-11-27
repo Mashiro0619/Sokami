@@ -1,0 +1,22 @@
+{
+  "name": "@sokami/host-git",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./protocol": "./src/protocol.ts"
+  },
+  "dependencies": {
+    "@deepseek-ai/cordis": "4.1.0",
+    "@sokami/contracts": "workspace:*",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@sokami/host-models": "workspace:*",
+    "@sokami/host-projects": "workspace:*",
+    "@sokami/host-rpc": "workspace:*",
+    "@sokami/host-settings": "workspace:*",
+    "@types/node": "24.12.2"
+  }
+}

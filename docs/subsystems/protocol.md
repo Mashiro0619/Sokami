@@ -85,6 +85,12 @@ declare module "@sokami/contracts" {
 | `project/` | `project.*` | [`projects`](../../plugins/host/projects/README.md) |
 | `modelProvider/`、`model/` | `model_provider.*`、`model.*` | [`models`](../../plugins/host/models/README.md) |
 | `session/`、`turn/`、`item/`、`draft/` | `session.*`、`turn.*` | [`sessions`](../../plugins/host/sessions/README.md) |
+| `changes/` | `changes.*` | [`changes`](../../plugins/host/changes/README.md) |
+| `workspace/` | `workspace.*` | [`workspace`](../../plugins/host/workspace/README.md) |
+| `terminal/` | `terminal.*` | [`terminals`](../../plugins/host/terminals/README.md) |
+| `git/` | `git.*` | [`git`](../../plugins/host/git/README.md) |
+| `lsp/` | `lsp.*` | [`lsp`](../../plugins/host/lsp/README.md) |
+| `diagnostics/` | `diagnostics.*` | [`diagnostics`](../../plugins/host/diagnostics/README.md) |
 | `platform/`、`host/`（只在平台连接上） | `platform.*` | [`platform`](../../plugins/host/platform/README.md) |
 
 `credentials` 和 `storage` 没有 RPC。密钥随拥有它的对象的方法进入 Host（例如 `modelProvider/create` 的 `apiKey` 字段）；常规列表与通知不返回明文，仅在用户主动查看或复制本机已保存 Key 时经 `modelProvider/revealApiKey` 按需单次解密返回。

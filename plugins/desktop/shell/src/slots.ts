@@ -13,5 +13,7 @@ declare module "@sokami/desktop-slots" {
     "workbench.sidebar.bottom": { kind: "list"; props: { dismissSidebar: () => void } };
     // biome-ignore lint/complexity/noBannedTypes: `{}` is "no props from the parent", as the slot contract writes it.
     "workbench.main": { kind: "single"; props: {} };
+    "workbench.aside": { kind: "single"; props: { narrow: boolean; closeAside: () => void } };
+    "workbench.bottom": { kind: "single"; props: { closeBottom: () => void } };
   }
 }

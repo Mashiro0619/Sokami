@@ -1,0 +1,121 @@
+// Public types of the desktop plugin `panel`: scopes, tabs, kinds, close guards, and `ctx.panel`.
+
+import type { JsonObject, ProjectId } from "@sokami/contracts";
+import type { Source } from "@sokami/store";
+import type { ComponentType } from "react";
+
+/** Scope key for a tab group: one per project, plus `"global"` for sessions without a project. */
+export type PanelScopeId = ProjectId | "global";
+
+/** Resolved context of the currently active workspace scope. */
+export interface PanelScope {
+  readonly scopeId: PanelScopeId;
+  readonly projectId: ProjectId | null;
+  readonly projectPath: string | null;
+  readonly projectName: string | null;
+}
+
+/** Allowed Lucide icon names for panel tabs and launchers. */
+export type PanelIconName =
+  | "AlertTriangle"
+  | "FileCode2"
+  | "FileText"
+  | "FolderTree"
+  | "GitBranch"
+  | "GitCompareArrows"
+  | "Layers"
+  | "PanelRight"
+  | "SquareTerminal";
+
+/** One tab inside a project scope group. */
+export interface PanelTab {
+  readonly kind: string;
+  readonly key: string;
+  readonly params: JsonObject;
+  /** Optional runtime title override (takes precedence over `kind.title(params)`). */
+  readonly title?: string;
+  /** True when the tab has unsaved edits. */
+  readonly dirty?: boolean;
+  /** Optional numeric badge (e.g. changed file count or problem count). */
+  readonly badge?: number;
+}
+
+/** Mutable runtime display metadata for an open tab. */
+export interface PanelTabPatch {
+  readonly title?: string;
+  readonly dirty?: boolean;
+  readonly badge?: number;
+  readonly params?: JsonObject;
+}
+
+/** Props passed by `PanelShell` to every registered tab component. */
+export interface PanelTabComponentProps {
+  readonly tab: PanelTab;
+  readonly scope: PanelScope;
+  readonly active: boolean;
+  readonly close: () => void;
+  readonly updateTab: (patch: PanelTabPatch) => void;
+}
+
+/** Optional quick-launch button registered on the panel header and empty state. */
+export interface PanelLauncherDefinition {
+  readonly id: string;
+  readonly order: number;
+  /** Returns localized label for the launcher button. */
+  label(): string;
+  /** Stable tab key used when clicking the launcher. */
+  readonly defaultKey: string;
+  /** Builds initial params for the active scope. */
+  defaultParams(scope: PanelScope): JsonObject;
+  /** When false, the launcher is disabled in the current scope (e.g. no active project). */
+  enabled?(scope: PanelScope): boolean;
+}
+
+/** Definition of one registered tab kind (optionally carrying typed per-instance `deps` injected into `component`). */
+export type PanelKindDefinition<TDeps = undefined> = {
+  readonly kind: string;
+  readonly icon: PanelIconName;
+  title(params: JsonObject): string;
+  readonly component: ComponentType<PanelTabComponentProps & { readonly deps: TDeps }>;
+  readonly launcher?: PanelLauncherDefinition;
+} & ([TDeps] extends [undefined] ? { readonly deps?: undefined } : { readonly deps: TDeps });
+
+/** Type-erased kind entry stored in `kindsSource` and rendered by `PanelShell`. */
+export type StoredPanelKindDefinition = {
+  readonly kind: string;
+  readonly icon: PanelIconName;
+  title(params: JsonObject): string;
+  readonly component: ComponentType<PanelTabComponentProps & { readonly deps: unknown }>;
+  readonly deps?: unknown;
+  readonly launcher?: PanelLauncherDefinition;
+};
+
+/** Return `false` to prevent closing a tab (e.g. unsaved file or active terminal confirmation). */
+export type PanelBeforeCloseGuard = (tab: PanelTab, scopeId: PanelScopeId) => boolean | Promise<boolean>;
+
+/** Options for opening or focusing a tab. */
+export interface OpenPanelTabOptions {
+  readonly kind: string;
+  readonly key: string;
+  readonly params?: JsonObject;
+  readonly title?: string;
+  readonly scopeId?: PanelScopeId;
+  /** Opens the right workbench aside automatically (default `true`). */
+  readonly reveal?: boolean;
+}
+
+/** `ctx.panel`: per-project workbench tab manager. */
+export interface PanelService {
+  registerKind<TDeps = undefined>(definition: PanelKindDefinition<TDeps>): () => void;
+  registerBeforeClose(kind: string, guard: PanelBeforeCloseGuard): () => void;
+  open(options: OpenPanelTabOptions): void;
+  close(kind: string, key: string, scopeId?: PanelScopeId): Promise<boolean>;
+  activate(kind: string, key: string, scopeId?: PanelScopeId): void;
+  updateTab(kind: string, key: string, patch: PanelTabPatch, scopeId?: PanelScopeId): void;
+  /** Opens a project folder or file (optionally at `line`/`col`) using the user's preferred external IDE. */
+  openInPreferredIde(path: string, line?: number, col?: number): void;
+  readonly scopeSource: Source<PanelScope>;
+  readonly tabsSource: Source<readonly PanelTab[]>;
+  readonly activeTabSource: Source<PanelTab | null>;
+  readonly kindsSource: Source<readonly StoredPanelKindDefinition[]>;
+}

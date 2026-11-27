@@ -15,6 +15,7 @@ import { applyMentionReplacement, detectMentionAtCursor, formatPathMention, form
 import { createComposerFlow } from "./send.ts";
 import { contentReady, runningTurn, type SendStateInput, sendState, textToSend, waitsForReply } from "./send-state.ts";
 import { sendKeyLabel, shouldSendOnKeyDown } from "./settings.ts";
+import { type ComposerQuote, composeMessageWithQuotes } from "./types.ts";
 import { createComposerViewStore, placeKey, samePlace } from "./view-store.ts";
 
 const MODEL_ID: ModelId = newId("mdl");
@@ -1152,4 +1153,41 @@ test("non-vision model blocks image attachments in sendState while attachment-on
     message: "composer.error.imagesUnsupported",
     details: null,
   });
+});
+
+test("staged quotes enable send/enqueue, serialize verbatim into user.message, and clear on sent", async () => {
+  const quote: ComposerQuote = {
+    id: "q-1",
+    kind: "diff-comment",
+    label: "src/app.ts:10-12",
+    detail: "rename variable",
+    markdown: "> 批注 `src/app.ts:10-12`\n\n请重命名这个变量",
+  };
+  assert.equal(composeMessageWithQuotes([], "  hello  "), "  hello");
+  assert.equal(composeMessageWithQuotes([quote], ""), quote.markdown);
+  assert.equal(composeMessageWithQuotes([quote], "顺便补个测试"), `${quote.markdown}\n\n顺便补个测试`);
+
+  assert.deepEqual(
+    sendState(
+      input({
+        place: { text: "", sending: false, stopping: null },
+        quotesCount: 1,
+      }),
+    ),
+    { kind: "send" },
+  );
+
+  const h = setup();
+  const sessionId: SessionId = newId("ses");
+  const target: Target = { kind: "session", sessionId };
+  await h.enter(sessionState(sessionId));
+  h.store.actions.addQuote(placeKey(target), quote);
+  assert.equal(h.flow.sendEnabled(), true);
+
+  const sending = h.flow.send();
+  const start = h.take("turn/start");
+  assert.deepEqual(start.params, { sessionId, input: { text: quote.markdown } });
+  start.resolve({ turnId: newId("trn") });
+  await sending;
+  assert.equal(h.store.getSnapshot().quotesByPlace[placeKey(target)], undefined);
 });

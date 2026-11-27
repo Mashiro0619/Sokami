@@ -80,12 +80,15 @@ export const zhCN = {
   "permissions.plan.submitFailed": "提交计划决议失败，请检查连接后重试。",
 
   "permissions.settings.title": "权限与安全",
+  "permissions.settings.keywords": "权限 安全 模式 Plan 自动审查 Guardian 规则 允许 拒绝 白名单 超时 完全权限",
   "permissions.settings.defaultMode": "新会话默认权限模式",
-  "permissions.settings.defaultModeHint": "新建会话初始采用的权限级别，可在输入栏随时单独切换。",
   "permissions.settings.guardianSection": "Guardian 自动审查",
   "permissions.settings.guardianModel": "审查模型",
+  "permissions.settings.guardianModelHint": "仅在「自动审查」模式下用于研判敏感操作，默认沿用当前会话模型。",
   "permissions.settings.guardianModelDefault": "沿用当前会话模型",
   "permissions.settings.guardianTimeout": "审查超时（秒）",
+  "permissions.settings.guardianTimeoutHint": "允许范围 5–300 秒，超时后自动回退为人工确认。",
+  "permissions.settings.secondsUnit": "秒",
   "permissions.settings.fullAccessConfirm": "完全权限下仍确认极高危系统命令",
   "permissions.settings.fullAccessConfirmHint":
     "即使处于「完全权限」，遇到格式化磁盘、关机或根路径强删等极高危命令时依然弹窗确认。",

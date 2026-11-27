@@ -20,6 +20,19 @@ export interface ConversationItemProps {
   };
   /** The item is still being generated: it has no `completedAt`. */
   readonly streaming: boolean;
+  /** Whether completed trace rows show leading semantic icons. */
+  readonly showTraceIcons: boolean;
+}
+
+/** What the turn-footer slot entries are given for each finished turn. */
+export interface ConversationTurnFooterProps {
+  readonly sessionId: SessionId;
+  readonly turn: {
+    readonly id: TurnId;
+    readonly status: TurnStatus;
+    readonly superseded: boolean;
+    readonly last: boolean;
+  };
 }
 
 /** What the input area is given. */
@@ -34,6 +47,7 @@ export interface ConversationComposerProps {
 declare module "@sokami/desktop-slots" {
   interface SlotMap {
     "conversation.item": { kind: "keyed"; props: ConversationItemProps };
+    "conversation.turn.footer": { kind: "list"; props: ConversationTurnFooterProps };
     "conversation.composer": { kind: "single"; props: ConversationComposerProps };
     // biome-ignore lint/complexity/noBannedTypes: `{}` means the section takes no parent props.
     "settings.chat.section": { kind: "list"; props: {} };
@@ -43,6 +57,7 @@ declare module "@sokami/desktop-slots" {
 /** The slots the main area renders. */
 export const MAIN_CHILDREN = {
   "conversation.item": "keyed",
+  "conversation.turn.footer": "list",
   "conversation.composer": "single",
 } as const;
 

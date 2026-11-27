@@ -73,6 +73,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   host.onNotification("item/delta", (payload) => model.applyItemDelta(payload));
   host.onNotification("item/completed", (payload) => model.applyItemCompleted(payload));
   host.onNotification("session/compactionUpdated", (payload) => model.applyCompactionUpdated(payload));
+  host.onNotification("session/markersUpdated", (payload) => model.applyMarkersUpdated(payload));
   host.onConnected(() => model.connected());
 
   // The last opened session is restored once the settings are there, however they turned out.

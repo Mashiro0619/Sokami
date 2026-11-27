@@ -10,12 +10,13 @@
     "dev": "electron-vite dev --watch",
     "build": "electron-vite build",
     "start": "electron .",
-    "package:win": "electron-vite build && electron-builder --win nsis --x64 --publish never"
+    "package:win": "node ./packaging/package-win.ts"
   },
   "dependencies": {
     "@silvia-odwyer/photon-node": "0.3.4",
     "@vscode/ripgrep": "1.18.0",
     "koffi": "3.3.8",
+    "node-pty": "1.1.0",
     "tree-sitter-bash": "0.25.1",
     "tree-sitter-powershell": "0.26.6",
     "web-tree-sitter": "0.27.2"
@@ -53,7 +54,8 @@
     "files": [
       "out/**",
       "!node_modules/tree-sitter-powershell/{prebuilds,src,bindings}/**",
-      "!node_modules/tree-sitter-bash/{prebuilds,src,bindings}/**"
+      "!node_modules/tree-sitter-bash/{prebuilds,src,bindings}/**",
+      "!node_modules/node-pty/prebuilds/{darwin-*,linux-*,win32-arm64}/**"
     ],
     "asarUnpack": [
       "node_modules/@silvia-odwyer/photon-node/**",
@@ -61,6 +63,7 @@
       "node_modules/@vscode/ripgrep-*/**",
       "node_modules/koffi/**",
       "node_modules/@koromix/koffi-*/**",
+      "node_modules/node-pty/**",
       "node_modules/web-tree-sitter/**",
       "node_modules/tree-sitter-bash/**/*.wasm",
       "node_modules/tree-sitter-powershell/**/*.wasm"

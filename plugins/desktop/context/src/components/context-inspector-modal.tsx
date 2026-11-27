@@ -1,16 +1,30 @@
 // Full Context Inspector modal registered into `shell.overlay`: 6-bucket breakdown, loaded AGENTS.md files,
 // manual compaction with custom focus instructions, prompt refresh, and live reconstructed context preview.
+// Built on official shadcn `Dialog`, `Card`, `Progress`, `Input`, `CodeBlock`, `Alert`, `Badge`, and `Separator`.
 
 import type { SessionId } from "@sokami/contracts";
 import type { ConnectionState } from "@sokami/desktop-connection";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
 import type { Source } from "@sokami/store";
+import { Alert, AlertDescription } from "@sokami/ui-desktop/components/alert";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
+import { Card, CardContent } from "@sokami/ui-desktop/components/card";
+import { CodeBlock, CodeBlockContent } from "@sokami/ui-desktop/components/code-block";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@sokami/ui-desktop/components/dialog";
+import { Input } from "@sokami/ui-desktop/components/input";
+import { Progress } from "@sokami/ui-desktop/components/progress";
+import { Separator } from "@sokami/ui-desktop/components/separator";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { cn } from "@sokami/ui-desktop/lib/utils";
-import { FolderOpen, Minimize2, RefreshCw, X } from "lucide-react";
+import { CircleAlert, FolderOpen, Minimize2, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { ContextViewStore } from "../store.ts";
 
@@ -61,56 +75,37 @@ export function ContextInspectorModal({
   const [instructions, setInstructions] = useState("");
   const [actionError, setActionError] = useState<string | null>(null);
 
-  // Close modal cleanly on Escape key.
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [open, onClose]);
-
   // Clear stale action error when switching inspected session.
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset modal error whenever inspected session changes.
   useEffect(() => {
     setActionError(null);
   }, [sessionId, open]);
 
-  if (!open || sessionId === null) return null;
-
   const usage = inspection?.usage;
-  const percent = usage !== undefined ? Math.round(usage.ratio * 100) : 0;
+  const percent = usage !== undefined ? Math.min(100, Math.max(0, Math.round(usage.ratio * 100))) : 0;
 
   return (
-    <div
-      data-sokami-modal=""
-      role="dialog"
-      aria-modal="true"
-      aria-label={t("context.inspector.title")}
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 [-webkit-app-region:no-drag]"
+    <Dialog
+      open={open && sessionId !== null}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onClose();
+      }}
     >
-      <button
-        type="button"
-        aria-label={t("context.inspector.close")}
-        onClick={onClose}
-        className="fixed inset-0 bg-black/40"
-      />
-      <div className="relative z-10 flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-xl">
-        <div className="flex items-center justify-between border-b border-border px-4 py-3">
-          <div className="flex items-center gap-2">
-            <h2 className="text-sm font-semibold">{t("context.inspector.title")}</h2>
+      <DialogContent
+        showCloseButton
+        closeLabel={t("context.inspector.close")}
+        className="flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl"
+      >
+        <DialogHeader className="flex-row items-center justify-between gap-2 px-4 py-3 pr-12">
+          <div className="flex min-w-0 items-center gap-2">
+            <DialogTitle>{t("context.inspector.title")}</DialogTitle>
             {usage?.promptOutdated && (
-              <Badge variant="outline" className="border-blue-500/40 text-[11px] text-blue-600 dark:text-blue-400">
+              <Badge variant="outline" className="border-link/40 text-link">
                 {t("context.ring.promptOutdated")}
               </Badge>
             )}
           </div>
-          <div className="flex items-center gap-1">
+          {sessionId !== null && (
             <Button
               type="button"
               variant="ghost"
@@ -121,90 +116,87 @@ export function ContextInspectorModal({
                 void onRefresh(sessionId).catch(() => setActionError(t("context.inspector.loadFailed")));
               }}
             >
-              <RefreshCw className={cn("mr-1 size-3", loading && "animate-spin")} />
+              <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
               {t("context.inspector.refresh")}
             </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              aria-label={t("context.inspector.close")}
-              onClick={onClose}
-            >
-              <X className="size-4" />
-            </Button>
-          </div>
-        </div>
+          )}
+          <DialogDescription className="sr-only">{t("context.inspector.title")}</DialogDescription>
+        </DialogHeader>
 
-        <div className="flex-1 space-y-4 overflow-y-auto p-4 text-xs">
+        <Separator />
+
+        <div className="flex-1 space-y-5 overflow-y-auto p-4 text-xs">
           {actionError !== null && (
-            <div
-              role="alert"
-              className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-destructive"
-            >
-              {actionError}
-            </div>
+            <Alert variant="destructive">
+              <CircleAlert aria-hidden="true" />
+              <AlertDescription className="text-xs">{actionError}</AlertDescription>
+            </Alert>
           )}
 
           {loading && inspection === null ? (
             <div className="flex items-center justify-center py-12">
               <Spinner />
             </div>
-          ) : inspection === null ? (
+          ) : inspection === null || sessionId === null ? (
             <p className="py-8 text-center text-muted-foreground">{t("context.inspector.loadFailed")}</p>
           ) : (
             <>
-              <div className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-foreground">
-                {t("context.inspector.summary", {
-                  tokens: inspection.usage.totalTokens.toLocaleString(),
-                  window: inspection.usage.contextWindow.toLocaleString(),
-                  percent,
-                  messages: inspection.messageCount,
-                  tools: inspection.toolCount,
-                })}
-              </div>
+              <Card size="sm">
+                <CardContent className="flex flex-col gap-2">
+                  <div className="text-xs text-foreground">
+                    {t("context.inspector.summary", {
+                      tokens: inspection.usage.totalTokens.toLocaleString(),
+                      window: inspection.usage.contextWindow.toLocaleString(),
+                      percent,
+                      messages: inspection.messageCount,
+                      tools: inspection.toolCount,
+                    })}
+                  </div>
+                  <Progress value={percent} />
+                </CardContent>
+              </Card>
 
-              <section className="space-y-1.5">
-                <h3 className="font-medium text-foreground">{t("context.inspector.bucketsTitle")}</h3>
+              <section className="space-y-2">
+                <h3 className="text-sm font-medium text-foreground">{t("context.inspector.bucketsTitle")}</h3>
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                   {BUCKET_KEYS.map((key) => {
                     const b = inspection.usage.buckets[key];
                     const bucketPercent = Math.round(b.ratio * 100);
                     return (
-                      <div key={key} className="rounded-md border border-border bg-background/60 px-2.5 py-2">
-                        <div className="text-[11px] text-muted-foreground">{t(`context.bucket.${key}`)}</div>
-                        <div className="mt-0.5 font-mono text-sm font-medium tabular-nums text-foreground">
-                          {t("context.inspector.tokens", { count: b.tokens.toLocaleString() })}
-                        </div>
-                        <div className="text-[10px] text-muted-foreground tabular-nums">
-                          {b.imageCount > 0
-                            ? t("context.inspector.bucketMetaWithImages", {
-                                percent: bucketPercent,
-                                chars: b.chars.toLocaleString(),
-                                images: b.imageCount,
-                              })
-                            : t("context.inspector.bucketMeta", {
-                                percent: bucketPercent,
-                                chars: b.chars.toLocaleString(),
-                              })}
-                        </div>
-                      </div>
+                      <Card key={key} size="sm" className="py-2.5">
+                        <CardContent className="flex flex-col gap-0.5 px-3">
+                          <div className="text-xs text-muted-foreground">{t(`context.bucket.${key}`)}</div>
+                          <div className="font-mono text-sm font-medium tabular-nums text-foreground">
+                            {t("context.inspector.tokens", { count: b.tokens.toLocaleString() })}
+                          </div>
+                          <div className="text-xs text-muted-foreground tabular-nums">
+                            {b.imageCount > 0
+                              ? t("context.inspector.bucketMetaWithImages", {
+                                  percent: bucketPercent,
+                                  chars: b.chars.toLocaleString(),
+                                  images: b.imageCount,
+                                })
+                              : t("context.inspector.bucketMeta", {
+                                  percent: bucketPercent,
+                                  chars: b.chars.toLocaleString(),
+                                })}
+                          </div>
+                        </CardContent>
+                      </Card>
                     );
                   })}
                 </div>
               </section>
 
-              <section className="space-y-1.5">
-                <h3 className="font-medium text-foreground">{t("context.inspector.rulesTitle")}</h3>
+              <section className="space-y-2">
+                <h3 className="text-sm font-medium text-foreground">{t("context.inspector.rulesTitle")}</h3>
                 {inspection.loadedRuleFiles.length === 0 ? (
                   <p className="text-muted-foreground">{t("context.inspector.rulesEmpty")}</p>
                 ) : (
-                  <div className="flex flex-col divide-y divide-border rounded-md border border-border">
+                  <div className="flex flex-col divide-y divide-border rounded-lg border border-border">
                     {inspection.loadedRuleFiles.map((filePath) => (
-                      <div key={filePath} className="flex items-center gap-2 px-2.5 py-1.5">
-                        <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
-                          {filePath}
-                        </span>
+                      <div key={filePath} className="flex items-center gap-2 px-3 py-2">
+                        <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">{filePath}</span>
                         <Button
                           type="button"
                           variant="ghost"
@@ -213,7 +205,7 @@ export function ContextInspectorModal({
                             void onRevealPath(filePath).catch(() => toast(t("context.inspector.revealFailed")))
                           }
                         >
-                          <FolderOpen className="mr-1 size-3" />
+                          <FolderOpen className="size-3.5" />
                           {t("context.inspector.reveal")}
                         </Button>
                       </div>
@@ -222,39 +214,41 @@ export function ContextInspectorModal({
                 )}
               </section>
 
-              <section className="space-y-2 rounded-lg border border-border bg-muted/30 p-3">
-                <h3 className="font-medium text-foreground">{t("context.inspector.compactTitle")}</h3>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    aria-label={t("context.inspector.compactTitle")}
-                    value={instructions}
-                    disabled={!connected || compacting}
-                    onChange={(e) => setInstructions(e.target.value)}
-                    placeholder={t("context.inspector.compactPlaceholder")}
-                    className="h-8 min-w-0 flex-1 rounded-md border border-input bg-background px-2.5 text-xs"
-                  />
-                  <Button
-                    type="button"
-                    size="xs"
-                    disabled={!connected || compacting}
-                    onClick={() => {
-                      const trimmed = instructions.trim();
-                      setActionError(null);
-                      void onCompact(sessionId, trimmed === "" ? undefined : trimmed)
-                        .then(() => setInstructions(""))
-                        .catch(() => setActionError(t("context.ring.compactFailed")));
-                    }}
-                  >
-                    <Minimize2 className="mr-1 size-3" />
-                    {compacting ? t("context.ring.compacting") : t("context.inspector.compactButton")}
-                  </Button>
-                </div>
-              </section>
+              <Card size="sm">
+                <CardContent className="flex flex-col gap-2">
+                  <h3 className="text-sm font-medium text-foreground">{t("context.inspector.compactTitle")}</h3>
+                  <div className="flex items-center gap-2">
+                    <Input
+                      type="text"
+                      aria-label={t("context.inspector.compactTitle")}
+                      value={instructions}
+                      disabled={!connected || compacting}
+                      onChange={(e) => setInstructions(e.target.value)}
+                      placeholder={t("context.inspector.compactPlaceholder")}
+                      className="min-w-0 flex-1"
+                    />
+                    <Button
+                      type="button"
+                      size="default"
+                      disabled={!connected || compacting}
+                      onClick={() => {
+                        const trimmed = instructions.trim();
+                        setActionError(null);
+                        void onCompact(sessionId, trimmed === "" ? undefined : trimmed)
+                          .then(() => setInstructions(""))
+                          .catch(() => setActionError(t("context.ring.compactFailed")));
+                      }}
+                    >
+                      <Minimize2 className="size-3.5" />
+                      {compacting ? t("context.ring.compacting") : t("context.inspector.compactButton")}
+                    </Button>
+                  </div>
+                </CardContent>
+              </Card>
 
-              <section className="space-y-1.5">
+              <section className="space-y-2">
                 <div className="flex items-center justify-between">
-                  <h3 className="font-medium text-foreground">{t("context.inspector.promptPreview")}</h3>
+                  <h3 className="text-sm font-medium text-foreground">{t("context.inspector.promptPreview")}</h3>
                   {inspection.usage.promptOutdated && (
                     <Button
                       type="button"
@@ -266,49 +260,54 @@ export function ContextInspectorModal({
                         void onRefreshPrompt(sessionId).catch(() => setActionError(t("context.ring.refreshFailed")));
                       }}
                     >
-                      <RefreshCw className="mr-1 size-3" />
+                      <RefreshCw className="size-3.5" />
                       {t("context.ring.refreshPrompt")}
                     </Button>
                   )}
                 </div>
                 {inspection.usage.promptOutdated && (
-                  <p className="text-[11px] text-blue-600 dark:text-blue-400">
-                    {t("context.inspector.promptOutdatedHint")}
-                  </p>
+                  <p className="text-xs text-link">{t("context.inspector.promptOutdatedHint")}</p>
                 )}
-                <pre className="max-h-48 overflow-auto rounded-md border border-border bg-muted/40 p-2.5 font-mono text-[11px] whitespace-pre-wrap text-foreground">
-                  {inspection.systemPromptPreview}
-                </pre>
+                <CodeBlock size="sm">
+                  <CodeBlockContent wrap className="max-h-48">
+                    {inspection.systemPromptPreview}
+                  </CodeBlockContent>
+                </CodeBlock>
               </section>
 
-              <section className="space-y-1.5">
-                <h3 className="font-medium text-foreground">
+              <section className="space-y-2">
+                <h3 className="text-sm font-medium text-foreground">
                   {t("context.inspector.messagesPreview", { count: inspection.messagesPreview.length })}
                 </h3>
-                <div className="flex max-h-60 flex-col gap-1.5 overflow-y-auto">
+                <div className="flex max-h-60 flex-col gap-2 overflow-y-auto">
                   {inspection.messagesPreview.map((m, idx) => (
-                    <div
+                    <Card
                       // biome-ignore lint/suspicious/noArrayIndexKey: ordered preview slice from inspector snapshot
                       key={`${idx}-${m.role}`}
-                      className="rounded-md border border-border/70 bg-background/60 px-2.5 py-1.5"
+                      size="sm"
+                      className="py-2"
                     >
-                      <div className="flex items-center justify-between text-[10px] text-muted-foreground">
-                        <span className="font-mono uppercase">{m.role}</span>
-                        <span className="tabular-nums">
-                          {t("context.inspector.approxTokens", { count: m.estimatedTokens.toLocaleString() })}
-                        </span>
-                      </div>
-                      <pre className="mt-1 line-clamp-4 whitespace-pre-wrap break-words font-sans text-[11px] text-foreground">
-                        {m.preview}
-                      </pre>
-                    </div>
+                      <CardContent className="flex flex-col gap-1 px-3">
+                        <div className="flex items-center justify-between text-xs text-muted-foreground">
+                          <Badge variant="outline" className="font-mono uppercase">
+                            {m.role}
+                          </Badge>
+                          <span className="tabular-nums">
+                            {t("context.inspector.approxTokens", { count: m.estimatedTokens.toLocaleString() })}
+                          </span>
+                        </div>
+                        <pre className="line-clamp-4 whitespace-pre-wrap break-words font-sans text-xs text-foreground">
+                          {m.preview}
+                        </pre>
+                      </CardContent>
+                    </Card>
                   ))}
                 </div>
               </section>
             </>
           )}
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

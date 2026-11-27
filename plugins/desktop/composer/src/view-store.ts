@@ -5,6 +5,7 @@ import type { Target } from "@sokami/desktop-sessions";
 import type { QueuedMessage, QueueMode, UserAttachment } from "@sokami/host-sessions/protocol";
 import { defineStore } from "@sokami/store";
 import type { ShownError } from "./errors.ts";
+import type { ComposerQuote } from "./types.ts";
 
 /** The key of a place: sessions by id, "new session" places by project. */
 export type PlaceKey = `session:${string}` | `new:${string}`;
@@ -53,6 +54,8 @@ export interface ComposerViewState {
   readonly attachmentsByPlace: Readonly<Partial<Record<PlaceKey, readonly UserAttachment[]>>>;
   /** Last attachment list confirmed saved to Host per place. */
   readonly savedAttachmentsByPlace: Readonly<Partial<Record<PlaceKey, readonly UserAttachment[]>>>;
+  /** Staged quote chips per place (serialized verbatim into `user.message` on send). */
+  readonly quotesByPlace: Readonly<Partial<Record<PlaceKey, readonly ComposerQuote[]>>>;
   /** Cached thumbnail data URLs keyed by `ResourceId`. */
   readonly thumbnails: Readonly<Record<string, string>>;
   /** Counts the requests to move the focus into the text area. */
@@ -99,6 +102,7 @@ export function createComposerViewStore() {
       places: {},
       attachmentsByPlace: {},
       savedAttachmentsByPlace: {},
+      quotesByPlace: {},
       thumbnails: {},
       focusRequests: 0,
       queueMode: "steer",
@@ -178,6 +182,31 @@ export function createComposerViewStore() {
         state.thumbnails[resourceId] === dataUrl
           ? state
           : { ...state, thumbnails: { ...state.thumbnails, [resourceId]: dataUrl } },
+      addQuote: (state, key: PlaceKey, quote: ComposerQuote) => {
+        const existing = state.quotesByPlace[key] ?? [];
+        const index = existing.findIndex((item) => item.id === quote.id);
+        const next = index === -1 ? [...existing, quote] : existing.map((item, idx) => (idx === index ? quote : item));
+        return {
+          ...state,
+          quotesByPlace: { ...state.quotesByPlace, [key]: next },
+        };
+      },
+      removeQuote: (state, key: PlaceKey, quoteId: string) => {
+        const existing = state.quotesByPlace[key];
+        if (existing === undefined) return state;
+        const next = existing.filter((item) => item.id !== quoteId);
+        if (next.length === existing.length) return state;
+        if (next.length === 0) {
+          const { [key]: _removed, ...quotesByPlace } = state.quotesByPlace;
+          return { ...state, quotesByPlace };
+        }
+        return { ...state, quotesByPlace: { ...state.quotesByPlace, [key]: next } };
+      },
+      clearQuotes: (state, key: PlaceKey) => {
+        if (!(key in state.quotesByPlace)) return state;
+        const { [key]: _removed, ...quotesByPlace } = state.quotesByPlace;
+        return { ...state, quotesByPlace };
+      },
       setSending: (state, key: PlaceKey, sending: boolean) =>
         withPlace(state, key, (place) => (place.sending === sending ? place : { ...place, sending })),
       setStopping: (state, key: PlaceKey, stopping: TurnId | null) =>
@@ -199,6 +228,12 @@ export function createComposerViewStore() {
           const { [from]: _moved, ...rest } = state.attachmentsByPlace;
           attachmentsByPlace = { ...rest, [sessionKey]: originAttachments };
         }
+        const originQuotes = state.quotesByPlace[from];
+        let quotesByPlace = state.quotesByPlace;
+        if (originQuotes !== undefined && originQuotes.length > 0) {
+          const { [from]: _movedQuotes, ...restQuotes } = state.quotesByPlace;
+          quotesByPlace = { ...restQuotes, [sessionKey]: originQuotes };
+        }
         return {
           ...state,
           places: {
@@ -207,22 +242,30 @@ export function createComposerViewStore() {
             [sessionKey]: adopted,
           },
           attachmentsByPlace,
+          quotesByPlace,
         };
       },
-      /** The message was accepted: the text and staged attachments are gone and the send is over. */
+      /** The message was accepted: the text, staged attachments, and staged quotes are gone and the send is over. */
       sent: (state, key: PlaceKey) => {
-        const next = withPlace(state, key, (place) => ({ ...place, text: "", sending: false }));
-        if (!(key in next.attachmentsByPlace)) return next;
-        const { [key]: _cleared, ...attachmentsByPlace } = next.attachmentsByPlace;
-        return { ...next, attachmentsByPlace };
+        let next = withPlace(state, key, (place) => ({ ...place, text: "", sending: false }));
+        if (key in next.attachmentsByPlace) {
+          const { [key]: _cleared, ...attachmentsByPlace } = next.attachmentsByPlace;
+          next = { ...next, attachmentsByPlace };
+        }
+        if (key in next.quotesByPlace) {
+          const { [key]: _clearedQuotes, ...quotesByPlace } = next.quotesByPlace;
+          next = { ...next, quotesByPlace };
+        }
+        return next;
       },
       /** Forgets a place whose session or project no longer exists. */
       drop: (state, key: PlaceKey) => {
-        if (!(key in state.places) && !(key in state.attachmentsByPlace)) return state;
+        if (!(key in state.places) && !(key in state.attachmentsByPlace) && !(key in state.quotesByPlace)) return state;
         const { [key]: _dropped, ...places } = state.places;
         const { [key]: _droppedAtt, ...attachmentsByPlace } = state.attachmentsByPlace;
         const { [key]: _droppedSavedAtt, ...savedAttachmentsByPlace } = state.savedAttachmentsByPlace;
-        return { ...state, places, attachmentsByPlace, savedAttachmentsByPlace };
+        const { [key]: _droppedQuotes, ...quotesByPlace } = state.quotesByPlace;
+        return { ...state, places, attachmentsByPlace, savedAttachmentsByPlace, quotesByPlace };
       },
       requestFocus: (state) => ({ ...state, focusRequests: state.focusRequests + 1 }),
       setQueueMode: (state, mode: QueueMode) => (state.queueMode === mode ? state : { ...state, queueMode: mode }),

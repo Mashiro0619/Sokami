@@ -38,6 +38,7 @@ function SessionView({ main, sessionId, content, view }: SessionViewProps) {
   const session = main.useSessions((sessions) => sessions.find((entry) => entry.id === sessionId));
   const projects = main.useProjects();
   const connected = main.useConnection((connection) => connection.state === "connected");
+  const showTraceIcons = main.useShowTraceIcons() ?? false;
   const canDelete = main.useDeleteCommand((command) => command.registered);
   const canOpenNew = main.useNewCommand((command) => command.registered);
   const retry = main.useStore((state) => state.sessions[sessionId]?.retry ?? null);
@@ -85,7 +86,9 @@ function SessionView({ main, sessionId, content, view }: SessionViewProps) {
               sessionId={sessionId}
               turns={view.turns}
               {...(view.compactions === undefined ? {} : { compactions: view.compactions })}
+              {...(view.markers === undefined ? {} : { markers: view.markers })}
               connected={connected}
+              showTraceIcons={showTraceIcons}
               retry={retry}
               fork={fork}
               origin={origin}
@@ -104,6 +107,7 @@ function SessionView({ main, sessionId, content, view }: SessionViewProps) {
                   ),
                 })
               }
+              renderTurnFooter={(props) => main.renderSlot("conversation.turn.footer", props)}
               onCopy={main.onCopy}
               onRetry={(turnId) => main.onRetry(sessionId, turnId)}
               onFork={(turnId) => main.onFork(sessionId, turnId)}

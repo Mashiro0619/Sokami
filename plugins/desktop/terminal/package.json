@@ -1,0 +1,37 @@
+{
+  "name": "@sokami/desktop-terminal",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@deepseek-ai/cordis": "4.1.0",
+    "@sokami/contracts": "workspace:*",
+    "@sokami/rpc": "workspace:*",
+    "@sokami/store": "workspace:*",
+    "@sokami/ui-desktop": "workspace:*",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/addon-web-links": "0.12.0",
+    "@xterm/xterm": "6.0.0",
+    "lucide-react": "1.73.0",
+    "react": "19.3.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@sokami/desktop-commands": "workspace:*",
+    "@sokami/desktop-composer": "workspace:*",
+    "@sokami/desktop-connection": "workspace:*",
+    "@sokami/desktop-i18n": "workspace:*",
+    "@sokami/desktop-native": "workspace:*",
+    "@sokami/desktop-panel": "workspace:*",
+    "@sokami/desktop-sessions": "workspace:*",
+    "@sokami/desktop-settings": "workspace:*",
+    "@sokami/desktop-shell": "workspace:*",
+    "@sokami/desktop-slots": "workspace:*",
+    "@sokami/host-terminals": "workspace:*",
+    "@sokami/host-tool-shell": "workspace:*",
+    "@types/react": "19.3.0"
+  }
+}
