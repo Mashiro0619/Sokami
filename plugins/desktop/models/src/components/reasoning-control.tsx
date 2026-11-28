@@ -136,11 +136,11 @@ export function ReasoningControl({ target, t, useConnection, useSelection, onSel
             render={
               <Button
                 variant="ghost"
-                size="xs"
+                size="sm"
                 className={
                   unsupported
-                    ? `h-7 rounded-lg px-2 text-xs font-normal ${WARNING}`
-                    : "h-7 rounded-lg px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
+                    ? `px-2 text-xs font-normal ${WARNING}`
+                    : "px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
                 }
                 aria-label={t("models.level.label", { level: levelName })}
                 disabled={!connected}

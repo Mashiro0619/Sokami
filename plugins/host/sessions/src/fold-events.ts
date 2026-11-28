@@ -17,7 +17,56 @@ import type {
   TurnStatus,
   UserMessageItem,
 } from "./protocol.ts";
+import { foldSessionStats, hasSessionStatsActivity } from "./stats.ts";
 import { defaultTitle } from "./title.ts";
+
+const SESSION_METADATA_EVENT_TYPES = new Set<SessionEvent["type"]>([
+  "session.created",
+  "session.renamed",
+  "session.meta_updated",
+  "session.model_changed",
+  "permission.mode_changed",
+  "system.snapshot",
+  "title.requested",
+  "session.forked",
+]);
+
+/**
+ * Projects an append-only session event log onto its active timeline after applying any `session.rewound` events:
+ * - Conversation events (turns, items, compactions, plan adoptions, context messages) with `seq > keepThroughSeq`
+ *   preceding a `session.rewound` are excised from the active branch.
+ * - Session-level metadata/config events are preserved in order so session title, model, permission mode, system
+ *   snapshot, and fork lineage stay intact across in-place edits.
+ */
+export function projectActiveEvents(events: readonly SessionEvent[]): SessionEvent[] {
+  let hasRewind = false;
+  for (const event of events) {
+    if (event.type === "session.rewound") {
+      hasRewind = true;
+      break;
+    }
+  }
+  if (!hasRewind) return [...events];
+
+  const active: SessionEvent[] = [];
+  for (const event of events) {
+    if (event.type === "session.rewound") {
+      const keep = event.body.keepThroughSeq;
+      let writeIdx = 0;
+      for (let i = 0; i < active.length; i += 1) {
+        const prev = active[i];
+        if (prev !== undefined && (prev.seq <= keep || SESSION_METADATA_EVENT_TYPES.has(prev.type))) {
+          active[writeIdx] = prev;
+          writeIdx += 1;
+        }
+      }
+      active.length = writeIdx;
+    } else {
+      active.push(event);
+    }
+  }
+  return active;
+}
 
 /** What `sessions_summary` holds of a session. The project is the recorded one, not resolved. */
 export interface SummaryState {
@@ -115,6 +164,7 @@ export function applyToSummary(
         lastTurn: { id: event.turnId, status, ...(interruptReason === undefined ? {} : { interruptReason }) },
       };
     }
+    case "session.rewound":
     case "title.requested":
     case "context.message":
     case "tools.declared":
@@ -206,7 +256,7 @@ export function completedAssistantItem(
   item: AssistantMessageItem,
   event: EventOf<"assistant.message">,
 ): AssistantMessageItem {
-  const { blocks, outcome, error, usage } = event.body.output;
+  const { blocks, outcome, error, usage, timing } = event.body.output;
   const { retrying: _retrying, ...rest } = item;
   return {
     ...rest,
@@ -215,6 +265,7 @@ export function completedAssistantItem(
     outcome,
     ...(error === undefined ? {} : { error }),
     ...(usage === undefined ? {} : { usage }),
+    ...(timing === undefined ? {} : { timing }),
   };
 }
 
@@ -317,10 +368,11 @@ export function foldMarkers(
   events: readonly SessionEvent[],
   resolveModelName?: (modelId: ModelId) => string | undefined,
 ): SessionMarker[] {
+  const activeEvents = projectActiveEvents(events);
   // Pre-pass: gather recorded model display names from step snapshots and model-change snapshots so even legacy
   // events without `modelName` render human-readable names when the model was used anywhere in the session.
   const knownModelNames = new Map<ModelId, string>();
-  for (const event of events) {
+  for (const event of activeEvents) {
     if (event.type === "step.started") {
       knownModelNames.set(event.body.model.id, event.body.model.name);
     } else if ((event.type === "session.created" || event.type === "session.model_changed") && event.body.modelName) {
@@ -343,7 +395,7 @@ export function foldMarkers(
   let lastCompactionSeq = 0;
   let hasTurnAfterFork = false;
 
-  for (const event of events) {
+  for (const event of activeEvents) {
     switch (event.type) {
       case "session.created":
         currentModelId = event.body.modelId;
@@ -459,6 +511,7 @@ export function foldMarkers(
         );
         break;
       }
+      case "session.rewound":
       case "session.renamed":
       case "session.meta_updated":
       case "title.requested":
@@ -502,6 +555,7 @@ export function foldContent(
   const compactionById = new Map<string, CompactionEntry>();
   let forkedFrom: SessionContent["forkedFrom"];
   let hasTurnAfterFork = false;
+  const activeEvents = projectActiveEvents(events);
   const entryOf = (event: SessionEvent & { turnId: TurnId }): Entry => {
     const entry = byTurn.get(event.turnId);
     if (entry === undefined) {
@@ -510,7 +564,7 @@ export function foldContent(
     entry.lastSeq = event.seq;
     return entry;
   };
-  for (const event of events) {
+  for (const event of activeEvents) {
     switch (event.type) {
       case "turn.started": {
         const entry: Entry = { turn: startedTurn(event), items: [], lastSeq: event.seq };
@@ -646,6 +700,7 @@ export function foldContent(
         break;
       }
       case "session.created":
+      case "session.rewound":
       case "session.renamed":
       case "session.meta_updated":
       case "session.model_changed":
@@ -669,11 +724,13 @@ export function foldContent(
       ? entries
       : entries.filter((entry) => entry.lastSeq > afterSeq || entry.turn.status === "running");
   const markers = foldMarkers(events, options?.resolveModelName);
+  const stats = foldSessionStats(events);
   return {
     seq: events.at(-1)?.seq ?? 0,
     turns: kept.map(({ turn, items }) => ({ turn, items })),
     ...(compactions.length > 0 ? { compactions } : {}),
     ...(markers.length > 0 ? { markers } : {}),
+    ...(hasSessionStatsActivity(stats) ? { stats } : {}),
     ...(forkedFrom === undefined ? {} : { forkedFrom }),
   };
 }

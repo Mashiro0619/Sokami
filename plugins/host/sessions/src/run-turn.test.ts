@@ -586,7 +586,7 @@ test("the plugin declares its name, its services and a strict configuration", ()
   assert.equal(sessions.Config.safeParse({ title: true }).success, false);
 });
 
-test("the twenty-three methods are registered; only delete, compact and interrupt are asynchronous", async (t) => {
+test("the twenty-four methods are registered; only delete, compact and interrupt are asynchronous", async (t) => {
   const h = await mount(t);
   assert.deepEqual([...h.rpc.methods.keys()].filter((name) => /^(session|turn|draft)\//.test(name)).sort(), [
     "draft/get",
@@ -604,6 +604,7 @@ test("the twenty-three methods are registered; only delete, compact and interrup
     "session/subscribe",
     "session/unsubscribe",
     "session/updateMeta",
+    "turn/edit",
     "turn/enqueue",
     "turn/interrupt",
     "turn/queueList",
@@ -1045,11 +1046,24 @@ test("the end of the stream saves the output and the end of the turn, then tells
     lastActivityAt: started[1]?.createdAt,
     lastTurn: { id: turnId, status: "completed" },
   };
-  assert.deepEqual(h.trace, [
+  assert.equal(h.trace.length, 4);
+  assert.deepEqual(h.trace.slice(0, 3), [
     { kind: "topic", topic, name: "item/completed", payload: { sessionId, seq: 5, turnId, item } },
     { kind: "topic", topic, name: "turn/completed", payload: { sessionId, seq: 6, turn } },
     { kind: "notify", name: "session/updated", payload: { session: updated } },
   ]);
+  const statsTrace = h.trace[3];
+  assert.ok(statsTrace?.kind === "topic" && statsTrace.name === "session/statsUpdated" && statsTrace.topic === topic);
+  const stats = h.last("session/statsUpdated").stats;
+  assert.equal(stats.turns, 1);
+  assert.equal(stats.steps, 1);
+  assert.deepEqual(stats.usage, {
+    inputTokens: 12,
+    outputTokens: 3,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    reasoningTokens: 0,
+  });
   assert.equal(h.summaryRow(sessionId)?.last_turn_status, "completed");
   assert.equal(h.summaryRow(sessionId)?.last_activity_at, started[1]?.createdAt);
 
@@ -1062,7 +1076,7 @@ test("the end of the stream saves the output and the end of the turn, then tells
     completedAt: started[2]?.createdAt,
     text: "hello",
   };
-  assert.deepEqual(content, { seq: 6, turns: [{ turn, items: [userItem, item] }] });
+  assert.deepEqual(content, { seq: 6, turns: [{ turn, items: [userItem, item] }], stats });
   assert.deepEqual(h.call("session/list", {}).sessions, [updated]);
 });
 
@@ -1167,7 +1181,13 @@ test("stopping aborts the request, waits for its end and records the user as the
 
   stream.end({ blocks: [{ type: "text", text: "par" }], outcome: "interrupted" });
   assert.deepEqual(await stopping, {});
-  assert.deepEqual(h.names(), ["item/completed", "turn/completed", "session/updated", "response"]);
+  assert.deepEqual(h.names(), [
+    "item/completed",
+    "turn/completed",
+    "session/updated",
+    "session/statsUpdated",
+    "response",
+  ]);
   assert.deepEqual(h.events(sessionId).at(-1)?.body, { status: "interrupted", interruptReason: "user" });
   const turn = h.last("turn/completed").turn;
   assert.equal(turn.status, "interrupted");
@@ -1276,7 +1296,7 @@ test("an end that cannot be saved keeps the turn running until a stop saves it",
   h.trace.length = 0;
   assert.deepEqual(await h.callAsync("turn/interrupt", { sessionId, turnId }), {});
   assert.equal(stream.aborts, 0);
-  assert.deepEqual(h.names(), ["item/completed", "turn/completed", "session/updated"]);
+  assert.deepEqual(h.names(), ["item/completed", "turn/completed", "session/updated", "session/statsUpdated"]);
   // The reply had finished on its own: that is how the turn ends.
   assert.deepEqual(h.events(sessionId).at(-1)?.body, { status: "completed" });
   assert.deepEqual(h.events(sessionId).at(-2)?.body.output, TEXT_OUTPUT("the whole reply"));
@@ -1386,7 +1406,14 @@ test("a retry starts a turn that points at the old one and sends its text again 
   // The text is a copy of the retried turn's, as it was.
   assert.equal(events.at(-2)?.body.text, "  ask\n");
   assert.equal(h.last("turn/started").turn.retryOf, first.turnId);
-  assert.deepEqual(h.names(), ["turn/started", "item/started", "item/completed", "item/started", "session/updated"]);
+  assert.deepEqual(h.names(), [
+    "turn/started",
+    "item/started",
+    "item/completed",
+    "item/started",
+    "session/updated",
+    "session/statsUpdated",
+  ]);
   // The interrupted attempt said something, and still it is not in the request: it was retried.
   assert.deepEqual(h.stream().request.messages, [
     { role: "user", text: "kept" },
@@ -1871,7 +1898,14 @@ test("deleting a session with a running turn ends the turn first, then removes i
   assert.deepEqual(await deleting, {});
   await assert.rejects(again, code("session.not_found", { sessionId }));
   assert.equal(stream.aborts, 1);
-  assert.deepEqual(h.names(), ["item/completed", "turn/completed", "session/updated", "session/removed", "clearTopic"]);
+  assert.deepEqual(h.names(), [
+    "item/completed",
+    "turn/completed",
+    "session/updated",
+    "session/statsUpdated",
+    "session/removed",
+    "clearTopic",
+  ]);
   assert.deepEqual(h.last("session/updated").session.lastTurn?.interruptReason, "user");
   assert.deepEqual(h.trace.at(-1), { kind: "clearTopic", topic });
   assert.deepEqual(h.sql("SELECT * FROM sessions_event"), []);
@@ -1894,7 +1928,14 @@ test("deleting a session whose turn end could not be saved saves it first or fai
 
   h.exec("DROP TRIGGER fail_end");
   await h.callAsync("session/delete", { sessionId });
-  assert.deepEqual(h.names(), ["item/completed", "turn/completed", "session/updated", "session/removed", "clearTopic"]);
+  assert.deepEqual(h.names(), [
+    "item/completed",
+    "turn/completed",
+    "session/updated",
+    "session/statsUpdated",
+    "session/removed",
+    "clearTopic",
+  ]);
   assert.equal(stream.aborts, 0);
 });
 
@@ -2105,6 +2146,7 @@ const EVENT_TYPES: Record<
     | "compaction.requested"
     | "compaction.completed"
     | "session.meta_updated"
+    | "session.rewound"
   >,
   true
 > = {
@@ -2249,9 +2291,11 @@ test("unloading ends running turns as host_shutdown and waits until they are sav
     "item/completed",
     "turn/completed",
     "session/updated",
+    "session/statsUpdated",
     "item/completed",
     "turn/completed",
     "session/updated",
+    "session/statsUpdated",
   ]);
   assert.equal(first.all("turn/completed")[0]?.turn.status, "completed");
   assert.equal(first.all("turn/completed")[1]?.turn.interruptReason, "host_shutdown");
@@ -2300,7 +2344,7 @@ test("unloading saves an end that could not be saved before, and leaves it to th
   await first.dispose();
   // The request was over: nothing is aborted, and the turn ends as what it was.
   assert.equal(stream.aborts, 0);
-  assert.deepEqual(first.names(), ["item/completed", "turn/completed", "session/updated"]);
+  assert.deepEqual(first.names(), ["item/completed", "turn/completed", "session/updated", "session/statsUpdated"]);
   assert.equal(first.last("turn/completed").turn.status, "completed");
 
   const second = await mount(t, { root: first.root });
@@ -2394,7 +2438,7 @@ test("the first completed turn asks for a title once and takes what comes back",
     reasoning: "off",
     maxOutputTokens: 512,
   });
-  assert.deepEqual(h.names(), ["item/completed", "turn/completed", "session/updated"]);
+  assert.deepEqual(h.names(), ["item/completed", "turn/completed", "session/updated", "session/statsUpdated"]);
 
   // Its stream is nobody's business.
   h.trace.length = 0;
@@ -2406,13 +2450,17 @@ test("the first completed turn asks for a title once and takes what comes back",
   await flush();
   assert.deepEqual(h.events(sessionId).at(-1)?.body, { title: "Sorting a list in Python", source: "auto", usage });
   assert.equal(h.events(sessionId).at(-1)?.turnId, null);
-  assert.deepEqual(h.trace, [
-    {
-      kind: "notify",
-      name: "session/updated",
-      payload: { session: { ...h.last("session/updated").session, title: "Sorting a list in Python" } },
-    },
-  ]);
+  assert.deepEqual(h.names(), ["session/updated", "session/statsUpdated"]);
+  assert.deepEqual(h.last("session/updated"), {
+    session: { ...h.last("session/updated").session, title: "Sorting a list in Python" },
+  });
+  assert.deepEqual(h.last("session/statsUpdated").stats.auxiliaryUsage, {
+    inputTokens: 80,
+    outputTokens: 6,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    reasoningTokens: 0,
+  });
   assert.equal(h.summaryRow(sessionId)?.title, "Sorting a list in Python");
   // The title request is no turn: the activity time and the last turn stay.
   assert.equal(h.summaryRow(sessionId)?.last_activity_at, events[1]?.createdAt);
@@ -2606,7 +2654,7 @@ test("a title request that cannot be recorded is not sent, and the turn has ende
   const stopping = h.callAsync("turn/interrupt", { sessionId, turnId });
   stream.end(TEXT_OUTPUT("hi"));
   assert.deepEqual(await stopping, {});
-  assert.deepEqual(h.names(), ["item/completed", "turn/completed", "session/updated"]);
+  assert.deepEqual(h.names(), ["item/completed", "turn/completed", "session/updated", "session/statsUpdated"]);
   assert.equal(h.summaryRow(sessionId)?.last_turn_status, "completed");
   assert.equal(h.fake.streams.length, 1);
   assert.equal(h.events(sessionId).length, 6);
@@ -2948,6 +2996,151 @@ test("item/completed strips stale retrying metadata when a turn fails or is inte
   if (completedFail.type === "assistantMessage") {
     assert.equal("retrying" in completedFail, false);
   }
+});
+
+test("turn/edit rewinds the tail via append-only session.rewound, preserves metadata & attachments, and validates guards", async (t) => {
+  const { h, sessionId } = await withSession(t);
+  const store = createSessionStore(h.ctx.storage);
+
+  const first = h.send(sessionId, "first question");
+  first.stream.end({
+    blocks: [{ type: "text", text: "first answer" }],
+    outcome: "completed",
+    usage: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0 },
+  });
+  await flush();
+
+  h.call("session/rename", { sessionId, title: "Kept Title" });
+
+  const attachment = {
+    kind: "file" as const,
+    resourceId: newId("res"),
+    filename: "notes.txt",
+    mimeType: "text/plain",
+    sizeBytes: 12,
+  };
+  const secondStart = h.call("turn/start", {
+    sessionId,
+    input: { text: "second question", attachments: [attachment] },
+  });
+  const secondStream = h.stream();
+  secondStream.end({
+    blocks: [{ type: "text", text: "second answer" }],
+    outcome: "completed",
+    usage: { inputTokens: 200, outputTokens: 30, cacheReadTokens: 0, cacheWriteTokens: 0 },
+  });
+  await flush();
+
+  const third = h.send(sessionId, "third question");
+  third.stream.end(TEXT_OUTPUT("third answer"));
+  await flush();
+
+  // Edit turn 2 in-place while omitting attachments -> inherits original attachment and rewinds turns 2 & 3.
+  h.trace.length = 0;
+  const edited = h.call("turn/edit", {
+    sessionId,
+    turnId: secondStart.turnId,
+    input: { text: "second revised" },
+  });
+  const names = h.names();
+  const rewoundIdx = names.indexOf("session/rewound");
+  const startedIdx = names.indexOf("turn/started");
+  assert.ok(
+    rewoundIdx !== -1 && startedIdx !== -1 && rewoundIdx < startedIdx,
+    `expected session/rewound before turn/started: ${names}`,
+  );
+  assert.deepEqual(h.last("session/rewound").fromTurnId, secondStart.turnId);
+  assert.deepEqual(h.last("session/rewound").removedTurnIds, [secondStart.turnId, third.turnId]);
+
+  // Model request only sees turn 1 + the revised prompt (including inherited file attachment, no rewound turns!).
+  const editedStream = h.stream();
+  const reqMsgs = editedStream.request.messages;
+  assert.equal(reqMsgs.length, 3);
+  assert.equal(reqMsgs[0]?.role === "user" ? reqMsgs[0].text : "", "first question");
+  assert.equal(reqMsgs[1]?.role, "assistant");
+  const lastReqText = reqMsgs[2]?.role === "user" ? reqMsgs[2].text : "";
+  assert.ok(lastReqText.startsWith("second revised"));
+  assert.ok(lastReqText.includes('Attached file "notes.txt"'));
+
+  // While the edited turn is running, another edit is rejected with turn.already_running.
+  assert.throws(
+    () => h.call("turn/edit", { sessionId, turnId: first.turnId, input: { text: "busy" } }),
+    code("turn.already_running"),
+  );
+
+  editedStream.end({
+    blocks: [{ type: "text", text: "second revised answer" }],
+    outcome: "completed",
+    usage: { inputTokens: 150, outputTokens: 25, cacheReadTokens: 0, cacheWriteTokens: 0 },
+  });
+  await flush();
+
+  // Event log stays append-only and foldSummary matches the persisted summary row!
+  const allEvents = store.events(sessionId);
+  assert.ok(allEvents.some((e) => e.type === "session.rewound"));
+  assert.deepEqual(store.summary(sessionId), foldSummary(sessionId, allEvents));
+  assert.equal(h.summaryRow(sessionId)?.title, "Kept Title");
+
+  // Subscribed view shows only turn 1 + edited turn (with inherited attachment), while cumulative spend stays honest.
+  const sub = h.call("session/subscribe", { sessionId });
+  assert.deepEqual(
+    sub.turns.map((entry) => entry.turn.id),
+    [first.turnId, edited.turnId],
+  );
+  const editedUser = sub.turns[1]?.items[0];
+  assert.equal(editedUser?.type, "userMessage");
+  if (editedUser?.type === "userMessage") {
+    assert.equal(editedUser.text, "second revised");
+    assert.deepEqual(editedUser.attachments, [attachment]);
+  }
+  assert.equal(sub.stats?.turns, 2);
+  assert.equal(sub.stats?.steps, 4);
+
+  // Forking after a rewound session reproduces only active turns cleanly.
+  const forked = h.call("session/fork", { sessionId, turnId: edited.turnId, cut: "after" }).session;
+  const forkedSub = h.call("session/subscribe", { sessionId: forked.id });
+  assert.equal(forkedSub.turns.length, 2);
+
+  // Guard checks: unknown or already-rewound turn -> turn.not_found; superseded turn -> turn.not_editable.
+  assert.throws(
+    () => h.call("turn/edit", { sessionId, turnId: newId("trn"), input: { text: "missing" } }),
+    code("turn.not_found"),
+  );
+  assert.throws(
+    () => h.call("turn/edit", { sessionId, turnId: secondStart.turnId, input: { text: "gone" } }),
+    code("turn.not_found"),
+  );
+  const retried = h.call("turn/retry", { sessionId, turnId: edited.turnId });
+  h.stream().end(TEXT_OUTPUT("retried ok"));
+  await flush();
+  assert.throws(
+    () => h.call("turn/edit", { sessionId, turnId: edited.turnId, input: { text: "superseded" } }),
+    code("turn.not_editable"),
+  );
+  assert.ok(retried.turnId);
+});
+
+test("turn/queuePromote with mode=steer immediately starts a stranded queued message when session is idle", async (t) => {
+  const { h, sessionId } = await withSession(t);
+  const running = h.send(sessionId, "initial");
+  const { message } = h.call("turn/enqueue", { sessionId, text: "queued follow-up", mode: "queue" });
+
+  // Interrupting leaves the queued item pending rather than auto-firing it.
+  const stopping = h.callAsync("turn/interrupt", { sessionId, turnId: running.turnId });
+  running.stream.end({ blocks: [], outcome: "interrupted" });
+  await stopping;
+  assert.equal(h.call("turn/queueList", { sessionId }).messages.length, 1);
+
+  // Promoting with mode="steer" while idle immediately starts a turn and clears the queue!
+  const beforeStreams = h.fake.streams.length;
+  const promoted = h.call("turn/queuePromote", { sessionId, messageId: message.id, mode: "steer" });
+  assert.deepEqual(promoted.messages, []);
+  assert.equal(h.fake.streams.length, beforeStreams + 1);
+  assert.equal(h.stream().request.messages.at(-1)?.role, "user");
+  const lastMsg = h.stream().request.messages.at(-1);
+  assert.equal(lastMsg?.role === "user" ? lastMsg.text : "", "queued follow-up");
+  h.stream().end(TEXT_OUTPUT("started right away"));
+  await flush();
 });
 
 function fail(): never {

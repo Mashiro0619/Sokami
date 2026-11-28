@@ -217,7 +217,14 @@ interface AssistantOutput {
   rawFinishReason?: string;       // 服务返回的原始结束原因
   error?: ModelError;             // outcome 为 failed 时一定有，其余没有
   usage?: ModelUsage;             // 服务报告了用量时有
+  timing?: ModelTiming;           // 单调时钟记录的本次实际请求耗时、TTFT 与解码耗时
   replay?: { adapter: string; version: number; data: JsonValue };
+}
+
+interface ModelTiming {
+  durationMs: number;             // 发起单次上游请求至结束的耗时（不含自动重试退避等待）
+  ttftMs?: number;                // 收到首个非空输出增量（text.delta / thinking.delta / toolcall.start / toolcall.delta）的耗时
+  decodeMs?: number;              // 首个输出增量至请求结束的解码耗时
 }
 ```
 
@@ -240,6 +247,7 @@ interface AssistantOutput {
 
 - `rawFinishReason` 是服务的原话（例如 `end_turn`、`length`、`content_filter`），只用于排查，不参与分支。
 - `error` 见[错误](#错误)，`usage` 见[用量](#用量)。
+- `timing` 由 `models` 在 `ctx.models.stream()` 中以单调时钟统一计量并写入终态 `AssistantOutput`：每次自动重试尝试都重置起点，因此限流退避等待不污染 `durationMs` 与 `ttftMs`；未产生输出块即失败时只记录 `durationMs`。
 - 正常说完却没有任何非空白的正文，不算 `completed`：`outcome` 是 `failed`，分类码 `model.empty_response`。
 
 ### replay

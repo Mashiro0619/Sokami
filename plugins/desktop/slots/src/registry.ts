@@ -85,6 +85,11 @@ export interface Registry {
   register(plugin: string, entry: RawEntry, component: unknown): () => void;
   /** The same source for the same name. */
   entries(name: string): Source<readonly EntryInfo[]>;
+  /** Verifies that every slot in `children` is currently declared by `plugin` with a matching kind; throws `slots.not_declared` otherwise. */
+  assertDeclared(
+    plugin: string,
+    children: Readonly<Record<string, SlotKind | undefined>>,
+  ): Readonly<Record<string, true>>;
   /** Entries whose slot has no declarer, by slot, then by entry. */
   undeclared(): UndeclaredEntry[];
 }
@@ -324,6 +329,23 @@ export function createRegistry(options: RegistryOptions = {}): Registry {
         entrySources.set(name, source);
       }
       return source;
+    },
+
+    assertDeclared(plugin, children) {
+      const snapshot = store.getSnapshot();
+      const allowed: Record<string, true> = {};
+      for (const [slotName, kind] of Object.entries(children)) {
+        if (kind === undefined) continue;
+        const state = snapshot.get(slotName);
+        if (state?.declaredBy !== plugin || state.kind !== kind) {
+          fail(SlotsErrorCode.notDeclared, `slot "${slotName}" is not declared by plugin "${plugin}"`, {
+            slot: slotName,
+            plugin,
+          });
+        }
+        allowed[slotName] = true;
+      }
+      return allowed;
     },
 
     undeclared() {

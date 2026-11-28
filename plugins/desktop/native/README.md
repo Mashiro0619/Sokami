@@ -43,7 +43,7 @@ export interface NativeBridge {
   };
   dialog: {
     pickFolder(options: { title: string }): Promise<string | null>;   // 取消时是 null
-    pickFiles?(options: { title: string; multiple?: boolean }): Promise<string[]>;
+    pickFiles?(options: PickFilesOptions): Promise<string[]>;
   };
   files?: {
     getPathForFile(file: File): string;   // Electron 45 webUtils.getPathForFile
@@ -126,7 +126,7 @@ declare module "@deepseek-ai/cordis" {
 | `ide.detect(options?)` | 探测本机已安装外部 IDE 与 Windows Terminal（内存缓存，`refresh: true` 强制刷新） | `readonly ExternalIde[]` |
 | `ide.open(request)` | 拉起选定编辑器或自定义命令打开目录或 `file[:line[:column]]`（Windows 自动剥离 `ELECTRON_RUN_AS_NODE`） | 无 |
 | `dialog.pickFolder({ title })` | 打开系统的选择文件夹对话框，`title` 是对话框标题 | 选定的绝对路径；用户取消时是 `null` |
-| `dialog.pickFiles({ title, multiple? })` | 打开系统的选择文件对话框（供输入区添加附件） | 选定的绝对路径数组；取消时为空数组 |
+| `dialog.pickFiles({ title, multiple?, filters? })` | 打开系统的选择文件对话框（供输入区添加附件、本地技能文件导入等） | 选定的绝对路径数组；取消时为空数组 |
 | `files.getPathForFile(file)` | 经 Electron `webUtils.getPathForFile` 解析拖放 `File` 对象的本机绝对路径 | 绝对路径字符串；无法解析时为空串 |
 | `shell.openExternal(url)` | 用系统浏览器打开一个 `http:` 或 `https:` 地址 | 无 |
 | `shell.showItemInFolder(path)` | 在系统的文件管理器里显示一个绝对路径 | 无 |

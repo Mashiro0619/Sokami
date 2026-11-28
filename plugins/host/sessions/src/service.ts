@@ -31,7 +31,7 @@ import { runSessionCompaction } from "./compaction.ts";
 import { inspectSessionContext } from "./context-inspector.ts";
 import type { SessionEvent } from "./events.ts";
 import { type ExportMarkdownOptions, exportSessionToMarkdown } from "./export-markdown.ts";
-import { foldContent, foldMarkers, type SummaryState } from "./fold-events.ts";
+import { foldContent, foldMarkers, projectActiveEvents, type SummaryState } from "./fold-events.ts";
 import { planFork } from "./fork.ts";
 import {
   type CompactionEntry,
@@ -532,7 +532,7 @@ export class SessionService extends Service {
     sessionId: SessionId,
     afterSeq = 0,
   ): Array<{ seq: number; tag: "user-instruction" | "constraint" | "fact"; text: string }> {
-    const events = this.parts.store.events(sessionId);
+    const events = projectActiveEvents(this.parts.store.events(sessionId));
     const items: Array<{ seq: number; tag: "user-instruction" | "constraint" | "fact"; text: string }> = [];
     for (const event of events) {
       if (event.seq <= afterSeq) continue;
@@ -1262,6 +1262,79 @@ export class SessionService extends Service {
     return this.parts.runner.start(sessionId, { retryOf: turnId });
   }
 
+  /** Edits an existing turn's user message in-place by rewinding the session tail from `turnId` and starting a new turn. */
+  editTurn(
+    sessionId: SessionId,
+    turnId: TurnId,
+    input: {
+      text: string;
+      attachments?: UserAttachment[];
+      extraContexts?: ReadonlyArray<{ source: string; text: string }>;
+    },
+  ): TurnId {
+    return this.parts.runner.start(sessionId, {
+      editOf: turnId,
+      text: input.text,
+      ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
+      ...(input.extraContexts === undefined ? {} : { extraContexts: input.extraContexts }),
+    });
+  }
+
+  /** Evaluates registered `UserPromptSubmit` hooks before rewinding and restarting an edited turn in-place. */
+  async editTurnAsync(
+    sessionId: SessionId,
+    turnId: TurnId,
+    input: {
+      text: string;
+      attachments?: UserAttachment[];
+      extraContexts?: ReadonlyArray<{ source: string; text: string }>;
+    },
+  ): Promise<TurnId> {
+    this.parts.store.requireSummary(sessionId);
+    if (this.isRunning(sessionId)) {
+      throw new SokamiError(TurnErrorCode.alreadyRunning, "the session has a running turn", {
+        details: { sessionId },
+      });
+    }
+    if (this.inflightCompactions.has(sessionId)) {
+      throw new SokamiError(SessionErrorCode.compactionRunning, "a compaction is already running for this session", {
+        details: { sessionId },
+      });
+    }
+
+    const controller = new AbortController();
+    const promise = (async (): Promise<TurnId> => {
+      const evaluated = await this.evaluateBeforeUserMessage(sessionId, input.text, controller.signal);
+      if (controller.signal.aborted) {
+        throw new SokamiError(TurnErrorCode.notRunning, "turn edit was aborted", { details: { sessionId } });
+      }
+      if (evaluated.blockReason !== undefined) {
+        throw new SokamiError(TurnErrorCode.blockedByHook, evaluated.blockReason, {
+          details: { sessionId },
+        });
+      }
+      if (this.parts.store.summary(sessionId) === undefined) {
+        throw new SokamiError(SessionErrorCode.notFound, "the session does not exist", { details: { sessionId } });
+      }
+      const collectedContexts = [...(input.extraContexts ?? []), ...evaluated.extraContexts];
+      return this.editTurn(sessionId, turnId, {
+        text: input.text,
+        ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
+        ...(collectedContexts.length > 0 ? { extraContexts: collectedContexts } : {}),
+      });
+    })();
+
+    const record = { controller, promise };
+    this.startingTurns.set(sessionId, record);
+    try {
+      return await promise;
+    } finally {
+      if (this.startingTurns.get(sessionId) === record) {
+        this.startingTurns.delete(sessionId);
+      }
+    }
+  }
+
   interruptTurn(sessionId: SessionId, turnId: TurnId): Promise<void> {
     return this.parts.runner.interrupt(sessionId, turnId);
   }
@@ -1305,6 +1378,7 @@ export class SessionService extends Service {
       now: now(),
     });
     rpc.notify("session/queueUpdated", { sessionId, messages: store.listQueue(sessionId) });
+    if (input.mode === "steer") runner.notifySteer(sessionId);
     return message;
   }
 
@@ -1318,7 +1392,7 @@ export class SessionService extends Service {
     messageId: QueuedMessageId,
     patch: { text?: string; mode?: QueueMode },
   ): QueuedMessage {
-    const { store, now, rpc } = this.parts;
+    const { store, runner, now, rpc } = this.parts;
     store.requireSummary(sessionId);
     const updated = store.updateQueuedMessage(sessionId, messageId, {
       ...(patch.text === undefined ? {} : { text: patch.text }),
@@ -1326,6 +1400,7 @@ export class SessionService extends Service {
       now: now(),
     });
     rpc.notify("session/queueUpdated", { sessionId, messages: store.listQueue(sessionId) });
+    if (updated.mode === "steer") runner.notifySteer(sessionId);
     return updated;
   }
 
@@ -1337,10 +1412,20 @@ export class SessionService extends Service {
   }
 
   promoteQueue(sessionId: SessionId, messageId: QueuedMessageId, mode?: QueueMode): QueuedMessage[] {
-    const { store, now, rpc } = this.parts;
+    const { store, runner, now, rpc } = this.parts;
     store.requireSummary(sessionId);
     const messages = store.promoteQueuedMessage(sessionId, messageId, mode, now());
+    const promoted = messages.find((m) => m.id === messageId);
+    if (promoted?.mode === "steer" && !this.isRunning(sessionId) && !this.isCompacting(sessionId)) {
+      this.startQueuedTurn(sessionId, promoted);
+      const remaining = store.listQueue(sessionId);
+      if (remaining.some((m) => m.id === promoted.id)) {
+        rpc.notify("session/queueUpdated", { sessionId, messages: remaining });
+      }
+      return remaining;
+    }
     rpc.notify("session/queueUpdated", { sessionId, messages });
+    if (messages.some((m) => m.mode === "steer")) runner.notifySteer(sessionId);
     return messages;
   }
 

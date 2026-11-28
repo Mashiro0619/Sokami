@@ -127,6 +127,7 @@ export const PermissionErrorCode = {
   notFound: "permission.not_found",
   ruleNotFound: "permission.rule_not_found",
   bannedPrefix: "permission.banned_prefix",
+  exceedsAncestorCeiling: "permission.exceeds_ancestor_ceiling",
   invalidPattern: "permission.invalid_pattern",
   alreadyResolved: "permission.already_resolved",
   guardianCircuitOpen: "permission.guardian_circuit_open",
@@ -153,7 +154,7 @@ declare module "@sokami/contracts" {
   interface Methods {
     "permission/getMode": {
       params: { sessionId?: SessionId };
-      result: { mode: PermissionMode; defaultMode: PermissionMode };
+      result: { mode: PermissionMode; defaultMode: PermissionMode; ceiling?: PermissionMode };
     };
     "permission/setMode": {
       params: { sessionId?: SessionId; mode: PermissionMode };
@@ -216,7 +217,7 @@ declare module "@sokami/contracts" {
   }
 
   interface Notifications {
-    "permission/modeChanged": { sessionId: SessionId | null; mode: PermissionMode };
+    "permission/modeChanged": { sessionId: SessionId | null; mode: PermissionMode; ceiling?: PermissionMode };
     "approval/requested": { approval: PendingApproval };
     "approval/resolved": { approvalId: ApprovalId; sessionId: SessionId; decision: ApprovalDecision | "cancelled" };
     "clarification/requested": { clarification: PendingClarification };

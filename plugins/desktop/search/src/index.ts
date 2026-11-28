@@ -1,22 +1,27 @@
-// Desktop plugin `search`: full-text session search modal (`Ctrl+Shift+F`), sidebar button, and `ctx.search` service.
+// Desktop plugin `search`: full-text session search modal (`Ctrl+Shift+F`), sidebar button, settings section, and `ctx.search` service.
 
 import { type Context, Service } from "@deepseek-ai/cordis";
-import type { ProjectId, SessionId } from "@sokami/contracts";
+import type { ProjectId, SessionId, TurnId } from "@sokami/contracts";
 // Type only: brings in desktop services, commands, slots, and Host protocol declarations.
 import type {} from "@sokami/desktop-commands";
 import type {} from "@sokami/desktop-connection";
+import type {} from "@sokami/desktop-conversation";
 import type {} from "@sokami/desktop-i18n";
+import type {} from "@sokami/desktop-projects";
 import type { Target } from "@sokami/desktop-sessions";
 import type {} from "@sokami/desktop-settings";
 import type {} from "@sokami/desktop-shell";
 import type {} from "@sokami/desktop-slots";
-import type {} from "@sokami/host-search/protocol";
+import type { SearchDocKind, SearchModelToolScope } from "@sokami/host-search/protocol";
 import { createStore } from "@sokami/store";
+import { toast } from "@sokami/ui-desktop/components/sonner";
 import { z } from "zod";
 import "./commands.ts";
 import { SearchDialog, type SearchOverlayState } from "./components/search-dialog.tsx";
+import { SearchSettingsSection } from "./components/search-settings-section.tsx";
 import { SidebarSearchButton } from "./components/sidebar-search-button.tsx";
 import { zhCN } from "./locales/zh-CN.ts";
+import { pushRecentQuery, removeRecentQuery } from "./search-helpers.ts";
 
 export interface SearchClient {
   open(initialQuery?: string): void;
@@ -30,7 +35,7 @@ declare module "@deepseek-ai/cordis" {
 }
 
 export const name = "search";
-export const inject = ["host", "sessions", "settings", "shell", "commands", "slots", "i18n"];
+export const inject = ["host", "sessions", "projects", "settings", "shell", "commands", "slots", "i18n"];
 export const Config = z.strictObject({});
 
 class SearchGuiService extends Service implements SearchClient {
@@ -55,12 +60,14 @@ class SearchGuiService extends Service implements SearchClient {
 export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const host = ctx.host;
   const sessions = ctx.sessions;
+  const projects = ctx.projects;
   const settings = ctx.settings;
   const shell = ctx.shell;
   const i18n = ctx.i18n;
   i18n.register("zh-CN", zhCN);
 
   const modelToolSrc = settings.source("search.modelToolEnabled");
+  const defaultScopeSrc = settings.source("search.modelToolDefaultScope");
 
   const resolveProjectId = (target?: Target | null): ProjectId | null => {
     const t = target ?? sessions.currentSource.getSnapshot().current;
@@ -69,26 +76,25 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     return sessions.list().find((s) => s.id === t.sessionId)?.projectId ?? null;
   };
 
+  const resolveSessionId = (target?: Target | null): SessionId | null => {
+    const t = target ?? sessions.currentSource.getSnapshot().current;
+    return t?.kind === "session" ? t.sessionId : null;
+  };
+
   const stateStore = createStore<SearchOverlayState>({
     open: false,
     initialQuery: "",
     projectId: resolveProjectId(),
-    modelToolEnabled: modelToolSrc.getSnapshot() ?? true,
+    sessionId: resolveSessionId(),
+    recentQueries: [],
   });
 
-  ctx.effect(() =>
-    modelToolSrc.subscribe(() => {
-      stateStore.set({
-        ...stateStore.getSnapshot(),
-        modelToolEnabled: modelToolSrc.getSnapshot() ?? true,
-      });
-    }),
-  );
   ctx.effect(() =>
     sessions.currentSource.subscribe(() => {
       stateStore.set({
         ...stateStore.getSnapshot(),
         projectId: resolveProjectId(),
+        sessionId: resolveSessionId(),
       });
     }),
   );
@@ -106,10 +112,44 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       open: true,
       initialQuery: initialQuery ?? "",
       projectId: resolveProjectId(),
+      sessionId: resolveSessionId(),
     });
   };
   const closeDialog = (): void => {
     stateStore.set({ ...stateStore.getSnapshot(), open: false, initialQuery: "" });
+  };
+  const recordRecentQuery = (query: string): void => {
+    const prev = stateStore.getSnapshot();
+    const next = pushRecentQuery(prev.recentQueries, query);
+    stateStore.set({ ...prev, recentQueries: next });
+  };
+  const deleteRecentQuery = (query: string): void => {
+    const prev = stateStore.getSnapshot();
+    stateStore.set({ ...prev, recentQueries: removeRecentQuery(prev.recentQueries, query) });
+  };
+  const clearRecentQueries = (): void => {
+    const prev = stateStore.getSnapshot();
+    if (prev.recentQueries.length === 0) return;
+    stateStore.set({ ...prev, recentQueries: [] });
+  };
+
+  const revealAndOpen = (sessionId: SessionId, turnId: TurnId | null | undefined, inSplit: boolean): void => {
+    if (turnId !== null && turnId !== undefined) {
+      void ctx.commands.run("conversation.revealTurn", { sessionId, turnId });
+    }
+    shell.showView("workbench");
+    if (inSplit) sessions.openInSplit(sessionId);
+    else sessions.open(sessionId);
+  };
+
+  const copyExcerpt = async (text: string): Promise<boolean> => {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      toast(i18n.t("search.dialog.copyFailed"));
+      return false;
+    }
   };
 
   new SearchGuiService(ctx, openDialog, closeDialog);
@@ -131,23 +171,26 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       inject: () => ({
         stateSource: stateStore,
         connectedSource: connectedStore,
-        openCommandSource,
+        sessionsSource: sessions.listSource,
+        projectsSource: projects.listSource,
         onClose: closeDialog,
+        onRecordRecentQuery: recordRecentQuery,
+        onRemoveRecentQuery: deleteRecentQuery,
+        onClearRecentQueries: clearRecentQueries,
         onQuery: (params: {
           query: string;
           projectId?: ProjectId | null;
+          sessionId?: SessionId;
           includeToolOutputs?: boolean;
+          includeArchived?: boolean;
+          includeSubagents?: boolean;
+          kinds?: SearchDocKind[];
           limit?: number;
         }) => host.request("search/query", params),
         onStatus: async () => (await host.request("search/status", {})).status,
-        onRebuild: async () => (await host.request("search/rebuild", {})).status,
-        onSetModelToolEnabled: async (enabled: boolean) => {
-          await settings.set("search.modelToolEnabled", enabled);
-        },
-        onOpenSession: (sessionId: SessionId) => {
-          shell.showView("workbench");
-          sessions.open(sessionId);
-        },
+        onOpenSession: (sessionId: SessionId, turnId?: TurnId | null) => revealAndOpen(sessionId, turnId, false),
+        onOpenInSplit: (sessionId: SessionId, turnId?: TurnId | null) => revealAndOpen(sessionId, turnId, true),
+        onCopyExcerpt: copyExcerpt,
       }),
     },
     SearchDialog,
@@ -164,5 +207,27 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       }),
     },
     SidebarSearchButton,
+  );
+
+  ctx.slots.register(
+    {
+      name: "settings.chat.section",
+      id: "search-settings",
+      order: 40,
+      inject: () => ({
+        connectedSource: connectedStore,
+        modelToolEnabledSource: modelToolSrc,
+        modelToolDefaultScopeSource: defaultScopeSrc,
+        onSetModelToolEnabled: async (enabled: boolean) => {
+          await settings.set("search.modelToolEnabled", enabled);
+        },
+        onSetModelToolDefaultScope: async (scope: SearchModelToolScope) => {
+          await settings.set("search.modelToolDefaultScope", scope);
+        },
+        onStatus: async () => (await host.request("search/status", {})).status,
+        onRebuild: async () => (await host.request("search/rebuild", {})).status,
+      }),
+    },
+    SearchSettingsSection,
   );
 }

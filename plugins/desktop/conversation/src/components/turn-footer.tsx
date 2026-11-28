@@ -5,14 +5,27 @@ import type { Translate } from "@sokami/desktop-i18n";
 import type { AssistantMessageItem } from "@sokami/host-sessions/protocol";
 import { Alert, AlertDescription } from "@sokami/ui-desktop/components/alert";
 import { Button } from "@sokami/ui-desktop/components/button";
+import { HoverCard, HoverCardContent, HoverCardTrigger } from "@sokami/ui-desktop/components/hover-card";
+import { Popover, PopoverContent, PopoverTrigger } from "@sokami/ui-desktop/components/popover";
+import { Separator } from "@sokami/ui-desktop/components/separator";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { Details } from "@sokami/ui-desktop/composed/details";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { cn } from "@sokami/ui-desktop/lib/utils";
-import { GitFork, RotateCw, TriangleAlert } from "lucide-react";
+import { Database, GitFork, RotateCw, TriangleAlert } from "lucide-react";
 import type { ShownError } from "../errors.ts";
+import type { PerformanceUsageMode } from "../settings.ts";
+import {
+  formatCacheHitPercent,
+  formatCompactTokens,
+  formatExactTokens,
+  formatTelemetryDuration,
+  formatTokensPerSecond,
+  resolveEffectiveTps,
+  type TurnUsageSummary,
+} from "../telemetry.ts";
 import { inputTokens, type TurnFooter as TurnFooterModel } from "../turn-view.ts";
 import { CopyButton } from "./copy-button.tsx";
 
@@ -26,23 +39,35 @@ const REASONING = {
   max: "conversation.reasoning.max",
 } as const satisfies Record<AssistantMessageItem["request"]["reasoning"], string>;
 
-/** The model's name as a text button; what the request was made with shows when pointing at it. */
-function ModelInfo({ item, t }: { item: AssistantMessageItem; t: Translate }) {
+/** The model's name as a text button; what the request was made with shows in a HoverCard when pointing or focusing. */
+function ModelInfo({
+  item,
+  turnUsage,
+  t,
+}: {
+  item: AssistantMessageItem;
+  turnUsage: TurnUsageSummary | null;
+  t: Translate;
+}) {
   const { provider, model, reasoning } = item.request;
   const usage = item.usage;
+  const shownInput = turnUsage !== null ? turnUsage.promptTokens : usage !== undefined ? inputTokens(usage) : null;
+  const shownOutput = turnUsage !== null ? turnUsage.outputTokens : usage !== undefined ? usage.outputTokens : null;
   return (
-    <Tooltip>
-      <TooltipTrigger
+    <HoverCard>
+      <HoverCardTrigger
+        delay={250}
+        closeDelay={150}
         render={
           <button
             type="button"
-            className="min-w-0 cursor-default truncate rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="min-w-0 cursor-default truncate rounded-sm outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
           />
         }
       >
         {model.name}
-      </TooltipTrigger>
-      <TooltipContent className="flex-col items-start gap-0.5">
+      </HoverCardTrigger>
+      <HoverCardContent side="top" align="end" className="flex w-auto max-w-xs flex-col gap-1 text-xs">
         <span>{t("conversation.status.provider", { name: provider.name })}</span>
         <span>
           {model.name === model.modelId
@@ -50,11 +75,116 @@ function ModelInfo({ item, t }: { item: AssistantMessageItem; t: Translate }) {
             : t("conversation.status.modelWithId", { name: model.name, modelId: model.modelId })}
         </span>
         <span>{t("conversation.status.reasoning", { level: t(REASONING[reasoning]) })}</span>
-        {usage === undefined ? null : (
-          <span>{t("conversation.status.usage", { input: inputTokens(usage), output: usage.outputTokens })}</span>
-        )}
-      </TooltipContent>
-    </Tooltip>
+        {shownInput !== null && shownOutput !== null ? (
+          <span className="text-muted-foreground tabular-nums">
+            {t("conversation.status.usage", {
+              input: formatExactTokens(shownInput),
+              output: formatExactTokens(shownOutput),
+            })}
+          </span>
+        ) : null}
+      </HoverCardContent>
+    </HoverCard>
+  );
+}
+
+/** Clickable whole-turn token usage trigger opening a detailed accounting Popover. */
+function TurnUsagePopover({ usage, t }: { usage: TurnUsageSummary; t: Translate }) {
+  const totalCompact = t("conversation.stats.tokenCount", { count: formatCompactTokens(usage.totalTokens) });
+  const totalExact = t("conversation.stats.tokenCount", { count: formatExactTokens(usage.totalTokens) });
+  const cacheHit = formatCacheHitPercent(usage.cacheReadTokens, usage.promptTokens, 1);
+  const speed = resolveEffectiveTps(usage);
+
+  return (
+    <Popover>
+      <PopoverTrigger
+        render={
+          <button
+            type="button"
+            aria-label={t("conversation.stats.turnUsageLabel", { total: totalCompact })}
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-muted-foreground tabular-nums transition-colors outline-none hover:bg-accent/70 hover:text-foreground data-popup-open:bg-accent data-popup-open:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          />
+        }
+      >
+        <Database className="size-3 shrink-0" aria-hidden="true" />
+        <span>{totalCompact}</span>
+      </PopoverTrigger>
+      <PopoverContent side="top" align="end" sideOffset={8} className="w-76 gap-2.5 p-3.5 text-xs">
+        <div className="flex items-center justify-between gap-3">
+          <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-foreground">
+            <Database className="size-3.5 shrink-0" aria-hidden="true" />
+            <span className="truncate">{t("conversation.stats.turnUsageTitle")}</span>
+          </span>
+          <span className="shrink-0 font-medium text-foreground tabular-nums">{totalExact}</span>
+        </div>
+        <Separator />
+        <dl className="grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-1.5 text-xs">
+          {usage.steps > 1 ? (
+            <>
+              <dt className="text-muted-foreground">{t("conversation.stats.stepsLabel")}</dt>
+              <dd className="text-right font-medium text-foreground tabular-nums">
+                {t("conversation.stats.stepsOnly", { steps: usage.steps })}
+              </dd>
+            </>
+          ) : null}
+          {usage.models.length > 0 ? (
+            <>
+              <dt className="text-muted-foreground">{t("conversation.stats.modelLabel")}</dt>
+              <dd className="min-w-0 text-right font-medium break-words text-foreground">{usage.models.join("、")}</dd>
+            </>
+          ) : null}
+          {cacheHit !== null ? (
+            <>
+              <dt className="text-muted-foreground">{t("conversation.stats.cacheHitLabel")}</dt>
+              <dd className="text-right font-medium text-foreground tabular-nums">{`${cacheHit}%`}</dd>
+            </>
+          ) : null}
+          <dt className="text-muted-foreground">{t("conversation.stats.inputUncached")}</dt>
+          <dd className="text-right font-medium text-foreground tabular-nums">
+            {t("conversation.stats.tokenCount", { count: formatExactTokens(usage.inputTokens) })}
+          </dd>
+          <dt className="text-muted-foreground">{t("conversation.stats.cacheRead")}</dt>
+          <dd className="text-right font-medium text-foreground tabular-nums">
+            {t("conversation.stats.tokenCount", { count: formatExactTokens(usage.cacheReadTokens) })}
+          </dd>
+          {usage.cacheWriteTokens > 0 ? (
+            <>
+              <dt className="text-muted-foreground">{t("conversation.stats.cacheWrite")}</dt>
+              <dd className="text-right font-medium text-foreground tabular-nums">
+                {t("conversation.stats.tokenCount", { count: formatExactTokens(usage.cacheWriteTokens) })}
+              </dd>
+            </>
+          ) : null}
+          <dt className="text-muted-foreground">{t("conversation.stats.output")}</dt>
+          <dd className="text-right font-medium text-foreground tabular-nums">
+            {t("conversation.stats.tokenCount", { count: formatExactTokens(usage.outputTokens) })}
+            {usage.reasoningTokens > 0 ? (
+              <span className="ml-1 font-normal text-muted-foreground">
+                {t("conversation.stats.reasoningInline", {
+                  tokens: t("conversation.stats.tokenCount", { count: formatExactTokens(usage.reasoningTokens) }),
+                })}
+              </span>
+            ) : null}
+          </dd>
+          {usage.ttftSteps > 0 ? (
+            <>
+              <dt className="text-muted-foreground">{t("conversation.stats.ttft")}</dt>
+              <dd className="text-right font-medium text-foreground tabular-nums">
+                {formatTelemetryDuration(usage.ttftMs / usage.ttftSteps, t)}
+              </dd>
+            </>
+          ) : null}
+          {speed !== null ? (
+            <>
+              <dt className="text-muted-foreground">{t("conversation.stats.speed")}</dt>
+              <dd className="text-right font-medium text-foreground tabular-nums">
+                {t("conversation.stats.tps", { tps: formatTokensPerSecond(speed.tps) })}
+              </dd>
+            </>
+          ) : null}
+        </dl>
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -70,6 +200,10 @@ function OperationError({ error, t }: { error: ShownError; t: Translate }) {
 
 export interface TurnFooterProps {
   footer: TurnFooterModel;
+  /** Whole-turn aggregated token usage & timing across all settled steps, when available. */
+  turnUsage: TurnUsageSummary | null;
+  /** User display preference for performance & token usage details. */
+  performanceUsage: PerformanceUsageMode;
   /** The turn is the last of the session: its actions are always there. */
   last: boolean;
   /** The retry of this turn that is under way. */
@@ -92,6 +226,8 @@ export interface TurnFooterProps {
 /** One row that does not wrap: the actions keep their size, the model's name is what gets cut. */
 export function TurnFooter({
   footer,
+  turnUsage,
+  performanceUsage,
   last,
   retryPending,
   retryError,
@@ -109,6 +245,7 @@ export function TurnFooter({
   const retrySlow = useLasting(retryPending);
   const forkSlow = useLasting(forkPending);
   const actions = footer.copy || footer.retry !== "hidden" || footer.fork !== "hidden";
+  const showTurnUsage = performanceUsage === "detailed" && turnUsage !== null;
   const retryReasonKey = (code: string) =>
     code === "model.rate_limited"
       ? "conversation.status.retryReason.rateLimited"
@@ -145,7 +282,7 @@ export function TurnFooter({
               ? t("conversation.status.interrupted")
               : null;
   const spinnerLine = line.kind === "waiting" || line.kind === "retrying";
-  const row = text !== null || actions || info !== null;
+  const row = text !== null || actions || info !== null || showTurnUsage;
 
   return (
     <div className="flex flex-col gap-2">
@@ -162,7 +299,7 @@ export function TurnFooter({
           {text}
         </p>
       ) : null}
-      {row && (actions || info !== null) ? (
+      {row && (actions || info !== null || showTurnUsage) ? (
         <div className="flex h-6 min-w-0 items-center gap-1 text-xs text-muted-foreground">
           {actions ? (
             <div
@@ -175,51 +312,55 @@ export function TurnFooter({
               {footer.copy ? <CopyButton label={t("conversation.status.copy")} variant="icon" onCopy={onCopy} /> : null}
               {footer.retry === "hidden" ? null : (
                 <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <Button
-                        variant="ghost"
-                        size="icon-xs"
-                        aria-label={t("conversation.status.retry")}
-                        disabled={footer.retry === "disabled" || retryPending}
-                        onClick={onRetry}
-                      />
-                    }
-                  >
-                    {retrySlow ? <Spinner className="size-3" /> : <RotateCw />}
+                  <TooltipTrigger render={<span className="inline-flex" />}>
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={t("conversation.status.retry")}
+                      disabled={footer.retry === "disabled" || retryPending}
+                      // The focus stays on the button while its request runs.
+                      focusableWhenDisabled={retryPending}
+                      onClick={onRetry}
+                    >
+                      {retrySlow ? <Spinner className="size-3" /> : <RotateCw />}
+                    </Button>
                   </TooltipTrigger>
                   <TooltipContent>{t("conversation.status.retry")}</TooltipContent>
                 </Tooltip>
               )}
               {footer.fork === "hidden" ? null : (
                 <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <Button
-                        variant="ghost"
-                        size="icon-xs"
-                        aria-label={t("conversation.fork.action")}
-                        disabled={footer.fork === "disabled" || forkBusy}
-                        // The focus stays on the button while its request runs.
-                        focusableWhenDisabled={forkPending}
-                        onClick={onFork}
-                      />
-                    }
-                  >
-                    {forkSlow ? <Spinner className="size-3" /> : <GitFork />}
+                  <TooltipTrigger render={<span className="inline-flex" />}>
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={t("conversation.fork.action")}
+                      disabled={footer.fork === "disabled" || forkBusy}
+                      // The focus stays on the button while its request runs.
+                      focusableWhenDisabled={forkPending}
+                      onClick={onFork}
+                    >
+                      {forkSlow ? <Spinner className="size-3" /> : <GitFork />}
+                    </Button>
                   </TooltipTrigger>
                   <TooltipContent>{t("conversation.fork.action")}</TooltipContent>
                 </Tooltip>
               )}
             </div>
           ) : null}
-          {info === null ? null : (
+          {info !== null || showTurnUsage ? (
             <div className="ml-auto flex min-w-0 items-center gap-1">
-              <ModelInfo item={info.item} t={t} />
-              <span aria-hidden="true">·</span>
-              <span className="shrink-0">{formatDuration(info.durationMs)}</span>
+              {showTurnUsage && turnUsage !== null ? <TurnUsagePopover usage={turnUsage} t={t} /> : null}
+              {showTurnUsage && info !== null ? <span aria-hidden="true">·</span> : null}
+              {info !== null ? (
+                <>
+                  <ModelInfo item={info.item} turnUsage={turnUsage} t={t} />
+                  <span aria-hidden="true">·</span>
+                  <span className="shrink-0">{formatDuration(info.durationMs)}</span>
+                </>
+              ) : null}
             </div>
-          )}
+          ) : null}
         </div>
       ) : null}
       {retryError === null ? null : <OperationError error={retryError} t={t} />}

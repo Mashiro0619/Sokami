@@ -7,7 +7,7 @@ Host 插件：提供五档统一权限体系（`plan` / `ask` / `workspace_auto`
 - **提供服务**：`ctx.permissions`（`PermissionService`）。
 - **必须注入**：`storage`、`tools`、`rpc`、`settings`。
 - **可选接入**（子插件监听）：`models`（Guardian 审查）、`sessions`（注册权限模式读取器、`permission.mode_changed` / `approval.*` / `clarification.*` 审计事件落盘、模式切换增量 `context.message`、Plan 提案落盘与清空上下文切换）、`resources`（Plan Markdown 落盘及会话自有资源读取豁免）。
-- **扩展点**：向 `ctx.tools.addGuard(...)` 注册统一安全守卫；注册 `ask_user`、`propose_plan` 两个元工具；监听 `sessions/created` 锁定新会话初始模式、`sessions/deleted` 清理挂起提示与会话级放行集、`projects/removed` 清理对应项目级权限规则。
+- **扩展点**：向 `ctx.tools.addGuard(...)` 注册统一安全守卫（自动审查期间经 `execCtx.onPhase("guardian_reviewing" | "awaiting_approval" | null)` 实时回传阶段，并把 Guardian 研判结果、所用模型名 `modelName` 及含重试累计的 Token 用量 `usage` 写入 `ToolGuardDecision.details.guardian` 随 `tool.result` 落盘，供会话辅助用量统计与工具审查卡片消费）；注册 `ask_user`、`propose_plan` 两个元工具；监听 `sessions/created` 锁定新会话初始模式、`sessions/deleted` 清理挂起提示与会话级放行集、`projects/removed` 清理对应项目级权限规则。
 
 ## 协议（`./protocol`）
 
@@ -15,8 +15,8 @@ Host 插件：提供五档统一权限体系（`plan` / `ask` / `workspace_auto`
 
 | 方法 | 说明 |
 |---|---|
-| `permission/getMode` | 查询会话或默认权限模式 |
-| `permission/setMode` | 切换会话或默认模式；切换会话模式同步落盘并追加 `context.message` |
+| `permission/getMode` | 查询会话或默认权限模式；子智能体会话附带祖先上限 `ceiling` |
+| `permission/setMode` | 切换会话或默认模式；切换会话模式同步落盘并追加 `context.message`；子智能体越权切换抛 `permission.exceeds_ancestor_ceiling`，父会话切换同步向全部后代子智能体广播更新后的生效模式与 `ceiling` |
 | `permission/listRules` | 列出全局及指定项目规则 |
 | `permission/addRule` | 新增持久化允许/拒绝规则（拦截 `BANNED_PREFIX_SUGGESTIONS` 宽泛前缀） |
 | `permission/removeRule` | 删除指定规则 |

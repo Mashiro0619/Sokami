@@ -18,8 +18,12 @@ export interface SearchHit {
   readonly turnId: TurnId | null;
   readonly kind: SearchDocKind;
   readonly toolName?: string;
-  /** Excerpt with matched spans wrapped in `SEARCH_HIGHLIGHT_OPEN` / `SEARCH_HIGHLIGHT_CLOSE`. */
+  /** Compact single-line excerpt with matched spans wrapped in `SEARCH_HIGHLIGHT_OPEN` / `SEARCH_HIGHLIGHT_CLOSE`. */
   readonly snippet: string;
+  /** Longer newline-preserving excerpt (up to ~800 chars) with matched spans wrapped in highlight sentinels. */
+  readonly preview: string;
+  /** `"session"` when matched via same-session cross-message co-occurrence fallback; omitted / `"exact"` for single-document hits. */
+  readonly matchMode?: "exact" | "session";
   readonly score: number;
   readonly createdAt: number;
 }
@@ -50,10 +54,14 @@ declare module "@sokami/contracts" {
       params: {
         query: string;
         projectId?: ProjectId | null;
+        sessionId?: SessionId;
         includeToolOutputs?: boolean;
+        includeArchived?: boolean;
+        includeSubagents?: boolean;
+        kinds?: SearchDocKind[];
         limit?: number;
       };
-      result: { hits: SearchHit[]; totalMs: number };
+      result: { hits: SearchHit[]; totalMs: number; hasMore: boolean };
     };
     "search/rebuild": {
       params: Record<string, never>;

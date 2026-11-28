@@ -23,7 +23,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/comp
 import { Details } from "@sokami/ui-desktop/composed/details";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { cn } from "@sokami/ui-desktop/lib/utils";
-import { Ellipsis } from "lucide-react";
+import { Ellipsis, X } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { TITLE_MAX_LENGTH } from "../entries.ts";
 import type { Outcome, ShownError } from "../errors.ts";
@@ -101,7 +101,7 @@ function TitleInput({ sessionId, title, connected, t, onSubmit, onEnd }: TitleIn
       />
       {failure === null ? null : (
         // Below the bar, over the conversation: the bar keeps its height.
-        <div className="absolute top-full left-0 z-10 mt-1 w-full rounded-md border border-border bg-popover p-2 shadow-md">
+        <div className="absolute top-full left-0 z-10 mt-1 w-full rounded-lg bg-popover p-2 text-popover-foreground shadow-md ring-1 ring-foreground/10">
           <RowError id={errorId} className="mt-0">
             {t(failure.message)}
           </RowError>
@@ -167,10 +167,16 @@ export interface SessionHeaderProps {
   sessionId: SessionId;
   /** The session's title; empty while it has none, `null` while its summary is not there. */
   title: string | null;
+  /** Whether the session is currently archived (opened from Settings). */
+  archived?: boolean;
+  /** Whether this pane is the focused pane in Split View (dims inactive pane title subtly). */
+  dimmed?: boolean;
   location: ProjectLocation;
   connected: boolean;
   /** `sessions.delete` is registered. */
   canDelete: boolean;
+  /** Optional split-pane close action rendered inline in the single top bar. */
+  onCloseSplit?: () => void;
   /** Optional workbench-level trailing action controls (`workbench.main.actions`). */
   actions?: ReactNode;
   t: Translate;
@@ -240,7 +246,8 @@ export function SessionHeader(props: SessionHeaderProps) {
                       // Stays focusable without a connection, so that the reason can be read.
                       aria-disabled={!connected || props.title === null}
                       className={cn(
-                        "min-w-0 truncate rounded-sm px-1 text-left text-sm text-foreground outline-none",
+                        "min-w-0 truncate rounded-sm px-1 text-left text-sm outline-none transition-colors",
+                        props.dimmed ? "text-muted-foreground" : "text-foreground",
                         "focus-visible:ring-2 focus-visible:ring-ring",
                         connected ? "hover:bg-muted" : "cursor-default",
                       )}
@@ -255,6 +262,11 @@ export function SessionHeader(props: SessionHeaderProps) {
                 <TooltipContent>{connected ? title : t("conversation.header.disconnected")}</TooltipContent>
               </Tooltip>
             )}
+            {props.archived === true ? (
+              <Badge variant="secondary" className="ml-1.5 shrink-0">
+                {t("conversation.header.archived")}
+              </Badge>
+            ) : null}
           </BreadcrumbItem>
         </BreadcrumbList>
       </Breadcrumb>
@@ -307,6 +319,30 @@ export function SessionHeader(props: SessionHeaderProps) {
             ) : null}
           </DropdownMenuContent>
         </DropdownMenu>
+        {props.onCloseSplit !== undefined ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={t("conversation.split.close")}
+                  className="shrink-0 text-muted-foreground hover:text-foreground"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    props.onCloseSplit?.();
+                  }}
+                />
+              }
+            >
+              <X className="size-4" />
+            </TooltipTrigger>
+            <TooltipContent side="bottom" sideOffset={6}>
+              {t("conversation.split.close")}
+            </TooltipContent>
+          </Tooltip>
+        ) : null}
         {props.actions}
       </div>
     </header>

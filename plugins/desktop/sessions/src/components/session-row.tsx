@@ -298,7 +298,7 @@ export function SessionRow(props: SessionRowProps) {
                 <span
                   aria-hidden="true"
                   className={cn(
-                    "text-[11px] text-muted-foreground/60 tabular-nums group-focus-within/row:hidden group-hover/row:hidden [@media(hover:none)]:hidden",
+                    "text-xs text-muted-foreground/60 tabular-nums group-focus-within/row:hidden group-hover/row:hidden [@media(hover:none)]:hidden",
                     showMore && "hidden",
                   )}
                 >
@@ -327,7 +327,7 @@ export function SessionRow(props: SessionRowProps) {
                             // The list is one Tab stop: from the keyboard the menu opens with Shift+F10.
                             tabIndex={-1}
                             className={cn(
-                              "hidden size-5 group-focus-within/row:inline-flex group-hover/row:inline-flex [@media(hover:none)]:inline-flex",
+                              "hidden size-6 hover:bg-foreground/10 group-focus-within/row:inline-flex group-hover/row:inline-flex [@media(hover:none)]:inline-flex",
                               showMore && "inline-flex",
                             )}
                             // The button's click is not the row's: it does not open the session.

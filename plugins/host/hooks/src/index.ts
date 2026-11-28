@@ -6,7 +6,7 @@ import type {} from "@sokami/host-permissions";
 import type {} from "@sokami/host-platform";
 import type { ProjectService } from "@sokami/host-projects";
 import type {} from "@sokami/host-rpc";
-import type {} from "@sokami/host-sessions";
+import type { SessionService } from "@sokami/host-sessions";
 import type {} from "@sokami/host-settings";
 import type {} from "@sokami/host-storage";
 import type {} from "@sokami/host-tools";
@@ -76,6 +76,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   let dataDir: string | undefined;
   let projects: Pick<ProjectService, "get"> | undefined;
+  let sessions: Pick<SessionService, "getSummary" | "resolveCwd"> | undefined;
 
   ctx.plugin({
     name: "hooks",
@@ -153,6 +154,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     name: "hooks",
     inject: ["sessions"],
     apply(inner: Context) {
+      sessions = inner.sessions;
+      inner.effect(() => () => {
+        sessions = undefined;
+      });
       inner.sessions.addBeforeUserMessageHook(async ({ sessionId, projectId, cwd, text, signal }) => {
         const res = await service.runUserPromptSubmit({
           sessionId,
@@ -205,14 +210,6 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     inject: ["permissions"],
     apply(inner: Context) {
       inner.on("permissions/approvalRequested", (approval) => {
-        const sessions = (
-          inner as {
-            sessions?: {
-              getSummary(id: SessionId): { projectId: ProjectId | null } | undefined;
-              resolveCwd(id: SessionId): string | undefined;
-            };
-          }
-        ).sessions;
         const projectId = sessions?.getSummary(approval.sessionId)?.projectId ?? null;
         const cwd = sessions?.resolveCwd(approval.sessionId);
         void service.runNotificationEvent(

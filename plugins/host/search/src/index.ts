@@ -2,7 +2,7 @@
 
 import { join } from "node:path";
 import type { Context } from "@deepseek-ai/cordis";
-import { isId, type ParamsOf, type ProjectId } from "@sokami/contracts";
+import { isId, type ParamsOf, type ProjectId, type SessionId } from "@sokami/contracts";
 import type {} from "@sokami/host-platform";
 import type {} from "@sokami/host-rpc";
 import type { SessionService } from "@sokami/host-sessions";
@@ -13,7 +13,15 @@ import { SearchSettingsKey } from "./protocol.ts";
 import { SearchService } from "./service.ts";
 
 export type { SearchService } from "./service.ts";
-export { buildCjkBigrams, buildFtsQuery, buildHighlightedSnippet, capToolOutputForIndex } from "./text.ts";
+export {
+  buildCjkBigrams,
+  buildFtsQuery,
+  buildHighlightedPreview,
+  buildHighlightedSnippet,
+  capToolOutputForIndex,
+  parseFtsClauses,
+  prepareFtsText,
+} from "./text.ts";
 
 declare module "@deepseek-ai/cordis" {
   interface Context {
@@ -26,11 +34,17 @@ export const inject = ["platform", "rpc", "settings"];
 export const Config = z.strictObject({});
 
 const projectIdSchema = z.custom<ProjectId>((v) => isId("prj", v));
+const sessionIdSchema = z.custom<SessionId>((v) => isId("ses", v));
+const docKindSchema = z.enum(["title", "user", "assistant", "tool_output"]);
 
 const querySchema: z.ZodType<ParamsOf<"search/query">> = z.strictObject({
   query: z.string().max(400),
   projectId: projectIdSchema.nullable().exactOptional(),
+  sessionId: sessionIdSchema.exactOptional(),
   includeToolOutputs: z.boolean().exactOptional(),
+  includeArchived: z.boolean().exactOptional(),
+  includeSubagents: z.boolean().exactOptional(),
+  kinds: z.array(docKindSchema).min(1).max(4).exactOptional(),
   limit: z.number().int().min(1).max(100).exactOptional(),
 });
 const emptySchema = z.strictObject({});

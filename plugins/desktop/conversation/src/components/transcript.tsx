@@ -11,9 +11,10 @@ import {
   MessageScrollerViewport,
   useMessageScroller,
 } from "@sokami/ui-desktop/components/message-scroller";
+import { cn } from "@sokami/ui-desktop/lib/utils";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { forkBoundary, partitionSessionMarkers, turnEntries } from "../turn-view.ts";
-import type { ScrollState } from "../view-store.ts";
+import { findRevealTargetTurn, forkBoundary, partitionSessionMarkers, turnEntries } from "../turn-view.ts";
+import type { RevealTarget, ScrollState } from "../view-store.ts";
 import { CompactionMarker } from "./compaction-marker.tsx";
 import { ForkBoundary } from "./fork-boundary.tsx";
 import { SessionSwitchMarkerGroup } from "./session-switch-marker.tsx";
@@ -43,7 +44,13 @@ export interface TranscriptProps extends TurnContext {
    * the source is not in the list any more. `null` for a session that is not a fork.
    */
   origin: { readonly inheritedTurns: number; readonly title: string | null } | null;
+  /** Narrower horizontal padding when embedded inside the right Workbench panel. */
+  compact?: boolean;
+  /** Optional jump-to-turn request initiated from full-text search. */
+  pendingReveal?: RevealTarget | null;
   onSupersededOpenChange(turnId: TurnId, open: boolean): void;
+  /** Called once `pendingReveal` has been scrolled into view. */
+  onRevealConsumed?(turnId: TurnId): void;
   /** The session is being left: where it is scrolled to. */
   onLeave(scroll: ScrollState): void;
   /** Opens the session this one was forked from. */
@@ -95,7 +102,10 @@ export function Transcript(props: TranscriptProps) {
     supersededOpen,
     savedScroll,
     origin,
+    compact = false,
+    pendingReveal = null,
     onSupersededOpenChange,
+    onRevealConsumed,
     onLeave,
     onOpenOrigin,
     ...context
@@ -105,6 +115,8 @@ export function Transcript(props: TranscriptProps) {
   const viewport = useRef<HTMLDivElement>(null);
   // Where the user's scrolling left the view; `null` until anything scrolled.
   const position = useRef<ScrollState | null>(null);
+  const [highlightedTurnId, setHighlightedTurnId] = useState<TurnId | null>(null);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const entries = useMemo(() => turnEntries(turns), [turns]);
   const lastTurn = turns.at(-1);
   // The entry the boundary of a fork stands above; past the last one while the session has no turn of its own.
@@ -162,14 +174,76 @@ export function Transcript(props: TranscriptProps) {
 
   // Scroll positions are the browser's. A session left while reading comes back to where it was; one left
   // at the end, or opened for the first time, starts at the end, which is the scroller's own default.
+  // Skip restoring `savedScroll` when an explicit jump-to-turn reveal is pending for this mount.
   // biome-ignore lint/correctness/useExhaustiveDependencies: only the mount restores, and only the unmount saves.
   useLayoutEffect(() => {
     const element = viewport.current;
-    if (element !== null && savedScroll !== null && !savedScroll.following) element.scrollTop = savedScroll.top;
+    if (element !== null && pendingReveal === null && savedScroll !== null && !savedScroll.following) {
+      element.scrollTop = savedScroll.top;
+    }
     return () => {
       if (position.current !== null) onLeave(position.current);
     };
   }, []);
+
+  // Clear highlight timer on unmount.
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) clearTimeout(highlightTimerRef.current);
+    };
+  }, []);
+
+  // Jump-to-turn reveal (e.g. from full-text search): wait until the target turn is present in `entries`,
+  // expand folded superseded attempts if needed, scroll centered, and pulse a subtle semantic highlight ring.
+  const consumedRevealNonceRef = useRef<number | null>(null);
+  const supersededOpenRef = useRef(supersededOpen);
+  supersededOpenRef.current = supersededOpen;
+  const onSupersededOpenChangeRef = useRef(onSupersededOpenChange);
+  onSupersededOpenChangeRef.current = onSupersededOpenChange;
+  const onRevealConsumedRef = useRef(onRevealConsumed);
+  onRevealConsumedRef.current = onRevealConsumed;
+
+  const revealNonce = pendingReveal?.nonce ?? null;
+  const revealTurnId = pendingReveal?.turnId ?? null;
+  useEffect(() => {
+    if (revealTurnId === null || revealNonce === null || consumedRevealNonceRef.current === revealNonce) return;
+    const target = findRevealTargetTurn(entries, revealTurnId);
+    if (target === null) return;
+    consumedRevealNonceRef.current = revealNonce;
+    if (target.expandSuperseded && !supersededOpenRef.current.includes(target.entryTurnId)) {
+      onSupersededOpenChangeRef.current(target.entryTurnId, true);
+    }
+    let cancelled = false;
+    let done = false;
+    let frame2 = 0;
+    const frame1 = requestAnimationFrame(() => {
+      const performScroll = (): void => {
+        if (cancelled) return;
+        done = true;
+        scroller.scrollToMessage(target.entryTurnId, { align: "center", behavior: "smooth" });
+        setHighlightedTurnId(target.entryTurnId);
+        if (highlightTimerRef.current !== null) clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = setTimeout(() => {
+          setHighlightedTurnId((current) => (current === target.entryTurnId ? null : current));
+          highlightTimerRef.current = null;
+        }, 2200);
+        onRevealConsumedRef.current?.(revealTurnId);
+      };
+      if (target.expandSuperseded) {
+        frame2 = requestAnimationFrame(performScroll);
+      } else {
+        performScroll();
+      }
+    });
+    return () => {
+      cancelled = true;
+      if (!done && consumedRevealNonceRef.current === revealNonce) {
+        consumedRevealNonceRef.current = null;
+      }
+      cancelAnimationFrame(frame1);
+      if (frame2 !== 0) cancelAnimationFrame(frame2);
+    };
+  }, [revealTurnId, revealNonce, entries, scroller]);
 
   // A new turn (a message was sent, or the last turn retried) takes the view to the end and follows again.
   const lastTurnId = lastTurn?.id;
@@ -182,7 +256,13 @@ export function Transcript(props: TranscriptProps) {
 
   if (turns.length === 0) {
     return (
-      <div className="mx-auto flex min-h-0 w-full max-w-[808px] flex-1 flex-col items-center justify-center px-6">
+      <div
+        className={
+          compact
+            ? "mx-auto flex min-h-0 w-full max-w-[808px] flex-1 flex-col items-center justify-center px-4"
+            : "mx-auto flex min-h-0 w-full max-w-[808px] flex-1 flex-col items-center justify-center px-6"
+        }
+      >
         {boundaryRow}
       </div>
     );
@@ -198,7 +278,11 @@ export function Transcript(props: TranscriptProps) {
           position.current = { top: element.scrollTop, following: fromEnd <= SCROLL_EDGE_THRESHOLD };
         }}
       >
-        <MessageScrollerContent className="mx-auto w-full max-w-[808px] px-6 pt-2 pb-6">
+        <MessageScrollerContent
+          className={
+            compact ? "mx-auto w-full max-w-[808px] px-4 pt-2 pb-4" : "mx-auto w-full max-w-[808px] px-6 pt-2 pb-6"
+          }
+        >
           {compactions
             .filter((c) => c.afterTurnId === null)
             .map((c) => (
@@ -217,7 +301,14 @@ export function Transcript(props: TranscriptProps) {
             return (
               <Fragment key={turn.id}>
                 {index === boundary ? boundaryRow : null}
-                <MessageScrollerItem messageId={turn.id} className="flex flex-col gap-3">
+                <MessageScrollerItem
+                  messageId={turn.id}
+                  className={cn(
+                    "flex flex-col gap-3 rounded-xl transition-[box-shadow,background-color] duration-300",
+                    highlightedTurnId === turn.id &&
+                      "bg-warning/10 ring-2 ring-warning/60 ring-offset-4 ring-offset-background",
+                  )}
+                >
                   {replaced.length === 0 ? null : (
                     <ReplacedTurns
                       {...turnContext}

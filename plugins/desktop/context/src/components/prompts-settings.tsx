@@ -11,6 +11,7 @@ import type {
   PromptTemplateEntry,
 } from "@sokami/host-prompts/protocol";
 import type { Source } from "@sokami/store";
+import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@sokami/ui-desktop/components/accordion";
 import { Button } from "@sokami/ui-desktop/components/button";
 import {
   CodeBlock,
@@ -18,7 +19,6 @@ import {
   CodeBlockContent,
   CodeBlockCopyButton,
 } from "@sokami/ui-desktop/components/code-block";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@sokami/ui-desktop/components/collapsible";
 import { Input } from "@sokami/ui-desktop/components/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@sokami/ui-desktop/components/select";
 import { Separator } from "@sokami/ui-desktop/components/separator";
@@ -28,7 +28,6 @@ import { ToggleGroup, ToggleGroupItem } from "@sokami/ui-desktop/components/togg
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { SettingGroup, SettingRow } from "@sokami/ui-desktop/composed/setting-row";
 import { cn } from "@sokami/ui-desktop/lib/utils";
-import { ChevronRight } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ContextViewStore } from "../store.ts";
 
@@ -121,7 +120,6 @@ export function PromptsSettingsPage({
   const [savedHint, setSavedHint] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [previewOpen, setPreviewOpen] = useState(false);
 
   const selectionKey = `${slot}:${scope}:${scope === "project" ? (activeProjectId ?? "") : scope === "preset" ? presetName.trim() : ""}`;
   const lastSelectionKeyRef = useRef<string | null>(null);
@@ -427,44 +425,32 @@ export function PromptsSettingsPage({
       </SettingGroup>
 
       <SettingGroup>
-        <Collapsible open={previewOpen} onOpenChange={setPreviewOpen}>
-          <CollapsibleTrigger
-            render={
-              <button
-                type="button"
-                className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors outline-none hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring/50"
-              />
-            }
-          >
-            <div className="min-w-0 flex-1">
-              <div className="text-sm font-medium text-foreground">{t("context.prompts.defaultPreview")}</div>
-              <div className="mt-0.5 text-xs text-muted-foreground">
-                {t("context.prompts.defaultPreviewHint", { slot: t(`context.prompts.slot.${slot}`) })}
+        <Accordion>
+          <AccordionItem value="default-preview">
+            <AccordionTrigger className="items-center gap-3 rounded-none px-4 py-3 hover:bg-muted/40 hover:no-underline">
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-medium text-foreground">{t("context.prompts.defaultPreview")}</div>
+                <div className="mt-0.5 text-xs font-normal text-muted-foreground">
+                  {t("context.prompts.defaultPreviewHint", { slot: t(`context.prompts.slot.${slot}`) })}
+                </div>
               </div>
-            </div>
-            <ChevronRight
-              aria-hidden="true"
-              className={cn(
-                "size-4 shrink-0 text-muted-foreground transition-transform duration-150",
-                previewOpen && "rotate-90",
-              )}
-            />
-          </CollapsibleTrigger>
-          <CollapsibleContent className="border-t border-border p-4">
-            <CodeBlock size="sm">
-              <CodeBlockActions>
-                <CodeBlockCopyButton
-                  value={defaults[slot]}
-                  copyLabel={t("context.prompts.copyDefault")}
-                  copiedLabel={t("context.prompts.copied")}
-                />
-              </CodeBlockActions>
-              <CodeBlockContent wrap className="max-h-56 text-muted-foreground">
-                {defaults[slot]}
-              </CodeBlockContent>
-            </CodeBlock>
-          </CollapsibleContent>
-        </Collapsible>
+            </AccordionTrigger>
+            <AccordionContent className="border-t border-border p-4">
+              <CodeBlock size="sm">
+                <CodeBlockActions>
+                  <CodeBlockCopyButton
+                    value={defaults[slot]}
+                    copyLabel={t("context.prompts.copyDefault")}
+                    copiedLabel={t("context.prompts.copied")}
+                  />
+                </CodeBlockActions>
+                <CodeBlockContent wrap className="max-h-56 text-muted-foreground">
+                  {defaults[slot]}
+                </CodeBlockContent>
+              </CodeBlock>
+            </AccordionContent>
+          </AccordionItem>
+        </Accordion>
       </SettingGroup>
     </div>
   );

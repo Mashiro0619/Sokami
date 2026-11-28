@@ -89,14 +89,18 @@ export function failureNotice(item: AssistantMessageItem): FailureNotice | null 
 
 /** The Host's error codes. Plain maps: a Host plugin's constants cannot be imported as values. */
 const TURN = {
+  notFound: "turn.not_found",
   notLast: "turn.not_last",
   notEnded: "turn.not_ended",
   notForkable: "turn.not_forkable",
   notRetryable: "turn.not_retryable",
+  notEditable: "turn.not_editable",
   alreadyRunning: "turn.already_running",
   modelUnavailable: "turn.model_unavailable",
   protocolUnsupported: "turn.protocol_unsupported",
   reasoningUnsupported: "turn.reasoning_unsupported",
+  imagesUnsupported: "turn.images_unsupported",
+  blockedByHook: "turn.blocked_by_hook",
 } as const satisfies Record<string, TurnErrorCode>;
 const SESSION = {
   notFound: "session.not_found",
@@ -139,6 +143,34 @@ export function retryError(error: unknown): ShownError {
       return { message: "conversation.retry.sessionNotFound", details: null };
     default:
       return { message: "conversation.retry.failed", details: errorText(error) };
+  }
+}
+
+/** The words for a failed `turn/edit`. */
+export function editError(error: unknown): ShownError {
+  switch (businessCode(error)) {
+    case TURN.modelUnavailable:
+      return { message: "conversation.edit.modelUnavailable", details: null };
+    case TURN.protocolUnsupported:
+      return { message: "conversation.edit.protocolUnsupported", details: null };
+    case TURN.reasoningUnsupported:
+      return { message: "conversation.edit.reasoningUnsupported", details: null };
+    case TURN.imagesUnsupported:
+      return { message: "conversation.edit.imagesUnsupported", details: null };
+    case TURN.alreadyRunning:
+      return { message: "conversation.edit.alreadyRunning", details: null };
+    case TURN.notEditable:
+      return { message: "conversation.edit.notEditable", details: null };
+    case TURN.notFound:
+      return { message: "conversation.edit.notFound", details: null };
+    case TURN.blockedByHook:
+      return { message: "conversation.edit.blockedByHook", details: errorText(error) };
+    case SESSION.compactionRunning:
+      return { message: "conversation.edit.compactionRunning", details: null };
+    case SESSION_NOT_FOUND:
+      return { message: "conversation.edit.sessionNotFound", details: null };
+    default:
+      return { message: "conversation.edit.failed", details: errorText(error) };
   }
 }
 

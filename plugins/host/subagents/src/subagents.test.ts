@@ -369,4 +369,435 @@ describe("host-subagents", () => {
       mailbox.dispose();
     }
   });
+
+  it("wait_agents yields immediately on steerSignal, preserves mailbox delivery for still-running children, and populates structured details", async () => {
+    const modelId: ModelId = newId("mdl", Date.now() + 500);
+    const parentId: SessionId = newId("ses", Date.now() + 500);
+    const sessionsMap = new Map<SessionId, SessionSummary>();
+    const repliesMap = new Map<SessionId, string>();
+    const contextMessages: Array<{ sessionId: SessionId; source: string; text: string }> = [];
+    const enqueued: Array<{ sessionId: SessionId; text: string; mode?: string }> = [];
+
+    sessionsMap.set(parentId, {
+      id: parentId,
+      projectId: null,
+      removedProject: null,
+      title: "Parent session",
+      delegationDepth: 0,
+      modelId,
+      protocol: null,
+      reasoning: "medium",
+      createdAt: 1,
+      lastActivityAt: 1,
+      lastTurn: { id: newId("trn", 500), status: "running" },
+      pinned: false,
+      tags: [],
+    });
+
+    const ctx = new Context();
+    await ctx.plugin(toolsPlugin, {});
+
+    const service = new SubagentService(ctx, {
+      sessions: {
+        list: () => [...sessionsMap.values()],
+        getSummary: (id) => sessionsMap.get(id),
+        getEvents: (id) => {
+          const reply = repliesMap.get(id);
+          if (reply === undefined) return [];
+          return [
+            {
+              seq: 1,
+              type: "assistant.message",
+              turnId: newId("trn", 501),
+              createdAt: Date.now(),
+              body: {
+                itemId: newId("itm", 501),
+                stepId: newId("stp", 501),
+                output: { blocks: [{ type: "text", text: reply }], outcome: "completed" },
+              },
+            },
+          ] as never;
+        },
+        create: (input) => {
+          const id = newId("ses", Date.now() + 600 + sessionsMap.size);
+          const s: SessionSummary = {
+            id,
+            projectId: input.projectId,
+            removedProject: null,
+            title: "",
+            ...(input.kind === "subagent" ? { kind: "subagent" as const } : {}),
+            ...(input.parentSessionId === undefined ? {} : { parentSessionId: input.parentSessionId }),
+            ...(input.agentRole === undefined ? {} : { agentRole: input.agentRole }),
+            delegationDepth: input.delegationDepth ?? 0,
+            modelId: input.modelId,
+            protocol: input.protocol ?? null,
+            reasoning: input.reasoning,
+            createdAt: Date.now(),
+            lastActivityAt: Date.now(),
+            lastTurn: null,
+            pinned: false,
+            tags: [],
+          };
+          sessionsMap.set(id, s);
+          return s;
+        },
+        rename: (id, title) => {
+          const cur = sessionsMap.get(id);
+          if (cur === undefined) throw new Error("missing");
+          const next = { ...cur, title };
+          sessionsMap.set(id, next);
+          return next;
+        },
+        startTurn: (id) => {
+          const cur = sessionsMap.get(id);
+          const turnId = newId("trn", Date.now() + 700);
+          if (cur !== undefined) {
+            sessionsMap.set(id, { ...cur, lastTurn: { id: turnId, status: "running" } });
+          }
+          return turnId;
+        },
+        enqueueTurn: (id, input) => {
+          enqueued.push({ sessionId: id, text: input.text, ...(input.mode === undefined ? {} : { mode: input.mode }) });
+          return { id: "q1" } as never;
+        },
+        stopTurn: async () => {},
+        delete: async (id) => {
+          sessionsMap.delete(id);
+        },
+        appendContextMessage: (sessionId, input) => {
+          contextMessages.push({ sessionId, source: input.source, text: input.text });
+        },
+      },
+      getPermissions: () => undefined,
+      getModels: () => undefined,
+      getGit: () => undefined,
+      getSettings: () => undefined,
+      getRpc: () => undefined,
+      coalesceMs: 20,
+    });
+    ctx.tools.registerDynamicProvider((scope) => service.buildToolsForSession(scope));
+
+    try {
+      const baseCtx = {
+        sessionId: parentId,
+        turnId: newId("trn", 500),
+        stepId: newId("stp", 500),
+        callId: "c_steer",
+        projectId: null,
+        cwd: ".",
+        workspaceRoot: ".",
+        sokamiDataRoot: ".",
+        delegationDepth: 0,
+        modelSupportsImages: false,
+        signal: new AbortController().signal,
+        onDelta: () => {},
+      };
+
+      const spawned = await ctx.tools.execute("spawn_agent", { role: "coder", task: "Implement feature" }, baseCtx);
+      const childId = spawned.details?.agentSessionId as SessionId;
+      assert.ok(childId !== undefined);
+
+      // 1. Live steerSignal wakes wait_agents immediately without marking running child consumed.
+      const steerAc = new AbortController();
+      const started = Date.now();
+      const waitPromise = ctx.tools.execute(
+        "wait_agents",
+        { timeoutSeconds: 60 },
+        { ...baseCtx, steerSignal: steerAc.signal },
+      );
+      setTimeout(() => steerAc.abort(), 25);
+      const waitRes = await waitPromise;
+      assert.ok(Date.now() - started < 2000, "wait_agents should yield promptly on steerSignal");
+      assert.equal(waitRes.isError, false);
+      assert.equal(waitRes.outcome, "completed");
+      assert.equal(waitRes.details?.steered, true);
+      assert.equal(waitRes.details?.timedOut, false);
+      assert.equal(waitRes.details?.aborted, false);
+      const waitAgentsDetails = waitRes.details?.agents as Array<{
+        agentSessionId: string;
+        role: string;
+        status: string;
+      }>;
+      assert.equal(waitAgentsDetails.length, 1);
+      assert.equal(waitAgentsDetails[0]?.agentSessionId, childId);
+      assert.equal(waitAgentsDetails[0]?.role, "coder");
+      assert.equal(waitAgentsDetails[0]?.status, "running");
+
+      // 2. Pre-aborted steerSignal yields immediately too.
+      const preSteer = new AbortController();
+      preSteer.abort();
+      const preRes = await ctx.tools.execute(
+        "wait_agents",
+        { timeoutSeconds: 60 },
+        { ...baseCtx, steerSignal: preSteer.signal },
+      );
+      assert.equal(preRes.outcome, "completed");
+      assert.equal(preRes.details?.steered, true);
+
+      // 3. Live hard abort during wait takes precedence over steerSignal.
+      const hardAc = new AbortController();
+      const raceSteerAc = new AbortController();
+      const hardWaitPromise = ctx.tools.execute(
+        "wait_agents",
+        { timeoutSeconds: 60 },
+        { ...baseCtx, signal: hardAc.signal, steerSignal: raceSteerAc.signal },
+      );
+      setTimeout(() => {
+        hardAc.abort();
+        raceSteerAc.abort();
+      }, 20);
+      const hardRes = await hardWaitPromise;
+      assert.equal(hardRes.outcome, "interrupted");
+      assert.equal(hardRes.details?.aborted, true);
+      assert.equal(hardRes.details?.steered, false);
+
+      // 4. send_agent_message & stop_agent populate structured details for timeline UI.
+      const sendRes = await ctx.tools.execute(
+        "send_agent_message",
+        { agentSessionId: childId, message: "Add JSON output", mode: "steer" },
+        baseCtx,
+      );
+      assert.equal(sendRes.isError, false);
+      assert.equal(sendRes.details?.agentSessionId, childId);
+      assert.equal(sendRes.details?.role, "coder");
+      assert.equal(sendRes.details?.mode, "steer");
+      assert.equal(sendRes.details?.message, "Add JSON output");
+      assert.equal(enqueued.length, 1);
+
+      // 5. When the still-running child later finishes, mailbox still delivers its receipt because steered wait didn't consume it!
+      const childCur = sessionsMap.get(childId);
+      assert.ok(childCur !== undefined);
+      repliesMap.set(childId, "Feature done.");
+      const doneTurnId = newId("trn", 599);
+      const doneSummary: SessionSummary = { ...childCur, lastTurn: { id: doneTurnId, status: "completed" } };
+      sessionsMap.set(childId, doneSummary);
+      service.handleTurnCompleted(doneSummary, "completed", doneTurnId, false);
+      assert.equal(contextMessages.length, 1);
+      assert.match(contextMessages[0]?.text ?? "", /Feature done/);
+
+      const stopRes = await ctx.tools.execute("stop_agent", { agentSessionId: childId }, baseCtx);
+      assert.equal(stopRes.isError, false);
+      assert.equal(stopRes.details?.agentSessionId, childId);
+      assert.equal(stopRes.details?.role, "coder");
+      assert.equal(stopRes.details?.stopped, true);
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it("exposes interruptReason/error in wait_agents and dynamically provides cleanup_agent_worktree for worktree children", async () => {
+    const modelId: ModelId = newId("mdl", Date.now() + 900);
+    const projectId = newId("prj", Date.now() + 900);
+    const parentId: SessionId = newId("ses", Date.now() + 900);
+    const sessionsMap = new Map<SessionId, SessionSummary>();
+    const eventsMap = new Map<SessionId, unknown[]>();
+    const cleanedCalls: Array<{ projectId: string; path: string; deleteBranch?: boolean; force?: boolean }> = [];
+
+    sessionsMap.set(parentId, {
+      id: parentId,
+      projectId,
+      removedProject: null,
+      title: "Root project session",
+      delegationDepth: 0,
+      modelId,
+      protocol: null,
+      reasoning: "medium",
+      createdAt: 1,
+      lastActivityAt: 1,
+      lastTurn: { id: newId("trn", 900), status: "running" },
+      pinned: false,
+      tags: [],
+    });
+
+    const ctx = new Context();
+    await ctx.plugin(toolsPlugin, {});
+
+    const service = new SubagentService(ctx, {
+      sessions: {
+        list: () => [...sessionsMap.values()],
+        getSummary: (id) => sessionsMap.get(id),
+        getEvents: (id) => (eventsMap.get(id) ?? []) as never,
+        create: (input) => {
+          const id = newId("ses", Date.now() + 950 + sessionsMap.size);
+          const s: SessionSummary = {
+            id,
+            projectId: input.projectId,
+            removedProject: null,
+            title: "",
+            ...(input.kind === "subagent" ? { kind: "subagent" as const } : {}),
+            ...(input.parentSessionId === undefined ? {} : { parentSessionId: input.parentSessionId }),
+            ...(input.agentRole === undefined ? {} : { agentRole: input.agentRole }),
+            delegationDepth: input.delegationDepth ?? 0,
+            ...(input.worktree === undefined ? {} : { worktree: input.worktree }),
+            modelId: input.modelId,
+            protocol: input.protocol ?? null,
+            reasoning: input.reasoning,
+            createdAt: Date.now(),
+            lastActivityAt: Date.now(),
+            lastTurn: null,
+            pinned: false,
+            tags: [],
+          };
+          sessionsMap.set(id, s);
+          return s;
+        },
+        rename: (id, title) => {
+          const cur = sessionsMap.get(id);
+          if (cur === undefined) throw new Error("missing");
+          const next = { ...cur, title };
+          sessionsMap.set(id, next);
+          return next;
+        },
+        updateMeta: (id, patch) => {
+          const cur = sessionsMap.get(id);
+          if (cur === undefined) throw new Error("missing");
+          const { worktree: _oldWt, ...rest } = cur;
+          const next: SessionSummary = patch.worktree === null ? rest : cur;
+          sessionsMap.set(id, next);
+          return next;
+        },
+        startTurn: (id) => {
+          const cur = sessionsMap.get(id);
+          const turnId = newId("trn", Date.now() + 990);
+          if (cur !== undefined) {
+            sessionsMap.set(id, { ...cur, lastTurn: { id: turnId, status: "running" } });
+          }
+          return turnId;
+        },
+        enqueueTurn: () => {
+          throw new Error("unused");
+        },
+        stopTurn: async () => {},
+        delete: async (id) => {
+          sessionsMap.delete(id);
+        },
+        appendContextMessage: () => {},
+      },
+      getPermissions: () => undefined,
+      getModels: () => undefined,
+      getGit: () => ({
+        createManagedWorktree: async () => ({
+          worktreeId: newId("wkt", Date.now() + 901),
+          path: "F:\\work\\wt-coder",
+          branch: "sokami/coder-abc123",
+          baseBranch: "main",
+          headSha: "deadbeef",
+          mainDirtyWarning: false,
+        }),
+        cleanupManagedWorktree: async (pid, input) => {
+          cleanedCalls.push({ projectId: pid, ...input });
+          return { ok: true, branchDeleted: input.deleteBranch === true };
+        },
+      }),
+      getSettings: () => undefined,
+      getRpc: () => undefined,
+      coalesceMs: 20,
+    });
+    ctx.tools.registerDynamicProvider((scope) => service.buildToolsForSession(scope));
+
+    try {
+      const scope = { sessionId: parentId, projectId, cwd: ".", delegationDepth: 0 };
+      const baseCtx = {
+        sessionId: parentId,
+        turnId: newId("trn", 900),
+        stepId: newId("stp", 900),
+        callId: "c_wt",
+        projectId,
+        cwd: ".",
+        workspaceRoot: ".",
+        sokamiDataRoot: ".",
+        delegationDepth: 0,
+        modelSupportsImages: false,
+        signal: new AbortController().signal,
+        onDelta: () => {},
+      };
+
+      // Before spawning a worktree child, `cleanup_agent_worktree` is hidden.
+      assert.equal(
+        ctx.tools.resolveModelDefinitions(scope).some((t) => t.name === "cleanup_agent_worktree"),
+        false,
+      );
+
+      // Spawn a worktree child -> `cleanup_agent_worktree` becomes dynamically available.
+      const spawned = await ctx.tools.execute(
+        "spawn_agent",
+        { role: "coder", task: "Add --json flag", isolation: "worktree" },
+        baseCtx,
+      );
+      assert.equal(spawned.isError, false);
+      const childId = spawned.details?.agentSessionId as SessionId;
+      assert.equal(
+        ctx.tools.resolveModelDefinitions(scope).some((t) => t.name === "cleanup_agent_worktree"),
+        true,
+      );
+
+      // Cannot clean up worktree while child is still running!
+      const whileRunning = await ctx.tools.execute("cleanup_agent_worktree", { agentSessionId: childId }, baseCtx);
+      assert.equal(whileRunning.isError, true);
+
+      // Simulate child interrupted by `host_restarted` -> wait_agents surfaces interruptReason + hasIncomplete + followup hint!
+      const curChild = sessionsMap.get(childId);
+      assert.ok(curChild !== undefined);
+      const interruptedTurnId = newId("trn", 910);
+      const interruptedSummary: SessionSummary = {
+        ...curChild,
+        lastTurn: { id: interruptedTurnId, status: "interrupted", interruptReason: "host_restarted" },
+      };
+      sessionsMap.set(childId, interruptedSummary);
+      service.handleTurnCompleted(interruptedSummary, "interrupted", interruptedTurnId, false);
+
+      const waitRes = await ctx.tools.execute("wait_agents", { agentSessionIds: [childId] }, baseCtx);
+      assert.equal(waitRes.isError, false);
+      assert.equal(waitRes.details?.hasIncomplete, true);
+      const waitJson = JSON.parse(waitRes.content[0]?.type === "text" ? waitRes.content[0].text : "{}") as {
+        hasIncomplete?: boolean;
+        note?: string;
+        agents?: Array<{ status: string; interruptReason?: string }>;
+      };
+      assert.equal(waitJson.hasIncomplete, true);
+      assert.match(waitJson.note ?? "", /send_agent_message.*followup/);
+      assert.equal(waitJson.agents?.[0]?.status, "interrupted");
+      assert.equal(waitJson.agents?.[0]?.interruptReason, "host_restarted");
+
+      // Also verify `failed` subagent exposes error message.
+      const failedTurnId = newId("trn", 911);
+      eventsMap.set(childId, [
+        {
+          seq: 1,
+          type: "assistant.message",
+          turnId: failedTurnId,
+          createdAt: Date.now(),
+          body: {
+            itemId: newId("itm", 911),
+            stepId: newId("stp", 911),
+            output: {
+              blocks: [],
+              outcome: "failed",
+              error: { code: "model.rate_limited", message: "Upstream rate limit exceeded" },
+            },
+          },
+        },
+      ]);
+      const failedSummary: SessionSummary = { ...curChild, lastTurn: { id: failedTurnId, status: "failed" } };
+      sessionsMap.set(childId, failedSummary);
+      service.handleTurnCompleted(failedSummary, "failed", failedTurnId, false);
+      const listInfo = service.listSubagents(parentId);
+      assert.equal(listInfo[0]?.status, "failed");
+      assert.equal(listInfo[0]?.errorMessage, "Upstream rate limit exceeded");
+
+      // Now clean up the worktree cleanly -> detaches `worktree` and hides `cleanup_agent_worktree` again!
+      const cleaned = await ctx.tools.execute("cleanup_agent_worktree", { agentSessionId: childId }, baseCtx);
+      assert.equal(cleaned.isError, false);
+      assert.equal(cleaned.details?.branchDeleted, true);
+      assert.equal(cleanedCalls.length, 1);
+      assert.equal(cleanedCalls[0]?.path, "F:\\work\\wt-coder");
+      assert.equal(sessionsMap.get(childId)?.worktree, undefined);
+      assert.equal(
+        ctx.tools.resolveModelDefinitions(scope).some((t) => t.name === "cleanup_agent_worktree"),
+        false,
+      );
+    } finally {
+      service.dispose();
+    }
+  });
 });

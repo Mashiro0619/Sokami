@@ -67,6 +67,9 @@ export interface ToolTargetDescriptor {
   summary: string;
 }
 
+/** Transient pre-execution phase reported by guards (e.g. Guardian review or manual approval). */
+export type ToolExecutionPhase = "guardian_reviewing" | "awaiting_approval";
+
 /** Execution context supplied by the Agent Loop when running one tool call. */
 export interface ToolExecutionContext {
   sessionId: SessionId;
@@ -86,8 +89,16 @@ export interface ToolExecutionContext {
   /** Whether the active session model accepts image parts in tool results. */
   modelSupportsImages: boolean;
   signal: AbortSignal;
+  /**
+   * Cooperative yield signal fired when a mid-turn user `steer` message is queued or promoted for this session.
+   * Passive waiting tools (`wait_agents`, `shell_wait`) should yield early with their live snapshot so the Agent Loop
+   * drains the steer immediately; mutating/destructive tools must NOT abort on this signal.
+   */
+  steerSignal?: AbortSignal;
   /** Emits incremental live preview output (e.g. shell stdout/stderr) to subscribed clients. */
   onDelta(delta: { stream?: "stdout" | "stderr" | "info"; text: string }): void;
+  /** Reports a transient pre-execution phase (e.g. `"guardian_reviewing"` or `"awaiting_approval"`, or `null` to clear). */
+  onPhase?(phase: ToolExecutionPhase | null): void;
 }
 
 /** Additional model-visible context returned by a lifecycle hook to be persisted as `context.message` post-batch. */
@@ -148,8 +159,8 @@ export type ToolPreGuardHook = (input: {
 
 /** Decision returned by a registered pre-execute guard (e.g. `@sokami/host-permissions`). */
 export type ToolGuardDecision =
-  | { decision: "allow" }
-  | { decision: "deny"; reason: string; outcome?: "denied" | "interrupted" };
+  | { decision: "allow"; details?: JsonObject }
+  | { decision: "deny"; reason: string; outcome?: "denied" | "interrupted"; details?: JsonObject };
 
 /** Pre-execution hook invoked before a tool runs. */
 export type ToolGuard = (input: {

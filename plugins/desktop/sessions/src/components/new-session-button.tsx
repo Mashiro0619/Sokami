@@ -12,12 +12,15 @@ export function NewSessionButton({
   dismissSidebar,
   t,
   useCurrent,
+  useViewMode,
   useCommand,
   useStore,
   actions,
   onNew,
 }: NewSessionProps) {
-  const selected = useCurrent((state) => state.current?.kind === "new");
+  const viewMode = useViewMode();
+  const isNew = useCurrent((state) => state.current?.kind === "new");
+  const selected = viewMode === "chat" && isNew;
   const [key] = useCommand((command) => command.keys);
   const focusRequested = useStore((state) => state.pendingFocus === "new");
   const button = useRef<HTMLButtonElement>(null);
@@ -36,7 +39,7 @@ export function NewSessionButton({
       variant="ghost"
       aria-current={selected ? "page" : undefined}
       className={cn(
-        "group/new h-8 w-full justify-start gap-2 rounded-lg px-2 text-[13px] font-normal hover:bg-sidebar-accent hover:text-sidebar-foreground",
+        "group/new h-8 w-full justify-start gap-2 rounded-lg px-2 text-[13px] font-normal hover:bg-sidebar-accent! hover:text-sidebar-foreground",
         selected ? "bg-sidebar-accent text-sidebar-accent-foreground" : "text-sidebar-foreground/80",
       )}
       onClick={() => {

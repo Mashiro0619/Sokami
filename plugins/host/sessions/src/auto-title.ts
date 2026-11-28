@@ -5,8 +5,9 @@ import type { ModelService } from "@sokami/host-models";
 import type { AssistantOutput, ModelStreamEvent } from "@sokami/host-models/protocol";
 import type { RpcService } from "@sokami/host-rpc";
 import type { StepSnapshot, TitleSnapshot } from "./events.ts";
-import type { SummaryState } from "./fold-events.ts";
+import { projectActiveEvents, type SummaryState } from "./fold-events.ts";
 import type { SessionSummary } from "./protocol.ts";
+import { foldSessionStats, hasSessionStatsActivity } from "./stats.ts";
 import type { SessionStore } from "./store.ts";
 import { normalizeTitle } from "./title.ts";
 import { TITLE_PROMPT_VERSION, titleRequest } from "./title-prompt.ts";
@@ -14,7 +15,7 @@ import { TITLE_PROMPT_VERSION, titleRequest } from "./title-prompt.ts";
 export interface AutoTitleOptions {
   store: SessionStore;
   models: Pick<ModelService, "getModel" | "getProvider" | "resolveProtocols" | "resolveEffectiveBaseUrl" | "stream">;
-  rpc: Pick<RpcService, "notify">;
+  rpc: Pick<RpcService, "notify" | "notifyTopic">;
   summaryOf(summary: SummaryState): SessionSummary;
   now(): number;
   config: { autoTitle: boolean; autoTitleMaxLength: number; autoTitleMaxOutputTokens: number };
@@ -62,7 +63,11 @@ export function createAutoTitle(options: AutoTitleOptions): AutoTitle {
       const model = models.getModel(targetModelId) ?? models.getModel(step.model.id);
       const provider = model === undefined ? undefined : models.getProvider(model.providerId);
       if (model === undefined || provider === undefined) return;
-      const first = store.firstUserMessage(sessionId);
+      const active = projectActiveEvents(store.events(sessionId));
+      const first =
+        active.find(
+          (event): event is Extract<typeof event, { type: "user.message" }> => event.type === "user.message",
+        ) ?? store.firstUserMessage(sessionId);
       if (first === undefined) throw new Error(`Session ${sessionId}: a completed turn without a user message`);
       const { supported, defaultProtocol } = models.resolveProtocols(provider.protocol, model);
       const titleProtocol =
@@ -125,6 +130,12 @@ export function createAutoTitle(options: AutoTitleOptions): AutoTitle {
           }),
         );
         rpc.notify("session/updated", { session: options.summaryOf(written.summary) });
+        if (usage !== undefined) {
+          const stats = foldSessionStats(store.events(sessionId));
+          if (hasSessionStatsActivity(stats)) {
+            rpc.notifyTopic(`session:${sessionId}`, "session/statsUpdated", { sessionId, stats });
+          }
+        }
         return;
       }
     } catch (error) {

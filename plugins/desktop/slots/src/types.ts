@@ -154,6 +154,12 @@ export interface Slots {
     S extends AnyViewStore | undefined = undefined,
     I extends object = None,
   >(entry: SlotEntry<N, C, S, I>, component: ComponentType<NoInfer<SlotComponentProps<N, C, S, I>>>): () => void;
+  /**
+   * Returns a typed `renderSlot` bound to slots already declared by the calling plugin (e.g. so the plugin
+   * can render its own child slots inside a `ctx.panel` tab without re-declaring them). Throws
+   * `slots.not_declared` if any requested slot is not declared by this plugin with a matching kind.
+   */
+  createRenderer<const C extends SlotChildren>(children: C): RenderSlot<keyof C & SlotName>;
   /** The entries of a slot, waiting ones included, in rendering order. */
   entries<N extends SlotName>(name: N): Source<readonly SlotEntryInfo<N>[]>;
   /** Logs and returns the entries whose slot nobody declares. */

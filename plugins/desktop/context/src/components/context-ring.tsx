@@ -85,10 +85,10 @@ export function ContextRing({
           <Button
             type="button"
             variant="ghost"
-            size="xs"
+            size="sm"
             disabled={!connected}
             aria-label={t("context.ring.label", { percent })}
-            className="relative h-7 gap-1.5 px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
+            className="relative px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
           >
             <svg width="16" height="16" viewBox="0 0 18 18" className="-rotate-90" aria-hidden="true">
               <circle cx="9" cy="9" r={radius} fill="none" strokeWidth="2" className="stroke-muted" />

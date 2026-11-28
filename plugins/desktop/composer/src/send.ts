@@ -36,6 +36,8 @@ export interface ComposerFlowOptions {
   selectionFor(target: Target): ResolvedSelection;
   /** `ctx.models.defaultSelection`. */
   defaultSelection(): { modelId: ModelId; protocol?: HostModelProtocol | null; reasoning: HostReasoningLevel } | null;
+  /** Configured default mid-turn send mode (`view.composer.midTurnSendMode`, defaults to `"steer"`). */
+  midTurnSendMode?(): HostQueueMode;
 }
 
 export interface ComposerFlow {
@@ -47,7 +49,6 @@ export interface ComposerFlow {
   updateQueued(sessionId: SessionId, messageId: QueuedMessageId, text: string): Promise<void>;
   removeQueued(sessionId: SessionId, messageId: QueuedMessageId): Promise<void>;
   promoteQueued(sessionId: SessionId, messageId: QueuedMessageId, mode?: HostQueueMode): Promise<void>;
-  setQueueMode(mode: HostQueueMode): void;
   stop(target?: Target): Promise<void>;
   stopEnabled(): boolean;
   focus(): void;
@@ -67,6 +68,7 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
       const panes = options.panes();
       if (panes.primary.view?.sessionId === target.sessionId) return panes.primary.view;
       if (panes.secondary?.view?.sessionId === target.sessionId) return panes.secondary.view;
+      if (panes.aside?.view?.sessionId === target.sessionId) return panes.aside.view;
     }
     const currentView = options.current().view;
     return currentView?.sessionId === target.sessionId ? currentView : null;
@@ -192,7 +194,7 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
       const quotes = snapshot.quotesByPlace[key] ?? [];
       const text = composeMessageWithQuotes(quotes, snapshot.places[key]?.text ?? "");
       const attachments = snapshot.attachmentsByPlace[key] ?? [];
-      const mode = explicitMode ?? snapshot.queueMode;
+      const mode = explicitMode ?? options.midTurnSendMode?.() ?? "steer";
       actions.setSending(key, true);
       actions.setError(key, null);
       drafts.cancel(target);
@@ -248,10 +250,6 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
       } catch {
         // Ignored on disconnect/stale item.
       }
-    },
-
-    setQueueMode(mode) {
-      actions.setQueueMode(mode);
     },
 
     async stop(explicitTarget) {

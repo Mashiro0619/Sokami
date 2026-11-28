@@ -142,7 +142,7 @@ export function NewSessionContextBar({
             variant="ghost"
             size="xs"
             aria-label={t("conversation.new.projectPicker", { name: label })}
-            className="h-6 max-w-60 gap-1.5 rounded-md px-1.5 text-xs font-normal text-muted-foreground hover:bg-background/70 hover:text-foreground"
+            className="h-6 max-w-60 gap-1.5 rounded-md px-1.5 text-xs font-normal text-muted-foreground hover:bg-background/70! hover:text-foreground"
           >
             <Folder aria-hidden="true" className="size-3.5 shrink-0" />
             <span className="min-w-0 truncate">{label}</span>

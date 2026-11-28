@@ -15,7 +15,7 @@ import {
   statSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { parseSkillDocument } from "./parser.ts";
 import type {
   ExternalSkillCandidate,
@@ -28,11 +28,14 @@ import type {
   SkillSourceKind,
   SkillSummary,
 } from "./protocol.ts";
+import { extractZipToDirectory } from "./zip.ts";
 
 const SKIP_DIRS = new Set([".git", "node_modules", "dist", "build", "target", ".references", ".next", ".turbo"]);
+const ALLOWED_LOCAL_HIDDEN_DIRS = new Set([".sokami", ".agents", ".claude", ".codex", ".cursor", ".gemini"]);
 const MAX_SCAN_DEPTH = 6;
 const MAX_COMPANION_FILES = 100;
 const MAX_IMPORT_FILES = 200;
+const MAX_LOCAL_IMPORT_SKILLS = 64;
 const MAX_IMPORT_TOTAL_BYTES = 10 * 1024 * 1024;
 const MAX_SKILL_FILE_BYTES = 256 * 1024;
 const SAFE_SKILL_DIR_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
@@ -547,6 +550,158 @@ export function discoverExternalSkills(
   return { candidates, roots: rootInfos };
 }
 
+function findSkillFileEntryName(dir: string): string | null {
+  try {
+    const entries = readdirSync(dir, { withFileTypes: true });
+    const exact = entries.find((entry) => entry.name === "SKILL.md");
+    if (exact !== undefined) return exact.name;
+    const caseInsensitive = entries.find((entry) => entry.name.toLowerCase() === "skill.md");
+    return caseInsensitive?.name ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function swapStagingIntoManagedDir(
+  stagingDir: string,
+  destDir: string,
+  targetRootReal: string,
+): { ok: true } | { ok: false; code: "read_failed"; message: string } {
+  const backupDir = join(targetRootReal, `.backup-${randomUUID().slice(0, 8)}`);
+  let movedToBackup = false;
+  try {
+    if (existsSync(destDir)) {
+      renameSync(destDir, backupDir);
+      movedToBackup = true;
+    }
+    renameSync(stagingDir, destDir);
+    if (movedToBackup) {
+      try {
+        rmSync(backupDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup of superseded backup after atomic swap succeeds.
+      }
+    }
+    return { ok: true };
+  } catch (error) {
+    if (movedToBackup && !existsSync(destDir) && existsSync(backupDir)) {
+      try {
+        renameSync(backupDir, destDir);
+      } catch {
+        // Ignore rollback failure if destination remains locked.
+      }
+    }
+    try {
+      rmSync(stagingDir, { recursive: true, force: true });
+    } catch {
+      // Ignore staging cleanup error.
+    }
+    return {
+      ok: false,
+      code: "read_failed",
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+/**
+ * Shared atomic installer for a validated skill directory (containing `SKILL.md` + optional companion files).
+ * Enforces symlink containment, frontmatter parsing, safe directory naming, file/byte budgets, and atomic swap.
+ */
+function installSkillDirectoryToManaged(options: {
+  sourceDir: string;
+  targetSkillsDir: string;
+  overwrite?: boolean;
+  fallbackName?: string;
+  allowCaseInsensitiveSkillMd?: boolean;
+}):
+  | { ok: true; status: "imported" | "skipped"; name: string }
+  | { ok: false; code: "invalid_source" | "read_failed"; message: string } {
+  const realSource = canonicalPath(options.sourceDir);
+  const skillFileName = options.allowCaseInsensitiveSkillMd
+    ? findSkillFileEntryName(realSource)
+    : existsSync(join(realSource, "SKILL.md"))
+      ? "SKILL.md"
+      : null;
+  if (skillFileName === null) {
+    return { ok: false, code: "invalid_source", message: "Directory does not contain SKILL.md" };
+  }
+  const skillFile = join(realSource, skillFileName);
+  const realSkillFile = canonicalPath(skillFile);
+  if (!isWithinCanonicalDir(realSkillFile, realSource)) {
+    return { ok: false, code: "invalid_source", message: "SKILL.md symbolic link escapes skill directory" };
+  }
+
+  let parsedName: string;
+  try {
+    const st = statSync(realSkillFile);
+    if (!st.isFile() || st.size > MAX_SKILL_FILE_BYTES) {
+      return { ok: false, code: "invalid_source", message: "SKILL.md is invalid or exceeds size limit" };
+    }
+    const raw = readFileSync(realSkillFile, "utf8");
+    const parsed = parseSkillDocument(raw, options.fallbackName ?? basename(realSource));
+    if (!parsed.ok) {
+      return { ok: false, code: "invalid_source", message: parsed.message };
+    }
+    parsedName = parsed.value.name;
+  } catch (error) {
+    return {
+      ok: false,
+      code: "read_failed",
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+
+  if (!isSafeSkillDirName(parsedName)) {
+    return { ok: false, code: "invalid_source", message: `Unsafe skill directory name: "${parsedName}"` };
+  }
+
+  mkdirSync(options.targetSkillsDir, { recursive: true });
+  const targetRootReal = canonicalPath(options.targetSkillsDir);
+  const destDir = join(targetRootReal, parsedName);
+  if (!isWithinCanonicalDir(destDir, targetRootReal) || pathKey(destDir) === pathKey(targetRootReal)) {
+    return { ok: false, code: "invalid_source", message: "Resolved destination escapes Sokami skills directory" };
+  }
+
+  if (existsSync(destDir) && options.overwrite !== true) {
+    return { ok: true, status: "skipped", name: parsedName };
+  }
+
+  // Collect all contained regular files via the same filter used for content hashing so imported hashes always match.
+  const stagingDir = join(targetRootReal, `.import-${randomUUID().slice(0, 8)}`);
+  try {
+    const filesToCopy = collectContainedSkillFiles(realSource, {
+      maxDepth: MAX_SCAN_DEPTH,
+      maxFiles: MAX_IMPORT_FILES,
+      maxTotalBytes: MAX_IMPORT_TOTAL_BYTES,
+      throwOnLimit: true,
+    });
+    mkdirSync(stagingDir, { recursive: true });
+    for (const file of filesToCopy) {
+      // Normalize lowercase `skill.md` at skill root to canonical `SKILL.md` so discovery works consistently.
+      const destRel = file.rel.toLowerCase() === "skill.md" && !file.rel.includes("/") ? "SKILL.md" : file.rel;
+      const targetFile = join(stagingDir, destRel);
+      mkdirSync(dirname(targetFile), { recursive: true });
+      copyFileSync(file.realFile, targetFile);
+    }
+  } catch (error) {
+    try {
+      rmSync(stagingDir, { recursive: true, force: true });
+    } catch {
+      // Ignore staging cleanup error.
+    }
+    return {
+      ok: false,
+      code: "read_failed",
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+
+  const swapped = swapStagingIntoManagedDir(stagingDir, destDir, targetRootReal);
+  if (!swapped.ok) return swapped;
+  return { ok: true, status: "imported", name: parsedName };
+}
+
 /**
  * Safely copies one validated external skill directory into Sokami's managed `<dataDir>/skills/<name>` directory.
  * Strictly enforces external-root containment, symlink containment, file count/byte budgets, and atomic replacement.
@@ -595,23 +750,32 @@ export function importExternalSkillDir(options: {
     };
   }
 
-  const skillFile = join(realSource, "SKILL.md");
-  if (!existsSync(skillFile)) {
-    return { ok: false, code: "invalid_source", message: "External directory does not contain SKILL.md" };
-  }
-  const realSkillFile = canonicalPath(skillFile);
-  if (!isWithinCanonicalDir(realSkillFile, realSource)) {
-    return { ok: false, code: "invalid_source", message: "SKILL.md symbolic link escapes skill directory" };
-  }
+  return installSkillDirectoryToManaged({
+    sourceDir: realSource,
+    targetSkillsDir: options.targetSkillsDir,
+    ...(options.overwrite === undefined ? {} : { overwrite: options.overwrite }),
+  });
+}
 
+function installSingleSkillFileToManaged(options: {
+  sourceFile: string;
+  targetSkillsDir: string;
+  overwrite?: boolean;
+}):
+  | { ok: true; status: "imported" | "skipped"; name: string }
+  | { ok: false; code: "invalid_source" | "read_failed"; message: string } {
+  const realSource = canonicalPath(options.sourceFile);
   let parsedName: string;
   try {
-    const st = statSync(realSkillFile);
+    const st = statSync(realSource);
     if (!st.isFile() || st.size > MAX_SKILL_FILE_BYTES) {
-      return { ok: false, code: "invalid_source", message: "SKILL.md is invalid or exceeds size limit" };
+      return { ok: false, code: "invalid_source", message: "Skill file is invalid or exceeds 256 KiB size limit" };
     }
-    const raw = readFileSync(realSkillFile, "utf8");
-    const parsed = parseSkillDocument(raw, basename(realSource));
+    const raw = readFileSync(realSource, "utf8");
+    const base = basename(realSource);
+    const fallbackName =
+      base.toLowerCase() === "skill.md" ? basename(dirname(realSource)) : basename(base, extname(base));
+    const parsed = parseSkillDocument(raw, fallbackName);
     if (!parsed.ok) {
       return { ok: false, code: "invalid_source", message: parsed.message };
     }
@@ -639,44 +803,11 @@ export function importExternalSkillDir(options: {
     return { ok: true, status: "skipped", name: parsedName };
   }
 
-  // Collect all contained regular files via the same filter used for content hashing so imported hashes always match.
   const stagingDir = join(targetRootReal, `.import-${randomUUID().slice(0, 8)}`);
-  const backupDir = join(targetRootReal, `.backup-${randomUUID().slice(0, 8)}`);
-  let movedToBackup = false;
   try {
-    const filesToCopy = collectContainedSkillFiles(realSource, {
-      maxDepth: MAX_SCAN_DEPTH,
-      maxFiles: MAX_IMPORT_FILES,
-      maxTotalBytes: MAX_IMPORT_TOTAL_BYTES,
-      throwOnLimit: true,
-    });
     mkdirSync(stagingDir, { recursive: true });
-    for (const file of filesToCopy) {
-      const targetFile = join(stagingDir, file.rel);
-      mkdirSync(dirname(targetFile), { recursive: true });
-      copyFileSync(file.realFile, targetFile);
-    }
-    if (existsSync(destDir)) {
-      renameSync(destDir, backupDir);
-      movedToBackup = true;
-    }
-    renameSync(stagingDir, destDir);
-    if (movedToBackup) {
-      try {
-        rmSync(backupDir, { recursive: true, force: true });
-      } catch {
-        // Best-effort cleanup of superseded backup after atomic swap succeeds.
-      }
-    }
-    return { ok: true, status: "imported", name: parsedName };
+    copyFileSync(realSource, join(stagingDir, "SKILL.md"));
   } catch (error) {
-    if (movedToBackup && !existsSync(destDir) && existsSync(backupDir)) {
-      try {
-        renameSync(backupDir, destDir);
-      } catch {
-        // Ignore rollback failure if destination remains locked.
-      }
-    }
     try {
       rmSync(stagingDir, { recursive: true, force: true });
     } catch {
@@ -688,6 +819,272 @@ export function importExternalSkillDir(options: {
       message: error instanceof Error ? error.message : String(error),
     };
   }
+
+  const swapped = swapStagingIntoManagedDir(stagingDir, destDir, targetRootReal);
+  if (!swapped.ok) return swapped;
+  return { ok: true, status: "imported", name: parsedName };
+}
+
+interface DiscoveredLocalSkillCandidate {
+  readonly dir: string;
+  readonly name: string;
+  readonly fallbackName: string;
+}
+
+/**
+ * Discovers one or more skill directories inside a user-picked local directory or extracted archive.
+ * Pre-validates frontmatter, symlink containment, and duplicate names before writing anything to `<dataDir>/skills`.
+ */
+function discoverLocalSkillCandidates(
+  rootDir: string,
+  options?: { rootFallbackName?: string },
+):
+  | { ok: true; candidates: DiscoveredLocalSkillCandidate[] }
+  | { ok: false; code: "invalid_source" | "read_failed"; message: string } {
+  const rootReal = canonicalPath(rootDir);
+  const visitedDirs = new Set<string>();
+  const skillDirs: Array<{ dir: string; skillFileName: string; fallbackName: string }> = [];
+  let limitExceeded = false;
+
+  const walk = (dir: string, depth: number): void => {
+    if (limitExceeded || depth > MAX_SCAN_DEPTH) return;
+    const realDir = canonicalPath(dir);
+    if (!isWithinCanonicalDir(realDir, rootReal)) return;
+    const dirKey = pathKey(realDir);
+    if (visitedDirs.has(dirKey)) return;
+    visitedDirs.add(dirKey);
+
+    const skillFileName = findSkillFileEntryName(realDir);
+    if (skillFileName !== null) {
+      if (skillDirs.length >= MAX_LOCAL_IMPORT_SKILLS) {
+        limitExceeded = true;
+        return;
+      }
+      const fallbackName = depth === 0 && options?.rootFallbackName ? options.rootFallbackName : basename(realDir);
+      skillDirs.push({ dir: realDir, skillFileName, fallbackName });
+      // Once a directory is a skill root, do not recurse into its companion folders.
+      return;
+    }
+
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(realDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (limitExceeded) return;
+      if (SKIP_DIRS.has(entry.name)) continue;
+      if (entry.name.startsWith(".") && !ALLOWED_LOCAL_HIDDEN_DIRS.has(entry.name)) continue;
+      const next = join(realDir, entry.name);
+      try {
+        const st = statSync(next);
+        if (st.isDirectory()) walk(next, depth + 1);
+      } catch {
+        // Ignore broken symlinks or unreadable entries.
+      }
+    }
+  };
+
+  walk(rootReal, 0);
+  if (limitExceeded) {
+    return {
+      ok: false,
+      code: "invalid_source",
+      message: `Selected source contains more than ${MAX_LOCAL_IMPORT_SKILLS} skills`,
+    };
+  }
+  if (skillDirs.length === 0) {
+    return {
+      ok: false,
+      code: "invalid_source",
+      message: "No SKILL.md found in the selected directory or archive",
+    };
+  }
+
+  const candidates: DiscoveredLocalSkillCandidate[] = [];
+  const seenNames = new Set<string>();
+  for (const item of skillDirs) {
+    const skillFile = join(item.dir, item.skillFileName);
+    const realSkillFile = canonicalPath(skillFile);
+    if (!isWithinCanonicalDir(realSkillFile, item.dir) || !isWithinCanonicalDir(realSkillFile, rootReal)) {
+      return { ok: false, code: "invalid_source", message: "SKILL.md symbolic link escapes skill directory" };
+    }
+    let parsedName: string;
+    try {
+      const st = statSync(realSkillFile);
+      if (!st.isFile() || st.size > MAX_SKILL_FILE_BYTES) {
+        return { ok: false, code: "invalid_source", message: "SKILL.md is invalid or exceeds 256 KiB size limit" };
+      }
+      const raw = readFileSync(realSkillFile, "utf8");
+      const parsed = parseSkillDocument(raw, item.fallbackName);
+      if (!parsed.ok) {
+        return {
+          ok: false,
+          code: "invalid_source",
+          message: `Invalid SKILL.md (${basename(item.dir)}): ${parsed.message}`,
+        };
+      }
+      parsedName = parsed.value.name;
+    } catch (error) {
+      return {
+        ok: false,
+        code: "read_failed",
+        message: error instanceof Error ? error.message : String(error),
+      };
+    }
+
+    if (!isSafeSkillDirName(parsedName)) {
+      return { ok: false, code: "invalid_source", message: `Unsafe skill directory name: "${parsedName}"` };
+    }
+    const nameKey = process.platform === "win32" ? parsedName.toLowerCase() : parsedName;
+    if (seenNames.has(nameKey)) {
+      return {
+        ok: false,
+        code: "invalid_source",
+        message: `Duplicate skill name "${parsedName}" found in selected source`,
+      };
+    }
+    seenNames.add(nameKey);
+    candidates.push({ dir: item.dir, name: parsedName, fallbackName: item.fallbackName });
+  }
+
+  return { ok: true, candidates };
+}
+
+function installLocalSkillDirectory(options: {
+  sourceDir: string;
+  targetSkillsDir: string;
+  overwrite?: boolean;
+  rootFallbackName?: string;
+}):
+  | { ok: true; imported: string[]; skipped: string[] }
+  | { ok: false; code: "invalid_source" | "read_failed"; message: string } {
+  const discovered = discoverLocalSkillCandidates(
+    options.sourceDir,
+    options.rootFallbackName === undefined ? undefined : { rootFallbackName: options.rootFallbackName },
+  );
+  if (!discovered.ok) return discovered;
+
+  const imported: string[] = [];
+  const skipped: string[] = [];
+  for (const cand of discovered.candidates) {
+    const installed = installSkillDirectoryToManaged({
+      sourceDir: cand.dir,
+      targetSkillsDir: options.targetSkillsDir,
+      fallbackName: cand.fallbackName,
+      allowCaseInsensitiveSkillMd: true,
+      ...(options.overwrite === undefined ? {} : { overwrite: options.overwrite }),
+    });
+    if (!installed.ok) return installed;
+    if (installed.status === "imported") imported.push(installed.name);
+    else skipped.push(installed.name);
+  }
+  return { ok: true, imported, skipped };
+}
+
+/**
+ * Safely imports one user-selected local source into Sokami's managed `<dataDir>/skills/<name>` directory.
+ * Supports:
+ * - a single skill directory (containing `SKILL.md`) or a parent directory containing multiple skill subdirectories
+ * - a standalone `.md` file (`SKILL.md` or `<name>.md`)
+ * - a `.zip` or `.skill` archive (containing `SKILL.md` at root, in a single folder, or multiple skill folders)
+ */
+export function importLocalSkillPath(options: {
+  sourcePath: string;
+  targetSkillsDir: string;
+  overwrite?: boolean;
+}):
+  | { ok: true; imported: string[]; skipped: string[] }
+  | { ok: false; code: "invalid_source" | "read_failed"; message: string } {
+  const trimmed = options.sourcePath.trim();
+  if (trimmed === "") {
+    return { ok: false, code: "invalid_source", message: "Import path is empty" };
+  }
+  const realSource = canonicalPath(trimmed);
+  if (!existsSync(realSource)) {
+    return { ok: false, code: "invalid_source", message: "Selected skill path does not exist" };
+  }
+
+  // Never allow importing directly from Sokami's own managed `<dataDir>/skills` directory.
+  if (existsSync(options.targetSkillsDir)) {
+    const targetRootReal = canonicalPath(options.targetSkillsDir);
+    if (isWithinCanonicalDir(realSource, targetRootReal)) {
+      return {
+        ok: false,
+        code: "invalid_source",
+        message: "Source path is already inside Sokami's managed skills directory",
+      };
+    }
+  }
+
+  let st: ReturnType<typeof statSync>;
+  try {
+    st = statSync(realSource);
+  } catch {
+    return { ok: false, code: "invalid_source", message: "Selected skill path is unreadable" };
+  }
+
+  if (st.isDirectory()) {
+    return installLocalSkillDirectory({
+      sourceDir: realSource,
+      targetSkillsDir: options.targetSkillsDir,
+      ...(options.overwrite === undefined ? {} : { overwrite: options.overwrite }),
+    });
+  }
+
+  if (!st.isFile()) {
+    return {
+      ok: false,
+      code: "invalid_source",
+      message: "Selected skill path must be a folder, .md file, or .zip/.skill archive",
+    };
+  }
+
+  const ext = extname(realSource).toLowerCase();
+  if (ext === ".md") {
+    const installed = installSingleSkillFileToManaged({
+      sourceFile: realSource,
+      targetSkillsDir: options.targetSkillsDir,
+      ...(options.overwrite === undefined ? {} : { overwrite: options.overwrite }),
+    });
+    if (!installed.ok) return installed;
+    return {
+      ok: true,
+      imported: installed.status === "imported" ? [installed.name] : [],
+      skipped: installed.status === "skipped" ? [installed.name] : [],
+    };
+  }
+
+  if (ext === ".zip" || ext === ".skill") {
+    mkdirSync(options.targetSkillsDir, { recursive: true });
+    const targetRootReal = canonicalPath(options.targetSkillsDir);
+    const extractDir = join(targetRootReal, `.extract-${randomUUID().slice(0, 8)}`);
+    try {
+      const extracted = extractZipToDirectory(realSource, extractDir);
+      if (!extracted.ok) return extracted;
+      const archiveStem = basename(realSource, extname(realSource));
+      return installLocalSkillDirectory({
+        sourceDir: extractDir,
+        targetSkillsDir: options.targetSkillsDir,
+        rootFallbackName: archiveStem,
+        ...(options.overwrite === undefined ? {} : { overwrite: options.overwrite }),
+      });
+    } finally {
+      try {
+        rmSync(extractDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup of temporary extraction directory.
+      }
+    }
+  }
+
+  return {
+    ok: false,
+    code: "invalid_source",
+    message: `Unsupported skill file type "${ext || "(none)"}"; select a folder, SKILL.md, .zip, or .skill file`,
+  };
 }
 
 /** Safely deletes a Sokami-managed user skill inside `<dataDir>/skills/<name>`. */

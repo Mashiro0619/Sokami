@@ -14,8 +14,15 @@ export interface ShellInvocation {
   args: string[];
   displayName: string;
   env?: NodeJS.ProcessEnv;
-  /** Optional cleanup hook (e.g. removing a temporary `.ps1` file for large or `param`/`using` commands). */
+  /** Optional cleanup hook removing temporary `.ps1` wrapper/command files once the process finishes. */
   cleanup?: () => void;
+}
+
+interface DetectedShell {
+  kind: ResolvedShellKind;
+  executable: string;
+  displayName: string;
+  env?: NodeJS.ProcessEnv;
 }
 
 const executablePathCache = new Map<string, string | null>();
@@ -54,85 +61,79 @@ function findGitBash(): string | null {
   return findExecutableOnPath("bash.exe");
 }
 
-// Commands exceeding ~6 KiB (which inflate ~2.7x as UTF-16LE Base64 toward Win32's 32 KiB limit) or containing
-// top-level `param()`, `using`, or `#requires` directives execute cleanly via a temporary UTF-8-BOM `.ps1` file.
-const PS_INLINE_MAX_CHARS = 6_000;
-const PS_TOP_LEVEL_DIRECTIVE_RE = /(?:^|[\r\n])\s*(?:#requires\b|using\s+(?:namespace|module|assembly)\b|param\s*\()/i;
-
-const PS_PREAMBLE = [
-  "$ErrorActionPreference = 'Continue'",
-  "$ProgressPreference = 'SilentlyContinue'",
-  "try { [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {}",
-  "try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {}",
-  "$OutputEncoding = [System.Text.UTF8Encoding]::new($false)",
-  "$global:LASTEXITCODE = 0",
-];
-
-// Only treat `$LASTEXITCODE` as failure when `$?` is false (fixes `cmd /c exit 1; Write-Output ok` false failures
-// while still propagating `cmd /c 'exit 7'` exact exit code 7!).
-const PS_EPILOGUE = [
-  "$__sokami_ok = $?",
-  "if (-not $__sokami_ok) {",
-  "  if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
-  "  exit 1",
-  "}",
-  "exit 0",
-];
-
-/**
- * Wraps a PowerShell command with `-OutputFormat Text`, UTF-8 stdio encoding (no BOM), `$ProgressPreference = 'SilentlyContinue'`,
- * and PS 5.1 native `$LASTEXITCODE` preservation, encoded as UTF-16LE Base64 for `-EncodedCommand`.
- */
-export function buildPowerShellEncodedArgs(command: string): string[] {
-  const wrapped = [...PS_PREAMBLE, command, ...PS_EPILOGUE].join("\n");
-  const encoded = Buffer.from(wrapped, "utf16le").toString("base64");
-  return ["-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", encoded];
+function unlinkQuietly(filePath: string): void {
+  try {
+    unlinkSync(filePath);
+  } catch {
+    // Already removed or never created.
+  }
 }
 
-function buildPowerShellArgsWithTempFileFallback(command: string): { args: string[]; cleanup?: () => void } {
-  if (command.length <= PS_INLINE_MAX_CHARS && !PS_TOP_LEVEL_DIRECTIVE_RE.test(command)) {
-    return { args: buildPowerShellEncodedArgs(command) };
+/**
+ * Executes a PowerShell command via a two-file UTF-8-BOM `-File` wrapper invoking `& '<user.ps1>'`:
+ * 1. Avoids Windows PowerShell 5.1 `-EncodedCommand` bugs (unconditional `#< CLIXML` stderr pollution,
+ *    pre-preamble CP936 parse-error Chinese mojibake, and Win32 32 KiB command-line length cap).
+ * 2. Prevents `Write-Error` from dumping internal harness wrapper lines.
+ * 3. Propagates non-zero native `$LASTEXITCODE` unconditionally (even across `2>&1 | Select-Object`,
+ *    `2>&1 | Out-String`, or trailing `;` statements) while keeping exit 0 for native stderr warnings
+ *    and explicit `exit 0` overrides, and failing cleanly on cmdlet errors, `Write-Error`, `throw`, and parse errors.
+ */
+export function buildPowerShellFileInvocation(command: string): { args: string[]; cleanup: () => void } {
+  const token = randomBytes(8).toString("hex");
+  const userScriptPath = join(tmpdir(), `sokami-ps-cmd-${token}.ps1`);
+  const wrapperScriptPath = join(tmpdir(), `sokami-ps-run-${token}.ps1`);
+
+  // Append `$global:__sokami_ok = $?` on a fresh line so `& '<user.ps1>'` preserves the user script's own final `$?`
+  // (which PowerShell otherwise resets to `$true` on non-terminating errors inside a child script call).
+  const userSource = `\uFEFF${command}\n\n$global:__sokami_ok = $?\n`;
+  const escapedUserPath = userScriptPath.replaceAll("'", "''");
+  const wrapperLines = [
+    "$ErrorActionPreference = 'Continue'",
+    "$ProgressPreference = 'SilentlyContinue'",
+    "if ($PSVersionTable.PSVersion.Major -ge 7) { $ErrorView = 'ConciseView' }",
+    "try { [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {}",
+    "try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {}",
+    "$OutputEncoding = [System.Text.UTF8Encoding]::new($false)",
+    "$global:LASTEXITCODE = 0",
+    "$global:__sokami_ok = $true",
+    "$Error.Clear()",
+    `& '${escapedUserPath}'`,
+    "$__sokami_outer_ok = $?",
+    "if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
+    "if (-not $__sokami_outer_ok -or -not $global:__sokami_ok) {",
+    "  $__sokami_non_native = @($Error | Where-Object { $_.FullyQualifiedErrorId -ne 'NativeCommandError' -and $_.FullyQualifiedErrorId -ne 'NativeCommandErrorMessage' })",
+    "  if ($__sokami_non_native.Count -gt 0 -or $Error.Count -eq 0) { exit 1 }",
+    "}",
+    "exit 0",
+  ];
+  const wrapperSource = `\uFEFF${wrapperLines.join("\n")}\n`;
+
+  writeFileSync(userScriptPath, userSource, "utf8");
+  try {
+    writeFileSync(wrapperScriptPath, wrapperSource, "utf8");
+  } catch (error) {
+    unlinkQuietly(userScriptPath);
+    throw error;
   }
-  const scriptPath = join(tmpdir(), `sokami-ps-${randomBytes(8).toString("hex")}.ps1`);
-  // Write UTF-8 with BOM so Windows PowerShell 5.1 always decodes non-ASCII script source as UTF-8.
-  writeFileSync(scriptPath, `\uFEFF${command}`, "utf8");
-  const escapedPath = scriptPath.replaceAll("'", "''");
-  const launcher = [...PS_PREAMBLE, `& '${escapedPath}'`, ...PS_EPILOGUE].join("\n");
-  const encoded = Buffer.from(launcher, "utf16le").toString("base64");
+
   let cleaned = false;
   const cleanup = (): void => {
     if (cleaned) return;
     cleaned = true;
-    try {
-      unlinkSync(scriptPath);
-    } catch {
-      // Already removed.
-    }
+    unlinkQuietly(wrapperScriptPath);
+    unlinkQuietly(userScriptPath);
   };
+
   return {
-    args: [
-      "-NoProfile",
-      "-NonInteractive",
-      "-ExecutionPolicy",
-      "Bypass",
-      "-OutputFormat",
-      "Text",
-      "-EncodedCommand",
-      encoded,
-    ],
+    args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", wrapperScriptPath],
     cleanup,
   };
 }
 
-/** Detects the active shell binary and constructs process spawn arguments for `command`. */
-export function resolveShellInvocation(
-  preference: ShellPreference,
-  command: string,
-  platform: NodeJS.Platform = process.platform,
-): ShellInvocation {
+function detectShell(preference: ShellPreference, platform: NodeJS.Platform = process.platform): DetectedShell {
   if (platform !== "win32") {
     const bash = findExecutableOnPath("bash") ?? "/bin/sh";
-    return { kind: "bash", executable: bash, args: ["-lc", command], displayName: bash };
+    return { kind: "bash", executable: bash, displayName: bash };
   }
 
   if (preference === "git-bash") {
@@ -146,7 +147,6 @@ export function resolveShellInvocation(
     return {
       kind: "bash",
       executable: bash,
-      args: ["-lc", command],
       displayName: "Git Bash",
       // Prevent Git Bash login shell from `cd $HOME` away from requested cwd.
       env: { ...process.env, CHERE_INVOKING: "1" },
@@ -161,20 +161,13 @@ export function resolveShellInvocation(
         "Configured shell 'wsl' was not found. Install WSL or switch shell preference to 'auto'.",
       );
     }
-    return { kind: "wsl", executable: wsl, args: ["bash", "-lc", command], displayName: "WSL" };
+    return { kind: "wsl", executable: wsl, displayName: "WSL" };
   }
 
   if (preference === "auto" || preference === "pwsh") {
     const pwsh = findExecutableOnPath("pwsh.exe");
     if (pwsh !== null) {
-      const { args, cleanup } = buildPowerShellArgsWithTempFileFallback(command);
-      return {
-        kind: "pwsh",
-        executable: pwsh,
-        args,
-        displayName: "PowerShell 7",
-        ...(cleanup === undefined ? {} : { cleanup }),
-      };
+      return { kind: "pwsh", executable: pwsh, displayName: "PowerShell 7" };
     }
     if (preference === "pwsh") {
       throw new SokamiError(
@@ -187,25 +180,51 @@ export function resolveShellInvocation(
   const ps51 =
     findExecutableOnPath("powershell.exe") ??
     `${process.env.SystemRoot ?? "C:\\Windows"}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
-  const { args, cleanup } = buildPowerShellArgsWithTempFileFallback(command);
+  return { kind: "powershell", executable: ps51, displayName: "Windows PowerShell 5.1" };
+}
+
+/** Detects the active shell binary and constructs process spawn arguments for `command`. */
+export function resolveShellInvocation(
+  preference: ShellPreference,
+  command: string,
+  platform: NodeJS.Platform = process.platform,
+): ShellInvocation {
+  const detected = detectShell(preference, platform);
+  if (detected.kind === "bash") {
+    return {
+      kind: "bash",
+      executable: detected.executable,
+      args: ["-lc", command],
+      displayName: detected.displayName,
+      ...(detected.env === undefined ? {} : { env: detected.env }),
+    };
+  }
+  if (detected.kind === "wsl") {
+    return {
+      kind: "wsl",
+      executable: detected.executable,
+      args: ["bash", "-lc", command],
+      displayName: detected.displayName,
+    };
+  }
+  const { args, cleanup } = buildPowerShellFileInvocation(command);
   return {
-    kind: "powershell",
-    executable: ps51,
+    kind: detected.kind,
+    executable: detected.executable,
     args,
-    displayName: "Windows PowerShell 5.1",
-    ...(cleanup === undefined ? {} : { cleanup }),
+    displayName: detected.displayName,
+    cleanup,
   };
 }
 
-/** Returns a short static summary of the currently resolved default shell for system/environment context. */
+/** Returns a short cached summary of the currently resolved default shell with zero disk I/O. */
 export function describeActiveShell(preference: ShellPreference = "auto"): {
   kind: ResolvedShellKind;
   displayName: string;
 } {
   try {
-    const resolved = resolveShellInvocation(preference, "");
-    resolved.cleanup?.();
-    return { kind: resolved.kind, displayName: resolved.displayName };
+    const detected = detectShell(preference);
+    return { kind: detected.kind, displayName: detected.displayName };
   } catch {
     if (preference === "git-bash") return { kind: "bash", displayName: "Git Bash" };
     if (preference === "wsl") return { kind: "wsl", displayName: "WSL" };

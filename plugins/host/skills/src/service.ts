@@ -15,6 +15,7 @@ import {
   discoverExternalSkills,
   discoverSkills,
   importExternalSkillDir,
+  importLocalSkillPath,
   loadSkillDetail,
   readSkillCompanionFile,
   removeManagedSkillDir,
@@ -348,6 +349,47 @@ export class SkillsService extends Service {
         }
         if (res.status === "imported") imported.push(res.name);
         else skipped.push(res.name);
+      }
+    } finally {
+      if (imported.length > 0) {
+        this.invalidate();
+      }
+    }
+    return { imported, skipped };
+  }
+
+  /**
+   * Explicitly imports user-selected local folders, standalone `.md` skill files, or `.zip`/`.skill` archives
+   * into Sokami's managed `<dataDir>/skills/<name>` directory.
+   */
+  importLocal(paths: readonly string[], options?: { overwrite?: boolean }): { imported: string[]; skipped: string[] } {
+    const targetSkillsDir = this.getManagedSkillsDir();
+    if (targetSkillsDir === undefined) {
+      throw new SokamiError(SkillErrorCode.readFailed, "Sokami data directory is unavailable");
+    }
+    const uniquePaths = [...new Set(paths.map((p) => p.trim()).filter((p) => p.length > 0))];
+    if (uniquePaths.length === 0) {
+      throw new SokamiError(SkillErrorCode.invalidSource, "No valid import paths provided");
+    }
+    const imported: string[] = [];
+    const skipped: string[] = [];
+
+    try {
+      for (const sourcePath of uniquePaths) {
+        const res = importLocalSkillPath({
+          sourcePath,
+          targetSkillsDir,
+          ...(options?.overwrite === undefined ? {} : { overwrite: options.overwrite }),
+        });
+        if (!res.ok) {
+          throw new SokamiError(
+            res.code === "invalid_source" ? SkillErrorCode.invalidSource : SkillErrorCode.readFailed,
+            res.message,
+            { details: { sourcePath } },
+          );
+        }
+        imported.push(...res.imported);
+        skipped.push(...res.skipped);
       }
     } finally {
       if (imported.length > 0) {

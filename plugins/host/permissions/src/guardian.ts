@@ -4,7 +4,7 @@
 
 import type { ModelId, SessionId, TurnId } from "@sokami/contracts";
 import type { ModelService } from "@sokami/host-models";
-import type { AssistantOutput, ModelError, ModelMessage } from "@sokami/host-models/protocol";
+import type { AssistantOutput, ModelError, ModelMessage, ModelUsage } from "@sokami/host-models/protocol";
 import { z } from "zod";
 import type { GuardianReviewSummary, RiskLevel, UserAuthorizationLevel } from "./protocol.ts";
 
@@ -179,6 +179,40 @@ export interface GuardianDecisionResult {
   summary: GuardianReviewSummary;
   circuitTripped?: boolean;
   cancelled?: boolean;
+  /** Display name of the model that ran Guardian review, when a model call was attempted. */
+  modelName?: string;
+  /** Summed provider token usage across all Guardian review attempts for this tool call. */
+  usage?: ModelUsage;
+}
+
+function nonNegFinite(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+function mergeModelUsage(acc: ModelUsage | undefined, next: ModelUsage | undefined): ModelUsage | undefined {
+  if (next === undefined) return acc;
+  const inputTokens = nonNegFinite(next.inputTokens);
+  const outputTokens = nonNegFinite(next.outputTokens);
+  const cacheReadTokens = nonNegFinite(next.cacheReadTokens);
+  const cacheWriteTokens = nonNegFinite(next.cacheWriteTokens);
+  const reasoningTokens = nonNegFinite(next.reasoningTokens);
+  if (
+    inputTokens === 0 &&
+    outputTokens === 0 &&
+    cacheReadTokens === 0 &&
+    cacheWriteTokens === 0 &&
+    reasoningTokens === 0
+  ) {
+    return acc;
+  }
+  const totalReasoning = nonNegFinite(acc?.reasoningTokens) + reasoningTokens;
+  return {
+    inputTokens: nonNegFinite(acc?.inputTokens) + inputTokens,
+    outputTokens: nonNegFinite(acc?.outputTokens) + outputTokens,
+    cacheReadTokens: nonNegFinite(acc?.cacheReadTokens) + cacheReadTokens,
+    cacheWriteTokens: nonNegFinite(acc?.cacheWriteTokens) + cacheWriteTokens,
+    ...(totalReasoning > 0 ? { reasoningTokens: totalReasoning } : {}),
+  };
 }
 
 /** Applies the Sokami Guardian risk × user_authorization decision matrix. */
@@ -474,9 +508,16 @@ export function createGuardianReviewer(deps: {
         const candidateMessages: ModelMessage[] = [...state.history, { role: "user", text: userChunks.join("\n\n") }];
 
         let lastFailure = "Guardian review failed";
+        let accumulatedUsage: ModelUsage | undefined;
+        const withTelemetry = (res: GuardianDecisionResult): GuardianDecisionResult => ({
+          ...res,
+          modelName: model.name,
+          ...(accumulatedUsage === undefined ? {} : { usage: accumulatedUsage }),
+        });
+
         for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
           if (input.signal.aborted) {
-            return {
+            return withTelemetry({
               action: "deny",
               cancelled: true,
               summary: {
@@ -486,7 +527,7 @@ export function createGuardianReviewer(deps: {
                 rationale: "Guardian review cancelled.",
                 fallbackToManual: false,
               },
-            };
+            });
           }
 
           const attemptController = new AbortController();
@@ -524,8 +565,10 @@ export function createGuardianReviewer(deps: {
             input.signal.removeEventListener("abort", onParentAbort);
           }
 
+          accumulatedUsage = mergeModelUsage(accumulatedUsage, output?.usage);
+
           if (input.signal.aborted) {
-            return {
+            return withTelemetry({
               action: "deny",
               cancelled: true,
               summary: {
@@ -535,7 +578,7 @@ export function createGuardianReviewer(deps: {
                 rationale: "Guardian review cancelled.",
                 fallbackToManual: false,
               },
-            };
+            });
           }
 
           if (output === undefined) {
@@ -584,7 +627,7 @@ export function createGuardianReviewer(deps: {
           const decision = evaluateGuardianMatrix(parsed.data);
           const tripped = recordOutcome(state, decision.action !== "allow");
           if (tripped && decision.action !== "allow") {
-            return {
+            return withTelemetry({
               action: "deny",
               circuitTripped: true,
               summary: {
@@ -592,14 +635,14 @@ export function createGuardianReviewer(deps: {
                 rationale: `${decision.summary.rationale} (Guardian circuit breaker tripped.)`,
                 fallbackToManual: false,
               },
-            };
+            });
           }
-          return decision;
+          return withTelemetry(decision);
         }
 
         // Never count user cancellation as a Guardian denial strike!
         if (input.signal.aborted) {
-          return {
+          return withTelemetry({
             action: "deny",
             cancelled: true,
             summary: {
@@ -609,12 +652,12 @@ export function createGuardianReviewer(deps: {
               rationale: "Guardian review cancelled.",
               fallbackToManual: false,
             },
-          };
+          });
         }
 
         // Fail closed on exhausted retries / timeout / parse error: never silently allow!
         const tripped = recordOutcome(state, true);
-        return {
+        return withTelemetry({
           action: tripped ? "deny" : "manual",
           circuitTripped: tripped,
           summary: {
@@ -624,7 +667,7 @@ export function createGuardianReviewer(deps: {
             rationale: `Guardian review failed closed (${lastFailure}); manual confirmation required.`,
             fallbackToManual: !tripped,
           },
-        };
+        });
       });
     },
   };

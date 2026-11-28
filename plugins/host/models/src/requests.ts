@@ -33,6 +33,7 @@ import {
   ModelProviderErrorCode,
   type ModelRequest,
   type ModelStreamEvent,
+  type ModelTiming,
   type ProviderProxy,
   type RemoteModelsResult,
   type RetryStrategy,
@@ -646,6 +647,8 @@ export function createRequests(options: RequestsOptions): ModelRequests {
         let emittedStart = false;
         while (true) {
           let emittedContent = false;
+          const attemptStart = clock();
+          let firstTokenAt: number | undefined;
           let terminal: AssistantOutput | undefined;
           for await (const event of guarded(adapter, call, signal)) {
             if (event.type === "start") {
@@ -668,10 +671,33 @@ export function createRequests(options: RequestsOptions): ModelRequests {
             ) {
               emittedContent = true;
             }
+            if (
+              firstTokenAt === undefined &&
+              ((event.type === "text.delta" && event.text !== "") ||
+                (event.type === "thinking.delta" && event.text !== "") ||
+                event.type === "toolcall.start" ||
+                (event.type === "toolcall.delta" && event.delta !== ""))
+            ) {
+              firstTokenAt = clock();
+            }
             yield event;
           }
+          const attachTiming = (output: AssistantOutput): AssistantOutput => {
+            if (output.timing !== undefined) return output;
+            const endClock = clock();
+            const durationMs = Math.max(0, Math.round(endClock - attemptStart));
+            const timing: ModelTiming =
+              firstTokenAt === undefined
+                ? { durationMs }
+                : {
+                    durationMs,
+                    ttftMs: Math.max(0, Math.round(firstTokenAt - attemptStart)),
+                    decodeMs: Math.max(0, Math.round(endClock - firstTokenAt)),
+                  };
+            return { ...output, timing };
+          };
           if (terminal === undefined) {
-            yield { type: "end", output: failedOutput(modelError(ModelErrorCode.unknown)) };
+            yield { type: "end", output: attachTiming(failedOutput(modelError(ModelErrorCode.unknown))) };
             return;
           }
           const canRetry =
@@ -683,7 +709,7 @@ export function createRequests(options: RequestsOptions): ModelRequests {
             isRetryableErrorCode(terminal.error.code) &&
             attempt < maxAttempts;
           if (!canRetry || terminal.error === undefined) {
-            yield { type: "end", output: terminal };
+            yield { type: "end", output: attachTiming(terminal) };
             return;
           }
           attempt += 1;

@@ -2,15 +2,27 @@ import type { Dictionary } from "@sokami/desktop-i18n";
 
 export const zhCN = {
   "skills.settings.title": "技能",
-  "skills.settings.keywords": "skills 技能 斜杠 命令 agents claude codex cursor 导入",
+  "skills.settings.keywords": "skills 技能 斜杠 命令 agents claude codex cursor 导入 zip 本地",
   "skills.settings.subtitle":
-    "仅启用已安装到 Sokami 或显式信任的技能。可随时从 .agents、.claude、.codex 等外部工具目录浏览并按需导入，不会自动启用。",
+    "仅启用已安装到 Sokami 或显式信任的技能。可直接导入本地文件夹、SKILL.md 或 .zip/.skill 压缩包，也可从外部工具目录按需导入。",
   "skills.settings.tabInstalled": "已安装（{count}）",
   "skills.settings.tabDiscover": "发现外部技能（{count}）",
   "skills.settings.searchPlaceholder": "搜索技能名称、描述或来源…",
   "skills.settings.clearSearch": "清除搜索",
   "skills.settings.refresh": "重新扫描",
-  "skills.settings.addDir": "添加目录",
+  "skills.settings.importLocal": "导入本地技能",
+  "skills.settings.importLocalFolder": "从文件夹导入…",
+  "skills.settings.importLocalFolderHint": "支持单个技能目录，或包含多个技能子目录的文件夹",
+  "skills.settings.importLocalFiles": "从文件 / 压缩包导入…",
+  "skills.settings.importLocalFilesHint": "支持 SKILL.md、.md 或 .zip / .skill 压缩包",
+  "skills.settings.pickLocalFolderTitle": "选择要导入的本地技能文件夹",
+  "skills.settings.pickLocalFilesTitle": "选择要导入的技能文件或压缩包",
+  "skills.settings.pickLocalFilesFilter": "技能文件与压缩包（*.md; *.zip; *.skill）",
+  "skills.settings.pickAllFilesFilter": "所有文件",
+  "skills.settings.dropHint": "松开鼠标以导入技能文件夹、SKILL.md 或 .zip / .skill 压缩包",
+  "skills.settings.addDir": "添加扫描目录",
+  "skills.settings.addDirTooltip":
+    "外链本地目录并持续扫描（不复制文件）；如需复制到 Sokami 独立管理请使用「导入本地技能」",
   "skills.settings.pickDirTitle": "选择自定义技能扫描目录",
   "skills.settings.rootsTitle": "生效扫描目录",
   "skills.settings.rootsHint": "仅扫描 Sokami 托管目录、自定义目录与当前项目目录（共 {count} 个）",
@@ -20,7 +32,7 @@ export const zhCN = {
   "skills.settings.removeDone": "已从 Sokami 移除技能 /{name}（不影响外部原目录）。",
   "skills.settings.emptyTitle": "尚未安装任何技能",
   "skills.settings.empty":
-    "Sokami 不会未经许可自动导入其他工具的技能。你可以前往「发现外部技能」挑选导入，或添加自定义技能目录。",
+    "可直接导入或拖入本地技能文件夹、SKILL.md 或 .zip/.skill 压缩包，也可前往「发现外部技能」挑选导入。",
   "skills.settings.emptyDiscoverCta": "浏览发现的 {count} 个外部技能",
   "skills.settings.noMatch": "没有匹配当前筛选条件的技能。",
   "skills.settings.sourceProject": "项目技能",
@@ -55,6 +67,16 @@ export const zhCN = {
   "skills.settings.importDoneOne": "已导入技能 /{name} 到 Sokami。",
   "skills.settings.importSkipped": "技能 /{name} 已存在，已跳过。",
   "skills.settings.importBatchDone": "批量导入完成：成功 {imported} 个，跳过 {skipped} 个。",
+  "skills.settings.localImportDoneMany": "已导入 {count} 个本地技能到 Sokami。",
+  "skills.settings.localOverwriteDoneOne": "已覆盖更新技能 /{name}。",
+  "skills.settings.localOverwriteDoneMany": "已覆盖更新 {count} 个本地技能。",
+  "skills.settings.localImportFailed": "导入本地技能失败：{reason}",
+  "skills.settings.conflictTitle": "检测到同名技能",
+  "skills.settings.conflictDescriptionAll": "以下 {count} 个技能已存在于 Sokami 托管目录，是否覆盖更新？",
+  "skills.settings.conflictDescriptionPartial":
+    "已先导入 {imported} 个新技能。以下 {skipped} 个技能已存在于 Sokami，是否覆盖更新？",
+  "skills.settings.conflictKeep": "保留现有",
+  "skills.settings.conflictOverwrite": "覆盖导入",
 } satisfies Dictionary<"skills">;
 
 declare module "@sokami/desktop-i18n" {

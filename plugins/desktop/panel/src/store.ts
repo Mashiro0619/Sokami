@@ -14,6 +14,10 @@ import type {
   StoredPanelKindDefinition,
 } from "./types.ts";
 
+/** Built-in ephemeral tab kind for the "New Tab" launcher page (not persisted across restarts). */
+export const NEW_TAB_KIND = "panel.newTab";
+export const NEW_TAB_KEY = "active";
+
 /** Collision-free internal identifier for `(kind, key)` — uses NUL so Windows paths (`D:\a.ts`) never collide. */
 export function panelTabId(kind: string, key: string): string {
   return `${kind}\0${key}`;
@@ -40,6 +44,8 @@ const GLOBAL_SCOPE: PanelScope = {
 export interface PanelModelOptions {
   /** Called whenever `open()` wants the right workbench panel shown. */
   onReveal?(): void;
+  /** Called when closing a tab leaves the active scope with no remaining tabs. */
+  onDismiss?(): void;
   /** Called whenever persisted layout changes due to user/plugin mutations (not during initial hydration). */
   onLayoutChanged?(layout: PersistedPanelLayout): void;
   logWarn?(message: string, fields: Record<string, unknown>): void;
@@ -106,7 +112,7 @@ export function createPanelModel(options: PanelModelOptions = {}): PanelModel {
       dirtyBeforeHydrate = true;
       return;
     }
-    options.onLayoutChanged?.(serializePanelLayout(groups, parsePanelTabId));
+    options.onLayoutChanged?.(serializePanelLayout(groups, parsePanelTabId, NEW_TAB_KIND));
   };
 
   const syncKinds = (): void => {
@@ -162,7 +168,16 @@ export function createPanelModel(options: PanelModelOptions = {}): PanelModel {
       const scopeId = openOptions.scopeId ?? scopeStore.getSnapshot().scopeId;
       const group = ensureGroup(scopeId);
       const id = panelTabId(openOptions.kind, openOptions.key);
+      const newTabId = panelTabId(NEW_TAB_KIND, NEW_TAB_KEY);
       const existingIndex = group.tabs.findIndex((tab) => panelTabId(tab.kind, tab.key) === id);
+      const shouldReplaceNewTab =
+        openOptions.kind !== NEW_TAB_KIND &&
+        openOptions.reveal !== false &&
+        group.activeId === newTabId &&
+        scopeId === scopeStore.getSnapshot().scopeId;
+      const newTabIndex = shouldReplaceNewTab
+        ? group.tabs.findIndex((tab) => panelTabId(tab.kind, tab.key) === newTabId)
+        : -1;
       let changedLayout = false;
 
       if (existingIndex >= 0) {
@@ -175,9 +190,12 @@ export function createPanelModel(options: PanelModelOptions = {}): PanelModel {
           };
           group.tabs[existingIndex] = nextTab;
         }
+        if (newTabIndex >= 0) {
+          group.tabs.splice(newTabIndex, 1);
+        }
         if (group.activeId !== id || openOptions.params !== undefined) {
           group.activeId = id;
-          changedLayout = true;
+          changedLayout = openOptions.kind !== NEW_TAB_KIND;
         }
       } else {
         const tab: PanelTab = {
@@ -186,9 +204,13 @@ export function createPanelModel(options: PanelModelOptions = {}): PanelModel {
           params: openOptions.params ?? {},
           ...(openOptions.title === undefined ? {} : { title: openOptions.title }),
         };
-        group.tabs.push(tab);
+        if (newTabIndex >= 0) {
+          group.tabs[newTabIndex] = tab;
+        } else {
+          group.tabs.push(tab);
+        }
         group.activeId = id;
-        changedLayout = true;
+        changedLayout = openOptions.kind !== NEW_TAB_KIND;
       }
 
       if (scopeId === scopeStore.getSnapshot().scopeId) syncActiveScopeSources();
@@ -235,7 +257,8 @@ export function createPanelModel(options: PanelModelOptions = {}): PanelModel {
       const latestIdx = group.tabs.findIndex((entry) => panelTabId(entry.kind, entry.key) === id);
       if (latestIdx === -1) return false;
       group.tabs.splice(latestIdx, 1);
-      if (group.tabs.length === 0) {
+      const becameEmpty = group.tabs.length === 0;
+      if (becameEmpty) {
         group.activeId = null;
         groups.delete(targetScope);
       } else if (group.activeId === id) {
@@ -243,8 +266,10 @@ export function createPanelModel(options: PanelModelOptions = {}): PanelModel {
         group.activeId = fallback === undefined ? null : panelTabId(fallback.kind, fallback.key);
       }
 
-      if (targetScope === scopeStore.getSnapshot().scopeId) syncActiveScopeSources();
+      const isActiveScope = targetScope === scopeStore.getSnapshot().scopeId;
+      if (isActiveScope) syncActiveScopeSources();
       emitLayout();
+      if (becameEmpty && isActiveScope) options.onDismiss?.();
       return true;
     },
 
@@ -276,14 +301,16 @@ export function createPanelModel(options: PanelModelOptions = {}): PanelModel {
         // Keep any tabs the user already opened before settings arrived.
         const existing = groups.get(scopeId);
         if (existing !== undefined && existing.tabs.length > 0) continue;
-        if (savedGroup.tabs.length === 0) continue;
-        const tabs: PanelTab[] = savedGroup.tabs.map((item) => ({
-          kind: item.kind,
-          key: item.key,
-          params: item.params,
-        }));
+        const tabs: PanelTab[] = savedGroup.tabs
+          .filter((item) => item.kind !== NEW_TAB_KIND)
+          .map((item) => ({
+            kind: item.kind,
+            key: item.key,
+            params: item.params,
+          }));
+        if (tabs.length === 0) continue;
         const activeId =
-          savedGroup.active !== null
+          savedGroup.active !== null && savedGroup.active.kind !== NEW_TAB_KIND
             ? panelTabId(savedGroup.active.kind, savedGroup.active.key)
             : tabs[0] !== undefined
               ? panelTabId(tabs[0].kind, tabs[0].key)
@@ -293,7 +320,7 @@ export function createPanelModel(options: PanelModelOptions = {}): PanelModel {
       syncActiveScopeSources();
       if (dirtyBeforeHydrate) {
         dirtyBeforeHydrate = false;
-        options.onLayoutChanged?.(serializePanelLayout(groups, parsePanelTabId));
+        options.onLayoutChanged?.(serializePanelLayout(groups, parsePanelTabId, NEW_TAB_KIND));
       }
     },
 
@@ -313,7 +340,7 @@ export function createPanelModel(options: PanelModelOptions = {}): PanelModel {
     },
 
     getLayoutSnapshot() {
-      return serializePanelLayout(groups, parsePanelTabId);
+      return serializePanelLayout(groups, parsePanelTabId, NEW_TAB_KIND);
     },
   };
 }

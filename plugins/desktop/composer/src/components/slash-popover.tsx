@@ -1,6 +1,7 @@
 // Unified `/` slash command popover (built-in commands, Skills, and MCP Prompts) anchored above the Composer.
 
 import type { Translate } from "@sokami/desktop-i18n";
+import { Badge } from "@sokami/ui-desktop/components/badge";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { Plug, Sparkles, Terminal } from "lucide-react";
 import { useEffect, useRef } from "react";
@@ -66,7 +67,7 @@ export function SlashPopover({ items, activeIndex, loading, t, onHover, onSelect
         <div className="flex flex-col gap-1">
           {sections.map((section) => (
             <div key={section.group} className="flex flex-col gap-0.5">
-              <div className="px-2 pt-1 pb-0.5 text-[11px] font-medium text-muted-foreground">
+              <div className="px-2 pt-1 pb-0.5 text-xs font-medium text-muted-foreground">
                 {t(groupLabelKey(section.group))}
               </div>
               {section.entries.map(({ item, flatIndex }) => {
@@ -94,9 +95,9 @@ export function SlashPopover({ items, activeIndex, loading, t, onHover, onSelect
                     <span className="shrink-0 font-mono text-xs font-medium">/{item.name}</span>
                     <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{item.description}</span>
                     {item.badge !== undefined ? (
-                      <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                      <Badge variant="secondary" className="shrink-0">
                         {item.badge}
-                      </span>
+                      </Badge>
                     ) : null}
                   </button>
                 );

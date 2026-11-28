@@ -8,10 +8,18 @@ import type { DiagnosticItem, ProjectDiagnosticsSnapshot } from "@sokami/host-di
 import type { Source } from "@sokami/store";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@sokami/ui-desktop/components/empty";
-import { Input } from "@sokami/ui-desktop/components/input";
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@sokami/ui-desktop/components/empty";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@sokami/ui-desktop/components/input-group";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
+import { Tabs, TabsList, TabsTrigger } from "@sokami/ui-desktop/components/tabs";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { AlertTriangle, CheckCircle2, CircleAlert, Info, Play, Search, Sparkles } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -111,34 +119,25 @@ export function ProblemsTab({ scope, updateTab, deps }: ProblemsTabProps) {
     <div data-slot="diagnostics-problems" className="flex h-full min-h-0 flex-col bg-background">
       {/* Toolbar */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
-        <div className="flex items-center gap-1">
-          <Button
-            type="button"
-            size="xs"
-            variant={mode === "all" ? "secondary" : "ghost"}
-            onClick={() => setMode("all")}
-          >
-            {t("diagnostics.filter.all", { count: items.length })}
-          </Button>
-          <Button
-            type="button"
-            size="xs"
-            variant={mode === "error" ? "secondary" : "ghost"}
-            className={cn(errorCount > 0 && "text-destructive")}
-            onClick={() => setMode("error")}
-          >
-            {t("diagnostics.filter.errors", { count: errorCount })}
-          </Button>
-          <Button
-            type="button"
-            size="xs"
-            variant={mode === "warning" ? "secondary" : "ghost"}
-            className={cn(warningCount > 0 && "text-warning")}
-            onClick={() => setMode("warning")}
-          >
-            {t("diagnostics.filter.warnings", { count: warningCount })}
-          </Button>
-        </div>
+        <Tabs value={mode} onValueChange={(value) => setMode(value as DiagnosticFilterMode)}>
+          <TabsList className="h-7!">
+            <TabsTrigger value="all" className="px-2 text-xs">
+              {t("diagnostics.filter.all", { count: items.length })}
+            </TabsTrigger>
+            <TabsTrigger
+              value="error"
+              className={cn("px-2 text-xs", errorCount > 0 && "text-destructive! data-active:text-destructive!")}
+            >
+              {t("diagnostics.filter.errors", { count: errorCount })}
+            </TabsTrigger>
+            <TabsTrigger
+              value="warning"
+              className={cn("px-2 text-xs", warningCount > 0 && "text-warning! data-active:text-warning!")}
+            >
+              {t("diagnostics.filter.warnings", { count: warningCount })}
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
 
         <div className="flex items-center gap-1.5">
           {errorCount > 0 ? (
@@ -162,21 +161,23 @@ export function ProblemsTab({ scope, updateTab, deps }: ProblemsTabProps) {
 
       {/* Filter input + runners strip */}
       <div className="shrink-0 space-y-1.5 border-b border-border bg-muted/20 px-3 py-2">
-        <div className="relative">
-          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input
+        <InputGroup className="h-7">
+          <InputGroupAddon align="inline-start">
+            <Search aria-hidden="true" />
+          </InputGroupAddon>
+          <InputGroupInput
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder={t("diagnostics.filter.searchPlaceholder")}
-            className="h-7 pl-8 text-xs"
+            className="text-xs"
           />
-        </div>
-        <div className="flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground">
+        </InputGroup>
+        <div className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
           {availableRunners.length > 0 ? (
             <>
               <span>{t("diagnostics.runners.label")}</span>
               {availableRunners.map((runner) => (
-                <Badge key={runner.id} variant="outline" className="h-4.5 px-1.5 font-mono text-[10px]">
+                <Badge key={runner.id} variant="outline" className="font-mono">
                   {runner.name}
                 </Badge>
               ))}
@@ -199,10 +200,12 @@ export function ProblemsTab({ scope, updateTab, deps }: ProblemsTabProps) {
                 <EmptyTitle>{t("diagnostics.empty.notRunTitle")}</EmptyTitle>
                 <EmptyDescription>{t("diagnostics.empty.notRunDesc")}</EmptyDescription>
               </EmptyHeader>
-              <Button type="button" size="sm" disabled={!connected || isRunning} onClick={() => void handleRun()}>
-                {isRunning ? <Spinner className="size-3.5" /> : <Play className="size-3.5" />}
-                <span>{t("diagnostics.action.run")}</span>
-              </Button>
+              <EmptyContent>
+                <Button type="button" size="sm" disabled={!connected || isRunning} onClick={() => void handleRun()}>
+                  {isRunning ? <Spinner className="size-3.5" /> : <Play className="size-3.5" />}
+                  <span>{t("diagnostics.action.run")}</span>
+                </Button>
+              </EmptyContent>
             </Empty>
           </div>
         ) : items.length === 0 ? (
@@ -251,12 +254,12 @@ export function ProblemsTab({ scope, updateTab, deps }: ProblemsTabProps) {
                   )}
                   <div className="min-w-0 flex-1 space-y-0.5">
                     <p className="break-words text-foreground">{item.message}</p>
-                    <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
+                    <div className="flex flex-wrap items-center gap-1.5 font-mono text-xs text-muted-foreground">
                       <span className="truncate">
                         {item.relPath}:{item.line}
                         {item.col !== undefined ? `:${item.col}` : ""}
                       </span>
-                      <Badge variant="secondary" className="h-4 px-1 font-mono text-[10px]">
+                      <Badge variant="secondary" className="font-mono">
                         {item.code !== undefined ? `${item.source}/${item.code}` : item.source}
                       </Badge>
                     </div>
@@ -267,7 +270,7 @@ export function ProblemsTab({ scope, updateTab, deps }: ProblemsTabProps) {
                   type="button"
                   variant="ghost"
                   size="xs"
-                  className="h-6 shrink-0 gap-1 px-1.5 text-[11px] opacity-85 group-hover/diag:opacity-100"
+                  className="shrink-0 opacity-85 group-hover/diag:opacity-100"
                   onClick={() => actions.sendOneToAi(item)}
                 >
                   <Sparkles className="size-3" />

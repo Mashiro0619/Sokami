@@ -159,22 +159,19 @@ export function ProjectsSection({
       <div className="mb-0.5 flex h-7 items-center justify-between px-2">
         <h2 className="text-xs font-medium text-muted-foreground/80">{t("projects.sidebar.label")}</h2>
         <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                ref={addRow}
-                variant="ghost"
-                size="icon-xs"
-                aria-label={t("projects.sidebar.add")}
-                aria-disabled={addDisabled}
-                className="size-6 text-muted-foreground hover:bg-sidebar-accent hover:text-foreground aria-disabled:opacity-40"
-                onClick={() => {
-                  if (!addDisabled) onAdd();
-                }}
-              />
-            }
-          >
-            {addingSlow ? <Spinner className="size-3.5" /> : <Plus className="size-3.5" />}
+          <TooltipTrigger render={<span className="inline-flex" />}>
+            <Button
+              ref={addRow}
+              variant="ghost"
+              size="icon-xs"
+              aria-label={t("projects.sidebar.add")}
+              disabled={addDisabled}
+              focusableWhenDisabled
+              className="text-muted-foreground hover:bg-sidebar-accent! hover:text-foreground"
+              onClick={onAdd}
+            >
+              {addingSlow ? <Spinner className="size-3.5" /> : <Plus className="size-3.5" />}
+            </Button>
           </TooltipTrigger>
           <TooltipContent side="right">
             {connected ? t("projects.sidebar.add") : t("projects.sidebar.disconnected")}

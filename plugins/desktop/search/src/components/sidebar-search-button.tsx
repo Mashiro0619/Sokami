@@ -22,7 +22,7 @@ export function SidebarSearchButton({ t, dismissSidebar, openCommandSource, onOp
     <Button
       type="button"
       variant="ghost"
-      className="group/search h-8 w-full justify-start gap-2 rounded-lg px-2 text-[13px] font-normal text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-foreground"
+      className="group/search h-8 w-full justify-start gap-2 rounded-lg px-2 text-[13px] font-normal text-sidebar-foreground/80 hover:bg-sidebar-accent! hover:text-sidebar-foreground"
       onClick={() => {
         dismissSidebar();
         onOpen();

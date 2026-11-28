@@ -20,6 +20,9 @@ export const zhCN = {
   "permissions.mode.full_access.short": "完全权限",
   "permissions.mode.full_access.desc": "放行工作区内外文件与命令（可保留极高危系统命令二次确认）",
   "permissions.mode.switchFailed": "切换权限模式失败，请稍后重试。",
+  "permissions.mode.ceilingHint": "受父会话「{mode}」权限上限限制，更高权限模式已禁用。",
+  "permissions.mode.exceedsCeiling": "子智能体权限不能高于父会话当前的「{mode}」模式，请先提高父会话权限。",
+  "permissions.mode.exceedsCeilingGeneric": "子智能体权限不能高于父会话当前模式，请先提高父会话权限。",
 
   "permissions.risk.title.auto_review": "启用「自动审查」模式？",
   "permissions.risk.title.full_access": "启用「完全权限」模式？",

@@ -8,6 +8,7 @@ import type { SessionSummary } from "@sokami/host-sessions/protocol";
 import type { Source } from "@sokami/store";
 import {
   Command,
+  CommandDialog,
   CommandEmpty,
   CommandGroup,
   CommandInput,
@@ -16,7 +17,6 @@ import {
   CommandSeparator,
   CommandShortcut,
 } from "@sokami/ui-desktop/components/command";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@sokami/ui-desktop/components/dialog";
 import { Kbd } from "@sokami/ui-desktop/components/kbd";
 import { Folder, MessageSquare, Terminal } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -75,96 +75,89 @@ export function CommandPalette({
   };
 
   return (
-    <Dialog
+    <CommandDialog
       open={open}
       onOpenChange={(nextOpen) => {
         if (!nextOpen) onClose();
       }}
+      title={t("palette.dialog.title")}
+      description={t("palette.dialog.placeholder")}
+      className="top-1/2 w-[min(640px,calc(100vw-2rem))] max-w-none -translate-y-1/2 gap-0 sm:max-w-none"
     >
-      <DialogContent className="w-[min(640px,calc(100vw-2rem))] max-w-none gap-0 overflow-hidden p-0 sm:max-w-none">
-        <DialogTitle className="sr-only">{t("palette.dialog.title")}</DialogTitle>
-        <DialogDescription className="sr-only">{t("palette.dialog.placeholder")}</DialogDescription>
+      <Command
+        shouldFilter
+        onCompositionStart={() => {
+          composingRef.current = true;
+        }}
+        onCompositionEnd={() => {
+          composingRef.current = false;
+        }}
+      >
+        <CommandInput autoFocus value={query} onValueChange={setQuery} placeholder={t("palette.dialog.placeholder")} />
+        <CommandList className="max-h-96">
+          <CommandEmpty>{t("palette.dialog.empty")}</CommandEmpty>
 
-        <Command
-          shouldFilter
-          onCompositionStart={() => {
-            composingRef.current = true;
-          }}
-          onCompositionEnd={() => {
-            composingRef.current = false;
-          }}
-        >
-          <CommandInput
-            autoFocus
-            value={query}
-            onValueChange={setQuery}
-            placeholder={t("palette.dialog.placeholder")}
-          />
-          <CommandList>
-            <CommandEmpty>{t("palette.dialog.empty")}</CommandEmpty>
+          <CommandGroup heading={t("palette.dialog.groupCommands")}>
+            {commands.map((cmd) => (
+              <CommandItem
+                key={cmd.id}
+                value={`${cmd.title} ${cmd.id} ${cmd.keywords} ${cmd.keys.join(" ")}`}
+                onSelect={() => runSafely(() => onRunCommand(cmd.id))}
+              >
+                <Terminal className="size-3.5 text-muted-foreground" />
+                <span className="truncate">{cmd.title}</span>
+                {cmd.keys[0] !== undefined ? (
+                  <CommandShortcut>
+                    <Kbd>{cmd.keys[0]}</Kbd>
+                  </CommandShortcut>
+                ) : null}
+              </CommandItem>
+            ))}
+          </CommandGroup>
 
-            <CommandGroup heading={t("palette.dialog.groupCommands")}>
-              {commands.map((cmd) => (
-                <CommandItem
-                  key={cmd.id}
-                  value={`${cmd.title} ${cmd.id} ${cmd.keywords} ${cmd.keys.join(" ")}`}
-                  onSelect={() => runSafely(() => onRunCommand(cmd.id))}
-                >
-                  <Terminal className="size-3.5 text-muted-foreground" />
-                  <span className="truncate">{cmd.title}</span>
-                  {cmd.keys[0] !== undefined ? (
-                    <CommandShortcut>
-                      <Kbd className="text-[10px]">{cmd.keys[0]}</Kbd>
-                    </CommandShortcut>
-                  ) : null}
-                </CommandItem>
-              ))}
-            </CommandGroup>
+          {recentSessions.length > 0 ? (
+            <>
+              <CommandSeparator />
+              <CommandGroup heading={t("palette.dialog.groupSessions")}>
+                {recentSessions.map((session) => (
+                  <CommandItem
+                    key={session.id}
+                    value={`session ${session.title} ${(session.tags ?? []).join(" ")} ${session.id}`}
+                    onSelect={() => runSafely(() => onOpenSession(session.id))}
+                  >
+                    <MessageSquare className="size-3.5 text-muted-foreground" />
+                    <span className="truncate">{session.title || t("palette.dialog.untitledSession")}</span>
+                    {session.pinned ? <CommandShortcut>{t("palette.dialog.pinnedBadge")}</CommandShortcut> : null}
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            </>
+          ) : null}
 
-            {recentSessions.length > 0 ? (
-              <>
-                <CommandSeparator />
-                <CommandGroup heading={t("palette.dialog.groupSessions")}>
-                  {recentSessions.map((session) => (
-                    <CommandItem
-                      key={session.id}
-                      value={`session ${session.title} ${(session.tags ?? []).join(" ")} ${session.id}`}
-                      onSelect={() => runSafely(() => onOpenSession(session.id))}
-                    >
-                      <MessageSquare className="size-3.5 text-muted-foreground" />
-                      <span className="truncate">{session.title || t("palette.dialog.untitledSession")}</span>
-                      {session.pinned ? <CommandShortcut>{t("palette.dialog.pinnedBadge")}</CommandShortcut> : null}
-                    </CommandItem>
-                  ))}
-                </CommandGroup>
-              </>
-            ) : null}
-
-            {projects.length > 0 ? (
-              <>
-                <CommandSeparator />
-                <CommandGroup heading={t("palette.dialog.groupProjects")}>
-                  {projects.map((project) => (
-                    <CommandItem
-                      key={project.id}
-                      value={`project ${project.name} ${project.path}`}
-                      onSelect={() => runSafely(() => onNewProjectSession(project.id))}
-                    >
-                      <Folder className="size-3.5 text-muted-foreground" />
-                      <span className="truncate">{project.name}</span>
-                      <CommandShortcut className="max-w-44 truncate">{project.path}</CommandShortcut>
-                    </CommandItem>
-                  ))}
-                </CommandGroup>
-              </>
-            ) : null}
-          </CommandList>
-          <div className="flex items-center justify-between border-t border-border bg-muted/20 px-3.5 py-2 text-[11px] text-muted-foreground">
-            <span>{t("palette.dialog.footerHint")}</span>
-            {openShortcut !== "" ? <Kbd className="text-[10px]">{openShortcut}</Kbd> : null}
-          </div>
-        </Command>
-      </DialogContent>
-    </Dialog>
+          {projects.length > 0 ? (
+            <>
+              <CommandSeparator />
+              <CommandGroup heading={t("palette.dialog.groupProjects")}>
+                {projects.map((project) => (
+                  <CommandItem
+                    key={project.id}
+                    value={`project ${project.name} ${project.path}`}
+                    onSelect={() => runSafely(() => onNewProjectSession(project.id))}
+                  >
+                    <Folder className="size-3.5 text-muted-foreground" />
+                    <span className="truncate">{project.name}</span>
+                    <CommandShortcut className="max-w-44 truncate tracking-normal">{project.path}</CommandShortcut>
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            </>
+          ) : null}
+        </CommandList>
+        <div className="-mx-1 -mb-1 flex items-center justify-between border-t border-border bg-muted/20 px-3.5 py-2 text-xs text-muted-foreground">
+          <span>{t("palette.dialog.footerHint")}</span>
+          {openShortcut !== "" ? <Kbd>{openShortcut}</Kbd> : null}
+        </div>
+      </Command>
+    </CommandDialog>
   );
 }

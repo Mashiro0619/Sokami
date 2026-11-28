@@ -7,7 +7,9 @@ import type { TurnChanges } from "@sokami/host-changes/protocol";
 import type { GitStatusResult } from "@sokami/host-git/protocol";
 import type { SkillSummary } from "@sokami/host-skills/protocol";
 import {
-  aggregateSessionChanges,
+  collectDescendantSessionIds,
+  findLatestFamilyChangeTarget,
+  resolveRootSessionId,
   summarizeDiagnostics,
   summarizeGitStatus,
   summarizeMcp,
@@ -18,13 +20,35 @@ const S1 = "ses_01j00000000000000000000001" as SessionId;
 const T1 = "trn_01j00000000000000000000001" as TurnId;
 const T2 = "trn_01j00000000000000000000002" as TurnId;
 
-test("aggregateSessionChanges deduplicates paths, skips reverted turns without dropping still-applied earlier turns, and returns newest-first", () => {
-  const turns: TurnChanges[] = [
+test("findLatestFamilyChangeTarget prefers newest turn with applied files and falls back when all turns are reverted", () => {
+  assert.equal(findLatestFamilyChangeTarget([]), null);
+  assert.equal(
+    findLatestFamilyChangeTarget([
+      {
+        turns: [
+          {
+            sessionId: S1,
+            turnId: T1,
+            trackedByGit: true,
+            additions: 0,
+            deletions: 0,
+            shellCalls: 1,
+            canUndo: false,
+            canRedo: false,
+            files: [],
+          },
+        ],
+      },
+    ]),
+    null,
+  );
+
+  const turnsWithLatestReverted: TurnChanges[] = [
     {
       sessionId: S1,
       turnId: T1,
       trackedByGit: true,
-      additions: 12,
+      additions: 10,
       deletions: 2,
       shellCalls: 0,
       canUndo: true,
@@ -34,30 +58,10 @@ test("aggregateSessionChanges deduplicates paths, skips reverted turns without d
           path: "D:/repo/a.ts",
           display: "a.ts",
           status: "modified",
-          additions: 7,
+          additions: 10,
           deletions: 2,
           stored: true,
           state: "applied",
-          source: "tool",
-        },
-        {
-          path: "D:/repo/b.ts",
-          display: "b.ts",
-          status: "added",
-          additions: 3,
-          deletions: 0,
-          stored: true,
-          state: "applied",
-          source: "tool",
-        },
-        {
-          path: "D:/repo/c.ts",
-          display: "c.ts",
-          status: "added",
-          additions: 2,
-          deletions: 0,
-          stored: true,
-          state: "reverted",
           source: "tool",
         },
       ],
@@ -66,11 +70,11 @@ test("aggregateSessionChanges deduplicates paths, skips reverted turns without d
       sessionId: S1,
       turnId: T2,
       trackedByGit: true,
-      additions: 4,
+      additions: 5,
       deletions: 1,
       shellCalls: 0,
-      canUndo: true,
-      canRedo: false,
+      canUndo: false,
+      canRedo: true,
       files: [
         {
           path: "D:/repo/b.ts",
@@ -82,27 +86,23 @@ test("aggregateSessionChanges deduplicates paths, skips reverted turns without d
           state: "reverted",
           source: "tool",
         },
-        {
-          path: "D:/repo/a.ts",
-          display: "a.ts",
-          status: "modified",
-          additions: 4,
-          deletions: 1,
-          stored: true,
-          state: "applied",
-          source: "tool",
-        },
       ],
     },
   ];
+  assert.deepEqual(findLatestFamilyChangeTarget([{ turns: turnsWithLatestReverted }]), {
+    sessionId: S1,
+    turnId: T1,
+  });
 
-  const summary = aggregateSessionChanges(turns);
-  assert.equal(summary.additions, 7);
-  assert.equal(summary.deletions, 1);
-  assert.deepEqual(
-    summary.files.map((f) => `${f.display}@${f.turnId}`),
-    [`a.ts@${T2}`, `b.ts@${T1}`],
-  );
+  // When every turn is reverted, fall back to the newest turn with files so history remains inspectable.
+  const allReverted: TurnChanges[] = turnsWithLatestReverted.map((turn) => ({
+    ...turn,
+    files: turn.files.map((file) => ({ ...file, state: "reverted" as const })),
+  }));
+  assert.deepEqual(findLatestFamilyChangeTarget([{ turns: allReverted }]), {
+    sessionId: S1,
+    turnId: T2,
+  });
 });
 
 test("summarizeGitStatus counts unique dirty paths across staged, unstaged, and untracked", () => {
@@ -168,4 +168,87 @@ test("summarizeSkills ignores shadowed skills and untrusted project skills", () 
   assert.deepEqual(summarizeSkills(skills), { total: 2, enabled: 1 });
   assert.equal(summarizeDiagnostics(null), null);
   assert.equal(summarizeMcp(null), null);
+});
+
+test("resolveRootSessionId & collectDescendantSessionIds walk nested subagents safely", () => {
+  const root = "ses_01j00000000000000000000100" as SessionId;
+  const childA = "ses_01j00000000000000000000101" as SessionId;
+  const childB = "ses_01j00000000000000000000102" as SessionId;
+  const grandChild = "ses_01j00000000000000000000103" as SessionId;
+  const list = [
+    { id: root },
+    { id: childA, parentSessionId: root },
+    { id: childB, parentSessionId: root },
+    { id: grandChild, parentSessionId: childA },
+  ];
+
+  assert.equal(resolveRootSessionId(root, list), root);
+  assert.equal(resolveRootSessionId(childA, list), root);
+  assert.equal(resolveRootSessionId(grandChild, list), root);
+  assert.equal(resolveRootSessionId(null, list), null);
+  assert.deepEqual(collectDescendantSessionIds(root, list), [childA, childB, grandChild]);
+});
+
+test("findLatestFamilyChangeTarget picks the newest change turn across root and subagent sessions", () => {
+  const root = "ses_01j00000000000000000000200" as SessionId;
+  const child = "ses_01j00000000000000000000201" as SessionId;
+  const tRoot = "trn_01j00000000000000000000201" as TurnId;
+  const tChild = "trn_01j00000000000000000000202" as TurnId;
+
+  const target = findLatestFamilyChangeTarget([
+    {
+      turns: [
+        {
+          sessionId: root,
+          turnId: tRoot,
+          trackedByGit: true,
+          additions: 10,
+          deletions: 2,
+          shellCalls: 0,
+          canUndo: true,
+          canRedo: false,
+          files: [
+            {
+              path: "D:/repo/src/index.ts",
+              display: "src/index.ts",
+              status: "modified",
+              additions: 10,
+              deletions: 2,
+              stored: true,
+              state: "applied",
+              source: "tool",
+            },
+          ],
+        },
+      ],
+    },
+    {
+      turns: [
+        {
+          sessionId: child,
+          turnId: tChild,
+          trackedByGit: true,
+          additions: 48,
+          deletions: 14,
+          shellCalls: 0,
+          canUndo: true,
+          canRedo: false,
+          files: [
+            {
+              path: "D:/repo/.worktrees/coder/src/cli.js",
+              display: "src/cli.js",
+              status: "modified",
+              additions: 48,
+              deletions: 14,
+              stored: true,
+              state: "applied",
+              source: "git",
+            },
+          ],
+        },
+      ],
+    },
+  ]);
+
+  assert.deepEqual(target, { sessionId: child, turnId: tChild });
 });

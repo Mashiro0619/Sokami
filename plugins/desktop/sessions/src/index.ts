@@ -7,11 +7,12 @@ import type { NativeService } from "@sokami/desktop-native";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { z } from "zod";
 import { createSessionsCommands } from "./commands.ts";
+import { ArchivedSessionsPage } from "./components/archived-sessions-page.tsx";
 import { NewSessionButton } from "./components/new-session-button.tsx";
 import { OverviewButton } from "./components/overview-button.tsx";
 import { ProjectSessions } from "./components/project-sessions.tsx";
 import { SessionsSection } from "./components/sessions-section.tsx";
-import type { ListInjected, NewSessionInjected, OverviewButtonInjected } from "./entries.ts";
+import type { ArchivedPageInjected, ListInjected, NewSessionInjected, OverviewButtonInjected } from "./entries.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { createSessionsModel } from "./model.ts";
 import { SessionsService } from "./service.ts";
@@ -96,6 +97,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   host.onNotification("item/completed", (payload) => model.applyItemCompleted(payload));
   host.onNotification("session/compactionUpdated", (payload) => model.applyCompactionUpdated(payload));
   host.onNotification("session/markersUpdated", (payload) => model.applyMarkersUpdated(payload));
+  host.onNotification("session/statsUpdated", (payload) => model.applyStatsUpdated(payload));
+  host.onNotification("session/rewound", (payload) => model.applySessionRewound(payload));
   host.onConnected(() => model.connected());
 
   ctx.effect(() => settings.status.subscribe(() => model.settingsChanged()));
@@ -160,33 +163,6 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     watch: [model.panesSource],
     run: () => model.closeSplit(),
   });
-  ctx.commands.register({
-    id: "sessions.toggleOverview",
-    title: "sessions.command.toggleOverview",
-    keys: ["Ctrl+Shift+O"],
-    run: () => {
-      shell.showView("workbench");
-      const currentMode = model.viewModeSource.getSnapshot();
-      model.setViewMode(currentMode === "overview" ? "chat" : "overview");
-    },
-  });
-  ctx.commands.register({
-    id: "sessions.rename",
-    title: "sessions.command.rename",
-    keys: ["F2"],
-    enabled: commands.renameEnabled,
-    watch: [host.connection, shell.sidebarVisible, store],
-    run: commands.rename,
-  });
-  ctx.commands.register({
-    id: "sessions.delete",
-    title: "sessions.command.delete",
-    keys: ["Delete"],
-    enabled: commands.removeEnabled,
-    watch: [host.connection, store],
-    run: commands.remove,
-  });
-
   const exportSessionMarkdown = async (sessionId: SessionId): Promise<void> => {
     try {
       const { markdown, suggestedFilename } = await model.exportMarkdown(sessionId, true);
@@ -209,7 +185,102 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     }
   };
 
+  const toggleSessionArchive = (sessionId: SessionId, archived: boolean): void => {
+    void model
+      .updateMeta(sessionId, { archived })
+      .then(() => {
+        if (!archived) {
+          toast(i18n.t("sessions.archive.restoredToast"));
+          return;
+        }
+        const panes = model.panesSource.getSnapshot();
+        const target = model.get(sessionId);
+        if (panes.aside?.target?.kind === "session" && panes.aside.target.sessionId === sessionId) {
+          model.setAsideSession(null);
+        }
+        if (panes.secondary?.target?.kind === "session" && panes.secondary.target.sessionId === sessionId) {
+          model.closeSplit();
+        }
+        if (panes.primary.target?.kind === "session" && panes.primary.target.sessionId === sessionId) {
+          model.replacePrimaryWithNew(target?.projectId ?? null);
+        }
+        toast(i18n.t("sessions.archive.archivedToast"), {
+          action: {
+            label: i18n.t("sessions.archive.undo"),
+            onClick: () => {
+              void model.updateMeta(sessionId, { archived: false }).catch((error) => {
+                toast(
+                  i18n.t("sessions.meta.failed", {
+                    message: error instanceof Error ? error.message : String(error),
+                  }),
+                );
+              });
+            },
+          },
+        });
+      })
+      .catch((error) => {
+        toast(i18n.t("sessions.meta.failed", { message: error instanceof Error ? error.message : String(error) }));
+      });
+  };
+
+  ctx.commands.register({
+    id: "sessions.toggleOverview",
+    title: "sessions.command.toggleOverview",
+    keys: ["Ctrl+Shift+O"],
+    run: () => {
+      const fromOtherView = shell.view.getSnapshot() !== "workbench";
+      shell.showView("workbench");
+      const currentMode = model.viewModeSource.getSnapshot();
+      model.setViewMode(fromOtherView ? "overview" : currentMode === "overview" ? "chat" : "overview");
+    },
+  });
+  ctx.commands.register({
+    id: "sessions.editTags",
+    title: "sessions.command.editTags",
+    enabled: (args) => connected() && args !== undefined && model.get(args.sessionId) !== undefined,
+    watch: [host.connection, model.listSource],
+    requiresArgs: true,
+    allowCustomKeybinding: false,
+    run: ({ sessionId }) => store.actions.openEditTags(sessionId),
+  });
+  ctx.commands.register({
+    id: "sessions.exportMarkdown",
+    title: "sessions.command.exportMarkdown",
+    enabled: (args) => connected() && args !== undefined && model.get(args.sessionId) !== undefined,
+    watch: [host.connection, model.listSource],
+    requiresArgs: true,
+    allowCustomKeybinding: false,
+    run: ({ sessionId }) => void exportSessionMarkdown(sessionId),
+  });
+  ctx.commands.register({
+    id: "sessions.toggleArchive",
+    title: "sessions.command.toggleArchive",
+    enabled: (args) => connected() && args !== undefined && model.get(args.sessionId) !== undefined,
+    watch: [host.connection, model.listSource],
+    requiresArgs: true,
+    allowCustomKeybinding: false,
+    run: ({ sessionId, archived }) => toggleSessionArchive(sessionId, archived),
+  });
+  ctx.commands.register({
+    id: "sessions.rename",
+    title: "sessions.command.rename",
+    keys: ["F2"],
+    enabled: commands.renameEnabled,
+    watch: [host.connection, shell.sidebarVisible, store],
+    run: commands.rename,
+  });
+  ctx.commands.register({
+    id: "sessions.delete",
+    title: "sessions.command.delete",
+    keys: ["Delete"],
+    enabled: commands.removeEnabled,
+    watch: [host.connection, store],
+    run: commands.remove,
+  });
+
   const newCommand = ctx.commands.state("sessions.new");
+  const overviewCommand = ctx.commands.state("sessions.toggleOverview");
   ctx.slots.register(
     {
       name: "workbench.sidebar.top",
@@ -217,7 +288,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       order: 10,
       store,
       inject: (): NewSessionInjected => ({
-        sources: { current: model.currentSource, command: newCommand },
+        sources: { current: model.currentSource, viewMode: model.viewModeSource, command: newCommand },
         onNew: () => void ctx.commands.run("sessions.new"),
       }),
     },
@@ -229,7 +300,12 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       id: "overview-toggle",
       order: 15,
       inject: (): OverviewButtonInjected => ({
-        sources: { viewMode: model.viewModeSource, sessions: model.listSource },
+        sources: {
+          viewMode: model.viewModeSource,
+          sessions: model.listSource,
+          listState: model.listStateSource,
+          command: overviewCommand,
+        },
         onToggleOverview: () => void ctx.commands.run("sessions.toggleOverview"),
       }),
     },
@@ -243,6 +319,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       listState: model.listStateSource,
       current: model.currentSource,
       panes: model.panesSource,
+      viewMode: model.viewModeSource,
       connection: host.connection,
       renameCommand,
       deleteCommand,
@@ -253,10 +330,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       void model.updateMeta(sessionId, { pinned }).catch((error) => {
         toast(i18n.t("sessions.meta.failed", { message: error instanceof Error ? error.message : String(error) }));
       }),
-    onToggleArchive: (sessionId, archived) =>
-      void model.updateMeta(sessionId, { archived }).catch((error) => {
-        toast(i18n.t("sessions.meta.failed", { message: error instanceof Error ? error.message : String(error) }));
-      }),
+    onToggleArchive: (sessionId, archived) => toggleSessionArchive(sessionId, archived),
     onEditTags: (sessionId) => store.actions.openEditTags(sessionId),
     onSaveTags: async (sessionId, tags) => {
       try {
@@ -279,4 +353,35 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     SessionsSection,
   );
   ctx.slots.register({ name: "projects.group.sessions", store, inject: listInjected }, ProjectSessions);
+  ctx.slots.register(
+    {
+      name: "settings.page",
+      key: "archived",
+      order: 36,
+      meta: {
+        title: "sessions.archived.title",
+        icon: "Archive",
+        keywords: "sessions.archived.keywords",
+      },
+      inject: (): ArchivedPageInjected => ({
+        sources: {
+          sessions: model.listSource,
+          listState: model.listStateSource,
+          projects: projects.listSource,
+          connection: host.connection,
+        },
+        onOpen: (sessionId) => {
+          void ctx.commands.run("settings.close");
+          void ctx.commands.run("sessions.open", { sessionId });
+        },
+        onUnarchive: async (sessionId) => {
+          await model.updateMeta(sessionId, { archived: false });
+          toast(i18n.t("sessions.archive.restoredToast"));
+        },
+        onConfirmDelete: commands.confirmRemove,
+        onRetry: () => void model.reload(),
+      }),
+    },
+    ArchivedSessionsPage,
+  );
 }

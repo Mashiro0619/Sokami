@@ -1,13 +1,17 @@
 // Details: an expandable, copyable block of raw monospace text, used for the "details" of an error.
 
 import { Button } from "@sokami/ui-desktop/components/button";
+import {
+  CodeBlock,
+  CodeBlockActions,
+  CodeBlockContent,
+  CodeBlockCopyButton,
+} from "@sokami/ui-desktop/components/code-block";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@sokami/ui-desktop/components/collapsible";
 import { toast } from "@sokami/ui-desktop/components/sonner";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { useUiLabels } from "@sokami/ui-desktop/composed/ui-provider";
 import { cn } from "@sokami/ui-desktop/lib/utils";
-import { Check, ChevronRight, Copy } from "lucide-react";
-import { useEffect, useState } from "react";
+import { ChevronRight } from "lucide-react";
 
 export interface DetailsProps {
   /** The raw text. Shown as is: no Markdown, no truncation. */
@@ -21,36 +25,22 @@ export interface DetailsProps {
   className?: string;
 }
 
-const COPIED_FEEDBACK_MS = 2000;
-
-/** Renders the trigger and, when open, the text with a copy button. Does not redact; callers do. */
+/** Renders the trigger and, when open, the text inside a compact `CodeBlock` with a copy button. */
 export function Details({ text, defaultOpen = false, onOpenChange, onCopyFailed, className }: DetailsProps) {
   const labels = useUiLabels("Details");
-  const [copied, setCopied] = useState(false);
 
-  // The timer belongs to the browser, not to React state: clear it when the flag flips or on unmount.
-  useEffect(() => {
-    if (!copied) {
-      return;
-    }
-    const timer = setTimeout(() => setCopied(false), COPIED_FEEDBACK_MS);
-    return () => clearTimeout(timer);
-  }, [copied]);
-
-  const copy = (): void => {
-    navigator.clipboard.writeText(text).then(
-      () => setCopied(true),
+  const copyText = (value: string): Promise<boolean> =>
+    navigator.clipboard.writeText(value).then(
+      () => true,
       () => {
         if (onCopyFailed === undefined) {
           toast(labels.copyFailed);
         } else {
           onCopyFailed();
         }
+        return false;
       },
     );
-  };
-
-  const copyLabel = copied ? labels.copied : labels.copy;
 
   return (
     <Collapsible
@@ -62,19 +52,20 @@ export function Details({ text, defaultOpen = false, onOpenChange, onCopyFailed,
         <ChevronRight className="transition-transform duration-150 ease-out group-data-panel-open/details:rotate-90" />
         {labels.details}
       </CollapsibleTrigger>
-      <CollapsibleContent className="relative w-full">
-        <pre className="max-h-60 overflow-y-auto rounded-md bg-muted p-2 pr-9 font-mono text-code break-all whitespace-pre-wrap select-text">
-          {text}
-        </pre>
-        <Tooltip>
-          <TooltipTrigger
-            render={<Button variant="ghost" size="icon-xs" className="absolute top-1 right-1" aria-label={copyLabel} />}
-            onClick={copy}
-          >
-            {copied ? <Check /> : <Copy />}
-          </TooltipTrigger>
-          <TooltipContent>{copyLabel}</TooltipContent>
-        </Tooltip>
+      <CollapsibleContent className="w-full">
+        <CodeBlock size="sm">
+          <CodeBlockActions>
+            <CodeBlockCopyButton
+              value={text}
+              copyLabel={labels.copy}
+              copiedLabel={labels.copied}
+              onCopyText={copyText}
+            />
+          </CodeBlockActions>
+          <CodeBlockContent wrap className="max-h-60 pr-10 text-code break-all select-text">
+            {text}
+          </CodeBlockContent>
+        </CodeBlock>
       </CollapsibleContent>
     </Collapsible>
   );

@@ -82,6 +82,14 @@ export class SessionsService extends Service implements SessionsClient {
     this.model.openNew(projectId);
   }
 
+  markRead(sessionId: SessionId): void {
+    this.model.markRead(sessionId);
+  }
+
+  markAllRead(): void {
+    this.model.markAllRead();
+  }
+
   openInSplit(sessionId: SessionId): void {
     this.model.openInSplit(sessionId);
   }
@@ -96,6 +104,14 @@ export class SessionsService extends Service implements SessionsClient {
 
   setViewMode(mode: WorkbenchViewMode): void {
     this.model.setViewMode(mode);
+  }
+
+  setAsideSession(sessionId: SessionId | null): void {
+    this.model.setAsideSession(sessionId);
+  }
+
+  registerSubagentViewer(openSubagent: (sessionId: SessionId, rootSessionId: SessionId) => void): () => void {
+    return this.ctx.effect(() => this.model.registerSubagentViewer(openSubagent));
   }
 
   isSessionVisible(sessionId: SessionId): boolean {

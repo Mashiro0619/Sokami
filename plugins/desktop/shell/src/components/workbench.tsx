@@ -1,6 +1,7 @@
 // The workbench view: left sidebar, center column (main conversation + bottom drawer), and right workbench aside.
 
 import { ScrollArea } from "@sokami/ui-desktop/components/scroll-area";
+import { Separator } from "@sokami/ui-desktop/components/separator";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import {
   type KeyboardEvent,
@@ -314,7 +315,7 @@ export function Workbench({
           <div className="flex shrink-0 flex-col gap-1 px-2 pt-2 pb-1 empty:hidden">
             {renderSlot("workbench.sidebar.top", { dismissSidebar })}
           </div>
-          <div className={cn("h-px shrink-0", edges.top && "bg-sidebar-border")} />
+          <Separator className={cn("shrink-0", edges.top ? "bg-sidebar-border" : "bg-transparent")} />
           <ScrollArea
             ref={section}
             className="min-h-0 flex-1"
@@ -326,7 +327,7 @@ export function Workbench({
               {renderSlot("workbench.sidebar.section", { dismissSidebar })}
             </div>
           </ScrollArea>
-          <div className={cn("h-px shrink-0", edges.bottom ? "bg-sidebar-border" : "bg-sidebar-border/60")} />
+          <Separator className={cn("shrink-0", edges.bottom ? "bg-sidebar-border" : "bg-sidebar-border/60")} />
           <div className="flex shrink-0 flex-col gap-1 p-2 empty:hidden">
             {renderSlot("workbench.sidebar.bottom", { dismissSidebar })}
           </div>
@@ -343,7 +344,7 @@ export function Workbench({
           aria-valuenow={sidebarWidth}
           aria-label={t("shell.sidebar.resize")}
           aria-controls={SIDEBAR_ID}
-          className="group absolute inset-y-0 z-10 w-2 -translate-x-1/2 cursor-col-resize touch-none outline-none"
+          className="group absolute top-3.5 bottom-0 z-10 w-2 -translate-x-1/2 cursor-col-resize touch-none outline-none"
           style={{ left: sidebarWidth }}
           onPointerDown={onSidebarPointerDown}
           onPointerMove={onSidebarPointerMove}
@@ -361,16 +362,16 @@ export function Workbench({
         </div>
       ) : null}
 
-      <div ref={workspaceRef} className="relative flex min-w-0 flex-1 overflow-hidden">
+      <div
+        ref={workspaceRef}
+        className={cn(
+          "relative flex min-w-0 flex-1 overflow-hidden border-t border-border bg-background",
+          mode === "docked" && "rounded-tl-xl border-l",
+        )}
+      >
         <div inert={mode === "overlay"} className="flex size-full min-w-0 overflow-hidden">
           <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
-            <main
-              inert={asideOverlay && asideVisible}
-              className={cn(
-                "isolate min-h-0 flex-1 overflow-hidden border-t border-border bg-background",
-                mode === "docked" && "border-l",
-              )}
-            >
+            <main inert={asideOverlay && asideVisible} className="isolate min-h-0 flex-1 overflow-hidden bg-background">
               {renderSlot("workbench.main")}
             </main>
 
@@ -382,7 +383,6 @@ export function Workbench({
                 className={cn(
                   "relative shrink-0 overflow-hidden bg-background transition-[height] duration-150 ease-out",
                   bottomVisible && "border-t border-border",
-                  mode === "docked" && "border-l border-border",
                   bottomDrag !== null && "transition-none",
                 )}
                 style={{ height: bottomVisible ? bottomHeight : 0 }}
@@ -429,7 +429,7 @@ export function Workbench({
                 aria-label={t("shell.aside.label")}
                 inert={!asideVisible}
                 className={cn(
-                  "absolute inset-0 z-30 border-t border-border bg-background transition-transform duration-150 ease-out",
+                  "absolute inset-0 z-30 bg-background transition-transform duration-150 ease-out",
                   asideVisible ? "translate-x-0" : "pointer-events-none translate-x-full",
                 )}
               >
@@ -475,7 +475,7 @@ export function Workbench({
                   id={ASIDE_ID}
                   aria-label={t("shell.aside.label")}
                   inert={!asideVisible}
-                  className="size-full border-t border-l border-border bg-background"
+                  className="size-full border-l border-border bg-background"
                   style={{ width: asideWidth }}
                 >
                   {renderSlot("workbench.aside", { narrow: false, closeAside })}

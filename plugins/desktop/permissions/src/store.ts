@@ -15,6 +15,7 @@ export interface PermissionsSnapshot {
   /** Local draft permission mode selected on the New Session screen (never mutates global `defaultMode`). */
   readonly newSessionMode: PermissionMode | null;
   readonly sessionModes: Readonly<Record<string, PermissionMode>>;
+  readonly sessionCeilings: Readonly<Record<string, PermissionMode>>;
   readonly approvals: readonly PendingApproval[];
   readonly clarifications: readonly PendingClarification[];
   readonly plans: readonly PendingPlan[];
@@ -28,6 +29,7 @@ export function createPermissionsStore() {
       defaultMode: "workspace_auto",
       newSessionMode: null,
       sessionModes: {},
+      sessionCeilings: {},
       approvals: [],
       clarifications: [],
       plans: [],
@@ -43,6 +45,17 @@ export function createPermissionsStore() {
         state.sessionModes[sessionId] === mode
           ? state
           : { ...state, sessionModes: { ...state.sessionModes, [sessionId]: mode } },
+      setSessionCeiling: (state, sessionId: SessionId, ceiling: PermissionMode | undefined) => {
+        if (ceiling === undefined) {
+          if (!(sessionId in state.sessionCeilings)) return state;
+          const next = { ...state.sessionCeilings };
+          delete next[sessionId];
+          return { ...state, sessionCeilings: next };
+        }
+        return state.sessionCeilings[sessionId] === ceiling
+          ? state
+          : { ...state, sessionCeilings: { ...state.sessionCeilings, [sessionId]: ceiling } };
+      },
       setPending: (
         state,
         input: {
@@ -98,9 +111,12 @@ export function createPermissionsStore() {
       dropSession: (state, sessionId: SessionId) => {
         const nextModes = { ...state.sessionModes };
         delete nextModes[sessionId];
+        const nextCeilings = { ...state.sessionCeilings };
+        delete nextCeilings[sessionId];
         return {
           ...state,
           sessionModes: nextModes,
+          sessionCeilings: nextCeilings,
           approvals: state.approvals.filter((a) => a.sessionId !== sessionId),
           clarifications: state.clarifications.filter((c) => c.sessionId !== sessionId),
           plans: state.plans.filter((p) => p.sessionId !== sessionId),

@@ -27,8 +27,9 @@ import {
 import { ChevronRight, CircleAlert, FilePenLine, FolderSearch, Layers, Terminal } from "lucide-react";
 import { Fragment, type ReactNode, useEffect, useState } from "react";
 import type { TurnItems, TurnItemsKey } from "../items-source.ts";
-import type { ThinkingDisplayMode } from "../settings.ts";
+import type { PerformanceUsageMode, ThinkingDisplayMode } from "../settings.ts";
 import type { ConversationItemProps, ConversationTurnFooterProps } from "../slots.ts";
+import { summarizeTurnUsage } from "../telemetry.ts";
 import {
   groupTurnItems,
   type ItemRenderMode,
@@ -52,6 +53,8 @@ export interface TurnContext {
   showTraceIcons: boolean;
   /** User preference for thinking block expansion (`"expanded"` keeps thinking traces open by default). */
   thinkingDisplay: ThinkingDisplayMode;
+  /** User preference for performance & token usage display detail. */
+  performanceUsage: PerformanceUsageMode;
   /** Persisted fold state per trace segment / inner tool group key for this session. */
   traceOpen: Readonly<Record<string, boolean>>;
   /** The retry of the session's last turn, under way or failed. */
@@ -271,9 +274,9 @@ function TraceSegmentView({
     <Trace>
       <TraceCollapsible open={open} onOpenChange={(next) => onTraceOpenChange(segment.key, next)}>
         <TraceCollapsibleTrigger>
-          <TraceLine>
+          <TraceLine status={hasErrors ? "error" : undefined}>
             {hasErrors ? (
-              <TraceIcon className="text-destructive">
+              <TraceIcon>
                 <CircleAlert />
               </TraceIcon>
             ) : showIcons ? (
@@ -321,6 +324,7 @@ export function Turn(props: TurnProps) {
     turn.status === "running" && items.some((item) => item?.type === "assistantMessage" && item.retrying !== undefined);
   const now = useNow(waiting || retrying);
   const footer = turnFooter({ turn, items, last, connected, now });
+  const turnUsage = turn.status === "running" ? null : summarizeTurnUsage(items);
   const mine = retry !== null && retry.turnId === turn.id ? retry : null;
   // The fork after this turn; the one before a message of it belongs to that message.
   const forked = fork !== null && fork.turnId === turn.id && fork.cut === "after" ? fork : null;
@@ -354,6 +358,12 @@ export function Turn(props: TurnProps) {
               formatDuration={props.formatDuration}
               renderOne={renderOne}
             />
+          ) : segment.kind === "collab" ? (
+            <Trace key={segment.key}>
+              {segment.items.map((toolItem) => (
+                <Fragment key={toolItem.id}>{renderOne(toolItem, "all")}</Fragment>
+              ))}
+            </Trace>
           ) : segment.kind === "markers" ? (
             <SessionSwitchMarkerGroup key={segment.key} markers={segment.markers} t={t} />
           ) : (
@@ -373,6 +383,8 @@ export function Turn(props: TurnProps) {
         <div className="-mt-2">
           <TurnFooter
             footer={footer}
+            turnUsage={turnUsage}
+            performanceUsage={props.performanceUsage}
             last={last}
             retryPending={mine?.phase === "pending"}
             retryError={mine?.phase === "failed" ? mine.error : null}

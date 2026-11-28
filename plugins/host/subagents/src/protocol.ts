@@ -3,7 +3,7 @@
 
 import type { ModelId, ProjectId, SessionId } from "@sokami/contracts";
 import type { ModelProtocol, ReasoningLevel } from "@sokami/host-models/protocol";
-import type { SessionSummary, SessionWorktreeInfo } from "@sokami/host-sessions/protocol";
+import type { InterruptReason, SessionSummary, SessionWorktreeInfo } from "@sokami/host-sessions/protocol";
 
 export type SubagentStatus = "running" | "awaiting_approval" | "completed" | "failed" | "interrupted";
 
@@ -13,6 +13,8 @@ export interface SubagentInfo {
   readonly role: string;
   readonly title: string;
   readonly status: SubagentStatus;
+  readonly interruptReason?: InterruptReason;
+  readonly errorMessage?: string;
   readonly modelId: ModelId;
   readonly modelName: string;
   readonly reasoning: ReasoningLevel;

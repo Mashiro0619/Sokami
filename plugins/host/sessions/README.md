@@ -93,6 +93,7 @@ interface SessionService {
 - 不带 `afterSeq` 时 `turns` 是全部轮次；带 `afterSeq` 时只留下有序号大于它的事件的轮次，以及运行中的轮次。每个轮次都带着它的全部条目。
 - 运行中的轮次的助手消息条目取自内存（[运行中的轮次](#运行中的轮次)）：`blocks` 是到此刻为止折叠出的内容，没有 `completedAt`、`outcome`。
 - 会话有 `session.forked` 事件时带 `forkedFrom`：最后一条的 `body.from`，加上 `inheritedTurns`，即这条事件之前开始的轮次数。带不带 `afterSeq` 它都在，值相同。
+- 会话有已落库的模型步骤、工具调用、上下文压缩、自动标题或 Guardian 自动审查用量时，响应附带全会话统计 `stats: SessionStats`（由纯函数 `foldSessionStats` 折叠完整事件日志得到，带不带 `afterSeq` 均覆盖整条会话）：统计有效轮次、总步数、LLM/工具累计耗时、TTFT 与解码阶段速率（`decodeMs` / `decodeTokens`）及历史无 `timing` 步骤的回退计量，并将主对话用量 `usage` 与压缩/自动标题/Guardian 自动审查产生的辅助用量 `auxiliaryUsage` 严格隔离。
 - 读出事件时按事件类型校验一次 `body`（schema 在 `src/events.ts`，标注成对应的事件类型；`output` 标注成 `@sokami/host-models/protocol` 的 `AssistantOutput`）。遇到不认识的类型或不合结构的 `body` 时抛 `Error`（`Session <会话 ID>: invalid event at seq <序号>`），请求以 `-32603` 结束，不跳过这条事件。
 - v0.1 不合并增量（见[接收与结束](#接收与结束)），所以读出状态时没有尚未发出的增量，[订阅](../../../docs/subsystems/sessions.md#订阅)里“先发出尚未发出的增量”这一步在这里是空的。
 
@@ -249,11 +250,12 @@ interface RunningTurn {
 | `session/setModel` | 桌面 `models` | `{ sessionId, modelId, protocol?, reasoning }` | `{ session: SessionSummary }` | `session.not_found`、`model.not_found` | 有变化时 `session/updated` | 否 |
 | `session/fork` | 桌面 `sessions` | `{ sessionId, turnId, cut }` | `{ session: SessionSummary }`，新会话的摘要 | `session.not_found`、`turn.not_found`、`turn.not_ended` | `session/updated`（新会话） | 否 |
 | `session/delete` | 桌面 `sessions` | `{ sessionId }` | `{}` | `session.not_found` | 有运行中的轮次时先是它的 `item/completed`、`turn/completed`、`session/updated`；最后 `session/removed` | 否 |
-| `session/subscribe` | 桌面 `sessions` | `{ sessionId, afterSeq? }` | `SessionContent`，即 `{ seq, turns: [{ turn, items }], forkedFrom? }` | `session.not_found` | 无 | 否 |
+| `session/subscribe` | 桌面 `sessions` | `{ sessionId, afterSeq? }` | `SessionContent`，即 `{ seq, turns: [{ turn, items }], forkedFrom?, stats? }` | `session.not_found` | 无 | 否 |
 | `session/unsubscribe` | 桌面 `sessions` | `{ sessionId }` | `{}` | — | 无 | 否 |
 | `turn/start` | 桌面 `composer` | `{ sessionId, input: { text } }` | `{ turnId }` | `session.not_found`、`turn.already_running`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported` | [时序表](#一个轮次的时序)的全部通知，前五条先于响应 | 否 |
 | `turn/interrupt` | 桌面 `composer` | `{ sessionId, turnId }` | `{}` | `session.not_found`、`turn.not_found`、`turn.not_running` | 时序表的后三条，先于响应 | 否 |
 | `turn/retry` | 桌面 `conversation` | `{ sessionId, turnId }` | `{ turnId }`，新轮次的 ID | `session.not_found`、`turn.not_found`、`turn.already_running`、`turn.not_last`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported` | 同 `turn/start` | 否 |
+| `turn/edit` | 桌面 `conversation` | `{ sessionId, turnId, input: { text, attachments? } }` | `{ turnId }`，新轮次的 ID | `session.not_found`、`turn.not_found`、`turn.already_running`、`session.compaction_running`、`turn.not_editable`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported`、`turn.images_unsupported`、`turn.blocked_by_hook` | 先 `session/rewound`（只追加 `session.rewound` 事务事件，保留会话级元信息与累计用量统计），再同 `turn/start` | 否 |
 | `draft/get` | 桌面 `composer` | `{ target }` | `{ text }` | `session.not_found`、`project.not_found` | 无 | 否 |
 | `draft/set` | 桌面 `composer` | `{ target, text }` | `{}` | `session.not_found`、`project.not_found` | 无 | 否 |
 
@@ -321,6 +323,7 @@ export type TurnErrorCode = (typeof TurnErrorCode)[keyof typeof TurnErrorCode];
 | `turn.not_running` | 轮次已经结束 | `{ sessionId, turnId }` |
 | `turn.not_ended` | 要在它之后分叉的轮次还没有结束 | `{ sessionId, turnId }` |
 | `turn.not_last` | 要重试的不是最后一个轮次 | `{ sessionId, turnId, lastTurnId }` |
+| `turn.not_editable` | 目标轮次不能在会话内直接编辑（如已被取代、缺少主用户消息、已被压缩或 Plan 清空上下文覆盖） | `{ sessionId, turnId }` |
 | `turn.already_running` | 会话有运行中的轮次 | `{ sessionId, turnId }`：运行中的那个轮次 |
 | `turn.model_unavailable` | 会话选定的模型或它的模型服务已不存在 | `{ sessionId, modelId }` |
 | `turn.protocol_unsupported` | 会话显式记录的协议不在模型当前支持的协议列表里 | `{ sessionId, modelId, protocol }` |
@@ -338,9 +341,11 @@ export type TurnErrorCode = (typeof TurnErrorCode)[keyof typeof TurnErrorCode];
 | `session/removed` | `ctx.rpc.notify` | `{ sessionId }` |
 | `turn/started` | `ctx.rpc.notifyTopic` | `{ sessionId, seq, turn: Turn }` |
 | `item/started` | `ctx.rpc.notifyTopic` | `{ sessionId, seq, turnId, item: Item }` |
-| `item/delta` | `ctx.rpc.notifyTopic` | `{ sessionId, turnId, itemId, delta }`，`delta` 是 `text.delta`、`thinking.delta`、`block.end`、`retrying` 四种流事件之一 |
+| `item/delta` | `ctx.rpc.notifyTopic` | `{ sessionId, turnId, itemId, delta }`，`delta` 是模型流增量（`text.delta`、`thinking.delta`、`toolcall.start`、`toolcall.delta`、`block.end`、`retrying`）或工具实时输出/前置阶段（`tool.delta`、`tool.phase`） |
 | `item/completed` | `ctx.rpc.notifyTopic` | `{ sessionId, seq, turnId, item: Item }` |
 | `turn/completed` | `ctx.rpc.notifyTopic` | `{ sessionId, seq, turn: Turn }` |
+| `session/statsUpdated` | `ctx.rpc.notifyTopic` | `{ sessionId, stats: SessionStats }`（步/工具/轮次/重试/压缩/自动标题/编辑回退落库后紧随主事件推送；启动补记不发送） |
+| `session/rewound` | `ctx.rpc.notifyTopic` | `{ sessionId, seq, fromTurnId, removedTurnIds, compactions?, markers?, inheritedTurns? }`（`turn/edit` 写库后先于新轮次的 `turn/started` 发出，通知客户端裁剪回退的轮次与条目） |
 
 - `topic` 是 `session:<会话 ID>`。`notify` 发给所有完成握手的连接，`notifyTopic` 发给订阅了这个 `topic` 的连接。
 - `seq` 是这条通知对应的那条事件的序号（[通知与事件的对应](../../../docs/subsystems/sessions.md#通知与事件的对应)）。

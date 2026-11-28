@@ -60,7 +60,7 @@ function turn(status: TurnView["status"], id: TurnId = newId("trn")): TurnView {
 function sessionState(sessionId: SessionId, turns: TurnView[] = [], status: "loading" | "ready" | "error" = "ready") {
   return {
     current: { kind: "session", sessionId },
-    view: { sessionId, status, error: null, seq: 1, turns, forkedFrom: null },
+    view: { sessionId, status, error: null, seq: 1, turns, forkedFrom: null, stats: null },
   } satisfies CurrentState;
 }
 
@@ -91,6 +91,7 @@ function setup() {
     defaultSelection: { modelId: MODEL_ID, reasoning: "off" } as { modelId: ModelId; reasoning: "off" } | null,
     /** What `open()` does to the current place. */
     openMoves: true,
+    midTurnSendMode: "steer" as "steer" | "queue",
   };
   const request = (method: string, params: unknown): Promise<never> => {
     sent.push({ method, params });
@@ -123,6 +124,7 @@ function setup() {
     modelsStatus: () => env.modelsStatus,
     selectionFor: () => env.selection,
     defaultSelection: () => env.defaultSelection,
+    midTurnSendMode: () => env.midTurnSendMode,
   });
   /** Changes the current place the way `ctx.sessions` reports it. */
   function go(state: CurrentState): void {
@@ -343,6 +345,7 @@ test("dual-pane flow resolves inactive pane view and targets send/enqueue/stop e
       primary: { target: targetPrimary, view: primaryState.view },
       secondary: { target: targetSecondary, view: secondaryState.view },
       activePane: "secondary",
+      aside: null,
     }),
     open: () => {},
     connected: () => true,
@@ -1102,7 +1105,7 @@ test("mid-turn send enqueues with Steer by default or Queue when toggled, and qu
   await sending;
   assert.equal(h.placeOf(target)?.text, "");
 
-  h.flow.setQueueMode("queue");
+  h.env.midTurnSendMode = "queue";
   h.type("next step after completion");
   const sending2 = h.flow.send();
   const enq2 = h.take("turn/enqueue");

@@ -11,7 +11,7 @@ import type { SlotComponentProps } from "@sokami/desktop-slots";
 import type { QueueMode, SessionLimits } from "@sokami/host-sessions/protocol";
 import type { Source } from "@sokami/store";
 import type { MentionCandidate } from "./components/mention-popover.tsx";
-import type { SendKeyMode } from "./settings.ts";
+import type { MidTurnSendMode, SendKeyMode } from "./settings.ts";
 import type { COMPOSER_CHILDREN } from "./slots.ts";
 import type { SlashCommandItem } from "./types.ts";
 import type { ComposerViewStore } from "./view-store.ts";
@@ -29,6 +29,7 @@ export interface ComposerInjected {
     selection: (target: Target) => Source<ResolvedSelection>;
     stopCommand: Source<CommandState>;
     sendKey: Source<SendKeyMode | undefined>;
+    midTurnSendMode: Source<MidTurnSendMode | undefined>;
     largePasteChars: Source<number | undefined>;
     largePasteLines: Source<number | undefined>;
   };
@@ -36,7 +37,6 @@ export interface ComposerInjected {
   onBlur(target: Target): void;
   onSend(target: Target): void;
   onEnqueue(target: Target, mode?: QueueMode): void;
-  onSetQueueMode(mode: QueueMode): void;
   onUpdateQueued(sessionId: SessionId, messageId: QueuedMessageId, text: string): void;
   onRemoveQueued(sessionId: SessionId, messageId: QueuedMessageId): void;
   onPromoteQueued(sessionId: SessionId, messageId: QueuedMessageId, mode?: QueueMode): void;
@@ -57,8 +57,10 @@ export interface ComposerSettingsInjected {
   sources: {
     connection: Source<ConnectionState>;
     sendKey: Source<SendKeyMode | undefined>;
+    midTurnSendMode: Source<MidTurnSendMode | undefined>;
   };
   onSelectSendKey(mode: SendKeyMode): Promise<void>;
+  onSelectMidTurnSendMode(mode: MidTurnSendMode): Promise<void>;
 }
 
 export type ComposerProps = SlotComponentProps<

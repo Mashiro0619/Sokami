@@ -69,7 +69,7 @@ export function ConflictDialog({ state, busy, t, onClose, onViewDiff, onForceCon
             {state.items.map((item) => (
               <li key={item.path} className="flex items-center justify-between gap-2">
                 <span className="min-w-0 truncate text-foreground">{item.display}</span>
-                <span className="shrink-0 font-sans text-[11px] text-muted-foreground">
+                <span className="shrink-0 font-sans text-xs text-muted-foreground">
                   {localizeConflictReason(t, item.reason)}
                 </span>
               </li>

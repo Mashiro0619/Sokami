@@ -4,7 +4,7 @@
 import type { SessionId } from "@sokami/contracts";
 import type { ConnectionState } from "@sokami/desktop-connection";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
-import type { PermissionMode } from "@sokami/host-permissions/protocol";
+import type { PermissionErrorCode, PermissionMode } from "@sokami/host-permissions/protocol";
 import type { Source } from "@sokami/store";
 import {
   AlertDialog,
@@ -49,6 +49,39 @@ export type ModeSelectorProps = SlotComponentProps<
   ModeSelectorInjected
 >;
 
+const PERMISSION_RANK: Record<PermissionMode, number> = {
+  plan: 0,
+  ask: 1,
+  workspace_auto: 2,
+  auto_review: 3,
+  full_access: 4,
+};
+
+const EXCEEDS_CEILING_CODE: PermissionErrorCode = "permission.exceeds_ancestor_ceiling";
+
+function isPermissionMode(value: unknown): value is PermissionMode {
+  return (
+    value === "plan" ||
+    value === "ask" ||
+    value === "workspace_auto" ||
+    value === "auto_review" ||
+    value === "full_access"
+  );
+}
+
+function extractCeilingError(err: unknown): { isCeiling: boolean; ceiling?: PermissionMode } {
+  if (typeof err !== "object" || err === null) return { isCeiling: false };
+  const obj = err as {
+    code?: unknown;
+    details?: { ceiling?: unknown };
+    data?: { code?: unknown; details?: { ceiling?: unknown } };
+  };
+  const code = typeof obj.data?.code === "string" ? obj.data.code : typeof obj.code === "string" ? obj.code : undefined;
+  if (code !== EXCEEDS_CEILING_CODE) return { isCeiling: false };
+  const rawCeiling = obj.data?.details?.ceiling ?? obj.details?.ceiling;
+  return isPermissionMode(rawCeiling) ? { isCeiling: true, ceiling: rawCeiling } : { isCeiling: true };
+}
+
 const MODES: readonly {
   mode: PermissionMode;
   highRisk?: boolean;
@@ -91,6 +124,7 @@ export function ModeSelector({
   const activeMode = usePermState((s) =>
     sessionId !== undefined ? (s.sessionModes[sessionId] ?? s.defaultMode) : (s.newSessionMode ?? s.defaultMode),
   );
+  const ceiling = usePermState((s) => (sessionId !== undefined ? s.sessionCeilings[sessionId] : undefined));
   const acknowledged = usePermState((s) => s.acknowledgedHighRiskModes);
 
   const [open, setOpen] = useState(false);
@@ -111,8 +145,18 @@ export function ModeSelector({
     try {
       await onSelectSessionMode(next, sessionId);
       if (acknowledgeAfter) onAcknowledgeRisk(next);
-    } catch {
-      toast(t("permissions.mode.switchFailed"));
+    } catch (error) {
+      const ceilingErr = extractCeilingError(error);
+      if (ceilingErr.isCeiling) {
+        const effectiveCeiling = ceilingErr.ceiling ?? ceiling;
+        toast(
+          effectiveCeiling !== undefined
+            ? t("permissions.mode.exceedsCeiling", { mode: t(`permissions.mode.${effectiveCeiling}.short`) })
+            : t("permissions.mode.exceedsCeilingGeneric"),
+        );
+      } else {
+        toast(t("permissions.mode.switchFailed"));
+      }
     } finally {
       setSwitching(false);
     }
@@ -145,10 +189,10 @@ export function ModeSelector({
             <Button
               type="button"
               variant="ghost"
-              size="xs"
+              size="sm"
               disabled={!connected || switching}
               aria-label={`${t("permissions.mode.label")}：${t(`permissions.mode.${activeMode}`)}`}
-              className={cn("h-7 gap-1 px-2 text-xs font-normal", activeMeta.tint)}
+              className={cn("gap-1 px-2 text-xs font-normal", activeMeta.tint)}
             >
               <ModeIcon mode={activeMode} />
               <span>{t(`permissions.mode.${activeMode}.short`)}</span>
@@ -157,6 +201,11 @@ export function ModeSelector({
           }
         />
         <DropdownMenuContent align="start" side="top" className="w-76">
+          {ceiling !== undefined ? (
+            <div className="border-b border-border/60 px-2.5 py-1.5 text-xs leading-snug text-muted-foreground">
+              {t("permissions.mode.ceilingHint", { mode: t(`permissions.mode.${ceiling}.short`) })}
+            </div>
+          ) : null}
           <DropdownMenuRadioGroup
             aria-label={t("permissions.mode.label")}
             value={activeMode}
@@ -165,17 +214,26 @@ export function ModeSelector({
               if (chosen !== undefined) handleChoose(chosen);
             }}
           >
-            {MODES.map((entry) => (
-              <DropdownMenuRadioItem key={entry.mode} value={entry.mode} closeOnClick className="items-start py-2">
-                <ModeIcon mode={entry.mode} className={cn("mt-0.5", entry.tint)} />
-                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <span className="text-xs font-medium text-foreground">{t(`permissions.mode.${entry.mode}`)}</span>
-                  <span className="text-xs leading-snug text-muted-foreground">
-                    {t(`permissions.mode.${entry.mode}.desc`)}
-                  </span>
-                </div>
-              </DropdownMenuRadioItem>
-            ))}
+            {MODES.map((entry) => {
+              const exceedsCeiling = ceiling !== undefined && PERMISSION_RANK[entry.mode] > PERMISSION_RANK[ceiling];
+              return (
+                <DropdownMenuRadioItem
+                  key={entry.mode}
+                  value={entry.mode}
+                  disabled={exceedsCeiling}
+                  closeOnClick
+                  className="items-start py-2"
+                >
+                  <ModeIcon mode={entry.mode} className={cn("mt-0.5", entry.tint)} />
+                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className="text-xs font-medium text-foreground">{t(`permissions.mode.${entry.mode}`)}</span>
+                    <span className="text-xs leading-snug text-muted-foreground">
+                      {t(`permissions.mode.${entry.mode}.desc`)}
+                    </span>
+                  </div>
+                </DropdownMenuRadioItem>
+              );
+            })}
           </DropdownMenuRadioGroup>
         </DropdownMenuContent>
       </DropdownMenu>

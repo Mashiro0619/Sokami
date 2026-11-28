@@ -26,6 +26,8 @@ import {
   LARGE_PASTE_LINES_SETTING,
   largePasteCharsSchema,
   largePasteLinesSchema,
+  MID_TURN_SEND_MODE_SETTING,
+  midTurnSendModeSchema,
   SEND_KEY_SETTING,
   sendKeySchema,
 } from "./settings.ts";
@@ -113,6 +115,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   i18n.register("zh-CN", zhCN);
 
   settings.define(SEND_KEY_SETTING, { schema: sendKeySchema, default: "enter" });
+  settings.define(MID_TURN_SEND_MODE_SETTING, { schema: midTurnSendModeSchema, default: "steer" });
   settings.define(LARGE_PASTE_CHARS_SETTING, {
     schema: largePasteCharsSchema,
     default: DEFAULT_LARGE_PASTE_CHARS,
@@ -122,6 +125,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     default: DEFAULT_LARGE_PASTE_LINES,
   });
   const sendKey = settings.source(SEND_KEY_SETTING);
+  const midTurnSendMode = settings.source(MID_TURN_SEND_MODE_SETTING);
   const largePasteChars = settings.source(LARGE_PASTE_CHARS_SETTING);
   const largePasteLines = settings.source(LARGE_PASTE_LINES_SETTING);
 
@@ -177,6 +181,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     modelsStatus: () => models.status,
     selectionFor: (target) => models.selectionFor(target),
     defaultSelection: () => models.defaultSelection(),
+    midTurnSendMode: () => settings.get(MID_TURN_SEND_MODE_SETTING) ?? "steer",
   });
   const composerService = new ComposerService(ctx, {
     store,
@@ -466,9 +471,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     return candidates;
   };
 
-  // Follow BOTH visible Split View panes independently so switching activePane never steals drafts across panes.
+  // Follow all visible panes (primary, secondary, and right aside panel) independently so switching focus never steals drafts.
   let prevPrimary: Target | null = null;
   let prevSecondary: Target | null = null;
+  let prevAside: Target | null = null;
   const syncPane = (from: Target | null, to: Target | null, otherTargets: readonly (Target | null)[]): void => {
     if (samePlace(from, to)) return;
     const fromStillMounted = from !== null && otherTargets.some((other) => samePlace(other, from));
@@ -486,19 +492,25 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     const panes = sessions.panesSource.getSnapshot();
     const nextPrimary = panes.primary.target;
     const nextSecondary = panes.secondary?.target ?? null;
+    const nextAside = panes.aside?.target ?? null;
     const oldPrimary = prevPrimary;
     const oldSecondary = prevSecondary;
+    const oldAside = prevAside;
     prevPrimary = nextPrimary;
     prevSecondary = nextSecondary;
-    syncPane(oldPrimary, nextPrimary, [nextSecondary]);
-    syncPane(oldSecondary, nextSecondary, [nextPrimary]);
+    prevAside = nextAside;
+    syncPane(oldPrimary, nextPrimary, [nextSecondary, nextAside]);
+    syncPane(oldSecondary, nextSecondary, [nextPrimary, nextAside]);
+    syncPane(oldAside, nextAside, [nextPrimary, nextSecondary]);
   };
   followPanes();
   ctx.effect(() => sessions.panesSource.subscribe(followPanes));
   // Connected, at first and again: unsaved drafts are sent, and every visible pane's draft & queue are synced.
   host.onConnected(() => {
     const panes = sessions.panesSource.getSnapshot();
-    const visible = [panes.primary.target, panes.secondary?.target ?? null].filter((t): t is Target => t !== null);
+    const visible = [panes.primary.target, panes.secondary?.target ?? null, panes.aside?.target ?? null].filter(
+      (t): t is Target => t !== null,
+    );
     if (visible.length === 0) {
       drafts.connected(null);
       return;
@@ -583,6 +595,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           selection: (target) => models.selectionSource(target),
           stopCommand,
           sendKey,
+          midTurnSendMode,
           largePasteChars,
           largePasteLines,
         },
@@ -590,7 +603,6 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         onBlur: (target) => drafts.save(target),
         onSend: (target) => void flow.send(target),
         onEnqueue: (target, mode) => void flow.enqueue(mode, target),
-        onSetQueueMode: (mode) => flow.setQueueMode(mode),
         onUpdateQueued: (sessionId, messageId, text) => void flow.updateQueued(sessionId, messageId, text),
         onRemoveQueued: (sessionId, messageId) => void flow.removeQueued(sessionId, messageId),
         onPromoteQueued: (sessionId, messageId, mode) => void flow.promoteQueued(sessionId, messageId, mode),
@@ -615,8 +627,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       id: "composer-input",
       order: 10,
       inject: (): ComposerSettingsInjected => ({
-        sources: { connection: host.connection, sendKey },
+        sources: { connection: host.connection, sendKey, midTurnSendMode },
         onSelectSendKey: (mode) => settings.set(SEND_KEY_SETTING, mode),
+        onSelectMidTurnSendMode: (mode) => settings.set(MID_TURN_SEND_MODE_SETTING, mode),
       }),
     },
     ComposerSettingsSection,

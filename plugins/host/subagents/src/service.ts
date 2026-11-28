@@ -65,6 +65,12 @@ const stopArgsSchema = z.strictObject({
   agentSessionId: z.custom<SessionId>((v) => isId("ses", v)),
 });
 
+const cleanupWorktreeArgsSchema = z.strictObject({
+  agentSessionId: z.custom<SessionId>((v) => isId("ses", v)),
+  deleteBranch: z.boolean().optional(),
+  force: z.boolean().optional(),
+});
+
 export interface SubagentServiceDeps {
   sessions: Pick<
     SessionService,
@@ -79,7 +85,9 @@ export interface SubagentServiceDeps {
     | "delete"
     | "appendContextMessage"
   > &
-    Partial<Pick<SessionService, "isRunning" | "isCompacting" | "startSystemTurn" | "deliverTurnContext">>;
+    Partial<
+      Pick<SessionService, "isRunning" | "isCompacting" | "startSystemTurn" | "deliverTurnContext" | "updateMeta">
+    >;
   getPermissions: () => Pick<PermissionService, "getMode" | "initSessionMode" | "listPending"> | undefined;
   getModels: () => Pick<ModelService, "listProviders" | "getModel"> | undefined;
   getGit: () => Pick<GitService, "createManagedWorktree" | "cleanupManagedWorktree"> | undefined;
@@ -100,7 +108,10 @@ export class SubagentService extends Service {
     ) => void
   >();
   private readonly latestTerminalTurn = new Map<SessionId, TurnId>();
-  private readonly replyPreviewCache = new Map<SessionId, { turnId: TurnId | null; text: string | undefined }>();
+  private readonly replyPreviewCache = new Map<
+    SessionId,
+    { turnId: TurnId | null; text: string | undefined; errorMessage: string | undefined }
+  >();
   private readonly pendingSpawnsByParent = new Map<SessionId, number>();
   private pendingSpawnsTotal = 0;
 
@@ -158,37 +169,50 @@ export class SubagentService extends Service {
     return Math.min(MAX_GLOBAL_CONCURRENT_CAP, Math.max(this.getMaxConcurrent() * 3, 15));
   }
 
-  private extractLastAssistantReply(sessionId: SessionId): string | undefined {
+  private extractLastAssistantOutcome(sessionId: SessionId): {
+    text: string | undefined;
+    errorMessage: string | undefined;
+  } {
+    let text: string | undefined;
+    let errorMessage: string | undefined;
     try {
       const events = this.deps.sessions.getEvents(sessionId);
       for (let i = events.length - 1; i >= 0; i--) {
         const ev = events[i];
-        if (ev?.type === "assistant.message") {
-          const text = ev.body.output.blocks
+        if (ev?.type !== "assistant.message") continue;
+        if (errorMessage === undefined && ev.body.output.outcome === "failed" && ev.body.output.error !== undefined) {
+          errorMessage = ev.body.output.error.message || ev.body.output.error.code;
+        }
+        if (text === undefined) {
+          const joined = ev.body.output.blocks
             .filter((b): b is { type: "text"; text: string } => b.type === "text")
             .map((b) => b.text)
             .join("\n")
             .trim();
-          if (text !== "") {
-            return text.length > MAX_REPLY_PREVIEW_CHARS ? `${text.slice(0, MAX_REPLY_PREVIEW_CHARS)}...` : text;
+          if (joined !== "") {
+            text = joined.length > MAX_REPLY_PREVIEW_CHARS ? `${joined.slice(0, MAX_REPLY_PREVIEW_CHARS)}...` : joined;
           }
         }
+        if (text !== undefined && errorMessage !== undefined) break;
       }
     } catch {
       // Session may be deleted.
     }
-    return undefined;
+    return { text, errorMessage };
   }
 
-  private getCachedLastAssistantReply(summary: SessionSummary): string | undefined {
+  private getCachedLastAssistantOutcome(summary: SessionSummary): {
+    text: string | undefined;
+    errorMessage: string | undefined;
+  } {
     const turnId = summary.lastTurn?.id ?? null;
     const cached = this.replyPreviewCache.get(summary.id);
     if (cached !== undefined && cached.turnId === turnId) {
-      return cached.text;
+      return { text: cached.text, errorMessage: cached.errorMessage };
     }
-    const text = this.extractLastAssistantReply(summary.id);
-    this.replyPreviewCache.set(summary.id, { turnId, text });
-    return text;
+    const outcome = this.extractLastAssistantOutcome(summary.id);
+    this.replyPreviewCache.set(summary.id, { turnId, ...outcome });
+    return outcome;
   }
 
   private resolveModelName(modelId: ModelId): string {
@@ -209,13 +233,17 @@ export class SubagentService extends Service {
     else if (turnStatus === "interrupted") status = "interrupted";
     else status = "completed";
 
-    const reply = status === "running" ? undefined : this.getCachedLastAssistantReply(summary);
+    const interruptReason = status === "interrupted" ? summary.lastTurn?.interruptReason : undefined;
+    const outcome = status === "running" ? undefined : this.getCachedLastAssistantOutcome(summary);
+    const errorMessage = status === "failed" ? outcome?.errorMessage : undefined;
     return {
       sessionId: summary.id,
       parentSessionId: summary.parentSessionId,
       role: summary.agentRole ?? "worker",
       title: summary.title,
       status,
+      ...(interruptReason === undefined ? {} : { interruptReason }),
+      ...(errorMessage === undefined ? {} : { errorMessage }),
       modelId: summary.modelId,
       modelName: this.resolveModelName(summary.modelId),
       reasoning: summary.reasoning,
@@ -224,7 +252,7 @@ export class SubagentService extends Service {
       pendingApprovalCount,
       startedAt: summary.createdAt,
       lastActivityAt: summary.lastActivityAt,
-      ...(reply === undefined ? {} : { lastReplyPreview: reply }),
+      ...(outcome?.text === undefined ? {} : { lastReplyPreview: outcome.text }),
     };
   }
 
@@ -399,8 +427,8 @@ export class SubagentService extends Service {
     if (summary.kind !== "subagent" || summary.parentSessionId === undefined) return;
     // Update reply preview cache right away for O(1) subsequent `subagents/list` queries.
     const resolvedTurnId = turnId ?? summary.lastTurn?.id;
-    const replyText = this.extractLastAssistantReply(summary.id);
-    this.replyPreviewCache.set(summary.id, { turnId: resolvedTurnId ?? null, text: replyText });
+    const outcome = this.extractLastAssistantOutcome(summary.id);
+    this.replyPreviewCache.set(summary.id, { turnId: resolvedTurnId ?? null, ...outcome });
 
     // If a queued follow-up turn is starting immediately on this child, do NOT emit premature terminal completion!
     if (hasQueuedMessages === true) {
@@ -409,6 +437,8 @@ export class SubagentService extends Service {
     }
     if (resolvedTurnId === undefined) return;
 
+    const interruptReason = status === "interrupted" ? summary.lastTurn?.interruptReason : undefined;
+    const errorMessage = status === "failed" ? outcome.errorMessage : undefined;
     const completedAt = Date.now();
     this.latestTerminalTurn.set(summary.id, resolvedTurnId);
     const receipt: SubagentCompletionReceipt = {
@@ -417,7 +447,10 @@ export class SubagentService extends Service {
       turnId: resolvedTurnId,
       role: summary.agentRole ?? "worker",
       status,
-      summaryText: replyText ?? `(subagent ${status})`,
+      ...(interruptReason === undefined ? {} : { interruptReason }),
+      ...(errorMessage === undefined ? {} : { errorMessage }),
+      summaryText:
+        outcome.text ?? (errorMessage !== undefined ? `(subagent failed: ${errorMessage})` : `(subagent ${status})`),
       ...(summary.worktree?.branch === undefined ? {} : { worktreeBranch: summary.worktree.branch }),
       completedAt,
     };
@@ -514,12 +547,14 @@ export class SubagentService extends Service {
             isolation: {
               type: "string",
               enum: ["inherit", "worktree"],
-              description: "Use 'worktree' to isolate code edits in a dedicated Git worktree branch.",
+              description:
+                "Use 'worktree' to isolate code edits in a dedicated Git worktree branch. After integrating its branch, recycle it via cleanup_agent_worktree.",
             },
             permissionMode: {
               type: "string",
               enum: ["plan", "ask", "workspace_auto", "auto_review", "full_access"],
-              description: "Optional permission mode cap (cannot exceed parent session permission mode).",
+              description:
+                "Optional permission mode cap (cannot exceed parent session permission mode). Note: 'plan' is strictly read-only planning and blocks file writes as well as non-readonly shell commands (such as node, npm, python, or test runners) without prompting; omit or use 'ask'/'workspace_auto' if the subagent needs to run tests or CLI commands.",
             },
           },
         },
@@ -741,6 +776,12 @@ export class SubagentService extends Service {
             return {
               content: [{ type: "text", text: `Delivered ${queueMode} message to running subagent ${child.id}.` }],
               isError: false,
+              details: {
+                agentSessionId: child.id,
+                role: child.agentRole ?? "worker",
+                mode: queueMode,
+                message: parsed.data.message,
+              },
             };
           }
           // Enforce concurrency limits when reactivating a finished subagent.
@@ -776,13 +817,19 @@ export class SubagentService extends Service {
           return {
             content: [{ type: "text", text: `Started follow-up turn on subagent ${child.id}.` }],
             isError: false,
+            details: {
+              agentSessionId: child.id,
+              role: child.agentRole ?? "worker",
+              mode: "followup",
+              message: parsed.data.message,
+            },
           };
         },
       },
       {
         name: "wait_agents",
         description:
-          "Event-driven wait for one (`any`) or all (`all`) spawned subagents to finish, returning their final status and reply summaries.",
+          "Event-driven wait for one (`any`) or all (`all`) spawned subagents to finish, returning their final status and reply summaries. Yields immediately if the user sends a mid-turn steering message while leaving running subagents active.",
         parameters: {
           type: "object",
           additionalProperties: false,
@@ -813,10 +860,14 @@ export class SubagentService extends Service {
           if (execCtx.signal.aborted) {
             return {
               content: [
-                { type: "text", text: JSON.stringify({ timedOut: false, aborted: true, agents: [] }, null, 2) },
+                {
+                  type: "text",
+                  text: JSON.stringify({ timedOut: false, aborted: true, steered: false, agents: [] }, null, 2),
+                },
               ],
               isError: false,
               outcome: "interrupted",
+              details: { timedOut: false, aborted: true, steered: false, agents: [] },
             };
           }
           const parsed = waitArgsSchema.safeParse(rawArgs);
@@ -837,7 +888,11 @@ export class SubagentService extends Service {
               : allChildren.filter(isActive);
 
           if (targets.length === 0) {
-            return { content: [{ type: "text", text: "No active matching subagents to wait for." }], isError: false };
+            return {
+              content: [{ type: "text", text: "No active matching subagents to wait for." }],
+              isError: false,
+              details: { timedOut: false, aborted: false, steered: false, agents: [] },
+            };
           }
           const targetIds = new Set(targets.map((t) => t.sessionId));
           const isTerminal = (info: SubagentInfo): boolean =>
@@ -852,53 +907,70 @@ export class SubagentService extends Service {
           };
 
           let timedOut = false;
+          let steered = false;
           let finalSnap = checkSatisfied();
           if (finalSnap === null) {
-            await new Promise<void>((resolve) => {
-              let done = false;
-              const finish = (): void => {
-                if (done) return;
-                done = true;
-                clearTimeout(timer);
-                this.terminalWaiters.delete(onEvent);
-                execCtx.signal.removeEventListener("abort", onAbort);
-                resolve();
-              };
-              const onEvent = (
-                ev:
-                  | { kind: "receipt"; receipt: SubagentCompletionReceipt }
-                  | { kind: "deleted"; sessionId: SessionId }
-                  | { kind: "dispose" },
-              ): void => {
-                if (ev.kind === "dispose") {
+            if (execCtx.steerSignal?.aborted === true) {
+              steered = true;
+            } else {
+              await new Promise<void>((resolve) => {
+                let done = false;
+                const finish = (): void => {
+                  if (done) return;
+                  done = true;
+                  clearTimeout(timer);
+                  this.terminalWaiters.delete(onEvent);
+                  execCtx.signal.removeEventListener("abort", onAbort);
+                  execCtx.steerSignal?.removeEventListener("abort", onSteer);
+                  resolve();
+                };
+                const onEvent = (
+                  ev:
+                    | { kind: "receipt"; receipt: SubagentCompletionReceipt }
+                    | { kind: "deleted"; sessionId: SessionId }
+                    | { kind: "dispose" },
+                ): void => {
+                  if (ev.kind === "dispose") {
+                    finish();
+                    return;
+                  }
+                  if (ev.kind === "deleted") {
+                    if (targetIds.has(ev.sessionId) && checkSatisfied() !== null) finish();
+                    return;
+                  }
+                  if (!targetIds.has(ev.receipt.childSessionId)) return;
+                  this.mailbox.markConsumed(ev.receipt.childSessionId, ev.receipt.turnId);
+                  if (checkSatisfied() !== null) finish();
+                };
+                const onAbort = (): void => finish();
+                const onSteer = (): void => {
+                  steered = true;
                   finish();
-                  return;
+                };
+                const timer = setTimeout(() => {
+                  timedOut = true;
+                  finish();
+                }, timeoutSec * 1000);
+                timer.unref?.();
+                this.terminalWaiters.add(onEvent);
+                execCtx.signal.addEventListener("abort", onAbort, { once: true });
+                execCtx.steerSignal?.addEventListener("abort", onSteer, { once: true });
+                // Guard against pre-aborted signals or race between checkSatisfied() and listener registration.
+                if (execCtx.signal.aborted || checkSatisfied() !== null) {
+                  finish();
+                } else if (execCtx.steerSignal?.aborted === true) {
+                  steered = true;
+                  finish();
                 }
-                if (ev.kind === "deleted") {
-                  if (targetIds.has(ev.sessionId) && checkSatisfied() !== null) finish();
-                  return;
-                }
-                if (!targetIds.has(ev.receipt.childSessionId)) return;
-                this.mailbox.markConsumed(ev.receipt.childSessionId, ev.receipt.turnId);
-                if (checkSatisfied() !== null) finish();
-              };
-              const onAbort = (): void => finish();
-              const timer = setTimeout(() => {
-                timedOut = true;
-                finish();
-              }, timeoutSec * 1000);
-              timer.unref?.();
-              this.terminalWaiters.add(onEvent);
-              execCtx.signal.addEventListener("abort", onAbort, { once: true });
-              // Guard against pre-aborted signal or race between checkSatisfied() and listener registration.
-              if (execCtx.signal.aborted || checkSatisfied() !== null) {
-                finish();
-              }
-            });
+              });
+            }
             finalSnap = this.listSubagents(execCtx.sessionId).filter((c) => targetIds.has(c.sessionId));
           }
 
-          // Mark already-finished targets as consumed; avoid duplicating full summary if mailbox already injected it.
+          const wasAborted = execCtx.signal.aborted;
+          const wasSteered = !wasAborted && steered;
+
+          // Mark only already-finished targets as consumed so still-running subagents still deliver via mailbox later.
           const agentsPayload = finalSnap.map((a) => {
             const turnId =
               this.latestTerminalTurn.get(a.sessionId) ?? this.deps.sessions.getSummary(a.sessionId)?.lastTurn?.id;
@@ -911,6 +983,8 @@ export class SubagentService extends Service {
               agentSessionId: a.sessionId,
               role: a.role,
               status: a.status,
+              ...(a.interruptReason === undefined ? {} : { interruptReason: a.interruptReason }),
+              ...(a.errorMessage === undefined ? {} : { error: a.errorMessage }),
               ...(a.worktree === undefined ? {} : { branch: a.worktree.branch, worktreePath: a.worktree.path }),
               ...(alreadyDelivered
                 ? { alreadyDeliveredInContext: true }
@@ -920,23 +994,49 @@ export class SubagentService extends Service {
             };
           });
 
+          const incompleteAgents = agentsPayload.filter((a) => a.status === "interrupted" || a.status === "failed");
+          const hasIncomplete = incompleteAgents.length > 0;
+          const incompleteNote =
+            !wasAborted && !wasSteered && !timedOut && hasIncomplete
+              ? "One or more subagents ended without completing normally (interrupted or failed). Inspect each agent's status, interruptReason, and error; you can resume an interrupted subagent in place (keeping its context and worktree) via send_agent_message(..., mode='followup')."
+              : undefined;
+
+          const responsePayload = {
+            timedOut,
+            aborted: wasAborted,
+            steered: wasSteered,
+            ...(hasIncomplete ? { hasIncomplete: true } : {}),
+            ...(wasSteered
+              ? {
+                  note: "Wait interrupted by new user steering input. Address the user's message first; still-running subagents continue working in the background and can be messaged via send_agent_message or awaited again via wait_agents.",
+                }
+              : incompleteNote !== undefined
+                ? { note: incompleteNote }
+                : {}),
+            agents: agentsPayload,
+          };
+
           return {
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify(
-                  {
-                    timedOut,
-                    aborted: execCtx.signal.aborted,
-                    agents: agentsPayload,
-                  },
-                  null,
-                  2,
-                ),
-              },
-            ],
+            content: [{ type: "text", text: JSON.stringify(responsePayload, null, 2) }],
             isError: false,
-            outcome: execCtx.signal.aborted ? "interrupted" : "completed",
+            outcome: wasAborted ? "interrupted" : "completed",
+            details: {
+              timedOut,
+              aborted: wasAborted,
+              steered: wasSteered,
+              ...(hasIncomplete ? { hasIncomplete: true } : {}),
+              agents: agentsPayload.map((a) => ({
+                agentSessionId: a.agentSessionId,
+                role: a.role,
+                status: a.status,
+                ...("interruptReason" in a && a.interruptReason !== undefined
+                  ? { interruptReason: a.interruptReason }
+                  : {}),
+                ...("error" in a && a.error !== undefined ? { error: a.error } : {}),
+                ...(a.branch === undefined ? {} : { branch: a.branch }),
+                ...("summary" in a && a.summary !== undefined ? { summary: a.summary } : {}),
+              })),
+            },
           };
         },
       },
@@ -953,6 +1053,15 @@ export class SubagentService extends Service {
           return {
             content: [{ type: "text", text: JSON.stringify({ agents: list }, null, 2) }],
             isError: false,
+            details: {
+              count: list.length,
+              agents: list.map((a) => ({
+                agentSessionId: a.sessionId,
+                role: a.role,
+                status: a.status,
+                ...(a.worktree === undefined ? {} : { branch: a.worktree.branch }),
+              })),
+            },
           };
         },
       },
@@ -992,10 +1101,120 @@ export class SubagentService extends Service {
           return {
             content: [{ type: "text", text: `Stopped subagent ${child.id}.` }],
             isError: false,
+            details: {
+              agentSessionId: child.id,
+              role: child.agentRole ?? "worker",
+              stopped: true,
+            },
           };
         },
       },
     );
+
+    const hasWorktreeChildren =
+      this.deps.getGit() !== undefined &&
+      this.deps.sessions
+        .list()
+        .some((s) => s.kind === "subagent" && s.parentSessionId === scope.sessionId && s.worktree !== undefined);
+
+    if (hasWorktreeChildren) {
+      tools.push({
+        name: "cleanup_agent_worktree",
+        description:
+          "Remove a finished subagent's managed Git worktree, prune git worktree metadata, optionally delete its merged sokami/* branch, and detach the worktree from the child session.",
+        parameters: {
+          type: "object",
+          additionalProperties: false,
+          required: ["agentSessionId"],
+          properties: {
+            agentSessionId: {
+              type: "string",
+              description: "Target subagent sessionId whose worktree should be removed.",
+            },
+            deleteBranch: {
+              type: "boolean",
+              description: "Delete the subagent's sokami/* branch after removing the worktree (default true).",
+            },
+            force: {
+              type: "boolean",
+              description:
+                "Force removal even if the worktree has uncommitted/untracked files or unmerged commits (default false).",
+            },
+          },
+        },
+        category: "meta",
+        concurrency: "exclusive",
+        describeTarget: (args) => ({
+          kind: "subagent",
+          summary: `Clean up worktree of subagent ${String(args.agentSessionId ?? "")}`,
+        }),
+        execute: async (rawArgs, execCtx) => {
+          const parsed = cleanupWorktreeArgsSchema.safeParse(rawArgs);
+          if (!parsed.success) {
+            return { content: [{ type: "text", text: parsed.error.message }], isError: true, outcome: "error" };
+          }
+          const child = this.deps.sessions.getSummary(parsed.data.agentSessionId);
+          if (child === undefined || child.parentSessionId !== execCtx.sessionId) {
+            return {
+              content: [
+                { type: "text", text: `Subagent "${parsed.data.agentSessionId}" does not belong to this session.` },
+              ],
+              isError: true,
+              outcome: "error",
+            };
+          }
+          if (child.worktree === undefined || child.projectId === null) {
+            return {
+              content: [{ type: "text", text: `Subagent "${child.id}" does not have an attached managed worktree.` }],
+              isError: true,
+              outcome: "error",
+            };
+          }
+          if (this.isSessionRunning(child.id)) {
+            return {
+              content: [
+                {
+                  type: "text",
+                  text: `Subagent "${child.id}" is still running; wait for or stop it before cleaning up its worktree.`,
+                },
+              ],
+              isError: true,
+              outcome: "error",
+            };
+          }
+          const git = this.deps.getGit();
+          if (git === undefined) {
+            return {
+              content: [{ type: "text", text: "Git service is unavailable in this Host profile." }],
+              isError: true,
+              outcome: "error",
+            };
+          }
+          const deleteBranch = parsed.data.deleteBranch ?? true;
+          const force = parsed.data.force ?? false;
+          const wt = child.worktree;
+          const res = await git.cleanupManagedWorktree(child.projectId, {
+            path: wt.path,
+            deleteBranch,
+            force,
+          });
+          this.deps.sessions.updateMeta?.(child.id, { worktree: null });
+          this.deps.getRpc()?.notify("subagents/updated", { parentSessionId: execCtx.sessionId });
+          const payload = {
+            agentSessionId: child.id,
+            role: child.agentRole ?? "worker",
+            worktreePath: wt.path,
+            branch: wt.branch,
+            branchDeleted: res.branchDeleted,
+          };
+          return {
+            content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+            isError: false,
+            details: payload,
+          };
+        },
+      });
+    }
 
     return tools;
   }

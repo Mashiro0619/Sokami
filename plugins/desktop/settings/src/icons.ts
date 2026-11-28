@@ -1,6 +1,7 @@
 // The icons a settings page can have in the directory: an explicit table, so only these enter the bundle.
 
 import {
+  Archive,
   Bell,
   Box,
   Brain,
@@ -17,6 +18,7 @@ import {
 } from "lucide-react";
 
 export const pageIcons = {
+  Archive,
   Bell,
   Box,
   Brain,

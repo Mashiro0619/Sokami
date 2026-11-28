@@ -2,6 +2,7 @@
 
 import type { TurnId } from "@sokami/contracts";
 import type { EventOf, SessionEvent } from "./events.ts";
+import { projectActiveEvents } from "./fold-events.ts";
 import type { ForkCut, UserAttachment } from "./protocol.ts";
 
 /** What a fork takes from its source. */
@@ -22,11 +23,12 @@ export type ForkRefusal = "not_found" | "not_ended" | "not_forkable";
  * Forking `before` a turn whose events have been compacted away is refused with `not_forkable`.
  */
 export function planFork(events: readonly SessionEvent[], turnId: TurnId, cut: ForkCut): ForkPlan | ForkRefusal {
+  const activeEvents = projectActiveEvents(events);
   const started = new Map<TurnId, EventOf<"turn.started">>();
   let completedSeq: number | undefined;
   let firstUserMsg: EventOf<"user.message"> | undefined;
   let maxCompactedFirstKeptSeq = 0;
-  for (const event of events) {
+  for (const event of activeEvents) {
     if (event.type === "turn.started") started.set(event.turnId, event);
     if (event.type === "compaction.completed" && event.body.status === "completed") {
       maxCompactedFirstKeptSeq = Math.max(maxCompactedFirstKeptSeq, event.body.firstKeptSeq);

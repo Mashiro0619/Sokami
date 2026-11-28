@@ -16,8 +16,14 @@ import {
   ContextMenuTrigger,
 } from "@sokami/ui-desktop/components/context-menu";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@sokami/ui-desktop/components/empty";
-import { Input } from "@sokami/ui-desktop/components/input";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+  InputGroupInput,
+} from "@sokami/ui-desktop/components/input-group";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
+import { Toggle } from "@sokami/ui-desktop/components/toggle";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import {
@@ -103,15 +109,12 @@ function DiagnosticCountPill({ counts }: { readonly counts: DiagnosticCounts | u
   return (
     <span className="flex shrink-0 items-center gap-1">
       {counts.errors > 0 ? (
-        <Badge variant="destructive" className="h-4 min-w-4 px-1 font-mono text-[10px] leading-none font-medium">
+        <Badge variant="destructive" className="px-1.5 font-mono tabular-nums">
           {counts.errors > 99 ? "99+" : counts.errors}
         </Badge>
       ) : null}
       {counts.warnings > 0 ? (
-        <Badge
-          variant="outline"
-          className="h-4 min-w-4 border-warning/40 px-1 font-mono text-[10px] leading-none font-medium text-warning"
-        >
+        <Badge variant="warning" className="px-1.5 font-mono tabular-nums">
           {counts.warnings > 99 ? "99+" : counts.warnings}
         </Badge>
       ) : null}
@@ -334,10 +337,7 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
     }
     if (cached.entries.length === 0) {
       return (
-        <div
-          className="py-1 text-[11.5px] text-muted-foreground/75 italic"
-          style={{ paddingLeft: `${depth * 14 + 26}px` }}
-        >
+        <div className="py-1 text-xs text-muted-foreground/75 italic" style={{ paddingLeft: `${depth * 14 + 26}px` }}>
           {t("files.tree.emptyDir")}
         </div>
       );
@@ -397,9 +397,12 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
                   )}
                 </>
               )}
-              <span className="min-w-0 flex-1 truncate font-mono text-[12px]" title={entry.relPath}>
-                {entry.name}
-              </span>
+              <Tooltip>
+                <TooltipTrigger render={<span className="min-w-0 flex-1 truncate font-mono text-xs" />}>
+                  {entry.name}
+                </TooltipTrigger>
+                <TooltipContent className="font-mono">{entry.relPath}</TooltipContent>
+              </Tooltip>
               <DiagnosticCountPill counts={badge} />
             </ContextMenuTrigger>
 
@@ -438,14 +441,16 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
     <div data-slot="file-tree-tab" className="flex size-full min-h-0 flex-col bg-background">
       {/* Search + action toolbar */}
       <div className="flex items-center gap-1 border-b border-border px-2 py-1.5">
-        <div className="relative flex min-w-0 flex-1 items-center">
-          <Search className="pointer-events-none absolute left-2 size-3.5 text-muted-foreground" aria-hidden="true" />
-          <Input
+        <InputGroup className="h-7 min-w-0 flex-1">
+          <InputGroupAddon align="inline-start">
+            <Search aria-hidden="true" />
+          </InputGroupAddon>
+          <InputGroupInput
             ref={searchInputRef}
             value={query}
             placeholder={t("files.tree.searchPlaceholder")}
             aria-label={t("files.tree.searchPlaceholder")}
-            className="h-7 pr-6 pl-7 text-xs"
+            className="text-xs"
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Escape" && query !== "") {
@@ -459,28 +464,23 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
             }}
           />
           {query !== "" ? (
-            <button
-              type="button"
-              aria-label={t("files.tree.clearSearch")}
-              className="absolute right-1.5 flex size-4 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground"
-              onClick={() => setQuery("")}
-            >
-              <X className="size-3" />
-            </button>
+            <InputGroupAddon align="inline-end" className="pr-1">
+              <InputGroupButton size="icon-xs" aria-label={t("files.tree.clearSearch")} onClick={() => setQuery("")}>
+                <X />
+              </InputGroupButton>
+            </InputGroupAddon>
           ) : null}
-        </div>
+        </InputGroup>
 
         <Tooltip>
           <TooltipTrigger
             render={
-              <Button
-                type="button"
-                variant={showHidden ? "secondary" : "ghost"}
-                size="icon-xs"
-                className="size-7 shrink-0"
+              <Toggle
+                size="sm"
+                className="size-7 shrink-0 min-w-7 px-0"
                 aria-label={t("files.tree.toggleHidden")}
-                aria-pressed={showHidden}
-                onClick={() => setShowHidden((prev) => !prev)}
+                pressed={showHidden}
+                onPressedChange={setShowHidden}
               />
             }
           >
@@ -495,8 +495,8 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
               <Button
                 type="button"
                 variant="ghost"
-                size="icon-xs"
-                className="size-7 shrink-0"
+                size="icon-sm"
+                className="shrink-0"
                 aria-label={t("files.tree.refresh")}
                 onClick={() => setManualRefresh((n) => n + 1)}
               />
@@ -517,9 +517,11 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
               <span>{t("files.tree.loading")}</span>
             </div>
           ) : searchResults.files.length === 0 ? (
-            <div className="flex h-24 items-center justify-center text-xs text-muted-foreground">
-              {t("files.tree.noMatches")}
-            </div>
+            <Empty className="min-h-24 border-0 py-6">
+              <EmptyHeader>
+                <EmptyDescription>{t("files.tree.noMatches")}</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
           ) : (
             <div className="flex flex-col gap-0.5">
               {searchResults.files.map((item) => (
@@ -536,15 +538,15 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
                   ) : (
                     <FileText className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                   )}
-                  <span className="truncate font-mono text-[12px] font-medium text-foreground">{item.name}</span>
-                  <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
+                  <span className="truncate font-mono text-xs font-medium text-foreground">{item.name}</span>
+                  <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
                     {item.relPath}
                   </span>
                   <DiagnosticCountPill counts={diagnosticBadges.get(item.relPath)} />
                 </button>
               ))}
               {searchResults.truncated ? (
-                <div className="px-2 py-1.5 text-[11px] text-muted-foreground">{t("files.tree.truncated")}</div>
+                <div className="px-2 py-1.5 text-xs text-muted-foreground">{t("files.tree.truncated")}</div>
               ) : null}
             </div>
           )

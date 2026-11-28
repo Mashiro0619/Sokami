@@ -14,10 +14,12 @@ import {
 } from "@sokami/ui-desktop/components/dialog";
 import { Field, FieldLabel, FieldTitle } from "@sokami/ui-desktop/components/field";
 import { Input } from "@sokami/ui-desktop/components/input";
+import { Label } from "@sokami/ui-desktop/components/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@sokami/ui-desktop/components/select";
 import { Switch } from "@sokami/ui-desktop/components/switch";
 import { Textarea } from "@sokami/ui-desktop/components/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@sokami/ui-desktop/components/toggle-group";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { ChevronRight } from "lucide-react";
 import { type KeyboardEvent, useEffect, useId, useState } from "react";
 import type { PageHandlers } from "../entries.ts";
@@ -205,9 +207,7 @@ export function ModelDialogView({ dialog, provider, connected, t, handlers }: Mo
       {/* Where the focus goes afterwards is the page's: the dialog is gone the moment it closes. */}
       <DialogContent finalFocus={false} className="flex max-h-[calc(100dvh-2rem)] flex-col sm:max-w-130">
         <DialogHeader>
-          <DialogTitle className="font-normal">
-            {t(adding ? "models.modelForm.addTitle" : "models.modelForm.editTitle")}
-          </DialogTitle>
+          <DialogTitle>{t(adding ? "models.modelForm.addTitle" : "models.modelForm.editTitle")}</DialogTitle>
           <DialogDescription className="sr-only">
             {adding ? t("models.modelForm.addTitle") : base.name}
           </DialogDescription>
@@ -247,9 +247,7 @@ export function ModelDialogView({ dialog, provider, connected, t, handlers }: Mo
 
           <Field>
             <div className="flex items-center justify-between gap-2">
-              <FieldTitle id={`${id}-protocol-label`} className="font-normal">
-                {t("models.modelForm.protocol")}
-              </FieldTitle>
+              <FieldTitle id={`${id}-protocol-label`}>{t("models.modelForm.protocol")}</FieldTitle>
               {isFollowingProviderProtocol ? (
                 <span className="text-xs text-muted-foreground">
                   {t("models.modelForm.followProvider", { value: t(`models.protocol.short.${providerProtocol}`) })}
@@ -355,9 +353,9 @@ export function ModelDialogView({ dialog, provider, connected, t, handlers }: Mo
               </Field>
 
               <div className="flex items-center justify-between gap-4">
-                <label htmlFor={`${id}-supportsImage`} className="cursor-default text-sm">
+                <Label htmlFor={`${id}-supportsImage`} className="cursor-default font-normal">
                   {t("models.modelForm.supportsImage")}
-                </label>
+                </Label>
                 <Switch
                   id={`${id}-supportsImage`}
                   checked={form.supportsImage}
@@ -380,9 +378,12 @@ export function ModelDialogView({ dialog, provider, connected, t, handlers }: Mo
                         {t("models.common.optional", { label: t("models.modelForm.baseUrl") })}
                       </FieldLabel>
                       <div className="flex items-center gap-2">
-                        <label htmlFor={`${id}-fullUrl`} className="cursor-default text-xs text-muted-foreground">
+                        <Label
+                          htmlFor={`${id}-fullUrl`}
+                          className="cursor-default text-xs font-normal text-muted-foreground"
+                        >
                           {t("models.form.fullUrl")}
-                        </label>
+                        </Label>
                         <Switch
                           id={`${id}-fullUrl`}
                           size="sm"
@@ -407,18 +408,26 @@ export function ModelDialogView({ dialog, provider, connected, t, handlers }: Mo
                     />
                     <FieldNote id={`${id}-baseUrl-note`} error={errorOf("baseUrl")} />
                     {effectiveUrls.length === 0 ? null : allSameEffectiveUrl ? (
-                      <p className="truncate font-mono text-xs text-muted-foreground" title={effectiveUrls[0]?.baseUrl}>
-                        {t("models.modelForm.effectiveUrlValue", { url: effectiveUrls[0]?.baseUrl ?? "" })}
-                      </p>
+                      <Tooltip>
+                        <TooltipTrigger render={<p className="truncate font-mono text-xs text-muted-foreground" />}>
+                          {t("models.modelForm.effectiveUrlValue", { url: effectiveUrls[0]?.baseUrl ?? "" })}
+                        </TooltipTrigger>
+                        <TooltipContent className="max-w-md font-mono break-all">
+                          {effectiveUrls[0]?.baseUrl}
+                        </TooltipContent>
+                      </Tooltip>
                     ) : (
                       <div className="flex min-w-0 flex-col gap-0.5 font-mono text-xs text-muted-foreground">
                         {effectiveUrls.map((entry) => (
-                          <p key={entry.protocol} className="truncate" title={entry.baseUrl}>
-                            {t("models.modelForm.effectiveUrlProtocol", {
-                              protocol: t(`models.protocol.short.${entry.protocol}`),
-                              url: entry.baseUrl,
-                            })}
-                          </p>
+                          <Tooltip key={entry.protocol}>
+                            <TooltipTrigger render={<p className="truncate" />}>
+                              {t("models.modelForm.effectiveUrlProtocol", {
+                                protocol: t(`models.protocol.short.${entry.protocol}`),
+                                url: entry.baseUrl,
+                              })}
+                            </TooltipTrigger>
+                            <TooltipContent className="max-w-md font-mono break-all">{entry.baseUrl}</TooltipContent>
+                          </Tooltip>
                         ))}
                       </div>
                     )}

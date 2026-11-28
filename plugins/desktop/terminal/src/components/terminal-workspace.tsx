@@ -8,8 +8,11 @@ import type { TerminalDock } from "@sokami/desktop-shell";
 import type { TerminalShellPreference } from "@sokami/host-terminals/protocol";
 import type { BackgroundJobInfo } from "@sokami/host-tool-shell/protocol";
 import type { Source } from "@sokami/store";
+import { Alert, AlertAction, AlertDescription } from "@sokami/ui-desktop/components/alert";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
+import { ButtonGroup } from "@sokami/ui-desktop/components/button-group";
+import { CodeBlock, CodeBlockContent } from "@sokami/ui-desktop/components/code-block";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -25,6 +28,7 @@ import {
   EmptyTitle,
 } from "@sokami/ui-desktop/components/empty";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
+import { Tabs, TabsList, TabsTrigger } from "@sokami/ui-desktop/components/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { ChevronDown, Cpu, PanelBottom, PanelRight, Plus, Square, SquareTerminal, X } from "lucide-react";
@@ -81,13 +85,13 @@ function JobOutputView({
     <div data-slot="terminal-job-view" className="flex size-full min-h-0 flex-col bg-background">
       <div className="flex flex-wrap items-center gap-2 border-b border-border/70 bg-muted/20 px-3 py-1.5 text-xs">
         <Cpu className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-        <span className="min-w-0 flex-1 truncate font-mono text-[12px] font-medium" title={job.command}>
-          {job.command}
-        </span>
-        <Badge
-          variant={job.status === "running" ? "secondary" : "outline"}
-          className="h-5 px-1.5 text-[10.5px] font-normal"
-        >
+        <Tooltip>
+          <TooltipTrigger render={<span className="min-w-0 flex-1 truncate font-mono text-xs font-medium" />}>
+            {job.command}
+          </TooltipTrigger>
+          <TooltipContent className="max-w-md font-mono break-all">{job.command}</TooltipContent>
+        </Tooltip>
+        <Badge variant={job.status === "running" ? "secondary" : "outline"}>
           {job.status === "running"
             ? t("terminal.jobs.running")
             : job.status === "killed"
@@ -95,23 +99,18 @@ function JobOutputView({
               : t("terminal.jobs.exited", { code: job.exitCode ?? 0 })}
         </Badge>
         {job.status === "running" ? (
-          <Button
-            type="button"
-            variant="destructive"
-            size="xs"
-            className="h-6 gap-1 px-2 text-[11px]"
-            disabled={!connected}
-            onClick={() => onKillJob(job.id)}
-          >
+          <Button type="button" variant="destructive" size="xs" disabled={!connected} onClick={() => onKillJob(job.id)}>
             <Square className="size-2.5 fill-current" />
             <span>{t("terminal.jobs.stop")}</span>
           </Button>
         ) : null}
       </div>
-      <div className="px-3 py-1 text-[11px] text-muted-foreground">{t("terminal.jobs.cwd", { cwd: job.cwd })}</div>
-      <pre className="min-h-0 flex-1 overflow-auto border-t border-border/50 bg-background px-3 py-2 font-mono text-[12.5px] leading-relaxed whitespace-pre-wrap break-words text-foreground select-text">
-        {job.outputTail === "" ? t("terminal.jobs.emptyOutput") : job.outputTail}
-      </pre>
+      <div className="px-3 py-1 text-xs text-muted-foreground">{t("terminal.jobs.cwd", { cwd: job.cwd })}</div>
+      <CodeBlock size="sm" className="min-h-0 flex-1 rounded-none border-t border-border/50 bg-background">
+        <CodeBlockContent wrap className="h-full">
+          {job.outputTail === "" ? t("terminal.jobs.emptyOutput") : job.outputTail}
+        </CodeBlockContent>
+      </CodeBlock>
     </div>
   );
 }
@@ -178,12 +177,16 @@ export function TerminalWorkspace({ hostLocation, visible, onCloseDrawer, deps }
   if (dock !== hostLocation) {
     return (
       <div className="flex size-full items-center justify-center p-4">
-        <div className="flex items-center gap-3 text-xs text-muted-foreground">
-          <span>{t("terminal.dockedElsewhere")}</span>
-          <Button type="button" variant="outline" size="xs" onClick={() => deps.toggleDock(hostLocation)}>
-            {t("terminal.moveBackHere")}
-          </Button>
-        </div>
+        <Empty>
+          <EmptyHeader>
+            <EmptyDescription>{t("terminal.dockedElsewhere")}</EmptyDescription>
+          </EmptyHeader>
+          <EmptyContent>
+            <Button type="button" variant="outline" size="sm" onClick={() => deps.toggleDock(hostLocation)}>
+              {t("terminal.moveBackHere")}
+            </Button>
+          </EmptyContent>
+        </Empty>
       </div>
     );
   }
@@ -191,6 +194,7 @@ export function TerminalWorkspace({ hostLocation, visible, onCloseDrawer, deps }
   const activePty =
     activeEntry?.kind === "pty" ? (scopeTerminals.find((item) => item.id === activeEntry.id) ?? null) : null;
   const activeJob = activeEntry?.kind === "job" ? (scopeJobs.find((item) => item.id === activeEntry.id) ?? null) : null;
+  const activeTabValue = activeEntry === null ? "" : `${activeEntry.kind}:${activeEntry.id}`;
 
   return (
     <div
@@ -200,96 +204,93 @@ export function TerminalWorkspace({ hostLocation, visible, onCloseDrawer, deps }
     >
       {/* Multi-tab header bar */}
       <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border bg-muted/20 px-2">
-        <div
-          role="tablist"
-          aria-label={t("terminal.title")}
-          className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        <Tabs
+          value={activeTabValue}
+          onValueChange={(next) => {
+            if (typeof next !== "string") return;
+            if (next.startsWith("pty:")) {
+              store.actions.setActive(scopeKey, { kind: "pty", id: next.slice(4) as TerminalId });
+            } else if (next.startsWith("job:")) {
+              store.actions.setActive(scopeKey, { kind: "job", id: next.slice(4) as BackgroundJobId });
+            }
+          }}
+          className="min-w-0 flex-1 gap-0"
         >
-          {scopeTerminals.map((term) => {
-            const isActive = activeEntry?.kind === "pty" && activeEntry.id === term.id;
-            return (
-              <div
-                key={term.id}
-                role="tab"
-                aria-selected={isActive}
-                tabIndex={isActive ? 0 : -1}
-                data-slot="terminal-tab"
-                data-terminal-id={term.id}
-                className={cn(
-                  "group flex h-7 max-w-44 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs transition-colors select-none outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                  isActive
-                    ? "bg-accent text-accent-foreground font-medium"
-                    : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
-                )}
-                onClick={() => store.actions.setActive(scopeKey, { kind: "pty", id: term.id })}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" || event.key === " ") {
-                    event.preventDefault();
-                    store.actions.setActive(scopeKey, { kind: "pty", id: term.id });
-                  }
-                }}
-              >
-                <span
-                  className={cn(
-                    "size-1.5 shrink-0 rounded-full",
-                    term.status === "running" ? "bg-success" : "bg-muted-foreground/50",
-                  )}
-                  aria-hidden="true"
-                />
-                <SquareTerminal className="size-3 shrink-0 opacity-75" aria-hidden="true" />
-                <span className="min-w-0 truncate">{term.title}</span>
-                <button
-                  type="button"
-                  aria-label={t("terminal.closeTab")}
-                  className={cn(
-                    "ml-0.5 flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-opacity hover:bg-background/70 hover:text-foreground",
-                    isActive ? "opacity-75 hover:opacity-100" : "opacity-0 group-hover:opacity-75 hover:opacity-100",
-                  )}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    void deps.closeTerminal(term.id);
-                  }}
-                >
-                  <X className="size-3" />
-                </button>
-              </div>
-            );
-          })}
+          <TabsList
+            variant="line"
+            aria-label={t("terminal.title")}
+            className="h-auto! w-full justify-start gap-1 overflow-x-auto p-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          >
+            {scopeTerminals.map((term) => {
+              const isActive = activeEntry?.kind === "pty" && activeEntry.id === term.id;
+              return (
+                <div key={term.id} className="group/tab relative flex max-w-44 shrink-0 items-center">
+                  <TabsTrigger
+                    value={`pty:${term.id}`}
+                    data-slot="terminal-tab"
+                    data-terminal-id={term.id}
+                    className="h-7 w-full min-w-0 flex-none cursor-pointer gap-1.5 overflow-hidden rounded-md pr-7 pl-2 text-xs font-normal after:hidden not-data-active:group-hover/tab:bg-accent/50! data-active:bg-accent! data-active:font-medium data-active:text-accent-foreground!"
+                  >
+                    <span
+                      className={cn(
+                        "size-1.5 shrink-0 rounded-full",
+                        term.status === "running" ? "bg-success" : "bg-muted-foreground/50",
+                      )}
+                      aria-hidden="true"
+                    />
+                    <SquareTerminal className="size-3 shrink-0 opacity-75" aria-hidden="true" />
+                    <span className="min-w-0 truncate">{term.title}</span>
+                  </TabsTrigger>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-xs"
+                          aria-label={t("terminal.closeTab")}
+                          className={cn(
+                            "absolute right-1 z-10 size-5 text-muted-foreground transition-opacity hover:bg-background/70 hover:text-foreground focus-visible:opacity-100",
+                            isActive
+                              ? "opacity-75 hover:opacity-100"
+                              : "opacity-0 group-hover/tab:opacity-75 hover:opacity-100",
+                          )}
+                          onClick={() => void deps.closeTerminal(term.id)}
+                        />
+                      }
+                    >
+                      <X className="size-3" />
+                    </TooltipTrigger>
+                    <TooltipContent side="bottom">{t("terminal.closeTab")}</TooltipContent>
+                  </Tooltip>
+                </div>
+              );
+            })}
 
-          {scopeJobs.map((job) => {
-            const isActive = activeEntry?.kind === "job" && activeEntry.id === job.id;
-            return (
-              <button
+            {scopeJobs.map((job) => (
+              <TabsTrigger
                 key={job.id}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
+                value={`job:${job.id}`}
                 data-slot="terminal-job-tab"
-                className={cn(
-                  "flex h-7 max-w-48 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs transition-colors select-none",
-                  isActive
-                    ? "bg-accent text-accent-foreground font-medium"
-                    : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
-                )}
-                onClick={() => store.actions.setActive(scopeKey, { kind: "job", id: job.id })}
+                className="h-7 max-w-48 flex-none gap-1.5 rounded-md px-2 text-xs font-normal after:hidden data-active:bg-accent! data-active:font-medium data-active:text-accent-foreground! hover:bg-accent/50"
               >
                 {job.status === "running" ? (
                   <Spinner className="size-3 shrink-0" />
                 ) : (
                   <Cpu className="size-3 shrink-0 opacity-75" aria-hidden="true" />
                 )}
-                <Badge variant="outline" className="h-4 px-1 text-[9.5px] font-normal">
+                <Badge variant="outline" className="px-1.5">
                   {t("terminal.jobs.badge")}
                 </Badge>
-                <span className="min-w-0 truncate font-mono text-[11px]">{job.command}</span>
-              </button>
-            );
-          })}
-        </div>
+                <span className="min-w-0 truncate font-mono text-xs">{job.command}</span>
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </Tabs>
 
         {/* Right controls: New Terminal + Shell picker + Dock toggle + Close drawer */}
         <div className="flex shrink-0 items-center gap-0.5">
-          <div className="inline-flex items-center">
+          <ButtonGroup>
             <Tooltip>
               <TooltipTrigger
                 render={
@@ -297,7 +298,6 @@ export function TerminalWorkspace({ hostLocation, visible, onCloseDrawer, deps }
                     type="button"
                     variant="ghost"
                     size="icon-xs"
-                    className="size-6 rounded-r-none"
                     disabled={!connected || creating}
                     aria-label={t("terminal.new")}
                     onClick={() => handleCreate()}
@@ -317,7 +317,7 @@ export function TerminalWorkspace({ hostLocation, visible, onCloseDrawer, deps }
                       type="button"
                       variant="ghost"
                       size="icon-xs"
-                      className="size-6 w-4 rounded-l-none text-muted-foreground"
+                      className="w-5 text-muted-foreground"
                       disabled={!connected || creating}
                       aria-label={t("terminal.newWithShell")}
                     />
@@ -335,7 +335,7 @@ export function TerminalWorkspace({ hostLocation, visible, onCloseDrawer, deps }
                 </DropdownMenuContent>
               </DropdownMenu>
             ) : null}
-          </div>
+          </ButtonGroup>
 
           {activePty !== null && activePty.status === "running" ? (
             <Tooltip>
@@ -443,22 +443,18 @@ export function TerminalWorkspace({ hostLocation, visible, onCloseDrawer, deps }
                   className={cn("flex size-full flex-col overflow-hidden", !isSelected && "hidden")}
                 >
                   {term.status === "exited" ? (
-                    <div className="flex items-center justify-between gap-2 border-b border-border/70 bg-muted/40 px-3 py-1 text-xs text-muted-foreground">
-                      <span>
+                    <Alert className="rounded-none border-x-0 border-t-0 py-1.5 has-data-[slot=alert-action]:pr-24">
+                      <AlertDescription className="text-xs">
                         {term.exitCode !== null
                           ? t("terminal.exited", { code: term.exitCode })
                           : t("terminal.exitedUnknown")}
-                      </span>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="xs"
-                        className="h-6 px-2 text-[11px]"
-                        onClick={() => handleCreate()}
-                      >
-                        {t("terminal.relaunch")}
-                      </Button>
-                    </div>
+                      </AlertDescription>
+                      <AlertAction className="top-1 right-2">
+                        <Button type="button" variant="outline" size="xs" onClick={() => handleCreate()}>
+                          {t("terminal.relaunch")}
+                        </Button>
+                      </AlertAction>
+                    </Alert>
                   ) : null}
                   <div className="min-h-0 flex-1 overflow-hidden">
                     <Suspense

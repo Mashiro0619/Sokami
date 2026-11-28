@@ -18,11 +18,15 @@
   "devDependencies": {
     "@sokami/desktop-commands": "workspace:*",
     "@sokami/desktop-connection": "workspace:*",
+    "@sokami/desktop-conversation": "workspace:*",
     "@sokami/desktop-i18n": "workspace:*",
+    "@sokami/desktop-projects": "workspace:*",
     "@sokami/desktop-sessions": "workspace:*",
     "@sokami/desktop-settings": "workspace:*",
     "@sokami/desktop-shell": "workspace:*",
     "@sokami/desktop-slots": "workspace:*",
-    "@sokami/host-search": "workspace:*"
+    "@sokami/host-projects": "workspace:*",
+    "@sokami/host-search": "workspace:*",
+    "@sokami/host-sessions": "workspace:*"
   }
 }

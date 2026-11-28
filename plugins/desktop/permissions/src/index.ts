@@ -46,6 +46,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       const res = await host.request("permission/getMode", { sessionId });
       store.actions.setDefaultMode(res.defaultMode);
       store.actions.setSessionMode(sessionId, res.mode);
+      store.actions.setSessionCeiling(sessionId, res.ceiling);
     } catch {
       // Ignored on disconnect/stale session.
     }
@@ -57,6 +58,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     if (panes.primary.target?.kind === "session") ids.push(panes.primary.target.sessionId);
     const sec = panes.secondary?.target;
     if (sec?.kind === "session" && !ids.includes(sec.sessionId)) ids.push(sec.sessionId);
+    const aside = panes.aside?.target;
+    if (aside?.kind === "session" && !ids.includes(aside.sessionId)) ids.push(aside.sessionId);
     return ids;
   };
 
@@ -89,9 +92,12 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     }),
   );
 
-  host.onNotification("permission/modeChanged", ({ sessionId, mode }) => {
+  host.onNotification("permission/modeChanged", ({ sessionId, mode, ceiling }) => {
     if (sessionId === null) store.actions.setDefaultMode(mode);
-    else store.actions.setSessionMode(sessionId, mode);
+    else {
+      store.actions.setSessionMode(sessionId, mode);
+      store.actions.setSessionCeiling(sessionId, ceiling);
+    }
   });
   host.onNotification("approval/requested", ({ approval }) => store.actions.addApproval(approval));
   host.onNotification("approval/resolved", ({ approvalId }) => store.actions.removeApproval(approvalId));

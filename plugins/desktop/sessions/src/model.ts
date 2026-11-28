@@ -69,10 +69,16 @@ export interface SessionsModel {
   reload(): Promise<void>;
   open(sessionId: SessionId): void;
   openNew(projectId: ProjectId | null): void;
+  /** Replaces the primary pane with a "new session" place without switching `viewMode` out of overview. */
+  replacePrimaryWithNew(projectId: ProjectId | null): void;
+  markRead(sessionId: SessionId): void;
+  markAllRead(): void;
   openInSplit(sessionId: SessionId): void;
   closeSplit(): void;
   focusPane(pane: PaneId): void;
   setViewMode(mode: WorkbenchViewMode): void;
+  setAsideSession(sessionId: SessionId | null): void;
+  registerSubagentViewer(openSubagent: (sessionId: SessionId, rootSessionId: SessionId) => void): () => void;
   isSessionVisible(sessionId: SessionId): boolean;
   resubscribe(sessionId?: SessionId): void;
   rename(id: SessionId, title: string): Promise<void>;
@@ -98,6 +104,8 @@ export interface SessionsModel {
   applyTurnCompleted(payload: PayloadOf<"turn/completed">): void;
   applyCompactionUpdated(payload: PayloadOf<"session/compactionUpdated">): void;
   applyMarkersUpdated(payload: PayloadOf<"session/markersUpdated">): void;
+  applyStatsUpdated(payload: PayloadOf<"session/statsUpdated">): void;
+  applySessionRewound(payload: PayloadOf<"session/rewound">): void;
 }
 
 function sameTags(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
@@ -152,6 +160,21 @@ function sessionIdOf(target: Target | null): SessionId | undefined {
   return target?.kind === "session" ? target.sessionId : undefined;
 }
 
+/** Walks up `parentSessionId` with cycle protection to find the highest existing ancestor of a subagent. */
+function findRootAncestor(start: SessionSummary, all: readonly SessionSummary[]): SessionSummary | undefined {
+  const byId = new Map<SessionId, SessionSummary>();
+  for (const item of all) byId.set(item.id, item);
+  const visited = new Set<SessionId>([start.id]);
+  let cursor: SessionSummary = start;
+  while (cursor.parentSessionId !== undefined && !visited.has(cursor.parentSessionId)) {
+    const parent = byId.get(cursor.parentSessionId);
+    if (parent === undefined) break;
+    visited.add(parent.id);
+    cursor = parent;
+  }
+  return cursor.id === start.id ? undefined : cursor;
+}
+
 /** The turns of a subscription response as the view holds them. */
 export function toTurnViews(content: SessionContent): TurnView[] {
   const retried = new Set(content.turns.flatMap(({ turn }) => (turn.retryOf === undefined ? [] : [turn.retryOf])));
@@ -169,6 +192,16 @@ export function foldDelta(item: Item, delta: PayloadOf<"item/delta">["delta"]): 
     const combined = `${item.outputPreview ?? ""}${delta.text}`;
     const trimmed = combined.length > 8192 ? combined.slice(combined.length - 8192) : combined;
     return { ...item, outputPreview: trimmed };
+  }
+  if (delta.type === "tool.phase") {
+    if (item.type !== "toolCall") return item;
+    if (delta.phase === null) {
+      if (item.phase === undefined) return item;
+      const { phase: _dropped, ...rest } = item;
+      return rest;
+    }
+    if (item.phase === delta.phase) return item;
+    return { ...item, phase: delta.phase };
   }
   if (item.type !== "assistantMessage") return item;
   if (delta.type === "retrying") {
@@ -213,7 +246,7 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
   const listState = createStore<ListState>({ status: "loading", error: null, unread: [] });
   const currentStore = createStore<CurrentState>({ current: null, view: null }, { notify: "microtask" });
   const panesStore = createStore<PanesState>(
-    { primary: { target: null, view: null }, secondary: null, activePane: "primary" },
+    { primary: { target: null, view: null }, secondary: null, activePane: "primary", aside: null },
     { notify: "microtask" },
   );
   const viewModeStore = createStore<WorkbenchViewMode>("chat");
@@ -222,8 +255,9 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
   const items = new Map<SessionId, Map<ItemId, Store<Item | undefined>>>();
   /** The content of the sessions opened in this run, least recently opened first. */
   const views = new Map<SessionId, SessionView>();
-  /** Ref-counted live Host subscriptions so dual-pane Split View streams multiple sessions concurrently. */
+  /** Ref-counted live Host subscriptions so split panes and aside panel stream sessions concurrently. */
   const liveSubs = new Map<SessionId, LiveSubscription>();
+  let subagentViewer: ((sessionId: SessionId, rootSessionId: SessionId) => void) | null = null;
 
   let reads = 0;
   let subSeq = 0;
@@ -279,11 +313,16 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
       nextPanes.secondary === null
         ? null
         : { target: nextPanes.secondary.target, view: viewForTarget(nextPanes.secondary.target) };
+    const aside: PaneState | null =
+      nextPanes.aside === null ? null : { target: nextPanes.aside.target, view: viewForTarget(nextPanes.aside.target) };
     const activePane: PaneId = secondary === null ? "primary" : nextPanes.activePane;
-    const resolvedPanes: PanesState = { primary, secondary, activePane };
+    const resolvedPanes: PanesState = { primary, secondary, activePane, aside };
     panesStore.set(resolvedPanes);
     const active = activePane === "secondary" && secondary !== null ? secondary : primary;
-    currentStore.set({ current: active.target, view: active.view });
+    const prevCurrent = currentStore.getSnapshot();
+    if (prevCurrent.current !== active.target || prevCurrent.view !== active.view) {
+      currentStore.set({ current: active.target, view: active.view });
+    }
   };
 
   const activeSessionId = (): SessionId | undefined => sessionIdOf(currentStore.getSnapshot().current);
@@ -292,7 +331,9 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
     if (viewModeStore.getSnapshot() !== "chat") return false;
     const panes = panesStore.getSnapshot();
     return (
-      sessionIdOf(panes.primary.target) === sessionId || sessionIdOf(panes.secondary?.target ?? null) === sessionId
+      sessionIdOf(panes.primary.target) === sessionId ||
+      sessionIdOf(panes.secondary?.target ?? null) === sessionId ||
+      sessionIdOf(panes.aside?.target ?? null) === sessionId
     );
   };
 
@@ -301,7 +342,8 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
     const panes = panesStore.getSnapshot();
     const touchesPrimary = sessionIdOf(panes.primary.target) === view.sessionId;
     const touchesSecondary = sessionIdOf(panes.secondary?.target ?? null) === view.sessionId;
-    if (touchesPrimary || touchesSecondary) {
+    const touchesAside = sessionIdOf(panes.aside?.target ?? null) === view.sessionId;
+    if (touchesPrimary || touchesSecondary || touchesAside) {
       syncStores(panes);
     }
   };
@@ -349,7 +391,7 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
     views.delete(sessionId);
     const shown: SessionView =
       cached === undefined || cached.status !== "ready"
-        ? { sessionId, status: "loading", error: null, seq: 0, turns: [], forkedFrom: null }
+        ? { sessionId, status: "loading", error: null, seq: 0, turns: [], stats: null, forkedFrom: null }
         : cached;
     views.set(sessionId, shown);
     evictOldViews();
@@ -384,6 +426,7 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
           turns,
           ...(content.compactions === undefined ? {} : { compactions: content.compactions }),
           ...(content.markers === undefined ? {} : { markers: content.markers }),
+          stats: content.stats ?? null,
           forkedFrom: content.forkedFrom ?? null,
         });
       },
@@ -400,6 +443,7 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
           turns: before?.turns ?? [],
           ...(before?.compactions === undefined ? {} : { compactions: before.compactions }),
           ...(before?.markers === undefined ? {} : { markers: before.markers }),
+          stats: before?.stats ?? null,
           forkedFrom: before?.forkedFrom ?? null,
         });
       },
@@ -457,10 +501,65 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
     if (save && restored && pane === "primary") saveCurrent(target);
   }
 
+  function setAsideSession(sessionId: SessionId | null): void {
+    const prevPanes = panesStore.getSnapshot();
+    const prevSid = sessionIdOf(prevPanes.aside?.target ?? null);
+    const nextSid = sessionId ?? undefined;
+    if (prevSid === nextSid) {
+      if (sessionId !== null) setUnread(sessionId, false);
+      return;
+    }
+    if (prevSid !== undefined) releaseSub(prevSid);
+    const aside: PaneState | null = sessionId === null ? null : { target: { kind: "session", sessionId }, view: null };
+    syncStores({ ...prevPanes, aside });
+    if (sessionId !== null) {
+      setUnread(sessionId, false);
+      acquireSub(sessionId);
+    }
+  }
+
+  function registerSubagentViewer(viewer: (sessionId: SessionId, rootSessionId: SessionId) => void): () => void {
+    subagentViewer = viewer;
+    return () => {
+      if (subagentViewer === viewer) subagentViewer = null;
+    };
+  }
+
   function open(sessionId: SessionId): void {
     viewModeStore.set("chat");
+    const all = list.getSnapshot();
+    const summary = all.find((item) => item.id === sessionId);
+    // Viewing a subagent keeps its root main session on the left and delegates the child to the right Workbench panel
+    // tab when registered (or falls back to dual-pane split view in headless/minimal profiles without `panel`).
+    if (summary?.kind === "subagent" && summary.parentSessionId !== undefined) {
+      const root = findRootAncestor(summary, all);
+      if (root !== undefined) {
+        if (subagentViewer !== null) {
+          const panes = panesStore.getSnapshot();
+          if (sessionIdOf(panes.secondary?.target ?? null) === root.id) {
+            closeSplit();
+          }
+          const latest = panesStore.getSnapshot();
+          if (sessionIdOf(latest.primary.target) !== root.id) {
+            setPaneTarget("primary", { kind: "session", sessionId: root.id }, true);
+          } else if (latest.activePane !== "primary") {
+            syncStores({ ...latest, activePane: "primary" });
+          }
+          setUnread(sessionId, false);
+          subagentViewer(sessionId, root.id);
+          return;
+        }
+        const panes = panesStore.getSnapshot();
+        if (sessionIdOf(panes.primary.target) !== root.id) {
+          setPaneTarget("primary", { kind: "session", sessionId: root.id }, true);
+        }
+        setPaneTarget("secondary", { kind: "session", sessionId }, false);
+        return;
+      }
+    }
+
     const panes = panesStore.getSnapshot();
-    // If session is already visible in either pane, just focus that pane instead of duplicating it!
+    // If session is already visible in either main pane, just focus that pane instead of duplicating it!
     if (sessionIdOf(panes.primary.target) === sessionId) {
       setUnread(sessionId, false);
       if (panes.activePane !== "primary") syncStores({ ...panes, activePane: "primary" });
@@ -470,6 +569,16 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
       setUnread(sessionId, false);
       if (panes.activePane !== "secondary") syncStores({ ...panes, activePane: "secondary" });
       return;
+    }
+    // Navigating from an active fallback parent+subagent split pane to a different top-level session closes the child split.
+    if (panes.secondary !== null && panes.activePane === "secondary") {
+      const secSid = sessionIdOf(panes.secondary.target);
+      const secSummary = secSid === undefined ? undefined : all.find((item) => item.id === secSid);
+      if (secSummary?.kind === "subagent" && secSummary.parentSessionId === sessionIdOf(panes.primary.target)) {
+        closeSplit();
+        setPaneTarget("primary", { kind: "session", sessionId }, true);
+        return;
+      }
     }
     setPaneTarget(panes.activePane, { kind: "session", sessionId }, true);
   }
@@ -491,6 +600,11 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
   }
 
   function openInSplit(sessionId: SessionId): void {
+    const summary = list.getSnapshot().find((item) => item.id === sessionId);
+    if (summary?.kind === "subagent" && subagentViewer !== null) {
+      open(sessionId);
+      return;
+    }
     viewModeStore.set("chat");
     const panes = panesStore.getSnapshot();
     if (sessionIdOf(panes.primary.target) === sessionId) {
@@ -506,7 +620,7 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
     if (panes.secondary === null) return;
     const secSid = sessionIdOf(panes.secondary.target);
     if (secSid !== undefined) releaseSub(secSid);
-    syncStores({ primary: panes.primary, secondary: null, activePane: "primary" });
+    syncStores({ primary: panes.primary, secondary: null, activePane: "primary", aside: panes.aside });
   }
 
   function focusPane(pane: PaneId): void {
@@ -528,9 +642,14 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
     const panes = panesStore.getSnapshot();
     let primary = panes.primary;
     let secondary = panes.secondary;
+    let aside = panes.aside;
     let activePane = panes.activePane;
     let changed = false;
 
+    if (sessionIdOf(aside?.target ?? null) === id) {
+      aside = null;
+      changed = true;
+    }
     if (sessionIdOf(secondary?.target ?? null) === id) {
       secondary = null;
       activePane = "primary";
@@ -547,7 +666,7 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
       changed = true;
     }
     if (changed) {
-      syncStores({ primary, secondary, activePane });
+      syncStores({ primary, secondary, activePane, aside });
     }
   }
 
@@ -593,7 +712,11 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
       return;
     }
     savedLastOpened = saved;
-    if (saved !== null && list.getSnapshot().some((summary) => summary.id === saved)) open(saved);
+    if (
+      saved !== null &&
+      list.getSnapshot().some((summary) => summary.id === saved && summary.archivedAt === undefined)
+    )
+      open(saved);
     else openNew(null);
   }
 
@@ -656,6 +779,23 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
       restored = true;
       openNew(projectId);
     },
+    replacePrimaryWithNew(projectId) {
+      restored = true;
+      const panes = panesStore.getSnapshot();
+      const target: Target = { kind: "new", projectId };
+      if (sameTarget(panes.primary.target, target)) return;
+      if (panes.secondary !== null && sameTarget(panes.secondary.target, target)) {
+        closeSplit();
+      }
+      setPaneTarget("primary", target, true);
+    },
+    markRead(sessionId) {
+      setUnread(sessionId, false);
+    },
+    markAllRead() {
+      if (listState.getSnapshot().unread.length === 0) return;
+      patchListState({ unread: [] });
+    },
     openInSplit(sessionId) {
       restored = true;
       openInSplit(sessionId);
@@ -668,10 +808,14 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
         const panes = panesStore.getSnapshot();
         const primarySid = sessionIdOf(panes.primary.target);
         const secondarySid = sessionIdOf(panes.secondary?.target ?? null);
+        const asideSid = sessionIdOf(panes.aside?.target ?? null);
         if (primarySid !== undefined) setUnread(primarySid, false);
         if (secondarySid !== undefined) setUnread(secondarySid, false);
+        if (asideSid !== undefined) setUnread(asideSid, false);
       }
     },
+    setAsideSession,
+    registerSubagentViewer,
     isSessionVisible,
 
     resubscribe(sessionId) {
@@ -679,7 +823,9 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
       if (targetId === undefined) return;
       const panes = panesStore.getSnapshot();
       const mounted =
-        sessionIdOf(panes.primary.target) === targetId || sessionIdOf(panes.secondary?.target ?? null) === targetId;
+        sessionIdOf(panes.primary.target) === targetId ||
+        sessionIdOf(panes.secondary?.target ?? null) === targetId ||
+        sessionIdOf(panes.aside?.target ?? null) === targetId;
       if (!mounted) return;
       const entry = liveSubs.get(targetId);
       if (entry !== undefined) {
@@ -853,6 +999,43 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
         ...rest,
         seq: Math.max(view.seq, seq),
         ...(markers.length > 0 ? { markers } : {}),
+      });
+    },
+
+    applyStatsUpdated({ sessionId, stats }) {
+      const view = liveView(sessionId);
+      if (view === undefined) return;
+      setView({ ...view, stats });
+    },
+
+    applySessionRewound({ sessionId, seq, removedTurnIds, compactions, markers, inheritedTurns }) {
+      const view = liveView(sessionId);
+      if (view === undefined) return;
+      const removed = new Set<TurnId>(removedTurnIds);
+      const stores = items.get(sessionId);
+      const keptTurns: TurnView[] = [];
+      for (const turn of view.turns) {
+        if (removed.has(turn.id)) {
+          for (const itemId of turn.itemIds) {
+            stores?.get(itemId)?.set(undefined);
+            stores?.delete(itemId);
+          }
+          continue;
+        }
+        keptTurns.push(turn);
+      }
+      const { compactions: _prevCompactions, markers: _prevMarkers, ...rest } = view;
+      const forkedFrom =
+        view.forkedFrom !== null && inheritedTurns !== undefined
+          ? { ...view.forkedFrom, inheritedTurns }
+          : view.forkedFrom;
+      setView({
+        ...rest,
+        seq: Math.max(view.seq, seq),
+        turns: keptTurns,
+        forkedFrom,
+        ...(compactions !== undefined && compactions.length > 0 ? { compactions } : {}),
+        ...(markers !== undefined && markers.length > 0 ? { markers } : {}),
       });
     },
   };

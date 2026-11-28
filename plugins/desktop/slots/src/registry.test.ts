@@ -433,3 +433,17 @@ test("a selection keeps its reference while the snapshot and selector are the sa
   assert.equal(whole(snapshot, identity), snapshot);
   assert.equal(whole(snapshot, identity), snapshot);
 });
+
+test("assertDeclared authorizes only slots declared by the calling plugin with matching kind", () => {
+  const registry = withShell();
+
+  // Declaring plugin (`shell`) succeeds for its own declared slots.
+  assert.deepEqual(registry.assertDeclared("shell", { one: "single", many: "list" }), { one: true, many: true });
+
+  // Another plugin cannot authorize slots declared by `shell`.
+  sokamiError(() => registry.assertDeclared("other", { one: "single" }), SlotsErrorCode.notDeclared);
+  // Kind mismatch is also rejected.
+  sokamiError(() => registry.assertDeclared("shell", { one: "list" }), SlotsErrorCode.notDeclared);
+  // Undeclared slots are rejected.
+  sokamiError(() => registry.assertDeclared("shell", { missing: "single" }), SlotsErrorCode.notDeclared);
+});

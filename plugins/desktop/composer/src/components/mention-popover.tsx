@@ -6,6 +6,7 @@ import type {
   FileReferenceEntry,
   SessionReferenceEntry,
 } from "@sokami/host-references/protocol";
+import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Kbd } from "@sokami/ui-desktop/components/kbd";
 import { Separator } from "@sokami/ui-desktop/components/separator";
 import { cn } from "@sokami/ui-desktop/lib/utils";
@@ -112,13 +113,17 @@ export function MentionPopover({
                       <span className="min-w-0 flex-1 truncate text-xs">
                         {item.entry.title || t("composer.mention.untitledSession")}
                       </span>
-                      <span className="shrink-0 text-xs text-muted-foreground">{t("composer.mention.sessionTag")}</span>
+                      <Badge variant="secondary" className="shrink-0">
+                        {t("composer.mention.sessionTag")}
+                      </Badge>
                     </>
                   ) : item.kind === "external" ? (
                     <>
                       <span className="min-w-0 flex-1 truncate font-mono text-xs">{item.entry.label}</span>
                       {item.entry.badge !== undefined && (
-                        <span className="shrink-0 text-xs text-muted-foreground">{item.entry.badge}</span>
+                        <Badge variant="secondary" className="shrink-0">
+                          {item.entry.badge}
+                        </Badge>
                       )}
                     </>
                   ) : (

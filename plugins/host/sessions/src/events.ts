@@ -108,6 +108,7 @@ export type NewEvent =
       body: { modelId: ModelId; modelName?: string; protocol?: ModelProtocol | null; reasoning: ReasoningLevel };
     }
   | { type: "session.forked"; turnId: null; body: { from: { sessionId: SessionId; turnId: TurnId; cut: ForkCut } } }
+  | { type: "session.rewound"; turnId: null; body: { fromTurnId: TurnId; keepThroughSeq: number } }
   | { type: "title.requested"; turnId: null; body: TitleSnapshot }
   | { type: "turn.started"; turnId: TurnId; body: { retryOf?: TurnId } }
   | {
@@ -355,6 +356,12 @@ const usage = z.looseObject({
   reasoningTokens: z.number().exactOptional(),
 });
 
+const timing = z.looseObject({
+  durationMs: z.number().finite().min(0),
+  ttftMs: z.number().finite().min(0).exactOptional(),
+  decodeMs: z.number().finite().min(0).exactOptional(),
+});
+
 export const userAttachmentSchema: z.ZodType<UserAttachment> = z.strictObject({
   resourceId,
   kind: z.enum(["image", "paste", "file"]),
@@ -407,6 +414,7 @@ const output: z.ZodType<AssistantOutput> = z.looseObject({
     .looseObject({ code: modelErrorCode, message: z.string(), rawMessage: z.string().exactOptional() })
     .exactOptional(),
   usage: usage.exactOptional(),
+  timing: timing.exactOptional(),
   replay: z.looseObject({ adapter: z.string(), version: z.number(), data: json }).exactOptional(),
 });
 
@@ -462,6 +470,14 @@ const eventSchema: z.ZodType<NewEvent> = z.discriminatedUnion("type", [
     turnId: z.null(),
     body: z.strictObject({
       from: z.strictObject({ sessionId, turnId: sessionTurnId, cut: z.enum(["after", "before"]) }),
+    }),
+  }),
+  z.strictObject({
+    type: z.literal("session.rewound"),
+    turnId: z.null(),
+    body: z.strictObject({
+      fromTurnId: sessionTurnId,
+      keepThroughSeq: z.number().int().min(1),
     }),
   }),
   z.strictObject({

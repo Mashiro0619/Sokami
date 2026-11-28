@@ -187,12 +187,10 @@ export function ApiKeyField({
         <FieldLabel htmlFor={envId}>{envLabel}</FieldLabel>
         {envMatchesSaved ? (
           saved.envSet ? (
-            <Badge variant="secondary" className="font-normal">
-              {t("models.form.apiKeyEnvSet")}
-            </Badge>
+            <Badge variant="success">{t("models.form.apiKeyEnvSet")}</Badge>
           ) : (
-            <Badge variant="outline" className="gap-1 border-warning/50 font-normal text-warning">
-              <TriangleAlert aria-hidden="true" className="size-3" />
+            <Badge variant="warning">
+              <TriangleAlert aria-hidden="true" />
               {t("models.form.apiKeyEnvMissing")}
             </Badge>
           )

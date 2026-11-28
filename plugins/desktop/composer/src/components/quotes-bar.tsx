@@ -1,6 +1,16 @@
 // Removable staged quote chips (diff comments, editor code selections, diagnostics) shown above the composer textarea.
 
 import type { Translate } from "@sokami/desktop-i18n";
+import {
+  Attachment,
+  AttachmentAction,
+  AttachmentActions,
+  AttachmentContent,
+  AttachmentDescription,
+  AttachmentMedia,
+  AttachmentTitle,
+  AttachmentTrigger,
+} from "@sokami/ui-desktop/components/attachment";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { CodeBlock, CodeBlockContent } from "@sokami/ui-desktop/components/code-block";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
@@ -17,9 +27,9 @@ export interface QuotesBarProps {
 }
 
 function QuoteIcon({ kind }: { kind: ComposerQuote["kind"] }) {
-  if (kind === "diff-comment") return <MessageSquareQuote className="size-3.5 shrink-0 text-muted-foreground" />;
-  if (kind === "diagnostic") return <AlertTriangle className="size-3.5 shrink-0 text-warning" />;
-  return <Code2 className="size-3.5 shrink-0 text-muted-foreground" />;
+  if (kind === "diff-comment") return <MessageSquareQuote className="text-muted-foreground" />;
+  if (kind === "diagnostic") return <AlertTriangle className="text-warning" />;
+  return <Code2 className="text-muted-foreground" />;
 }
 
 export function QuotesBar({ quotes, t, onRemove, onClearAll }: QuotesBarProps) {
@@ -35,48 +45,49 @@ export function QuotesBar({ quotes, t, onRemove, onClearAll }: QuotesBarProps) {
         {quotes.map((quote) => {
           const isExpanded = expanded?.id === quote.id;
           return (
-            <div
+            <Attachment
               key={quote.id}
-              data-slot="composer-quote-chip"
+              size="xs"
               data-quote-kind={quote.kind}
               className={cn(
-                "group inline-flex max-w-68 items-center gap-1 rounded-lg border border-border/80 bg-muted/60 py-1 pr-1 pl-2 text-xs text-foreground transition-colors",
+                "max-w-68 min-w-0 flex-nowrap bg-muted/60",
                 isExpanded && "border-foreground/25 bg-accent/70",
               )}
             >
-              <button
-                type="button"
+              <AttachmentTrigger
                 aria-expanded={isExpanded}
-                className="flex min-w-0 items-center gap-1.5 text-left outline-none focus-visible:underline"
+                aria-label={quote.label}
                 onClick={() => setExpandedId(isExpanded ? null : quote.id)}
-              >
+              />
+              <AttachmentMedia className="size-6 bg-transparent">
                 <QuoteIcon kind={quote.kind} />
-                <span className="truncate font-mono text-[11.5px] font-medium">{quote.label}</span>
+              </AttachmentMedia>
+              <AttachmentContent className="px-0 py-0.5">
+                <AttachmentTitle className="font-mono text-xs">{quote.label}</AttachmentTitle>
                 {quote.detail !== undefined && quote.detail !== "" ? (
-                  <span className="max-w-28 truncate text-[11px] text-muted-foreground">{quote.detail}</span>
+                  <AttachmentDescription className="max-w-36">{quote.detail}</AttachmentDescription>
                 ) : null}
-              </button>
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-xs"
-                      aria-label={t("composer.quotes.remove")}
-                      className="size-5 shrink-0 rounded-md text-muted-foreground hover:text-foreground"
-                      onClick={() => {
-                        if (isExpanded) setExpandedId(null);
-                        onRemove(quote.id);
-                      }}
-                    />
-                  }
-                >
-                  <X className="size-3" />
-                </TooltipTrigger>
-                <TooltipContent>{t("composer.quotes.remove")}</TooltipContent>
-              </Tooltip>
-            </div>
+              </AttachmentContent>
+              <AttachmentActions>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <AttachmentAction
+                        aria-label={t("composer.quotes.remove")}
+                        className="size-5 rounded-md text-muted-foreground hover:text-foreground"
+                        onClick={() => {
+                          if (isExpanded) setExpandedId(null);
+                          onRemove(quote.id);
+                        }}
+                      />
+                    }
+                  >
+                    <X className="size-3" />
+                  </TooltipTrigger>
+                  <TooltipContent>{t("composer.quotes.remove")}</TooltipContent>
+                </Tooltip>
+              </AttachmentActions>
+            </Attachment>
           );
         })}
 
@@ -85,7 +96,7 @@ export function QuotesBar({ quotes, t, onRemove, onClearAll }: QuotesBarProps) {
             type="button"
             variant="ghost"
             size="xs"
-            className="h-6 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+            className="text-muted-foreground hover:text-foreground"
             onClick={() => {
               setExpandedId(null);
               onClearAll();

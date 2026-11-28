@@ -809,6 +809,21 @@ test("registerIpc forwards the calling window to storage.changeHome and returns 
 test("pickFiles validates schema and shares the per-window dialog lock with pickFolder", async () => {
   assert.equal(accepts("sokami:dialog:pick-files", { title: "添加附件" }), true);
   assert.equal(accepts("sokami:dialog:pick-files", { title: "添加附件", multiple: false }), true);
+  assert.equal(
+    accepts("sokami:dialog:pick-files", {
+      title: "选择技能文件",
+      multiple: true,
+      filters: [{ name: "技能文件", extensions: ["md", "zip", "skill"] }],
+    }),
+    true,
+  );
+  assert.equal(
+    accepts("sokami:dialog:pick-files", {
+      title: "选择技能文件",
+      filters: [{ name: "空", extensions: [] }],
+    }),
+    false,
+  );
   assert.equal(accepts("sokami:dialog:pick-files", { title: "" }), false);
   assert.equal(accepts("sokami:dialog:pick-files", { title: "a".repeat(201) }), false);
   assert.equal(accepts("sokami:dialog:pick-files", { title: "a", extra: true }), false);
@@ -816,6 +831,7 @@ test("pickFiles validates schema and shares the per-window dialog lock with pick
   const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
   const fakeWindow = { id: "win-lock" } as unknown as Electron.BrowserWindow;
   let dialogOpens = 0;
+  let lastOpenOptions: Electron.OpenDialogOptions | undefined;
   let resolveDialog!: (value: { canceled: boolean; filePaths: string[] }) => void;
 
   registerIpc({
@@ -825,12 +841,13 @@ test("pickFiles validates schema and shares the per-window dialog lock with pick
       },
     },
     dialog: {
-      showOpenDialog: () => {
+      showOpenDialog: ((_windowOrOptions: unknown, maybeOptions?: Electron.OpenDialogOptions) => {
         dialogOpens += 1;
+        lastOpenOptions = (maybeOptions ?? _windowOrOptions) as Electron.OpenDialogOptions;
         return new Promise((resolve) => {
           resolveDialog = resolve;
         });
-      },
+      }) as Electron.Dialog["showOpenDialog"],
     },
     shell: {
       openExternal: async () => {},
@@ -873,10 +890,15 @@ test("pickFiles validates schema and shares the per-window dialog lock with pick
   const frame = { processId: 1, routingId: 1, url: "sokami://app/index.html" };
   const ev = { senderFrame: frame, sender: { mainFrame: frame } };
 
-  const p1 = pickFiles(ev, { title: "选择文件", multiple: true }) as Promise<string[]>;
+  const p1 = pickFiles(ev, {
+    title: "选择文件",
+    multiple: true,
+    filters: [{ name: "技能文件", extensions: ["md", "zip", "skill"] }],
+  }) as Promise<string[]>;
   const p2 = pickFiles(ev, { title: "选择文件", multiple: true }) as Promise<string[]>;
   const folderWhileFilesOpen = await (pickFolder(ev, { title: "选择文件夹" }) as Promise<string | null>);
   assert.equal(dialogOpens, 1, "concurrent pick-files and pick-folder must open at most one modal dialog per window");
+  assert.deepEqual(lastOpenOptions?.filters, [{ name: "技能文件", extensions: ["md", "zip", "skill"] }]);
   assert.equal(folderWhileFilesOpen, null);
 
   resolveDialog({ canceled: false, filePaths: ["C:\\work\\a.png"] });

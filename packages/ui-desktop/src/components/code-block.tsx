@@ -3,6 +3,7 @@
 // localized copy button labels, and semantic diff tint.
 
 import { Button } from "@sokami/ui-desktop/components/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "cn";
 import { CheckIcon, CopyIcon } from "lucide-react";
@@ -72,7 +73,7 @@ function CodeBlockActions({ className, ...props }: React.ComponentProps<"div">) 
     <div
       data-slot="code-block-actions"
       className={cn(
-        "-my-1 ms-auto -me-1.5 flex shrink-0 items-center gap-1 *:data-[slot=button]:hover:bg-foreground/5 dark:*:data-[slot=button]:hover:bg-foreground/10 [[data-slot=code-block]>&]:absolute [[data-slot=code-block]>&]:end-3 [[data-slot=code-block]>&]:top-3 [[data-slot=code-block]>&]:z-10 [[data-slot=code-block]>&]:m-0 [[data-slot=code-block]>&]:opacity-0 [[data-slot=code-block]>&]:transition-opacity [[data-slot=code-block]>&]:group-focus-within/code-block:opacity-100 [[data-slot=code-block]>&]:group-hover/code-block:opacity-100 group-data-[size=sm]/code-block:[[data-slot=code-block]>&]:end-2 group-data-[size=sm]/code-block:[[data-slot=code-block]>&]:top-2 [[data-slot=code-block]>&]:pointer-coarse:opacity-100 [[data-slot=code-block]>&]:*:[button]:bg-background [[data-slot=code-block]>&]:*:[button]:ring-1 [[data-slot=code-block]>&]:*:[button]:ring-foreground/10",
+        "-my-1 ms-auto -me-1.5 flex shrink-0 items-center gap-0.5 text-muted-foreground [&_button]:rounded-full [&_button]:hover:bg-foreground/5 [&_button]:hover:text-foreground dark:[&_button]:hover:bg-foreground/10 [[data-slot=code-block]>&]:absolute [[data-slot=code-block]>&]:end-2.5 [[data-slot=code-block]>&]:top-2.5 [[data-slot=code-block]>&]:z-10 [[data-slot=code-block]>&]:m-0 [[data-slot=code-block]>&]:rounded-full [[data-slot=code-block]>&]:bg-muted/85 [[data-slot=code-block]>&]:p-0.5 [[data-slot=code-block]>&]:opacity-0 [[data-slot=code-block]>&]:backdrop-blur-xs [[data-slot=code-block]>&]:transition-opacity [[data-slot=code-block]>&]:group-focus-within/code-block:opacity-100 [[data-slot=code-block]>&]:group-hover/code-block:opacity-100 group-data-[size=sm]/code-block:[[data-slot=code-block]>&]:end-2 group-data-[size=sm]/code-block:[[data-slot=code-block]>&]:top-2 group-data-[variant=destructive]/code-block:[[data-slot=code-block]>&]:bg-destructive/10 dark:group-data-[variant=destructive]/code-block:[[data-slot=code-block]>&]:bg-destructive/15 [[data-slot=code-block]>&]:pointer-coarse:opacity-100",
         className,
       )}
       {...props}
@@ -84,16 +85,20 @@ function CodeBlockCopyButton({
   value,
   copyLabel,
   copiedLabel,
+  disabledLabel,
   onCopyText,
   variant = "ghost",
-  size = "icon-xs",
+  size = "icon-sm",
   className,
+  disabled,
+  focusableWhenDisabled,
   onClick,
   ...props
 }: React.ComponentProps<typeof Button> & {
   value: string;
   copyLabel: string;
   copiedLabel: string;
+  disabledLabel?: string;
   onCopyText?: (value: string) => Promise<boolean>;
 }) {
   const [copied, setCopied] = React.useState(false);
@@ -104,31 +109,48 @@ function CodeBlockCopyButton({
     return () => clearTimeout(timeout);
   }, [copied]);
 
+  const label = disabled && disabledLabel !== undefined ? disabledLabel : copied ? copiedLabel : copyLabel;
+  const button = (
+    <Button
+      data-slot="code-block-copy-button"
+      data-copied={copied || undefined}
+      variant={variant}
+      size={size}
+      aria-label={label}
+      {...(disabled === undefined ? {} : { disabled })}
+      {...(focusableWhenDisabled === undefined ? {} : { focusableWhenDisabled })}
+      className={cn(
+        "rounded-full text-muted-foreground hover:bg-foreground/5 hover:text-foreground group-data-[size=sm]/code-block:size-6 dark:hover:bg-foreground/10",
+        className,
+      )}
+      onClick={(event) => {
+        onClick?.(event);
+        const run = onCopyText
+          ? onCopyText(value)
+          : navigator.clipboard
+              .writeText(value)
+              .then(() => true)
+              .catch(() => false);
+        void run.then((ok) => {
+          if (ok) setCopied(true);
+        });
+      }}
+      {...props}
+    >
+      {copied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
+    </Button>
+  );
+
   return (
     <>
-      <Button
-        data-slot="code-block-copy-button"
-        data-copied={copied || undefined}
-        variant={variant}
-        size={size}
-        aria-label={copied ? copiedLabel : copyLabel}
-        className={cn("hover:bg-foreground/5 dark:hover:bg-foreground/10", className)}
-        onClick={(event) => {
-          onClick?.(event);
-          const run = onCopyText
-            ? onCopyText(value)
-            : navigator.clipboard
-                .writeText(value)
-                .then(() => true)
-                .catch(() => false);
-          void run.then((ok) => {
-            if (ok) setCopied(true);
-          });
-        }}
-        {...props}
-      >
-        {copied ? <CheckIcon /> : <CopyIcon />}
-      </Button>
+      <Tooltip>
+        {disabled ? (
+          <TooltipTrigger render={<span className="inline-flex" />}>{button}</TooltipTrigger>
+        ) : (
+          <TooltipTrigger render={button} />
+        )}
+        <TooltipContent>{label}</TooltipContent>
+      </Tooltip>
       <span aria-live="polite" className="sr-only">
         {copied ? copiedLabel : ""}
       </span>

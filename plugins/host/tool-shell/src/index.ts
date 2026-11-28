@@ -17,12 +17,12 @@ export { createShellJobManager, type ShellJobManager, type ShellRunOutcome, type
 export type { BackgroundJobInfo, BackgroundJobStatus, ResolvedShellKind, ShellPreference } from "./protocol.ts";
 export { ShellErrorCode, ShellLimits } from "./protocol.ts";
 export {
-  buildPowerShellEncodedArgs,
+  buildPowerShellFileInvocation,
   describeActiveShell,
   resolveShellInvocation,
   type ShellInvocation,
 } from "./shell-detect.ts";
-export { createShellTools } from "./tools.ts";
+export { buildShellToolDescription, createShellTools } from "./tools.ts";
 
 export const name = "tool-shell";
 export const inject = ["tools"];

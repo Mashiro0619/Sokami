@@ -88,6 +88,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     if (panes.primary.target?.kind === "session") ids.push(panes.primary.target.sessionId);
     const sec = panes.secondary?.target;
     if (sec?.kind === "session" && !ids.includes(sec.sessionId)) ids.push(sec.sessionId);
+    const aside = panes.aside?.target;
+    if (aside?.kind === "session" && !ids.includes(aside.sessionId)) ids.push(aside.sessionId);
     return ids;
   };
 

@@ -7,7 +7,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { Context, Service } from "@deepseek-ai/cordis";
-import { type CredentialId, type ModelId, newId, readLogArgs, SokamiError } from "@sokami/contracts";
+import {
+  type CredentialId,
+  type ModelId,
+  type ModelProviderId,
+  newId,
+  readLogArgs,
+  SokamiError,
+} from "@sokami/contracts";
 import * as storage from "@sokami/host-storage";
 import type { AdapterCall, AdapterEndpoint, ModelAdapter } from "./adapter.ts";
 import * as models from "./index.ts";
@@ -819,7 +826,11 @@ test("stream hands the adapter the endpoint, the model and the request, and forw
     events.map((event) => event.type),
     ["start", "text.delta", "block.end", "end"],
   );
-  assert.deepEqual(endOf(events), COMPLETED);
+  const { timing, ...restOutput } = endOf(events);
+  assert.deepEqual(restOutput, COMPLETED);
+  assert.ok(
+    timing !== undefined && timing.durationMs >= 0 && timing.ttftMs !== undefined && timing.decodeMs !== undefined,
+  );
   assert.deepEqual(adapter.calls, [
     {
       endpoint: {
@@ -916,7 +927,8 @@ test("an adapter that throws or stops without an end gets one, with the key repl
   );
   const signal = new AbortController().signal;
 
-  const thrown = endOf(await collect(h.models.stream(request(model.id), signal)));
+  const { timing: thrownTiming, ...thrown } = endOf(await collect(h.models.stream(request(model.id), signal)));
+  assert.ok(thrownTiming !== undefined && thrownTiming.durationMs >= 0);
   assert.deepEqual(thrown, {
     blocks: [{ type: "text", text: "partial" }],
     outcome: "failed",
@@ -990,12 +1002,19 @@ test("an aborted stream ends as interrupted with what was received", async (t) =
     }
     return endOf(events);
   };
-  // The adapter's own end is forwarded as it is.
-  assert.deepEqual(await run(), { blocks: [{ type: "text", text: "from adapter" }], outcome: "interrupted" });
+  const withoutTiming = (output: AssistantOutput): Omit<AssistantOutput, "timing"> => {
+    const { timing: _timing, ...rest } = output;
+    return rest;
+  };
+  // The adapter's own end is forwarded as it is (plus monotonic timing).
+  assert.deepEqual(withoutTiming(await run()), {
+    blocks: [{ type: "text", text: "from adapter" }],
+    outcome: "interrupted",
+  });
   assert.equal(signals.at(-1)?.aborted, true);
   // An adapter that throws on abort: the plugin gives the end, with the blocks it saw.
   polite = false;
-  assert.deepEqual(await run(), {
+  assert.deepEqual(withoutTiming(await run()), {
     blocks: [
       { type: "thinking", text: "hm", durationMs: 3 },
       { type: "text", text: "so" },
@@ -1047,8 +1066,12 @@ test("a silent stream times out, and an adapter that ignores the abort is left b
   assert.equal(adapterSignal?.aborted, false);
   t.mock.timers.tick(1);
   await settle();
+  const withoutTiming = (output: AssistantOutput): Omit<AssistantOutput, "timing"> => {
+    const { timing: _timing, ...rest } = output;
+    return rest;
+  };
   // The adapter answered the abort with `interrupted`; who stopped it makes it a timeout.
-  assert.deepEqual(endOf(await pending), {
+  assert.deepEqual(withoutTiming(endOf(await pending)), {
     blocks: [{ type: "text", text: "slow" }],
     outcome: "failed",
     error: { code: "model.timeout", message: "Provider did not respond in time" },
@@ -1068,7 +1091,7 @@ test("a silent stream times out, and an adapter that ignores the abort is left b
   await settle();
   assert.equal(done, false);
   t.mock.timers.tick(1);
-  assert.deepEqual(endOf(await pending), {
+  assert.deepEqual(withoutTiming(endOf(await pending)), {
     blocks: [{ type: "text", text: "slow" }],
     outcome: "failed",
     error: { code: "model.timeout", message: "Provider did not respond in time" },
@@ -1081,7 +1104,10 @@ test("a silent stream times out, and an adapter that ignores the abort is left b
   controller.abort();
   await settle();
   t.mock.timers.tick(200);
-  assert.deepEqual(endOf(await pending), { blocks: [{ type: "text", text: "slow" }], outcome: "interrupted" });
+  assert.deepEqual(withoutTiming(endOf(await pending)), {
+    blocks: [{ type: "text", text: "slow" }],
+    outcome: "interrupted",
+  });
 });
 
 test("check tests provider connectivity via list; checkModel sends a minimal request to the selected model", async (t) => {
@@ -1955,4 +1981,77 @@ test("transient platform.unavailable during credential probe does not mark provi
   h.credentials.fail.get = new SokamiError("credential.unreadable", "cipher corrupted");
   const after = (await h.call("modelProvider/list", {})) as { providers: ModelProvider[] };
   assert.equal(after.providers.find((entry) => entry.id === p.id)?.apiKey.unreadable, true);
+});
+
+test("stream attaches monotonic ModelTiming (durationMs, ttftMs, decodeMs) and isolates retry backoff", async (t) => {
+  const { createRequests } = await import("./requests.ts");
+  const { createAdapterRegistry } = await import("./adapter.ts");
+  const h = await mount(t);
+  const { provider, model } = await providerWithModel(h);
+  const registry = createAdapterRegistry();
+
+  let fakeNow = 1000;
+  let attempts = 0;
+  registry.register(
+    fakeAdapter({
+      async *stream() {
+        attempts += 1;
+        yield { type: "start" };
+        if (attempts === 1) {
+          fakeNow += 300;
+          yield {
+            type: "end",
+            output: {
+              blocks: [],
+              outcome: "failed",
+              error: { code: "model.rate_limited", message: "Provider rate limit reached" },
+            },
+          };
+          return;
+        }
+        // Final attempt: 450ms TTFT, then 1200ms decode.
+        fakeNow += 450;
+        yield { type: "text.delta", index: 0, text: "hello" };
+        fakeNow += 1200;
+        yield { type: "block.end", index: 0, block: { type: "text", text: "hello" } };
+        yield {
+          type: "end",
+          output: {
+            blocks: [{ type: "text", text: "hello" }],
+            outcome: "completed",
+            usage: { inputTokens: 100, outputTokens: 240, cacheReadTokens: 0, cacheWriteTokens: 0 },
+          },
+        };
+      },
+    }),
+  );
+
+  const unloaded = new AbortController();
+  const requests = createRequests({
+    store: {
+      getModel: (id: ModelId) => (id === model.id ? model : undefined),
+      getProviderRecord: (id: ModelProviderId) => (id === provider.id ? { provider, credentialId: null } : undefined),
+      markCredentialReadable: () => {},
+      markCredentialUnreadable: () => {},
+    } as never,
+    adapters: registry,
+    credentials: { get: () => Promise.resolve(KEY) },
+    timeouts: { streamIdleTimeoutMs: 10_000, abortGraceMs: 1_000, checkTimeoutMs: 5_000, listTimeoutMs: 5_000 },
+    clock: () => fakeNow,
+    now: () => fakeNow,
+    retryPolicy: () => ({ maxAttempts: 2, strategy: "fixed", baseDelayMs: 5000 }),
+    sleep: async (ms) => {
+      fakeNow += ms;
+      return true;
+    },
+    unloaded: unloaded.signal,
+    error: () => {},
+  });
+
+  const events = await collect(requests.stream(request(model.id), new AbortController().signal));
+  const out = endOf(events);
+  assert.equal(attempts, 2);
+  assert.equal(out.outcome, "completed");
+  // Backoff (5000ms) and first failed attempt (300ms) must NOT pollute final attempt timing!
+  assert.deepEqual(out.timing, { durationMs: 1650, ttftMs: 450, decodeMs: 1200 });
 });

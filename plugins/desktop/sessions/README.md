@@ -3,7 +3,7 @@
 会话在界面一侧的模型和侧栏里的会话：提供客户端模型 `ctx.sessions`（会话列表、当前位置、订阅、把通知折叠成界面状态），并渲染侧栏的“新会话”入口、各项目下的会话列表和不属于任何项目的“会话”分组。主区的对话记录属于 [conversation](../conversation/README.md)，输入区属于 [composer](../composer/README.md)，它们从 `ctx.sessions` 读状态。
 
 - 依赖的服务：`host`（[connection](../connection/README.md)）、`slots`、`i18n`、`commands`、`settings`、`shell`（[shell](../shell/README.md)：`showView` 与 `sidebarVisible`）、`projects`（[项目的客户端模型](../projects/README.md)）。
-- 消费的 Host 协议：[`@sokami/host-sessions`](../../host/sessions/README.md) 的 `session/list`、`session/rename`、`session/delete`、`session/fork`、`session/subscribe`、`session/unsubscribe`，以及全部通知：`session/updated`、`session/removed`、`session/compactionUpdated`、`session/markersUpdated`、`turn/started`、`turn/completed`、`item/started`、`item/delta`、`item/completed`。只 `import type` 它的 `./protocol`。
+- 消费的 Host 协议：[`@sokami/host-sessions`](../../host/sessions/README.md) 的 `session/list`、`session/rename`、`session/delete`、`session/fork`、`session/subscribe`、`session/unsubscribe`，以及全部通知：`session/updated`、`session/removed`、`session/compactionUpdated`、`session/markersUpdated`、`session/statsUpdated`、`turn/started`、`turn/completed`、`item/started`、`item/delta`、`item/completed`。只 `import type` 它的 `./protocol`。
 - 会话、轮次、条目的模型，轮次的状态，订阅与通知的时序见[会话](../../../docs/subsystems/sessions.md)；状态用词见[术语表](../../../docs/glossary.md)。
 
 `session/create`、`turn/start`、`turn/interrupt`、`draft/get`、`draft/set` 由 [composer](../composer/README.md) 调用，`turn/retry` 由 [conversation](../conversation/README.md) 调用，`session/setModel` 由 [models](../models/README.md) 调用。它们对会话的影响都以通知的形式回到 `ctx.sessions`，所以这些插件不需要互相知道对方。`session/rename`、`session/delete` 与 `session/fork` 只由本插件调用，别的插件经 `ctx.sessions.rename()`、命令 `sessions.delete` 和 `ctx.sessions.fork()` 使用。
@@ -163,6 +163,12 @@ AlertDialog 确认，默认焦点在“取消”。
 |---|---|---|---|---|---|
 | `sessions.new` | 新会话 | `{ projectId?: ProjectId \| null }` | `Ctrl+N` | 始终 | 换到“新会话”位置并聚焦输入区。在设置视图里执行时先调用 `ctx.shell.showView("workbench")` |
 | `sessions.open` | 打开会话 | `{ sessionId }` | 无 | 会话在列表里 | 把它设为当前位置。在设置视图里执行时先调用 `ctx.shell.showView("workbench")` |
+| `sessions.openInSplit` | 在分屏中打开会话 | `{ sessionId }` | 无 | 会话在列表里 | 在右侧分屏窗格打开并聚焦该会话 |
+| `sessions.closeSplit` | 关闭分屏 | 无 | 无 | 存在右侧分屏 | 关闭右侧分屏窗格并回到主窗格 |
+| `sessions.toggleOverview` | 切换多会话总览 | 无 | `Ctrl+Shift+O` | 始终 | 在工作台对话视图与多会话总览视图间切换（从设置页调用时直接进入总览） |
+| `sessions.editTags` | 编辑会话标签 | `{ sessionId }` | 无 | 已连接 Host 且会话存在 | 打开会话标签编辑弹窗 |
+| `sessions.exportMarkdown` | 导出会话为 Markdown | `{ sessionId }` | 无 | 已连接 Host 且会话存在 | 导出会话为 Markdown 文件或复制到剪贴板 |
+| `sessions.toggleArchive` | 归档或恢复会话 | `{ sessionId, archived }` | 无 | 已连接 Host 且会话存在 | 归档（含撤销提示；若位于总览页且归档后台主窗格会话，保持留在总览页）或恢复会话 |
 | `sessions.rename` | 重命名会话 | `{ sessionId? }` | `F2` | 已连接 Host，且侧栏可见；不带参数时还要求键盘焦点在会话行上 | 进入就地重命名 |
 | `sessions.delete` | 删除会话 | `{ sessionId? }` | `Delete` | 已连接 Host；不带参数时还要求键盘焦点在会话行上 | 打开删除确认 |
 
@@ -200,6 +206,8 @@ interface SessionsClient {
   readonly current: Target | null;                             // 启动恢复完成前是 null
   open(sessionId: SessionId): void;
   openNew(projectId: ProjectId | null): void;
+  markRead(sessionId: SessionId): void;                        // 清除单条会话的未读标记
+  markAllRead(): void;                                         // 清除全部会话的未读标记
 
   // 当前会话的内容（current 是会话时）
   readonly view: SessionView | null;
@@ -230,6 +238,7 @@ interface SessionView {
     cut: "after" | "before";
     inheritedTurns: number;
   } | null;                           // 不是分叉出来的会话，或内容还没到
+  stats: SessionStats | null;         // 全会话性能与用量聚合快照（无活动或未加载时为 null）
 }
 
 interface TurnView {                  // 协议里的 Turn，加上界面算出来的两项
@@ -265,7 +274,7 @@ interface TurnView {                  // 协议里的 Turn，加上界面算出�
 ### 当前位置
 
 - `current` 是界面上“打开的是什么”的唯一来源：侧栏的选中行、主区显示哪个视图、输入区作用于哪里都读它。
-- `open(sessionId)`：设为当前位置，清除它的未读标记，开始订阅；它已经是当前位置时什么也不做。`openNew(projectId)`：换到“新会话”位置，取消当前的订阅。两者都是同步的：返回时 `current` 已经是新值，`currentSource` 在当前微任务结束时通知一次。
+- `open(sessionId)`：设为当前位置，清除它的未读标记，开始订阅；它已经是当前位置时什么也不做。若目标会话是子代理（`kind === "subagent"` 且父会话存在），默认以双栏分屏打开（左侧主窗格展示父会话、右侧分屏窗格展示并聚焦该子代理）；在父子双栏中切到另一条根会话时自动关闭子代理分屏并在主窗格打开目标会话。`openNew(projectId)`：换到“新会话”位置，取消当前的订阅。两者都是同步的：返回时 `current` 已经是新值，`currentSource` 在当前微任务结束时通知一次。
 - 当前会话收到 `session/removed`：换到“新会话”位置，项目沿用那个会话摘要里的 `projectId`。
 - 当前位置是“新会话”且它的项目被移除：`projectId` 改成 `null`。判断依据是 `ctx.projects` 已加载完（`status` 为 `"ready"`）而 `ctx.projects.get(projectId)` 没有结果；项目列表还在加载时不判断。
 
@@ -314,6 +323,7 @@ interface TurnView {                  // 协议里的 Turn，加上界面算出�
 | `item/delta` | — | 按 `delta.type` 折叠进 `itemId` 指的条目：`text.delta`、`thinking.delta` 把 `text` 追加到第 `index` 个块的末尾，块还不存在时新建一个正文块或思考块；`block.end` 用 `block` 整个替换第 `index` 个块。条目不在表里时丢弃 |
 | `item/completed` | — | 用通知里的完整条目替换表里的那一条 |
 | `turn/completed` | — | 用通知里的轮次更新 `status`、`interruptReason`、`completedAt` |
+| `session/statsUpdated` | — | 更新该会话 `view.stats`（含缓存视图） |
 
 - `turn/started`、`item/started`、`item/completed`、`turn/completed` 带 `seq`：应用之后把 `view.seq` 设为它。不按 `seq` 去重，也不检查它是否连续：一条连接之内订阅的响应与之后的通知恰好衔接，同一条事件引出的几条通知 `seq` 相同（[位置与缺口](../../../docs/subsystems/protocol.md#位置与缺口)）。`item/delta` 不带 `seq`，丢了也不影响最终状态：`item/completed` 带完整内容。
 - 不同内容块的增量可能交错到达，按 `index` 归并，不假设顺序。`block.end` 之后这个块不再有增量。
@@ -397,7 +407,7 @@ interface TurnView {                  // 协议里的 Turn，加上界面算出�
 
 - 每次打开会话都取完整的内容，不用 `session/subscribe` 的 `afterSeq` 做增量。会话很长时切换会变慢，与[长会话](../conversation/README.md)一起处理。
 - 不检测通知的缺失：同一条连接上的消息有序且不丢，连接断开后一律重新订阅。
-- 侧栏没有搜索、置顶、归档、手动排序；会话不能在项目之间移动。侧栏不显示分叉关系：分叉出来的会话是普通的一行，标题与来源相同。
+- 侧栏只展示活跃根会话（支持置顶与标签筛选），不展示归档分组和子智能体子会话；归档会话统一在「设置 → 归档会话」（`settings.page`，`key: "archived"`，`order: 36`）中按归档时间倒序检索、打开查看、恢复到侧栏或永久删除，子智能体通过父会话对话流、总览卡片和右侧工作台「子智能体」标签页查看。侧栏不支持手动排序、会话不能在项目之间移动；分叉出来的会话是普通的一行。
 - “有新回复”标记不持久化，也不同步到 Host。
 - 只有一个窗口。多个窗口同时打开同一个会话时的当前位置与未读，留到支持多窗口时设计。
 

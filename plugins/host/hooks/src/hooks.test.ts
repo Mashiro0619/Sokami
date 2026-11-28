@@ -4,9 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
-import { Context } from "@deepseek-ai/cordis";
-import { newId, type ProjectId } from "@sokami/contracts";
+import { Context, Service } from "@deepseek-ai/cordis";
+import { newId, type ProjectId, type SessionId } from "@sokami/contracts";
 import type { StorageService } from "@sokami/host-storage";
+import * as hooksPlugin from "./index.ts";
 import { initial } from "./migrations/0001-initial.ts";
 import { HookSettingsKey } from "./protocol.ts";
 import { HooksService } from "./service.ts";
@@ -247,6 +248,105 @@ process.exit(0);
       service.dispose();
       close();
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("handles permissions/approvalRequested through Cordis strict inject without throwing when sessions is absent or present", async () => {
+    const db = new DatabaseSync(":memory:");
+    const ctx = new Context();
+
+    class FakeStorage extends Service {
+      constructor(c: Context) {
+        super(c, "storage");
+      }
+      migrate(_ns: string, migrations: readonly { sql: string }[]) {
+        for (const m of migrations) db.exec(m.sql);
+      }
+      prepare(sql: string) {
+        return db.prepare(sql);
+      }
+      exec(sql: string) {
+        db.exec(sql);
+      }
+    }
+    class FakeRpc extends Service {
+      constructor(c: Context) {
+        super(c, "rpc");
+      }
+      method() {}
+      notify() {}
+    }
+    const settingsValues = new Map<string, unknown>();
+    class FakeSettings extends Service {
+      constructor(c: Context) {
+        super(c, "settings");
+      }
+      declare(key: string, def: { default: unknown }) {
+        if (!settingsValues.has(key)) settingsValues.set(key, def.default);
+      }
+      get(key: string) {
+        return settingsValues.get(key);
+      }
+      set(key: string, value: unknown) {
+        settingsValues.set(key, value);
+      }
+    }
+    class FakePermissions extends Service {
+      constructor(c: Context) {
+        super(c, "permissions");
+      }
+    }
+    const resolvedLookups: SessionId[] = [];
+    class FakeSessions extends Service {
+      constructor(c: Context) {
+        super(c, "sessions");
+      }
+      addBeforeUserMessageHook() {}
+      addStopGate() {}
+      getSummary(id: SessionId) {
+        resolvedLookups.push(id);
+        return { projectId: null };
+      }
+      resolveCwd() {
+        return undefined;
+      }
+    }
+
+    new FakeStorage(ctx);
+    new FakeRpc(ctx);
+    new FakeSettings(ctx);
+    new FakePermissions(ctx);
+
+    try {
+      await ctx.plugin(hooksPlugin, {});
+      const approval = {
+        id: newId("apr"),
+        sessionId: newId("ses"),
+        turnId: newId("trn"),
+        toolName: "shell",
+        summary: "git log --oneline -3",
+        riskLevel: "medium" as const,
+        reason: "non-readonly shell command",
+        canAlwaysAllow: true,
+        createdAt: Date.now(),
+      };
+
+      // 1. Without `sessions` mounted: MUST NOT throw Cordis `cannot get property "sessions" without inject`!
+      assert.doesNotThrow(() => {
+        ctx.emit("permissions/approvalRequested", approval);
+      });
+      assert.equal(resolvedLookups.length, 0);
+
+      // 2. Once `sessions` is mounted: resolves summary cleanly via captured closure without touching undeclared `inner.sessions`.
+      new FakeSessions(ctx);
+      await new Promise((r) => setTimeout(r, 10));
+      assert.doesNotThrow(() => {
+        ctx.emit("permissions/approvalRequested", approval);
+      });
+      assert.deepEqual(resolvedLookups, [approval.sessionId]);
+    } finally {
+      await ctx.fiber.dispose();
+      db.close();
     }
   });
 });

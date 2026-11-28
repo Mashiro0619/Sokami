@@ -1,27 +1,17 @@
 // Pure data shapes and aggregation helpers for the floating session Overview Card.
 
 import type { ProjectId, SessionId, TurnId } from "@sokami/contracts";
-import type { ChangedFile, TurnChanges } from "@sokami/host-changes/protocol";
+import type { TurnChanges } from "@sokami/host-changes/protocol";
 import type { ProjectDiagnosticsSnapshot } from "@sokami/host-diagnostics/protocol";
 import type { GitStatusResult } from "@sokami/host-git/protocol";
 import type { McpServerState } from "@sokami/host-mcp/protocol";
+import type { SessionSummary } from "@sokami/host-sessions/protocol";
 import type { SkillSummary } from "@sokami/host-skills/protocol";
 import type { SubagentInfo } from "@sokami/host-subagents/protocol";
 
-export interface OverviewChangedFile {
+export interface LatestChangeTarget {
   readonly sessionId: SessionId;
   readonly turnId: TurnId;
-  readonly path: string;
-  readonly display: string;
-  readonly status: ChangedFile["status"];
-  readonly additions: number | null;
-  readonly deletions: number | null;
-}
-
-export interface OverviewChangesSummary {
-  readonly additions: number;
-  readonly deletions: number;
-  readonly files: readonly OverviewChangedFile[];
 }
 
 export interface OverviewGitSummary {
@@ -50,7 +40,6 @@ export interface OverviewSnapshot {
   readonly loading: boolean;
   readonly sessionId: SessionId | null;
   readonly projectId: ProjectId | null;
-  readonly changes: OverviewChangesSummary;
   readonly git: OverviewGitSummary | null;
   readonly diagnostics: OverviewDiagnosticsSummary | null;
   readonly subagents: readonly SubagentInfo[];
@@ -58,17 +47,10 @@ export interface OverviewSnapshot {
   readonly mcp: OverviewMcpSummary | null;
 }
 
-export const EMPTY_CHANGES: OverviewChangesSummary = {
-  additions: 0,
-  deletions: 0,
-  files: [],
-};
-
 export const EMPTY_OVERVIEW: OverviewSnapshot = {
   loading: false,
   sessionId: null,
   projectId: null,
-  changes: EMPTY_CHANGES,
   git: null,
   diagnostics: null,
   subagents: [],
@@ -76,37 +58,79 @@ export const EMPTY_OVERVIEW: OverviewSnapshot = {
   mcp: null,
 };
 
-/**
- * Aggregates active (`state === "applied"`) file changes across a session's turns.
- * Reverted entries in a later turn are skipped so earlier still-applied turns remain visible;
- * later applied turns override earlier entries for the same canonical path, returned newest-first.
- */
-export function aggregateSessionChanges(turns: readonly TurnChanges[]): OverviewChangesSummary {
-  const byPath = new Map<string, OverviewChangedFile>();
-  for (const turn of turns) {
-    for (const file of turn.files) {
-      if (file.state === "reverted") continue;
-      // Re-insert so the most recently touched file moves to the end (reversed below for newest-first).
-      byPath.delete(file.path);
-      byPath.set(file.path, {
-        sessionId: turn.sessionId,
-        turnId: turn.turnId,
-        path: file.path,
-        display: file.display,
-        status: file.status,
-        additions: file.additions,
-        deletions: file.deletions,
-      });
+/** Walks `parentSessionId` links (cycle-safe) to resolve the root main session for any session or subagent. */
+export function resolveRootSessionId(
+  sessionId: SessionId | null,
+  sessions: readonly Pick<SessionSummary, "id" | "parentSessionId">[],
+): SessionId | null {
+  if (sessionId === null) return null;
+  const byId = new Map<SessionId, Pick<SessionSummary, "id" | "parentSessionId">>();
+  for (const s of sessions) byId.set(s.id, s);
+
+  let current: SessionId = sessionId;
+  const visited = new Set<SessionId>([current]);
+  while (true) {
+    const parentId = byId.get(current)?.parentSessionId;
+    if (parentId === undefined || visited.has(parentId) || !byId.has(parentId)) {
+      return current;
+    }
+    visited.add(parentId);
+    current = parentId;
+  }
+}
+
+/** Collects all descendant subagent session IDs belonging to `rootSessionId` (breadth-first, cycle-safe). */
+export function collectDescendantSessionIds(
+  rootSessionId: SessionId,
+  sessions: readonly Pick<SessionSummary, "id" | "parentSessionId">[],
+): SessionId[] {
+  const childrenByParent = new Map<SessionId, SessionId[]>();
+  for (const s of sessions) {
+    if (s.parentSessionId === undefined) continue;
+    const list = childrenByParent.get(s.parentSessionId);
+    if (list !== undefined) list.push(s.id);
+    else childrenByParent.set(s.parentSessionId, [s.id]);
+  }
+  const visited = new Set<SessionId>([rootSessionId]);
+  const descendants: SessionId[] = [];
+  const queue: SessionId[] = [rootSessionId];
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    if (cur === undefined) break;
+    for (const childId of childrenByParent.get(cur) ?? []) {
+      if (visited.has(childId)) continue;
+      visited.add(childId);
+      descendants.push(childId);
+      queue.push(childId);
     }
   }
-  const files = Array.from(byPath.values()).reverse();
-  let additions = 0;
-  let deletions = 0;
-  for (const file of files) {
-    additions += file.additions ?? 0;
-    deletions += file.deletions ?? 0;
+  return descendants;
+}
+
+/**
+ * Finds the most recent turn with recorded file changes across a root session and its subagents.
+ * Prefers the newest turn that still has at least one `state === "applied"` file, falling back to the
+ * newest turn with any recorded file when every turn has been reverted.
+ */
+export function findLatestFamilyChangeTarget(
+  entries: readonly { readonly turns: readonly TurnChanges[] }[],
+): LatestChangeTarget | null {
+  const turnsWithFiles: Array<{ readonly turn: TurnChanges; readonly seq: number }> = [];
+  let seq = 0;
+  for (const entry of entries) {
+    for (const turn of entry.turns) {
+      if (turn.files.length === 0) continue;
+      turnsWithFiles.push({ turn, seq: seq++ });
+    }
   }
-  return { additions, deletions, files };
+  if (turnsWithFiles.length === 0) return null;
+  turnsWithFiles.sort((a, b) => {
+    const cmp = b.turn.turnId.localeCompare(a.turn.turnId);
+    return cmp !== 0 ? cmp : b.seq - a.seq;
+  });
+  const latestApplied = turnsWithFiles.find(({ turn }) => turn.files.some((file) => file.state === "applied"));
+  const chosen = (latestApplied ?? turnsWithFiles[0])?.turn;
+  return chosen === undefined ? null : { sessionId: chosen.sessionId, turnId: chosen.turnId };
 }
 
 /** Summarizes a `git/status` payload into branch name and unique dirty file count. */

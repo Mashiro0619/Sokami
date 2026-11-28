@@ -14,7 +14,7 @@ import type {} from "@sokami/host-sessions/protocol";
 import type { SubagentInfo } from "@sokami/host-subagents/protocol";
 import { createStore } from "@sokami/store";
 import { z } from "zod";
-import { SubagentBar } from "./components/subagent-bar.tsx";
+import { SubagentApprovalNotice, SubagentHeader } from "./components/subagent-bar.tsx";
 import { WorktreeNewButton } from "./components/worktree-new-button.tsx";
 import { zhCN } from "./locales/zh-CN.ts";
 
@@ -65,14 +65,40 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   ctx.slots.register(
     {
       name: "composer.notice",
-      id: "subagent-bar",
+      id: "subagent-approval",
       order: 5,
       inject: () => ({
+        subagentsSource: subagentsStore,
+        onOpenSession: (sessionId: SessionId) => {
+          sessions.open(sessionId);
+        },
+      }),
+    },
+    SubagentApprovalNotice,
+  );
+
+  ctx.slots.register(
+    {
+      name: "composer.header",
+      id: "subagent-header",
+      order: 20,
+      inject: () => ({
         sessionsSource: sessions.listSource,
+        panesSource: sessions.panesSource,
         subagentsSource: subagentsStore,
         connectedSource: connectedStore,
         onOpenSession: (sessionId: SessionId) => {
           sessions.open(sessionId);
+        },
+        onBackToParent: (parentSessionId: SessionId, childSessionId: SessionId) => {
+          const panes = sessions.panesSource.getSnapshot();
+          const primaryId = panes.primary.target?.kind === "session" ? panes.primary.target.sessionId : null;
+          const secondaryId = panes.secondary?.target?.kind === "session" ? panes.secondary.target.sessionId : null;
+          if (primaryId === parentSessionId && secondaryId === childSessionId) {
+            sessions.closeSplit();
+            return;
+          }
+          sessions.open(parentSessionId);
         },
         onStopAll: async (parentSessionId: SessionId) => {
           const res = await host.request("subagents/stopAll", { parentSessionId });
@@ -103,7 +129,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         },
       }),
     },
-    SubagentBar,
+    SubagentHeader,
   );
 
   ctx.slots.register(

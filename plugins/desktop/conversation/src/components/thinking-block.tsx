@@ -3,6 +3,7 @@
 
 import type { Translate } from "@sokami/desktop-i18n";
 import type { AssistantBlock } from "@sokami/host-models/protocol";
+import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import {
   TraceCollapsible,
   TraceCollapsibleContent,
@@ -12,7 +13,7 @@ import {
   TraceTitle,
 } from "@sokami/ui-desktop/components/trace";
 import { cn } from "@sokami/ui-desktop/lib/utils";
-import { Brain, LoaderCircle } from "lucide-react";
+import { Brain } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { resolveThinkingDisplay, type ThinkingDisplayMode } from "../settings.ts";
 import { thinkingLabel } from "../turn-view.ts";
@@ -80,7 +81,7 @@ export function ThinkingBlock(props: ThinkingBlockProps) {
           : t("conversation.thinking.took", { duration: props.formatDuration(label.durationMs) });
 
   const running = inProgress && connected;
-  const icon = running ? <LoaderCircle className="animate-spin" /> : showIcons ? <Brain /> : null;
+  const icon = running ? <Spinner /> : showIcons ? <Brain /> : null;
   const line = (
     <TraceLine status={running ? "running" : undefined}>
       {icon !== null ? <TraceIcon>{icon}</TraceIcon> : null}

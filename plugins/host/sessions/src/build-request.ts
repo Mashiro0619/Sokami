@@ -10,6 +10,7 @@ import type {
   ModelToolDefinition,
 } from "@sokami/host-models/protocol";
 import type { SessionEvent, StepSnapshot } from "./events.ts";
+import { projectActiveEvents } from "./fold-events.ts";
 import type { UserAttachment } from "./protocol.ts";
 import { renderSystemPrompt } from "./system-prompt.ts";
 
@@ -133,12 +134,13 @@ export function historyMessages(
   retryOf?: TurnId,
   hydration?: HistoryHydration,
 ): ModelMessage[] {
+  const activeEvents = projectActiveEvents(events);
   const superseded = new Set<TurnId>();
   if (retryOf !== undefined) superseded.add(retryOf);
   const sources = new Map<StepId, Extract<ModelMessage, { role: "assistant" }>["source"]>();
   let lastCompaction: Extract<SessionEvent, { type: "compaction.completed" }> | undefined;
 
-  for (const event of events) {
+  for (const event of activeEvents) {
     if (event.type === "turn.started" && event.body.retryOf !== undefined) superseded.add(event.body.retryOf);
     if (event.type === "step.started") {
       sources.set(event.body.stepId, { providerId: event.body.provider.id, modelId: event.body.model.modelId });
@@ -188,7 +190,7 @@ export function historyMessages(
     deferred.length = 0;
   };
 
-  for (const event of events) {
+  for (const event of activeEvents) {
     if (event.seq < minSeq) continue;
 
     if (event.type === "plan.adopted") {
@@ -285,10 +287,11 @@ export function historyMessages(
   return messages;
 }
 
-/** Returns the most recently recorded tool declarations in `events`, if any. */
+/** Returns the most recently recorded tool declarations in the active timeline of `events`, if any. */
 export function lastDeclaredTools(events: readonly SessionEvent[]): readonly ModelToolDefinition[] | undefined {
-  for (let i = events.length - 1; i >= 0; i--) {
-    const event = events[i];
+  const activeEvents = projectActiveEvents(events);
+  for (let i = activeEvents.length - 1; i >= 0; i--) {
+    const event = activeEvents[i];
     if (event?.type === "tools.declared") return event.body.tools;
   }
   return undefined;

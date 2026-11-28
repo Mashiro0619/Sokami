@@ -43,7 +43,7 @@ export function RemoveDialogView({ dialog, title, body, confirmLabel, connected,
       {/* Where the focus goes afterwards is the page's: the dialog is gone the moment it closes. */}
       <AlertDialogContent initialFocus={cancel} finalFocus={false}>
         <AlertDialogHeader>
-          <AlertDialogTitle className="font-normal">{title}</AlertDialogTitle>
+          <AlertDialogTitle>{title}</AlertDialogTitle>
           <AlertDialogDescription>{body}</AlertDialogDescription>
         </AlertDialogHeader>
         {dialog.error === null ? null : <NoticeText notice={dialog.error} t={t} />}

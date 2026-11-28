@@ -112,10 +112,31 @@ test("read, list, glob, grep, write and edit work end-to-end through ctx.tools",
     );
     assert.equal(staleEdit.isError, true);
 
-    // P1-6: glob, grep and list skip protected secret files (`.env`, `*.pem`) while keeping `.env.example`!
+    // P1-6 & dotfiles: glob, grep and list expose benign dotfiles (`.gitignore`, `.github/**`, `.env.example`)
+    // while strictly skipping `.git/**` and protected secret files (`.env`, `*.pem`)!
+    mkdirSync(join(dir, ".github"), { recursive: true });
+    mkdirSync(join(dir, ".git"), { recursive: true });
+    writeFileSync(join(dir, ".gitignore"), "node_modules/\ndist/\n", "utf8");
+    writeFileSync(join(dir, ".github", "ci.yml"), "name: CI_WORKFLOW_TOKEN\n", "utf8");
+    writeFileSync(join(dir, ".git", "config"), "GIT_INTERNAL_SECRET\n", "utf8");
     writeFileSync(join(dir, ".env"), "SUPER_SECRET_TOKEN=leaked_value\n", "utf8");
     writeFileSync(join(dir, ".env.example"), "SUPER_SECRET_TOKEN=placeholder\n", "utf8");
     writeFileSync(join(dir, "private.pem"), "SUPER_SECRET_TOKEN=key_value\n", "utf8");
+
+    const globAll = await ctx.tools.execute("glob", { pattern: "**/*" }, execCtx);
+    assert.equal(globAll.isError, false);
+    const globLines = (globAll.content[0]?.type === "text" ? globAll.content[0].text : "").split("\n");
+    assert.equal(globLines.includes(".gitignore"), true, "glob **/* should include .gitignore");
+    assert.equal(globLines.includes(".github/ci.yml"), true, "glob **/* should include .github/ci.yml");
+    assert.equal(globLines.includes(".env.example"), true, "glob **/* should include safe .env.example");
+    assert.equal(globLines.includes(".env"), false, "glob **/* must never expose .env");
+    assert.equal(globLines.includes("private.pem"), false, "glob **/* must never expose private.pem");
+    assert.equal(
+      globLines.some((l) => l.startsWith(".git/")),
+      false,
+      "glob **/* must never expose .git/**",
+    );
+
     const listHidden = await ctx.tools.execute("list", { includeHidden: true }, execCtx);
     assert.equal(listHidden.isError, false);
     const listText = listHidden.content[0]?.type === "text" ? listHidden.content[0].text : "";
@@ -123,10 +144,19 @@ test("read, list, glob, grep, write and edit work end-to-end through ctx.tools",
     assert.equal(listText.includes(".env.example"), true);
     assert.equal(listText.split("\n").includes(".env"), false);
 
+    const grepDotfile = await ctx.tools.execute("grep", { pattern: "CI_WORKFLOW_TOKEN" }, execCtx);
+    assert.equal(grepDotfile.isError, false);
+    assert.ok(grepDotfile.content[0]?.type === "text" && grepDotfile.content[0].text.includes(".github/ci.yml"));
+
     const grepSecret = await ctx.tools.execute("grep", { pattern: "SUPER_SECRET_TOKEN" }, execCtx);
     const grepText = grepSecret.content[0]?.type === "text" ? grepSecret.content[0].text : "";
     assert.equal(grepText.includes("leaked_value"), false);
     assert.equal(grepText.includes("key_value"), false);
+    assert.equal(grepText.includes("placeholder"), true);
+
+    const grepGitInternal = await ctx.tools.execute("grep", { pattern: "GIT_INTERNAL_SECRET" }, execCtx);
+    const grepGitText = grepGitInternal.content[0]?.type === "text" ? grepGitInternal.content[0].text : "";
+    assert.equal(grepGitText.includes("GIT_INTERNAL_SECRET"), false);
   } finally {
     await ctx.fiber.dispose();
     rmSync(dir, { recursive: true, force: true });

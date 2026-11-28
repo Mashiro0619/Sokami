@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ProjectId } from "@sokami/contracts";
 import { MAX_TAB_PARAMS_BYTES, type PersistedPanelLayout, sanitizePersistedParams } from "./settings.ts";
-import { createPanelModel, panelTabId, parsePanelTabId } from "./store.ts";
+import { createPanelModel, NEW_TAB_KEY, NEW_TAB_KIND, panelTabId, parsePanelTabId } from "./store.ts";
 import type { PanelKindDefinition, PanelScope } from "./types.ts";
 
 const PRJ_A = "prj_01aaaaaaaaaaaaaaaaaaaaaaaaaa" as ProjectId;
@@ -92,6 +92,89 @@ test("beforeClose guards can asynchronously cancel closing a dirty tab and allow
   assert.equal(await model.close("files.editor", "D:\\work\\alpha\\dirty.ts"), true);
   assert.equal(model.tabsSource.getSnapshot().length, 0);
   unregister();
+});
+
+test("closing the last tab in the active scope triggers onDismiss, while non-last, cancelled, or background closes do not", async () => {
+  let dismissals = 0;
+  const model = createPanelModel({
+    onDismiss: () => {
+      dismissals += 1;
+    },
+  });
+  model.setScope(SCOPE_A);
+  model.open({ kind: "files.editor", key: "D:\\work\\alpha\\a.ts" });
+  model.open({ kind: "files.editor", key: "D:\\work\\alpha\\b.ts" });
+  // Open a tab in background scope B as well.
+  model.open({ kind: "files.editor", key: "D:\\work\\beta\\bg.ts", scopeId: PRJ_B, reveal: false });
+
+  // Closing the only tab of an inactive scope must not dismiss the active panel.
+  assert.equal(await model.close("files.editor", "D:\\work\\beta\\bg.ts", PRJ_B), true);
+  assert.equal(dismissals, 0);
+
+  // Closing one of two tabs in the active scope keeps the panel open.
+  assert.equal(await model.close("files.editor", "D:\\work\\alpha\\b.ts"), true);
+  assert.equal(dismissals, 0);
+  assert.equal(model.tabsSource.getSnapshot().length, 1);
+  assert.equal(model.activeTabSource.getSnapshot()?.key, "D:\\work\\alpha\\a.ts");
+
+  // Guard rejecting the last tab's close must not dismiss the panel.
+  let allowClose = false;
+  const unregister = model.registerBeforeClose("files.editor", () => allowClose);
+  assert.equal(await model.close("files.editor", "D:\\work\\alpha\\a.ts"), false);
+  assert.equal(dismissals, 0);
+  assert.equal(model.tabsSource.getSnapshot().length, 1);
+
+  // Once allowed, closing the last tab in the active scope dismisses the panel.
+  allowClose = true;
+  assert.equal(await model.close("files.editor", "D:\\work\\alpha\\a.ts"), true);
+  assert.equal(dismissals, 1);
+  assert.equal(model.tabsSource.getSnapshot().length, 0);
+  assert.equal(model.activeTabSource.getSnapshot(), null);
+  unregister();
+});
+
+test("new-tab page replaces itself in-place on launch, cleans up when focusing an existing tab, and is never persisted", () => {
+  const savedLayouts: PersistedPanelLayout[] = [];
+  const model = createPanelModel({
+    onLayoutChanged: (layout) => savedLayouts.push(layout),
+  });
+  model.hydrateLayout({});
+  model.setScope(SCOPE_A);
+
+  model.open({ kind: "files.editor", key: "a.ts", params: { name: "a.ts" } });
+  const savesAfterA = savedLayouts.length;
+
+  // Opening New Tab adds a singleton ephemeral tab without persisting it.
+  model.open({ kind: NEW_TAB_KIND, key: NEW_TAB_KEY });
+  model.open({ kind: NEW_TAB_KIND, key: NEW_TAB_KEY });
+  assert.deepEqual(
+    model.tabsSource.getSnapshot().map((t) => `${t.kind}:${t.key}`),
+    ["files.editor:a.ts", `${NEW_TAB_KIND}:${NEW_TAB_KEY}`],
+  );
+  assert.equal(model.activeTabSource.getSnapshot()?.kind, NEW_TAB_KIND);
+  assert.equal(savedLayouts.length, savesAfterA);
+  assert.deepEqual(
+    model.getLayoutSnapshot()[PRJ_A]?.tabs.map((t) => t.key),
+    ["a.ts"],
+  );
+
+  // Launching a new view from the active New Tab replaces it in-place.
+  model.open({ kind: "files.editor", key: "b.ts", params: { name: "b.ts" } });
+  assert.deepEqual(
+    model.tabsSource.getSnapshot().map((t) => `${t.kind}:${t.key}`),
+    ["files.editor:a.ts", "files.editor:b.ts"],
+  );
+  assert.equal(model.activeTabSource.getSnapshot()?.key, "b.ts");
+
+  // Re-opening New Tab then focusing an already-open tab removes New Tab and preserves existing params.
+  model.open({ kind: NEW_TAB_KIND, key: NEW_TAB_KEY });
+  model.open({ kind: "files.editor", key: "a.ts" });
+  assert.deepEqual(
+    model.tabsSource.getSnapshot().map((t) => `${t.kind}:${t.key}`),
+    ["files.editor:a.ts", "files.editor:b.ts"],
+  );
+  assert.equal(model.activeTabSource.getSnapshot()?.key, "a.ts");
+  assert.deepEqual(model.activeTabSource.getSnapshot()?.params, { name: "a.ts" });
 });
 
 test("layout persistence clamps oversized params (> 2 KiB), hydrates once, and prunes removed projects", () => {

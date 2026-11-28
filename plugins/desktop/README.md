@@ -112,7 +112,7 @@
 | `settings` | [`settings`](../host/settings/README.md) | `settings/get`、`settings/set`，通知 `settings/changed` |
 | `projects` | [`projects`](../host/projects/README.md) | `project/*` 的全部方法与通知 |
 | `sessions` | [`sessions`](../host/sessions/README.md) | `session/list`、`session/rename`、`session/delete`、`session/updateMeta`、`session/exportMarkdown`、`session/subscribe`、`session/unsubscribe`，以及 `session/*`、`turn/*`、`item/*` 的全部通知 |
-| `conversation` | `sessions`、`resources` | `turn/retry`、`turn/interrupt`、`session/fork`、`resource/readImageDataUrl`。会话内容从桌面的 `ctx.sessions` 读 |
+| `conversation` | `sessions`、`resources` | `turn/retry`、`turn/edit`、`turn/interrupt`、`session/fork`、`resource/readImageDataUrl`。会话内容从桌面的 `ctx.sessions` 读 |
 | `tools` | `sessions`、`tool-shell`、`resources` | `shell/killJob`、`resource/readText` |
 | `permissions` | [`permissions`](../host/permissions/README.md)、`models` | `permission/*`、`approval/*`、`clarification/*`、`plan/*` 的全部方法与通知 |
 | `context` | `sessions`、[`prompts`](../host/prompts/README.md)、`models` | `session/inspectContext`、`session/compact`、`session/refreshPrompt`、`prompt/*`、`session/contextUsage`、`session/compactionUpdated` |
@@ -151,11 +151,11 @@
 | `projects` | `projects.group.sessions` | `projects.*` | `view.projects.collapsed` |
 | `sessions` | — | `sessions.*` | `view.sessions.lastOpened` |
 | `panel` | `settings.workbench.section` | `panel.*` | `view.panel.layout`、`view.panel.externalIde`、`view.panel.customIdeCommand` |
-| `conversation` | `conversation.item`、`conversation.turn.footer`、`conversation.composer`、`settings.chat.section` | `conversation.*` | `view.conversation.thinkingDisplay`、`view.conversation.showTraceIcons` |
+| `conversation` | `conversation.item`、`conversation.turn.footer`、`conversation.composer`、`settings.chat.section` | `conversation.*` | `view.conversation.thinkingDisplay`、`view.conversation.showTraceIcons`、`view.conversation.performanceUsage`、`view.conversation.editMessageMode` |
 | `tools` | — | — | — |
 | `permissions` | — | — | —（权限设置键归 Host `permissions`） |
 | `context` | — | — | —（提示词与压缩设置键归 Host `prompts` / `sessions`） |
-| `composer` | `composer.header`、`composer.controls`、`composer.notice` | `composer.*` | `view.composer.sendKey`、`view.composer.largePasteChars`、`view.composer.largePasteLines` |
+| `composer` | `composer.header`、`composer.controls`、`composer.notice` | `composer.*` | `view.composer.sendKey`、`view.composer.midTurnSendMode`、`view.composer.largePasteChars`、`view.composer.largePasteLines` |
 | `models` | — | `models.*` | —（`models.defaultModel`、`models.defaultProtocol`、`models.defaultReasoning`、`models.proxy*`、`models.retry*` 归 Host `models`） |
 | `changes` | — | `changes.*` | `view.changes.diffMode`、`view.changes.autoOpenReview` |
 | `files` | — | `files.*` | — |

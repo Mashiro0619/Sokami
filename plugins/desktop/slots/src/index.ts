@@ -17,13 +17,15 @@ import {
   type RootStatusControl,
   SlotsErrorCode,
 } from "./registry.ts";
-import { createRenderer } from "./renderer.tsx";
+import { createRenderer, type Renderer } from "./renderer.tsx";
 import type {
+  RenderSlot,
   RootStatus,
   SlotChildren,
   SlotComponentProps,
   SlotEntry,
   SlotEntryInfo,
+  SlotKind,
   SlotName,
   Slots,
   UndeclaredEntry,
@@ -74,14 +76,16 @@ type None = {};
 
 class SlotsService extends Service implements Slots {
   private readonly registry: Registry;
+  private readonly renderer: Renderer;
   private readonly root: RootStatusControl;
   private readonly warn: (message: string, fields: Record<string, unknown>) => void;
   readonly rootStatus: Source<RootStatus>;
 
-  constructor(ctx: Context, registry: Registry, root: RootStatusControl) {
+  constructor(ctx: Context, registry: Registry, renderer: Renderer, root: RootStatusControl) {
     super(ctx, "slots");
     const logger = ctx.logger;
     this.registry = registry;
+    this.renderer = renderer;
     this.root = root;
     this.warn = (message, fields) => logger.warn(message, fields);
     this.rootStatus = root.source;
@@ -105,6 +109,14 @@ class SlotsService extends Service implements Slots {
         sync();
       };
     });
+  }
+
+  createRenderer<const C extends SlotChildren>(children: C): RenderSlot<keyof C & SlotName> {
+    const plugin = this.ctx.fiber.name;
+    return this.renderer.createRenderSlot(
+      plugin,
+      children as Readonly<Record<string, SlotKind | undefined>>,
+    ) as RenderSlot<keyof C & SlotName>;
   }
 
   entries<N extends SlotName>(slot: N): Source<readonly SlotEntryInfo<N>[]> {
@@ -133,7 +145,7 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     logError: (message, fields) => logger.error(message, fields),
   });
   const registry = createRegistry({ bind: (entry) => renderer.bind(entry) });
-  new SlotsService(ctx, registry, rootStatus);
+  new SlotsService(ctx, registry, renderer, rootStatus);
 
   const container = document.getElementById(config.container);
   if (container === null) {

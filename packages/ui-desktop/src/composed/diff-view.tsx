@@ -1,6 +1,7 @@
 // PR-style Unified & Side-by-Side Split DiffView with lazy Shiki highlighting, line selection, and inline annotations.
 
 import { Button } from "@sokami/ui-desktop/components/button";
+import { useRootDark } from "@sokami/ui-desktop/hooks/use-root-dark";
 import { type DiffColorTheme, type HighlightedSpan, highlightDiffLines } from "@sokami/ui-desktop/lib/diff-highlighter";
 import {
   buildSplitRows,
@@ -53,22 +54,8 @@ export interface DiffViewProps {
   readonly className?: string;
 }
 
-function readDomTheme(): DiffColorTheme {
-  if (typeof document === "undefined") return "github-light";
-  return document.documentElement.classList.contains("dark") ? "github-dark" : "github-light";
-}
-
 function useDiffTheme(): DiffColorTheme {
-  const [theme, setTheme] = useState<DiffColorTheme>(readDomTheme);
-  useEffect(() => {
-    if (typeof document === "undefined") return;
-    const sync = (): void => setTheme(readDomTheme());
-    sync();
-    const observer = new MutationObserver(sync);
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
-    return () => observer.disconnect();
-  }, []);
-  return theme;
+  return useRootDark() ? "github-dark" : "github-light";
 }
 
 function renderCodeLine(content: string, tokens: ReadonlyMap<string, readonly HighlightedSpan[]> | null): ReactNode {
@@ -270,7 +257,7 @@ export function DiffView({
       data-view-mode={viewMode}
       dir="ltr"
       className={cn(
-        "@container min-w-0 overflow-auto rounded-lg border border-border bg-background font-mono text-[12.5px] leading-[1.55]",
+        "@container min-w-0 overflow-auto rounded-lg border border-border bg-background font-mono text-code leading-[1.55]",
         className,
       )}
     >
@@ -291,7 +278,7 @@ export function DiffView({
                 key={`${group.hunk.oldStart}:${group.hunk.oldLines}:${group.hunk.newStart}:${group.hunk.newLines}`}
               >
                 <tr className="border-y border-border/70 bg-diff-hunk first:border-t-0">
-                  <td colSpan={unifiedColCount} className="p-0 text-[11.5px] text-muted-foreground select-none">
+                  <td colSpan={unifiedColCount} className="p-0 text-xs text-muted-foreground select-none">
                     <div className="sticky left-0 flex w-[100cqi] max-w-full items-center justify-between gap-2 px-3 py-1">
                       <span className="min-w-0 truncate font-mono">{group.header}</span>
                       {renderHunkHeaderActions !== undefined ? (
@@ -332,7 +319,7 @@ export function DiffView({
                           <td
                             style={oldColStyle}
                             className={cn(
-                              "whitespace-nowrap p-0 text-right text-[11px] tabular-nums select-none align-top",
+                              "whitespace-nowrap p-0 text-right text-xs tabular-nums select-none align-top",
                               !gutter.showNewLine && "border-r border-border/50",
                               gutterBgClass(row.kind, selected),
                             )}
@@ -363,7 +350,7 @@ export function DiffView({
                           <td
                             style={newColStyle}
                             className={cn(
-                              "whitespace-nowrap border-r border-border/50 p-0 text-right text-[11px] tabular-nums select-none align-top",
+                              "whitespace-nowrap border-r border-border/50 p-0 text-right text-xs tabular-nums select-none align-top",
                               gutterBgClass(row.kind, selected),
                             )}
                           >
@@ -443,7 +430,7 @@ export function DiffView({
                 key={`${group.hunk.oldStart}:${group.hunk.oldLines}:${group.hunk.newStart}:${group.hunk.newLines}`}
               >
                 <tr className="border-y border-border/70 bg-diff-hunk first:border-t-0">
-                  <td colSpan={6} className="p-0 text-[11.5px] text-muted-foreground select-none">
+                  <td colSpan={6} className="p-0 text-xs text-muted-foreground select-none">
                     <div className="sticky left-0 flex w-[100cqi] max-w-full items-center justify-between gap-2 px-3 py-1">
                       <span className="min-w-0 truncate font-mono">{group.header}</span>
                       {renderHunkHeaderActions !== undefined ? (
@@ -483,7 +470,7 @@ export function DiffView({
                         {/* Left (old) pane */}
                         <td
                           className={cn(
-                            "border-r border-border/50 p-0 text-right text-[11px] tabular-nums select-none align-top",
+                            "border-r border-border/50 p-0 text-right text-xs tabular-nums select-none align-top",
                             leftCell === null ? "bg-muted/35" : gutterBgClass(leftCell.kind, leftSelected),
                           )}
                         >
@@ -543,7 +530,7 @@ export function DiffView({
                         {/* Right (new) pane */}
                         <td
                           className={cn(
-                            "border-r border-border/50 p-0 text-right text-[11px] tabular-nums select-none align-top",
+                            "border-r border-border/50 p-0 text-right text-xs tabular-nums select-none align-top",
                             rightCell === null ? "bg-muted/35" : gutterBgClass(rightCell.kind, rightSelected),
                           )}
                         >

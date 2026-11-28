@@ -2,7 +2,7 @@
 
 import type { ResourceId, SessionId, TurnId } from "@sokami/contracts";
 import type { Target } from "@sokami/desktop-sessions";
-import type { QueuedMessage, QueueMode, UserAttachment } from "@sokami/host-sessions/protocol";
+import type { QueuedMessage, UserAttachment } from "@sokami/host-sessions/protocol";
 import { defineStore } from "@sokami/store";
 import type { ShownError } from "./errors.ts";
 import type { ComposerQuote } from "./types.ts";
@@ -60,8 +60,6 @@ export interface ComposerViewState {
   readonly thumbnails: Readonly<Record<string, string>>;
   /** Counts the requests to move the focus into the text area. */
   readonly focusRequests: number;
-  /** Mid-turn submission mode: defaults to `"steer"` (inject at next step boundary). */
-  readonly queueMode: QueueMode;
   /** Live pending Steer/Queue messages per session mirrored from Host. */
   readonly queues: Readonly<Partial<Record<SessionId, readonly QueuedMessage[]>>>;
 }
@@ -105,7 +103,6 @@ export function createComposerViewStore() {
       quotesByPlace: {},
       thumbnails: {},
       focusRequests: 0,
-      queueMode: "steer",
       queues: {},
     }),
     actions: {
@@ -268,7 +265,6 @@ export function createComposerViewStore() {
         return { ...state, places, attachmentsByPlace, savedAttachmentsByPlace, quotesByPlace };
       },
       requestFocus: (state) => ({ ...state, focusRequests: state.focusRequests + 1 }),
-      setQueueMode: (state, mode: QueueMode) => (state.queueMode === mode ? state : { ...state, queueMode: mode }),
       setSessionQueue: (state, sessionId: SessionId, messages: readonly QueuedMessage[]) => ({
         ...state,
         queues: { ...state.queues, [sessionId]: messages },

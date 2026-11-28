@@ -6,7 +6,7 @@ Sokami 是开源的通用 Agent 应用：Coding First、GUI First、Windows Firs
 
 - 先读[当前状态](docs/STATUS.md)和[路线图](docs/product/roadmap.md)，再读本次涉及的插件 README 与 [subsystems](docs/subsystems/README.md) 页。已封存的历史版本在[版本记录](docs/versions/README.md)。
 - 修改前看 `git status --short --branch` 和相关 diff。已有的改动属于项目所有者或其他 Agent：保留，不重置、不覆盖、不混入无关工作。
-- 项目所有者的当前要求优先于任何文档。文档与要求冲突时，照要求做并在同一次改动里改文档。
+- 项目所有者的要求优先于任何文档。文档与要求冲突时，照要求做并在同一次改动里改文档；凡是项目所有者提出的长期原则、工作流偏好或交付要求，当轮立刻落盘到根 `AGENTS.md` 及对应流程文档，不留在会话记忆里。
 
 ## 仓库布局
 
@@ -52,6 +52,7 @@ docs/        文档（docs/AGENTS.md）
 - 按改动选择检查，不重复扩大（[开发流程](docs/development.md#检查)）。纯逻辑有针对性测试，界面人工操作；没有 CI 门禁和 Git hooks（[测试](docs/testing.md)）。
 - 只报告实际运行过的命令和结果。编译通过不等于功能可用。
 - **验证通过即原子化提交，未经同意不推送。** 执行计划或多切片工作时，每完成并验证通过一个独立切片或逻辑单元，即自行做原子化的 SSH 签名提交并继续推进，直到整个计划完成；没有项目所有者的明确同意不推送、不改写 Git 历史、不丢弃工作区内容。
+- **应用代码改动后自动重新打包 Windows 安装包、单文件便携版与绿色压缩包。** 涉及 `apps/`、`packages/`、`plugins/`、`profiles/` 或根构建配置的改动，在验证并提交后自动运行 `pnpm package:win` 刷新 `apps/desktop/release/` 下的 NSIS 安装包、单文件便携版与绿色 `.zip` 压缩包并汇报产物，无需等待提醒（纯文档、测试、Skills 或不进产物的脚本改动除外；见[一次改动](docs/development.md#一次改动)）。
 - 直接在 `main` 上工作。提交原子化，格式 `<type>[(<scope>)][!]: <中文描述>`，用明确路径暂存，SSH 签名（[提交](docs/development.md#提交)）。
 
 ## 环境

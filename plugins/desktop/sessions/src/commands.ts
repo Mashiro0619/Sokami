@@ -3,7 +3,7 @@
 import type { ProjectId, SessionId } from "@sokami/contracts";
 import { isDisconnected, type Outcome, removeError, renameError } from "./errors.ts";
 import type { SessionsModel } from "./model.ts";
-import { focusAfterRemoval, listKey } from "./rows.ts";
+import { filterActiveSessions, focusAfterRemoval, listKey } from "./rows.ts";
 import type { SessionsViewStore } from "./view-store.ts";
 
 declare module "@sokami/desktop-commands" {
@@ -13,6 +13,9 @@ declare module "@sokami/desktop-commands" {
     "sessions.openInSplit": { sessionId: SessionId };
     "sessions.closeSplit": undefined;
     "sessions.toggleOverview": undefined;
+    "sessions.editTags": { sessionId: SessionId };
+    "sessions.exportMarkdown": { sessionId: SessionId };
+    "sessions.toggleArchive": { sessionId: SessionId; archived: boolean };
     "sessions.rename": { sessionId?: SessionId } | undefined;
     "sessions.delete": { sessionId?: SessionId } | undefined;
   }
@@ -119,7 +122,7 @@ export function createSessionsCommands(options: SessionsCommandsOptions): Sessio
         session === undefined
           ? "new"
           : focusAfterRemoval(
-              model.listByProject(session.projectId),
+              filterActiveSessions(model.listByProject(session.projectId)),
               id,
               view.expanded.includes(listKey(session.projectId)),
               [currentSessionId(), view.renamingId],

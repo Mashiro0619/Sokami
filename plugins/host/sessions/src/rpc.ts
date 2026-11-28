@@ -113,6 +113,15 @@ export const turnInterruptSchema: z.ZodType<ParamsOf<"turn/interrupt">> = z.stri
 
 export const turnRetrySchema: z.ZodType<ParamsOf<"turn/retry">> = z.strictObject({ sessionId, turnId });
 
+export const turnEditSchema: z.ZodType<ParamsOf<"turn/edit">> = z.strictObject({
+  sessionId,
+  turnId,
+  input: z.strictObject({
+    text: z.string().max(SessionLimits.inputTextMaxLength),
+    attachments: z.array(userAttachmentSchema).max(20).exactOptional(),
+  }),
+});
+
 export const turnEnqueueSchema: z.ZodType<ParamsOf<"turn/enqueue">> = z
   .strictObject({
     sessionId,
@@ -248,6 +257,13 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
   rpc.method("turn/retry", {
     params: turnRetrySchema,
     handler: ({ sessionId: id, turnId: turn }) => ({ turnId: sessions.retryTurn(id, turn) }),
+  });
+  rpc.method("turn/edit", {
+    params: turnEditSchema,
+    handler: ({ sessionId: id, turnId: turn, input }) =>
+      sessions.hasBeforeUserMessageHooks()
+        ? sessions.editTurnAsync(id, turn, input).then((turnId) => ({ turnId }))
+        : { turnId: sessions.editTurn(id, turn, input) },
   });
   rpc.method("turn/enqueue", {
     params: turnEnqueueSchema,

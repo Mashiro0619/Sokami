@@ -39,7 +39,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Switch } from "@sokami/ui-desktop/components/switch";
+import { Tabs, TabsList, TabsTrigger } from "@sokami/ui-desktop/components/tabs";
 import { Textarea } from "@sokami/ui-desktop/components/textarea";
+import { ToggleGroup, ToggleGroupItem } from "@sokami/ui-desktop/components/toggle-group";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { DiffView, type DiffViewMode } from "@sokami/ui-desktop/composed/diff-view";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import {
@@ -152,58 +155,82 @@ function GitFileRow({
         onClick={onSelect}
         className="flex min-w-0 flex-1 items-center gap-1.5 text-left outline-none focus-visible:underline"
       >
-        <span
-          title={label}
-          className={cn(
-            "w-3.5 shrink-0 text-center font-mono text-[11px] font-semibold",
-            statusColorClass(entry.status),
-          )}
-        >
-          {letter}
-        </span>
-        <span className="min-w-0 flex-1 truncate font-mono text-[11.5px]">{entry.path}</span>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <span
+                className={cn(
+                  "w-3.5 shrink-0 text-center font-mono text-xs font-semibold",
+                  statusColorClass(entry.status),
+                )}
+              />
+            }
+          >
+            {letter}
+          </TooltipTrigger>
+          <TooltipContent>{label}</TooltipContent>
+        </Tooltip>
+        <span className="min-w-0 flex-1 truncate font-mono text-xs">{entry.path}</span>
       </button>
 
       <div className="flex shrink-0 items-center gap-0.5 opacity-85 group-hover/row:opacity-100">
         {entry.status !== "deleted" ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            className="size-5"
-            title={t("git.action.openFile")}
-            aria-label={t("git.action.openFile")}
-            onClick={onOpenEditor}
-          >
-            <ExternalLink className="size-3" />
-          </Button>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  className="size-5"
+                  aria-label={t("git.action.openFile")}
+                  onClick={onOpenEditor}
+                />
+              }
+            >
+              <ExternalLink className="size-3" />
+            </TooltipTrigger>
+            <TooltipContent>{t("git.action.openFile")}</TooltipContent>
+          </Tooltip>
         ) : null}
         {!staged && onDiscard !== undefined ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            className="size-5 text-muted-foreground hover:text-destructive"
-            disabled={!connected || busy}
-            title={t("git.action.discardFile")}
-            aria-label={t("git.action.discardFile")}
-            onClick={onDiscard}
-          >
-            <Undo2 className="size-3" />
-          </Button>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  className="size-5 text-muted-foreground hover:text-destructive"
+                  disabled={!connected || busy}
+                  aria-label={t("git.action.discardFile")}
+                  onClick={onDiscard}
+                />
+              }
+            >
+              <Undo2 className="size-3" />
+            </TooltipTrigger>
+            <TooltipContent>{t("git.action.discardFile")}</TooltipContent>
+          </Tooltip>
         ) : null}
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          className="size-5"
-          disabled={!connected || busy}
-          title={staged ? t("git.action.unstageFile") : t("git.action.stageFile")}
-          aria-label={staged ? t("git.action.unstageFile") : t("git.action.stageFile")}
-          onClick={onToggleStage}
-        >
-          {staged ? <Minus className="size-3" /> : <Plus className="size-3" />}
-        </Button>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                className="size-5"
+                disabled={!connected || busy}
+                aria-label={staged ? t("git.action.unstageFile") : t("git.action.stageFile")}
+                onClick={onToggleStage}
+              />
+            }
+          >
+            {staged ? <Minus className="size-3" /> : <Plus className="size-3" />}
+          </TooltipTrigger>
+          <TooltipContent>{staged ? t("git.action.unstageFile") : t("git.action.stageFile")}</TooltipContent>
+        </Tooltip>
       </div>
     </div>
   );
@@ -490,7 +517,7 @@ export function GitPanelTab({ scope, active, updateTab, deps }: GitPanelTabProps
           )}
 
           {status !== null && (status.ahead > 0 || status.behind > 0) ? (
-            <Badge variant="secondary" className="gap-1 px-1.5 font-mono text-[11px] tabular-nums">
+            <Badge variant="secondary" className="gap-1 px-1.5 font-mono tabular-nums">
               {status.ahead > 0 ? (
                 <span className="inline-flex items-center gap-0.5">
                   <ArrowUp className="size-2.5" />
@@ -508,89 +535,115 @@ export function GitPanelTab({ scope, active, updateTab, deps }: GitPanelTabProps
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            disabled={!connected || busyAction !== null}
-            title={t("git.remote.fetch")}
-            onClick={() =>
-              void runAction("fetch", () => actions.fetch(projectId).then(() => {}), t("git.toast.fetchDone"))
-            }
-          >
-            <Download className="size-3" />
-            <span>{t("git.remote.fetch")}</span>
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            disabled={!connected || busyAction !== null}
-            title={t("git.remote.pull")}
-            onClick={() =>
-              void runAction("pull", () => actions.pull(projectId).then(() => {}), t("git.toast.pullDone"))
-            }
-          >
-            <ArrowDown className="size-3" />
-            <span>{t("git.remote.pull")}</span>
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            disabled={!connected || busyAction !== null}
-            title={t("git.remote.push")}
-            onClick={() =>
-              void runAction(
-                "push",
-                () => actions.push(projectId, status?.upstream === undefined).then(() => {}),
-                t("git.toast.pushDone"),
-              )
-            }
-          >
-            <Upload className="size-3" />
-            <span>{t("git.remote.push")}</span>
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            disabled={!connected || loadingStatus}
-            title={t("git.remote.refresh")}
-            aria-label={t("git.remote.refresh")}
-            onClick={() => void loadStatusAndBranches()}
-          >
-            <RefreshCw className={cn("size-3.5", loadingStatus && "animate-spin")} />
-          </Button>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  disabled={!connected || busyAction !== null}
+                  onClick={() =>
+                    void runAction("fetch", () => actions.fetch(projectId).then(() => {}), t("git.toast.fetchDone"))
+                  }
+                />
+              }
+            >
+              <Download className="size-3" />
+              <span>{t("git.remote.fetch")}</span>
+            </TooltipTrigger>
+            <TooltipContent>{t("git.remote.fetch")}</TooltipContent>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  disabled={!connected || busyAction !== null}
+                  onClick={() =>
+                    void runAction("pull", () => actions.pull(projectId).then(() => {}), t("git.toast.pullDone"))
+                  }
+                />
+              }
+            >
+              <ArrowDown className="size-3" />
+              <span>{t("git.remote.pull")}</span>
+            </TooltipTrigger>
+            <TooltipContent>{t("git.remote.pull")}</TooltipContent>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  disabled={!connected || busyAction !== null}
+                  onClick={() =>
+                    void runAction(
+                      "push",
+                      () => actions.push(projectId, status?.upstream === undefined).then(() => {}),
+                      t("git.toast.pushDone"),
+                    )
+                  }
+                />
+              }
+            >
+              <Upload className="size-3" />
+              <span>{t("git.remote.push")}</span>
+            </TooltipTrigger>
+            <TooltipContent>{t("git.remote.push")}</TooltipContent>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  disabled={!connected || loadingStatus}
+                  aria-label={t("git.remote.refresh")}
+                  onClick={() => void loadStatusAndBranches()}
+                />
+              }
+            >
+              <RefreshCw className={cn("size-3.5", loadingStatus && "animate-spin")} />
+            </TooltipTrigger>
+            <TooltipContent>{t("git.remote.refresh")}</TooltipContent>
+          </Tooltip>
         </div>
       </div>
 
       {/* Sub-view navigation tabs */}
-      <div className="flex shrink-0 items-center gap-1 border-b border-border bg-muted/20 px-3 py-1.5">
-        {(
-          [
-            { id: "changes", label: t("git.tab.changes"), count: totalChanges },
-            { id: "branches", label: t("git.tab.branches"), count: sortedBranches.length },
-            { id: "worktrees", label: t("git.tab.worktrees"), count: worktreesList.length },
-          ] as const
-        ).map((item) => (
-          <Button
-            key={item.id}
-            type="button"
-            size="xs"
-            variant={subView === item.id ? "secondary" : "ghost"}
-            data-git-subtab={item.id}
-            className="gap-1.5 text-xs"
-            onClick={() => setSubView(item.id)}
-          >
-            <span>{item.label}</span>
-            {item.count > 0 ? (
-              <span className="rounded-sm bg-background/70 px-1 font-mono text-[10px] tabular-nums text-muted-foreground">
-                {item.count}
-              </span>
-            ) : null}
-          </Button>
-        ))}
+      <div className="flex shrink-0 items-center border-b border-border bg-muted/20 px-3 py-1.5">
+        <Tabs
+          value={subView}
+          onValueChange={(next) => {
+            if (next === "changes" || next === "branches" || next === "worktrees") setSubView(next);
+          }}
+          className="gap-0"
+        >
+          <TabsList className="h-7!">
+            {(
+              [
+                { id: "changes", label: t("git.tab.changes"), count: totalChanges },
+                { id: "branches", label: t("git.tab.branches"), count: sortedBranches.length },
+                { id: "worktrees", label: t("git.tab.worktrees"), count: worktreesList.length },
+              ] as const
+            ).map((item) => (
+              <TabsTrigger key={item.id} value={item.id} data-git-subtab={item.id} className="gap-1.5 px-2 text-xs">
+                <span>{item.label}</span>
+                {item.count > 0 ? (
+                  <Badge variant="secondary" className="px-1.5 font-mono tabular-nums">
+                    {item.count}
+                  </Badge>
+                ) : null}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </Tabs>
       </div>
 
       {/* Sub-view 1: Changes */}
@@ -659,7 +712,7 @@ export function GitPanelTab({ scope, active, updateTab, deps }: GitPanelTabProps
               <div className="max-h-56 shrink-0 space-y-2.5 overflow-y-auto border-b border-border px-2.5 py-2">
                 {status !== null && status.conflicted.length > 0 ? (
                   <div className="space-y-1">
-                    <div className="flex items-center justify-between px-1 text-[11px] font-medium text-destructive">
+                    <div className="flex items-center justify-between px-1 text-xs font-medium text-destructive">
                       <span>{t("git.section.conflicted", { count: status.conflicted.length })}</span>
                     </div>
                     {status.conflicted.map((entry) => (
@@ -684,7 +737,7 @@ export function GitPanelTab({ scope, active, updateTab, deps }: GitPanelTabProps
                 {/* Staged section */}
                 <div className="space-y-1">
                   <div className="flex items-center justify-between px-1">
-                    <span className="text-[11px] font-medium text-muted-foreground">
+                    <span className="text-xs font-medium text-muted-foreground">
                       {t("git.section.staged", { count: status?.staged.length ?? 0 })}
                     </span>
                     {hasStaged ? (
@@ -692,7 +745,6 @@ export function GitPanelTab({ scope, active, updateTab, deps }: GitPanelTabProps
                         type="button"
                         variant="ghost"
                         size="xs"
-                        className="h-5 px-1.5 text-[11px]"
                         disabled={!connected || busyAction !== null}
                         onClick={() => void runAction("unstageAll", () => actions.unstage(projectId, { all: true }))}
                       >
@@ -723,7 +775,7 @@ export function GitPanelTab({ scope, active, updateTab, deps }: GitPanelTabProps
                 {/* Unstaged + untracked section */}
                 <div className="space-y-1">
                   <div className="flex items-center justify-between px-1">
-                    <span className="text-[11px] font-medium text-muted-foreground">
+                    <span className="text-xs font-medium text-muted-foreground">
                       {t("git.section.unstaged", { count: unstagedEntries.length })}
                     </span>
                     {unstagedEntries.length > 0 ? (
@@ -731,7 +783,6 @@ export function GitPanelTab({ scope, active, updateTab, deps }: GitPanelTabProps
                         type="button"
                         variant="ghost"
                         size="xs"
-                        className="h-5 px-1.5 text-[11px]"
                         disabled={!connected || busyAction !== null}
                         onClick={() => void runAction("stageAll", () => actions.stage(projectId, { all: true }))}
                       >
@@ -768,40 +819,39 @@ export function GitPanelTab({ scope, active, updateTab, deps }: GitPanelTabProps
               {/* Diff preview area (lower half) */}
               <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-2.5">
                 {selectedFile === null ? (
-                  <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">
-                    {t("git.empty.selectFile")}
-                  </div>
+                  <Empty className="flex-1 border-0">
+                    <EmptyHeader>
+                      <EmptyDescription className="text-xs">{t("git.empty.selectFile")}</EmptyDescription>
+                    </EmptyHeader>
+                  </Empty>
                 ) : (
                   <>
                     <div className="mb-2 flex shrink-0 items-center justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-1.5">
-                        <Badge variant="outline" className="shrink-0 text-[10px]">
+                        <Badge variant="outline" className="shrink-0">
                           {selectedFile.staged ? t("git.diff.stagedTag") : t("git.diff.unstagedTag")}
                         </Badge>
                         <span className="truncate font-mono text-xs font-medium">{selectedFile.path}</span>
                       </div>
-                      <div className="flex shrink-0 items-center gap-1">
-                        <Button
-                          type="button"
-                          variant={diffMode === "unified" ? "secondary" : "ghost"}
-                          size="xs"
-                          className="h-6 px-1.5 text-[11px]"
-                          onClick={() => setDiffMode("unified")}
-                        >
+                      <ToggleGroup
+                        variant="outline"
+                        size="sm"
+                        spacing={0}
+                        value={[diffMode]}
+                        onValueChange={(values) => {
+                          const next = values[0];
+                          if (next === "unified" || next === "split") setDiffMode(next);
+                        }}
+                      >
+                        <ToggleGroupItem value="unified" className="h-6 gap-1 px-1.5! text-xs">
                           <Rows2 className="size-3" />
                           <span>{t("git.diff.unified")}</span>
-                        </Button>
-                        <Button
-                          type="button"
-                          variant={diffMode === "split" ? "secondary" : "ghost"}
-                          size="xs"
-                          className="h-6 px-1.5 text-[11px]"
-                          onClick={() => setDiffMode("split")}
-                        >
+                        </ToggleGroupItem>
+                        <ToggleGroupItem value="split" className="h-6 gap-1 px-1.5! text-xs">
                           <Columns2 className="size-3" />
                           <span>{t("git.diff.split")}</span>
-                        </Button>
-                      </div>
+                        </ToggleGroupItem>
+                      </ToggleGroup>
                     </div>
 
                     {loadingDiff ? (
@@ -809,13 +859,17 @@ export function GitPanelTab({ scope, active, updateTab, deps }: GitPanelTabProps
                         <Spinner className="size-4" />
                       </div>
                     ) : diffResult?.binary === true ? (
-                      <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">
-                        {t("git.empty.binaryDiff")}
-                      </div>
+                      <Empty className="flex-1 border-0">
+                        <EmptyHeader>
+                          <EmptyDescription className="text-xs">{t("git.empty.binaryDiff")}</EmptyDescription>
+                        </EmptyHeader>
+                      </Empty>
                     ) : diffResult === null || diffResult.hunks.length === 0 ? (
-                      <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">
-                        {t("git.empty.emptyDiff")}
-                      </div>
+                      <Empty className="flex-1 border-0">
+                        <EmptyHeader>
+                          <EmptyDescription className="text-xs">{t("git.empty.emptyDiff")}</EmptyDescription>
+                        </EmptyHeader>
+                      </Empty>
                     ) : (
                       <DiffView
                         className="min-h-0 flex-1"
@@ -827,7 +881,6 @@ export function GitPanelTab({ scope, active, updateTab, deps }: GitPanelTabProps
                             type="button"
                             variant="outline"
                             size="xs"
-                            className="h-5 px-1.5 text-[10.5px]"
                             disabled={!connected || busyAction !== null}
                             onClick={() => {
                               if (selectedFile.staged) {
@@ -890,7 +943,11 @@ export function GitPanelTab({ scope, active, updateTab, deps }: GitPanelTabProps
           </div>
 
           {sortedBranches.length === 0 ? (
-            <p className="py-6 text-center text-xs text-muted-foreground">{t("git.branch.empty")}</p>
+            <Empty className="border-0 py-6">
+              <EmptyHeader>
+                <EmptyDescription className="text-xs">{t("git.branch.empty")}</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
           ) : (
             <div className="space-y-1">
               {sortedBranches.map((branch) => (
@@ -902,13 +959,9 @@ export function GitPanelTab({ scope, active, updateTab, deps }: GitPanelTabProps
                     <div className="flex items-center gap-1.5">
                       <GitBranch className="size-3.5 shrink-0 text-muted-foreground" />
                       <span className="truncate font-mono font-medium">{branch.name}</span>
-                      {branch.current ? (
-                        <Badge variant="secondary" className="text-[10px]">
-                          {t("git.branch.current")}
-                        </Badge>
-                      ) : null}
+                      {branch.current ? <Badge variant="secondary">{t("git.branch.current")}</Badge> : null}
                     </div>
-                    <div className="mt-0.5 flex items-center gap-2 font-mono text-[11px] text-muted-foreground">
+                    <div className="mt-0.5 flex items-center gap-2 font-mono text-xs text-muted-foreground">
                       <span>{branch.sha}</span>
                       {branch.upstream !== undefined ? <span className="truncate">{branch.upstream}</span> : null}
                       {branch.ahead > 0 ? <span>↑{branch.ahead}</span> : null}
@@ -950,7 +1003,11 @@ export function GitPanelTab({ scope, active, updateTab, deps }: GitPanelTabProps
           </div>
 
           {worktreesList.length === 0 ? (
-            <p className="py-6 text-center text-xs text-muted-foreground">{t("git.worktree.empty")}</p>
+            <Empty className="border-0 py-6">
+              <EmptyHeader>
+                <EmptyDescription className="text-xs">{t("git.worktree.empty")}</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
           ) : (
             <div className="space-y-1.5">
               {worktreesList.map((wt) => (
@@ -964,25 +1021,16 @@ export function GitPanelTab({ scope, active, updateTab, deps }: GitPanelTabProps
                       <span className="truncate font-mono font-medium">
                         {wt.branch ?? (wt.detached ? t("git.worktree.detachedBadge") : wt.head.slice(0, 7))}
                       </span>
-                      {wt.main ? (
-                        <Badge variant="secondary" className="text-[10px]">
-                          {t("git.worktree.mainBadge")}
-                        </Badge>
-                      ) : null}
-                      {wt.locked ? (
-                        <Badge variant="outline" className="text-[10px]">
-                          {t("git.worktree.lockedBadge")}
-                        </Badge>
-                      ) : null}
+                      {wt.main ? <Badge variant="secondary">{t("git.worktree.mainBadge")}</Badge> : null}
+                      {wt.locked ? <Badge variant="outline">{t("git.worktree.lockedBadge")}</Badge> : null}
                     </div>
-                    <p className="truncate font-mono text-[11px] text-muted-foreground">{wt.path}</p>
+                    <p className="truncate font-mono text-xs text-muted-foreground">{wt.path}</p>
                   </div>
                   {!wt.main ? (
                     <Button
                       type="button"
-                      variant="ghost"
+                      variant="destructive"
                       size="xs"
-                      className="text-destructive hover:text-destructive"
                       disabled={!connected || busyAction !== null}
                       onClick={() => setRemoveWorktreeTarget(wt.path)}
                     >

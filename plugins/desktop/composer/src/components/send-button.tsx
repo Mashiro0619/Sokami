@@ -45,8 +45,8 @@ export function SendButton({ state, sendKey, stopKey, t, onSend, onStop }: SendB
       {/* The trigger is a wrapper: a disabled button does not report the pointer. */}
       <TooltipTrigger render={<span className="inline-flex shrink-0" />}>
         <Button
-          size="icon-sm"
-          className="size-8 rounded-full disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100"
+          size="icon"
+          className="rounded-full disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100 data-disabled:bg-muted data-disabled:text-muted-foreground data-disabled:opacity-100"
           aria-label={label}
           disabled={!pressable}
           focusableWhenDisabled={focusable}

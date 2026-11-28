@@ -5,8 +5,12 @@ import type { HomeChangeMode, HomeTargetInspection, HomeTargetRejectReason } fro
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@sokami/ui-desktop/components/dialog";
+import { Field, FieldContent, FieldLabel, FieldTitle } from "@sokami/ui-desktop/components/field";
+import { Item, ItemContent, ItemDescription, ItemTitle } from "@sokami/ui-desktop/components/item";
+import { RadioGroup, RadioGroupItem } from "@sokami/ui-desktop/components/radio-group";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Switch } from "@sokami/ui-desktop/components/switch";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { SettingGroup, SettingRow } from "@sokami/ui-desktop/composed/setting-row";
 import { useState } from "react";
@@ -125,13 +129,11 @@ export function AboutPage({
     <span className="inline-flex items-center gap-2">
       <span>{t("shell.about.dataFolder")}</span>
       {paths?.source === "env" ? (
-        <Badge variant="secondary" className="font-mono text-[11px] font-normal">
+        <Badge variant="secondary" className="font-mono">
           {t("shell.about.sourceEnv")}
         </Badge>
       ) : paths?.source === "custom" ? (
-        <Badge variant="outline" className="text-[11px] font-normal">
-          {t("shell.about.sourceCustom")}
-        </Badge>
+        <Badge variant="outline">{t("shell.about.sourceCustom")}</Badge>
       ) : null}
     </span>
   );
@@ -148,14 +150,20 @@ export function AboutPage({
           below={changeDialog === null && changeError !== null ? <RowError>{changeError}</RowError> : undefined}
         >
           <div className="flex items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={paths === null || isEnvControlled || busy}
-              onClick={() => void pickTarget()}
-            >
-              {t("shell.about.changeLocation")}
-            </Button>
+            {isEnvControlled ? (
+              <Tooltip>
+                <TooltipTrigger render={<span className="inline-flex" />}>
+                  <Button variant="outline" size="sm" disabled focusableWhenDisabled onClick={() => void pickTarget()}>
+                    {t("shell.about.changeLocation")}
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>{t("shell.about.errorEnv")}</TooltipContent>
+              </Tooltip>
+            ) : (
+              <Button variant="outline" size="sm" disabled={paths === null || busy} onClick={() => void pickTarget()}>
+                {t("shell.about.changeLocation")}
+              </Button>
+            )}
             <Button variant="outline" size="sm" onClick={() => onOpenFolder("root")}>
               {t("shell.about.openFolder")}
             </Button>
@@ -193,68 +201,69 @@ export function AboutPage({
           </DialogHeader>
           {changeDialog === null ? null : (
             <div className="flex flex-col gap-4">
-              <div className="rounded-lg border border-border bg-muted/40 px-3 py-2">
-                <div className="text-xs text-muted-foreground">{t("shell.about.targetPath")}</div>
-                <div className="mt-1 font-mono text-code break-all select-text">
-                  {changeDialog.inspection.ok ? changeDialog.inspection.target : changeDialog.target}
-                </div>
-              </div>
+              <Item variant="muted" size="sm">
+                <ItemContent>
+                  <ItemDescription className="line-clamp-none text-xs">{t("shell.about.targetPath")}</ItemDescription>
+                  <ItemTitle className="line-clamp-none w-full font-mono text-code font-normal break-all select-text">
+                    {changeDialog.inspection.ok ? changeDialog.inspection.target : changeDialog.target}
+                  </ItemTitle>
+                </ItemContent>
+              </Item>
 
               {!changeDialog.inspection.ok ? (
                 <RowError>{t(REJECT_KEYS[changeDialog.inspection.reason])}</RowError>
               ) : (
                 <>
                   {changeDialog.inspection.state === "has_sokami_data" ? (
-                    <Badge variant="secondary" className="w-fit font-normal">
+                    <Badge variant="secondary" className="w-fit">
                       {t("shell.about.targetHasData")}
                     </Badge>
                   ) : changeDialog.inspection.state === "non_empty" ? (
-                    <Badge variant="outline" className="w-fit font-normal">
+                    <Badge variant="outline" className="w-fit">
                       {t("shell.about.targetNonEmpty")}
                     </Badge>
                   ) : null}
 
-                  <fieldset aria-label={t("shell.about.changeTitle")} className="flex flex-col gap-2 border-0 p-0">
+                  <RadioGroup
+                    aria-label={t("shell.about.changeTitle")}
+                    value={mode}
+                    disabled={busy}
+                    onValueChange={(value) => {
+                      if (value === "migrate" || value === "switch") setMode(value);
+                    }}
+                  >
                     {changeDialog.inspection.state === "empty" ? (
-                      <button
-                        type="button"
-                        aria-pressed={mode === "migrate"}
-                        disabled={busy}
-                        onClick={() => setMode("migrate")}
-                        className={`flex items-center justify-between rounded-lg border px-3 py-2.5 text-left text-sm transition-colors ${
-                          mode === "migrate"
-                            ? "border-foreground/40 bg-accent text-foreground"
-                            : "border-border text-muted-foreground hover:bg-muted/40"
-                        }`}
-                      >
-                        <span className="font-medium">{t("shell.about.modeMigrate")}</span>
-                      </button>
+                      <FieldLabel htmlFor="sokami-home-mode-migrate" className="w-full cursor-pointer">
+                        <Field orientation="horizontal">
+                          <FieldContent>
+                            <FieldTitle>{t("shell.about.modeMigrate")}</FieldTitle>
+                          </FieldContent>
+                          <RadioGroupItem id="sokami-home-mode-migrate" value="migrate" />
+                        </Field>
+                      </FieldLabel>
                     ) : null}
-                    <button
-                      type="button"
-                      aria-pressed={mode === "switch"}
-                      disabled={busy}
-                      onClick={() => setMode("switch")}
-                      className={`flex items-center justify-between rounded-lg border px-3 py-2.5 text-left text-sm transition-colors ${
-                        mode === "switch"
-                          ? "border-foreground/40 bg-accent text-foreground"
-                          : "border-border text-muted-foreground hover:bg-muted/40"
-                      }`}
-                    >
-                      <span className="font-medium">{t("shell.about.modeSwitch")}</span>
-                    </button>
-                  </fieldset>
+                    <FieldLabel htmlFor="sokami-home-mode-switch" className="w-full cursor-pointer">
+                      <Field orientation="horizontal">
+                        <FieldContent>
+                          <FieldTitle>{t("shell.about.modeSwitch")}</FieldTitle>
+                        </FieldContent>
+                        <RadioGroupItem id="sokami-home-mode-switch" value="switch" />
+                      </Field>
+                    </FieldLabel>
+                  </RadioGroup>
 
                   {mode === "migrate" && changeDialog.inspection.state === "empty" ? (
-                    <div className="flex items-center justify-between rounded-lg border border-border px-3 py-2">
-                      <span className="text-sm text-foreground">{t("shell.about.removeOld")}</span>
+                    <Field orientation="horizontal" className="rounded-lg border border-border px-3 py-2">
+                      <FieldLabel htmlFor="sokami-home-remove-old" className="cursor-pointer font-normal">
+                        {t("shell.about.removeOld")}
+                      </FieldLabel>
                       <Switch
-                        aria-label={t("shell.about.removeOld")}
+                        id="sokami-home-remove-old"
                         checked={removeOld}
                         disabled={busy}
                         onCheckedChange={setRemoveOld}
                       />
-                    </div>
+                    </Field>
                   ) : null}
                 </>
               )}
@@ -274,7 +283,7 @@ export function AboutPage({
               <Button size="sm" disabled={busy} onClick={() => void confirmChange()}>
                 {busy ? (
                   <>
-                    <Spinner className="mr-1.5 size-3.5" />
+                    <Spinner />
                     {t("shell.about.migrating")}
                   </>
                 ) : (

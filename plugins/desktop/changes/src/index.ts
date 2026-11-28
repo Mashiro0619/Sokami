@@ -18,12 +18,18 @@ import { ChangesSettingsSection } from "./components/changes-settings-section.ts
 import { TurnChangesCard } from "./components/turn-changes-card.tsx";
 import type { ChangesSettingsInjected, ReviewTabActions, TurnChangesCardInjected } from "./entries.ts";
 import { zhCN } from "./locales/zh-CN.ts";
+import { FILE_LIST_WIDTH } from "./review-helpers.ts";
 import {
   AUTO_OPEN_REVIEW_SETTING,
   autoOpenReviewSchema,
   DIFF_MODE_SETTING,
   type DiffModeSetting,
   diffModeSchema,
+  FILE_LIST_SIDE_SETTING,
+  FILE_LIST_WIDTH_SETTING,
+  type FileListSideSetting,
+  fileListSideSchema,
+  fileListWidthSchema,
 } from "./settings.ts";
 import { buildReviewCommentQuote, createChangesStore, findLatestUndoableTurn } from "./store.ts";
 
@@ -53,9 +59,13 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   settings.define(DIFF_MODE_SETTING, { schema: diffModeSchema, default: "unified" });
   settings.define(AUTO_OPEN_REVIEW_SETTING, { schema: autoOpenReviewSchema, default: false });
+  settings.define(FILE_LIST_WIDTH_SETTING, { schema: fileListWidthSchema, default: FILE_LIST_WIDTH.initial });
+  settings.define(FILE_LIST_SIDE_SETTING, { schema: fileListSideSchema, default: "left" });
 
   const diffModeSetting = settings.source(DIFF_MODE_SETTING);
   const autoOpenSetting = settings.source(AUTO_OPEN_REVIEW_SETTING);
+  const fileListWidthSetting = settings.source(FILE_LIST_WIDTH_SETTING);
+  const fileListSideSetting = settings.source(FILE_LIST_SIDE_SETTING);
 
   const store = createChangesStore();
   let disposed = false;
@@ -147,13 +157,22 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     }
   };
 
-  // Hydrate changes for the active session on switch and on reconnect.
+  // Hydrate changes for all visible panes (primary + secondary + right aside) and any explicitly reviewed session.
   const hydrateActive = (): void => {
-    const current = sessions.currentSource.getSnapshot().current;
-    if (current?.kind === "session") hydrateSession(current.sessionId);
+    const panes = sessions.panesSource.getSnapshot();
+    const visibleIds = new Set<SessionId>();
+    if (panes.primary.target?.kind === "session") visibleIds.add(panes.primary.target.sessionId);
+    if (panes.secondary?.target?.kind === "session") visibleIds.add(panes.secondary.target.sessionId);
+    if (panes.aside?.target?.kind === "session") visibleIds.add(panes.aside.target.sessionId);
+    const activeTab = panel.activeTabSource.getSnapshot();
+    if (activeTab?.kind === REVIEW_TAB_KIND && typeof activeTab.params.sessionId === "string") {
+      visibleIds.add(activeTab.params.sessionId as SessionId);
+    }
+    for (const sid of visibleIds) hydrateSession(sid);
   };
   hydrateActive();
-  ctx.effect(() => sessions.currentSource.subscribe(hydrateActive));
+  ctx.effect(() => sessions.panesSource.subscribe(hydrateActive));
+  ctx.effect(() => panel.activeTabSource.subscribe(hydrateActive));
   host.onConnected(() => {
     hydrateActive();
   });
@@ -241,7 +260,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       inject: (): TurnChangesCardInjected => ({
         sources: {
           connection: host.connection,
-          current: sessions.currentSource,
+          panes: sessions.panesSource,
         },
         onOpenReview: openReview,
         onUndo: (sessionId, turnId, paths, force) => performUndoOrRedo("undo", sessionId, turnId, paths, force),
@@ -262,6 +281,16 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     setDiffMode: (mode: DiffModeSetting) => {
       settings.set(DIFF_MODE_SETTING, mode).catch((error: unknown) => {
         logger.warn("diff mode setting not saved", { error });
+      });
+    },
+    setFileListWidth: (width: number) => {
+      settings.set(FILE_LIST_WIDTH_SETTING, width).catch((error: unknown) => {
+        logger.warn("file list width setting not saved", { error });
+      });
+    },
+    setFileListSide: (side: FileListSideSetting) => {
+      settings.set(FILE_LIST_SIDE_SETTING, side).catch((error: unknown) => {
+        logger.warn("file list side setting not saved", { error });
       });
     },
     addComment: (input) => {
@@ -296,6 +325,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     currentSource: sessions.currentSource,
     connectionSource: host.connection,
     diffModeSource: diffModeSetting,
+    fileListWidthSource: fileListWidthSetting,
+    fileListSideSource: fileListSideSetting,
     t: i18n.t,
     actions: reviewActions,
   };

@@ -86,12 +86,25 @@ export interface ChangeHomeOptions {
   readonly removeOld?: boolean;
 }
 
+/** One file-type filter entry accepted by native open/save dialogs. */
+export interface DialogFileFilter {
+  readonly name: string;
+  readonly extensions: readonly string[];
+}
+
+/** Options for picking local files via a native open dialog. */
+export interface PickFilesOptions {
+  readonly title: string;
+  readonly multiple?: boolean;
+  readonly filters?: readonly DialogFileFilter[];
+}
+
 /** Options for saving a UTF-8 text file via a native save dialog. */
 export interface SaveTextFileOptions {
   readonly title: string;
   readonly defaultPath?: string;
   readonly content: string;
-  readonly filters?: readonly { readonly name: string; readonly extensions: readonly string[] }[];
+  readonly filters?: readonly DialogFileFilter[];
 }
 
 /** Payload for a native OS notification toast. */
@@ -138,7 +151,7 @@ export interface NativeBridge {
   /** Resolves to `null` when the user cancels. */
   dialog: {
     pickFolder(options: { title: string }): Promise<string | null>;
-    pickFiles?(options: { title: string; multiple?: boolean }): Promise<string[]>;
+    pickFiles?(options: PickFilesOptions): Promise<string[]>;
     saveTextFile?(options: SaveTextFileOptions): Promise<string | null>;
   };
   notifications?: {
@@ -189,7 +202,7 @@ export class NativeService extends Service {
   readonly systemTheme: Source<SystemTheme>;
   readonly dialog: {
     pickFolder(options: { title: string }): Promise<string | null>;
-    pickFiles(options: { title: string; multiple?: boolean }): Promise<string[]>;
+    pickFiles(options: PickFilesOptions): Promise<string[]>;
     saveTextFile(options: SaveTextFileOptions): Promise<string | null>;
   };
   readonly files: {

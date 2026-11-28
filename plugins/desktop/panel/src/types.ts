@@ -18,6 +18,7 @@ export interface PanelScope {
 /** Allowed Lucide icon names for panel tabs and launchers. */
 export type PanelIconName =
   | "AlertTriangle"
+  | "Bot"
   | "FileCode2"
   | "FileText"
   | "FolderTree"

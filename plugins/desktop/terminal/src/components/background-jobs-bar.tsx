@@ -4,7 +4,9 @@ import type { BackgroundJobId } from "@sokami/contracts";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { Card, CardContent } from "@sokami/ui-desktop/components/card";
-import { LoaderCircle, Square, Terminal } from "lucide-react";
+import { Spinner } from "@sokami/ui-desktop/components/spinner";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
+import { Square, Terminal } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { BackgroundJobsBarProps } from "../entries.ts";
 import { filterBarBackgroundJobs } from "../store.ts";
@@ -64,27 +66,33 @@ export function BackgroundJobsBar({
           const elapsedMs = Math.max(0, now - job.startedAt);
           return (
             <div key={job.id} data-bg-job-id={job.id} className="flex min-w-0 items-center gap-2">
-              <LoaderCircle className="size-3.5 shrink-0 animate-spin text-muted-foreground" aria-hidden="true" />
-              <Badge variant="secondary" className="shrink-0 font-normal">
+              <Spinner className="size-3.5 shrink-0 text-muted-foreground" />
+              <Badge variant="secondary" className="shrink-0">
                 {t("terminal.jobs.barBadge")}
               </Badge>
-              <button
-                type="button"
-                className="min-w-0 flex-1 truncate text-left font-mono text-[11.5px] text-foreground/90 hover:underline"
-                title={job.command}
-                onClick={() => onInspectJob(job.id)}
-              >
-                {job.command}
-              </button>
-              <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
-                {formatDuration(elapsedMs)}
-              </span>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="link"
+                      size="xs"
+                      className="h-auto min-w-0 flex-1 justify-start truncate px-0 font-mono text-xs font-normal text-foreground/90"
+                      onClick={() => onInspectJob(job.id)}
+                    />
+                  }
+                >
+                  <span className="truncate">{job.command}</span>
+                </TooltipTrigger>
+                <TooltipContent className="max-w-md font-mono break-all">{job.command}</TooltipContent>
+              </Tooltip>
+              <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{formatDuration(elapsedMs)}</span>
               <div className="flex shrink-0 items-center gap-0.5">
                 <Button
                   type="button"
                   variant="ghost"
                   size="xs"
-                  className="h-6 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+                  className="text-muted-foreground hover:text-foreground"
                   onClick={() => onInspectJob(job.id)}
                 >
                   <Terminal className="size-3" />
@@ -92,9 +100,8 @@ export function BackgroundJobsBar({
                 </Button>
                 <Button
                   type="button"
-                  variant="ghost"
+                  variant="destructive"
                   size="xs"
-                  className="h-6 gap-1 px-1.5 text-[11px] text-destructive hover:text-destructive"
                   disabled={!connected || killing}
                   onClick={() => void handleKill(job.id)}
                 >

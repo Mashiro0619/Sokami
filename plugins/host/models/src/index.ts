@@ -53,6 +53,7 @@ export type {
   ModelRequest,
   ModelStreamEvent,
   ModelTextPart,
+  ModelTiming,
   ModelToolDefinition,
   ModelUsage,
   ProviderProxy,

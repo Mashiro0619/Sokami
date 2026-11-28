@@ -1,6 +1,7 @@
 // The entry at the bottom of the sidebar that opens the settings modal dialog.
 
 import { Button } from "@sokami/ui-desktop/components/button";
+import { Kbd } from "@sokami/ui-desktop/components/kbd";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { Settings } from "lucide-react";
 import type { SettingsEntryProps } from "../entries.ts";
@@ -16,7 +17,7 @@ export function SettingsEntry({ dismissSidebar, t, useOpen, onOpen }: SettingsEn
         render={
           <Button
             variant="ghost"
-            className="h-8 w-full justify-start gap-2 rounded-lg px-2 text-[13px] font-normal text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-foreground"
+            className="h-8 w-full justify-start gap-2 rounded-lg px-2 text-[13px] font-normal text-sidebar-foreground/80 hover:bg-sidebar-accent! hover:text-sidebar-foreground"
             onClick={() => {
               dismissSidebar();
               onOpen();
@@ -27,8 +28,9 @@ export function SettingsEntry({ dismissSidebar, t, useOpen, onOpen }: SettingsEn
         <Settings className="size-4 text-muted-foreground" />
         <span className="min-w-0 truncate">{t("settings.sidebar.open")}</span>
       </TooltipTrigger>
-      <TooltipContent side="right">
-        {key === undefined ? title : t("settings.view.commandHint", { title, key })}
+      <TooltipContent side="right" className="flex items-center gap-1.5">
+        <span>{title}</span>
+        {key !== undefined ? <Kbd>{key}</Kbd> : null}
       </TooltipContent>
     </Tooltip>
   );

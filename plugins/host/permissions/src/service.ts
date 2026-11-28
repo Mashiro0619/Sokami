@@ -7,6 +7,7 @@ import {
   type ClarificationId,
   type ItemId,
   isId,
+  type JsonObject,
   type ModelId,
   newId,
   type PermissionRuleId,
@@ -17,9 +18,11 @@ import {
   type TurnId,
 } from "@sokami/contracts";
 import type { ModelService } from "@sokami/host-models";
+import type { ModelUsage } from "@sokami/host-models/protocol";
 import type { ResourceService } from "@sokami/host-resources";
 import type { RpcService } from "@sokami/host-rpc";
 import type { SessionService } from "@sokami/host-sessions";
+import type { SessionSummary } from "@sokami/host-sessions/protocol";
 import type { SettingsService } from "@sokami/host-settings";
 import type { ToolGuard, ToolGuardDecision, ToolService } from "@sokami/host-tools";
 import { analyzeCommand, extractCommandPathArgs, isBannedPrefix, type ShellFlavor } from "./command-parser.ts";
@@ -73,6 +76,7 @@ export interface PermissionSessionsBridge
     SessionService,
     "getSummary" | "appendContextMessage" | "recordPlanProposed" | "recordPlanResolved" | "adoptPlan"
   > {
+  list?(): SessionSummary[];
   recentContextForGuardian(sessionId: SessionId, afterSeq?: number): GuardianContextItem[];
   recordPermissionModeChanged?(
     sessionId: SessionId,
@@ -195,6 +199,16 @@ export class PermissionService extends Service {
     });
   }
 
+  /** Invokes an optional observer callback without letting an observer error break or leak interactive waits. */
+  private notifyObserver(callback: string, fn: (() => void) | undefined): void {
+    if (fn === undefined) return;
+    try {
+      fn();
+    } catch (error) {
+      this.deps.warn?.("permissions observer callback failed", { callback, error });
+    }
+  }
+
   getDefaultMode(): PermissionMode {
     const val = this.deps.settings.get(PermissionSettingsKey.defaultMode);
     if (val === "plan" || val === "ask" || val === "workspace_auto" || val === "auto_review" || val === "full_access") {
@@ -217,6 +231,10 @@ export class PermissionService extends Service {
       cursor = sessions.getSummary(cursor)?.parentSessionId;
     }
     return ceiling;
+  }
+
+  getCeiling(sessionId?: SessionId): PermissionMode | undefined {
+    return sessionId === undefined ? undefined : this.resolveAncestorCeiling(sessionId);
   }
 
   getMode(sessionId?: SessionId): PermissionMode {
@@ -260,7 +278,7 @@ export class PermissionService extends Service {
     const ceiling = this.resolveAncestorCeiling(sessionId);
     if (ceiling !== undefined && PERMISSION_RANK[mode] > PERMISSION_RANK[ceiling]) {
       throw new SokamiError(
-        PermissionErrorCode.bannedPrefix,
+        PermissionErrorCode.exceedsAncestorCeiling,
         `Subagent permission mode "${mode}" cannot exceed ancestor session mode "${ceiling}".`,
         { details: { sessionId, requestedMode: mode, ceiling } },
       );
@@ -273,7 +291,12 @@ export class PermissionService extends Service {
       this.previousNonPlanModes.set(sessionId, mode);
     }
     this.deps.store.setSessionMode(sessionId, mode, this.now());
-    this.deps.rpc.notify("permission/modeChanged", { sessionId, mode });
+    this.deps.rpc.notify("permission/modeChanged", {
+      sessionId,
+      mode,
+      ...(ceiling === undefined ? {} : { ceiling }),
+    });
+    this.notifyDescendantCeilings(sessionId);
     if (previous !== mode) {
       sessions?.recordPermissionModeChanged?.(sessionId, {
         previousMode: previous,
@@ -286,6 +309,41 @@ export class PermissionService extends Service {
       });
     }
     return mode;
+  }
+
+  /** Pushes updated effective mode and ancestor ceiling to every descendant subagent when a parent mode changes. */
+  private notifyDescendantCeilings(rootSessionId: SessionId): void {
+    const all = this.deps.getSessions()?.list?.();
+    if (all === undefined || all.length === 0) return;
+    const byParent = new Map<SessionId, SessionId[]>();
+    for (const s of all) {
+      if (s.parentSessionId === undefined) continue;
+      let children = byParent.get(s.parentSessionId);
+      if (children === undefined) {
+        children = [];
+        byParent.set(s.parentSessionId, children);
+      }
+      children.push(s.id);
+    }
+    const visited = new Set<SessionId>([rootSessionId]);
+    const queue: SessionId[] = [rootSessionId];
+    while (queue.length > 0) {
+      const current = queue.shift();
+      if (current === undefined) break;
+      const children = byParent.get(current);
+      if (children === undefined) continue;
+      for (const childId of children) {
+        if (visited.has(childId)) continue;
+        visited.add(childId);
+        queue.push(childId);
+        const childCeiling = this.resolveAncestorCeiling(childId);
+        this.deps.rpc.notify("permission/modeChanged", {
+          sessionId: childId,
+          mode: this.getMode(childId),
+          ...(childCeiling === undefined ? {} : { ceiling: childCeiling }),
+        });
+      }
+    }
   }
 
   listRules(projectId?: ProjectId | null): PermissionRule[] {
@@ -439,12 +497,12 @@ export class PermissionService extends Service {
       ...(input.reason === undefined ? {} : { reason: input.reason }),
     });
     this.pendingApprovals.delete(input.approvalId);
-    this.deps.onPendingChanged?.(pending.sessionId);
     this.deps.rpc.notify("approval/resolved", {
       approvalId: input.approvalId,
       sessionId: pending.sessionId,
       decision: input.decision,
     });
+    this.notifyObserver("onPendingChanged", () => this.deps.onPendingChanged?.(pending.sessionId));
     waiter.resolve({
       decision: input.decision,
       ...(input.reason === undefined ? {} : { reason: input.reason }),
@@ -469,11 +527,11 @@ export class PermissionService extends Service {
       answerCount: input.answers.length,
     });
     this.pendingClarifications.delete(input.clarificationId);
-    this.deps.onPendingChanged?.(waiter.pending.sessionId);
     this.deps.rpc.notify("clarification/resolved", {
       clarificationId: input.clarificationId,
       sessionId: waiter.pending.sessionId,
     });
+    this.notifyObserver("onPendingChanged", () => this.deps.onPendingChanged?.(waiter.pending.sessionId));
     waiter.resolve({
       cancelled: false,
       skippedAll: input.skippedAll === true,
@@ -552,12 +610,12 @@ export class PermissionService extends Service {
     }
 
     this.pendingPlans.delete(input.planId);
-    this.deps.onPendingChanged?.(pending.sessionId);
     this.deps.rpc.notify("plan/resolved", {
       planId: input.planId,
       sessionId: pending.sessionId,
       decision: input.decision,
     });
+    this.notifyObserver("onPendingChanged", () => this.deps.onPendingChanged?.(pending.sessionId));
     waiter.resolve({
       decision: input.decision,
       ...(input.feedback === undefined ? {} : { feedback: input.feedback }),
@@ -704,12 +762,12 @@ export class PermissionService extends Service {
               skippedAll: false,
               answerCount: 0,
             });
-            this.deps.onPendingChanged?.(input.sessionId);
             this.deps.rpc.notify("clarification/resolved", {
               clarificationId,
               sessionId: input.sessionId,
               cancelled: true,
             });
+            this.notifyObserver("onPendingChanged", () => this.deps.onPendingChanged?.(input.sessionId));
             resolve({ cancelled: true, skippedAll: false, answers: [] });
           };
           input.signal.addEventListener("abort", onAbort, { once: true });
@@ -720,8 +778,8 @@ export class PermissionService extends Service {
               resolve(res);
             },
           });
-          this.deps.onPendingChanged?.(input.sessionId);
           this.deps.rpc.notify("clarification/requested", { clarification: pending });
+          this.notifyObserver("onPendingChanged", () => this.deps.onPendingChanged?.(input.sessionId));
         });
         return { clarificationId, ...outcome };
       },
@@ -788,8 +846,8 @@ export class PermissionService extends Service {
                 status: "cancelled",
               });
             }
-            this.deps.onPendingChanged?.(input.sessionId);
             this.deps.rpc.notify("plan/resolved", { planId, sessionId: input.sessionId, decision: "cancelled" });
+            this.notifyObserver("onPendingChanged", () => this.deps.onPendingChanged?.(input.sessionId));
             resolve({ decision: "cancelled" });
           };
           input.signal.addEventListener("abort", onAbort, { once: true });
@@ -801,8 +859,8 @@ export class PermissionService extends Service {
               resolve(res);
             },
           });
-          this.deps.onPendingChanged?.(input.sessionId);
           this.deps.rpc.notify("plan/proposed", { plan: pending });
+          this.notifyObserver("onPendingChanged", () => this.deps.onPendingChanged?.(input.sessionId));
         });
         return { planId, ...outcome };
       },
@@ -1157,30 +1215,24 @@ export class PermissionService extends Service {
       return { decision: "allow" };
     }
     if (mode === "auto_review" && this.resolveGuardianModelId(sessionModelId) !== undefined) {
-      const reviewed = await this.runGuardian({
+      return this.reviewWithGuardian({
         execCtx,
         sessionModelId,
         toolName,
         summary,
-      });
-      if (reviewed.cancelled) {
-        return { decision: "deny", reason: "Guardian review cancelled.", outcome: "interrupted" };
-      }
-      if (reviewed.action === "allow") return { decision: "allow" };
-      if (reviewed.action === "deny") {
-        return { decision: "deny", reason: `Guardian denied network fetch: ${reviewed.summary.rationale}` };
-      }
-      return this.requestManualApproval({
-        execCtx,
-        projectId,
-        toolName,
-        summary,
-        domain,
-        riskLevel: reviewed.summary.riskLevel,
-        reason: `Fetching external URL (${domain}) requires confirmation`,
-        guardian: reviewed.summary,
-        sessionKey,
-        canAlwaysAllow: true,
+        denyPrefix: "Guardian denied network fetch",
+        manualApproval: (guardianSummary) => ({
+          execCtx,
+          projectId,
+          toolName,
+          summary,
+          domain,
+          riskLevel: guardianSummary.riskLevel,
+          reason: `Fetching external URL (${domain}) requires confirmation`,
+          guardian: guardianSummary,
+          sessionKey,
+          canAlwaysAllow: true,
+        }),
       });
     }
     return this.requestManualApproval({
@@ -1304,32 +1356,26 @@ export class PermissionService extends Service {
       : `MCP tool "${toolName}" on server "${mcpServer}" requires confirmation in "${mode}" mode`;
 
     if (mode === "auto_review" && this.resolveGuardianModelId(sessionModelId) !== undefined) {
-      const reviewed = await this.runGuardian({
+      return this.reviewWithGuardian({
         execCtx,
         sessionModelId,
         toolName,
         summary,
         ...(isDestructive ? { dangerReasons: [`Destructive MCP tool on server "${mcpServer}"`] } : {}),
-      });
-      if (reviewed.cancelled) {
-        return { decision: "deny", reason: "Guardian review cancelled.", outcome: "interrupted" };
-      }
-      if (reviewed.action === "allow") return { decision: "allow" };
-      if (reviewed.action === "deny") {
-        return { decision: "deny", reason: `Guardian denied MCP tool: ${reviewed.summary.rationale}` };
-      }
-      return this.requestManualApproval({
-        execCtx,
-        projectId,
-        toolName,
-        summary,
-        mcpServer,
-        riskLevel: reviewed.summary.riskLevel,
-        ...(isDestructive ? { dangerousReason: `Destructive MCP tool on server "${mcpServer}"` } : {}),
-        reason,
-        guardian: reviewed.summary,
-        sessionKey,
-        canAlwaysAllow: !isDestructive,
+        denyPrefix: "Guardian denied MCP tool",
+        manualApproval: (guardianSummary) => ({
+          execCtx,
+          projectId,
+          toolName,
+          summary,
+          mcpServer,
+          riskLevel: guardianSummary.riskLevel,
+          ...(isDestructive ? { dangerousReason: `Destructive MCP tool on server "${mcpServer}"` } : {}),
+          reason,
+          guardian: guardianSummary,
+          sessionKey,
+          canAlwaysAllow: !isDestructive,
+        }),
       });
     }
 
@@ -1579,32 +1625,26 @@ export class PermissionService extends Service {
     const riskLevel: RiskLevel = protectedReason !== undefined ? "high" : outsideWorkspace ? "high" : "medium";
 
     if (mode === "auto_review" && this.resolveGuardianModelId(sessionModelId) !== undefined) {
-      const reviewed = await this.runGuardian({
+      return this.reviewWithGuardian({
         execCtx,
         sessionModelId,
         toolName,
         summary,
         paths: resolvedPaths,
         ...(protectedReason === undefined ? {} : { dangerReasons: [protectedReason] }),
-      });
-      if (reviewed.cancelled) {
-        return { decision: "deny", reason: "Guardian review cancelled.", outcome: "interrupted" };
-      }
-      if (reviewed.action === "allow") return { decision: "allow" };
-      if (reviewed.action === "deny") {
-        return { decision: "deny", reason: `Guardian denied ${toolName}: ${reviewed.summary.rationale}` };
-      }
-      return this.requestManualApproval({
-        execCtx,
-        projectId,
-        toolName,
-        summary,
-        paths: resolvedPaths,
-        riskLevel: reviewed.summary.riskLevel,
-        reason,
-        guardian: reviewed.summary,
-        sessionKey,
-        canAlwaysAllow: true,
+        denyPrefix: `Guardian denied ${toolName}`,
+        manualApproval: (guardianSummary) => ({
+          execCtx,
+          projectId,
+          toolName,
+          summary,
+          paths: resolvedPaths,
+          riskLevel: guardianSummary.riskLevel,
+          reason,
+          guardian: guardianSummary,
+          sessionKey,
+          canAlwaysAllow: true,
+        }),
       });
     }
 
@@ -1843,7 +1883,7 @@ export class PermissionService extends Service {
         ...(safeReadPathIssue === undefined ? [] : [safeReadPathIssue]),
         ...(protectedCwdReason === undefined ? [] : [protectedCwdReason]),
       ];
-      const reviewed = await this.runGuardian({
+      return this.reviewWithGuardian({
         execCtx,
         sessionModelId,
         toolName,
@@ -1851,27 +1891,23 @@ export class PermissionService extends Service {
         command,
         paths: cwdPaths,
         ...(extraReasons.length > 0 ? { dangerReasons: extraReasons } : {}),
-      });
-      if (reviewed.cancelled) {
-        return { decision: "deny", reason: "Guardian review cancelled.", outcome: "interrupted" };
-      }
-      if (reviewed.action === "allow") return { decision: "allow" };
-      if (reviewed.action === "deny") {
-        return { decision: "deny", reason: `Guardian denied command: ${reviewed.summary.rationale}` };
-      }
-      return this.requestManualApproval({
-        execCtx,
-        projectId,
-        toolName,
-        summary,
-        command,
-        riskLevel: reviewed.summary.riskLevel,
-        ...(analysis.danger.dangerous ? { dangerousReason: analysis.danger.reasons.join("; ") } : {}),
-        reason,
-        guardian: reviewed.summary,
-        ...(canSuggestPrefix && analysis.suggestedPrefix !== null ? { suggestedPrefix: analysis.suggestedPrefix } : {}),
-        sessionKey: analysis.sessionKey,
-        canAlwaysAllow: canSuggestPrefix,
+        denyPrefix: "Guardian denied command",
+        manualApproval: (guardianSummary) => ({
+          execCtx,
+          projectId,
+          toolName,
+          summary,
+          command,
+          riskLevel: guardianSummary.riskLevel,
+          ...(analysis.danger.dangerous ? { dangerousReason: analysis.danger.reasons.join("; ") } : {}),
+          reason,
+          guardian: guardianSummary,
+          ...(canSuggestPrefix && analysis.suggestedPrefix !== null
+            ? { suggestedPrefix: analysis.suggestedPrefix }
+            : {}),
+          sessionKey: analysis.sessionKey,
+          canAlwaysAllow: canSuggestPrefix,
+        }),
       });
     }
 
@@ -1888,6 +1924,132 @@ export class PermissionService extends Service {
       sessionKey: analysis.sessionKey,
       canAlwaysAllow: canSuggestPrefix,
     });
+  }
+
+  private serializeGuardianUsage(usage: ModelUsage | undefined): JsonObject | undefined {
+    if (usage === undefined) return undefined;
+    const nonNeg = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
+    const inputTokens = nonNeg(usage.inputTokens);
+    const outputTokens = nonNeg(usage.outputTokens);
+    const cacheReadTokens = nonNeg(usage.cacheReadTokens);
+    const cacheWriteTokens = nonNeg(usage.cacheWriteTokens);
+    const reasoningTokens = nonNeg(usage.reasoningTokens);
+    if (
+      inputTokens === 0 &&
+      outputTokens === 0 &&
+      cacheReadTokens === 0 &&
+      cacheWriteTokens === 0 &&
+      reasoningTokens === 0
+    ) {
+      return undefined;
+    }
+    return {
+      inputTokens,
+      outputTokens,
+      cacheReadTokens,
+      cacheWriteTokens,
+      ...(reasoningTokens > 0 ? { reasoningTokens } : {}),
+    };
+  }
+
+  private buildGuardianDetails(
+    verdict: "approved" | "denied" | "fallback",
+    summary: GuardianReviewSummary,
+    extra?: {
+      manualDecision?: "allow" | "deny";
+      circuitTripped?: boolean;
+      modelName?: string;
+      usage?: ModelUsage;
+    },
+  ): JsonObject {
+    const serializedUsage = this.serializeGuardianUsage(extra?.usage);
+    return {
+      guardian: {
+        verdict,
+        riskLevel: summary.riskLevel,
+        userAuthorization: summary.userAuthorization,
+        rationale: summary.rationale,
+        ...(summary.fallbackToManual === true ? { fallbackToManual: true } : {}),
+        ...(extra?.circuitTripped === true ? { circuitTripped: true } : {}),
+        ...(extra?.manualDecision === undefined ? {} : { manualDecision: extra.manualDecision }),
+        ...(extra?.modelName === undefined ? {} : { modelName: extra.modelName }),
+        ...(serializedUsage === undefined ? {} : { usage: serializedUsage }),
+      },
+    };
+  }
+
+  private async reviewWithGuardian(input: {
+    execCtx: Parameters<ToolGuard>[0]["ctx"];
+    sessionModelId: ModelId | undefined;
+    toolName: string;
+    summary: string;
+    command?: string;
+    paths?: readonly string[];
+    dangerReasons?: readonly string[];
+    denyPrefix: string;
+    manualApproval: (guardian: GuardianReviewSummary) => Parameters<PermissionService["requestManualApproval"]>[0];
+  }): Promise<ToolGuardDecision> {
+    const reviewed = await this.runGuardian({
+      execCtx: input.execCtx,
+      sessionModelId: input.sessionModelId,
+      toolName: input.toolName,
+      summary: input.summary,
+      ...(input.command === undefined ? {} : { command: input.command }),
+      ...(input.paths === undefined ? {} : { paths: input.paths }),
+      ...(input.dangerReasons === undefined ? {} : { dangerReasons: input.dangerReasons }),
+    });
+    const telemetry = {
+      ...(reviewed.modelName === undefined ? {} : { modelName: reviewed.modelName }),
+      ...(reviewed.usage === undefined ? {} : { usage: reviewed.usage }),
+    };
+    if (reviewed.cancelled) {
+      const serializedUsage = this.serializeGuardianUsage(reviewed.usage);
+      return {
+        decision: "deny",
+        reason: "Guardian review cancelled.",
+        outcome: "interrupted",
+        ...(serializedUsage === undefined
+          ? {}
+          : {
+              details: {
+                guardian: {
+                  ...(reviewed.modelName === undefined ? {} : { modelName: reviewed.modelName }),
+                  usage: serializedUsage,
+                },
+              },
+            }),
+      };
+    }
+    if (reviewed.action === "allow") {
+      return {
+        decision: "allow",
+        details: this.buildGuardianDetails("approved", reviewed.summary, telemetry),
+      };
+    }
+    if (reviewed.action === "deny") {
+      return {
+        decision: "deny",
+        reason: `${input.denyPrefix}: ${reviewed.summary.rationale}`,
+        details: this.buildGuardianDetails("denied", reviewed.summary, {
+          ...telemetry,
+          ...(reviewed.circuitTripped === true ? { circuitTripped: true } : {}),
+        }),
+      };
+    }
+    const manual = await this.requestManualApproval(input.manualApproval(reviewed.summary));
+    if (manual.decision === "deny" && manual.outcome === "interrupted") {
+      return {
+        ...manual,
+        details: this.buildGuardianDetails("fallback", reviewed.summary, telemetry),
+      };
+    }
+    return {
+      ...manual,
+      details: this.buildGuardianDetails("fallback", reviewed.summary, {
+        ...telemetry,
+        manualDecision: manual.decision,
+      }),
+    };
   }
 
   private async runGuardian(input: {
@@ -1907,20 +2069,25 @@ export class PermissionService extends Service {
     const afterSeq = this.guardian.getLastEventSeq(input.execCtx.sessionId);
     const contextItems = this.deps.getSessions()?.recentContextForGuardian(input.execCtx.sessionId, afterSeq) ?? [];
 
-    return this.guardian.review({
-      sessionId: input.execCtx.sessionId,
-      turnId: input.execCtx.turnId,
-      ...(input.sessionModelId === undefined ? {} : { sessionModelId: input.sessionModelId }),
-      guardianModelId,
-      timeoutMs,
-      contextItems,
-      toolName: input.toolName,
-      summary: input.summary,
-      ...(input.command === undefined ? {} : { command: input.command }),
-      ...(input.paths === undefined ? {} : { paths: input.paths }),
-      ...(input.dangerReasons === undefined ? {} : { dangerReasons: input.dangerReasons }),
-      signal: input.execCtx.signal,
-    });
+    input.execCtx.onPhase?.("guardian_reviewing");
+    try {
+      return await this.guardian.review({
+        sessionId: input.execCtx.sessionId,
+        turnId: input.execCtx.turnId,
+        ...(input.sessionModelId === undefined ? {} : { sessionModelId: input.sessionModelId }),
+        guardianModelId,
+        timeoutMs,
+        contextItems,
+        toolName: input.toolName,
+        summary: input.summary,
+        ...(input.command === undefined ? {} : { command: input.command }),
+        ...(input.paths === undefined ? {} : { paths: input.paths }),
+        ...(input.dangerReasons === undefined ? {} : { dangerReasons: input.dangerReasons }),
+        signal: input.execCtx.signal,
+      });
+    } finally {
+      input.execCtx.onPhase?.(null);
+    }
   }
 
   private async requestManualApproval(input: {
@@ -1988,36 +2155,41 @@ export class PermissionService extends Service {
           ...(input.paths === undefined ? {} : { paths: input.paths }),
         });
 
-        return await new Promise<{ decision: ApprovalDecision | "cancelled"; reason?: string }>((resolve) => {
-          const onAbort = (): void => {
-            if (!this.pendingApprovals.delete(approvalId)) return;
-            sessions?.recordApprovalResolved?.(input.execCtx.sessionId, input.execCtx.turnId, {
-              approvalId,
-              decision: "cancelled",
+        input.execCtx.onPhase?.("awaiting_approval");
+        try {
+          return await new Promise<{ decision: ApprovalDecision | "cancelled"; reason?: string }>((resolve) => {
+            const onAbort = (): void => {
+              if (!this.pendingApprovals.delete(approvalId)) return;
+              sessions?.recordApprovalResolved?.(input.execCtx.sessionId, input.execCtx.turnId, {
+                approvalId,
+                decision: "cancelled",
+              });
+              this.deps.rpc.notify("approval/resolved", {
+                approvalId,
+                sessionId: input.execCtx.sessionId,
+                decision: "cancelled",
+              });
+              this.notifyObserver("onPendingChanged", () => this.deps.onPendingChanged?.(input.execCtx.sessionId));
+              resolve({ decision: "cancelled" });
+            };
+            input.execCtx.signal.addEventListener("abort", onAbort, { once: true });
+            this.pendingApprovals.set(approvalId, {
+              pending,
+              sessionKey: input.sessionKey,
+              projectId: input.projectId,
+              isForceAsk: input.isForceAsk === true,
+              resolve: (res) => {
+                input.execCtx.signal.removeEventListener("abort", onAbort);
+                resolve(res);
+              },
             });
-            this.deps.onPendingChanged?.(input.execCtx.sessionId);
-            this.deps.rpc.notify("approval/resolved", {
-              approvalId,
-              sessionId: input.execCtx.sessionId,
-              decision: "cancelled",
-            });
-            resolve({ decision: "cancelled" });
-          };
-          input.execCtx.signal.addEventListener("abort", onAbort, { once: true });
-          this.pendingApprovals.set(approvalId, {
-            pending,
-            sessionKey: input.sessionKey,
-            projectId: input.projectId,
-            isForceAsk: input.isForceAsk === true,
-            resolve: (res) => {
-              input.execCtx.signal.removeEventListener("abort", onAbort);
-              resolve(res);
-            },
+            this.deps.rpc.notify("approval/requested", { approval: pending });
+            this.notifyObserver("onApprovalRequested", () => this.deps.onApprovalRequested?.(pending));
+            this.notifyObserver("onPendingChanged", () => this.deps.onPendingChanged?.(input.execCtx.sessionId));
           });
-          this.deps.onApprovalRequested?.(pending);
-          this.deps.onPendingChanged?.(input.execCtx.sessionId);
-          this.deps.rpc.notify("approval/requested", { approval: pending });
-        });
+        } finally {
+          input.execCtx.onPhase?.(null);
+        }
       },
     );
 

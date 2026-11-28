@@ -22,6 +22,8 @@ export interface Slots {
     component: ComponentType<NoInfer<SlotComponentProps<N, C, S, I>>>,
   ): () => void;
 
+  createRenderer<const C extends SlotChildren>(children: C): RenderSlot<keyof C & SlotName>;
+
   entries<N extends SlotName>(name: N): Source<readonly SlotEntryInfo<N>[]>;
 
   reportUndeclared(): readonly UndeclaredEntry[];

@@ -80,11 +80,7 @@ function TraceCollapsible({
       }
   )) {
   return (
-    <Collapsible
-      data-slot="trace-collapsible"
-      className={cn("group/trace-collapsible flex w-full min-w-0 flex-col", className)}
-      {...props}
-    />
+    <Collapsible data-slot="trace-collapsible" className={cn("flex w-full min-w-0 flex-col", className)} {...props} />
   );
 }
 
@@ -116,7 +112,7 @@ function TraceCollapsibleContent({ className, children, ...props }: React.Compon
       <div
         data-slot="trace-collapsible-content-inner"
         className={cn(
-          "mt-2 mb-1 ml-1.5 min-w-0 border-l pr-1 pl-3.5 leading-relaxed wrap-break-word text-muted-foreground group-has-[[data-slot=trace-line]>[data-slot=trace-icon]]/trace-collapsible:ml-[calc(--spacing(2)-1px)] group-has-[[data-slot=trace-line]>[data-slot=trace-icon]]/trace-collapsible:pl-4",
+          "mt-2 mb-1 ml-1.5 min-w-0 border-l pr-1 pl-3.5 leading-relaxed wrap-break-word text-muted-foreground [[data-slot=trace-collapsible]:has(>[data-slot=trace-collapsible-trigger]>[data-slot=trace-line]>[data-slot=trace-icon])>[data-slot=trace-collapsible-content]>&]:ml-[calc(--spacing(2)-1px)] [[data-slot=trace-collapsible]:has(>[data-slot=trace-collapsible-trigger]>[data-slot=trace-line]>[data-slot=trace-icon])>[data-slot=trace-collapsible-content]>&]:pl-4",
           className,
         )}
       >

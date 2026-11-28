@@ -1,7 +1,7 @@
 // The connection banner: one row below the title bar while there is no usable connection to the Host.
 
 import type { Translate } from "@sokami/desktop-i18n";
-import { Alert, AlertDescription, AlertTitle } from "@sokami/ui-desktop/components/alert";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@sokami/ui-desktop/components/alert";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Details } from "@sokami/ui-desktop/composed/details";
@@ -61,37 +61,38 @@ export function ConnectionBanner({ banner, t, onRestart, onReload }: ConnectionB
       }}
       role={progress ? "status" : "alert"}
       variant={progress ? "default" : "destructive"}
-      className="flex min-h-10 shrink-0 items-start gap-2 rounded-none border-x-0 border-b-0 bg-sidebar px-3 py-2 outline-none"
+      className="min-h-10 shrink-0 rounded-none border-x-0 border-b-0 bg-sidebar px-3 py-2 outline-none has-data-[slot=alert-action]:pr-28"
     >
-      {progress ? (
-        <Spinner className="mt-0.5 shrink-0" />
-      ) : (
-        <CircleAlert aria-hidden="true" className="mt-0.5 shrink-0" />
-      )}
-      <div className="min-w-0 flex-1">
-        <AlertTitle className="font-normal">{t(banner.title)}</AlertTitle>
-        {banner.body === null ? null : <AlertDescription>{t(banner.body)}</AlertDescription>}
-        {lines.length === 0 ? null : <Details className="mt-1" text={lines.join("\n")} />}
-      </div>
+      {progress ? <Spinner /> : <CircleAlert aria-hidden="true" />}
+      <AlertTitle>{t(banner.title)}</AlertTitle>
+      {banner.body !== null || lines.length > 0 ? (
+        <AlertDescription>
+          {banner.body === null ? null : <p>{t(banner.body)}</p>}
+          {lines.length === 0 ? null : <Details className="mt-1" text={lines.join("\n")} />}
+        </AlertDescription>
+      ) : null}
       {banner.action === "restart" ? (
-        <Button
-          ref={keepFocus}
-          variant="outline"
-          size="sm"
-          className="shrink-0"
-          disabled={banner.busy}
-          // It keeps the focus while the Host starts: the banner hands it back when it goes.
-          focusableWhenDisabled
-          onClick={onRestart}
-        >
-          {restarting ? <Spinner /> : null}
-          {t(restarting ? "shell.connection.restarting" : "shell.connection.restart")}
-        </Button>
+        <AlertAction>
+          <Button
+            ref={keepFocus}
+            variant="outline"
+            size="sm"
+            disabled={banner.busy}
+            // It keeps the focus while the Host starts: the banner hands it back when it goes.
+            focusableWhenDisabled
+            onClick={onRestart}
+          >
+            {restarting ? <Spinner /> : null}
+            {t(restarting ? "shell.connection.restarting" : "shell.connection.restart")}
+          </Button>
+        </AlertAction>
       ) : null}
       {banner.action === "reload" ? (
-        <Button variant="outline" size="sm" className="shrink-0" onClick={onReload}>
-          {t("shell.connection.reload")}
-        </Button>
+        <AlertAction>
+          <Button variant="outline" size="sm" onClick={onReload}>
+            {t("shell.connection.reload")}
+          </Button>
+        </AlertAction>
       ) : null}
     </Alert>
   );

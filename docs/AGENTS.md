@@ -106,6 +106,7 @@ GUI 插件（`plugins/desktop/<name>`）：
 | 改了跨插件的机制或规则 | 对应的 subsystems 页；地图变了改 architecture.md |
 | 改了界面 | 所属 GUI 插件的 README；涉及令牌或基础组件的改 UI 包的 README |
 | 做了有长期影响的决定，或推翻了已有决定 | 新写或更新 Agent Note；同时改受影响的现行文档 |
+| 项目所有者提出新的长期原则、工作流偏好或交付要求 | 根 [AGENTS.md](../AGENTS.md) 及对应流程文档或 Skill（当轮立刻落盘） |
 | 开始、推进、完成一个能力阶段，或会话结束 | STATUS.md（不再为常规推进新开版本号记录） |
 | 新增依赖、命令、环境要求 | development.md |
 | 更新了参考项目的检出 | references.md 的版本表 |

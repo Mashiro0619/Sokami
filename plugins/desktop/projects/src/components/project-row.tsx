@@ -130,7 +130,7 @@ function RenameInput({ projectId, name, t, onSubmit, onEnd }: RenameInputProps) 
 // The buttons at the end of a row show when the pointer is on the row, the focus is inside it, the row's menu
 // is open, or the device cannot hover. Their place is always taken.
 const ROW_BUTTON =
-  "opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100 group-has-aria-expanded/row:opacity-100 [@media(hover:none)]:opacity-100";
+  "opacity-0 hover:bg-foreground/10 group-focus-within/row:opacity-100 group-hover/row:opacity-100 group-has-aria-expanded/row:opacity-100 [@media(hover:none)]:opacity-100";
 
 /** A tree item with `aria-expanded`. It has no selected state: only hover, press and keyboard focus. */
 export function ProjectRow(props: ProjectRowProps) {

@@ -14,6 +14,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@sokami/ui-desktop/components/dialog";
+import { Field, FieldDescription, FieldLabel } from "@sokami/ui-desktop/components/field";
 import { Input } from "@sokami/ui-desktop/components/input";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
@@ -87,17 +88,15 @@ export function PromptArgsDialog({ t, pendingSource, onSubmit, onClose }: Prompt
           {argsDef.map((arg, index) => {
             const inputId = `mcp-prompt-arg-${index}-${arg.name}`;
             return (
-              <div key={arg.name} className="flex flex-col gap-1">
-                <div className="flex items-center gap-1.5 text-xs font-medium">
-                  <label htmlFor={inputId} className="font-mono">
-                    {arg.name}
-                  </label>
-                  <Badge variant={arg.required === true ? "default" : "outline"} className="h-4 px-1 text-[10px]">
+              <Field key={arg.name}>
+                <FieldLabel htmlFor={inputId} className="font-mono text-xs">
+                  <span>{arg.name}</span>
+                  <Badge variant={arg.required === true ? "default" : "outline"}>
                     {arg.required === true ? t("mcp.promptDialog.required") : t("mcp.promptDialog.optional")}
                   </Badge>
-                </div>
+                </FieldLabel>
                 {arg.description !== undefined && arg.description !== "" ? (
-                  <p className="text-[11px] text-muted-foreground">{arg.description}</p>
+                  <FieldDescription className="text-xs">{arg.description}</FieldDescription>
                 ) : null}
                 <Input
                   id={inputId}
@@ -113,7 +112,7 @@ export function PromptArgsDialog({ t, pendingSource, onSubmit, onClose }: Prompt
                     }
                   }}
                 />
-              </div>
+              </Field>
             );
           })}
         </div>

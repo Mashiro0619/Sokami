@@ -245,7 +245,7 @@ type ModelStreamEvent =
   | { type: "end"; output: AssistantOutput };
 ```
 
-`AssistantOutput`、`ModelError`、`ModelUsage` 的定义与含义见[模型层](../../../docs/subsystems/models.md)。助手消息的 `source` 是产生它的服务 ID 和上游模型名，取自当时的 `step.started` 快照，适配器靠它判断 `replay` 能不能用。
+`AssistantOutput`、`ModelError`、`ModelUsage`、`ModelTiming` 的定义与含义见[模型层](../../../docs/subsystems/models.md)。助手消息的 `source` 是产生它的服务 ID 和上游模型名，取自当时的 `step.started` 快照，适配器靠它判断 `replay` 能不能用。
 
 调用的过程：
 
@@ -263,6 +263,7 @@ type ModelStreamEvent =
 - 错误文本离开本插件之前经过脱敏：适配器给出的 `ModelError`（包括 `rawMessage`）和适配器抛出的异常，在写进流事件、返回值、日志之前用 [`redact`](../../../packages/contracts/README.md#redact) 处理，`secrets` 是这次请求的 API Key 与自定义请求头的全部值。`check`、`checkModel` 与 `listRemoteModels` 返回的错误、它们记的日志同样处理。
 - 明文 Key 只存在于这次调用的局部变量里。
 - 自动重试：在尚未产出任何内容块之前，若适配器返回 `model.rate_limited`、`model.server_error`、`model.network` 或 `model.timeout` 错误且 `models.retryMaxAttempts > 0`，本插件按 `models.retryStrategy`（指数退避或固定间隔）与 `models.retryBaseDelayMs`（遇到 `error.retryAfterMs` 时以它为下界）等待后自动重试，期间产出 `retrying` 事件；等待期间收到 `signal` 中止立即以 `interrupted` 结束。已输出内容后出错、或非瞬时错误不自动重试；不换模型、不降级参数。
+- 耗时计量：每次适配器请求尝试独立以单调时钟记录 `ModelTiming`（`durationMs`、首个流事件 `ttftMs`、解码期 `decodeMs`）并附在终态 `AssistantOutput.timing` 上；自动重试的退避等待不计入下一次尝试的耗时。
 
 ### check
 

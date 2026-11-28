@@ -2,12 +2,14 @@
 // Uses quiet iconless rows by default (showing spinning/error/denied status when active or abnormal),
 // or semantic per-tool Lucide icons when `view.conversation.showTraceIcons` is enabled.
 
-import type { BackgroundJobId, ResourceId } from "@sokami/contracts";
+import type { BackgroundJobId, ResourceId, SessionId } from "@sokami/contracts";
 import type { ConnectionState } from "@sokami/desktop-connection";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
-import type { ToolCallItem } from "@sokami/host-sessions/protocol";
+import type { SessionSummary, ToolCallItem } from "@sokami/host-sessions/protocol";
 import type { BackgroundJobInfo } from "@sokami/host-tool-shell/protocol";
 import type { Source } from "@sokami/store";
+import { Alert, AlertDescription } from "@sokami/ui-desktop/components/alert";
+import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
 import {
   CodeBlock,
@@ -15,8 +17,12 @@ import {
   CodeBlockContent,
   CodeBlockCopyButton,
   CodeBlockFooter,
+  CodeBlockHeader,
   CodeBlockLine,
+  CodeBlockTitle,
 } from "@sokami/ui-desktop/components/code-block";
+import { Spinner } from "@sokami/ui-desktop/components/spinner";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import {
   TraceCollapsible,
   TraceCollapsibleContent,
@@ -38,24 +44,36 @@ import {
   FolderOpen,
   FolderSearch,
   Image,
-  LoaderCircle,
   Search,
   ShieldAlert,
+  ShieldCheck,
   Square,
   Terminal,
   Wrench,
 } from "lucide-react";
 import { type ReactNode, useState } from "react";
-import { extractToolText, summarizeToolCall } from "../summary.ts";
+import {
+  extractGuardianReview,
+  extractShellCommand,
+  extractToolText,
+  formatCompactTokens,
+  formatGuardianUsageDetail,
+  type GuardianReviewInfo,
+  SUBAGENT_TOOL_NAMES,
+  summarizeToolCall,
+} from "../summary.ts";
+import { SubagentToolRow } from "./subagent-tool-row.tsx";
 
 export interface ToolItemInjected {
   sources: {
     connection: Source<ConnectionState>;
     jobs: Source<Readonly<Record<string, BackgroundJobInfo>>>;
+    sessions: Source<readonly SessionSummary[]>;
   };
   formatDuration(ms: number): string;
   onKillJob(jobId: BackgroundJobId): Promise<boolean>;
   onReadResourceText(resourceId: ResourceId): Promise<{ text: string; truncated: boolean }>;
+  onOpenSession(sessionId: SessionId): void;
   onCopy(text: string): Promise<boolean>;
 }
 
@@ -152,10 +170,14 @@ function extractInlineDiagnostics(details: ToolCallItem["details"]): InlineDiagn
   return out;
 }
 
+const EMPTY_SESSIONS: readonly SessionSummary[] = [];
+
 /** Renders a tool call as an official shadcn `Trace` step with indented `CodeBlock` output, diff lines, background job control, and offload expand. */
 export function ToolCallCard(props: ToolItemProps) {
   const { item, t, showTraceIcons } = props;
   const connected = props.useConnection((c) => c.state === "connected");
+  const isSubagentTool = item.type === "toolCall" && SUBAGENT_TOOL_NAMES.has(item.toolName);
+  const sessions = props.useSessions((list) => (isSubagentTool ? list : EMPTY_SESSIONS));
   const bgJobId =
     item.type === "toolCall" && item.details?.backgrounded === true && typeof item.details.jobId === "string"
       ? (item.details.jobId as BackgroundJobId)
@@ -172,8 +194,24 @@ export function ToolCallCard(props: ToolItemProps) {
 
   if (item.type !== "toolCall") return null;
 
+  if (isSubagentTool) {
+    return (
+      <SubagentToolRow
+        sessionId={props.sessionId}
+        item={item}
+        sessions={sessions}
+        t={t}
+        formatDuration={props.formatDuration}
+        onOpenSession={props.onOpenSession}
+        onCopy={props.onCopy}
+      />
+    );
+  }
+
   const toolItem: ToolCallItem = item;
   const summary = summarizeToolCall(toolItem, t);
+  const shellCommand = extractShellCommand(toolItem);
+  const guardian: GuardianReviewInfo | null = extractGuardianReview(toolItem);
   const inlineDiagnostics =
     toolItem.toolName === "edit" || toolItem.toolName === "write" ? extractInlineDiagnostics(toolItem.details) : [];
   const diff =
@@ -195,9 +233,43 @@ export function ToolCallCard(props: ToolItemProps) {
   const isDenied = toolItem.status === "denied";
   const traceStatus = isRunning ? "running" : isError ? "error" : undefined;
 
+  const guardianVerdictLabel =
+    guardian === null
+      ? null
+      : guardian.verdict === "approved"
+        ? t("tools.guardian.approved")
+        : guardian.verdict === "denied"
+          ? guardian.circuitTripped
+            ? t("tools.guardian.circuitDenied")
+            : t("tools.guardian.denied")
+          : t("tools.guardian.fallback");
+  const guardianRiskLabel = guardian === null ? null : t(`tools.guardian.risk.${guardian.riskLevel}` as const);
+  const guardianAuthLabel = guardian === null ? null : t(`tools.guardian.auth.${guardian.userAuthorization}` as const);
+  const guardianManualLabel =
+    guardian?.manualDecision === "allow"
+      ? t("tools.guardian.manualAllow")
+      : guardian?.manualDecision === "deny"
+        ? t("tools.guardian.manualDeny")
+        : null;
+  const guardianTokenLabel =
+    guardian?.usage === undefined
+      ? null
+      : t("tools.guardian.tokens", { count: formatCompactTokens(guardian.usage.totalTokens) });
+  const guardianMetaParts = [
+    ...(guardian?.modelName === undefined ? [] : [guardian.modelName]),
+    ...(guardianTokenLabel === null ? [] : [guardianTokenLabel]),
+  ];
+  const guardianMetaText = guardianMetaParts.length > 0 ? guardianMetaParts.join(" · ") : null;
+
   let description: string | null = null;
   let descriptionClass: string | undefined;
-  if (bgJobId !== null && jobIsRunning) {
+  if (toolItem.status === "running" && toolItem.phase === "guardian_reviewing") {
+    description = t("tools.guardian.reviewing");
+    descriptionClass = "text-link";
+  } else if (toolItem.status === "running" && toolItem.phase === "awaiting_approval") {
+    description = t("tools.status.awaitingApproval");
+    descriptionClass = "text-warning";
+  } else if (bgJobId !== null && jobIsRunning) {
     description = t("tools.status.backgrounded");
   } else if (bgJobId !== null && effectiveJobStatus === "killed") {
     description = t("tools.action.killed");
@@ -208,8 +280,10 @@ export function ToolCallCard(props: ToolItemProps) {
   } else if (bgJobId !== null && jobEndedUnknown) {
     description = t("tools.status.jobEnded");
   } else if (isDenied) {
-    description = t("tools.status.denied");
-    descriptionClass = "text-warning";
+    if (guardian?.verdict !== "denied") {
+      description = t("tools.status.denied");
+      descriptionClass = "text-warning";
+    }
   } else if (toolItem.status === "interrupted") {
     description = t("tools.status.interrupted");
   } else if (toolItem.status === "error") {
@@ -250,7 +324,7 @@ export function ToolCallCard(props: ToolItemProps) {
   const hasFooter = (offloadResourceId !== undefined && fullText === null) || actionError !== null;
 
   const statusIcon: ReactNode = isRunning ? (
-    <LoaderCircle className="animate-spin" />
+    <Spinner />
   ) : isError ? (
     <CircleAlert />
   ) : isDenied ? (
@@ -265,9 +339,53 @@ export function ToolCallCard(props: ToolItemProps) {
     <TraceCollapsibleTrigger>
       <TraceLine status={traceStatus}>
         {statusIcon !== null ? <TraceIcon>{statusIcon}</TraceIcon> : null}
-        <TraceTitle>{summary}</TraceTitle>
+        {shellCommand !== null ? (
+          <Tooltip>
+            <TooltipTrigger render={<TraceTitle />}>{summary}</TooltipTrigger>
+            <TooltipContent className="max-w-md font-mono text-xs break-all whitespace-pre-wrap">
+              {shellCommand}
+            </TooltipContent>
+          </Tooltip>
+        ) : (
+          <TraceTitle>{summary}</TraceTitle>
+        )}
         {description !== null ? (
           <TraceDescription className={cn(descriptionClass)}>{description}</TraceDescription>
+        ) : null}
+        {!isRunning && guardian !== null && guardianVerdictLabel !== null ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <TraceDescription
+                  className={cn(
+                    "inline-flex items-center gap-1",
+                    guardian.verdict === "approved"
+                      ? "text-success"
+                      : guardian.verdict === "denied"
+                        ? "text-warning"
+                        : "text-muted-foreground",
+                  )}
+                />
+              }
+            >
+              {guardian.verdict === "approved" ? (
+                <ShieldCheck className="size-3 shrink-0" />
+              ) : (
+                <ShieldAlert className="size-3 shrink-0" />
+              )}
+              <span>{guardianVerdictLabel}</span>
+            </TooltipTrigger>
+            <TooltipContent className="max-w-sm space-y-1 text-xs">
+              <div className="font-medium">
+                {t("tools.guardian.cardTitle")} · {guardianVerdictLabel}
+                {guardianRiskLabel !== null ? `（${guardianRiskLabel}）` : ""}
+              </div>
+              {guardian.rationale !== "" ? (
+                <div className="whitespace-pre-wrap break-words opacity-90">{guardian.rationale}</div>
+              ) : null}
+              {guardianMetaText !== null ? <div className="tabular-nums opacity-75">{guardianMetaText}</div> : null}
+            </TooltipContent>
+          </Tooltip>
         ) : null}
         {inlineDiagnostics.length > 0 ? (
           <TraceDescription
@@ -288,9 +406,9 @@ export function ToolCallCard(props: ToolItemProps) {
           {trigger}
           <Button
             type="button"
-            variant="ghost"
+            variant="destructive"
             size="xs"
-            className="h-6 shrink-0 gap-1 px-1.5 text-destructive hover:text-destructive"
+            className="shrink-0"
             disabled={!connected || killing}
             onClick={() => void handleKill()}
           >
@@ -303,41 +421,123 @@ export function ToolCallCard(props: ToolItemProps) {
       )}
 
       <TraceCollapsibleContent className="flex flex-col gap-2">
-        {inlineDiagnostics.length > 0 ? (
-          <div
-            className={cn(
-              "space-y-1 rounded-md border px-2.5 py-2 text-xs",
-              hasDiagErrors ? "border-destructive/30 bg-destructive/5" : "border-warning/30 bg-warning/5",
-            )}
-          >
-            {inlineDiagnostics.slice(0, 3).map((diag) => (
-              <div
-                key={`${diag.relPath}:${diag.line}:${diag.col ?? 0}:${diag.message}`}
-                className="flex items-start gap-1.5"
+        {shellCommand !== null ? (
+          <CodeBlock size="sm">
+            <CodeBlockHeader className="pb-1">
+              <CodeBlockTitle className="text-muted-foreground">
+                <Terminal />
+                {t("tools.shell.commandLabel")}
+              </CodeBlockTitle>
+              <CodeBlockActions>
+                <CodeBlockCopyButton
+                  value={shellCommand}
+                  copyLabel={t("tools.action.copyCommand")}
+                  copiedLabel={t("tools.action.copied")}
+                  onCopyText={props.onCopy}
+                />
+              </CodeBlockActions>
+            </CodeBlockHeader>
+            <CodeBlockContent wrap className="max-h-40 break-all">
+              {shellCommand}
+            </CodeBlockContent>
+          </CodeBlock>
+        ) : null}
+
+        {guardian !== null && guardianVerdictLabel !== null ? (
+          <div className="flex flex-col gap-1.5 rounded-xl bg-muted px-3 py-2 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {guardian.verdict === "approved" ? (
+                <ShieldCheck className="size-3.5 shrink-0 text-success" aria-hidden="true" />
+              ) : (
+                <ShieldAlert className="size-3.5 shrink-0 text-warning" aria-hidden="true" />
+              )}
+              <span className="font-medium text-foreground">{t("tools.guardian.cardTitle")}</span>
+              <Badge
+                variant={
+                  guardian.verdict === "approved" ? "secondary" : guardian.verdict === "denied" ? "warning" : "outline"
+                }
+                className="font-normal"
               >
-                {diag.severity === "warning" ? (
-                  <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" />
-                ) : (
-                  <CircleAlert className="mt-0.5 size-3.5 shrink-0 text-destructive" />
-                )}
-                <div className="min-w-0 flex-1">
-                  <span className="font-mono text-[11px] text-muted-foreground">
+                {guardianVerdictLabel}
+              </Badge>
+              {guardianRiskLabel !== null ? (
+                <Badge
+                  variant={
+                    guardian.riskLevel === "critical"
+                      ? "destructive"
+                      : guardian.riskLevel === "high"
+                        ? "warning"
+                        : "outline"
+                  }
+                  className="font-normal"
+                >
+                  {guardianRiskLabel}
+                </Badge>
+              ) : null}
+              {guardianAuthLabel !== null ? (
+                <Badge variant="outline" className="font-normal">
+                  {guardianAuthLabel}
+                </Badge>
+              ) : null}
+              {guardianManualLabel !== null ? (
+                <Badge variant="outline" className="font-normal">
+                  {guardianManualLabel}
+                </Badge>
+              ) : null}
+              {guardian.modelName !== undefined ? (
+                <Badge variant="outline" className="font-normal text-muted-foreground">
+                  {guardian.modelName}
+                </Badge>
+              ) : null}
+              {guardian.usage !== undefined && guardianTokenLabel !== null ? (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Badge
+                        variant="outline"
+                        className="cursor-default font-normal text-muted-foreground tabular-nums"
+                      />
+                    }
+                  >
+                    {guardianTokenLabel}
+                  </TooltipTrigger>
+                  <TooltipContent className="text-xs tabular-nums">
+                    {formatGuardianUsageDetail(guardian.usage, t)}
+                  </TooltipContent>
+                </Tooltip>
+              ) : null}
+            </div>
+            {guardian.rationale !== "" ? (
+              <p className="leading-relaxed whitespace-pre-wrap break-words text-muted-foreground">
+                {guardian.rationale}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+
+        {inlineDiagnostics.length > 0 ? (
+          <Alert variant={hasDiagErrors ? "destructive" : "warning"} className="text-xs">
+            {hasDiagErrors ? <CircleAlert aria-hidden="true" /> : <AlertTriangle aria-hidden="true" />}
+            <AlertDescription className="space-y-1 text-xs">
+              {inlineDiagnostics.slice(0, 3).map((diag) => (
+                <div key={`${diag.relPath}:${diag.line}:${diag.col ?? 0}:${diag.message}`} className="min-w-0">
+                  <span className="font-mono text-muted-foreground">
                     {diag.relPath}:{diag.line}
                     {diag.col !== undefined ? `:${diag.col}` : ""}
                   </span>{" "}
                   <span className="text-foreground">{diag.message}</span>
                   {diag.code !== undefined ? (
-                    <span className="ml-1 font-mono text-[10.5px] text-muted-foreground">[{diag.code}]</span>
+                    <span className="ml-1 font-mono text-muted-foreground">[{diag.code}]</span>
                   ) : null}
                 </div>
-              </div>
-            ))}
-            {inlineDiagnostics.length > 3 ? (
-              <p className="pt-0.5 text-[11px] text-muted-foreground">
-                {t("tools.diagnostics.more", { count: inlineDiagnostics.length - 3 })}
-              </p>
-            ) : null}
-          </div>
+              ))}
+              {inlineDiagnostics.length > 3 ? (
+                <p className="pt-0.5 text-muted-foreground">
+                  {t("tools.diagnostics.more", { count: inlineDiagnostics.length - 3 })}
+                </p>
+              ) : null}
+            </AlertDescription>
+          </Alert>
         ) : null}
 
         {diff !== null ? (

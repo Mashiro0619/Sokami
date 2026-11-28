@@ -769,3 +769,238 @@ test("P0-12 & audit events: enqueueTurn rejects idle session, carries steer/queu
     await h.cleanup();
   }
 });
+
+test("mid-turn steer & promoteQueue wake passive waiting tools via steerSignal, drain into next step, and reset signal for subsequent waits", async () => {
+  const h = await mountLoopHarness();
+  try {
+    const session = h.ctx.sessions.create({ projectId: null, modelId: h.models.modelId, reasoning: "off" });
+    let waitInvocation = 0;
+    const waitStartedResolvers: Array<() => void> = [];
+    const waitStartedPromises = [
+      new Promise<void>((r) => waitStartedResolvers.push(r)),
+      new Promise<void>((r) => waitStartedResolvers.push(r)),
+      new Promise<void>((r) => waitStartedResolvers.push(r)),
+    ];
+
+    h.ctx.tools.register({
+      name: "passive_wait",
+      description: "Cooperative waiting tool honoring steerSignal",
+      parameters: { type: "object", properties: { timeoutSeconds: { type: "number" } } },
+      category: "read",
+      concurrency: "shared",
+      async execute(_args, execCtx) {
+        const idx = waitInvocation++;
+        waitStartedResolvers[idx]?.();
+        if (idx < 2) {
+          await new Promise<void>((resolve) => {
+            if (execCtx.steerSignal?.aborted || execCtx.signal.aborted) {
+              resolve();
+              return;
+            }
+            const onDone = () => {
+              execCtx.signal.removeEventListener("abort", onDone);
+              execCtx.steerSignal?.removeEventListener("abort", onDone);
+              resolve();
+            };
+            execCtx.signal.addEventListener("abort", onDone, { once: true });
+            execCtx.steerSignal?.addEventListener("abort", onDone, { once: true });
+          });
+          return {
+            content: [{ type: "text", text: JSON.stringify({ steered: true, idx }) }],
+            isError: false,
+            outcome: "completed",
+            details: { steered: true },
+          };
+        }
+        // Third call verifies steerSignal was cleanly reset to non-aborted after draining!
+        assert.equal(execCtx.steerSignal?.aborted, false, "steerSignal must be reset after draining prior steer");
+        return {
+          content: [{ type: "text", text: JSON.stringify({ steered: false, done: true }) }],
+          isError: false,
+          outcome: "completed",
+          details: { steered: false },
+        };
+      },
+    });
+
+    h.models.queue.push(
+      // Step 1: start passive_wait (woken by direct mode:"steer")
+      respondWith({
+        outcome: "completed",
+        blocks: [{ type: "toolCall", id: "w1", name: "passive_wait", arguments: { timeoutSeconds: 180 } }],
+      }),
+      // Step 2: start same passive_wait again (woken by promoteQueue("steer")) — must NOT trigger repeat-loop guard!
+      respondWith({
+        outcome: "completed",
+        blocks: [{ type: "toolCall", id: "w2", name: "passive_wait", arguments: { timeoutSeconds: 180 } }],
+      }),
+      // Step 3: call passive_wait a third time to verify fresh non-aborted steerSignal
+      respondWith({
+        outcome: "completed",
+        blocks: [{ type: "toolCall", id: "w3", name: "passive_wait", arguments: { timeoutSeconds: 180 } }],
+      }),
+      // Step 4: final reply
+      respondWith({ outcome: "completed", blocks: [{ type: "text", text: "All steers handled." }] }),
+    );
+
+    const done = h.waitTurnCompleted(1);
+    h.ctx.sessions.startTurn(session.id, { text: "wait for agents" });
+
+    // 1. Direct steer wakes wait #1 immediately.
+    await waitStartedPromises[0];
+    h.ctx.sessions.enqueueTurn(session.id, { mode: "steer", text: "FIRST_STEER_MSG" });
+
+    // 2. Queued message promoted to steer wakes wait #2 immediately.
+    await waitStartedPromises[1];
+    const queued = h.ctx.sessions.enqueueTurn(session.id, { mode: "queue", text: "PROMOTED_STEER_MSG" });
+    h.ctx.sessions.promoteQueue(session.id, queued.id, "steer");
+
+    // 3. Wait #3 completes with a fresh non-aborted steerSignal.
+    await waitStartedPromises[2];
+    const turn = await done;
+    assert.equal(turn.status, "completed");
+    assert.equal(waitInvocation, 3);
+    assert.equal(h.ctx.sessions.listQueue(session.id).length, 0);
+
+    const step2Req = h.models.seenRequests[1];
+    const step3Req = h.models.seenRequests[2];
+    assert.ok(step2Req?.messages.some((m) => m.role === "user" && m.text.includes("FIRST_STEER_MSG")));
+    assert.ok(step3Req?.messages.some((m) => m.role === "user" && m.text.includes("PROMOTED_STEER_MSG")));
+    // Steered waits must not trigger false repeat-tool warnings.
+    assert.equal(
+      step3Req?.messages.some(
+        (m) =>
+          m.role === "toolResult" && m.content.some((p) => p.type === "text" && p.text.includes("consecutive times")),
+      ),
+      false,
+    );
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("immediate steer preempts an in-flight LLM streaming step, skips remaining unstarted tools, and forwards tool.phase deltas", async () => {
+  const h = await mountLoopHarness();
+  try {
+    const session = h.ctx.sessions.create({ projectId: null, modelId: h.models.modelId, reasoning: "off" });
+    let step1Aborted = false;
+    let step1Ready!: () => void;
+    const step1Started = new Promise<void>((r) => {
+      step1Ready = r;
+    });
+
+    let tool2Executed = false;
+    let releaseTool1!: () => void;
+    const tool1Started = new Promise<void>((r) => {
+      h.ctx.tools.register({
+        name: "first_tool",
+        description: "Slow first tool emitting phase",
+        parameters: { type: "object", properties: {} },
+        category: "execute",
+        concurrency: "exclusive",
+        async execute(_args, execCtx) {
+          execCtx.onPhase?.("guardian_reviewing");
+          r();
+          await new Promise<void>((done) => {
+            releaseTool1 = done;
+          });
+          execCtx.onPhase?.(null);
+          return { content: [{ type: "text", text: "tool1 ok" }], isError: false };
+        },
+      });
+    });
+    h.ctx.tools.register({
+      name: "second_tool",
+      description: "Should be skipped on mid-batch steer",
+      parameters: { type: "object", properties: {} },
+      category: "execute",
+      concurrency: "exclusive",
+      async execute() {
+        tool2Executed = true;
+        return { content: [{ type: "text", text: "tool2 ran" }], isError: false };
+      },
+    });
+
+    h.models.queue.push(
+      // Step 1: slow LLM stream that aborts cleanly when preempted by mid-turn steer!
+      (_req, signal) =>
+        (async function* () {
+          yield { type: "start" };
+          yield { type: "text.delta", index: 0, text: "Partial before steer" };
+          step1Ready();
+          await new Promise<void>((resolve) => {
+            if (signal.aborted) {
+              step1Aborted = true;
+              resolve();
+              return;
+            }
+            signal.addEventListener(
+              "abort",
+              () => {
+                step1Aborted = true;
+                resolve();
+              },
+              { once: true },
+            );
+          });
+          yield {
+            type: "end",
+            output: { blocks: [{ type: "text", text: "Partial before steer" }], outcome: "interrupted" },
+          };
+        })(),
+      // Step 2 (after immediate preemption): emits two sequential tools; steer arrives during first_tool -> second_tool skipped!
+      respondWith({
+        outcome: "completed",
+        blocks: [
+          { type: "toolCall", id: "seq_1", name: "first_tool", arguments: {} },
+          { type: "toolCall", id: "seq_2", name: "second_tool", arguments: {} },
+        ],
+      }),
+      // Step 3 (after mid-batch steer): finishes cleanly.
+      respondWith({ outcome: "completed", blocks: [{ type: "text", text: "Handled both steers immediately!" }] }),
+    );
+
+    const done = h.waitTurnCompleted(1);
+    h.ctx.sessions.startTurn(session.id, { text: "initial slow prompt" });
+
+    // 1. Enqueue steer during in-flight LLM step -> must preempt step 1 immediately!
+    await step1Started;
+    h.ctx.sessions.enqueueTurn(session.id, { mode: "steer", text: "PREEMPT_LLM_NOW" });
+
+    // 2. Step 2 starts first_tool -> enqueue steer during first_tool -> must skip second_tool!
+    await tool1Started;
+    assert.equal(step1Aborted, true, "steer during LLM step must abort the active step stream immediately");
+    h.ctx.sessions.enqueueTurn(session.id, { mode: "steer", text: "SKIP_REMAINING_TOOLS" });
+    releaseTool1();
+
+    const turn = await done;
+    assert.equal(turn.status, "completed");
+    assert.equal(tool2Executed, false, "unstarted subsequent tool in batch must be skipped when steer arrives");
+    assert.equal(h.ctx.sessions.listQueue(session.id).length, 0);
+
+    // Step 2 saw PREEMPT_LLM_NOW right after partial text; Step 3 saw skipped seq_2 toolResult + SKIP_REMAINING_TOOLS!
+    const step2Req = h.models.seenRequests[1];
+    assert.ok(step2Req?.messages.some((m) => m.role === "user" && m.text === "PREEMPT_LLM_NOW"));
+    const step3Req = h.models.seenRequests[2];
+    assert.ok(
+      step3Req?.messages.some(
+        (m) =>
+          m.role === "toolResult" &&
+          m.toolCallId === "seq_2" &&
+          m.isError === true &&
+          m.content.some((p) => p.type === "text" && p.text.includes("user sent a new message")),
+      ),
+    );
+    assert.ok(step3Req?.messages.some((m) => m.role === "user" && m.text === "SKIP_REMAINING_TOOLS"));
+
+    // Verify `item/delta` forwarded `tool.phase` notifications (`guardian_reviewing` then `null`).
+    const phaseDeltas = h.rpc.notifications
+      .filter((n) => n.name === "item/delta")
+      .map((n) => (n.payload as { delta: { type: string; phase?: unknown } }).delta)
+      .filter((d) => d.type === "tool.phase")
+      .map((d) => d.phase);
+    assert.deepEqual(phaseDeltas, ["guardian_reviewing", null]);
+  } finally {
+    await h.cleanup();
+  }
+});

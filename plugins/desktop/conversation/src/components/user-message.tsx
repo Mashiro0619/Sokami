@@ -10,7 +10,6 @@ import {
   AttachmentTitle,
   AttachmentTrigger,
 } from "@sokami/ui-desktop/components/attachment";
-import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Bubble, BubbleContent } from "@sokami/ui-desktop/components/bubble";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { CodeBlock, CodeBlockContent } from "@sokami/ui-desktop/components/code-block";
@@ -23,6 +22,7 @@ import {
 import { Dialog, DialogContent, DialogTitle } from "@sokami/ui-desktop/components/dialog";
 import { Message, MessageContent } from "@sokami/ui-desktop/components/message";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
+import { Textarea } from "@sokami/ui-desktop/components/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { Details } from "@sokami/ui-desktop/composed/details";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
@@ -30,7 +30,8 @@ import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { ClipboardPaste, FileText, ImageIcon, PencilLine } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { UserItemProps } from "../entries.ts";
+import { INPUT_MAX_LENGTH, type UserItemProps } from "../entries.ts";
+import type { ShownError } from "../errors.ts";
 import { rewriteAction } from "../turn-view.ts";
 import { CopyButton } from "./copy-button.tsx";
 import { useStayInPlace } from "./stay-in-place.ts";
@@ -79,9 +80,12 @@ export function UserMessage({
   t,
   useStore,
   useConnection,
+  useSessions,
+  useEditMessageMode,
   actions,
   formatRelativeTime,
   onCopy,
+  onEdit,
   onRewrite,
   onReadImageDataUrl,
   onReadResourceText,
@@ -89,12 +93,19 @@ export function UserMessage({
   const open = useStore((state) => state.sessions[sessionId]?.userMessages.includes(item.id) ?? false);
   const fork = useStore((state) => state.sessions[sessionId]?.fork ?? null);
   const connected = useConnection((connection) => connection.state === "connected");
+  const sessionRunning = useSessions((list) => list.find((s) => s.id === sessionId)?.lastTurn?.status === "running");
+  const editMessageMode = useEditMessageMode() ?? "in_place";
   const rewrite = rewriteAction(fork, turn.id, connected);
   // A request that answers at once shows no progress.
   const rewriteSlow = useLasting(rewrite.pending);
   // Whether the text is longer than what a folded bubble shows. Measured: it depends on the width.
   const [long, setLong] = useState(false);
   const [selection, setSelection] = useState("");
+  const [editing, setEditing] = useState(false);
+  const [editDraft, setEditDraft] = useState("");
+  const [editSubmitting, setEditSubmitting] = useState(false);
+  const [editError, setEditError] = useState<ShownError | null>(null);
+  const editSlow = useLasting(editSubmitting);
   const [lightbox, setLightbox] = useState<{
     resourceId: ResourceId;
     label: string;
@@ -106,9 +117,11 @@ export function UserMessage({
     Record<string, { status: "loading" | "ready" | "error"; text?: string }>
   >({});
   const text = useRef<HTMLDivElement>(null);
+  const editTextarea = useRef<HTMLTextAreaElement>(null);
   const place = useStayInPlace<HTMLButtonElement>(open);
 
   useLayoutEffect(() => {
+    if (editing) return;
     const element = text.current;
     if (element === null) return;
     const measure = (): void => setLong(element.scrollHeight > FOLDED_HEIGHT);
@@ -116,7 +129,15 @@ export function UserMessage({
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, []);
+  }, [editing]);
+
+  useEffect(() => {
+    if (!editing) return;
+    const element = editTextarea.current;
+    if (element === null) return;
+    element.focus();
+    element.setSelectionRange(element.value.length, element.value.length);
+  }, [editing]);
 
   const lightboxResourceId = lightbox?.resourceId ?? null;
   useEffect(() => {
@@ -145,8 +166,46 @@ export function UserMessage({
   }, [lightboxResourceId, onReadImageDataUrl]);
 
   if (item.type !== "userMessage") return null;
+  const editLabel = t("conversation.user.edit");
   const rewriteLabel = t("conversation.user.rewrite");
   const attachments = item.attachments ?? [];
+  const canEditInPlace = !turn.superseded && item.delivery !== "steer";
+  const inlineEditDisabled = !connected || sessionRunning || rewrite.pending;
+  const primaryUsesInPlace = editMessageMode === "in_place" && canEditInPlace;
+  const primaryActionLabel = primaryUsesInPlace ? editLabel : rewriteLabel;
+  const primaryActionDisabled = primaryUsesInPlace ? inlineEditDisabled : rewrite.disabled;
+
+  const startInlineEdit = (): void => {
+    if (!canEditInPlace || inlineEditDisabled) return;
+    setEditDraft(item.text);
+    setEditError(null);
+    setEditing(true);
+  };
+
+  const cancelInlineEdit = (): void => {
+    if (editSubmitting) return;
+    setEditing(false);
+    setEditError(null);
+  };
+
+  const normalizedDraft = editDraft.replace(/^(?:[^\S\n]*\n)+/, "").trimEnd();
+  const canSubmitEdit =
+    connected && !sessionRunning && !editSubmitting && (normalizedDraft !== "" || attachments.length > 0);
+
+  const submitInlineEdit = async (): Promise<void> => {
+    if (!canSubmitEdit) return;
+    setEditSubmitting(true);
+    setEditError(null);
+    const outcome = await onEdit(sessionId, turn.id, normalizedDraft);
+    setEditSubmitting(false);
+    if (outcome === null) {
+      setEditing(false);
+      return;
+    }
+    if (outcome !== "disconnected") {
+      setEditError(outcome);
+    }
+  };
 
   const togglePaste = (att: UserAttachment): void => {
     if (expandedPasteId === att.resourceId) {
@@ -167,12 +226,6 @@ export function UserMessage({
   return (
     <Message align="end" className="group/user">
       <MessageContent className="relative items-end">
-        {item.delivery === "steer" || item.delivery === "queue" ? (
-          <Badge variant="outline" className="mb-1 text-muted-foreground">
-            {item.delivery === "steer" ? t("conversation.user.deliverySteer") : t("conversation.user.deliveryQueue")}
-          </Badge>
-        ) : null}
-
         {attachments.length > 0 ? (
           <div className="mb-1.5 flex max-w-[85%] flex-col items-end gap-2">
             <div className="flex flex-wrap justify-end gap-2">
@@ -242,7 +295,55 @@ export function UserMessage({
           </div>
         ) : null}
 
-        {item.text !== "" || attachments.length === 0 ? (
+        {editing ? (
+          <div className="flex w-full max-w-[85%] flex-col gap-2 rounded-2xl border border-border bg-card p-3 shadow-xs">
+            <Textarea
+              ref={editTextarea}
+              value={editDraft}
+              maxLength={INPUT_MAX_LENGTH}
+              readOnly={editSubmitting}
+              spellCheck={false}
+              placeholder={t("conversation.user.editPlaceholder")}
+              aria-label={t("conversation.user.editLabel")}
+              className="min-h-18 max-h-72 resize-none border-0 bg-transparent p-0 text-prose shadow-none focus-visible:ring-0 md:text-prose dark:bg-transparent"
+              onChange={(event) => setEditDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  cancelInlineEdit();
+                  return;
+                }
+                if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
+                  event.preventDefault();
+                  if (!event.repeat) void submitInlineEdit();
+                }
+              }}
+            />
+            {!turn.last ? (
+              <p className="text-xs text-muted-foreground">{t("conversation.user.editRewindHint")}</p>
+            ) : null}
+            {editError !== null ? (
+              <div className="flex flex-col items-start">
+                <RowError className="mt-0">{t(editError.message)}</RowError>
+                {editError.details === null ? null : <Details className="mt-1" text={editError.details} />}
+              </div>
+            ) : null}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+              <span className="text-xs text-muted-foreground">{t("conversation.user.editShortcutHint")}</span>
+              <div className="flex items-center gap-1.5">
+                <Button type="button" variant="ghost" size="xs" disabled={editSubmitting} onClick={cancelInlineEdit}>
+                  {t("conversation.user.editCancel")}
+                </Button>
+                <Button type="button" size="xs" disabled={!canSubmitEdit} onClick={() => void submitInlineEdit()}>
+                  {editSlow ? <Spinner className="size-3" /> : null}
+                  {editSlow ? t("conversation.user.editSaving") : t("conversation.user.editSave")}
+                </Button>
+              </div>
+            </div>
+          </div>
+        ) : item.text !== "" || attachments.length === 0 ? (
           <ContextMenu
             onOpenChange={(next) => {
               // What is selected inside the bubble when the menu opens is what "copy selection" copies.
@@ -256,7 +357,7 @@ export function UserMessage({
             <ContextMenuTrigger render={<Bubble variant="secondary" align="end" />}>
               <BubbleContent
                 tabIndex={0}
-                className="outline-none select-text focus-visible:ring-2 focus-visible:ring-ring"
+                className="outline-none select-text focus-visible:ring-3 focus-visible:ring-ring/50"
               >
                 <div
                   ref={text}
@@ -295,9 +396,27 @@ export function UserMessage({
                   {t("conversation.user.copyMessage")}
                 </ContextMenuItem>
               ) : null}
-              <ContextMenuItem disabled={rewrite.disabled} onClick={() => onRewrite(sessionId, turn.id)}>
-                {rewriteLabel}
-              </ContextMenuItem>
+              {primaryUsesInPlace ? (
+                <>
+                  <ContextMenuItem disabled={inlineEditDisabled} onClick={startInlineEdit}>
+                    {editLabel}
+                  </ContextMenuItem>
+                  <ContextMenuItem disabled={rewrite.disabled} onClick={() => onRewrite(sessionId, turn.id)}>
+                    {rewriteLabel}
+                  </ContextMenuItem>
+                </>
+              ) : (
+                <>
+                  <ContextMenuItem disabled={rewrite.disabled} onClick={() => onRewrite(sessionId, turn.id)}>
+                    {rewriteLabel}
+                  </ContextMenuItem>
+                  {canEditInPlace ? (
+                    <ContextMenuItem disabled={inlineEditDisabled} onClick={startInlineEdit}>
+                      {editLabel}
+                    </ContextMenuItem>
+                  ) : null}
+                </>
+              )}
             </ContextMenuContent>
           </ContextMenu>
         ) : null}
@@ -342,35 +461,38 @@ export function UserMessage({
           </div>
         )}
         {/* Laid over the gap below the bubble, so that showing it moves nothing. It stays while its request runs. */}
-        <div
-          className={cn(
-            "absolute top-full right-0 z-10 flex h-6 items-center gap-1 text-xs text-muted-foreground",
-            !rewrite.pending && "opacity-0 group-focus-within/user:opacity-100 group-hover/user:opacity-100",
-          )}
-        >
-          <time dateTime={new Date(item.startedAt).toISOString()}>{formatRelativeTime(item.startedAt)}</time>
-          {item.text !== "" ? (
-            <CopyButton label={t("conversation.user.copy")} variant="icon" onCopy={() => onCopy(item.text)} />
-          ) : null}
-          <Tooltip>
-            <TooltipTrigger
-              render={
+        {editing ? null : (
+          <div
+            className={cn(
+              "absolute top-full right-0 z-10 flex h-6 items-center gap-1 text-xs text-muted-foreground",
+              !rewrite.pending && "opacity-0 group-focus-within/user:opacity-100 group-hover/user:opacity-100",
+            )}
+          >
+            <time dateTime={new Date(item.startedAt).toISOString()}>{formatRelativeTime(item.startedAt)}</time>
+            {item.text !== "" ? (
+              <CopyButton label={t("conversation.user.copy")} variant="icon" onCopy={() => onCopy(item.text)} />
+            ) : null}
+            <Tooltip>
+              <TooltipTrigger render={<span className="inline-flex" />}>
                 <Button
                   variant="ghost"
                   size="icon-xs"
-                  aria-label={rewriteLabel}
-                  disabled={rewrite.disabled}
+                  aria-label={primaryActionLabel}
+                  disabled={primaryActionDisabled}
                   // The focus stays on the button while its request runs.
                   focusableWhenDisabled={rewrite.pending}
-                />
-              }
-              onClick={() => onRewrite(sessionId, turn.id)}
-            >
-              {rewriteSlow ? <Spinner className="size-3" /> : <PencilLine />}
-            </TooltipTrigger>
-            <TooltipContent>{rewriteLabel}</TooltipContent>
-          </Tooltip>
-        </div>
+                  onClick={() => {
+                    if (primaryUsesInPlace) startInlineEdit();
+                    else onRewrite(sessionId, turn.id);
+                  }}
+                >
+                  {!primaryUsesInPlace && rewriteSlow ? <Spinner className="size-3" /> : <PencilLine />}
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>{primaryActionLabel}</TooltipContent>
+            </Tooltip>
+          </div>
+        )}
       </MessageContent>
     </Message>
   );

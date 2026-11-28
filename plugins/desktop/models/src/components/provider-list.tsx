@@ -3,7 +3,8 @@
 import type { ModelProviderId } from "@sokami/contracts";
 import type { Translate } from "@sokami/desktop-i18n";
 import type { ModelProvider } from "@sokami/host-models/protocol";
-import { Alert, AlertTitle } from "@sokami/ui-desktop/components/alert";
+import { Alert, AlertAction, AlertTitle } from "@sokami/ui-desktop/components/alert";
+import { Avatar, AvatarFallback } from "@sokami/ui-desktop/components/avatar";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { Card } from "@sokami/ui-desktop/components/card";
@@ -97,28 +98,25 @@ function ProviderRow({ provider, unsaved, tabStop, connected, t, onOpen, onRemov
             }
           }}
         >
-          <span
-            aria-hidden="true"
-            className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-sm"
-          >
-            {firstCharacter(provider.name)}
-          </span>
+          <Avatar aria-hidden="true">
+            <AvatarFallback>{firstCharacter(provider.name)}</AvatarFallback>
+          </Avatar>
           <span className="flex min-w-0 flex-1 flex-col">
             <span className="flex flex-wrap items-center gap-2">
               <span className="truncate text-sm">{provider.name}</span>
               {unsaved ? <Badge variant="secondary">{t("models.list.unsaved")}</Badge> : null}
               {apiKey.unreadable ? (
-                <Badge variant="destructive" className="gap-1 font-normal">
-                  <TriangleAlert aria-hidden="true" className="size-3" />
+                <Badge variant="destructive">
+                  <TriangleAlert aria-hidden="true" />
                   {t("models.list.keyUnreadable")}
                 </Badge>
               ) : envMissing ? (
-                <Badge variant="outline" className="gap-1 border-warning/50 font-normal text-warning">
-                  <TriangleAlert aria-hidden="true" className="size-3" />
+                <Badge variant="warning">
+                  <TriangleAlert aria-hidden="true" />
                   {t("models.list.envMissing")}
                 </Badge>
               ) : envActive && apiKey.envVar !== null ? (
-                <Badge variant="secondary" className="font-mono text-[11px] font-normal">
+                <Badge variant="secondary" className="font-mono">
                   {apiKey.envVar}
                 </Badge>
               ) : null}
@@ -310,16 +308,14 @@ export function ProviderList({ providers, model, connected, unsaved, transferNot
           }
         />
       ) : (
-        <Alert role="status" className="flex items-center justify-between gap-2 py-2.5">
-          <div className="flex min-w-0 items-center gap-2">
-            <Check aria-hidden="true" className="size-4 shrink-0 text-success" />
-            <AlertTitle className="font-normal">
-              {t(transferNotice.notice.message, transferNotice.notice.params)}
-            </AlertTitle>
-          </div>
-          <IconButton label={t("models.common.close")} onClick={handlers.onDismissTransferNotice}>
-            <X />
-          </IconButton>
+        <Alert role="status">
+          <Check aria-hidden="true" className="text-success" />
+          <AlertTitle>{t(transferNotice.notice.message, transferNotice.notice.params)}</AlertTitle>
+          <AlertAction>
+            <IconButton label={t("models.common.close")} onClick={handlers.onDismissTransferNotice}>
+              <X />
+            </IconButton>
+          </AlertAction>
         </Alert>
       )}
       {model.status === "loading" ? (
@@ -346,7 +342,7 @@ export function ProviderList({ providers, model, connected, unsaved, transferNot
             <EmptyMedia variant="icon">
               <Box />
             </EmptyMedia>
-            <EmptyTitle className="font-normal">{t("models.list.emptyTitle")}</EmptyTitle>
+            <EmptyTitle>{t("models.list.emptyTitle")}</EmptyTitle>
           </EmptyHeader>
           <EmptyContent>
             <RequestButton

@@ -10,7 +10,13 @@ import type { SessionSummary } from "@sokami/host-sessions/protocol";
 import { SearchIndexDb } from "./index-db.ts";
 import { SEARCH_HIGHLIGHT_CLOSE, SEARCH_HIGHLIGHT_OPEN } from "./protocol.ts";
 import { SearchService } from "./service.ts";
-import { buildCjkBigrams, buildFtsQuery, buildHighlightedSnippet, capToolOutputForIndex } from "./text.ts";
+import {
+  buildCjkBigrams,
+  buildFtsQuery,
+  buildHighlightedSnippet,
+  capToolOutputForIndex,
+  prepareFtsText,
+} from "./text.ts";
 
 function makeSummary(id: SessionId, projectId: ProjectId | null, title: string): SessionSummary {
   return {
@@ -217,6 +223,29 @@ describe("host-search", () => {
         // Deleting a session cleans up all its rows!
         service.onSessionDeleted(ses2);
         assert.equal(service.query({ query: "OAuth 回调" }).hits.length, 0);
+
+        // Rewinding a session (`session.rewound`) re-indexes active events and removes rewound turns from FTS5!
+        const turnEdited: TurnId = newId("trn", 50);
+        const rewindEvent: SessionEvent = {
+          seq: 3,
+          type: "session.rewound",
+          turnId: null,
+          createdAt: 1010,
+          body: { fromTurnId: turn1, keepThroughSeq: 0 },
+        };
+        events1.push(rewindEvent, {
+          seq: 4,
+          type: "user.message",
+          turnId: turnEdited,
+          createdAt: 1011,
+          body: { itemId: newId("itm", 50), text: "改写后的全新检索关键词量子退火" },
+        });
+        service.onEventAppended(ses1, rewindEvent, summary1);
+        assert.equal(service.query({ query: "进程树回收" }).hits.length, 0);
+        assert.equal(service.query({ query: "KILL_ON_JOB_CLOSE", includeToolOutputs: true }).hits.length, 0);
+        const rewoundHits = service.query({ query: "量子退火" }).hits;
+        assert.equal(rewoundHits.length, 1);
+        assert.equal(rewoundHits[0]?.turnId, turnEdited);
       } finally {
         service.dispose();
       }
@@ -410,6 +439,272 @@ describe("host-search", () => {
         assert.deepEqual(service.query({ query: "Beta" }).hits, []);
       } finally {
         service.dispose();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("matches CJK-adjacent Latin tokens and falls back to same-session cross-message co-occurrence while preserving scope/turn isolation", async () => {
+    assert.equal(prepareFtsText("在独立worktree里改源码"), "在独立 worktree 里改源码");
+
+    const dir = mkdtempSync(join(tmpdir(), "sokami-search-cjk-cross-"));
+    const dbPath = join(dir, "search-index.db");
+    const prjA: ProjectId = newId("prj", 20);
+    const prjB: ProjectId = newId("prj", 21);
+    const sesAdjacent: SessionId = newId("ses", 20);
+    const sesSplit: SessionId = newId("ses", 21);
+    const sesPartialOnly: SessionId = newId("ses", 22);
+    const sesOtherProject: SessionId = newId("ses", 23);
+    const turnPrev: TurnId = newId("trn", 20);
+    const turnInFlight: TurnId = newId("trn", 21);
+
+    try {
+      const db = new SearchIndexDb(dbPath);
+      try {
+        // 1. CJK glued directly to English ("在独立worktree里")
+        db.upsertDocument({
+          sessionId: sesAdjacent,
+          projectId: prjA,
+          seq: 1,
+          turnId: turnPrev,
+          kind: "assistant",
+          title: "测试harness",
+          content: "开两个子代理并行干活，B在独立worktree里改源码。",
+          createdAt: 1000,
+        });
+        // 2. Cross-message co-occurrence inside one session ("子代理" in user, "worktree" in assistant)
+        db.upsertDocument({
+          sessionId: sesSplit,
+          projectId: prjA,
+          seq: 1,
+          turnId: turnPrev,
+          kind: "user",
+          title: "拆分测试",
+          content: "帮我开两个子代理耍耍",
+          createdAt: 2000,
+        });
+        db.upsertDocument({
+          sessionId: sesSplit,
+          projectId: prjA,
+          seq: 2,
+          turnId: turnPrev,
+          kind: "assistant",
+          title: "拆分测试",
+          content: "已在独立 worktree 分支完成修改。",
+          createdAt: 2001,
+        });
+        // 3. Partial-only session (only "worktree", never mentions "子代理") MUST NOT match!
+        db.upsertDocument({
+          sessionId: sesPartialOnly,
+          projectId: prjA,
+          seq: 1,
+          turnId: turnPrev,
+          kind: "assistant",
+          title: "无关会话",
+          content: "清理残留 worktree 分支完成。",
+          createdAt: 3000,
+        });
+        // 4. Other project session MUST NOT leak into prjA!
+        db.upsertDocument({
+          sessionId: sesOtherProject,
+          projectId: prjB,
+          seq: 1,
+          turnId: turnPrev,
+          kind: "assistant",
+          title: "其他项目",
+          content: "子代理使用worktree隔离",
+          createdAt: 4000,
+        });
+        // 5. In-flight turn doc MUST be excluded by excludeTurnId!
+        db.upsertDocument({
+          sessionId: sesPartialOnly,
+          projectId: prjA,
+          seq: 2,
+          turnId: turnInFlight,
+          kind: "user",
+          title: "无关会话",
+          content: "正在问子代理的事情",
+          createdAt: 5000,
+        });
+
+        // CJK-adjacent single-message hit works on fast path:
+        const adjHits = db.query({ query: "子代理 worktree", projectId: prjA }).hits;
+        assert.deepEqual(
+          adjHits.map((h) => h.sessionId),
+          [sesAdjacent],
+        );
+
+        // Remove sesAdjacent so strict single-doc AND returns 0 -> triggers session-level co-occurrence fallback!
+        db.deleteSession(sesAdjacent);
+        const splitRes = db.query({
+          query: "子代理 worktree",
+          projectId: prjA,
+          excludeTurnId: turnInFlight,
+        });
+        assert.ok(splitRes.hits.length >= 1, "expected cross-message co-occurrence hit in sesSplit");
+        assert.equal(
+          splitRes.hits.every((h) => h.sessionId === sesSplit),
+          true,
+          "must only match sesSplit (not sesPartialOnly or sesOtherProject)",
+        );
+        assert.equal(
+          splitRes.hits.every((h) => h.matchMode === "session"),
+          true,
+          "cross-message fallback hits should carry matchMode='session'",
+        );
+
+        // Precise `kinds` filtering & `hasMore` & multi-line `preview`:
+        db.upsertDocument({
+          sessionId: sesSplit,
+          projectId: prjA,
+          seq: 3,
+          turnId: turnPrev,
+          kind: "tool_output",
+          toolName: "shell",
+          title: "拆分测试",
+          content: "line 1: setup\nline 2: worktree ready\n\n\nline 3: done",
+          createdAt: 2002,
+        });
+
+        const onlyUser = db.query({ query: "子代理", projectId: prjA, kinds: ["user"], excludeTurnId: turnInFlight });
+        assert.equal(onlyUser.hits.length, 1);
+        assert.equal(onlyUser.hits[0]?.kind, "user");
+
+        const onlyTools = db.query({ query: "worktree", projectId: prjA, kinds: ["tool_output"] });
+        assert.equal(onlyTools.hits.length, 1);
+        assert.equal(onlyTools.hits[0]?.kind, "tool_output");
+        assert.ok(onlyTools.hits[0]?.preview.includes("\n"), "preview should preserve meaningful newlines");
+        assert.ok(!onlyTools.hits[0]?.preview.includes("\n\n\n"), "preview should collapse excessive blank lines");
+
+        const paged = db.query({ query: "worktree", projectId: prjA, includeToolOutputs: true, limit: 1 });
+        assert.equal(paged.hits.length, 1);
+        assert.equal(paged.hasMore, true);
+
+        // Precise `sessionId` scoping works for single-session and unscoped ("无项目") searches alike!
+        const sesStandaloneA = newId("ses", 24);
+        const sesStandaloneB = newId("ses", 25);
+        db.upsertDocument({
+          sessionId: sesStandaloneA,
+          projectId: null,
+          seq: 1,
+          turnId: turnPrev,
+          kind: "user",
+          title: "6666",
+          content: "standalone alpha keyword",
+          createdAt: 6000,
+        });
+        db.upsertDocument({
+          sessionId: sesStandaloneB,
+          projectId: null,
+          seq: 1,
+          turnId: turnPrev,
+          kind: "user",
+          title: "666",
+          content: "standalone alpha other",
+          createdAt: 6001,
+        });
+        const scopedStandalone = db.query({ query: "standalone alpha", sessionId: sesStandaloneA });
+        assert.deepEqual(
+          scopedStandalone.hits.map((h) => h.sessionId),
+          [sesStandaloneA],
+        );
+
+        // Single-char Latin/digit queries highlight at word-start boundaries (matching FTS5 prefix semantics,
+        // never mid-word letters like `Same`/`False`), and fall back to substring highlight for mid-word title matches!
+        const singleLetterSnippet = buildHighlightedSnippet(
+          "The 'stderrSame=False' is a PowerShell artifact (it wraps native stderr)",
+          "a",
+        );
+        assert.equal(
+          singleLetterSnippet,
+          `The 'stderrSame=False' is ${SEARCH_HIGHLIGHT_OPEN}a${SEARCH_HIGHLIGHT_CLOSE} PowerShell ${SEARCH_HIGHLIGHT_OPEN}a${SEARCH_HIGHLIGHT_CLOSE}rtifact (it wraps native stderr)`,
+        );
+        const prefixSnippet = buildHighlightedSnippet("在独立worktree里排查 network working 状态", "work");
+        assert.equal(
+          prefixSnippet,
+          `在独立${SEARCH_HIGHLIGHT_OPEN}work${SEARCH_HIGHLIGHT_CLOSE}tree里排查 network ${SEARCH_HIGHLIGHT_OPEN}work${SEARCH_HIGHLIGHT_CLOSE}ing 状态`,
+        );
+
+        // Single-digit `6` matches titles `6666`, `666`, and mid-word `demo666` cleanly under `kinds: ["title"]`,
+        // while `includeArchived: false` excludes archived sessions in SQL before LIMIT!
+        db.ensureSessionTitle(sesStandaloneA, null, "6666", 6010);
+        db.ensureSessionTitle(sesStandaloneB, null, "666", 6011);
+        const sesDemoMid = newId("ses", 27);
+        db.ensureSessionTitle(sesDemoMid, null, "demo666", 6012);
+        const sesArchivedSix = newId("ses", 28);
+        db.ensureSessionTitle(sesArchivedSix, null, "6666", 6013, { isArchived: true });
+
+        const titleHitsActive = db.query({
+          query: "6",
+          projectId: null,
+          kinds: ["title"],
+          includeArchived: false,
+          includeSubagents: false,
+        });
+        assert.deepEqual(
+          new Set(titleHitsActive.hits.map((h) => h.sessionId)),
+          new Set([sesStandaloneA, sesStandaloneB, sesDemoMid]),
+        );
+        const midTitleHit = titleHitsActive.hits.find((h) => h.sessionId === sesDemoMid);
+        assert.equal(midTitleHit?.snippet, `demo${SEARCH_HIGHLIGHT_OPEN}666${SEARCH_HIGHLIGHT_CLOSE}`);
+
+        const titleHitsWithArchived = db.query({
+          query: "6",
+          projectId: null,
+          kinds: ["title"],
+          includeArchived: true,
+          includeSubagents: false,
+        });
+        assert.equal(
+          titleHitsWithArchived.hits.some((h) => h.sessionId === sesArchivedSix),
+          true,
+        );
+
+        // Live archive toggle updates `is_archived` immediately.
+        db.updateSessionArchived(sesArchivedSix, false);
+        const afterUnarchive = db.query({
+          query: "6",
+          projectId: null,
+          kinds: ["title"],
+          includeArchived: false,
+        });
+        assert.equal(
+          afterUnarchive.hits.some((h) => h.sessionId === sesArchivedSix),
+          true,
+        );
+
+        // Subagent documents are excluded before LIMIT when `includeSubagents: false`, and included under their parent when opted in!
+        const sesSubChild = newId("ses", 26);
+        db.upsertDocument({
+          sessionId: sesSubChild,
+          projectId: null,
+          isSubagent: true,
+          parentSessionId: sesStandaloneA,
+          seq: 1,
+          turnId: turnPrev,
+          kind: "assistant",
+          title: "[coder] child task",
+          content: "standalone alpha subagent reply",
+          createdAt: 6002,
+        });
+        const withoutSubs = db.query({
+          query: "standalone alpha",
+          sessionId: sesStandaloneA,
+          includeSubagents: false,
+        });
+        assert.deepEqual(
+          withoutSubs.hits.map((h) => h.sessionId),
+          [sesStandaloneA],
+        );
+        const withSubs = db.query({
+          query: "standalone alpha",
+          sessionId: sesStandaloneA,
+          includeSubagents: true,
+        });
+        assert.deepEqual(new Set(withSubs.hits.map((h) => h.sessionId)), new Set([sesStandaloneA, sesSubChild]));
+      } finally {
+        db.close();
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });

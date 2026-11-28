@@ -51,6 +51,15 @@ const absolutePath = z
   .refine((value) => !value.includes("\0"), "must not contain NUL")
   .refine((value) => isFullAbsolutePath(value), "must be an absolute path");
 
+const dialogFileFilters = z
+  .array(
+    z.strictObject({
+      name: z.string().min(1).max(100),
+      extensions: z.array(z.string().min(1).max(16)).min(1).max(16),
+    }),
+  )
+  .max(16);
+
 /** One tuple schema per channel: it describes every argument, so an extra argument fails. */
 export const ipcSchemas = {
   "sokami:profile-patch": none,
@@ -88,7 +97,11 @@ export const ipcSchemas = {
   ]),
   "sokami:dialog:pick-folder": z.tuple([z.strictObject({ title: z.string().min(1).max(200) })]),
   "sokami:dialog:pick-files": z.tuple([
-    z.strictObject({ title: z.string().min(1).max(200), multiple: z.boolean().exactOptional() }),
+    z.strictObject({
+      title: z.string().min(1).max(200),
+      multiple: z.boolean().exactOptional(),
+      filters: dialogFileFilters.exactOptional(),
+    }),
   ]),
   "sokami:dialog:save-text-file": z.tuple([
     z.strictObject({
@@ -99,15 +112,7 @@ export const ipcSchemas = {
         .refine((value) => !value.includes("\0"), "must not contain NUL")
         .exactOptional(),
       content: z.string().max(20 * 1024 * 1024),
-      filters: z
-        .array(
-          z.strictObject({
-            name: z.string().min(1).max(100),
-            extensions: z.array(z.string().min(1).max(16)).min(1).max(16),
-          }),
-        )
-        .max(16)
-        .exactOptional(),
+      filters: dialogFileFilters.exactOptional(),
     }),
   ]),
   "sokami:notification:show": z.tuple([
@@ -334,7 +339,13 @@ export function registerIpc(options: IpcOptions): void {
     const properties: ("openFile" | "multiSelections")[] =
       pick.multiple === false ? ["openFile"] : ["openFile", "multiSelections"];
     const pending = dialog
-      .showOpenDialog(window, { title: pick.title, properties })
+      .showOpenDialog(window, {
+        title: pick.title,
+        properties,
+        ...(pick.filters !== undefined
+          ? { filters: pick.filters.map((f) => ({ name: f.name, extensions: [...f.extensions] })) }
+          : {}),
+      })
       .then((result) => (result.canceled ? [] : result.filePaths))
       .finally(() => openDialogs.delete(window));
     openDialogs.set(window, { kind: "files", promise: pending });

@@ -2,8 +2,10 @@
 // unified diffs, streaming shell output, live background job status sync/kill controls, and offloaded output loading.
 
 import type { Context } from "@deepseek-ai/cordis";
-// Type only: brings in `conversation.item`, `resource/readText`, `shell/*`.
+// Type only: brings in `commands`, `sessions`, `conversation.item`, `resource/readText`, `shell/*`.
+import type {} from "@sokami/desktop-commands";
 import type {} from "@sokami/desktop-conversation";
+import type {} from "@sokami/desktop-sessions";
 import type {} from "@sokami/host-resources/protocol";
 import type { BackgroundJobInfo } from "@sokami/host-tool-shell/protocol";
 import { createStore } from "@sokami/store";
@@ -14,7 +16,7 @@ import { zhCN } from "./locales/zh-CN.ts";
 export { extractToolText, summarizeToolCall } from "./summary.ts";
 
 export const name = "tools";
-export const inject = ["host", "slots", "i18n"];
+export const inject = ["host", "slots", "i18n", "commands", "sessions"];
 
 export const Config = z.strictObject({});
 
@@ -69,7 +71,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       name: "conversation.item",
       key: "toolCall",
       inject: (): ToolItemInjected => ({
-        sources: { connection: host.connection, jobs: jobsStore },
+        sources: { connection: host.connection, jobs: jobsStore, sessions: ctx.sessions.listSource },
         formatDuration: (ms) => i18n.formatDuration(ms),
         onKillJob: async (jobId) => {
           const res = await host.request("shell/killJob", { jobId });
@@ -78,6 +80,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         onReadResourceText: async (resourceId) => {
           const res = await host.request("resource/readText", { resourceId, maxBytes: 512 * 1024 });
           return { text: res.text, truncated: res.truncated };
+        },
+        onOpenSession: (sessionId) => {
+          void ctx.commands.run("sessions.open", { sessionId });
         },
         onCopy: async (text) => {
           try {

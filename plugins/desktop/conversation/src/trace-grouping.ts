@@ -50,6 +50,11 @@ export interface TraceSegmentSummary {
 export type RenderSegment =
   | { readonly kind: "single"; readonly item: Item; readonly renderMode: ItemRenderMode }
   | {
+      readonly kind: "collab";
+      readonly key: string;
+      readonly items: readonly ToolCallItem[];
+    }
+  | {
       readonly kind: "trace";
       readonly key: string;
       readonly entries: readonly TraceEntry[];
@@ -63,6 +68,11 @@ const READ_TOOL_NAMES = new Set(["read", "list", "glob", "grep"]);
 const SHELL_TOOL_NAMES = new Set(["shell", "shell_status", "shell_wait", "shell_kill"]);
 const EDIT_TOOL_NAMES = new Set(["edit", "write"]);
 const STANDALONE_TOOL_NAMES = new Set(["ask_user", "propose_plan"]);
+const COLLAB_TOOL_NAMES = new Set(["spawn_agent", "send_agent_message", "wait_agents", "stop_agent", "list_agents"]);
+
+function isCollabToolItem(item: Item): item is ToolCallItem {
+  return item.type === "toolCall" && COLLAB_TOOL_NAMES.has(item.toolName);
+}
 
 /** True when a thinking block is actually visible in the UI (active, redacted, or non-whitespace). */
 export function isVisibleThinkingBlock(
@@ -119,7 +129,7 @@ function hasLeadingThinkingBeforeText(item: Item): item is AssistantMessageItem 
 
 function isTraceItem(item: Item): boolean {
   if (item.type === "toolCall") {
-    return !STANDALONE_TOOL_NAMES.has(item.toolName);
+    return !STANDALONE_TOOL_NAMES.has(item.toolName) && !COLLAB_TOOL_NAMES.has(item.toolName);
   }
   return isThinkingOnlyAssistant(item);
 }
@@ -330,6 +340,7 @@ export function groupTurnItems(
 
   const rawSegments: (
     | { readonly kind: "single"; readonly item: Item; readonly renderMode: ItemRenderMode }
+    | { readonly kind: "collab"; readonly key: string; readonly items: ToolCallItem[] }
     | { readonly kind: "trace"; readonly key: string; readonly items: RawTraceItem[] }
     | { readonly kind: "markers"; readonly key: string; readonly markers: SessionMarker[] }
   )[] = [];
@@ -348,7 +359,13 @@ export function groupTurnItems(
     if (item === undefined) continue;
     if (!isInvisibleToolOnlyAssistant(item)) {
       const prev = rawSegments.at(-1);
-      if (isTraceItem(item)) {
+      if (isCollabToolItem(item)) {
+        if (prev?.kind === "collab") {
+          prev.items.push(item);
+        } else {
+          rawSegments.push({ kind: "collab", key: `collab:${item.id}`, items: [item] });
+        }
+      } else if (isTraceItem(item)) {
         if (prev?.kind === "trace") {
           prev.items.push({ item, renderMode: "all" });
         } else {

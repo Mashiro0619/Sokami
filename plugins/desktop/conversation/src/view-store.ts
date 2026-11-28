@@ -42,10 +42,20 @@ export interface SessionViewState {
   readonly fork: ForkState | null;
 }
 
+/** A pending jump-to-turn request initiated from full-text search or another plugin. */
+export interface RevealTarget {
+  readonly sessionId: SessionId;
+  readonly turnId: TurnId;
+  /** Monotonic counter so repeatedly revealing the same turn still re-triggers scrolling & highlight. */
+  readonly nonce: number;
+}
+
 export interface ConversationViewState {
   readonly sessions: Readonly<Partial<Record<SessionId, SessionViewState>>>;
   /** The error below the project picker of the new-session view, until its menu is opened again. */
   readonly addProjectError: ShownError | null;
+  /** Pending scroll-and-highlight request waiting for the target session's transcript to mount/load. */
+  readonly pendingReveal: RevealTarget | null;
 }
 
 /** What a session shows before anything was touched. Shared and never changed. */
@@ -100,7 +110,7 @@ function withSession(
 /** Creates the store the main area's registrations share. Every operation returns the same state when nothing changes. */
 export function createConversationViewStore() {
   return defineStore({
-    init: (): ConversationViewState => ({ sessions: {}, addProjectError: null }),
+    init: (): ConversationViewState => ({ sessions: {}, addProjectError: null, pendingReveal: null }),
     actions: {
       setScroll: (state, sessionId: SessionId, scroll: ScrollState) =>
         withSession(state, sessionId, (session) =>
@@ -143,11 +153,20 @@ export function createConversationViewStore() {
         withSession(state, sessionId, (session) => (sameFork(session.fork, fork) ? session : { ...session, fork })),
       setAddProjectError: (state, error: ShownError | null) =>
         sameError(state.addProjectError, error) ? state : { ...state, addProjectError: error },
+      requestReveal: (state, sessionId: SessionId, turnId: TurnId) => ({
+        ...state,
+        pendingReveal: { sessionId, turnId, nonce: (state.pendingReveal?.nonce ?? 0) + 1 },
+      }),
+      clearReveal: (state, sessionId: SessionId, turnId: TurnId) =>
+        state.pendingReveal?.sessionId === sessionId && state.pendingReveal.turnId === turnId
+          ? { ...state, pendingReveal: null }
+          : state,
       /** Forgets everything about a session that no longer exists. */
       dropSession: (state, sessionId: SessionId) => {
-        if (!(sessionId in state.sessions)) return state;
+        const dropReveal = state.pendingReveal?.sessionId === sessionId;
+        if (!(sessionId in state.sessions) && !dropReveal) return state;
         const { [sessionId]: _dropped, ...sessions } = state.sessions;
-        return { ...state, sessions };
+        return { ...state, sessions, ...(dropReveal ? { pendingReveal: null } : {}) };
       },
     },
   });

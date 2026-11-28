@@ -2,6 +2,7 @@
 // or coalesces a bounded-debounce wakeup turn when parent is idle (skipping receipts already consumed by `wait_agents`).
 
 import type { SessionId, TurnId } from "@sokami/contracts";
+import type { InterruptReason } from "@sokami/host-sessions/protocol";
 
 export interface SubagentCompletionReceipt {
   readonly childSessionId: SessionId;
@@ -9,6 +10,8 @@ export interface SubagentCompletionReceipt {
   readonly turnId: TurnId;
   readonly role: string;
   readonly status: "completed" | "failed" | "interrupted";
+  readonly interruptReason?: InterruptReason;
+  readonly errorMessage?: string;
   readonly summaryText: string;
   readonly worktreeBranch?: string;
   readonly completedAt: number;
@@ -30,6 +33,8 @@ export function formatReceiptsForParent(receipts: readonly SubagentCompletionRec
     const lines = [
       `### Subagent Result — role="${r.role}" (${r.childSessionId})`,
       `- Status: ${r.status}`,
+      ...(r.interruptReason !== undefined ? [`- Interrupt reason: ${r.interruptReason}`] : []),
+      ...(r.errorMessage !== undefined ? [`- Error: ${r.errorMessage}`] : []),
       ...(r.worktreeBranch !== undefined ? [`- Worktree branch: ${r.worktreeBranch}`] : []),
       "",
       r.summaryText.trim() || "(no assistant output)",

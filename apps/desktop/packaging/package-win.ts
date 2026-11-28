@@ -34,4 +34,4 @@ delete cleanEnv.npm_execpath;
 delete cleanEnv.npm_config_user_agent;
 
 await runStep("electron-vite", ["build"], cleanEnv);
-await runStep("electron-builder", ["--win", "nsis", "--x64", "--publish", "never"], cleanEnv);
+await runStep("electron-builder", ["--win", "nsis", "portable", "zip", "--x64", "--publish", "never"], cleanEnv);

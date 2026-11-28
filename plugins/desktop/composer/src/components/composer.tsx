@@ -8,7 +8,7 @@ import { toast } from "@sokami/ui-desktop/components/sonner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { Details } from "@sokami/ui-desktop/composed/details";
 import { cn } from "@sokami/ui-desktop/lib/utils";
-import { ArrowUp, CircleAlert, Paperclip, X, Zap } from "lucide-react";
+import { ArrowUp, CircleAlert, Paperclip, X } from "lucide-react";
 import { type ClipboardEvent, type DragEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { type ComposerProps, INPUT_MAX_LENGTH } from "../entries.ts";
 import {
@@ -43,7 +43,7 @@ export function Composer(props: ComposerProps) {
   const quotes = props.useStore((state) => state.quotesByPlace[key] ?? EMPTY_QUOTES);
   const thumbnails = props.useStore((state) => state.thumbnails);
   const focusRequests = props.useStore((state) => state.focusRequests);
-  const queueMode = props.useStore((state) => state.queueMode);
+  const midTurnSendMode = props.useMidTurnSendMode() ?? "steer";
   const sessionQueue = props.useStore((state) =>
     target.kind === "session" ? (state.queues[target.sessionId] ?? EMPTY_QUEUE) : EMPTY_QUEUE,
   );
@@ -52,6 +52,7 @@ export function Composer(props: ComposerProps) {
     if (target.kind !== "session") return null;
     if (panes.primary.view?.sessionId === target.sessionId) return panes.primary.view;
     if (panes.secondary?.view?.sessionId === target.sessionId) return panes.secondary.view;
+    if (panes.aside?.view?.sessionId === target.sessionId) return panes.aside.view;
     return null;
   });
   const isActive = props.active ?? true;
@@ -403,6 +404,7 @@ export function Composer(props: ComposerProps) {
             sessionId={target.sessionId}
             messages={sessionQueue}
             connected={connected}
+            running={running !== null}
             t={t}
             onUpdate={props.onUpdateQueued}
             onRemove={props.onRemoveQueued}
@@ -465,17 +467,17 @@ export function Composer(props: ComposerProps) {
           </div>
         ) : null}
 
-        <div className="mx-4 flex flex-wrap items-center gap-1 rounded-t-xl border border-b-0 border-border/80 bg-muted/45 px-2.5 py-1.5 text-xs text-muted-foreground empty:hidden">
-          {header}
-          {props.renderSlot("composer.header", { target })}
+        <div
+          data-slot="composer-header"
+          className="mx-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 overflow-hidden rounded-t-xl border border-b-0 border-border/80 bg-muted/45 px-2.5 py-1.5 text-xs text-muted-foreground empty:hidden"
+        >
+          {header !== undefined && header !== null && header !== false ? (
+            <div className="flex flex-wrap items-center gap-1">{header}</div>
+          ) : null}
+          {props.renderSlot("composer.header", { target, layout })}
         </div>
 
-        <InputGroup
-          className={cn(
-            "relative z-10 h-auto flex-col items-stretch rounded-2xl border-border/90 bg-card shadow-sm transition-colors",
-            "focus-within:border-foreground/25 has-[[data-slot=input-group-control]:focus-visible]:border-foreground/25 has-[[data-slot=input-group-control]:focus-visible]:ring-0",
-          )}
-        >
+        <InputGroup className="relative z-10 h-auto flex-col items-stretch rounded-2xl border-border/90 bg-card! shadow-sm transition-colors">
           <QuotesBar
             quotes={quotes}
             t={t}
@@ -558,8 +560,8 @@ export function Composer(props: ComposerProps) {
                     <Button
                       type="button"
                       variant="ghost"
-                      size="icon-xs"
-                      className="size-7 text-muted-foreground hover:text-foreground"
+                      size="icon-sm"
+                      className="text-muted-foreground hover:text-foreground"
                       disabled={inputBlocked}
                       aria-label={t("composer.attach.button")}
                       onClick={() => void props.onPickFiles(target)}
@@ -573,37 +575,16 @@ export function Composer(props: ComposerProps) {
               {props.renderSlot("composer.controls", { target })}
             </div>
             <div className="flex min-w-0 flex-1 items-center justify-end gap-1.5 px-1">
-              {running !== null && target.kind === "session" ? (
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        className="h-6 gap-1 rounded-full px-2 text-[11px] text-muted-foreground hover:text-foreground"
-                        onClick={() => props.onSetQueueMode(queueMode === "steer" ? "queue" : "steer")}
-                      />
-                    }
-                  >
-                    {queueMode === "steer" ? <Zap className="size-3" /> : null}
-                    <span>{queueMode === "steer" ? t("composer.queue.modeSteer") : t("composer.queue.modeQueue")}</span>
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    {queueMode === "steer" ? t("composer.queue.steerHint") : t("composer.queue.queueHint")}
-                  </TooltipContent>
-                </Tooltip>
-              ) : null}
-
               {enqueueable ? (
                 <Tooltip>
                   <TooltipTrigger
                     render={
                       <Button
-                        size="icon-sm"
+                        size="icon"
                         variant="secondary"
-                        className="size-8 rounded-full"
+                        className="rounded-full"
                         aria-label={
-                          queueMode === "steer" ? t("composer.queue.sendSteer") : t("composer.queue.sendQueue")
+                          midTurnSendMode === "steer" ? t("composer.queue.sendSteer") : t("composer.queue.sendQueue")
                         }
                         onClick={fromButton(() => props.onEnqueue(target))}
                       />
@@ -612,7 +593,7 @@ export function Composer(props: ComposerProps) {
                     <ArrowUp className="size-4" />
                   </TooltipTrigger>
                   <TooltipContent>
-                    {queueMode === "steer" ? t("composer.queue.sendSteer") : t("composer.queue.sendQueue")}
+                    {midTurnSendMode === "steer" ? t("composer.queue.sendSteer") : t("composer.queue.sendQueue")}
                   </TooltipContent>
                 </Tooltip>
               ) : null}

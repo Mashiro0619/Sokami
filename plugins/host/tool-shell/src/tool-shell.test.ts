@@ -18,7 +18,7 @@ function isAlive(pid: number): boolean {
   }
 }
 
-test("shell runs UTF-8 commands cleanly and propagates non-zero native exit codes", async () => {
+test("shell runs UTF-8 commands cleanly, preserves native exit codes across pipelines/statements, and avoids CLIXML/wrapper leaks", async () => {
   const ctx = new Context();
   await ctx.plugin(toolsPlugin, {});
   await ctx.plugin(shellPlugin, {});
@@ -35,26 +35,102 @@ test("shell runs UTF-8 commands cleanly and propagates non-zero native exit code
     onDelta: () => {},
   };
   try {
+    // Active shell description dynamically exposes the resolved shell and PS 5.1 syntax constraint when applicable.
+    const active = shellPlugin.describeActiveShell("auto");
+    const shellDef = ctx.tools.get("shell");
+    assert.ok(shellDef !== undefined);
+    assert.ok(shellDef.description.includes(active.displayName));
+    if (active.kind === "powershell") {
+      assert.ok(shellDef.description.includes("does NOT support '&&' or '||'"));
+    }
+
     const ok = await ctx.tools.execute("shell", { command: "Write-Output '你好 Sokami'" }, execCtx);
     assert.equal(ok.isError, false);
-    assert.ok(ok.content[0]?.type === "text" && ok.content[0].text.includes("你好 Sokami"));
-    // P1-10: `-OutputFormat Text` prevents `#< CLIXML` XML pollution on Windows PowerShell 5.1!
-    assert.equal(ok.content[0]?.type === "text" && ok.content[0].text.includes("CLIXML"), false);
+    const okText = ok.content[0]?.type === "text" ? ok.content[0].text : "";
+    assert.ok(okText.includes("你好 Sokami"));
+    assert.equal(okText.includes("CLIXML"), false);
 
+    // Bare native failure propagates exact exit code.
     const fail = await ctx.tools.execute("shell", { command: "cmd /c 'exit 7'" }, execCtx);
     assert.equal(fail.isError, true);
     assert.equal(fail.details?.exitCode, 7);
 
-    // P1-10: Trailing succeeding PowerShell cmdlet after non-zero native exit code must NOT false-fail!
-    const recovered = await ctx.tools.execute(
+    // P0: Trailing PowerShell statements after a failing native command MUST NOT swallow `$LASTEXITCODE`!
+    const maskedByStmt = await ctx.tools.execute(
       "shell",
-      { command: "cmd /c 'exit 1'; Write-Output 'recovered-ok'" },
+      { command: "cmd /c 'exit 5'; Write-Output 'THIS LINE STILL RAN'" },
       execCtx,
     );
-    assert.equal(recovered.isError, false);
-    assert.ok(recovered.content[0]?.type === "text" && recovered.content[0].text.includes("recovered-ok"));
+    assert.equal(maskedByStmt.isError, true);
+    assert.equal(maskedByStmt.details?.exitCode, 5);
+    assert.ok(maskedByStmt.content[0]?.type === "text" && maskedByStmt.content[0].text.includes("THIS LINE STILL RAN"));
 
-    // P1-10: >8 KB command executes cleanly via temp .ps1 fallback without Win32 ENAMETOOLONG!
+    // P0: Pipelines (`2>&1 | Select-Object -Last N` and `2>&1 | Out-String`) MUST NOT mask native failures or emit CLIXML!
+    const pipeSelect = await ctx.tools.execute(
+      "shell",
+      {
+        command: `node -e "console.log('line1'); console.error('err2'); process.exit(2)" 2>&1 | Select-Object -Last 3`,
+      },
+      execCtx,
+    );
+    assert.equal(pipeSelect.isError, true);
+    assert.equal(pipeSelect.details?.exitCode, 2);
+    const pipeSelectText = pipeSelect.content[0]?.type === "text" ? pipeSelect.content[0].text : "";
+    assert.equal(pipeSelectText.includes("CLIXML"), false);
+    assert.equal(pipeSelectText.includes("\uFFFD"), false);
+
+    const pipeOutStr = await ctx.tools.execute(
+      "shell",
+      { command: `node -e "console.error('boom'); process.exit(3)" 2>&1 | Out-String` },
+      execCtx,
+    );
+    assert.equal(pipeOutStr.isError, true);
+    assert.equal(pipeOutStr.details?.exitCode, 3);
+
+    // Explicit `exit 0` overrides a prior failing native exit code intentionally.
+    const explicitZero = await ctx.tools.execute("shell", { command: "cmd /c 'exit 1'; exit 0" }, execCtx);
+    assert.equal(explicitZero.isError, false);
+    assert.equal(explicitZero.details?.exitCode, 0);
+
+    // P1: Native command writing UTF-8 Chinese stderr and exiting 0 must stay exit 0 with zero CLIXML or mojibake!
+    const stderrWarn = await ctx.tools.execute(
+      "shell",
+      { command: `node -e "process.stderr.write('中文警告测试\\n'); process.exit(0)" 2>&1` },
+      execCtx,
+    );
+    assert.equal(stderrWarn.isError, false);
+    assert.equal(stderrWarn.details?.exitCode, 0);
+    const stderrWarnText = stderrWarn.content[0]?.type === "text" ? stderrWarn.content[0].text : "";
+    assert.ok(stderrWarnText.includes("中文警告测试"));
+    assert.equal(stderrWarnText.includes("CLIXML"), false);
+    assert.equal(stderrWarnText.includes("\uFFFD"), false);
+
+    // P2: `Write-Error` reports non-zero exit with clean Chinese message and ZERO harness wrapper script leak!
+    const writeErr = await ctx.tools.execute("shell", { command: `Write-Error "中文错误信息测试"` }, execCtx);
+    assert.equal(writeErr.isError, true);
+    assert.equal(writeErr.details?.exitCode, 1);
+    const writeErrText = writeErr.content[0]?.type === "text" ? writeErr.content[0].text : "";
+    assert.ok(writeErrText.includes("中文错误信息测试"));
+    assert.equal(writeErrText.includes("CLIXML"), false);
+    assert.equal(writeErrText.includes("$ErrorActionPreference"), false);
+    assert.equal(writeErrText.includes("__sokami_"), false);
+
+    // P1: On Windows PowerShell 5.1, `&&` parse error outputs clean UTF-8 (no CLIXML/mojibake) + actionable PS 5.1 hint.
+    if (active.kind === "powershell") {
+      const andAndErr = await ctx.tools.execute("shell", { command: "echo a && echo b" }, execCtx);
+      assert.equal(andAndErr.isError, true);
+      assert.equal(andAndErr.details?.exitCode, 1);
+      const andAndText = andAndErr.content[0]?.type === "text" ? andAndErr.content[0].text : "";
+      assert.equal(andAndText.includes("CLIXML"), false);
+      assert.equal(andAndText.includes("\uFFFD"), false);
+      assert.ok(andAndText.includes("Windows PowerShell 5.1"));
+    }
+
+    // Top-level `param()` and >8 KB commands execute cleanly via the two-file UTF-8-BOM runner.
+    const paramRes = await ctx.tools.execute("shell", { command: `param($x = 'PARAM_OK'); Write-Output $x` }, execCtx);
+    assert.equal(paramRes.isError, false);
+    assert.ok(paramRes.content[0]?.type === "text" && paramRes.content[0].text.includes("PARAM_OK"));
+
     const bigPad = "x".repeat(9000);
     const bigRes = await ctx.tools.execute("shell", { command: `# ${bigPad}\nWrite-Output 'BIG_OK'` }, execCtx);
     assert.equal(bigRes.isError, false);
@@ -112,6 +188,57 @@ test("long-running command auto-promotes to a background job and shell_kill term
 
     await new Promise((r) => setTimeout(r, 300));
     assert.equal(isAlive(gcPid), false, "Win32 Job Object must terminate grandchild process too");
+  } finally {
+    await ctx.fiber.dispose();
+  }
+});
+
+test("shell_wait yields immediately on steerSignal while leaving the background job running", async () => {
+  const ctx = new Context();
+  await ctx.plugin(toolsPlugin, {});
+  await ctx.plugin(shellPlugin, {});
+  const sessionId = newId("ses");
+  const execCtx = {
+    sessionId,
+    turnId: newId("trn"),
+    stepId: newId("stp"),
+    callId: "call_wait_steer",
+    cwd: tmpdir(),
+    workspaceRoot: tmpdir(),
+    sokamiDataRoot: tmpdir(),
+    modelSupportsImages: false,
+    signal: new AbortController().signal,
+    onDelta: () => {},
+  };
+
+  try {
+    const started = await ctx.tools.execute("shell", { command: "Start-Sleep -Seconds 30", background: true }, execCtx);
+    assert.equal(started.isError, false);
+    const jobId = String(started.details?.jobId ?? "");
+    assert.ok(jobId.startsWith("job_"));
+
+    const steerAc = new AbortController();
+    const t0 = Date.now();
+    const waitPromise = ctx.tools.execute(
+      "shell_wait",
+      { jobId, timeoutMs: 30_000 },
+      { ...execCtx, steerSignal: steerAc.signal },
+    );
+    setTimeout(() => steerAc.abort(), 50);
+
+    const waitRes = await waitPromise;
+    assert.ok(Date.now() - t0 < 2000, "shell_wait should yield promptly on steerSignal");
+    assert.equal(waitRes.isError, false);
+    assert.equal(waitRes.outcome, "completed");
+    assert.equal(waitRes.details?.steered, true);
+    assert.equal(waitRes.details?.status, "running");
+
+    // Background job must still be running until explicitly killed.
+    const status = await ctx.tools.execute("shell_status", { jobId }, execCtx);
+    assert.equal(status.details?.status, "running");
+
+    const killed = await ctx.tools.execute("shell_kill", { jobId }, execCtx);
+    assert.equal(killed.details?.killed, true);
   } finally {
     await ctx.fiber.dispose();
   }

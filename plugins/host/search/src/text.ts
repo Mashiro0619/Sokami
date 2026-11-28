@@ -5,6 +5,10 @@ import { SEARCH_HIGHLIGHT_CLOSE, SEARCH_HIGHLIGHT_OPEN } from "./protocol.ts";
 
 export const MAX_TOOL_OUTPUT_INDEX_BYTES = 16 * 1024;
 const CJK_RUN_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu;
+const HAS_CJK_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const NON_CJK_WORD_CHAR = "[\\p{Script=Latin}\\p{Script=Cyrillic}\\p{Script=Greek}\\p{N}_]";
+const STARTS_WITH_NON_CJK_WORD_RE = /^[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{N}_]/u;
+const ENDS_WITH_NON_CJK_WORD_RE = /[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{N}_]$/u;
 const WORD_TOKEN_RE = /[\p{L}\p{N}_.-]+/gu;
 const FTS_RESERVED_WORDS = new Set(["AND", "OR", "NOT", "NEAR"]);
 
@@ -82,6 +86,15 @@ export function capToolOutputForIndex(text: string, maxBytes = MAX_TOOL_OUTPUT_I
 }
 
 /**
+ * Separates CJK runs from adjacent non-CJK tokens (e.g. `在独立worktree里` -> `在独立 worktree 里`) before
+ * inserting into SQLite FTS5 `unicode61` columns so Latin/digit tokens glued to CJK characters stay searchable.
+ * Never mutates the raw stored content used for highlighted snippet display.
+ */
+export function prepareFtsText(text: string): string {
+  return text.replace(CJK_RUN_RE, " $& ").replace(/\s+/g, " ").trim();
+}
+
+/**
  * Generates overlapping CJK 2-grams PLUS the trailing character of each run so both multi-character exact
  * phrases AND single-character prefix queries (including final characters) recall cleanly under `unicode61`.
  */
@@ -104,16 +117,15 @@ export function buildCjkBigrams(text: string): string {
 }
 
 /**
- * Parses a raw user/model search string into a safe FTS5 MATCH query string.
+ * Parses a raw user/model search string into individual safe FTS5 MATCH clauses (up to 24).
  * - Multi-char CJK runs become exact contiguous bigram phrases (`{title_cjk cjk_bigrams} : "ab bc cd"`) so
  *   unordered bigrams never produce false positives and long CJK queries don't starve trailing English terms.
  * - Single-char CJK runs use prefix match (`{title_cjk cjk_bigrams} : "x"*`) for 100% single-char recall.
  * - Unicode non-CJK tokens (`[\p{L}\p{N}_.-]+`) preserve accented Latin, Cyrillic, Greek, etc.
- * Returns `null` when no searchable tokens exist.
  */
-export function buildFtsQuery(raw: string): string | null {
+export function parseFtsClauses(raw: string): string[] {
   const trimmed = raw.trim();
-  if (trimmed === "") return null;
+  if (trimmed === "") return [];
 
   const clauses: string[] = [];
   const seen = new Set<string>();
@@ -143,13 +155,23 @@ export function buildFtsQuery(raw: string): string | null {
   for (const match of withoutCjk.matchAll(WORD_TOKEN_RE)) {
     const rawToken = match[0].replace(/^[._-]+|[._-]+$/g, "").replaceAll('"', "");
     if (rawToken === "") continue;
-    // Quote every token so FTS5 reserved keywords (`OR`, `NEAR`, `NOT`, `AND`) are searched literally!
-    const usePrefix = Array.from(rawToken).length >= 2 && !FTS_RESERVED_WORDS.has(rawToken.toUpperCase());
+    // Quote every token so FTS5 reserved keywords (`OR`, `NEAR`, `NOT`, `AND`) are searched literally;
+    // all non-reserved tokens (including 1-char digits/letters like `6` -> `6666`) use prefix matching for live search!
+    const usePrefix = !FTS_RESERVED_WORDS.has(rawToken.toUpperCase());
     pushClause(usePrefix ? `"${rawToken}"*` : `"${rawToken}"`);
   }
 
+  return clauses.slice(0, 24);
+}
+
+/**
+ * Parses a raw user/model search string into a safe FTS5 MATCH query string (strict AND across all clauses).
+ * Returns `null` when no searchable tokens exist.
+ */
+export function buildFtsQuery(raw: string): string | null {
+  const clauses = parseFtsClauses(raw);
   if (clauses.length === 0) return null;
-  return clauses.slice(0, 24).join(" ");
+  return clauses.join(" ");
 }
 
 function escapeRegExp(raw: string): string {
@@ -185,7 +207,21 @@ function extractHighlightGroups(raw: string): { primary: string[]; secondary: st
   };
 }
 
+function termToHighlightPattern(term: string): string {
+  const escaped = escapeRegExp(term);
+  if (HAS_CJK_RE.test(term)) return escaped;
+  const prefix = STARTS_WITH_NON_CJK_WORD_RE.test(term) ? `(?<!${NON_CJK_WORD_CHAR})` : "";
+  const exactToken = FTS_RESERVED_WORDS.has(term.toUpperCase());
+  const suffix = exactToken && ENDS_WITH_NON_CJK_WORD_RE.test(term) ? `(?!${NON_CJK_WORD_CHAR})` : "";
+  return `${prefix}${escaped}${suffix}`;
+}
+
 function buildTermsRegExp(terms: readonly string[]): RegExp | null {
+  if (terms.length === 0) return null;
+  return new RegExp(terms.map(termToHighlightPattern).join("|"), "giu");
+}
+
+function buildRawSubstringRegExp(terms: readonly string[]): RegExp | null {
   if (terms.length === 0) return null;
   return new RegExp(terms.map(escapeRegExp).join("|"), "giu");
 }
@@ -204,12 +240,7 @@ function adjustWindowBoundsSafe(text: string, start: number, end: number): [numb
   return [s, e];
 }
 
-/**
- * Extracts a concise window around the earliest primary query match in `content` and wraps matched spans
- * in `SEARCH_HIGHLIGHT_OPEN` / `SEARCH_HIGHLIGHT_CLOSE` sentinel characters (Unicode & surrogate safe).
- */
-export function buildHighlightedSnippet(content: string, rawQuery: string, maxChars = 220): string {
-  const normalized = content.replace(/\r\n?/g, "\n").replace(/\s+/g, " ").trim();
+function buildHighlightedWindow(normalized: string, rawQuery: string, maxChars: number): string {
   if (normalized === "") return "";
 
   const { primary, secondary } = extractHighlightGroups(rawQuery);
@@ -221,6 +252,7 @@ export function buildHighlightedSnippet(content: string, rawQuery: string, maxCh
   // Prioritize full-phrase/token matches over component CJK 2-grams when choosing the snippet center!
   const primaryRe = buildTermsRegExp(primary);
   const secondaryRe = buildTermsRegExp(secondary);
+  const fallbackSubRe = buildRawSubstringRegExp(primary);
   let firstIdx = -1;
   if (primaryRe !== null) {
     const m = primaryRe.exec(normalized);
@@ -228,6 +260,10 @@ export function buildHighlightedSnippet(content: string, rawQuery: string, maxCh
   }
   if (firstIdx === -1 && secondaryRe !== null) {
     const m = secondaryRe.exec(normalized);
+    if (m !== null) firstIdx = m.index;
+  }
+  if (firstIdx === -1 && fallbackSubRe !== null) {
+    const m = fallbackSubRe.exec(normalized);
     if (m !== null) firstIdx = m.index;
   }
 
@@ -263,6 +299,15 @@ export function buildHighlightedSnippet(content: string, rawQuery: string, maxCh
       }
     }
   }
+  // Only fall back to raw substring highlight when word-boundary matching found nothing (e.g. mid-word title match `demo666`).
+  if (ranges.length === 0 && fallbackSubRe !== null) {
+    fallbackSubRe.lastIndex = 0;
+    for (const m of windowText.matchAll(fallbackSubRe)) {
+      if (m.index !== undefined && m[0].length > 0) {
+        ranges.push([m.index, m.index + m[0].length]);
+      }
+    }
+  }
 
   if (ranges.length === 0) {
     return `${start > 0 ? "…" : ""}${windowText}${end < normalized.length ? "…" : ""}`;
@@ -289,6 +334,28 @@ export function buildHighlightedSnippet(content: string, rawQuery: string, maxCh
   out += windowText.slice(cursor);
   if (end < normalized.length) out += "…";
   return out;
+}
+
+/**
+ * Extracts a concise single-line window around the earliest primary query match in `content` and wraps matched spans
+ * in `SEARCH_HIGHLIGHT_OPEN` / `SEARCH_HIGHLIGHT_CLOSE` sentinel characters (Unicode & surrogate safe).
+ */
+export function buildHighlightedSnippet(content: string, rawQuery: string, maxChars = 220): string {
+  const normalized = content.replace(/\r\n?/g, "\n").replace(/\s+/g, " ").trim();
+  return buildHighlightedWindow(normalized, rawQuery, maxChars);
+}
+
+/**
+ * Extracts a longer newline-preserving context window around the earliest query match for side-pane preview,
+ * keeping code blocks and list lines readable while collapsing excessive blank lines.
+ */
+export function buildHighlightedPreview(content: string, rawQuery: string, maxChars = 800): string {
+  const normalized = content
+    .replace(/\r\n?/g, "\n")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return buildHighlightedWindow(normalized, rawQuery, maxChars);
 }
 
 /** Strips sentinel markers from a snippet (or replaces them with Markdown bold for model tool consumption). */

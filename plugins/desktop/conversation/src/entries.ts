@@ -8,17 +8,20 @@ import type { CurrentState, ListState, PaneId, PanesState, WorkbenchViewMode } f
 // Type only: brings in `workbench.main`.
 import type {} from "@sokami/desktop-shell";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
+import type { ModelProvider } from "@sokami/host-models/protocol";
 import type { Project } from "@sokami/host-projects/protocol";
 import type { SessionLimits, SessionSummary } from "@sokami/host-sessions/protocol";
 import type { Source } from "@sokami/store";
 import type { Outcome } from "./errors.ts";
 import type { TurnItems, TurnItemsKey } from "./items-source.ts";
-import type { ThinkingDisplayMode } from "./settings.ts";
+import type { EditMessageMode, PerformanceUsageMode, ThinkingDisplayMode } from "./settings.ts";
 import type { CHAT_SETTINGS_CHILDREN, MAIN_CHILDREN } from "./slots.ts";
 import type { ConversationViewStore } from "./view-store.ts";
 
 /** The longest session title, as the Host limits it; the two ends disagreeing is a type error. */
 export const TITLE_MAX_LENGTH: SessionLimits["titleMaxLength"] = 100;
+/** The longest user message text, as the Host limits it; the two ends disagreeing is a type error. */
+export const INPUT_MAX_LENGTH: SessionLimits["inputTextMaxLength"] = 1048576;
 
 /** What the main area is given. */
 export interface MainInjected {
@@ -30,6 +33,7 @@ export interface MainInjected {
     sessions: Source<readonly SessionSummary[]>;
     projects: Source<readonly Project[]>;
     projectsState: Source<ProjectsState>;
+    providers: Source<readonly ModelProvider[]>;
     connection: Source<ConnectionState>;
     /** The items of a turn, by its session and its `itemIds`. */
     items: (key: TurnItemsKey) => Source<TurnItems>;
@@ -38,6 +42,7 @@ export interface MainInjected {
     newCommand: Source<CommandState>;
     showTraceIcons: Source<boolean | undefined>;
     thinkingDisplay: Source<ThinkingDisplayMode | undefined>;
+    performanceUsage: Source<PerformanceUsageMode | undefined>;
   };
   formatDuration(ms: number): string;
   /** Runs `sessions.new` for a project, or for none: the place changes and the focus goes to the input area. */
@@ -50,6 +55,8 @@ export interface MainInjected {
   onDelete(sessionId: SessionId): void;
   /** Runs `sessions.new` without arguments. */
   onNewSession(): void;
+  /** Reloads the session list after an error. */
+  onReloadSessions(): void;
   /** Subscribes to the given (or active) session again. */
   onResubscribe(sessionId?: SessionId): void;
   onRetry(sessionId: SessionId, turnId: TurnId): void;
@@ -65,8 +72,24 @@ export interface MainInjected {
   onFocusPane(pane: PaneId): void;
   /** Exits Multi-Session Overview back to chat. */
   onExitOverview(): void;
-  /** Stops a running turn from the Overview card. */
-  onStopTurn(sessionId: SessionId): void;
+  /** Clears the unread badge of one session. */
+  onMarkRead(sessionId: SessionId): void;
+  /** Clears all unread badges. */
+  onMarkAllRead(): void;
+  /** Pins or unpins a session from the Overview card. */
+  onTogglePin(sessionId: SessionId, pinned: boolean): Promise<void>;
+  /** Opens the shared tags editor dialog for the session. */
+  onEditTags(sessionId: SessionId): void;
+  /** Exports the session transcript to Markdown. */
+  onExportMarkdown(sessionId: SessionId): void;
+  /** Archives or restores a session (with undo toast handled by `desktop-sessions`). */
+  onToggleArchive(sessionId: SessionId, archived: boolean): void;
+  /** Stops a running turn (or running descendant subagents) from the Overview card. */
+  onStopTurn(sessionId: SessionId, runningViaSubagent: boolean): Promise<Outcome>;
+  /** Batch-stops all currently running sessions from the Overview toolbar. */
+  onStopAllTurns(
+    targets: readonly { readonly sessionId: SessionId; readonly runningViaSubagent: boolean }[],
+  ): Promise<{ stopped: number; failed: number }>;
   /** Writes to the clipboard; `false` when it failed, which the user has been told. */
   onCopy(text: string): Promise<boolean>;
 }
@@ -75,9 +98,13 @@ export interface MainInjected {
 export interface UserItemInjected {
   sources: {
     connection: Source<ConnectionState>;
+    sessions: Source<readonly SessionSummary[]>;
+    editMessageMode: Source<EditMessageMode | undefined>;
   };
   formatRelativeTime(timestamp: number): string;
   onCopy(text: string): Promise<boolean>;
+  /** Edits this turn's message in-place via `turn/edit` (rewinds subsequent turns and starts a fresh reply). */
+  onEdit(sessionId: SessionId, turnId: TurnId, text: string): Promise<Outcome>;
   /**
    * Forks the session before the message of the turn: the new session is opened once it is made, with the
    * text of the message in its input area.
@@ -112,11 +139,23 @@ export interface AssistantItemInjected {
 export interface ChatSettingsInjected {
   sources: {
     connection: Source<ConnectionState>;
+    editMessageMode: Source<EditMessageMode | undefined>;
     thinkingDisplay: Source<ThinkingDisplayMode | undefined>;
     showTraceIcons: Source<boolean | undefined>;
+    performanceUsage: Source<PerformanceUsageMode | undefined>;
   };
+  onSelectEditMessageMode(mode: EditMessageMode): Promise<void>;
   onSelectThinkingDisplay(mode: ThinkingDisplayMode): Promise<void>;
   onToggleTraceIcons(show: boolean): Promise<void>;
+  onSelectPerformanceUsage(mode: PerformanceUsageMode): Promise<void>;
+}
+
+/** What the composer header telemetry row is given. */
+export interface ComposerHeaderStatInjected {
+  sources: {
+    panes: Source<PanesState>;
+    performanceUsage: Source<PerformanceUsageMode | undefined>;
+  };
 }
 
 // biome-ignore lint/complexity/noBannedTypes: `{}` is "declares no slots", as the slot contract writes it.
@@ -143,4 +182,11 @@ export type AssistantItemProps = SlotComponentProps<
   NoChildren,
   ConversationViewStore,
   AssistantItemInjected
+>;
+
+export type ComposerHeaderStatProps = SlotComponentProps<
+  "composer.header",
+  NoChildren,
+  undefined,
+  ComposerHeaderStatInjected
 >;

@@ -6,7 +6,7 @@
 |---|---|---|
 | `read` | `shared` | 1-based 分页读取文本文件（带行号）；自动识别 PNG/JPEG/GIF/WebP 图像并在模型支持视觉时按上限经 `ctx.resources` 缩放返回 |
 | `list` | `shared` | 有界目录遍历，默认跳过 `.git`/`node_modules`/`dist`/`out` |
-| `glob` | `shared` | 基于内嵌 `@vscode/ripgrep`（`rg --files`）的高速文件模式匹配 |
-| `grep` | `shared` | 基于内嵌 `@vscode/ripgrep`（`rg --json`）的内容检索，支持正则/字面量/上下文行/glob 过滤 |
+| `glob` | `shared` | 基于内嵌 `@vscode/ripgrep`（`rg --files --hidden`）的高速文件模式匹配，包含 `.gitignore`/`.github/**` 等无害点文件并严格过滤 `.git`/`.sokami` 与受保护凭据文件 |
+| `grep` | `shared` | 基于内嵌 `@vscode/ripgrep`（`rg --json --hidden`）的内容检索，支持正则/字面量/上下文行/glob 过滤，包含无害点文件并严格过滤受保护文件 |
 | `write` | `exclusive` | 原子写入 UTF-8 文件并自动创建父目录 |
 | `edit` | `exclusive` | 原子单处/批量 `edits[]` 替换，支持精确→行归一化模糊回退，保留原文件 UTF-8 BOM 与 CRLF/LF，返回 unified diff |

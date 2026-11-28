@@ -33,6 +33,7 @@ export {
   discoverExternalSkills,
   discoverSkills,
   importExternalSkillDir,
+  importLocalSkillPath,
   listSkillCompanionFiles,
   loadSkillDetail,
   readSkillCompanionFile,
@@ -40,6 +41,7 @@ export {
 } from "./discovery.ts";
 export { parseSkillDocument, repairFrontmatterScalarFields } from "./parser.ts";
 export { SkillsService } from "./service.ts";
+export { extractZipToDirectory, parseZipEntries } from "./zip.ts";
 export type {
   ExternalSkillCandidate,
   ExternalSkillImportStatus,
@@ -101,6 +103,11 @@ const revokeTrustSchema: z.ZodType<ParamsOf<"skills/revokeProjectTrust">> = z.st
 
 const importSchema: z.ZodType<ParamsOf<"skills/import">> = z.strictObject({
   sourceDirs: z.array(z.string().min(1).max(4096)).min(1).max(64),
+  overwrite: z.boolean().exactOptional(),
+});
+
+const importLocalSchema: z.ZodType<ParamsOf<"skills/importLocal">> = z.strictObject({
+  paths: z.array(z.string().min(1).max(4096)).min(1).max(64),
   overwrite: z.boolean().exactOptional(),
 });
 
@@ -241,6 +248,11 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         params: importSchema,
         handler: ({ sourceDirs, overwrite }) =>
           service.importExternal(sourceDirs, overwrite === undefined ? undefined : { overwrite }),
+      });
+      inner.rpc.method("skills/importLocal", {
+        params: importLocalSchema,
+        handler: ({ paths, overwrite }) =>
+          service.importLocal(paths, overwrite === undefined ? undefined : { overwrite }),
       });
       inner.rpc.method("skills/remove", {
         params: removeSchema,

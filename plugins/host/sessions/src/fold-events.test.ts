@@ -208,6 +208,20 @@ test("a finished turn folds into the turn, the user message and the assistant me
         ],
       },
     ],
+    stats: {
+      turns: 1,
+      steps: 1,
+      llmMs: 1000,
+      toolMs: 0,
+      ttftMs: 0,
+      ttftSteps: 0,
+      decodeMs: 0,
+      decodeTokens: 0,
+      legacyOutputMs: 1000,
+      legacyOutputTokens: 4,
+      usage: { inputTokens: 10, outputTokens: 4, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 },
+      auxiliaryUsage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 },
+    },
   });
 });
 
@@ -271,7 +285,7 @@ test("with afterSeq only the turns that changed since and the running one are re
   // The second turn's events are 7 to 11.
   assert.deepEqual(foldContent(log.sessionId, log.events, 6).turns, [all.turns[1]]);
   assert.deepEqual(foldContent(log.sessionId, log.events, 10).turns, [all.turns[1]]);
-  assert.deepEqual(foldContent(log.sessionId, log.events, 11), { seq: 12, turns: [] });
+  assert.deepEqual(foldContent(log.sessionId, log.events, 11), { seq: 12, turns: [], stats: all.stats });
   assert.deepEqual(foldContent(log.sessionId, log.events, 0), all);
 
   const third = addTurn(log, { text: "three" });

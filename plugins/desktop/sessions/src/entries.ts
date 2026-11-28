@@ -3,8 +3,9 @@
 import type { SessionId } from "@sokami/contracts";
 import type { CommandState } from "@sokami/desktop-commands";
 import type { ConnectionState } from "@sokami/desktop-connection";
-// Type only: brings in `projects.group.sessions`, and with it the sidebar slots of the shell.
-import type {} from "@sokami/desktop-projects";
+// Type only: brings in `projects.group.sessions`, `settings.page`, and with them the sidebar slots of the shell.
+import type { ProjectsClient } from "@sokami/desktop-projects";
+import type {} from "@sokami/desktop-settings";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
 import type { SessionLimits, SessionSummary } from "@sokami/host-sessions/protocol";
 import type { Source } from "@sokami/store";
@@ -19,6 +20,7 @@ export const TITLE_MAX_LENGTH: SessionLimits["titleMaxLength"] = 100;
 export interface NewSessionInjected {
   sources: {
     current: Source<CurrentState>;
+    viewMode: Source<WorkbenchViewMode>;
     /** The state of `sessions.new`: its key binding is shown on the button. */
     command: Source<CommandState>;
   };
@@ -31,6 +33,9 @@ export interface OverviewButtonInjected {
   sources: {
     viewMode: Source<WorkbenchViewMode>;
     sessions: Source<readonly SessionSummary[]>;
+    listState: Source<ListState>;
+    /** The state of `sessions.toggleOverview`: its key binding is shown on hover/focus. */
+    command: Source<CommandState>;
   };
   onToggleOverview(): void;
 }
@@ -42,6 +47,7 @@ export interface ListInjected {
     listState: Source<ListState>;
     current: Source<CurrentState>;
     panes: Source<PanesState>;
+    viewMode: Source<WorkbenchViewMode>;
     connection: Source<ConnectionState>;
     renameCommand: Source<CommandState>;
     deleteCommand: Source<CommandState>;
@@ -89,3 +95,23 @@ export type ProjectSessionsProps = SlotComponentProps<
   SessionsViewStore,
   ListInjected
 >;
+
+/** What the Settings "Archived Sessions" page is given. */
+export interface ArchivedPageInjected {
+  sources: {
+    sessions: Source<readonly SessionSummary[]>;
+    listState: Source<ListState>;
+    projects: ProjectsClient["listSource"];
+    connection: Source<ConnectionState>;
+  };
+  /** Closes settings and opens the archived session in the workbench. */
+  onOpen(id: SessionId): void;
+  /** Restores the archived session back to the sidebar. */
+  onUnarchive(id: SessionId): Promise<void>;
+  /** Permanently deletes the archived session after confirmation. */
+  onConfirmDelete(id: SessionId): Promise<Outcome>;
+  /** Retries loading the session list after an error. */
+  onRetry(): void;
+}
+
+export type ArchivedPageProps = SlotComponentProps<"settings.page", NoChildren, undefined, ArchivedPageInjected>;

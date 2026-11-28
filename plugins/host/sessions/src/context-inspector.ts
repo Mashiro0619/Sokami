@@ -13,6 +13,7 @@ import {
   latestSystemSnapshot,
 } from "./build-request.ts";
 import type { SessionEvent } from "./events.ts";
+import { projectActiveEvents } from "./fold-events.ts";
 import type { ContextBucketBreakdown, ContextInspection, ContextUsageSummary } from "./protocol.ts";
 
 /** Zero-dep heuristic token estimator calibrated for mixed ASCII + CJK text (`ceil(ascii/4 + nonAscii/1.5)`). */
@@ -65,8 +66,9 @@ export function estimateMessageTokens(msg: ModelMessage): number {
 
 /** Returns the active window start sequence number (after the latest compaction or clear-context plan adoption). */
 export function activeWindowBoundarySeq(events: readonly SessionEvent[]): number {
-  for (let i = events.length - 1; i >= 0; i--) {
-    const evt = events[i];
+  const activeEvents = projectActiveEvents(events);
+  for (let i = activeEvents.length - 1; i >= 0; i--) {
+    const evt = activeEvents[i];
     if (evt === undefined) continue;
     if (evt.type === "compaction.completed" && evt.body.status === "completed") {
       return Math.max(0, evt.body.firstKeptSeq - 1);
@@ -83,15 +85,16 @@ export function activeWindowBoundarySeq(events: readonly SessionEvent[]): number
  * (scoped to the current active context window and skipping superseded retried turns!).
  */
 export function extractLoadedRulePaths(events: readonly SessionEvent[]): string[] {
-  const boundarySeq = activeWindowBoundarySeq(events);
+  const activeEvents = projectActiveEvents(events);
+  const boundarySeq = activeWindowBoundarySeq(activeEvents);
   const superseded = new Set<string>();
-  for (const e of events) {
+  for (const e of activeEvents) {
     if (e.type === "turn.started" && e.body.retryOf !== undefined) superseded.add(e.body.retryOf);
   }
   const paths: string[] = [];
   const seen = new Set<string>();
   const re = /^# Instructions from (.+?)(?: \(truncated\))?$/gm;
-  for (const event of events) {
+  for (const event of activeEvents) {
     if (event.seq <= boundarySeq) continue;
     if (event.type !== "context.message" || event.body.source !== "project-rules") continue;
     if (event.turnId !== null && superseded.has(event.turnId)) continue;
@@ -110,9 +113,10 @@ export function extractLoadedRulePaths(events: readonly SessionEvent[]): string[
 
 /** Computes cumulative unique `readFiles` and `modifiedFiles` across compaction history and tool results. */
 export function collectTrackedFiles(events: readonly SessionEvent[]): { readFiles: string[]; modifiedFiles: string[] } {
+  const activeEvents = projectActiveEvents(events);
   const readSet = new Set<string>();
   const modSet = new Set<string>();
-  for (const event of events) {
+  for (const event of activeEvents) {
     if (event.type === "compaction.completed" && event.body.status === "completed") {
       for (const f of event.body.readFiles) readSet.add(f);
       for (const f of event.body.modifiedFiles) modSet.add(f);
@@ -142,7 +146,15 @@ export interface InspectContextInput {
 
 /** Builds the complete dual-metric `ContextInspection` (authoritative total + 6 buckets + live preview). */
 export function inspectSessionContext(input: InspectContextInput): ContextInspection {
-  const { events, contextWindow, currentSystemPrompt, currentSystemRevision, currentTools, resolveBlobPath } = input;
+  const {
+    events: rawEvents,
+    contextWindow,
+    currentSystemPrompt,
+    currentSystemRevision,
+    currentTools,
+    resolveBlobPath,
+  } = input;
+  const events = projectActiveEvents(rawEvents);
   const lockedSnapshot = latestSystemSnapshot(events);
   const effectiveSystem = lockedSnapshot?.content ?? currentSystemPrompt;
   const effectiveTools = lastDeclaredTools(events) ?? currentTools;

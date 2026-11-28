@@ -2,9 +2,11 @@
 
 import type { Target } from "@sokami/desktop-sessions";
 
-/** What an item in the attached context strip above the input card is given. */
+/** What an item in the attached context tray above the input card is given. */
 export interface ComposerHeaderProps {
   readonly target: Target;
+  /** `hero` in the new-session view, `docked` below a conversation. */
+  readonly layout: "hero" | "docked";
 }
 
 /** What a control of the control row is given. */

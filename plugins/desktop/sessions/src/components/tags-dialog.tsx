@@ -10,6 +10,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@sokami/ui-desktop/components/dialog";
+import { Field, FieldError } from "@sokami/ui-desktop/components/field";
 import { Input } from "@sokami/ui-desktop/components/input";
 import { useState } from "react";
 
@@ -66,10 +67,11 @@ export function TagsDialog({ initialTags, connected, t, onSave, onClose }: TagsD
           <DialogTitle>{t("sessions.tags.title")}</DialogTitle>
           <DialogDescription>{t("sessions.tags.description")}</DialogDescription>
         </DialogHeader>
-        <div className="flex flex-col gap-1.5">
+        <Field data-invalid={error !== null}>
           <Input
             autoFocus
             value={draft}
+            aria-label={t("sessions.tags.title")}
             aria-invalid={error !== null}
             onChange={(e) => {
               setDraft(e.target.value);
@@ -83,8 +85,8 @@ export function TagsDialog({ initialTags, connected, t, onSave, onClose }: TagsD
               }
             }}
           />
-          {error !== null ? <p className="text-xs text-destructive">{error}</p> : null}
-        </div>
+          {error !== null ? <FieldError>{error}</FieldError> : null}
+        </Field>
         <DialogFooter>
           <Button type="button" variant="outline" onClick={onClose}>
             {t("sessions.tags.cancel")}

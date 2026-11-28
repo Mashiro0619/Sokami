@@ -2,6 +2,7 @@
 
 import { shallowEqual } from "@sokami/store";
 import type { ProjectSessionsProps } from "../entries.ts";
+import { filterActiveSessions } from "../rows.ts";
 import { SessionList } from "./session-list.tsx";
 
 /** Tree items of the project tree: the tree's container moves the focus between them. */
@@ -13,6 +14,7 @@ export function ProjectSessions({
   useListState,
   useCurrent,
   usePanes,
+  useViewMode,
   useConnection,
   useRenameCommand,
   useDeleteCommand,
@@ -28,15 +30,21 @@ export function ProjectSessions({
   onDelete,
   onSubmitRename,
 }: ProjectSessionsProps) {
-  const sessions = useSessions((list) => list.filter((session) => session.projectId === projectId), shallowEqual);
+  const sessions = useSessions(
+    (list) => filterActiveSessions(list.filter((session) => session.projectId === projectId)),
+    shallowEqual,
+  );
   const ready = useListState((state) => state.status === "ready");
   const unread = useListState((state) => state.unread);
-  const currentId = useCurrent((state) => (state.current?.kind === "session" ? state.current.sessionId : null));
-  const splitId = usePanes((panes) => {
+  const viewMode = useViewMode();
+  const activeCurrentId = useCurrent((state) => (state.current?.kind === "session" ? state.current.sessionId : null));
+  const activeSplitId = usePanes((panes) => {
     if (panes.secondary === null) return null;
     const other = panes.activePane === "primary" ? panes.secondary.target : panes.primary.target;
     return other?.kind === "session" ? other.sessionId : null;
   });
+  const currentId = viewMode === "overview" ? null : activeCurrentId;
+  const splitId = viewMode === "overview" ? null : activeSplitId;
   const renameShortcut = useRenameCommand((cmd) => cmd.keys[0] ?? "");
   const deleteShortcut = useDeleteCommand((cmd) => cmd.keys[0] ?? "");
   const connected = useConnection((connection) => connection.state === "connected");

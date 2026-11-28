@@ -2,9 +2,17 @@
 // the title bar, adding a project from the picker, and copying. No React, no Cordis.
 
 import type { MethodName, ParamsOf, ProjectId, ResultOf, SessionId, TurnId } from "@sokami/contracts";
-import type { CurrentState } from "@sokami/desktop-sessions";
+import type { CurrentState, PanesState } from "@sokami/desktop-sessions";
 import type { ForkCut, Item } from "@sokami/host-sessions/protocol";
-import { addProjectError, forkError, isDisconnected, type Outcome, renameError, retryError } from "./errors.ts";
+import {
+  addProjectError,
+  editError,
+  forkError,
+  isDisconnected,
+  type Outcome,
+  renameError,
+  retryError,
+} from "./errors.ts";
 import { isWebUrl } from "./plain-links.ts";
 import { lastReplyText } from "./turn-view.ts";
 import type { ConversationViewStore } from "./view-store.ts";
@@ -15,6 +23,8 @@ export interface ConversationActionsOptions {
   store: ConversationViewStore;
   /** The snapshot of `ctx.sessions.currentSource`. */
   current(): CurrentState;
+  /** Optional snapshot of `ctx.sessions.panesSource` so retries/forks in split & aside panes stay synced. */
+  panes?(): PanesState;
   /** `ctx.sessions.getItem`. */
   getItem(sessionId: SessionId, id: Item["id"]): Item | undefined;
   /** `ctx.sessions.rename`. */
@@ -40,6 +50,8 @@ export interface ConversationActionsOptions {
 export interface ConversationActions {
   /** Sends `turn/retry` for the session's last turn. Its state and failure live in the view store. */
   retry(sessionId: SessionId, turnId: TurnId): Promise<void>;
+  /** Edits a turn's user message in-place via `turn/edit`, rewinding the tail and starting a fresh reply. */
+  edit(sessionId: SessionId, turnId: TurnId, text: string): Promise<Outcome>;
   /** The session got a new turn: a failed retry has nothing left to say. */
   turnsChanged(): void;
   /**
@@ -98,12 +110,32 @@ export function createConversationActions(options: ConversationActionsOptions): 
       actions.setRetry(sessionId, null);
     },
 
+    async edit(sessionId, turnId, text) {
+      try {
+        await request("turn/edit", { sessionId, turnId, input: { text } });
+      } catch (error) {
+        return isDisconnected(error) ? "disconnected" : editError(error);
+      }
+      return null;
+    },
+
     turnsChanged() {
-      const { view } = options.current();
-      if (view === null) return;
-      const retry = store.getSnapshot().sessions[view.sessionId]?.retry;
-      // The error stays until the next retry or until the session has a turn after the one it is about.
-      if (retry?.phase === "failed" && view.turns.at(-1)?.id !== retry.turnId) actions.setRetry(view.sessionId, null);
+      const views = [];
+      if (options.panes !== undefined) {
+        const panes = options.panes();
+        if (panes.primary.view !== null) views.push(panes.primary.view);
+        if (panes.secondary?.view !== null && panes.secondary?.view !== undefined) views.push(panes.secondary.view);
+        if (panes.aside?.view !== null && panes.aside?.view !== undefined) views.push(panes.aside.view);
+      } else {
+        const { view } = options.current();
+        if (view !== null) views.push(view);
+      }
+      const sessionsState = store.getSnapshot().sessions;
+      for (const view of views) {
+        const retry = sessionsState[view.sessionId]?.retry;
+        // The error stays until the next retry or until the session has a turn after the one it is about.
+        if (retry?.phase === "failed" && view.turns.at(-1)?.id !== retry.turnId) actions.setRetry(view.sessionId, null);
+      }
     },
 
     async fork(sessionId, turnId, cut) {
@@ -120,9 +152,20 @@ export function createConversationActions(options: ConversationActionsOptions): 
         return;
       }
       actions.setFork(sessionId, null);
-      // Only while the session it was asked in is still what is open: the user may have gone elsewhere.
-      const { current } = options.current();
-      if (current?.kind === "session" && current.sessionId === sessionId) options.open(forked);
+      // Only while the session it was asked in is still open in any visible pane: the user may have gone elsewhere.
+      const isStillOpen = (): boolean => {
+        if (options.panes !== undefined) {
+          const panes = options.panes();
+          return (
+            (panes.primary.target?.kind === "session" && panes.primary.target.sessionId === sessionId) ||
+            (panes.secondary?.target?.kind === "session" && panes.secondary.target.sessionId === sessionId) ||
+            (panes.aside?.target?.kind === "session" && panes.aside.target.sessionId === sessionId)
+          );
+        }
+        const { current } = options.current();
+        return current?.kind === "session" && current.sessionId === sessionId;
+      };
+      if (isStillOpen()) options.open(forked);
     },
 
     async submitRename(sessionId, title) {

@@ -11,10 +11,34 @@ import type {
   SkillSummary,
 } from "@sokami/host-skills/protocol";
 import type { Source } from "@sokami/store";
-import { Alert, AlertDescription } from "@sokami/ui-desktop/components/alert";
+import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@sokami/ui-desktop/components/accordion";
+import { Alert, AlertAction, AlertDescription } from "@sokami/ui-desktop/components/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@sokami/ui-desktop/components/alert-dialog";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@sokami/ui-desktop/components/collapsible";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@sokami/ui-desktop/components/dropdown-menu";
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@sokami/ui-desktop/components/empty";
 import {
   InputGroup,
   InputGroupAddon,
@@ -23,24 +47,30 @@ import {
 } from "@sokami/ui-desktop/components/input-group";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { Switch } from "@sokami/ui-desktop/components/switch";
+import { Tabs, TabsList, TabsTrigger } from "@sokami/ui-desktop/components/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@sokami/ui-desktop/components/toggle-group";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { SettingGroup } from "@sokami/ui-desktop/composed/setting-row";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import {
   AlertTriangle,
   ArrowRight,
   Check,
-  ChevronRight,
+  ChevronDown,
   Download,
+  FileArchive,
+  FolderInput,
   FolderOpen,
   FolderPlus,
+  Info,
   RefreshCw,
   Search,
   Sparkles,
   Trash2,
+  Upload,
   X,
 } from "lucide-react";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { type DragEvent, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 export interface SkillsViewState {
   readonly loading: boolean;
@@ -61,12 +91,22 @@ export interface SkillsSettingsProps {
   onRefresh(): Promise<void>;
   onToggleSkill(skillKey: string, enabled: boolean): Promise<void>;
   onImportSkills(sourceDirs: string[], overwrite?: boolean): Promise<{ imported: string[]; skipped: string[] }>;
+  onPickLocalSkillFolder(): Promise<string | null>;
+  onPickLocalSkillFiles(): Promise<string[]>;
+  onResolveDroppedPath(file: File): string;
+  onImportLocalSkills(paths: string[], overwrite?: boolean): Promise<{ imported: string[]; skipped: string[] }>;
   onRemoveSkill(name: string): Promise<void>;
   onAddExtraDir(): Promise<void>;
   onRemoveExtraDir(dir: string): Promise<void>;
   onTrustProject(projectId: NonNullable<ProjectSkillsTrustInfo["projectId"]>, digest: string): Promise<void>;
   onRevokeProjectTrust(projectId: NonNullable<ProjectSkillsTrustInfo["projectId"]>): Promise<void>;
   onOpenFolder(path: string): void;
+}
+
+interface PendingLocalConflict {
+  readonly paths: string[];
+  readonly imported: string[];
+  readonly skipped: string[];
 }
 
 const SOURCE_GROUPS: Array<{
@@ -92,6 +132,10 @@ export function SkillsSettingsPage({
   onRefresh,
   onToggleSkill,
   onImportSkills,
+  onPickLocalSkillFolder,
+  onPickLocalSkillFiles,
+  onResolveDroppedPath,
+  onImportLocalSkills,
   onRemoveSkill,
   onAddExtraDir,
   onRemoveExtraDir,
@@ -107,9 +151,12 @@ export function SkillsSettingsPage({
   const [sourceFilter, setSourceFilter] = useState<string>("all");
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [importingAll, setImportingAll] = useState(false);
+  const [importingLocal, setImportingLocal] = useState(false);
+  const [pendingConflict, setPendingConflict] = useState<PendingLocalConflict | null>(null);
+  const [draggingFiles, setDraggingFiles] = useState(false);
+  const dragDepthRef = useRef(0);
   const [refreshing, setRefreshing] = useState(false);
   const [trustBusy, setTrustBusy] = useState(false);
-  const [rootsOpen, setRootsOpen] = useState(false);
 
   useEffect(() => {
     if (connected) void onReload();
@@ -215,6 +262,128 @@ export function SkillsSettingsPage({
     }
   };
 
+  const runLocalImport = async (paths: string[]): Promise<void> => {
+    if (paths.length === 0) return;
+    setImportingLocal(true);
+    try {
+      const res = await onImportLocalSkills(paths, false);
+      if (res.skipped.length > 0) {
+        setPendingConflict({ paths, imported: res.imported, skipped: res.skipped });
+      } else if (res.imported.length === 1 && res.imported[0] !== undefined) {
+        toast(t("skills.settings.importDoneOne", { name: res.imported[0] }));
+      } else if (res.imported.length > 1) {
+        toast(t("skills.settings.localImportDoneMany", { count: res.imported.length }));
+      }
+    } catch (error) {
+      const reason = error instanceof Error && error.message.trim() !== "" ? error.message.trim() : null;
+      toast(reason !== null ? t("skills.settings.localImportFailed", { reason }) : t("skills.settings.actionFailed"));
+    } finally {
+      setImportingLocal(false);
+    }
+  };
+
+  const handleImportLocalFolder = async (): Promise<void> => {
+    try {
+      const picked = await onPickLocalSkillFolder();
+      if (picked === null) return;
+      await runLocalImport([picked]);
+    } catch {
+      toast(t("skills.settings.actionFailed"));
+    }
+  };
+
+  const handleImportLocalFiles = async (): Promise<void> => {
+    try {
+      const picked = await onPickLocalSkillFiles();
+      if (picked.length === 0) return;
+      await runLocalImport(picked);
+    } catch {
+      toast(t("skills.settings.actionFailed"));
+    }
+  };
+
+  const handleConfirmOverwrite = async (): Promise<void> => {
+    if (pendingConflict === null) return;
+    const conflict = pendingConflict;
+    setImportingLocal(true);
+    try {
+      const res = await onImportLocalSkills(conflict.paths, true);
+      setPendingConflict(null);
+      if (res.imported.length === 1 && res.imported[0] !== undefined) {
+        toast(t("skills.settings.localOverwriteDoneOne", { name: res.imported[0] }));
+      } else {
+        toast(t("skills.settings.localOverwriteDoneMany", { count: res.imported.length }));
+      }
+    } catch (error) {
+      const reason = error instanceof Error && error.message.trim() !== "" ? error.message.trim() : null;
+      toast(reason !== null ? t("skills.settings.localImportFailed", { reason }) : t("skills.settings.actionFailed"));
+    } finally {
+      setImportingLocal(false);
+    }
+  };
+
+  const handleDragEnter = (event: DragEvent<HTMLDivElement>): void => {
+    if (tab !== "installed" || !connected || !event.dataTransfer.types.includes("Files")) return;
+    event.preventDefault();
+    dragDepthRef.current += 1;
+    setDraggingFiles(true);
+  };
+
+  const handleDragOver = (event: DragEvent<HTMLDivElement>): void => {
+    if (tab !== "installed" || !connected || !event.dataTransfer.types.includes("Files")) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+  };
+
+  const handleDragLeave = (event: DragEvent<HTMLDivElement>): void => {
+    if (!event.dataTransfer.types.includes("Files")) return;
+    event.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setDraggingFiles(false);
+  };
+
+  const handleDrop = (event: DragEvent<HTMLDivElement>): void => {
+    if (tab !== "installed" || !connected) return;
+    event.preventDefault();
+    dragDepthRef.current = 0;
+    setDraggingFiles(false);
+    const paths: string[] = [];
+    for (const file of Array.from(event.dataTransfer.files)) {
+      const resolved = onResolveDroppedPath(file).trim();
+      if (resolved !== "") paths.push(resolved);
+    }
+    if (paths.length === 0) return;
+    void runLocalImport(paths);
+  };
+
+  const renderLocalImportMenu = (variant: "default" | "outline" = "default") => (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={<Button type="button" variant={variant} size="sm" disabled={!connected || importingLocal} />}
+      >
+        <Upload className="size-3.5" />
+        <span>{t("skills.settings.importLocal")}</span>
+        <ChevronDown className="size-3 opacity-75" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-64">
+        <DropdownMenuItem onClick={() => void handleImportLocalFolder()} className="items-start py-2">
+          <FolderInput className="mt-0.5 size-4 text-muted-foreground" />
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-medium">{t("skills.settings.importLocalFolder")}</div>
+            <div className="text-xs text-muted-foreground">{t("skills.settings.importLocalFolderHint")}</div>
+          </div>
+        </DropdownMenuItem>
+        <DropdownMenuItem onClick={() => void handleImportLocalFiles()} className="items-start py-2">
+          <FileArchive className="mt-0.5 size-4 text-muted-foreground" />
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-medium">{t("skills.settings.importLocalFiles")}</div>
+            <div className="text-xs text-muted-foreground">{t("skills.settings.importLocalFilesHint")}</div>
+          </div>
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+
   const handleRefresh = async (): Promise<void> => {
     setRefreshing(true);
     try {
@@ -262,35 +431,68 @@ export function SkillsSettingsPage({
   };
 
   return (
-    <div className="flex flex-col gap-5">
+    <section
+      aria-label={t("skills.settings.title")}
+      className={cn(
+        "flex flex-col gap-5 rounded-xl transition-colors",
+        draggingFiles && "ring-2 ring-primary/50 ring-offset-4 ring-offset-background",
+      )}
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
       <p className="text-sm text-muted-foreground">{t("skills.settings.subtitle")}</p>
+
+      {draggingFiles ? (
+        <Alert className="border-primary/40 bg-primary/5">
+          <Upload aria-hidden="true" className="text-primary" />
+          <AlertDescription className="text-xs font-medium text-foreground">
+            {t("skills.settings.dropHint")}
+          </AlertDescription>
+        </Alert>
+      ) : null}
 
       {/* Top segmented tab bar & actions */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <ToggleGroup
-          variant="outline"
-          spacing={0}
-          aria-label={t("skills.settings.title")}
-          value={[tab]}
-          onValueChange={(value) => {
-            const next = value[0];
+        <Tabs
+          value={tab}
+          onValueChange={(next) => {
             if (next === "installed" || next === "discover") setTab(next);
           }}
         >
-          <ToggleGroupItem value="installed">
-            {t("skills.settings.tabInstalled", { count: state.skills.length })}
-          </ToggleGroupItem>
-          <ToggleGroupItem value="discover">
-            {t("skills.settings.tabDiscover", { count: state.externalCandidates.length })}
-          </ToggleGroupItem>
-        </ToggleGroup>
+          <TabsList aria-label={t("skills.settings.title")}>
+            <TabsTrigger value="installed">
+              {t("skills.settings.tabInstalled", { count: state.skills.length })}
+            </TabsTrigger>
+            <TabsTrigger value="discover">
+              {t("skills.settings.tabDiscover", { count: state.externalCandidates.length })}
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {tab === "installed" ? (
-            <Button type="button" variant="outline" size="sm" disabled={!connected} onClick={() => void handleAddDir()}>
-              <FolderPlus className="size-3.5" />
-              {t("skills.settings.addDir")}
-            </Button>
+            <>
+              {renderLocalImportMenu("default")}
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={!connected}
+                      onClick={() => void handleAddDir()}
+                    />
+                  }
+                >
+                  <FolderPlus className="size-3.5" />
+                  {t("skills.settings.addDir")}
+                </TooltipTrigger>
+                <TooltipContent className="max-w-xs">{t("skills.settings.addDirTooltip")}</TooltipContent>
+              </Tooltip>
+            </>
           ) : dedupedUnimportedDirs.length > 0 ? (
             <Button
               type="button"
@@ -340,14 +542,17 @@ export function SkillsSettingsPage({
       {tab === "installed" ? (
         <>
           {state.projectTrust !== null && state.projectTrust.projectId !== null ? (
-            <Alert variant={state.projectTrust.trusted ? "default" : "destructive"}>
-              <AlertTriangle className="size-4" />
-              <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs">
-                  {state.projectTrust.trusted
-                    ? t("skills.settings.trustedBanner", { count: state.projectTrust.count })
-                    : t("skills.settings.untrustedBanner", { count: state.projectTrust.count })}
-                </span>
+            <Alert
+              variant={state.projectTrust.trusted ? "default" : "warning"}
+              className="has-data-[slot=alert-action]:pr-30"
+            >
+              <AlertTriangle aria-hidden="true" />
+              <AlertDescription className="text-xs">
+                {state.projectTrust.trusted
+                  ? t("skills.settings.trustedBanner", { count: state.projectTrust.count })
+                  : t("skills.settings.untrustedBanner", { count: state.projectTrust.count })}
+              </AlertDescription>
+              <AlertAction>
                 <Button
                   type="button"
                   size="xs"
@@ -357,13 +562,13 @@ export function SkillsSettingsPage({
                 >
                   {state.projectTrust.trusted ? t("skills.settings.revokeTrust") : t("skills.settings.trustProject")}
                 </Button>
-              </AlertDescription>
+              </AlertAction>
             </Alert>
           ) : null}
 
           {state.diagnostics.length > 0 ? (
             <Alert variant="destructive">
-              <AlertTriangle className="size-4" />
+              <AlertTriangle aria-hidden="true" />
               <AlertDescription className="flex flex-col gap-1">
                 <span className="font-medium">
                   {t("skills.settings.diagnosticsTitle", { count: state.diagnostics.length })}
@@ -378,23 +583,30 @@ export function SkillsSettingsPage({
           ) : null}
 
           {state.skills.length === 0 ? (
-            <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-border bg-card/40 px-6 py-10 text-center">
-              <Sparkles className="size-6 text-muted-foreground/70" />
-              <div className="flex max-w-md flex-col gap-1">
-                <p className="text-sm font-medium text-foreground">{t("skills.settings.emptyTitle")}</p>
-                <p className="text-xs leading-relaxed text-muted-foreground">{t("skills.settings.empty")}</p>
-              </div>
-              {state.externalCandidates.length > 0 ? (
-                <Button type="button" size="sm" variant="secondary" onClick={() => setTab("discover")}>
-                  <span>{t("skills.settings.emptyDiscoverCta", { count: state.externalCandidates.length })}</span>
-                  <ArrowRight className="size-3.5" />
-                </Button>
-              ) : null}
-            </div>
+            <Empty className="border border-dashed bg-card/40">
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <Sparkles />
+                </EmptyMedia>
+                <EmptyTitle>{t("skills.settings.emptyTitle")}</EmptyTitle>
+                <EmptyDescription>{t("skills.settings.empty")}</EmptyDescription>
+              </EmptyHeader>
+              <EmptyContent className="flex flex-row flex-wrap items-center justify-center gap-2">
+                {renderLocalImportMenu("default")}
+                {state.externalCandidates.length > 0 ? (
+                  <Button type="button" size="sm" variant="secondary" onClick={() => setTab("discover")}>
+                    <span>{t("skills.settings.emptyDiscoverCta", { count: state.externalCandidates.length })}</span>
+                    <ArrowRight className="size-3.5" />
+                  </Button>
+                ) : null}
+              </EmptyContent>
+            </Empty>
           ) : filteredSkills.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-border px-4 py-8 text-center text-sm text-muted-foreground">
-              {t("skills.settings.noMatch")}
-            </div>
+            <Empty className="border border-dashed">
+              <EmptyHeader>
+                <EmptyDescription>{t("skills.settings.noMatch")}</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
           ) : (
             <div className="flex flex-col gap-5">
               {SOURCE_GROUPS.map((group) => {
@@ -419,57 +631,71 @@ export function SkillsSettingsPage({
                             <div className="min-w-0 flex-1">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="font-mono text-sm font-medium text-foreground">/{skill.name}</span>
-                                <Badge variant="outline" className="font-mono text-[10px]">
+                                <Badge variant="outline" className="font-mono">
                                   {skill.sourceLabel}
                                 </Badge>
                                 {skill.disableModelInvocation ? (
-                                  <Badge variant="secondary" className="text-[10px]">
-                                    {t("skills.settings.manualOnly")}
-                                  </Badge>
+                                  <Badge variant="secondary">{t("skills.settings.manualOnly")}</Badge>
                                 ) : null}
                                 {skill.trusted === false ? (
-                                  <Badge variant="destructive" className="text-[10px]">
-                                    {t("skills.settings.untrustedBadge")}
-                                  </Badge>
+                                  <Badge variant="destructive">{t("skills.settings.untrustedBadge")}</Badge>
                                 ) : null}
                                 {skill.shadowedBy !== undefined ? (
-                                  <Badge variant="secondary" className="text-[10px] text-warning">
+                                  <Badge variant="warning">
                                     {t("skills.settings.shadowed", { by: skill.shadowedBy })}
                                   </Badge>
                                 ) : null}
                               </div>
-                              <p
-                                className="mt-1 line-clamp-2 text-xs leading-relaxed text-muted-foreground"
-                                title={skill.description}
-                              >
-                                {skill.shortDescription ?? skill.description}
-                              </p>
+                              <Tooltip disabled={skill.description === ""}>
+                                <TooltipTrigger
+                                  render={
+                                    <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-muted-foreground" />
+                                  }
+                                >
+                                  {skill.shortDescription ?? skill.description}
+                                </TooltipTrigger>
+                                <TooltipContent className="max-w-sm">{skill.description}</TooltipContent>
+                              </Tooltip>
                             </div>
                             <div className="flex shrink-0 items-center gap-1.5">
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon-xs"
-                                title={t("skills.settings.openFolder")}
-                                aria-label={t("skills.settings.openFolder")}
-                                onClick={() => onOpenFolder(skill.filePath)}
-                              >
-                                <FolderOpen className="size-3.5 text-muted-foreground" />
-                              </Button>
-                              {skill.managed === true ? (
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="icon-xs"
-                                  title={t("skills.settings.removeSkill")}
-                                  aria-label={t("skills.settings.removeSkill")}
-                                  disabled={!connected || busyKey === skill.key}
-                                  onClick={() => void handleRemove(skill)}
+                              <Tooltip>
+                                <TooltipTrigger
+                                  render={
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      size="icon-xs"
+                                      aria-label={t("skills.settings.openFolder")}
+                                      onClick={() => onOpenFolder(skill.filePath)}
+                                    />
+                                  }
                                 >
-                                  <Trash2 className="size-3.5 text-muted-foreground hover:text-destructive" />
-                                </Button>
+                                  <FolderOpen className="size-3.5 text-muted-foreground" />
+                                </TooltipTrigger>
+                                <TooltipContent>{t("skills.settings.openFolder")}</TooltipContent>
+                              </Tooltip>
+                              {skill.managed === true ? (
+                                <Tooltip>
+                                  <TooltipTrigger
+                                    render={
+                                      <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="icon-xs"
+                                        className="text-muted-foreground hover:text-destructive"
+                                        aria-label={t("skills.settings.removeSkill")}
+                                        disabled={!connected || busyKey === skill.key}
+                                        onClick={() => void handleRemove(skill)}
+                                      />
+                                    }
+                                  >
+                                    <Trash2 className="size-3.5" />
+                                  </TooltipTrigger>
+                                  <TooltipContent>{t("skills.settings.removeSkill")}</TooltipContent>
+                                </Tooltip>
                               ) : null}
                               <Switch
+                                aria-label={skill.name}
                                 checked={skill.trusted === false ? false : skill.enabled}
                                 disabled={!connected || skill.trusted === false || busyKey === skill.key}
                                 onCheckedChange={(checked) => void handleToggle(skill, checked)}
@@ -488,84 +714,93 @@ export function SkillsSettingsPage({
           {/* Collapsible Active Scan Roots */}
           {state.roots.length > 0 ? (
             <SettingGroup>
-              <Collapsible open={rootsOpen} onOpenChange={setRootsOpen}>
-                <CollapsibleTrigger
-                  render={
-                    <button
-                      type="button"
-                      className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors outline-none hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring/50"
-                    />
-                  }
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="text-sm font-medium text-foreground">{t("skills.settings.rootsTitle")}</div>
-                    <div className="mt-0.5 text-xs text-muted-foreground">
-                      {t("skills.settings.rootsHint", { count: state.roots.length })}
-                    </div>
-                  </div>
-                  <ChevronRight
-                    aria-hidden="true"
-                    className={cn(
-                      "size-4 shrink-0 text-muted-foreground transition-transform duration-150",
-                      rootsOpen && "rotate-90",
-                    )}
-                  />
-                </CollapsibleTrigger>
-                <CollapsibleContent className="divide-y divide-border border-t border-border">
-                  {state.roots.map((root) => {
-                    const isExtra = root.source === "extra";
-                    return (
-                      <div key={`${root.source}:${root.dir}`} className="flex items-center gap-2.5 px-4 py-2 text-xs">
-                        <span
-                          className={
-                            root.exists
-                              ? "size-1.5 shrink-0 rounded-full bg-success"
-                              : "size-1.5 shrink-0 rounded-full bg-muted-foreground/40"
-                          }
-                        />
-                        <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground" title={root.dir}>
-                          {root.dir}
-                        </span>
-                        <Badge variant="outline" className="shrink-0 text-[10px]">
-                          {root.label}
-                        </Badge>
-                        {root.exists ? (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon-xs"
-                            aria-label={t("skills.settings.openFolder")}
-                            onClick={() => onOpenFolder(root.dir)}
-                          >
-                            <FolderOpen className="size-3.5 text-muted-foreground" />
-                          </Button>
-                        ) : null}
-                        {isExtra ? (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon-xs"
-                            disabled={!connected}
-                            aria-label={t("skills.settings.removeDir")}
-                            onClick={() => void handleRemoveDir(root.dir)}
-                          >
-                            <Trash2 className="size-3.5 text-muted-foreground" />
-                          </Button>
-                        ) : null}
+              <Accordion>
+                <AccordionItem value="scan-roots">
+                  <AccordionTrigger className="items-center gap-3 rounded-none px-4 py-3 hover:bg-muted/40 hover:no-underline">
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm font-medium text-foreground">{t("skills.settings.rootsTitle")}</div>
+                      <div className="mt-0.5 text-xs font-normal text-muted-foreground">
+                        {t("skills.settings.rootsHint", { count: state.roots.length })}
                       </div>
-                    );
-                  })}
-                </CollapsibleContent>
-              </Collapsible>
+                    </div>
+                  </AccordionTrigger>
+                  <AccordionContent className="divide-y divide-border border-t border-border pb-0">
+                    {state.roots.map((root) => {
+                      const isExtra = root.source === "extra";
+                      return (
+                        <div key={`${root.source}:${root.dir}`} className="flex items-center gap-2.5 px-4 py-2 text-xs">
+                          <span
+                            className={
+                              root.exists
+                                ? "size-1.5 shrink-0 rounded-full bg-success"
+                                : "size-1.5 shrink-0 rounded-full bg-muted-foreground/40"
+                            }
+                          />
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={<span className="min-w-0 flex-1 truncate font-mono text-muted-foreground" />}
+                            >
+                              {root.dir}
+                            </TooltipTrigger>
+                            <TooltipContent className="max-w-md font-mono break-all">{root.dir}</TooltipContent>
+                          </Tooltip>
+                          <Badge variant="outline" className="shrink-0">
+                            {root.label}
+                          </Badge>
+                          {root.exists ? (
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon-xs"
+                                    aria-label={t("skills.settings.openFolder")}
+                                    onClick={() => onOpenFolder(root.dir)}
+                                  />
+                                }
+                              >
+                                <FolderOpen className="size-3.5 text-muted-foreground" />
+                              </TooltipTrigger>
+                              <TooltipContent>{t("skills.settings.openFolder")}</TooltipContent>
+                            </Tooltip>
+                          ) : null}
+                          {isExtra ? (
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon-xs"
+                                    className="text-muted-foreground hover:text-destructive"
+                                    disabled={!connected}
+                                    aria-label={t("skills.settings.removeDir")}
+                                    onClick={() => void handleRemoveDir(root.dir)}
+                                  />
+                                }
+                              >
+                                <Trash2 className="size-3.5" />
+                              </TooltipTrigger>
+                              <TooltipContent>{t("skills.settings.removeDir")}</TooltipContent>
+                            </Tooltip>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </AccordionContent>
+                </AccordionItem>
+              </Accordion>
             </SettingGroup>
           ) : null}
         </>
       ) : (
         /* TAB 2: Discover External Tool Skills (Read-only, Opt-in Import) */
         <div className="flex flex-col gap-4">
-          <div className="rounded-lg border border-border bg-muted/30 px-3.5 py-2.5 text-xs leading-relaxed text-muted-foreground">
-            {t("skills.settings.discoverHint")}
-          </div>
+          <Alert>
+            <Info aria-hidden="true" className="text-muted-foreground" />
+            <AlertDescription className="text-xs leading-relaxed">{t("skills.settings.discoverHint")}</AlertDescription>
+          </Alert>
 
           {activeExternalRoots.length > 1 ? (
             <div className="flex flex-wrap items-center gap-1.5">
@@ -595,13 +830,17 @@ export function SkillsSettingsPage({
           ) : null}
 
           {state.externalCandidates.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-border px-6 py-10 text-center text-sm text-muted-foreground">
-              {t("skills.settings.discoverEmpty")}
-            </div>
+            <Empty className="border border-dashed">
+              <EmptyHeader>
+                <EmptyDescription>{t("skills.settings.discoverEmpty")}</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
           ) : filteredCandidates.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-border px-4 py-8 text-center text-sm text-muted-foreground">
-              {t("skills.settings.noMatch")}
-            </div>
+            <Empty className="border border-dashed">
+              <EmptyHeader>
+                <EmptyDescription>{t("skills.settings.noMatch")}</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
           ) : (
             <SettingGroup title={t("skills.settings.discoverListTitle", { count: filteredCandidates.length })}>
               <div className="divide-y divide-border">
@@ -613,37 +852,45 @@ export function SkillsSettingsPage({
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-mono text-sm font-medium text-foreground">/{cand.name}</span>
                           {cand.origins.map((origin) => (
-                            <Badge key={origin.rootId} variant="outline" className="font-mono text-[10px]">
+                            <Badge key={origin.rootId} variant="outline" className="font-mono">
                               {origin.sourceLabel}
                             </Badge>
                           ))}
                           {cand.companionFileCount > 0 ? (
-                            <Badge variant="secondary" className="text-[10px]">
+                            <Badge variant="secondary">
                               {t("skills.settings.companionCount", { count: cand.companionFileCount })}
                             </Badge>
                           ) : null}
                         </div>
-                        <p
-                          className="mt-1 line-clamp-2 text-xs leading-relaxed text-muted-foreground"
-                          title={cand.description}
-                        >
-                          {cand.shortDescription ?? cand.description}
-                        </p>
+                        <Tooltip disabled={cand.description === ""}>
+                          <TooltipTrigger
+                            render={<p className="mt-1 line-clamp-2 text-xs leading-relaxed text-muted-foreground" />}
+                          >
+                            {cand.shortDescription ?? cand.description}
+                          </TooltipTrigger>
+                          <TooltipContent className="max-w-sm">{cand.description}</TooltipContent>
+                        </Tooltip>
                       </div>
 
                       <div className="flex shrink-0 items-center gap-1.5">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon-xs"
-                          title={t("skills.settings.openFolder")}
-                          aria-label={t("skills.settings.openFolder")}
-                          onClick={() => onOpenFolder(cand.filePath)}
-                        >
-                          <FolderOpen className="size-3.5 text-muted-foreground" />
-                        </Button>
+                        <Tooltip>
+                          <TooltipTrigger
+                            render={
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-xs"
+                                aria-label={t("skills.settings.openFolder")}
+                                onClick={() => onOpenFolder(cand.filePath)}
+                              />
+                            }
+                          >
+                            <FolderOpen className="size-3.5 text-muted-foreground" />
+                          </TooltipTrigger>
+                          <TooltipContent>{t("skills.settings.openFolder")}</TooltipContent>
+                        </Tooltip>
                         {cand.importStatus === "imported" ? (
-                          <Badge variant="secondary" className="h-6 gap-1 px-2 text-xs text-success">
+                          <Badge variant="success">
                             <Check className="size-3" />
                             {t("skills.settings.statusImported")}
                           </Badge>
@@ -678,6 +925,44 @@ export function SkillsSettingsPage({
           )}
         </div>
       )}
-    </div>
+
+      <AlertDialog
+        open={pendingConflict !== null}
+        onOpenChange={(open) => {
+          if (!open && !importingLocal) setPendingConflict(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("skills.settings.conflictTitle")}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {pendingConflict !== null
+                ? pendingConflict.imported.length > 0
+                  ? t("skills.settings.conflictDescriptionPartial", {
+                      imported: pendingConflict.imported.length,
+                      skipped: pendingConflict.skipped.length,
+                    })
+                  : t("skills.settings.conflictDescriptionAll", { count: pendingConflict.skipped.length })
+                : null}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {pendingConflict !== null ? (
+            <div className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto">
+              {pendingConflict.skipped.map((skillName) => (
+                <Badge key={skillName} variant="outline" className="font-mono">
+                  /{skillName}
+                </Badge>
+              ))}
+            </div>
+          ) : null}
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={importingLocal}>{t("skills.settings.conflictKeep")}</AlertDialogCancel>
+            <AlertDialogAction disabled={importingLocal} onClick={() => void handleConfirmOverwrite()}>
+              {t("skills.settings.conflictOverwrite")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </section>
   );
 }

@@ -1,12 +1,89 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { crc32, deflateRawSync } from "node:zlib";
 import { Context } from "@deepseek-ai/cordis";
 import { buildSkillRoots, discoverSkills, loadSkillDetail, readSkillCompanionFile } from "./discovery.ts";
 import { parseSkillDocument, repairFrontmatterScalarFields } from "./parser.ts";
 import { SkillsService } from "./service.ts";
+import { parseZipEntries } from "./zip.ts";
+
+interface TestZipFileSpec {
+  name: string;
+  content: string | Buffer;
+  method?: 0 | 8;
+  utf8Flag?: boolean;
+  versionMadeBy?: number;
+  externalAttr?: number;
+  corruptCrc?: boolean;
+}
+
+/** Builds a standards-compliant ZIP buffer in-memory for deterministic archive import & security tests. */
+function buildTestZip(files: readonly TestZipFileSpec[]): Buffer {
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let offset = 0;
+
+  for (const file of files) {
+    const raw = typeof file.content === "string" ? Buffer.from(file.content, "utf8") : file.content;
+    const method = file.method ?? 8;
+    const compressed = method === 0 ? raw : deflateRawSync(raw);
+    const nameBytes = Buffer.from(file.name, "utf8");
+    const flags = file.utf8Flag === false ? 0 : 0x0800;
+    const checksum = ((crc32(raw) >>> 0) ^ (file.corruptCrc ? 0xffffffff : 0)) >>> 0;
+
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(flags, 6);
+    localHeader.writeUInt16LE(method, 8);
+    localHeader.writeUInt32LE(checksum, 14);
+    localHeader.writeUInt32LE(compressed.length, 18);
+    localHeader.writeUInt32LE(raw.length, 22);
+    localHeader.writeUInt16LE(nameBytes.length, 26);
+    localHeader.writeUInt16LE(0, 28);
+    localParts.push(localHeader, nameBytes, compressed);
+
+    const cdHeader = Buffer.alloc(46);
+    cdHeader.writeUInt32LE(0x02014b50, 0);
+    cdHeader.writeUInt16LE(file.versionMadeBy ?? (3 << 8) | 20, 4);
+    cdHeader.writeUInt16LE(20, 6);
+    cdHeader.writeUInt16LE(flags, 8);
+    cdHeader.writeUInt16LE(method, 10);
+    cdHeader.writeUInt32LE(checksum, 16);
+    cdHeader.writeUInt32LE(compressed.length, 20);
+    cdHeader.writeUInt32LE(raw.length, 24);
+    cdHeader.writeUInt16LE(nameBytes.length, 28);
+    cdHeader.writeUInt16LE(0, 30);
+    cdHeader.writeUInt16LE(0, 32);
+    cdHeader.writeUInt32LE(file.externalAttr ?? 0, 38);
+    cdHeader.writeUInt32LE(offset, 42);
+    centralParts.push(cdHeader, nameBytes);
+
+    offset += localHeader.length + nameBytes.length + compressed.length;
+  }
+
+  const centralDir = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(files.length, 8);
+  eocd.writeUInt16LE(files.length, 10);
+  eocd.writeUInt32LE(centralDir.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+
+  return Buffer.concat([...localParts, centralDir, eocd]);
+}
 
 describe("host-skills", () => {
   it("repairs unquoted colons in YAML frontmatter descriptions (Codex compatibility)", () => {
@@ -374,6 +451,224 @@ describe("host-skills", () => {
       assert.equal(nested.managed, undefined);
       assert.ok(alias !== undefined);
       assert.equal(alias.managed, undefined);
+    } finally {
+      svc.disposeWatchers();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("imports local skill directories (single & multi-skill), standalone .md files, and .zip/.skill archives with overwrite control", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "sokami-skills-local-")));
+    const fakeHome = join(root, "home");
+    const dataDir = join(root, "data");
+    const store = new Map<string, unknown>([
+      ["skills.extraDirs", []],
+      ["skills.disabledKeys", []],
+      ["skills.trustedProjectDigests", {}],
+    ]);
+    const ctx = new Context();
+    const svc = new SkillsService(ctx, {
+      getDataDir: () => dataDir,
+      getProjects: () => undefined,
+      getSettings: () => ({
+        get: (k) => store.get(k) as never,
+        set: (k, v) => {
+          store.set(k, v);
+        },
+      }),
+      getRpc: () => undefined,
+      homeDir: fakeHome,
+    });
+
+    try {
+      // 1. Single local skill directory (with lowercase `skill.md` normalized to `SKILL.md` + companion file).
+      const singleDir = join(root, "downloads", "local-single");
+      mkdirSync(join(singleDir, "references"), { recursive: true });
+      writeFileSync(
+        join(singleDir, "skill.md"),
+        "---\nname: local-single\ndescription: Single local directory skill\n---\nSingle body.\n",
+      );
+      writeFileSync(join(singleDir, "references", "notes.md"), "Companion note");
+
+      const singleRes = svc.importLocal([singleDir]);
+      assert.deepEqual(singleRes, { imported: ["local-single"], skipped: [] });
+      assert.equal(existsSync(join(dataDir, "skills", "local-single", "SKILL.md")), true);
+      assert.equal(svc.readCompanionFile("local-single", "references/notes.md"), "Companion note");
+      assert.equal(svc.list().skills.find((s) => s.name === "local-single")?.managed, true);
+
+      // Re-importing without overwrite skips cleanly; with overwrite replaces content.
+      writeFileSync(
+        join(singleDir, "skill.md"),
+        "---\nname: local-single\ndescription: Single local directory skill v2\n---\nUpdated body.\n",
+      );
+      assert.deepEqual(svc.importLocal([singleDir]), { imported: [], skipped: ["local-single"] });
+      assert.equal(svc.get("local-single").description, "Single local directory skill");
+      assert.deepEqual(svc.importLocal([singleDir], { overwrite: true }), { imported: ["local-single"], skipped: [] });
+      assert.equal(svc.get("local-single").description, "Single local directory skill v2");
+
+      // Removing managed copy never touches user's original local folder.
+      svc.removeManaged("local-single");
+      assert.equal(existsSync(join(singleDir, "skill.md")), true);
+
+      // 2. Parent directory containing multiple skill subdirectories.
+      const packDir = join(root, "downloads", "my-pack");
+      mkdirSync(join(packDir, "alpha"), { recursive: true });
+      mkdirSync(join(packDir, "nested", "beta"), { recursive: true });
+      writeFileSync(join(packDir, "alpha", "SKILL.md"), "---\nname: alpha\ndescription: Alpha skill\n---\nAlpha.\n");
+      writeFileSync(
+        join(packDir, "nested", "beta", "SKILL.md"),
+        "---\nname: beta\ndescription: Beta skill\n---\nBeta.\n",
+      );
+      const packRes = svc.importLocal([packDir]);
+      assert.deepEqual(packRes, { imported: ["alpha", "beta"], skipped: [] });
+
+      // 3. Standalone `.md` file (deriving name from frontmatter or filename stem).
+      const standaloneMd = join(root, "downloads", "quick-review.md");
+      writeFileSync(standaloneMd, "---\ndescription: Standalone markdown skill\n---\nCheck everything.\n");
+      const mdRes = svc.importLocal([standaloneMd]);
+      assert.deepEqual(mdRes, { imported: ["quick-review"], skipped: [] });
+      assert.equal(svc.get("quick-review").description, "Standalone markdown skill");
+
+      // 4. `.skill` archive with flat root `SKILL.md` (Stored + Deflate + UTF-8 Chinese + __MACOSX junk ignored).
+      const flatSkillArchive = join(root, "downloads", "flat-pack.skill");
+      writeFileSync(
+        flatSkillArchive,
+        buildTestZip([
+          {
+            name: "SKILL.md",
+            content: "---\ndescription: 压缩包根技能\n---\n中文说明正文。\n",
+            method: 8,
+          },
+          {
+            name: "refs/中文参考.md",
+            content: "参考文档内容",
+            method: 0,
+          },
+          {
+            name: "__MACOSX/._SKILL.md",
+            content: "mac junk",
+            method: 0,
+          },
+        ]),
+      );
+      const flatRes = svc.importLocal([flatSkillArchive]);
+      assert.deepEqual(flatRes, { imported: ["flat-pack"], skipped: [] });
+      assert.equal(svc.get("flat-pack").description, "压缩包根技能");
+      assert.equal(svc.readCompanionFile("flat-pack", "refs/中文参考.md"), "参考文档内容");
+
+      // 5. `.zip` archive containing multiple skills in subdirectories.
+      const multiZip = join(root, "downloads", "bundle.zip");
+      writeFileSync(
+        multiZip,
+        buildTestZip([
+          { name: "bundle/zip-one/SKILL.md", content: "---\nname: zip-one\ndescription: Zip one\n---\nOne.\n" },
+          { name: "bundle/zip-two/SKILL.md", content: "---\nname: zip-two\ndescription: Zip two\n---\nTwo.\n" },
+        ]),
+      );
+      const zipRes = svc.importLocal([multiZip]);
+      assert.deepEqual(zipRes, { imported: ["zip-one", "zip-two"], skipped: [] });
+
+      // All imported skills are managed and discoverable via catalog & slash invocation.
+      const names = svc.list().skills.map((s) => s.name);
+      assert.deepEqual(names, ["alpha", "beta", "flat-pack", "quick-review", "zip-one", "zip-two"]);
+      assert.ok(svc.resolveSlashInvocation("/flat-pack 测试")?.contextText.includes("中文说明正文"));
+    } finally {
+      svc.disposeWatchers();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("blocks unsafe local imports: Zip-Slip, zip symlinks, corrupted CRC, decompression bombs, managed self-import, and invalid sources", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "sokami-skills-local-sec-")));
+    const fakeHome = join(root, "home");
+    const dataDir = join(root, "data");
+    const store = new Map<string, unknown>([
+      ["skills.extraDirs", []],
+      ["skills.disabledKeys", []],
+      ["skills.trustedProjectDigests", {}],
+    ]);
+    const ctx = new Context();
+    const svc = new SkillsService(ctx, {
+      getDataDir: () => dataDir,
+      getProjects: () => undefined,
+      getSettings: () => ({
+        get: (k) => store.get(k) as never,
+        set: (k, v) => {
+          store.set(k, v);
+        },
+      }),
+      getRpc: () => undefined,
+      homeDir: fakeHome,
+    });
+
+    try {
+      // 1. Zip-Slip path traversal rejected.
+      const slipZip = join(root, "slip.zip");
+      writeFileSync(
+        slipZip,
+        buildTestZip([{ name: "../escaped/SKILL.md", content: "---\nname: evil\ndescription: x\n---\nNo" }]),
+      );
+      assert.throws(() => svc.importLocal([slipZip]), /unsafe path segment/i);
+
+      // 2. Unix symlink inside ZIP rejected.
+      const symlinkZip = join(root, "symlink.zip");
+      writeFileSync(
+        symlinkZip,
+        buildTestZip([
+          {
+            name: "s/SKILL.md",
+            content: "/etc/passwd",
+            versionMadeBy: (3 << 8) | 20,
+            externalAttr: (0o120777 << 16) >>> 0,
+          },
+        ]),
+      );
+      assert.throws(() => svc.importLocal([symlinkZip]), /symbolic link/i);
+
+      // 3. Corrupted CRC-32 rejected.
+      const badCrcZip = join(root, "bad-crc.zip");
+      writeFileSync(
+        badCrcZip,
+        buildTestZip([
+          {
+            name: "SKILL.md",
+            content: "---\nname: bad-crc\ndescription: x\n---\nBody",
+            corruptCrc: true,
+          },
+        ]),
+      );
+      assert.throws(() => svc.importLocal([badCrcZip]), /CRC-32 mismatch/i);
+
+      // 4. Decompression bomb exceeds maxTotalBytes budget cleanly via parseZipEntries.
+      const bombBuf = buildTestZip([{ name: "SKILL.md", content: "A".repeat(4096), method: 8 }]);
+      const bombRes = parseZipEntries(bombBuf, { maxTotalBytes: 512 });
+      assert.equal(bombRes.ok, false);
+      if (!bombRes.ok) assert.match(bombRes.message, /maximum uncompressed size/i);
+
+      // 5. Empty directory, unsupported file extension, and invalid frontmatter rejected with actionable messages.
+      const emptyDir = join(root, "empty");
+      mkdirSync(emptyDir, { recursive: true });
+      assert.throws(() => svc.importLocal([emptyDir]), /No SKILL\.md found/i);
+
+      const badExt = join(root, "notes.txt");
+      writeFileSync(badExt, "hello");
+      assert.throws(() => svc.importLocal([badExt]), /Unsupported skill file type/i);
+
+      const badMd = join(root, "broken.md");
+      writeFileSync(badMd, "# Not frontmatter\nJust markdown.");
+      assert.throws(() => svc.importLocal([badMd]), /missing YAML frontmatter/i);
+
+      // 6. Importing from Sokami's own managed `<dataDir>/skills` is rejected.
+      const managedSkill = join(dataDir, "skills", "already-here");
+      mkdirSync(managedSkill, { recursive: true });
+      writeFileSync(join(managedSkill, "SKILL.md"), "---\nname: already-here\ndescription: Managed\n---\nHi.\n");
+      assert.throws(() => svc.importLocal([managedSkill]), /already inside Sokami's managed skills directory/i);
+
+      // 7. Temporary `.extract-*` folders are never left behind on error.
+      const leftover = existsSync(join(dataDir, "skills"))
+        ? readdirSync(join(dataDir, "skills")).filter((n) => n.startsWith(".extract-"))
+        : [];
+      assert.deepEqual(leftover, []);
     } finally {
       svc.disposeWatchers();
       rmSync(root, { recursive: true, force: true });

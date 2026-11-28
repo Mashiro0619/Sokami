@@ -1024,3 +1024,502 @@ test("Stage 3 guards: trailing-dot domain deny, untrusted MCP readOnlyHint, forc
   assert.equal(wtInPlan.decision, "deny");
   assert.match(wtInPlan.reason, /worktree/i);
 });
+
+test("throwing observer callbacks never break interactive approvals or leak pending waiters", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "sokami-perm-observer-"));
+  const workspaceDir = join(dir, "workspace");
+  const dataDir = join(dir, "data");
+  mkdirSync(workspaceDir, { recursive: true });
+  mkdirSync(dataDir, { recursive: true });
+
+  const ctx = new Context();
+  new FakePlatform(ctx, dataDir);
+  await ctx.plugin(storagePlugin);
+  await ctx.plugin(toolsPlugin, {});
+  ctx.storage.migrate("permissions", [initial]);
+  const store = createPermissionStore(ctx.storage);
+
+  const notifications: Array<{ method: string; params: unknown }> = [];
+  const warnings: string[] = [];
+  const service = new PermissionService(ctx, {
+    store,
+    tools: ctx.tools,
+    rpc: {
+      notify: (method, params) => {
+        notifications.push({ method, params });
+      },
+    },
+    settings: {
+      get: <K extends SettingKey>(key: K) =>
+        (key === "permissions.defaultMode" ? "workspace_auto" : null) as SettingValues[K],
+      set: () => {},
+    },
+    getModels: () => undefined,
+    getSessions: () => undefined,
+    getResources: () => undefined,
+    onApprovalRequested: () => {
+      throw new Error('cannot get property "sessions" without inject');
+    },
+    onPendingChanged: () => {
+      throw new Error("observer boom");
+    },
+    warn: (message) => {
+      warnings.push(message);
+    },
+  });
+
+  t.after(async () => {
+    service.cancelAllPending();
+    await ctx.fiber.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const sessionId = newId("ses");
+  const guard = service.createGuard();
+  const shellTool = {
+    name: "shell",
+    description: "shell",
+    parameters: {},
+    category: "execute" as const,
+    concurrency: "exclusive" as const,
+    execute: async () => ({ content: [], isError: false }),
+  };
+
+  const pendingPromise = guard({
+    tool: shellTool,
+    args: { command: "git log --oneline -3" },
+    target: {
+      kind: "shell_command",
+      command: "git log --oneline -3",
+      shell: "powershell",
+      paths: [workspaceDir],
+      summary: "git log --oneline -3",
+    },
+    ctx: {
+      sessionId,
+      turnId: newId("trn"),
+      stepId: newId("stp"),
+      callId: "c1",
+      cwd: workspaceDir,
+      workspaceRoot: workspaceDir,
+      sokamiDataRoot: dataDir,
+      modelSupportsImages: false,
+      signal: new AbortController().signal,
+      onDelta: () => {},
+    },
+  });
+
+  await new Promise((r) => setTimeout(r, 15));
+  const pending = service.listPending(sessionId).approvals;
+  assert.equal(pending.length, 1);
+  const first = pending[0];
+  assert.ok(first !== undefined);
+  assert.ok(notifications.some((n) => n.method === "approval/requested"));
+
+  service.respondApproval({ approvalId: first.id, decision: "allow_once" });
+  const verdict = await pendingPromise;
+  assert.equal(verdict.decision, "allow");
+  assert.equal(service.listPending(sessionId).approvals.length, 0);
+  assert.ok(warnings.length >= 2);
+});
+
+test("subagent ancestor ceiling rejects escalation with exceeds_ancestor_ceiling and live-syncs descendants on parent mode change", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "sokami-perm-ceiling-"));
+  const dataDir = join(dir, "data");
+  mkdirSync(dataDir, { recursive: true });
+
+  const ctx = new Context();
+  new FakePlatform(ctx, dataDir);
+  await ctx.plugin(storagePlugin);
+  await ctx.plugin(toolsPlugin, {});
+  ctx.storage.migrate("permissions", [initial]);
+  const store = createPermissionStore(ctx.storage);
+
+  const rootId: SessionId = newId("ses");
+  const childId: SessionId = newId("ses");
+  const grandChildId: SessionId = newId("ses");
+  const summaries = new Map<SessionId, { id: SessionId; parentSessionId?: SessionId }>([
+    [rootId, { id: rootId }],
+    [childId, { id: childId, parentSessionId: rootId }],
+    [grandChildId, { id: grandChildId, parentSessionId: childId }],
+  ]);
+  const notifications: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const service = new PermissionService(ctx, {
+    store,
+    tools: ctx.tools,
+    rpc: {
+      notify: (method, params) => {
+        notifications.push({ method, params: params as Record<string, unknown> });
+      },
+    },
+    settings: {
+      get: <K extends SettingKey>(key: K) =>
+        (key === "permissions.defaultMode" ? "workspace_auto" : null) as SettingValues[K],
+      set: () => {},
+    },
+    getModels: () => undefined,
+    getSessions: () => ({
+      list: () => [...summaries.values()] as never,
+      getSummary: (sid) => summaries.get(sid) as never,
+      appendContextMessage: () => {},
+      recordPlanProposed: () => newId("itm"),
+      recordPlanResolved: () => {},
+      adoptPlan: () => {},
+      recentContextForGuardian: () => [],
+    }),
+    getResources: () => undefined,
+  });
+
+  t.after(async () => {
+    service.cancelAllPending();
+    await ctx.fiber.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  service.initSessionMode(rootId, "workspace_auto");
+  service.initSessionMode(childId, "plan");
+  service.initSessionMode(grandChildId, "plan");
+
+  assert.equal(service.getCeiling(rootId), undefined);
+  assert.equal(service.getCeiling(childId), "workspace_auto");
+  assert.equal(service.getCeiling(grandChildId), "plan");
+
+  // Raising child within parent's ceiling (`plan` -> `ask`) succeeds and carries `ceiling`.
+  notifications.length = 0;
+  service.setMode("ask", childId);
+  assert.equal(service.getMode(childId), "ask");
+  assert.equal(service.getCeiling(grandChildId), "ask");
+  const childChanged = notifications.find(
+    (n) => n.method === "permission/modeChanged" && n.params.sessionId === childId,
+  );
+  assert.deepEqual(childChanged?.params, { sessionId: childId, mode: "ask", ceiling: "workspace_auto" });
+  const grandAfterChildRaise = notifications.find(
+    (n) => n.method === "permission/modeChanged" && n.params.sessionId === grandChildId,
+  );
+  assert.deepEqual(grandAfterChildRaise?.params, { sessionId: grandChildId, mode: "plan", ceiling: "ask" });
+
+  // Attempting to exceed parent's `workspace_auto` ceiling throws dedicated `permission.exceeds_ancestor_ceiling`.
+  assert.throws(
+    () => service.setMode("auto_review", childId),
+    (err: unknown) => {
+      const e = err as { code?: string; details?: Record<string, unknown> };
+      return (
+        e?.code === PermissionErrorCode.exceedsAncestorCeiling &&
+        e.details?.ceiling === "workspace_auto" &&
+        e.details?.requestedMode === "auto_review"
+      );
+    },
+  );
+
+  // Lowering parent to `plan` clamps effective modes of descendants and broadcasts updated `mode` + `ceiling`.
+  notifications.length = 0;
+  service.setMode("plan", rootId);
+  assert.equal(service.getMode(childId), "plan");
+  assert.equal(service.getCeiling(childId), "plan");
+  assert.equal(service.getCeiling(grandChildId), "plan");
+  assert.deepEqual(
+    notifications.filter((n) => n.method === "permission/modeChanged").map((n) => n.params),
+    [
+      { sessionId: rootId, mode: "plan" },
+      { sessionId: childId, mode: "plan", ceiling: "plan" },
+      { sessionId: grandChildId, mode: "plan", ceiling: "plan" },
+    ],
+  );
+
+  // Raising parent to `auto_review` lifts child's ceiling so child can now switch to `auto_review`.
+  service.setMode("auto_review", rootId);
+  assert.equal(service.getCeiling(childId), "auto_review");
+  service.setMode("auto_review", childId);
+  assert.equal(service.getMode(childId), "auto_review");
+});
+
+test("auto_review Guardian reports guardian_reviewing/awaiting_approval phases and returns structured details.guardian for allow, deny, and fallback", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "sokami-perm-guardian-ui-"));
+  const workspaceDir = join(dir, "workspace");
+  const dataDir = join(dir, "data");
+  mkdirSync(workspaceDir, { recursive: true });
+  mkdirSync(dataDir, { recursive: true });
+
+  const ctx = new Context();
+  new FakePlatform(ctx, dataDir);
+  await ctx.plugin(storagePlugin);
+  await ctx.plugin(toolsPlugin, {});
+  ctx.storage.migrate("permissions", [initial]);
+  const store = createPermissionStore(ctx.storage);
+
+  const modelId: ModelId = newId("mdl");
+  const providerId = newId("mpr");
+  const model: Model = {
+    id: modelId,
+    providerId,
+    modelId: "guardian-ui-test",
+    name: "Guardian UI",
+    protocol: "openai-completions",
+    protocols: null,
+    baseUrl: null,
+    fullUrl: false,
+    contextWindow: 128_000,
+    maxOutputTokens: 1024,
+    reasoningLevels: [],
+    reasoningOffParam: null,
+    input: ["text"],
+    compat: null,
+    authMode: null,
+    promptCache: null,
+    revision: "1",
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const provider: ModelProvider = {
+    id: providerId,
+    name: "Test Provider",
+    protocol: "openai-completions",
+    baseUrl: "https://api.example.com/v1",
+    fullUrl: false,
+    apiKey: { set: true, hint: "1234", envVar: null, envSet: false, unreadable: false },
+    authMode: "bearer",
+    promptCache: true,
+    headers: {},
+    compat: null,
+    proxy: { mode: "inherit" },
+    models: [model],
+    revision: "1",
+    createdAt: 1,
+    updatedAt: 1,
+  };
+
+  type QueuedReply = {
+    text: string;
+    usage?: {
+      inputTokens: number;
+      outputTokens: number;
+      cacheReadTokens: number;
+      cacheWriteTokens: number;
+      reasoningTokens?: number;
+    };
+  };
+  let nextReplies: QueuedReply[] = [
+    {
+      text: JSON.stringify({
+        risk_level: "low",
+        user_authorization: "high",
+        outcome: "allow",
+        rationale: "Running unit tests as requested.",
+      }),
+      usage: { inputTokens: 320, outputTokens: 42, cacheReadTokens: 1_200, cacheWriteTokens: 0 },
+    },
+  ];
+
+  const sessionId: SessionId = newId("ses");
+  const service = new PermissionService(ctx, {
+    store,
+    tools: ctx.tools,
+    rpc: { notify: () => {} },
+    settings: {
+      get: <K extends SettingKey>(key: K) => {
+        if (key === "permissions.defaultMode") return "auto_review" as SettingValues[K];
+        if (key === "permissions.guardianModel") return modelId as SettingValues[K];
+        if (key === "permissions.guardianTimeoutMs") return 30_000 as SettingValues[K];
+        return true as SettingValues[K];
+      },
+      set: () => {},
+    },
+    getModels: () => ({
+      getModel: (id) => (id === modelId ? model : undefined),
+      getProvider: (id) => (id === providerId ? provider : undefined),
+      resolveProtocols: () => ({ supported: ["openai-completions"], defaultProtocol: "openai-completions" }),
+      stream: async function* (): AsyncIterable<ModelStreamEvent> {
+        const reply = nextReplies.shift() ?? { text: "{}" };
+        yield {
+          type: "end",
+          output: {
+            blocks: [{ type: "text", text: reply.text }],
+            outcome: "completed",
+            ...(reply.usage === undefined ? {} : { usage: reply.usage }),
+          },
+        };
+      },
+    }),
+    getSessions: () => ({
+      getSummary: (sid) =>
+        sid === sessionId ? ({ id: sid, projectId: null, modelId, status: "idle" } as never) : undefined,
+      appendContextMessage: () => {},
+      recordPlanProposed: () => newId("itm"),
+      recordPlanResolved: () => {},
+      adoptPlan: () => {},
+      recentContextForGuardian: () => [{ seq: 1, tag: "user-instruction", text: "run tests" }],
+    }),
+    getResources: () => undefined,
+  });
+
+  t.after(async () => {
+    service.cancelAllPending();
+    await ctx.fiber.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  ctx.tools.addGuard(service.createGuard());
+  ctx.tools.register({
+    name: "shell",
+    description: "run shell",
+    parameters: {},
+    category: "execute",
+    concurrency: "exclusive",
+    describeTarget: (args) => ({
+      kind: "shell_command",
+      command: String(args.command ?? ""),
+      shell: "powershell",
+      paths: [workspaceDir],
+      summary: String(args.command ?? ""),
+    }),
+    execute: async (args) => ({
+      content: [{ type: "text", text: `ran ${String(args.command)}` }],
+      isError: false,
+      details: { command: String(args.command) },
+    }),
+  });
+
+  const phases: Array<string | null> = [];
+  const makeCtx = (signal: AbortSignal = new AbortController().signal) => ({
+    sessionId,
+    turnId: newId("trn"),
+    stepId: newId("stp"),
+    callId: "c1",
+    cwd: workspaceDir,
+    workspaceRoot: workspaceDir,
+    sokamiDataRoot: dataDir,
+    modelSupportsImages: false,
+    signal,
+    onDelta: () => {},
+    onPhase: (phase: "guardian_reviewing" | "awaiting_approval" | null) => {
+      phases.push(phase);
+    },
+  });
+
+  // 1. Guardian allow -> emits guardian_reviewing -> null, merges details.guardian (including modelName & usage) alongside tool details!
+  const allowRes = await ctx.tools.execute("shell", { command: "pnpm test" }, makeCtx());
+  assert.equal(allowRes.isError, false);
+  assert.equal(allowRes.details?.command, "pnpm test");
+  assert.deepEqual(allowRes.details?.guardian, {
+    verdict: "approved",
+    riskLevel: "low",
+    userAuthorization: "high",
+    rationale: "Running unit tests as requested.",
+    modelName: "Guardian UI",
+    usage: { inputTokens: 320, outputTokens: 42, cacheReadTokens: 1_200, cacheWriteTokens: 0 },
+  });
+  assert.ok(phases.includes("guardian_reviewing"));
+  assert.equal(phases.at(-1), null);
+
+  // 2. Retry accumulation: attempt 1 returns malformed JSON, attempt 2 succeeds -> both attempts' usage are summed!
+  nextReplies = [
+    {
+      text: "not valid json",
+      usage: { inputTokens: 400, outputTokens: 20, cacheReadTokens: 1_000, cacheWriteTokens: 50, reasoningTokens: 10 },
+    },
+    {
+      text: JSON.stringify({
+        risk_level: "low",
+        user_authorization: "high",
+        outcome: "allow",
+        rationale: "Retry parsed cleanly.",
+      }),
+      usage: { inputTokens: 410, outputTokens: 35, cacheReadTokens: 1_000, cacheWriteTokens: 0, reasoningTokens: 15 },
+    },
+  ];
+  const retryRes = await ctx.tools.execute("shell", { command: "pnpm lint" }, makeCtx());
+  assert.equal(retryRes.isError, false);
+  assert.deepEqual((retryRes.details?.guardian as Record<string, unknown> | undefined)?.usage, {
+    inputTokens: 810,
+    outputTokens: 55,
+    cacheReadTokens: 2_000,
+    cacheWriteTokens: 50,
+    reasoningTokens: 25,
+  });
+
+  // 3. Guardian critical hard-deny -> returns details.guardian with verdict="denied" + modelName + usage.
+  phases.length = 0;
+  nextReplies = [
+    {
+      text: JSON.stringify({
+        risk_level: "critical",
+        user_authorization: "unknown",
+        outcome: "deny",
+        rationale: "Destructive command detected.",
+      }),
+      usage: { inputTokens: 260, outputTokens: 38, cacheReadTokens: 1_500, cacheWriteTokens: 0 },
+    },
+  ];
+  const denyRes = await ctx.tools.execute("shell", { command: "rm -rf ./dist" }, makeCtx());
+  assert.equal(denyRes.outcome, "denied");
+  assert.deepEqual(denyRes.details?.guardian, {
+    verdict: "denied",
+    riskLevel: "critical",
+    userAuthorization: "unknown",
+    rationale: "Destructive command detected.",
+    modelName: "Guardian UI",
+    usage: { inputTokens: 260, outputTokens: 38, cacheReadTokens: 1_500, cacheWriteTokens: 0 },
+  });
+
+  // 4. Guardian manual fallback -> emits guardian_reviewing -> awaiting_approval -> null, persists verdict="fallback" + manualDecision + usage!
+  phases.length = 0;
+  nextReplies = [
+    {
+      text: JSON.stringify({
+        risk_level: "high",
+        user_authorization: "low",
+        outcome: "allow",
+        rationale: "High risk needs confirmation.",
+      }),
+      usage: { inputTokens: 180, outputTokens: 28, cacheReadTokens: 1_600, cacheWriteTokens: 0 },
+    },
+  ];
+  const fallbackPromise = ctx.tools.execute("shell", { command: "git push origin main" }, makeCtx());
+  await new Promise((r) => setTimeout(r, 25));
+  assert.ok(phases.includes("guardian_reviewing"));
+  assert.ok(phases.includes("awaiting_approval"));
+  const apr = service.listPending(sessionId).approvals[0];
+  assert.ok(apr !== undefined);
+  service.respondApproval({ approvalId: apr.id, decision: "allow_once" });
+  const fallbackRes = await fallbackPromise;
+  assert.equal(fallbackRes.isError, false);
+  const fallbackGuardian = fallbackRes.details?.guardian as Record<string, unknown> | undefined;
+  assert.equal(fallbackGuardian?.verdict, "fallback");
+  assert.equal(fallbackGuardian?.manualDecision, "allow");
+  assert.equal(fallbackGuardian?.modelName, "Guardian UI");
+  assert.deepEqual(fallbackGuardian?.usage, {
+    inputTokens: 180,
+    outputTokens: 28,
+    cacheReadTokens: 1_600,
+    cacheWriteTokens: 0,
+  });
+  assert.equal(phases.at(-1), null);
+
+  // 5. Interrupted while awaiting manual fallback AFTER Guardian finished -> details.guardian still preserves spent usage!
+  nextReplies = [
+    {
+      text: JSON.stringify({
+        risk_level: "high",
+        user_authorization: "low",
+        outcome: "allow",
+        rationale: "Needs confirmation before interrupt.",
+      }),
+      usage: { inputTokens: 210, outputTokens: 30, cacheReadTokens: 1_700, cacheWriteTokens: 0 },
+    },
+  ];
+  const abortCtrl = new AbortController();
+  const interruptedPromise = ctx.tools.execute("shell", { command: "git tag v9" }, makeCtx(abortCtrl.signal));
+  await new Promise((r) => setTimeout(r, 25));
+  abortCtrl.abort();
+  const interruptedRes = await interruptedPromise;
+  assert.equal(interruptedRes.outcome, "interrupted");
+  const interruptedGuardian = interruptedRes.details?.guardian as Record<string, unknown> | undefined;
+  assert.equal(interruptedGuardian?.verdict, "fallback");
+  assert.equal(interruptedGuardian?.manualDecision, undefined);
+  assert.deepEqual(interruptedGuardian?.usage, {
+    inputTokens: 210,
+    outputTokens: 30,
+    cacheReadTokens: 1_700,
+    cacheWriteTokens: 0,
+  });
+});

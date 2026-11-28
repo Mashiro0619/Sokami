@@ -92,7 +92,7 @@
 | `pnpm test:electron <文件或 glob…>` | 用 Electron 内嵌的 Node 运行给出的测试文件，开发的 Node 与它是同一个版本，但不是同一份构建；用在依赖构建方式的地方（`node:sqlite`）和升级 Electron 的时候。它是 `node scripts/test-electron.ts`：从 `apps/desktop` 解析出 Electron 的可执行文件，只给这个子进程设 `ELECTRON_RUN_AS_NODE=1`，以 `--test` 加上给出的参数启动它，退出码原样传回。不给参数时报错退出（[测试](testing.md#怎么跑)） |
 | `pnpm build` | 构建应用产物（主进程、preload、Host、渲染进程），不打安装包 |
 | `pnpm start` | 运行上一次 `pnpm build` 的产物。与 `pnpm dev` 经同一个包装脚本启动，数据目录的规则相同，同样接受 `--data <配置名>` |
-| `pnpm package:win` | 构建并打出 Windows 安装包（NSIS，x64），产物在 `apps/desktop/release/` |
+| `pnpm package:win` | 构建并同时打出 Windows 安装包（NSIS）、单文件便携版（Portable）与绿色压缩包（ZIP，均为 x64），产物在 `apps/desktop/release/` |
 
 构建与打包的配置（electron-vite 的入口、electron-builder 的选项）归 [apps/desktop](../apps/desktop/README.md)。
 
@@ -147,11 +147,12 @@ python -I -X utf8 scripts/check-docs.py . "F:/work/sokami/<任务名>/check-docs
 5. 沿整条路径实现。一个功能通常穿过 `protocol.ts`、Host 插件、桌面插件的客户端模型、组件和词典。一次做通，不留只有定义没有调用方的半成品；新的纯逻辑同时写测试。
 6. 检查。按[检查](#检查)的表运行与这次改动对应的那几行。
 7. 通读自己的 diff。看有没有漏改的调用方、多余的东西、调试残留、没更新的文档。
-8. 更新文档与记录。按[什么时候更新](AGENTS.md#什么时候更新)的表改文档；工作项的状态写进版本记录；有长期价值的决策理由写 [Agent Note](../.agents/notes/README.md)；会话结束而工作没做完时更新 [STATUS.md](STATUS.md)。
-9. 写交付说明。回复项目所有者：做了什么、用户能看到什么变化；实际运行了哪些命令、结果是什么；哪些检查没做、为什么；剩余事项。
-10. 提交。本改动或当前独立切片通过检查后，立即自行做原子化的 SSH 签名提交并继续推进后续步骤，直到整个计划完成，见[提交](#提交)。
+8. 更新文档与记录。按[什么时候更新](AGENTS.md#什么时候更新)的表改文档；项目所有者提出新的长期原则、工作流偏好或交付要求时，当轮同步落盘到根 [AGENTS.md](../AGENTS.md) 与对应流程文档；有长期价值的决策理由写 [Agent Note](../.agents/notes/README.md)；会话结束而工作没做完时更新 [STATUS.md](STATUS.md)。
+9. 提交。本改动或当前独立切片通过检查后，立即自行做原子化的 SSH 签名提交并继续推进后续步骤，直到整个计划完成，见[提交](#提交)。
+10. 自动打包。改动涉及应用代码（`apps/`、`packages/`、`plugins/`、`profiles/` 或根构建与依赖配置）时，在提交完成后自动运行 `pnpm package:win` 重新打出 Windows 安装包、单文件便携版与绿色压缩包（产物在 `apps/desktop/release/`），无需等待项目所有者提醒；纯文档、纯测试、Skills 或不进产物的脚本改动除外。执行多切片计划时，待本轮全部切片提交完成后统一打包一次。
+11. 写交付说明。回复项目所有者：做了什么、用户能看到什么变化；实际运行了哪些命令、结果是什么（含自动打包产物的路径、大小与时间戳）；哪些检查没做、为什么；剩余事项。
 
-小改动（文案、样式微调、单个文件的修复）不必逐条走完，但第 6、7、9 步不省。检查、读 diff、提交和写交付说明的操作清单在 [sokami-checks-and-commit](../.agents/skills/sokami-checks-and-commit/SKILL.md)。
+小改动（文案、样式微调、单个文件的修复）不必逐条走完，但第 6、7、9、10、11 步不省。检查、读 diff、提交、打包和写交付说明的操作清单在 [sokami-checks-and-commit](../.agents/skills/sokami-checks-and-commit/SKILL.md)。
 
 遇到报错、超时、工具失败时先自己诊断：读完整的错误输出，对照[已知的坑](#已知的坑)，换方法，查依赖的源码或文档。确认缺的是权限、凭据或项目所有者的决定，再停下来说明卡在哪、试过什么。
 

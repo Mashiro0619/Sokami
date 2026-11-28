@@ -169,6 +169,10 @@ declare module "@sokami/contracts" {
       params: { sourceDirs: string[]; overwrite?: boolean };
       result: { imported: string[]; skipped: string[] };
     };
+    "skills/importLocal": {
+      params: { paths: string[]; overwrite?: boolean };
+      result: { imported: string[]; skipped: string[] };
+    };
     "skills/remove": {
       params: { name: string };
       result: { ok: true };

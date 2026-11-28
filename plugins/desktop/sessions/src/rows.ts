@@ -93,3 +93,54 @@ export function compactAge(timestamp: number, now: number): CompactAge {
   if (diff < DAY_MS) return { unit: "h", value: Math.floor(diff / HOUR_MS) };
   return { unit: "d", value: Math.floor(diff / DAY_MS) };
 }
+
+/**
+ * Returns sessions visible in the sidebar: excludes archived sessions and child subagents
+ * (subagents are inspected inside their parent conversation, the Overview Card, and the right Workbench panel).
+ */
+export function filterActiveSessions(sessions: readonly SessionSummary[]): SessionSummary[] {
+  return sessions.filter((session) => session.archivedAt === undefined && session.kind !== "subagent");
+}
+
+/**
+ * Counts active root sessions that are currently running either directly or through any active child subagent.
+ */
+export function countRunningRootSessions(sessions: readonly SessionSummary[]): number {
+  const byId = new Map<SessionId, SessionSummary>();
+  for (const session of sessions) byId.set(session.id, session);
+
+  const runningRoots = new Set<SessionId>();
+  for (const session of sessions) {
+    if (session.archivedAt !== undefined || session.lastTurn?.status !== "running") continue;
+    if (session.kind !== "subagent") {
+      runningRoots.add(session.id);
+      continue;
+    }
+    const visited = new Set<SessionId>([session.id]);
+    let cursor: SessionSummary | undefined = session;
+    while (cursor?.parentSessionId !== undefined && !visited.has(cursor.parentSessionId)) {
+      const parent = byId.get(cursor.parentSessionId);
+      if (parent === undefined) break;
+      visited.add(parent.id);
+      cursor = parent;
+    }
+    if (cursor !== undefined && cursor.kind !== "subagent" && cursor.archivedAt === undefined) {
+      runningRoots.add(cursor.id);
+    }
+  }
+  return runningRoots.size;
+}
+
+/**
+ * Returns archived root sessions for the Settings "Archived Sessions" page,
+ * ordered by most recently archived first (falling back to last activity time and id).
+ */
+export function listArchivedSessions(sessions: readonly SessionSummary[]): SessionSummary[] {
+  return sessions
+    .filter((session) => session.archivedAt !== undefined && session.kind !== "subagent")
+    .sort((a, b) => {
+      const aTime = a.archivedAt ?? a.lastActivityAt;
+      const bTime = b.archivedAt ?? b.lastActivityAt;
+      return bTime - aTime || b.lastActivityAt - a.lastActivityAt || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
+    });
+}

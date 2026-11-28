@@ -9,6 +9,7 @@ import { ASIDE_ID, ASIDE_TOGGLE_ID, BOTTOM_ID, BOTTOM_TOGGLE_ID, type WorkbenchT
 
 /** Renders the bottom drawer & right workbench toggle buttons in `workbench.main.actions`. */
 export function WorkbenchToggles({
+  group,
   t,
   useAsideCommand,
   useBottomCommand,
@@ -25,6 +26,8 @@ export function WorkbenchToggles({
   const asideOpen = useStore((state) => state.asideOpen);
   const bottomOpen = useStore((state) => state.bottomOpen);
   const terminalDock = useStore((state) => state.terminalDock);
+
+  if (group === "session") return null;
 
   const showBottomButton = hasBottom && terminalDock === "bottom";
   if (!hasAside && !showBottomButton) return null;
@@ -49,7 +52,7 @@ export function WorkbenchToggles({
               disabled={!bottomCmd.enabled}
               focusableWhenDisabled
               className={cn(
-                "text-muted-foreground hover:bg-muted hover:text-foreground aria-expanded:bg-transparent aria-expanded:hover:bg-muted dark:hover:bg-muted/60",
+                "text-muted-foreground hover:text-foreground aria-expanded:bg-transparent aria-expanded:hover:bg-muted",
                 bottomOpen && bottomCmd.enabled
                   ? "text-foreground aria-expanded:text-foreground"
                   : "aria-expanded:text-muted-foreground",
@@ -84,7 +87,7 @@ export function WorkbenchToggles({
               disabled={!asideCmd.enabled}
               focusableWhenDisabled
               className={cn(
-                "text-muted-foreground hover:bg-muted hover:text-foreground aria-expanded:bg-transparent aria-expanded:hover:bg-muted dark:hover:bg-muted/60",
+                "text-muted-foreground hover:text-foreground aria-expanded:bg-transparent aria-expanded:hover:bg-muted",
                 asideOpen && asideCmd.enabled
                   ? "text-foreground aria-expanded:text-foreground"
                   : "aria-expanded:text-muted-foreground",

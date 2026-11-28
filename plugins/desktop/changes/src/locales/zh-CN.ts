@@ -4,7 +4,6 @@ import type { Dictionary } from "@sokami/desktop-i18n";
 
 export const zhCN = {
   "changes.card.title": "改动了 {count} 个文件",
-  "changes.card.titleNoFiles": "本轮文件改动",
   "changes.card.revertedAll": "已撤销",
   "changes.card.revertedPartial": "部分已撤销",
   "changes.card.viewDiff": "查看差异",
@@ -14,7 +13,6 @@ export const zhCN = {
   "changes.card.redoing": "正在恢复…",
   "changes.card.showMore": "展开其余 {count} 个文件",
   "changes.card.showLess": "收起文件列表",
-  "changes.card.nonGitShellNotice": "非 Git 目录仅追踪文件工具改动，命令脚本修改可能未计入。",
   "changes.card.statusAdded": "新增",
   "changes.card.statusModified": "修改",
   "changes.card.statusDeleted": "删除",
@@ -31,6 +29,9 @@ export const zhCN = {
   "changes.review.allTurns": "全部轮次",
   "changes.review.turnSelectLabel": "选择要审查的轮次",
   "changes.review.fileListLabel": "改动文件列表",
+  "changes.review.resizeFileList": "调整改动文件列表宽度",
+  "changes.review.moveFileListRight": "将文件列表移至右侧",
+  "changes.review.moveFileListLeft": "将文件列表移至左侧",
   "changes.review.filesCount": "{count} 个文件",
   "changes.review.modeUnified": "统一",
   "changes.review.modeSplit": "分栏",

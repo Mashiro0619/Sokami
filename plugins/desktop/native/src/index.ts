@@ -12,6 +12,7 @@ import {
 
 export type {
   ChangeHomeOptions,
+  DialogFileFilter,
   ExternalIde,
   ExternalIdeKind,
   HomeChangeMode,
@@ -25,6 +26,7 @@ export type {
   NativePaths,
   NativeService,
   OpenInIdeRequest,
+  PickFilesOptions,
   SaveTextFileOptions,
   SystemFont,
   SystemTheme,

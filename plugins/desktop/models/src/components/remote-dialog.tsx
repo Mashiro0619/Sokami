@@ -13,6 +13,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@sokami/ui-desktop/components/dialog";
+import { Label } from "@sokami/ui-desktop/components/label";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Switch } from "@sokami/ui-desktop/components/switch";
 import { Details } from "@sokami/ui-desktop/composed/details";
@@ -108,9 +109,9 @@ function ReadyBody({ dialog, providerProtocol, models, t, handlers }: ReadyBodyP
             disabled={adding}
             onCheckedChange={(checked) => handlers.onChangeRemote({ autoMatchProtocol: checked })}
           />
-          <label htmlFor={autoMatchId} className="cursor-default text-xs text-muted-foreground">
+          <Label htmlFor={autoMatchId} className="cursor-default text-xs font-normal text-muted-foreground">
             {t("models.remote.autoMatchProtocol")}
-          </label>
+          </Label>
         </div>
         <div className="flex items-center gap-1">
           <Button
@@ -247,7 +248,7 @@ export function RemoteDialogView({
       {/* Where the focus goes afterwards is the page's: the dialog is gone the moment it closes. */}
       <DialogContent ref={content} finalFocus={false} className="flex max-h-[calc(100dvh-2rem)] flex-col sm:max-w-130">
         <DialogHeader>
-          <DialogTitle className="font-normal">{t("models.remote.title", { name: providerName })}</DialogTitle>
+          <DialogTitle>{t("models.remote.title", { name: providerName })}</DialogTitle>
           {/* The dialog's description for a screen reader is what the body says. */}
           <DialogDescription className="sr-only">{t("models.detail.models")}</DialogDescription>
         </DialogHeader>

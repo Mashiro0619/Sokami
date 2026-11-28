@@ -3,18 +3,21 @@
 import type { CommandDescriptor } from "@sokami/desktop-commands";
 import type { Translate } from "@sokami/desktop-i18n";
 import type { Source } from "@sokami/store";
+import { Alert, AlertDescription } from "@sokami/ui-desktop/components/alert";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
+import { Empty, EmptyDescription, EmptyHeader } from "@sokami/ui-desktop/components/empty";
 import {
   InputGroup,
   InputGroupAddon,
   InputGroupButton,
   InputGroupInput,
 } from "@sokami/ui-desktop/components/input-group";
-import { Kbd } from "@sokami/ui-desktop/components/kbd";
+import { Kbd, KbdGroup } from "@sokami/ui-desktop/components/kbd";
 import { toast } from "@sokami/ui-desktop/components/sonner";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { SettingGroup } from "@sokami/ui-desktop/composed/setting-row";
-import { RotateCcw, Search, X } from "lucide-react";
+import { AlertTriangle, RotateCcw, Search, X } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 export interface ShortcutsSettingsProps {
@@ -216,31 +219,36 @@ export function ShortcutsSettingsPage({
       </div>
 
       {pendingConflict !== null ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3.5 py-2.5 text-xs">
-          <span className="text-foreground">
-            {t("palette.shortcuts.conflictTitle", {
-              key: pendingConflict.key,
-              commands: pendingConflict.conflicts.map((c) => c.title).join("、"),
-            })}
-          </span>
-          <div className="flex items-center gap-1.5">
-            <Button type="button" size="xs" variant="outline" onClick={() => setPendingConflict(null)}>
-              {t("palette.shortcuts.conflictCancel")}
-            </Button>
-            <Button type="button" size="xs" variant="secondary" onClick={() => void handleKeepBoth()}>
-              {t("palette.shortcuts.conflictKeepBoth")}
-            </Button>
-            <Button type="button" size="xs" onClick={() => void handleApplySwap()}>
-              {t("palette.shortcuts.conflictSwap")}
-            </Button>
-          </div>
-        </div>
+        <Alert variant="warning">
+          <AlertTriangle aria-hidden="true" />
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-foreground">
+              {t("palette.shortcuts.conflictTitle", {
+                key: pendingConflict.key,
+                commands: pendingConflict.conflicts.map((c) => c.title).join("、"),
+              })}
+            </span>
+            <div className="flex items-center gap-1.5">
+              <Button type="button" size="xs" variant="outline" onClick={() => setPendingConflict(null)}>
+                {t("palette.shortcuts.conflictCancel")}
+              </Button>
+              <Button type="button" size="xs" variant="secondary" onClick={() => void handleKeepBoth()}>
+                {t("palette.shortcuts.conflictKeepBoth")}
+              </Button>
+              <Button type="button" size="xs" onClick={() => void handleApplySwap()}>
+                {t("palette.shortcuts.conflictSwap")}
+              </Button>
+            </div>
+          </AlertDescription>
+        </Alert>
       ) : null}
 
       {grouped.size === 0 ? (
-        <div className="rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
-          {t("palette.shortcuts.empty")}
-        </div>
+        <Empty className="border border-dashed">
+          <EmptyHeader>
+            <EmptyDescription>{t("palette.shortcuts.empty")}</EmptyDescription>
+          </EmptyHeader>
+        </Empty>
       ) : (
         <div className="flex flex-col gap-5">
           {[...grouped.entries()].map(([category, items]) => (
@@ -254,30 +262,25 @@ export function ShortcutsSettingsPage({
                         <div className="flex items-center gap-2">
                           <span className="text-sm text-foreground">{cmd.title}</span>
                           {cmd.customized ? (
-                            <Badge variant="secondary" className="text-[10px]">
-                              {t("palette.shortcuts.customized")}
-                            </Badge>
+                            <Badge variant="secondary">{t("palette.shortcuts.customized")}</Badge>
                           ) : null}
                         </div>
-                        <div className="font-mono text-[11px] text-muted-foreground">{cmd.id}</div>
+                        <div className="font-mono text-xs text-muted-foreground">{cmd.id}</div>
                       </div>
 
                       <div className="flex shrink-0 items-center gap-1.5">
                         {isRecording ? (
-                          <Badge variant="default" className="animate-pulse font-mono text-xs">
+                          <Badge variant="default" className="animate-pulse font-mono">
                             {t("palette.shortcuts.recording")}
                           </Badge>
                         ) : cmd.keys.length > 0 ? (
-                          <div className="flex items-center gap-1">
+                          <KbdGroup>
                             {cmd.keys.map((key) => (
-                              <Kbd
-                                key={key}
-                                className="h-6 border border-border px-2 font-mono text-[11px] text-foreground"
-                              >
+                              <Kbd key={key} className="font-mono">
                                 {key}
                               </Kbd>
                             ))}
-                          </div>
+                          </KbdGroup>
                         ) : (
                           <span className="text-xs text-muted-foreground">{t("palette.shortcuts.unbound")}</span>
                         )}
@@ -285,48 +288,60 @@ export function ShortcutsSettingsPage({
                         {cmd.allowCustomKeybinding ? (
                           <>
                             {cmd.keys.length > 0 ? (
-                              <Button
-                                type="button"
-                                size="icon-xs"
-                                variant="ghost"
-                                title={t("palette.shortcuts.unbind")}
-                                aria-label={t("palette.shortcuts.unbind")}
-                                onClick={() =>
-                                  void onSetKeybinding(cmd.id, []).then(
-                                    () => toast(t("palette.shortcuts.cleared")),
-                                    (error) =>
-                                      toast(
-                                        t("palette.shortcuts.actionFailed", {
-                                          message: error instanceof Error ? error.message : String(error),
-                                        }),
-                                      ),
-                                  )
-                                }
-                              >
-                                <X className="size-3.5 text-muted-foreground" />
-                              </Button>
+                              <Tooltip>
+                                <TooltipTrigger
+                                  render={
+                                    <Button
+                                      type="button"
+                                      size="icon-xs"
+                                      variant="ghost"
+                                      aria-label={t("palette.shortcuts.unbind")}
+                                      onClick={() =>
+                                        void onSetKeybinding(cmd.id, []).then(
+                                          () => toast(t("palette.shortcuts.cleared")),
+                                          (error) =>
+                                            toast(
+                                              t("palette.shortcuts.actionFailed", {
+                                                message: error instanceof Error ? error.message : String(error),
+                                              }),
+                                            ),
+                                        )
+                                      }
+                                    />
+                                  }
+                                >
+                                  <X className="size-3.5 text-muted-foreground" />
+                                </TooltipTrigger>
+                                <TooltipContent>{t("palette.shortcuts.unbind")}</TooltipContent>
+                              </Tooltip>
                             ) : null}
                             {cmd.customized ? (
-                              <Button
-                                type="button"
-                                size="icon-xs"
-                                variant="ghost"
-                                title={t("palette.shortcuts.reset")}
-                                aria-label={t("palette.shortcuts.reset")}
-                                onClick={() =>
-                                  void onResetKeybinding(cmd.id).then(
-                                    () => toast(t("palette.shortcuts.resetDone")),
-                                    (error) =>
-                                      toast(
-                                        t("palette.shortcuts.actionFailed", {
-                                          message: error instanceof Error ? error.message : String(error),
-                                        }),
-                                      ),
-                                  )
-                                }
-                              >
-                                <RotateCcw className="size-3.5 text-muted-foreground" />
-                              </Button>
+                              <Tooltip>
+                                <TooltipTrigger
+                                  render={
+                                    <Button
+                                      type="button"
+                                      size="icon-xs"
+                                      variant="ghost"
+                                      aria-label={t("palette.shortcuts.reset")}
+                                      onClick={() =>
+                                        void onResetKeybinding(cmd.id).then(
+                                          () => toast(t("palette.shortcuts.resetDone")),
+                                          (error) =>
+                                            toast(
+                                              t("palette.shortcuts.actionFailed", {
+                                                message: error instanceof Error ? error.message : String(error),
+                                              }),
+                                            ),
+                                        )
+                                      }
+                                    />
+                                  }
+                                >
+                                  <RotateCcw className="size-3.5 text-muted-foreground" />
+                                </TooltipTrigger>
+                                <TooltipContent>{t("palette.shortcuts.reset")}</TooltipContent>
+                              </Tooltip>
                             ) : null}
                             <Button
                               type="button"

@@ -6,25 +6,43 @@ import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { SettingGroup, SettingRow } from "@sokami/ui-desktop/composed/setting-row";
 import { useState } from "react";
 import type { ChatSettingsPageProps } from "../entries.ts";
-import type { ThinkingDisplayMode } from "../settings.ts";
+import type { EditMessageMode, PerformanceUsageMode, ThinkingDisplayMode } from "../settings.ts";
 
+const EDIT_MODES: readonly EditMessageMode[] = ["in_place", "fork"];
 const MODES: readonly ThinkingDisplayMode[] = ["preview", "collapsed", "expanded"];
+const PERFORMANCE_MODES: readonly PerformanceUsageMode[] = ["detailed", "compact", "hidden"];
 
 /** Chat & thinking preferences in the settings modal. */
 export function ChatSettingsPage({
   t,
   useConnection,
+  useEditMessageMode,
   useThinkingDisplay,
   useShowTraceIcons,
+  usePerformanceUsage,
+  onSelectEditMessageMode,
   onSelectThinkingDisplay,
   onToggleTraceIcons,
+  onSelectPerformanceUsage,
   renderSlot,
 }: ChatSettingsPageProps) {
   const connected = useConnection((connection) => connection.state === "connected");
+  const editMode = useEditMessageMode() ?? "in_place";
   const mode = useThinkingDisplay() ?? "preview";
   const showTraceIcons = useShowTraceIcons() ?? false;
+  const performanceUsage = usePerformanceUsage() ?? "detailed";
+  const [editFailed, setEditFailed] = useState(false);
   const [displayFailed, setDisplayFailed] = useState(false);
   const [iconsFailed, setIconsFailed] = useState(false);
+  const [performanceFailed, setPerformanceFailed] = useState(false);
+
+  const selectEditMode = (next: EditMessageMode): void => {
+    if (next === editMode) return;
+    onSelectEditMessageMode(next).then(
+      () => setEditFailed(false),
+      () => setEditFailed(true),
+    );
+  };
 
   const select = (next: ThinkingDisplayMode): void => {
     if (next === mode) return;
@@ -42,9 +60,46 @@ export function ChatSettingsPage({
     );
   };
 
+  const selectPerformance = (next: PerformanceUsageMode): void => {
+    if (next === performanceUsage) return;
+    onSelectPerformanceUsage(next).then(
+      () => setPerformanceFailed(false),
+      () => setPerformanceFailed(true),
+    );
+  };
+
   return (
     <div className="flex flex-col gap-6">
       {renderSlot("settings.chat.section", {})}
+      <SettingGroup title={t("conversation.settings.messageGroup")}>
+        <SettingRow
+          title={t("conversation.settings.editMessageMode")}
+          description={t(
+            editMode === "in_place"
+              ? "conversation.settings.editMessageModeHint.in_place"
+              : "conversation.settings.editMessageModeHint.fork",
+          )}
+          below={editFailed ? <RowError>{t("conversation.settings.saveFailed")}</RowError> : undefined}
+        >
+          <ToggleGroup
+            variant="outline"
+            spacing={0}
+            aria-label={t("conversation.settings.editMessageMode")}
+            disabled={!connected}
+            value={[editMode]}
+            onValueChange={(value) => {
+              const next = EDIT_MODES.find((item) => item === value[0]);
+              if (next !== undefined) selectEditMode(next);
+            }}
+          >
+            {EDIT_MODES.map((item) => (
+              <ToggleGroupItem key={item} value={item}>
+                {t(`conversation.settings.editMessageMode.${item}`)}
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
+        </SettingRow>
+      </SettingGroup>
       <SettingGroup title={t("conversation.settings.thinkingGroup")}>
         <SettingRow
           title={t("conversation.settings.thinkingDisplay")}
@@ -80,6 +135,31 @@ export function ChatSettingsPage({
             checked={showTraceIcons}
             onCheckedChange={toggleIcons}
           />
+        </SettingRow>
+      </SettingGroup>
+      <SettingGroup title={t("conversation.settings.performanceGroup")}>
+        <SettingRow
+          title={t("conversation.settings.performanceUsage")}
+          description={t("conversation.settings.performanceUsageHint")}
+          below={performanceFailed ? <RowError>{t("conversation.settings.saveFailed")}</RowError> : undefined}
+        >
+          <ToggleGroup
+            variant="outline"
+            spacing={0}
+            aria-label={t("conversation.settings.performanceUsage")}
+            disabled={!connected}
+            value={[performanceUsage]}
+            onValueChange={(value) => {
+              const next = PERFORMANCE_MODES.find((item) => item === value[0]);
+              if (next !== undefined) selectPerformance(next);
+            }}
+          >
+            {PERFORMANCE_MODES.map((item) => (
+              <ToggleGroupItem key={item} value={item}>
+                {t(`conversation.settings.performanceUsage.${item}`)}
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
         </SettingRow>
       </SettingGroup>
     </div>

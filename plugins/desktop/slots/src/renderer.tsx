@@ -17,7 +17,7 @@ import {
 import { ErrorPlaceholder } from "./components/error-placeholder.tsx";
 import { hookName, type RegisteredEntry, type Registry, type RootStatusControl, SlotsErrorCode } from "./registry.ts";
 import { createSelection } from "./selection.ts";
-import type { RenderSlotOptions } from "./types.ts";
+import type { RenderSlotOptions, SlotKind } from "./types.ts";
 
 export interface RendererOptions {
   registry: Registry;
@@ -30,6 +30,11 @@ export interface RendererOptions {
 export interface Renderer {
   /** What the registry attaches to an entry: its props that do not change while it is registered. */
   bind(entry: Omit<RegisteredEntry, "bound">): unknown;
+  /** Builds a standalone `renderSlot` helper authorized for slots already declared by `plugin`. */
+  createRenderSlot(
+    plugin: string,
+    children: Readonly<Record<string, SlotKind | undefined>>,
+  ): (name: string, slotProps?: Props, slotOptions?: RenderSlotOptions & { key?: string }) => ReactNode;
   /** The element the React root renders: the `root` slot inside `StrictMode`. */
   root(): ReactNode;
 }
@@ -248,6 +253,26 @@ export function createRenderer(options: RendererOptions): Renderer {
       }
       const bound: Bound = { props };
       return bound;
+    },
+
+    createRenderSlot(plugin, children) {
+      const allowed = options.registry.assertDeclared(plugin, children);
+      return (name, slotProps, slotOptions) => {
+        if (!Object.hasOwn(allowed, name)) {
+          throw new SokamiError(SlotsErrorCode.notDeclared, `slot "${name}" is not declared by this renderer`, {
+            details: { slot: name, plugin },
+          });
+        }
+        return (
+          <Outlet
+            runtime={runtime}
+            name={name}
+            slotProps={slotProps ?? NO_PROPS}
+            fallback={slotOptions?.fallback ?? null}
+            selected={slotOptions?.key}
+          />
+        );
+      };
     },
 
     root: () => <Root runtime={runtime} />,

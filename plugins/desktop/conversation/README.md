@@ -1,9 +1,9 @@
 # @sokami/desktop-conversation
 
-主区的内容：新会话视图、会话标题栏、对话记录、轮次状态与错误提示、滚动跟随。它把一个组件注册到 `shell` 的 `workbench.main`，并声明 `conversation.item` 与 `conversation.composer` 两个插槽；输入区本身属于 [composer](../composer/README.md)。
+主区的内容：新会话视图、会话标题栏、对话记录、轮次状态与错误提示、滚动跟随，以及当 `panel` 可用时注册到右侧工作台的单个「子智能体」多状态标签页（列表视图 + Codex 风格详情视图 `← [SubagentOrb] <role>   模型 · 档位` + 完整对话流与直发输入）。它把一个组件注册到 `shell` 的 `workbench.main`，并声明 `conversation.item`、`conversation.turn.footer` 与 `conversation.composer` 插槽；输入区本身属于 [composer](../composer/README.md)。
 
 - 依赖的服务：`host`（[connection](../connection/README.md)）、`sessions`（[会话的客户端模型](../sessions/README.md)）、`projects`（[项目的客户端模型](../projects/README.md)）、`shell`（[shell](../shell/README.md)：只读 `view`）、`native`（用系统浏览器打开链接）、`slots`、`commands`、`i18n`。
-- 消费的 Host 协议：[`@sokami/host-sessions`](../../host/sessions/README.md) 的 `turn/retry`。只 `import type` 它的 `./protocol`。会话内容和通知不由本插件订阅，从 `ctx.sessions` 读取；重命名经 `ctx.sessions.rename()`；分叉经 `ctx.sessions.fork()`；添加项目经 `ctx.projects.pickAndAdd()`。
+- 消费的 Host 协议：[`@sokami/host-sessions`](../../host/sessions/README.md) 的 `turn/retry`、`turn/edit`。只 `import type` 它的 `./protocol`。会话内容和通知不由本插件订阅，从 `ctx.sessions` 读取；重命名经 `ctx.sessions.rename()`；分叉经 `ctx.sessions.fork()`；添加项目经 `ctx.projects.pickAndAdd()`。
 - 会话、轮次、条目的模型见[会话](../../../docs/subsystems/sessions.md)，助手输出与错误分类见[模型层](../../../docs/subsystems/models.md)，状态用词见[术语表](../../../docs/glossary.md)。
 - 颜色、字号、圆角、基础组件见 [`@sokami/ui-desktop`](../../../packages/ui-desktop/README.md)；本文只写这块界面专有的东西。文中的界面文案是初稿，实现时写进词典，写法按[文案](../../../docs/design/copy.md)。
 
@@ -26,6 +26,24 @@
 - 当前会话被删除（`session/removed`）时 `ctx.sessions` 把当前位置换成“新会话”位置，主区随之显示新会话视图。
 - 回复进行中切到别的会话或“新会话”位置：轮次不因离开而停止，在 Host 里继续。侧栏里那个会话的行显示“运行中”，完成后显示“有新回复”（[会话行的状态](../sessions/README.md#会话行)）。切回来时先显示离开时的内容，订阅返回后换成最新的：离开期间的输出一次出现，还在进行的回复继续流式显示（[订阅](../sessions/README.md#订阅)）。关闭窗口即退出应用，这时还在进行的轮次以“已中断”结束，已收到的内容保留（[轮次状态行](#轮次状态行)）。
 - `conversation.composer` 在新会话视图和会话视图之间保持在组件树的同一个位置，只改变布局。这样第一条消息发出、视图切换时，输入区不重新挂载，焦点和发送中的状态不丢。
+
+### 多会话总览
+
+当 `ctx.sessions.viewModeSource` 为 `"overview"`（侧栏顶部“多会话总览”按钮或 `Ctrl+Shift+O`）时，主区展示全部活跃根会话卡片网格：
+
+- **顶栏（44px，`h-11`）**：左侧为“多会话总览”标题与实时汇总（总计 / 运行中 / 未读）；右侧为“返回对话”（`Esc` 也可退出，输入或打开浮层时让路）、“新建会话”（若已按具体项目筛选，自动带入该项目）以及 `workbench.main.actions` 的 `{ group: "window" }` 窗口级按钮（仅终端与右侧栏开关，不渲染单会话级的外部 IDE 打开按钮与悬浮总览卡片）。
+- **控制条**：
+  - 状态分段筛选：常规提供“全部 / 运行中 / 已置顶 / 未读”；仅当存在失败或意外中断会话时动态出现“异常”分段。
+  - 即时多词搜索（`InputGroup`，`Esc` 清空输入）：匹配会话标题、项目名/已移除项目、Worktree 分支、标签与模型名。
+  - 项目筛选（`Select`：全部项目 / 各在册项目 / 已移除项目 / 无项目）、排序切换（智能优先 / 最近活跃 / 创建时间）与“按项目分组”切换。
+  - 上下文批量动作：存在未读时显示“全部标为已读”；存在运行中会话时显示“停止全部”（经 `AlertDialog` 二次确认）。
+  - 当任意会话带有标签时展示快捷 `#tag` 筛选芯片行。
+- **会话卡片**：
+  - 整卡点击即可打开对应会话（内部按钮、输入框、菜单与标签阻断冒泡）；支持标题双击或菜单触发就地重命名（与[会话标题栏](#会话标题栏)规则一致）。
+  - 状态区分离主状态徽标（运行中 / 子智能体运行中 / 失败 / 已中断 / 已停止 / 空闲，严格区分用户主动停止与异常中断）与独立未读标记（两者不互相遮盖），右上角带快捷置顶图钉与 `⋯` 更多操作菜单（复用 `sessions` 的编辑标签、导出 Markdown、归档含撤销、删除确认命令）。
+  - 元信息行展示项目位置（复用 `projectLocation`，正确展示已移除项目与提示）、Worktree 分支（含路径与基准分支 Tooltip）、可读模型名与思考强度（通过可选 `models` 镜像解析）、下属子智能体总数与运行中数量，以及每分钟刷新的相对活跃时间（悬停精确时间）。
+  - 底栏标注并适配当前后台窗格占位：已在主窗格/右侧分屏打开的会话显示“主窗格 / 右侧分屏”微标与“返回此会话”；已在主窗格时“分屏对比”保持可聚焦禁用并 Tooltip 解释原因；已在右侧分屏时切换为“聚焦分屏”；运行中会话提供“停止”（300ms 延迟 Spinner 与内联错误提示，不静默吞错）；未读会话提供“标为已读”。
+- **全状态**：列表加载中（300ms 延迟 Spinner）、加载失败（`destructive` Alert + 详情 + 重试）、空状态分场景引导（无任何会话时提供“新建会话”，筛选无命中时提供“清除筛选”）、连接断开时写操作禁用并 Tooltip 给出原因。
 
 ### 新会话视图
 
@@ -138,9 +156,8 @@
 - 右对齐的气泡：`--card` 底色，`rounded-xl`，内边距 10px 14px，最大宽度是内容列的 80%。
 - 文字 15px／26px，保留换行和连续空格（`white-space: pre-wrap`），长串在任意位置折行。不做 Markdown 渲染。
 - 超过 12 行时只显示前 12 行，气泡底部一个“展开”文字按钮；展开后变成“收起”。展开状态只在本次运行内保持。
-- 悬停或键盘聚焦气泡时，气泡下方右对齐出现一行：发送时间（12px，`--muted-foreground`，格式按[文案](../../../docs/design/copy.md)的时间规则）、“复制”图标按钮和“改写重发”图标按钮（`PencilLine`）。这一行浮在气泡与下一个条目之间的空隙上，出现时不推动任何内容。气泡自己可以获得焦点（`tabIndex` 0）。
-- 右键菜单（ContextMenu）：有选中文字时“复制所选文字”，以及“复制消息”“改写重发”。
-- “改写重发”开一个停在这条消息之前的新会话，输入区里是这条消息的原文，见[改写重发](#改写重发)。
+- 悬停或键盘聚焦气泡时，气泡下方右对齐出现一行：发送时间（12px，`--muted-foreground`，格式按[文案](../../../docs/design/copy.md)的时间规则）、“复制”图标按钮和“编辑消息 / 分叉并改写”图标按钮（`PencilLine`）。这一行浮在气泡与下一个条目之间的空隙上，出现时不推动任何内容。气泡自己可以获得焦点（`tabIndex` 0）。
+- 主按钮的默认行为由设置「对话」页的 `view.conversation.editMessageMode` 控制，默认 `"in_place"`（**会话内直接修改**：气泡就地切为内联编辑区，`Ctrl+Enter` 提交、`Esc` 取消，调用 `turn/edit` 回退该轮及后续轮次并保留原附件重新发送），也可在设置中改为 `"fork"`（**分叉为新会话**，见[改写重发](#改写重发)）。右键菜单（ContextMenu）始终同时提供“编辑消息”与“分叉并改写”，无需来回切设置。
 
 ### 助手消息
 
@@ -150,7 +167,7 @@
 |---|---|
 | 标题 | 在对话里压一档：一级 20px，二级 18px，三级 16px，四级及以下 15px。各级都用 Bold，层级靠字号区分 |
 | 列表、引用、分隔线、删除线、任务列表 | 按 GFM 渲染；任务列表的复选框只读 |
-| 表格 | 超出内容列宽度时表格自己横向滚动，不撑宽内容列 |
+| 表格 | 使用 `@sokami/ui-desktop` 的官方 shadcn `Table` 组件族渲染；超出内容列宽度时表格自己横向滚动，不撑宽内容列 |
 | 行内代码 | 等宽 13px，`--muted` 底色，`rounded-sm` |
 | 链接 | `--link` 颜色；悬停或聚焦时 Tooltip 显示完整地址；点击调用 `ctx.native.shell.openExternal(url)`，用系统浏览器打开。`#` 开头的地址（脚注的引用与回跳）是页内跳转，不交给它 |
 | 图片 | 不加载，不产生 `<img>` 元素。地址是 `http:` 或 `https:` 时显示成一个链接，文字是“图片：{alt}”，没有替代文字时是“图片：{地址}”；其他地址（`data:`、本地路径）显示成同样文字的普通文本 |
@@ -160,12 +177,12 @@
 - 只打开 `http:` 与 `https:` 的链接。其他协议的链接显示成普通文字，Tooltip 仍显示地址。主进程一侧对同一规则再校验一次，见[安全](../../../docs/subsystems/security.md)。
 - 渲染结果里不出现模型输出带来的任何 HTML 元素，也不出现 `<img>`：模型输出里的图片地址会让应用向任意服务器发请求，把对话内容带出去。内容安全策略同样不放开远程图片，见[安全](../../../docs/subsystems/security.md)。
 - Streamdown 的用法（`streamdown` 2.7.1；下面各条除注明的以外都在界面栈探针里实际运行过，结论见[桌面界面技术栈](../../../.agents/notes/implemented/architecture/2026-11-16-desktop-ui-stack.md)）：
-  - 插件 `plugins={{ cjk, code }}`。不带 `@streamdown/cjk` 时全角标点旁边的 `**加粗**` 渲染错误。`code` 是 `@streamdown/code`，传入处写类型断言 `code as NonNullable<PluginConfig["code"]>`：`exactOptionalPropertyTypes` 下两个包的插件类型互不可赋值。不装 Mermaid 与公式的插件。
+  - 插件 `plugins={{ cjk }}`。不带 `@streamdown/cjk` 时全角标点旁边的 `**加粗**` 渲染错误。不装 Mermaid 与公式的插件。围栏代码块由 `components.code` 直接交给 `@sokami/ui-desktop` 的官方 shadcn `CodeBlock` 渲染，并用 `@streamdown/code`（Shiki JS 正则引擎）做增量语法高亮，无需走 Streamdown 内置的双层嵌套代码块外壳。
   - `components.img` 换成本插件的组件，按上表显示成链接或文字，页面里不出现 `<img>`；`src` 是占位值 `streamdown:incomplete-image`（图片语法还没流完）时显示“图片…”。
   - `components.a` 换成本插件的组件，并传 `linkSafety={{ enabled: false }}` 关掉它自带的确认弹窗。组件在 `onClick` 里 `preventDefault()`，再按上表处理。
   - `rehypePlugins` 传默认数组去掉 `defaultRehypePlugins.raw` 的结果：原始 HTML 不解析，标签按字面显示成文字。
   - 不是 `http:`、`https:` 的链接要显示成普通文字。`file:` 与自定义协议在 Streamdown 的净化步骤里会被换成带 `[blocked]` 的英文文字，到不了链接组件；`mailto:` 这类则会作为链接到达。所以本插件在 `rehypePlugins` 的最前面放自己的 `plainLinks`（`src/plain-links.ts`）：既不是 `http:`、`https:` 也不是 `#` 开头的链接，先换成只含链接文字的 `span`，地址放进 `title`；没有地址的链接换成不带 `title` 的 `span`。它对语法树的改写有测试；排在净化之前是否生效还没有在真应用里看过。
-  - 不传 `animated`，不引 `streamdown/styles.css`。`translations` 传“复制”“已复制”两句（`copyCode`、`copied`），其余文字所在的控件都关掉了。`controls` 传 `{ code: { copy: true, download: false }, table: false }`：代码块只留“复制”，表格不带它自带的复制与下载菜单。另外传 `codeBlockMaxHeight={0}` 与 `tableMaxHeight={0}`（都不限高，滚动的是对话记录）、`lineNumbers={false}`。这些属性按 2.7.1 的类型声明写出并通过了类型检查与构建，渲染结果还没有在真应用里看过。
+  - 不传 `animated`，不引 `streamdown/styles.css`。`controls` 传 `{ code: false, table: false }`：表格不带它自带的复制与下载菜单，代码块控件由 shadcn `CodeBlockActions` 自己提供。另外传 `codeBlockMaxHeight={0}` 与 `tableMaxHeight={0}`（都不限高，滚动的是对话记录）。
   - 光标块用它的 `caret="block"`：正在输出时在最后一块的末尾加一个“▋”字符（`isAnimating` 为真时才有）。思考块里的文本不传 `caret`。
   - 样式靠 Tailwind 扫描它的构建产物，那条 `@source` 写在 `@sokami/ui-desktop` 的 `theme.css` 里（[样式入口](../../../packages/ui-desktop/README.md#样式入口)）。
 - 链接的右键菜单：“在浏览器中打开”“复制链接地址”。
@@ -176,14 +193,12 @@
 
 ### 代码块
 
-- 容器：`--card` 底色，`--border` 描边，`rounded-xl`。
-- 顶部一行（高 32px）：左边是语言名（12px，`--muted-foreground`；围栏没写语言时留空），右边是“复制”图标按钮。
-- 代码块由 Streamdown 自己的代码块组件渲染，高亮来自 `@streamdown/code`（Shiki）：深色和浅色各用一个主题并随应用主题切换，语言和主题是按需加载的本地文件。`@streamdown/code` 自己指定了 Shiki 的 JavaScript 正则引擎，不需要 WebAssembly，内容安全策略不用为它放宽（探针实测：违规 0 条、对外请求 0 个；[安全](../../../docs/subsystems/security.md#内容安全策略)）。
-- 代码：等宽 13px／20px（`text-code`）；代码块的底色用 `--card`，不用高亮主题自带的背景。容器的描边、圆角、高 32px 的顶部一行是 Streamdown 代码块自己的样式（2.7.1 的默认与本节一致）；本插件只经外层的选择器改底色和字号，“下载”按钮与限高经它的属性关掉（见[助手消息](#助手消息)）。真应用里的样子还没有看过，看过之后有出入的地方改本节。
-- 长行横向滚动，不折行。代码块不限高。
-- 语言不认识或没写时按纯文本显示，不报错。
-- 流式输出中，围栏还没闭合就按代码块渲染，已到达的行就有高亮（探针实测）；这时“复制”不可用，围栏闭合后可用。
-- “复制”复制围栏里的代码，不含围栏和语言名。
+- 使用 `@sokami/ui-desktop/components/code-block` 的官方 shadcn `CodeBlock` 单层柔和表面（`bg-muted`，`rounded-2xl`；思考块内 `size="sm"`、`rounded-xl`），无外框套内框的嵌套边框，与工具输出、提示词预览及 `ui.shadcn.com` 视觉体系统一。
+- 顶部一行（`CodeBlockHeader`）：当围栏带有文件名/标题（`title="..."`、`filename="..."`、`file="..."` 或单个路径 token）或语言名时显示，左侧是图标（Shell/终端类语言用 `Terminal`，其余用 `FileCode2`）加标题或语言名，右侧是「自动换行 / 取消换行」与「复制」两个纯图标按钮（带 Tooltip）。无语言且无标题的纯围栏省略顶栏，动作按钮以 `CodeBlockActions` 悬停/聚焦浮层形式贴在右上角。
+- 高亮来自 `@streamdown/code`（Shiki，JavaScript 正则引擎，无需 WebAssembly，内容安全策略不放宽）；按应用根元素的 `.dark` 类即时切换 `github-light` / `github-dark` 令牌色，并在流式接收新行期间复用已完成行的令牌，避免闪烁。语言不认识或没写时按纯文本显示，不报错。
+- 代码：等宽 `text-code`（13px，舒展行高），不限高，默认横向滚动并带边缘渐隐（`scroll-fade-x`），可随时切换自动换行；多行代码块或指定 `startLine=N` 时通过 `CodeBlockContent` / `CodeBlockLine` 显示不可选中的行号（支持 `noLineNumbers` 关闭，以及 `{6-9}` 语法高亮特定行；单行块与思考块默认不显示行号）。
+- 流式输出中，围栏还没闭合（`useIsCodeFenceIncomplete()`）就按代码块渲染，已到达的行即时高亮；此时“复制”保持可聚焦禁用状态并提示“正在生成，完成后可复制”，围栏闭合后立即可用。
+- “复制”复制围栏里的纯代码文本（不含围栏、语言名与行号）。
 
 ### 思考块
 
@@ -231,7 +246,7 @@
 - “已停止”与“已中断”都对应轮次状态 `interrupted`，按 `interruptReason` 区分（[轮次的状态](../../../docs/subsystems/sessions.md#轮次的状态)）。应用正常退出时还在进行的轮次（`host_shutdown`）保留已收到的内容；Host 意外结束后补记的（`host_restarted`）没有内容。
 - 按下停止到真正停下之间，状态行不变；进行中的指示在输入区的停止按钮上（见 [composer](../composer/README.md#发送按钮)）。
 - 操作是纯图标按钮（“复制”“重试”“从这里分叉”），悬停或键盘聚焦时用 Tooltip 展示操作名称。最后一个轮次的操作常显；更早轮次的操作在悬停或键盘聚焦该轮次时出现，同样的操作在该轮次的右键菜单里有对应项。右键菜单挂在整个轮次上，轮次没有任何操作时（运行中）不打开；用户消息的气泡和正文里的链接有自己的右键菜单，在它们上面右键只打开它们自己的。
-- “复制”复制这个轮次各条助手消息的全部正文块（Markdown 源文本，块之间空一行），不含思考内容。
+- “复制”只复制这个轮次**最后一条有正文的助手消息**的全部正文块（Markdown 源文本，块之间空一行），不含思考内容，也不包含多步工具调用过程中的中间说明输出。
 - “重试”只出现在会话的最后一个轮次上，且它不在运行中；Host 只接受重试最后一个轮次。“从这里分叉”出现在每个已经结束的轮次上，见[分叉](#分叉)。
 - “重试”调用 `turn/retry`，参数是会话 ID 和这个轮次的 ID。请求超过 300ms 后按钮显示 Spinner，返回前不可再点；成功后新轮次经通知出现，原轮次变成“已被取代”。重试用会话当前选定的模型，所以可以先换模型再重试。
 - 重试失败时按钮恢复，状态行下方显示一行 `--destructive` 的错误，保留到下一次点“重试”或会话里开始了新的轮次。文案按 `data.code` 取：
@@ -247,8 +262,20 @@
 
 - `protocol.connection_closed` 不显示错误：按钮恢复并随连接状态禁用，全局的断开提示条归 [shell](../shell/README.md)。请求不重发；这次重试是否已被 Host 接受，以重连后重新订阅得到的内容为准。
 - 模型名和用时：12px，`--muted-foreground`，格式“{模型名} · {用时}”。模型名是这个轮次最后一条助手消息条目里请求快照的 `request.model.name`，不随之后的配置改动变化。用时是轮次的 `completedAt` 减 `startedAt`，格式同思考时长。
-- 模型名是一个可聚焦的文字按钮，悬停或聚焦时 Tooltip 显示四行：模型服务（`request.provider.name`）、模型（`request.model.name`，与 `request.model.modelId` 不同时后面带上它）、思考强度（`request.reasoning` 换成[术语表](../../../docs/glossary.md#思考强度)里的用词，例如 `high` 显示“高”）、“输入 {N} · 输出 {M} token”。七个档位的用词在本插件自己的词典里，键是 `conversation.reasoning.<档位>`：词典按插件分，不引用 models 的那一份。输入是 `usage` 的 `inputTokens`、`cacheReadTokens`、`cacheWriteTokens` 三项之和，输出是 `outputTokens`（[用量](../../../docs/subsystems/models.md#用量)）；条目没有 `usage` 时这一行不显示。
+- 模型名是一个可聚焦的文字按钮，悬停或聚焦时以 `HoverCard` 显示四行：模型服务（`request.provider.name`）、模型（`request.model.name`，与 `request.model.modelId` 不同时后面带上它）、思考强度（`request.reasoning` 换成[术语表](../../../docs/glossary.md#思考强度)里的用词，例如 `high` 显示“高”）、“输入 {N} · 输出 {M} token”（聚合本轮**全部**已结束助手步骤的用量，不再仅取最后一步）。
+- 性能与用量设置为 `detailed` 且本轮存在 token 用量时，模型名左侧附带可点击的单轮用量微按钮（`Database` 图标 + 本轮总 token 紧凑值），点击弹出 `Popover` 展示本轮汇总（步数、缓存命中率、未缓存输入、缓存读取、缓存写入、输出与思考 token）。
 - 与 Host 的连接断开期间（`ctx.host.connection` 的 `state` 不是 `connected`），运行中的轮次不再显示 Spinner 和光标块，状态行显示“与后台进程的连接已断开。”；“重试”禁用。恢复连接后按 [sessions](../sessions/README.md#订阅) 重新订阅得到的状态显示。全局的断开提示条归 [shell](../shell/README.md)。
+
+### 性能与用量条
+
+本插件向 [composer](../composer/README.md#插槽) 声明的顶部附着托盘 `composer.header` 注册全会话统计项（`id: "session-stats"`，`order: 10`，居左排布，与右侧运行中子 Agent 胶囊共享同一行），与新会话视图的顶部附着上下文条保持一致的视觉质感与 `36px` 紧凑行高，在单窗格对话、双栏分屏与右侧工作台「子智能体」详情中自动呈现：
+
+- **活跃与速率**：`Gauge` 图标 + `{turns} 轮 {steps} 步 · {tps} tok/s`；点击弹出 `Popover`（`side="top"`）展示模型耗时、工具耗时、平均首字耗时（TTFT）与平均输出速度。
+- **用量与缓存**：`Database` 图标 + `{total} tok · 缓存命中 {percent}%`（缓存命中率按真实精度显示，部分命中如 99.95% 绝不虚报为 100%）；点击弹出 `Popover` 展示未缓存输入、缓存读取、缓存写入、输出（含思考 token），并在存在上下文压缩或自动标题额外消耗时单独列出「辅助用量」分组，不污染主对话用量。
+- **显示设置**：归属设置「对话」页的 `view.conversation.performanceUsage`（默认 `"detailed"`）：
+  - `detailed`（详细）：输入框顶部附着托盘展示完整两枚可点弹层胶囊，每轮页脚展示单轮汇总用量弹层。
+  - `compact`（简洁）：顶部附着托盘仅保留输出速度与缓存命中率纯文本读数，隐藏单轮页脚用量胶囊。
+  - `hidden`（隐藏）：隐藏顶部性能与用量行及单轮页脚用量胶囊；若无其他附着行，托盘因 `empty:hidden` 自动折叠。
 
 ### 错误提示
 
@@ -468,7 +495,8 @@ interface ConversationComposerProps {
 | `workbench.main` | [shell](../shell/README.md) | 主区的整个内容 | 单个 |
 | `conversation.item` | 本插件 | 用户消息的渲染 | `key: "userMessage"` |
 | `conversation.item` | 本插件 | 助手消息的渲染 | `key: "assistantMessage"` |
-| `settings.page` | [settings](../settings/README.md) | 设置「对话」页（思考过程显示方式与 `settings.chat.section` 容器） | `key: "chat"`，`order: 15`，`icon: "MessageSquare"` |
+| `settings.page` | [settings](../settings/README.md) | 设置「对话」页（思考过程、步骤图标、性能与用量显示方式与 `settings.chat.section` 容器） | `key: "chat"`，`order: 15`，`icon: "MessageSquare"` |
+| `composer.header` | [composer](../composer/README.md) | 顶部附着托盘左侧的全会话活跃速率与用量缓存项（含明细弹层） | `id: "session-stats"`，`order: 10` |
 
 插槽的模型、注册项的字段和组件拿数据的三条通道见[桌面 GUI](../../../docs/subsystems/desktop-gui.md)。
 
@@ -480,6 +508,7 @@ interface ConversationComposerProps {
 
 - 命令没有参数，类型用声明合并登记在 [commands](../commands/README.md#commandmap) 的 `CommandMap`。“工作台视图里”即 `ctx.shell.view` 的快照是 `"workbench"`；它和 `ctx.sessions.currentSource` 放进命令的 `watch`。
 - 键位的总表、冲突与让路规则见[命令总表](../commands/README.md)。
+- 带参命令 `conversation.revealTurn`（`{ sessionId, turnId }`）：供全文搜索等插件跳转至指定轮次，打开会话后自动展开对应被折叠的重试轮次（若命中历史重试）、居中滚动并施加约 2 秒的语义高亮环。
 - 本插件执行但不注册的命令：`sessions.delete`、`sessions.new`、`sessions.open`（[sessions](../sessions/README.md#命令与快捷键)），`models.openSettings`（[models](../models/README.md#命令与快捷键)）。按钮和菜单项在对应的命令没有注册时不显示；标题栏的“删除会话”和“重命名”在连接断开时禁用。新会话视图的项目选择器始终执行 `sessions.new`，分叉成功后与分界上的“打开原会话”始终执行 `sessions.open`：它们与 `ctx.sessions` 来自同一个插件，本插件已经依赖它。
 
 ## 状态

@@ -473,7 +473,8 @@ export function createFileTools(deps: FileToolsDeps): ToolDefinition[] {
 
   const globTool: ToolDefinition = {
     name: "glob",
-    description: "Find files matching a glob pattern using ripgrep (respects .gitignore and skips protected files).",
+    description:
+      "Find files matching a glob pattern using ripgrep (includes benign dotfiles like .gitignore and .github/**, respects .gitignore, and skips .git/.sokami and protected secret files).",
     category: "read",
     concurrency: "shared",
     parameters: {
@@ -500,9 +501,12 @@ export function createFileTools(deps: FileToolsDeps): ToolDefinition[] {
       if (!validated.exists) return errResult(`Search directory does not exist: ${parsed.data.path ?? "."}`);
 
       const limit = parsed.data.limit ?? 200;
+      // Include benign hidden config files (`.gitignore`, `.editorconfig`, `.github/**`) while excluding `.git`/`.sokami`
+      // and post-filtering every match via `isProtectedEntry` (blocks `.env`, `*.pem`, `*.key`, `.agents`, etc.).
       // Put exclusion globs AFTER user pattern (ripgrep evaluates globs in order, last matching rule wins).
       const rgArgs = [
         "--files",
+        "--hidden",
         "--color",
         "never",
         "--glob",
@@ -543,7 +547,7 @@ export function createFileTools(deps: FileToolsDeps): ToolDefinition[] {
   const grepTool: ToolDefinition = {
     name: "grep",
     description:
-      "Search file contents with ripgrep (regex or fixed string). Returns matching file paths, line numbers and lines, skipping protected files.",
+      "Search file contents with ripgrep (regex or fixed string). Includes benign dotfiles (e.g. .gitignore, .github/**) while respecting .gitignore and skipping .git/.sokami and protected secret files.",
     category: "read",
     concurrency: "shared",
     parameters: {
@@ -579,7 +583,7 @@ export function createFileTools(deps: FileToolsDeps): ToolDefinition[] {
       if (!validated.exists) return errResult(`Search target does not exist: ${parsed.data.path ?? "."}`);
 
       const limit = parsed.data.limit ?? 100;
-      const rgArgs = ["--json", "--max-columns", "500", "--max-columns-preview"];
+      const rgArgs = ["--json", "--hidden", "--max-columns", "500", "--max-columns-preview"];
       if (parsed.data.caseSensitive === true) rgArgs.push("--case-sensitive");
       else if (parsed.data.caseSensitive === false) rgArgs.push("--ignore-case");
       else rgArgs.push("--smart-case");

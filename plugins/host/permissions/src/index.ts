@@ -110,10 +110,27 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     getSessions: () => sessions,
     getResources: () => resources,
     onApprovalRequested: (approval) => {
-      ctx.emit("permissions/approvalRequested", approval);
+      try {
+        ctx.emit("permissions/approvalRequested", approval);
+      } catch (error) {
+        ctx.logger.error("permissions observer listener failed", {
+          event: "permissions/approvalRequested",
+          sessionId: approval.sessionId,
+          approvalId: approval.id,
+          error,
+        });
+      }
     },
     onPendingChanged: (sessionId) => {
-      ctx.emit("permissions/pendingChanged", sessionId);
+      try {
+        ctx.emit("permissions/pendingChanged", sessionId);
+      } catch (error) {
+        ctx.logger.error("permissions observer listener failed", {
+          event: "permissions/pendingChanged",
+          sessionId,
+          error,
+        });
+      }
     },
     warn: (message, fields) => ctx.logger.warn(message, fields),
   });

@@ -4,8 +4,9 @@ Sokami 的异步并行子 Agent 观察/纠偏/审批冒泡与原生 Git Worktree
 
 ## 职责与边界
 
-- 在 `composer.notice` 挂载 `SubagentBar`：
-  - 父会话视图：展示运行中/最近子 Agent 状态胶囊（点击跳转观察与直接 Steer）、子 Agent 等待审批时的琥珀色跳转横幅、以及一键「停止全部子 Agent」按钮；
-  - 子 Agent 视图：展示 `← 返回父会话` 面包屑与角色徽章，保持输入框完全可用以随时实时 Steer；
-  - Worktree 会话视图：展示 `Worktree: <branch>` 徽章与可展开的「审阅与合回 / 清理」抽屉（支持 `merge` / `squash` / `cherry_pick` / `patch` 与安全清理）。
+- 在 `composer.header`（`id: "subagent-header"`，`order: 20`）挂载 `SubagentHeader`，与全会话性能用量条共享顶部附着内凹托盘：
+  - 父会话视图：**仅在有运行中或等待审批的子 Agent 时**在托盘右侧紧凑展示实时状态胶囊与一键「停止全部」图标按钮（点击胶囊在右侧工作台「子智能体」标签页观察与直接 Steer）；全部结束后自动隐藏，历史子 Agent 由总览卡片与右侧工作台入口查看；
+  - 子 Agent 视图：独立打开时展示全宽 `← 返回父会话` 面包屑与角色徽章；在右侧工作台「子智能体」标签页中由顶部 `← [SubagentOrb] <role>   模型 · 档位` 二级顶栏承担标识与返回列表操作，底部附着托盘仅保留 Worktree 审阅/合回行与全会话性能用量条；
+  - Worktree 会话视图：以全宽托盘行展示 `Worktree: <branch>` 徽章与可展开的「审阅与合回 / 清理」抽屉（支持 `merge` / `squash` / `cherry_pick` / `patch` 与安全清理）。
+- 在 `composer.notice`（`id: "subagent-approval"`，`order: 5`）挂载 `SubagentApprovalNotice`：仅在子 Agent 等待用户审批或澄清时在输入区上方弹出高优先级琥珀色跳转横幅。
 - 在 `composer.controls` 挂载 `WorktreeNewButton`：在项目新建会话页一键以托管 Worktree 隔离模式创建根会话。

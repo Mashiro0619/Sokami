@@ -6,6 +6,7 @@ import { Details } from "@sokami/ui-desktop/composed/details";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { type FocusEvent, type KeyboardEvent, type ReactNode, useState } from "react";
 import type { SectionProps } from "../entries.ts";
+import { filterActiveSessions } from "../rows.ts";
 import { DeleteDialog } from "./delete-dialog.tsx";
 import { SessionList } from "./session-list.tsx";
 import { TagsDialog } from "./tags-dialog.tsx";
@@ -21,6 +22,7 @@ export function SessionsSection({
   useListState,
   useCurrent,
   usePanes,
+  useViewMode,
   useConnection,
   useRenameCommand,
   useDeleteCommand,
@@ -41,12 +43,15 @@ export function SessionsSection({
 }: SectionProps) {
   const sessions = useSessions();
   const listState = useListState();
-  const currentId = useCurrent((state) => (state.current?.kind === "session" ? state.current.sessionId : null));
-  const splitId = usePanes((panes) => {
+  const viewMode = useViewMode();
+  const activeCurrentId = useCurrent((state) => (state.current?.kind === "session" ? state.current.sessionId : null));
+  const activeSplitId = usePanes((panes) => {
     if (panes.secondary === null) return null;
     const other = panes.activePane === "primary" ? panes.secondary.target : panes.primary.target;
     return other?.kind === "session" ? other.sessionId : null;
   });
+  const currentId = viewMode === "overview" ? null : activeCurrentId;
+  const splitId = viewMode === "overview" ? null : activeSplitId;
   const renameShortcut = useRenameCommand((cmd) => cmd.keys[0] ?? "");
   const deleteShortcut = useDeleteCommand((cmd) => cmd.keys[0] ?? "");
   const connected = useConnection((connection) => connection.state === "connected");
@@ -120,8 +125,8 @@ export function SessionsSection({
       </div>
     );
   } else {
-    const own = sessions.filter((session) => session.projectId === null);
-    // No standalone sessions: omit the group cleanly without filler copy.
+    const own = filterActiveSessions(sessions.filter((session) => session.projectId === null));
+    // No active standalone sessions: omit the group cleanly without filler copy.
     body =
       own.length === 0 ? null : (
         <div className="flex flex-col">

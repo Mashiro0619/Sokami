@@ -13,18 +13,20 @@ import { Card, CardContent } from "@sokami/ui-desktop/components/card";
 import { CodeBlock, CodeBlockContent } from "@sokami/ui-desktop/components/code-block";
 import {
   Dialog,
+  DialogClose,
   DialogContent,
   DialogDescription,
   DialogHeader,
   DialogTitle,
 } from "@sokami/ui-desktop/components/dialog";
+import { Empty, EmptyDescription, EmptyHeader } from "@sokami/ui-desktop/components/empty";
 import { Input } from "@sokami/ui-desktop/components/input";
 import { Progress } from "@sokami/ui-desktop/components/progress";
 import { Separator } from "@sokami/ui-desktop/components/separator";
+import { Skeleton } from "@sokami/ui-desktop/components/skeleton";
 import { toast } from "@sokami/ui-desktop/components/sonner";
-import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { cn } from "@sokami/ui-desktop/lib/utils";
-import { CircleAlert, FolderOpen, Minimize2, RefreshCw } from "lucide-react";
+import { CircleAlert, FolderOpen, Minimize2, RefreshCw, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { ContextViewStore } from "../store.ts";
 
@@ -91,12 +93,8 @@ export function ContextInspectorModal({
         if (!nextOpen) onClose();
       }}
     >
-      <DialogContent
-        showCloseButton
-        closeLabel={t("context.inspector.close")}
-        className="flex max-h-[85dvh] w-[min(780px,calc(100vw-2rem))] max-w-none flex-col gap-0 overflow-hidden p-0 sm:max-w-none"
-      >
-        <DialogHeader className="flex-row items-center justify-between gap-2 px-4 py-3 pr-12">
+      <DialogContent className="flex max-h-[85dvh] w-[min(780px,calc(100vw-2rem))] max-w-none flex-col gap-0 overflow-hidden p-0 sm:max-w-none">
+        <DialogHeader className="h-12 shrink-0 flex-row items-center justify-between gap-2 px-4">
           <div className="flex min-w-0 items-center gap-2">
             <DialogTitle>{t("context.inspector.title")}</DialogTitle>
             {usage?.promptOutdated && (
@@ -105,27 +103,42 @@ export function ContextInspectorModal({
               </Badge>
             )}
           </div>
-          {sessionId !== null && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              disabled={!connected || loading}
-              onClick={() => {
-                setActionError(null);
-                void onRefresh(sessionId).catch(() => setActionError(t("context.inspector.loadFailed")));
-              }}
+          <div className="flex shrink-0 items-center gap-1">
+            {sessionId !== null && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="text-muted-foreground hover:text-foreground"
+                disabled={!connected || loading}
+                onClick={() => {
+                  setActionError(null);
+                  void onRefresh(sessionId).catch(() => setActionError(t("context.inspector.loadFailed")));
+                }}
+              >
+                <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
+                {t("context.inspector.refresh")}
+              </Button>
+            )}
+            <DialogClose
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  className="text-muted-foreground hover:text-foreground"
+                  aria-label={t("context.inspector.close")}
+                />
+              }
             >
-              <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
-              {t("context.inspector.refresh")}
-            </Button>
-          )}
+              <X />
+            </DialogClose>
+          </div>
           <DialogDescription className="sr-only">{t("context.inspector.title")}</DialogDescription>
         </DialogHeader>
 
         <Separator />
 
-        <div className="flex-1 space-y-5 overflow-y-auto p-4 text-xs">
+        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4 text-xs">
           {actionError !== null && (
             <Alert variant="destructive">
               <CircleAlert aria-hidden="true" />
@@ -134,11 +147,26 @@ export function ContextInspectorModal({
           )}
 
           {loading && inspection === null ? (
-            <div className="flex items-center justify-center py-12">
-              <Spinner />
+            <div className="space-y-4 py-2" aria-busy="true">
+              <div className="space-y-2 rounded-xl border border-border p-4">
+                <Skeleton className="h-4 w-2/3" />
+                <Skeleton className="h-2 w-full" />
+              </div>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                {BUCKET_KEYS.map((key) => (
+                  <div key={key} className="space-y-2 rounded-xl border border-border p-3">
+                    <Skeleton className="h-3.5 w-16" />
+                    <Skeleton className="h-4 w-24" />
+                  </div>
+                ))}
+              </div>
             </div>
           ) : inspection === null || sessionId === null ? (
-            <p className="py-8 text-center text-muted-foreground">{t("context.inspector.loadFailed")}</p>
+            <Empty>
+              <EmptyHeader>
+                <EmptyDescription>{t("context.inspector.loadFailed")}</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
           ) : (
             <>
               <Card size="sm">
@@ -279,16 +307,16 @@ export function ContextInspectorModal({
                 <h3 className="text-sm font-medium text-foreground">
                   {t("context.inspector.messagesPreview", { count: inspection.messagesPreview.length })}
                 </h3>
-                <div className="flex max-h-60 flex-col gap-2 overflow-y-auto">
+                <div className="max-h-72 space-y-2 overflow-y-auto p-0.5 pr-1.5">
                   {inspection.messagesPreview.map((m, idx) => (
                     <Card
                       // biome-ignore lint/suspicious/noArrayIndexKey: ordered preview slice from inspector snapshot
                       key={`${idx}-${m.role}`}
                       size="sm"
-                      className="py-2"
+                      className="shrink-0 py-2.5"
                     >
-                      <CardContent className="flex flex-col gap-1 px-3">
-                        <div className="flex items-center justify-between text-xs text-muted-foreground">
+                      <CardContent className="flex flex-col gap-1.5 px-3">
+                        <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
                           <Badge variant="outline" className="font-mono uppercase">
                             {m.role}
                           </Badge>
@@ -296,9 +324,11 @@ export function ContextInspectorModal({
                             {t("context.inspector.approxTokens", { count: m.estimatedTokens.toLocaleString() })}
                           </span>
                         </div>
-                        <pre className="line-clamp-4 whitespace-pre-wrap break-words font-sans text-xs text-foreground">
-                          {m.preview}
-                        </pre>
+                        {m.preview !== "" && (
+                          <p className="line-clamp-4 whitespace-pre-wrap break-words text-xs leading-relaxed text-foreground">
+                            {m.preview}
+                          </p>
+                        )}
                       </CardContent>
                     </Card>
                   ))}

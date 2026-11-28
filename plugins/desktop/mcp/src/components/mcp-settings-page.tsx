@@ -4,15 +4,18 @@ import type { ProjectId } from "@sokami/contracts";
 import type { Translate } from "@sokami/desktop-i18n";
 import type { McpServerConfig, McpServerState, McpToolLoadingMode, McpTransportKind } from "@sokami/host-mcp/protocol";
 import type { Source } from "@sokami/store";
-import { Alert, AlertDescription } from "@sokami/ui-desktop/components/alert";
+import { Alert, AlertAction, AlertDescription } from "@sokami/ui-desktop/components/alert";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@sokami/ui-desktop/components/collapsible";
+import { Empty, EmptyDescription, EmptyHeader } from "@sokami/ui-desktop/components/empty";
 import { Input } from "@sokami/ui-desktop/components/input";
 import { Label } from "@sokami/ui-desktop/components/label";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { Switch } from "@sokami/ui-desktop/components/switch";
 import { Textarea } from "@sokami/ui-desktop/components/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@sokami/ui-desktop/components/toggle-group";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { SettingGroup, SettingRow } from "@sokami/ui-desktop/composed/setting-row";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import {
@@ -249,7 +252,7 @@ export function McpSettingsPage({
           description={
             <>
               <span>{t("mcp.settings.deferThresholdDesc")}</span>
-              <span className="mt-0.5 block font-mono text-[11px] tabular-nums">
+              <span className="mt-0.5 block font-mono text-xs tabular-nums">
                 {t("mcp.settings.deferStatus", {
                   total: state.totalEnabledTools,
                   threshold: state.deferThreshold,
@@ -297,7 +300,7 @@ export function McpSettingsPage({
       {adding ? (
         <SettingGroup title={t("mcp.settings.addServer")}>
           <div className="flex flex-col gap-3.5 p-4">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="flex flex-col gap-3">
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="mcp-form-name" className="text-xs text-muted-foreground">
                   {t("mcp.settings.formName")}
@@ -314,7 +317,6 @@ export function McpSettingsPage({
                 <ToggleGroup
                   variant="outline"
                   spacing={0}
-                  className="w-full"
                   aria-label={t("mcp.settings.formTransport")}
                   value={[transport]}
                   onValueChange={(value) => {
@@ -322,10 +324,10 @@ export function McpSettingsPage({
                     if (next === "stdio" || next === "http") setTransport(next);
                   }}
                 >
-                  <ToggleGroupItem value="stdio" className="flex-1 text-xs">
+                  <ToggleGroupItem value="stdio" className="px-3! text-xs">
                     {t("mcp.settings.transportStdio")}
                   </ToggleGroupItem>
-                  <ToggleGroupItem value="http" className="flex-1 text-xs">
+                  <ToggleGroupItem value="http" className="px-3! text-xs">
                     {t("mcp.settings.transportHttp")}
                   </ToggleGroupItem>
                 </ToggleGroup>
@@ -412,8 +414,10 @@ export function McpSettingsPage({
                   />
                 </div>
                 <div className="flex items-center justify-between pt-0.5">
-                  <span className="text-xs font-medium">{t("mcp.settings.formOAuth")}</span>
-                  <Switch checked={oauthEnabled} onCheckedChange={setOAuthEnabled} />
+                  <Label htmlFor="mcp-form-oauth" className="text-xs font-medium">
+                    {t("mcp.settings.formOAuth")}
+                  </Label>
+                  <Switch id="mcp-form-oauth" checked={oauthEnabled} onCheckedChange={setOAuthEnabled} />
                 </div>
               </>
             )}
@@ -439,9 +443,11 @@ export function McpSettingsPage({
 
       {/* Server List */}
       {state.servers.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-border px-4 py-8 text-center text-sm text-muted-foreground">
-          {t("mcp.settings.empty")}
-        </div>
+        <Empty className="border border-dashed">
+          <EmptyHeader>
+            <EmptyDescription>{t("mcp.settings.empty")}</EmptyDescription>
+          </EmptyHeader>
+        </Empty>
       ) : (
         <div className="flex flex-col gap-3">
           {state.servers.map((server) => {
@@ -459,21 +465,22 @@ export function McpSettingsPage({
                     <div className="flex flex-wrap items-center gap-2">
                       <span className={`size-2 shrink-0 rounded-full ${meta.dotClass}`} />
                       <span className="font-mono text-sm font-medium">{server.name}</span>
-                      <Badge variant="outline" className="text-[10px]">
+                      <Badge variant="outline">
                         {server.source === "project" ? t("mcp.settings.sourceProject") : t("mcp.settings.sourceGlobal")}
                       </Badge>
-                      <Badge variant="secondary" className="text-[10px]">
-                        {meta.label}
-                      </Badge>
+                      <Badge variant="secondary">{meta.label}</Badge>
                       {server.effectiveDeferred && server.status === "connected" ? (
-                        <Badge variant="outline" className="text-[10px] text-muted-foreground">
+                        <Badge variant="outline" className="text-muted-foreground">
                           {t("mcp.settings.deferredBadge")}
                         </Badge>
                       ) : null}
                     </div>
-                    <p className="mt-1 truncate font-mono text-xs text-muted-foreground" title={targetSummary}>
-                      {targetSummary}
-                    </p>
+                    <Tooltip>
+                      <TooltipTrigger render={<p className="mt-1 truncate font-mono text-xs text-muted-foreground" />}>
+                        {targetSummary}
+                      </TooltipTrigger>
+                      <TooltipContent className="max-w-md font-mono break-all">{targetSummary}</TooltipContent>
+                    </Tooltip>
                     {server.status === "connected" ? (
                       <p className="mt-0.5 text-xs text-muted-foreground">
                         {t("mcp.settings.statsSummary", {
@@ -499,13 +506,13 @@ export function McpSettingsPage({
                         }
                       }}
                     >
-                      <ToggleGroupItem value="auto" className="h-6 px-2 text-[11px] font-normal">
+                      <ToggleGroupItem value="auto" className="h-6 px-2 text-xs font-normal">
                         {t("mcp.settings.loadingAuto")}
                       </ToggleGroupItem>
-                      <ToggleGroupItem value="eager" className="h-6 px-2 text-[11px] font-normal">
+                      <ToggleGroupItem value="eager" className="h-6 px-2 text-xs font-normal">
                         {t("mcp.settings.loadingEager")}
                       </ToggleGroupItem>
-                      <ToggleGroupItem value="deferred" className="h-6 px-2 text-[11px] font-normal">
+                      <ToggleGroupItem value="deferred" className="h-6 px-2 text-xs font-normal">
                         {t("mcp.settings.loadingDeferred")}
                       </ToggleGroupItem>
                     </ToggleGroup>
@@ -537,31 +544,44 @@ export function McpSettingsPage({
                     ) : null}
 
                     {server.trusted ? (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-xs"
-                        title={t("mcp.settings.reconnect")}
-                        aria-label={t("mcp.settings.reconnect")}
-                        disabled={!connected}
-                        onClick={() => void runAction(() => onReconnect(server.key))}
-                      >
-                        <RefreshCw className="size-3.5 text-muted-foreground" />
-                      </Button>
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-xs"
+                              aria-label={t("mcp.settings.reconnect")}
+                              disabled={!connected}
+                              onClick={() => void runAction(() => onReconnect(server.key))}
+                            />
+                          }
+                        >
+                          <RefreshCw className="size-3.5 text-muted-foreground" />
+                        </TooltipTrigger>
+                        <TooltipContent>{t("mcp.settings.reconnect")}</TooltipContent>
+                      </Tooltip>
                     ) : null}
 
                     {server.source === "global" ? (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-xs"
-                        title={t("mcp.settings.remove")}
-                        aria-label={t("mcp.settings.remove")}
-                        disabled={!connected}
-                        onClick={() => void runAction(() => onRemoveServer(server.name))}
-                      >
-                        <Trash2 className="size-3.5 text-muted-foreground hover:text-destructive" />
-                      </Button>
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-xs"
+                              className="text-muted-foreground hover:text-destructive"
+                              aria-label={t("mcp.settings.remove")}
+                              disabled={!connected}
+                              onClick={() => void runAction(() => onRemoveServer(server.name))}
+                            />
+                          }
+                        >
+                          <Trash2 className="size-3.5" />
+                        </TooltipTrigger>
+                        <TooltipContent>{t("mcp.settings.remove")}</TooltipContent>
+                      </Tooltip>
                     ) : server.trusted && server.projectId !== null ? (
                       <Button
                         type="button"
@@ -578,6 +598,7 @@ export function McpSettingsPage({
                     ) : null}
 
                     <Switch
+                      aria-label={server.name}
                       checked={server.config.enabled !== false}
                       disabled={!connected || !server.trusted}
                       onCheckedChange={(checked) => void runAction(() => onSetServerEnabled(server.key, checked))}
@@ -587,30 +608,30 @@ export function McpSettingsPage({
 
                 {/* Project `.mcp.json` Trust Gate Banner */}
                 {!server.trusted && server.projectId !== null ? (
-                  <div className="border-t border-border bg-warning/10 px-4 py-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex min-w-0 flex-1 items-start gap-2 text-xs">
-                        <ShieldAlert className="mt-0.5 size-4 shrink-0 text-warning" />
-                        <div className="min-w-0">
-                          <p>{t("mcp.settings.trustWarning", { digest: server.trustDigest.slice(0, 12) })}</p>
-                          <p className="mt-0.5 truncate font-mono text-[11px] opacity-80">{targetSummary}</p>
-                        </div>
-                      </div>
-                      <Button
-                        type="button"
-                        size="xs"
-                        disabled={!connected}
-                        onClick={() => {
-                          const pid = server.projectId;
-                          if (pid !== null) {
-                            void runAction(() => onTrustProject(pid, server.name, server.trustDigest));
-                          }
-                        }}
-                      >
-                        <ShieldCheck className="size-3.5" />
-                        {t("mcp.settings.trustApprove")}
-                      </Button>
-                    </div>
+                  <div className="border-t border-border p-3">
+                    <Alert variant="warning" className="has-data-[slot=alert-action]:pr-30">
+                      <ShieldAlert aria-hidden="true" />
+                      <AlertDescription className="min-w-0 text-xs">
+                        <p>{t("mcp.settings.trustWarning", { digest: server.trustDigest.slice(0, 12) })}</p>
+                        <p className="mt-0.5 truncate font-mono opacity-80">{targetSummary}</p>
+                      </AlertDescription>
+                      <AlertAction>
+                        <Button
+                          type="button"
+                          size="xs"
+                          disabled={!connected}
+                          onClick={() => {
+                            const pid = server.projectId;
+                            if (pid !== null) {
+                              void runAction(() => onTrustProject(pid, server.name, server.trustDigest));
+                            }
+                          }}
+                        >
+                          <ShieldCheck className="size-3.5" />
+                          {t("mcp.settings.trustApprove")}
+                        </Button>
+                      </AlertAction>
+                    </Alert>
                   </div>
                 ) : null}
 
@@ -625,11 +646,18 @@ export function McpSettingsPage({
 
                 {/* Expandable Per-Tool Switches */}
                 {server.tools.length > 0 ? (
-                  <div className="border-t border-border">
-                    <button
-                      type="button"
-                      onClick={() => toggleExpanded(server.key)}
-                      className="flex w-full items-center gap-1.5 px-4 py-2 text-left text-xs text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground"
+                  <Collapsible
+                    open={expanded}
+                    onOpenChange={() => toggleExpanded(server.key)}
+                    className="border-t border-border"
+                  >
+                    <CollapsibleTrigger
+                      render={
+                        <button
+                          type="button"
+                          className="flex w-full items-center gap-1.5 px-4 py-2 text-left text-xs text-muted-foreground transition-colors outline-none hover:bg-muted/40 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+                        />
+                      }
                     >
                       {expanded ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
                       <span>
@@ -637,41 +665,43 @@ export function McpSettingsPage({
                           ? t("mcp.settings.hideTools")
                           : t("mcp.settings.expandTools", { count: server.tools.length })}
                       </span>
-                    </button>
-                    {expanded ? (
-                      <div className="divide-y divide-border border-t border-border bg-muted/20">
-                        {server.tools.map((tool) => (
-                          <div key={tool.exposedName} className="flex items-center justify-between gap-3 px-4 py-2.5">
-                            <div className="min-w-0 flex-1">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="font-mono text-xs font-medium">{tool.originalName}</span>
-                                {tool.annotations?.readOnlyHint === true ? (
-                                  <Badge variant="outline" className="text-[10px]">
-                                    {t("mcp.settings.annotationReadOnly")}
-                                  </Badge>
-                                ) : null}
-                                {tool.annotations?.destructiveHint === true ? (
-                                  <Badge variant="destructive" className="text-[10px]">
-                                    {t("mcp.settings.annotationDestructive")}
-                                  </Badge>
-                                ) : null}
-                              </div>
-                              <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground" title={tool.description}>
-                                {tool.description}
-                              </p>
+                    </CollapsibleTrigger>
+                    <CollapsibleContent className="divide-y divide-border border-t border-border bg-muted/20">
+                      {server.tools.map((tool) => (
+                        <div key={tool.exposedName} className="flex items-center justify-between gap-3 px-4 py-2.5">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-mono text-xs font-medium">{tool.originalName}</span>
+                              {tool.annotations?.readOnlyHint === true ? (
+                                <Badge variant="outline">{t("mcp.settings.annotationReadOnly")}</Badge>
+                              ) : null}
+                              {tool.annotations?.destructiveHint === true ? (
+                                <Badge variant="destructive">{t("mcp.settings.annotationDestructive")}</Badge>
+                              ) : null}
                             </div>
-                            <Switch
-                              checked={tool.enabled}
-                              disabled={!connected}
-                              onCheckedChange={(checked) =>
-                                void runAction(() => onSetToolEnabled(server.key, tool.originalName, checked))
-                              }
-                            />
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={<p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground" />}
+                              >
+                                {tool.description}
+                              </TooltipTrigger>
+                              {tool.description !== "" ? (
+                                <TooltipContent className="max-w-sm">{tool.description}</TooltipContent>
+                              ) : null}
+                            </Tooltip>
                           </div>
-                        ))}
-                      </div>
-                    ) : null}
-                  </div>
+                          <Switch
+                            aria-label={tool.originalName}
+                            checked={tool.enabled}
+                            disabled={!connected}
+                            onCheckedChange={(checked) =>
+                              void runAction(() => onSetToolEnabled(server.key, tool.originalName, checked))
+                            }
+                          />
+                        </div>
+                      ))}
+                    </CollapsibleContent>
+                  </Collapsible>
                 ) : null}
               </SettingGroup>
             );

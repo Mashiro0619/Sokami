@@ -5,18 +5,18 @@ import type { ConnectionState } from "@sokami/desktop-connection";
 // Type only: brings in `conversation.turn.footer` and `settings.workbench.section`.
 import type {} from "@sokami/desktop-conversation";
 import type {} from "@sokami/desktop-panel";
-import type { CurrentState } from "@sokami/desktop-sessions";
+import type { PanesState } from "@sokami/desktop-sessions";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
 import type { ChangeActionResult, FileDiff } from "@sokami/host-changes/protocol";
 import type { Source } from "@sokami/store";
 import type { DiffSide } from "@sokami/ui-desktop/composed/diff-view";
-import type { DiffModeSetting } from "./settings.ts";
+import type { DiffModeSetting, FileListSideSetting } from "./settings.ts";
 import type { ChangesStore } from "./store.ts";
 
 export interface TurnChangesCardInjected {
   sources: {
     connection: Source<ConnectionState>;
-    current: Source<CurrentState>;
+    panes: Source<PanesState>;
   };
   onOpenReview(sessionId: SessionId, turnId: TurnId, filePath?: string): void;
   onUndo(sessionId: SessionId, turnId: TurnId, paths?: string[], force?: boolean): Promise<ChangeActionResult | null>;
@@ -55,6 +55,8 @@ export interface ReviewTabActions {
   redo(sessionId: SessionId, turnId: TurnId, paths?: string[], force?: boolean): Promise<ChangeActionResult | null>;
   openInIde(filePath: string, line?: number): void;
   setDiffMode(mode: DiffModeSetting): void;
+  setFileListWidth(width: number): void;
+  setFileListSide(side: FileListSideSetting): void;
   addComment(input: {
     sessionId: SessionId;
     turnId: TurnId;

@@ -44,14 +44,22 @@ export function thinkingLabel(
   return block.durationMs < ONE_SECOND_MS ? { kind: "underSecond" } : { kind: "took", durationMs: block.durationMs };
 }
 
-/** The text blocks of the assistant messages, joined by a blank line; `null` without any text. */
-export function replyText(items: readonly (Item | undefined)[]): string | null {
+function assistantMessageText(item: Item | undefined): string | null {
+  if (item?.type !== "assistantMessage") return null;
   const texts: string[] = [];
-  for (const item of items) {
-    if (item?.type !== "assistantMessage") continue;
-    for (const block of item.blocks) if (block.type === "text" && block.text.trim() !== "") texts.push(block.text);
+  for (const block of item.blocks) {
+    if (block.type === "text" && block.text.trim() !== "") texts.push(block.text);
   }
   return texts.length === 0 ? null : texts.join("\n\n");
+}
+
+/** The text blocks of the turn's final assistant message with text, joined by a blank line; `null` without any text. */
+export function replyText(items: readonly (Item | undefined)[]): string | null {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const text = assistantMessageText(items[index]);
+    if (text !== null) return text;
+  }
+  return null;
 }
 
 /** The text of the last assistant message that has any and is not part of a superseded turn. */
@@ -225,6 +233,22 @@ export function turnEntries(turns: readonly TurnView[]): TurnEntry[] {
     replaced = [];
   });
   return entries;
+}
+
+/** Resolves the rendered `MessageScrollerItem` turn entry owning `targetTurnId` (including folded superseded turns). */
+export function findRevealTargetTurn(
+  entries: readonly TurnEntry[],
+  targetTurnId: TurnId,
+): { readonly entryTurnId: TurnId; readonly expandSuperseded: boolean } | null {
+  for (const entry of entries) {
+    if (entry.turn.id === targetTurnId) {
+      return { entryTurnId: entry.turn.id, expandSuperseded: false };
+    }
+    if (entry.replaced.some((replaced) => replaced.id === targetTurnId)) {
+      return { entryTurnId: entry.turn.id, expandSuperseded: true };
+    }
+  }
+  return null;
 }
 
 /**

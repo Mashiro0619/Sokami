@@ -22,6 +22,7 @@ import type { Translate } from "@sokami/desktop-i18n";
 import type { PanelTabComponentProps } from "@sokami/desktop-panel";
 import type { WorkspaceReadFileResult, WorkspaceWriteFileResult } from "@sokami/host-workspace/protocol";
 import type { Source } from "@sokami/store";
+import { Alert, AlertDescription } from "@sokami/ui-desktop/components/alert";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -43,6 +44,7 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "@sokami/ui-desktop/components/empty";
+import { Skeleton } from "@sokami/ui-desktop/components/skeleton";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { AlertTriangle, ExternalLink, FileCode2, MessageSquareQuote, RefreshCw, Save } from "lucide-react";
@@ -456,21 +458,20 @@ export function CodeEditorTab({ tab, updateTab, deps }: PanelTabComponentProps &
     <div data-slot="code-editor-tab" data-rel-path={relPath} className="flex size-full min-h-0 flex-col bg-background">
       {/* Header bar */}
       <div className="flex flex-wrap items-center gap-1.5 border-b border-border px-2.5 py-1.5 text-xs">
-        <span className="min-w-0 flex-1 truncate font-mono text-[12px] font-medium" title={relPath}>
-          {relPath}
-        </span>
+        <Tooltip>
+          <TooltipTrigger render={<span className="min-w-0 flex-1 truncate font-mono text-xs font-medium" />}>
+            {relPath}
+          </TooltipTrigger>
+          <TooltipContent className="font-mono">{relPath}</TooltipContent>
+        </Tooltip>
 
         {loaded.status === "text" ? (
           <>
-            <Badge variant="outline" className="h-5 px-1.5 font-mono text-[10px] font-normal text-muted-foreground">
+            <Badge variant="outline" className="font-mono text-muted-foreground">
               {loaded.lineEnding === "crlf" ? "CRLF" : "LF"}
               {loaded.bom ? " · BOM" : ""}
             </Badge>
-            {dirty ? (
-              <Badge variant="secondary" className="h-5 px-1.5 text-[10.5px] font-normal">
-                {t("files.editor.unsaved")}
-              </Badge>
-            ) : null}
+            {dirty ? <Badge variant="secondary">{t("files.editor.unsaved")}</Badge> : null}
           </>
         ) : null}
 
@@ -479,15 +480,7 @@ export function CodeEditorTab({ tab, updateTab, deps }: PanelTabComponentProps &
             <>
               <Tooltip>
                 <TooltipTrigger
-                  render={
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      className="h-6 gap-1 px-2 text-[11.5px]"
-                      onClick={handleQuoteSelection}
-                    />
-                  }
+                  render={<Button type="button" variant="ghost" size="xs" onClick={handleQuoteSelection} />}
                 >
                   <MessageSquareQuote className="size-3.5" />
                   <span>{t("files.editor.quoteSelection")}</span>
@@ -499,7 +492,6 @@ export function CodeEditorTab({ tab, updateTab, deps }: PanelTabComponentProps &
                 type="button"
                 variant={dirty ? "default" : "outline"}
                 size="xs"
-                className="h-6 gap-1 px-2 text-[11.5px]"
                 disabled={!connected || saving || !dirty}
                 onClick={() => void handleSave(false)}
               >
@@ -533,49 +525,51 @@ export function CodeEditorTab({ tab, updateTab, deps }: PanelTabComponentProps &
 
       {/* External disk update notice while local buffer is dirty */}
       {diskChangedNotice ? (
-        <div className="flex items-center justify-between gap-2 border-b border-border bg-muted/50 px-3 py-1.5 text-xs">
-          <div className="flex items-center gap-1.5 text-muted-foreground">
-            <AlertTriangle className="size-3.5 shrink-0 text-warning" aria-hidden="true" />
-            <span>{t("files.editor.diskChangedBanner")}</span>
-          </div>
-          <div className="flex shrink-0 items-center gap-1">
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              className="h-6 px-2 text-[11px]"
-              onClick={() => setReloadNonce((n) => n + 1)}
-            >
-              <RefreshCw className="size-3" />
-              <span>{t("files.editor.reload")}</span>
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              className="h-6 px-2 text-[11px]"
-              onClick={() => setDiskChangedNotice(false)}
-            >
-              {t("files.editor.ignore")}
-            </Button>
-          </div>
-        </div>
+        <Alert variant="warning" className="rounded-none border-x-0 border-t-0 py-1.5">
+          <AlertTriangle aria-hidden="true" />
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-foreground">{t("files.editor.diskChangedBanner")}</span>
+            <div className="flex shrink-0 items-center gap-1">
+              <Button type="button" variant="outline" size="xs" onClick={() => setReloadNonce((n) => n + 1)}>
+                <RefreshCw className="size-3" />
+                <span>{t("files.editor.reload")}</span>
+              </Button>
+              <Button type="button" variant="ghost" size="xs" onClick={() => setDiskChangedNotice(false)}>
+                {t("files.editor.ignore")}
+              </Button>
+            </div>
+          </AlertDescription>
+        </Alert>
       ) : null}
 
       {/* Editor body */}
       <div className="relative min-h-0 flex-1 overflow-hidden">
         {loaded.status === "loading" ? (
-          <div className="flex size-full items-center justify-center gap-2 text-xs text-muted-foreground">
-            <Spinner className="size-4" />
-            <span>{t("files.editor.loading")}</span>
-          </div>
+          <output
+            className="flex size-full flex-col gap-2.5 p-5"
+            aria-busy="true"
+            aria-label={t("files.editor.loading")}
+          >
+            <Skeleton className="h-4 w-2/5" />
+            <Skeleton className="h-4 w-3/4" />
+            <Skeleton className="h-4 w-3/5" />
+            <Skeleton className="h-4 w-4/5" />
+            <Skeleton className="h-4 w-1/2" />
+            <Skeleton className="h-4 w-2/3" />
+          </output>
         ) : loaded.status === "error" ? (
-          <div className="flex size-full flex-col items-center justify-center gap-2 p-6 text-xs text-muted-foreground">
-            <span>{t("files.editor.loadFailed")}</span>
-            <span className="max-w-sm truncate font-mono text-[11px]">{loaded.message}</span>
-            <Button type="button" variant="outline" size="xs" onClick={() => setReloadNonce((n) => n + 1)}>
-              {t("files.tree.retry")}
-            </Button>
+          <div className="flex size-full items-center justify-center p-6">
+            <Empty>
+              <EmptyHeader>
+                <EmptyTitle>{t("files.editor.loadFailed")}</EmptyTitle>
+                <EmptyDescription className="max-w-sm truncate font-mono">{loaded.message}</EmptyDescription>
+              </EmptyHeader>
+              <EmptyContent>
+                <Button type="button" variant="outline" size="sm" onClick={() => setReloadNonce((n) => n + 1)}>
+                  {t("files.tree.retry")}
+                </Button>
+              </EmptyContent>
+            </Empty>
           </div>
         ) : loaded.status === "binary" ? (
           <div className="flex size-full items-center justify-center p-6">
@@ -622,7 +616,7 @@ export function CodeEditorTab({ tab, updateTab, deps }: PanelTabComponentProps &
 
       {/* Compact status footer */}
       {loaded.status === "text" ? (
-        <div className="flex items-center justify-between border-t border-border/70 bg-muted/20 px-3 py-1 font-mono text-[11px] text-muted-foreground">
+        <div className="flex items-center justify-between border-t border-border/70 bg-muted/20 px-3 py-1 font-mono text-xs text-muted-foreground">
           <span>{t("files.editor.lineCol", { line: cursor.line, col: cursor.col })}</span>
           <span>
             {fileDiagnostics.length > 0 ? t("files.editor.diagnosticsCount", { count: fileDiagnostics.length }) : ""}

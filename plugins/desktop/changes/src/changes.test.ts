@@ -8,10 +8,14 @@ import {
   ALL_TURNS_VALUE,
   areAllFilesCollapsed,
   buildReviewEntries,
+  clampFileListWidth,
   computeInitialEagerKeys,
+  computeResizedFileListWidth,
+  FILE_LIST_WIDTH,
   fileItemKey,
   formatBusyActionKey,
   hasPrecedingPendingDiff,
+  maxFileListWidthForContainer,
   orderEntriesForLoading,
   pickVisibleFileKey,
   toggleCollapseAll,
@@ -314,4 +318,22 @@ test("review-helpers covers empty/single-turn fallback, priority loading order, 
     hasPrecedingPendingDiff(entries, e2.key, new Set(), (k) => settled.has(k)),
     true,
   );
+});
+
+test("clampFileListWidth & maxFileListWidthForContainer bound sidebar width safely across panel widths", () => {
+  assert.equal(maxFileListWidthForContainer(0), FILE_LIST_WIDTH.max);
+  assert.equal(maxFileListWidthForContainer(900), FILE_LIST_WIDTH.max);
+  assert.equal(maxFileListWidthForContainer(672), 372);
+  assert.equal(maxFileListWidthForContainer(360), FILE_LIST_WIDTH.min);
+
+  assert.equal(clampFileListWidth(Number.NaN, 800), FILE_LIST_WIDTH.initial);
+  assert.equal(clampFileListWidth(80, 800), FILE_LIST_WIDTH.min);
+  assert.equal(clampFileListWidth(500, 900), FILE_LIST_WIDTH.max);
+  assert.equal(clampFileListWidth(420, 672), 372);
+  assert.equal(clampFileListWidth(263.6, 800), 264);
+
+  // Drag direction mirrors cleanly between left-docked and right-docked file list.
+  assert.equal(computeResizedFileListWidth(220, 40, "left", 800), 260);
+  assert.equal(computeResizedFileListWidth(220, 40, "right", 800), 180);
+  assert.equal(computeResizedFileListWidth(220, -40, "right", 800), 260);
 });

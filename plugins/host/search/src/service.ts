@@ -29,12 +29,57 @@ const sessionSearchArgs = z.strictObject({
   limit: z.number().int().min(1).max(30).optional(),
 });
 
+const SEARCH_METADATA_EVENTS = new Set<SessionEvent["type"]>([
+  "session.created",
+  "session.renamed",
+  "session.meta_updated",
+  "session.model_changed",
+  "permission.mode_changed",
+  "system.snapshot",
+  "title.requested",
+  "session.forked",
+]);
+
+function filterActiveEventsForSearch(events: readonly SessionEvent[]): SessionEvent[] {
+  let hasRewind = false;
+  for (const evt of events) {
+    if (evt.type === "session.rewound") {
+      hasRewind = true;
+      break;
+    }
+  }
+  if (!hasRewind) return [...events];
+  const active: SessionEvent[] = [];
+  for (const evt of events) {
+    if (evt.type === "session.rewound") {
+      const keep = evt.body.keepThroughSeq;
+      let writeIdx = 0;
+      for (let i = 0; i < active.length; i += 1) {
+        const prev = active[i];
+        if (prev !== undefined && (prev.seq <= keep || SEARCH_METADATA_EVENTS.has(prev.type))) {
+          active[writeIdx] = prev;
+          writeIdx += 1;
+        }
+      }
+      active.length = writeIdx;
+    } else {
+      active.push(evt);
+    }
+  }
+  return active;
+}
+
 /** Extracts zero or one searchable document from a single immutable `SessionEvent`. */
 export function extractEventDocument(
   sessionId: SessionId,
   event: SessionEvent,
-  summary: Pick<SessionSummary, "projectId" | "title">,
+  summary: Pick<SessionSummary, "projectId" | "title" | "kind" | "parentSessionId" | "archivedAt">,
+  rootParentSessionId?: SessionId | null,
+  isArchivedOverride?: boolean,
 ): IndexDocumentInput | null {
+  const isSubagent = summary.kind === "subagent";
+  const parentSessionId = isSubagent ? (rootParentSessionId ?? summary.parentSessionId ?? null) : null;
+  const isArchived = isArchivedOverride ?? summary.archivedAt !== undefined;
   switch (event.type) {
     case "session.renamed": {
       const title = event.body.title.trim();
@@ -42,6 +87,9 @@ export function extractEventDocument(
       return {
         sessionId,
         projectId: summary.projectId,
+        isSubagent,
+        parentSessionId,
+        isArchived,
         seq: 0,
         turnId: null,
         kind: "title",
@@ -56,6 +104,9 @@ export function extractEventDocument(
       return {
         sessionId,
         projectId: summary.projectId,
+        isSubagent,
+        parentSessionId,
+        isArchived,
         seq: event.seq,
         turnId: event.turnId,
         kind: "user",
@@ -74,6 +125,9 @@ export function extractEventDocument(
       return {
         sessionId,
         projectId: summary.projectId,
+        isSubagent,
+        parentSessionId,
+        isArchived,
         seq: event.seq,
         turnId: event.turnId,
         kind: "assistant",
@@ -92,6 +146,9 @@ export function extractEventDocument(
       return {
         sessionId,
         projectId: summary.projectId,
+        isSubagent,
+        parentSessionId,
+        isArchived,
         seq: event.seq,
         turnId: event.turnId,
         kind: "tool_output",
@@ -127,15 +184,67 @@ export class SearchService extends Service {
     return this.db.needsBackfill;
   }
 
+  /** Resolves root session lineage and effective archive status for a root or subagent session. */
+  private resolveSessionLineage(summary: SessionSummary): {
+    parentSessionId: SessionId | null;
+    isArchived: boolean;
+  } {
+    if (summary.kind !== "subagent" || summary.parentSessionId === undefined) {
+      return { parentSessionId: null, isArchived: summary.archivedAt !== undefined };
+    }
+    const sessions = this.deps.getSessions();
+    if (sessions === undefined) {
+      return { parentSessionId: summary.parentSessionId, isArchived: summary.archivedAt !== undefined };
+    }
+    const visited = new Set<SessionId>([summary.id]);
+    let currentId: SessionId = summary.parentSessionId;
+    let archived = summary.archivedAt !== undefined;
+    for (let depth = 0; depth < 16; depth += 1) {
+      if (visited.has(currentId)) break;
+      visited.add(currentId);
+      const parent = sessions.getSummary?.(currentId) ?? sessions.list().find((s) => s.id === currentId);
+      if (parent === undefined) break;
+      if (parent.archivedAt !== undefined) archived = true;
+      if (parent.kind !== "subagent" || parent.parentSessionId === undefined) {
+        return { parentSessionId: currentId, isArchived: archived };
+      }
+      currentId = parent.parentSessionId;
+    }
+    return { parentSessionId: currentId, isArchived: archived };
+  }
+
   /** Incrementally indexes one newly committed session event. */
   onEventAppended(sessionId: SessionId, event: SessionEvent, summary: SessionSummary): void {
     if (this.disposed) return;
     try {
-      if (event.type === "session.renamed") {
-        this.db.updateSessionTitle(sessionId, summary.projectId, event.body.title, event.createdAt);
+      const { parentSessionId, isArchived } = this.resolveSessionLineage(summary);
+      if (event.type === "session.rewound") {
+        const sessions = this.deps.getSessions();
+        if (sessions !== undefined) {
+          this.indexSession(summary, sessions.getEvents(sessionId));
+        }
         return;
       }
-      const doc = extractEventDocument(sessionId, event, summary);
+      if (event.type === "session.meta_updated") {
+        this.db.updateSessionArchived(sessionId, isArchived);
+        return;
+      }
+      if (event.type === "session.renamed") {
+        this.db.updateSessionTitle(sessionId, summary.projectId, event.body.title, event.createdAt, {
+          isSubagent: summary.kind === "subagent",
+          parentSessionId,
+          isArchived,
+        });
+        return;
+      }
+      if (event.type === "user.message" && summary.title.trim() !== "") {
+        this.db.ensureSessionTitle(sessionId, summary.projectId, summary.title, event.createdAt, {
+          isSubagent: summary.kind === "subagent",
+          parentSessionId,
+          isArchived,
+        });
+      }
+      const doc = extractEventDocument(sessionId, event, summary, parentSessionId, isArchived);
       if (doc !== null) {
         this.db.upsertDocument(doc);
       }
@@ -198,11 +307,16 @@ export class SearchService extends Service {
   /** Indexes one complete session synchronously from its decoded event stream. */
   indexSession(summary: SessionSummary, events: readonly SessionEvent[]): void {
     if (this.disposed) return;
+    const isSubagent = summary.kind === "subagent";
+    const { parentSessionId, isArchived } = this.resolveSessionLineage(summary);
     const docs: IndexDocumentInput[] = [];
     if (summary.title.trim() !== "") {
       docs.push({
         sessionId: summary.id,
         projectId: summary.projectId,
+        isSubagent,
+        parentSessionId,
+        isArchived,
         seq: 0,
         turnId: null,
         kind: "title",
@@ -211,9 +325,10 @@ export class SearchService extends Service {
         createdAt: summary.lastActivityAt,
       });
     }
-    for (const event of events) {
+    const activeEvents = filterActiveEventsForSearch(events);
+    for (const event of activeEvents) {
       if (event.type === "session.renamed") continue;
-      const doc = extractEventDocument(summary.id, event, summary);
+      const doc = extractEventDocument(summary.id, event, summary, parentSessionId, isArchived);
       if (doc !== null) docs.push(doc);
     }
     this.db.replaceSessionDocuments(summary.id, docs);
@@ -327,12 +442,16 @@ export class SearchService extends Service {
   query(options: {
     query: string;
     projectId?: ProjectId | null;
+    sessionId?: SessionId;
     includeToolOutputs?: boolean;
+    includeArchived?: boolean;
+    includeSubagents?: boolean;
+    kinds?: readonly ("title" | "user" | "assistant" | "tool_output")[];
     excludeTurnId?: TurnId | null;
     excludeSessionIdForTitle?: SessionId | null;
     limit?: number;
-  }): { hits: SearchHit[]; totalMs: number } {
-    if (this.disposed) return { hits: [], totalMs: 0 };
+  }): { hits: SearchHit[]; totalMs: number; hasMore: boolean } {
+    if (this.disposed) return { hits: [], totalMs: 0, hasMore: false };
     return this.db.query({
       ...options,
       onError: (error, isCorrupt) => {
@@ -424,8 +543,18 @@ export class SearchService extends Service {
           limit: parsed.data.limit ?? 10,
         });
         if (hits.length === 0) {
+          const hints: string[] = [];
+          if (parsed.data.includeToolOutputs !== true) {
+            hints.push("pass includeToolOutputs=true to also search tool outputs");
+          }
+          if (effectiveScope === "project") {
+            hints.push('pass scope="all" to search across all projects');
+          }
+          const suffix = hints.length > 0 ? ` (Tip: ${hints.join(", or ")}.)` : "";
           return {
-            content: [{ type: "text", text: `No matching past session records found for "${parsed.data.query}".` }],
+            content: [
+              { type: "text", text: `No matching past session records found for "${parsed.data.query}".${suffix}` },
+            ],
             isError: false,
           };
         }

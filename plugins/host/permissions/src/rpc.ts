@@ -87,10 +87,14 @@ const respondPlanSchema: z.ZodType<ParamsOf<"plan/respond">> = z.strictObject({
 export function registerPermissionsRpc(ctx: Context, service: PermissionService): void {
   ctx.rpc.method("permission/getMode", {
     params: getModeSchema,
-    handler: ({ sessionId: sid }) => ({
-      mode: service.getMode(sid),
-      defaultMode: service.getDefaultMode(),
-    }),
+    handler: ({ sessionId: sid }) => {
+      const ceiling = service.getCeiling(sid);
+      return {
+        mode: service.getMode(sid),
+        defaultMode: service.getDefaultMode(),
+        ...(ceiling === undefined ? {} : { ceiling }),
+      };
+    },
   });
 
   ctx.rpc.method("permission/setMode", {

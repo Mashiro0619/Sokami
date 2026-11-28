@@ -31,6 +31,12 @@ const COLOR_TOKENS = [
   "--success",
   "--warning",
   "--link",
+  "--agent-1",
+  "--agent-2",
+  "--agent-3",
+  "--agent-4",
+  "--agent-5",
+  "--agent-6",
 ];
 
 const DIFF_TOKENS = [

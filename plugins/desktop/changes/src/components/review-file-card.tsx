@@ -3,8 +3,18 @@
 import type { SessionId } from "@sokami/contracts";
 import type { Translate } from "@sokami/desktop-i18n";
 import type { ChangedFile, FileDiff, TurnChanges, UnstoredReason } from "@sokami/host-changes/protocol";
+import { Alert, AlertDescription } from "@sokami/ui-desktop/components/alert";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@sokami/ui-desktop/components/empty";
+import { Skeleton } from "@sokami/ui-desktop/components/skeleton";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Textarea } from "@sokami/ui-desktop/components/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
@@ -161,7 +171,7 @@ export const ReviewFileCard = memo(function ReviewFileCard({
           >
             <MessageSquareQuote className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
             <div className="min-w-0 flex-1">
-              <div className="mb-1 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+              <div className="mb-1 flex items-center gap-1.5 text-xs text-muted-foreground">
                 <span className="font-mono font-medium text-foreground">
                   {formatLineRangeLabel(item.display, item.startLine, item.endLine)}
                 </span>
@@ -195,7 +205,7 @@ export const ReviewFileCard = memo(function ReviewFileCard({
             data-slot="inline-review-composer"
             className="flex flex-col gap-2 rounded-lg border border-foreground/20 bg-card p-2.5 shadow-sm"
           >
-            <div className="flex items-center justify-between text-[11.5px] text-muted-foreground">
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
               <span className="font-medium text-foreground">
                 {t("changes.review.commentTitle", {
                   location: formatLineRangeLabel(file.display, draftComment.startLine, draftComment.endLine),
@@ -274,17 +284,23 @@ export const ReviewFileCard = memo(function ReviewFileCard({
             <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
           )}
           <FileStatusBadge status={file.status} />
-          <span
-            className={cn(
-              "min-w-0 truncate font-mono text-[12px] font-medium text-foreground",
-              file.state === "reverted" && "text-muted-foreground line-through",
-            )}
-            title={file.path}
-          >
-            {file.display}
-          </span>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <span
+                  className={cn(
+                    "min-w-0 truncate font-mono text-xs font-medium text-foreground",
+                    file.state === "reverted" && "text-muted-foreground line-through",
+                  )}
+                />
+              }
+            >
+              {file.display}
+            </TooltipTrigger>
+            <TooltipContent className="font-mono">{file.path}</TooltipContent>
+          </Tooltip>
           {file.stored && file.binary !== true ? (
-            <span className="shrink-0 font-mono text-[11px] tabular-nums">
+            <span className="shrink-0 font-mono text-xs tabular-nums">
               {file.additions !== null && file.additions > 0 ? (
                 <span className="text-success">+{file.additions}</span>
               ) : null}
@@ -296,17 +312,13 @@ export const ReviewFileCard = memo(function ReviewFileCard({
         </button>
 
         {fileComments.length > 0 ? (
-          <Badge variant="secondary" className="h-5 gap-1 px-1.5 text-[10.5px] font-normal">
+          <Badge variant="secondary" className="gap-1">
             <MessageSquareQuote className="size-3" aria-hidden="true" />
             <span>{fileComments.length}</span>
           </Badge>
         ) : null}
 
-        {file.state === "reverted" ? (
-          <Badge variant="secondary" className="h-5 px-1.5 text-[10.5px] font-normal">
-            {t("changes.card.revertedBadge")}
-          </Badge>
-        ) : null}
+        {file.state === "reverted" ? <Badge variant="secondary">{t("changes.card.revertedBadge")}</Badge> : null}
 
         <div className="flex shrink-0 items-center gap-1">
           {file.stored
@@ -319,7 +331,6 @@ export const ReviewFileCard = memo(function ReviewFileCard({
                     type="button"
                     variant="ghost"
                     size="xs"
-                    className="h-6 gap-1 px-2 text-[11.5px]"
                     disabled={actionDisabled}
                     focusableWhenDisabled={actionDisabled && disabledReason !== null}
                     onClick={() => (isApplied ? onUndoFile(turn, file.path) : onRedoFile(turn, file.path))}
@@ -373,43 +384,56 @@ export const ReviewFileCard = memo(function ReviewFileCard({
       {!collapsed ? (
         <div className="rounded-b-lg">
           {diffState.status === "idle" || diffState.status === "loading" ? (
-            <div className="flex h-16 items-center justify-center gap-2 text-xs text-muted-foreground">
+            <output className="block min-h-16 px-4 py-3" aria-busy="true" aria-label={t("changes.review.loadingDiff")}>
               {showLoadingSpinner ? (
-                <>
-                  <Spinner className="size-3.5" />
-                  <span>{t("changes.review.loadingDiff")}</span>
-                </>
+                <div className="space-y-2">
+                  <Skeleton className="h-3.5 w-3/4" />
+                  <Skeleton className="h-3.5 w-1/2" />
+                  <Skeleton className="h-3.5 w-5/6" />
+                </div>
               ) : null}
-            </div>
+            </output>
           ) : diffState.status === "error" ? (
-            <div className="flex flex-col items-center justify-center gap-2 px-4 py-6 text-xs text-muted-foreground">
-              <span>{t("changes.review.diffFailed")}</span>
-              <span className="max-w-md truncate font-mono text-[11px]">{diffState.message}</span>
-              <Button type="button" variant="outline" size="xs" onClick={() => onRetry(entry.key)}>
-                {t("changes.review.retry")}
-              </Button>
-            </div>
+            <Empty className="border-0 py-6">
+              <EmptyHeader>
+                <EmptyTitle className="text-xs">{t("changes.review.diffFailed")}</EmptyTitle>
+                <EmptyDescription className="max-w-md truncate font-mono text-xs">{diffState.message}</EmptyDescription>
+              </EmptyHeader>
+              <EmptyContent>
+                <Button type="button" variant="outline" size="xs" onClick={() => onRetry(entry.key)}>
+                  {t("changes.review.retry")}
+                </Button>
+              </EmptyContent>
+            </Empty>
           ) : diffState.diff.kind === "binary" ? (
-            <div className="flex flex-col items-center justify-center gap-1 px-4 py-6 text-center text-xs">
-              <span className="font-medium text-foreground">{t("changes.review.binaryTitle")}</span>
-              <span className="text-muted-foreground">{t("changes.review.binaryDescription")}</span>
-            </div>
+            <Empty className="border-0 py-6">
+              <EmptyHeader>
+                <EmptyTitle className="text-xs">{t("changes.review.binaryTitle")}</EmptyTitle>
+                <EmptyDescription className="text-xs">{t("changes.review.binaryDescription")}</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
           ) : diffState.diff.kind === "unavailable" ? (
-            <div className="flex items-center justify-center gap-2 px-4 py-6 text-xs text-muted-foreground">
-              <AlertTriangle className="size-3.5 shrink-0 text-warning" aria-hidden="true" />
-              <span>{unstoredText(t, diffState.diff.reason)}</span>
-            </div>
+            <Empty className="border-0 py-6">
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <AlertTriangle className="text-warning" aria-hidden="true" />
+                </EmptyMedia>
+                <EmptyDescription className="text-xs">{unstoredText(t, diffState.diff.reason)}</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
           ) : diffState.diff.hunks.length === 0 ? (
-            <div className="flex items-center justify-center px-4 py-6 text-xs text-muted-foreground">
-              {t("changes.review.noDiffLines")}
-            </div>
+            <Empty className="border-0 py-6">
+              <EmptyHeader>
+                <EmptyDescription className="text-xs">{t("changes.review.noDiffLines")}</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
           ) : (
             <div className="flex flex-col">
               {diffState.diff.coarse ? (
-                <div className="flex items-center gap-1.5 border-b border-border/70 bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
-                  <AlertTriangle className="size-3.5 shrink-0 text-warning" aria-hidden="true" />
-                  <span>{t("changes.review.coarseNotice")}</span>
-                </div>
+                <Alert variant="warning" className="rounded-none border-x-0 border-t-0 py-1.5">
+                  <AlertTriangle aria-hidden="true" />
+                  <AlertDescription className="text-xs">{t("changes.review.coarseNotice")}</AlertDescription>
+                </Alert>
               ) : null}
 
               <DiffView

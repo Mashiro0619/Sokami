@@ -179,7 +179,8 @@ declare module "@sokami/desktop-slots" {
 | 模型 | [`models`](../models/README.md) | `models` | 20 | `Box` |
 | 权限与安全 | [`permissions`](../permissions/README.md) | `permissions` | 25 | `Shield` |
 | 提示词与规则 | [`context`](../context/README.md) | `prompts` | 28 | `FileText` |
-| 关于 | [`shell`](../shell/README.md#关于页) | `about` | 30 | `Info` |
+| 归档会话 | [`sessions`](../sessions/README.md) | `archived` | 36 | `Archive` |
+| 关于 | [`shell`](../shell/README.md#关于页) | `about` | 99 | `Info` |
 
 ```ts
 // 示意：一个设置页的注册。完整的例子见 theme 的 README

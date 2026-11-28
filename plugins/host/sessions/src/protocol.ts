@@ -22,6 +22,7 @@ import type {
   ModelError,
   ModelProtocol,
   ModelStreamEvent,
+  ModelTiming,
   ModelUsage,
   ReasoningLevel,
 } from "@sokami/host-models/protocol";
@@ -40,6 +41,9 @@ export type QueueMode = "steer" | "queue";
 
 /** Lifecycle status of one tool call item. */
 export type ToolCallStatus = "running" | "completed" | "error" | "interrupted" | "denied";
+
+/** Transient pre-execution phase while a tool call is waiting on Guardian auto-review or manual approval. */
+export type ToolCallPhase = "guardian_reviewing" | "awaiting_approval";
 
 /** The work one user input led to. */
 export interface Turn {
@@ -107,6 +111,8 @@ export interface AssistantMessageItem {
   /** There with `failed`. */
   error?: ModelError;
   usage?: ModelUsage;
+  /** Monotonic timing measured for this assistant step's model request, when recorded. */
+  timing?: ModelTiming;
 }
 
 export interface ToolCallItem {
@@ -118,6 +124,8 @@ export interface ToolCallItem {
   arguments: JsonObject;
   cwd: string;
   status: ToolCallStatus;
+  /** Transient pre-execution phase while `status === "running"` (not persisted; cleared on completion). */
+  phase?: ToolCallPhase;
   startedAt: number;
   completedAt?: number;
   /** Incremental streaming preview while running (not persisted; replaced by final content on completion). */
@@ -329,6 +337,48 @@ export const SessionSettingsKey = {
 } as const;
 export type SessionSettingsKey = (typeof SessionSettingsKey)[keyof typeof SessionSettingsKey];
 
+/** Aggregated provider token usage totals for one category of session requests. */
+export interface SessionUsageTotals {
+  /** Uncached prompt input tokens. */
+  inputTokens: number;
+  /** Output tokens (thinking included). */
+  outputTokens: number;
+  /** Prompt tokens served from provider cache. */
+  cacheReadTokens: number;
+  /** Prompt tokens written into provider cache. */
+  cacheWriteTokens: number;
+  /** Subset of output tokens spent on thinking/reasoning, when reported. */
+  reasoningTokens: number;
+}
+
+/** Whole-log conversation telemetry folded on the Host and pushed after settled steps, tools, or compactions. */
+export interface SessionStats {
+  /** Distinct non-superseded turns with at least one settled assistant step. */
+  turns: number;
+  /** Total settled assistant steps across the session log. */
+  steps: number;
+  /** Summed model wall time across settled steps (ms). */
+  llmMs: number;
+  /** Summed tool execution wall time across settled tool calls (ms). */
+  toolMs: number;
+  /** Summed time-to-first-token across `ttftSteps` (ms). */
+  ttftMs: number;
+  /** Settled steps carrying a recorded `timing.ttftMs`. */
+  ttftSteps: number;
+  /** Summed decode wall time across steps carrying `timing.decodeMs` and `usage.outputTokens` (ms). */
+  decodeMs: number;
+  /** Summed provider output tokens over those decode-timed steps. */
+  decodeTokens: number;
+  /** Fallback wall time (ms) over legacy pre-timing steps that reported `usage.outputTokens`. */
+  legacyOutputMs: number;
+  /** Fallback output tokens over those legacy pre-timing steps. */
+  legacyOutputTokens: number;
+  /** Main conversation model usage (pure KV cache hit basis, excluding compaction/auto-title/Guardian review). */
+  usage: SessionUsageTotals;
+  /** Auxiliary request usage (compaction + auto-title + Guardian auto-review), tracked separately so main cache hit stays honest. */
+  auxiliaryUsage: SessionUsageTotals;
+}
+
 /** The content of a session as `session/subscribe` returns it. */
 export interface SessionContent {
   /** The `seq` of the session's last event: what the content corresponds to. */
@@ -339,6 +389,8 @@ export interface SessionContent {
   compactions?: CompactionEntry[];
   /** Coalesced model / reasoning / protocol and permission-mode switch markers in chronological order. */
   markers?: SessionMarker[];
+  /** Whole-log telemetry and token usage totals, present once any step, tool, or auxiliary usage exists. */
+  stats?: SessionStats;
   /**
    * There for a forked session: the session and the turn it was forked at, and how many of its turns, counted
    * from the first, were copied from there. The source may be gone by now.
@@ -349,13 +401,14 @@ export interface SessionContent {
 /** A place a draft belongs to: a session, or the "new session" place of a project or of no project. */
 export type DraftTarget = { kind: "session"; sessionId: SessionId } | { kind: "new"; projectId: ProjectId | null };
 
-/** What `item/delta` carries: stream events of the model layer or live tool output while executing. */
+/** What `item/delta` carries: stream events of the model layer or live tool output/phase while executing. */
 export type ItemDelta =
   | Extract<
       ModelStreamEvent,
       { type: "text.delta" | "thinking.delta" | "toolcall.start" | "toolcall.delta" | "block.end" | "retrying" }
     >
-  | { type: "tool.delta"; stream?: "stdout" | "stderr" | "info"; text: string };
+  | { type: "tool.delta"; stream?: "stdout" | "stderr" | "info"; text: string }
+  | { type: "tool.phase"; phase: ToolCallPhase | null };
 
 declare module "@sokami/contracts" {
   interface SettingValues {
@@ -422,6 +475,10 @@ declare module "@sokami/contracts" {
     };
     "turn/interrupt": { params: { sessionId: SessionId; turnId: TurnId }; result: Record<string, never> };
     "turn/retry": { params: { sessionId: SessionId; turnId: TurnId }; result: { turnId: TurnId } };
+    "turn/edit": {
+      params: { sessionId: SessionId; turnId: TurnId; input: { text: string; attachments?: UserAttachment[] } };
+      result: { turnId: TurnId };
+    };
     "turn/enqueue": {
       params: { sessionId: SessionId; text: string; attachments?: UserAttachment[]; mode: QueueMode };
       result: { message: QueuedMessage };
@@ -457,6 +514,18 @@ declare module "@sokami/contracts" {
     "session/compactionUpdated": { sessionId: SessionId; compaction: CompactionEntry };
     /** Switch timeline markers changed for a subscribed session (after model/reasoning/protocol or permission switch). */
     "session/markersUpdated": { sessionId: SessionId; seq: number; markers: SessionMarker[] };
+    /** Whole-log session telemetry update pushed after settled steps, tools, or compactions. */
+    "session/statsUpdated": { sessionId: SessionId; stats: SessionStats };
+    /** In-place message edit rewound the session tail starting at `fromTurnId`, removing `removedTurnIds`. */
+    "session/rewound": {
+      sessionId: SessionId;
+      seq: number;
+      fromTurnId: TurnId;
+      removedTurnIds: TurnId[];
+      compactions?: CompactionEntry[];
+      markers?: SessionMarker[];
+      inheritedTurns?: number;
+    };
     /** The five below go to the connections subscribed to the session. `seq` is that of the event they stand for. */
     "turn/started": { sessionId: SessionId; seq: number; turn: Turn };
     "item/started": { sessionId: SessionId; seq: number; turnId: TurnId; item: Item };
@@ -483,6 +552,7 @@ export const TurnErrorCode = {
   notLast: "turn.not_last",
   notForkable: "turn.not_forkable",
   notRetryable: "turn.not_retryable",
+  notEditable: "turn.not_editable",
   alreadyRunning: "turn.already_running",
   modelUnavailable: "turn.model_unavailable",
   protocolUnsupported: "turn.protocol_unsupported",

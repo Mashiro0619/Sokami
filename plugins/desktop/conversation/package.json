@@ -25,6 +25,7 @@
     "@sokami/desktop-i18n": "workspace:*",
     "@sokami/desktop-models": "workspace:*",
     "@sokami/desktop-native": "workspace:*",
+    "@sokami/desktop-panel": "workspace:*",
     "@sokami/desktop-projects": "workspace:*",
     "@sokami/desktop-sessions": "workspace:*",
     "@sokami/desktop-settings": "workspace:*",
@@ -34,6 +35,7 @@
     "@sokami/host-projects": "workspace:*",
     "@sokami/host-resources": "workspace:*",
     "@sokami/host-sessions": "workspace:*",
+    "@sokami/host-subagents": "workspace:*",
     "@types/react": "19.3.0"
   }
 }

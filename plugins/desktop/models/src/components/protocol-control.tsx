@@ -118,11 +118,11 @@ export function ProtocolControl({ target, t, useConnection, useSelection, onSele
             render={
               <Button
                 variant="ghost"
-                size="xs"
+                size="sm"
                 className={
                   unsupported
-                    ? `h-7 rounded-lg px-2 text-xs font-normal ${WARNING}`
-                    : "h-7 rounded-lg px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
+                    ? `px-2 text-xs font-normal ${WARNING}`
+                    : "px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
                 }
                 aria-label={t("models.protocolControl.label", { protocol: fullName })}
                 disabled={!connected}

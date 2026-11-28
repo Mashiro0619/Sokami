@@ -91,12 +91,25 @@ export interface OpenInIdeRequest {
   readonly customCommand?: string;
 }
 
+/** One file-type filter entry accepted by native open/save dialogs. Must stay assignable to `DialogFileFilter` of `desktop-native`. */
+export interface DialogFileFilter {
+  readonly name: string;
+  readonly extensions: readonly string[];
+}
+
+/** Request to pick local files via a native open dialog. Must stay assignable to `PickFilesOptions` of `desktop-native`. */
+export interface PickFilesOptions {
+  readonly title: string;
+  readonly multiple?: boolean;
+  readonly filters?: readonly DialogFileFilter[];
+}
+
 /** Request to save a UTF-8 text file via a native save dialog. Must stay assignable to `SaveTextFileOptions` of `desktop-native`. */
 export interface SaveTextFileOptions {
   readonly title: string;
   readonly defaultPath?: string;
   readonly content: string;
-  readonly filters?: readonly { readonly name: string; readonly extensions: readonly string[] }[];
+  readonly filters?: readonly DialogFileFilter[];
 }
 
 /** Payload for a native OS notification toast. Must stay assignable to `NativeNotificationPayload` of `desktop-native`. */
@@ -135,7 +148,7 @@ export interface IpcInvoke {
   "sokami:ide:detect": { args: [options?: { readonly refresh?: boolean }]; result: readonly ExternalIde[] };
   "sokami:ide:open": { args: [request: OpenInIdeRequest]; result: undefined };
   "sokami:dialog:pick-folder": { args: [options: { title: string }]; result: string | null };
-  "sokami:dialog:pick-files": { args: [options: { title: string; multiple?: boolean }]; result: string[] };
+  "sokami:dialog:pick-files": { args: [options: PickFilesOptions]; result: string[] };
   "sokami:dialog:save-text-file": { args: [options: SaveTextFileOptions]; result: string | null };
   "sokami:notification:show": { args: [payload: NativeNotificationPayload]; result: boolean };
   "sokami:shell:open-external": { args: [url: string]; result: undefined };

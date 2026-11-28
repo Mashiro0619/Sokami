@@ -6,6 +6,41 @@ import type { ChangedFile, TurnChanges } from "@sokami/host-changes/protocol";
 export const ALL_TURNS_VALUE = "__all__" as const;
 export type ReviewTurnSelection = TurnId | typeof ALL_TURNS_VALUE;
 
+export const FILE_LIST_WIDTH = {
+  initial: 220,
+  min: 140,
+  max: 440,
+  step: 16,
+  minStreamWidth: 300,
+} as const;
+
+/** Maximum file-list sidebar width that still reserves room for the diff stream. */
+export function maxFileListWidthForContainer(containerWidth: number): number {
+  if (!Number.isFinite(containerWidth) || containerWidth <= 0) return FILE_LIST_WIDTH.max;
+  return Math.min(
+    FILE_LIST_WIDTH.max,
+    Math.max(FILE_LIST_WIDTH.min, Math.floor(containerWidth - FILE_LIST_WIDTH.minStreamWidth)),
+  );
+}
+
+/** Clamps a candidate file-list width into the valid integer pixel range for the current container width. */
+export function clampFileListWidth(width: number, containerWidth = 0): number {
+  if (!Number.isFinite(width)) return FILE_LIST_WIDTH.initial;
+  const upper = maxFileListWidthForContainer(containerWidth);
+  return Math.min(upper, Math.max(FILE_LIST_WIDTH.min, Math.round(width)));
+}
+
+/** Computes the next clamped file-list width from a horizontal pointer delta (`+deltaX` widens on left, narrows on right). */
+export function computeResizedFileListWidth(
+  from: number,
+  deltaX: number,
+  side: "left" | "right",
+  containerWidth = 0,
+): number {
+  const signedDelta = side === "right" ? -deltaX : deltaX;
+  return clampFileListWidth(from + signedDelta, containerWidth);
+}
+
 export interface ReviewFileEntry {
   readonly key: string;
   readonly turn: TurnChanges;

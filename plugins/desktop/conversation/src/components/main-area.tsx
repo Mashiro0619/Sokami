@@ -3,7 +3,6 @@
 import type { SessionId } from "@sokami/contracts";
 import type { PaneId, PaneState, SessionView as SessionContent } from "@sokami/desktop-sessions";
 import { Alert, AlertDescription } from "@sokami/ui-desktop/components/alert";
-import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from "@sokami/ui-desktop/components/empty";
 import { MessageScroller, MessageScrollerProvider } from "@sokami/ui-desktop/components/message-scroller";
@@ -11,7 +10,7 @@ import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Details } from "@sokami/ui-desktop/composed/details";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { cn } from "@sokami/ui-desktop/lib/utils";
-import { CircleAlert, X } from "lucide-react";
+import { CircleAlert } from "lucide-react";
 import { useState } from "react";
 import type { MainProps } from "../entries.ts";
 import { loadFailure } from "../errors.ts";
@@ -32,18 +31,23 @@ interface SessionViewProps {
   content: Extract<MainView, { kind: "session" }>["content"];
   /** The content of this session; `null` while there is none yet. */
   view: SessionContent | null;
-  /** Whether this pane owns the top-right workbench action bar (`workbench.main.actions`). */
-  showMainActions: boolean;
+  /** Which slice of `workbench.main.actions` this pane header owns. */
+  actionsGroup: "all" | "session" | "window";
+  /** True when this pane is not the currently focused pane in Split View. */
+  dimmed: boolean;
+  /** Closes the secondary split pane when rendered on the secondary header. */
+  onCloseSplit?: () => void;
 }
 
 /** One session. Mounted per session: what it remembers about scrolling and renaming goes with it. */
-function SessionView({ main, sessionId, content, view, showMainActions }: SessionViewProps) {
+function SessionView({ main, sessionId, content, view, actionsGroup, dimmed, onCloseSplit }: SessionViewProps) {
   const { t, actions } = main;
   const session = main.useSessions((sessions) => sessions.find((entry) => entry.id === sessionId));
   const projects = main.useProjects();
   const connected = main.useConnection((connection) => connection.state === "connected");
   const showTraceIcons = main.useShowTraceIcons() ?? false;
   const thinkingDisplay = main.useThinkingDisplay() ?? "preview";
+  const performanceUsage = main.usePerformanceUsage() ?? "detailed";
   const canDelete = main.useDeleteCommand((command) => command.registered);
   const canOpenNew = main.useNewCommand((command) => command.registered);
   const retry = main.useStore((state) => state.sessions[sessionId]?.retry ?? null);
@@ -62,6 +66,9 @@ function SessionView({ main, sessionId, content, view, showMainActions }: Sessio
         };
   const supersededOpen = main.useStore((state) => state.sessions[sessionId]?.superseded ?? EMPTY_SESSION.superseded);
   const traceOpen = main.useStore((state) => state.sessions[sessionId]?.traceOpen ?? EMPTY_SESSION.traceOpen);
+  const pendingReveal = main.useStore((state) =>
+    state.pendingReveal?.sessionId === sessionId ? state.pendingReveal : null,
+  );
   // Where the session was left, as it was when this view was mounted: later changes are this view's own.
   const stored = main.useStore((state) => state.sessions[sessionId]?.scroll ?? null);
   const [savedScroll] = useState(stored);
@@ -73,16 +80,24 @@ function SessionView({ main, sessionId, content, view, showMainActions }: Sessio
       : projectLocation(session, (id) => projects.find((project) => project.id === id));
   const failure = content === "error" ? loadFailure(view?.error ?? null) : null;
 
+  const headerActions =
+    actionsGroup === "all"
+      ? main.renderSlot("workbench.main.actions", {})
+      : main.renderSlot("workbench.main.actions", { group: actionsGroup });
+
   return (
     <MessageScrollerProvider autoScroll scrollEdgeThreshold={SCROLL_EDGE_THRESHOLD} defaultScrollPosition="end">
       <div className="flex min-h-0 flex-1 flex-col">
         <SessionHeader
           sessionId={sessionId}
           title={session?.title ?? null}
+          archived={session?.archivedAt !== undefined}
+          dimmed={dimmed}
           location={location}
           connected={connected}
           canDelete={canDelete}
-          actions={showMainActions ? main.renderSlot("workbench.main.actions", {}) : undefined}
+          {...(onCloseSplit === undefined ? {} : { onCloseSplit })}
+          actions={headerActions}
           t={t}
           onSubmitRename={(title) => main.onSubmitRename(sessionId, title)}
           onDelete={() => main.onDelete(sessionId)}
@@ -97,12 +112,14 @@ function SessionView({ main, sessionId, content, view, showMainActions }: Sessio
               connected={connected}
               showTraceIcons={showTraceIcons}
               thinkingDisplay={thinkingDisplay}
+              performanceUsage={performanceUsage}
               traceOpen={traceOpen}
               retry={retry}
               fork={fork}
               origin={origin}
               supersededOpen={supersededOpen}
               savedScroll={savedScroll}
+              pendingReveal={pendingReveal}
               t={t}
               formatDuration={main.formatDuration}
               useItems={main.useItems}
@@ -125,6 +142,7 @@ function SessionView({ main, sessionId, content, view, showMainActions }: Sessio
                 if (forkedFrom !== null) main.onOpenSession(forkedFrom.sessionId);
               }}
               onSupersededOpenChange={(turnId, open) => actions.setSupersededOpen(sessionId, turnId, open)}
+              onRevealConsumed={(turnId) => actions.clearReveal(sessionId, turnId)}
               onLeave={(scroll) => actions.setScroll(sessionId, scroll)}
             />
           </MessageScroller>
@@ -233,8 +251,12 @@ function ConversationPane({
 
   const header = view.kind === "new" ? <NewSessionHeader main={props} view={view} /> : undefined;
 
+  const actionsGroup: "all" | "session" | "window" = !splitMode ? "all" : paneId === "primary" ? "session" : "window";
+
   return (
     <div
+      data-pane={paneId}
+      data-pane-active={active ? "true" : "false"}
       onMouseDownCapture={(event) => {
         if (!splitMode || active) return;
         if (event.target instanceof Element && event.target.closest('[data-slot="main-actions"]') !== null) return;
@@ -245,45 +267,8 @@ function ConversationPane({
         if (event.target instanceof Element && event.target.closest('[data-slot="main-actions"]') !== null) return;
         props.onFocusPane(paneId);
       }}
-      className={cn(
-        "flex size-full min-h-0 min-w-0 flex-col overflow-hidden",
-        splitMode && (active ? "border-t-2 border-t-primary" : "border-t-2 border-t-transparent opacity-95"),
-      )}
+      className="flex size-full min-h-0 min-w-0 flex-col overflow-hidden"
     >
-      {splitMode ? (
-        <div className="flex h-7 shrink-0 items-center justify-between border-b border-border bg-muted/25 px-3 text-[11px] text-muted-foreground">
-          <button
-            type="button"
-            className="flex flex-1 items-center gap-1.5 text-left hover:text-foreground"
-            onClick={() => props.onFocusPane(paneId)}
-          >
-            <span>
-              {paneId === "primary" ? props.t("conversation.split.primary") : props.t("conversation.split.secondary")}
-            </span>
-            {active ? (
-              <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
-                {props.t("conversation.split.active")}
-              </Badge>
-            ) : null}
-          </button>
-          {paneId === "secondary" ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              aria-label={props.t("conversation.split.close")}
-              title={props.t("conversation.split.close")}
-              onClick={(e) => {
-                e.stopPropagation();
-                props.onCloseSplit();
-              }}
-            >
-              <X className="size-3.5" />
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
-
       {view.kind === "session" ? (
         <SessionView
           key={view.sessionId}
@@ -291,22 +276,27 @@ function ConversationPane({
           sessionId={view.sessionId}
           content={view.content}
           view={pane.view?.sessionId === view.sessionId ? pane.view : null}
-          showMainActions={!splitMode || paneId === "secondary"}
+          actionsGroup={actionsGroup}
+          dimmed={splitMode && !active}
+          {...(splitMode && paneId === "secondary" ? { onCloseSplit: props.onCloseSplit } : {})}
         />
       ) : (
         <>
-          {!splitMode || paneId === "secondary" ? (
-            <header className="flex h-11 shrink-0 items-center justify-end px-4 text-muted-foreground">
-              <div data-slot="main-actions" className="flex h-full shrink-0 items-center gap-1">
-                {props.renderSlot("workbench.main.actions", {})}
-              </div>
-            </header>
-          ) : null}
+          <header className="flex h-11 shrink-0 items-center justify-end px-4 text-muted-foreground">
+            <div data-slot="main-actions" className="flex h-full shrink-0 items-center gap-1">
+              {actionsGroup === "all"
+                ? props.renderSlot("workbench.main.actions", {})
+                : props.renderSlot("workbench.main.actions", { group: actionsGroup })}
+            </div>
+          </header>
           <NewSession main={props} view={view} />
         </>
       )}
       {layout === null ? null : (
-        <div key="composer" className={cn(COLUMN, "shrink-0", layout === "hero" ? "pb-5" : "pb-4")}>
+        <div
+          key="composer"
+          className={cn(COLUMN, "shrink-0", splitMode && "px-4", layout === "hero" ? "pb-5" : "pb-4")}
+        >
           {props.renderSlot("conversation.composer", { target: pane.target, layout, header, active })}
         </div>
       )}

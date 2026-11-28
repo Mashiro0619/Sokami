@@ -11,20 +11,22 @@ import type {
 } from "@sokami/host-memory/protocol";
 import type { ModelProvider } from "@sokami/host-models/protocol";
 import type { Source } from "@sokami/store";
+import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@sokami/ui-desktop/components/accordion";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { CodeBlock, CodeBlockContent } from "@sokami/ui-desktop/components/code-block";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@sokami/ui-desktop/components/collapsible";
+import { Empty, EmptyDescription, EmptyHeader } from "@sokami/ui-desktop/components/empty";
 import { Input } from "@sokami/ui-desktop/components/input";
 import { Label } from "@sokami/ui-desktop/components/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@sokami/ui-desktop/components/select";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { Switch } from "@sokami/ui-desktop/components/switch";
+import { Tabs, TabsList, TabsTrigger } from "@sokami/ui-desktop/components/tabs";
 import { Textarea } from "@sokami/ui-desktop/components/textarea";
-import { ToggleGroup, ToggleGroupItem } from "@sokami/ui-desktop/components/toggle-group";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { SettingGroup, SettingRow } from "@sokami/ui-desktop/composed/setting-row";
 import { cn } from "@sokami/ui-desktop/lib/utils";
-import { ChevronRight, FolderOpen, Pencil, Plus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import { FolderOpen, Pencil, Plus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 export interface MemoryScopeSnapshot {
@@ -92,7 +94,6 @@ export function MemorySettingsPage({
 
   const [tab, setTab] = useState<"global" | "project" | "tombstones">("global");
   const [distilling, setDistilling] = useState(false);
-  const [indexOpen, setIndexOpen] = useState(false);
 
   // Inline create/edit form state (captures projectId at open time so background session changes never redirect writes).
   const [editing, setEditing] = useState<{
@@ -264,29 +265,27 @@ export function MemorySettingsPage({
 
       {/* Tabs & Actions */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <ToggleGroup
-          variant="outline"
-          spacing={0}
-          aria-label={t("memory.settings.title")}
-          value={[tab]}
-          onValueChange={(value) => {
-            const next = value[0];
+        <Tabs
+          value={tab}
+          onValueChange={(next) => {
             if (next === "global" || next === "project" || next === "tombstones") {
               setTab(next);
               setEditing(null);
             }
           }}
         >
-          <ToggleGroupItem value="global">
-            {t("memory.settings.tabGlobal", { count: state.global.items.length })}
-          </ToggleGroupItem>
-          <ToggleGroupItem value="project">
-            {t("memory.settings.tabProject", { count: state.project?.items.length ?? 0 })}
-          </ToggleGroupItem>
-          <ToggleGroupItem value="tombstones">
-            {t("memory.settings.tabTombstones", { count: state.tombstones.length })}
-          </ToggleGroupItem>
-        </ToggleGroup>
+          <TabsList aria-label={t("memory.settings.title")}>
+            <TabsTrigger value="global">
+              {t("memory.settings.tabGlobal", { count: state.global.items.length })}
+            </TabsTrigger>
+            <TabsTrigger value="project">
+              {t("memory.settings.tabProject", { count: state.project?.items.length ?? 0 })}
+            </TabsTrigger>
+            <TabsTrigger value="tombstones">
+              {t("memory.settings.tabTombstones", { count: state.tombstones.length })}
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
 
         <div className="flex items-center gap-2">
           {activeScope !== null && (activeScope === "global" || state.projectId !== null) ? (
@@ -425,9 +424,11 @@ export function MemorySettingsPage({
       {/* Global / Project Memory List */}
       {activeScope !== null ? (
         activeScope === "project" && state.projectId === null ? (
-          <div className="rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
-            {t("memory.settings.noProject")}
-          </div>
+          <Empty className="border border-dashed">
+            <EmptyHeader>
+              <EmptyDescription>{t("memory.settings.noProject")}</EmptyDescription>
+            </EmptyHeader>
+          </Empty>
         ) : (
           <div className="flex flex-col gap-4">
             {activeScopeSnapshot !== null && activeScopeSnapshot.items.length > 0 ? (
@@ -441,97 +442,107 @@ export function MemorySettingsPage({
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-sm font-medium text-foreground">{item.name}</span>
-                          <Badge variant="secondary" className="text-[10px]">
-                            {typeLabel(item.type)}
-                          </Badge>
-                          <span className="font-mono text-[11px] text-muted-foreground">{item.slug}.md</span>
+                          <Badge variant="secondary">{typeLabel(item.type)}</Badge>
+                          <span className="font-mono text-xs text-muted-foreground">{item.slug}.md</span>
                         </div>
                         {item.description !== "" ? (
-                          <p className="mt-1 line-clamp-2 text-xs text-muted-foreground" title={item.description}>
-                            {item.description}
-                          </p>
+                          <Tooltip>
+                            <TooltipTrigger render={<p className="mt-1 line-clamp-2 text-xs text-muted-foreground" />}>
+                              {item.description}
+                            </TooltipTrigger>
+                            <TooltipContent className="max-w-sm">{item.description}</TooltipContent>
+                          </Tooltip>
                         ) : null}
                       </div>
                       <div className="flex shrink-0 items-center gap-1">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon-xs"
-                          onClick={() => onOpenPath(item.filePath)}
-                          title={t("memory.settings.locateFile")}
-                          aria-label={t("memory.settings.locateFile")}
-                        >
-                          <FolderOpen className="size-3.5 text-muted-foreground" />
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon-xs"
-                          disabled={!connected}
-                          onClick={() => void openEditForm(item.scope, item.slug, item.projectId)}
-                          title={t("memory.settings.edit")}
-                          aria-label={t("memory.settings.edit")}
-                        >
-                          <Pencil className="size-3.5 text-muted-foreground" />
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon-xs"
-                          disabled={!connected}
-                          onClick={() =>
-                            void runAction(async () => {
-                              await onDelete(item.scope, item.slug, item.projectId);
-                              toast(t("memory.settings.deleteSuccess"));
-                            })
-                          }
-                          title={t("memory.settings.delete")}
-                          aria-label={t("memory.settings.delete")}
-                        >
-                          <Trash2 className="size-3.5 text-muted-foreground hover:text-destructive" />
-                        </Button>
+                        <Tooltip>
+                          <TooltipTrigger
+                            render={
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-xs"
+                                onClick={() => onOpenPath(item.filePath)}
+                                aria-label={t("memory.settings.locateFile")}
+                              />
+                            }
+                          >
+                            <FolderOpen className="size-3.5 text-muted-foreground" />
+                          </TooltipTrigger>
+                          <TooltipContent>{t("memory.settings.locateFile")}</TooltipContent>
+                        </Tooltip>
+                        <Tooltip>
+                          <TooltipTrigger
+                            render={
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-xs"
+                                disabled={!connected}
+                                onClick={() => void openEditForm(item.scope, item.slug, item.projectId)}
+                                aria-label={t("memory.settings.edit")}
+                              />
+                            }
+                          >
+                            <Pencil className="size-3.5 text-muted-foreground" />
+                          </TooltipTrigger>
+                          <TooltipContent>{t("memory.settings.edit")}</TooltipContent>
+                        </Tooltip>
+                        <Tooltip>
+                          <TooltipTrigger
+                            render={
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-xs"
+                                className="text-muted-foreground hover:text-destructive"
+                                disabled={!connected}
+                                onClick={() =>
+                                  void runAction(async () => {
+                                    await onDelete(item.scope, item.slug, item.projectId);
+                                    toast(t("memory.settings.deleteSuccess"));
+                                  })
+                                }
+                                aria-label={t("memory.settings.delete")}
+                              />
+                            }
+                          >
+                            <Trash2 className="size-3.5" />
+                          </TooltipTrigger>
+                          <TooltipContent>{t("memory.settings.delete")}</TooltipContent>
+                        </Tooltip>
                       </div>
                     </div>
                   ))}
                 </div>
               </SettingGroup>
             ) : (
-              <div className="rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
-                {t("memory.settings.emptyScope")}
-              </div>
+              <Empty className="border border-dashed">
+                <EmptyHeader>
+                  <EmptyDescription>{t("memory.settings.emptyScope")}</EmptyDescription>
+                </EmptyHeader>
+              </Empty>
             )}
 
-            {/* Transparent MEMORY.md index preview using official Collapsible + CodeBlock */}
+            {/* Transparent MEMORY.md index preview using official Accordion + CodeBlock */}
             {activeScopeSnapshot !== null ? (
               <SettingGroup>
-                <Collapsible open={indexOpen} onOpenChange={setIndexOpen}>
-                  <CollapsibleTrigger
-                    render={
-                      <button
-                        type="button"
-                        className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors outline-none hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring/50"
-                      />
-                    }
-                  >
-                    <span className="text-sm font-medium text-foreground">{t("memory.settings.indexHeading")}</span>
-                    <ChevronRight
-                      aria-hidden="true"
-                      className={cn(
-                        "size-4 shrink-0 text-muted-foreground transition-transform duration-150",
-                        indexOpen && "rotate-90",
-                      )}
-                    />
-                  </CollapsibleTrigger>
-                  <CollapsibleContent className="border-t border-border p-4">
-                    <CodeBlock size="sm">
-                      <CodeBlockContent wrap className="max-h-56 text-muted-foreground">
-                        {activeScopeSnapshot.indexMarkdown.trim() !== ""
-                          ? activeScopeSnapshot.indexMarkdown
-                          : t("memory.settings.indexEmpty")}
-                      </CodeBlockContent>
-                    </CodeBlock>
-                  </CollapsibleContent>
-                </Collapsible>
+                <Accordion>
+                  <AccordionItem value="memory-index">
+                    <AccordionTrigger className="items-center gap-3 rounded-none px-4 py-3 hover:bg-muted/40 hover:no-underline">
+                      <span className="text-sm font-medium text-foreground">{t("memory.settings.indexHeading")}</span>
+                    </AccordionTrigger>
+                    <AccordionContent className="border-t border-border p-4">
+                      <CodeBlock size="sm">
+                        <CodeBlockContent wrap className="max-h-56 text-muted-foreground">
+                          {activeScopeSnapshot.indexMarkdown.trim() !== ""
+                            ? activeScopeSnapshot.indexMarkdown
+                            : t("memory.settings.indexEmpty")}
+                        </CodeBlockContent>
+                      </CodeBlock>
+                    </AccordionContent>
+                  </AccordionItem>
+                </Accordion>
               </SettingGroup>
             ) : null}
           </div>
@@ -541,9 +552,11 @@ export function MemorySettingsPage({
       {/* Tombstones Tab */}
       {tab === "tombstones" ? (
         state.tombstones.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
-            {t("memory.settings.emptyTombstones")}
-          </div>
+          <Empty className="border border-dashed">
+            <EmptyHeader>
+              <EmptyDescription>{t("memory.settings.emptyTombstones")}</EmptyDescription>
+            </EmptyHeader>
+          </Empty>
         ) : (
           <SettingGroup>
             <div className="divide-y divide-border">
@@ -552,14 +565,14 @@ export function MemorySettingsPage({
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-sm font-medium">{tombstone.title}</span>
-                      <Badge variant="outline" className="text-[10px]">
+                      <Badge variant="outline">
                         {tombstone.scope === "global"
                           ? t("memory.settings.scopeGlobalBadge")
                           : t("memory.settings.scopeProjectBadge")}
                       </Badge>
-                      <span className="font-mono text-[11px] text-muted-foreground">{tombstone.slug}.md</span>
+                      <span className="font-mono text-xs text-muted-foreground">{tombstone.slug}.md</span>
                     </div>
-                    <div className="mt-1 font-mono text-[11px] text-muted-foreground">
+                    <div className="mt-1 font-mono text-xs text-muted-foreground">
                       {t("memory.settings.tombstoneHash", { hash: tombstone.contentHash.slice(0, 12) })}
                     </div>
                   </div>

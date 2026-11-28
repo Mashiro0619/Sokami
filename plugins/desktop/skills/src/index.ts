@@ -188,6 +188,26 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           await reload();
           return res;
         },
+        onPickLocalSkillFolder: () =>
+          native.dialog.pickFolder({ title: i18n.t("skills.settings.pickLocalFolderTitle") }),
+        onPickLocalSkillFiles: () =>
+          native.dialog.pickFiles({
+            title: i18n.t("skills.settings.pickLocalFilesTitle"),
+            multiple: true,
+            filters: [
+              { name: i18n.t("skills.settings.pickLocalFilesFilter"), extensions: ["md", "zip", "skill"] },
+              { name: i18n.t("skills.settings.pickAllFilesFilter"), extensions: ["*"] },
+            ],
+          }),
+        onResolveDroppedPath: (file: File) => native.files.getPathForFile(file),
+        onImportLocalSkills: async (paths: string[], overwrite?: boolean) => {
+          const res = await host.request("skills/importLocal", {
+            paths,
+            ...(overwrite === undefined ? {} : { overwrite }),
+          });
+          await reload();
+          return res;
+        },
         onRemoveSkill: async (skillName: string) => {
           await host.request("skills/remove", { name: skillName });
           await reload();

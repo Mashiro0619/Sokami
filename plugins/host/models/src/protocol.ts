@@ -288,6 +288,16 @@ export interface ModelUsage {
   reasoningTokens?: number;
 }
 
+/** Monotonic wall-clock timing for the final attempt of one model request. */
+export interface ModelTiming {
+  /** Duration from request dispatch to stream end, in milliseconds. */
+  durationMs: number;
+  /** Time from request dispatch to the first non-empty content delta, in milliseconds. */
+  ttftMs?: number;
+  /** Decode duration from the first non-empty content delta to stream end, in milliseconds. */
+  decodeMs?: number;
+}
+
 /** A base64-encoded image passed to a vision-capable model (user input or tool output). */
 export interface ModelImagePart {
   type: "image";
@@ -342,6 +352,8 @@ export interface AssistantOutput {
   /** Always there with `failed`, never otherwise. */
   error?: ModelError;
   usage?: ModelUsage;
+  /** Monotonic timing measured for the final attempt of this request. */
+  timing?: ModelTiming;
   /** Protocol-native state the producing adapter needs back on the next request. Nobody else reads it. */
   replay?: { adapter: string; version: number; data: JsonValue };
 }

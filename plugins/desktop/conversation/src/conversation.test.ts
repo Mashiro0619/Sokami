@@ -17,7 +17,16 @@ import type {
 import { CONNECTION_CLOSED, RPC_CODE, RpcError } from "@sokami/rpc";
 import { createStore, type Source } from "@sokami/store";
 import { createConversationActions } from "./actions.ts";
-import { addProjectError, failureNotice, forkError, hostOf, loadFailure, renameError, retryError } from "./errors.ts";
+import {
+  addProjectError,
+  editError,
+  failureNotice,
+  forkError,
+  hostOf,
+  loadFailure,
+  renameError,
+  retryError,
+} from "./errors.ts";
 import { createItemsSource } from "./items-source.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { composerLayout, mainView } from "./main-view.ts";
@@ -25,6 +34,7 @@ import { type HastNode, isInPageLink, isWebUrl, plainLinks } from "./plain-links
 import { projectLocation, splitPath } from "./project-location.ts";
 import { groupTurnItems } from "./trace-grouping.ts";
 import {
+  findRevealTargetTurn,
   forkBoundary,
   formatSwitchMarker,
   inputTokens,
@@ -89,7 +99,7 @@ function failure(code: string): RpcError {
 }
 
 function sessionView(sessionId: SessionId, change: Partial<SessionView> = {}): SessionView {
-  return { sessionId, status: "ready", error: null, seq: 1, turns: [], forkedFrom: null, ...change };
+  return { sessionId, status: "ready", error: null, seq: 1, turns: [], stats: null, forkedFrom: null, ...change };
 }
 
 test("the main area follows the current place: the five rows", () => {
@@ -268,18 +278,29 @@ test("an ended turn: its line, copy, retry, fork and the model with the time tak
   assert.equal(old.copy, true);
 });
 
-test("copy takes the text blocks of the assistant messages, a blank line between them, no thinking", () => {
-  const first = assistantItem({
+test("copy takes only the final assistant message's text blocks, skipping earlier process steps and thinking", () => {
+  const processStep = assistantItem({
     blocks: [
       { type: "thinking", text: "secret" },
+      { type: "text", text: "Checking database..." },
+      { type: "toolCall", id: "tc1", name: "shell", arguments: { command: "sqlite3" } },
+    ],
+  });
+  const finalReply = assistantItem({
+    blocks: [
+      { type: "thinking", text: "final thought" },
       { type: "text", text: "One" },
       { type: "text", text: "  " },
       { type: "text", text: "Two\nlines" },
     ],
   });
-  const second = assistantItem({ blocks: [{ type: "text", text: "Three" }] });
-  assert.equal(replyText([userItem("q"), first, undefined, second]), "One\n\nTwo\nlines\n\nThree");
-  assert.equal(replyText([userItem("q"), assistantItem({ blocks: [{ type: "thinking", text: "only" }] })]), null);
+  const emptyTrailing = assistantItem({ blocks: [{ type: "thinking", text: "only" }] });
+
+  // Multi-step turn: copies ONLY the final reply, excluding earlier process narration before tool calls.
+  assert.equal(replyText([userItem("q"), processStep, undefined, finalReply]), "One\n\nTwo\nlines");
+  // If a trailing assistant message has only thinking/no text, falls back to the last assistant message with text.
+  assert.equal(replyText([userItem("q"), processStep, finalReply, emptyTrailing]), "One\n\nTwo\nlines");
+  assert.equal(replyText([userItem("q"), emptyTrailing]), null);
   assert.equal(replyText([]), null);
 });
 
@@ -1582,4 +1603,103 @@ test("groupTurnItems ignores empty thinking & whitespace text, settles stopped/f
   store.actions.setTraceOpen(ses, "trace:1", true);
   assert.equal(store.getSnapshot().sessions[ses]?.traceOpen["trace:1"], true);
   assert.equal(count, 1);
+});
+
+test("groupTurnItems keeps subagent collaboration tools uncollapsed in a dedicated collab segment while regular traces still fold", () => {
+  const user = userItem("parallel work");
+  const r1 = toolItem("read", { arguments: { path: "a.ts" } });
+  const r2 = toolItem("read", { arguments: { path: "b.ts" } });
+  const spawnA = toolItem("spawn_agent", { details: { role: "coder", agentSessionId: "ses_1" } });
+  const spawnB = toolItem("spawn_agent", { details: { role: "tester", agentSessionId: "ses_2" } });
+  const sendA = toolItem("send_agent_message", { details: { role: "coder", agentSessionId: "ses_1" } });
+  const wait = toolItem("wait_agents", { details: { steered: false, agents: [] } });
+  const reply = assistantItem({ blocks: [{ type: "text", text: "Done." }], completedAt: clock + 5 });
+
+  const segs = groupTurnItems([user, r1, r2, spawnA, spawnB, sendA, wait, reply], "completed");
+  // [single(user), trace(read*2), collab(spawnA, spawnB, sendA, wait), single(reply)]
+  assert.equal(segs.length, 4);
+  assert.equal(segs[0]?.kind, "single");
+  assert.equal(segs[1]?.kind, "trace");
+  assert.equal(segs[2]?.kind, "collab");
+  assert.equal(segs[3]?.kind, "single");
+  if (segs[2]?.kind === "collab") {
+    assert.deepEqual(
+      segs[2].items.map((item) => item.toolName),
+      ["spawn_agent", "spawn_agent", "send_agent_message", "wait_agents"],
+    );
+  }
+});
+
+test("findRevealTargetTurn and pendingReveal resolve direct or superseded turns and clean up cleanly", () => {
+  const t1 = turnView({ superseded: true });
+  const t2 = turnView({ retryOf: t1.id });
+  const t3 = turnView();
+  const entries = turnEntries([t1, t2, t3]);
+
+  assert.deepEqual(findRevealTargetTurn(entries, t3.id), { entryTurnId: t3.id, expandSuperseded: false });
+  assert.deepEqual(findRevealTargetTurn(entries, t2.id), { entryTurnId: t2.id, expandSuperseded: false });
+  assert.deepEqual(findRevealTargetTurn(entries, t1.id), { entryTurnId: t2.id, expandSuperseded: true });
+  assert.equal(findRevealTargetTurn(entries, newId("trn")), null);
+
+  const store = createConversationViewStore();
+  const sesA = newId("ses");
+  const sesB = newId("ses");
+  store.actions.requestReveal(sesA, t1.id);
+  const first = store.getSnapshot().pendingReveal;
+  assert.equal(first?.sessionId, sesA);
+  assert.equal(first?.turnId, t1.id);
+  assert.equal(first?.nonce, 1);
+
+  // Re-triggering the same turn bumps nonce so repeated jump requests still fire.
+  store.actions.requestReveal(sesA, t1.id);
+  assert.equal(store.getSnapshot().pendingReveal?.nonce, 2);
+
+  // Clearing a different session/turn does not clear the pending reveal.
+  store.actions.clearReveal(sesB, t1.id);
+  assert.equal(store.getSnapshot().pendingReveal?.sessionId, sesA);
+
+  // Dropping the session removes its pending reveal too.
+  store.actions.dropSession(sesA);
+  assert.equal(store.getSnapshot().pendingReveal, null);
+});
+
+test("in-place message editing maps turn/edit errors and handles success, business errors & disconnects", async () => {
+  const editCases: Array<[string, string, boolean]> = [
+    ["turn.model_unavailable", "conversation.edit.modelUnavailable", false],
+    ["turn.protocol_unsupported", "conversation.edit.protocolUnsupported", false],
+    ["turn.reasoning_unsupported", "conversation.edit.reasoningUnsupported", false],
+    ["turn.images_unsupported", "conversation.edit.imagesUnsupported", false],
+    ["turn.already_running", "conversation.edit.alreadyRunning", false],
+    ["turn.not_editable", "conversation.edit.notEditable", false],
+    ["turn.not_found", "conversation.edit.notFound", false],
+    ["turn.blocked_by_hook", "conversation.edit.blockedByHook", true],
+    ["session.compaction_running", "conversation.edit.compactionRunning", false],
+    ["session.not_found", "conversation.edit.sessionNotFound", false],
+    ["storage.busy", "conversation.edit.failed", true],
+  ];
+  for (const [code, expectedKey, hasDetails] of editCases) {
+    const shown = editError(failure(code));
+    assert.equal(shown.message, expectedKey, code);
+    assert.equal(shown.details !== null, hasDetails, code);
+    assert.ok(expectedKey in zhCN, expectedKey);
+  }
+
+  const h = setup();
+  const sessionId = newId("ses");
+  const turnId = newId("trn");
+
+  const okRun = h.actions.edit(sessionId, turnId, "revised prompt");
+  const req1 = h.take();
+  assert.equal(req1.method, "turn/edit");
+  assert.deepEqual(req1.params, { sessionId, turnId, input: { text: "revised prompt" } });
+  req1.resolve({ turnId: newId("trn") });
+  assert.equal(await okRun, null);
+
+  const errRun = h.actions.edit(sessionId, turnId, "blocked");
+  h.take().reject(failure("turn.not_editable"));
+  assert.deepEqual(await errRun, { message: "conversation.edit.notEditable", details: null });
+
+  const discRun = h.actions.edit(sessionId, turnId, "offline");
+  h.take().reject(failure(CONNECTION_CLOSED));
+  assert.equal(await discRun, "disconnected");
 });

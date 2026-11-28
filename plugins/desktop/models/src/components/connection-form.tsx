@@ -6,6 +6,7 @@ import { Button } from "@sokami/ui-desktop/components/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@sokami/ui-desktop/components/collapsible";
 import { Field, FieldLabel, FieldTitle } from "@sokami/ui-desktop/components/field";
 import { Input } from "@sokami/ui-desktop/components/input";
+import { Label } from "@sokami/ui-desktop/components/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@sokami/ui-desktop/components/select";
 import { Switch } from "@sokami/ui-desktop/components/switch";
 import { Textarea } from "@sokami/ui-desktop/components/textarea";
@@ -257,9 +258,9 @@ export function ConnectionForm({ target, entry, current, connected, t, handlers 
         <div className="flex items-center justify-between gap-2">
           <FieldLabel htmlFor={`${id}-url`}>{t("models.form.baseUrl")}</FieldLabel>
           <div className="flex items-center gap-2">
-            <label htmlFor={`${id}-fullUrl`} className="cursor-default text-xs text-muted-foreground">
+            <Label htmlFor={`${id}-fullUrl`} className="cursor-default text-xs font-normal text-muted-foreground">
               {t("models.form.fullUrl")}
-            </label>
+            </Label>
             <Switch
               id={`${id}-fullUrl`}
               size="sm"
@@ -344,9 +345,9 @@ export function ConnectionForm({ target, entry, current, connected, t, handlers 
           </Field>
 
           <div className="flex items-center justify-between gap-4">
-            <label htmlFor={`${id}-promptCache`} className="cursor-default text-sm">
+            <Label htmlFor={`${id}-promptCache`} className="cursor-default font-normal">
               {t("models.form.promptCache")}
-            </label>
+            </Label>
             <Switch
               id={`${id}-promptCache`}
               checked={form.promptCache}

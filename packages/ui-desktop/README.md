@@ -21,8 +21,10 @@ packages/ui-desktop/
     components/              shadcn add 生成的基础组件，一个组件一个文件
     composed/                Sokami 自己写的组合组件
       details.tsx
+      diff-view.tsx
       row-error.tsx
       setting-row.tsx
+      subagent-orb.tsx
       ui-provider.tsx
     hooks/use-lasting.ts     一件事持续够久了没有：等待超过 300ms 才显示进度
     hooks/use-root-dark.ts   读根元素有没有 .dark 类
@@ -49,8 +51,10 @@ packages/ui-desktop/
 | `@sokami/ui-desktop/components/<文件名>` | 一个基础组件文件的全部具名导出，例如 `import { Button } from "@sokami/ui-desktop/components/button"`（[基础组件](#基础组件)） |
 | `@sokami/ui-desktop/components/sonner` | `Toaster` 与 `toast`（[toast](#toast)） |
 | `@sokami/ui-desktop/composed/details` | `Details` |
+| `@sokami/ui-desktop/composed/diff-view` | `DiffView` |
 | `@sokami/ui-desktop/composed/row-error` | `RowError` |
 | `@sokami/ui-desktop/composed/setting-row` | `SettingGroup`、`SettingRow` |
+| `@sokami/ui-desktop/composed/subagent-orb` | `SubagentOrb`、`subagentToneIndex` |
 | `@sokami/ui-desktop/composed/ui-provider` | `UiProvider` |
 | `@sokami/ui-desktop/lib/utils` | `cn()`：合并条件类名，Tailwind 的冲突类后者胜出 |
 | `@sokami/ui-desktop/hooks/use-lasting` | `useLasting(active, delayMs?)`：`active` 持续满 `delayMs`（默认 `PROGRESS_DELAY_MS`，300）之后为 `true`，一结束就回到 `false`。各处“超过 300ms 才出现转圈”都用它 |
@@ -95,7 +99,7 @@ packages/ui-desktop/
 | `--secondary-foreground` | `#171717` | `#fafafa` | 次要表面上的文字 |
 | `--muted` | `#f5f5f5` | `#262626` | 悬停的填充；弱底色（代码块、行内代码、头像、分段控件底槽） |
 | `--muted-foreground` | `#737373` | `#a1a1a1` | 说明、时间、占位文字 |
-| `--accent` | `#f5f5f5` | `#404040` | 持续的选中、菜单与列表的高亮项 |
+| `--accent` | `#e5e5e5` | `#404040` | 持续的选中、菜单与列表的高亮项 |
 | `--accent-foreground` | `#171717` | `#fafafa` | 选中项、高亮项上的文字 |
 | `--destructive` | `#e40014` | `#ff6568` | 错误、失败、删除 |
 | `--border` | `#e5e5e5` | `rgb(255 255 255 / 10%)` | 分隔线、卡片与浮层的描边 |
@@ -103,12 +107,13 @@ packages/ui-desktop/
 | `--ring` | `#a1a1a1` | `#737373` | 中性键盘焦点环 |
 | `--sidebar` | `#fafafa` | `#171717` | 标题栏与侧栏的底色，也是窗口底色与标题栏按钮区的底色 |
 | `--sidebar-foreground` | `#0a0a0a` | `#fafafa` | 标题栏与侧栏上的文字，也是标题栏按钮区的符号色 |
-| `--sidebar-accent` | `#f5f5f5` | `#262626` | 侧栏里选中的行 |
+| `--sidebar-accent` | `#ebebeb` | `#262626` | 侧栏里选中的行 |
 | `--sidebar-accent-foreground` | `#171717` | `#fafafa` | 侧栏里选中行的文字 |
 | `--sidebar-border` | `#e5e5e5` | `rgb(255 255 255 / 10%)` | 侧栏与主区之间的分隔线 |
 | `--success` | `#1a7f3c` | `#73bd8b` | 成功、已连接、代码新增 |
 | `--warning` | `#8a5a00` | `#d7b07a` | 警告、需要注意 |
 | `--link` | `#0b62d6` | `#7ab7ff` | 链接 |
+| `--agent-1` ~ `--agent-6` | 绿/蓝/玫红/紫/琥珀/青 6 色语义令牌 | 深色高亮 6 色语义令牌 | 子代理标识几何徽标（`SubagentOrb`）的确定性配色 |
 
 规则：
 
@@ -380,18 +385,27 @@ toast 在所有层之上：Sonner 自带的样式给容器 `z-index: 999999999`�
 | `toggle`、`toggle-group` | 分段控件：2 到 4 个互斥的选项（主题模式），写 `<ToggleGroup variant="outline" spacing={0}>`，各段连在一起、共用描边。另有多选形态 `<ToggleGroup multiple …>`：一组可以各自开关、也可以一个都不选的选项（模型的思考档位，六段） | 选中的段由 `bg-muted` 改成 `bg-accent text-accent-foreground`：`--muted` 在 Sokami 是悬停的填充，选中要比悬停明显。键盘与空值见表后 |
 | `dropdown-menu` | 按钮打开的操作菜单。危险项用 `variant="destructive"`，快捷键提示放在项的右侧 | 无 |
 | `context-menu` | 右键菜单。里面的每一项在别处也有入口 | 无 |
-| `popover` | 不挡住其余界面的小浮层 | 无 |
-| `tooltip` | 悬停或键盘聚焦时的简短说明，只放文字和键位提示，不承载必要信息 | 延迟由 `UiProvider` 统一给 500ms |
-| `dialog` | 模态对话框（含设置弹窗、添加/编辑模型、远端模型获取） | 弹出层带 `data-sokami-modal` 与 `overscroll-contain`；遮罩改色并加 `no-drag` 与 `overscroll-contain`；`DialogContent` 的 `showCloseButton` 默认改为 `false`，为 `true` 时必须传 `closeLabel`；`DialogFooter` 的 `showCloseButton` 删掉（[模态与键盘](#模态与键盘)） |
+| `popover` | 不挡住其余界面的小浮层 | 透传 `anchor` prop 给 Positioner |
+| `tooltip` | 悬停或键盘聚焦时的简短说明，只放文字和键位提示，不承载必要信息 | 延迟由 `UiProvider` 统一给 500ms；默认加 `collisionPadding.top = 36` 避开 Windows 标题栏按钮区 |
+| `hover-card` | 悬停或键盘聚焦时展示多行结构化元数据的卡片（模型与 Token 用量明细等） | 默认加 `collisionPadding.top = 36` 避开 Windows 标题栏按钮区 |
+| `dialog` | 模态对话框（含设置弹窗、添加/编辑模型、远端模型获取） | 弹出层带 `data-sokami-modal` 与 `overscroll-contain`；遮罩保留官方 `bg-black/10` 并加 `no-drag` 与 `overscroll-contain`；`DialogContent` 的 `showCloseButton` 默认改为 `false`，为 `true` 时必须传 `closeLabel`；`DialogFooter` 的 `showCloseButton` 删掉（[模态与键盘](#模态与键盘)） |
 | `alert-dialog` | 破坏性操作的确认。确认按钮写具体的动作，默认焦点在取消上 | 弹出层带 `data-sokami-modal`；遮罩同 `dialog` |
 | `alert` | 内容区里的提示条。变体：`default`（中性的说明、进行中）、`destructive`（错误）、`warning`（警告）。左侧图标、正文，可以放操作和 [`Details`](#details) | 新增 `warning` 变体。根元素自带 `role="alert"`；不是错误的提示由调用方传 `role="status"` 覆盖 |
 | `card` | 贴在页面上的内容容器，没有阴影 | 无 |
-| `badge` | 小标签 | 无 |
+| `badge` | 小标签 | 新增 `warning` 与 `success` 语义变体（镜像官方 `destructive` 变体写法） |
+| `avatar` | 实体/模型服务头像或首字母标识（`Avatar`、`AvatarImage`、`AvatarFallback`、`AvatarBadge`、`AvatarGroup`、`AvatarGroupCount`） | 无 |
+| `button-group` | 相邻按钮与分裂按钮组合（`ButtonGroup`、`ButtonGroupSeparator`、`ButtonGroupText`） | 无 |
+| `tabs` | 水平或垂直标签页（工作台面板栏、设置目录、终端多标签、Git/Hooks/Memory/Skills 视图切换） | `TabsList` 与 `TabsTrigger` 改为匹配自身 `data-horizontal:` / `data-vertical:`，防止垂直 `Tabs` 内嵌套水平 `Tabs` 时被外层 `group/tabs` 方向穿透 |
+| `table` | 结构化可横向滚动表格（对话 Markdown 表格等） | 无 |
+| `radio-group` | 互斥单选组（数据目录迁移模式选择卡等） | 无 |
+| `accordion` | 纵向堆叠的手风琴折叠区（设置页提示词/记忆/技能展开区） | 无 |
+| `skeleton` | 脉冲加载占位骨架 | 无 |
+| `command` | 命令面板与可搜索列表（`Command`、`CommandDialog`、`CommandInput`、`CommandList`、`CommandEmpty`、`CommandGroup`、`CommandItem`、`CommandSeparator`、`CommandShortcut`） | 对齐官方 `base-nova`；`CommandDialog` 的 `title`/`description`/`closeLabel` 改为必填本地化 prop，且将 `DialogHeader` 置于 `DialogContent` 内保证读屏可达 |
 | `spinner` | 转圈，颜色跟随文字，只在真的有操作在进行时出现 | `aria-label="Loading"` 改成 prop `label?: string`：传了就是 `role="status"` 加这个名称；不传就是 `aria-hidden="true"`，用在已经有文字说明的按钮里 |
-| `kbd` | 键位提示，组合键的每个键一个 | 无 |
+| `kbd` | 键位提示与键位组（`Kbd`、`KbdGroup`） | 无 |
 | `separator` | 分隔线 | 无 |
 | `empty` | 空状态：图标、标题、一句说明、可选的操作 | 无 |
-| `item` | 设置行这类“标题加说明加行尾控件”的行 | 无 |
+| `item` | 设置行与列表行（`SettingRow` 底层复用） | 无 |
 | `scroll-area` | 自己画滚动条的滚动区域：滚动条盖在内容上，不占布局宽度 | 无 |
 | `collapsible` | 展开与折叠 | 无 |
 | `breadcrumb` | 路径面包屑（设置弹窗顶栏、会话标题栏） | 移除写死的英文 `aria-label="breadcrumb"` 与 `"More"`，由调用方传本地化文本；`BreadcrumbPage` 去掉无焦点的 `role="link"` |
@@ -400,10 +414,10 @@ toast 在所有层之上：Sonner 自带的样式给容器 `z-index: 999999999`�
 | `progress` | 进度条（`Progress`、`ProgressTrack`、`ProgressIndicator`） | 无 |
 | `message` | 对话流中的消息容器（`Message`、`MessageContent`） | 无 |
 | `bubble` | 对话气泡（用户消息气泡） | 保留官方 `dark:` 状态，新增使用 `--card` 的 `card` 变体，对话流胶囊圆角对齐 `ui.shadcn.com` 官网对话页（`rounded-3xl`） |
-| `marker` | 对话时间线分隔标记（分叉边界、压缩分隔） | 无 |
-| `trace` | 对话中 Agent 思考、只读探索分组与工具调用的折叠时间线（`Trace`、`TraceLine`、`TraceIcon`、`TraceTitle`、`TraceDescription`、`TraceCollapsible`、`TraceCollapsibleTrigger`、`TraceCollapsibleContent`） | `TraceLine` 的 `status` 兼容 `exactOptionalPropertyTypes`；`TraceCollapsibleContent` 按头部是否包含 `TraceIcon` 自适应纵线缩进 |
+| `marker` | 对话时间线分隔标记（分叉边界、压缩分隔） | 收敛为 `text-xs` 与 `size-3.5` 图标，并在分隔线两侧保底 `before:min-w-4`/`after:min-w-4` |
+| `trace` | 对话中 Agent 思考、只读探索分组与工具调用的折叠时间线（`Trace`、`TraceLine`、`TraceIcon`、`TraceTitle`、`TraceDescription`、`TraceCollapsible`、`TraceCollapsibleTrigger`、`TraceCollapsibleContent`） | `TraceLine` 的 `status` 兼容 `exactOptionalPropertyTypes`；`TraceCollapsibleContent` 仅按自身直系触发器是否含 `TraceIcon` 自适应纵线缩进，避免嵌套串扰 |
 | `attachment` | 输入区与用户消息里的图片、文件和大段粘贴附件卡（`Attachment`、`AttachmentGroup`、`AttachmentMedia`、`AttachmentContent`、`AttachmentTitle`、`AttachmentDescription`、`AttachmentActions`、`AttachmentAction`、`AttachmentTrigger`） | 无 |
-| `code-block` | 工具输出、统一 diff 与只读提示词预览等结构化代码/原文块（`CodeBlock`、`CodeBlockHeader`、`CodeBlockTitle`、`CodeBlockActions`、`CodeBlockCopyButton`、`CodeBlockContent`、`CodeBlockLine`、`CodeBlockFooter`） | 对齐 `ui.shadcn.com` 官网对话页的无硬框线柔和底色（`bg-muted`、`rounded-2xl`/`rounded-xl`）；`CodeBlockCopyButton` 写死的英文改为必填 prop `copyLabel`、`copiedLabel`；`CodeBlockLine` 的 `added` 变体用 `--success` 语义令牌；未引入 Shiki `use-highlighted-code`（Markdown 代码高亮由 Streamdown 负责） |
+| `code-block` | 对话 Markdown 围栏代码块、工具输出、统一 diff 与只读提示词预览等结构化代码/原文块（`CodeBlock`、`CodeBlockHeader`、`CodeBlockTitle`、`CodeBlockActions`、`CodeBlockCopyButton`、`CodeBlockContent`、`CodeBlockLine`、`CodeBlockFooter`） | 对齐 `ui.shadcn.com` 官网对话页的无硬框线柔和底色（`bg-muted`、`rounded-2xl`/`rounded-xl`）与圆形无框悬停操作按钮（`rounded-full`，无顶栏悬浮态按变体用同色磨砂胶囊替代黑底描边）；`CodeBlockCopyButton` 写死的英文改为必填 prop `copyLabel`、`copiedLabel`（另支持可选 `disabledLabel`）并内置 Tooltip；`CodeBlockLine` 的 `added` 变体用 `--success` 语义令牌；Markdown 围栏高亮由 `conversation` 结合 `@streamdown/code` 逐行喂入 `CodeBlockLine` |
 | `questionnaire` | 模型提问澄清栏（`Questionnaire`、`QuestionnaireProgress`、`QuestionnaireItem`、`QuestionnaireTitle`、`QuestionnaireDescription`、`QuestionnaireChoices`、`QuestionnaireChoice`、`QuestionnaireChoiceDescription`、`QuestionnaireInput`、`QuestionnaireError`、`QuestionnaireActions`、`QuestionnairePrevious`、`QuestionnaireSkip`、`QuestionnaireNext`、`QuestionnaireSubmit`） | 移除四个导航按钮写死的英文回退文字，由调用方传入本地化标签 |
 | `message-scroller` | 对话记录的滚动容器，由桌面 `conversation` 使用 | `MessageScrollerViewport` 的 `aria-label` 改为必填；`MessageScrollerButton` 里写死的 `Scroll to end`、`Scroll to start` 改成必填的 prop `label` |
 | `sonner` | 全应用唯一的 toast 容器 | 见 [toast](#toast) |
@@ -426,11 +440,11 @@ variant: {
 - `ToggleGroup` 的多选形态（`multiple`）与 `Combobox` 的多选内嵌形态（`multiple`、`inline`）：第一次用到它们的是 v0.1.0 W06 的模型页，在构建后的应用里经调试协议操作过。多选的 `ToggleGroup`：点一段或在它上面按 `Space`、`Enter` 切换这一段的 `aria-pressed`，方向键在段之间移动焦点，整个组是一个 Tab 停靠点；空值是合法的取值，不忽略。多选内嵌的 `Combobox`（另传 `open`）：列表直接排在容器里，焦点留在输入框，`↑` `↓` 移动高亮并把高亮项滚入视野，`Enter` 或点击切换一项的 `aria-selected`；勾选一项后组件会清空输入框（`onInputValueChange` 的 `reason` 是 `"input-clear"`），要保留搜索词的调用方忽略这一次；`filteredItems` 可以由调用方给出，被过滤掉的项保持选中。列表自己的滚动条是隐藏的，要可见的滚动条时在外面包一个滚动容器并让列表不限高。选中的样式和读屏报出的状态没有人看过、听过。
 - 对话滚动容器必须显式传 `autoScroll`，它默认是 `false`（读源码）。探针实测：传了之后内容增长时一直贴底；用户向上滚 240px 后停止跟随并显示“回到底部”按钮，继续增长时位置不动；点按钮回到底部并恢复跟随；不传时内容增长而视口不动。离底部 8px 以内算在底部（`scrollEdgeThreshold` 的默认值，读源码）。消息项带 `content-visibility: auto`，没进过视口的消息用估计高度。行为在 `@shadcn/react` 的 `./message-scroller` 入口里，这个包还在 0.x，版本精确锁定。
 - 探针页面里放过、在引擎里读过 DOM 与计算样式的组件是 Button、Card、Switch、Tabs、Alert、Dialog、Popover、DropdownMenu、对话滚动容器、toast。Tooltip、ContextMenu、Select、Combobox、ScrollArea、ToggleGroup 等只确认了类型检查、lint 与构建通过，表里关于它们的行为是按组件库的文档写的。
-- 探针里装过、目前尚未使用的 `sheet`、`tabs` 不放进本包；对话里的 Markdown 代码块仍由 Streamdown 渲染。
+- 探针里装过、目前尚未使用的 `sheet` 不放进本包。
 
 ## 组合组件
 
-组合组件是 Sokami 用基础组件拼出来、多个插件共用的组件，在 `src/composed/`：`Details`、`RowError`、`SettingGroup` 与 `SettingRow`、`UiProvider`。它们同样不含界面文字：`Details` 的四个固定用词由 `UiProvider` 的 `labels` 给，其余文字由调用方传入。
+组合组件是 Sokami 用基础组件拼出来、多个插件共用的组件，在 `src/composed/`：`Details`、`DiffView`、`RowError`、`SettingGroup` 与 `SettingRow`、`UiProvider`。它们同样不含界面文字：`Details` 的四个固定用词由 `UiProvider` 的 `labels` 给，其余文字由调用方传入。
 
 ### Details
 
@@ -485,7 +499,7 @@ interface RowErrorProps {
 
 ### SettingGroup 与 SettingRow
 
-设置页的卡片和设置行，三个插件的设置页（外观、模型、关于）共用，规则在[设置页的规则](../../plugins/desktop/settings/README.md#设置页的规则)。
+设置页的卡片和设置行，各设置页共用，规则在[设置页的规则](../../plugins/desktop/settings/README.md#设置页的规则)。
 
 ```ts
 interface SettingGroupProps {
@@ -563,7 +577,7 @@ toast 用 Sonner。`Toaster` 与 `toast` 都从 `@sokami/ui-desktop/components/s
 3. 格式化与自动修复。在仓库根运行 `pnpm exec biome check --write packages/ui-desktop/src`。
 4. 类型检查。运行 `pnpm typecheck`。出现 TS2375 或 TS2379 时按下面“严格 TypeScript”的写法改。
 5. Lint。运行 `pnpm lint`。有剩余时按下面“Biome”的原则处理。
-6. 手改。逐项看：`src/lib/`、`src/hooks/` 下有没有新增的 `.tsx` 文件，有就给 `exports` 加精确条目；`package.json` 的依赖有没有变、是不是精确版本；`theme.css` 有没有被改动；写死的英文文字改成 prop；颜色类上的 `dark:` 变体删掉；在[基础组件](#基础组件)的表里加一行。
+6. 手改。逐项看：`src/lib/`、`src/hooks/` 下有没有新增的 `.tsx` 文件，有就给 `exports` 加精确条目；`package.json` 的依赖有没有变、是不是精确版本；`theme.css` 有没有被改动；写死的英文文字改成 prop；保留官方 `base-nova` 的 `dark:` 类；在[基础组件](#基础组件)的表里加一行。
 7. 构建。运行 `pnpm build`，并且要有代码真的引入了新组件：`exports` 漏了条目时类型检查可能发现不了。
 
 之后在明暗两套主题下把新组件的全部状态看一遍（[界面的人工检查](../../docs/testing.md#界面的人工检查)）。

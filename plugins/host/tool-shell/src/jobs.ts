@@ -78,7 +78,12 @@ export interface ShellJobManager {
   run(request: ShellRunRequest): Promise<ShellRunOutcome>;
   get(jobId: BackgroundJobId): BackgroundJobInfo | undefined;
   readOutput(jobId: BackgroundJobId): { info: BackgroundJobInfo; output: string } | undefined;
-  wait(jobId: BackgroundJobId, timeoutMs: number, signal: AbortSignal): Promise<BackgroundJobInfo | undefined>;
+  wait(
+    jobId: BackgroundJobId,
+    timeoutMs: number,
+    signal: AbortSignal,
+    steerSignal?: AbortSignal,
+  ): Promise<BackgroundJobInfo | undefined>;
   list(sessionId?: SessionId): BackgroundJobInfo[];
   kill(jobId: BackgroundJobId): boolean;
   killSession(sessionId: SessionId): number;
@@ -338,10 +343,10 @@ export function createShellJobManager(options: ShellJobManagerOptions = {}): She
       return { info: toJobInfo(job), output: job.buffer };
     },
 
-    async wait(jobId, timeoutMs, signal) {
+    async wait(jobId, timeoutMs, signal, steerSignal) {
       const job = jobs.get(jobId);
       if (job === undefined) return undefined;
-      if (job.status !== "running" || signal.aborted) return toJobInfo(job);
+      if (job.status !== "running" || signal.aborted || steerSignal?.aborted === true) return toJobInfo(job);
       await new Promise<void>((resolve) => {
         let settled = false;
         const finish = (): void => {
@@ -349,10 +354,16 @@ export function createShellJobManager(options: ShellJobManagerOptions = {}): She
           settled = true;
           clearTimeout(timer);
           signal.removeEventListener("abort", finish);
+          steerSignal?.removeEventListener("abort", finish);
           resolve();
         };
         const timer = setTimeout(finish, Math.max(0, timeoutMs));
         signal.addEventListener("abort", finish, { once: true });
+        steerSignal?.addEventListener("abort", finish, { once: true });
+        if (signal.aborted || steerSignal?.aborted === true) {
+          finish();
+          return;
+        }
         void job.done.then(finish);
       });
       return toJobInfo(job);

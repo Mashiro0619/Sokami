@@ -86,17 +86,19 @@ export function sanitizePersistedParams(params: JsonObject): JsonObject {
   }
 }
 
-/** Serializes in-memory tab groups into the bounded persisted layout shape. */
+/** Serializes in-memory tab groups into the bounded persisted layout shape, omitting ephemeral tabs. */
 export function serializePanelLayout(
   groups: ReadonlyMap<string, { readonly tabs: readonly PanelTab[]; readonly activeId: string | null }>,
   parseId: (id: string) => { readonly kind: string; readonly key: string } | null,
+  ephemeralKind?: string,
 ): PersistedPanelLayout {
   const out: Record<string, PersistedScopeLayout> = {};
   let scopeCount = 0;
   for (const [scopeId, group] of groups) {
-    if (group.tabs.length === 0) continue;
+    const persisted = ephemeralKind === undefined ? group.tabs : group.tabs.filter((tab) => tab.kind !== ephemeralKind);
+    if (persisted.length === 0) continue;
     if (scopeCount >= MAX_SCOPES) break;
-    const tabs: PersistedPanelTab[] = group.tabs.slice(0, MAX_TABS_PER_SCOPE).map((tab) => ({
+    const tabs: PersistedPanelTab[] = persisted.slice(0, MAX_TABS_PER_SCOPE).map((tab) => ({
       kind: tab.kind,
       key: tab.key,
       params: sanitizePersistedParams(tab.params),

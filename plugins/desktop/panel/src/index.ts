@@ -28,10 +28,11 @@ import type {
 } from "./entries.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import {
-  aggregateSessionChanges,
-  EMPTY_CHANGES,
+  collectDescendantSessionIds,
   EMPTY_OVERVIEW,
+  findLatestFamilyChangeTarget,
   type OverviewSnapshot,
+  resolveRootSessionId,
   summarizeDiagnostics,
   summarizeGitStatus,
   summarizeMcp,
@@ -47,7 +48,7 @@ import {
   preferredIdeSchema,
 } from "./settings.ts";
 import { WORKBENCH_SETTINGS_CHILDREN } from "./slots.ts";
-import { createPanelModel } from "./store.ts";
+import { createPanelModel, NEW_TAB_KEY, NEW_TAB_KIND } from "./store.ts";
 import type { PanelScope, PanelService as PanelServiceContract } from "./types.ts";
 
 export type {
@@ -131,6 +132,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   const model = createPanelModel({
     onReveal: () => shell.setAsideOpen(true),
+    onDismiss: () => shell.setAsideOpen(false),
     onLayoutChanged: (layout) => {
       settings.set(PANEL_LAYOUT_KEY, layout).catch((error: unknown) => {
         logger.warn("panel layout not saved", { error });
@@ -281,13 +283,27 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   let fullOverviewGen = 0;
   let lastOverviewContextKey = "";
 
-  const resolveActiveSessionId = (): SessionId | null => {
-    const current = sessions.currentSource.getSnapshot().current;
-    return current?.kind === "session" ? current.sessionId : null;
+  /** Resolves the root main session that owns the Overview Card (never switches to a child subagent). */
+  const resolveOverviewRootSessionId = (): SessionId | null => {
+    const panes = sessions.panesSource.getSnapshot();
+    const primaryTarget = panes.primary.target;
+    const activeTarget = sessions.currentSource.getSnapshot().current;
+    const candidate =
+      primaryTarget?.kind === "session"
+        ? primaryTarget.sessionId
+        : activeTarget?.kind === "session"
+          ? activeTarget.sessionId
+          : null;
+    return resolveRootSessionId(candidate, sessions.list());
+  };
+
+  const resolveOverviewFamilyIds = (rootId: SessionId | null): SessionId[] => {
+    if (rootId === null) return [];
+    return [rootId, ...collectDescendantSessionIds(rootId, sessions.list())];
   };
 
   const resolveActiveWorktreeCwd = (projectId: ProjectId): string | undefined => {
-    const sessionId = resolveActiveSessionId();
+    const sessionId = resolveOverviewRootSessionId();
     if (sessionId === null) return undefined;
     const summary = sessions.get(sessionId);
     if (summary?.projectId !== projectId) return undefined;
@@ -304,7 +320,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       ...prev,
       sessionId,
       projectId,
-      ...(sessionChanged ? { changes: EMPTY_CHANGES, subagents: [] } : {}),
+      ...(sessionChanged ? { subagents: [] } : {}),
       ...(projectChanged ? { git: null, diagnostics: null, skills: null, mcp: null } : {}),
     };
     overviewStore.set(next);
@@ -313,7 +329,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   const refreshOverview = (full: boolean): void => {
     if (!loaded) return;
-    const sessionId = resolveActiveSessionId();
+    const sessionId = resolveOverviewRootSessionId();
     const scope = model.scopeSource.getSnapshot();
     const projectId = scope.projectId;
     if (host.connection.getSnapshot().state !== "connected") {
@@ -324,32 +340,40 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     }
 
     const base = sanitizeOverviewForContext(sessionId, projectId);
-    const changesPromise =
-      sessionId === null
-        ? Promise.resolve(EMPTY_CHANGES)
-        : host
-            .request("changes/listSession", { sessionId })
-            .then(({ turns }) => aggregateSessionChanges(turns))
-            .catch(() => EMPTY_CHANGES);
+    const allSessions = sessions.list();
+    const descendantIds = sessionId === null ? [] : collectDescendantSessionIds(sessionId, allSessions);
 
     const subagentsPromise =
       sessionId === null
         ? Promise.resolve([] as OverviewSnapshot["subagents"])
         : host
-            .request("subagents/list", { parentSessionId: sessionId })
-            .then(({ subagents }) => subagents)
+            .request("subagents/list", {})
+            .then(({ subagents }) => {
+              // Include direct children and any nested descendants belonging to `sessionId`.
+              const familySet = new Set<SessionId>([sessionId, ...descendantIds]);
+              let grew = true;
+              while (grew) {
+                grew = false;
+                for (const sub of subagents) {
+                  if (familySet.has(sub.parentSessionId) && !familySet.has(sub.sessionId)) {
+                    familySet.add(sub.sessionId);
+                    grew = true;
+                  }
+                }
+              }
+              return subagents.filter((sub) => sub.sessionId !== sessionId && familySet.has(sub.sessionId));
+            })
             .catch(() => [] as OverviewSnapshot["subagents"]);
 
     if (!full) {
       const gen = ++lightOverviewGen;
-      void Promise.all([changesPromise, subagentsPromise]).then(([changes, subagents]) => {
+      void subagentsPromise.then((subagents) => {
         if (!loaded || gen !== lightOverviewGen) return;
-        if (resolveActiveSessionId() !== sessionId) return;
+        if (resolveOverviewRootSessionId() !== sessionId) return;
         const latest = overviewStore.getSnapshot();
         overviewStore.set({
           ...latest,
           sessionId,
-          changes,
           subagents,
         });
       });
@@ -387,33 +411,28 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       .then((res) => summarizeMcp(res))
       .catch(() => null);
 
-    void Promise.all([
-      changesPromise,
-      subagentsPromise,
-      gitPromise,
-      diagnosticsPromise,
-      skillsPromise,
-      mcpPromise,
-    ]).then(([changes, subagents, git, diagnostics, skills, mcp]) => {
-      if (!loaded || gen !== fullOverviewGen) return;
-      overviewStore.set({
-        loading: false,
-        sessionId,
-        projectId,
-        changes,
-        subagents,
-        git,
-        diagnostics,
-        skills,
-        mcp,
-      });
-    });
+    void Promise.all([subagentsPromise, gitPromise, diagnosticsPromise, skillsPromise, mcpPromise]).then(
+      ([subagents, git, diagnostics, skills, mcp]) => {
+        if (!loaded || gen !== fullOverviewGen) return;
+        overviewStore.set({
+          loading: false,
+          sessionId,
+          projectId,
+          subagents,
+          git,
+          diagnostics,
+          skills,
+          mcp,
+        });
+      },
+    );
   };
 
   const syncOverviewContext = (): void => {
-    const sessionId = resolveActiveSessionId();
+    const sessionId = resolveOverviewRootSessionId();
     const projectId = model.scopeSource.getSnapshot().projectId;
-    const contextKey = `${sessionId ?? ""}\0${projectId ?? ""}\0${overviewOpen ? "1" : "0"}`;
+    const familyCount = resolveOverviewFamilyIds(sessionId).length;
+    const contextKey = `${sessionId ?? ""}\0${projectId ?? ""}\0${familyCount}\0${overviewOpen ? "1" : "0"}`;
     if (contextKey === lastOverviewContextKey) return;
     lastOverviewContextKey = contextKey;
     refreshOverview(overviewOpen);
@@ -433,11 +452,11 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       }
     }),
   );
-  host.onNotification("changes/updated", ({ sessionId }) => {
-    if (sessionId === resolveActiveSessionId()) refreshOverview(overviewOpen);
-  });
   host.onNotification("subagents/updated", ({ parentSessionId }) => {
-    if (parentSessionId === resolveActiveSessionId()) refreshOverview(overviewOpen);
+    const rootId = resolveOverviewRootSessionId();
+    if (rootId !== null && resolveOverviewFamilyIds(rootId).includes(parentSessionId)) {
+      refreshOverview(overviewOpen);
+    }
   });
   host.onNotification("diagnostics/updated", (snap) => {
     if (overviewOpen && snap.projectId === model.scopeSource.getSnapshot().projectId) {
@@ -456,10 +475,22 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     }),
   );
   ctx.effect(() =>
+    sessions.panesSource.subscribe(() => {
+      syncOverviewContext();
+    }),
+  );
+  ctx.effect(() =>
+    sessions.listSource.subscribe(() => {
+      syncOverviewContext();
+    }),
+  );
+  ctx.effect(() =>
     model.scopeSource.subscribe(() => {
       syncOverviewContext();
     }),
   );
+
+  let changesLaunchGen = 0;
 
   const launchPanelKind = (
     def: Parameters<PanelShellInjected["onLaunch"]>[0],
@@ -473,20 +504,54 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     });
   };
 
+  /** Launches a panel kind; when opening `changes.review` with subagents present, resolves the newest family change turn on demand. */
+  const launchWithFamilyReviewTarget = (
+    def: Parameters<PanelShellInjected["onLaunch"]>[0],
+    scope: Parameters<PanelShellInjected["onLaunch"]>[1],
+  ): void => {
+    launchPanelKind(def, scope);
+    if (def.kind !== "changes.review" || host.connection.getSnapshot().state !== "connected") return;
+    const rootId = resolveOverviewRootSessionId();
+    if (rootId === null) return;
+    const familyIds = resolveOverviewFamilyIds(rootId);
+    if (familyIds.length <= 1) return;
+    const gen = ++changesLaunchGen;
+    void Promise.all(
+      familyIds.map((sid) =>
+        host
+          .request("changes/listSession", { sessionId: sid })
+          .then(({ turns }) => ({ turns }))
+          .catch(() => ({ turns: [] as const })),
+      ),
+    ).then((entries) => {
+      if (!loaded || gen !== changesLaunchGen) return;
+      if (resolveOverviewRootSessionId() !== rootId) return;
+      const target = findLatestFamilyChangeTarget(entries);
+      if (target === null) return;
+      if (!model.tabsSource.getSnapshot().some((tab) => tab.kind === "changes.review" && tab.key === "active")) return;
+      model.updateTab("changes.review", "active", {
+        params: { sessionId: target.sessionId, turnId: target.turnId },
+      });
+    });
+  };
+
   ctx.slots.register(
     {
       name: "workbench.aside",
       inject: (): PanelShellInjected => ({
         sources: {
+          asideOpen: shell.asideOpen,
           scope: model.scopeSource,
           tabs: model.tabsSource,
           activeTab: model.activeTabSource,
           kinds: model.kindsSource,
         },
         onActivate: (kind, key) => model.activate(kind, key),
+        onFocusTab: (kind, key) => model.open({ kind, key, reveal: true }),
+        onNewTab: () => model.open({ kind: NEW_TAB_KIND, key: NEW_TAB_KEY, reveal: true }),
         onCloseTab: (kind, key) => void model.close(kind, key),
         onUpdateTab: (kind, key, patch) => model.updateTab(kind, key, patch),
-        onLaunch: launchPanelKind,
+        onLaunch: launchWithFamilyReviewTarget,
         onOpenPreferredIde: (projectPath) => openProjectInIde(projectPath),
       }),
     },
@@ -534,17 +599,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           overviewOpen = open;
           if (open) refreshOverview(true);
         },
-        onLaunch: launchPanelKind,
-        onOpenChangeFile: (file) => {
-          const params = { sessionId: file.sessionId, turnId: file.turnId, path: file.path };
-          model.open({
-            kind: "changes.review",
-            key: "active",
-            params,
-            reveal: true,
-          });
-          model.updateTab("changes.review", "active", { params });
-        },
+        onLaunch: launchWithFamilyReviewTarget,
         onOpenSession: (sessionId) => {
           shell.showView("workbench");
           sessions.open(sessionId);

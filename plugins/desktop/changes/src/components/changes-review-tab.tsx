@@ -12,17 +12,20 @@ import { Button } from "@sokami/ui-desktop/components/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@sokami/ui-desktop/components/empty";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@sokami/ui-desktop/components/select";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
+import { Toggle } from "@sokami/ui-desktop/components/toggle";
 import { ToggleGroup, ToggleGroupItem } from "@sokami/ui-desktop/components/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import type { DiffLineSelection, DiffViewMode } from "@sokami/ui-desktop/composed/diff-view";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import {
+  ArrowLeftRight,
   ChevronsDownUp,
   ChevronsUpDown,
   Columns2,
   GitCompareArrows,
   MessageSquareQuote,
   PanelLeft,
+  PanelRight,
   Redo2,
   Rows2,
   Send,
@@ -30,10 +33,14 @@ import {
   WrapText,
 } from "lucide-react";
 import {
+  type CSSProperties,
   Fragment,
+  type KeyboardEvent,
+  type PointerEvent,
   type ReactNode,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -44,18 +51,22 @@ import {
   ALL_TURNS_VALUE,
   areAllFilesCollapsed,
   buildReviewEntries,
+  clampFileListWidth,
   computeInitialEagerKeys,
+  computeResizedFileListWidth,
+  FILE_LIST_WIDTH,
   type FileSectionMeasurement,
   fileItemKey,
   formatBusyActionKey,
   hasPrecedingPendingDiff,
+  maxFileListWidthForContainer,
   orderEntriesForLoading,
   pickVisibleFileKey,
   type ReviewFileEntry,
   type ReviewTurnSelection,
   toggleCollapseAll,
 } from "../review-helpers.ts";
-import type { DiffModeSetting } from "../settings.ts";
+import type { DiffModeSetting, FileListSideSetting } from "../settings.ts";
 import { type ChangesStore, type InlineReviewComment, turnRevisionKey } from "../store.ts";
 import { ConflictDialog, type ConflictDialogState } from "./conflict-dialog.tsx";
 import { type DiffLoadState, FileStatusBadge, ReviewFileCard } from "./review-file-card.tsx";
@@ -65,6 +76,8 @@ export interface ChangesReviewTabDeps {
   readonly currentSource: Source<CurrentState>;
   readonly connectionSource: Source<ConnectionState>;
   readonly diffModeSource: Source<DiffModeSetting | undefined>;
+  readonly fileListWidthSource: Source<number | undefined>;
+  readonly fileListSideSource: Source<FileListSideSetting | undefined>;
   readonly t: Translate;
   readonly actions: ReviewTabActions;
 }
@@ -103,11 +116,24 @@ export function ChangesReviewTab({
   active,
   deps,
 }: PanelTabComponentProps & { readonly deps: ChangesReviewTabDeps }) {
-  const { store, currentSource, connectionSource, diffModeSource, t, actions } = deps;
+  const {
+    store,
+    currentSource,
+    connectionSource,
+    diffModeSource,
+    fileListWidthSource,
+    fileListSideSource,
+    t,
+    actions,
+  } = deps;
   const changesState = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const currentState = useSyncExternalStore(currentSource.subscribe, currentSource.getSnapshot);
   const connection = useSyncExternalStore(connectionSource.subscribe, connectionSource.getSnapshot);
   const diffMode = useSyncExternalStore(diffModeSource.subscribe, diffModeSource.getSnapshot) ?? "unified";
+  const savedFileListWidth =
+    useSyncExternalStore(fileListWidthSource.subscribe, fileListWidthSource.getSnapshot) ?? FILE_LIST_WIDTH.initial;
+  const fileListSide = useSyncExternalStore(fileListSideSource.subscribe, fileListSideSource.getSnapshot) ?? "left";
+  const fileListId = useId();
 
   const connected = connection.state === "connected";
   const paramSessionId = readParamString(tab.params.sessionId) as SessionId | undefined;
@@ -127,6 +153,13 @@ export function ChangesReviewTab({
     paramTurnId !== undefined && paramPath !== undefined ? fileItemKey(paramTurnId, paramPath) : null,
   );
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [bodyEl, setBodyEl] = useState<HTMLDivElement | null>(null);
+  const [bodyWidth, setBodyWidth] = useState(0);
+  const [fileListDrag, setFileListDrag] = useState<{
+    readonly start: number;
+    readonly from: number;
+    readonly current: number;
+  } | null>(null);
   const [wrap, setWrap] = useState(false);
   const [collapsedKeys, setCollapsedKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [requestedKeys, setRequestedKeys] = useState<ReadonlySet<string>>(() => new Set());
@@ -651,6 +684,83 @@ export function ChangesReviewTab({
     [actions],
   );
 
+  // Measure review body width so the resizable file-list sidebar never starves the diff stream.
+  useEffect(() => {
+    if (bodyEl === null) return;
+    const sync = (): void => {
+      const width = Math.round(bodyEl.getBoundingClientRect().width);
+      setBodyWidth((prev) => (prev === width ? prev : width));
+    };
+    sync();
+    const observer = new ResizeObserver(sync);
+    observer.observe(bodyEl);
+    return () => observer.disconnect();
+  }, [bodyEl]);
+
+  // Keep global col-resize cursor & suppress accidental text selection while dragging the divider.
+  const draggingFileList = fileListDrag !== null;
+  useEffect(() => {
+    if (!draggingFileList) return;
+    const prevCursor = document.body.style.cursor;
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+    return () => {
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevUserSelect;
+    };
+  }, [draggingFileList]);
+
+  const maxFileListWidth = maxFileListWidthForContainer(bodyWidth);
+  const fileListWidth = clampFileListWidth(fileListDrag?.current ?? savedFileListWidth, bodyWidth);
+
+  const onFileListPointerDown = (event: PointerEvent<HTMLDivElement>): void => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.currentTarget.focus();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    setFileListDrag({ start: event.clientX, from: fileListWidth, current: fileListWidth });
+  };
+  const onFileListPointerMove = (event: PointerEvent<HTMLDivElement>): void => {
+    if (fileListDrag === null) return;
+    setFileListDrag({
+      ...fileListDrag,
+      current: computeResizedFileListWidth(
+        fileListDrag.from,
+        event.clientX - fileListDrag.start,
+        fileListSide,
+        bodyWidth,
+      ),
+    });
+  };
+  const onFileListPointerUp = (): void => {
+    if (fileListDrag === null) return;
+    if (fileListDrag.current !== fileListDrag.from) actions.setFileListWidth(fileListDrag.current);
+    setFileListDrag(null);
+  };
+  const onFileListKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (event.key === "Escape") {
+      if (fileListDrag === null) return;
+      event.preventDefault();
+      setFileListDrag(null);
+      return;
+    }
+    const deltaStep = fileListSide === "right" ? -FILE_LIST_WIDTH.step : FILE_LIST_WIDTH.step;
+    const target =
+      event.key === "ArrowLeft"
+        ? fileListWidth - deltaStep
+        : event.key === "ArrowRight"
+          ? fileListWidth + deltaStep
+          : event.key === "Home"
+            ? FILE_LIST_WIDTH.min
+            : event.key === "End"
+              ? maxFileListWidth
+              : null;
+    if (target === null) return;
+    event.preventDefault();
+    actions.setFileListWidth(clampFileListWidth(target, bodyWidth));
+  };
+
   if (entries.length === 0) {
     return (
       <div className="flex size-full items-center justify-center p-6">
@@ -722,7 +832,7 @@ export function ChangesReviewTab({
           </span>
         )}
 
-        <span className="inline-flex items-center gap-1 font-mono text-[11.5px] tabular-nums">
+        <span className="inline-flex items-center gap-1 font-mono text-xs tabular-nums">
           {totalAdditions > 0 ? <span className="text-success">+{totalAdditions}</span> : null}
           {totalDeletions > 0 ? <span className="text-destructive">−{totalDeletions}</span> : null}
         </span>
@@ -731,23 +841,47 @@ export function ChangesReviewTab({
           <Tooltip>
             <TooltipTrigger
               render={
-                <Button
-                  type="button"
-                  variant={sidebarOpen ? "secondary" : "ghost"}
-                  size="icon-sm"
-                  className="size-7"
+                <Toggle
+                  size="sm"
+                  className="size-7 min-w-7 px-0"
                   aria-label={sidebarOpen ? t("changes.review.hideFileList") : t("changes.review.showFileList")}
-                  aria-pressed={sidebarOpen}
-                  onClick={() => setSidebarOpen((prev) => !prev)}
+                  pressed={sidebarOpen}
+                  onPressedChange={setSidebarOpen}
                 />
               }
             >
-              <PanelLeft className="size-3.5" />
+              {fileListSide === "right" ? <PanelRight className="size-3.5" /> : <PanelLeft className="size-3.5" />}
             </TooltipTrigger>
             <TooltipContent>
               {sidebarOpen ? t("changes.review.hideFileList") : t("changes.review.showFileList")}
             </TooltipContent>
           </Tooltip>
+
+          {sidebarOpen ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    className="hidden size-7 @2xl:inline-flex"
+                    aria-label={
+                      fileListSide === "left"
+                        ? t("changes.review.moveFileListRight")
+                        : t("changes.review.moveFileListLeft")
+                    }
+                    onClick={() => actions.setFileListSide(fileListSide === "left" ? "right" : "left")}
+                  />
+                }
+              >
+                <ArrowLeftRight className="size-3.5" />
+              </TooltipTrigger>
+              <TooltipContent>
+                {fileListSide === "left" ? t("changes.review.moveFileListRight") : t("changes.review.moveFileListLeft")}
+              </TooltipContent>
+            </Tooltip>
+          ) : null}
 
           {entries.length > 1 ? (
             <Tooltip>
@@ -794,14 +928,12 @@ export function ChangesReviewTab({
           <Tooltip>
             <TooltipTrigger
               render={
-                <Button
-                  type="button"
-                  variant={wrap ? "secondary" : "ghost"}
-                  size="icon-sm"
-                  className="size-7"
+                <Toggle
+                  size="sm"
+                  className="size-7 min-w-7 px-0"
                   aria-label={t("changes.review.wrap")}
-                  aria-pressed={wrap}
-                  onClick={() => setWrap((prev) => !prev)}
+                  pressed={wrap}
+                  onPressedChange={setWrap}
                 />
               }
             >
@@ -815,8 +947,8 @@ export function ChangesReviewTab({
                 <Button
                   type="button"
                   variant="outline"
-                  size="xs"
-                  className="h-7 gap-1 px-2 text-xs"
+                  size="sm"
+                  className="text-xs"
                   disabled={actionDisabled}
                   focusableWhenDisabled={actionDisabled && disabledReason !== null}
                   onClick={() => void runAction(singleTurn, "undo")}
@@ -838,8 +970,8 @@ export function ChangesReviewTab({
                 <Button
                   type="button"
                   variant="outline"
-                  size="xs"
-                  className="h-7 gap-1 px-2 text-xs"
+                  size="sm"
+                  className="text-xs"
                   disabled={actionDisabled}
                   focusableWhenDisabled={actionDisabled && disabledReason !== null}
                   onClick={() => void runAction(singleTurn, "redo")}
@@ -865,31 +997,35 @@ export function ChangesReviewTab({
             <MessageSquareQuote className="size-3.5 text-foreground" aria-hidden="true" />
             <span>{t("changes.review.pendingComments", { count: sessionComments.length })}</span>
           </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            className="h-6 gap-1 px-2 text-[11.5px]"
-            onClick={actions.focusComposer}
-          >
+          <Button type="button" variant="outline" size="xs" onClick={actions.focusComposer}>
             <Send className="size-3" />
             <span>{t("changes.review.focusComposer")}</span>
           </Button>
         </div>
       ) : null}
 
-      {/* Responsive body: stacked below @2xl (672px), two-column outline + all-files diff stream above @2xl */}
+      {/* Responsive body: stacked below @2xl (672px), two-column resizable outline + all-files diff stream above @2xl */}
       <div
+        ref={setBodyEl}
         className={cn(
-          "min-h-0 flex-1",
-          sidebarOpen ? "grid grid-rows-[auto_1fr] @2xl:grid-cols-[220px_1fr] @2xl:grid-rows-1" : "flex flex-col",
+          "relative min-h-0 flex-1",
+          sidebarOpen
+            ? fileListSide === "right"
+              ? "grid grid-rows-[auto_1fr] @2xl:grid-cols-[1fr_var(--changes-file-list-width)] @2xl:grid-rows-1"
+              : "grid grid-rows-[auto_1fr] @2xl:grid-cols-[var(--changes-file-list-width)_1fr] @2xl:grid-rows-1"
+            : "flex flex-col",
         )}
+        style={sidebarOpen ? ({ "--changes-file-list-width": `${fileListWidth}px` } as CSSProperties) : undefined}
       >
-        {/* Left file outline navigator */}
+        {/* File outline navigator (left or right dockable above @2xl) */}
         {sidebarOpen ? (
           <nav
+            id={fileListId}
             aria-label={t("changes.review.fileListLabel")}
-            className="max-h-36 overflow-y-auto border-b border-border bg-muted/20 p-1.5 @2xl:max-h-none @2xl:border-r @2xl:border-b-0"
+            className={cn(
+              "max-h-36 min-w-0 overflow-x-hidden overflow-y-auto border-b border-border bg-muted/20 p-1.5 @2xl:max-h-none @2xl:border-b-0",
+              fileListSide === "right" ? "@2xl:order-2 @2xl:border-l" : "@2xl:order-1 @2xl:border-r",
+            )}
           >
             <div className="flex flex-col gap-0.5">
               {activeTurns.map((turn) => {
@@ -897,7 +1033,7 @@ export function ChangesReviewTab({
                 return (
                   <Fragment key={turn.turnId}>
                     {scope === "all" ? (
-                      <div className="px-2 pt-2 pb-1 text-[11px] font-medium text-muted-foreground first:pt-1">
+                      <div className="px-2 pt-2 pb-1 text-xs font-medium text-muted-foreground first:pt-1">
                         {t("changes.review.turnLabel", { index: turnIndex })}
                       </div>
                     ) : null}
@@ -923,22 +1059,28 @@ export function ChangesReviewTab({
                           onClick={() => jumpToFile(key)}
                         >
                           <FileStatusBadge status={file.status} />
-                          <span
-                            className={cn(
-                              "min-w-0 flex-1 truncate font-mono text-[11.5px]",
-                              file.state === "reverted" && "line-through opacity-75",
-                            )}
-                            title={file.display}
-                          >
-                            {file.display}
-                          </span>
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <span
+                                  className={cn(
+                                    "min-w-0 flex-1 truncate font-mono text-xs",
+                                    file.state === "reverted" && "line-through opacity-75",
+                                  )}
+                                />
+                              }
+                            >
+                              {file.display}
+                            </TooltipTrigger>
+                            <TooltipContent className="font-mono">{file.display}</TooltipContent>
+                          </Tooltip>
                           {commentCount > 0 ? (
-                            <Badge variant="secondary" className="h-4 min-w-4 px-1 text-[10px]">
+                            <Badge variant="secondary" className="min-w-5 px-1.5 tabular-nums">
                               {commentCount}
                             </Badge>
                           ) : null}
                           {file.stored && file.binary !== true ? (
-                            <span className="shrink-0 font-mono text-[10.5px] tabular-nums">
+                            <span className="shrink-0 font-mono text-xs tabular-nums">
                               {file.additions !== null && file.additions > 0 ? (
                                 <span className="text-success">+{file.additions}</span>
                               ) : null}
@@ -957,11 +1099,46 @@ export function ChangesReviewTab({
           </nav>
         ) : null}
 
+        {sidebarOpen ? (
+          // biome-ignore lint/a11y/useSemanticElements: a focusable separator is a widget with a value; `hr` is not.
+          <div
+            role="separator"
+            tabIndex={0}
+            aria-orientation="vertical"
+            aria-valuemin={FILE_LIST_WIDTH.min}
+            aria-valuemax={maxFileListWidth}
+            aria-valuenow={fileListWidth}
+            aria-label={t("changes.review.resizeFileList")}
+            aria-controls={fileListId}
+            className={cn(
+              "group absolute inset-y-0 z-10 hidden w-2 cursor-col-resize touch-none outline-none @2xl:block",
+              fileListSide === "right" ? "translate-x-1/2" : "-translate-x-1/2",
+            )}
+            style={fileListSide === "right" ? { right: fileListWidth } : { left: fileListWidth }}
+            onPointerDown={onFileListPointerDown}
+            onPointerMove={onFileListPointerMove}
+            onPointerUp={onFileListPointerUp}
+            onPointerCancel={() => setFileListDrag(null)}
+            onDoubleClick={() => actions.setFileListWidth(FILE_LIST_WIDTH.initial)}
+            onKeyDown={onFileListKeyDown}
+          >
+            <div
+              className={cn(
+                "mx-auto h-full w-0.5 transition-colors group-hover:bg-ring group-focus-visible:bg-ring",
+                fileListDrag !== null && "bg-ring",
+              )}
+            />
+          </div>
+        ) : null}
+
         {/* Continuous PR-style all-files diff stream */}
         <div
           ref={setScrollRoot}
           data-slot="changes-diff-stream"
-          className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden"
+          className={cn(
+            "min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden",
+            sidebarOpen && (fileListSide === "right" ? "@2xl:order-1" : "@2xl:order-2"),
+          )}
         >
           <div className="flex flex-col gap-3 px-2.5 pt-2.5 pb-4">
             {entries.map((entry, index) => {
@@ -988,7 +1165,7 @@ export function ChangesReviewTab({
                         <span className="text-muted-foreground">
                           {t("changes.review.filesCount", { count: entry.turn.files.length })}
                         </span>
-                        <span className="inline-flex items-center gap-1 font-mono text-[11px] tabular-nums">
+                        <span className="inline-flex items-center gap-1 font-mono text-xs tabular-nums">
                           {entry.turn.additions > 0 ? (
                             <span className="text-success">+{entry.turn.additions}</span>
                           ) : null}
@@ -1005,7 +1182,6 @@ export function ChangesReviewTab({
                                 type="button"
                                 variant="outline"
                                 size="xs"
-                                className="h-6 gap-1 px-2 text-[11.5px]"
                                 disabled={actionDisabled}
                                 focusableWhenDisabled={actionDisabled && disabledReason !== null}
                                 onClick={() => void runAction(entry.turn, "undo")}
@@ -1027,7 +1203,6 @@ export function ChangesReviewTab({
                                 type="button"
                                 variant="outline"
                                 size="xs"
-                                className="h-6 gap-1 px-2 text-[11.5px]"
                                 disabled={actionDisabled}
                                 focusableWhenDisabled={actionDisabled && disabledReason !== null}
                                 onClick={() => void runAction(entry.turn, "redo")}

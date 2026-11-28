@@ -77,9 +77,9 @@ export function CompactionMarker({ compaction, t }: CompactionMarkerProps) {
                 </Alert>
               )}
               {compaction.summary !== "" && (
-                <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words font-sans leading-relaxed text-foreground">
+                <div className="max-h-72 overflow-auto whitespace-pre-wrap break-words leading-relaxed text-foreground">
                   {compaction.summary}
-                </pre>
+                </div>
               )}
               {hasFiles && (
                 <>

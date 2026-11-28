@@ -9,7 +9,17 @@ import { CONNECTION_CLOSED, RPC_CODE, RpcError } from "@sokami/rpc";
 import { createSessionsCommands } from "./commands.ts";
 import { errorText, removeError, renameError } from "./errors.ts";
 import { createSessionsModel } from "./model.ts";
-import { compactAge, DEFAULT_ROWS, focusAfterRemoval, listKey, rowStatus, visibleRows } from "./rows.ts";
+import {
+  compactAge,
+  countRunningRootSessions,
+  DEFAULT_ROWS,
+  filterActiveSessions,
+  focusAfterRemoval,
+  listArchivedSessions,
+  listKey,
+  rowStatus,
+  visibleRows,
+} from "./rows.ts";
 import { createSessionsViewStore } from "./view-store.ts";
 
 const MODEL_ID: ModelId = newId("mdl");
@@ -475,4 +485,114 @@ test("the wording of errors: a code of its own, or the general text with details
     details: "protocol.internal: failed with protocol.internal",
   });
   assert.equal(errorText("plain"), "plain");
+});
+
+test("filterActiveSessions excludes archived sessions and all subagents; listArchivedSessions sorts by archivedAt desc", () => {
+  const activeRoot = summary("active root");
+  const activeChild = summary("active child", { kind: "subagent", parentSessionId: activeRoot.id });
+  const detachedChild = summary("detached child", { kind: "subagent" });
+  const archivedOld = summary("archived old", { archivedAt: 1000 });
+  const archivedNew = summary("archived new", { archivedAt: 3000 });
+  const archivedParentChild = summary("orphan child of archived parent", {
+    kind: "subagent",
+    parentSessionId: archivedNew.id,
+  });
+  const archivedGrandChild = summary("grandchild of archived parent", {
+    kind: "subagent",
+    parentSessionId: archivedParentChild.id,
+  });
+  const archivedSubagent = summary("archived subagent", {
+    kind: "subagent",
+    parentSessionId: activeRoot.id,
+    archivedAt: 4000,
+  });
+
+  const all = [
+    activeRoot,
+    activeChild,
+    detachedChild,
+    archivedOld,
+    archivedNew,
+    archivedParentChild,
+    archivedGrandChild,
+    archivedSubagent,
+  ];
+  assert.deepEqual(ids(filterActiveSessions(all)), [activeRoot.id]);
+  assert.deepEqual(ids(listArchivedSessions(all)), [archivedNew.id, archivedOld.id]);
+});
+
+test("confirmRemove skips archived sessions when picking next focus, and restore skips an archived lastOpened session", async () => {
+  const first = summary("first");
+  const archivedMid = summary("archived mid", { archivedAt: 9000 });
+  const last = summary("last");
+  const h = setup([first, archivedMid, last]);
+
+  h.store.actions.focusSession(first.id);
+  h.commands.remove(undefined);
+  const removing = h.commands.confirmRemove(first.id);
+  h.answer("session/delete").resolve({});
+  assert.equal(await removing, null);
+  assert.equal(h.store.getSnapshot().pendingFocus, last.id);
+
+  const archivedSaved = summary("archived saved", { archivedAt: 9500 });
+  const model = createSessionsModel({
+    request: async (method) => {
+      if (method === "session/list") return { sessions: [archivedSaved] } as never;
+      return {} as never;
+    },
+    projects: { status: () => "ready", registered: () => true },
+    settings: { status: () => "ready", lastOpened: () => archivedSaved.id, saveLastOpened: async () => {} },
+    frame: (flush) => flush(),
+    logWarn: () => {},
+  });
+  await model.reload();
+  assert.deepEqual(model.currentSource.getSnapshot().current, { kind: "new", projectId: null });
+  model.dispose();
+});
+
+test("countRunningRootSessions counts active root sessions running directly or via nested subagents", () => {
+  const directRunning = summary("direct", { lastTurn: lastTurn("running") });
+  const idleParent = summary("idle parent");
+  const childRunning = summary("child", {
+    kind: "subagent",
+    parentSessionId: idleParent.id,
+    lastTurn: lastTurn("running"),
+  });
+  const grandParent = summary("grand parent");
+  const midChild = summary("mid", { kind: "subagent", parentSessionId: grandParent.id });
+  const grandChildRunning = summary("grandchild", {
+    kind: "subagent",
+    parentSessionId: midChild.id,
+    lastTurn: lastTurn("running"),
+  });
+  const archivedRunning = summary("archived", { archivedAt: 1234, lastTurn: lastTurn("running") });
+  const cycleAId = newId("ses", 9991);
+  const cycleBId = newId("ses", 9992);
+  const cycleA = summary("cycleA", {
+    id: cycleAId,
+    kind: "subagent",
+    parentSessionId: cycleBId,
+    lastTurn: lastTurn("running"),
+  });
+  const cycleB = summary("cycleB", {
+    id: cycleBId,
+    kind: "subagent",
+    parentSessionId: cycleAId,
+    lastTurn: lastTurn("running"),
+  });
+
+  assert.equal(
+    countRunningRootSessions([
+      directRunning,
+      idleParent,
+      childRunning,
+      grandParent,
+      midChild,
+      grandChildRunning,
+      archivedRunning,
+      cycleA,
+      cycleB,
+    ]),
+    3,
+  );
 });

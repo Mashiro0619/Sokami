@@ -7,6 +7,7 @@ import type {
   Item,
   SessionContent,
   SessionMarker,
+  SessionStats,
   SessionSummary,
   Turn,
 } from "@sokami/host-sessions/protocol";
@@ -50,6 +51,8 @@ export interface SessionView {
   readonly compactions?: readonly CompactionEntry[];
   /** Coalesced model/reasoning/protocol and permission-mode switch markers, when any exist. */
   readonly markers?: readonly SessionMarker[];
+  /** Whole-log session telemetry and token usage totals, or `null` before any activity. */
+  readonly stats: SessionStats | null;
   /**
    * Where the session was forked from: its first `inheritedTurns` turns are the copied ones. `null` for a
    * session that is not a fork, and before the content has arrived.
@@ -81,6 +84,8 @@ export interface PanesState {
   readonly primary: PaneState;
   readonly secondary: PaneState | null;
   readonly activePane: PaneId;
+  /** Session live-mounted inside the right Workbench panel (e.g. active subagent detail view), if any. */
+  readonly aside: PaneState | null;
 }
 
 export interface SessionMetaPatch {
@@ -110,6 +115,10 @@ export interface SessionsClient {
   open(sessionId: SessionId): void;
   /** Goes to a "new session" place in the active pane. */
   openNew(projectId: ProjectId | null): void;
+  /** Clears the in-memory unread badge for a single session without leaving the current view. */
+  markRead(sessionId: SessionId): void;
+  /** Clears every in-memory unread badge across all sessions. */
+  markAllRead(): void;
   /** Opens `sessionId` in the secondary side-by-side Split View pane (and focuses it). */
   openInSplit(sessionId: SessionId): void;
   /** Closes the secondary Split View pane and focuses primary. */
@@ -118,7 +127,15 @@ export interface SessionsClient {
   focusPane(pane: PaneId): void;
   /** Switches workbench center between `"chat"` and `"overview"` card grid. */
   setViewMode(mode: WorkbenchViewMode): void;
-  /** True when `viewMode === "chat"` and `sessionId` is displayed in either `primary` or `secondary`. */
+  /** Mounts or clears a live-subscribed session in the right Workbench panel without changing `current`. */
+  setAsideSession(sessionId: SessionId | null): void;
+  /**
+   * Registers the viewer invoked when `open(sessionId)` targets a child subagent (keeping the root parent
+   * in `primary` and routing the child to the right Workbench panel instead of opening a third column).
+   * Returns a cleanup function; automatically revoked when the caller unloads.
+   */
+  registerSubagentViewer(openSubagent: (sessionId: SessionId, rootSessionId: SessionId) => void): () => void;
+  /** True when `viewMode === "chat"` and `sessionId` is displayed in `primary`, `secondary`, or `aside`. */
   isSessionVisible(sessionId: SessionId): boolean;
 
   readonly view: SessionView | null;

@@ -7,7 +7,7 @@ import type {} from "@sokami/desktop-settings";
 import type {} from "@sokami/desktop-shell";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
 import type { Source } from "@sokami/store";
-import type { OverviewChangedFile, OverviewSnapshot } from "./overview-data.ts";
+import type { OverviewSnapshot } from "./overview-data.ts";
 import type { WORKBENCH_SETTINGS_CHILDREN } from "./slots.ts";
 import type { PanelScope, PanelTab, PanelTabPatch, StoredPanelKindDefinition } from "./types.ts";
 
@@ -16,12 +16,15 @@ type NoChildren = {};
 
 export interface PanelShellInjected {
   sources: {
+    asideOpen: Source<boolean>;
     scope: Source<PanelScope>;
     tabs: Source<readonly PanelTab[]>;
     activeTab: Source<PanelTab | null>;
     kinds: Source<readonly StoredPanelKindDefinition[]>;
   };
   onActivate(kind: string, key: string): void;
+  onFocusTab(kind: string, key: string): void;
+  onNewTab(): void;
   onCloseTab(kind: string, key: string): void;
   onUpdateTab(kind: string, key: string, patch: PanelTabPatch): void;
   onLaunch(kind: StoredPanelKindDefinition, scope: PanelScope): void;
@@ -63,7 +66,6 @@ export interface OverviewCardInjected {
   };
   onOpenChange(open: boolean): void;
   onLaunch(kind: StoredPanelKindDefinition, scope: PanelScope): void;
-  onOpenChangeFile(file: OverviewChangedFile): void;
   onOpenSession(sessionId: SessionId): void;
   onOpenSettingsPage(page: string): void;
 }

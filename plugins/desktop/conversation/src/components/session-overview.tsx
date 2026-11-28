@@ -1,227 +1,762 @@
 // Multi-Session Overview card grid (`sessions.viewModeSource === "overview"`).
 
-import type { SessionId } from "@sokami/contracts";
+import type { ModelId, ProjectId, SessionId } from "@sokami/contracts";
+import type { SessionSummary } from "@sokami/host-sessions/protocol";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@sokami/ui-desktop/components/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@sokami/ui-desktop/components/alert-dialog";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@sokami/ui-desktop/components/empty";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+  InputGroupInput,
+} from "@sokami/ui-desktop/components/input-group";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectSeparator,
+  SelectTrigger,
+  SelectValue,
+} from "@sokami/ui-desktop/components/select";
+import { toast } from "@sokami/ui-desktop/components/sonner";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { ToggleGroup, ToggleGroupItem } from "@sokami/ui-desktop/components/toggle-group";
-import { ArrowLeft, Columns2, Folder, GitBranch, Pin, Plus, Square } from "lucide-react";
-import { useState } from "react";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
+import { Details } from "@sokami/ui-desktop/composed/details";
+import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
+import { cn } from "@sokami/ui-desktop/lib/utils";
+import {
+  ArrowLeft,
+  ArrowUpDown,
+  CheckCheck,
+  CircleAlert,
+  Folder,
+  FolderKanban,
+  LayoutGrid,
+  Plus,
+  Search,
+  Square,
+  Tag,
+  X,
+} from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { MainProps } from "../entries.ts";
+import {
+  activeRootSessions,
+  collectSubagentStats,
+  compactOverviewAge,
+  deriveOverviewCardStatus,
+  filterAndSortOverviewSessions,
+  groupOverviewByProject,
+  isAttentionStatus,
+  type OverviewCardStatus,
+  type OverviewFilter,
+  type OverviewProjectFilter,
+  type OverviewSort,
+  panePlacementOf,
+  projectIdFromFilter,
+  resolveOverviewModelName,
+} from "../overview-helpers.ts";
+import { projectLocation } from "../project-location.ts";
+import { SessionOverviewCard } from "./session-overview-card.tsx";
 
+/** Full-area Multi-Session Overview hub: filter, search, group, monitor, and manage active root sessions. */
 export function SessionOverview({ main }: { main: MainProps }) {
   const { t } = main;
   const sessions = main.useSessions();
+  const listState = main.useListState();
   const projects = main.useProjects();
-  const unread = main.useListState((s) => s.unread);
+  const providers = main.useProviders();
+  const panes = main.usePanes();
   const connected = main.useConnection((c) => c.state === "connected");
-  const [filter, setFilter] = useState<"all" | "running" | "pinned" | "unread">("all");
+  const canDelete = main.useDeleteCommand((cmd) => cmd.registered);
+  const loadingSlow = useLasting(listState.status === "loading");
 
-  const activeSessions = sessions.filter((s) => s.archivedAt === undefined && s.kind !== "subagent");
-  const runningList = activeSessions.filter((s) => s.lastTurn?.status === "running");
-  const pinnedList = activeSessions.filter((s) => s.pinned);
-  const unreadList = activeSessions.filter((s) => unread.includes(s.id));
+  const [filter, setFilter] = useState<OverviewFilter>("all");
+  const [projectFilter, setProjectFilter] = useState<OverviewProjectFilter>("all");
+  const [sort, setSort] = useState<OverviewSort>("smart");
+  const [groupByProject, setGroupByProject] = useState(false);
+  const [activeTag, setActiveTag] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [now, setNow] = useState(() => Date.now());
+  const [confirmStopAll, setConfirmStopAll] = useState(false);
+  const [stoppingAll, setStoppingAll] = useState(false);
+  const stopAllCancelRef = useRef<HTMLButtonElement>(null);
 
-  const visible = (
-    filter === "running"
-      ? runningList
-      : filter === "pinned"
-        ? pinnedList
-        : filter === "unread"
-          ? unreadList
-          : activeSessions
-  ).sort((a, b) => {
-    const aRun = a.lastTurn?.status === "running" ? 1 : 0;
-    const bRun = b.lastTurn?.status === "running" ? 1 : 0;
-    if (aRun !== bRun) return bRun - aRun;
-    const aPin = a.pinned === true ? 1 : 0;
-    const bPin = b.pinned === true ? 1 : 0;
-    if (aPin !== bPin) return bPin - aPin;
-    return b.lastActivityAt - a.lastActivityAt;
-  });
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
 
-  const projectName = (projectId: string | null): string => {
-    if (projectId === null) return t("conversation.overview.noProject");
-    return projects.find((p) => p.id === projectId)?.name ?? t("conversation.overview.noProject");
+  // `Esc` exits overview back to chat when focus is not inside an editable input or open overlay.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      const target = event.target;
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        (target instanceof HTMLElement && target.isContentEditable)
+      ) {
+        return;
+      }
+      if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]') !== null) {
+        return;
+      }
+      event.preventDefault();
+      main.onExitOverview();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [main.onExitOverview]);
+
+  const activeRoots = useMemo(() => activeRootSessions(sessions), [sessions]);
+  const subagentStats = useMemo(() => collectSubagentStats(sessions), [sessions]);
+  const unreadSet = useMemo(() => new Set<SessionId>(listState.unread), [listState.unread]);
+
+  const statuses = useMemo(() => {
+    const map = new Map<SessionId, OverviewCardStatus>();
+    for (const session of activeRoots) {
+      map.set(session.id, deriveOverviewCardStatus(session, unreadSet, subagentStats.get(session.id)));
+    }
+    return map;
+  }, [activeRoots, unreadSet, subagentStats]);
+
+  const projectsById = useMemo(() => {
+    const map = new Map<ProjectId, (typeof projects)[number]>();
+    for (const project of projects) map.set(project.id, project);
+    return map;
+  }, [projects]);
+
+  const projectNames = useMemo(() => {
+    const map = new Map<ProjectId, string>();
+    for (const project of projects) map.set(project.id, project.name);
+    return map;
+  }, [projects]);
+
+  const modelNames = useMemo(() => {
+    const map = new Map<ModelId, string>();
+    for (const session of activeRoots) {
+      if (!map.has(session.modelId)) {
+        const resolved = resolveOverviewModelName(session.modelId, providers);
+        if (resolved !== "") map.set(session.modelId, resolved);
+      }
+    }
+    return map;
+  }, [activeRoots, providers]);
+
+  const runningSessions = useMemo(
+    () => activeRoots.filter((s) => statuses.get(s.id)?.kind === "running"),
+    [activeRoots, statuses],
+  );
+  const attentionCount = useMemo(
+    () =>
+      activeRoots.filter((s) => {
+        const status = statuses.get(s.id);
+        return status !== undefined && isAttentionStatus(status);
+      }).length,
+    [activeRoots, statuses],
+  );
+  const pinnedCount = useMemo(() => activeRoots.filter((s) => s.pinned === true).length, [activeRoots]);
+  const unreadCount = useMemo(
+    () => activeRoots.filter((s) => statuses.get(s.id)?.unread === true).length,
+    [activeRoots, statuses],
+  );
+
+  const hasRemovedProjects = useMemo(
+    () => activeRoots.some((s) => s.projectId === null && s.removedProject !== null),
+    [activeRoots],
+  );
+  const hasStandaloneSessions = useMemo(
+    () => activeRoots.some((s) => s.projectId === null && s.removedProject === null),
+    [activeRoots],
+  );
+  const allTags = useMemo(() => [...new Set(activeRoots.flatMap((s) => s.tags ?? []))].sort(), [activeRoots]);
+
+  const effectiveFilter: OverviewFilter = filter === "attention" && attentionCount === 0 ? "all" : filter;
+  const effectiveProjectFilter: OverviewProjectFilter =
+    projectFilter.startsWith("project:") && !projects.some((p) => `project:${p.id}` === projectFilter)
+      ? "all"
+      : projectFilter === "removed" && !hasRemovedProjects
+        ? "all"
+        : projectFilter === "none" && !hasStandaloneSessions
+          ? "all"
+          : projectFilter;
+  const effectiveTag = activeTag !== null && allTags.includes(activeTag) ? activeTag : null;
+
+  const visible = useMemo(
+    () =>
+      filterAndSortOverviewSessions(activeRoots, {
+        filter: effectiveFilter,
+        projectFilter: effectiveProjectFilter,
+        activeTag: effectiveTag,
+        query,
+        sort,
+        statuses,
+        projectNames,
+        modelNames,
+        untitledLabel: t("conversation.header.untitled"),
+      }),
+    [
+      activeRoots,
+      effectiveFilter,
+      effectiveProjectFilter,
+      effectiveTag,
+      query,
+      sort,
+      statuses,
+      projectNames,
+      modelNames,
+      t,
+    ],
+  );
+
+  const grouped = useMemo(
+    () => (groupByProject ? groupOverviewByProject(visible, projects) : null),
+    [groupByProject, visible, projects],
+  );
+
+  const hasNarrowingFilters = effectiveProjectFilter !== "all" || effectiveTag !== null || query.trim() !== "";
+  const resetFilters = (): void => {
+    setFilter("all");
+    setProjectFilter("all");
+    setActiveTag(null);
+    setQuery("");
   };
 
-  const renderStatus = (sessionId: SessionId, status: string | undefined) => {
-    if (status === "running") {
-      return (
-        <Badge variant="default" className="gap-1 text-[10px]">
-          <Spinner className="size-2.5" />
-          {t("conversation.overview.running")}
-        </Badge>
-      );
+  const formatAge = (timestamp: number): string => {
+    const age = compactOverviewAge(timestamp, now);
+    return age.unit === "now" ? t("conversation.overview.justNow") : `${age.value}${age.unit}`;
+  };
+
+  const handleNewSession = (): void => {
+    const targetProject = projectIdFromFilter(effectiveProjectFilter, projects);
+    if (targetProject === undefined) main.onNewSession();
+    else main.onPickProject(targetProject);
+  };
+
+  const handleConfirmStopAll = async (): Promise<void> => {
+    if (!connected || stoppingAll || runningSessions.length === 0) return;
+    setStoppingAll(true);
+    try {
+      const targets = runningSessions.map((session) => ({
+        sessionId: session.id,
+        runningViaSubagent: statuses.get(session.id)?.runningViaSubagent === true,
+      }));
+      const { stopped, failed } = await main.onStopAllTurns(targets);
+      setConfirmStopAll(false);
+      if (failed > 0) {
+        toast(t("conversation.overview.stoppedAllPartial", { stopped, failed }));
+      } else if (stopped > 0) {
+        toast(t("conversation.overview.stoppedAllDone", { count: stopped }));
+      }
+    } finally {
+      setStoppingAll(false);
     }
-    if (unread.includes(sessionId)) {
-      return (
-        <Badge variant="secondary" className="bg-primary/15 text-[10px] text-primary">
-          {t("conversation.overview.unread")}
-        </Badge>
-      );
-    }
-    if (status === "failed") {
-      return (
-        <Badge variant="destructive" className="text-[10px]">
-          {t("conversation.overview.failed")}
-        </Badge>
-      );
-    }
-    if (status === "interrupted") {
-      return (
-        <Badge variant="outline" className="text-[10px] text-warning">
-          {t("conversation.overview.interrupted")}
-        </Badge>
-      );
-    }
+  };
+
+  const selectedProjectLabel = (() => {
+    if (effectiveProjectFilter === "all") return t("conversation.overview.projectAll");
+    if (effectiveProjectFilter === "removed") return t("conversation.overview.projectRemoved");
+    if (effectiveProjectFilter === "none") return t("conversation.overview.projectNone");
+    const id = effectiveProjectFilter.slice("project:".length) as ProjectId;
+    return projectNames.get(id) ?? t("conversation.overview.projectAll");
+  })();
+
+  const sortLabel =
+    sort === "smart"
+      ? t("conversation.overview.sortSmart")
+      : sort === "recent"
+        ? t("conversation.overview.sortRecent")
+        : t("conversation.overview.sortCreated");
+
+  const summaryParts: string[] = [t("conversation.overview.summaryTotal", { count: activeRoots.length })];
+  if (runningSessions.length > 0) {
+    summaryParts.push(t("conversation.overview.summaryRunning", { count: runningSessions.length }));
+  }
+  if (unreadCount > 0) {
+    summaryParts.push(t("conversation.overview.summaryUnread", { count: unreadCount }));
+  }
+
+  const renderCard = (session: SessionSummary) => {
+    const status =
+      statuses.get(session.id) ?? deriveOverviewCardStatus(session, unreadSet, subagentStats.get(session.id));
     return (
-      <Badge variant="outline" className="text-[10px] text-muted-foreground">
-        {t("conversation.overview.idle")}
-      </Badge>
+      <SessionOverviewCard
+        key={session.id}
+        session={session}
+        status={status}
+        location={projectLocation(session, (id) => projectsById.get(id))}
+        placement={panePlacementOf(session.id, panes)}
+        subagents={subagentStats.get(session.id)}
+        modelName={modelNames.get(session.modelId) ?? ""}
+        ageLabel={formatAge(session.lastActivityAt)}
+        activeTag={effectiveTag}
+        connected={connected}
+        canDelete={canDelete}
+        t={t}
+        onOpen={main.onOpenSession}
+        onOpenInSplit={main.onOpenInSplit}
+        onMarkRead={main.onMarkRead}
+        onTogglePin={main.onTogglePin}
+        onSubmitRename={main.onSubmitRename}
+        onEditTags={main.onEditTags}
+        onExportMarkdown={main.onExportMarkdown}
+        onToggleArchive={main.onToggleArchive}
+        onDelete={main.onDelete}
+        onStopTurn={main.onStopTurn}
+        onSelectTag={(tag) => setActiveTag((current) => (current === tag ? null : tag))}
+      />
     );
   };
 
+  const renderEmptyMessage = (): string => {
+    if (hasNarrowingFilters) return t("conversation.overview.emptyMatch");
+    switch (effectiveFilter) {
+      case "running":
+        return t("conversation.overview.emptyRunning");
+      case "attention":
+        return t("conversation.overview.emptyAttention");
+      case "pinned":
+        return t("conversation.overview.emptyPinned");
+      case "unread":
+        return t("conversation.overview.emptyUnread");
+      default:
+        return t("conversation.overview.emptyMatch");
+    }
+  };
+
+  const showProjectSelect = projects.length > 0 || hasRemovedProjects;
+
   return (
     <div className="flex size-full min-h-0 flex-col overflow-hidden">
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-6 py-4">
-        <div>
-          <h1 className="text-base font-semibold">{t("conversation.overview.title")}</h1>
-          <p className="text-xs text-muted-foreground">{t("conversation.overview.subtitle")}</p>
+      <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-4">
+        <div className="flex min-w-0 items-center gap-2">
+          <LayoutGrid className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <h1 className="truncate text-sm font-medium text-foreground">{t("conversation.overview.title")}</h1>
+          {listState.status === "ready" ? (
+            <span className="hidden truncate text-xs text-muted-foreground tabular-nums sm:inline">
+              · {summaryParts.join(" · ")}
+            </span>
+          ) : null}
         </div>
-        <div className="flex items-center gap-2">
-          <Button type="button" variant="outline" size="sm" onClick={main.onExitOverview}>
-            <ArrowLeft className="size-3.5" />
-            {t("conversation.overview.backToChat")}
-          </Button>
-          <Button type="button" size="sm" onClick={main.onNewSession}>
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button type="button" variant="outline" size="sm" onClick={main.onExitOverview}>
+                  <ArrowLeft className="size-3.5" />
+                  <span>{t("conversation.overview.backToChat")}</span>
+                </Button>
+              }
+            />
+            <TooltipContent side="bottom" sideOffset={6}>
+              {t("conversation.overview.backToChatTip")}
+            </TooltipContent>
+          </Tooltip>
+
+          <Button type="button" size="sm" onClick={handleNewSession}>
             <Plus className="size-3.5" />
-            {t("conversation.overview.newSession")}
+            <span>{t("conversation.overview.newSession")}</span>
           </Button>
+
           <div data-slot="main-actions" className="ml-1 flex h-full shrink-0 items-center gap-1 text-muted-foreground">
-            {main.renderSlot("workbench.main.actions", {})}
+            {main.renderSlot("workbench.main.actions", { group: "window" })}
           </div>
         </div>
       </header>
 
-      <div className="flex flex-wrap items-center gap-2 border-b border-border bg-muted/20 px-6 py-2.5 text-xs">
-        <ToggleGroup
-          variant="outline"
-          size="sm"
-          spacing={0}
-          aria-label={t("conversation.overview.title")}
-          value={[filter]}
-          onValueChange={(value) => {
-            const next = value[0];
-            if (next === "all" || next === "running" || next === "pinned" || next === "unread") setFilter(next);
-          }}
-        >
-          <ToggleGroupItem value="all" className="text-xs font-normal">
-            {t("conversation.overview.filterAll", { count: activeSessions.length })}
-          </ToggleGroupItem>
-          <ToggleGroupItem value="running" className="text-xs font-normal">
-            {t("conversation.overview.filterRunning", { count: runningList.length })}
-          </ToggleGroupItem>
-          <ToggleGroupItem value="pinned" className="text-xs font-normal">
-            {t("conversation.overview.filterPinned", { count: pinnedList.length })}
-          </ToggleGroupItem>
-          <ToggleGroupItem value="unread" className="text-xs font-normal">
-            {t("conversation.overview.filterUnread", { count: unreadList.length })}
-          </ToggleGroupItem>
-        </ToggleGroup>
-      </div>
+      {listState.status === "ready" ? (
+        <div className="flex shrink-0 flex-col gap-2 border-b border-border bg-muted/20 px-4 py-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <ToggleGroup
+              variant="outline"
+              size="sm"
+              spacing={0}
+              aria-label={t("conversation.overview.title")}
+              value={[effectiveFilter]}
+              onValueChange={(value) => {
+                const next = value[0];
+                if (
+                  next === "all" ||
+                  next === "running" ||
+                  next === "attention" ||
+                  next === "pinned" ||
+                  next === "unread"
+                ) {
+                  setFilter(next);
+                }
+              }}
+            >
+              <ToggleGroupItem value="all" className="text-xs font-normal tabular-nums">
+                {t("conversation.overview.filterAll", { count: activeRoots.length })}
+              </ToggleGroupItem>
+              <ToggleGroupItem value="running" className="text-xs font-normal tabular-nums">
+                {t("conversation.overview.filterRunning", { count: runningSessions.length })}
+              </ToggleGroupItem>
+              {attentionCount > 0 ? (
+                <ToggleGroupItem value="attention" className="text-xs font-normal tabular-nums">
+                  {t("conversation.overview.filterAttention", { count: attentionCount })}
+                </ToggleGroupItem>
+              ) : null}
+              <ToggleGroupItem value="pinned" className="text-xs font-normal tabular-nums">
+                {t("conversation.overview.filterPinned", { count: pinnedCount })}
+              </ToggleGroupItem>
+              <ToggleGroupItem value="unread" className="text-xs font-normal tabular-nums">
+                {t("conversation.overview.filterUnread", { count: unreadCount })}
+              </ToggleGroupItem>
+            </ToggleGroup>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-6">
-        {visible.length === 0 ? (
-          <div className="flex h-48 items-center justify-center rounded-xl border border-dashed border-border text-xs text-muted-foreground">
-            {t("conversation.overview.empty")}
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-            {visible.map((session) => {
-              const isRunning = session.lastTurn?.status === "running";
-              return (
-                <article
-                  key={session.id}
-                  className="flex flex-col justify-between gap-3 rounded-xl border border-border bg-card p-4 transition-colors hover:border-foreground/20"
+            <InputGroup className="h-7 w-full bg-background! sm:w-56 md:w-64">
+              <InputGroupAddon align="inline-start" className="pr-0 text-muted-foreground">
+                <Search className="size-3.5" aria-hidden="true" />
+              </InputGroupAddon>
+              <InputGroupInput
+                value={query}
+                placeholder={t("conversation.overview.searchPlaceholder")}
+                aria-label={t("conversation.overview.searchPlaceholder")}
+                spellCheck={false}
+                className="text-xs"
+                onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape" && query !== "") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setQuery("");
+                  }
+                }}
+              />
+              {query === "" ? null : (
+                <InputGroupAddon align="inline-end" className="pr-1">
+                  <InputGroupButton
+                    size="icon-xs"
+                    aria-label={t("conversation.overview.clearSearch")}
+                    onClick={() => setQuery("")}
+                  >
+                    <X />
+                  </InputGroupButton>
+                </InputGroupAddon>
+              )}
+            </InputGroup>
+
+            {showProjectSelect ? (
+              <Select
+                value={effectiveProjectFilter}
+                onValueChange={(next) => {
+                  if (typeof next === "string") setProjectFilter(next as OverviewProjectFilter);
+                }}
+              >
+                <SelectTrigger
+                  size="sm"
+                  aria-label={t("conversation.overview.projectFilterLabel")}
+                  className="max-w-44 bg-background! text-xs"
                 >
-                  <div className="flex flex-col gap-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        {session.pinned ? <Pin className="size-3.5 shrink-0 text-warning" /> : null}
-                        <h2 className="truncate text-sm font-medium">
-                          {session.title || t("conversation.header.untitled")}
-                        </h2>
-                      </div>
-                      {renderStatus(session.id, session.lastTurn?.status)}
-                    </div>
+                  <Folder className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <SelectValue>{selectedProjectLabel}</SelectValue>
+                </SelectTrigger>
+                <SelectContent
+                  align="start"
+                  alignItemWithTrigger={false}
+                  aria-label={t("conversation.overview.projectFilterLabel")}
+                  className="min-w-44"
+                >
+                  <SelectItem value="all">{t("conversation.overview.projectAll")}</SelectItem>
+                  {projects.length > 0 ? <SelectSeparator /> : null}
+                  {projects.map((project) => (
+                    <SelectItem key={project.id} value={`project:${project.id}`}>
+                      {project.name}
+                    </SelectItem>
+                  ))}
+                  {hasRemovedProjects || hasStandaloneSessions ? <SelectSeparator /> : null}
+                  {hasRemovedProjects ? (
+                    <SelectItem value="removed">{t("conversation.overview.projectRemoved")}</SelectItem>
+                  ) : null}
+                  {hasStandaloneSessions ? (
+                    <SelectItem value="none">{t("conversation.overview.projectNone")}</SelectItem>
+                  ) : null}
+                </SelectContent>
+              </Select>
+            ) : null}
 
-                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-                      <span className="inline-flex items-center gap-1">
-                        <Folder className="size-3" />
-                        {projectName(session.projectId)}
-                      </span>
-                      {session.worktree !== undefined ? (
-                        <span className="inline-flex items-center gap-1 font-mono text-[10px]">
-                          <GitBranch className="size-3" />
-                          {session.worktree.branch}
-                        </span>
-                      ) : null}
-                    </div>
+            <Select
+              value={sort}
+              onValueChange={(next) => {
+                if (next === "smart" || next === "recent" || next === "created") setSort(next);
+              }}
+            >
+              <SelectTrigger
+                size="sm"
+                aria-label={t("conversation.overview.sortLabel")}
+                className="bg-background! text-xs"
+              >
+                <ArrowUpDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                <SelectValue>{sortLabel}</SelectValue>
+              </SelectTrigger>
+              <SelectContent
+                align="start"
+                alignItemWithTrigger={false}
+                aria-label={t("conversation.overview.sortLabel")}
+              >
+                <SelectItem value="smart">{t("conversation.overview.sortSmart")}</SelectItem>
+                <SelectItem value="recent">{t("conversation.overview.sortRecent")}</SelectItem>
+                <SelectItem value="created">{t("conversation.overview.sortCreated")}</SelectItem>
+              </SelectContent>
+            </Select>
 
-                    {(session.tags ?? []).length > 0 ? (
-                      <div className="flex flex-wrap gap-1">
-                        {(session.tags ?? []).map((tag) => (
-                          <Badge key={tag} variant="outline" className="px-1.5 py-0 text-[10px]">
-                            #{tag}
-                          </Badge>
-                        ))}
-                      </div>
-                    ) : null}
-                  </div>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant={groupByProject ? "secondary" : "outline"}
+                    aria-pressed={groupByProject}
+                    aria-label={
+                      groupByProject
+                        ? t("conversation.overview.ungroupByProject")
+                        : t("conversation.overview.groupByProject")
+                    }
+                    className={cn(!groupByProject && "bg-background! text-muted-foreground hover:text-foreground")}
+                    onClick={() => setGroupByProject((current) => !current)}
+                  >
+                    <FolderKanban className="size-3.5" />
+                  </Button>
+                }
+              />
+              <TooltipContent side="bottom" sideOffset={6}>
+                {groupByProject
+                  ? t("conversation.overview.ungroupByProject")
+                  : t("conversation.overview.groupByProject")}
+              </TooltipContent>
+            </Tooltip>
 
-                  <div className="flex items-center justify-between gap-2 border-t border-border pt-2.5">
-                    <div className="flex items-center gap-1.5">
+            {unreadCount > 0 || runningSessions.length > 0 ? (
+              <div className="ml-auto flex items-center gap-1.5">
+                {unreadCount > 0 ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 text-xs text-muted-foreground hover:text-foreground"
+                    onClick={main.onMarkAllRead}
+                  >
+                    <CheckCheck className="size-3.5" />
+                    <span>{t("conversation.overview.markAllRead")}</span>
+                  </Button>
+                ) : null}
+                {runningSessions.length > 0 ? (
+                  <Tooltip disabled={connected}>
+                    <TooltipTrigger render={<span className="inline-flex" />}>
                       <Button
                         type="button"
-                        size="sm"
-                        variant="secondary"
-                        className="h-7 px-2.5 text-xs"
-                        onClick={() => main.onOpenSession(session.id)}
-                      >
-                        {t("conversation.overview.open")}
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
                         variant="outline"
-                        className="h-7 px-2 text-xs"
-                        onClick={() => main.onOpenInSplit(session.id)}
-                      >
-                        <Columns2 className="size-3" />
-                        {t("conversation.overview.openSplit")}
-                      </Button>
-                    </div>
-                    {isRunning ? (
-                      <Button
-                        type="button"
                         size="sm"
-                        variant="destructive"
-                        className="h-7 px-2 text-xs"
-                        disabled={!connected}
-                        onClick={() => main.onStopTurn(session.id)}
+                        disabled={!connected || stoppingAll}
+                        focusableWhenDisabled={!connected}
+                        className="h-7 text-xs text-destructive hover:text-destructive"
+                        onClick={() => setConfirmStopAll(true)}
                       >
                         <Square className="size-3" />
-                        {t("conversation.overview.stop")}
+                        <span>{t("conversation.overview.stopAll", { count: runningSessions.length })}</span>
                       </Button>
-                    ) : null}
-                  </div>
-                </article>
-              );
-            })}
+                    </TooltipTrigger>
+                    <TooltipContent>{t("conversation.header.disconnected")}</TooltipContent>
+                  </Tooltip>
+                ) : null}
+              </div>
+            ) : null}
           </div>
+
+          {allTags.length > 0 ? (
+            <fieldset
+              className="m-0 flex flex-wrap items-center gap-1.5 border-0 p-0 text-xs"
+              aria-label={t("conversation.overview.tagsLabel")}
+            >
+              <Tag className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+              {allTags.map((tag) => {
+                const selected = effectiveTag === tag;
+                return (
+                  <button
+                    key={tag}
+                    type="button"
+                    aria-pressed={selected}
+                    className={cn(
+                      "inline-flex h-5 items-center rounded-full border px-2 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      selected
+                        ? "border-foreground/25 bg-accent text-accent-foreground"
+                        : "border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground",
+                    )}
+                    onClick={() => setActiveTag((current) => (current === tag ? null : tag))}
+                  >
+                    #{tag}
+                  </button>
+                );
+              })}
+              {effectiveTag !== null ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  className="h-5 px-1.5 text-xs text-muted-foreground"
+                  onClick={() => setActiveTag(null)}
+                >
+                  {t("conversation.overview.clearTag")}
+                </Button>
+              ) : null}
+            </fieldset>
+          ) : null}
+        </div>
+      ) : null}
+
+      <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
+        {listState.status === "loading" ? (
+          loadingSlow ? (
+            <div
+              role="status"
+              className="flex min-h-48 items-center justify-center gap-2 text-sm text-muted-foreground"
+            >
+              <Spinner />
+              <span>{t("conversation.overview.loading")}</span>
+            </div>
+          ) : null
+        ) : listState.status === "error" ? (
+          <div className="mx-auto max-w-xl">
+            <Alert variant="destructive">
+              <CircleAlert aria-hidden="true" />
+              <AlertTitle>{t("conversation.overview.loadFailed")}</AlertTitle>
+              {listState.error === null ? null : (
+                <AlertDescription>
+                  <Details text={listState.error.message} />
+                </AlertDescription>
+              )}
+              <AlertAction>
+                <Button type="button" variant="outline" size="sm" onClick={main.onReloadSessions}>
+                  {t("conversation.overview.retryLoad")}
+                </Button>
+              </AlertAction>
+            </Alert>
+          </div>
+        ) : activeRoots.length === 0 ? (
+          <Empty className="min-h-56 border border-dashed">
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                <LayoutGrid className="size-4" />
+              </EmptyMedia>
+              <EmptyTitle>{t("conversation.overview.emptyAllTitle")}</EmptyTitle>
+              <EmptyDescription>{t("conversation.overview.emptyAllDescription")}</EmptyDescription>
+            </EmptyHeader>
+            <EmptyContent>
+              <Button type="button" size="sm" onClick={main.onNewSession}>
+                <Plus className="size-3.5" />
+                {t("conversation.overview.newSession")}
+              </Button>
+            </EmptyContent>
+          </Empty>
+        ) : visible.length === 0 ? (
+          <Empty className="min-h-48 border border-dashed">
+            <EmptyHeader>
+              <EmptyDescription>{renderEmptyMessage()}</EmptyDescription>
+            </EmptyHeader>
+            {hasNarrowingFilters || effectiveFilter !== "all" ? (
+              <EmptyContent>
+                <Button type="button" variant="outline" size="sm" onClick={resetFilters}>
+                  {t("conversation.overview.clearFilters")}
+                </Button>
+              </EmptyContent>
+            ) : null}
+          </Empty>
+        ) : grouped !== null ? (
+          <div className="flex flex-col gap-6">
+            {grouped.map((group) => (
+              <section key={group.key} className="flex flex-col gap-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <Folder className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                    <h2 className="truncate text-xs font-medium text-muted-foreground">
+                      {group.kind === "project"
+                        ? group.project.name
+                        : group.kind === "removed"
+                          ? t("conversation.overview.projectRemoved")
+                          : t("conversation.overview.projectNone")}
+                    </h2>
+                    <Badge variant="secondary" className="px-1.5 font-normal tabular-nums">
+                      {group.sessions.length}
+                    </Badge>
+                  </div>
+                  {group.kind === "project" ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      className="text-muted-foreground hover:text-foreground"
+                      onClick={() => main.onPickProject(group.project.id)}
+                    >
+                      <Plus className="size-3" />
+                      <span>{t("conversation.overview.newSessionInProject")}</span>
+                    </Button>
+                  ) : null}
+                </div>
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+                  {group.sessions.map(renderCard)}
+                </div>
+              </section>
+            ))}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">{visible.map(renderCard)}</div>
         )}
       </div>
+
+      {confirmStopAll ? (
+        <AlertDialog
+          open
+          onOpenChange={(open) => {
+            if (!open && !stoppingAll) setConfirmStopAll(false);
+          }}
+        >
+          <AlertDialogContent initialFocus={stopAllCancelRef}>
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                {t("conversation.overview.stopAllTitle", { count: runningSessions.length })}
+              </AlertDialogTitle>
+              <AlertDialogDescription>{t("conversation.overview.stopAllDescription")}</AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel ref={stopAllCancelRef} disabled={stoppingAll}>
+                {t("conversation.overview.stopAllCancel")}
+              </AlertDialogCancel>
+              <AlertDialogAction
+                variant="destructive"
+                disabled={stoppingAll || !connected}
+                onClick={() => void handleConfirmStopAll()}
+              >
+                {stoppingAll ? <Spinner /> : null}
+                {stoppingAll ? t("conversation.overview.stoppingAll") : t("conversation.overview.stopAllConfirm")}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      ) : null}
     </div>
   );
 }

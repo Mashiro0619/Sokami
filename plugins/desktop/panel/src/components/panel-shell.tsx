@@ -1,4 +1,4 @@
-// Right workbench aside container: narrow back button, per-project tab strip, launcher shortcuts, and tab content host.
+// Right workbench aside container: narrow back button, per-project tab strip with `+` new-tab page, and tab content host.
 
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
@@ -10,11 +10,13 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "@sokami/ui-desktop/components/empty";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@sokami/ui-desktop/components/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import {
   AlertTriangle,
   ArrowLeft,
+  Bot,
   ExternalLink,
   FileCode2,
   FileText,
@@ -24,16 +26,18 @@ import {
   Layers,
   type LucideIcon,
   PanelRight,
+  Plus,
   SquareTerminal,
   X,
 } from "lucide-react";
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import type { PanelShellProps } from "../entries.ts";
-import { panelTabId } from "../store.ts";
-import type { PanelIconName, StoredPanelKindDefinition } from "../types.ts";
+import { NEW_TAB_KIND, panelTabId } from "../store.ts";
+import type { PanelIconName, PanelScope, PanelTab, StoredPanelKindDefinition } from "../types.ts";
 
 const PANEL_ICONS: Record<PanelIconName, LucideIcon> = {
   AlertTriangle,
+  Bot,
   FileCode2,
   FileText,
   FolderTree,
@@ -44,21 +48,112 @@ const PANEL_ICONS: Record<PanelIconName, LucideIcon> = {
   SquareTerminal,
 };
 
+type LauncherKindDefinition = StoredPanelKindDefinition & {
+  readonly launcher: NonNullable<StoredPanelKindDefinition["launcher"]>;
+};
+
+interface PanelLauncherHomeProps {
+  readonly scope: PanelScope;
+  readonly tabs: readonly PanelTab[];
+  readonly enabledLaunchers: readonly LauncherKindDefinition[];
+  readonly t: PanelShellProps["t"];
+  readonly onFocusTab: (kind: string, key: string) => void;
+  readonly onLaunch: (kind: StoredPanelKindDefinition, scope: PanelScope) => void;
+  readonly onOpenPreferredIde: (projectPath: string) => void;
+}
+
+/** Shared launcher grid shown both on an empty panel and inside the built-in New Tab page. */
+function PanelLauncherHome({
+  scope,
+  tabs,
+  enabledLaunchers,
+  t,
+  onFocusTab,
+  onLaunch,
+  onOpenPreferredIde,
+}: PanelLauncherHomeProps) {
+  const actionCount = enabledLaunchers.length + (scope.projectPath !== null ? 1 : 0);
+
+  return (
+    <div className="flex size-full items-center justify-center p-6">
+      <Empty className="gap-5">
+        <EmptyHeader>
+          <EmptyMedia variant="icon">
+            <PanelRight className="size-4" />
+          </EmptyMedia>
+          <EmptyTitle>{t("panel.emptyTitle")}</EmptyTitle>
+          <EmptyDescription>
+            {scope.projectPath === null ? t("panel.emptyNoProject") : t("panel.emptyDescription")}
+          </EmptyDescription>
+        </EmptyHeader>
+        {actionCount > 0 ? (
+          <EmptyContent
+            className={cn(
+              "grid w-full gap-2",
+              actionCount === 1 ? "max-w-[140px] grid-cols-1" : "max-w-[264px] grid-cols-2",
+            )}
+          >
+            {enabledLaunchers.map((def) => {
+              const Icon = PANEL_ICONS[def.icon];
+              const isOpen = tabs.some((tab) => tab.kind === def.kind && tab.key === def.launcher.defaultKey);
+              return (
+                <Button
+                  key={def.launcher.id}
+                  variant="outline"
+                  size="default"
+                  className="w-full justify-start font-normal"
+                  onClick={() => {
+                    if (isOpen) {
+                      onFocusTab(def.kind, def.launcher.defaultKey);
+                    } else {
+                      onLaunch(def, scope);
+                    }
+                  }}
+                >
+                  <Icon className="size-3.5 shrink-0 text-muted-foreground" />
+                  <span className="truncate">{def.launcher.label()}</span>
+                </Button>
+              );
+            })}
+            {scope.projectPath !== null ? (
+              <Button
+                variant="outline"
+                size="default"
+                className="w-full justify-start font-normal"
+                onClick={() => {
+                  if (scope.projectPath !== null) onOpenPreferredIde(scope.projectPath);
+                }}
+              >
+                <ExternalLink className="size-3.5 shrink-0 text-muted-foreground" />
+                <span className="truncate">{t("panel.ide.open")}</span>
+              </Button>
+            ) : null}
+          </EmptyContent>
+        ) : null}
+      </Empty>
+    </div>
+  );
+}
+
 /** Renders the right workbench tab bar and keeps open tabs in the active scope mounted to preserve local UI state. */
 export function PanelShell({
   narrow,
   closeAside,
   t,
+  useAsideOpen,
   useScope,
   useTabs,
   useActiveTab,
   useKinds,
   onActivate,
+  onFocusTab,
+  onNewTab,
   onCloseTab,
   onUpdateTab,
   onLaunch,
   onOpenPreferredIde,
 }: PanelShellProps) {
+  const asideOpen = useAsideOpen();
   const scope = useScope();
   const tabs = useTabs();
   const activeTab = useActiveTab();
@@ -73,13 +168,7 @@ export function PanelShell({
   const launchers = useMemo(
     () =>
       kinds
-        .filter(
-          (
-            def,
-          ): def is StoredPanelKindDefinition & {
-            readonly launcher: NonNullable<StoredPanelKindDefinition["launcher"]>;
-          } => def.launcher !== undefined,
-        )
+        .filter((def): def is LauncherKindDefinition => def.launcher !== undefined)
         .sort((a, b) => a.launcher.order - b.launcher.order),
     [kinds],
   );
@@ -88,12 +177,34 @@ export function PanelShell({
     () => launchers.filter((def) => def.launcher.enabled?.(scope) ?? true),
     [launchers, scope],
   );
-  const emptyActionCount = enabledLaunchers.length + (scope.projectPath !== null ? 1 : 0);
 
   const activeId = activeTab === null ? null : panelTabId(activeTab.kind, activeTab.key);
+  const tabListRef = useRef<HTMLDivElement>(null);
+
+  // Keep the active tab scrolled into view when opening or switching tabs in an overflowing tab strip.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-center whenever the active tab or tab count changes.
+  useEffect(() => {
+    if (activeId === null) return;
+    const container = tabListRef.current;
+    if (container === null) return;
+    const activeEl = [...container.querySelectorAll<HTMLElement>("[data-panel-tab-id]")].find(
+      (el) => el.dataset.panelTabId === activeId,
+    );
+    activeEl?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeId, tabs.length]);
+
+  const handleTabChange = (nextId: unknown): void => {
+    if (typeof nextId !== "string") return;
+    const match = tabs.find((tab) => panelTabId(tab.kind, tab.key) === nextId);
+    if (match !== undefined) onActivate(match.kind, match.key);
+  };
 
   return (
-    <div className="flex size-full min-h-0 min-w-0 flex-col overflow-hidden bg-background text-foreground">
+    <Tabs
+      value={activeId ?? ""}
+      onValueChange={handleTabChange}
+      className="flex size-full min-h-0 min-w-0 flex-col gap-0 overflow-hidden bg-background text-foreground"
+    >
       <div className="flex h-11 shrink-0 items-center gap-1 border-b border-border bg-background px-2">
         {narrow ? (
           <Button variant="ghost" size="sm" className="shrink-0 gap-1 px-2 text-muted-foreground" onClick={closeAside}>
@@ -102,174 +213,175 @@ export function PanelShell({
           </Button>
         ) : null}
 
-        <div
-          role="tablist"
-          aria-label={t("panel.tabsLabel")}
-          className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-        >
-          {tabs.length === 0 ? (
+        {tabs.length === 0 ? (
+          <div className="flex min-w-0 flex-1 items-center">
             <span className="truncate px-1.5 text-xs font-medium text-muted-foreground">
               {scope.projectName ?? t("panel.title")}
             </span>
-          ) : (
-            tabs.map((tab) => {
-              const id = panelTabId(tab.kind, tab.key);
-              const isActive = id === activeId;
-              const def = kindMap.get(tab.kind);
-              const Icon = def === undefined ? Layers : PANEL_ICONS[def.icon];
-              const title = tab.title ?? (def === undefined ? tab.kind : def.title(tab.params));
-              return (
-                <div
-                  key={id}
-                  role="tab"
-                  aria-selected={isActive}
-                  tabIndex={isActive ? 0 : -1}
-                  className={cn(
-                    "group flex h-7 max-w-44 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs transition-colors select-none outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    isActive
-                      ? "bg-accent text-accent-foreground font-medium"
-                      : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
-                  )}
-                  onClick={() => onActivate(tab.kind, tab.key)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" || event.key === " ") {
-                      event.preventDefault();
-                      onActivate(tab.kind, tab.key);
-                    }
-                  }}
-                >
-                  <Icon className="size-3.5 shrink-0 opacity-80" aria-hidden="true" />
-                  <span className="min-w-0 truncate">{title}</span>
-                  {tab.dirty === true ? (
-                    <span className="size-1.5 shrink-0 rounded-full bg-foreground/70" aria-hidden="true" />
-                  ) : null}
-                  {tab.badge !== undefined && tab.badge > 0 ? (
-                    <Badge variant="secondary" className="h-4 min-w-4 px-1 text-[10px] font-medium">
-                      {tab.badge > 99 ? "99+" : tab.badge}
-                    </Badge>
-                  ) : null}
-                  <button
-                    type="button"
-                    aria-label={t("panel.closeTab")}
-                    className={cn(
-                      "ml-0.5 flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-opacity hover:bg-background/70 hover:text-foreground",
-                      isActive ? "opacity-75 hover:opacity-100" : "opacity-0 group-hover:opacity-75 hover:opacity-100",
-                    )}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      onCloseTab(tab.kind, tab.key);
-                    }}
+          </div>
+        ) : (
+          <div className="flex min-w-0 flex-1 items-center gap-1">
+            <TabsList
+              ref={tabListRef}
+              variant="line"
+              aria-label={t("panel.tabsLabel")}
+              onWheel={(event) => {
+                if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+                const el = event.currentTarget;
+                if (el.scrollWidth <= el.clientWidth) return;
+                event.preventDefault();
+                el.scrollLeft += event.deltaY;
+              }}
+              className="h-auto! w-auto max-w-full min-w-0 shrink justify-start gap-1 overflow-x-auto p-0 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            >
+              {tabs.map((tab) => {
+                const id = panelTabId(tab.kind, tab.key);
+                const isActive = id === activeId;
+                const isNewTab = tab.kind === NEW_TAB_KIND;
+                const def = isNewTab ? undefined : kindMap.get(tab.kind);
+                const Icon = isNewTab ? PanelRight : def === undefined ? Layers : PANEL_ICONS[def.icon];
+                const title = isNewTab
+                  ? t("panel.newTabTitle")
+                  : (tab.title ?? (def === undefined ? tab.kind : def.title(tab.params)));
+                return (
+                  <div
+                    key={id}
+                    data-panel-tab-id={id}
+                    className="group/tab relative flex max-w-44 shrink-0 items-center"
                   >
-                    <X className="size-3" />
-                  </button>
-                </div>
-              );
-            })
-          )}
-        </div>
+                    <TabsTrigger
+                      value={id}
+                      onMouseDown={(event) => {
+                        if (event.button === 1) event.preventDefault();
+                      }}
+                      onAuxClick={(event) => {
+                        if (event.button !== 1) return;
+                        event.preventDefault();
+                        onCloseTab(tab.kind, tab.key);
+                      }}
+                      className="h-7 w-full min-w-0 flex-none cursor-pointer gap-1.5 overflow-hidden rounded-md pr-7 pl-2 text-xs font-normal after:hidden not-data-active:group-hover/tab:bg-accent/50! data-active:bg-accent! data-active:font-medium data-active:text-accent-foreground!"
+                    >
+                      <Icon className="size-3.5 shrink-0 opacity-80" aria-hidden="true" />
+                      <span className="min-w-0 truncate">{title}</span>
+                      {tab.dirty === true ? (
+                        <span className="size-1.5 shrink-0 rounded-full bg-foreground/70" aria-hidden="true" />
+                      ) : null}
+                      {tab.badge !== undefined && tab.badge > 0 ? (
+                        <Badge variant="secondary" className="px-1.5 tabular-nums">
+                          {tab.badge > 99 ? "99+" : tab.badge}
+                        </Badge>
+                      ) : null}
+                    </TabsTrigger>
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            aria-label={t("panel.closeTab")}
+                            className={cn(
+                              "absolute right-1 z-10 size-5 text-muted-foreground transition-opacity hover:bg-background/70 hover:text-foreground focus-visible:opacity-100",
+                              isActive
+                                ? "opacity-75 hover:opacity-100"
+                                : "opacity-0 group-hover/tab:opacity-75 hover:opacity-100",
+                            )}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              onCloseTab(tab.kind, tab.key);
+                            }}
+                          />
+                        }
+                      >
+                        <X className="size-3" />
+                      </TooltipTrigger>
+                      <TooltipContent side="bottom">{t("panel.closeTab")}</TooltipContent>
+                    </Tooltip>
+                  </div>
+                );
+              })}
+            </TabsList>
 
-        <div className="flex shrink-0 items-center gap-0.5">
-          {launchers.map((def) => {
-            const Icon = PANEL_ICONS[def.icon];
-            const label = def.launcher.label();
-            const enabled = def.launcher.enabled?.(scope) ?? true;
-            const isCurrentKind = activeTab?.kind === def.kind;
-            return (
-              <Tooltip key={def.launcher.id}>
-                <TooltipTrigger render={<span className="inline-flex" />}>
+            <Tooltip>
+              <TooltipTrigger
+                render={
                   <Button
+                    type="button"
                     variant="ghost"
                     size="icon-sm"
-                    aria-label={label}
-                    disabled={!enabled}
-                    className={cn(isCurrentKind && "bg-accent text-accent-foreground")}
-                    onClick={() => onLaunch(def, scope)}
-                  >
-                    <Icon className="size-3.5" />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent side="bottom">{label}</TooltipContent>
-              </Tooltip>
-            );
-          })}
-          {!narrow ? (
-            <Tooltip>
-              <TooltipTrigger render={<span className="inline-flex" />}>
-                <Button variant="ghost" size="icon-sm" aria-label={t("panel.closePanel")} onClick={closeAside}>
-                  <X className="size-3.5" />
-                </Button>
+                    aria-label={t("panel.newTab")}
+                    data-panel-new-tab=""
+                    className="shrink-0 text-muted-foreground hover:text-foreground"
+                    onClick={onNewTab}
+                  />
+                }
+              >
+                <Plus className="size-4" />
               </TooltipTrigger>
-              <TooltipContent side="bottom">{t("panel.closePanel")}</TooltipContent>
+              <TooltipContent side="bottom" sideOffset={6}>
+                {t("panel.newTab")}
+              </TooltipContent>
             </Tooltip>
-          ) : null}
-        </div>
+          </div>
+        )}
+
+        {!narrow ? (
+          <Tooltip>
+            <TooltipTrigger render={<span className="inline-flex shrink-0" />}>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label={t("panel.closePanel")}
+                className="text-muted-foreground hover:text-foreground"
+                onClick={closeAside}
+              >
+                <X className="size-3.5" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom" sideOffset={6}>
+              {t("panel.closePanel")}
+            </TooltipContent>
+          </Tooltip>
+        ) : null}
       </div>
 
       <div className="relative min-h-0 flex-1 overflow-hidden">
         {tabs.length === 0 ? (
-          <div className="flex size-full items-center justify-center p-6">
-            <Empty className="gap-5">
-              <EmptyHeader>
-                <EmptyMedia variant="icon">
-                  <PanelRight className="size-4" />
-                </EmptyMedia>
-                <EmptyTitle>{t("panel.emptyTitle")}</EmptyTitle>
-                <EmptyDescription>
-                  {scope.projectPath === null ? t("panel.emptyNoProject") : t("panel.emptyDescription")}
-                </EmptyDescription>
-              </EmptyHeader>
-              {emptyActionCount > 0 ? (
-                <EmptyContent
-                  className={cn(
-                    "grid w-full gap-2",
-                    emptyActionCount === 1 ? "max-w-[140px] grid-cols-1" : "max-w-[264px] grid-cols-2",
-                  )}
-                >
-                  {enabledLaunchers.map((def) => {
-                    const Icon = PANEL_ICONS[def.icon];
-                    return (
-                      <Button
-                        key={def.launcher.id}
-                        variant="outline"
-                        size="sm"
-                        className="h-8 w-full justify-start gap-2 rounded-lg border-border/70 bg-transparent px-2.5 text-xs font-normal text-foreground/90 hover:bg-accent/60 hover:text-foreground"
-                        onClick={() => onLaunch(def, scope)}
-                      >
-                        <Icon className="size-3.5 shrink-0 text-muted-foreground" />
-                        <span className="truncate">{def.launcher.label()}</span>
-                      </Button>
-                    );
-                  })}
-                  {scope.projectPath !== null ? (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="h-8 w-full justify-start gap-2 rounded-lg border-border/70 bg-transparent px-2.5 text-xs font-normal text-foreground/90 hover:bg-accent/60 hover:text-foreground"
-                      onClick={() => {
-                        if (scope.projectPath !== null) onOpenPreferredIde(scope.projectPath);
-                      }}
-                    >
-                      <ExternalLink className="size-3.5 shrink-0 text-muted-foreground" />
-                      <span className="truncate">{t("panel.ide.open")}</span>
-                    </Button>
-                  ) : null}
-                </EmptyContent>
-              ) : null}
-            </Empty>
-          </div>
+          asideOpen ? (
+            <PanelLauncherHome
+              scope={scope}
+              tabs={tabs}
+              enabledLaunchers={enabledLaunchers}
+              t={t}
+              onFocusTab={onFocusTab}
+              onLaunch={onLaunch}
+              onOpenPreferredIde={onOpenPreferredIde}
+            />
+          ) : null
         ) : (
           tabs.map((tab) => {
             const id = panelTabId(tab.kind, tab.key);
             const isActive = id === activeId;
-            const def = kindMap.get(tab.kind);
+            const isNewTab = tab.kind === NEW_TAB_KIND;
+            const def = isNewTab ? undefined : kindMap.get(tab.kind);
             return (
-              <div
+              <TabsContent
                 key={`${scope.scopeId}\0${id}`}
-                role="tabpanel"
-                hidden={!isActive}
+                value={id}
+                keepMounted
                 className={cn("size-full overflow-hidden", !isActive && "hidden")}
               >
-                {def === undefined ? (
+                {isNewTab ? (
+                  <PanelLauncherHome
+                    scope={scope}
+                    tabs={tabs}
+                    enabledLaunchers={enabledLaunchers}
+                    t={t}
+                    onFocusTab={onFocusTab}
+                    onLaunch={onLaunch}
+                    onOpenPreferredIde={onOpenPreferredIde}
+                  />
+                ) : def === undefined ? (
                   <div className="flex size-full items-center justify-center p-6">
                     <Empty>
                       <EmptyHeader>
@@ -293,11 +405,11 @@ export function PanelShell({
                     deps={def.deps}
                   />
                 )}
-              </div>
+              </TabsContent>
             );
           })
         )}
       </div>
-    </div>
+    </Tabs>
   );
 }

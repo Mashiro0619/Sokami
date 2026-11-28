@@ -1,6 +1,7 @@
 // The error placeholder: one row that stands where a registered component threw.
 
 import { Button } from "@sokami/ui-desktop/components/button";
+import { CodeBlock, CodeBlockContent } from "@sokami/ui-desktop/components/code-block";
 import { Popover, PopoverContent, PopoverTrigger } from "@sokami/ui-desktop/components/popover";
 
 export interface ErrorPlaceholderProps {
@@ -31,9 +32,11 @@ export function ErrorPlaceholder({
           {detailsLabel}
         </PopoverTrigger>
         <PopoverContent align="start" className="w-80 gap-2">
-          <pre className="max-h-40 overflow-y-auto font-mono text-code break-all whitespace-pre-wrap select-text">
-            {errorText}
-          </pre>
+          <CodeBlock size="sm" variant="destructive">
+            <CodeBlockContent wrap className="max-h-40">
+              {errorText}
+            </CodeBlockContent>
+          </CodeBlock>
           <p className="text-xs text-muted-foreground">{source}</p>
         </PopoverContent>
       </Popover>

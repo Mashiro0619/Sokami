@@ -1,6 +1,14 @@
-// SettingGroup and SettingRow: the card of a group of settings and one row in it, shared by every settings page.
+// SettingGroup and SettingRow: the card of a group of settings and one row in it, built on official shadcn `Card` & `Item`.
 
 import { Card } from "@sokami/ui-desktop/components/card";
+import {
+  Item,
+  ItemActions,
+  ItemContent,
+  ItemDescription,
+  ItemFooter,
+  ItemTitle,
+} from "@sokami/ui-desktop/components/item";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import type { ReactNode } from "react";
 
@@ -39,17 +47,25 @@ export interface SettingRowProps {
 /** Name and description on the left, the control on the right, vertically centred. */
 export function SettingRow({ title, description, children, below, className }: SettingRowProps) {
   return (
-    <div data-slot="setting-row" className={cn("relative px-4 py-3", className)}>
-      <div className="flex min-h-8 items-center gap-4">
-        <div className="min-w-0 flex-1">
-          <div className="text-sm">{title}</div>
-          {description === undefined ? null : (
-            <div className="text-xs break-words text-muted-foreground">{description}</div>
-          )}
-        </div>
-        {children === undefined ? null : <div className="flex shrink-0 items-center gap-2">{children}</div>}
-      </div>
-      {below}
-    </div>
+    <Item
+      data-slot="setting-row"
+      className={cn("relative min-h-14 gap-x-4 gap-y-2 rounded-none border-0 px-4 py-3", className)}
+    >
+      <ItemContent className="min-w-0 gap-0.5">
+        <ItemTitle className="line-clamp-none w-full font-normal">{title}</ItemTitle>
+        {description === undefined ? null : typeof description === "string" ? (
+          <ItemDescription className="line-clamp-none text-xs break-words">{description}</ItemDescription>
+        ) : (
+          <div
+            data-slot="item-description"
+            className="text-left text-xs leading-normal break-words text-muted-foreground"
+          >
+            {description}
+          </div>
+        )}
+      </ItemContent>
+      {children === undefined ? null : <ItemActions className="shrink-0">{children}</ItemActions>}
+      {below === undefined || below === null ? null : <ItemFooter className="block">{below}</ItemFooter>}
+    </Item>
   );
 }

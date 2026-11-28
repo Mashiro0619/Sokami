@@ -1,6 +1,6 @@
 # @sokami/desktop-composer
 
-输入区：写消息、发送、停止、保存草稿。它把一个组件注册到 [conversation](../conversation/README.md) 的 `conversation.composer`，并声明 `composer.header`、`composer.controls` 与 `composer.notice` 三个插槽；模型选择器、思考强度、没有模型时的引导由 [models](../models/README.md) 注册进来。
+输入区：写消息、发送、停止、保存草稿。它把一个组件注册到 [conversation](../conversation/README.md) 的 `conversation.composer`，并声明 `composer.header`、`composer.controls` 与 `composer.notice` 三个插槽；模型选择器、思考强度、没有模型时的引导由 [models](../models/README.md) 注册进来，顶部附着托盘里的子 Agent / Worktree 状态由 [subagents](../subagents/README.md) 注册、全会话性能与用量条由 [conversation](../conversation/README.md) 注册。
 
 - 依赖的服务：`host`（[connection](../connection/README.md)）、`sessions`（[会话的客户端模型](../sessions/README.md)）、`models`（[模型配置的客户端模型](../models/README.md)，只读）、`shell`（[shell](../shell/README.md)：只读 `view`）、`slots`、`commands`、`i18n`。
 - 消费的 Host 协议：[`@sokami/host-sessions`](../../host/sessions/README.md) 的 `session/create`、`turn/start`、`turn/interrupt`、`draft/get`、`draft/set`。只 `import type` 它的 `./protocol`。轮次的状态不由本插件订阅，从 `ctx.sessions` 读取。
@@ -77,7 +77,9 @@
 | `Esc` | 已连接 Host，工作台视图里（`ctx.shell.view` 是 `"workbench"`），当前会话有运行中的轮次，没有打开的浮层，焦点不在处理了 `Esc` 的其他输入框里 | 停止 |
 | `Ctrl+L` | 工作台视图 | 焦点进入文本区 |
 
-- 发送快捷键在设置弹窗的「对话」页（注册到 [`conversation`](../conversation/README.md#插槽) 声明的 `settings.chat.section` 插槽，`id: "composer-input"`，`order: 10`）中配置，存储于设置键 `view.composer.sendKey`（`"enter"` 或 `"ctrl+enter"`，默认 `"enter"`），发送按钮悬停提示中的快捷键标签同步跟随。
+- 发送快捷键与运行中发送方式在设置弹窗的「对话」页（注册到 [`conversation`](../conversation/README.md#插槽) 声明的 `settings.chat.section` 插槽，`id: "composer-input"`，`order: 10`）中配置：
+  - `view.composer.sendKey`（`"enter"` 或 `"ctrl+enter"`，默认 `"enter"`）：控制发送快捷键，发送按钮悬停提示中的快捷键标签同步跟随。
+  - `view.composer.midTurnSendMode`（`"steer"`「立即发送」或 `"queue"`「排队发送」，默认 `"steer"`）：控制回复运行中发送新消息的默认行为；选择「立即发送」时，若模型正在流式思考或生成会**立即打断当前步骤**并将新消息直发进对话（不滞留队列条），若工具批次正在执行则唤醒被动等待并跳过后续未开始的工具，仅在单个活动工具尚未结束的短暂窗口显示「待工具结束」及「编辑 / 删除」；选择「排队发送」时进入输入框上方的待发队列条，每条待发消息提供「立即发送」「编辑」「删除」三项操作（输入区底部不再放置运行中发送方式切换按钮）。
 
 - 按住 `Enter` 不放产生的重复按键（`event.repeat`）不发送。
 - `Esc` 的优先级从内到外：先关最上层的浮层，再停止轮次。没有运行中的轮次、或与 Host 的连接断开时，本插件不消费 `Esc`。设置视图里的 `Esc` 是返回工作台（[settings](../settings/README.md)），不停止轮次。
@@ -216,13 +218,15 @@
 
 | 插槽 | 基数 | 位置 | 给注册者的数据 |
 |---|---|---|---|
+| `composer.header` | 有序列表 | 容器顶部附着内凹托盘（`mx-4`，左右自适应同行排布，全宽项自动换行分隔，`empty:hidden`），按 `order` 排列 | 位置、布局（`"hero" \| "docked"`） |
 | `composer.controls` | 有序列表 | 控件行，发送按钮左边，按 `order` 从左到右 | 位置 |
 | `composer.notice` | 有序列表 | 容器上方，按 `order` 自上而下 | 位置 |
 
-两个插槽写在输入区组件注册项的 `children` 里，类型登记在 `SlotMap`。列表按 `order` 升序，`order` 相同的按 `id` 排。给注册者的 props（示意）：
+三个插槽写在输入区组件注册项的 `children` 里，类型登记在 `SlotMap`。列表按 `order` 升序，`order` 相同的按 `id` 排。给注册者的 props（示意）：
 
 ```ts
 // 示意，精确类型以源码为准。Target 是 sessions 的位置类型（import type）
+interface ComposerHeaderProps { target: Target; layout: "hero" | "docked" }
 interface ComposerControlProps { target: Target }
 interface ComposerNoticeProps { target: Target; focusInput(): void }
 ```

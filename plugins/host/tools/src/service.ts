@@ -245,14 +245,16 @@ export class ToolService extends Service {
       };
     }
 
+    const hookContext: ToolHookContextEntry[] = [];
+    let guardDetails: JsonObject | undefined;
     const cancelledResult = (): ToolResult => ({
       content: [{ type: "text", text: "Tool execution was cancelled before starting." }],
       isError: true,
       outcome: "interrupted",
+      ...(guardDetails === undefined ? {} : { details: guardDetails }),
       ...(hookContext.length > 0 ? { hookContext } : {}),
     });
 
-    const hookContext: ToolHookContextEntry[] = [];
     let forcedAsk = false;
     let forcedAskReason: string | undefined;
 
@@ -326,30 +328,44 @@ export class ToolService extends Service {
     }
 
     for (const guard of [...this.guards]) {
-      if (execCtx.signal.aborted) return cancelledResult();
+      if (execCtx.signal.aborted) {
+        execCtx.onPhase?.(null);
+        return cancelledResult();
+      }
       let verdict: Awaited<ReturnType<ToolGuard>>;
       try {
         verdict = await guard({ tool, args: effectiveArgs, target, ctx: execCtx });
       } catch (error) {
+        execCtx.onPhase?.(null);
         // Fail closed when any permission guard throws unexpectedly.
         const msg = error instanceof Error ? error.message : String(error);
         return {
           content: [{ type: "text", text: `Permission check failed closed: ${msg}` }],
           isError: true,
           outcome: "denied",
+          ...(guardDetails === undefined ? {} : { details: guardDetails }),
           ...(hookContext.length > 0 ? { hookContext } : {}),
         };
       }
-      if (execCtx.signal.aborted) return cancelledResult();
+      if (verdict.details !== undefined) {
+        guardDetails = { ...(guardDetails ?? {}), ...verdict.details };
+      }
+      if (execCtx.signal.aborted) {
+        execCtx.onPhase?.(null);
+        return cancelledResult();
+      }
       if (verdict.decision === "deny") {
+        execCtx.onPhase?.(null);
         return {
           content: [{ type: "text", text: verdict.reason }],
           isError: true,
           outcome: verdict.outcome ?? "denied",
+          ...(guardDetails === undefined ? {} : { details: guardDetails }),
           ...(hookContext.length > 0 ? { hookContext } : {}),
         };
       }
     }
+    execCtx.onPhase?.(null);
 
     for (const hook of [...this.preHooks]) {
       if (execCtx.signal.aborted) return cancelledResult();
@@ -361,6 +377,7 @@ export class ToolService extends Service {
           content: [{ type: "text", text: `Pre-execute hook failed before running "${name}": ${message}` }],
           isError: true,
           outcome: "error",
+          ...(guardDetails === undefined ? {} : { details: guardDetails }),
           ...(hookContext.length > 0 ? { hookContext } : {}),
         };
       }
@@ -398,10 +415,14 @@ export class ToolService extends Service {
       }
     }
 
-    if (argsRewritten) {
+    if (guardDetails !== undefined || argsRewritten) {
       rawResult = {
         ...rawResult,
-        details: { ...(rawResult.details ?? {}), hookUpdatedArgs: effectiveArgs },
+        details: {
+          ...(guardDetails ?? {}),
+          ...(rawResult.details ?? {}),
+          ...(argsRewritten ? { hookUpdatedArgs: effectiveArgs } : {}),
+        },
       };
     }
 

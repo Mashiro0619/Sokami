@@ -123,7 +123,7 @@ docs/            文档，分层见 docs/AGENTS.md
 | [`theme`](../plugins/desktop/theme/README.md) | — | 主题切换（跟随系统／深色／浅色）；同步标题栏按钮区的颜色；外观页 | — |
 | [`shell`](../plugins/desktop/shell/README.md) | `ctx.shell` | 窗口框架：标题栏、侧栏容器、主区容器、右侧工作台与底部终端抽屉分屏、顶层视图切换、窄窗浮层；断开提示条；关于页 | — |
 | [`projects`](../plugins/desktop/projects/README.md) | `ctx.projects` | 项目的客户端模型；侧栏的项目分组、添加项目、项目菜单 | `projects` |
-| [`sessions`](../plugins/desktop/sessions/README.md) | `ctx.sessions` | 会话的客户端模型（列表、双栏分屏并发订阅、总览模式、置顶/标签/归档/导出 Markdown）；侧栏会话列表与新会话入口 | `sessions` |
+| [`sessions`](../plugins/desktop/sessions/README.md) | `ctx.sessions` | 会话的客户端模型（列表、双栏分屏并发订阅、总览模式、置顶/标签/归档/导出 Markdown）；侧栏活跃会话列表、新会话入口与「设置 → 归档会话」管理页 | `sessions` |
 | [`panel`](../plugins/desktop/panel/README.md) | `ctx.panel` | 右侧工作台按项目分组多标签容器、顶栏「打开」外部 IDE 拆分按钮与设置「工作台」页框架 | — |
 | [`conversation`](../plugins/desktop/conversation/README.md) | — | 主区：单栏与双栏分屏对话、多会话总览卡片网格、新会话视图、对话记录、附件灯箱、只读工具分组、压缩分割线、轮次页脚插槽、滚动跟随 | `sessions`、`resources` |
 | [`tools`](../plugins/desktop/tools/README.md) | — | 工具调用卡片渲染（语义单行摘要、彩色 Diff、内联诊断错误、流式输出、后台任务终止与完整输出加载） | `sessions`、`tool-shell`、`resources` |

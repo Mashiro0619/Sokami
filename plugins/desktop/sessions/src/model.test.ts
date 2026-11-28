@@ -590,6 +590,7 @@ test("the subscription response rebuilds the view and fills the items", async ()
       { ...retried.turn, superseded: true, itemIds: retried.items.map((item) => item.id) },
       { ...again.turn, superseded: false, itemIds: again.items.map((item) => item.id) },
     ],
+    stats: null,
     forkedFrom: null,
   });
   for (const { items } of [first, retried, again]) {
@@ -675,6 +676,7 @@ test("a failed subscription is an error to retry; a closed connection leaves the
     error,
     seq: 0,
     turns: [],
+    stats: null,
     forkedFrom: null,
   });
 
@@ -760,6 +762,7 @@ test("a reconnection reads the list, subscribes to the current session again and
     error: null,
     seq: 9,
     turns: [],
+    stats: null,
     forkedFrom: null,
   });
   // The other session's view was dropped: opening it starts from nothing.
@@ -1220,6 +1223,112 @@ test("session/subscribe loads markers and session/markersUpdated replaces or cle
     turn: { ...liveRunningTurn, status: "completed", completedAt: 2300 },
   });
   assert.equal(h.model.currentSource.getSnapshot().view?.markers?.[0]?.afterItemId, null);
+});
+
+test("session/subscribe loads stats and session/statsUpdated updates SessionView live", async () => {
+  const initialStats = {
+    turns: 1,
+    steps: 2,
+    llmMs: 2400,
+    toolMs: 300,
+    ttftMs: 500,
+    ttftSteps: 2,
+    decodeMs: 1900,
+    decodeTokens: 200,
+    legacyOutputMs: 0,
+    legacyOutputTokens: 0,
+    usage: { inputTokens: 1000, outputTokens: 200, cacheReadTokens: 9000, cacheWriteTokens: 0, reasoningTokens: 40 },
+    auxiliaryUsage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 },
+  };
+  const h = await opened({ seq: 4, turns: [exchange("hi", "ok")], stats: initialStats });
+  assert.deepEqual(h.model.currentSource.getSnapshot().view?.stats, initialStats);
+
+  const nextStats = { ...initialStats, steps: 3, decodeTokens: 350, decodeMs: 3000 };
+  h.model.applyStatsUpdated({ sessionId: h.sessionId, stats: nextStats });
+  assert.deepEqual(h.model.currentSource.getSnapshot().view?.stats, nextStats);
+  assert.deepEqual(h.model.panesSource.getSnapshot().primary.view?.stats, nextStats);
+});
+
+test("session/rewound removes rewound turns, clears orphaned items, and updates markers, compactions & inheritedTurns", async () => {
+  const t1 = exchange("keep me", "kept reply");
+  const t2 = exchange("rewrite me", "old reply");
+  const t3 = exchange("drop me too", "dropped reply");
+  const origin = { sessionId: newId("ses"), turnId: t2.turn.id, cut: "after", inheritedTurns: 2 } as const;
+  const keptMarker = {
+    kind: "permissionMode" as const,
+    seq: 5,
+    createdAt: 1500,
+    turnId: t1.turn.id,
+    afterItemId: null,
+    previousMode: "ask",
+    mode: "workspace_auto",
+  };
+  const droppedMarker = {
+    kind: "permissionMode" as const,
+    seq: 11,
+    createdAt: 2500,
+    turnId: t2.turn.id,
+    afterItemId: null,
+    previousMode: "workspace_auto",
+    mode: "plan",
+  };
+  const h = await opened({
+    seq: 15,
+    turns: [t1, t2, t3],
+    forkedFrom: origin,
+    markers: [keptMarker, droppedMarker],
+  });
+
+  const droppedItem = t2.items[0];
+  assert.ok(droppedItem !== undefined);
+  assert.equal(h.model.getItem(h.sessionId, droppedItem.id), droppedItem);
+
+  h.model.applySessionRewound({
+    sessionId: h.sessionId,
+    seq: 16,
+    fromTurnId: t2.turn.id,
+    removedTurnIds: [t2.turn.id, t3.turn.id],
+    compactions: [],
+    markers: [keptMarker],
+    inheritedTurns: 1,
+  });
+
+  const view = h.model.currentSource.getSnapshot().view;
+  assert.equal(view?.seq, 16);
+  assert.deepEqual(
+    view?.turns.map((item) => item.id),
+    [t1.turn.id],
+  );
+  const keptItem = t1.items[0];
+  const droppedThirdItem = t3.items[1];
+  assert.ok(keptItem !== undefined && droppedThirdItem !== undefined);
+  assert.equal(h.model.getItem(h.sessionId, keptItem.id), keptItem);
+  assert.equal(h.model.getItem(h.sessionId, droppedItem.id), undefined);
+  assert.equal(h.model.getItem(h.sessionId, droppedThirdItem.id), undefined);
+  assert.deepEqual(view?.markers, [keptMarker]);
+  assert.equal(view?.compactions, undefined);
+  assert.deepEqual(view?.forkedFrom, { ...origin, inheritedTurns: 1 });
+});
+
+test("foldDelta updates and clears transient tool.phase on running tool calls", () => {
+  const toolItem = {
+    type: "toolCall" as const,
+    id: newId("itm"),
+    stepId: newId("stp"),
+    callId: "c1",
+    toolName: "shell",
+    arguments: { command: "pnpm test" },
+    cwd: ".",
+    status: "running" as const,
+    startedAt: 1000,
+  };
+  const reviewing = foldDelta(toolItem, { type: "tool.phase", phase: "guardian_reviewing" });
+  assert.equal(reviewing.type === "toolCall" ? reviewing.phase : undefined, "guardian_reviewing");
+  const waiting = foldDelta(reviewing, { type: "tool.phase", phase: "awaiting_approval" });
+  assert.equal(waiting.type === "toolCall" ? waiting.phase : undefined, "awaiting_approval");
+  const cleared = foldDelta(waiting, { type: "tool.phase", phase: null });
+  assert.equal(cleared.type === "toolCall" ? cleared.phase : "bad", undefined);
+  assert.equal("phase" in cleared, false);
 });
 
 // Keeps the helper types honest: a turn id is not an item id.

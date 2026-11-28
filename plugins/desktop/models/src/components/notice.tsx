@@ -26,7 +26,7 @@ export function NoticeAlert({ variant, title, children, details, detailsOpen, ac
   return (
     <Alert variant={variant} className={className} {...(variant === "warning" ? { role: "status" } : {})}>
       {variant === "warning" ? <TriangleAlert aria-hidden="true" /> : <CircleAlert aria-hidden="true" />}
-      <AlertTitle className="font-normal">{title}</AlertTitle>
+      <AlertTitle>{title}</AlertTitle>
       {hasBody ? (
         <AlertDescription className="flex flex-col items-start gap-2 text-pretty">
           {children}

@@ -159,11 +159,7 @@ function ApprovalCard({
             {approval.toolName}
           </Badge>
           {isCritical && <Badge variant="destructive">{t("permissions.approval.criticalRisk")}</Badge>}
-          {!isCritical && isHigh && (
-            <Badge variant="outline" className="border-warning/40 text-warning">
-              {t("permissions.approval.highRisk")}
-            </Badge>
-          )}
+          {!isCritical && isHigh && <Badge variant="warning">{t("permissions.approval.highRisk")}</Badge>}
         </CardTitle>
         {remainingCount > 0 && (
           <CardAction>

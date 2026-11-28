@@ -21,6 +21,7 @@ import {
   SessionErrorCode,
   TurnErrorCode,
 } from "./protocol.ts";
+import { foldSessionStats, hasSessionStatsActivity } from "./stats.ts";
 import type { SessionStore } from "./store.ts";
 
 const DEFAULT_FALLBACK_COMPACTION_PROMPT = [
@@ -446,6 +447,12 @@ export async function runSessionCompaction(
     sessionId: input.sessionId,
     compaction: finalEntry,
   });
+  if (output?.usage !== undefined) {
+    const stats = foldSessionStats(store.events(input.sessionId));
+    if (hasSessionStatsActivity(stats)) {
+      rpc.notifyTopic(`session:${input.sessionId}`, "session/statsUpdated", { sessionId: input.sessionId, stats });
+    }
+  }
 
   return finalEntry;
 }

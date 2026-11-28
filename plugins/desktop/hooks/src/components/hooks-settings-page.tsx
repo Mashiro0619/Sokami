@@ -4,15 +4,19 @@ import type { ProjectId } from "@sokami/contracts";
 import type { Translate } from "@sokami/desktop-i18n";
 import type { HookEventName, HookRule, HookRunRecord, HookSource, HookSourceGroup } from "@sokami/host-hooks/protocol";
 import type { Source } from "@sokami/store";
+import { Alert, AlertAction, AlertDescription } from "@sokami/ui-desktop/components/alert";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
+import { CodeBlock, CodeBlockContent } from "@sokami/ui-desktop/components/code-block";
+import { Empty, EmptyDescription, EmptyHeader } from "@sokami/ui-desktop/components/empty";
 import { Input } from "@sokami/ui-desktop/components/input";
 import { Label } from "@sokami/ui-desktop/components/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@sokami/ui-desktop/components/select";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { Switch } from "@sokami/ui-desktop/components/switch";
+import { Tabs, TabsList, TabsTrigger } from "@sokami/ui-desktop/components/tabs";
 import { Textarea } from "@sokami/ui-desktop/components/textarea";
-import { ToggleGroup, ToggleGroupItem } from "@sokami/ui-desktop/components/toggle-group";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { SettingGroup, SettingRow } from "@sokami/ui-desktop/composed/setting-row";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { Code2, FolderOpen, Play, Plus, RefreshCw, ShieldAlert, ShieldCheck, Trash2 } from "lucide-react";
@@ -207,22 +211,18 @@ export function HooksSettingsPage({
 
       {/* Tab strip & actions */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <ToggleGroup
-          variant="outline"
-          spacing={0}
-          aria-label={t("hooks.settings.title")}
-          value={[tab]}
-          onValueChange={(value) => {
-            const next = value[0];
+        <Tabs
+          value={tab}
+          onValueChange={(next) => {
             if (next === "global" || next === "project" || next === "runs") setTab(next);
           }}
         >
-          <ToggleGroupItem value="global">{t("hooks.settings.tabGlobal")}</ToggleGroupItem>
-          <ToggleGroupItem value="project">{t("hooks.settings.tabProject")}</ToggleGroupItem>
-          <ToggleGroupItem value="runs">
-            {t("hooks.settings.tabRuns", { count: state.recentRuns.length })}
-          </ToggleGroupItem>
-        </ToggleGroup>
+          <TabsList aria-label={t("hooks.settings.title")}>
+            <TabsTrigger value="global">{t("hooks.settings.tabGlobal")}</TabsTrigger>
+            <TabsTrigger value="project">{t("hooks.settings.tabProject")}</TabsTrigger>
+            <TabsTrigger value="runs">{t("hooks.settings.tabRuns", { count: state.recentRuns.length })}</TabsTrigger>
+          </TabsList>
+        </Tabs>
 
         <div className="flex items-center gap-2">
           {tab === "global" ? (
@@ -263,14 +263,18 @@ export function HooksSettingsPage({
             </span>
           </div>
           {lastTestRun.stdoutPreview !== undefined ? (
-            <pre className="mt-2 max-h-32 overflow-auto rounded-lg border border-border bg-background p-2.5 font-mono text-[11px]">
-              {lastTestRun.stdoutPreview}
-            </pre>
+            <CodeBlock size="sm" className="mt-2">
+              <CodeBlockContent wrap className="max-h-32">
+                {lastTestRun.stdoutPreview}
+              </CodeBlockContent>
+            </CodeBlock>
           ) : null}
           {lastTestRun.stderrPreview !== undefined ? (
-            <pre className="mt-1.5 max-h-24 overflow-auto rounded-lg bg-destructive/10 p-2.5 font-mono text-[11px] text-destructive">
-              {lastTestRun.stderrPreview}
-            </pre>
+            <CodeBlock size="sm" variant="destructive" className="mt-1.5">
+              <CodeBlockContent wrap className="max-h-24">
+                {lastTestRun.stderrPreview}
+              </CodeBlockContent>
+            </CodeBlock>
           ) : null}
         </div>
       ) : null}
@@ -359,13 +363,17 @@ export function HooksSettingsPage({
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-6 pt-0.5">
-                  <div className="flex items-center gap-2 text-xs">
-                    <Switch checked={isAsync} onCheckedChange={setIsAsync} />
-                    <span>{t("hooks.settings.fieldAsync")}</span>
+                  <div className="flex items-center gap-2">
+                    <Switch id="hook-form-async" checked={isAsync} onCheckedChange={setIsAsync} />
+                    <Label htmlFor="hook-form-async" className="text-xs font-normal">
+                      {t("hooks.settings.fieldAsync")}
+                    </Label>
                   </div>
-                  <div className="flex items-center gap-2 text-xs">
-                    <Switch checked={failClosed} onCheckedChange={setFailClosed} />
-                    <span>{t("hooks.settings.fieldFailClosed")}</span>
+                  <div className="flex items-center gap-2">
+                    <Switch id="hook-form-fail-closed" checked={failClosed} onCheckedChange={setFailClosed} />
+                    <Label htmlFor="hook-form-fail-closed" className="text-xs font-normal">
+                      {t("hooks.settings.fieldFailClosed")}
+                    </Label>
                   </div>
                 </div>
                 <div className="flex justify-end gap-2 pt-1">
@@ -403,9 +411,11 @@ export function HooksSettingsPage({
               </div>
             </div>
           ) : globalRules.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-border px-4 py-8 text-center text-sm text-muted-foreground">
-              {t("hooks.settings.emptyGlobal")}
-            </div>
+            <Empty className="border border-dashed">
+              <EmptyHeader>
+                <EmptyDescription>{t("hooks.settings.emptyGlobal")}</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
           ) : (
             <SettingGroup>
               <div className="divide-y divide-border">
@@ -416,56 +426,67 @@ export function HooksSettingsPage({
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <Badge variant="outline" className="font-mono text-[10px]">
+                        <Badge variant="outline" className="font-mono">
                           {rule.event}
                         </Badge>
                         {rule.matcher !== undefined ? (
-                          <Badge variant="secondary" className="font-mono text-[10px]">
+                          <Badge variant="secondary" className="font-mono">
                             /{rule.matcher}/
                           </Badge>
                         ) : null}
-                        {rule.async === true ? (
-                          <Badge variant="outline" className="text-[10px]">
-                            {t("hooks.settings.asyncBadge")}
-                          </Badge>
-                        ) : null}
+                        {rule.async === true ? <Badge variant="outline">{t("hooks.settings.asyncBadge")}</Badge> : null}
                         {rule.failClosed === true ? (
-                          <Badge variant="destructive" className="text-[10px]">
-                            {t("hooks.settings.failClosedBadge")}
-                          </Badge>
+                          <Badge variant="destructive">{t("hooks.settings.failClosedBadge")}</Badge>
                         ) : null}
                       </div>
-                      <p className="mt-1 truncate font-mono text-xs text-foreground" title={rule.command}>
-                        {rule.command}
-                      </p>
+                      <Tooltip>
+                        <TooltipTrigger render={<p className="mt-1 truncate font-mono text-xs text-foreground" />}>
+                          {rule.command}
+                        </TooltipTrigger>
+                        <TooltipContent className="max-w-md font-mono break-all">{rule.command}</TooltipContent>
+                      </Tooltip>
                       {rule.note !== undefined ? (
                         <p className="mt-0.5 text-xs text-muted-foreground">{rule.note}</p>
                       ) : null}
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-xs"
-                        title={t("hooks.settings.testRun")}
-                        aria-label={t("hooks.settings.testRun")}
-                        disabled={!connected || testingCmd === rule.command}
-                        onClick={() => void handleTest(rule, "global")}
-                      >
-                        <Play className="size-3.5 text-muted-foreground" />
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-xs"
-                        title={t("hooks.settings.deleteRule")}
-                        aria-label={t("hooks.settings.deleteRule")}
-                        disabled={!connected}
-                        onClick={() => void handleDeleteRule(idx)}
-                      >
-                        <Trash2 className="size-3.5 text-muted-foreground hover:text-destructive" />
-                      </Button>
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-xs"
+                              aria-label={t("hooks.settings.testRun")}
+                              disabled={!connected || testingCmd === rule.command}
+                              onClick={() => void handleTest(rule, "global")}
+                            />
+                          }
+                        >
+                          <Play className="size-3.5 text-muted-foreground" />
+                        </TooltipTrigger>
+                        <TooltipContent>{t("hooks.settings.testRun")}</TooltipContent>
+                      </Tooltip>
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-xs"
+                              className="text-muted-foreground hover:text-destructive"
+                              aria-label={t("hooks.settings.deleteRule")}
+                              disabled={!connected}
+                              onClick={() => void handleDeleteRule(idx)}
+                            />
+                          }
+                        >
+                          <Trash2 className="size-3.5" />
+                        </TooltipTrigger>
+                        <TooltipContent>{t("hooks.settings.deleteRule")}</TooltipContent>
+                      </Tooltip>
                       <Switch
+                        aria-label={rule.command}
                         checked={rule.enabled !== false}
                         disabled={!connected}
                         onCheckedChange={(checked) => void handleToggleRule(idx, checked)}
@@ -482,9 +503,11 @@ export function HooksSettingsPage({
       {/* Project Tab */}
       {tab === "project" ? (
         projectGroups.filter((g) => g.rules.length > 0).length === 0 ? (
-          <div className="rounded-xl border border-dashed border-border px-4 py-8 text-center text-sm text-muted-foreground">
-            {t("hooks.settings.emptyProject")}
-          </div>
+          <Empty className="border border-dashed">
+            <EmptyHeader>
+              <EmptyDescription>{t("hooks.settings.emptyProject")}</EmptyDescription>
+            </EmptyHeader>
+          </Empty>
         ) : (
           <div className="flex flex-col gap-4">
             {projectGroups
@@ -498,21 +521,27 @@ export function HooksSettingsPage({
                           ? t("hooks.settings.sourceProjectClaude")
                           : t("hooks.settings.sourceProjectSokami")}
                       </span>
-                      <Badge variant={group.trusted ? "secondary" : "destructive"} className="text-[10px]">
+                      <Badge variant={group.trusted ? "secondary" : "destructive"}>
                         {group.trusted ? t("hooks.settings.trustedBadge") : t("hooks.settings.untrustedBadge")}
                       </Badge>
                     </div>
                     <div className="flex items-center gap-1.5">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-xs"
-                        title={t("hooks.settings.openFile")}
-                        aria-label={t("hooks.settings.openFile")}
-                        onClick={() => onOpenFile(group.filePath)}
-                      >
-                        <FolderOpen className="size-3.5 text-muted-foreground" />
-                      </Button>
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-xs"
+                              aria-label={t("hooks.settings.openFile")}
+                              onClick={() => onOpenFile(group.filePath)}
+                            />
+                          }
+                        >
+                          <FolderOpen className="size-3.5 text-muted-foreground" />
+                        </TooltipTrigger>
+                        <TooltipContent>{t("hooks.settings.openFile")}</TooltipContent>
+                      </Tooltip>
                       {group.trusted && state.projectId !== null ? (
                         <Button
                           type="button"
@@ -531,25 +560,27 @@ export function HooksSettingsPage({
                   </div>
 
                   {!group.trusted && state.projectId !== null ? (
-                    <div className="border-t border-border bg-warning/10 px-4 py-2.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-start gap-2 text-xs">
-                          <ShieldAlert className="mt-0.5 size-4 shrink-0 text-warning" />
-                          <span>{t("hooks.settings.trustBanner", { digest: group.digest.slice(0, 12) })}</span>
-                        </div>
-                        <Button
-                          type="button"
-                          size="xs"
-                          disabled={!connected}
-                          onClick={() => {
-                            const pid = state.projectId;
-                            if (pid !== null) void runAction(() => onTrustProject(pid, group.source, group.digest));
-                          }}
-                        >
-                          <ShieldCheck className="size-3.5" />
-                          {t("hooks.settings.trustApprove")}
-                        </Button>
-                      </div>
+                    <div className="border-t border-border p-3">
+                      <Alert variant="warning" className="has-data-[slot=alert-action]:pr-30">
+                        <ShieldAlert aria-hidden="true" />
+                        <AlertDescription className="text-xs">
+                          {t("hooks.settings.trustBanner", { digest: group.digest.slice(0, 12) })}
+                        </AlertDescription>
+                        <AlertAction>
+                          <Button
+                            type="button"
+                            size="xs"
+                            disabled={!connected}
+                            onClick={() => {
+                              const pid = state.projectId;
+                              if (pid !== null) void runAction(() => onTrustProject(pid, group.source, group.digest));
+                            }}
+                          >
+                            <ShieldCheck className="size-3.5" />
+                            {t("hooks.settings.trustApprove")}
+                          </Button>
+                        </AlertAction>
+                      </Alert>
                     </div>
                   ) : null}
 
@@ -561,30 +592,39 @@ export function HooksSettingsPage({
                       >
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5">
-                            <Badge variant="outline" className="font-mono text-[10px]">
+                            <Badge variant="outline" className="font-mono">
                               {rule.event}
                             </Badge>
                             {rule.matcher !== undefined ? (
-                              <Badge variant="secondary" className="font-mono text-[10px]">
+                              <Badge variant="secondary" className="font-mono">
                                 /{rule.matcher}/
                               </Badge>
                             ) : null}
                           </div>
-                          <p className="mt-1 truncate font-mono text-xs" title={rule.command}>
-                            {rule.command}
-                          </p>
+                          <Tooltip>
+                            <TooltipTrigger render={<p className="mt-1 truncate font-mono text-xs" />}>
+                              {rule.command}
+                            </TooltipTrigger>
+                            <TooltipContent className="max-w-md font-mono break-all">{rule.command}</TooltipContent>
+                          </Tooltip>
                         </div>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon-xs"
-                          title={t("hooks.settings.testRun")}
-                          aria-label={t("hooks.settings.testRun")}
-                          disabled={!connected || !group.trusted}
-                          onClick={() => void handleTest(rule, group.source)}
-                        >
-                          <Play className="size-3.5 text-muted-foreground" />
-                        </Button>
+                        <Tooltip>
+                          <TooltipTrigger
+                            render={
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-xs"
+                                aria-label={t("hooks.settings.testRun")}
+                                disabled={!connected || !group.trusted}
+                                onClick={() => void handleTest(rule, group.source)}
+                              />
+                            }
+                          >
+                            <Play className="size-3.5 text-muted-foreground" />
+                          </TooltipTrigger>
+                          <TooltipContent>{t("hooks.settings.testRun")}</TooltipContent>
+                        </Tooltip>
                       </div>
                     ))}
                   </div>
@@ -597,24 +637,23 @@ export function HooksSettingsPage({
       {/* Audit Runs Tab */}
       {tab === "runs" ? (
         state.recentRuns.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-border px-4 py-8 text-center text-sm text-muted-foreground">
-            {t("hooks.settings.emptyRuns")}
-          </div>
+          <Empty className="border border-dashed">
+            <EmptyHeader>
+              <EmptyDescription>{t("hooks.settings.emptyRuns")}</EmptyDescription>
+            </EmptyHeader>
+          </Empty>
         ) : (
           <SettingGroup>
             <div className="divide-y divide-border">
               {state.recentRuns.map((run) => (
                 <div key={run.id} className="flex flex-col gap-1 px-4 py-2.5 text-xs">
                   <div className="flex flex-wrap items-center gap-2">
-                    <Badge
-                      variant={run.outcome === "blocked" || run.outcome === "error" ? "destructive" : "secondary"}
-                      className="text-[10px]"
-                    >
+                    <Badge variant={run.outcome === "blocked" || run.outcome === "error" ? "destructive" : "secondary"}>
                       {run.outcome}
                     </Badge>
                     <span className="font-mono font-medium">{run.event}</span>
                     {run.toolName !== undefined ? (
-                      <Badge variant="outline" className="font-mono text-[10px]">
+                      <Badge variant="outline" className="font-mono">
                         {run.toolName}
                       </Badge>
                     ) : null}
@@ -622,7 +661,7 @@ export function HooksSettingsPage({
                       exit={String(run.exitCode)} · {run.durationMs}ms
                     </span>
                   </div>
-                  <div className="truncate font-mono text-[11px] text-muted-foreground">{run.command}</div>
+                  <div className="truncate font-mono text-xs text-muted-foreground">{run.command}</div>
                   {run.reason !== undefined ? <div className="text-destructive">{run.reason}</div> : null}
                 </div>
               ))}
