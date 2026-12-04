@@ -32,4 +32,6 @@ export interface ShellService {
   toggleBottom(): void;
   /** Changes where the built-in terminal docks (`"bottom"` or `"aside"`). */
   setTerminalDock(dock: TerminalDock): void;
+  /** Registers the toggle handler invoked by `Ctrl+\`` when the terminal is docked in the right aside panel. */
+  registerAsideTerminalToggle(handler: () => void): () => void;
 }

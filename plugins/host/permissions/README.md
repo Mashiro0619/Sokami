@@ -6,7 +6,7 @@ Host 插件：提供五档统一权限体系（`plan` / `ask` / `workspace_auto`
 
 - **提供服务**：`ctx.permissions`（`PermissionService`）。
 - **必须注入**：`storage`、`tools`、`rpc`、`settings`。
-- **可选接入**（子插件监听）：`models`（Guardian 审查）、`sessions`（注册权限模式读取器、`permission.mode_changed` / `approval.*` / `clarification.*` 审计事件落盘、模式切换增量 `context.message`、Plan 提案落盘与清空上下文切换）、`resources`（Plan Markdown 落盘及会话自有资源读取豁免）。
+- **可选接入**（子插件监听）：`models`（Guardian 审查）、`sessions`（注册权限模式读取器与 `permission-mode` 初始上下文源——会话初始处于 `plan` 模式时在首个上下文窗口注入只读规划约束、`permission.mode_changed` / `approval.*` / `clarification.*` 审计事件落盘、模式切换增量 `context.message`、Plan 提案落盘与清空上下文切换）、`resources`（Plan Markdown 落盘及会话自有资源读取豁免）。
 - **扩展点**：向 `ctx.tools.addGuard(...)` 注册统一安全守卫（自动审查期间经 `execCtx.onPhase("guardian_reviewing" | "awaiting_approval" | null)` 实时回传阶段，并把 Guardian 研判结果、所用模型名 `modelName` 及含重试累计的 Token 用量 `usage` 写入 `ToolGuardDecision.details.guardian` 随 `tool.result` 落盘，供会话辅助用量统计与工具审查卡片消费）；注册 `ask_user`、`propose_plan` 两个元工具；监听 `sessions/created` 锁定新会话初始模式、`sessions/deleted` 清理挂起提示与会话级放行集、`projects/removed` 清理对应项目级权限规则。
 
 ## 协议（`./protocol`）
@@ -36,6 +36,7 @@ Host 插件：提供五档统一权限体系（`plan` / `ask` / `workspace_auto`
 
 - `permissions.defaultMode`（默认 `"workspace_auto"`）
 - `permissions.guardianModel`（默认 `null`，沿用当前会话模型）
+- `permissions.guardianReasoning`（默认 `"off"`，开启后自动提升输出 Token 上限至 2048）
 - `permissions.guardianTimeoutMs`（默认 `90000`）
 - `permissions.fullAccessDangerConfirm`（默认 `true`）
 

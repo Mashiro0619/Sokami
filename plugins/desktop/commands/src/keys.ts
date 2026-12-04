@@ -24,12 +24,21 @@ function range(from: string, count: number): string[] {
 }
 
 const FUNCTION_KEYS = Array.from({ length: 12 }, (_, index) => `F${index + 1}`);
+const NUMPAD_KEYS = [
+  ...range("0", 10).map((digit) => `Numpad${digit}`),
+  "NumpadAdd",
+  "NumpadSubtract",
+  "NumpadMultiply",
+  "NumpadDivide",
+  "NumpadDecimal",
+];
 const KEY_NAMES: ReadonlySet<string> = new Set([
   ...range("A", 26),
   ...range("0", 10),
   ...FUNCTION_KEYS,
   ...NAMED_KEYS,
   ...SYMBOL_KEYS,
+  ...NUMPAD_KEYS,
 ]);
 
 /** A key binding taken apart. */
@@ -123,6 +132,7 @@ const BY_CODE: ReadonlyMap<string, string> = new Map([
   ["Minus", "-"],
   ["Equal", "="],
   ["Backquote", "`"],
+  ...NUMPAD_KEYS.map((name): [string, string] => [name, name]),
 ]);
 
 /** The canonical binding of a keydown event, or `null` when it has none. */

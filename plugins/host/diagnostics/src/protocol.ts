@@ -4,6 +4,7 @@
 import type { ProjectId } from "@sokami/contracts";
 
 export type DiagnosticSeverity = "error" | "warning" | "info" | "hint";
+export type DiagnosticRunnerOrigin = "project" | "path" | "custom";
 
 export interface DiagnosticItem {
   readonly id: string;
@@ -25,13 +26,24 @@ export interface DiagnosticRunnerInfo {
   readonly scope: "file" | "project";
   readonly available: boolean;
   readonly command?: string;
+  readonly origin?: DiagnosticRunnerOrigin;
+  readonly requiresTrust?: boolean;
+}
+
+export interface DiagnosticRunnerError {
+  readonly runnerId: string;
+  readonly message: string;
+  readonly timedOut?: boolean;
 }
 
 export interface ProjectDiagnosticsSnapshot {
   readonly projectId: ProjectId;
   readonly updatedAt: number;
   readonly running: boolean;
+  readonly projectTrusted: boolean;
+  readonly blockedProjectRunners: readonly string[];
   readonly runnersUsed: readonly string[];
+  readonly runnerErrors?: readonly DiagnosticRunnerError[];
   readonly items: readonly DiagnosticItem[];
   readonly errorCount: number;
   readonly warningCount: number;
@@ -40,6 +52,7 @@ export interface ProjectDiagnosticsSnapshot {
 export const DiagnosticsErrorCode = {
   projectNotFound: "diagnostics.project_not_found",
   invalidPath: "diagnostics.invalid_path",
+  projectUntrusted: "diagnostics.project_untrusted",
 } as const;
 export type DiagnosticsErrorCode = (typeof DiagnosticsErrorCode)[keyof typeof DiagnosticsErrorCode];
 
@@ -48,6 +61,7 @@ declare module "@sokami/contracts" {
     "diagnostics.enabled": boolean;
     "diagnostics.autoAfterEdit": boolean;
     "diagnostics.customCommand": string;
+    "diagnostics.trustedProjects": Record<string, string>;
   }
 
   interface Methods {
@@ -62,6 +76,10 @@ declare module "@sokami/contracts" {
     "diagnostics/runners": {
       params: { projectId: ProjectId };
       result: { runners: readonly DiagnosticRunnerInfo[] };
+    };
+    "diagnostics/setProjectTrust": {
+      params: { projectId: ProjectId; trusted: boolean };
+      result: ProjectDiagnosticsSnapshot;
     };
   }
 

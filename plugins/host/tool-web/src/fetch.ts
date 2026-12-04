@@ -8,7 +8,7 @@ import type { Readable } from "node:stream";
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 import { htmlToMarkdown, htmlToText } from "./html-to-markdown.ts";
 import type { WebFetchFormat } from "./protocol.ts";
-import { type DnsLookupFn, type ResolvedAddress, validateAndResolveUrl } from "./ssrf.ts";
+import { type DnsLookupFn, type ResolvedAddress, validateAndResolveUrl, validateUrlSyntaxAndHost } from "./ssrf.ts";
 
 export const MAX_REDIRECTS = 10;
 export const MAX_RESPONSE_BYTES = 5 * 1024 * 1024; // 5 MiB
@@ -319,6 +319,48 @@ async function readStreamCapped(
   return { buffer: Buffer.concat(chunks, total), truncated };
 }
 
+/** Extracts declared charset from HTTP `Content-Type` header or leading HTML `<meta>` tags, falling back to UTF-8. */
+export function decodeResponseText(buffer: Buffer, contentType: string, isHtml: boolean): string {
+  const headerMatch = /;\s*charset\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s;]+))/i.exec(contentType);
+  let label = (headerMatch?.[1] ?? headerMatch?.[2] ?? headerMatch?.[3] ?? "").trim();
+  if (label === "" && isHtml) {
+    const headLatin1 = buffer.subarray(0, 4096).toString("latin1");
+    const metaCharset = /<meta\b[^>]*\bcharset\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"'/>;]+))/i.exec(headLatin1);
+    label = (metaCharset?.[1] ?? metaCharset?.[2] ?? metaCharset?.[3] ?? "").trim();
+  }
+  if (label !== "" && !/^utf-?8$/i.test(label)) {
+    try {
+      return new TextDecoder(label, { fatal: false }).decode(buffer);
+    } catch {
+      // Unrecognized encoding label — fall back to UTF-8 lossy decode.
+    }
+  }
+  return new TextDecoder("utf-8", { fatal: false }).decode(buffer);
+}
+
+async function consumeFetchResponse(response: Response, maxBytes: number, signal: AbortSignal): Promise<RawHttpResult> {
+  const location = response.headers.get("location");
+  const contentType = response.headers.get("content-type") ?? "";
+  if (REDIRECT_STATUSES.has(response.status)) {
+    await response.body?.cancel().catch(() => {});
+    return { status: response.status, location, contentType, buffer: Buffer.alloc(0), truncated: false };
+  }
+  if (!isAllowedTextContentType(contentType)) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error(`Unsupported binary/non-text Content-Type: "${contentType}"`);
+  }
+  const contentLengthHeader = response.headers.get("content-length");
+  if (contentLengthHeader !== null) {
+    const declared = Number(contentLengthHeader);
+    if (Number.isFinite(declared) && declared > maxBytes * 4) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error(`Response Content-Length (${declared} bytes) far exceeds ${maxBytes}-byte limit`);
+    }
+  }
+  const { buffer, truncated } = await readStreamCapped(response.body, maxBytes, signal);
+  return { status: response.status, location, contentType, buffer, truncated };
+}
+
 export async function fetchWebDocument(
   input: {
     url: string;
@@ -330,6 +372,8 @@ export async function fetchWebDocument(
     signal: AbortSignal;
     lookup?: DnsLookupFn;
     fetchImpl?: typeof fetch;
+    /** Optional proxy-aware transport returning `null` when the target URL should be fetched directly. */
+    proxyFetch?: (url: string, init: RequestInit) => Promise<Response | null>;
     onRedirectHost?: RedirectHostChecker;
     maxBytes?: number;
   },
@@ -363,16 +407,14 @@ export async function fetchWebDocument(
     let result: RawHttpResult | undefined;
 
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-      const validated = await validateAndResolveUrl(currentUrl, {
-        allowLocalhost: options.allowLocalhost,
-        ...(options.lookup === undefined ? {} : { lookup: options.lookup }),
-      });
-      finalUrl = validated.url.toString();
-      const currentHost = normalizeHost(validated.url.hostname);
+      // Validate URL scheme, credentials, literal IP blocks (incl. 198.18.0.0/15), and localhost BEFORE any network I/O.
+      const parsedUrl = validateUrlSyntaxAndHost(currentUrl, { allowLocalhost: options.allowLocalhost });
+      finalUrl = parsedUrl.toString();
+      const currentHost = normalizeHost(parsedUrl.hostname);
 
       if (hop > 0 && prevHost !== undefined && currentHost !== prevHost && options.onRedirectHost !== undefined) {
         const verdict = await options.onRedirectHost({
-          url: validated.url,
+          url: parsedUrl,
           hostname: currentHost,
           hop,
         });
@@ -383,41 +425,45 @@ export async function fetchWebDocument(
       prevHost = currentHost;
 
       if (options.fetchImpl !== undefined) {
+        // Test/custom fetch: still validate DNS resolution for SSRF coverage.
+        await validateAndResolveUrl(finalUrl, {
+          allowLocalhost: options.allowLocalhost,
+          ...(options.lookup === undefined ? {} : { lookup: options.lookup }),
+        });
         const response = await options.fetchImpl(finalUrl, {
           method: "GET",
           redirect: "manual",
           signal: controller.signal,
           headers: requestHeaders,
         });
-        const location = response.headers.get("location");
-        const contentType = response.headers.get("content-type") ?? "";
-        if (REDIRECT_STATUSES.has(response.status)) {
-          await response.body?.cancel().catch(() => {});
-          result = { status: response.status, location, contentType, buffer: Buffer.alloc(0), truncated: false };
-        } else {
-          if (!isAllowedTextContentType(contentType)) {
-            await response.body?.cancel().catch(() => {});
-            throw new Error(`Unsupported binary/non-text Content-Type: "${contentType}"`);
-          }
-          const contentLengthHeader = response.headers.get("content-length");
-          if (contentLengthHeader !== null) {
-            const declared = Number(contentLengthHeader);
-            if (Number.isFinite(declared) && declared > maxBytes * 4) {
-              await response.body?.cancel().catch(() => {});
-              throw new Error(`Response Content-Length (${declared} bytes) far exceeds ${maxBytes}-byte limit`);
-            }
-          }
-          const { buffer, truncated } = await readStreamCapped(response.body, maxBytes, controller.signal);
-          result = { status: response.status, location, contentType, buffer, truncated };
-        }
+        result = await consumeFetchResponse(response, maxBytes, controller.signal);
       } else {
-        result = await performPinnedRequest(
-          validated.url,
-          validated.addresses,
-          requestHeaders,
-          maxBytes,
-          controller.signal,
-        );
+        // Attempt global outbound proxy first (skips local DNS when a proxy handles the connection, which is
+        // critical on networks where local DNS cannot resolve external domains). Falls back to DNS-pinned direct fetch.
+        const proxied =
+          options.proxyFetch === undefined
+            ? null
+            : await options.proxyFetch(finalUrl, {
+                method: "GET",
+                redirect: "manual",
+                signal: controller.signal,
+                headers: requestHeaders,
+              });
+        if (proxied !== null) {
+          result = await consumeFetchResponse(proxied, maxBytes, controller.signal);
+        } else {
+          const validated = await validateAndResolveUrl(finalUrl, {
+            allowLocalhost: options.allowLocalhost,
+            ...(options.lookup === undefined ? {} : { lookup: options.lookup }),
+          });
+          result = await performPinnedRequest(
+            validated.url,
+            validated.addresses,
+            requestHeaders,
+            maxBytes,
+            controller.signal,
+          );
+        }
       }
 
       if (REDIRECT_STATUSES.has(result.status)) {
@@ -437,9 +483,9 @@ export async function fetchWebDocument(
       throw new Error("No HTTP response received");
     }
 
-    const rawText = result.buffer.toString("utf8");
     const lowerMime = (result.contentType.split(";")[0] ?? "").trim().toLowerCase();
     const isHtml = lowerMime === "text/html" || lowerMime === "application/xhtml+xml";
+    const rawText = decodeResponseText(result.buffer, result.contentType, isHtml);
 
     let title: string | null = null;
     let body = rawText;

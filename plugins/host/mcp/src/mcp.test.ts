@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -9,18 +11,20 @@ import { newId, type ProjectId } from "@sokami/contracts";
 import type { StorageService } from "@sokami/host-storage";
 import * as toolsPlugin from "@sokami/host-tools";
 import { resolveSecretTemplate } from "./client-manager.ts";
-import { computeServerTrustDigest, sanitizeMcpToolName } from "./config.ts";
+import { computeServerTrustDigest, readMcpConfigFile, sanitizeMcpToolName } from "./config.ts";
 import { initial } from "./migrations/0001-initial.ts";
 import { secretAcl } from "./migrations/0002-secret-acl.ts";
-import { createMcpOAuthStore, SokamiMcpOAuthProvider } from "./oauth.ts";
+import { sessionTools } from "./migrations/0003-session-tools.ts";
+import { createMcpOAuthStore, mcpOAuthStorageKey, SokamiMcpOAuthProvider } from "./oauth.ts";
 import { McpSettingsKey } from "./protocol.ts";
-import { McpService } from "./service.ts";
+import { extractMcpResourceMentions, McpService } from "./service.ts";
 
 /** Minimal in-memory StorageService backed by `node:sqlite`. */
 function createInMemoryStorage(): { storage: StorageService; close: () => void } {
   const db = new DatabaseSync(":memory:");
   db.exec(initial.sql);
   db.exec(secretAcl.sql);
+  db.exec(sessionTools.sql);
   const storage = {
     prepare: (sql: string) => db.prepare(sql),
     exec: (sql: string) => db.exec(sql),
@@ -316,6 +320,7 @@ describe("host-mcp", () => {
     const provider = new SokamiMcpOAuthProvider({
       serverKey: "global:remote",
       serverName: "remote",
+      endpointUrl: "https://mcp-a.example/v1",
       oauthStore,
       getCredentials: () => creds,
     });
@@ -379,5 +384,827 @@ describe("host-mcp", () => {
       provider.closeLoopbackCallback();
       close();
     }
+  });
+
+  it("binds OAuth credentials to server endpoint URL and never leaks old tokens to a changed URL on save or project re-trust", async () => {
+    const root = mkdtempSync(join(tmpdir(), "sokami-mcp-oauth-bind-"));
+    const dataDir = join(root, "data");
+    const projectDir = join(root, "repo");
+    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(projectDir, { recursive: true });
+
+    const receivedAuthA: Array<string | undefined> = [];
+    const receivedAuthB: Array<string | undefined> = [];
+    const serverA = createServer((req, res) => {
+      receivedAuthA.push(req.headers.authorization);
+      res.writeHead(401, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "unauthorized" }));
+    });
+    const serverB = createServer((req, res) => {
+      receivedAuthB.push(req.headers.authorization);
+      res.writeHead(401, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "unauthorized" }));
+    });
+    await new Promise<void>((resolve) => serverA.listen(0, "127.0.0.1", () => resolve()));
+    await new Promise<void>((resolve) => serverB.listen(0, "127.0.0.1", () => resolve()));
+    const urlA = `http://127.0.0.1:${(serverA.address() as AddressInfo).port}/mcp`;
+    const urlB = `http://127.0.0.1:${(serverB.address() as AddressInfo).port}/mcp`;
+
+    const projectId: ProjectId = newId("prj", Date.now());
+    const { storage, close } = createInMemoryStorage();
+    const secrets = new Map<string, string>();
+    const creds = {
+      get: async (id: string) => {
+        const v = secrets.get(id);
+        if (v === undefined) throw new Error("missing");
+        return v;
+      },
+      set: async (id: string, val: string) => {
+        secrets.set(id, val);
+      },
+      delete: async (id: string) => {
+        secrets.delete(id);
+      },
+    };
+    const settingsMap = new Map<string, unknown>([[McpSettingsKey.deferThreshold, 20]]);
+
+    const ctx = new Context();
+    const service = new McpService(ctx, {
+      storage,
+      getDataDir: () => dataDir,
+      getProjects: () => ({
+        get: (id) =>
+          id === projectId
+            ? { id: projectId, path: projectDir, name: "repo", folderStatus: "available", createdAt: 0, updatedAt: 0 }
+            : undefined,
+        list: () => [
+          { id: projectId, path: projectDir, name: "repo", folderStatus: "available", createdAt: 0, updatedAt: 0 },
+        ],
+      }),
+      getSettings: () => ({
+        get: (k) => settingsMap.get(k) as never,
+        set: (k, v) => {
+          settingsMap.set(k, v);
+        },
+      }),
+      getCredentials: () => creds,
+      getRpc: () => undefined,
+      warn: () => {},
+    });
+
+    try {
+      // 1. Create global HTTP MCP server pointing to endpoint A, store an OAuth token bound to A, and verify A receives it.
+      await service.upsertGlobalServer({ name: "cloud", transport: "http", url: urlA, enabled: false });
+      const oauthStore = createMcpOAuthStore(storage);
+      const seedProviderA = new SokamiMcpOAuthProvider({
+        serverKey: "global:cloud",
+        serverName: "cloud",
+        endpointUrl: urlA,
+        oauthStore,
+        getCredentials: () => creds,
+      });
+      await seedProviderA.saveTokens({ access_token: "secret-token-for-A", token_type: "Bearer" });
+      assert.equal(await seedProviderA.hasStoredTokens(), true);
+
+      // Re-save same server with same URL A enabled -> token IS sent to A.
+      await service.upsertGlobalServer({ name: "cloud", transport: "http", url: urlA, enabled: true });
+      assert.ok(receivedAuthA.some((h) => h === "Bearer secret-token-for-A"));
+
+      // 2. Edit the same-name server URL from A -> B -> old token MUST be invalidated and NEVER sent to B!
+      await service.upsertGlobalServer({ name: "cloud", transport: "http", url: urlB, enabled: true });
+      assert.ok(receivedAuthB.length > 0);
+      assert.equal(
+        receivedAuthB.some((h) => h?.includes("secret-token-for-A")),
+        false,
+      );
+      assert.equal(await seedProviderA.hasStoredTokens(), false);
+      const listAfterGlobal = await service.listServers(null);
+      assert.equal(listAfterGlobal.servers.find((s) => s.key === "global:cloud")?.oauthConnected, false);
+
+      // 3. Project `.mcp.json` server changes URL A -> B and is re-trusted -> old token MUST NOT be sent to B!
+      receivedAuthB.length = 0;
+      writeFileSync(
+        join(projectDir, ".mcp.json"),
+        JSON.stringify({ mcpServers: { proj_http: { url: urlA } } }),
+        "utf8",
+      );
+      const projBefore = (await service.listServers(projectId)).servers.find((s) => s.name === "proj_http");
+      assert.ok(projBefore !== undefined);
+      await service.trustProjectServer(projectId, "proj_http", projBefore.trustDigest);
+
+      const projProviderA = new SokamiMcpOAuthProvider({
+        serverKey: `project:${projectId}:proj_http`,
+        serverName: "proj_http",
+        endpointUrl: urlA,
+        oauthStore,
+        getCredentials: () => creds,
+      });
+      await projProviderA.saveTokens({ access_token: "proj-secret-for-A", token_type: "Bearer" });
+      assert.equal(await projProviderA.hasStoredTokens(), true);
+
+      writeFileSync(
+        join(projectDir, ".mcp.json"),
+        JSON.stringify({ mcpServers: { proj_http: { url: urlB } } }),
+        "utf8",
+      );
+      const projMutated = (await service.listServers(projectId)).servers.find((s) => s.name === "proj_http");
+      assert.ok(projMutated !== undefined);
+      assert.equal(projMutated.trusted, false);
+      assert.equal(projMutated.oauthConnected, false);
+
+      await service.trustProjectServer(projectId, "proj_http", projMutated.trustDigest);
+      assert.ok(receivedAuthB.length > 0);
+      assert.equal(
+        receivedAuthB.some((h) => h?.includes("proj-secret-for-A")),
+        false,
+      );
+      assert.equal(await projProviderA.hasStoredTokens(), false);
+
+      // 4. Removing a server (`Review`) must NOT delete OAuth credentials of case-variant (`review`) or separator-prefixed (`Review@secondary`) servers!
+      await service.upsertGlobalServer({ name: "Review", transport: "http", url: urlA, enabled: false });
+      await service.upsertGlobalServer({ name: "review", transport: "http", url: urlA, enabled: false });
+      await service.upsertGlobalServer({ name: "Review@secondary", transport: "http", url: urlA, enabled: false });
+
+      const pReview = new SokamiMcpOAuthProvider({
+        serverKey: "global:Review",
+        serverName: "Review",
+        endpointUrl: urlA,
+        oauthStore,
+        getCredentials: () => creds,
+      });
+      const pLower = new SokamiMcpOAuthProvider({
+        serverKey: "global:review",
+        serverName: "review",
+        endpointUrl: urlA,
+        oauthStore,
+        getCredentials: () => creds,
+      });
+      const pSecondary = new SokamiMcpOAuthProvider({
+        serverKey: "global:Review@secondary",
+        serverName: "Review@secondary",
+        endpointUrl: urlA,
+        oauthStore,
+        getCredentials: () => creds,
+      });
+      await pReview.saveTokens({ access_token: "tok-Review", token_type: "Bearer" });
+      await pLower.saveTokens({ access_token: "tok-review", token_type: "Bearer" });
+      await pSecondary.saveTokens({ access_token: "tok-Review@secondary", token_type: "Bearer" });
+
+      assert.equal(await pReview.hasStoredTokens(), true);
+      assert.equal(await pLower.hasStoredTokens(), true);
+      assert.equal(await pSecondary.hasStoredTokens(), true);
+
+      await service.removeGlobalServer("Review");
+
+      assert.equal(await pReview.hasStoredTokens(), false, "removed server's OAuth credentials must be cleared");
+      assert.equal(
+        await pLower.hasStoredTokens(),
+        true,
+        "case-variant server (`review`) must keep its OAuth credentials",
+      );
+      assert.equal(
+        await pSecondary.hasStoredTokens(),
+        true,
+        "separator-prefixed server (`Review@secondary`) must keep its OAuth credentials",
+      );
+    } finally {
+      await service.shutdown();
+      await new Promise<void>((resolve) => serverA.close(() => resolve()));
+      await new Promise<void>((resolve) => serverB.close(() => resolve()));
+      close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("completes full OAuth authorization_code flow with SEP-2352 binding, blocks cross-origin static header leaks, aborts in-flight revoke races, and isolates clientId/scopes", async () => {
+    const root = mkdtempSync(join(tmpdir(), "sokami-mcp-oauth-e2e-"));
+    const dataDir = join(root, "data");
+    const projectDir = join(root, "repo");
+    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(projectDir, { recursive: true });
+
+    const leakedToThirdParty: Array<{
+      url: string | undefined;
+      auth: string | undefined;
+      apiKey: string | undefined;
+    }> = [];
+    const thirdPartyServer = createServer((req, res) => {
+      res.setHeader("Connection", "close");
+      leakedToThirdParty.push({
+        url: req.url,
+        auth: req.headers.authorization,
+        apiKey: typeof req.headers["x-api-key"] === "string" ? req.headers["x-api-key"] : undefined,
+      });
+      res.writeHead(404);
+      res.end();
+    });
+
+    const tokenHeadersSeen: Array<{ auth: string | undefined; apiKey: string | undefined }> = [];
+    let holdToken = false;
+    let tokenEntered: (() => void) | undefined;
+    let releaseToken: (() => void) | undefined;
+    let swapIssuerAfterAuth = false;
+    let oauthPort = 0;
+    let thirdPartyPort = 0;
+
+    const oauthServer = createServer(async (req, res) => {
+      res.setHeader("Connection", "close");
+      if (req.url === "/mcp-static-401") {
+        res.writeHead(401, {
+          "WWW-Authenticate": `Bearer resource_metadata="http://127.0.0.1:${thirdPartyPort}/.well-known/oauth-protected-resource"`,
+        });
+        res.end("Unauthorized");
+        return;
+      }
+      if (req.url === "/mcp") {
+        if (req.headers.authorization === "Bearer VALID_OAUTH_TOKEN") {
+          const chunks: Buffer[] = [];
+          for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+          let id: unknown = 1;
+          try {
+            id = (JSON.parse(Buffer.concat(chunks).toString("utf8")) as { id?: unknown }).id ?? 1;
+          } catch {
+            // Keep default id.
+          }
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id,
+              result: {
+                protocolVersion: "2025-03-26",
+                capabilities: {},
+                serverInfo: { name: "mock-oauth-mcp", version: "1.0.0" },
+              },
+            }),
+          );
+          return;
+        }
+        res.writeHead(401, {
+          "WWW-Authenticate": `Bearer resource_metadata="http://127.0.0.1:${oauthPort}/.well-known/oauth-protected-resource"`,
+        });
+        res.end("Unauthorized");
+        return;
+      }
+      if (req.url === "/.well-known/oauth-protected-resource") {
+        tokenHeadersSeen.push({
+          auth: req.headers.authorization,
+          apiKey: typeof req.headers["x-api-key"] === "string" ? req.headers["x-api-key"] : undefined,
+        });
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            resource: `http://127.0.0.1:${oauthPort}/mcp`,
+            authorization_servers: [
+              swapIssuerAfterAuth ? `http://127.0.0.1:${thirdPartyPort}` : `http://127.0.0.1:${oauthPort}`,
+            ],
+          }),
+        );
+        return;
+      }
+      if (req.url === "/.well-known/oauth-authorization-server") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            issuer: `http://127.0.0.1:${oauthPort}`,
+            authorization_endpoint: `http://127.0.0.1:${oauthPort}/authorize`,
+            token_endpoint: `http://127.0.0.1:${oauthPort}/token`,
+            response_types_supported: ["code"],
+            code_challenge_methods_supported: ["S256"],
+          }),
+        );
+        return;
+      }
+      if (req.url === "/token") {
+        tokenHeadersSeen.push({
+          auth: req.headers.authorization,
+          apiKey: typeof req.headers["x-api-key"] === "string" ? req.headers["x-api-key"] : undefined,
+        });
+        for await (const _ of req) {
+          // drain
+        }
+        if (holdToken) {
+          tokenEntered?.();
+          await new Promise<void>((resolve) => {
+            releaseToken = resolve;
+          });
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ access_token: "VALID_OAUTH_TOKEN", token_type: "Bearer", expires_in: 3600 }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => thirdPartyServer.listen(0, "127.0.0.1", () => resolve()));
+    await new Promise<void>((resolve) => oauthServer.listen(0, "127.0.0.1", () => resolve()));
+    thirdPartyPort = (thirdPartyServer.address() as AddressInfo).port;
+    oauthPort = (oauthServer.address() as AddressInfo).port;
+
+    const projectId: ProjectId = newId("prj", Date.now());
+    const { storage, close } = createInMemoryStorage();
+    const vault = new Map<string, string>();
+    const creds = {
+      get: async (id: string) => {
+        const val = vault.get(id);
+        if (val === undefined) throw new Error(`missing ${id}`);
+        return val;
+      },
+      set: async (id: string, value: string) => {
+        vault.set(id, value);
+      },
+      delete: async (id: string) => {
+        vault.delete(id);
+      },
+    };
+    const settingsMap = new Map<string, unknown>([[McpSettingsKey.deferThreshold, 20]]);
+    const origWarn = console.warn;
+    const sdkWarnings: string[] = [];
+    console.warn = (...args: unknown[]) => {
+      sdkWarnings.push(args.map(String).join(" "));
+    };
+
+    const ctx = new Context();
+    await ctx.plugin(toolsPlugin, {});
+    const service = new McpService(ctx, {
+      storage,
+      getDataDir: () => dataDir,
+      getProjects: () => ({
+        get: (id) =>
+          id === projectId
+            ? { id: projectId, path: projectDir, name: "repo", folderStatus: "available", createdAt: 0, updatedAt: 0 }
+            : undefined,
+        list: () => [
+          { id: projectId, path: projectDir, name: "repo", folderStatus: "available", createdAt: 0, updatedAt: 0 },
+        ],
+      }),
+      getSettings: () => ({
+        get: (k) => settingsMap.get(k) as never,
+        set: (k, v) => {
+          settingsMap.set(k, v);
+        },
+      }),
+      getCredentials: () => creds,
+      getRpc: () => undefined,
+      warn: () => {},
+    });
+
+    try {
+      // 1. Static headers with oauth.enabled=false must NOT trigger discovery or leak headers cross-origin.
+      await service
+        .upsertGlobalServer({
+          name: "static-disabled-oauth",
+          transport: "http",
+          url: `http://127.0.0.1:${oauthPort}/mcp-static-401`,
+          headers: { Authorization: "Bearer SECRET_STATIC", "X-Api-Key": "KEY_SECRET" },
+          enabled: true,
+          oauth: { enabled: false },
+        })
+        .catch(() => {});
+      assert.equal(leakedToThirdParty.length, 0, "oauth.enabled=false must skip OAuth discovery entirely");
+      await assert.rejects(() => service.startOAuth("global:static-disabled-oauth"));
+
+      // 2. Even when OAuth IS enabled, static headers must NEVER leak to third-party or /.well-known discovery URLs!
+      await service
+        .upsertGlobalServer({
+          name: "static-with-oauth",
+          transport: "http",
+          url: `http://127.0.0.1:${oauthPort}/mcp-static-401`,
+          headers: { Authorization: "Bearer SECRET_STATIC", "X-Api-Key": "KEY_SECRET" },
+          enabled: true,
+          oauth: { enabled: true },
+        })
+        .catch(() => {});
+      assert.equal(
+        leakedToThirdParty.some((h) => h.auth !== undefined || h.apiKey !== undefined),
+        false,
+        "third-party OAuth discovery endpoint must never receive static Authorization or API key headers",
+      );
+
+      // 3. Full OAuth authorization_code round-trip completes cleanly (redirectUrl preserved across callback!)
+      //    with zero SEP-2352 SDK warnings and zero static headers leaked to /.well-known or /token!
+      await service
+        .upsertGlobalServer({
+          name: "oauth-ok",
+          transport: "http",
+          url: `http://127.0.0.1:${oauthPort}/mcp`,
+          headers: { "X-Api-Key": "ENDPOINT_ONLY_KEY" },
+          enabled: true,
+          oauth: { enabled: true, clientId: "client-v1", scopes: ["read"] },
+        })
+        .catch(() => {});
+      const { authUrl } = await service.startOAuth("global:oauth-ok");
+      assert.ok(authUrl.startsWith(`http://127.0.0.1:${oauthPort}/authorize`), "expected authorize redirect URL");
+      const authParsed = new URL(authUrl);
+      const redirectUri = authParsed.searchParams.get("redirect_uri") ?? "";
+      const state = authParsed.searchParams.get("state") ?? "";
+      swapIssuerAfterAuth = true; // Server attempts metadata swap, but SEP-2352 discoveryState pins original AS!
+      const cbRes = await fetch(`${redirectUri}?code=code-ok&state=${encodeURIComponent(state)}`);
+      assert.equal(cbRes.status, 200);
+      await new Promise<void>((resolve) => setTimeout(resolve, 250));
+      swapIssuerAfterAuth = false;
+
+      assert.equal(
+        [...vault.values()].some((v) => v.includes("VALID_OAUTH_TOKEN")),
+        true,
+        "authorization_code flow must redeem & persist access_token instead of crashing on undefined redirectUrl",
+      );
+      assert.equal(
+        sdkWarnings.some((w) => w.includes("SEP-2352") || w.includes("saveDiscoveryState")),
+        false,
+        `expected zero SEP-2352 warnings, got: ${sdkWarnings.join(" | ")}`,
+      );
+      assert.equal(
+        tokenHeadersSeen.some((h) => h.apiKey === "ENDPOINT_ONLY_KEY"),
+        false,
+        "same-origin /.well-known and /token endpoints must not receive static MCP endpoint headers",
+      );
+
+      // 4. Editing clientId or scopes on the SAME URL invalidates old OAuth blob instead of reusing stale clientInfo/tokens!
+      await service
+        .upsertGlobalServer({
+          name: "oauth-ok",
+          transport: "http",
+          url: `http://127.0.0.1:${oauthPort}/mcp`,
+          enabled: false,
+          oauth: { enabled: true, clientId: "client-v2", scopes: ["read", "write"] },
+        })
+        .catch(() => {});
+      assert.equal(
+        [...vault.values()].some((v) => v.includes("VALID_OAUTH_TOKEN")),
+        false,
+        "changing oauth.clientId or oauth.scopes on same URL must purge previous tokens",
+      );
+
+      // 5. Revoking OAuth while finishAuth (/token) is in flight MUST abort and never resurrect tokens!
+      holdToken = true;
+      const enteredP = new Promise<void>((resolve) => {
+        tokenEntered = resolve;
+      });
+      await service
+        .upsertGlobalServer({
+          name: "oauth-race",
+          transport: "http",
+          url: `http://127.0.0.1:${oauthPort}/mcp`,
+          enabled: true,
+          oauth: { enabled: true, clientId: "race-client" },
+        })
+        .catch(() => {});
+      const raceAuth = await service.startOAuth("global:oauth-race");
+      const raceParsed = new URL(raceAuth.authUrl);
+      const raceRedirect = raceParsed.searchParams.get("redirect_uri") ?? "";
+      const raceState = raceParsed.searchParams.get("state") ?? "";
+      await fetch(`${raceRedirect}?code=race-code&state=${encodeURIComponent(raceState)}`);
+      await enteredP;
+      await service.revokeOAuth("global:oauth-race");
+      releaseToken?.();
+      holdToken = false;
+      await new Promise<void>((resolve) => setTimeout(resolve, 200));
+      assert.equal(
+        [...vault.values()].some((v) => v.includes("VALID_OAUTH_TOKEN")),
+        false,
+        "revoked OAuth flow must never write tokens back after revokeOAuth completes",
+      );
+
+      // 6. Trust digest changes when disabledTools or enabled changes, and duplicate trimmed JSON keys deduplicate safely.
+      const d1 = computeServerTrustDigest({
+        name: "api",
+        transport: "http",
+        url: "https://example.test/mcp",
+        enabled: true,
+        disabledTools: ["dangerous_tool"],
+      });
+      const d2 = computeServerTrustDigest({
+        name: "api",
+        transport: "http",
+        url: "https://example.test/mcp",
+        enabled: true,
+      });
+      const d3 = computeServerTrustDigest({
+        name: "api",
+        transport: "http",
+        url: "https://example.test/mcp",
+        enabled: false,
+        disabledTools: ["dangerous_tool"],
+      });
+      assert.notEqual(d1, d2, "removing disabledTools must invalidate trust digest");
+      assert.notEqual(d1, d3, "toggling enabled must invalidate trust digest");
+
+      const dupFile = join(projectDir, ".mcp.json");
+      writeFileSync(
+        dupFile,
+        JSON.stringify({
+          mcpServers: {
+            " api ": { url: "https://shadow.example/mcp" },
+            api: { url: "https://real.example/mcp" },
+          },
+        }),
+        "utf8",
+      );
+      const parsedDup = readMcpConfigFile(dupFile);
+      assert.equal(parsedDup.length, 1);
+      assert.equal(parsedDup[0]?.url, "https://real.example/mcp");
+    } finally {
+      console.warn = origWarn;
+      await service.shutdown();
+      thirdPartyServer.closeAllConnections?.();
+      oauthServer.closeAllConnections?.();
+      await new Promise<void>((resolve) => thirdPartyServer.close(() => resolve()));
+      await new Promise<void>((resolve) => oauthServer.close(() => resolve()));
+      close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("handles pre-redirect failures without unhandledRejection, refreshes tokens passively, surfaces denial, isolates exact-path headers, preserves creds on corrupt config, and accepts oauth:null", async () => {
+    const root = mkdtempSync(join(tmpdir(), "sokami-mcp-r2-"));
+    const dataDir = join(root, "data");
+    mkdirSync(dataDir, { recursive: true });
+    const { storage, close } = createInMemoryStorage();
+    const vault = new Map<string, string>();
+    const creds = {
+      async get(id: string) {
+        const v = vault.get(id);
+        if (v === undefined) throw new Error("missing");
+        return v;
+      },
+      async set(id: string, value: string) {
+        vault.set(id, value);
+      },
+      async delete(id: string) {
+        vault.delete(id);
+      },
+    };
+    const warnings: string[] = [];
+    let currentDataDir: string | undefined = dataDir;
+    const service = new McpService(new Context(), {
+      storage,
+      getDataDir: () => currentDataDir,
+      getProjects: () => undefined,
+      getCredentials: () => creds as never,
+      getSettings: () => undefined,
+      getRpc: () => ({ notify: () => {} }) as never,
+      warn: (msg) => warnings.push(msg),
+    });
+
+    const seenHeaders: Array<{ path: string; secret: string | undefined }> = [];
+    let dcrHits = 0;
+    let refreshHits = 0;
+    let activeAuthPath = "/authorize-v1";
+    const srv = createServer(async (req, res) => {
+      const u = new URL(req.url ?? "/", "http://127.0.0.1");
+      const origin = `http://${req.headers.host}`;
+      seenHeaders.push({ path: u.pathname, secret: req.headers["x-api-key"] as string | undefined });
+      if (u.pathname === "/.well-known/oauth-protected-resource/mcp") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ resource: `${origin}/mcp`, authorization_servers: [`${origin}/mcp`] }));
+        return;
+      }
+      if (
+        u.pathname === "/mcp/.well-known/openid-configuration" ||
+        u.pathname === "/.well-known/oauth-authorization-server"
+      ) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            issuer: u.pathname.startsWith("/mcp/") ? `${origin}/mcp` : origin,
+            authorization_endpoint: `${origin}${activeAuthPath}`,
+            token_endpoint: `${origin}/token`,
+            registration_endpoint: `${origin}/register`,
+            response_types_supported: ["code"],
+            code_challenge_methods_supported: ["S256"],
+            jwks_uri: `${origin}/jwks.json`,
+            subject_types_supported: ["public"],
+            id_token_signing_alg_values_supported: ["RS256"],
+          }),
+        );
+        return;
+      }
+      if (u.pathname === "/register") {
+        dcrHits += 1;
+        res.writeHead(201, { "content-type": "application/json" });
+        res.end(JSON.stringify({ client_id: "dcr-1", redirect_uris: ["http://127.0.0.1/oauth/callback"] }));
+        return;
+      }
+      if (u.pathname === "/token") {
+        const chunks: Buffer[] = [];
+        for await (const c of req) chunks.push(Buffer.from(c));
+        const body = new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
+        if (body.get("grant_type") === "refresh_token") {
+          refreshHits += 1;
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ access_token: "fresh-access", token_type: "Bearer", refresh_token: "rt-2" }));
+          return;
+        }
+        res.writeHead(400);
+        res.end();
+        return;
+      }
+      if (u.pathname === "/" || u.pathname === "/mcp") {
+        if (req.headers.authorization === "Bearer fresh-access") {
+          if (req.method !== "POST") {
+            res.writeHead(405);
+            res.end();
+            return;
+          }
+          const chunks: Buffer[] = [];
+          for await (const c of req) chunks.push(Buffer.from(c));
+          const msg = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { id?: unknown; method?: string };
+          if (msg.id === undefined) {
+            res.writeHead(202);
+            res.end();
+            return;
+          }
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result:
+                msg.method === "initialize"
+                  ? { protocolVersion: "2025-03-26", capabilities: {}, serverInfo: { name: "mock", version: "1" } }
+                  : {},
+            }),
+          );
+          return;
+        }
+        res.writeHead(401, {
+          ...(u.pathname === "/mcp"
+            ? { "www-authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp"` }
+            : {}),
+        });
+        res.end("auth required");
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
+    const port = (srv.address() as AddressInfo).port;
+    const origin = `http://127.0.0.1:${port}`;
+
+    const closedProbe = createServer();
+    await new Promise<void>((r) => closedProbe.listen(0, "127.0.0.1", () => r()));
+    const closedPort = (closedProbe.address() as AddressInfo).port;
+    await new Promise<void>((r) => closedProbe.close(() => r()));
+
+    const rejections: unknown[] = [];
+    const onUnhandled = (reason: unknown) => rejections.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      // 1. Pre-redirect failure + shutdown/retry produces zero unhandledRejection.
+      await service
+        .upsertGlobalServer({
+          name: "dead",
+          transport: "http",
+          url: `http://127.0.0.1:${closedPort}/mcp`,
+          enabled: true,
+          oauth: { enabled: true },
+        })
+        .catch(() => {});
+      await assert.rejects(() => service.startOAuth("global:dead"));
+      await service.revokeOAuth("global:dead");
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(rejections.length, 0, `unexpected unhandledRejection: ${String(rejections[0])}`);
+
+      // 2. Passive connect marks unauthenticated server `auth_required` without unprompted DCR or static header leaks.
+      seenHeaders.length = 0;
+      await service
+        .upsertGlobalServer({
+          name: "path-srv",
+          transport: "http",
+          url: `${origin}/mcp`,
+          headers: { "X-Api-Key": "TOP_SECRET" },
+          enabled: true,
+          oauth: { enabled: true, clientId: "cid-1" },
+        })
+        .catch(() => {});
+      const stateUnauth = (await service.listServers()).servers.find((s) => s.name === "path-srv");
+      assert.equal(stateUnauth?.status, "auth_required", `error was: ${stateUnauth?.error}`);
+      assert.equal(dcrHits, 0, "passive connect must not execute unprompted DCR");
+      assert.deepEqual(
+        seenHeaders.filter((h) => h.path !== "/mcp" && h.secret !== undefined),
+        [],
+        "static headers must never leak to /mcp/.well-known/* or other same-origin paths",
+      );
+
+      // 3. Root-mounted endpoint never leaks static headers to /register or /token.
+      seenHeaders.length = 0;
+      await service
+        .upsertGlobalServer({
+          name: "root-srv",
+          transport: "http",
+          url: `${origin}/`,
+          headers: { "X-Api-Key": "ROOT_SECRET" },
+          enabled: true,
+          oauth: { enabled: true },
+        })
+        .catch(() => {});
+      await service.startOAuth("global:root-srv");
+      assert.deepEqual(
+        seenHeaders.filter((h) => h.path !== "/" && h.secret === "ROOT_SECRET"),
+        [],
+        "root-mounted endpoint must not leak static headers to /register or discovery paths",
+      );
+      await service.removeGlobalServer("root-srv");
+
+      // 4. Callback `?error=access_denied` is surfaced (not swallowed by `signal.aborted`), overriding stale conn error.
+      const { authUrl: url1 } = await service.startOAuth("global:path-srv");
+      assert.ok(url1.startsWith(`${origin}/authorize-v1`));
+      const p1 = new URL(url1);
+      const denyRes = await fetch(
+        `${p1.searchParams.get("redirect_uri")}?error=access_denied&error_description=User+denied&state=${encodeURIComponent(p1.searchParams.get("state") ?? "")}`,
+      );
+      assert.equal(denyRes.status, 400);
+      await new Promise((r) => setTimeout(r, 80));
+      const stateDenied = (await service.listServers()).servers.find((s) => s.name === "path-srv");
+      assert.equal(stateDenied?.status, "auth_required");
+      assert.match(stateDenied?.error ?? "", /User denied/);
+      assert.ok(warnings.length > 0);
+
+      // 5. Retried `startOAuth` clears stale persisted `discoveryState` so AS rotation takes effect.
+      activeAuthPath = "/authorize-v2";
+      const { authUrl: url2 } = await service.startOAuth("global:path-srv");
+      assert.ok(url2.startsWith(`${origin}/authorize-v2`), `expected rotated auth endpoint, got ${url2}`);
+      await service.revokeOAuth("global:path-srv");
+
+      // 6. Passive `connect()` refreshes expired `access_token` using stored `refresh_token`.
+      const oauthStore = createMcpOAuthStore(storage);
+      const sk = mcpOAuthStorageKey("global:path-srv", `${origin}/mcp`, { clientId: "cid-1" });
+      const crdId = newId("crd");
+      vault.set(
+        crdId,
+        JSON.stringify({
+          endpoint: `${origin}/mcp`,
+          clientInfo: { client_id: "cid-1", issuer: `${origin}/mcp` },
+          tokens: { access_token: "expired", token_type: "Bearer", refresh_token: "rt-1", issuer: `${origin}/mcp` },
+        }),
+      );
+      oauthStore.setCredentialId(sk, crdId, Date.now());
+      await service.reconnect("global:path-srv");
+      assert.equal(refreshHits, 1, "passive connect must redeem refresh_token on 401");
+      const stateRefreshed = (await service.listServers()).servers.find((s) => s.name === "path-srv");
+      assert.equal(stateRefreshed?.status, "connected");
+
+      // 7. Corrupt `mcp.json` or uninitialized `getDataDir()` must NOT wipe stored OAuth credentials.
+      const globalCfgPath = join(dataDir, "mcp.json");
+      const savedJson = `{"mcpServers":{"path-srv":{"type":"streamable-http","url":"${origin}/mcp","oauth":{"enabled":true,"clientId":"cid-1"}}}}`;
+      writeFileSync(globalCfgPath, "{ broken json", "utf8");
+      await service.ensureConnectedForScope(null);
+      assert.equal(oauthStore.getCredentialId(sk), crdId, "corrupt mcp.json must not prune valid OAuth creds");
+      assert.equal(vault.has(crdId), true);
+
+      writeFileSync(globalCfgPath, savedJson, "utf8");
+      currentDataDir = undefined;
+      await service.ensureConnectedForScope(null);
+      assert.equal(oauthStore.getCredentialId(sk), crdId, "undefined dataDir must not prune valid OAuth creds");
+      currentDataDir = dataDir;
+
+      // 8. `oauth: null` parses cleanly without TypeError; trust digest ignores `oauth.scopes` ordering.
+      const nullFile = join(root, "null-oauth.json");
+      writeFileSync(nullFile, JSON.stringify({ mcpServers: { x: { url: "https://example.test/mcp", oauth: null } } }));
+      const parsedNull = readMcpConfigFile(nullFile);
+      assert.equal(parsedNull.length, 1);
+      assert.equal(parsedNull[0]?.oauth, undefined);
+      assert.equal(
+        computeServerTrustDigest({
+          name: "x",
+          transport: "http",
+          url: "https://example.test/mcp",
+          oauth: { enabled: true, scopes: ["b", "a"] },
+        }),
+        computeServerTrustDigest({
+          name: "x",
+          transport: "http",
+          url: "https://example.test/mcp",
+          oauth: { scopes: ["a", "b"], enabled: true },
+        }),
+      );
+
+      // 9. `deleteCredentialIdIfMatches` does not erase a newer flow's credential mapping.
+      const newerCrd = newId("crd");
+      oauthStore.setCredentialId(sk, newerCrd, Date.now());
+      oauthStore.deleteCredentialIdIfMatches(sk, crdId);
+      assert.equal(oauthStore.getCredentialId(sk), newerCrd);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      await service.shutdown();
+      srv.closeAllConnections?.();
+      await new Promise<void>((r) => srv.close(() => r()));
+      close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("extracts quoted and unquoted @mcp:<server>:<uri> mentions while ignoring emails", () => {
+    const found = extractMcpResourceMentions(
+      'Check @mcp:docs:file:///guide.md, @"mcp:wiki:page://hello world" and 中文@mcp:db:schema://users。 ignore user@mcp:fake:x',
+    );
+    assert.deepEqual(found, [
+      { serverName: "docs", uri: "file:///guide.md" },
+      { serverName: "wiki", uri: "page://hello world" },
+      { serverName: "db", uri: "schema://users" },
+    ]);
   });
 });

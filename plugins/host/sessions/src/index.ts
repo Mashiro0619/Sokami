@@ -23,6 +23,7 @@ import { sessionProtocol } from "./migrations/0002-session-protocol.ts";
 import { queuedMessages } from "./migrations/0003-queued-messages.ts";
 import { draftAttachments } from "./migrations/0004-draft-attachments.ts";
 import { stage3SessionMeta } from "./migrations/0005-stage3-session-meta.ts";
+import { queuePaused } from "./migrations/0006-queue-paused.ts";
 import { SessionSettingsKey, type SessionSummary, type TurnStatus } from "./protocol.ts";
 import { recoverTurns } from "./recover-turns.ts";
 import { registerRpc } from "./rpc.ts";
@@ -107,7 +108,14 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
   const projects = ctx.projects;
   const project: ProjectLookup = (id) => projects.get(id);
 
-  ctx.storage.migrate("sessions", [initial, sessionProtocol, queuedMessages, draftAttachments, stage3SessionMeta]);
+  ctx.storage.migrate("sessions", [
+    initial,
+    sessionProtocol,
+    queuedMessages,
+    draftAttachments,
+    stage3SessionMeta,
+    queuePaused,
+  ]);
   const store = createSessionStore(ctx.storage, {
     onEventsCommitted: (sessionId, committed, summary) => {
       const resolved = readSummary(summary, project);
@@ -189,6 +197,10 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
         schema: z.custom<ModelId>((value) => isId("mdl", value)).nullable(),
         default: null,
       });
+      inner.settings.declare(SessionSettingsKey.titleReasoning, {
+        schema: z.enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"]),
+        default: "off",
+      });
       inner.settings.declare(SessionSettingsKey.compactionEnabled, {
         schema: z.boolean(),
         default: true,
@@ -199,6 +211,10 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
       });
       inner.settings.declare(SessionSettingsKey.compactionModel, {
         schema: z.custom<ModelId>((value) => isId("mdl", value)).nullable(),
+        default: null,
+      });
+      inner.settings.declare(SessionSettingsKey.compactionReasoning, {
+        schema: z.enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"]).nullable(),
         default: null,
       });
       settings = inner.settings;
@@ -229,6 +245,7 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     config,
     isEnabled: () => settings?.get(SessionSettingsKey.autoTitle) ?? config.autoTitle,
     getTitleModelId: () => settings?.get(SessionSettingsKey.titleModel) ?? null,
+    getTitleReasoning: () => settings?.get(SessionSettingsKey.titleReasoning) ?? "off",
     getTitlePrompt: (projectId) => prompts?.resolveSlot("title", projectId).content,
     warn: (message, fields) => logger.warn(message, fields),
     error: (message, fields) => logger.error(message, fields),
@@ -246,6 +263,7 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
       enabled: settings?.get(SessionSettingsKey.compactionEnabled) ?? true,
       threshold: settings?.get(SessionSettingsKey.compactionThreshold) ?? 0.8,
       compactionModelId: settings?.get(SessionSettingsKey.compactionModel) ?? null,
+      compactionReasoning: settings?.get(SessionSettingsKey.compactionReasoning) ?? null,
     }),
     getPermissionMode: (sessionId) => permissionModeReader?.(sessionId),
     isCompacting: (sessionId) => sessionsRef?.isCompacting(sessionId) ?? false,

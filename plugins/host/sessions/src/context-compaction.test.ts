@@ -22,6 +22,7 @@ import type {
 } from "@sokami/host-models/protocol";
 import * as promptsPlugin from "@sokami/host-prompts";
 import * as storagePlugin from "@sokami/host-storage";
+import { inspectSessionContext } from "./context-inspector.ts";
 import * as sessionsPlugin from "./index.ts";
 import { TurnErrorCode } from "./protocol.ts";
 import { recoverTurns } from "./recover-turns.ts";
@@ -467,4 +468,70 @@ test("P1-4: concurrent manual compaction is rejected and session/delete aborts i
   const settled = await firstCompact;
   assert.equal(settled.status, "interrupted");
   models.stream = origStream;
+});
+
+test("Context Inspector ignores pre-compaction usage anchors, classifies system catalogs into rulesAndEnv, counts thinking, and calibrates bucket sum", async (t) => {
+  const { ctx, models, waitCompleted } = await mountSuite(t);
+  const session = ctx.sessions.create({ projectId: null, modelId: models.mainModelId, reasoning: "off" });
+  ctx.sessions.appendContextMessage(session.id, { source: "skills-catalog", text: "Skill catalog body ".repeat(20) });
+  ctx.sessions.appendContextMessage(session.id, { source: "memory-index", text: "Memory index body ".repeat(20) });
+  ctx.sessions.appendContextMessage(session.id, { source: "mcp-catalog", text: "MCP catalog body ".repeat(20) });
+  ctx.sessions.appendContextMessage(session.id, { source: "hook:SessionStart", text: "Hook note ".repeat(20) });
+
+  models.enqueueOutput(() => ({
+    blocks: [
+      { type: "thinking", text: "Deep chain of thought ".repeat(30) },
+      { type: "text", text: "concise answer" },
+    ],
+    usage: { inputTokens: 9200, outputTokens: 500, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    outcome: "completed",
+  }));
+  ctx.sessions.startTurn(session.id, { text: "hello" });
+  await waitCompleted(session.id, 1);
+
+  const before = ctx.sessions.inspectContext(session.id);
+  assert.equal(before.usage.anchored, true);
+  assert.equal(before.usage.totalTokens, 9700);
+  // System catalogs & hooks must sit inside `rulesAndEnv`, NOT `attachments` (`[S-07]`).
+  assert.equal(before.usage.buckets.attachments.tokens, 0);
+  assert.ok(before.usage.buckets.rulesAndEnv.tokens > 0);
+  const bucketSum = Object.values(before.usage.buckets).reduce((acc, b) => acc + b.tokens, 0);
+  assert.equal(bucketSum, before.usage.totalTokens, "calibrated 6-bucket token sum must match anchored totalTokens");
+
+  // Simulate overflow-style compaction whose `firstKeptSeq` keeps the Turn 1 assistant message (with 9200 inputTokens).
+  const store = createSessionStore(ctx.storage);
+  const preEvents = store.events(session.id);
+  const firstUser = preEvents.find((e) => e.type === "user.message");
+  assert.ok(firstUser !== undefined);
+  store.write(session.id, Date.now(), (append) =>
+    append({
+      type: "compaction.completed",
+      turnId: null,
+      body: {
+        itemId: newId("itm"),
+        summary: "Compact summary",
+        firstKeptSeq: firstUser.seq,
+        readFiles: [],
+        modifiedFiles: [],
+        promptUsed: "summarize",
+        status: "completed",
+      },
+    }),
+  );
+  const after = inspectSessionContext({
+    events: store.events(session.id),
+    contextWindow: 10_000,
+    currentSystemPrompt: "sys",
+    currentSystemRevision: null,
+    currentTools: [],
+  });
+  assert.equal(
+    after.usage.anchored,
+    false,
+    "pre-compaction usage inside kept range must NOT anchor post-compaction ring",
+  );
+  assert.ok(
+    after.usage.totalTokens < 5000,
+    `expected post-compaction estimate well below 9700, got ${after.usage.totalTokens}`,
+  );
 });

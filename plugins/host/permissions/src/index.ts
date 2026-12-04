@@ -53,6 +53,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     schema: z.custom<ModelId>((value) => isId("mdl", value)).nullable(),
     default: null,
   });
+  ctx.settings.declare(PermissionSettingsKey.guardianReasoning, {
+    schema: z.enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"]),
+    default: "off",
+  });
   ctx.settings.declare(PermissionSettingsKey.guardianTimeoutMs, {
     schema: z.number().int().min(5_000).max(300_000),
     default: 90_000,
@@ -77,15 +81,26 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     },
   });
   let unregisterModeReader: (() => void) | undefined;
+  let unregisterPlanContext: (() => void) | undefined;
   ctx.plugin({
     name: "permissions",
     inject: ["sessions"],
     apply(inner: Context) {
       sessions = inner.sessions;
       unregisterModeReader = inner.sessions.registerPermissionModeReader((sid) => service.getMode(sid));
+      unregisterPlanContext = inner.sessions.registerContextSource({
+        id: "permission-mode",
+        order: 5,
+        collect: ({ sessionId }) => {
+          if (service.getMode(sessionId) !== "plan") return null;
+          return 'Current permission mode is "plan": Plan (read-only planning — file writes and mutating shell commands are blocked; inspect the codebase and call propose_plan when ready).';
+        },
+      });
       inner.effect(() => () => {
         unregisterModeReader?.();
         unregisterModeReader = undefined;
+        unregisterPlanContext?.();
+        unregisterPlanContext = undefined;
         sessions = undefined;
       });
     },

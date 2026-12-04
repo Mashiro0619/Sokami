@@ -19,6 +19,7 @@ export const zhCN = {
   "notifications.settings.testSound": "试听提示音",
   "notifications.settings.testSent": "已发送系统通知",
   "notifications.settings.testUnsupported": "当前环境不支持原生系统通知",
+  "notifications.settings.testSoundFailed": "提示音播放失败：系统音频不可用或被自动播放策略拦截",
   "notifications.settings.actionFailed": "操作失败：{message}",
   "notifications.toast.approvalTitle": "需要你的确认 · {session}",
   "notifications.toast.clarificationTitle": "Agent 需要你补充信息 · {session}",

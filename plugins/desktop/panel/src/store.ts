@@ -39,6 +39,8 @@ const GLOBAL_SCOPE: PanelScope = {
   projectId: null,
   projectPath: null,
   projectName: null,
+  workspacePath: null,
+  sessionId: null,
 };
 
 export interface PanelModelOptions {
@@ -156,7 +158,9 @@ export function createPanelModel(options: PanelModelOptions = {}): PanelModel {
         prev.scopeId === next.scopeId &&
         prev.projectId === next.projectId &&
         prev.projectPath === next.projectPath &&
-        prev.projectName === next.projectName
+        prev.projectName === next.projectName &&
+        prev.workspacePath === next.workspacePath &&
+        prev.sessionId === next.sessionId
       ) {
         return;
       }

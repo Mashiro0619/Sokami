@@ -31,6 +31,7 @@ type CommandDialogProps = Omit<React.ComponentProps<typeof Dialog>, "children"> 
   title: string;
   description: string;
   className?: string;
+  finalFocus?: React.ComponentProps<typeof DialogContent>["finalFocus"];
   children: React.ReactNode;
 } & ({ showCloseButton?: false; closeLabel?: never } | { showCloseButton: true; closeLabel: string });
 
@@ -39,6 +40,7 @@ function CommandDialog({
   description,
   children,
   className,
+  finalFocus,
   showCloseButton = false,
   closeLabel,
   ...props
@@ -47,6 +49,7 @@ function CommandDialog({
     <Dialog {...props}>
       <DialogContent
         className={cn("top-1/3 translate-y-0 overflow-hidden rounded-xl! p-0", className)}
+        {...(finalFocus === undefined ? {} : { finalFocus })}
         {...(showCloseButton && closeLabel !== undefined ? { showCloseButton: true, closeLabel } : {})}
       >
         <DialogHeader className="sr-only">

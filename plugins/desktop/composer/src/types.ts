@@ -46,6 +46,12 @@ export type SlashCommandProvider = (input: {
   query: string;
 }) => Promise<readonly SlashCommandItem[]> | readonly SlashCommandItem[];
 
+/** Hook run after `session/create` succeeds on a New Session draft and right before the first `turn/start`. */
+export type BeforeFirstTurnHook = (input: {
+  target: Extract<Target, { kind: "new" }>;
+  sessionId: import("@sokami/contracts").SessionId;
+}) => Promise<void> | void;
+
 /** `ctx.composer`: cross-plugin bridge for staging structured quotes, slash providers, and focusing the chat input. */
 export interface ComposerService {
   /** Adds or updates a quote chip on `target` (defaults to the active session/new-session place). */
@@ -62,6 +68,8 @@ export interface ComposerService {
   insertText(text: string, target?: Target): void;
   /** Registers a disposable provider contributing items to the Composer `/` slash menu. */
   registerSlashProvider(provider: SlashCommandProvider): () => void;
+  /** Registers a disposable hook awaited between `session/create` and the first `turn/start` for a new session. */
+  registerBeforeFirstTurn(hook: BeforeFirstTurnHook): () => void;
   /** Moves keyboard focus into the composer textarea. */
   focus(): void;
 }

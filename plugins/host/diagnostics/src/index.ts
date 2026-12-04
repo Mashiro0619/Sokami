@@ -2,11 +2,13 @@
 
 import type { Context } from "@deepseek-ai/cordis";
 import { isId, type ParamsOf, type ProjectId } from "@sokami/contracts";
+import type {} from "@sokami/host-changes";
 import type {} from "@sokami/host-lsp";
 import type {} from "@sokami/host-projects";
 import type {} from "@sokami/host-rpc";
 import type {} from "@sokami/host-settings";
 import type {} from "@sokami/host-tools";
+import type {} from "@sokami/host-workspace";
 import { z } from "zod";
 import { DiagnosticsService } from "./service.ts";
 
@@ -24,11 +26,13 @@ export {
 export type {
   DiagnosticItem,
   DiagnosticRunnerInfo,
+  DiagnosticRunnerOrigin,
   DiagnosticSeverity,
   ProjectDiagnosticsSnapshot,
 } from "./protocol.ts";
 export { DiagnosticsErrorCode } from "./protocol.ts";
 export {
+  authorizeDiagnosticRunners,
   detectProjectRunners,
   resolveSafeSubprocessLaunch,
   runFastFileDiagnostics,
@@ -59,10 +63,19 @@ const runSchema: z.ZodType<ParamsOf<"diagnostics/run">> = z.strictObject({
   runnerIds: z.array(z.string().min(1).max(64)).max(16).exactOptional(),
 });
 
+const setTrustSchema: z.ZodType<ParamsOf<"diagnostics/setProjectTrust">> = z.strictObject({
+  projectId: projectIdSchema,
+  trusted: z.boolean(),
+});
+
 export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   ctx.settings.declare("diagnostics.enabled", { schema: z.boolean(), default: true });
   ctx.settings.declare("diagnostics.autoAfterEdit", { schema: z.boolean(), default: true });
   ctx.settings.declare("diagnostics.customCommand", { schema: z.string().max(1024), default: "" });
+  ctx.settings.declare("diagnostics.trustedProjects", {
+    schema: z.record(z.string().min(1).max(128), z.string().min(1).max(4096)),
+    default: {},
+  });
 
   const service = new DiagnosticsService(ctx, {
     projects: ctx.projects,
@@ -70,14 +83,29 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     isEnabled: () => ctx.settings.get("diagnostics.enabled"),
     isAutoAfterEdit: () => ctx.settings.get("diagnostics.autoAfterEdit"),
     getCustomCommand: () => ctx.settings.get("diagnostics.customCommand"),
+    getTrustedProjects: () => ctx.settings.get("diagnostics.trustedProjects"),
+    setTrustedProjects: (value) => ctx.settings.set("diagnostics.trustedProjects", value),
     notifyUpdated: (snapshot) => {
       ctx.rpc.notify("diagnostics/updated", snapshot);
     },
   });
 
-  // Drop cached snapshots immediately when a project is removed.
+  // Drop cached snapshots immediately when a project is removed or relocated.
   ctx.on("projects/removed", (projectId) => {
     service.dropProject(projectId);
+  });
+  ctx.on("projects/relocated", (projectId) => {
+    service.dropProject(projectId);
+  });
+
+  // Refresh single-file diagnostics when users save in the built-in editor or run manual Undo/Redo.
+  ctx.on("workspace/fileWritten", ({ projectId, absPath }) => {
+    if (projectId !== null) {
+      void service.refreshFile(projectId, absPath);
+    }
+  });
+  ctx.on("changes/applied", ({ cwd, paths }) => {
+    void service.refreshFilesInDir(cwd, paths);
   });
 
   // Automatically inspect files edited/written by AI tools and enrich `tool.result` for self-healing.
@@ -103,5 +131,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   ctx.rpc.method("diagnostics/runners", {
     params: listSchema,
     handler: async ({ projectId }) => ({ runners: await service.runners(projectId) }),
+  });
+  ctx.rpc.method("diagnostics/setProjectTrust", {
+    params: setTrustSchema,
+    handler: ({ projectId, trusted }) => service.setProjectTrust(projectId, trusted),
   });
 }

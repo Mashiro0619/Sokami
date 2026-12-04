@@ -5,6 +5,8 @@ import type { ResourceId } from "@sokami/contracts";
 import type { UserAttachment } from "@sokami/host-sessions/protocol";
 import {
   Attachment,
+  AttachmentAction,
+  AttachmentActions,
   AttachmentContent,
   AttachmentMedia,
   AttachmentTitle,
@@ -28,7 +30,7 @@ import { Details } from "@sokami/ui-desktop/composed/details";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { cn } from "@sokami/ui-desktop/lib/utils";
-import { ClipboardPaste, FileText, ImageIcon, PencilLine } from "lucide-react";
+import { ClipboardPaste, FileText, ImageIcon, PencilLine, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { INPUT_MAX_LENGTH, type UserItemProps } from "../entries.ts";
 import type { ShownError } from "../errors.ts";
@@ -103,6 +105,7 @@ export function UserMessage({
   const [selection, setSelection] = useState("");
   const [editing, setEditing] = useState(false);
   const [editDraft, setEditDraft] = useState("");
+  const [editAttachments, setEditAttachments] = useState<readonly UserAttachment[]>([]);
   const [editSubmitting, setEditSubmitting] = useState(false);
   const [editError, setEditError] = useState<ShownError | null>(null);
   const editSlow = useLasting(editSubmitting);
@@ -178,6 +181,7 @@ export function UserMessage({
   const startInlineEdit = (): void => {
     if (!canEditInPlace || inlineEditDisabled) return;
     setEditDraft(item.text);
+    setEditAttachments(attachments);
     setEditError(null);
     setEditing(true);
   };
@@ -190,13 +194,16 @@ export function UserMessage({
 
   const normalizedDraft = editDraft.replace(/^(?:[^\S\n]*\n)+/, "").trimEnd();
   const canSubmitEdit =
-    connected && !sessionRunning && !editSubmitting && (normalizedDraft !== "" || attachments.length > 0);
+    connected && !sessionRunning && !editSubmitting && (normalizedDraft !== "" || editAttachments.length > 0);
+  const attachmentsChanged =
+    editAttachments.length !== attachments.length ||
+    editAttachments.some((att, idx) => att.resourceId !== attachments[idx]?.resourceId);
 
   const submitInlineEdit = async (): Promise<void> => {
     if (!canSubmitEdit) return;
     setEditSubmitting(true);
     setEditError(null);
-    const outcome = await onEdit(sessionId, turn.id, normalizedDraft);
+    const outcome = await onEdit(sessionId, turn.id, normalizedDraft, attachmentsChanged ? editAttachments : undefined);
     setEditSubmitting(false);
     if (outcome === null) {
       setEditing(false);
@@ -223,80 +230,162 @@ export function UserMessage({
     });
   };
 
+  const contextMenuContent = (
+    <ContextMenuContent className="w-auto min-w-44">
+      {selection === "" ? null : (
+        <ContextMenuItem onClick={() => void onCopy(selection)}>{t("conversation.user.copySelection")}</ContextMenuItem>
+      )}
+      {item.text !== "" ? (
+        <ContextMenuItem onClick={() => void onCopy(item.text)}>{t("conversation.user.copyMessage")}</ContextMenuItem>
+      ) : null}
+      {primaryUsesInPlace ? (
+        <>
+          <ContextMenuItem disabled={inlineEditDisabled} onClick={startInlineEdit}>
+            {editLabel}
+          </ContextMenuItem>
+          <ContextMenuItem disabled={rewrite.disabled} onClick={() => onRewrite(sessionId, turn.id)}>
+            {rewriteLabel}
+          </ContextMenuItem>
+        </>
+      ) : (
+        <>
+          <ContextMenuItem disabled={rewrite.disabled} onClick={() => onRewrite(sessionId, turn.id)}>
+            {rewriteLabel}
+          </ContextMenuItem>
+          {canEditInPlace ? (
+            <ContextMenuItem disabled={inlineEditDisabled} onClick={startInlineEdit}>
+              {editLabel}
+            </ContextMenuItem>
+          ) : null}
+        </>
+      )}
+    </ContextMenuContent>
+  );
+
+  const attachmentStrip =
+    attachments.length > 0 && !editing ? (
+      <div className="mb-1.5 flex max-w-[85%] flex-col items-end gap-2">
+        <div className="flex flex-wrap justify-end gap-2">
+          {attachments.map((att) =>
+            att.kind === "image" ? (
+              <UserImageThumbnail
+                key={att.resourceId}
+                attachment={att}
+                onReadImageDataUrl={onReadImageDataUrl}
+                altFallback={t("conversation.user.imageAlt")}
+                onOpenLightbox={(resourceId, label) => setLightbox({ resourceId, label, status: "loading", src: null })}
+              />
+            ) : att.kind === "paste" ? (
+              <Attachment key={att.resourceId} size="xs" className="min-w-0">
+                <AttachmentMedia>
+                  <ClipboardPaste />
+                </AttachmentMedia>
+                <AttachmentContent>
+                  <AttachmentTitle>
+                    {t("conversation.user.attachmentPaste", { lines: att.lineCount ?? 0 })}
+                  </AttachmentTitle>
+                </AttachmentContent>
+                <AttachmentTrigger
+                  aria-expanded={expandedPasteId === att.resourceId}
+                  aria-label={t("conversation.user.attachmentPaste", { lines: att.lineCount ?? 0 })}
+                  onClick={() => togglePaste(att)}
+                />
+              </Attachment>
+            ) : (
+              <Attachment key={att.resourceId} size="xs" className="max-w-56 min-w-0">
+                <AttachmentMedia>
+                  <FileText />
+                </AttachmentMedia>
+                <AttachmentContent>
+                  <AttachmentTitle>{att.filename ?? att.resourceId}</AttachmentTitle>
+                </AttachmentContent>
+              </Attachment>
+            ),
+          )}
+        </div>
+        {expandedPasteId !== null
+          ? (() => {
+              const att = attachments.find((a) => a.resourceId === expandedPasteId && a.kind === "paste");
+              if (att === undefined) return null;
+              const state = loadedPasteText[att.resourceId];
+              const body = att.inlineText ?? state?.text;
+              return (
+                <CodeBlock size="sm" className="max-w-lg text-left">
+                  {body !== undefined ? (
+                    <>
+                      <CodeBlockContent wrap className="max-h-56">
+                        {body.slice(0, 16_000)}
+                      </CodeBlockContent>
+                      {body.length > 16_000 ? (
+                        <p className="border-t border-border/60 px-2.5 py-1 text-xs text-muted-foreground">
+                          {t("conversation.user.pasteTruncated", { shown: 16_000, total: body.length })}
+                        </p>
+                      ) : null}
+                    </>
+                  ) : state?.status === "error" ? (
+                    <p className="px-2.5 py-2 text-xs text-destructive">{t("conversation.user.pasteLoadFailed")}</p>
+                  ) : (
+                    <div className="flex items-center gap-1.5 px-2.5 py-2 text-xs text-muted-foreground">
+                      <Spinner className="size-3.5" />
+                      <span>{t("conversation.user.pasteLoading")}</span>
+                    </div>
+                  )}
+                </CodeBlock>
+              );
+            })()
+          : null}
+      </div>
+    ) : null;
+
   return (
     <Message align="end" className="group/user">
       <MessageContent className="relative items-end">
-        {attachments.length > 0 ? (
-          <div className="mb-1.5 flex max-w-[85%] flex-col items-end gap-2">
-            <div className="flex flex-wrap justify-end gap-2">
-              {attachments.map((att) =>
-                att.kind === "image" ? (
-                  <UserImageThumbnail
-                    key={att.resourceId}
-                    attachment={att}
-                    onReadImageDataUrl={onReadImageDataUrl}
-                    altFallback={t("conversation.user.imageAlt")}
-                    onOpenLightbox={(resourceId, label) =>
-                      setLightbox({ resourceId, label, status: "loading", src: null })
-                    }
-                  />
-                ) : att.kind === "paste" ? (
-                  <Attachment key={att.resourceId} size="xs" className="min-w-0">
-                    <AttachmentMedia>
-                      <ClipboardPaste />
-                    </AttachmentMedia>
-                    <AttachmentContent>
-                      <AttachmentTitle>
-                        {t("conversation.user.attachmentPaste", { lines: att.lineCount ?? 0 })}
-                      </AttachmentTitle>
-                    </AttachmentContent>
-                    <AttachmentTrigger
-                      aria-expanded={expandedPasteId === att.resourceId}
-                      aria-label={t("conversation.user.attachmentPaste", { lines: att.lineCount ?? 0 })}
-                      onClick={() => togglePaste(att)}
-                    />
-                  </Attachment>
-                ) : (
-                  <Attachment key={att.resourceId} size="xs" className="max-w-56 min-w-0">
-                    <AttachmentMedia>
-                      <FileText />
-                    </AttachmentMedia>
-                    <AttachmentContent>
-                      <AttachmentTitle>{att.filename ?? att.resourceId}</AttachmentTitle>
-                    </AttachmentContent>
-                  </Attachment>
-                ),
-              )}
-            </div>
-            {expandedPasteId !== null
-              ? (() => {
-                  const att = attachments.find((a) => a.resourceId === expandedPasteId && a.kind === "paste");
-                  if (att === undefined) return null;
-                  const state = loadedPasteText[att.resourceId];
-                  const body = att.inlineText ?? state?.text;
-                  return (
-                    <CodeBlock size="sm" className="max-w-lg text-left">
-                      {body !== undefined ? (
-                        <CodeBlockContent wrap className="max-h-56">
-                          {body.slice(0, 16_000)}
-                        </CodeBlockContent>
-                      ) : state?.status === "error" ? (
-                        <p className="px-2.5 py-2 text-xs text-destructive">{t("conversation.user.pasteLoadFailed")}</p>
-                      ) : (
-                        <div className="flex items-center gap-1.5 px-2.5 py-2 text-xs text-muted-foreground">
-                          <Spinner className="size-3.5" />
-                          <span>{t("conversation.user.pasteLoading")}</span>
-                        </div>
-                      )}
-                    </CodeBlock>
-                  );
-                })()
-              : null}
-          </div>
-        ) : null}
+        {attachmentStrip !== null && item.text === "" ? (
+          <ContextMenu
+            onOpenChange={(next) => {
+              if (next) setSelection("");
+            }}
+          >
+            <ContextMenuTrigger render={<div className="flex w-full justify-end" />}>
+              {attachmentStrip}
+            </ContextMenuTrigger>
+            {contextMenuContent}
+          </ContextMenu>
+        ) : (
+          attachmentStrip
+        )}
 
         {editing ? (
           <div className="flex w-full max-w-[85%] flex-col gap-2 rounded-2xl border border-border bg-card p-3 shadow-xs">
+            {editAttachments.length > 0 ? (
+              <div className="flex flex-wrap gap-1.5">
+                {editAttachments.map((att) => (
+                  <Attachment key={att.resourceId} size="xs" className="max-w-52 min-w-0">
+                    <AttachmentMedia>
+                      {att.kind === "image" ? <ImageIcon /> : att.kind === "paste" ? <ClipboardPaste /> : <FileText />}
+                    </AttachmentMedia>
+                    <AttachmentContent>
+                      <AttachmentTitle>
+                        {att.kind === "paste"
+                          ? t("conversation.user.attachmentPaste", { lines: att.lineCount ?? 0 })
+                          : (att.filename ?? (att.kind === "image" ? t("conversation.user.imageAlt") : att.resourceId))}
+                      </AttachmentTitle>
+                    </AttachmentContent>
+                    <AttachmentActions>
+                      <AttachmentAction
+                        aria-label={t("conversation.user.attachmentRemove")}
+                        disabled={editSubmitting}
+                        onClick={() =>
+                          setEditAttachments((prev) => prev.filter((itemAtt) => itemAtt.resourceId !== att.resourceId))
+                        }
+                      >
+                        <X />
+                      </AttachmentAction>
+                    </AttachmentActions>
+                  </Attachment>
+                ))}
+              </div>
+            ) : null}
             <Textarea
               ref={editTextarea}
               value={editDraft}
@@ -385,39 +474,7 @@ export function UserMessage({
                 ) : null}
               </BubbleContent>
             </ContextMenuTrigger>
-            <ContextMenuContent className="w-auto min-w-44">
-              {selection === "" ? null : (
-                <ContextMenuItem onClick={() => void onCopy(selection)}>
-                  {t("conversation.user.copySelection")}
-                </ContextMenuItem>
-              )}
-              {item.text !== "" ? (
-                <ContextMenuItem onClick={() => void onCopy(item.text)}>
-                  {t("conversation.user.copyMessage")}
-                </ContextMenuItem>
-              ) : null}
-              {primaryUsesInPlace ? (
-                <>
-                  <ContextMenuItem disabled={inlineEditDisabled} onClick={startInlineEdit}>
-                    {editLabel}
-                  </ContextMenuItem>
-                  <ContextMenuItem disabled={rewrite.disabled} onClick={() => onRewrite(sessionId, turn.id)}>
-                    {rewriteLabel}
-                  </ContextMenuItem>
-                </>
-              ) : (
-                <>
-                  <ContextMenuItem disabled={rewrite.disabled} onClick={() => onRewrite(sessionId, turn.id)}>
-                    {rewriteLabel}
-                  </ContextMenuItem>
-                  {canEditInPlace ? (
-                    <ContextMenuItem disabled={inlineEditDisabled} onClick={startInlineEdit}>
-                      {editLabel}
-                    </ContextMenuItem>
-                  ) : null}
-                </>
-              )}
-            </ContextMenuContent>
+            {contextMenuContent}
           </ContextMenu>
         ) : null}
 

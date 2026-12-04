@@ -33,6 +33,7 @@
     "@sokami/host-sessions": "workspace:*",
     "@sokami/host-skills": "workspace:*",
     "@sokami/host-subagents": "workspace:*",
+    "@sokami/host-workspace": "workspace:*",
     "@types/react": "19.3.0"
   }
 }

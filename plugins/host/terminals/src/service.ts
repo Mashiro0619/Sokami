@@ -1,9 +1,9 @@
 // TerminalService: manages per-project PTY sessions with strict quotas, snapshot reattach, and clean shutdown.
 
-import { existsSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { type Context, Service } from "@deepseek-ai/cordis";
-import { newId, type ProjectId, SokamiError, type TerminalId } from "@sokami/contracts";
+import { newId, type ProjectId, type SessionId, SokamiError, type TerminalId } from "@sokami/contracts";
 import type { ProjectService } from "@sokami/host-projects";
 import {
   type AvailableTerminalShell,
@@ -17,6 +17,7 @@ import { detectAvailableShells, resolveTerminalShell } from "./shells.ts";
 
 export interface TerminalServiceDeps {
   projects: Pick<ProjectService, "get">;
+  resolveSessionCwd?(sessionId: SessionId): { readonly cwd: string; readonly ensureDir: boolean } | undefined;
   getDefaultShell(): TerminalShellPreference;
   now(): number;
   onData(terminalId: TerminalId, data: string): void;
@@ -55,6 +56,7 @@ export class TerminalService extends Service {
 
   create(input: {
     projectId?: ProjectId | null;
+    sessionId?: SessionId;
     shell?: TerminalShellPreference;
     cols?: number;
     rows?: number;
@@ -62,7 +64,26 @@ export class TerminalService extends Service {
   }): TerminalInfo {
     const projectId = input.projectId ?? null;
     let cwd = homedir();
-    if (projectId !== null) {
+    const sessionCwd = input.sessionId !== undefined ? this.deps.resolveSessionCwd?.(input.sessionId) : undefined;
+    if (sessionCwd !== undefined) {
+      if (sessionCwd.ensureDir) {
+        mkdirSync(sessionCwd.cwd, { recursive: true });
+      }
+      if (!existsSync(sessionCwd.cwd) || !statSync(sessionCwd.cwd).isDirectory()) {
+        throw new SokamiError(
+          TerminalErrorCode.spawnFailed,
+          `Workspace directory "${sessionCwd.cwd}" does not exist on disk`,
+          {
+            details: {
+              projectId,
+              ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
+              path: sessionCwd.cwd,
+            },
+          },
+        );
+      }
+      cwd = sessionCwd.cwd;
+    } else if (projectId !== null) {
       const project = this.deps.projects.get(projectId);
       if (project === undefined || "removedAt" in project) {
         throw new SokamiError(TerminalErrorCode.projectNotFound, `Project "${projectId}" does not exist`, {

@@ -6,6 +6,7 @@ import type { CredentialsService } from "@sokami/host-credentials";
 import type { ProjectService } from "@sokami/host-projects";
 import type { ExternalReferenceEntry } from "@sokami/host-references/protocol";
 import type { RpcService } from "@sokami/host-rpc";
+import type { SessionService } from "@sokami/host-sessions";
 import type { SettingsService } from "@sokami/host-settings";
 import type { StorageService } from "@sokami/host-storage";
 import type { ToolDefinition, ToolScopeContext } from "@sokami/host-tools";
@@ -16,10 +17,17 @@ import {
   globalMcpConfigPath,
   projectMcpConfigPath,
   readMcpConfigFile,
+  readMcpConfigFileWithStatus,
   sanitizeMcpToolName,
   writeGlobalMcpConfigFile,
 } from "./config.ts";
-import { createMcpOAuthStore, type McpOAuthStore, SokamiMcpOAuthProvider } from "./oauth.ts";
+import {
+  createMcpOAuthStore,
+  type McpOAuthStore,
+  mcpOAuthStorageKey,
+  parseMcpOAuthOwnerKey,
+  SokamiMcpOAuthProvider,
+} from "./oauth.ts";
 import {
   McpErrorCode,
   type McpPromptInfo,
@@ -35,6 +43,28 @@ import {
 
 const DEFAULT_DEFER_THRESHOLD = 20;
 const CATALOG_MAX_CHARS = 16_000;
+const MAX_MENTION_RESOURCES = 8;
+const MAX_MENTION_RESOURCE_CHARS = 32_000;
+const MCP_MENTION_RE =
+  /(?<![A-Za-z0-9._%+-])@(?:(?:"mcp:([^":\s]+):([^"]+)")|(?:mcp:([^:\s"']+):([^\s"'<>）)\]】」』，。！？；：]+)))/gu;
+
+export function extractMcpResourceMentions(text: string): Array<{ serverName: string; uri: string }> {
+  if (!text.includes("@")) return [];
+  const results: Array<{ serverName: string; uri: string }> = [];
+  const seen = new Set<string>();
+  MCP_MENTION_RE.lastIndex = 0;
+  for (const match of text.matchAll(MCP_MENTION_RE)) {
+    const serverName = (match[1] ?? match[3] ?? "").trim();
+    const rawUri = match[2] !== undefined ? match[2].trim() : (match[4] ?? "").replace(/[.,;]+$/, "").trim();
+    if (serverName === "" || rawUri === "") continue;
+    const key = `${serverName}\0${rawUri}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    results.push({ serverName, uri: rawUri });
+    if (results.length >= MAX_MENTION_RESOURCES) break;
+  }
+  return results;
+}
 
 interface ServerOverride {
   enabled?: boolean;
@@ -61,6 +91,7 @@ export interface McpServiceDeps {
   getProjects: () => Pick<ProjectService, "get" | "list"> | undefined;
   getSettings: () => Pick<SettingsService, "get" | "set"> | undefined;
   getCredentials: () => Pick<CredentialsService, "get" | "set" | "delete"> | undefined;
+  getSessions?: () => Pick<SessionService, "getEvents"> | undefined;
   getRpc: () => Pick<RpcService, "notify"> | undefined;
   warn: (message: string, fields: Record<string, unknown>) => void;
 }
@@ -85,6 +116,7 @@ export class McpService extends Service {
   private readonly oauthStore: McpOAuthStore;
   private readonly connections = new Map<string, McpConnection>();
   private readonly oauthProviders = new Map<string, SokamiMcpOAuthProvider>();
+  private readonly oauthGenerations = new Map<string, number>();
   private readonly oauthErrors = new Map<string, string>();
   private readonly keyLocks = new Map<string, Promise<void>>();
   private readonly sessionActivatedTools = new Map<SessionId, Set<string>>();
@@ -104,6 +136,9 @@ export class McpService extends Service {
   private readonly stmtDeleteSecretGrantsByServer;
   private readonly stmtListSecretGrantsByPrefix;
   private readonly stmtDeleteSecretGrantsByPrefix;
+  private readonly stmtListSessionTools;
+  private readonly stmtInsertSessionTool;
+  private readonly stmtDeleteSessionTools;
 
   constructor(ctx: Context, deps: McpServiceDeps) {
     super(ctx, "mcp");
@@ -145,6 +180,13 @@ export class McpService extends Service {
       "SELECT credential_id FROM mcp_secret_grants WHERE server_key LIKE ?",
     );
     this.stmtDeleteSecretGrantsByPrefix = deps.storage.prepare("DELETE FROM mcp_secret_grants WHERE server_key LIKE ?");
+    this.stmtListSessionTools = deps.storage.prepare(
+      "SELECT exposed_name FROM mcp_session_activated_tools WHERE session_id = ?",
+    );
+    this.stmtInsertSessionTool = deps.storage.prepare(
+      "INSERT OR REPLACE INTO mcp_session_activated_tools (session_id, exposed_name, activated_at) VALUES (?, ?, ?)",
+    );
+    this.stmtDeleteSessionTools = deps.storage.prepare("DELETE FROM mcp_session_activated_tools WHERE session_id = ?");
   }
 
   /** Serializes connect/disconnect/reconnect operations per `serverKey` so concurrent callers never leak processes. */
@@ -243,10 +285,17 @@ export class McpService extends Service {
     return typeof row?.config_digest === "string" && row.config_digest === digest;
   }
 
-  private resolveEntries(projectId?: ProjectId | null): ResolvedServerEntry[] {
+  private resolveEntriesWithStatus(projectId?: ProjectId | null): {
+    entries: ResolvedServerEntry[];
+    canPruneGlobal: boolean;
+    canPruneProject: boolean;
+  } {
     const out: ResolvedServerEntry[] = [];
+    const globalFile = this.getGlobalFilePath();
+    const globalRead = globalFile === null ? null : readMcpConfigFileWithStatus(globalFile);
+    const canPruneGlobal = globalRead !== null && globalRead.status !== "error";
 
-    for (const cfg of this.readGlobalConfigs()) {
+    for (const cfg of globalRead?.configs ?? []) {
       const key = `global:${cfg.name}`;
       const ov = this.getOverride(key);
       const effectiveEnabled = ov.enabled ?? cfg.enabled !== false;
@@ -265,11 +314,14 @@ export class McpService extends Service {
       });
     }
 
+    let canPruneProject = false;
     if (projectId !== undefined && projectId !== null) {
       const proj = this.deps.getProjects()?.get(projectId);
       if (proj !== undefined && !("removedAt" in proj)) {
-        const projConfigs = readMcpConfigFile(projectMcpConfigPath(proj.path));
-        for (const cfg of projConfigs) {
+        const folderAvailable = proj.folderStatus === undefined || proj.folderStatus === "available";
+        const projRead = folderAvailable ? readMcpConfigFileWithStatus(projectMcpConfigPath(proj.path)) : null;
+        canPruneProject = projRead !== null && projRead.status !== "error";
+        for (const cfg of projRead?.configs ?? []) {
           const key = `project:${projectId}:${cfg.name}`;
           const ov = this.getOverride(key);
           const digest = computeServerTrustDigest(cfg);
@@ -293,16 +345,66 @@ export class McpService extends Service {
       }
     }
 
-    return out;
+    return { entries: out, canPruneGlobal, canPruneProject };
   }
 
-  private getOrCreateOAuthProvider(entry: ResolvedServerEntry): SokamiMcpOAuthProvider | undefined {
-    if (entry.config.transport !== "http") return undefined;
+  private resolveEntries(projectId?: ProjectId | null): ResolvedServerEntry[] {
+    return this.resolveEntriesWithStatus(projectId).entries;
+  }
+
+  private getOAuthGeneration(serverKey: string): number {
+    return this.oauthGenerations.get(serverKey) ?? 0;
+  }
+
+  private bumpOAuthGeneration(serverKey: string): number {
+    const next = (this.oauthGenerations.get(serverKey) ?? 0) + 1;
+    this.oauthGenerations.set(serverKey, next);
+    return next;
+  }
+
+  private computeKeepOAuthStorageKey(serverKey: string, config: McpServerConfig): string | undefined {
+    if (config.transport !== "http") return undefined;
+    if (config.oauth?.enabled === false) return undefined;
+    const url = config.url?.trim() ?? "";
+    if (url === "") return undefined;
+    return mcpOAuthStorageKey(serverKey, url, {
+      ...(config.oauth?.clientId === undefined ? {} : { clientId: config.oauth.clientId }),
+      ...(config.oauth?.scopes === undefined ? {} : { scopes: config.oauth.scopes }),
+    });
+  }
+
+  private getOrCreateOAuthProvider(
+    entry: ResolvedServerEntry,
+    options?: { forceFresh?: boolean },
+  ): SokamiMcpOAuthProvider | undefined {
+    if (entry.config.transport !== "http" || entry.config.oauth?.enabled === false) {
+      const stale = this.oauthProviders.get(entry.key);
+      if (stale !== undefined) {
+        this.bumpOAuthGeneration(entry.key);
+        stale.invalidateAndAbort();
+        this.oauthProviders.delete(entry.key);
+      }
+      return undefined;
+    }
+    const endpointUrl = entry.config.url?.trim() ?? "";
+    if (endpointUrl === "") return undefined;
+    const configMatch = {
+      endpointUrl,
+      ...(entry.config.oauth?.scopes === undefined ? {} : { scopes: entry.config.oauth.scopes }),
+      ...(entry.config.oauth?.clientId === undefined ? {} : { staticClientId: entry.config.oauth.clientId }),
+    };
     let provider = this.oauthProviders.get(entry.key);
+    if (provider !== undefined && (options?.forceFresh === true || !provider.matchesConfig(configMatch))) {
+      this.bumpOAuthGeneration(entry.key);
+      provider.invalidateAndAbort();
+      this.oauthProviders.delete(entry.key);
+      provider = undefined;
+    }
     if (provider === undefined) {
       provider = new SokamiMcpOAuthProvider({
         serverKey: entry.key,
         serverName: entry.config.name,
+        endpointUrl,
         oauthStore: this.oauthStore,
         getCredentials: this.deps.getCredentials,
         ...(entry.config.oauth?.scopes === undefined ? {} : { scopes: entry.config.oauth.scopes }),
@@ -313,24 +415,77 @@ export class McpService extends Service {
     return provider;
   }
 
+  /** Invalidates cached OAuth provider and stored OAuth credentials for `serverKey` except an optional matching `keepStorageKey`. */
+  private async clearServerOAuthState(serverKey: string, keepStorageKey?: string): Promise<void> {
+    const cached = this.oauthProviders.get(serverKey);
+    if (keepStorageKey === undefined || (cached !== undefined && cached.storageKey !== keepStorageKey)) {
+      this.bumpOAuthGeneration(serverKey);
+    }
+    if (cached !== undefined && cached.storageKey !== keepStorageKey) {
+      cached.invalidateAndAbort();
+      this.oauthProviders.delete(serverKey);
+      this.oauthErrors.delete(serverKey);
+    }
+
+    const creds = this.deps.getCredentials();
+    const matchedRows = this.oauthStore.listCredentialIdsForServer(serverKey);
+    for (const row of matchedRows) {
+      if (row.storageKey === keepStorageKey) continue;
+      this.oauthStore.deleteCredentialId(row.storageKey);
+      if (creds !== undefined) {
+        await creds.delete(row.credentialId).catch(() => {});
+      }
+    }
+
+    if (keepStorageKey === undefined) {
+      this.oauthErrors.delete(serverKey);
+    }
+  }
+
   /** Connects all enabled & trusted servers for the given scope and disconnects removed/disabled/untrusted ones. */
   async ensureConnectedForScope(projectId?: ProjectId | null): Promise<void> {
-    const entries = this.resolveEntries(projectId);
+    const { entries, canPruneGlobal, canPruneProject } = this.resolveEntriesWithStatus(projectId);
     const activeKeys = new Set<string>(entries.map((e) => e.key));
     const tasks: Promise<void>[] = [];
 
-    // 1. Disconnect any live server removed from global `mcp.json` or this project's `.mcp.json`.
+    // 1. Disconnect & prune OAuth state ONLY for scopes whose config source is available and parsed cleanly
+    //    (never wipe credentials when optional plugins are uninitialized, folders are offline, or JSON is mid-edit).
     const projectPrefix = projectId !== undefined && projectId !== null ? `project:${projectId}:` : null;
-    for (const key of [...this.connections.keys()]) {
-      const inScope = key.startsWith("global:") || (projectPrefix !== null && key.startsWith(projectPrefix));
-      if (!inScope || activeKeys.has(key)) continue;
+    const staleKeys = new Set<string>();
+    const canPruneKey = (key: string, allowGlobal: boolean, allowProject: boolean): boolean =>
+      (allowGlobal && key.startsWith("global:")) ||
+      (allowProject && projectPrefix !== null && key.startsWith(projectPrefix));
+    for (const key of this.connections.keys()) {
+      if (canPruneKey(key, canPruneGlobal, canPruneProject) && !activeKeys.has(key)) staleKeys.add(key);
+    }
+    for (const key of this.oauthProviders.keys()) {
+      if (canPruneKey(key, canPruneGlobal, canPruneProject) && !activeKeys.has(key)) staleKeys.add(key);
+    }
+    if (canPruneGlobal) {
+      for (const row of this.oauthStore.listCredentialIdsByOwnerPrefix("global:")) {
+        const owner = parseMcpOAuthOwnerKey(row.storageKey);
+        if (!activeKeys.has(owner)) staleKeys.add(owner);
+      }
+    }
+    if (canPruneProject && projectPrefix !== null) {
+      for (const row of this.oauthStore.listCredentialIdsByOwnerPrefix(projectPrefix)) {
+        const owner = parseMcpOAuthOwnerKey(row.storageKey);
+        if (!activeKeys.has(owner)) staleKeys.add(owner);
+      }
+    }
+    for (const key of staleKeys) {
       tasks.push(
         this.withServerLock(key, async () => {
+          // Re-verify staleness inside the per-server lock so concurrent `upsertGlobalServer` / config fixes win.
+          const latest = this.resolveEntriesWithStatus(projectId);
+          if (!canPruneKey(key, latest.canPruneGlobal, latest.canPruneProject)) return;
+          if (latest.entries.some((e) => e.key === key)) return;
           const stale = this.connections.get(key);
           if (stale !== undefined) {
             this.connections.delete(key);
             await stale.disconnect();
           }
+          await this.clearServerOAuthState(key);
         }),
       );
     }
@@ -340,13 +495,15 @@ export class McpService extends Service {
       tasks.push(
         this.withServerLock(entry.key, async () => {
           const existing = this.connections.get(entry.key);
+          const keepKey = this.computeKeepOAuthStorageKey(entry.key, entry.config);
 
-          // Disconnect immediately if disabled or untrusted!
+          // Disconnect immediately if disabled or untrusted, and still prune any stale endpoint/config OAuth tokens!
           if (!entry.effectiveEnabled || !entry.trusted) {
             if (existing !== undefined) {
               this.connections.delete(entry.key);
               await existing.disconnect();
             }
+            await this.clearServerOAuthState(entry.key, keepKey);
             return;
           }
 
@@ -360,6 +517,8 @@ export class McpService extends Service {
             this.connections.delete(entry.key);
             await existing.disconnect();
           }
+          // Prune stale OAuth rows even when `existing === undefined` (e.g. URL/clientId/scopes edited while disconnected).
+          await this.clearServerOAuthState(entry.key, keepKey);
 
           const oauthProvider = this.getOrCreateOAuthProvider(entry);
           const conn = new McpConnection({
@@ -451,8 +610,12 @@ export class McpService extends Service {
         ? "untrusted"
         : !entry.effectiveEnabled
           ? "disconnected"
-          : (conn?.status ?? (oauthError !== undefined ? "auth_required" : "disconnected"));
-      const errorText = conn?.error ?? oauthError;
+          : conn?.status === "connected"
+            ? "connected"
+            : oauthError !== undefined
+              ? "auth_required"
+              : (conn?.status ?? "disconnected");
+      const errorText = conn?.status === "connected" ? conn.error : (oauthError ?? conn?.error);
 
       servers.push({
         key: entry.key,
@@ -497,17 +660,28 @@ export class McpService extends Service {
       throw new SokamiError(McpErrorCode.invalidConfig, "HTTP MCP server requires a URL");
     }
     const normalized: McpServerConfig = { ...config, name: trimmedName };
-    const existing = this.readGlobalConfigs().filter((c) => c.name !== trimmedName);
+    const existingAll = this.readGlobalConfigs();
+    const prevConfig = existingAll.find((c) => c.name === trimmedName);
+    const existing = existingAll.filter((c) => c.name !== trimmedName);
     existing.push(normalized);
     writeGlobalMcpConfigFile(filePath, existing);
 
     const key = `global:${trimmedName}`;
     this.stmtDeleteOverride.run(key);
-    const oldConn = this.connections.get(key);
-    if (oldConn !== undefined) {
-      this.connections.delete(key);
-      await oldConn.disconnect();
-    }
+    const keepStorageKey =
+      prevConfig !== undefined &&
+      this.computeKeepOAuthStorageKey(key, prevConfig) === this.computeKeepOAuthStorageKey(key, normalized)
+        ? this.computeKeepOAuthStorageKey(key, normalized)
+        : undefined;
+
+    await this.withServerLock(key, async () => {
+      const oldConn = this.connections.get(key);
+      if (oldConn !== undefined) {
+        this.connections.delete(key);
+        await oldConn.disconnect();
+      }
+      await this.clearServerOAuthState(key, keepStorageKey);
+    });
     if (normalized.enabled !== false) {
       await this.ensureConnectedForScope(null);
     }
@@ -538,22 +712,8 @@ export class McpService extends Service {
         this.connections.delete(key);
         await conn.disconnect();
       }
+      await this.clearServerOAuthState(key);
     });
-    const oauth = this.oauthProviders.get(key);
-    if (oauth !== undefined) {
-      oauth.closeLoopbackCallback();
-      await oauth.revokeAll();
-      this.oauthProviders.delete(key);
-    } else {
-      const credId = this.oauthStore.getCredentialId(key);
-      this.oauthStore.deleteCredentialId(key);
-      if (credId !== null) {
-        await this.deps
-          .getCredentials()
-          ?.delete(credId)
-          .catch(() => {});
-      }
-    }
     const grantedRows = this.stmtListSecretGrantsByServer.all(key) as Array<{ credential_id?: unknown }>;
     this.stmtDeleteSecretGrantsByServer.run(key);
     for (const row of grantedRows) {
@@ -616,6 +776,10 @@ export class McpService extends Service {
       );
     }
     this.stmtUpsertTrust.run(projectId, serverName, digest, Date.now());
+    const keepStorageKey = this.computeKeepOAuthStorageKey(match.key, match.config);
+    await this.withServerLock(match.key, async () => {
+      await this.clearServerOAuthState(match.key, keepStorageKey);
+    });
     await this.ensureConnectedForScope(projectId);
     this.notifyUpdated();
   }
@@ -623,11 +787,19 @@ export class McpService extends Service {
   async revokeProjectTrust(projectId: ProjectId, serverName: string): Promise<void> {
     this.stmtDeleteTrust.run(projectId, serverName);
     const key = `project:${projectId}:${serverName}`;
-    const conn = this.connections.get(key);
-    if (conn !== undefined) {
-      this.connections.delete(key);
-      await conn.disconnect();
-    }
+    await this.withServerLock(key, async () => {
+      const conn = this.connections.get(key);
+      if (conn !== undefined) {
+        this.connections.delete(key);
+        await conn.disconnect();
+      }
+      const cached = this.oauthProviders.get(key);
+      if (cached !== undefined) {
+        this.bumpOAuthGeneration(key);
+        cached.invalidateAndAbort();
+        this.oauthProviders.delete(key);
+      }
+    });
     this.notifyUpdated();
   }
 
@@ -653,69 +825,84 @@ export class McpService extends Service {
   }
 
   async startOAuth(key: string): Promise<{ authUrl: string }> {
-    const projectId = key.startsWith("project:") ? (key.split(":")[1] as ProjectId) : null;
-    const entry = this.resolveEntries(projectId).find((e) => e.key === key);
-    if (entry === undefined) {
-      throw new SokamiError(McpErrorCode.notFound, `MCP server "${key}" not found`);
-    }
-    if (!entry.trusted) {
-      throw new SokamiError(McpErrorCode.untrusted, "Trust project server before starting OAuth");
-    }
-    const oauthProvider = this.getOrCreateOAuthProvider(entry);
-    if (oauthProvider === undefined) {
-      throw new SokamiError(McpErrorCode.oauthFailed, "OAuth is only available for Streamable HTTP servers");
-    }
-    this.oauthErrors.delete(key);
-    const tempConn = new McpConnection({
-      serverKey: entry.key,
-      config: entry.config,
-      oauthProvider,
-      callbacks: {
-        getCredentials: this.deps.getCredentials,
-        isSecretAuthorized: (sk, cid) => this.isSecretAuthorized(sk, cid),
-        onCatalogChanged: () => this.notifyUpdated(),
-        warn: this.deps.warn,
-      },
-    });
-    try {
-      const authUrl = await tempConn.startOAuthFlow(
-        async () => {
-          this.oauthErrors.delete(key);
-          await this.reconnect(key);
+    let reconnectAfterLock = false;
+    let flowGeneration = 0;
+    const result = await this.withServerLock(key, async () => {
+      const projectId = key.startsWith("project:") ? (key.split(":")[1] as ProjectId) : null;
+      const entry = this.resolveEntries(projectId).find((e) => e.key === key);
+      if (entry === undefined) {
+        throw new SokamiError(McpErrorCode.notFound, `MCP server "${key}" not found`);
+      }
+      if (!entry.trusted) {
+        throw new SokamiError(McpErrorCode.untrusted, "Trust project server before starting OAuth");
+      }
+      if (entry.config.transport !== "http") {
+        throw new SokamiError(McpErrorCode.oauthFailed, "OAuth is only available for Streamable HTTP servers");
+      }
+      if (entry.config.oauth?.enabled === false) {
+        throw new SokamiError(McpErrorCode.oauthFailed, "OAuth is disabled for this MCP server");
+      }
+      // Mint a fresh provider per explicit `startOAuth` flow so any superseded in-flight `saveTokens()` is fenced off.
+      const oauthProvider = this.getOrCreateOAuthProvider(entry, { forceFresh: true });
+      if (oauthProvider === undefined) {
+        throw new SokamiError(McpErrorCode.oauthFailed, "OAuth is only available for Streamable HTTP servers");
+      }
+      flowGeneration = this.bumpOAuthGeneration(key);
+      this.oauthErrors.delete(key);
+      const tempConn = new McpConnection({
+        serverKey: entry.key,
+        config: entry.config,
+        oauthProvider,
+        callbacks: {
+          getCredentials: this.deps.getCredentials,
+          isSecretAuthorized: (sk, cid) => this.isSecretAuthorized(sk, cid),
+          onCatalogChanged: () => this.notifyUpdated(),
+          warn: this.deps.warn,
         },
-        (message) => {
-          this.oauthErrors.set(key, message);
-        },
-      );
-      return { authUrl };
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      this.oauthErrors.set(key, msg);
-      this.notifyUpdated();
-      throw new SokamiError(McpErrorCode.oauthFailed, msg, {
-        cause: error,
       });
+      const isStillCurrent = (): boolean =>
+        this.getOAuthGeneration(key) === flowGeneration && this.oauthProviders.get(key) === oauthProvider;
+      let holdingLock = true;
+      try {
+        const authUrl = await tempConn.startOAuthFlow(
+          async () => {
+            if (!isStillCurrent()) return;
+            this.oauthErrors.delete(key);
+            if (holdingLock) {
+              reconnectAfterLock = true;
+              return;
+            }
+            await this.reconnect(key);
+          },
+          (message) => {
+            if (!isStillCurrent()) return;
+            this.oauthErrors.set(key, message);
+          },
+          isStillCurrent,
+        );
+        return { authUrl };
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        if (isStillCurrent()) {
+          this.oauthErrors.set(key, msg);
+          this.notifyUpdated();
+        }
+        throw new SokamiError(McpErrorCode.oauthFailed, msg, {
+          cause: error,
+        });
+      } finally {
+        holdingLock = false;
+      }
+    });
+    if (reconnectAfterLock && this.getOAuthGeneration(key) === flowGeneration) {
+      await this.reconnect(key);
     }
+    return result;
   }
 
   async revokeOAuth(key: string): Promise<void> {
-    this.oauthErrors.delete(key);
-    const oauth = this.oauthProviders.get(key);
-    if (oauth !== undefined) {
-      oauth.closeLoopbackCallback();
-      await oauth.revokeAll();
-      this.oauthProviders.delete(key);
-    } else {
-      const credId = this.oauthStore.getCredentialId(key);
-      this.oauthStore.deleteCredentialId(key);
-      if (credId !== null) {
-        await this.deps
-          .getCredentials()
-          ?.delete(credId)
-          .catch(() => {});
-      }
-    }
     await this.withServerLock(key, async () => {
+      await this.clearServerOAuthState(key);
       const conn = this.connections.get(key);
       if (conn !== undefined) {
         this.connections.delete(key);
@@ -801,6 +988,109 @@ export class McpService extends Service {
     }));
   }
 
+  /** Resolves `@mcp:<server>:<uri>` mentions in user text and formats immutable `context.message` content. */
+  async resolveResourceMentions(
+    text: string,
+    projectId: ProjectId | null,
+    signal?: AbortSignal,
+  ): Promise<string | null> {
+    const mentions = extractMcpResourceMentions(text);
+    if (mentions.length === 0) return null;
+    if (signal?.aborted) return null;
+    await this.ensureConnectedForScope(projectId);
+    const sections: string[] = [];
+    for (const { serverName, uri } of mentions) {
+      if (signal?.aborted) break;
+      try {
+        const contents = await this.readResource({ serverName, uri, projectId });
+        if (contents.length === 0) {
+          sections.push(`### MCP Resource @mcp:${serverName}:${uri}\n(empty resource)`);
+          continue;
+        }
+        const renderedParts: string[] = [];
+        let used = 0;
+        for (const item of contents) {
+          const mimeNote = item.mimeType !== undefined ? ` (${item.mimeType})` : "";
+          if (item.text !== undefined) {
+            const remaining = MAX_MENTION_RESOURCE_CHARS - used;
+            if (remaining <= 0) {
+              renderedParts.push("[... truncated ...]");
+              break;
+            }
+            const slice =
+              item.text.length > remaining
+                ? `${item.text.slice(0, remaining)}\n[... truncated at ${MAX_MENTION_RESOURCE_CHARS} chars ...]`
+                : item.text;
+            used += slice.length;
+            renderedParts.push(`${item.uri !== uri ? `URI: ${item.uri}${mimeNote}\n` : ""}${slice}`);
+          } else if (item.blobBase64 !== undefined) {
+            const approxBytes = Math.floor((item.blobBase64.length * 3) / 4);
+            renderedParts.push(`[binary blob${mimeNote}, ~${approxBytes} bytes]`);
+          }
+        }
+        sections.push(`### MCP Resource @mcp:${serverName}:${uri}\n${renderedParts.join("\n\n")}`);
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        sections.push(`### MCP Resource @mcp:${serverName}:${uri}\n[Failed to read MCP resource: ${msg}]`);
+      }
+    }
+    return sections.length > 0 ? sections.join("\n\n") : null;
+  }
+
+  /** Loads persisted deferred MCP tools for `sessionId`, reconstructing from session events on fork/cache miss. */
+  private getActivatedToolsForSession(sessionId: SessionId): Set<string> | undefined {
+    const cached = this.sessionActivatedTools.get(sessionId);
+    if (cached !== undefined) return cached;
+    const rows = this.stmtListSessionTools.all(sessionId) as Array<{ exposed_name?: unknown }>;
+    const hydrated = new Set<string>();
+    for (const row of rows) {
+      if (typeof row.exposed_name === "string" && row.exposed_name !== "") {
+        hydrated.add(row.exposed_name);
+      }
+    }
+    if (hydrated.size === 0) {
+      const sessions = this.deps.getSessions?.();
+      if (sessions !== undefined) {
+        try {
+          let active: Array<{ seq: number; type: string; body: unknown }> = [];
+          for (const ev of sessions.getEvents(sessionId)) {
+            if (ev.type === "session.rewound") {
+              const keepThroughSeq = (ev.body as { readonly keepThroughSeq?: unknown })?.keepThroughSeq;
+              if (typeof keepThroughSeq === "number") {
+                active = active.filter((item) => item.seq <= keepThroughSeq);
+              }
+              continue;
+            }
+            active.push(ev);
+          }
+          const now = Date.now();
+          for (const ev of active) {
+            if (ev.type !== "tool.completed") continue;
+            const body = ev.body as {
+              readonly name?: unknown;
+              readonly toolName?: unknown;
+              readonly result?: { readonly details?: { readonly loadedTools?: unknown } };
+              readonly details?: { readonly loadedTools?: unknown };
+            };
+            const loaded = body.result?.details?.loadedTools ?? body.details?.loadedTools;
+            if (!Array.isArray(loaded)) continue;
+            for (const name of loaded) {
+              if (typeof name === "string" && name !== "") {
+                hydrated.add(name);
+                this.stmtInsertSessionTool.run(sessionId, name, now);
+              }
+            }
+          }
+        } catch {
+          // Session may not be materialized yet.
+        }
+      }
+    }
+    if (hydrated.size === 0) return undefined;
+    this.sessionActivatedTools.set(sessionId, hydrated);
+    return hydrated;
+  }
+
   /** Renders compact `mcp-catalog` context listing deferred MCP tools when any are deferred for this scope. */
   renderDeferredCatalog(projectId?: ProjectId | null): string | null {
     const { allEnabledTools } = this.computeScopedCatalog(projectId);
@@ -835,7 +1125,7 @@ export class McpService extends Service {
   buildDynamicToolsForSession(scope: ToolScopeContext): ToolDefinition[] {
     const { allEnabledTools } = this.computeScopedCatalog(scope.projectId);
     const resources = this.listResources(scope.projectId);
-    const activated = this.sessionActivatedTools.get(scope.sessionId);
+    const activated = this.getActivatedToolsForSession(scope.sessionId);
     const defs: ToolDefinition[] = [];
 
     let hasDeferred = false;
@@ -935,13 +1225,15 @@ export class McpService extends Service {
           });
 
           const limited = matched.slice(0, 15);
-          let set = this.sessionActivatedTools.get(execCtx.sessionId);
+          let set = this.getActivatedToolsForSession(execCtx.sessionId);
           if (set === undefined) {
             set = new Set<string>();
             this.sessionActivatedTools.set(execCtx.sessionId, set);
           }
+          const activatedAt = Date.now();
           for (const item of limited) {
             set.add(item.info.exposedName);
+            this.stmtInsertSessionTool.run(execCtx.sessionId, item.info.exposedName, activatedAt);
           }
 
           if (limited.length === 0) {
@@ -953,6 +1245,11 @@ export class McpService extends Service {
           const summaryLines = [
             `Loaded ${limited.length} MCP tool(s) into this session (now directly callable):`,
             ...limited.map((item) => `- \`${item.info.exposedName}\`: ${item.info.description}`),
+            ...(matched.length > limited.length
+              ? [
+                  `... (${matched.length - limited.length} more matching tool(s) not loaded; narrow your \`query\` or pass exact names via \`tools\`).`,
+                ]
+              : []),
           ];
           return {
             content: [{ type: "text", text: summaryLines.join("\n") }],
@@ -1048,6 +1345,20 @@ export class McpService extends Service {
 
   clearSession(sessionId: SessionId): void {
     this.sessionActivatedTools.delete(sessionId);
+    this.stmtDeleteSessionTools.run(sessionId);
+  }
+
+  /** Disconnects active project-scoped connections when a project folder is relocated (keeping trust/secrets intact). */
+  async handleProjectRelocated(projectId: ProjectId): Promise<void> {
+    const prefix = `project:${projectId}:`;
+    const tasks: Promise<void>[] = [];
+    for (const [key, conn] of [...this.connections.entries()]) {
+      if (!key.startsWith(prefix)) continue;
+      this.connections.delete(key);
+      tasks.push(conn.disconnect());
+    }
+    await Promise.allSettled(tasks);
+    if (tasks.length > 0) this.notifyUpdated();
   }
 
   async handleProjectRemoved(projectId: ProjectId): Promise<void> {
@@ -1056,11 +1367,14 @@ export class McpService extends Service {
     this.stmtDeleteOverridesByPrefix.run(`${prefix}%`);
 
     // Delete stored OAuth credentials and close loopback callbacks for removed project servers.
-    const oauthEntries = this.oauthStore.listCredentialIdsByPrefix(prefix);
-    this.oauthStore.deleteByPrefix(prefix);
+    const oauthEntries = this.oauthStore.listCredentialIdsByOwnerPrefix(prefix);
+    for (const entry of oauthEntries) {
+      this.oauthStore.deleteCredentialId(entry.storageKey);
+    }
     for (const [key, provider] of [...this.oauthProviders.entries()]) {
       if (!key.startsWith(prefix)) continue;
-      provider.closeLoopbackCallback();
+      this.bumpOAuthGeneration(key);
+      provider.invalidateAndAbort();
       this.oauthProviders.delete(key);
     }
     for (const key of [...this.oauthErrors.keys()]) {
@@ -1091,8 +1405,9 @@ export class McpService extends Service {
   }
 
   async shutdown(): Promise<void> {
-    for (const oauth of this.oauthProviders.values()) {
-      oauth.closeLoopbackCallback();
+    for (const [key, oauth] of this.oauthProviders.entries()) {
+      this.bumpOAuthGeneration(key);
+      oauth.invalidateAndAbort();
     }
     this.oauthProviders.clear();
     const conns = [...this.connections.values()];

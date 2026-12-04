@@ -180,7 +180,7 @@ function assertNoSymlinkAncestors(dataDir: string, rootDir: string): void {
   }
 }
 
-function ensureSafeRoot(rootDir: string, dataDir?: string): string {
+export function ensureSafeRoot(rootDir: string, dataDir?: string): string {
   if (dataDir !== undefined) {
     assertNoSymlinkAncestors(dataDir, rootDir);
   }

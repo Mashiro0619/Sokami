@@ -78,7 +78,10 @@ function unlinkQuietly(filePath: string): void {
  *    `2>&1 | Out-String`, or trailing `;` statements) while keeping exit 0 for native stderr warnings
  *    and explicit `exit 0` overrides, and failing cleanly on cmdlet errors, `Write-Error`, `throw`, and parse errors.
  */
-export function buildPowerShellFileInvocation(command: string): { args: string[]; cleanup: () => void } {
+export function buildPowerShellFileInvocation(
+  command: string,
+  loadProfile = false,
+): { args: string[]; cleanup: () => void } {
   const token = randomBytes(8).toString("hex");
   const userScriptPath = join(tmpdir(), `sokami-ps-cmd-${token}.ps1`);
   const wrapperScriptPath = join(tmpdir(), `sokami-ps-run-${token}.ps1`);
@@ -125,7 +128,14 @@ export function buildPowerShellFileInvocation(command: string): { args: string[]
   };
 
   return {
-    args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", wrapperScriptPath],
+    args: [
+      ...(loadProfile ? [] : ["-NoProfile"]),
+      "-NonInteractive",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-File",
+      wrapperScriptPath,
+    ],
     cleanup,
   };
 }
@@ -188,6 +198,7 @@ export function resolveShellInvocation(
   preference: ShellPreference,
   command: string,
   platform: NodeJS.Platform = process.platform,
+  options?: { loadProfile?: boolean },
 ): ShellInvocation {
   const detected = detectShell(preference, platform);
   if (detected.kind === "bash") {
@@ -207,7 +218,7 @@ export function resolveShellInvocation(
       displayName: detected.displayName,
     };
   }
-  const { args, cleanup } = buildPowerShellFileInvocation(command);
+  const { args, cleanup } = buildPowerShellFileInvocation(command, options?.loadProfile === true);
   return {
     kind: detected.kind,
     executable: detected.executable,

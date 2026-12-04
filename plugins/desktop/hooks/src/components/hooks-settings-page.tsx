@@ -19,7 +19,7 @@ import { Textarea } from "@sokami/ui-desktop/components/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { SettingGroup, SettingRow } from "@sokami/ui-desktop/composed/setting-row";
 import { cn } from "@sokami/ui-desktop/lib/utils";
-import { Code2, FolderOpen, Play, Plus, RefreshCw, ShieldAlert, ShieldCheck, Trash2 } from "lucide-react";
+import { Code2, FolderOpen, Pencil, Play, Plus, RefreshCw, ShieldAlert, ShieldCheck, Trash2 } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 const ALL_EVENTS: readonly HookEventName[] = [
@@ -76,6 +76,7 @@ export function HooksSettingsPage({
 
   const [tab, setTab] = useState<"global" | "project" | "runs">("global");
   const [adding, setAdding] = useState(false);
+  const [editingIdx, setEditingIdx] = useState<number | null>(null);
   const [jsonMode, setJsonMode] = useState(false);
   const [jsonDraft, setJsonDraft] = useState("[]");
   const [testingCmd, setTestingCmd] = useState<string | null>(null);
@@ -109,28 +110,54 @@ export function HooksSettingsPage({
     }
   };
 
+  const resetRuleForm = (): void => {
+    setEditingIdx(null);
+    setEvent("PreToolUse");
+    setMatcher("");
+    setCommand("");
+    setTimeoutSec("15");
+    setIsAsync(false);
+    setFailClosed(false);
+    setNote("");
+  };
+
+  const openEditRule = (idx: number, rule: HookRule): void => {
+    setEditingIdx(idx);
+    setEvent(rule.event);
+    setMatcher(rule.matcher ?? "");
+    setCommand(rule.command);
+    setTimeoutSec(String(rule.timeoutSec ?? 15));
+    setIsAsync(rule.async === true);
+    setFailClosed(rule.failClosed === true);
+    setNote(rule.note ?? "");
+    setJsonMode(false);
+    setAdding(true);
+  };
+
   const handleAddRule = async (): Promise<void> => {
     if (command.trim() === "") return;
     const timeoutNum = Number.parseInt(timeoutSec, 10);
+    const existing = editingIdx !== null ? globalRules[editingIdx] : undefined;
     const nextRule: HookRule = {
+      ...(existing?.id !== undefined ? { id: existing.id } : {}),
       event,
       ...(matcher.trim() !== "" ? { matcher: matcher.trim() } : {}),
       command: command.trim(),
       ...(Number.isFinite(timeoutNum) && timeoutNum > 0 ? { timeoutSec: Math.min(120, timeoutNum) } : {}),
       ...(isAsync ? { async: true } : {}),
       ...(failClosed ? { failClosed: true } : {}),
-      enabled: true,
+      enabled: existing?.enabled ?? true,
       ...(note.trim() !== "" ? { note: note.trim() } : {}),
     };
+    const nextList =
+      editingIdx !== null && editingIdx >= 0 && editingIdx < globalRules.length
+        ? globalRules.map((r, i) => (i === editingIdx ? nextRule : r))
+        : [...globalRules, nextRule];
     await runAction(async () => {
-      await onSaveGlobal([...globalRules, nextRule]);
+      await onSaveGlobal(nextList);
       toast(t("hooks.settings.saveSuccess"));
       setAdding(false);
-      setMatcher("");
-      setCommand("");
-      setNote("");
-      setIsAsync(false);
-      setFailClosed(false);
+      resetRuleForm();
     });
   };
 
@@ -227,7 +254,20 @@ export function HooksSettingsPage({
         <div className="flex items-center gap-2">
           {tab === "global" ? (
             <>
-              <Button type="button" size="sm" disabled={!connected} onClick={() => setAdding((v) => !v)}>
+              <Button
+                type="button"
+                size="sm"
+                disabled={!connected}
+                onClick={() => {
+                  if (adding && editingIdx === null) {
+                    setAdding(false);
+                  } else {
+                    resetRuleForm();
+                    setJsonMode(false);
+                    setAdding(true);
+                  }
+                }}
+              >
                 <Plus className="size-3.5" />
                 {t("hooks.settings.addRule")}
               </Button>
@@ -283,7 +323,7 @@ export function HooksSettingsPage({
       {tab === "global" ? (
         <div className="flex flex-col gap-4">
           {adding && !jsonMode ? (
-            <SettingGroup title={t("hooks.settings.addRule")}>
+            <SettingGroup title={editingIdx !== null ? t("hooks.settings.editRule") : t("hooks.settings.addRule")}>
               <div className="flex flex-col gap-3.5 p-4">
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div className="flex flex-col gap-1.5">
@@ -377,7 +417,15 @@ export function HooksSettingsPage({
                   </div>
                 </div>
                 <div className="flex justify-end gap-2 pt-1">
-                  <Button type="button" variant="outline" size="sm" onClick={() => setAdding(false)}>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setAdding(false);
+                      resetRuleForm();
+                    }}
+                  >
                     {t("hooks.settings.cancel")}
                   </Button>
                   <Button
@@ -386,7 +434,7 @@ export function HooksSettingsPage({
                     disabled={!connected || command.trim() === ""}
                     onClick={() => void handleAddRule()}
                   >
-                    {t("hooks.settings.saveRule")}
+                    {editingIdx !== null ? t("hooks.settings.updateRule") : t("hooks.settings.saveRule")}
                   </Button>
                 </div>
               </div>
@@ -466,6 +514,23 @@ export function HooksSettingsPage({
                           <Play className="size-3.5 text-muted-foreground" />
                         </TooltipTrigger>
                         <TooltipContent>{t("hooks.settings.testRun")}</TooltipContent>
+                      </Tooltip>
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-xs"
+                              aria-label={t("hooks.settings.editAction")}
+                              disabled={!connected}
+                              onClick={() => openEditRule(idx, rule)}
+                            />
+                          }
+                        >
+                          <Pencil className="size-3.5 text-muted-foreground" />
+                        </TooltipTrigger>
+                        <TooltipContent>{t("hooks.settings.editAction")}</TooltipContent>
                       </Tooltip>
                       <Tooltip>
                         <TooltipTrigger
@@ -663,6 +728,22 @@ export function HooksSettingsPage({
                   </div>
                   <div className="truncate font-mono text-xs text-muted-foreground">{run.command}</div>
                   {run.reason !== undefined ? <div className="text-destructive">{run.reason}</div> : null}
+                  {run.stdoutPreview !== undefined && run.stdoutPreview !== "" ? (
+                    <div className="mt-1 flex flex-col gap-0.5">
+                      <span className="font-mono text-xs text-muted-foreground">{t("hooks.settings.stdoutLabel")}</span>
+                      <pre className="max-h-28 overflow-auto rounded border border-border bg-muted/40 px-2 py-1 font-mono text-xs whitespace-pre-wrap break-all text-foreground">
+                        {run.stdoutPreview}
+                      </pre>
+                    </div>
+                  ) : null}
+                  {run.stderrPreview !== undefined && run.stderrPreview !== "" ? (
+                    <div className="mt-1 flex flex-col gap-0.5">
+                      <span className="font-mono text-xs text-destructive">{t("hooks.settings.stderrLabel")}</span>
+                      <pre className="max-h-28 overflow-auto rounded border border-destructive/40 bg-destructive/5 px-2 py-1 font-mono text-xs whitespace-pre-wrap break-all text-destructive">
+                        {run.stderrPreview}
+                      </pre>
+                    </div>
+                  ) : null}
                 </div>
               ))}
             </div>

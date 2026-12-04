@@ -72,6 +72,9 @@ export interface ToolItemInjected {
   };
   formatDuration(ms: number): string;
   onKillJob(jobId: BackgroundJobId): Promise<boolean>;
+  onReadJobOutput(jobId: BackgroundJobId): Promise<string>;
+  onPromoteCall(callId: string): Promise<boolean>;
+  onKillCall(callId: string): Promise<boolean>;
   onReadResourceText(resourceId: ResourceId): Promise<{ text: string; truncated: boolean }>;
   onOpenSession(sessionId: SessionId): void;
   onCopy(text: string): Promise<boolean>;
@@ -187,6 +190,7 @@ export function ToolCallCard(props: ToolItemProps) {
     () => item.type === "toolCall" && item.toolName === "shell" && item.status === "running",
   );
   const [killing, setKilling] = useState(false);
+  const [promoting, setPromoting] = useState(false);
   const [killedLocal, setKilledLocal] = useState(false);
   const [loadingFull, setLoadingFull] = useState(false);
   const [fullText, setFullText] = useState<string | null>(null);
@@ -306,13 +310,54 @@ export function ToolCallCard(props: ToolItemProps) {
     }
   };
 
+  const fgShellRunning =
+    toolItem.toolName === "shell" && toolItem.status === "running" && bgJobId === null && toolItem.phase === undefined;
+
+  const handlePromoteForeground = async (): Promise<void> => {
+    if (!fgShellRunning || promoting) return;
+    setPromoting(true);
+    setActionError(null);
+    try {
+      const ok = await props.onPromoteCall(toolItem.callId);
+      if (!ok) setActionError(t("tools.action.moveToBackgroundFailed"));
+    } catch {
+      setActionError(t("tools.action.moveToBackgroundFailed"));
+    } finally {
+      setPromoting(false);
+    }
+  };
+
+  const handleKillForeground = async (): Promise<void> => {
+    if (!fgShellRunning || killing) return;
+    setKilling(true);
+    setActionError(null);
+    try {
+      await props.onKillCall(toolItem.callId);
+    } catch {
+      setActionError(t("tools.action.killFailed"));
+    } finally {
+      setKilling(false);
+    }
+  };
+
+  const jobHasMoreOutput =
+    bgJobId !== null &&
+    liveJob !== undefined &&
+    liveJob.outputBytes > new TextEncoder().encode(liveJob.outputTail).byteLength;
+  const canLoadFull = (offloadResourceId !== undefined || jobHasMoreOutput) && fullText === null;
+
   const handleLoadFull = async (): Promise<void> => {
-    if (offloadResourceId === undefined || loadingFull) return;
+    if (!canLoadFull || loadingFull) return;
     setLoadingFull(true);
     setActionError(null);
     try {
-      const res = await props.onReadResourceText(offloadResourceId);
-      setFullText(res.text);
+      if (bgJobId !== null && jobHasMoreOutput) {
+        const text = await props.onReadJobOutput(bgJobId);
+        setFullText(text);
+      } else if (offloadResourceId !== undefined) {
+        const res = await props.onReadResourceText(offloadResourceId);
+        setFullText(res.text);
+      }
     } catch {
       setActionError(t("tools.action.loadFailed"));
     } finally {
@@ -321,7 +366,7 @@ export function ToolCallCard(props: ToolItemProps) {
   };
 
   const copyPayload = fullText ?? diff ?? outputText;
-  const hasFooter = (offloadResourceId !== undefined && fullText === null) || actionError !== null;
+  const hasFooter = canLoadFull || actionError !== null;
 
   const statusIcon: ReactNode = isRunning ? (
     <Spinner />
@@ -414,6 +459,31 @@ export function ToolCallCard(props: ToolItemProps) {
           >
             <Square className="size-3 fill-current" />
             {killing ? t("tools.action.killing") : t("tools.action.killJob")}
+          </Button>
+        </div>
+      ) : fgShellRunning ? (
+        <div className="flex min-w-0 items-center gap-1.5">
+          {trigger}
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            className="shrink-0"
+            disabled={!connected || promoting || killing}
+            onClick={() => void handlePromoteForeground()}
+          >
+            {promoting ? t("tools.action.movingToBackground") : t("tools.action.moveToBackground")}
+          </Button>
+          <Button
+            type="button"
+            variant="destructive"
+            size="xs"
+            className="shrink-0"
+            disabled={!connected || killing || promoting}
+            onClick={() => void handleKillForeground()}
+          >
+            <Square className="size-3 fill-current" />
+            {killing ? t("tools.action.killing") : t("tools.action.killCommand")}
           </Button>
         </div>
       ) : (
@@ -580,7 +650,7 @@ export function ToolCallCard(props: ToolItemProps) {
                 ) : (
                   <span />
                 )}
-                {offloadResourceId !== undefined && fullText === null ? (
+                {canLoadFull ? (
                   <Button
                     type="button"
                     variant="outline"
@@ -603,7 +673,7 @@ export function ToolCallCard(props: ToolItemProps) {
             ) : (
               <span />
             )}
-            {offloadResourceId !== undefined && fullText === null ? (
+            {canLoadFull ? (
               <Button
                 type="button"
                 variant="outline"

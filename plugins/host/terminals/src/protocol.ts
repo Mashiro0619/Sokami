@@ -1,7 +1,7 @@
 // Contract of `@sokami/host-terminals`: multi-tab PTY lifecycle, headless snapshot reattach, and live streams.
 // Types and constants only.
 
-import type { ProjectId, TerminalId } from "@sokami/contracts";
+import type { ProjectId, SessionId, TerminalId } from "@sokami/contracts";
 
 export type TerminalShellPreference = "auto" | "pwsh" | "powershell" | "cmd" | "git-bash" | "wsl";
 export type TerminalShellKind = "pwsh" | "powershell" | "cmd" | "git-bash" | "wsl" | "sh";
@@ -55,6 +55,7 @@ declare module "@sokami/contracts" {
     "terminal/create": {
       params: {
         projectId?: ProjectId | null;
+        sessionId?: SessionId;
         shell?: TerminalShellPreference;
         cols?: number;
         rows?: number;

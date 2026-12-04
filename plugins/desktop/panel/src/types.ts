@@ -1,6 +1,6 @@
 // Public types of the desktop plugin `panel`: scopes, tabs, kinds, close guards, and `ctx.panel`.
 
-import type { JsonObject, ProjectId } from "@sokami/contracts";
+import type { JsonObject, ProjectId, SessionId } from "@sokami/contracts";
 import type { Source } from "@sokami/store";
 import type { ComponentType } from "react";
 
@@ -13,6 +13,10 @@ export interface PanelScope {
   readonly projectId: ProjectId | null;
   readonly projectPath: string | null;
   readonly projectName: string | null;
+  /** Effective working directory (`session.worktree.path` -> `project.path` -> standalone scratch workspace). */
+  readonly workspacePath: string | null;
+  /** Currently focused session ID when viewing a session, or `null` on a new-session draft. */
+  readonly sessionId: SessionId | null;
 }
 
 /** Allowed Lucide icon names for panel tabs and launchers. */

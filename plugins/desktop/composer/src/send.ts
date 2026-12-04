@@ -23,6 +23,8 @@ export interface ComposerFlowOptions {
   current(): CurrentState;
   /** Optional snapshot of `ctx.sessions.panesSource` so inactive Split View panes resolve their own view. */
   panes?(): PanesState;
+  /** Optional target resolved from the currently focused composer/subagent panel (used by `Esc` stop). */
+  focusedTarget?(): Target | null;
   /** `ctx.sessions.open`. */
   open(sessionId: SessionId): void;
   /** Optional pane-aware opener when a new-session send finishes from a specific pane. */
@@ -38,6 +40,8 @@ export interface ComposerFlowOptions {
   defaultSelection(): { modelId: ModelId; protocol?: HostModelProtocol | null; reasoning: HostReasoningLevel } | null;
   /** Configured default mid-turn send mode (`view.composer.midTurnSendMode`, defaults to `"steer"`). */
   midTurnSendMode?(): HostQueueMode;
+  /** Awaited after `session/create` for a New Session draft and right before the first `turn/start`. */
+  beforeFirstTurn?(input: { target: Extract<Target, { kind: "new" }>; sessionId: SessionId }): Promise<void>;
 }
 
 export interface ComposerFlow {
@@ -174,6 +178,7 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
       } else if (samePlace(options.current().current, target)) {
         options.open(sessionId);
       }
+      await options.beforeFirstTurn?.({ target, sessionId });
       await startTurn(sessionId, text, attachments);
     },
 
@@ -241,19 +246,39 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
     },
 
     async promoteQueued(sessionId, messageId, mode) {
+      const target: Target = { kind: "session", sessionId };
+      const key = placeKey(target);
+      actions.setError(key, null);
+      const selection = options.selectionFor(target);
+      if (selection.state !== "ok" && runningTurn(target, { view: viewFor(target) }) === null) {
+        const message =
+          selection.state === "none"
+            ? "composer.send.noModel"
+            : selection.state === "model_missing"
+              ? "composer.error.modelUnavailable"
+              : selection.state === "protocol_unsupported"
+                ? "composer.error.protocolUnsupported"
+                : selection.state === "reasoning_unsupported"
+                  ? "composer.error.reasoningUnsupported"
+                  : "composer.error.failed";
+        actions.setError(key, { message, details: null });
+        return;
+      }
       try {
         await request("turn/queuePromote", {
           sessionId,
           messageId,
           ...(mode === undefined ? {} : { mode }),
         });
-      } catch {
-        // Ignored on disconnect/stale item.
+      } catch (error) {
+        if (!isDisconnected(error)) {
+          actions.setError(key, sendError(error));
+        }
       }
     },
 
     async stop(explicitTarget) {
-      const target = explicitTarget ?? options.current().current;
+      const target = explicitTarget ?? options.focusedTarget?.() ?? options.current().current;
       if (target === null || target.kind !== "session" || stateOf(target).kind !== "stop") return;
       const turnId = runningTurn(target, { view: viewFor(target) });
       if (turnId === null) return;
@@ -270,7 +295,7 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
       }
     },
     stopEnabled() {
-      const target = options.current().current;
+      const target = options.focusedTarget?.() ?? options.current().current;
       return target !== null && options.inWorkbench() && stateOf(target).kind === "stop";
     },
 

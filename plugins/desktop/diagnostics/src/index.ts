@@ -133,6 +133,11 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       applySnapshot(snapshot);
       return snapshot;
     },
+    setProjectTrust: async (projectId, trusted) => {
+      const snapshot = await host.request("diagnostics/setProjectTrust", { projectId, trusted });
+      applySnapshot(snapshot);
+      return snapshot;
+    },
     openLocation: (projectId, item) => {
       files.openFile(projectId, item.relPath, {
         line: item.line,
@@ -186,15 +191,20 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       inject: (): DiagnosticsSettingsInjected => ({
         sources: {
           connection: host.connection,
+          scope: panel.scopeSource,
           enabled: settings.source("diagnostics.enabled"),
           autoAfterEdit: settings.source("diagnostics.autoAfterEdit"),
           customCommand: settings.source("diagnostics.customCommand"),
           lspEnabled: settings.source("lsp.enabled"),
+          lspServers: settings.source("lsp.servers"),
         },
         onSetEnabled: (value) => settings.set("diagnostics.enabled", value),
         onSetAutoAfterEdit: (value) => settings.set("diagnostics.autoAfterEdit", value),
         onSetCustomCommand: (value) => settings.set("diagnostics.customCommand", value),
         onSetLspEnabled: (value) => settings.set("lsp.enabled", value),
+        onSetLspServers: (value) => settings.set("lsp.servers", value),
+        onFetchLspStatus: (projectId) => host.request("lsp/status", { projectId }),
+        onRestartLsp: (projectId) => host.request("lsp/restart", { projectId }),
       }),
     },
     DiagnosticsSettingsSection,

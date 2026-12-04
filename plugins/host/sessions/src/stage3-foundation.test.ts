@@ -18,6 +18,7 @@ import { sessionProtocol } from "./migrations/0002-session-protocol.ts";
 import { queuedMessages } from "./migrations/0003-queued-messages.ts";
 import { draftAttachments } from "./migrations/0004-draft-attachments.ts";
 import { stage3SessionMeta } from "./migrations/0005-stage3-session-meta.ts";
+import { queuePaused } from "./migrations/0006-queue-paused.ts";
 import { sessionCreateSchema } from "./rpc.ts";
 import { createTurnRunner } from "./run-turn.ts";
 import { SessionService } from "./service.ts";
@@ -266,7 +267,14 @@ test("TurnRunner + SessionService enforce post-step subagent delivery, StopGate 
     },
   });
   const storageFork = await ctx.plugin(storagePlugin);
-  ctx.storage.migrate("sessions", [initial, sessionProtocol, queuedMessages, draftAttachments, stage3SessionMeta]);
+  ctx.storage.migrate("sessions", [
+    initial,
+    sessionProtocol,
+    queuedMessages,
+    draftAttachments,
+    stage3SessionMeta,
+    queuePaused,
+  ]);
   const store = createSessionStore(ctx.storage);
 
   let stepCount = 0;
@@ -402,6 +410,493 @@ test("TurnRunner + SessionService enforce post-step subagent delivery, StopGate 
     const lastReqTexts = (capturedRequests.at(-1)?.messages ?? []).map((m) => m.text ?? "");
     assert.ok(lastReqTexts.some((t) => t.includes("SKILL BODY")));
 
+    await runner.shutdown();
+    await sessions.shutdown();
+  } finally {
+    await storageFork.dispose();
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("SessionService drains steer enqueued during onTurnFinishing, allows enqueueTurn & stopTurn during UserPromptSubmit hook, blocks retryTurn/startTurn/editTurn bypasses, and respects promoteQueue head swap", async () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), "sokami-s3-races-"));
+  const ctx = new Context();
+  class FakePlatform extends Service {
+    constructor(c: Context) {
+      super(c, "platform");
+    }
+    paths() {
+      return { data: tmpDir, cache: tmpDir, logs: tmpDir, state: tmpDir, config: tmpDir };
+    }
+  }
+  await ctx.plugin({
+    name: "fake-platform",
+    apply(inner: Context) {
+      new FakePlatform(inner);
+    },
+  });
+  const storageFork = await ctx.plugin(storagePlugin);
+  ctx.storage.migrate("sessions", [
+    initial,
+    sessionProtocol,
+    queuedMessages,
+    draftAttachments,
+    stage3SessionMeta,
+    queuePaused,
+  ]);
+  const store = createSessionStore(ctx.storage);
+
+  const startedUserTexts: string[] = [];
+  const mockModels = {
+    getModel: () => ({
+      id: MODEL_ID,
+      providerId: PROVIDER_ID,
+      modelId: "test-model",
+      name: "Test Model",
+      input: ["text"] as const,
+      reasoningLevels: ["off"] as const,
+      contextWindow: 128_000,
+      maxOutputTokens: 4096,
+      protocols: ["openai-completions"] as const,
+      defaultProtocol: "openai-completions" as const,
+    }),
+    getProvider: () => ({
+      id: PROVIDER_ID,
+      name: "Test Provider",
+      protocol: "openai-completions" as const,
+      baseUrl: "https://example.test/v1",
+      models: [],
+    }),
+    resolveProtocols: () => ({
+      supported: ["openai-completions"] as const,
+      defaultProtocol: "openai-completions" as const,
+    }),
+    resolveEffectiveBaseUrl: () => ({
+      protocol: "openai-completions" as const,
+      baseUrl: "https://example.test/v1",
+    }),
+    stream: (req: { messages: Array<{ role: string; text?: string }> }) => {
+      const lastUser = [...req.messages].reverse().find((m) => m.role === "user");
+      if (lastUser?.text !== undefined) startedUserTexts.push(lastUser.text);
+      return (async function* (): AsyncIterable<ModelStreamEvent> {
+        yield { type: "start" };
+        yield { type: "text.delta", index: 0, text: "ok" };
+        yield { type: "end", output: { blocks: [{ type: "text", text: "ok" }], outcome: "completed" } };
+      })();
+    },
+  };
+
+  let finishingGate: Promise<void> | null = null;
+  let onFinishingEntered: (() => void) | null = null;
+  let sessionsRef: SessionService | undefined;
+  const runner = createTurnRunner({
+    store,
+    models: mockModels as never,
+    rpc: { notify: () => {}, notifyTopic: () => {} },
+    getContextSources: () => [],
+    getStopGates: () => [],
+    evaluateBeforeUserMessage: (info) =>
+      sessionsRef?.evaluateBeforeUserMessage(info.sessionId, info.text, info.signal) ??
+      Promise.resolve({ extraContexts: [] }),
+    startQueuedTurn: (sid, msg) => sessionsRef?.startQueuedTurn(sid, msg),
+    onTurnFinishing: async () => {
+      onFinishingEntered?.();
+      if (finishingGate !== null) await finishingGate;
+    },
+    project: () => null,
+    summaryOf: (s) => readSummary(s, () => undefined),
+    now: Date.now,
+    os: () => "Windows",
+    error: () => {},
+    onCompleted: () => {},
+  });
+  const sessions = new SessionService(ctx, {
+    store,
+    runner,
+    titles: { consider: () => {}, abort: () => {}, close: () => {}, shutdown: async () => {} } as never,
+    rpc: {
+      notify: () => {},
+      notifyTopic: () => {},
+      subscribe: () => true,
+      unsubscribe: () => true,
+      clearTopic: () => {},
+    },
+    models: mockModels as never,
+    project: () => undefined,
+    now: Date.now,
+  });
+  sessionsRef = sessions;
+
+  try {
+    const s = sessions.create({ projectId: null, modelId: MODEL_ID, reasoning: "off" });
+
+    // 1. P1-10: steer enqueued during async `onTurnFinishing` must auto-drain on `commitTurnEnd` (not stay stranded!).
+    let releaseFinishing: (() => void) | undefined;
+    finishingGate = new Promise<void>((resolve) => {
+      releaseFinishing = resolve;
+    });
+    const enteredFinishing = new Promise<void>((resolve) => {
+      onFinishingEntered = resolve;
+    });
+    const firstTurnId = await sessions.startTurnAsync(s.id, { text: "turn-1" });
+    await enteredFinishing;
+    sessions.enqueueTurn(s.id, { text: "urgent-steer-during-finish", mode: "steer" });
+    finishingGate = null;
+    onFinishingEntered = null;
+    releaseFinishing?.();
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(sessions.listQueue(s.id).length, 0, "steer enqueued during onTurnFinishing must be drained");
+    assert.ok(startedUserTexts.includes("urgent-steer-during-finish"));
+
+    // 2. P1-11 & P1-12: During UserPromptSubmit hook wait, enqueueTurn succeeds, stopTurn aborts, and sync starters reject!
+    let releaseHook1: (() => void) | undefined;
+    let hook1Entered: (() => void) | undefined;
+    const hook1EnteredP = new Promise<void>((resolve) => {
+      hook1Entered = resolve;
+    });
+    const disposeHook1 = sessions.addBeforeUserMessageHook(async () => {
+      hook1Entered?.();
+      await new Promise<void>((resolve) => {
+        releaseHook1 = resolve;
+      });
+      return undefined;
+    });
+    const startP = sessions.startTurnAsync(s.id, { text: "aborted-hooked-turn" });
+    await hook1EnteredP;
+
+    const isAlreadyRunning = (err: unknown): boolean =>
+      err instanceof Error && "code" in err && err.code === "turn.already_running";
+    await assert.rejects(() => sessions.startTurnAsync(s.id, { text: "dup" }), isAlreadyRunning);
+    assert.throws(() => sessions.retryTurn(s.id, firstTurnId), isAlreadyRunning);
+    assert.throws(() => sessions.startTurn(s.id, { text: "sync-bypass" }), isAlreadyRunning);
+    assert.throws(() => sessions.editTurn(s.id, firstTurnId, { text: "edit-bypass" }), isAlreadyRunning);
+
+    const enqDuringHook = sessions.enqueueTurn(s.id, { text: "queued-during-hook", mode: "queue" });
+    assert.equal(enqDuringHook.text, "queued-during-hook");
+
+    await sessions.stopTurn(s.id);
+    assert.equal(sessions.isRunning(s.id), false, "stopTurn must immediately clear pending startingTurns");
+    releaseHook1?.();
+    await assert.rejects(() => startP);
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(startedUserTexts.includes("aborted-hooked-turn"), false, "aborted hooked turn must never start");
+    // Remove paused queued message before testing promoteQueue ordering.
+    sessions.removeQueue(s.id, enqDuringHook.id);
+    disposeHook1();
+
+    // 3. P2-9: Promoting non-head M2 while M1 waits in UserPromptSubmit hook must run M2 before M1!
+    const executedOrder: string[] = [];
+    let m1HookStarted: (() => void) | undefined;
+    const m1HookStartedP = new Promise<void>((resolve) => {
+      m1HookStarted = resolve;
+    });
+    let releaseM1: (() => void) | undefined;
+    let heldM1Once = false;
+    const disposeHook2 = sessions.addBeforeUserMessageHook(async ({ text, signal }) => {
+      if (text === "M1" && !heldM1Once) {
+        heldM1Once = true;
+        m1HookStarted?.();
+        await new Promise<void>((resolve) => {
+          releaseM1 = resolve;
+          signal?.addEventListener("abort", () => resolve(), { once: true });
+        });
+      }
+      return undefined;
+    });
+    const m1 = store.enqueueMessage(s.id, { mode: "queue", text: "M1", now: Date.now() });
+    const m2 = store.enqueueMessage(s.id, { mode: "queue", text: "M2", now: Date.now() + 1 });
+    const countBefore = startedUserTexts.length;
+    sessions.startQueuedTurn(s.id, m1);
+    await m1HookStartedP;
+    sessions.promoteQueue(s.id, m2.id);
+    releaseM1?.();
+    await new Promise((r) => setTimeout(r, 200));
+    executedOrder.push(...startedUserTexts.slice(countBefore));
+    assert.equal(executedOrder[0], "M2", `expected promoted M2 before M1, got ${JSON.stringify(executedOrder)}`);
+    assert.equal(executedOrder[1], "M1", `expected M1 after M2, got ${JSON.stringify(executedOrder)}`);
+    disposeHook2();
+
+    await runner.shutdown();
+    await sessions.shutdown();
+  } finally {
+    await storageFork.dispose();
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("auto-started steer keeps Step 1 tools enabled, blocked steer does not drop turn, and blocked start preserves paused queue", async () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), "sokami-sess-steer-reg-"));
+  const ctx = new Context();
+  class FakePlatform extends Service {
+    constructor(c: Context) {
+      super(c, "platform");
+    }
+    paths() {
+      return { data: tmpDir, cache: tmpDir, logs: tmpDir, state: tmpDir, config: tmpDir };
+    }
+  }
+  await ctx.plugin({
+    name: "fake-platform",
+    apply(inner: Context) {
+      new FakePlatform(inner);
+    },
+  });
+  const storageFork = await ctx.plugin(storagePlugin);
+  ctx.storage.migrate("sessions", [
+    initial,
+    sessionProtocol,
+    queuedMessages,
+    draftAttachments,
+    stage3SessionMeta,
+    queuePaused,
+  ]);
+  const store = createSessionStore(ctx.storage);
+
+  let toolExecuted = 0;
+  let mode: "tool-on-steer" | "hook-wait-steer" | "mid-turn-blocked-steer" | "paused-queue" = "tool-on-steer";
+  let midTurnFirstStreamEntered: (() => void) | undefined;
+  let midTurnCallCount = 0;
+  const startedTexts: string[] = [];
+  const mockModels = {
+    getModel: () => ({
+      id: MODEL_ID,
+      providerId: PROVIDER_ID,
+      modelId: "test-model",
+      name: "Test Model",
+      input: ["text"] as const,
+      reasoningLevels: ["off"] as const,
+      contextWindow: 128_000,
+      maxOutputTokens: 4096,
+      protocols: ["openai-completions"] as const,
+      defaultProtocol: "openai-completions" as const,
+    }),
+    getProvider: () => ({
+      id: PROVIDER_ID,
+      name: "Test Provider",
+      protocol: "openai-completions" as const,
+      baseUrl: "https://example.test/v1",
+      models: [],
+    }),
+    resolveProtocols: () => ({
+      supported: ["openai-completions"] as const,
+      defaultProtocol: "openai-completions" as const,
+    }),
+    resolveEffectiveBaseUrl: () => ({ protocol: "openai-completions" as const, baseUrl: "https://example.test/v1" }),
+    stream: (req: { messages: Array<{ role: string; text?: string }> }, signal: AbortSignal) => {
+      const lastUser = [...req.messages].reverse().find((m) => m.role === "user")?.text ?? "";
+      startedTexts.push(lastUser);
+      return (async function* (): AsyncIterable<ModelStreamEvent> {
+        yield { type: "start" };
+        if (mode === "tool-on-steer" && lastUser === "steer-with-tool" && toolExecuted === 0) {
+          yield {
+            type: "end",
+            output: {
+              blocks: [{ type: "toolCall", id: "call_1", name: "echo_tool", arguments: {} }],
+              outcome: "completed",
+            },
+          };
+          return;
+        }
+        if (mode === "mid-turn-blocked-steer") {
+          midTurnCallCount++;
+          if (midTurnCallCount === 1) {
+            midTurnFirstStreamEntered?.();
+            await new Promise<void>((resolve) => {
+              const t = setTimeout(resolve, 400);
+              signal.addEventListener(
+                "abort",
+                () => {
+                  clearTimeout(t);
+                  resolve();
+                },
+                { once: true },
+              );
+            });
+            if (signal.aborted) {
+              yield { type: "end", output: { blocks: [], outcome: "interrupted" } };
+              return;
+            }
+          }
+          yield { type: "end", output: { blocks: [{ type: "text", text: "resumed-answer" }], outcome: "completed" } };
+          return;
+        }
+        if (mode === "paused-queue" && lastUser === "interrupt-me") {
+          await new Promise<void>((resolve) => {
+            const t = setTimeout(resolve, 400);
+            signal.addEventListener(
+              "abort",
+              () => {
+                clearTimeout(t);
+                resolve();
+              },
+              { once: true },
+            );
+          });
+          yield { type: "end", output: { blocks: [], outcome: "interrupted" } };
+          return;
+        }
+        if (signal.aborted) {
+          yield { type: "end", output: { blocks: [], outcome: "interrupted" } };
+          return;
+        }
+        yield { type: "end", output: { blocks: [{ type: "text", text: `reply:${lastUser}` }], outcome: "completed" } };
+      })();
+    },
+  };
+
+  let finishingGate: Promise<void> | null = null;
+  let onFinishingEntered: (() => void) | null = null;
+  let sessionsRef: SessionService | undefined;
+  const runner = createTurnRunner({
+    store,
+    models: mockModels as never,
+    getTools: () =>
+      ({
+        listModelDefinitions: () => [
+          { name: "echo_tool", description: "echo", parameters: { type: "object", properties: {} } },
+        ],
+        list: () => [{ name: "echo_tool", description: "echo", parameters: { type: "object", properties: {} } }],
+        get: (name: string) =>
+          name === "echo_tool"
+            ? {
+                name: "echo_tool",
+                description: "echo",
+                concurrency: "shared",
+                parameters: { type: "object", properties: {} },
+              }
+            : undefined,
+        execute: async () => {
+          toolExecuted++;
+          return { content: [{ type: "text", text: "tool-ran" }], isError: false, outcome: "completed" };
+        },
+      }) as never,
+    rpc: { notify: () => {}, notifyTopic: () => {} },
+    getContextSources: () => [],
+    getStopGates: () => [],
+    evaluateBeforeUserMessage: (info) =>
+      sessionsRef?.evaluateBeforeUserMessage(info.sessionId, info.text, info.signal) ??
+      Promise.resolve({ extraContexts: [] }),
+    startQueuedTurn: (sid, msg) => sessionsRef?.startQueuedTurn(sid, msg),
+    onTurnFinishing: async () => {
+      onFinishingEntered?.();
+      if (finishingGate !== null) await finishingGate;
+    },
+    project: () => null,
+    summaryOf: (s) => readSummary(s, () => undefined),
+    now: Date.now,
+    os: () => "Windows",
+    error: () => {},
+    onCompleted: () => {},
+  });
+  const sessions = new SessionService(ctx, {
+    store,
+    runner,
+    titles: { consider: () => {}, abort: () => {}, close: () => {}, shutdown: async () => {} } as never,
+    rpc: {
+      notify: () => {},
+      notifyTopic: () => {},
+      subscribe: () => true,
+      unsubscribe: () => true,
+      clearTopic: () => {},
+    },
+    models: mockModels as never,
+    project: () => undefined,
+    now: Date.now,
+  });
+  sessionsRef = sessions;
+
+  try {
+    // 1. Auto-started `steer` via `startQueuedTurn` must consume atomically before checking `steerController`.
+    const s1 = sessions.create({ projectId: null, modelId: MODEL_ID, reasoning: "off" });
+    let releaseFinish!: () => void;
+    finishingGate = new Promise<void>((r) => {
+      releaseFinish = r;
+    });
+    const enteredP = new Promise<void>((r) => {
+      onFinishingEntered = r;
+    });
+    await sessions.startTurnAsync(s1.id, { text: "t1" });
+    await enteredP;
+    sessions.enqueueTurn(s1.id, { text: "steer-with-tool", mode: "steer" });
+    finishingGate = null;
+    onFinishingEntered = null;
+    releaseFinish();
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(toolExecuted, 1, "auto-started steer turn must NOT self-abort its own Step 1 tool calls");
+    assert.equal(sessions.listQueue(s1.id).length, 0);
+
+    // 2. Steer enqueued during hook wait & blocked by hook must not abort Step 1 or drop T1's answer.
+    mode = "hook-wait-steer";
+    const s2 = sessions.create({ projectId: null, modelId: MODEL_ID, reasoning: "off" });
+    let releaseT1Hook!: () => void;
+    let t1Entered!: () => void;
+    const t1EnteredP = new Promise<void>((r) => {
+      t1Entered = r;
+    });
+    const disposeHook = sessions.addBeforeUserMessageHook(async ({ text }) => {
+      if (text === "T1") {
+        t1Entered();
+        await new Promise<void>((r) => {
+          releaseT1Hook = r;
+        });
+        return undefined;
+      }
+      if (text === "blocked-steer" || text === "blocked-new-turn") {
+        return { block: true, reason: "policy" };
+      }
+      return undefined;
+    });
+    const t1P = sessions.startTurnAsync(s2.id, { text: "T1" });
+    await t1EnteredP;
+    sessions.enqueueTurn(s2.id, { text: "blocked-steer", mode: "steer" });
+    releaseT1Hook();
+    await t1P;
+    await new Promise((r) => setTimeout(r, 150));
+    const s2Assistant = store.events(s2.id).filter((e) => e.type === "assistant.message");
+    assert.equal(s2Assistant.length, 1);
+    assert.equal(s2Assistant[0]?.body.output.outcome, "completed");
+    assert.deepEqual(s2Assistant[0]?.body.output.blocks, [{ type: "text", text: "reply:T1" }]);
+
+    // 3. Mid-turn steer preemption whose steer gets blocked resumes via `beginNextStep` instead of empty completed turn.
+    mode = "mid-turn-blocked-steer";
+    const s3 = sessions.create({ projectId: null, modelId: MODEL_ID, reasoning: "off" });
+    const stream1EnteredP = new Promise<void>((r) => {
+      midTurnFirstStreamEntered = r;
+    });
+    await sessions.startTurnAsync(s3.id, { text: "answer-me" });
+    await stream1EnteredP;
+    sessions.enqueueTurn(s3.id, { text: "blocked-steer", mode: "steer" });
+    await new Promise((r) => setTimeout(r, 200));
+    const s3Assistant = store.events(s3.id).filter((e) => e.type === "assistant.message");
+    assert.equal(
+      s3Assistant.some((e) => e.body.output.outcome === "completed" && e.body.output.blocks[0]?.type === "text"),
+      true,
+      "turn must resume after a blocked mid-turn steer preempts an incomplete step",
+    );
+
+    // 4. Hook-blocked `startTurnAsync` must keep pre-existing paused queued messages paused.
+    mode = "paused-queue";
+    const s4 = sessions.create({ projectId: null, modelId: MODEL_ID, reasoning: "off" });
+    await sessions.startTurnAsync(s4.id, { text: "interrupt-me" });
+    sessions.enqueueTurn(s4.id, { text: "paused-Q1", mode: "queue" });
+    await sessions.stopTurn(s4.id);
+    await new Promise((r) => setTimeout(r, 100));
+    await assert.rejects(() => sessions.startTurnAsync(s4.id, { text: "blocked-new-turn" }), /policy/);
+    await new Promise((r) => setTimeout(r, 120));
+    assert.deepEqual(
+      sessions.listQueue(s4.id).map((m) => ({ text: m.text, paused: m.paused })),
+      [{ text: "paused-Q1", paused: true }],
+      "rejected startTurnAsync must NOT unpause pre-existing paused queued messages",
+    );
+
+    // 5. `popNextQueued` skips paused items and prioritizes active `steer` over active `queue`, matching `peekNextQueued`.
+    store.enqueueMessage(s4.id, { mode: "queue", text: "active-Q2", now: Date.now() + 1 });
+    store.enqueueMessage(s4.id, { mode: "steer", text: "urgent-S", now: Date.now() + 2 });
+    assert.equal(store.popNextQueued(s4.id)?.text, "urgent-S");
+    assert.equal(store.popNextQueued(s4.id)?.text, "active-Q2");
+    assert.equal(store.popNextQueued(s4.id), undefined, "paused-Q1 must remain excluded from automatic popNextQueued");
+
+    disposeHook();
     await runner.shutdown();
     await sessions.shutdown();
   } finally {

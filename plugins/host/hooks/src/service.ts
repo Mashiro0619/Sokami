@@ -252,15 +252,45 @@ export class HooksService extends Service {
     }
 
     const projectDir = this.resolveProjectDir(input.projectId);
+    const defaultPayloadForEvent = (event: HookEventName): HookExecutionPayload => {
+      const base = {
+        event,
+        ...(projectDir === undefined ? {} : { cwd: projectDir, projectDir }),
+      };
+      const toolName = input.sampleToolName ?? "shell";
+      const toolInput = (input.sampleInput ?? { command: "echo hello" }) as JsonObject;
+      switch (event) {
+        case "PreToolUse":
+          return { ...base, toolName, toolInput };
+        case "PostToolUse":
+          return { ...base, toolName, toolInput, toolResult: { isError: false, textPreview: "hello" } };
+        case "PostToolUseFailure":
+          return { ...base, toolName, toolInput, toolResult: { isError: true, textPreview: "command failed" } };
+        case "UserPromptSubmit":
+          return { ...base, prompt: "Sample user prompt for hook test" };
+        case "Stop":
+          return { ...base, stopHookActive: false };
+        case "SessionStart":
+          return { ...base, trigger: "startup" };
+        case "PreCompact":
+          return { ...base, trigger: "manual" };
+        case "PermissionRequest":
+          return {
+            ...base,
+            toolName,
+            approval: {
+              toolName,
+              summary: `Run ${toolName}`,
+              riskLevel: "low",
+              reason: "Sample approval request for hook test",
+            },
+          };
+      }
+    };
     const res = await runHookCommand({
       rule: { ...input.rule, async: false },
       source: resolvedSource,
-      payload: {
-        event: input.rule.event,
-        ...(projectDir === undefined ? {} : { cwd: projectDir, projectDir }),
-        ...(input.sampleToolName === undefined ? {} : { toolName: input.sampleToolName }),
-        ...(input.sampleInput === undefined ? {} : { toolInput: input.sampleInput as JsonObject }),
-      },
+      payload: defaultPayloadForEvent(input.rule.event),
       activeGuards: this.activeGuards,
       warn: this.deps.warn,
     });
@@ -475,11 +505,12 @@ export class HooksService extends Service {
     cwd: string;
     stopHookActive: boolean;
     signal?: AbortSignal;
-  }): Promise<{ action: "allow" } | { action: "continue"; reason: string }> {
+  }): Promise<{ action: "allow"; additionalContext?: string } | { action: "continue"; reason: string }> {
     const matched = this.collectMatchingRules("Stop", input.projectId);
     if (matched.length === 0) return { action: "allow" };
 
     const projectDir = this.resolveProjectDir(input.projectId);
+    const contexts: string[] = [];
     for (const { source, rule } of matched) {
       const res = await runHookCommand({
         rule,
@@ -497,17 +528,25 @@ export class HooksService extends Service {
         warn: this.deps.warn,
       });
       this.recordRun(res.record);
+      if (res.output.additionalContext !== undefined && res.output.additionalContext.trim() !== "") {
+        contexts.push(res.output.additionalContext.trim());
+      }
       if (input.signal?.aborted) {
         return { action: "allow" };
       }
       if (res.blocked && !input.stopHookActive) {
+        const baseReason = res.output.reason ?? `Stop hook requested continuation (${rule.command})`;
+        const combined =
+          contexts.length > 0 && !contexts.every((c) => baseReason.includes(c))
+            ? `${baseReason}\n\n${contexts.join("\n\n")}`
+            : baseReason;
         return {
           action: "continue",
-          reason: res.output.reason ?? `Stop hook requested continuation (${rule.command})`,
+          reason: combined,
         };
       }
     }
-    return { action: "allow" };
+    return contexts.length > 0 ? { action: "allow", additionalContext: contexts.join("\n\n") } : { action: "allow" };
   }
 
   async runNotificationEvent(
@@ -516,12 +555,13 @@ export class HooksService extends Service {
     projectId: ProjectId | null,
     subject?: string,
     signal?: AbortSignal,
-  ): Promise<void> {
+  ): Promise<{ additionalContext?: string }> {
     const matched = this.collectMatchingRules(event, projectId, subject);
-    if (matched.length === 0) return;
+    if (matched.length === 0) return {};
     const projectDir = this.resolveProjectDir(projectId);
+    const contexts: string[] = [];
     for (const { source, rule } of matched) {
-      if (signal?.aborted) return;
+      if (signal?.aborted) break;
       const res = await runHookCommand({
         rule,
         source,
@@ -536,6 +576,10 @@ export class HooksService extends Service {
         warn: this.deps.warn,
       });
       this.recordRun(res.record);
+      if (res.output.additionalContext !== undefined && res.output.additionalContext.trim() !== "") {
+        contexts.push(res.output.additionalContext.trim());
+      }
     }
+    return contexts.length > 0 ? { additionalContext: contexts.join("\n\n") } : {};
   }
 }

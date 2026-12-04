@@ -1,6 +1,8 @@
 // PermissionService (`ctx.permissions`): 5-mode ToolGuard, per-session approval/clarification/plan queue,
 // syntax command analysis, persistent rules, Guardian integration, and audit event recording.
 
+import { statSync } from "node:fs";
+import { dirname } from "node:path";
 import { type Context, Service } from "@deepseek-ai/cordis";
 import {
   type ApprovalId,
@@ -18,7 +20,7 @@ import {
   type TurnId,
 } from "@sokami/contracts";
 import type { ModelService } from "@sokami/host-models";
-import type { ModelUsage } from "@sokami/host-models/protocol";
+import type { ModelUsage, ReasoningLevel } from "@sokami/host-models/protocol";
 import type { ResourceService } from "@sokami/host-resources";
 import type { RpcService } from "@sokami/host-rpc";
 import type { SessionService } from "@sokami/host-sessions";
@@ -45,13 +47,34 @@ import {
   type PlanDecision,
   type RiskLevel,
 } from "./protocol.ts";
-import type { PermissionStore } from "./rules.ts";
+import { isRootPathPrefix, type PermissionStore } from "./rules.ts";
+
+function combineAbortSignals(signal: AbortSignal, steerSignal?: AbortSignal): AbortSignal {
+  if (steerSignal === undefined) return signal;
+  return AbortSignal.any([signal, steerSignal]);
+}
+
+function isSteeredAbort(signal: AbortSignal, steerSignal?: AbortSignal): boolean {
+  return steerSignal?.aborted === true && !signal.aborted;
+}
+
+const VALID_REASONING_LEVELS = new Set<ReasoningLevel>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+
+function resolveDirectoryCandidate(targetPath: string): string {
+  try {
+    if (statSync(targetPath).isDirectory()) return targetPath;
+  } catch {
+    // Target does not exist yet (e.g. `write`); authorize its parent directory.
+  }
+  return dirname(targetPath);
+}
 
 interface ApprovalWaiter {
   pending: PendingApproval;
   sessionKey: string;
   projectId: ProjectId | null;
   isForceAsk: boolean;
+  sessionAllowDirs?: { dirs: string[]; access: "read" | "write" | "any" };
   resolve(result: { decision: ApprovalDecision | "cancelled"; reason?: string }): void;
 }
 
@@ -464,7 +487,7 @@ export class PermissionService extends Service {
             {
               scope,
               projectId: scope === "project" ? projectId : null,
-              toolName: pending.toolName,
+              toolName: "*",
               pattern: { kind: "path_prefix", path: p, access: "any" },
               decision: "allow",
               note: `Approved from prompt: ${pending.toolName}`,
@@ -484,11 +507,18 @@ export class PermissionService extends Service {
       // Do not populate session allowlist from hook-forced approvals so later non-forceAsk calls stay unaffected.
       if (!waiter.isForceAsk) {
         this.deps.store.addSessionAllowKey(pending.sessionId, sessionKey);
+        if (waiter.sessionAllowDirs !== undefined) {
+          for (const dir of waiter.sessionAllowDirs.dirs) {
+            this.deps.store.addSessionAllowDir(pending.sessionId, dir, waiter.sessionAllowDirs.access);
+          }
+        }
       }
     }
 
     if (input.decision !== "deny") {
       this.guardian.recordManualApproval(pending.sessionId);
+    } else if (pending.guardian !== undefined) {
+      this.guardian.recordManualDenial(pending.sessionId);
     }
 
     this.deps.getSessions()?.recordApprovalResolved?.(pending.sessionId, pending.turnId, {
@@ -572,10 +602,13 @@ export class PermissionService extends Service {
         { details: { sessionId: pending.sessionId, ceiling } },
       );
     }
+    const currentMode = this.getMode(pending.sessionId);
     const defaultFallback = this.getDefaultMode();
     const fallbackExecMode: Exclude<PermissionMode, "plan"> =
-      this.previousNonPlanModes.get(pending.sessionId) ??
-      (defaultFallback === "plan" ? "workspace_auto" : defaultFallback);
+      currentMode !== "plan"
+        ? currentMode
+        : (this.previousNonPlanModes.get(pending.sessionId) ??
+          (defaultFallback === "plan" ? "workspace_auto" : defaultFallback));
     const requestedNextMode: Exclude<PermissionMode, "plan"> = input.nextMode ?? fallbackExecMode;
     const nextMode: Exclude<PermissionMode, "plan"> =
       ceiling !== undefined && ceiling !== "plan"
@@ -715,26 +748,36 @@ export class PermissionService extends Service {
     }
   }
 
-  /** Used by `ask_user` meta-tool to pause until the user submits or skips answers. */
+  /** Used by `ask_user` meta-tool to pause until the user submits or skips answers (wakes on steerSignal too). */
   requestClarification(input: {
     sessionId: SessionId;
     turnId: TurnId;
     questions: ClarificationQuestion[];
     signal: AbortSignal;
+    steerSignal?: AbortSignal;
   }): Promise<{
     clarificationId: ClarificationId;
     cancelled: boolean;
+    steered?: boolean;
     skippedAll: boolean;
     answers: ClarificationAnswer[];
   }> {
+    const effectiveSignal = combineAbortSignals(input.signal, input.steerSignal);
+    const makeCancelled = (clarificationId: ClarificationId) => ({
+      clarificationId,
+      cancelled: true,
+      ...(isSteeredAbort(input.signal, input.steerSignal) ? { steered: true } : {}),
+      skippedAll: false,
+      answers: [] as ClarificationAnswer[],
+    });
     return this.enqueueInteractive(
       input.sessionId,
-      input.signal,
-      () => ({ clarificationId: newId("clr", this.now()), cancelled: true, skippedAll: false, answers: [] }),
+      effectiveSignal,
+      () => makeCancelled(newId("clr", this.now())),
       async () => {
         const clarificationId = newId("clr", this.now());
-        if (input.signal.aborted) {
-          return { clarificationId, cancelled: true, skippedAll: false, answers: [] };
+        if (effectiveSignal.aborted) {
+          return makeCancelled(clarificationId);
         }
         const pending: PendingClarification = {
           id: clarificationId,
@@ -751,6 +794,7 @@ export class PermissionService extends Service {
         });
         const outcome = await new Promise<{
           cancelled: boolean;
+          steered?: boolean;
           skippedAll: boolean;
           answers: ClarificationAnswer[];
         }>((resolve) => {
@@ -768,13 +812,18 @@ export class PermissionService extends Service {
               cancelled: true,
             });
             this.notifyObserver("onPendingChanged", () => this.deps.onPendingChanged?.(input.sessionId));
-            resolve({ cancelled: true, skippedAll: false, answers: [] });
+            resolve({
+              cancelled: true,
+              ...(isSteeredAbort(input.signal, input.steerSignal) ? { steered: true } : {}),
+              skippedAll: false,
+              answers: [],
+            });
           };
-          input.signal.addEventListener("abort", onAbort, { once: true });
+          effectiveSignal.addEventListener("abort", onAbort, { once: true });
           this.pendingClarifications.set(clarificationId, {
             pending,
             resolve: (res) => {
-              input.signal.removeEventListener("abort", onAbort);
+              effectiveSignal.removeEventListener("abort", onAbort);
               resolve(res);
             },
           });
@@ -786,7 +835,7 @@ export class PermissionService extends Service {
     );
   }
 
-  /** Used by `propose_plan` meta-tool to save, present, and await user review of a Markdown plan. */
+  /** Used by `propose_plan` meta-tool to save, present, and await user review of a Markdown plan (wakes on steerSignal too). */
   requestPlanReview(input: {
     sessionId: SessionId;
     turnId: TurnId;
@@ -794,20 +843,28 @@ export class PermissionService extends Service {
     markdown: string;
     resourceId: ResourceId | null;
     signal: AbortSignal;
+    steerSignal?: AbortSignal;
   }): Promise<{
     planId: ApprovalId;
     decision: PlanDecision | "cancelled";
+    steered?: boolean;
     feedback?: string;
     nextMode?: Exclude<PermissionMode, "plan">;
   }> {
+    const effectiveSignal = combineAbortSignals(input.signal, input.steerSignal);
+    const makeCancelled = (planId: ApprovalId) => ({
+      planId,
+      decision: "cancelled" as const,
+      ...(isSteeredAbort(input.signal, input.steerSignal) ? { steered: true } : {}),
+    });
     return this.enqueueInteractive(
       input.sessionId,
-      input.signal,
-      () => ({ planId: newId("apr", this.now()), decision: "cancelled" as const }),
+      effectiveSignal,
+      () => makeCancelled(newId("apr", this.now())),
       async () => {
         const planId = newId("apr", this.now());
-        if (input.signal.aborted) {
-          return { planId, decision: "cancelled" };
+        if (effectiveSignal.aborted) {
+          return makeCancelled(planId);
         }
         const createdAt = this.now();
         const pending: PendingPlan = {
@@ -830,6 +887,7 @@ export class PermissionService extends Service {
 
         const outcome = await new Promise<{
           decision: PlanDecision | "cancelled";
+          steered?: boolean;
           feedback?: string;
           nextMode?: Exclude<PermissionMode, "plan">;
         }>((resolve) => {
@@ -848,14 +906,17 @@ export class PermissionService extends Service {
             }
             this.deps.rpc.notify("plan/resolved", { planId, sessionId: input.sessionId, decision: "cancelled" });
             this.notifyObserver("onPendingChanged", () => this.deps.onPendingChanged?.(input.sessionId));
-            resolve({ decision: "cancelled" });
+            resolve({
+              decision: "cancelled",
+              ...(isSteeredAbort(input.signal, input.steerSignal) ? { steered: true } : {}),
+            });
           };
-          input.signal.addEventListener("abort", onAbort, { once: true });
+          effectiveSignal.addEventListener("abort", onAbort, { once: true });
           this.pendingPlans.set(planId, {
             pending,
             itemId,
             resolve: (res) => {
-              input.signal.removeEventListener("abort", onAbort);
+              effectiveSignal.removeEventListener("abort", onAbort);
               resolve(res);
             },
           });
@@ -1419,7 +1480,7 @@ export class PermissionService extends Service {
       sessionModelId,
       execCtx,
     } = input;
-    const access = isWrite ? "write" : "read";
+    const access: "read" | "write" = isWrite ? "write" : "read";
 
     // Direct session-owned resource read (`read({ resourceId })`): allowed in all modes (including Plan) unless denied or forceAsk!
     if (resourceId !== undefined && toolName === "read" && !isWrite) {
@@ -1615,6 +1676,29 @@ export class PermissionService extends Service {
     if (ruleVerdict === "allow") {
       return { decision: "allow" };
     }
+    if (protectedReason === undefined && this.deps.store.hasSessionAllowDir(execCtx.sessionId, resolvedPaths, access)) {
+      return { decision: "allow" };
+    }
+
+    const sessionAllowDirs =
+      protectedReason === undefined && outsideWorkspace
+        ? (() => {
+            const dirs: string[] = [];
+            for (const p of resolvedPaths) {
+              if (this.deps.tools.isWithinRoot(p, execCtx.workspaceRoot)) continue;
+              const candidate = resolveDirectoryCandidate(p);
+              if (isRootPathPrefix(candidate)) continue;
+              const prot = this.deps.tools.classifyProtectedPath(candidate, candidate, {
+                workspaceRoot: execCtx.workspaceRoot,
+                sokamiDataRoot: execCtx.sokamiDataRoot,
+                allowedSessionWorkspace: execCtx.cwd,
+              });
+              if (prot.protected) continue;
+              if (!dirs.includes(candidate)) dirs.push(candidate);
+            }
+            return dirs.length > 0 ? { dirs, access } : undefined;
+          })()
+        : undefined;
 
     const reason =
       protectedReason !== undefined
@@ -1644,6 +1728,7 @@ export class PermissionService extends Service {
           guardian: guardianSummary,
           sessionKey,
           canAlwaysAllow: true,
+          ...(sessionAllowDirs === undefined ? {} : { sessionAllowDirs }),
         }),
       });
     }
@@ -1658,6 +1743,7 @@ export class PermissionService extends Service {
       reason,
       sessionKey,
       canAlwaysAllow: true,
+      ...(sessionAllowDirs === undefined ? {} : { sessionAllowDirs }),
     });
   }
 
@@ -2004,9 +2090,10 @@ export class PermissionService extends Service {
     };
     if (reviewed.cancelled) {
       const serializedUsage = this.serializeGuardianUsage(reviewed.usage);
+      const steered = isSteeredAbort(input.execCtx.signal, input.execCtx.steerSignal);
       return {
         decision: "deny",
-        reason: "Guardian review cancelled.",
+        reason: steered ? "Guardian review interrupted by user steering message." : "Guardian review cancelled.",
         outcome: "interrupted",
         ...(serializedUsage === undefined
           ? {}
@@ -2064,10 +2151,16 @@ export class PermissionService extends Service {
     const rawGuardianModel = this.deps.settings.get(PermissionSettingsKey.guardianModel);
     const guardianModelId =
       typeof rawGuardianModel === "string" && isId("mdl", rawGuardianModel) ? rawGuardianModel : null;
+    const rawReasoning = this.deps.settings.get(PermissionSettingsKey.guardianReasoning);
+    const reasoning: ReasoningLevel =
+      typeof rawReasoning === "string" && VALID_REASONING_LEVELS.has(rawReasoning as ReasoningLevel)
+        ? (rawReasoning as ReasoningLevel)
+        : "off";
     const rawTimeout = this.deps.settings.get(PermissionSettingsKey.guardianTimeoutMs);
     const timeoutMs = typeof rawTimeout === "number" && rawTimeout >= 5_000 ? rawTimeout : 90_000;
     const afterSeq = this.guardian.getLastEventSeq(input.execCtx.sessionId);
     const contextItems = this.deps.getSessions()?.recentContextForGuardian(input.execCtx.sessionId, afterSeq) ?? [];
+    const effectiveSignal = combineAbortSignals(input.execCtx.signal, input.execCtx.steerSignal);
 
     input.execCtx.onPhase?.("guardian_reviewing");
     try {
@@ -2076,6 +2169,7 @@ export class PermissionService extends Service {
         turnId: input.execCtx.turnId,
         ...(input.sessionModelId === undefined ? {} : { sessionModelId: input.sessionModelId }),
         guardianModelId,
+        reasoning,
         timeoutMs,
         contextItems,
         toolName: input.toolName,
@@ -2083,7 +2177,7 @@ export class PermissionService extends Service {
         ...(input.command === undefined ? {} : { command: input.command }),
         ...(input.paths === undefined ? {} : { paths: input.paths }),
         ...(input.dangerReasons === undefined ? {} : { dangerReasons: input.dangerReasons }),
-        signal: input.execCtx.signal,
+        signal: effectiveSignal,
       });
     } finally {
       input.execCtx.onPhase?.(null);
@@ -2107,22 +2201,31 @@ export class PermissionService extends Service {
     sessionKey: string;
     canAlwaysAllow: boolean;
     isForceAsk?: boolean;
+    sessionAllowDirs?: { dirs: string[]; access: "read" | "write" | "any" };
   }): Promise<ToolGuardDecision> {
+    const effectiveSignal = combineAbortSignals(input.execCtx.signal, input.execCtx.steerSignal);
     const outcome = await this.enqueueInteractive(
       input.execCtx.sessionId,
-      input.execCtx.signal,
+      effectiveSignal,
       () => ({ decision: "cancelled" as const }),
       async () => {
-        if (input.execCtx.signal.aborted) {
+        if (effectiveSignal.aborted) {
           return { decision: "cancelled" as const };
         }
-        // Re-check session allowlist (never bypass critical destructive commands or forced-ask hooks!).
-        if (
-          input.canAlwaysAllow &&
-          input.riskLevel !== "critical" &&
-          this.deps.store.hasSessionAllowKey(input.execCtx.sessionId, input.sessionKey)
-        ) {
-          return { decision: "allow_session" as const };
+        // Re-check session allowlist & session directory grants (never bypass critical destructive commands or forced-ask hooks!).
+        if (input.canAlwaysAllow && input.riskLevel !== "critical" && input.isForceAsk !== true) {
+          if (this.deps.store.hasSessionAllowKey(input.execCtx.sessionId, input.sessionKey)) {
+            return { decision: "allow_session" as const };
+          }
+          if (
+            input.sessionAllowDirs !== undefined &&
+            input.paths !== undefined &&
+            input.paths.length > 0 &&
+            input.sessionAllowDirs.access !== "any" &&
+            this.deps.store.hasSessionAllowDir(input.execCtx.sessionId, input.paths, input.sessionAllowDirs.access)
+          ) {
+            return { decision: "allow_session" as const };
+          }
         }
         const approvalId = newId("apr", this.now());
         const pending: PendingApproval = {
@@ -2172,14 +2275,15 @@ export class PermissionService extends Service {
               this.notifyObserver("onPendingChanged", () => this.deps.onPendingChanged?.(input.execCtx.sessionId));
               resolve({ decision: "cancelled" });
             };
-            input.execCtx.signal.addEventListener("abort", onAbort, { once: true });
+            effectiveSignal.addEventListener("abort", onAbort, { once: true });
             this.pendingApprovals.set(approvalId, {
               pending,
               sessionKey: input.sessionKey,
               projectId: input.projectId,
               isForceAsk: input.isForceAsk === true,
+              ...(input.sessionAllowDirs === undefined ? {} : { sessionAllowDirs: input.sessionAllowDirs }),
               resolve: (res) => {
-                input.execCtx.signal.removeEventListener("abort", onAbort);
+                effectiveSignal.removeEventListener("abort", onAbort);
                 resolve(res);
               },
             });
@@ -2194,7 +2298,12 @@ export class PermissionService extends Service {
     );
 
     if (outcome.decision === "cancelled") {
-      return { decision: "deny", reason: "Approval cancelled.", outcome: "interrupted" };
+      const steered = isSteeredAbort(input.execCtx.signal, input.execCtx.steerSignal);
+      return {
+        decision: "deny",
+        reason: steered ? "Approval interrupted by user steering message." : "Approval cancelled.",
+        outcome: "interrupted",
+      };
     }
     if (outcome.decision === "deny") {
       const extra = outcome.reason?.trim();

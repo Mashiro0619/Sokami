@@ -3,7 +3,6 @@
 import type { Dirent } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { basename, join } from "node:path";
-import type { ProjectId } from "@sokami/contracts";
 import type { FileReferenceEntry } from "./protocol.ts";
 
 export const MAX_INDEXED_ENTRIES = 50_000;
@@ -162,41 +161,41 @@ export function queryFileEntries(
   return scored.slice(0, limit).map((item) => item.entry);
 }
 
-/** Generation-guarded stale-while-revalidate project index cache. */
+/** Generation-guarded stale-while-revalidate workspace index cache (keyed by `ProjectId` or `SessionId`). */
 export class ProjectFileIndex {
-  private readonly cache = new Map<ProjectId, CachedIndex>();
-  private readonly generations = new Map<ProjectId, number>();
+  private readonly cache = new Map<string, CachedIndex>();
+  private readonly generations = new Map<string, number>();
   private globalGeneration = 0;
 
-  private generationOf(projectId: ProjectId): number {
-    return this.globalGeneration + (this.generations.get(projectId) ?? 0);
+  private generationOf(key: string): number {
+    return this.globalGeneration + (this.generations.get(key) ?? 0);
   }
 
-  invalidate(projectId?: ProjectId): void {
-    if (projectId === undefined) {
+  invalidate(key?: string): void {
+    if (key === undefined) {
       this.globalGeneration += 1;
       this.cache.clear();
     } else {
-      this.generations.set(projectId, (this.generations.get(projectId) ?? 0) + 1);
-      this.cache.delete(projectId);
+      this.generations.set(key, (this.generations.get(key) ?? 0) + 1);
+      this.cache.delete(key);
     }
   }
 
   async search(
-    projectId: ProjectId,
+    key: string,
     rootPath: string,
     options: { query?: string; dirPrefix?: string; limit?: number },
   ): Promise<{ entries: FileReferenceEntry[]; truncated: boolean }> {
-    const existing = this.cache.get(projectId);
+    const existing = this.cache.get(key);
     const now = Date.now();
 
     if (existing !== undefined && existing.rootPath === rootPath) {
       if (now - existing.builtAt >= STALE_AFTER_MS && existing.refreshing === undefined) {
-        const gen = this.generationOf(projectId);
+        const gen = this.generationOf(key);
         existing.refreshing = walkProjectIndex(rootPath)
           .then((fresh) => {
-            if (this.generationOf(projectId) !== gen) return;
-            this.cache.set(projectId, {
+            if (this.generationOf(key) !== gen) return;
+            this.cache.set(key, {
               rootPath,
               entries: fresh.entries,
               truncated: fresh.truncated,
@@ -213,10 +212,10 @@ export class ProjectFileIndex {
       };
     }
 
-    const gen = this.generationOf(projectId);
+    const gen = this.generationOf(key);
     const built = await walkProjectIndex(rootPath);
-    if (this.generationOf(projectId) === gen) {
-      this.cache.set(projectId, {
+    if (this.generationOf(key) === gen) {
+      this.cache.set(key, {
         rootPath,
         entries: built.entries,
         truncated: built.truncated,

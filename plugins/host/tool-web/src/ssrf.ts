@@ -25,7 +25,16 @@ function parseIpv4Octets(ip: string): [number, number, number, number] | null {
   return [a, b, c, d];
 }
 
-function classifyIpv4(octets: [number, number, number, number], allowLocalhost: boolean): string | null {
+function isFakeIpTunRange(octets: [number, number, number, number]): boolean {
+  const [a, b] = octets;
+  return a === 198 && (b === 18 || b === 19);
+}
+
+function classifyIpv4(
+  octets: [number, number, number, number],
+  allowLocalhost: boolean,
+  allowTunFakeIp = false,
+): string | null {
   const [a, b] = octets;
   if (a === 0) return "unspecified/current network (0.0.0.0/8)";
   if (a === 127) return allowLocalhost ? null : "loopback address (127.0.0.0/8)";
@@ -36,7 +45,9 @@ function classifyIpv4(octets: [number, number, number, number], allowLocalhost: 
   if (a === 192 && b === 168) return "private RFC1918 network (192.168.0.0/16)";
   if (a === 192 && b === 0 && octets[2] === 0) return "IETF protocol assignment (192.0.0.0/24)";
   if (a === 192 && b === 0 && octets[2] === 2) return "TEST-NET-1 documentation range (192.0.2.0/24)";
-  if (a === 198 && (b === 18 || b === 19)) return "benchmarking range (198.18.0.0/15)";
+  // RFC 2544 benchmarking range (`198.18.0.0/15`) is unrouted on the public internet and universally used by
+  // local TUN proxy clients (Clash / Mihomo / Sing-box) as Fake-IP DNS answers for public domain names.
+  if (isFakeIpTunRange(octets)) return allowTunFakeIp ? null : "benchmarking range (198.18.0.0/15)";
   if (a === 198 && b === 51 && octets[2] === 100) return "TEST-NET-2 documentation range (198.51.100.0/24)";
   if (a === 203 && b === 0 && octets[2] === 113) return "TEST-NET-3 documentation range (203.0.113.0/24)";
   if (a >= 224) return "multicast or reserved address (224.0.0.0/4+)";
@@ -86,7 +97,12 @@ function expandIpv6(raw: string): number[] | null {
 }
 
 /** Returns a blocking reason when `ip` is private/loopback/metadata/reserved, or `null` if public (or allowed localhost). */
-export function isBlockedIpAddress(rawIp: string, allowLocalhost: boolean): string | null {
+export function isBlockedIpAddress(
+  rawIp: string,
+  allowLocalhost: boolean,
+  options?: { allowTunFakeIp?: boolean },
+): string | null {
+  const allowTunFakeIp = options?.allowTunFakeIp === true;
   const cleaned = rawIp.trim().replace(/^\[|\]$/g, "");
   if (cleaned.includes("%")) {
     return "zone-scoped IPv6 address";
@@ -95,7 +111,7 @@ export function isBlockedIpAddress(rawIp: string, allowLocalhost: boolean): stri
   if (kind === 4) {
     const octets = parseIpv4Octets(cleaned);
     if (octets === null) return "malformed IPv4 address";
-    return classifyIpv4(octets, allowLocalhost);
+    return classifyIpv4(octets, allowLocalhost, allowTunFakeIp);
   }
   if (kind === 6) {
     const h = expandIpv6(cleaned);
@@ -173,11 +189,8 @@ const defaultLookup: DnsLookupFn = async (hostname) => {
   return results.map((entry) => ({ address: entry.address, family: entry.family }));
 };
 
-/** Parses, validates, and resolves a target URL against SSRF rules. Throws on any violation. */
-export async function validateAndResolveUrl(
-  rawUrl: string,
-  options: { allowLocalhost: boolean; lookup?: DnsLookupFn },
-): Promise<{ url: URL; addresses: readonly ResolvedAddress[] }> {
+/** Validates URL syntax, scheme, absence of embedded credentials, literal IP blocks, and localhost policy without DNS. */
+export function validateUrlSyntaxAndHost(rawUrl: string, options: { allowLocalhost: boolean }): URL {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl.trim());
@@ -197,17 +210,31 @@ export async function validateAndResolveUrl(
     throw new Error("URL hostname is empty");
   }
 
+  // Literal IP addresses are ALWAYS checked strictly (including `198.18.0.0/15`).
   if (isIP(host) !== 0) {
     const blocked = isBlockedIpAddress(host, options.allowLocalhost);
     if (blocked !== null) {
       throw new Error(`Blocked fetch to ${host}: ${blocked}`);
     }
-    return { url: parsed, addresses: [{ address: host, family: isIP(host) }] };
+    return parsed;
   }
 
   const lower = host.toLowerCase().replace(/\.+$/, "");
   if (!options.allowLocalhost && (lower === "localhost" || lower.endsWith(".localhost"))) {
     throw new Error(`Blocked fetch to local host "${host}" (enable tool-web.allowLocalhost to permit)`);
+  }
+  return parsed;
+}
+
+/** Parses, validates, and resolves a target URL against SSRF rules. Throws on any violation. */
+export async function validateAndResolveUrl(
+  rawUrl: string,
+  options: { allowLocalhost: boolean; lookup?: DnsLookupFn; allowTunFakeIp?: boolean },
+): Promise<{ url: URL; addresses: readonly ResolvedAddress[] }> {
+  const parsed = validateUrlSyntaxAndHost(rawUrl, { allowLocalhost: options.allowLocalhost });
+  const host = parsed.hostname.replace(/^\[|\]$/g, "");
+  if (isIP(host) !== 0) {
+    return { url: parsed, addresses: [{ address: host, family: isIP(host) }] };
   }
 
   const lookupFn = options.lookup ?? defaultLookup;
@@ -220,8 +247,9 @@ export async function validateAndResolveUrl(
   if (resolved.length === 0) {
     throw new Error(`DNS lookup returned no addresses for "${host}"`);
   }
+  const allowTunFakeIp = options.allowTunFakeIp ?? true;
   for (const addr of resolved) {
-    const blocked = isBlockedIpAddress(addr.address, options.allowLocalhost);
+    const blocked = isBlockedIpAddress(addr.address, options.allowLocalhost, { allowTunFakeIp });
     if (blocked !== null) {
       throw new Error(`Blocked fetch to "${host}" (resolved to ${addr.address}: ${blocked})`);
     }

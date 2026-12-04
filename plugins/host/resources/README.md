@@ -20,7 +20,7 @@
 
 | 方法 | 参数 | 返回 | 说明 |
 |---|---|---|---|
-| `resource/getMeta` | `{ resourceId }` | `{ resource }` | 读取单条资源元信息 |
+| `resource/getMeta` | `{ resourceId }` | `{ resource }` | 读取单条资源元信息（保留供远程客户端与程序化查询使用） |
 | `resource/readText` | `{ resourceId, offsetBytes?, maxBytes? }` | `{ text, totalBytes, truncated }` | 分片读取文本资源（UTF-8 安全截断），默认 64 KiB，单次上限 512 KiB |
 | `resource/readImageDataUrl` | `{ resourceId, maxDimension? }` | `{ dataUrl, width, height, mimeType }` | 返回图片 Data URL（支持按预览尺寸生成缓存变体） |
 | `resource/stageUpload` | `{ dataBase64, kind, mimeType, filename?, sessionId?, meta? }` | `{ resource }` | 暂存粘贴/上传资源（上限 25 MiB） |

@@ -5,6 +5,7 @@
 import type { SessionId } from "@sokami/contracts";
 import type { ConnectionState } from "@sokami/desktop-connection";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
+import type { SessionSummary } from "@sokami/host-sessions/protocol";
 import type { Source } from "@sokami/store";
 import { Alert, AlertDescription } from "@sokami/ui-desktop/components/alert";
 import { Badge } from "@sokami/ui-desktop/components/badge";
@@ -33,12 +34,30 @@ import type { ContextViewStore } from "../store.ts";
 export interface ContextInspectorInjected {
   sources: {
     connection: Source<ConnectionState>;
+    sessions: Source<readonly SessionSummary[]>;
   };
   onClose(): void;
   onRefresh(sessionId: SessionId): Promise<void>;
   onCompact(sessionId: SessionId, instructions?: string): Promise<void>;
   onRefreshPrompt(sessionId: SessionId): Promise<void>;
   onRevealPath(path: string): Promise<void>;
+}
+
+function formatInspectorCompactError(error: unknown, t: ContextInspectorProps["t"]): string {
+  if (typeof error === "object" && error !== null) {
+    const obj = error as { code?: unknown; message?: unknown; data?: { code?: unknown; message?: unknown } };
+    const code = typeof obj.data?.code === "string" ? obj.data.code : typeof obj.code === "string" ? obj.code : "";
+    if (code === "turn.already_running") return t("context.ring.compactFailedRunning");
+    if (code === "session.compaction_empty") return t("context.ring.compactFailedEmpty");
+    const msg =
+      typeof obj.data?.message === "string" && obj.data.message.trim() !== ""
+        ? obj.data.message.trim()
+        : typeof obj.message === "string" && obj.message.trim() !== ""
+          ? obj.message.trim()
+          : "";
+    if (msg !== "") return t("context.ring.compactFailed", { reason: msg });
+  }
+  return t("context.ring.compactFailedGeneric");
 }
 
 export type ContextInspectorProps = SlotComponentProps<
@@ -62,6 +81,7 @@ export function ContextInspectorModal({
   t,
   useStore,
   useConnection,
+  useSessions,
   onClose,
   onRefresh,
   onCompact,
@@ -74,6 +94,9 @@ export function ContextInspectorModal({
   const loading = useStore((s) => s.loadingInspection);
   const compacting = useStore((s) => sessionId !== null && s.compactingSessionId === sessionId);
   const connected = useConnection((c) => c.state === "connected");
+  const sessionRunning = useSessions((list) =>
+    sessionId === null ? false : list.find((s) => s.id === sessionId)?.lastTurn?.status === "running",
+  );
   const [instructions, setInstructions] = useState("");
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -250,7 +273,7 @@ export function ContextInspectorModal({
                       type="text"
                       aria-label={t("context.inspector.compactTitle")}
                       value={instructions}
-                      disabled={!connected || compacting}
+                      disabled={!connected || compacting || sessionRunning}
                       onChange={(e) => setInstructions(e.target.value)}
                       placeholder={t("context.inspector.compactPlaceholder")}
                       className="min-w-0 flex-1"
@@ -258,13 +281,13 @@ export function ContextInspectorModal({
                     <Button
                       type="button"
                       size="default"
-                      disabled={!connected || compacting}
+                      disabled={!connected || compacting || sessionRunning}
                       onClick={() => {
                         const trimmed = instructions.trim();
                         setActionError(null);
                         void onCompact(sessionId, trimmed === "" ? undefined : trimmed)
                           .then(() => setInstructions(""))
-                          .catch(() => setActionError(t("context.ring.compactFailed")));
+                          .catch((err) => setActionError(formatInspectorCompactError(err, t)));
                       }}
                     >
                       <Minimize2 className="size-3.5" />

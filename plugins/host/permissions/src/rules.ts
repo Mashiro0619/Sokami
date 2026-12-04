@@ -58,7 +58,7 @@ function normalizeDomainForMatch(raw: string): string {
     .replace(/^\.+|\.+$/g, "");
 }
 
-function isRootPathPrefix(raw: string): boolean {
+export function isRootPathPrefix(raw: string): boolean {
   const norm = normalizePathForMatch(raw);
   return norm === "\\" || norm === "/" || /^[a-z]:\\$/i.test(norm) || norm === "";
 }
@@ -147,6 +147,8 @@ export interface PermissionStore {
 
   addSessionAllowKey(sessionId: SessionId, key: string): void;
   hasSessionAllowKey(sessionId: SessionId, key: string): boolean;
+  addSessionAllowDir(sessionId: SessionId, dirPath: string, access: "read" | "write" | "any"): void;
+  hasSessionAllowDir(sessionId: SessionId, paths: readonly string[], access: "read" | "write"): boolean;
 
   matchCommand(
     segments: readonly ParsedCommandSegment[],
@@ -224,6 +226,7 @@ function decodeRule(row: RuleRow): PermissionRule | null {
 /** Creates the SQLite-backed permission rule & session-mode store with in-memory session allowlists. */
 export function createPermissionStore(storage: StorageService): PermissionStore {
   const sessionAllowKeys = new Map<SessionId, Set<string>>();
+  const sessionAllowDirs = new Map<SessionId, Array<{ path: string; access: "read" | "write" | "any" }>>();
 
   const stmtGetMode = storage.prepare("SELECT mode FROM permissions_session_mode WHERE session_id = ?");
   const stmtUpsertMode = storage.prepare(
@@ -277,6 +280,7 @@ export function createPermissionStore(storage: StorageService): PermissionStore 
     deleteSessionState(sessionId) {
       stmtDeleteMode.run(sessionId);
       sessionAllowKeys.delete(sessionId);
+      sessionAllowDirs.delete(sessionId);
     },
 
     listRules,
@@ -390,6 +394,36 @@ export function createPermissionStore(storage: StorageService): PermissionStore 
 
     hasSessionAllowKey(sessionId, key) {
       return sessionAllowKeys.get(sessionId)?.has(key) ?? false;
+    },
+
+    addSessionAllowDir(sessionId, dirPath, access) {
+      if (isRootPathPrefix(dirPath)) return;
+      const norm = normalizePathForMatch(dirPath);
+      if (norm === "") return;
+      let list = sessionAllowDirs.get(sessionId);
+      if (list === undefined) {
+        list = [];
+        sessionAllowDirs.set(sessionId, list);
+      }
+      const existing = list.find((entry) => normalizePathForMatch(entry.path) === norm);
+      if (existing !== undefined) {
+        if (existing.access !== access && existing.access !== "any") {
+          existing.access = "any";
+        }
+        return;
+      }
+      list.push({ path: dirPath, access });
+    },
+
+    hasSessionAllowDir(sessionId, paths, access) {
+      if (paths.length === 0) return false;
+      const list = sessionAllowDirs.get(sessionId);
+      if (list === undefined || list.length === 0) return false;
+      return paths.every((p) =>
+        list.some(
+          (entry) => (entry.access === "any" || entry.access === access) && pathStartsWithPrefix(p, entry.path),
+        ),
+      );
     },
 
     matchCommand(segments, projectId, sessionId, sessionKey) {

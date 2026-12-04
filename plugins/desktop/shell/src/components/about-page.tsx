@@ -22,6 +22,7 @@ const REJECT_KEYS: Record<HomeTargetRejectReason, ShellMessageKey> = {
   same_as_current: "shell.about.rejectSame",
   inside_current: "shell.about.rejectInside",
   contains_current: "shell.about.rejectContains",
+  drive_root: "shell.about.rejectDriveRoot",
   not_directory: "shell.about.rejectNotDir",
   inaccessible: "shell.about.rejectInaccessible",
 };
@@ -251,6 +252,9 @@ export function AboutPage({
                       </Field>
                     </FieldLabel>
                   </RadioGroup>
+                  {mode === "switch" ? (
+                    <p className="text-xs leading-relaxed text-muted-foreground">{t("shell.about.switchDpapiNote")}</p>
+                  ) : null}
 
                   {mode === "migrate" && changeDialog.inspection.state === "empty" ? (
                     <Field orientation="horizontal" className="rounded-lg border border-border px-3 py-2">

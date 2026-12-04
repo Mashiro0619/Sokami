@@ -710,4 +710,142 @@ describe("host-search", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("excludes superseded retryOf turns from FTS5 and defaults session_search to active root sessions", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "sokami-search-retry-"));
+    const dbPath = join(dir, "search-index.db");
+    const sesRoot: SessionId = newId("ses", 301);
+    const sesArchived: SessionId = newId("ses", 302);
+    const sesSub: SessionId = newId("ses", 303);
+    const turnOld: TurnId = newId("trn", 301);
+    const turnNew: TurnId = newId("trn", 302);
+    const turnCaller: TurnId = newId("trn", 399);
+    const baseSummary = (id: SessionId, extra: Record<string, unknown> = {}) =>
+      ({
+        id,
+        projectId: null,
+        removedProject: null,
+        title: "Retry Check",
+        modelId: newId("mdl", 1),
+        protocol: null,
+        reasoning: "off",
+        createdAt: 1000,
+        lastActivityAt: 2000,
+        lastTurn: null,
+        pinned: false,
+        tags: [],
+        ...extra,
+      }) as never;
+
+    const eventsBySession = new Map<SessionId, unknown[]>([
+      [
+        sesRoot,
+        [
+          { seq: 1, createdAt: 1000, type: "turn.started", turnId: turnOld, body: {} },
+          {
+            seq: 2,
+            createdAt: 1001,
+            type: "user.message",
+            turnId: turnOld,
+            body: { itemId: newId("itm", 1), text: "SUPERSEDED_OBSOLETE_TOKEN" },
+          },
+          { seq: 3, createdAt: 1002, type: "turn.started", turnId: turnNew, body: { retryOf: turnOld } },
+          {
+            seq: 4,
+            createdAt: 1003,
+            type: "user.message",
+            turnId: turnNew,
+            body: { itemId: newId("itm", 2), text: "ACTIVE_RETRY_TOKEN sharedneedle" },
+          },
+        ],
+      ],
+      [
+        sesArchived,
+        [
+          {
+            seq: 1,
+            createdAt: 1005,
+            type: "user.message",
+            turnId: newId("trn", 305),
+            body: { itemId: newId("itm", 3), text: "sharedneedle archivedonly" },
+          },
+        ],
+      ],
+      [
+        sesSub,
+        [
+          {
+            seq: 1,
+            createdAt: 1006,
+            type: "user.message",
+            turnId: newId("trn", 306),
+            body: { itemId: newId("itm", 4), text: "sharedneedle subagentonly" },
+          },
+        ],
+      ],
+    ]);
+
+    const summaries = [
+      baseSummary(sesRoot),
+      baseSummary(sesArchived, { archivedAt: 1500, title: "Archived" }),
+      baseSummary(sesSub, { kind: "subagent", parentSessionId: sesRoot, title: "Sub" }),
+    ];
+
+    const ctx = new Context();
+    const service = new SearchService(ctx, {
+      dbPath,
+      getSessions: () => ({
+        list: () => summaries,
+        getSummary: (id) => summaries.find((s: { id: SessionId }) => s.id === id),
+        getEvents: (id) => (eventsBySession.get(id) ?? []) as never,
+      }),
+      getSettings: () => ({ get: () => undefined as never }),
+      warn: () => {},
+    });
+
+    try {
+      await service.rebuild();
+      assert.equal(service.query({ query: "SUPERSEDED_OBSOLETE_TOKEN" }).hits.length, 0);
+      assert.equal(service.query({ query: "ACTIVE_RETRY_TOKEN" }).hits.length, 1);
+
+      const tools = service.createDynamicToolProvider()({
+        sessionId: newId("ses", 399),
+        projectId: null,
+        cwd: dir,
+        delegationDepth: 0,
+      });
+      const searchTool = tools[0];
+      assert.ok(searchTool !== undefined);
+      const execBase = {
+        sessionId: newId("ses", 399),
+        turnId: turnCaller,
+        stepId: newId("stp", 399),
+        callId: "c1",
+        projectId: null,
+        cwd: dir,
+        workspaceRoot: dir,
+        sokamiDataRoot: dir,
+        delegationDepth: 0,
+        modelSupportsImages: false,
+        signal: new AbortController().signal,
+        onDelta: () => {},
+      };
+      const defaultRes = await searchTool.execute({ query: "sharedneedle", scope: "all" }, execBase);
+      const defaultText = defaultRes.content[0]?.type === "text" ? defaultRes.content[0].text : "";
+      assert.ok(defaultText.includes(sesRoot));
+      assert.equal(defaultText.includes(sesArchived), false);
+      assert.equal(defaultText.includes(sesSub), false);
+
+      const optedInRes = await searchTool.execute(
+        { query: "sharedneedle", scope: "all", includeArchived: true, includeSubagents: true },
+        execBase,
+      );
+      const optedInText = optedInRes.content[0]?.type === "text" ? optedInRes.content[0].text : "";
+      assert.ok(optedInText.includes(sesArchived));
+      assert.ok(optedInText.includes(sesSub));
+    } finally {
+      service.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

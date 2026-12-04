@@ -121,6 +121,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     liveJobOverrides.set(job.id, { seq: jobEventSeq, job });
     store.actions.upsertJob(job);
   });
+  host.onNotification("shell/jobRemoved", ({ jobId }) => {
+    liveJobOverrides.delete(jobId);
+    store.actions.removeJob(jobId);
+  });
 
   const toggleDock = (target: TerminalDock): void => {
     shell.setTerminalDock(target);
@@ -138,6 +142,23 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     }
   };
 
+  ctx.effect(() =>
+    shell.registerAsideTerminalToggle(() => {
+      const asideIsOpen = shell.asideOpen.getSnapshot();
+      const activeKind = panel.activeTabSource.getSnapshot()?.kind;
+      if (asideIsOpen && activeKind === PANEL_TERMINAL_KIND) {
+        shell.setAsideOpen(false);
+        return;
+      }
+      panel.open({
+        kind: PANEL_TERMINAL_KIND,
+        key: PANEL_TERMINAL_KEY,
+        params: {},
+        reveal: true,
+      });
+    }),
+  );
+
   const deps: TerminalWorkspaceDeps = {
     store,
     dataBus,
@@ -147,10 +168,11 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     terminalDockSource: shell.terminalDock,
     bottomOpenSource: shell.bottomOpen,
     t: i18n.t,
-    createTerminal: async (projectId, preferredShell) => {
+    createTerminal: async (projectId, preferredShell, sessionId) => {
       try {
         const { terminal } = await host.request("terminal/create", {
           projectId,
+          ...(sessionId !== undefined && sessionId !== null ? { sessionId } : {}),
           ...(preferredShell !== undefined ? { shell: preferredShell } : {}),
         });
         store.actions.upsertTerminal(terminal);
@@ -161,7 +183,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       }
     },
     attachTerminal: async (terminalId, cols, rows) => {
-      const res = await host.request("terminal/attach", { terminalId, cols, rows });
+      const res = await host.request("terminal/attach", {
+        terminalId,
+        ...(cols !== undefined && rows !== undefined ? { cols, rows } : {}),
+      });
       store.actions.upsertTerminal(res.terminal);
       return { snapshot: res.snapshot };
     },
@@ -186,6 +211,15 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         logger.warn("shell/killJob failed", { jobId, error });
         toast.error(i18n.t("terminal.jobs.stopFailed"));
       }
+    },
+    dismissJob: async (jobId) => {
+      store.actions.removeJob(jobId);
+      liveJobOverrides.delete(jobId);
+      await host.request("shell/dismissJob", { jobId }).catch(() => {});
+    },
+    readJobOutput: async (jobId) => {
+      const res = await host.request("shell/readJobOutput", { jobId });
+      return res.output;
     },
     openExternal: (url) => {
       native.shell.openExternal(url).catch((error: unknown) => {
@@ -275,6 +309,13 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   // Register settings section inside Settings -> "工作台".
   const defaultShellSource = settings.source("terminals.defaultShell");
+  const agentShellSource = settings.source("tool-shell.preference");
+  const autoBgMsSource = settings.source("tool-shell.autoBackgroundMs");
+  const loadProfileSource = settings.source("tool-shell.loadProfile");
+  const availableShellsSource = {
+    getSnapshot: () => store.getSnapshot().shells,
+    subscribe: (listener: () => void) => store.subscribe(listener),
+  };
   ctx.slots.register(
     {
       name: "settings.workbench.section",
@@ -284,9 +325,16 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         sources: {
           connection: host.connection,
           defaultShell: defaultShellSource,
+          availableShells: availableShellsSource,
+          agentShell: agentShellSource,
+          autoBackgroundMs: autoBgMsSource,
+          loadProfile: loadProfileSource,
           terminalDock: shell.terminalDock,
         },
         onSetDefaultShell: (pref) => settings.set("terminals.defaultShell", pref),
+        onSetAgentShell: (pref) => settings.set("tool-shell.preference", pref),
+        onSetAutoBackgroundMs: (ms) => settings.set("tool-shell.autoBackgroundMs", ms),
+        onSetLoadProfile: (load) => settings.set("tool-shell.loadProfile", load),
         onSetTerminalDock: (dock) => toggleDock(dock),
       }),
     },

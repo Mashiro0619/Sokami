@@ -1,7 +1,7 @@
 // Desktop plugin `composer`: the input area — writing, attachments, `@` mentions, sending, stopping and keeping drafts.
 
 import type { Context } from "@deepseek-ai/cordis";
-import type { ResourceId, SessionId } from "@sokami/contracts";
+import { isId, type ResourceId, type SessionId } from "@sokami/contracts";
 // Type only: brings in `ctx.native`, `reference/*`, and `resource/*` contracts.
 import type {} from "@sokami/desktop-native";
 import type { Target } from "@sokami/desktop-sessions";
@@ -166,6 +166,14 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     drafts,
     current: () => sessions.currentSource.getSnapshot(),
     panes: () => sessions.panesSource.getSnapshot(),
+    focusedTarget: () => {
+      if (typeof document === "undefined") return null;
+      const activeEl = document.activeElement;
+      if (!(activeEl instanceof Element)) return null;
+      const rawId = activeEl.closest<HTMLElement>("[data-composer-session-id]")?.dataset.composerSessionId;
+      if (rawId === undefined || !isId("ses", rawId)) return null;
+      return { kind: "session", sessionId: rawId };
+    },
     open: (sessionId) => sessions.open(sessionId),
     openFromTarget: (from, sessionId) => {
       const panes = sessions.panesSource.getSnapshot();
@@ -182,6 +190,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     selectionFor: (target) => models.selectionFor(target),
     defaultSelection: () => models.defaultSelection(),
     midTurnSendMode: () => settings.get(MID_TURN_SEND_MODE_SETTING) ?? "steer",
+    beforeFirstTurn: (input) => composerService.runBeforeFirstTurn(input),
   });
   const composerService = new ComposerService(ctx, {
     store,
@@ -420,9 +429,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     const currentSessionId = target.kind === "session" ? target.sessionId : null;
 
     const filesPromise =
-      projectId !== null
+      currentSessionId !== null || projectId !== null
         ? host.request("reference/listFiles", {
-            projectId,
+            ...(currentSessionId !== null ? { sessionId: currentSessionId } : {}),
+            ...(projectId !== null ? { projectId } : {}),
             query,
             ...(dirPrefix === undefined ? {} : { dirPrefix }),
             limit: 20,
@@ -524,6 +534,25 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   host.onNotification("session/queueUpdated", ({ sessionId, messages }) => {
     store.actions.setSessionQueue(sessionId, messages);
   });
+  host.onNotification("session/queueBlocked", ({ sessionId, text: blockedText, attachments: blockedAtts, reason }) => {
+    const target: Target = { kind: "session", sessionId };
+    const key = placeKey(target);
+    const snap = store.getSnapshot();
+    const currentText = snap.places[key]?.text ?? "";
+    const currentAtts = snap.attachmentsByPlace[key] ?? [];
+    const canRestore = currentText.trim() === "" && currentAtts.length === 0;
+    if (canRestore && (blockedText !== "" || (blockedAtts?.length ?? 0) > 0)) {
+      store.actions.ensure(target);
+      if (blockedText !== "") drafts.change(target, blockedText, false);
+      if (blockedAtts !== undefined && blockedAtts.length > 0) {
+        store.actions.setAttachments(key, blockedAtts);
+        drafts.save(target);
+      }
+      toast.warning(i18n.t("composer.queue.blockedRestored", { reason }));
+    } else {
+      toast.warning(i18n.t("composer.queue.blockedByHook", { reason }));
+    }
+  });
   // A deleted session takes its draft and queue mirror with it.
   ctx.effect(() => {
     let known = new Set<SessionId>(sessions.list().map((session) => session.id));
@@ -551,6 +580,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     host.connection,
     shell.view,
     sessions.currentSource,
+    sessions.panesSource,
     sessions.listSource,
     models.stateSource,
     models.providersSource,
@@ -627,9 +657,11 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       id: "composer-input",
       order: 10,
       inject: (): ComposerSettingsInjected => ({
-        sources: { connection: host.connection, sendKey, midTurnSendMode },
+        sources: { connection: host.connection, sendKey, midTurnSendMode, largePasteChars, largePasteLines },
         onSelectSendKey: (mode) => settings.set(SEND_KEY_SETTING, mode),
         onSelectMidTurnSendMode: (mode) => settings.set(MID_TURN_SEND_MODE_SETTING, mode),
+        onSetLargePasteChars: (chars) => settings.set(LARGE_PASTE_CHARS_SETTING, chars),
+        onSetLargePasteLines: (lines) => settings.set(LARGE_PASTE_LINES_SETTING, lines),
       }),
     },
     ComposerSettingsSection,

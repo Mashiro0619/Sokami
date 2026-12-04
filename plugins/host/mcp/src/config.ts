@@ -80,13 +80,17 @@ function parseRawEntry(name: string, raw: RawMcpServerEntry): McpServerConfig | 
   const disabledTools = normalizeStringArray(raw.disabledTools);
   const enabled = raw.disabled === true ? false : raw.enabled !== false;
 
-  const oauthScopes = normalizeStringArray(raw.oauth?.scopes);
+  const rawOauth =
+    raw.oauth !== undefined && raw.oauth !== null && typeof raw.oauth === "object" && !Array.isArray(raw.oauth)
+      ? raw.oauth
+      : undefined;
+  const oauthScopes = normalizeStringArray(rawOauth?.scopes);
   const oauth =
-    raw.oauth !== undefined && typeof raw.oauth === "object"
+    rawOauth !== undefined
       ? {
-          ...(raw.oauth.enabled === undefined ? {} : { enabled: raw.oauth.enabled === true }),
-          ...(typeof raw.oauth.clientId === "string" && raw.oauth.clientId.trim() !== ""
-            ? { clientId: raw.oauth.clientId.trim() }
+          ...(rawOauth.enabled === undefined ? {} : { enabled: rawOauth.enabled === true }),
+          ...(typeof rawOauth.clientId === "string" && rawOauth.clientId.trim() !== ""
+            ? { clientId: rawOauth.clientId.trim() }
             : {}),
           ...(oauthScopes === undefined ? {} : { scopes: oauthScopes }),
         }
@@ -114,31 +118,49 @@ function parseRawEntry(name: string, raw: RawMcpServerEntry): McpServerConfig | 
   };
 }
 
-/** Reads an `mcp.json` or `.mcp.json` file into normalized `McpServerConfig[]`. Returns `[]` if missing/invalid. */
-export function readMcpConfigFile(filePath: string): McpServerConfig[] {
-  if (!existsSync(filePath)) return [];
+export interface McpConfigReadResult {
+  readonly status: "ok" | "missing" | "error";
+  readonly configs: McpServerConfig[];
+}
+
+/** Reads an `mcp.json` or `.mcp.json` file with explicit `missing` vs `error` status so callers never prune on I/O or syntax errors. */
+export function readMcpConfigFileWithStatus(filePath: string): McpConfigReadResult {
+  if (!existsSync(filePath)) return { status: "missing", configs: [] };
   let parsed: RawMcpFile;
   try {
     parsed = JSON.parse(readFileSync(filePath, "utf8")) as RawMcpFile;
   } catch {
-    return [];
+    return { status: "error", configs: [] };
   }
   if (
     typeof parsed !== "object" ||
     parsed === null ||
+    Array.isArray(parsed) ||
     typeof parsed.mcpServers !== "object" ||
-    parsed.mcpServers === null
+    parsed.mcpServers === null ||
+    Array.isArray(parsed.mcpServers)
   ) {
-    return [];
+    return { status: "error", configs: [] };
   }
-  const out: McpServerConfig[] = [];
+  const byName = new Map<string, { exact: boolean; cfg: McpServerConfig }>();
   for (const [name, entry] of Object.entries(parsed.mcpServers)) {
-    if (typeof entry !== "object" || entry === null) continue;
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) continue;
     const cfg = parseRawEntry(name, entry);
-    if (cfg !== null) out.push(cfg);
+    if (cfg === null) continue;
+    const exact = name === cfg.name;
+    const existing = byName.get(cfg.name);
+    if (existing === undefined || (exact && !existing.exact)) {
+      byName.set(cfg.name, { exact, cfg });
+    }
   }
-  out.sort((a, b) => a.name.localeCompare(b.name));
-  return out;
+  const out = [...byName.values()].map((item) => item.cfg);
+  out.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  return { status: "ok", configs: out };
+}
+
+/** Reads an `mcp.json` or `.mcp.json` file into normalized `McpServerConfig[]`. Returns `[]` if missing/invalid. */
+export function readMcpConfigFile(filePath: string): McpServerConfig[] {
+  return readMcpConfigFileWithStatus(filePath).configs;
 }
 
 /** Atomically writes `<dataDir>/mcp.json` in Claude/Cursor-compatible `{ mcpServers }` JSON format. */
@@ -184,18 +206,29 @@ export function writeGlobalMcpConfigFile(filePath: string, configs: readonly Mcp
 
 /** Computes a deterministic SHA-256 trust digest over the security-relevant execution fields of a server config. */
 export function computeServerTrustDigest(config: McpServerConfig): string {
+  const cmpCodeUnit = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
   const sortObj = (obj?: Record<string, string>): Array<[string, string]> =>
-    obj === undefined ? [] : Object.entries(obj).sort(([a], [b]) => a.localeCompare(b));
+    obj === undefined ? [] : Object.entries(obj).sort(([a], [b]) => cmpCodeUnit(a, b));
+  const canonicalOauth =
+    config.oauth === undefined
+      ? null
+      : {
+          enabled: config.oauth.enabled === undefined ? null : config.oauth.enabled === true,
+          clientId: config.oauth.clientId?.trim() || null,
+          scopes: [...(config.oauth.scopes ?? [])].sort(cmpCodeUnit),
+        };
   const canonical = JSON.stringify({
     name: config.name,
     transport: config.transport,
+    enabled: config.enabled !== false,
+    disabledTools: [...(config.disabledTools ?? [])].sort(cmpCodeUnit),
     command: config.command ?? null,
     args: config.args ?? [],
     env: sortObj(config.env),
     cwd: config.cwd ?? null,
     url: config.url ?? null,
     headers: sortObj(config.headers),
-    oauth: config.oauth ?? null,
+    oauth: canonicalOauth,
   });
   return createHash("sha256").update(canonical).digest("hex");
 }

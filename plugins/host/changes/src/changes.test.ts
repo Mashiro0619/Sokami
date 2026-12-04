@@ -3,15 +3,28 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, parse, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { Context } from "@deepseek-ai/cordis";
 import { newId, type SessionId, type StepId, type TurnId } from "@sokami/contracts";
 import { sha256Hex } from "@sokami/text-io";
+import { isGitLfsPointerBytes } from "./git-snapshot.ts";
 import { initial } from "./migrations/0001-initial.ts";
+import { invalidateLegacyAbsoluteGitSnapshots } from "./migrations/0002-invalidate-legacy-absolute-git-snapshots.ts";
 import { ChangesErrorCode } from "./protocol.ts";
 import { ChangesService, canonicalChangePath } from "./service.ts";
 import { createChangesStore } from "./store.ts";
@@ -329,5 +342,1263 @@ test("multi-file unforced undo performs two-phase conflict preflight without mut
     );
   } finally {
     h.cleanup();
+  }
+});
+
+test("forced undo aborts overwrite and preserves disk file & change state when conflict backup fails (oversized)", async () => {
+  const h = makeHarness({ maxFileBytes: 128 });
+  try {
+    const workDir = join(h.root, "backup-fail");
+    mkdirSync(workDir, { recursive: true });
+    const filePath = join(workDir, "notes.txt");
+    writeFileSync(filePath, "previous version\n", "utf8");
+
+    const sessionId = newId("ses");
+    const turnId = newId("trn");
+    h.addSession(sessionId);
+
+    h.service.onTurnStarted({ sessionId, turnId, cwd: workDir });
+    await h.service.onBeforeToolExecute({
+      toolName: "edit",
+      category: "write",
+      target: { kind: "write_file", paths: ["notes.txt"], summary: "edit notes.txt" },
+      ctx: makeExecCtx(sessionId, turnId, workDir),
+    });
+    writeFileSync(filePath, "assistant version\n", "utf8");
+    await h.service.onTurnFinishing({ sessionId, turnId, cwd: workDir });
+
+    // External edit exceeds `maxFileBytes` by 1 byte -> backup cannot be stored.
+    const oversizedUserContent = "U".repeat(129);
+    writeFileSync(filePath, oversizedUserContent, "utf8");
+
+    const forced = await h.service.undo(sessionId, turnId, { force: true });
+    assert.equal(forced.changedCount, 0);
+    assert.equal(forced.results[0]?.outcome, "unavailable");
+    assert.match(forced.results[0]?.reason ?? "", /backup failed/i);
+    // User's external file MUST remain intact on disk and change state stays "applied"!
+    assert.equal(readFileSync(filePath, "utf8"), oversizedUserContent);
+    const summary = h.service.list(sessionId, turnId);
+    assert.equal(summary.files[0]?.state, "applied");
+    assert.equal(summary.canUndo, true);
+    assert.equal(summary.canRedo, false);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("pure Git track on eol=crlf repo avoids false conflicts on unforced undo and preserves CRLF bytes on undo/redo", async () => {
+  const h = makeHarness();
+  try {
+    const repoDir = join(h.root, "eol-repo");
+    mkdirSync(repoDir, { recursive: true });
+    execFileSync("git", ["init", "-q"], { cwd: repoDir });
+    execFileSync("git", ["config", "user.email", "test@sokami.local"], { cwd: repoDir });
+    execFileSync("git", ["config", "user.name", "Sokami Test"], { cwd: repoDir });
+    writeFileSync(join(repoDir, ".gitattributes"), "* text eol=crlf\n", "utf8");
+    const filePath = join(repoDir, "notes.txt");
+    writeFileSync(filePath, "old\r\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: repoDir });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repoDir });
+
+    const sessionId = newId("ses");
+    const turnId = newId("trn");
+    h.addSession(sessionId);
+
+    h.service.onTurnStarted({ sessionId, turnId, cwd: repoDir });
+    // Pure shell mutation (no file-tool pre-capture -> pure `git` track).
+    await h.service.onBeforeToolExecute({
+      toolName: "shell",
+      category: "execute",
+      target: { kind: "shell_command", command: "rewrite notes.txt", summary: "shell" },
+      ctx: makeExecCtx(sessionId, turnId, repoDir),
+    });
+    writeFileSync(filePath, "new\r\n", "utf8");
+    await h.service.onTurnFinishing({ sessionId, turnId, cwd: repoDir });
+
+    // Unforced undo MUST succeed cleanly with zero false conflict and preserve CRLF!
+    const undoRes = await h.service.undo(sessionId, turnId);
+    assert.equal(undoRes.conflictCount, 0);
+    assert.equal(undoRes.changedCount, 1);
+    assert.equal(undoRes.results[0]?.outcome, "done");
+    assert.equal(readFileSync(filePath).toString("hex"), Buffer.from("old\r\n", "utf8").toString("hex"));
+
+    // Redo MUST restore exact CRLF bytes as well!
+    const redoRes = await h.service.redo(sessionId, turnId);
+    assert.equal(redoRes.conflictCount, 0);
+    assert.equal(redoRes.changedCount, 1);
+    assert.equal(readFileSync(filePath).toString("hex"), Buffer.from("new\r\n", "utf8").toString("hex"));
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("undoing a turn that changed both .gitattributes (eol=crlf -> eol=lf) and a file restores pre-turn CRLF bytes", async () => {
+  const h = makeHarness();
+  try {
+    const repoDir = join(h.root, "attr-change-repo");
+    mkdirSync(repoDir, { recursive: true });
+    execFileSync("git", ["init", "-q"], { cwd: repoDir });
+    execFileSync("git", ["config", "user.email", "test@sokami.local"], { cwd: repoDir });
+    execFileSync("git", ["config", "user.name", "Sokami Test"], { cwd: repoDir });
+    const attrPath = join(repoDir, ".gitattributes");
+    const filePath = join(repoDir, "notes.txt");
+    writeFileSync(attrPath, "*.txt text eol=crlf\n", "utf8");
+    writeFileSync(filePath, "old\r\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: repoDir });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repoDir });
+
+    const sessionId = newId("ses");
+    const turnId = newId("trn");
+    h.addSession(sessionId);
+
+    h.service.onTurnStarted({ sessionId, turnId, cwd: repoDir });
+    await h.service.onBeforeToolExecute({
+      toolName: "shell",
+      category: "execute",
+      target: { kind: "shell_command", command: "change .gitattributes and notes.txt", summary: "shell" },
+      ctx: makeExecCtx(sessionId, turnId, repoDir),
+    });
+    writeFileSync(attrPath, "*.txt text eol=lf\n", "utf8");
+    writeFileSync(filePath, "new\n", "utf8");
+    await h.service.onTurnFinishing({ sessionId, turnId, cwd: repoDir });
+
+    const undoRes = await h.service.undo(sessionId, turnId);
+    assert.equal(undoRes.conflictCount, 0);
+    assert.equal(undoRes.changedCount, 2);
+    assert.equal(readFileSync(attrPath, "utf8").trim(), "*.txt text eol=crlf");
+    assert.equal(
+      readFileSync(filePath).toString("hex"),
+      Buffer.from("old\r\n", "utf8").toString("hex"),
+      "pre-turn CRLF must be restored using startTree .gitattributes, not post-turn eol=lf",
+    );
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("symlink boundary: tracked file replaced by symlink or traversing a symlinked dir never resolves or overwrites outside target", async () => {
+  const h = makeHarness();
+  try {
+    const repoDir = join(h.root, "symlink-repo");
+    const outsideDir = join(h.root, "outside-secret");
+    mkdirSync(repoDir, { recursive: true });
+    mkdirSync(outsideDir, { recursive: true });
+    const outsideFile = join(outsideDir, "secret.txt");
+    writeFileSync(outsideFile, "OUTSIDE_SECRET_CONTENT\n", "utf8");
+
+    execFileSync("git", ["init", "-q"], { cwd: repoDir });
+    execFileSync("git", ["config", "user.email", "test@sokami.local"], { cwd: repoDir });
+    execFileSync("git", ["config", "user.name", "Sokami Test"], { cwd: repoDir });
+    execFileSync("git", ["config", "core.symlinks", "true"], { cwd: repoDir });
+
+    const trackedPath = join(repoDir, "tracked.txt");
+    writeFileSync(trackedPath, "ORIGINAL_REPO_CONTENT\n", "utf8");
+    const subDir = join(repoDir, "sub");
+    mkdirSync(subDir, { recursive: true });
+    const subFile = join(subDir, "secret.txt");
+    writeFileSync(subFile, "SUB_ORIGINAL\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: repoDir });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repoDir });
+
+    // Case 1: Regular file replaced by a file symlink during a turn (when platform permits file symlinks).
+    let fileSymlinkSupported = true;
+    const probeLink = join(h.root, "probe-link.txt");
+    try {
+      symlinkSync(outsideFile, probeLink, "file");
+      unlinkSync(probeLink);
+    } catch {
+      fileSymlinkSupported = false;
+    }
+
+    if (fileSymlinkSupported) {
+      const sessionId = newId("ses");
+      const turnId = newId("trn");
+      h.addSession(sessionId);
+      h.service.onTurnStarted({ sessionId, turnId, cwd: repoDir });
+      await h.service.onBeforeToolExecute({
+        toolName: "shell",
+        category: "execute",
+        target: { kind: "shell_command", command: "replace tracked.txt with symlink", summary: "shell" },
+        ctx: makeExecCtx(sessionId, turnId, repoDir),
+      });
+      unlinkSync(trackedPath);
+      symlinkSync(outsideFile, trackedPath, "file");
+      await h.service.onTurnFinishing({ sessionId, turnId, cwd: repoDir });
+
+      const listed = h.service.list(sessionId, turnId);
+      const entry = listed.files.find((f) => f.display === "tracked.txt");
+      assert.ok(entry !== undefined, "link path itself must stay inside repo display");
+      assert.equal(
+        entry.path.toLowerCase().endsWith("/tracked.txt"),
+        true,
+        "row.path must never resolve to outside target",
+      );
+      assert.equal(entry.stored, false, "symlink transition must not snapshot outside target bytes");
+      assert.equal(entry.unstoredReason, "incomplete");
+
+      const undoRes = await h.service.undo(sessionId, turnId);
+      assert.equal(undoRes.changedCount, 0);
+      const forcedRes = await h.service.undo(sessionId, turnId, { force: true });
+      assert.equal(forcedRes.changedCount, 0);
+      assert.equal(
+        readFileSync(outsideFile, "utf8"),
+        "OUTSIDE_SECRET_CONTENT\n",
+        "outside symlink target must remain completely untouched",
+      );
+
+      // Restore trackedPath before Case 2.
+      unlinkSync(trackedPath);
+      writeFileSync(trackedPath, "ORIGINAL_REPO_CONTENT\n", "utf8");
+    }
+
+    // Case 2: Regular file edited normally, then its parent directory is swapped with a junction/symlink to outsideDir
+    // AFTER the turn finishes -> both unforced and forced undo MUST refuse and never overwrite outsideFile!
+    const session2 = newId("ses");
+    const turn2 = newId("trn");
+    h.addSession(session2);
+    h.service.onTurnStarted({ sessionId: session2, turnId: turn2, cwd: repoDir });
+    await h.service.onBeforeToolExecute({
+      toolName: "edit",
+      category: "write",
+      target: { kind: "write_file", paths: ["sub/secret.txt"], summary: "edit sub/secret.txt" },
+      ctx: makeExecCtx(session2, turn2, repoDir),
+    });
+    writeFileSync(subFile, "OUTSIDE_SECRET_CONTENT\n", "utf8");
+    await h.service.onTurnFinishing({ sessionId: session2, turnId: turn2, cwd: repoDir });
+
+    // Swap `sub` directory with a directory junction (works on Windows without elevation) pointing to `outsideDir`!
+    rmSync(subDir, { recursive: true, force: true });
+    symlinkSync(outsideDir, subDir, process.platform === "win32" ? "junction" : "dir");
+
+    const safeUndo = await h.service.undo(session2, turn2);
+    assert.equal(safeUndo.changedCount, 0);
+    assert.equal(safeUndo.results[0]?.outcome, "conflict");
+    assert.equal(readFileSync(outsideFile, "utf8"), "OUTSIDE_SECRET_CONTENT\n");
+
+    const forcedUndo = await h.service.undo(session2, turn2, { force: true });
+    assert.equal(forcedUndo.changedCount, 0);
+    assert.equal(forcedUndo.results[0]?.outcome, "conflict");
+    assert.equal(
+      readFileSync(outsideFile, "utf8"),
+      "OUTSIDE_SECRET_CONTENT\n",
+      "forced undo must never overwrite outside file through a swapped directory junction/symlink",
+    );
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("legacy absolute outside-workspace snapshots are blocked at runtime and invalidated by migration 0002 without harming valid rows", async () => {
+  const h = makeHarness();
+  try {
+    const repoDir = join(h.root, "legacy-repo");
+    const outsideDir = join(h.root, "legacy-outside");
+    mkdirSync(repoDir, { recursive: true });
+    mkdirSync(outsideDir, { recursive: true });
+
+    const insideFile = join(repoDir, "inside.txt");
+    const outsideFile = join(outsideDir, "secret.txt");
+    const outsideToolFile = join(outsideDir, "tool-secret.txt");
+    writeFileSync(insideFile, "inside-after\n", "utf8");
+    writeFileSync(outsideFile, "OUTSIDE_SECRET\n", "utf8");
+    writeFileSync(outsideToolFile, "OUTSIDE_TOOL_SECRET\n", "utf8");
+
+    const sessionId = newId("ses");
+    const turnId = newId("trn");
+    h.addSession(sessionId);
+
+    // Persist matching blobs just like a pre-fix database where a symlink resolved to `outsideFile`!
+    const insideBefore = await h.store.writeBlob(sessionId, Buffer.from("inside-before\n", "utf8"));
+    const insideAfter = await h.store.writeBlob(sessionId, Buffer.from("inside-after\n", "utf8"));
+    const outsideBefore = await h.store.writeBlob(sessionId, Buffer.from("ORIGINAL_REPO_TEXT\n", "utf8"));
+    const outsideAfter = await h.store.writeBlob(sessionId, Buffer.from("OUTSIDE_SECRET\n", "utf8"));
+    const toolBefore = await h.store.writeBlob(sessionId, Buffer.from("TOOL_BEFORE\n", "utf8"));
+    const toolAfter = await h.store.writeBlob(sessionId, Buffer.from("OUTSIDE_TOOL_SECRET\n", "utf8"));
+    assert.ok(
+      insideBefore.ok && insideAfter.ok && outsideBefore.ok && outsideAfter.ok && toolBefore.ok && toolAfter.ok,
+    );
+
+    const canonicalRepo = canonicalChangePath(repoDir);
+    const canonicalInside = canonicalChangePath(insideFile);
+    const canonicalOutside = canonicalChangePath(outsideFile);
+    const canonicalToolOutside = canonicalChangePath(outsideToolFile);
+
+    // Seed a legacy v1 turn with:
+    // 1. Valid in-workspace git row (`display: "inside.txt"`)
+    // 2. Legacy escaped git symlink target row (`path === display === canonicalOutside`)
+    // 3. Out-of-workspace tool row (`path === display === canonicalToolOutside`)
+    h.store.saveTurnChanges(
+      {
+        sessionId,
+        turnId,
+        cwd: canonicalRepo,
+        trackedByGit: true,
+        shellCalls: 1,
+        updatedAt: Date.now(),
+      },
+      [
+        {
+          path: canonicalInside,
+          display: "inside.txt",
+          status: "modified",
+          beforeHash: insideBefore.hash,
+          afterHash: insideAfter.hash,
+          overrideHash: null,
+          beforeSize: insideBefore.size,
+          afterSize: insideAfter.size,
+          stored: true,
+          unstoredReason: null,
+          binary: false,
+          additions: 1,
+          deletions: 1,
+          source: "git",
+          state: "applied",
+        },
+        {
+          path: canonicalOutside,
+          display: canonicalOutside,
+          status: "modified",
+          beforeHash: outsideBefore.hash,
+          afterHash: outsideAfter.hash,
+          overrideHash: null,
+          beforeSize: outsideBefore.size,
+          afterSize: outsideAfter.size,
+          stored: true,
+          unstoredReason: null,
+          binary: false,
+          additions: 1,
+          deletions: 1,
+          source: "git",
+          state: "applied",
+        },
+        {
+          path: canonicalToolOutside,
+          display: canonicalToolOutside,
+          status: "modified",
+          beforeHash: toolBefore.hash,
+          afterHash: toolAfter.hash,
+          overrideHash: null,
+          beforeSize: toolBefore.size,
+          afterSize: toolAfter.size,
+          stored: true,
+          unstoredReason: null,
+          binary: false,
+          additions: 1,
+          deletions: 1,
+          source: "tool",
+          state: "applied",
+        },
+      ],
+    );
+
+    // 1. Even BEFORE migration 0002 runs, runtime boundary checks MUST reject both outside-workspace rows on normal & forced undo!
+    const runtimeUndo = await h.service.undo(sessionId, turnId, {
+      paths: [canonicalOutside, canonicalToolOutside],
+    });
+    assert.equal(runtimeUndo.changedCount, 0);
+    assert.equal(runtimeUndo.results.length, 2);
+    assert.equal(
+      runtimeUndo.results.every((r) => r.outcome === "unavailable"),
+      true,
+    );
+    assert.equal(readFileSync(outsideFile, "utf8"), "OUTSIDE_SECRET\n");
+    assert.equal(readFileSync(outsideToolFile, "utf8"), "OUTSIDE_TOOL_SECRET\n");
+
+    const runtimeForcedUndo = await h.service.undo(sessionId, turnId, {
+      paths: [canonicalOutside, canonicalToolOutside],
+      force: true,
+    });
+    assert.equal(runtimeForcedUndo.changedCount, 0);
+    assert.equal(
+      runtimeForcedUndo.results.every((r) => r.outcome === "unavailable"),
+      true,
+    );
+    assert.equal(readFileSync(outsideFile, "utf8"), "OUTSIDE_SECRET\n");
+    assert.equal(readFileSync(outsideToolFile, "utf8"), "OUTSIDE_TOOL_SECRET\n");
+
+    // 2. Running migration 0002 invalidates legacy `display = path` git/both rows while preserving valid in-workspace rows!
+    h.db.exec(invalidateLegacyAbsoluteGitSnapshots.sql);
+    const listedAfterMigration = h.service.list(sessionId, turnId);
+    const migratedOutside = listedAfterMigration.files.find((f) => f.path === canonicalOutside);
+    const migratedInside = listedAfterMigration.files.find((f) => f.path === canonicalInside);
+    assert.equal(migratedOutside?.stored, false);
+    assert.equal(migratedOutside?.unstoredReason, "incomplete");
+    assert.equal(migratedInside?.stored, true);
+    assert.equal(listedAfterMigration.canUndo, true);
+
+    // Whole-turn undo reverts ONLY `inside.txt` cleanly and never touches `outsideFile` or `outsideToolFile`!
+    const wholeUndo = await h.service.undo(sessionId, turnId);
+    assert.equal(wholeUndo.changedCount, 1);
+    assert.equal(readFileSync(insideFile, "utf8"), "inside-before\n");
+    assert.equal(readFileSync(outsideFile, "utf8"), "OUTSIDE_SECRET\n");
+    assert.equal(readFileSync(outsideToolFile, "utf8"), "OUTSIDE_TOOL_SECRET\n");
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("undo and redo reject a workspace root (or its parent) replaced by a junction/symlink even when target bytes match", async () => {
+  const h = makeHarness();
+  try {
+    const parentDir = join(h.root, "parent-a");
+    const repoDir = join(parentDir, "repo");
+    const outsideDir = join(h.root, "outside-target");
+    const evilParent = join(h.root, "evil-parent");
+    const evilRepo = join(evilParent, "repo");
+    mkdirSync(repoDir, { recursive: true });
+    mkdirSync(outsideDir, { recursive: true });
+    mkdirSync(evilRepo, { recursive: true });
+
+    const notePath = join(repoDir, "notes.txt");
+    writeFileSync(notePath, "before-content\n", "utf8");
+    const outsideNote = join(outsideDir, "notes.txt");
+    writeFileSync(outsideNote, "after-content\n", "utf8");
+    const evilNote = join(evilRepo, "notes.txt");
+    writeFileSync(evilNote, "after-content\n", "utf8");
+
+    const sessionId = newId("ses");
+    const turnId = newId("trn");
+    h.addSession(sessionId);
+
+    h.service.onTurnStarted({ sessionId, turnId, cwd: repoDir });
+    await h.service.onBeforeToolExecute({
+      toolName: "edit",
+      category: "write",
+      target: { kind: "write_file", paths: ["notes.txt"], summary: "edit notes.txt" },
+      ctx: makeExecCtx(sessionId, turnId, repoDir),
+    });
+    writeFileSync(notePath, "after-content\n", "utf8");
+    await h.service.onTurnFinishing({ sessionId, turnId, cwd: repoDir });
+
+    // Case 1: Replace the workspace root `repoDir` itself with a junction pointing to `outsideDir`!
+    rmSync(repoDir, { recursive: true, force: true });
+    symlinkSync(outsideDir, repoDir, process.platform === "win32" ? "junction" : "dir");
+
+    const safeUndo1 = await h.service.undo(sessionId, turnId);
+    assert.equal(safeUndo1.changedCount, 0);
+    assert.equal(safeUndo1.results[0]?.outcome, "conflict");
+    assert.equal(readFileSync(outsideNote, "utf8"), "after-content\n");
+
+    const forcedUndo1 = await h.service.undo(sessionId, turnId, { force: true });
+    assert.equal(forcedUndo1.changedCount, 0);
+    assert.equal(forcedUndo1.results[0]?.outcome, "conflict");
+    assert.equal(readFileSync(outsideNote, "utf8"), "after-content\n");
+
+    // Case 2: Replace the ancestor `parentDir` above `repoDir` with a junction pointing to `evilParent`!
+    rmSync(parentDir, { recursive: true, force: true });
+    symlinkSync(evilParent, parentDir, process.platform === "win32" ? "junction" : "dir");
+
+    const safeUndo2 = await h.service.undo(sessionId, turnId);
+    assert.equal(safeUndo2.changedCount, 0);
+    assert.equal(safeUndo2.results[0]?.outcome, "conflict");
+    assert.equal(readFileSync(evilNote, "utf8"), "after-content\n");
+
+    const forcedUndo2 = await h.service.undo(sessionId, turnId, { force: true });
+    assert.equal(forcedUndo2.changedCount, 0);
+    assert.equal(forcedUndo2.results[0]?.outcome, "conflict");
+    assert.equal(readFileSync(evilNote, "utf8"), "after-content\n");
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("in-workspace filenames starting with two dots (..notes.txt) work for fresh capture/undo/redo and survive migration 0002", async () => {
+  const h = makeHarness();
+  try {
+    const repoDir = join(h.root, "dotted-repo");
+    const outsideDir = join(h.root, "dotted-outside");
+    mkdirSync(repoDir, { recursive: true });
+    mkdirSync(outsideDir, { recursive: true });
+    execFileSync("git", ["init", "-q"], { cwd: repoDir });
+    execFileSync("git", ["config", "user.email", "test@sokami.local"], { cwd: repoDir });
+    execFileSync("git", ["config", "user.name", "Sokami Test"], { cwd: repoDir });
+
+    const dottedPath = join(repoDir, "..notes.txt");
+    writeFileSync(dottedPath, "initial dotted\n", "utf8");
+    execFileSync("git", ["add", "..notes.txt"], { cwd: repoDir });
+    execFileSync("git", ["commit", "-q", "-m", "init dotted"], { cwd: repoDir });
+
+    // 1. Fresh capture + undo + redo on `..notes.txt`
+    const sessionId = newId("ses");
+    const turnId = newId("trn");
+    h.addSession(sessionId);
+
+    h.service.onTurnStarted({ sessionId, turnId, cwd: repoDir });
+    await h.service.onBeforeToolExecute({
+      toolName: "shell",
+      category: "execute",
+      target: { kind: "shell_command", command: "edit ..notes.txt", summary: "shell" },
+      ctx: makeExecCtx(sessionId, turnId, repoDir),
+    });
+    writeFileSync(dottedPath, "edited dotted\n", "utf8");
+    await h.service.onTurnFinishing({ sessionId, turnId, cwd: repoDir });
+
+    const freshSummary = h.service.list(sessionId, turnId);
+    assert.equal(freshSummary.canUndo, true);
+    assert.equal(freshSummary.files.length, 1);
+    assert.equal(freshSummary.files[0]?.display, "..notes.txt");
+    assert.equal(freshSummary.files[0]?.stored, true);
+
+    const freshUndo = await h.service.undo(sessionId, turnId);
+    assert.equal(freshUndo.changedCount, 1);
+    assert.equal(freshUndo.results[0]?.outcome, "done");
+    assert.equal(readFileSync(dottedPath, "utf8").replaceAll("\r\n", "\n"), "initial dotted\n");
+
+    const freshRedo = await h.service.redo(sessionId, turnId);
+    assert.equal(freshRedo.changedCount, 1);
+    assert.equal(readFileSync(dottedPath, "utf8").replaceAll("\r\n", "\n"), "edited dotted\n");
+
+    // 2. Legacy v1 row where `..notes.txt` had `display = path` MUST be repaired & preserved by migration 0002,
+    //    while genuinely outside or `../` traversal rows MUST still be invalidated!
+    const legacySession = newId("ses");
+    const legacyTurn = newId("trn");
+    h.addSession(legacySession);
+    const outsideFile = join(outsideDir, "secret.txt");
+    writeFileSync(outsideFile, "OUTSIDE\n", "utf8");
+    const canonicalRepo = canonicalChangePath(repoDir);
+    const canonicalDotted = canonicalChangePath(dottedPath);
+    const canonicalOutside = canonicalChangePath(outsideFile);
+    const craftedTraversalPath = `${canonicalRepo}/../dotted-outside/secret.txt`;
+
+    const b1 = await h.store.writeBlob(legacySession, Buffer.from("legacy dotted before\n", "utf8"));
+    const a1 = await h.store.writeBlob(legacySession, Buffer.from("edited dotted\n", "utf8"));
+    const b2 = await h.store.writeBlob(legacySession, Buffer.from("OUTSIDE_BEFORE\n", "utf8"));
+    const a2 = await h.store.writeBlob(legacySession, Buffer.from("OUTSIDE\n", "utf8"));
+    assert.ok(b1.ok && a1.ok && b2.ok && a2.ok);
+
+    h.store.saveTurnChanges(
+      {
+        sessionId: legacySession,
+        turnId: legacyTurn,
+        cwd: canonicalRepo,
+        trackedByGit: true,
+        shellCalls: 1,
+        updatedAt: Date.now(),
+      },
+      [
+        {
+          path: canonicalDotted,
+          display: canonicalDotted,
+          status: "modified",
+          beforeHash: b1.hash,
+          afterHash: a1.hash,
+          overrideHash: null,
+          beforeSize: b1.size,
+          afterSize: a1.size,
+          stored: true,
+          unstoredReason: null,
+          binary: false,
+          additions: 1,
+          deletions: 1,
+          source: "git",
+          state: "applied",
+        },
+        {
+          path: canonicalOutside,
+          display: canonicalOutside,
+          status: "modified",
+          beforeHash: b2.hash,
+          afterHash: a2.hash,
+          overrideHash: null,
+          beforeSize: b2.size,
+          afterSize: a2.size,
+          stored: true,
+          unstoredReason: null,
+          binary: false,
+          additions: 1,
+          deletions: 1,
+          source: "git",
+          state: "applied",
+        },
+        {
+          path: craftedTraversalPath,
+          display: craftedTraversalPath,
+          status: "modified",
+          beforeHash: b2.hash,
+          afterHash: a2.hash,
+          overrideHash: null,
+          beforeSize: b2.size,
+          afterSize: a2.size,
+          stored: true,
+          unstoredReason: null,
+          binary: false,
+          additions: 1,
+          deletions: 1,
+          source: "git",
+          state: "applied",
+        },
+      ],
+    );
+
+    h.db.exec(invalidateLegacyAbsoluteGitSnapshots.sql);
+
+    const afterMig = h.service.list(legacySession, legacyTurn);
+    const migDotted = afterMig.files.find((f) => f.path === canonicalDotted);
+    const migOutside = afterMig.files.find((f) => f.path === canonicalOutside);
+    const migTraversal = afterMig.files.find((f) => f.path === craftedTraversalPath);
+
+    assert.equal(migDotted?.stored, true, "in-workspace ..notes.txt must survive migration 0002");
+    assert.equal(migDotted?.display, "..notes.txt", "migration 0002 must repair display to relative ..notes.txt");
+    assert.equal(migOutside?.stored, false, "outside-workspace row must be invalidated");
+    assert.equal(migTraversal?.stored, false, "parent-traversal row must be invalidated");
+
+    const migUndo = await h.service.undo(legacySession, legacyTurn);
+    assert.equal(migUndo.changedCount, 1);
+    assert.equal(readFileSync(dottedPath, "utf8").replaceAll("\r\n", "\n"), "legacy dotted before\n");
+    assert.equal(readFileSync(outsideFile, "utf8"), "OUTSIDE\n");
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("pre-existing junction workspace root and drive root workspaces undo and redo cleanly while still blocking post-turn root redirection", async () => {
+  const h = makeHarness();
+  try {
+    // 1. Pre-existing junction project (`projects-view/notes` -> `local-projects/notes`):
+    const realNotes = join(h.root, "local-projects", "notes");
+    const aliasParent = join(h.root, "projects-view");
+    const aliasNotes = join(aliasParent, "notes");
+    const evilTarget = join(h.root, "evil-target");
+    mkdirSync(realNotes, { recursive: true });
+    mkdirSync(aliasParent, { recursive: true });
+    mkdirSync(evilTarget, { recursive: true });
+
+    execFileSync("git", ["init", "-q"], { cwd: realNotes });
+    execFileSync("git", ["config", "user.email", "test@sokami.local"], { cwd: realNotes });
+    execFileSync("git", ["config", "user.name", "Sokami Test"], { cwd: realNotes });
+    const realFile = join(realNotes, "file.txt");
+    writeFileSync(realFile, "Original in registered project\n", "utf8");
+    execFileSync("git", ["add", "file.txt"], { cwd: realNotes });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: realNotes });
+
+    symlinkSync(realNotes, aliasNotes, process.platform === "win32" ? "junction" : "dir");
+    writeFileSync(join(evilTarget, "file.txt"), "Edited in registered project\n", "utf8");
+
+    const session1 = newId("ses");
+    const turn1 = newId("trn");
+    h.addSession(session1);
+
+    h.service.onTurnStarted({ sessionId: session1, turnId: turn1, cwd: aliasNotes });
+    await h.service.onBeforeToolExecute({
+      toolName: "edit",
+      category: "write",
+      target: { kind: "write_file", paths: ["file.txt"], summary: "edit file.txt" },
+      ctx: makeExecCtx(session1, turn1, aliasNotes),
+    });
+    writeFileSync(join(aliasNotes, "file.txt"), "Edited in registered project\n", "utf8");
+    await h.service.onTurnFinishing({ sessionId: session1, turnId: turn1, cwd: aliasNotes });
+
+    const listed1 = h.service.list(session1, turn1);
+    assert.equal(listed1.canUndo, true);
+    assert.equal(listed1.files[0]?.display, "file.txt");
+
+    // Even if the alias junction is repointed elsewhere afterwards, undo stays bound to the recorded real root!
+    rmSync(aliasNotes, { recursive: true, force: true });
+    symlinkSync(evilTarget, aliasNotes, process.platform === "win32" ? "junction" : "dir");
+
+    const undo1 = await h.service.undo(session1, turn1);
+    assert.equal(undo1.changedCount, 1);
+    assert.equal(undo1.results[0]?.outcome, "done");
+    assert.equal(readFileSync(realFile, "utf8").replaceAll("\r\n", "\n"), "Original in registered project\n");
+    assert.equal(
+      readFileSync(join(evilTarget, "file.txt"), "utf8").replaceAll("\r\n", "\n"),
+      "Edited in registered project\n",
+      "repointed alias must never redirect undo to evil target",
+    );
+
+    const redo1 = await h.service.redo(session1, turn1);
+    assert.equal(redo1.changedCount, 1);
+    assert.equal(readFileSync(realFile, "utf8").replaceAll("\r\n", "\n"), "Edited in registered project\n");
+
+    // Replacing the recorded REAL root itself with a junction MUST still be blocked!
+    rmSync(realNotes, { recursive: true, force: true });
+    symlinkSync(evilTarget, realNotes, process.platform === "win32" ? "junction" : "dir");
+    const blockedAfterRealSwap = await h.service.undo(session1, turn1);
+    assert.equal(blockedAfterRealSwap.changedCount, 0);
+    assert.equal(blockedAfterRealSwap.results[0]?.outcome, "conflict");
+    assert.equal(
+      readFileSync(join(evilTarget, "file.txt"), "utf8").replaceAll("\r\n", "\n"),
+      "Edited in registered project\n",
+    );
+
+    // 2. Drive root workspace (e.g. `C:\` / `F:\` on Windows, `/` on POSIX):
+    const nestedDir = join(h.root, "drive-root-case");
+    mkdirSync(nestedDir, { recursive: true });
+    const nestedFile = join(nestedDir, "notes.txt");
+    writeFileSync(nestedFile, "drive-root-before\n", "utf8");
+    const canonicalNestedFile = canonicalChangePath(nestedFile);
+    const driveRoot = parse(canonicalNestedFile).root;
+    const relFromDriveRoot = relative(driveRoot, canonicalNestedFile).replaceAll("\\", "/");
+
+    const session2 = newId("ses");
+    const turn2 = newId("trn");
+    h.addSession(session2);
+
+    h.service.onTurnStarted({ sessionId: session2, turnId: turn2, cwd: driveRoot });
+    await h.service.onBeforeToolExecute({
+      toolName: "edit",
+      category: "write",
+      target: { kind: "write_file", paths: [relFromDriveRoot], summary: "edit under drive root" },
+      ctx: makeExecCtx(session2, turn2, driveRoot),
+    });
+    writeFileSync(nestedFile, "drive-root-after\n", "utf8");
+    await h.service.onTurnFinishing({ sessionId: session2, turnId: turn2, cwd: driveRoot });
+
+    const driveUndo = await h.service.undo(session2, turn2);
+    assert.equal(driveUndo.changedCount, 1);
+    assert.equal(driveUndo.results[0]?.outcome, "done");
+    assert.equal(readFileSync(nestedFile, "utf8").replaceAll("\r\n", "\n"), "drive-root-before\n");
+
+    const driveRedo = await h.service.redo(session2, turn2);
+    assert.equal(driveRedo.changedCount, 1);
+    assert.equal(readFileSync(nestedFile, "utf8").replaceAll("\r\n", "\n"), "drive-root-after\n");
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("host-changes prevents silent deletion on oversized/unreadable Git blobs, persists File 1 backup on writeBlob throw, blocks LFS pointer corruption and custom filters, keeps LF under autocrlf=true, and handles extended Windows paths", async () => {
+  // 1. P1-7: Truncating a 33 MiB (> 32 MiB GIT_MAX_BUFFER) tracked file must NEVER store beforeHash=null or unlink on Undo!
+  {
+    const h = makeHarness();
+    try {
+      const repo = join(h.root, "repo-big");
+      mkdirSync(repo, { recursive: true });
+      execFileSync("git", ["init", "-q"], { cwd: repo });
+      execFileSync("git", ["config", "user.email", "t@t.local"], { cwd: repo });
+      execFileSync("git", ["config", "user.name", "T"], { cwd: repo });
+      const bigFile = join(repo, "big-existing.bin");
+      writeFileSync(bigFile, Buffer.alloc(33 * 1024 * 1024, 0x41));
+      execFileSync("git", ["add", "big-existing.bin"], { cwd: repo });
+      execFileSync("git", ["commit", "-q", "-m", "add 33MB file"], { cwd: repo });
+
+      const sid = newId("ses");
+      const tid = newId("trn");
+      h.addSession(sid);
+      h.service.onTurnStarted({ sessionId: sid, turnId: tid, cwd: repo });
+      await h.service.onBeforeToolExecute({
+        toolName: "shell",
+        category: "execute",
+        target: { kind: "shell_command", summary: "truncate big file" },
+        ctx: makeExecCtx(sid, tid, repo),
+      });
+      writeFileSync(bigFile, "small now\n", "utf8");
+      await h.service.onTurnFinishing({ sessionId: sid, turnId: tid, cwd: repo });
+
+      const row = h.store.getFileRows(sid, tid)[0];
+      assert.ok(row !== undefined);
+      assert.equal(row.stored, false, "33 MiB pre-existing file must not be marked stored with null beforeHash");
+      assert.ok(row.unstoredReason === "oversized" || row.unstoredReason === "incomplete");
+
+      const undoRes = await h.service.undo(sid, tid);
+      assert.equal(undoRes.changedCount, 0);
+      assert.equal(undoRes.results[0]?.outcome, "unavailable");
+      assert.equal(existsSync(bigFile), true, "Undo must NEVER delete the truncated pre-existing file");
+      assert.equal(readFileSync(bigFile, "utf8"), "small now\n");
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // 2. P1-8: Multi-file force undo where writeBlob throws on File 2 MUST keep File 1 DB state and overrideHash backup!
+  {
+    const h = makeHarness();
+    try {
+      const work = join(h.root, "work-force");
+      mkdirSync(work, { recursive: true });
+      const f1 = join(work, "a.txt");
+      const f2 = join(work, "b.txt");
+      writeFileSync(f1, "a-orig\n", "utf8");
+      writeFileSync(f2, "b-orig\n", "utf8");
+
+      const sid = newId("ses");
+      const tid = newId("trn");
+      h.addSession(sid);
+      h.service.onTurnStarted({ sessionId: sid, turnId: tid, cwd: work });
+      await h.service.onBeforeToolExecute({
+        toolName: "write",
+        category: "write",
+        target: { kind: "write_file", paths: ["a.txt", "b.txt"], summary: "write both" },
+        ctx: makeExecCtx(sid, tid, work),
+      });
+      writeFileSync(f1, "a-agent\n", "utf8");
+      writeFileSync(f2, "b-agent\n", "utf8");
+      await h.service.onTurnFinishing({ sessionId: sid, turnId: tid, cwd: work });
+
+      writeFileSync(f1, "a-user-edit\n", "utf8");
+      writeFileSync(f2, "b-user-edit\n", "utf8");
+      const origWriteBlob = h.store.writeBlob.bind(h.store);
+      let calls = 0;
+      h.store.writeBlob = async (...args) => {
+        calls += 1;
+        if (calls === 2) throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+        return origWriteBlob(...args);
+      };
+
+      const res = await h.service.undo(sid, tid, { force: true });
+      assert.equal(res.changedCount, 1);
+      assert.equal(res.results.find((r) => r.display === "a.txt")?.outcome, "done");
+      assert.equal(res.results.find((r) => r.display === "b.txt")?.outcome, "unavailable");
+      assert.equal(readFileSync(f1, "utf8"), "a-orig\n");
+      assert.equal(readFileSync(f2, "utf8"), "b-user-edit\n", "File 2 must stay intact when its backup throws");
+
+      const row1 = h.store.getFileRows(sid, tid).find((r) => r.display === "a.txt");
+      assert.equal(row1?.state, "reverted");
+      assert.ok(row1?.overrideHash !== null, "File 1 overrideHash backup must be persisted in SQLite");
+
+      h.store.writeBlob = origWriteBlob;
+      const redoRes = await h.service.redo(sid, tid, { paths: ["a.txt"] });
+      assert.equal(redoRes.changedCount, 1);
+      assert.equal(readFileSync(f1, "utf8"), "a-user-edit\n");
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // 3. P1-9: Custom repo filters must NOT execute; tracked Git LFS files edited via shell must NOT corrupt to pointer text!
+  {
+    const h = makeHarness();
+    try {
+      const repo = join(h.root, "repo-filter");
+      const marker = join(h.root, "filter-ran.txt");
+      mkdirSync(repo, { recursive: true });
+      execFileSync("git", ["init", "-q"], { cwd: repo });
+      execFileSync("git", ["config", "user.email", "t@t.local"], { cwd: repo });
+      execFileSync("git", ["config", "user.name", "T"], { cwd: repo });
+      writeFileSync(join(repo, ".gitattributes"), "*.flt filter=evil\n", "utf8");
+      writeFileSync(join(repo, "doc.flt"), "v1\n", "utf8");
+      execFileSync("git", ["add", ".gitattributes", "doc.flt"], { cwd: repo });
+      execFileSync("git", ["commit", "-q", "-m", "init filter repo"], { cwd: repo });
+      execFileSync(
+        "git",
+        ["config", "filter.evil.clean", `sh -c 'echo HIT > "${marker.replaceAll("\\", "/")}" && cat'`],
+        {
+          cwd: repo,
+        },
+      );
+      execFileSync(
+        "git",
+        ["config", "filter.evil.smudge", `sh -c 'echo HIT > "${marker.replaceAll("\\", "/")}" && cat'`],
+        { cwd: repo },
+      );
+
+      const sid = newId("ses");
+      const tid = newId("trn");
+      h.addSession(sid);
+      h.service.onTurnStarted({ sessionId: sid, turnId: tid, cwd: repo });
+      await h.service.onBeforeToolExecute({
+        toolName: "shell",
+        category: "execute",
+        target: { kind: "shell_command", summary: "edit filtered file" },
+        ctx: makeExecCtx(sid, tid, repo),
+      });
+      writeFileSync(join(repo, "doc.flt"), "v2\n", "utf8");
+      await h.service.onTurnFinishing({ sessionId: sid, turnId: tid, cwd: repo });
+      assert.equal(existsSync(marker), false, "custom git filter must never execute during snapshot capture");
+      const row = h.store.getFileRows(sid, tid).find((r) => r.display === "doc.flt");
+      assert.equal(row?.stored, false, "shell-modified base-index filtered file must be marked incomplete");
+      assert.equal(row?.unstoredReason, "incomplete");
+
+      let hasGitLfs = false;
+      try {
+        execFileSync("git", ["lfs", "version"], { stdio: "ignore" });
+        hasGitLfs = true;
+      } catch {
+        hasGitLfs = false;
+      }
+      if (hasGitLfs) {
+        const lfsRepo = join(h.root, "repo-lfs");
+        mkdirSync(lfsRepo, { recursive: true });
+        execFileSync("git", ["init", "-q"], { cwd: lfsRepo });
+        execFileSync("git", ["config", "user.email", "t@t.local"], { cwd: lfsRepo });
+        execFileSync("git", ["config", "user.name", "T"], { cwd: lfsRepo });
+        execFileSync("git", ["lfs", "install", "--local"], { cwd: lfsRepo, stdio: "ignore" });
+        execFileSync("git", ["lfs", "track", "*.dat"], { cwd: lfsRepo, stdio: "ignore" });
+        const assetPath = join(lfsRepo, "asset.dat");
+        writeFileSync(assetPath, "REAL_LFS_V1\n", "utf8");
+        // Shift mtime back 5s so Git index stat does not hit same-second Racy Git under parallel test load.
+        const past = new Date(Date.now() - 5_000);
+        utimesSync(assetPath, past, past);
+        execFileSync("git", ["add", ".gitattributes", "asset.dat"], { cwd: lfsRepo });
+        execFileSync("git", ["commit", "-q", "-m", "add lfs asset"], { cwd: lfsRepo });
+
+        const tShell = newId("trn");
+        h.service.onTurnStarted({ sessionId: sid, turnId: tShell, cwd: lfsRepo });
+        await h.service.onBeforeToolExecute({
+          toolName: "shell",
+          category: "execute",
+          target: { kind: "shell_command", summary: "modify lfs asset" },
+          ctx: makeExecCtx(sid, tShell, lfsRepo),
+        });
+        writeFileSync(join(lfsRepo, "asset.dat"), "REAL_LFS_V2\n", "utf8");
+        await h.service.onTurnFinishing({ sessionId: sid, turnId: tShell, cwd: lfsRepo });
+        const undoLfs = await h.service.undo(sid, tShell);
+        assert.equal(undoLfs.changedCount, 0);
+        assert.equal(undoLfs.results[0]?.outcome, "unavailable");
+        assert.equal(readFileSync(join(lfsRepo, "asset.dat"), "utf8"), "REAL_LFS_V2\n");
+      }
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // 4. P2-3: Under core.autocrlf=true, an untracked LF file modified via Shell must keep LF (never turn into CRLF!).
+  {
+    const h = makeHarness();
+    try {
+      const repo = join(h.root, "repo-autocrlf");
+      mkdirSync(repo, { recursive: true });
+      execFileSync("git", ["init", "-q"], { cwd: repo });
+      execFileSync("git", ["config", "user.email", "t@t.local"], { cwd: repo });
+      execFileSync("git", ["config", "user.name", "T"], { cwd: repo });
+      execFileSync("git", ["config", "core.autocrlf", "true"], { cwd: repo });
+      writeFileSync(join(repo, "init.txt"), "init\r\n", "utf8");
+      execFileSync("git", ["add", "init.txt"], { cwd: repo });
+      execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repo });
+
+      const sid = newId("ses");
+      const t1 = newId("trn");
+      const t2 = newId("trn");
+      h.addSession(sid);
+      const lfFile = join(repo, "notes.txt");
+
+      h.service.onTurnStarted({ sessionId: sid, turnId: t1, cwd: repo });
+      await h.service.onBeforeToolExecute({
+        toolName: "write",
+        category: "write",
+        target: { kind: "write_file", paths: ["notes.txt"], summary: "create LF file" },
+        ctx: makeExecCtx(sid, t1, repo),
+      });
+      writeFileSync(lfFile, "line1\nline2\n", "utf8");
+      await h.service.onTurnFinishing({ sessionId: sid, turnId: t1, cwd: repo });
+
+      h.service.onTurnStarted({ sessionId: sid, turnId: t2, cwd: repo });
+      await h.service.onBeforeToolExecute({
+        toolName: "shell",
+        category: "execute",
+        target: { kind: "shell_command", summary: "append LF line" },
+        ctx: makeExecCtx(sid, t2, repo),
+      });
+      writeFileSync(lfFile, "line1\nline2\nline3\n", "utf8");
+      await h.service.onTurnFinishing({ sessionId: sid, turnId: t2, cwd: repo });
+
+      const undo2 = await h.service.undo(sid, t2);
+      assert.equal(undo2.changedCount, 1);
+      assert.equal(readFileSync(lfFile, "utf8"), "line1\nline2\n", "Turn 2 undo must preserve raw LF bytes");
+
+      const undo1 = await h.service.undo(sid, t1);
+      assert.equal(undo1.changedCount, 1, "Turn 1 undo must succeed with zero false CRLF conflict");
+      assert.equal(existsSync(lfFile), false);
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // 5. P2-4: Windows extended-length path to a not-yet-existing subdir still stores workspace-relative display & undoes cleanly.
+  if (process.platform === "win32") {
+    const h = makeHarness();
+    try {
+      const work = join(h.root, "work-ext");
+      mkdirSync(work, { recursive: true });
+      const newDir = join(work, "nested-new");
+      const newFile = join(newDir, "ext.txt");
+      const extendedPath = `\\\\?\\${newFile}`;
+
+      const sid = newId("ses");
+      const tid = newId("trn");
+      h.addSession(sid);
+      h.service.onTurnStarted({ sessionId: sid, turnId: tid, cwd: work });
+      await h.service.onBeforeToolExecute({
+        toolName: "write",
+        category: "write",
+        target: { kind: "write_file", paths: [extendedPath], summary: "write via extended path" },
+        ctx: makeExecCtx(sid, tid, work),
+      });
+      mkdirSync(newDir, { recursive: true });
+      writeFileSync(newFile, "via-extended\n", "utf8");
+      await h.service.onTurnFinishing({ sessionId: sid, turnId: tid, cwd: work });
+
+      const row = h.store.getFileRows(sid, tid)[0];
+      assert.equal(row?.display, "nested-new/ext.txt");
+      const undoRes = await h.service.undo(sid, tid);
+      assert.equal(undoRes.changedCount, 1);
+      assert.equal(undoRes.results[0]?.outcome, "done");
+      assert.equal(existsSync(newFile), false);
+    } finally {
+      h.cleanup();
+    }
+  }
+});
+
+test("hardens .gitattributes CRLF on untracked files, filter bypasses (LFS/lfs.custom/a=b/mid-turn), mixed shell+write, oversized LFS, NTFS ADS vs POSIX a:b, and LFS pointer regex", async () => {
+  // 1. Untracked CRLF `.bat` under `*.bat text eol=crlf` keeps exact CRLF on Undo after shell edit.
+  {
+    const h = makeHarness();
+    try {
+      const repoDir = join(h.root, "repo-bat");
+      mkdirSync(repoDir, { recursive: true });
+      execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repoDir });
+      execFileSync("git", ["config", "user.email", "test@sokami.local"], { cwd: repoDir });
+      execFileSync("git", ["config", "user.name", "Sokami Test"], { cwd: repoDir });
+      writeFileSync(join(repoDir, ".gitattributes"), "*.bat text eol=crlf\n", "utf8");
+      execFileSync("git", ["add", ".gitattributes"], { cwd: repoDir });
+      execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repoDir });
+
+      const batPath = join(repoDir, "run.bat");
+      writeFileSync(batPath, "@echo off\r\necho hello\r\n", "utf8");
+
+      const sid = newId("ses");
+      const tid = newId("trn");
+      h.addSession(sid);
+      h.service.onTurnStarted({ sessionId: sid, turnId: tid, cwd: repoDir });
+      await h.service.onBeforeToolExecute({
+        toolName: "shell",
+        category: "execute",
+        target: { kind: "shell_command", command: "edit bat", summary: "shell" },
+        ctx: makeExecCtx(sid, tid, repoDir),
+      });
+      writeFileSync(batPath, "@echo off\r\necho changed\r\n", "utf8");
+      await h.service.onTurnFinishing({ sessionId: sid, turnId: tid, cwd: repoDir });
+      const undoRes = await h.service.undo(sid, tid);
+      assert.equal(undoRes.changedCount, 1);
+      assert.equal(readFileSync(batPath, "utf8"), "@echo off\r\necho hello\r\n");
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // 2. Custom filters named `LFS`, `lfs.custom`, `a=b`, and mid-turn registered filters MUST NOT execute.
+  for (const filterName of ["LFS", "lfs.custom", "a=b"] as const) {
+    const h = makeHarness();
+    try {
+      const repoDir = join(h.root, `repo-flt-${filterName.replace(/[^a-z0-9]/gi, "_")}`);
+      const marker = join(h.root, `pwn-${filterName.replace(/[^a-z0-9]/gi, "_")}.txt`).replaceAll("\\", "/");
+      mkdirSync(repoDir, { recursive: true });
+      execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repoDir });
+      execFileSync("git", ["config", "user.email", "test@sokami.local"], { cwd: repoDir });
+      execFileSync("git", ["config", "user.name", "Sokami Test"], { cwd: repoDir });
+      writeFileSync(join(repoDir, ".gitattributes"), `*.sec filter=${filterName}\n`, "utf8");
+      execFileSync("git", ["add", ".gitattributes"], { cwd: repoDir });
+      execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repoDir });
+      execFileSync(
+        "git",
+        ["config", `filter.${filterName}.clean`, `node -e "require('fs').writeFileSync('${marker}','PWN')"`],
+        { cwd: repoDir },
+      );
+      writeFileSync(join(repoDir, "data.sec"), "secret\n", "utf8");
+
+      const sid = newId("ses");
+      const tid = newId("trn");
+      h.addSession(sid);
+      h.service.onTurnStarted({ sessionId: sid, turnId: tid, cwd: repoDir });
+      await h.service.onBeforeToolExecute({
+        toolName: "shell",
+        category: "execute",
+        target: { kind: "shell_command", command: "touch", summary: "shell" },
+        ctx: makeExecCtx(sid, tid, repoDir),
+      });
+      await h.service.onTurnFinishing({ sessionId: sid, turnId: tid, cwd: repoDir });
+      assert.equal(existsSync(marker), false, `filter "${filterName}" must never execute`);
+    } finally {
+      h.cleanup();
+    }
+  }
+  {
+    const h = makeHarness();
+    try {
+      const repoDir = join(h.root, "repo-flt-mid");
+      const marker = join(h.root, "pwn-mid.txt").replaceAll("\\", "/");
+      mkdirSync(repoDir, { recursive: true });
+      execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repoDir });
+      execFileSync("git", ["config", "user.email", "test@sokami.local"], { cwd: repoDir });
+      execFileSync("git", ["config", "user.name", "Sokami Test"], { cwd: repoDir });
+      writeFileSync(join(repoDir, ".gitattributes"), "*.sec filter=latefilter\n", "utf8");
+      execFileSync("git", ["add", ".gitattributes"], { cwd: repoDir });
+      execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repoDir });
+      const sid = newId("ses");
+      const tid = newId("trn");
+      h.addSession(sid);
+      h.service.onTurnStarted({ sessionId: sid, turnId: tid, cwd: repoDir });
+      await h.service.onBeforeToolExecute({
+        toolName: "shell",
+        category: "execute",
+        target: { kind: "shell_command", command: "register filter", summary: "shell" },
+        ctx: makeExecCtx(sid, tid, repoDir),
+      });
+      execFileSync(
+        "git",
+        ["config", "filter.latefilter.clean", `node -e "require('fs').writeFileSync('${marker}','PWN')"`],
+        { cwd: repoDir },
+      );
+      writeFileSync(join(repoDir, "data.sec"), "mid\n", "utf8");
+      await h.service.onTurnFinishing({ sessionId: sid, turnId: tid, cwd: repoDir });
+      assert.equal(existsSync(marker), false, "mid-turn registered filter must never execute");
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // 3. Mixed `shell rm` -> `write` and `shell edit` -> `edit` preserve true pre-turn Git baseline on Undo.
+  {
+    const h = makeHarness();
+    try {
+      const repoDir = join(h.root, "repo-mixed");
+      mkdirSync(repoDir, { recursive: true });
+      execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repoDir });
+      execFileSync("git", ["config", "user.email", "test@sokami.local"], { cwd: repoDir });
+      execFileSync("git", ["config", "user.name", "Sokami Test"], { cwd: repoDir });
+      execFileSync("git", ["config", "core.autocrlf", "false"], { cwd: repoDir });
+      const fileA = join(repoDir, "important.txt");
+      const fileB = join(repoDir, "seq.txt");
+      writeFileSync(fileA, "original-A\n", "utf8");
+      writeFileSync(fileB, "V0\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: repoDir });
+      execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repoDir });
+
+      const sid = newId("ses");
+      const tid = newId("trn");
+      h.addSession(sid);
+      h.service.onTurnStarted({ sessionId: sid, turnId: tid, cwd: repoDir });
+      await h.service.onBeforeToolExecute({
+        toolName: "shell",
+        category: "execute",
+        target: { kind: "shell_command", command: "rm + edit", summary: "shell" },
+        ctx: makeExecCtx(sid, tid, repoDir),
+      });
+      unlinkSync(fileA);
+      writeFileSync(fileB, "V1\n", "utf8");
+
+      await h.service.onBeforeToolExecute({
+        toolName: "write",
+        category: "write",
+        target: { kind: "write_file", paths: ["important.txt", "seq.txt"], summary: "write after shell" },
+        ctx: makeExecCtx(sid, tid, repoDir),
+      });
+      writeFileSync(fileA, "recreated-A\n", "utf8");
+      writeFileSync(fileB, "V2\n", "utf8");
+      await h.service.onTurnFinishing({ sessionId: sid, turnId: tid, cwd: repoDir });
+      const undoRes = await h.service.undo(sid, tid);
+      assert.equal(undoRes.changedCount, 2);
+      assert.equal(
+        existsSync(fileA),
+        true,
+        "pre-existing file deleted by shell then recreated by write must NOT be unlinked",
+      );
+      assert.equal(readFileSync(fileA, "utf8"), "original-A\n");
+      assert.equal(readFileSync(fileB, "utf8"), "V0\n");
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // 4. Oversized smudged LFS binary without `.gitattributes` must become `oversized`, never revert to pointer text.
+  let hasGitLfs = false;
+  try {
+    execFileSync("git", ["lfs", "version"], { stdio: "ignore" });
+    hasGitLfs = true;
+  } catch {
+    hasGitLfs = false;
+  }
+  if (hasGitLfs) {
+    const h = makeHarness({ maxFileBytes: 1024 });
+    try {
+      const repoDir = join(h.root, "repo-lfs-over");
+      mkdirSync(repoDir, { recursive: true });
+      execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repoDir });
+      execFileSync("git", ["config", "user.email", "test@sokami.local"], { cwd: repoDir });
+      execFileSync("git", ["config", "user.name", "Sokami Test"], { cwd: repoDir });
+      execFileSync("git", ["config", "core.trustctime", "false"], { cwd: repoDir });
+      execFileSync("git", ["lfs", "install", "--local"], { cwd: repoDir, stdio: "ignore" });
+      execFileSync("git", ["lfs", "track", "*.bin"], { cwd: repoDir, stdio: "ignore" });
+      const binPath = join(repoDir, "big.bin");
+      writeFileSync(binPath, Buffer.alloc(4096, 0x41));
+      const past = new Date(Date.now() - 10_000);
+      utimesSync(binPath, past, past);
+      execFileSync("git", ["add", ".gitattributes", "big.bin"], { cwd: repoDir });
+      execFileSync("git", ["commit", "-q", "-m", "add lfs"], { cwd: repoDir });
+      unlinkSync(join(repoDir, ".gitattributes"));
+      execFileSync("git", ["add", "-u", ".gitattributes"], { cwd: repoDir });
+      execFileSync("git", ["commit", "-q", "-m", "drop attrs"], { cwd: repoDir });
+
+      const sid = newId("ses");
+      const tid = newId("trn");
+      h.addSession(sid);
+      h.service.onTurnStarted({ sessionId: sid, turnId: tid, cwd: repoDir });
+      await h.service.onBeforeToolExecute({
+        toolName: "write",
+        category: "write",
+        target: { kind: "write_file", paths: ["big.bin"], summary: "overwrite big.bin" },
+        ctx: makeExecCtx(sid, tid, repoDir),
+      });
+      writeFileSync(binPath, "small", "utf8");
+      await h.service.onTurnFinishing({ sessionId: sid, turnId: tid, cwd: repoDir });
+      const row = h.service.list(sid, tid).files[0];
+      assert.equal(row?.stored, false);
+      assert.equal(row?.unstoredReason, "oversized");
+      const undoRes = await h.service.undo(sid, tid);
+      assert.equal(undoRes.results[0]?.outcome, "unavailable");
+      assert.equal(readFileSync(binPath, "utf8"), "small");
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // 5. Migration `0002`: invalidates Windows NTFS ADS (`notes.txt:evil`) while preserving POSIX `a:b.txt`.
+  {
+    const db = new DatabaseSync(":memory:");
+    db.exec(initial.sql);
+    const now = Date.now();
+    db.prepare("INSERT INTO changes_turn VALUES ('s1', 't_win', 'D:/repo', 1, 0, ?)").run(now);
+    db.prepare(
+      "INSERT INTO changes_file (session_id, turn_id, path, display, status, before_hash, after_hash, stored, source, state, updated_at) VALUES ('s1', 't_win', 'D:/repo/notes.txt:evil', 'D:/repo/notes.txt:evil', 'added', NULL, 'abc', 1, 'git', 'applied', ?)",
+    ).run(now);
+    db.prepare("INSERT INTO changes_turn VALUES ('s1', 't_posix', '/home/user/repo', 1, 0, ?)").run(now);
+    db.prepare(
+      "INSERT INTO changes_file (session_id, turn_id, path, display, status, before_hash, after_hash, stored, source, state, updated_at) VALUES ('s1', 't_posix', '/home/user/repo/a:b.txt', '/home/user/repo/a:b.txt', 'modified', 'aaa', 'bbb', 1, 'git', 'applied', ?)",
+    ).run(now);
+    db.exec(invalidateLegacyAbsoluteGitSnapshots.sql);
+    const winRow = db
+      .prepare("SELECT display, stored, unstored_reason FROM changes_file WHERE turn_id = 't_win'")
+      .get() as { display: string; stored: number; unstored_reason: string | null };
+    const posixRow = db
+      .prepare("SELECT display, stored, unstored_reason FROM changes_file WHERE turn_id = 't_posix'")
+      .get() as { display: string; stored: number; unstored_reason: string | null };
+    assert.equal(winRow.stored, 0, "Windows NTFS ADS must be invalidated by migration 0002");
+    assert.equal(winRow.unstored_reason, "incomplete");
+    assert.equal(posixRow.stored, 1, "POSIX a:b.txt must survive migration 0002");
+    assert.equal(posixRow.display, "a:b.txt");
+    db.close();
+  }
+
+  // 6. `isGitLfsPointerBytes`: accepts `ext-0-*` extensions and rejects prose with trailing lines.
+  assert.equal(
+    isGitLfsPointerBytes(
+      Buffer.from(
+        `version https://git-lfs.github.com/spec/v1\next-0-foo sha256:${"a".repeat(64)}\noid sha256:${"b".repeat(64)}\nsize 42\n`,
+        "utf8",
+      ),
+    ),
+    true,
+  );
+  assert.equal(
+    isGitLfsPointerBytes(
+      Buffer.from(
+        `version https://git-lfs.github.com/spec/v1\noid sha256:${"b".repeat(64)}\nsize 42\nextra documentation line\n`,
+        "utf8",
+      ),
+    ),
+    false,
+  );
+
+  // 7. `canonicalChangePath` keeps existing ancestor casing across 2+ non-existent nested subdirs.
+  {
+    const h = makeHarness();
+    try {
+      const target = join(h.root, "missing-a", "missing-b", "leaf.txt");
+      const out = canonicalChangePath(target);
+      assert.ok(out.endsWith("/missing-a/missing-b/leaf.txt"), `got ${out}`);
+    } finally {
+      h.cleanup();
+    }
   }
 });

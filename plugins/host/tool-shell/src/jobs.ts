@@ -20,14 +20,20 @@ const STDIO_EXIT_GRACE_MS = 100;
 const ABORT_EXIT_WAIT_MS = 2000;
 /** Delta batching interval for live stdout/stderr streaming so high-throughput commands never flood RPC. */
 const DELTA_THROTTLE_MS = 50;
+/** Throttle interval for pushing background job `shell/jobUpdated` live output tail notifications. */
+const BG_UPDATE_THROTTLE_MS = 250;
 /** Maximum completed background jobs kept in memory before evicting oldest finished entries. */
 const MAX_FINISHED_JOBS = 50;
 
 export interface ShellRunRequest {
   sessionId: SessionId;
+  /** Optional tool `callId` used to support manual foreground promote/kill controls from the UI. */
+  callId?: string;
   command: string;
   cwd: string;
   preference: ShellPreference;
+  /** Whether PowerShell loads `$PROFILE` (`false` by default = `-NoProfile`). */
+  loadProfile?: boolean;
   /** Foreground wait before auto-promoting to a background job (`0` = start directly in background). */
   autoBackgroundMs: number;
   signal: AbortSignal;
@@ -72,6 +78,15 @@ interface ManagedJob {
   done: Promise<void>;
   /** Prevents double `shell/jobUpdated` notification when `kill()` races with `close`. */
   notifiedTerminal: boolean;
+  /** Marks that a user/tool kill was initiated while waiting briefly for stdio drain. */
+  killRequested: boolean;
+  bgUpdateTimer?: NodeJS.Timeout | undefined;
+  killGraceTimer?: NodeJS.Timeout | undefined;
+}
+
+interface ForegroundControl {
+  promote(): BackgroundJobInfo | undefined;
+  kill(): boolean;
 }
 
 export interface ShellJobManager {
@@ -86,6 +101,9 @@ export interface ShellJobManager {
   ): Promise<BackgroundJobInfo | undefined>;
   list(sessionId?: SessionId): BackgroundJobInfo[];
   kill(jobId: BackgroundJobId): boolean;
+  dismiss(jobId: BackgroundJobId): boolean;
+  promoteCall(callId: string): BackgroundJobInfo | undefined;
+  killCall(callId: string): boolean;
   killSession(sessionId: SessionId): number;
   killAll(): void;
 }
@@ -93,6 +111,7 @@ export interface ShellJobManager {
 export interface ShellJobManagerOptions {
   now?: () => number;
   onJobUpdated?: (job: BackgroundJobInfo) => void;
+  onJobRemoved?: (jobId: BackgroundJobId) => void;
   warn?: (message: string, fields: Record<string, unknown>) => void;
 }
 
@@ -124,12 +143,25 @@ function toJobInfo(job: ManagedJob): BackgroundJobInfo {
 export function createShellJobManager(options: ShellJobManagerOptions = {}): ShellJobManager {
   const now = options.now ?? Date.now;
   const onJobUpdated = options.onJobUpdated ?? (() => {});
+  const onJobRemoved = options.onJobRemoved ?? (() => {});
   const jobs = new Map<BackgroundJobId, ManagedJob>();
+  const foregroundControls = new Map<string, ForegroundControl>();
   /** Tracks ALL active runs (foreground + background) so `killSession` & `killAll` never leak foreground children! */
   const activeRuns = new Set<ManagedJob>();
 
   function emitUpdate(job: ManagedJob): void {
     onJobUpdated(toJobInfo(job));
+  }
+
+  function scheduleBgUpdate(job: ManagedJob): void {
+    if (job.notifiedTerminal || job.bgUpdateTimer !== undefined) return;
+    job.bgUpdateTimer = setTimeout(() => {
+      job.bgUpdateTimer = undefined;
+      if (!job.notifiedTerminal && jobs.has(job.id)) {
+        emitUpdate(job);
+      }
+    }, BG_UPDATE_THROTTLE_MS);
+    job.bgUpdateTimer.unref?.();
   }
 
   function pruneFinishedJobs(): void {
@@ -142,14 +174,19 @@ export function createShellJobManager(options: ShellJobManagerOptions = {}): She
     const excess = finished.length - MAX_FINISHED_JOBS;
     for (let i = 0; i < excess; i++) {
       const victim = finished[i];
-      if (victim !== undefined) jobs.delete(victim.id);
+      if (victim !== undefined) {
+        jobs.delete(victim.id);
+        onJobRemoved(victim.id);
+      }
     }
   }
 
   return {
     async run(request) {
       const startedAt = now();
-      const invocation = resolveShellInvocation(request.preference, request.command);
+      const invocation = resolveShellInvocation(request.preference, request.command, process.platform, {
+        loadProfile: request.loadProfile === true,
+      });
       if (request.signal.aborted) {
         invocation.cleanup?.();
         return { kind: "aborted", output: "", shell: invocation.kind, durationMs: 0 };
@@ -186,6 +223,7 @@ export function createShellJobManager(options: ShellJobManagerOptions = {}): She
         outputBytes: 0,
         done,
         notifiedTerminal: false,
+        killRequested: false,
       };
       activeRuns.add(job);
 
@@ -214,7 +252,10 @@ export function createShellJobManager(options: ShellJobManagerOptions = {}): She
       const pushText = (stream: "stdout" | "stderr", text: string): void => {
         if (text === "") return;
         job.buffer = appendRollingBuffer(job.buffer, text, ShellLimits.maxJobBufferBytes);
-        if (!foreground) return;
+        if (!foreground) {
+          scheduleBgUpdate(job);
+          return;
+        }
         if (pendingDeltaStream !== undefined && pendingDeltaStream !== stream) {
           flushDelta();
         }
@@ -238,16 +279,21 @@ export function createShellJobManager(options: ShellJobManagerOptions = {}): She
         if (settled) return;
         settled = true;
         clearTimeout(exitGraceTimer);
+        clearTimeout(job.bgUpdateTimer);
+        job.bgUpdateTimer = undefined;
+        clearTimeout(job.killGraceTimer);
+        job.killGraceTimer = undefined;
         pushText("stdout", stdoutDecoder.end());
         pushText("stderr", stderrDecoder.end());
         flushDelta();
         activeRuns.delete(job);
         invocation.cleanup?.();
-        job.status = killed ? "killed" : "exited";
+        job.status = killed || job.killRequested ? "killed" : "exited";
         job.exitCode = code;
         job.endedAt = now();
         guard.close();
-        if (!foreground && !job.notifiedTerminal) {
+        if (!foreground) {
+          // Always emit the final drained snapshot (even if a timeout fallback already notified earlier).
           job.notifiedTerminal = true;
           emitUpdate(job);
           pruneFinishedJobs();
@@ -275,6 +321,9 @@ export function createShellJobManager(options: ShellJobManagerOptions = {}): She
           if (fgResolved) return;
           fgResolved = true;
           clearTimeout(bgTimer);
+          if (request.callId !== undefined) {
+            foregroundControls.delete(request.callId);
+          }
           flushDelta();
           request.signal.removeEventListener("abort", onAbort);
           resolve(outcome);
@@ -283,6 +332,7 @@ export function createShellJobManager(options: ShellJobManagerOptions = {}): She
         const onAbort = (): void => {
           if (!foreground || fgResolved) return;
           clearTimeout(bgTimer);
+          job.killRequested = true;
           job.status = "killed";
           guard.terminate();
           // Wait briefly for the process tree to finish exiting before reporting aborted (ensures release before report!).
@@ -296,19 +346,32 @@ export function createShellJobManager(options: ShellJobManagerOptions = {}): She
           });
         };
 
-        const promoteToBackground = (): void => {
-          if (fgResolved || settled) return;
+        const promoteToBackground = (): BackgroundJobInfo | undefined => {
+          if (fgResolved || settled) return undefined;
           flushDelta();
           foreground = false;
           jobs.set(job.id, job);
+          const info = toJobInfo(job);
           emitUpdate(job);
           finishForeground({
             kind: "backgrounded",
-            job: toJobInfo(job),
+            job: info,
             outputSoFar: job.buffer,
             durationMs: now() - startedAt,
           });
+          return info;
         };
+
+        if (request.callId !== undefined) {
+          foregroundControls.set(request.callId, {
+            promote: () => promoteToBackground(),
+            kill: () => {
+              if (!foreground || fgResolved || settled) return false;
+              onAbort();
+              return true;
+            },
+          });
+        }
 
         request.signal.addEventListener("abort", onAbort, { once: true });
 
@@ -321,6 +384,15 @@ export function createShellJobManager(options: ShellJobManagerOptions = {}): She
 
         void done.then(() => {
           if (fgResolved) return;
+          if (job.killRequested) {
+            finishForeground({
+              kind: "aborted",
+              output: job.buffer,
+              shell: job.shell,
+              durationMs: now() - startedAt,
+            });
+            return;
+          }
           finishForeground({
             kind: "exited",
             exitCode: job.exitCode,
@@ -382,16 +454,43 @@ export function createShellJobManager(options: ShellJobManagerOptions = {}): She
     kill(jobId) {
       const job = jobs.get(jobId);
       if (job === undefined) return false;
-      if (job.status !== "running") return false;
+      if (job.status !== "running" || job.killRequested) return false;
+      job.killRequested = true;
       job.status = "killed";
       job.endedAt = now();
+      clearTimeout(job.bgUpdateTimer);
+      job.bgUpdateTimer = undefined;
       job.guard.terminate();
-      if (!job.notifiedTerminal) {
-        job.notifiedTerminal = true;
-        emitUpdate(job);
-        pruneFinishedJobs();
-      }
+      // Wait briefly for `finalizeProcess` to drain trailing stdout/stderr before emitting terminal status;
+      // fall back after `ABORT_EXIT_WAIT_MS` if an orphan pipe stalls close.
+      job.killGraceTimer = setTimeout(() => {
+        job.killGraceTimer = undefined;
+        if (!job.notifiedTerminal) {
+          job.notifiedTerminal = true;
+          emitUpdate(job);
+          pruneFinishedJobs();
+        }
+      }, ABORT_EXIT_WAIT_MS);
+      job.killGraceTimer.unref?.();
       return true;
+    },
+
+    dismiss(jobId) {
+      const job = jobs.get(jobId);
+      if (job === undefined || job.status === "running") return false;
+      clearTimeout(job.bgUpdateTimer);
+      clearTimeout(job.killGraceTimer);
+      jobs.delete(jobId);
+      onJobRemoved(jobId);
+      return true;
+    },
+
+    promoteCall(callId) {
+      return foregroundControls.get(callId)?.promote();
+    },
+
+    killCall(callId) {
+      return foregroundControls.get(callId)?.kill() === true;
     },
 
     killSession(sessionId) {

@@ -1,8 +1,14 @@
 // The one window: its options, the title bar colours, the application menu, and keeping window-state.json current.
 
-import type { BrowserWindow, BrowserWindowConstructorOptions, MenuItemConstructorOptions } from "electron";
+import type {
+  BrowserWindow,
+  BrowserWindowConstructorOptions,
+  ContextMenuParams,
+  MenuItemConstructorOptions,
+} from "electron";
 import { BOOT_ARGUMENT, type Theme } from "../shared/ipc.ts";
 import type { MainLog } from "./log.ts";
+import { text } from "./strings.ts";
 import { MIN_HEIGHT, MIN_WIDTH, type Rect, type WindowState, writeWindowState } from "./window-state.ts";
 
 /** Height of the title bar in pixels; the desktop plugin `shell` draws its bar at the same height. */
@@ -27,8 +33,8 @@ export interface WindowOptionsInput {
   packaged: boolean;
   /** Absolute path of the built preload script. */
   preload: string;
-  /** Absolute path of the icon used when running unpackaged. */
-  icon: string;
+  /** Absolute path of the icon used when running unpackaged; omitted in packaged builds to use the executable icon. */
+  icon?: string;
 }
 
 /** The options every window is created with. Each `webPreferences` entry is written out, defaults included. */
@@ -43,7 +49,7 @@ export function windowOptions(input: WindowOptionsInput): BrowserWindowConstruct
     titleBarStyle: "hidden",
     titleBarOverlay: { color: colors.background, symbolColor: colors.symbol, height: TITLE_BAR_HEIGHT },
     title: "Sokami",
-    icon: input.icon,
+    ...(!input.packaged && input.icon !== undefined ? { icon: input.icon } : {}),
     autoHideMenuBar: false,
     webPreferences: {
       sandbox: true,
@@ -92,6 +98,39 @@ export function menuTemplate(packaged: boolean): MenuItemConstructorOptions[] {
       ],
     },
   ];
+}
+
+/** Builds a native Chinese context menu for editable controls or selected text; returns `null` elsewhere. */
+export function buildContextMenuTemplate(
+  params: Pick<ContextMenuParams, "isEditable" | "selectionText"> & {
+    readonly editFlags: Pick<
+      ContextMenuParams["editFlags"],
+      "canUndo" | "canRedo" | "canCut" | "canCopy" | "canPaste" | "canSelectAll"
+    >;
+  },
+): MenuItemConstructorOptions[] | null {
+  if (params.isEditable) {
+    return [
+      { role: "undo", label: text("context.undo"), enabled: params.editFlags.canUndo },
+      { role: "redo", label: text("context.redo"), enabled: params.editFlags.canRedo },
+      { type: "separator" },
+      { role: "cut", label: text("context.cut"), enabled: params.editFlags.canCut },
+      { role: "copy", label: text("context.copy"), enabled: params.editFlags.canCopy },
+      { role: "paste", label: text("context.paste"), enabled: params.editFlags.canPaste },
+      { type: "separator" },
+      { role: "selectAll", label: text("context.selectAll"), enabled: params.editFlags.canSelectAll },
+    ];
+  }
+  if (params.selectionText !== "") {
+    return [{ role: "copy", label: text("context.copy"), enabled: params.editFlags.canCopy }];
+  }
+  return null;
+}
+
+/** Resolves `app.relaunch()` options so electron-builder Portable builds relaunch the outer wrapper executable. */
+export function resolveRelaunchOptions(env: NodeJS.ProcessEnv = process.env): { execPath?: string } {
+  const portable = env.PORTABLE_EXECUTABLE_FILE?.trim();
+  return portable !== undefined && portable !== "" ? { execPath: portable } : {};
 }
 
 /** How many times `applyBounds` adjusts a window before it accepts what it got. */
@@ -146,6 +185,8 @@ export interface WindowStateKeeper {
   rememberTheme(theme: Theme): void;
   /** Stops all further writes (used right before migrating or deleting the old home directory). */
   stop(): void;
+  /** Resumes writes if an in-progress home migration failed and fell back to the current home. */
+  resume(): void;
 }
 
 /** Creates the keeper of the one window's state. After the first read, the copy in memory is the truth. */
@@ -178,7 +219,12 @@ export function createWindowStateKeeper(options: WindowStateKeeperOptions): Wind
         const bounds = window.getNormalBounds();
         state = {
           ...state,
-          bounds: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height },
+          bounds: {
+            x: Math.round(bounds.x),
+            y: Math.round(bounds.y),
+            width: Math.max(MIN_WIDTH, Math.round(bounds.width)),
+            height: Math.max(MIN_HEIGHT, Math.round(bounds.height)),
+          },
           maximized: window.isMaximized(),
         };
         clearTimeout(timer);
@@ -201,6 +247,9 @@ export function createWindowStateKeeper(options: WindowStateKeeperOptions): Wind
       stopped = true;
       clearTimeout(timer);
       timer = undefined;
+    },
+    resume() {
+      stopped = false;
     },
   };
 }

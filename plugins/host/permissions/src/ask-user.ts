@@ -31,9 +31,11 @@ export interface AskUserToolDeps {
     turnId: TurnId;
     questions: ClarificationQuestion[];
     signal: AbortSignal;
+    steerSignal?: AbortSignal;
   }): Promise<{
     clarificationId: ClarificationId;
     cancelled: boolean;
+    steered?: boolean;
     skippedAll: boolean;
     answers: ClarificationAnswer[];
   }>;
@@ -122,9 +124,23 @@ export function createAskUserTool(deps: AskUserToolDeps): ToolDefinition {
         turnId: ctx.turnId,
         questions,
         signal: ctx.signal,
+        ...(ctx.steerSignal === undefined ? {} : { steerSignal: ctx.steerSignal }),
       });
 
       if (outcome.cancelled) {
+        if (outcome.steered === true) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: "Clarification was interrupted because the user sent a new steering message; read their message and continue.",
+              },
+            ],
+            isError: false,
+            outcome: "completed",
+            details: { steered: true, clarificationId: outcome.clarificationId } satisfies JsonObject,
+          };
+        }
         return {
           content: [{ type: "text", text: "Clarification was cancelled before the user answered." }],
           isError: true,

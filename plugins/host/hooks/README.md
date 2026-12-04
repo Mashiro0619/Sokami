@@ -18,4 +18,5 @@ Sokami 的生命周期 Hooks 引擎，在 8 个核心生命周期触发点执行
 - 全局配置：`<dataDir>/hooks.json`
 - 项目配置：`<project>/.sokami/hooks.json` 及默认兼容读取 `<project>/.claude/settings.json` 的 `hooks` 段（设置 `hooks.compatClaudeSettings` 可关闭）。
 - **强制按摘要信任门禁（Trust-by-SHA256-Digest）**：项目级 Hooks 在用户显式确认当前配置 SHA-256 摘要之前绝不执行；配置变更后自动失效并要求重新确认。
+- **输入输出契约**：stdin JSON 同时携带 Sokami `camelCase` 与 Claude Code 标准 `snake_case` 字段（`hook_event_name`、`session_id`、`project_dir`、`tool_name`、`tool_input`、`tool_response`、`stop_hook_active`、`permission_mode`）；`exit 0` 时的非 JSON 纯文本 `stdout` 按 `additionalContext` 注入（即使 `failClosed: true` 也不误判为 `deny`；仅以 `{` 开头但损坏/截断的 JSON 触发 `failClosed`）；`SessionStart`、`PermissionRequest` 与 `Stop` 的 `additionalContext` 均写入对应会话的 `context.message`；`hooks/testRun` 按事件类型自动生成对应样例负载。
 - 所有 Hook 子进程均使用 `windowsHide: true`、清洗后的环境变量与 `@sokami/process-tree` Win32 Job Object 托管。

@@ -14,10 +14,14 @@ import {
   AttachmentTitle,
   AttachmentTrigger,
 } from "@sokami/ui-desktop/components/attachment";
+import { Button } from "@sokami/ui-desktop/components/button";
 import { CodeBlock, CodeBlockContent } from "@sokami/ui-desktop/components/code-block";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
-import { CircleAlert, ClipboardPaste, FileText, ImageIcon, X } from "lucide-react";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
+import { CircleAlert, ClipboardPaste, CornerDownLeft, FileText, ImageIcon, X } from "lucide-react";
 import { useState } from "react";
+
+const PASTE_PREVIEW_LIMIT = 8000;
 
 export interface AttachmentsBarProps {
   readonly attachments: readonly UserAttachment[];
@@ -25,6 +29,7 @@ export interface AttachmentsBarProps {
   readonly imagesUnsupported: boolean;
   readonly t: Translate;
   onRemove(resourceId: ResourceId): void;
+  onExpandPaste?(attachment: UserAttachment): Promise<void>;
   onReadResourceText(resourceId: ResourceId): Promise<string | null>;
 }
 
@@ -40,9 +45,11 @@ export function AttachmentsBar({
   imagesUnsupported,
   t,
   onRemove,
+  onExpandPaste,
   onReadResourceText,
 }: AttachmentsBarProps) {
   const [expandedPasteId, setExpandedPasteId] = useState<ResourceId | null>(null);
+  const [expandingId, setExpandingId] = useState<ResourceId | null>(null);
   const [loadedText, setLoadedText] = useState<
     Record<string, { status: "loading" | "ready" | "error"; text?: string }>
   >({});
@@ -130,6 +137,27 @@ export function AttachmentsBar({
                   onClick={() => togglePaste(att)}
                 />
                 <AttachmentActions>
+                  {onExpandPaste !== undefined ? (
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <AttachmentAction
+                            aria-label={t("composer.attach.pasteExpandToInput")}
+                            disabled={expandingId === att.resourceId}
+                            onClick={() => {
+                              setExpandingId(att.resourceId);
+                              void onExpandPaste(att).finally(() =>
+                                setExpandingId((prev) => (prev === att.resourceId ? null : prev)),
+                              );
+                            }}
+                          >
+                            <CornerDownLeft />
+                          </AttachmentAction>
+                        }
+                      />
+                      <TooltipContent>{t("composer.attach.pasteExpandToInput")}</TooltipContent>
+                    </Tooltip>
+                  ) : null}
                   <AttachmentAction aria-label={t("composer.attach.remove")} onClick={() => onRemove(att.resourceId)}>
                     <X />
                   </AttachmentAction>
@@ -160,9 +188,40 @@ export function AttachmentsBar({
       {expandedPaste !== undefined ? (
         <CodeBlock size="sm">
           {expandedPreview !== undefined ? (
-            <CodeBlockContent wrap className="max-h-36">
-              {expandedPreview.slice(0, 8000)}
-            </CodeBlockContent>
+            <>
+              <CodeBlockContent wrap className="max-h-36">
+                {expandedPreview.slice(0, PASTE_PREVIEW_LIMIT)}
+              </CodeBlockContent>
+              {expandedPreview.length > PASTE_PREVIEW_LIMIT || onExpandPaste !== undefined ? (
+                <div className="flex items-center justify-between gap-2 border-t border-border/60 px-2.5 py-1 text-xs text-muted-foreground">
+                  <span>
+                    {expandedPreview.length > PASTE_PREVIEW_LIMIT
+                      ? t("composer.attach.pasteTruncated", {
+                          shown: PASTE_PREVIEW_LIMIT,
+                          total: expandedPreview.length,
+                        })
+                      : ""}
+                  </span>
+                  {onExpandPaste !== undefined ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      disabled={expandingId === expandedPaste.resourceId}
+                      onClick={() => {
+                        setExpandingId(expandedPaste.resourceId);
+                        void onExpandPaste(expandedPaste).finally(() =>
+                          setExpandingId((prev) => (prev === expandedPaste.resourceId ? null : prev)),
+                        );
+                      }}
+                    >
+                      <CornerDownLeft className="size-3" />
+                      {t("composer.attach.pasteExpandToInput")}
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
+            </>
           ) : expandedState?.status === "error" ? (
             <div className="px-2.5 py-2 text-xs text-destructive">{t("composer.attach.pasteLoadFailed")}</div>
           ) : (

@@ -21,7 +21,7 @@ import {
   type SessionEvent,
   userAttachmentSchema,
 } from "./events.ts";
-import { applyToSummary, foldSummary, type SummaryState } from "./fold-events.ts";
+import { applyToSummary, foldSummary, projectActiveEvents, type SummaryState } from "./fold-events.ts";
 import {
   type QueuedMessage,
   QueueErrorCode,
@@ -36,13 +36,37 @@ export type Append = <E extends NewEvent>(event: E) => E & { seq: number; create
 /** Which of a session's two kinds of draft rows: `session` is keyed by the session, `new` by the project or "". */
 export type DraftKind = "session" | "new";
 
+/** Stable content+version fingerprint for a queued message row, binding hook decisions to an exact version. */
+export function queuedMessageVersionKey(msg: QueuedMessage): string {
+  return JSON.stringify([msg.id, msg.mode, msg.text, msg.updatedAt, msg.paused === true, msg.attachments ?? null]);
+}
+
+/** True when two snapshots of a queued message represent the exact same ID, mode, content, attachments and version. */
+export function queuedMessageMatchesVersion(a: QueuedMessage, b: QueuedMessage): boolean {
+  return queuedMessageVersionKey(a) === queuedMessageVersionKey(b);
+}
+
 /** Reads and writes of the plugin's tables. Every method is synchronous. */
 export interface SessionStore {
   write<T>(sessionId: SessionId, now: number, fn: (append: Append) => T): { result: T; summary: SummaryState };
-  /** Atomically drains all pending `steer` messages and writes their events in one SQLite transaction. */
+  /**
+   * Atomically verifies `expected` still matches its queued row, deletes it, and commits the turn-start events in a
+   * single SQLite transaction. Returns `undefined` when the row was modified or removed concurrently.
+   */
+  writeAndConsumeQueued<T>(
+    sessionId: SessionId,
+    now: number,
+    expected: QueuedMessage,
+    fn: (append: Append) => T,
+  ): { result: T; summary: SummaryState } | undefined;
+  /**
+   * Atomically drains the leading prefix of live `steer` messages whose IDs and versions match `expectedSteers`,
+   * deleting only those matched rows and writing their events in one SQLite transaction.
+   */
   writeAndDrainSteer<T>(
     sessionId: SessionId,
     now: number,
+    expectedSteers: readonly QueuedMessage[],
     fn: (steers: QueuedMessage[], append: Append) => T,
   ): { steers: QueuedMessage[]; result: T; summary: SummaryState } | undefined;
   fork<T>(
@@ -69,7 +93,9 @@ export interface SessionStore {
   draftAttachments(kind: DraftKind, targetId: string): UserAttachment[];
   setDraft(kind: DraftKind, targetId: string, text: string, attachments?: UserAttachment[]): void;
   draftProjects(): ProjectId[];
-  listQueue(sessionId: SessionId, mode?: QueueMode): QueuedMessage[];
+  listQueue(sessionId: SessionId, mode?: QueueMode, options?: { excludePaused?: boolean }): QueuedMessage[];
+  pauseQueue(sessionId: SessionId): boolean;
+  getQueuedMessage(sessionId: SessionId, messageId: QueuedMessageId): QueuedMessage | undefined;
   enqueueMessage(
     sessionId: SessionId,
     input: { mode: QueueMode; text: string; attachments?: UserAttachment[]; now: number },
@@ -81,6 +107,7 @@ export interface SessionStore {
   ): QueuedMessage;
   removeQueuedMessage(sessionId: SessionId, messageId: QueuedMessageId): void;
   removeQueuedMessageIfExists(sessionId: SessionId, messageId: QueuedMessageId): boolean;
+  removeQueuedMessageIfMatches(sessionId: SessionId, expected: QueuedMessage): boolean;
   promoteQueuedMessage(
     sessionId: SessionId,
     messageId: QueuedMessageId,
@@ -99,7 +126,7 @@ const SUMMARY_COLUMNS =
   "parent_session_id, kind, agent_role, delegation_depth, " +
   "worktree_id, worktree_path, worktree_branch, worktree_base_branch, " +
   "archived_at, pinned, tags_json";
-const QUEUE_COLUMNS = "id, session_id, mode, position, text, attachments_json, created_at, updated_at";
+const QUEUE_COLUMNS = "id, session_id, mode, position, text, attachments_json, paused, created_at, updated_at";
 
 const summaryRow = z.object({
   session_id: z.custom<SessionId>((value) => isId("ses", value)),
@@ -133,6 +160,7 @@ const queueRow = z.object({
   position: z.number().int(),
   text: z.string(),
   attachments_json: z.string().nullable().optional(),
+  paused: z.number().int().optional(),
   created_at: z.number(),
   updated_at: z.number(),
 });
@@ -216,6 +244,7 @@ function toQueuedMessage(raw: Record<string, unknown>): QueuedMessage {
     position: row.position,
     text: row.text,
     ...(attachments === undefined ? {} : { attachments }),
+    ...(row.paused === 1 ? { paused: true } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -234,14 +263,6 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
     "INSERT INTO sessions_event (session_id, seq, type, turn_id, created_at, body_json) VALUES (?, ?, ?, ?, ?, ?)",
   );
   const selectEvents = storage.prepare(`SELECT ${EVENT_COLUMNS} FROM sessions_event WHERE session_id = ? ORDER BY seq`);
-  const copyEvents = storage.prepare(
-    "INSERT INTO sessions_event (session_id, seq, type, turn_id, created_at, body_json) " +
-      "SELECT ?, seq, type, turn_id, created_at, body_json FROM sessions_event WHERE session_id = ? AND seq <= ?",
-  );
-  const selectTitleMarks = storage.prepare(
-    `SELECT ${EVENT_COLUMNS} FROM sessions_event ` +
-      "WHERE session_id = ? AND type IN ('title.requested', 'session.renamed') ORDER BY seq",
-  );
   const selectFirstUserMessage = storage.prepare(
     `SELECT ${EVENT_COLUMNS} FROM sessions_event WHERE session_id = ? AND type = 'user.message' ORDER BY seq LIMIT 1`,
   );
@@ -290,13 +311,21 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
     "SELECT COALESCE(MIN(position), 0) AS min_pos FROM sessions_queued_message WHERE session_id = ? AND mode = ?",
   );
   const insertQueue = storage.prepare(
-    "INSERT INTO sessions_queued_message (id, session_id, mode, position, text, attachments_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO sessions_queued_message (id, session_id, mode, position, text, attachments_json, paused, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)",
   );
   const updateQueue = storage.prepare(
     "UPDATE sessions_queued_message SET text = ?, mode = ?, position = ?, updated_at = ? WHERE session_id = ? AND id = ?",
   );
+  const promoteQueueStmt = storage.prepare(
+    "UPDATE sessions_queued_message SET text = ?, mode = ?, position = ?, paused = 0, updated_at = ? WHERE session_id = ? AND id = ?",
+  );
+  const pauseQueueStmt = storage.prepare(
+    "UPDATE sessions_queued_message SET paused = 1 WHERE session_id = ? AND paused = 0",
+  );
   const deleteQueueItem = storage.prepare("DELETE FROM sessions_queued_message WHERE session_id = ? AND id = ?");
-  const deleteQueueByMode = storage.prepare("DELETE FROM sessions_queued_message WHERE session_id = ? AND mode = ?");
+  const deleteQueueByMode = storage.prepare(
+    "DELETE FROM sessions_queued_message WHERE session_id = ? AND mode = ? AND paused = 0",
+  );
   const deleteQueueBySession = storage.prepare("DELETE FROM sessions_queued_message WHERE session_id = ?");
 
   function decode(sessionId: SessionId, raw: Record<string, unknown>): SessionEvent {
@@ -332,7 +361,10 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
       insertEvent.run(sessionId, seq, event.type, event.turnId, now, JSON.stringify(event.body));
       const saved = { ...event, seq, createdAt: now };
       committed.push(saved);
-      state = applyToSummary(state, sessionId, saved);
+      state =
+        saved.type === "session.rewound"
+          ? foldSummary(sessionId, events(sessionId))
+          : applyToSummary(state, sessionId, saved);
       return saved;
     });
     if (state === undefined) throw new Error(`Session ${sessionId}: written without session.created`);
@@ -365,9 +397,14 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
     return { result, summary: state, committed };
   }
 
-  function listQueue(sessionId: SessionId, mode?: QueueMode): QueuedMessage[] {
+  function listQueue(
+    sessionId: SessionId,
+    mode?: QueueMode,
+    listOptions?: { excludePaused?: boolean },
+  ): QueuedMessage[] {
     const rows = mode === undefined ? selectAllQueue.all(sessionId) : selectModeQueue.all(sessionId, mode);
-    return rows.map((raw) => toQueuedMessage(raw));
+    const items = rows.map((raw) => toQueuedMessage(raw));
+    return listOptions?.excludePaused === true ? items.filter((m) => m.paused !== true) : items;
   }
 
   return {
@@ -380,15 +417,44 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
       }
       return { result: written.result, summary: written.summary };
     },
-    writeAndDrainSteer(sessionId, now, fn) {
+    writeAndConsumeQueued(sessionId, now, expected, fn) {
       const written = storage.transaction(() => {
-        const steers = listQueue(sessionId, "steer");
-        if (steers.length === 0) return undefined;
-        deleteQueueByMode.run(sessionId, "steer");
+        const raw = selectQueueById.get(sessionId, expected.id);
+        if (raw === undefined) return undefined;
+        const live = toQueuedMessage(raw);
+        if (!queuedMessageMatchesVersion(live, expected)) return undefined;
+        deleteQueueItem.run(sessionId, expected.id);
+        return appendAfter(sessionId, now, lastSeq(sessionId), summary(sessionId), fn);
+      });
+      if (written === undefined) return undefined;
+      if (written.committed.length > 0) {
+        options?.onEventsCommitted?.(sessionId, written.committed, written.summary);
+      }
+      return { result: written.result, summary: written.summary };
+    },
+    writeAndDrainSteer(sessionId, now, expectedSteers, fn) {
+      if (expectedSteers.length === 0) return undefined;
+      const expectedById = new Map<QueuedMessageId, QueuedMessage>();
+      for (const item of expectedSteers) {
+        expectedById.set(item.id, item);
+      }
+      const written = storage.transaction(() => {
+        const liveSteers = listQueue(sessionId, "steer", { excludePaused: true });
+        const matched: QueuedMessage[] = [];
+        // Preserve queue order: consume only the leading contiguous prefix whose live versions match checked snapshots.
+        for (const live of liveSteers) {
+          const expected = expectedById.get(live.id);
+          if (expected === undefined || !queuedMessageMatchesVersion(live, expected)) break;
+          matched.push(live);
+        }
+        if (matched.length === 0) return undefined;
+        for (const item of matched) {
+          deleteQueueItem.run(sessionId, item.id);
+        }
         const appended = appendAfter(sessionId, now, lastSeq(sessionId), summary(sessionId), (append) =>
-          fn(steers, append),
+          fn(matched, append),
         );
-        return { steers, ...appended };
+        return { steers: matched, ...appended };
       });
       if (written === undefined) return undefined;
       if (written.committed.length > 0) {
@@ -399,8 +465,14 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
     fork(input, fn) {
       const { sourceId, targetId, throughSeq, now, draft, draftAttachments = [] } = input;
       const written = storage.transaction(() => {
-        copyEvents.run(targetId, sourceId, throughSeq);
-        const inherited = foldSummary(targetId, events(targetId));
+        // Copy only the active branch (excising rewound dead turns) while preserving original `seq` numbers so
+        // `compaction.completed.firstKeptSeq` and `throughSeq` remain exact without remapping.
+        const sourcePrefix = events(sourceId).filter((e) => e.seq <= throughSeq);
+        const activePrefix = projectActiveEvents(sourcePrefix);
+        for (const evt of activePrefix) {
+          insertEvent.run(targetId, evt.seq, evt.type, evt.turnId, evt.createdAt, JSON.stringify(evt.body));
+        }
+        const inherited = foldSummary(targetId, activePrefix);
         const appended = appendAfter(targetId, now, throughSeq, inherited, (append) => fn(append, inherited));
         if (draft !== "" || draftAttachments.length > 0) {
           upsertDraft.run("session", targetId, draft, JSON.stringify(draftAttachments));
@@ -417,8 +489,7 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
     hasTurn: (sessionId, turnId) => selectTurnEvent.get(sessionId, turnId) !== undefined,
     titleMarks(sessionId) {
       const marks = { requested: false, renamedByUser: false };
-      for (const raw of selectTitleMarks.all(sessionId)) {
-        const event = decode(sessionId, raw);
+      for (const event of projectActiveEvents(events(sessionId))) {
         if (event.type === "title.requested") marks.requested = true;
         if (event.type !== "session.renamed") continue;
         if (event.body.source === "user") marks.renamedByUser = true;
@@ -468,6 +539,14 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
       return ids;
     },
     listQueue,
+    pauseQueue(sessionId) {
+      const result = pauseQueueStmt.run(sessionId);
+      return Number(result.changes) > 0;
+    },
+    getQueuedMessage(sessionId, messageId) {
+      const raw = selectQueueById.get(sessionId, messageId);
+      return raw === undefined ? undefined : toQueuedMessage(raw);
+    },
     enqueueMessage(sessionId, input) {
       return storage.transaction(() => {
         const maxRow = selectMaxPos.get(sessionId, input.mode) as { max_pos?: unknown } | undefined;
@@ -505,8 +584,9 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
           const maxRow = selectMaxPos.get(sessionId, nextMode) as { max_pos?: unknown } | undefined;
           nextPosition = (typeof maxRow?.max_pos === "number" ? maxRow.max_pos : -1) + 1;
         }
-        updateQueue.run(nextText, nextMode, nextPosition, patch.now, sessionId, messageId);
-        return { ...current, mode: nextMode, text: nextText, position: nextPosition, updatedAt: patch.now };
+        const nextUpdatedAt = Math.max(patch.now, current.updatedAt + 1);
+        updateQueue.run(nextText, nextMode, nextPosition, nextUpdatedAt, sessionId, messageId);
+        return { ...current, mode: nextMode, text: nextText, position: nextPosition, updatedAt: nextUpdatedAt };
       });
     },
     removeQueuedMessage(sessionId, messageId) {
@@ -521,6 +601,16 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
       const result = deleteQueueItem.run(sessionId, messageId);
       return Number(result.changes) > 0;
     },
+    removeQueuedMessageIfMatches(sessionId, expected) {
+      return storage.transaction(() => {
+        const raw = selectQueueById.get(sessionId, expected.id);
+        if (raw === undefined) return false;
+        const live = toQueuedMessage(raw);
+        if (!queuedMessageMatchesVersion(live, expected)) return false;
+        const result = deleteQueueItem.run(sessionId, expected.id);
+        return Number(result.changes) > 0;
+      });
+    },
     promoteQueuedMessage(sessionId, messageId, mode, now) {
       return storage.transaction(() => {
         const raw = selectQueueById.get(sessionId, messageId);
@@ -533,24 +623,30 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
         const targetMode = mode ?? current.mode;
         const minRow = selectMinPos.get(sessionId, targetMode) as { min_pos?: unknown } | undefined;
         const nextPosition = (typeof minRow?.min_pos === "number" ? minRow.min_pos : 0) - 1;
-        updateQueue.run(current.text, targetMode, nextPosition, now, sessionId, messageId);
+        const nextUpdatedAt = Math.max(now, current.updatedAt + 1);
+        promoteQueueStmt.run(current.text, targetMode, nextPosition, nextUpdatedAt, sessionId, messageId);
         return listQueue(sessionId);
       });
     },
     drainSteer(sessionId) {
       return storage.transaction(() => {
-        const items = listQueue(sessionId, "steer");
+        const items = listQueue(sessionId, "steer", { excludePaused: true });
         if (items.length > 0) deleteQueueByMode.run(sessionId, "steer");
         return items;
       });
     },
     peekNextQueued(sessionId) {
-      return listQueue(sessionId, "queue")[0];
+      // Drain any active (non-paused) `steer` messages stranded during `finishTurn`'s async `onTurnFinishing` window before `queue` messages.
+      return (
+        listQueue(sessionId, "steer", { excludePaused: true })[0] ??
+        listQueue(sessionId, "queue", { excludePaused: true })[0]
+      );
     },
     popNextQueued(sessionId) {
       return storage.transaction(() => {
-        const items = listQueue(sessionId, "queue");
-        const first = items[0];
+        const first =
+          listQueue(sessionId, "steer", { excludePaused: true })[0] ??
+          listQueue(sessionId, "queue", { excludePaused: true })[0];
         if (first === undefined) return undefined;
         deleteQueueItem.run(sessionId, first.id);
         return first;

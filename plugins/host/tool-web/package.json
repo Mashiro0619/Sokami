@@ -14,6 +14,7 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@sokami/host-models": "workspace:*",
     "@sokami/host-permissions": "workspace:*",
     "@sokami/host-settings": "workspace:*",
     "@sokami/host-tools": "workspace:*"

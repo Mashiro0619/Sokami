@@ -72,7 +72,8 @@ function PanelLauncherHome({
   onLaunch,
   onOpenPreferredIde,
 }: PanelLauncherHomeProps) {
-  const actionCount = enabledLaunchers.length + (scope.projectPath !== null ? 1 : 0);
+  const targetWorkspacePath = scope.workspacePath ?? scope.projectPath;
+  const actionCount = enabledLaunchers.length + (targetWorkspacePath !== null ? 1 : 0);
 
   return (
     <div className="flex size-full items-center justify-center p-6">
@@ -115,14 +116,12 @@ function PanelLauncherHome({
                 </Button>
               );
             })}
-            {scope.projectPath !== null ? (
+            {targetWorkspacePath !== null ? (
               <Button
                 variant="outline"
                 size="default"
                 className="w-full justify-start font-normal"
-                onClick={() => {
-                  if (scope.projectPath !== null) onOpenPreferredIde(scope.projectPath);
-                }}
+                onClick={() => onOpenPreferredIde(targetWorkspacePath)}
               >
                 <ExternalLink className="size-3.5 shrink-0 text-muted-foreground" />
                 <span className="truncate">{t("panel.ide.open")}</span>

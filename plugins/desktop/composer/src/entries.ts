@@ -58,9 +58,13 @@ export interface ComposerSettingsInjected {
     connection: Source<ConnectionState>;
     sendKey: Source<SendKeyMode | undefined>;
     midTurnSendMode: Source<MidTurnSendMode | undefined>;
+    largePasteChars: Source<number | undefined>;
+    largePasteLines: Source<number | undefined>;
   };
   onSelectSendKey(mode: SendKeyMode): Promise<void>;
   onSelectMidTurnSendMode(mode: MidTurnSendMode): Promise<void>;
+  onSetLargePasteChars(chars: number): Promise<void>;
+  onSetLargePasteLines(lines: number): Promise<void>;
 }
 
 export type ComposerProps = SlotComponentProps<

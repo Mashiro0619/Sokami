@@ -279,18 +279,24 @@ test("relocate: another folder, the name stays; a folder of another project is r
   const h = await mount(t);
   const a = await h.ctx.projects.add({ path: h.folder("a") });
   const b = await h.ctx.projects.add({ path: h.folder("b") });
+  const relocatedEvents: Array<[string, string, string]> = [];
+  h.ctx.on("projects/relocated", (id, prev, next) => {
+    relocatedEvents.push([id, prev, next]);
+  });
   h.trace.length = 0;
   const moved = await h.ctx.projects.relocate(a.project.id, h.folder("a moved"));
   assert.equal(moved.path, join(h.folders, "a moved"));
   assert.equal(moved.name, "a");
   assert.equal(moved.folderStatus, "available");
+  assert.deepEqual(relocatedEvents, [[a.project.id, a.project.path, moved.path]]);
   assert.deepEqual(h.trace, [{ notify: "project/updated", payload: { project: moved } }]);
   h.trace.length = 0;
   const inUse = await codeOf(h.ctx.projects.relocate(a.project.id, `${b.project.path}${sep}`));
   assert.equal(inUse.code, ProjectErrorCode.pathInUse);
   assert.deepEqual(inUse.details, { projectId: b.project.id });
-  // Its own folder is not "in use".
+  // Its own folder is not "in use" and emits no duplicate relocation event.
   assert.equal((await h.ctx.projects.relocate(a.project.id, moved.path)).path, moved.path);
+  assert.equal(relocatedEvents.length, 1);
   // The old folder is free again.
   assert.equal((await h.ctx.projects.add({ path: a.project.path })).created, true);
   assert.equal(

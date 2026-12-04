@@ -10,7 +10,7 @@ import type {} from "@sokami/desktop-shell";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
 import type { ModelProvider } from "@sokami/host-models/protocol";
 import type { Project } from "@sokami/host-projects/protocol";
-import type { SessionLimits, SessionSummary } from "@sokami/host-sessions/protocol";
+import type { SessionLimits, SessionSummary, UserAttachment } from "@sokami/host-sessions/protocol";
 import type { Source } from "@sokami/store";
 import type { Outcome } from "./errors.ts";
 import type { TurnItems, TurnItemsKey } from "./items-source.ts";
@@ -104,7 +104,7 @@ export interface UserItemInjected {
   formatRelativeTime(timestamp: number): string;
   onCopy(text: string): Promise<boolean>;
   /** Edits this turn's message in-place via `turn/edit` (rewinds subsequent turns and starts a fresh reply). */
-  onEdit(sessionId: SessionId, turnId: TurnId, text: string): Promise<Outcome>;
+  onEdit(sessionId: SessionId, turnId: TurnId, text: string, attachments?: readonly UserAttachment[]): Promise<Outcome>;
   /**
    * Forks the session before the message of the turn: the new session is opened once it is made, with the
    * text of the message in its input area.

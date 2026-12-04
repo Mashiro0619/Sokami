@@ -48,7 +48,7 @@ export function titleRequest(snapshot: TitleSnapshot, text: string): ModelReques
     protocol: snapshot.provider.protocol,
     system: prompt.system,
     messages: [{ role: "user", text: firstGraphemes(text, prompt.inputMaxGraphemes) }],
-    reasoning: "off",
+    reasoning: snapshot.reasoning ?? "off",
     maxOutputTokens: snapshot.maxOutputTokens,
   };
 }

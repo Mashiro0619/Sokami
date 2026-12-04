@@ -1,6 +1,6 @@
 // Unified multi-tab PTY terminal + `host-tool-shell` background jobs console shared by bottom drawer and aside panel.
 
-import type { BackgroundJobId, ProjectId, TerminalId } from "@sokami/contracts";
+import type { BackgroundJobId, ProjectId, SessionId, TerminalId } from "@sokami/contracts";
 import type { ConnectionState } from "@sokami/desktop-connection";
 import type { Translate } from "@sokami/desktop-i18n";
 import type { PanelScope } from "@sokami/desktop-panel";
@@ -52,13 +52,19 @@ export interface TerminalWorkspaceDeps {
   readonly terminalDockSource: Source<TerminalDock>;
   readonly bottomOpenSource: Source<boolean>;
   readonly t: Translate;
-  createTerminal(projectId: ProjectId | null, shell?: TerminalShellPreference): Promise<void>;
-  attachTerminal(terminalId: TerminalId, cols: number, rows: number): Promise<{ snapshot: string }>;
+  createTerminal(
+    projectId: ProjectId | null,
+    shell?: TerminalShellPreference,
+    sessionId?: SessionId | null,
+  ): Promise<void>;
+  attachTerminal(terminalId: TerminalId, cols?: number, rows?: number): Promise<{ snapshot: string }>;
   writeTerminal(terminalId: TerminalId, data: string): void;
   resizeTerminal(terminalId: TerminalId, cols: number, rows: number): void;
   killTerminal(terminalId: TerminalId): Promise<void>;
   closeTerminal(terminalId: TerminalId): Promise<void>;
   killJob(jobId: BackgroundJobId): Promise<void>;
+  dismissJob(jobId: BackgroundJobId): Promise<void>;
+  readJobOutput(jobId: BackgroundJobId): Promise<string>;
   openExternal(url: string): void;
   toggleDock(target: TerminalDock): void;
 }
@@ -75,12 +81,34 @@ function JobOutputView({
   connected,
   t,
   onKillJob,
+  onReadJobOutput,
 }: {
   readonly job: BackgroundJobInfo;
   readonly connected: boolean;
   readonly t: Translate;
   onKillJob(jobId: BackgroundJobId): void;
+  onReadJobOutput(jobId: BackgroundJobId): Promise<string>;
 }) {
+  const [fullOutput, setFullOutput] = useState<{ jobId: BackgroundJobId; text: string } | null>(null);
+  const [loadingJobId, setLoadingJobId] = useState<BackgroundJobId | null>(null);
+  const [failedJobId, setFailedJobId] = useState<BackgroundJobId | null>(null);
+  const hasMore = job.outputBytes > new TextEncoder().encode(job.outputTail).byteLength;
+  const loadingFull = loadingJobId === job.id;
+  const loadFailed = failedJobId === job.id;
+
+  const displayed = fullOutput?.jobId === job.id ? fullOutput.text : job.outputTail;
+
+  const handleLoadFull = (): void => {
+    if (!connected || loadingFull) return;
+    const targetJobId = job.id;
+    setLoadingJobId(targetJobId);
+    setFailedJobId((prev) => (prev === targetJobId ? null : prev));
+    void onReadJobOutput(targetJobId)
+      .then((text) => setFullOutput({ jobId: targetJobId, text }))
+      .catch(() => setFailedJobId(targetJobId))
+      .finally(() => setLoadingJobId((prev) => (prev === targetJobId ? null : prev)));
+  };
+
   return (
     <div data-slot="terminal-job-view" className="flex size-full min-h-0 flex-col bg-background">
       <div className="flex flex-wrap items-center gap-2 border-b border-border/70 bg-muted/20 px-3 py-1.5 text-xs">
@@ -98,6 +126,17 @@ function JobOutputView({
               ? t("terminal.jobs.killed")
               : t("terminal.jobs.exited", { code: job.exitCode ?? 0 })}
         </Badge>
+        {hasMore ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            disabled={!connected || loadingFull}
+            onClick={handleLoadFull}
+          >
+            {loadingFull ? t("terminal.jobs.loadingFull") : t("terminal.jobs.loadFull")}
+          </Button>
+        ) : null}
         {job.status === "running" ? (
           <Button type="button" variant="destructive" size="xs" disabled={!connected} onClick={() => onKillJob(job.id)}>
             <Square className="size-2.5 fill-current" />
@@ -105,10 +144,13 @@ function JobOutputView({
           </Button>
         ) : null}
       </div>
-      <div className="px-3 py-1 text-xs text-muted-foreground">{t("terminal.jobs.cwd", { cwd: job.cwd })}</div>
+      <div className="flex items-center justify-between gap-2 px-3 py-1 text-xs text-muted-foreground">
+        <span className="min-w-0 truncate">{t("terminal.jobs.cwd", { cwd: job.cwd })}</span>
+        {loadFailed ? <span className="shrink-0 text-destructive">{t("terminal.jobs.loadFullFailed")}</span> : null}
+      </div>
       <CodeBlock size="sm" className="min-h-0 flex-1 rounded-none border-t border-border/50 bg-background">
         <CodeBlockContent wrap className="h-full">
-          {job.outputTail === "" ? t("terminal.jobs.emptyOutput") : job.outputTail}
+          {displayed === "" ? t("terminal.jobs.emptyOutput") : displayed}
         </CodeBlockContent>
       </CodeBlock>
     </div>
@@ -124,6 +166,7 @@ export function TerminalWorkspace({ hostLocation, visible, onCloseDrawer, deps }
 
   const connected = connection.state === "connected";
   const projectId = scope.projectId;
+  const sessionId = scope.sessionId;
   const scopeKey = terminalScopeKey(projectId);
   const [creating, setCreating] = useState(false);
 
@@ -163,13 +206,23 @@ export function TerminalWorkspace({ hostLocation, visible, onCloseDrawer, deps }
     if (deps.autoSpawnedScopes.has(scopeKey)) return;
     deps.autoSpawnedScopes.add(scopeKey);
     setCreating(true);
-    void deps.createTerminal(projectId).finally(() => setCreating(false));
-  }, [activeInThisHost, connected, creating, scopeTerminals.length, scopeJobs.length, scopeKey, projectId, deps]);
+    void deps.createTerminal(projectId, undefined, sessionId).finally(() => setCreating(false));
+  }, [
+    activeInThisHost,
+    connected,
+    creating,
+    scopeTerminals.length,
+    scopeJobs.length,
+    scopeKey,
+    projectId,
+    sessionId,
+    deps,
+  ]);
 
   const handleCreate = (shell?: TerminalShellPreference): void => {
     if (!connected || creating) return;
     setCreating(true);
-    void deps.createTerminal(projectId, shell).finally(() => setCreating(false));
+    void deps.createTerminal(projectId, shell, sessionId).finally(() => setCreating(false));
   };
 
   // If the terminal is currently docked in the OTHER location (e.g. bottom drawer opened while docked in aside),
@@ -268,22 +321,42 @@ export function TerminalWorkspace({ hostLocation, visible, onCloseDrawer, deps }
             })}
 
             {scopeJobs.map((job) => (
-              <TabsTrigger
-                key={job.id}
-                value={`job:${job.id}`}
-                data-slot="terminal-job-tab"
-                className="h-7 max-w-48 flex-none gap-1.5 rounded-md px-2 text-xs font-normal after:hidden data-active:bg-accent! data-active:font-medium data-active:text-accent-foreground! hover:bg-accent/50"
-              >
-                {job.status === "running" ? (
-                  <Spinner className="size-3 shrink-0" />
-                ) : (
-                  <Cpu className="size-3 shrink-0 opacity-75" aria-hidden="true" />
-                )}
-                <Badge variant="outline" className="px-1.5">
-                  {t("terminal.jobs.badge")}
-                </Badge>
-                <span className="min-w-0 truncate font-mono text-xs">{job.command}</span>
-              </TabsTrigger>
+              <div key={job.id} className="group/tab flex flex-none items-center rounded-md hover:bg-accent/50">
+                <TabsTrigger
+                  value={`job:${job.id}`}
+                  data-slot="terminal-job-tab"
+                  className="h-7 max-w-44 flex-none gap-1.5 rounded-md px-2 text-xs font-normal after:hidden data-active:bg-accent! data-active:font-medium data-active:text-accent-foreground! hover:bg-transparent"
+                >
+                  {job.status === "running" ? (
+                    <Spinner className="size-3 shrink-0" />
+                  ) : (
+                    <Cpu className="size-3 shrink-0 opacity-75" aria-hidden="true" />
+                  )}
+                  <Badge variant="outline" className="px-1.5">
+                    {t("terminal.jobs.badge")}
+                  </Badge>
+                  <span className="min-w-0 truncate font-mono text-xs">{job.command}</span>
+                </TabsTrigger>
+                {job.status !== "running" ? (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-xs"
+                          aria-label={t("terminal.jobs.closeTab")}
+                          className="mr-0.5 size-5 opacity-60 hover:opacity-100"
+                          onClick={() => void deps.dismissJob(job.id)}
+                        />
+                      }
+                    >
+                      <X className="size-3" />
+                    </TooltipTrigger>
+                    <TooltipContent side="bottom">{t("terminal.jobs.closeTab")}</TooltipContent>
+                  </Tooltip>
+                ) : null}
+              </div>
             ))}
           </TabsList>
         </Tabs>
@@ -486,6 +559,7 @@ export function TerminalWorkspace({ hostLocation, visible, onCloseDrawer, deps }
                 connected={connected}
                 t={t}
                 onKillJob={(jobId) => void deps.killJob(jobId)}
+                onReadJobOutput={(jobId) => deps.readJobOutput(jobId)}
               />
             ) : null}
           </>

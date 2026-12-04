@@ -145,27 +145,51 @@ export class ReferenceService extends Service {
       .map((item) => item.entry);
   }
 
-  invalidateProject(projectId?: ProjectId): void {
-    this.fileIndex.invalidate(projectId);
+  invalidateProject(key?: string): void {
+    this.fileIndex.invalidate(key);
   }
 
   async listFiles(input: {
-    projectId: ProjectId;
+    projectId?: ProjectId | null;
+    sessionId?: SessionId;
     query?: string;
     dirPrefix?: string;
     limit?: number;
   }): Promise<{ entries: FileReferenceEntry[]; truncated: boolean }> {
+    const searchOpts = {
+      ...(input.query === undefined ? {} : { query: input.query }),
+      ...(input.dirPrefix === undefined ? {} : { dirPrefix: input.dirPrefix }),
+      ...(input.limit === undefined ? {} : { limit: input.limit }),
+    };
+
+    if (input.sessionId !== undefined) {
+      const summary = this.ctx.sessions.getSummary(input.sessionId);
+      if (summary !== undefined) {
+        if (summary.worktree !== undefined && summary.worktree !== null) {
+          return this.fileIndex.search(`wt:${summary.id}`, summary.worktree.path, searchOpts);
+        }
+        if (summary.projectId !== null) {
+          const project = this.ctx.projects.get(summary.projectId);
+          if (project !== undefined && !("removedAt" in project)) {
+            return this.fileIndex.search(project.id, project.path, searchOpts);
+          }
+        }
+        // Standalone / projectless session scratch workspace (`<dataDir>/workspaces/<sessionId>`).
+        const cwd = this.ctx.sessions.resolveCwd(summary.id);
+        return this.fileIndex.search(`ses:${summary.id}`, cwd, searchOpts);
+      }
+    }
+
+    if (input.projectId === undefined || input.projectId === null) {
+      return { entries: [], truncated: false };
+    }
     const project = this.ctx.projects.get(input.projectId);
     if (project === undefined || "removedAt" in project) {
       throw new SokamiError("project.not_found" satisfies ProjectErrorCode, "the project does not exist", {
         details: { projectId: input.projectId },
       });
     }
-    return this.fileIndex.search(project.id, project.path, {
-      ...(input.query === undefined ? {} : { query: input.query }),
-      ...(input.dirPrefix === undefined ? {} : { dirPrefix: input.dirPrefix }),
-      ...(input.limit === undefined ? {} : { limit: input.limit }),
-    });
+    return this.fileIndex.search(project.id, project.path, searchOpts);
   }
 
   listSessions(input: { query?: string; excludeSessionId?: SessionId; limit?: number }): SessionReferenceEntry[] {
@@ -175,6 +199,8 @@ export class ReferenceService extends Service {
     const candidates: Array<{ entry: SessionReferenceEntry; score: number }> = [];
     for (const s of all) {
       if (input.excludeSessionId !== undefined && s.id === input.excludeSessionId) continue;
+      // Exclude internal subagents and archived sessions from `@session` mention suggestions (`S-05`).
+      if (s.kind === "subagent" || s.archivedAt !== undefined) continue;
       const title = s.title === "" ? s.id : s.title;
       const score = q === "" ? 100 : scoreTextMatch(title, q);
       if (score >= 0) {
@@ -203,7 +229,8 @@ const projectIdSchema = z.custom<ProjectId>((value) => isId("prj", value));
 const sessionIdSchema = z.custom<SessionId>((value) => isId("ses", value));
 
 const listFilesSchema: z.ZodType<ParamsOf<"reference/listFiles">> = z.strictObject({
-  projectId: projectIdSchema,
+  projectId: projectIdSchema.nullable().exactOptional(),
+  sessionId: sessionIdSchema.exactOptional(),
   query: z.string().max(500).exactOptional(),
   dirPrefix: z.string().max(1000).exactOptional(),
   limit: z.number().int().min(1).max(200).exactOptional(),
@@ -242,5 +269,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
   ctx.on("sessions/workspaceMutated", (projectId: ProjectId) => {
     service.invalidateProject(projectId);
+  });
+  ctx.on("sessions/deleted", (sessionId: SessionId) => {
+    service.invalidateProject(`wt:${sessionId}`);
+    service.invalidateProject(`ses:${sessionId}`);
   });
 }

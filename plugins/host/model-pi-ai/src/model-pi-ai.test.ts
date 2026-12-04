@@ -1825,3 +1825,83 @@ test("malformed toolCall argumentsError is preserved on ToolCallBlock", async ()
     { type: "toolCall", id: "call_bad", name: "edit", arguments: {}, argumentsError: "Unexpected end of JSON input" },
   ]);
 });
+
+test("Slice 1 regressions: Gemini 2.5 Pro off omits thinkingConfig, known catalog models keep off undefined, DeepSeek supplemental specs resolve, prefixFingerprint ignores tool changes, and Gemini 3 downgrades foreign tool calls", () => {
+  // 1. Gemini 2.5 Pro mandatory thinking must omit thinkingConfig when reasoning === "off" (no thinkingBudget: 0 400).
+  const g25 = buildModel(
+    makeCall({
+      protocol: "google-generative-ai",
+      modelId: "gemini-2.5-pro",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      reasoning: "off",
+      levels: ["low", "medium", "high"],
+    }),
+    undefined,
+  );
+  assert.equal(g25.reasoning, false);
+
+  // 2. Known catalogue entry with `thinkingLevelMap.off === undefined` preserves `undefined` (not overwritten to `null`).
+  const claudeEntry = entry("anthropic", "https://api.anthropic.com", {
+    id: "claude-sonnet-4-6",
+    thinkingLevelMap: { max: "max" },
+  });
+  const claudeDesc = buildModel(
+    makeCall({
+      protocol: "anthropic-messages",
+      modelId: "claude-sonnet-4-6",
+      baseUrl: "https://api.anthropic.com",
+      reasoning: "off",
+      levels: ["low", "high", "max"],
+    }),
+    { entry: claudeEntry, kind: "host" },
+  );
+  assert.equal(claudeDesc.thinkingLevelMap?.off, undefined);
+
+  // 3. Supplemental DeepSeek catalogue entries supply deepseek-reasoner & deepseek-chat.
+  const catalog = readCatalog();
+  assert.ok(catalog.has("openai-completions\ndeepseek-chat"));
+  assert.ok(catalog.has("openai-completions\ndeepseek-reasoner"));
+  const dsReasoner = catalog.get("openai-completions\ndeepseek-reasoner")?.[0];
+  assert.equal(dsReasoner?.maxTokens, 65536);
+
+  // 4. Anthropic prefixFingerprint is stable across dynamic tool additions (e.g. mcp_load_tools).
+  const baseMsgs = [{ role: "user" as const, text: "hi" }];
+  const fpNoTools = prefixFingerprint("sys", baseMsgs, []);
+  const fpWithTools = prefixFingerprint("sys", baseMsgs, [
+    { name: "mcp_extra", description: "dynamic", parameters: { type: "object" } },
+  ]);
+  assert.equal(fpNoTools, fpWithTools);
+
+  // 5. Cross-model switch to Gemini 3+ downgrades foreign toolCall + toolResult into plain text (no missing thought_signature 400).
+  const g3Call = makeCall({
+    protocol: "google-generative-ai",
+    modelId: "gemini-3.1-pro-preview",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    messages: [
+      { role: "user", text: "inspect" },
+      {
+        role: "assistant",
+        source: { providerId: PROVIDER, modelId: "claude-sonnet-4-6" },
+        output: {
+          outcome: "completed",
+          blocks: [{ type: "toolCall", id: "call_foreign_1", name: "read", arguments: { path: "a.ts" } }],
+        },
+      },
+      {
+        role: "toolResult",
+        toolCallId: "call_foreign_1",
+        toolName: "read",
+        content: [{ type: "text", text: "L1: hello" }],
+        isError: false,
+      },
+    ],
+  });
+  const g3Desc = buildModel(g3Call, undefined);
+  const g3Ctx = buildContext(g3Call, g3Desc, { warn() {} });
+  assert.equal(g3Ctx.messages.length, 3);
+  const assistantMsg = g3Ctx.messages[1];
+  assert.equal(assistantMsg?.role, "assistant");
+  assert.ok(assistantMsg?.role === "assistant" && assistantMsg.content.every((b) => b.type === "text"));
+  const resultMsg = g3Ctx.messages[2];
+  assert.equal(resultMsg?.role, "user");
+});

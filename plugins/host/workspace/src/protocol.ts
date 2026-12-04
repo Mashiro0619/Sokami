@@ -1,7 +1,7 @@
 // Contract of `@sokami/host-workspace`: directory listing, optimistic-lock file I/O, ripgrep search, shallow watch.
 // Types and constants only.
 
-import type { ProjectId } from "@sokami/contracts";
+import type { ProjectId, SessionId } from "@sokami/contracts";
 
 export type WorkspaceEntryKind = "file" | "dir" | "symlink";
 
@@ -80,10 +80,12 @@ export interface WorkspaceFindFilesResult {
 }
 
 export interface WorkspaceChangedNotification {
-  readonly projectId: ProjectId;
-  /** Project-relative directory paths (`""` for project root) whose immediate listing may have changed. */
+  readonly projectId: ProjectId | null;
+  /** Present when the watched root belongs to a session worktree or standalone scratch workspace. */
+  readonly sessionId?: SessionId;
+  /** Workspace-relative directory paths (`""` for root) whose immediate listing may have changed. */
   readonly dirs: readonly string[];
-  /** Project-relative file/entry paths touched by fs events. */
+  /** Workspace-relative file/entry paths touched by fs events. */
   readonly paths: readonly string[];
 }
 
@@ -108,16 +110,17 @@ export type WorkspaceErrorCode = (typeof WorkspaceErrorCode)[keyof typeof Worksp
 declare module "@sokami/contracts" {
   interface Methods {
     "workspace/list": {
-      params: { projectId: ProjectId; relPath?: string; showHidden?: boolean };
+      params: { projectId?: ProjectId | null; sessionId?: SessionId; relPath?: string; showHidden?: boolean };
       result: WorkspaceListResult;
     };
     "workspace/readFile": {
-      params: { projectId: ProjectId; relPath: string };
+      params: { projectId?: ProjectId | null; sessionId?: SessionId; relPath: string };
       result: WorkspaceReadFileResult;
     };
     "workspace/writeFile": {
       params: {
-        projectId: ProjectId;
+        projectId?: ProjectId | null;
+        sessionId?: SessionId;
         relPath: string;
         content: string;
         baseHash?: string;
@@ -126,15 +129,15 @@ declare module "@sokami/contracts" {
       result: WorkspaceWriteFileResult;
     };
     "workspace/findFiles": {
-      params: { projectId: ProjectId; query: string; limit?: number };
+      params: { projectId?: ProjectId | null; sessionId?: SessionId; query: string; limit?: number };
       result: WorkspaceFindFilesResult;
     };
     "workspace/watch": {
-      params: { projectId: ProjectId; relPaths: string[] };
+      params: { projectId?: ProjectId | null; sessionId?: SessionId; relPaths: string[] };
       result: { watched: readonly string[] };
     };
     "workspace/unwatch": {
-      params: { projectId: ProjectId; relPaths: string[] };
+      params: { projectId?: ProjectId | null; sessionId?: SessionId; relPaths: string[] };
       result: { watched: readonly string[] };
     };
   }

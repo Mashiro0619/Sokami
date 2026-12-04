@@ -586,12 +586,25 @@ export async function proxiedFetch(
           signal,
         });
 
-    req.setTimeout(PROXY_HANDSHAKE_TIMEOUT_MS, () => {
-      req.destroy(new Error("proxy response timed out"));
-    });
+    // Apply `PROXY_HANDSHAKE_TIMEOUT_MS` ONLY while establishing the TCP connection to a direct HTTP proxy.
+    // HTTPS CONNECT and SOCKS5 tunnels already enforce `PROXY_HANDSHAKE_TIMEOUT_MS` during tunnel setup.
+    // Waiting for the upstream HTTP response headers (TTFB) must follow `signal` (e.g. `streamIdleTimeoutMs`),
+    // otherwise slow-prefill / reasoning models taking >30s to send headers are killed prematurely.
+    if (directHttpProxy) {
+      req.once("socket", (socket) => {
+        if (socket.connecting) {
+          const connectTimer = setTimeout(() => {
+            req.destroy(new Error("proxy connect timed out"));
+          }, PROXY_HANDSHAKE_TIMEOUT_MS);
+          const clear = (): void => clearTimeout(connectTimer);
+          socket.once("connect", clear);
+          socket.once("error", clear);
+          socket.once("close", clear);
+        }
+      });
+    }
 
     req.once("response", (res) => {
-      req.setTimeout(0);
       if (settled) return;
       settled = true;
       const status = res.statusCode ?? 500;
@@ -614,6 +627,25 @@ export async function proxiedFetch(
 
 export interface ProxyFetchOptions {
   readonly readWindowsProxy?: () => Promise<WindowsProxySettings>;
+}
+
+/**
+ * Fetches `url` through `proxy` without following redirects (`redirect: "manual"` semantics).
+ * Returns `null` when `proxy` is direct, no proxy applies, or `url` matches `NO_PROXY`.
+ */
+export async function fetchViaResolvedProxy(
+  proxy: EffectiveProxy | undefined,
+  url: string,
+  init: RequestInit | undefined,
+  options: ProxyFetchOptions = {},
+): Promise<Response | null> {
+  if (proxy === undefined || proxy.mode === "direct") return null;
+  if (!URL.canParse(url)) return null;
+  const target = new URL(url);
+  const resolveOptions = options.readWindowsProxy === undefined ? {} : { readWindowsProxy: options.readWindowsProxy };
+  const resolved = await resolveProxyUrl(target, proxy, resolveOptions);
+  if (resolved === undefined) return null;
+  return proxiedFetch(resolved, target.href, init);
 }
 
 /** Creates a `fetch` wrapper that routes requests through `proxy` when configured, falling back to `baseFetch` directly. */

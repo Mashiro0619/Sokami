@@ -198,6 +198,7 @@ function SubagentSessionDetail({
   const fork = sessionState?.fork ?? null;
   const supersededOpen = sessionState?.superseded ?? EMPTY_SESSION.superseded;
   const traceOpen = sessionState?.traceOpen ?? EMPTY_SESSION.traceOpen;
+  const pendingReveal = viewStoreState.pendingReveal?.sessionId === sessionId ? viewStoreState.pendingReveal : null;
   const [savedScroll] = useState(sessionState?.scroll ?? null);
 
   const target = useMemo(() => ({ kind: "session", sessionId }) as const, [sessionId]);
@@ -224,7 +225,12 @@ function SubagentSessionDetail({
 
   return (
     <MessageScrollerProvider autoScroll scrollEdgeThreshold={SCROLL_EDGE_THRESHOLD} defaultScrollPosition="end">
-      <div data-slot="subagent-panel-detail" data-session-id={sessionId} className="flex size-full min-h-0 flex-col">
+      <div
+        data-slot="subagent-panel-detail"
+        data-session-id={sessionId}
+        data-composer-session-id={sessionId}
+        className="flex size-full min-h-0 flex-col"
+      >
         {/* Codex-style subagent detail subheader: `← [Orb] <role>   Model · Reasoning` */}
         <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border bg-background px-2.5">
           <Tooltip>
@@ -293,6 +299,7 @@ function SubagentSessionDetail({
               origin={origin}
               supersededOpen={supersededOpen}
               savedScroll={savedScroll}
+              pendingReveal={pendingReveal}
               compact
               t={t}
               formatDuration={deps.formatDuration}
@@ -316,6 +323,7 @@ function SubagentSessionDetail({
                 if (forkedFrom !== null) deps.onOpenSession(forkedFrom.sessionId);
               }}
               onSupersededOpenChange={(turnId, open) => store.actions.setSupersededOpen(sessionId, turnId, open)}
+              onRevealConsumed={(turnId) => store.actions.clearReveal(sessionId, turnId)}
               onLeave={(scroll) => store.actions.setScroll(sessionId, scroll)}
             />
           </MessageScroller>

@@ -14,7 +14,6 @@ const BLOCK_TAGS = new Set([
   "nav",
   "aside",
   "table",
-  "tr",
   "ul",
   "ol",
   "dl",
@@ -22,6 +21,18 @@ const BLOCK_TAGS = new Set([
   "dd",
   "hr",
 ]);
+
+function isUnsafeUrlScheme(rawUrl: string): boolean {
+  const compactScheme = [...rawUrl.trim()]
+    .filter((ch) => ch.charCodeAt(0) > 0x20)
+    .join("")
+    .toLowerCase();
+  return (
+    compactScheme.startsWith("javascript:") ||
+    compactScheme.startsWith("vbscript:") ||
+    compactScheme.startsWith("data:")
+  );
+}
 
 function normalizeWhitespace(input: string): string {
   return input
@@ -40,6 +51,10 @@ export function htmlToMarkdown(html: string): { title: string | null; markdown: 
   let titleText = "";
   let inCode = false;
   const linkStack: Array<{ href: string; startIdx: number }> = [];
+  const tableStack: Array<{ rowCount: number; currentCells: number; isHeaderRow: boolean; separatorEmitted: boolean }> =
+    [];
+  let inTableCell = false;
+  let cellStartIdx = -1;
 
   const push = (text: string): void => {
     if (text !== "") chunks.push(text);
@@ -99,15 +114,7 @@ export function htmlToMarkdown(html: string): { title: string | null; markdown: 
         }
         if (tag === "a") {
           const href = (attribs.href ?? "").trim();
-          const compactScheme = [...href]
-            .filter((ch) => ch.charCodeAt(0) > 0x20)
-            .join("")
-            .toLowerCase();
-          const unsafeScheme =
-            compactScheme.startsWith("javascript:") ||
-            compactScheme.startsWith("vbscript:") ||
-            compactScheme.startsWith("data:");
-          if (href !== "" && !unsafeScheme) {
+          if (href !== "" && !isUnsafeUrlScheme(href)) {
             const safeHref = href.replaceAll("(", "%28").replaceAll(")", "%29");
             push("[");
             linkStack.push({ href: safeHref, startIdx: chunks.length });
@@ -116,8 +123,39 @@ export function htmlToMarkdown(html: string): { title: string | null; markdown: 
           }
           return;
         }
+        if (tag === "img") {
+          const alt = (attribs.alt ?? "").replace(/\s+/g, " ").trim().replaceAll("[", "\\[").replaceAll("]", "\\]");
+          const src = (attribs.src ?? "").trim();
+          if (alt !== "" && src !== "" && !isUnsafeUrlScheme(src)) {
+            const safeSrc = src.replaceAll("(", "%28").replaceAll(")", "%29");
+            push(`![${alt}](${safeSrc})`);
+          } else if (alt !== "") {
+            push(alt);
+          }
+          return;
+        }
+        if (tag === "table") {
+          tableStack.push({ rowCount: 0, currentCells: 0, isHeaderRow: false, separatorEmitted: false });
+          push("\n\n");
+          return;
+        }
+        if (tag === "tr") {
+          const tbl = tableStack.at(-1);
+          if (tbl !== undefined) {
+            tbl.currentCells = 0;
+            tbl.isHeaderRow = false;
+          }
+          push("\n|");
+          return;
+        }
         if (tag === "td" || tag === "th") {
-          push(" | ");
+          const tbl = tableStack.at(-1);
+          if (tbl !== undefined) {
+            tbl.currentCells += 1;
+            if (tag === "th") tbl.isHeaderRow = true;
+          }
+          inTableCell = true;
+          cellStartIdx = chunks.length;
           return;
         }
         if (BLOCK_TAGS.has(tag)) {
@@ -172,8 +210,43 @@ export function htmlToMarkdown(html: string): { title: string | null; markdown: 
         if (tag === "a") {
           const top = linkStack.pop();
           if (top !== undefined && top.href !== "") {
-            push(`](${top.href})`);
+            // Collapse block-level newlines & heading prefixes inside `<a>...</a>` so card links stay valid Markdown.
+            const inner = chunks
+              .splice(top.startIdx)
+              .join("")
+              .replace(/\n+\s*#{1,6}\s+/g, " ")
+              .replace(/\s+/g, " ")
+              .trim();
+            if (inner === "") {
+              // Remove the opening `[` pushed on open when the link has no visible label.
+              if (chunks.at(-1) === "[") chunks.pop();
+            } else {
+              push(`${inner}](${top.href})`);
+            }
           }
+          return;
+        }
+        if ((tag === "td" || tag === "th") && inTableCell) {
+          const cellText = chunks.splice(cellStartIdx).join("").replace(/\s+/g, " ").trim().replaceAll("|", "\\|");
+          inTableCell = false;
+          cellStartIdx = -1;
+          push(` ${cellText} |`);
+          return;
+        }
+        if (tag === "tr") {
+          const tbl = tableStack.at(-1);
+          if (tbl !== undefined) {
+            tbl.rowCount += 1;
+            if (!tbl.separatorEmitted && tbl.currentCells > 0 && (tbl.isHeaderRow || tbl.rowCount === 1)) {
+              tbl.separatorEmitted = true;
+              push(`\n|${" --- |".repeat(tbl.currentCells)}`);
+            }
+          }
+          return;
+        }
+        if (tag === "table") {
+          tableStack.pop();
+          push("\n\n");
           return;
         }
         if (/^h[1-6]$/.test(tag) || BLOCK_TAGS.has(tag) || tag === "blockquote") {

@@ -1,7 +1,7 @@
 // Single MCP server connection lifecycle: Stdio (with Win32 Job Object + env scrubbing) & Streamable HTTP (+ OAuth 2.1).
 
 import { resolve as resolvePath } from "node:path";
-import { Client, StreamableHTTPClientTransport, UnauthorizedError } from "@modelcontextprotocol/client";
+import { Client, type FetchLike, StreamableHTTPClientTransport, UnauthorizedError } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { type CredentialId, isId, type JsonObject } from "@sokami/contracts";
 import type { CredentialsService } from "@sokami/host-credentials";
@@ -35,6 +35,109 @@ export interface McpConnectionCallbacks {
   readonly isSecretAuthorized: (serverKey: string, credentialId: CredentialId) => boolean;
   readonly onCatalogChanged: () => void;
   readonly warn: (message: string, fields: Record<string, unknown>) => void;
+}
+
+const MAX_SCOPED_REDIRECTS = 5;
+const OAUTH_FINISH_TIMEOUT_MS = 30_000;
+const FOLLOWABLE_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+function isStaticHeaderAllowedTarget(serverUrl: URL, targetUrl: URL): boolean {
+  if (targetUrl.origin !== serverUrl.origin) return false;
+  if (targetUrl.pathname.split("/").includes(".well-known")) return false;
+  const basePath = serverUrl.pathname.replace(/\/+$/, "") || "/";
+  const targetPath = targetUrl.pathname.replace(/\/+$/, "") || "/";
+  return targetPath === basePath;
+}
+
+/**
+ * Wraps `fetch` so static MCP headers (including resolved `${secret:...}` tokens & `Authorization`) are sent
+ * ONLY to the exact configured MCP endpoint origin & path — never to third-party, `/.well-known/*`, `/register`,
+ * or `/token` endpoints — and stripped immediately on any redirect leaving that scope.
+ */
+function createOriginScopedFetch(
+  serverUrl: URL,
+  staticHeaders: Readonly<Record<string, string>>,
+  flowSignal?: AbortSignal,
+): FetchLike {
+  const staticEntries = Object.entries(staticHeaders);
+  return async (input, init) => {
+    const rawUrl = typeof input === "string" ? input : input.toString();
+    let currentUrl = new URL(rawUrl, serverUrl);
+    const {
+      body: initialBody,
+      redirect: callerRedirect,
+      headers: baseHeaders,
+      signal: rawCallerSignal,
+      method: initialMethod,
+      ...restInit
+    } = init ?? {};
+    const callerSignal = rawCallerSignal ?? undefined;
+    const combinedSignal =
+      flowSignal !== undefined && callerSignal !== undefined
+        ? AbortSignal.any([flowSignal, callerSignal])
+        : (flowSignal ?? callerSignal);
+
+    const applyScopedHeaders = (allowStatic: boolean, crossedOrigin: boolean): Headers => {
+      const merged = new Headers(baseHeaders);
+      if (crossedOrigin) {
+        merged.delete("authorization");
+        merged.delete("proxy-authorization");
+        merged.delete("cookie");
+      }
+      if (allowStatic) {
+        for (const [key, value] of staticEntries) {
+          if (!merged.has(key)) merged.set(key, value);
+        }
+      }
+      return merged;
+    };
+
+    const initialAllowStatic = staticEntries.length > 0 && isStaticHeaderAllowedTarget(serverUrl, currentUrl);
+    const callerControlsRedirect = callerRedirect === "manual" || callerRedirect === "error";
+    const interceptRedirects = initialAllowStatic && !callerControlsRedirect;
+    let method = initialMethod ?? "GET";
+    let body = initialBody;
+    let crossedOrigin = false;
+
+    for (let hop = 0; hop <= MAX_SCOPED_REDIRECTS; hop += 1) {
+      const allowStatic = staticEntries.length > 0 && isStaticHeaderAllowedTarget(serverUrl, currentUrl);
+      const nextInit: RequestInit = {
+        ...restInit,
+        method,
+        ...(body === undefined ? {} : { body }),
+        headers: applyScopedHeaders(allowStatic, crossedOrigin),
+        ...(combinedSignal === undefined ? {} : { signal: combinedSignal }),
+        ...(interceptRedirects
+          ? { redirect: "manual" }
+          : callerRedirect === undefined
+            ? {}
+            : { redirect: callerRedirect }),
+      };
+      const res = await fetch(currentUrl, nextInit);
+      if (!interceptRedirects || !FOLLOWABLE_REDIRECT_STATUSES.has(res.status)) {
+        return res;
+      }
+      const location = res.headers.get("location");
+      if (location === null || location === "" || hop === MAX_SCOPED_REDIRECTS) {
+        return res;
+      }
+      await res.body?.cancel().catch(() => {});
+      const nextUrl = new URL(location, currentUrl);
+      if (nextUrl.origin !== currentUrl.origin) {
+        crossedOrigin = true;
+      }
+      currentUrl = nextUrl;
+      const upperMethod = method.toUpperCase();
+      if (
+        (res.status === 303 && upperMethod !== "GET" && upperMethod !== "HEAD") ||
+        ((res.status === 301 || res.status === 302) && upperMethod === "POST")
+      ) {
+        method = "GET";
+        body = undefined;
+      }
+    }
+    throw new Error(`Too many redirects contacting MCP server "${serverUrl.toString()}"`);
+  };
 }
 
 export async function resolveSecretTemplate(
@@ -162,6 +265,7 @@ export class McpConnection {
     const startupTimeoutMs =
       this.config.startupTimeoutSec !== undefined ? this.config.startupTimeoutSec * 1000 : DEFAULT_STARTUP_TIMEOUT_MS;
 
+    const stderrChunks: string[] = [];
     try {
       const client = new Client(
         { name: "sokami", version: "0.1.0" },
@@ -223,7 +327,6 @@ export class McpConnection {
         this.transport = stdioTransport;
         this.client = client;
 
-        const stderrChunks: string[] = [];
         stdioTransport.stderr?.on("data", (chunk: Buffer | string) => {
           const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
           if (stderrChunks.length < 20) stderrChunks.push(text.slice(0, 512));
@@ -239,9 +342,11 @@ export class McpConnection {
           this.callbacks.getCredentials,
           this.callbacks.isSecretAuthorized,
         );
-        const httpTransport = new StreamableHTTPClientTransport(new URL(urlStr), {
-          ...(Object.keys(resolvedHeaders).length > 0 ? { requestInit: { headers: resolvedHeaders } } : {}),
-          ...(this.oauthProvider !== undefined ? { authProvider: this.oauthProvider } : {}),
+        const serverUrl = new URL(urlStr);
+        const scopedFetch = createOriginScopedFetch(serverUrl, resolvedHeaders);
+        const httpTransport = new StreamableHTTPClientTransport(serverUrl, {
+          fetch: scopedFetch,
+          ...(this.oauthProvider !== undefined ? { authProvider: this.oauthProvider.createPassiveAuthProvider() } : {}),
         });
         transport = httpTransport;
         this.transport = httpTransport;
@@ -271,11 +376,18 @@ export class McpConnection {
       this.lastUpdatedAt = Date.now();
       this.callbacks.onCatalogChanged();
     } catch (err) {
+      const errStatus =
+        typeof err === "object" && err !== null
+          ? ((err as { status?: unknown; code?: unknown }).status ?? (err as { code?: unknown }).code)
+          : undefined;
       const isAuthErr =
         err instanceof UnauthorizedError ||
+        errStatus === 401 ||
         (err instanceof Error && /unauthorized|401|oauth|authentication required/i.test(err.message));
       this.status = isAuthErr ? "auth_required" : "error";
-      this.error = err instanceof Error ? err.message : String(err);
+      const baseErr = err instanceof Error ? err.message : String(err);
+      const stderrTail = stderrChunks.length > 0 ? stderrChunks.join("").trim().slice(-600) : "";
+      this.error = stderrTail !== "" && !baseErr.includes(stderrTail) ? `${baseErr}\nstderr: ${stderrTail}` : baseErr;
       this.lastUpdatedAt = Date.now();
       await this.cleanupTransportOnly();
       this.callbacks.onCatalogChanged();
@@ -284,44 +396,70 @@ export class McpConnection {
   }
 
   /** Initiates OAuth 2.1 authorization flow on a Streamable HTTP server and returns the browser auth URL. */
-  async startOAuthFlow(onAuthorized: () => Promise<void>, onOAuthError?: (message: string) => void): Promise<string> {
-    if (this.config.transport !== "http" || this.config.url === undefined || this.oauthProvider === undefined) {
+  async startOAuthFlow(
+    onAuthorized: () => Promise<void>,
+    onOAuthError?: (message: string) => void,
+    isStillCurrent?: () => boolean,
+  ): Promise<string> {
+    const provider = this.oauthProvider;
+    if (this.config.transport !== "http" || this.config.url === undefined || provider === undefined) {
       throw new Error("OAuth is only supported for Streamable HTTP MCP servers");
     }
-    const { waitForCallback } = await this.oauthProvider.openLoopbackCallback();
     const resolvedHeaders = await resolveRecordSecrets(
       this.config.headers,
       this.serverKey,
       this.callbacks.getCredentials,
       this.callbacks.isSecretAuthorized,
     );
-    const transport = new StreamableHTTPClientTransport(new URL(this.config.url), {
-      ...(Object.keys(resolvedHeaders).length > 0 ? { requestInit: { headers: resolvedHeaders } } : {}),
-      authProvider: this.oauthProvider,
+    const serverUrl = new URL(this.config.url);
+    const { waitForCallback, flowId, signal } = await provider.openLoopbackCallback();
+    const finishTimeoutController = new AbortController();
+    const transportSignal = AbortSignal.any([signal, finishTimeoutController.signal]);
+    const scopedFetch = createOriginScopedFetch(serverUrl, resolvedHeaders, transportSignal);
+    const transport = new StreamableHTTPClientTransport(serverUrl, {
+      fetch: scopedFetch,
+      authProvider: provider,
     });
     const probeClient = new Client({ name: "sokami", version: "0.1.0" });
     try {
       await probeClient.connect(transport, { timeout: 15_000 });
       // Already authorized without redirect!
       await probeClient.close().catch(() => {});
-      this.oauthProvider.closeLoopbackCallback();
-      await onAuthorized();
+      provider.finishFlow(flowId);
+      if (provider.isCurrentFlow(flowId) && isStillCurrent?.() !== false) {
+        await onAuthorized();
+      }
       return "";
     } catch (err) {
       await probeClient.close().catch(() => {});
-      const authUrl = this.oauthProvider.consumeCapturedAuthUrl();
+      const authUrl = provider.consumeCapturedAuthUrl();
       if (authUrl === undefined) {
-        this.oauthProvider.closeLoopbackCallback();
+        provider.finishFlow(flowId);
         throw err;
       }
-      // Wait for browser callback in the background, redeem code, and reconnect.
+      // Wait for browser callback in the background, redeem code (while keeping `redirectUrl` alive), and reconnect.
       void waitForCallback
         .then(async (params: URLSearchParams) => {
-          await transport.finishAuth(params);
-          await transport.close().catch(() => {});
+          if (!provider.isCurrentFlow(flowId) || isStillCurrent?.() === false) return;
+          const finishTimer = setTimeout(() => {
+            finishTimeoutController.abort(new Error("OAuth token exchange timed out"));
+          }, OAUTH_FINISH_TIMEOUT_MS);
+          finishTimer.unref?.();
+          try {
+            await transport.finishAuth(params);
+            await transport.close().catch(() => {});
+          } finally {
+            clearTimeout(finishTimer);
+            provider.finishFlow(flowId);
+          }
+          if (!provider.isCurrentFlow(flowId) || isStillCurrent?.() === false) return;
           await onAuthorized();
         })
         .catch((cbErr: unknown) => {
+          provider.finishFlow(flowId);
+          if (!provider.isCurrentFlow(flowId) || isStillCurrent?.() === false || signal.aborted) {
+            return;
+          }
           const message = cbErr instanceof Error ? cbErr.message : String(cbErr);
           this.callbacks.warn("MCP OAuth callback failed", {
             serverKey: this.serverKey,

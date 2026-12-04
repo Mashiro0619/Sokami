@@ -265,10 +265,26 @@ export function parseRegQueryOutput(stdout: string): readonly RegKeyValues[] {
   return results;
 }
 
+/** Quotes a single argument for `cmd.exe /d /s /c`, doubling trailing backslashes so `F:\` does not escape `"`. */
+export function quoteBatchArg(value: string): string {
+  return `"${value.replace(/\\+$/, (slashes) => `${slashes}${slashes}`)}"`;
+}
+
+/** Rejects raw quotes/control chars and paired `%VAR%` sequences that `cmd.exe` expands even inside quotes. */
+export const UNSAFE_BATCH_ARG_RE = /["\r\n\0]|%[^%]+%/;
+
+const PLACEHOLDER_RE = /\{(?:dir|file|line|col)\}/;
+
 /** Splits a user-configured command template into argv tokens without invoking a shell, substituting `{dir}`/`{file}`/`{line}`/`{col}`. */
 export function parseCustomCommandTemplate(
   template: string,
-  vars: { readonly dir: string; readonly file: string; readonly line: string; readonly col: string },
+  vars: {
+    readonly dir: string;
+    readonly file: string;
+    readonly line: string;
+    readonly col: string;
+    readonly isDirectory?: boolean;
+  },
 ): { readonly executable: string; readonly args: readonly string[] } | null {
   const trimmed = template.trim();
   if (trimmed === "") return null;
@@ -312,6 +328,38 @@ export function parseCustomCommandTemplate(
   if (hasToken) tokens.push(current);
   if (tokens.length === 0) return null;
 
+  const hasAnyPlaceholder = tokens.some((token) => PLACEHOLDER_RE.test(token));
+  const hasDirPlaceholder = tokens.some((token) => token.includes("{dir}"));
+  const rawArgs = tokens.slice(1);
+  const filteredRawArgs: string[] = [];
+  if (vars.isDirectory === true) {
+    for (let i = 0; i < rawArgs.length; i++) {
+      const tok = rawArgs[i] ?? "";
+      const next = rawArgs[i + 1];
+      // Drop file-jump flags such as `--goto {file}:{line}:{col}` or `--line {line}` when opening a directory.
+      if ((tok === "--goto" || tok === "-g") && next !== undefined && next.includes("{file}")) {
+        i += 1;
+        if (!hasDirPlaceholder) filteredRawArgs.push("{dir}");
+        continue;
+      }
+      if (
+        (tok === "--line" || tok === "--column") &&
+        next !== undefined &&
+        (next.includes("{line}") || next.includes("{col}"))
+      ) {
+        i += 1;
+        continue;
+      }
+      if (tok.includes("{file}") && (tok.includes("{line}") || tok.includes("{col}"))) {
+        if (!hasDirPlaceholder) filteredRawArgs.push("{dir}");
+        continue;
+      }
+      filteredRawArgs.push(tok === "{file}" ? "{dir}" : tok);
+    }
+  } else {
+    filteredRawArgs.push(...rawArgs);
+  }
+
   const replaceVars = (token: string): string =>
     token
       .replaceAll("{dir}", vars.dir)
@@ -319,10 +367,14 @@ export function parseCustomCommandTemplate(
       .replaceAll("{line}", vars.line)
       .replaceAll("{col}", vars.col);
 
-  const resolved = tokens.map(replaceVars);
-  const executable = resolved[0]?.trim() ?? "";
+  const executable = replaceVars(tokens[0] ?? "").trim();
   if (executable === "") return null;
-  return { executable, args: resolved.slice(1) };
+  const args = filteredRawArgs.map(replaceVars);
+  if (!hasAnyPlaceholder) {
+    const fallbackTarget = vars.isDirectory === true ? vars.dir : vars.file !== "" ? vars.file : vars.dir;
+    if (fallbackTarget !== "") args.push(fallbackTarget);
+  }
+  return { executable, args };
 }
 
 /** Computes safe launch arguments for a detected external IDE and target directory/file. */
@@ -360,6 +412,9 @@ export function buildIdeLaunchArgs(
       return targetFile !== undefined ? [workspaceDir, targetFile] : [path];
     }
     case "visual-studio": {
+      if (targetFile !== undefined && line !== undefined) {
+        return ["/Edit", targetFile, "/Command", `Edit.GoTo ${line}`];
+      }
       return targetFile !== undefined ? ["/Edit", targetFile] : [path];
     }
     case "windows-terminal": {
@@ -465,10 +520,13 @@ function scanFastLocalPaths(found: Map<string, { ide: ExternalIde; priority: num
     }
   }
 
-  // 2. JetBrains IDEs in Program Files and Toolbox scripts.
-  const jetbrainsRoots = [env.ProgramFiles, env["ProgramFiles(x86)"]]
-    .filter((root): root is string => typeof root === "string" && root !== "")
-    .map((root) => join(root, "JetBrains"));
+  // 2. JetBrains IDEs in Program Files, Toolbox 2.x (`%LOCALAPPDATA%\Programs`), legacy Toolbox 1.x apps, and scripts.
+  const jetbrainsRoots = [
+    ...[env.ProgramFiles, env["ProgramFiles(x86)"]]
+      .filter((root): root is string => typeof root === "string" && root !== "")
+      .map((root) => join(root, "JetBrains")),
+    ...(env.LOCALAPPDATA ? [join(env.LOCALAPPDATA, "Programs")] : []),
+  ];
 
   for (const jbRoot of jetbrainsRoots) {
     if (!existsSync(jbRoot)) continue;
@@ -486,6 +544,41 @@ function scanFastLocalPaths(found: Map<string, { ide: ExternalIde; priority: num
         if (found.has(jb.id) || !lower.startsWith(jb.dirPrefix)) continue;
         const exePath = join(jbRoot, dirName, "bin", jb.exeName);
         addCandidate(found, { id: jb.id, name: jb.name, kind: "jetbrains", executable: exePath }, jb.priority);
+      }
+    }
+  }
+
+  const toolboxApps = env.LOCALAPPDATA ? join(env.LOCALAPPDATA, "JetBrains", "Toolbox", "apps") : null;
+  if (toolboxApps !== null && existsSync(toolboxApps)) {
+    let appDirs: string[];
+    try {
+      appDirs = readdirSync(toolboxApps);
+    } catch {
+      appDirs = [];
+    }
+    for (const appDir of appDirs) {
+      const channelsDir = join(toolboxApps, appDir);
+      let channels: string[];
+      try {
+        channels = readdirSync(channelsDir).filter((name) => name.startsWith("ch-"));
+      } catch {
+        continue;
+      }
+      for (const ch of channels) {
+        const chDir = join(channelsDir, ch);
+        let versions: string[];
+        try {
+          versions = readdirSync(chDir).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+        } catch {
+          continue;
+        }
+        for (const ver of versions) {
+          for (const jb of JETBRAINS_IDES) {
+            if (found.has(jb.id)) continue;
+            const exePath = join(chDir, ver, "bin", jb.exeName);
+            addCandidate(found, { id: jb.id, name: jb.name, kind: "jetbrains", executable: exePath }, jb.priority);
+          }
+        }
       }
     }
   }
@@ -622,11 +715,13 @@ export function createExternalIdeController(log: MainLog): ExternalIdeController
 
     if (request.ideId === "custom") {
       const template = request.customCommand ?? "";
+      const openingDirectory = targetIsDirectory && request.file === undefined;
       const parsed = parseCustomCommandTemplate(template, {
         dir: targetIsDirectory ? request.path : dirname(request.path),
-        file: request.file ?? request.path,
+        file: request.file ?? (targetIsDirectory ? "" : request.path),
         line: String(request.line ?? 1),
         col: String(request.column ?? 1),
+        isDirectory: openingDirectory,
       });
       if (parsed === null) {
         throw new Error("sokami.ide.invalid_custom_command");
@@ -650,15 +745,14 @@ export function createExternalIdeController(log: MainLog): ExternalIdeController
     let windowsVerbatimArguments = false;
 
     if (isBatch && process.platform === "win32") {
-      // Strictly reject cmd.exe metacharacters that cannot be safely quoted inside `/c`, and pass verbatim quoted argv.
-      const unsafeCmdArg = /["%\r\n\0]/;
+      // Strictly reject cmd.exe metacharacters / paired `%VAR%` expansion that cannot be quoted inside `/c`.
       for (const part of [executable, ...args]) {
-        if (unsafeCmdArg.test(part)) {
+        if (UNSAFE_BATCH_ARG_RE.test(part)) {
           throw new Error("sokami.ide.invalid_custom_command");
         }
       }
       spawnExe = env.ComSpec ?? "cmd.exe";
-      const line = [`"${executable}"`, ...args.map((arg) => `"${arg}"`)].join(" ");
+      const line = [quoteBatchArg(executable), ...args.map(quoteBatchArg)].join(" ");
       spawnArgs = ["/d", "/s", "/c", `"${line}"`];
       windowsVerbatimArguments = true;
     }
@@ -667,7 +761,7 @@ export function createExternalIdeController(log: MainLog): ExternalIdeController
       const child = spawn(spawnExe, [...spawnArgs], {
         detached: true,
         stdio: "ignore",
-        windowsHide: false,
+        windowsHide: isBatch,
         env,
         ...(windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       });

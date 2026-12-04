@@ -2,10 +2,10 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { newId, type ProjectId } from "@sokami/contracts";
+import { newId, type ProjectId, type SessionId } from "@sokami/contracts";
 import { fenceLanguageForPath } from "./cm-languages.ts";
 import { aggregateDiagnosticBadges, createFilesStore, fileChangeKey } from "./store.ts";
-import { buildCodeSelectionQuote, editorTabKey } from "./types.ts";
+import { buildCodeSelectionQuote, editorTabKey, workspaceScopeKey } from "./types.ts";
 
 test("aggregateDiagnosticBadges rolls up file errors and warnings onto ancestor directories", () => {
   const badges = aggregateDiagnosticBadges([
@@ -63,4 +63,40 @@ test("files store tracks expanded directories, dirty keys, jumps, and workspace 
   assert.equal(store.getSnapshot().jumpByTabKey[key]?.col, 7);
   store.actions.clearJump(key);
   assert.equal(store.getSnapshot().jumpByTabKey[key], undefined);
+});
+
+test("files store lifts draft buffers, queues dirty-close prompts FIFO, normalizes Windows keys, and drops project prefix", () => {
+  const store = createFilesStore();
+  const projectId: ProjectId = newId("prj");
+  const otherId: ProjectId = newId("prj");
+  const sessionId: SessionId = newId("ses");
+  const keyA = editorTabKey(projectId, "src/A.ts");
+  const keyB = editorTabKey(projectId, "src/B.ts");
+  const keyOther = editorTabKey(otherId, "src/C.ts");
+
+  assert.equal(workspaceScopeKey(projectId), projectId);
+  assert.equal(workspaceScopeKey(projectId, sessionId), `ses:${sessionId}`);
+  assert.equal(editorTabKey(projectId, "src/A.ts", sessionId), `ses:${sessionId}\0src/A.ts`);
+  assert.equal(fileChangeKey(projectId, "src\\Foo.TS", true), fileChangeKey(projectId, "src/foo.ts", true));
+
+  store.actions.setDirty(keyA, true);
+  store.actions.setDraftBuffer(keyA, { content: "unsaved", savedText: "saved", baseHash: "h1" });
+  assert.deepEqual(store.getSnapshot().draftBuffers[keyA], { content: "unsaved", savedText: "saved", baseHash: "h1" });
+
+  store.actions.enqueuePendingClose({ tabKey: keyA, projectId, relPath: "src/A.ts" });
+  store.actions.enqueuePendingClose({ tabKey: keyB, projectId, relPath: "src/B.ts" });
+  assert.equal(store.getSnapshot().pendingClose?.tabKey, keyA);
+  assert.equal(store.getSnapshot().pendingCloseQueue.length, 2);
+
+  store.actions.removePendingClose(keyA);
+  assert.equal(store.getSnapshot().pendingClose?.tabKey, keyB);
+
+  store.actions.setDirty(keyOther, true);
+  store.actions.setDraftBuffer(keyOther, { content: "keep", savedText: "orig" });
+  store.actions.dropProject(projectId);
+  assert.equal(store.getSnapshot().dirtyKeys[keyA], undefined);
+  assert.equal(store.getSnapshot().draftBuffers[keyA], undefined);
+  assert.equal(store.getSnapshot().pendingClose, null);
+  assert.equal(store.getSnapshot().dirtyKeys[keyOther], true);
+  assert.equal(store.getSnapshot().draftBuffers[keyOther]?.content, "keep");
 });

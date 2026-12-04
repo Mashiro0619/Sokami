@@ -46,7 +46,14 @@ import { createNotificationController } from "./notifications.ts";
 import { readProfilePatch } from "./profile-patch.ts";
 import { APP_ORIGIN, APP_URL, installSecurity, originOf, registerAppScheme } from "./security.ts";
 import { text } from "./strings.ts";
-import { applyBounds, createWindowStateKeeper, menuTemplate, windowOptions } from "./window.ts";
+import {
+  applyBounds,
+  buildContextMenuTemplate,
+  createWindowStateKeeper,
+  menuTemplate,
+  resolveRelaunchOptions,
+  windowOptions,
+} from "./window.ts";
 import { fitBounds, readWindowState, type WindowState } from "./window-state.ts";
 
 const packaged = app.isPackaged;
@@ -260,9 +267,12 @@ async function run(paths: DataPaths, log: MainLog): Promise<void> {
       }
 
       const task = (async (): Promise<void> => {
+        windowState.stop();
         try {
           await host.stop();
           if (change.mode === "migrate") {
+            log.info("storage", "migrating home directory", { target: inspection.target });
+            closeLogOnce();
             await migrateHomeDirectory({
               sourceHome: paths.root,
               targetHome: inspection.target,
@@ -276,18 +286,28 @@ async function run(paths: DataPaths, log: MainLog): Promise<void> {
               targetHome: inspection.target,
               bootstrapPath: paths.bootstrap,
             });
+            log.info("storage", "home directory switched, relaunching", { target: inspection.target });
+            closeLogOnce();
           }
         } catch (error) {
-          log.error("storage", "home directory change failed", { mode: change.mode, target: change.target, error });
+          windowState.resume();
+          if (!logClosed) {
+            log.error("storage", "home directory change failed", { mode: change.mode, target: change.target, error });
+          } else {
+            const fallbackLog = openMainLog({ directory: paths.logs });
+            fallbackLog.error("storage", "home directory change failed", {
+              mode: change.mode,
+              target: change.target,
+              error,
+            });
+            fallbackLog.close();
+          }
           await host.restart().catch(() => {});
           throw error;
         }
 
         // Committed: bootstrap.json now points to the new home. Prevent further writes into the old home and relaunch.
         relaunch = true;
-        windowState.stop();
-        log.info("storage", "home directory changed, relaunching", { mode: change.mode, target: inspection.target });
-        closeLogOnce();
         if (removeOld) {
           try {
             rmSync(paths.root, { recursive: true, force: true });
@@ -375,7 +395,7 @@ async function run(paths: DataPaths, log: MainLog): Promise<void> {
         log.info("main", "main exiting");
         closeLogOnce();
       }
-      if (relaunch) app.relaunch();
+      if (relaunch) app.relaunch(resolveRelaunchOptions(process.env));
       app.quit();
     })();
   });
@@ -392,7 +412,7 @@ async function run(paths: DataPaths, log: MainLog): Promise<void> {
       appVersion: app.getVersion(),
       packaged,
       preload: join(import.meta.dirname, "../preload/index.cjs"),
-      icon: join(import.meta.dirname, "../../build/icon.ico"),
+      ...(packaged ? {} : { icon: join(import.meta.dirname, "../../build/icon.ico") }),
     }),
   );
   const created = window;
@@ -406,6 +426,12 @@ async function run(paths: DataPaths, log: MainLog): Promise<void> {
   created.on("focus", () => created.flashFrame(false));
   created.on("maximize", () => send("sokami:window:maximized-changed", true));
   created.on("unmaximize", () => send("sokami:window:maximized-changed", false));
+  created.webContents.on("context-menu", (_event, params) => {
+    const template = buildContextMenuTemplate(params);
+    if (template !== null) {
+      Menu.buildFromTemplate(template).popup({ window: created });
+    }
+  });
 
   let lastSystemTheme = systemTheme();
   nativeTheme.on("updated", () => {

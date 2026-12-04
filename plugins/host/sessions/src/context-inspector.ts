@@ -64,6 +64,53 @@ export function estimateMessageTokens(msg: ModelMessage): number {
   return tokens;
 }
 
+/**
+ * Returns the floor sequence number below/at which prior provider `usage` snapshots are invalidated
+ * (i.e. pre-compaction `assistant.message` events kept inside `[firstKeptSeq, compaction.completed.seq)` must NEVER
+ * anchor the post-compaction token ring at ~100%!).
+ */
+export function latestUsageAnchorFloorSeq(events: readonly SessionEvent[]): number {
+  const activeEvents = projectActiveEvents(events);
+  for (let i = activeEvents.length - 1; i >= 0; i--) {
+    const evt = activeEvents[i];
+    if (evt === undefined) continue;
+    if (evt.type === "compaction.completed" && evt.body.status === "completed") {
+      return evt.seq;
+    }
+    if (evt.type === "plan.adopted" && evt.body.clearContext) {
+      return evt.seq;
+    }
+  }
+  return 0;
+}
+
+const ATTACHMENT_CONTEXT_SOURCES = new Set(["session-reference", "mcp-resource", "attachment"]);
+
+function isAttachmentContextSource(source: string): boolean {
+  return ATTACHMENT_CONTEXT_SOURCES.has(source) || source.startsWith("attachment:");
+}
+
+/** Calibrates integer bucket counts proportionally to match `targetTotal` using largest-remainder rounding. */
+function calibrateBucketTokens(rawTokens: readonly number[], targetTotal: number): number[] {
+  const sum = rawTokens.reduce((acc, v) => acc + v, 0);
+  if (sum <= 0 || targetTotal <= 0) return rawTokens.map(() => 0);
+  if (sum === targetTotal) return [...rawTokens];
+  const exact = rawTokens.map((v) => (v * targetTotal) / sum);
+  const floors = exact.map((v) => Math.floor(v));
+  let remainder = targetTotal - floors.reduce((acc, v) => acc + v, 0);
+  const order = exact
+    .map((v, idx) => ({ idx, frac: v - (floors[idx] ?? 0) }))
+    .sort((a, b) => b.frac - a.frac || a.idx - b.idx);
+  for (let i = 0; i < order.length && remainder > 0; i++) {
+    const slot = order[i];
+    if (slot !== undefined) {
+      floors[slot.idx] = (floors[slot.idx] ?? 0) + 1;
+      remainder -= 1;
+    }
+  }
+  return floors;
+}
+
 /** Returns the active window start sequence number (after the latest compaction or clear-context plan adoption). */
 export function activeWindowBoundarySeq(events: readonly SessionEvent[]): number {
   const activeEvents = projectActiveEvents(events);
@@ -161,19 +208,20 @@ export function inspectSessionContext(input: InspectContextInput): ContextInspec
   const messages = historyMessages(events, undefined, resolveBlobPath === undefined ? undefined : { resolveBlobPath });
 
   const boundarySeq = activeWindowBoundarySeq(events);
+  const anchorFloorSeq = latestUsageAnchorFloorSeq(events);
   const superseded = new Set<string>();
   for (const e of events) {
     if (e.type === "turn.started" && e.body.retryOf !== undefined) superseded.add(e.body.retryOf);
   }
 
-  // 1. Find latest valid provider usage anchor AFTER boundarySeq (skipping superseded turns!).
+  // 1. Find latest valid provider usage anchor STRICTLY AFTER `anchorFloorSeq` (skipping pre-compaction kept messages & superseded turns!).
   // Include the anchor assistant message's own `outputTokens` because that reply enters the NEXT request's context!
   let anchorSeq = 0;
   let anchorTotalTokens = 0;
   let hasAnchor = false;
   for (let i = events.length - 1; i >= 0; i--) {
     const evt = events[i];
-    if (evt === undefined || evt.seq <= boundarySeq) break;
+    if (evt === undefined || evt.seq <= anchorFloorSeq) break;
     if (evt.type === "assistant.message" && !superseded.has(evt.turnId) && evt.body.output.usage !== undefined) {
       const u = evt.body.output.usage;
       const inputSum = u.inputTokens + u.cacheReadTokens + u.cacheWriteTokens;
@@ -247,17 +295,14 @@ export function inspectSessionContext(input: InspectContextInput): ContextInspec
       if (evt.turnId !== null && superseded.has(evt.turnId)) continue;
       const formatted = formatSystemReminder(evt.body.source, evt.body.text);
       const t = estimateTextTokens(formatted) + 4;
-      if (
-        evt.body.source === "project-rules" ||
-        evt.body.source === "permission-mode" ||
-        evt.body.source === "plan-approved" ||
-        evt.body.source === "workspace-changes"
-      ) {
-        buckets.rulesAndEnv.chars += formatted.length;
-        buckets.rulesAndEnv.tokens += t;
-      } else {
+      if (isAttachmentContextSource(evt.body.source)) {
         buckets.attachments.chars += formatted.length;
         buckets.attachments.tokens += t;
+      } else {
+        // System-injected context (`project-rules`, `permission-mode`, `plan-approved`, `workspace-changes`,
+        // `skills-catalog`, `memory-index`, `mcp-catalog`, `repeat-tool-reminder`, `hook:*`, etc.) belongs in `rulesAndEnv`.
+        buckets.rulesAndEnv.chars += formatted.length;
+        buckets.rulesAndEnv.tokens += t;
       }
       if (isTail) tailEstimatedTokens += t;
     } else if (evt.type === "assistant.message") {
@@ -265,6 +310,9 @@ export function inspectSessionContext(input: InspectContextInput): ContextInspec
       let t = 4;
       for (const block of evt.body.output.blocks) {
         if (block.type === "text") {
+          buckets.conversation.chars += block.text.length;
+          t += estimateTextTokens(block.text) + 4;
+        } else if (block.type === "thinking") {
           buckets.conversation.chars += block.text.length;
           t += estimateTextTokens(block.text) + 4;
         } else if (block.type === "toolCall" && evt.body.output.outcome === "completed") {
@@ -314,12 +362,28 @@ export function inspectSessionContext(input: InspectContextInput): ContextInspec
   const ratio = Math.min(1, totalTokens / safeWindow);
 
   const bucketTotal = Math.max(1, estimatedTotal);
-  const toBreakdown = (b: { tokens: number; chars: number; imageCount: number }): ContextBucketBreakdown => ({
-    tokens: b.tokens,
-    chars: b.chars,
-    imageCount: b.imageCount,
-    ratio: b.tokens / bucketTotal,
-  });
+  const bucketKeys = [
+    "systemPrompt",
+    "rulesAndEnv",
+    "toolDefinitions",
+    "conversation",
+    "toolOutputs",
+    "attachments",
+  ] as const;
+  const calibrated = calibrateBucketTokens(
+    bucketKeys.map((k) => buckets[k].tokens),
+    totalTokens,
+  );
+  const toBreakdown = (index: number): ContextBucketBreakdown => {
+    const key = bucketKeys[index] ?? "conversation";
+    const b = buckets[key];
+    return {
+      tokens: calibrated[index] ?? b.tokens,
+      chars: b.chars,
+      imageCount: b.imageCount,
+      ratio: b.tokens / bucketTotal,
+    };
+  };
 
   const promptOutdated =
     lockedSnapshot !== undefined && currentSystemRevision !== null && lockedSnapshot.revision !== currentSystemRevision;
@@ -331,12 +395,12 @@ export function inspectSessionContext(input: InspectContextInput): ContextInspec
     anchored: hasAnchor,
     promptOutdated,
     buckets: {
-      systemPrompt: toBreakdown(buckets.systemPrompt),
-      rulesAndEnv: toBreakdown(buckets.rulesAndEnv),
-      toolDefinitions: toBreakdown(buckets.toolDefinitions),
-      conversation: toBreakdown(buckets.conversation),
-      toolOutputs: toBreakdown(buckets.toolOutputs),
-      attachments: toBreakdown(buckets.attachments),
+      systemPrompt: toBreakdown(0),
+      rulesAndEnv: toBreakdown(1),
+      toolDefinitions: toBreakdown(2),
+      conversation: toBreakdown(3),
+      toolOutputs: toBreakdown(4),
+      attachments: toBreakdown(5),
     },
   };
 

@@ -49,6 +49,7 @@ const listSchema: z.ZodType<ParamsOf<"memory/list">> = z
   .strictObject({
     scope: scopeSchema,
     projectId: projectIdSchema.nullable().exactOptional(),
+    ensureDir: z.boolean().exactOptional(),
   })
   .refine(requireProjectForProjectScope, 'projectId is required when scope is "project"');
 const readSchema: z.ZodType<ParamsOf<"memory/read">> = z
@@ -145,7 +146,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       inner.sessions.registerContextSource({
         id: "memory-index",
         order: 25,
-        collect: ({ projectId }) => service.renderIndexForContext(projectId),
+        refreshWhenChanged: true,
+        collect: ({ projectId, events }) => service.renderIndexForContext(projectId, events),
       });
       inner.on("sessions/turnStarted", ({ sessionId }) => {
         service.cancelIdleDistillation(sessionId);
@@ -174,7 +176,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   ctx.rpc.method("memory/list", {
     params: listSchema,
-    handler: ({ scope, projectId }) => service.list(scope, projectId ?? null),
+    handler: ({ scope, projectId, ensureDir }) =>
+      service.list(scope, projectId ?? null, ensureDir === undefined ? undefined : { ensureDir }),
   });
   ctx.rpc.method("memory/read", {
     params: readSchema,

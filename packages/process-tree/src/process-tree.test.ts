@@ -50,6 +50,15 @@ describe("process-tree", () => {
     assert.equal(result.CUSTOM_VAR, "1");
   });
 
+  it("scrubbedChildEnv deduplicates keys case-insensitively on Windows so Path/path overrides replace PATH", () => {
+    const fromUpper = scrubbedChildEnv({ Path: "D:\\Custom\\bin" }, { PATH: "C:\\Windows", TEMP: "C:\\Temp" }, true);
+    assert.equal(fromUpper.Path, "D:\\Custom\\bin");
+    assert.equal("PATH" in fromUpper, false);
+    const fromMixed = scrubbedChildEnv({ path: "F:\\Tools" }, { Path: "C:\\Windows" }, true);
+    assert.equal(fromMixed.path, "F:\\Tools");
+    assert.equal("Path" in fromMixed, false);
+  });
+
   it("attachProcessTreeGuard terminates a spawned child process tree cleanly", async () => {
     const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
       stdio: "ignore",

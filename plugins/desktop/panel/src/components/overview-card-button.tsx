@@ -268,30 +268,37 @@ export function OverviewCardButton({
             {visibleSubagents.length > 0 ? (
               <div className="mt-1 flex flex-col gap-0.5">
                 {visibleSubagents.map((sub) => (
-                  <button
-                    key={sub.sessionId}
-                    type="button"
-                    title={sub.title || sub.role}
-                    className="flex h-7.5 w-full items-center gap-2 rounded-lg px-2 text-left text-xs text-foreground/90 transition-colors outline-none hover:bg-accent/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-                    onClick={() => {
-                      onOpenSession(sub.sessionId);
-                      handleOpenChange(false);
-                    }}
-                  >
-                    {sub.status === "running" ? (
-                      <Spinner className="size-3 shrink-0 text-primary" />
-                    ) : sub.status === "awaiting_approval" ? (
-                      <span className="size-2 shrink-0 rounded-full bg-warning" aria-hidden="true" />
-                    ) : sub.status === "failed" ? (
-                      <CircleAlert className="size-3.5 shrink-0 text-destructive" aria-hidden="true" />
-                    ) : (
-                      <SubagentOrb seed={sub.sessionId} className="size-3.5 shrink-0" />
-                    )}
-                    <span className="min-w-0 flex-1 truncate">{sub.role || sub.title}</span>
-                    <span className="shrink-0 text-xs text-muted-foreground">
-                      {t(`panel.overview.subagentStatus.${sub.status}`)}
-                    </span>
-                  </button>
+                  <Tooltip key={sub.sessionId}>
+                    <TooltipTrigger
+                      render={
+                        <button
+                          type="button"
+                          className="flex h-7.5 w-full items-center gap-2 rounded-lg px-2 text-left text-xs text-foreground/90 transition-colors outline-none hover:bg-accent/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                          onClick={() => {
+                            onOpenSession(sub.sessionId);
+                            handleOpenChange(false);
+                          }}
+                        />
+                      }
+                    >
+                      {sub.status === "running" ? (
+                        <Spinner className="size-3 shrink-0 text-primary" />
+                      ) : sub.status === "awaiting_approval" ? (
+                        <span className="size-2 shrink-0 rounded-full bg-warning" aria-hidden="true" />
+                      ) : sub.status === "failed" ? (
+                        <CircleAlert className="size-3.5 shrink-0 text-destructive" aria-hidden="true" />
+                      ) : (
+                        <SubagentOrb seed={sub.sessionId} className="size-3.5 shrink-0" />
+                      )}
+                      <span className="min-w-0 flex-1 truncate">{sub.role || sub.title}</span>
+                      <span className="shrink-0 text-xs text-muted-foreground">
+                        {t(`panel.overview.subagentStatus.${sub.status}`)}
+                      </span>
+                    </TooltipTrigger>
+                    <TooltipContent side="left" className="max-w-xs">
+                      {sub.title || sub.role}
+                    </TooltipContent>
+                  </Tooltip>
                 ))}
                 {hiddenSubagentCount > 0 ? (
                   subagentsLauncher !== undefined ? (

@@ -11,6 +11,7 @@ import type {
   SessionId,
   TurnId,
 } from "@sokami/contracts";
+import type { ReasoningLevel } from "@sokami/host-models/protocol";
 
 /** The five unified permission modes across the entire Sokami desktop experience. */
 export type PermissionMode = "plan" | "ask" | "workspace_auto" | "auto_review" | "full_access";
@@ -138,6 +139,7 @@ export type PermissionErrorCode = (typeof PermissionErrorCode)[keyof typeof Perm
 export const PermissionSettingsKey = {
   defaultMode: "permissions.defaultMode",
   guardianModel: "permissions.guardianModel",
+  guardianReasoning: "permissions.guardianReasoning",
   guardianTimeoutMs: "permissions.guardianTimeoutMs",
   fullAccessDangerConfirm: "permissions.fullAccessDangerConfirm",
 } as const;
@@ -147,6 +149,7 @@ declare module "@sokami/contracts" {
   interface SettingValues {
     "permissions.defaultMode": PermissionMode;
     "permissions.guardianModel": ModelId | null;
+    "permissions.guardianReasoning": ReasoningLevel;
     "permissions.guardianTimeoutMs": number;
     "permissions.fullAccessDangerConfirm": boolean;
   }

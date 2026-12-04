@@ -82,6 +82,16 @@ export interface ModelAdapter {
   listRemoteModels(endpoint: AdapterEndpoint, signal: AbortSignal): Promise<AdapterRemoteModel[]>;
   /** Synchronous, offline, never fails: the catalogue's values, or conservative defaults. */
   describeModel(endpoint: Pick<AdapterEndpoint, "protocol" | "baseUrl">, modelId: string): ModelDefaults;
+  /**
+   * Optional probe fallback for providers whose `GET .../models` endpoint is absent (e.g. third-party
+   * Anthropic-compatible gateways returning 404 on `/v1/models`). Rejects with `SokamiError` on failure.
+   */
+  probeConnection?(endpoint: AdapterEndpoint, signal: AbortSignal): Promise<void>;
+  /**
+   * Sends a single non-redirect-following HTTP request via the resolved outbound proxy when `proxy` applies
+   * to `url`. Returns `null` when `url` should be fetched directly (direct mode, no proxy, or `NO_PROXY` bypass).
+   */
+  fetchViaProxy?(proxy: EffectiveProxy | undefined, url: string, init?: RequestInit): Promise<Response | null>;
 }
 
 /** The adapters by protocol. One protocol has one adapter. */

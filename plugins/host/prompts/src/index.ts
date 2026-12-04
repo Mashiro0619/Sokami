@@ -62,6 +62,10 @@ export interface SystemRenderContext {
   os: string;
   project: { name: string; path: string } | null;
   hasTools: boolean;
+  /** Active session working directory (always included when standalone or inside a Worktree). */
+  cwd?: string;
+  /** Human-readable active shell description (e.g. `Windows PowerShell 5.1 (UTF-8)`). */
+  shell?: string;
 }
 
 /** `ctx.prompts`: 3-layer prompt resolution (`default` -> `global` -> `project` -> `preset`) & `AGENTS.md` discovery. */
@@ -241,6 +245,12 @@ export class PromptService extends Service {
     ];
     if (env.project !== null) {
       envLines.push(`- Project: ${env.project.name} (${env.project.path})`);
+    }
+    if (env.cwd !== undefined && env.cwd !== "" && env.cwd !== env.project?.path) {
+      envLines.push(`- Working directory: ${env.cwd}`);
+    }
+    if (env.shell !== undefined && env.shell !== "") {
+      envLines.push(`- Shell: ${env.shell}`);
     }
     const full = `${resolved.content}\n\n${envLines.join("\n")}`;
     return { content: full, revision: resolved.revision };

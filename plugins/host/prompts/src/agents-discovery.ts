@@ -121,17 +121,24 @@ export function discoverRootRules(projectRoot: string): DiscoveredRuleFile[] {
   if (startReal === null) return [];
 
   const homeReal = safeRealpath(homedir());
-  const chain: string[] = [];
+  const probeChain: string[] = [];
   let cursor = startReal;
+  let foundGitRoot = false;
 
   for (let depth = 0; depth < MAX_UPWARD_DEPTH; depth++) {
-    chain.push(cursor);
-    if (existsSync(join(cursor, ".git"))) break;
+    probeChain.push(cursor);
+    if (existsSync(join(cursor, ".git"))) {
+      foundGitRoot = true;
+      break;
+    }
     if (homeReal !== null && normalizeCompare(cursor) === normalizeCompare(homeReal)) break;
     const parent = dirname(cursor);
     if (parent === cursor || parent === parse(cursor).root) break;
     cursor = parent;
   }
+
+  // Non-Git directories stop strictly at `projectRoot` so unrelated ancestor `AGENTS.md`/`CLAUDE.md` files never leak in.
+  const chain = foundGitRoot ? probeChain : [startReal];
 
   // Outer-to-inner order so project-specific rules override ancestor rules.
   chain.reverse();

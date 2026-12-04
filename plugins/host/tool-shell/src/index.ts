@@ -2,14 +2,14 @@
 // automatic background job promotion. Registers `shell`, `shell_status`, `shell_wait`, `shell_kill` and `shell/*` RPCs.
 
 import type { Context } from "@deepseek-ai/cordis";
-import { type BackgroundJobId, isId, type ParamsOf, type SessionId } from "@sokami/contracts";
+import { type BackgroundJobId, isId, type ParamsOf, type SessionId, SokamiError } from "@sokami/contracts";
 // Type only: brings in injected Host service declarations.
 import type {} from "@sokami/host-rpc";
 import type {} from "@sokami/host-settings";
 import type {} from "@sokami/host-tools";
 import { z } from "zod";
 import { createShellJobManager, type ShellJobManager } from "./jobs.ts";
-import { type BackgroundJobInfo, ShellLimits, type ShellPreference } from "./protocol.ts";
+import { type BackgroundJobInfo, ShellErrorCode, ShellLimits, type ShellPreference } from "./protocol.ts";
 import { createShellTools } from "./tools.ts";
 
 export { attachProcessTreeGuard, type ProcessTreeGuard } from "@sokami/process-tree";
@@ -37,15 +37,30 @@ const killJobSchema: z.ZodType<ParamsOf<"shell/killJob">> = z.strictObject({
   jobId: z.custom<BackgroundJobId>((v) => isId("job", v)),
 });
 
+const readJobOutputSchema: z.ZodType<ParamsOf<"shell/readJobOutput">> = z.strictObject({
+  jobId: z.custom<BackgroundJobId>((v) => isId("job", v)),
+});
+
+const dismissJobSchema: z.ZodType<ParamsOf<"shell/dismissJob">> = z.strictObject({
+  jobId: z.custom<BackgroundJobId>((v) => isId("job", v)),
+});
+
+const callIdSchema: z.ZodType<ParamsOf<"shell/promoteCall">> = z.strictObject({
+  callId: z.string().min(1),
+});
+
 /** Registers shell settings, background job RPCs, cleanup hooks and the four shell tools. */
 export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   let getPreference = (): ShellPreference => "auto";
   let getAutoBackgroundMs = (): number => ShellLimits.defaultAutoBackgroundMs;
+  let getLoadProfile = (): boolean => false;
   let notifyJobUpdated = (_job: BackgroundJobInfo): void => {};
+  let notifyJobRemoved = (_jobId: BackgroundJobId): void => {};
 
   const jobs: ShellJobManager = createShellJobManager({
     now: Date.now,
     onJobUpdated: (job) => notifyJobUpdated(job),
+    onJobRemoved: (jobId) => notifyJobRemoved(jobId),
     warn: (message, fields) => ctx.logger.warn(message, fields),
   });
 
@@ -73,11 +88,17 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         schema: z.number().int().min(3000).max(ShellLimits.maxForegroundWaitMs),
         default: ShellLimits.defaultAutoBackgroundMs,
       });
+      settings.declare("tool-shell.loadProfile", {
+        schema: z.boolean(),
+        default: false,
+      });
       getPreference = () => settings.get("tool-shell.preference");
       getAutoBackgroundMs = () => settings.get("tool-shell.autoBackgroundMs");
+      getLoadProfile = () => settings.get("tool-shell.loadProfile");
       inner.effect(() => () => {
         getPreference = () => "auto";
         getAutoBackgroundMs = () => ShellLimits.defaultAutoBackgroundMs;
+        getLoadProfile = () => false;
       });
     },
   });
@@ -89,8 +110,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     apply(inner: Context) {
       const rpc = inner.rpc;
       notifyJobUpdated = (job) => rpc.notify("shell/jobUpdated", { job });
+      notifyJobRemoved = (jobId) => rpc.notify("shell/jobRemoved", { jobId });
       inner.effect(() => () => {
         notifyJobUpdated = () => {};
+        notifyJobRemoved = () => {};
       });
       rpc.method("shell/listJobs", {
         params: listJobsSchema,
@@ -100,6 +123,31 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         params: killJobSchema,
         handler: ({ jobId }) => ({ killed: jobs.kill(jobId) }),
       });
+      rpc.method("shell/readJobOutput", {
+        params: readJobOutputSchema,
+        handler: ({ jobId }) => {
+          const read = jobs.readOutput(jobId);
+          if (read === undefined) {
+            throw new SokamiError(ShellErrorCode.jobNotFound, `Background job "${jobId}" not found.`);
+          }
+          return read;
+        },
+      });
+      rpc.method("shell/dismissJob", {
+        params: dismissJobSchema,
+        handler: ({ jobId }) => ({ dismissed: jobs.dismiss(jobId) }),
+      });
+      rpc.method("shell/promoteCall", {
+        params: callIdSchema,
+        handler: ({ callId }) => {
+          const job = jobs.promoteCall(callId);
+          return job === undefined ? { promoted: false } : { promoted: true, job };
+        },
+      });
+      rpc.method("shell/killCall", {
+        params: callIdSchema,
+        handler: ({ callId }) => ({ killed: jobs.killCall(callId) }),
+      });
     },
   });
 
@@ -108,6 +156,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     jobs,
     getPreference: () => getPreference(),
     getAutoBackgroundMs: () => getAutoBackgroundMs(),
+    getLoadProfile: () => getLoadProfile(),
   });
   for (const def of definitions) {
     ctx.tools.register(def);

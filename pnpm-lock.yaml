@@ -1219,6 +1219,9 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
+      '@sokami/desktop-commands':
+        specifier: workspace:*
+        version: link:../commands
       '@sokami/desktop-connection':
         specifier: workspace:*
         version: link:../connection
@@ -1280,6 +1283,9 @@ importers:
       '@sokami/desktop-i18n':
         specifier: workspace:*
         version: link:../i18n
+      '@sokami/desktop-models':
+        specifier: workspace:*
+        version: link:../models
       '@sokami/desktop-projects':
         specifier: workspace:*
         version: link:../projects
@@ -1295,6 +1301,12 @@ importers:
       '@sokami/desktop-slots':
         specifier: workspace:*
         version: link:../slots
+      '@sokami/host-models':
+        specifier: workspace:*
+        version: link:../../host/models
+      '@sokami/host-permissions':
+        specifier: workspace:*
+        version: link:../../host/permissions
       '@sokami/host-projects':
         specifier: workspace:*
         version: link:../../host/projects
@@ -1377,6 +1389,9 @@ importers:
       '@sokami/host-subagents':
         specifier: workspace:*
         version: link:../../host/subagents
+      '@sokami/host-workspace':
+        specifier: workspace:*
+        version: link:../../host/workspace
       '@types/react':
         specifier: 19.3.0
         version: 19.3.0
@@ -1836,6 +1851,9 @@ importers:
       '@sokami/desktop-connection':
         specifier: workspace:*
         version: link:../connection
+      '@sokami/desktop-conversation':
+        specifier: workspace:*
+        version: link:../conversation
       '@sokami/desktop-i18n':
         specifier: workspace:*
         version: link:../i18n
@@ -1845,12 +1863,18 @@ importers:
       '@sokami/desktop-sessions':
         specifier: workspace:*
         version: link:../sessions
+      '@sokami/desktop-settings':
+        specifier: workspace:*
+        version: link:../settings
       '@sokami/desktop-slots':
         specifier: workspace:*
         version: link:../slots
       '@sokami/host-git':
         specifier: workspace:*
         version: link:../../host/git
+      '@sokami/host-models':
+        specifier: workspace:*
+        version: link:../../host/models
       '@sokami/host-sessions':
         specifier: workspace:*
         version: link:../../host/sessions
@@ -2088,6 +2112,9 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
+      '@sokami/host-changes':
+        specifier: workspace:*
+        version: link:../changes
       '@sokami/host-lsp':
         specifier: workspace:*
         version: link:../lsp
@@ -2103,6 +2130,9 @@ importers:
       '@sokami/host-tools':
         specifier: workspace:*
         version: link:../tools
+      '@sokami/host-workspace':
+        specifier: workspace:*
+        version: link:../workspace
       '@types/node':
         specifier: 24.12.2
         version: 24.12.2
@@ -2728,6 +2758,9 @@ importers:
       '@sokami/host-rpc':
         specifier: workspace:*
         version: link:../rpc
+      '@sokami/host-sessions':
+        specifier: workspace:*
+        version: link:../sessions
       '@sokami/host-settings':
         specifier: workspace:*
         version: link:../settings
@@ -2803,6 +2836,9 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
+      '@sokami/host-models':
+        specifier: workspace:*
+        version: link:../models
       '@sokami/host-permissions':
         specifier: workspace:*
         version: link:../permissions
@@ -2859,6 +2895,9 @@ importers:
       '@sokami/host-rpc':
         specifier: workspace:*
         version: link:../rpc
+      '@sokami/host-sessions':
+        specifier: workspace:*
+        version: link:../sessions
       '@sokami/host-tools':
         specifier: workspace:*
         version: link:../tools

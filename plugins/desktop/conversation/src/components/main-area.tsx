@@ -32,7 +32,7 @@ interface SessionViewProps {
   /** The content of this session; `null` while there is none yet. */
   view: SessionContent | null;
   /** Which slice of `workbench.main.actions` this pane header owns. */
-  actionsGroup: "all" | "session" | "window";
+  actionsGroup: "all" | "session" | "window" | "none";
   /** True when this pane is not the currently focused pane in Split View. */
   dimmed: boolean;
   /** Closes the secondary split pane when rendered on the secondary header. */
@@ -81,9 +81,11 @@ function SessionView({ main, sessionId, content, view, actionsGroup, dimmed, onC
   const failure = content === "error" ? loadFailure(view?.error ?? null) : null;
 
   const headerActions =
-    actionsGroup === "all"
-      ? main.renderSlot("workbench.main.actions", {})
-      : main.renderSlot("workbench.main.actions", { group: actionsGroup });
+    actionsGroup === "none"
+      ? null
+      : actionsGroup === "all"
+        ? main.renderSlot("workbench.main.actions", {})
+        : main.renderSlot("workbench.main.actions", { group: actionsGroup });
 
   return (
     <MessageScrollerProvider autoScroll scrollEdgeThreshold={SCROLL_EDGE_THRESHOLD} defaultScrollPosition="end">
@@ -100,6 +102,7 @@ function SessionView({ main, sessionId, content, view, actionsGroup, dimmed, onC
           actions={headerActions}
           t={t}
           onSubmitRename={(title) => main.onSubmitRename(sessionId, title)}
+          onToggleArchive={(archived) => main.onToggleArchive(sessionId, archived)}
           onDelete={() => main.onDelete(sessionId)}
         />
         {content === "ready" && view !== null ? (
@@ -251,7 +254,15 @@ function ConversationPane({
 
   const header = view.kind === "new" ? <NewSessionHeader main={props} view={view} /> : undefined;
 
-  const actionsGroup: "all" | "session" | "window" = !splitMode ? "all" : paneId === "primary" ? "session" : "window";
+  const actionsGroup: "all" | "session" | "window" | "none" = !splitMode
+    ? "all"
+    : paneId === "primary"
+      ? active
+        ? "session"
+        : "none"
+      : active
+        ? "all"
+        : "window";
 
   return (
     <div
@@ -284,9 +295,11 @@ function ConversationPane({
         <>
           <header className="flex h-11 shrink-0 items-center justify-end px-4 text-muted-foreground">
             <div data-slot="main-actions" className="flex h-full shrink-0 items-center gap-1">
-              {actionsGroup === "all"
-                ? props.renderSlot("workbench.main.actions", {})
-                : props.renderSlot("workbench.main.actions", { group: actionsGroup })}
+              {actionsGroup === "none"
+                ? null
+                : actionsGroup === "all"
+                  ? props.renderSlot("workbench.main.actions", {})
+                  : props.renderSlot("workbench.main.actions", { group: actionsGroup })}
             </div>
           </header>
           <NewSession main={props} view={view} />

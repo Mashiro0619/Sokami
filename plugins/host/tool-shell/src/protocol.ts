@@ -31,15 +31,28 @@ declare module "@sokami/contracts" {
   interface Methods {
     "shell/listJobs": { params: { sessionId?: SessionId }; result: { jobs: BackgroundJobInfo[] } };
     "shell/killJob": { params: { jobId: BackgroundJobId }; result: { killed: boolean } };
+    "shell/readJobOutput": {
+      params: { jobId: BackgroundJobId };
+      result: { info: BackgroundJobInfo; output: string };
+    };
+    "shell/dismissJob": { params: { jobId: BackgroundJobId }; result: { dismissed: boolean } };
+    "shell/promoteCall": {
+      params: { callId: string };
+      result: { promoted: boolean; job?: BackgroundJobInfo };
+    };
+    "shell/killCall": { params: { callId: string }; result: { killed: boolean } };
   }
   interface Notifications {
     "shell/jobUpdated": { job: BackgroundJobInfo };
+    "shell/jobRemoved": { jobId: BackgroundJobId };
   }
   interface SettingValues {
     /** Preferred shell executable for the `shell` tool (`auto` probes `pwsh` -> `powershell.exe`). */
     "tool-shell.preference": ShellPreference;
     /** Foreground timeout in ms before a still-running command is auto-promoted to a background job. */
     "tool-shell.autoBackgroundMs": number;
+    /** Whether PowerShell invocations load the user's `$PROFILE` (defaults to `false` = `-NoProfile`). */
+    "tool-shell.loadProfile": boolean;
   }
 }
 

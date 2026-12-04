@@ -29,13 +29,14 @@ export function WorkbenchToggles({
 
   if (group === "session") return null;
 
-  const showBottomButton = hasBottom && terminalDock === "bottom";
+  const showBottomButton = terminalDock === "aside" ? hasAside : hasBottom && terminalDock === "bottom";
   if (!hasAside && !showBottomButton) return null;
 
   const [asideKey] = asideCmd.keys;
   const [bottomKey] = bottomCmd.keys;
   const asideLabel = t(asideOpen ? "shell.titlebar.closeAside" : "shell.titlebar.openAside");
-  const bottomLabel = t(bottomOpen ? "shell.titlebar.closeBottom" : "shell.titlebar.openBottom");
+  const bottomActive = terminalDock === "aside" ? asideOpen : bottomOpen;
+  const bottomLabel = t(bottomActive ? "shell.titlebar.closeBottom" : "shell.titlebar.openBottom");
 
   return (
     <>
@@ -47,13 +48,13 @@ export function WorkbenchToggles({
               variant="ghost"
               size="icon-sm"
               aria-label={bottomLabel}
-              aria-expanded={bottomOpen}
-              aria-controls={BOTTOM_ID}
+              aria-expanded={bottomActive}
+              aria-controls={terminalDock === "aside" ? ASIDE_ID : BOTTOM_ID}
               disabled={!bottomCmd.enabled}
               focusableWhenDisabled
               className={cn(
                 "text-muted-foreground hover:text-foreground aria-expanded:bg-transparent aria-expanded:hover:bg-muted",
-                bottomOpen && bottomCmd.enabled
+                bottomActive && bottomCmd.enabled
                   ? "text-foreground aria-expanded:text-foreground"
                   : "aria-expanded:text-muted-foreground",
               )}

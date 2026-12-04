@@ -19,9 +19,11 @@ export interface ProposePlanToolDeps {
     markdown: string;
     resourceId: ResourceId | null;
     signal: AbortSignal;
+    steerSignal?: AbortSignal;
   }): Promise<{
     planId: ApprovalId;
     decision: PlanDecision | "cancelled";
+    steered?: boolean;
     feedback?: string;
     nextMode?: Exclude<PermissionMode, "plan">;
   }>;
@@ -71,9 +73,24 @@ export function createProposePlanTool(deps: ProposePlanToolDeps): ToolDefinition
         markdown: parsed.data.markdown,
         resourceId,
         signal: ctx.signal,
+        ...(ctx.steerSignal === undefined ? {} : { steerSignal: ctx.steerSignal }),
       });
 
       if (response.decision === "cancelled") {
+        if (response.steered === true) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: "Plan review was interrupted because the user sent a new steering message; incorporate their update and call propose_plan again when ready.",
+              },
+            ],
+            isError: false,
+            outcome: "completed",
+            details: { steered: true, planId: response.planId, title: parsed.data.title } satisfies JsonObject,
+            ...(resourceId === null ? {} : { resourceIds: [resourceId] }),
+          };
+        }
         return {
           content: [{ type: "text", text: "Plan review was cancelled." }],
           isError: true,

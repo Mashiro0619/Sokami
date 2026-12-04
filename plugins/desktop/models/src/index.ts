@@ -58,6 +58,13 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         ? undefined
         : { modelId: session.modelId, protocol: session.protocol, reasoning: session.reasoning };
     },
+    // Avoid overwriting the global default (and hijacking a sibling New Session draft in Split View or switching a subagent).
+    shouldSaveDefaultForSession: (sessionId) => {
+      const session = sessions.get(sessionId);
+      if (session?.kind === "subagent") return false;
+      const panes = sessions.panesSource.getSnapshot();
+      return panes.primary.target?.kind !== "new" && panes.secondary?.target?.kind !== "new";
+    },
     logWarn: (message, fields) => logger.warn(message, fields),
     logError: (message, fields) => logger.error(message, fields),
   });

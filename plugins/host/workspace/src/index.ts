@@ -1,9 +1,10 @@
 // Host plugin `workspace`: project-confined file tree, optimistic-lock text I/O, ripgrep search, and shallow watch.
 
 import type { Context } from "@deepseek-ai/cordis";
-import { isId, type ParamsOf, type ProjectId } from "@sokami/contracts";
+import { isId, type ParamsOf, type ProjectId, type SessionId } from "@sokami/contracts";
 import type {} from "@sokami/host-projects";
 import type {} from "@sokami/host-rpc";
+import type { SessionService } from "@sokami/host-sessions";
 import type {} from "@sokami/host-tools";
 import { z } from "zod";
 import { WorkspaceLimits } from "./protocol.ts";
@@ -28,6 +29,10 @@ declare module "@deepseek-ai/cordis" {
   interface Context {
     workspace: WorkspaceService;
   }
+  interface Events {
+    /** Emitted after `workspace/writeFile` saves a text file cleanly to disk. */
+    "workspace/fileWritten"(info: { projectId: ProjectId | null; absPath: string }): void;
+  }
 }
 
 export const name = "workspace";
@@ -38,36 +43,55 @@ export const Config = z.strictObject({
 });
 
 const projectIdSchema = z.custom<ProjectId>((value) => isId("prj", value), "must be a project ID");
+const sessionIdSchema = z.custom<SessionId>((value) => isId("ses", value), "must be a session ID");
 
-const listParamsSchema: z.ZodType<ParamsOf<"workspace/list">> = z.strictObject({
-  projectId: projectIdSchema,
-  relPath: z.string().max(4096).exactOptional(),
-  showHidden: z.boolean().exactOptional(),
-});
+const hasTarget = (v: { projectId?: ProjectId | null; sessionId?: SessionId }): boolean =>
+  (v.projectId !== undefined && v.projectId !== null) || v.sessionId !== undefined;
 
-const readParamsSchema: z.ZodType<ParamsOf<"workspace/readFile">> = z.strictObject({
-  projectId: projectIdSchema,
-  relPath: z.string().min(1).max(4096),
-});
+const listParamsSchema: z.ZodType<ParamsOf<"workspace/list">> = z
+  .strictObject({
+    projectId: projectIdSchema.nullable().exactOptional(),
+    sessionId: sessionIdSchema.exactOptional(),
+    relPath: z.string().max(4096).exactOptional(),
+    showHidden: z.boolean().exactOptional(),
+  })
+  .refine(hasTarget, "projectId or sessionId is required");
 
-const writeParamsSchema: z.ZodType<ParamsOf<"workspace/writeFile">> = z.strictObject({
-  projectId: projectIdSchema,
-  relPath: z.string().min(1).max(4096),
-  content: z.string().max(4 * 1024 * 1024),
-  baseHash: z.string().length(64).exactOptional(),
-  force: z.boolean().exactOptional(),
-});
+const readParamsSchema: z.ZodType<ParamsOf<"workspace/readFile">> = z
+  .strictObject({
+    projectId: projectIdSchema.nullable().exactOptional(),
+    sessionId: sessionIdSchema.exactOptional(),
+    relPath: z.string().min(1).max(4096),
+  })
+  .refine(hasTarget, "projectId or sessionId is required");
 
-const findParamsSchema: z.ZodType<ParamsOf<"workspace/findFiles">> = z.strictObject({
-  projectId: projectIdSchema,
-  query: z.string().max(512),
-  limit: z.number().int().min(1).max(WorkspaceLimits.maxFindResults).exactOptional(),
-});
+const writeParamsSchema: z.ZodType<ParamsOf<"workspace/writeFile">> = z
+  .strictObject({
+    projectId: projectIdSchema.nullable().exactOptional(),
+    sessionId: sessionIdSchema.exactOptional(),
+    relPath: z.string().min(1).max(4096),
+    content: z.string().max(4 * 1024 * 1024),
+    baseHash: z.string().length(64).exactOptional(),
+    force: z.boolean().exactOptional(),
+  })
+  .refine(hasTarget, "projectId or sessionId is required");
 
-const watchParamsSchema: z.ZodType<ParamsOf<"workspace/watch">> = z.strictObject({
-  projectId: projectIdSchema,
-  relPaths: z.array(z.string().max(4096)).max(WorkspaceLimits.maxWatchedDirsPerProject),
-});
+const findParamsSchema: z.ZodType<ParamsOf<"workspace/findFiles">> = z
+  .strictObject({
+    projectId: projectIdSchema.nullable().exactOptional(),
+    sessionId: sessionIdSchema.exactOptional(),
+    query: z.string().max(512),
+    limit: z.number().int().min(1).max(WorkspaceLimits.maxFindResults).exactOptional(),
+  })
+  .refine(hasTarget, "projectId or sessionId is required");
+
+const watchParamsSchema: z.ZodType<ParamsOf<"workspace/watch">> = z
+  .strictObject({
+    projectId: projectIdSchema.nullable().exactOptional(),
+    sessionId: sessionIdSchema.exactOptional(),
+    relPaths: z.array(z.string().max(4096)).max(WorkspaceLimits.maxWatchedDirsPerProject),
+  })
+  .refine(hasTarget, "projectId or sessionId is required");
 
 export function apply(ctx: Context, config: z.output<typeof Config>): void {
   const logger = ctx.logger;
@@ -78,11 +102,50 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     logWarn: (message, fields) => logger.warn(message, fields),
   });
 
+  let sessions: Pick<SessionService, "getSummary" | "resolveCwd"> | undefined;
+
   const service = new WorkspaceService(ctx, {
     projects: ctx.projects,
     tools: ctx.tools,
     watcher,
+    resolveSessionWorkspace: (sessionId) => {
+      if (sessions === undefined) return undefined;
+      const summary = sessions.getSummary(sessionId);
+      if (summary === undefined) return undefined;
+      const wtPath = summary.worktree?.path;
+      if (wtPath !== undefined && wtPath !== "") {
+        return {
+          path: wtPath,
+          projectId: summary.projectId,
+          ensureDir: false,
+          isolated: true,
+        };
+      }
+      if (summary.projectId === null) {
+        return {
+          path: sessions.resolveCwd(sessionId),
+          projectId: null,
+          ensureDir: true,
+          isolated: true,
+        };
+      }
+      return undefined;
+    },
     maxReadBytes: config.maxReadBytes,
+  });
+
+  ctx.plugin({
+    name: "workspace-sessions",
+    inject: ["sessions"],
+    apply(inner: Context) {
+      sessions = inner.sessions;
+      inner.on("sessions/deleted", (sessionId) => {
+        void service.dropSession(sessionId);
+      });
+      inner.effect(() => () => {
+        sessions = undefined;
+      });
+    },
   });
 
   ctx.effect(() => () => {
@@ -95,30 +158,38 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
 
   ctx.rpc.method("workspace/list", {
     params: listParamsSchema,
-    handler: ({ projectId, relPath, showHidden }) => service.list(projectId, relPath, showHidden),
+    handler: ({ projectId, sessionId, relPath, showHidden }) => service.list(projectId, relPath, showHidden, sessionId),
   });
   ctx.rpc.method("workspace/readFile", {
     params: readParamsSchema,
-    handler: ({ projectId, relPath }) => service.readFile(projectId, relPath),
+    handler: ({ projectId, sessionId, relPath }) => service.readFile(projectId, relPath, sessionId),
   });
   ctx.rpc.method("workspace/writeFile", {
     params: writeParamsSchema,
-    handler: ({ projectId, relPath, content, baseHash, force }) =>
-      service.writeFile(projectId, relPath, content, {
+    handler: async ({ projectId, sessionId, relPath, content, baseHash, force }) => {
+      const result = await service.writeFile(projectId, relPath, content, {
         ...(baseHash !== undefined ? { baseHash } : {}),
         ...(force !== undefined ? { force } : {}),
-      }),
+        ...(sessionId !== undefined ? { sessionId } : {}),
+      });
+      if (result.ok) {
+        ctx.parallel("workspace/fileWritten", { projectId: projectId ?? null, absPath: result.path }).catch(() => {});
+      }
+      return result;
+    },
   });
   ctx.rpc.method("workspace/findFiles", {
     params: findParamsSchema,
-    handler: ({ projectId, query, limit }) => service.findFiles(projectId, query, limit),
+    handler: ({ projectId, sessionId, query, limit }) => service.findFiles(projectId, query, limit, sessionId),
   });
   ctx.rpc.method("workspace/watch", {
     params: watchParamsSchema,
-    handler: ({ projectId, relPaths }) => ({ watched: service.watch(projectId, relPaths) }),
+    handler: ({ projectId, sessionId, relPaths }) => ({ watched: service.watch(projectId, relPaths, sessionId) }),
   });
   ctx.rpc.method("workspace/unwatch", {
     params: watchParamsSchema,
-    handler: async ({ projectId, relPaths }) => ({ watched: await service.unwatch(projectId, relPaths) }),
+    handler: async ({ projectId, sessionId, relPaths }) => ({
+      watched: await service.unwatch(projectId, relPaths, sessionId),
+    }),
   });
 }

@@ -4,6 +4,7 @@
 import type { TurnId } from "@sokami/contracts";
 import type { TurnView } from "@sokami/desktop-sessions";
 import type { CompactionEntry, SessionMarker, TurnStatus } from "@sokami/host-sessions/protocol";
+import { Empty, EmptyDescription, EmptyHeader } from "@sokami/ui-desktop/components/empty";
 import {
   MessageScrollerButton,
   MessageScrollerContent,
@@ -116,6 +117,7 @@ export function Transcript(props: TranscriptProps) {
   // Where the user's scrolling left the view; `null` until anything scrolled.
   const position = useRef<ScrollState | null>(null);
   const [highlightedTurnId, setHighlightedTurnId] = useState<TurnId | null>(null);
+  const [expandedReveal, setExpandedReveal] = useState<{ turnId: TurnId; nonce: number } | null>(null);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const entries = useMemo(() => turnEntries(turns), [turns]);
   const lastTurn = turns.at(-1);
@@ -205,6 +207,7 @@ export function Transcript(props: TranscriptProps) {
 
   const revealNonce = pendingReveal?.nonce ?? null;
   const revealTurnId = pendingReveal?.turnId ?? null;
+  const revealExpandTraces = pendingReveal?.expandTraces === true;
   useEffect(() => {
     if (revealTurnId === null || revealNonce === null || consumedRevealNonceRef.current === revealNonce) return;
     const target = findRevealTargetTurn(entries, revealTurnId);
@@ -212,6 +215,9 @@ export function Transcript(props: TranscriptProps) {
     consumedRevealNonceRef.current = revealNonce;
     if (target.expandSuperseded && !supersededOpenRef.current.includes(target.entryTurnId)) {
       onSupersededOpenChangeRef.current(target.entryTurnId, true);
+    }
+    if (revealExpandTraces) {
+      setExpandedReveal({ turnId: target.entryTurnId, nonce: revealNonce });
     }
     let cancelled = false;
     let done = false;
@@ -229,7 +235,7 @@ export function Transcript(props: TranscriptProps) {
         }, 2200);
         onRevealConsumedRef.current?.(revealTurnId);
       };
-      if (target.expandSuperseded) {
+      if (target.expandSuperseded || revealExpandTraces) {
         frame2 = requestAnimationFrame(performScroll);
       } else {
         performScroll();
@@ -243,7 +249,7 @@ export function Transcript(props: TranscriptProps) {
       cancelAnimationFrame(frame1);
       if (frame2 !== 0) cancelAnimationFrame(frame2);
     };
-  }, [revealTurnId, revealNonce, entries, scroller]);
+  }, [revealTurnId, revealNonce, revealExpandTraces, entries, scroller]);
 
   // A new turn (a message was sent, or the last turn retried) takes the view to the end and follows again.
   const lastTurnId = lastTurn?.id;
@@ -263,7 +269,13 @@ export function Transcript(props: TranscriptProps) {
             : "mx-auto flex min-h-0 w-full max-w-[808px] flex-1 flex-col items-center justify-center px-6"
         }
       >
-        {boundaryRow}
+        {boundaryRow ?? (
+          <Empty className="border-0 py-8">
+            <EmptyHeader>
+              <EmptyDescription>{t("conversation.transcript.empty")}</EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        )}
       </div>
     );
   }
@@ -325,6 +337,9 @@ export function Transcript(props: TranscriptProps) {
                     turn={turn}
                     last={last}
                     {...(inlineMarkers === undefined ? {} : { inlineMarkers })}
+                    {...(expandedReveal !== null && expandedReveal.turnId === turn.id
+                      ? { expandTracesNonce: expandedReveal.nonce }
+                      : {})}
                   />
                 </MessageScrollerItem>
                 {boundaryItems.map((entry) =>

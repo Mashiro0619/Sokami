@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Context } from "@deepseek-ai/cordis";
-import { newId, type ProjectId } from "@sokami/contracts";
+import { newId, type ProjectId, type SessionId } from "@sokami/contracts";
 import { isPathWithinRoot, validateAndResolvePath } from "../../tools/src/path-guard.ts";
 import { scoreFileMatch } from "./find-files.ts";
 import { type WorkspaceChangedNotification, WorkspaceErrorCode } from "./protocol.ts";
@@ -185,5 +185,137 @@ test("workspace/writeFile detects externally deleted files on baseHash and readF
     }
   } finally {
     await h.cleanup();
+  }
+});
+
+test("workspace/writeFile serializes concurrent saves to the same canonical path so only one succeeds per baseHash", async () => {
+  const h = makeHarness();
+  try {
+    const filePath = join(h.projectDir, "src", "notes.txt");
+    writeFileSync(filePath, "initial\n", "utf8");
+    const readRes = await h.service.readFile(h.projectId, "src/notes.txt");
+    assert.equal(readRes.kind, "text");
+    if (readRes.kind !== "text") return;
+
+    const results = await Promise.all([
+      h.service.writeFile(h.projectId, "src/notes.txt", "First accepted edit.\n", { baseHash: readRes.hash }),
+      h.service.writeFile(
+        h.projectId,
+        process.platform === "win32" ? "src/NOTES.TXT" : "src/notes.txt",
+        "Second competing edit.\n",
+        { baseHash: readRes.hash },
+      ),
+      h.service.writeFile(h.projectId, "src/notes.txt", "Third competing edit.\n", { baseHash: readRes.hash }),
+    ]);
+
+    const okResults = results.filter((r) => r.ok);
+    const conflictResults = results.filter((r) => !r.ok);
+    assert.equal(okResults.length, 1);
+    assert.equal(conflictResults.length, 2);
+
+    const winner = okResults[0];
+    if (!winner?.ok) {
+      assert.fail("expected exactly one winning write");
+    }
+    const diskText = readFileSync(filePath, "utf8");
+    for (const loser of conflictResults) {
+      assert.equal(loser.ok, false);
+      if (!loser.ok) {
+        assert.equal(loser.conflict, true);
+        assert.equal(loser.diskHash, winner.hash);
+        assert.equal(loser.diskContent, diskText);
+      }
+    }
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("workspace/writeFile rejects existing files over maxReadBytes and watcher emits events for double-dot filenames (..notes.txt)", async () => {
+  const h = makeHarness();
+  try {
+    const bigPath = join(h.projectDir, "src", "huge.txt");
+    writeFileSync(bigPath, Buffer.alloc(3 * 1024 * 1024, 0x61));
+    await assert.rejects(
+      () => h.service.writeFile(h.projectId, "src/huge.txt", "small\n"),
+      (err: unknown) => err instanceof Error && "code" in err && err.code === "workspace.io_failed",
+    );
+    // Outgoing content > maxReadBytes is also rejected before writing so save #1 cannot self-lock save #2.
+    await assert.rejects(
+      () => h.service.writeFile(h.projectId, "src/new-huge.txt", "x".repeat(3 * 1024 * 1024)),
+      (err: unknown) => err instanceof Error && "code" in err && err.code === "workspace.io_failed",
+    );
+
+    const emitted: string[] = [];
+    const { createWatchManager } = await import("./watcher.ts");
+    const wm = createWatchManager({
+      debounceMs: 30,
+      onChanged: (n) => emitted.push(...n.paths),
+      logWarn: () => {},
+    });
+    try {
+      wm.watch(h.projectId, h.projectDir, [{ relPath: "", absPath: h.projectDir }]);
+      await new Promise((r) => setTimeout(r, 80));
+      writeFileSync(join(h.projectDir, "..notes.txt"), "double dot note\n", "utf8");
+      for (let i = 0; i < 25 && !emitted.includes("..notes.txt"); i += 1) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.ok(
+        emitted.includes("..notes.txt"),
+        `expected watcher to emit ..notes.txt, got ${JSON.stringify(emitted)}`,
+      );
+    } finally {
+      await wm.dispose();
+    }
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("workspace isolates worktree sessions and lazily creates standalone scratch session directories", async () => {
+  const root = mkdtempSync(join(tmpdir(), "sokami-workspace-session-"));
+  const projectDir = join(root, "main-repo");
+  const worktreeDir = join(root, "wt-repo");
+  const scratchDir = join(root, "workspaces", "standalone");
+  mkdirSync(projectDir, { recursive: true });
+  mkdirSync(worktreeDir, { recursive: true });
+  writeFileSync(join(projectDir, "branch.txt"), "main\n", "utf8");
+  writeFileSync(join(worktreeDir, "branch.txt"), "worktree\n", "utf8");
+
+  const projectId: ProjectId = newId("prj");
+  const wtSession: SessionId = newId("ses");
+  const standaloneSession: SessionId = newId("ses");
+  const watcher = createWatchManager({ debounceMs: 40, onChanged: () => {}, logWarn: () => {} });
+  const ctx = new Context();
+  const service = new WorkspaceService(ctx, {
+    projects: {
+      get: (id) =>
+        id === projectId
+          ? ({ id, name: "repo", path: projectDir, createdAt: 1, updatedAt: 1, missing: false } as never)
+          : undefined,
+    },
+    tools: { validatePath: validateAndResolvePath, isWithinRoot: isPathWithinRoot },
+    watcher,
+    resolveSessionWorkspace: (sid) => {
+      if (sid === wtSession) return { path: worktreeDir, projectId, ensureDir: false, isolated: true };
+      if (sid === standaloneSession) return { path: scratchDir, projectId: null, ensureDir: true, isolated: true };
+      return undefined;
+    },
+  });
+
+  try {
+    const mainRead = await service.readFile(projectId, "branch.txt");
+    const wtRead = await service.readFile(projectId, "branch.txt", wtSession);
+    assert.equal(mainRead.kind === "text" ? mainRead.text : "", "main\n");
+    assert.equal(wtRead.kind === "text" ? wtRead.text : "", "worktree\n");
+
+    const listed = await service.list(null, "", false, standaloneSession);
+    assert.deepEqual(listed.entries, []);
+    const wrote = await service.writeFile(null, "note.md", "hello\n", { sessionId: standaloneSession });
+    assert.equal(wrote.ok, true);
+    assert.equal(readFileSync(join(scratchDir, "note.md"), "utf8"), "hello\n");
+  } finally {
+    await watcher.dispose();
+    rmSync(root, { recursive: true, force: true });
   }
 });

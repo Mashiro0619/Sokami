@@ -5,6 +5,7 @@ import type { ProjectId } from "@sokami/contracts";
 import type { ConnectionState } from "@sokami/desktop-connection";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
 import type {
+  DiscoveredRuleFile,
   PromptLayerScope,
   PromptOverlayMode,
   PromptSlot,
@@ -12,6 +13,17 @@ import type {
 } from "@sokami/host-prompts/protocol";
 import type { Source } from "@sokami/store";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@sokami/ui-desktop/components/accordion";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@sokami/ui-desktop/components/alert-dialog";
+import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
 import {
   CodeBlock,
@@ -28,15 +40,19 @@ import { ToggleGroup, ToggleGroupItem } from "@sokami/ui-desktop/components/togg
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { SettingGroup, SettingRow } from "@sokami/ui-desktop/composed/setting-row";
 import { cn } from "@sokami/ui-desktop/lib/utils";
-import { useEffect, useRef, useState } from "react";
+import { FolderOpen, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ContextViewStore } from "../store.ts";
 
 export interface PromptsSettingsInjected {
   sources: {
     connection: Source<ConnectionState>;
     activeProjectId: Source<ProjectId | null>;
+    projects: Source<readonly { readonly id: ProjectId; readonly name: string; readonly path: string }[]>;
   };
   onReload(projectId?: ProjectId | null): Promise<void>;
+  onDiscoverRules(projectPath: string): Promise<readonly DiscoveredRuleFile[]>;
+  onRevealPath(filePath: string): Promise<void>;
   onSave(input: {
     slot: PromptSlot;
     scope: PromptLayerScope;
@@ -99,13 +115,19 @@ export function PromptsSettingsPage({
   useStore,
   useConnection,
   useActiveProjectId,
+  useProjects,
   onReload,
+  onDiscoverRules,
+  onRevealPath,
   onSave,
   onReset,
   onSetActivePreset,
 }: PromptsSettingsProps) {
   const connected = useConnection((c) => c.state === "connected");
   const activeProjectId = useActiveProjectId();
+  const projects = useProjects();
+  const activeProject =
+    activeProjectId === null ? undefined : projects.find((project) => project.id === activeProjectId);
   const defaults = useStore((s) => s.promptDefaults);
   const templates = useStore((s) => s.promptTemplates);
   const activePreset = useStore((s) => s.activePreset);
@@ -120,6 +142,36 @@ export function PromptsSettingsPage({
   const [savedHint, setSavedHint] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [pendingSwitch, setPendingSwitch] = useState<(() => void) | null>(null);
+  const [discoveredRules, setDiscoveredRules] = useState<readonly DiscoveredRuleFile[]>([]);
+  const [loadingRules, setLoadingRules] = useState(false);
+
+  const guardSwitch = (apply: () => void): void => {
+    if (!dirty) {
+      apply();
+      return;
+    }
+    setPendingSwitch(() => apply);
+  };
+
+  const scanRules = useCallback(
+    (projectPath: string) => {
+      setLoadingRules(true);
+      void onDiscoverRules(projectPath)
+        .then((files) => setDiscoveredRules(files))
+        .catch(() => setDiscoveredRules([]))
+        .finally(() => setLoadingRules(false));
+    },
+    [onDiscoverRules],
+  );
+
+  useEffect(() => {
+    if (!connected || activeProject === undefined) {
+      setDiscoveredRules([]);
+      return;
+    }
+    scanRules(activeProject.path);
+  }, [connected, activeProject, scanRules]);
 
   const selectionKey = `${slot}:${scope}:${scope === "project" ? (activeProjectId ?? "") : scope === "preset" ? presetName.trim() : ""}`;
   const lastSelectionKeyRef = useRef<string | null>(null);
@@ -166,7 +218,17 @@ export function PromptsSettingsPage({
   ];
   const scopeItems: { value: PromptLayerScope; label: string }[] = [
     { value: "global", label: t("context.prompts.scope.global") },
-    ...(activeProjectId !== null ? [{ value: "project" as const, label: t("context.prompts.scope.project") }] : []),
+    ...(activeProjectId !== null
+      ? [
+          {
+            value: "project" as const,
+            label:
+              activeProject !== undefined
+                ? t("context.prompts.scope.projectNamed", { name: activeProject.name })
+                : t("context.prompts.scope.project"),
+          },
+        ]
+      : []),
     { value: "preset", label: t("context.prompts.scope.preset") },
   ];
   const modeItems: { value: PromptOverlayMode; label: string }[] = [
@@ -258,7 +320,7 @@ export function PromptsSettingsPage({
             value={[slot]}
             onValueChange={(value) => {
               const found = SLOTS.find((s) => s === value[0]);
-              if (found !== undefined) setSlot(found);
+              if (found !== undefined && found !== slot) guardSwitch(() => setSlot(found));
             }}
           >
             {SLOTS.map((entry) => (
@@ -277,7 +339,9 @@ export function PromptsSettingsPage({
             value={[scope]}
             onValueChange={(value) => {
               const next = value[0];
-              if (next === "global" || next === "project" || next === "preset") setScope(next);
+              if ((next === "global" || next === "project" || next === "preset") && next !== scope) {
+                guardSwitch(() => setScope(next));
+              }
             }}
           >
             {scopeItems.map((entry) => (
@@ -301,7 +365,9 @@ export function PromptsSettingsPage({
                       type="button"
                       size="xs"
                       variant={presetName.trim() === name ? "secondary" : "outline"}
-                      onClick={() => setPresetName(name)}
+                      onClick={() => {
+                        if (presetName.trim() !== name) guardSwitch(() => setPresetName(name));
+                      }}
                     >
                       {name}
                     </Button>
@@ -424,6 +490,59 @@ export function PromptsSettingsPage({
         </div>
       </SettingGroup>
 
+      <SettingGroup
+        title={
+          activeProject !== undefined
+            ? `${t("context.prompts.rulesGroup")} · ${activeProject.name}`
+            : t("context.prompts.rulesGroup")
+        }
+      >
+        <div className="flex flex-col gap-2 px-4 py-3 text-xs">
+          {activeProject === undefined ? (
+            <p className="text-muted-foreground">{t("context.prompts.rulesNoProject")}</p>
+          ) : (
+            <>
+              <div className="flex items-center justify-between gap-2">
+                <span className="truncate font-mono text-muted-foreground">{activeProject.path}</span>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  disabled={!connected || loadingRules}
+                  onClick={() => scanRules(activeProject.path)}
+                >
+                  <RefreshCw className={cn("size-3", loadingRules && "animate-spin")} />
+                  {t("context.prompts.rulesRefresh")}
+                </Button>
+              </div>
+              {discoveredRules.length === 0 ? (
+                <p className="text-muted-foreground">{t("context.prompts.rulesEmpty")}</p>
+              ) : (
+                <div className="flex flex-col divide-y divide-border rounded-lg border border-border">
+                  {discoveredRules.map((file) => (
+                    <div key={file.path} className="flex items-center gap-2 px-3 py-2">
+                      <span className="min-w-0 flex-1 truncate font-mono text-foreground">{file.path}</span>
+                      {file.truncated ? <Badge variant="outline">{t("context.prompts.rulesTruncated")}</Badge> : null}
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        onClick={() =>
+                          void onRevealPath(file.path).catch(() => toast(t("context.inspector.revealFailed")))
+                        }
+                      >
+                        <FolderOpen className="size-3.5" />
+                        {t("context.inspector.reveal")}
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </SettingGroup>
+
       <SettingGroup>
         <Accordion>
           <AccordionItem value="default-preview">
@@ -452,6 +571,32 @@ export function PromptsSettingsPage({
           </AccordionItem>
         </Accordion>
       </SettingGroup>
+
+      <AlertDialog
+        open={pendingSwitch !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingSwitch(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("context.prompts.discardTitle")}</AlertDialogTitle>
+            <AlertDialogDescription>{t("context.prompts.discardBody")}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("context.prompts.discardCancel")}</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                const run = pendingSwitch;
+                setPendingSwitch(null);
+                run?.();
+              }}
+            >
+              {t("context.prompts.discardConfirm")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

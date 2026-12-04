@@ -1,5 +1,6 @@
 // Pure Git output parsers: porcelain v2 status, unified diff hunks, single-hunk patch extraction, branches, and worktrees.
 
+import { createHash } from "node:crypto";
 import type {
   GitBranchInfo,
   GitDiffHunk,
@@ -232,57 +233,82 @@ export interface ParsedUnifiedPatch {
 
 const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 
+export function computeHunkHash(header: string, rawLines: readonly string[]): string {
+  return createHash("sha256")
+    .update(`${header}\n${rawLines.join("\n")}`, "utf8")
+    .digest("hex");
+}
+
 /** Parses a single-file unified diff output from `git diff` into structured hunks + raw headers for hunk patching. */
 export function parseUnifiedPatch(rawDiff: string): ParsedUnifiedPatch {
   if (rawDiff.trim() === "") {
     return { binary: false, headerLines: [], hunks: [] };
   }
-  const normalized = rawDiff.replace(/\r\n/g, "\n");
-  const lines = normalized.split("\n");
+  // Split strictly on LF so CRLF content lines retain their trailing `\r` inside `rawLines` for `git apply`.
+  const lines = rawDiff.split("\n");
   if (lines.at(-1) === "") lines.pop();
 
   const headerLines: string[] = [];
   const hunks: { hunk: GitDiffHunk; header: string; rawLines: string[] }[] = [];
   let binary = false;
-  let current: { hunk: GitDiffHunk; header: string; rawLines: string[]; displayLines: string[] } | null = null;
+  let current: {
+    oldStart: number;
+    oldLines: number;
+    newStart: number;
+    newLines: number;
+    header: string;
+    rawLines: string[];
+    displayLines: string[];
+  } | null = null;
+
+  const finalizeCurrent = (): void => {
+    if (current === null) return;
+    hunks.push({
+      hunk: {
+        oldStart: current.oldStart,
+        oldLines: current.oldLines,
+        newStart: current.newStart,
+        newLines: current.newLines,
+        lines: current.displayLines,
+        hash: computeHunkHash(current.header, current.rawLines),
+      },
+      header: current.header,
+      rawLines: current.rawLines,
+    });
+  };
 
   for (const line of lines) {
+    const cleanLine = line.endsWith("\r") ? line.slice(0, -1) : line;
     if (current === null) {
-      if (line.startsWith("Binary files ") || line === "GIT binary patch") {
+      if (cleanLine.startsWith("Binary files ") || cleanLine === "GIT binary patch") {
         binary = true;
       }
-      const match = HUNK_HEADER_RE.exec(line);
+      const match = HUNK_HEADER_RE.exec(cleanLine);
       if (match !== null) {
-        const oldStart = Number(match[1]);
-        const oldLines = match[2] === undefined ? 1 : Number(match[2]);
-        const newStart = Number(match[3]);
-        const newLines = match[4] === undefined ? 1 : Number(match[4]);
         current = {
-          hunk: { oldStart, oldLines, newStart, newLines, lines: [] },
-          header: line,
+          oldStart: Number(match[1]),
+          oldLines: match[2] === undefined ? 1 : Number(match[2]),
+          newStart: Number(match[3]),
+          newLines: match[4] === undefined ? 1 : Number(match[4]),
+          header: cleanLine,
           rawLines: [],
           displayLines: [],
         };
       } else {
-        headerLines.push(line);
+        headerLines.push(cleanLine);
       }
       continue;
     }
 
-    const match = HUNK_HEADER_RE.exec(line);
+    const match = HUNK_HEADER_RE.exec(cleanLine);
     if (match !== null) {
-      hunks.push({
-        hunk: { ...current.hunk, lines: current.displayLines },
-        header: current.header,
-        rawLines: current.rawLines,
-      });
-      const oldStart = Number(match[1]);
-      const oldLines = match[2] === undefined ? 1 : Number(match[2]);
-      const newStart = Number(match[3]);
-      const newLines = match[4] === undefined ? 1 : Number(match[4]);
+      finalizeCurrent();
       current = {
-        hunk: { oldStart, oldLines, newStart, newLines, lines: [] },
-        header: line,
+        oldStart: Number(match[1]),
+        oldLines: match[2] === undefined ? 1 : Number(match[2]),
+        newStart: Number(match[3]),
+        newLines: match[4] === undefined ? 1 : Number(match[4]),
+        header: cleanLine,
         rawLines: [],
         displayLines: [],
       };
@@ -290,29 +316,33 @@ export function parseUnifiedPatch(rawDiff: string): ParsedUnifiedPatch {
     }
 
     current.rawLines.push(line);
-    if (!line.startsWith("\\")) {
-      current.displayLines.push(line);
+    if (!cleanLine.startsWith("\\")) {
+      current.displayLines.push(cleanLine);
     }
   }
 
-  if (current !== null) {
-    hunks.push({
-      hunk: { ...current.hunk, lines: current.displayLines },
-      header: current.header,
-      rawLines: current.rawLines,
-    });
-  }
+  finalizeCurrent();
 
   return { binary, headerLines, hunks };
 }
 
-/** Builds a standalone patch containing ONLY `hunkIndex`, safe to pipe into `git apply --cached --unidiff-zero --recount`. */
-export function buildSingleHunkPatch(parsed: ParsedUnifiedPatch, hunkIndex: number): string | null {
+/**
+ * Builds a standalone patch containing ONLY `hunkIndex` when its `hash` matches `expectedHash`.
+ * Returns `"stale"` when the diff has changed so callers never accidentally stage/unstage another hunk.
+ */
+export function buildSingleHunkPatch(
+  parsed: ParsedUnifiedPatch,
+  hunkIndex: number,
+  expectedHash: string,
+): { readonly ok: true; readonly patch: string } | { readonly ok: false; readonly reason: "stale" } {
   const target = parsed.hunks[hunkIndex];
-  if (target === undefined || parsed.headerLines.length === 0) return null;
-  // Filter out `new file mode` / `deleted file mode` ONLY when partially staging a multi-hunk patch?
-  // Usually single-hunk new/deleted files have 1 hunk, so keeping all headerLines works cleanly for `git apply --cached`!
-  return `${[...parsed.headerLines, target.header, ...target.rawLines].join("\n")}\n`;
+  if (target === undefined || parsed.headerLines.length === 0 || target.hunk.hash !== expectedHash) {
+    return { ok: false, reason: "stale" };
+  }
+  return {
+    ok: true,
+    patch: `${[...parsed.headerLines, target.header, ...target.rawLines].join("\n")}\n`,
+  };
 }
 
 /** Parses `git for-each-ref` branch output using NUL-delimited fields. */

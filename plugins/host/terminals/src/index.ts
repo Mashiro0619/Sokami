@@ -1,9 +1,10 @@
 // Host plugin `terminals`: interactive Windows-first multi-tab PTY service with headless reattach snapshots.
 
 import type { Context } from "@deepseek-ai/cordis";
-import { isId, type ParamsOf, type ProjectId, type TerminalId } from "@sokami/contracts";
+import { isId, type ParamsOf, type ProjectId, type SessionId, type TerminalId } from "@sokami/contracts";
 import type {} from "@sokami/host-projects";
 import type {} from "@sokami/host-rpc";
+import type { SessionService } from "@sokami/host-sessions";
 import type {} from "@sokami/host-settings";
 import { z } from "zod";
 import { TerminalLimits, type TerminalShellPreference } from "./protocol.ts";
@@ -32,11 +33,13 @@ export const inject = ["projects", "settings", "rpc"];
 export const Config = z.strictObject({});
 
 const projectIdSchema = z.custom<ProjectId>((value) => isId("prj", value), "must be a project ID");
+const sessionIdSchema = z.custom<SessionId>((value) => isId("ses", value), "must be a session ID");
 const terminalIdSchema = z.custom<TerminalId>((value) => isId("trm", value), "must be a terminal ID");
 const shellPrefSchema = z.enum(["auto", "pwsh", "powershell", "cmd", "git-bash", "wsl"]);
 
 const createSchema: z.ZodType<ParamsOf<"terminal/create">> = z.strictObject({
   projectId: projectIdSchema.nullable().exactOptional(),
+  sessionId: sessionIdSchema.exactOptional(),
   shell: shellPrefSchema.exactOptional(),
   cols: z.number().int().min(TerminalLimits.minCols).max(TerminalLimits.maxCols).exactOptional(),
   rows: z.number().int().min(TerminalLimits.minRows).max(TerminalLimits.maxRows).exactOptional(),
@@ -78,14 +81,40 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     default: "auto" satisfies TerminalShellPreference,
   });
 
+  let sessions: Pick<SessionService, "getSummary" | "resolveCwd"> | undefined;
+
   const service = new TerminalService(ctx, {
     projects: ctx.projects,
+    resolveSessionCwd: (sessionId) => {
+      if (sessions === undefined) return undefined;
+      const summary = sessions.getSummary(sessionId);
+      if (summary === undefined) return undefined;
+      const wtPath = summary.worktree?.path;
+      if (wtPath !== undefined && wtPath !== "") {
+        return { cwd: wtPath, ensureDir: false };
+      }
+      if (summary.projectId === null) {
+        return { cwd: sessions.resolveCwd(sessionId), ensureDir: true };
+      }
+      return undefined;
+    },
     getDefaultShell: () => ctx.settings.get("terminals.defaultShell"),
     now: Date.now,
     onData: (terminalId, data) => ctx.rpc.notify("terminal/data", { terminalId, data }),
     onExit: (terminalId, exitCode) => ctx.rpc.notify("terminal/exit", { terminalId, exitCode }),
     onUpdated: (terminal) => ctx.rpc.notify("terminal/updated", { terminal }),
     logWarn: (message, fields) => logger.warn(message, fields),
+  });
+
+  ctx.plugin({
+    name: "terminals-sessions",
+    inject: ["sessions"],
+    apply(inner: Context) {
+      sessions = inner.sessions;
+      inner.effect(() => () => {
+        sessions = undefined;
+      });
+    },
   });
 
   ctx.effect(() => () => {

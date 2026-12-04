@@ -18,6 +18,7 @@
   "devDependencies": {
     "@sokami/host-projects": "workspace:*",
     "@sokami/host-rpc": "workspace:*",
+    "@sokami/host-sessions": "workspace:*",
     "@sokami/host-tools": "workspace:*",
     "@types/node": "24.12.2"
   }

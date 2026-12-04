@@ -132,6 +132,11 @@ export interface ToolDefinition {
   parameters: JsonObject;
   category: ToolCategory;
   concurrency: ToolConcurrency;
+  /**
+   * When `true`, the tool enforces its own pagination and UTF-8 byte budget (e.g. `read`) so `ToolService`
+   * skips head/tail truncation and avoids re-offloading paginated output into nested `res_...` blobs.
+   */
+  selfManagedOutputBudget?: boolean;
   /** Optional target extractor invoked before execution for permission/plan checks. */
   describeTarget?(args: JsonObject, cwd: string): ToolTargetDescriptor;
   execute(args: JsonObject, ctx: ToolExecutionContext): Promise<ToolResult>;

@@ -81,11 +81,21 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       lastOpened: () => settings.get(LAST_OPENED_KEY),
       saveLastOpened: (value) => settings.set(LAST_OPENED_KEY, value),
     },
+    isInWorkbench: () => shell.view.getSnapshot() === "workbench",
     frame: (flush) => void requestAnimationFrame(flush),
     logWarn: (message, fields) => logger.warn(message, fields),
   });
   const store = createSessionsViewStore();
   new SessionsService(ctx, model);
+
+  // Returning to the workbench chat view clears unread indicators on already-visible sessions (`[S-09]`).
+  ctx.effect(() =>
+    shell.view.subscribe(() => {
+      if (shell.view.getSnapshot() === "workbench" && model.viewModeSource.getSnapshot() === "chat") {
+        model.setViewMode("chat");
+      }
+    }),
+  );
 
   // Notifications first, then the read: nothing that happens in between is missed.
   host.onNotification("session/updated", (payload) => model.applySessionUpdated(payload));
@@ -208,13 +218,18 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           action: {
             label: i18n.t("sessions.archive.undo"),
             onClick: () => {
-              void model.updateMeta(sessionId, { archived: false }).catch((error) => {
-                toast(
-                  i18n.t("sessions.meta.failed", {
-                    message: error instanceof Error ? error.message : String(error),
-                  }),
-                );
-              });
+              void model
+                .updateMeta(sessionId, { archived: false })
+                .then(() => {
+                  model.open(sessionId);
+                })
+                .catch((error) => {
+                  toast(
+                    i18n.t("sessions.meta.failed", {
+                      message: error instanceof Error ? error.message : String(error),
+                    }),
+                  );
+                });
             },
           },
         });

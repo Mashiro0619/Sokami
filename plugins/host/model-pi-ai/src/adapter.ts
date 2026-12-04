@@ -33,8 +33,8 @@ import {
 } from "./catalog.ts";
 import { classifyError, modelError } from "./classify.ts";
 import { acquireScopedFetch, runWithScopedFetch, unwrapRoutedFetch } from "./google-fetch-scope.ts";
-import { listRemoteModels } from "./list.ts";
-import { createProxyAwareFetch, createWindowsProxyReader } from "./proxy-fetch.ts";
+import { listRemoteModels, probeAnthropicConnection } from "./list.ts";
+import { createProxyAwareFetch, createWindowsProxyReader, fetchViaResolvedProxy } from "./proxy-fetch.ts";
 import { ADAPTER_ID, prefixFingerprint, writeReplay } from "./replay.ts";
 import {
   type AdapterLogger,
@@ -482,6 +482,26 @@ export function createAdapter(options: AdapterOptions): PiAiAdapter {
         signal.removeEventListener("abort", onAbort);
         active.delete(controller);
       }
+    },
+    async probeConnection(endpoint, signal) {
+      const controller = new AbortController();
+      const onAbort = (): void => controller.abort(signal.reason);
+      signal.addEventListener("abort", onAbort, { once: true });
+      if (signal.aborted) onAbort();
+      active.add(controller);
+      try {
+        await probeAnthropicConnection(
+          endpoint,
+          controller.signal,
+          createProxyAwareFetch(endpoint.proxy, baseFetch, { readWindowsProxy }),
+        );
+      } finally {
+        signal.removeEventListener("abort", onAbort);
+        active.delete(controller);
+      }
+    },
+    fetchViaProxy(proxy, url, init) {
+      return fetchViaResolvedProxy(proxy, url, init, { readWindowsProxy });
     },
     describeModel(endpoint, modelId) {
       const match = findCatalogEntry(endpoint.protocol, endpoint.baseUrl, modelId);

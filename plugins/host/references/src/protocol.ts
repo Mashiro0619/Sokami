@@ -35,7 +35,10 @@ declare module "@sokami/contracts" {
   interface Methods {
     "reference/listFiles": {
       params: {
-        projectId: ProjectId;
+        /** Optional project ID (used for New Session drafts or project sessions without `sessionId`). */
+        projectId?: ProjectId | null;
+        /** Optional session ID; when supplied, prefers the session's Worktree path, project path, or standalone scratch workspace. */
+        sessionId?: SessionId;
         query?: string;
         /** Optional directory prefix (POSIX-style, e.g. `"src/components"`) for `@dir` Tab drill-down. */
         dirPrefix?: string;

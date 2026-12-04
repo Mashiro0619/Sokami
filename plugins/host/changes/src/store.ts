@@ -222,6 +222,9 @@ export function createChangesStore(options: ChangesStoreOptions) {
   const deleteFilesBySessionStmt = storage.prepare(`DELETE FROM changes_file WHERE session_id = ?`);
   const deleteTurnsBySessionStmt = storage.prepare(`DELETE FROM changes_turn WHERE session_id = ?`);
   const deleteActionsBySessionStmt = storage.prepare(`DELETE FROM changes_action WHERE session_id = ?`);
+  const deleteFilesByTurnStmt = storage.prepare(`DELETE FROM changes_file WHERE session_id = ? AND turn_id = ?`);
+  const deleteTurnByIdStmt = storage.prepare(`DELETE FROM changes_turn WHERE session_id = ? AND turn_id = ?`);
+  const deleteActionsByTurnStmt = storage.prepare(`DELETE FROM changes_action WHERE session_id = ? AND turn_id = ?`);
 
   function saveTurnChanges(
     turn: StoredChangeTurnRow,
@@ -333,6 +336,19 @@ export function createChangesStore(options: ChangesStoreOptions) {
     return results;
   }
 
+  function getTurnRow(sessionId: SessionId, turnId: TurnId): StoredChangeTurnRow | undefined {
+    const rawTurn = selectTurnStmt.get(sessionId, turnId) as Record<string, unknown> | undefined;
+    if (rawTurn === undefined) return undefined;
+    return {
+      sessionId: rawTurn.session_id as SessionId,
+      turnId: rawTurn.turn_id as TurnId,
+      cwd: String(rawTurn.cwd),
+      trackedByGit: Number(rawTurn.tracked_by_git) === 1,
+      shellCalls: Number(rawTurn.shell_calls),
+      updatedAt: Number(rawTurn.updated_at),
+    };
+  }
+
   function getFileRows(sessionId: SessionId, turnId: TurnId): StoredChangeFileRow[] {
     return (selectFilesByTurnStmt.all(sessionId, turnId) as Record<string, unknown>[]).map(mapFileRow);
   }
@@ -373,6 +389,21 @@ export function createChangesStore(options: ChangesStoreOptions) {
     });
   }
 
+  function deleteTurns(sessionId: SessionId, turnIds: readonly TurnId[]): TurnId[] {
+    if (turnIds.length === 0) return [];
+    const removed: TurnId[] = [];
+    storage.transaction(() => {
+      for (const turnId of turnIds) {
+        deleteFilesByTurnStmt.run(sessionId, turnId);
+        deleteActionsByTurnStmt.run(sessionId, turnId);
+        const res = deleteTurnByIdStmt.run(sessionId, turnId);
+        if (Number(res.changes) > 0) removed.push(turnId);
+      }
+    });
+    if (removed.length > 0) sessionBytesCache.delete(sessionId);
+    return removed;
+  }
+
   async function deleteSession(sessionId: SessionId): Promise<void> {
     storage.transaction(() => {
       deleteFilesBySessionStmt.run(sessionId);
@@ -402,10 +433,12 @@ export function createChangesStore(options: ChangesStoreOptions) {
     readBlob,
     saveTurnChanges,
     getTurnChanges,
+    getTurnRow,
     listSessionTurnChanges,
     getFileRows,
     getFileRow,
     recordFileStateUpdates,
+    deleteTurns,
     deleteSession,
     pruneOrphanDirectories,
   };

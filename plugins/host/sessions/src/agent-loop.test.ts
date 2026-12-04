@@ -641,12 +641,15 @@ test("P0-4 & P1-16: interrupting a completed tool-call step strips unexecuted to
     assert.equal(t1.status, "interrupted");
     assert.equal(t1.interruptReason, "user");
     assert.equal(toolRan, false, "interrupted tool call must never execute");
-    assert.equal(h.ctx.sessions.listQueue(session.id).length, 1, "queue must stay paused after interrupt");
+    const pausedQueue = h.ctx.sessions.listQueue(session.id);
+    assert.equal(pausedQueue.length, 1, "queue must stay paused after interrupt");
+    assert.equal(pausedQueue[0]?.paused, true, "interrupted queued item must be marked paused");
 
-    // Start turn 2 manually -> Turn 2 completes cleanly and auto-drains the paused queued message as Turn 2.5!
-    const turn2AndQueuedDone = h.waitTurnCompleted(2);
+    // Start turn 2 manually -> Turn 2 completes cleanly and MUST NOT auto-fire the stale paused queued message (`[P0-09]`).
+    const turn2Done = h.waitTurnCompleted(1);
     h.ctx.sessions.startTurn(session.id, { text: "next question" });
-    await turn2AndQueuedDone;
+    await turn2Done;
+    await new Promise((r) => setTimeout(r, 30));
     const req2 = h.models.seenRequests[1];
     assert.ok(req2 !== undefined);
     for (const msg of req2.messages) {
@@ -658,11 +661,18 @@ test("P0-4 & P1-16: interrupting a completed tool-call step strips unexecuted to
         );
       }
     }
-    assert.equal(
-      h.ctx.sessions.listQueue(session.id).length,
-      0,
-      "queue should auto-drain once a turn completes cleanly",
-    );
+    const stillPaused = h.ctx.sessions.listQueue(session.id);
+    assert.equal(stillPaused.length, 1, "stale paused queued message must stay retained after a fresh direct turn");
+    assert.equal(stillPaused[0]?.paused, true);
+
+    // Manually promoting the paused item unpauses and runs it immediately!
+    const pausedId = stillPaused[0]?.id;
+    assert.ok(pausedId !== undefined);
+    h.models.queue.push(respondWith({ outcome: "completed", blocks: [{ type: "text", text: "promoted answer" }] }));
+    const promotedDone = h.waitTurnCompleted(1);
+    h.ctx.sessions.promoteQueue(session.id, pausedId, "steer");
+    await promotedDone;
+    assert.equal(h.ctx.sessions.listQueue(session.id).length, 0);
 
     // Now run a real tool-calling turn and verify retryTurn rejects it with turn.not_retryable!
     h.models.queue.push(
@@ -1000,6 +1010,523 @@ test("immediate steer preempts an in-flight LLM streaming step, skips remaining 
       .filter((d) => d.type === "tool.phase")
       .map((d) => d.phase);
     assert.deepEqual(phaseDeltas, ["guardian_reviewing", null]);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("drainSteerIntoTurn binds hook verdicts to message versions: newly added, edited, and deleted steers during hook await cannot bypass hooks or use stale verdicts", async () => {
+  const h = await mountLoopHarness();
+  try {
+    const session = h.ctx.sessions.create({ projectId: null, modelId: h.models.modelId, reasoning: "off" });
+
+    let releaseTool1!: () => void;
+    const tool1Started = new Promise<void>((r) => {
+      h.ctx.tools.register({
+        name: "gate_tool",
+        description: "Gate tool pausing turn before steer drain",
+        parameters: { type: "object", properties: {} },
+        category: "execute",
+        concurrency: "exclusive",
+        async execute() {
+          r();
+          await new Promise<void>((done) => {
+            releaseTool1 = done;
+          });
+          return { content: [{ type: "text", text: "gate ok" }], isError: false };
+        },
+      });
+    });
+
+    const hookCalls: string[] = [];
+    let releaseFirstHook!: () => void;
+    let firstHookEntered!: () => void;
+    const waitFirstHook = new Promise<void>((r) => {
+      firstHookEntered = r;
+    });
+
+    h.ctx.sessions.addBeforeUserMessageHook(async ({ text }) => {
+      hookCalls.push(text);
+      if (text === "STEER_A_V1") {
+        firstHookEntered();
+        await new Promise<void>((resolve) => {
+          releaseFirstHook = resolve;
+        });
+        return { block: false, additionalContext: "STALE_CTX_A_V1" };
+      }
+      if (text === "STEER_A_V2") {
+        return { block: false, additionalContext: "FRESH_CTX_A_V2" };
+      }
+      if (text === "STEER_B_BLOCKED") {
+        return { block: true, reason: "blocked by policy" };
+      }
+      if (text === "STEER_C_DELETE_ME") {
+        return { block: false, additionalContext: "SHOULD_NOT_APPEAR" };
+      }
+      return { block: false };
+    });
+
+    h.models.queue.push(
+      respondWith({
+        outcome: "completed",
+        blocks: [{ type: "toolCall", id: "tc_gate", name: "gate_tool", arguments: {} }],
+      }),
+      respondWith({ outcome: "completed", blocks: [{ type: "text", text: "done after steers" }] }),
+    );
+
+    const turnDone = h.waitTurnCompleted(1);
+    h.ctx.sessions.startTurn(session.id, { text: "start turn" });
+    await tool1Started;
+
+    // Enqueue steer A and steer C before releasing tool so both enter Pass 1 snapshot.
+    const steerA = h.ctx.sessions.enqueueTurn(session.id, { mode: "steer", text: "STEER_A_V1" });
+    const steerC = h.ctx.sessions.enqueueTurn(session.id, { mode: "steer", text: "STEER_C_DELETE_ME" });
+    releaseTool1();
+
+    // Pause right inside UserPromptSubmit hook for STEER_A_V1:
+    // 1. Edit steer A -> STEER_A_V2 (old verdict STALE_CTX_A_V1 must NOT apply!)
+    // 2. Delete steer C (must NOT be sent!)
+    // 3. Enqueue steer B (must NOT bypass hook; must be evaluated & blocked!)
+    await waitFirstHook;
+    h.ctx.sessions.updateQueue(session.id, steerA.id, { text: "STEER_A_V2" });
+    h.ctx.sessions.removeQueue(session.id, steerC.id);
+    h.ctx.sessions.enqueueTurn(session.id, { mode: "steer", text: "STEER_B_BLOCKED" });
+    releaseFirstHook();
+
+    const completed = await turnDone;
+    assert.equal(completed.status, "completed");
+    assert.equal(h.ctx.sessions.listQueue(session.id).length, 0);
+
+    // Hook MUST have evaluated STEER_A_V1, then STEER_A_V2 and STEER_B_BLOCKED (never skipped B!).
+    assert.ok(hookCalls.includes("STEER_A_V1"));
+    assert.ok(hookCalls.includes("STEER_A_V2"));
+    assert.ok(hookCalls.includes("STEER_B_BLOCKED"));
+
+    // Verify what actually reached the model on Step 2:
+    const step2Req = h.models.seenRequests[1];
+    assert.ok(step2Req !== undefined, "step 2 model request must exist");
+    const step2Texts = step2Req.messages.map((m) => (m.role === "user" ? m.text : ""));
+    assert.ok(
+      step2Texts.some((t) => t.includes("STEER_A_V2")),
+      "edited steer v2 must reach model",
+    );
+    assert.ok(
+      step2Texts.some((t) => t.includes("FRESH_CTX_A_V2")),
+      "v2 hook context must reach model",
+    );
+    assert.equal(
+      step2Texts.some((t) => t.includes("STEER_A_V1") || t.includes("STALE_CTX_A_V1")),
+      false,
+      "old steer text and stale v1 hook context must never reach model",
+    );
+    assert.equal(
+      step2Texts.some((t) => t.includes("STEER_B_BLOCKED")),
+      false,
+      "newly enqueued steer blocked by hook must never bypass hook",
+    );
+    assert.equal(
+      step2Texts.some((t) => t.includes("STEER_C_DELETE_ME") || t.includes("SHOULD_NOT_APPEAR")),
+      false,
+      "deleted steer must never reach model",
+    );
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("startQueuedTurn checks live queue item and version at commit point: deleting cancels start and editing re-runs hooks", async () => {
+  const h = await mountLoopHarness();
+  try {
+    const session = h.ctx.sessions.create({ projectId: null, modelId: h.models.modelId, reasoning: "off" });
+
+    // --- Part 1: Deleting a queued item while its UserPromptSubmit hook awaits must prevent sending old text ---
+    let releaseSlow1!: () => void;
+    const slow1Started = new Promise<void>((r) => {
+      h.ctx.tools.register({
+        name: "slow_turn_gate",
+        description: "Pauses turn 1 so a queue item can be attached",
+        parameters: { type: "object", properties: {} },
+        category: "execute",
+        concurrency: "exclusive",
+        async execute() {
+          r();
+          await new Promise<void>((done) => {
+            releaseSlow1 = done;
+          });
+          return { content: [{ type: "text", text: "ok" }], isError: false };
+        },
+      });
+    });
+
+    let deleteHookEntered!: () => void;
+    const waitDeleteHook = new Promise<void>((r) => {
+      deleteHookEntered = r;
+    });
+    let releaseDeleteHook!: () => void;
+
+    let editHookEntered!: () => void;
+    const waitEditHook = new Promise<void>((r) => {
+      editHookEntered = r;
+    });
+    let releaseEditHook!: () => void;
+    let editHookSawAbort = false;
+    const seenHookTexts: string[] = [];
+
+    h.ctx.sessions.addBeforeUserMessageHook(async ({ text, signal }) => {
+      seenHookTexts.push(text);
+      if (text === "QUEUED_DELETE_ME") {
+        deleteHookEntered();
+        // Deliberately ignore AbortSignal to verify commit-point guard even for non-cooperative hooks!
+        await new Promise<void>((resolve) => {
+          releaseDeleteHook = resolve;
+        });
+        return { block: false };
+      }
+      if (text === "QUEUED_EDIT_V1") {
+        editHookEntered();
+        await new Promise<void>((resolve) => {
+          releaseEditHook = resolve;
+          signal?.addEventListener(
+            "abort",
+            () => {
+              editHookSawAbort = true;
+              resolve();
+            },
+            { once: true },
+          );
+        });
+        return { block: false, additionalContext: "STALE_QUEUED_V1_CTX" };
+      }
+      if (text === "QUEUED_EDIT_V2") {
+        return { block: false, additionalContext: "FRESH_QUEUED_V2_CTX" };
+      }
+      return { block: false };
+    });
+
+    h.models.queue.push(
+      respondWith({
+        outcome: "completed",
+        blocks: [{ type: "toolCall", id: "tc_q1", name: "slow_turn_gate", arguments: {} }],
+      }),
+      respondWith({ outcome: "completed", blocks: [{ type: "text", text: "turn 1 done" }] }),
+      // Turn for Part 2 (edited queued turn):
+      respondWith({
+        outcome: "completed",
+        blocks: [{ type: "toolCall", id: "tc_q2", name: "slow_turn_gate", arguments: {} }],
+      }),
+      respondWith({ outcome: "completed", blocks: [{ type: "text", text: "turn 2 done" }] }),
+      respondWith({ outcome: "completed", blocks: [{ type: "text", text: "turn 3 from edited queue" }] }),
+    );
+
+    const turn1Done = h.waitTurnCompleted(1);
+    h.ctx.sessions.startTurn(session.id, { text: "turn 1" });
+    await slow1Started;
+    const qDelete = h.ctx.sessions.enqueueTurn(session.id, { mode: "queue", text: "QUEUED_DELETE_ME" });
+    releaseSlow1();
+    await turn1Done;
+
+    // Wait until startQueuedTurn enters hook for QUEUED_DELETE_ME, then delete it!
+    await waitDeleteHook;
+    h.ctx.sessions.removeQueue(session.id, qDelete.id);
+    assert.equal(
+      h.ctx.sessions.isRunning(session.id),
+      false,
+      "removing the pending queued item must immediately clear starting state",
+    );
+    releaseDeleteHook();
+    await new Promise((r) => setTimeout(r, 40));
+
+    const userTextsAfterDelete = h.ctx.sessions
+      .getEvents(session.id)
+      .filter((e) => e.type === "user.message")
+      .map((e) => e.body.text);
+    assert.equal(
+      userTextsAfterDelete.includes("QUEUED_DELETE_ME"),
+      false,
+      "deleted queued message must never be sent after hook resolves",
+    );
+
+    // --- Part 2: Editing a queued item while its UserPromptSubmit hook awaits must re-evaluate hook on v2 ---
+    // Register a second gate tool for Turn 2 so we can deterministically attach QUEUED_EDIT_V1.
+    let releaseSlow2!: () => void;
+    const slow2Started = new Promise<void>((r) => {
+      h.ctx.tools.register({
+        name: "slow_turn_gate_2",
+        description: "Pauses turn 2 so an editable queue item can be attached",
+        parameters: { type: "object", properties: {} },
+        category: "execute",
+        concurrency: "exclusive",
+        async execute() {
+          r();
+          await new Promise<void>((done) => {
+            releaseSlow2 = done;
+          });
+          return { content: [{ type: "text", text: "ok2" }], isError: false };
+        },
+      });
+    });
+
+    // Replace the remaining queue items cleanly for Turn 2 + auto-started Turn 3.
+    h.models.queue.length = 0;
+    h.models.queue.push(
+      respondWith({
+        outcome: "completed",
+        blocks: [{ type: "toolCall", id: "tc_q2", name: "slow_turn_gate_2", arguments: {} }],
+      }),
+      respondWith({ outcome: "completed", blocks: [{ type: "text", text: "turn 2 done" }] }),
+      respondWith({ outcome: "completed", blocks: [{ type: "text", text: "turn 3 from edited queue" }] }),
+    );
+
+    const turn2And3Done = h.waitTurnCompleted(2);
+    h.ctx.sessions.startTurn(session.id, { text: "turn 2" });
+    await slow2Started;
+    const qEdit = h.ctx.sessions.enqueueTurn(session.id, { mode: "queue", text: "QUEUED_EDIT_V1" });
+    releaseSlow2();
+
+    // Wait until startQueuedTurn awaits hook for QUEUED_EDIT_V1, then edit it to QUEUED_EDIT_V2!
+    await waitEditHook;
+    h.ctx.sessions.updateQueue(session.id, qEdit.id, { text: "QUEUED_EDIT_V2" });
+    releaseEditHook();
+
+    const turn3 = await turn2And3Done;
+    assert.equal(turn3.status, "completed");
+    assert.equal(editHookSawAbort, true, "editing pending queued item should cancel stale hook attempt");
+    assert.equal(h.ctx.sessions.listQueue(session.id).length, 0);
+    assert.ok(seenHookTexts.includes("QUEUED_EDIT_V1"));
+    assert.ok(seenHookTexts.includes("QUEUED_EDIT_V2"));
+
+    const lastReq = h.models.seenRequests.at(-1);
+    assert.ok(lastReq !== undefined);
+    const lastReqTexts = lastReq.messages.map((m) => (m.role === "user" ? m.text : ""));
+    assert.ok(
+      lastReqTexts.some((t) => t.includes("QUEUED_EDIT_V2")),
+      "edited v2 queued text must start",
+    );
+    assert.ok(
+      lastReqTexts.some((t) => t.includes("FRESH_QUEUED_V2_CTX")),
+      "v2 hook context must be injected",
+    );
+    assert.equal(
+      lastReqTexts.some((t) => t.includes("QUEUED_EDIT_V1") || t.includes("STALE_QUEUED_V1_CTX")),
+      false,
+      "stale v1 queued text and hook context must never be sent",
+    );
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("startQueuedTurn blocks edited v2 even when v1 hook ignores AbortSignal and returned allow", async () => {
+  const h = await mountLoopHarness();
+  try {
+    const session = h.ctx.sessions.create({ projectId: null, modelId: h.models.modelId, reasoning: "off" });
+
+    let releaseGate!: () => void;
+    const gateStarted = new Promise<void>((r) => {
+      h.ctx.tools.register({
+        name: "block_edit_gate",
+        description: "Pauses turn so queued message can be attached",
+        parameters: { type: "object", properties: {} },
+        category: "execute",
+        concurrency: "exclusive",
+        async execute() {
+          r();
+          await new Promise<void>((done) => {
+            releaseGate = done;
+          });
+          return { content: [{ type: "text", text: "ok" }], isError: false };
+        },
+      });
+    });
+
+    let hookEntered!: () => void;
+    const waitHook = new Promise<void>((r) => {
+      hookEntered = r;
+    });
+    let releaseHook!: () => void;
+    const seen: string[] = [];
+
+    h.ctx.sessions.addBeforeUserMessageHook(async ({ text }) => {
+      seen.push(text);
+      if (text === "ALLOW_V1") {
+        hookEntered();
+        // Deliberately ignore AbortSignal and return allow!
+        await new Promise<void>((resolve) => {
+          releaseHook = resolve;
+        });
+        return { block: false };
+      }
+      if (text === "BLOCK_V2") {
+        return { block: true, reason: "v2 blocked" };
+      }
+      return { block: false };
+    });
+
+    h.models.queue.push(
+      respondWith({
+        outcome: "completed",
+        blocks: [{ type: "toolCall", id: "tc_be", name: "block_edit_gate", arguments: {} }],
+      }),
+      respondWith({ outcome: "completed", blocks: [{ type: "text", text: "turn 1 done" }] }),
+    );
+
+    const turn1Done = h.waitTurnCompleted(1);
+    h.ctx.sessions.startTurn(session.id, { text: "turn 1" });
+    await gateStarted;
+    const q = h.ctx.sessions.enqueueTurn(session.id, { mode: "queue", text: "ALLOW_V1" });
+    releaseGate();
+    await turn1Done;
+
+    await waitHook;
+    h.ctx.sessions.updateQueue(session.id, q.id, { text: "BLOCK_V2" });
+    releaseHook();
+    await new Promise((r) => setTimeout(r, 50));
+
+    assert.deepEqual(seen, ["ALLOW_V1", "BLOCK_V2"]);
+    assert.equal(h.ctx.sessions.listQueue(session.id).length, 0, "blocked v2 queued item must be removed");
+    assert.equal(h.models.seenRequests.length, 2, "neither ALLOW_V1 nor BLOCK_V2 may start a model request");
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("cancelling or blocking the head queued message while awaiting hooks automatically advances to the next queued item", async () => {
+  const h = await mountLoopHarness();
+  try {
+    const session = h.ctx.sessions.create({ projectId: null, modelId: h.models.modelId, reasoning: "off" });
+
+    let releaseGate1!: () => void;
+    const gate1Started = new Promise<void>((r) => {
+      h.ctx.tools.register({
+        name: "queue_advance_gate_1",
+        description: "Pauses turn 1 to enqueue two messages",
+        parameters: { type: "object", properties: {} },
+        category: "execute",
+        concurrency: "exclusive",
+        async execute() {
+          r();
+          await new Promise<void>((done) => {
+            releaseGate1 = done;
+          });
+          return { content: [{ type: "text", text: "ok1" }], isError: false };
+        },
+      });
+    });
+
+    let firstHookEntered!: () => void;
+    const waitFirstHook = new Promise<void>((r) => {
+      firstHookEntered = r;
+    });
+    let firstHookAborted = false;
+    const seenHooks: string[] = [];
+
+    h.ctx.sessions.addBeforeUserMessageHook(async ({ text, signal }) => {
+      seenHooks.push(text);
+      if (text === "FIRST_CANCEL_ME") {
+        firstHookEntered();
+        await new Promise<void>((resolve) => {
+          signal?.addEventListener(
+            "abort",
+            () => {
+              firstHookAborted = true;
+              resolve();
+            },
+            { once: true },
+          );
+        });
+        return { block: false };
+      }
+      if (text === "SECOND_MUST_SEND") {
+        return { block: false, additionalContext: "SECOND_CTX" };
+      }
+      if (text === "THIRD_BLOCKED_BY_HOOK") {
+        return { block: true, reason: "policy blocked third" };
+      }
+      if (text === "FOURTH_AFTER_BLOCK") {
+        return { block: false, additionalContext: "FOURTH_CTX" };
+      }
+      return { block: false };
+    });
+
+    // Part 1: Enqueue [FIRST_CANCEL_ME, SECOND_MUST_SEND]; cancel FIRST mid-hook -> SECOND must auto-start!
+    h.models.queue.push(
+      respondWith({
+        outcome: "completed",
+        blocks: [{ type: "toolCall", id: "tc_adv1", name: "queue_advance_gate_1", arguments: {} }],
+      }),
+      respondWith({ outcome: "completed", blocks: [{ type: "text", text: "turn 1 done" }] }),
+      respondWith({ outcome: "completed", blocks: [{ type: "text", text: "turn 2 replied to second" }] }),
+    );
+
+    const twoTurnsDone = h.waitTurnCompleted(2);
+    h.ctx.sessions.startTurn(session.id, { text: "turn 1" });
+    await gate1Started;
+    const q1 = h.ctx.sessions.enqueueTurn(session.id, { mode: "queue", text: "FIRST_CANCEL_ME" });
+    h.ctx.sessions.enqueueTurn(session.id, { mode: "queue", text: "SECOND_MUST_SEND" });
+    releaseGate1();
+
+    await waitFirstHook;
+    h.ctx.sessions.removeQueue(session.id, q1.id);
+
+    const turn2 = await twoTurnsDone;
+    assert.equal(turn2.status, "completed");
+    assert.equal(firstHookAborted, true, "cancelling head queued item must abort its hook signal");
+    assert.equal(h.ctx.sessions.listQueue(session.id).length, 0, "remaining queued item must be drained");
+
+    const userTextsAfterPart1 = h.ctx.sessions
+      .getEvents(session.id)
+      .filter((e) => e.type === "user.message")
+      .map((e) => e.body.text);
+    assert.equal(userTextsAfterPart1.includes("FIRST_CANCEL_ME"), false);
+    assert.equal(userTextsAfterPart1.includes("SECOND_MUST_SEND"), true);
+
+    // Part 2: Enqueue [THIRD_BLOCKED_BY_HOOK, FOURTH_AFTER_BLOCK]; hook blocks THIRD -> FOURTH must auto-start!
+    let releaseGate2!: () => void;
+    const gate2Started = new Promise<void>((r) => {
+      h.ctx.tools.register({
+        name: "queue_advance_gate_2",
+        description: "Pauses turn 3 to enqueue blocked + next message",
+        parameters: { type: "object", properties: {} },
+        category: "execute",
+        concurrency: "exclusive",
+        async execute() {
+          r();
+          await new Promise<void>((done) => {
+            releaseGate2 = done;
+          });
+          return { content: [{ type: "text", text: "ok2" }], isError: false };
+        },
+      });
+    });
+
+    h.models.queue.push(
+      respondWith({
+        outcome: "completed",
+        blocks: [{ type: "toolCall", id: "tc_adv2", name: "queue_advance_gate_2", arguments: {} }],
+      }),
+      respondWith({ outcome: "completed", blocks: [{ type: "text", text: "turn 3 done" }] }),
+      respondWith({ outcome: "completed", blocks: [{ type: "text", text: "turn 4 replied to fourth" }] }),
+    );
+
+    const nextTwoTurnsDone = h.waitTurnCompleted(2);
+    h.ctx.sessions.startTurn(session.id, { text: "turn 3" });
+    await gate2Started;
+    h.ctx.sessions.enqueueTurn(session.id, { mode: "queue", text: "THIRD_BLOCKED_BY_HOOK" });
+    h.ctx.sessions.enqueueTurn(session.id, { mode: "queue", text: "FOURTH_AFTER_BLOCK" });
+    releaseGate2();
+
+    const turn4 = await nextTwoTurnsDone;
+    assert.equal(turn4.status, "completed");
+    assert.equal(h.ctx.sessions.listQueue(session.id).length, 0);
+    assert.ok(seenHooks.includes("THIRD_BLOCKED_BY_HOOK"));
+    assert.ok(seenHooks.includes("FOURTH_AFTER_BLOCK"));
+
+    const userTextsAfterPart2 = h.ctx.sessions
+      .getEvents(session.id)
+      .filter((e) => e.type === "user.message")
+      .map((e) => e.body.text);
+    assert.equal(userTextsAfterPart2.includes("THIRD_BLOCKED_BY_HOOK"), false);
+    assert.equal(userTextsAfterPart2.includes("FOURTH_AFTER_BLOCK"), true);
   } finally {
     await h.cleanup();
   }

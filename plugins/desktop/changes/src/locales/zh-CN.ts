@@ -88,6 +88,8 @@ export const zhCN = {
   "changes.toast.undoDoneWithBackup": "已撤销 {count} 个文件，被覆盖的内容已备份，可随时点“恢复”找回",
   "changes.toast.redoDone": "已恢复 {count} 个文件的改动",
   "changes.toast.nothingChanged": "没有需要变更的文件",
+  "changes.toast.backupAborted": "无法备份当前文件内容（超出快照容量上限），已停止覆盖并保留 {count} 个原文件。",
+  "changes.toast.partialUnavailable": "另有 {count} 个文件因快照不可用或无法备份而保留未动。",
   "changes.toast.turnRunning": "当前轮次正在运行，请等待结束后再撤销或恢复。",
   "changes.toast.actionFailed": "操作失败：{reason}",
   "changes.toast.commentAdded": "已将行内批注加入对话框",

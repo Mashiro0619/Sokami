@@ -22,14 +22,18 @@ import { defaultTitle } from "./title.ts";
 
 const SESSION_METADATA_EVENT_TYPES = new Set<SessionEvent["type"]>([
   "session.created",
-  "session.renamed",
   "session.meta_updated",
   "session.model_changed",
   "permission.mode_changed",
   "system.snapshot",
-  "title.requested",
   "session.forked",
 ]);
+
+function preservedAcrossRewind(event: SessionEvent): boolean {
+  if (SESSION_METADATA_EVENT_TYPES.has(event.type)) return true;
+  // Preserve explicit user renames across rewind, while letting auto-generated titles & `title.requested` reset when turn 1 is edited.
+  return event.type === "session.renamed" && event.body.source === "user";
+}
 
 /**
  * Projects an append-only session event log onto its active timeline after applying any `session.rewound` events:
@@ -55,7 +59,7 @@ export function projectActiveEvents(events: readonly SessionEvent[]): SessionEve
       let writeIdx = 0;
       for (let i = 0; i < active.length; i += 1) {
         const prev = active[i];
-        if (prev !== undefined && (prev.seq <= keep || SESSION_METADATA_EVENT_TYPES.has(prev.type))) {
+        if (prev !== undefined && (prev.seq <= keep || preservedAcrossRewind(prev))) {
           active[writeIdx] = prev;
           writeIdx += 1;
         }
@@ -395,6 +399,24 @@ export function foldMarkers(
   let lastCompactionSeq = 0;
   let hasTurnAfterFork = false;
 
+  // Pre-compute the set of metadata event seqs (`session.model_changed` / `permission.mode_changed`) that occurred
+  // inside a rewound turn segment before `session.rewound` excised that turn, so `foldMarkers` still tracks the net
+  // current model/mode accurately while normalizing rewound switches cleanly to the surviving turn boundary.
+  const rewoundMetadataSeqs = new Set<number>();
+  {
+    const seenMeta: number[] = [];
+    for (const event of events) {
+      if (event.type === "session.model_changed" || event.type === "permission.mode_changed") {
+        seenMeta.push(event.seq);
+      } else if (event.type === "session.rewound") {
+        const keep = event.body.keepThroughSeq;
+        for (const s of seenMeta) {
+          if (s > keep) rewoundMetadataSeqs.add(s);
+        }
+      }
+    }
+  }
+
   for (const event of activeEvents) {
     switch (event.type) {
       case "session.created":
@@ -466,7 +488,8 @@ export function foldMarkers(
         const turnId = activeTurnId ?? lastTurnId;
         if (turnId === null || previousModelId === undefined) break;
 
-        const afterFork = activeTurnId === null && lastForkSeq > 0 && !hasTurnAfterFork;
+        const isRewoundMeta = rewoundMetadataSeqs.has(event.seq);
+        const afterFork = (activeTurnId === null || isRewoundMeta) && lastForkSeq > 0 && !hasTurnAfterFork;
         const barrierSeq = Math.max(lastForkSeq, lastCompactionSeq);
         pushCoalescedMarker(
           markers,
@@ -475,7 +498,7 @@ export function foldMarkers(
             seq: event.seq,
             createdAt: event.createdAt,
             turnId,
-            afterItemId: activeTurnId !== null ? activeTurnLastItemId : null,
+            afterItemId: activeTurnId !== null && !isRewoundMeta ? activeTurnLastItemId : null,
             ...(afterFork ? { afterFork: true as const } : {}),
             modelId: nextModelId,
             modelName: nextModelName,
@@ -493,7 +516,8 @@ export function foldMarkers(
       case "permission.mode_changed": {
         const turnId = activeTurnId ?? lastTurnId;
         if (turnId === null) break;
-        const afterFork = activeTurnId === null && lastForkSeq > 0 && !hasTurnAfterFork;
+        const isRewoundMeta = rewoundMetadataSeqs.has(event.seq);
+        const afterFork = (activeTurnId === null || isRewoundMeta) && lastForkSeq > 0 && !hasTurnAfterFork;
         const barrierSeq = Math.max(lastForkSeq, lastCompactionSeq);
         pushCoalescedMarker(
           markers,
@@ -502,7 +526,7 @@ export function foldMarkers(
             seq: event.seq,
             createdAt: event.createdAt,
             turnId,
-            afterItemId: activeTurnId !== null ? activeTurnLastItemId : null,
+            afterItemId: activeTurnId !== null && !isRewoundMeta ? activeTurnLastItemId : null,
             ...(afterFork ? { afterFork: true as const } : {}),
             previousMode: event.body.previousMode,
             mode: event.body.mode,

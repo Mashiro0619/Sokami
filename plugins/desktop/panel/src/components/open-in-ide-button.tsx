@@ -15,7 +15,7 @@ import {
 } from "@sokami/ui-desktop/components/dropdown-menu";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
-import { ChevronDown, Code2, FolderOpen, RefreshCw, Settings2, Terminal } from "lucide-react";
+import { ChevronDown, Code2, FolderOpen, FolderPlus, RefreshCw, Settings2, Terminal } from "lucide-react";
 import type { OpenInIdeButtonProps } from "../entries.ts";
 
 /** Visible in the workbench header whenever the active session belongs to a local project. */
@@ -29,6 +29,7 @@ export function OpenInIdeButton({
   useCustomCommand,
   onOpenProject,
   onRevealFolder,
+  onSaveAsProject,
   onRefreshIdes,
   onOpenWorkbenchSettings,
 }: OpenInIdeButtonProps) {
@@ -38,9 +39,11 @@ export function OpenInIdeButton({
   const preferredIde = usePreferredIde() ?? "";
   const customCommand = (useCustomCommand() ?? "").trim();
 
-  if (group === "window" || scope.projectPath === null) return null;
+  const targetPath = scope.workspacePath ?? scope.projectPath;
+  if (group === "window" || targetPath === null) return null;
 
-  const projectPath = scope.projectPath;
+  const projectPath = targetPath;
+  const isStandaloneWorkspace = scope.projectId === null && scope.sessionId !== null;
   const resolvedIde =
     preferredIde === "custom" && customCommand !== ""
       ? null
@@ -144,6 +147,12 @@ export function OpenInIdeButton({
             <FolderOpen className="size-3.5 text-muted-foreground" />
             <span>{t("panel.ide.openInExplorer")}</span>
           </DropdownMenuItem>
+          {isStandaloneWorkspace ? (
+            <DropdownMenuItem onClick={() => onSaveAsProject(projectPath)}>
+              <FolderPlus className="size-3.5 text-muted-foreground" />
+              <span>{t("panel.ide.saveAsProject")}</span>
+            </DropdownMenuItem>
+          ) : null}
           <DropdownMenuItem disabled={detecting} onClick={onRefreshIdes}>
             <RefreshCw className="size-3.5 text-muted-foreground" />
             <span>{detecting ? t("panel.ide.refreshing") : t("panel.ide.refresh")}</span>

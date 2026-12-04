@@ -57,6 +57,7 @@ class Shell extends Service implements ShellService {
     setBottomOpen(open: boolean): void;
     toggleBottom(): void;
     setTerminalDock(dock: TerminalDock): void;
+    registerAsideTerminalToggle(handler: () => void): () => void;
   };
 
   constructor(
@@ -101,6 +102,10 @@ class Shell extends Service implements ShellService {
 
   setTerminalDock(dock: TerminalDock): void {
     this.ops.setTerminalDock(dock);
+  }
+
+  registerAsideTerminalToggle(handler: () => void): () => void {
+    return this.ops.registerAsideTerminalToggle(handler);
   }
 }
 
@@ -148,6 +153,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     if (target instanceof HTMLElement && target !== document.body && target.isConnected) target.focus();
     else document.getElementById(SIDEBAR_TOGGLE_ID)?.focus();
   };
+  let asideTerminalToggle: (() => void) | null = null;
 
   new Shell(
     ctx,
@@ -165,6 +171,12 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       setBottomOpen: (open) => model.setBottomOpen(open),
       toggleBottom: () => model.toggleBottom(),
       setTerminalDock: (dock) => model.setTerminalDock(dock),
+      registerAsideTerminalToggle: (handler) => {
+        asideTerminalToggle = handler;
+        return () => {
+          if (asideTerminalToggle === handler) asideTerminalToggle = null;
+        };
+      },
     },
   );
 
@@ -188,9 +200,21 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     id: TOGGLE_BOTTOM,
     title: "shell.command.toggleBottom",
     keys: ["Ctrl+`"],
-    enabled: () => model.view.getSnapshot() === "workbench" && bottomPresence.source.getSnapshot(),
-    watch: [model.view, bottomPresence.source],
-    run: () => model.toggleBottom(),
+    enabled: () => {
+      if (model.view.getSnapshot() !== "workbench") return false;
+      return model.terminalDock.getSnapshot() === "aside"
+        ? asidePresence.source.getSnapshot()
+        : bottomPresence.source.getSnapshot();
+    },
+    watch: [model.view, model.terminalDock, bottomPresence.source, asidePresence.source],
+    run: () => {
+      if (model.terminalDock.getSnapshot() === "aside") {
+        if (asideTerminalToggle !== null) asideTerminalToggle();
+        else model.toggleAside();
+        return;
+      }
+      model.toggleBottom();
+    },
   });
 
   ctx.effect(() => {

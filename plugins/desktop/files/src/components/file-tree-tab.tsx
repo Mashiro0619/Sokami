@@ -1,6 +1,6 @@
 // Project file tree panel tab (`files.tree`): lazy directory expansion, shallow watch, ripgrep search, context menu, and diagnostic badges.
 
-import type { ProjectId } from "@sokami/contracts";
+import type { ProjectId, SessionId } from "@sokami/contracts";
 import type { ConnectionState } from "@sokami/desktop-connection";
 import type { Translate } from "@sokami/desktop-i18n";
 import type { PanelTabComponentProps } from "@sokami/desktop-panel";
@@ -43,19 +43,26 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { aggregateDiagnosticBadges, type DiagnosticCounts, type FilesStore } from "../store.ts";
+import { workspaceScopeKey } from "../types.ts";
 
 export interface FileTreeTabDeps {
   readonly store: FilesStore;
   readonly connectionSource: Source<ConnectionState>;
   readonly t: Translate;
-  listDir(projectId: ProjectId, relPath: string, showHidden: boolean): Promise<WorkspaceListResult>;
+  listDir(
+    projectId: ProjectId | null,
+    relPath: string,
+    showHidden: boolean,
+    sessionId?: SessionId,
+  ): Promise<WorkspaceListResult>;
   findFiles(
-    projectId: ProjectId,
+    projectId: ProjectId | null,
     query: string,
+    sessionId?: SessionId,
   ): Promise<{ files: readonly WorkspaceFindFileMatch[]; truncated: boolean }>;
-  watchDirs(projectId: ProjectId, relPaths: string[]): Promise<void>;
-  unwatchDirs(projectId: ProjectId, relPaths: string[]): Promise<void>;
-  openFile(projectId: ProjectId, relPath: string): void;
+  watchDirs(projectId: ProjectId | null, relPaths: string[], sessionId?: SessionId): Promise<void>;
+  unwatchDirs(projectId: ProjectId | null, relPaths: string[], sessionId?: SessionId): Promise<void>;
+  openFile(projectId: ProjectId | null, relPath: string, sessionId?: SessionId): void;
   quotePath(relPath: string): void;
   openInIde(absPath: string): void;
   revealInExplorer(absPath: string): void;
@@ -128,6 +135,13 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
   const connection = useSyncExternalStore(connectionSource.subscribe, connectionSource.getSnapshot);
   const connected = connection.state === "connected";
   const projectId = scope.projectId;
+  const isolatedSessionId: SessionId | undefined =
+    scope.sessionId !== null &&
+    (projectId === null || (scope.workspacePath !== null && scope.workspacePath !== scope.projectPath))
+      ? scope.sessionId
+      : undefined;
+  const hasWorkspace = projectId !== null || isolatedSessionId !== undefined;
+  const wsKey = hasWorkspace ? workspaceScopeKey(projectId, isolatedSessionId) : null;
 
   const [showHidden, setShowHidden] = useState(false);
   const [query, setQuery] = useState("");
@@ -141,22 +155,22 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchSeq = useRef(0);
   const watchedRef = useRef<Set<string>>(new Set());
-  const activeProjectRef = useRef<ProjectId | null>(projectId);
-  activeProjectRef.current = projectId;
+  const activeWsKeyRef = useRef<string | null>(wsKey);
+  activeWsKeyRef.current = wsKey;
   const dirLoadSeqRef = useRef<Map<string, number>>(new Map());
   const loadedDirRevsRef = useRef<Map<string, number>>(new Map());
-  const lastReloadBasisRef = useRef<{ projectId: ProjectId | null; showHidden: boolean; manualRefresh: number } | null>(
-    null,
-  );
+  const failedDirsRef = useRef<Set<string>>(new Set());
+  const lastReloadBasisRef = useRef<{ wsKey: string | null; showHidden: boolean; manualRefresh: number } | null>(null);
 
   const expandedDirs = useMemo(
-    () => (projectId === null ? [] : (state.expandedByProject[projectId] ?? [])),
-    [projectId, state.expandedByProject],
+    () => (wsKey === null ? [] : (state.expandedByProject[wsKey] ?? [])),
+    [wsKey, state.expandedByProject],
   );
   const expandedSet = useMemo(() => new Set(expandedDirs), [expandedDirs]);
+  const treeRevision = wsKey === null ? 0 : (state.treeRevisionByProject[wsKey] ?? 0);
   const dirRevisions = useMemo(
-    () => (projectId === null ? {} : (state.dirRevisionByProject[projectId] ?? {})),
-    [projectId, state.dirRevisionByProject],
+    () => (wsKey === null ? {} : (state.dirRevisionByProject[wsKey] ?? {})),
+    [wsKey, state.dirRevisionByProject],
   );
   const diagnosticBadges = useMemo(
     () => aggregateDiagnosticBadges(projectId === null ? undefined : state.diagnosticsByProject[projectId]),
@@ -172,8 +186,9 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
   }, [active, state.searchFocusNonce]);
 
   const loadDirectory = useCallback(
-    (pid: ProjectId, relPath: string, hidden: boolean) => {
-      const seqKey = `${pid}\0${relPath}`;
+    (pid: ProjectId | null, sid: SessionId | undefined, relPath: string, hidden: boolean) => {
+      const targetKey = workspaceScopeKey(pid, sid);
+      const seqKey = `${targetKey}\0${relPath}`;
       const seq = (dirLoadSeqRef.current.get(seqKey) ?? 0) + 1;
       dirLoadSeqRef.current.set(seqKey, seq);
       setDirCache((prev) => ({
@@ -181,16 +196,18 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
         [relPath]: { status: "loading", entries: prev[relPath]?.entries ?? [] },
       }));
       void deps
-        .listDir(pid, relPath, hidden)
+        .listDir(pid, relPath, hidden, sid)
         .then((res) => {
-          if (activeProjectRef.current !== pid || dirLoadSeqRef.current.get(seqKey) !== seq) return;
+          if (activeWsKeyRef.current !== targetKey || dirLoadSeqRef.current.get(seqKey) !== seq) return;
+          failedDirsRef.current.delete(relPath);
           setDirCache((prev) => ({
             ...prev,
             [relPath]: { status: "ready", entries: res.entries },
           }));
         })
         .catch((error: unknown) => {
-          if (activeProjectRef.current !== pid || dirLoadSeqRef.current.get(seqKey) !== seq) return;
+          if (activeWsKeyRef.current !== targetKey || dirLoadSeqRef.current.get(seqKey) !== seq) return;
+          failedDirsRef.current.add(relPath);
           const message = error instanceof Error ? error.message : String(error);
           setDirCache((prev) => ({
             ...prev,
@@ -201,29 +218,40 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
     [deps],
   );
 
-  // Reset directory cache and revision tracking when switching projects.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: explicit reset on project switch.
+  // Reset directory cache and revision tracking when switching projects/worktrees/standalone sessions.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: explicit reset on workspace switch.
   useEffect(() => {
     dirLoadSeqRef.current.clear();
     loadedDirRevsRef.current.clear();
+    failedDirsRef.current.clear();
     lastReloadBasisRef.current = null;
     setDirCache({});
     setQuery("");
     setSearchResults({ status: "idle", files: [], truncated: false });
-  }, [projectId]);
+  }, [wsKey]);
+
+  // Drop tracked watches & failed-dir revisions on disconnect so reconnect re-watches and retries cleanly.
+  useEffect(() => {
+    if (connected) return;
+    watchedRef.current.clear();
+    for (const rel of failedDirsRef.current) {
+      loadedDirRevsRef.current.delete(rel);
+    }
+  }, [connected]);
 
   // Incrementally load only newly expanded directories or directories whose `workspace/changed` revision bumped.
   useEffect(() => {
-    if (projectId === null || !connected) return;
+    if (wsKey === null || !connected) return;
     const prevBasis = lastReloadBasisRef.current;
     const fullReload =
       prevBasis === null ||
-      prevBasis.projectId !== projectId ||
+      prevBasis.wsKey !== wsKey ||
       prevBasis.showHidden !== showHidden ||
       prevBasis.manualRefresh !== manualRefresh;
     if (fullReload) {
       loadedDirRevsRef.current.clear();
-      lastReloadBasisRef.current = { projectId, showHidden, manualRefresh };
+      failedDirsRef.current.clear();
+      lastReloadBasisRef.current = { wsKey, showHidden, manualRefresh };
     }
     const targets = ["", ...expandedDirs];
     for (const rel of targets) {
@@ -231,14 +259,24 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
       const lastLoadedRev = loadedDirRevsRef.current.get(rel);
       if (fullReload || lastLoadedRev === undefined || lastLoadedRev !== rev) {
         loadedDirRevsRef.current.set(rel, rev);
-        loadDirectory(projectId, rel, showHidden);
+        loadDirectory(projectId, isolatedSessionId, rel, showHidden);
       }
     }
-  }, [projectId, connected, showHidden, expandedDirs, dirRevisions, manualRefresh, loadDirectory]);
+  }, [
+    wsKey,
+    projectId,
+    isolatedSessionId,
+    connected,
+    showHidden,
+    expandedDirs,
+    dirRevisions,
+    manualRefresh,
+    loadDirectory,
+  ]);
 
   // Maintain shallow chokidar watches strictly for currently visible (root + expanded) directories.
   useEffect(() => {
-    if (projectId === null || !connected) return;
+    if (wsKey === null || !connected) return;
     const desired = new Set<string>(["", ...expandedDirs]);
     const toWatch: string[] = [];
     const toUnwatch: string[] = [];
@@ -250,29 +288,30 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
     }
     if (toWatch.length > 0) {
       for (const rel of toWatch) watchedRef.current.add(rel);
-      void deps.watchDirs(projectId, toWatch);
+      void deps.watchDirs(projectId, toWatch, isolatedSessionId);
     }
     if (toUnwatch.length > 0) {
       for (const rel of toUnwatch) watchedRef.current.delete(rel);
-      void deps.unwatchDirs(projectId, toUnwatch);
+      void deps.unwatchDirs(projectId, toUnwatch, isolatedSessionId);
     }
-  }, [projectId, connected, expandedDirs, deps]);
+  }, [wsKey, projectId, isolatedSessionId, connected, expandedDirs, deps]);
 
-  // Unwatch all dirs for this project when switching projects or unmounting.
+  // Unwatch all dirs for this workspace when switching or unmounting.
   useEffect(() => {
     return () => {
-      if (projectId !== null && watchedRef.current.size > 0) {
+      if (wsKey !== null && watchedRef.current.size > 0) {
         const list = Array.from(watchedRef.current);
         watchedRef.current.clear();
-        void deps.unwatchDirs(projectId, list);
+        void deps.unwatchDirs(projectId, list, isolatedSessionId);
       }
     };
-  }, [projectId, deps]);
+  }, [wsKey, projectId, isolatedSessionId, deps]);
 
-  // Debounced ripgrep filename search when query is non-empty.
+  // Debounced ripgrep filename search when query is non-empty (refreshes on workspace changes and manual reload).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: treeRevision and manualRefresh intentionally re-run search.
   useEffect(() => {
     const trimmed = query.trim();
-    if (projectId === null || !connected || trimmed === "") {
+    if (wsKey === null || !connected || trimmed === "") {
       setSearchResults({ status: "idle", files: [], truncated: false });
       return;
     }
@@ -280,7 +319,7 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
     setSearchResults((prev) => ({ ...prev, status: "loading" }));
     const timer = setTimeout(() => {
       void deps
-        .findFiles(projectId, trimmed)
+        .findFiles(projectId, trimmed, isolatedSessionId)
         .then((res) => {
           if (searchSeq.current !== seq) return;
           setSearchResults({ status: "ready", files: res.files, truncated: res.truncated });
@@ -291,9 +330,9 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
         });
     }, 90);
     return () => clearTimeout(timer);
-  }, [projectId, connected, query, deps]);
+  }, [wsKey, projectId, isolatedSessionId, connected, query, treeRevision, manualRefresh, deps]);
 
-  if (projectId === null) {
+  if (wsKey === null) {
     return (
       <div className="flex size-full items-center justify-center p-6">
         <Empty>
@@ -329,7 +368,12 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
           style={{ paddingLeft: `${depth * 14 + 12}px` }}
         >
           <span>{t("files.tree.loadFailed")}</span>
-          <Button type="button" variant="ghost" size="xs" onClick={() => loadDirectory(projectId, relDir, showHidden)}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            onClick={() => loadDirectory(projectId, isolatedSessionId, relDir, showHidden)}
+          >
             {t("files.tree.retry")}
           </Button>
         </div>
@@ -366,9 +410,9 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
                   style={{ paddingLeft: `${depth * 14 + 8}px` }}
                   onClick={() => {
                     if (isDir) {
-                      store.actions.toggleDir(projectId, entry.relPath);
+                      store.actions.toggleDir(wsKey, entry.relPath);
                     } else {
-                      deps.openFile(projectId, entry.relPath);
+                      deps.openFile(projectId, entry.relPath, isolatedSessionId);
                     }
                   }}
                 />
@@ -408,7 +452,7 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
 
             <ContextMenuContent className="w-48">
               {!isDir ? (
-                <ContextMenuItem onClick={() => deps.openFile(projectId, entry.relPath)}>
+                <ContextMenuItem onClick={() => deps.openFile(projectId, entry.relPath, isolatedSessionId)}>
                   {t("files.tree.menuOpen")}
                 </ContextMenuItem>
               ) : null}
@@ -459,7 +503,7 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
                 setQuery("");
               } else if (event.key === "Enter" && searching && searchResults.files[0] !== undefined) {
                 event.preventDefault();
-                deps.openFile(projectId, searchResults.files[0].relPath);
+                deps.openFile(projectId, searchResults.files[0].relPath, isolatedSessionId);
               }
             }}
           />
@@ -531,7 +575,7 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
                   data-slot="file-search-row"
                   data-rel-path={item.relPath}
                   className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent/60"
-                  onClick={() => deps.openFile(projectId, item.relPath)}
+                  onClick={() => deps.openFile(projectId, item.relPath, isolatedSessionId)}
                 >
                   {isCodeFile(item.name) ? (
                     <FileCode2 className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />

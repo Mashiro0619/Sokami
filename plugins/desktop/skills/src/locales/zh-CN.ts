@@ -77,6 +77,12 @@ export const zhCN = {
     "已先导入 {imported} 个新技能。以下 {skipped} 个技能已存在于 Sokami，是否覆盖更新？",
   "skills.settings.conflictKeep": "保留现有",
   "skills.settings.conflictOverwrite": "覆盖导入",
+  "skills.settings.previewSkill": "查看技能详情",
+  "skills.settings.previewLoading": "正在读取 SKILL.md…",
+  "skills.settings.previewFailed": "读取技能详情失败：{message}",
+  "skills.settings.previewCompanions": "附属文件（{count}）",
+  "skills.settings.previewAllowedTools": "建议工具：{tools}",
+  "skills.settings.previewClose": "关闭",
 } satisfies Dictionary<"skills">;
 
 declare module "@sokami/desktop-i18n" {

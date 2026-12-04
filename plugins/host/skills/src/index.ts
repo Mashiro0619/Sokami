@@ -1,11 +1,11 @@
 // Host plugin `skills`: Sokami-managed SKILL.md discovery, read-only external discovery + explicit import, `skill` tool, catalog injection & `/` invocation.
 
 import type { Context } from "@deepseek-ai/cordis";
-import { isId, type ParamsOf, type ProjectId } from "@sokami/contracts";
+import { isId, type ParamsOf, type ProjectId, type SessionId } from "@sokami/contracts";
 import type {} from "@sokami/host-platform";
 import type { ProjectService } from "@sokami/host-projects";
 import type { RpcService } from "@sokami/host-rpc";
-import type {} from "@sokami/host-sessions";
+import type { SessionService } from "@sokami/host-sessions";
 import type { SettingsService } from "@sokami/host-settings";
 import type {} from "@sokami/host-tools";
 import { z } from "zod";
@@ -125,12 +125,14 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   let projects: Pick<ProjectService, "get"> | undefined;
   let settings: Pick<SettingsService, "get" | "set"> | undefined;
   let rpc: Pick<RpcService, "notify"> | undefined;
+  let sessions: Pick<SessionService, "getEvents"> | undefined;
 
   const service = new SkillsService(ctx, {
     getDataDir: () => dataDir,
     getProjects: () => projects,
     getSettings: () => settings,
     getRpc: () => rpc,
+    getSessions: () => sessions,
   });
 
   ctx.effect(() => () => service.disposeWatchers());
@@ -208,6 +210,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           skill: service.get(skillName, {
             ...(projectId === undefined ? {} : { projectId }),
             ...(cwd === undefined ? {} : { cwd }),
+            allowInactive: true,
           }),
         }),
       });
@@ -319,6 +322,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
               const fileContent = service.readCompanionFile(parsed.data.name, parsed.data.file, {
                 ...lookup,
                 enforceModelAccess: true,
+                sessionId: execCtx.sessionId,
               });
               return {
                 content: [{ type: "text", text: fileContent }],
@@ -368,23 +372,35 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     name: "skills",
     inject: ["sessions"],
     apply(inner: Context) {
+      sessions = inner.sessions;
+      inner.effect(() => () => {
+        sessions = undefined;
+      });
       inner.sessions.registerContextSource({
         id: "skills-catalog",
         order: 20,
+        refreshWhenChanged: true,
         collect: ({ projectId, cwd }) => service.renderCatalogForContext({ projectId, cwd }),
       });
-      inner.sessions.addBeforeUserMessageHook(({ projectId, cwd, text }) => {
+      inner.sessions.addBeforeUserMessageHook(({ sessionId, projectId, cwd, text }) => {
         const invoked = service.resolveSlashInvocation(text, { projectId, cwd });
         if (invoked === null) return undefined;
+        service.markManualInvocation(sessionId, invoked.skillName);
         return {
           additionalContext: invoked.contextText,
           source: `skill:${invoked.skillName}`,
         };
+      });
+      inner.on("sessions/deleted", (sessionId: SessionId) => {
+        service.clearSession(sessionId);
       });
     },
   });
 
   ctx.on("projects/removed", (projectId: ProjectId) => {
     service.handleProjectRemoved(projectId);
+  });
+  ctx.on("projects/relocated", () => {
+    service.invalidate();
   });
 }

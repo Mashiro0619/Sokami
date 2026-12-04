@@ -4,8 +4,13 @@ import type { ProjectId } from "@sokami/contracts";
 import type { ConnectionState } from "@sokami/desktop-connection";
 import type { Translate } from "@sokami/desktop-i18n";
 import type { PanelTabComponentProps } from "@sokami/desktop-panel";
-import type { DiagnosticItem, ProjectDiagnosticsSnapshot } from "@sokami/host-diagnostics/protocol";
+import type {
+  DiagnosticItem,
+  DiagnosticsErrorCode,
+  ProjectDiagnosticsSnapshot,
+} from "@sokami/host-diagnostics/protocol";
 import type { Source } from "@sokami/store";
+import { Alert, AlertAction, AlertDescription } from "@sokami/ui-desktop/components/alert";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
 import {
@@ -21,14 +26,17 @@ import { toast } from "@sokami/ui-desktop/components/sonner";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@sokami/ui-desktop/components/tabs";
 import { cn } from "@sokami/ui-desktop/lib/utils";
-import { AlertTriangle, CheckCircle2, CircleAlert, Info, Play, Search, Sparkles } from "lucide-react";
+import { AlertTriangle, CheckCircle2, CircleAlert, Info, Play, Search, ShieldCheck, Sparkles } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { type DiagnosticFilterMode, filterDiagnostics } from "../helpers.ts";
 import type { DiagnosticsStore } from "../store.ts";
 
+const PROJECT_UNTRUSTED_CODE: DiagnosticsErrorCode = "diagnostics.project_untrusted";
+
 export interface ProblemsTabActions {
   hydrate(projectId: ProjectId): Promise<void>;
   runCheck(projectId: ProjectId): Promise<ProjectDiagnosticsSnapshot>;
+  setProjectTrust(projectId: ProjectId, trusted: boolean): Promise<ProjectDiagnosticsSnapshot>;
   openLocation(projectId: ProjectId, item: DiagnosticItem): void;
   sendOneToAi(item: DiagnosticItem): void;
   sendAllErrorsToAi(items: readonly DiagnosticItem[]): void;
@@ -57,6 +65,7 @@ export function ProblemsTab({ scope, updateTab, deps }: ProblemsTabProps) {
   const [mode, setMode] = useState<DiagnosticFilterMode>("all");
   const [query, setQuery] = useState("");
   const [triggering, setTriggering] = useState(false);
+  const [trustBusy, setTrustBusy] = useState(false);
 
   const updateTabRef = useRef(updateTab);
   updateTabRef.current = updateTab;
@@ -80,18 +89,72 @@ export function ProblemsTab({ scope, updateTab, deps }: ProblemsTabProps) {
   const items = snapshot?.items ?? [];
   const filtered = useMemo(() => filterDiagnostics(items, mode, query), [items, mode, query]);
   const availableRunners = useMemo(() => runners.filter((r) => r.available), [runners]);
+  const trustRequiredRunners = useMemo(() => {
+    const names = new Set<string>();
+    for (const runner of availableRunners) {
+      if (runner.requiresTrust) names.add(runner.name);
+    }
+    for (const blockedId of snapshot?.blockedProjectRunners ?? []) {
+      const match = runners.find((r) => r.id === blockedId);
+      names.add(match?.name ?? blockedId);
+    }
+    return [...names];
+  }, [availableRunners, runners, snapshot?.blockedProjectRunners]);
+  const projectTrusted = snapshot?.projectTrusted === true;
+  const needsTrustBanner = !projectTrusted && trustRequiredRunners.length > 0;
   const isRunning = triggering || snapshot?.running === true;
 
   const handleRun = async (): Promise<void> => {
-    if (projectId === null || !connected || isRunning) return;
+    if (projectId === null || !connected || isRunning || trustBusy) return;
     setTriggering(true);
     try {
       await actions.runCheck(projectId);
     } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      toast.error(t("diagnostics.toast.runFailed", { reason }));
+      const errObj = typeof error === "object" && error !== null ? (error as { code?: unknown; data?: unknown }) : null;
+      const dataCode =
+        errObj?.data !== undefined && errObj.data !== null && typeof errObj.data === "object" && "code" in errObj.data
+          ? (errObj.data as { code?: unknown }).code
+          : undefined;
+      const code = typeof dataCode === "string" ? dataCode : typeof errObj?.code === "string" ? errObj.code : undefined;
+      if (code === PROJECT_UNTRUSTED_CODE) {
+        toast.warning(t("diagnostics.toast.untrusted"));
+      } else {
+        const reason = error instanceof Error ? error.message : String(error);
+        toast.error(t("diagnostics.toast.runFailed", { reason }));
+      }
     } finally {
       setTriggering(false);
+    }
+  };
+
+  const handleTrustAndRun = async (): Promise<void> => {
+    if (projectId === null || !connected || isRunning || trustBusy) return;
+    setTrustBusy(true);
+    try {
+      await actions.setProjectTrust(projectId, true);
+      toast.success(t("diagnostics.toast.trusted"));
+      setTriggering(true);
+      await actions.runCheck(projectId);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      toast.error(t("diagnostics.toast.trustFailed", { reason }));
+    } finally {
+      setTriggering(false);
+      setTrustBusy(false);
+    }
+  };
+
+  const handleRevokeTrust = async (): Promise<void> => {
+    if (projectId === null || !connected || isRunning || trustBusy) return;
+    setTrustBusy(true);
+    try {
+      await actions.setProjectTrust(projectId, false);
+      toast(t("diagnostics.toast.trustRevoked"));
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      toast.error(t("diagnostics.toast.trustFailed", { reason }));
+    } finally {
+      setTrustBusy(false);
     }
   };
 
@@ -181,11 +244,56 @@ export function ProblemsTab({ scope, updateTab, deps }: ProblemsTabProps) {
                   {runner.name}
                 </Badge>
               ))}
+              {projectTrusted ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  className="ml-auto h-5 px-1.5 text-xs text-muted-foreground"
+                  disabled={!connected || isRunning || trustBusy}
+                  onClick={() => void handleRevokeTrust()}
+                >
+                  <ShieldCheck className="size-3" />
+                  <span>{t("diagnostics.action.revokeTrust")}</span>
+                </Button>
+              ) : null}
             </>
           ) : (
             <span>{t("diagnostics.runners.none")}</span>
           )}
         </div>
+        {needsTrustBanner ? (
+          <Alert>
+            <AlertDescription className="text-xs">
+              {t("diagnostics.trust.required", { runners: trustRequiredRunners.join("、") })}
+            </AlertDescription>
+            <AlertAction>
+              <Button
+                type="button"
+                size="xs"
+                disabled={!connected || isRunning || trustBusy}
+                onClick={() => void handleTrustAndRun()}
+              >
+                {trustBusy ? <Spinner className="size-3" /> : <ShieldCheck className="size-3" />}
+                <span>{t("diagnostics.action.trustAndRun")}</span>
+              </Button>
+            </AlertAction>
+          </Alert>
+        ) : null}
+        {(snapshot?.runnerErrors?.length ?? 0) > 0 ? (
+          <Alert variant="warning">
+            <AlertTriangle aria-hidden="true" />
+            <AlertDescription className="space-y-0.5 text-xs">
+              {snapshot?.runnerErrors?.map((err) => (
+                <div key={err.runnerId} className="font-mono break-all">
+                  {err.timedOut === true
+                    ? t("diagnostics.runnerError.timedOut", { runner: err.runnerId })
+                    : t("diagnostics.runnerError.failed", { runner: err.runnerId, reason: err.message })}
+                </div>
+              ))}
+            </AlertDescription>
+          </Alert>
+        ) : null}
       </div>
 
       {/* Diagnostic items list */}
@@ -206,6 +314,18 @@ export function ProblemsTab({ scope, updateTab, deps }: ProblemsTabProps) {
                   <span>{t("diagnostics.action.run")}</span>
                 </Button>
               </EmptyContent>
+            </Empty>
+          </div>
+        ) : items.length === 0 && (snapshot?.runnerErrors?.length ?? 0) > 0 ? (
+          <div className="flex h-full items-center justify-center p-4">
+            <Empty>
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <AlertTriangle className="text-warning" />
+                </EmptyMedia>
+                <EmptyTitle>{t("diagnostics.empty.runnerFailedTitle")}</EmptyTitle>
+                <EmptyDescription>{t("diagnostics.empty.runnerFailedDesc")}</EmptyDescription>
+              </EmptyHeader>
             </Empty>
           </div>
         ) : items.length === 0 ? (

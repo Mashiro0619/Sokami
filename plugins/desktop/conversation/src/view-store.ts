@@ -46,6 +46,8 @@ export interface SessionViewState {
 export interface RevealTarget {
   readonly sessionId: SessionId;
   readonly turnId: TurnId;
+  /** When true (e.g. search hit inside `tool_output`), auto-expand collapsed trace & tool groups in that turn. */
+  readonly expandTraces?: boolean;
   /** Monotonic counter so repeatedly revealing the same turn still re-triggers scrolling & highlight. */
   readonly nonce: number;
 }
@@ -153,9 +155,14 @@ export function createConversationViewStore() {
         withSession(state, sessionId, (session) => (sameFork(session.fork, fork) ? session : { ...session, fork })),
       setAddProjectError: (state, error: ShownError | null) =>
         sameError(state.addProjectError, error) ? state : { ...state, addProjectError: error },
-      requestReveal: (state, sessionId: SessionId, turnId: TurnId) => ({
+      requestReveal: (state, sessionId: SessionId, turnId: TurnId, expandTraces?: boolean) => ({
         ...state,
-        pendingReveal: { sessionId, turnId, nonce: (state.pendingReveal?.nonce ?? 0) + 1 },
+        pendingReveal: {
+          sessionId,
+          turnId,
+          ...(expandTraces === true ? { expandTraces: true } : {}),
+          nonce: (state.pendingReveal?.nonce ?? 0) + 1,
+        },
       }),
       clearReveal: (state, sessionId: SessionId, turnId: TurnId) =>
         state.pendingReveal?.sessionId === sessionId && state.pendingReveal.turnId === turnId

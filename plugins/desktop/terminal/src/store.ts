@@ -84,6 +84,18 @@ export function createTerminalStore() {
         const jobs = idx === -1 ? [job, ...state.jobs] : state.jobs.map((item, i) => (i === idx ? job : item));
         return { ...state, jobs };
       },
+      removeJob: (state, jobId: BackgroundJobId) => {
+        const jobs = state.jobs.filter((item) => item.id !== jobId);
+        if (jobs.length === state.jobs.length) return state;
+        const activeByScope: Record<string, ActiveTerminalEntry | null> = { ...state.activeByScope };
+        for (const [scopeKey, entry] of Object.entries(activeByScope)) {
+          if (entry?.kind === "job" && entry.id === jobId) {
+            const replacement = state.terminals.find((t) => terminalScopeKey(t.projectId) === scopeKey);
+            activeByScope[scopeKey] = replacement === undefined ? null : { kind: "pty", id: replacement.id };
+          }
+        }
+        return { ...state, jobs, activeByScope };
+      },
       setActive: (state, scopeKey: string, entry: ActiveTerminalEntry | null) => ({
         ...state,
         activeByScope: { ...state.activeByScope, [scopeKey]: entry },

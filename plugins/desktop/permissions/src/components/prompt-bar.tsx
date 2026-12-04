@@ -267,6 +267,7 @@ function ClarificationCard({
   const [selectedByQ, setSelectedByQ] = useState<Record<string, string[]>>({});
   const [customByQ, setCustomByQ] = useState<Record<string, string>>({});
   const [skippedByQ, setSkippedByQ] = useState<Record<string, boolean>>({});
+  const [customEmptyEpoch, setCustomEmptyEpoch] = useState<Record<string, number>>({});
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
 
@@ -276,7 +277,7 @@ function ClarificationCard({
     setSkippedByQ((prev) => (prev[questionId] ? { ...prev, [questionId]: false } : prev));
     setSelectedByQ((prev) => {
       const cur = prev[questionId] ?? [];
-      if (!multiple) return { ...prev, [questionId]: [value] };
+      if (!multiple) return { ...prev, [questionId]: cur.includes(value) ? [] : [value] };
       const next = cur.includes(value) ? cur.filter((v) => v !== value) : [...cur, value];
       return { ...prev, [questionId]: next };
     });
@@ -410,7 +411,7 @@ function ClarificationCard({
                   <QuestionnaireChoices>
                     {q.options.map((opt) => (
                       <QuestionnaireChoice
-                        key={opt.value}
+                        key={`${opt.value}:${customEmptyEpoch[q.id] ?? 0}`}
                         value={opt.value}
                         disabled={disabled}
                         checked={selected.includes(opt.value)}
@@ -433,8 +434,13 @@ function ClarificationCard({
                     value={customByQ[q.id] ?? ""}
                     onChange={(e) => {
                       const nextVal = e.target.value;
+                      const prevVal = customByQ[q.id] ?? "";
                       setSkippedByQ((prev) => (prev[q.id] ? { ...prev, [q.id]: false } : prev));
                       setCustomByQ((prev) => ({ ...prev, [q.id]: nextVal }));
+                      // Force QuestionnaireChoice to re-sync `selectedAnswerIds` when clearing custom input on a selected single-choice item.
+                      if (!multiple && selected.length > 0 && prevVal !== "" && nextVal === "") {
+                        setCustomEmptyEpoch((prev) => ({ ...prev, [q.id]: (prev[q.id] ?? 0) + 1 }));
+                      }
                     }}
                     onKeyDown={(e) => {
                       if (isImeEvent(e)) e.stopPropagation();

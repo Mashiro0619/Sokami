@@ -1,6 +1,6 @@
 // Reactive desktop view store for permission modes, pending approvals/clarifications/plans, and rules.
 
-import type { ApprovalId, ClarificationId, PermissionRuleId, SessionId } from "@sokami/contracts";
+import type { ApprovalId, ClarificationId, PermissionRuleId, ProjectId, SessionId } from "@sokami/contracts";
 import type {
   PendingApproval,
   PendingClarification,
@@ -10,10 +10,15 @@ import type {
 } from "@sokami/host-permissions/protocol";
 import { defineStore } from "@sokami/store";
 
+/** Stable draft scope key for per-project (and standalone `"global"`) New Session permission modes. */
+export function draftScopeKey(projectId: ProjectId | null): string {
+  return projectId ?? "global";
+}
+
 export interface PermissionsSnapshot {
   readonly defaultMode: PermissionMode;
-  /** Local draft permission mode selected on the New Session screen (never mutates global `defaultMode`). */
-  readonly newSessionMode: PermissionMode | null;
+  /** Local draft permission modes selected per New Session scope (`projectId` or `"global"`). */
+  readonly newSessionModes: Readonly<Record<string, PermissionMode>>;
   readonly sessionModes: Readonly<Record<string, PermissionMode>>;
   readonly sessionCeilings: Readonly<Record<string, PermissionMode>>;
   readonly approvals: readonly PendingApproval[];
@@ -27,7 +32,7 @@ export function createPermissionsStore() {
   return defineStore({
     init: (): PermissionsSnapshot => ({
       defaultMode: "workspace_auto",
-      newSessionMode: null,
+      newSessionModes: {},
       sessionModes: {},
       sessionCeilings: {},
       approvals: [],
@@ -39,8 +44,17 @@ export function createPermissionsStore() {
     actions: {
       setDefaultMode: (state, mode: PermissionMode) =>
         state.defaultMode === mode ? state : { ...state, defaultMode: mode },
-      setNewSessionMode: (state, mode: PermissionMode | null) =>
-        state.newSessionMode === mode ? state : { ...state, newSessionMode: mode },
+      setNewSessionMode: (state, scopeKey: string, mode: PermissionMode | null) => {
+        if (mode === null) {
+          if (!(scopeKey in state.newSessionModes)) return state;
+          const next = { ...state.newSessionModes };
+          delete next[scopeKey];
+          return { ...state, newSessionModes: next };
+        }
+        return state.newSessionModes[scopeKey] === mode
+          ? state
+          : { ...state, newSessionModes: { ...state.newSessionModes, [scopeKey]: mode } };
+      },
       setSessionMode: (state, sessionId: SessionId, mode: PermissionMode) =>
         state.sessionModes[sessionId] === mode
           ? state

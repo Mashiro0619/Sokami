@@ -49,9 +49,9 @@ import {
   type UserAttachment,
 } from "./protocol.ts";
 import { type SessionContextSource, type StopGateHook, sessionTopic, type TurnRunner } from "./run-turn.ts";
-import type { DraftKind, SessionStore } from "./store.ts";
+import { type DraftKind, queuedMessageMatchesVersion, type SessionStore } from "./store.ts";
 import { type ProjectLookup, readSummary, registeredProject } from "./summary.ts";
-import { localDate, renderSystemPrompt, SYSTEM_PROMPT_VERSION } from "./system-prompt.ts";
+import { extractActiveShellFromTools, localDate, renderSystemPrompt, SYSTEM_PROMPT_VERSION } from "./system-prompt.ts";
 
 const MODEL_IMAGE_MAX_DIM = 1568;
 const MODEL_IMAGE_MAX_BYTES = 4 * 1024 * 1024;
@@ -106,6 +106,13 @@ export interface SessionServiceParts {
   now(): number;
 }
 
+interface StartingTurnRecord {
+  controller: AbortController;
+  promise: Promise<TurnId | undefined>;
+  queuedMessageId?: QueuedMessageId;
+  onQueuedMessageUpdated?: () => void;
+}
+
 /** `ctx.sessions`: owns sessions, turns, compactions, queues, audit hooks and drafts. */
 export class SessionService extends Service {
   private readonly parts: SessionServiceParts;
@@ -114,10 +121,9 @@ export class SessionService extends Service {
     SessionId,
     { controller: AbortController; promise: Promise<CompactionEntry> }
   >();
-  private readonly startingTurns = new Map<
-    SessionId,
-    { controller: AbortController; promise: Promise<TurnId | undefined> }
-  >();
+  private readonly startingTurns = new Map<SessionId, StartingTurnRecord>();
+  private readonly abortedStartingTurns = new Set<{ sessionId: SessionId; promise: Promise<unknown> }>();
+  private shuttingDown = false;
   private readonly contextSources: SessionContextSource[] = [];
   private readonly beforeUserMessageHooks: BeforeUserMessageHook[] = [];
   private readonly stopGates: StopGateHook[] = [];
@@ -221,6 +227,7 @@ export class SessionService extends Service {
 
   /** Aborts and awaits all active turn-start hooks and manual compactions cleanly during Host shutdown. */
   async shutdown(): Promise<void> {
+    this.shuttingDown = true;
     const activeStarts = [...this.startingTurns.values()];
     for (const item of activeStarts) {
       item.controller.abort();
@@ -231,6 +238,7 @@ export class SessionService extends Service {
     }
     await Promise.allSettled([
       ...activeStarts.map((item) => item.promise),
+      ...[...this.abortedStartingTurns].map((item) => item.promise),
       ...activeCompactions.map((item) => item.promise),
     ]);
   }
@@ -776,6 +784,11 @@ export class SessionService extends Service {
           await starting.promise.catch(() => {});
           continue;
         }
+        const abortedForSession = [...this.abortedStartingTurns].filter((item) => item.sessionId === sessionId);
+        if (abortedForSession.length > 0) {
+          await Promise.allSettled(abortedForSession.map((item) => item.promise));
+          continue;
+        }
         const compacting = this.inflightCompactions.get(sessionId);
         if (compacting !== undefined) {
           compacting.controller.abort();
@@ -873,11 +886,14 @@ export class SessionService extends Service {
     let currentSystemPrompt: string;
     let currentSystemRevision: string | null = null;
     if (prompts !== undefined) {
+      const shell = extractActiveShellFromTools(currentTools);
       const rendered = prompts.renderSystem(summary.projectId, {
         date: localDate(now()),
         os: osName,
         project: proj,
         hasTools: currentTools.length > 0,
+        cwd,
+        ...(shell === undefined ? {} : { shell }),
       });
       currentSystemPrompt = rendered.content;
       currentSystemRevision = rendered.revision;
@@ -918,6 +934,7 @@ export class SessionService extends Service {
     const resources = this.parts.getResources?.();
     const settings = this.parts.getSettings?.();
     const compactionModelId = settings?.get(SessionSettingsKey.compactionModel) ?? null;
+    const compactionReasoning = settings?.get(SessionSettingsKey.compactionReasoning) ?? null;
     const proj = this.effectiveProject(summary);
     const osName = this.parts.os?.() ?? process.platform;
     const resolveBlobPath = resources !== undefined ? (id: ResourceId) => resources.getBlobPath(id) : undefined;
@@ -960,11 +977,14 @@ export class SessionService extends Service {
             const locked = latestSystemSnapshot(events);
             if (locked !== undefined) return locked.content;
             if (prompts !== undefined) {
+              const shell = extractActiveShellFromTools(resolvedTools);
               return prompts.renderSystem(summary.projectId, {
                 date: localDate(now()),
                 os: osName,
                 project: proj,
                 hasTools: resolvedTools.length > 0,
+                cwd,
+                ...(shell === undefined ? {} : { shell }),
               }).content;
             }
             return renderSystemPrompt(SYSTEM_PROMPT_VERSION, {
@@ -1006,6 +1026,7 @@ export class SessionService extends Service {
           trigger: "manual",
           ...(instructions === undefined ? {} : { instructions }),
           compactionModelId,
+          compactionReasoning,
           signal: controller.signal,
         },
       );
@@ -1047,6 +1068,7 @@ export class SessionService extends Service {
         : (tools?.listModelDefinitions(toolOverrides) ?? []);
     const hasTools = resolvedTools.length > 0;
 
+    const shell = extractActiveShellFromTools(resolvedTools);
     const rendered =
       prompts !== undefined
         ? prompts.renderSystem(summary.projectId, {
@@ -1054,6 +1076,8 @@ export class SessionService extends Service {
             os: osName,
             project: proj,
             hasTools,
+            cwd,
+            ...(shell === undefined ? {} : { shell }),
           })
         : {
             content: renderSystemPrompt(SYSTEM_PROMPT_VERSION, {
@@ -1082,6 +1106,62 @@ export class SessionService extends Service {
     return { revision: rendered.revision, updated: true };
   }
 
+  private assertNotStarting(sessionId: SessionId): void {
+    if (this.startingTurns.has(sessionId)) {
+      throw new SokamiError(TurnErrorCode.alreadyRunning, "a turn is already starting for this session", {
+        details: { sessionId },
+      });
+    }
+  }
+
+  private abortStartingTurn(sessionId: SessionId): boolean {
+    const starting = this.startingTurns.get(sessionId);
+    if (starting === undefined) return false;
+    this.startingTurns.delete(sessionId);
+    const entry: { sessionId: SessionId; promise: Promise<unknown> } = {
+      sessionId,
+      promise: Promise.resolve(),
+    };
+    entry.promise = starting.promise
+      .catch(() => {})
+      .finally(() => {
+        this.abortedStartingTurns.delete(entry);
+      });
+    this.abortedStartingTurns.add(entry);
+    starting.controller.abort();
+    return true;
+  }
+
+  private isSessionConfigStartError(error: unknown): boolean {
+    if (!(error instanceof SokamiError)) return false;
+    return (
+      error.code === TurnErrorCode.modelUnavailable ||
+      error.code === TurnErrorCode.protocolUnsupported ||
+      error.code === TurnErrorCode.reasoningUnsupported ||
+      error.code === SessionErrorCode.notFound
+    );
+  }
+
+  private advanceQueuedTurnIfIdle(
+    sessionId: SessionId,
+    opts?: { excludeId?: QueuedMessageId; skipIds?: ReadonlySet<QueuedMessageId> },
+  ): void {
+    if (
+      this.shuttingDown ||
+      this.isRunning(sessionId) ||
+      this.inflightCompactions.has(sessionId) ||
+      this.inflightDeletes.has(sessionId) ||
+      this.parts.store.summary(sessionId) === undefined
+    ) {
+      return;
+    }
+    const nextQueued = this.parts.store.peekNextQueued(sessionId);
+    if (nextQueued === undefined) return;
+    if (opts?.excludeId !== undefined && nextQueued.id === opts.excludeId) return;
+    if (opts?.skipIds?.has(nextQueued.id)) return;
+    this.startQueuedTurn(sessionId, nextQueued);
+  }
+
   startTurn(
     sessionId: SessionId,
     input: {
@@ -1090,6 +1170,7 @@ export class SessionService extends Service {
       extraContexts?: ReadonlyArray<{ source: string; text: string }>;
     },
   ): TurnId {
+    this.assertNotStarting(sessionId);
     return this.parts.runner.start(sessionId, {
       text: input.text,
       ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
@@ -1099,11 +1180,7 @@ export class SessionService extends Service {
 
   /** Starts an internal/system-initiated turn (e.g. async subagent wakeup) without injecting a synthetic `user.message`. */
   startSystemTurn(sessionId: SessionId, contexts: ReadonlyArray<{ source: string; text: string }>): TurnId {
-    if (this.startingTurns.has(sessionId)) {
-      throw new SokamiError(TurnErrorCode.alreadyRunning, "a turn is already starting for this session", {
-        details: { sessionId },
-      });
-    }
+    this.assertNotStarting(sessionId);
     return this.parts.runner.start(sessionId, { systemContexts: contexts });
   }
 
@@ -1168,35 +1245,50 @@ export class SessionService extends Service {
       });
     }
 
+    const preExistingQueueIds = new Set(this.parts.store.listQueue(sessionId).map((m) => m.id));
     const controller = new AbortController();
+    let started = false;
+    let skipAutoAdvance = false;
+    const record: StartingTurnRecord = { controller, promise: Promise.resolve(undefined) };
+    // Register BEFORE invoking hooks so a synchronous re-entrant hook observes `startingTurns`.
+    this.startingTurns.set(sessionId, record);
     const promise = (async (): Promise<TurnId> => {
-      const evaluated = await this.evaluateBeforeUserMessage(sessionId, input.text, controller.signal);
-      if (controller.signal.aborted) {
-        throw new SokamiError(TurnErrorCode.notRunning, "turn start was aborted", { details: { sessionId } });
-      }
-      if (evaluated.blockReason !== undefined) {
-        throw new SokamiError(TurnErrorCode.blockedByHook, evaluated.blockReason, {
-          details: { sessionId },
+      try {
+        const evaluated = await this.evaluateBeforeUserMessage(sessionId, input.text, controller.signal);
+        if (controller.signal.aborted || this.startingTurns.get(sessionId) !== record) {
+          throw new SokamiError(TurnErrorCode.notRunning, "turn start was aborted", { details: { sessionId } });
+        }
+        if (evaluated.blockReason !== undefined) {
+          throw new SokamiError(TurnErrorCode.blockedByHook, evaluated.blockReason, {
+            details: { sessionId },
+          });
+        }
+        if (this.parts.store.summary(sessionId) === undefined) {
+          throw new SokamiError(SessionErrorCode.notFound, "the session does not exist", { details: { sessionId } });
+        }
+        const collectedContexts = [...(input.extraContexts ?? []), ...evaluated.extraContexts];
+        const turnId = this.parts.runner.start(sessionId, {
+          text: input.text,
+          ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
+          ...(collectedContexts.length > 0 ? { extraContexts: collectedContexts } : {}),
         });
+        started = true;
+        return turnId;
+      } catch (error) {
+        if (this.isSessionConfigStartError(error)) skipAutoAdvance = true;
+        throw error;
       }
-      if (this.parts.store.summary(sessionId) === undefined) {
-        throw new SokamiError(SessionErrorCode.notFound, "the session does not exist", { details: { sessionId } });
-      }
-      const collectedContexts = [...(input.extraContexts ?? []), ...evaluated.extraContexts];
-      return this.startTurn(sessionId, {
-        text: input.text,
-        ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
-        ...(collectedContexts.length > 0 ? { extraContexts: collectedContexts } : {}),
-      });
     })();
 
-    const record = { controller, promise };
-    this.startingTurns.set(sessionId, record);
+    record.promise = promise;
     try {
       return await promise;
     } finally {
       if (this.startingTurns.get(sessionId) === record) {
         this.startingTurns.delete(sessionId);
+      }
+      if (!started && !skipAutoAdvance && !controller.signal.aborted) {
+        this.advanceQueuedTurnIfIdle(sessionId, { skipIds: preExistingQueueIds });
       }
     }
   }
@@ -1204,14 +1296,18 @@ export class SessionService extends Service {
   /** Auto-starts the next queued turn cleanly (sync fast-path when no `UserPromptSubmit` hooks exist; async lock otherwise). */
   startQueuedTurn(sessionId: SessionId, queued: QueuedMessage): void {
     const { store, rpc } = this.parts;
+    if (this.shuttingDown || this.inflightDeletes.has(sessionId)) return;
     if (this.beforeUserMessageHooks.length === 0) {
+      if (this.isRunning(sessionId) || this.inflightCompactions.has(sessionId)) return;
+      const live = store.getQueuedMessage(sessionId, queued.id);
+      if (live === undefined || !queuedMessageMatchesVersion(live, queued)) return;
       try {
         this.parts.runner.start(sessionId, {
-          text: queued.text,
-          ...(queued.attachments === undefined ? {} : { attachments: queued.attachments }),
+          text: live.text,
+          ...(live.attachments === undefined ? {} : { attachments: live.attachments }),
           delivery: "queue",
+          consumeQueued: live,
         });
-        store.removeQueuedMessageIfExists(sessionId, queued.id);
         rpc.notify("session/queueUpdated", { sessionId, messages: store.listQueue(sessionId) });
       } catch (error) {
         this.ctx.logger.error("failed to start queued turn", { sessionId, error });
@@ -1220,45 +1316,145 @@ export class SessionService extends Service {
     }
 
     if (this.isRunning(sessionId) || this.inflightCompactions.has(sessionId)) return;
-    const controller = new AbortController();
+    const MAX_QUEUED_START_PASSES = 16;
+    const cancelController = new AbortController();
+    let currentAttemptController: AbortController | undefined;
+    const record: StartingTurnRecord = {
+      controller: cancelController,
+      queuedMessageId: queued.id,
+      onQueuedMessageUpdated: () => {
+        currentAttemptController?.abort();
+      },
+      promise: Promise.resolve(undefined),
+    };
+    this.startingTurns.set(sessionId, record);
     const promise = (async (): Promise<TurnId | undefined> => {
+      let shouldAdvanceQueue = false;
       try {
-        const evaluated = await this.evaluateBeforeUserMessage(sessionId, queued.text, controller.signal);
-        if (controller.signal.aborted || store.summary(sessionId) === undefined) return undefined;
-        if (evaluated.blockReason !== undefined) {
-          store.removeQueuedMessageIfExists(sessionId, queued.id);
-          rpc.notify("session/queueUpdated", { sessionId, messages: store.listQueue(sessionId) });
-          this.ctx.logger.warn("queued turn blocked by UserPromptSubmit hook", {
-            sessionId,
-            messageId: queued.id,
-            reason: evaluated.blockReason,
+        let target: QueuedMessage = queued;
+        for (let pass = 0; pass < MAX_QUEUED_START_PASSES; pass++) {
+          if (
+            this.shuttingDown ||
+            this.inflightDeletes.has(sessionId) ||
+            cancelController.signal.aborted ||
+            store.summary(sessionId) === undefined
+          ) {
+            return undefined;
+          }
+          const attemptController = new AbortController();
+          currentAttemptController = attemptController;
+          const onCancel = (): void => {
+            attemptController.abort();
+          };
+          cancelController.signal.addEventListener("abort", onCancel, { once: true });
+          let evaluated: { blockReason?: string; extraContexts: Array<{ source: string; text: string }> };
+          try {
+            evaluated = await this.evaluateBeforeUserMessage(sessionId, target.text, attemptController.signal);
+          } catch (error) {
+            if (cancelController.signal.aborted) return undefined;
+            if (attemptController.signal.aborted) {
+              const headAfterAbort = store.peekNextQueued(sessionId);
+              if (headAfterAbort === undefined) {
+                return undefined;
+              }
+              target = headAfterAbort;
+              record.queuedMessageId = headAfterAbort.id;
+              continue;
+            }
+            throw error;
+          } finally {
+            cancelController.signal.removeEventListener("abort", onCancel);
+            if (currentAttemptController === attemptController) {
+              currentAttemptController = undefined;
+            }
+          }
+
+          if (
+            this.shuttingDown ||
+            this.inflightDeletes.has(sessionId) ||
+            cancelController.signal.aborted ||
+            this.startingTurns.get(sessionId) !== record
+          ) {
+            return undefined;
+          }
+          if (store.summary(sessionId) === undefined) return undefined;
+          if (this.parts.runner.has(sessionId) || this.inflightCompactions.has(sessionId)) return undefined;
+
+          const head = store.peekNextQueued(sessionId);
+          if (head === undefined) {
+            return undefined;
+          }
+          if (head.id !== target.id || !queuedMessageMatchesVersion(head, target)) {
+            target = head;
+            record.queuedMessageId = head.id;
+            continue;
+          }
+          if (attemptController.signal.aborted) continue;
+
+          if (evaluated.blockReason !== undefined) {
+            if (store.removeQueuedMessageIfMatches(sessionId, target)) {
+              rpc.notify("session/queueUpdated", { sessionId, messages: store.listQueue(sessionId) });
+              rpc.notify("session/queueBlocked", {
+                sessionId,
+                messageId: target.id,
+                mode: target.mode,
+                text: target.text,
+                ...(target.attachments !== undefined && target.attachments.length > 0
+                  ? { attachments: target.attachments }
+                  : {}),
+                reason: evaluated.blockReason,
+              });
+            }
+            this.ctx.logger.warn("queued turn blocked by UserPromptSubmit hook", {
+              sessionId,
+              messageId: target.id,
+              reason: evaluated.blockReason,
+            });
+            shouldAdvanceQueue = true;
+            return undefined;
+          }
+
+          // Commit point: single atomic SQLite transaction deletes `target` and appends turn-start events before
+          // `steerController` inspects any *remaining* steer messages.
+          const turnId = this.parts.runner.start(sessionId, {
+            text: target.text,
+            ...(target.attachments === undefined ? {} : { attachments: target.attachments }),
+            delivery: "queue",
+            ...(evaluated.extraContexts.length > 0 ? { extraContexts: evaluated.extraContexts } : {}),
+            consumeQueued: target,
           });
-          return undefined;
+          rpc.notify("session/queueUpdated", { sessionId, messages: store.listQueue(sessionId) });
+          return turnId;
         }
-        const turnId = this.parts.runner.start(sessionId, {
-          text: queued.text,
-          ...(queued.attachments === undefined ? {} : { attachments: queued.attachments }),
-          delivery: "queue",
-          ...(evaluated.extraContexts.length > 0 ? { extraContexts: evaluated.extraContexts } : {}),
+        this.ctx.logger.warn("queued turn start aborted after repeated concurrent edits", {
+          sessionId,
+          messageId: record.queuedMessageId ?? queued.id,
         });
-        store.removeQueuedMessageIfExists(sessionId, queued.id);
-        rpc.notify("session/queueUpdated", { sessionId, messages: store.listQueue(sessionId) });
-        return turnId;
+        return undefined;
       } catch (error) {
         this.ctx.logger.error("failed to start queued turn", { sessionId, error });
         return undefined;
       } finally {
-        if (this.startingTurns.get(sessionId)?.controller === controller) {
+        if (this.startingTurns.get(sessionId) === record) {
           this.startingTurns.delete(sessionId);
+        }
+        if (shouldAdvanceQueue && !cancelController.signal.aborted) {
+          try {
+            this.advanceQueuedTurnIfIdle(sessionId, { excludeId: record.queuedMessageId ?? queued.id });
+          } catch (error) {
+            this.ctx.logger.error("failed to advance queued turn", { sessionId, error });
+          }
         }
       }
     })();
-    const record = { controller, promise };
-    this.startingTurns.set(sessionId, record);
-    void promise;
+    record.promise = promise;
+    void promise.catch((error: unknown) => {
+      this.ctx.logger.error("unexpected queued turn start error", { sessionId, error });
+    });
   }
 
   retryTurn(sessionId: SessionId, turnId: TurnId): TurnId {
+    this.assertNotStarting(sessionId);
     return this.parts.runner.start(sessionId, { retryOf: turnId });
   }
 
@@ -1272,6 +1468,7 @@ export class SessionService extends Service {
       extraContexts?: ReadonlyArray<{ source: string; text: string }>;
     },
   ): TurnId {
+    this.assertNotStarting(sessionId);
     return this.parts.runner.start(sessionId, {
       editOf: turnId,
       text: input.text,
@@ -1302,35 +1499,50 @@ export class SessionService extends Service {
       });
     }
 
+    const preExistingQueueIds = new Set(this.parts.store.listQueue(sessionId).map((m) => m.id));
     const controller = new AbortController();
+    let started = false;
+    let skipAutoAdvance = false;
+    const record: StartingTurnRecord = { controller, promise: Promise.resolve(undefined) };
+    this.startingTurns.set(sessionId, record);
     const promise = (async (): Promise<TurnId> => {
-      const evaluated = await this.evaluateBeforeUserMessage(sessionId, input.text, controller.signal);
-      if (controller.signal.aborted) {
-        throw new SokamiError(TurnErrorCode.notRunning, "turn edit was aborted", { details: { sessionId } });
-      }
-      if (evaluated.blockReason !== undefined) {
-        throw new SokamiError(TurnErrorCode.blockedByHook, evaluated.blockReason, {
-          details: { sessionId },
+      try {
+        const evaluated = await this.evaluateBeforeUserMessage(sessionId, input.text, controller.signal);
+        if (controller.signal.aborted || this.startingTurns.get(sessionId) !== record) {
+          throw new SokamiError(TurnErrorCode.notRunning, "turn edit was aborted", { details: { sessionId } });
+        }
+        if (evaluated.blockReason !== undefined) {
+          throw new SokamiError(TurnErrorCode.blockedByHook, evaluated.blockReason, {
+            details: { sessionId },
+          });
+        }
+        if (this.parts.store.summary(sessionId) === undefined) {
+          throw new SokamiError(SessionErrorCode.notFound, "the session does not exist", { details: { sessionId } });
+        }
+        const collectedContexts = [...(input.extraContexts ?? []), ...evaluated.extraContexts];
+        const nextTurnId = this.parts.runner.start(sessionId, {
+          editOf: turnId,
+          text: input.text,
+          ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
+          ...(collectedContexts.length > 0 ? { extraContexts: collectedContexts } : {}),
         });
+        started = true;
+        return nextTurnId;
+      } catch (error) {
+        if (this.isSessionConfigStartError(error)) skipAutoAdvance = true;
+        throw error;
       }
-      if (this.parts.store.summary(sessionId) === undefined) {
-        throw new SokamiError(SessionErrorCode.notFound, "the session does not exist", { details: { sessionId } });
-      }
-      const collectedContexts = [...(input.extraContexts ?? []), ...evaluated.extraContexts];
-      return this.editTurn(sessionId, turnId, {
-        text: input.text,
-        ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
-        ...(collectedContexts.length > 0 ? { extraContexts: collectedContexts } : {}),
-      });
     })();
 
-    const record = { controller, promise };
-    this.startingTurns.set(sessionId, record);
+    record.promise = promise;
     try {
       return await promise;
     } finally {
       if (this.startingTurns.get(sessionId) === record) {
         this.startingTurns.delete(sessionId);
+      }
+      if (!started && !skipAutoAdvance && !controller.signal.aborted) {
+        this.advanceQueuedTurnIfIdle(sessionId, { skipIds: preExistingQueueIds });
       }
     }
   }
@@ -1339,9 +1551,10 @@ export class SessionService extends Service {
     return this.parts.runner.interrupt(sessionId, turnId);
   }
 
-  /** Stops the currently running turn on `sessionId`, if any (no-op when idle). */
-  stopTurn(sessionId: SessionId): Promise<void> {
-    return this.parts.runner.stop(sessionId);
+  /** Stops the currently running or starting (UserPromptSubmit hook) turn on `sessionId`, if any. */
+  async stopTurn(sessionId: SessionId): Promise<void> {
+    this.abortStartingTurn(sessionId);
+    await this.parts.runner.stop(sessionId);
   }
 
   enqueueTurn(
@@ -1350,7 +1563,7 @@ export class SessionService extends Service {
   ): QueuedMessage {
     const { store, runner, models, now, rpc } = this.parts;
     const summary = store.requireSummary(sessionId);
-    if (!runner.has(sessionId)) {
+    if (!this.isRunning(sessionId)) {
       throw new SokamiError(TurnErrorCode.notRunning, "cannot enqueue a message when no turn is running", {
         details: { sessionId },
       });
@@ -1378,6 +1591,10 @@ export class SessionService extends Service {
       now: now(),
     });
     rpc.notify("session/queueUpdated", { sessionId, messages: store.listQueue(sessionId) });
+    const starting = this.startingTurns.get(sessionId);
+    if (starting?.queuedMessageId !== undefined && store.peekNextQueued(sessionId)?.id !== starting.queuedMessageId) {
+      starting.onQueuedMessageUpdated?.();
+    }
     if (input.mode === "steer") runner.notifySteer(sessionId);
     return message;
   }
@@ -1399,6 +1616,13 @@ export class SessionService extends Service {
       ...(patch.mode === undefined ? {} : { mode: patch.mode }),
       now: now(),
     });
+    const starting = this.startingTurns.get(sessionId);
+    if (
+      starting?.queuedMessageId !== undefined &&
+      (starting.queuedMessageId === messageId || store.peekNextQueued(sessionId)?.id !== starting.queuedMessageId)
+    ) {
+      starting.onQueuedMessageUpdated?.();
+    }
     rpc.notify("session/queueUpdated", { sessionId, messages: store.listQueue(sessionId) });
     if (updated.mode === "steer") runner.notifySteer(sessionId);
     return updated;
@@ -1408,15 +1632,43 @@ export class SessionService extends Service {
     const { store, rpc } = this.parts;
     store.requireSummary(sessionId);
     store.removeQueuedMessage(sessionId, messageId);
-    rpc.notify("session/queueUpdated", { sessionId, messages: store.listQueue(sessionId) });
+    const starting = this.startingTurns.get(sessionId);
+    const cancelledPendingHead = starting?.queuedMessageId === messageId && this.abortStartingTurn(sessionId);
+    const remaining = store.listQueue(sessionId);
+    rpc.notify("session/queueUpdated", { sessionId, messages: remaining });
+    if (cancelledPendingHead) {
+      this.advanceQueuedTurnIfIdle(sessionId);
+    }
   }
 
   promoteQueue(sessionId: SessionId, messageId: QueuedMessageId, mode?: QueueMode): QueuedMessage[] {
-    const { store, runner, now, rpc } = this.parts;
-    store.requireSummary(sessionId);
+    const { store, runner, models, now, rpc } = this.parts;
+    const summary = store.requireSummary(sessionId);
+    const existing = store.getQueuedMessage(sessionId, messageId);
+    if (existing?.attachments?.some((a) => a.kind === "image")) {
+      const model = models.getModel(summary.modelId);
+      if (model !== undefined && !model.input.includes("image")) {
+        throw new SokamiError(TurnErrorCode.imagesUnsupported, "the selected model does not support image inputs", {
+          details: { sessionId, modelId: model.id },
+        });
+      }
+    }
     const messages = store.promoteQueuedMessage(sessionId, messageId, mode, now());
+    const starting = this.startingTurns.get(sessionId);
+    if (
+      starting?.queuedMessageId !== undefined &&
+      (starting.queuedMessageId === messageId || store.peekNextQueued(sessionId)?.id !== starting.queuedMessageId)
+    ) {
+      starting.onQueuedMessageUpdated?.();
+    }
     const promoted = messages.find((m) => m.id === messageId);
-    if (promoted?.mode === "steer" && !this.isRunning(sessionId) && !this.isCompacting(sessionId)) {
+    if (
+      promoted?.mode === "steer" &&
+      !this.shuttingDown &&
+      !this.inflightDeletes.has(sessionId) &&
+      !this.isRunning(sessionId) &&
+      !this.isCompacting(sessionId)
+    ) {
       this.startQueuedTurn(sessionId, promoted);
       const remaining = store.listQueue(sessionId);
       if (remaining.some((m) => m.id === promoted.id)) {

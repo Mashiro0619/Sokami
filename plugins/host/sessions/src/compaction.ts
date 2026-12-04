@@ -9,7 +9,13 @@
 
 import { type ModelId, newId, type ResourceId, type SessionId, SokamiError, type TurnId } from "@sokami/contracts";
 import type { ModelService } from "@sokami/host-models";
-import type { AssistantOutput, ModelImagePart, ModelMessage, ModelToolDefinition } from "@sokami/host-models/protocol";
+import type {
+  AssistantOutput,
+  ModelImagePart,
+  ModelMessage,
+  ModelToolDefinition,
+  ReasoningLevel,
+} from "@sokami/host-models/protocol";
 import type { RpcService } from "@sokami/host-rpc";
 import { historyMessages, lastDeclaredTools, latestSystemSnapshot } from "./build-request.ts";
 import { collectTrackedFiles, estimateMessageTokens, estimateTextTokens } from "./context-inspector.ts";
@@ -116,6 +122,8 @@ export interface RunCompactionInput {
   trigger: CompactionTrigger;
   instructions?: string;
   compactionModelId: ModelId | null;
+  /** Optional explicit reasoning override (`null` / omitted = `summary.reasoning` on `prefix_replay`, `"off"` otherwise). */
+  compactionReasoning?: ReasoningLevel | null;
   signal?: AbortSignal;
   /** Current running turn ID when auto-compacting mid-turn (used to preserve the active user question on overflow). */
   activeTurnId?: TurnId;
@@ -349,10 +357,18 @@ export async function runSessionCompaction(
     ];
   }
 
-  const effectiveReasoning =
-    mode === "prefix_replay" && (summary.reasoning === "off" || targetModel.reasoningLevels.includes(summary.reasoning))
-      ? summary.reasoning
-      : "off";
+  const explicitReasoning = input.compactionReasoning ?? null;
+  const effectiveReasoning: ReasoningLevel =
+    explicitReasoning !== null
+      ? explicitReasoning === "off" || targetModel.reasoningLevels.length === 0
+        ? "off"
+        : targetModel.reasoningLevels.includes(explicitReasoning)
+          ? explicitReasoning
+          : (targetModel.reasoningLevels[0] ?? "off")
+      : mode === "prefix_replay" &&
+          (summary.reasoning === "off" || targetModel.reasoningLevels.includes(summary.reasoning))
+        ? summary.reasoning
+        : "off";
 
   let output: AssistantOutput | undefined;
   let caughtError: string | undefined;

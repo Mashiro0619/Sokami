@@ -82,22 +82,26 @@ test("keyFromEvent: character keys by code, named keys by key", () => {
   assert.equal(keyFromEvent(keyEvent({ key: "Escape", code: "Escape" })), "Esc");
   assert.equal(keyFromEvent(keyEvent({ key: "ArrowUp", code: "ArrowUp", altKey: true })), "Alt+Up");
   assert.equal(keyFromEvent(keyEvent({ key: "F2", code: "F2" })), "F2");
-  // The numeric keypad: Enter, and the navigation keys with NumLock off.
+  // The numeric keypad: Enter, navigation keys with NumLock off, and Numpad codes with NumLock on.
   assert.equal(keyFromEvent(keyEvent({ key: "Enter", code: "NumpadEnter", ctrlKey: true })), "Ctrl+Enter");
   assert.equal(keyFromEvent(keyEvent({ key: "Home", code: "Numpad7" })), "Home");
   assert.equal(keyFromEvent(keyEvent({ key: "Delete", code: "NumpadDecimal" })), "Delete");
+  assert.equal(keyFromEvent(keyEvent({ key: "7", code: "Numpad7" })), "Numpad7");
+  assert.equal(keyFromEvent(keyEvent({ key: "+", code: "NumpadAdd", ctrlKey: true })), "Ctrl+NumpadAdd");
 });
 
-test("keyFromEvent: no binding for modifiers alone, keypad digits, Meta and AltGr", () => {
+test("keyFromEvent: no binding for modifiers alone, dead keys, Meta and AltGr", () => {
   assert.equal(keyFromEvent(keyEvent({ key: "Control", code: "ControlLeft", ctrlKey: true })), null);
   assert.equal(keyFromEvent(keyEvent({ key: "Shift", code: "ShiftRight", shiftKey: true })), null);
-  assert.equal(keyFromEvent(keyEvent({ key: "7", code: "Numpad7" })), null);
   assert.equal(keyFromEvent(keyEvent({ key: "Dead", code: "IntlBackslash" })), null);
   assert.equal(keyFromEvent(keyEvent({ key: "n", code: "KeyN", metaKey: true })), null);
   assert.equal(keyFromEvent(keyEvent({ key: "@", code: "KeyQ", ctrlKey: true, altKey: true, altGraph: true })), null);
 });
 
-function dispatch(fields: Partial<DispatchInput>, candidates: { id: string; enabled: boolean }[] = []) {
+function dispatch(
+  fields: Partial<DispatchInput>,
+  candidates: { id: string; enabled: boolean; allowInModal?: boolean }[] = [],
+) {
   let asked = 0;
   const decision = decideDispatch({
     defaultPrevented: false,
@@ -120,13 +124,24 @@ test("dispatch: every step that ends it leaves the event alone and does not ask 
   for (const fields of [
     { defaultPrevented: true },
     { composing: true },
-    { modalOpen: true },
     { key: null },
     { editable: true, key: "Delete" },
     { editable: true, key: "Shift+A" },
+    { editable: true, key: "Numpad7" },
   ]) {
     assert.deepEqual(dispatch(fields, one), { decision: { action: "pass" }, asked: 0 }, JSON.stringify(fields));
   }
+});
+
+test("dispatch: when a modal is open, only allowInModal commands run", () => {
+  assert.deepEqual(dispatch({ modalOpen: true }, [{ id: "a.run", enabled: true }]).decision, { action: "pass" });
+  assert.deepEqual(
+    dispatch({ modalOpen: true, key: "Ctrl+K" }, [
+      { id: "a.normal", enabled: true },
+      { id: "b.modal", enabled: true, allowInModal: true },
+    ]).decision,
+    { action: "run", key: "Ctrl+K", command: "b.modal", enabled: ["b.modal"] },
+  );
 });
 
 test("dispatch: no command, or none enabled, leaves the event alone", () => {

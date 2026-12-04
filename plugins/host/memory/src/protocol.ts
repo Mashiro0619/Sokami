@@ -54,7 +54,7 @@ declare module "@sokami/contracts" {
 
   interface Methods {
     "memory/list": {
-      params: { scope: MemoryScope; projectId?: ProjectId | null };
+      params: { scope: MemoryScope; projectId?: ProjectId | null; ensureDir?: boolean };
       result: { rootDir: string; indexMarkdown: string; items: MemorySummary[] };
     };
     "memory/read": {

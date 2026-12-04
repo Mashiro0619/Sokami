@@ -132,8 +132,16 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         .catch(() => {});
 
       if (result.conflictCount === 0 || force === true) {
+        const unavailableItems = result.results.filter((item) => item.outcome === "unavailable");
+        const backupFailed = unavailableItems.filter((item) => item.reason?.startsWith("backup failed:"));
         if (result.changedCount === 0) {
-          toast(i18n.t("changes.toast.nothingChanged"));
+          if (backupFailed.length > 0) {
+            toast.error(i18n.t("changes.toast.backupAborted", { count: backupFailed.length }));
+          } else if (unavailableItems.length > 0) {
+            toast.error(i18n.t("changes.toast.actionFailed", { reason: unavailableItems[0]?.reason ?? "unavailable" }));
+          } else {
+            toast(i18n.t("changes.toast.nothingChanged"));
+          }
         } else if (mode === "undo") {
           const backedUp = result.results.some((item) => item.hadOverrideBackup === true);
           toast(
@@ -141,8 +149,14 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
               ? i18n.t("changes.toast.undoDoneWithBackup", { count: result.changedCount })
               : i18n.t("changes.toast.undoDone", { count: result.changedCount }),
           );
+          if (unavailableItems.length > 0) {
+            toast.warning(i18n.t("changes.toast.partialUnavailable", { count: unavailableItems.length }));
+          }
         } else {
           toast(i18n.t("changes.toast.redoDone", { count: result.changedCount }));
+          if (unavailableItems.length > 0) {
+            toast.warning(i18n.t("changes.toast.partialUnavailable", { count: unavailableItems.length }));
+          }
         }
       }
       return result;
@@ -202,6 +216,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       });
   });
 
+  host.onNotification("changes/pruned", ({ sessionId, turnIds }) => {
+    store.actions.removeTurns(sessionId, turnIds);
+  });
+
   // Drop cached changes for removed sessions.
   ctx.effect(() => {
     let known = new Set<SessionId>(sessions.list().map((session) => session.id));
@@ -214,16 +232,67 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     });
   });
 
-  // Keep inline diff comments synchronized with `ctx.composer` staged quote chips (deleting/sending clears inline cards).
-  const activeQuotesSource = composer.quotesSource();
-  ctx.effect(() =>
-    activeQuotesSource.subscribe(() => {
-      const current = sessions.currentSource.getSnapshot().current;
-      if (current?.kind !== "session") return;
-      const activeIds = new Set(activeQuotesSource.getSnapshot().map((quote) => quote.id));
-      store.actions.syncSessionCommentIds(current.sessionId, activeIds);
-    }),
-  );
+  // Route inline review comments for child subagents to the displayed/root parent composer unless the subagent itself is active.
+  const resolveComposerSessionForReview = (reviewSessionId: SessionId): SessionId => {
+    const panes = sessions.panesSource.getSnapshot();
+    const visibleTargets = [panes.primary.target, panes.secondary?.target, panes.aside?.target];
+    const currentTarget = sessions.currentSource.getSnapshot().current;
+    if (currentTarget?.kind === "session" && currentTarget.sessionId === reviewSessionId) {
+      return reviewSessionId;
+    }
+    const summary = sessions.get(reviewSessionId);
+    if (summary?.kind === "subagent") {
+      // Walk up parent chain to find an open ancestor session or the root session.
+      const visited = new Set<SessionId>([reviewSessionId]);
+      let cursor = summary.parentSessionId ?? null;
+      let root: SessionId = reviewSessionId;
+      while (cursor !== null && !visited.has(cursor)) {
+        visited.add(cursor);
+        root = cursor;
+        if (visibleTargets.some((t) => t?.kind === "session" && t.sessionId === cursor)) {
+          return cursor;
+        }
+        cursor = sessions.get(cursor)?.parentSessionId ?? null;
+      }
+      return root;
+    }
+    return reviewSessionId;
+  };
+
+  // Keep inline diff comments synchronized with staged quote chips across ALL target sessions (including split panes & parent composers).
+  ctx.effect(() => {
+    const subs = new Map<SessionId, () => void>();
+    const syncSubscriptions = (): void => {
+      const needed = new Set<SessionId>();
+      for (const comment of store.getSnapshot().comments) {
+        needed.add(comment.composerSessionId ?? comment.sessionId);
+      }
+      for (const [sid, unsub] of subs) {
+        if (!needed.has(sid)) {
+          unsub();
+          subs.delete(sid);
+        }
+      }
+      for (const sid of needed) {
+        if (subs.has(sid)) continue;
+        const src = composer.quotesSource({ kind: "session", sessionId: sid });
+        const reconcile = (): void => {
+          const activeIds = new Set(src.getSnapshot().map((quote) => quote.id));
+          store.actions.syncSessionCommentIds(sid, activeIds);
+        };
+        const unsub = src.subscribe(reconcile);
+        subs.set(sid, unsub);
+        reconcile();
+      }
+    };
+    const offStore = store.subscribe(syncSubscriptions);
+    syncSubscriptions();
+    return () => {
+      offStore();
+      for (const unsub of subs.values()) unsub();
+      subs.clear();
+    };
+  });
 
   // Command: undo the latest undoable turn in the active session.
   ctx.commands.register({
@@ -297,10 +366,12 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       const id = `diff-comment:${crypto.randomUUID()}`;
       const sideLabel = input.side === "old" ? i18n.t("changes.review.sideOld") : i18n.t("changes.review.sideNew");
       const quote = buildReviewCommentQuote({ ...input, id, sideLabel });
-      composer.addQuote(quote, { kind: "session", sessionId: input.sessionId });
+      const composerSessionId = resolveComposerSessionForReview(input.sessionId);
+      composer.addQuote(quote, { kind: "session", sessionId: composerSessionId });
       store.actions.addComment({
         id,
         sessionId: input.sessionId,
+        composerSessionId,
         turnId: input.turnId,
         path: input.path,
         display: input.display,
@@ -312,8 +383,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       toast(i18n.t("changes.toast.commentAdded"));
     },
     removeComment: (sessionId, commentId) => {
+      const existing = store.getSnapshot().comments.find((item) => item.id === commentId);
+      const targetSessionId = existing?.composerSessionId ?? sessionId;
       store.actions.removeComment(commentId);
-      composer.removeQuote(commentId, { kind: "session", sessionId });
+      composer.removeQuote(commentId, { kind: "session", sessionId: targetSessionId });
     },
     focusComposer: () => {
       composer.focus();

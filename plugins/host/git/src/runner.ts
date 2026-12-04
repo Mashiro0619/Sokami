@@ -8,6 +8,7 @@ export interface GitRunOptions {
   readonly stdin?: string | Uint8Array;
   readonly timeoutMs?: number;
   readonly maxBytes?: number;
+  readonly env?: Readonly<Record<string, string>>;
 }
 
 export interface GitRunResult {
@@ -28,8 +29,14 @@ export function runGit(args: readonly string[], options: GitRunOptions): Promise
       GIT_ASKPASS: "",
       GCM_INTERACTIVE: "never",
     };
+    if (env.GIT_SSH_COMMAND === undefined || env.GIT_SSH_COMMAND.trim() === "") {
+      env.GIT_SSH_COMMAND = "ssh -o BatchMode=yes";
+    }
     if (options.readOnly === true) {
       env.GIT_OPTIONAL_LOCKS = "0";
+    }
+    if (options.env !== undefined) {
+      Object.assign(env, options.env);
     }
 
     const fullArgs = ["-c", "core.quotepath=false", ...args];

@@ -187,3 +187,55 @@ export async function listRemoteModels(
   }
   return models;
 }
+
+/**
+ * Lightweight connection probe for Anthropic-compatible gateways that do not expose `GET /v1/models` (404/405).
+ * Sends a minimal `POST /v1/messages` request: 2xx confirms reachability; 400 (e.g. invalid placeholder model id)
+ * confirms the endpoint and auth layer accepted the request; 401/403/404/429/5xx surface the classified error.
+ */
+export async function probeAnthropicConnection(
+  endpoint: AdapterEndpoint,
+  signal: AbortSignal,
+  fetch: typeof globalThis.fetch,
+): Promise<void> {
+  if (signal.aborted) throw signal.reason;
+  const base = endpoint.baseUrl.replace(/\/+$/, "");
+  const url = `${base.replace(/\/v1$/, "")}/v1/messages`;
+  const headers = listHeaders(endpoint);
+  headers.set("Content-Type", "application/json");
+  let status: number;
+  let body: string;
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        model: "claude-3-haiku-20240307",
+        max_tokens: 1,
+        messages: [{ role: "user", content: "ping" }],
+      }),
+      signal,
+    });
+    status = response.status;
+    body = await response.text();
+  } catch (thrown) {
+    if (signal.aborted) throw signal.reason;
+    const cause = thrown instanceof Error && thrown.cause instanceof Error ? `: ${thrown.cause.message}` : "";
+    throw failure(ModelErrorCode.network, `${thrown instanceof Error ? thrown.message : String(thrown)}${cause}`);
+  }
+  if (status >= 200 && status < 300) return;
+  const raw = `${status}: ${body.slice(0, RAW_BODY_MAX_LENGTH)}`;
+  // Auth/path/quota/server errors must fail immediately.
+  if (status === 401 || status === 403 || status === 404 || status === 405 || status === 429 || status >= 500) {
+    throw failure(classifyError(raw), raw);
+  }
+  // 400/422 complaining about the probe placeholder model proves the `/v1/messages` endpoint and credentials work.
+  if (status === 400 || status === 422) {
+    const code = classifyError(raw);
+    if (code === ModelErrorCode.unauthorized || code === ModelErrorCode.rateLimited) {
+      throw failure(code, raw);
+    }
+    return;
+  }
+  throw failure(classifyError(raw), raw);
+}

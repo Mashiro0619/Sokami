@@ -26,6 +26,8 @@ const sessionSearchArgs = z.strictObject({
   query: z.string().min(1).max(300),
   scope: z.enum(["project", "all"]).optional(),
   includeToolOutputs: z.boolean().optional(),
+  includeArchived: z.boolean().optional(),
+  includeSubagents: z.boolean().optional(),
   limit: z.number().int().min(1).max(30).optional(),
 });
 
@@ -48,25 +50,33 @@ function filterActiveEventsForSearch(events: readonly SessionEvent[]): SessionEv
       break;
     }
   }
-  if (!hasRewind) return [...events];
-  const active: SessionEvent[] = [];
-  for (const evt of events) {
-    if (evt.type === "session.rewound") {
-      const keep = evt.body.keepThroughSeq;
-      let writeIdx = 0;
-      for (let i = 0; i < active.length; i += 1) {
-        const prev = active[i];
-        if (prev !== undefined && (prev.seq <= keep || SEARCH_METADATA_EVENTS.has(prev.type))) {
-          active[writeIdx] = prev;
-          writeIdx += 1;
+  const active: SessionEvent[] = hasRewind ? [] : [...events];
+  if (hasRewind) {
+    for (const evt of events) {
+      if (evt.type === "session.rewound") {
+        const keep = evt.body.keepThroughSeq;
+        let writeIdx = 0;
+        for (let i = 0; i < active.length; i += 1) {
+          const prev = active[i];
+          if (prev !== undefined && (prev.seq <= keep || SEARCH_METADATA_EVENTS.has(prev.type))) {
+            active[writeIdx] = prev;
+            writeIdx += 1;
+          }
         }
+        active.length = writeIdx;
+      } else {
+        active.push(evt);
       }
-      active.length = writeIdx;
-    } else {
-      active.push(evt);
     }
   }
-  return active;
+  const supersededTurns = new Set<string>();
+  for (const evt of active) {
+    if (evt.type === "turn.started" && evt.body.retryOf !== undefined) {
+      supersededTurns.add(evt.body.retryOf);
+    }
+  }
+  if (supersededTurns.size === 0) return active;
+  return active.filter((evt) => evt.turnId === null || !supersededTurns.has(evt.turnId));
 }
 
 /** Extracts zero or one searchable document from a single immutable `SessionEvent`. */
@@ -218,7 +228,7 @@ export class SearchService extends Service {
     if (this.disposed) return;
     try {
       const { parentSessionId, isArchived } = this.resolveSessionLineage(summary);
-      if (event.type === "session.rewound") {
+      if (event.type === "session.rewound" || (event.type === "turn.started" && event.body.retryOf !== undefined)) {
         const sessions = this.deps.getSessions();
         if (sessions !== undefined) {
           this.indexSession(summary, sessions.getEvents(sessionId));
@@ -516,6 +526,14 @@ export class SearchService extends Service {
             type: "boolean",
             description: "Whether to include indexed tool outputs (default: false).",
           },
+          includeArchived: {
+            type: "boolean",
+            description: "Whether to include archived sessions (default: false).",
+          },
+          includeSubagents: {
+            type: "boolean",
+            description: "Whether to include delegated subagent sessions (default: false).",
+          },
           limit: { type: "integer", minimum: 1, maximum: 30, description: "Max hits to return (default: 10)." },
         },
       },
@@ -538,6 +556,8 @@ export class SearchService extends Service {
           query: parsed.data.query,
           ...(projectFilter === undefined ? {} : { projectId: projectFilter }),
           includeToolOutputs: parsed.data.includeToolOutputs ?? false,
+          includeArchived: parsed.data.includeArchived ?? false,
+          includeSubagents: parsed.data.includeSubagents ?? false,
           excludeTurnId: execCtx.turnId,
           excludeSessionIdForTitle: execCtx.sessionId,
           limit: parsed.data.limit ?? 10,

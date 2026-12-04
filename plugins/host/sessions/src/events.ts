@@ -69,6 +69,8 @@ export interface TitleSnapshot {
   provider: ProviderSnapshot;
   model: ModelSnapshot;
   maxOutputTokens: number;
+  /** Configured reasoning effort when auto-title uses non-`"off"` reasoning. */
+  reasoning?: ReasoningLevel;
   /** Recorded custom title system prompt when overridden via `@sokami/host-prompts`. */
   systemPrompt?: string;
 }
@@ -489,6 +491,7 @@ const eventSchema: z.ZodType<NewEvent> = z.discriminatedUnion("type", [
       provider,
       model,
       maxOutputTokens: z.number(),
+      reasoning: reasoningSchema.exactOptional(),
       systemPrompt: z.string().exactOptional(),
     }),
   }),

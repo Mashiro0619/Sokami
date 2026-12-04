@@ -13,6 +13,7 @@ import type {} from "@sokami/host-git/protocol";
 import type {} from "@sokami/host-mcp/protocol";
 import type {} from "@sokami/host-skills/protocol";
 import type {} from "@sokami/host-subagents/protocol";
+import type {} from "@sokami/host-workspace/protocol";
 import { createStore } from "@sokami/store";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { z } from "zod";
@@ -89,25 +90,41 @@ function isFileInsideDir(dirPath: string, candidatePath: string): boolean {
   return c.length > d.length && c.startsWith(`${d}/`);
 }
 
-function resolveActiveScope(ctx: Context): PanelScope {
+function joinWorkspacePath(base: string, ...parts: string[]): string {
+  const sep = base.includes("\\") ? "\\" : "/";
+  const cleanBase = base.replace(/[\\/]+$/, "");
+  return [cleanBase, ...parts].join(sep);
+}
+
+function resolveActiveScope(ctx: Context, dataDir: string | null): PanelScope {
   const current = ctx.sessions.currentSource.getSnapshot().current;
   let projectId: ProjectId | null = null;
+  let sessionId: SessionId | null = null;
+  let worktreePath: string | null = null;
   if (current !== null) {
     if (current.kind === "new") {
       projectId = current.projectId;
     } else {
-      projectId = ctx.sessions.get(current.sessionId)?.projectId ?? null;
+      sessionId = current.sessionId;
+      const summary = ctx.sessions.get(current.sessionId);
+      projectId = summary?.projectId ?? null;
+      worktreePath = summary?.worktree?.path ? summary.worktree.path : null;
     }
   }
   if (projectId === null) {
-    return { scopeId: "global", projectId: null, projectPath: null, projectName: null };
+    const workspacePath =
+      sessionId !== null && dataDir !== null ? joinWorkspacePath(dataDir, "workspaces", sessionId) : null;
+    return { scopeId: "global", projectId: null, projectPath: null, projectName: null, workspacePath, sessionId };
   }
   const project = ctx.projects.get(projectId);
+  const projectPath = project?.path ?? null;
   return {
     scopeId: projectId,
     projectId,
-    projectPath: project?.path ?? null,
+    projectPath,
     projectName: project?.name ?? null,
+    workspacePath: worktreePath ?? projectPath,
+    sessionId,
   };
 }
 
@@ -130,9 +147,19 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const preferredIdeSetting = settings.source(PREFERRED_IDE_KEY);
   const customCommandSetting = settings.source(CUSTOM_IDE_COMMAND_KEY);
 
+  const asideOpenByScope = new Map<string, boolean>();
+  let syncingScopeAside = false;
+  let dataDir: string | null = null;
+
   const model = createPanelModel({
-    onReveal: () => shell.setAsideOpen(true),
-    onDismiss: () => shell.setAsideOpen(false),
+    onReveal: () => {
+      asideOpenByScope.set(model.scopeSource.getSnapshot().scopeId, true);
+      shell.setAsideOpen(true);
+    },
+    onDismiss: () => {
+      asideOpenByScope.set(model.scopeSource.getSnapshot().scopeId, false);
+      shell.setAsideOpen(false);
+    },
     onLayoutChanged: (layout) => {
       settings.set(PANEL_LAYOUT_KEY, layout).catch((error: unknown) => {
         logger.warn("panel layout not saved", { error });
@@ -143,18 +170,51 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   let openInPreferredIdeImpl: (path: string, line?: number, col?: number) => void = () => {};
   new PanelService(ctx, model, (targetPath, line, col) => openInPreferredIdeImpl(targetPath, line, col));
 
-  // Sync active scope from `ctx.sessions` and `ctx.projects`.
+  // Sync active scope from `ctx.sessions` and `ctx.projects`, remembering `asideOpen` per scope.
   const syncScope = (): void => {
-    model.setScope(resolveActiveScope(ctx));
+    const prevScopeId = model.scopeSource.getSnapshot().scopeId;
+    const next = resolveActiveScope(ctx, dataDir);
+    const scopeChanged = prevScopeId !== next.scopeId;
+    if (scopeChanged) {
+      asideOpenByScope.set(prevScopeId, shell.asideOpen.getSnapshot());
+    }
+    model.setScope(next);
+    if (scopeChanged && asideOpenByScope.has(next.scopeId)) {
+      const remembered = asideOpenByScope.get(next.scopeId) ?? false;
+      if (shell.asideOpen.getSnapshot() !== remembered) {
+        syncingScopeAside = true;
+        try {
+          shell.setAsideOpen(remembered);
+        } finally {
+          syncingScopeAside = false;
+        }
+      }
+    }
   };
   syncScope();
+  void native
+    .paths()
+    .then((paths) => {
+      if (!loaded) return;
+      dataDir = paths.data;
+      syncScope();
+    })
+    .catch(() => {});
   ctx.effect(() => {
+    const offAside = shell.asideOpen.subscribe(() => {
+      if (syncingScopeAside) return;
+      asideOpenByScope.set(model.scopeSource.getSnapshot().scopeId, shell.asideOpen.getSnapshot());
+    });
     const offCurrent = sessions.currentSource.subscribe(syncScope);
     const offSessions = sessions.listSource.subscribe(syncScope);
     const offProjects = projects.listSource.subscribe(() => {
       syncScope();
       if (projects.status === "ready") {
-        model.pruneProjects(new Set(projects.list().map((project) => project.id)));
+        const valid = new Set(projects.list().map((project) => project.id));
+        model.pruneProjects(valid);
+        for (const key of asideOpenByScope.keys()) {
+          if (key !== "global" && !valid.has(key as ProjectId)) asideOpenByScope.delete(key);
+        }
       }
     });
     const offProjectState = projects.stateSource.subscribe(() => {
@@ -163,6 +223,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       }
     });
     return () => {
+      offAside();
       offCurrent();
       offSessions();
       offProjects();
@@ -246,23 +307,42 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       });
     }
 
-    const activeProjectPath = model.scopeSource.getSnapshot().projectPath;
+    const activeScope = model.scopeSource.getSnapshot();
+    const activeWorkspacePath = activeScope.workspacePath ?? activeScope.projectPath;
     const openingFileInsideProject =
-      options?.isDirectory !== true && activeProjectPath !== null && isFileInsideDir(activeProjectPath, targetPath);
+      options?.isDirectory !== true && activeWorkspacePath !== null && isFileInsideDir(activeWorkspacePath, targetPath);
 
-    native.ide
-      .open({
-        ideId: targetIdeId,
-        path: openingFileInsideProject ? activeProjectPath : targetPath,
-        ...(openingFileInsideProject ? { file: targetPath } : {}),
-        ...(options?.line !== undefined ? { line: options.line } : {}),
-        ...(options?.col !== undefined ? { column: options.col } : {}),
-        ...(targetIdeId === "custom" ? { customCommand: customCmd } : {}),
-      })
-      .catch((error: unknown) => {
-        logger.warn("open in external ide failed", { ideId: targetIdeId, targetPath, error });
-        toast.error(formatIdeError(error));
-      });
+    const launch = (): void => {
+      native.ide
+        .open({
+          ideId: targetIdeId,
+          path: openingFileInsideProject ? activeWorkspacePath : targetPath,
+          ...(openingFileInsideProject ? { file: targetPath } : {}),
+          ...(options?.line !== undefined ? { line: options.line } : {}),
+          ...(options?.col !== undefined ? { column: options.col } : {}),
+          ...(targetIdeId === "custom" ? { customCommand: customCmd } : {}),
+        })
+        .catch((error: unknown) => {
+          logger.warn("open in external ide failed", { ideId: targetIdeId, targetPath, error });
+          toast.error(formatIdeError(error));
+        });
+    };
+
+    // Standalone session scratch directories are created lazily on first open via `workspace/list`.
+    if (
+      options?.isDirectory === true &&
+      activeScope.projectId === null &&
+      activeScope.sessionId !== null &&
+      targetPath === activeScope.workspacePath &&
+      host.connection.getSnapshot().state === "connected"
+    ) {
+      void host
+        .request("workspace/list", { projectId: null, sessionId: activeScope.sessionId, relPath: "" })
+        .catch(() => {})
+        .finally(launch);
+      return;
+    }
+    launch();
   };
   openInPreferredIdeImpl = (targetPath, line, col) =>
     openTargetInIde(targetPath, {
@@ -283,16 +363,15 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   let fullOverviewGen = 0;
   let lastOverviewContextKey = "";
 
-  /** Resolves the root main session that owns the Overview Card (never switches to a child subagent). */
+  /** Resolves the root main session that owns the Overview Card (matches the focused pane scope, never a child subagent). */
   const resolveOverviewRootSessionId = (): SessionId | null => {
-    const panes = sessions.panesSource.getSnapshot();
-    const primaryTarget = panes.primary.target;
     const activeTarget = sessions.currentSource.getSnapshot().current;
+    const primaryTarget = sessions.panesSource.getSnapshot().primary.target;
     const candidate =
-      primaryTarget?.kind === "session"
-        ? primaryTarget.sessionId
-        : activeTarget?.kind === "session"
-          ? activeTarget.sessionId
+      activeTarget?.kind === "session"
+        ? activeTarget.sessionId
+        : primaryTarget?.kind === "session"
+          ? primaryTarget.sessionId
           : null;
     return resolveRootSessionId(candidate, sessions.list());
   };
@@ -573,9 +652,45 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         },
         onOpenProject: (projectPath, ideId) => openProjectInIde(projectPath, ideId),
         onRevealFolder: (projectPath) => {
-          native.shell.showItemInFolder(projectPath).catch((error: unknown) => {
-            logger.warn("reveal project folder failed", { projectPath, error });
-          });
+          const activeScope = model.scopeSource.getSnapshot();
+          const reveal = (): void => {
+            native.shell.showItemInFolder(projectPath).catch((error: unknown) => {
+              logger.warn("reveal project folder failed", { projectPath, error });
+            });
+          };
+          if (
+            activeScope.projectId === null &&
+            activeScope.sessionId !== null &&
+            projectPath === activeScope.workspacePath &&
+            host.connection.getSnapshot().state === "connected"
+          ) {
+            void host
+              .request("workspace/list", { projectId: null, sessionId: activeScope.sessionId, relPath: "" })
+              .catch(() => {})
+              .finally(reveal);
+            return;
+          }
+          reveal();
+        },
+        onSaveAsProject: (workspacePath) => {
+          const activeScope = model.scopeSource.getSnapshot();
+          const ensure =
+            activeScope.projectId === null &&
+            activeScope.sessionId !== null &&
+            host.connection.getSnapshot().state === "connected"
+              ? host
+                  .request("workspace/list", { projectId: null, sessionId: activeScope.sessionId, relPath: "" })
+                  .catch(() => {})
+              : Promise.resolve();
+          void ensure
+            .then(() => projects.add(workspacePath))
+            .then(({ project }) => {
+              toast(i18n.t("panel.ide.savedAsProject", { name: project.name }));
+            })
+            .catch((error: unknown) => {
+              const reason = error instanceof Error ? error.message : String(error);
+              toast.error(i18n.t("panel.ide.saveAsProjectFailed", { reason }));
+            });
         },
         onRefreshIdes: () => refreshIdes(true),
         onOpenWorkbenchSettings: () => void ctx.commands.run("settings.open", { page: "workbench" }),

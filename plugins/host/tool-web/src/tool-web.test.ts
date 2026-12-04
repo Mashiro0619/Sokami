@@ -260,4 +260,46 @@ describe("host-tool-web", () => {
     ctx.settings.set(WebToolSettingsKey.enabled, true);
     assert.ok(ctx.tools.resolveModelDefinitions(scope).some((t) => t.name === "web_fetch"));
   });
+
+  it("allows TUN Fake-IP (198.18.0.0/15) DNS answers while blocking literal 198.18.x.x URLs, uses proxyFetch, decodes charset, and renders clean tables/links/images", async () => {
+    // Literal 198.18.x.x stays blocked.
+    await assert.rejects(() => validateAndResolveUrl("http://198.18.0.1/test", { allowLocalhost: false }), /198\.18/);
+    // Domain resolved to 198.18.x.x (Clash/Sing-box TUN Fake-IP) is allowed.
+    const resolved = await validateAndResolveUrl("https://docs.example.com/guide", {
+      allowLocalhost: false,
+      lookup: async () => [{ address: "198.18.0.42", family: 4 }],
+    });
+    assert.equal(resolved.addresses[0]?.address, "198.18.0.42");
+
+    // proxyFetch bypasses local DNS and decodes declared non-UTF-8 charset (ISO-8859-1 / Latin-1).
+    let dnsCalled = false;
+    const proxied = await fetchWebDocument(
+      { url: "https://remote.example/page", format: "markdown" },
+      {
+        allowLocalhost: false,
+        signal: new AbortController().signal,
+        lookup: async () => {
+          dnsCalled = true;
+          throw new Error("should not run local DNS when proxy handles request");
+        },
+        proxyFetch: async () =>
+          new Response(new Uint8Array([0x63, 0x61, 0x66, 0xe9]), {
+            status: 200,
+            headers: { "content-type": "text/plain; charset=iso-8859-1" },
+          }),
+      },
+    );
+    assert.equal(dnsCalled, false);
+    assert.equal(proxied.body, "café");
+
+    // GFM tables, card block links, and image alt text convert cleanly.
+    const md = htmlToMarkdown(
+      `<a href="https://example.com"><h3>Title</h3><p>Desc</p></a>` +
+        `<img src="https://example.com/a.png" alt="Diagram">` +
+        `<table><tr><th>Name</th><th>Value</th></tr><tr><td>A</td><td>1</td></tr></table>`,
+    ).markdown;
+    assert.ok(md.includes("[Title Desc](https://example.com)"), md);
+    assert.ok(md.includes("![Diagram](https://example.com/a.png)"), md);
+    assert.ok(md.includes("| Name | Value |\n| --- | --- |\n| A | 1 |"), md);
+  });
 });

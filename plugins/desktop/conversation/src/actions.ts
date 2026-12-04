@@ -3,7 +3,7 @@
 
 import type { MethodName, ParamsOf, ProjectId, ResultOf, SessionId, TurnId } from "@sokami/contracts";
 import type { CurrentState, PanesState } from "@sokami/desktop-sessions";
-import type { ForkCut, Item } from "@sokami/host-sessions/protocol";
+import type { ForkCut, Item, UserAttachment } from "@sokami/host-sessions/protocol";
 import {
   addProjectError,
   editError,
@@ -51,7 +51,7 @@ export interface ConversationActions {
   /** Sends `turn/retry` for the session's last turn. Its state and failure live in the view store. */
   retry(sessionId: SessionId, turnId: TurnId): Promise<void>;
   /** Edits a turn's user message in-place via `turn/edit`, rewinding the tail and starting a fresh reply. */
-  edit(sessionId: SessionId, turnId: TurnId, text: string): Promise<Outcome>;
+  edit(sessionId: SessionId, turnId: TurnId, text: string, attachments?: readonly UserAttachment[]): Promise<Outcome>;
   /** The session got a new turn: a failed retry has nothing left to say. */
   turnsChanged(): void;
   /**
@@ -110,9 +110,13 @@ export function createConversationActions(options: ConversationActionsOptions): 
       actions.setRetry(sessionId, null);
     },
 
-    async edit(sessionId, turnId, text) {
+    async edit(sessionId, turnId, text, attachments) {
       try {
-        await request("turn/edit", { sessionId, turnId, input: { text } });
+        await request("turn/edit", {
+          sessionId,
+          turnId,
+          input: { text, ...(attachments === undefined ? {} : { attachments: [...attachments] }) },
+        });
       } catch (error) {
         return isDisconnected(error) ? "disconnected" : editError(error);
       }

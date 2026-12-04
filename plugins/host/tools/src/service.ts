@@ -431,6 +431,10 @@ export class ToolService extends Service {
       rawResult = { ...rawResult, hookContext: merged };
     }
 
+    if (tool.selfManagedOutputBudget === true) {
+      return rawResult;
+    }
+
     return applyOutputBudget(rawResult, {
       ...(this.resources === undefined ? {} : { resources: this.resources }),
       sessionId: execCtx.sessionId,

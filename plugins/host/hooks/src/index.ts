@@ -76,7 +76,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   let dataDir: string | undefined;
   let projects: Pick<ProjectService, "get"> | undefined;
-  let sessions: Pick<SessionService, "getSummary" | "resolveCwd"> | undefined;
+  let sessions: Pick<SessionService, "getSummary" | "resolveCwd" | "appendContextMessage"> | undefined;
 
   ctx.plugin({
     name: "hooks",
@@ -184,6 +184,16 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         if (res.action === "continue") {
           return { block: true, reason: res.reason, source: "hook:Stop" };
         }
+        if (res.additionalContext !== undefined) {
+          try {
+            inner.sessions.appendContextMessage(sessionId, {
+              source: "hook:Stop",
+              text: res.additionalContext,
+            });
+          } catch {
+            // Session may have been deleted before Stop hook completed.
+          }
+        }
         return { block: false };
       });
 
@@ -191,11 +201,20 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         const summary = inner.sessions.getSummary(sessionId);
         const projectId = summary?.projectId ?? null;
         const cwd = inner.sessions.resolveCwd(sessionId);
-        void service.runNotificationEvent(
-          "SessionStart",
-          { sessionId, ...(cwd === undefined ? {} : { cwd }) },
-          projectId,
-        );
+        void service
+          .runNotificationEvent("SessionStart", { sessionId, ...(cwd === undefined ? {} : { cwd }) }, projectId)
+          .then((res) => {
+            if (res.additionalContext !== undefined) {
+              try {
+                inner.sessions.appendContextMessage(sessionId, {
+                  source: "hook:SessionStart",
+                  text: res.additionalContext,
+                });
+              } catch {
+                // Ignore if session was already deleted.
+              }
+            }
+          });
       });
 
       inner.on("sessions/preCompact", async ({ sessionId, cwd, projectId, trigger, signal }) => {
@@ -212,22 +231,38 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       inner.on("permissions/approvalRequested", (approval) => {
         const projectId = sessions?.getSummary(approval.sessionId)?.projectId ?? null;
         const cwd = sessions?.resolveCwd(approval.sessionId);
-        void service.runNotificationEvent(
-          "PermissionRequest",
-          {
-            sessionId: approval.sessionId,
-            ...(cwd === undefined ? {} : { cwd }),
-            toolName: approval.toolName,
-            approval: {
+        const permissionMode =
+          typeof inner.permissions.getMode === "function" ? inner.permissions.getMode(approval.sessionId) : undefined;
+        void service
+          .runNotificationEvent(
+            "PermissionRequest",
+            {
+              sessionId: approval.sessionId,
+              ...(cwd === undefined ? {} : { cwd }),
+              ...(permissionMode === undefined ? {} : { permissionMode }),
               toolName: approval.toolName,
-              summary: approval.summary,
-              riskLevel: approval.riskLevel,
-              reason: approval.reason,
+              approval: {
+                toolName: approval.toolName,
+                summary: approval.summary,
+                riskLevel: approval.riskLevel,
+                reason: approval.reason,
+              },
             },
-          },
-          projectId,
-          approval.toolName,
-        );
+            projectId,
+            approval.toolName,
+          )
+          .then((res) => {
+            if (res.additionalContext !== undefined) {
+              try {
+                sessions?.appendContextMessage(approval.sessionId, {
+                  source: "hook:PermissionRequest",
+                  text: res.additionalContext,
+                });
+              } catch {
+                // Ignore if session was deleted.
+              }
+            }
+          });
       });
     },
   });

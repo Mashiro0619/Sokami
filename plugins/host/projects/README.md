@@ -46,7 +46,7 @@ interface ProjectService {
 | `get(id)` | ID 没有登记过时返回 `undefined`。在册的项目返回 `Project`。已移除的项目返回 `RemovedProject`：带 `removedAt` 以及移除前的 `name` 与 `path`，没有 `folderStatus`。调用方用 `"removedAt" in project` 区分两者。`sessions` 用它判断会话记录的项目是否还在册，并取已移除项目的名称和路径。 |
 | `add({ path })` | 规范化并校验路径，算出去重键。键属于一个在册的项目时返回它，`created: false`，不写库、不发通知。否则插入一行，`name` 取文件夹名，`folderStatus` 为 `available`，通知 `project/updated`。已移除的项目不参与去重：重新添加同一个文件夹得到一个新 ID 的项目。 |
 | `rename(id, name)` | `name` 去掉首尾空白后必须是 1–100 个字符。与当前名称相同则原样返回，不写库。否则更新 `name`、`updated_at`，通知 `project/updated`。只改显示名，不动文件夹。 |
-| `relocate(id, path)` | 把项目指向另一个文件夹。路径校验同 `add`。新路径的去重键属于另一个在册的项目时失败（`project.path_in_use`）。成功后更新 `path`、`path_key`、`updated_at`，`folderStatus` 置为 `available`，通知 `project/updated`。`name` 不变。 |
+| `relocate(id, path)` | 把项目指向另一个文件夹。路径校验同 `add`。新路径的去重键属于另一个在册的项目时失败（`project.path_in_use`）。成功后更新 `path`、`path_key`、`updated_at`，`folderStatus` 置为 `available`；若路径确有变化则先分发进程内事件 `projects/relocated(projectId, previousPath, nextPath)`，再通知 `project/updated`。`name` 不变。 |
 | `remove(id)` | 软移除：把这一行的 `removed_at` 置为当前时间，不删行，不碰磁盘上的文件夹，丢弃内存里它的 `folderStatus`。提交之后分发进程内事件 `projects/removed`，再通知 `project/removed`，顺序见[事件](#事件)。会话的处理见“移除项目时的会话”。 |
 | `refresh()` | 重新检查每个在册项目的文件夹，更新内存里的 `folderStatus`，对状态变了的项目各通知一次 `project/updated`，返回全部在册的项目。检查期间被移除或被重新定位的项目不更新、不通知：这次检查的结果说的已经不是它现在的文件夹。并发调用共用同一轮检查。 |
 

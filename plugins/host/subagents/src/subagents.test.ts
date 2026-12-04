@@ -800,4 +800,132 @@ describe("host-subagents", () => {
       service.dispose();
     }
   });
+
+  it("uses subagents.defaultModel when model is omitted and returns warning on unknown requested model", async () => {
+    const parentModelId: ModelId = newId("mdl", 1001);
+    const defaultModelId: ModelId = newId("mdl", 1002);
+    const parentId: SessionId = newId("ses", 1001);
+    const sessionsMap = new Map<SessionId, SessionSummary>();
+    sessionsMap.set(parentId, {
+      id: parentId,
+      projectId: null,
+      removedProject: null,
+      title: "Root",
+      delegationDepth: 0,
+      modelId: parentModelId,
+      protocol: null,
+      reasoning: "high",
+      createdAt: 1,
+      lastActivityAt: 1,
+      lastTurn: { id: newId("trn", 1001), status: "running" },
+      pinned: false,
+      tags: [],
+    });
+
+    const modelsById = new Map<
+      ModelId,
+      { id: ModelId; name: string; modelId: string; reasoningLevels: ("off" | "low" | "high")[] }
+    >([
+      [
+        parentModelId,
+        { id: parentModelId, name: "Parent Pro", modelId: "parent-pro", reasoningLevels: ["off", "low", "high"] },
+      ],
+      [
+        defaultModelId,
+        { id: defaultModelId, name: "Fast Worker", modelId: "fast-worker", reasoningLevels: ["off", "low"] },
+      ],
+    ]);
+
+    const ctx = new Context();
+    await ctx.plugin(toolsPlugin, {});
+    const service = new SubagentService(ctx, {
+      sessions: {
+        list: () => [...sessionsMap.values()],
+        getSummary: (id) => sessionsMap.get(id),
+        getEvents: () => [],
+        create: (input) => {
+          const id = newId("ses", 1100 + sessionsMap.size);
+          const s: SessionSummary = {
+            id,
+            projectId: input.projectId,
+            removedProject: null,
+            title: "",
+            kind: "subagent",
+            ...(input.parentSessionId === undefined ? {} : { parentSessionId: input.parentSessionId }),
+            ...(input.agentRole === undefined ? {} : { agentRole: input.agentRole }),
+            delegationDepth: input.delegationDepth ?? 1,
+            modelId: input.modelId,
+            protocol: input.protocol ?? null,
+            reasoning: input.reasoning,
+            createdAt: 2,
+            lastActivityAt: 2,
+            lastTurn: null,
+            pinned: false,
+            tags: [],
+          };
+          sessionsMap.set(id, s);
+          return s;
+        },
+        rename: (id, title) => {
+          const cur = sessionsMap.get(id);
+          if (cur === undefined) throw new Error("missing");
+          const next = { ...cur, title };
+          sessionsMap.set(id, next);
+          return next;
+        },
+        startTurn: () => newId("trn", 1200),
+        enqueueTurn: () => {
+          throw new Error("unused");
+        },
+        stopTurn: async () => {},
+        delete: async () => {},
+        appendContextMessage: () => {},
+      },
+      getPermissions: () => undefined,
+      getModels: () => ({
+        listProviders: () => [{ models: [...modelsById.values()] }] as never,
+        getModel: (id) => modelsById.get(id) as never,
+      }),
+      getGit: () => undefined,
+      getSettings: () =>
+        ({
+          get: (key: string) => (key === "subagents.defaultModel" ? defaultModelId : undefined),
+        }) as never,
+      getRpc: () => undefined,
+    });
+    ctx.tools.registerDynamicProvider((scope) => service.buildToolsForSession(scope));
+
+    try {
+      const baseCtx = {
+        sessionId: parentId,
+        turnId: newId("trn", 1001),
+        stepId: newId("stp", 1001),
+        callId: "c_mdl",
+        projectId: null,
+        cwd: ".",
+        workspaceRoot: ".",
+        sokamiDataRoot: ".",
+        delegationDepth: 0,
+        modelSupportsImages: false,
+        signal: new AbortController().signal,
+        onDelta: () => {},
+      };
+
+      const omitted = await ctx.tools.execute("spawn_agent", { role: "worker", task: "Check" }, baseCtx);
+      assert.equal(omitted.isError, false);
+      assert.equal(omitted.details?.modelName, "Fast Worker");
+      assert.equal(omitted.details?.warning, undefined);
+
+      const unknown = await ctx.tools.execute(
+        "spawn_agent",
+        { role: "reviewer", task: "Check", model: "nonexistent-model-xyz" },
+        baseCtx,
+      );
+      assert.equal(unknown.isError, false);
+      assert.equal(unknown.details?.modelName, "Fast Worker");
+      assert.match(String(unknown.details?.warning ?? ""), /nonexistent-model-xyz.*Fast Worker/);
+    } finally {
+      service.dispose();
+    }
+  });
 });

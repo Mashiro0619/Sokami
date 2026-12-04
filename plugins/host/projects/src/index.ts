@@ -23,6 +23,8 @@ declare module "@deepseek-ai/cordis" {
   interface Events {
     /** A project was removed and the removal is committed. Dispatched with `ctx.parallel`. */
     "projects/removed"(projectId: ProjectId): void;
+    /** A project was relocated to a different directory and the update is committed. Dispatched with `ctx.parallel`. */
+    "projects/relocated"(projectId: ProjectId, previousPath: string, nextPath: string): void;
   }
 }
 
@@ -51,6 +53,11 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
       // Not awaited: a failing listener does not undo a removal that is already committed.
       ctx.parallel("projects/removed", projectId).catch((error: unknown) => {
         logger.error("event listeners failed", { event: "projects/removed", error });
+      });
+    },
+    emitRelocated: (projectId, previousPath, nextPath) => {
+      ctx.parallel("projects/relocated", projectId, previousPath, nextPath).catch((error: unknown) => {
+        logger.error("event listeners failed", { event: "projects/relocated", error });
       });
     },
     warn: (message, fields) => logger.warn(message, fields),

@@ -1,7 +1,7 @@
 // The Host `mcp` plugin contract: server configs, trust digests, deferred loading, tools/resources/prompts RPCs.
 // Types and constants only — browser-safe for Desktop GUI `import type`.
 
-import type { JsonObject, ProjectId } from "@sokami/contracts";
+import type { CredentialId, JsonObject, ProjectId } from "@sokami/contracts";
 import type { ToolBehavioralAnnotations } from "@sokami/host-tools/protocol";
 
 export type McpTransportKind = "stdio" | "http";
@@ -167,6 +167,10 @@ declare module "@sokami/contracts" {
     "mcp/readResource": {
       params: { serverName: string; uri: string; projectId?: ProjectId | null };
       result: { contents: Array<{ uri: string; mimeType?: string; text?: string; blobBase64?: string }> };
+    };
+    "mcp/storeSecret": {
+      params: { serverKey: string; secret: string };
+      result: { credentialId: CredentialId; placeholder: string };
     };
   }
 

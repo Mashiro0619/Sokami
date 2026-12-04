@@ -22,7 +22,9 @@ import {
   extractExecutableFromRegValue,
   parseCustomCommandTemplate,
   parseRegQueryOutput,
+  quoteBatchArg,
   stripElectronRunAsNode,
+  UNSAFE_BATCH_ARG_RE,
 } from "./external-ide.ts";
 import { aggregateFontRecords, listSystemFonts } from "./fonts.ts";
 import {
@@ -37,7 +39,15 @@ import { createNotificationController, type NotificationLike } from "./notificat
 import { readProfilePatch } from "./profile-patch.ts";
 import { APP_ORIGIN, allowPermission, isOwnOrigin, originOf, resolveAsset, serveAsset } from "./security.ts";
 import { strings, text } from "./strings.ts";
-import { applyBounds, createWindowStateKeeper, menuTemplate, WINDOW_COLORS, windowOptions } from "./window.ts";
+import {
+  applyBounds,
+  buildContextMenuTemplate,
+  createWindowStateKeeper,
+  menuTemplate,
+  resolveRelaunchOptions,
+  WINDOW_COLORS,
+  windowOptions,
+} from "./window.ts";
 import { fitBounds, parseWindowState, readWindowState, type WindowState, writeWindowState } from "./window-state.ts";
 
 function scratch(): string {
@@ -152,6 +162,8 @@ test("inspectTargetHome rejects self, subpath, ancestor, and files; classifies e
   assert.deepEqual(inspectTargetHome(current, current), { ok: false, reason: "same_as_current" });
   assert.deepEqual(inspectTargetHome(current, child), { ok: false, reason: "inside_current" });
   assert.deepEqual(inspectTargetHome(current, base), { ok: false, reason: "contains_current" });
+  const otherDriveRoot = current.toUpperCase().startsWith("Z:") ? "Y:\\" : "Z:\\";
+  assert.deepEqual(inspectTargetHome(current, otherDriveRoot, "win32"), { ok: false, reason: "drive_root" });
   assert.deepEqual(inspectTargetHome(current, aFile), { ok: false, reason: "not_directory" });
   assert.deepEqual(inspectTargetHome(current, emptyDir), {
     ok: true,
@@ -255,7 +267,34 @@ test("a missing field, an extra key, a size below the minimum and non-JSON are a
   assert.equal(parseWindowState(JSON.stringify(withoutTheme)).kind, "invalid");
   assert.equal(parseWindowState(JSON.stringify({ ...STATE, extra: 1 })).kind, "invalid");
   assert.equal(parseWindowState(JSON.stringify({ ...STATE, bounds: { ...STATE.bounds, width: 100 } })).kind, "invalid");
+  assert.deepEqual(
+    parseWindowState(JSON.stringify({ ...STATE, bounds: { ...STATE.bounds, width: 719, height: 479 } })),
+    { kind: "ok", state: { ...STATE, bounds: { ...STATE.bounds, width: 720, height: 480 } } },
+  );
   assert.equal(parseWindowState("{not json").kind, "invalid");
+});
+
+test("buildContextMenuTemplate builds localized menus only for editable targets or selected text", () => {
+  const allEnabled = {
+    canUndo: true,
+    canRedo: false,
+    canCut: true,
+    canCopy: true,
+    canPaste: true,
+    canSelectAll: true,
+  };
+  assert.equal(buildContextMenuTemplate({ isEditable: false, selectionText: "", editFlags: allEnabled }), null);
+  const selMenu = buildContextMenuTemplate({ isEditable: false, selectionText: "hello", editFlags: allEnabled });
+  assert.equal(selMenu?.length, 1);
+  assert.equal(selMenu?.[0]?.role, "copy");
+  const editMenu = buildContextMenuTemplate({ isEditable: true, selectionText: "", editFlags: allEnabled });
+  assert.ok(editMenu !== null && editMenu.length >= 6);
+  assert.equal(editMenu[1]?.enabled, false);
+
+  assert.deepEqual(resolveRelaunchOptions({}), {});
+  assert.deepEqual(resolveRelaunchOptions({ PORTABLE_EXECUTABLE_FILE: "D:\\Apps\\Sokami-Portable.exe" }), {
+    execPath: "D:\\Apps\\Sokami-Portable.exe",
+  });
 });
 
 const PRIMARY = { x: 0, y: 0, width: 1920, height: 1040 };
@@ -611,7 +650,7 @@ test("the window colours equal the sidebar tokens of the theme stylesheet", () =
   });
 });
 
-test("window options carry the security baseline and the two boot arguments", () => {
+test("window options carry the security baseline, boot arguments, and omit icon when packaged", () => {
   const options = windowOptions({
     bounds: STATE.bounds,
     theme: "dark",
@@ -621,6 +660,7 @@ test("window options carry the security baseline and the two boot arguments", ()
     icon: "C:\\app\\build\\icon.ico",
   });
   assert.equal(options.show, false);
+  assert.equal(options.icon, undefined);
   assert.equal(options.backgroundColor, "#171717");
   assert.deepEqual(options.titleBarOverlay, { color: "#171717", symbolColor: "#fafafa", height: 32 });
   assert.deepEqual(options.webPreferences, {
@@ -639,6 +679,17 @@ test("window options carry the security baseline and the two boot arguments", ()
     preload: "C:\\app\\out\\preload\\index.cjs",
     additionalArguments: ["--sokami-app-version=0.1.0", "--sokami-theme=dark"],
   });
+
+  const devOptions = windowOptions({
+    bounds: STATE.bounds,
+    theme: "light",
+    appVersion: "0.1.0",
+    packaged: false,
+    preload: "C:\\app\\out\\preload\\index.cjs",
+    icon: "C:\\app\\build\\icon.ico",
+  });
+  assert.equal(devOptions.icon, "C:\\app\\build\\icon.ico");
+  assert.equal(devOptions.webPreferences?.devTools, true);
 });
 
 test("the packaged menu has the seven edit accelerators and no developer items", () => {
@@ -1005,6 +1056,33 @@ test("external-ide builds safe launch args, tokenizes custom templates, and vali
       args: ["--open", "D:\\My Project", "D:\\My Project\\a.ts:7:3"],
     },
   );
+  assert.deepEqual(
+    buildIdeLaunchArgs({ kind: "visual-studio" }, { path: "D:\\proj", file: "D:\\proj\\a.cs", line: 42 }),
+    ["/Edit", "D:\\proj\\a.cs", "/Command", "Edit.GoTo 42"],
+  );
+  assert.deepEqual(
+    parseCustomCommandTemplate('"D:\\Tools\\editor.exe"', {
+      dir: "D:\\My Project",
+      file: "",
+      line: "1",
+      col: "1",
+      isDirectory: true,
+    }),
+    { executable: "D:\\Tools\\editor.exe", args: ["D:\\My Project"] },
+  );
+  assert.deepEqual(
+    parseCustomCommandTemplate("code {dir} --goto {file}:{line}:{col}", {
+      dir: "D:\\My Project",
+      file: "",
+      line: "1",
+      col: "1",
+      isDirectory: true,
+    }),
+    { executable: "code", args: ["D:\\My Project"] },
+  );
+  assert.equal(quoteBatchArg("F:\\"), '"F:\\\\"');
+  assert.equal(UNSAFE_BATCH_ARG_RE.test("D:\\50% done\\proj"), false);
+  assert.equal(UNSAFE_BATCH_ARG_RE.test("D:\\%PATH%\\proj"), true);
   assert.equal(parseCustomCommandTemplate('"unclosed quote', { dir: "", file: "", line: "1", col: "1" }), null);
 
   assert.equal(accepts("sokami:ide:detect"), true);

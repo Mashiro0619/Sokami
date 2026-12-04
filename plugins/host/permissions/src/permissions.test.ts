@@ -24,6 +24,7 @@ import {
 import type { AssistantOutput, Model, ModelProvider, ModelStreamEvent } from "@sokami/host-models/protocol";
 import * as storagePlugin from "@sokami/host-storage";
 import * as toolsPlugin from "@sokami/host-tools";
+import { createAskUserTool } from "./ask-user.ts";
 import { analyzeCommand, isBannedPrefix } from "./command-parser.ts";
 import {
   createGuardianReviewer,
@@ -32,6 +33,7 @@ import {
   parseGuardianResponse,
 } from "./guardian.ts";
 import { initial } from "./migrations/0001-initial.ts";
+import { createProposePlanTool } from "./plan.ts";
 import { PermissionErrorCode, type PermissionMode } from "./protocol.ts";
 import { createPermissionStore } from "./rules.ts";
 import { PermissionService } from "./service.ts";
@@ -435,12 +437,15 @@ test("Guardian escapes prompt-injection tags, tracks seq-based context beyond 24
   const r2 = await reviewer.review(baseInput);
   assert.equal(r2.action, "manual");
 
-  // 3rd consecutive denial in same turn trips the circuit breaker -> hard deny!
-  const r3 = await reviewer.review(baseInput);
-  assert.equal(r3.action, "deny");
-  assert.equal(r3.circuitTripped, true);
+  // 3rd parallel `"manual"` escalation must NOT prematurely trip the circuit breaker before the user decides!
+  const r3Manual = await reviewer.review(baseInput);
+  assert.equal(r3Manual.action, "manual");
+  assert.equal(r3Manual.circuitTripped, undefined);
 
-  // 4th call in same turn immediately denied without hitting model again!
+  // 3 consecutive actual manual denials trip the circuit breaker -> next call immediately hard-denied without hitting model!
+  assert.equal(reviewer.recordManualDenial(sessionId), false);
+  assert.equal(reviewer.recordManualDenial(sessionId), false);
+  assert.equal(reviewer.recordManualDenial(sessionId), true);
   const beforeCalls = callCount;
   const r4 = await reviewer.review(baseInput);
   assert.equal(r4.action, "deny");
@@ -1522,4 +1527,333 @@ test("auto_review Guardian reports guardian_reviewing/awaiting_approval phases a
     cacheReadTokens: 1_700,
     cacheWriteTokens: 0,
   });
+});
+
+test("steerSignal wakes pending ask_user, propose_plan, and manual approval waits without aborting turn signal", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "sokami-perm-steer-"));
+  const dataDir = join(dir, "data");
+  mkdirSync(dataDir, { recursive: true });
+  const ctx = new Context();
+  new FakePlatform(ctx, dataDir);
+  await ctx.plugin(storagePlugin);
+  await ctx.plugin(toolsPlugin, {});
+  ctx.storage.migrate("permissions", [initial]);
+  const store = createPermissionStore(ctx.storage);
+  const service = new PermissionService(ctx, {
+    store,
+    tools: ctx.tools,
+    rpc: { notify: () => {} },
+    settings: {
+      get: <K extends SettingKey>(key: K) => {
+        if (key === "permissions.defaultMode") return "ask" as SettingValues[K];
+        if (key === "permissions.guardianModel") return null as SettingValues[K];
+        if (key === "permissions.guardianReasoning") return "off" as SettingValues[K];
+        if (key === "permissions.guardianTimeoutMs") return 30_000 as SettingValues[K];
+        return true as SettingValues[K];
+      },
+      set: () => {},
+    },
+    getModels: () => undefined,
+    getSessions: () => undefined,
+    getResources: () => undefined,
+  });
+  t.after(async () => {
+    service.cancelAllPending();
+    await ctx.fiber.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  ctx.tools.addGuard(service.createGuard());
+  const askUser = createAskUserTool({ requestClarification: (input) => service.requestClarification(input) });
+  const proposePlan = createProposePlanTool({ requestPlanReview: (input) => service.requestPlanReview(input) });
+  ctx.tools.register(askUser);
+  ctx.tools.register(proposePlan);
+  ctx.tools.register({
+    name: "write",
+    description: "mock write",
+    category: "write",
+    concurrency: "exclusive",
+    parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+    describeTarget: (args) => ({ kind: "write_file", paths: [String(args.path ?? "")], summary: "write" }),
+    execute: async () => ({ content: [{ type: "text", text: "ok" }], isError: false, outcome: "completed" }),
+  });
+
+  const sessionId = newId("ses");
+  service.setMode("ask", sessionId);
+  const turnAc = new AbortController();
+
+  // 1. ask_user woken by steerSignal -> non-error steered result and pending cleared.
+  const steer1 = new AbortController();
+  const askPromise = ctx.tools.execute(
+    "ask_user",
+    { questions: [{ id: "q1", title: "Pick one?" }] },
+    {
+      sessionId,
+      turnId: newId("trn"),
+      stepId: newId("stp"),
+      callId: "c_ask",
+      cwd: dir,
+      workspaceRoot: dir,
+      sokamiDataRoot: join(dir, ".sokami"),
+      modelSupportsImages: false,
+      signal: turnAc.signal,
+      steerSignal: steer1.signal,
+      onDelta: () => {},
+    },
+  );
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(service.listPending(sessionId).clarifications.length, 1);
+  steer1.abort();
+  const askRes = await askPromise;
+  assert.equal(askRes.isError, false);
+  assert.equal(askRes.details?.steered, true);
+  assert.equal(service.listPending(sessionId).clarifications.length, 0);
+
+  // 2. propose_plan woken by steerSignal -> non-error steered result and pending cleared.
+  const steer2 = new AbortController();
+  const planPromise = ctx.tools.execute(
+    "propose_plan",
+    { title: "My Plan", markdown: "# Plan\n- step 1" },
+    {
+      sessionId,
+      turnId: newId("trn"),
+      stepId: newId("stp"),
+      callId: "c_plan",
+      cwd: dir,
+      workspaceRoot: dir,
+      sokamiDataRoot: join(dir, ".sokami"),
+      modelSupportsImages: false,
+      signal: turnAc.signal,
+      steerSignal: steer2.signal,
+      onDelta: () => {},
+    },
+  );
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(service.listPending(sessionId).plans.length, 1);
+  steer2.abort();
+  const planRes = await planPromise;
+  assert.equal(planRes.isError, false);
+  assert.equal(planRes.details?.steered, true);
+  assert.equal(service.listPending(sessionId).plans.length, 0);
+
+  // 3. Manual approval woken by steerSignal -> interrupted with steer reason and pending cleared.
+  const steer3 = new AbortController();
+  const writePromise = ctx.tools.execute(
+    "write",
+    { path: join(dir, "a.txt") },
+    {
+      sessionId,
+      turnId: newId("trn"),
+      stepId: newId("stp"),
+      callId: "c_write",
+      cwd: dir,
+      workspaceRoot: dir,
+      sokamiDataRoot: join(dir, ".sokami"),
+      modelSupportsImages: false,
+      signal: turnAc.signal,
+      steerSignal: steer3.signal,
+      onDelta: () => {},
+    },
+  );
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(service.listPending(sessionId).approvals.length, 1);
+  steer3.abort();
+  const writeRes = await writePromise;
+  assert.equal(writeRes.outcome, "interrupted");
+  assert.ok(writeRes.content[0]?.type === "text" && writeRes.content[0].text.includes("steering"));
+  assert.equal(service.listPending(sessionId).approvals.length, 0);
+});
+
+test("path allow_session authorizes sibling reads in same external dir without bypassing deny rules, and allow_always uses wildcard toolName", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "sokami-perm-dir-"));
+  const ws = join(root, "ws");
+  const ext = join(root, "external-docs");
+  mkdirSync(ws, { recursive: true });
+  mkdirSync(ext, { recursive: true });
+  const fileA = join(ext, "a.md");
+  const fileB = join(ext, "b.md");
+  const fileSecret = join(ext, "secret.md");
+  writeFileSync(fileA, "A", "utf8");
+  writeFileSync(fileB, "B", "utf8");
+  writeFileSync(fileSecret, "SECRET", "utf8");
+
+  const dataDir = join(root, "data");
+  mkdirSync(dataDir, { recursive: true });
+  const ctx = new Context();
+  new FakePlatform(ctx, dataDir);
+  await ctx.plugin(storagePlugin);
+  await ctx.plugin(toolsPlugin, {});
+  ctx.storage.migrate("permissions", [initial]);
+  const store = createPermissionStore(ctx.storage);
+  const service = new PermissionService(ctx, {
+    store,
+    tools: ctx.tools,
+    rpc: { notify: () => {} },
+    settings: {
+      get: <K extends SettingKey>(key: K) => {
+        if (key === "permissions.defaultMode") return "workspace_auto" as SettingValues[K];
+        if (key === "permissions.guardianModel") return null as SettingValues[K];
+        if (key === "permissions.guardianReasoning") return "off" as SettingValues[K];
+        if (key === "permissions.guardianTimeoutMs") return 30_000 as SettingValues[K];
+        return true as SettingValues[K];
+      },
+      set: () => {},
+    },
+    getModels: () => undefined,
+    getSessions: () => undefined,
+    getResources: () => undefined,
+  });
+  t.after(async () => {
+    service.cancelAllPending();
+    await ctx.fiber.dispose();
+    rmSync(root, { recursive: true, force: true });
+  });
+  ctx.tools.addGuard(service.createGuard());
+  ctx.tools.register({
+    name: "read",
+    description: "mock read",
+    category: "read",
+    concurrency: "exclusive",
+    parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+    describeTarget: (args) => ({ kind: "read_file", paths: [String(args.path ?? "")], summary: "read" }),
+    execute: async () => ({ content: [{ type: "text", text: "ok" }], isError: false, outcome: "completed" }),
+  });
+
+  const sessionId = newId("ses");
+  service.setMode("workspace_auto", sessionId);
+  service.addRule({
+    scope: "global",
+    projectId: null,
+    toolName: "*",
+    pattern: { kind: "path_prefix", path: fileSecret, access: "any" },
+    decision: "deny",
+    note: null,
+  });
+  const baseCtx = {
+    sessionId,
+    turnId: newId("trn"),
+    stepId: newId("stp"),
+    callId: "c_read",
+    cwd: ws,
+    workspaceRoot: ws,
+    sokamiDataRoot: join(root, ".sokami"),
+    modelSupportsImages: false,
+    signal: new AbortController().signal,
+    onDelta: () => {},
+  };
+
+  // Approving fileA with `allow_session` unlocks sibling fileB in the same external directory.
+  const pA = ctx.tools.execute("read", { path: fileA }, baseCtx);
+  await new Promise((r) => setTimeout(r, 20));
+  const apr = service.listPending(sessionId).approvals[0];
+  assert.ok(apr !== undefined);
+  service.respondApproval({ approvalId: apr.id, decision: "allow_session" });
+  assert.equal((await pA).isError, false);
+
+  const resB = await ctx.tools.execute("read", { path: fileB }, { ...baseCtx, callId: "c_read_b" });
+  assert.equal(resB.isError, false);
+
+  // Explicit deny rule MUST still block `fileSecret` even inside the session-allowed directory!
+  const resSecret = await ctx.tools.execute("read", { path: fileSecret }, { ...baseCtx, callId: "c_read_sec" });
+  assert.equal(resSecret.isError, true);
+
+  // `allow_always` on a path approval saves `toolName: "*"` so `edit`/`write`/`read` all share the rule.
+  const ext2 = join(root, "other-dir");
+  mkdirSync(ext2, { recursive: true });
+  const fileC = join(ext2, "c.md");
+  writeFileSync(fileC, "C", "utf8");
+  const pC = ctx.tools.execute("read", { path: fileC }, { ...baseCtx, callId: "c_read_c" });
+  await new Promise((r) => setTimeout(r, 20));
+  const aprC = service.listPending(sessionId).approvals[0];
+  assert.ok(aprC !== undefined);
+  service.respondApproval({ approvalId: aprC.id, decision: "allow_always" });
+  assert.equal((await pC).isError, false);
+  const saved = service.listRules().find((r) => r.pattern.kind === "path_prefix" && r.pattern.path === fileC);
+  assert.equal(saved?.toolName, "*");
+});
+
+test("Guardian passes configured reasoning level and raises maxOutputTokens cap to 2048", async () => {
+  const modelId = newId("mdl");
+  const providerId = newId("mpr");
+  let capturedReasoning: string | undefined;
+  let capturedMaxTokens: number | undefined;
+  const mockModel: Model = {
+    id: modelId,
+    providerId,
+    modelId: "reasoning-model",
+    name: "Reasoning Model",
+    protocol: "openai-completions",
+    protocols: null,
+    baseUrl: null,
+    fullUrl: false,
+    contextWindow: 128_000,
+    maxOutputTokens: 8192,
+    reasoningLevels: ["low", "medium", "high"],
+    reasoningOffParam: null,
+    input: ["text"],
+    compat: null,
+    authMode: null,
+    promptCache: null,
+    revision: "1",
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const reviewer = createGuardianReviewer({
+    getModels: () => ({
+      getModel: () => mockModel,
+      getProvider: () => ({
+        id: providerId,
+        name: "Mock",
+        protocol: "openai-completions",
+        baseUrl: "https://api.example.com/v1",
+        fullUrl: false,
+        apiKey: { set: true, hint: "1234", envVar: null, envSet: false, unreadable: false },
+        authMode: "bearer",
+        promptCache: true,
+        headers: {},
+        compat: null,
+        proxy: { mode: "inherit" },
+        models: [mockModel],
+        revision: "1",
+        createdAt: 1,
+        updatedAt: 1,
+      }),
+      resolveProtocols: () => ({ supported: ["openai-completions"], defaultProtocol: "openai-completions" }),
+      stream: async function* (req): AsyncIterable<ModelStreamEvent> {
+        capturedReasoning = req.reasoning;
+        capturedMaxTokens = req.maxOutputTokens;
+        yield {
+          type: "end",
+          output: {
+            blocks: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  risk_level: "low",
+                  user_authorization: "high",
+                  outcome: "allow",
+                  rationale: "Safe",
+                }),
+              },
+            ],
+            outcome: "completed",
+          },
+        };
+      },
+    }),
+  });
+  const res = await reviewer.review({
+    sessionId: newId("ses"),
+    sessionModelId: modelId,
+    guardianModelId: null,
+    reasoning: "medium",
+    timeoutMs: 10_000,
+    contextItems: [],
+    toolName: "shell",
+    summary: "pnpm test",
+    command: "pnpm test",
+    signal: new AbortController().signal,
+  });
+  assert.equal(res.action, "allow");
+  assert.equal(capturedReasoning, "medium");
+  assert.equal(capturedMaxTokens, 2048);
 });

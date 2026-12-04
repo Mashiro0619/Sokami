@@ -7,13 +7,14 @@ import type {} from "@sokami/host-platform";
 import type { ProjectService } from "@sokami/host-projects";
 import type {} from "@sokami/host-references";
 import type {} from "@sokami/host-rpc";
-import type {} from "@sokami/host-sessions";
+import type { SessionService } from "@sokami/host-sessions";
 import type {} from "@sokami/host-settings";
 import type {} from "@sokami/host-storage";
 import type {} from "@sokami/host-tools";
 import { z } from "zod";
 import { initial } from "./migrations/0001-initial.ts";
 import { secretAcl } from "./migrations/0002-secret-acl.ts";
+import { sessionTools } from "./migrations/0003-session-tools.ts";
 import { type McpServerConfig, McpSettingsKey } from "./protocol.ts";
 import { McpService } from "./service.ts";
 
@@ -109,9 +110,13 @@ const readResourceSchema: z.ZodType<ParamsOf<"mcp/readResource">> = z.strictObje
   uri: z.string().min(1).max(2048),
   projectId: projectIdSchema.nullable().exactOptional(),
 });
+const storeSecretSchema: z.ZodType<ParamsOf<"mcp/storeSecret">> = z.strictObject({
+  serverKey: z.string().min(1).max(256),
+  secret: z.string().min(1).max(16_384),
+});
 
 export function apply(ctx: Context, _config: z.output<typeof Config>): void {
-  ctx.storage.migrate("mcp", [initial, secretAcl]);
+  ctx.storage.migrate("mcp", [initial, secretAcl, sessionTools]);
   ctx.settings.declare(McpSettingsKey.deferThreshold, {
     schema: z.number().int().min(0).max(500),
     default: 20,
@@ -120,6 +125,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   let dataDir: string | undefined;
   let projects: Pick<ProjectService, "get" | "list"> | undefined;
   let credentials: Pick<CredentialsService, "get" | "set" | "delete"> | undefined;
+  let sessions: Pick<SessionService, "getEvents"> | undefined;
 
   ctx.plugin({
     name: "mcp",
@@ -158,6 +164,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     getProjects: () => projects,
     getSettings: () => ctx.settings,
     getCredentials: () => credentials,
+    getSessions: () => sessions,
     getRpc: () => ctx.rpc,
     warn: (message, fields) => ctx.logger.warn(message, fields),
   });
@@ -174,10 +181,20 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     name: "mcp",
     inject: ["sessions"],
     apply(inner: Context) {
+      sessions = inner.sessions;
+      inner.effect(() => () => {
+        sessions = undefined;
+      });
       inner.sessions.registerContextSource({
         id: "mcp-catalog",
         order: 35,
+        refreshWhenChanged: true,
         collect: ({ projectId }) => service.renderDeferredCatalog(projectId),
+      });
+      inner.sessions.addBeforeUserMessageHook(async ({ projectId, text, signal }) => {
+        const block = await service.resolveResourceMentions(text, projectId, signal);
+        if (block === null) return undefined;
+        return { additionalContext: block, source: "mcp-resource" };
       });
       inner.on("sessions/created", (sessionId: SessionId) => {
         const pid = inner.sessions.getSummary(sessionId)?.projectId ?? null;
@@ -287,12 +304,22 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     params: readResourceSchema,
     handler: async (params) => ({ contents: await service.readResource(params) }),
   });
+  ctx.rpc.method("mcp/storeSecret", {
+    params: storeSecretSchema,
+    handler: async ({ serverKey, secret }) => {
+      const credentialId = await service.storeServerSecret(serverKey, secret);
+      return { credentialId, placeholder: `\${secret:${credentialId}}` };
+    },
+  });
 
   ctx.on("sessions/deleted", (sessionId: SessionId) => {
     service.clearSession(sessionId);
   });
   ctx.on("projects/removed", (projectId: ProjectId) => {
     void service.handleProjectRemoved(projectId);
+  });
+  ctx.on("projects/relocated", (projectId: ProjectId) => {
+    void service.handleProjectRelocated(projectId);
   });
 
   ctx.effect(() => async () => {

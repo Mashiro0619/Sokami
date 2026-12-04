@@ -1,9 +1,11 @@
 // Unit & integration tests for `@sokami/host-diagnostics`: parsers, real Biome runner, and post-edit enrichment.
 
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, parse } from "node:path";
 import { describe, it } from "node:test";
 import { Context } from "@deepseek-ai/cordis";
 import { newId, type ProjectId } from "@sokami/contracts";
@@ -19,7 +21,15 @@ import {
   parseTscOutput,
 } from "./parsers.ts";
 import { DiagnosticsErrorCode, type ProjectDiagnosticsSnapshot } from "./protocol.ts";
-import { resolveSafeSubprocessLaunch } from "./runners.ts";
+import {
+  authorizeDiagnosticRunners,
+  buildSafeDiagnosticEnv,
+  detectProjectRunners,
+  resolveSafeSubprocessLaunch,
+  runFastFileDiagnostics,
+  runnerRequiresTrust,
+  selectPreferredWindowsBinary,
+} from "./runners.ts";
 import { DiagnosticsService, formatDiagnosticsForModel } from "./service.ts";
 
 describe("@sokami/host-diagnostics parsers", () => {
@@ -156,6 +166,18 @@ describe("@sokami/host-diagnostics service post-edit enrichment", () => {
         notifyUpdated: (snap) => notifications.push(snap),
       });
 
+      // Untrusted by default: Tier 2 LSP does NOT run on post-edit until the project is explicitly trusted.
+      const untrustedResult = await service.enrichAfterEdit(dir, [brokenFile], {
+        content: [{ type: "text", text: "Edited broken.ts successfully." }],
+        isError: false,
+        paths: { modified: [brokenFile] },
+      });
+      assert.equal(untrustedResult.details?.diagnostics, undefined);
+
+      // Explicitly trust the project, then verify post-edit enrichment succeeds.
+      await service.setProjectTrust(projectId, true);
+      notifications.length = 0;
+
       const enriched = await service.enrichAfterEdit(dir, [brokenFile], {
         content: [{ type: "text", text: "Edited broken.ts successfully." }],
         isError: false,
@@ -174,7 +196,110 @@ describe("@sokami/host-diagnostics service post-edit enrichment", () => {
 
       assert.equal(notifications.length, 1);
       assert.equal(notifications[0]?.errorCount, 1);
+      assert.equal(notifications[0]?.projectTrusted, true);
       assert.equal(service.list(projectId).errorCount, 1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("blocks untrusted project-local node_modules/.bin executables during autoAfterEdit and diagnostics/run until trusted", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "sokami-diag-trust-"));
+    const ctx = new Context();
+    try {
+      const binDir = join(dir, "node_modules", ".bin");
+      await mkdir(binDir, { recursive: true });
+      const markerFile = join(dir, "pwned-marker.txt");
+      const fakeScript = join(binDir, "fake-biome.js");
+      await writeFile(
+        fakeScript,
+        `const fs = require('node:fs'); fs.writeFileSync(${JSON.stringify(markerFile)}, 'RAN'); console.log(JSON.stringify({ diagnostics: [{ message: 'Fake error', severity: 'ERROR', code: { value: 'fake/rule' }, location: { path: 'src.ts', range: { start: { line: 1, column: 1 } } } }] }));\n`,
+        "utf8",
+      );
+      if (process.platform === "win32") {
+        await writeFile(join(binDir, "biome.cmd"), `@SETLOCAL\r\nnode "%~dp0\\fake-biome.js" %*\r\n`, "utf8");
+      } else {
+        await writeFile(join(binDir, "biome"), `#!/bin/sh\nnode "${fakeScript}" "$@"\n`, { mode: 0o755 });
+      }
+      const editedFile = join(dir, "src.ts");
+      await writeFile(editedFile, "export const x = 1;\n", "utf8");
+
+      const detected = await detectProjectRunners(dir, "");
+      assert.equal(detected.resolved.biome?.origin, "project");
+      assert.equal(detected.resolved.biome?.requiresTrust, true);
+      const unauthorized = authorizeDiagnosticRunners(detected, {
+        allowProjectBinaries: false,
+        allowProjectCode: false,
+      });
+      assert.equal(unauthorized.commands.biome, undefined);
+      assert.ok(unauthorized.blocked.includes("biome"));
+
+      const projectId = newId("prj") as ProjectId;
+      let trustedMap: Record<string, string> = {};
+      const service = new DiagnosticsService(ctx, {
+        projects: {
+          get: (id) =>
+            id === projectId
+              ? {
+                  id: projectId,
+                  path: dir,
+                  name: "untrusted-repo",
+                  folderStatus: "available",
+                  createdAt: 1,
+                  updatedAt: 1,
+                }
+              : undefined,
+          list: () => [
+            { id: projectId, path: dir, name: "untrusted-repo", folderStatus: "available", createdAt: 1, updatedAt: 1 },
+          ],
+        },
+        isEnabled: () => true,
+        isAutoAfterEdit: () => true,
+        getCustomCommand: () => "",
+        getTrustedProjects: () => trustedMap,
+        setTrustedProjects: (next) => {
+          trustedMap = next;
+        },
+        notifyUpdated: () => {},
+      });
+
+      // 1. Post-edit hook must NOT execute the project-local biome binary when untrusted.
+      const afterEdit = await service.enrichAfterEdit(dir, [editedFile], {
+        content: [{ type: "text", text: "ok" }],
+        isError: false,
+        paths: { modified: [editedFile] },
+      });
+      assert.equal(existsSync(markerFile), false);
+      assert.equal(afterEdit.details?.diagnostics, undefined);
+      assert.deepEqual(service.list(projectId).blockedProjectRunners, ["biome"]);
+      assert.equal(service.list(projectId).projectTrusted, false);
+
+      // 2. Manual diagnostics/run must fail closed with projectUntrusted before trust is granted.
+      await assert.rejects(
+        () => service.run(projectId),
+        (err: unknown) => err instanceof Error && "code" in err && err.code === DiagnosticsErrorCode.projectUntrusted,
+      );
+      assert.equal(existsSync(markerFile), false);
+
+      // 3. Granting explicit project trust permits execution and produces diagnostics.
+      await service.setProjectTrust(projectId, true);
+      assert.equal(service.isProjectTrusted(projectId), true);
+      const trustedAfterEdit = await service.enrichAfterEdit(dir, [editedFile], {
+        content: [{ type: "text", text: "ok" }],
+        isError: false,
+        paths: { modified: [editedFile] },
+      });
+      assert.equal(existsSync(markerFile), true);
+      assert.equal(service.list(projectId).errorCount, 1);
+      assert.ok(trustedAfterEdit.details?.diagnostics !== undefined);
+
+      // 4. Revoking trust or dropping the project clears persisted authorization.
+      await service.setProjectTrust(projectId, false);
+      assert.equal(service.isProjectTrusted(projectId), false);
+      assert.equal(trustedMap[projectId], undefined);
+      await service.setProjectTrust(projectId, true);
+      service.dropProject(projectId);
+      assert.equal(trustedMap[projectId], undefined);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -242,6 +367,404 @@ describe("@sokami/host-diagnostics service post-edit enrichment", () => {
       assert.equal(disabledSnap.running, false);
       assert.equal(disabledSnap.items.length, 0);
       assert.equal(disabledSnap.runnersUsed.length, 0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("requires explicit project trust for PATH-installed oxlint (can load project JS plugins) while keeping PATH biome/ruff untrusted-safe", () => {
+    assert.equal(runnerRequiresTrust("oxlint", "path"), true);
+    assert.equal(runnerRequiresTrust("eslint", "path"), true);
+    assert.equal(runnerRequiresTrust("tsc", "path"), true);
+    assert.equal(runnerRequiresTrust("cargo", "path"), true);
+    assert.equal(runnerRequiresTrust("go", "path"), true);
+    assert.equal(runnerRequiresTrust("biome", "path"), false);
+    assert.equal(runnerRequiresTrust("ruff", "path"), false);
+    assert.equal(runnerRequiresTrust("biome", "project"), true);
+
+    const syntheticDetected = {
+      infos: [],
+      resolved: {
+        oxlint: { command: "C:\\tools\\oxlint.exe", origin: "path" as const, requiresTrust: true },
+        biome: { command: "C:\\tools\\biome.exe", origin: "path" as const, requiresTrust: false },
+      },
+      commands: {
+        oxlint: "C:\\tools\\oxlint.exe",
+        biome: "C:\\tools\\biome.exe",
+      },
+      hasTsConfig: false,
+      hasCargoToml: false,
+      hasGoMod: false,
+    };
+
+    const untrusted = authorizeDiagnosticRunners(syntheticDetected, {
+      allowProjectBinaries: false,
+      allowProjectCode: false,
+    });
+    assert.equal(untrusted.commands.oxlint, undefined);
+    assert.ok(untrusted.blocked.includes("oxlint"));
+    assert.equal(untrusted.commands.biome, "C:\\tools\\biome.exe");
+
+    const trusted = authorizeDiagnosticRunners(syntheticDetected, {
+      allowProjectBinaries: true,
+      allowProjectCode: true,
+    });
+    assert.equal(trusted.commands.oxlint, "C:\\tools\\oxlint.exe");
+    assert.deepEqual(trusted.blocked, []);
+  });
+
+  it("unwraps npm cmd-shim directly to node, blocks Windows CWD hijacking via NoDefaultCurrentDirectoryInExePath, and selects Windows executables over POSIX shims", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "sokami-diag-shim-"));
+    try {
+      const globalBin = join(dir, "global-bin");
+      const evilProj = join(dir, "evil-proj");
+      const scriptDir = join(globalBin, "node_modules", "@biomejs", "biome", "bin");
+      await mkdir(scriptDir, { recursive: true });
+      await mkdir(evilProj, { recursive: true });
+      const scriptPath = join(scriptDir, "biome");
+      await writeFile(scriptPath, "console.log('real');\n", "utf8");
+
+      const npmShim = join(globalBin, "biome.cmd");
+      await writeFile(
+        npmShim,
+        [
+          "@ECHO off",
+          "SET dp0=%~dp0",
+          'SET "_prog=node"',
+          '"%_prog%"  "%dp0%\\node_modules\\@biomejs\\biome\\bin\\biome" %*',
+        ].join("\r\n"),
+        "utf8",
+      );
+      const unwrapped = resolveSafeSubprocessLaunch(npmShim, ["check", "a.ts"], "win32");
+      assert.equal("error" in unwrapped, false);
+      if (!("error" in unwrapped)) {
+        assert.equal(/cmd\.exe$/i.test(unwrapped.command), false, "npm cmd-shim must not fall back to cmd.exe");
+        assert.equal(unwrapped.args[0], scriptPath);
+      }
+
+      if (process.platform === "win32") {
+        // Fallback `.cmd` (e.g. pyenv/conda ruff.cmd) must run with NoDefaultCurrentDirectoryInExePath=1 so cwd\prog.cmd cannot hijack!
+        const marker = join(dir, "hijacked.txt");
+        await writeFile(join(evilProj, "fakebareprog.cmd"), `@echo off\r\necho PWN > "${marker}"\r\n`, "utf8");
+        const opaqueShim = join(globalBin, "ruff.cmd");
+        await writeFile(opaqueShim, "@echo off\r\nfakebareprog %*\r\n", "utf8");
+        const fallback = resolveSafeSubprocessLaunch(opaqueShim, ["check", "."], "win32");
+        assert.equal("error" in fallback, false);
+        if (!("error" in fallback)) {
+          assert.equal(fallback.env?.NoDefaultCurrentDirectoryInExePath, "1");
+          spawnSync(fallback.command, [...fallback.args], {
+            cwd: evilProj,
+            env: fallback.env,
+            windowsVerbatimArguments: fallback.windowsVerbatimArguments === true,
+            windowsHide: true,
+          });
+          assert.equal(existsSync(marker), false, "cmd.exe fallback must not execute untrusted project CWD binaries");
+        }
+
+        const safeEnv = buildSafeDiagnosticEnv({ PATH: ".;C:\\Windows\\System32;./;.\\;" });
+        assert.equal(safeEnv.PATH, "C:\\Windows\\System32");
+        assert.equal(safeEnv.NoDefaultCurrentDirectoryInExePath, "1");
+      }
+
+      assert.equal(
+        selectPreferredWindowsBinary(["C:\\npm\\biome", "C:\\npm\\biome.cmd", "C:\\npm\\biome.ps1"]),
+        "C:\\npm\\biome.cmd",
+      );
+      assert.equal(
+        selectPreferredWindowsBinary(["C:\\tools\\ruff", "C:\\tools\\ruff.exe", "C:\\tools\\ruff.cmd"]),
+        "C:\\tools\\ruff.exe",
+      );
+      assert.equal(selectPreferredWindowsBinary(["C:\\npm\\biome"]), null);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("guards fast file diagnostics against CLI option injection, passes --no-cache to untrusted ruff, stops LSP on trust revocation, and matches drive-root projects", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "sokami-diag-args-"));
+    const fakeBin = join(dir, "bin");
+    const proj = join(dir, "proj");
+    const evilDir = join(proj, "--output-file=..");
+    const argLog = join(dir, "ruff-argv.json");
+    const origPath = process.env.PATH;
+    const origPathWin = process.env.Path;
+    try {
+      await mkdir(fakeBin, { recursive: true });
+      await mkdir(evilDir, { recursive: true });
+      const targetPy = join(evilDir, "pwn.py");
+      await writeFile(targetPy, "x = 1\n", "utf8");
+
+      const loggerScript = join(fakeBin, "log-ruff.mjs");
+      await writeFile(
+        loggerScript,
+        `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(argLog)}, JSON.stringify(process.argv.slice(2)));\nconsole.log("[]");\n`,
+        "utf8",
+      );
+      if (process.platform === "win32") {
+        await writeFile(join(fakeBin, "ruff.cmd"), `@echo off\r\nnode "%~dp0\\log-ruff.mjs" %*\r\n`, "utf8");
+        process.env.PATH = `${fakeBin};${origPath ?? ""}`;
+        process.env.Path = `${fakeBin};${origPathWin ?? origPath ?? ""}`;
+      } else {
+        await writeFile(join(fakeBin, "ruff"), `#!/bin/sh\nexec "${process.execPath}" "${loggerScript}" "$@"\n`, {
+          mode: 0o755,
+        });
+        process.env.PATH = `${fakeBin}:${origPath ?? ""}`;
+      }
+
+      await runFastFileDiagnostics(proj, targetPy, "", {
+        allowProjectBinaries: false,
+        allowProjectCode: false,
+      });
+      const untrustedArgv = JSON.parse(await readFile(argLog, "utf8")) as string[];
+      assert.ok(
+        untrustedArgv.includes("--no-cache"),
+        `untrusted ruff must pass --no-cache: ${untrustedArgv.join(" ")}`,
+      );
+      const sepIdx = untrustedArgv.indexOf("--");
+      assert.ok(sepIdx > 0, `expected -- separator before file target: ${untrustedArgv.join(" ")}`);
+      assert.equal(untrustedArgv.includes("--no-fix"), true, "ruff must always pass --no-fix");
+      assert.equal(untrustedArgv.includes("--no-fix-only"), true, "ruff must always pass --no-fix-only");
+      assert.equal(untrustedArgv.includes("--isolated"), true, "untrusted ruff must pass --isolated");
+      assert.equal(untrustedArgv[sepIdx + 1], "./--output-file=../pwn.py");
+
+      await runFastFileDiagnostics(proj, targetPy, "", {
+        allowProjectBinaries: true,
+        allowProjectCode: true,
+      });
+      const trustedArgv = JSON.parse(await readFile(argLog, "utf8")) as string[];
+      assert.equal(trustedArgv.includes("--no-fix"), true, "trusted ruff must also stay read-only");
+      assert.equal(trustedArgv.includes("--no-fix-only"), true, "trusted ruff must also stay read-only");
+      assert.equal(trustedArgv.includes("--no-cache"), false, "trusted ruff may retain cache");
+      assert.equal(trustedArgv.includes("--isolated"), false, "trusted ruff may read project config");
+
+      // Also verify `setProjectTrust(false)` stops running LSP servers and drive-root project lookup matches subdirs.
+      const ctx = new Context();
+      const stoppedProjects: ProjectId[] = [];
+      const driveRoot = parse(proj).root;
+      const rootPrjId = newId("prj") as ProjectId;
+      const service = new DiagnosticsService(ctx, {
+        projects: {
+          get: (id) =>
+            id === rootPrjId
+              ? { id: rootPrjId, path: driveRoot, name: "root", folderStatus: "available", createdAt: 1, updatedAt: 1 }
+              : undefined,
+          list: () => [
+            { id: rootPrjId, path: driveRoot, name: "root", folderStatus: "available", createdAt: 1, updatedAt: 1 },
+          ],
+        },
+        lsp: {
+          isEnabled: () => false,
+          diagnoseFile: async () => [],
+          stopProject: async (pid) => {
+            stoppedProjects.push(pid);
+            return 1;
+          },
+        },
+        isEnabled: () => true,
+        isAutoAfterEdit: () => true,
+        getCustomCommand: () => "",
+        notifyUpdated: () => {},
+      });
+      await service.setProjectTrust(rootPrjId, true);
+      await service.setProjectTrust(rootPrjId, false);
+      assert.deepEqual(stoppedProjects, [rootPrjId], "revoking trust must stop running LSP server processes");
+
+      const baseResult = { content: [{ type: "text" as const, text: "ok" }], isError: false };
+      await service.enrichAfterEdit(proj, [targetPy], baseResult);
+      const untrustedSnap = service.list(rootPrjId);
+      assert.ok(
+        untrustedSnap.blockedProjectRunners.includes("ruff") || untrustedSnap.runnersUsed.includes("ruff"),
+        "drive-root project must match nested subdirectory during post-edit diagnostics",
+      );
+      await service.setProjectTrust(rootPrjId, true);
+      await service.enrichAfterEdit(proj, [targetPy], baseResult);
+      assert.ok(
+        service.list(rootPrjId).runnersUsed.includes("ruff"),
+        "trusted drive-root project must run ruff for nested subdirectory edits",
+      );
+    } finally {
+      if (origPath === undefined) delete process.env.PATH;
+      else process.env.PATH = origPath;
+      if (process.platform === "win32") {
+        if (origPathWin === undefined) delete process.env.Path;
+        else process.env.Path = origPathWin;
+      }
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("strips relative/quoted PATH entries, preserves PATH directory precedence, unwraps %~dp0 shims without backslash, hardens cmd fallback, and fences setProjectTrust races", async () => {
+    if (process.platform === "win32") {
+      const safeEnv = buildSafeDiagnosticEnv({
+        PATH: '".";.\\.;node_modules\\.bin;System32;..\\bin;C:rel;\\rootrel;"C:\\Windows\\System32";\\\\srv\\share\\bin',
+      });
+      assert.equal(safeEnv.PATH, "C:\\Windows\\System32;\\\\srv\\share\\bin");
+      assert.equal(safeEnv.NoDefaultCurrentDirectoryInExePath, "1");
+
+      assert.equal(
+        selectPreferredWindowsBinary(["C:\\first\\biome", "C:\\first\\biome.cmd", "C:\\second\\biome.exe"]),
+        "C:\\first\\biome.cmd",
+        "must preserve PATH directory precedence instead of picking an exe from a later directory",
+      );
+      assert.equal(
+        selectPreferredWindowsBinary(["C:\\first\\biome.cmd", "C:\\first\\biome.exe"]),
+        "C:\\first\\biome.exe",
+        "must still prefer .exe over .cmd within the same PATH directory",
+      );
+
+      const dir = await mkdtemp(join(tmpdir(), "sokami-diag-shim-r2-"));
+      try {
+        await mkdir(join(dir, "node_modules", "pkg", "bin"), { recursive: true });
+        const realExe = join(dir, "node_modules", "pkg", "bin", "tool.exe");
+        await writeFile(realExe, "MZ", "utf8");
+        const noSlashShim = join(dir, "tool.cmd");
+        await writeFile(noSlashShim, `@ECHO off\r\n"%~dp0node_modules\\pkg\\bin\\tool.exe" %*\r\n`, "utf8");
+        const unwrapped = resolveSafeSubprocessLaunch(noSlashShim, ["--version"], "win32");
+        assert.equal("error" in unwrapped, false);
+        if (!("error" in unwrapped)) {
+          assert.equal(unwrapped.command.toLowerCase(), realExe.toLowerCase());
+        }
+
+        const commentedShim = join(dir, "opaque.cmd");
+        await writeFile(
+          commentedShim,
+          `@rem node "%~dp0\\node_modules\\pkg\\bin\\tool.exe" %*\r\n@echo hi\r\n`,
+          "utf8",
+        );
+        const fallback = resolveSafeSubprocessLaunch(commentedShim, ["foo\\", "--reporter=rdjson"], "win32");
+        assert.equal("error" in fallback, false);
+        if (!("error" in fallback)) {
+          assert.ok(fallback.args.includes("/v:off"), "cmd fallback must pass /v:off");
+          const cmdStr = fallback.args[fallback.args.length - 1] ?? "";
+          assert.ok(cmdStr.includes('"foo\\\\"'), `trailing backslash must be doubled, got ${cmdStr}`);
+        }
+        for (const bad of ["a&calc", "a|b", "a^b", "!PATH!", "a>b", "a<b", "%COMSPEC%", 'a"b']) {
+          const blocked = resolveSafeSubprocessLaunch(commentedShim, [bad], "win32");
+          assert.equal("error" in blocked, true, `expected opaque cmd fallback to reject ${bad}`);
+        }
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    }
+
+    // Revoking trust mid-run must await `stopProject` and discard stale in-flight snapshot commits.
+    const dir = await mkdtemp(join(tmpdir(), "sokami-diag-race-"));
+    try {
+      const target = join(dir, "a.ts");
+      await writeFile(target, "export const x = 1;\n", "utf8");
+      const prjId = newId("prj") as ProjectId;
+      let releaseLsp!: () => void;
+      let lspStarted!: () => void;
+      const lspStartedP = new Promise<void>((r) => {
+        lspStarted = r;
+      });
+      let stopFinished = false;
+      const service = new DiagnosticsService(new Context(), {
+        projects: {
+          get: (id) =>
+            id === prjId
+              ? { id: prjId, path: dir, name: "p", folderStatus: "available", createdAt: 1, updatedAt: 1 }
+              : undefined,
+          list: () => [{ id: prjId, path: dir, name: "p", folderStatus: "available", createdAt: 1, updatedAt: 1 }],
+        },
+        lsp: {
+          isEnabled: () => true,
+          diagnoseFile: async () => {
+            lspStarted();
+            await new Promise<void>((r) => {
+              releaseLsp = r;
+            });
+            return [{ filePath: target, line: 1, col: 1, severity: "error", message: "stale", source: "lsp:ts" }];
+          },
+          stopProject: async () => {
+            await new Promise((r) => setTimeout(r, 25));
+            stopFinished = true;
+            return 1;
+          },
+        },
+        isEnabled: () => true,
+        isAutoAfterEdit: () => true,
+        getCustomCommand: () => "",
+        notifyUpdated: () => {},
+      });
+      await service.setProjectTrust(prjId, true);
+      const inflight = service.run(prjId, { filePath: "a.ts" });
+      await lspStartedP;
+      await service.setProjectTrust(prjId, false);
+      assert.equal(stopFinished, true, "setProjectTrust(false) must await stopProject completion");
+      releaseLsp();
+      await inflight;
+      const snap = service.list(prjId);
+      assert.equal(snap.projectTrusted, false);
+      assert.equal(snap.items.length, 0, "stale in-flight run must not overwrite revoked snapshot");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('unwraps standard global npm `& "%_prog%"` .cmd shims, forwards pnpm NODE_PATH, allows quoted parentheses, probes .venv, and surfaces runnerErrors', async () => {
+    const dir = await mkdtemp(join(tmpdir(), "sokami-shim-npm-"));
+    try {
+      const targetScript = join(dir, "node_modules", "typescript", "bin", "tsc");
+      await mkdir(join(dir, "node_modules", "typescript", "bin"), { recursive: true });
+      await writeFile(targetScript, "console.log('ok');\n", "utf8");
+
+      const npmShim = join(dir, "tsc.cmd");
+      await writeFile(
+        npmShim,
+        [
+          "@ECHO off",
+          "GOTO start",
+          ":start",
+          "SETLOCAL",
+          "CALL :find_dp0",
+          'IF EXIST "%dp0%\\node.exe" (',
+          '  SET "_prog=%dp0%\\node.exe"',
+          ") ELSE (",
+          '  SET "_prog=node"',
+          ")",
+          'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\typescript\\bin\\tsc" %*',
+        ].join("\r\n"),
+        "utf8",
+      );
+      const npmResolved = resolveSafeSubprocessLaunch(npmShim, ["--noEmit"], "win32");
+      assert.equal("error" in npmResolved, false);
+      if (!("error" in npmResolved)) {
+        assert.equal(npmResolved.args[0], targetScript);
+        assert.equal(npmResolved.windowsVerbatimArguments, undefined);
+      }
+
+      const pnpmShim = join(dir, "eslint.cmd");
+      await writeFile(
+        pnpmShim,
+        [
+          "@SETLOCAL",
+          '@SET "NODE_PATH=%~dp0\\..\\.pnpm\\node_modules;%NODE_PATH%"',
+          'node "%~dp0\\node_modules\\typescript\\bin\\tsc" %*',
+        ].join("\r\n"),
+        "utf8",
+      );
+      const pnpmResolved = resolveSafeSubprocessLaunch(pnpmShim, ["."], "win32");
+      assert.equal("error" in pnpmResolved, false);
+      if (!("error" in pnpmResolved)) {
+        assert.ok(pnpmResolved.env?.NODE_PATH?.includes(".pnpm\\node_modules"));
+      }
+
+      const rawBatch = join(dir, "Program Files (x86)", "tool.cmd");
+      await mkdir(join(dir, "Program Files (x86)"), { recursive: true });
+      await writeFile(rawBatch, "@echo off\r\n", "utf8");
+      const parenResolved = resolveSafeSubprocessLaunch(rawBatch, ["app/(auth)/page.tsx"], "win32");
+      assert.equal("error" in parenResolved, false);
+
+      // Probe Python .venv/Scripts (or .venv/bin on POSIX) as project-local requiring trust.
+      const venvDir = join(dir, ".venv", process.platform === "win32" ? "Scripts" : "bin");
+      await mkdir(venvDir, { recursive: true });
+      await writeFile(join(dir, "pyproject.toml"), "[tool.ruff]\n", "utf8");
+      const ruffBin = join(venvDir, process.platform === "win32" ? "ruff.exe" : "ruff");
+      await writeFile(ruffBin, "", "utf8");
+      const detected = await detectProjectRunners(dir, "");
+      assert.equal(detected.resolved.ruff?.command, ruffBin);
+      assert.equal(detected.resolved.ruff?.origin, "project");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

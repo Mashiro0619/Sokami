@@ -4,11 +4,11 @@
 
 ## 职责与边界
 
-- **动态按设置注册**：通过 `ctx.tools.registerDynamicProvider` 按设置 `tools.webFetch.enabled`（默认 `true`）决定是否向模型暴露 `web_fetch`。
-- **纵深 SSRF 防护**：仅允许 `http:` / `https:`，拒绝 URL 内嵌凭据；强制 `redirect: "manual"`（最多 10 跳），**每一跳均解析 DNS** 并拒绝环回、RFC1918 私网、链路本地、云元数据（`169.254.169.254`）、CGNAT（`100.64.0.0/10`）、IPv6 ULA/链路本地及 IPv4-mapped IPv6 地址（仅 `tools.webFetch.allowLocalhost` 显式开启时放行本地回环）。
-- **流式大小与超时上限**：默认超时 30s（上限 120s），响应体流式读取上限 5 MiB，拒绝二进制大文件，输出经 `host-tools` 预算截断与资源卸载。
+- **动态按设置注册**：通过 `ctx.tools.registerDynamicProvider` 按设置 `tool-web.enabled`（默认 `true`）决定是否向模型暴露 `web_fetch`。
+- **共享出站代理与纵深 SSRF 防护**：优先复用 `ctx.models.fetchViaGlobalProxy` 走全局/系统出站代理（`models.proxy*`），直连时走固定 IP TCP 连接防 DNS Rebinding；仅允许 `http:` / `https:`，拒绝 URL 内嵌凭据；强制 `redirect: "manual"`（最多 10 跳），严格拦截环回、RFC1918 私网、链路本地、云元数据（`169.254.169.254`）、CGNAT（`100.64.0.0/10`）、IPv6 ULA/链路本地及 IPv4-mapped IPv6 地址（仅 `tool-web.allowLocalhost` 显式开启时放行本地回环）；对域名 DNS 解析结果放行 TUN Fake-IP 虚拟网段（`198.18.0.0/15`），但直接访问该网段 IP 字面量仍被拦截。
+- **编码识别与流式上限**：自动按 HTTP `Content-Type` `charset=` 与 HTML `<meta charset>` 解码（支持 GBK/GB18030/Shift_JIS 等）；默认超时 30s（上限 120s），响应体流式读取上限 5 MiB，拒绝二进制大文件，输出经 `host-tools` 预算截断与资源卸载。
 
 ## 设置项
 
-- `tools.webFetch.enabled: boolean`（默认 `true`）
-- `tools.webFetch.allowLocalhost: boolean`（默认 `false`）
+- `tool-web.enabled: boolean`（默认 `true`）
+- `tool-web.allowLocalhost: boolean`（默认 `false`）

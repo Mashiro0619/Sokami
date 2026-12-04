@@ -15,6 +15,8 @@ import {
   type ActiveMention,
   applyMentionReplacement,
   detectMentionAtCursor,
+  findSessionMentionBeforeCursor,
+  formatExternalMention,
   formatPathMention,
   formatSessionMention,
 } from "../mention.ts";
@@ -242,7 +244,7 @@ export function Composer(props: ComposerProps) {
       candidate.kind === "session"
         ? formatSessionMention(candidate.entry.id, candidate.entry.title)
         : candidate.kind === "external"
-          ? `@${candidate.entry.token} `
+          ? formatExternalMention(candidate.entry.token)
           : formatPathMention(candidate.entry.path, candidate.kind === "dir");
     const { text: nextText, cursor } = applyMentionReplacement(text, activeMention, replacement);
     props.onChange(target, nextText, false);
@@ -360,6 +362,26 @@ export function Composer(props: ComposerProps) {
         return;
       }
     }
+    if (event.key === "Backspace" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+      const el = event.currentTarget;
+      const start = el.selectionStart ?? 0;
+      const end = el.selectionEnd ?? 0;
+      if (start === end) {
+        const tokenSpan = findSessionMentionBeforeCursor(text, start);
+        if (tokenSpan !== null) {
+          event.preventDefault();
+          const nextText = text.slice(0, tokenSpan.start) + text.slice(tokenSpan.end);
+          props.onChange(target, nextText, false);
+          syncMention(nextText, tokenSpan.start);
+          requestAnimationFrame(() => {
+            const box = textarea.current;
+            if (box === null) return;
+            box.setSelectionRange(tokenSpan.start, tokenSpan.start);
+          });
+          return;
+        }
+      }
+    }
     if (!shouldSendOnKeyDown(event, sendKey)) return;
     event.preventDefault();
     if (!event.repeat) props.onSend(target);
@@ -396,7 +418,7 @@ export function Composer(props: ComposerProps) {
   };
 
   return (
-    <div className="flex flex-col">
+    <div data-composer-session-id={target.kind === "session" ? target.sessionId : undefined} className="flex flex-col">
       <div className="flex flex-col gap-2 not-empty:mb-2.5">
         {props.renderSlot("composer.notice", { target, focusInput: () => textarea.current?.focus() })}
         {target.kind === "session" && sessionQueue.length > 0 ? (
@@ -490,6 +512,26 @@ export function Composer(props: ComposerProps) {
             imagesUnsupported={imagesUnsupported}
             t={t}
             onRemove={(resourceId) => props.onRemoveAttachment(target, resourceId)}
+            onExpandPaste={async (att) => {
+              const raw = att.inlineText ?? (await props.onReadResourceText(att.resourceId));
+              if (raw === null) {
+                toast(t("composer.attach.pasteLoadFailed"));
+                return;
+              }
+              const joined = text === "" ? raw : `${text.endsWith("\n") ? text : `${text}\n`}${raw}`;
+              if (joined.length > INPUT_MAX_LENGTH) {
+                toast(t("composer.input.tooLong"));
+                return;
+              }
+              props.onChange(target, joined, false);
+              props.onRemoveAttachment(target, att.resourceId);
+              requestAnimationFrame(() => {
+                const box = textarea.current;
+                if (box === null) return;
+                box.focus();
+                box.setSelectionRange(joined.length, joined.length);
+              });
+            }}
             onReadResourceText={props.onReadResourceText}
           />
           <InputGroupTextarea

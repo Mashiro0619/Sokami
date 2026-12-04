@@ -125,5 +125,6 @@ declare module "@sokami/contracts" {
 
   interface Notifications {
     "changes/updated": { sessionId: SessionId; turnId: TurnId };
+    "changes/pruned": { sessionId: SessionId; turnIds: readonly TurnId[] };
   }
 }

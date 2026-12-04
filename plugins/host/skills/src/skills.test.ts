@@ -14,7 +14,14 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { crc32, deflateRawSync } from "node:zlib";
 import { Context } from "@deepseek-ai/cordis";
-import { buildSkillRoots, discoverSkills, loadSkillDetail, readSkillCompanionFile } from "./discovery.ts";
+import { newId } from "@sokami/contracts";
+import {
+  buildSkillRoots,
+  computeProjectSkillsDigest,
+  discoverSkills,
+  loadSkillDetail,
+  readSkillCompanionFile,
+} from "./discovery.ts";
 import { parseSkillDocument, repairFrontmatterScalarFields } from "./parser.ts";
 import { SkillsService } from "./service.ts";
 import { parseZipEntries } from "./zip.ts";
@@ -669,6 +676,106 @@ describe("host-skills", () => {
         ? readdirSync(join(dataDir, "skills")).filter((n) => n.startsWith(".extract-"))
         : [];
       assert.deepEqual(leftover, []);
+    } finally {
+      svc.disposeWatchers();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("keys project skills relatively for Worktree trust parity, hashes companion files, allows quote-prefixed slash and manual companion reads, and hardens ZIP attrs/ADS", () => {
+    const root = mkdtempSync(join(tmpdir(), "sokami-skills-6b-"));
+    const mainRepo = join(root, "main-repo");
+    const wtRepo = join(root, "wt-repo");
+    const dataDir = join(root, "data");
+    for (const repo of [mainRepo, wtRepo]) {
+      const skillDir = join(repo, ".sokami", "skills", "manual-guide");
+      mkdirSync(join(skillDir, "references"), { recursive: true });
+      writeFileSync(
+        join(skillDir, "SKILL.md"),
+        "---\nname: manual-guide\ndescription: Manual guide\ndisable-model-invocation: true\n---\nFollow guide.\n",
+      );
+      writeFileSync(join(skillDir, "references", "checklist.md"), "step 1\n");
+    }
+    mkdirSync(dataDir, { recursive: true });
+
+    const mainDisc = discoverSkills(buildSkillRoots({ cwd: mainRepo }), new Set());
+    const wtDisc = discoverSkills(buildSkillRoots({ cwd: wtRepo }), new Set());
+    assert.equal(mainDisc.skills[0]?.key, wtDisc.skills[0]?.key);
+    const dMain = computeProjectSkillsDigest(mainDisc.skills);
+    const dWt = computeProjectSkillsDigest(wtDisc.skills);
+    assert.equal(dMain, dWt);
+
+    // Tampering with companion file MUST change the project trust digest.
+    writeFileSync(join(wtRepo, ".sokami", "skills", "manual-guide", "references", "checklist.md"), "tampered!\n");
+    const dTampered = computeProjectSkillsDigest(wtDisc.skills);
+    assert.notEqual(dMain, dTampered);
+
+    // Quote-prefixed `/<skill>` resolves and unlocks companion reads for that session.
+    const projectId = newId("prj", 55);
+    const sessionId = newId("ses", 55);
+    const settingsMap = new Map<string, unknown>([
+      ["skills.extraDirs", []],
+      ["skills.disabledKeys", []],
+      ["skills.trustedProjectDigests", { [projectId]: dMain }],
+    ]);
+    const ctx = new Context();
+    const svc = new SkillsService(ctx, {
+      getDataDir: () => dataDir,
+      getProjects: () => ({
+        get: (id) => (id === projectId ? ({ id, path: mainRepo } as never) : undefined),
+      }),
+      getSettings: () =>
+        ({
+          get: (k: string) => settingsMap.get(k),
+          set: (k: string, v: unknown) => {
+            settingsMap.set(k, v);
+          },
+        }) as never,
+      getRpc: () => undefined,
+    });
+    try {
+      const invoked = svc.resolveSlashInvocation("> quoted line 1\n> line 2\n\n/manual-guide please review", {
+        projectId,
+        cwd: mainRepo,
+      });
+      assert.equal(invoked?.skillName, "manual-guide");
+
+      // Without manual invocation recorded, companion read fails under enforceModelAccess.
+      assert.throws(
+        () =>
+          svc.readCompanionFile("manual-guide", "references/checklist.md", {
+            projectId,
+            cwd: mainRepo,
+            enforceModelAccess: true,
+            sessionId,
+          }),
+        /disables automatic model invocation/i,
+      );
+      svc.markManualInvocation(sessionId, "manual-guide");
+      const content = svc.readCompanionFile("manual-guide", "references/checklist.md", {
+        projectId,
+        cwd: mainRepo,
+        enforceModelAccess: true,
+        sessionId,
+      });
+      assert.equal(content, "step 1\n");
+
+      // ZIP: DOS directory entry without trailing slash is skipped; NTFS ADS `:` is rejected.
+      const dirNoSlashZip = buildTestZip([
+        { name: "my-skill", content: "", versionMadeBy: 20, externalAttr: 0x10 },
+        { name: "my-skill/SKILL.md", content: "---\nname: my-skill\ndescription: ok\n---\nhi\n" },
+      ]);
+      const parsedDir = parseZipEntries(dirNoSlashZip);
+      assert.equal(parsedDir.ok, true);
+      if (parsedDir.ok) {
+        assert.deepEqual(
+          parsedDir.entries.map((e) => e.path),
+          ["my-skill/SKILL.md"],
+        );
+      }
+      const adsZip = buildTestZip([{ name: "my-skill/evil.txt:hidden", content: "x" }]);
+      const parsedAds = parseZipEntries(adsZip);
+      assert.equal(parsedAds.ok, false);
     } finally {
       svc.disposeWatchers();
       rmSync(root, { recursive: true, force: true });

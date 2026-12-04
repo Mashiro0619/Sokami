@@ -11,6 +11,7 @@ import type {} from "@sokami/host-storage";
 import type {} from "@sokami/host-tools";
 import { z } from "zod";
 import { initial } from "./migrations/0001-initial.ts";
+import { invalidateLegacyAbsoluteGitSnapshots } from "./migrations/0002-invalidate-legacy-absolute-git-snapshots.ts";
 import { ChangesLimits } from "./protocol.ts";
 import { ChangesService } from "./service.ts";
 import { createChangesStore } from "./store.ts";
@@ -37,13 +38,22 @@ declare module "@deepseek-ai/cordis" {
   interface Context {
     changes: ChangesService;
   }
+  interface Events {
+    /** Emitted after manual `changes/undo` or `changes/redo` writes one or more files back to disk. */
+    "changes/applied"(info: { cwd: string; paths: readonly string[] }): void;
+  }
 }
 
 export const name = "changes";
 export const inject = ["storage", "rpc", "sessions", "tools", "platform"];
 
 export const Config = z.strictObject({
-  maxFileBytes: z.number().int().min(1024).default(ChangesLimits.maxFileBytes),
+  maxFileBytes: z
+    .number()
+    .int()
+    .min(1024)
+    .max(16 * 1024 * 1024)
+    .default(ChangesLimits.maxFileBytes),
   maxSessionBytes: z
     .number()
     .int()
@@ -83,7 +93,7 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
   const changesRootDir = join(dataDir, "changes");
   const scratchBaseDir = join(dataDir, "changes-scratch");
 
-  ctx.storage.migrate("changes", [initial]);
+  ctx.storage.migrate("changes", [initial, invalidateLegacyAbsoluteGitSnapshots]);
   const store = createChangesStore({
     storage: ctx.storage,
     changesRootDir,
@@ -125,6 +135,26 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
   ctx.on("sessions/deleted", async (sessionId) => {
     await service.deleteSession(sessionId);
   });
+  ctx.on("sessions/eventAppended", ({ sessionId, event }) => {
+    if (event.type !== "session.rewound") return;
+    const events = ctx.sessions.getEvents(sessionId);
+    const rewound = new Set<TurnId>([event.body.fromTurnId]);
+    for (const item of events) {
+      if (item.seq > event.body.keepThroughSeq && item.seq < event.seq && item.turnId !== null) {
+        rewound.add(item.turnId);
+      }
+    }
+    void service
+      .deleteTurns(sessionId, Array.from(rewound))
+      .then((removed) => {
+        if (removed.length > 0) {
+          ctx.rpc.notify("changes/pruned", { sessionId, turnIds: removed });
+        }
+      })
+      .catch((error: unknown) => {
+        logger.warn("failed to prune rewound turn changes", { sessionId, error });
+      });
+  });
 
   ctx.tools.addPreExecuteHook(async ({ tool, target, ctx: execCtx }) => {
     await service.onBeforeToolExecute({
@@ -150,18 +180,32 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
   });
   ctx.rpc.method("changes/undo", {
     params: actionParamsSchema,
-    handler: ({ sessionId, turnId, paths, force }) =>
-      service.undo(sessionId, turnId, {
+    handler: async ({ sessionId, turnId, paths, force }) => {
+      const result = await service.undo(sessionId, turnId, {
         ...(paths === undefined ? {} : { paths }),
         ...(force === undefined ? {} : { force }),
-      }),
+      });
+      if (result.changedCount > 0) {
+        const applied = result.results.filter((item) => item.outcome === "done").map((item) => item.path);
+        const cwd = ctx.sessions.resolveCwd(sessionId);
+        ctx.parallel("changes/applied", { cwd, paths: applied }).catch(() => {});
+      }
+      return result;
+    },
   });
   ctx.rpc.method("changes/redo", {
     params: actionParamsSchema,
-    handler: ({ sessionId, turnId, paths, force }) =>
-      service.redo(sessionId, turnId, {
+    handler: async ({ sessionId, turnId, paths, force }) => {
+      const result = await service.redo(sessionId, turnId, {
         ...(paths === undefined ? {} : { paths }),
         ...(force === undefined ? {} : { force }),
-      }),
+      });
+      if (result.changedCount > 0) {
+        const applied = result.results.filter((item) => item.outcome === "done").map((item) => item.path);
+        const cwd = ctx.sessions.resolveCwd(sessionId);
+        ctx.parallel("changes/applied", { cwd, paths: applied }).catch(() => {});
+      }
+      return result;
+    },
   });
 }

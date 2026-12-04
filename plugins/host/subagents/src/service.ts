@@ -374,9 +374,26 @@ export class SubagentService extends Service {
     protocol: ModelProtocol | null;
     reasoning: ReasoningLevel;
     reasoningLevels?: readonly ReasoningLevel[];
+    fallbackWarning?: string;
   } {
     const models = this.deps.getModels();
-    if (requested === undefined || requested.trim() === "" || models === undefined) {
+    const resolveFallback = (): {
+      modelId: ModelId;
+      protocol: ModelProtocol | null;
+      reasoning: ReasoningLevel;
+      reasoningLevels?: readonly ReasoningLevel[];
+    } => {
+      const configuredDefault = this.deps.getSettings()?.get(SubagentSettingsKey.defaultModel);
+      if (models !== undefined && typeof configuredDefault === "string" && isId("mdl", configuredDefault)) {
+        const defModel = models.getModel(configuredDefault);
+        if (defModel !== undefined) {
+          const reasoning: ReasoningLevel =
+            parentSummary.reasoning !== "off" && defModel.reasoningLevels.includes(parentSummary.reasoning)
+              ? parentSummary.reasoning
+              : "off";
+          return { modelId: defModel.id, protocol: null, reasoning, reasoningLevels: defModel.reasoningLevels };
+        }
+      }
       const parentModel = models?.getModel(parentSummary.modelId);
       return {
         modelId: parentSummary.modelId,
@@ -384,6 +401,10 @@ export class SubagentService extends Service {
         reasoning: parentSummary.reasoning,
         ...(parentModel === undefined ? {} : { reasoningLevels: parentModel.reasoningLevels }),
       };
+    };
+
+    if (requested === undefined || requested.trim() === "" || models === undefined) {
+      return resolveFallback();
     }
     const q = requested.trim();
     if (isId("mdl", q)) {
@@ -408,12 +429,11 @@ export class SubagentService extends Service {
         }
       }
     }
-    const parentModel = models.getModel(parentSummary.modelId);
+    const fallback = resolveFallback();
+    const fallbackName = this.resolveModelName(fallback.modelId);
     return {
-      modelId: parentSummary.modelId,
-      protocol: parentSummary.protocol,
-      reasoning: parentSummary.reasoning,
-      ...(parentModel === undefined ? {} : { reasoningLevels: parentModel.reasoningLevels }),
+      ...fallback,
+      fallbackWarning: `Requested model "${q}" was not found; fell back to "${fallbackName}".`,
     };
   }
 
@@ -707,6 +727,7 @@ export class SubagentService extends Service {
               status: "running",
               modelName: this.resolveModelName(child.modelId),
               ...(worktree === undefined ? {} : { worktreePath: worktree.path, branch: worktree.branch }),
+              ...(selection.fallbackWarning === undefined ? {} : { warning: selection.fallbackWarning }),
             };
             return {
               content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],

@@ -15,6 +15,8 @@ const SCOPE_A: PanelScope = {
   projectId: PRJ_A,
   projectPath: "D:\\work\\alpha",
   projectName: "alpha",
+  workspacePath: "D:\\work\\alpha",
+  sessionId: null,
 };
 
 const SCOPE_B: PanelScope = {
@@ -22,6 +24,8 @@ const SCOPE_B: PanelScope = {
   projectId: PRJ_B,
   projectPath: "D:\\work\\beta",
   projectName: "beta",
+  workspacePath: "D:\\work\\beta",
+  sessionId: null,
 };
 
 const FAKE_KIND: PanelKindDefinition = {

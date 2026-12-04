@@ -1,7 +1,8 @@
 // Shared text format detection (UTF-8 BOM / CRLF-LF), binary sniffing, SHA-256 hashing, and Windows-safe atomic file writes.
 
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, rename, unlink, writeFile } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
+import { lstat, mkdir, open, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 /** Detected UTF-8 BOM and dominant line-ending metadata of a text string. */
@@ -51,8 +52,8 @@ export async function atomicWriteBytes(targetPath: string, data: Uint8Array): Pr
   const dir = dirname(targetPath);
   await mkdir(dir, { recursive: true });
   const tempPath = join(dir, `.sokami-tmp-${randomBytes(8).toString("hex")}`);
-  await writeFile(tempPath, data);
   try {
+    await writeFile(tempPath, data);
     let lastError: unknown;
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
@@ -65,9 +66,37 @@ export async function atomicWriteBytes(targetPath: string, data: Uint8Array): Pr
         await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
       }
     }
-    await writeFile(targetPath, data);
+    // Fail-closed re-check before non-atomic Windows EPERM/EBUSY fallback: only `ENOENT` maps to `null`.
+    let existing: Awaited<ReturnType<typeof lstat>> | null;
+    try {
+      existing = await lstat(targetPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+        existing = null;
+      } else {
+        throw lastError ?? error;
+      }
+    }
+    if (existing === null) {
+      await rename(tempPath, targetPath);
+      return;
+    }
+    if (existing.isSymbolicLink() || !existing.isFile() || existing.nlink > 1) {
+      throw lastError ?? new Error(`Refusing non-atomic fallback write to unsafe target "${targetPath}"`);
+    }
+    const noFollow = (fsConstants as { O_NOFOLLOW?: number }).O_NOFOLLOW ?? 0;
+    const handle = await open(targetPath, fsConstants.O_WRONLY | noFollow);
+    try {
+      const fdStat = await handle.stat();
+      if (!fdStat.isFile() || fdStat.nlink > 1 || fdStat.dev !== existing.dev || fdStat.ino !== existing.ino) {
+        throw lastError ?? new Error(`Refusing non-atomic fallback write to unsafe target "${targetPath}"`);
+      }
+      await handle.truncate(0);
+      await handle.writeFile(data);
+    } finally {
+      await handle.close();
+    }
     await unlink(tempPath).catch(() => {});
-    if (lastError !== undefined) return;
   } catch (error) {
     await unlink(tempPath).catch(() => {});
     throw error;

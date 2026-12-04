@@ -53,6 +53,7 @@ const createWtSessionSchema: z.ZodType<ParamsOf<"subagents/createWorktreeSession
 export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   ctx.settings.declare(SubagentSettingsKey.maxDepth, { schema: z.number().int().min(1).max(5), default: 2 });
   ctx.settings.declare(SubagentSettingsKey.maxConcurrent, { schema: z.number().int().min(1).max(20), default: 5 });
+  ctx.settings.declare(SubagentSettingsKey.defaultModel, { schema: modelIdSchema.nullable(), default: null });
 
   let permissions: Pick<PermissionService, "getMode" | "initSessionMode" | "listPending"> | undefined;
   let models: Pick<ModelService, "listProviders" | "getModel"> | undefined;

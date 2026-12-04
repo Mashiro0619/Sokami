@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -371,6 +371,92 @@ describe("host-memory", () => {
       service.onSessionDeleted(sessionId);
       const wm = storage.prepare("SELECT * FROM memory_watermark WHERE session_id = ?").get(sessionId);
       assert.equal(wm, undefined);
+
+      // 9. `ensureDir: true` creates missing memory root and `list` keeps MEMORY.md rebuilt in sync.
+      const freshProjectId = newId("prj", Date.now() + 99);
+      const ensured = service.list("project", freshProjectId, { ensureDir: true });
+      assert.equal(existsSync(ensured.rootDir), true);
+
+      // 10. `renderIndexForContext` emits clearing notice when all memories were deleted after prior injection.
+      rmSync(manualDir, { recursive: true, force: true });
+      const clearedNotice = service.renderIndexForContext(null, [
+        { seq: 1, type: "context.message", body: { source: "memory-index", text: "old index" } },
+      ]);
+      assert.match(clearedNotice ?? "", /removed/i);
+      assert.equal(service.renderIndexForContext(null, []), null);
+    } finally {
+      service.dispose();
+      close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("skips subagent distillation, excludes rewound events, passes existing index, and sets maxOutputTokens 4096", async () => {
+    const root = mkdtempSync(join(tmpdir(), "sokami-mem-rewind-"));
+    const dataDir = join(root, "data");
+    mkdirSync(dataDir, { recursive: true });
+    const { storage, close } = createInMemoryStorage();
+    const modelId = newId("mdl", 1);
+    const subSessionId: SessionId = newId("ses", 2);
+    const rootSessionId: SessionId = newId("ses", 3);
+    let capturedPrompt = "";
+    let capturedMaxTokens = 0;
+
+    const ctx = new Context();
+    const service = new MemoryService(ctx, {
+      storage,
+      getDataDir: () => dataDir,
+      getSessions: () =>
+        ({
+          getSummary: (id: SessionId) =>
+            id === subSessionId
+              ? { id, projectId: null, kind: "subagent", modelId }
+              : id === rootSessionId
+                ? { id, projectId: null, kind: "root", modelId }
+                : undefined,
+          getEvents: () => [
+            { seq: 1, type: "user.message", turnId: "t1", body: { text: "Keep this durable fact: use pnpm." } },
+            { seq: 2, type: "user.message", turnId: "t2", body: { text: "REWOUND_SECRET_NOISE should disappear" } },
+            { seq: 3, type: "session.rewound", turnId: null, body: { keepThroughSeq: 1 } },
+            { seq: 4, type: "user.message", turnId: "t3", body: { text: "Also prefer dark theme." } },
+          ],
+        }) as never,
+      getModels: () => ({
+        getModel: () => ({ id: modelId }) as never,
+        stream: async function* (req) {
+          const first = req.messages[0];
+          capturedPrompt = first !== undefined && first.role === "user" ? first.text : "";
+          capturedMaxTokens = req.maxOutputTokens ?? 0;
+          yield { type: "text.delta", text: '{"memories":[]}' } as never;
+          yield { type: "end", output: { blocks: [], outcome: "completed" } } as never;
+        },
+      }),
+      getSettings: () => ({ get: () => null as never }),
+      getRpc: () => undefined,
+      warn: () => {},
+    });
+
+    try {
+      service.write({
+        scope: "global",
+        slug: "existing-style",
+        name: "Existing Style",
+        description: "Keep concise replies",
+        type: "user",
+        body: "Always reply concisely.",
+      });
+      // Subagent session distillation is skipped without calling the model.
+      const subRes = await service.distillSession(subSessionId);
+      assert.deepEqual(subRes, { savedCount: 0, skippedTombstoneCount: 0 });
+      assert.equal(capturedMaxTokens, 0);
+
+      // Root session distillation passes existing index, excludes rewound events, and uses maxOutputTokens: 4096.
+      await service.distillSession(rootSessionId);
+      assert.equal(capturedMaxTokens, 4096);
+      assert.match(capturedPrompt, /Existing Style/);
+      assert.match(capturedPrompt, /use pnpm/);
+      assert.match(capturedPrompt, /prefer dark theme/);
+      assert.equal(capturedPrompt.includes("REWOUND_SECRET_NOISE"), false);
     } finally {
       service.dispose();
       close();

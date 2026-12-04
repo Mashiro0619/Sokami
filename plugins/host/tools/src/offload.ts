@@ -136,9 +136,7 @@ export async function applyOutputBudget(result: ToolResult, options: OffloadOpti
         sessionId: options.sessionId,
       });
       resourceIds.push(saved.id);
-      const blobPath = options.resources.getBlobPath(saved.id);
-      const pathHint = blobPath !== undefined ? ` (also at ${blobPath})` : "";
-      note = `\n\n[Output truncated: ${totalBytes} bytes (${totalLines} lines). Full output saved as resourceId="${saved.id}"${pathHint}. Call read({ resourceId: "${saved.id}", offset, limit }) to inspect more.]`;
+      note = `\n\n[Output truncated: ${totalBytes} bytes (${totalLines} lines). Full output saved as resourceId="${saved.id}". Call read({ resourceId: "${saved.id}", offset, limit }) to inspect more.]`;
     } catch {
       // Keep truncated preview even if offloading fails.
     }

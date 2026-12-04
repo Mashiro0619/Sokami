@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createStore } from "@sokami/store";
 import { CommandsErrorCode, createCore } from "./core.ts";
+import { decideDispatch } from "./dispatch.ts";
+import { keyFromEvent, parseKey } from "./keys.ts";
 
 describe("desktop-commands custom keybindings", () => {
   it("applies overrides to candidates, state(), list(), detects conflicts, and rejects reserved keys", () => {
@@ -85,5 +87,63 @@ describe("desktop-commands custom keybindings", () => {
     assert.equal(core.canCustomize("palette.open"), true);
 
     unsub();
+  });
+
+  it("supports Numpad key bindings and allowInModal dispatch filtering", () => {
+    assert.deepEqual(parseKey("Ctrl+Numpad1"), { ctrl: true, alt: false, shift: false, name: "Numpad1" });
+    assert.equal(
+      keyFromEvent({
+        key: "1",
+        code: "Numpad1",
+        ctrlKey: true,
+        altKey: false,
+        shiftKey: false,
+        metaKey: false,
+        getModifierState: () => false,
+      }),
+      "Ctrl+Numpad1",
+    );
+    assert.equal(
+      keyFromEvent({
+        key: "+",
+        code: "NumpadAdd",
+        ctrlKey: true,
+        altKey: false,
+        shiftKey: false,
+        metaKey: false,
+        getModifierState: () => false,
+      }),
+      "Ctrl+NumpadAdd",
+    );
+
+    const modalBlocked = decideDispatch({
+      defaultPrevented: false,
+      composing: false,
+      modalOpen: true,
+      key: "Ctrl+L",
+      editable: false,
+      repeat: false,
+      candidates: () => [{ id: "composer.focus", enabled: true }],
+    });
+    assert.deepEqual(modalBlocked, { action: "pass" });
+
+    const modalAllowed = decideDispatch({
+      defaultPrevented: false,
+      composing: false,
+      modalOpen: true,
+      key: "Ctrl+K",
+      editable: true,
+      repeat: false,
+      candidates: () => [
+        { id: "normal.cmd", enabled: true },
+        { id: "palette.open", enabled: true, allowInModal: true },
+      ],
+    });
+    assert.deepEqual(modalAllowed, {
+      action: "run",
+      key: "Ctrl+K",
+      command: "palette.open",
+      enabled: ["palette.open"],
+    });
   });
 });

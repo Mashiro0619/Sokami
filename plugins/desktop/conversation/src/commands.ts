@@ -5,7 +5,7 @@ import type { SessionId, TurnId } from "@sokami/contracts";
 declare module "@sokami/desktop-commands" {
   interface CommandMap {
     "conversation.copyLastReply": undefined;
-    "conversation.revealTurn": { sessionId: SessionId; turnId: TurnId };
+    "conversation.revealTurn": { sessionId: SessionId; turnId: TurnId; expandTraces?: boolean };
   }
 }
 

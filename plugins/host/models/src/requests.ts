@@ -159,6 +159,7 @@ export interface ModelRequests {
   check(draft: ModelProviderDraft, signal?: AbortSignal): Promise<CheckResult>;
   checkModel(id: ModelId, signal?: AbortSignal, protocol?: ModelProtocol): Promise<CheckResult>;
   listRemoteModels(draft: ModelProviderDraft, signal?: AbortSignal): Promise<RemoteModelsResult>;
+  fetchViaGlobalProxy(url: string, init?: RequestInit): Promise<Response | null>;
 }
 
 const MODEL_ERROR_CODES: ReadonlySet<string> = new Set(Object.values(ModelErrorCode));
@@ -742,7 +743,86 @@ export function createRequests(options: RequestsOptions): ModelRequests {
       if (caller.aborted) throw abortReason(caller);
       if (resolved.type === "failed") return resolved;
       const listed = await runList(resolved.adapter, resolved.endpoint, timeouts.checkTimeoutMs, caller);
-      return listed.type === "ok" ? { type: "ok", via: "list", latencyMs: listed.latencyMs } : listed;
+      if (listed.type === "ok") return { type: "ok", via: "list", latencyMs: listed.latencyMs };
+      // Many third-party Anthropic-compatible gateways (DeepSeek, Zhipu, Kimi, Bailian, etc.) omit `GET /v1/models`
+      // and return 404/405 while serving `POST /v1/messages`. Fall back to a lightweight request probe.
+      const rawStatus = listed.error.rawMessage?.match(/^(\d{3}):/)?.[1];
+      const isMissingListEndpoint =
+        resolved.endpoint.protocol === "anthropic-messages" &&
+        (listed.error.code === ModelErrorCode.invalidRequest ||
+          listed.error.code === ModelErrorCode.unknown ||
+          rawStatus === "404" ||
+          rawStatus === "405");
+      if (isMissingListEndpoint && (rawStatus === "404" || rawStatus === "405")) {
+        const firstSavedModel = resolved.saved?.provider.models[0];
+        if (firstSavedModel !== undefined) {
+          const started = clock();
+          const probeCall: AdapterCall = {
+            endpoint: resolved.endpoint,
+            model: adapterModel(firstSavedModel),
+            request: { system: "", messages: [{ role: "user", text: "ping" }], reasoning: "off", maxOutputTokens: 16 },
+          };
+          let output: AssistantOutput | undefined;
+          for await (const event of guarded(resolved.adapter, probeCall, caller, timeouts.checkTimeoutMs)) {
+            if (event.type === "end") output = event.output;
+          }
+          if (caller.aborted) throw abortReason(caller);
+          if (
+            output !== undefined &&
+            (output.outcome === "completed" ||
+              output.outcome === "truncated" ||
+              output.error?.code === ModelErrorCode.emptyResponse)
+          ) {
+            return { type: "ok", via: "request", latencyMs: Math.round(clock() - started) };
+          }
+          if (output?.error !== undefined) return { type: "failed", error: output.error };
+        } else if (resolved.adapter.probeConnection !== undefined) {
+          const started = clock();
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(new Error("timeout")), timeouts.checkTimeoutMs);
+          const onCallerAbort = (): void => controller.abort(caller.reason);
+          caller.addEventListener("abort", onCallerAbort, { once: true });
+          const onUnload = (): void => controller.abort(options.unloaded.reason);
+          options.unloaded.addEventListener("abort", onUnload, { once: true });
+          try {
+            await resolved.adapter.probeConnection(resolved.endpoint, controller.signal);
+            return { type: "ok", via: "request", latencyMs: Math.round(clock() - started) };
+          } catch (thrown) {
+            if (caller.aborted) throw abortReason(caller);
+            if (options.unloaded.aborted) return { type: "failed", error: modelError(ModelErrorCode.unavailable) };
+            if (controller.signal.aborted) return { type: "failed", error: modelError(ModelErrorCode.timeout) };
+            if (isSokamiError(thrown) && isModelErrorCode(thrown.code)) {
+              const raw = typeof thrown.details?.rawMessage === "string" ? thrown.details.rawMessage : undefined;
+              return { type: "failed", error: modelError(thrown.code, raw) };
+            }
+            return listed;
+          } finally {
+            clearTimeout(timer);
+            caller.removeEventListener("abort", onCallerAbort);
+            options.unloaded.removeEventListener("abort", onUnload);
+          }
+        }
+      }
+      return listed;
+    },
+
+    async fetchViaGlobalProxy(url, init) {
+      const global = options.globalProxy?.() ?? { mode: "system", url: "", noProxy: "" };
+      const effective = resolveEffectiveProxy({ mode: "inherit" }, global);
+      if (effective.mode === "direct") return null;
+      const protocols: readonly ModelProtocol[] = [
+        "openai-completions",
+        "openai-responses",
+        "anthropic-messages",
+        "google-generative-ai",
+      ];
+      for (const protocol of protocols) {
+        const adapter = adapters.get(protocol);
+        if (adapter?.fetchViaProxy !== undefined) {
+          return adapter.fetchViaProxy(effective, url, init);
+        }
+      }
+      return null;
     },
 
     async checkModel(id, signal, protocol) {

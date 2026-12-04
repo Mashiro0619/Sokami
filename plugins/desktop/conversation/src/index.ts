@@ -119,7 +119,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     title: "conversation.command.revealTurn",
     requiresArgs: true,
     allowCustomKeybinding: false,
-    run: ({ sessionId, turnId }) => store.actions.requestReveal(sessionId, turnId),
+    run: ({ sessionId, turnId, expandTraces }) => store.actions.requestReveal(sessionId, turnId, expandTraces),
   });
 
   const newCommand = ctx.commands.state("sessions.new");
@@ -240,7 +240,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         sources: { connection: host.connection, sessions: sessions.listSource, editMessageMode },
         formatRelativeTime: (timestamp) => i18n.formatRelativeTime(timestamp),
         onCopy: copy,
-        onEdit: (sessionId, turnId, text) => actions.edit(sessionId, turnId, text),
+        onEdit: (sessionId, turnId, text, attachments) => actions.edit(sessionId, turnId, text, attachments),
         onRewrite: (sessionId, turnId) => void actions.fork(sessionId, turnId, "before"),
         onReadImageDataUrl: (resourceId, maxDimension) =>
           host

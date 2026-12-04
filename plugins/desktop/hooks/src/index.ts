@@ -151,8 +151,6 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
             rule,
             source,
             projectId: stateStore.getSnapshot().projectId,
-            sampleToolName: "shell",
-            sampleInput: { command: "echo hello" },
           });
           return run;
         },

@@ -20,11 +20,17 @@ export const strings = {
   "homeChange.detailMigrateRemove":
     "当前目录：{source}\n目标目录：{target}\n\n警告：迁移校验通过后，将永久删除原数据目录及其全部文件，且无法撤销。",
   "homeChange.detailSwitch":
-    "当前目录：{source}\n目标目录：{target}\n\n确认后会直接切换到目标目录并重启应用，不复制也不修改原目录内容。",
+    "当前目录：{source}\n目标目录：{target}\n\n确认后会直接切换到目标目录并重启应用，不复制也不修改原目录内容。\n\n提示：若目标目录来自其他设备或缺少对应的本机 Windows 加密密钥（DPAPI），原有 API 密钥与登录凭据可能无法解密，切换后需重新填写。",
   "homeChange.confirmMigrate": "迁移并重启",
   "homeChange.confirmMigrateRemove": "迁移并删除原目录",
   "homeChange.confirmSwitch": "切换并重启",
   "homeChange.cancel": "取消",
+  "context.undo": "撤销",
+  "context.redo": "重做",
+  "context.cut": "剪切",
+  "context.copy": "复制",
+  "context.paste": "粘贴",
+  "context.selectAll": "全选",
 } as const;
 
 /** Returns the sentence for `key` with its parameters filled in. */

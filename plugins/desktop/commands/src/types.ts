@@ -36,6 +36,8 @@ export interface Command<K extends CommandId = CommandId> {
   readonly requiresArgs?: boolean;
   /** Whether user keybinding customization is permitted (defaults to `true` when `keys` can be bound). */
   readonly allowCustomKeybinding?: boolean;
+  /** Whether this command's keybinding still dispatches while a modal dialog (`[data-sokami-modal]`) is open. */
+  readonly allowInModal?: boolean;
 }
 
 /** How a call to `run` ended. */

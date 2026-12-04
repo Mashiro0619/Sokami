@@ -23,8 +23,9 @@ import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { SubagentOrb } from "@sokami/ui-desktop/composed/subagent-orb";
 import { cn } from "@sokami/ui-desktop/lib/utils";
-import { AlertTriangle, ArrowLeft, Bot, GitBranch, GitMerge, Square, Trash2 } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Bot, GitBranch, GitMerge, Square, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { collectDescendantWaitingApprovals } from "../helpers.ts";
 
 export interface SubagentApprovalNoticeProps extends ComposerNoticeProps {
   readonly t: Translate;
@@ -32,26 +33,24 @@ export interface SubagentApprovalNoticeProps extends ComposerNoticeProps {
   onOpenSession(sessionId: SessionId): void;
 }
 
-/** Urgent warning banner in `composer.notice` when any child subagent is blocked waiting for user approval. */
+/** Urgent warning banner in `composer.notice` when any descendant subagent is blocked waiting for user approval. */
 export function SubagentApprovalNotice({ target, t, subagentsSource, onOpenSession }: SubagentApprovalNoticeProps) {
   const allSubagents = useSyncExternalStore(subagentsSource.subscribe, subagentsSource.getSnapshot);
   if (target.kind !== "session") return null;
 
-  const waitingApproval = allSubagents.filter(
-    (c) => c.parentSessionId === target.sessionId && c.status === "awaiting_approval",
-  );
+  const waitingApproval = collectDescendantWaitingApprovals(target.sessionId, allSubagents);
   if (waitingApproval.length === 0) return null;
 
   return (
     <>
-      {waitingApproval.map((child) => (
+      {waitingApproval.map(({ child, rolePath }) => (
         <Alert
           key={`apr:${child.sessionId}`}
           variant="warning"
           className="items-center py-1.5 has-data-[slot=alert-action]:pr-24"
         >
           <AlertTriangle aria-hidden="true" />
-          <AlertTitle className="text-xs">{t("subagents.bar.approvalBanner", { role: child.role })}</AlertTitle>
+          <AlertTitle className="text-xs">{t("subagents.bar.approvalBanner", { role: rolePath })}</AlertTitle>
           <AlertAction className="top-1 right-2">
             <Button type="button" size="xs" onClick={() => onOpenSession(child.sessionId)}>
               {t("subagents.bar.goApprove")}
@@ -71,6 +70,7 @@ export interface SubagentHeaderProps extends ComposerHeaderProps {
   readonly connectedSource: Source<boolean>;
   onOpenSession(sessionId: SessionId): void;
   onBackToParent(parentSessionId: SessionId, childSessionId: SessionId): void;
+  onStopOne(sessionId: SessionId): Promise<void>;
   onStopAll(parentSessionId: SessionId): Promise<number>;
   onInspectWorktree(projectId: ProjectId, path: string, baseBranch?: string): Promise<ManagedWorktreeInspectResult>;
   onIntegrateWorktree(
@@ -79,7 +79,13 @@ export interface SubagentHeaderProps extends ComposerHeaderProps {
     targetBranch: string | undefined,
     strategy: GitIntegrateStrategy,
   ): Promise<ManagedWorktreeIntegrateResult>;
-  onCleanupWorktree(sessionId: SessionId, projectId: ProjectId, path: string, force: boolean): Promise<void>;
+  onCleanupWorktree(
+    sessionId: SessionId,
+    projectId: ProjectId,
+    path: string,
+    force: boolean,
+    forceDeleteBranch?: boolean,
+  ): Promise<void>;
 }
 
 /**
@@ -98,6 +104,7 @@ export function SubagentHeader({
   connectedSource,
   onOpenSession,
   onBackToParent,
+  onStopOne,
   onStopAll,
   onInspectWorktree,
   onIntegrateWorktree,
@@ -142,9 +149,13 @@ export function SubagentHeader({
   const showBackBreadcrumb = isSubagent && session.parentSessionId !== undefined && !inSideViewBesideParent;
   const children = allSubagents.filter((c) => c.parentSessionId === session.id);
   const runningChildren = children.filter((c) => c.status === "running" || c.status === "awaiting_approval");
+  const finishedWorktreeChildren = children.filter(
+    (c) => c.status !== "running" && c.status !== "awaiting_approval" && c.worktree !== undefined,
+  );
   const showWorktree = worktree !== undefined && projectId !== null;
+  const showStrip = runningChildren.length > 0 || finishedWorktreeChildren.length > 0;
 
-  if (!showBackBreadcrumb && runningChildren.length === 0 && !showWorktree) return null;
+  if (!showBackBreadcrumb && !showStrip && !showWorktree) return null;
 
   const loadInspect = async (): Promise<void> => {
     if (worktree === undefined || projectId === null) return;
@@ -178,7 +189,9 @@ export function SubagentHeader({
       }
       if (cleanupAfter) {
         try {
-          await onCleanupWorktree(session.id, projectId, worktree.path, false);
+          // `patch` preserves uncommitted edits in the worktree directory (requires `force: true` to remove after applying);
+          // `squash` / `cherry_pick` / `patch` leave a non-ancestor `sokami/*` branch that requires `git branch -D`.
+          await onCleanupWorktree(session.id, projectId, worktree.path, wtStrategy === "patch", wtStrategy !== "merge");
           toast(t("subagents.worktree.integrateAndCleanupOk", { message: res.message }));
           setWtOpen(false);
           setWtInspect(null);
@@ -218,89 +231,167 @@ export function SubagentHeader({
 
   return (
     <>
-      {/* 1. Running child subagents compact strip (shares the same horizontal row on the right of session stats) */}
-      {runningChildren.length > 0 ? (
+      {/* 1. Running child subagents & finished Worktree pills (compact strip beside session stats) */}
+      {showStrip ? (
         <div data-subagent-strip className="flex min-w-0 flex-wrap items-center gap-1 text-xs">
           <Tooltip>
             <TooltipTrigger
               render={
                 <span className="inline-flex h-6 items-center gap-1 pr-0.5 text-muted-foreground select-none">
-                  <Bot className="size-3.5 shrink-0" aria-hidden="true" />
-                  <span className="tabular-nums">{runningChildren.length}</span>
+                  {runningChildren.length > 0 ? (
+                    <Bot className="size-3.5 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <GitBranch className="size-3.5 shrink-0" aria-hidden="true" />
+                  )}
+                  <span className="tabular-nums">
+                    {runningChildren.length > 0 ? runningChildren.length : finishedWorktreeChildren.length}
+                  </span>
                 </span>
               }
             />
             <TooltipContent side="top">
-              {t("subagents.bar.runningStrip", {
-                running: runningChildren.length,
-                total: children.length,
-              })}
+              {runningChildren.length > 0
+                ? t("subagents.bar.runningStrip", {
+                    running: runningChildren.length,
+                    total: children.length,
+                  })
+                : t("subagents.bar.worktreeStrip", { count: finishedWorktreeChildren.length })}
             </TooltipContent>
           </Tooltip>
           <div className="flex min-w-0 flex-wrap items-center gap-1">
             {runningChildren.slice(0, 4).map((child) => {
               const isInspecting = asideSessionId === child.sessionId || secondarySessionId === child.sessionId;
               return (
-                <button
+                <div
                   key={child.sessionId}
-                  type="button"
-                  data-subagent-pill={child.sessionId}
-                  aria-pressed={isInspecting}
-                  onClick={() => onOpenSession(child.sessionId)}
                   className={cn(
-                    "inline-flex h-6 max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    "inline-flex h-6 max-w-full min-w-0 items-center rounded-md border text-xs transition-colors",
                     isInspecting
                       ? "border-primary/40 bg-background text-foreground shadow-2xs"
                       : "border-border/75 bg-background/70 text-foreground/90 hover:border-border hover:bg-background hover:text-foreground",
                   )}
                 >
-                  {child.status === "running" ? (
-                    <Spinner className="size-3 shrink-0" />
-                  ) : (
-                    <span className="size-1.5 shrink-0 rounded-full bg-warning animate-pulse" />
-                  )}
-                  <span className="truncate font-medium">{child.role}</span>
-                  {child.worktree !== undefined ? (
-                    <GitBranch className="size-2.5 shrink-0 text-muted-foreground" />
-                  ) : null}
-                </button>
+                  <button
+                    type="button"
+                    data-subagent-pill={child.sessionId}
+                    aria-pressed={isInspecting}
+                    onClick={() => onOpenSession(child.sessionId)}
+                    className="inline-flex h-full max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-l-md pr-1 pl-2 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {child.status === "running" ? (
+                      <Spinner className="size-3 shrink-0" />
+                    ) : (
+                      <span className="size-1.5 shrink-0 rounded-full bg-warning animate-pulse" />
+                    )}
+                    <span className="truncate font-medium">{child.role}</span>
+                    {child.worktree !== undefined ? (
+                      <GitBranch className="size-2.5 shrink-0 text-muted-foreground" />
+                    ) : null}
+                  </button>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <button
+                          type="button"
+                          aria-label={t("subagents.bar.stopOne", { role: child.role })}
+                          disabled={!connected}
+                          onClick={() => {
+                            void onStopOne(child.sessionId).then(
+                              () => {
+                                toast(t("subagents.bar.stoppedOne", { role: child.role }));
+                              },
+                              (error) => {
+                                toast.error(
+                                  t("subagents.bar.stopOneFailed", {
+                                    role: child.role,
+                                    message: error instanceof Error ? error.message : String(error),
+                                  }),
+                                );
+                              },
+                            );
+                          }}
+                          className="inline-flex h-full w-5 shrink-0 cursor-pointer items-center justify-center rounded-r-md text-muted-foreground transition-colors outline-none hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
+                        />
+                      }
+                    >
+                      <X className="size-3" />
+                    </TooltipTrigger>
+                    <TooltipContent side="top">{t("subagents.bar.stopOne", { role: child.role })}</TooltipContent>
+                  </Tooltip>
+                </div>
               );
             })}
             {runningChildren.length > 4 ? (
-              <span className="px-1 text-[11px] text-muted-foreground tabular-nums">+{runningChildren.length - 4}</span>
+              <span className="px-1 text-xs text-muted-foreground tabular-nums">+{runningChildren.length - 4}</span>
+            ) : null}
+            {finishedWorktreeChildren.slice(0, 3).map((child) => {
+              const isInspecting = asideSessionId === child.sessionId || secondarySessionId === child.sessionId;
+              return (
+                <Tooltip key={child.sessionId}>
+                  <TooltipTrigger
+                    render={
+                      <button
+                        type="button"
+                        data-subagent-worktree-pill={child.sessionId}
+                        aria-pressed={isInspecting}
+                        onClick={() => onOpenSession(child.sessionId)}
+                        className={cn(
+                          "inline-flex h-6 max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md border border-dashed px-2 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                          isInspecting
+                            ? "border-primary/50 bg-background text-foreground shadow-2xs"
+                            : "border-border/75 bg-background/50 text-muted-foreground hover:border-border hover:bg-background hover:text-foreground",
+                        )}
+                      />
+                    }
+                  >
+                    <GitBranch className="size-3 shrink-0" />
+                    <span className="truncate font-medium">{child.role}</span>
+                  </TooltipTrigger>
+                  <TooltipContent side="top">
+                    {t("subagents.bar.worktreeReady", { branch: child.worktree?.branch ?? "" })}
+                  </TooltipContent>
+                </Tooltip>
+              );
+            })}
+            {finishedWorktreeChildren.length > 3 ? (
+              <span className="px-1 text-xs text-muted-foreground tabular-nums">
+                +{finishedWorktreeChildren.length - 3}
+              </span>
             ) : null}
           </div>
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label={t("subagents.bar.stopAll")}
-                  className="size-6 rounded-md text-muted-foreground hover:bg-background/70! hover:text-destructive"
-                  disabled={!connected}
-                  onClick={() => {
-                    void onStopAll(session.id).then(
-                      (count) => {
-                        toast(t("subagents.bar.stoppedAll", { count }));
-                      },
-                      (error) => {
-                        toast(
-                          t("subagents.bar.stopAllFailed", {
-                            message: error instanceof Error ? error.message : String(error),
-                          }),
-                        );
-                      },
-                    );
-                  }}
-                />
-              }
-            >
-              <Square className="size-3" />
-            </TooltipTrigger>
-            <TooltipContent side="top">{t("subagents.bar.stopAll")}</TooltipContent>
-          </Tooltip>
+          {runningChildren.length > 0 ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={t("subagents.bar.stopAll")}
+                    className="size-6 rounded-md text-muted-foreground hover:bg-background/70! hover:text-destructive"
+                    disabled={!connected}
+                    onClick={() => {
+                      void onStopAll(session.id).then(
+                        (count) => {
+                          toast(t("subagents.bar.stoppedAll", { count }));
+                        },
+                        (error) => {
+                          toast(
+                            t("subagents.bar.stopAllFailed", {
+                              message: error instanceof Error ? error.message : String(error),
+                            }),
+                          );
+                        },
+                      );
+                    }}
+                  />
+                }
+              >
+                <Square className="size-3" />
+              </TooltipTrigger>
+              <TooltipContent side="top">{t("subagents.bar.stopAll")}</TooltipContent>
+            </Tooltip>
+          ) : null}
         </div>
       ) : null}
 

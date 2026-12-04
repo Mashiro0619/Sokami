@@ -1,7 +1,7 @@
 // Desktop plugin `files`: project file tree, CodeMirror 6 light editor, and `ctx.files` service.
 
 import type { Context } from "@deepseek-ai/cordis";
-import type { ProjectId } from "@sokami/contracts";
+import type { ProjectId, SessionId } from "@sokami/contracts";
 // Type only: brings in `ctx.composer`, `ctx.native`, `ctx.panel`, `ctx.projects`, and `workspace/*` RPCs.
 import type {} from "@sokami/desktop-composer";
 import type {} from "@sokami/desktop-native";
@@ -22,6 +22,7 @@ import {
   editorTabKey,
   type FilesService as FilesServiceContract,
   type OpenWorkspaceFileOptions,
+  workspaceScopeKey,
 } from "./types.ts";
 
 export type {
@@ -64,10 +65,89 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   const store = createFilesStore();
   const dirtyCloseResolvers = new Map<string, (allow: boolean) => void>();
+  // Ref-counted shallow directory watches shared between `FileTreeTab` and open `CodeEditorTab`s.
+  const watchRefCounts = new Map<string, number>();
+
+  const normalizeWatchDir = (relPath: string): string => {
+    const clean = relPath.replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
+    return clean === "." ? "" : clean;
+  };
+
+  const acquireWatchDirs = async (
+    projectId: ProjectId | null,
+    relPaths: readonly string[],
+    sessionId?: SessionId,
+  ): Promise<void> => {
+    const scopeKey = workspaceScopeKey(projectId, sessionId);
+    const toWatch: string[] = [];
+    for (const raw of relPaths) {
+      const dir = normalizeWatchDir(raw);
+      const refKey = `${scopeKey}\0${dir}`;
+      const prev = watchRefCounts.get(refKey) ?? 0;
+      watchRefCounts.set(refKey, prev + 1);
+      if (prev === 0) toWatch.push(dir);
+    }
+    if (toWatch.length === 0) return;
+    try {
+      await host.request("workspace/watch", {
+        projectId,
+        ...(sessionId !== undefined ? { sessionId } : {}),
+        relPaths: toWatch,
+      });
+    } catch (error) {
+      for (const dir of toWatch) {
+        const refKey = `${scopeKey}\0${dir}`;
+        const next = (watchRefCounts.get(refKey) ?? 1) - 1;
+        if (next <= 0) watchRefCounts.delete(refKey);
+        else watchRefCounts.set(refKey, next);
+      }
+      logger.warn("workspace/watch failed", { projectId, sessionId, relPaths: toWatch, error });
+    }
+  };
+
+  const releaseWatchDirs = async (
+    projectId: ProjectId | null,
+    relPaths: readonly string[],
+    sessionId?: SessionId,
+  ): Promise<void> => {
+    const scopeKey = workspaceScopeKey(projectId, sessionId);
+    const toUnwatch: string[] = [];
+    for (const raw of relPaths) {
+      const dir = normalizeWatchDir(raw);
+      const refKey = `${scopeKey}\0${dir}`;
+      const prev = watchRefCounts.get(refKey) ?? 0;
+      if (prev <= 1) {
+        watchRefCounts.delete(refKey);
+        if (prev === 1) toUnwatch.push(dir);
+      } else {
+        watchRefCounts.set(refKey, prev - 1);
+      }
+    }
+    if (toUnwatch.length === 0) return;
+    try {
+      await host.request("workspace/unwatch", {
+        projectId,
+        ...(sessionId !== undefined ? { sessionId } : {}),
+        relPaths: toUnwatch,
+      });
+    } catch {
+      // Ignored on disconnect or project removal.
+    }
+  };
+
+  ctx.effect(() =>
+    host.connection.subscribe(() => {
+      if (host.connection.getSnapshot().state !== "connected") {
+        watchRefCounts.clear();
+      }
+    }),
+  );
 
   const resolveDirtyClose = (tabKey: string, allow: boolean): void => {
-    if (store.getSnapshot().pendingClose?.tabKey === tabKey) {
-      store.actions.setPendingClose(null);
+    store.actions.removePendingClose(tabKey);
+    if (allow) {
+      store.actions.setDirty(tabKey, false);
+      store.actions.clearDraftBuffer(tabKey);
     }
     const resolve = dirtyCloseResolvers.get(tabKey);
     if (resolve !== undefined) {
@@ -81,21 +161,43 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     dirtyCloseResolvers.clear();
   });
 
-  const openFile = (projectId: ProjectId, relPath: string, options?: OpenWorkspaceFileOptions): void => {
+  const openWorkspaceFile = (
+    projectId: ProjectId | null,
+    relPath: string,
+    options?: OpenWorkspaceFileOptions & { readonly sessionId?: SessionId },
+  ): void => {
     const normalizedRel = relPath.replaceAll("\\", "/").replace(/^\/+/, "");
-    const key = editorTabKey(projectId, normalizedRel);
+    const sessionId = options?.sessionId;
+    const key = editorTabKey(projectId, normalizedRel, sessionId);
     const title = basenameOf(normalizedRel) || normalizedRel;
     panel.open({
       kind: EDITOR_TAB_KIND,
       key,
       title,
-      params: { projectId, relPath: normalizedRel },
-      scopeId: projectId,
+      params: {
+        ...(projectId !== null ? { projectId } : {}),
+        ...(sessionId !== undefined ? { sessionId } : {}),
+        relPath: normalizedRel,
+      },
+      scopeId: projectId ?? "global",
       reveal: options?.reveal ?? true,
     });
     if (options?.line !== undefined) {
       store.actions.requestJump(key, options.line, options.col ?? 1);
     }
+  };
+
+  const openFile = (projectId: ProjectId, relPath: string, options?: OpenWorkspaceFileOptions): void => {
+    const activeScope = panel.scopeSource.getSnapshot();
+    const useWorktreeSession =
+      activeScope.projectId === projectId &&
+      activeScope.sessionId !== null &&
+      activeScope.workspacePath !== null &&
+      activeScope.workspacePath !== activeScope.projectPath;
+    openWorkspaceFile(projectId, relPath, {
+      ...options,
+      ...(useWorktreeSession && activeScope.sessionId !== null ? { sessionId: activeScope.sessionId } : {}),
+    });
   };
 
   const openTree = (projectId?: ProjectId, focusSearch = false): void => {
@@ -118,8 +220,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
 
   // Forward Host `workspace/changed` notifications into the store so trees and open editors stay fresh.
-  host.onNotification("workspace/changed", ({ projectId, dirs, paths }) => {
-    store.actions.bumpWorkspaceChanged(projectId, paths, dirs);
+  host.onNotification("workspace/changed", ({ projectId, sessionId, dirs, paths }) => {
+    store.actions.bumpWorkspaceChanged(workspaceScopeKey(projectId, sessionId), paths, dirs);
   });
 
   // Drop project cache when a project is removed.
@@ -134,30 +236,42 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     });
   });
 
-  // Guard closing dirty editor tabs with an in-app AlertDialog (never `window.confirm`).
-  panel.registerBeforeClose(EDITOR_TAB_KIND, (tab) => {
+  // Guard closing dirty editor tabs with a queued in-app AlertDialog (never `window.confirm`).
+  panel.registerBeforeClose(EDITOR_TAB_KIND, (tab, scopeId) => {
     if (!(tab.key in store.getSnapshot().dirtyKeys)) return true;
     const projectId = typeof tab.params.projectId === "string" ? (tab.params.projectId as ProjectId) : null;
+    const sessionId = typeof tab.params.sessionId === "string" ? (tab.params.sessionId as SessionId) : undefined;
     const relPath = typeof tab.params.relPath === "string" ? tab.params.relPath : tab.key;
-    if (projectId === null) return true;
+    if (projectId === null && sessionId === undefined) return true;
+    // Focus the tab so its confirmation dialog is always mounted & visible when closing background dirty tabs.
+    panel.activate(EDITOR_TAB_KIND, tab.key, scopeId);
     return new Promise<boolean>((resolve) => {
       const prev = dirtyCloseResolvers.get(tab.key);
       if (prev !== undefined) prev(false);
       dirtyCloseResolvers.set(tab.key, resolve);
-      store.actions.setPendingClose({ tabKey: tab.key, projectId, relPath });
+      store.actions.enqueuePendingClose({
+        tabKey: tab.key,
+        projectId,
+        ...(sessionId !== undefined ? { sessionId } : {}),
+        relPath,
+      });
     });
   });
 
-  // Command: Ctrl+P opens & focuses project file quick search.
+  // Command: Ctrl+P opens & focuses workspace file quick search.
   ctx.commands.register({
     id: "files.quickOpen",
     title: "files.command.quickOpen",
     keys: ["Ctrl+P"],
-    enabled: () => panel.scopeSource.getSnapshot().projectId !== null,
+    enabled: () => {
+      const s = panel.scopeSource.getSnapshot();
+      return s.projectId !== null || s.sessionId !== null;
+    },
     watch: [panel.scopeSource],
     run: () => {
-      const projectId = panel.scopeSource.getSnapshot().projectId;
-      if (projectId !== null) openTree(projectId, true);
+      const s = panel.scopeSource.getSnapshot();
+      if (s.projectId !== null) openTree(s.projectId, true);
+      else if (s.sessionId !== null) openTree(undefined, true);
     },
   });
 
@@ -165,23 +279,24 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     store,
     connectionSource: host.connection,
     t: i18n.t,
-    listDir: (projectId, relPath, showHidden) => host.request("workspace/list", { projectId, relPath, showHidden }),
-    findFiles: (projectId, query) => host.request("workspace/findFiles", { projectId, query, limit: 80 }),
-    watchDirs: async (projectId, relPaths) => {
-      try {
-        await host.request("workspace/watch", { projectId, relPaths });
-      } catch (error) {
-        logger.warn("workspace/watch failed", { projectId, relPaths, error });
-      }
-    },
-    unwatchDirs: async (projectId, relPaths) => {
-      try {
-        await host.request("workspace/unwatch", { projectId, relPaths });
-      } catch {
-        // Ignored on disconnect or project removal.
-      }
-    },
-    openFile: (projectId, relPath) => openFile(projectId, relPath),
+    listDir: (projectId, relPath, showHidden, sessionId) =>
+      host.request("workspace/list", {
+        projectId,
+        ...(sessionId !== undefined ? { sessionId } : {}),
+        relPath,
+        showHidden,
+      }),
+    findFiles: (projectId, query, sessionId) =>
+      host.request("workspace/findFiles", {
+        projectId,
+        ...(sessionId !== undefined ? { sessionId } : {}),
+        query,
+        limit: 80,
+      }),
+    watchDirs: acquireWatchDirs,
+    unwatchDirs: releaseWatchDirs,
+    openFile: (projectId, relPath, sessionId) =>
+      openWorkspaceFile(projectId, relPath, sessionId !== undefined ? { sessionId } : undefined),
     quotePath: (relPath) => {
       const token = relPath.includes(" ") ? `@"${relPath}" ` : `@${relPath} `;
       composer.insertText(token);
@@ -207,15 +322,23 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     store,
     connectionSource: host.connection,
     t: i18n.t,
-    readFile: (projectId, relPath) => host.request("workspace/readFile", { projectId, relPath }),
-    writeFile: (projectId, relPath, content, baseHash, force) =>
+    readFile: (projectId, relPath, sessionId) =>
+      host.request("workspace/readFile", {
+        projectId,
+        ...(sessionId !== undefined ? { sessionId } : {}),
+        relPath,
+      }),
+    writeFile: (projectId, relPath, content, baseHash, force, sessionId) =>
       host.request("workspace/writeFile", {
         projectId,
+        ...(sessionId !== undefined ? { sessionId } : {}),
         relPath,
         content,
         ...(baseHash !== undefined ? { baseHash } : {}),
         ...(force === true ? { force: true } : {}),
       }),
+    watchDir: (projectId, relDir, sessionId) => acquireWatchDirs(projectId, [relDir], sessionId),
+    unwatchDir: (projectId, relDir, sessionId) => releaseWatchDirs(projectId, [relDir], sessionId),
     quoteSelection: (input) => {
       const quote = buildCodeSelectionQuote({
         id: `code-quote:${crypto.randomUUID()}`,
@@ -242,7 +365,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       label: () => i18n.t("files.tree.launcher"),
       defaultKey: TREE_TAB_KEY,
       defaultParams: () => ({}),
-      enabled: (scope) => scope.projectId !== null,
+      enabled: (scope) => scope.projectId !== null || scope.sessionId !== null,
     },
   });
 

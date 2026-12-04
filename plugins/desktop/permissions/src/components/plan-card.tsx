@@ -16,8 +16,9 @@ import { Separator } from "@sokami/ui-desktop/components/separator";
 import { Textarea } from "@sokami/ui-desktop/components/textarea";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { cn } from "@sokami/ui-desktop/lib/utils";
-import { ChevronRight, ClipboardList, Play, RotateCcw, Sparkles } from "lucide-react";
+import { ChevronRight, ClipboardList, Maximize2, Minimize2, Play, RotateCcw, Sparkles } from "lucide-react";
 import { Fragment, type ReactNode, useEffect, useState } from "react";
+import type { PermissionsStore } from "../store.ts";
 
 export interface PlanCardInjected {
   sources: {
@@ -35,16 +36,37 @@ export type PlanCardProps = SlotComponentProps<
   "conversation.item",
   // biome-ignore lint/complexity/noBannedTypes: no child slots.
   {},
-  undefined,
+  PermissionsStore,
   PlanCardInjected
 >;
 
-const NEXT_MODES = ["workspace_auto", "ask"] as const;
+type NonPlanMode = Exclude<PermissionMode, "plan">;
+const NEXT_MODES: readonly NonPlanMode[] = ["workspace_auto", "ask", "auto_review", "full_access"] as const;
+const PERMISSION_RANK: Record<PermissionMode, number> = {
+  plan: 0,
+  ask: 1,
+  workspace_auto: 2,
+  auto_review: 3,
+  full_access: 4,
+};
 
-/** Renders inline code, bold, and italic spans safely with zero HTML injection. */
+function isNonPlanMode(value: unknown): value is NonPlanMode {
+  return value === "workspace_auto" || value === "ask" || value === "auto_review" || value === "full_access";
+}
+
+function isSafeHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+/** Renders inline code, safe HTTP(S) links, bold, and italic spans with zero HTML injection. */
 function renderInlineMarkdown(text: string): ReactNode[] {
   const parts: ReactNode[] = [];
-  const tokenRe = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*)/g;
+  const tokenRe = /(`[^`]+`|\[[^\]]+\]\([^)\s]+\)|\*\*[^*]+\*\*|\*[^*]+\*)/g;
   let last = 0;
   let idx = 0;
   for (const match of text.matchAll(tokenRe)) {
@@ -57,6 +79,25 @@ function renderInlineMarkdown(text: string): ReactNode[] {
           {raw.slice(1, -1)}
         </code>,
       );
+    } else if (raw.startsWith("[")) {
+      const linkMatch = /^\[([^\]]+)\]\(([^)\s]+)\)$/.exec(raw);
+      const label = linkMatch?.[1];
+      const href = linkMatch?.[2];
+      if (label !== undefined && href !== undefined && isSafeHttpUrl(href)) {
+        parts.push(
+          <a
+            key={`a${idx++}`}
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-link underline underline-offset-2 hover:opacity-80"
+          >
+            {label}
+          </a>,
+        );
+      } else {
+        parts.push(<Fragment key={`l${idx++}`}>{raw}</Fragment>);
+      }
     } else if (raw.startsWith("**")) {
       parts.push(
         <strong key={`b${idx++}`} className="font-bold text-foreground">
@@ -76,8 +117,26 @@ function renderInlineMarkdown(text: string): ReactNode[] {
   return parts;
 }
 
+function splitTableRow(raw: string): string[] {
+  const trimmed = raw.trim().replace(/^\|/, "").replace(/\|$/, "");
+  return trimmed.split("|").map((cell) => cell.trim());
+}
+
+function isTableSeparatorLine(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed.includes("|") || !trimmed.includes("-")) return false;
+  const cells = splitTableRow(trimmed);
+  return cells.length > 0 && cells.every((cell) => /^:?-{3,}:?$/.test(cell));
+}
+
+function leadingIndentDepth(line: string): number {
+  const expanded = line.replace(/\t/g, "  ");
+  const spaces = expanded.length - expanded.trimStart().length;
+  return Math.min(4, Math.floor(spaces / 2));
+}
+
 /** Safe, dependency-free structured Markdown renderer for Plan review cards (no raw HTML, no external loads). */
-function PlanMarkdownBody({ markdown }: { markdown: string }) {
+function PlanMarkdownBody({ markdown, fullHeight }: { markdown: string; fullHeight: boolean }) {
   const lines = markdown.replace(/\r\n/g, "\n").split("\n");
   const blocks: ReactNode[] = [];
   let i = 0;
@@ -147,18 +206,69 @@ function PlanMarkdownBody({ markdown }: { markdown: string }) {
       continue;
     }
 
+    // GFM tables (`| h1 | h2 |` followed by `| --- | --- |`).
+    if (trimmed.includes("|") && i + 1 < lines.length && isTableSeparatorLine(lines[i + 1] ?? "")) {
+      const headers = splitTableRow(trimmed);
+      i += 2;
+      const bodyRows: string[][] = [];
+      while (i < lines.length) {
+        const rowRaw = (lines[i] ?? "").trim();
+        if (rowRaw === "" || !rowRaw.includes("|")) break;
+        bodyRows.push(splitTableRow(rowRaw));
+        i += 1;
+      }
+      blocks.push(
+        <div key={`tbl-${keyIdx++}`} className="overflow-x-auto rounded-md border border-border/70">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead className="bg-muted/50 text-foreground">
+              <tr>
+                {headers.map((cell, cIdx) => (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: static table header cells from immutable plan markdown
+                  <th key={cIdx} className="border-b border-border/70 px-2.5 py-1.5 font-medium">
+                    {renderInlineMarkdown(cell)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {bodyRows.map((row, rIdx) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: static table rows from immutable plan markdown
+                <tr key={rIdx} className="border-b border-border/40 last:border-b-0">
+                  {headers.map((_, cIdx) => (
+                    // biome-ignore lint/suspicious/noArrayIndexKey: static table cells from immutable plan markdown
+                    <td key={cIdx} className="px-2.5 py-1.5 align-top text-foreground/95">
+                      {renderInlineMarkdown(row[cIdx] ?? "")}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>,
+      );
+      continue;
+    }
+
     if (/^[-*+]\s+/.test(trimmed)) {
-      const listItems: string[] = [];
+      const listItems: Array<{ text: string; depth: number }> = [];
       while (i < lines.length && /^[-*+]\s+/.test((lines[i] ?? "").trim())) {
-        listItems.push((lines[i] ?? "").trim().replace(/^[-*+]\s+/, ""));
+        const rawLine = lines[i] ?? "";
+        listItems.push({
+          text: rawLine.trim().replace(/^[-*+]\s+/, ""),
+          depth: leadingIndentDepth(rawLine),
+        });
         i += 1;
       }
       blocks.push(
         <ul key={`ul-${keyIdx++}`} className="list-disc space-y-1 pl-4 text-foreground/95">
           {listItems.map((entry, idx) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: static list items from immutable plan markdown
-            <li key={idx} className="leading-relaxed">
-              {renderInlineMarkdown(entry)}
+            <li
+              // biome-ignore lint/suspicious/noArrayIndexKey: static list items from immutable plan markdown
+              key={idx}
+              style={entry.depth > 0 ? { marginLeft: `${entry.depth * 16}px` } : undefined}
+              className="leading-relaxed"
+            >
+              {renderInlineMarkdown(entry.text)}
             </li>
           ))}
         </ul>,
@@ -167,17 +277,25 @@ function PlanMarkdownBody({ markdown }: { markdown: string }) {
     }
 
     if (/^\d+\.\s+/.test(trimmed)) {
-      const listItems: string[] = [];
+      const listItems: Array<{ text: string; depth: number }> = [];
       while (i < lines.length && /^\d+\.\s+/.test((lines[i] ?? "").trim())) {
-        listItems.push((lines[i] ?? "").trim().replace(/^\d+\.\s+/, ""));
+        const rawLine = lines[i] ?? "";
+        listItems.push({
+          text: rawLine.trim().replace(/^\d+\.\s+/, ""),
+          depth: leadingIndentDepth(rawLine),
+        });
         i += 1;
       }
       blocks.push(
         <ol key={`ol-${keyIdx++}`} className="list-decimal space-y-1 pl-4 text-foreground/95">
           {listItems.map((entry, idx) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: static ordered items from immutable plan markdown
-            <li key={idx} className="leading-relaxed">
-              {renderInlineMarkdown(entry)}
+            <li
+              // biome-ignore lint/suspicious/noArrayIndexKey: static ordered items from immutable plan markdown
+              key={idx}
+              style={entry.depth > 0 ? { marginLeft: `${entry.depth * 16}px` } : undefined}
+              className="leading-relaxed"
+            >
+              {renderInlineMarkdown(entry.text)}
             </li>
           ))}
         </ol>,
@@ -196,7 +314,8 @@ function PlanMarkdownBody({ markdown }: { markdown: string }) {
         nextTrim.startsWith("> ") ||
         /^[-*+]\s+/.test(nextTrim) ||
         /^\d+\.\s+/.test(nextTrim) ||
-        /^[-*_]{3,}$/.test(nextTrim)
+        /^[-*_]{3,}$/.test(nextTrim) ||
+        (nextTrim.includes("|") && i + 1 < lines.length && isTableSeparatorLine(lines[i + 1] ?? ""))
       ) {
         break;
       }
@@ -210,17 +329,32 @@ function PlanMarkdownBody({ markdown }: { markdown: string }) {
     );
   }
 
-  return <div className="max-h-96 space-y-2 overflow-auto pr-1 text-sm">{blocks}</div>;
+  return (
+    <div className={cn("space-y-2 pr-1 text-sm", fullHeight ? "overflow-visible" : "max-h-96 overflow-auto")}>
+      {blocks}
+    </div>
+  );
 }
 
-export function PlanCard({ item, t, useConnection, onRespondPlan }: PlanCardProps) {
+export function PlanCard({ sessionId, item, t, useStore: usePermState, useConnection, onRespondPlan }: PlanCardProps) {
   const connected = useConnection((c) => c.state === "connected");
+  const sessionMode = usePermState((s) => s.sessionModes[sessionId] ?? s.defaultMode);
+  const ceiling = usePermState((s) => s.sessionCeilings[sessionId]);
+  const defaultExecMode: NonPlanMode = isNonPlanMode(sessionMode) ? sessionMode : "workspace_auto";
   const isPending = item.type === "planProposal" && item.status === "pending";
   const [expanded, setExpanded] = useState(isPending);
+  const [fullHeight, setFullHeight] = useState(false);
   const [feedback, setFeedback] = useState("");
-  const [nextMode, setNextMode] = useState<"workspace_auto" | "ask">("workspace_auto");
+  const [nextMode, setNextMode] = useState<NonPlanMode>(defaultExecMode);
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
+
+  // Sync the target execution mode whenever the user flips the footer permission selector to a non-plan mode while reviewing.
+  useEffect(() => {
+    if (isPending && isNonPlanMode(sessionMode)) {
+      setNextMode(sessionMode);
+    }
+  }, [isPending, sessionMode]);
 
   // Auto-collapse once the plan proposal transitions out of pending status.
   useEffect(() => {
@@ -231,6 +365,11 @@ export function PlanCard({ item, t, useConnection, onRespondPlan }: PlanCardProp
 
   const proposal = item;
   const disabled = !connected || busy;
+  const hasLongBody = proposal.markdown.length > 900 || proposal.markdown.split("\n").length > 18;
+  const effectiveNextMode: NonPlanMode =
+    ceiling !== undefined && ceiling !== "plan" && PERMISSION_RANK[nextMode] > PERMISSION_RANK[ceiling]
+      ? ceiling
+      : nextMode;
 
   const nextModeItems = NEXT_MODES.map((m) => ({ value: m, label: t(`permissions.mode.${m}.short`) }));
 
@@ -243,7 +382,7 @@ export function PlanCard({ item, t, useConnection, onRespondPlan }: PlanCardProp
       planId: proposal.planId,
       decision,
       ...(decision === "revise" && trimmed !== "" ? { feedback: trimmed } : {}),
-      ...(decision !== "revise" ? { nextMode } : {}),
+      ...(decision !== "revise" ? { nextMode: effectiveNextMode } : {}),
     })
       .catch(() => {
         setErrorText(t("permissions.plan.submitFailed"));
@@ -285,7 +424,21 @@ export function PlanCard({ item, t, useConnection, onRespondPlan }: PlanCardProp
         <CollapsibleContent>
           <Separator />
           <div className="flex flex-col gap-3 px-4 py-3">
-            <PlanMarkdownBody markdown={proposal.markdown} />
+            <PlanMarkdownBody markdown={proposal.markdown} fullHeight={fullHeight} />
+            {hasLongBody ? (
+              <div className="flex justify-end">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => setFullHeight((prev) => !prev)}
+                  className="gap-1 text-muted-foreground"
+                >
+                  {fullHeight ? <Minimize2 className="size-3" /> : <Maximize2 className="size-3" />}
+                  {fullHeight ? t("permissions.plan.collapseBody") : t("permissions.plan.expandBody")}
+                </Button>
+              </div>
+            ) : null}
 
             {proposal.feedback !== undefined && proposal.feedback !== "" && !isPending && (
               <div className="rounded-lg bg-muted px-3 py-2 text-xs text-muted-foreground">{proposal.feedback}</div>
@@ -310,21 +463,25 @@ export function PlanCard({ item, t, useConnection, onRespondPlan }: PlanCardProp
                       <span>{t("permissions.plan.nextModeLabel")}</span>
                       <Select
                         items={nextModeItems}
-                        value={nextMode}
+                        value={effectiveNextMode}
                         disabled={disabled}
                         onValueChange={(value) => {
-                          if (value === "workspace_auto" || value === "ask") setNextMode(value);
+                          if (isNonPlanMode(value)) setNextMode(value);
                         }}
                       >
                         <SelectTrigger size="sm" aria-label={t("permissions.plan.nextModeLabel")}>
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent aria-label={t("permissions.plan.nextModeLabel")}>
-                          {nextModeItems.map((entry) => (
-                            <SelectItem key={entry.value} value={entry.value}>
-                              {entry.label}
-                            </SelectItem>
-                          ))}
+                          {nextModeItems.map((entry) => {
+                            const exceedsCeiling =
+                              ceiling !== undefined && PERMISSION_RANK[entry.value] > PERMISSION_RANK[ceiling];
+                            return (
+                              <SelectItem key={entry.value} value={entry.value} disabled={exceedsCeiling}>
+                                {entry.label}
+                              </SelectItem>
+                            );
+                          })}
                         </SelectContent>
                       </Select>
                     </div>

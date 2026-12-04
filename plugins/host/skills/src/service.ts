@@ -3,9 +3,10 @@
 import { existsSync, type FSWatcher, realpathSync, watch } from "node:fs";
 import { join, resolve } from "node:path";
 import { type Context, Service } from "@deepseek-ai/cordis";
-import { type ProjectId, SokamiError } from "@sokami/contracts";
+import { type ProjectId, type SessionId, SokamiError } from "@sokami/contracts";
 import type { ProjectService } from "@sokami/host-projects";
 import type { RpcService } from "@sokami/host-rpc";
+import type { SessionService } from "@sokami/host-sessions";
 import type { SettingsService } from "@sokami/host-settings";
 import {
   buildExternalSkillRoots,
@@ -35,6 +36,21 @@ const CATALOG_MAX_CHARS = 12_000;
 const WATCH_DEBOUNCE_MS = 300;
 const SLASH_SKILL_RE = /^\/([a-zA-Z0-9._-]+)(?:\s+([\s\S]*))?$/;
 
+/** Strips leading Markdown quote blocks (`> ...`) and blank lines so `/<skill>` works alongside staged quote chips. */
+function stripLeadingQuoteBlocks(raw: string): string {
+  const lines = raw.replaceAll("\r\n", "\n").split("\n");
+  let i = 0;
+  while (i < lines.length) {
+    const trimmed = lines[i]?.trim() ?? "";
+    if (trimmed === "" || trimmed.startsWith(">")) {
+      i += 1;
+      continue;
+    }
+    break;
+  }
+  return lines.slice(i).join("\n").trimStart();
+}
+
 export interface ActiveSkillsDiscoveryResult extends DiscoveryOutput {
   readonly projectTrust: ProjectSkillsTrustInfo | null;
 }
@@ -49,6 +65,7 @@ export interface SkillsServiceDeps {
   getProjects: () => Pick<ProjectService, "get"> | undefined;
   getSettings: () => Pick<SettingsService, "get" | "set"> | undefined;
   getRpc: () => Pick<RpcService, "notify"> | undefined;
+  getSessions?: () => Pick<SessionService, "getEvents"> | undefined;
   homeDir?: string;
 }
 
@@ -468,10 +485,12 @@ export class SkillsService extends Service {
     this.invalidate();
   }
 
-  /** Loads the active highest-precedence trusted skill matching `name`, or throws `skills.not_found`. */
-  get(name: string, input?: { projectId?: ProjectId | null; cwd?: string }): SkillDetail {
+  /** Loads the active highest-precedence trusted skill matching `name`, or falls back to untrusted/shadowed when `allowInactive` is true (for Settings preview). */
+  get(name: string, input?: { projectId?: ProjectId | null; cwd?: string; allowInactive?: boolean }): SkillDetail {
     const discovery = this.listActive(input);
-    const matched = discovery.activeByName.get(name);
+    const matched =
+      discovery.activeByName.get(name) ??
+      (input?.allowInactive === true ? discovery.skills.find((s) => s.name === name) : undefined);
     if (matched === undefined) {
       throw new SokamiError(SkillErrorCode.notFound, `Skill "${name}" was not found`, { details: { name } });
     }
@@ -486,11 +505,60 @@ export class SkillsService extends Service {
     }
   }
 
+  private readonly manualInvokedBySession = new Map<SessionId, Set<string>>();
+
+  /** Records an explicit user `/<skill>` invocation so companion file reads succeed for `disable-model-invocation` skills. */
+  markManualInvocation(sessionId: SessionId, skillName: string): void {
+    let set = this.manualInvokedBySession.get(sessionId);
+    if (set === undefined) {
+      set = new Set<string>();
+      this.manualInvokedBySession.set(sessionId, set);
+    }
+    set.add(skillName);
+  }
+
+  /** Checks whether `skillName` was explicitly user-invoked in `sessionId` (reconstructing from session events after restart/fork). */
+  isManuallyInvoked(sessionId: SessionId, skillName: string): boolean {
+    const cached = this.manualInvokedBySession.get(sessionId);
+    if (cached?.has(skillName) === true) return true;
+    const sessions = this.deps.getSessions?.();
+    if (sessions === undefined) return false;
+    try {
+      const targetSource = `skill:${skillName}`;
+      let active: Array<{ seq: number; type: string; body: unknown }> = [];
+      for (const ev of sessions.getEvents(sessionId)) {
+        if (ev.type === "session.rewound") {
+          const keepThroughSeq = (ev.body as { readonly keepThroughSeq?: unknown })?.keepThroughSeq;
+          if (typeof keepThroughSeq === "number") {
+            active = active.filter((item) => item.seq <= keepThroughSeq);
+          }
+          continue;
+        }
+        active.push(ev);
+      }
+      if (
+        active.some(
+          (ev) => ev.type === "context.message" && (ev.body as { readonly source?: unknown })?.source === targetSource,
+        )
+      ) {
+        this.markManualInvocation(sessionId, skillName);
+        return true;
+      }
+    } catch {
+      // Session may not exist yet or was deleted.
+    }
+    return false;
+  }
+
+  clearSession(sessionId: SessionId): void {
+    this.manualInvokedBySession.delete(sessionId);
+  }
+
   /** Reads a companion file inside a named skill's directory with path-traversal and access checks. */
   readCompanionFile(
     name: string,
     file: string,
-    input?: { projectId?: ProjectId | null; cwd?: string; enforceModelAccess?: boolean },
+    input?: { projectId?: ProjectId | null; cwd?: string; enforceModelAccess?: boolean; sessionId?: SessionId },
   ): string {
     const discovery = this.listActive(input);
     const matched = discovery.activeByName.get(name);
@@ -504,11 +572,14 @@ export class SkillsService extends Service {
         });
       }
       if (matched.disableModelInvocation) {
-        throw new SokamiError(
-          SkillErrorCode.notFound,
-          `Skill "${matched.name}" disables automatic model invocation; ask the user to invoke /${matched.name}.`,
-          { details: { name: matched.name } },
-        );
+        const allowedByManual = input.sessionId !== undefined && this.isManuallyInvoked(input.sessionId, matched.name);
+        if (!allowedByManual) {
+          throw new SokamiError(
+            SkillErrorCode.notFound,
+            `Skill "${matched.name}" disables automatic model invocation; ask the user to invoke /${matched.name}.`,
+            { details: { name: matched.name } },
+          );
+        }
       }
     }
     const read = readSkillCompanionFile(matched.baseDir, file);
@@ -597,12 +668,12 @@ export class SkillsService extends Service {
     return parts.join("\n");
   }
 
-  /** Detects an explicit `/<skill-name>` prefix in a user prompt and resolves its formatted skill context. */
+  /** Detects an explicit `/<skill-name>` prefix (optionally preceded by staged Markdown quote blocks) and resolves its formatted skill context. */
   resolveSlashInvocation(
     text: string,
     input?: { projectId?: ProjectId | null; cwd?: string },
   ): { skillName: string; contextText: string } | null {
-    const match = SLASH_SKILL_RE.exec(text.trimStart());
+    const match = SLASH_SKILL_RE.exec(stripLeadingQuoteBlocks(text));
     const name = match?.[1];
     if (name === undefined) return null;
     const discovery = this.listActive(input);

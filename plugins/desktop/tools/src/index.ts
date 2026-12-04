@@ -65,6 +65,15 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     liveOverrides.set(job.id, { seq: jobEventSeq, job });
     jobsStore.update((prev) => ({ ...prev, [job.id]: job }));
   });
+  host.onNotification("shell/jobRemoved", ({ jobId }) => {
+    liveOverrides.delete(jobId);
+    jobsStore.update((prev) => {
+      if (!(jobId in prev)) return prev;
+      const next = { ...prev };
+      delete next[jobId];
+      return next;
+    });
+  });
 
   ctx.slots.register(
     {
@@ -75,6 +84,18 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         formatDuration: (ms) => i18n.formatDuration(ms),
         onKillJob: async (jobId) => {
           const res = await host.request("shell/killJob", { jobId });
+          return res.killed;
+        },
+        onReadJobOutput: async (jobId) => {
+          const res = await host.request("shell/readJobOutput", { jobId });
+          return res.output;
+        },
+        onPromoteCall: async (callId) => {
+          const res = await host.request("shell/promoteCall", { callId });
+          return res.promoted;
+        },
+        onKillCall: async (callId) => {
+          const res = await host.request("shell/killCall", { callId });
           return res.killed;
         },
         onReadResourceText: async (resourceId) => {

@@ -5,6 +5,7 @@ import type {
   ExternalSkillCandidate,
   ExternalSkillRootInfo,
   ProjectSkillsTrustInfo,
+  SkillDetail,
   SkillDiagnostic,
   SkillRootInfo,
   SkillSourceKind,
@@ -25,6 +26,14 @@ import {
 } from "@sokami/ui-desktop/components/alert-dialog";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@sokami/ui-desktop/components/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -58,6 +67,7 @@ import {
   Check,
   ChevronDown,
   Download,
+  Eye,
   FileArchive,
   FolderInput,
   FolderOpen,
@@ -100,6 +110,7 @@ export interface SkillsSettingsProps {
   onRemoveExtraDir(dir: string): Promise<void>;
   onTrustProject(projectId: NonNullable<ProjectSkillsTrustInfo["projectId"]>, digest: string): Promise<void>;
   onRevokeProjectTrust(projectId: NonNullable<ProjectSkillsTrustInfo["projectId"]>): Promise<void>;
+  onGetSkill(name: string): Promise<SkillDetail>;
   onOpenFolder(path: string): void;
 }
 
@@ -141,6 +152,7 @@ export function SkillsSettingsPage({
   onRemoveExtraDir,
   onTrustProject,
   onRevokeProjectTrust,
+  onGetSkill,
   onOpenFolder,
 }: SkillsSettingsProps) {
   const state = useSyncExternalStore(stateSource.subscribe, stateSource.getSnapshot);
@@ -157,6 +169,32 @@ export function SkillsSettingsPage({
   const dragDepthRef = useRef(0);
   const [refreshing, setRefreshing] = useState(false);
   const [trustBusy, setTrustBusy] = useState(false);
+  const [previewName, setPreviewName] = useState<string | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewDetail, setPreviewDetail] = useState<SkillDetail | null>(null);
+  const previewGenRef = useRef(0);
+
+  const handleOpenPreview = async (skill: SkillSummary): Promise<void> => {
+    const gen = ++previewGenRef.current;
+    setPreviewName(skill.name);
+    setPreviewDetail(null);
+    setPreviewLoading(true);
+    try {
+      const detail = await onGetSkill(skill.name);
+      if (previewGenRef.current !== gen) return;
+      setPreviewDetail(detail);
+    } catch (error) {
+      if (previewGenRef.current !== gen) return;
+      toast.error(
+        t("skills.settings.previewFailed", {
+          message: error instanceof Error ? error.message : String(error),
+        }),
+      );
+      setPreviewName(null);
+    } finally {
+      if (previewGenRef.current === gen) setPreviewLoading(false);
+    }
+  };
 
   useEffect(() => {
     if (connected) void onReload();
@@ -665,6 +703,23 @@ export function SkillsSettingsPage({
                                       type="button"
                                       variant="ghost"
                                       size="icon-xs"
+                                      aria-label={t("skills.settings.previewSkill")}
+                                      disabled={!connected}
+                                      onClick={() => void handleOpenPreview(skill)}
+                                    />
+                                  }
+                                >
+                                  <Eye className="size-3.5 text-muted-foreground" />
+                                </TooltipTrigger>
+                                <TooltipContent>{t("skills.settings.previewSkill")}</TooltipContent>
+                              </Tooltip>
+                              <Tooltip>
+                                <TooltipTrigger
+                                  render={
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      size="icon-xs"
                                       aria-label={t("skills.settings.openFolder")}
                                       onClick={() => onOpenFolder(skill.filePath)}
                                     />
@@ -963,6 +1018,60 @@ export function SkillsSettingsPage({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <Dialog
+        open={previewName !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            previewGenRef.current += 1;
+            setPreviewName(null);
+            setPreviewDetail(null);
+            setPreviewLoading(false);
+          }
+        }}
+      >
+        <DialogContent className="flex max-h-[80vh] max-w-2xl flex-col gap-3">
+          <DialogHeader>
+            <DialogTitle className="font-mono text-base">/{previewName ?? ""}</DialogTitle>
+            <DialogDescription className="truncate font-mono text-xs">
+              {previewDetail !== null ? `${previewDetail.sourceLabel} · ${previewDetail.filePath}` : ""}
+            </DialogDescription>
+          </DialogHeader>
+          {previewLoading ? (
+            <p className="py-6 text-center text-xs text-muted-foreground">{t("skills.settings.previewLoading")}</p>
+          ) : previewDetail !== null ? (
+            <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1">
+              {previewDetail.allowedTools !== undefined && previewDetail.allowedTools.length > 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  {t("skills.settings.previewAllowedTools", { tools: previewDetail.allowedTools.join(", ") })}
+                </p>
+              ) : null}
+              <pre className="rounded-md border border-border bg-muted/40 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words text-foreground">
+                {previewDetail.body}
+              </pre>
+              {previewDetail.files.length > 0 ? (
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-xs font-medium text-muted-foreground">
+                    {t("skills.settings.previewCompanions", { count: previewDetail.files.length })}
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {previewDetail.files.map((rel) => (
+                      <Badge key={rel} variant="outline" className="font-mono text-xs">
+                        {rel}
+                      </Badge>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+          <DialogFooter>
+            <Button type="button" variant="outline" size="sm" onClick={() => setPreviewName(null)}>
+              {t("skills.settings.previewClose")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </section>
   );
 }

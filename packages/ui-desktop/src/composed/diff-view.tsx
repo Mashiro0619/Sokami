@@ -1,6 +1,7 @@
 // PR-style Unified & Side-by-Side Split DiffView with lazy Shiki highlighting, line selection, and inline annotations.
 
 import { Button } from "@sokami/ui-desktop/components/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { useRootDark } from "@sokami/ui-desktop/hooks/use-root-dark";
 import { type DiffColorTheme, type HighlightedSpan, highlightDiffLines } from "@sokami/ui-desktop/lib/diff-highlighter";
 import {
@@ -15,7 +16,7 @@ import {
 } from "@sokami/ui-desktop/lib/diff-rows";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { Plus } from "lucide-react";
-import { Fragment, type MouseEvent, type ReactNode, useEffect, useMemo, useState } from "react";
+import { Fragment, type MouseEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 export type { DiffViewHunk };
 
@@ -166,17 +167,43 @@ export function DiffView({
     [gutter.signColumnWidth],
   );
 
-  // Lookup map `${side}:${line}` -> line content so Shift+Click range selections carry exact source snippets.
-  const lineLookup = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const item of prepared) {
+  // Lookup maps `${side}:${line}` -> content and hunk index so Shift+Click stays safely within one hunk.
+  const { lineLookup, lineHunkIndex } = useMemo(() => {
+    const lookup = new Map<string, string>();
+    const hunkMap = new Map<string, number>();
+    for (let idx = 0; idx < prepared.length; idx += 1) {
+      const item = prepared[idx];
+      if (item === undefined) continue;
       for (const row of item.unified) {
-        if (row.oldLine !== null) map.set(`old:${row.oldLine}`, row.content);
-        if (row.newLine !== null) map.set(`new:${row.newLine}`, row.content);
+        if (row.oldLine !== null) {
+          lookup.set(`old:${row.oldLine}`, row.content);
+          hunkMap.set(`old:${row.oldLine}`, idx);
+        }
+        if (row.newLine !== null) {
+          lookup.set(`new:${row.newLine}`, row.content);
+          hunkMap.set(`new:${row.newLine}`, idx);
+        }
       }
     }
-    return map;
+    return { lineLookup: lookup, lineHunkIndex: hunkMap };
   }, [prepared]);
+
+  const rootRef = useRef<HTMLDivElement>(null);
+  const syncingScrollRef = useRef<{ old: boolean; new: boolean }>({ old: false, new: false });
+  const syncSplitColumnScroll = useCallback((side: DiffSide, source: HTMLDivElement): void => {
+    if (syncingScrollRef.current[side]) return;
+    const root = rootRef.current;
+    if (root === null) return;
+    syncingScrollRef.current[side] = true;
+    const left = source.scrollLeft;
+    const nodes = root.querySelectorAll<HTMLDivElement>(`[data-split-scroll="${side}"]`);
+    for (const node of nodes) {
+      if (node !== source && node.scrollLeft !== left) {
+        node.scrollLeft = left;
+      }
+    }
+    syncingScrollRef.current[side] = false;
+  }, []);
 
   const uniqueLines = useMemo(() => {
     const set = new Set<string>();
@@ -207,15 +234,20 @@ export function DiffView({
   const handleLineSelect = (target: DiffLineTarget, shiftKey: boolean): void => {
     if (onSelectRange === undefined) return;
     if (shiftKey && selectedRange !== null && selectedRange !== undefined && selectedRange.side === target.side) {
-      const startLine = Math.min(selectedRange.startLine, target.line);
-      const endLine = Math.max(selectedRange.endLine, target.line);
-      onSelectRange({
-        side: target.side,
-        startLine,
-        endLine,
-        lines: collectLinesInRange(lineLookup, target.side, startLine, endLine),
-      });
-      return;
+      const anchorHunk = lineHunkIndex.get(`${selectedRange.side}:${selectedRange.startLine}`);
+      const targetHunk = lineHunkIndex.get(`${target.side}:${target.line}`);
+      // Keep range selections inside a single hunk so hidden gap lines between hunks are never silently omitted.
+      if (anchorHunk !== undefined && anchorHunk === targetHunk) {
+        const startLine = Math.min(selectedRange.startLine, target.line);
+        const endLine = Math.max(selectedRange.endLine, target.line);
+        onSelectRange({
+          side: target.side,
+          startLine,
+          endLine,
+          lines: collectLinesInRange(lineLookup, target.side, startLine, endLine),
+        });
+        return;
+      }
     }
     onSelectRange({
       side: target.side,
@@ -253,6 +285,7 @@ export function DiffView({
 
   return (
     <div
+      ref={rootRef}
       data-slot="diff-view"
       data-view-mode={viewMode}
       dir="ltr"
@@ -291,22 +324,29 @@ export function DiffView({
                 </tr>
 
                 {group.unified.map((row) => {
-                  const targetSide: DiffSide = row.kind === "del" ? "old" : "new";
-                  const targetLine = targetSide === "old" ? row.oldLine : row.newLine;
-                  const target: DiffLineTarget | null =
-                    targetLine === null
+                  const oldTarget: DiffLineTarget | null =
+                    row.oldLine === null
                       ? null
-                      : { side: targetSide, line: targetLine, content: row.content, kind: row.kind };
-                  const selected = target !== null && isLineSelected(selectedRange, target.side, target.line);
-                  const after = target !== null ? renderAfterLine?.(target) : null;
+                      : { side: "old", line: row.oldLine, content: row.content, kind: row.kind };
+                  const newTarget: DiffLineTarget | null =
+                    row.newLine === null
+                      ? null
+                      : { side: "new", line: row.newLine, content: row.content, kind: row.kind };
+                  const target: DiffLineTarget | null = row.kind === "del" ? oldTarget : (newTarget ?? oldTarget);
+                  const selected =
+                    (oldTarget !== null && isLineSelected(selectedRange, "old", oldTarget.line)) ||
+                    (newTarget !== null && isLineSelected(selectedRange, "new", newTarget.line));
+                  const afterPrimary = target !== null ? renderAfterLine?.(target) : null;
+                  const afterOld =
+                    oldTarget !== null && oldTarget !== target && afterPrimary == null
+                      ? renderAfterLine?.(oldTarget)
+                      : null;
+                  const after = afterPrimary ?? afterOld;
                   const sign = row.kind === "add" ? "+" : row.kind === "del" ? "−" : " ";
                   const rowKey = `${row.kind}:${row.oldLine ?? "x"}:${row.newLine ?? "x"}`;
                   const oldIsInteractiveButton =
-                    onSelectRange !== undefined &&
-                    target !== null &&
-                    row.oldLine !== null &&
-                    (row.kind === "del" || !gutter.showNewLine);
-                  const newIsInteractiveButton = onSelectRange !== undefined && target !== null && row.newLine !== null;
+                    onSelectRange !== undefined && oldTarget !== null && (row.kind === "del" || !gutter.showNewLine);
+                  const newIsInteractiveButton = onSelectRange !== undefined && newTarget !== null;
 
                   return (
                     <Fragment key={rowKey}>
@@ -324,20 +364,20 @@ export function DiffView({
                               gutterBgClass(row.kind, selected),
                             )}
                           >
-                            {oldIsInteractiveButton ? (
+                            {oldIsInteractiveButton && oldTarget !== null ? (
                               <button
                                 type="button"
                                 className="block w-full cursor-pointer px-1.5 text-right outline-none focus-visible:underline"
-                                onClick={(event) => handleLineClick(event, target)}
+                                onClick={(event) => handleLineClick(event, oldTarget)}
                               >
                                 {row.oldLine}
                               </button>
-                            ) : onSelectRange !== undefined && target !== null && row.oldLine !== null ? (
+                            ) : onSelectRange !== undefined && oldTarget !== null ? (
                               // biome-ignore lint/a11y/useKeyWithClickEvents: paired new-line cell provides the single keyboard focus stop per context row.
                               // biome-ignore lint/a11y/noStaticElementInteractions: pointer convenience mirrored by the focusable new-line button.
                               <span
                                 className="block cursor-pointer px-1.5"
-                                onClick={(event) => handleLineClick(event, target)}
+                                onClick={(event) => handleLineClick(event, oldTarget)}
                               >
                                 {row.oldLine}
                               </span>
@@ -354,11 +394,11 @@ export function DiffView({
                               gutterBgClass(row.kind, selected),
                             )}
                           >
-                            {newIsInteractiveButton ? (
+                            {newIsInteractiveButton && newTarget !== null ? (
                               <button
                                 type="button"
                                 className="block w-full cursor-pointer px-1.5 text-right outline-none focus-visible:underline"
-                                onClick={(event) => handleLineClick(event, target)}
+                                onClick={(event) => handleLineClick(event, newTarget)}
                               >
                                 {row.newLine}
                               </button>
@@ -379,20 +419,26 @@ export function DiffView({
                           )}
                         >
                           {onAddComment !== undefined && target !== null ? (
-                            <Button
-                              type="button"
-                              variant="secondary"
-                              size="icon-xs"
-                              aria-label={addCommentLabel ?? "+"}
-                              title={addCommentLabel}
-                              className="absolute top-px left-1/2 size-4 -translate-x-1/2 rounded-sm p-0 opacity-0 shadow-xs transition-opacity group-hover/diff-row:opacity-100 focus-visible:opacity-100"
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                triggerComment(target);
-                              }}
-                            >
-                              <Plus className="size-3" />
-                            </Button>
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <Button
+                                    type="button"
+                                    variant="secondary"
+                                    size="icon-xs"
+                                    aria-label={addCommentLabel ?? "+"}
+                                    className="absolute top-px left-1/2 size-4 -translate-x-1/2 rounded-sm p-0 opacity-0 shadow-xs transition-opacity group-hover/diff-row:opacity-100 focus-visible:opacity-100"
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      triggerComment(target);
+                                    }}
+                                  />
+                                }
+                              >
+                                <Plus className="size-3" />
+                              </TooltipTrigger>
+                              {addCommentLabel ? <TooltipContent>{addCommentLabel}</TooltipContent> : null}
+                            </Tooltip>
                           ) : null}
                           <span>{sign}</span>
                         </td>
@@ -459,7 +505,7 @@ export function DiffView({
 
                   const afterLeft = leftTarget !== null ? renderAfterLine?.(leftTarget) : null;
                   const afterRight =
-                    rightTarget !== null && (leftCell === null || rightCell?.kind !== "context" || afterLeft === null)
+                    rightTarget !== null && (leftCell === null || rightCell?.kind !== "context" || afterLeft == null)
                       ? renderAfterLine?.(rightTarget)
                       : null;
                   const rowKey = `${leftCell?.line ?? "x"}:${leftCell?.kind ?? "n"}|${rightCell?.line ?? "x"}:${rightCell?.kind ?? "n"}`;
@@ -498,31 +544,41 @@ export function DiffView({
                           )}
                         >
                           {onAddComment !== undefined && leftTarget !== null && leftCell?.kind === "del" ? (
-                            <Button
-                              type="button"
-                              variant="secondary"
-                              size="icon-xs"
-                              aria-label={addCommentLabel ?? "+"}
-                              title={addCommentLabel}
-                              className="absolute top-px left-1/2 size-4 -translate-x-1/2 rounded-sm p-0 opacity-0 shadow-xs transition-opacity group-hover/diff-row:opacity-100 focus-visible:opacity-100"
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                triggerComment(leftTarget);
-                              }}
-                            >
-                              <Plus className="size-3" />
-                            </Button>
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <Button
+                                    type="button"
+                                    variant="secondary"
+                                    size="icon-xs"
+                                    aria-label={addCommentLabel ?? "+"}
+                                    className="absolute top-px left-1/2 size-4 -translate-x-1/2 rounded-sm p-0 opacity-0 shadow-xs transition-opacity group-hover/diff-row:opacity-100 focus-visible:opacity-100"
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      triggerComment(leftTarget);
+                                    }}
+                                  />
+                                }
+                              >
+                                <Plus className="size-3" />
+                              </TooltipTrigger>
+                              {addCommentLabel ? <TooltipContent>{addCommentLabel}</TooltipContent> : null}
+                            </Tooltip>
                           ) : null}
                           <span>{leftCell?.kind === "del" ? "−" : " "}</span>
                         </td>
                         <td
                           className={cn(
                             "border-r border-border/70 pr-2.5 pl-1 align-top select-text",
-                            wrap ? "whitespace-pre-wrap break-all" : "overflow-x-auto whitespace-pre",
+                            wrap ? "whitespace-pre-wrap break-all" : "overflow-hidden whitespace-pre",
                             leftCell === null ? "bg-muted/35" : rowBgClass(leftCell.kind, leftSelected),
                           )}
                         >
-                          <div className={cn(!wrap && "overflow-x-auto [scrollbar-width:none]")}>
+                          <div
+                            data-split-scroll={!wrap ? "old" : undefined}
+                            onScroll={!wrap ? (event) => syncSplitColumnScroll("old", event.currentTarget) : undefined}
+                            className={cn(!wrap && "overflow-x-auto [scrollbar-width:thin]")}
+                          >
                             {leftCell === null ? "\u00a0" : renderCodeLine(leftCell.content, tokens)}
                           </div>
                         </td>
@@ -558,31 +614,41 @@ export function DiffView({
                           )}
                         >
                           {onAddComment !== undefined && rightTarget !== null ? (
-                            <Button
-                              type="button"
-                              variant="secondary"
-                              size="icon-xs"
-                              aria-label={addCommentLabel ?? "+"}
-                              title={addCommentLabel}
-                              className="absolute top-px left-1/2 size-4 -translate-x-1/2 rounded-sm p-0 opacity-0 shadow-xs transition-opacity group-hover/diff-row:opacity-100 focus-visible:opacity-100"
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                triggerComment(rightTarget);
-                              }}
-                            >
-                              <Plus className="size-3" />
-                            </Button>
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <Button
+                                    type="button"
+                                    variant="secondary"
+                                    size="icon-xs"
+                                    aria-label={addCommentLabel ?? "+"}
+                                    className="absolute top-px left-1/2 size-4 -translate-x-1/2 rounded-sm p-0 opacity-0 shadow-xs transition-opacity group-hover/diff-row:opacity-100 focus-visible:opacity-100"
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      triggerComment(rightTarget);
+                                    }}
+                                  />
+                                }
+                              >
+                                <Plus className="size-3" />
+                              </TooltipTrigger>
+                              {addCommentLabel ? <TooltipContent>{addCommentLabel}</TooltipContent> : null}
+                            </Tooltip>
                           ) : null}
                           <span>{rightCell?.kind === "add" ? "+" : " "}</span>
                         </td>
                         <td
                           className={cn(
                             "pr-2.5 pl-1 align-top select-text",
-                            wrap ? "whitespace-pre-wrap break-all" : "overflow-x-auto whitespace-pre",
+                            wrap ? "whitespace-pre-wrap break-all" : "overflow-hidden whitespace-pre",
                             rightCell === null ? "bg-muted/35" : rowBgClass(rightCell.kind, rightSelected),
                           )}
                         >
-                          <div className={cn(!wrap && "overflow-x-auto [scrollbar-width:none]")}>
+                          <div
+                            data-split-scroll={!wrap ? "new" : undefined}
+                            onScroll={!wrap ? (event) => syncSplitColumnScroll("new", event.currentTarget) : undefined}
+                            className={cn(!wrap && "overflow-x-auto [scrollbar-width:thin]")}
+                          >
                             {rightCell === null ? "\u00a0" : renderCodeLine(rightCell.content, tokens)}
                           </div>
                         </td>

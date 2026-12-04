@@ -111,6 +111,53 @@ export function bareModelId(modelId: string): string {
   return withoutVendor.replace(VARIANT_SUFFIX, "").toLowerCase();
 }
 
+/**
+ * Official first-party models absent from the installed `@earendil-works/pi-ai` snapshot.
+ * Only inserted when the built-in catalogue does not already define the same `(api, id)` pair.
+ */
+const SUPPLEMENTAL_CATALOG_ENTRIES: readonly CatalogEntry[] = [
+  {
+    id: "deepseek-chat",
+    name: "DeepSeek Chat",
+    api: "openai-completions",
+    provider: "deepseek",
+    baseUrl: "https://api.deepseek.com/v1",
+    reasoning: true,
+    thinkingLevelMap: { minimal: null, low: "low", medium: "medium", high: "high", xhigh: null, max: null },
+    input: ["text"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 131072,
+    maxTokens: 8192,
+    compat: {
+      supportsStore: false,
+      supportsDeveloperRole: false,
+      maxTokensField: "max_tokens",
+      requiresReasoningContentOnAssistantMessages: true,
+      thinkingFormat: "deepseek",
+    },
+  } as CatalogEntry,
+  {
+    id: "deepseek-reasoner",
+    name: "DeepSeek Reasoner",
+    api: "openai-completions",
+    provider: "deepseek",
+    baseUrl: "https://api.deepseek.com/v1",
+    reasoning: true,
+    thinkingLevelMap: { off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: null, max: null },
+    input: ["text"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 131072,
+    maxTokens: 65536,
+    compat: {
+      supportsStore: false,
+      supportsDeveloperRole: false,
+      maxTokensField: "max_tokens",
+      requiresReasoningContentOnAssistantMessages: true,
+      thinkingFormat: "deepseek",
+    },
+  } as CatalogEntry,
+];
+
 /** Every entry of the four protocols by protocol and model name, in the order of `getBuiltinProviders()`. */
 export function readCatalog(): Map<string, CatalogEntry[]> {
   const table = new Map<string, CatalogEntry[]>();
@@ -121,6 +168,12 @@ export function readCatalog(): Map<string, CatalogEntry[]> {
       const entries = table.get(key);
       if (entries === undefined) table.set(key, [model]);
       else entries.push(model);
+    }
+  }
+  for (const extra of SUPPLEMENTAL_CATALOG_ENTRIES) {
+    const key = `${extra.api}\n${extra.id}`;
+    if (!table.has(key)) {
+      table.set(key, [extra]);
     }
   }
   return table;
@@ -171,7 +224,10 @@ export function createModelSpecLookup(entries?: readonly AnyCatalogEntry[]): Fin
     if (list === undefined) map.set(key, [item]);
     else list.push(item);
   };
-  const all = entries ?? getBuiltinProviders().flatMap((provider) => getBuiltinModels(provider));
+  const all = entries ?? [
+    ...getBuiltinProviders().flatMap((provider) => getBuiltinModels(provider)),
+    ...SUPPLEMENTAL_CATALOG_ENTRIES,
+  ];
   for (const item of all) {
     add(exact, item.id.toLowerCase(), item);
     add(bare, bareModelId(item.id), item);

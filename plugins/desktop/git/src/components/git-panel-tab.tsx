@@ -83,8 +83,9 @@ export interface GitPanelActions {
   diff(projectId: ProjectId, path: string, staged: boolean): Promise<GitDiffResult>;
   stage(projectId: ProjectId, options: { paths?: string[]; all?: boolean }): Promise<void>;
   unstage(projectId: ProjectId, options: { paths?: string[]; all?: boolean }): Promise<void>;
-  stageHunk(projectId: ProjectId, path: string, hunkIndex: number): Promise<void>;
-  unstageHunk(projectId: ProjectId, path: string, hunkIndex: number): Promise<void>;
+  stageHunk(projectId: ProjectId, path: string, hunkIndex: number, hunkHash: string): Promise<void>;
+  unstageHunk(projectId: ProjectId, path: string, hunkIndex: number, hunkHash: string): Promise<void>;
+  discardHunk(projectId: ProjectId, path: string, hunkIndex: number, hunkHash: string): Promise<void>;
   discard(projectId: ProjectId, paths: string[]): Promise<void>;
   generateCommitMessage(projectId: ProjectId): Promise<string>;
   commit(projectId: ProjectId, message: string): Promise<{ sha: string; summary: string }>;
@@ -259,7 +260,13 @@ export function GitPanelTab({ scope, active, updateTab, deps }: GitPanelTabProps
   const [generatingMessage, setGeneratingMessage] = useState(false);
   const [newBranchName, setNewBranchName] = useState("");
   const [discardTarget, setDiscardTarget] = useState<string | null>(null);
+  const [discardHunkTarget, setDiscardHunkTarget] = useState<{
+    readonly path: string;
+    readonly hunkIndex: number;
+    readonly hunkHash: string;
+  } | null>(null);
   const [removeWorktreeTarget, setRemoveWorktreeTarget] = useState<string | null>(null);
+  const [forceRemoveWorktree, setForceRemoveWorktree] = useState(false);
 
   // Create worktree dialog state.
   const [createWtOpen, setCreateWtOpen] = useState(false);
@@ -382,6 +389,13 @@ export function GitPanelTab({ scope, active, updateTab, deps }: GitPanelTabProps
       await loadStatusAndBranches();
     } catch (error) {
       toast.error(formatGitError(t, error));
+      const data =
+        typeof error === "object" && error !== null && "data" in error
+          ? (error.data as { code?: unknown } | undefined)
+          : undefined;
+      if (data?.code === "git.stale_hunk") {
+        await loadStatusAndBranches();
+      }
     } finally {
       setBusyAction(null);
     }
@@ -391,7 +405,11 @@ export function GitPanelTab({ scope, active, updateTab, deps }: GitPanelTabProps
     if (projectId === null || !connected || generatingMessage) return;
     setGeneratingMessage(true);
     try {
-      const msg = await actions.generateCommitMessage(projectId);
+      const msg = (await actions.generateCommitMessage(projectId)).trim();
+      if (msg === "") {
+        toast.error(t("git.error.emptyCommitMessage"));
+        return;
+      }
       setCommitMessage(msg);
       toast(t("git.toast.generated"));
     } catch (error) {
@@ -877,33 +895,51 @@ export function GitPanelTab({ scope, active, updateTab, deps }: GitPanelTabProps
                         viewMode={diffMode}
                         filePath={selectedFile.path}
                         renderHunkHeaderActions={(hunkIndex) => (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="xs"
-                            disabled={!connected || busyAction !== null}
-                            onClick={() => {
-                              if (selectedFile.staged) {
-                                void runAction(`unstageHunk:${hunkIndex}`, () =>
-                                  actions.unstageHunk(projectId, selectedFile.path, hunkIndex),
-                                );
-                              } else if (selectedFile.untracked) {
-                                void runAction(`stage:${selectedFile.path}`, () =>
-                                  actions.stage(projectId, { paths: [selectedFile.path] }),
-                                );
-                              } else {
-                                void runAction(`stageHunk:${hunkIndex}`, () =>
-                                  actions.stageHunk(projectId, selectedFile.path, hunkIndex),
-                                );
-                              }
-                            }}
-                          >
-                            {selectedFile.staged
-                              ? t("git.action.unstageHunk")
-                              : selectedFile.untracked
-                                ? t("git.action.stageFile")
-                                : t("git.action.stageHunk")}
-                          </Button>
+                          <>
+                            {!selectedFile.staged && !selectedFile.untracked ? (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="xs"
+                                className="text-muted-foreground hover:text-destructive"
+                                disabled={!connected || busyAction !== null}
+                                onClick={() => {
+                                  const hunkHash = diffResult.hunks[hunkIndex]?.hash ?? "";
+                                  setDiscardHunkTarget({ path: selectedFile.path, hunkIndex, hunkHash });
+                                }}
+                              >
+                                {t("git.action.discardHunk")}
+                              </Button>
+                            ) : null}
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              disabled={!connected || busyAction !== null}
+                              onClick={() => {
+                                const hunkHash = diffResult.hunks[hunkIndex]?.hash ?? "";
+                                if (selectedFile.staged) {
+                                  void runAction(`unstageHunk:${hunkIndex}`, () =>
+                                    actions.unstageHunk(projectId, selectedFile.path, hunkIndex, hunkHash),
+                                  );
+                                } else if (selectedFile.untracked) {
+                                  void runAction(`stage:${selectedFile.path}`, () =>
+                                    actions.stage(projectId, { paths: [selectedFile.path] }),
+                                  );
+                                } else {
+                                  void runAction(`stageHunk:${hunkIndex}`, () =>
+                                    actions.stageHunk(projectId, selectedFile.path, hunkIndex, hunkHash),
+                                  );
+                                }
+                              }}
+                            >
+                              {selectedFile.staged
+                                ? t("git.action.unstageHunk")
+                                : selectedFile.untracked
+                                  ? t("git.action.stageFile")
+                                  : t("git.action.stageHunk")}
+                            </Button>
+                          </>
                         )}
                       />
                     )}
@@ -1075,8 +1111,46 @@ export function GitPanelTab({ scope, active, updateTab, deps }: GitPanelTabProps
         </AlertDialogContent>
       </AlertDialog>
 
+      {/* Discard hunk confirmation dialog */}
+      <AlertDialog open={discardHunkTarget !== null} onOpenChange={(open) => !open && setDiscardHunkTarget(null)}>
+        <AlertDialogContent className="sm:max-w-md">
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("git.discardHunk.title")}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("git.discardHunk.description", { path: discardHunkTarget?.path ?? "" })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("git.discard.cancel")}</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={() => {
+                const target = discardHunkTarget;
+                setDiscardHunkTarget(null);
+                if (target === null) return;
+                void runAction(
+                  `discardHunk:${target.hunkIndex}`,
+                  () => actions.discardHunk(projectId, target.path, target.hunkIndex, target.hunkHash),
+                  t("git.toast.hunkDiscarded"),
+                );
+              }}
+            >
+              {t("git.action.discardHunk")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
       {/* Remove worktree confirmation dialog */}
-      <AlertDialog open={removeWorktreeTarget !== null} onOpenChange={(open) => !open && setRemoveWorktreeTarget(null)}>
+      <AlertDialog
+        open={removeWorktreeTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setRemoveWorktreeTarget(null);
+            setForceRemoveWorktree(false);
+          }
+        }}
+      >
         <AlertDialogContent className="sm:max-w-md">
           <AlertDialogHeader>
             <AlertDialogTitle>{t("git.worktree.removeTitle")}</AlertDialogTitle>
@@ -1084,17 +1158,29 @@ export function GitPanelTab({ scope, active, updateTab, deps }: GitPanelTabProps
               {t("git.worktree.removeDesc", { path: removeWorktreeTarget ?? "" })}
             </AlertDialogDescription>
           </AlertDialogHeader>
+          <div className="flex items-center justify-between gap-2 py-1">
+            <Label htmlFor="sokami-wt-force-remove" className="cursor-pointer text-xs text-muted-foreground">
+              {t("git.worktree.removeForce")}
+            </Label>
+            <Switch
+              id="sokami-wt-force-remove"
+              checked={forceRemoveWorktree}
+              onCheckedChange={setForceRemoveWorktree}
+            />
+          </div>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("git.worktree.cancel")}</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
               onClick={() => {
                 const target = removeWorktreeTarget;
+                const force = forceRemoveWorktree;
                 setRemoveWorktreeTarget(null);
+                setForceRemoveWorktree(false);
                 if (target === null) return;
                 void runAction(
                   `removeWt:${target}`,
-                  () => actions.removeWorktree(projectId, target, false),
+                  () => actions.removeWorktree(projectId, target, force),
                   t("git.toast.worktreeRemoved"),
                 );
               }}

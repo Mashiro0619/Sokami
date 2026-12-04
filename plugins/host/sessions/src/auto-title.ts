@@ -2,7 +2,7 @@
 
 import type { SessionId } from "@sokami/contracts";
 import type { ModelService } from "@sokami/host-models";
-import type { AssistantOutput, ModelStreamEvent } from "@sokami/host-models/protocol";
+import type { AssistantOutput, ModelStreamEvent, ReasoningLevel } from "@sokami/host-models/protocol";
 import type { RpcService } from "@sokami/host-rpc";
 import type { StepSnapshot, TitleSnapshot } from "./events.ts";
 import { projectActiveEvents, type SummaryState } from "./fold-events.ts";
@@ -23,6 +23,8 @@ export interface AutoTitleOptions {
   isEnabled?: () => boolean;
   /** Optional dedicated auxiliary model ID from `ctx.settings` (`sessions.titleModel`). */
   getTitleModelId?: () => import("@sokami/contracts").ModelId | null;
+  /** Optional reasoning level for auto-title generation (`sessions.titleReasoning`, default `"off"`). */
+  getTitleReasoning?: () => ReasoningLevel;
   /** Optional custom title system prompt from `@sokami/host-prompts`. */
   getTitlePrompt?: (projectId: SummaryState["projectId"]) => string | undefined;
   warn(message: string, fields: Record<string, unknown>): void;
@@ -69,6 +71,16 @@ export function createAutoTitle(options: AutoTitleOptions): AutoTitle {
           (event): event is Extract<typeof event, { type: "user.message" }> => event.type === "user.message",
         ) ?? store.firstUserMessage(sessionId);
       if (first === undefined) throw new Error(`Session ${sessionId}: a completed turn without a user message`);
+      // Attachment-only first messages (`text === ""`) skip calling the title model on empty input so a later text turn can title cleanly.
+      const trimmedFirstText = first.body.text.trim();
+      const firstTextEvent =
+        trimmedFirstText !== ""
+          ? first
+          : active.find(
+              (event): event is Extract<typeof event, { type: "user.message" }> =>
+                event.type === "user.message" && event.body.text.trim() !== "",
+            );
+      if (firstTextEvent === undefined) return;
       const { supported, defaultProtocol } = models.resolveProtocols(provider.protocol, model);
       const titleProtocol =
         model.id === step.model.id && supported.includes(step.provider.protocol)
@@ -76,15 +88,27 @@ export function createAutoTitle(options: AutoTitleOptions): AutoTitle {
           : defaultProtocol;
       const effective = models.resolveEffectiveBaseUrl(provider, model, titleProtocol);
       const customPrompt = options.getTitlePrompt?.(summary?.projectId ?? null)?.trim();
+      const desiredReasoning = options.getTitleReasoning?.() ?? "off";
+      const effectiveReasoning: ReasoningLevel =
+        desiredReasoning === "off" || model.reasoningLevels.length === 0
+          ? "off"
+          : model.reasoningLevels.includes(desiredReasoning)
+            ? desiredReasoning
+            : (model.reasoningLevels[0] ?? "off");
+      const tokenBudget =
+        effectiveReasoning === "off"
+          ? config.autoTitleMaxOutputTokens
+          : Math.max(config.autoTitleMaxOutputTokens, 1024);
       const snapshot: TitleSnapshot = {
         promptVersion: TITLE_PROMPT_VERSION,
-        itemId: first.body.itemId,
+        itemId: firstTextEvent.body.itemId,
         provider: { id: provider.id, name: provider.name, protocol: effective.protocol, baseUrl: effective.baseUrl },
         model: { id: model.id, modelId: model.modelId, name: model.name },
-        maxOutputTokens: Math.min(config.autoTitleMaxOutputTokens, model.maxOutputTokens),
+        maxOutputTokens: Math.min(tokenBudget, model.maxOutputTokens),
+        ...(effectiveReasoning === "off" ? {} : { reasoning: effectiveReasoning }),
         ...(customPrompt !== undefined && customPrompt !== "" ? { systemPrompt: customPrompt } : {}),
       };
-      const baseReq = titleRequest(snapshot, first.body.text);
+      const baseReq = titleRequest(snapshot, firstTextEvent.body.text);
       const request =
         customPrompt !== undefined && customPrompt !== "" ? { ...baseReq, system: customPrompt } : baseReq;
       store.write(sessionId, options.now(), (append) =>

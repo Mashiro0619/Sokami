@@ -271,7 +271,11 @@ function scanRoot(
           });
           return;
         }
-        const key = `${root.source}:${pathKey(realFile)}`;
+        const relFromRoot = toPosixRel(rootReal, realFile);
+        const key =
+          root.source === "project"
+            ? `project:${root.label}/${process.platform === "win32" ? relFromRoot.toLowerCase() : relFromRoot}`
+            : `${root.source}:${pathKey(realFile)}`;
         found.push({
           key,
           name: parsed.value.name,
@@ -352,17 +356,12 @@ export function computeSkillContentHash(
   return { hash: hash.digest("hex"), companionFiles };
 }
 
-/** Computes a deterministic SHA-256 digest over all project-discovered skills' files and contents (for Trust-by-Digest). */
+/** Computes a deterministic SHA-256 digest over all project-discovered skills' `SKILL.md` AND companion files (for Trust-by-Digest). */
 export function computeProjectSkillsDigest(projectSkills: readonly SkillSummary[]): string {
   const entries = [...projectSkills]
     .sort((a, b) => a.key.localeCompare(b.key))
     .map((skill) => {
-      let contentHash = "";
-      try {
-        contentHash = createHash("sha256").update(readFileSync(skill.filePath, "utf8")).digest("hex");
-      } catch {
-        contentHash = "unreadable";
-      }
+      const { hash: contentHash } = computeSkillContentHash(skill.baseDir, skill.filePath);
       return {
         key: skill.key,
         name: skill.name,

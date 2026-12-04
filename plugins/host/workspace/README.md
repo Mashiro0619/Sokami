@@ -2,7 +2,7 @@
 
 工作区文件树列举、带乐观锁的安全文本读写、ripgrep 文件名快速搜索与浅层目录监听。
 
-- 依赖服务：`projects`、`tools`、`rpc`。
-- 安全边界：所有路径操作经 `ctx.tools.validatePath` 与 `ctx.tools.isWithinRoot` 校验，严格限制在已注册项目的真实目录内；禁止符号链接/联接点越狱、NTFS ADS、Windows 保留设备名和 UNC 路径。
-- 读写编码：复用 `@sokami/text-io` 保持原文件 UTF-8 BOM 与 CRLF/LF 行尾，并经 `baseHash` 检测外部修改冲突。
-- 监听策略：仅对前端已展开目录建立 `chokidar` 浅层监听（`depth: 0`），绝不递归全量监听 `node_modules` 等大目录；按 120ms 防抖批量推送 `workspace/changed` 通知。
+- 依赖服务：`projects`、`tools`、`rpc`（可选接入 `sessions`，用于按 `sessionId` 解析 Git Worktree 与无项目独立会话 `<dataDir>/workspaces/<sessionId>` 根目录，后者在首次列举/写入/监听时自动创建）。
+- 安全边界：所有路径操作经 `ctx.tools.validatePath` 与 `ctx.tools.isWithinRoot` 校验，严格限制在已注册项目、会话 Worktree 或独立会话工作区的真实目录内；禁止符号链接/联接点越狱、NTFS ADS、Windows 保留设备名和 UNC 路径。
+- 读写编码：复用 `@sokami/text-io` 保持原文件 UTF-8 BOM 与 CRLF/LF 行尾，`readFile` 与 `writeFile` 均经 `lstat` + `O_NOFOLLOW` + `fstat` 分块有界读取（上限 `maxReadBytes`，默认 2 MiB），`writeFile` 同时校验保存前文件与待写入字节数不超过 `maxReadBytes` 防止自锁；经 `baseHash` 检测外部修改冲突，同规范路径（Windows/macOS 大小写折叠）的保存操作按路径串行执行并在目标路径漂移时最多重试 4 次重取锁，确保同一 `baseHash` 的并发写入最多只有一个成功，其余返回 `conflict: true`。
+- 监听策略：仅对前端已展开目录与当前打开编辑器的父目录建立 `chokidar` 浅层监听（`depth: 0`），按完整路径段过滤越界路径（兼容 `..*` 文件名），绝不递归全量监听 `node_modules` 等大目录；按 120ms 防抖批量推送 `workspace/changed` 通知（携带 `projectId` 与可选 `sessionId`）。

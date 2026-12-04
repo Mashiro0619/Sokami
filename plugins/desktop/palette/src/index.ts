@@ -1,15 +1,19 @@
 // Desktop plugin `palette`: global `Ctrl+K` Command Palette and `shortcuts` Settings page.
 
 import type { Context } from "@deepseek-ai/cordis";
-import type { ProjectId, SessionId } from "@sokami/contracts";
+import type { ModelId, ProjectId, SessionId } from "@sokami/contracts";
 // Type only: brings in desktop services, commands, and slots.
 import type { CommandId } from "@sokami/desktop-commands";
+import type {} from "@sokami/desktop-connection";
 import type {} from "@sokami/desktop-i18n";
+import type { ModelsClient } from "@sokami/desktop-models";
 import type {} from "@sokami/desktop-projects";
-import type {} from "@sokami/desktop-sessions";
+import type { Target } from "@sokami/desktop-sessions";
 import type {} from "@sokami/desktop-settings";
 import type {} from "@sokami/desktop-shell";
 import type {} from "@sokami/desktop-slots";
+import type { ModelProvider, ReasoningLevel } from "@sokami/host-models/protocol";
+import type { PermissionMode } from "@sokami/host-permissions/protocol";
 import { createStore } from "@sokami/store";
 import { z } from "zod";
 import "./commands.ts";
@@ -29,17 +33,83 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   ctx.i18n.register("zh-CN", zhCN);
 
   const openStore = createStore<boolean>(false);
+  const providersStore = createStore<readonly ModelProvider[]>([]);
+  const connectedStore = createStore<boolean>(false);
+
+  let modelsClient: Pick<ModelsClient, "providersSource" | "selectionFor" | "select"> | undefined;
+  let hostClient: Pick<Context["host"], "connection" | "request"> | undefined;
+
+  ctx.plugin({
+    name: "palette-models",
+    inject: ["models"],
+    apply(inner: Context) {
+      modelsClient = inner.models;
+      providersStore.set(inner.models.providersSource.getSnapshot());
+      inner.effect(() =>
+        inner.models.providersSource.subscribe(() => {
+          providersStore.set(inner.models.providersSource.getSnapshot());
+        }),
+      );
+      inner.effect(() => () => {
+        modelsClient = undefined;
+        providersStore.set([]);
+      });
+    },
+  });
+
+  ctx.plugin({
+    name: "palette-host",
+    inject: ["host"],
+    apply(inner: Context) {
+      hostClient = inner.host;
+      connectedStore.set(inner.host.connection.getSnapshot().state === "connected");
+      inner.effect(() =>
+        inner.host.connection.subscribe(() => {
+          connectedStore.set(inner.host.connection.getSnapshot().state === "connected");
+        }),
+      );
+      inner.effect(() => () => {
+        hostClient = undefined;
+        connectedStore.set(false);
+      });
+    },
+  });
+
+  const runCommandAny = (id: string, args?: unknown): void => {
+    void (commands.run as (cmdId: CommandId, payload?: unknown) => Promise<unknown>)(id as CommandId, args).catch(
+      () => {},
+    );
+  };
 
   commands.register({
     id: "palette.open",
     title: "palette.command.open",
     keys: ["Ctrl+K"],
+    allowInModal: true,
     run: () => {
+      if (openStore.getSnapshot()) {
+        openStore.set(false);
+        return;
+      }
+      runCommandAny("search.close");
+      runCommandAny("settings.close");
       openStore.set(true);
     },
   });
 
+  commands.register({
+    id: "palette.close",
+    title: "palette.command.close",
+    enabled: () => openStore.getSnapshot(),
+    watch: [openStore],
+    allowCustomKeybinding: false,
+    run: () => {
+      openStore.set(false);
+    },
+  });
+
   const openCommandSource = commands.state("palette.open");
+  const settingsPagesSource = ctx.slots.entries("settings.page");
 
   ctx.slots.register(
     {
@@ -51,11 +121,29 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         openCommandSource,
         registrySource: commands.registrySource,
         sessionsSource: sessions.listSource,
+        currentSource: sessions.currentSource,
         projectsSource: projects.listSource,
+        settingsPagesSource,
+        providersSource: providersStore,
+        connectedSource: connectedStore,
         listCommands: () => commands.list(),
-        onRunCommand: (id: string) => {
-          void (commands.run as (cmdId: CommandId) => Promise<unknown>)(id as CommandId);
+        getSelection: (target: Target) => modelsClient?.selectionFor(target) ?? null,
+        onRunCommand: (id: string) => runCommandAny(id),
+        onOpenSettingsPage: (page: string) => runCommandAny("settings.open", { page }),
+        onOpenSearch: (initialQuery: string) => runCommandAny("search.open", { initialQuery }),
+        onSelectModel: (target: Target, modelId: ModelId, reasoning: ReasoningLevel) => {
+          if (modelsClient === undefined) return;
+          void modelsClient.select(target, { modelId, reasoning }).catch(() => {});
         },
+        onSetPermissionMode: (sessionId: SessionId, mode: PermissionMode) => {
+          if (hostClient === undefined) return;
+          void hostClient.request("permission/setMode", { sessionId, mode }).catch(() => {});
+        },
+        onRenameSession: (sessionId: SessionId) => runCommandAny("sessions.rename", { sessionId }),
+        onToggleArchiveSession: (sessionId: SessionId, archived: boolean) => {
+          void sessions.updateMeta(sessionId, { archived }).catch(() => {});
+        },
+        onExportSession: (sessionId: SessionId) => runCommandAny("sessions.exportMarkdown", { sessionId }),
         onOpenSession: (sessionId: SessionId) => {
           shell.showView("workbench");
           sessions.open(sessionId);

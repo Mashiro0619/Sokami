@@ -12,7 +12,7 @@ export interface XtermSurfaceProps {
   readonly terminalId: TerminalId;
   readonly active: boolean;
   readonly dataBus: TerminalDataBus;
-  attach(terminalId: TerminalId, cols: number, rows: number): Promise<{ snapshot: string }>;
+  attach(terminalId: TerminalId, cols?: number, rows?: number): Promise<{ snapshot: string }>;
   write(terminalId: TerminalId, data: string): void;
   resize(terminalId: TerminalId, cols: number, rows: number): void;
   openExternal(url: string): void;
@@ -114,20 +114,36 @@ export default function XtermSurface({
     termRef.current = term;
     fitRef.current = fitAddon;
 
-    // Keyboard ergonomics: allow Ctrl+` to toggle bottom drawer; support Ctrl+Shift+C / Ctrl+Shift+V clipboard.
+    // Keyboard ergonomics: allow Ctrl+` to toggle terminal; Ctrl+C copies selection (or sends SIGINT when empty);
+    // Ctrl+Shift+C / Ctrl+Shift+V copy/paste.
     term.attachCustomKeyEventHandler((event) => {
       if (event.type !== "keydown") return true;
       if (event.ctrlKey && !event.shiftKey && !event.altKey && (event.code === "Backquote" || event.key === "`")) {
         return false;
       }
+      if (event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey && event.key.toLowerCase() === "c") {
+        if (term.hasSelection()) {
+          const sel = term.getSelection();
+          if (sel !== "") {
+            event.preventDefault();
+            void navigator.clipboard.writeText(sel).catch(() => {});
+            term.clearSelection();
+            return false;
+          }
+        }
+        return true;
+      }
       if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === "c") {
         const sel = term.getSelection();
         if (sel !== "") {
+          event.preventDefault();
           void navigator.clipboard.writeText(sel).catch(() => {});
+          term.clearSelection();
           return false;
         }
       }
       if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === "v") {
+        event.preventDefault();
         void navigator.clipboard
           .readText()
           .then((text) => {
@@ -139,20 +155,39 @@ export default function XtermSurface({
       return true;
     });
 
+    // Right-click copies active selection or pastes clipboard text (matches Windows Terminal).
+    const onContextMenu = (event: MouseEvent): void => {
+      event.preventDefault();
+      if (term.hasSelection()) {
+        const sel = term.getSelection();
+        if (sel !== "") {
+          void navigator.clipboard.writeText(sel).catch(() => {});
+          term.clearSelection();
+        }
+        return;
+      }
+      void navigator.clipboard
+        .readText()
+        .then((text) => {
+          if (text !== "") callbacksRef.current.write(terminalId, text);
+        })
+        .catch(() => {});
+    };
+    container.addEventListener("contextmenu", onContextMenu);
+
     const onDataDisposable = term.onData((data) => {
       callbacksRef.current.write(terminalId, data);
     });
 
-    // Safe fit helper (skips hidden 0x0 containers).
+    // Safe fit helper: returns `null` when hidden (`0x0`) so background PTYs are never squashed to `80x24`.
     let lastCols = 0;
     let lastRows = 0;
-    const syncSize = (notifyHost: boolean): { cols: number; rows: number } => {
-      if (container.clientWidth > 0 && container.clientHeight > 0) {
-        try {
-          fitAddon.fit();
-        } catch {
-          // Container still settling.
-        }
+    const syncSize = (notifyHost: boolean): { cols: number; rows: number } | null => {
+      if (container.clientWidth === 0 || container.clientHeight === 0) return null;
+      try {
+        fitAddon.fit();
+      } catch {
+        return null;
       }
       const cols = Math.max(20, term.cols);
       const rows = Math.max(5, term.rows);
@@ -175,11 +210,13 @@ export default function XtermSurface({
     });
 
     const initialSize = syncSize(false);
-    lastCols = initialSize.cols;
-    lastRows = initialSize.rows;
+    if (initialSize !== null) {
+      lastCols = initialSize.cols;
+      lastRows = initialSize.rows;
+    }
 
     void callbacksRef.current
-      .attach(terminalId, initialSize.cols, initialSize.rows)
+      .attach(terminalId, initialSize?.cols, initialSize?.rows)
       .then(({ snapshot }) => {
         if (disposed) return;
         if (snapshot !== "") term.write(snapshot);
@@ -189,16 +226,24 @@ export default function XtermSurface({
         attached = true;
       });
 
-    // Debounced ResizeObserver syncs cols/rows cleanly with Host ConPTY.
+    // Debounced ResizeObserver + drawer transitionend refit syncs cols/rows cleanly with Host ConPTY.
     let resizeTimer: ReturnType<typeof setTimeout> | null = null;
-    const resizeObserver = new ResizeObserver(() => {
+    const scheduleSync = (): void => {
       if (resizeTimer !== null) clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => {
         resizeTimer = null;
         syncSize(true);
       }, 60);
-    });
+    };
+    const resizeObserver = new ResizeObserver(scheduleSync);
     resizeObserver.observe(container);
+    const drawerHost = container.closest("aside, [id]") ?? null;
+    const onTransitionEnd = (event: Event): void => {
+      if (event instanceof TransitionEvent && (event.propertyName === "height" || event.propertyName === "width")) {
+        scheduleSync();
+      }
+    };
+    drawerHost?.addEventListener("transitionend", onTransitionEnd);
 
     // Keep xterm color theme synchronized with Light <-> Dark switches with zero remount!
     const themeObserver = new MutationObserver(() => {
@@ -213,6 +258,8 @@ export default function XtermSurface({
     return () => {
       disposed = true;
       if (resizeTimer !== null) clearTimeout(resizeTimer);
+      container.removeEventListener("contextmenu", onContextMenu);
+      drawerHost?.removeEventListener("transitionend", onTransitionEnd);
       resizeObserver.disconnect();
       themeObserver.disconnect();
       unsubscribeData();

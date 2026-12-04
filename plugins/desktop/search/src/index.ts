@@ -133,9 +133,18 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     stateStore.set({ ...prev, recentQueries: [] });
   };
 
-  const revealAndOpen = (sessionId: SessionId, turnId: TurnId | null | undefined, inSplit: boolean): void => {
+  const revealAndOpen = (
+    sessionId: SessionId,
+    turnId: TurnId | null | undefined,
+    inSplit: boolean,
+    expandTraces?: boolean,
+  ): void => {
     if (turnId !== null && turnId !== undefined) {
-      void ctx.commands.run("conversation.revealTurn", { sessionId, turnId });
+      void ctx.commands.run("conversation.revealTurn", {
+        sessionId,
+        turnId,
+        ...(expandTraces === true ? { expandTraces: true } : {}),
+      });
     }
     shell.showView("workbench");
     if (inSplit) sessions.openInSplit(sessionId);
@@ -158,7 +167,26 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     id: "search.open",
     title: "search.command.open",
     keys: ["Ctrl+Shift+F"],
-    run: (args) => openDialog(args?.initialQuery),
+    allowInModal: true,
+    run: (args) => {
+      if (stateStore.getSnapshot().open && args?.initialQuery === undefined) {
+        closeDialog();
+        return;
+      }
+      // Close other top-level overlays when switching via global shortcut.
+      const runAny = ctx.commands.run as (id: string) => Promise<unknown>;
+      void runAny("palette.close").catch(() => {});
+      void runAny("settings.close").catch(() => {});
+      openDialog(args?.initialQuery);
+    },
+  });
+  ctx.commands.register({
+    id: "search.close",
+    title: "search.command.close",
+    enabled: () => stateStore.getSnapshot().open,
+    watch: [stateStore],
+    allowCustomKeybinding: false,
+    run: () => closeDialog(),
   });
 
   const openCommandSource = ctx.commands.state("search.open");
@@ -188,8 +216,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           limit?: number;
         }) => host.request("search/query", params),
         onStatus: async () => (await host.request("search/status", {})).status,
-        onOpenSession: (sessionId: SessionId, turnId?: TurnId | null) => revealAndOpen(sessionId, turnId, false),
-        onOpenInSplit: (sessionId: SessionId, turnId?: TurnId | null) => revealAndOpen(sessionId, turnId, true),
+        onOpenSession: (sessionId: SessionId, turnId?: TurnId | null, expandTraces?: boolean) =>
+          revealAndOpen(sessionId, turnId, false, expandTraces),
+        onOpenInSplit: (sessionId: SessionId, turnId?: TurnId | null, expandTraces?: boolean) =>
+          revealAndOpen(sessionId, turnId, true, expandTraces),
         onCopyExcerpt: copyExcerpt,
       }),
     },

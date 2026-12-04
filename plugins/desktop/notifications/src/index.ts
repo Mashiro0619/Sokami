@@ -3,6 +3,7 @@
 import type { Context } from "@deepseek-ai/cordis";
 import { isId, type SessionId, type TurnId } from "@sokami/contracts";
 // Type only: brings in desktop services, slots, settings, and Host notification declarations.
+import type { CommandId, Commands } from "@sokami/desktop-commands";
 import type {} from "@sokami/desktop-connection";
 import type {} from "@sokami/desktop-i18n";
 import type {} from "@sokami/desktop-native";
@@ -89,6 +90,30 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   ctx.effect(() => () => disposeAudioContext());
 
+  let commands: Pick<Commands, "run"> | undefined;
+  ctx.plugin({
+    name: "notifications-commands",
+    inject: ["commands"],
+    apply(inner: Context) {
+      commands = inner.commands;
+      inner.effect(() => () => {
+        commands = undefined;
+      });
+    },
+  });
+
+  const isModalOpen = (): boolean =>
+    typeof document !== "undefined" && document.querySelector("[data-sokami-modal]") !== null;
+
+  const dismissTopModals = (): void => {
+    const run = commands?.run as ((id: CommandId) => Promise<unknown>) | undefined;
+    if (run !== undefined) {
+      for (const id of ["settings.close", "palette.close", "search.close"]) {
+        void run(id as CommandId).catch(() => {});
+      }
+    }
+  };
+
   const sessionTitle = (sessionId: SessionId): string => {
     const title = sessions.get(sessionId)?.title?.trim();
     return title !== undefined && title !== "" ? title : i18n.t("notifications.toast.untitled");
@@ -103,13 +128,16 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     flash?: boolean;
   }): Promise<void> => {
     const focused = await native.window.isFocused().catch(() => true);
-    if (focused && shell.view.getSnapshot() === "workbench" && sessions.isSessionVisible(input.sessionId)) {
+    if (
+      focused &&
+      shell.view.getSnapshot() === "workbench" &&
+      !isModalOpen() &&
+      sessions.isSessionVisible(input.sessionId)
+    ) {
       return;
     }
     const soundEnabled = soundSrc.getSnapshot() ?? false;
-    if (soundEnabled) {
-      playNotificationChime(input.chime);
-    }
+    const chimePlayed = soundEnabled ? await playNotificationChime(input.chime) : false;
     if (input.flash === true && !focused) {
       void native.window.flashFrame(true).catch(() => {});
     }
@@ -118,7 +146,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         tag: truncateForIpc(input.tag, MAX_TAG_LEN),
         title: truncateForIpc(input.title, MAX_TITLE_LEN),
         body: truncateForIpc(input.body, MAX_BODY_LEN),
-        silent: soundEnabled,
+        silent: chimePlayed,
         sessionId: input.sessionId,
       })
       .catch(() => {});
@@ -174,9 +202,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     }
   };
 
-  // Click notification -> switch to workbench and open the target session!
+  // Click notification -> dismiss open top-level modals, switch to workbench, and open the target session!
   native.notifications.onClicked((event) => {
     if (event.sessionId !== undefined && isId("ses", event.sessionId)) {
+      dismissTopModals();
       shell.showView("workbench");
       sessions.open(event.sessionId);
     }
@@ -261,12 +290,12 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         onSetSound: (enabled: boolean) => settings.set(KEY_SOUND, enabled),
         onTestNotify: async () => {
           const soundEnabled = soundSrc.getSnapshot() ?? false;
-          if (soundEnabled) playNotificationChime("completed");
+          const chimePlayed = soundEnabled ? await playNotificationChime("completed") : false;
           return await native.notifications.show({
             tag: "sokami:test",
             title: i18n.t("notifications.toast.testTitle"),
             body: i18n.t("notifications.toast.testBody"),
-            silent: soundEnabled,
+            silent: chimePlayed,
           });
         },
         onTestSound: () => playNotificationChime("approval"),

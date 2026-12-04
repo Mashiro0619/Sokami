@@ -24,7 +24,7 @@ export interface NotificationsSettingsProps {
   onSetFailed(enabled: boolean): Promise<void>;
   onSetSound(enabled: boolean): Promise<void>;
   onTestNotify(): Promise<boolean>;
-  onTestSound(): void;
+  onTestSound(): Promise<boolean>;
 }
 
 export function NotificationsSettingsPage({
@@ -108,7 +108,18 @@ export function NotificationsSettingsPage({
           <Bell className="size-3.5" />
           {t("notifications.settings.testNotify")}
         </Button>
-        <Button type="button" size="sm" variant="outline" onClick={onTestSound}>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() =>
+            runAction(
+              onTestSound().then((ok) => {
+                if (!ok) toast.error(t("notifications.settings.testSoundFailed"));
+              }),
+            )
+          }
+        >
           <Volume2 className="size-3.5" />
           {t("notifications.settings.testSound")}
         </Button>

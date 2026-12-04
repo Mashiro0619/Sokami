@@ -23,7 +23,7 @@ import type {
   ModelProtocol,
   SupportedReasoningLevel,
 } from "@sokami/host-models/protocol";
-import { type CatalogMatch, mergeCompat, nativeLevel } from "./catalog.ts";
+import { bareModelId, type CatalogMatch, mergeCompat, nativeLevel } from "./catalog.ts";
 import { prefixFingerprint, type ReplayData, readReplay } from "./replay.ts";
 
 /** Sent as the key when neither a key nor an auth header is there: pi-ai refuses to send a request without one. */
@@ -69,22 +69,112 @@ export function providerName(endpoint: Pick<AdapterEndpoint, "providerId">): str
   return endpoint.providerId ?? UNSAVED_PROVIDER;
 }
 
+/** Extracts the integer major version for `gemini-<N>...` model IDs, or `undefined` when not matched. */
+function geminiMajorVersion(modelId: string): number | undefined {
+  const bare = bareModelId(modelId);
+  const match = /^gemini-(\d+)(?:[.-]|$)/.exec(bare);
+  if (match?.[1] === undefined) return undefined;
+  const parsed = Number.parseInt(match[1], 10);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+/** Whether a Google Gemini model uses `thinkingLevel` rather than numeric `thinkingBudget` (matches pi-ai). */
+function usesGoogleThinkingLevelModel(modelId: string): boolean {
+  const bare = bareModelId(modelId);
+  const major = geminiMajorVersion(bare);
+  if (major !== undefined && major >= 3) return true;
+  return (
+    bare === "gemini-flash-latest" ||
+    bare === "gemini-flash-lite-latest" ||
+    bare === "gemini-pro-latest" ||
+    bare.startsWith("gemma-4-") ||
+    bare.startsWith("gemini-robotics-er-2")
+  );
+}
+
+/** Google models that reject `thinkingBudget: 0` with HTTP 400 because thinking mode is mandatory. */
+function isGoogleMandatoryBudgetThinkingModel(modelId: string): boolean {
+  const bare = bareModelId(modelId);
+  return bare === "gemini-2.5-pro" || bare.startsWith("gemini-2.5-pro-") || bare.startsWith("deep-research-");
+}
+
+/** Whether the target Google model enforces `thoughtSignature` on historical `functionCall` parts. */
+function requiresGoogleThoughtSignature(protocol: ModelProtocol, modelId: string): boolean {
+  if (protocol !== "google-generative-ai") return false;
+  const bare = bareModelId(modelId);
+  const major = geminiMajorVersion(bare);
+  if (major !== undefined && major >= 3) return true;
+  return bare === "gemini-flash-latest" || bare === "gemini-flash-lite-latest" || bare === "gemini-pro-latest";
+}
+
+function summarizeToolArgs(args: JsonObject): string {
+  try {
+    const raw = JSON.stringify(args);
+    return raw.length > 500 ? `${raw.slice(0, 500)}…` : raw;
+  } catch {
+    return "{}";
+  }
+}
+
 /**
- * pi-ai's model description for this call, made from the saved configuration. All seven thinking levels are
- * spelled out so that pi-ai supports exactly the configured ones and never moves to another level.
+ * pi-ai's model description for this call, made from the saved configuration. Configured thinking levels are
+ * spelled out explicitly so pi-ai never shifts levels unexpectedly; `off` preserves `undefined` when the
+ * catalogue allows disabling thinking via the protocol's default mechanism (e.g. Anthropic/DeepSeek `{ type: "disabled" }`).
  */
 export function buildModel(call: AdapterCall, match: CatalogMatch | undefined): PiModel<Api> {
-  const { endpoint, model } = call;
+  const { endpoint, model, request } = call;
+  const isGoogle = endpoint.protocol === "google-generative-ai";
   const offParam = model.reasoningOffParam;
-  const offValue: string | null =
-    offParam === undefined || offParam === null
-      ? match?.kind === "host" && typeof match.entry.thinkingLevelMap?.off === "string"
-        ? match.entry.thinkingLevelMap.off
-        : null
-      : offParam === ""
-        ? null
-        : offParam;
-  const thinkingLevelMap: ThinkingLevelMap = { off: offValue };
+  const catalogOff = match?.entry.thinkingLevelMap?.off;
+  const omitGoogleThinkingConfig =
+    isGoogle &&
+    request.reasoning === "off" &&
+    (offParam === "" ||
+      ((offParam === undefined || offParam === null) && isGoogleMandatoryBudgetThinkingModel(model.modelId)) ||
+      (typeof offParam === "string" &&
+        usesGoogleThinkingLevelModel(model.modelId) &&
+        (offParam.toLowerCase() === "off" || offParam.toLowerCase() === "none")));
+
+  const compat = mergeCompat(match, endpoint.compat, {
+    targetProtocol: endpoint.protocol,
+    ...(endpoint.providerProtocol === undefined ? {} : { sourceProtocol: endpoint.providerProtocol }),
+    ...(endpoint.modelCompat === undefined ? {} : { modelCompat: endpoint.modelCompat }),
+  });
+
+  let offValue: string | null | undefined;
+  if (offParam === undefined || offParam === null) {
+    if (catalogOff === null) {
+      offValue = null;
+    } else if (match?.kind === "host" && typeof catalogOff === "string") {
+      offValue = catalogOff;
+    } else if (isGoogle && isGoogleMandatoryBudgetThinkingModel(model.modelId)) {
+      offValue = null;
+    } else if (
+      match !== undefined ||
+      compat?.thinkingFormat === "deepseek" ||
+      compat?.thinkingFormat === "openrouter" ||
+      compat?.thinkingFormat === "string-thinking"
+    ) {
+      // Preserve catalogue/format default (`undefined`) so pi-ai emits native disable markers
+      // (e.g. Anthropic/DeepSeek `{ type: "disabled" }`, OpenRouter `{ effort: "none" }`).
+      offValue = undefined;
+    } else {
+      // Unknown custom model without explicit off parameter or thinkingFormat: omit thinking params conservatively.
+      offValue = null;
+    }
+  } else if (offParam === "") {
+    offValue = null;
+  } else if (
+    isGoogle &&
+    usesGoogleThinkingLevelModel(model.modelId) &&
+    (offParam.toLowerCase() === "off" || offParam.toLowerCase() === "none")
+  ) {
+    offValue = null;
+  } else {
+    offValue = offParam;
+  }
+
+  const thinkingLevelMap: ThinkingLevelMap = offValue === undefined ? {} : { off: offValue };
   for (const level of LEVELS) {
     if (!model.reasoningLevels.includes(level)) {
       thinkingLevelMap[level] = null;
@@ -99,18 +189,13 @@ export function buildModel(call: AdapterCall, match: CatalogMatch | undefined): 
     api: endpoint.protocol,
     provider: providerName(endpoint),
     baseUrl: endpoint.baseUrl,
-    reasoning: model.reasoningLevels.length > 0,
+    reasoning: omitGoogleThinkingConfig ? false : model.reasoningLevels.length > 0,
     thinkingLevelMap,
     input: [...model.input],
     contextWindow: model.contextWindow,
     maxTokens: model.maxOutputTokens,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   };
-  const compat = mergeCompat(match, endpoint.compat, {
-    targetProtocol: endpoint.protocol,
-    ...(endpoint.providerProtocol === undefined ? {} : { sourceProtocol: endpoint.providerProtocol }),
-    ...(endpoint.modelCompat === undefined ? {} : { modelCompat: endpoint.modelCompat }),
-  });
   if (
     endpoint.protocol === "openai-completions" &&
     typeof offValue === "string" &&
@@ -269,6 +354,8 @@ export function buildContext(call: AdapterCall, description: PiModel<Api>, logge
   const messages: PiMessage[] = [];
   const normalizedIdMap = new Map<string, string>();
   const activeToolCallIds = new Set<string>();
+  const downgradedForeignToolCallIds = new Set<string>();
+  const downgradeForeignToolsToText = requiresGoogleThoughtSignature(endpoint.protocol, model.modelId);
 
   request.messages.forEach((message, messageIndex) => {
     if (message.role === "user") {
@@ -285,6 +372,24 @@ export function buildContext(call: AdapterCall, description: PiModel<Api>, logge
       return;
     }
     if (message.role === "toolResult") {
+      if (downgradedForeignToolCallIds.has(message.toolCallId)) {
+        const parts = toPiContentParts(message.content);
+        const textParts = parts
+          .filter((p): p is TextContent => p.type === "text")
+          .map((p) => p.text)
+          .join("\n");
+        const imageParts = model.input.includes("image")
+          ? parts.filter((p): p is ImageContent => p.type === "image")
+          : [];
+        const label = `[Previous tool result: ${message.toolName}${message.isError ? " (error)" : ""}]`;
+        const summary = textParts === "" ? label : `${label}\n${textParts}`;
+        if (imageParts.length > 0) {
+          messages.push({ role: "user", content: [{ type: "text", text: summary }, ...imageParts], timestamp: 0 });
+        } else {
+          messages.push({ role: "user", content: summary, timestamp: 0 });
+        }
+        return;
+      }
       const mappedId = normalizedIdMap.get(message.toolCallId) ?? message.toolCallId;
       // Drop orphaned tool results whose owning assistant toolCall was stripped or absent.
       if (!activeToolCallIds.has(mappedId)) return;
@@ -333,6 +438,13 @@ export function buildContext(call: AdapterCall, description: PiModel<Api>, logge
     content ??= output.blocks.flatMap((block): PiAssistantMessage["content"] => {
       if (block.type === "text" && !isBlank(block.text)) return [{ type: "text", text: block.text }];
       if (block.type === "toolCall" && includeToolCalls && block.id !== "" && block.name !== "") {
+        // Gemini 3+ strictly requires encrypted `thoughtSignature` on replayed `functionCall` parts.
+        // Cross-model / cross-protocol tool calls lack a valid signature for the target model, so
+        // serialize them (and their paired `toolResult`s) as plain-text context to prevent HTTP 400.
+        if (downgradeForeignToolsToText) {
+          downgradedForeignToolCallIds.add(block.id);
+          return [{ type: "text", text: `[Previous tool call: ${block.name}(${summarizeToolArgs(block.arguments)})]` }];
+        }
         const normalizedId = normalizeForeignToolCallId(block.id, endpoint.protocol);
         normalizedIdMap.set(block.id, normalizedId);
         return [

@@ -77,46 +77,103 @@ function mapDiagnostics(
   return items;
 }
 
-const NODE_CMD_SHIM_RE = /(?:node(?:\.exe)?"?\s+)"(?:%~dp0|%dp0%)\\([^"]+)"\s+%\*/i;
-const EXE_CMD_SHIM_RE = /"(?:%~dp0|%dp0%)\\([^"]+\.exe)"\s+%\*/i;
-const UNSAFE_CMD_ARG_RE = /["%\r\n\0]/;
+const NODE_CMD_SHIM_RE =
+  /^[ \t]*(?:@?call[ \t]+)?(?:"[^"\r\n]*[\\/])?node(?:\.exe)?"?[ \t]+"(?:%~dp0|%dp0%)\\?([^"\r\n]+)"[ \t]+%\*/im;
+const NPM_PROG_NODE_DECL_RE =
+  /^[ \t]*@?SET[ \t]+"?_prog=(?:node(?:\.exe)?|(?:"?(?:%~dp0|%dp0%)\\?node\.exe"?))"?[ \t]*$/im;
+const NPM_PROG_CMD_SHIM_RE =
+  /(?:^[ \t]*|&[ \t]*)(?:@?call[ \t]+)?"%_prog%"[ \t]+"(?:%~dp0|%dp0%)\\?([^"\r\n]+)"[ \t]+%\*/im;
+const SHIM_NODE_PATH_RE = /^[ \t]*@?SET[ \t]+"?NODE_PATH=([^"\r\n]+)"?[ \t]*$/im;
+const EXE_CMD_SHIM_RE = /^[ \t]*(?:@?call[ \t]+)?"(?:%~dp0|%dp0%)\\?([^"\r\n]+\.exe)"[ \t]+%\*/im;
+// Inside double quotes with `cmd.exe /v:off`, `(` and `)` are literal (needed for `Program Files (x86)` & Next.js routes).
+const UNSAFE_CMD_ARG_RE = /[&|<>^!"%\r\n\0]/;
+const WIN_ABS_PATH_RE = /^(?:[a-zA-Z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/;
 
-function resolveLspSpawn(
+function applyShimNodePath(shimText: string, binDir: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const match = SHIM_NODE_PATH_RE.exec(shimText);
+  if (match?.[1] === undefined) return env;
+  const binPrefix = binDir.endsWith("\\") || binDir.endsWith("/") ? binDir : `${binDir}\\`;
+  const existing = env.NODE_PATH ?? "";
+  const expanded = match[1]
+    .replace(/%~dp0\\?|%dp0%\\?/gi, binPrefix)
+    .replace(/%NODE_PATH%/gi, existing)
+    .split(";")
+    .map((segment) => segment.trim())
+    .filter((segment) => segment !== "")
+    .join(";");
+  return expanded === "" ? env : { ...env, NODE_PATH: expanded };
+}
+
+function buildSafeLspEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...baseEnv };
+  const isWin = process.platform === "win32";
+  const delim = isWin ? ";" : ":";
+  const sanitize = (raw: string): string =>
+    raw
+      .split(delim)
+      .map((s) => {
+        const t = s.trim();
+        return t.length >= 2 && t.startsWith('"') && t.endsWith('"') ? t.slice(1, -1).trim() : t;
+      })
+      .filter((s) => s !== "" && (isWin ? WIN_ABS_PATH_RE.test(s) : s.startsWith("/")))
+      .join(delim);
+  if (isWin) {
+    env.NoDefaultCurrentDirectoryInExePath = "1";
+    for (const key of Object.keys(env)) {
+      if (key.toLowerCase() === "path" && typeof env[key] === "string") {
+        env[key] = sanitize(env[key]);
+      }
+    }
+  } else if (typeof env.PATH === "string") {
+    env.PATH = sanitize(env.PATH);
+  }
+  return env;
+}
+
+function quoteCmdArg(value: string): string {
+  return `"${value.replace(/(\\+)$/, "$1$1")}"`;
+}
+
+export function resolveLspSpawn(
   command: string,
   args: readonly string[],
+  platform: NodeJS.Platform = process.platform,
 ): {
   readonly command: string;
   readonly args: readonly string[];
-  readonly env?: NodeJS.ProcessEnv;
+  readonly env: NodeJS.ProcessEnv;
   readonly windowsVerbatimArguments?: boolean;
 } {
-  if (process.platform !== "win32" || !/\.(cmd|bat)$/i.test(command)) {
-    return { command, args };
+  const safeEnv = buildSafeLspEnv();
+  if (platform !== "win32" || !/\.(cmd|bat)$/i.test(command)) {
+    return { command, args, env: safeEnv };
   }
   try {
     const text = readFileSync(command, "utf8");
     const binDir = dirname(command);
-    const nodeMatch = NODE_CMD_SHIM_RE.exec(text);
+    const nodeMatch =
+      NODE_CMD_SHIM_RE.exec(text) ?? (NPM_PROG_NODE_DECL_RE.test(text) ? NPM_PROG_CMD_SHIM_RE.exec(text) : null);
     if (nodeMatch?.[1] !== undefined) {
       const scriptPath = resolve(binDir, nodeMatch[1]);
       if (existsSync(scriptPath)) {
         const localNode = join(binDir, "node.exe");
         const nodeExe = existsSync(localNode) ? localNode : process.execPath;
+        const withNodePath = applyShimNodePath(text, binDir, safeEnv);
         const env =
           nodeExe === process.execPath && "electron" in process.versions
-            ? { ...process.env, ELECTRON_RUN_AS_NODE: "1" }
-            : undefined;
+            ? { ...withNodePath, ELECTRON_RUN_AS_NODE: "1" }
+            : withNodePath;
         return {
           command: nodeExe,
           args: [scriptPath, ...args],
-          ...(env !== undefined ? { env } : {}),
+          env,
         };
       }
     }
     const exeMatch = EXE_CMD_SHIM_RE.exec(text);
     if (exeMatch?.[1] !== undefined) {
       const exePath = resolve(binDir, exeMatch[1]);
-      if (existsSync(exePath)) return { command: exePath, args };
+      if (existsSync(exePath)) return { command: exePath, args, env: safeEnv };
     }
   } catch {
     // Fall through to strict cmd.exe fallback below.
@@ -128,8 +185,13 @@ function resolveLspSpawn(
     }
   }
   const cmdExe = process.env.ComSpec ?? "cmd.exe";
-  const line = [`"${command}"`, ...args.map((a) => `"${a}"`)].join(" ");
-  return { command: cmdExe, args: ["/d", "/s", "/c", `"${line}"`], windowsVerbatimArguments: true };
+  const line = [quoteCmdArg(command), ...args.map(quoteCmdArg)].join(" ");
+  return {
+    command: cmdExe,
+    args: ["/d", "/v:off", "/s", "/c", `"${line}"`],
+    env: safeEnv,
+    windowsVerbatimArguments: true,
+  };
 }
 
 function killLspProcessTree(child: ChildProcessWithoutNullStreams): void {
@@ -211,6 +273,9 @@ export class LspClientProcess {
       this.rejectAllPending(new Error(`LSP server "${this.server.id}" exited unexpectedly`));
       if (this.proc === child) this.proc = null;
       this.initPromise = null;
+      // Clear document sync state so any restart re-sends `textDocument/didOpen` rather than invalid `didChange`.
+      this.openDocs.clear();
+      this.latestPublished.clear();
     });
     child.on("error", (err) => {
       this.rejectAllPending(err instanceof Error ? err : new Error(String(err)));
@@ -238,8 +303,21 @@ export class LspClientProcess {
     this.sendNotification("initialized", {});
   }
 
+  /** Returns file paths currently opened in this LSP server session (used to refresh LSP diagnostics on project recheck). */
+  listOpenFiles(): string[] {
+    const out: string[] = [];
+    for (const uri of this.openDocs.keys()) {
+      try {
+        out.push(fileURLToPath(uri));
+      } catch {
+        // Skip non-file URIs.
+      }
+    }
+    return out;
+  }
+
   /** Syncs a file from disk and collects diagnostics (serialized per-file to keep versions & publish waiters ordered). */
-  diagnoseFile(absFilePath: string, timeoutMs = 4000): Promise<LspDiagnosticItem[]> {
+  diagnoseFile(absFilePath: string, timeoutMs = 12_000): Promise<LspDiagnosticItem[]> {
     const fileKey = process.platform === "win32" ? resolve(absFilePath).toLowerCase() : resolve(absFilePath);
     const prev = this.fileQueues.get(fileKey) ?? Promise.resolve();
     const run = prev.then(() => this.diagnoseFileSerial(absFilePath, timeoutMs));
@@ -300,28 +378,33 @@ export class LspClientProcess {
     }
 
     if (waitPromise !== null) {
-      await waitPromise;
+      const published = await waitPromise;
+      if (!published) {
+        // Avoid returning stale pre-edit diagnostics after timeout while the server is still indexing.
+        this.latestPublished.delete(key);
+        return [];
+      }
     }
     return this.latestPublished.get(key) ?? [];
   }
 
-  private waitForPublish(uriKey: string, timeoutMs: number): Promise<void> {
+  private waitForPublish(uriKey: string, timeoutMs: number): Promise<boolean> {
     return new Promise((resolve) => {
       let settled = false;
-      const done = (): void => {
+      const done = (published: boolean): void => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         const set = this.publishWaiters.get(uriKey);
         set?.delete(onPublish);
         if (set?.size === 0) this.publishWaiters.delete(uriKey);
-        resolve();
+        resolve(published);
       };
       const onPublish = (): void => {
         // Brief settle window in case the server pushes a quick follow-up batch.
-        setTimeout(done, 80).unref?.();
+        setTimeout(() => done(true), 80).unref?.();
       };
-      const timer = setTimeout(done, timeoutMs);
+      const timer = setTimeout(() => done(false), timeoutMs);
       timer.unref?.();
 
       let set = this.publishWaiters.get(uriKey);

@@ -54,6 +54,8 @@ export const zhCN = {
   "shell.about.targetPath": "目标目录",
   "shell.about.modeMigrate": "迁移现有数据并重启",
   "shell.about.modeSwitch": "直接切换到目标目录并重启",
+  "shell.about.switchDpapiNote":
+    "提示：若目标目录来自其他电脑、其他 Windows 账户或缺少对应运行时密钥，已保存的 API 密钥与 OAuth 凭据将无法解密，切换后需重新填写。",
   "shell.about.targetHasData": "检测到已有 Sokami 数据",
   "shell.about.targetNonEmpty": "目录非空，仅支持直接切换",
   "shell.about.removeOld": "迁移完成后删除旧目录",
@@ -65,6 +67,7 @@ export const zhCN = {
   "shell.about.rejectSame": "所选目录就是当前数据目录。",
   "shell.about.rejectInside": "不能选择当前数据目录的子目录。",
   "shell.about.rejectContains": "不能选择包含当前数据目录的上级目录。",
+  "shell.about.rejectDriveRoot": "不能直接使用磁盘根目录或文件系统根目录，请在其中新建子文件夹（如 F:\\Sokami）。",
   "shell.about.rejectNotDir": "所选路径不是文件夹。",
   "shell.about.rejectInaccessible": "无法访问所选目录，请检查文件夹权限。",
   "shell.about.changeFailed": "更改数据目录失败：{reason}",

@@ -1,7 +1,7 @@
 // Pure `/` slash command detection & replacement helpers for the unified Composer slash menu.
 
-/** Matches `/query` ONLY at the very start of the input (leading whitespace allowed) without spaces yet. */
-export const SLASH_TRIGGER_RE = /^(\s*)(\/([a-zA-Z0-9:._-]*))$/;
+/** Matches `/query` ONLY at the very start of the input (leading whitespace allowed; supports Unicode/CJK queries, excludes spaces & nested `/` paths). */
+export const SLASH_TRIGGER_RE = /^(\s*)(\/([^\s/]*))$/u;
 
 export interface ActiveSlash {
   /** Start index of the `/` token in the full text. */

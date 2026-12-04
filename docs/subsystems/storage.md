@@ -237,9 +237,9 @@ API Key 等凭据不进数据库、不进日志、不进会话事件。密文存
 
 ## 备份与导出
 
-模型服务与模型配置支持在模型设置页一键导出与合并导入无密钥 JSON（`modelProvider/exportConfig` / `importConfig`，自动排除本地 API Key 并剥离代理 URL 中的账密）；数据目录整体迁移见设置「关于」页；会话数据暂不提供界面级导出。
+模型服务与模型配置支持在模型设置页一键导出与合并导入无密钥 JSON（`modelProvider/exportConfig` / `importConfig`，自动排除本地 API Key 并剥离代理 URL 中的账密）；会话支持通过侧栏会话菜单「导出为 Markdown…」或命令 `sessions.exportMarkdown` 导出为 Markdown 文件（经 `session/exportMarkdown`，支持 `includeThinking` 与 `includeToolOutputs` 选项，桌面菜单默认不包含思考过程、包含工具输出并经系统保存对话框落盘）；数据目录整体迁移见设置「关于」页。
 
 - 根目录里保存全部业务数据：关闭应用后把整个根目录复制走即可备份数据库、日志、设置和补丁。应用运行时不要只复制 `sokami.db`，最近的写入可能还在 `sokami.db-wal` 里。
 - 在同一台机器、同一个系统用户下放回原路径即可连同凭据一并恢复；若手工挪到了不同路径，需一并把对应的 `%LOCALAPPDATA%\Sokami\runtime\<oldHash>\Local State` 复制到新路径对应的运行时目录，或直接经设置的「更改位置…」迁移。
 - 换了机器或系统用户后，数据库、日志和设置照常可用，凭据解不开，需要重新填写 Key。
-- 会话在数据库里，不能直接当文本文件查看。
+- 会话原始事件保存在 SQLite 数据库里，不能直接当文本文件查看；如需阅读或归档，请使用会话菜单的 Markdown 导出。

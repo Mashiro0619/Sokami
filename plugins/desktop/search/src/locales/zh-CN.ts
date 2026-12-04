@@ -4,6 +4,7 @@ import type { Dictionary } from "@sokami/desktop-i18n";
 
 export const zhCN = {
   "search.command.open": "全文搜索历史会话",
+  "search.command.close": "关闭全文搜索",
   "search.sidebar.button": "全文搜索",
   "search.dialog.title": "全文搜索历史会话",
   "search.dialog.placeholder": "搜索历史会话的标题、消息与工具输出…",

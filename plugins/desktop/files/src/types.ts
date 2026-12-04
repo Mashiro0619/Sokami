@@ -1,6 +1,6 @@
 // Public service contract and diagnostic/quote types of `@sokami/desktop-files`.
 
-import type { ProjectId } from "@sokami/contracts";
+import type { ProjectId, SessionId } from "@sokami/contracts";
 import type { ComposerQuote } from "@sokami/desktop-composer";
 
 export type FileDiagnosticSeverity = "error" | "warning" | "info" | "hint";
@@ -33,8 +33,12 @@ export interface FilesService {
   clearProjectDiagnostics(projectId: ProjectId): void;
 }
 
-export function editorTabKey(projectId: ProjectId, relPath: string): string {
-  return `${projectId}\0${relPath.replaceAll("\\", "/")}`;
+export function workspaceScopeKey(projectId: ProjectId | null, sessionId?: SessionId | null): string {
+  return sessionId !== undefined && sessionId !== null ? `ses:${sessionId}` : (projectId ?? "global");
+}
+
+export function editorTabKey(projectId: ProjectId | null, relPath: string, sessionId?: SessionId | null): string {
+  return `${workspaceScopeKey(projectId, sessionId)}\0${relPath.replaceAll("\\", "/")}`;
 }
 
 /** Formats a code selection from the editor into a `ComposerQuote` chip. */

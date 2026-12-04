@@ -10,6 +10,6 @@ Host 插件：为输入区的 `@` 模糊引用提供有界项目文件/目录索
 
 | 方法 | 说明 |
 |---|---|
-| `reference/listFiles` | 模糊搜索项目内文件与目录，支持 `dirPrefix` 钻取 |
-| `reference/listSessions` | 按标题模糊搜索其他会话摘要 |
+| `reference/listFiles` | 模糊搜索文件与目录，支持 `sessionId`（优先 Worktree 路径，其次项目路径或独立会话工作区）与 `projectId`，支持 `dirPrefix` 钻取 |
+| `reference/listSessions` | 按标题模糊搜索其他未归档的根会话摘要（自动排除子智能体与已归档会话） |
 | `reference/listExternal` | 并发查询所有已注册外部提供者并聚合打分、去重与公平截断 |

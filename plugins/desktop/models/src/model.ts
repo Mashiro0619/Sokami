@@ -54,6 +54,8 @@ export interface ModelsModelOptions {
   saveDefaultReasoning(level: ReasoningLevel): Promise<void>;
   /** What the summary of a session records, from `ctx.sessions`; `undefined` when the session is not in the list. */
   sessionSelection(id: SessionId): ModelSelection | undefined;
+  /** Optional predicate controlling whether switching an existing session's model also updates the global default. */
+  shouldSaveDefaultForSession?(sessionId: SessionId): boolean;
   logWarn(message: string, fields: Record<string, unknown>): void;
   logError(message: string, fields: Record<string, unknown>): void;
 }
@@ -365,6 +367,9 @@ export function createModelsModel(options: ModelsModelOptions): ModelsModel {
       if (target.kind === "new") return saveDefault(selection);
       // The summary arrives with `session/updated`: the response is not used.
       await request("session/setModel", { sessionId: target.sessionId, ...selection });
+      if (options.shouldSaveDefaultForSession !== undefined && !options.shouldSaveDefaultForSession(target.sessionId)) {
+        return;
+      }
       try {
         await saveDefault(selection);
       } catch (thrown) {

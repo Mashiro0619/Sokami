@@ -81,8 +81,11 @@ export function SettingsView({
     });
   }, [pages, normalized, t]);
 
-  // The page on display is computed, not stored: an unknown key falls back to the first page.
-  const page = pages.find((item) => item.key === wanted) ?? pages[0];
+  // While filtering, automatically preview the first matching page when the current selection is hidden.
+  const page =
+    normalized !== "" && visiblePages.length > 0
+      ? (visiblePages.find((item) => item.key === wanted) ?? visiblePages[0])
+      : (pages.find((item) => item.key === wanted) ?? pages[0]);
   const slowRead = useLasting(open && status === "loading");
   const title = page === undefined ? null : t(page.meta.title);
 
@@ -139,7 +142,6 @@ export function SettingsView({
                     const first = visiblePages[0];
                     if (first !== undefined) {
                       actions.showPage(first.key);
-                      document.getElementById(TAB_ID + first.key)?.focus();
                     }
                   }
                 }}

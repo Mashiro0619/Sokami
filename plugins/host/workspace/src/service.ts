@@ -1,9 +1,10 @@
 // WorkspaceService: safe project-confined directory listing, optimistic-lock text I/O, ripgrep search, shallow watch.
 
-import { readdir, readFile, stat } from "node:fs/promises";
+import { constants as fsConstants, mkdirSync } from "node:fs";
+import { lstat, open, readdir, stat } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { type Context, Service } from "@deepseek-ai/cordis";
-import { type ProjectId, SokamiError } from "@sokami/contracts";
+import { type ProjectId, type SessionId, SokamiError } from "@sokami/contracts";
 import type { ProjectService } from "@sokami/host-projects";
 import type { ToolService } from "@sokami/host-tools";
 import { atomicWriteBytes, detectTextFormat, encodeTextWithFormat, isLikelyBinary, sha256Hex } from "@sokami/text-io";
@@ -18,6 +19,63 @@ import {
   type WorkspaceWriteFileResult,
 } from "./protocol.ts";
 import type { WatchManager } from "./watcher.ts";
+
+const READ_CHUNK_BYTES = 64 * 1024;
+
+type BoundedReadResult =
+  | { readonly tooLarge: true; readonly sizeBytes: number }
+  | { readonly tooLarge: false; readonly bytes: Buffer; readonly mtimeMs: number };
+
+/** Reads at most `maxBytes` from an already-canonicalized regular file without following a swapped symlink leaf. */
+async function readBoundedRegularFile(realPath: string, relPath: string, maxBytes: number): Promise<BoundedReadResult> {
+  const linkInfo = await lstat(realPath).catch(() => null);
+  if (linkInfo === null || linkInfo.isSymbolicLink() || !linkInfo.isFile()) {
+    throw new SokamiError(WorkspaceErrorCode.notFile, `"${relPath}" is not a regular file`);
+  }
+  if (linkInfo.size > maxBytes) {
+    return { tooLarge: true, sizeBytes: linkInfo.size };
+  }
+  const noFollow = (fsConstants as { O_NOFOLLOW?: number }).O_NOFOLLOW ?? 0;
+  let handle: Awaited<ReturnType<typeof open>>;
+  try {
+    handle = await open(realPath, fsConstants.O_RDONLY | noFollow);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === "ELOOP") {
+      throw new SokamiError(WorkspaceErrorCode.notFile, `"${relPath}" is not a regular file`, { cause: error });
+    }
+    throw new SokamiError(WorkspaceErrorCode.ioFailed, `Failed to read "${relPath}"`, { cause: error });
+  }
+  try {
+    const fdStat = await handle.stat();
+    if (!fdStat.isFile()) {
+      throw new SokamiError(WorkspaceErrorCode.notFile, `"${relPath}" is not a regular file`);
+    }
+    if (fdStat.size > maxBytes) {
+      return { tooLarge: true, sizeBytes: fdStat.size };
+    }
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const limit = maxBytes + 1;
+    while (total < limit) {
+      const toRead = Math.min(READ_CHUNK_BYTES, limit - total);
+      const buf = Buffer.allocUnsafe(toRead);
+      const { bytesRead } = await handle.read(buf, 0, toRead, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > maxBytes) {
+        return { tooLarge: true, sizeBytes: total };
+      }
+      chunks.push(bytesRead === toRead ? buf : buf.subarray(0, bytesRead));
+    }
+    return { tooLarge: false, bytes: Buffer.concat(chunks, total), mtimeMs: fdStat.mtimeMs };
+  } catch (error) {
+    if (error instanceof SokamiError) throw error;
+    throw new SokamiError(WorkspaceErrorCode.ioFailed, `Failed to read "${relPath}"`, { cause: error });
+  } finally {
+    await handle.close();
+  }
+}
 
 const DIMMED_DIRS = new Set([
   ".git",
@@ -34,10 +92,20 @@ const DIMMED_DIRS = new Set([
   ".venv",
 ]);
 
+export interface ResolvedSessionWorkspace {
+  readonly path: string;
+  readonly projectId: ProjectId | null;
+  /** True for standalone projectless sessions whose scratch folder should be created lazily on first open. */
+  readonly ensureDir: boolean;
+  /** True when the session has its own dedicated root (worktree or standalone scratch folder). */
+  readonly isolated: boolean;
+}
+
 export interface WorkspaceServiceDeps {
   projects: Pick<ProjectService, "get">;
   tools: Pick<ToolService, "validatePath" | "isWithinRoot">;
   watcher: WatchManager;
+  resolveSessionWorkspace?(sessionId: SessionId): ResolvedSessionWorkspace | undefined;
   maxReadBytes?: number;
 }
 
@@ -60,6 +128,7 @@ function compareEntries(a: WorkspaceEntry, b: WorkspaceEntry): number {
 export class WorkspaceService extends Service {
   private readonly deps: WorkspaceServiceDeps;
   private readonly maxReadBytes: number;
+  private readonly writeLocks = new Map<string, Promise<void>>();
 
   constructor(ctx: Context, deps: WorkspaceServiceDeps) {
     super(ctx, "workspace");
@@ -67,49 +136,130 @@ export class WorkspaceService extends Service {
     this.maxReadBytes = deps.maxReadBytes ?? WorkspaceLimits.maxReadBytes;
   }
 
-  private resolveProjectRoot(projectId: ProjectId): { readonly lexicalRoot: string; readonly realRoot: string } {
-    const project = this.deps.projects.get(projectId);
+  /** Serializes optimistic-lock read-check-write sequences per canonical path so concurrent saves never race. */
+  private async withPathWriteLock<T>(canonicalPath: string, task: () => Promise<T>): Promise<T> {
+    const key = process.platform === "win32" ? canonicalPath.toLowerCase() : canonicalPath;
+    const prev = this.writeLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = prev.catch(() => {}).then(() => gate);
+    this.writeLocks.set(key, tail);
+    await prev.catch(() => {});
+    try {
+      return await task();
+    } finally {
+      release();
+      if (this.writeLocks.get(key) === tail) {
+        this.writeLocks.delete(key);
+      }
+    }
+  }
+
+  private resolveWorkspaceRoot(
+    projectId: ProjectId | null | undefined,
+    sessionId?: SessionId,
+    options?: { readonly allowCreate?: boolean },
+  ): {
+    readonly lexicalRoot: string;
+    readonly realRoot: string;
+    readonly effectiveProjectId: ProjectId | null;
+    readonly watchSessionId?: SessionId;
+  } {
+    const normalizedProjectId = projectId ?? null;
+    if (sessionId !== undefined) {
+      const sessionWs = this.deps.resolveSessionWorkspace?.(sessionId);
+      if (sessionWs !== undefined && (sessionWs.isolated || normalizedProjectId === null)) {
+        if (sessionWs.ensureDir && options?.allowCreate === true) {
+          mkdirSync(sessionWs.path, { recursive: true });
+        }
+        const validated = this.deps.tools.validatePath(sessionWs.path, sessionWs.path);
+        if (!validated.ok || !validated.exists) {
+          throw new SokamiError(WorkspaceErrorCode.notFound, `Workspace folder "${sessionWs.path}" is not accessible`, {
+            details: { projectId: sessionWs.projectId, sessionId, path: sessionWs.path },
+          });
+        }
+        return {
+          lexicalRoot: validated.lexicalPath,
+          realRoot: validated.realPath,
+          effectiveProjectId: sessionWs.projectId,
+          ...(sessionWs.isolated ? { watchSessionId: sessionId } : {}),
+        };
+      }
+    }
+    if (normalizedProjectId === null) {
+      throw new SokamiError(WorkspaceErrorCode.projectNotFound, "Workspace requires a valid projectId or sessionId", {
+        details: { ...(sessionId !== undefined ? { sessionId } : {}) },
+      });
+    }
+    const project = this.deps.projects.get(normalizedProjectId);
     if (project === undefined || "removedAt" in project) {
-      throw new SokamiError(WorkspaceErrorCode.projectNotFound, `Project "${projectId}" does not exist`, {
-        details: { projectId },
+      throw new SokamiError(WorkspaceErrorCode.projectNotFound, `Project "${normalizedProjectId}" does not exist`, {
+        details: { projectId: normalizedProjectId },
       });
     }
     const validated = this.deps.tools.validatePath(project.path, project.path);
     if (!validated.ok || !validated.exists) {
       throw new SokamiError(WorkspaceErrorCode.notFound, `Project folder "${project.path}" is not accessible`, {
-        details: { projectId, path: project.path },
+        details: { projectId: normalizedProjectId, path: project.path },
       });
     }
-    return { lexicalRoot: validated.lexicalPath, realRoot: validated.realPath };
+    return {
+      lexicalRoot: validated.lexicalPath,
+      realRoot: validated.realPath,
+      effectiveProjectId: normalizedProjectId,
+    };
   }
 
   private resolveInsideProject(
-    projectId: ProjectId,
+    projectId: ProjectId | null | undefined,
     relPath?: string,
+    sessionId?: SessionId,
+    options?: { readonly allowCreate?: boolean },
   ): {
     readonly realRoot: string;
     readonly relPath: string;
     readonly lexicalPath: string;
     readonly realPath: string;
     readonly exists: boolean;
+    readonly effectiveProjectId: ProjectId | null;
+    readonly watchSessionId?: SessionId;
   } {
-    const { lexicalRoot, realRoot } = this.resolveProjectRoot(projectId);
+    const { lexicalRoot, realRoot, effectiveProjectId, watchSessionId } = this.resolveWorkspaceRoot(
+      projectId,
+      sessionId,
+      options,
+    );
     const cleanRel = normalizeRelInput(relPath);
     if (cleanRel.includes("..") && cleanRel.split("/").includes("..")) {
       throw new SokamiError(WorkspaceErrorCode.outsideProject, `Path "${relPath ?? ""}" escapes the project root`, {
-        details: { projectId, relPath: cleanRel },
+        details: {
+          projectId: effectiveProjectId,
+          ...(sessionId !== undefined ? { sessionId } : {}),
+          relPath: cleanRel,
+        },
       });
     }
     const candidate = cleanRel === "" ? lexicalRoot : join(lexicalRoot, cleanRel);
     const validated = this.deps.tools.validatePath(candidate, lexicalRoot);
     if (!validated.ok) {
       throw new SokamiError(WorkspaceErrorCode.invalidPath, validated.message, {
-        details: { projectId, relPath: cleanRel, reason: validated.reason },
+        details: {
+          projectId: effectiveProjectId,
+          ...(sessionId !== undefined ? { sessionId } : {}),
+          relPath: cleanRel,
+          reason: validated.reason,
+        },
       });
     }
     if (!this.deps.tools.isWithinRoot(validated.realPath, realRoot)) {
       throw new SokamiError(WorkspaceErrorCode.outsideProject, `Path "${relPath ?? ""}" is outside the project root`, {
-        details: { projectId, relPath: cleanRel },
+        details: {
+          projectId: effectiveProjectId,
+          ...(sessionId !== undefined ? { sessionId } : {}),
+          relPath: cleanRel,
+        },
       });
     }
     const computedRel = toForwardSlashes(relative(realRoot, validated.realPath));
@@ -119,11 +269,18 @@ export class WorkspaceService extends Service {
       lexicalPath: validated.lexicalPath,
       realPath: validated.realPath,
       exists: validated.exists,
+      effectiveProjectId,
+      ...(watchSessionId !== undefined ? { watchSessionId } : {}),
     };
   }
 
-  async list(projectId: ProjectId, relPath?: string, showHidden = false): Promise<WorkspaceListResult> {
-    const target = this.resolveInsideProject(projectId, relPath);
+  async list(
+    projectId: ProjectId | null | undefined,
+    relPath?: string,
+    showHidden = false,
+    sessionId?: SessionId,
+  ): Promise<WorkspaceListResult> {
+    const target = this.resolveInsideProject(projectId, relPath, sessionId, { allowCreate: true });
     if (!target.exists) {
       throw new SokamiError(WorkspaceErrorCode.notFound, `Directory "${target.relPath || "."}" does not exist`);
     }
@@ -170,29 +327,27 @@ export class WorkspaceService extends Service {
     };
   }
 
-  async readFile(projectId: ProjectId, relPath: string): Promise<WorkspaceReadFileResult> {
-    const target = this.resolveInsideProject(projectId, relPath);
+  async readFile(
+    projectId: ProjectId | null | undefined,
+    relPath: string,
+    sessionId?: SessionId,
+  ): Promise<WorkspaceReadFileResult> {
+    const target = this.resolveInsideProject(projectId, relPath, sessionId);
     if (!target.exists) {
       throw new SokamiError(WorkspaceErrorCode.notFound, `File "${relPath}" does not exist`);
     }
-    const info = await stat(target.realPath).catch(() => null);
-    if (info === null || !info.isFile()) {
-      throw new SokamiError(WorkspaceErrorCode.notFile, `"${relPath}" is not a regular file`);
-    }
     const canonicalPath = toForwardSlashes(target.realPath);
-    if (info.size > this.maxReadBytes) {
+    const read = await readBoundedRegularFile(target.realPath, relPath, this.maxReadBytes);
+    if (read.tooLarge) {
       return {
         kind: "too_large",
         relPath: target.relPath,
         path: canonicalPath,
-        sizeBytes: info.size,
+        sizeBytes: read.sizeBytes,
         maxBytes: this.maxReadBytes,
       };
     }
-
-    const bytes = await readFile(target.realPath).catch((error: unknown) => {
-      throw new SokamiError(WorkspaceErrorCode.ioFailed, `Failed to read "${relPath}"`, { cause: error });
-    });
+    const { bytes, mtimeMs } = read;
     if (isLikelyBinary(bytes)) {
       return {
         kind: "binary",
@@ -202,7 +357,7 @@ export class WorkspaceService extends Service {
       };
     }
 
-    const format = detectTextFormat(Buffer.from(bytes).toString("utf8"));
+    const format = detectTextFormat(bytes.toString("utf8"));
     // Always normalize line endings to `\n` for CM6 (even on majority-LF files with stray CRLF) to avoid false dirty state.
     const text = format.body.replaceAll("\r\n", "\n");
 
@@ -213,100 +368,153 @@ export class WorkspaceService extends Service {
       text,
       hash: sha256Hex(bytes),
       sizeBytes: bytes.byteLength,
-      mtimeMs: info.mtimeMs,
+      mtimeMs,
       lineEnding: format.eol === "\r\n" ? "crlf" : "lf",
       bom: format.hasBom,
     };
   }
 
   async writeFile(
-    projectId: ProjectId,
+    projectId: ProjectId | null | undefined,
     relPath: string,
     content: string,
-    options?: { baseHash?: string; force?: boolean },
+    options?: { baseHash?: string; force?: boolean; sessionId?: SessionId },
   ): Promise<WorkspaceWriteFileResult> {
-    const target = this.resolveInsideProject(projectId, relPath);
-    const canonicalPath = toForwardSlashes(target.realPath);
+    const MAX_LOCK_RETRIES = 4;
+    const sessionId = options?.sessionId;
+    const toLockKey = (p: string): string =>
+      process.platform === "win32" || process.platform === "darwin" ? p.toLowerCase() : p;
+    let lockPath = toForwardSlashes(
+      this.resolveInsideProject(projectId, relPath, sessionId, { allowCreate: true }).realPath,
+    );
 
-    let existingFormat: { eol: "\r\n" | "\n"; hasBom: boolean } = { eol: "\n", hasBom: false };
-    if (target.exists) {
-      const info = await stat(target.realPath).catch(() => null);
-      if (info === null || !info.isFile()) {
-        throw new SokamiError(WorkspaceErrorCode.notFile, `"${relPath}" is not a regular file`);
-      }
-      const diskBytes = await readFile(target.realPath).catch((error: unknown) => {
-        throw new SokamiError(WorkspaceErrorCode.ioFailed, `Failed to read "${relPath}" before saving`, {
-          cause: error,
+    for (let attempt = 0; attempt < MAX_LOCK_RETRIES; attempt += 1) {
+      let nextLockPath: string | null = null;
+      const result = await this.withPathWriteLock<WorkspaceWriteFileResult | null>(lockPath, async () => {
+        // Re-resolve inside the per-path critical section so `exists` reflects any preceding serialized write
+        // and symlink target changes re-acquire the lock for the true destination path.
+        const target = this.resolveInsideProject(projectId, relPath, sessionId, { allowCreate: true });
+        const canonicalPath = toForwardSlashes(target.realPath);
+        if (toLockKey(canonicalPath) !== toLockKey(lockPath)) {
+          nextLockPath = canonicalPath;
+          return null;
+        }
+
+        let existingFormat: { eol: "\r\n" | "\n"; hasBom: boolean } = { eol: "\n", hasBom: false };
+        if (target.exists) {
+          const diskRead = await readBoundedRegularFile(target.realPath, relPath, this.maxReadBytes);
+          if (diskRead.tooLarge) {
+            throw new SokamiError(
+              WorkspaceErrorCode.ioFailed,
+              `File "${relPath}" (${diskRead.sizeBytes} bytes) exceeds maximum editable size (${this.maxReadBytes} bytes)`,
+            );
+          }
+          const diskHash = sha256Hex(diskRead.bytes);
+          const detected = detectTextFormat(diskRead.bytes.toString("utf8"));
+          existingFormat = { eol: detected.eol, hasBom: detected.hasBom };
+
+          if (options?.baseHash !== undefined && options.force !== true && diskHash !== options.baseHash) {
+            const diskContent = detected.body.replaceAll("\r\n", "\n");
+            return {
+              ok: false,
+              conflict: true,
+              relPath: target.relPath,
+              path: canonicalPath,
+              diskHash,
+              diskContent,
+              diskMtimeMs: diskRead.mtimeMs,
+            };
+          }
+        } else if (options?.baseHash !== undefined && options.baseHash !== "" && options.force !== true) {
+          // File was deleted externally after the editor loaded it: report conflict instead of silently recreating it.
+          return {
+            ok: false,
+            conflict: true,
+            relPath: target.relPath,
+            path: canonicalPath,
+            diskHash: "",
+            diskContent: "",
+            diskMtimeMs: 0,
+          };
+        }
+
+        const encodedText = encodeTextWithFormat(content, existingFormat);
+        const encodedBytes = Buffer.from(encodedText, "utf8");
+        if (encodedBytes.byteLength > this.maxReadBytes) {
+          throw new SokamiError(
+            WorkspaceErrorCode.ioFailed,
+            `Content for "${relPath}" (${encodedBytes.byteLength} bytes) exceeds maximum editable size (${this.maxReadBytes} bytes)`,
+          );
+        }
+        await atomicWriteBytes(target.realPath, encodedBytes).catch((error: unknown) => {
+          throw new SokamiError(WorkspaceErrorCode.ioFailed, `Failed to write "${relPath}"`, { cause: error });
         });
-      });
-      const diskHash = sha256Hex(diskBytes);
-      const detected = detectTextFormat(Buffer.from(diskBytes).toString("utf8"));
-      existingFormat = { eol: detected.eol, hasBom: detected.hasBom };
-
-      if (options?.baseHash !== undefined && options.force !== true && diskHash !== options.baseHash) {
-        const diskContent = detected.body.replaceAll("\r\n", "\n");
+        const afterInfo = await lstat(target.realPath).catch(() => null);
         return {
-          ok: false,
-          conflict: true,
+          ok: true,
           relPath: target.relPath,
           path: canonicalPath,
-          diskHash,
-          diskContent,
-          diskMtimeMs: info.mtimeMs,
+          hash: sha256Hex(encodedBytes),
+          sizeBytes: encodedBytes.byteLength,
+          mtimeMs: afterInfo?.mtimeMs ?? Date.now(),
         };
+      });
+      if (result !== null) return result;
+      if (nextLockPath !== null) {
+        lockPath = nextLockPath;
       }
-    } else if (options?.baseHash !== undefined && options.baseHash !== "" && options.force !== true) {
-      // File was deleted externally after the editor loaded it: report conflict instead of silently recreating it.
-      return {
-        ok: false,
-        conflict: true,
-        relPath: target.relPath,
-        path: canonicalPath,
-        diskHash: "",
-        diskContent: "",
-        diskMtimeMs: 0,
-      };
     }
-
-    const encodedText = encodeTextWithFormat(content, existingFormat);
-    const encodedBytes = Buffer.from(encodedText, "utf8");
-    await atomicWriteBytes(target.realPath, encodedBytes).catch((error: unknown) => {
-      throw new SokamiError(WorkspaceErrorCode.ioFailed, `Failed to write "${relPath}"`, { cause: error });
-    });
-    const afterInfo = await stat(target.realPath).catch(() => null);
-    return {
-      ok: true,
-      relPath: target.relPath,
-      path: canonicalPath,
-      hash: sha256Hex(encodedBytes),
-      sizeBytes: encodedBytes.byteLength,
-      mtimeMs: afterInfo?.mtimeMs ?? Date.now(),
-    };
+    throw new SokamiError(
+      WorkspaceErrorCode.ioFailed,
+      `Target path for "${relPath}" changed repeatedly while acquiring write lock`,
+    );
   }
 
-  async findFiles(projectId: ProjectId, query: string, limit?: number): Promise<WorkspaceFindFilesResult> {
-    const { realRoot } = this.resolveProjectRoot(projectId);
+  async findFiles(
+    projectId: ProjectId | null | undefined,
+    query: string,
+    limit?: number,
+    sessionId?: SessionId,
+  ): Promise<WorkspaceFindFilesResult> {
+    const { realRoot } = this.resolveWorkspaceRoot(projectId, sessionId, { allowCreate: true });
     const cappedLimit = Math.min(Math.max(1, limit ?? 80), WorkspaceLimits.maxFindResults);
     return findProjectFiles(realRoot, query, cappedLimit);
   }
 
-  watch(projectId: ProjectId, relPaths: readonly string[]): readonly string[] {
-    const { realRoot } = this.resolveProjectRoot(projectId);
+  watch(
+    projectId: ProjectId | null | undefined,
+    relPaths: readonly string[],
+    sessionId?: SessionId,
+  ): readonly string[] {
+    const { realRoot, effectiveProjectId, watchSessionId } = this.resolveWorkspaceRoot(projectId, sessionId, {
+      allowCreate: true,
+    });
     const targets: { relPath: string; absPath: string }[] = [];
     for (const rel of relPaths) {
-      const resolved = this.resolveInsideProject(projectId, rel);
+      const resolved = this.resolveInsideProject(projectId, rel, sessionId, { allowCreate: true });
       if (resolved.exists) {
         targets.push({ relPath: resolved.relPath, absPath: resolved.realPath });
       }
     }
-    return this.deps.watcher.watch(projectId, realRoot, targets);
+    return this.deps.watcher.watch(effectiveProjectId, realRoot, targets, watchSessionId);
   }
 
-  unwatch(projectId: ProjectId, relPaths: readonly string[]): Promise<readonly string[]> {
-    return this.deps.watcher.unwatch(projectId, relPaths);
+  unwatch(
+    projectId: ProjectId | null | undefined,
+    relPaths: readonly string[],
+    sessionId?: SessionId,
+  ): Promise<readonly string[]> {
+    const sessionWs = sessionId !== undefined ? this.deps.resolveSessionWorkspace?.(sessionId) : undefined;
+    const watchSessionId = sessionWs?.isolated ? sessionId : undefined;
+    const effectiveProjectId = sessionWs !== undefined ? sessionWs.projectId : (projectId ?? null);
+    return this.deps.watcher.unwatch(effectiveProjectId, relPaths, watchSessionId);
   }
 
   dropProject(projectId: ProjectId): Promise<void> {
     return this.deps.watcher.dropProject(projectId);
+  }
+
+  dropSession(sessionId: SessionId): Promise<void> {
+    return this.deps.watcher.dropSession(sessionId);
   }
 }

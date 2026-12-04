@@ -72,6 +72,7 @@ const hunkSchema: z.ZodType<ParamsOf<"git/stageHunk">> = z.strictObject({
   projectId: projectIdSchema,
   path: z.string().min(1).max(4096),
   hunkIndex: z.number().int().min(0).max(10_000),
+  hunkHash: z.string().regex(/^[0-9a-f]{64}$/i, "must be a valid SHA-256 hunk hash"),
   cwd: optionalCwd,
 });
 
@@ -156,6 +157,7 @@ const cleanupManagedWorktreeSchema: z.ZodType<ParamsOf<"git/cleanupManagedWorktr
   path: z.string().min(1).max(4096),
   deleteBranch: z.boolean().exactOptional(),
   force: z.boolean().exactOptional(),
+  forceDeleteBranch: z.boolean().exactOptional(),
 });
 
 export function apply(ctx: Context, _config: z.output<typeof Config>): void {
@@ -210,15 +212,22 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
   ctx.rpc.method("git/stageHunk", {
     params: hunkSchema,
-    handler: async ({ projectId, path, hunkIndex, cwd }) => {
-      await service.stageHunk(projectId, path, hunkIndex, cwd);
+    handler: async ({ projectId, path, hunkIndex, hunkHash, cwd }) => {
+      await service.stageHunk(projectId, path, hunkIndex, hunkHash, cwd);
       return { ok: true as const };
     },
   });
   ctx.rpc.method("git/unstageHunk", {
     params: hunkSchema,
-    handler: async ({ projectId, path, hunkIndex, cwd }) => {
-      await service.unstageHunk(projectId, path, hunkIndex, cwd);
+    handler: async ({ projectId, path, hunkIndex, hunkHash, cwd }) => {
+      await service.unstageHunk(projectId, path, hunkIndex, hunkHash, cwd);
+      return { ok: true as const };
+    },
+  });
+  ctx.rpc.method("git/discardHunk", {
+    params: hunkSchema,
+    handler: async ({ projectId, path, hunkIndex, hunkHash, cwd }) => {
+      await service.discardHunk(projectId, path, hunkIndex, hunkHash, cwd);
       return { ok: true as const };
     },
   });
@@ -317,11 +326,12 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
   ctx.rpc.method("git/cleanupManagedWorktree", {
     params: cleanupManagedWorktreeSchema,
-    handler: ({ projectId, path, deleteBranch, force }) =>
+    handler: ({ projectId, path, deleteBranch, force, forceDeleteBranch }) =>
       service.cleanupManagedWorktree(projectId, {
         path,
         ...(deleteBranch !== undefined ? { deleteBranch } : {}),
         ...(force !== undefined ? { force } : {}),
+        ...(forceDeleteBranch !== undefined ? { forceDeleteBranch } : {}),
       }),
   });
 }

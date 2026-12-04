@@ -26,6 +26,7 @@ export interface StoredCommand {
   readonly keywords?: string | undefined;
   readonly requiresArgs?: boolean | undefined;
   readonly allowCustomKeybinding?: boolean | undefined;
+  readonly allowInModal?: boolean | undefined;
 }
 
 export interface CoreOptions {
@@ -41,7 +42,7 @@ export interface CommandsCore {
   run(id: string, args: unknown): Promise<CommandResult>;
   state(id: string, args: unknown): Source<CommandState>;
   /** The commands bound to a key (respecting overrides), in the order they were registered. */
-  candidates(key: string): { id: string; enabled: boolean }[];
+  candidates(key: string): { id: string; enabled: boolean; allowInModal?: boolean }[];
   /** Applies an updated map of user keybinding overrides and notifies all watchers. */
   setOverrides(overrides: KeybindingOverrides): void;
   /** Validates a list of canonical non-reserved keys for `id`; throws `SokamiError` on invalid or reserved keys. */
@@ -274,10 +275,14 @@ export function createCore(options: CoreOptions): CommandsCore {
     },
 
     candidates(key) {
-      const found: { id: string; enabled: boolean }[] = [];
+      const found: { id: string; enabled: boolean; allowInModal?: boolean }[] = [];
       for (const { command } of commands.values()) {
         if (effectiveKeys(command).includes(key)) {
-          found.push({ id: command.id, enabled: check(command, undefined) === true });
+          found.push({
+            id: command.id,
+            enabled: check(command, undefined) === true,
+            ...(command.allowInModal === true ? { allowInModal: true } : {}),
+          });
         }
       }
       return found;

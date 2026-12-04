@@ -136,6 +136,14 @@ export class ModelService extends Service {
     return this.requests.listRemoteModels(draft, signal);
   }
 
+  /**
+   * Sends a single non-redirect-following HTTP request via the global outbound proxy (`models.proxy*`) when one
+   * applies to `url`. Returns `null` when the target should be fetched directly (direct mode, no proxy, or `NO_PROXY`).
+   */
+  fetchViaGlobalProxy(url: string, init?: RequestInit): Promise<Response | null> {
+    return this.requests.fetchViaGlobalProxy(url, init);
+  }
+
   /** Registers an adapter for its protocols until the calling plugin unloads. Throws when a protocol is taken. */
   registerAdapter(adapter: ModelAdapter): () => void {
     const adapters = this.adapters;

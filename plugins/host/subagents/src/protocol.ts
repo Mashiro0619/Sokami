@@ -29,6 +29,7 @@ export interface SubagentInfo {
 export const SubagentSettingsKey = {
   maxDepth: "subagents.maxDepth",
   maxConcurrent: "subagents.maxConcurrent",
+  defaultModel: "subagents.defaultModel",
 } as const;
 export type SubagentSettingsKey = (typeof SubagentSettingsKey)[keyof typeof SubagentSettingsKey];
 
@@ -45,6 +46,7 @@ declare module "@sokami/contracts" {
   interface SettingValues {
     "subagents.maxDepth": number;
     "subagents.maxConcurrent": number;
+    "subagents.defaultModel": ModelId | null;
   }
 
   interface Methods {

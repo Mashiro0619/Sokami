@@ -1,5 +1,6 @@
 // MemoryService (`ctx.memory`): transparent Markdown CRUD, anti-resurrection tombstones, context source, tools, and opt-in distillation.
 
+import { existsSync } from "node:fs";
 import { type Context, Service } from "@deepseek-ai/cordis";
 import {
   isId,
@@ -22,6 +23,7 @@ import {
   clampMemoryIndexForContext,
   computeMemoryContentHash,
   deleteMemoryDocument,
+  ensureSafeRoot,
   formatMemoryIndexLines,
   listMemoryFiles,
   memoryTokenSimilarity,
@@ -31,6 +33,7 @@ import {
   resolveMemoryRootDir,
   slicePrefixSafe,
   sliceSuffixSafe,
+  syncMemoryIndexFile,
   writeMemoryDocument,
 } from "./files.ts";
 import {
@@ -46,6 +49,25 @@ import {
 const DISTILL_IDLE_DELAY_MS = 5 * 60_000;
 const DISTILL_MIN_USER_TURNS = 4;
 const TOMBSTONE_SIMILARITY_THRESHOLD = 0.75;
+const EMPTY_MEMORY_INDEX_NOTICE =
+  "Persistent User & Project Memory Index updated: all previously saved memories have been removed.";
+
+function filterActiveUnrewoundEvents<T extends { readonly seq: number; readonly type: string; readonly body: unknown }>(
+  events: readonly T[],
+): T[] {
+  let active: T[] = [];
+  for (const ev of events) {
+    if (ev.type === "session.rewound") {
+      const keepThroughSeq = (ev.body as { readonly keepThroughSeq?: unknown })?.keepThroughSeq;
+      if (typeof keepThroughSeq === "number") {
+        active = active.filter((item) => item.seq <= keepThroughSeq);
+      }
+      continue;
+    }
+    active.push(ev);
+  }
+  return active;
+}
 
 interface TombstoneRow {
   id: string;
@@ -227,11 +249,26 @@ export class MemoryService extends Service {
   list(
     scope: MemoryScope,
     projectId: ProjectId | null = null,
+    options?: { ensureDir?: boolean },
   ): { rootDir: string; indexMarkdown: string; items: MemorySummary[] } {
     const dataDir = this.requireDataDir();
     const effectiveProject = scope === "project" ? projectId : null;
     const rootDir = resolveMemoryRootDir(dataDir, scope, effectiveProject);
-    const { items, indexMarkdown } = listMemoryFiles(rootDir, scope, effectiveProject, dataDir);
+    if (options?.ensureDir === true) {
+      ensureSafeRoot(rootDir, dataDir);
+    }
+    const { items, indexMarkdown: rawIndex } = listMemoryFiles(rootDir, scope, effectiveProject, dataDir);
+    let indexMarkdown = rawIndex;
+    if (existsSync(rootDir) && (items.length > 0 || rawIndex !== "")) {
+      const expected = formatMemoryIndexLines(items, scope);
+      if (rawIndex.trim() !== expected.trim()) {
+        try {
+          indexMarkdown = syncMemoryIndexFile(rootDir, scope, effectiveProject, dataDir);
+        } catch {
+          // Keep read-only listing working even if MEMORY.md cannot be rewritten.
+        }
+      }
+    }
     return { rootDir, indexMarkdown, items };
   }
 
@@ -362,7 +399,10 @@ export class MemoryService extends Service {
   }
 
   /** Renders capped global + project `MEMORY.md` indices (synthesizing fallback index for manually dropped `.md` files). */
-  renderIndexForContext(projectId: ProjectId | null): string | null {
+  renderIndexForContext(
+    projectId: ProjectId | null,
+    events?: readonly { readonly seq: number; readonly type: string; readonly body: unknown }[],
+  ): string | null {
     const dataDir = this.deps.getDataDir();
     if (dataDir === undefined || dataDir === "") return null;
     const sections: string[] = [];
@@ -384,7 +424,30 @@ export class MemoryService extends Service {
     if (projectId !== null) {
       appendScope("project", projectId);
     }
-    if (sections.length === 0) return null;
+    if (sections.length === 0) {
+      if (events !== undefined) {
+        let lastCompactionSeq = 0;
+        for (const ev of events) {
+          if (
+            ev.type === "compaction.completed" &&
+            (ev.body as { readonly status?: unknown })?.status === "completed"
+          ) {
+            lastCompactionSeq = Math.max(lastCompactionSeq, ev.seq);
+          }
+        }
+        let hadPriorMemoryIndex = false;
+        for (const ev of events) {
+          if (ev.seq <= lastCompactionSeq) continue;
+          if (ev.type === "context.message" && (ev.body as { readonly source?: unknown })?.source === "memory-index") {
+            hadPriorMemoryIndex = true;
+          }
+        }
+        if (hadPriorMemoryIndex) {
+          return EMPTY_MEMORY_INDEX_NOTICE;
+        }
+      }
+      return null;
+    }
     return [
       "Persistent User & Project Memory Index (use `memory_read` to inspect full details, `memory_save` to remember durable preferences/facts):",
       "",
@@ -417,6 +480,7 @@ export class MemoryService extends Service {
   scheduleDistillationIfEligible(sessionId: SessionId): void {
     const enabled = this.deps.getSettings()?.get(MemorySettingsKey.distillationEnabled) === true;
     if (!enabled) return;
+    if (this.deps.getSessions()?.getSummary(sessionId)?.kind === "subagent") return;
     this.cancelIdleDistillation(sessionId);
 
     const timer = setTimeout(() => {
@@ -467,7 +531,10 @@ export class MemoryService extends Service {
     if (summary === undefined) {
       throw new SokamiError(MemoryErrorCode.notFound, `Session "${sessionId}" not found`);
     }
-    const events = sessions.getEvents(sessionId);
+    if (summary.kind === "subagent") {
+      return { savedCount: 0, skippedTombstoneCount: 0 };
+    }
+    const events = filterActiveUnrewoundEvents(sessions.getEvents(sessionId));
     const watermarkRow = this.stmtGetWatermark.get(sessionId) as { last_seq?: number } | undefined;
     const lastSeq = watermarkRow?.last_seq ?? 0;
 
@@ -533,16 +600,20 @@ export class MemoryService extends Service {
         ? 'This session has no project; ONLY "scope": "global" is allowed.'
         : 'Use "scope": "project" for project-specific facts and "scope": "global" for cross-project user preferences.';
 
+    const existingIndex = this.renderIndexForContext(summary.projectId);
+    const existingIndexBlock = existingIndex === null ? "(none)" : existingIndex;
+
     const systemPrompt = [
       "You extract durable, long-term user preferences, recurring feedback, and stable project facts into concise Markdown memories.",
       "NEVER extract secrets, API keys, ephemeral debugging state, or code snippets.",
       allowedScopesInstruction,
+      "Avoid duplicate memories: check EXISTING MEMORIES below; reuse an existing slug when updating a topic and preserve unrelated valid facts instead of overwriting blindly.",
       "STRICT ANTI-RESURRECTION RULE: NEVER recreate or rephrase any memory listed in DELETED TOMBSTONES below.",
       'Return ONLY valid JSON: { "memories": [{ "scope": "global"|"project", "slug": "kebab-slug", "name": "...", "description": "one line", "type": "user"|"feedback"|"project"|"reference", "body": "..." }] }.',
       'If nothing durable is worth saving, return { "memories": [] }.',
     ].join("\n");
 
-    const userPrompt = `DELETED TOMBSTONES (DO NOT RECREATE):\n${tombstoneLines}\n\nSESSION EXCERPT:\n${transcript}`;
+    const userPrompt = `EXISTING MEMORIES (DO NOT DUPLICATE; REUSE SLUG TO UPDATE):\n${existingIndexBlock}\n\nDELETED TOMBSTONES (DO NOT RECREATE):\n${tombstoneLines}\n\nSESSION EXCERPT:\n${transcript}`;
 
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), 45_000);
@@ -556,7 +627,7 @@ export class MemoryService extends Service {
           reasoning: "off",
           system: systemPrompt,
           messages: [{ role: "user", text: userPrompt }],
-          maxOutputTokens: 1024,
+          maxOutputTokens: 4096,
         },
         ac.signal,
       )) {

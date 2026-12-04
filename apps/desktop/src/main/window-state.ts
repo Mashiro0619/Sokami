@@ -29,12 +29,23 @@ export interface WindowState {
   theme: Theme;
 }
 
+/** Minor fractional-DPI rounding slack (e.g. 125%/150% reporting 719x479 instead of 720x480) clamped on read. */
+const DPI_ROUNDING_TOLERANCE = 16;
+
 const windowStateSchema: z.ZodType<WindowState> = z.strictObject({
   bounds: z.strictObject({
     x: z.number().int(),
     y: z.number().int(),
-    width: z.number().int().min(MIN_WIDTH),
-    height: z.number().int().min(MIN_HEIGHT),
+    width: z
+      .number()
+      .int()
+      .min(MIN_WIDTH - DPI_ROUNDING_TOLERANCE)
+      .transform((value) => Math.max(MIN_WIDTH, value)),
+    height: z
+      .number()
+      .int()
+      .min(MIN_HEIGHT - DPI_ROUNDING_TOLERANCE)
+      .transform((value) => Math.max(MIN_HEIGHT, value)),
   }),
   maximized: z.boolean(),
   theme: z.enum(["light", "dark"]),

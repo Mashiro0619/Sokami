@@ -10,6 +10,7 @@ import type { StorageService } from "@sokami/host-storage";
 import * as hooksPlugin from "./index.ts";
 import { initial } from "./migrations/0001-initial.ts";
 import { HookSettingsKey } from "./protocol.ts";
+import { buildStdinHookPayload, runHookCommand } from "./runner.ts";
 import { HooksService } from "./service.ts";
 
 function createInMemoryStorage(): { storage: StorageService; close: () => void } {
@@ -347,6 +348,64 @@ process.exit(0);
     } finally {
       await ctx.fiber.dispose();
       db.close();
+    }
+  });
+
+  it("treats exit-0 plain-text stdout as additionalContext even when failClosed, emits snake_case fields, and supplies event-specific testRun samples", async () => {
+    const payload = buildStdinHookPayload({
+      event: "PostToolUse",
+      sessionId: newId("ses", 42),
+      cwd: "/repo",
+      projectDir: "/repo",
+      toolName: "shell",
+      toolInput: { command: "ls" },
+      toolResult: { isError: false, textPreview: "ok" },
+      permissionMode: "ask",
+    });
+    assert.equal(payload.hook_event_name, "PostToolUse");
+    assert.equal(payload.tool_name, "shell");
+    assert.deepEqual(payload.tool_input, { command: "ls" });
+    assert.deepEqual(payload.tool_response, { is_error: false, content: "ok" });
+    assert.equal(payload.permission_mode, "ask");
+
+    const plainRes = await runHookCommand({
+      rule: {
+        event: "UserPromptSubmit",
+        command: `${JSON.stringify(process.execPath)} -e "console.log('Remember project style rules')"`,
+        failClosed: true,
+      },
+      source: "global",
+      payload: { event: "UserPromptSubmit", prompt: "hi" },
+    });
+    assert.equal(plainRes.blocked, false);
+    assert.equal(plainRes.record.outcome, "ok");
+    assert.equal(plainRes.output.additionalContext, "Remember project style rules");
+
+    const { storage, close } = createInMemoryStorage();
+    const root = mkdtempSync(join(tmpdir(), "sokami-hooks-sample-"));
+    const ctx = new Context();
+    const svc = new HooksService(ctx, {
+      storage,
+      getDataDir: () => root,
+      getProjects: () => undefined,
+      getSettings: () => ({ get: () => true as never, set: () => {} }),
+      getRpc: () => undefined,
+      warn: () => {},
+    });
+    try {
+      const rec = await svc.testRun({
+        rule: {
+          event: "UserPromptSubmit",
+          command: `${JSON.stringify(process.execPath)} -e "let s='';process.stdin.on('data',d=>s+=d);process.stdin.on('end',()=>{const j=JSON.parse(s);console.log(j.hook_event_name+':'+Boolean(j.prompt))})"`,
+        },
+        source: "global",
+      });
+      assert.equal(rec.outcome, "ok");
+      assert.equal(rec.stdoutPreview, "UserPromptSubmit:true");
+    } finally {
+      svc.dispose();
+      close();
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });

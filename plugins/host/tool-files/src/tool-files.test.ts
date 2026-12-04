@@ -88,6 +88,17 @@ test("read, list, glob, grep, write and edit work end-to-end through ctx.tools",
     assert.ok(readRes.content[0]?.type === "text" && readRes.content[0].text.includes("L1: export const answer = 42;"));
     assert.equal(readRes.paths?.read?.[0], join(dir, "src", "alpha.ts"));
 
+    // read > 500 lines must NOT be head/tail truncated by ToolService default 500-line output budget!
+    const longLines = Array.from({ length: 700 }, (_, i) => `row_${i + 1}`).join("\n");
+    writeFileSync(join(dir, "src", "long.txt"), longLines, "utf8");
+    const longRead = await ctx.tools.execute("read", { path: "src/long.txt" }, execCtx);
+    assert.equal(longRead.isError, false);
+    assert.equal(longRead.truncated, undefined);
+    const longText = longRead.content[0]?.type === "text" ? longRead.content[0].text : "";
+    assert.ok(longText.includes("L350: row_350"), "middle line must not be omitted");
+    assert.ok(longText.includes("L700: row_700"));
+    assert.ok(!longText.includes("lines omitted"));
+
     // write
     const written = await ctx.tools.execute("write", { path: "notes/new.md", content: "# Hello\n" }, execCtx);
     assert.equal(written.isError, false);

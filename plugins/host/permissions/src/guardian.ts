@@ -4,7 +4,13 @@
 
 import type { ModelId, SessionId, TurnId } from "@sokami/contracts";
 import type { ModelService } from "@sokami/host-models";
-import type { AssistantOutput, ModelError, ModelMessage, ModelUsage } from "@sokami/host-models/protocol";
+import type {
+  AssistantOutput,
+  ModelError,
+  ModelMessage,
+  ModelUsage,
+  ReasoningLevel,
+} from "@sokami/host-models/protocol";
 import { z } from "zod";
 import type { GuardianReviewSummary, RiskLevel, UserAuthorizationLevel } from "./protocol.ts";
 
@@ -275,6 +281,7 @@ export interface GuardianReviewInput {
   turnId?: TurnId;
   sessionModelId?: ModelId;
   guardianModelId: ModelId | null;
+  reasoning?: ReasoningLevel;
   timeoutMs: number;
   contextItems: readonly GuardianContextItem[];
   toolName: string;
@@ -307,6 +314,7 @@ export interface GuardianReviewer {
   review(input: GuardianReviewInput): Promise<GuardianDecisionResult>;
   getLastEventSeq(sessionId: SessionId): number;
   recordManualApproval(sessionId: SessionId): void;
+  recordManualDenial(sessionId: SessionId): boolean;
   clearSession(sessionId: SessionId): void;
   resetTurnStreak(sessionId: SessionId): void;
 }
@@ -376,6 +384,10 @@ export function createGuardianReviewer(deps: {
       state.consecutiveDenies = 0;
       // Clear oldest denial entries so explicit user intervention unbricks `auto_review`.
       state.recentDenies = [];
+    },
+
+    recordManualDenial(sessionId) {
+      return recordOutcome(getState(sessionId), true);
     },
 
     clearSession(sessionId) {
@@ -535,6 +547,15 @@ export function createGuardianReviewer(deps: {
           input.signal.addEventListener("abort", onParentAbort, { once: true });
           const timer = setTimeout(() => attemptController.abort(), Math.max(1000, input.timeoutMs));
 
+          const desiredReasoning = input.reasoning ?? "off";
+          const effectiveReasoning: ReasoningLevel =
+            desiredReasoning === "off" || model.reasoningLevels.length === 0
+              ? "off"
+              : model.reasoningLevels.includes(desiredReasoning)
+                ? desiredReasoning
+                : (model.reasoningLevels[0] ?? "off");
+          const maxTokensCap = effectiveReasoning === "off" ? 512 : 2048;
+
           let output: AssistantOutput | undefined;
           try {
             const stream = models.stream(
@@ -543,10 +564,10 @@ export function createGuardianReviewer(deps: {
                 protocol,
                 system: GUARDIAN_REVIEW_POLICY,
                 messages: candidateMessages,
-                reasoning: "off",
+                reasoning: effectiveReasoning,
                 // Omit `temperature: 0` on reasoning-capable models (some OpenAI/Anthropic reasoning endpoints reject temperature).
                 ...(model.reasoningLevels.length === 0 ? { temperature: 0 } : {}),
-                maxOutputTokens: Math.min(512, model.maxOutputTokens),
+                maxOutputTokens: Math.min(maxTokensCap, model.maxOutputTokens),
               },
               attemptController.signal,
             );
@@ -625,17 +646,23 @@ export function createGuardianReviewer(deps: {
           }
 
           const decision = evaluateGuardianMatrix(parsed.data);
-          const tripped = recordOutcome(state, decision.action !== "allow");
-          if (tripped && decision.action !== "allow") {
-            return withTelemetry({
-              action: "deny",
-              circuitTripped: true,
-              summary: {
-                ...decision.summary,
-                rationale: `${decision.summary.rationale} (Guardian circuit breaker tripped.)`,
-                fallbackToManual: false,
-              },
-            });
+          // Only hard Guardian denials (`critical` -> `"deny"`) strike the circuit breaker immediately;
+          // `"manual"` escalations wait for the actual user allow/deny decision so parallel reads never trip prematurely.
+          if (decision.action === "allow") {
+            recordOutcome(state, false);
+          } else if (decision.action === "deny") {
+            const tripped = recordOutcome(state, true);
+            if (tripped) {
+              return withTelemetry({
+                action: "deny",
+                circuitTripped: true,
+                summary: {
+                  ...decision.summary,
+                  rationale: `${decision.summary.rationale} (Guardian circuit breaker tripped.)`,
+                  fallbackToManual: false,
+                },
+              });
+            }
           }
           return withTelemetry(decision);
         }

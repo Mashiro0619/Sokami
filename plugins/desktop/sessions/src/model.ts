@@ -46,6 +46,8 @@ export interface SessionsModelOptions {
     lastOpened(): SessionId | null | undefined;
     saveLastOpened(value: SessionId | null): Promise<void>;
   };
+  /** Optional predicate returning true when the workbench (not Settings) is the active top-level view. */
+  isInWorkbench?(): boolean;
   /** Schedules the notification of item changes: once per frame in the application. */
   frame(flush: () => void): void;
   logWarn(message: string, fields: Record<string, unknown>): void;
@@ -328,6 +330,7 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
   const activeSessionId = (): SessionId | undefined => sessionIdOf(currentStore.getSnapshot().current);
 
   const isSessionVisible = (sessionId: SessionId): boolean => {
+    if (options.isInWorkbench !== undefined && !options.isInWorkbench()) return false;
     if (viewModeStore.getSnapshot() !== "chat") return false;
     const panes = panesStore.getSnapshot();
     return (

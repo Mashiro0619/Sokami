@@ -27,7 +27,7 @@ import { zhCN } from "./locales/zh-CN.ts";
 import { createContextViewStore } from "./store.ts";
 
 export const name = "context";
-export const inject = ["host", "sessions", "models", "settings", "native", "slots", "i18n"];
+export const inject = ["host", "sessions", "projects", "models", "settings", "native", "slots", "i18n"];
 
 export const Config = z.strictObject({});
 
@@ -35,6 +35,7 @@ export const Config = z.strictObject({});
 export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const host = ctx.host;
   const sessions = ctx.sessions;
+  const projects = ctx.projects;
   const models = ctx.models;
   const settings = ctx.settings;
   const native = ctx.native;
@@ -163,7 +164,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       order: 90,
       store,
       inject: (): ContextRingInjected => ({
-        sources: { connection: host.connection },
+        sources: { connection: host.connection, sessions: sessions.listSource },
         onFetchUsage: fetchInspection,
         onOpenInspector: (sessionId) => {
           store.actions.openInspector(sessionId);
@@ -184,7 +185,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       order: 20,
       store,
       inject: (): ContextInspectorInjected => ({
-        sources: { connection: host.connection },
+        sources: { connection: host.connection, sessions: sessions.listSource },
         onClose: () => store.actions.closeInspector(),
         onRefresh: fetchInspection,
         onCompact: runCompact,
@@ -207,8 +208,14 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         sources: {
           connection: host.connection,
           activeProjectId: activeProjectStore,
+          projects: projects.listSource,
         },
         onReload: reloadPrompts,
+        onDiscoverRules: async (projectPath) => {
+          const res = await host.request("prompt/discoverRules", { projectPath });
+          return res.files;
+        },
+        onRevealPath: (filePath) => native.shell.showItemInFolder(filePath),
         onSave: async (input) => {
           await host.request("prompt/set", input);
           await reloadPrompts(input.projectId);
@@ -241,15 +248,19 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           providers: models.providersSource,
           autoTitle: settings.source("sessions.autoTitle"),
           titleModel: settings.source("sessions.titleModel"),
+          titleReasoning: settings.source("sessions.titleReasoning"),
           compactionEnabled: settings.source("sessions.compactionEnabled"),
           compactionThreshold: settings.source("sessions.compactionThreshold"),
           compactionModel: settings.source("sessions.compactionModel"),
+          compactionReasoning: settings.source("sessions.compactionReasoning"),
         },
         onSetAutoTitle: (enabled) => settings.set("sessions.autoTitle", enabled),
         onSetTitleModel: (modelId) => settings.set("sessions.titleModel", modelId),
+        onSetTitleReasoning: (reasoning) => settings.set("sessions.titleReasoning", reasoning),
         onSetCompactionEnabled: (enabled) => settings.set("sessions.compactionEnabled", enabled),
         onSetCompactionThreshold: (threshold) => settings.set("sessions.compactionThreshold", threshold),
         onSetCompactionModel: (modelId) => settings.set("sessions.compactionModel", modelId),
+        onSetCompactionReasoning: (reasoning) => settings.set("sessions.compactionReasoning", reasoning),
       }),
     },
     ChatAuxSettingsSection,

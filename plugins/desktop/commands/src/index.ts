@@ -91,6 +91,7 @@ class CommandsService extends Service implements Commands {
       keywords: command.keywords,
       requiresArgs: command.requiresArgs,
       allowCustomKeybinding: command.allowCustomKeybinding,
+      allowInModal: command.allowInModal,
     };
     return this.ctx.effect(() => core.register(plugin, stored));
   }

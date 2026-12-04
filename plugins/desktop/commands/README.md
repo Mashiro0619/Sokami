@@ -27,6 +27,7 @@ export interface Command<K extends CommandId = CommandId> {
   readonly enabled?: (args: CommandMap[K]) => boolean;
   readonly watch?: readonly Source<unknown>[];
   readonly keys?: undefined extends CommandMap[K] ? readonly string[] : never;
+  readonly allowInModal?: boolean;
 }
 
 export type CommandResult = "done" | "missing" | "disabled" | "failed";
@@ -86,6 +87,7 @@ declare module "@sokami/desktop-commands" {
 | `enabled` | `(args) => boolean` | 可选 | 可用条件，不给表示始终可用。同步、没有副作用、足够便宜：它在每次按键、每次执行、每次状态重算时被调用。它读插件自己的状态：源的 `getSnapshot()`、`document.activeElement` |
 | `watch` | `readonly Source<unknown>[]` | 可选 | `enabled` 依赖的源。其中任何一个通知时，`commands` 重新求这个命令的状态并通知读它的界面。只影响 `state()`；`run` 与键位分发每次都现算 |
 | `keys` | `readonly string[]` | 可选 | 默认键位，每个都是[规范形式](#键位)。几个命令可以共用一个键位，条件是它们的可用条件互斥。参数不能省略的命令不能带 `keys`（类型上就不允许） |
+| `allowInModal` | `boolean` | 可选 | 设为 `true` 时，即使页面存在 `[data-sokami-modal]` 模态对话框，仍允许通过快捷键分发（用于 `palette.open`、`search.open` 等全局切换命令） |
 
 `register` 的失败是同步抛出的 `SokamiError`，抛出时注册表没有变化；在 `apply` 里抛出就是这个插件加载失败。
 
@@ -180,6 +182,7 @@ inject: () => ({
 | `Esc`、`Enter`、`Tab`、`Space`、`Backspace`、`Delete`、`Insert` | 同名的键 |
 | `Home`、`End`、`PageUp`、`PageDown`、`Up`、`Down`、`Left`、`Right` | 导航键与方向键 |
 | `,` `.` `/` `;` `'` `[` `]` `\` `-` `=` `` ` `` | 美式键位上这些符号所在的键 |
+| `Numpad0`–`Numpad9`、`NumpadAdd`、`NumpadSubtract`、`NumpadMultiply`、`NumpadDivide`、`NumpadDecimal` | 小键盘数字与运算符（NumLock 开启时按 `event.code` 识别） |
 
 - 例：`Ctrl+N`、`Ctrl+Shift+C`、`F2`、`Esc`、`Delete`、`Ctrl+,`。
 - `register` 只接受规范形式：`ctrl+n`、`Shift+Ctrl+C`、`Escape`、`Ctrl+<` 都是 `commands.invalid_key`。不做大小写、顺序、别名的转换。
@@ -190,7 +193,7 @@ inject: () => ({
 `keyFromEvent(event)` 把一次 `keydown` 变成规范形式的键位，得不到时返回 `null`。
 
 1. `event.metaKey` 为真，或者 `event.getModifierState("AltGraph")` 为真：返回 `null`。AltGr 在 Windows 上表现为 `Ctrl` 加 `Alt`，它是用来输入字符的。
-2. 求键名。先看 `event.key`：它在“命名键”表里就用表里的名字。否则看 `event.code`：它在“字符键”表里就用表里的名字。两张表里都没有（修饰键自身、死键、多媒体键、小键盘的数字与运算符）：返回 `null`。
+2. 求键名。先看 `event.key`：它在“命名键”表里就用表里的名字。否则看 `event.code`：它在“字符键”表里就用表里的名字。两张表里都没有（修饰键自身、死键、多媒体键）：返回 `null`。
 3. 按 `event.ctrlKey`、`event.altKey`、`event.shiftKey` 依次在前面加上 `Ctrl+`、`Alt+`、`Shift+`。
 
 | 命名键：`event.key` | 键名 |
@@ -206,6 +209,7 @@ inject: () => ({
 | `Space` | `Space` |
 | `Comma`、`Period`、`Slash`、`Semicolon`、`Quote` | `,` `.` `/` `;` `'` |
 | `BracketLeft`、`BracketRight`、`Backslash`、`Minus`、`Equal`、`Backquote` | `[` `]` `\` `-` `=` `` ` `` |
+| `Numpad0`–`Numpad9`、`NumpadAdd`、`NumpadSubtract`、`NumpadMultiply`、`NumpadDivide`、`NumpadDecimal` | 与 `event.code` 相同（NumLock 关闭时 `Home`/`Delete` 等先命中命名键表） |
 
 为什么字符键用 `event.code`、命名键用 `event.key`：
 
@@ -231,21 +235,20 @@ inject: () => ({
 
 1. `event.defaultPrevented` 为真：结束。已经有控件处理了这次按键。
 2. `event.isComposing` 为真，或者 `event.keyCode === 229`：结束。输入法正在组字。
-3. 页面上有打开着的模态对话框（`document.querySelector("[data-sokami-modal]")` 不为空）：结束。模态对话框打开期间命令不响应按键，不论焦点在哪。
-4. `keyFromEvent(event)` 返回 `null`：结束。
-5. 事件目标是可编辑控件，并且这是普通键：结束，留给控件。
-6. 取出 `keys` 里有这个键位的全部命令，按注册的先后排列。一个都没有：结束。
-7. 对每个候选调用 `enabled(undefined)`，没有 `enabled` 的算可用，`enabled` 抛错的算不可用并记 `error`。一个可用的都没有：结束。
-8. 调用 `event.preventDefault()`。
-9. `event.repeat` 为真：到此为止，不执行。按住不放只触发一次。
-10. 可用的不止一个时记 `ctx.logger.warn("multiple commands enabled for one key", { key, commands, ran })`。执行可用的命令里最先注册的那个，参数是 `undefined`，过程与 `run` 相同。
+3. `keyFromEvent(event)` 返回 `null`：结束。
+4. 事件目标是可编辑控件，并且这是普通键：结束，留给控件。
+5. 取出 `keys` 里有这个键位的全部命令，按注册的先后排列。一个都没有：结束。
+6. 对每个候选调用 `enabled(undefined)`，没有 `enabled` 的算可用，`enabled` 抛错的算不可用并记 `error`；若页面上有打开着的模态对话框（`document.querySelector("[data-sokami-modal]")` 不为空），仅保留声明了 `allowInModal: true` 的可用候选。一个都没有：结束。
+7. 调用 `event.preventDefault()`。
+8. `event.repeat` 为真：到此为止，不执行。按住不放只触发一次。
+9. 可用的不止一个时记 `ctx.logger.warn("multiple commands enabled for one key", { key, commands, ran })`。执行可用的命令里最先注册的那个，参数是 `undefined`，过程与 `run` 相同。
 
-第 5 步用到的两个判断：
+第 4 步用到的两个判断：
 
 - 可编辑控件：事件目标是 `input`（任何 `type`）、`textarea`，或者它的 `isContentEditable` 为真，或者它自己或某个祖先带 `role="textbox"`。
 - 普通键：不带 `Ctrl` 也不带 `Alt`，并且键名不是 `Esc`、不是 `F1`–`F12`。字符、数字、`Backspace`、`Delete`、`Home`、`End` 等都是普通键，带不带 `Shift` 一样。所以在输入框里按 `Delete` 删的是字符，按 `Esc`、`F2`、`Ctrl+N` 照常分发。
 
-同一个键位上有两个可用的命令是程序错误，说明它们的可用条件没有互斥。第 10 步的 `warn` 就是为了发现它。
+同一个键位上有两个可用的命令是程序错误，说明它们的可用条件没有互斥。第 9 步的 `warn` 就是为了发现它。
 
 ### 控件的义务
 

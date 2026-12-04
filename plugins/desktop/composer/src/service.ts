@@ -5,6 +5,7 @@ import type { CurrentState, Target } from "@sokami/desktop-sessions";
 import type { Source } from "@sokami/store";
 import type { Drafts } from "./draft.ts";
 import type {
+  BeforeFirstTurnHook,
   ComposerQuote,
   ComposerService as ComposerServiceContract,
   SlashCommandItem,
@@ -26,6 +27,7 @@ export interface ComposerServiceDeps {
 export class ComposerService extends Service implements ComposerServiceContract {
   private readonly deps: ComposerServiceDeps;
   private readonly slashProviders: SlashCommandProvider[] = [];
+  private readonly beforeFirstTurnHooks: BeforeFirstTurnHook[] = [];
 
   constructor(ctx: Context, deps: ComposerServiceDeps) {
     super(ctx, "composer");
@@ -40,6 +42,20 @@ export class ComposerService extends Service implements ComposerServiceContract 
         if (idx !== -1) this.slashProviders.splice(idx, 1);
       };
     });
+  }
+
+  registerBeforeFirstTurn(hook: BeforeFirstTurnHook): () => void {
+    return this.ctx.effect(() => {
+      this.beforeFirstTurnHooks.push(hook);
+      return () => {
+        const idx = this.beforeFirstTurnHooks.indexOf(hook);
+        if (idx !== -1) this.beforeFirstTurnHooks.splice(idx, 1);
+      };
+    });
+  }
+
+  async runBeforeFirstTurn(input: Parameters<BeforeFirstTurnHook>[0]): Promise<void> {
+    await Promise.allSettled([...this.beforeFirstTurnHooks].map((hook) => hook(input)));
   }
 
   /** Queries all registered slash providers in parallel, deduplicates by id, and sorts cleanly by group. */

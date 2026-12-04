@@ -106,8 +106,8 @@ export interface SearchDialogProps {
     limit?: number;
   }): Promise<{ hits: SearchHit[]; totalMs: number; hasMore: boolean }>;
   onStatus(): Promise<SearchStatus>;
-  onOpenSession(sessionId: SessionId, turnId?: TurnId | null): void;
-  onOpenInSplit(sessionId: SessionId, turnId?: TurnId | null): void;
+  onOpenSession(sessionId: SessionId, turnId?: TurnId | null, expandTraces?: boolean): void;
+  onOpenInSplit(sessionId: SessionId, turnId?: TurnId | null, expandTraces?: boolean): void;
   onCopyExcerpt(text: string): Promise<boolean>;
 }
 
@@ -397,8 +397,9 @@ export function SearchDialog({
 
   const openHit = (hit: EnrichedSearchHit, inSplit = false): void => {
     if (trimmedQuery !== "") onRecordRecentQuery(trimmedQuery);
-    if (inSplit) onOpenInSplit(hit.sessionId, hit.turnId);
-    else onOpenSession(hit.sessionId, hit.turnId);
+    const expandTraces = hit.kind === "tool_output";
+    if (inSplit) onOpenInSplit(hit.sessionId, hit.turnId, expandTraces);
+    else onOpenSession(hit.sessionId, hit.turnId, expandTraces);
     onClose();
   };
 

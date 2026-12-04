@@ -81,6 +81,8 @@ export interface TurnProps extends TurnContext {
   last: boolean;
   /** Mid-turn switch markers rendered inline inside this turn. */
   inlineMarkers?: readonly SessionMarker[];
+  /** When set (e.g. search hit in `tool_output`), expands all collapsed trace & tool groups in this turn once per nonce. */
+  expandTracesNonce?: number;
 }
 
 /** The time, kept current once a second while `active`: for the wait that counts its seconds. */
@@ -313,9 +315,22 @@ function TraceSegmentView({
 
 /** Renders the items in the order they were produced, collapsing settled multi-step thinking & tool traces cleanly. */
 export function Turn(props: TurnProps) {
-  const { sessionId, turn, last, connected, retry, fork, t, inlineMarkers = [] } = props;
+  const { sessionId, turn, last, connected, retry, fork, t, inlineMarkers = [], expandTracesNonce } = props;
   const items = props.useItems({ sessionId, ids: turn.itemIds });
   const segments = groupTurnItems(items, turn.status, inlineMarkers);
+  const { traceOpen, onTraceOpenChange } = props;
+  useEffect(() => {
+    if (expandTracesNonce === undefined) return;
+    for (const seg of segments) {
+      if (seg.kind !== "trace") continue;
+      if (traceOpen[seg.key] !== true) onTraceOpenChange(seg.key, true);
+      for (const entry of seg.entries) {
+        if (entry.kind === "toolGroup" && traceOpen[entry.key] !== true) {
+          onTraceOpenChange(entry.key, true);
+        }
+      }
+    }
+  }, [expandTracesNonce, segments, traceOpen, onTraceOpenChange]);
   // Only a turn that has nothing to show yet (or is counting down an auto-retry) ticks its clock.
   const waiting =
     turn.status === "running" &&

@@ -4,7 +4,7 @@
 import type { ModelId, PermissionRuleId, ProjectId } from "@sokami/contracts";
 import type { ConnectionState } from "@sokami/desktop-connection";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
-import type { ModelProvider } from "@sokami/host-models/protocol";
+import type { ModelProvider, ReasoningLevel } from "@sokami/host-models/protocol";
 import type {
   PermissionErrorCode,
   PermissionMode,
@@ -46,12 +46,14 @@ export interface PermissionsSettingsInjected {
     providers: Source<readonly ModelProvider[]>;
     projects: Source<readonly Project[]>;
     guardianModel: Source<unknown>;
+    guardianReasoning: Source<unknown>;
     guardianTimeoutMs: Source<unknown>;
     fullAccessDangerConfirm: Source<unknown>;
   };
   onSetDefaultMode(mode: PermissionMode): Promise<void>;
   onAcknowledgeRisk(mode: PermissionMode): void;
   onSetGuardianModel(modelId: ModelId | null): Promise<void>;
+  onSetGuardianReasoning(reasoning: ReasoningLevel): Promise<void>;
   onSetGuardianTimeoutMs(ms: number): Promise<void>;
   onSetFullAccessDangerConfirm(enabled: boolean): Promise<void>;
   onAddRule(input: {
@@ -73,6 +75,8 @@ export type PermissionsSettingsProps = SlotComponentProps<
 >;
 
 const MODES: readonly PermissionMode[] = ["plan", "ask", "workspace_auto", "auto_review", "full_access"];
+const REASONING_LEVELS: readonly ReasoningLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+const PATH_ACCESS_KINDS: readonly ("any" | "read" | "write")[] = ["any", "read", "write"];
 const DEFAULT_MODEL_SENTINEL = "__default__";
 
 function extractErrorCode(err: unknown): string | undefined {
@@ -107,11 +111,13 @@ export function PermissionsSettingsPage({
   useProviders,
   useProjects,
   useGuardianModel,
+  useGuardianReasoning,
   useGuardianTimeoutMs,
   useFullAccessDangerConfirm,
   onSetDefaultMode,
   onAcknowledgeRisk,
   onSetGuardianModel,
+  onSetGuardianReasoning,
   onSetGuardianTimeoutMs,
   onSetFullAccessDangerConfirm,
   onAddRule,
@@ -125,12 +131,14 @@ export function PermissionsSettingsPage({
   const projects = useProjects();
   const models = providers.flatMap((p) => p.models);
   const guardianModel = useGuardianModel();
+  const guardianReasoning = useGuardianReasoning();
   const guardianTimeoutMs = useGuardianTimeoutMs();
   const fullAccessDangerConfirm = useFullAccessDangerConfirm();
 
   const [ruleScope, setRuleScope] = useState<PermissionRuleScope>("global");
   const [ruleProjectId, setRuleProjectId] = useState<ProjectId | "">("");
   const [patternKind, setPatternKind] = useState<"command" | "path">("command");
+  const [pathAccess, setPathAccess] = useState<"any" | "read" | "write">("any");
   const [ruleInput, setRuleInput] = useState("");
   const [decision, setDecision] = useState<PermissionRuleDecision>("allow");
   const [ruleError, setRuleError] = useState<string | null>(null);
@@ -154,6 +162,24 @@ export function PermissionsSettingsPage({
     { value: DEFAULT_MODEL_SENTINEL, label: t("permissions.settings.guardianModelDefault") },
     ...models.map((m) => ({ value: m.id, label: m.name })),
   ];
+  const guardianReasoningValue: ReasoningLevel =
+    typeof guardianReasoning === "string" && REASONING_LEVELS.includes(guardianReasoning as ReasoningLevel)
+      ? (guardianReasoning as ReasoningLevel)
+      : "off";
+  const selectedGuardianModel =
+    guardianModelValue !== DEFAULT_MODEL_SENTINEL ? models.find((m) => m.id === guardianModelValue) : undefined;
+  const availableReasoningLevels: readonly ReasoningLevel[] =
+    selectedGuardianModel !== undefined && selectedGuardianModel.reasoningLevels.length > 0
+      ? ["off", ...selectedGuardianModel.reasoningLevels]
+      : REASONING_LEVELS;
+  const guardianReasoningItems = availableReasoningLevels.map((level) => ({
+    value: level,
+    label: t(`permissions.settings.reasoning.${level}`),
+  }));
+  const pathAccessItems = PATH_ACCESS_KINDS.map((access) => ({
+    value: access,
+    label: t(`permissions.settings.rulePathAccess.${access}`),
+  }));
   const decisionItems: { value: PermissionRuleDecision; label: string }[] = [
     { value: "allow", label: t("permissions.settings.ruleDecision.allow") },
     { value: "deny", label: t("permissions.settings.ruleDecision.deny") },
@@ -218,8 +244,8 @@ export function PermissionsSettingsPage({
       toolName = "shell";
       pattern = { kind: "command_prefix", tokens };
     } else {
-      toolName = "write";
-      pattern = { kind: "path_prefix", path: raw, access: "write" };
+      toolName = "*";
+      pattern = { kind: "path_prefix", path: raw, access: pathAccess };
     }
 
     void onAddRule({
@@ -309,6 +335,34 @@ export function PermissionsSettingsPage({
             </SelectTrigger>
             <SelectContent aria-label={t("permissions.settings.guardianModel")}>
               {guardianModelItems.map((entry) => (
+                <SelectItem key={entry.value} value={entry.value}>
+                  {entry.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </SettingRow>
+
+        <SettingRow
+          title={t("permissions.settings.guardianReasoning")}
+          description={t("permissions.settings.guardianReasoningHint")}
+        >
+          <Select
+            items={guardianReasoningItems}
+            disabled={!connected}
+            value={availableReasoningLevels.includes(guardianReasoningValue) ? guardianReasoningValue : "off"}
+            onValueChange={(value) => {
+              const level = REASONING_LEVELS.find((lvl) => lvl === value);
+              if (level !== undefined) {
+                void onSetGuardianReasoning(level).catch(() => toast(t("permissions.settings.saveFailed")));
+              }
+            }}
+          >
+            <SelectTrigger aria-label={t("permissions.settings.guardianReasoning")} className="min-w-28">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent aria-label={t("permissions.settings.guardianReasoning")}>
+              {guardianReasoningItems.map((entry) => (
                 <SelectItem key={entry.value} value={entry.value}>
                   {entry.label}
                 </SelectItem>
@@ -429,6 +483,28 @@ export function PermissionsSettingsPage({
                   ))}
                 </SelectContent>
               </Select>
+
+              {patternKind === "path" && (
+                <Select
+                  items={pathAccessItems}
+                  disabled={!connected}
+                  value={pathAccess}
+                  onValueChange={(value) => {
+                    if (value === "any" || value === "read" || value === "write") setPathAccess(value);
+                  }}
+                >
+                  <SelectTrigger aria-label={t("permissions.settings.rulePathAccessLabel")}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent aria-label={t("permissions.settings.rulePathAccessLabel")}>
+                    {pathAccessItems.map((entry) => (
+                      <SelectItem key={entry.value} value={entry.value}>
+                        {entry.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
             </div>
 
             <div className="flex items-center gap-2">

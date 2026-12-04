@@ -13,6 +13,7 @@ export interface ShellToolsDeps {
   jobs: ShellJobManager;
   getPreference(): ShellPreference;
   getAutoBackgroundMs(): number;
+  getLoadProfile?(): boolean;
 }
 
 const PS51_CHAIN_PARSE_ERROR_RE =
@@ -131,9 +132,11 @@ export function createShellTools(deps: ShellToolsDeps): ToolDefinition[] {
       const autoBgMs = parsed.data.background === true ? 0 : (parsed.data.timeoutMs ?? deps.getAutoBackgroundMs());
       const outcome = await deps.jobs.run({
         sessionId: ctx.sessionId,
+        callId: ctx.callId,
         command: parsed.data.command,
         cwd: validatedCwd.realPath,
         preference: deps.getPreference(),
+        loadProfile: deps.getLoadProfile?.() === true,
         autoBackgroundMs: autoBgMs,
         signal: ctx.signal,
         onDelta: ctx.onDelta,

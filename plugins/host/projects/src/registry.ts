@@ -29,6 +29,8 @@ export interface RegistryOptions {
   notifyRemoved(projectId: ProjectId): void;
   /** Dispatches the in-process event `projects/removed`; synchronous listeners have run when it returns. */
   emitRemoved(projectId: ProjectId): void;
+  /** Dispatches the in-process event `projects/relocated` when a project's path changes. */
+  emitRelocated?(projectId: ProjectId, previousPath: string, nextPath: string): void;
   warn(message: string, fields: JsonObject): void;
 }
 
@@ -229,7 +231,7 @@ export function createRegistry(options: RegistryOptions): ProjectRegistry {
       registeredRow(id);
       const normalized = await normalizePath(target, paths);
       if (stopped) throw new SokamiError("protocol.shutting_down", "projects registry stopped");
-      const row = storage.transaction((): Row => {
+      const relocated = storage.transaction((): { row: Row; previousPath: string } => {
         const current = registeredRow(id);
         const owner = registeredByKey(normalized.key);
         if (owner !== undefined && owner.id !== id) {
@@ -239,10 +241,16 @@ export function createRegistry(options: RegistryOptions): ProjectRegistry {
         }
         const time = now();
         updatePath.run(normalized.path, normalized.key, time, id);
-        return { ...current, path: normalized.path, pathKey: normalized.key, updatedAt: time };
+        return {
+          row: { ...current, path: normalized.path, pathKey: normalized.key, updatedAt: time },
+          previousPath: current.path,
+        };
       });
       statuses.set(id, "available");
-      const project = toProject(row);
+      const project = toProject(relocated.row);
+      if (relocated.previousPath !== project.path) {
+        options.emitRelocated?.(id, relocated.previousPath, project.path);
+      }
       notifyUpdated(project);
       return project;
     },

@@ -181,6 +181,7 @@ export interface SessionHeaderProps {
   actions?: ReactNode;
   t: Translate;
   onSubmitRename(title: string): Promise<Outcome>;
+  onToggleArchive?(archived: boolean): void;
   onDelete(): void;
 }
 
@@ -263,9 +264,20 @@ export function SessionHeader(props: SessionHeaderProps) {
               </Tooltip>
             )}
             {props.archived === true ? (
-              <Badge variant="secondary" className="ml-1.5 shrink-0">
-                {t("conversation.header.archived")}
-              </Badge>
+              <div className="ml-1.5 flex shrink-0 items-center gap-1">
+                <Badge variant="secondary">{t("conversation.header.archived")}</Badge>
+                {props.onToggleArchive !== undefined ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={!connected}
+                    onClick={() => props.onToggleArchive?.(false)}
+                  >
+                    {t("conversation.header.unarchive")}
+                  </Button>
+                ) : null}
+              </div>
             ) : null}
           </BreadcrumbItem>
         </BreadcrumbList>
@@ -303,6 +315,17 @@ export function SessionHeader(props: SessionHeaderProps) {
             >
               {t("conversation.header.rename")}
             </DropdownMenuItem>
+            {props.onToggleArchive !== undefined ? (
+              <DropdownMenuItem
+                disabled={!connected}
+                onClick={() => {
+                  const nextArchived = props.archived !== true;
+                  chosen.current = () => props.onToggleArchive?.(nextArchived);
+                }}
+              >
+                {props.archived === true ? t("conversation.header.unarchive") : t("conversation.header.archive")}
+              </DropdownMenuItem>
+            ) : null}
             {props.canDelete ? (
               <>
                 <DropdownMenuSeparator />

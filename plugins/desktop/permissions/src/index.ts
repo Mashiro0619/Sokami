@@ -21,7 +21,7 @@ import { type PermissionsSettingsInjected, PermissionsSettingsPage } from "./com
 import { PlanCard, type PlanCardInjected } from "./components/plan-card.tsx";
 import { PromptBar, type PromptBarInjected } from "./components/prompt-bar.tsx";
 import { zhCN } from "./locales/zh-CN.ts";
-import { createPermissionsStore } from "./store.ts";
+import { createPermissionsStore, draftScopeKey } from "./store.ts";
 
 export const name = "permissions";
 export const inject = ["host", "sessions", "projects", "models", "settings", "slots", "i18n"];
@@ -108,26 +108,45 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   host.onNotification("plan/proposed", ({ plan }) => store.actions.addPlan(plan));
   host.onNotification("plan/resolved", ({ planId }) => store.actions.removePlan(planId));
 
-  // Track known sessions so:
-  // 1. Deleted sessions drop cached state.
-  // 2. A brand-new session created from the New Session page inherits `newSessionMode` without ever mutating global `defaultMode`!
+  // Track known sessions so deleted sessions drop cached state.
+  // Per-scope draft modes (`newSessionModes[scopeKey]`) are ONLY applied via the race-free `composer.registerBeforeFirstTurn`
+  // handshake when the user sends from a New Session draft — so subagents, forked sessions, and external sessions
+  // never accidentally steal a draft mode, and `permission/setMode` always settles BEFORE `turn/start`!
   let known = new Set<SessionId>(sessions.list().map((s) => s.id));
-  const newlyCreated = new Set<SessionId>();
+  const pendingDraftApplies = new Map<SessionId, Promise<void>>();
 
-  const applyDraftModeIfNewSession = (sessionId: SessionId): void => {
-    const draftMode = store.getSnapshot().newSessionMode;
-    if (draftMode === null || !newlyCreated.has(sessionId)) {
-      void loadSessionMode(sessionId);
-      return;
+  const applyDraftModeForScope = (sessionId: SessionId, scopeKey: string): Promise<void> => {
+    const inflight = pendingDraftApplies.get(sessionId);
+    if (inflight !== undefined) return inflight;
+    const draftMode = store.getSnapshot().newSessionModes[scopeKey];
+    if (draftMode === undefined) {
+      return loadSessionMode(sessionId);
     }
-    newlyCreated.delete(sessionId);
-    store.actions.setNewSessionMode(null);
+    store.actions.setNewSessionMode(scopeKey, null);
     store.actions.setSessionMode(sessionId, draftMode);
-    void host
+    const task = host
       .request("permission/setMode", { sessionId, mode: draftMode })
-      .then((res) => store.actions.setSessionMode(sessionId, res.mode))
-      .catch(() => void loadSessionMode(sessionId));
+      .then((res) => {
+        store.actions.setSessionMode(sessionId, res.mode);
+      })
+      .catch(() => loadSessionMode(sessionId))
+      .finally(() => {
+        pendingDraftApplies.delete(sessionId);
+      });
+    pendingDraftApplies.set(sessionId, task);
+    return task;
   };
+
+  ctx.plugin({
+    name: "permissions-composer",
+    inject: ["composer"],
+    apply(inner: Context) {
+      const unregister = inner.composer.registerBeforeFirstTurn(({ target, sessionId }) =>
+        applyDraftModeForScope(sessionId, draftScopeKey(target.projectId)),
+      );
+      inner.effect(() => unregister);
+    },
+  });
 
   ctx.effect(() =>
     sessions.listSource.subscribe(() => {
@@ -136,29 +155,21 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       for (const id of known) {
         if (!now.has(id)) {
           store.actions.dropSession(id);
-          newlyCreated.delete(id);
-        }
-      }
-      for (const id of now) {
-        if (!known.has(id)) {
-          newlyCreated.add(id);
-          if (visibleSessionIds().includes(id)) {
-            applyDraftModeIfNewSession(id);
-          }
+          pendingDraftApplies.delete(id);
         }
       }
       known = now;
     }),
   );
 
-  // Fetch per-session mode whenever any Split View pane opens a session (or apply draft mode to a newly created session).
+  // Fetch per-session mode whenever any Split View pane opens a session (skipping while `beforeFirstTurn` applies a draft mode).
   let prevVisibleIds = new Set<SessionId>(visibleSessionIds());
   ctx.effect(() =>
     sessions.panesSource.subscribe(() => {
       const nextIds = visibleSessionIds();
       for (const sid of nextIds) {
-        if (!prevVisibleIds.has(sid) || newlyCreated.has(sid)) {
-          applyDraftModeIfNewSession(sid);
+        if (!prevVisibleIds.has(sid) && !pendingDraftApplies.has(sid)) {
+          void loadSessionMode(sid);
         }
       }
       prevVisibleIds = new Set(nextIds);
@@ -178,8 +189,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           const res = await host.request("permission/setMode", { mode, sessionId });
           store.actions.setSessionMode(sessionId, res.mode);
         },
-        onSelectNewSessionMode: (mode) => {
-          store.actions.setNewSessionMode(mode);
+        onSelectNewSessionMode: (scopeKey, mode) => {
+          store.actions.setNewSessionMode(scopeKey, mode);
         },
         onAcknowledgeRisk: (mode) => store.actions.acknowledgeRisk(mode),
       }),
@@ -224,6 +235,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     {
       name: "conversation.item",
       key: "planProposal",
+      store,
       inject: (): PlanCardInjected => ({
         sources: { connection: host.connection },
         onRespondPlan: async ({ planId, decision, feedback, nextMode }) => {
@@ -241,6 +253,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   // 4. Permissions & Guardian settings page in `settings.page`.
   const guardianModelSource = settings.source("permissions.guardianModel");
+  const guardianReasoningSource = settings.source("permissions.guardianReasoning");
   const guardianTimeoutSource = settings.source("permissions.guardianTimeoutMs");
   const fullAccessConfirmSource = settings.source("permissions.fullAccessDangerConfirm");
 
@@ -257,6 +270,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           providers: models.providersSource,
           projects: projects.listSource,
           guardianModel: guardianModelSource,
+          guardianReasoning: guardianReasoningSource,
           guardianTimeoutMs: guardianTimeoutSource,
           fullAccessDangerConfirm: fullAccessConfirmSource,
         },
@@ -267,6 +281,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         onAcknowledgeRisk: (mode) => store.actions.acknowledgeRisk(mode),
         onSetGuardianModel: async (modelId) => {
           await settings.set("permissions.guardianModel", modelId);
+        },
+        onSetGuardianReasoning: async (reasoning) => {
+          await settings.set("permissions.guardianReasoning", reasoning);
         },
         onSetGuardianTimeoutMs: async (ms) => {
           await settings.set("permissions.guardianTimeoutMs", ms);

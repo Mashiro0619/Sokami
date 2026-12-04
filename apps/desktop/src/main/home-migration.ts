@@ -116,6 +116,7 @@ export function inspectTargetHome(
   if (normCurrent === normTarget) return { ok: false, reason: "same_as_current" };
   if (isStrictSubpath(normCurrent, normTarget, platform)) return { ok: false, reason: "inside_current" };
   if (isStrictSubpath(normTarget, normCurrent, platform)) return { ok: false, reason: "contains_current" };
+  if (dirname(resolvedTarget) === resolvedTarget) return { ok: false, reason: "drive_root" };
 
   if (!existsSync(resolvedTarget)) {
     return { ok: true, target: resolvedTarget, state: "empty", recommendedMode: "migrate" };

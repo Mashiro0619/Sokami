@@ -102,8 +102,25 @@ export function ShortcutsSettingsPage({
           ),
       );
     };
+    const onPointerDown = (event: PointerEvent): void => {
+      const target = event.target;
+      if (
+        target instanceof Element &&
+        target.closest(`[data-shortcut-record-btn="${CSS.escape(recordingId)}"]`) !== null
+      ) {
+        return;
+      }
+      setRecordingId(null);
+    };
+    const onBlur = (): void => setRecordingId(null);
     window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("blur", onBlur);
+    };
   }, [recordingId, conflictsFor, keyFromEvent, isReservedKey, onSetKeybinding, t]);
 
   const categoryLabel = (category: string): string => {
@@ -256,13 +273,32 @@ export function ShortcutsSettingsPage({
               <div className="divide-y divide-border">
                 {items.map((cmd) => {
                   const isRecording = recordingId === cmd.id;
+                  const conflictingNames = [
+                    ...new Set(cmd.keys.flatMap((k) => conflictsFor(k, cmd.id).map((other) => other.title))),
+                  ];
                   return (
                     <div key={cmd.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span className="text-sm text-foreground">{cmd.title}</span>
                           {cmd.customized ? (
                             <Badge variant="secondary">{t("palette.shortcuts.customized")}</Badge>
+                          ) : null}
+                          {conflictingNames.length > 0 ? (
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <Badge variant="warning" className="cursor-default">
+                                    {t("palette.shortcuts.conflictBadge")}
+                                  </Badge>
+                                }
+                              />
+                              <TooltipContent className="max-w-xs">
+                                {t("palette.shortcuts.conflictTooltip", {
+                                  commands: conflictingNames.join("、"),
+                                })}
+                              </TooltipContent>
+                            </Tooltip>
                           ) : null}
                         </div>
                         <div className="font-mono text-xs text-muted-foreground">{cmd.id}</div>
@@ -346,6 +382,7 @@ export function ShortcutsSettingsPage({
                             <Button
                               type="button"
                               size="xs"
+                              data-shortcut-record-btn={cmd.id}
                               variant={isRecording ? "secondary" : "outline"}
                               onClick={() => setRecordingId(isRecording ? null : cmd.id)}
                             >

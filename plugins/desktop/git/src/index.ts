@@ -80,7 +80,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
 
   host.onNotification("workspace/changed", ({ projectId }) => {
-    scheduleRefresh(projectId);
+    if (projectId !== null) scheduleRefresh(projectId);
   });
   host.onNotification("changes/updated", () => {
     scheduleRefresh("*");
@@ -90,6 +90,13 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       scheduleRefresh("*");
     }),
   );
+  ctx.effect(() => {
+    const onFocus = (): void => {
+      scheduleRefresh("*");
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  });
 
   const cwdOf = (projectId: ProjectId): { cwd?: string } => {
     const cwd = activeWorktreeCwd(projectId);
@@ -105,17 +112,26 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     unstage: async (projectId, options) => {
       await host.request("git/unstage", { projectId, ...options, ...cwdOf(projectId) });
     },
-    stageHunk: async (projectId, path, hunkIndex) => {
-      await host.request("git/stageHunk", { projectId, path, hunkIndex, ...cwdOf(projectId) });
+    stageHunk: async (projectId, path, hunkIndex, hunkHash) => {
+      await host.request("git/stageHunk", { projectId, path, hunkIndex, hunkHash, ...cwdOf(projectId) });
     },
-    unstageHunk: async (projectId, path, hunkIndex) => {
-      await host.request("git/unstageHunk", { projectId, path, hunkIndex, ...cwdOf(projectId) });
+    unstageHunk: async (projectId, path, hunkIndex, hunkHash) => {
+      await host.request("git/unstageHunk", { projectId, path, hunkIndex, hunkHash, ...cwdOf(projectId) });
+    },
+    discardHunk: async (projectId, path, hunkIndex, hunkHash) => {
+      await host.request("git/discardHunk", { projectId, path, hunkIndex, hunkHash, ...cwdOf(projectId) });
     },
     discard: async (projectId, paths) => {
       await host.request("git/discard", { projectId, paths, ...cwdOf(projectId) });
     },
     generateCommitMessage: async (projectId) => {
-      const res = await host.request("git/generateCommitMessage", { projectId, ...cwdOf(projectId) });
+      const current = sessions.currentSource.getSnapshot().current;
+      const activeModelId = current?.kind === "session" ? sessions.get(current.sessionId)?.modelId : undefined;
+      const res = await host.request("git/generateCommitMessage", {
+        projectId,
+        ...(activeModelId !== undefined && activeModelId !== null ? { modelId: activeModelId } : {}),
+        ...cwdOf(projectId),
+      });
       return res.message;
     },
     commit: (projectId, message) => host.request("git/commit", { projectId, message, ...cwdOf(projectId) }),

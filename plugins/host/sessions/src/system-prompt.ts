@@ -49,3 +49,16 @@ export function localDate(now: number): string {
   const day = String(date.getDate()).padStart(2, "0");
   return `${year}-${month}-${day}`;
 }
+
+const ACTIVE_SHELL_RE = /Active shell:\s*([^.\r\n]+)/i;
+
+/** Extracts the active shell label exposed by `@sokami/host-tool-shell`'s `shell` tool description when present. */
+export function extractActiveShellFromTools(
+  tools: readonly { name: string; description: string }[],
+): string | undefined {
+  const shellTool = tools.find((t) => t.name === "shell");
+  if (shellTool === undefined) return undefined;
+  const match = ACTIVE_SHELL_RE.exec(shellTool.description);
+  const label = match?.[1]?.trim();
+  return label !== undefined && label !== "" ? label : undefined;
+}

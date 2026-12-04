@@ -201,6 +201,11 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         onOpenPath: (path: string) => {
           void native.shell.showItemInFolder(path);
         },
+        onOpenScopeDir: async (scope: MemoryScope, projectIdOverride?: ProjectId | null) => {
+          const projectId = scope === "project" ? (projectIdOverride ?? stateStore.getSnapshot().projectId) : null;
+          const res = await host.request("memory/list", { scope, projectId, ensureDir: true });
+          void native.shell.showItemInFolder(res.rootDir);
+        },
       }),
     },
     MemorySettingsPage,

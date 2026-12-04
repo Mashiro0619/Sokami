@@ -34,6 +34,8 @@ export interface GitDiffHunk {
   readonly newStart: number;
   readonly newLines: number;
   readonly lines: readonly string[];
+  /** Stable SHA-256 identity of the hunk header and raw patch lines used to guard hunk staging/unstaging. */
+  readonly hash: string;
 }
 
 export interface GitDiffResult {
@@ -97,6 +99,7 @@ export interface ManagedWorktreeIntegrateResult {
   readonly strategy: GitIntegrateStrategy;
   readonly targetBranch: string;
   readonly mergedSha?: string;
+  readonly autoCommitted?: boolean;
   readonly conflicts?: readonly string[];
   readonly message: string;
 }
@@ -109,6 +112,7 @@ export const GitErrorCode = {
   noModel: "git.no_model",
   commandFailed: "git.command_failed",
   dirtyWorktree: "git.dirty_worktree",
+  staleHunk: "git.stale_hunk",
 } as const;
 export type GitErrorCode = (typeof GitErrorCode)[keyof typeof GitErrorCode];
 
@@ -128,11 +132,15 @@ declare module "@sokami/contracts" {
       result: { ok: true };
     };
     "git/stageHunk": {
-      params: { projectId: ProjectId; path: string; hunkIndex: number; cwd?: string };
+      params: { projectId: ProjectId; path: string; hunkIndex: number; hunkHash: string; cwd?: string };
       result: { ok: true };
     };
     "git/unstageHunk": {
-      params: { projectId: ProjectId; path: string; hunkIndex: number; cwd?: string };
+      params: { projectId: ProjectId; path: string; hunkIndex: number; hunkHash: string; cwd?: string };
+      result: { ok: true };
+    };
+    "git/discardHunk": {
+      params: { projectId: ProjectId; path: string; hunkIndex: number; hunkHash: string; cwd?: string };
       result: { ok: true };
     };
     "git/discard": { params: { projectId: ProjectId; paths: string[]; cwd?: string }; result: { ok: true } };
@@ -186,7 +194,13 @@ declare module "@sokami/contracts" {
       result: ManagedWorktreeIntegrateResult;
     };
     "git/cleanupManagedWorktree": {
-      params: { projectId: ProjectId; path: string; deleteBranch?: boolean; force?: boolean };
+      params: {
+        projectId: ProjectId;
+        path: string;
+        deleteBranch?: boolean;
+        force?: boolean;
+        forceDeleteBranch?: boolean;
+      };
       result: { ok: true; branchDeleted: boolean };
     };
   }

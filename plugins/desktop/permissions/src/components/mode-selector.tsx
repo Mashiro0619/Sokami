@@ -30,14 +30,14 @@ import { toast } from "@sokami/ui-desktop/components/sonner";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { ChevronDown, ClipboardList, Shield, ShieldAlert, ShieldCheck, ShieldQuestion } from "lucide-react";
 import { useId, useState } from "react";
-import type { PermissionsStore } from "../store.ts";
+import { draftScopeKey, type PermissionsStore } from "../store.ts";
 
 export interface ModeSelectorInjected {
   sources: {
     connection: Source<ConnectionState>;
   };
   onSelectSessionMode(mode: PermissionMode, sessionId: SessionId): Promise<void>;
-  onSelectNewSessionMode(mode: PermissionMode): void;
+  onSelectNewSessionMode(scopeKey: string, mode: PermissionMode): void;
   onAcknowledgeRisk(mode: PermissionMode): void;
 }
 
@@ -121,8 +121,11 @@ export function ModeSelector({
 }: ModeSelectorProps) {
   const connected = useConnection((c) => c.state === "connected");
   const sessionId = target.kind === "session" ? target.sessionId : undefined;
+  const scopeKey = target.kind === "new" ? draftScopeKey(target.projectId) : undefined;
   const activeMode = usePermState((s) =>
-    sessionId !== undefined ? (s.sessionModes[sessionId] ?? s.defaultMode) : (s.newSessionMode ?? s.defaultMode),
+    sessionId !== undefined
+      ? (s.sessionModes[sessionId] ?? s.defaultMode)
+      : ((scopeKey !== undefined ? s.newSessionModes[scopeKey] : undefined) ?? s.defaultMode),
   );
   const ceiling = usePermState((s) => (sessionId !== undefined ? s.sessionCeilings[sessionId] : undefined));
   const acknowledged = usePermState((s) => s.acknowledgedHighRiskModes);
@@ -137,7 +140,7 @@ export function ModeSelector({
 
   const applyMode = async (next: PermissionMode, acknowledgeAfter = false): Promise<void> => {
     if (sessionId === undefined) {
-      onSelectNewSessionMode(next);
+      if (scopeKey !== undefined) onSelectNewSessionMode(scopeKey, next);
       if (acknowledgeAfter) onAcknowledgeRisk(next);
       return;
     }

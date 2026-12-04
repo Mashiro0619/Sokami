@@ -20,6 +20,7 @@ interface Win32JobBindings {
   SetInformationJobObject(job: unknown, infoClass: number, info: unknown, len: number): number;
   OpenProcess(access: number, inherit: number, pid: number): unknown;
   AssignProcessToJobObject(job: unknown, proc: unknown): number;
+  GetExitCodeProcess(proc: unknown, exitCode: Uint32Array): number;
   TerminateJobObject(job: unknown, exitCode: number): number;
   CloseHandle(handle: unknown): number;
   infoSize: number;
@@ -29,6 +30,8 @@ const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
 const JOB_OBJECT_EXTENDED_LIMIT_INFO_CLASS = 9;
 const PROCESS_SET_QUOTA = 0x0100;
 const PROCESS_TERMINATE = 0x0001;
+const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+const STILL_ACTIVE = 259;
 
 const SCRUBBED_ENV_KEY_RE =
   /^(?:SOKAMI_|ELECTRON_RUN_AS_NODE$|AWS_ACCESS_KEY_ID$|AWS_SESSION_TOKEN$|SSH_AUTH_SOCK$|GPG_AGENT_INFO$|KUBECONFIG$|DOCKER_AUTH_CONFIG$|DATABASE_URL$|DIRECT_URL$|REDIS_URL$|MONGODB_URI$)|(?:^|_)(?:SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|APIKEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIAL|CREDENTIALS|COOKIE|PAT)(?:_|$)/i;
@@ -89,6 +92,9 @@ function loadWin32JobBindings(
       AssignProcessToJobObject: kernel32.func(
         "int __stdcall AssignProcessToJobObject(void* job, void* proc)",
       ) as Win32JobBindings["AssignProcessToJobObject"],
+      GetExitCodeProcess: kernel32.func(
+        "int __stdcall GetExitCodeProcess(void* proc, _Out_ uint32* exitCode)",
+      ) as Win32JobBindings["GetExitCodeProcess"],
       TerminateJobObject: kernel32.func(
         "int __stdcall TerminateJobObject(void* job, uint32 exitCode)",
       ) as Win32JobBindings["TerminateJobObject"],
@@ -176,11 +182,15 @@ export function attachProcessTreeGuard(
         info,
         bindings.infoSize,
       );
-      const procHandle = bindings.OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
+      const procHandle = bindings.OpenProcess(
+        PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+        0,
+        pid,
+      );
       if (configured !== 0 && procHandle) {
         const assigned = bindings.AssignProcessToJobObject(job, procHandle);
-        bindings.CloseHandle(procHandle);
         if (assigned !== 0) {
+          bindings.CloseHandle(procHandle);
           let closed = false;
           return {
             terminate() {
@@ -198,6 +208,16 @@ export function attachProcessTreeGuard(
               bindings.CloseHandle(job);
             },
           };
+        }
+        // Short-lived child processes can exit between `OpenProcess` and `AssignProcessToJobObject`,
+        // keeping `procHandle` valid while Node still holds the ChildProcess handle. Avoid falling
+        // back to PID-based `taskkill.exe` (slow + PID reuse window) when the process is already gone.
+        const exitCodeBuf = new Uint32Array(1);
+        const gotExit = bindings.GetExitCodeProcess(procHandle, exitCodeBuf);
+        bindings.CloseHandle(procHandle);
+        if (gotExit !== 0 && exitCodeBuf[0] !== STILL_ACTIVE) {
+          bindings.CloseHandle(job);
+          return { terminate() {}, close() {} };
         }
       } else if (procHandle) {
         bindings.CloseHandle(procHandle);
@@ -227,20 +247,35 @@ export function attachProcessTreeGuard(
 /**
  * Returns a copy of `baseEnv` (defaults to `process.env`) with Sokami internal variables, `ELECTRON_RUN_AS_NODE`,
  * and credential-shaped variables removed, merged with caller-supplied `extra` variables.
+ * On Windows (or when `caseInsensitive` is `true`), keys are deduplicated case-insensitively so caller-provided
+ * overrides like `path` or `Path` cleanly replace existing `PATH`/`Path` entries instead of colliding in libuv.
  */
 export function scrubbedChildEnv(
   extra?: Readonly<Record<string, string>>,
   baseEnv: NodeJS.ProcessEnv = process.env,
+  caseInsensitive: boolean = process.platform === "win32",
 ): Record<string, string> {
   const out: Record<string, string> = {};
+  const lowerToKey = caseInsensitive ? new Map<string, string>() : undefined;
+  const setEntry = (key: string, value: string): void => {
+    if (lowerToKey !== undefined) {
+      const lower = key.toLowerCase();
+      const prev = lowerToKey.get(lower);
+      if (prev !== undefined && prev !== key) {
+        delete out[prev];
+      }
+      lowerToKey.set(lower, key);
+    }
+    out[key] = value;
+  };
   for (const [key, value] of Object.entries(baseEnv)) {
     if (value === undefined) continue;
     if (SCRUBBED_ENV_KEY_RE.test(key)) continue;
-    out[key] = value;
+    setEntry(key, value);
   }
   if (extra !== undefined) {
     for (const [key, value] of Object.entries(extra)) {
-      out[key] = value;
+      setEntry(key, value);
     }
   }
   return out;

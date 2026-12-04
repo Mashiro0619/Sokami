@@ -6,11 +6,11 @@ import type { QueuedMessage, QueueMode } from "@sokami/host-sessions/protocol";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { Card, CardContent } from "@sokami/ui-desktop/components/card";
-import { Input } from "@sokami/ui-desktop/components/input";
 import { Item, ItemActions, ItemContent, ItemGroup } from "@sokami/ui-desktop/components/item";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
+import { Textarea } from "@sokami/ui-desktop/components/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
-import { Check, X } from "lucide-react";
+import { Check, Paperclip, X } from "lucide-react";
 import { useState } from "react";
 
 export interface QueueBarProps {
@@ -30,9 +30,10 @@ export function QueueBar({ sessionId, messages, connected, running, t, onUpdate,
 
   if (messages.length === 0) return null;
 
-  const commitEdit = (id: QueuedMessageId): void => {
+  const commitEdit = (msg: QueuedMessage): void => {
     const trimmed = draft.trim();
-    if (trimmed !== "") onUpdate(sessionId, id, trimmed);
+    const hasAttachments = (msg.attachments?.length ?? 0) > 0;
+    if (trimmed !== "" || hasAttachments) onUpdate(sessionId, msg.id, trimmed);
     setEditingId(null);
   };
 
@@ -42,10 +43,23 @@ export function QueueBar({ sessionId, messages, connected, running, t, onUpdate,
         <ItemGroup className="gap-0.5">
           {messages.map((msg, index) => {
             const isEditing = editingId === msg.id;
-            const alreadyImmediateTop = running && msg.mode === "steer" && index === 0;
+            const isPaused = msg.paused === true || !running;
+            const alreadyImmediateTop = running && !isPaused && msg.mode === "steer" && index === 0;
+            const attachmentCount = msg.attachments?.length ?? 0;
             return (
               <Item key={msg.id} role="listitem" size="xs" className="flex-nowrap gap-1.5 px-1.5 py-1 text-xs">
-                {alreadyImmediateTop ? (
+                {isPaused ? (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Badge variant="outline" className="shrink-0 font-normal text-warning">
+                          {t("composer.queue.badgePaused")}
+                        </Badge>
+                      }
+                    />
+                    <TooltipContent className="max-w-xs">{t("composer.queue.badgePausedHint")}</TooltipContent>
+                  </Tooltip>
+                ) : alreadyImmediateTop ? (
                   <Tooltip>
                     <TooltipTrigger
                       render={
@@ -64,17 +78,19 @@ export function QueueBar({ sessionId, messages, connected, running, t, onUpdate,
                 )}
 
                 {isEditing ? (
-                  <ItemContent className="flex-row items-center gap-1">
-                    <Input
+                  <ItemContent className="flex-row items-start gap-1">
+                    <Textarea
                       value={draft}
                       autoFocus
-                      className="h-7 flex-1 text-xs"
+                      rows={Math.min(6, Math.max(1, draft.split("\n").length))}
+                      placeholder={t("composer.queue.editPlaceholder")}
+                      className="min-h-7 max-h-32 flex-1 resize-none py-1 text-xs leading-snug"
                       onChange={(e) => setDraft(e.target.value)}
                       onKeyDown={(e) => {
                         if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                        if (e.key === "Enter") {
+                        if (e.key === "Enter" && !e.shiftKey) {
                           e.preventDefault();
-                          commitEdit(msg.id);
+                          commitEdit(msg);
                         } else if (e.key === "Escape") {
                           e.preventDefault();
                           e.stopPropagation();
@@ -87,7 +103,7 @@ export function QueueBar({ sessionId, messages, connected, running, t, onUpdate,
                       variant="ghost"
                       size="icon-xs"
                       aria-label={t("composer.queue.save")}
-                      onClick={() => commitEdit(msg.id)}
+                      onClick={() => commitEdit(msg)}
                     >
                       <Check className="size-3.5" />
                     </Button>
@@ -103,10 +119,27 @@ export function QueueBar({ sessionId, messages, connected, running, t, onUpdate,
                   </ItemContent>
                 ) : (
                   <>
-                    <ItemContent className="min-w-0">
-                      <span className="truncate text-foreground/90" title={msg.text}>
-                        {msg.text}
-                      </span>
+                    <ItemContent className="min-w-0 flex-row items-center gap-1.5">
+                      {msg.text !== "" ? (
+                        <Tooltip>
+                          <TooltipTrigger render={<span className="min-w-0 flex-1 truncate text-foreground/90" />}>
+                            {msg.text.replace(/\s*\n+\s*/g, " ↵ ")}
+                          </TooltipTrigger>
+                          <TooltipContent className="max-w-md whitespace-pre-wrap break-words">
+                            {msg.text.slice(0, 600)}
+                          </TooltipContent>
+                        </Tooltip>
+                      ) : (
+                        <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                          {t("composer.queue.attachmentOnly")}
+                        </span>
+                      )}
+                      {attachmentCount > 0 ? (
+                        <Badge variant="outline" className="shrink-0 gap-0.5 px-1.5 font-normal text-muted-foreground">
+                          <Paperclip className="size-2.5" aria-hidden="true" />
+                          {t("composer.queue.attachmentCount", { count: attachmentCount })}
+                        </Badge>
+                      ) : null}
                     </ItemContent>
                     <ItemActions className="shrink-0 gap-0.5">
                       {!alreadyImmediateTop ? (

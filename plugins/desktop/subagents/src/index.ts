@@ -1,13 +1,15 @@
 // Desktop plugin `subagents`: live subagent coordination strip, approval bubbling, and Git Worktree management controls.
 
 import type { Context } from "@deepseek-ai/cordis";
-import type { ProjectId, SessionId } from "@sokami/contracts";
+import type { ModelId, ProjectId, SessionId } from "@sokami/contracts";
 // Type only: brings in desktop services, slots, and Host protocol declarations.
 import type {} from "@sokami/desktop-composer";
 import type {} from "@sokami/desktop-connection";
+import type {} from "@sokami/desktop-conversation";
 import type {} from "@sokami/desktop-i18n";
 import type {} from "@sokami/desktop-models";
 import type {} from "@sokami/desktop-sessions";
+import type {} from "@sokami/desktop-settings";
 import type {} from "@sokami/desktop-slots";
 import type { GitIntegrateStrategy } from "@sokami/host-git/protocol";
 import type {} from "@sokami/host-sessions/protocol";
@@ -15,17 +17,19 @@ import type { SubagentInfo } from "@sokami/host-subagents/protocol";
 import { createStore } from "@sokami/store";
 import { z } from "zod";
 import { SubagentApprovalNotice, SubagentHeader } from "./components/subagent-bar.tsx";
+import { type SubagentsSettingsInjected, SubagentsSettingsSection } from "./components/subagents-settings-section.tsx";
 import { WorktreeNewButton } from "./components/worktree-new-button.tsx";
 import { zhCN } from "./locales/zh-CN.ts";
 
 export const name = "subagents";
-export const inject = ["host", "sessions", "models", "slots", "i18n"];
+export const inject = ["host", "sessions", "models", "settings", "slots", "i18n"];
 export const Config = z.strictObject({});
 
 export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const host = ctx.host;
   const sessions = ctx.sessions;
   const models = ctx.models;
+  const settings = ctx.settings;
   ctx.i18n.register("zh-CN", zhCN);
 
   const subagentsStore = createStore<readonly SubagentInfo[]>([]);
@@ -100,6 +104,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           }
           sessions.open(parentSessionId);
         },
+        onStopOne: async (sessionId: SessionId) => {
+          await host.request("subagents/stop", { sessionId });
+          await reloadSubagents();
+        },
         onStopAll: async (parentSessionId: SessionId) => {
           const res = await host.request("subagents/stopAll", { parentSessionId });
           await reloadSubagents();
@@ -123,8 +131,20 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
             ...(targetBranch === undefined ? {} : { targetBranch }),
             strategy,
           }),
-        onCleanupWorktree: async (sessionId: SessionId, projectId: ProjectId, path: string, force: boolean) => {
-          await host.request("git/cleanupManagedWorktree", { projectId, path, deleteBranch: true, force });
+        onCleanupWorktree: async (
+          sessionId: SessionId,
+          projectId: ProjectId,
+          path: string,
+          force: boolean,
+          forceDeleteBranch?: boolean,
+        ) => {
+          await host.request("git/cleanupManagedWorktree", {
+            projectId,
+            path,
+            deleteBranch: true,
+            force,
+            ...(forceDeleteBranch === undefined ? {} : { forceDeleteBranch }),
+          });
           await host.request("session/updateMeta", { sessionId, worktree: null });
         },
       }),
@@ -156,5 +176,29 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       }),
     },
     WorktreeNewButton,
+  );
+
+  const defaultModelSource = settings.source("subagents.defaultModel");
+  const maxConcurrentSource = settings.source("subagents.maxConcurrent");
+  const maxDepthSource = settings.source("subagents.maxDepth");
+  ctx.slots.register(
+    {
+      name: "settings.chat.section",
+      id: "subagents",
+      order: 35,
+      inject: (): SubagentsSettingsInjected => ({
+        sources: {
+          connected: connectedStore,
+          providers: models.providersSource,
+          defaultModel: defaultModelSource,
+          maxConcurrent: maxConcurrentSource,
+          maxDepth: maxDepthSource,
+        },
+        onSetDefaultModel: (modelId: ModelId | null) => settings.set("subagents.defaultModel", modelId),
+        onSetMaxConcurrent: (value: number) => settings.set("subagents.maxConcurrent", value),
+        onSetMaxDepth: (value: number) => settings.set("subagents.maxDepth", value),
+      }),
+    },
+    SubagentsSettingsSection,
   );
 }

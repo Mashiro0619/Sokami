@@ -243,3 +243,79 @@ test("shell_wait yields immediately on steerSignal while leaving the background 
     await ctx.fiber.dispose();
   }
 });
+
+test("buildPowerShellFileInvocation toggles -NoProfile via loadProfile option", () => {
+  const withoutProfile = shellPlugin.buildPowerShellFileInvocation("Write-Output 1");
+  try {
+    assert.ok(withoutProfile.args.includes("-NoProfile"));
+  } finally {
+    withoutProfile.cleanup();
+  }
+
+  const withProfile = shellPlugin.buildPowerShellFileInvocation("Write-Output 1", true);
+  try {
+    assert.equal(withProfile.args.includes("-NoProfile"), false);
+  } finally {
+    withProfile.cleanup();
+  }
+});
+
+test("ShellJobManager supports promoteCall, throttled live job updates, readOutput, killCall, and dismiss", async () => {
+  const updates: shellPlugin.BackgroundJobInfo[] = [];
+  const removed: string[] = [];
+  const manager = shellPlugin.createShellJobManager({
+    onJobUpdated: (info) => updates.push(info),
+    onJobRemoved: (jobId) => removed.push(jobId),
+  });
+  const sessionId = newId("ses");
+  try {
+    // 1. promoteCall turns an in-flight foreground run into a background job that streams live updates and supports dismiss.
+    const fgPromise = manager.run({
+      sessionId,
+      callId: "call_promote",
+      command: `node -e "console.log('FIRST_LINE'); setTimeout(() => { console.log('SECOND_LINE'); process.exit(0); }, 450)"`,
+      cwd: tmpdir(),
+      preference: "auto",
+      autoBackgroundMs: 30_000,
+      signal: new AbortController().signal,
+      onDelta: () => {},
+    });
+    const promoted = manager.promoteCall("call_promote");
+    assert.ok(promoted !== undefined);
+    const fgOutcome = await fgPromise;
+    assert.equal(fgOutcome.kind, "backgrounded");
+    assert.equal(fgOutcome.job.id, promoted.id);
+    // Cannot dismiss while still running.
+    assert.equal(manager.dismiss(promoted.id), false);
+
+    const finished = await manager.wait(promoted.id, 10_000, new AbortController().signal);
+    assert.equal(finished?.status, "exited");
+    const full = manager.readOutput(promoted.id);
+    assert.ok(full !== undefined);
+    assert.ok(full.output.includes("FIRST_LINE"));
+    assert.ok(full.output.includes("SECOND_LINE"));
+    assert.ok(
+      updates.some((u) => u.id === promoted.id && u.status === "exited" && u.outputTail.includes("SECOND_LINE")),
+    );
+    assert.equal(manager.dismiss(promoted.id), true);
+    assert.deepEqual(removed, [promoted.id]);
+    assert.equal(manager.get(promoted.id), undefined);
+
+    // 2. killCall terminates a single foreground call cleanly as aborted.
+    const killPromise = manager.run({
+      sessionId,
+      callId: "call_kill_fg",
+      command: "Start-Sleep -Seconds 30",
+      cwd: tmpdir(),
+      preference: "auto",
+      autoBackgroundMs: 30_000,
+      signal: new AbortController().signal,
+      onDelta: () => {},
+    });
+    assert.equal(manager.killCall("call_kill_fg"), true);
+    const killOutcome = await killPromise;
+    assert.equal(killOutcome.kind, "aborted");
+  } finally {
+    manager.killAll();
+  }
+});

@@ -110,6 +110,18 @@ export function Workbench({
   const asideVisible = hasAside && asideOpen;
   const bottomVisible = hasBottom && terminalDock === "bottom" && bottomOpen;
 
+  // Close the narrow full-width aside overlay on Escape (letting the higher-z sidebar overlay close first).
+  useEffect(() => {
+    if (!asideOverlay || !asideVisible || mode === "overlay") return;
+    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      event.preventDefault();
+      closeAside();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [asideOverlay, asideVisible, mode, closeAside]);
+
   const sidebar = useRef<HTMLElement>(null);
   const wasVisible = useRef(visible);
   useLayoutEffect(() => {
@@ -369,17 +381,46 @@ export function Workbench({
           mode === "docked" && "rounded-tl-xl border-l",
         )}
       >
-        <div inert={mode === "overlay"} className="flex size-full min-w-0 overflow-hidden">
+        <div inert={mode === "overlay"} className="relative flex size-full min-w-0 overflow-hidden">
           <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
             <main inert={asideOverlay && asideVisible} className="isolate min-h-0 flex-1 overflow-hidden bg-background">
               {renderSlot("workbench.main")}
             </main>
 
+            {hasBottom && terminalDock === "bottom" && bottomVisible && !(asideOverlay && asideVisible) ? (
+              // biome-ignore lint/a11y/useSemanticElements: a focusable separator is a widget with a value; `hr` is not.
+              <div
+                role="separator"
+                tabIndex={0}
+                aria-orientation="horizontal"
+                aria-valuemin={BOTTOM_HEIGHT.min}
+                aria-valuemax={maxBottomHeight}
+                aria-valuenow={bottomHeight}
+                aria-label={t("shell.bottom.resize")}
+                aria-controls={BOTTOM_ID}
+                className="group absolute inset-x-0 z-10 flex h-2 translate-y-1/2 cursor-row-resize touch-none items-center outline-none"
+                style={{ bottom: bottomHeight }}
+                onPointerDown={onBottomPointerDown}
+                onPointerMove={onBottomPointerMove}
+                onPointerUp={onBottomPointerUp}
+                onPointerCancel={() => setBottomDrag(null)}
+                onDoubleClick={() => onBottomResize(BOTTOM_HEIGHT.initial)}
+                onKeyDown={onBottomKeyDown}
+              >
+                <div
+                  className={cn(
+                    "my-auto h-0.5 w-full group-hover:bg-ring group-focus-visible:bg-ring",
+                    bottomDrag !== null && "bg-ring",
+                  )}
+                />
+              </div>
+            ) : null}
+
             {hasBottom && terminalDock === "bottom" ? (
               <div
                 ref={bottomRef}
                 id={BOTTOM_ID}
-                inert={!bottomVisible}
+                inert={!bottomVisible || (asideOverlay && asideVisible)}
                 className={cn(
                   "relative shrink-0 overflow-hidden bg-background transition-[height] duration-150 ease-out",
                   bottomVisible && "border-t border-border",
@@ -387,33 +428,6 @@ export function Workbench({
                 )}
                 style={{ height: bottomVisible ? bottomHeight : 0 }}
               >
-                {bottomVisible ? (
-                  // biome-ignore lint/a11y/useSemanticElements: a focusable separator is a widget with a value; `hr` is not.
-                  <div
-                    role="separator"
-                    tabIndex={0}
-                    aria-orientation="horizontal"
-                    aria-valuemin={BOTTOM_HEIGHT.min}
-                    aria-valuemax={maxBottomHeight}
-                    aria-valuenow={bottomHeight}
-                    aria-label={t("shell.bottom.resize")}
-                    aria-controls={BOTTOM_ID}
-                    className="group absolute inset-x-0 top-0 z-10 h-2 -translate-y-1/2 cursor-row-resize touch-none outline-none"
-                    onPointerDown={onBottomPointerDown}
-                    onPointerMove={onBottomPointerMove}
-                    onPointerUp={onBottomPointerUp}
-                    onPointerCancel={() => setBottomDrag(null)}
-                    onDoubleClick={() => onBottomResize(BOTTOM_HEIGHT.initial)}
-                    onKeyDown={onBottomKeyDown}
-                  >
-                    <div
-                      className={cn(
-                        "my-auto h-0.5 w-full group-hover:bg-ring group-focus-visible:bg-ring",
-                        bottomDrag !== null && "bg-ring",
-                      )}
-                    />
-                  </div>
-                ) : null}
                 <div className="size-full overflow-hidden" style={{ height: bottomHeight }}>
                   {renderSlot("workbench.bottom", { closeBottom })}
                 </div>
@@ -421,67 +435,65 @@ export function Workbench({
             ) : null}
           </div>
 
+          {hasAside && !asideOverlay && asideVisible ? (
+            // biome-ignore lint/a11y/useSemanticElements: a focusable separator is a widget with a value; `hr` is not.
+            <div
+              role="separator"
+              tabIndex={0}
+              aria-orientation="vertical"
+              aria-valuemin={ASIDE_WIDTH.min}
+              aria-valuemax={maxAsideWidth}
+              aria-valuenow={asideWidth}
+              aria-label={t("shell.aside.resize")}
+              aria-controls={ASIDE_ID}
+              className="group absolute inset-y-0 z-10 w-2 translate-x-1/2 cursor-col-resize touch-none outline-none"
+              style={{ right: asideWidth }}
+              onPointerDown={onAsidePointerDown}
+              onPointerMove={onAsidePointerMove}
+              onPointerUp={onAsidePointerUp}
+              onPointerCancel={() => setAsideDrag(null)}
+              onDoubleClick={() => onAsideResize(ASIDE_WIDTH.initial)}
+              onKeyDown={onAsideKeyDown}
+            >
+              <div
+                className={cn(
+                  "mx-auto h-full w-0.5 group-hover:bg-ring group-focus-visible:bg-ring",
+                  asideDrag !== null && "bg-ring",
+                )}
+              />
+            </div>
+          ) : null}
+
           {hasAside ? (
-            asideOverlay ? (
+            <div
+              className={cn(
+                asideOverlay
+                  ? "absolute inset-0 z-30 overflow-hidden"
+                  : "relative shrink-0 overflow-hidden transition-[width] duration-150 ease-out",
+                asideOverlay && !asideVisible && "pointer-events-none",
+                !asideOverlay && asideDrag !== null && "transition-none",
+              )}
+              style={asideOverlay ? undefined : { width: asideVisible ? asideWidth : 0 }}
+            >
               <aside
                 ref={asideRef}
                 id={ASIDE_ID}
                 aria-label={t("shell.aside.label")}
                 inert={!asideVisible}
                 className={cn(
-                  "absolute inset-0 z-30 bg-background transition-transform duration-150 ease-out",
-                  asideVisible ? "translate-x-0" : "pointer-events-none translate-x-full",
+                  "size-full bg-background",
+                  asideOverlay
+                    ? cn(
+                        "transition-transform duration-150 ease-out",
+                        asideVisible ? "translate-x-0" : "pointer-events-none translate-x-full",
+                      )
+                    : "border-l border-border",
                 )}
+                style={asideOverlay ? undefined : { width: asideWidth }}
               >
-                {renderSlot("workbench.aside", { narrow: true, closeAside })}
+                {renderSlot("workbench.aside", { narrow: asideOverlay, closeAside })}
               </aside>
-            ) : (
-              <div
-                className={cn(
-                  "relative shrink-0 overflow-hidden transition-[width] duration-150 ease-out",
-                  asideDrag !== null && "transition-none",
-                )}
-                style={{ width: asideVisible ? asideWidth : 0 }}
-              >
-                {asideVisible ? (
-                  // biome-ignore lint/a11y/useSemanticElements: a focusable separator is a widget with a value; `hr` is not.
-                  <div
-                    role="separator"
-                    tabIndex={0}
-                    aria-orientation="vertical"
-                    aria-valuemin={ASIDE_WIDTH.min}
-                    aria-valuemax={maxAsideWidth}
-                    aria-valuenow={asideWidth}
-                    aria-label={t("shell.aside.resize")}
-                    aria-controls={ASIDE_ID}
-                    className="group absolute inset-y-0 left-0 z-10 w-2 -translate-x-1/2 cursor-col-resize touch-none outline-none"
-                    onPointerDown={onAsidePointerDown}
-                    onPointerMove={onAsidePointerMove}
-                    onPointerUp={onAsidePointerUp}
-                    onPointerCancel={() => setAsideDrag(null)}
-                    onDoubleClick={() => onAsideResize(ASIDE_WIDTH.initial)}
-                    onKeyDown={onAsideKeyDown}
-                  >
-                    <div
-                      className={cn(
-                        "mx-auto h-full w-0.5 group-hover:bg-ring group-focus-visible:bg-ring",
-                        asideDrag !== null && "bg-ring",
-                      )}
-                    />
-                  </div>
-                ) : null}
-                <aside
-                  ref={asideRef}
-                  id={ASIDE_ID}
-                  aria-label={t("shell.aside.label")}
-                  inert={!asideVisible}
-                  className="size-full border-l border-border bg-background"
-                  style={{ width: asideWidth }}
-                >
-                  {renderSlot("workbench.aside", { narrow: false, closeAside })}
-                </aside>
-              </div>
-            )
+            </div>
           ) : null}
         </div>
 

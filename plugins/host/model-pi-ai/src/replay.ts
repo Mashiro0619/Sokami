@@ -62,17 +62,16 @@ function hashBase64(data: string): string {
 /**
  * The fingerprint of what a request carries before an assistant message: SHA-256 over
  * `JSON.stringify([system, ...earlier messages])`, including user images, assistant tool calls
- * and tool results so Anthropic thinking signatures stay strictly bound to the exact prefix.
+ * and tool results so Anthropic thinking signatures stay bound to the exact conversation prefix.
+ * Note: dynamic tool declarations (`tools`) are intentionally excluded so mid-turn deferred tool loading
+ * (e.g. `mcp_load_tools`) never strips signed `thinking` blocks from open `tool_use` chains (HTTP 400).
  */
 export function prefixFingerprint(
   system: string,
   earlier: readonly ModelMessage[],
-  tools?: readonly ModelToolDefinition[],
+  _tools?: readonly ModelToolDefinition[],
 ): string {
-  const parts: unknown[] = [
-    system,
-    tools === undefined || tools.length === 0 ? null : tools.map((t) => [t.name, t.description, t.parameters]),
-  ];
+  const parts: unknown[] = [system];
   for (const message of earlier) {
     if (message.role === "user") {
       if (message.images !== undefined && message.images.length > 0) {

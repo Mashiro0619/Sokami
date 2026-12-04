@@ -4,7 +4,7 @@
 
 ## 注册的扩展
 
-- **面板标签（`ctx.panel`）**：`diagnostics.problems`（图标 `AlertTriangle`，入口顺序 `40`，仅在绑定项目时启用，徽标实时显示错误数）。
+- **面板标签（`ctx.panel`）**：`diagnostics.problems`（图标 `AlertTriangle`，入口顺序 `40`，仅在绑定项目时启用，徽标实时显示错误数）。当项目包含需授权的本地或代码级检查器且尚未信任时，展示信任提示条与「信任并检查」按钮，已信任项目支持随时「撤销信任」。
 - **设置分区（`settings.workbench.section`）**：顺序 `30`，提供诊断开关、AI 编辑后自动检查、自定义检查命令及 Tier 2 LSP 开关。
 - **跨插件联动**：
   - 每次诊断快照更新时同步调用 `ctx.files.setProjectDiagnostics()`，驱动文件树与编辑器内联波浪线。

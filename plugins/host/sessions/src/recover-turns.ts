@@ -181,6 +181,8 @@ export function recoverTurns(store: SessionStore, now: () => number): number {
         body: { status: "interrupted", interruptReason: "host_restarted" },
       });
     });
+    // Pause any leftover pending steer/queue items from the restarted turn so they never auto-fire out of order later.
+    store.pauseQueue(summary.sessionId);
     count += 1;
   }
   return count;

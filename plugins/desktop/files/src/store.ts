@@ -1,13 +1,20 @@
 // View store of `@sokami/desktop-files`: expanded directories, external change counters, dirty guards, and diagnostics.
 
-import type { ProjectId } from "@sokami/contracts";
+import type { ProjectId, SessionId } from "@sokami/contracts";
 import { defineStore } from "@sokami/store";
 import type { FileDiagnosticItem } from "./types.ts";
 
 export interface PendingClosePrompt {
   readonly tabKey: string;
-  readonly projectId: ProjectId;
+  readonly projectId: ProjectId | null;
+  readonly sessionId?: SessionId;
   readonly relPath: string;
+}
+
+export interface EditorDraftBuffer {
+  readonly content: string;
+  readonly savedText: string;
+  readonly baseHash?: string;
 }
 
 export interface JumpRequest {
@@ -17,17 +24,21 @@ export interface JumpRequest {
 }
 
 export interface FilesViewState {
-  /** Expanded relative directory paths per project (root `""` is always loaded). */
-  readonly expandedByProject: Readonly<Partial<Record<ProjectId, readonly string[]>>>;
-  /** Incremented whenever `workspace/changed` touches a project or directory. */
-  readonly treeRevisionByProject: Readonly<Partial<Record<ProjectId, number>>>;
-  /** Per-directory revision counter per project so `FileTreeTab` reloads only modified directories. */
-  readonly dirRevisionByProject: Readonly<Partial<Record<ProjectId, Readonly<Record<string, number>>>>>;
-  /** Monotonic revision per `${projectId}\0${relPath}` triggered on `workspace/changed` for live editor reload. */
+  /** Expanded relative directory paths per workspace scope key (`projectId` or `ses:<sessionId>`). */
+  readonly expandedByProject: Readonly<Record<string, readonly string[]>>;
+  /** Incremented whenever `workspace/changed` touches a workspace scope or directory. */
+  readonly treeRevisionByProject: Readonly<Record<string, number>>;
+  /** Per-directory revision counter per scope key so `FileTreeTab` reloads only modified directories. */
+  readonly dirRevisionByProject: Readonly<Record<string, Readonly<Record<string, number>>>>;
+  /** Monotonic revision per `${scopeKey}\0${relPath}` triggered on `workspace/changed` for live editor reload. */
   readonly fileRevision: Readonly<Record<string, number>>;
-  /** Set of currently dirty editor tab keys (`${projectId}\0${relPath}`). */
+  /** Set of currently dirty editor tab keys (`${scopeKey}\0${relPath}`). */
   readonly dirtyKeys: Readonly<Record<string, true>>;
-  /** Active dirty-close confirmation request (resolved via Save / Discard / Cancel). */
+  /** Lifted unsaved editor buffers surviving tab unmounts, project switches, and narrow/wide transitions. */
+  readonly draftBuffers: Readonly<Record<string, EditorDraftBuffer>>;
+  /** FIFO queue of pending dirty-close confirmation requests. */
+  readonly pendingCloseQueue: readonly PendingClosePrompt[];
+  /** Active dirty-close confirmation request (head of `pendingCloseQueue`). */
   readonly pendingClose: PendingClosePrompt | null;
   /** Incremented when `files.quickOpen` (`Ctrl+P`) requests focus on the search input. */
   readonly searchFocusNonce: number;
@@ -37,8 +48,29 @@ export interface FilesViewState {
   readonly diagnosticsByProject: Readonly<Partial<Record<ProjectId, readonly FileDiagnosticItem[]>>>;
 }
 
-export function fileChangeKey(projectId: ProjectId, relPath: string): string {
-  return `${projectId}\0${relPath.replaceAll("\\", "/")}`;
+const DEFAULT_CASE_INSENSITIVE =
+  typeof navigator !== "undefined" && (/Win/i.test(navigator.userAgent) || /Win/i.test(navigator.platform ?? ""));
+
+export function fileChangeKey(
+  scopeKey: string,
+  relPath: string,
+  caseInsensitive: boolean = DEFAULT_CASE_INSENSITIVE,
+): string {
+  const normalized = relPath.replaceAll("\\", "/");
+  return `${scopeKey}\0${caseInsensitive ? normalized.toLowerCase() : normalized}`;
+}
+
+function omitByPrefix<T>(record: Readonly<Record<string, T>>, prefix: string): Readonly<Record<string, T>> {
+  let changed = false;
+  const next: Record<string, T> = {};
+  for (const [k, v] of Object.entries(record)) {
+    if (k.startsWith(prefix)) {
+      changed = true;
+    } else {
+      next[k] = v;
+    }
+  }
+  return changed ? next : record;
 }
 
 export interface DiagnosticCounts {
@@ -87,36 +119,38 @@ export function createFilesStore() {
       dirRevisionByProject: {},
       fileRevision: {},
       dirtyKeys: {},
+      draftBuffers: {},
+      pendingCloseQueue: [],
       pendingClose: null,
       searchFocusNonce: 0,
       jumpByTabKey: {},
       diagnosticsByProject: {},
     }),
     actions: {
-      toggleDir: (state, projectId: ProjectId, relPath: string) => {
+      toggleDir: (state, scopeKey: string, relPath: string) => {
         const clean = relPath.replaceAll("\\", "/");
-        const existing = state.expandedByProject[projectId] ?? [];
+        const existing = state.expandedByProject[scopeKey] ?? [];
         const has = existing.includes(clean);
         const next = has ? existing.filter((item) => item !== clean) : [...existing, clean];
         return {
           ...state,
-          expandedByProject: { ...state.expandedByProject, [projectId]: next },
+          expandedByProject: { ...state.expandedByProject, [scopeKey]: next },
         };
       },
 
-      setExpandedDirs: (state, projectId: ProjectId, dirs: readonly string[]) => ({
+      setExpandedDirs: (state, scopeKey: string, dirs: readonly string[]) => ({
         ...state,
-        expandedByProject: { ...state.expandedByProject, [projectId]: [...dirs] },
+        expandedByProject: { ...state.expandedByProject, [scopeKey]: [...dirs] },
       }),
 
-      bumpWorkspaceChanged: (state, projectId: ProjectId, paths: readonly string[], dirs: readonly string[] = []) => {
-        const nextTreeRev = (state.treeRevisionByProject[projectId] ?? 0) + 1;
+      bumpWorkspaceChanged: (state, scopeKey: string, paths: readonly string[], dirs: readonly string[] = []) => {
+        const nextTreeRev = (state.treeRevisionByProject[scopeKey] ?? 0) + 1;
         const fileRevision = { ...state.fileRevision };
         for (const rel of paths) {
-          const k = fileChangeKey(projectId, rel);
+          const k = fileChangeKey(scopeKey, rel);
           fileRevision[k] = (fileRevision[k] ?? 0) + 1;
         }
-        const prevDirs = state.dirRevisionByProject[projectId] ?? {};
+        const prevDirs = state.dirRevisionByProject[scopeKey] ?? {};
         const nextDirs = { ...prevDirs };
         const dirTargets = dirs.length > 0 ? dirs : [""];
         for (const rawDir of dirTargets) {
@@ -126,8 +160,8 @@ export function createFilesStore() {
         }
         return {
           ...state,
-          treeRevisionByProject: { ...state.treeRevisionByProject, [projectId]: nextTreeRev },
-          dirRevisionByProject: { ...state.dirRevisionByProject, [projectId]: nextDirs },
+          treeRevisionByProject: { ...state.treeRevisionByProject, [scopeKey]: nextTreeRev },
+          dirRevisionByProject: { ...state.dirRevisionByProject, [scopeKey]: nextDirs },
           fileRevision,
         };
       },
@@ -142,8 +176,36 @@ export function createFilesStore() {
         return { ...state, dirtyKeys };
       },
 
-      setPendingClose: (state, prompt: PendingClosePrompt | null) =>
-        state.pendingClose === prompt ? state : { ...state, pendingClose: prompt },
+      setDraftBuffer: (state, tabKey: string, buffer: EditorDraftBuffer) => {
+        const prev = state.draftBuffers[tabKey];
+        if (
+          prev !== undefined &&
+          prev.content === buffer.content &&
+          prev.savedText === buffer.savedText &&
+          prev.baseHash === buffer.baseHash
+        ) {
+          return state;
+        }
+        return { ...state, draftBuffers: { ...state.draftBuffers, [tabKey]: buffer } };
+      },
+
+      clearDraftBuffer: (state, tabKey: string) => {
+        if (!(tabKey in state.draftBuffers)) return state;
+        const { [tabKey]: _removed, ...draftBuffers } = state.draftBuffers;
+        return { ...state, draftBuffers };
+      },
+
+      enqueuePendingClose: (state, prompt: PendingClosePrompt) => {
+        const filtered = state.pendingCloseQueue.filter((item) => item.tabKey !== prompt.tabKey);
+        const pendingCloseQueue = [...filtered, prompt];
+        return { ...state, pendingCloseQueue, pendingClose: pendingCloseQueue[0] ?? null };
+      },
+
+      removePendingClose: (state, tabKey: string) => {
+        if (!state.pendingCloseQueue.some((item) => item.tabKey === tabKey)) return state;
+        const pendingCloseQueue = state.pendingCloseQueue.filter((item) => item.tabKey !== tabKey);
+        return { ...state, pendingCloseQueue, pendingClose: pendingCloseQueue[0] ?? null };
+      },
 
       requestSearchFocus: (state) => ({ ...state, searchFocusNonce: state.searchFocusNonce + 1 }),
 
@@ -173,11 +235,25 @@ export function createFilesStore() {
       },
 
       dropProject: (state, projectId: ProjectId) => {
+        const prefix = `${projectId}\0`;
         const { [projectId]: _e, ...expandedByProject } = state.expandedByProject;
         const { [projectId]: _r, ...treeRevisionByProject } = state.treeRevisionByProject;
         const { [projectId]: _dr, ...dirRevisionByProject } = state.dirRevisionByProject;
         const { [projectId]: _d, ...diagnosticsByProject } = state.diagnosticsByProject;
-        return { ...state, expandedByProject, treeRevisionByProject, dirRevisionByProject, diagnosticsByProject };
+        const pendingCloseQueue = state.pendingCloseQueue.filter((item) => !item.tabKey.startsWith(prefix));
+        return {
+          ...state,
+          expandedByProject,
+          treeRevisionByProject,
+          dirRevisionByProject,
+          diagnosticsByProject,
+          fileRevision: omitByPrefix(state.fileRevision, prefix),
+          dirtyKeys: omitByPrefix(state.dirtyKeys, prefix),
+          draftBuffers: omitByPrefix(state.draftBuffers, prefix),
+          jumpByTabKey: omitByPrefix(state.jumpByTabKey, prefix),
+          pendingCloseQueue,
+          pendingClose: pendingCloseQueue[0] ?? null,
+        };
       },
     },
   });

@@ -116,14 +116,19 @@ export function WorkbenchSettingsPage({
 
         <SettingRow
           title={t("panel.settings.customCommand")}
-          description={t("panel.settings.customCommandDesc")}
+          description={t("panel.settings.customCommandDesc", {
+            dir: "{dir}",
+            file: "{file}",
+            line: "{line}",
+            col: "{col}",
+          })}
           below={customError ? <RowError>{t("panel.settings.saveFailed")}</RowError> : undefined}
         >
           <div className="flex w-72 items-center gap-2">
             <Input
               aria-label={t("panel.settings.customCommand")}
               value={draftCustom}
-              placeholder={t("panel.settings.customCommandPlaceholder")}
+              placeholder={t("panel.settings.customCommandPlaceholder", { dir: "{dir}" })}
               disabled={!connected || savingCustom}
               className="h-8 font-mono text-xs"
               onChange={(event) => {

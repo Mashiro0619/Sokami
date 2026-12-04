@@ -154,6 +154,15 @@ test("AGENTS.md / CLAUDE.md root chain and nested subdirectory on-demand discove
       overrideRoot.some((f) => f.filename === "AGENTS.md"),
       false,
     );
+
+    // Non-Git directory must stop strictly at `projectRoot` and NOT leak ancestor `AGENTS.md` files (`[S-11]`).
+    const nonGitChild = join(dir, "standalone-folder", "nested");
+    mkdirSync(nonGitChild, { recursive: true });
+    writeFileSync(join(dir, "standalone-folder", "AGENTS.md"), "Ancestor non-git rule must NOT load.");
+    writeFileSync(join(nonGitChild, "AGENTS.md"), "Local standalone rule.");
+    const nonGitRules = discoverRootRules(nonGitChild);
+    assert.equal(nonGitRules.length, 1);
+    assert.equal(nonGitRules[0]?.content, "Local standalone rule.");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

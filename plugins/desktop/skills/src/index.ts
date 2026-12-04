@@ -10,7 +10,7 @@ import type {} from "@sokami/desktop-native";
 import type { Target } from "@sokami/desktop-sessions";
 import type {} from "@sokami/desktop-settings";
 import type {} from "@sokami/desktop-slots";
-import type { SkillSummary } from "@sokami/host-skills/protocol";
+import type { SkillDetail, SkillSummary } from "@sokami/host-skills/protocol";
 import { createStore } from "@sokami/store";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { z } from "zod";
@@ -231,6 +231,11 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         onRevokeProjectTrust: async (projectId: ProjectId) => {
           await host.request("skills/revokeProjectTrust", { projectId });
           await reload(projectId);
+        },
+        onGetSkill: async (skillName: string): Promise<SkillDetail> => {
+          const projectId = cachedProjectId !== undefined ? cachedProjectId : resolveProjectId();
+          const { skill } = await host.request("skills/get", { name: skillName, projectId });
+          return skill;
         },
         onOpenFolder: (path: string) => {
           void native.shell.showItemInFolder(path);

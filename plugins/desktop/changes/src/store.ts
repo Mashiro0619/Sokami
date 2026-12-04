@@ -9,6 +9,8 @@ import type { DiffSide } from "@sokami/ui-desktop/composed/diff-view";
 export interface InlineReviewComment {
   readonly id: string;
   readonly sessionId: SessionId;
+  /** Session draft box holding the staged Composer quote chip (e.g. root parent session when reviewing a subagent). */
+  readonly composerSessionId?: SessionId;
   readonly turnId: TurnId;
   readonly path: string;
   readonly display: string;
@@ -104,6 +106,28 @@ export function createChangesStore() {
         };
       },
 
+      removeTurns: (state, sessionId: SessionId, turnIds: readonly TurnId[]) => {
+        if (turnIds.length === 0) return state;
+        const dropSet = new Set<TurnId>(turnIds);
+        const existing = state.bySession[sessionId];
+        const nextTurns = existing === undefined ? undefined : existing.filter((item) => !dropSet.has(item.turnId));
+        const turnsChanged = existing !== undefined && nextTurns !== undefined && nextTurns.length !== existing.length;
+        const nextComments = state.comments.filter((item) => item.sessionId !== sessionId || !dropSet.has(item.turnId));
+        const commentsChanged = nextComments.length !== state.comments.length;
+        if (!turnsChanged && !commentsChanged) return state;
+        const revisions: Record<string, number> = { ...state.revisions };
+        for (const tid of dropSet) {
+          delete revisions[turnRevisionKey(sessionId, tid)];
+        }
+        return {
+          ...state,
+          bySession:
+            turnsChanged && nextTurns !== undefined ? { ...state.bySession, [sessionId]: nextTurns } : state.bySession,
+          revisions,
+          comments: nextComments,
+        };
+      },
+
       dropSession: (state, sessionId: SessionId) => {
         const hasSession = sessionId in state.bySession;
         const hasComments = state.comments.some((item) => item.sessionId === sessionId);
@@ -136,9 +160,11 @@ export function createChangesStore() {
         return comments.length === state.comments.length ? state : { ...state, comments };
       },
 
-      /** Removes any comments belonging to `sessionId` whose ids are no longer staged in `ctx.composer`. */
-      syncSessionCommentIds: (state, sessionId: SessionId, activeQuoteIds: ReadonlySet<string>) => {
-        const comments = state.comments.filter((item) => item.sessionId !== sessionId || activeQuoteIds.has(item.id));
+      /** Removes any comments staged into `composerSessionId` whose ids are no longer staged in `ctx.composer`. */
+      syncSessionCommentIds: (state, composerSessionId: SessionId, activeQuoteIds: ReadonlySet<string>) => {
+        const comments = state.comments.filter(
+          (item) => (item.composerSessionId ?? item.sessionId) !== composerSessionId || activeQuoteIds.has(item.id),
+        );
         return comments.length === state.comments.length ? state : { ...state, comments };
       },
     },

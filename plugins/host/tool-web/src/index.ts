@@ -1,6 +1,7 @@
 // Host plugin `tool-web`: toggleable, SSRF-hardened `web_fetch` tool registered via DynamicToolProvider.
 
 import type { Context } from "@deepseek-ai/cordis";
+import type { ModelService } from "@sokami/host-models";
 import type { PermissionService } from "@sokami/host-permissions";
 import type {} from "@sokami/host-settings";
 import type { ToolDefinition } from "@sokami/host-tools";
@@ -40,6 +41,18 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       permissions = inner.permissions;
       inner.effect(() => () => {
         permissions = undefined;
+      });
+    },
+  });
+
+  let models: Pick<ModelService, "fetchViaGlobalProxy"> | undefined;
+  ctx.plugin({
+    name: "tool-web",
+    inject: ["models"],
+    apply(inner: Context) {
+      models = inner.models;
+      inner.effect(() => () => {
+        models = undefined;
       });
     },
   });
@@ -86,6 +99,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       }
       const allowLocalhost = ctx.settings.get(WebToolSettingsKey.allowLocalhost) === true;
       const perms = permissions;
+      const proxyModels = models;
       try {
         const res = await fetchWebDocument(
           {
@@ -96,6 +110,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           {
             allowLocalhost,
             signal: execCtx.signal,
+            ...(proxyModels === undefined
+              ? {}
+              : { proxyFetch: (url, init) => proxyModels.fetchViaGlobalProxy(url, init) }),
             ...(perms === undefined
               ? {}
               : {

@@ -16,7 +16,7 @@ import {
   lineNumbers,
 } from "@codemirror/view";
 import { classHighlighter } from "@lezer/highlight";
-import type { ProjectId } from "@sokami/contracts";
+import type { ProjectId, SessionId } from "@sokami/contracts";
 import type { ConnectionState } from "@sokami/desktop-connection";
 import type { Translate } from "@sokami/desktop-i18n";
 import type { PanelTabComponentProps } from "@sokami/desktop-panel";
@@ -51,20 +51,23 @@ import { AlertTriangle, ExternalLink, FileCode2, MessageSquareQuote, RefreshCw, 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { fenceLanguageForPath, loadLanguageExtension, sokamiCodeMirrorTheme } from "../cm-languages.ts";
 import { type FilesStore, fileChangeKey } from "../store.ts";
-import type { FileDiagnosticItem } from "../types.ts";
+import { type FileDiagnosticItem, workspaceScopeKey } from "../types.ts";
 
 export interface CodeEditorTabDeps {
   readonly store: FilesStore;
   readonly connectionSource: Source<ConnectionState>;
   readonly t: Translate;
-  readFile(projectId: ProjectId, relPath: string): Promise<WorkspaceReadFileResult>;
+  readFile(projectId: ProjectId | null, relPath: string, sessionId?: SessionId): Promise<WorkspaceReadFileResult>;
   writeFile(
-    projectId: ProjectId,
+    projectId: ProjectId | null,
     relPath: string,
     content: string,
     baseHash?: string,
     force?: boolean,
+    sessionId?: SessionId,
   ): Promise<WorkspaceWriteFileResult>;
+  watchDir(projectId: ProjectId | null, relDir: string, sessionId?: SessionId): Promise<void>;
+  unwatchDir(projectId: ProjectId | null, relDir: string, sessionId?: SessionId): Promise<void>;
   quoteSelection(input: {
     absPath: string;
     relPath: string;
@@ -102,6 +105,12 @@ function readParam(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
+function parentDirOf(relPath: string): string {
+  const clean = relPath.replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
+  const slash = clean.lastIndexOf("/");
+  return slash <= 0 ? "" : clean.slice(0, slash);
+}
+
 function mapDiagnosticsToCodeMirror(doc: EditorState["doc"], items: readonly FileDiagnosticItem[]): Diagnostic[] {
   const out: Diagnostic[] = [];
   for (const item of items) {
@@ -135,15 +144,20 @@ export function CodeEditorTab({ tab, updateTab, deps }: PanelTabComponentProps &
   const connection = useSyncExternalStore(connectionSource.subscribe, connectionSource.getSnapshot);
   const connected = connection.state === "connected";
 
-  const projectId = readParam(tab.params.projectId) as ProjectId;
+  const rawProjectId = readParam(tab.params.projectId);
+  const projectId: ProjectId | null = rawProjectId !== "" ? (rawProjectId as ProjectId) : null;
+  const rawSessionId = readParam(tab.params.sessionId);
+  const sessionId: SessionId | undefined = rawSessionId !== "" ? (rawSessionId as SessionId) : undefined;
   const relPath = readParam(tab.params.relPath);
   const tabKey = tab.key;
-  const externalRev = state.fileRevision[fileChangeKey(projectId, relPath)] ?? 0;
+  const wsKey = workspaceScopeKey(projectId, sessionId);
+  const externalRev = state.fileRevision[fileChangeKey(wsKey, relPath)] ?? 0;
   const jumpRequest = state.jumpByTabKey[tabKey];
   const pendingCloseForMe = state.pendingClose?.tabKey === tabKey ? state.pendingClose : null;
+  const hasTarget = (projectId !== null || sessionId !== undefined) && relPath !== "";
 
   const [loaded, setLoaded] = useState<LoadedFile>({ status: "loading" });
-  const [dirty, setDirty] = useState(false);
+  const [dirty, setDirty] = useState(() => tabKey in store.getSnapshot().dirtyKeys);
   const [saving, setSaving] = useState(false);
   const [diskChangedNotice, setDiskChangedNotice] = useState(false);
   const [saveConflict, setSaveConflict] = useState<SaveConflictState | null>(null);
@@ -154,10 +168,12 @@ export function CodeEditorTab({ tab, updateTab, deps }: PanelTabComponentProps &
   const viewRef = useRef<EditorView | null>(null);
   const langCompartmentRef = useRef(new Compartment());
   const savedTextRef = useRef("");
+  const initialDocRef = useRef("");
   const baseHashRef = useRef<string | undefined>(undefined);
-  const dirtyRef = useRef(false);
+  const dirtyRef = useRef(tabKey in store.getSnapshot().dirtyKeys);
   const savingRef = useRef(false);
   const loadSeqRef = useRef(0);
+  const lastReloadNonceRef = useRef(0);
   const lastExternalRevRef = useRef(externalRev);
   const ignoreNextChangeRef = useRef(false);
   const saveFnRef = useRef<(force?: boolean) => Promise<boolean>>(async () => false);
@@ -177,62 +193,112 @@ export function CodeEditorTab({ tab, updateTab, deps }: PanelTabComponentProps &
   const setDirtyFlagRef = useRef(setDirtyFlag);
   setDirtyFlagRef.current = setDirtyFlag;
 
-  // Clean up dirty state if this tab unmounts.
+  // Preserve dirty keys and lifted draft buffers on unmount so project switches or resizes never lose edits.
   useEffect(() => {
     return () => {
-      store.actions.setDirty(tabKey, false);
+      if (!dirtyRef.current) {
+        store.actions.setDirty(tabKey, false);
+        store.actions.clearDraftBuffer(tabKey);
+      }
     };
   }, [store, tabKey]);
 
-  const loadFromDisk = useCallback(async () => {
-    if (!projectId || !relPath) return;
-    const seq = ++loadSeqRef.current;
-    setLoaded({ status: "loading" });
-    setDiskChangedNotice(false);
-    setSaveConflict(null);
-    try {
-      const res = await deps.readFile(projectId, relPath);
-      if (seq !== loadSeqRef.current) return;
-      if (res.kind === "binary") {
-        setLoaded({ status: "binary", path: res.path, sizeBytes: res.sizeBytes });
-        setDirtyFlag(false);
-        return;
+  const loadFromDisk = useCallback(
+    async (discardDraft = false) => {
+      if (!hasTarget) return;
+      if (discardDraft) {
+        store.actions.clearDraftBuffer(tabKey);
       }
-      if (res.kind === "too_large") {
-        setLoaded({ status: "too_large", path: res.path, sizeBytes: res.sizeBytes, maxBytes: res.maxBytes });
-        setDirtyFlag(false);
-        return;
-      }
-      savedTextRef.current = res.text;
-      baseHashRef.current = res.hash;
-      setDirtyFlag(false);
-      setLoaded({
-        status: "text",
-        path: res.path,
-        text: res.text,
-        hash: res.hash,
-        lineEnding: res.lineEnding,
-        bom: res.bom,
-      });
-      // Update existing CM6 editor document in place if already mounted.
-      const view = viewRef.current;
-      if (view !== null && view.state.doc.toString() !== res.text) {
-        view.dispatch({
-          changes: { from: 0, to: view.state.doc.length, insert: res.text },
+      const seq = ++loadSeqRef.current;
+      setLoaded({ status: "loading" });
+      setDiskChangedNotice(false);
+      setSaveConflict(null);
+      try {
+        const res = await deps.readFile(projectId, relPath, sessionId);
+        if (seq !== loadSeqRef.current) return;
+        if (res.kind === "binary") {
+          setLoaded({ status: "binary", path: res.path, sizeBytes: res.sizeBytes });
+          store.actions.clearDraftBuffer(tabKey);
+          setDirtyFlag(false);
+          return;
+        }
+        if (res.kind === "too_large") {
+          setLoaded({ status: "too_large", path: res.path, sizeBytes: res.sizeBytes, maxBytes: res.maxBytes });
+          store.actions.clearDraftBuffer(tabKey);
+          setDirtyFlag(false);
+          return;
+        }
+        const draft = discardDraft ? undefined : store.getSnapshot().draftBuffers[tabKey];
+        if (draft !== undefined) {
+          savedTextRef.current = draft.savedText;
+          baseHashRef.current = draft.baseHash ?? res.hash;
+          initialDocRef.current = draft.content;
+          setDirtyFlag(true);
+          updateTabRef.current({ dirty: true });
+          if (draft.baseHash !== undefined && res.hash !== draft.baseHash) {
+            setDiskChangedNotice(true);
+          }
+        } else {
+          savedTextRef.current = res.text;
+          baseHashRef.current = res.hash;
+          initialDocRef.current = res.text;
+          store.actions.clearDraftBuffer(tabKey);
+          setDirtyFlag(false);
+        }
+        setLoaded({
+          status: "text",
+          path: res.path,
+          text: res.text,
+          hash: res.hash,
+          lineEnding: res.lineEnding,
+          bom: res.bom,
         });
+        // Update existing CM6 editor document in place if already mounted.
+        const view = viewRef.current;
+        if (view !== null && view.state.doc.toString() !== initialDocRef.current) {
+          view.dispatch({
+            changes: { from: 0, to: view.state.doc.length, insert: initialDocRef.current },
+          });
+        }
+      } catch (error) {
+        if (seq !== loadSeqRef.current) return;
+        const message = error instanceof Error ? error.message : String(error);
+        setLoaded({ status: "error", message });
       }
-    } catch (error) {
-      if (seq !== loadSeqRef.current) return;
-      const message = error instanceof Error ? error.message : String(error);
-      setLoaded({ status: "error", message });
-    }
-  }, [projectId, relPath, deps, setDirtyFlag]);
+    },
+    [hasTarget, projectId, sessionId, relPath, tabKey, store, deps, setDirtyFlag],
+  );
 
-  // Initial load & manual reload.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: reloadNonce explicitly triggers re-read.
+  // Initial load, reconnect check (never clobbering dirty mounted buffers), and explicit user reload.
   useEffect(() => {
-    if (connected) void loadFromDisk();
-  }, [connected, projectId, relPath, reloadNonce, loadFromDisk]);
+    if (!connected || !hasTarget) return;
+    const isExplicitReload = reloadNonce !== lastReloadNonceRef.current;
+    lastReloadNonceRef.current = reloadNonce;
+    if (!isExplicitReload && dirtyRef.current && viewRef.current !== null) {
+      const seq = ++loadSeqRef.current;
+      void deps
+        .readFile(projectId, relPath, sessionId)
+        .then((res) => {
+          if (seq !== loadSeqRef.current) return;
+          if (res.kind === "text" && baseHashRef.current !== undefined && res.hash !== baseHashRef.current) {
+            setDiskChangedNotice(true);
+          }
+        })
+        .catch(() => {});
+      return;
+    }
+    void loadFromDisk(isExplicitReload);
+  }, [connected, hasTarget, projectId, sessionId, relPath, reloadNonce, loadFromDisk, deps]);
+
+  // Watch this file's parent directory so external AI edits / Undo refresh even when the file tree tab is closed.
+  useEffect(() => {
+    if (!connected || !hasTarget) return;
+    const dir = parentDirOf(relPath);
+    void deps.watchDir(projectId, dir, sessionId);
+    return () => {
+      void deps.unwatchDir(projectId, dir, sessionId);
+    };
+  }, [connected, hasTarget, projectId, sessionId, relPath, deps]);
 
   // React to external `workspace/changed` updates for this file!
   useEffect(() => {
@@ -250,11 +316,12 @@ export function CodeEditorTab({ tab, updateTab, deps }: PanelTabComponentProps &
     // Clean buffer: silently reload if hash actually changed.
     const seq = ++loadSeqRef.current;
     void deps
-      .readFile(projectId, relPath)
+      .readFile(projectId, relPath, sessionId)
       .then((res) => {
         if (seq !== loadSeqRef.current) return;
         if (res.kind !== "text" || res.hash === baseHashRef.current || dirtyRef.current) return;
         savedTextRef.current = res.text;
+        initialDocRef.current = res.text;
         baseHashRef.current = res.hash;
         setLoaded({
           status: "text",
@@ -270,27 +337,29 @@ export function CodeEditorTab({ tab, updateTab, deps }: PanelTabComponentProps &
         }
       })
       .catch(() => {});
-  }, [externalRev, loaded.status, projectId, relPath, deps]);
+  }, [externalRev, loaded.status, projectId, sessionId, relPath, deps]);
 
   const handleSave = useCallback(
     async (force = false): Promise<boolean> => {
       const view = viewRef.current;
-      if (view === null || !connected || savingRef.current) return false;
+      if (view === null || !connected || !hasTarget || savingRef.current) return false;
       const content = view.state.doc.toString();
       savingRef.current = true;
       setSaving(true);
       try {
         ignoreNextChangeRef.current = true;
-        const result = await deps.writeFile(projectId, relPath, content, baseHashRef.current, force);
+        const result = await deps.writeFile(projectId, relPath, content, baseHashRef.current, force, sessionId);
         if (!result.ok) {
           ignoreNextChangeRef.current = false;
           setSaveConflict({ diskHash: result.diskHash, diskContent: result.diskContent });
           return false;
         }
         savedTextRef.current = content;
+        initialDocRef.current = content;
         baseHashRef.current = result.hash;
         setSaveConflict(null);
         setDiskChangedNotice(false);
+        store.actions.clearDraftBuffer(tabKey);
         setDirtyFlag(false);
         deps.notifySaved(relPath);
         return true;
@@ -304,7 +373,7 @@ export function CodeEditorTab({ tab, updateTab, deps }: PanelTabComponentProps &
         setSaving(false);
       }
     },
-    [connected, deps, projectId, relPath, setDirtyFlag],
+    [connected, hasTarget, deps, projectId, sessionId, relPath, store, tabKey, setDirtyFlag],
   );
 
   saveFnRef.current = handleSave;
@@ -316,7 +385,7 @@ export function CodeEditorTab({ tab, updateTab, deps }: PanelTabComponentProps &
     const langCompartment = langCompartmentRef.current;
 
     const editorState = EditorState.create({
-      doc: savedTextRef.current,
+      doc: initialDocRef.current,
       extensions: [
         lineNumbers(),
         highlightActiveLineGutter(),
@@ -348,7 +417,18 @@ export function CodeEditorTab({ tab, updateTab, deps }: PanelTabComponentProps &
         ]),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
-            setDirtyFlagRef.current(update.state.doc.toString() !== savedTextRef.current);
+            const docText = update.state.doc.toString();
+            const isDirty = docText !== savedTextRef.current;
+            setDirtyFlagRef.current(isDirty);
+            if (isDirty) {
+              store.actions.setDraftBuffer(tabKey, {
+                content: docText,
+                savedText: savedTextRef.current,
+                ...(baseHashRef.current !== undefined ? { baseHash: baseHashRef.current } : {}),
+              });
+            } else {
+              store.actions.clearDraftBuffer(tabKey);
+            }
           }
           if (update.selectionSet || update.docChanged) {
             const sel = update.state.selection.main;
@@ -380,7 +460,7 @@ export function CodeEditorTab({ tab, updateTab, deps }: PanelTabComponentProps &
       view.destroy();
       viewRef.current = null;
     };
-  }, [isTextReady, relPath]);
+  }, [isTextReady, relPath, store, tabKey]);
 
   // Apply cursor jump requests (e.g. from Diagnostics Problems tab or file open with line/col).
   useEffect(() => {
@@ -402,7 +482,7 @@ export function CodeEditorTab({ tab, updateTab, deps }: PanelTabComponentProps &
 
   // Sync diagnostic markers pushed by `desktop-diagnostics` into CodeMirror `@codemirror/lint`!
   const fileDiagnostics = useMemo(() => {
-    const all = state.diagnosticsByProject[projectId];
+    const all = projectId === null ? undefined : state.diagnosticsByProject[projectId];
     if (all === undefined || all.length === 0) return [];
     const targetRel = relPath.replaceAll("\\", "/").toLowerCase();
     return all.filter((item) => {
@@ -441,9 +521,11 @@ export function CodeEditorTab({ tab, updateTab, deps }: PanelTabComponentProps &
 
   const applyDiskReload = (diskContent: string, diskHash: string): void => {
     savedTextRef.current = diskContent;
+    initialDocRef.current = diskContent;
     baseHashRef.current = diskHash;
     setSaveConflict(null);
     setDiskChangedNotice(false);
+    store.actions.clearDraftBuffer(tabKey);
     setDirtyFlag(false);
     const view = viewRef.current;
     if (view !== null) {
@@ -681,6 +763,7 @@ export function CodeEditorTab({ tab, updateTab, deps }: PanelTabComponentProps &
               type="button"
               variant="destructive"
               onClick={() => {
+                store.actions.clearDraftBuffer(tabKey);
                 setDirtyFlag(false);
                 deps.resolveDirtyClose(tabKey, true);
               }}

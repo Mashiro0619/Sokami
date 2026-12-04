@@ -164,6 +164,8 @@ export interface QueuedMessage {
   position: number;
   text: string;
   attachments?: UserAttachment[];
+  /** True when retained after an interrupted/failed/restarted turn; excluded from automatic dequeue until manually promoted. */
+  paused?: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -331,9 +333,11 @@ export interface ContextInspection {
 export const SessionSettingsKey = {
   autoTitle: "sessions.autoTitle",
   titleModel: "sessions.titleModel",
+  titleReasoning: "sessions.titleReasoning",
   compactionEnabled: "sessions.compactionEnabled",
   compactionThreshold: "sessions.compactionThreshold",
   compactionModel: "sessions.compactionModel",
+  compactionReasoning: "sessions.compactionReasoning",
 } as const;
 export type SessionSettingsKey = (typeof SessionSettingsKey)[keyof typeof SessionSettingsKey];
 
@@ -414,9 +418,11 @@ declare module "@sokami/contracts" {
   interface SettingValues {
     "sessions.autoTitle": boolean;
     "sessions.titleModel": ModelId | null;
+    "sessions.titleReasoning": ReasoningLevel;
     "sessions.compactionEnabled": boolean;
     "sessions.compactionThreshold": number;
     "sessions.compactionModel": ModelId | null;
+    "sessions.compactionReasoning": ReasoningLevel | null;
   }
 
   interface Methods {
@@ -508,6 +514,15 @@ declare module "@sokami/contracts" {
     "session/removed": { sessionId: SessionId };
     /** Pending steer/queue items changed for a session. */
     "session/queueUpdated": { sessionId: SessionId; messages: QueuedMessage[] };
+    /** A pending steer/queue item was blocked by a `UserPromptSubmit` hook and removed so the UI can warn / restore it. */
+    "session/queueBlocked": {
+      sessionId: SessionId;
+      messageId: QueuedMessageId;
+      mode: QueueMode;
+      text: string;
+      attachments?: UserAttachment[];
+      reason: string;
+    };
     /** Live dual-metric context usage update pushed after steps or compactions. */
     "session/contextUsage": { sessionId: SessionId; usage: ContextUsageSummary };
     /** Compaction checkpoint started or finished for a subscribed session. */

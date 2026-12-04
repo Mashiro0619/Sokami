@@ -182,11 +182,17 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         badge: i18n.t("mcp.slash.promptBadge", { server: prompt.serverName }),
         run: async ({ target: activeTarget }) => {
           const declaredArgs = prompt.arguments ?? [];
-          if (declaredArgs.some((arg) => arg.required === true)) {
+          if (declaredArgs.length > 0) {
             promptArgsStore.set({ prompt, commandName, target: activeTarget });
             return;
           }
-          await insertMcpPrompt(prompt, commandName, activeTarget, {}).catch(() => {});
+          await insertMcpPrompt(prompt, commandName, activeTarget, {}).catch((error) => {
+            toast.error(
+              i18n.t("mcp.settings.actionFailed", {
+                message: error instanceof Error ? error.message : String(error),
+              }),
+            );
+          });
         },
       });
     }
@@ -278,6 +284,18 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         },
         onSetWebFetchAllowLocalhost: async (allow: boolean) => {
           await settings.set("tool-web.allowLocalhost", allow);
+        },
+        onStoreSecret: async (serverKey: string, secret: string) =>
+          host.request("mcp/storeSecret", { serverKey, secret }),
+        onListResources: async (serverName: string) => {
+          const projectId = resolveProjectId();
+          const res = await host.request("mcp/listResources", { projectId, serverName });
+          return res.resources;
+        },
+        onReadResource: async (serverName: string, uri: string) => {
+          const projectId = resolveProjectId();
+          const res = await host.request("mcp/readResource", { projectId, serverName, uri });
+          return res.contents;
         },
       }),
     },

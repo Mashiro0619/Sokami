@@ -68,6 +68,7 @@ export interface MemorySettingsProps {
   onClearTombstone(id: MemoryTombstoneId): Promise<void>;
   onDistillActiveSession(): Promise<{ savedCount: number; skippedTombstoneCount: number }>;
   onOpenPath(path: string): void;
+  onOpenScopeDir(scope: MemoryScope, projectId?: ProjectId | null): Promise<void>;
 }
 
 const MEMORY_TYPES: readonly MemoryType[] = ["user", "feedback", "project", "reference"];
@@ -87,6 +88,7 @@ export function MemorySettingsPage({
   onClearTombstone,
   onDistillActiveSession,
   onOpenPath,
+  onOpenScopeDir,
 }: MemorySettingsProps) {
   const state = useSyncExternalStore(stateSource.subscribe, stateSource.getSnapshot);
   const connected = useSyncExternalStore(connectedSource.subscribe, connectedSource.getSnapshot);
@@ -299,7 +301,8 @@ export function MemorySettingsPage({
                   type="button"
                   size="sm"
                   variant="outline"
-                  onClick={() => onOpenPath(activeScopeSnapshot.rootDir)}
+                  disabled={!connected}
+                  onClick={() => void runAction(() => onOpenScopeDir(activeScope, state.projectId))}
                 >
                   <FolderOpen className="size-3.5" />
                   {t("memory.settings.openDir")}

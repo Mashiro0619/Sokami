@@ -11,9 +11,10 @@ import { z } from "zod";
 import { applyEditsToText } from "./edit-engine.ts";
 import { parseRipgrepJson, runRipgrep } from "./ripgrep.ts";
 
-const DEFAULT_READ_LIMIT = 2000;
+const DEFAULT_READ_LIMIT = 800;
 const MAX_READ_LIMIT = 2000;
 const MAX_READ_LINE_CHARS = 2000;
+const MAX_READ_OUTPUT_BYTES = 48 * 1024;
 const MAX_TEXT_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_IMAGE_FILE_BYTES = 25 * 1024 * 1024;
 const MODEL_IMAGE_MAX_DIMENSION = 1568;
@@ -74,27 +75,42 @@ function formatPaginatedText(
   text: string,
   offset: number,
   limit: number,
-): { ok: true; formatted: string; endIndex: number; totalLines: number } | { ok: false; error: string } {
+  maxBytes: number = MAX_READ_OUTPUT_BYTES,
+):
+  | { ok: true; formatted: string; endIndex: number; totalLines: number; byteLimited: boolean }
+  | { ok: false; error: string } {
   const allLines = text.split(/\r?\n/);
   const totalLines = allLines.length;
   if (offset > totalLines && totalLines > 0) {
     return { ok: false, error: `Offset ${offset} is past end of "${label}" (${totalLines} lines).` };
   }
   const startIndex = offset - 1;
-  const endIndex = Math.min(totalLines, startIndex + limit);
+  const maxEndIndex = Math.min(totalLines, startIndex + limit);
   const formatted: string[] = [];
-  for (let i = startIndex; i < endIndex; i++) {
+  let usedBytes = 0;
+  let endIndex = startIndex;
+  let byteLimited = false;
+  for (let i = startIndex; i < maxEndIndex; i++) {
     const rawLine = allLines[i] ?? "";
     const clipped =
       rawLine.length > MAX_READ_LINE_CHARS ? `${rawLine.slice(0, MAX_READ_LINE_CHARS)}… [line truncated]` : rawLine;
-    formatted.push(`L${i + 1}: ${clipped}`);
+    const entry = `L${i + 1}: ${clipped}`;
+    const entryBytes = Buffer.byteLength(entry, "utf8") + 1;
+    if (formatted.length > 0 && usedBytes + entryBytes > maxBytes) {
+      byteLimited = true;
+      break;
+    }
+    formatted.push(entry);
+    usedBytes += entryBytes;
+    endIndex = i + 1;
   }
-  const header = `[${label}: lines ${offset}-${endIndex} of ${totalLines}]`;
+  const limitNote = byteLimited ? " (48 KiB output cap reached)" : "";
+  const header = `[${label}: lines ${offset}-${endIndex} of ${totalLines}${limitNote}]`;
   const more =
     endIndex < totalLines
       ? `\n[${totalLines - endIndex} more lines remaining; pass offset=${endIndex + 1} to continue]`
       : "";
-  return { ok: true, formatted: `${header}\n${formatted.join("\n")}${more}`, endIndex, totalLines };
+  return { ok: true, formatted: `${header}\n${formatted.join("\n")}${more}`, endIndex, totalLines, byteLimited };
 }
 
 const readParamsSchema = z
@@ -196,6 +212,7 @@ export function createFileTools(deps: FileToolsDeps): ToolDefinition[] {
       "Read a text file with 1-based line numbers (paginated with offset/limit), inspect an image file (PNG/JPEG/GIF/WebP) when the active model supports vision, or inspect a session-owned resource by `resourceId` (e.g. offloaded tool outputs or large pastes).",
     category: "read",
     concurrency: "shared",
+    selfManagedOutputBudget: true,
     parameters: {
       type: "object",
       properties: {
@@ -209,7 +226,7 @@ export function createFileTools(deps: FileToolsDeps): ToolDefinition[] {
           type: "integer",
           minimum: 1,
           maximum: MAX_READ_LIMIT,
-          description: "Max lines to read (default 2000).",
+          description: "Max lines to read (default 800, max 2000; also capped at 48 KiB on clean line boundaries).",
         },
       },
       additionalProperties: false,

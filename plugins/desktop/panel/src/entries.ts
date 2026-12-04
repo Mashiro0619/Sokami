@@ -41,6 +41,7 @@ export interface OpenInIdeInjected {
   };
   onOpenProject(projectPath: string, ideId?: string): void;
   onRevealFolder(projectPath: string): void;
+  onSaveAsProject(workspacePath: string): void;
   onRefreshIdes(): void;
   onOpenWorkbenchSettings(): void;
 }

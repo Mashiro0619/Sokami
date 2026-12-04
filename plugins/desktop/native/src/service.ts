@@ -60,6 +60,7 @@ export type HomeTargetRejectReason =
   | "same_as_current"
   | "inside_current"
   | "contains_current"
+  | "drive_root"
   | "not_directory"
   | "inaccessible";
 

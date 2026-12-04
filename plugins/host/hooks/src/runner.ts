@@ -24,6 +24,29 @@ export interface HookExecutionPayload {
   readonly approval?: { toolName: string; summary: string; riskLevel: string; reason: string };
   readonly stopHookActive?: boolean;
   readonly trigger?: string;
+  readonly permissionMode?: string;
+}
+
+/** Builds stdin JSON carrying both Sokami camelCase fields and Claude Code snake_case equivalents. */
+export function buildStdinHookPayload(payload: HookExecutionPayload): Record<string, unknown> {
+  return {
+    ...payload,
+    hook_event_name: payload.event,
+    ...(payload.sessionId === undefined ? {} : { session_id: payload.sessionId }),
+    ...(payload.projectDir === undefined ? {} : { project_dir: payload.projectDir }),
+    ...(payload.toolName === undefined ? {} : { tool_name: payload.toolName }),
+    ...(payload.toolInput === undefined ? {} : { tool_input: payload.toolInput }),
+    ...(payload.toolResult === undefined
+      ? {}
+      : {
+          tool_response: {
+            is_error: payload.toolResult.isError,
+            content: payload.toolResult.textPreview,
+          },
+        }),
+    ...(payload.stopHookActive === undefined ? {} : { stop_hook_active: payload.stopHookActive }),
+    ...(payload.permissionMode === undefined ? {} : { permission_mode: payload.permissionMode }),
+  };
 }
 
 export interface ParsedHookOutput {
@@ -43,8 +66,9 @@ export interface HookExecResult {
 function parseStdoutJson(raw: string, truncated: boolean): { output: ParsedHookOutput; parseError?: string } {
   const trimmed = raw.trim();
   if (trimmed === "") return { output: {} };
+  // Per Claude Code & Sokami exit-0 contract, plain-text stdout injects `additionalContext` (never fails closed as `deny`).
   if (!trimmed.startsWith("{")) {
-    return { output: {}, parseError: "Hook stdout was not a JSON object" };
+    return { output: { additionalContext: trimmed } };
   }
   if (truncated) {
     return { output: {}, parseError: `Hook JSON stdout exceeded ${MAX_STDIO_BYTES}-byte cap and was truncated` };
@@ -403,7 +427,7 @@ export function runHookCommand(options: {
     });
 
     try {
-      child.stdin?.end(`${JSON.stringify(payload)}\n`);
+      child.stdin?.end(`${JSON.stringify(buildStdinHookPayload(payload))}\n`);
     } catch {
       // Ignore broken pipe if child exited immediately.
     }

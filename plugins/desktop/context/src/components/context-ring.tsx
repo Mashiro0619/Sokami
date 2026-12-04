@@ -3,6 +3,7 @@
 import type { SessionId } from "@sokami/contracts";
 import type { ConnectionState } from "@sokami/desktop-connection";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
+import type { SessionSummary } from "@sokami/host-sessions/protocol";
 import type { Source } from "@sokami/store";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@sokami/ui-desktop/components/popover";
@@ -16,11 +17,29 @@ import type { ContextViewStore } from "../store.ts";
 export interface ContextRingInjected {
   sources: {
     connection: Source<ConnectionState>;
+    sessions: Source<readonly SessionSummary[]>;
   };
   onFetchUsage(sessionId: SessionId): Promise<void>;
   onOpenInspector(sessionId: SessionId): void;
   onCompact(sessionId: SessionId): Promise<void>;
   onRefreshPrompt(sessionId: SessionId): Promise<void>;
+}
+
+function formatCompactError(error: unknown, t: ContextRingProps["t"]): string {
+  if (typeof error === "object" && error !== null) {
+    const obj = error as { code?: unknown; message?: unknown; data?: { code?: unknown; message?: unknown } };
+    const code = typeof obj.data?.code === "string" ? obj.data.code : typeof obj.code === "string" ? obj.code : "";
+    if (code === "turn.already_running") return t("context.ring.compactFailedRunning");
+    if (code === "session.compaction_empty") return t("context.ring.compactFailedEmpty");
+    const msg =
+      typeof obj.data?.message === "string" && obj.data.message.trim() !== ""
+        ? obj.data.message.trim()
+        : typeof obj.message === "string" && obj.message.trim() !== ""
+          ? obj.message.trim()
+          : "";
+    if (msg !== "") return t("context.ring.compactFailed", { reason: msg });
+  }
+  return t("context.ring.compactFailedGeneric");
 }
 
 export type ContextRingProps = SlotComponentProps<
@@ -51,6 +70,7 @@ export function ContextRing({
   t,
   useStore,
   useConnection,
+  useSessions,
   onFetchUsage,
   onOpenInspector,
   onCompact,
@@ -58,6 +78,9 @@ export function ContextRing({
 }: ContextRingProps) {
   const connected = useConnection((c) => c.state === "connected");
   const sessionId = target.kind === "session" ? target.sessionId : null;
+  const sessionRunning = useSessions((list) =>
+    sessionId === null ? false : list.find((s) => s.id === sessionId)?.lastTurn?.status === "running",
+  );
   const usage = useStore((s) => (sessionId === null ? undefined : s.usageBySession[sessionId]));
   const compacting = useStore((s) => sessionId !== null && s.compactingSessionId === sessionId);
   const [open, setOpen] = useState(false);
@@ -178,8 +201,8 @@ export function ContextRing({
             type="button"
             size="xs"
             variant="outline"
-            disabled={!connected || compacting}
-            onClick={() => void onCompact(sessionId).catch(() => toast(t("context.ring.compactFailed")))}
+            disabled={!connected || compacting || sessionRunning}
+            onClick={() => void onCompact(sessionId).catch((err) => toast(formatCompactError(err, t)))}
           >
             <Minimize2 className="size-3.5" />
             {compacting ? t("context.ring.compacting") : t("context.ring.compact")}
