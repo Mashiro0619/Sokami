@@ -17,6 +17,7 @@ import { type JsonObject, newId, SokamiError } from "@sokami/contracts";
 import type { AdapterCall, AdapterEndpoint, ModelAdapter } from "@sokami/host-models";
 import type {
   AssistantOutput,
+  CacheRetention,
   ModelMessage,
   ModelProtocol,
   ModelStreamEvent,
@@ -41,7 +42,20 @@ import { classifyError } from "./classify.ts";
 import * as plugin from "./index.ts";
 import { listUrl, RAW_BODY_MAX_LENGTH } from "./list.ts";
 import { ADAPTER_ID, prefixFingerprint, readReplay } from "./replay.ts";
-import { buildContext, buildModel, NO_KEY } from "./request.ts";
+import {
+  applyAnthropicDualSystemBreakpoints,
+  applyQwenCacheControl,
+  buildContext,
+  buildModel,
+  buildOptions,
+  deriveAnthropicUserId,
+  enforceAnthropicMonotonicTtl,
+  ensureResponsesFunctionCallStatus,
+  isWhitelistedLongCacheHost,
+  mergeAnthropicBetaHeader,
+  NO_KEY,
+  stripCustomAnthropicBetaHeader,
+} from "./request.ts";
 import { fixtureResponse } from "./sse-fixtures.ts";
 import { createFauxAdapter } from "./testing.ts";
 
@@ -63,7 +77,7 @@ interface CallOptions {
   fullUrl?: boolean;
   apiKey?: string | undefined;
   authMode?: "default" | "bearer";
-  promptCache?: boolean;
+  cacheRetention?: CacheRetention;
   headers?: Record<string, string>;
   compat?: JsonObject | null;
   modelCompat?: JsonObject | null;
@@ -75,8 +89,11 @@ interface CallOptions {
   system?: string;
   messages?: ModelMessage[];
   tools?: AdapterCall["request"]["tools"];
+  toolTimeline?: AdapterCall["request"]["toolTimeline"];
   toolChoice?: AdapterCall["request"]["toolChoice"];
   temperature?: number;
+  cacheKey?: string;
+  cacheWarming?: boolean;
   input?: AdapterCall["model"]["input"];
   reasoning?: ReasoningLevel;
 }
@@ -90,7 +107,7 @@ function makeCall(options: CallOptions = {}): AdapterCall {
       ...(options.fullUrl === undefined ? {} : { fullUrl: options.fullUrl }),
       apiKey: "apiKey" in options ? options.apiKey : KEY,
       ...(options.authMode === undefined ? {} : { authMode: options.authMode }),
-      ...(options.promptCache === undefined ? {} : { promptCache: options.promptCache }),
+      ...(options.cacheRetention === undefined ? {} : { cacheRetention: options.cacheRetention }),
       headers: options.headers ?? {},
       compat: options.compat ?? null,
       ...(options.modelCompat === undefined ? {} : { modelCompat: options.modelCompat }),
@@ -108,7 +125,10 @@ function makeCall(options: CallOptions = {}): AdapterCall {
       system: options.system ?? "be brief",
       messages: options.messages ?? [{ role: "user", text: "hi" }],
       ...(options.tools === undefined ? {} : { tools: options.tools }),
+      ...(options.toolTimeline === undefined ? {} : { toolTimeline: options.toolTimeline }),
       ...(options.toolChoice === undefined ? {} : { toolChoice: options.toolChoice }),
+      ...(options.cacheKey === undefined ? {} : { cacheKey: options.cacheKey }),
+      ...(options.cacheWarming === undefined ? {} : { cacheWarming: options.cacheWarming }),
       ...(options.temperature === undefined ? {} : { temperature: options.temperature }),
       reasoning: options.reasoning ?? "off",
     },
@@ -1525,16 +1545,16 @@ test("Google Gemini listRemoteModels parses /models?pageSize=1000 and filters ge
   assert.equal(requests[1]?.headers["x-goog-api-key"], undefined);
 });
 
-test("Anthropic Bearer auth, promptCache=false, fullUrl rewrite, and protocol-isolated compat merging", async () => {
+test("Anthropic Bearer auth, cacheRetention=none, fullUrl rewrite, and protocol-isolated compat merging", async () => {
   const w = wired();
 
-  // Anthropic Bearer + promptCache=false + fullUrl.
+  // Anthropic Bearer + cacheRetention="none" + fullUrl.
   const ant = await w.run({
     protocol: "anthropic-messages",
     baseUrl: "https://corp.example.test/anthropic/custom?api-version=2025",
     fullUrl: true,
     authMode: "bearer",
-    promptCache: false,
+    cacheRetention: "none",
   });
   assert.equal(ant.output.outcome, "completed");
   assert.equal(ant.request?.url, "https://corp.example.test/anthropic/custom?api-version=2025");
@@ -1569,14 +1589,14 @@ test("Anthropic Bearer auth, promptCache=false, fullUrl rewrite, and protocol-is
   });
   assert.equal(respFull.request?.url, "https://azure.example.test/openai/responses?api-version=2025-04");
 
-  // Protocol-isolated compat filtering.
+  // Protocol-isolated compat filtering (`supportsDeveloperRole` is shared across completions & responses in pi-ai 1.5.2).
   assert.deepEqual(
     filterCompatForProtocol(
       { supportsStore: false, supportsDeveloperRole: false, maxTokensField: "max_tokens", customFlag: 1 },
       "openai-responses",
       "openai-completions",
     ),
-    { supportsStore: false, customFlag: 1 },
+    { supportsStore: false, supportsDeveloperRole: false, customFlag: 1 },
   );
   assert.deepEqual(
     filterCompatForProtocol(
@@ -1904,4 +1924,424 @@ test("Slice 1 regressions: Gemini 2.5 Pro off omits thinkingConfig, known catalo
   assert.ok(assistantMsg?.role === "assistant" && assistantMsg.content.every((b) => b.type === "text"));
   const resultMsg = g3Ctx.messages[2];
   assert.equal(resultMsg?.role, "user");
+});
+
+test("prompt cache key routing, Anthropic metadata.user_id, xAI header, OpenRouter compat defaults, Qwen payload, and beta merging", async () => {
+  // 1. cacheKey maps to options.sessionId + Anthropic metadata.user_id, and respects promptCache: false & sendMetadataUserId: false.
+  const antCall = makeCall({
+    protocol: "anthropic-messages",
+    modelId: "claude-sonnet-4-6",
+    baseUrl: "https://relay.example.com/v1",
+    headers: { "anthropic-beta": "custom-beta-1, custom-beta-2" },
+    cacheKey: "ses_root_abc123",
+  });
+  const antOpts = buildOptions(antCall, live(), undefined);
+  assert.equal(antOpts.sessionId, "ses_root_abc123");
+  assert.deepEqual(antOpts.metadata, { user_id: deriveAnthropicUserId("ses_root_abc123") });
+  assert.equal((antOpts.headers as Record<string, string>)["anthropic-beta"], undefined);
+
+  const antOptOut = buildOptions(
+    makeCall({
+      protocol: "anthropic-messages",
+      modelId: "claude-sonnet-4-6",
+      baseUrl: "https://relay.example.com/v1",
+      compat: { sendMetadataUserId: false },
+      cacheKey: "ses_root_abc123",
+    }),
+    live(),
+    undefined,
+  );
+  assert.equal(antOptOut.sessionId, "ses_root_abc123");
+  assert.equal(antOptOut.metadata, undefined);
+
+  const disabledOpts = buildOptions(
+    makeCall({
+      protocol: "openai-responses",
+      modelId: "gpt-5.4",
+      baseUrl: "https://api.openai.com/v1",
+      cacheRetention: "none",
+      cacheKey: "ses_root_abc123",
+    }),
+    live(),
+    undefined,
+  );
+  assert.equal(disabledOpts.cacheRetention, "none");
+  assert.equal(disabledOpts.sessionId, undefined);
+
+  // 2. xAI attaches x-grok-conv-id unless already supplied by user headers.
+  const xaiOpts = buildOptions(
+    makeCall({
+      protocol: "openai-responses",
+      modelId: "grok-4.5",
+      baseUrl: "https://api.x.ai/v1",
+      cacheKey: "ses_xai_1",
+    }),
+    live(),
+    undefined,
+  );
+  assert.equal((xaiOpts.headers as Record<string, string>)["x-grok-conv-id"], "ses_xai_1");
+
+  // 3. OpenRouter host-aware compat defaults: anthropic/* gets cacheControlFormat, gemini stays clean, qwen gets onPayload.
+  const orClaude = buildModel(
+    makeCall({
+      protocol: "openai-completions",
+      modelId: "anthropic/claude-sonnet-4-6",
+      baseUrl: "https://openrouter.ai/api/v1",
+    }),
+    undefined,
+  );
+  assert.equal((orClaude.compat as Record<string, unknown>)?.cacheControlFormat, "anthropic");
+  assert.equal((orClaude.compat as Record<string, unknown>)?.sessionAffinityFormat, "openrouter");
+  assert.equal((orClaude.compat as Record<string, unknown>)?.sendSessionAffinityHeaders, true);
+
+  const orGemini = buildModel(
+    makeCall({
+      protocol: "openai-completions",
+      modelId: "google/gemini-3.1-pro-preview",
+      baseUrl: "https://openrouter.ai/api/v1",
+    }),
+    undefined,
+  );
+  assert.equal((orGemini.compat as Record<string, unknown>)?.cacheControlFormat, undefined);
+
+  const orQwenCall = makeCall({
+    protocol: "openai-completions",
+    modelId: "qwen/qwen3-coder",
+    baseUrl: "https://openrouter.ai/api/v1",
+  });
+  const orQwenOpts = buildOptions(orQwenCall, live(), undefined);
+  assert.equal(typeof orQwenOpts.onPayload, "function");
+  const patched = applyQwenCacheControl({
+    tools: [{ type: "function", function: { name: "read" } }],
+    messages: [
+      { role: "system", content: "You are helpful." },
+      { role: "user", content: "first" },
+      { role: "assistant", content: "ok" },
+      { role: "user", content: "second" },
+    ],
+  }) as { tools: Array<Record<string, unknown>>; messages: Array<{ role: string; content: unknown }> };
+  assert.equal(patched.tools[0]?.cache_control, undefined);
+  assert.deepEqual(patched.messages[0]?.content, [
+    { type: "text", text: "You are helpful.", cache_control: { type: "ephemeral" } },
+  ]);
+  assert.equal(patched.messages[1]?.content, "first");
+  assert.deepEqual(patched.messages[3]?.content, [
+    { type: "text", text: "second", cache_control: { type: "ephemeral" } },
+  ]);
+
+  // 4. anthropic-beta stripping & deduplicated merge (preserves explicit empty suppression).
+  assert.equal(
+    mergeAnthropicBetaHeader("interleaved-thinking-2025-05-14, custom-beta-1", [
+      "custom-beta-1",
+      "extended-cache-ttl-2025-04-11",
+    ]),
+    "interleaved-thinking-2025-05-14,custom-beta-1,extended-cache-ttl-2025-04-11",
+  );
+  assert.equal(stripCustomAnthropicBetaHeader({ "Anthropic-Beta": "   " }).suppressAll, true);
+
+  // 5. filterCompatForProtocol knows modern pi-ai@1.5.2 caching keys.
+  const filtered = filterCompatForProtocol(
+    {
+      cacheControlFormat: "anthropic",
+      promptCacheKeyMode: "enabled",
+      supportsLongCacheRetention: false,
+      supportsAdditionalTools: true,
+    },
+    "anthropic-messages",
+    "openai-completions",
+  );
+  assert.deepEqual(filtered, { supportsLongCacheRetention: false });
+
+  // 6. Negative usage.input from google-generative-ai is clamped to 0.
+  let seenBetaHeader: string | null = null;
+  const mockAdapter = createAdapter({
+    logger: quiet,
+    fetch: async (_input, init) => {
+      seenBetaHeader = new Headers(init?.headers).get("anthropic-beta");
+      return new Response("", { status: 200 });
+    },
+    apis: {
+      "google-generative-ai": {
+        streamSimple: () => {
+          const s = createAssistantMessageEventStream();
+          const msg = piMessage({
+            content: [{ type: "text", text: "hi" }],
+            usage: {
+              input: -42,
+              output: 5,
+              cacheRead: 500,
+              cacheWrite: 0,
+              totalTokens: 505,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+            },
+          });
+          s.push({ type: "start", partial: msg });
+          s.push({ type: "text_end", contentIndex: 0, content: "hi", partial: msg });
+          s.push({ type: "done", reason: "stop", message: msg });
+          return s;
+        },
+      },
+      "anthropic-messages": {
+        streamSimple: (_model, _ctx, opts) => {
+          const s = createAssistantMessageEventStream();
+          void opts
+            ?.fetch?.("https://api.anthropic.com/v1/messages", {
+              method: "POST",
+              headers: { "anthropic-beta": "interleaved-thinking-2025-05-14" },
+              body: JSON.stringify({
+                system: [{ type: "text", text: "x", cache_control: { type: "ephemeral", ttl: "1h" } }],
+              }),
+            })
+            .then(() => {
+              const msg = piMessage({ content: [{ type: "text", text: "ok" }] });
+              s.push({ type: "start", partial: msg });
+              s.push({ type: "text_end", contentIndex: 0, content: "ok", partial: msg });
+              s.push({ type: "done", reason: "stop", message: msg });
+            });
+          return s;
+        },
+      },
+    },
+  });
+  const gEnd = endOf(
+    await collect(
+      mockAdapter.stream(makeCall({ protocol: "google-generative-ai", modelId: "gemini-2.5-pro" }), live()),
+    ),
+  );
+  assert.equal(gEnd.usage?.inputTokens, 0);
+  assert.equal(gEnd.usage?.cacheReadTokens, 500);
+
+  await collect(mockAdapter.stream(antCall, live()));
+  assert.equal(
+    seenBetaHeader,
+    "interleaved-thinking-2025-05-14,custom-beta-1,custom-beta-2,extended-cache-ttl-2025-04-11",
+  );
+
+  // 7. Anthropic dual system breakpoints split global + project segments unless message-threads is active.
+  const dual = applyAnthropicDualSystemBreakpoints(
+    { system: [{ type: "text", text: "global\n\nproj", cache_control: { type: "ephemeral" } }] },
+    ["global", "proj"],
+  ) as { system: Array<{ type: string; text: string; cache_control?: unknown }> };
+  assert.deepEqual(dual.system, [
+    { type: "text", text: "global", cache_control: { type: "ephemeral" } },
+    { type: "text", text: "proj", cache_control: { type: "ephemeral" } },
+  ]);
+  assert.equal(
+    applyAnthropicDualSystemBreakpoints(
+      {
+        thread: { type: "create" },
+        system: [{ type: "text", text: "global\n\nproj", cache_control: { type: "ephemeral" } }],
+      },
+      ["global", "proj"],
+    ),
+    undefined,
+  );
+});
+
+test("long cache retention whitelist, monotonic Anthropic TTL, Responses function_call status, and native incremental toolTimeline", () => {
+  // 1. Whitelist allows audited hosts and blocks arbitrary third-party endpoints unless explicitly opted in.
+  assert.equal(
+    isWhitelistedLongCacheHost("anthropic-messages", "https://api.anthropic.com", "claude-sonnet-4-6"),
+    true,
+  );
+  assert.equal(isWhitelistedLongCacheHost("openai-responses", "https://api.openai.com/v1", "gpt-5.4"), true);
+  assert.equal(
+    isWhitelistedLongCacheHost("openai-completions", "https://openrouter.ai/api/v1", "anthropic/claude-sonnet-4-6"),
+    true,
+  );
+  assert.equal(
+    isWhitelistedLongCacheHost("openai-completions", "https://openrouter.ai/api/v1", "google/gemini-2.5-pro"),
+    false,
+  );
+  assert.equal(isWhitelistedLongCacheHost("openai-completions", "https://api.deepseek.com/v1", "deepseek-chat"), false);
+
+  const deepseekLongCall = makeCall({
+    protocol: "openai-completions",
+    baseUrl: "https://api.deepseek.com/v1",
+    modelId: "deepseek-chat",
+    cacheRetention: "long",
+  });
+  const deepseekModel = buildModel(deepseekLongCall, undefined);
+  assert.equal((deepseekModel.compat as Record<string, unknown> | undefined)?.supportsLongCacheRetention, false);
+  assert.equal(buildOptions(deepseekLongCall, live(), undefined).cacheRetention, "short");
+
+  const deepseekOptIn = makeCall({
+    protocol: "openai-completions",
+    baseUrl: "https://relay.example.com/v1",
+    modelId: "claude-sonnet-4-6",
+    cacheRetention: "long",
+    compat: { supportsLongCacheRetention: true },
+  });
+  assert.equal(buildOptions(deepseekOptIn, live(), undefined).cacheRetention, "long");
+
+  const anthropicLong = makeCall({
+    protocol: "anthropic-messages",
+    baseUrl: "https://api.anthropic.com",
+    modelId: "claude-sonnet-4-6",
+    cacheRetention: "long",
+  });
+  assert.equal(buildOptions(anthropicLong, live(), undefined).cacheRetention, "long");
+
+  // 2. Monotonic TTL strips 1h after any 5m/bare ephemeral breakpoint across tools -> system -> messages.
+  const fixed = enforceAnthropicMonotonicTtl({
+    tools: [{ name: "read", cache_control: { type: "ephemeral" } }],
+    system: [{ type: "text", text: "sys", cache_control: { type: "ephemeral", ttl: "1h" } }],
+    messages: [
+      { role: "user", content: [{ type: "text", text: "hi", cache_control: { type: "ephemeral", ttl: "1h" } }] },
+    ],
+  }) as {
+    system: Array<{ cache_control: Record<string, unknown> }>;
+    messages: Array<{ content: Array<{ cache_control: Record<string, unknown> }> }>;
+  };
+  assert.deepEqual(fixed.system[0]?.cache_control, { type: "ephemeral" });
+  assert.deepEqual(fixed.messages[0]?.content[0]?.cache_control, { type: "ephemeral" });
+  assert.equal(
+    enforceAnthropicMonotonicTtl({
+      tools: [{ name: "read", cache_control: { type: "ephemeral", ttl: "1h" } }],
+      system: [{ type: "text", text: "sys", cache_control: { type: "ephemeral", ttl: "1h" } }],
+      messages: [{ role: "user", content: [{ type: "text", text: "hi", cache_control: { type: "ephemeral" } }] }],
+    }),
+    undefined,
+  );
+
+  // 3. Responses payload guard stamps status: "completed" on replayed function_call items without mutating other items.
+  const patched = ensureResponsesFunctionCallStatus({
+    input: [
+      { type: "message", role: "user", content: "hi" },
+      { type: "function_call", call_id: "c1", name: "read", arguments: "{}" },
+      { type: "function_call", call_id: "c2", name: "write", arguments: "{}", status: "incomplete" },
+    ],
+  }) as { input: Array<Record<string, unknown>> };
+  assert.equal(patched.input[1]?.status, "completed");
+  assert.equal(patched.input[2]?.status, "incomplete");
+  assert.equal(ensureResponsesFunctionCallStatus({ input: [{ type: "message", role: "user" }] }), undefined);
+
+  // 4. Native toolTimeline emits inline system delta messages when compat enables mid-convo tool changes,
+  //    keeping earlier Anthropic thinking blocks intact via per-step tool snapshot prefix fingerprinting.
+  const readTool = { name: "read", description: "Read file", parameters: { type: "object" } };
+  const mcpTool = { name: "mcp_search", description: "Search docs", parameters: { type: "object" } };
+  const user0: ModelMessage = { role: "user", text: "step 1" };
+  const step1Prefix = prefixFingerprint("be brief", [user0], [readTool]);
+  const asst0: ModelMessage = {
+    role: "assistant",
+    source: { providerId: PROVIDER, modelId: "claude-sonnet-4-6" },
+    output: {
+      outcome: "completed",
+      blocks: [
+        { type: "thinking", text: "deep thought" },
+        { type: "text", text: "calling soon" },
+      ],
+      replay: {
+        adapter: ADAPTER_ID,
+        version: 1,
+        data: {
+          protocol: "anthropic-messages",
+          baseUrl: "https://api.anthropic.com",
+          prefix: step1Prefix,
+          blocks: [{ type: "thinking", signature: "sig_abc" }, { type: "text" }],
+        },
+      },
+    },
+  };
+  const user1: ModelMessage = { role: "user", text: "step 2 after load" };
+  const deltaCall = makeCall({
+    protocol: "anthropic-messages",
+    baseUrl: "https://api.anthropic.com",
+    modelId: "claude-sonnet-4-6",
+    compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true },
+    messages: [user0, asst0, user1],
+    tools: [readTool, mcpTool],
+    toolTimeline: [
+      { beforeMessageIndex: 0, tools: [readTool] },
+      { beforeMessageIndex: 2, tools: [readTool, mcpTool] },
+    ],
+  });
+  const ctx = buildContext(deltaCall, buildModel(deltaCall, undefined), quiet);
+  assert.deepEqual(
+    ctx.tools?.map((t) => t.name),
+    ["read"],
+  );
+  assert.equal(ctx.messages.length, 4);
+  assert.equal(ctx.messages[1]?.role, "assistant");
+  if (ctx.messages[1]?.role === "assistant") {
+    assert.ok(ctx.messages[1].content.some((b) => b.type === "thinking" && b.thinkingSignature === "sig_abc"));
+  }
+  const deltaMsg = ctx.messages[2];
+  assert.equal(deltaMsg?.role, "system");
+  if (deltaMsg?.role === "system") {
+    assert.deepEqual(
+      deltaMsg.toolsAdded?.map((t) => t.name),
+      ["mcp_search"],
+    );
+    assert.equal(deltaMsg.toolsRemoved, undefined);
+  }
+});
+
+test("cacheWarming skips non-adaptive Anthropic budget thinking and wraps replayable requests with maxTokens=1", async () => {
+  const seenOptions: Array<{
+    maxTokens: number | undefined;
+    disableContinuation: boolean | undefined;
+    maxRetries: number | undefined;
+  }> = [];
+  const adapter = createAdapter({
+    logger: quiet,
+    fetch: () => Promise.reject(new Error("unexpected network fetch")),
+    apis: {
+      "anthropic-messages": {
+        streamSimple: (_model, _context, options) => {
+          seenOptions.push({
+            maxTokens: options?.maxTokens,
+            disableContinuation: (options as { disableContinuation?: boolean } | undefined)?.disableContinuation,
+            maxRetries: options?.maxRetries,
+          });
+          const s = createAssistantMessageEventStream();
+          const msg = fauxAssistantMessage([], { stopReason: "length" });
+          msg.usage.cacheRead = 25_000;
+          msg.usage.output = 1;
+          queueMicrotask(() => {
+            s.push({ type: "start", partial: msg });
+            s.push({ type: "done", reason: "length", message: msg });
+          });
+          return s;
+        },
+      },
+    },
+  });
+
+  // Non-adaptive budget thinking -> skipped without hitting streamSimple!
+  const skipped = endOf(
+    await collect(
+      adapter.stream(
+        makeCall({
+          protocol: "anthropic-messages",
+          modelId: "claude-sonnet-4-5",
+          reasoning: "high",
+          cacheWarming: true,
+        }),
+        live(),
+      ),
+    ),
+  );
+  assert.equal(skipped.outcome, "completed");
+  assert.equal(skipped.usage, undefined);
+  assert.equal(seenOptions.length, 0);
+
+  // Adaptive thinking -> sends 1-token non-continuing ping and preserves usage even with empty text.
+  const warmed = endOf(
+    await collect(
+      adapter.stream(
+        makeCall({
+          protocol: "anthropic-messages",
+          modelId: "claude-opus-4-6",
+          reasoning: "high",
+          compat: { forceAdaptiveThinking: true },
+          cacheWarming: true,
+        }),
+        live(),
+      ),
+    ),
+  );
+  assert.equal(warmed.outcome, "truncated");
+  assert.equal(warmed.usage?.cacheReadTokens, 25_000);
+  assert.deepEqual(seenOptions, [{ maxTokens: 1, disableContinuation: true, maxRetries: 0 }]);
 });

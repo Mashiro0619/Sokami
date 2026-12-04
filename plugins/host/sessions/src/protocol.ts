@@ -83,6 +83,30 @@ export interface UserMessageItem {
   delivery?: UserMessageDelivery;
 }
 
+/** Attribution category when an established prompt cache prefix drops below 50% hit rate. */
+export type CacheBreakReason =
+  | "tools_changed"
+  | "system_changed"
+  | "prefix_mutated"
+  | "params_changed"
+  | "ttl_or_upstream_evicted";
+
+/** Compact attribution attached to an assistant step when a prompt cache break is detected. */
+export interface CacheBreakDiagnostic {
+  reason: CacheBreakReason;
+  prevPromptTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  inputTokens: number;
+  /** Elapsed wall-clock time since the prior settled step in milliseconds. */
+  elapsedMs: number;
+  addedTools?: string[];
+  removedTools?: string[];
+  modifiedTools?: string[];
+  firstDiffIndex?: number;
+  changedParams?: string[];
+}
+
 export interface AssistantMessageItem {
   type: "assistantMessage";
   id: ItemId;
@@ -113,6 +137,8 @@ export interface AssistantMessageItem {
   usage?: ModelUsage;
   /** Monotonic timing measured for this assistant step's model request, when recorded. */
   timing?: ModelTiming;
+  /** Present when this step's cache read dropped unexpectedly relative to the preceding settled step. */
+  cacheBreak?: CacheBreakDiagnostic;
 }
 
 export interface ToolCallItem {
@@ -327,6 +353,8 @@ export interface ContextInspection {
   toolCount: number;
   messageCount: number;
   messagesPreview: ContextMessagePreview[];
+  /** Most recent prompt cache break recorded in the active window, if any. */
+  lastCacheBreak?: CacheBreakDiagnostic;
 }
 
 /** Settings keys owned by `@sokami/host-sessions`. */
@@ -338,6 +366,7 @@ export const SessionSettingsKey = {
   compactionThreshold: "sessions.compactionThreshold",
   compactionModel: "sessions.compactionModel",
   compactionReasoning: "sessions.compactionReasoning",
+  cacheWarmingEnabled: "sessions.cacheWarmingEnabled",
 } as const;
 export type SessionSettingsKey = (typeof SessionSettingsKey)[keyof typeof SessionSettingsKey];
 
@@ -423,6 +452,7 @@ declare module "@sokami/contracts" {
     "sessions.compactionThreshold": number;
     "sessions.compactionModel": ModelId | null;
     "sessions.compactionReasoning": ReasoningLevel | null;
+    "sessions.cacheWarmingEnabled": boolean;
   }
 
   interface Methods {

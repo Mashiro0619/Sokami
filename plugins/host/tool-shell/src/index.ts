@@ -5,12 +5,13 @@ import type { Context } from "@deepseek-ai/cordis";
 import { type BackgroundJobId, isId, type ParamsOf, type SessionId, SokamiError } from "@sokami/contracts";
 // Type only: brings in injected Host service declarations.
 import type {} from "@sokami/host-rpc";
+import type {} from "@sokami/host-sessions";
 import type {} from "@sokami/host-settings";
 import type {} from "@sokami/host-tools";
 import { z } from "zod";
 import { createShellJobManager, type ShellJobManager } from "./jobs.ts";
 import { type BackgroundJobInfo, ShellErrorCode, ShellLimits, type ShellPreference } from "./protocol.ts";
-import { createShellTools } from "./tools.ts";
+import { buildShellEnvironmentContext, createShellTools } from "./tools.ts";
 
 export { attachProcessTreeGuard, type ProcessTreeGuard } from "@sokami/process-tree";
 export { createShellJobManager, type ShellJobManager, type ShellRunOutcome, type ShellRunRequest } from "./jobs.ts";
@@ -161,4 +162,19 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   for (const def of definitions) {
     ctx.tools.register(def);
   }
+
+  // Emit active shell & syntax rules via append-only context message so changing `tool-shell.preference`
+  // never mutates the `shell` tool schema or invalidates the prompt cache prefix.
+  ctx.plugin({
+    name: "tool-shell-context",
+    inject: ["sessions"],
+    apply(inner: Context) {
+      inner.sessions.registerContextSource({
+        id: "environment-shell",
+        order: 42,
+        refreshWhenChanged: true,
+        collect: () => buildShellEnvironmentContext(getPreference()),
+      });
+    },
+  });
 }

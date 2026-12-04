@@ -3,6 +3,7 @@
 import type { JsonObject, ModelProviderId } from "@sokami/contracts";
 import type {
   AuthMode,
+  CacheRetention,
   GlobalProxyMode,
   Model,
   ModelInputKind,
@@ -32,8 +33,8 @@ export interface AdapterEndpoint {
   apiKey: string | undefined;
   /** Auth header mode; defaults to `"default"`. */
   authMode?: AuthMode;
-  /** Whether prompt cache markers are enabled; defaults to `true`. */
-  promptCache?: boolean;
+  /** Prompt cache retention policy; defaults to `"short"`. */
+  cacheRetention?: CacheRetention;
   headers: Record<string, string>;
   /** Provider-level compat object. */
   compat: JsonObject | null;

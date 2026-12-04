@@ -133,7 +133,7 @@ function sameProviderConnection(a: ModelProvider, b: ModelProvider): boolean {
     a.apiKey.envVar === b.apiKey.envVar &&
     a.apiKey.envSet === b.apiKey.envSet &&
     a.authMode === b.authMode &&
-    a.promptCache === b.promptCache &&
+    a.cacheRetention === b.cacheRetention &&
     JSON.stringify(a.headers) === JSON.stringify(b.headers) &&
     JSON.stringify(a.compat) === JSON.stringify(b.compat) &&
     JSON.stringify(a.proxy) === JSON.stringify(b.proxy)

@@ -35,7 +35,7 @@ const MODEL: Model = {
   input: ["text"],
   compat: null,
   authMode: null,
-  promptCache: null,
+  cacheRetention: null,
   revision: "r1",
   createdAt: 1,
   updatedAt: 1,

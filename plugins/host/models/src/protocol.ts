@@ -9,6 +9,9 @@ export type ModelProtocol = "openai-completions" | "openai-responses" | "anthrop
 /** How the API key header is sent. `"default"` uses the protocol's native header; `"bearer"` sends `Authorization: Bearer`. */
 export type AuthMode = "default" | "bearer";
 
+/** Prompt cache retention policy: `"none"` disables caching, `"short"` uses default TTL (~5m), `"long"` requests extended TTL on whitelisted hosts (Anthropic 1h / OpenAI 24h / GPT-5.6+ 30m). */
+export type CacheRetention = "none" | "short" | "long";
+
 /** How hard the model is asked to think. `off` sends no thinking parameter. */
 export type ReasoningLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
@@ -52,8 +55,8 @@ export interface ModelProvider {
   apiKey: ModelProviderApiKey;
   /** Default auth header mode for models under this provider. */
   authMode: AuthMode;
-  /** Default prompt cache behavior (`false` disables `cache_control` markers on Anthropic). */
-  promptCache: boolean;
+  /** Default prompt cache retention policy for models under this provider (`"short"` by default). */
+  cacheRetention: CacheRetention;
   headers: Record<string, string>;
   compat: JsonObject | null;
   /** Per-provider outbound proxy override; defaults to `{ mode: "inherit" }`. */
@@ -96,8 +99,8 @@ export interface Model {
   compat: JsonObject | null;
   /** Per-model auth mode override; `null` inherits the provider's `authMode`. */
   authMode: AuthMode | null;
-  /** Per-model prompt cache override; `null` inherits the provider's `promptCache`. */
-  promptCache: boolean | null;
+  /** Per-model prompt cache retention override; `null` inherits the provider's `cacheRetention`. */
+  cacheRetention: CacheRetention | null;
   revision: string;
   createdAt: number;
   updatedAt: number;
@@ -113,7 +116,7 @@ export interface ModelProviderInput {
   /** POSIX environment variable name fallback when no local key is stored. */
   apiKeyEnv?: string | null;
   authMode?: AuthMode;
-  promptCache?: boolean;
+  cacheRetention?: CacheRetention;
   headers?: Record<string, string>;
   compat?: JsonObject | null;
   proxy?: ProviderProxy;
@@ -129,7 +132,7 @@ export interface ModelProviderPatch {
   /** Left out: kept. A string: replaced. `null`: cleared. */
   apiKeyEnv?: string | null;
   authMode?: AuthMode;
-  promptCache?: boolean;
+  cacheRetention?: CacheRetention;
   /** Replaces all headers when given. */
   headers?: Record<string, string>;
   compat?: JsonObject | null;
@@ -157,7 +160,7 @@ export interface ModelInput {
   input?: ModelInputKind[];
   compat?: JsonObject | null;
   authMode?: AuthMode | null;
-  promptCache?: boolean | null;
+  cacheRetention?: CacheRetention | null;
 }
 
 export type ModelPatch = Partial<Omit<ModelInput, "providerId">>;
@@ -174,7 +177,7 @@ export interface ModelProviderDraft {
   /** Left out: the saved `apiKeyEnv` of `providerId`. `null`: no environment variable fallback. */
   apiKeyEnv?: string | null;
   authMode?: AuthMode;
-  promptCache?: boolean;
+  cacheRetention?: CacheRetention;
   /** Left out: the saved ones of `providerId`, or none. */
   headers?: Record<string, string>;
   compat?: JsonObject | null;
@@ -196,7 +199,7 @@ export interface ExportedModelConfig {
   input: ModelInputKind[];
   compat: JsonObject | null;
   authMode: AuthMode | null;
-  promptCache: boolean | null;
+  cacheRetention: CacheRetention | null;
 }
 
 /** One provider entry inside a portable zero-secret configuration export. Never contains API key secrets. */
@@ -207,7 +210,7 @@ export interface ExportedProviderConfig {
   fullUrl: boolean;
   apiKeyEnv: string | null;
   authMode: AuthMode;
-  promptCache: boolean;
+  cacheRetention: CacheRetention;
   headers: Record<string, string>;
   compat: JsonObject | null;
   proxy: ProviderProxy;
@@ -323,6 +326,12 @@ export interface ModelToolDefinition {
   parameters: JsonObject;
 }
 
+/** One active tool-set snapshot aligned to `messages[beforeMessageIndex]` for native mid-conversation tool deltas. */
+export interface ModelToolTimelineEntry {
+  beforeMessageIndex: number;
+  tools: ModelToolDefinition[];
+}
+
 /** Provider-neutral tool choice directive. */
 export type ToolChoice = "auto" | "none";
 
@@ -375,14 +384,28 @@ export interface ModelRequest {
   /** Wire protocol to use for this request; defaults to the model's default protocol. */
   protocol?: ModelProtocol;
   system: string;
+  /** Optional static system segments (e.g. `[globalBase, projectAndPreset]`) for dual cache breakpoints on Anthropic. */
+  systemParts?: readonly string[];
   messages: ModelMessage[];
   /** Tools declared for this request; omitted or empty means plain text generation. */
   tools?: ModelToolDefinition[];
+  /**
+   * Optional ordered snapshots of `tools` across the active window (`>= 2` entries when tools changed mid-window).
+   * Adapters for providers supporting native incremental tool updates emit inline diffs instead of rewriting the leading tool list.
+   */
+  toolTimeline?: ModelToolTimelineEntry[];
   /** Optional provider-neutral tool choice (`"auto"` or `"none"`). */
   toolChoice?: ToolChoice;
   reasoning: ReasoningLevel;
   /** Optional sampling temperature override (e.g. `0` for deterministic auto-review). */
   temperature?: number;
+  /** Optional stable prompt-cache / sticky-routing session key (e.g. root `sessionId` or `guardian:<id>`). */
+  cacheKey?: string;
+  /**
+   * When `true`, sends a 1-token non-continuing replay ping (`maxTokens: 1, disableContinuation: true, maxRetries: 0`)
+   * solely to refresh provider prompt cache TTL; adapters skip non-replayable models (e.g. budget-based thinking).
+   */
+  cacheWarming?: boolean;
   /** Left out: the model's `maxOutputTokens`. */
   maxOutputTokens?: number;
 }

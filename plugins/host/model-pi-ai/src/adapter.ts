@@ -2,6 +2,8 @@
 
 import {
   type AssistantMessageEvent,
+  getCacheWarmingRequestOptions,
+  isCacheWarmingReplayable,
   isContextOverflow,
   normalizeContext,
   type AssistantMessage as PiAssistantMessage,
@@ -43,8 +45,10 @@ import {
   buildOptions,
   hasAuthHeader,
   isOAuthKey,
+  mergeAnthropicBetaHeader,
   NO_KEY,
   OAUTH_REJECTED,
+  stripCustomAnthropicBetaHeader,
 } from "./request.ts";
 
 /** Maximum `Retry-After` wait respected from a provider response (2 minutes). */
@@ -107,16 +111,24 @@ interface OpenBlock {
   ended: AssistantBlock | undefined;
 }
 
+function nonNegToken(value: number): number {
+  return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
 function usageOf(usage: PiUsage | undefined): ModelUsage | undefined {
   if (usage === undefined) return undefined;
-  if (usage.input === 0 && usage.output === 0 && usage.cacheRead === 0 && usage.cacheWrite === 0) return undefined;
+  const inputTokens = nonNegToken(usage.input);
+  const outputTokens = nonNegToken(usage.output);
+  const cacheReadTokens = nonNegToken(usage.cacheRead);
+  const cacheWriteTokens = nonNegToken(usage.cacheWrite);
+  if (inputTokens === 0 && outputTokens === 0 && cacheReadTokens === 0 && cacheWriteTokens === 0) return undefined;
   const result: ModelUsage = {
-    inputTokens: usage.input,
-    outputTokens: usage.output,
-    cacheReadTokens: usage.cacheRead,
-    cacheWriteTokens: usage.cacheWrite,
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
   };
-  if (usage.reasoning !== undefined) result.reasoningTokens = usage.reasoning;
+  if (usage.reasoning !== undefined) result.reasoningTokens = nonNegToken(usage.reasoning);
   return result;
 }
 
@@ -227,7 +239,11 @@ export function createAdapter(options: AdapterOptions): PiAiAdapter {
         const hasContent = list.some(
           (block) => (block.type === "text" && block.text.trim() !== "") || block.type === "toolCall",
         );
-        if ((message.stopReason === "stop" || message.stopReason === "toolUse") && !hasContent) {
+        if (
+          (message.stopReason === "stop" || message.stopReason === "toolUse") &&
+          !hasContent &&
+          request.cacheWarming !== true
+        ) {
           return failed(ModelErrorCode.emptyResponse, raw, message);
         }
         const isTruncated = message.stopReason === "length";
@@ -384,6 +400,8 @@ export function createAdapter(options: AdapterOptions): PiAiAdapter {
         (endpoint.protocol === "anthropic-messages" || endpoint.protocol === "google-generative-ai");
       const needsGoogleNoKeyStrip =
         endpoint.protocol === "google-generative-ai" && endpoint.apiKey === undefined && hasAuthHeader(endpoint);
+      const customAnthropicBetas =
+        endpoint.protocol === "anthropic-messages" ? stripCustomAnthropicBetaHeader(endpoint.headers) : undefined;
       const observedFetch: typeof globalThis.fetch = async (input, init) => {
         let nextInput = input;
         let nextInit = init;
@@ -403,7 +421,19 @@ export function createAdapter(options: AdapterOptions): PiAiAdapter {
             nextInput = target;
           }
         }
-        if (needsBearerRewrite || needsGoogleNoKeyStrip) {
+        const extraAnthropicBetas: string[] = [];
+        if (
+          endpoint.protocol === "anthropic-messages" &&
+          customAnthropicBetas !== undefined &&
+          !customAnthropicBetas.suppressAll
+        ) {
+          extraAnthropicBetas.push(...customAnthropicBetas.customBetas);
+          const rawBody = nextInit?.body;
+          if (typeof rawBody === "string" && /"ttl"\s*:\s*"1h"/.test(rawBody)) {
+            extraAnthropicBetas.push("extended-cache-ttl-2025-04-11");
+          }
+        }
+        if (needsBearerRewrite || needsGoogleNoKeyStrip || extraAnthropicBetas.length > 0) {
           const headers = new Headers(
             nextInit?.headers ?? (nextInput instanceof Request ? nextInput.headers : undefined),
           );
@@ -415,6 +445,10 @@ export function createAdapter(options: AdapterOptions): PiAiAdapter {
           if (needsGoogleNoKeyStrip && headers.get("x-goog-api-key") === NO_KEY) {
             headers.delete("x-goog-api-key");
           }
+          if (extraAnthropicBetas.length > 0) {
+            const merged = mergeAnthropicBetaHeader(headers.get("anthropic-beta"), extraAnthropicBetas);
+            if (merged !== "") headers.set("anthropic-beta", merged);
+          }
           nextInit = { ...nextInit, headers };
         }
         const response = await baseTransportFetch(nextInput, nextInit);
@@ -424,7 +458,15 @@ export function createAdapter(options: AdapterOptions): PiAiAdapter {
         return response;
       };
       const isGoogle = endpoint.protocol === "google-generative-ai";
-      const streamOptions = buildOptions(call, controller.signal, isGoogle ? undefined : observedFetch);
+      const baseOptions = buildOptions(call, controller.signal, isGoogle ? undefined : observedFetch, {
+        compat: description.compat as Record<string, unknown> | undefined,
+      });
+      if (request.cacheWarming === true && !isCacheWarmingReplayable(description, baseOptions)) {
+        yield { type: "end", output: { blocks: [], outcome: "completed" } };
+        return;
+      }
+      const streamOptions =
+        request.cacheWarming === true ? getCacheWarmingRequestOptions(baseOptions, controller.signal) : baseOptions;
       const events = isGoogle
         ? (() => {
             releaseFetchScope = acquireScopedFetch();

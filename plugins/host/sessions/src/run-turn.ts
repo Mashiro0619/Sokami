@@ -18,7 +18,9 @@ import {
 import type { ModelService } from "@sokami/host-models";
 import type {
   AssistantOutput,
+  CacheRetention,
   ModelImagePart,
+  ModelRequest,
   ModelStreamEvent,
   ModelToolDefinition,
   ToolCallBlock,
@@ -29,15 +31,22 @@ import type { RpcService } from "@sokami/host-rpc";
 import type { ToolExecutionContext, ToolResult, ToolScopeContext, ToolService } from "@sokami/host-tools";
 import {
   extractValidSessionMentionIds,
-  formatSystemReminder,
-  formatUserTextWithAttachments,
   type HistoryHydration,
-  historyMessages,
+  historyProjection,
   lastDeclaredTools,
   latestSystemSnapshot,
+  resolveSessionCacheKey,
   stepRequest,
 } from "./build-request.ts";
-import { runSessionCompaction } from "./compaction.ts";
+import {
+  detectCacheBreak,
+  fingerprintModelRequest,
+  promptTokensOf,
+  type RequestCacheFingerprint,
+  type SettledStepFingerprint,
+} from "./cache-diagnostics.ts";
+import { createCacheWarmer } from "./cache-warming.ts";
+import { type PrecomputedCompaction, precomputeWarmCompaction, runSessionCompaction } from "./compaction.ts";
 import { activeWindowBoundarySeq, extractLoadedRulePaths, inspectSessionContext } from "./context-inspector.ts";
 import type { EventOf, SessionEvent, StepSnapshot } from "./events.ts";
 import {
@@ -52,8 +61,10 @@ import {
   startedTurn,
   userMessageItem,
 } from "./fold-events.ts";
+import { findLatestBalancedPrefixSeq } from "./fork.ts";
 import {
   type AssistantMessageItem,
+  type CacheBreakDiagnostic,
   type ItemDelta,
   type QueuedMessage,
   QueueErrorCode,
@@ -120,7 +131,7 @@ export interface TurnRunnerOptions {
     | undefined;
   /** Optional 3-layer prompt & AGENTS.md discovery service. */
   getPrompts?: () =>
-    | Pick<
+    | (Pick<
         PromptService,
         | "resolveSlot"
         | "renderSystem"
@@ -128,7 +139,8 @@ export interface TurnRunnerOptions {
         | "discoverRootRules"
         | "discoverNestedRules"
         | "formatRules"
-      >
+      > &
+        Partial<Pick<PromptService, "renderEnvironment">>)
     | undefined;
   /** Optional resources store for lazy per-model image downscaling, session attachment, and blob path hints. */
   getResources?: () => Pick<ResourceService, "ensureImageVariant" | "getBlobPath" | "attachToSession"> | undefined;
@@ -188,6 +200,10 @@ export interface TurnRunnerOptions {
   now(): number;
   /** The operating system as the system prompt names it. */
   os(): string;
+  /** Optional callback reading whether opt-in adaptive idle cache warming is enabled (`false` by default). */
+  isCacheWarmingEnabled?: () => boolean;
+  /** Optional informational logger for prompt-cache diagnostics & warming telemetry. */
+  info?: (message: string, fields: Record<string, unknown>) => void;
   error(message: string, fields: Record<string, unknown>): void;
   /** A turn ended as `completed`; called in the same synchronous step, after its notifications. */
   onCompleted(sessionId: SessionId, step: StepSnapshot): void;
@@ -232,6 +248,8 @@ export interface TurnRunner {
   running(
     sessionId: SessionId,
   ): { turnId: TurnId; item: AssistantMessageItem; items: (AssistantMessageItem | ToolCallItem)[] } | undefined;
+  /** Cancels pending idle cache-warming timers, background pre-compaction, and prefix fingerprints for `sessionId`. */
+  clearCacheState(sessionId: SessionId): void;
   shutdown(): Promise<void>;
 }
 
@@ -273,6 +291,14 @@ interface RunningTurn {
   /** Workspace root resolved for this turn. */
   cwd: string;
   projectId: ProjectId | null;
+  /** Fingerprint & payload snapshot of the currently streaming step for Cache-Break attribution and idle warming. */
+  pendingFingerprint?: RequestCacheFingerprint | undefined;
+  pendingRequest?: ModelRequest | undefined;
+  pendingCacheRetention?: CacheRetention | undefined;
+  /** Last Cache-Break attribution computed when the current step's stream settled (consumed on `assistant.message` write). */
+  stepCacheBreak?: CacheBreakDiagnostic | undefined;
+  /** Prompt token count of the most recently settled step in this turn (for idle cache warming arming). */
+  lastSettledPromptTokens?: number | undefined;
   ended: Promise<void>;
   settle: { resolve(): void; reject(error: unknown): void };
 }
@@ -294,10 +320,234 @@ function toolsEqual(a: readonly ModelToolDefinition[] | undefined, b: readonly M
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+/** Parses `- Key: Value` lines from full or incremental `environment` context messages. */
+function foldEnvironmentEntries(events: readonly SessionEvent[]): { hasPrior: boolean; map: Map<string, string> } {
+  const boundarySeq = activeWindowBoundarySeq(events);
+  const map = new Map<string, string>();
+  let hasPrior = false;
+  for (const evt of events) {
+    if (evt.seq <= boundarySeq || evt.type !== "context.message" || evt.body.source !== "environment") continue;
+    hasPrior = true;
+    for (const line of evt.body.text.split(/\r?\n/)) {
+      const m = /^- ([^:]+):\s*(.*)$/.exec(line);
+      if (m?.[1] === undefined) continue;
+      const val = m[2] ?? "";
+      if (val === "(removed)") map.delete(m[1]);
+      else map.set(m[1], val);
+    }
+  }
+  return { hasPrior, map };
+}
+
+/** Returns a full `environment` block on first emit in the active window, a minimal delta on later drift, or `undefined` when unchanged. */
+function computeEnvironmentContextUpdate(events: readonly SessionEvent[], nextRendered: string): string | undefined {
+  const trimmed = nextRendered.trim();
+  if (trimmed === "") return undefined;
+  const { hasPrior, map: prevMap } = foldEnvironmentEntries(events);
+  if (!hasPrior) return trimmed;
+  const nextMap = new Map<string, string>();
+  for (const line of trimmed.split(/\r?\n/)) {
+    const m = /^- ([^:]+):\s*(.*)$/.exec(line);
+    if (m?.[1] !== undefined) nextMap.set(m[1], m[2] ?? "");
+  }
+  const changes: string[] = [];
+  for (const [key, value] of nextMap) {
+    if (prevMap.get(key) !== value) changes.push(`- ${key}: ${value}`);
+  }
+  for (const key of prevMap.keys()) {
+    if (!nextMap.has(key)) changes.push(`- ${key}: (removed)`);
+  }
+  return changes.length === 0 ? undefined : `Environment updated:\n${changes.join("\n")}`;
+}
+
+/** Builds a merged `tool:<name>` description map keeping previously declared descriptions locked inside the active window. */
+function lockToolDescriptionOverrides(
+  prevDeclared: readonly ModelToolDefinition[] | undefined,
+  liveOverrides: ReadonlyMap<string, string> | undefined,
+): ReadonlyMap<string, string> | undefined {
+  if (prevDeclared === undefined || prevDeclared.length === 0) return liveOverrides;
+  const locked = new Map<string, string>(liveOverrides ?? []);
+  for (const tool of prevDeclared) {
+    locked.set(tool.name, tool.description);
+  }
+  return locked;
+}
+
+function normalizeRulePathKey(p: string): string {
+  return process.platform === "win32" ? p.toLowerCase() : p;
+}
+
 /** Creates the turn runner. Nothing runs yet. */
 export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
   const { store, models, rpc, summaryOf, now } = options;
   const turns = new Map<SessionId, RunningTurn>();
+  const lastStepFingerprints = new Map<SessionId, SettledStepFingerprint>();
+  interface PrecompactionSlot {
+    upToSeq: number;
+    expiresAt: number;
+    controller: AbortController;
+    promise: Promise<PrecomputedCompaction | null>;
+    result?: PrecomputedCompaction | null;
+  }
+  const PRECOMPACT_LEAD_RATIO = 0.12;
+  const PRECOMPACT_MIN_TOKENS = 16_000;
+  const PRECOMPACT_TTL_MS = 240_000;
+  const precomputedCompactions = new Map<SessionId, PrecompactionSlot>();
+
+  const cancelPrecompaction = (sessionId: SessionId): void => {
+    const existing = precomputedCompactions.get(sessionId);
+    if (existing === undefined) return;
+    if (!existing.controller.signal.aborted) existing.controller.abort();
+    precomputedCompactions.delete(sessionId);
+  };
+
+  const cacheWarmer = createCacheWarmer({
+    isEnabled: () => options.isCacheWarmingEnabled?.() === true,
+    stream: (req, signal) => models.stream(req, signal),
+    onPing: (info) => {
+      options.info?.("prompt cache warming ping", info);
+    },
+  });
+
+  const clearCacheState = (sessionId: SessionId): void => {
+    cacheWarmer.cancel(sessionId);
+    cancelPrecompaction(sessionId);
+    lastStepFingerprints.delete(sessionId);
+  };
+
+  const resolveEffectiveCacheRetention = (modelId: ModelRequest["modelId"]): CacheRetention => {
+    const m = models.getModel(modelId);
+    if (m === undefined) return "short";
+    if (m.cacheRetention !== null) return m.cacheRetention;
+    return models.getProvider(m.providerId)?.cacheRetention ?? "short";
+  };
+
+  const recordDispatchedRequest = (entry: RunningTurn, request: ModelRequest): void => {
+    const retention = resolveEffectiveCacheRetention(request.modelId);
+    entry.pendingRequest = request;
+    entry.pendingCacheRetention = retention;
+    entry.pendingFingerprint = fingerprintModelRequest(request, { cacheRetention: retention, timestamp: now() });
+    entry.stepCacheBreak = undefined;
+  };
+
+  const consumeStepCacheBreak = (entry: RunningTurn): CacheBreakDiagnostic | undefined => {
+    const value = entry.stepCacheBreak;
+    entry.stepCacheBreak = undefined;
+    return value;
+  };
+
+  const evaluateStepCacheBreak = (entry: RunningTurn, output: AssistantOutput): void => {
+    const fp = entry.pendingFingerprint;
+    entry.pendingFingerprint = undefined;
+    if (fp === undefined || output.usage === undefined) return;
+    const promptTokens = promptTokensOf(output.usage);
+    if (promptTokens <= 0) return;
+    entry.lastSettledPromptTokens = promptTokens;
+    const prev = lastStepFingerprints.get(entry.sessionId);
+    if (prev !== undefined) {
+      const diagnostic = detectCacheBreak(prev, fp, output.usage);
+      if (diagnostic !== undefined) {
+        entry.stepCacheBreak = diagnostic;
+        options.info?.("prompt cache break detected", {
+          sessionId: entry.sessionId,
+          stepId: entry.step.stepId,
+          ...diagnostic,
+        });
+      }
+    }
+    lastStepFingerprints.set(entry.sessionId, { ...fp, promptTokens });
+  };
+
+  const maybeScheduleWarmPrecompaction = (sessionId: SessionId): void => {
+    const cfg = options.getCompactionConfig?.() ?? { enabled: true, threshold: 0.8, compactionModelId: null };
+    if (!cfg.enabled || cfg.compactionModelId !== null) return;
+    if (options.isCompacting?.(sessionId)) return;
+    const summary = store.summary(sessionId);
+    if (summary === undefined) return;
+    const model = models.getModel(summary.modelId);
+    if (model === undefined) return;
+    const events = store.events(sessionId);
+    const { cwd } = resolveWorkspaceDir(sessionId, summary);
+    const prompts = options.getPrompts?.();
+    const resources = options.getResources?.();
+    const resolveBlobPath = resources !== undefined ? (id: ResourceId) => resources.getBlobPath(id) : undefined;
+    const overrides = prompts?.resolveToolDescriptionOverrides(summary.projectId);
+    const currentTools = resolveSessionTools(sessionId, summary, cwd, overrides);
+    const proj = effectiveProject(summary);
+    const locked = latestSystemSnapshot(events);
+    const fallbackSys =
+      locked?.content ??
+      (prompts !== undefined
+        ? prompts.renderSystem(summary.projectId, {
+            date: localDate(now()),
+            os: options.os(),
+            project: proj,
+            hasTools: currentTools.length > 0,
+            cwd,
+          }).content
+        : renderSystemPrompt(SYSTEM_PROMPT_VERSION, {
+            date: localDate(now()),
+            os: options.os(),
+            project: proj,
+          }));
+    const inspection = inspectSessionContext({
+      events,
+      contextWindow: model.contextWindow,
+      currentSystemPrompt: fallbackSys,
+      currentSystemRevision: null,
+      currentTools,
+      ...(resolveBlobPath === undefined ? {} : { resolveBlobPath }),
+    });
+    const warmStartRatio = Math.max(0.45, cfg.threshold - PRECOMPACT_LEAD_RATIO);
+    if (
+      inspection.usage.totalTokens < PRECOMPACT_MIN_TOKENS ||
+      inspection.usage.ratio < warmStartRatio ||
+      inspection.usage.ratio >= cfg.threshold
+    ) {
+      return;
+    }
+    const balanced = findLatestBalancedPrefixSeq(events);
+    if (balanced.throughSeq <= activeWindowBoundarySeq(events)) return;
+    const existing = precomputedCompactions.get(sessionId);
+    const currentTime = now();
+    if (existing !== undefined && existing.expiresAt > currentTime && existing.upToSeq >= balanced.throughSeq) {
+      return;
+    }
+    cancelPrecompaction(sessionId);
+    const controller = new AbortController();
+    const slot: PrecompactionSlot = {
+      upToSeq: balanced.throughSeq,
+      expiresAt: currentTime + PRECOMPACT_TTL_MS,
+      controller,
+      promise: Promise.resolve(null),
+    };
+    slot.promise = precomputeWarmCompaction(
+      {
+        store,
+        models,
+        now,
+        getCompactionPrompt: (pid) => prompts?.resolveSlot("compaction", pid).content ?? "",
+        getFallbackSystemPrompt: (evts) => latestSystemSnapshot(evts)?.content ?? fallbackSys,
+        getTools: () => currentTools,
+        ...(resolveBlobPath === undefined ? {} : { resolveBlobPath }),
+        hydrateImages: (imageIds, signal) => hydrateImageMap(imageIds, signal),
+      },
+      {
+        sessionId,
+        upToSeq: balanced.throughSeq,
+        ...(cfg.compactionReasoning === undefined ? {} : { compactionReasoning: cfg.compactionReasoning }),
+        cacheKey: resolveSessionCacheKey(sessionId, store),
+        signal: controller.signal,
+      },
+    ).then((res) => {
+      slot.result = res;
+      if (res === null && precomputedCompactions.get(sessionId) === slot) {
+        precomputedCompactions.delete(sessionId);
+      }
+      return res;
+    });
+    precomputedCompactions.set(sessionId, slot);
+  };
 
   function resolveStepConfig(sessionId: SessionId, summary: SummaryState) {
     const model = models.getModel(summary.modelId);
@@ -367,13 +617,20 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     summary: SummaryState,
     cwd: string,
     overrides?: ReadonlyMap<string, string>,
+    prevDeclared?: readonly ModelToolDefinition[],
   ): ModelToolDefinition[] {
     const toolService = options.getTools?.();
     if (toolService === undefined) return [];
+    const effectiveOverrides = lockToolDescriptionOverrides(prevDeclared, overrides);
+    const baselineOrder = prevDeclared?.map((tool) => tool.name);
     if (toolService.resolveModelDefinitions !== undefined) {
-      return toolService.resolveModelDefinitions(buildToolScope(sessionId, summary, cwd), overrides);
+      return toolService.resolveModelDefinitions(
+        buildToolScope(sessionId, summary, cwd),
+        effectiveOverrides,
+        baselineOrder,
+      );
     }
-    return toolService.listModelDefinitions(overrides);
+    return toolService.listModelDefinitions(effectiveOverrides);
   }
 
   function collectInitialContextSources(
@@ -787,43 +1044,68 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       ...(permissionMode === undefined ? {} : { permissionMode }),
     };
 
-    const toolOverrides = prompts?.resolveToolDescriptionOverrides(summary.projectId);
-    const declaredTools = resolveSessionTools(sessionId, summary, cwd, toolOverrides);
     const prevDeclared = lastDeclaredTools(events);
+    const boundarySeqForTools = activeWindowBoundarySeq(events);
+    const prevDeclaredInWindow =
+      prevDeclared !== undefined && events.some((evt) => evt.seq > boundarySeqForTools && evt.type === "tools.declared")
+        ? prevDeclared
+        : undefined;
+    const toolOverrides = prompts?.resolveToolDescriptionOverrides(summary.projectId);
+    const declaredTools = resolveSessionTools(sessionId, summary, cwd, toolOverrides, prevDeclaredInWindow);
     const needDeclare =
       prevDeclared === undefined ? declaredTools.length > 0 : !toolsEqual(prevDeclared, declaredTools);
 
-    // Lock the system prompt on first step when `@sokami/host-prompts` is active so Prompt Cache stays stable.
-    let lockedPrompt = latestSystemSnapshot(events)?.content;
-    let initialSnapshot: { content: string; revision: string; source: "initial" } | undefined;
+    // Lock the static system prompt on first step when `@sokami/host-prompts` is active so Prompt Cache stays stable.
+    const existingSnapshot = latestSystemSnapshot(events);
+    let lockedPrompt = existingSnapshot?.content;
+    let lockedSystemParts = existingSnapshot?.parts;
+    let initialSnapshot: { content: string; parts?: string[]; revision: string; source: "initial" } | undefined;
+    const shell = extractActiveShellFromTools(declaredTools);
+    const envInput = {
+      date: step.date,
+      os: step.os,
+      project: step.project,
+      hasTools: declaredTools.length > 0,
+      cwd,
+      ...(shell === undefined ? {} : { shell }),
+    };
     if (lockedPrompt === undefined && prompts !== undefined) {
-      const shell = extractActiveShellFromTools(declaredTools);
-      const rendered = prompts.renderSystem(summary.projectId, {
-        date: step.date,
-        os: step.os,
-        project: step.project,
-        hasTools: declaredTools.length > 0,
-        cwd,
-        ...(shell === undefined ? {} : { shell }),
-      });
+      const rendered = prompts.renderSystem(summary.projectId, envInput);
       lockedPrompt = rendered.content;
-      initialSnapshot = { content: rendered.content, revision: rendered.revision, source: "initial" };
+      lockedSystemParts = rendered.parts !== undefined && rendered.parts.length >= 2 ? [...rendered.parts] : undefined;
+      initialSnapshot = {
+        content: rendered.content,
+        ...(lockedSystemParts === undefined ? {} : { parts: lockedSystemParts }),
+        revision: rendered.revision,
+        source: "initial",
+      };
     }
 
     // Root-chain AGENTS.md / CLAUDE.md discovery on first step of an active window (once per path),
-    // covering project repos, isolated Worktrees, and standalone session workspaces (`cwd`).
+    // formatted with repo-relative headers so the main checkout and isolated Worktrees share exact KV-cache prefixes.
     let initialRulesBlock: string | undefined;
     const ruleRoot = cwd !== "" ? cwd : step.project?.path;
     if (prompts !== undefined && ruleRoot !== undefined) {
-      const loadedPaths = new Set(extractLoadedRulePaths(events));
-      const rootFiles = prompts.discoverRootRules(ruleRoot).filter((f) => !loadedPaths.has(f.path));
+      const loadedKeys = new Set(extractLoadedRulePaths(events, ruleRoot).map(normalizeRulePathKey));
+      const rootFiles = prompts
+        .discoverRootRules(ruleRoot)
+        .filter((f) => !loadedKeys.has(normalizeRulePathKey(f.path)));
       if (rootFiles.length > 0) {
-        initialRulesBlock = prompts.formatRules(rootFiles);
+        initialRulesBlock = prompts.formatRules(rootFiles, ruleRoot);
       }
     }
 
-    // Collect pluggable window-scoped context sources (skills catalog, memory index, deferred MCP catalog).
+    // Collect pluggable window-scoped context sources (skills catalog, memory index, deferred MCP catalog, shell runtime).
     const initialContextEntries = collectInitialContextSources(sessionId, summary, cwd, events);
+    // Append volatile environment snapshot (or compact midnight/cwd delta) strictly outside the static system prompt.
+    if (prompts?.renderEnvironment !== undefined) {
+      const envUpdate = computeEnvironmentContextUpdate(events, prompts.renderEnvironment(envInput));
+      if (envUpdate !== undefined) {
+        const shellIdx = initialContextEntries.findIndex((item) => item.source === "environment-shell");
+        if (shellIdx === -1) initialContextEntries.push({ source: "environment", text: envUpdate });
+        else initialContextEntries.splice(shellIdx, 0, { source: "environment", text: envUpdate });
+      }
+    }
 
     // Freeze any `@session` mentions into immutable `context.message(source: "session-reference")` events.
     const sessionSnapshots = text === undefined ? [] : extractSessionMentions(text, sessionId);
@@ -932,6 +1214,11 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       settle: { resolve, reject },
     };
     turns.set(sessionId, entry);
+    cacheWarmer.cancel(sessionId);
+    if (editPlan !== undefined || retryOf !== undefined) {
+      cancelPrecompaction(sessionId);
+      lastStepFingerprints.delete(sessionId);
+    }
     options.onTurnStarted?.({ sessionId, turnId, cwd, projectId: summary.projectId });
 
     const topic = sessionTopic(sessionId);
@@ -966,50 +1253,30 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       emitContextUsageIfActive(sessionId, written.summary);
     }
 
+    const cacheKey = resolveSessionCacheKey(sessionId, store);
+    const stepSeq = saved.step.seq;
     const imageIds = model.input.includes("image") ? collectImageResourceIds(events, attachments) : [];
     const resolveBlobPath = resources !== undefined ? (id: ResourceId) => resources.getBlobPath(id) : undefined;
 
     if (imageIds.length === 0 || resources === undefined) {
-      // Fast synchronous start path (preserves exact sync timing for text-only turns).
+      // Fast synchronous start path built through `historyProjection` so step 1 and step 2+ share byte-identical prefix projection.
       const syncHydration = resolveBlobPath === undefined ? undefined : { resolveBlobPath };
-      const baseMessages = historyMessages(events, retryOf, syncHydration);
-      const step1Messages = [
-        ...baseMessages,
-        ...(initialRulesBlock === undefined
-          ? []
-          : [{ role: "user" as const, text: formatSystemReminder("project-rules", initialRulesBlock) }]),
-        ...initialContextEntries.map((c) => ({
-          role: "user" as const,
-          text: formatSystemReminder(c.source, c.text),
-        })),
-        ...sessionSnapshots.map((s) => ({
-          role: "user" as const,
-          text: formatSystemReminder("session-reference", s),
-        })),
-        ...extraContexts.map((c) => ({
-          role: "user" as const,
-          text: formatSystemReminder(c.source, c.text),
-        })),
-        ...(text === undefined
-          ? []
-          : [
-              {
-                role: "user" as const,
-                text: formatUserTextWithAttachments(text, attachments, resolveBlobPath),
-              },
-            ]),
-      ];
+      const committedEvents = store.events(sessionId).filter((e) => e.seq <= stepSeq);
+      const projected = historyProjection(committedEvents, retryOf, syncHydration);
       const request = stepRequest(
         step,
-        step1Messages,
+        projected.messages,
         declaredTools.length > 0 ? declaredTools : undefined,
         lockedPrompt,
+        cacheKey,
+        lockedSystemParts,
+        projected.toolTimeline,
       );
+      recordDispatchedRequest(entry, request);
       const firstStream = models.stream(request, stepSignal);
       void runLoop(entry, firstStream);
     } else {
       // Async image hydration path: freeze events at `saved.step.seq` and respect `stepSignal`.
-      const stepSeq = saved.step.seq;
       const lazyStream: AsyncIterable<ModelStreamEvent> = (async function* () {
         const hydration = await buildHydration(imageIds, stepSignal);
         if (stepSignal.aborted) {
@@ -1017,13 +1284,17 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
           return;
         }
         const frozenEvents = store.events(sessionId).filter((e) => e.seq <= stepSeq);
-        const hydratedMessages = historyMessages(frozenEvents, retryOf, hydration);
+        const projected = historyProjection(frozenEvents, retryOf, hydration);
         const request = stepRequest(
           step,
-          hydratedMessages,
+          projected.messages,
           declaredTools.length > 0 ? declaredTools : undefined,
           lockedPrompt,
+          cacheKey,
+          lockedSystemParts,
+          projected.toolTimeline,
         );
+        recordDispatchedRequest(entry, request);
         yield* models.stream(request, stepSignal);
       })();
       void runLoop(entry, lazyStream);
@@ -1079,6 +1350,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       }
       return { output, completionStatus: "interrupted" };
     }
+    evaluateStepCacheBreak(entry, output);
     return { output, completionStatus: output.outcome === "failed" ? "failed" : "completed" };
   }
 
@@ -1472,22 +1744,28 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
         (e) => e.seq > batchStartSeq && e.type === "plan.adopted" && e.body.clearContext,
       );
       if (clearedInBatch) {
-        const loaded = new Set(extractLoadedRulePaths(postEvents));
-        const rootFiles = prompts.discoverRootRules(ruleRoot).filter((f) => !loaded.has(f.path));
+        const loadedKeys = new Set(extractLoadedRulePaths(postEvents, ruleRoot).map(normalizeRulePathKey));
+        const rootFiles = prompts
+          .discoverRootRules(ruleRoot)
+          .filter((f) => !loadedKeys.has(normalizeRulePathKey(f.path)));
         if (rootFiles.length > 0) {
           const t = now();
           store.write(sessionId, t, (append) =>
             append({
               type: "context.message",
               turnId: null,
-              body: { itemId: newId("itm", t), source: "project-rules", text: prompts.formatRules(rootFiles) },
+              body: {
+                itemId: newId("itm", t),
+                source: "project-rules",
+                text: prompts.formatRules(rootFiles, ruleRoot),
+              },
             }),
           );
         }
       }
 
       if (entry.interruptReason === undefined && pendingNestedRulePaths.length > 0) {
-        const loaded = new Set(extractLoadedRulePaths(store.events(sessionId)));
+        const loaded = new Set(extractLoadedRulePaths(store.events(sessionId), ruleRoot));
         const nested = prompts.discoverNestedRules(ruleRoot, pendingNestedRulePaths, loaded);
         if (nested.length > 0) {
           const t = now();
@@ -1495,7 +1773,11 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
             append({
               type: "context.message",
               turnId,
-              body: { itemId: newId("itm", t), source: "project-rules", text: prompts.formatRules(nested) },
+              body: {
+                itemId: newId("itm", t),
+                source: "project-rules",
+                text: prompts.formatRules(nested, ruleRoot),
+              },
             }),
           );
         }
@@ -1782,6 +2064,22 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       return false;
     }
 
+    let precomputed: PrecomputedCompaction | undefined;
+    if (trigger === "threshold" && cfg.compactionModelId === null) {
+      const slot = precomputedCompactions.get(entry.sessionId);
+      precomputedCompactions.delete(entry.sessionId);
+      if (slot !== undefined) {
+        if (slot.expiresAt > now()) {
+          const resolved = slot.result !== undefined ? slot.result : await slot.promise.catch(() => null);
+          if (resolved !== null) precomputed = resolved;
+        } else if (!slot.controller.signal.aborted) {
+          slot.controller.abort();
+        }
+      }
+    } else {
+      cancelPrecompaction(entry.sessionId);
+    }
+
     try {
       const resolvedTools = resolveSessionTools(
         entry.sessionId,
@@ -1825,10 +2123,16 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
           trigger,
           compactionModelId: cfg.compactionModelId,
           ...(cfg.compactionReasoning === undefined ? {} : { compactionReasoning: cfg.compactionReasoning }),
+          cacheKey: resolveSessionCacheKey(entry.sessionId, store),
           signal: entry.controller.signal,
           activeTurnId: entry.turn.id,
+          ...(precomputed === undefined ? {} : { precomputed }),
         },
       );
+      if (result.status === "completed") {
+        // Intentional window reset: clear prior prefix fingerprint so post-compaction step isn't flagged as unexpected break.
+        lastStepFingerprints.delete(entry.sessionId);
+      }
       emitContextUsageIfActive(entry.sessionId, summary);
       return result.status === "completed";
     } catch (error) {
@@ -1848,14 +2152,17 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     const stepProject = effectiveProject(summary);
     const preEvents = store.events(sessionId);
 
-    // Ensure root project rules and window-scoped context sources (`skills-catalog`, `memory-index`, `mcp-catalog`)
+    // Ensure root project rules and window-scoped context sources (`skills-catalog`, `memory-index`, `mcp-catalog`, `environment`)
     // are present in the active window (re-injecting cleanly after mid-turn compaction or clearContext plan adoption).
     let missingRulesBlock: string | undefined;
-    if (prompts !== undefined && stepProject !== null) {
-      const loadedPaths = new Set(extractLoadedRulePaths(preEvents));
-      const rootFiles = prompts.discoverRootRules(stepProject.path).filter((f) => !loadedPaths.has(f.path));
+    const nextRuleRoot = entry.cwd !== "" ? entry.cwd : stepProject?.path;
+    if (prompts !== undefined && nextRuleRoot !== undefined) {
+      const loadedKeys = new Set(extractLoadedRulePaths(preEvents, nextRuleRoot).map(normalizeRulePathKey));
+      const rootFiles = prompts
+        .discoverRootRules(nextRuleRoot)
+        .filter((f) => !loadedKeys.has(normalizeRulePathKey(f.path)));
       if (rootFiles.length > 0) {
-        missingRulesBlock = prompts.formatRules(rootFiles);
+        missingRulesBlock = prompts.formatRules(rootFiles, nextRuleRoot);
       }
     }
     const missingContextSources = collectInitialContextSources(sessionId, summary, entry.cwd, preEvents);
@@ -1874,15 +2181,41 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       maxOutputTokens: model.maxOutputTokens,
       ...(permissionMode === undefined ? {} : { permissionMode }),
     };
+    const prevDeclared = lastDeclaredTools(preEvents);
+    const nextBoundarySeq = activeWindowBoundarySeq(preEvents);
+    const prevDeclaredInWindow =
+      prevDeclared !== undefined && preEvents.some((evt) => evt.seq > nextBoundarySeq && evt.type === "tools.declared")
+        ? prevDeclared
+        : undefined;
     const declaredTools = resolveSessionTools(
       sessionId,
       summary,
       entry.cwd,
       prompts?.resolveToolDescriptionOverrides(summary.projectId),
+      prevDeclaredInWindow,
     );
-    const prevDeclared = lastDeclaredTools(preEvents);
     const needDeclare =
       prevDeclared === undefined ? declaredTools.length > 0 : !toolsEqual(prevDeclared, declaredTools);
+
+    if (prompts?.renderEnvironment !== undefined) {
+      const nextShell = extractActiveShellFromTools(declaredTools);
+      const envUpdate = computeEnvironmentContextUpdate(
+        preEvents,
+        prompts.renderEnvironment({
+          date: step.date,
+          os: step.os,
+          project: stepProject,
+          hasTools: declaredTools.length > 0,
+          cwd: entry.cwd,
+          ...(nextShell === undefined ? {} : { shell: nextShell }),
+        }),
+      );
+      if (envUpdate !== undefined) {
+        const shellIdx = missingContextSources.findIndex((item) => item.source === "environment-shell");
+        if (shellIdx === -1) missingContextSources.push({ source: "environment", text: envUpdate });
+        else missingContextSources.splice(shellIdx, 0, { source: "environment", text: envUpdate });
+      }
+    }
 
     const written = store.write(sessionId, time, (append) => {
       if (missingRulesBlock !== undefined) {
@@ -1903,7 +2236,9 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       return append({ type: "step.started", turnId, body: step });
     });
     const events = store.events(sessionId);
-    const lockedPrompt = latestSystemSnapshot(events)?.content;
+    const nextLockedSnapshot = latestSystemSnapshot(events);
+    const lockedPrompt = nextLockedSnapshot?.content;
+    const nextLockedParts = nextLockedSnapshot?.parts;
     const resources = options.getResources?.();
     const imageIds = model.input.includes("image") ? collectImageResourceIds(events) : [];
     const resolveBlobPath = resources !== undefined ? (id: ResourceId) => resources.getBlobPath(id) : undefined;
@@ -1922,14 +2257,20 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       item,
     });
 
+    const cacheKey = resolveSessionCacheKey(sessionId, store);
     if (imageIds.length === 0 || resources === undefined) {
       const syncHydration = resolveBlobPath === undefined ? undefined : { resolveBlobPath };
+      const projected = historyProjection(events, undefined, syncHydration);
       const request = stepRequest(
         step,
-        historyMessages(events, undefined, syncHydration),
+        projected.messages,
         declaredTools.length > 0 ? declaredTools : undefined,
         lockedPrompt,
+        cacheKey,
+        nextLockedParts,
+        projected.toolTimeline,
       );
+      recordDispatchedRequest(entry, request);
       return models.stream(request, stepSignal);
     }
 
@@ -1939,12 +2280,17 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
         yield { type: "end", output: { blocks: [], outcome: "interrupted" } };
         return;
       }
+      const projected = historyProjection(events, undefined, hydration);
       const request = stepRequest(
         step,
-        historyMessages(events, undefined, hydration),
+        projected.messages,
         declaredTools.length > 0 ? declaredTools : undefined,
         lockedPrompt,
+        cacheKey,
+        nextLockedParts,
+        projected.toolTimeline,
       );
+      recordDispatchedRequest(entry, request);
       yield* models.stream(request, stepSignal);
     })();
   }
@@ -1996,6 +2342,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
   ): void {
     const { sessionId, step } = entry;
     const turnId = entry.turn.id;
+    const finalCacheBreak = finalAssistant === undefined ? undefined : consumeStepCacheBreak(entry);
     const save = () =>
       store.write(sessionId, now(), (append) => ({
         message:
@@ -2004,7 +2351,12 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
             : append({
                 type: "assistant.message",
                 turnId,
-                body: { itemId: step.itemId, stepId: step.stepId, output: finalAssistant },
+                body: {
+                  itemId: step.itemId,
+                  stepId: step.stepId,
+                  output: finalAssistant,
+                  ...(finalCacheBreak === undefined ? {} : { cacheBreak: finalCacheBreak }),
+                },
               }),
         completed: append({ type: "turn.completed", turnId, body: completion }),
       }));
@@ -2048,6 +2400,22 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     const nextQueued =
       turn.status === "completed" && entry.interruptReason === undefined ? store.peekNextQueued(sessionId) : undefined;
     const hasQueuedMessages = nextQueued !== undefined;
+
+    if (turn.status === "completed" && entry.interruptReason === undefined && !hasQueuedMessages) {
+      maybeScheduleWarmPrecompaction(sessionId);
+      if (
+        entry.pendingRequest !== undefined &&
+        entry.pendingCacheRetention !== undefined &&
+        entry.lastSettledPromptTokens !== undefined
+      ) {
+        cacheWarmer.arm({
+          sessionId,
+          request: entry.pendingRequest,
+          promptTokens: entry.lastSettledPromptTokens,
+          cacheRetention: entry.pendingCacheRetention,
+        });
+      }
+    }
 
     try {
       options.onTurnCompleted?.({
@@ -2174,11 +2542,17 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
           } else {
             settledOutput = output;
           }
+          const stepBreak = consumeStepCacheBreak(entry);
           const writtenMsg = store.write(entry.sessionId, now(), (append) =>
             append({
               type: "assistant.message",
               turnId: entry.turn.id,
-              body: { itemId: entry.step.itemId, stepId: entry.step.stepId, output: settledOutput },
+              body: {
+                itemId: entry.step.itemId,
+                stepId: entry.step.stepId,
+                output: settledOutput,
+                ...(stepBreak === undefined ? {} : { cacheBreak: stepBreak }),
+              },
             }),
           );
           flushPostBatchQueue(entry);
@@ -2325,11 +2699,17 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
             return;
           }
           // Persist this step's assistant message; threshold compaction runs BEFORE injecting Stop/Subagent/Steer!
+          const textStepBreak = consumeStepCacheBreak(entry);
           const writtenMsg = store.write(entry.sessionId, now(), (append) =>
             append({
               type: "assistant.message",
               turnId: entry.turn.id,
-              body: { itemId: entry.step.itemId, stepId: entry.step.stepId, output },
+              body: {
+                itemId: entry.step.itemId,
+                stepId: entry.step.stepId,
+                output,
+                ...(textStepBreak === undefined ? {} : { cacheBreak: textStepBreak }),
+              },
             }),
           );
           flushPostBatchQueue(entry);
@@ -2345,11 +2725,17 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
           }
         } else {
           // Persist assistant message containing tool calls before running the tool batch.
+          const toolStepBreak = consumeStepCacheBreak(entry);
           const writtenMsg = store.write(entry.sessionId, now(), (append) =>
             append({
               type: "assistant.message",
               turnId: entry.turn.id,
-              body: { itemId: entry.step.itemId, stepId: entry.step.stepId, output },
+              body: {
+                itemId: entry.step.itemId,
+                stepId: entry.step.stepId,
+                output,
+                ...(toolStepBreak === undefined ? {} : { cacheBreak: toolStepBreak }),
+              },
             }),
           );
           rpc.notifyTopic(sessionTopic(entry.sessionId), "item/completed", {
@@ -2375,7 +2761,10 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
 
         // Proactive auto-compaction check BEFORE injecting Stop feedback, subagent receipts, or Steer messages
         // so fresh continuation instructions stay verbatim after any compaction boundary!
-        await tryAutoCompact(entry, "threshold");
+        const compactedAtThreshold = await tryAutoCompact(entry, "threshold");
+        if (!compactedAtThreshold && entry.interruptReason === undefined) {
+          maybeScheduleWarmPrecompaction(entry.sessionId);
+        }
 
         if (entry.interruptReason !== undefined) {
           try {
@@ -2531,7 +2920,13 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       const tools = [...entry.runningTools.values()].map((tool) => structuredClone(tool));
       return { turnId: entry.turn.id, item, items: [item, ...tools] };
     },
+    clearCacheState,
     async shutdown() {
+      cacheWarmer.dispose();
+      for (const sessionId of [...precomputedCompactions.keys()]) {
+        cancelPrecompaction(sessionId);
+      }
+      lastStepFingerprints.clear();
       const waiting: Promise<void>[] = [];
       for (const entry of [...turns.values()]) {
         waiting.push(end(entry, "host_shutdown").catch(() => {}));

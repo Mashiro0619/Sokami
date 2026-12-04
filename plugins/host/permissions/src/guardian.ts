@@ -564,6 +564,7 @@ export function createGuardianReviewer(deps: {
                 protocol,
                 system: GUARDIAN_REVIEW_POLICY,
                 messages: candidateMessages,
+                cacheKey: `guardian:${input.sessionId}`,
                 reasoning: effectiveReasoning,
                 // Omit `temperature: 0` on reasoning-capable models (some OpenAI/Anthropic reasoning endpoints reject temperature).
                 ...(model.reasoningLevels.length === 0 ? { temperature: 0 } : {}),

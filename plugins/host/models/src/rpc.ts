@@ -29,6 +29,7 @@ const protocolsList = z
   .max(4)
   .refine((value) => new Set(value).size === value.length, "must not repeat a protocol");
 const authMode = z.enum(["default", "bearer"]);
+const cacheRetention = z.enum(["none", "short", "long"]);
 
 // Checked on the trimmed text, handed on as it came: the store trims again.
 function trimmedLength(max: number): z.ZodString {
@@ -138,7 +139,7 @@ export const providerCreateSchema: z.ZodType<ParamsOf<"modelProvider/create">> =
     apiKey: apiKey.exactOptional(),
     apiKeyEnv: apiKeyEnv.exactOptional(),
     authMode: authMode.exactOptional(),
-    promptCache: z.boolean().exactOptional(),
+    cacheRetention: cacheRetention.exactOptional(),
     headers: headers.exactOptional(),
     compat: compat.exactOptional(),
     proxy: providerProxy.exactOptional(),
@@ -158,7 +159,7 @@ export const providerUpdateSchema: z.ZodType<ParamsOf<"modelProvider/update">> =
       apiKey: apiKey.nullable().exactOptional(),
       apiKeyEnv: apiKeyEnv.exactOptional(),
       authMode: authMode.exactOptional(),
-      promptCache: z.boolean().exactOptional(),
+      cacheRetention: cacheRetention.exactOptional(),
       headers: headers.exactOptional(),
       compat: compat.exactOptional(),
       proxy: providerProxy.exactOptional(),
@@ -181,7 +182,7 @@ const draft = z
     apiKey: apiKey.nullable().exactOptional(),
     apiKeyEnv: apiKeyEnv.exactOptional(),
     authMode: authMode.exactOptional(),
-    promptCache: z.boolean().exactOptional(),
+    cacheRetention: cacheRetention.exactOptional(),
     headers: headers.exactOptional(),
     compat: compat.exactOptional(),
     proxy: providerProxy.exactOptional(),
@@ -220,7 +221,7 @@ const exportedModelSchema = z
     input,
     compat,
     authMode: authMode.nullable(),
-    promptCache: z.boolean().nullable(),
+    cacheRetention: cacheRetention.nullable(),
   })
   .refine(fits, FITS_MESSAGE)
   .refine((value) => value.baseUrl === null || isValidEndpointUrl(value.baseUrl, value.fullUrl), QUERY_MESSAGE);
@@ -233,7 +234,7 @@ const exportedProviderSchema = z
     fullUrl: z.boolean(),
     apiKeyEnv,
     authMode,
-    promptCache: z.boolean(),
+    cacheRetention,
     headers,
     compat,
     proxy: providerProxy,
@@ -269,7 +270,7 @@ export const modelCreateSchema: z.ZodType<ParamsOf<"model/create">> = z
     input: input.exactOptional(),
     compat: compat.exactOptional(),
     authMode: authMode.nullable().exactOptional(),
-    promptCache: z.boolean().nullable().exactOptional(),
+    cacheRetention: cacheRetention.nullable().exactOptional(),
   })
   .refine(fits, FITS_MESSAGE)
   .refine(
@@ -299,7 +300,7 @@ export const modelUpdateSchema: z.ZodType<ParamsOf<"model/update">> = z.strictOb
       input: input.exactOptional(),
       compat: compat.exactOptional(),
       authMode: authMode.nullable().exactOptional(),
-      promptCache: z.boolean().nullable().exactOptional(),
+      cacheRetention: cacheRetention.nullable().exactOptional(),
     })
     .refine(fits, FITS_MESSAGE)
     .refine(

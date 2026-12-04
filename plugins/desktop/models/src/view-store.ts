@@ -222,7 +222,7 @@ export function sameConnection(a: ProviderForm, b: ProviderForm): boolean {
     a.apiKey === b.apiKey &&
     a.apiKeyEnv === b.apiKeyEnv &&
     a.authMode === b.authMode &&
-    a.promptCache === b.promptCache &&
+    a.cacheRetention === b.cacheRetention &&
     a.headers === b.headers &&
     a.compat === b.compat &&
     a.proxyMode === b.proxyMode &&

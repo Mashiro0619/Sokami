@@ -120,6 +120,10 @@ export class McpService extends Service {
   private readonly oauthErrors = new Map<string, string>();
   private readonly keyLocks = new Map<string, Promise<void>>();
   private readonly sessionActivatedTools = new Map<SessionId, Set<string>>();
+  /** Locks `toolLoading === "auto"` eager-vs-deferred decisions per session so late-connecting servers never flip declared tools. */
+  private readonly sessionAutoDeferred = new Map<SessionId, boolean>();
+  /** Caches the latest observed enabled tool count per server key for stable initial `auto` deferral decisions. */
+  private readonly lastKnownToolCountByServer = new Map<string, number>();
   private revision = 0;
 
   private readonly stmtGetTrust;
@@ -547,22 +551,83 @@ export class McpService extends Service {
   }
 
   /** Computes exposed tool table across all entries in scope, respecting collision-free names and defer threshold. */
-  private computeScopedCatalog(projectId?: ProjectId | null): {
+  /**
+   * Waits briefly (up to `timeoutMs`) for any already-in-flight enabled & trusted MCP server connections
+   * in `projectId` so Turn 1 declares a stable tool prefix instead of mutating `tools` on Step 2.
+   * Returns immediately (0 ms) when no servers in scope are currently connecting.
+   */
+  async waitForPendingConnections(
+    projectId: ProjectId | null | undefined,
+    timeoutMs = 1800,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (signal?.aborted || timeoutMs <= 0) return;
+    const entries = this.resolveEntries(projectId);
+    const pending: Promise<void>[] = [];
+    for (const entry of entries) {
+      if (!entry.effectiveEnabled || !entry.trusted) continue;
+      const lock = this.keyLocks.get(entry.key);
+      if (lock !== undefined) pending.push(lock);
+    }
+    if (pending.length === 0) return;
+    let timer: NodeJS.Timeout | undefined;
+    const onAbort = (): void => {
+      if (timer !== undefined) clearTimeout(timer);
+    };
+    const settle = Promise.allSettled(pending).then(() => {});
+    const budget = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, timeoutMs);
+      signal?.addEventListener(
+        "abort",
+        () => {
+          onAbort();
+          resolve();
+        },
+        { once: true },
+      );
+    });
+    try {
+      await Promise.race([settle, budget]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    }
+  }
+
+  private computeScopedCatalog(
+    projectId?: ProjectId | null,
+    sessionId?: SessionId,
+  ): {
     entries: ResolvedServerEntry[];
     toolsByKey: Map<string, McpToolInfo[]>;
     allEnabledTools: Array<{ entry: ResolvedServerEntry; conn: McpConnection; info: McpToolInfo; deferred: boolean }>;
     totalEnabledTools: number;
     deferThreshold: number;
+    autoDeferred: boolean;
+    hasEnabledTrustedServer: boolean;
+    hasDeferredOrAutoServer: boolean;
   } {
     const entries = this.resolveEntries(projectId);
     const usedNames = new Set<string>();
     const toolsByKey = new Map<string, McpToolInfo[]>();
     const rawList: Array<{ entry: ResolvedServerEntry; conn: McpConnection; info: McpToolInfo }> = [];
+    let hasEnabledTrustedServer = false;
+    let hasDeferredOrAutoServer = false;
+    let estimatedTotalTools = 0;
 
     for (const entry of entries) {
+      if (entry.effectiveEnabled && entry.trusted) {
+        hasEnabledTrustedServer = true;
+        if (entry.effectiveToolLoading === "deferred" || entry.effectiveToolLoading === "auto") {
+          hasDeferredOrAutoServer = true;
+        }
+      }
       const conn = this.connections.get(entry.key);
       if (conn === undefined || conn.status !== "connected" || !entry.effectiveEnabled || !entry.trusted) {
         toolsByKey.set(entry.key, []);
+        if (entry.effectiveEnabled && entry.trusted) {
+          estimatedTotalTools += this.lastKnownToolCountByServer.get(entry.key) ?? 0;
+        }
         continue;
       }
       const infos = conn.buildToolInfos(entry.effectiveDisabledTools, (serverName, origName) => {
@@ -571,22 +636,44 @@ export class McpService extends Service {
         return sanitized;
       });
       toolsByKey.set(entry.key, infos);
+      let enabledForServer = 0;
       for (const info of infos) {
         if (info.enabled) {
+          enabledForServer += 1;
           rawList.push({ entry, conn, info });
         }
       }
+      this.lastKnownToolCountByServer.set(entry.key, enabledForServer);
+      estimatedTotalTools += enabledForServer;
     }
 
     const deferThreshold = this.getDeferThreshold();
     const totalEnabledTools = rawList.length;
+    let autoDeferred: boolean;
+    if (sessionId !== undefined && this.sessionAutoDeferred.has(sessionId)) {
+      autoDeferred = this.sessionAutoDeferred.get(sessionId) === true;
+    } else {
+      autoDeferred = Math.max(totalEnabledTools, estimatedTotalTools) > deferThreshold;
+      if (sessionId !== undefined && (totalEnabledTools > 0 || estimatedTotalTools > 0)) {
+        this.sessionAutoDeferred.set(sessionId, autoDeferred);
+      }
+    }
     const allEnabledTools = rawList.map((item) => {
       const mode = item.entry.effectiveToolLoading;
-      const deferred = mode === "deferred" || (mode === "auto" && totalEnabledTools > deferThreshold);
+      const deferred = mode === "deferred" || (mode === "auto" && autoDeferred);
       return { ...item, deferred };
     });
 
-    return { entries, toolsByKey, allEnabledTools, totalEnabledTools, deferThreshold };
+    return {
+      entries,
+      toolsByKey,
+      allEnabledTools,
+      totalEnabledTools,
+      deferThreshold,
+      autoDeferred,
+      hasEnabledTrustedServer,
+      hasDeferredOrAutoServer,
+    };
   }
 
   async listServers(projectId?: ProjectId | null): Promise<{
@@ -1092,8 +1179,8 @@ export class McpService extends Service {
   }
 
   /** Renders compact `mcp-catalog` context listing deferred MCP tools when any are deferred for this scope. */
-  renderDeferredCatalog(projectId?: ProjectId | null): string | null {
-    const { allEnabledTools } = this.computeScopedCatalog(projectId);
+  renderDeferredCatalog(projectId?: ProjectId | null, sessionId?: SessionId): string | null {
+    const { allEnabledTools } = this.computeScopedCatalog(projectId, sessionId);
     const deferred = allEnabledTools.filter((item) => item.deferred);
     if (deferred.length === 0) return null;
 
@@ -1123,7 +1210,8 @@ export class McpService extends Service {
 
   /** Builds dynamic `ToolDefinition[]` for `scope`: eager + session-activated MCP tools + `mcp_load_tools` + resource tools. */
   buildDynamicToolsForSession(scope: ToolScopeContext): ToolDefinition[] {
-    const { allEnabledTools } = this.computeScopedCatalog(scope.projectId);
+    const { allEnabledTools, autoDeferred, hasEnabledTrustedServer, hasDeferredOrAutoServer, entries } =
+      this.computeScopedCatalog(scope.projectId, scope.sessionId);
     const resources = this.listResources(scope.projectId);
     const activated = this.getActivatedToolsForSession(scope.sessionId);
     const defs: ToolDefinition[] = [];
@@ -1172,7 +1260,15 @@ export class McpService extends Service {
       });
     }
 
-    if (hasDeferred) {
+    const hasExplicitDeferredServer = entries.some(
+      (entry) => entry.effectiveEnabled && entry.trusted && entry.effectiveToolLoading === "deferred",
+    );
+    const shouldExposeLoadTools =
+      hasDeferred ||
+      hasExplicitDeferredServer ||
+      (hasDeferredOrAutoServer && autoDeferred) ||
+      (activated !== undefined && activated.size > 0);
+    if (shouldExposeLoadTools) {
       defs.push({
         name: "mcp_load_tools",
         description:
@@ -1205,7 +1301,7 @@ export class McpService extends Service {
               outcome: "error",
             };
           }
-          const catalog = this.computeScopedCatalog(execCtx.projectId ?? null).allEnabledTools;
+          const catalog = this.computeScopedCatalog(execCtx.projectId ?? null, execCtx.sessionId).allEnabledTools;
           const q = parsed.data.query?.trim().toLowerCase() ?? "";
           const serverFilter = parsed.data.server?.trim().toLowerCase();
           const wantedNames = new Set((parsed.data.tools ?? []).map((s) => s.trim().toLowerCase()));
@@ -1260,7 +1356,7 @@ export class McpService extends Service {
       });
     }
 
-    if (resources.length > 0) {
+    if (resources.length > 0 || hasEnabledTrustedServer) {
       defs.push(
         {
           name: "mcp_list_resources",
@@ -1345,6 +1441,7 @@ export class McpService extends Service {
 
   clearSession(sessionId: SessionId): void {
     this.sessionActivatedTools.delete(sessionId);
+    this.sessionAutoDeferred.delete(sessionId);
     this.stmtDeleteSessionTools.run(sessionId);
   }
 
@@ -1414,5 +1511,6 @@ export class McpService extends Service {
     this.connections.clear();
     await Promise.allSettled(conns.map((c) => c.disconnect()));
     this.sessionActivatedTools.clear();
+    this.sessionAutoDeferred.clear();
   }
 }

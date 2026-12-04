@@ -7,7 +7,7 @@ Sokami 的异步并行子 Agent 编排引擎与托管 Worktree 隔离会话服�
 - **一等子会话模型**：每个子 Agent 都是一个完整的 Sokami 子会话（`kind: "subagent"`、`parentSessionId`、`agentRole`、`delegationDepth`），独立拥有模型、思考等级、权限上限与可选的托管 Git Worktree。
 - **权限单调不变量**：子 Agent 权限等级不得高于父会话（`plan < ask < workspace_auto < auto_review < full_access`），例如 `plan` 父会话仅可派发只读 `plan` 子 Agent。
 - **异步协作工具（5 个核心 + 按需 1 个回收工具）**：
-  - `spawn_agent`：立即非阻塞返回子会话 ID 与 Worktree 信息；到达 `subagents.maxDepth`（默认 `2`）时由 `DynamicToolProvider` 自动隐藏；受 `subagents.maxConcurrent`（默认 `5`）保护；未指定 `model` 时优先使用 `subagents.defaultModel`（默认 `null`，即继承父会话模型）；若显式请求的模型未匹配到已配置模型，则回退并在结果中返回 `warning`。
+  - `spawn_agent`：立即非阻塞返回子会话 ID 与 Worktree 信息；为使父子会话共享完全一致的工具前缀 KV Cache，5 个核心协作工具在所有委派深度保持统一声明，到达 `subagents.maxDepth`（默认 `2`）时在 `execute()` 内硬拒绝并经尾部 `subagent-policy` 上下文消息告知约束；支持 `inheritContext: "fresh" | "fork"`（默认 `"fresh"`，`"fork"` 经 `createSubagentFork` 复制父会话在当前步之前的平衡历史前缀以复用热缓存）；受 `subagents.maxConcurrent`（默认 `5`）保护；未指定 `model` 时优先使用 `subagents.defaultModel`（默认 `null`，即继承父会话模型）；若显式请求的模型未匹配到已配置模型，则回退并在结果中返回 `warning`。
   - `send_agent_message`：对运行中子 Agent 实时 `steer` 或对已完成/已中断子 Agent 发送 `followup`（保留上下文与 Worktree 原地续跑）。
   - `wait_agents`：事件驱动等待（零轮询），支持 `any` / `all` 模式与超时上限（默认 60s，上限 300s）；父会话被中断或收到用户中途插入（`steerSignal`）时立即返回当前快照并保留后台运行中子 Agent；当子 Agent 以 `interrupted` 或 `failed` 结束时显式返回 `interruptReason` / `error`、`hasIncomplete: true` 与续跑提示。
   - `list_agents` / `stop_agent`：查看实时状态（含是否等待审批、中断原因与失败错误）与优雅中断。

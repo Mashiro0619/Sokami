@@ -3,6 +3,8 @@
 // 2. 6-category real-time breakdown: systemPrompt, rulesAndEnv, toolDefinitions, conversation, toolOutputs, attachments.
 // 3. Reconstructed prompt & message preview so "what you see is what the model sees".
 
+import { realpathSync } from "node:fs";
+import { isAbsolute, resolve } from "node:path";
 import type { ResourceId } from "@sokami/contracts";
 import type { ModelMessage, ModelToolDefinition } from "@sokami/host-models/protocol";
 import {
@@ -130,13 +132,23 @@ export function activeWindowBoundarySeq(events: readonly SessionEvent[]): number
 /**
  * Extracts rule file paths from `# Instructions from <path>` headers inside active `project-rules` messages
  * (scoped to the current active context window and skipping superseded retried turns!).
+ * When `baseRoot` is supplied, repo-relative headers (e.g. `AGENTS.md`, `docs/AGENTS.md`) are resolved against
+ * `baseRoot` (and canonicalized via `realpathSync.native` when present on disk) so deduplication matches `discover*Rules`.
  */
-export function extractLoadedRulePaths(events: readonly SessionEvent[]): string[] {
+export function extractLoadedRulePaths(events: readonly SessionEvent[], baseRoot?: string): string[] {
   const activeEvents = projectActiveEvents(events);
   const boundarySeq = activeWindowBoundarySeq(activeEvents);
   const superseded = new Set<string>();
   for (const e of activeEvents) {
     if (e.type === "turn.started" && e.body.retryOf !== undefined) superseded.add(e.body.retryOf);
+  }
+  let resolvedBase: string | null = null;
+  if (baseRoot !== undefined && baseRoot !== "") {
+    try {
+      resolvedBase = realpathSync.native(resolve(baseRoot));
+    } catch {
+      resolvedBase = resolve(baseRoot);
+    }
   }
   const paths: string[] = [];
   const seen = new Set<string>();
@@ -146,12 +158,21 @@ export function extractLoadedRulePaths(events: readonly SessionEvent[]): string[
     if (event.type !== "context.message" || event.body.source !== "project-rules") continue;
     if (event.turnId !== null && superseded.has(event.turnId)) continue;
     for (const match of event.body.text.matchAll(re)) {
-      const p = match[1]?.trim();
-      if (p === undefined || p === "") continue;
-      const key = process.platform === "win32" ? p.toLowerCase() : p;
+      const raw = match[1]?.trim();
+      if (raw === undefined || raw === "") continue;
+      let resolved = raw;
+      if (resolvedBase !== null && !isAbsolute(raw)) {
+        const candidate = resolve(resolvedBase, raw);
+        try {
+          resolved = realpathSync.native(candidate);
+        } catch {
+          resolved = candidate;
+        }
+      }
+      const key = process.platform === "win32" ? resolved.toLowerCase() : resolved;
       if (!seen.has(key)) {
         seen.add(key);
-        paths.push(p);
+        paths.push(resolved);
       }
     }
   }
@@ -439,6 +460,16 @@ export function inspectSessionContext(input: InspectContextInput): ContextInspec
     };
   });
 
+  let lastCacheBreak: ContextInspection["lastCacheBreak"];
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const evt = events[i];
+    if (evt === undefined || evt.seq <= anchorFloorSeq) break;
+    if (evt.type === "assistant.message" && !superseded.has(evt.turnId) && evt.body.cacheBreak !== undefined) {
+      lastCacheBreak = evt.body.cacheBreak;
+      break;
+    }
+  }
+
   return {
     usage,
     lockedPromptRevision: lockedSnapshot?.revision ?? null,
@@ -448,5 +479,6 @@ export function inspectSessionContext(input: InspectContextInput): ContextInspec
     toolCount: effectiveTools.length,
     messageCount: messages.length,
     messagesPreview: previewMessages,
+    ...(lastCacheBreak === undefined ? {} : { lastCacheBreak }),
   };
 }

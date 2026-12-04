@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { newId } from "@sokami/contracts";
-import { planFork } from "./fork.ts";
+import { findLatestBalancedPrefixSeq, planFork } from "./fork.ts";
 import { addTurn, createLog, endTurn, textOutput } from "./testing.ts";
 
 const NETWORK_ERROR = { code: "model.network", message: "Network error" } as const;
@@ -78,4 +78,62 @@ test("a retry of a turn that never started is an error, not a first attempt", ()
     () => planFork(log.events, turn.turnId, "before"),
     new RegExp(`Turn ${turn.turnId}: retries a turn that never started`),
   );
+});
+
+test("findLatestBalancedPrefixSeq stops before the active spawn step and skips unclosed tool calls", () => {
+  const log = createLog();
+  const t1 = addTurn(log, { text: "turn 1" });
+  endTurn(log, t1, textOutput("answer 1"));
+  const t2 = addTurn(log, { text: "turn 2" });
+  log.add({
+    type: "assistant.message",
+    turnId: t2.turnId,
+    body: {
+      itemId: t2.step.body.itemId,
+      stepId: t2.step.body.stepId,
+      output: {
+        outcome: "completed",
+        blocks: [{ type: "toolCall", id: "call_read_1", name: "read", arguments: { path: "a.ts" } }],
+      },
+    },
+  });
+  // Before tool.result arrives, balanced seq stays before the open assistant(toolCall)!
+  const t2User = log.events.find((e) => e.type === "user.message" && e.turnId === t2.turnId);
+  assert.ok(t2User !== undefined);
+  assert.equal(findLatestBalancedPrefixSeq(log.events).throughSeq, t2User.seq);
+
+  const resEvt = log.add({
+    type: "tool.result",
+    turnId: t2.turnId,
+    body: {
+      itemId: newId("itm"),
+      stepId: t2.step.body.stepId,
+      callId: "call_read_1",
+      toolName: "read",
+      content: [{ type: "text", text: "ok" }],
+      isError: false,
+      durationMs: 5,
+      outcome: "completed",
+    },
+  });
+  const spawnStep = log.add({
+    type: "step.started",
+    turnId: t2.turnId,
+    body: { ...t2.step.body, stepId: newId("stp"), itemId: newId("itm") },
+  });
+  log.add({
+    type: "assistant.message",
+    turnId: t2.turnId,
+    body: {
+      itemId: spawnStep.body.itemId,
+      stepId: spawnStep.body.stepId,
+      output: {
+        outcome: "completed",
+        blocks: [{ type: "toolCall", id: "call_spawn_1", name: "spawn_agent", arguments: { role: "r", task: "t" } }],
+      },
+    },
+  });
+  const cut = findLatestBalancedPrefixSeq(log.events, spawnStep.body.stepId);
+  assert.equal(cut.throughSeq, resEvt.seq);
+  assert.equal(cut.openTurnId, t2.turnId);
 });

@@ -19,6 +19,27 @@ export interface ShellToolsDeps {
 const PS51_CHAIN_PARSE_ERROR_RE =
   /InvalidEndOfLine|(?:token\s+['"“]?(&&|\|\|)['"”]?\s+is not a valid statement separator|标记[“"' ]*(&&|\|\|)[”"' ]*不是此版本中的有效语句分隔符)/i;
 
+/** Static, cache-stable tool description for `shell` (active shell details travel via append-only `environment-shell` context). */
+export const STATIC_SHELL_TOOL_DESCRIPTION =
+  "Execute a shell command in the workspace using the session's active shell (see the environment context message for shell kind and syntax rules). " +
+  "Both stdout and stderr are captured automatically, and long-running commands auto-promote to a managed background job instead of being killed.";
+
+/** Builds a concise active-shell runtime description suitable for append-only `context.message(source: "environment-shell")`. */
+export function buildShellEnvironmentContext(preference: ShellPreference): string {
+  const active = describeActiveShell(preference);
+  if (active.kind === "powershell") {
+    return (
+      "Active shell: Windows PowerShell 5.1 (UTF-8).\n" +
+      "Syntax note: PowerShell 5.1 does NOT support `&&` or `||` statement chaining — use `;` and check `$LASTEXITCODE` " +
+      "(e.g. `cmd1; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; cmd2`). Avoid `2>&1` unless piping stderr into a PowerShell cmdlet."
+    );
+  }
+  if (active.kind === "pwsh") {
+    return "Active shell: PowerShell 7 (pwsh, UTF-8). Supports `&&` / `||` statement chaining.";
+  }
+  return `Active shell: ${active.displayName} (bash -lc, UTF-8).`;
+}
+
 /** Builds a live tool description telling the model the exact active shell and its syntax rules. */
 export function buildShellToolDescription(preference: ShellPreference): string {
   const active = describeActiveShell(preference);
@@ -80,9 +101,7 @@ function errResult(text: string): ToolResult {
 export function createShellTools(deps: ShellToolsDeps): ToolDefinition[] {
   const shellTool: ToolDefinition = {
     name: "shell",
-    get description(): string {
-      return buildShellToolDescription(deps.getPreference());
-    },
+    description: STATIC_SHELL_TOOL_DESCRIPTION,
     category: "execute",
     concurrency: "exclusive",
     parameters: {

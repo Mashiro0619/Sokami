@@ -1,7 +1,7 @@
 // Pure telemetry formatting and per-turn usage aggregation for the composer dock and turn footer.
 
 import type { Translate } from "@sokami/desktop-i18n";
-import type { Item, SessionStats, SessionUsageTotals } from "@sokami/host-sessions/protocol";
+import type { CacheBreakDiagnostic, Item, SessionStats, SessionUsageTotals } from "@sokami/host-sessions/protocol";
 
 function nonNegFinite(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
@@ -176,6 +176,8 @@ export interface TurnUsageSummary {
   readonly decodeTokens: number;
   readonly legacyOutputMs: number;
   readonly legacyOutputTokens: number;
+  /** Most recent unexpected prompt cache break recorded among settled steps in this turn, if any. */
+  readonly cacheBreak?: CacheBreakDiagnostic;
 }
 
 /** Aggregates every settled assistant step and tool call belonging to a single turn. Returns `null` when unbilled. */
@@ -196,6 +198,7 @@ export function summarizeTurnUsage(items: readonly (Item | undefined)[]): TurnUs
   let decodeTokens = 0;
   let legacyOutputMs = 0;
   let legacyOutputTokens = 0;
+  let lastCacheBreak: CacheBreakDiagnostic | undefined;
 
   for (const item of items) {
     if (item === undefined) continue;
@@ -226,6 +229,10 @@ export function summarizeTurnUsage(items: readonly (Item | undefined)[]): TurnUs
     if (item.timing?.ttftMs !== undefined && Number.isFinite(item.timing.ttftMs) && item.timing.ttftMs >= 0) {
       ttftMs += item.timing.ttftMs;
       ttftSteps += 1;
+    }
+
+    if (item.cacheBreak !== undefined) {
+      lastCacheBreak = item.cacheBreak;
     }
 
     const usage = item.usage;
@@ -270,5 +277,6 @@ export function summarizeTurnUsage(items: readonly (Item | undefined)[]): TurnUs
     decodeTokens,
     legacyOutputMs,
     legacyOutputTokens,
+    ...(lastCacheBreak === undefined ? {} : { cacheBreak: lastCacheBreak }),
   };
 }

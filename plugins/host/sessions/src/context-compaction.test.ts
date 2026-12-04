@@ -92,7 +92,7 @@ class FakeModels extends Service {
       input: ["text"],
       compat: null,
       authMode: null,
-      promptCache: null,
+      cacheRetention: null,
       revision: "1",
       createdAt: 1,
       updatedAt: 1,
@@ -114,7 +114,7 @@ class FakeModels extends Service {
       fullUrl: false,
       apiKey: { set: true, hint: "1234", envVar: null, envSet: false, unreadable: false },
       authMode: "bearer",
-      promptCache: true,
+      cacheRetention: "short",
       headers: {},
       compat: null,
       proxy: { mode: "inherit" },
@@ -278,17 +278,31 @@ test("Manual compaction runs prefix_replay, guards fork(before) with turn.not_fo
     (err: unknown) => (err as { code?: string })?.code === TurnErrorCode.notForkable,
   );
 
-  // Next turn replays compacted summary cleanly instead of raw Turn 1 messages!
+  // Next turn replays hoisted bootstrap `environment`, compacted summary, and new user message (static system omits volatile Date)!
+  let postCompactReq: ModelRequest | undefined;
   models.enqueueOutput((req) => {
-    assert.equal(req.messages.length, 2, "expected compacted summary + new user message");
-    assert.ok(
-      req.messages[0]?.role === "user" && req.messages[0].text.includes("Implement feature X."),
-      "first message must be compacted summary reminder",
-    );
+    postCompactReq = req;
     return { blocks: [{ type: "text", text: "Continuing feature X!" }], outcome: "completed" };
   });
   ctx.sessions.startTurn(session.id, { text: "Continue" });
   await waitCompleted(session.id, 2);
+  assert.ok(postCompactReq !== undefined);
+  assert.equal(postCompactReq.system.includes("- Date:"), false);
+  assert.equal(
+    postCompactReq.messages.length,
+    3,
+    "expected hoisted environment + compacted summary + new user message",
+  );
+  assert.ok(
+    postCompactReq.messages[0]?.role === "user" &&
+      postCompactReq.messages[0].text.includes('<system-reminder source="environment">'),
+    "first message must be hoisted environment bootstrap reminder",
+  );
+  assert.ok(
+    postCompactReq.messages[1]?.role === "user" && postCompactReq.messages[1].text.includes("Implement feature X."),
+    "second message must be compacted summary reminder",
+  );
+  assert.equal(postCompactReq.messages[2]?.role === "user" ? postCompactReq.messages[2].text : "", "Continue");
 
   // Dangling compaction.requested recovery on host_restarted
   const store = createSessionStore(ctx.storage);
@@ -412,14 +426,32 @@ test("P0-3 & P1-16: Turn 2 overflow forces serialized_transcript, preserves Turn
       },
     }),
   );
-  let manualReqToolChoice: unknown;
+  const seenToolChoices: Array<unknown> = [];
+  const seenCacheKeys: Array<unknown> = [];
   models.enqueueOutput((req) => {
-    manualReqToolChoice = req.toolChoice;
-    return { blocks: [{ type: "text", text: "## Goal & Requirements\nManual checkpoint." }], outcome: "completed" };
+    seenToolChoices.push(req.toolChoice);
+    seenCacheKeys.push(req.cacheKey);
+    // Simulate a model unexpectedly emitting only a tool call on attempt 1 -> compaction must retry once with toolChoice: "none".
+    return {
+      blocks: [{ type: "toolCall", id: "call_stray_1", name: "read", arguments: {} }],
+      outcome: "completed",
+      usage: { inputTokens: 100, outputTokens: 10, cacheReadTokens: 900, cacheWriteTokens: 0 },
+    };
+  });
+  models.enqueueOutput((req) => {
+    seenToolChoices.push(req.toolChoice);
+    seenCacheKeys.push(req.cacheKey);
+    return {
+      blocks: [{ type: "text", text: "## Goal & Requirements\nManual checkpoint." }],
+      outcome: "completed",
+      usage: { inputTokens: 50, outputTokens: 40, cacheReadTokens: 950, cacheWriteTokens: 0 },
+    };
   });
   const manual = await ctx.sessions.compact(session.id);
   assert.equal(manual.mode, "prefix_replay");
-  assert.equal(manualReqToolChoice, "none");
+  assert.deepEqual(seenToolChoices, [undefined, "none"]);
+  assert.deepEqual(seenCacheKeys, [session.id, session.id]);
+  assert.ok(manual.summary.includes("Manual checkpoint."));
 
   assert.throws(
     () => ctx.sessions.retryTurn(session.id, lastTurnId),

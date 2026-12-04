@@ -25,10 +25,12 @@ import { type KeyboardEvent, useEffect, useId, useState } from "react";
 import type { PageHandlers } from "../entries.ts";
 import {
   AUTH_MODES,
+  CACHE_RETENTIONS,
   LIMITS,
   PROTOCOLS,
   resolveEffectiveModelUrl,
   resolveModelProtocols,
+  shouldWarnCrossProtocolCache,
   validateEndpointUrl,
 } from "../form.ts";
 import { formatCapacity, REASONING_LEVELS } from "../format.ts";
@@ -91,7 +93,7 @@ export function ModelDialogView({ dialog, provider, connected, t, handlers }: Mo
 
   const providerProtocol = provider?.protocol ?? "openai-completions";
   const providerAuthMode = provider?.authMode ?? "default";
-  const providerPromptCache = provider?.promptCache ?? true;
+  const providerCacheRetention = provider?.cacheRetention ?? "short";
 
   const isFollowingProviderProtocol = form.protocols === null && form.protocol === null;
   const resolvedProtocols = resolveModelProtocols(providerProtocol, {
@@ -158,16 +160,24 @@ export function ModelDialogView({ dialog, provider, connected, t, handlers }: Mo
     ...AUTH_MODES.map((mode) => ({ value: mode, label: t(`models.form.authMode.${mode}`) })),
   ];
 
-  const promptCacheItems = [
+  const cacheRetentionItems = [
     {
       value: INHERIT,
       label: t("models.modelForm.followProvider", {
-        value: t(providerPromptCache ? "models.modelForm.promptCacheOn" : "models.modelForm.promptCacheOff"),
+        value: t(`models.modelForm.cacheRetention.${providerCacheRetention}`),
       }),
     },
-    { value: "on", label: t("models.modelForm.promptCacheOn") },
-    { value: "off", label: t("models.modelForm.promptCacheOff") },
+    ...CACHE_RETENTIONS.map((mode) => ({ value: mode, label: t(`models.modelForm.cacheRetention.${mode}`) })),
   ];
+  const effectiveCacheRetention = form.cacheRetention ?? providerCacheRetention;
+  const crossProtocolCacheWarning =
+    effectiveCacheRetention !== "none" &&
+    selectedProtocols.some((protocol) => {
+      const targetUrl =
+        effectiveUrls.find((item) => item.protocol === protocol)?.baseUrl ??
+        (trimmedOverrideUrl !== "" ? trimmedOverrideUrl : (provider?.baseUrl ?? ""));
+      return shouldWarnCrossProtocolCache(protocol, targetUrl, form.modelId);
+    });
 
   const capacity = (field: "contextWindow" | "maxOutputTokens", label: string) => {
     const tokens = parseTokens(form[field]);
@@ -290,6 +300,9 @@ export function ModelDialogView({ dialog, provider, connected, t, handlers }: Mo
                 </ToggleGroupItem>
               ))}
             </ToggleGroup>
+            {crossProtocolCacheWarning ? (
+              <p className="text-xs text-warning">{t("models.form.crossProtocolCacheHint")}</p>
+            ) : null}
           </Field>
 
           {selectedProtocols.length > 1 ? (
@@ -535,24 +548,27 @@ export function ModelDialogView({ dialog, provider, connected, t, handlers }: Mo
                     </Field>
 
                     <Field>
-                      <FieldLabel id={`${id}-promptCache-label`} htmlFor={`${id}-promptCache`}>
+                      <FieldLabel id={`${id}-cacheRetention-label`} htmlFor={`${id}-cacheRetention`}>
                         {t("models.form.promptCache")}
                       </FieldLabel>
                       <Select
-                        items={promptCacheItems}
-                        value={form.promptCache === null ? INHERIT : form.promptCache ? "on" : "off"}
+                        items={cacheRetentionItems}
+                        value={form.cacheRetention ?? INHERIT}
                         disabled={locked}
                         onValueChange={(value) => {
-                          if (value === INHERIT) edit({ promptCache: null });
-                          else if (value === "on") edit({ promptCache: true });
-                          else if (value === "off") edit({ promptCache: false });
+                          if (value === INHERIT) {
+                            edit({ cacheRetention: null });
+                            return;
+                          }
+                          const mode = CACHE_RETENTIONS.find((item) => item === value);
+                          if (mode !== undefined) edit({ cacheRetention: mode });
                         }}
                       >
-                        <SelectTrigger id={`${id}-promptCache`} className="w-full">
+                        <SelectTrigger id={`${id}-cacheRetention`} className="w-full">
                           <SelectValue />
                         </SelectTrigger>
-                        <SelectContent aria-labelledby={`${id}-promptCache-label`}>
-                          {promptCacheItems.map((item) => (
+                        <SelectContent aria-labelledby={`${id}-cacheRetention-label`}>
+                          {cacheRetentionItems.map((item) => (
                             <SelectItem key={item.value} value={item.value}>
                               {item.label}
                             </SelectItem>
@@ -561,6 +577,9 @@ export function ModelDialogView({ dialog, provider, connected, t, handlers }: Mo
                       </Select>
                     </Field>
                   </div>
+                  {form.cacheRetention === "long" ? (
+                    <p className="text-xs text-muted-foreground">{t("models.form.cacheRetention.longHint")}</p>
+                  ) : null}
 
                   <Field data-invalid={errors.compat !== undefined}>
                     <FieldLabel htmlFor={`${id}-compat`}>{t("models.form.compat")}</FieldLabel>

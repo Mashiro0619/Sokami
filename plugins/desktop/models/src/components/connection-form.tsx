@@ -16,6 +16,7 @@ import { type KeyboardEvent, useId, useLayoutEffect, useRef, useState } from "re
 import type { PageHandlers } from "../entries.ts";
 import {
   AUTH_MODES,
+  CACHE_RETENTIONS,
   type ConflictField,
   conflictFields,
   type FormField,
@@ -72,8 +73,8 @@ function conflictLine(field: ConflictField, t: Translate): string {
       return line("models.form.apiKeyEnv", field.value ?? t("models.save.conflictNone"));
     case "authMode":
       return line("models.form.authMode", t(`models.form.authMode.${field.value}`));
-    case "promptCache":
-      return line("models.form.promptCache", t(field.value ? "models.save.conflictOn" : "models.save.conflictOff"));
+    case "cacheRetention":
+      return line("models.form.promptCache", t(`models.form.cacheRetention.${field.value}`));
     case "headers": {
       const headers = Object.entries(field.value);
       return line(
@@ -151,7 +152,7 @@ export function ConnectionForm({ target, entry, current, connected, t, handlers 
   const [advancedWanted, setAdvancedWanted] = useState(
     () =>
       form.authMode !== "default" ||
-      !form.promptCache ||
+      form.cacheRetention !== "short" ||
       form.headers.length > 0 ||
       form.compat.trim() !== "" ||
       form.proxyMode !== "inherit",
@@ -344,17 +345,34 @@ export function ConnectionForm({ target, entry, current, connected, t, handlers 
             </Select>
           </Field>
 
-          <div className="flex items-center justify-between gap-4">
-            <Label htmlFor={`${id}-promptCache`} className="cursor-default font-normal">
+          <Field>
+            <FieldLabel id={`${id}-cacheRetention-label`} htmlFor={`${id}-cacheRetention`}>
               {t("models.form.promptCache")}
-            </Label>
-            <Switch
-              id={`${id}-promptCache`}
-              checked={form.promptCache}
+            </FieldLabel>
+            <Select
+              items={CACHE_RETENTIONS.map((mode) => ({ value: mode, label: t(`models.form.cacheRetention.${mode}`) }))}
+              value={form.cacheRetention}
               disabled={locked}
-              onCheckedChange={(checked) => edit({ ...form, promptCache: checked })}
-            />
-          </div>
+              onValueChange={(value) => {
+                const mode = CACHE_RETENTIONS.find((item) => item === value);
+                if (mode !== undefined) edit({ ...form, cacheRetention: mode });
+              }}
+            >
+              <SelectTrigger id={`${id}-cacheRetention`} className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent aria-labelledby={`${id}-cacheRetention-label`}>
+                {CACHE_RETENTIONS.map((mode) => (
+                  <SelectItem key={mode} value={mode}>
+                    {t(`models.form.cacheRetention.${mode}`)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {form.cacheRetention === "long" ? (
+              <p className="text-xs text-muted-foreground">{t("models.form.cacheRetention.longHint")}</p>
+            ) : null}
+          </Field>
 
           <Field data-invalid={errors.proxyUrl !== undefined}>
             <FieldLabel id={`${id}-proxy-label`} htmlFor={`${id}-proxy`}>

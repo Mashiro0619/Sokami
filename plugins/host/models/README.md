@@ -38,7 +38,7 @@ interface ModelProvider {
   fullUrl: boolean;                          // true：baseUrl 视为完整请求地址，不拼接协议路径
   apiKey: ModelProviderApiKey;
   authMode: AuthMode;                        // 默认认证头模式："default" 或 "bearer"
-  promptCache: boolean;                      // 默认提示词缓存开关（默认 true）
+  cacheRetention: CacheRetention;            // 默认 Prompt Cache 保留策略："none" | "short" | "long"（默认 "short"）
   headers: Record<string, string>;
   compat: JsonObject | null;
   proxy: ProviderProxy;                      // 默认 { mode: "inherit" }（跟随全局代理设置）
@@ -64,7 +64,7 @@ interface Model {
   input: ("text" | "image")[];
   compat: JsonObject | null;                 // 模型级兼容覆盖；null 继承服务
   authMode: AuthMode | null;                 // 认证头模式覆盖；null 继承服务
-  promptCache: boolean | null;               // 提示词缓存覆盖；null 继承服务
+  cacheRetention: CacheRetention | null;     // Prompt Cache 保留策略覆盖；null 继承服务
   revision: string;
   createdAt: number;
   updatedAt: number;
@@ -116,7 +116,7 @@ interface ModelProviderInput {
   apiKey?: string;                    // 缺省：不设本地 Key
   apiKeyEnv?: string | null;          // 缺省 null（POSIX 环境变量名）
   authMode?: AuthMode;                // 缺省 "default"
-  promptCache?: boolean;              // 缺省 true
+  cacheRetention?: CacheRetention;    // 缺省 "short"
   headers?: Record<string, string>;   // 缺省 {}
   compat?: JsonObject | null;         // 缺省 null
   proxy?: ProviderProxy;              // 缺省 { mode: "inherit" }
@@ -130,7 +130,7 @@ interface ModelProviderPatch {
   apiKey?: string | null;             // 缺省：保留；字符串：整体替换；null：清除
   apiKeyEnv?: string | null;          // 缺省：保留；字符串：整体替换；null：清除
   authMode?: AuthMode;
-  promptCache?: boolean;
+  cacheRetention?: CacheRetention;
   headers?: Record<string, string>;   // 给出时整体替换
   compat?: JsonObject | null;
   proxy?: ProviderProxy;
@@ -151,7 +151,7 @@ interface ModelInput {
   input?: ("text" | "image")[];
   compat?: JsonObject | null;         // 缺省 null
   authMode?: AuthMode | null;         // 缺省 null
-  promptCache?: boolean | null;       // 缺省 null
+  cacheRetention?: CacheRetention | null; // 缺省 null
 }
 
 type ModelPatch = Partial<Omit<ModelInput, "providerId">>;
@@ -278,7 +278,7 @@ interface ModelProviderDraft {
   apiKey?: string | null;             // 缺省：用 providerId 已保存的 Key；null：不带本地 Key（可回落到 apiKeyEnv）
   apiKeyEnv?: string | null;          // 缺省：用 providerId 已保存的 apiKeyEnv；null：不回落环境变量
   authMode?: AuthMode;                // 缺省：用 providerId 已保存的；没有 providerId 时是 "default"
-  promptCache?: boolean;              // 缺省：用 providerId 已保存的；没有 providerId 时是 true
+  cacheRetention?: CacheRetention;    // 缺省：用 providerId 已保存的；没有 providerId 时是 "short"
   headers?: Record<string, string>;   // 缺省：用 providerId 已保存的；没有 providerId 时是 {}
   compat?: JsonObject | null;         // 缺省：用 providerId 已保存的；没有 providerId 时是 null
   proxy?: ProviderProxy;              // 缺省：用 providerId 已保存的；没有 providerId 时是 { mode: "inherit" }
@@ -290,7 +290,7 @@ type CheckResult =
 ```
 
 - `check(draft, signal)`：请求服务的模型列表，成功即连通，`via: "list"`，不消耗 token。当生效的 `fullUrl === true` 时无法拼接列表接口，直接返回 `{ type: "failed", error: model.invalid_request }`。失败是正常返回值（`type: "failed"`），不抛异常。`providerId` 不存在才抛 `model_provider.not_found`。
-- `checkModel(id, signal)`：读取已保存的模型及其所属模型服务与凭据，解析模型级覆盖（`protocol`、`baseUrl` 跨协议自动规范化、`fullUrl`、`compat`、`authMode`、`promptCache`），向该模型发一次最小请求（`system` 为空，一条内容为 `ping` 的用户消息，`reasoning: "off"`，`maxOutputTokens: 16`）。`outcome` 为 `completed`、`truncated`，或分类码是 `model.empty_response`，都算可用，`via: "request"`。这会消耗少量 token。模型不存在时抛 `model.not_found`；协议无适配器、凭据读不出来或请求失败均以 `type: "failed"` 返回。
+- `checkModel(id, signal)`：读取已保存的模型及其所属模型服务与凭据，解析模型级覆盖（`protocol`、`baseUrl` 跨协议自动规范化、`fullUrl`、`compat`、`authMode`、`cacheRetention`），向该模型发一次最小请求（`system` 为空，一条内容为 `ping` 的用户消息，`reasoning: "off"`，`maxOutputTokens: 16`）。`outcome` 为 `completed`、`truncated`，或分类码是 `model.empty_response`，都算可用，`via: "request"`。这会消耗少量 token。模型不存在时抛 `model.not_found`；协议无适配器、凭据读不出来或请求失败均以 `type: "failed"` 返回。
 
 `check()` 与 `listRemoteModels()` 用同一套办法从草稿得到端点（`AdapterEndpoint`），各种失败也落成同样的结果：
 
@@ -352,7 +352,7 @@ interface AdapterEndpoint {
   fullUrl?: boolean;                            // true：精确请求地址，不拼接协议默认路径
   apiKey: string | undefined;                   // 已解密（本地 Key 或 apiKeyEnv 解析结果）
   authMode?: AuthMode;                          // 默认 "default"
-  promptCache?: boolean;                        // 默认 true
+  cacheRetention?: CacheRetention;              // 默认 "short"
   headers: Record<string, string>;
   compat: JsonObject | null;                    // 模型服务级 compat
   modelCompat?: JsonObject | null;              // 模型级 compat 覆盖
@@ -422,7 +422,7 @@ interface ModelDefaults { contextWindow: number; maxOutputTokens: number; reason
 | `apiKey` | 见上文“API Key”；最长 8192 个字符 |
 | `apiKeyEnv` | `null` 或符合 POSIX 环境变量名 `^[A-Za-z_][A-Za-z0-9_]*$`，最长 128 个字符 |
 | `authMode` | `"default"` 或 `"bearer"`（模型上可为 `null`） |
-| `promptCache` | 布尔值（模型上可为 `null`） |
+| `cacheRetention` | `"none"`、`"short"` 或 `"long"`（模型上可为 `null`） |
 | `headers` | 最多 32 项；名称符合 HTTP token 语法；值不含 CR、LF、NUL，最长 8192 个字符 |
 | `compat` | JSON 对象或 `null`，序列化后不超过 16 KiB。内容不校验，由适配器解释 |
 | `modelId` | 去掉首尾空白后 1–200 个字符 |
@@ -474,7 +474,7 @@ CREATE TABLE models_provider (
   key_hint      TEXT,                 -- Key 的末四位；Key 不足 16 个字符或没有 Key 时为 NULL
   api_key_env   TEXT,                 -- 环境变量引用名（迁移 0003 新增）
   auth_mode     TEXT NOT NULL DEFAULT 'default', -- 'default' 或 'bearer'（迁移 0003 新增）
-  prompt_cache  INTEGER NOT NULL DEFAULT 1,      -- 0/1：提示词缓存开关（迁移 0003 新增）
+  cache_retention TEXT NOT NULL DEFAULT 'short', -- 'none' | 'short' | 'long'（迁移 0005 替换 prompt_cache）
   headers_json  TEXT NOT NULL,        -- {"名称": "值"}
   compat_json   TEXT,                 -- JSON 对象；NULL 表示交给适配器自动判断
   proxy_json    TEXT,                 -- 出站代理覆盖 JSON；NULL 表示跟随全局设置（迁移 0002 新增）
@@ -499,7 +499,7 @@ CREATE TABLE models_model (
   input_json            TEXT NOT NULL,      -- ["text"] 或 ["text","image"]
   compat_json           TEXT,               -- 模型级 compat 覆盖（迁移 0003 新增）
   auth_mode             TEXT,               -- 认证头模式覆盖（迁移 0003 新增）
-  prompt_cache          INTEGER,            -- 提示词缓存覆盖（迁移 0003 新增）
+  cache_retention       TEXT,               -- 'none' | 'short' | 'long' 覆盖（迁移 0005 替换 prompt_cache）
   revision              INTEGER NOT NULL,
   created_at            INTEGER NOT NULL,
   updated_at            INTEGER NOT NULL,

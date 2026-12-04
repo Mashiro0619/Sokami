@@ -4,7 +4,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { newId, type TurnId } from "@sokami/contracts";
 import type { AssistantOutput, ModelRequest } from "@sokami/host-models/protocol";
-import { historyMessages, stepRequest } from "./build-request.ts";
+import {
+  evictImagesWithHysteresis,
+  historyMessages,
+  historyProjection,
+  IMAGE_EVICTED_PLACEHOLDER,
+  resolveSessionCacheKey,
+  stepRequest,
+} from "./build-request.ts";
 import type { SessionEvent, StepSnapshot } from "./events.ts";
 import { renderSystemPrompt } from "./system-prompt.ts";
 import { addTurn, createLog, endTurn, type Log, PROVIDER_ID, stepSnapshot, textOutput } from "./testing.ts";
@@ -184,3 +191,197 @@ test("every request can be built again, word for word, from its step.started and
 function fail(): never {
   throw new Error("missing request");
 }
+
+test("historyMessages hoists initial bootstrap context ahead of compaction & clearContext plan summaries while keeping later refreshes at the tail", () => {
+  const log = createLog();
+  log.add({
+    type: "context.message",
+    turnId: null,
+    body: { itemId: newId("itm"), source: "project-rules", text: "ROOT_RULES" },
+  });
+  const t1 = addTurn(log, { text: "turn 1" });
+  endTurn(log, t1, textOutput("answer 1"));
+  const compactSeq = log.events.length + 1;
+  log.add({
+    type: "compaction.completed",
+    turnId: null,
+    body: {
+      itemId: newId("itm"),
+      summary: "SUMMARY_1",
+      firstKeptSeq: compactSeq + 1,
+      readFiles: [],
+      modifiedFiles: [],
+      promptUsed: "summarize",
+      status: "completed",
+      tokensBefore: 1000,
+    },
+  });
+  // Post-compaction bootstrap entries (before first post-compaction step) must hoist ahead of compaction summary.
+  log.add({
+    type: "context.message",
+    turnId: null,
+    body: { itemId: newId("itm"), source: "project-rules", text: "ROOT_RULES" },
+  });
+  log.add({
+    type: "context.message",
+    turnId: null,
+    body: { itemId: newId("itm"), source: "skills-catalog", text: "SKILLS_V1" },
+  });
+  const t2 = addTurn(log, { text: "turn 2" });
+  endTurn(log, t2, textOutput("answer 2"));
+  // Later refresh after step 2 MUST remain appended at the tail so the prefix never mutates!
+  log.add({
+    type: "context.message",
+    turnId: null,
+    body: { itemId: newId("itm"), source: "memory-index", text: "MEM_LATE" },
+  });
+  addTurn(log, { text: "turn 3" });
+
+  const labels = historyMessages(log.events).map((m) => {
+    if (m.role !== "user") return "assistant";
+    if (m.text.includes("ROOT_RULES")) return "rules";
+    if (m.text.includes("SKILLS_V1")) return "skills";
+    if (m.text.includes("SUMMARY_1")) return "compaction";
+    if (m.text.includes("MEM_LATE")) return "mem-late";
+    return `user:${m.text}`;
+  });
+  assert.deepEqual(labels, ["rules", "skills", "compaction", "user:turn 2", "assistant", "mem-late", "user:turn 3"]);
+
+  // Root cacheKey climbs both parentSessionId and earliest session.forked without looping on cycles.
+  const rootId = newId("ses");
+  const childId = newId("ses");
+  const forkId = newId("ses");
+  const fork2Id = newId("ses");
+  const summaries = new Map([
+    [rootId, { parentSessionId: null }],
+    [childId, { parentSessionId: rootId }],
+    [forkId, { parentSessionId: null }],
+    [fork2Id, { parentSessionId: null }],
+  ]);
+  const dummyTurn = newId("trn");
+  const eventsBySession = new Map<typeof rootId, SessionEvent[]>([
+    [rootId, []],
+    [childId, []],
+    [
+      forkId,
+      [
+        {
+          seq: 2,
+          createdAt: 1,
+          type: "session.forked",
+          turnId: null,
+          body: { from: { sessionId: childId, turnId: dummyTurn, cut: "after" } },
+        },
+      ],
+    ],
+    [
+      fork2Id,
+      [
+        {
+          seq: 2,
+          createdAt: 1,
+          type: "session.forked",
+          turnId: null,
+          body: { from: { sessionId: childId, turnId: dummyTurn, cut: "after" } },
+        },
+        {
+          seq: 5,
+          createdAt: 2,
+          type: "session.forked",
+          turnId: null,
+          body: { from: { sessionId: forkId, turnId: dummyTurn, cut: "after" } },
+        },
+      ],
+    ],
+  ]);
+  const lookup = {
+    summary: (id: typeof rootId) => summaries.get(id),
+    events: (id: typeof rootId) => eventsBySession.get(id) ?? [],
+  };
+  assert.equal(resolveSessionCacheKey(childId, lookup), rootId);
+  assert.equal(resolveSessionCacheKey(forkId, lookup), rootId);
+  assert.equal(resolveSessionCacheKey(fork2Id, lookup), rootId);
+});
+
+test("evictImagesWithHysteresis leaves messages intact below high-water mark and trims oldest images down to low-water mark", () => {
+  const mkImg = (len: number) => ({ type: "image" as const, mimeType: "image/png", data: "A".repeat(len) });
+  const under = [
+    { role: "user" as const, text: "u1", images: [mkImg(100)] },
+    { role: "user" as const, text: "u2", images: [mkImg(100)] },
+  ];
+  assert.equal(evictImagesWithHysteresis(under, { highWaterBytes: 250, lowWaterBytes: 150 }), under);
+
+  const over = [
+    { role: "user" as const, text: "", images: [mkImg(100)] },
+    {
+      role: "toolResult" as const,
+      toolCallId: "c1",
+      toolName: "screenshot",
+      isError: false,
+      content: [{ type: "text" as const, text: "shot" }, mkImg(100)],
+    },
+    { role: "user" as const, text: "latest", images: [mkImg(100)] },
+  ];
+  const trimmed = evictImagesWithHysteresis(over, { highWaterBytes: 250, lowWaterBytes: 120 });
+  assert.equal(trimmed[0]?.role, "user");
+  if (trimmed[0]?.role === "user") {
+    assert.equal(trimmed[0].images, undefined);
+    assert.equal(trimmed[0].text, IMAGE_EVICTED_PLACEHOLDER);
+  }
+  assert.equal(trimmed[1]?.role, "toolResult");
+  if (trimmed[1]?.role === "toolResult") {
+    assert.deepEqual(trimmed[1].content, [
+      { type: "text", text: "shot" },
+      { type: "text", text: IMAGE_EVICTED_PLACEHOLDER },
+    ]);
+  }
+  assert.equal(trimmed[2]?.role, "user");
+  if (trimmed[2]?.role === "user") {
+    assert.equal(trimmed[2].images?.length, 1);
+  }
+});
+
+test("historyProjection tracks distinct mid-window tools.declared entries without splitting open tool batches", () => {
+  const readTool = { name: "read", description: "read", parameters: { type: "object" } };
+  const mcpTool = { name: "mcp_ping", description: "ping", parameters: { type: "object" } };
+  const log = createLog();
+  log.add({ type: "tools.declared", turnId: null, body: { tools: [readTool] } });
+  const t1 = addTurn(log, { text: "load tool" });
+  log.add({
+    type: "assistant.message",
+    turnId: t1.turnId,
+    body: {
+      itemId: t1.step.body.itemId,
+      stepId: t1.step.body.stepId,
+      output: {
+        outcome: "completed",
+        blocks: [{ type: "toolCall", id: "c1", name: "read", arguments: {} }],
+      },
+    },
+  });
+  // Emitted while tool call c1 is still pending -> must flush AFTER tool.result (index 3)!
+  log.add({ type: "tools.declared", turnId: t1.turnId, body: { tools: [readTool, mcpTool] } });
+  log.add({
+    type: "tool.result",
+    turnId: t1.turnId,
+    body: {
+      itemId: newId("itm"),
+      stepId: t1.step.body.stepId,
+      callId: "c1",
+      toolName: "read",
+      content: [{ type: "text", text: "ok" }],
+      isError: false,
+      durationMs: 2,
+      outcome: "completed",
+    },
+  });
+  const projected = historyProjection(log.events);
+  assert.equal(projected.messages.length, 3);
+  assert.deepEqual(
+    projected.toolTimeline?.map((e) => ({ at: e.beforeMessageIndex, names: e.tools.map((t) => t.name) })),
+    [
+      { at: 0, names: ["read"] },
+      { at: 3, names: ["read", "mcp_ping"] },
+    ],
+  );
+});

@@ -24,6 +24,7 @@ export interface ChatAuxSettingsInjected {
     compactionThreshold: Source<number | undefined>;
     compactionModel: Source<ModelId | null | undefined>;
     compactionReasoning: Source<ReasoningLevel | null | undefined>;
+    cacheWarmingEnabled: Source<boolean | undefined>;
   };
   onSetAutoTitle(enabled: boolean): Promise<void>;
   onSetTitleModel(modelId: ModelId | null): Promise<void>;
@@ -32,6 +33,7 @@ export interface ChatAuxSettingsInjected {
   onSetCompactionThreshold(threshold: number): Promise<void>;
   onSetCompactionModel(modelId: ModelId | null): Promise<void>;
   onSetCompactionReasoning(reasoning: ReasoningLevel | null): Promise<void>;
+  onSetCacheWarmingEnabled(enabled: boolean): Promise<void>;
 }
 
 export type ChatAuxSettingsProps = SlotComponentProps<
@@ -57,6 +59,7 @@ export function ChatAuxSettingsSection({
   useCompactionThreshold,
   useCompactionModel,
   useCompactionReasoning,
+  useCacheWarmingEnabled,
   onSetAutoTitle,
   onSetTitleModel,
   onSetTitleReasoning,
@@ -64,6 +67,7 @@ export function ChatAuxSettingsSection({
   onSetCompactionThreshold,
   onSetCompactionModel,
   onSetCompactionReasoning,
+  onSetCacheWarmingEnabled,
 }: ChatAuxSettingsProps) {
   const connected = useConnection((c) => c.state === "connected");
   const models = useProviders().flatMap((p) => p.models);
@@ -74,6 +78,7 @@ export function ChatAuxSettingsSection({
   const compactionThreshold = useCompactionThreshold();
   const compactionModel = useCompactionModel();
   const compactionReasoning = useCompactionReasoning() ?? null;
+  const cacheWarmingOn = useCacheWarmingEnabled() === true;
 
   const savedPct = Math.round((compactionThreshold ?? 0.8) * 100);
   const [draftPct, setDraftPct] = useState(savedPct);
@@ -294,6 +299,20 @@ export function ChatAuxSettingsSection({
             </SettingRow>
           </>
         ) : null}
+      </SettingGroup>
+
+      <SettingGroup title={t("context.settings.cacheGroup")}>
+        <SettingRow
+          title={t("context.settings.cacheWarmingEnabled")}
+          description={t("context.settings.cacheWarmingEnabledHint")}
+        >
+          <Switch
+            aria-label={t("context.settings.cacheWarmingEnabled")}
+            disabled={!connected}
+            checked={cacheWarmingOn}
+            onCheckedChange={(v) => void onSetCacheWarmingEnabled(v).catch(reportSaveError)}
+          />
+        </SettingRow>
       </SettingGroup>
     </>
   );

@@ -297,6 +297,30 @@ test("ToolService supports session-scoped dynamic providers and monotone pre-gua
     [],
   );
 
+  // baselineOrder preserves previously declared tools at the front and appends newly added dynamic tools at the tail.
+  ctx.tools.register({
+    name: "zeta",
+    description: "z",
+    parameters: { type: "object" },
+    category: "read",
+    concurrency: "shared",
+    execute: async () => ({ content: [{ type: "text", text: "z" }], isError: false }),
+  });
+  ctx.tools.register({
+    name: "beta",
+    description: "b",
+    parameters: { type: "object" },
+    category: "read",
+    concurrency: "shared",
+    execute: async () => ({ content: [{ type: "text", text: "b" }], isError: false }),
+  });
+  assert.deepEqual(
+    ctx.tools
+      .resolveModelDefinitions({ sessionId: sesA, projectId: null, cwd: tmpdir() }, undefined, ["beta", "zeta"])
+      .map((t) => t.name),
+    ["beta", "zeta", "dyn_alpha"],
+  );
+
   let observedTargetPath = "";
   let observedForceAsk = false;
   const disposePreGuard = ctx.tools.addPreGuardHook(({ args }) => ({

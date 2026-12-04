@@ -217,6 +217,10 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
         schema: z.enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"]).nullable(),
         default: null,
       });
+      inner.settings.declare(SessionSettingsKey.cacheWarmingEnabled, {
+        schema: z.boolean(),
+        default: false,
+      });
       settings = inner.settings;
       inner.effect(() => () => {
         settings = undefined;
@@ -312,6 +316,8 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     summaryOf: (summary) => readSummary(summary, project),
     now: Date.now,
     os: osString,
+    isCacheWarmingEnabled: () => settings?.get(SessionSettingsKey.cacheWarmingEnabled) ?? false,
+    info: (message, fields) => logger.info(message, fields),
     error: (message, fields) => logger.error(message, fields),
     onCompleted: (sessionId, step) => titles.consider(sessionId, step),
   });

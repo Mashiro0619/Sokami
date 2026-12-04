@@ -41,7 +41,7 @@ const PROTOCOLS: ReadonlySet<string> = new Set<ModelProtocol>([
   "google-generative-ai",
 ]);
 
-/** Known `pi-ai` compat keys per protocol, used to strip incompatible provider keys on cross-protocol model overrides. */
+/** Known `pi-ai` (and adapter-local) compat keys per protocol, used to strip incompatible provider keys on cross-protocol model overrides. */
 const PROTOCOL_COMPAT_KEYS: Record<ModelProtocol, ReadonlySet<string>> = {
   "openai-completions": new Set([
     "supportsStore",
@@ -49,24 +49,65 @@ const PROTOCOL_COMPAT_KEYS: Record<ModelProtocol, ReadonlySet<string>> = {
     "supportsReasoningEffort",
     "reasoningEffortMap",
     "supportsUsageInStreaming",
+    "supportsFinishReason",
     "maxTokensField",
     "requiresToolResultName",
     "requiresAssistantAfterToolResult",
+    "requiresNonNullAssistantContent",
+    "requiresToolsWithToolHistory",
     "requiresThinkingAsText",
+    "requiresReasoningContentOnAssistantMessages",
     "thinkingFormat",
+    "chatTemplateKwargs",
+    "chatTemplateArgs",
     "openRouterRouting",
     "vercelGatewayRouting",
     "zaiToolStream",
+    "thinkingTokenBudgetField",
+    "supportsThinkingTokenBudget",
+    "supportsOpenAIGrammarTools",
+    "supportsMidConvoSystemMessages",
+    "supportsMidConvoToolAdditions",
     "supportsStrictMode",
-    "supportsPromptCacheKey",
+    "cacheControlFormat",
+    "sendSessionAffinityHeaders",
+    "sessionAffinityFormat",
+    "promptCacheKeyMode",
+    "supportsLongCacheRetention",
+    "vllmPriority",
   ]),
   "openai-responses": new Set([
     "supportsStore",
+    "supportsDeveloperRole",
+    "supportsMidConvoSystemMessages",
+    "sessionAffinityFormat",
+    "promptCacheKeyMode",
+    "supportsLongCacheRetention",
     "supportsStrictMode",
-    "supportsPromptCacheKey",
+    "supportsOpenAIGrammarTools",
+    "supportsAdditionalTools",
+    "supportsToolSearch",
+    "supportsExplicitPromptCacheMode",
+    "supportsMidConvoEffort",
+    "supportsMaxOutputTokens",
     "sendSessionAffinityHeaders",
   ]),
-  "anthropic-messages": new Set(["forceAdaptiveThinking", "supportsStrictTools", "sendSessionAffinityHeaders"]),
+  "anthropic-messages": new Set([
+    "supportsEagerToolInputStreaming",
+    "supportsLongCacheRetention",
+    "sendSessionAffinityHeaders",
+    "sessionAffinityFormat",
+    "supportsCacheControlOnTools",
+    "supportsTemperature",
+    "forceAdaptiveThinking",
+    "allowEmptySignature",
+    "supportsStrictTools",
+    "supportsMidConvoEffort",
+    "supportsMidConvoSystemMessages",
+    "supportsMidConvoToolChanges",
+    "supportsMessageThreads",
+    "sendMetadataUserId",
+  ]),
   "google-generative-ai": new Set(),
 };
 
@@ -95,7 +136,7 @@ function isCatalogEntry(model: PiModel<string>): model is CatalogEntry {
 }
 
 /** The lowercased host of a URL, or `undefined` when it does not parse. */
-function hostOf(url: string): string | undefined {
+export function hostOf(url: string): string | undefined {
   return URL.canParse(url) ? new URL(url).host.toLowerCase() : undefined;
 }
 

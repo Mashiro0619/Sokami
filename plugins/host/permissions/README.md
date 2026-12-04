@@ -37,7 +37,7 @@ Host 插件：提供五档统一权限体系（`plan` / `ask` / `workspace_auto`
 - `permissions.defaultMode`（默认 `"workspace_auto"`）
 - `permissions.guardianModel`（默认 `null`，沿用当前会话模型）
 - `permissions.guardianReasoning`（默认 `"off"`，开启后自动提升输出 Token 上限至 2048）
-- `permissions.guardianTimeoutMs`（默认 `90000`）
+- `permissions.guardianTimeoutMs`（默认 `90000`）；Guardian 审查请求携带独立稳定缓存键 `cacheKey: "guardian:<sessionId>"` 以复用审查系统提示词与增量上下文缓存。
 - `permissions.fullAccessDangerConfirm`（默认 `true`）
 
 ## 表结构

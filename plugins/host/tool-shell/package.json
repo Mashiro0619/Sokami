@@ -15,6 +15,7 @@
   },
   "devDependencies": {
     "@sokami/host-rpc": "workspace:*",
+    "@sokami/host-sessions": "workspace:*",
     "@sokami/host-settings": "workspace:*",
     "@sokami/host-tools": "workspace:*"
   }

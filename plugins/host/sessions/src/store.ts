@@ -77,6 +77,8 @@ export interface SessionStore {
       now: number;
       draft: string;
       draftAttachments?: UserAttachment[];
+      /** Optional metadata overrides merged into the copied `session.created` event (e.g. forked subagent lineage). */
+      createdOverride?: Partial<EventOf<"session.created">["body"]>;
     },
     fn: (append: Append, inherited: SummaryState) => T,
   ): { result: T; summary: SummaryState };
@@ -463,12 +465,16 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
       return { steers: written.steers, result: written.result, summary: written.summary };
     },
     fork(input, fn) {
-      const { sourceId, targetId, throughSeq, now, draft, draftAttachments = [] } = input;
+      const { sourceId, targetId, throughSeq, now, draft, draftAttachments = [], createdOverride } = input;
       const written = storage.transaction(() => {
         // Copy only the active branch (excising rewound dead turns) while preserving original `seq` numbers so
         // `compaction.completed.firstKeptSeq` and `throughSeq` remain exact without remapping.
         const sourcePrefix = events(sourceId).filter((e) => e.seq <= throughSeq);
-        const activePrefix = projectActiveEvents(sourcePrefix);
+        const activePrefix = projectActiveEvents(sourcePrefix).map((evt) =>
+          evt.type === "session.created" && createdOverride !== undefined
+            ? { ...evt, body: { ...evt.body, ...createdOverride } }
+            : evt,
+        );
         for (const evt of activePrefix) {
           insertEvent.run(targetId, evt.seq, evt.type, evt.turnId, evt.createdAt, JSON.stringify(evt.body));
         }

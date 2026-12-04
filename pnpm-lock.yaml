@@ -2814,6 +2814,9 @@ importers:
       '@sokami/host-rpc':
         specifier: workspace:*
         version: link:../rpc
+      '@sokami/host-sessions':
+        specifier: workspace:*
+        version: link:../sessions
       '@sokami/host-settings':
         specifier: workspace:*
         version: link:../settings

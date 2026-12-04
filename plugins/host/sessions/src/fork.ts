@@ -1,6 +1,6 @@
 // Where a fork cuts the event log of its source, and the draft (text + attachments) the cut leaves the new session with.
 
-import type { TurnId } from "@sokami/contracts";
+import type { StepId, TurnId } from "@sokami/contracts";
 import type { EventOf, SessionEvent } from "./events.ts";
 import { projectActiveEvents } from "./fold-events.ts";
 import type { ForkCut, UserAttachment } from "./protocol.ts";
@@ -58,4 +58,87 @@ export function planFork(events: readonly SessionEvent[], turnId: TurnId, cut: F
     draft: firstUserMsg.body.text,
     ...(attachments !== undefined && attachments.length > 0 ? { draftAttachments: attachments } : {}),
   };
+}
+
+/**
+ * Finds the latest balanced event `seq` strictly before `beforeStepId` (when given) where zero completed assistant
+ * `toolCall` blocks remain awaiting a `tool.result`. Used by `spawn_agent({ inheritContext: "fork" })` so child
+ * subagents inherit the parent's exact warm KV-cache prefix without copying open in-flight tool batches.
+ */
+export function findLatestBalancedPrefixSeq(
+  events: readonly SessionEvent[],
+  beforeStepId?: StepId,
+): { throughSeq: number; openTurnId: TurnId | null } {
+  const activeEvents = projectActiveEvents(events);
+  let lastBalancedSeq = activeEvents[0]?.seq ?? 1;
+  let lastBalancedOpenTurnId: TurnId | null = null;
+  let currentOpenTurnId: TurnId | null = null;
+  let pendingCallIds = new Set<string>();
+  const activeCallIds = new Set<string>();
+
+  for (const event of activeEvents) {
+    if (event.type === "step.started" && beforeStepId !== undefined && event.body.stepId === beforeStepId) {
+      break;
+    }
+    if (event.type === "turn.started") {
+      currentOpenTurnId = event.turnId;
+      continue;
+    }
+    if (event.type === "turn.completed") {
+      if (currentOpenTurnId === event.turnId) currentOpenTurnId = null;
+      if (pendingCallIds.size === 0) {
+        lastBalancedSeq = event.seq;
+        lastBalancedOpenTurnId = currentOpenTurnId;
+      }
+      continue;
+    }
+    if (event.type === "assistant.message") {
+      pendingCallIds = new Set();
+      if (event.body.output.outcome === "completed") {
+        for (const block of event.body.output.blocks) {
+          if (block.type === "toolCall" && block.id !== "") {
+            pendingCallIds.add(block.id);
+            activeCallIds.add(block.id);
+          }
+        }
+      }
+      if (pendingCallIds.size === 0) {
+        lastBalancedSeq = event.seq;
+        lastBalancedOpenTurnId = currentOpenTurnId;
+      }
+      continue;
+    }
+    if (event.type === "tool.result") {
+      if (activeCallIds.has(event.body.callId)) {
+        pendingCallIds.delete(event.body.callId);
+      }
+      if (pendingCallIds.size === 0) {
+        lastBalancedSeq = event.seq;
+        lastBalancedOpenTurnId = currentOpenTurnId;
+      }
+      continue;
+    }
+    if (event.type === "plan.adopted" && event.body.clearContext) {
+      if (pendingCallIds.size === 0) {
+        activeCallIds.clear();
+        lastBalancedSeq = event.seq;
+        lastBalancedOpenTurnId = currentOpenTurnId;
+      }
+      continue;
+    }
+    if (
+      pendingCallIds.size === 0 &&
+      (event.type === "session.created" ||
+        event.type === "system.snapshot" ||
+        event.type === "tools.declared" ||
+        event.type === "context.message" ||
+        event.type === "user.message" ||
+        (event.type === "compaction.completed" && event.body.status === "completed"))
+    ) {
+      lastBalancedSeq = event.seq;
+      lastBalancedOpenTurnId = currentOpenTurnId;
+    }
+  }
+
+  return { throughSeq: Math.max(1, lastBalancedSeq), openTurnId: lastBalancedOpenTurnId };
 }

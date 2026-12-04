@@ -9,3 +9,4 @@ Host 工具注册表、统一执行管线、输出截断落盘与 Windows 路径
   - 双重校验词法路径与 `realpathSync.native`（含 Windows 8.3 短文件名 `(dev, ino)` 兜底、缺失目录父节点非目录检查）。
   - 默认保护 `.git`（含 worktree `gitdir:` 指向目标）、`.sokami`、Sokami 数据目录（放行当前无项目会话专属工作区）、`.agents`/`.claude`/`.codex`、`.env*`（放行 `.env.example` 等模板）与常见私钥/凭据目录。
 - 预执行守卫链：`ctx.tools.addGuard(guard)` 供权限系统挂接（如 `@sokami/host-permissions`），任意守卫抛错一律 fail-closed 拒绝执行。
+- 稳定工具排序：`listModelDefinitions` / `resolveModelDefinitions` 采用区域无关 UTF-16 码点比较，并支持 `baselineOrder` 锚定已声明工具顺序、仅将新激活工具追加至尾部以保护 Prompt Cache 前缀。

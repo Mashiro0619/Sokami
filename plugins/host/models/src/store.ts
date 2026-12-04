@@ -117,6 +117,7 @@ const DEFAULT_PROXY: ProviderProxy = { mode: "inherit" };
 
 const protocolEnum = z.enum(["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"]);
 const authModeEnum = z.enum(["default", "bearer"]);
+const cacheRetentionEnum = z.enum(["none", "short", "long"]);
 
 const proxyObject: z.ZodType<ProviderProxy> = z.discriminatedUnion("mode", [
   z.strictObject({ mode: z.literal("inherit") }),
@@ -135,7 +136,7 @@ const providerRow = z.object({
   key_hint: z.string().nullable(),
   api_key_env: z.string().nullable(),
   auth_mode: authModeEnum,
-  prompt_cache: z.number().int(),
+  cache_retention: cacheRetentionEnum,
   headers_json: jsonText(z.record(z.string(), z.string())),
   compat_json: jsonText(jsonObject).nullable(),
   proxy_json: jsonText(proxyObject).nullable(),
@@ -161,16 +162,16 @@ const modelRow = z.object({
   input_json: jsonText(z.array(z.enum(["text", "image"]))),
   compat_json: jsonText(jsonObject).nullable(),
   auth_mode: authModeEnum.nullable(),
-  prompt_cache: z.number().int().nullable(),
+  cache_retention: cacheRetentionEnum.nullable(),
   revision: z.number().int(),
   created_at: z.number().int(),
   updated_at: z.number().int(),
 });
 
 const PROVIDER_COLUMNS =
-  "id, name, protocol, base_url, full_url, credential_id, key_hint, api_key_env, auth_mode, prompt_cache, headers_json, compat_json, proxy_json, revision, created_at, updated_at";
+  "id, name, protocol, base_url, full_url, credential_id, key_hint, api_key_env, auth_mode, cache_retention, headers_json, compat_json, proxy_json, revision, created_at, updated_at";
 const MODEL_COLUMNS =
-  "id, provider_id, model_id, name, protocol, protocols_json, base_url, full_url, context_window, max_output_tokens, reasoning_levels_json, reasoning_off_param, input_json, compat_json, auth_mode, prompt_cache, revision, created_at, updated_at";
+  "id, provider_id, model_id, name, protocol, protocols_json, base_url, full_url, context_window, max_output_tokens, reasoning_levels_json, reasoning_off_param, input_json, compat_json, auth_mode, cache_retention, revision, created_at, updated_at";
 
 function toProviderRow(raw: Record<string, unknown>): ProviderRow {
   const parsed = providerRow.safeParse(raw);
@@ -211,7 +212,7 @@ function toModel(raw: Record<string, unknown>): Model {
     input: row.input_json,
     compat: row.compat_json,
     authMode: row.auth_mode,
-    promptCache: row.prompt_cache === null ? null : row.prompt_cache !== 0,
+    cacheRetention: row.cache_retention,
     revision: String(row.revision),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -306,7 +307,7 @@ export function createConfigStore(options: ConfigStoreOptions): ConfigStore {
     `INSERT INTO models_provider (${PROVIDER_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
   );
   const updateProviderRow = storage.prepare(
-    "UPDATE models_provider SET name = ?, protocol = ?, base_url = ?, full_url = ?, credential_id = ?, key_hint = ?, api_key_env = ?, auth_mode = ?, prompt_cache = ?, headers_json = ?, compat_json = ?, proxy_json = ?, revision = ?, updated_at = ? WHERE id = ?",
+    "UPDATE models_provider SET name = ?, protocol = ?, base_url = ?, full_url = ?, credential_id = ?, key_hint = ?, api_key_env = ?, auth_mode = ?, cache_retention = ?, headers_json = ?, compat_json = ?, proxy_json = ?, revision = ?, updated_at = ? WHERE id = ?",
   );
   const deleteProviderRow = storage.prepare("DELETE FROM models_provider WHERE id = ?");
   const selectModels = storage.prepare(
@@ -320,7 +321,7 @@ export function createConfigStore(options: ConfigStoreOptions): ConfigStore {
     `INSERT INTO models_model (${MODEL_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
   );
   const updateModelRow = storage.prepare(
-    "UPDATE models_model SET model_id = ?, name = ?, protocol = ?, protocols_json = ?, base_url = ?, full_url = ?, context_window = ?, max_output_tokens = ?, reasoning_levels_json = ?, reasoning_off_param = ?, input_json = ?, compat_json = ?, auth_mode = ?, prompt_cache = ?, revision = ?, updated_at = ? WHERE id = ?",
+    "UPDATE models_model SET model_id = ?, name = ?, protocol = ?, protocols_json = ?, base_url = ?, full_url = ?, context_window = ?, max_output_tokens = ?, reasoning_levels_json = ?, reasoning_off_param = ?, input_json = ?, compat_json = ?, auth_mode = ?, cache_retention = ?, revision = ?, updated_at = ? WHERE id = ?",
   );
   const deleteModelRow = storage.prepare("DELETE FROM models_model WHERE id = ?");
 
@@ -371,7 +372,7 @@ export function createConfigStore(options: ConfigStoreOptions): ConfigStore {
         unreadable: row.credential_id !== null && unreadableCredentials.has(row.credential_id),
       },
       authMode: row.auth_mode,
-      promptCache: row.prompt_cache !== 0,
+      cacheRetention: row.cache_retention,
       headers: row.headers_json,
       compat: row.compat_json,
       proxy: row.proxy_json ?? DEFAULT_PROXY,
@@ -437,7 +438,7 @@ export function createConfigStore(options: ConfigStoreOptions): ConfigStore {
       key_hint: key.hint,
       api_key_env: patch.apiKeyEnv === undefined ? row.api_key_env : normalizeOptionalString(patch.apiKeyEnv),
       auth_mode: patch.authMode ?? row.auth_mode,
-      prompt_cache: patch.promptCache === undefined ? row.prompt_cache : patch.promptCache ? 1 : 0,
+      cache_retention: patch.cacheRetention ?? row.cache_retention,
       headers_json: patch.headers ?? row.headers_json,
       compat_json: patch.compat === undefined ? row.compat_json : patch.compat,
       proxy_json: patch.proxy === undefined ? row.proxy_json : normalizeProxy(patch.proxy),
@@ -454,7 +455,7 @@ export function createConfigStore(options: ConfigStoreOptions): ConfigStore {
         next.key_hint,
         next.api_key_env,
         next.auth_mode,
-        next.prompt_cache,
+        next.cache_retention,
         JSON.stringify(next.headers_json),
         next.compat_json === null ? null : JSON.stringify(next.compat_json),
         next.proxy_json === null ? null : JSON.stringify(next.proxy_json),
@@ -502,7 +503,7 @@ export function createConfigStore(options: ConfigStoreOptions): ConfigStore {
       JSON.stringify(model.input),
       model.compat === null ? null : JSON.stringify(model.compat),
       model.authMode,
-      model.promptCache === null ? null : model.promptCache ? 1 : 0,
+      model.cacheRetention,
       model.createdAt,
       model.updatedAt,
     );
@@ -585,7 +586,7 @@ export function createConfigStore(options: ConfigStoreOptions): ConfigStore {
         key_hint: key === undefined ? null : keyHint(key),
         api_key_env: normalizeOptionalString(input.apiKeyEnv),
         auth_mode: input.authMode ?? "default",
-        prompt_cache: input.promptCache === false ? 0 : 1,
+        cache_retention: input.cacheRetention ?? "short",
         headers_json: input.headers ?? {},
         compat_json: input.compat ?? null,
         proxy_json: normalizeProxy(input.proxy),
@@ -605,7 +606,7 @@ export function createConfigStore(options: ConfigStoreOptions): ConfigStore {
             row.key_hint,
             row.api_key_env,
             row.auth_mode,
-            row.prompt_cache,
+            row.cache_retention,
             JSON.stringify(row.headers_json),
             row.compat_json === null ? null : JSON.stringify(row.compat_json),
             row.proxy_json === null ? null : JSON.stringify(row.proxy_json),
@@ -731,7 +732,7 @@ export function createConfigStore(options: ConfigStoreOptions): ConfigStore {
           input: input.input ?? [...defaults.input],
           compat: input.compat ?? null,
           authMode: input.authMode ?? null,
-          promptCache: input.promptCache ?? null,
+          cacheRetention: input.cacheRetention ?? null,
           revision: "1",
           createdAt: time,
           updatedAt: time,
@@ -789,7 +790,7 @@ export function createConfigStore(options: ConfigStoreOptions): ConfigStore {
           input: patch.input ?? current.input,
           compat: patch.compat === undefined ? current.compat : patch.compat,
           authMode: patch.authMode === undefined ? current.authMode : patch.authMode,
-          promptCache: patch.promptCache === undefined ? current.promptCache : patch.promptCache,
+          cacheRetention: patch.cacheRetention === undefined ? current.cacheRetention : patch.cacheRetention,
           revision: String(Number(current.revision) + 1),
           updatedAt: now(),
         };
@@ -810,7 +811,7 @@ export function createConfigStore(options: ConfigStoreOptions): ConfigStore {
           JSON.stringify(next.input),
           next.compat === null ? null : JSON.stringify(next.compat),
           next.authMode,
-          next.promptCache === null ? null : next.promptCache ? 1 : 0,
+          next.cacheRetention,
           Number(next.revision),
           next.updatedAt,
           next.id,
@@ -844,7 +845,7 @@ export function createConfigStore(options: ConfigStoreOptions): ConfigStore {
           fullUrl: provider.fullUrl,
           apiKeyEnv: provider.apiKey.envVar,
           authMode: provider.authMode,
-          promptCache: provider.promptCache,
+          cacheRetention: provider.cacheRetention,
           headers: { ...provider.headers },
           compat: provider.compat,
           proxy: sanitizeProxyForExport(provider.proxy),
@@ -862,7 +863,7 @@ export function createConfigStore(options: ConfigStoreOptions): ConfigStore {
             input: [...model.input],
             compat: model.compat,
             authMode: model.authMode,
-            promptCache: model.promptCache,
+            cacheRetention: model.cacheRetention,
           })),
         })),
       };
@@ -900,7 +901,7 @@ export function createConfigStore(options: ConfigStoreOptions): ConfigStore {
               key_hint: null,
               api_key_env: envVar,
               auth_mode: entry.authMode,
-              prompt_cache: entry.promptCache ? 1 : 0,
+              cache_retention: entry.cacheRetention,
               headers_json: entry.headers,
               compat_json: entry.compat,
               proxy_json: normalizeProxy(entry.proxy),
@@ -918,7 +919,7 @@ export function createConfigStore(options: ConfigStoreOptions): ConfigStore {
               row.key_hint,
               row.api_key_env,
               row.auth_mode,
-              row.prompt_cache,
+              row.cache_retention,
               JSON.stringify(row.headers_json),
               row.compat_json === null ? null : JSON.stringify(row.compat_json),
               row.proxy_json === null ? null : JSON.stringify(row.proxy_json),
@@ -957,7 +958,7 @@ export function createConfigStore(options: ConfigStoreOptions): ConfigStore {
               input: [...modelEntry.input],
               compat: modelEntry.compat,
               authMode: modelEntry.authMode,
-              promptCache: modelEntry.promptCache,
+              cacheRetention: modelEntry.cacheRetention,
               revision: "1",
               createdAt: time,
               updatedAt: time,

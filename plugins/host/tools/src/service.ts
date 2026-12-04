@@ -184,10 +184,32 @@ export class ToolService extends Service {
     return classifyProtectedPath(lexicalPath, realPath, options);
   }
 
-  /** Returns model-facing tool declarations for `scope` sorted deterministically by name (protects Prompt Cache stability). */
-  resolveModelDefinitions(scope?: ToolScopeContext, overrides?: ReadonlyMap<string, string>): ModelToolDefinition[] {
+  /**
+   * Returns model-facing tool declarations for `scope` sorted deterministically (locale-independent UTF-16 code-point
+   * order). When `baselineOrder` is supplied, previously declared tools keep their exact prefix positions while newly
+   * added dynamic tools (e.g. `mcp_load_tools`) are appended at the tail so the existing KV-cache tool prefix stays intact.
+   */
+  resolveModelDefinitions(
+    scope?: ToolScopeContext,
+    overrides?: ReadonlyMap<string, string>,
+    baselineOrder?: readonly string[],
+  ): ModelToolDefinition[] {
+    const compareCodePoints = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+    const baselineIndex =
+      baselineOrder !== undefined && baselineOrder.length > 0
+        ? new Map<string, number>(baselineOrder.map((name, idx) => [name, idx]))
+        : undefined;
     return this.listForSession(scope)
-      .sort((a, b) => a.name.localeCompare(b.name))
+      .sort((a, b) => {
+        if (baselineIndex !== undefined) {
+          const ia = baselineIndex.get(a.name);
+          const ib = baselineIndex.get(b.name);
+          if (ia !== undefined && ib !== undefined) return ia - ib;
+          if (ia !== undefined) return -1;
+          if (ib !== undefined) return 1;
+        }
+        return compareCodePoints(a.name, b.name);
+      })
       .map((tool) => ({
         name: tool.name,
         description: overrides?.get(tool.name) ?? tool.description,

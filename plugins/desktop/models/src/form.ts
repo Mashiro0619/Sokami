@@ -4,6 +4,7 @@ import type { JsonObject, JsonValue } from "@sokami/contracts";
 import type { MessageKey } from "@sokami/desktop-i18n";
 import type {
   AuthMode,
+  CacheRetention,
   ModelLimits,
   ModelProtocol,
   ModelProvider,
@@ -42,6 +43,21 @@ export const PROTOCOLS = [
 /** The auth header modes offered by the form. */
 export const AUTH_MODES = ["default", "bearer"] as const satisfies readonly AuthMode[];
 
+/** Prompt cache retention modes offered by the form. */
+export const CACHE_RETENTIONS = ["none", "short", "long"] as const satisfies readonly CacheRetention[];
+
+/**
+ * Whether routing `modelId` over `protocol` on `baseUrl` is likely to strip Prompt Cache breakpoints
+ * (e.g. a Claude model sent via OpenAI Chat/Responses through a third-party gateway instead of Anthropic native).
+ */
+export function shouldWarnCrossProtocolCache(protocol: ModelProtocol, baseUrl: string, modelId: string): boolean {
+  if (protocol !== "openai-completions" && protocol !== "openai-responses") return false;
+  if (!/claude/i.test(modelId.trim())) return false;
+  if (!URL.canParse(baseUrl.trim())) return false;
+  const host = new URL(baseUrl.trim()).hostname.toLowerCase();
+  return host !== "api.openai.com" && host !== "openrouter.ai" && host !== "api.anthropic.com";
+}
+
 /** The default name of each protocol, in the current language. */
 export type DefaultNames = Readonly<Record<ModelProtocol, string>>;
 
@@ -68,7 +84,7 @@ export interface ProviderForm {
   /** POSIX environment variable name fallback; blank means none. */
   readonly apiKeyEnv: string;
   readonly authMode: AuthMode;
-  readonly promptCache: boolean;
+  readonly cacheRetention: CacheRetention;
   readonly headers: readonly HeaderRow[];
   /** The compat settings as the user typed them; blank is "decide automatically". */
   readonly compat: string;
@@ -101,7 +117,7 @@ export interface FormValues {
   newKey: string | undefined;
   apiKeyEnv: string | null;
   authMode: AuthMode;
-  promptCache: boolean;
+  cacheRetention: CacheRetention;
   headers: Record<string, string>;
   compat: JsonObject | null;
   proxy: ProviderProxy;
@@ -124,7 +140,7 @@ export function newProviderForm(): ProviderForm {
     apiKey: { mode: "replace", value: "" },
     apiKeyEnv: "",
     authMode: "default",
-    promptCache: true,
+    cacheRetention: "short",
     headers: [],
     compat: "",
     proxyMode: "inherit",
@@ -142,7 +158,7 @@ export function formFromProvider(provider: ModelProvider): ProviderForm {
     apiKey: provider.apiKey.set ? { mode: "keep" } : { mode: "replace", value: "" },
     apiKeyEnv: provider.apiKey.envVar ?? "",
     authMode: provider.authMode,
-    promptCache: provider.promptCache,
+    cacheRetention: provider.cacheRetention,
     headers: Object.entries(provider.headers).map(([name, value], id) => ({ id, name, value })),
     compat: provider.compat === null ? "" : JSON.stringify(provider.compat, null, 2),
     proxyMode: provider.proxy.mode,
@@ -327,7 +343,7 @@ export function validateProviderForm(form: ProviderForm, names: DefaultNames, sc
       newKey,
       apiKeyEnv,
       authMode: form.authMode,
-      promptCache: form.promptCache,
+      cacheRetention: form.cacheRetention,
       headers,
       compat: compat.value,
       proxy,
@@ -415,7 +431,7 @@ export function providerInput(values: FormValues): ModelProviderInput {
   if (values.fullUrl) input.fullUrl = true;
   if (values.apiKeyEnv !== null) input.apiKeyEnv = values.apiKeyEnv;
   if (values.authMode !== "default") input.authMode = values.authMode;
-  if (!values.promptCache) input.promptCache = false;
+  if (values.cacheRetention !== "short") input.cacheRetention = values.cacheRetention;
   if (values.proxy.mode !== "inherit") input.proxy = values.proxy;
   if (values.newKey !== undefined) input.apiKey = values.newKey;
   return input;
@@ -435,7 +451,7 @@ export function providerPatch(values: FormValues, keyEdit: KeyEdit, base: ModelP
   }
   if (values.apiKeyEnv !== base.apiKey.envVar) patch.apiKeyEnv = values.apiKeyEnv;
   if (values.authMode !== base.authMode) patch.authMode = values.authMode;
-  if (values.promptCache !== base.promptCache) patch.promptCache = values.promptCache;
+  if (values.cacheRetention !== base.cacheRetention) patch.cacheRetention = values.cacheRetention;
   if (!sameHeaders(values.headers, base.headers)) patch.headers = values.headers;
   if (!sameCompat(values.compat, base.compat)) patch.compat = values.compat;
   if (!sameProxy(values.proxy, base.proxy)) patch.proxy = values.proxy;
@@ -452,7 +468,7 @@ export function isDirty(form: ProviderForm, base: ModelProvider): boolean {
   if (form.apiKey.mode === "replace" && form.apiKey.value.trim() !== "") return true;
   const envTrimmed = form.apiKeyEnv.trim();
   if ((envTrimmed === "" ? null : envTrimmed) !== base.apiKey.envVar) return true;
-  if (form.authMode !== base.authMode || form.promptCache !== base.promptCache) return true;
+  if (form.authMode !== base.authMode || form.cacheRetention !== base.cacheRetention) return true;
   const formProxy: ProviderProxy =
     form.proxyMode === "custom" ? { mode: "custom", url: form.proxyUrl.trim() } : { mode: form.proxyMode };
   if (!sameProxy(formProxy, base.proxy)) return true;
@@ -478,7 +494,7 @@ export function checkDraft(values: FormValues, keyEdit: KeyEdit, base: ModelProv
   if (values.apiKeyEnv !== null) draft.apiKeyEnv = values.apiKeyEnv;
   else if (base !== null && base.apiKey.envVar !== null) draft.apiKeyEnv = null;
   if (values.authMode !== "default") draft.authMode = values.authMode;
-  if (!values.promptCache) draft.promptCache = false;
+  if (values.cacheRetention !== "short") draft.cacheRetention = values.cacheRetention;
   if (values.proxy.mode !== "inherit") draft.proxy = values.proxy;
   if (base !== null) draft.providerId = base.id;
   if (values.newKey !== undefined) draft.apiKey = values.newKey;
@@ -504,7 +520,7 @@ export function remoteDraft(provider: ModelProvider): ModelProviderDraft {
     ...(provider.fullUrl ? { fullUrl: true } : {}),
     ...(provider.apiKey.envVar !== null ? { apiKeyEnv: provider.apiKey.envVar } : {}),
     ...(provider.authMode !== "default" ? { authMode: provider.authMode } : {}),
-    ...(!provider.promptCache ? { promptCache: false } : {}),
+    ...(provider.cacheRetention !== "short" ? { cacheRetention: provider.cacheRetention } : {}),
     headers: provider.headers,
     compat: provider.compat,
     ...(provider.proxy.mode === "inherit" ? {} : { proxy: provider.proxy }),
@@ -515,10 +531,11 @@ export function remoteDraft(provider: ModelProvider): ModelProviderDraft {
 export type ConflictField =
   | { field: "name" | "baseUrl"; value: string }
   | { field: "protocol"; value: ModelProtocol }
-  | { field: "fullUrl" | "promptCache"; value: boolean }
+  | { field: "fullUrl"; value: boolean }
   | { field: "apiKey"; change: "replaced" | "cleared" | "set" }
   | { field: "apiKeyEnv"; value: string | null }
   | { field: "authMode"; value: AuthMode }
+  | { field: "cacheRetention"; value: CacheRetention }
   | { field: "headers"; value: Record<string, string> }
   | { field: "compat"; value: JsonObject | null }
   | { field: "proxy"; value: ProviderProxy };
@@ -539,7 +556,9 @@ export function conflictFields(loaded: ModelProvider, current: ModelProvider): C
     fields.push({ field: "apiKeyEnv", value: current.apiKey.envVar });
   }
   if (loaded.authMode !== current.authMode) fields.push({ field: "authMode", value: current.authMode });
-  if (loaded.promptCache !== current.promptCache) fields.push({ field: "promptCache", value: current.promptCache });
+  if (loaded.cacheRetention !== current.cacheRetention) {
+    fields.push({ field: "cacheRetention", value: current.cacheRetention });
+  }
   if (!sameProxy(loaded.proxy, current.proxy)) fields.push({ field: "proxy", value: current.proxy });
   if (!sameHeaders(loaded.headers, current.headers)) fields.push({ field: "headers", value: current.headers });
   if (!sameCompat(loaded.compat, current.compat)) fields.push({ field: "compat", value: current.compat });

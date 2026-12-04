@@ -14,6 +14,7 @@ import { initial } from "./migrations/0001-initial.ts";
 import { proxyAndReasoningOff } from "./migrations/0002-proxy-and-reasoning-off.ts";
 import { multiProtocolAndCapabilities } from "./migrations/0003-multi-protocol-and-capabilities.ts";
 import { multiProtocolSelection } from "./migrations/0004-multi-protocol-selection.ts";
+import { cacheRetentionMigration } from "./migrations/0005-cache-retention.ts";
 import { createRequests } from "./requests.ts";
 import { registerRpc } from "./rpc.ts";
 import { ModelService } from "./service.ts";
@@ -31,6 +32,7 @@ export type {
   AssistantBlock,
   AssistantOutput,
   AuthMode,
+  CacheRetention,
   CheckResult,
   ExportedModelConfig,
   ExportedModelsConfig,
@@ -55,6 +57,7 @@ export type {
   ModelTextPart,
   ModelTiming,
   ModelToolDefinition,
+  ModelToolTimelineEntry,
   ModelUsage,
   ProviderProxy,
   ReasoningLevel,
@@ -102,7 +105,13 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
   const settings = ctx.settings;
   // Called through this plugin's context: the credentials belong to `models`.
   const credentials = ctx.credentials;
-  ctx.storage.migrate("models", [initial, proxyAndReasoningOff, multiProtocolAndCapabilities, multiProtocolSelection]);
+  ctx.storage.migrate("models", [
+    initial,
+    proxyAndReasoningOff,
+    multiProtocolAndCapabilities,
+    multiProtocolSelection,
+    cacheRetentionMigration,
+  ]);
   settings.declare("models.defaultModel", {
     schema: z.custom<ModelId>((value) => isId("mdl", value)).nullable(),
     default: null,

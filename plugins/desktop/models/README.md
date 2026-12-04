@@ -143,7 +143,7 @@
 - 小节标题“模型服务”，右边提供“导入”（打开 JSON 文件合并导入）、“导出”（导出零密钥 JSON 配置）两个纯图标按钮与“添加模型服务”按钮（`outline`，加号图标，执行 `models.addProvider`）。
 - 模型服务列表下方另提供两张设置卡片（`src/components/network-retry-settings.tsx`）：「出站代理」（配置 `models.proxyMode`、`models.proxyUrl`、`models.noProxy`）与「自动重试」（配置 `models.retryMaxAttempts`、`models.retryStrategy`、`models.retryBaseDelayMs`），修改后立即生效。
 - 添加模型服务时，表单顶部提供原厂一键预设条（`OpenAI`、`Anthropic`、`Google Gemini`、`DeepSeek`、`Ollama`、`自定义`，见 `src/presets.ts`），点击自动填充服务名称、协议与官方接口地址。
-- 连接表单支持「完整 URL」（`fullUrl`）开关与「环境变量」（`apiKeyEnv`）凭据引用字段；「高级」折叠区包含「认证方式」（`authMode`）、「提示词缓存」（`promptCache`）、「出站代理覆盖」、「自定义请求头」和「兼容设置」。
+- 连接表单支持「完整 URL」（`fullUrl`）开关与「环境变量」（`apiKeyEnv`）凭据引用字段；「高级」折叠区包含「认证方式」（`authMode`）、「Prompt Cache 保留策略」（`cacheRetention`：`none`/`short`/`long`，选中 `long` 显示白名单与写入单价说明）、「出站代理覆盖」、「自定义请求头」和「兼容设置」；模型对话框在非官方地址经 OpenAI 协议配置 Claude 模型时提示跨协议中转可能剥离缓存断点。
 - 「编辑模型」弹窗采用两层布局：基础区包含「协议」（支持继承服务或独立覆写四种协议）、容量两列布局、英文思考档位与「支持图片输入」开关；折叠「高级」区（有非默认覆写时自动展开）包含单模型「接口地址」+「完整 URL」开关 + 实时「实际生效地址」预览、「思考关闭参数」（`reasoningOffParam`）、「认证方式」、「提示词缓存」与模型级「兼容设置」。
 
 | 部分 | 内容 |
@@ -236,7 +236,7 @@
 | 项 | 控件 | 规则 |
 |---|---|---|
 | 鉴权方式 | Select | `按协议默认`（`"default"`）或 `Authorization: Bearer`（`"bearer"`） |
-| Prompt Cache | Switch | 默认开启；关闭时对 Anthropic 传入 `cacheRetention: "none"` 禁用 `cache_control` |
+| Prompt Cache | Select | 三态保留策略：`关闭`（`"none"`）、`短期（约 5 分钟，推荐）`（`"short"`，默认）、`长期（Anthropic 1h / OpenAI 24h）`（`"long"`，仅白名单官方地址默认生效） |
 | 出站代理 | Select + 条件地址 Input | 跟随全局（`inherit`）、直连（`direct`）或自定义代理地址（`custom`） |
 | 自定义请求头 | 每个请求头一行：名称 Input、值 Input、“删除”图标按钮；下面是“添加请求头”按钮 | 最多 32 个，满了之后“添加请求头”禁用 |
 | 兼容设置 | Textarea，等宽 13px，6 行 | 留空表示交给适配器自动判断（保存为 `null`）。占位文字 `{ "supportsDeveloperRole": false }` |

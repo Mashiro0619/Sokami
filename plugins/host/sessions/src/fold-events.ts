@@ -261,6 +261,7 @@ export function completedAssistantItem(
   event: EventOf<"assistant.message">,
 ): AssistantMessageItem {
   const { blocks, outcome, error, usage, timing } = event.body.output;
+  const { cacheBreak } = event.body;
   const { retrying: _retrying, ...rest } = item;
   return {
     ...rest,
@@ -270,6 +271,7 @@ export function completedAssistantItem(
     ...(error === undefined ? {} : { error }),
     ...(usage === undefined ? {} : { usage }),
     ...(timing === undefined ? {} : { timing }),
+    ...(cacheBreak === undefined ? {} : { cacheBreak }),
   };
 }
 

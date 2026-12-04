@@ -718,8 +718,12 @@ export class MemoryService extends Service {
     return { savedCount, skippedTombstoneCount };
   }
 
-  /** Builds session-scoped memory tools (hiding mutating `memory_save`/`memory_delete` from delegated subagents). */
-  buildToolsForSession(scope: ToolScopeContext): ToolDefinition[] {
+  /**
+   * Builds session-scoped memory tools. Keeps `memory_save`/`memory_delete` schemas declared identically for
+   * subagents so parent and child share the exact same `tools` KV-cache prefix, enforcing hard denial in `execute()`
+   * when `delegationDepth > 0`.
+   */
+  buildToolsForSession(_scope: ToolScopeContext): ToolDefinition[] {
     const tools: ToolDefinition[] = [
       {
         name: "memory_list",
@@ -810,11 +814,8 @@ export class MemoryService extends Service {
       },
     ];
 
-    // Restrict persistent memory writes/deletes to root sessions (prevent delegated subagents mutating user memories).
-    if ((scope.delegationDepth ?? 0) > 0) {
-      return tools;
-    }
-
+    // Always keep `memory_save` and `memory_delete` declared for Prompt Cache tool-prefix parity with root sessions;
+    // mutating executions by delegated subagents (`delegationDepth > 0`) are hard-denied inside `execute()`.
     tools.push(
       {
         name: "memory_save",
@@ -846,6 +847,18 @@ export class MemoryService extends Service {
             : {}),
         }),
         execute: async (rawArgs, execCtx) => {
+          if ((execCtx.delegationDepth ?? 0) > 0) {
+            return {
+              content: [
+                {
+                  type: "text",
+                  text: "Delegated subagents cannot mutate persistent memories (`memory_save` is restricted to root sessions). Report durable findings back to the parent session instead.",
+                },
+              ],
+              isError: true,
+              outcome: "denied",
+            };
+          }
           const parsed = saveToolArgs.safeParse(rawArgs);
           if (!parsed.success) {
             return { content: [{ type: "text", text: parsed.error.message }], isError: true, outcome: "error" };
@@ -922,6 +935,18 @@ export class MemoryService extends Service {
           forceAskReason: "Deleting a persistent memory requires user confirmation.",
         }),
         execute: async (rawArgs, execCtx) => {
+          if ((execCtx.delegationDepth ?? 0) > 0) {
+            return {
+              content: [
+                {
+                  type: "text",
+                  text: "Delegated subagents cannot delete persistent memories (`memory_delete` is restricted to root sessions).",
+                },
+              ],
+              isError: true,
+              outcome: "denied",
+            };
+          }
           const parsed = deleteToolArgs.safeParse(rawArgs);
           if (!parsed.success) {
             return { content: [{ type: "text", text: parsed.error.message }], isError: true, outcome: "error" };

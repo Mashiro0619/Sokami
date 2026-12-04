@@ -5,7 +5,7 @@
 
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, parse, resolve } from "node:path";
+import { dirname, join, parse, relative, resolve } from "node:path";
 import type { DiscoveredRuleFile } from "./protocol.ts";
 
 const MAX_UPWARD_DEPTH = 12;
@@ -205,9 +205,24 @@ export function discoverNestedRules(
   return out;
 }
 
-/** Formats discovered rule files into a model-visible context block with clear source headers. */
-export function formatRuleFilesForContext(files: readonly DiscoveredRuleFile[]): string {
+/**
+ * Formats discovered rule files into a model-visible context block with clear source headers.
+ * When `baseRoot` is supplied, files inside `baseRoot` use POSIX repo-relative paths (e.g. `AGENTS.md`,
+ * `docs/AGENTS.md`) so the main checkout and isolated Worktrees produce byte-identical cache prefixes.
+ */
+export function formatRuleFilesForContext(files: readonly DiscoveredRuleFile[], baseRoot?: string): string {
+  const baseReal =
+    baseRoot !== undefined && baseRoot !== "" ? (safeRealpath(resolve(baseRoot)) ?? resolve(baseRoot)) : null;
   return files
-    .map((file) => `# Instructions from ${file.path}${file.truncated ? " (truncated)" : ""}\n\n${file.content}`)
+    .map((file) => {
+      let label = file.path;
+      if (baseReal !== null && isInsideDir(file.path, baseReal)) {
+        const rel = relative(baseReal, file.path).replaceAll("\\", "/");
+        if (rel !== "" && !rel.startsWith("..") && !rel.includes(":")) {
+          label = rel;
+        }
+      }
+      return `# Instructions from ${label}${file.truncated ? " (truncated)" : ""}\n\n${file.content}`;
+    })
     .join("\n\n---\n\n");
 }

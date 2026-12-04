@@ -150,7 +150,8 @@ describe("host-subagents", () => {
     ctx.tools.registerDynamicProvider((scope) => service.buildToolsForSession(scope));
 
     try {
-      // Depth 0 exposes spawn_agent; leaf depth 2 with zero children hides all coordination tools!
+      // Depth 0 and leaf depth 2 declare the exact same tools for Prompt Cache prefix parity;
+      // depth limits are hard-denied in `spawn_agent.execute()`.
       const depth0Tools = ctx.tools.resolveModelDefinitions({
         sessionId: parentId,
         projectId: null,
@@ -164,7 +165,10 @@ describe("host-subagents", () => {
         delegationDepth: 2,
       });
       assert.ok(depth0Tools.some((t) => t.name === "spawn_agent"));
-      assert.equal(depth2Tools.length, 0);
+      assert.deepEqual(
+        depth2Tools.map((t) => t.name),
+        depth0Tools.map((t) => t.name),
+      );
 
       // Simulate permissions `sessions/created` pre-initializing child to `workspace_auto` before `override: true`.
       const origCreate = service;
@@ -196,18 +200,33 @@ describe("host-subagents", () => {
       assert.equal(childModes.get(childId), "plan");
       assert.equal(startedTurns.length, 1);
 
-      // Once a session has children, even depth 2 still exposes list_agents / wait_agents (without spawn_agent).
+      // Leaf session at maxDepth still exposes identical schemas, while executing `spawn_agent` is hard-denied!
       const depth2WithChildren = ctx.tools.resolveModelDefinitions({
         sessionId: parentId,
         projectId: null,
         cwd: ".",
         delegationDepth: 2,
       });
-      assert.equal(
-        depth2WithChildren.some((t) => t.name === "spawn_agent"),
-        false,
+      assert.deepEqual(
+        depth2WithChildren.map((t) => t.name),
+        depth0Tools.map((t) => t.name),
       );
-      assert.ok(depth2WithChildren.some((t) => t.name === "list_agents"));
+      const leafId = newId("ses", 99);
+      sessionsMap.set(leafId, {
+        ...(sessionsMap.get(parentId) as NonNullable<ReturnType<typeof sessionsMap.get>>),
+        id: leafId,
+        kind: "subagent",
+        parentSessionId: childId,
+        delegationDepth: 2,
+      });
+      const deniedSpawn = await ctx.tools.execute(
+        "spawn_agent",
+        { role: "too-deep", task: "Should be denied" },
+        { ...execCtx, sessionId: leafId, delegationDepth: 2 },
+      );
+      assert.equal(deniedSpawn.isError, true);
+      assert.equal(deniedSpawn.outcome, "denied");
+      sessionsMap.delete(leafId);
 
       // Pre-aborted wait_agents returns immediately instead of hanging until timeout!
       const preAborted = new AbortController();
@@ -924,6 +943,131 @@ describe("host-subagents", () => {
       assert.equal(unknown.isError, false);
       assert.equal(unknown.details?.modelName, "Fast Worker");
       assert.match(String(unknown.details?.warning ?? ""), /nonexistent-model-xyz.*Fast Worker/);
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it("forks balanced parent history when spawn_agent requests inheritContext: 'fork'", async () => {
+    const ctx = new Context();
+    await ctx.plugin(toolsPlugin, {});
+
+    const parentId = newId("ses", 2001);
+    const modelId = newId("mdl", 2001);
+    const parentSummary: SessionSummary = {
+      id: parentId,
+      projectId: null,
+      removedProject: null,
+      title: "Root",
+      modelId,
+      protocol: null,
+      reasoning: "medium",
+      createdAt: 100,
+      lastActivityAt: 100,
+      lastTurn: null,
+      pinned: false,
+      tags: [],
+    };
+    const summaries = new Map<SessionId, SessionSummary>([[parentId, parentSummary]]);
+    const forkCalls: Array<{ parentSessionId: SessionId; beforeStepId: string | undefined; agentRole: string }> = [];
+    const startTurnCalls: Array<{
+      id: SessionId;
+      extraContexts: readonly { source: string; text: string }[] | undefined;
+    }> = [];
+
+    const service = new SubagentService(ctx, {
+      sessions: {
+        list: () => [...summaries.values()],
+        getSummary: (id) => summaries.get(id),
+        getEvents: () => [],
+        create: () => {
+          throw new Error("expected createSubagentFork instead of create");
+        },
+        createSubagentFork: (input) => {
+          forkCalls.push({
+            parentSessionId: input.parentSessionId,
+            beforeStepId: input.beforeStepId,
+            agentRole: input.agentRole,
+          });
+          const child: SessionSummary = {
+            id: newId("ses", 2002),
+            projectId: null,
+            removedProject: null,
+            title: "Forked Child",
+            modelId: input.modelId,
+            protocol: input.protocol ?? null,
+            reasoning: input.reasoning,
+            kind: "subagent",
+            parentSessionId: input.parentSessionId,
+            agentRole: input.agentRole,
+            delegationDepth: input.delegationDepth,
+            createdAt: 200,
+            lastActivityAt: 200,
+            lastTurn: null,
+            pinned: false,
+            tags: [],
+          };
+          summaries.set(child.id, child);
+          return child;
+        },
+        rename: (id, title) => {
+          const cur = summaries.get(id);
+          if (cur === undefined) throw new Error("missing");
+          const next = { ...cur, title };
+          summaries.set(id, next);
+          return next;
+        },
+        startTurn: (id, input) => {
+          startTurnCalls.push({ id, extraContexts: input.extraContexts });
+          return newId("trn", 2002);
+        },
+        enqueueTurn: () => {
+          throw new Error("unused");
+        },
+        stopTurn: async () => {},
+        delete: async () => {},
+        appendContextMessage: () => {},
+      },
+      getPermissions: () => undefined,
+      getModels: () => undefined,
+      getGit: () => undefined,
+      getSettings: () => ({ get: () => undefined }) as never,
+      getRpc: () => undefined,
+    });
+    ctx.tools.registerDynamicProvider((scope) => service.buildToolsForSession(scope));
+
+    try {
+      const stepId = newId("stp", 2001);
+      const res = await ctx.tools.execute(
+        "spawn_agent",
+        { role: "reviewer", task: "Review recent diff", inheritContext: "fork" },
+        {
+          sessionId: parentId,
+          turnId: newId("trn", 2001),
+          stepId,
+          callId: "c_fork",
+          projectId: null,
+          cwd: ".",
+          workspaceRoot: ".",
+          sokamiDataRoot: ".",
+          delegationDepth: 0,
+          modelSupportsImages: false,
+          signal: new AbortController().signal,
+          onDelta: () => {},
+        },
+      );
+      assert.equal(res.isError, false);
+      assert.equal(res.details?.inheritContext, "fork");
+      assert.equal(forkCalls.length, 1);
+      assert.equal(forkCalls[0]?.parentSessionId, parentId);
+      assert.equal(forkCalls[0]?.beforeStepId, stepId);
+      assert.equal(forkCalls[0]?.agentRole, "reviewer");
+      assert.equal(startTurnCalls.length, 1);
+      assert.equal(startTurnCalls[0]?.extraContexts?.[0]?.source, "subagent-policy");
+      assert.match(
+        startTurnCalls[0]?.extraContexts?.[0]?.text ?? "",
+        /Earlier parent conversation messages were inherited/,
+      );
     } finally {
       service.dispose();
     }

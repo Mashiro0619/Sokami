@@ -5,7 +5,7 @@
 import type { SessionId } from "@sokami/contracts";
 import type { ConnectionState } from "@sokami/desktop-connection";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
-import type { SessionSummary } from "@sokami/host-sessions/protocol";
+import type { CacheBreakDiagnostic, SessionSummary } from "@sokami/host-sessions/protocol";
 import type { Source } from "@sokami/store";
 import { Alert, AlertDescription } from "@sokami/ui-desktop/components/alert";
 import { Badge } from "@sokami/ui-desktop/components/badge";
@@ -58,6 +58,32 @@ function formatInspectorCompactError(error: unknown, t: ContextInspectorProps["t
     if (msg !== "") return t("context.ring.compactFailed", { reason: msg });
   }
   return t("context.ring.compactFailedGeneric");
+}
+
+function describeInspectorCacheBreak(diag: CacheBreakDiagnostic, t: ContextInspectorProps["t"]): string {
+  switch (diag.reason) {
+    case "tools_changed": {
+      const base = t("context.inspector.cacheBreak.tools_changed");
+      const parts: string[] = [];
+      if (diag.addedTools !== undefined && diag.addedTools.length > 0) parts.push(`+${diag.addedTools.join(", ")}`);
+      if (diag.removedTools !== undefined && diag.removedTools.length > 0)
+        parts.push(`-${diag.removedTools.join(", ")}`);
+      if (diag.modifiedTools !== undefined && diag.modifiedTools.length > 0) {
+        parts.push(`~${diag.modifiedTools.join(", ")}`);
+      }
+      return parts.length > 0 ? `${base}（${parts.join(" ")}）` : base;
+    }
+    case "system_changed":
+      return t("context.inspector.cacheBreak.system_changed");
+    case "prefix_mutated":
+      return t("context.inspector.cacheBreak.prefix_mutated", { index: (diag.firstDiffIndex ?? 0) + 1 });
+    case "params_changed":
+      return t("context.inspector.cacheBreak.params_changed", { params: diag.changedParams?.join(", ") ?? "" });
+    case "ttl_or_upstream_evicted":
+      return t("context.inspector.cacheBreak.ttl_or_upstream_evicted", {
+        seconds: Math.max(0, Math.round(diag.elapsedMs / 1000)),
+      });
+  }
 }
 
 export type ContextInspectorProps = SlotComponentProps<
@@ -206,6 +232,26 @@ export function ContextInspectorModal({
                   <Progress value={percent} />
                 </CardContent>
               </Card>
+
+              {inspection.lastCacheBreak !== undefined && (
+                <Alert>
+                  <CircleAlert aria-hidden="true" className="text-warning" />
+                  <AlertDescription className="flex flex-col gap-0.5 text-xs">
+                    <span className="font-medium text-foreground">
+                      {t("context.inspector.cacheBreakTitle", {
+                        reason: describeInspectorCacheBreak(inspection.lastCacheBreak, t),
+                      })}
+                    </span>
+                    <span className="text-muted-foreground tabular-nums">
+                      {t("context.inspector.cacheBreakMeta", {
+                        prev: inspection.lastCacheBreak.prevPromptTokens.toLocaleString(),
+                        read: inspection.lastCacheBreak.cacheReadTokens.toLocaleString(),
+                        write: inspection.lastCacheBreak.cacheWriteTokens.toLocaleString(),
+                      })}
+                    </span>
+                  </AlertDescription>
+                </Alert>
+              )}
 
               <section className="space-y-2">
                 <h3 className="text-sm font-medium text-foreground">{t("context.inspector.bucketsTitle")}</h3>

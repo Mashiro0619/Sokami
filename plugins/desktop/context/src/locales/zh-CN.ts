@@ -46,6 +46,13 @@ export const zhCN = {
     "提示词配置已有新改动，点击「刷新提示词」以应用到当前会话（将重置前缀缓存）。",
   "context.inspector.messagesPreview": "模型可见消息预览（最近 {count} 条）",
   "context.inspector.loadFailed": "加载上下文信息失败，请稍后重试。",
+  "context.inspector.cacheBreakTitle": "最近一次缓存未命中归因：{reason}",
+  "context.inspector.cacheBreakMeta": "上步前缀 {prev} token · 本步读取 {read} · 写入 {write}",
+  "context.inspector.cacheBreak.tools_changed": "工具声明变更",
+  "context.inspector.cacheBreak.system_changed": "系统提示词变更",
+  "context.inspector.cacheBreak.prefix_mutated": "历史消息前缀改写（第 {index} 条）",
+  "context.inspector.cacheBreak.params_changed": "请求参数变更（{params}）",
+  "context.inspector.cacheBreak.ttl_or_upstream_evicted": "TTL 过期或上游驱逐（间隔约 {seconds} 秒）",
 
   "context.prompts.title": "提示词与规则",
   "context.prompts.keywords": "提示词 规则 系统 预设 模板 system compaction title append replace",
@@ -112,7 +119,11 @@ export const zhCN = {
   "context.settings.compactionModelHint": "用于生成长对话接力摘要，默认沿用当前会话模型。",
   "context.settings.compactionReasoning": "压缩思考强度",
   "context.settings.compactionReasoningHint":
-    "自动模式在主模型前缀复用时沿用会话思考强度，独立辅助模型或溢出转写时关闭。",
+    "自动模式在主模型前缀复用时沿用会话思考强度以命中 Prompt Cache（同模型强行改档会失效 Anthropic 缓存），独立辅助模型或溢出转写时关闭。",
+  "context.settings.cacheGroup": "Prompt Cache 保活",
+  "context.settings.cacheWarmingEnabled": "空闲自适应缓存保活（实验性）",
+  "context.settings.cacheWarmingEnabledHint":
+    "默认关闭。仅对短期（5 分钟）缓存且上步输入 ≥ 20K token 的空闲会话生效：在约 4 分 30 秒时发送 1-token 保活请求（每次空闲最多 2 次），若命中量低于写入量或出错立即止损停止。",
   "context.settings.reasoning.auto": "自动（推荐）",
   "context.settings.reasoning.off": "关闭",
   "context.settings.reasoning.minimal": "极低",

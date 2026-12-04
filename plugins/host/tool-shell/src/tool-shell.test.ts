@@ -8,6 +8,7 @@ import { Context } from "@deepseek-ai/cordis";
 import { newId } from "@sokami/contracts";
 import * as toolsPlugin from "@sokami/host-tools";
 import * as shellPlugin from "./index.ts";
+import { buildShellEnvironmentContext, STATIC_SHELL_TOOL_DESCRIPTION } from "./tools.ts";
 
 function isAlive(pid: number): boolean {
   try {
@@ -35,13 +36,15 @@ test("shell runs UTF-8 commands cleanly, preserves native exit codes across pipe
     onDelta: () => {},
   };
   try {
-    // Active shell description dynamically exposes the resolved shell and PS 5.1 syntax constraint when applicable.
+    // `shell` tool description stays static for Prompt Cache stability; active shell & syntax rules travel via `environment-shell` context.
     const active = shellPlugin.describeActiveShell("auto");
     const shellDef = ctx.tools.get("shell");
     assert.ok(shellDef !== undefined);
-    assert.ok(shellDef.description.includes(active.displayName));
+    assert.equal(shellDef.description, STATIC_SHELL_TOOL_DESCRIPTION);
+    const envNotice = buildShellEnvironmentContext("auto");
+    assert.ok(envNotice.includes(active.displayName));
     if (active.kind === "powershell") {
-      assert.ok(shellDef.description.includes("does NOT support '&&' or '||'"));
+      assert.ok(envNotice.includes("does NOT support `&&` or `||`"));
     }
 
     const ok = await ctx.tools.execute("shell", { command: "Write-Output '你好 Sokami'" }, execCtx);

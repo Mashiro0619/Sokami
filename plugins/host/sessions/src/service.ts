@@ -14,6 +14,7 @@ import {
   type ResourceId,
   type SessionId,
   SokamiError,
+  type StepId,
   type TurnId,
 } from "@sokami/contracts";
 import type { ModelService } from "@sokami/host-models";
@@ -26,13 +27,13 @@ import type { SettingsService } from "@sokami/host-settings";
 import type { ToolService } from "@sokami/host-tools";
 import { RPC_CODE, RpcError } from "@sokami/rpc";
 import type { AutoTitle } from "./auto-title.ts";
-import { latestSystemSnapshot } from "./build-request.ts";
+import { lastDeclaredTools, latestSystemSnapshot } from "./build-request.ts";
 import { runSessionCompaction } from "./compaction.ts";
 import { inspectSessionContext } from "./context-inspector.ts";
 import type { SessionEvent } from "./events.ts";
 import { type ExportMarkdownOptions, exportSessionToMarkdown } from "./export-markdown.ts";
 import { foldContent, foldMarkers, projectActiveEvents, type SummaryState } from "./fold-events.ts";
-import { planFork } from "./fork.ts";
+import { findLatestBalancedPrefixSeq, planFork } from "./fork.ts";
 import {
   type CompactionEntry,
   type ContextInspection,
@@ -768,6 +769,87 @@ export class SessionService extends Service {
     return this.publish(summary);
   }
 
+  /**
+   * Creates a child subagent session seeded with the parent's latest balanced event prefix strictly before
+   * `beforeStepId` (no open unclosed `toolCall`s), rewriting only `seq 1` metadata so the child inherits the
+   * parent's warm KV-cache prefix (`system.snapshot`, `tools.declared`, and balanced conversation history).
+   */
+  createSubagentFork(input: {
+    parentSessionId: SessionId;
+    beforeStepId?: StepId;
+    modelId: ModelId;
+    protocol?: ModelProtocol | null;
+    reasoning: ReasoningLevel;
+    agentRole: string;
+    delegationDepth: number;
+    worktree?: SessionWorktreeInfo;
+  }): SessionSummary {
+    const { store, now } = this.parts;
+    const source = store.requireSummary(input.parentSessionId);
+    const { throughSeq, openTurnId } = findLatestBalancedPrefixSeq(
+      store.events(input.parentSessionId),
+      input.beforeStepId,
+    );
+    const time = now();
+    const targetId = newId("ses", time);
+    const desiredProtocol = input.protocol ?? null;
+    const { summary } = store.fork(
+      {
+        sourceId: input.parentSessionId,
+        targetId,
+        throughSeq,
+        now: time,
+        draft: "",
+        createdOverride: {
+          projectId: source.projectId,
+          parentSessionId: input.parentSessionId,
+          kind: "subagent",
+          agentRole: input.agentRole,
+          delegationDepth: input.delegationDepth,
+          ...(input.worktree === undefined ? {} : { worktree: input.worktree }),
+        },
+      },
+      (append, inherited) => {
+        if (openTurnId !== null) {
+          append({ type: "turn.completed", turnId: openTurnId, body: { status: "completed" } });
+        }
+        if (
+          inherited.modelId !== input.modelId ||
+          inherited.protocol !== desiredProtocol ||
+          inherited.reasoning !== input.reasoning
+        ) {
+          const modelName = this.parts.models.getModel(input.modelId)?.name;
+          append({
+            type: "session.model_changed",
+            turnId: null,
+            body: {
+              modelId: input.modelId,
+              ...(modelName === undefined ? {} : { modelName }),
+              ...(desiredProtocol === null ? {} : { protocol: desiredProtocol }),
+              reasoning: input.reasoning,
+            },
+          });
+        }
+      },
+    );
+    const resources = this.parts.getResources?.();
+    if (resources !== undefined) {
+      const refIds: ResourceId[] = [];
+      for (const evt of store.events(targetId)) {
+        if (evt.type === "user.message" && evt.body.attachments !== undefined) {
+          for (const att of evt.body.attachments) refIds.push(att.resourceId);
+        } else if (evt.type === "tool.result" && evt.body.resourceIds !== undefined) {
+          refIds.push(...evt.body.resourceIds);
+        } else if (evt.type === "plan.proposed" && evt.body.resourceId !== null) {
+          refIds.push(evt.body.resourceId);
+        }
+      }
+      if (refIds.length > 0) resources.cloneForSession(refIds, targetId);
+    }
+    this.parts.onSessionCreated?.(targetId);
+    return this.publish(summary);
+  }
+
   async delete(sessionId: SessionId): Promise<void> {
     const existing = this.inflightDeletes.get(sessionId);
     if (existing !== undefined) {
@@ -795,6 +877,7 @@ export class SessionService extends Service {
           await compacting.promise.catch(() => {});
           continue;
         }
+        runner.clearCacheState(sessionId);
         if (!runner.has(sessionId)) break;
         await runner.stop(sessionId);
       }
@@ -929,6 +1012,7 @@ export class SessionService extends Service {
         details: { sessionId },
       });
     }
+    this.parts.runner.clearCacheState(sessionId);
     const prompts = this.parts.getPrompts?.();
     const tools = this.parts.getTools?.();
     const resources = this.parts.getResources?.();
@@ -1085,21 +1169,47 @@ export class SessionService extends Service {
               os: osName,
               project: proj,
             }),
+            parts: undefined as string[] | undefined,
             revision: `v${SYSTEM_PROMPT_VERSION}`,
           };
 
     const existing = latestSystemSnapshot(events);
-    if (existing !== undefined && existing.revision === rendered.revision && existing.content === rendered.content) {
+    const prevTools = lastDeclaredTools(events);
+    const toolsChanged = prevTools !== undefined && JSON.stringify(prevTools) !== JSON.stringify(resolvedTools);
+    const partsChanged =
+      JSON.stringify(existing?.parts ?? null) !==
+      JSON.stringify(rendered.parts !== undefined && rendered.parts.length >= 2 ? rendered.parts : null);
+    const systemChanged =
+      existing === undefined ||
+      existing.revision !== rendered.revision ||
+      existing.content !== rendered.content ||
+      partsChanged;
+    if (!systemChanged && !toolsChanged) {
       return { revision: rendered.revision, updated: false };
     }
+    this.parts.runner.clearCacheState(sessionId);
 
-    store.write(sessionId, now(), (append) =>
-      append({
-        type: "system.snapshot",
-        turnId: null,
-        body: { content: rendered.content, revision: rendered.revision, source: "refresh" },
-      }),
-    );
+    store.write(sessionId, now(), (append) => {
+      if (systemChanged) {
+        append({
+          type: "system.snapshot",
+          turnId: null,
+          body: {
+            content: rendered.content,
+            ...(rendered.parts !== undefined && rendered.parts.length >= 2 ? { parts: [...rendered.parts] } : {}),
+            revision: rendered.revision,
+            source: "refresh",
+          },
+        });
+      }
+      if (toolsChanged) {
+        append({
+          type: "tools.declared",
+          turnId: null,
+          body: { tools: resolvedTools },
+        });
+      }
+    });
 
     const inspection = this.inspectContext(sessionId);
     rpc.notifyTopic(sessionTopic(sessionId), "session/contextUsage", { sessionId, usage: inspection.usage });

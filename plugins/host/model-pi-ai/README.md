@@ -71,8 +71,10 @@ pi-ai 的协议入口，`createAdapter()` 里各取一次（`apis` 给了某个�
 | `maxTokens` | `request.maxOutputTokens ?? model.maxOutputTokens` |
 | `reasoning` | `request.reasoning` 为 `off` 时不传，其余原样，见[思考强度](#思考强度) |
 | `fetch` | 前三种协议传经代理/`fullUrl`/Bearer/`Retry-After` 包装后的 `fetch`；`google-generative-ai` 不传 `fetch` 选项（`@google/genai` 在 `options.fetch` 非默认时抛错），改为在调用 `streamSimple()` 时通过 `AsyncLocalStorage` 作用域路由 `globalThis.fetch` |
-| `cacheRetention` | `endpoint.promptCache === false` 时传 `"none"`，否则显式传 `"short"`；显式传值可避免 pi-ai 读环境变量 `PI_CACHE_RETENTION` 改变发出的请求 |
-| 其余（`temperature`、`sessionId`、`metadata`、`transport`、`thinkingBudgets`、`toolChoice`、`deferred`、`env`、`identity`、`telemetry`、`onPayload`、`onResponse`、`onProviderStreamEvent`、`samplingParams`、`disableContinuation`、`websocketConnectTimeoutMs`、`maxRetryDelayMs`） | 不传 |
+| `cacheRetention` | 按 `endpoint.cacheRetention`（缺省 `"short"`）传 `"none"` / `"short"` / `"long"`；`"long"` 仅在官方白名单主机（`api.anthropic.com`、`api.openai.com`、`openrouter.ai` 下 `anthropic/*`）或用户显式 `compat.supportsLongCacheRetention: true` 时生效，其余主机显式注入 `supportsLongCacheRetention: false` 并降级为 `"short"`，同时避免 pi-ai 读环境变量 `PI_CACHE_RETENTION` |
+| `sessionId` / `metadata` / `onPayload` | `cacheRetention !== "none"` 且提供 `request.cacheKey` 时传 `sessionId`、Anthropic `metadata.user_id = "sokami_session_<cacheKey>"`（`compat.sendMetadataUserId === false` 可禁用）及 `api.x.ai` `x-grok-conv-id`；`onPayload` 负责 Anthropic 双 `system` 断点与单调 TTL 校验、OpenAI Responses `function_call.status = "completed"` 补全及 OpenRouter Qwen `system`+尾部断点；自定义 `anthropic-beta` 在 `observedFetch` 与 pi-ai 自动 beta 去重合并并在含 `"ttl":"1h"` 时自动追加 `extended-cache-ttl-2025-04-11` |
+| `toolTimeline` / `cacheWarming` | 协议与 `compat` 支持原生增量工具变更时把 `request.toolTimeline` 转为内联 `role: "system"` 增量消息并按步级工具快照校验 Anthropic `prefixFingerprint`；`request.cacheWarming === true` 时复用 pi-ai `isCacheWarmingReplayable` 与 `getCacheWarmingRequestOptions`（`maxTokens: 1, disableContinuation: true, maxRetries: 0`） |
+| 其余（`transport`、`thinkingBudgets`、`deferred`、`env`、`identity`、`telemetry`、`onResponse`、`onProviderStreamEvent`、`samplingParams`、`websocketConnectTimeoutMs`、`maxRetryDelayMs`） | 不传 |
 
 保证与边界：
 
@@ -143,7 +145,7 @@ pi-ai 的 `compat` 与 `thinkingLevelMap` 是按模型给的（`dist/types.d.ts`
 | 最终地址（`fullUrl: true`） | 直接改写为 `endpoint.baseUrl` 原样 | 直接改写为 `endpoint.baseUrl` 原样 | 直接改写为 `endpoint.baseUrl` 原样 | 直接改写为 `endpoint.baseUrl`（缺少 `alt=sse` 时补上） |
 | 默认认证头 | `Authorization: Bearer <Key>` | `Authorization: Bearer <Key>` | `X-Api-Key: <Key>` | `x-goog-api-key: <Key>` |
 | `authMode: "bearer"` | 同默认 | 同默认 | 移除 `x-api-key`，改发 `Authorization: Bearer <Key>` | 移除 `x-goog-api-key`，改发 `Authorization: Bearer <Key>` |
-| 系统提示词 | 一条消息；模型会思考且 `compat.supportsDeveloperRole` 成立时角色是 `developer`，否则是 `system` | 角色的规则同左（`supportsDeveloperRole` 没有写成 `false` 即成立）；它是 `input` 的第一项 | 顶层的 `system`，一个文本块（`promptCache !== false` 时带提示词缓存标记） | `systemInstruction` |
+| 系统提示词 | 一条消息；模型会思考且 `compat.supportsDeveloperRole` 成立时角色是 `developer`，否则是 `system` | 角色的规则同左（`supportsDeveloperRole` 没有写成 `false` 即成立）；它是 `input` 的第一项 | 顶层的 `system`，一个或两个（传入 `systemParts` 且无 `thread` 时拆为全局 + 项目/预设双断点）文本块（`cacheRetention !== "none"` 时带提示词缓存标记） | `systemInstruction` |
 | 输出上限的字段 | `max_completion_tokens`；`compat.maxTokensField` 是 `max_tokens` 时用 `max_tokens` | `max_output_tokens`，小于 16 时发 16 | `max_tokens` | `generationConfig.maxOutputTokens` |
 | 思考参数 | 见[思考强度](#思考强度) | 见[思考强度](#思考强度) | 见[思考强度](#思考强度) | `thinkingConfig`（按 `thinkingLevel` 或预算映射） |
 
@@ -474,7 +476,7 @@ pi-ai 把底层错误压成一个字符串，所以只能解析文本。带状�
 
 - 不支持图片消息实际发送和工具调用；服务返回工具调用时这次请求失败。
 - 服务拒绝带回去的思考内容时，适配器不改用只带正文的历史再发一次：这次请求按 `model.invalid_request` 失败。用户换一个模型后历史只带正文，可以继续。
-- 不传 `sessionId`；提示词缓存支持按模型或模型服务开关（`promptCache: false` → `cacheRetention: "none"`）。
+- Prompt Cache 支持三态 `cacheRetention`（`"none"` / `"short"` / `"long"`，带主机白名单与 Anthropic 单调 TTL 校验）、`sessionId` / `metadata.user_id` / `x-grok-conv-id` 亲和路由、OpenRouter 宿主感知 `compat` 默认值、Gemini 非负 `inputTokens` 钳制与原生 `toolTimeline` / `cacheWarming`（详见 [Prompt Cache 优化决策](../../../.agents/notes/implemented/architecture/2026-12-05-prompt-caching-optimization.md)）。
 - 出站代理支持 HTTP/HTTPS/SOCKS5、`NO_PROXY` 与 Windows 系统代理（`src/proxy-fetch.ts`），对全部四种协议生效（Gemini 通过 `AsyncLocalStorage` 作用域 `fetch` 钩子路由）。
 - 不设置 `User-Agent`，用 pi-ai 的默认值。
 - `listRemoteModels()` 不翻页。

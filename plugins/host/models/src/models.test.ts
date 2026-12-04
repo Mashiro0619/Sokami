@@ -405,7 +405,7 @@ test("the migration creates both tables with the unique constraint and the casca
     "full_url",
     "api_key_env",
     "auth_mode",
-    "prompt_cache",
+    "cache_retention",
   ]);
   assert.deepEqual(columns("models_model"), [
     "id",
@@ -425,8 +425,8 @@ test("the migration creates both tables with the unique constraint and the casca
     "full_url",
     "compat_json",
     "auth_mode",
-    "prompt_cache",
     "protocols_json",
+    "cache_retention",
   ]);
   const [foreign] = h.sql("PRAGMA foreign_key_list(models_model)");
   assert.equal(foreign?.table, "models_provider");
@@ -840,7 +840,7 @@ test("stream hands the adapter the endpoint, the model and the request, and forw
         fullUrl: false,
         apiKey: KEY,
         authMode: "default",
-        promptCache: true,
+        cacheRetention: "short",
         headers: { "X-Team": "blue" },
         compat: { quirk: true },
         proxy: { mode: "system" },
@@ -1144,7 +1144,7 @@ test("check tests provider connectivity via list; checkModel sends a minimal req
     fullUrl: false,
     apiKey: KEY,
     authMode: "default",
-    promptCache: true,
+    cacheRetention: "short",
     headers: {},
     compat: null,
     proxy: { mode: "system" },
@@ -1167,7 +1167,7 @@ test("check tests provider connectivity via list; checkModel sends a minimal req
       fullUrl: false,
       apiKey: KEY,
       authMode: "default",
-      promptCache: true,
+      cacheRetention: "short",
       headers: {},
       compat: null,
       proxy: { mode: "system" },
@@ -1571,34 +1571,34 @@ test("multi-protocol overrides, cross-protocol URL normalization, fullUrl, apiKe
   const adapter = fakeAdapter();
   h.models.registerAdapter(adapter);
 
-  // Provider using `apiKeyEnv` + `authMode` + `promptCache`, no local key.
+  // Provider using `apiKeyEnv` + `authMode` + `cacheRetention`, no local key.
   const relay = await h.models.createProvider({
     name: "Relay",
     protocol: "openai-completions",
     baseUrl: "https://relay.example.com/v1",
     apiKeyEnv: envName,
     authMode: "bearer",
-    promptCache: false,
+    cacheRetention: "none",
     compat: { supportsStore: false, maxTokensField: "max_tokens" },
   });
   assert.deepEqual(relay.apiKey, { set: false, hint: null, envVar: envName, envSet: true, unreadable: false });
   assert.equal(relay.authMode, "bearer");
-  assert.equal(relay.promptCache, false);
+  assert.equal(relay.cacheRetention, "none");
   assert.equal(relay.fullUrl, false);
 
-  // Model overriding protocol to Anthropic + custom model compat + promptCache override.
+  // Model overriding protocol to Anthropic + custom model compat + cacheRetention override (`long`).
   const claude = h.models.createModel({
     providerId: relay.id,
     modelId: "claude-sonnet-4-5",
     protocol: "anthropic-messages",
     compat: { forceAdaptiveThinking: true },
-    promptCache: true,
+    cacheRetention: "long",
     input: ["text", "image"],
   });
   assert.equal(claude.protocol, "anthropic-messages");
   assert.deepEqual(claude.input, ["text", "image"]);
   assert.deepEqual(claude.compat, { forceAdaptiveThinking: true });
-  assert.equal(claude.promptCache, true);
+  assert.equal(claude.cacheRetention, "long");
 
   await collect(h.models.stream(request(claude.id), new AbortController().signal));
   assert.equal(adapter.calls.length, 1);
@@ -1609,7 +1609,7 @@ test("multi-protocol overrides, cross-protocol URL normalization, fullUrl, apiKe
     fullUrl: false,
     apiKey: envSecret,
     authMode: "bearer",
-    promptCache: true,
+    cacheRetention: "long",
     headers: {},
     compat: { supportsStore: false, maxTokensField: "max_tokens" },
     modelCompat: { forceAdaptiveThinking: true },
@@ -1701,7 +1701,7 @@ test("exportConfig produces zero-secret JSON and importConfig merges idempotentl
     apiKey: KEY,
     apiKeyEnv: "PRIMARY_KEY",
     authMode: "bearer",
-    promptCache: false,
+    cacheRetention: "long",
     headers: { "X-Org": "team" },
     compat: { supportsStore: false },
     proxy: { mode: "direct" },
@@ -1749,7 +1749,7 @@ test("exportConfig produces zero-secret JSON and importConfig merges idempotentl
   assert.equal(restored.apiKey.set, false);
   assert.equal(restored.apiKey.envVar, "PRIMARY_KEY");
   assert.equal(restored.authMode, "bearer");
-  assert.equal(restored.promptCache, false);
+  assert.equal(restored.cacheRetention, "long");
   assert.equal(restored.models[0]?.protocol, "anthropic-messages");
   assert.deepEqual(restored.models[0]?.input, ["text", "image"]);
 });

@@ -2,7 +2,7 @@
 // taken, and a retry or a fork that failed.
 
 import type { Translate } from "@sokami/desktop-i18n";
-import type { AssistantMessageItem } from "@sokami/host-sessions/protocol";
+import type { AssistantMessageItem, CacheBreakDiagnostic } from "@sokami/host-sessions/protocol";
 import { Alert, AlertDescription } from "@sokami/ui-desktop/components/alert";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@sokami/ui-desktop/components/hover-card";
@@ -88,6 +88,36 @@ function ModelInfo({
   );
 }
 
+function formatCacheBreakReason(diag: CacheBreakDiagnostic, t: Translate): string {
+  switch (diag.reason) {
+    case "tools_changed": {
+      const base = t("conversation.stats.cacheBreak.tools_changed");
+      const parts: string[] = [];
+      if (diag.addedTools !== undefined && diag.addedTools.length > 0) parts.push(`+${diag.addedTools.join(", ")}`);
+      if (diag.removedTools !== undefined && diag.removedTools.length > 0)
+        parts.push(`-${diag.removedTools.join(", ")}`);
+      if (diag.modifiedTools !== undefined && diag.modifiedTools.length > 0) {
+        parts.push(`~${diag.modifiedTools.join(", ")}`);
+      }
+      return parts.length > 0
+        ? t("conversation.stats.cacheBreak.toolsDetail", { base, detail: parts.join(" ") })
+        : base;
+    }
+    case "system_changed":
+      return t("conversation.stats.cacheBreak.system_changed");
+    case "prefix_mutated":
+      return t("conversation.stats.cacheBreak.prefix_mutated", { index: (diag.firstDiffIndex ?? 0) + 1 });
+    case "params_changed":
+      return t("conversation.stats.cacheBreak.params_changed", {
+        params: diag.changedParams?.join(", ") ?? "",
+      });
+    case "ttl_or_upstream_evicted":
+      return t("conversation.stats.cacheBreak.ttl_or_upstream_evicted", {
+        elapsed: formatTelemetryDuration(diag.elapsedMs, t),
+      });
+  }
+}
+
 /** Clickable whole-turn token usage trigger opening a detailed accounting Popover. */
 function TurnUsagePopover({ usage, t }: { usage: TurnUsageSummary; t: Translate }) {
   const totalCompact = t("conversation.stats.tokenCount", { count: formatCompactTokens(usage.totalTokens) });
@@ -152,6 +182,14 @@ function TurnUsagePopover({ usage, t }: { usage: TurnUsageSummary; t: Translate 
               <dt className="text-muted-foreground">{t("conversation.stats.cacheWrite")}</dt>
               <dd className="text-right font-medium text-foreground tabular-nums">
                 {t("conversation.stats.tokenCount", { count: formatExactTokens(usage.cacheWriteTokens) })}
+              </dd>
+            </>
+          ) : null}
+          {usage.cacheBreak !== undefined ? (
+            <>
+              <dt className="text-muted-foreground">{t("conversation.stats.cacheBreakLabel")}</dt>
+              <dd className="min-w-0 text-right font-medium break-words text-warning">
+                {formatCacheBreakReason(usage.cacheBreak, t)}
               </dd>
             </>
           ) : null}

@@ -27,6 +27,7 @@ import {
   providerInput,
   providerPatch,
   remoteDraft,
+  shouldWarnCrossProtocolCache,
   urlWarnings,
   validateProviderForm,
 } from "./form.ts";
@@ -71,7 +72,7 @@ function aModel(providerId: ModelProviderId, modelId: string, change: Partial<Mo
     input: ["text"],
     compat: null,
     authMode: null,
-    promptCache: null,
+    cacheRetention: null,
     revision: "1",
     createdAt: clock,
     updatedAt: clock,
@@ -91,7 +92,7 @@ function aProvider(name: string, modelIds: string[] = [], change: Partial<ModelP
     fullUrl: false,
     apiKey: { set: false, hint: null, envVar: null, envSet: false, unreadable: false },
     authMode: "default",
-    promptCache: true,
+    cacheRetention: "short",
     headers: {},
     compat: null,
     proxy: { mode: "inherit" },
@@ -2069,7 +2070,7 @@ test("multi-protocol overrides, fullUrl, apiKeyEnv, remote auto-match, and confi
     fullUrl: true,
     apiKeyEnv: "AZURE_KEY",
     authMode: "bearer",
-    promptCache: false,
+    cacheRetention: "none",
   };
   const validFull = validateProviderForm(fullForm, NAMES, "save");
   assert.equal(validFull.ok, true);
@@ -2081,7 +2082,7 @@ test("multi-protocol overrides, fullUrl, apiKeyEnv, remote auto-match, and confi
       fullUrl: true,
       apiKeyEnv: "AZURE_KEY",
       authMode: "bearer",
-      promptCache: false,
+      cacheRetention: "none",
       headers: {},
       compat: null,
     });
@@ -2095,7 +2096,7 @@ test("multi-protocol overrides, fullUrl, apiKeyEnv, remote auto-match, and confi
   assert.equal(badEnv.ok, false);
   if (!badEnv.ok) assert.equal(badEnv.errors.apiKeyEnv, "models.form.error.apiKeyEnv");
 
-  // Edit model form patches protocol, baseUrl, fullUrl, supportsImage, authMode, promptCache, compat.
+  // Edit model form patches protocol, baseUrl, fullUrl, supportsImage, authMode, cacheRetention, compat.
   const baseModel = aModel(newId("mpr", 90), "claude-sonnet-4-5");
   const modelForm = formFromModel(baseModel);
   assert.equal(hasAdvancedModelConfig(modelForm), false);
@@ -2107,7 +2108,7 @@ test("multi-protocol overrides, fullUrl, apiKeyEnv, remote auto-match, and confi
       fullUrl: true,
       supportsImage: true,
       authMode: "bearer",
-      promptCache: false,
+      cacheRetention: "long",
       compat: '{"forceAdaptiveThinking":true}',
     },
     baseModel,
@@ -2120,11 +2121,28 @@ test("multi-protocol overrides, fullUrl, apiKeyEnv, remote auto-match, and confi
       fullUrl: true,
       input: ["text", "image"],
       authMode: "bearer",
-      promptCache: false,
+      cacheRetention: "long",
       compat: { forceAdaptiveThinking: true },
     });
   }
   assert.equal(hasAdvancedModelConfig({ ...modelForm, authMode: "bearer" }), true);
+  assert.equal(
+    shouldWarnCrossProtocolCache("openai-completions", "https://relay.example.com/v1", "claude-sonnet-4-6"),
+    true,
+  );
+  assert.equal(
+    shouldWarnCrossProtocolCache("openai-responses", "https://relay.example.com/v1", "claude-opus-4-6"),
+    true,
+  );
+  assert.equal(
+    shouldWarnCrossProtocolCache("anthropic-messages", "https://relay.example.com", "claude-sonnet-4-6"),
+    false,
+  );
+  assert.equal(
+    shouldWarnCrossProtocolCache("openai-completions", "https://openrouter.ai/api/v1", "anthropic/claude-sonnet-4-6"),
+    false,
+  );
+  assert.equal(shouldWarnCrossProtocolCache("openai-completions", "https://relay.example.com/v1", "gpt-5.4"), false);
 
   // Remote opt-in native protocol matching.
   assert.equal(suggestNativeProtocol("anthropic/claude-sonnet-4-5"), "anthropic-messages");

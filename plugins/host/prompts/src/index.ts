@@ -68,6 +68,65 @@ export interface SystemRenderContext {
   shell?: string;
 }
 
+export interface RenderedSystemPrompt {
+  /** Canonical full static system prompt (`parts.join("\n\n")`). */
+  content: string;
+  /** 1 or 2 static segments (`[globalBase]` or `[globalBase, projectAndPreset]`) for Anthropic dual breakpoints. */
+  parts: string[];
+  /** Short SHA-256 revision of the merged static system template. */
+  revision: string;
+}
+
+/** Formats per-session / volatile environment lines for injection as an append-only `context.message(source: "environment")`. */
+export function formatEnvironmentContext(env: SystemRenderContext): string {
+  const envLines = [
+    "Environment:",
+    `- Date: ${env.date}`,
+    `- Operating system: ${env.os}`,
+    env.hasTools
+      ? "- Tools: You have workspace tools available (`read`, `list`, `glob`, `grep`, `write`, `edit`, `shell`, etc.)."
+      : "- Tools: No tools are attached in this session.",
+  ];
+  if (env.project !== null) {
+    envLines.push(`- Project: ${env.project.name} (${env.project.path})`);
+  }
+  if (env.cwd !== undefined && env.cwd !== "" && env.cwd !== env.project?.path) {
+    envLines.push(`- Working directory: ${env.cwd}`);
+  }
+  if (env.shell !== undefined && env.shell !== "") {
+    envLines.push(`- Shell: ${env.shell}`);
+  }
+  return envLines.join("\n");
+}
+
+/**
+ * Computes a compact delta between two `formatEnvironmentContext` snapshots so mid-session date/cwd/shell
+ * updates append only the changed lines instead of repeating unchanged fields. Returns `null` when identical.
+ */
+export function diffEnvironmentContext(previous: string, next: string): string | null {
+  const prevTrim = previous.trim();
+  const nextTrim = next.trim();
+  if (prevTrim === nextTrim) return null;
+  const parseEntries = (text: string): Map<string, string> => {
+    const map = new Map<string, string>();
+    for (const line of text.split(/\r?\n/)) {
+      const m = /^- ([^:]+):\s*(.*)$/.exec(line);
+      if (m?.[1] !== undefined) map.set(m[1], m[2] ?? "");
+    }
+    return map;
+  };
+  const prevMap = parseEntries(prevTrim);
+  const nextMap = parseEntries(nextTrim);
+  const changes: string[] = [];
+  for (const [key, value] of nextMap) {
+    if (prevMap.get(key) !== value) changes.push(`- ${key}: ${value}`);
+  }
+  for (const key of prevMap.keys()) {
+    if (!nextMap.has(key)) changes.push(`- ${key}: (removed)`);
+  }
+  return changes.length === 0 ? null : `Environment updated:\n${changes.join("\n")}`;
+}
+
 /** `ctx.prompts`: 3-layer prompt resolution (`default` -> `global` -> `project` -> `preset`) & `AGENTS.md` discovery. */
 export class PromptService extends Service {
   private readonly storage: StorageService;
@@ -232,28 +291,44 @@ export class PromptService extends Service {
     return this.resolveSlotFromCached(slot, projectId, this.listTemplates(), this.getActivePreset(projectId));
   }
 
-  /** Renders the full system prompt (template + stable environment block) and returns its template revision. */
-  renderSystem(projectId: ProjectId | null, env: SystemRenderContext): { content: string; revision: string } {
-    const resolved = this.resolveSlot("system", projectId);
-    const envLines = [
-      "Environment:",
-      `- Date: ${env.date}`,
-      `- Operating system: ${env.os}`,
-      env.hasTools
-        ? "- Tools: You have workspace tools available (`read`, `list`, `glob`, `grep`, `write`, `edit`, `shell`, etc.)."
-        : "- Tools: No tools are attached in this session.",
-    ];
-    if (env.project !== null) {
-      envLines.push(`- Project: ${env.project.name} (${env.project.path})`);
+  /**
+   * Renders the cross-session static system prompt split into 1 or 2 cacheable segments (`[globalBase]` or
+   * `[globalBase, projectAndPreset]`). Volatile fields (`date`, `cwd`, `project.path`, `shell`) are intentionally
+   * omitted here and emitted via `renderEnvironment()` as an append-only `context.message` so sessions & worktrees
+   * share the exact same KV-cache prefix.
+   */
+  renderSystem(projectId: ProjectId | null, _env?: SystemRenderContext): RenderedSystemPrompt {
+    const templates = this.listTemplates();
+    const activePreset = this.getActivePreset(projectId);
+    const matching = templates.filter((t) => t.slot === "system");
+    const globalLayer = matching.find((t) => t.scope === "global");
+    const projectLayer =
+      projectId === null ? undefined : matching.find((t) => t.scope === "project" && t.projectId === projectId);
+    const presetLayer =
+      activePreset === null ? undefined : matching.find((t) => t.scope === "preset" && t.presetName === activePreset);
+
+    const globalPart = applyLayer(DEFAULT_PROMPTS.system, globalLayer);
+    const projectText = projectLayer?.content.trim() ?? "";
+    const presetText = presetLayer?.content.trim() ?? "";
+
+    let parts: string[];
+    if (presetText !== "" && presetLayer?.mode === "replace") {
+      parts = [presetText];
+    } else if (projectText !== "" && projectLayer?.mode === "replace") {
+      parts = [presetText !== "" ? `${projectText}\n\n${presetText}` : projectText];
+    } else {
+      const scoped: string[] = [];
+      if (projectText !== "") scoped.push(projectText);
+      if (presetText !== "") scoped.push(presetText);
+      parts = scoped.length > 0 ? [globalPart, scoped.join("\n\n")] : [globalPart];
     }
-    if (env.cwd !== undefined && env.cwd !== "" && env.cwd !== env.project?.path) {
-      envLines.push(`- Working directory: ${env.cwd}`);
-    }
-    if (env.shell !== undefined && env.shell !== "") {
-      envLines.push(`- Shell: ${env.shell}`);
-    }
-    const full = `${resolved.content}\n\n${envLines.join("\n")}`;
-    return { content: full, revision: resolved.revision };
+    const content = parts.join("\n\n");
+    return { content, parts, revision: sha256Short(content) };
+  }
+
+  /** Renders the volatile per-session environment block (`Date`, `OS`, `Project`, `cwd`, `Shell`). */
+  renderEnvironment(env: SystemRenderContext): string {
+    return formatEnvironmentContext(env);
   }
 
   /** Returns custom `tool:<name>` description overrides merged across layers in a single DB scan. */
@@ -283,8 +358,8 @@ export class PromptService extends Service {
     return discoverNestedRules(projectPath, touchedPaths, alreadyLoadedPaths);
   }
 
-  formatRules(files: readonly DiscoveredRuleFile[]): string {
-    return formatRuleFilesForContext(files);
+  formatRules(files: readonly DiscoveredRuleFile[], baseRoot?: string): string {
+    return formatRuleFilesForContext(files, baseRoot);
   }
 }
 

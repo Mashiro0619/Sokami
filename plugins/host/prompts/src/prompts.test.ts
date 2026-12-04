@@ -8,9 +8,10 @@ import { test } from "node:test";
 import { Context, Service } from "@deepseek-ai/cordis";
 import { newId } from "@sokami/contracts";
 import * as storagePlugin from "@sokami/host-storage";
-import { discoverNestedRules, discoverRootRules } from "./agents-discovery.ts";
+import { discoverNestedRules, discoverRootRules, formatRuleFilesForContext } from "./agents-discovery.ts";
 import { DEFAULT_PROMPTS } from "./defaults.ts";
 import * as promptsPlugin from "./index.ts";
+import { diffEnvironmentContext, formatEnvironmentContext } from "./index.ts";
 
 class FakePlatform extends Service {
   private readonly data: string;
@@ -163,7 +164,62 @@ test("AGENTS.md / CLAUDE.md root chain and nested subdirectory on-demand discove
     const nonGitRules = discoverRootRules(nonGitChild);
     assert.equal(nonGitRules.length, 1);
     assert.equal(nonGitRules[0]?.content, "Local standalone rule.");
+
+    // Repo-relative rule headers keep main checkout and isolated Worktrees byte-identical for Prompt Caching.
+    const formattedRel = formatRuleFilesForContext(nested, repo);
+    assert.ok(formattedRel.includes("# Instructions from packages/core/AGENTS.md"));
+    assert.ok(formattedRel.includes("# Instructions from packages/core/src/AGENTS.override.md"));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("renderSystem splits static global and project/preset segments while formatEnvironmentContext diffs cleanly", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "sokami-prompts-split-"));
+  const ctx = new Context();
+  new FakePlatform(ctx, dir);
+  new FakeRpc(ctx);
+  await ctx.plugin(storagePlugin);
+  await ctx.plugin(promptsPlugin, {});
+  t.after(async () => {
+    await ctx.fiber.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const projectId = newId("prj");
+  const base = ctx.prompts.renderSystem(projectId);
+  assert.equal(base.parts.length, 1);
+  assert.equal(base.content.includes("Environment:"), false);
+
+  ctx.prompts.setTemplate({ slot: "system", scope: "global", content: "Global rule.", mode: "append" });
+  ctx.prompts.setTemplate({ slot: "system", scope: "project", projectId, content: "Project rule.", mode: "append" });
+  const split = ctx.prompts.renderSystem(projectId);
+  assert.equal(split.parts.length, 2);
+  assert.ok(split.parts[0]?.includes("Global rule."));
+  assert.equal(split.parts[1], "Project rule.");
+  assert.equal(split.content, split.parts.join("\n\n"));
+
+  ctx.prompts.setTemplate({
+    slot: "system",
+    scope: "project",
+    projectId,
+    content: "Replaced system.",
+    mode: "replace",
+  });
+  assert.deepEqual(ctx.prompts.renderSystem(projectId).parts, ["Replaced system."]);
+
+  const day1 = formatEnvironmentContext({
+    date: "2026-12-04",
+    os: "Windows 11",
+    project: { name: "Sokami", path: "D:\\Project\\Sokami" },
+    hasTools: true,
+  });
+  const day2 = formatEnvironmentContext({
+    date: "2026-12-05",
+    os: "Windows 11",
+    project: { name: "Sokami", path: "D:\\Project\\Sokami" },
+    hasTools: true,
+  });
+  assert.equal(diffEnvironmentContext(day1, day1), null);
+  assert.equal(diffEnvironmentContext(day1, day2), "Environment updated:\n- Date: 2026-12-05");
 });

@@ -26,7 +26,14 @@ import type {
   ReasoningLevel,
 } from "@sokami/host-models/protocol";
 import { z } from "zod";
-import type { ForkCut, InterruptReason, SessionWorktreeInfo, UserAttachment, UserMessageDelivery } from "./protocol.ts";
+import type {
+  CacheBreakDiagnostic,
+  ForkCut,
+  InterruptReason,
+  SessionWorktreeInfo,
+  UserAttachment,
+  UserMessageDelivery,
+} from "./protocol.ts";
 
 /** The provider a request went to, as it was then. No headers, switches or key: they are not model-visible. */
 export interface ProviderSnapshot {
@@ -119,9 +126,13 @@ export type NewEvent =
       body: { itemId: ItemId; text: string; attachments?: UserAttachment[]; delivery?: UserMessageDelivery };
     }
   | { type: "context.message"; turnId: TurnId | null; body: { itemId: ItemId; source: string; text: string } }
-  | { type: "tools.declared"; turnId: TurnId; body: { tools: ModelToolDefinition[] } }
+  | { type: "tools.declared"; turnId: TurnId | null; body: { tools: ModelToolDefinition[] } }
   | { type: "step.started"; turnId: TurnId; body: StepSnapshot }
-  | { type: "assistant.message"; turnId: TurnId; body: { itemId: ItemId; stepId: StepId; output: AssistantOutput } }
+  | {
+      type: "assistant.message";
+      turnId: TurnId;
+      body: { itemId: ItemId; stepId: StepId; output: AssistantOutput; cacheBreak?: CacheBreakDiagnostic };
+    }
   | {
       type: "tool.call";
       turnId: TurnId;
@@ -231,7 +242,7 @@ export type NewEvent =
   | {
       type: "system.snapshot";
       turnId: null;
-      body: { content: string; revision: string; source: "initial" | "refresh" };
+      body: { content: string; parts?: string[]; revision: string; source: "initial" | "refresh" };
     }
   | {
       type: "compaction.requested";
@@ -517,7 +528,7 @@ const eventSchema: z.ZodType<NewEvent> = z.discriminatedUnion("type", [
   }),
   z.strictObject({
     type: z.literal("tools.declared"),
-    turnId: sessionTurnId,
+    turnId: sessionTurnId.nullable(),
     body: z.strictObject({ tools: z.array(toolDefSchema) }),
   }),
   z.strictObject({
@@ -540,7 +551,32 @@ const eventSchema: z.ZodType<NewEvent> = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("assistant.message"),
     turnId: sessionTurnId,
-    body: z.strictObject({ itemId, stepId, output }),
+    body: z.strictObject({
+      itemId,
+      stepId,
+      output,
+      cacheBreak: z
+        .strictObject({
+          reason: z.enum([
+            "tools_changed",
+            "system_changed",
+            "prefix_mutated",
+            "params_changed",
+            "ttl_or_upstream_evicted",
+          ]),
+          prevPromptTokens: z.number().int().min(0),
+          cacheReadTokens: z.number().int().min(0),
+          cacheWriteTokens: z.number().int().min(0),
+          inputTokens: z.number().int().min(0),
+          elapsedMs: z.number().int().min(0),
+          addedTools: z.array(z.string()).exactOptional(),
+          removedTools: z.array(z.string()).exactOptional(),
+          modifiedTools: z.array(z.string()).exactOptional(),
+          firstDiffIndex: z.number().int().min(0).exactOptional(),
+          changedParams: z.array(z.string()).exactOptional(),
+        })
+        .exactOptional(),
+    }),
   }),
   z.strictObject({
     type: z.literal("tool.call"),
@@ -657,6 +693,7 @@ const eventSchema: z.ZodType<NewEvent> = z.discriminatedUnion("type", [
     turnId: z.null(),
     body: z.strictObject({
       content: z.string(),
+      parts: z.array(z.string()).exactOptional(),
       revision: z.string(),
       source: z.enum(["initial", "refresh"]),
     }),

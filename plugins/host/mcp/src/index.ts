@@ -189,9 +189,11 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         id: "mcp-catalog",
         order: 35,
         refreshWhenChanged: true,
-        collect: ({ projectId }) => service.renderDeferredCatalog(projectId),
+        collect: ({ sessionId, projectId }) => service.renderDeferredCatalog(projectId, sessionId),
       });
       inner.sessions.addBeforeUserMessageHook(async ({ projectId, text, signal }) => {
+        // Briefly wait for any already-connecting trusted MCP servers so Turn 1 declares a stable tool prefix.
+        await service.waitForPendingConnections(projectId, 1800, signal);
         const block = await service.resolveResourceMentions(text, projectId, signal);
         if (block === null) return undefined;
         return { additionalContext: block, source: "mcp-resource" };

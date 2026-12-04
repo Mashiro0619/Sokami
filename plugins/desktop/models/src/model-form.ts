@@ -4,6 +4,7 @@ import type { ModelProviderId } from "@sokami/contracts";
 import type { MessageKey } from "@sokami/desktop-i18n";
 import type {
   AuthMode,
+  CacheRetention,
   Model,
   ModelInput,
   ModelInputKind,
@@ -37,8 +38,8 @@ export interface ModelForm {
   readonly supportsImage: boolean;
   /** `null` = inherit provider's `authMode`. */
   readonly authMode: AuthMode | null;
-  /** `null` = inherit provider's `promptCache`. */
-  readonly promptCache: boolean | null;
+  /** `null` = inherit provider's `cacheRetention`. */
+  readonly cacheRetention: CacheRetention | null;
   /** Per-model JSON compat override; blank = none. */
   readonly compat: string;
 }
@@ -69,7 +70,7 @@ export function newModelForm(): ModelForm {
     reasoningOffParam: null,
     supportsImage: false,
     authMode: null,
-    promptCache: null,
+    cacheRetention: null,
     compat: "",
   };
 }
@@ -101,7 +102,7 @@ export function formFromModel(model: Model): ModelForm {
     reasoningOffParam: model.reasoningOffParam,
     supportsImage: model.input.includes("image"),
     authMode: model.authMode,
-    promptCache: model.promptCache,
+    cacheRetention: model.cacheRetention,
     compat: model.compat === null ? "" : JSON.stringify(model.compat, null, 2),
   };
 }
@@ -112,7 +113,7 @@ export function hasAdvancedModelConfig(form: ModelForm): boolean {
     form.baseUrl.trim() !== "" ||
     form.reasoningOffParam !== null ||
     form.authMode !== null ||
-    form.promptCache !== null ||
+    form.cacheRetention !== null ||
     form.compat.trim() !== ""
   );
 }
@@ -257,7 +258,7 @@ export function validateEdit(form: ModelForm, base: Model): EditValidation {
   if (form.supportsImage !== baseHasImage) patch.input = nextInput;
   if (!sameCompat(compat.value, base.compat)) patch.compat = compat.value;
   if (form.authMode !== base.authMode) patch.authMode = form.authMode;
-  if (form.promptCache !== base.promptCache) patch.promptCache = form.promptCache;
+  if (form.cacheRetention !== base.cacheRetention) patch.cacheRetention = form.cacheRetention;
   return { ok: true, patch };
 }
 

@@ -306,12 +306,12 @@ describe("host-memory", () => {
         ["strict-ts"],
       );
 
-      // 5. Subagents (delegationDepth > 0) do NOT get `memory_save` or `memory_delete`; root tools enforce tombstones & forceAsk!
+      // 5. Subagents (delegationDepth > 0) retain `memory_save`/`memory_delete` schemas for Prompt Cache prefix parity,
+      //    but executing them is hard-denied! Root tools enforce tombstones & forceAsk.
       const subTools = service.buildToolsForSession({ sessionId, projectId, cwd: root, delegationDepth: 1 });
-      assert.equal(
-        subTools.some((t) => t.name === "memory_save" || t.name === "memory_delete"),
-        false,
-      );
+      const subSave = subTools.find((t) => t.name === "memory_save");
+      const subDelete = subTools.find((t) => t.name === "memory_delete");
+      assert.ok(subSave !== undefined && subDelete !== undefined);
       const rootTools = service.buildToolsForSession({ sessionId, projectId, cwd: root, delegationDepth: 0 });
       const saveTool = rootTools.find((t) => t.name === "memory_save");
       const deleteTool = rootTools.find((t) => t.name === "memory_delete");
@@ -328,6 +328,18 @@ describe("host-memory", () => {
         signal: new AbortController().signal,
         onDelta: () => {},
       };
+      const deniedSave = await subSave.execute(
+        { scope: "project", slug: "nope", name: "Nope", description: "d", type: "project", body: "b" },
+        { ...mockExecCtx, delegationDepth: 1 },
+      );
+      assert.equal(deniedSave.isError, true);
+      assert.equal(deniedSave.outcome, "denied");
+      const deniedDelete = await subDelete.execute(
+        { scope: "project", slug: "strict-ts" },
+        { ...mockExecCtx, delegationDepth: 1 },
+      );
+      assert.equal(deniedDelete.isError, true);
+      assert.equal(deniedDelete.outcome, "denied");
       assert.equal(saveTool?.describeTarget?.({ scope: "global", slug: "x" }, root).forceAsk, true);
       assert.equal(deleteTool?.describeTarget?.({ scope: "project", slug: "x" }, root).forceAsk, true);
 

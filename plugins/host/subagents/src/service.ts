@@ -43,6 +43,7 @@ const spawnArgsSchema = z.strictObject({
   model: z.string().min(1).max(128).optional(),
   reasoning: z.enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"]).optional(),
   isolation: z.enum(["inherit", "worktree"]).optional(),
+  inheritContext: z.enum(["fresh", "fork"]).optional(),
   permissionMode: z.enum(["plan", "ask", "workspace_auto", "auto_review", "full_access"]).optional(),
 });
 
@@ -86,7 +87,10 @@ export interface SubagentServiceDeps {
     | "appendContextMessage"
   > &
     Partial<
-      Pick<SessionService, "isRunning" | "isCompacting" | "startSystemTurn" | "deliverTurnContext" | "updateMeta">
+      Pick<
+        SessionService,
+        "isRunning" | "isCompacting" | "startSystemTurn" | "deliverTurnContext" | "updateMeta" | "createSubagentFork"
+      >
     >;
   getPermissions: () => Pick<PermissionService, "getMode" | "initSessionMode" | "listPending"> | undefined;
   getModels: () => Pick<ModelService, "listProviders" | "getModel"> | undefined;
@@ -536,224 +540,256 @@ export class SubagentService extends Service {
       .length;
   }
 
-  /** Builds dynamic subagent coordination tools for `scope` (hiding tools completely for leaf subagents with 0 children). */
+  /**
+   * Builds subagent coordination tools identically across all delegation depths so root and child sessions share
+   * the exact same `tools` KV-cache prefix. Depth caps (`delegationDepth >= maxDepth`) are enforced inside
+   * `spawn_agent.execute()` and announced via the child's trailing `subagent-policy` context message.
+   */
   buildToolsForSession(scope: ToolScopeContext): ToolDefinition[] {
-    const depth = scope.delegationDepth ?? 0;
-    const maxDepth = this.getMaxDepth();
-    const canSpawn = depth < maxDepth;
-    if (!canSpawn) {
-      const hasChildren = this.deps.sessions
-        .list()
-        .some((s) => s.kind === "subagent" && s.parentSessionId === scope.sessionId);
-      if (!hasChildren) return [];
-    }
-
     const tools: ToolDefinition[] = [];
 
-    if (canSpawn) {
-      tools.push({
-        name: "spawn_agent",
-        description:
-          "Spawn an asynchronous parallel subagent session to work on an independent subtask. Returns immediately with the child agentSessionId; use wait_agents, list_agents, or send_agent_message to coordinate.",
-        parameters: {
-          type: "object",
-          additionalProperties: false,
-          required: ["role", "task"],
-          properties: {
-            role: { type: "string", description: "Short role label (e.g. 'explorer', 'coder', 'reviewer', 'tester')." },
-            task: { type: "string", description: "Complete, self-contained instructions for the subagent." },
-            model: { type: "string", description: "Optional model ID or model name override." },
-            reasoning: { type: "string", enum: ["off", "minimal", "low", "medium", "high", "xhigh", "max"] },
-            isolation: {
-              type: "string",
-              enum: ["inherit", "worktree"],
-              description:
-                "Use 'worktree' to isolate code edits in a dedicated Git worktree branch. After integrating its branch, recycle it via cleanup_agent_worktree.",
-            },
-            permissionMode: {
-              type: "string",
-              enum: ["plan", "ask", "workspace_auto", "auto_review", "full_access"],
-              description:
-                "Optional permission mode cap (cannot exceed parent session permission mode). Note: 'plan' is strictly read-only planning and blocks file writes as well as non-readonly shell commands (such as node, npm, python, or test runners) without prompting; omit or use 'ask'/'workspace_auto' if the subagent needs to run tests or CLI commands.",
-            },
+    tools.push({
+      name: "spawn_agent",
+      description:
+        "Spawn an asynchronous parallel subagent session to work on an independent subtask. Returns immediately with the child agentSessionId; use wait_agents, list_agents, or send_agent_message to coordinate.",
+      parameters: {
+        type: "object",
+        additionalProperties: false,
+        required: ["role", "task"],
+        properties: {
+          role: { type: "string", description: "Short role label (e.g. 'explorer', 'coder', 'reviewer', 'tester')." },
+          task: { type: "string", description: "Complete, self-contained instructions for the subagent." },
+          model: { type: "string", description: "Optional model ID or model name override." },
+          reasoning: { type: "string", enum: ["off", "minimal", "low", "medium", "high", "xhigh", "max"] },
+          isolation: {
+            type: "string",
+            enum: ["inherit", "worktree"],
+            description:
+              "Use 'worktree' to isolate code edits in a dedicated Git worktree branch. After integrating its branch, recycle it via cleanup_agent_worktree.",
+          },
+          inheritContext: {
+            type: "string",
+            enum: ["fresh", "fork"],
+            description:
+              "Context mode: 'fresh' (default) starts clean sharing static tool/system/rules cache; 'fork' clones the parent's balanced conversation history before this step to reuse warm KV cache for review/follow-up subtasks.",
+          },
+          permissionMode: {
+            type: "string",
+            enum: ["plan", "ask", "workspace_auto", "auto_review", "full_access"],
+            description:
+              "Optional permission mode cap (cannot exceed parent session permission mode). Note: 'plan' is strictly read-only planning and blocks file writes as well as non-readonly shell commands (such as node, npm, python, or test runners) without prompting; omit or use 'ask'/'workspace_auto' if the subagent needs to run tests or CLI commands.",
           },
         },
-        category: "meta",
-        concurrency: "exclusive",
-        describeTarget: (args) => ({
-          kind: "subagent",
-          summary: `Spawn subagent "${String(args.role ?? "worker")}" (${String(args.isolation ?? "inherit")})`,
-        }),
-        execute: async (rawArgs, execCtx) => {
-          const parsed = spawnArgsSchema.safeParse(rawArgs);
-          if (!parsed.success) {
-            return {
-              content: [{ type: "text", text: `Invalid spawn_agent arguments: ${parsed.error.message}` }],
-              isError: true,
-              outcome: "error",
-            };
-          }
-          const parent = this.deps.sessions.getSummary(execCtx.sessionId);
-          if (parent === undefined) {
-            return { content: [{ type: "text", text: "Parent session not found." }], isError: true, outcome: "error" };
-          }
-          const parentDepth = parent.delegationDepth ?? 0;
-          if (parentDepth >= this.getMaxDepth()) {
-            return {
-              content: [{ type: "text", text: `Subagent delegation depth limit (${this.getMaxDepth()}) reached.` }],
-              isError: true,
-              outcome: "denied",
-            };
-          }
-          if (parsed.data.isolation === "worktree" && parent.projectId === null) {
-            return {
-              content: [
-                {
-                  type: "text",
-                  text: "Worktree isolation requires a registered Git project; this session has no project.",
-                },
-              ],
-              isError: true,
-              outcome: "error",
-            };
-          }
+      },
+      category: "meta",
+      concurrency: "exclusive",
+      describeTarget: (args) => ({
+        kind: "subagent",
+        summary: `Spawn subagent "${String(args.role ?? "worker")}" (${String(args.isolation ?? "inherit")})`,
+      }),
+      execute: async (rawArgs, execCtx) => {
+        const parsed = spawnArgsSchema.safeParse(rawArgs);
+        if (!parsed.success) {
+          return {
+            content: [{ type: "text", text: `Invalid spawn_agent arguments: ${parsed.error.message}` }],
+            isError: true,
+            outcome: "error",
+          };
+        }
+        const parent = this.deps.sessions.getSummary(execCtx.sessionId);
+        if (parent === undefined) {
+          return { content: [{ type: "text", text: "Parent session not found." }], isError: true, outcome: "error" };
+        }
+        const parentDepth = parent.delegationDepth ?? 0;
+        if (parentDepth >= this.getMaxDepth()) {
+          return {
+            content: [{ type: "text", text: `Subagent delegation depth limit (${this.getMaxDepth()}) reached.` }],
+            isError: true,
+            outcome: "denied",
+          };
+        }
+        if (parsed.data.isolation === "worktree" && parent.projectId === null) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: "Worktree isolation requires a registered Git project; this session has no project.",
+              },
+            ],
+            isError: true,
+            outcome: "error",
+          };
+        }
 
-          const selection = this.resolveRequestedModel(parent, parsed.data.model);
-          const reasoning = parsed.data.reasoning ?? selection.reasoning;
-          if (
-            reasoning !== "off" &&
-            selection.reasoningLevels !== undefined &&
-            !selection.reasoningLevels.includes(reasoning)
-          ) {
-            return {
-              content: [
-                {
-                  type: "text",
-                  text: `Reasoning level "${reasoning}" is not supported by the selected subagent model (supported: ${selection.reasoningLevels.join(", ") || "off"}).`,
-                },
-              ],
-              isError: true,
-              outcome: "error",
-            };
-          }
+        const selection = this.resolveRequestedModel(parent, parsed.data.model);
+        const reasoning = parsed.data.reasoning ?? selection.reasoning;
+        if (
+          reasoning !== "off" &&
+          selection.reasoningLevels !== undefined &&
+          !selection.reasoningLevels.includes(reasoning)
+        ) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: `Reasoning level "${reasoning}" is not supported by the selected subagent model (supported: ${selection.reasoningLevels.join(", ") || "off"}).`,
+              },
+            ],
+            isError: true,
+            outcome: "error",
+          };
+        }
 
-          // Synchronously reserve per-parent and global concurrency slots BEFORE any `await` to eliminate TOCTOU races.
-          const pendingForParent = this.pendingSpawnsByParent.get(parent.id) ?? 0;
-          const activeForParent = this.countActiveSubagents(parent.id);
-          if (activeForParent + pendingForParent >= this.getMaxConcurrent()) {
-            return {
-              content: [
-                {
-                  type: "text",
-                  text: `Maximum concurrent subagents (${this.getMaxConcurrent()}) reached; wait for or stop an active subagent first.`,
-                },
-              ],
-              isError: true,
-              outcome: "error",
-            };
-          }
-          const activeTotal = this.countActiveSubagents();
-          if (activeTotal + this.pendingSpawnsTotal >= this.getGlobalMaxConcurrent()) {
-            return {
-              content: [
-                {
-                  type: "text",
-                  text: `Global concurrent subagent limit (${this.getGlobalMaxConcurrent()}) reached; wait for or stop active subagents first.`,
-                },
-              ],
-              isError: true,
-              outcome: "error",
-            };
-          }
+        // Synchronously reserve per-parent and global concurrency slots BEFORE any `await` to eliminate TOCTOU races.
+        const pendingForParent = this.pendingSpawnsByParent.get(parent.id) ?? 0;
+        const activeForParent = this.countActiveSubagents(parent.id);
+        if (activeForParent + pendingForParent >= this.getMaxConcurrent()) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: `Maximum concurrent subagents (${this.getMaxConcurrent()}) reached; wait for or stop an active subagent first.`,
+              },
+            ],
+            isError: true,
+            outcome: "error",
+          };
+        }
+        const activeTotal = this.countActiveSubagents();
+        if (activeTotal + this.pendingSpawnsTotal >= this.getGlobalMaxConcurrent()) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: `Global concurrent subagent limit (${this.getGlobalMaxConcurrent()}) reached; wait for or stop active subagents first.`,
+              },
+            ],
+            isError: true,
+            outcome: "error",
+          };
+        }
 
-          this.pendingSpawnsByParent.set(parent.id, pendingForParent + 1);
-          this.pendingSpawnsTotal += 1;
+        this.pendingSpawnsByParent.set(parent.id, pendingForParent + 1);
+        this.pendingSpawnsTotal += 1;
 
-          let worktree: SessionWorktreeInfo | undefined;
-          let childId: SessionId | undefined;
-          try {
-            if (parsed.data.isolation === "worktree" && parent.projectId !== null) {
-              const git = this.deps.getGit();
-              if (git === undefined) {
-                return {
-                  content: [{ type: "text", text: "Git worktree isolation is unavailable in this Host profile." }],
-                  isError: true,
-                  outcome: "error",
-                };
-              }
-              const wt = await git.createManagedWorktree(parent.projectId, { slug: parsed.data.role });
-              worktree = { id: wt.worktreeId, path: wt.path, branch: wt.branch, baseBranch: wt.baseBranch };
-              if (execCtx.signal.aborted) {
-                await git
-                  .cleanupManagedWorktree(parent.projectId, { path: wt.path, deleteBranch: true, force: true })
-                  .catch(() => {});
-                return {
-                  content: [{ type: "text", text: "Subagent spawn cancelled because the parent turn was stopped." }],
-                  isError: true,
-                  outcome: "interrupted",
-                };
-              }
+        let worktree: SessionWorktreeInfo | undefined;
+        let childId: SessionId | undefined;
+        try {
+          if (parsed.data.isolation === "worktree" && parent.projectId !== null) {
+            const git = this.deps.getGit();
+            if (git === undefined) {
+              return {
+                content: [{ type: "text", text: "Git worktree isolation is unavailable in this Host profile." }],
+                isError: true,
+                outcome: "error",
+              };
             }
-
-            const child = this.deps.sessions.create({
-              projectId: parent.projectId,
-              modelId: selection.modelId,
-              protocol: selection.protocol,
-              reasoning,
-              parentSessionId: parent.id,
-              kind: "subagent",
-              agentRole: parsed.data.role,
-              delegationDepth: parentDepth + 1,
-              ...(worktree === undefined ? {} : { worktree }),
-            });
-            childId = child.id;
-
-            const compactTitle = `[${parsed.data.role}] ${parsed.data.task.replace(/\s+/g, " ").slice(0, 48)}`;
-            this.deps.sessions.rename(child.id, compactTitle);
-
-            const perms = this.deps.getPermissions();
-            if (perms !== undefined) {
-              const parentMode = perms.getMode(parent.id);
-              const childMode = clampChildPermissionMode(parentMode, parsed.data.permissionMode);
-              perms.initSessionMode(child.id, childMode, { override: true });
-            }
-
-            this.deps.sessions.startTurn(child.id, { text: parsed.data.task });
-            this.deps.getRpc()?.notify("subagents/updated", { parentSessionId: parent.id });
-
-            const payload = {
-              agentSessionId: child.id,
-              role: parsed.data.role,
-              status: "running",
-              modelName: this.resolveModelName(child.modelId),
-              ...(worktree === undefined ? {} : { worktreePath: worktree.path, branch: worktree.branch }),
-              ...(selection.fallbackWarning === undefined ? {} : { warning: selection.fallbackWarning }),
-            };
-            return {
-              content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
-              isError: false,
-              details: payload,
-            };
-          } catch (error) {
-            if (childId !== undefined) {
-              await this.deps.sessions.delete(childId).catch(() => {});
-            }
-            if (worktree !== undefined && parent.projectId !== null) {
-              await this.deps
-                .getGit()
-                ?.cleanupManagedWorktree(parent.projectId, { path: worktree.path, deleteBranch: true, force: true })
+            const wt = await git.createManagedWorktree(parent.projectId, { slug: parsed.data.role });
+            worktree = { id: wt.worktreeId, path: wt.path, branch: wt.branch, baseBranch: wt.baseBranch };
+            if (execCtx.signal.aborted) {
+              await git
+                .cleanupManagedWorktree(parent.projectId, { path: wt.path, deleteBranch: true, force: true })
                 .catch(() => {});
+              return {
+                content: [{ type: "text", text: "Subagent spawn cancelled because the parent turn was stopped." }],
+                isError: true,
+                outcome: "interrupted",
+              };
             }
-            throw error;
-          } finally {
-            const cur = (this.pendingSpawnsByParent.get(parent.id) ?? 1) - 1;
-            if (cur <= 0) this.pendingSpawnsByParent.delete(parent.id);
-            else this.pendingSpawnsByParent.set(parent.id, cur);
-            this.pendingSpawnsTotal = Math.max(0, this.pendingSpawnsTotal - 1);
           }
-        },
-      });
-    }
+
+          const childDepth = parentDepth + 1;
+          const requestedInherit = parsed.data.inheritContext ?? "fresh";
+          const usedFork = requestedInherit === "fork" && this.deps.sessions.createSubagentFork !== undefined;
+          const child = usedFork
+            ? (
+                this.deps.sessions.createSubagentFork as NonNullable<
+                  SubagentServiceDeps["sessions"]["createSubagentFork"]
+                >
+              )({
+                parentSessionId: parent.id,
+                beforeStepId: execCtx.stepId,
+                modelId: selection.modelId,
+                protocol: selection.protocol,
+                reasoning,
+                agentRole: parsed.data.role,
+                delegationDepth: childDepth,
+                ...(worktree === undefined ? {} : { worktree }),
+              })
+            : this.deps.sessions.create({
+                projectId: parent.projectId,
+                modelId: selection.modelId,
+                protocol: selection.protocol,
+                reasoning,
+                parentSessionId: parent.id,
+                kind: "subagent",
+                agentRole: parsed.data.role,
+                delegationDepth: childDepth,
+                ...(worktree === undefined ? {} : { worktree }),
+              });
+          childId = child.id;
+
+          const compactTitle = `[${parsed.data.role}] ${parsed.data.task.replace(/\s+/g, " ").slice(0, 48)}`;
+          this.deps.sessions.rename(child.id, compactTitle);
+
+          const perms = this.deps.getPermissions();
+          if (perms !== undefined) {
+            const parentMode = perms.getMode(parent.id);
+            const childMode = clampChildPermissionMode(parentMode, parsed.data.permissionMode);
+            perms.initSessionMode(child.id, childMode, { override: true });
+          }
+
+          const policyLines = [
+            `You are a delegated subagent (role: "${parsed.data.role}", depth: ${childDepth}/${this.getMaxDepth()}).`,
+            "- `memory_save` and `memory_delete` are restricted to the root session; report durable findings in your final reply.",
+            ...(childDepth >= this.getMaxDepth()
+              ? ["- Maximum delegation depth reached: do NOT call `spawn_agent` (calls will be denied)."]
+              : []),
+            ...(usedFork
+              ? [
+                  "- Earlier parent conversation messages were inherited for context; focus strictly on the new delegated task below.",
+                ]
+              : []),
+          ];
+          this.deps.sessions.startTurn(child.id, {
+            text: parsed.data.task,
+            extraContexts: [{ source: "subagent-policy", text: policyLines.join("\n") }],
+          });
+          this.deps.getRpc()?.notify("subagents/updated", { parentSessionId: parent.id });
+
+          const payload = {
+            agentSessionId: child.id,
+            role: parsed.data.role,
+            status: "running",
+            modelName: this.resolveModelName(child.modelId),
+            inheritContext: usedFork ? "fork" : "fresh",
+            ...(worktree === undefined ? {} : { worktreePath: worktree.path, branch: worktree.branch }),
+            ...(selection.fallbackWarning === undefined ? {} : { warning: selection.fallbackWarning }),
+          };
+          return {
+            content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+            isError: false,
+            details: payload,
+          };
+        } catch (error) {
+          if (childId !== undefined) {
+            await this.deps.sessions.delete(childId).catch(() => {});
+          }
+          if (worktree !== undefined && parent.projectId !== null) {
+            await this.deps
+              .getGit()
+              ?.cleanupManagedWorktree(parent.projectId, { path: worktree.path, deleteBranch: true, force: true })
+              .catch(() => {});
+          }
+          throw error;
+        } finally {
+          const cur = (this.pendingSpawnsByParent.get(parent.id) ?? 1) - 1;
+          if (cur <= 0) this.pendingSpawnsByParent.delete(parent.id);
+          else this.pendingSpawnsByParent.set(parent.id, cur);
+          this.pendingSpawnsTotal = Math.max(0, this.pendingSpawnsTotal - 1);
+        }
+      },
+    });
 
     tools.push(
       {
