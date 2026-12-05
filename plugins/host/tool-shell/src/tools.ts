@@ -40,32 +40,6 @@ export function buildShellEnvironmentContext(preference: ShellPreference): strin
   return `Active shell: ${active.displayName} (bash -lc, UTF-8).`;
 }
 
-/** Builds a live tool description telling the model the exact active shell and its syntax rules. */
-export function buildShellToolDescription(preference: ShellPreference): string {
-  const active = describeActiveShell(preference);
-  if (active.kind === "powershell") {
-    return (
-      "Execute a shell command in the workspace. Active shell: Windows PowerShell 5.1 (UTF-8). " +
-      "IMPORTANT: PowerShell 5.1 does NOT support '&&' or '||' statement chaining — use ';' and check '$LASTEXITCODE' " +
-      "(e.g. 'cmd1; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; cmd2'). " +
-      "Both stdout and stderr are already captured automatically, so avoid '2>&1' unless piping stderr into a PowerShell cmdlet. " +
-      "Long-running commands auto-promote to a managed background job instead of being killed."
-    );
-  }
-  if (active.kind === "pwsh") {
-    return (
-      "Execute a shell command in the workspace. Active shell: PowerShell 7 (pwsh, UTF-8). " +
-      "Supports '&&' / '||' chaining; both stdout and stderr are already captured automatically. " +
-      "Long-running commands auto-promote to a managed background job instead of being killed."
-    );
-  }
-  return (
-    `Execute a shell command in the workspace. Active shell: ${active.displayName} (bash -lc, UTF-8). ` +
-    "Both stdout and stderr are already captured automatically. " +
-    "Long-running commands auto-promote to a managed background job instead of being killed."
-  );
-}
-
 function appendShellErrorHints(shell: ResolvedShellKind, output: string): string {
   if (shell === "powershell" && PS51_CHAIN_PARSE_ERROR_RE.test(output)) {
     return (

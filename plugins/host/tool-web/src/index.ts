@@ -32,6 +32,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     schema: z.boolean(),
     default: false,
   });
+  ctx.settings.declare(WebToolSettingsKey.allowTunFakeIp, {
+    schema: z.boolean(),
+    default: false,
+  });
 
   let permissions: Pick<PermissionService, "checkNetworkRedirect"> | undefined;
   ctx.plugin({
@@ -98,6 +102,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         };
       }
       const allowLocalhost = ctx.settings.get(WebToolSettingsKey.allowLocalhost) === true;
+      const allowTunFakeIp = ctx.settings.get(WebToolSettingsKey.allowTunFakeIp) === true;
       const perms = permissions;
       const proxyModels = models;
       try {
@@ -109,6 +114,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           },
           {
             allowLocalhost,
+            allowTunFakeIp,
             signal: execCtx.signal,
             ...(proxyModels === undefined
               ? {}

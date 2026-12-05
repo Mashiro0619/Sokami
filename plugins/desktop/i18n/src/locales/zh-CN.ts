@@ -11,8 +11,15 @@ export const zhCN = {
   "i18n.duration.minutesSeconds": "{minutes} 分 {seconds} 秒",
   "i18n.duration.hours": "{hours} 小时",
   "i18n.duration.hoursMinutes": "{hours} 小时 {minutes} 分",
-  "i18n.count.thousands": "{value} K",
-  "i18n.count.millions": "{value} M",
+  "i18n.markdown.image": "图片：{label}",
+  "i18n.markdown.imagePending": "图片…",
+  "i18n.markdown.openLink": "在浏览器中打开",
+  "i18n.markdown.copyLink": "复制链接地址",
+  "i18n.markdown.copyCode": "复制",
+  "i18n.markdown.copied": "已复制",
+  "i18n.markdown.copyCodeStreaming": "正在生成，完成后可复制",
+  "i18n.markdown.wrapCode": "自动换行",
+  "i18n.markdown.unwrapCode": "取消换行",
 } satisfies Dictionary<"i18n">;
 
 declare module "../types.ts" {

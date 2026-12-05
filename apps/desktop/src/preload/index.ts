@@ -34,6 +34,19 @@ const theme = argument(BOOT_ARGUMENT.theme);
 if (theme !== "light" && theme !== "dark")
   throw new Error(`window argument ${BOOT_ARGUMENT.theme} is not light or dark`);
 
+// Apply the resolved boot theme as soon as `<html>` is inserted so the first paint never flashes light under dark mode.
+const applyBootTheme = (): boolean => {
+  if (document.documentElement === null) return false;
+  document.documentElement.classList.toggle("dark", theme === "dark");
+  return true;
+};
+if (!applyBootTheme()) {
+  const observer = new MutationObserver(() => {
+    if (applyBootTheme()) observer.disconnect();
+  });
+  observer.observe(document, { childList: true });
+}
+
 // The port of a GUI connection is passed on to the page untouched: not started, not listened to.
 ipcRenderer.on(HOST_PORT_CHANNEL, (event) => {
   window.postMessage(HOST_PORT_CHANNEL, window.location.origin, event.ports);
@@ -55,13 +68,8 @@ const bridge: SokamiBridge = {
   },
   native: {
     window: {
-      minimize: () => invoke("sokami:window:minimize"),
-      toggleMaximize: () => invoke("sokami:window:toggle-maximize"),
-      close: () => invoke("sokami:window:close"),
-      isMaximized: () => invoke("sokami:window:is-maximized"),
       isFocused: () => invoke("sokami:window:is-focused"),
       flashFrame: (flash) => invoke("sokami:window:flash-frame", flash),
-      onMaximizedChange: events("sokami:window:maximized-changed"),
       setTitleBarOverlay: (colors) => invoke("sokami:window:set-title-bar-overlay", colors),
     },
     theme: {

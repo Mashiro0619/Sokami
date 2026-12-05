@@ -62,6 +62,8 @@ export interface WorkbenchInjected {
   onAsideResize(width: number): void;
   /** Called once when a change of the bottom drawer height ends. */
   onBottomResize(height: number): void;
+  /** Syncs whether the right aside lacks horizontal room to dock side-by-side. */
+  onAsideOverlayChange(overlay: boolean): void;
   dismissSidebar(): void;
   closeAside(): void;
   closeBottom(): void;
@@ -76,8 +78,10 @@ export interface WorkbenchTogglesInjected {
   sources: {
     asideCommand: Source<CommandState>;
     bottomCommand: Source<CommandState>;
+    asideOpen: Source<boolean>;
     hasAside: Source<boolean>;
     hasBottom: Source<boolean>;
+    asideTerminalActive: Source<boolean>;
   };
   onToggleAside(): void;
   onToggleBottom(): void;

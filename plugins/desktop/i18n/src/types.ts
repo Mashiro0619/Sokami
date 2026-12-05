@@ -28,7 +28,7 @@ export type Message = string | PluralForms;
 /** A plugin's dictionary for one language: every key starts with the plugin's name. */
 export type Dictionary<P extends string = string> = { readonly [K in `${P}.${string}`]: Message };
 
-/** The values of a message's `{name}` placeholders. Numbers are formatted with `formatNumber`. */
+/** The values of a message's `{name}` placeholders. Numbers are formatted with `Intl.NumberFormat`. */
 export type MessageParams = { readonly [name: string]: string | number };
 
 /** Returns the text of `key` in the current language. Never throws. */
@@ -42,12 +42,6 @@ export interface I18n {
   readonly locale: Source<Locale>;
   /** For lists: just now, the time, yesterday, the date, the date with its year. */
   readonly formatRelativeTime: (timestamp: number, now?: number) => string;
-  /** The full date and time. */
-  readonly formatDateTime: (timestamp: number) => string;
   /** A length of time given in milliseconds. */
   readonly formatDuration: (ms: number) => string;
-  /** A token count or capacity, shortened to K and M. */
-  readonly formatCount: (n: number) => string;
-  /** An exact number with thousands separators. */
-  readonly formatNumber: (n: number) => string;
 }

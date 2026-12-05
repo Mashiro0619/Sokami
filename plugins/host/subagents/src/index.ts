@@ -106,6 +106,20 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
 
   ctx.tools.registerDynamicProvider((scope) => service.buildToolsForSession(scope));
+  ctx.tools.addPreGuardHook(({ tool, ctx: execCtx }) => {
+    if (tool.name !== "spawn_agent") return undefined;
+    const parent = ctx.sessions.getSummary(execCtx.sessionId);
+    const parentDepth = parent?.delegationDepth ?? execCtx.delegationDepth ?? 0;
+    const maxDepth = service.getMaxDepth();
+    if (parentDepth >= maxDepth) {
+      return {
+        decision: "deny",
+        outcome: "denied",
+        reason: `Subagent delegation depth limit (${maxDepth}) reached.`,
+      };
+    }
+    return undefined;
+  });
 
   ctx.on("sessions/turnCompleted", ({ summary, status, turnId, hasQueuedMessages }) => {
     service.handleTurnCompleted(summary, status, turnId, hasQueuedMessages);

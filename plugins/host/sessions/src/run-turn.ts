@@ -56,6 +56,7 @@ import {
   foldContent,
   projectActiveEvents,
   type SummaryState,
+  sessionTopic,
   startedAssistantItem,
   startedToolCallItem,
   startedTurn,
@@ -78,7 +79,7 @@ import {
 } from "./protocol.ts";
 import { foldSessionStats, hasSessionStatsActivity } from "./stats.ts";
 import { queuedMessageMatchesVersion, queuedMessageVersionKey, type SessionStore } from "./store.ts";
-import { extractActiveShellFromTools, localDate, renderSystemPrompt, SYSTEM_PROMPT_VERSION } from "./system-prompt.ts";
+import { localDate, renderSystemPrompt, SYSTEM_PROMPT_VERSION } from "./system-prompt.ts";
 
 /** Consecutive identical `(toolName, canonicalArgs)` counts that inject an advisory reminder. */
 const REPEAT_TOOL_THRESHOLDS = new Set([3, 5, 8]);
@@ -190,8 +191,8 @@ export interface TurnRunnerOptions {
     trigger: "threshold" | "overflow";
     signal?: AbortSignal;
   }) => Promise<void> | void;
-  /** Optional callback fired when a tool batch modifies project files or executes a shell command. */
-  onWorkspaceMutated?: (projectId: ProjectId) => void;
+  /** Optional callback fired when a tool batch modifies files or runs a shell command inside a workspace. */
+  onWorkspaceMutated?: (projectId: ProjectId | null, sessionId?: SessionId) => void;
   /** Optional Sokami data directory root (used for no-project session workspaces `<dataDir>/workspaces/<sessionId>`). */
   dataDir?: () => string | undefined;
   /** The name and path of the session's project when it is on the register. */
@@ -233,8 +234,6 @@ export interface TurnRunner {
   interrupt(sessionId: SessionId, turnId: TurnId): Promise<void>;
   stop(sessionId: SessionId): Promise<void>;
   has(sessionId: SessionId): boolean;
-  /** True while `sessionId` is actively executing a tool batch (between `assistant.message` and final `tool.result`). */
-  isInToolBatch(sessionId: SessionId): boolean;
   /** Queues a post-batch/post-step event writer while a step stream or tool batch is in flight; returns `true` if queued. */
   enqueuePostBatch(sessionId: SessionId, fn: () => void): boolean;
   /**
@@ -250,12 +249,47 @@ export interface TurnRunner {
   ): { turnId: TurnId; item: AssistantMessageItem; items: (AssistantMessageItem | ToolCallItem)[] } | undefined;
   /** Cancels pending idle cache-warming timers, background pre-compaction, and prefix fingerprints for `sessionId`. */
   clearCacheState(sessionId: SessionId): void;
+  /** Disposes all armed idle cache-warming timers & pinned request snapshots (e.g. when warming setting turns off). */
+  disposeCacheWarmer(): void;
   shutdown(): Promise<void>;
 }
 
-/** The topic the notifications of one session's content go to. */
-export function sessionTopic(sessionId: SessionId): string {
-  return `session:${sessionId}`;
+export { sessionTopic };
+
+/** Hydrates session image resources into base64 `ModelImagePart`s within the model dimension/byte budget. */
+export async function hydrateResourceImages(
+  resources:
+    | {
+        ensureImageVariant: (
+          id: ResourceId,
+          opts: { maxDimension: number; maxBytes: number },
+        ) => Promise<{ mimeType: string; buffer: Uint8Array }>;
+      }
+    | undefined,
+  imageIds: readonly ResourceId[],
+  signal?: AbortSignal,
+  onError?: (id: ResourceId, error: unknown) => void,
+): Promise<Map<ResourceId, ModelImagePart>> {
+  const imageParts = new Map<ResourceId, ModelImagePart>();
+  if (resources === undefined || imageIds.length === 0) return imageParts;
+  for (const id of imageIds) {
+    if (signal?.aborted) break;
+    try {
+      const variant = await resources.ensureImageVariant(id, {
+        maxDimension: MODEL_IMAGE_MAX_DIM,
+        maxBytes: MODEL_IMAGE_MAX_BYTES,
+      });
+      if (signal?.aborted) break;
+      imageParts.set(id, {
+        type: "image",
+        mimeType: variant.mimeType,
+        data: Buffer.from(variant.buffer).toString("base64"),
+      });
+    } catch (error) {
+      onError?.(id, error);
+    }
+  }
+  return imageParts;
 }
 
 interface RunningTurn {
@@ -320,15 +354,35 @@ function toolsEqual(a: readonly ModelToolDefinition[] | undefined, b: readonly M
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-/** Parses `- Key: Value` lines from full or incremental `environment` context messages. */
-function foldEnvironmentEntries(events: readonly SessionEvent[]): { hasPrior: boolean; map: Map<string, string> } {
-  const boundarySeq = activeWindowBoundarySeq(events);
+/** Returns active un-rewound events excluding turns superseded by `turn.started.retryOf`. */
+function activeNonSupersededEvents(events: readonly SessionEvent[]): SessionEvent[] {
+  const active = projectActiveEvents(events);
+  const superseded = new Set<TurnId>();
+  for (const evt of active) {
+    if (evt.type === "turn.started" && evt.body.retryOf !== undefined) {
+      superseded.add(evt.body.retryOf);
+    }
+  }
+  return superseded.size === 0 ? active : active.filter((evt) => evt.turnId === null || !superseded.has(evt.turnId));
+}
+
+/** Parses `- Key: Value` lines from full or incremental `environment` context messages in the active window. */
+function foldEnvironmentEntries(events: readonly SessionEvent[]): {
+  hasFullBaseline: boolean;
+  map: Map<string, string>;
+} {
+  const live = activeNonSupersededEvents(events);
+  const boundarySeq = activeWindowBoundarySeq(live);
   const map = new Map<string, string>();
-  let hasPrior = false;
-  for (const evt of events) {
+  let hasFullBaseline = false;
+  for (const evt of live) {
     if (evt.seq <= boundarySeq || evt.type !== "context.message" || evt.body.source !== "environment") continue;
-    hasPrior = true;
-    for (const line of evt.body.text.split(/\r?\n/)) {
+    const trimmedText = evt.body.text.trim();
+    if (!trimmedText.startsWith("Environment updated:")) {
+      hasFullBaseline = true;
+      map.clear();
+    }
+    for (const line of trimmedText.split(/\r?\n/)) {
       const m = /^- ([^:]+):\s*(.*)$/.exec(line);
       if (m?.[1] === undefined) continue;
       const val = m[2] ?? "";
@@ -336,15 +390,15 @@ function foldEnvironmentEntries(events: readonly SessionEvent[]): { hasPrior: bo
       else map.set(m[1], val);
     }
   }
-  return { hasPrior, map };
+  return { hasFullBaseline, map };
 }
 
 /** Returns a full `environment` block on first emit in the active window, a minimal delta on later drift, or `undefined` when unchanged. */
 function computeEnvironmentContextUpdate(events: readonly SessionEvent[], nextRendered: string): string | undefined {
   const trimmed = nextRendered.trim();
   if (trimmed === "") return undefined;
-  const { hasPrior, map: prevMap } = foldEnvironmentEntries(events);
-  if (!hasPrior) return trimmed;
+  const { hasFullBaseline, map: prevMap } = foldEnvironmentEntries(events);
+  if (!hasFullBaseline) return trimmed;
   const nextMap = new Map<string, string>();
   for (const line of trimmed.split(/\r?\n/)) {
     const m = /^- ([^:]+):\s*(.*)$/.exec(line);
@@ -393,26 +447,29 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
   const PRECOMPACT_MIN_TOKENS = 16_000;
   const PRECOMPACT_TTL_MS = 240_000;
   const precomputedCompactions = new Map<SessionId, PrecompactionSlot>();
+  const inflightPrecompactions = new Set<Promise<unknown>>();
 
-  const cancelPrecompaction = (sessionId: SessionId): void => {
+  const logDiscardedPrecompaction = (sessionId: SessionId, slot: PrecompactionSlot, reason: string): void => {
+    const usage = slot.result?.usage;
+    if (usage !== undefined) {
+      options.info?.("discarded warm pre-compaction usage", {
+        sessionId,
+        reason,
+        upToSeq: slot.upToSeq,
+        inputTokens: usage.inputTokens,
+        outputTokens: usage.outputTokens,
+        cacheReadTokens: usage.cacheReadTokens,
+        cacheWriteTokens: usage.cacheWriteTokens,
+      });
+    }
+  };
+
+  const cancelPrecompaction = (sessionId: SessionId, reason = "cancelled"): void => {
     const existing = precomputedCompactions.get(sessionId);
     if (existing === undefined) return;
     if (!existing.controller.signal.aborted) existing.controller.abort();
+    logDiscardedPrecompaction(sessionId, existing, reason);
     precomputedCompactions.delete(sessionId);
-  };
-
-  const cacheWarmer = createCacheWarmer({
-    isEnabled: () => options.isCacheWarmingEnabled?.() === true,
-    stream: (req, signal) => models.stream(req, signal),
-    onPing: (info) => {
-      options.info?.("prompt cache warming ping", info);
-    },
-  });
-
-  const clearCacheState = (sessionId: SessionId): void => {
-    cacheWarmer.cancel(sessionId);
-    cancelPrecompaction(sessionId);
-    lastStepFingerprints.delete(sessionId);
   };
 
   const resolveEffectiveCacheRetention = (modelId: ModelRequest["modelId"]): CacheRetention => {
@@ -422,11 +479,43 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     return models.getProvider(m.providerId)?.cacheRetention ?? "short";
   };
 
+  const resolvesNativeToolTimeline = (request: ModelRequest): boolean => {
+    const m = models.getModel(request.modelId);
+    if (m === undefined) return false;
+    const p = models.getProvider(m.providerId);
+    const merged: Record<string, unknown> = { ...(p?.compat ?? {}), ...(m.compat ?? {}) };
+    if (merged.supportsMidConvoSystemMessages !== true) return false;
+    const proto = request.protocol ?? m.protocol ?? p?.protocol;
+    if (proto === "anthropic-messages") return merged.supportsMidConvoToolChanges === true;
+    if (proto === "openai-responses") return merged.supportsAdditionalTools === true;
+    if (proto === "openai-completions") return merged.supportsMidConvoToolAdditions === true;
+    return false;
+  };
+
+  const cacheWarmer = createCacheWarmer({
+    isEnabled: () => options.isCacheWarmingEnabled?.() === true,
+    getCurrentCacheRetention: (_sid, req) => resolveEffectiveCacheRetention(req.modelId),
+    stream: (req, signal) => models.stream(req, signal),
+    onPing: (info) => {
+      options.info?.("prompt cache warming ping", info);
+    },
+  });
+
+  const clearCacheState = (sessionId: SessionId): void => {
+    cacheWarmer.cancel(sessionId);
+    cancelPrecompaction(sessionId, "state_cleared");
+    lastStepFingerprints.delete(sessionId);
+  };
+
   const recordDispatchedRequest = (entry: RunningTurn, request: ModelRequest): void => {
     const retention = resolveEffectiveCacheRetention(request.modelId);
     entry.pendingRequest = request;
     entry.pendingCacheRetention = retention;
-    entry.pendingFingerprint = fingerprintModelRequest(request, { cacheRetention: retention, timestamp: now() });
+    entry.pendingFingerprint = fingerprintModelRequest(request, {
+      cacheRetention: retention,
+      timestamp: now(),
+      nativeToolTimeline: resolvesNativeToolTimeline(request),
+    });
     entry.stepCacheBreak = undefined;
   };
 
@@ -459,94 +548,109 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
   };
 
   const maybeScheduleWarmPrecompaction = (sessionId: SessionId): void => {
-    const cfg = options.getCompactionConfig?.() ?? { enabled: true, threshold: 0.8, compactionModelId: null };
-    if (!cfg.enabled || cfg.compactionModelId !== null) return;
-    if (options.isCompacting?.(sessionId)) return;
-    const summary = store.summary(sessionId);
-    if (summary === undefined) return;
-    const model = models.getModel(summary.modelId);
-    if (model === undefined) return;
-    const events = store.events(sessionId);
-    const { cwd } = resolveWorkspaceDir(sessionId, summary);
-    const prompts = options.getPrompts?.();
-    const resources = options.getResources?.();
-    const resolveBlobPath = resources !== undefined ? (id: ResourceId) => resources.getBlobPath(id) : undefined;
-    const overrides = prompts?.resolveToolDescriptionOverrides(summary.projectId);
-    const currentTools = resolveSessionTools(sessionId, summary, cwd, overrides);
-    const proj = effectiveProject(summary);
-    const locked = latestSystemSnapshot(events);
-    const fallbackSys =
-      locked?.content ??
-      (prompts !== undefined
-        ? prompts.renderSystem(summary.projectId, {
-            date: localDate(now()),
-            os: options.os(),
-            project: proj,
-            hasTools: currentTools.length > 0,
-            cwd,
-          }).content
-        : renderSystemPrompt(SYSTEM_PROMPT_VERSION, {
-            date: localDate(now()),
-            os: options.os(),
-            project: proj,
-          }));
-    const inspection = inspectSessionContext({
-      events,
-      contextWindow: model.contextWindow,
-      currentSystemPrompt: fallbackSys,
-      currentSystemRevision: null,
-      currentTools,
-      ...(resolveBlobPath === undefined ? {} : { resolveBlobPath }),
-    });
-    const warmStartRatio = Math.max(0.45, cfg.threshold - PRECOMPACT_LEAD_RATIO);
-    if (
-      inspection.usage.totalTokens < PRECOMPACT_MIN_TOKENS ||
-      inspection.usage.ratio < warmStartRatio ||
-      inspection.usage.ratio >= cfg.threshold
-    ) {
-      return;
-    }
-    const balanced = findLatestBalancedPrefixSeq(events);
-    if (balanced.throughSeq <= activeWindowBoundarySeq(events)) return;
-    const existing = precomputedCompactions.get(sessionId);
-    const currentTime = now();
-    if (existing !== undefined && existing.expiresAt > currentTime && existing.upToSeq >= balanced.throughSeq) {
-      return;
-    }
-    cancelPrecompaction(sessionId);
-    const controller = new AbortController();
-    const slot: PrecompactionSlot = {
-      upToSeq: balanced.throughSeq,
-      expiresAt: currentTime + PRECOMPACT_TTL_MS,
-      controller,
-      promise: Promise.resolve(null),
-    };
-    slot.promise = precomputeWarmCompaction(
-      {
-        store,
-        models,
-        now,
-        getCompactionPrompt: (pid) => prompts?.resolveSlot("compaction", pid).content ?? "",
-        getFallbackSystemPrompt: (evts) => latestSystemSnapshot(evts)?.content ?? fallbackSys,
-        getTools: () => currentTools,
+    try {
+      const cfg = options.getCompactionConfig?.() ?? { enabled: true, threshold: 0.8, compactionModelId: null };
+      if (!cfg.enabled || cfg.compactionModelId !== null) return;
+      if (options.isCompacting?.(sessionId)) return;
+      const summary = store.summary(sessionId);
+      if (summary === undefined || summary.kind === "subagent") return;
+      const model = models.getModel(summary.modelId);
+      if (model === undefined) return;
+      const events = store.events(sessionId);
+      const { cwd } = resolveWorkspaceDir(sessionId, summary);
+      const prompts = options.getPrompts?.();
+      const resources = options.getResources?.();
+      const resolveBlobPath = resources !== undefined ? (id: ResourceId) => resources.getBlobPath(id) : undefined;
+      const overrides = prompts?.resolveToolDescriptionOverrides(summary.projectId);
+      const currentTools = resolveSessionTools(sessionId, summary, cwd, overrides);
+      const proj = effectiveProject(summary);
+      const locked = latestSystemSnapshot(events);
+      const fallbackSys =
+        locked?.content ??
+        (prompts !== undefined
+          ? prompts.renderSystem(summary.projectId).content
+          : renderSystemPrompt(SYSTEM_PROMPT_VERSION, {
+              date: localDate(now()),
+              os: options.os(),
+              project: proj,
+            }));
+      const inspection = inspectSessionContext({
+        events,
+        contextWindow: model.contextWindow,
+        currentSystemPrompt: fallbackSys,
+        currentSystemRevision: null,
+        currentTools,
+        ruleBaseRoot: cwd,
         ...(resolveBlobPath === undefined ? {} : { resolveBlobPath }),
-        hydrateImages: (imageIds, signal) => hydrateImageMap(imageIds, signal),
-      },
-      {
-        sessionId,
-        upToSeq: balanced.throughSeq,
-        ...(cfg.compactionReasoning === undefined ? {} : { compactionReasoning: cfg.compactionReasoning }),
-        cacheKey: resolveSessionCacheKey(sessionId, store),
-        signal: controller.signal,
-      },
-    ).then((res) => {
-      slot.result = res;
-      if (res === null && precomputedCompactions.get(sessionId) === slot) {
-        precomputedCompactions.delete(sessionId);
+      });
+      const warmStartRatio = Math.max(0.45, cfg.threshold - PRECOMPACT_LEAD_RATIO);
+      if (
+        inspection.usage.totalTokens < PRECOMPACT_MIN_TOKENS ||
+        inspection.usage.ratio < warmStartRatio ||
+        inspection.usage.ratio >= cfg.threshold
+      ) {
+        return;
       }
-      return res;
-    });
-    precomputedCompactions.set(sessionId, slot);
+      const balanced = findLatestBalancedPrefixSeq(events);
+      if (balanced.throughSeq <= activeWindowBoundarySeq(events)) return;
+      const existing = precomputedCompactions.get(sessionId);
+      const currentTime = now();
+      if (existing !== undefined && existing.expiresAt > currentTime && existing.upToSeq >= balanced.throughSeq) {
+        return;
+      }
+      cancelPrecompaction(sessionId);
+      const controller = new AbortController();
+      const slot: PrecompactionSlot = {
+        upToSeq: balanced.throughSeq,
+        expiresAt: currentTime + PRECOMPACT_TTL_MS,
+        controller,
+        promise: Promise.resolve(null),
+      };
+      const task = precomputeWarmCompaction(
+        {
+          store,
+          models,
+          now,
+          getCompactionPrompt: (pid) => prompts?.resolveSlot("compaction", pid).content ?? "",
+          getFallbackSystemPrompt: (evts) => latestSystemSnapshot(evts)?.content ?? fallbackSys,
+          getTools: () => currentTools,
+          ...(resolveBlobPath === undefined ? {} : { resolveBlobPath }),
+          hydrateImages: (imageIds, signal) => hydrateImageMap(imageIds, signal),
+        },
+        {
+          sessionId,
+          upToSeq: balanced.throughSeq,
+          ...(cfg.compactionReasoning === undefined ? {} : { compactionReasoning: cfg.compactionReasoning }),
+          cacheKey: resolveSessionCacheKey(sessionId, store),
+          signal: controller.signal,
+        },
+      )
+        .then((res) => {
+          slot.result = res;
+          if (res === null && precomputedCompactions.get(sessionId) === slot) {
+            precomputedCompactions.delete(sessionId);
+          }
+          return res;
+        })
+        .catch(() => {
+          slot.result = null;
+          if (precomputedCompactions.get(sessionId) === slot) {
+            precomputedCompactions.delete(sessionId);
+          }
+          return null;
+        })
+        .finally(() => {
+          inflightPrecompactions.delete(task);
+        });
+      inflightPrecompactions.add(task);
+      slot.promise = task;
+      precomputedCompactions.set(sessionId, slot);
+    } catch (error) {
+      options.info?.("warm pre-compaction scheduling skipped after error", {
+        sessionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   };
 
   function resolveStepConfig(sessionId: SessionId, summary: SummaryState) {
@@ -641,9 +745,10 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
   ): Array<{ source: string; text: string }> {
     const sources = options.getContextSources?.();
     if (sources === undefined || sources.length === 0) return [];
-    const boundarySeq = activeWindowBoundarySeq(events);
+    const liveEvents = activeNonSupersededEvents(events);
+    const boundarySeq = activeWindowBoundarySeq(liveEvents);
     const latestBySource = new Map<string, string>();
-    for (const evt of events) {
+    for (const evt of liveEvents) {
       if (evt.seq > boundarySeq && evt.type === "context.message") {
         latestBySource.set(evt.body.source, evt.body.text.trim());
       }
@@ -654,7 +759,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       const previous = latestBySource.get(src.id);
       if (previous !== undefined && src.refreshWhenChanged !== true) continue;
       try {
-        const text = src.collect({ sessionId, projectId: summary.projectId, cwd, events });
+        const text = src.collect({ sessionId, projectId: summary.projectId, cwd, events: liveEvents });
         if (text !== null && text.trim() !== "") {
           if (src.refreshWhenChanged === true && previous === text.trim()) continue;
           collected.push({ source: src.id, text });
@@ -775,32 +880,13 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     return [...ids];
   }
 
-  async function hydrateImageMap(
+  function hydrateImageMap(
     imageIds: readonly ResourceId[],
     signal?: AbortSignal,
   ): Promise<Map<ResourceId, ModelImagePart>> {
-    const resources = options.getResources?.();
-    const imageParts = new Map<ResourceId, ModelImagePart>();
-    if (resources !== undefined && imageIds.length > 0) {
-      for (const id of imageIds) {
-        if (signal?.aborted) break;
-        try {
-          const variant = await resources.ensureImageVariant(id, {
-            maxDimension: MODEL_IMAGE_MAX_DIM,
-            maxBytes: MODEL_IMAGE_MAX_BYTES,
-          });
-          if (signal?.aborted) break;
-          imageParts.set(id, {
-            type: "image",
-            mimeType: variant.mimeType,
-            data: Buffer.from(variant.buffer).toString("base64"),
-          });
-        } catch (error) {
-          options.error("failed to hydrate image attachment", { resourceId: id, error });
-        }
-      }
-    }
-    return imageParts;
+    return hydrateResourceImages(options.getResources?.(), imageIds, signal, (resourceId, error) => {
+      options.error("failed to hydrate image attachment", { resourceId, error });
+    });
   }
 
   async function buildHydration(imageIds: readonly ResourceId[], signal?: AbortSignal): Promise<HistoryHydration> {
@@ -1060,17 +1146,15 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     let lockedPrompt = existingSnapshot?.content;
     let lockedSystemParts = existingSnapshot?.parts;
     let initialSnapshot: { content: string; parts?: string[]; revision: string; source: "initial" } | undefined;
-    const shell = extractActiveShellFromTools(declaredTools);
     const envInput = {
       date: step.date,
       os: step.os,
       project: step.project,
       hasTools: declaredTools.length > 0,
       cwd,
-      ...(shell === undefined ? {} : { shell }),
     };
     if (lockedPrompt === undefined && prompts !== undefined) {
-      const rendered = prompts.renderSystem(summary.projectId, envInput);
+      const rendered = prompts.renderSystem(summary.projectId);
       lockedPrompt = rendered.content;
       lockedSystemParts = rendered.parts !== undefined && rendered.parts.length >= 2 ? [...rendered.parts] : undefined;
       initialSnapshot = {
@@ -1081,31 +1165,14 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       };
     }
 
-    // Root-chain AGENTS.md / CLAUDE.md discovery on first step of an active window (once per path),
-    // formatted with repo-relative headers so the main checkout and isolated Worktrees share exact KV-cache prefixes.
-    let initialRulesBlock: string | undefined;
-    const ruleRoot = cwd !== "" ? cwd : step.project?.path;
-    if (prompts !== undefined && ruleRoot !== undefined) {
-      const loadedKeys = new Set(extractLoadedRulePaths(events, ruleRoot).map(normalizeRulePathKey));
-      const rootFiles = prompts
-        .discoverRootRules(ruleRoot)
-        .filter((f) => !loadedKeys.has(normalizeRulePathKey(f.path)));
-      if (rootFiles.length > 0) {
-        initialRulesBlock = prompts.formatRules(rootFiles, ruleRoot);
-      }
-    }
-
-    // Collect pluggable window-scoped context sources (skills catalog, memory index, deferred MCP catalog, shell runtime).
-    const initialContextEntries = collectInitialContextSources(sessionId, summary, cwd, events);
-    // Append volatile environment snapshot (or compact midnight/cwd delta) strictly outside the static system prompt.
-    if (prompts?.renderEnvironment !== undefined) {
-      const envUpdate = computeEnvironmentContextUpdate(events, prompts.renderEnvironment(envInput));
-      if (envUpdate !== undefined) {
-        const shellIdx = initialContextEntries.findIndex((item) => item.source === "environment-shell");
-        if (shellIdx === -1) initialContextEntries.push({ source: "environment", text: envUpdate });
-        else initialContextEntries.splice(shellIdx, 0, { source: "environment", text: envUpdate });
-      }
-    }
+    const initialContextEntries = collectWindowBootstrapEntries(
+      sessionId,
+      summary,
+      cwd,
+      events,
+      step.project,
+      envInput,
+    );
 
     // Freeze any `@session` mentions into immutable `context.message(source: "session-reference")` events.
     const sessionSnapshots = text === undefined ? [] : extractSessionMentions(text, sessionId);
@@ -1123,13 +1190,6 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
             });
       if (initialSnapshot !== undefined) {
         append({ type: "system.snapshot", turnId: null, body: initialSnapshot });
-      }
-      if (initialRulesBlock !== undefined) {
-        append({
-          type: "context.message",
-          turnId: null,
-          body: { itemId: newId("itm", time), source: "project-rules", text: initialRulesBlock },
-        });
       }
       for (const ctxEntry of initialContextEntries) {
         append({
@@ -1256,49 +1316,19 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     const cacheKey = resolveSessionCacheKey(sessionId, store);
     const stepSeq = saved.step.seq;
     const imageIds = model.input.includes("image") ? collectImageResourceIds(events, attachments) : [];
-    const resolveBlobPath = resources !== undefined ? (id: ResourceId) => resources.getBlobPath(id) : undefined;
-
-    if (imageIds.length === 0 || resources === undefined) {
-      // Fast synchronous start path built through `historyProjection` so step 1 and step 2+ share byte-identical prefix projection.
-      const syncHydration = resolveBlobPath === undefined ? undefined : { resolveBlobPath };
-      const committedEvents = store.events(sessionId).filter((e) => e.seq <= stepSeq);
-      const projected = historyProjection(committedEvents, retryOf, syncHydration);
-      const request = stepRequest(
-        step,
-        projected.messages,
-        declaredTools.length > 0 ? declaredTools : undefined,
-        lockedPrompt,
-        cacheKey,
-        lockedSystemParts,
-        projected.toolTimeline,
-      );
-      recordDispatchedRequest(entry, request);
-      const firstStream = models.stream(request, stepSignal);
-      void runLoop(entry, firstStream);
-    } else {
-      // Async image hydration path: freeze events at `saved.step.seq` and respect `stepSignal`.
-      const lazyStream: AsyncIterable<ModelStreamEvent> = (async function* () {
-        const hydration = await buildHydration(imageIds, stepSignal);
-        if (stepSignal.aborted) {
-          yield { type: "end", output: { blocks: [], outcome: "interrupted" } };
-          return;
-        }
-        const frozenEvents = store.events(sessionId).filter((e) => e.seq <= stepSeq);
-        const projected = historyProjection(frozenEvents, retryOf, hydration);
-        const request = stepRequest(
-          step,
-          projected.messages,
-          declaredTools.length > 0 ? declaredTools : undefined,
-          lockedPrompt,
-          cacheKey,
-          lockedSystemParts,
-          projected.toolTimeline,
-        );
-        recordDispatchedRequest(entry, request);
-        yield* models.stream(request, stepSignal);
-      })();
-      void runLoop(entry, lazyStream);
-    }
+    const firstStream = dispatchStepStream({
+      entry,
+      step,
+      stepSignal,
+      declaredTools,
+      lockedPrompt,
+      lockedParts: lockedSystemParts,
+      cacheKey,
+      imageIds,
+      retryOf,
+      getEvents: () => store.events(sessionId).filter((e) => e.seq <= stepSeq),
+    });
+    void runLoop(entry, firstStream);
     return turnId;
   }
 
@@ -1350,7 +1380,11 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       }
       return { output, completionStatus: "interrupted" };
     }
-    evaluateStepCacheBreak(entry, output);
+    if (output.outcome !== "failed") {
+      evaluateStepCacheBreak(entry, output);
+    } else {
+      entry.pendingFingerprint = undefined;
+    }
     return { output, completionStatus: output.outcome === "failed" ? "failed" : "completed" };
   }
 
@@ -1804,8 +1838,8 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       });
     }
 
-    if (workspaceMutated && summary.projectId !== null) {
-      options.onWorkspaceMutated?.(summary.projectId);
+    if (workspaceMutated) {
+      options.onWorkspaceMutated?.(summary.projectId, sessionId);
     }
   }
 
@@ -1974,17 +2008,9 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     const currentTools = resolveSessionTools(sessionId, summary, cwd, overrides);
     const resources = options.getResources?.();
     const resolveBlobPath = resources !== undefined ? (id: ResourceId) => resources.getBlobPath(id) : undefined;
-    const currentShell = extractActiveShellFromTools(currentTools);
     const currentSystem =
       prompts !== undefined
-        ? prompts.renderSystem(summary.projectId, {
-            date: localDate(now()),
-            os: options.os(),
-            project: proj,
-            hasTools: currentTools.length > 0,
-            cwd,
-            ...(currentShell === undefined ? {} : { shell: currentShell }),
-          })
+        ? prompts.renderSystem(summary.projectId)
         : {
             content: renderSystemPrompt(SYSTEM_PROMPT_VERSION, {
               date: localDate(now()),
@@ -1999,6 +2025,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       currentSystemPrompt: currentSystem.content,
       currentSystemRevision: currentSystem.revision,
       currentTools,
+      ruleBaseRoot: cwd,
       ...(resolveBlobPath === undefined ? {} : { resolveBlobPath }),
     });
     rpc.notifyTopic(sessionTopic(sessionId), "session/contextUsage", { sessionId, usage: inspection.usage });
@@ -2020,17 +2047,9 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       const contextWindow = model?.contextWindow ?? 128_000;
       const overrides = prompts?.resolveToolDescriptionOverrides(summary.projectId);
       const currentTools = resolveSessionTools(entry.sessionId, summary, cwd, overrides);
-      const currentShell = extractActiveShellFromTools(currentTools);
       const fallbackSys =
         prompts !== undefined
-          ? prompts.renderSystem(summary.projectId, {
-              date: localDate(now()),
-              os: options.os(),
-              project: proj,
-              hasTools: currentTools.length > 0,
-              cwd,
-              ...(currentShell === undefined ? {} : { shell: currentShell }),
-            }).content
+          ? prompts.renderSystem(summary.projectId).content
           : renderSystemPrompt(SYSTEM_PROMPT_VERSION, {
               date: localDate(now()),
               os: options.os(),
@@ -2070,14 +2089,32 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       precomputedCompactions.delete(entry.sessionId);
       if (slot !== undefined) {
         if (slot.expiresAt > now()) {
-          const resolved = slot.result !== undefined ? slot.result : await slot.promise.catch(() => null);
-          if (resolved !== null) precomputed = resolved;
-        } else if (!slot.controller.signal.aborted) {
-          slot.controller.abort();
+          if (slot.result !== undefined) {
+            if (slot.result !== null) precomputed = slot.result;
+          } else {
+            const onTurnAbort = (): void => {
+              if (!slot.controller.signal.aborted) slot.controller.abort();
+            };
+            entry.controller.signal.addEventListener("abort", onTurnAbort, { once: true });
+            try {
+              if (entry.controller.signal.aborted) onTurnAbort();
+              const resolved = await slot.promise.catch(() => null);
+              if (resolved !== null && !entry.controller.signal.aborted) {
+                precomputed = resolved;
+              } else if (resolved !== null) {
+                logDiscardedPrecompaction(entry.sessionId, slot, "turn_aborted");
+              }
+            } finally {
+              entry.controller.signal.removeEventListener("abort", onTurnAbort);
+            }
+          }
+        } else {
+          if (!slot.controller.signal.aborted) slot.controller.abort();
+          logDiscardedPrecompaction(entry.sessionId, slot, "expired");
         }
       }
     } else {
-      cancelPrecompaction(entry.sessionId);
+      cancelPrecompaction(entry.sessionId, "trigger_mismatch");
     }
 
     try {
@@ -2098,15 +2135,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
             const locked = latestSystemSnapshot(events);
             if (locked !== undefined) return locked.content;
             if (prompts !== undefined) {
-              const shell = extractActiveShellFromTools(resolvedTools);
-              return prompts.renderSystem(summary.projectId, {
-                date: localDate(now()),
-                os: options.os(),
-                project: proj,
-                hasTools: resolvedTools.length > 0,
-                cwd,
-                ...(shell === undefined ? {} : { shell }),
-              }).content;
+              return prompts.renderSystem(summary.projectId).content;
             }
             return renderSystemPrompt(SYSTEM_PROMPT_VERSION, {
               date: localDate(now()),
@@ -2141,6 +2170,37 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     }
   }
 
+  function collectWindowBootstrapEntries(
+    sessionId: SessionId,
+    summary: SummaryState,
+    cwd: string,
+    events: readonly SessionEvent[],
+    project: StepSnapshot["project"],
+    envInput: { date: string; os: string; project: StepSnapshot["project"]; hasTools: boolean; cwd: string },
+  ): Array<{ source: string; text: string }> {
+    const prompts = options.getPrompts?.();
+    const entries: Array<{ source: string; text: string }> = [];
+    const ruleRoot = cwd !== "" ? cwd : project?.path;
+    if (prompts !== undefined && ruleRoot !== undefined) {
+      const loadedKeys = new Set(extractLoadedRulePaths(events, ruleRoot).map(normalizeRulePathKey));
+      const rootFiles = prompts
+        .discoverRootRules(ruleRoot)
+        .filter((f) => !loadedKeys.has(normalizeRulePathKey(f.path)));
+      if (rootFiles.length > 0)
+        entries.push({ source: "project-rules", text: prompts.formatRules(rootFiles, ruleRoot) });
+    }
+    entries.push(...collectInitialContextSources(sessionId, summary, cwd, events));
+    if (prompts?.renderEnvironment !== undefined) {
+      const envUpdate = computeEnvironmentContextUpdate(events, prompts.renderEnvironment(envInput));
+      if (envUpdate !== undefined) {
+        const shellIdx = entries.findIndex((item) => item.source === "environment-shell");
+        if (shellIdx === -1) entries.push({ source: "environment", text: envUpdate });
+        else entries.splice(shellIdx, 0, { source: "environment", text: envUpdate });
+      }
+    }
+    return entries;
+  }
+
   /** Opens step N (N >= 2) inside an active turn and returns its model stream. */
   function beginNextStep(entry: RunningTurn): AsyncIterable<ModelStreamEvent> {
     const { sessionId } = entry;
@@ -2150,22 +2210,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     const time = now();
     const prompts = options.getPrompts?.();
     const stepProject = effectiveProject(summary);
-    const preEvents = store.events(sessionId);
-
-    // Ensure root project rules and window-scoped context sources (`skills-catalog`, `memory-index`, `mcp-catalog`, `environment`)
-    // are present in the active window (re-injecting cleanly after mid-turn compaction or clearContext plan adoption).
-    let missingRulesBlock: string | undefined;
-    const nextRuleRoot = entry.cwd !== "" ? entry.cwd : stepProject?.path;
-    if (prompts !== undefined && nextRuleRoot !== undefined) {
-      const loadedKeys = new Set(extractLoadedRulePaths(preEvents, nextRuleRoot).map(normalizeRulePathKey));
-      const rootFiles = prompts
-        .discoverRootRules(nextRuleRoot)
-        .filter((f) => !loadedKeys.has(normalizeRulePathKey(f.path)));
-      if (rootFiles.length > 0) {
-        missingRulesBlock = prompts.formatRules(rootFiles, nextRuleRoot);
-      }
-    }
-    const missingContextSources = collectInitialContextSources(sessionId, summary, entry.cwd, preEvents);
+    const preEvents = activeNonSupersededEvents(store.events(sessionId));
 
     const permissionMode = options.getPermissionMode?.(sessionId);
     const step: StepSnapshot = {
@@ -2197,34 +2242,15 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     const needDeclare =
       prevDeclared === undefined ? declaredTools.length > 0 : !toolsEqual(prevDeclared, declaredTools);
 
-    if (prompts?.renderEnvironment !== undefined) {
-      const nextShell = extractActiveShellFromTools(declaredTools);
-      const envUpdate = computeEnvironmentContextUpdate(
-        preEvents,
-        prompts.renderEnvironment({
-          date: step.date,
-          os: step.os,
-          project: stepProject,
-          hasTools: declaredTools.length > 0,
-          cwd: entry.cwd,
-          ...(nextShell === undefined ? {} : { shell: nextShell }),
-        }),
-      );
-      if (envUpdate !== undefined) {
-        const shellIdx = missingContextSources.findIndex((item) => item.source === "environment-shell");
-        if (shellIdx === -1) missingContextSources.push({ source: "environment", text: envUpdate });
-        else missingContextSources.splice(shellIdx, 0, { source: "environment", text: envUpdate });
-      }
-    }
+    const missingContextSources = collectWindowBootstrapEntries(sessionId, summary, entry.cwd, preEvents, stepProject, {
+      date: step.date,
+      os: step.os,
+      project: stepProject,
+      hasTools: declaredTools.length > 0,
+      cwd: entry.cwd,
+    });
 
     const written = store.write(sessionId, time, (append) => {
-      if (missingRulesBlock !== undefined) {
-        append({
-          type: "context.message",
-          turnId: null,
-          body: { itemId: newId("itm", time), source: "project-rules", text: missingRulesBlock },
-        });
-      }
       for (const ctxEntry of missingContextSources) {
         append({
           type: "context.message",
@@ -2239,9 +2265,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     const nextLockedSnapshot = latestSystemSnapshot(events);
     const lockedPrompt = nextLockedSnapshot?.content;
     const nextLockedParts = nextLockedSnapshot?.parts;
-    const resources = options.getResources?.();
     const imageIds = model.input.includes("image") ? collectImageResourceIds(events) : [];
-    const resolveBlobPath = resources !== undefined ? (id: ResourceId) => resources.getBlobPath(id) : undefined;
 
     const item = startedAssistantItem(written.result);
     entry.step = step;
@@ -2257,42 +2281,126 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       item,
     });
 
-    const cacheKey = resolveSessionCacheKey(sessionId, store);
-    if (imageIds.length === 0 || resources === undefined) {
-      const syncHydration = resolveBlobPath === undefined ? undefined : { resolveBlobPath };
-      const projected = historyProjection(events, undefined, syncHydration);
+    return dispatchStepStream({
+      entry,
+      step,
+      stepSignal,
+      declaredTools,
+      lockedPrompt,
+      lockedParts: nextLockedParts,
+      cacheKey: resolveSessionCacheKey(sessionId, store),
+      imageIds,
+      getEvents: () => events,
+    });
+  }
+
+  function dispatchStepStream(params: {
+    entry: RunningTurn;
+    step: StepSnapshot;
+    stepSignal: AbortSignal;
+    declaredTools: ModelToolDefinition[];
+    lockedPrompt: string | undefined;
+    lockedParts: readonly string[] | undefined;
+    cacheKey: string;
+    imageIds: readonly ResourceId[];
+    retryOf?: TurnId | undefined;
+    getEvents: () => readonly SessionEvent[];
+  }): AsyncIterable<ModelStreamEvent> {
+    const resources = options.getResources?.();
+    const resolveBlobPath = resources !== undefined ? (id: ResourceId) => resources.getBlobPath(id) : undefined;
+    const build = (hydration: HistoryHydration | undefined) => {
+      const projected = historyProjection(params.getEvents(), params.retryOf, hydration);
       const request = stepRequest(
-        step,
+        params.step,
         projected.messages,
-        declaredTools.length > 0 ? declaredTools : undefined,
-        lockedPrompt,
-        cacheKey,
-        nextLockedParts,
+        params.declaredTools.length > 0 ? params.declaredTools : undefined,
+        params.lockedPrompt,
+        params.cacheKey,
+        params.lockedParts,
         projected.toolTimeline,
       );
-      recordDispatchedRequest(entry, request);
-      return models.stream(request, stepSignal);
+      recordDispatchedRequest(params.entry, request);
+      return models.stream(request, params.stepSignal);
+    };
+    if (params.imageIds.length === 0 || resources === undefined) {
+      return build(resolveBlobPath === undefined ? undefined : { resolveBlobPath });
     }
-
     return (async function* () {
-      const hydration = await buildHydration(imageIds, stepSignal);
-      if (stepSignal.aborted) {
+      const hydration = await buildHydration(params.imageIds, params.stepSignal);
+      if (params.stepSignal.aborted) {
         yield { type: "end", output: { blocks: [], outcome: "interrupted" } };
         return;
       }
-      const projected = historyProjection(events, undefined, hydration);
-      const request = stepRequest(
-        step,
-        projected.messages,
-        declaredTools.length > 0 ? declaredTools : undefined,
-        lockedPrompt,
-        cacheKey,
-        nextLockedParts,
-        projected.toolTimeline,
-      );
-      recordDispatchedRequest(entry, request);
-      yield* models.stream(request, stepSignal);
+      yield* build(hydration);
     })();
+  }
+
+  async function safeFinishTurn(
+    entry: RunningTurn,
+    finalAssistant: AssistantOutput | undefined,
+    completion: EventOf<"turn.completed">["body"],
+  ): Promise<void> {
+    try {
+      await finishTurn(entry, finalAssistant, completion);
+    } catch {
+      // Recorded in finishTurn (sets pendingSave).
+    }
+  }
+
+  function persistAssistantStep(
+    entry: RunningTurn,
+    output: AssistantOutput,
+    opts: { flushPostBatch: boolean; includeCacheBreak: boolean },
+  ) {
+    const stepBreak = opts.includeCacheBreak ? consumeStepCacheBreak(entry) : undefined;
+    const written = store.write(entry.sessionId, now(), (append) =>
+      append({
+        type: "assistant.message",
+        turnId: entry.turn.id,
+        body: {
+          itemId: entry.step.itemId,
+          stepId: entry.step.stepId,
+          output,
+          ...(stepBreak === undefined ? {} : { cacheBreak: stepBreak }),
+        },
+      }),
+    );
+    if (opts.flushPostBatch) flushPostBatchQueue(entry);
+    rpc.notifyTopic(sessionTopic(entry.sessionId), "item/completed", {
+      sessionId: entry.sessionId,
+      seq: written.result.seq,
+      turnId: entry.turn.id,
+      item: completedAssistantItem(entry.item, written.result),
+    });
+    emitSessionStats(entry.sessionId);
+    return written;
+  }
+
+  function appendContextMessages(entry: RunningTurn, items: ReadonlyArray<{ source: string; text: string }>): void {
+    if (items.length === 0) return;
+    const t = now();
+    store.write(entry.sessionId, t, (append) => {
+      for (const ctxMsg of items) {
+        append({
+          type: "context.message",
+          turnId: entry.turn.id,
+          body: { itemId: newId("itm", t), source: ctxMsg.source, text: ctxMsg.text },
+        });
+      }
+    });
+  }
+
+  async function tryBeginNextStep(
+    entry: RunningTurn,
+    errorMessage: string,
+  ): Promise<AsyncIterable<ModelStreamEvent> | null> {
+    try {
+      return beginNextStep(entry);
+    } catch (error) {
+      options.error(errorMessage, { sessionId: entry.sessionId, turnId: entry.turn.id, error });
+      await safeFinishTurn(entry, undefined, { status: "failed" });
+      return null;
+    }
   }
 
   /** Finalizes the turn atomically, awaiting `onTurnFinishing`, emitting notifications, and draining next `queue`. */
@@ -2401,7 +2509,12 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       turn.status === "completed" && entry.interruptReason === undefined ? store.peekNextQueued(sessionId) : undefined;
     const hasQueuedMessages = nextQueued !== undefined;
 
-    if (turn.status === "completed" && entry.interruptReason === undefined && !hasQueuedMessages) {
+    if (
+      written.summary.kind !== "subagent" &&
+      turn.status === "completed" &&
+      entry.interruptReason === undefined &&
+      !hasQueuedMessages
+    ) {
       maybeScheduleWarmPrecompaction(sessionId);
       if (
         entry.pendingRequest !== undefined &&
@@ -2416,6 +2529,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
         });
       }
     }
+    entry.pendingRequest = undefined;
 
     try {
       options.onTurnCompleted?.({
@@ -2484,47 +2598,19 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
           entry.interruptReason === undefined
         ) {
           overflowCompacted = true;
-          const writtenFail = store.write(entry.sessionId, now(), (append) =>
-            append({
-              type: "assistant.message",
-              turnId: entry.turn.id,
-              body: { itemId: entry.step.itemId, stepId: entry.step.stepId, output },
-            }),
-          );
-          flushPostBatchQueue(entry);
-          rpc.notifyTopic(sessionTopic(entry.sessionId), "item/completed", {
-            sessionId: entry.sessionId,
-            seq: writtenFail.result.seq,
-            turnId: entry.turn.id,
-            item: completedAssistantItem(entry.item, writtenFail.result),
-          });
-          emitSessionStats(entry.sessionId);
+          persistAssistantStep(entry, output, { flushPostBatch: true, includeCacheBreak: false });
           const compacted = await tryAutoCompact(entry, "overflow");
           if (entry.interruptReason !== undefined) {
-            try {
-              await finishTurn(entry, undefined, { status: "interrupted", interruptReason: entry.interruptReason });
-            } catch {
-              // Recorded in finishTurn.
-            }
+            await safeFinishTurn(entry, undefined, { status: "interrupted", interruptReason: entry.interruptReason });
             return;
           }
           if (compacted) {
-            try {
-              currentStream = beginNextStep(entry);
-              continue;
-            } catch (error) {
-              options.error("failed to resume step after overflow compaction", {
-                sessionId: entry.sessionId,
-                turnId: entry.turn.id,
-                error,
-              });
-            }
+            const nextStream = await tryBeginNextStep(entry, "failed to resume step after overflow compaction");
+            if (nextStream === null) return;
+            currentStream = nextStream;
+            continue;
           }
-          try {
-            await finishTurn(entry, undefined, { status: "failed" });
-          } catch {
-            // Recorded in finishTurn.
-          }
+          await safeFinishTurn(entry, undefined, { status: "failed" });
           return;
         }
 
@@ -2542,81 +2628,26 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
           } else {
             settledOutput = output;
           }
-          const stepBreak = consumeStepCacheBreak(entry);
-          const writtenMsg = store.write(entry.sessionId, now(), (append) =>
-            append({
-              type: "assistant.message",
-              turnId: entry.turn.id,
-              body: {
-                itemId: entry.step.itemId,
-                stepId: entry.step.stepId,
-                output: settledOutput,
-                ...(stepBreak === undefined ? {} : { cacheBreak: stepBreak }),
-              },
-            }),
-          );
-          flushPostBatchQueue(entry);
-          rpc.notifyTopic(sessionTopic(entry.sessionId), "item/completed", {
-            sessionId: entry.sessionId,
-            seq: writtenMsg.result.seq,
-            turnId: entry.turn.id,
-            item: completedAssistantItem(entry.item, writtenMsg.result),
-          });
-          emitSessionStats(entry.sessionId);
+          persistAssistantStep(entry, settledOutput, { flushPostBatch: true, includeCacheBreak: true });
           await tryAutoCompact(entry, "threshold");
           if (entry.interruptReason !== undefined) {
-            try {
-              await finishTurn(entry, undefined, { status: "interrupted", interruptReason: entry.interruptReason });
-            } catch {
-              // Recorded in finishTurn.
-            }
+            await safeFinishTurn(entry, undefined, { status: "interrupted", interruptReason: entry.interruptReason });
             return;
           }
           const continuationContexts = entry.pendingContinuationContexts.splice(0);
-          if (continuationContexts.length > 0) {
-            const t = now();
-            store.write(entry.sessionId, t, (append) => {
-              for (const ctxMsg of continuationContexts) {
-                append({
-                  type: "context.message",
-                  turnId: entry.turn.id,
-                  body: { itemId: newId("itm", t), source: ctxMsg.source, text: ctxMsg.text },
-                });
-              }
-            });
-          }
+          appendContextMessages(entry, continuationContexts);
           const steerDrained = await drainSteerIntoTurn(entry);
           if (entry.interruptReason !== undefined) {
-            try {
-              await finishTurn(entry, undefined, { status: "interrupted", interruptReason: entry.interruptReason });
-            } catch {
-              // Recorded in finishTurn.
-            }
+            await safeFinishTurn(entry, undefined, { status: "interrupted", interruptReason: entry.interruptReason });
             return;
           }
           if (!steerDrained && continuationContexts.length === 0 && settledOutput.outcome === "completed") {
-            try {
-              await finishTurn(entry, undefined, { status: "completed" });
-            } catch {
-              // Recorded in finishTurn.
-            }
+            await safeFinishTurn(entry, undefined, { status: "completed" });
             return;
           }
-          try {
-            currentStream = beginNextStep(entry);
-          } catch (error) {
-            options.error("failed to start steered next agent step", {
-              sessionId: entry.sessionId,
-              turnId: entry.turn.id,
-              error,
-            });
-            try {
-              await finishTurn(entry, undefined, { status: "failed" });
-            } catch {
-              // Recorded in finishTurn.
-            }
-            return;
-          }
+          const nextStream = await tryBeginNextStep(entry, "failed to start steered next agent step");
+          if (nextStream === null) return;
+          currentStream = nextStream;
           continue;
         }
 
@@ -2637,11 +2668,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
           } else {
             completion = { status: completionStatus === "failed" ? "failed" : "completed" };
           }
-          try {
-            await finishTurn(entry, finalOutput, completion);
-          } catch {
-            // Recorded in finishTurn; retried on stop/shutdown.
-          }
+          await safeFinishTurn(entry, finalOutput, completion);
           return;
         }
 
@@ -2681,80 +2708,29 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
           }
           // Re-check interrupt, steer, and async subagent deliveries AFTER awaiting Stop gates!
           if (entry.interruptReason !== undefined) {
-            try {
-              await finishTurn(entry, output, { status: "interrupted", interruptReason: entry.interruptReason });
-            } catch {
-              // Recorded in finishTurn.
-            }
+            await safeFinishTurn(entry, output, { status: "interrupted", interruptReason: entry.interruptReason });
             return;
           }
           hasSteer = store.listQueue(entry.sessionId, "steer", { excludePaused: true }).length > 0;
           hasContinuation = entry.pendingContinuationContexts.length > 0;
           if (!hasSteer && !hasContinuation && pendingStopBlock === undefined) {
-            try {
-              await finishTurn(entry, output, { status: "completed" });
-            } catch {
-              // Recorded in finishTurn.
-            }
+            await safeFinishTurn(entry, output, { status: "completed" });
             return;
           }
           // Persist this step's assistant message; threshold compaction runs BEFORE injecting Stop/Subagent/Steer!
-          const textStepBreak = consumeStepCacheBreak(entry);
-          const writtenMsg = store.write(entry.sessionId, now(), (append) =>
-            append({
-              type: "assistant.message",
-              turnId: entry.turn.id,
-              body: {
-                itemId: entry.step.itemId,
-                stepId: entry.step.stepId,
-                output,
-                ...(textStepBreak === undefined ? {} : { cacheBreak: textStepBreak }),
-              },
-            }),
-          );
-          flushPostBatchQueue(entry);
-          rpc.notifyTopic(sessionTopic(entry.sessionId), "item/completed", {
-            sessionId: entry.sessionId,
-            seq: writtenMsg.result.seq,
-            turnId: entry.turn.id,
-            item: completedAssistantItem(entry.item, writtenMsg.result),
-          });
-          emitSessionStats(entry.sessionId);
+          persistAssistantStep(entry, output, { flushPostBatch: true, includeCacheBreak: true });
           if (pendingStopBlock !== undefined) {
             stopHookActive = true;
           }
         } else {
           // Persist assistant message containing tool calls before running the tool batch.
-          const toolStepBreak = consumeStepCacheBreak(entry);
-          const writtenMsg = store.write(entry.sessionId, now(), (append) =>
-            append({
-              type: "assistant.message",
-              turnId: entry.turn.id,
-              body: {
-                itemId: entry.step.itemId,
-                stepId: entry.step.stepId,
-                output,
-                ...(toolStepBreak === undefined ? {} : { cacheBreak: toolStepBreak }),
-              },
-            }),
-          );
-          rpc.notifyTopic(sessionTopic(entry.sessionId), "item/completed", {
-            sessionId: entry.sessionId,
-            seq: writtenMsg.result.seq,
-            turnId: entry.turn.id,
-            item: completedAssistantItem(entry.item, writtenMsg.result),
-          });
-          emitSessionStats(entry.sessionId);
+          const writtenMsg = persistAssistantStep(entry, output, { flushPostBatch: false, includeCacheBreak: true });
           emitContextUsageIfActive(entry.sessionId, writtenMsg.summary);
 
           await executeToolBatch(entry, toolCalls, repeatTracker);
 
           if (entry.interruptReason !== undefined) {
-            try {
-              await finishTurn(entry, undefined, { status: "interrupted", interruptReason: entry.interruptReason });
-            } catch {
-              // Recorded in finishTurn.
-            }
+            await safeFinishTurn(entry, undefined, { status: "interrupted", interruptReason: entry.interruptReason });
             return;
           }
         }
@@ -2767,83 +2743,42 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
         }
 
         if (entry.interruptReason !== undefined) {
-          try {
-            await finishTurn(entry, undefined, { status: "interrupted", interruptReason: entry.interruptReason });
-          } catch {
-            // Recorded in finishTurn.
-          }
+          await safeFinishTurn(entry, undefined, { status: "interrupted", interruptReason: entry.interruptReason });
           return;
         }
 
         const continuationContexts = entry.pendingContinuationContexts.splice(0);
-        if (pendingStopBlock !== undefined || continuationContexts.length > 0) {
-          const t = now();
-          store.write(entry.sessionId, t, (append) => {
-            if (pendingStopBlock !== undefined) {
-              append({
-                type: "context.message",
-                turnId: entry.turn.id,
-                body: { itemId: newId("itm", t), source: pendingStopBlock.source, text: pendingStopBlock.reason },
-              });
-            }
-            for (const ctxMsg of continuationContexts) {
-              append({
-                type: "context.message",
-                turnId: entry.turn.id,
-                body: { itemId: newId("itm", t), source: ctxMsg.source, text: ctxMsg.text },
-              });
-            }
-          });
-        }
+        appendContextMessages(entry, [
+          ...(pendingStopBlock === undefined
+            ? []
+            : [{ source: pendingStopBlock.source, text: pendingStopBlock.reason }]),
+          ...continuationContexts,
+        ]);
 
         // Drain any Steer messages that arrived during step/tool/compaction before calling the model again.
         const steerDrained = await drainSteerIntoTurn(entry);
 
         if (entry.interruptReason !== undefined) {
-          try {
-            await finishTurn(entry, undefined, { status: "interrupted", interruptReason: entry.interruptReason });
-          } catch {
-            // Recorded in finishTurn.
-          }
+          await safeFinishTurn(entry, undefined, { status: "interrupted", interruptReason: entry.interruptReason });
           return;
         }
 
         // If this was a text-only step and the only reason to continue was a Steer message that a hook blocked,
         // finish cleanly instead of starting a redundant model step with no new input.
         if (endedTextOnlyStep && pendingStopBlock === undefined && continuationContexts.length === 0 && !steerDrained) {
-          try {
-            await finishTurn(entry, undefined, { status: "completed" });
-          } catch {
-            // Recorded in finishTurn.
-          }
+          await safeFinishTurn(entry, undefined, { status: "completed" });
           return;
         }
 
         // Start the next model step in the loop.
-        try {
-          currentStream = beginNextStep(entry);
-        } catch (error) {
-          options.error("failed to start next agent step", {
-            sessionId: entry.sessionId,
-            turnId: entry.turn.id,
-            error,
-          });
-          try {
-            await finishTurn(entry, undefined, { status: "failed" });
-          } catch {
-            // Recorded in finishTurn.
-          }
-          return;
-        }
+        const nextStream = await tryBeginNextStep(entry, "failed to start next agent step");
+        if (nextStream === null) return;
+        currentStream = nextStream;
       }
     } catch (error) {
       options.error("unexpected turn loop failure", { sessionId: entry.sessionId, turnId: entry.turn.id, error });
       if (turns.get(entry.sessionId) === entry && entry.pendingSave === undefined) {
-        try {
-          await finishTurn(entry, undefined, { status: "failed" });
-        } catch {
-          // Recorded in finishTurn (sets pendingSave).
-        }
+        await safeFinishTurn(entry, undefined, { status: "failed" });
       }
     } finally {
       entry.inStreamingStep = false;
@@ -2887,7 +2822,6 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       if (entry !== undefined) await end(entry, "user");
     },
     has: (sessionId) => turns.has(sessionId),
-    isInToolBatch: (sessionId) => turns.get(sessionId)?.inToolBatch ?? false,
     enqueuePostBatch(sessionId, fn) {
       const entry = turns.get(sessionId);
       if (entry === undefined || (!entry.inToolBatch && !entry.inStreamingStep)) return false;
@@ -2921,17 +2855,20 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       return { turnId: entry.turn.id, item, items: [item, ...tools] };
     },
     clearCacheState,
+    disposeCacheWarmer() {
+      cacheWarmer.dispose();
+    },
     async shutdown() {
       cacheWarmer.dispose();
       for (const sessionId of [...precomputedCompactions.keys()]) {
-        cancelPrecompaction(sessionId);
+        cancelPrecompaction(sessionId, "shutdown");
       }
       lastStepFingerprints.clear();
-      const waiting: Promise<void>[] = [];
+      const waiting: Promise<unknown>[] = [...inflightPrecompactions];
       for (const entry of [...turns.values()]) {
         waiting.push(end(entry, "host_shutdown").catch(() => {}));
       }
-      await Promise.all(waiting);
+      await Promise.allSettled(waiting);
     },
   };
 }

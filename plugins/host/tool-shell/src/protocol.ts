@@ -37,10 +37,10 @@ declare module "@sokami/contracts" {
     };
     "shell/dismissJob": { params: { jobId: BackgroundJobId }; result: { dismissed: boolean } };
     "shell/promoteCall": {
-      params: { callId: string };
+      params: { callId: string; sessionId?: SessionId };
       result: { promoted: boolean; job?: BackgroundJobInfo };
     };
-    "shell/killCall": { params: { callId: string }; result: { killed: boolean } };
+    "shell/killCall": { params: { callId: string; sessionId?: SessionId }; result: { killed: boolean } };
   }
   interface Notifications {
     "shell/jobUpdated": { job: BackgroundJobInfo };

@@ -12,10 +12,19 @@ async function getRunningAudioContext(): Promise<AudioContext | null> {
     sharedAudioCtx = new Ctor();
   }
   if (sharedAudioCtx.state === "suspended") {
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await sharedAudioCtx.resume();
+      const resumed = await Promise.race([
+        sharedAudioCtx.resume().then(() => true),
+        new Promise<false>((resolve) => {
+          timer = setTimeout(() => resolve(false), 300);
+        }),
+      ]);
+      if (!resumed) return null;
     } catch {
       return null;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
     }
   }
   return sharedAudioCtx !== null && sharedAudioCtx.state === "running" ? sharedAudioCtx : null;

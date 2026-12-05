@@ -889,12 +889,18 @@ test("auto-started steer keeps Step 1 tools enabled, blocked steer does not drop
       "rejected startTurnAsync must NOT unpause pre-existing paused queued messages",
     );
 
-    // 5. `popNextQueued` skips paused items and prioritizes active `steer` over active `queue`, matching `peekNextQueued`.
-    store.enqueueMessage(s4.id, { mode: "queue", text: "active-Q2", now: Date.now() + 1 });
-    store.enqueueMessage(s4.id, { mode: "steer", text: "urgent-S", now: Date.now() + 2 });
-    assert.equal(store.popNextQueued(s4.id)?.text, "urgent-S");
-    assert.equal(store.popNextQueued(s4.id)?.text, "active-Q2");
-    assert.equal(store.popNextQueued(s4.id), undefined, "paused-Q1 must remain excluded from automatic popNextQueued");
+    // 5. `peekNextQueued` skips paused items and prioritizes active `steer` over active `queue`.
+    const q2 = store.enqueueMessage(s4.id, { mode: "queue", text: "active-Q2", now: Date.now() + 1 });
+    const urgent = store.enqueueMessage(s4.id, { mode: "steer", text: "urgent-S", now: Date.now() + 2 });
+    assert.equal(store.peekNextQueued(s4.id)?.text, "urgent-S");
+    store.removeQueuedMessage(s4.id, urgent.id);
+    assert.equal(store.peekNextQueued(s4.id)?.text, "active-Q2");
+    store.removeQueuedMessage(s4.id, q2.id);
+    assert.equal(
+      store.peekNextQueued(s4.id),
+      undefined,
+      "paused-Q1 must remain excluded from automatic peekNextQueued",
+    );
 
     disposeHook();
     await runner.shutdown();

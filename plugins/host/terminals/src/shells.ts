@@ -1,8 +1,8 @@
 // Interactive shell detection and launch-argument resolution for Windows-first PTY terminals.
 
-import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { SokamiError } from "@sokami/contracts";
+import { findGitBash, findExecutableOnPath as probeExecutable } from "@sokami/process-tree";
 import {
   type AvailableTerminalShell,
   TerminalErrorCode,
@@ -15,37 +15,6 @@ export interface ResolvedTerminalShell {
   readonly label: string;
   readonly executable: string;
   readonly args: readonly string[];
-}
-
-const pathProbeCache = new Map<string, string | null>();
-
-function probeExecutable(name: string): string | null {
-  const cached = pathProbeCache.get(name);
-  if (cached !== undefined) return cached;
-  const cmd = process.platform === "win32" ? "where.exe" : "which";
-  const res = spawnSync(cmd, [name], { encoding: "utf8", windowsHide: true, timeout: 2500 });
-  const found =
-    res.status === 0 && typeof res.stdout === "string"
-      ? (res.stdout
-          .split(/\r?\n/)
-          .map((line) => line.trim())
-          .find((line) => line !== "") ?? null)
-      : null;
-  pathProbeCache.set(name, found);
-  return found;
-}
-
-function findGitBash(): string | null {
-  const candidates = [
-    process.env.SOKAMI_GIT_BASH,
-    "C:\\Program Files\\Git\\bin\\bash.exe",
-    "C:\\Program Files\\Git\\usr\\bin\\bash.exe",
-    "C:\\Program Files (x86)\\Git\\bin\\bash.exe",
-  ];
-  for (const candidate of candidates) {
-    if (candidate !== undefined && existsSync(candidate)) return candidate;
-  }
-  return probeExecutable("bash.exe");
 }
 
 /** Detects installed interactive shells available on this machine. */

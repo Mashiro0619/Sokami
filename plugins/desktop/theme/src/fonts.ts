@@ -3,8 +3,6 @@
 import type { SystemFont } from "@sokami/desktop-native";
 import type { Source } from "@sokami/store";
 
-/** Built-in Latin/UI font stack matching `@sokami/ui-desktop/theme.css`. */
-export const DEFAULT_LATIN_STACK = '"Geist Variable", "Segoe UI"';
 /** Built-in Windows CJK fallback stack matching `@sokami/ui-desktop/theme.css`. */
 export const DEFAULT_CJK_STACK = '"Microsoft YaHei UI", "Microsoft YaHei"';
 /** Built-in monospace fallback stack matching `@sokami/ui-desktop/theme.css`. */

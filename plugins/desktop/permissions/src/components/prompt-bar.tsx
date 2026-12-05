@@ -34,9 +34,10 @@ import {
   QuestionnaireSubmit,
   QuestionnaireTitle,
 } from "@sokami/ui-desktop/components/questionnaire";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { CircleAlert, HelpCircle, ShieldAlert, ShieldCheck } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { PermissionsStore } from "../store.ts";
 
 export interface PromptBarInjected {
@@ -96,12 +97,14 @@ function ApprovalCard({
   connected,
   t,
   onRespond,
+  onResolved,
 }: {
   approval: PendingApproval;
   remainingCount: number;
   connected: boolean;
   t: PromptBarProps["t"];
   onRespond: PromptBarInjected["onRespondApproval"];
+  onResolved: () => void;
 }) {
   const [denyReason, setDenyReason] = useState("");
   const [busy, setBusy] = useState(false);
@@ -121,6 +124,7 @@ function ApprovalCard({
     })
       .then(() => {
         setDenyReason("");
+        onResolved();
       })
       .catch(() => {
         setErrorText(t("permissions.approval.submitFailed"));
@@ -199,7 +203,13 @@ function ApprovalCard({
         )}
 
         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-          <Button type="button" size="sm" disabled={disabled} onClick={() => submit("allow_once")}>
+          <Button
+            type="button"
+            size="sm"
+            variant={isCritical ? "outline" : "default"}
+            disabled={disabled}
+            onClick={() => submit("allow_once")}
+          >
             {t("permissions.approval.allowOnce")}
           </Button>
           {!isCritical && (
@@ -214,17 +224,31 @@ function ApprovalCard({
             </Button>
           )}
           {approval.canAlwaysAllow && !isCritical && (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={disabled}
-              onClick={() => submit("allow_always")}
-            >
-              {approval.suggestedPrefix !== undefined
-                ? t("permissions.approval.allowAlways", { prefix: approval.suggestedPrefix.join(" ") })
-                : t("permissions.approval.allowAlwaysPath")}
-            </Button>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={disabled}
+                    className="max-w-full min-w-0"
+                    onClick={() => submit("allow_always")}
+                  />
+                }
+              >
+                <span className="truncate">
+                  {approval.suggestedPrefix !== undefined
+                    ? t("permissions.approval.allowAlways", { prefix: approval.suggestedPrefix.join(" ") })
+                    : t("permissions.approval.allowAlwaysPath")}
+                </span>
+              </TooltipTrigger>
+              <TooltipContent className="max-w-md font-mono break-all">
+                {approval.suggestedPrefix !== undefined
+                  ? t("permissions.approval.allowAlways", { prefix: approval.suggestedPrefix.join(" ") })
+                  : t("permissions.approval.allowAlwaysPath")}
+              </TooltipContent>
+            </Tooltip>
           )}
           <div className="ml-auto flex min-w-44 flex-1 items-center gap-1.5 sm:max-w-72">
             <Input
@@ -243,7 +267,13 @@ function ApprovalCard({
               }}
               className="h-7 min-w-0 flex-1 text-xs"
             />
-            <Button type="button" size="sm" variant="destructive" disabled={disabled} onClick={() => submit("deny")}>
+            <Button
+              type="button"
+              size="sm"
+              variant={isCritical ? "destructive-solid" : "destructive"}
+              disabled={disabled}
+              onClick={() => submit("deny")}
+            >
               {t("permissions.approval.deny")}
             </Button>
           </div>
@@ -255,14 +285,18 @@ function ApprovalCard({
 
 function ClarificationCard({
   clarification,
+  remainingCount,
   connected,
   t,
   onRespond,
+  onResolved,
 }: {
   clarification: PendingClarification;
+  remainingCount: number;
   connected: boolean;
   t: PromptBarProps["t"];
   onRespond: PromptBarInjected["onRespondClarification"];
+  onResolved: () => void;
 }) {
   const [selectedByQ, setSelectedByQ] = useState<Record<string, string[]>>({});
   const [customByQ, setCustomByQ] = useState<Record<string, string>>({});
@@ -303,6 +337,9 @@ function ClarificationCard({
       };
     });
     void onRespond({ clarificationId: clarification.id, answers })
+      .then(() => {
+        onResolved();
+      })
       .catch(() => {
         setErrorText(t("permissions.clarification.submitFailed"));
       })
@@ -318,6 +355,9 @@ function ClarificationCard({
       answers: clarification.questions.map((q) => ({ questionId: q.id, selected: [], skipped: true })),
       skippedAll: true,
     })
+      .then(() => {
+        onResolved();
+      })
       .catch(() => {
         setErrorText(t("permissions.clarification.submitFailed"));
       })
@@ -337,7 +377,12 @@ function ClarificationCard({
           <HelpCircle className="size-4 shrink-0 text-link" />
           <span>{t("permissions.clarification.title")}</span>
         </CardTitle>
-        <CardAction>
+        <CardAction className="flex items-center gap-2">
+          {remainingCount > 0 && (
+            <span className="text-xs text-muted-foreground">
+              {t("permissions.approval.queueCount", { count: remainingCount })}
+            </span>
+          )}
           <Button
             type="button"
             variant="ghost"
@@ -480,6 +525,7 @@ function ClarificationCard({
 /** Renders the active pending Approval or Clarification bar above the composer for the current session. */
 export function PromptBar({
   target,
+  focusInput,
   t,
   useStore: usePermState,
   useConnection,
@@ -497,30 +543,78 @@ export function PromptBar({
 
   const activeApproval = approvals[0];
   const activeClarification = clarifications[0];
+  const totalPending = approvals.length + clarifications.length;
+  const totalPendingRef = useRef(totalPending);
+  totalPendingRef.current = totalPending;
+  const prevPendingRef = useRef(totalPending);
+  const shouldRestoreFocusRef = useRef(false);
+  const focusInputRef = useRef(focusInput);
+  focusInputRef.current = focusInput;
 
-  if (activeApproval === undefined && activeClarification === undefined) return null;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: clear pending focus restore on session switch.
+  useEffect(() => {
+    shouldRestoreFocusRef.current = false;
+  }, [sessionId]);
+
+  useEffect(() => {
+    if (totalPending > prevPendingRef.current) {
+      shouldRestoreFocusRef.current = false;
+    } else if (totalPending === 0 && shouldRestoreFocusRef.current) {
+      shouldRestoreFocusRef.current = false;
+      focusInputRef.current();
+    }
+    prevPendingRef.current = totalPending;
+  }, [totalPending]);
+
+  const handlePromptResolved = (): void => {
+    if (totalPendingRef.current === 0) {
+      shouldRestoreFocusRef.current = false;
+      focusInputRef.current();
+      return;
+    }
+    if (totalPendingRef.current <= 1) {
+      shouldRestoreFocusRef.current = true;
+    }
+  };
+
+  const liveAnnouncement =
+    activeApproval !== undefined
+      ? `${t("permissions.approval.title")}：${activeApproval.toolName}`
+      : activeClarification !== undefined
+        ? t("permissions.clarification.title")
+        : "";
 
   return (
-    <div className="flex flex-col gap-2">
-      {activeApproval !== undefined && (
-        <ApprovalCard
-          key={activeApproval.id}
-          approval={activeApproval}
-          remainingCount={Math.max(0, approvals.length - 1)}
-          connected={connected}
-          t={t}
-          onRespond={onRespondApproval}
-        />
+    <>
+      <span aria-live="polite" aria-atomic="true" className="sr-only">
+        {liveAnnouncement}
+      </span>
+      {activeApproval === undefined && activeClarification === undefined ? null : (
+        <div className="flex flex-col gap-2">
+          {activeApproval !== undefined && (
+            <ApprovalCard
+              key={activeApproval.id}
+              approval={activeApproval}
+              remainingCount={Math.max(0, totalPending - 1)}
+              connected={connected}
+              t={t}
+              onRespond={onRespondApproval}
+              onResolved={handlePromptResolved}
+            />
+          )}
+          {activeApproval === undefined && activeClarification !== undefined && (
+            <ClarificationCard
+              key={activeClarification.id}
+              clarification={activeClarification}
+              remainingCount={Math.max(0, totalPending - 1)}
+              connected={connected}
+              t={t}
+              onRespond={onRespondClarification}
+              onResolved={handlePromptResolved}
+            />
+          )}
+        </div>
       )}
-      {activeApproval === undefined && activeClarification !== undefined && (
-        <ClarificationCard
-          key={activeClarification.id}
-          clarification={activeClarification}
-          connected={connected}
-          t={t}
-          onRespond={onRespondClarification}
-        />
-      )}
-    </div>
+    </>
   );
 }

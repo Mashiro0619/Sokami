@@ -6,7 +6,6 @@ import type { FileDiagnosticItem, FilesService as FilesServiceContract, OpenWork
 
 export interface FilesServiceDeps {
   openFile(projectId: ProjectId, relPath: string, options?: OpenWorkspaceFileOptions): void;
-  openTree(projectId?: ProjectId, focusSearch?: boolean): void;
   setProjectDiagnostics(projectId: ProjectId, items: readonly FileDiagnosticItem[]): void;
   clearProjectDiagnostics(projectId: ProjectId): void;
 }
@@ -22,10 +21,6 @@ export class FilesService extends Service implements FilesServiceContract {
 
   openFile(projectId: ProjectId, relPath: string, options?: OpenWorkspaceFileOptions): void {
     this.deps.openFile(projectId, relPath, options);
-  }
-
-  openTree(projectId?: ProjectId, focusSearch?: boolean): void {
-    this.deps.openTree(projectId, focusSearch);
   }
 
   setProjectDiagnostics(projectId: ProjectId, items: readonly FileDiagnosticItem[]): void {

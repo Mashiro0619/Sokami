@@ -102,7 +102,7 @@
 | `tools` | — | — | — | — |
 | `tool-files` | — | — | — | — |
 | `tool-shell` | — | `tool-shell.*` | — | `shell/*` |
-| `tool-web` | — | `tool-web.enabled`、`tool-web.allowLocalhost` | — | — |
+| `tool-web` | — | `tool-web.enabled`、`tool-web.allowLocalhost`、`tool-web.allowTunFakeIp` | — | — |
 | `permissions` | `permissions_rule`、`permissions_session_mode` | `permissions.defaultMode`、`permissions.guardianModel`、`permissions.guardianTimeoutMs`、`permissions.fullAccessDangerConfirm` | — | `permission/*`、`approval/*`、`clarification/*`、`plan/*` |
 | `prompts` | `prompts_template`、`prompts_preset` | — | — | `prompt/*` |
 | `sessions` | `sessions_event`、`sessions_summary`、`sessions_draft`、`sessions_queued_message` | `sessions.autoTitle`、`sessions.titleModel`、`sessions.compactionEnabled`、`sessions.compactionThreshold`、`sessions.compactionModel` | `data/workspaces/<sessionId>/`（无项目会话临时工作区） | `session/*`、`turn/*`、`draft/*` |

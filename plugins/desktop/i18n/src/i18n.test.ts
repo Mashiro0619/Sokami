@@ -151,12 +151,6 @@ test("formatRelativeTime goes from just now to the date with its year", () => {
   assert.equal(core.formatRelativeTime(Date.now() - 1000), "刚刚");
 });
 
-test("formatDateTime gives the full date and time", () => {
-  const { core } = setup();
-  assert.equal(core.formatDateTime(at(2026, 10, 15, 14, 20)), "2026年11月15日 14:20");
-  assert.equal(core.formatDateTime(at(2026, 0, 5, 0, 5)), "2026年1月5日 00:05");
-});
-
 test("formatDuration covers the six shapes and treats negative as zero", () => {
   const { core } = setup();
   const cases: [number, string][] = [
@@ -173,25 +167,6 @@ test("formatDuration covers the six shapes and treats negative as zero", () => {
     [90_000_000, "25 小时"],
   ];
   for (const [ms, expected] of cases) assert.equal(core.formatDuration(ms), expected, String(ms));
-});
-
-test("formatCount shortens to K and M, formatNumber keeps every digit", () => {
-  const { core } = setup();
-  const cases: [number, string][] = [
-    [0, "0"],
-    [950, "950"],
-    [1000, "1 K"],
-    [1500, "1.5 K"],
-    [128_000, "128 K"],
-    [999_949, "999.9 K"],
-    [999_950, "1 M"],
-    [1_250_000, "1.3 M"],
-    [200_000_000, "200 M"],
-  ];
-  for (const [n, expected] of cases) assert.equal(core.formatCount(n), expected, String(n));
-  assert.equal(core.formatNumber(12345), "12,345");
-  assert.equal(core.formatNumber(999), "999");
-  assert.equal(core.formatNumber(1234567.5), "1,234,567.5");
 });
 
 test("through the plugin, the owner of a dictionary is the calling plugin", async () => {

@@ -67,7 +67,6 @@ export interface PanelModel {
   updateTab(kind: string, key: string, patch: PanelTabPatch, scopeId?: PanelScopeId): void;
   hydrateLayout(saved: PersistedPanelLayout): void;
   pruneProjects(validProjectIds: ReadonlySet<ProjectId>): void;
-  getLayoutSnapshot(): PersistedPanelLayout;
 }
 
 export function createPanelModel(options: PanelModelOptions = {}): PanelModel {
@@ -341,10 +340,6 @@ export function createPanelModel(options: PanelModelOptions = {}): PanelModel {
         syncActiveScopeSources();
         emitLayout();
       }
-    },
-
-    getLayoutSnapshot() {
-      return serializePanelLayout(groups, parsePanelTabId, NEW_TAB_KIND);
     },
   };
 }

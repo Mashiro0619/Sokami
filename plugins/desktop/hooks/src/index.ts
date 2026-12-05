@@ -112,6 +112,16 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     }),
   );
 
+  let hooksDirty = false;
+  ctx.effect(() =>
+    settings.registerPageGuard("hooks", {
+      isDirty: () => hooksDirty,
+      discard: () => {
+        hooksDirty = false;
+      },
+    }),
+  );
+
   ctx.slots.register(
     {
       name: "settings.page",
@@ -123,8 +133,13 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         keywords: "hooks.settings.keywords",
       },
       inject: () => ({
-        stateSource: stateStore,
-        connectedSource: connectedStore,
+        sources: {
+          state: stateStore,
+          connected: connectedStore,
+        },
+        onDirtyChange: (dirty: boolean) => {
+          hooksDirty = dirty;
+        },
         onReload: () => reload(),
         onSetEnabled: async (enabled: boolean) => {
           await settings.set("hooks.enabled", enabled);

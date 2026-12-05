@@ -62,7 +62,7 @@ function TraceDescription({ className, ...props }: React.ComponentProps<"span">)
   return (
     <span
       data-slot="trace-description"
-      className={cn("shrink-0 text-muted-foreground/70 tabular-nums", className)}
+      className={cn("shrink-0 text-muted-foreground tabular-nums", className)}
       {...props}
     />
   );
@@ -95,7 +95,7 @@ function TraceCollapsibleTrigger({ className, children, ...props }: React.Compon
       {...props}
     >
       {children}
-      <TraceIcon className="transition-transform group-aria-expanded/trace-collapsible-trigger:rotate-90">
+      <TraceIcon className="transition-transform duration-150 ease-out group-aria-expanded/trace-collapsible-trigger:rotate-90">
         <ChevronRightIcon />
       </TraceIcon>
     </CollapsibleTrigger>
@@ -106,7 +106,7 @@ function TraceCollapsibleContent({ className, children, ...props }: React.Compon
   return (
     <CollapsibleContent
       data-slot="trace-collapsible-content"
-      className="h-(--collapsible-panel-height) min-w-0 overflow-hidden transition-[height] duration-200 data-ending-style:h-0 data-starting-style:h-0"
+      className="h-(--collapsible-panel-height) min-w-0 overflow-hidden transition-[height] duration-150 ease-out data-ending-style:h-0 data-starting-style:h-0"
       {...props}
     >
       <div

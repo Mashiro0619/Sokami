@@ -295,7 +295,7 @@ GUI 连接上的消息方向：
 
 - 挂起对象出现（`approval/requested`、`clarification/requested`、`plan/proposed`）和解决（`approval/resolved`、`clarification/resolved`、`plan/resolved`）时通知所有完成握手的连接，不限于订阅了那个会话的：侧栏和远程客户端都能感知挂起状态。
 - GUI 在握手后调用 `approval/listPending` 取得全部挂起中的审批、澄清问答与 Plan 审阅，之后随通知更新。窗口关掉重开或晚连上的客户端都能看到并回答。
-- 任何连接都可以回答（`approval/respond`、`clarification/respond`、`plan/respond`）。第一个到达的回答生效，之后的得到 `permission.not_found` 或 `permission.already_resolved`；解决通知随状态提交发出，其余连接收起界面。
+- 任何连接都可以回答（`approval/respond`、`clarification/respond`、`plan/respond`）。第一个到达的回答生效，之后的得到 `permission.not_found`；解决通知随状态提交发出，其余连接收起界面。
 - 没有任何连接时请求一直等待，轮次停在挂起状态；Host 不替用户放行，也不因无客户端而自动拒绝。
 - 停止轮次、删除会话或 Host 退出会撤回名下所有未决交互请求。
 - 不做成 Host 向 GUI 的请求，是因为回答不属于某一条连接：任何窗口或远程客户端都可以回答，窗口重开后请求仍在。做成请求就要另外补“已解决”通知和重连重发，而全局对象现成地满足这两点。

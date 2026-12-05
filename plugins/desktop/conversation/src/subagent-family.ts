@@ -4,6 +4,9 @@ import type { ModelId, SessionId } from "@sokami/contracts";
 import type { ReasoningLevel } from "@sokami/host-models/protocol";
 import type { SessionSummary } from "@sokami/host-sessions/protocol";
 import type { SubagentInfo } from "@sokami/host-subagents/protocol";
+import { resolveRootSessionId } from "@sokami/ui-desktop/lib/format";
+
+export { resolveRootSessionId };
 
 export type SubagentListStatus = "running" | "awaiting_approval" | "completed" | "failed" | "interrupted" | "idle";
 
@@ -68,25 +71,6 @@ export function resolveSubagentPreview(input: {
   }
   const cleanedTitle = cleanPreviewText(stripLeadingRolePrefix(input.title, input.role));
   return cleanedTitle === "" ? undefined : cleanedTitle;
-}
-
-/** Walks up `parentSessionId` with cycle protection to find the root main session owning a conversation family. */
-export function resolveRootSessionId(
-  sessionId: SessionId | null,
-  sessions: readonly SessionSummary[],
-): SessionId | null {
-  if (sessionId === null) return null;
-  const byId = new Map<SessionId, SessionSummary>();
-  for (const s of sessions) byId.set(s.id, s);
-  const visited = new Set<SessionId>();
-  let cursor: SessionId = sessionId;
-  while (!visited.has(cursor)) {
-    visited.add(cursor);
-    const parentId = byId.get(cursor)?.parentSessionId;
-    if (parentId === undefined || !byId.has(parentId)) break;
-    cursor = parentId;
-  }
-  return cursor;
 }
 
 function statusFromSummary(summary: SessionSummary | undefined): SubagentListStatus {

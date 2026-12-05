@@ -79,15 +79,10 @@ function isEmptyObject(value: unknown): boolean {
   return typeof value === "object" && value !== null && !Array.isArray(value) && Object.keys(value).length === 0;
 }
 
-function redactText(text: string): string {
-  const out = redact(text);
-  return typeof out === "string" ? out : text;
-}
-
 function redactFailure(failure: StartFailure): StartFailure {
-  const out: StartFailure = { ...failure, message: redactText(failure.message) };
+  const out: StartFailure = { ...failure, message: redact(failure.message) };
   if (failure.failed !== undefined) {
-    out.failed = failure.failed.map((item) => ({ ...item, message: redactText(item.message) }));
+    out.failed = failure.failed.map((item) => ({ ...item, message: redact(item.message) }));
   }
   return out;
 }

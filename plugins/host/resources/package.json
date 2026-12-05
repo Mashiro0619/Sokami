@@ -11,6 +11,7 @@
     "@deepseek-ai/cordis": "4.1.0",
     "@silvia-odwyer/photon-node": "0.3.4",
     "@sokami/contracts": "workspace:*",
+    "@sokami/text-io": "workspace:*",
     "zod": "4.6.7"
   },
   "devDependencies": {

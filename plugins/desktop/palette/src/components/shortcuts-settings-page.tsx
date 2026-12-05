@@ -2,7 +2,7 @@
 
 import type { CommandDescriptor } from "@sokami/desktop-commands";
 import type { Translate } from "@sokami/desktop-i18n";
-import type { Source } from "@sokami/store";
+import type { SourceHook } from "@sokami/desktop-slots";
 import { Alert, AlertDescription } from "@sokami/ui-desktop/components/alert";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
@@ -16,13 +16,18 @@ import {
 import { Kbd, KbdGroup } from "@sokami/ui-desktop/components/kbd";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
-import { SettingGroup } from "@sokami/ui-desktop/composed/setting-row";
+import { ConfirmDialog } from "@sokami/ui-desktop/composed/confirm-dialog";
+import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
+import { RowError } from "@sokami/ui-desktop/composed/row-error";
+import { SettingGroup, SettingRow } from "@sokami/ui-desktop/composed/setting-row";
 import { AlertTriangle, RotateCcw, Search, X } from "lucide-react";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useState } from "react";
+
+const LIST_FORMAT = new Intl.ListFormat("zh-CN", { type: "conjunction", style: "narrow" });
 
 export interface ShortcutsSettingsProps {
   readonly t: Translate;
-  readonly registrySource: Source<number>;
+  readonly useRegistry: SourceHook<number>;
   listCommands(): readonly CommandDescriptor[];
   conflictsFor(key: string, excludeId?: string): readonly CommandDescriptor[];
   keyFromEvent(event: KeyboardEvent): string | null;
@@ -56,7 +61,7 @@ const CATEGORY_LABEL_KEYS = {
 
 export function ShortcutsSettingsPage({
   t,
-  registrySource,
+  useRegistry,
   listCommands,
   conflictsFor,
   keyFromEvent,
@@ -66,10 +71,12 @@ export function ShortcutsSettingsPage({
   onResetKeybinding,
   onResetAllKeybindings,
 }: ShortcutsSettingsProps) {
-  useSyncExternalStore(registrySource.subscribe, registrySource.getSnapshot);
+  useRegistry();
   const [filter, setFilter] = useState("");
   const [recordingId, setRecordingId] = useState<string | null>(null);
   const [pendingConflict, setPendingConflict] = useState<PendingConflict | null>(null);
+  const [resetAllConfirmOpen, setResetAllConfirmOpen] = useState(false);
+  const [errorText, setErrorText] = useState<string | null>(null);
 
   useEffect(() => {
     if (recordingId === null) return;
@@ -84,9 +91,10 @@ export function ShortcutsSettingsPage({
       const canonical = keyFromEvent(event);
       if (canonical === null) return;
       if (isReservedKey(canonical)) {
-        toast(t("palette.shortcuts.reservedKey", { key: canonical }));
+        setErrorText(t("palette.shortcuts.reservedKey", { key: canonical }));
         return;
       }
+      setErrorText(null);
       const conflicts = conflictsFor(canonical, recordingId);
       const targetId = recordingId;
       setRecordingId(null);
@@ -95,9 +103,12 @@ export function ShortcutsSettingsPage({
         return;
       }
       void onSetKeybinding(targetId, [canonical]).then(
-        () => toast(t("palette.shortcuts.saved", { key: canonical })),
+        () => {
+          setErrorText(null);
+          toast(t("palette.shortcuts.saved", { key: canonical }));
+        },
         (error) =>
-          toast(
+          setErrorText(
             t("palette.shortcuts.actionFailed", { message: error instanceof Error ? error.message : String(error) }),
           ),
       );
@@ -165,9 +176,12 @@ export function ShortcutsSettingsPage({
     updates[commandId] = [key];
     try {
       await onSetKeybindings(updates);
+      setErrorText(null);
       toast(t("palette.shortcuts.saved", { key }));
     } catch (error) {
-      toast(t("palette.shortcuts.actionFailed", { message: error instanceof Error ? error.message : String(error) }));
+      setErrorText(
+        t("palette.shortcuts.actionFailed", { message: error instanceof Error ? error.message : String(error) }),
+      );
     }
   };
 
@@ -177,16 +191,19 @@ export function ShortcutsSettingsPage({
     setPendingConflict(null);
     try {
       await onSetKeybinding(commandId, [key]);
+      setErrorText(null);
       toast(t("palette.shortcuts.saved", { key }));
     } catch (error) {
-      toast(t("palette.shortcuts.actionFailed", { message: error instanceof Error ? error.message : String(error) }));
+      setErrorText(
+        t("palette.shortcuts.actionFailed", { message: error instanceof Error ? error.message : String(error) }),
+      );
     }
   };
 
   const hasCustom = all.some((cmd) => cmd.customized);
 
   return (
-    <div className="flex flex-col gap-5">
+    <section aria-label={t("palette.shortcuts.title")} className="flex flex-col gap-5">
       <p className="text-sm text-muted-foreground">{t("palette.shortcuts.subtitle")}</p>
 
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -197,6 +214,14 @@ export function ShortcutsSettingsPage({
           <InputGroupInput
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (e.key === "Escape" && filter !== "") {
+                e.preventDefault();
+                e.stopPropagation();
+                setFilter("");
+              }
+            }}
             placeholder={t("palette.shortcuts.searchPlaceholder")}
             aria-label={t("palette.shortcuts.searchPlaceholder")}
             className="h-8 text-sm"
@@ -218,22 +243,22 @@ export function ShortcutsSettingsPage({
           variant="outline"
           size="sm"
           disabled={!hasCustom}
-          onClick={() =>
-            void onResetAllKeybindings().then(
-              () => toast(t("palette.shortcuts.resetAllDone")),
-              (error) =>
-                toast(
-                  t("palette.shortcuts.actionFailed", {
-                    message: error instanceof Error ? error.message : String(error),
-                  }),
-                ),
-            )
-          }
+          onClick={() => setResetAllConfirmOpen(true)}
         >
           <RotateCcw className="size-3.5" />
           {t("palette.shortcuts.resetAll")}
         </Button>
       </div>
+
+      {errorText !== null ? (
+        <RowError
+          className="mt-0"
+          onDismiss={() => setErrorText(null)}
+          dismissLabel={t("palette.shortcuts.conflictCancel")}
+        >
+          {errorText}
+        </RowError>
+      ) : null}
 
       {pendingConflict !== null ? (
         <Alert variant="warning">
@@ -242,7 +267,7 @@ export function ShortcutsSettingsPage({
             <span className="text-foreground">
               {t("palette.shortcuts.conflictTitle", {
                 key: pendingConflict.key,
-                commands: pendingConflict.conflicts.map((c) => c.title).join("、"),
+                commands: LIST_FORMAT.format(pendingConflict.conflicts.map((c) => c.title)),
               })}
             </span>
             <div className="flex items-center gap-1.5">
@@ -270,135 +295,153 @@ export function ShortcutsSettingsPage({
         <div className="flex flex-col gap-5">
           {[...grouped.entries()].map(([category, items]) => (
             <SettingGroup key={category} title={categoryLabel(category)}>
-              <div className="divide-y divide-border">
-                {items.map((cmd) => {
-                  const isRecording = recordingId === cmd.id;
-                  const conflictingNames = [
-                    ...new Set(cmd.keys.flatMap((k) => conflictsFor(k, cmd.id).map((other) => other.title))),
-                  ];
-                  return (
-                    <div key={cmd.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-sm text-foreground">{cmd.title}</span>
-                          {cmd.customized ? (
-                            <Badge variant="secondary">{t("palette.shortcuts.customized")}</Badge>
-                          ) : null}
-                          {conflictingNames.length > 0 ? (
-                            <Tooltip>
-                              <TooltipTrigger
-                                render={
-                                  <Badge variant="warning" className="cursor-default">
-                                    {t("palette.shortcuts.conflictBadge")}
-                                  </Badge>
-                                }
-                              />
-                              <TooltipContent className="max-w-xs">
-                                {t("palette.shortcuts.conflictTooltip", {
-                                  commands: conflictingNames.join("、"),
-                                })}
-                              </TooltipContent>
-                            </Tooltip>
-                          ) : null}
-                        </div>
-                        <div className="font-mono text-xs text-muted-foreground">{cmd.id}</div>
-                      </div>
-
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        {isRecording ? (
-                          <Badge variant="default" className="animate-pulse font-mono">
-                            {t("palette.shortcuts.recording")}
-                          </Badge>
-                        ) : cmd.keys.length > 0 ? (
-                          <KbdGroup>
-                            {cmd.keys.map((key) => (
-                              <Kbd key={key} className="font-mono">
-                                {key}
-                              </Kbd>
-                            ))}
-                          </KbdGroup>
-                        ) : (
-                          <span className="text-xs text-muted-foreground">{t("palette.shortcuts.unbound")}</span>
-                        )}
-
-                        {cmd.allowCustomKeybinding ? (
-                          <>
-                            {cmd.keys.length > 0 ? (
-                              <Tooltip>
-                                <TooltipTrigger
-                                  render={
-                                    <Button
-                                      type="button"
-                                      size="icon-xs"
-                                      variant="ghost"
-                                      aria-label={t("palette.shortcuts.unbind")}
-                                      onClick={() =>
-                                        void onSetKeybinding(cmd.id, []).then(
-                                          () => toast(t("palette.shortcuts.cleared")),
-                                          (error) =>
-                                            toast(
-                                              t("palette.shortcuts.actionFailed", {
-                                                message: error instanceof Error ? error.message : String(error),
-                                              }),
-                                            ),
-                                        )
-                                      }
-                                    />
-                                  }
-                                >
-                                  <X className="size-3.5 text-muted-foreground" />
-                                </TooltipTrigger>
-                                <TooltipContent>{t("palette.shortcuts.unbind")}</TooltipContent>
-                              </Tooltip>
-                            ) : null}
-                            {cmd.customized ? (
-                              <Tooltip>
-                                <TooltipTrigger
-                                  render={
-                                    <Button
-                                      type="button"
-                                      size="icon-xs"
-                                      variant="ghost"
-                                      aria-label={t("palette.shortcuts.reset")}
-                                      onClick={() =>
-                                        void onResetKeybinding(cmd.id).then(
-                                          () => toast(t("palette.shortcuts.resetDone")),
-                                          (error) =>
-                                            toast(
-                                              t("palette.shortcuts.actionFailed", {
-                                                message: error instanceof Error ? error.message : String(error),
-                                              }),
-                                            ),
-                                        )
-                                      }
-                                    />
-                                  }
-                                >
-                                  <RotateCcw className="size-3.5 text-muted-foreground" />
-                                </TooltipTrigger>
-                                <TooltipContent>{t("palette.shortcuts.reset")}</TooltipContent>
-                              </Tooltip>
-                            ) : null}
-                            <Button
-                              type="button"
-                              size="xs"
-                              data-shortcut-record-btn={cmd.id}
-                              variant={isRecording ? "secondary" : "outline"}
-                              onClick={() => setRecordingId(isRecording ? null : cmd.id)}
-                            >
-                              {t("palette.shortcuts.record")}
-                            </Button>
-                          </>
+              {items.map((cmd) => {
+                const isRecording = recordingId === cmd.id;
+                const conflictingNames = [
+                  ...new Set(
+                    cmd.keys.flatMap((k) =>
+                      conflictsFor(k, cmd.id)
+                        .filter((other) => cmd.customized || other.customized)
+                        .map((other) => other.title),
+                    ),
+                  ),
+                ];
+                return (
+                  <SettingRow
+                    key={cmd.id}
+                    title={
+                      <span className="inline-flex flex-wrap items-center gap-2">
+                        <span>{cmd.title}</span>
+                        {cmd.customized ? <Badge variant="secondary">{t("palette.shortcuts.customized")}</Badge> : null}
+                        {conflictingNames.length > 0 ? (
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <Badge variant="warning" className="cursor-default">
+                                  {t("palette.shortcuts.conflictBadge")}
+                                </Badge>
+                              }
+                            />
+                            <TooltipContent className="max-w-xs">
+                              {t("palette.shortcuts.conflictTooltip", {
+                                commands: LIST_FORMAT.format(conflictingNames),
+                              })}
+                            </TooltipContent>
+                          </Tooltip>
                         ) : null}
-                      </div>
+                      </span>
+                    }
+                    description={<span className="font-mono text-xs">{cmd.id}</span>}
+                  >
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {isRecording ? (
+                        <Badge role="status" aria-live="polite" variant="default" className="animate-pulse font-mono">
+                          {t("palette.shortcuts.recording")}
+                        </Badge>
+                      ) : cmd.keys.length > 0 ? (
+                        <KbdGroup>
+                          {cmd.keys.map((key) => (
+                            <Kbd key={key} className="font-mono">
+                              {key}
+                            </Kbd>
+                          ))}
+                        </KbdGroup>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">{t("palette.shortcuts.unbound")}</span>
+                      )}
+
+                      {cmd.allowCustomKeybinding ? (
+                        <>
+                          {cmd.keys.length > 0 ? (
+                            <IconActionButton
+                              tooltip={t("palette.shortcuts.unbind")}
+                              size="icon-xs"
+                              onClick={() =>
+                                void onSetKeybinding(cmd.id, []).then(
+                                  () => {
+                                    setErrorText(null);
+                                    toast(t("palette.shortcuts.cleared"));
+                                  },
+                                  (error) =>
+                                    setErrorText(
+                                      t("palette.shortcuts.actionFailed", {
+                                        message: error instanceof Error ? error.message : String(error),
+                                      }),
+                                    ),
+                                )
+                              }
+                            >
+                              <X className="size-3.5 text-muted-foreground" />
+                            </IconActionButton>
+                          ) : null}
+                          {cmd.customized ? (
+                            <IconActionButton
+                              tooltip={t("palette.shortcuts.reset")}
+                              size="icon-xs"
+                              onClick={() =>
+                                void onResetKeybinding(cmd.id).then(
+                                  () => {
+                                    setErrorText(null);
+                                    toast(t("palette.shortcuts.resetDone"));
+                                  },
+                                  (error) =>
+                                    setErrorText(
+                                      t("palette.shortcuts.actionFailed", {
+                                        message: error instanceof Error ? error.message : String(error),
+                                      }),
+                                    ),
+                                )
+                              }
+                            >
+                              <RotateCcw className="size-3.5 text-muted-foreground" />
+                            </IconActionButton>
+                          ) : null}
+                          <Button
+                            type="button"
+                            size="xs"
+                            data-shortcut-record-btn={cmd.id}
+                            variant={isRecording ? "secondary" : "outline"}
+                            onClick={() => {
+                              setErrorText(null);
+                              setRecordingId(isRecording ? null : cmd.id);
+                            }}
+                          >
+                            {isRecording ? t("palette.shortcuts.cancelRecord") : t("palette.shortcuts.record")}
+                          </Button>
+                        </>
+                      ) : null}
                     </div>
-                  );
-                })}
-              </div>
+                  </SettingRow>
+                );
+              })}
             </SettingGroup>
           ))}
         </div>
       )}
-    </div>
+      <ConfirmDialog
+        open={resetAllConfirmOpen}
+        onOpenChange={setResetAllConfirmOpen}
+        title={t("palette.shortcuts.resetAllConfirmTitle")}
+        description={t("palette.shortcuts.resetAllConfirmBody")}
+        cancelLabel={t("palette.shortcuts.resetAllConfirmCancel")}
+        confirmLabel={t("palette.shortcuts.resetAll")}
+        confirmVariant="destructive"
+        onConfirm={() =>
+          onResetAllKeybindings().then(
+            () => {
+              setErrorText(null);
+              toast(t("palette.shortcuts.resetAllDone"));
+            },
+            (error) => {
+              setErrorText(
+                t("palette.shortcuts.actionFailed", {
+                  message: error instanceof Error ? error.message : String(error),
+                }),
+              );
+            },
+          )
+        }
+      />
+    </section>
   );
 }

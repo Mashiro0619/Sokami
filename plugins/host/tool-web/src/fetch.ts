@@ -369,6 +369,9 @@ export async function fetchWebDocument(
   },
   options: {
     allowLocalhost: boolean;
+    allowTunFakeIp?: boolean;
+    /** Opt-in escape hatch for strict proxy-only networks where local DNS cannot resolve public hosts. */
+    skipProxyDnsPrecheck?: boolean;
     signal: AbortSignal;
     lookup?: DnsLookupFn;
     fetchImpl?: typeof fetch;
@@ -424,10 +427,12 @@ export async function fetchWebDocument(
       }
       prevHost = currentHost;
 
+      const allowTunFakeIp = options.allowTunFakeIp === true;
       if (options.fetchImpl !== undefined) {
         // Test/custom fetch: still validate DNS resolution for SSRF coverage.
         await validateAndResolveUrl(finalUrl, {
           allowLocalhost: options.allowLocalhost,
+          allowTunFakeIp,
           ...(options.lookup === undefined ? {} : { lookup: options.lookup }),
         });
         const response = await options.fetchImpl(finalUrl, {
@@ -438,8 +443,16 @@ export async function fetchWebDocument(
         });
         result = await consumeFetchResponse(response, maxBytes, controller.signal);
       } else {
-        // Attempt global outbound proxy first (skips local DNS when a proxy handles the connection, which is
-        // critical on networks where local DNS cannot resolve external domains). Falls back to DNS-pinned direct fetch.
+        // Pre-validate DNS against SSRF before handing a raw hostname to any outbound proxy so domains like
+        // `127.0.0.1.nip.io` / `169.254.169.254.nip.io` cannot bypass private-range blocking via the proxy.
+        const preValidated =
+          options.proxyFetch !== undefined && options.skipProxyDnsPrecheck === true
+            ? null
+            : await validateAndResolveUrl(finalUrl, {
+                allowLocalhost: options.allowLocalhost,
+                allowTunFakeIp,
+                ...(options.lookup === undefined ? {} : { lookup: options.lookup }),
+              });
         const proxied =
           options.proxyFetch === undefined
             ? null
@@ -452,10 +465,13 @@ export async function fetchWebDocument(
         if (proxied !== null) {
           result = await consumeFetchResponse(proxied, maxBytes, controller.signal);
         } else {
-          const validated = await validateAndResolveUrl(finalUrl, {
-            allowLocalhost: options.allowLocalhost,
-            ...(options.lookup === undefined ? {} : { lookup: options.lookup }),
-          });
+          const validated =
+            preValidated ??
+            (await validateAndResolveUrl(finalUrl, {
+              allowLocalhost: options.allowLocalhost,
+              allowTunFakeIp,
+              ...(options.lookup === undefined ? {} : { lookup: options.lookup }),
+            }));
           result = await performPinnedRequest(
             validated.url,
             validated.addresses,

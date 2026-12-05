@@ -51,7 +51,7 @@ export function SettingRow({ title, description, children, below, className }: S
       data-slot="setting-row"
       className={cn("relative min-h-14 gap-x-4 gap-y-2 rounded-none border-0 px-4 py-3", className)}
     >
-      <ItemContent className="min-w-0 gap-0.5">
+      <ItemContent className="min-w-44 gap-0.5">
         <ItemTitle className="line-clamp-none w-full font-normal">{title}</ItemTitle>
         {description === undefined ? null : typeof description === "string" ? (
           <ItemDescription className="line-clamp-none text-xs break-words">{description}</ItemDescription>
@@ -64,8 +64,10 @@ export function SettingRow({ title, description, children, below, className }: S
           </div>
         )}
       </ItemContent>
-      {children === undefined ? null : <ItemActions className="shrink-0">{children}</ItemActions>}
-      {below === undefined || below === null ? null : <ItemFooter className="block">{below}</ItemFooter>}
+      {children === undefined ? null : <ItemActions className="min-w-0 max-w-full shrink-0">{children}</ItemActions>}
+      {below === undefined || below === null ? null : (
+        <ItemFooter className="block [&>[role=alert]]:mt-0">{below}</ItemFooter>
+      )}
     </Item>
   );
 }

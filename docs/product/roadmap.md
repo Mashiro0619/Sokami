@@ -1,19 +1,24 @@
 # 路线图
 
-Sokami 作为个人借助 AI 全力打造的开源 Agent Harness，自 2026-11-25 起取消死板的版本号切片约束，不再用 `v0.2 / v0.3 / v0.6` 限制范围与交付节奏，改为按能力依赖和真实体验闭环滚动推进。产品定义与原则在[产品定义](overview.md)；现在做到哪一步只看[当前状态](../STATUS.md)；2026-11-25 全面对齐的依据见 [Harness 长期蓝图与工程原则](../../.agents/notes/implemented/product/2026-11-25-harness-blueprint-and-principles.md)。
+Sokami 作为个人借助 AI 全力打造的开源 Agent Harness，自 2026-11-25 起取消死板的版本号切片约束，并于 2026-12-05 完成方向重校准：**每个能力模块直接按终态架构一次做到完美级，不做“先写阉割过渡版、后续再补齐”的假分期**。产品定义与原则在[产品定义](overview.md)；现在做到哪一步只看[当前状态](../STATUS.md)；决策依据见 [Harness 长期蓝图与工程原则](../../.agents/notes/implemented/product/2026-11-25-harness-blueprint-and-principles.md) 与 [方向重校准与终态直达路线图](../../.agents/notes/implemented/product/2026-12-05-direction-recalibration-and-end-state-roadmap.md)。
 
 ## 能力推进路线
 
-各阶段按依赖纵向打通，每完成一块都保证应用可启动、可真机使用；高价值体验可根据实测反馈穿插推进。
+已完成阶段 0–3 作为现有主干；后续按「先立底座再铺功能、每块一步到位」顺序推进：
 
-| 阶段 | 能力主题 | 用户能做什么 | 核心完成标准 |
+| 顺序 / 阶段 | 能力主题 | 用户能做什么 | 核心完成标准 |
 |---|---|---|---|
-| **阶段 0** | 视觉设计系统与模型层增强 | 确认并落地新一代桌面视觉系统与工作区布局框架；添加模型服务时一键选原厂官方接口预设；按模型自定义思考强度“关闭”参数；准确识别网关模型上下文容量并支持手动覆盖 | 项目所有者实机看当前窗口并定稿新设计系统；新壳承接双主题/键盘/输入法检查；模型官方预设、自定义思考关闭、真实三协议脱敏流测试通过 |
-| **阶段 1** | 编程 Agent 核心内核 | 用内置工具在项目（及无项目会话专用目录）里读、搜、改文件与执行命令；使用统一 5 档模式（Plan / 手动确认 / 工作区自动 / 自动审查 / 完全权限）；运行中默认中途插话（Steer）或一键切排队（Queue）；三层自定义提示词（全局/项目/预设）+ 上下文透视器 + 自动/手动压缩 + 自动标题开关；粘贴拖拽图片（发模型自动缩放）与任意文件附件、`@文件/@目录/@会话` 引用 | 一次交办完成对真实项目的修改与验证；5 档模式（含语法级命令解析、安全只读白名单、审查模型自动判风险）真实跑通；Steer/Queue、中断恢复、压缩续聊、三层提示词可重建、4K 截图缩放与 `@` 引用全部实测通过 |
-| **阶段 2** | 改动审查、可反悔回滚与完整工作台 | 每轮改动卡片完整捕获文件工具与命令行修改（DSH 双轨 Git 私有快照 + 自动降级）；PR 式并排/行内 Diff 审查并留行内批注一键发 AI 改；无冲突一键撤销、冲突二次确认「仍然撤销」且覆写前自动快照可 Redo；右侧按项目分组的工作台：带 Git 色标文件树 + CodeMirror 6 轻编辑（一键跳外部 IDE）、真实 PTY 多标签终端与后台持久进程、完整 Git 收口（按文件/块暂存丢弃、AI 写 commit、提交、分支、拉取推送、Worktree 视图）、代码诊断闭环（LSP/静态检查反馈） | 不离开应用走通“交办 → 审查批注 → 终端运行后台服务 → 诊断闭环 → Git 暂存提交”；shell 改动与可反悔回滚在 Windows 真仓库跑通；后台开发服务器跨轮次存活并可控 |
-| **阶段 3** | 生态、异步多 Agent、透明记忆与效率套件 | 兼容主流目录（`.agents/skills`、`.claude/skills`、`.codex/skills`）的 Skills 与输入框 `/` 斜杠菜单；现代 MCP（Stdio/HTTP、Tools/Resources/Prompts/OAuth/热重载、`.mcp.json` 信任确认、细粒度开关与按需加载）+ 可开关内置 `web_fetch`；生命周期钩子（Hooks）；异步并行子 Agent（可独立配模型、侧栏折叠、点进观察与直接插话）+ 原生 Git Worktree 隔离；全局/项目分层 Markdown 透明记忆（索引常驻、按需读、可选后台提炼防复生）+ 全量 SQLite FTS5 检索（含工具输出与模型查历史）；全局命令面板（`Ctrl+K`）、多会话并发总览与分屏、系统通知/提示音、会话归档置顶标签与导出 Markdown | 真实 Skills 与 MCP 跑通且工具列表不撑爆上下文；Hooks 在真实改动后自动触发；多子 Agent 在独立 Worktree 并行编码并审查合并；记忆删除后不复生、工具报错可被 FTS5 检索到 |
-| **阶段 4** | 外部插件与桌面分发 | 通过本地目录直挂、npm 或 Git 仓库安装外部插件（支持标准依赖、权限明示、安全模式防崩溃、重启生效）；Windows 安装包安装/升级/卸载（默认保留数据可选清空）、GitHub Releases 自动检查+手动安装更新、有后台任务关窗可留系统托盘、开源许可证清单 | 在干净 Windows 环境走通安装、升级、卸载与数据保留；真实外部插件的安装、停用、卸载和安全模式恢复走通 |
-| **阶段 5** | 外部 Agent（ACP）与 Android 纯原生双向端 | 经独立外部插件（ACP 协议）接入本机 Codex / Claude Code 等外部 Agent 并支持同会话换手；Android 端采用纯原生 Kotlin + Jetpack Compose，内置“手机本机独立运行（文件整理与免 Root 系统能力）+ 远程连接电脑端桌面 Host 操控”双后端 | 外部 Agent 插件不影响原生 Harness 架构独立运行与换手；Android 纯原生本机引擎（含文件整理、系统权限、后台前台服务）与远程连电脑操控均在 arm64 真机验证通过 |
+| **阶段 0**（已完成） | 视觉设计系统与模型层增强 | 桌面视觉系统与工作区布局框架；四协议模型服务（含 Gemini 原生）、官方接口预设、自定义思考关闭、上下文容量识别与脱敏真实流回归 | 全量验收通过 |
+| **阶段 1**（已完成） | 编程 Agent 核心内核 | 内置文件/命令工具、统一 5 档权限（含语法级解析、安全只读白名单与 Guardian）、Steer/Queue、三层提示词 + 上下文透视器 + 压缩 + 自动标题、图片缩放与任意文件附件、`@` 模糊引用 | 全量验收通过 |
+| **阶段 2**（已完成） | 改动审查、可反悔回滚与工作台 | DSH 双轨 Git 私有快照、PR 式并排/行内批注 Diff、可反悔 Undo/Redo、文件树 + CM6 轻编辑、真实 PTY 多标签终端与后台进程、完整 Git 收口、Tier 1 静态检查诊断闭环 | 全量验收通过（Tier 2 LSP 按 2026-12-05 决策移除） |
+| **阶段 3**（已完成） | 生态、异步子 Agent、透明记忆与效率套件 | Skills 与 `/` 菜单、现代 MCP（延迟加载/OAuth/Resources/Prompts）+ `web_fetch`、Hooks、异步并行子 Agent + Git Worktree、分层 Markdown 透明记忆与防复活墓碑、SQLite FTS5 检索、`Ctrl+K` 命令面板、多会话总览/分屏、系统通知与导出 Markdown | 全量验收通过 |
+| **模块 0** | 移除 Tier 2 LSP 瘦身 | 去除闲置的重型 LSP 客户端，保持诊断聚焦轻快的 Tier 1 静态检查 | `plugins/host/lsp` 及相关接线/设置/文档清理干净，全量测试、文档检查与打包全绿 |
+| **模块 1** | 终态外部插件底座 + 标杆插件 ACP | 通过本地目录、Git 仓库、压缩包或直接让 Agent 现场编写/修改并**热加载（HMR）**标准 Cordis 插件（TS/TSX 零构建直载、按需本机 `pnpm`/`npm` 含 `allowBuilds`、高风险审批与预检、安全模式）；安装第一个官方外部插件 **ACP** 驱动本机 Codex / Claude Code 等并同会话换手 | 真实 TS/TSX 双端插件零构建直载与双端 HMR 跑通；Agent 自写重载受审批与预检保护；ACP 真实轮次与同会话换手跑通；安全模式与卸载清空数据（含凭据）跑通 |
+| **模块 2** | 富交互渲染 + 内置浏览器 | 对话内离线渲染 KaTeX 公式与 Mermaid 图表，交互式 HTML/SVG Artifacts 沙箱预览并一键投送工作台大屏；右侧工作台内嵌隔离 `WebContentsView` 浏览器（多标签、人机接管登录、本地预览）并支持 Agent 点击/填表/读无障碍树/抓报错/截图 | KaTeX/Mermaid/Artifacts 双主题与零外联 CSP 验收通过；内置浏览器浮层避让、人机接管与 Agent 完整自动化闭环实机通过 |
+| **模块 3** | 完整多 Agent Swarm 协作 | 在轻量 `spawn_agent` 之外启用团队 Swarm：共享消息板（`@worker`/`@all` 广播唤醒与同级协作）、共享任务看板与切片、Worktree/目录隔离、停滞看门狗与可视化 Swarm 协作面板 | 多 Worker 同级 `@mention` 协作、独立 Worktree 并发改动审查合并、看门狗提醒与面板实时观测实机通过 |
+| **模块 4** | 桌面分发与壳完善（Windows x64） | 后台活跃度与系统托盘（有任务留托盘/无任务退出可调）、版本变更前数据库 `VACUUM INTO` 自动备份、开源许可证清单、自定义 NSIS 卸载页（默认保留数据可选清空）、`electronFuses` 加固、三件套多形态更新（NSIS 应用内更新 / 便携版与 `zip` 只读检查跳转）、**多窗口**、**中英文切换（`zh-CN`/`en-US`）** | 干净 Windows 安装/升级/保留与清空卸载跑通；多窗口共享同一 Host 并发操作无串态；中英文词典全覆盖切换无硬编码残留 |
+| **模块 5** | 远程 Host 服务 + 浏览器轻量 Web 端 | 默认关闭的 Host 远程 WebSocket/WSS 服务（LAN / Tailscale，支持托盘与无界面常驻、配对码 + 设备令牌 + 撤销 + 断线重连同步），以及复用同一套协议的浏览器轻量 Web 端 | 局域网/Tailscale 认证接入、令牌撤销、断线重连与浏览器 Web 端发起/审批/观察轮次实机通过 |
+| **模块 6** | Android 纯原生双向端 | 纯原生 Kotlin + Jetpack Compose，双后端融合「远程连接电脑端桌面 Host 操控」与「手机本机独立运行 Agent（文件整理与免 Root 系统能力 + 前台保活）」 | arm64 真机（或模拟器预检 + 真机）验证远程操控与本机独立引擎均通过 |
 
 ## 历史版本记录
 
@@ -41,26 +46,28 @@ v0.1.0 排在最前面的理由见[第一个版本先做对话闭环](../../.age
 | 阶段 2 | DSH 双轨改动追踪、PR 批注 Diff、可反悔撤销、工作台与 LSP 闭环 | 已落地，决策与实测记录见[工作台、改动审查与代码诊断](../../.agents/notes/implemented/feature/2026-11-16-workbench-and-change-review.md)，现行契约见[架构地图](../architecture.md) |
 | 阶段 3 | Skills 与 `/` 菜单、现代 MCP 与 `web_fetch`、Hooks | 已落地，探针见[阶段 3 探针记录](../../.agents/notes/implemented/architecture/2026-11-27-stage3-probes.md)，现行契约见 [`skills`](../../plugins/host/skills/README.md)、[`mcp`](../../plugins/host/mcp/README.md)、[`tool-web`](../../plugins/host/tool-web/README.md)、[`hooks`](../../plugins/host/hooks/README.md) |
 | 阶段 3 | 异步多 Agent 与 Worktree、透明 Markdown 记忆、全量 FTS5 搜索与效率套件 | 已落地，现行契约见 [`subagents`](../../plugins/host/subagents/README.md)、[`memory`](../../plugins/host/memory/README.md)、[`search`](../../plugins/host/search/README.md)、[`palette`](../../plugins/desktop/palette/README.md)、[`notifications`](../../plugins/desktop/notifications/README.md) |
-| 阶段 4 | 安装包、更新、托盘与外部插件 | [分发与外部插件](../../.agents/notes/proposed/feature/2026-11-16-distribution-and-external-plugins.md)（开工时按蓝图升级） |
-| 阶段 5 | 外部 Agent（ACP）与 Android 双向端 | [驱动外部 Agent](../../.agents/notes/proposed/feature/2026-11-24-external-agents.md)、[Android](../../.agents/notes/proposed/architecture/2026-11-16-android.md) |
+| 方向重校准 | 终态直达原则、减法清单与 6 大模块顺序 | [方向重校准与终态直达路线图](../../.agents/notes/implemented/product/2026-12-05-direction-recalibration-and-end-state-roadmap.md) |
+| 模块 1 / 4 | 外部插件（TS+HMR+AI 自写）与桌面分发（托盘/更新/卸载/多窗口/i18n） | [分发与外部插件](../../.agents/notes/proposed/feature/2026-11-16-distribution-and-external-plugins.md)（其中外部插件部分按 2026-12-05 重校准开工前重写为 TS+HMR 终态） |
+| 模块 1 / 6 | 外部 Agent（ACP 标杆插件）与 Android 双向端 | [驱动外部 Agent](../../.agents/notes/proposed/feature/2026-11-24-external-agents.md)、[Android](../../.agents/notes/proposed/architecture/2026-11-16-android.md) |
 
 ## 还没有排进版本的能力
 
-以下能力已讨论并留作未来可选扩展，暂不纳入当前主线推进表：
+以下能力暂不纳入核心主线，后续可基于外部插件按需扩展：
 
 | 能力 | 现状与原因 |
 |---|---|
-| 多窗口 | 协议按多窗口设计（每窗口一条 GUI 连接、表单带修订号），目前单窗口优先，分屏先在单窗口内满足多会话并发需求 |
-| 界面语言切换 | 全部文案走词典架构，目前以简体中文为默认语言，待公开前再补英文词典与切换 |
-| 定时 / 循环自动化任务（Schedules） | 2026-11-25 访谈暂不纳入主线，未来可基于插件架构独立扩展 |
-| 内置本地网页预览 | 阶段 2 工作台不内置浏览器，直接用系统浏览器打开本地链接，未来可做可选插件 |
-| 桌面上的设备控制 | 操作外部桌面应用与浏览器，留作远期通用 Agent 扩展 |
+| 定时 / 循环自动化任务（Schedules / Cron） | 暂不进核心主线，未来可基于外部插件独立扩展 |
+| 多媒体原生端点（生图/修图/TTS/ASR） | 不塞进主对话 `ModelProtocol`，未来作为独立外部插件提供工具与 `/` 命令 |
+| 桌面上的设备控制（Computer Use） | 操作外部原生桌面应用，留作远期通用 Agent 插件扩展 |
+| macOS / Linux 桌面安装包 | 当前专注 Windows x64 极致打磨（保持 POSIX 抽象整洁），待接入 GitHub CI 后补打包与真机验收 |
+| 可选 Docker / WSL 容器沙箱 | 维持软件层 5 档权限 + 路径守卫 + Guardian 为默认，保留沙箱插槽供未来插件接入 |
 | 原生协议级 PDF 内容块 | `pi-ai` 四种协议均只传输文本与图片块；任意 PDF 及非文本文件通过落盘附件 + 路径交由模型按需用工具读取已通吃全部格式 |
 
 ## 推进原则
 
 - **追求最优解，不怕麻烦。** 不为了省事选缩水方案；拿不准的边界先在本机跑探针验证，再落地最好的架构。
+- **终态直达，不做阉割过渡版。** 每个能力模块直接按终态架构一次做到完美级，不人为拆出缩水 MVP 再返工。
 - **按依赖纵向打通。** 每块能力从 Host 契约、协议到桌面界面一次做通，不留无调用方的半成品。
-- **每次交付应用都可用。** 每个单元做完后类型检查通过、应用可正常启动。
+- **每次交付应用都可用。** 每个内聚单元验证通过即原子化 SSH 签名提交，模块收口完成实机验收与打包。
 - **范围变化先问再改。** 偏离核心定位或增删大范围方向时先与项目所有者确认。
 - **动手前先交叉核对事实。** 结合最新参考源码与已安装依赖版本核对边界，避免过时假设。

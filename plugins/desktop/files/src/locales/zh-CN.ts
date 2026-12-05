@@ -4,7 +4,7 @@ import type { Dictionary } from "@sokami/desktop-i18n";
 
 export const zhCN = {
   "files.tree.tabTitle": "文件",
-  "files.tree.launcher": "项目文件",
+  "files.tree.launcher": "文件",
   "files.tree.searchPlaceholder": "搜索文件名（Ctrl+P）…",
   "files.tree.clearSearch": "清除搜索",
   "files.tree.refresh": "刷新目录",
@@ -56,8 +56,14 @@ export const zhCN = {
   "files.dirtyClose.cancel": "继续编辑",
   "files.dirtyClose.discard": "不保存并关闭",
   "files.dirtyClose.saveAndClose": "保存并关闭",
+  "files.reloadDirty.title": "放弃本地修改并重新加载？",
+  "files.reloadDirty.description": "“{path}”包含尚未保存的修改，从磁盘重新加载后这些修改将会丢失。",
+  "files.reloadDirty.cancel": "保留本地修改",
+  "files.reloadDirty.confirm": "放弃并重新加载",
 
   "files.command.quickOpen": "快速打开项目文件",
+  "files.tree.ariaLabel": "项目文件树",
+  "files.tree.searchFailed": "搜索文件失败。",
 } satisfies Dictionary<"files">;
 
 declare module "@sokami/desktop-i18n" {

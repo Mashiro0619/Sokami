@@ -11,6 +11,7 @@ import type {} from "@sokami/desktop-settings";
 import type { TerminalDock } from "@sokami/desktop-shell";
 import type {} from "@sokami/host-terminals/protocol";
 import type { BackgroundJobInfo } from "@sokami/host-tool-shell/protocol";
+import { watchRemoved } from "@sokami/store";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { createElement } from "react";
 import { z } from "zod";
@@ -34,20 +35,48 @@ export const Config = z.strictObject({});
 const PANEL_TERMINAL_KIND = "terminal.dock";
 const PANEL_TERMINAL_KEY = "dock";
 
-function RegisteredBottomTerminal({ closeBottom, useBottomOpen, deps }: BottomTerminalProps) {
+function RegisteredBottomTerminal({
+  closeBottom,
+  useBottomOpen,
+  useState: useTerminalState,
+  useScope,
+  useConnection,
+  useTerminalDock,
+  deps,
+}: BottomTerminalProps) {
   const bottomOpen = useBottomOpen();
+  const state = useTerminalState();
+  const scope = useScope();
+  const connection = useConnection();
+  const dock = useTerminalDock();
   return createElement(TerminalWorkspace, {
     hostLocation: "bottom",
     visible: bottomOpen,
+    state,
+    scope,
+    connection,
+    dock,
     onCloseDrawer: closeBottom,
     deps,
   });
 }
 
-function RegisteredAsideTerminal({ active, deps }: PanelTabComponentProps & { readonly deps: TerminalWorkspaceDeps }) {
+function RegisteredAsideTerminal({
+  active,
+  useSource,
+  deps,
+}: PanelTabComponentProps & { readonly deps: TerminalWorkspaceDeps }) {
+  const state = useSource(deps.store);
+  const scope = useSource(deps.scopeSource);
+  const connection = useSource(deps.connectionSource);
+  const dock = useSource(deps.terminalDockSource);
   return createElement(TerminalWorkspace, {
     hostLocation: "aside",
     visible: active,
+    state,
+    scope,
+    connection,
+    dock,
     deps,
   });
 }
@@ -68,6 +97,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   let jobEventSeq = 0;
   let latestJobsSyncId = 0;
   const liveJobOverrides = new Map<BackgroundJobId, { seq: number; job: BackgroundJobInfo }>();
+  const removedJobTombstones = new Map<BackgroundJobId, number>();
   let disposed = false;
   ctx.effect(() => () => {
     disposed = true;
@@ -97,6 +127,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         if (disposed || syncId !== latestJobsSyncId) return;
         const merged = new Map<BackgroundJobId, BackgroundJobInfo>();
         for (const job of jobs) merged.set(job.id, job);
+        for (const [id, seq] of removedJobTombstones) {
+          if (seq > startedAtSeq) merged.delete(id);
+          else removedJobTombstones.delete(id);
+        }
         // Preserve any live `shell/jobUpdated` push that arrived while `shell/listJobs` was in-flight.
         for (const [id, entry] of liveJobOverrides) {
           if (entry.seq > startedAtSeq) merged.set(id, entry.job);
@@ -118,13 +152,18 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
   host.onNotification("shell/jobUpdated", ({ job }) => {
     jobEventSeq += 1;
+    removedJobTombstones.delete(job.id);
     liveJobOverrides.set(job.id, { seq: jobEventSeq, job });
     store.actions.upsertJob(job);
   });
   host.onNotification("shell/jobRemoved", ({ jobId }) => {
+    jobEventSeq += 1;
     liveJobOverrides.delete(jobId);
+    removedJobTombstones.set(jobId, jobEventSeq);
     store.actions.removeJob(jobId);
   });
+
+  const prevAsideTabByScope = new Map<string, { kind: string; key: string }>();
 
   const toggleDock = (target: TerminalDock): void => {
     shell.setTerminalDock(target);
@@ -137,18 +176,84 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         reveal: true,
       });
     } else {
+      prevAsideTabByScope.delete(panel.scopeSource.getSnapshot().scopeId);
       void panel.close(PANEL_TERMINAL_KIND, PANEL_TERMINAL_KEY);
       shell.setBottomOpen(true);
     }
   };
 
+  const resolveActiveScopeKey = (): string => {
+    const scope = panel.scopeSource.getSnapshot();
+    const isolatedSessionId =
+      scope.sessionId !== null &&
+      (scope.projectId === null || (scope.workspacePath !== null && scope.workspacePath !== scope.projectPath))
+        ? scope.sessionId
+        : null;
+    return terminalScopeKey(scope.projectId, isolatedSessionId);
+  };
+
+  ctx.plugin({
+    name: "terminal-sessions",
+    inject: ["sessions"],
+    apply(inner: Context) {
+      inner.effect(() =>
+        watchRemoved(
+          inner.sessions.listSource,
+          () => inner.sessions.list().map((s) => s.id),
+          (id) => {
+            store.actions.removeSessionTerminals(id);
+            autoSpawnedScopes.delete(terminalScopeKey(null, id));
+          },
+        ),
+      );
+    },
+  });
+
+  ctx.effect(() => {
+    const syncAsideActive = (): void => {
+      const isTerminal = panel.activeTabSource.getSnapshot()?.kind === PANEL_TERMINAL_KIND;
+      shell.setAsideTerminalActive(isTerminal);
+      if (!isTerminal) {
+        prevAsideTabByScope.delete(panel.scopeSource.getSnapshot().scopeId);
+      }
+    };
+    const syncAsideOpen = (): void => {
+      if (!shell.asideOpen.getSnapshot()) {
+        prevAsideTabByScope.delete(panel.scopeSource.getSnapshot().scopeId);
+      }
+    };
+    syncAsideActive();
+    const unsubTab = panel.activeTabSource.subscribe(syncAsideActive);
+    const unsubOpen = shell.asideOpen.subscribe(syncAsideOpen);
+    return () => {
+      unsubTab();
+      unsubOpen();
+      prevAsideTabByScope.clear();
+      shell.setAsideTerminalActive(false);
+    };
+  });
+
   ctx.effect(() =>
     shell.registerAsideTerminalToggle(() => {
+      const scopeId = panel.scopeSource.getSnapshot().scopeId;
       const asideIsOpen = shell.asideOpen.getSnapshot();
-      const activeKind = panel.activeTabSource.getSnapshot()?.kind;
-      if (asideIsOpen && activeKind === PANEL_TERMINAL_KIND) {
+      const activeTab = panel.activeTabSource.getSnapshot();
+      if (asideIsOpen && activeTab?.kind === PANEL_TERMINAL_KIND) {
+        const prev = prevAsideTabByScope.get(scopeId);
+        prevAsideTabByScope.delete(scopeId);
+        if (prev !== undefined) {
+          panel.activate(prev.kind, prev.key);
+          if (panel.activeTabSource.getSnapshot()?.kind !== PANEL_TERMINAL_KIND) {
+            return;
+          }
+        }
         shell.setAsideOpen(false);
         return;
+      }
+      if (asideIsOpen && activeTab !== null && activeTab.kind !== PANEL_TERMINAL_KIND) {
+        prevAsideTabByScope.set(scopeId, { kind: activeTab.kind, key: activeTab.key });
+      } else {
+        prevAsideTabByScope.delete(scopeId);
       }
       panel.open({
         kind: PANEL_TERMINAL_KIND,
@@ -176,7 +281,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           ...(preferredShell !== undefined ? { shell: preferredShell } : {}),
         });
         store.actions.upsertTerminal(terminal);
-        store.actions.setActive(terminalScopeKey(projectId), { kind: "pty", id: terminal.id });
+        store.actions.setActive(terminalScopeKey(terminal.projectId, terminal.sessionId), {
+          kind: "pty",
+          id: terminal.id,
+        });
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         toast.error(i18n.t("terminal.createFailed", { reason }));
@@ -213,9 +321,18 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       }
     },
     dismissJob: async (jobId) => {
-      store.actions.removeJob(jobId);
-      liveJobOverrides.delete(jobId);
-      await host.request("shell/dismissJob", { jobId }).catch(() => {});
+      try {
+        const res = await host.request("shell/dismissJob", { jobId });
+        if (res.dismissed) {
+          jobEventSeq += 1;
+          liveJobOverrides.delete(jobId);
+          removedJobTombstones.set(jobId, jobEventSeq);
+          store.actions.removeJob(jobId);
+        }
+      } catch (error: unknown) {
+        logger.warn("shell/dismissJob failed", { jobId, error });
+        toast.error(i18n.t("terminal.jobs.stopFailed"));
+      }
     },
     readJobOutput: async (jobId) => {
       const res = await host.request("shell/readJobOutput", { jobId });
@@ -230,7 +347,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   };
 
   const inspectJob = (jobId: BackgroundJobId): void => {
-    const scopeKey = terminalScopeKey(panel.scopeSource.getSnapshot().projectId);
+    const scopeKey = resolveActiveScopeKey();
     store.actions.setActive(scopeKey, { kind: "job", id: jobId });
     if (shell.terminalDock.getSnapshot() === "aside") {
       panel.open({
@@ -269,7 +386,13 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     {
       name: "workbench.bottom",
       inject: (): BottomTerminalInjected => ({
-        sources: { bottomOpen: shell.bottomOpen },
+        sources: {
+          bottomOpen: shell.bottomOpen,
+          state: store,
+          scope: panel.scopeSource,
+          connection: host.connection,
+          terminalDock: shell.terminalDock,
+        },
         deps,
       }),
     },

@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { newId } from "@sokami/contracts";
 import { foldContent } from "./fold-events.ts";
-import { createEmptySessionStats, foldSessionStats, hasSessionStatsActivity, isStatsRelevantEvent } from "./stats.ts";
-import { addTurn, createLog, endTurn, MODEL_ID, stepSnapshot } from "./testing.ts";
+import { createEmptySessionStats, foldSessionStats, hasSessionStatsActivity } from "./stats.ts";
+import { addTurn, createLog, endTurn, stepSnapshot } from "./testing.ts";
 
 test("empty session produces zero stats and reports no activity", () => {
   const log = createLog();
@@ -247,51 +247,6 @@ test("legacy pre-timing steps populate legacyOutput fallback without fabricating
   assert.equal(stats.decodeTokens, 0);
   assert.equal(stats.legacyOutputMs, 2_500);
   assert.equal(stats.legacyOutputTokens, 250);
-});
-
-test("isStatsRelevantEvent filters only events that can change stats", () => {
-  const log = createLog();
-  const turn = addTurn(log, { text: "hello", at: 1_000 });
-  const created = log.events[0];
-  const started = log.events[1];
-  const userMsg = log.events[2];
-  const stepStart = log.events[3];
-  assert.ok(created && started && userMsg && stepStart);
-  assert.equal(isStatsRelevantEvent(created), false);
-  assert.equal(isStatsRelevantEvent(started), false);
-  assert.equal(isStatsRelevantEvent(userMsg), false);
-  assert.equal(isStatsRelevantEvent(stepStart), false);
-
-  const renamedUser = log.add({ type: "session.renamed", turnId: null, body: { title: "Hi", source: "user" } });
-  assert.equal(isStatsRelevantEvent(renamedUser), false);
-
-  const renamedAuto = log.add({
-    type: "session.renamed",
-    turnId: null,
-    body: {
-      title: "Hi",
-      source: "auto",
-      usage: { inputTokens: 10, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0 },
-    },
-  });
-  assert.equal(isStatsRelevantEvent(renamedAuto), true);
-
-  const retried = log.add({
-    type: "turn.started",
-    turnId: newId("trn"),
-    body: { retryOf: turn.turnId },
-  });
-  assert.equal(isStatsRelevantEvent(retried), true);
-  assert.equal(
-    isStatsRelevantEvent(
-      log.add({
-        type: "session.model_changed",
-        turnId: null,
-        body: { modelId: MODEL_ID, reasoning: "off" },
-      }),
-    ),
-    false,
-  );
 });
 
 test("Guardian auto-review usage in tool.result details folds into auxiliaryUsage without polluting main usage", () => {

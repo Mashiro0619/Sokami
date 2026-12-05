@@ -8,19 +8,8 @@ import type {} from "@sokami/host-rpc";
 import type {} from "@sokami/host-settings";
 import { z } from "zod";
 import { LspClientProcess } from "./client.ts";
-import { findLspServerForFile, probeProjectLspServers } from "./presets.ts";
+import { clearLspPathLookupCache, findLspServerForFile, probeProjectLspServers } from "./presets.ts";
 import { type LspDiagnosticItem, LspErrorCode, type LspServerConfig, type LspServerStatus } from "./protocol.ts";
-
-export { LspClientProcess, resolveLspSpawn } from "./client.ts";
-export { encodeLspMessage, LspMessageParser } from "./framing.ts";
-export { detectLspLanguageId, findLspServerForFile, probeProjectLspServers } from "./presets.ts";
-export type {
-  LspDiagnosticItem,
-  LspDiagnosticSeverity,
-  LspServerConfig,
-  LspServerStatus,
-} from "./protocol.ts";
-export { LspErrorCode } from "./protocol.ts";
 
 declare module "@deepseek-ai/cordis" {
   interface Context {
@@ -36,10 +25,13 @@ export const Config = z.strictObject({});
 const IDLE_EVICT_MS = 15 * 60 * 1000;
 const EVICT_SWEEP_MS = 60 * 1000;
 
+const LSP_EXTENSION_RE = /^\.[a-z0-9][a-z0-9._-]*$/i;
+const RECHECK_CONCURRENCY = 4;
+
 const serverConfigSchema: z.ZodType<LspServerConfig> = z.strictObject({
   command: z.string().min(1),
   args: z.array(z.string()).exactOptional(),
-  extensions: z.array(z.string().min(1)).min(1),
+  extensions: z.array(z.string().regex(LSP_EXTENSION_RE, "extension must look like .ts or .py")).min(1),
   languageId: z.string().min(1).exactOptional(),
 });
 
@@ -58,6 +50,7 @@ export class LspService extends Service {
   private readonly deps: LspServiceDeps;
   private readonly clients = new Map<string, LspClientProcess>();
   private readonly rootGenerations = new Map<string, number>();
+  private globalGen = 0;
 
   private rootGenKey(projectRoot: string): string {
     return process.platform === "win32" ? projectRoot.toLowerCase() : projectRoot;
@@ -110,6 +103,7 @@ export class LspService extends Service {
 
   async status(projectId: ProjectId): Promise<{ enabled: boolean; servers: readonly LspServerStatus[] }> {
     const root = this.getProjectRoot(projectId);
+    clearLspPathLookupCache();
     const probed = await probeProjectLspServers(root, this.deps.getCustomServers());
     return {
       enabled: this.deps.isEnabled(),
@@ -130,8 +124,16 @@ export class LspService extends Service {
   async diagnoseFile(projectRoot: string, absFilePath: string, timeoutMs = 12_000): Promise<LspDiagnosticItem[]> {
     if (!this.deps.isEnabled()) return [];
     const gen = this.getRootGen(projectRoot);
+    const globalGen = this.globalGen;
     const server = await findLspServerForFile(projectRoot, absFilePath, this.deps.getCustomServers());
-    if (server === null || this.getRootGen(projectRoot) !== gen) return [];
+    if (
+      server === null ||
+      !this.deps.isEnabled() ||
+      this.getRootGen(projectRoot) !== gen ||
+      this.globalGen !== globalGen
+    ) {
+      return [];
+    }
 
     const key = this.keyFor(projectRoot, server.id);
     let client = this.clients.get(key);
@@ -154,18 +156,30 @@ export class LspService extends Service {
       .filter(([key]) => key.startsWith(prefix))
       .map(([, client]) => client);
     if (activeClients.length === 0) return [];
-    const items: LspDiagnosticItem[] = [];
+    const tasks: Array<{ client: LspClientProcess; file: string }> = [];
     for (const client of activeClients) {
-      const files = client.listOpenFiles().filter((file) => existsSync(file));
-      for (const file of files) {
-        try {
-          const found = await client.diagnoseFile(file, timeoutMs);
-          items.push(...found);
-        } catch {
-          // Ignore transient per-file LSP error during whole-project refresh.
-        }
+      for (const file of client.listOpenFiles()) {
+        if (existsSync(file)) tasks.push({ client, file });
       }
     }
+    if (tasks.length === 0) return [];
+    const items: LspDiagnosticItem[] = [];
+    let cursor = 0;
+    const workerCount = Math.min(RECHECK_CONCURRENCY, tasks.length);
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (cursor < tasks.length) {
+          const next = tasks[cursor++];
+          if (next === undefined || !this.deps.isEnabled()) break;
+          try {
+            const found = await next.client.diagnoseFile(next.file, timeoutMs);
+            items.push(...found);
+          } catch {
+            // Ignore transient per-file LSP error during whole-project refresh.
+          }
+        }
+      }),
+    );
     return items;
   }
 
@@ -206,6 +220,7 @@ export class LspService extends Service {
   }
 
   async stopAll(): Promise<void> {
+    this.globalGen += 1;
     for (const key of [...this.rootGenerations.keys()]) {
       this.rootGenerations.set(key, (this.rootGenerations.get(key) ?? 0) + 1);
     }

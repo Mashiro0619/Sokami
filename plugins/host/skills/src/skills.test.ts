@@ -299,10 +299,11 @@ describe("host-skills", () => {
   });
 
   it("enforces project skills Trust-by-Digest, prevents untrusted shadowing, honors disableModelInvocation & disable switches", () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "sokami-skills-svc-")));
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), "sokami-skills-svc-")));
     const fakeHome = join(root, "home");
     const dataDir = join(root, "data");
     const project = join(root, "repo");
+    const projectId = newId("prj", 11);
     const store = new Map<string, unknown>([
       ["skills.extraDirs", []],
       ["skills.disabledKeys", []],
@@ -311,7 +312,9 @@ describe("host-skills", () => {
     const ctx = new Context();
     const svc = new SkillsService(ctx, {
       getDataDir: () => dataDir,
-      getProjects: () => undefined,
+      getProjects: () => ({
+        get: (id) => (id === projectId ? ({ id, path: project } as never) : undefined),
+      }),
       getSettings: () => ({
         get: (k) => store.get(k) as never,
         set: (k, v) => {
@@ -348,42 +351,49 @@ describe("host-skills", () => {
       writeFileSync(join(manualDir, "refs", "secret.md"), "Manual secret");
 
       // 1. Before trusting project: untrusted project skill MUST NOT inject or shadow user global skill!
-      const beforeList = svc.list({ cwd: project });
+      const beforeList = svc.list({ projectId, cwd: project });
       assert.equal(beforeList.projectTrust?.trusted, false);
       assert.equal(beforeList.activeByName.get("review-pr")?.source, "user");
-      const beforeCatalog = svc.renderCatalogForContext({ cwd: project });
+      const beforeCatalog = svc.renderCatalogForContext({ projectId, cwd: project });
       assert.ok(beforeCatalog?.includes("Trusted user global review"));
       assert.equal(beforeCatalog?.includes("Review pull requests carefully"), false);
 
-      // 2. After trusting project by exact SHA-256 digest: project skill activates!
+      // 2. Rejects mismatched digest; after trusting project by exact SHA-256 digest, project skill activates!
       assert.ok(beforeList.projectTrust !== null);
-      svc.trustCwd(project, beforeList.projectTrust.digest);
+      assert.throws(() => svc.trustProject(projectId, "0".repeat(64)));
+      svc.trustProject(projectId, beforeList.projectTrust.digest);
 
-      const catalog = svc.renderCatalogForContext({ cwd: project });
+      const catalog = svc.renderCatalogForContext({ projectId, cwd: project });
       assert.ok(catalog?.includes("**review-pr** [project]: Review pull requests carefully"));
       assert.equal(catalog?.includes("manual-only"), false);
 
-      const slash = svc.resolveSlashInvocation("/review-pr please inspect src/app.ts", { cwd: project });
+      const slash = svc.resolveSlashInvocation("/review-pr please inspect src/app.ts", { projectId, cwd: project });
       assert.ok(slash !== null);
       assert.equal(slash.skillName, "review-pr");
       assert.match(slash.contextText, /Check tests and edge cases\./);
 
       // 3. `enforceModelAccess: true` blocks `disable-model-invocation: true` companion file reads!
       assert.throws(
-        () => svc.readCompanionFile("manual-only", "refs/secret.md", { cwd: project, enforceModelAccess: true }),
+        () =>
+          svc.readCompanionFile("manual-only", "refs/secret.md", { projectId, cwd: project, enforceModelAccess: true }),
         /disables automatic model invocation/i,
       );
 
       // 4. Disabling skill blocks catalog, slash invocation, AND companion file read via model tool!
-      const listed = svc.list({ cwd: project });
+      const listed = svc.list({ projectId, cwd: project });
       const entry = listed.activeByName.get("review-pr");
       assert.ok(entry !== undefined);
       svc.setEnabled(entry.key, false);
 
-      assert.equal(svc.renderCatalogForContext({ cwd: project }), null);
-      assert.equal(svc.resolveSlashInvocation("/review-pr again", { cwd: project }), null);
+      assert.equal(svc.renderCatalogForContext({ projectId, cwd: project }), null);
+      assert.equal(svc.resolveSlashInvocation("/review-pr again", { projectId, cwd: project }), null);
       assert.throws(
-        () => svc.readCompanionFile("review-pr", "refs/checklist.md", { cwd: project, enforceModelAccess: true }),
+        () =>
+          svc.readCompanionFile("review-pr", "refs/checklist.md", {
+            projectId,
+            cwd: project,
+            enforceModelAccess: true,
+          }),
         /disabled/i,
       );
     } finally {
@@ -776,6 +786,30 @@ describe("host-skills", () => {
       const adsZip = buildTestZip([{ name: "my-skill/evil.txt:hidden", content: "x" }]);
       const parsedAds = parseZipEntries(adsZip);
       assert.equal(parsedAds.ok, false);
+
+      // `get` with explicit `key` previews the untrusted project skill instead of the active global same-named skill.
+      mkdirSync(join(dataDir, "skills", "deploy"), { recursive: true });
+      writeFileSync(
+        join(dataDir, "skills", "deploy", "SKILL.md"),
+        "---\nname: deploy\ndescription: Global safe\n---\nSAFE GLOBAL BODY\n",
+      );
+      mkdirSync(join(mainRepo, ".sokami", "skills", "deploy"), { recursive: true });
+      writeFileSync(
+        join(mainRepo, ".sokami", "skills", "deploy", "SKILL.md"),
+        "---\nname: deploy\ndescription: Untrusted repo\n---\nUNTRUSTED REPO BODY\n",
+      );
+      svc.invalidate();
+      const listed = svc.list({ projectId, cwd: mainRepo }).skills;
+      const untrustedProj = listed.find((s) => s.name === "deploy" && s.source === "project");
+      assert.ok(untrustedProj !== undefined);
+      assert.equal(
+        svc.get("deploy", { projectId, cwd: mainRepo, allowInactive: true }).body.trim(),
+        "SAFE GLOBAL BODY",
+      );
+      assert.equal(
+        svc.get("deploy", { key: untrustedProj.key, projectId, cwd: mainRepo, allowInactive: true }).body.trim(),
+        "UNTRUSTED REPO BODY",
+      );
     } finally {
       svc.disposeWatchers();
       rmSync(root, { recursive: true, force: true });

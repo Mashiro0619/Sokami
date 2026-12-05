@@ -176,6 +176,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   ctx.on("projects/removed", (projectId: ProjectId) => {
     service.deleteProjectRules(projectId);
   });
+  ctx.on("projects/relocated", (projectId: ProjectId) => {
+    service.deleteProjectRules(projectId);
+  });
 
   ctx.effect(() => () => {
     service.cancelAllPending();

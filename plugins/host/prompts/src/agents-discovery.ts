@@ -3,7 +3,7 @@
 // - Nested on-demand: given file paths touched by tools, checks directories strictly between file parent and project root.
 // - `AGENTS.override.md` overrides same-directory `AGENTS.md` instead of concatenating both.
 
-import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, parse, relative, resolve } from "node:path";
 import type { DiscoveredRuleFile } from "./protocol.ts";
@@ -178,7 +178,13 @@ export function discoverNestedRules(
   for (const raw of touchedPaths) {
     const targetReal = safeRealpath(raw) ?? resolve(raw);
     if (!isInsideDir(targetReal, rootReal)) continue;
-    let cursor = dirname(targetReal);
+    let isDir = false;
+    try {
+      isDir = statSync(targetReal).isDirectory();
+    } catch {
+      isDir = false;
+    }
+    let cursor = isDir ? targetReal : dirname(targetReal);
     const localChain: string[] = [];
     while (isInsideDir(cursor, rootReal) && normalizeCompare(cursor) !== normalizeCompare(rootReal)) {
       const key = normalizeCompare(cursor);

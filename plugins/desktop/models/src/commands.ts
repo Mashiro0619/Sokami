@@ -217,9 +217,11 @@ export function createModelsCommands(options: ModelsCommandsOptions): ModelsComm
       try {
         const provider = await model.createProvider(providerInput(result.values));
         abortCheck("new");
+        const stillOnNew = store.getSnapshot().page.kind === "new";
         actions.createSucceeded(provider);
-        // A new provider is of no use without models: fetching them is the next step (unless fullUrl disables listing).
-        if (!provider.fullUrl) openRemote(provider.id);
+        // Only hijack into remote model listing when the user is still waiting on the new-provider view.
+        if (stillOnNew && !provider.fullUrl) openRemote(provider.id);
+        if (!stillOnNew) actions.showList();
       } catch (error) {
         const failure = saveFailure(error);
         if (failure.kind === "disconnected") actions.saveInterrupted(target);

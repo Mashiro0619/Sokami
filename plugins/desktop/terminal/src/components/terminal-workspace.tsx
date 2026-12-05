@@ -30,14 +30,18 @@ import {
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@sokami/ui-desktop/components/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
+import { ConfirmDialog } from "@sokami/ui-desktop/composed/confirm-dialog";
+import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
+import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { ChevronDown, Cpu, PanelBottom, PanelRight, Plus, Square, SquareTerminal, X } from "lucide-react";
-import { lazy, Suspense, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import {
   type ActiveTerminalEntry,
   isJobInProject,
   type TerminalDataBus,
   type TerminalStore,
+  type TerminalViewState,
   terminalScopeKey,
 } from "../store.ts";
 
@@ -72,6 +76,10 @@ export interface TerminalWorkspaceDeps {
 export interface TerminalWorkspaceProps {
   readonly hostLocation: TerminalDock;
   readonly visible: boolean;
+  readonly state: TerminalViewState;
+  readonly scope: PanelScope;
+  readonly connection: ConnectionState;
+  readonly dock: TerminalDock;
   readonly onCloseDrawer?: () => void;
   readonly deps: TerminalWorkspaceDeps;
 }
@@ -89,22 +97,34 @@ function JobOutputView({
   onKillJob(jobId: BackgroundJobId): void;
   onReadJobOutput(jobId: BackgroundJobId): Promise<string>;
 }) {
-  const [fullOutput, setFullOutput] = useState<{ jobId: BackgroundJobId; text: string } | null>(null);
+  const [fullOutput, setFullOutput] = useState<{ jobId: BackgroundJobId; text: string; outputBytes: number } | null>(
+    null,
+  );
   const [loadingJobId, setLoadingJobId] = useState<BackgroundJobId | null>(null);
   const [failedJobId, setFailedJobId] = useState<BackgroundJobId | null>(null);
-  const hasMore = job.outputBytes > new TextEncoder().encode(job.outputTail).byteLength;
+  const loadedForThisJob = fullOutput?.jobId === job.id ? fullOutput : null;
+  const tailBytes = new TextEncoder().encode(job.outputTail).byteLength;
+  const hasMore =
+    loadedForThisJob !== null ? job.outputBytes > loadedForThisJob.outputBytes : job.outputBytes > tailBytes;
   const loadingFull = loadingJobId === job.id;
   const loadFailed = failedJobId === job.id;
 
-  const displayed = fullOutput?.jobId === job.id ? fullOutput.text : job.outputTail;
+  const displayed = loadedForThisJob !== null ? loadedForThisJob.text : job.outputTail;
 
   const handleLoadFull = (): void => {
     if (!connected || loadingFull) return;
     const targetJobId = job.id;
+    const snapshotBytes = job.outputBytes;
     setLoadingJobId(targetJobId);
     setFailedJobId((prev) => (prev === targetJobId ? null : prev));
     void onReadJobOutput(targetJobId)
-      .then((text) => setFullOutput({ jobId: targetJobId, text }))
+      .then((text) =>
+        setFullOutput({
+          jobId: targetJobId,
+          text,
+          outputBytes: Math.max(snapshotBytes, new TextEncoder().encode(text).byteLength),
+        }),
+      )
       .catch(() => setFailedJobId(targetJobId))
       .finally(() => setLoadingJobId((prev) => (prev === targetJobId ? null : prev)));
   };
@@ -157,22 +177,55 @@ function JobOutputView({
   );
 }
 
-export function TerminalWorkspace({ hostLocation, visible, onCloseDrawer, deps }: TerminalWorkspaceProps) {
-  const { store, dataBus, scopeSource, connectionSource, terminalDockSource, t } = deps;
-  const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
-  const scope = useSyncExternalStore(scopeSource.subscribe, scopeSource.getSnapshot);
-  const connection = useSyncExternalStore(connectionSource.subscribe, connectionSource.getSnapshot);
-  const dock = useSyncExternalStore(terminalDockSource.subscribe, terminalDockSource.getSnapshot);
+export function TerminalWorkspace({
+  hostLocation,
+  visible,
+  state,
+  scope,
+  connection,
+  dock,
+  onCloseDrawer,
+  deps,
+}: TerminalWorkspaceProps) {
+  const { store, dataBus, t } = deps;
 
   const connected = connection.state === "connected";
   const projectId = scope.projectId;
   const sessionId = scope.sessionId;
-  const scopeKey = terminalScopeKey(projectId);
+  const isolatedSessionId =
+    sessionId !== null &&
+    (projectId === null || (scope.workspacePath !== null && scope.workspacePath !== scope.projectPath))
+      ? sessionId
+      : null;
+  const scopeKey = terminalScopeKey(projectId, isolatedSessionId);
   const [creating, setCreating] = useState(false);
+  const creatingSlow = useLasting(creating);
+  const [confirmAction, setConfirmAction] = useState<
+    | { readonly kind: "closePty"; readonly id: TerminalId; readonly title: string }
+    | { readonly kind: "killPty"; readonly id: TerminalId; readonly title: string }
+    | { readonly kind: "killJob"; readonly id: BackgroundJobId; readonly command: string }
+    | null
+  >(null);
+
+  // Clear pending close/kill confirmation when switching scope or after the target PTY/job exits.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset confirmation when workspace scope changes.
+  useEffect(() => {
+    setConfirmAction(null);
+  }, [scopeKey]);
+
+  useEffect(() => {
+    if (confirmAction === null) return;
+    if (confirmAction.kind === "killJob") {
+      const job = state.jobs.find((item) => item.id === confirmAction.id);
+      if (job === undefined || job.status !== "running") setConfirmAction(null);
+    } else if (!state.terminals.some((item) => item.id === confirmAction.id)) {
+      setConfirmAction(null);
+    }
+  }, [confirmAction, state.jobs, state.terminals]);
 
   const scopeTerminals = useMemo(
-    () => state.terminals.filter((item) => item.projectId === projectId),
-    [state.terminals, projectId],
+    () => state.terminals.filter((item) => terminalScopeKey(item.projectId, item.sessionId) === scopeKey),
+    [state.terminals, scopeKey],
   );
 
   const rawActive = state.activeByScope[scopeKey] ?? null;
@@ -206,7 +259,7 @@ export function TerminalWorkspace({ hostLocation, visible, onCloseDrawer, deps }
     if (deps.autoSpawnedScopes.has(scopeKey)) return;
     deps.autoSpawnedScopes.add(scopeKey);
     setCreating(true);
-    void deps.createTerminal(projectId, undefined, sessionId).finally(() => setCreating(false));
+    void deps.createTerminal(projectId, undefined, isolatedSessionId).finally(() => setCreating(false));
   }, [
     activeInThisHost,
     connected,
@@ -215,14 +268,14 @@ export function TerminalWorkspace({ hostLocation, visible, onCloseDrawer, deps }
     scopeJobs.length,
     scopeKey,
     projectId,
-    sessionId,
+    isolatedSessionId,
     deps,
   ]);
 
   const handleCreate = (shell?: TerminalShellPreference): void => {
     if (!connected || creating) return;
     setCreating(true);
-    void deps.createTerminal(projectId, shell, sessionId).finally(() => setCreating(false));
+    void deps.createTerminal(projectId, shell, isolatedSessionId).finally(() => setCreating(false));
   };
 
   // If the terminal is currently docked in the OTHER location (e.g. bottom drawer opened while docked in aside),
@@ -270,19 +323,20 @@ export function TerminalWorkspace({ hostLocation, visible, onCloseDrawer, deps }
           className="min-w-0 flex-1 gap-0"
         >
           <TabsList
-            variant="line"
+            variant="pill"
+            size="auto"
             aria-label={t("terminal.title")}
-            className="h-auto! w-full justify-start gap-1 overflow-x-auto p-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            className="w-full justify-start gap-1 scroll-fade-x overflow-x-auto p-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           >
             {scopeTerminals.map((term) => {
               const isActive = activeEntry?.kind === "pty" && activeEntry.id === term.id;
               return (
-                <div key={term.id} className="group/tab relative flex max-w-44 shrink-0 items-center">
+                <div key={term.id} className="group/tab relative flex max-w-60 shrink-0 items-center">
                   <TabsTrigger
                     value={`pty:${term.id}`}
                     data-slot="terminal-tab"
                     data-terminal-id={term.id}
-                    className="h-7 w-full min-w-0 flex-none cursor-pointer gap-1.5 overflow-hidden rounded-md pr-7 pl-2 text-xs font-normal after:hidden not-data-active:group-hover/tab:bg-accent/50! data-active:bg-accent! data-active:font-medium data-active:text-accent-foreground!"
+                    className="h-7 w-full min-w-0 flex-none cursor-pointer gap-1.5 overflow-hidden rounded-md pr-7 pl-2 text-xs font-normal not-data-active:group-hover/tab:bg-muted data-active:font-medium"
                   >
                     <span
                       className={cn(
@@ -294,38 +348,37 @@ export function TerminalWorkspace({ hostLocation, visible, onCloseDrawer, deps }
                     <SquareTerminal className="size-3 shrink-0 opacity-75" aria-hidden="true" />
                     <span className="min-w-0 truncate">{term.title}</span>
                   </TabsTrigger>
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon-xs"
-                          aria-label={t("terminal.closeTab")}
-                          className={cn(
-                            "absolute right-1 z-10 size-5 text-muted-foreground transition-opacity hover:bg-background/70 hover:text-foreground focus-visible:opacity-100",
-                            isActive
-                              ? "opacity-75 hover:opacity-100"
-                              : "opacity-0 group-hover/tab:opacity-75 hover:opacity-100",
-                          )}
-                          onClick={() => void deps.closeTerminal(term.id)}
-                        />
+                  <IconActionButton
+                    tooltip={t("terminal.closeTab")}
+                    side="bottom"
+                    size="icon-xs"
+                    tabIndex={isActive ? 0 : -1}
+                    className={cn(
+                      "absolute right-0.5 z-10 size-6 text-muted-foreground transition-opacity hover:bg-background/70 hover:text-foreground group-focus-within/tab:opacity-100 pointer-coarse:opacity-100",
+                      isActive
+                        ? "opacity-75 hover:opacity-100"
+                        : "opacity-0 group-hover/tab:opacity-75 group-focus-within/tab:opacity-75 hover:opacity-100 focus-visible:opacity-100",
+                    )}
+                    onClick={() => {
+                      if (term.status === "running") {
+                        setConfirmAction({ kind: "closePty", id: term.id, title: term.title });
+                      } else {
+                        void deps.closeTerminal(term.id);
                       }
-                    >
-                      <X className="size-3" />
-                    </TooltipTrigger>
-                    <TooltipContent side="bottom">{t("terminal.closeTab")}</TooltipContent>
-                  </Tooltip>
+                    }}
+                  >
+                    <X className="size-3" />
+                  </IconActionButton>
                 </div>
               );
             })}
 
             {scopeJobs.map((job) => (
-              <div key={job.id} className="group/tab flex flex-none items-center rounded-md hover:bg-accent/50">
+              <div key={job.id} className="group/tab flex flex-none items-center rounded-md">
                 <TabsTrigger
                   value={`job:${job.id}`}
                   data-slot="terminal-job-tab"
-                  className="h-7 max-w-44 flex-none gap-1.5 rounded-md px-2 text-xs font-normal after:hidden data-active:bg-accent! data-active:font-medium data-active:text-accent-foreground! hover:bg-transparent"
+                  className="h-7 max-w-44 flex-none gap-1.5 rounded-md px-2 text-xs font-normal not-data-active:hover:bg-muted data-active:font-medium"
                 >
                   {job.status === "running" ? (
                     <Spinner className="size-3 shrink-0" />
@@ -338,23 +391,15 @@ export function TerminalWorkspace({ hostLocation, visible, onCloseDrawer, deps }
                   <span className="min-w-0 truncate font-mono text-xs">{job.command}</span>
                 </TabsTrigger>
                 {job.status !== "running" ? (
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon-xs"
-                          aria-label={t("terminal.jobs.closeTab")}
-                          className="mr-0.5 size-5 opacity-60 hover:opacity-100"
-                          onClick={() => void deps.dismissJob(job.id)}
-                        />
-                      }
-                    >
-                      <X className="size-3" />
-                    </TooltipTrigger>
-                    <TooltipContent side="bottom">{t("terminal.jobs.closeTab")}</TooltipContent>
-                  </Tooltip>
+                  <IconActionButton
+                    tooltip={t("terminal.jobs.closeTab")}
+                    side="bottom"
+                    size="icon-xs"
+                    className="mr-0.5 size-5 opacity-60 hover:opacity-100"
+                    onClick={() => void deps.dismissJob(job.id)}
+                  >
+                    <X className="size-3" />
+                  </IconActionButton>
                 ) : null}
               </div>
             ))}
@@ -364,23 +409,15 @@ export function TerminalWorkspace({ hostLocation, visible, onCloseDrawer, deps }
         {/* Right controls: New Terminal + Shell picker + Dock toggle + Close drawer */}
         <div className="flex shrink-0 items-center gap-0.5">
           <ButtonGroup>
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    disabled={!connected || creating}
-                    aria-label={t("terminal.new")}
-                    onClick={() => handleCreate()}
-                  />
-                }
-              >
-                {creating ? <Spinner className="size-3" /> : <Plus className="size-3.5" />}
-              </TooltipTrigger>
-              <TooltipContent>{t("terminal.new")}</TooltipContent>
-            </Tooltip>
+            <IconActionButton
+              tooltip={t("terminal.new")}
+              size="icon-xs"
+              wrapDisabledTooltip={false}
+              disabled={!connected || creating}
+              onClick={() => handleCreate()}
+            >
+              {creatingSlow ? <Spinner className="size-3" /> : <Plus className="size-3.5" />}
+            </IconActionButton>
 
             {state.shells.length > 0 ? (
               <DropdownMenu>
@@ -411,63 +448,34 @@ export function TerminalWorkspace({ hostLocation, visible, onCloseDrawer, deps }
           </ButtonGroup>
 
           {activePty !== null && activePty.status === "running" ? (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    className="size-6 text-muted-foreground hover:text-destructive"
-                    aria-label={t("terminal.kill")}
-                    onClick={() => void deps.killTerminal(activePty.id)}
-                  />
-                }
-              >
-                <Square className="size-3" />
-              </TooltipTrigger>
-              <TooltipContent>{t("terminal.kill")}</TooltipContent>
-            </Tooltip>
+            <IconActionButton
+              tooltip={t("terminal.kill")}
+              size="icon-xs"
+              className="size-6 text-muted-foreground hover:text-destructive"
+              onClick={() => setConfirmAction({ kind: "killPty", id: activePty.id, title: activePty.title })}
+            >
+              <Square className="size-3" />
+            </IconActionButton>
           ) : null}
 
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  className="size-6 text-muted-foreground hover:text-foreground"
-                  aria-label={hostLocation === "bottom" ? t("terminal.dockToAside") : t("terminal.dockToBottom")}
-                  onClick={() => deps.toggleDock(hostLocation === "bottom" ? "aside" : "bottom")}
-                />
-              }
-            >
-              {hostLocation === "bottom" ? <PanelRight className="size-3.5" /> : <PanelBottom className="size-3.5" />}
-            </TooltipTrigger>
-            <TooltipContent>
-              {hostLocation === "bottom" ? t("terminal.dockToAside") : t("terminal.dockToBottom")}
-            </TooltipContent>
-          </Tooltip>
+          <IconActionButton
+            tooltip={hostLocation === "bottom" ? t("terminal.dockToAside") : t("terminal.dockToBottom")}
+            size="icon-xs"
+            className="size-6 text-muted-foreground hover:text-foreground"
+            onClick={() => deps.toggleDock(hostLocation === "bottom" ? "aside" : "bottom")}
+          >
+            {hostLocation === "bottom" ? <PanelRight className="size-3.5" /> : <PanelBottom className="size-3.5" />}
+          </IconActionButton>
 
           {onCloseDrawer !== undefined ? (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    className="size-6 text-muted-foreground hover:text-foreground"
-                    aria-label={t("terminal.closeDrawer")}
-                    onClick={onCloseDrawer}
-                  />
-                }
-              >
-                <X className="size-3.5" />
-              </TooltipTrigger>
-              <TooltipContent>{t("terminal.closeDrawer")}</TooltipContent>
-            </Tooltip>
+            <IconActionButton
+              tooltip={t("terminal.closeDrawer")}
+              size="icon-xs"
+              className="size-6 text-muted-foreground hover:text-foreground"
+              onClick={onCloseDrawer}
+            >
+              <X className="size-3.5" />
+            </IconActionButton>
           ) : null}
         </div>
       </div>
@@ -558,13 +566,49 @@ export function TerminalWorkspace({ hostLocation, visible, onCloseDrawer, deps }
                 job={activeJob}
                 connected={connected}
                 t={t}
-                onKillJob={(jobId) => void deps.killJob(jobId)}
+                onKillJob={(jobId) => setConfirmAction({ kind: "killJob", id: jobId, command: activeJob.command })}
                 onReadJobOutput={(jobId) => deps.readJobOutput(jobId)}
               />
             ) : null}
           </>
         )}
       </div>
+
+      <ConfirmDialog
+        open={confirmAction !== null}
+        onOpenChange={(open) => {
+          if (!open) setConfirmAction(null);
+        }}
+        title={
+          confirmAction?.kind === "closePty"
+            ? t("terminal.confirm.closeRunningTitle")
+            : confirmAction?.kind === "killPty"
+              ? t("terminal.confirm.killTitle")
+              : t("terminal.confirm.stopJobTitle")
+        }
+        description={
+          confirmAction?.kind === "closePty"
+            ? t("terminal.confirm.closeRunningBody", { title: confirmAction.title })
+            : confirmAction?.kind === "killPty"
+              ? t("terminal.confirm.killBody", { title: confirmAction.title })
+              : t("terminal.confirm.stopJobBody", { command: confirmAction?.command ?? "" })
+        }
+        cancelLabel={t("terminal.confirm.cancel")}
+        confirmLabel={
+          confirmAction?.kind === "closePty"
+            ? t("terminal.confirm.closeRunningAction")
+            : confirmAction?.kind === "killPty"
+              ? t("terminal.confirm.killAction")
+              : t("terminal.confirm.stopJobAction")
+        }
+        confirmVariant="destructive"
+        onConfirm={() => {
+          if (confirmAction === null) return;
+          if (confirmAction.kind === "closePty") return deps.closeTerminal(confirmAction.id);
+          if (confirmAction.kind === "killPty") return deps.killTerminal(confirmAction.id);
+          return deps.killJob(confirmAction.id);
+        }}
+      />
     </div>
   );
 }

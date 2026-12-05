@@ -43,6 +43,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const deferThresholdSrc = settings.source("mcp.deferThreshold");
   const webFetchEnabledSrc = settings.source("tool-web.enabled");
   const webFetchLocalhostSrc = settings.source("tool-web.allowLocalhost");
+  const webFetchTunFakeIpSrc = settings.source("tool-web.allowTunFakeIp");
 
   const stateStore = createStore<McpViewState>({
     loading: false,
@@ -51,6 +52,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     totalEnabledTools: 0,
     webFetchEnabled: webFetchEnabledSrc.getSnapshot() ?? true,
     webFetchAllowLocalhost: webFetchLocalhostSrc.getSnapshot() ?? false,
+    webFetchAllowTunFakeIp: webFetchTunFakeIpSrc.getSnapshot() ?? false,
   });
 
   const syncSettingsIntoStore = (): void => {
@@ -60,11 +62,13 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       deferThreshold: deferThresholdSrc.getSnapshot() ?? prev.deferThreshold,
       webFetchEnabled: webFetchEnabledSrc.getSnapshot() ?? true,
       webFetchAllowLocalhost: webFetchLocalhostSrc.getSnapshot() ?? false,
+      webFetchAllowTunFakeIp: webFetchTunFakeIpSrc.getSnapshot() ?? false,
     });
   };
   ctx.effect(() => deferThresholdSrc.subscribe(syncSettingsIntoStore));
   ctx.effect(() => webFetchEnabledSrc.subscribe(syncSettingsIntoStore));
   ctx.effect(() => webFetchLocalhostSrc.subscribe(syncSettingsIntoStore));
+  ctx.effect(() => webFetchTunFakeIpSrc.subscribe(syncSettingsIntoStore));
 
   const connectedStore = createStore<boolean>(host.connection.getSnapshot().state === "connected");
   ctx.effect(() =>
@@ -150,7 +154,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         toast(i18n.t("mcp.slash.promptInserted", { name: commandName }));
       }
     } catch (error) {
-      toast(i18n.t("mcp.slash.promptFailed"));
+      toast.error(i18n.t("mcp.slash.promptFailed"));
       throw error;
     }
   };
@@ -205,7 +209,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       id: "mcp-prompt-args",
       order: 25,
       inject: () => ({
-        pendingSource: promptArgsStore,
+        sources: {
+          pending: promptArgsStore,
+        },
         onSubmit: async (pending: PendingPromptArgs, args: Record<string, string>) => {
           await insertMcpPrompt(pending.prompt, pending.commandName, pending.target, args);
         },
@@ -213,6 +219,16 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       }),
     },
     PromptArgsDialog,
+  );
+
+  let mcpDirty = false;
+  ctx.effect(() =>
+    settings.registerPageGuard("mcp", {
+      isDirty: () => mcpDirty,
+      discard: () => {
+        mcpDirty = false;
+      },
+    }),
   );
 
   ctx.slots.register(
@@ -226,8 +242,13 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         keywords: "mcp.settings.keywords",
       },
       inject: () => ({
-        stateSource: stateStore,
-        connectedSource: connectedStore,
+        sources: {
+          state: stateStore,
+          connected: connectedStore,
+        },
+        onDirtyChange: (dirty: boolean) => {
+          mcpDirty = dirty;
+        },
         onReload: () => reload(),
         onUpsertServer: async (config: McpServerConfig) => {
           await host.request("mcp/upsertServer", { config });
@@ -284,6 +305,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         },
         onSetWebFetchAllowLocalhost: async (allow: boolean) => {
           await settings.set("tool-web.allowLocalhost", allow);
+        },
+        onSetWebFetchAllowTunFakeIp: async (allow: boolean) => {
+          await settings.set("tool-web.allowTunFakeIp", allow);
         },
         onStoreSecret: async (serverKey: string, secret: string) =>
           host.request("mcp/storeSecret", { serverKey, secret }),

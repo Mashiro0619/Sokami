@@ -5,6 +5,7 @@ import type { Dictionary } from "@sokami/desktop-i18n";
 export const zhCN = {
   "projects.sidebar.label": "项目",
   "projects.sidebar.add": "添加项目",
+  "projects.sidebar.emptyAdd": "添加本地项目文件夹…",
   "projects.sidebar.loading": "正在加载项目…",
   "projects.sidebar.loadFailed": "无法加载项目。",
   "projects.sidebar.retry": "重试",

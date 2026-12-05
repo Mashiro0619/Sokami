@@ -22,7 +22,7 @@ export const zhCN = {
   "skills.settings.dropHint": "松开鼠标以导入技能文件夹、SKILL.md 或 .zip / .skill 压缩包",
   "skills.settings.addDir": "添加扫描目录",
   "skills.settings.addDirTooltip":
-    "外链本地目录并持续扫描（不复制文件）；如需复制到 Sokami 独立管理请使用「导入本地技能」",
+    "外链本地目录并持续扫描（不复制文件）；如需复制到 Sokami 独立管理请使用“导入本地技能”",
   "skills.settings.pickDirTitle": "选择自定义技能扫描目录",
   "skills.settings.rootsTitle": "生效扫描目录",
   "skills.settings.rootsHint": "仅扫描 Sokami 托管目录、自定义目录与当前项目目录（共 {count} 个）",
@@ -32,7 +32,7 @@ export const zhCN = {
   "skills.settings.removeDone": "已从 Sokami 移除技能 /{name}（不影响外部原目录）。",
   "skills.settings.emptyTitle": "尚未安装任何技能",
   "skills.settings.empty":
-    "可直接导入或拖入本地技能文件夹、SKILL.md 或 .zip/.skill 压缩包，也可前往「发现外部技能」挑选导入。",
+    "可直接导入或拖入本地技能文件夹、SKILL.md 或 .zip/.skill 压缩包，也可前往“发现外部技能”挑选导入。",
   "skills.settings.emptyDiscoverCta": "浏览发现的 {count} 个外部技能",
   "skills.settings.noMatch": "没有匹配当前筛选条件的技能。",
   "skills.settings.sourceProject": "项目技能",
@@ -55,7 +55,7 @@ export const zhCN = {
   "skills.settings.trustDone": "已信任当前项目的技能配置。",
   "skills.settings.revokeDone": "已撤销当前项目的技能信任。",
   "skills.settings.discoverHint":
-    "以下为在本机 .agents、.claude、.codex、.cursor、.gemini 等目录只读发现的技能（相同内容已自动去重）。点击「导入」会复制到 Sokami 独立目录，不会修改原文件。",
+    "以下为在本机 .agents、.claude、.codex、.cursor、.gemini 等目录只读发现的技能（相同内容已自动去重）。点击“导入”会复制到 Sokami 独立目录，不会修改原文件。",
   "skills.settings.discoverEmpty": "未在本机外部工具目录中发现可导入的技能。",
   "skills.settings.discoverListTitle": "可导入的外部技能（{count}）",
   "skills.settings.filterAllSources": "全部来源（{count}）",
@@ -83,6 +83,13 @@ export const zhCN = {
   "skills.settings.previewCompanions": "附属文件（{count}）",
   "skills.settings.previewAllowedTools": "建议工具：{tools}",
   "skills.settings.previewClose": "关闭",
+  "skills.settings.copyBody": "复制内容",
+  "skills.settings.copied": "已复制",
+  "skills.settings.removeSkillConfirmTitle": "移除已安装技能？",
+  "skills.settings.removeSkillConfirmBody": "将删除技能“{name}”及其托管目录，此操作无法撤回。",
+  "skills.settings.removeDirConfirmTitle": "移除扫描目录？",
+  "skills.settings.removeDirConfirmBody": "将停止扫描“{dir}”中的技能（不会删除磁盘文件夹）。",
+  "skills.settings.confirmCancel": "取消",
 } satisfies Dictionary<"skills">;
 
 declare module "@sokami/desktop-i18n" {

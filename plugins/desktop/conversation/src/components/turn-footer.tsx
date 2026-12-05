@@ -39,6 +39,8 @@ const REASONING = {
   max: "conversation.reasoning.max",
 } as const satisfies Record<AssistantMessageItem["request"]["reasoning"], string>;
 
+const MODEL_LIST_FORMAT = new Intl.ListFormat("zh-CN", { type: "conjunction", style: "narrow" });
+
 /** The model's name as a text button; what the request was made with shows in a HoverCard when pointing or focusing. */
 function ModelInfo({
   item,
@@ -59,13 +61,15 @@ function ModelInfo({
         delay={250}
         closeDelay={150}
         render={
-          <button
+          <Button
             type="button"
-            className="min-w-0 cursor-default truncate rounded-sm outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            variant="ghost"
+            size="xs"
+            className="h-6 min-w-0 max-w-full cursor-default px-1 font-normal text-muted-foreground hover:bg-transparent hover:text-foreground"
           />
         }
       >
-        {model.name}
+        <span className="truncate">{model.name}</span>
       </HoverCardTrigger>
       <HoverCardContent side="top" align="end" className="flex w-auto max-w-xs flex-col gap-1 text-xs">
         <span>{t("conversation.status.provider", { name: provider.name })}</span>
@@ -129,10 +133,12 @@ function TurnUsagePopover({ usage, t }: { usage: TurnUsageSummary; t: Translate 
     <Popover>
       <PopoverTrigger
         render={
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="xs"
             aria-label={t("conversation.stats.turnUsageLabel", { total: totalCompact })}
-            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-muted-foreground tabular-nums transition-colors outline-none hover:bg-accent/70 hover:text-foreground data-popup-open:bg-accent data-popup-open:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            className="h-6 shrink-0 gap-1 px-1.5 font-normal text-muted-foreground tabular-nums hover:text-foreground data-popup-open:bg-accent data-popup-open:text-foreground"
           />
         }
       >
@@ -160,7 +166,9 @@ function TurnUsagePopover({ usage, t }: { usage: TurnUsageSummary; t: Translate 
           {usage.models.length > 0 ? (
             <>
               <dt className="text-muted-foreground">{t("conversation.stats.modelLabel")}</dt>
-              <dd className="min-w-0 text-right font-medium break-words text-foreground">{usage.models.join("、")}</dd>
+              <dd className="min-w-0 text-right font-medium break-words text-foreground">
+                {MODEL_LIST_FORMAT.format(usage.models)}
+              </dd>
             </>
           ) : null}
           {cacheHit !== null ? (
@@ -261,7 +269,7 @@ export interface TurnFooterProps {
   onFork(): void;
 }
 
-/** One row that does not wrap: the actions keep their size, the model's name is what gets cut. */
+/** Actions and metadata row: wraps cleanly on narrow panes while keeping action buttons at fixed size. */
 export function TurnFooter({
   footer,
   turnUsage,
@@ -338,16 +346,25 @@ export function TurnFooter({
         </p>
       ) : null}
       {row && (actions || info !== null || showTurnUsage) ? (
-        <div className="flex h-6 min-w-0 items-center gap-1 text-xs text-muted-foreground">
+        <div className="flex min-h-6 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
           {actions ? (
             <div
               className={cn(
-                "-ml-1 flex shrink-0 items-center gap-0.5",
+                "-ml-1 flex shrink-0 items-center gap-0.5 transition-opacity",
                 // Earlier turns show their actions to the pointer and to the keyboard, and while one of them runs.
-                !last && !forkPending && "opacity-0 group-focus-within/turn:opacity-100 group-hover/turn:opacity-100",
+                !last &&
+                  !forkPending &&
+                  "pointer-events-none opacity-0 group-focus-within/turn:pointer-events-auto group-focus-within/turn:opacity-100 group-hover/turn:pointer-events-auto group-hover/turn:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100",
               )}
             >
-              {footer.copy ? <CopyButton label={t("conversation.status.copy")} variant="icon" onCopy={onCopy} /> : null}
+              {footer.copy ? (
+                <CopyButton
+                  label={t("conversation.status.copy")}
+                  copiedLabel={t("conversation.status.copied")}
+                  variant="icon"
+                  onCopy={onCopy}
+                />
+              ) : null}
               {footer.retry === "hidden" ? null : (
                 <Tooltip>
                   <TooltipTrigger render={<span className="inline-flex" />}>
@@ -356,8 +373,7 @@ export function TurnFooter({
                       size="icon-xs"
                       aria-label={t("conversation.status.retry")}
                       disabled={footer.retry === "disabled" || retryPending}
-                      // The focus stays on the button while its request runs.
-                      focusableWhenDisabled={retryPending}
+                      focusableWhenDisabled
                       onClick={onRetry}
                     >
                       {retrySlow ? <Spinner className="size-3" /> : <RotateCw />}
@@ -374,8 +390,7 @@ export function TurnFooter({
                       size="icon-xs"
                       aria-label={t("conversation.fork.action")}
                       disabled={footer.fork === "disabled" || forkBusy}
-                      // The focus stays on the button while its request runs.
-                      focusableWhenDisabled={forkPending}
+                      focusableWhenDisabled
                       onClick={onFork}
                     >
                       {forkSlow ? <Spinner className="size-3" /> : <GitFork />}

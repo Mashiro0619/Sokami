@@ -107,7 +107,7 @@
 - 控件显示的是镜像里的值，经 `ctx.settings.source(key)` 生成的钩子读取。操作时调用注入的回调，回调里调用 `ctx.settings.set()`；界面不抢先显示新值，`settings/changed` 到达后控件随镜像改变。
 - 写入失败时，在发起它的那一行下方显示错误，保留到这个控件下一次写入成功或页面卸载。控件仍然显示镜像里的值，也就是失败之前的值。
 - 连接状态不是 `connected` 时（`ctx.host.connection`），禁用要写设置的控件，并在它旁边说明原因。
-- 页面组件会在换页和离开设置视图时卸载，离开不会被页面拦截。要保留的未提交输入放进页面所属插件的视图 store。
+- 页面组件会在换页和离开设置视图时卸载；含未保存草稿的表单页应经 `ctx.settings.registerPageGuard(pageKey, { isDirty, discard })` 注册守卫，切页、关闭、`settings.open({ page })` 或 `settings.close`（含 `Ctrl+K` / `Ctrl+Shift+F` 切换）均先弹确认框；存在未保存改动时，左侧搜索仅过滤目录项，不自动切换或卸载当前脏页。需要跨打开周期保留的输入放进页面所属插件的视图 store。
 
 ### 文案
 
@@ -120,7 +120,6 @@
 | `settings.command.close` | 返回工作台 | 命令 `settings.close` 的标题 |
 | `settings.view.label` | 设置 | 目录的可访问名称 |
 | `settings.view.back` | 返回 | “返回”按钮 |
-| `settings.view.commandHint` | {title}（{key}） | 侧栏入口与“返回”按钮的悬停提示：命令的标题加键位 |
 | `settings.view.loading` | 正在读取设置… | 加载 |
 | `settings.view.loadFailed` | 无法读取设置。 | 读取失败 |
 | `settings.view.retry` | 重试 | 读取失败时的按钮 |
@@ -222,7 +221,7 @@ declare module "@sokami/desktop-commands" {
 
 | 命令 | 标题 | 默认键位 | 参数 | 可用条件 |
 |---|---|---|---|---|
-| `settings.open` | 打开设置 | `Ctrl+,` | `{ page?: string }`，可以不给 | 始终 |
+| `settings.open` | 打开设置 | `Ctrl+,`（`allowInModal: true`） | `{ page?: string }`，可以不给 | 始终（存在非顶层模态框如标签/删除确认弹窗时 `beforeOpen` 拦截不叠加；打开前先关闭命令面板或全文检索弹窗） |
 | `settings.close` | 关闭设置 | 无（弹窗自身的 `Esc`、遮罩点击与关闭按钮直接关闭） | 无 | 设置弹窗处于打开状态：`store.getSnapshot().open`；`watch` 里是视图 `store` |
 
 `settings.open` 的行为：
@@ -260,12 +259,18 @@ export interface ViewSettingDefinition<K extends ViewSettingKey> {
 
 export type SettingsStatus = "loading" | "ready" | "failed";
 
+export interface SettingsPageGuard {
+  isDirty(): boolean;
+  discard?(): void;
+}
+
 export interface SettingsModel {
   readonly status: Source<SettingsStatus>;
   define<K extends ViewSettingKey>(key: K, definition: ViewSettingDefinition<K>): () => void;
   get<K extends SettingKey>(key: K): SettingValues[K] | undefined;
   set<K extends SettingKey>(key: K, value: SettingValues[K]): Promise<void>;
   source<K extends SettingKey>(key: K): Source<SettingValues[K] | undefined>;
+  registerPageGuard(pageKey: string, guard: SettingsPageGuard): () => void;
 }
 ```
 
@@ -278,6 +283,7 @@ export interface SettingsModel {
 | `get(key)` | 这个键的当前值，取自内存，不发请求。规则见[读取](#读取) | `view.` 键没有声明：抛 `Error` |
 | `set(key, value)` | 发一次 `settings/set`。Promise 在响应到达时兑现。规则见[写入](#写入) | `view.` 键没有声明：同步抛 `Error`。请求失败：Promise 以 `RpcError` 拒绝 |
 | `source(key)` | 这个键的源，快照就是 `get(key)` 的结果。同一个键每次返回同一个源对象 | `view.` 键没有声明：抛 `Error` |
+| `registerPageGuard(pageKey, guard)` | 为 `settings.page` 注册未保存改动拦截器；切换设置页或关闭设置弹窗前询问确认，确认后调用 `discard()`。插件卸载时自动撤销 | — |
 
 `status` 的变化：
 

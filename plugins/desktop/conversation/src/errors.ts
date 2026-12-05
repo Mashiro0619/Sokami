@@ -4,7 +4,7 @@ import type { MessageKey } from "@sokami/desktop-i18n";
 import type { ModelErrorCode } from "@sokami/host-models/protocol";
 import type { ProjectErrorCode } from "@sokami/host-projects/protocol";
 import type { AssistantMessageItem, SessionErrorCode, TurnErrorCode } from "@sokami/host-sessions/protocol";
-import { businessCode, CONNECTION_CLOSED } from "@sokami/rpc";
+import { businessCode, isDisconnectedError, rpcErrorText } from "@sokami/rpc";
 import type {} from "./locales/zh-CN.ts";
 
 /** An error as a row of text below what failed. */
@@ -22,15 +22,11 @@ export type Outcome = ShownError | "disconnected" | null;
 
 /** The raw text of an error, for "details": the code when there is one, and the message. */
 export function errorText(error: unknown): string {
-  const code = businessCode(error);
-  const message = error instanceof Error ? error.message : String(error);
-  return code === undefined ? message : `${code}: ${message}`;
+  return rpcErrorText(error);
 }
 
 /** Whether the request failed because the connection to the Host ended. */
-export function isDisconnected(error: unknown): boolean {
-  return businessCode(error) === CONNECTION_CLOSED;
-}
+export const isDisconnected = isDisconnectedError;
 
 /** What the alert of a failed turn offers besides its text. */
 export type FailureAction = "openModelSettings" | "newSession" | null;

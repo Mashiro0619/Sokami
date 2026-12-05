@@ -3,7 +3,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { SokamiError } from "@sokami/contracts";
-import { businessCode, RPC_CODE, RpcError, toRpcError } from "./rpc-error.ts";
+import {
+  businessCode,
+  CONNECTION_CLOSED,
+  isDisconnectedError,
+  RPC_CODE,
+  RpcError,
+  rpcErrorText,
+  toRpcError,
+} from "./rpc-error.ts";
 
 test("toRpcError returns an RpcError unchanged", () => {
   const error = new RpcError(RPC_CODE.methodNotFound, "Method not found: x");
@@ -34,4 +42,28 @@ test("businessCode reads data.code from an RpcError only", () => {
   assert.equal(businessCode(new RpcError(-32603, "Internal error")), undefined);
   assert.equal(businessCode(new SokamiError("session.not_found", "x")), undefined);
   assert.equal(businessCode(undefined), undefined);
+});
+
+test("isDisconnectedError matches only CONNECTION_CLOSED RpcError", () => {
+  assert.equal(isDisconnectedError(new RpcError(RPC_CODE.application, "closed", { code: CONNECTION_CLOSED })), true);
+  assert.equal(isDisconnectedError(new RpcError(RPC_CODE.application, "other", { code: "session.not_found" })), false);
+  assert.equal(isDisconnectedError(new SokamiError(CONNECTION_CLOSED, "closed")), false);
+  assert.equal(isDisconnectedError(new Error("boom")), false);
+});
+
+test("rpcErrorText formats business code, raw message, and optional validation issues", () => {
+  assert.equal(rpcErrorText("raw"), "raw");
+  assert.equal(rpcErrorText(new Error("boom")), "boom");
+  assert.equal(
+    rpcErrorText(new RpcError(RPC_CODE.application, "missing", { code: "model.not_found" })),
+    "model.not_found: missing",
+  );
+  const invalid = new RpcError(RPC_CODE.invalidParams, "Invalid params", {
+    issues: [
+      { path: "url", message: "bad url" },
+      { path: "name", message: "required" },
+    ],
+  });
+  assert.equal(rpcErrorText(invalid), "Invalid params");
+  assert.equal(rpcErrorText(invalid, { includeIssues: true }), "Invalid params\nurl: bad url\nname: required");
 });

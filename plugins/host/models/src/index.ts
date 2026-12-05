@@ -10,11 +10,13 @@ import type {} from "@sokami/host-settings";
 import type {} from "@sokami/host-storage";
 import { z } from "zod";
 import { createAdapterRegistry } from "./adapter.ts";
+import { isValidProxyUrl } from "./endpoint.ts";
 import { initial } from "./migrations/0001-initial.ts";
 import { proxyAndReasoningOff } from "./migrations/0002-proxy-and-reasoning-off.ts";
 import { multiProtocolAndCapabilities } from "./migrations/0003-multi-protocol-and-capabilities.ts";
 import { multiProtocolSelection } from "./migrations/0004-multi-protocol-selection.ts";
 import { cacheRetentionMigration } from "./migrations/0005-cache-retention.ts";
+import { MODEL_PROTOCOLS, ModelLimits } from "./protocol.ts";
 import { createRequests } from "./requests.ts";
 import { registerRpc } from "./rpc.ts";
 import { ModelService } from "./service.ts";
@@ -117,7 +119,7 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     default: null,
   });
   settings.declare("models.defaultProtocol", {
-    schema: z.enum(["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"]).nullable(),
+    schema: z.enum(MODEL_PROTOCOLS).nullable(),
     default: null,
   });
   settings.declare("models.defaultReasoning", {
@@ -143,22 +145,11 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
   settings.declare("models.proxyUrl", {
     schema: z
       .string()
-      .max(2048)
-      .refine((value) => {
-        const text = value.trim();
-        if (text === "") return true;
-        if (!URL.canParse(text)) return false;
-        const url = new URL(text);
-        return (
-          (url.protocol === "http:" ||
-            url.protocol === "https:" ||
-            url.protocol === "socks5:" ||
-            url.protocol === "socks5h:") &&
-          url.hostname !== "" &&
-          !text.includes("?") &&
-          !text.includes("#")
-        );
-      }, "must be empty or a valid http(s)/socks5(h) proxy URL"),
+      .max(ModelLimits.proxyUrlMaxLength)
+      .refine(
+        (value) => isValidProxyUrl(value, { allowEmpty: true }),
+        "must be empty or a valid http(s)/socks5(h) proxy URL",
+      ),
     default: "",
   });
   settings.declare("models.noProxy", {

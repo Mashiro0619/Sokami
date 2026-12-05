@@ -27,13 +27,16 @@ export interface NewSessionViewProps {
 }
 
 /** Minimal geometric emblem centered above the greeting. */
-function BrandMark() {
+function BrandMark({ label }: { readonly label: string }) {
   return (
-    <div
-      aria-hidden="true"
-      className="flex size-10 items-center justify-center rounded-2xl border border-border bg-card text-muted-foreground shadow-xs"
-    >
-      <SquareTerminal className="size-5" />
+    <div className="flex flex-col items-center gap-2 select-none">
+      <div
+        aria-hidden="true"
+        className="flex size-10 items-center justify-center rounded-2xl border border-border bg-card text-muted-foreground shadow-xs"
+      >
+        <SquareTerminal className="size-5" />
+      </div>
+      <span className="text-xs font-medium tracking-wider text-muted-foreground">{label}</span>
     </div>
   );
 }
@@ -53,8 +56,8 @@ export function NewSessionView({
   const current = projectId === null ? undefined : projects.find((project) => project.id === projectId);
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 px-6 pb-8">
-      <BrandMark />
+    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 pb-8">
+      <BrandMark label={t("conversation.new.brand")} />
       <h1 className="flex max-w-[680px] flex-wrap items-baseline justify-center gap-x-1.5 text-center text-2xl font-medium tracking-tight text-foreground">
         {current === undefined ? (
           t("conversation.new.greeting")
@@ -142,7 +145,7 @@ export function NewSessionContextBar({
             variant="ghost"
             size="xs"
             aria-label={t("conversation.new.projectPicker", { name: label })}
-            className="h-6 max-w-60 gap-1.5 rounded-md px-1.5 text-xs font-normal text-muted-foreground hover:bg-background/70! hover:text-foreground"
+            className="h-6 max-w-60 gap-1.5 rounded-md px-1.5 text-xs font-normal text-muted-foreground hover:bg-accent hover:text-foreground"
           >
             <Folder aria-hidden="true" className="size-3.5 shrink-0" />
             <span className="min-w-0 truncate">{label}</span>

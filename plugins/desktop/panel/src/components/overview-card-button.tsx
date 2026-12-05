@@ -4,6 +4,7 @@
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@sokami/ui-desktop/components/popover";
+import { ScrollArea } from "@sokami/ui-desktop/components/scroll-area";
 import { Separator } from "@sokami/ui-desktop/components/separator";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
@@ -154,12 +155,12 @@ export function OverviewCardButton({
                 <Button
                   ref={bindTrigger}
                   id="sokami-overview-card-toggle"
-                  variant="ghost"
+                  variant={open ? "secondary" : "ghost"}
                   size="icon-sm"
                   aria-label={t("panel.overview.button")}
                   className={cn(
-                    "relative shrink-0 text-muted-foreground hover:text-foreground",
-                    open && "bg-accent text-foreground hover:bg-accent!",
+                    "relative shrink-0",
+                    open ? "text-foreground" : "text-muted-foreground hover:text-foreground",
                   )}
                 />
               }
@@ -183,7 +184,7 @@ export function OverviewCardButton({
         sideOffset={10}
         className="w-[292px] gap-0 overflow-hidden p-0"
       >
-        <div className="max-h-[min(72vh,520px)] overflow-y-auto">
+        <ScrollArea className="max-h-[min(72vh,520px)]">
           {/* Section 1: Overview & Quick Workbench Launchers */}
           <div className="px-1.5 pt-2 pb-1.5">
             <div className="flex items-center justify-between gap-2 px-2 pb-1">
@@ -202,10 +203,11 @@ export function OverviewCardButton({
               {enabledLaunchers.map((def) => {
                 const Icon = PANEL_ICONS[def.icon];
                 return (
-                  <button
+                  <Button
                     key={def.launcher.id}
                     type="button"
-                    className="flex h-8 w-full items-center gap-2.5 rounded-lg px-2 text-left text-[13px] text-foreground/90 transition-colors outline-none hover:bg-accent/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                    variant="ghost"
+                    className="h-8 w-full justify-start gap-2.5 rounded-lg px-2 text-left text-ui-sm font-normal text-foreground"
                     onClick={() => {
                       onLaunch(def, scope);
                       handleOpenChange(false);
@@ -214,7 +216,7 @@ export function OverviewCardButton({
                     <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                     <span className="min-w-0 truncate">{def.launcher.label()}</span>
                     {renderLauncherMeta(def.kind)}
-                  </button>
+                  </Button>
                 );
               })}
             </div>
@@ -224,9 +226,11 @@ export function OverviewCardButton({
           <Separator />
           <div className="px-1.5 py-2">
             {subagentsLauncher !== undefined ? (
-              <button
+              <Button
                 type="button"
-                className="flex h-7 w-full items-center justify-between gap-2 rounded-lg px-2 text-left transition-colors outline-none hover:bg-accent/70 focus-visible:ring-2 focus-visible:ring-ring"
+                variant="ghost"
+                size="sm"
+                className="h-7 w-full justify-between gap-2 rounded-lg px-2 text-left"
                 onClick={() => {
                   onLaunch(subagentsLauncher, scope);
                   handleOpenChange(false);
@@ -245,9 +249,9 @@ export function OverviewCardButton({
                       <span>{t("panel.overview.subagentsRunning", { count: runningSubagents.length })}</span>
                     </span>
                   ) : null}
-                  <ChevronRight className="size-3.5 opacity-60" aria-hidden="true" />
+                  <ChevronRight className="size-3.5" aria-hidden="true" />
                 </span>
-              </button>
+              </Button>
             ) : (
               <div className="flex items-center justify-between gap-2 px-2 py-0.5">
                 <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
@@ -271,9 +275,11 @@ export function OverviewCardButton({
                   <Tooltip key={sub.sessionId}>
                     <TooltipTrigger
                       render={
-                        <button
+                        <Button
                           type="button"
-                          className="flex h-7.5 w-full items-center gap-2 rounded-lg px-2 text-left text-xs text-foreground/90 transition-colors outline-none hover:bg-accent/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                          variant="ghost"
+                          size="sm"
+                          className="h-7.5 w-full justify-start gap-2 rounded-lg px-2 text-left text-xs font-normal text-foreground"
                           onClick={() => {
                             onOpenSession(sub.sessionId);
                             handleOpenChange(false);
@@ -302,17 +308,19 @@ export function OverviewCardButton({
                 ))}
                 {hiddenSubagentCount > 0 ? (
                   subagentsLauncher !== undefined ? (
-                    <button
+                    <Button
                       type="button"
-                      className="flex h-7 w-full items-center justify-between rounded-lg px-2 text-xs text-muted-foreground transition-colors outline-none hover:bg-accent/70 hover:text-foreground"
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 w-full justify-between rounded-lg px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
                       onClick={() => {
                         onLaunch(subagentsLauncher, scope);
                         handleOpenChange(false);
                       }}
                     >
                       <span>{t("panel.overview.subagentsMore", { count: hiddenSubagentCount })}</span>
-                      <ChevronRight className="size-3.5 opacity-60" aria-hidden="true" />
-                    </button>
+                      <ChevronRight className="size-3.5" aria-hidden="true" />
+                    </Button>
                   ) : (
                     <div className="px-2 py-1 text-xs text-muted-foreground">
                       {t("panel.overview.subagentsMore", { count: hiddenSubagentCount })}
@@ -330,9 +338,10 @@ export function OverviewCardButton({
               {t("panel.overview.sourcesSection")}
             </div>
             <div className="flex flex-col gap-0.5">
-              <button
+              <Button
                 type="button"
-                className="flex h-8 w-full items-center gap-2.5 rounded-lg px-2 text-left text-[13px] text-foreground/90 transition-colors outline-none hover:bg-accent/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                variant="ghost"
+                className="h-8 w-full justify-start gap-2.5 rounded-lg px-2 text-left text-ui-sm font-normal text-foreground"
                 onClick={() => {
                   onOpenSettingsPage("skills");
                   handleOpenChange(false);
@@ -345,12 +354,13 @@ export function OverviewCardButton({
                     {t("panel.overview.skillsCount", { count: overview.skills.enabled })}
                   </span>
                 ) : null}
-                <ChevronRight className="size-3.5 shrink-0 text-muted-foreground/70" aria-hidden="true" />
-              </button>
+                <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+              </Button>
 
-              <button
+              <Button
                 type="button"
-                className="flex h-8 w-full items-center gap-2.5 rounded-lg px-2 text-left text-[13px] text-foreground/90 transition-colors outline-none hover:bg-accent/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                variant="ghost"
+                className="h-8 w-full justify-start gap-2.5 rounded-lg px-2 text-left text-ui-sm font-normal text-foreground"
                 onClick={() => {
                   onOpenSettingsPage("mcp");
                   handleOpenChange(false);
@@ -368,11 +378,11 @@ export function OverviewCardButton({
                       : t("panel.overview.mcpEmpty")}
                   </span>
                 ) : null}
-                <ChevronRight className="size-3.5 shrink-0 text-muted-foreground/70" aria-hidden="true" />
-              </button>
+                <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+              </Button>
             </div>
           </div>
-        </div>
+        </ScrollArea>
       </PopoverContent>
     </Popover>
   );

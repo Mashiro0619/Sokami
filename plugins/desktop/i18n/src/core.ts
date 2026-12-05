@@ -22,21 +22,16 @@ export interface I18nCore {
   readonly t: Translate;
   readonly locale: Source<Locale>;
   readonly formatRelativeTime: (timestamp: number, now?: number) => string;
-  readonly formatDateTime: (timestamp: number) => string;
   readonly formatDuration: (ms: number) => string;
-  readonly formatCount: (n: number) => string;
-  readonly formatNumber: (n: number) => string;
 }
 
 /** The `Intl` objects of one language, created once. */
 interface Formats {
   plural: Intl.PluralRules;
   number: Intl.NumberFormat;
-  oneDecimal: Intl.NumberFormat;
   time: Intl.DateTimeFormat;
   monthDay: Intl.DateTimeFormat;
   yearMonthDay: Intl.DateTimeFormat;
-  dateTime: Intl.DateTimeFormat;
 }
 
 const PLACEHOLDER = /\{([A-Za-z][A-Za-z0-9]*)\}/g;
@@ -59,12 +54,10 @@ export function createCore(options: CoreOptions): I18nCore {
       found = {
         plural: new Intl.PluralRules(language),
         number: new Intl.NumberFormat(language),
-        oneDecimal: new Intl.NumberFormat(language, { maximumFractionDigits: 1 }),
         time: new Intl.DateTimeFormat(language, hourMinute),
         // `month: "numeric"` would give 11/15 in zh-CN.
         monthDay: new Intl.DateTimeFormat(language, { month: "long", day: "numeric" }),
         yearMonthDay: new Intl.DateTimeFormat(language, date),
-        dateTime: new Intl.DateTimeFormat(language, { ...date, ...hourMinute }),
       };
       formats.set(language, found);
     }
@@ -161,8 +154,6 @@ export function createCore(options: CoreOptions): I18nCore {
       return format.yearMonthDay.format(timestamp);
     },
 
-    formatDateTime: (timestamp) => formatsOf(locale.getSnapshot()).dateTime.format(timestamp),
-
     formatDuration(ms) {
       if (ms < 1000) return t("i18n.duration.underSecond");
       const total = Math.floor(ms / 1000);
@@ -177,16 +168,5 @@ export function createCore(options: CoreOptions): I18nCore {
       }
       return minutes === 0 ? t("i18n.duration.hours", { hours }) : t("i18n.duration.hoursMinutes", { hours, minutes });
     },
-
-    formatCount(n) {
-      if (n < 1000) return formatNumber(n);
-      const { oneDecimal } = formatsOf(locale.getSnapshot());
-      const thousands = Math.round(n / 100) / 10;
-      // The value is passed as text: it already has the one decimal it should have.
-      if (thousands < 1000) return t("i18n.count.thousands", { value: oneDecimal.format(thousands) });
-      return t("i18n.count.millions", { value: oneDecimal.format(Math.round(n / 100_000) / 10) });
-    },
-
-    formatNumber,
   };
 }

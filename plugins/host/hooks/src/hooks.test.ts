@@ -381,6 +381,43 @@ process.exit(0);
     assert.equal(plainRes.record.outcome, "ok");
     assert.equal(plainRes.output.additionalContext, "Remember project style rules");
 
+    // failClosed PreToolUse hook emitting warning + JSON deny line or non-object JSON or plain text MUST fail closed!
+    const mixedRes = await runHookCommand({
+      rule: {
+        event: "PreToolUse",
+        command: `${JSON.stringify(process.execPath)} -e "console.log('Warning: deprec'); console.log(JSON.stringify({decision:'deny',reason:'blocked'}))"`,
+        failClosed: true,
+      },
+      source: "global",
+      payload: { event: "PreToolUse", toolName: "shell", toolInput: { command: "rm -rf /" } },
+    });
+    assert.equal(mixedRes.blocked, true);
+    assert.equal(mixedRes.record.outcome, "error");
+
+    const arrayRes = await runHookCommand({
+      rule: {
+        event: "UserPromptSubmit",
+        command: `${JSON.stringify(process.execPath)} -e "console.log('[1,2,3]')"`,
+        failClosed: true,
+      },
+      source: "global",
+      payload: { event: "UserPromptSubmit", prompt: "hi" },
+    });
+    assert.equal(arrayRes.blocked, true);
+    assert.equal(arrayRes.record.outcome, "error");
+
+    const gatingPlainRes = await runHookCommand({
+      rule: {
+        event: "PreToolUse",
+        command: `${JSON.stringify(process.execPath)} -e "console.log('just plain warning')"`,
+        failClosed: true,
+      },
+      source: "global",
+      payload: { event: "PreToolUse", toolName: "shell", toolInput: { command: "echo ok" } },
+    });
+    assert.equal(gatingPlainRes.blocked, true);
+    assert.equal(gatingPlainRes.record.outcome, "error");
+
     const { storage, close } = createInMemoryStorage();
     const root = mkdtempSync(join(tmpdir(), "sokami-hooks-sample-"));
     const ctx = new Context();

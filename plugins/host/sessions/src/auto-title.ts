@@ -66,10 +66,9 @@ export function createAutoTitle(options: AutoTitleOptions): AutoTitle {
       const provider = model === undefined ? undefined : models.getProvider(model.providerId);
       if (model === undefined || provider === undefined) return;
       const active = projectActiveEvents(store.events(sessionId));
-      const first =
-        active.find(
-          (event): event is Extract<typeof event, { type: "user.message" }> => event.type === "user.message",
-        ) ?? store.firstUserMessage(sessionId);
+      const first = active.find(
+        (event): event is Extract<typeof event, { type: "user.message" }> => event.type === "user.message",
+      );
       if (first === undefined) throw new Error(`Session ${sessionId}: a completed turn without a user message`);
       // Attachment-only first messages (`text === ""`) skip calling the title model on empty input so a later text turn can title cleanly.
       const trimmedFirstText = first.body.text.trim();
@@ -90,11 +89,7 @@ export function createAutoTitle(options: AutoTitleOptions): AutoTitle {
       const customPrompt = options.getTitlePrompt?.(summary?.projectId ?? null)?.trim();
       const desiredReasoning = options.getTitleReasoning?.() ?? "off";
       const effectiveReasoning: ReasoningLevel =
-        desiredReasoning === "off" || model.reasoningLevels.length === 0
-          ? "off"
-          : model.reasoningLevels.includes(desiredReasoning)
-            ? desiredReasoning
-            : (model.reasoningLevels[0] ?? "off");
+        desiredReasoning !== "off" && model.reasoningLevels.includes(desiredReasoning) ? desiredReasoning : "off";
       const tokenBudget =
         effectiveReasoning === "off"
           ? config.autoTitleMaxOutputTokens
@@ -115,7 +110,12 @@ export function createAutoTitle(options: AutoTitleOptions): AutoTitle {
         append({ type: "title.requested", turnId: null, body: snapshot }),
       );
       const controller = new AbortController();
-      const done = consume(sessionId, models.stream(request, controller.signal), controller.signal);
+      const done = consume(
+        sessionId,
+        models.stream(request, controller.signal),
+        controller.signal,
+        firstTextEvent.body.itemId,
+      );
       requests.set(sessionId, { controller, done });
     } catch (error) {
       options.error("title request not recorded", { sessionId, error });
@@ -127,6 +127,7 @@ export function createAutoTitle(options: AutoTitleOptions): AutoTitle {
     sessionId: SessionId,
     stream: AsyncIterable<ModelStreamEvent>,
     signal: AbortSignal,
+    sourceItemId: string,
   ): Promise<void> {
     let output: AssistantOutput | undefined;
     let thrown: { error: unknown } | undefined;
@@ -144,7 +145,14 @@ export function createAutoTitle(options: AutoTitleOptions): AutoTitle {
     const usable = output !== undefined && (output.outcome === "completed" || output.outcome === "truncated");
     const title = output !== undefined && usable ? normalizeTitle(output.blocks, config.autoTitleMaxLength) : "";
     try {
-      if (title !== "" && store.summary(sessionId) !== undefined && !store.titleMarks(sessionId).renamedByUser) {
+      const stillActive =
+        title !== "" &&
+        store.summary(sessionId) !== undefined &&
+        !store.titleMarks(sessionId).renamedByUser &&
+        projectActiveEvents(store.events(sessionId)).some(
+          (evt) => evt.type === "user.message" && evt.body.itemId === sourceItemId,
+        );
+      if (stillActive) {
         const usage = output?.usage;
         const written = store.write(sessionId, options.now(), (append) =>
           append({

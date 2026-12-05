@@ -1,13 +1,14 @@
 // Settings page for `@sokami/desktop-notifications` (`settings.page` key="notifications").
 
 import type { Translate } from "@sokami/desktop-i18n";
-import type { Source } from "@sokami/store";
+import type { SourceHook } from "@sokami/desktop-slots";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { Switch } from "@sokami/ui-desktop/components/switch";
+import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { SettingGroup, SettingRow } from "@sokami/ui-desktop/composed/setting-row";
 import { Bell, Volume2 } from "lucide-react";
-import { useSyncExternalStore } from "react";
+import { useState } from "react";
 
 export interface NotificationsSettingsState {
   readonly onApprovalNeeded: boolean;
@@ -18,7 +19,7 @@ export interface NotificationsSettingsState {
 
 export interface NotificationsSettingsProps {
   readonly t: Translate;
-  readonly stateSource: Source<NotificationsSettingsState>;
+  readonly useState: SourceHook<NotificationsSettingsState>;
   onSetApproval(enabled: boolean): Promise<void>;
   onSetCompleted(enabled: boolean): Promise<void>;
   onSetFailed(enabled: boolean): Promise<void>;
@@ -29,7 +30,7 @@ export interface NotificationsSettingsProps {
 
 export function NotificationsSettingsPage({
   t,
-  stateSource,
+  useState: useSettingsState,
   onSetApproval,
   onSetCompleted,
   onSetFailed,
@@ -37,20 +38,25 @@ export function NotificationsSettingsPage({
   onTestNotify,
   onTestSound,
 }: NotificationsSettingsProps) {
-  const state = useSyncExternalStore(stateSource.subscribe, stateSource.getSnapshot);
+  const state = useSettingsState();
+  const [errorText, setErrorText] = useState<string | null>(null);
   const runAction = (promise: Promise<unknown>): void => {
-    void promise.catch((error) => {
-      toast(
-        t("notifications.settings.actionFailed", {
-          message: error instanceof Error ? error.message : String(error),
-        }),
-      );
-    });
+    void promise.then(
+      () => setErrorText(null),
+      (error) => {
+        setErrorText(
+          t("notifications.settings.actionFailed", {
+            message: error instanceof Error ? error.message : String(error),
+          }),
+        );
+      },
+    );
   };
 
   return (
-    <div className="flex flex-col gap-5">
+    <section aria-label={t("notifications.settings.title")} className="flex flex-col gap-5">
       <p className="text-sm text-muted-foreground">{t("notifications.settings.subtitle")}</p>
+      {errorText !== null ? <RowError className="mt-0">{errorText}</RowError> : null}
 
       <SettingGroup>
         <SettingRow
@@ -99,9 +105,10 @@ export function NotificationsSettingsPage({
           variant="outline"
           onClick={() =>
             runAction(
-              onTestNotify().then((ok) =>
-                toast(ok ? t("notifications.settings.testSent") : t("notifications.settings.testUnsupported")),
-              ),
+              onTestNotify().then((ok) => {
+                if (ok) toast(t("notifications.settings.testSent"));
+                else toast.warning(t("notifications.settings.testUnsupported"));
+              }),
             )
           }
         >
@@ -115,7 +122,8 @@ export function NotificationsSettingsPage({
           onClick={() =>
             runAction(
               onTestSound().then((ok) => {
-                if (!ok) toast.error(t("notifications.settings.testSoundFailed"));
+                if (ok) toast(t("notifications.settings.testSoundPlayed"));
+                else toast.error(t("notifications.settings.testSoundFailed"));
               }),
             )
           }
@@ -124,6 +132,6 @@ export function NotificationsSettingsPage({
           {t("notifications.settings.testSound")}
         </Button>
       </div>
-    </div>
+    </section>
   );
 }

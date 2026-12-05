@@ -1,14 +1,14 @@
 // GitService: full Git workflow operations (status, diff, file & hunk staging, discard, AI commit message, branches, remotes, worktrees).
 
-import { randomUUID } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
-import { lstat, mkdir, readdir, readFile, realpath, rm, rmdir, stat } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, rmdir, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { type Context, Service } from "@deepseek-ai/cordis";
-import { type ModelId, newId, type ProjectId, SokamiError } from "@sokami/contracts";
+import { KeyedMutex, type ModelId, newId, type ProjectId, SokamiError } from "@sokami/contracts";
 import type { ModelService } from "@sokami/host-models";
 import type { ProjectService } from "@sokami/host-projects";
+import { chunkArgvPaths as chunkGitPaths } from "@sokami/process-tree";
 import {
   buildSingleHunkPatch,
   computeHunkHash,
@@ -88,24 +88,6 @@ function sanitizeWorktreeSlug(raw?: string): string {
 function cleanGitErr(stderr: string, fallback: string): string {
   const text = stderr.trim();
   return text === "" ? fallback : text;
-}
-
-function chunkGitPaths(paths: readonly string[], maxChars = 16_000): string[][] {
-  const chunks: string[][] = [];
-  let current: string[] = [];
-  let chars = 0;
-  for (const p of paths) {
-    const cost = p.length + 4;
-    if (current.length > 0 && chars + cost > maxChars) {
-      chunks.push(current);
-      current = [];
-      chars = 0;
-    }
-    current.push(p);
-    chars += cost;
-  }
-  if (current.length > 0) chunks.push(current);
-  return chunks;
 }
 
 /** Resolves the exact on-disk relative path casing under `root` without following symlinks/junctions. */
@@ -346,7 +328,7 @@ async function directoryContainsOnlyPlannedRemovals(
 
 export class GitService extends Service {
   private readonly deps: GitServiceDeps;
-  private readonly repoLeases = new Map<string, Promise<void>>();
+  private readonly repoLeases = new KeyedMutex();
 
   constructor(ctx: Context, deps: GitServiceDeps) {
     super(ctx, "git");
@@ -354,23 +336,8 @@ export class GitService extends Service {
   }
 
   /** Serializes mutating checkout/worktree/merge operations per Git repository to avoid `.git/index.lock` races. */
-  private async withRepoLease<T>(repoKey: string, task: () => Promise<T>): Promise<T> {
-    const prev = this.repoLeases.get(repoKey) ?? Promise.resolve();
-    let release!: () => void;
-    const next = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const tail = prev.catch(() => {}).then(() => next);
-    this.repoLeases.set(repoKey, tail);
-    await prev.catch(() => {});
-    try {
-      return await task();
-    } finally {
-      release();
-      if (this.repoLeases.get(repoKey) === tail) {
-        this.repoLeases.delete(repoKey);
-      }
-    }
+  private withRepoLease<T>(repoKey: string, task: () => Promise<T>): Promise<T> {
+    return this.repoLeases.run(repoKey, task);
   }
 
   private getProjectDir(projectId: ProjectId): string {
@@ -592,149 +559,102 @@ export class GitService extends Service {
     });
   }
 
-  async stageHunk(
+  private async applySingleHunk(
     projectId: ProjectId,
     filePath: string,
     hunkIndex: number,
     hunkHash: string,
+    options: { cachedDiff: boolean; applyFlags: readonly string[]; staleLabel: string; failLabel: string },
     cwd?: string,
   ): Promise<void> {
     const root = await this.requireRepoRoot(projectId, cwd);
     const leaseKey = await this.resolveLeaseKey(root);
     await this.withRepoLease(leaseKey, async () => {
-      const diffRes = await runGit(
-        [
-          "--literal-pathspecs",
-          "diff",
-          "--no-color",
-          "--no-ext-diff",
-          "--src-prefix=a/",
-          "--dst-prefix=b/",
-          "--",
-          filePath,
-        ],
-        {
-          cwd: root,
-          readOnly: true,
-        },
-      );
+      const diffArgs = [
+        "--literal-pathspecs",
+        "diff",
+        ...(options.cachedDiff ? ["--cached"] : []),
+        "--no-color",
+        "--no-ext-diff",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        "--",
+        filePath,
+      ];
+      const diffRes = await runGit(diffArgs, { cwd: root, readOnly: true });
       if (diffRes.code !== 0) {
-        throw new SokamiError(GitErrorCode.commandFailed, cleanGitErr(diffRes.stderr, "git diff failed"));
+        throw new SokamiError(
+          GitErrorCode.commandFailed,
+          cleanGitErr(diffRes.stderr, options.cachedDiff ? "git diff --cached failed" : "git diff failed"),
+        );
       }
       const parsed = parseUnifiedPatch(diffRes.stdout);
       const built = buildSingleHunkPatch(parsed, hunkIndex, hunkHash);
       if (!built.ok) {
         throw new SokamiError(
           GitErrorCode.staleHunk,
-          `Diff changed since viewing "${filePath}"; refresh and re-select the hunk`,
+          `${options.staleLabel} changed since viewing "${filePath}"; refresh and re-select the hunk`,
           { details: { path: filePath, hunkIndex } },
         );
       }
-      const applyRes = await runGit(["apply", "--cached", "--unidiff-zero", "--recount", "-"], {
-        cwd: root,
-        stdin: built.patch,
-      });
+      const applyRes = await runGit(
+        ["apply", ...options.applyFlags, "--whitespace=nowarn", "--unidiff-zero", "--recount", "-"],
+        { cwd: root, stdin: built.patch },
+      );
       if (applyRes.code !== 0) {
-        throw new SokamiError(GitErrorCode.commandFailed, cleanGitErr(applyRes.stderr, "git apply --cached failed"));
+        throw new SokamiError(GitErrorCode.commandFailed, cleanGitErr(applyRes.stderr, options.failLabel));
       }
     });
   }
 
-  async unstageHunk(
-    projectId: ProjectId,
-    filePath: string,
-    hunkIndex: number,
-    hunkHash: string,
-    cwd?: string,
-  ): Promise<void> {
-    const root = await this.requireRepoRoot(projectId, cwd);
-    const leaseKey = await this.resolveLeaseKey(root);
-    await this.withRepoLease(leaseKey, async () => {
-      const diffRes = await runGit(
-        [
-          "--literal-pathspecs",
-          "diff",
-          "--cached",
-          "--no-color",
-          "--no-ext-diff",
-          "--src-prefix=a/",
-          "--dst-prefix=b/",
-          "--",
-          filePath,
-        ],
-        {
-          cwd: root,
-          readOnly: true,
-        },
-      );
-      if (diffRes.code !== 0) {
-        throw new SokamiError(GitErrorCode.commandFailed, cleanGitErr(diffRes.stderr, "git diff --cached failed"));
-      }
-      const parsed = parseUnifiedPatch(diffRes.stdout);
-      const built = buildSingleHunkPatch(parsed, hunkIndex, hunkHash);
-      if (!built.ok) {
-        throw new SokamiError(
-          GitErrorCode.staleHunk,
-          `Staged diff changed since viewing "${filePath}"; refresh and re-select the hunk`,
-          { details: { path: filePath, hunkIndex } },
-        );
-      }
-      const applyRes = await runGit(["apply", "--cached", "-R", "--unidiff-zero", "--recount", "-"], {
-        cwd: root,
-        stdin: built.patch,
-      });
-      if (applyRes.code !== 0) {
-        throw new SokamiError(GitErrorCode.commandFailed, cleanGitErr(applyRes.stderr, "git apply --cached -R failed"));
-      }
-    });
+  stageHunk(projectId: ProjectId, filePath: string, hunkIndex: number, hunkHash: string, cwd?: string): Promise<void> {
+    return this.applySingleHunk(
+      projectId,
+      filePath,
+      hunkIndex,
+      hunkHash,
+      { cachedDiff: false, applyFlags: ["--cached"], staleLabel: "Diff", failLabel: "git apply --cached failed" },
+      cwd,
+    );
   }
 
-  async discardHunk(
+  unstageHunk(
     projectId: ProjectId,
     filePath: string,
     hunkIndex: number,
     hunkHash: string,
     cwd?: string,
   ): Promise<void> {
-    const root = await this.requireRepoRoot(projectId, cwd);
-    const leaseKey = await this.resolveLeaseKey(root);
-    await this.withRepoLease(leaseKey, async () => {
-      const diffRes = await runGit(
-        [
-          "--literal-pathspecs",
-          "diff",
-          "--no-color",
-          "--no-ext-diff",
-          "--src-prefix=a/",
-          "--dst-prefix=b/",
-          "--",
-          filePath,
-        ],
-        {
-          cwd: root,
-          readOnly: true,
-        },
-      );
-      if (diffRes.code !== 0) {
-        throw new SokamiError(GitErrorCode.commandFailed, cleanGitErr(diffRes.stderr, "git diff failed"));
-      }
-      const parsed = parseUnifiedPatch(diffRes.stdout);
-      const built = buildSingleHunkPatch(parsed, hunkIndex, hunkHash);
-      if (!built.ok) {
-        throw new SokamiError(
-          GitErrorCode.staleHunk,
-          `Diff changed since viewing "${filePath}"; refresh and re-select the hunk`,
-          { details: { path: filePath, hunkIndex } },
-        );
-      }
-      const applyRes = await runGit(["apply", "-R", "--unidiff-zero", "--recount", "-"], {
-        cwd: root,
-        stdin: built.patch,
-      });
-      if (applyRes.code !== 0) {
-        throw new SokamiError(GitErrorCode.commandFailed, cleanGitErr(applyRes.stderr, "git apply -R failed"));
-      }
-    });
+    return this.applySingleHunk(
+      projectId,
+      filePath,
+      hunkIndex,
+      hunkHash,
+      {
+        cachedDiff: true,
+        applyFlags: ["--cached", "-R"],
+        staleLabel: "Staged diff",
+        failLabel: "git apply --cached -R failed",
+      },
+      cwd,
+    );
+  }
+
+  discardHunk(
+    projectId: ProjectId,
+    filePath: string,
+    hunkIndex: number,
+    hunkHash: string,
+    cwd?: string,
+  ): Promise<void> {
+    return this.applySingleHunk(
+      projectId,
+      filePath,
+      hunkIndex,
+      hunkHash,
+      { cachedDiff: false, applyFlags: ["-R"], staleLabel: "Diff", failLabel: "git apply -R failed" },
+      cwd,
+    );
   }
 
   async discard(projectId: ProjectId, paths: readonly string[], cwd?: string): Promise<void> {
@@ -846,13 +766,13 @@ export class GitService extends Service {
       .replace(/\n?```$/, "")
       .trim();
 
-    if (controller.signal.aborted && cleaned === "") {
+    if (controller.signal.aborted) {
       throw new SokamiError(GitErrorCode.commandFailed, "commit message generation timed out");
     }
-    if (streamError !== null && cleaned === "") {
+    if (streamError !== null) {
       throw new SokamiError(GitErrorCode.commandFailed, streamError);
     }
-    if (streamOutcome === "aborted" && cleaned === "") {
+    if (streamOutcome === "aborted") {
       throw new SokamiError(GitErrorCode.commandFailed, "commit message generation was aborted");
     }
     if (cleaned === "") {
@@ -1217,47 +1137,6 @@ export class GitService extends Service {
           `Worktree has ${wtStatus.conflicted.length} unresolved conflicted file(s); resolve them before integrating`,
         );
       }
-      const wtDirtyCount = wtStatus.staged.length + wtStatus.unstaged.length + wtStatus.untracked.length;
-      let autoCommitted = false;
-      const patchHasDirtyWorkingTree = wtDirtyCount > 0 && input.strategy === "patch";
-      if (wtDirtyCount > 0) {
-        const isManagedWorktree =
-          sourceBranch.startsWith("sokami/") || isStrictSubPath(this.getManagedPoolRoot(projectId, mainRoot), wtRoot);
-        if (!isManagedWorktree) {
-          throw new SokamiError(
-            GitErrorCode.dirtyWorktree,
-            `Worktree has ${wtDirtyCount} uncommitted or untracked file(s); commit or discard them before integrating`,
-          );
-        }
-        if (input.strategy !== "patch") {
-          const addRes = await runGit(["add", "-A"], { cwd: wtRoot });
-          if (addRes.code !== 0) {
-            throw new SokamiError(
-              GitErrorCode.commandFailed,
-              cleanGitErr(addRes.stderr, "Failed to stage worktree changes before integration"),
-            );
-          }
-          const nameRes = await runGit(["config", "--get", "user.name"], { cwd: wtRoot, readOnly: true });
-          const emailRes = await runGit(["config", "--get", "user.email"], { cwd: wtRoot, readOnly: true });
-          const commitArgs: string[] = ["-c", "commit.gpgsign=false"];
-          if (nameRes.code !== 0 || nameRes.stdout.trim() === "") {
-            commitArgs.push("-c", "user.name=Sokami");
-          }
-          if (emailRes.code !== 0 || emailRes.stdout.trim() === "") {
-            commitArgs.push("-c", "user.email=sokami@local");
-          }
-          commitArgs.push("commit", "-m", "chore(sokami): auto-commit worktree changes before integration");
-          const autoCommitRes = await runGit(commitArgs, { cwd: wtRoot });
-          if (autoCommitRes.code !== 0) {
-            throw new SokamiError(
-              GitErrorCode.commandFailed,
-              cleanGitErr(autoCommitRes.stderr || autoCommitRes.stdout, "Failed to auto-commit worktree changes"),
-            );
-          }
-          autoCommitted = true;
-        }
-      }
-
       const explicitTarget = input.targetBranch?.trim() ?? "";
       if (explicitTarget === "" && mainStatus.detached) {
         throw new SokamiError(
@@ -1271,617 +1150,102 @@ export class GitService extends Service {
         throw new SokamiError(GitErrorCode.invalidArgs, "Target branch is invalid or identical to worktree branch");
       }
 
-      const previousRef = mainStatus.detached ? (mainStatus.headSha ?? "HEAD") : mainStatus.branch;
-      const gitDirRes = await runGit(["rev-parse", "--git-dir"], { cwd: mainRoot, readOnly: true });
-      const mainGitDir =
-        gitDirRes.code === 0 && gitDirRes.stdout.trim() !== "" ? resolve(mainRoot, gitDirRes.stdout.trim()) : mainRoot;
-
-      const snapshotIndex = async (): Promise<Map<string, string[]>> => {
-        const res = await runGit(["ls-files", "--stage", "-z"], { cwd: mainRoot, readOnly: true });
-        const map = new Map<string, string[]>();
-        if (res.code !== 0 || res.stdout === "") return map;
-        for (const record of res.stdout.split("\0")) {
-          if (record === "") continue;
-          const tab = record.indexOf("\t");
-          if (tab <= 0) continue;
-          const meta = record.slice(0, tab);
-          const relPath = record.slice(tab + 1);
-          const existing = map.get(relPath);
-          if (existing === undefined) map.set(relPath, [meta]);
-          else existing.push(meta);
+      const wtDirtyCount = wtStatus.staged.length + wtStatus.unstaged.length + wtStatus.untracked.length;
+      let autoCommitted = false;
+      let preAutoCommitHead: string | null = null;
+      let preAutoCommitTree: string | null = null;
+      let integrationSucceeded = false;
+      const rollbackWorktreeIndex = async (): Promise<void> => {
+        if (preAutoCommitTree !== null) {
+          await runGit(["read-tree", preAutoCommitTree], { cwd: wtRoot }).catch(() => {});
+        } else {
+          await runGit(["reset", "--mixed", "HEAD"], { cwd: wtRoot }).catch(() => {});
         }
-        return map;
       };
-
-      const sameIndexEntries = (a: readonly string[] | undefined, b: readonly string[] | undefined): boolean =>
-        a !== undefined && b !== undefined && a.length === b.length && a.every((v, idx) => v === b[idx]);
-
-      interface MergeAttributedEntry {
-        readonly status: string;
-        readonly oldOid: string;
-        readonly newOid: string;
-      }
-
-      // In-memory 3-way merge preflight (`git merge-tree --write-tree`) for `squash` & `merge` catches conflicts
-      // with ZERO writes to `mainRoot` and without even switching branches, AND yields the exact merged tree OID
-      // so rollback can attribute every touched/added path (including target-branch renames) strictly to this merge.
-      const preflightMergeTree = async (): Promise<
-        { ok: true; mergedTreeOid: string | null } | { ok: false; conflicts: string[] }
-      > => {
-        const mt = await runGit(["merge-tree", "--write-tree", "--name-only", "-z", targetBranch, sourceBranch], {
-          cwd: mainRoot,
-          readOnly: true,
-        });
-        if (mt.code === 0) {
-          const oid = (mt.stdout.split("\0")[0] ?? "").trim();
-          return { ok: true, mergedTreeOid: /^[0-9a-f]{40,64}$/i.test(oid) ? oid : null };
+      const rollbackAutoCommitIfNeeded = async (): Promise<void> => {
+        if (!autoCommitted || preAutoCommitHead === null) return;
+        const resetRes = await runGit(["reset", "--mixed", preAutoCommitHead], { cwd: wtRoot }).catch(() => null);
+        if (resetRes === null || resetRes.code !== 0) return;
+        if (preAutoCommitTree !== null) {
+          await runGit(["read-tree", preAutoCommitTree], { cwd: wtRoot }).catch(() => {});
         }
-        if (mt.code === 1 && mt.stdout !== "") {
-          const tokens = mt.stdout.split("\0");
-          const conflicts: string[] = [];
-          for (let i = 1; i < tokens.length; i += 1) {
-            const tok = tokens[i];
-            if (tok === undefined || tok === "") break;
-            conflicts.push(tok);
-          }
-          return { ok: false, conflicts };
-        }
-        return { ok: true, mergedTreeOid: null };
+        autoCommitted = false;
       };
-
-      let mergeAttributed: Map<string, MergeAttributedEntry> | null = null;
-      if (input.strategy === "squash" || input.strategy === "merge") {
-        const preflight = await preflightMergeTree();
-        if (!preflight.ok) {
-          return {
-            ok: false,
-            strategy: input.strategy,
-            targetBranch,
-            ...(preflight.conflicts.length > 0 ? { conflicts: preflight.conflicts } : {}),
-            message:
-              input.strategy === "squash"
-                ? "Squash merge encountered conflicts and was cleanly aborted"
-                : "Merge encountered conflicts and was cleanly aborted",
-          };
-        }
-        if (input.strategy === "squash" && preflight.mergedTreeOid !== null) {
-          const dt = await runGit(
-            ["diff-tree", "-r", "-z", "--no-renames", "--raw", targetBranch, preflight.mergedTreeOid],
-            { cwd: mainRoot, readOnly: true },
-          );
-          if (dt.code === 0) {
-            const attributed = new Map<string, MergeAttributedEntry>();
-            const tokens = dt.stdout.split("\0");
-            for (let i = 0; i + 1 < tokens.length; ) {
-              const header = tokens[i];
-              if (!header?.startsWith(":")) {
-                i += 1;
-                continue;
-              }
-              const relPath = tokens[i + 1] ?? "";
-              i += 2;
-              if (relPath === "") continue;
-              const parts = header.slice(1).trim().split(/\s+/);
-              const oldOid = parts[2] ?? "";
-              const newOid = parts[3] ?? "";
-              const status = (parts[4] ?? "M").charAt(0).toUpperCase();
-              attributed.set(relPath, { status, oldOid, newOid });
-            }
-            mergeAttributed = attributed;
-          }
-        }
-      }
-
-      let switchedBranch = false;
-      if (mainStatus.detached || mainStatus.branch !== targetBranch) {
-        const co = await runGit(["checkout", targetBranch], { cwd: mainRoot });
-        if (co.code !== 0) {
+      const patchHasDirtyWorkingTree = wtDirtyCount > 0 && input.strategy === "patch";
+      if (wtDirtyCount > 0) {
+        const isManagedWorktree =
+          sourceBranch.startsWith("sokami/") && isStrictSubPath(this.getManagedPoolRoot(projectId, mainRoot), wtRoot);
+        if (!isManagedWorktree) {
           throw new SokamiError(
-            GitErrorCode.commandFailed,
-            cleanGitErr(co.stderr, `git checkout ${targetBranch} failed`),
+            GitErrorCode.dirtyWorktree,
+            `Worktree has ${wtDirtyCount} uncommitted or untracked file(s); commit or discard them before integrating`,
           );
         }
-        switchedBranch = true;
+        if (input.strategy !== "patch") {
+          const sensitiveUntracked = wtStatus.untracked
+            .map((entry) => entry.path)
+            .filter((relPath) => {
+              const base = relPath.split("/").pop() ?? relPath;
+              if (/^\.env\.(?:example|sample|template)$/i.test(base)) return false;
+              return /^(?:\.env(?:\.[^.]+)?|.*\.(?:pem|key|p12|pfx)|id_(?:rsa|ed25519|ecdsa))$/i.test(base);
+            });
+          if (sensitiveUntracked.length > 0) {
+            throw new SokamiError(
+              GitErrorCode.dirtyWorktree,
+              `Refusing to auto-commit untracked sensitive file(s): ${sensitiveUntracked.join(", ")}. Commit, remove, or gitignore them first.`,
+            );
+          }
+          const headRes = await runGit(["rev-parse", "HEAD"], { cwd: wtRoot, readOnly: true });
+          if (headRes.code === 0 && headRes.stdout.trim() !== "") {
+            preAutoCommitHead = headRes.stdout.trim();
+          }
+          const treeRes = await runGit(["write-tree"], { cwd: wtRoot, readOnly: true });
+          if (treeRes.code === 0 && treeRes.stdout.trim() !== "") {
+            preAutoCommitTree = treeRes.stdout.trim();
+          }
+          const addRes = await runGit(["add", "-A"], { cwd: wtRoot });
+          if (addRes.code !== 0) {
+            await rollbackWorktreeIndex();
+            throw new SokamiError(
+              GitErrorCode.commandFailed,
+              cleanGitErr(addRes.stderr, "Failed to stage worktree changes before integration"),
+            );
+          }
+          try {
+            const nameRes = await runGit(["config", "--get", "user.name"], { cwd: wtRoot, readOnly: true });
+            const emailRes = await runGit(["config", "--get", "user.email"], { cwd: wtRoot, readOnly: true });
+            const gpgSignRes = await runGit(["config", "--bool", "--get", "commit.gpgsign"], {
+              cwd: wtRoot,
+              readOnly: true,
+            });
+            const preserveSigning =
+              input.strategy === "merge" && gpgSignRes.code === 0 && gpgSignRes.stdout.trim() === "true";
+            const commitArgs: string[] = preserveSigning ? [] : ["-c", "commit.gpgsign=false"];
+            if (nameRes.code !== 0 || nameRes.stdout.trim() === "") {
+              commitArgs.push("-c", "user.name=Sokami");
+            }
+            if (emailRes.code !== 0 || emailRes.stdout.trim() === "") {
+              commitArgs.push("-c", "user.email=sokami@local");
+            }
+            commitArgs.push("commit", "-m", "chore(sokami): auto-commit worktree changes before integration");
+            const autoCommitRes = await runGit(commitArgs, { cwd: wtRoot });
+            if (autoCommitRes.code !== 0) {
+              throw new SokamiError(
+                GitErrorCode.commandFailed,
+                cleanGitErr(autoCommitRes.stderr || autoCommitRes.stdout, "Failed to auto-commit worktree changes"),
+              );
+            }
+            autoCommitted = true;
+          } catch (error) {
+            await rollbackWorktreeIndex();
+            throw error;
+          }
+        }
       }
 
-      // Snapshot exact index entries strictly AFTER branch checkout and BEFORE any merge/apply mutation.
-      // For `squash`, combine `mergeAttributed` (exact `merge-tree` delta onto `targetBranch`) with the index diff
-      // captured immediately after `git merge --squash` (BEFORE `git commit` hooks run) so rollback NEVER touches
-      // files staged by pre-commit hooks, users, or external tools.
-      const preOpIndex = await snapshotIndex();
-      const hadSquashMsgBefore = existsSync(join(mainGitDir, "SQUASH_MSG"));
-      const preExistingAttributedAdds = new Set<string>();
-      if (mergeAttributed !== null) {
-        const deletedPreOpByKey = new Map<string, string[]>();
-        if (process.platform === "win32") {
-          for (const [relPath, info] of mergeAttributed) {
-            if (info.status === "D" && preOpIndex.has(relPath)) {
-              const key = normalizeGitTopologyKey(relPath);
-              const list = deletedPreOpByKey.get(key);
-              if (list === undefined) deletedPreOpByKey.set(key, [relPath]);
-              else list.push(relPath);
-            }
-          }
-        }
-        for (const [relPath, info] of mergeAttributed) {
-          if (info.status !== "A") continue;
-          // On case-insensitive Windows NTFS, a case-only rename (`Draft.txt` -> `draft.txt`) hits the tracked
-          // deleted file via `lstat`. Verify `(dev, ino)` AND exact on-disk casing so distinct untracked files in
-          // per-directory case-sensitive Windows NTFS folders remain protected.
-          if (process.platform === "win32") {
-            const deletedMatches = deletedPreOpByKey.get(normalizeGitTopologyKey(relPath)) ?? [];
-            let isAlias = false;
-            for (const delPath of deletedMatches) {
-              if (await isSameCaseInsensitiveAlias(mainRoot, relPath, delPath)) {
-                isAlias = true;
-                break;
-              }
-            }
-            if (isAlias) continue;
-          }
-          // Only record pre-existing non-directory files/symlinks (e.g. an untracked file saved right before merge).
-          // A pre-existing directory (e.g. `draft/` holding tracked `draft/notes.txt` in a folder->file swap) is
-          // legitimately replaced by `git merge --squash` and MUST still be tracked for rollback & conflict checks.
-          const st = await lstat(resolve(mainRoot, relPath)).catch(() => null);
-          if (st !== null && !st.isDirectory()) {
-            preExistingAttributedAdds.add(relPath);
-          }
-        }
-      }
-      const patchTrackedCleanBefore = new Set<string>();
-      const patchAddedAbsentBefore = new Set<string>();
-      const patchCaseRenameOrig = new Map<string, string>();
-
-      const collectConflicts = async (): Promise<string[]> => {
-        const c = await runGit(["diff", "--name-only", "-z", "--diff-filter=U"], { cwd: mainRoot, readOnly: true });
-        return c.stdout.split("\0").filter((s) => s !== "");
-      };
-
-      const stage0Oid = (entries: readonly string[] | undefined): string | null => {
-        if (entries === undefined || entries.length !== 1) return null;
-        const parts = (entries[0] ?? "").split(" ");
-        if (parts.length !== 3 || parts[2] !== "0") return null;
-        return parts[1] ?? null;
-      };
-
-      /**
-       * Rolls back ONLY the index entries and files attributable to this integration operation whose live index and
-       * working-tree contents still match what this operation wrote. File/directory swaps (e.g. `draft/notes.txt` <->
-       * `draft`) are validated and rolled back atomically as topological connected components: any subsequent edit or
-       * unexpected path inside a component preserves the entire component and reports every preserved path as conflict,
-       * while clean components remove added entries & empty parent directories BEFORE restoring HEAD paths.
-       */
-      const rollbackActualMutations = async (observedIndexSnapshot?: Map<string, string[]>): Promise<string[]> => {
-        const observedIndex = observedIndexSnapshot ?? (await snapshotIndex());
-        const liveIndex = observedIndexSnapshot === undefined ? observedIndex : await snapshotIndex();
-        const rollbackConflicts = new Set<string>();
-        const attributedPaths = new Set<string>();
-
-        const toRestore = new Set<string>();
-        const deletedToRestore = new Set<string>();
-        const addedStage0 = new Set<string>();
-        const addedUnmerged = new Set<string>();
-
-        for (const [relPath, preEntries] of preOpIndex) {
-          const obsEntries = observedIndex.get(relPath);
-          if (sameIndexEntries(preEntries, obsEntries)) continue;
-          const isUnmerged = obsEntries?.some((entry) => !entry.endsWith(" 0")) === true;
-          if (input.strategy === "squash" && mergeAttributed !== null && !mergeAttributed.has(relPath) && !isUnmerged) {
-            continue;
-          }
-          if (input.strategy === "patch" && !patchTrackedCleanBefore.has(relPath) && !isUnmerged) {
-            continue;
-          }
-          attributedPaths.add(relPath);
-          // If the live index changed after our merge (e.g. a formatter hook re-staged this tracked file),
-          // preserve the subsequent staged/working-tree edits and report a rollback conflict!
-          const liveEntries = liveIndex.get(relPath);
-          const indexMatchesObserved =
-            obsEntries === undefined ? liveEntries === undefined : sameIndexEntries(obsEntries, liveEntries);
-          if (!indexMatchesObserved) {
-            rollbackConflicts.add(relPath);
-            continue;
-          }
-          toRestore.add(relPath);
-          if (obsEntries === undefined) {
-            deletedToRestore.add(relPath);
-          }
-        }
-        for (const [relPath, obsEntries] of observedIndex) {
-          if (preOpIndex.has(relPath)) continue;
-          const oid = stage0Oid(obsEntries);
-          if (input.strategy === "squash") {
-            if (mergeAttributed !== null) {
-              const attr = mergeAttributed.get(relPath);
-              if (attr === undefined || attr.status !== "A") continue;
-              if (oid !== null && attr.newOid !== "" && oid !== attr.newOid) continue;
-            }
-            if (preExistingAttributedAdds.has(relPath)) {
-              attributedPaths.add(relPath);
-              rollbackConflicts.add(relPath);
-              continue;
-            }
-          } else if (input.strategy === "patch") {
-            if (!patchAddedAbsentBefore.has(relPath)) continue;
-          }
-          attributedPaths.add(relPath);
-          // Only roll back a newly added index entry if the live index still holds the exact entry this operation wrote.
-          if (!sameIndexEntries(obsEntries, liveIndex.get(relPath))) {
-            rollbackConflicts.add(relPath);
-            continue;
-          }
-          if (oid !== null) addedStage0.add(relPath);
-          else addedUnmerged.add(relPath);
-        }
-
-        // For `patch` (`git apply --3way`), cleanly patched tracked files may be modified in the working tree without
-        // touching the index; restore only tracked patch targets that were clean before apply and are dirty now.
-        if (input.strategy === "patch" && patchTrackedCleanBefore.size > 0) {
-          for (const chunk of chunkGitPaths([...patchTrackedCleanBefore])) {
-            const dirtyTracked = await runGit(["--literal-pathspecs", "diff", "--name-only", "-z", "--", ...chunk], {
-              cwd: mainRoot,
-              readOnly: true,
-            }).catch(() => null);
-            if (dirtyTracked === null || dirtyTracked.code !== 0) {
-              for (const p of chunk) {
-                attributedPaths.add(p);
-                rollbackConflicts.add(p);
-              }
-            } else if (dirtyTracked.stdout !== "") {
-              for (const p of dirtyTracked.stdout.split("\0")) {
-                if (p !== "" && preOpIndex.has(p)) {
-                  attributedPaths.add(p);
-                  toRestore.add(p);
-                }
-              }
-            }
-          }
-        }
-
-        // For clean stage-0 tracked modifications (e.g. `squash` before a failing `commit`), verify on-disk bytes still
-        // match the exact staged merge result via literal `git diff-files` so unstaged hook/editor edits are never overwritten!
-        const stage0RestoreChecks =
-          input.strategy === "squash"
-            ? [...toRestore].filter((relPath) => stage0Oid(observedIndex.get(relPath)) !== null)
-            : [];
-        if (stage0RestoreChecks.length > 0) {
-          for (const chunk of chunkGitPaths(stage0RestoreChecks)) {
-            const dfRestore = await runGit(["--literal-pathspecs", "diff-files", "--name-only", "-z", "--", ...chunk], {
-              cwd: mainRoot,
-              readOnly: true,
-            }).catch(() => null);
-            if (dfRestore === null || dfRestore.code !== 0) {
-              for (const p of chunk) {
-                if (toRestore.delete(p)) rollbackConflicts.add(p);
-              }
-            } else if (dfRestore.stdout !== "") {
-              for (const p of dfRestore.stdout.split("\0")) {
-                if (p !== "" && toRestore.delete(p)) {
-                  rollbackConflicts.add(p);
-                }
-              }
-            }
-          }
-        }
-
-        // Verify stage-0 newly added files still match the exact bytes staged by this operation before rolling back.
-        const addedStage0Checks = [...addedStage0];
-        if (addedStage0Checks.length > 0) {
-          for (const chunk of chunkGitPaths(addedStage0Checks)) {
-            const dfAdded = await runGit(["--literal-pathspecs", "diff-files", "--name-only", "-z", "--", ...chunk], {
-              cwd: mainRoot,
-              readOnly: true,
-            }).catch(() => null);
-            if (dfAdded === null || dfAdded.code !== 0) {
-              for (const p of chunk) {
-                if (addedStage0.delete(p)) rollbackConflicts.add(p);
-              }
-            } else if (dfAdded.stdout !== "") {
-              for (const p of dfAdded.stdout.split("\0")) {
-                if (p !== "" && addedStage0.delete(p)) {
-                  rollbackConflicts.add(p);
-                }
-              }
-            }
-          }
-        }
-
-        // Never treat a real directory on disk as an unmerged added file to unlink.
-        for (const relPath of [...addedUnmerged]) {
-          const st = await lstat(resolve(mainRoot, relPath)).catch(() => null);
-          if (st !== null && !st.isSymbolicLink() && st.isDirectory()) {
-            addedUnmerged.delete(relPath);
-            rollbackConflicts.add(relPath);
-          }
-        }
-
-        // For `patch` (`git apply --3way`), cleanly applied new files are written to disk without staging in index.
-        const patchDiskAdded = new Set<string>();
-        if (input.strategy === "patch" && patchAddedAbsentBefore.size > 0) {
-          for (const relPath of patchAddedAbsentBefore) {
-            if (addedStage0.has(relPath) || addedUnmerged.has(relPath) || rollbackConflicts.has(relPath)) continue;
-            const st = await lstat(resolve(mainRoot, relPath)).catch(() => null);
-            if (st !== null && (st.isSymbolicLink() || !st.isDirectory())) {
-              attributedPaths.add(relPath);
-              patchDiskAdded.add(relPath);
-            }
-          }
-        }
-
-        const plannedAddedRemoval = new Set<string>([...addedStage0, ...addedUnmerged, ...patchDiskAdded]);
-        const plannedAddedKeys = new Set<string>([...plannedAddedRemoval].map(normalizeGitTopologyKey));
-
-        // Build O(M * D) lookup tables over `liveIndex` to detect any live index entry overlapping a rollback target.
-        const liveKeyToPaths = new Map<string, string[]>();
-        const livePrefixToPaths = new Map<string, string[]>();
-        for (const q of liveIndex.keys()) {
-          const qKey = normalizeGitTopologyKey(q);
-          const exactBucket = liveKeyToPaths.get(qKey);
-          if (exactBucket === undefined) liveKeyToPaths.set(qKey, [q]);
-          else exactBucket.push(q);
-          for (const anc of gitPathAncestors(q)) {
-            const ancKey = normalizeGitTopologyKey(anc);
-            const prefBucket = livePrefixToPaths.get(ancKey);
-            if (prefBucket === undefined) livePrefixToPaths.set(ancKey, [q]);
-            else prefBucket.push(q);
-          }
-        }
-
-        const hasUnexpectedLiveIndexOverlap = (relPath: string, allowSelf: boolean): boolean => {
-          const key = normalizeGitTopologyKey(relPath);
-          for (const q of liveKeyToPaths.get(key) ?? []) {
-            if (allowSelf && q === relPath) continue;
-            if (!plannedAddedRemoval.has(q)) return true;
-          }
-          for (const q of livePrefixToPaths.get(key) ?? []) {
-            if (!plannedAddedRemoval.has(q)) return true;
-          }
-          for (const anc of gitPathAncestors(relPath)) {
-            for (const q of liveKeyToPaths.get(normalizeGitTopologyKey(anc)) ?? []) {
-              if (!plannedAddedRemoval.has(q)) return true;
-            }
-          }
-          return false;
-        };
-
-        // Topology-aware index + disk obstruction checks for every path scheduled to be restored or removed.
-        for (const relPath of [...toRestore]) {
-          let obstructed = hasUnexpectedLiveIndexOverlap(relPath, !deletedToRestore.has(relPath));
-
-          if (!obstructed) {
-            for (const anc of gitPathAncestors(relPath)) {
-              const ancSt = await lstat(resolve(mainRoot, anc)).catch(() => null);
-              if (ancSt === null) continue;
-              if (ancSt.isSymbolicLink() || !ancSt.isDirectory()) {
-                if (!plannedAddedKeys.has(normalizeGitTopologyKey(anc))) {
-                  obstructed = true;
-                  break;
-                }
-              }
-            }
-          }
-
-          if (!obstructed && deletedToRestore.has(relPath)) {
-            const targetSt = await lstat(resolve(mainRoot, relPath)).catch(() => null);
-            if (targetSt !== null) {
-              if (targetSt.isSymbolicLink() || !targetSt.isDirectory()) {
-                if (!plannedAddedKeys.has(normalizeGitTopologyKey(relPath))) {
-                  obstructed = true;
-                }
-              } else {
-                const expectedSubfiles = [...plannedAddedRemoval].filter((q) => isGitPathAncestor(relPath, q));
-                if (expectedSubfiles.length === 0) {
-                  obstructed = true;
-                } else {
-                  const expectedFileKeys = new Set(expectedSubfiles.map(normalizeGitTopologyKey));
-                  const expectedDirKeys = new Set<string>();
-                  for (const sub of expectedSubfiles) {
-                    for (const anc of gitPathAncestors(sub)) {
-                      if (isGitPathAncestor(relPath, anc)) {
-                        expectedDirKeys.add(normalizeGitTopologyKey(anc));
-                      }
-                    }
-                  }
-                  const cleanDir = await directoryContainsOnlyPlannedRemovals(
-                    mainRoot,
-                    relPath,
-                    expectedFileKeys,
-                    expectedDirKeys,
-                  );
-                  if (!cleanDir) {
-                    obstructed = true;
-                  }
-                }
-              }
-            }
-          }
-
-          if (obstructed) {
-            toRestore.delete(relPath);
-            deletedToRestore.delete(relPath);
-            rollbackConflicts.add(relPath);
-          }
-        }
-
-        for (const relPath of [...addedStage0, ...addedUnmerged]) {
-          if (hasUnexpectedLiveIndexOverlap(relPath, true)) {
-            addedStage0.delete(relPath);
-            addedUnmerged.delete(relPath);
-            rollbackConflicts.add(relPath);
-          }
-        }
-
-        // Guard `patchDiskAdded` against deleting untouched tracked files (e.g. Windows case-only renames where
-        // `git apply --3way` failed before rewriting `Draft.txt` -> `draft.txt`) or any overlapping live index entry.
-        const patchDiskUnlinkActual = new Map<string, string>();
-        for (const relPath of [...patchDiskAdded]) {
-          const origPath = patchCaseRenameOrig.get(relPath);
-          if (origPath !== undefined) {
-            const actualRel = await exactDiskRelativePath(mainRoot, relPath);
-            if (actualRel === null || actualRel === origPath) {
-              // Original tracked path was never renamed on disk; never delete it.
-              patchDiskAdded.delete(relPath);
-              continue;
-            }
-            const key = normalizeGitTopologyKey(relPath);
-            let otherOverlap = false;
-            for (const q of liveKeyToPaths.get(key) ?? []) {
-              if (q === origPath || plannedAddedRemoval.has(q)) continue;
-              otherOverlap = true;
-              break;
-            }
-            if (!otherOverlap) {
-              for (const q of livePrefixToPaths.get(key) ?? []) {
-                if (!plannedAddedRemoval.has(q)) {
-                  otherOverlap = true;
-                  break;
-                }
-              }
-            }
-            if (!otherOverlap) {
-              for (const anc of gitPathAncestors(relPath)) {
-                for (const q of liveKeyToPaths.get(normalizeGitTopologyKey(anc)) ?? []) {
-                  if (!plannedAddedRemoval.has(q)) {
-                    otherOverlap = true;
-                    break;
-                  }
-                }
-                if (otherOverlap) break;
-              }
-            }
-            if (
-              !otherOverlap &&
-              patchTrackedCleanBefore.has(origPath) &&
-              !rollbackConflicts.has(origPath) &&
-              isCaseVariantOfRename(actualRel, origPath, relPath)
-            ) {
-              patchDiskUnlinkActual.set(relPath, actualRel);
-              attributedPaths.add(origPath);
-              toRestore.add(origPath);
-            } else {
-              patchDiskAdded.delete(relPath);
-              attributedPaths.add(origPath);
-              rollbackConflicts.add(relPath);
-              rollbackConflicts.add(origPath);
-            }
-          } else if (hasUnexpectedLiveIndexOverlap(relPath, false)) {
-            patchDiskAdded.delete(relPath);
-            rollbackConflicts.add(relPath);
-          }
-        }
-
-        // Propagate conflicts across file/directory topological connected components: if ANY member in a swap group
-        // (e.g. `draft` <-> `draft/notes.txt`) cannot be cleanly rolled back, preserve the ENTIRE group atomically.
-        for (const group of groupGitPathsByTopology([...attributedPaths])) {
-          if (!group.some((member) => rollbackConflicts.has(member))) continue;
-          for (const member of group) {
-            toRestore.delete(member);
-            deletedToRestore.delete(member);
-            addedStage0.delete(member);
-            addedUnmerged.delete(member);
-            patchDiskAdded.delete(member);
-            rollbackConflicts.add(member);
-          }
-        }
-
-        const pruneEmptyParents = async (relPath: string): Promise<void> => {
-          let current = dirname(resolve(mainRoot, relPath));
-          while (isStrictSubPath(mainRoot, current)) {
-            if (!(await isSafeUnlinkTarget(mainRoot, current))) break;
-            try {
-              await rmdir(current);
-            } catch {
-              break;
-            }
-            current = dirname(current);
-          }
-        };
-
-        // Phase 1: remove newly added index entries, unlink their files/symlinks, and prune empty parent dirs FIRST
-        // so directory/file swaps (`draft` <-> `draft/notes.txt`) clear both index and disk before restoring HEAD.
-        const safeAddedRollback = [...addedStage0, ...addedUnmerged];
-        if (safeAddedRollback.length > 0) {
-          const failedCachedRemove = new Set<string>();
-          for (const chunk of chunkGitPaths(safeAddedRollback)) {
-            const rmIdx = await runGit(
-              ["--literal-pathspecs", "rm", "-f", "--cached", "--ignore-unmatch", "--", ...chunk],
-              { cwd: mainRoot },
-            ).catch(() => null);
-            if (rmIdx === null || rmIdx.code !== 0) {
-              for (const p of chunk) {
-                failedCachedRemove.add(p);
-                rollbackConflicts.add(p);
-              }
-            }
-          }
-          for (const relPath of safeAddedRollback) {
-            if (failedCachedRemove.has(relPath)) continue;
-            const abs = resolve(mainRoot, relPath);
-            if (await isSafeUnlinkTarget(mainRoot, abs)) {
-              const st = await lstat(abs).catch(() => null);
-              if (st !== null && (st.isSymbolicLink() || !st.isDirectory())) {
-                try {
-                  await rm(abs, { force: true });
-                } catch {
-                  rollbackConflicts.add(relPath);
-                  continue;
-                }
-              }
-            }
-            await pruneEmptyParents(relPath);
-          }
-        }
-
-        if (patchDiskAdded.size > 0) {
-          for (const relPath of patchDiskAdded) {
-            const diskRel = patchDiskUnlinkActual.get(relPath) ?? relPath;
-            const abs = resolve(mainRoot, diskRel);
-            if (await isSafeUnlinkTarget(mainRoot, abs)) {
-              const st = await lstat(abs).catch(() => null);
-              if (st !== null && (st.isSymbolicLink() || !st.isDirectory())) {
-                try {
-                  await rm(abs, { force: true });
-                } catch {
-                  rollbackConflicts.add(relPath);
-                  const orig = patchCaseRenameOrig.get(relPath);
-                  if (orig !== undefined) {
-                    toRestore.delete(orig);
-                    rollbackConflicts.add(orig);
-                  }
-                  continue;
-                }
-              }
-            }
-            await pruneEmptyParents(diskRel);
-          }
-        }
-
-        // Phase 2: restore modified/deleted tracked HEAD entries AFTER conflicting added entries are cleared.
-        const restoreList = [...toRestore];
-        if (restoreList.length > 0) {
-          for (const chunk of chunkGitPaths(restoreList)) {
-            const resetRes = await runGit(["--literal-pathspecs", "reset", "HEAD", "--", ...chunk], {
-              cwd: mainRoot,
-            }).catch(() => null);
-            const coRes =
-              resetRes !== null && resetRes.code === 0
-                ? await runGit(["--literal-pathspecs", "checkout", "HEAD", "--", ...chunk], { cwd: mainRoot }).catch(
-                    () => null,
-                  )
-                : null;
-            if (resetRes === null || resetRes.code !== 0 || coRes === null || coRes.code !== 0) {
-              for (const p of chunk) rollbackConflicts.add(p);
-            }
-          }
-        }
-
-        if (!hadSquashMsgBefore && input.strategy === "squash" && rollbackConflicts.size === 0) {
-          await rm(join(mainGitDir, "SQUASH_MSG"), { force: true }).catch(() => {});
-        }
-
-        return [...rollbackConflicts].sort();
-      };
-
+      const previousRef = mainStatus.detached ? (mainStatus.headSha ?? "HEAD") : mainStatus.branch;
+      let switchedBranch = false;
+      let enteredMutationTry = false;
       const restoreBranchIfSwitched = async (): Promise<{ restored: boolean; error?: string }> => {
         if (!switchedBranch || previousRef === "") return { restored: true };
         const co = await runGit(["checkout", previousRef], { cwd: mainRoot }).catch((err: unknown) => ({
@@ -1899,284 +1263,870 @@ export class GitService extends Service {
         };
       };
 
-      const formatRollbackFailureMessage = (
-        baseMsg: string,
-        rollbackConflicts: readonly string[],
-        restoreError?: string,
-      ): string => {
-        let msg =
-          rollbackConflicts.length > 0
-            ? `${baseMsg} (preserved modified path(s): ${rollbackConflicts.join(", ")})`
-            : baseMsg;
-        if (switchedBranch) {
-          msg += `; main worktree remains on branch "${targetBranch}"`;
-          if (restoreError !== undefined && restoreError !== "") {
-            msg += ` (${restoreError})`;
+      try {
+        const gitDirRes = await runGit(["rev-parse", "--git-dir"], { cwd: mainRoot, readOnly: true });
+        const mainGitDir =
+          gitDirRes.code === 0 && gitDirRes.stdout.trim() !== ""
+            ? resolve(mainRoot, gitDirRes.stdout.trim())
+            : mainRoot;
+
+        const snapshotIndex = async (): Promise<Map<string, string[]>> => {
+          const res = await runGit(["ls-files", "--stage", "-z"], { cwd: mainRoot, readOnly: true });
+          const map = new Map<string, string[]>();
+          if (res.code !== 0 || res.stdout === "") return map;
+          for (const record of res.stdout.split("\0")) {
+            if (record === "") continue;
+            const tab = record.indexOf("\t");
+            if (tab <= 0) continue;
+            const meta = record.slice(0, tab);
+            const relPath = record.slice(tab + 1);
+            const existing = map.get(relPath);
+            if (existing === undefined) map.set(relPath, [meta]);
+            else existing.push(meta);
+          }
+          return map;
+        };
+
+        const sameIndexEntries = (a: readonly string[] | undefined, b: readonly string[] | undefined): boolean =>
+          a !== undefined && b !== undefined && a.length === b.length && a.every((v, idx) => v === b[idx]);
+
+        interface MergeAttributedEntry {
+          readonly status: string;
+          readonly oldOid: string;
+          readonly newOid: string;
+        }
+
+        // In-memory 3-way merge preflight (`git merge-tree --write-tree`) for `squash` & `merge` catches conflicts
+        // with ZERO writes to `mainRoot` and without even switching branches, AND yields the exact merged tree OID
+        // so rollback can attribute every touched/added path (including target-branch renames) strictly to this merge.
+        const preflightMergeTree = async (): Promise<
+          { ok: true; mergedTreeOid: string | null } | { ok: false; conflicts: string[] }
+        > => {
+          const mt = await runGit(["merge-tree", "--write-tree", "--name-only", "-z", targetBranch, sourceBranch], {
+            cwd: mainRoot,
+            readOnly: true,
+          });
+          if (mt.code === 0) {
+            const oid = (mt.stdout.split("\0")[0] ?? "").trim();
+            return { ok: true, mergedTreeOid: /^[0-9a-f]{40,64}$/i.test(oid) ? oid : null };
+          }
+          if (mt.code === 1 && mt.stdout !== "") {
+            const tokens = mt.stdout.split("\0");
+            const conflicts: string[] = [];
+            for (let i = 1; i < tokens.length; i += 1) {
+              const tok = tokens[i];
+              if (tok === undefined || tok === "") break;
+              conflicts.push(tok);
+            }
+            return { ok: false, conflicts };
+          }
+          return { ok: true, mergedTreeOid: null };
+        };
+
+        let mergeAttributed: Map<string, MergeAttributedEntry> | null = null;
+        if (input.strategy === "squash" || input.strategy === "merge") {
+          const preflight = await preflightMergeTree();
+          if (!preflight.ok) {
+            return {
+              ok: false,
+              strategy: input.strategy,
+              targetBranch,
+              ...(preflight.conflicts.length > 0 ? { conflicts: preflight.conflicts } : {}),
+              message:
+                input.strategy === "squash"
+                  ? "Squash merge encountered conflicts and was cleanly aborted"
+                  : "Merge encountered conflicts and was cleanly aborted",
+            };
+          }
+          if (input.strategy === "squash" && preflight.mergedTreeOid !== null) {
+            const dt = await runGit(
+              ["diff-tree", "-r", "-z", "--no-renames", "--raw", targetBranch, preflight.mergedTreeOid],
+              { cwd: mainRoot, readOnly: true },
+            );
+            if (dt.code === 0) {
+              const attributed = new Map<string, MergeAttributedEntry>();
+              const tokens = dt.stdout.split("\0");
+              for (let i = 0; i + 1 < tokens.length; ) {
+                const header = tokens[i];
+                if (!header?.startsWith(":")) {
+                  i += 1;
+                  continue;
+                }
+                const relPath = tokens[i + 1] ?? "";
+                i += 2;
+                if (relPath === "") continue;
+                const parts = header.slice(1).trim().split(/\s+/);
+                const oldOid = parts[2] ?? "";
+                const newOid = parts[3] ?? "";
+                const status = (parts[4] ?? "M").charAt(0).toUpperCase();
+                attributed.set(relPath, { status, oldOid, newOid });
+              }
+              mergeAttributed = attributed;
+            }
           }
         }
-        return msg;
-      };
 
-      let postMergeIndex: Map<string, string[]> | undefined;
-      try {
-        if (input.strategy === "merge") {
-          const res = await runGit(["merge", "--no-ff", "-m", `Merge worktree branch ${sourceBranch}`, sourceBranch], {
-            cwd: mainRoot,
-          });
-          if (res.code !== 0) {
-            const conflicts = await collectConflicts();
-            const abortRes = await runGit(["merge", "--abort"], { cwd: mainRoot }).catch(() => null);
-            const branchRestore =
-              abortRes !== null && abortRes.code === 0
-                ? await restoreBranchIfSwitched()
-                : { restored: false, error: "git merge --abort failed" };
-            const baseMsg = cleanGitErr(
-              res.stderr || res.stdout,
-              "Merge encountered conflicts and was cleanly aborted",
+        if (mainStatus.detached || mainStatus.branch !== targetBranch) {
+          const co = await runGit(["checkout", targetBranch], { cwd: mainRoot });
+          if (co.code !== 0) {
+            throw new SokamiError(
+              GitErrorCode.commandFailed,
+              cleanGitErr(co.stderr, `git checkout ${targetBranch} failed`),
             );
-            return {
-              ok: false,
-              strategy: input.strategy,
-              targetBranch,
-              ...(conflicts.length > 0 ? { conflicts } : {}),
-              message: formatRollbackFailureMessage(baseMsg, [], branchRestore.error),
-            };
           }
-        } else if (input.strategy === "squash") {
-          const sq = await runGit(["merge", "--squash", sourceBranch], { cwd: mainRoot });
-          postMergeIndex = await snapshotIndex();
-          if (sq.code !== 0) {
-            const conflicts = await collectConflicts();
-            const rollbackConflicts = await rollbackActualMutations(postMergeIndex);
-            const allConflicts = [...new Set([...conflicts, ...rollbackConflicts])];
-            const branchRestore =
-              rollbackConflicts.length === 0 ? await restoreBranchIfSwitched() : { restored: false };
-            const baseMsg = cleanGitErr(
-              sq.stderr || sq.stdout,
-              "Squash merge encountered conflicts and was cleanly aborted",
-            );
-            return {
-              ok: false,
-              strategy: input.strategy,
-              targetBranch,
-              ...(allConflicts.length > 0 ? { conflicts: allConflicts } : {}),
-              message: formatRollbackFailureMessage(baseMsg, rollbackConflicts, branchRestore.error),
-            };
-          }
-          const commitRes = await runGit(["commit", "-m", `Squash worktree branch ${sourceBranch}`], { cwd: mainRoot });
-          if (commitRes.code !== 0) {
-            const rollbackConflicts = await rollbackActualMutations(postMergeIndex);
-            const branchRestore =
-              rollbackConflicts.length === 0 ? await restoreBranchIfSwitched() : { restored: false };
-            const baseMsg = cleanGitErr(commitRes.stderr || commitRes.stdout, "Nothing to commit from squash merge");
-            return {
-              ok: false,
-              strategy: input.strategy,
-              targetBranch,
-              ...(rollbackConflicts.length > 0 ? { conflicts: rollbackConflicts } : {}),
-              message: formatRollbackFailureMessage(baseMsg, rollbackConflicts, branchRestore.error),
-            };
-          }
-        } else if (input.strategy === "cherry_pick") {
-          const cp = await runGit(["cherry-pick", `${targetBranch}..${sourceBranch}`], { cwd: mainRoot });
-          if (cp.code !== 0) {
-            const conflicts = await collectConflicts();
-            const abortRes = await runGit(["cherry-pick", "--abort"], { cwd: mainRoot }).catch(() => null);
-            const branchRestore =
-              abortRes !== null && abortRes.code === 0
-                ? await restoreBranchIfSwitched()
-                : { restored: false, error: "git cherry-pick --abort failed" };
-            const baseMsg = cleanGitErr(
-              cp.stderr || cp.stdout,
-              "Cherry-pick encountered conflicts and was cleanly aborted",
-            );
-            return {
-              ok: false,
-              strategy: input.strategy,
-              targetBranch,
-              ...(conflicts.length > 0 ? { conflicts } : {}),
-              message: formatRollbackFailureMessage(baseMsg, [], branchRestore.error),
-            };
-          }
-        } else {
-          // `patch`: apply combined diff into main worktree working tree without committing automatically.
-          // When a managed worktree has uncommitted/untracked edits, build the full diff via a temporary index
-          // so working-tree + committed changes are extracted cleanly without mutating `wtRoot`.
-          let diffRes: Awaited<ReturnType<typeof runGit>>;
-          let patchNamesRes: Awaited<ReturnType<typeof runGit>>;
-          if (patchHasDirtyWorkingTree) {
-            const tempIndex = join(tmpdir(), `sokami-wt-idx-${randomUUID()}`);
-            try {
-              const rtRes = await runGit(["read-tree", "HEAD"], {
-                cwd: wtRoot,
-                env: { GIT_INDEX_FILE: tempIndex },
-              });
-              if (rtRes.code !== 0) {
-                await restoreBranchIfSwitched();
-                throw new SokamiError(GitErrorCode.commandFailed, cleanGitErr(rtRes.stderr, "git read-tree failed"));
+          switchedBranch = true;
+        }
+
+        // Snapshot exact index entries strictly AFTER branch checkout and BEFORE any merge/apply mutation.
+        // For `squash`, combine `mergeAttributed` (exact `merge-tree` delta onto `targetBranch`) with the index diff
+        // captured immediately after `git merge --squash` (BEFORE `git commit` hooks run) so rollback NEVER touches
+        // files staged by pre-commit hooks, users, or external tools.
+        const preOpIndex = await snapshotIndex();
+        const hadSquashMsgBefore = existsSync(join(mainGitDir, "SQUASH_MSG"));
+        const preExistingAttributedAdds = new Set<string>();
+        if (mergeAttributed !== null) {
+          const deletedPreOpByKey = new Map<string, string[]>();
+          if (process.platform === "win32") {
+            for (const [relPath, info] of mergeAttributed) {
+              if (info.status === "D" && preOpIndex.has(relPath)) {
+                const key = normalizeGitTopologyKey(relPath);
+                const list = deletedPreOpByKey.get(key);
+                if (list === undefined) deletedPreOpByKey.set(key, [relPath]);
+                else list.push(relPath);
               }
-              const addRes = await runGit(["add", "-A"], {
-                cwd: wtRoot,
-                env: { GIT_INDEX_FILE: tempIndex },
-              });
-              if (addRes.code !== 0) {
-                await restoreBranchIfSwitched();
-                throw new SokamiError(GitErrorCode.commandFailed, cleanGitErr(addRes.stderr, "git add failed"));
+            }
+          }
+          for (const [relPath, info] of mergeAttributed) {
+            if (info.status !== "A") continue;
+            // On case-insensitive Windows NTFS, a case-only rename (`Draft.txt` -> `draft.txt`) hits the tracked
+            // deleted file via `lstat`. Verify `(dev, ino)` AND exact on-disk casing so distinct untracked files in
+            // per-directory case-sensitive Windows NTFS folders remain protected.
+            if (process.platform === "win32") {
+              const deletedMatches = deletedPreOpByKey.get(normalizeGitTopologyKey(relPath)) ?? [];
+              let isAlias = false;
+              for (const delPath of deletedMatches) {
+                if (await isSameCaseInsensitiveAlias(mainRoot, relPath, delPath)) {
+                  isAlias = true;
+                  break;
+                }
               }
-              const mbRes = await runGit(["merge-base", targetBranch, "HEAD"], { cwd: wtRoot, readOnly: true });
-              const baseRef = mbRes.code === 0 && mbRes.stdout.trim() !== "" ? mbRes.stdout.trim() : targetBranch;
-              diffRes = await runGit(
-                ["diff", "--cached", "--binary", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", baseRef],
-                { cwd: wtRoot, readOnly: true, env: { GIT_INDEX_FILE: tempIndex } },
-              );
-              patchNamesRes = await runGit(["diff", "--cached", "--name-status", "-z", "--no-renames", baseRef], {
-                cwd: wtRoot,
+              if (isAlias) continue;
+            }
+            // Only record pre-existing non-directory files/symlinks (e.g. an untracked file saved right before merge).
+            // A pre-existing directory (e.g. `draft/` holding tracked `draft/notes.txt` in a folder->file swap) is
+            // legitimately replaced by `git merge --squash` and MUST still be tracked for rollback & conflict checks.
+            const st = await lstat(resolve(mainRoot, relPath)).catch(() => null);
+            if (st !== null && !st.isDirectory()) {
+              preExistingAttributedAdds.add(relPath);
+            }
+          }
+        }
+        const patchTrackedCleanBefore = new Set<string>();
+        const patchAddedAbsentBefore = new Set<string>();
+        const patchCaseRenameOrig = new Map<string, string>();
+
+        const collectConflicts = async (): Promise<string[]> => {
+          const c = await runGit(["diff", "--name-only", "-z", "--diff-filter=U"], { cwd: mainRoot, readOnly: true });
+          return c.stdout.split("\0").filter((s) => s !== "");
+        };
+
+        const stage0Oid = (entries: readonly string[] | undefined): string | null => {
+          if (entries === undefined || entries.length !== 1) return null;
+          const parts = (entries[0] ?? "").split(" ");
+          if (parts.length !== 3 || parts[2] !== "0") return null;
+          return parts[1] ?? null;
+        };
+
+        /**
+         * Rolls back ONLY the index entries and files attributable to this integration operation whose live index and
+         * working-tree contents still match what this operation wrote. File/directory swaps (e.g. `draft/notes.txt` <->
+         * `draft`) are validated and rolled back atomically as topological connected components: any subsequent edit or
+         * unexpected path inside a component preserves the entire component and reports every preserved path as conflict,
+         * while clean components remove added entries & empty parent directories BEFORE restoring HEAD paths.
+         */
+        const rollbackActualMutations = async (observedIndexSnapshot?: Map<string, string[]>): Promise<string[]> => {
+          const observedIndex = observedIndexSnapshot ?? (await snapshotIndex());
+          const liveIndex = observedIndexSnapshot === undefined ? observedIndex : await snapshotIndex();
+          const rollbackConflicts = new Set<string>();
+          const attributedPaths = new Set<string>();
+
+          const toRestore = new Set<string>();
+          const deletedToRestore = new Set<string>();
+          const addedStage0 = new Set<string>();
+          const addedUnmerged = new Set<string>();
+
+          for (const [relPath, preEntries] of preOpIndex) {
+            const obsEntries = observedIndex.get(relPath);
+            if (sameIndexEntries(preEntries, obsEntries)) continue;
+            const isUnmerged = obsEntries?.some((entry) => !entry.endsWith(" 0")) === true;
+            if (
+              input.strategy === "squash" &&
+              mergeAttributed !== null &&
+              !mergeAttributed.has(relPath) &&
+              !isUnmerged
+            ) {
+              continue;
+            }
+            if (input.strategy === "patch" && !patchTrackedCleanBefore.has(relPath) && !isUnmerged) {
+              continue;
+            }
+            attributedPaths.add(relPath);
+            // If the live index changed after our merge (e.g. a formatter hook re-staged this tracked file),
+            // preserve the subsequent staged/working-tree edits and report a rollback conflict!
+            const liveEntries = liveIndex.get(relPath);
+            const indexMatchesObserved =
+              obsEntries === undefined ? liveEntries === undefined : sameIndexEntries(obsEntries, liveEntries);
+            if (!indexMatchesObserved) {
+              rollbackConflicts.add(relPath);
+              continue;
+            }
+            toRestore.add(relPath);
+            if (obsEntries === undefined) {
+              deletedToRestore.add(relPath);
+            }
+          }
+          for (const [relPath, obsEntries] of observedIndex) {
+            if (preOpIndex.has(relPath)) continue;
+            const oid = stage0Oid(obsEntries);
+            if (input.strategy === "squash") {
+              if (mergeAttributed !== null) {
+                const attr = mergeAttributed.get(relPath);
+                if (attr === undefined || attr.status !== "A") continue;
+                if (oid !== null && attr.newOid !== "" && oid !== attr.newOid) continue;
+              }
+              if (preExistingAttributedAdds.has(relPath)) {
+                attributedPaths.add(relPath);
+                rollbackConflicts.add(relPath);
+                continue;
+              }
+            } else if (input.strategy === "patch") {
+              if (!patchAddedAbsentBefore.has(relPath)) continue;
+            }
+            attributedPaths.add(relPath);
+            // Only roll back a newly added index entry if the live index still holds the exact entry this operation wrote.
+            if (!sameIndexEntries(obsEntries, liveIndex.get(relPath))) {
+              rollbackConflicts.add(relPath);
+              continue;
+            }
+            if (oid !== null) addedStage0.add(relPath);
+            else addedUnmerged.add(relPath);
+          }
+
+          // For `patch` (`git apply --3way`), cleanly patched tracked files may be modified in the working tree without
+          // touching the index; restore only tracked patch targets that were clean before apply and are dirty now.
+          if (input.strategy === "patch" && patchTrackedCleanBefore.size > 0) {
+            for (const chunk of chunkGitPaths([...patchTrackedCleanBefore])) {
+              const dirtyTracked = await runGit(["--literal-pathspecs", "diff", "--name-only", "-z", "--", ...chunk], {
+                cwd: mainRoot,
                 readOnly: true,
-                env: { GIT_INDEX_FILE: tempIndex },
-              });
-            } finally {
-              await rm(tempIndex, { force: true }).catch(() => {});
-            }
-          } else {
-            diffRes = await runGit(
-              [
-                "diff",
-                "--binary",
-                "--no-ext-diff",
-                "--src-prefix=a/",
-                "--dst-prefix=b/",
-                `${targetBranch}...${sourceBranch}`,
-              ],
-              { cwd: mainRoot, readOnly: true },
-            );
-            patchNamesRes = await runGit(
-              ["diff", "--name-status", "-z", "--no-renames", `${targetBranch}...${sourceBranch}`],
-              { cwd: mainRoot, readOnly: true },
-            );
-          }
-          if (diffRes.code !== 0) {
-            await restoreBranchIfSwitched();
-            throw new SokamiError(GitErrorCode.commandFailed, cleanGitErr(diffRes.stderr, "git diff failed"));
-          }
-          if (diffRes.stdout.trim() === "") {
-            return { ok: true, strategy: input.strategy, targetBranch, message: "No diff to apply" };
-          }
-          if (patchNamesRes.code === 0 && patchNamesRes.stdout !== "") {
-            const tokens = patchNamesRes.stdout.split("\0");
-            const candidateTracked: string[] = [];
-            const candidateAdded: string[] = [];
-            const candidateDeleted: string[] = [];
-            for (let i = 0; i + 1 < tokens.length; i += 2) {
-              const st = tokens[i] ?? "";
-              const p = tokens[i + 1] ?? "";
-              if (p === "") continue;
-              if (st.startsWith("A") && !preOpIndex.has(p)) {
-                candidateAdded.push(p);
-              } else if (preOpIndex.has(p)) {
-                candidateTracked.push(p);
-                if (st.startsWith("D")) candidateDeleted.push(p);
-              }
-            }
-            // Check clean tracked paths FIRST (fail-closed on `git diff` error so dirty edits are never overwritten).
-            if (candidateTracked.length > 0) {
-              for (const chunk of chunkGitPaths(candidateTracked)) {
-                const dfBefore = await runGit(["--literal-pathspecs", "diff", "--name-only", "-z", "--", ...chunk], {
-                  cwd: mainRoot,
-                  readOnly: true,
-                }).catch(() => null);
-                if (dfBefore === null || dfBefore.code !== 0) continue;
-                const dirtyBefore = new Set<string>();
-                if (dfBefore.stdout !== "") {
-                  for (const p of dfBefore.stdout.split("\0")) {
-                    if (p !== "") dirtyBefore.add(p);
+              }).catch(() => null);
+              if (dirtyTracked === null || dirtyTracked.code !== 0) {
+                for (const p of chunk) {
+                  attributedPaths.add(p);
+                  rollbackConflicts.add(p);
+                }
+              } else if (dirtyTracked.stdout !== "") {
+                for (const p of dirtyTracked.stdout.split("\0")) {
+                  if (p !== "" && preOpIndex.has(p)) {
+                    attributedPaths.add(p);
+                    toRestore.add(p);
                   }
                 }
+              }
+            }
+          }
+
+          // Verify on-disk bytes for stage-0 paths still match the exact staged result via literal `git diff-files`
+          // so unstaged hook/editor edits are never overwritten.
+          const rejectDirtyStage0 = async (paths: readonly string[], target: Set<string>): Promise<void> => {
+            for (const chunk of chunkGitPaths(paths)) {
+              const df = await runGit(["--literal-pathspecs", "diff-files", "--name-only", "-z", "--", ...chunk], {
+                cwd: mainRoot,
+                readOnly: true,
+              }).catch(() => null);
+              if (df === null || df.code !== 0) {
                 for (const p of chunk) {
-                  if (!dirtyBefore.has(p)) patchTrackedCleanBefore.add(p);
+                  if (target.delete(p)) rollbackConflicts.add(p);
+                }
+              } else if (df.stdout !== "") {
+                for (const p of df.stdout.split("\0")) {
+                  if (p !== "" && target.delete(p)) rollbackConflicts.add(p);
                 }
               }
             }
-            const patchDeletedByKey = new Map<string, string[]>();
-            if (process.platform === "win32") {
-              for (const p of candidateDeleted) {
-                if (!patchTrackedCleanBefore.has(p)) continue;
-                const key = normalizeGitTopologyKey(p);
-                const list = patchDeletedByKey.get(key);
-                if (list === undefined) patchDeletedByKey.set(key, [p]);
-                else list.push(p);
+          };
+
+          if (input.strategy === "squash") {
+            const stage0RestoreChecks = [...toRestore].filter(
+              (relPath) => stage0Oid(observedIndex.get(relPath)) !== null,
+            );
+            if (stage0RestoreChecks.length > 0) await rejectDirtyStage0(stage0RestoreChecks, toRestore);
+          }
+          if (addedStage0.size > 0) await rejectDirtyStage0([...addedStage0], addedStage0);
+
+          // Never treat a real directory on disk as an unmerged added file to unlink.
+          for (const relPath of [...addedUnmerged]) {
+            const st = await lstat(resolve(mainRoot, relPath)).catch(() => null);
+            if (st !== null && !st.isSymbolicLink() && st.isDirectory()) {
+              addedUnmerged.delete(relPath);
+              rollbackConflicts.add(relPath);
+            }
+          }
+
+          // For `patch` (`git apply --3way`), cleanly applied new files are written to disk without staging in index.
+          const patchDiskAdded = new Set<string>();
+          if (input.strategy === "patch" && patchAddedAbsentBefore.size > 0) {
+            for (const relPath of patchAddedAbsentBefore) {
+              if (addedStage0.has(relPath) || addedUnmerged.has(relPath) || rollbackConflicts.has(relPath)) continue;
+              const st = await lstat(resolve(mainRoot, relPath)).catch(() => null);
+              if (st !== null && (st.isSymbolicLink() || !st.isDirectory())) {
+                attributedPaths.add(relPath);
+                patchDiskAdded.add(relPath);
               }
             }
-            for (const p of candidateAdded) {
-              if (process.platform === "win32") {
-                const deletedMatches = patchDeletedByKey.get(normalizeGitTopologyKey(p)) ?? [];
-                let matchedOrig: string | undefined;
-                for (const delPath of deletedMatches) {
-                  if (await isSameCaseInsensitiveAlias(mainRoot, p, delPath)) {
-                    matchedOrig = delPath;
+          }
+
+          const plannedAddedRemoval = new Set<string>([...addedStage0, ...addedUnmerged, ...patchDiskAdded]);
+          const plannedAddedKeys = new Set<string>([...plannedAddedRemoval].map(normalizeGitTopologyKey));
+
+          // Build O(M * D) lookup tables over `liveIndex` to detect any live index entry overlapping a rollback target.
+          const liveKeyToPaths = new Map<string, string[]>();
+          const livePrefixToPaths = new Map<string, string[]>();
+          for (const q of liveIndex.keys()) {
+            const qKey = normalizeGitTopologyKey(q);
+            const exactBucket = liveKeyToPaths.get(qKey);
+            if (exactBucket === undefined) liveKeyToPaths.set(qKey, [q]);
+            else exactBucket.push(q);
+            for (const anc of gitPathAncestors(q)) {
+              const ancKey = normalizeGitTopologyKey(anc);
+              const prefBucket = livePrefixToPaths.get(ancKey);
+              if (prefBucket === undefined) livePrefixToPaths.set(ancKey, [q]);
+              else prefBucket.push(q);
+            }
+          }
+
+          const hasUnexpectedLiveIndexOverlap = (relPath: string, allowedPath?: string): boolean => {
+            const key = normalizeGitTopologyKey(relPath);
+            for (const q of liveKeyToPaths.get(key) ?? []) {
+              if (allowedPath !== undefined && q === allowedPath) continue;
+              if (!plannedAddedRemoval.has(q)) return true;
+            }
+            for (const q of livePrefixToPaths.get(key) ?? []) {
+              if (!plannedAddedRemoval.has(q)) return true;
+            }
+            for (const anc of gitPathAncestors(relPath)) {
+              for (const q of liveKeyToPaths.get(normalizeGitTopologyKey(anc)) ?? []) {
+                if (!plannedAddedRemoval.has(q)) return true;
+              }
+            }
+            return false;
+          };
+
+          // Topology-aware index + disk obstruction checks for every path scheduled to be restored or removed.
+          for (const relPath of [...toRestore]) {
+            let obstructed = hasUnexpectedLiveIndexOverlap(
+              relPath,
+              deletedToRestore.has(relPath) ? undefined : relPath,
+            );
+
+            if (!obstructed) {
+              for (const anc of gitPathAncestors(relPath)) {
+                const ancSt = await lstat(resolve(mainRoot, anc)).catch(() => null);
+                if (ancSt === null) continue;
+                if (ancSt.isSymbolicLink() || !ancSt.isDirectory()) {
+                  if (!plannedAddedKeys.has(normalizeGitTopologyKey(anc))) {
+                    obstructed = true;
                     break;
                   }
                 }
-                if (matchedOrig !== undefined) {
-                  patchAddedAbsentBefore.add(p);
-                  patchCaseRenameOrig.set(p, matchedOrig);
-                  continue;
+              }
+            }
+
+            if (!obstructed && deletedToRestore.has(relPath)) {
+              const targetSt = await lstat(resolve(mainRoot, relPath)).catch(() => null);
+              if (targetSt !== null) {
+                if (targetSt.isSymbolicLink() || !targetSt.isDirectory()) {
+                  if (!plannedAddedKeys.has(normalizeGitTopologyKey(relPath))) {
+                    obstructed = true;
+                  }
+                } else {
+                  const expectedSubfiles = [...plannedAddedRemoval].filter((q) => isGitPathAncestor(relPath, q));
+                  if (expectedSubfiles.length === 0) {
+                    obstructed = true;
+                  } else {
+                    const expectedFileKeys = new Set(expectedSubfiles.map(normalizeGitTopologyKey));
+                    const expectedDirKeys = new Set<string>();
+                    for (const sub of expectedSubfiles) {
+                      for (const anc of gitPathAncestors(sub)) {
+                        if (isGitPathAncestor(relPath, anc)) {
+                          expectedDirKeys.add(normalizeGitTopologyKey(anc));
+                        }
+                      }
+                    }
+                    const cleanDir = await directoryContainsOnlyPlannedRemovals(
+                      mainRoot,
+                      relPath,
+                      expectedFileKeys,
+                      expectedDirKeys,
+                    );
+                    if (!cleanDir) {
+                      obstructed = true;
+                    }
+                  }
                 }
               }
-              const preSt = await lstat(resolve(mainRoot, p)).catch(() => null);
-              if (preSt === null || preSt.isDirectory()) patchAddedAbsentBefore.add(p);
+            }
+
+            if (obstructed) {
+              toRestore.delete(relPath);
+              deletedToRestore.delete(relPath);
+              rollbackConflicts.add(relPath);
             }
           }
-          const applyRes = await runGit(["apply", "--3way", "-"], { cwd: mainRoot, stdin: diffRes.stdout });
-          if (applyRes.code !== 0) {
-            const conflicts = await collectConflicts();
-            const rollbackConflicts = await rollbackActualMutations();
-            const allConflicts = [...new Set([...conflicts, ...rollbackConflicts])];
-            const branchRestore =
-              rollbackConflicts.length === 0 ? await restoreBranchIfSwitched() : { restored: false };
-            const baseMsg = cleanGitErr(applyRes.stderr, "Patch apply failed and working tree was cleanly restored");
-            return {
-              ok: false,
-              strategy: input.strategy,
-              targetBranch,
-              ...(allConflicts.length > 0 ? { conflicts: allConflicts } : {}),
-              message: formatRollbackFailureMessage(baseMsg, rollbackConflicts, branchRestore.error),
-            };
+
+          for (const relPath of [...addedStage0, ...addedUnmerged]) {
+            if (hasUnexpectedLiveIndexOverlap(relPath, relPath)) {
+              addedStage0.delete(relPath);
+              addedUnmerged.delete(relPath);
+              rollbackConflicts.add(relPath);
+            }
           }
+
+          // Guard `patchDiskAdded` against deleting untouched tracked files (e.g. Windows case-only renames where
+          // `git apply --3way` failed before rewriting `Draft.txt` -> `draft.txt`) or any overlapping live index entry.
+          const patchDiskUnlinkActual = new Map<string, string>();
+          for (const relPath of [...patchDiskAdded]) {
+            const origPath = patchCaseRenameOrig.get(relPath);
+            if (origPath !== undefined) {
+              const actualRel = await exactDiskRelativePath(mainRoot, relPath);
+              if (actualRel === null || actualRel === origPath) {
+                // Original tracked path was never renamed on disk; never delete it.
+                patchDiskAdded.delete(relPath);
+                continue;
+              }
+              if (
+                !hasUnexpectedLiveIndexOverlap(relPath, origPath) &&
+                patchTrackedCleanBefore.has(origPath) &&
+                !rollbackConflicts.has(origPath) &&
+                isCaseVariantOfRename(actualRel, origPath, relPath)
+              ) {
+                patchDiskUnlinkActual.set(relPath, actualRel);
+                attributedPaths.add(origPath);
+                toRestore.add(origPath);
+              } else {
+                patchDiskAdded.delete(relPath);
+                attributedPaths.add(origPath);
+                rollbackConflicts.add(relPath);
+                rollbackConflicts.add(origPath);
+              }
+            } else if (hasUnexpectedLiveIndexOverlap(relPath)) {
+              patchDiskAdded.delete(relPath);
+              rollbackConflicts.add(relPath);
+            }
+          }
+
+          // Propagate conflicts across file/directory topological connected components: if ANY member in a swap group
+          // (e.g. `draft` <-> `draft/notes.txt`) cannot be cleanly rolled back, preserve the ENTIRE group atomically.
+          for (const group of groupGitPathsByTopology([...attributedPaths])) {
+            if (!group.some((member) => rollbackConflicts.has(member))) continue;
+            for (const member of group) {
+              toRestore.delete(member);
+              deletedToRestore.delete(member);
+              addedStage0.delete(member);
+              addedUnmerged.delete(member);
+              patchDiskAdded.delete(member);
+              rollbackConflicts.add(member);
+            }
+          }
+
+          const pruneEmptyParents = async (relPath: string): Promise<void> => {
+            let current = dirname(resolve(mainRoot, relPath));
+            while (isStrictSubPath(mainRoot, current)) {
+              if (!(await isSafeUnlinkTarget(mainRoot, current))) break;
+              try {
+                await rmdir(current);
+              } catch {
+                break;
+              }
+              current = dirname(current);
+            }
+          };
+
+          const unlinkSafeFile = async (diskRel: string): Promise<boolean> => {
+            const abs = resolve(mainRoot, diskRel);
+            if (await isSafeUnlinkTarget(mainRoot, abs)) {
+              const st = await lstat(abs).catch(() => null);
+              if (st !== null && (st.isSymbolicLink() || !st.isDirectory())) {
+                try {
+                  await rm(abs, { force: true });
+                } catch {
+                  return false;
+                }
+              }
+            }
+            await pruneEmptyParents(diskRel);
+            return true;
+          };
+
+          // Phase 1: remove newly added index entries, unlink their files/symlinks, and prune empty parent dirs FIRST
+          // so directory/file swaps (`draft` <-> `draft/notes.txt`) clear both index and disk before restoring HEAD.
+          const safeAddedRollback = [...addedStage0, ...addedUnmerged];
+          if (safeAddedRollback.length > 0) {
+            const failedCachedRemove = new Set<string>();
+            for (const chunk of chunkGitPaths(safeAddedRollback)) {
+              const rmIdx = await runGit(
+                ["--literal-pathspecs", "rm", "-f", "--cached", "--ignore-unmatch", "--", ...chunk],
+                { cwd: mainRoot },
+              ).catch(() => null);
+              if (rmIdx === null || rmIdx.code !== 0) {
+                for (const p of chunk) {
+                  failedCachedRemove.add(p);
+                  rollbackConflicts.add(p);
+                }
+              }
+            }
+            for (const relPath of safeAddedRollback) {
+              if (failedCachedRemove.has(relPath)) continue;
+              if (!(await unlinkSafeFile(relPath))) rollbackConflicts.add(relPath);
+            }
+          }
+
+          for (const relPath of patchDiskAdded) {
+            if (await unlinkSafeFile(patchDiskUnlinkActual.get(relPath) ?? relPath)) continue;
+            rollbackConflicts.add(relPath);
+            const orig = patchCaseRenameOrig.get(relPath);
+            if (orig !== undefined) {
+              toRestore.delete(orig);
+              rollbackConflicts.add(orig);
+            }
+          }
+
+          // Phase 2: restore modified/deleted tracked HEAD entries AFTER conflicting added entries are cleared.
+          const restoreList = [...toRestore];
+          if (restoreList.length > 0) {
+            for (const chunk of chunkGitPaths(restoreList)) {
+              const resetRes = await runGit(["--literal-pathspecs", "reset", "HEAD", "--", ...chunk], {
+                cwd: mainRoot,
+              }).catch(() => null);
+              const coRes =
+                resetRes !== null && resetRes.code === 0
+                  ? await runGit(["--literal-pathspecs", "checkout", "HEAD", "--", ...chunk], { cwd: mainRoot }).catch(
+                      () => null,
+                    )
+                  : null;
+              if (resetRes === null || resetRes.code !== 0 || coRes === null || coRes.code !== 0) {
+                for (const p of chunk) rollbackConflicts.add(p);
+              }
+            }
+          }
+
+          if (!hadSquashMsgBefore && input.strategy === "squash" && rollbackConflicts.size === 0) {
+            await rm(join(mainGitDir, "SQUASH_MSG"), { force: true }).catch(() => {});
+          }
+
+          return [...rollbackConflicts].sort();
+        };
+
+        const formatRollbackFailureMessage = (
+          baseMsg: string,
+          rollbackConflicts: readonly string[],
+          restoreError?: string,
+        ): string => {
+          let msg =
+            rollbackConflicts.length > 0
+              ? `${baseMsg} (preserved modified path(s): ${rollbackConflicts.join(", ")})`
+              : baseMsg;
+          if (switchedBranch) {
+            msg += `; main worktree remains on branch "${targetBranch}"`;
+            if (restoreError !== undefined && restoreError !== "") {
+              msg += ` (${restoreError})`;
+            }
+          }
+          return msg;
+        };
+
+        const failWithAbort = async (
+          subcmd: "merge" | "cherry-pick",
+          rawErr: string,
+          fallbackMsg: string,
+        ): Promise<ManagedWorktreeIntegrateResult> => {
+          const conflicts = await collectConflicts();
+          const abortRes = await runGit([subcmd, "--abort"], { cwd: mainRoot }).catch(() => null);
+          const branchRestore =
+            abortRes !== null && abortRes.code === 0
+              ? await restoreBranchIfSwitched()
+              : { restored: false, error: `git ${subcmd} --abort failed` };
           return {
-            ok: true,
+            ok: false,
             strategy: input.strategy,
             targetBranch,
-            message: `Applied patch from ${sourceBranch} to ${targetBranch} working tree`,
+            ...(conflicts.length > 0 ? { conflicts } : {}),
+            message: formatRollbackFailureMessage(cleanGitErr(rawErr, fallbackMsg), [], branchRestore.error),
           };
+        };
+
+        const failWithRollback = async (
+          rawErr: string,
+          fallbackMsg: string,
+          opts: { readonly includeUnmerged: boolean; readonly snapshot?: Map<string, string[]> },
+        ): Promise<ManagedWorktreeIntegrateResult> => {
+          const conflicts = opts.includeUnmerged ? await collectConflicts() : [];
+          const rollbackConflicts = await rollbackActualMutations(opts.snapshot);
+          const allConflicts = opts.includeUnmerged
+            ? [...new Set([...conflicts, ...rollbackConflicts])]
+            : rollbackConflicts;
+          const branchRestore = rollbackConflicts.length === 0 ? await restoreBranchIfSwitched() : { restored: false };
+          return {
+            ok: false,
+            strategy: input.strategy,
+            targetBranch,
+            ...(allConflicts.length > 0 ? { conflicts: allConflicts } : {}),
+            message: formatRollbackFailureMessage(
+              cleanGitErr(rawErr, fallbackMsg),
+              rollbackConflicts,
+              branchRestore.error,
+            ),
+          };
+        };
+
+        let postMergeIndex: Map<string, string[]> | undefined;
+        enteredMutationTry = true;
+        try {
+          if (input.strategy === "merge") {
+            const res = await runGit(
+              ["merge", "--no-ff", "-m", `Merge worktree branch ${sourceBranch}`, sourceBranch],
+              {
+                cwd: mainRoot,
+              },
+            );
+            if (res.code !== 0) {
+              return await failWithAbort(
+                "merge",
+                res.stderr || res.stdout,
+                "Merge encountered conflicts and was cleanly aborted",
+              );
+            }
+          } else if (input.strategy === "squash") {
+            const sq = await runGit(["merge", "--squash", sourceBranch], { cwd: mainRoot });
+            postMergeIndex = await snapshotIndex();
+            if (sq.code !== 0) {
+              return await failWithRollback(
+                sq.stderr || sq.stdout,
+                "Squash merge encountered conflicts and was cleanly aborted",
+                { includeUnmerged: true, snapshot: postMergeIndex },
+              );
+            }
+            const commitRes = await runGit(["commit", "-m", `Squash worktree branch ${sourceBranch}`], {
+              cwd: mainRoot,
+            });
+            if (commitRes.code !== 0) {
+              return await failWithRollback(
+                commitRes.stderr || commitRes.stdout,
+                "Nothing to commit from squash merge",
+                {
+                  includeUnmerged: false,
+                  snapshot: postMergeIndex,
+                },
+              );
+            }
+          } else if (input.strategy === "cherry_pick") {
+            const cp = await runGit(["cherry-pick", `${targetBranch}..${sourceBranch}`], { cwd: mainRoot });
+            if (cp.code !== 0) {
+              return await failWithAbort(
+                "cherry-pick",
+                cp.stderr || cp.stdout,
+                "Cherry-pick encountered conflicts and was cleanly aborted",
+              );
+            }
+          } else {
+            // `patch`: apply combined diff into main worktree working tree without committing automatically.
+            // When a managed worktree has uncommitted/untracked edits, build the full diff via a temporary index
+            // so working-tree + committed changes are extracted cleanly without mutating `wtRoot`.
+            let diffRes: Awaited<ReturnType<typeof runGit>>;
+            let patchNamesRes: Awaited<ReturnType<typeof runGit>>;
+            if (patchHasDirtyWorkingTree) {
+              const tempDir = await mkdtemp(join(tmpdir(), "sokami-wt-idx-"));
+              const tempIndex = join(tempDir, "index");
+              try {
+                const rtRes = await runGit(["read-tree", "HEAD"], {
+                  cwd: wtRoot,
+                  env: { GIT_INDEX_FILE: tempIndex },
+                });
+                if (rtRes.code !== 0) {
+                  await restoreBranchIfSwitched();
+                  throw new SokamiError(GitErrorCode.commandFailed, cleanGitErr(rtRes.stderr, "git read-tree failed"));
+                }
+                const addRes = await runGit(["add", "-A"], {
+                  cwd: wtRoot,
+                  env: { GIT_INDEX_FILE: tempIndex },
+                });
+                if (addRes.code !== 0) {
+                  await restoreBranchIfSwitched();
+                  throw new SokamiError(GitErrorCode.commandFailed, cleanGitErr(addRes.stderr, "git add failed"));
+                }
+                const mbRes = await runGit(["merge-base", targetBranch, "HEAD"], { cwd: wtRoot, readOnly: true });
+                const baseRef = mbRes.code === 0 && mbRes.stdout.trim() !== "" ? mbRes.stdout.trim() : targetBranch;
+                diffRes = await runGit(
+                  ["diff", "--cached", "--binary", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", baseRef],
+                  { cwd: wtRoot, readOnly: true, env: { GIT_INDEX_FILE: tempIndex } },
+                );
+                patchNamesRes = await runGit(["diff", "--cached", "--name-status", "-z", "--no-renames", baseRef], {
+                  cwd: wtRoot,
+                  readOnly: true,
+                  env: { GIT_INDEX_FILE: tempIndex },
+                });
+              } finally {
+                await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+              }
+            } else {
+              diffRes = await runGit(
+                [
+                  "diff",
+                  "--binary",
+                  "--no-ext-diff",
+                  "--src-prefix=a/",
+                  "--dst-prefix=b/",
+                  `${targetBranch}...${sourceBranch}`,
+                ],
+                { cwd: mainRoot, readOnly: true },
+              );
+              patchNamesRes = await runGit(
+                ["diff", "--name-status", "-z", "--no-renames", `${targetBranch}...${sourceBranch}`],
+                { cwd: mainRoot, readOnly: true },
+              );
+            }
+            if (diffRes.code !== 0) {
+              await restoreBranchIfSwitched();
+              throw new SokamiError(GitErrorCode.commandFailed, cleanGitErr(diffRes.stderr, "git diff failed"));
+            }
+            if (diffRes.stdout.trim() === "") {
+              await restoreBranchIfSwitched();
+              return { ok: true, strategy: input.strategy, targetBranch, message: "No diff to apply" };
+            }
+            if (patchNamesRes.code === 0 && patchNamesRes.stdout !== "") {
+              const tokens = patchNamesRes.stdout.split("\0");
+              const candidateTracked: string[] = [];
+              const candidateAdded: string[] = [];
+              const candidateDeleted: string[] = [];
+              for (let i = 0; i + 1 < tokens.length; i += 2) {
+                const st = tokens[i] ?? "";
+                const p = tokens[i + 1] ?? "";
+                if (p === "") continue;
+                if (st.startsWith("A") && !preOpIndex.has(p)) {
+                  candidateAdded.push(p);
+                } else if (preOpIndex.has(p)) {
+                  candidateTracked.push(p);
+                  if (st.startsWith("D")) candidateDeleted.push(p);
+                }
+              }
+              // Check clean tracked paths FIRST (fail-closed on `git diff` error so dirty edits are never overwritten).
+              if (candidateTracked.length > 0) {
+                for (const chunk of chunkGitPaths(candidateTracked)) {
+                  const dfBefore = await runGit(["--literal-pathspecs", "diff", "--name-only", "-z", "--", ...chunk], {
+                    cwd: mainRoot,
+                    readOnly: true,
+                  }).catch(() => null);
+                  if (dfBefore === null || dfBefore.code !== 0) continue;
+                  const dirtyBefore = new Set<string>();
+                  if (dfBefore.stdout !== "") {
+                    for (const p of dfBefore.stdout.split("\0")) {
+                      if (p !== "") dirtyBefore.add(p);
+                    }
+                  }
+                  for (const p of chunk) {
+                    if (!dirtyBefore.has(p)) patchTrackedCleanBefore.add(p);
+                  }
+                }
+              }
+              const patchDeletedByKey = new Map<string, string[]>();
+              if (process.platform === "win32") {
+                for (const p of candidateDeleted) {
+                  if (!patchTrackedCleanBefore.has(p)) continue;
+                  const key = normalizeGitTopologyKey(p);
+                  const list = patchDeletedByKey.get(key);
+                  if (list === undefined) patchDeletedByKey.set(key, [p]);
+                  else list.push(p);
+                }
+              }
+              for (const p of candidateAdded) {
+                if (process.platform === "win32") {
+                  const deletedMatches = patchDeletedByKey.get(normalizeGitTopologyKey(p)) ?? [];
+                  let matchedOrig: string | undefined;
+                  for (const delPath of deletedMatches) {
+                    if (await isSameCaseInsensitiveAlias(mainRoot, p, delPath)) {
+                      matchedOrig = delPath;
+                      break;
+                    }
+                  }
+                  if (matchedOrig !== undefined) {
+                    patchAddedAbsentBefore.add(p);
+                    patchCaseRenameOrig.set(p, matchedOrig);
+                    continue;
+                  }
+                }
+                const preSt = await lstat(resolve(mainRoot, p)).catch(() => null);
+                if (preSt === null || preSt.isDirectory()) patchAddedAbsentBefore.add(p);
+              }
+            }
+            const applyRes = await runGit(["apply", "--3way", "-"], { cwd: mainRoot, stdin: diffRes.stdout });
+            if (applyRes.code !== 0) {
+              return await failWithRollback(
+                applyRes.stderr,
+                "Patch apply failed and working tree was cleanly restored",
+                {
+                  includeUnmerged: true,
+                },
+              );
+            }
+            return {
+              ok: true,
+              strategy: input.strategy,
+              targetBranch,
+              message: `Applied patch from ${sourceBranch} to ${targetBranch} working tree`,
+            };
+          }
+
+          integrationSucceeded = true;
+        } catch (error) {
+          if (integrationSucceeded) throw error;
+          let canRestoreBranch = false;
+          if (input.strategy === "merge" || input.strategy === "cherry_pick") {
+            const subcmd = input.strategy === "merge" ? "merge" : "cherry-pick";
+            const abortRes = await runGit([subcmd, "--abort"], { cwd: mainRoot }).catch(() => null);
+            canRestoreBranch = abortRes !== null && abortRes.code === 0;
+          } else {
+            const rollbackConflicts = await rollbackActualMutations(postMergeIndex).catch(() => null);
+            canRestoreBranch = rollbackConflicts !== null && rollbackConflicts.length === 0;
+          }
+          if (canRestoreBranch) {
+            await restoreBranchIfSwitched().catch(() => {});
+          }
+          throw error;
         }
 
-        const shaRes = await runGit(["rev-parse", "--short", "HEAD"], { cwd: mainRoot, readOnly: true });
+        const shaRes = await runGit(["rev-parse", "--short", "HEAD"], { cwd: mainRoot, readOnly: true }).catch(() => ({
+          code: 1,
+          stdout: "",
+          stderr: "",
+        }));
+        const mergedSha = shaRes.code === 0 ? shaRes.stdout.trim() : "";
         return {
           ok: true,
           strategy: input.strategy,
           targetBranch,
-          mergedSha: shaRes.stdout.trim(),
+          ...(mergedSha !== "" ? { mergedSha } : {}),
           ...(autoCommitted ? { autoCommitted: true } : {}),
           message: autoCommitted
             ? `Integrated ${sourceBranch} into ${targetBranch} via ${input.strategy} (auto-committed uncommitted worktree edits)`
             : `Integrated ${sourceBranch} into ${targetBranch} via ${input.strategy}`,
         };
-      } catch (error) {
-        let canRestoreBranch = false;
-        if (input.strategy === "merge") {
-          const abortRes = await runGit(["merge", "--abort"], { cwd: mainRoot }).catch(() => null);
-          canRestoreBranch = abortRes !== null && abortRes.code === 0;
-        } else if (input.strategy === "cherry_pick") {
-          const abortRes = await runGit(["cherry-pick", "--abort"], { cwd: mainRoot }).catch(() => null);
-          canRestoreBranch = abortRes !== null && abortRes.code === 0;
-        } else {
-          const rollbackConflicts = await rollbackActualMutations(postMergeIndex).catch(() => null);
-          canRestoreBranch = rollbackConflicts !== null && rollbackConflicts.length === 0;
-        }
-        if (canRestoreBranch) {
+      } finally {
+        if (!enteredMutationTry && switchedBranch) {
           await restoreBranchIfSwitched().catch(() => {});
         }
-        throw error;
+        if (!integrationSucceeded && autoCommitted) {
+          await rollbackAutoCommitIfNeeded();
+        }
       }
     });
   }

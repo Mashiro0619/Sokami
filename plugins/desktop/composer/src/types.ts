@@ -58,8 +58,6 @@ export interface ComposerService {
   addQuote(quote: ComposerQuote, target?: Target): void;
   /** Removes one staged quote chip by id. */
   removeQuote(quoteId: string, target?: Target): void;
-  /** Clears all staged quote chips on `target` (defaults to the active place). */
-  clearQuotes(target?: Target): void;
   /** Returns the current staged quote chips on `target` (defaults to the active place). */
   listQuotes(target?: Target): readonly ComposerQuote[];
   /** Subscribable source of staged quotes for `target` (tracks the active place when omitted). */

@@ -13,17 +13,20 @@ export function WorkbenchToggles({
   t,
   useAsideCommand,
   useBottomCommand,
+  useAsideOpen,
   useHasAside,
   useHasBottom,
+  useAsideTerminalActive,
   useStore,
   onToggleAside,
   onToggleBottom,
 }: WorkbenchTogglesProps) {
   const asideCmd = useAsideCommand();
   const bottomCmd = useBottomCommand();
+  const asideOpen = useAsideOpen();
   const hasAside = useHasAside();
   const hasBottom = useHasBottom();
-  const asideOpen = useStore((state) => state.asideOpen);
+  const asideTerminalActive = useAsideTerminalActive();
   const bottomOpen = useStore((state) => state.bottomOpen);
   const terminalDock = useStore((state) => state.terminalDock);
 
@@ -35,8 +38,11 @@ export function WorkbenchToggles({
   const [asideKey] = asideCmd.keys;
   const [bottomKey] = bottomCmd.keys;
   const asideLabel = t(asideOpen ? "shell.titlebar.closeAside" : "shell.titlebar.openAside");
-  const bottomActive = terminalDock === "aside" ? asideOpen : bottomOpen;
-  const bottomLabel = t(bottomActive ? "shell.titlebar.closeBottom" : "shell.titlebar.openBottom");
+  const bottomActive = terminalDock === "aside" ? asideOpen && asideTerminalActive : bottomOpen;
+  const bottomLabel =
+    terminalDock === "aside"
+      ? t(bottomActive ? "shell.titlebar.closeTerminal" : "shell.titlebar.openTerminal")
+      : t(bottomActive ? "shell.titlebar.closeBottom" : "shell.titlebar.openBottom");
 
   return (
     <>

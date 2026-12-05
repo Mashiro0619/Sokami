@@ -16,6 +16,7 @@ import type {
 } from "@sokami/host-sessions/protocol";
 import { CONNECTION_CLOSED, RPC_CODE, RpcError } from "@sokami/rpc";
 import { createStore, type Source } from "@sokami/store";
+import { type HastNode, isInPageLink, isWebUrl, plainLinks } from "@sokami/ui-desktop/lib/plain-links";
 import { createConversationActions } from "./actions.ts";
 import {
   addProjectError,
@@ -30,7 +31,6 @@ import {
 import { createItemsSource } from "./items-source.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { composerLayout, mainView } from "./main-view.ts";
-import { type HastNode, isInPageLink, isWebUrl, plainLinks } from "./plain-links.ts";
 import { projectLocation, splitPath } from "./project-location.ts";
 import { groupTurnItems } from "./trace-grouping.ts";
 import {
@@ -1400,7 +1400,7 @@ test("formatSwitchMarker formats permission, model, reasoning, and protocol swit
   );
   assert.equal(perm.icon, "full_access");
   assert.equal(perm.label, "权限模式已切换为 完全权限");
-  assert.equal(perm.detail, "权限模式从「手动确认」切换为「完全权限」");
+  assert.equal(perm.detail, "权限模式从“手动确认”切换为“完全权限”");
 
   const reasoningOnly = formatSwitchMarker(
     {
@@ -1507,10 +1507,7 @@ test("formatSwitchMarker formats permission, model, reasoning, and protocol swit
   );
   assert.equal(protocolToDefaultAndReasoning.icon, "protocol");
   assert.equal(protocolToDefaultAndReasoning.label, "已切换为 默认协议 · High");
-  assert.equal(
-    protocolToDefaultAndReasoning.detail,
-    "从「GPT-5（Responses） · Medium」切换为「GPT-5（默认协议） · High」",
-  );
+  assert.equal(protocolToDefaultAndReasoning.detail, "从“GPT-5（Responses） · Medium”切换为“GPT-5（默认协议） · High”");
 });
 
 test("groupTurnItems does not prematurely collapse a mixed batch before a running tool when a later marker segment exists", () => {

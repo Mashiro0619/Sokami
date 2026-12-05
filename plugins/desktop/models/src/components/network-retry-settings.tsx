@@ -197,6 +197,7 @@ export function NetworkRetrySettings({
           <ToggleGroup
             variant="outline"
             spacing={0}
+            aria-label={t("models.global.proxyMode")}
             disabled={!connected}
             value={[activeProxyMode]}
             onValueChange={(value) => {
@@ -219,6 +220,7 @@ export function NetworkRetrySettings({
           >
             <Input
               className="w-64 font-mono text-code"
+              aria-label={t("models.global.proxyUrl")}
               value={draftProxyUrl}
               placeholder={t("models.global.proxyUrlPlaceholder")}
               disabled={!connected}
@@ -230,7 +232,8 @@ export function NetworkRetrySettings({
               }}
               onBlur={commitProxyUrl}
               onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.nativeEvent.isComposing) commitProxyUrl();
+                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                if (event.key === "Enter") commitProxyUrl();
               }}
             />
           </SettingRow>
@@ -240,6 +243,7 @@ export function NetworkRetrySettings({
           <SettingRow title={t("models.global.noProxy")}>
             <Input
               className="w-64 font-mono text-code"
+              aria-label={t("models.global.noProxy")}
               value={draftNoProxy}
               placeholder={t("models.global.noProxyPlaceholder")}
               disabled={!connected}
@@ -247,7 +251,8 @@ export function NetworkRetrySettings({
               onChange={(event) => setDraftNoProxy(event.target.value)}
               onBlur={commitNoProxy}
               onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.nativeEvent.isComposing) commitNoProxy();
+                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                if (event.key === "Enter") commitNoProxy();
               }}
             />
           </SettingRow>
@@ -318,9 +323,12 @@ export function NetworkRetrySettings({
                   }}
                   onBlur={commitAttempts}
                   onKeyDown={(event) => {
-                    if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                    if (event.key === "Enter") {
                       commitAttempts();
                     } else if (event.key === "Escape") {
+                      event.preventDefault();
+                      event.stopPropagation();
                       setDraftAttempts(String(activeAttempts));
                       setAttemptsError(null);
                       if (isPresetAttempts(activeAttempts)) setCustomAttemptsOpen(false);
@@ -352,6 +360,7 @@ export function NetworkRetrySettings({
               <ToggleGroup
                 variant="outline"
                 spacing={0}
+                aria-label={t("models.global.retryStrategy")}
                 disabled={!connected}
                 value={[activeStrategy]}
                 onValueChange={(value) => {
@@ -424,9 +433,12 @@ export function NetworkRetrySettings({
                       }}
                       onBlur={commitDelay}
                       onKeyDown={(event) => {
-                        if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                        if (event.key === "Enter") {
                           commitDelay();
                         } else if (event.key === "Escape") {
+                          event.preventDefault();
+                          event.stopPropagation();
                           setDraftDelay(formatDelaySeconds(activeDelay));
                           setDelayError(null);
                           if (isPresetDelay(activeDelay)) setCustomDelayOpen(false);

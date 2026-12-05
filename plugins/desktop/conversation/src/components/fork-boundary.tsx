@@ -19,7 +19,7 @@ export function ForkBoundary({ title, t, onOpen }: ForkBoundaryProps) {
       <MarkerIcon>
         <GitFork />
       </MarkerIcon>
-      <MarkerContent className="flex min-w-0 items-center gap-1">
+      <MarkerContent className="flex min-w-0 shrink items-center gap-1">
         <span className="min-w-0 truncate">
           {title === null ? t("conversation.fork.originGone") : t("conversation.fork.origin", { title })}
         </span>

@@ -1,13 +1,14 @@
 // SkillsService (`ctx.skills`): Sokami-managed & project discovery, read-only external discovery + explicit import, Trust-by-Digest, watching, catalog & invocation.
 
-import { existsSync, type FSWatcher, realpathSync, watch } from "node:fs";
+import { existsSync, type FSWatcher, watch } from "node:fs";
 import { join, resolve } from "node:path";
 import { type Context, Service } from "@deepseek-ai/cordis";
-import { type ProjectId, type SessionId, SokamiError } from "@sokami/contracts";
+import { type ProjectId, projectRewindableLog, type SessionId, SokamiError } from "@sokami/contracts";
 import type { ProjectService } from "@sokami/host-projects";
 import type { RpcService } from "@sokami/host-rpc";
 import type { SessionService } from "@sokami/host-sessions";
 import type { SettingsService } from "@sokami/host-settings";
+import { canonicalPathKey as canonicalDirKey, pathKey } from "@sokami/text-io";
 import {
   buildExternalSkillRoots,
   buildSkillRoots,
@@ -69,23 +70,7 @@ export interface SkillsServiceDeps {
   homeDir?: string;
 }
 
-function normalizeWatchKey(dir: string): string {
-  const abs = resolve(dir);
-  const norm = abs.replaceAll("\\", "/").replace(/\/+$/, "");
-  return process.platform === "win32" ? norm.toLowerCase() : norm;
-}
-
-function canonicalDirKey(dir: string): string {
-  const abs = resolve(dir);
-  let target = abs;
-  try {
-    target = realpathSync.native(abs);
-  } catch {
-    // Keep lexical path if directory does not exist yet.
-  }
-  const norm = target.replaceAll("\\", "/").replace(/\/+$/, "");
-  return process.platform === "win32" ? norm.toLowerCase() : norm;
-}
+const normalizeWatchKey = (dir: string): string => pathKey(resolve(dir));
 
 export class SkillsService extends Service {
   private readonly deps: SkillsServiceDeps;
@@ -158,12 +143,6 @@ export class SkillsService extends Service {
       explicitCwd !== undefined &&
       (projectPath === undefined || canonicalDirKey(explicitCwd) !== canonicalDirKey(projectPath));
     return { projectId, projectPath, cwd, isEphemeralCwd };
-  }
-
-  private trustScopeKey(projectId: ProjectId | null, cwd: string | undefined): string | null {
-    if (projectId !== null) return projectId;
-    if (cwd !== undefined && cwd.trim() !== "") return `cwd:${canonicalDirKey(cwd)}`;
-    return null;
   }
 
   private ensureWatching(dir: string, source: string, projectId: ProjectId | null): void {
@@ -269,9 +248,11 @@ export class SkillsService extends Service {
     const disabledKeys = this.getDisabledKeys();
 
     // First scan to compute the project skills SHA-256 digest before deciding whether project skills are trusted.
+    const projectScopeId = projectId ?? undefined;
     const probe = discoverSkills(roots, disabledKeys, {
       trustProjectSkills: false,
       ...(managedSkillsDir === undefined ? {} : { managedSkillsDir }),
+      ...(projectScopeId === undefined ? {} : { projectScopeId }),
     });
     const projectSkills = probe.skills.filter((s) => s.source === "project");
     let projectTrust: ProjectSkillsTrustInfo | null = null;
@@ -279,9 +260,8 @@ export class SkillsService extends Service {
 
     if (projectSkills.length > 0) {
       const digest = computeProjectSkillsDigest(projectSkills);
-      const scopeKey = this.trustScopeKey(projectId, cwd);
       const savedDigests = this.getTrustedProjectDigests();
-      const trusted = scopeKey !== null && savedDigests[scopeKey] === digest;
+      const trusted = projectId !== null && savedDigests[projectId] === digest;
       projectTrust = {
         projectId,
         trusted,
@@ -292,6 +272,7 @@ export class SkillsService extends Service {
         output = discoverSkills(roots, disabledKeys, {
           trustProjectSkills: true,
           ...(managedSkillsDir === undefined ? {} : { managedSkillsDir }),
+          ...(projectScopeId === undefined ? {} : { projectScopeId }),
         });
       }
     }
@@ -462,19 +443,6 @@ export class SkillsService extends Service {
     this.invalidate();
   }
 
-  /** Approves project skills for a standalone `cwd` scope (used when no registered `projectId` exists). */
-  trustCwd(cwd: string, digest: string): void {
-    const listed = this.listActive({ cwd });
-    if (listed.projectTrust === null || listed.projectTrust.digest !== digest) {
-      throw new SokamiError(SkillErrorCode.untrusted, "Project skills digest mismatch");
-    }
-    const settings = this.deps.getSettings();
-    if (settings === undefined) return;
-    const key = `cwd:${canonicalDirKey(cwd)}`;
-    settings.set(SkillSettingsKey.trustedProjectDigests, { ...this.getTrustedProjectDigests(), [key]: digest });
-    this.invalidate();
-  }
-
   /** Revokes trust for project-discovered skills. */
   revokeProjectTrust(projectId: ProjectId): void {
     const settings = this.deps.getSettings();
@@ -485,12 +453,21 @@ export class SkillsService extends Service {
     this.invalidate();
   }
 
-  /** Loads the active highest-precedence trusted skill matching `name`, or falls back to untrusted/shadowed when `allowInactive` is true (for Settings preview). */
-  get(name: string, input?: { projectId?: ProjectId | null; cwd?: string; allowInactive?: boolean }): SkillDetail {
+  /** Loads the skill matching `key` (exact entry) or the active highest-precedence trusted skill matching `name` (falling back to inactive when `allowInactive` is true). */
+  get(
+    name: string,
+    input?: { key?: string; projectId?: ProjectId | null; cwd?: string; allowInactive?: boolean },
+  ): SkillDetail {
     const discovery = this.listActive(input);
     const matched =
-      discovery.activeByName.get(name) ??
-      (input?.allowInactive === true ? discovery.skills.find((s) => s.name === name) : undefined);
+      input?.key !== undefined
+        ? discovery.skills.find(
+            (s) =>
+              s.key === input.key &&
+              (input.allowInactive === true || discovery.activeByName.get(s.name)?.key === s.key),
+          )
+        : (discovery.activeByName.get(name) ??
+          (input?.allowInactive === true ? discovery.skills.find((s) => s.name === name) : undefined));
     if (matched === undefined) {
       throw new SokamiError(SkillErrorCode.notFound, `Skill "${name}" was not found`, { details: { name } });
     }
@@ -506,6 +483,7 @@ export class SkillsService extends Service {
   }
 
   private readonly manualInvokedBySession = new Map<SessionId, Set<string>>();
+  private readonly manualRewindSeqBySession = new Map<SessionId, number>();
 
   /** Records an explicit user `/<skill>` invocation so companion file reads succeed for `disable-model-invocation` skills. */
   markManualInvocation(sessionId: SessionId, skillName: string): void {
@@ -517,41 +495,49 @@ export class SkillsService extends Service {
     set.add(skillName);
   }
 
-  /** Checks whether `skillName` was explicitly user-invoked in `sessionId` (reconstructing from session events after restart/fork). */
+  /** Checks whether `skillName` was explicitly user-invoked in `sessionId` (reconstructing from session events after restart/fork/rewind). */
   isManuallyInvoked(sessionId: SessionId, skillName: string): boolean {
-    const cached = this.manualInvokedBySession.get(sessionId);
-    if (cached?.has(skillName) === true) return true;
     const sessions = this.deps.getSessions?.();
-    if (sessions === undefined) return false;
-    try {
-      const targetSource = `skill:${skillName}`;
-      let active: Array<{ seq: number; type: string; body: unknown }> = [];
-      for (const ev of sessions.getEvents(sessionId)) {
-        if (ev.type === "session.rewound") {
-          const keepThroughSeq = (ev.body as { readonly keepThroughSeq?: unknown })?.keepThroughSeq;
-          if (typeof keepThroughSeq === "number") {
-            active = active.filter((item) => item.seq <= keepThroughSeq);
-          }
-          continue;
+    if (sessions !== undefined) {
+      try {
+        const rawEvents = sessions.getEvents(sessionId);
+        let maxRewindSeq = 0;
+        for (const ev of rawEvents) {
+          if (ev.type === "session.rewound" && ev.seq > maxRewindSeq) maxRewindSeq = ev.seq;
         }
-        active.push(ev);
+        const prevRewindSeq = this.manualRewindSeqBySession.get(sessionId) ?? 0;
+        if (maxRewindSeq !== prevRewindSeq) {
+          this.manualInvokedBySession.delete(sessionId);
+          this.manualRewindSeqBySession.set(sessionId, maxRewindSeq);
+        }
+        const cached = this.manualInvokedBySession.get(sessionId);
+        if (cached?.has(skillName) === true) return true;
+        const { active } = projectRewindableLog(rawEvents, (ev) => {
+          if (ev.type !== "session.rewound") return undefined;
+          const keep = (ev.body as { readonly keepThroughSeq?: unknown })?.keepThroughSeq;
+          return typeof keep === "number" ? keep : Number.POSITIVE_INFINITY;
+        });
+        const targetSource = `skill:${skillName}`;
+        if (
+          active.some(
+            (ev) =>
+              ev.type === "context.message" && (ev.body as { readonly source?: unknown })?.source === targetSource,
+          )
+        ) {
+          this.markManualInvocation(sessionId, skillName);
+          return true;
+        }
+        return false;
+      } catch {
+        // Session may not exist yet or was deleted.
       }
-      if (
-        active.some(
-          (ev) => ev.type === "context.message" && (ev.body as { readonly source?: unknown })?.source === targetSource,
-        )
-      ) {
-        this.markManualInvocation(sessionId, skillName);
-        return true;
-      }
-    } catch {
-      // Session may not exist yet or was deleted.
     }
-    return false;
+    return this.manualInvokedBySession.get(sessionId)?.has(skillName) === true;
   }
 
   clearSession(sessionId: SessionId): void {
     this.manualInvokedBySession.delete(sessionId);
+    this.manualRewindSeqBySession.delete(sessionId);
   }
 
   /** Reads a companion file inside a named skill's directory with path-traversal and access checks. */

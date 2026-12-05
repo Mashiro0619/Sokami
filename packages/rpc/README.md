@@ -56,6 +56,8 @@ export const REQUEST_CANCELLED = "protocol.request_cancelled";
 export function isRpcError(value: unknown): value is RpcError;
 export function toRpcError(error: unknown): RpcError;
 export function businessCode(error: unknown): string | undefined;
+export function isDisconnectedError(error: unknown): boolean;
+export function rpcErrorText(error: unknown, options?: { readonly includeIssues?: boolean }): string;
 
 export type RequestHandler = (method: string, params: unknown, signal: AbortSignal) => unknown;
 export type NotificationHandler = (method: string, params: unknown) => void;

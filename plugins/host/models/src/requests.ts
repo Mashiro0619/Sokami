@@ -23,6 +23,7 @@ import {
   type AssistantOutput,
   type CheckResult,
   type GlobalProxyMode,
+  MODEL_PROTOCOLS,
   type Model,
   ModelConfigErrorCode,
   type ModelError,
@@ -210,18 +211,14 @@ function secretsOf(endpoint: AdapterEndpoint): string[] {
   return secrets;
 }
 
-function redactText(text: string, secrets: readonly string[]): string {
-  return String(redact(text, { secrets }));
-}
-
 function redactError(error: ModelError, secrets: readonly string[]): ModelError {
   const redacted: ModelError =
     error.rawMessage === undefined
-      ? { code: error.code, message: redactText(error.message, secrets) }
+      ? { code: error.code, message: redact(error.message, { secrets }) }
       : {
           code: error.code,
-          message: redactText(error.message, secrets),
-          rawMessage: redactText(error.rawMessage, secrets),
+          message: redact(error.message, { secrets }),
+          rawMessage: redact(error.rawMessage, { secrets }),
         };
   if (error.retryAfterMs !== undefined) redacted.retryAfterMs = error.retryAfterMs;
   return redacted;
@@ -248,6 +245,35 @@ export function createRequests(options: RequestsOptions): ModelRequests {
   const readRetryPolicy =
     options.retryPolicy ?? ((): RetryPolicy => ({ maxAttempts: 0, strategy: "exponential", baseDelayMs: 2000 }));
   const readGlobalProxy = options.globalProxy ?? ((): GlobalProxyConfig => ({ mode: "system", url: "", noProxy: "" }));
+
+  async function runPingProbe(
+    adapter: ModelAdapter,
+    endpoint: AdapterEndpoint,
+    model: Model,
+    caller: AbortSignal,
+  ): Promise<CheckResult | undefined> {
+    const started = clock();
+    const call: AdapterCall = {
+      endpoint,
+      model: adapterModel(model),
+      request: { system: "", messages: [{ role: "user", text: "ping" }], reasoning: "off", maxOutputTokens: 16 },
+    };
+    let output: AssistantOutput | undefined;
+    for await (const event of guarded(adapter, call, caller, timeouts.checkTimeoutMs)) {
+      if (event.type === "end") output = event.output;
+    }
+    if (caller.aborted) throw abortReason(caller);
+    if (
+      output !== undefined &&
+      (output.outcome === "completed" ||
+        output.outcome === "truncated" ||
+        output.error?.code === ModelErrorCode.emptyResponse)
+    ) {
+      return { type: "ok", via: "request", latencyMs: Math.round(clock() - started) };
+    }
+    if (output?.error !== undefined) return { type: "failed", error: output.error };
+    return undefined;
+  }
 
   function logAdapterFailure(adapter: ModelAdapter, thrown: unknown, secrets: readonly string[]): void {
     options.error("model adapter failed", { adapter: adapter.id, ...loggable(thrown, secrets) });
@@ -306,7 +332,7 @@ export function createRequests(options: RequestsOptions): ModelRequests {
         iterator = adapter.stream(call, inner.signal)[Symbol.asyncIterator]();
       } catch (thrown) {
         logAdapterFailure(adapter, thrown, secrets);
-        const raw = redactText(messageOf(thrown), secrets);
+        const raw = redact(messageOf(thrown), { secrets });
         yield { type: "end", output: failedOutput(modelError(ModelErrorCode.unknown, raw)) };
         return;
       }
@@ -345,7 +371,7 @@ export function createRequests(options: RequestsOptions): ModelRequests {
             return;
           }
           logAdapterFailure(adapter, step.thrown, secrets);
-          const raw = redactText(messageOf(step.thrown), secrets);
+          const raw = redact(messageOf(step.thrown), { secrets });
           yield { type: "end", output: failedOutput(modelError(ModelErrorCode.unknown, raw), blocks()) };
           return;
         }
@@ -589,7 +615,7 @@ export function createRequests(options: RequestsOptions): ModelRequests {
         return { type: "failed", error: redactError(error, secrets) };
       }
       logAdapterFailure(adapter, thrown, secrets);
-      const raw = redactText(messageOf(thrown), secrets);
+      const raw = redact(messageOf(thrown), { secrets });
       return { type: "failed", error: modelError(ModelErrorCode.unknown, raw) };
     } finally {
       clearTimeout(timer);
@@ -703,6 +729,7 @@ export function createRequests(options: RequestsOptions): ModelRequests {
           }
           const canRetry =
             !signal.aborted &&
+            request.cacheWarming !== true &&
             !emittedContent &&
             terminal.blocks.length === 0 &&
             terminal.outcome === "failed" &&
@@ -747,49 +774,26 @@ export function createRequests(options: RequestsOptions): ModelRequests {
       // Many third-party Anthropic-compatible gateways (DeepSeek, Zhipu, Kimi, Bailian, etc.) omit `GET /v1/models`
       // and return 404/405 while serving `POST /v1/messages`. Fall back to a lightweight request probe.
       const rawStatus = listed.error.rawMessage?.match(/^(\d{3}):/)?.[1];
-      const isMissingListEndpoint =
-        resolved.endpoint.protocol === "anthropic-messages" &&
-        (listed.error.code === ModelErrorCode.invalidRequest ||
-          listed.error.code === ModelErrorCode.unknown ||
-          rawStatus === "404" ||
-          rawStatus === "405");
-      if (isMissingListEndpoint && (rawStatus === "404" || rawStatus === "405")) {
-        const firstSavedModel = resolved.saved?.provider.models[0];
+      if (resolved.endpoint.protocol === "anthropic-messages" && (rawStatus === "404" || rawStatus === "405")) {
+        const savedProvider = resolved.saved?.provider;
+        const firstSavedModel = savedProvider?.models.find((m) =>
+          (m.protocols ?? [m.protocol ?? savedProvider.protocol]).includes("anthropic-messages"),
+        );
         if (firstSavedModel !== undefined) {
-          const started = clock();
-          const probeCall: AdapterCall = {
-            endpoint: resolved.endpoint,
-            model: adapterModel(firstSavedModel),
-            request: { system: "", messages: [{ role: "user", text: "ping" }], reasoning: "off", maxOutputTokens: 16 },
-          };
-          let output: AssistantOutput | undefined;
-          for await (const event of guarded(resolved.adapter, probeCall, caller, timeouts.checkTimeoutMs)) {
-            if (event.type === "end") output = event.output;
-          }
-          if (caller.aborted) throw abortReason(caller);
-          if (
-            output !== undefined &&
-            (output.outcome === "completed" ||
-              output.outcome === "truncated" ||
-              output.error?.code === ModelErrorCode.emptyResponse)
-          ) {
-            return { type: "ok", via: "request", latencyMs: Math.round(clock() - started) };
-          }
-          if (output?.error !== undefined) return { type: "failed", error: output.error };
+          const probed = await runPingProbe(resolved.adapter, resolved.endpoint, firstSavedModel, caller);
+          if (probed !== undefined) return probed;
         } else if (resolved.adapter.probeConnection !== undefined) {
           const started = clock();
           const controller = new AbortController();
           const timer = setTimeout(() => controller.abort(new Error("timeout")), timeouts.checkTimeoutMs);
+          timer.unref?.();
           const onCallerAbort = (): void => controller.abort(caller.reason);
           caller.addEventListener("abort", onCallerAbort, { once: true });
-          const onUnload = (): void => controller.abort(options.unloaded.reason);
-          options.unloaded.addEventListener("abort", onUnload, { once: true });
           try {
             await resolved.adapter.probeConnection(resolved.endpoint, controller.signal);
             return { type: "ok", via: "request", latencyMs: Math.round(clock() - started) };
           } catch (thrown) {
             if (caller.aborted) throw abortReason(caller);
-            if (options.unloaded.aborted) return { type: "failed", error: modelError(ModelErrorCode.unavailable) };
             if (controller.signal.aborted) return { type: "failed", error: modelError(ModelErrorCode.timeout) };
             if (isSokamiError(thrown) && isModelErrorCode(thrown.code)) {
               const raw = typeof thrown.details?.rawMessage === "string" ? thrown.details.rawMessage : undefined;
@@ -799,7 +803,6 @@ export function createRequests(options: RequestsOptions): ModelRequests {
           } finally {
             clearTimeout(timer);
             caller.removeEventListener("abort", onCallerAbort);
-            options.unloaded.removeEventListener("abort", onUnload);
           }
         }
       }
@@ -810,13 +813,7 @@ export function createRequests(options: RequestsOptions): ModelRequests {
       const global = options.globalProxy?.() ?? { mode: "system", url: "", noProxy: "" };
       const effective = resolveEffectiveProxy({ mode: "inherit" }, global);
       if (effective.mode === "direct") return null;
-      const protocols: readonly ModelProtocol[] = [
-        "openai-completions",
-        "openai-responses",
-        "anthropic-messages",
-        "google-generative-ai",
-      ];
-      for (const protocol of protocols) {
+      for (const protocol of MODEL_PROTOCOLS) {
         const adapter = adapters.get(protocol);
         if (adapter?.fetchViaProxy !== undefined) {
           return adapter.fetchViaProxy(effective, url, init);
@@ -852,31 +849,13 @@ export function createRequests(options: RequestsOptions): ModelRequests {
       const resolvedKey = await resolveStoredKey(record.credentialId, record.provider.apiKey.envVar);
       if (!resolvedKey.ok) return { type: "failed", error: resolvedKey.error };
       if (caller.aborted) throw abortReason(caller);
-      const call: AdapterCall = {
-        endpoint: buildModelEndpoint(record.provider, model, effective, resolvedKey.apiKey),
-        model: adapterModel(model),
-        request: { system: "", messages: [{ role: "user", text: "ping" }], reasoning: "off", maxOutputTokens: 16 },
-      };
-      const started = clock();
-      let output: AssistantOutput | undefined;
-      for await (const event of guarded(adapter, call, caller, timeouts.checkTimeoutMs)) {
-        if (event.type === "end") output = event.output;
-      }
-      const latencyMs = Math.round(clock() - started);
-      if (caller.aborted) throw abortReason(caller);
-      // `guarded` always ends with an `end`; this only satisfies the type.
-      if (output === undefined) return { type: "failed", error: modelError(ModelErrorCode.unknown) };
-      if (
-        output.outcome === "completed" ||
-        output.outcome === "truncated" ||
-        output.error?.code === ModelErrorCode.emptyResponse
-      ) {
-        return { type: "ok", via: "request", latencyMs };
-      }
-      return {
-        type: "failed",
-        error: output.error ?? modelError(ModelErrorCode.unknown, "the request was interrupted"),
-      };
+      const endpoint = buildModelEndpoint(record.provider, model, effective, resolvedKey.apiKey);
+      return (
+        (await runPingProbe(adapter, endpoint, model, caller)) ?? {
+          type: "failed",
+          error: modelError(ModelErrorCode.unknown, "the request was interrupted"),
+        }
+      );
     },
 
     async listRemoteModels(draft, signal) {

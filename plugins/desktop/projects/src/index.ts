@@ -1,7 +1,7 @@
 // Desktop plugin `projects`: the project group of the sidebar and the client model of projects, ctx.projects.
 
 import type { Context } from "@deepseek-ai/cordis";
-import type { ProjectId } from "@sokami/contracts";
+import { watchRemoved } from "@sokami/store";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { z } from "zod";
 import { createProjectsCommands } from "./commands.ts";
@@ -59,14 +59,13 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
 
   // What the view store knows about a project goes when the project does.
-  ctx.effect(() => {
-    let known = new Set<ProjectId>(model.list().map((project) => project.id));
-    return model.listSource.subscribe(() => {
-      const now = new Set<ProjectId>(model.list().map((project) => project.id));
-      for (const id of known) if (!now.has(id)) store.actions.dropProject(id);
-      known = now;
-    });
-  });
+  ctx.effect(() =>
+    watchRemoved(
+      model.listSource,
+      () => model.list().map((project) => project.id),
+      (id) => store.actions.dropProject(id),
+    ),
+  );
 
   settings.define(COLLAPSED_KEY, { schema: collapsedSchema, default: [] });
   ctx.effect(() =>

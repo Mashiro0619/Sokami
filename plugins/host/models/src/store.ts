@@ -18,6 +18,7 @@ import {
   ConservativeModelDefaults,
   type ExportedModelsConfig,
   type ImportModelsResult,
+  MODEL_PROTOCOLS,
   type Model,
   ModelConfigErrorCode,
   type ModelInput,
@@ -115,7 +116,7 @@ const jsonObject = z.custom<JsonObject>(
 
 const DEFAULT_PROXY: ProviderProxy = { mode: "inherit" };
 
-const protocolEnum = z.enum(["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"]);
+const protocolEnum = z.enum(MODEL_PROTOCOLS);
 const authModeEnum = z.enum(["default", "bearer"]);
 const cacheRetentionEnum = z.enum(["none", "short", "long"]);
 
@@ -419,6 +420,26 @@ export function createConfigStore(options: ConfigStoreOptions): ConfigStore {
     if (notify) notifyForCredential(id);
   }
 
+  function insertProviderRow(row: ProviderRow): void {
+    insertProvider.run(
+      row.id,
+      row.name,
+      row.protocol,
+      row.base_url,
+      row.full_url,
+      row.credential_id,
+      row.key_hint,
+      row.api_key_env,
+      row.auth_mode,
+      row.cache_retention,
+      JSON.stringify(row.headers_json),
+      row.compat_json === null ? null : JSON.stringify(row.compat_json),
+      row.proxy_json === null ? null : JSON.stringify(row.proxy_json),
+      row.created_at,
+      row.updated_at,
+    );
+  }
+
   /** Writes the patched row with the given key columns and notifies; one synchronous step. */
   function writeProvider(
     row: ProviderRow,
@@ -596,23 +617,7 @@ export function createConfigStore(options: ConfigStoreOptions): ConfigStore {
       };
       try {
         storage.transaction(() => {
-          insertProvider.run(
-            row.id,
-            row.name,
-            row.protocol,
-            row.base_url,
-            row.full_url,
-            row.credential_id,
-            row.key_hint,
-            row.api_key_env,
-            row.auth_mode,
-            row.cache_retention,
-            JSON.stringify(row.headers_json),
-            row.compat_json === null ? null : JSON.stringify(row.compat_json),
-            row.proxy_json === null ? null : JSON.stringify(row.proxy_json),
-            row.created_at,
-            row.updated_at,
-          );
+          insertProviderRow(row);
         });
       } catch (error) {
         if (credentialId !== null) await dropCredential(credentialId, "unused credential not deleted");
@@ -909,23 +914,7 @@ export function createConfigStore(options: ConfigStoreOptions): ConfigStore {
               created_at: time,
               updated_at: time,
             };
-            insertProvider.run(
-              row.id,
-              row.name,
-              row.protocol,
-              row.base_url,
-              row.full_url,
-              row.credential_id,
-              row.key_hint,
-              row.api_key_env,
-              row.auth_mode,
-              row.cache_retention,
-              JSON.stringify(row.headers_json),
-              row.compat_json === null ? null : JSON.stringify(row.compat_json),
-              row.proxy_json === null ? null : JSON.stringify(row.proxy_json),
-              row.created_at,
-              row.updated_at,
-            );
+            insertProviderRow(row);
             target = row;
             byKey.set(key, row);
             createdProviders.push(row.id);

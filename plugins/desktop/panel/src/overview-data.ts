@@ -8,6 +8,9 @@ import type { McpServerState } from "@sokami/host-mcp/protocol";
 import type { SessionSummary } from "@sokami/host-sessions/protocol";
 import type { SkillSummary } from "@sokami/host-skills/protocol";
 import type { SubagentInfo } from "@sokami/host-subagents/protocol";
+import { resolveRootSessionId } from "@sokami/ui-desktop/lib/format";
+
+export { resolveRootSessionId };
 
 export interface LatestChangeTarget {
   readonly sessionId: SessionId;
@@ -57,27 +60,6 @@ export const EMPTY_OVERVIEW: OverviewSnapshot = {
   skills: null,
   mcp: null,
 };
-
-/** Walks `parentSessionId` links (cycle-safe) to resolve the root main session for any session or subagent. */
-export function resolveRootSessionId(
-  sessionId: SessionId | null,
-  sessions: readonly Pick<SessionSummary, "id" | "parentSessionId">[],
-): SessionId | null {
-  if (sessionId === null) return null;
-  const byId = new Map<SessionId, Pick<SessionSummary, "id" | "parentSessionId">>();
-  for (const s of sessions) byId.set(s.id, s);
-
-  let current: SessionId = sessionId;
-  const visited = new Set<SessionId>([current]);
-  while (true) {
-    const parentId = byId.get(current)?.parentSessionId;
-    if (parentId === undefined || visited.has(parentId) || !byId.has(parentId)) {
-      return current;
-    }
-    visited.add(parentId);
-    current = parentId;
-  }
-}
 
 /** Collects all descendant subagent session IDs belonging to `rootSessionId` (breadth-first, cycle-safe). */
 export function collectDescendantSessionIds(

@@ -27,7 +27,6 @@ export interface OpenWorkspaceFileOptions {
 /** `ctx.files`: cross-plugin service for opening project files in the light editor and pushing diagnostic markers. */
 export interface FilesService {
   openFile(projectId: ProjectId, relPath: string, options?: OpenWorkspaceFileOptions): void;
-  openTree(projectId?: ProjectId, focusSearch?: boolean): void;
   /** Replaces diagnostic markers for a project (used by `desktop-diagnostics` for tree badges and CM6 squiggles). */
   setProjectDiagnostics(projectId: ProjectId, items: readonly FileDiagnosticItem[]): void;
   clearProjectDiagnostics(projectId: ProjectId): void;

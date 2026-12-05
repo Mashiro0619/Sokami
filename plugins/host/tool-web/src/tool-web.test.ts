@@ -6,7 +6,7 @@ import { Context, Service } from "@deepseek-ai/cordis";
 import { newId, type SettingKey, type SettingValues } from "@sokami/contracts";
 import * as toolsPlugin from "@sokami/host-tools";
 import { fetchWebDocument } from "./fetch.ts";
-import { htmlToMarkdown } from "./html-to-markdown.ts";
+import { htmlToMarkdown, htmlToText } from "./html-to-markdown.ts";
 import * as toolWebPlugin from "./index.ts";
 import { WebToolSettingsKey } from "./protocol.ts";
 import { isBlockedIpAddress, validateAndResolveUrl } from "./ssrf.ts";
@@ -261,26 +261,60 @@ describe("host-tool-web", () => {
     assert.ok(ctx.tools.resolveModelDefinitions(scope).some((t) => t.name === "web_fetch"));
   });
 
-  it("allows TUN Fake-IP (198.18.0.0/15) DNS answers while blocking literal 198.18.x.x URLs, uses proxyFetch, decodes charset, and renders clean tables/links/images", async () => {
+  it("blocks TUN Fake-IP (198.18.0.0/15) by default, allows when opted in, pre-validates DNS before proxyFetch, blocks metadata hosts, decodes charset, and renders clean tables/links/images", async () => {
     // Literal 198.18.x.x stays blocked.
     await assert.rejects(() => validateAndResolveUrl("http://198.18.0.1/test", { allowLocalhost: false }), /198\.18/);
-    // Domain resolved to 198.18.x.x (Clash/Sing-box TUN Fake-IP) is allowed.
+    // Metadata/internal hostnames are always blocked before DNS or proxy.
+    await assert.rejects(
+      () => validateAndResolveUrl("http://metadata.google.internal/computeMetadata/v1/", { allowLocalhost: true }),
+      /internal\/metadata/,
+    );
+    // Domain resolved to 198.18.x.x is blocked by default (opt-in via allowTunFakeIp).
+    await assert.rejects(
+      () =>
+        validateAndResolveUrl("https://docs.example.com/guide", {
+          allowLocalhost: false,
+          lookup: async () => [{ address: "198.18.0.42", family: 4 }],
+        }),
+      /198\.18/,
+    );
     const resolved = await validateAndResolveUrl("https://docs.example.com/guide", {
       allowLocalhost: false,
+      allowTunFakeIp: true,
       lookup: async () => [{ address: "198.18.0.42", family: 4 }],
     });
     assert.equal(resolved.addresses[0]?.address, "198.18.0.42");
 
-    // proxyFetch bypasses local DNS and decodes declared non-UTF-8 charset (ISO-8859-1 / Latin-1).
-    let dnsCalled = false;
+    // proxyFetch MUST pre-validate DNS against SSRF by default (blocks 127.0.0.1.nip.io / 169.254.169.254.nip.io).
+    let proxyInvokedForSsrf = false;
+    await assert.rejects(
+      () =>
+        fetchWebDocument(
+          { url: "http://127.0.0.1.nip.io/secret", format: "markdown" },
+          {
+            allowLocalhost: false,
+            signal: new AbortController().signal,
+            lookup: async () => [{ address: "127.0.0.1", family: 4 }],
+            proxyFetch: async () => {
+              proxyInvokedForSsrf = true;
+              return new Response("secret", { status: 200 });
+            },
+          },
+        ),
+      /loopback/,
+    );
+    assert.equal(proxyInvokedForSsrf, false);
+
+    // Public DNS passes pre-check, routes through proxyFetch, and decodes declared ISO-8859-1 charset.
+    let dnsCalls = 0;
     const proxied = await fetchWebDocument(
       { url: "https://remote.example/page", format: "markdown" },
       {
         allowLocalhost: false,
         signal: new AbortController().signal,
         lookup: async () => {
-          dnsCalled = true;
-          throw new Error("should not run local DNS when proxy handles request");
+          dnsCalls += 1;
+          return [{ address: "93.184.216.34", family: 4 }];
         },
         proxyFetch: async () =>
           new Response(new Uint8Array([0x63, 0x61, 0x66, 0xe9]), {
@@ -289,7 +323,7 @@ describe("host-tool-web", () => {
           }),
       },
     );
-    assert.equal(dnsCalled, false);
+    assert.equal(dnsCalls, 1);
     assert.equal(proxied.body, "café");
 
     // GFM tables, card block links, and image alt text convert cleanly.
@@ -301,5 +335,13 @@ describe("host-tool-web", () => {
     assert.ok(md.includes("[Title Desc](https://example.com)"), md);
     assert.ok(md.includes("![Diagram](https://example.com/a.png)"), md);
     assert.ok(md.includes("| Name | Value |\n| --- | --- |\n| A | 1 |"), md);
+
+    // Nested tables preserve outer delimiters and unclosed cross-cell `<a>` never drops text.
+    const nestedMd = htmlToMarkdown(
+      `<table><tr><td><a href="https://example.com">foo</td><td>bar</a></td></tr></table>`,
+    ).markdown;
+    assert.ok(nestedMd.includes("foo") && nestedMd.includes("bar"), nestedMd);
+    const plainTbl = htmlToText(`<table><tr><td>A</td><td>B</td></tr><tr><td>C</td><td>D</td></tr></table>`).text;
+    assert.ok(plainTbl.includes("\n"), plainTbl);
   });
 });

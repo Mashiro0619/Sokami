@@ -2,7 +2,7 @@
 
 import type { MessageKey } from "@sokami/desktop-i18n";
 import type { SessionErrorCode } from "@sokami/host-sessions/protocol";
-import { businessCode, CONNECTION_CLOSED } from "@sokami/rpc";
+import { businessCode, isDisconnectedError, rpcErrorText } from "@sokami/rpc";
 import type {} from "./locales/zh-CN.ts";
 
 /** The Host's error code. A plain constant: the Host plugin's constants cannot be imported as values. */
@@ -23,15 +23,11 @@ export type Outcome = ShownError | "disconnected" | null;
 
 /** The raw text of an error, for "details": the code when there is one, and the message. */
 export function errorText(error: unknown): string {
-  const code = businessCode(error);
-  const message = error instanceof Error ? error.message : String(error);
-  return code === undefined ? message : `${code}: ${message}`;
+  return rpcErrorText(error);
 }
 
 /** Whether the request failed because the connection to the Host ended. */
-export function isDisconnected(error: unknown): boolean {
-  return businessCode(error) === CONNECTION_CLOSED;
-}
+export const isDisconnected = isDisconnectedError;
 
 /** The words for a failed `session/rename`. */
 export function renameError(error: unknown): ShownError {

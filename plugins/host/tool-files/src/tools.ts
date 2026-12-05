@@ -104,7 +104,8 @@ function formatPaginatedText(
     usedBytes += entryBytes;
     endIndex = i + 1;
   }
-  const limitNote = byteLimited ? " (48 KiB output cap reached)" : "";
+  const capKiB = Math.max(1, Math.round(maxBytes / 1024));
+  const limitNote = byteLimited ? ` (${capKiB} KiB output cap reached)` : "";
   const header = `[${label}: lines ${offset}-${endIndex} of ${totalLines}${limitNote}]`;
   const more =
     endIndex < totalLines

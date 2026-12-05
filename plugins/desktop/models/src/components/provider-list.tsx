@@ -8,23 +8,18 @@ import { Avatar, AvatarFallback } from "@sokami/ui-desktop/components/avatar";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { Card } from "@sokami/ui-desktop/components/card";
-import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuSeparator,
-  ContextMenuTrigger,
-} from "@sokami/ui-desktop/components/context-menu";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@sokami/ui-desktop/components/dropdown-menu";
+import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@sokami/ui-desktop/components/context-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@sokami/ui-desktop/components/dropdown-menu";
 import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from "@sokami/ui-desktop/components/empty";
+import { Item } from "@sokami/ui-desktop/components/item";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
+import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
+import {
+  type ActionMenuEntry,
+  ContextMenuEntries,
+  DropdownMenuEntries,
+} from "@sokami/ui-desktop/composed/menu-entries";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { Box, Check, ChevronRight, Download, Ellipsis, Plus, TriangleAlert, Upload, X } from "lucide-react";
 import { type ChangeEvent, type KeyboardEvent, useRef, useState } from "react";
@@ -34,7 +29,7 @@ import { firstCharacter, hostOf } from "../format.ts";
 import type { ModelsState } from "../model.ts";
 import { focusKey, type TransferNotice } from "../view-store.ts";
 import { NoticeAlert } from "./notice.tsx";
-import { IconButton, RequestButton } from "./request-button.tsx";
+import { RequestButton } from "./request-button.tsx";
 
 const ROW = "[data-provider-row]";
 
@@ -75,6 +70,18 @@ function ProviderRow({ provider, unsaved, tabStop, connected, t, onOpen, onRemov
   const envMissing = !apiKey.unreadable && !apiKey.set && apiKey.envVar !== null && !apiKey.envSet;
   const envActive = !apiKey.unreadable && !apiKey.set && apiKey.envVar !== null && apiKey.envSet;
 
+  const menuEntries: readonly ActionMenuEntry[] = [
+    { id: "edit", label: t("models.list.edit"), disabled: false, onSelect: edit },
+    {
+      id: "remove",
+      label: t("models.list.remove"),
+      disabled: !connected,
+      destructive: true,
+      separatorBefore: true,
+      onSelect: remove,
+    },
+  ];
+
   return (
     <ContextMenu onOpenChangeComplete={onMenuClosed}>
       <ContextMenuTrigger
@@ -82,21 +89,26 @@ function ProviderRow({ provider, unsaved, tabStop, connected, t, onOpen, onRemov
         render={<div role="listitem" />}
         className="group/row relative flex items-center hover:bg-muted not-first:border-t"
       >
-        <button
-          ref={row}
-          type="button"
-          data-provider-row=""
-          data-models-focus={focusKey({ kind: "providerRow", providerId: provider.id })}
-          tabIndex={tabStop ? 0 : -1}
-          className="flex min-w-0 flex-1 cursor-default items-center gap-3 px-4 py-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-          onClick={onOpen}
-          onFocus={onFocus}
-          onKeyDown={(event) => {
-            if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
-              event.preventDefault();
-              setMenuOpen(true);
-            }
-          }}
+        <Item
+          variant="default"
+          render={
+            <button
+              ref={row}
+              type="button"
+              data-provider-row=""
+              data-models-focus={focusKey({ kind: "providerRow", providerId: provider.id })}
+              tabIndex={tabStop ? 0 : -1}
+              onClick={onOpen}
+              onFocus={onFocus}
+              onKeyDown={(event) => {
+                if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
+                  event.preventDefault();
+                  setMenuOpen(true);
+                }
+              }}
+            />
+          }
+          className="min-w-0 flex-1 flex-nowrap cursor-default gap-3 rounded-none border-0 px-4 py-3 text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
         >
           <Avatar aria-hidden="true">
             <AvatarFallback>{firstCharacter(provider.name)}</AvatarFallback>
@@ -134,7 +146,7 @@ function ProviderRow({ provider, unsaved, tabStop, connected, t, onOpen, onRemov
           {/* The place of the "more" button, which lies over the row. */}
           <span aria-hidden="true" className="size-7 shrink-0" />
           <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-        </button>
+        </Item>
         <span className="absolute top-1/2 right-10 flex -translate-y-1/2">
           <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen} onOpenChangeComplete={onMenuClosed}>
             <Tooltip>
@@ -158,21 +170,13 @@ function ProviderRow({ provider, unsaved, tabStop, connected, t, onOpen, onRemov
               <TooltipContent>{t("models.list.more")}</TooltipContent>
             </Tooltip>
             <DropdownMenuContent align="end" className="w-auto min-w-40" finalFocus={row}>
-              <DropdownMenuItem onClick={edit}>{t("models.list.edit")}</DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem variant="destructive" disabled={!connected} onClick={remove}>
-                {t("models.list.remove")}
-              </DropdownMenuItem>
+              <DropdownMenuEntries entries={menuEntries} />
             </DropdownMenuContent>
           </DropdownMenu>
         </span>
       </ContextMenuTrigger>
       <ContextMenuContent className="w-auto min-w-40" finalFocus={row}>
-        <ContextMenuItem onClick={edit}>{t("models.list.edit")}</ContextMenuItem>
-        <ContextMenuSeparator />
-        <ContextMenuItem variant="destructive" disabled={!connected} onClick={remove}>
-          {t("models.list.remove")}
-        </ContextMenuItem>
+        <ContextMenuEntries entries={menuEntries} />
       </ContextMenuContent>
     </ContextMenu>
   );
@@ -261,27 +265,29 @@ export function ProviderList({ providers, model, connected, unsaved, transferNot
           onChange={onFileSelected}
         />
         {ready ? (
-          <IconButton
+          <IconActionButton
             label={t("models.list.import")}
-            hint={t("models.list.import")}
-            reason={reason}
+            tooltip={reason ?? t("models.list.import")}
+            disabled={reason !== null}
+            focusableWhenDisabled
             data-models-import=""
             onClick={() => fileInput.current?.click()}
           >
             <Upload />
-          </IconButton>
+          </IconActionButton>
         ) : null}
         {listed ? (
           <>
-            <IconButton
+            <IconActionButton
               label={t("models.list.export")}
-              hint={t("models.list.export")}
-              reason={reason}
+              tooltip={reason ?? t("models.list.export")}
+              disabled={reason !== null}
+              focusableWhenDisabled
               data-models-export=""
               onClick={() => void onExport()}
             >
               <Download />
-            </IconButton>
+            </IconActionButton>
             <RequestButton
               variant="outline"
               size="sm"
@@ -312,9 +318,9 @@ export function ProviderList({ providers, model, connected, unsaved, transferNot
           <Check aria-hidden="true" className="text-success" />
           <AlertTitle>{t(transferNotice.notice.message, transferNotice.notice.params)}</AlertTitle>
           <AlertAction>
-            <IconButton label={t("models.common.close")} onClick={handlers.onDismissTransferNotice}>
+            <IconActionButton tooltip={t("models.common.close")} onClick={handlers.onDismissTransferNotice}>
               <X />
-            </IconButton>
+            </IconActionButton>
           </AlertAction>
         </Alert>
       )}

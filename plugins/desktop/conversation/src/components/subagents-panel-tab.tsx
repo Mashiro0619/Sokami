@@ -5,7 +5,7 @@
 import type { SessionId, TurnId } from "@sokami/contracts";
 import type { ConnectionState } from "@sokami/desktop-connection";
 import type { Translate } from "@sokami/desktop-i18n";
-import type { PanelTabComponentProps } from "@sokami/desktop-panel";
+import type { PanelTabComponentProps, PanelUseSource } from "@sokami/desktop-panel";
 import type { PanesState, SessionView as SessionContent } from "@sokami/desktop-sessions";
 import type { KeyedSourceHook, RenderSlot } from "@sokami/desktop-slots";
 import type { ModelProvider } from "@sokami/host-models/protocol";
@@ -16,16 +16,19 @@ import { Alert, AlertDescription } from "@sokami/ui-desktop/components/alert";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@sokami/ui-desktop/components/empty";
+import { Item } from "@sokami/ui-desktop/components/item";
 import { MessageScroller, MessageScrollerProvider } from "@sokami/ui-desktop/components/message-scroller";
+import { ScrollArea } from "@sokami/ui-desktop/components/scroll-area";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { Details } from "@sokami/ui-desktop/composed/details";
+import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
 import { SubagentOrb } from "@sokami/ui-desktop/composed/subagent-orb";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { ArrowLeft, Bot, ChevronRight, CircleAlert, GitBranch, Square } from "lucide-react";
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { loadFailure } from "../errors.ts";
 import type { TurnItems, TurnItemsKey } from "../items-source.ts";
 import { mainView } from "../main-view.ts";
@@ -52,7 +55,7 @@ export interface SubagentsPanelTabDeps {
   readonly thinkingDisplaySource: Source<ThinkingDisplayMode | undefined>;
   readonly performanceUsageSource: Source<PerformanceUsageMode | undefined>;
   readonly store: ConversationViewStore;
-  readonly useItems: KeyedSourceHook<TurnItemsKey, TurnItems>;
+  readonly itemsSource: (key: TurnItemsKey) => Source<TurnItems>;
   readonly renderSlot: RenderSlot<EmbeddedConversationSlot>;
   readonly t: Translate;
   formatDuration(ms: number): string;
@@ -101,97 +104,96 @@ function StatusLabel({
 }) {
   if (status === "running") {
     return (
-      <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium text-primary">
+      <Badge variant="secondary" className="shrink-0 gap-1 font-medium text-primary">
         <Spinner className="size-2.5" />
         <span>{t("conversation.subagentsPanel.status.running")}</span>
-      </span>
+      </Badge>
     );
   }
   if (status === "awaiting_approval") {
     return (
-      <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-warning/15 px-1.5 py-0.5 text-[11px] font-medium text-warning">
+      <Badge variant="warning" className="shrink-0 gap-1 font-medium">
         <span className="size-1.5 rounded-full bg-warning animate-pulse" aria-hidden="true" />
         <span>
           {pendingApprovalCount > 1
             ? `${t("conversation.subagentsPanel.status.awaiting_approval")} · ${pendingApprovalCount}`
             : t("conversation.subagentsPanel.status.awaiting_approval")}
         </span>
-      </span>
+      </Badge>
     );
   }
   if (status === "failed") {
     return (
-      <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-destructive/10 px-1.5 py-0.5 text-[11px] font-medium text-destructive">
+      <Badge variant="destructive" className="shrink-0 gap-1 font-medium">
         <CircleAlert className="size-3" aria-hidden="true" />
         <span>{t("conversation.subagentsPanel.status.failed")}</span>
-      </span>
+      </Badge>
     );
   }
   if (status === "completed") {
     return (
-      <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+      <Badge variant="outline" className="shrink-0 gap-1.5 font-normal text-muted-foreground">
         <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
         <span>{t("conversation.subagentsPanel.status.completed")}</span>
-      </span>
+      </Badge>
     );
   }
   if (status === "interrupted") {
     return (
-      <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-        <span className="size-1.5 rounded-full bg-warning/80" aria-hidden="true" />
+      <Badge variant="outline" className="shrink-0 gap-1.5 font-normal text-muted-foreground">
+        <span className="size-1.5 rounded-full bg-warning" aria-hidden="true" />
         <span>{t("conversation.subagentsPanel.status.interrupted")}</span>
-      </span>
+      </Badge>
     );
   }
   return (
-    <span className="shrink-0 text-xs text-muted-foreground">{t(`conversation.subagentsPanel.status.${status}`)}</span>
+    <Badge variant="outline" className="shrink-0 font-normal text-muted-foreground">
+      {t(`conversation.subagentsPanel.status.${status}`)}
+    </Badge>
   );
 }
 
-/** Wraps a keyed `TurnItems` source lookup into a stable React hook for `Transcript` outside a slot boundary. */
-export function createKeyedItemsHook(
+const identityItems = (snapshot: TurnItems): TurnItems => snapshot;
+
+/** Binds a keyed `TurnItems` source lookup to the panel `useSource` hook with selector caching. */
+function bindKeyedItemsHook(
   itemsSource: (key: TurnItemsKey) => Source<TurnItems>,
+  useSource: PanelUseSource,
 ): KeyedSourceHook<TurnItemsKey, TurnItems> {
-  return ((key: TurnItemsKey, selector?: (snapshot: TurnItems) => unknown) => {
-    const src = itemsSource(key);
-    return useSyncExternalStore(src.subscribe, () => {
-      const snap = src.getSnapshot();
-      return selector === undefined ? snap : selector(snap);
-    });
-  }) as KeyedSourceHook<TurnItemsKey, TurnItems>;
+  return ((
+    key: TurnItemsKey,
+    selector?: (snapshot: TurnItems) => unknown,
+    equal?: (a: unknown, b: unknown) => boolean,
+  ) => useSource(itemsSource(key), selector ?? identityItems, equal)) as KeyedSourceHook<TurnItemsKey, TurnItems>;
 }
 
 function SubagentSessionDetail({
   deps,
+  useSource,
   entry,
   asideView,
   connected,
+  active,
   modelLabel,
   onBack,
 }: {
   deps: SubagentsPanelTabDeps;
+  useSource: PanelUseSource;
   entry: DescendantSubagentEntry;
   asideView: SessionContent | null;
   connected: boolean;
+  active: boolean;
   modelLabel: string;
   onBack: () => void;
 }) {
   const { t, store } = deps;
   const sessionId = entry.sessionId;
-  const sessions = useSyncExternalStore(deps.sessionsSource.subscribe, deps.sessionsSource.getSnapshot);
-  const showTraceIcons = useSyncExternalStore(
-    deps.showTraceIconsSource.subscribe,
-    deps.showTraceIconsSource.getSnapshot,
-  );
-  const thinkingDisplay = useSyncExternalStore(
-    deps.thinkingDisplaySource.subscribe,
-    deps.thinkingDisplaySource.getSnapshot,
-  );
-  const performanceUsage = useSyncExternalStore(
-    deps.performanceUsageSource.subscribe,
-    deps.performanceUsageSource.getSnapshot,
-  );
-  const viewStoreState = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const sessions = useSource(deps.sessionsSource);
+  const showTraceIcons = useSource(deps.showTraceIconsSource);
+  const thinkingDisplay = useSource(deps.thinkingDisplaySource);
+  const performanceUsage = useSource(deps.performanceUsageSource);
+  const viewStoreState = useSource(store);
+  const useItems = useMemo(() => bindKeyedItemsHook(deps.itemsSource, useSource), [deps.itemsSource, useSource]);
 
   const sessionState = viewStoreState.sessions[sessionId];
   const retry = sessionState?.retry ?? null;
@@ -232,24 +234,16 @@ function SubagentSessionDetail({
         className="flex size-full min-h-0 flex-col"
       >
         {/* Codex-style subagent detail subheader: `← [Orb] <role>   Model · Reasoning` */}
-        <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border bg-background px-2.5">
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label={t("conversation.subagentsPanel.backToList")}
-                  className="shrink-0 text-muted-foreground hover:text-foreground"
-                  onClick={onBack}
-                />
-              }
-            >
-              <ArrowLeft className="size-3.5" />
-            </TooltipTrigger>
-            <TooltipContent side="bottom">{t("conversation.subagentsPanel.backToList")}</TooltipContent>
-          </Tooltip>
+        <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border bg-background px-2.5">
+          <IconActionButton
+            tooltip={t("conversation.subagentsPanel.backToList")}
+            side="bottom"
+            size="icon-xs"
+            className="shrink-0 text-muted-foreground hover:text-foreground"
+            onClick={onBack}
+          >
+            <ArrowLeft className="size-3.5" />
+          </IconActionButton>
 
           <SubagentOrb seed={sessionId} className="size-4 shrink-0" />
 
@@ -303,7 +297,7 @@ function SubagentSessionDetail({
               compact
               t={t}
               formatDuration={deps.formatDuration}
-              useItems={deps.useItems}
+              useItems={useItems}
               renderItem={(props) =>
                 deps.renderSlot("conversation.item", props, {
                   key: props.item.type,
@@ -365,7 +359,7 @@ function SubagentSessionDetail({
         {/* Direct interactive composer (steer/queue/stop/worktree controls) for the inspected subagent */}
         {content !== "error" ? (
           <div className="shrink-0 px-3 pt-1 pb-3">
-            {deps.renderSlot("conversation.composer", { target, layout: "docked", active: false })}
+            {deps.renderSlot("conversation.composer", { target, layout: "docked", active })}
           </div>
         ) : null}
       </div>
@@ -374,18 +368,24 @@ function SubagentSessionDetail({
 }
 
 /** Right Workbench panel tab rendering either a specific subagent conversation or the active session's subagent list. */
-export function SubagentsPanelTab({ tab, active, updateTab, deps }: SubagentsPanelTabProps) {
+export function SubagentsPanelTab({ tab, active, updateTab, useSource, deps }: SubagentsPanelTabProps) {
   const { t } = deps;
-  const panes = useSyncExternalStore(deps.panesSource.subscribe, deps.panesSource.getSnapshot);
-  const sessions = useSyncExternalStore(deps.sessionsSource.subscribe, deps.sessionsSource.getSnapshot);
-  const subagentsInfo = useSyncExternalStore(deps.subagentsSource.subscribe, deps.subagentsSource.getSnapshot);
-  const providers = useSyncExternalStore(deps.providersSource.subscribe, deps.providersSource.getSnapshot);
-  const connection = useSyncExternalStore(deps.connectionSource.subscribe, deps.connectionSource.getSnapshot);
-  const asideOpen = useSyncExternalStore(deps.asideOpenSource.subscribe, deps.asideOpenSource.getSnapshot);
+  const panes = useSource(deps.panesSource);
+  const sessions = useSource(deps.sessionsSource);
+  const subagentsInfo = useSource(deps.subagentsSource);
+  const providers = useSource(deps.providersSource);
+  const connection = useSource(deps.connectionSource);
+  const asideOpen = useSource(deps.asideOpenSource);
   const connected = connection.state === "connected";
 
-  const primarySessionId = panes.primary.target?.kind === "session" ? panes.primary.target.sessionId : null;
-  const rootSessionId = useMemo(() => resolveRootSessionId(primarySessionId, sessions), [primarySessionId, sessions]);
+  const focusedPane = panes.activePane === "secondary" && panes.secondary !== null ? panes.secondary : panes.primary;
+  const activeSessionId =
+    focusedPane.target?.kind === "session"
+      ? focusedPane.target.sessionId
+      : panes.primary.target?.kind === "session"
+        ? panes.primary.target.sessionId
+        : null;
+  const rootSessionId = useMemo(() => resolveRootSessionId(activeSessionId, sessions), [activeSessionId, sessions]);
   const descendants = useMemo(
     () => collectDescendantSubagents(rootSessionId, sessions, subagentsInfo),
     [rootSessionId, sessions, subagentsInfo],
@@ -436,9 +436,11 @@ export function SubagentsPanelTab({ tab, active, updateTab, deps }: SubagentsPan
       <SubagentSessionDetail
         key={selectedEntry.sessionId}
         deps={deps}
+        useSource={useSource}
         entry={selectedEntry}
         asideView={panes.aside?.view ?? null}
         connected={connected}
+        active={active && asideOpen}
         modelLabel={modelLabel}
         onBack={() => {
           updateTab({ params: rootSessionId === null ? {} : { rootSessionId } });
@@ -449,10 +451,10 @@ export function SubagentsPanelTab({ tab, active, updateTab, deps }: SubagentsPan
 
   return (
     <div data-slot="subagents-panel-list" className="flex size-full min-h-0 flex-col bg-background">
-      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border px-3.5">
+      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-3.5">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="text-[13px] font-medium text-foreground">{t("conversation.subagentsPanel.tabTitle")}</span>
-          <Badge variant="secondary" className="h-5 px-1.5 font-mono text-[11px] tabular-nums">
+          <span className="text-ui-sm font-medium text-foreground">{t("conversation.subagentsPanel.tabTitle")}</span>
+          <Badge variant="secondary" className="h-5 px-1.5 font-mono text-xs tabular-nums">
             {descendants.length}
           </Badge>
           {runningCount > 0 ? (
@@ -474,7 +476,7 @@ export function SubagentsPanelTab({ tab, active, updateTab, deps }: SubagentsPan
                   toast(t("conversation.subagentsPanel.stoppedAll", { count }));
                 },
                 (error) => {
-                  toast(
+                  toast.error(
                     t("conversation.subagentsPanel.stopAllFailed", {
                       message: error instanceof Error ? error.message : String(error),
                     }),
@@ -514,20 +516,31 @@ export function SubagentsPanelTab({ tab, active, updateTab, deps }: SubagentsPan
           </Empty>
         </div>
       ) : (
-        <div className="min-h-0 flex-1 overflow-y-auto p-3">
-          <div className="flex flex-col gap-2">
+        <ScrollArea className="min-h-0 flex-1">
+          <div className="flex flex-col gap-2 p-3">
             {descendants.map((item) => {
               const role = item.role || t("conversation.subagentsPanel.defaultRole");
               const modelLabel = resolveModelLabel(providers, item, t);
               const ageText = item.lastActivityAt > 0 ? deps.formatRelativeTime(item.lastActivityAt) : "";
               return (
-                <button
+                <Item
                   key={item.sessionId}
-                  type="button"
-                  data-subagent-list-row={item.sessionId}
+                  variant="outline"
+                  size="sm"
+                  render={
+                    <button
+                      type="button"
+                      data-subagent-list-row={item.sessionId}
+                      onClick={() => {
+                        updateTab({
+                          params: { sessionId: item.sessionId, rootSessionId },
+                        });
+                      }}
+                    />
+                  }
                   className={cn(
-                    "group flex w-full flex-col gap-1.5 rounded-xl border p-3 text-left transition-colors outline-none",
-                    "hover:border-border hover:bg-accent/45 focus-visible:ring-2 focus-visible:ring-ring",
+                    "group cursor-pointer flex-col items-stretch gap-1.5 rounded-xl text-left",
+                    "hover:border-border hover:bg-accent/45",
                     item.status === "awaiting_approval"
                       ? "border-warning/40 bg-warning/[0.04]"
                       : item.status === "running"
@@ -536,28 +549,23 @@ export function SubagentsPanelTab({ tab, active, updateTab, deps }: SubagentsPan
                           ? "border-destructive/30 bg-destructive/[0.03]"
                           : "border-border/70 bg-card/50",
                   )}
-                  onClick={() => {
-                    updateTab({
-                      params: { sessionId: item.sessionId, rootSessionId },
-                    });
-                  }}
                 >
                   {/* Row 1: Identity on left, status + age + chevron aligned cleanly on right */}
                   <div className="flex min-w-0 items-center gap-2">
                     <SubagentOrb seed={item.sessionId} className="size-4 shrink-0" />
-                    <span className="min-w-0 truncate text-[13px] font-medium text-foreground">{role}</span>
+                    <span className="min-w-0 truncate text-ui-sm font-medium text-foreground">{role}</span>
                     {item.parentRole !== undefined ? (
-                      <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                      <Badge variant="secondary" className="shrink-0 font-normal text-muted-foreground">
                         {t("conversation.subagentsPanel.parentHint", { role: item.parentRole })}
-                      </span>
+                      </Badge>
                     ) : null}
                     <div className="ml-auto flex shrink-0 items-center gap-2">
                       <StatusLabel status={item.status} pendingApprovalCount={item.pendingApprovalCount} t={t} />
                       {ageText !== "" ? (
-                        <span className="text-[11px] text-muted-foreground/70 tabular-nums">{ageText}</span>
+                        <span className="text-xs text-muted-foreground tabular-nums">{ageText}</span>
                       ) : null}
                       <ChevronRight
-                        className="size-3.5 text-muted-foreground/50 transition-transform group-hover:translate-x-0.5 group-hover:text-foreground/80"
+                        className="size-3.5 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-foreground"
                         aria-hidden="true"
                       />
                     </div>
@@ -570,7 +578,7 @@ export function SubagentsPanelTab({ tab, active, updateTab, deps }: SubagentsPan
 
                   {/* Row 3: Unified quiet metadata strip (model · reasoning · worktree branch) */}
                   {modelLabel !== "" || item.branch !== undefined ? (
-                    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pl-6 text-[11px] text-muted-foreground/80">
+                    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pl-6 text-xs text-muted-foreground">
                       {modelLabel !== "" ? <span className="truncate">{modelLabel}</span> : null}
                       {modelLabel !== "" && item.branch !== undefined ? (
                         <span aria-hidden="true" className="text-border">
@@ -578,21 +586,30 @@ export function SubagentsPanelTab({ tab, active, updateTab, deps }: SubagentsPan
                         </span>
                       ) : null}
                       {item.branch !== undefined ? (
-                        <span
-                          title={t("conversation.subagentsPanel.branchTooltip", { branch: item.branch })}
-                          className="inline-flex max-w-[240px] min-w-0 items-center gap-1 rounded-md bg-muted/80 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
-                        >
-                          <GitBranch className="size-3 shrink-0 opacity-75" aria-hidden="true" />
-                          <span className="truncate">{item.branch}</span>
-                        </span>
+                        <Tooltip>
+                          <TooltipTrigger
+                            render={
+                              <Badge
+                                variant="secondary"
+                                className="max-w-[240px] min-w-0 gap-1 font-mono font-normal text-muted-foreground"
+                              />
+                            }
+                          >
+                            <GitBranch className="size-3 shrink-0" aria-hidden="true" />
+                            <span className="truncate">{item.branch}</span>
+                          </TooltipTrigger>
+                          <TooltipContent side="bottom" className="font-mono">
+                            {t("conversation.subagentsPanel.branchTooltip", { branch: item.branch })}
+                          </TooltipContent>
+                        </Tooltip>
                       ) : null}
                     </div>
                   ) : null}
-                </button>
+                </Item>
               );
             })}
           </div>
-        </div>
+        </ScrollArea>
       )}
     </div>
   );

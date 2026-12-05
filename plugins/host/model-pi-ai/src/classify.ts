@@ -72,11 +72,16 @@ function byStatus(status: number): ClassifiedCode | undefined {
 }
 
 /**
- * Classifies an error text: by its leading status first, by wording otherwise. Quota comes before rate limit,
- * because an exhausted quota is often answered with 429.
+ * Classifies an error text: by its leading status first, falling back to an observed HTTP status
+ * (for SDKs such as `@google/genai` that omit the HTTP status when a gateway returns a string `error.code`),
+ * and by wording otherwise. Quota comes before rate limit, because an exhausted quota is often answered with 429.
  */
-export function classifyError(text: string): ClassifiedCode {
-  const status = leadingStatus(text);
+export function classifyError(text: string, observedStatus?: number): ClassifiedCode {
+  const validObserved =
+    observedStatus !== undefined && Number.isInteger(observedStatus) && observedStatus >= 100 && observedStatus <= 599
+      ? observedStatus
+      : undefined;
+  const status = leadingStatus(text) ?? validObserved;
   const quota = QUOTA.some((pattern) => pattern.test(text));
   if (status !== undefined) {
     if (status === 429 && quota) return ModelErrorCode.quotaExceeded;

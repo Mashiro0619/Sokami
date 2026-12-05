@@ -49,7 +49,11 @@ export function recoverTurns(store: SessionStore, now: () => number): number {
     }
 
     const turn = summary.lastTurn;
-    if (turn?.status !== "running") continue;
+    if (turn?.status !== "running") {
+      // Any unpaused queued message left on disk across a Host restart (e.g. crash during pre-turn hook) must wait for explicit resume.
+      store.pauseQueue(summary.sessionId);
+      continue;
+    }
     const events = allEvents.filter((event) => event.turnId === turn.id);
 
     const answeredSteps = new Set<StepId>();

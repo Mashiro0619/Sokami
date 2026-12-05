@@ -3,17 +3,7 @@
 import { isAbsolute, relative, resolve } from "node:path";
 import type { DiagnosticItem, DiagnosticSeverity } from "./protocol.ts";
 
-export interface RawDiagnostic {
-  readonly filePath: string;
-  readonly line: number;
-  readonly col?: number;
-  readonly endLine?: number;
-  readonly endCol?: number;
-  readonly severity: DiagnosticSeverity;
-  readonly message: string;
-  readonly source: string;
-  readonly code?: string;
-}
+export type RawDiagnostic = Omit<DiagnosticItem, "id" | "relPath">;
 
 function normalizeSeverity(raw: string | number | undefined): DiagnosticSeverity {
   if (typeof raw === "number") {

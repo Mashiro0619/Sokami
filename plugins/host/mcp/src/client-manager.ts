@@ -593,19 +593,31 @@ export class McpConnection {
 
   async readResource(
     uri: string,
+    options?: { readonly signal?: AbortSignal; readonly timeoutMs?: number },
   ): Promise<Array<{ uri: string; mimeType?: string; text?: string; blobBase64?: string }>> {
     const client = this.client;
     if (client === undefined || this.status !== "connected") {
       throw new Error(`MCP server "${this.config.name}" is not connected`);
     }
-    const res = await client.readResource({ uri });
-    return res.contents.map((item) => {
+    const MAX_RESOURCE_ITEMS = 32;
+    const MAX_BLOB_BASE64_CHARS = 2 * 1024 * 1024;
+    const timeoutMs = options?.timeoutMs ?? Math.min(30_000, (this.config.toolTimeoutSec ?? 30) * 1000);
+    const reqOpts = {
+      timeout: timeoutMs,
+      ...(options?.signal !== undefined ? { signal: options.signal } : {}),
+    };
+    const res = await client.readResource({ uri }, reqOpts);
+    return res.contents.slice(0, MAX_RESOURCE_ITEMS).map((item) => {
       const rec = item as { uri: string; mimeType?: string; text?: string; blob?: string };
+      const boundedBlob =
+        rec.blob !== undefined && rec.blob.length > MAX_BLOB_BASE64_CHARS
+          ? rec.blob.slice(0, MAX_BLOB_BASE64_CHARS)
+          : rec.blob;
       return {
         uri: rec.uri,
         ...(rec.mimeType === undefined ? {} : { mimeType: rec.mimeType }),
         ...(rec.text === undefined ? {} : { text: rec.text }),
-        ...(rec.blob === undefined ? {} : { blobBase64: rec.blob }),
+        ...(boundedBlob === undefined ? {} : { blobBase64: boundedBlob }),
       };
     });
   }

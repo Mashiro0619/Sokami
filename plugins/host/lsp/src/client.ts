@@ -1,10 +1,16 @@
 // Stdio LSP client managing one language server process per `(projectRoot, serverId)`.
 
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+  attachProcessTreeGuard,
+  type ProcessTreeGuard,
+  resolveSafeSubprocessLaunch,
+  type SafeSubprocessLaunch,
+} from "@sokami/process-tree";
 import { encodeLspMessage, LspMessageParser } from "./framing.ts";
 import { detectLspLanguageId, type ResolvedLspServer } from "./presets.ts";
 import type { LspDiagnosticItem, LspDiagnosticSeverity } from "./protocol.ts";
@@ -77,141 +83,16 @@ function mapDiagnostics(
   return items;
 }
 
-const NODE_CMD_SHIM_RE =
-  /^[ \t]*(?:@?call[ \t]+)?(?:"[^"\r\n]*[\\/])?node(?:\.exe)?"?[ \t]+"(?:%~dp0|%dp0%)\\?([^"\r\n]+)"[ \t]+%\*/im;
-const NPM_PROG_NODE_DECL_RE =
-  /^[ \t]*@?SET[ \t]+"?_prog=(?:node(?:\.exe)?|(?:"?(?:%~dp0|%dp0%)\\?node\.exe"?))"?[ \t]*$/im;
-const NPM_PROG_CMD_SHIM_RE =
-  /(?:^[ \t]*|&[ \t]*)(?:@?call[ \t]+)?"%_prog%"[ \t]+"(?:%~dp0|%dp0%)\\?([^"\r\n]+)"[ \t]+%\*/im;
-const SHIM_NODE_PATH_RE = /^[ \t]*@?SET[ \t]+"?NODE_PATH=([^"\r\n]+)"?[ \t]*$/im;
-const EXE_CMD_SHIM_RE = /^[ \t]*(?:@?call[ \t]+)?"(?:%~dp0|%dp0%)\\?([^"\r\n]+\.exe)"[ \t]+%\*/im;
-// Inside double quotes with `cmd.exe /v:off`, `(` and `)` are literal (needed for `Program Files (x86)` & Next.js routes).
-const UNSAFE_CMD_ARG_RE = /[&|<>^!"%\r\n\0]/;
-const WIN_ABS_PATH_RE = /^(?:[a-zA-Z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/;
-
-function applyShimNodePath(shimText: string, binDir: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const match = SHIM_NODE_PATH_RE.exec(shimText);
-  if (match?.[1] === undefined) return env;
-  const binPrefix = binDir.endsWith("\\") || binDir.endsWith("/") ? binDir : `${binDir}\\`;
-  const existing = env.NODE_PATH ?? "";
-  const expanded = match[1]
-    .replace(/%~dp0\\?|%dp0%\\?/gi, binPrefix)
-    .replace(/%NODE_PATH%/gi, existing)
-    .split(";")
-    .map((segment) => segment.trim())
-    .filter((segment) => segment !== "")
-    .join(";");
-  return expanded === "" ? env : { ...env, NODE_PATH: expanded };
-}
-
-function buildSafeLspEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...baseEnv };
-  const isWin = process.platform === "win32";
-  const delim = isWin ? ";" : ":";
-  const sanitize = (raw: string): string =>
-    raw
-      .split(delim)
-      .map((s) => {
-        const t = s.trim();
-        return t.length >= 2 && t.startsWith('"') && t.endsWith('"') ? t.slice(1, -1).trim() : t;
-      })
-      .filter((s) => s !== "" && (isWin ? WIN_ABS_PATH_RE.test(s) : s.startsWith("/")))
-      .join(delim);
-  if (isWin) {
-    env.NoDefaultCurrentDirectoryInExePath = "1";
-    for (const key of Object.keys(env)) {
-      if (key.toLowerCase() === "path" && typeof env[key] === "string") {
-        env[key] = sanitize(env[key]);
-      }
-    }
-  } else if (typeof env.PATH === "string") {
-    env.PATH = sanitize(env.PATH);
-  }
-  return env;
-}
-
-function quoteCmdArg(value: string): string {
-  return `"${value.replace(/(\\+)$/, "$1$1")}"`;
-}
-
 export function resolveLspSpawn(
   command: string,
   args: readonly string[],
   platform: NodeJS.Platform = process.platform,
-): {
-  readonly command: string;
-  readonly args: readonly string[];
-  readonly env: NodeJS.ProcessEnv;
-  readonly windowsVerbatimArguments?: boolean;
-} {
-  const safeEnv = buildSafeLspEnv();
-  if (platform !== "win32" || !/\.(cmd|bat)$/i.test(command)) {
-    return { command, args, env: safeEnv };
+): SafeSubprocessLaunch {
+  const resolved = resolveSafeSubprocessLaunch(command, args, platform);
+  if ("error" in resolved) {
+    throw new Error("Refused to spawn Windows LSP batch shim with unsafe shell characters");
   }
-  try {
-    const text = readFileSync(command, "utf8");
-    const binDir = dirname(command);
-    const nodeMatch =
-      NODE_CMD_SHIM_RE.exec(text) ?? (NPM_PROG_NODE_DECL_RE.test(text) ? NPM_PROG_CMD_SHIM_RE.exec(text) : null);
-    if (nodeMatch?.[1] !== undefined) {
-      const scriptPath = resolve(binDir, nodeMatch[1]);
-      if (existsSync(scriptPath)) {
-        const localNode = join(binDir, "node.exe");
-        const nodeExe = existsSync(localNode) ? localNode : process.execPath;
-        const withNodePath = applyShimNodePath(text, binDir, safeEnv);
-        const env =
-          nodeExe === process.execPath && "electron" in process.versions
-            ? { ...withNodePath, ELECTRON_RUN_AS_NODE: "1" }
-            : withNodePath;
-        return {
-          command: nodeExe,
-          args: [scriptPath, ...args],
-          env,
-        };
-      }
-    }
-    const exeMatch = EXE_CMD_SHIM_RE.exec(text);
-    if (exeMatch?.[1] !== undefined) {
-      const exePath = resolve(binDir, exeMatch[1]);
-      if (existsSync(exePath)) return { command: exePath, args, env: safeEnv };
-    }
-  } catch {
-    // Fall through to strict cmd.exe fallback below.
-  }
-
-  for (const part of [command, ...args]) {
-    if (UNSAFE_CMD_ARG_RE.test(part)) {
-      throw new Error("Refused to spawn Windows LSP batch shim with unsafe shell characters");
-    }
-  }
-  const cmdExe = process.env.ComSpec ?? "cmd.exe";
-  const line = [quoteCmdArg(command), ...args.map(quoteCmdArg)].join(" ");
-  return {
-    command: cmdExe,
-    args: ["/d", "/v:off", "/s", "/c", `"${line}"`],
-    env: safeEnv,
-    windowsVerbatimArguments: true,
-  };
-}
-
-function killLspProcessTree(child: ChildProcessWithoutNullStreams): void {
-  const pid = child.pid;
-  if (process.platform === "win32" && typeof pid === "number" && pid > 0) {
-    try {
-      const killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
-        stdio: "ignore",
-        windowsHide: true,
-      });
-      killer.unref?.();
-    } catch {
-      // Fallback below.
-    }
-  }
-  try {
-    child.kill("SIGKILL");
-  } catch {
-    // ignore
-  }
+  return resolved;
 }
 
 export class LspClientProcess {
@@ -220,10 +101,11 @@ export class LspClientProcess {
 
   private proc: ChildProcessWithoutNullStreams | null = null;
   private readonly parser = new LspMessageParser();
+  private guard: ProcessTreeGuard | null = null;
   private readonly pending = new Map<number, PendingRequest>();
-  private readonly openDocs = new Map<string, number>();
+  private readonly openDocs = new Map<string, { version: number; hash: string }>();
   private readonly latestPublished = new Map<string, LspDiagnosticItem[]>();
-  private readonly publishWaiters = new Map<string, Set<() => void>>();
+  private readonly publishWaiters = new Map<string, Set<(published: boolean) => void>>();
   private readonly fileQueues = new Map<string, Promise<unknown>>();
   private nextId = 1;
   private initPromise: Promise<void> | null = null;
@@ -261,8 +143,11 @@ export class LspClientProcess {
       ...(launch.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     });
     this.proc = child;
+    const guard = attachProcessTreeGuard(child.pid);
+    this.guard = guard;
 
     child.stdout.on("data", (chunk: Buffer) => {
+      if (this.proc !== child) return;
       for (const message of this.parser.push(chunk)) {
         this.handleMessage(message);
       }
@@ -270,34 +155,54 @@ export class LspClientProcess {
     // Drain stderr so buffers never block the server process.
     child.stderr.on("data", () => {});
     child.on("exit", () => {
-      this.rejectAllPending(new Error(`LSP server "${this.server.id}" exited unexpectedly`));
-      if (this.proc === child) this.proc = null;
+      guard.close();
+      if (this.proc !== child) return;
+      this.proc = null;
+      this.guard = null;
       this.initPromise = null;
+      this.rejectAllPending(new Error(`LSP server "${this.server.id}" exited unexpectedly`));
+      this.settleAllPublishWaiters(false);
       // Clear document sync state so any restart re-sends `textDocument/didOpen` rather than invalid `didChange`.
       this.openDocs.clear();
       this.latestPublished.clear();
     });
     child.on("error", (err) => {
+      guard.close();
+      if (this.proc !== child) return;
       this.rejectAllPending(err instanceof Error ? err : new Error(String(err)));
+      this.settleAllPublishWaiters(false);
     });
 
     const rootUri = pathToFileURL(this.projectRoot).href;
-    const initResult = (await this.sendRequest(
-      "initialize",
-      {
-        processId: process.pid,
-        rootUri,
-        workspaceFolders: [{ uri: rootUri, name: this.projectRoot }],
-        capabilities: {
-          textDocument: {
-            synchronization: { didSave: true, dynamicRegistration: false },
-            publishDiagnostics: { relatedInformation: false },
-            diagnostic: { dynamicRegistration: false },
+    let initResult: { capabilities?: { diagnosticProvider?: unknown } } | null;
+    try {
+      initResult = (await this.sendRequest(
+        "initialize",
+        {
+          processId: process.pid,
+          rootUri,
+          workspaceFolders: [{ uri: rootUri, name: this.projectRoot }],
+          capabilities: {
+            textDocument: {
+              synchronization: { didSave: true, dynamicRegistration: false },
+              publishDiagnostics: { relatedInformation: false },
+              diagnostic: { dynamicRegistration: false },
+            },
           },
         },
-      },
-      10_000,
-    )) as { capabilities?: { diagnosticProvider?: unknown } } | null;
+        10_000,
+      )) as { capabilities?: { diagnosticProvider?: unknown } } | null;
+    } catch (error) {
+      if (this.proc === child) {
+        this.proc = null;
+        this.guard = null;
+        this.openDocs.clear();
+        this.latestPublished.clear();
+      }
+      if (child.exitCode === null) guard.terminate();
+      else guard.close();
+      throw error;
+    }
 
     this.supportsPullDiagnostics = Boolean(initResult?.capabilities?.diagnosticProvider);
     this.sendNotification("initialized", {});
@@ -340,17 +245,29 @@ export class LspClientProcess {
     const key = normalizeUriKey(uri);
     const languageId = detectLspLanguageId(absFilePath, this.server.languageId);
 
-    const prevVersion = this.openDocs.get(uri);
+    const textHash = createHash("sha256").update(text).digest("hex");
+    const prevDoc = this.openDocs.get(uri);
+    // For push-model servers (pyright, rust-analyzer, gopls), re-sending identical text often produces NO new
+    // `publishDiagnostics` notification — return cached published diagnostics immediately instead of waiting 12s and wiping them.
+    if (
+      prevDoc !== undefined &&
+      prevDoc.hash === textHash &&
+      !this.supportsPullDiagnostics &&
+      this.latestPublished.has(key)
+    ) {
+      return this.latestPublished.get(key) ?? [];
+    }
+
     const waitPromise = this.supportsPullDiagnostics ? null : this.waitForPublish(key, timeoutMs);
 
-    if (prevVersion === undefined) {
-      this.openDocs.set(uri, 1);
+    if (prevDoc === undefined) {
+      this.openDocs.set(uri, { version: 1, hash: textHash });
       this.sendNotification("textDocument/didOpen", {
         textDocument: { uri, languageId, version: 1, text },
       });
-    } else {
-      const nextVersion = prevVersion + 1;
-      this.openDocs.set(uri, nextVersion);
+    } else if (prevDoc.hash !== textHash) {
+      const nextVersion = prevDoc.version + 1;
+      this.openDocs.set(uri, { version: nextVersion, hash: textHash });
       this.sendNotification("textDocument/didChange", {
         textDocument: { uri, version: nextVersion },
         contentChanges: [{ text }],
@@ -391,18 +308,26 @@ export class LspClientProcess {
   private waitForPublish(uriKey: string, timeoutMs: number): Promise<boolean> {
     return new Promise((resolve) => {
       let settled = false;
+      let settleTimer: ReturnType<typeof setTimeout> | null = null;
       const done = (published: boolean): void => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        if (settleTimer !== null) clearTimeout(settleTimer);
         const set = this.publishWaiters.get(uriKey);
-        set?.delete(onPublish);
+        set?.delete(onSignal);
         if (set?.size === 0) this.publishWaiters.delete(uriKey);
         resolve(published);
       };
-      const onPublish = (): void => {
+      const onSignal = (published: boolean): void => {
+        if (!published) {
+          done(false);
+          return;
+        }
         // Brief settle window in case the server pushes a quick follow-up batch.
-        setTimeout(() => done(true), 80).unref?.();
+        if (settleTimer !== null) clearTimeout(settleTimer);
+        settleTimer = setTimeout(() => done(true), 80);
+        settleTimer.unref?.();
       };
       const timer = setTimeout(() => done(false), timeoutMs);
       timer.unref?.();
@@ -412,7 +337,7 @@ export class LspClientProcess {
         set = new Set();
         this.publishWaiters.set(uriKey, set);
       }
-      set.add(onPublish);
+      set.add(onSignal);
     });
   }
 
@@ -455,7 +380,7 @@ export class LspClientProcess {
         this.latestPublished.set(key, mapped);
         const waiters = this.publishWaiters.get(key);
         if (waiters !== undefined) {
-          for (const notify of [...waiters]) notify();
+          for (const notify of [...waiters]) notify(true);
         }
       }
       return;
@@ -506,12 +431,25 @@ export class LspClientProcess {
     }
   }
 
+  private settleAllPublishWaiters(published: boolean): void {
+    for (const waiters of [...this.publishWaiters.values()]) {
+      for (const notify of [...waiters]) notify(published);
+    }
+    this.publishWaiters.clear();
+  }
+
   async stop(): Promise<void> {
     this.closed = true;
     const child = this.proc;
+    const guard = this.guard;
     this.proc = null;
+    this.guard = null;
     this.initPromise = null;
-    if (child === null) return;
+    this.settleAllPublishWaiters(false);
+    if (child === null) {
+      this.rejectAllPending(new Error("LSP client stopped"));
+      return;
+    }
 
     try {
       await Promise.race([
@@ -538,9 +476,12 @@ export class LspClientProcess {
       ]);
     } finally {
       if (child.exitCode === null) {
-        killLspProcessTree(child);
+        guard?.terminate();
+      } else {
+        guard?.close();
       }
       this.rejectAllPending(new Error("LSP client stopped"));
+      this.settleAllPublishWaiters(false);
     }
   }
 }

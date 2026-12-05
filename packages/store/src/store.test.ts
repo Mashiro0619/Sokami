@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createStore } from "./create-store.ts";
 import { defineStore } from "./define-store.ts";
+import { watchRemoved } from "./index.ts";
 import { shallowEqual } from "./shallow-equal.ts";
 
 function counter(): { count: number; listener: () => void } {
@@ -165,4 +166,22 @@ test("shallowEqual compares one level of plain objects and arrays", () => {
   assert.equal(shallowEqual(null, {}), false);
   assert.equal(shallowEqual(new Map(), new Map()), false);
   assert.equal(shallowEqual(new Date(0), new Date(0)), false);
+});
+
+test("watchRemoved reports removed keys once even under re-entrant updates and stops after unsubscribe", () => {
+  const store = createStore<readonly string[]>(["a", "b", "c"]);
+  const removed: string[] = [];
+  const stop = watchRemoved(
+    store,
+    () => store.getSnapshot(),
+    (id) => {
+      removed.push(id);
+      if (id === "b") store.set(["a"]);
+    },
+  );
+  store.set(["a", "c"]);
+  assert.deepEqual(removed, ["b", "c"]);
+  stop();
+  store.set([]);
+  assert.deepEqual(removed, ["b", "c"]);
 });

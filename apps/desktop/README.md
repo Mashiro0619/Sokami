@@ -85,7 +85,6 @@ export interface IpcInvoke {
 
 export interface IpcEvents {
   "sokami:host:status-changed": HostStatus;
-  "sokami:window:maximized-changed": boolean;
   "sokami:theme:system-changed": "light" | "dark";
 }
 ```
@@ -425,10 +424,6 @@ preload 一侧的规则（总的规则在[安全页](../../docs/subsystems/secur
 | `host.connect()` | `sokami:host:connect` | 无参数 | 见[端口的交付](#端口的交付) | preload 不等待结果，函数返回 `undefined`；preload 给这次 `invoke` 接一个空的拒绝处理，被拒绝的原因主进程已经记了 `ipc rejected` |
 | `host.status()` | `sokami:host:status` | 无参数 | 返回此刻记着的[状态](#状态) | `HostStatus` |
 | `host.restart()` | `sokami:host:restart` | 无参数 | 见[结束与重新启动](#结束与重新启动) | 无 |
-| `native.window.minimize()` | `sokami:window:minimize` | 无参数 | `window.minimize()` | 无 |
-| `native.window.toggleMaximize()` | `sokami:window:toggle-maximize` | 无参数 | 已最大化时 `unmaximize()`，否则 `maximize()` | 无 |
-| `native.window.close()` | `sokami:window:close` | 无参数 | `window.close()` | 无 |
-| `native.window.isMaximized()` | `sokami:window:is-maximized` | 无参数 | `window.isMaximized()` | 布尔值 |
 | `native.window.setTitleBarOverlay(colors)` | `sokami:window:set-title-bar-overlay` | 一个对象，只有 `color`、`symbolColor` 两个键，值都匹配 `^#[0-9a-fA-F]{6}$` | `window.setTitleBarOverlay({ color, symbolColor, height: 32 })` | 无 |
 | `native.theme.system()` | `sokami:theme:system` | 无参数 | `nativeTheme.shouldUseDarkColors` 为真是 `"dark"`，否则 `"light"` | `"light"` 或 `"dark"` |
 | `native.theme.remember(resolved)` | `sokami:theme:remember` | `"light"` 或 `"dark"` | 写进 `window-state.json` 的 `theme` | 无 |
@@ -450,7 +445,6 @@ preload 一侧的规则（总的规则在[安全页](../../docs/subsystems/secur
 | 成员 | 通道 | 载荷 | 何时发 |
 |---|---|---|---|
 | `host.onStatus(listener)` | `sokami:host:status-changed` | `HostStatus` | Host 进程的状态每次变化 |
-| `native.window.onMaximizedChange(listener)` | `sokami:window:maximized-changed` | 布尔值 | 窗口的 `maximize`、`unmaximize` 事件 |
 | `native.theme.onSystemChange(listener)` | `sokami:theme:system-changed` | `"light"` 或 `"dark"` | `nativeTheme` 的 `updated` 事件里，系统的明暗与上次发出的不同 |
 
 - 主进程不改 `nativeTheme.themeSource`：应用自己的明暗由页面根元素的 `.dark` 类表达，系统的明暗只作为“跟随系统”时的输入。

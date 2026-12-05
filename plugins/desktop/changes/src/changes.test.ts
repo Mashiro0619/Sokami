@@ -18,6 +18,7 @@ import {
   maxFileListWidthForContainer,
   orderEntriesForLoading,
   pickVisibleFileKey,
+  splitFilePath,
   toggleCollapseAll,
 } from "./review-helpers.ts";
 import {
@@ -336,4 +337,12 @@ test("clampFileListWidth & maxFileListWidthForContainer bound sidebar width safe
   assert.equal(computeResizedFileListWidth(220, 40, "left", 800), 260);
   assert.equal(computeResizedFileListWidth(220, 40, "right", 800), 180);
   assert.equal(computeResizedFileListWidth(220, -40, "right", 800), 260);
+});
+
+test("splitFilePath preserves separators and handles trailing slashes and root paths", () => {
+  assert.deepEqual(splitFilePath("src/foo/bar.ts"), { dir: "src/foo/", base: "bar.ts" });
+  assert.deepEqual(splitFilePath("src\\foo\\bar.ts"), { dir: "src\\foo\\", base: "bar.ts" });
+  assert.deepEqual(splitFilePath("src/foo/"), { dir: "src/", base: "foo/" });
+  assert.deepEqual(splitFilePath("/"), { dir: "", base: "/" });
+  assert.deepEqual(splitFilePath("README.md"), { dir: "", base: "README.md" });
 });

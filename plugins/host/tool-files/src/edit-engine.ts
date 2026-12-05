@@ -2,8 +2,6 @@
 
 import { detectTextFormat } from "@sokami/text-io";
 
-export { detectTextFormat };
-
 export interface EditHunk {
   oldText: string;
   newText: string;
@@ -171,17 +169,6 @@ function computeLineOps(beforeText: string, afterText: string): DiffOp[] {
     ops.push({ kind: "eq", line: a[ai] ?? "", oldNum: ai + 1, newNum: bi + 1 });
   }
   return ops;
-}
-
-/** Builds a clean unified diff with up to 3 lines of context around each changed region. */
-export function buildUnifiedDiff(
-  displayPath: string,
-  beforeText: string,
-  afterText: string,
-  contextLines = 3,
-): { diff: string; addedLines: number; removedLines: number } {
-  const ops = computeLineOps(beforeText, afterText);
-  return formatUnifiedDiffFromOps(displayPath, ops, contextLines);
 }
 
 function formatUnifiedDiffFromOps(

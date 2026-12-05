@@ -2,13 +2,14 @@
 
 import type { ProjectId, SessionId, TurnId } from "@sokami/contracts";
 import type { Translate } from "@sokami/desktop-i18n";
+import type { SourceHook } from "@sokami/desktop-slots";
 import type { Project } from "@sokami/host-projects/protocol";
 import type { SearchDocKind, SearchHit, SearchStatus } from "@sokami/host-search/protocol";
 import type { SessionSummary } from "@sokami/host-sessions/protocol";
-import type { Source } from "@sokami/store";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@sokami/ui-desktop/components/alert";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
+import { ButtonGroup } from "@sokami/ui-desktop/components/button-group";
 import {
   Dialog,
   DialogClose,
@@ -17,7 +18,16 @@ import {
   DialogTitle,
 } from "@sokami/ui-desktop/components/dialog";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader } from "@sokami/ui-desktop/components/empty";
+import { Field, FieldContent, FieldDescription, FieldLabel } from "@sokami/ui-desktop/components/field";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+  InputGroupInput,
+} from "@sokami/ui-desktop/components/input-group";
+import { Kbd, KbdGroup } from "@sokami/ui-desktop/components/kbd";
 import { Popover, PopoverContent, PopoverTrigger } from "@sokami/ui-desktop/components/popover";
+import { ScrollArea } from "@sokami/ui-desktop/components/scroll-area";
 import {
   Select,
   SelectContent,
@@ -31,6 +41,7 @@ import { Switch } from "@sokami/ui-desktop/components/switch";
 import { ToggleGroup, ToggleGroupItem } from "@sokami/ui-desktop/components/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { Details } from "@sokami/ui-desktop/composed/details";
+import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import {
@@ -40,6 +51,7 @@ import {
   CircleAlert,
   Clock,
   Columns2,
+  Eye,
   Folder,
   Layers,
   MessageSquare,
@@ -47,18 +59,8 @@ import {
   SlidersHorizontal,
   X,
 } from "lucide-react";
+import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  type KeyboardEvent,
-  type ReactNode,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
-import {
-  compactSearchAge,
   type EnrichedSearchHit,
   filterAndEnrichHits,
   filterSelectableSessions,
@@ -87,10 +89,11 @@ export interface SearchOverlayState {
 
 export interface SearchDialogProps {
   readonly t: Translate;
-  readonly stateSource: Source<SearchOverlayState>;
-  readonly connectedSource: Source<boolean>;
-  readonly sessionsSource: Source<readonly SessionSummary[]>;
-  readonly projectsSource: Source<readonly Project[]>;
+  readonly useState: SourceHook<SearchOverlayState>;
+  readonly useConnected: SourceHook<boolean>;
+  readonly useSessions: SourceHook<readonly SessionSummary[]>;
+  readonly useProjects: SourceHook<readonly Project[]>;
+  formatRelativeTime(timestamp: number, now?: number): string;
   onClose(): void;
   onRecordRecentQuery(query: string): void;
   onRemoveRecentQuery(query: string): void;
@@ -138,10 +141,11 @@ function roleLabelOf(kind: SearchDocKind, t: Translate): string {
 
 export function SearchDialog({
   t,
-  stateSource,
-  connectedSource,
-  sessionsSource,
-  projectsSource,
+  useState: useOverlay,
+  useConnected,
+  useSessions,
+  useProjects,
+  formatRelativeTime,
   onClose,
   onRecordRecentQuery,
   onRemoveRecentQuery,
@@ -152,10 +156,10 @@ export function SearchDialog({
   onOpenInSplit,
   onCopyExcerpt,
 }: SearchDialogProps) {
-  const overlay = useSyncExternalStore(stateSource.subscribe, stateSource.getSnapshot);
-  const connected = useSyncExternalStore(connectedSource.subscribe, connectedSource.getSnapshot);
-  const sessions = useSyncExternalStore(sessionsSource.subscribe, sessionsSource.getSnapshot);
-  const projects = useSyncExternalStore(projectsSource.subscribe, projectsSource.getSnapshot);
+  const overlay = useOverlay();
+  const connected = useConnected();
+  const sessions = useSessions();
+  const projects = useProjects();
 
   const [query, setQuery] = useState("");
   const [projectFilter, setProjectFilter] = useState<SearchProjectFilter>("all");
@@ -178,6 +182,7 @@ export function SearchDialog({
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [status, setStatus] = useState<SearchStatus | null>(null);
   const [refreshSeq, setRefreshSeq] = useState(0);
+  const [mobilePreviewOpen, setMobilePreviewOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
   const inputRef = useRef<HTMLInputElement>(null);
@@ -193,9 +198,23 @@ export function SearchDialog({
     return () => clearInterval(timer);
   }, [overlay.open]);
 
+  // Reset mobile preview split flag whenever the viewport widens past `md` (`768px`).
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(min-width: 768px)");
+    const onChange = (event: MediaQueryListEvent): void => {
+      if (event.matches) setMobilePreviewOpen(false);
+    };
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
   // Sync initialQuery and auto-focus + select existing query text on dialog open.
   useEffect(() => {
-    if (!overlay.open) return;
+    if (!overlay.open) {
+      setMobilePreviewOpen(false);
+      return;
+    }
     if (overlay.initialQuery !== "") {
       setQuery(overlay.initialQuery);
       setLimit(INITIAL_LIMIT);
@@ -368,11 +387,8 @@ export function SearchDialog({
   }, [overlay.open, clampedIndex, navigableCount]);
 
   const formatAge = useCallback(
-    (timestamp: number): string => {
-      const age = compactSearchAge(timestamp, now);
-      return age.unit === "now" ? t("search.dialog.justNow") : `${age.value}${age.unit}`;
-    },
-    [now, t],
+    (timestamp: number): string => formatRelativeTime(timestamp, now),
+    [formatRelativeTime, now],
   );
 
   const handleSelectProject = (nextFilter: SearchProjectFilter): void => {
@@ -405,6 +421,14 @@ export function SearchDialog({
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === "Escape" && query !== "") {
+      event.preventDefault();
+      event.stopPropagation();
+      setQuery("");
+      setLimit(INITIAL_LIMIT);
+      setMobilePreviewOpen(false);
+      return;
+    }
     if (
       event.key === "ArrowDown" ||
       event.key === "ArrowUp" ||
@@ -460,263 +484,284 @@ export function SearchDialog({
   );
 
   const activeHit = trimmedQuery !== "" ? orderedHits[clampedIndex] : undefined;
-  const activeOptionId = navigableCount > 0 ? `sokami-search-option-${clampedIndex}` : undefined;
+  const showListbox = trimmedQuery !== "" && queryError === null && (orderedHits.length > 0 || loading);
+  const activeOptionId = showListbox && navigableCount > 0 ? `sokami-search-option-${clampedIndex}` : undefined;
   const hiddenOnlyArchived =
     trimmedQuery !== "" && !effectiveIncludeArchived && rawHits.length > 0 && enrichedHits.length === 0;
 
-  const renderGroupedHitRow = (hit: EnrichedSearchHit, flatIndex: number) => {
+  const renderHitRow = (hit: EnrichedSearchHit, flatIndex: number, buttonClass: string, body: ReactNode) => {
     const selected = flatIndex === clampedIndex;
-    const roleLabel = roleLabelOf(hit.kind, t);
-    const isTitleHit = hit.kind === "title";
-
     return (
       <div
         key={`${hit.sessionId}:${hit.seq}:${hit.kind}`}
-        id={`sokami-search-option-${flatIndex}`}
-        role="option"
-        tabIndex={-1}
-        aria-selected={selected}
         data-search-index={flatIndex}
-        onMouseEnter={() => setSelectedIndex(flatIndex)}
         className={cn(
           "group/hit flex items-start gap-2 rounded-lg px-2.5 py-2 transition-colors",
           selected ? "bg-accent text-accent-foreground" : "hover:bg-muted/50",
         )}
       >
-        <button
-          type="button"
+        <div
+          id={`sokami-search-option-${flatIndex}`}
+          role="option"
           tabIndex={-1}
+          aria-selected={selected}
+          onMouseEnter={() => setSelectedIndex(flatIndex)}
           onClick={() => openHit(hit, false)}
-          className="flex min-w-0 flex-1 items-start gap-2.5 text-left outline-none"
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              openHit(hit, event.ctrlKey || event.metaKey);
+            }
+          }}
+          className={cn("cursor-pointer", buttonClass)}
         >
-          {/* Clean fixed-width typographic role label (no bulky filled pill box) */}
-          <span className="w-7 shrink-0 text-[11px] leading-5 font-medium text-muted-foreground/80">{roleLabel}</span>
-
-          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-            {hit.isSubagent ||
-            hit.matchMode === "session" ||
-            (hit.kind === "tool_output" && hit.toolName !== undefined) ? (
-              <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                {hit.kind === "tool_output" && hit.toolName !== undefined ? (
-                  <span className="font-mono">{hit.toolName}</span>
-                ) : null}
-                {hit.isSubagent ? (
-                  <span className="inline-flex items-center gap-1">
-                    <Bot className="size-3 shrink-0" aria-hidden="true" />
-                    <span>
-                      {hit.agentRole !== undefined
-                        ? t("search.dialog.subagentRole", { role: hit.agentRole })
-                        : t("search.dialog.subagentBadge")}
-                    </span>
-                  </span>
-                ) : null}
-                {hit.matchMode === "session" ? <span>{t("search.dialog.sessionMatch")}</span> : null}
-              </div>
-            ) : null}
-
-            <p
-              className={cn(
-                "text-[13px] leading-5 text-foreground",
-                isTitleHit ? "truncate font-medium" : "line-clamp-2",
-              )}
-            >
-              {renderSegments(hit.snippet)}
-            </p>
-          </div>
-        </button>
+          {body}
+        </div>
 
         <div className="flex shrink-0 items-center gap-1">
-          <span className="text-[11px] leading-5 text-muted-foreground/75 tabular-nums">
-            {formatAge(hit.createdAt)}
-          </span>
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  type="button"
-                  tabIndex={-1}
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label={t("search.dialog.openInSplitTip")}
-                  className={cn(
-                    "size-5 text-muted-foreground transition-opacity hover:text-foreground",
-                    selected ? "opacity-100" : "opacity-0 group-hover/hit:opacity-100",
-                  )}
-                  onClick={() => openHit(hit, true)}
-                />
-              }
-            >
-              <Columns2 className="size-3" />
-            </TooltipTrigger>
-            <TooltipContent side="left">{t("search.dialog.openInSplitTip")}</TooltipContent>
-          </Tooltip>
+          <span className="text-xs leading-5 text-muted-foreground tabular-nums">{formatAge(hit.createdAt)}</span>
+          <IconActionButton
+            tooltip={t("search.preview.show")}
+            side="left"
+            tabIndex={-1}
+            size="icon-xs"
+            className={cn(
+              "text-muted-foreground transition-opacity hover:text-foreground md:hidden",
+              selected ? "opacity-100" : "opacity-0 group-hover/hit:opacity-100 pointer-coarse:opacity-100",
+            )}
+            onClick={() => {
+              setSelectedIndex(flatIndex);
+              setMobilePreviewOpen(true);
+            }}
+          >
+            <Eye className="size-3.5" />
+          </IconActionButton>
+          <IconActionButton
+            tooltip={t("search.dialog.openInSplitTip")}
+            side="left"
+            tabIndex={-1}
+            size="icon-xs"
+            className={cn(
+              "text-muted-foreground transition-opacity hover:text-foreground",
+              selected ? "opacity-100" : "opacity-0 group-hover/hit:opacity-100 pointer-coarse:opacity-100",
+            )}
+            onClick={() => openHit(hit, true)}
+          >
+            <Columns2 className="size-3.5" />
+          </IconActionButton>
         </div>
       </div>
     );
   };
 
-  const renderFlatHitRow = (hit: EnrichedSearchHit, flatIndex: number) => {
-    const selected = flatIndex === clampedIndex;
+  const renderGroupedHitRow = (hit: EnrichedSearchHit, flatIndex: number) => {
     const roleLabel = roleLabelOf(hit.kind, t);
     const isTitleHit = hit.kind === "title";
+    return renderHitRow(
+      hit,
+      flatIndex,
+      "flex min-w-0 flex-1 items-start gap-2.5 text-left outline-none",
+      <>
+        {/* Clean fixed-width typographic role label (no bulky filled pill box) */}
+        <span className="w-8 shrink-0 text-xs leading-5 font-medium text-muted-foreground">{roleLabel}</span>
 
-    return (
-      <div
-        key={`${hit.sessionId}:${hit.seq}:${hit.kind}`}
-        id={`sokami-search-option-${flatIndex}`}
-        role="option"
-        tabIndex={-1}
-        aria-selected={selected}
-        data-search-index={flatIndex}
-        onMouseEnter={() => setSelectedIndex(flatIndex)}
-        className={cn(
-          "group/hit flex items-start gap-2 rounded-lg px-2.5 py-2 transition-colors",
-          selected ? "bg-accent text-accent-foreground" : "hover:bg-muted/50",
-        )}
-      >
-        <button
-          type="button"
-          tabIndex={-1}
-          onClick={() => openHit(hit, false)}
-          className="flex min-w-0 flex-1 flex-col gap-0.5 text-left outline-none"
-        >
-          {/* Line 1: Session title + project context (strict single non-wrapping line) */}
-          <div className="flex min-w-0 items-center gap-1.5">
-            <MessageSquare className="size-3 shrink-0 text-muted-foreground/80" aria-hidden="true" />
-            <span className="min-w-0 truncate text-xs font-medium text-foreground">
-              {isTitleHit && !hit.isSubagent
-                ? renderSegments(hit.snippet)
-                : hit.groupSessionTitle || t("search.dialog.untitled")}
-            </span>
-            <span className="shrink-0 text-xs text-muted-foreground/45">·</span>
-            <span className="max-w-[110px] shrink-0 truncate text-[11px] text-muted-foreground/80">
-              {hit.projectLabel ?? t("search.dialog.projectNone")}
-            </span>
-            {hit.archived ? (
-              <Badge variant="outline" className="h-4 shrink-0 px-1 text-[10px] font-normal text-muted-foreground">
-                {t("search.dialog.archivedBadge")}
-              </Badge>
-            ) : null}
-          </div>
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          {hit.isSubagent ||
+          hit.matchMode === "session" ||
+          (hit.kind === "tool_output" && hit.toolName !== undefined) ? (
+            <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              {hit.kind === "tool_output" && hit.toolName !== undefined ? (
+                <span className="font-mono">{hit.toolName}</span>
+              ) : null}
+              {hit.isSubagent ? (
+                <span className="inline-flex items-center gap-1">
+                  <Bot className="size-3 shrink-0" aria-hidden="true" />
+                  <span>
+                    {hit.agentRole !== undefined
+                      ? t("search.dialog.subagentRole", { role: hit.agentRole })
+                      : t("search.dialog.subagentBadge")}
+                  </span>
+                </span>
+              ) : null}
+              {hit.matchMode === "session" ? <span>{t("search.dialog.sessionMatch")}</span> : null}
+            </div>
+          ) : null}
 
-          {/* Line 2: Clean typographic role label + snippet */}
-          <div className="flex items-start gap-2.5">
-            <span className="w-7 shrink-0 text-[11px] leading-5 font-medium text-muted-foreground/80">{roleLabel}</span>
-            {hit.isSubagent ? (
-              <span className="inline-flex shrink-0 items-center gap-1 text-[11px] leading-5 text-muted-foreground">
-                <Bot className="size-3" aria-hidden="true" />
-                <span>{hit.agentRole ?? t("search.dialog.subagentBadge")}</span>
-              </span>
-            ) : null}
-            {!(isTitleHit && !hit.isSubagent) ? (
-              <p className="min-w-0 flex-1 line-clamp-2 text-[13px] leading-5 text-foreground/90">
-                {renderSegments(hit.snippet)}
-              </p>
-            ) : null}
-          </div>
-        </button>
-
-        <div className="flex shrink-0 items-center gap-1">
-          <span className="text-[11px] leading-5 text-muted-foreground/75 tabular-nums">
-            {formatAge(hit.createdAt)}
-          </span>
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  type="button"
-                  tabIndex={-1}
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label={t("search.dialog.openInSplitTip")}
-                  className={cn(
-                    "size-5 text-muted-foreground transition-opacity hover:text-foreground",
-                    selected ? "opacity-100" : "opacity-0 group-hover/hit:opacity-100",
-                  )}
-                  onClick={() => openHit(hit, true)}
-                />
-              }
-            >
-              <Columns2 className="size-3" />
-            </TooltipTrigger>
-            <TooltipContent side="left">{t("search.dialog.openInSplitTip")}</TooltipContent>
-          </Tooltip>
+          <p className={cn("text-ui-sm text-foreground", isTitleHit ? "truncate font-medium" : "line-clamp-2")}>
+            {renderSegments(hit.snippet)}
+          </p>
         </div>
-      </div>
+      </>,
+    );
+  };
+
+  const renderFlatHitRow = (hit: EnrichedSearchHit, flatIndex: number) => {
+    const roleLabel = roleLabelOf(hit.kind, t);
+    const isTitleHit = hit.kind === "title";
+    return renderHitRow(
+      hit,
+      flatIndex,
+      "flex min-w-0 flex-1 flex-col gap-0.5 text-left outline-none",
+      <>
+        {/* Line 1: Session title + project context (strict single non-wrapping line) */}
+        <div className="flex min-w-0 items-center gap-1.5">
+          <MessageSquare className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <span className="min-w-0 truncate text-xs font-medium text-foreground">
+            {isTitleHit && !hit.isSubagent
+              ? renderSegments(hit.snippet)
+              : hit.groupSessionTitle || t("search.dialog.untitled")}
+          </span>
+          <span className="shrink-0 text-xs text-muted-foreground" aria-hidden="true">
+            ·
+          </span>
+          <span className="max-w-[110px] shrink-0 truncate text-xs text-muted-foreground">
+            {hit.projectLabel ?? t("search.dialog.projectNone")}
+          </span>
+          {hit.archived ? (
+            <Badge variant="outline" className="shrink-0 px-1.5 text-xs font-normal text-muted-foreground">
+              {t("search.dialog.archivedBadge")}
+            </Badge>
+          ) : null}
+        </div>
+
+        {/* Line 2: Clean typographic role label + snippet */}
+        <div className="flex items-start gap-2.5">
+          <span className="w-8 shrink-0 text-xs leading-5 font-medium text-muted-foreground">{roleLabel}</span>
+          {hit.isSubagent ? (
+            <span className="inline-flex shrink-0 items-center gap-1 text-xs leading-5 text-muted-foreground">
+              <Bot className="size-3" aria-hidden="true" />
+              <span>{hit.agentRole ?? t("search.dialog.subagentBadge")}</span>
+            </span>
+          ) : null}
+          {!(isTitleHit && !hit.isSubagent) ? (
+            <p className="min-w-0 flex-1 line-clamp-2 text-ui-sm text-foreground">{renderSegments(hit.snippet)}</p>
+          ) : null}
+        </div>
+      </>,
     );
   };
 
   return (
     <Dialog
       open={overlay.open}
-      onOpenChange={(nextOpen) => {
-        if (!nextOpen) onClose();
+      onOpenChange={(nextOpen, eventDetails) => {
+        if (!nextOpen) {
+          if (eventDetails.reason === "escape-key" && query !== "") {
+            eventDetails.cancel();
+            setQuery("");
+            setMobilePreviewOpen(false);
+            setLimit(INITIAL_LIMIT);
+            requestAnimationFrame(() => inputRef.current?.focus());
+            return;
+          }
+          onClose();
+        }
       }}
     >
-      <DialogContent className="w-[min(860px,calc(100vw-2rem))] max-w-none gap-0 overflow-hidden p-0 sm:max-w-none">
+      <DialogContent
+        data-sokami-overlay="top-level"
+        onKeyDown={(event) => {
+          if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "a") {
+            const target = event.target;
+            const editable =
+              target instanceof HTMLInputElement ||
+              target instanceof HTMLTextAreaElement ||
+              (target instanceof HTMLElement && target.isContentEditable);
+            if (!editable) event.preventDefault();
+          }
+        }}
+        className="top-[max(44px,8dvh)] flex max-h-[calc(100dvh-max(60px,12dvh))] w-[min(860px,calc(100vw-2rem))] max-w-none translate-y-0 flex-col gap-0 overflow-hidden p-0 sm:max-w-none"
+      >
         <DialogTitle className="sr-only">{t("search.dialog.title")}</DialogTitle>
         <DialogDescription className="sr-only">{t("search.dialog.hint")}</DialogDescription>
 
         {/* Clean Spotlight-style Search Header */}
-        <div className="flex h-12 items-center gap-2 border-b border-border px-3.5">
-          {loadingSlow ? (
-            <Spinner className="size-4 shrink-0 text-muted-foreground" />
-          ) : (
-            <Search className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-          )}
-          <input
-            ref={inputRef}
-            type="text"
-            role="combobox"
-            aria-expanded={navigableCount > 0}
-            aria-controls="sokami-search-listbox"
-            aria-activedescendant={activeOptionId}
-            aria-label={t("search.dialog.title")}
-            value={query}
-            onChange={(event) => {
-              setQuery(event.target.value);
-              setLimit(INITIAL_LIMIT);
-            }}
-            onKeyDown={handleKeyDown}
-            placeholder={t("search.dialog.placeholder")}
-            spellCheck={false}
-            className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
-          />
-
-          {query !== "" ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              aria-label={t("search.dialog.clear")}
-              className="shrink-0 text-muted-foreground hover:text-foreground"
-              onClick={() => {
-                setQuery("");
+        <div className="flex h-12 shrink-0 items-center gap-1.5 border-b border-border px-2.5">
+          <InputGroup className="h-9 flex-1 border-0 bg-transparent shadow-none has-[[data-slot=input-group-control]:focus-visible]:border-transparent has-[[data-slot=input-group-control]:focus-visible]:ring-0">
+            <InputGroupAddon align="inline-start" className="pr-1 text-muted-foreground">
+              {loadingSlow ? (
+                <Spinner className="size-4 shrink-0 text-muted-foreground" />
+              ) : (
+                <Search className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              )}
+            </InputGroupAddon>
+            <InputGroupInput
+              ref={inputRef}
+              type="text"
+              role="combobox"
+              aria-expanded={showListbox && navigableCount > 0}
+              aria-autocomplete="list"
+              {...(showListbox ? { "aria-controls": "sokami-search-listbox" } : {})}
+              aria-activedescendant={activeOptionId}
+              aria-label={t("search.dialog.title")}
+              value={query}
+              onChange={(event) => {
+                setQuery(event.target.value);
                 setLimit(INITIAL_LIMIT);
-                inputRef.current?.focus();
+                setMobilePreviewOpen(false);
               }}
-            >
-              <X className="size-3.5" />
-            </Button>
-          ) : null}
+              onKeyDown={handleKeyDown}
+              placeholder={t("search.dialog.placeholder")}
+              spellCheck={false}
+              className="text-sm"
+            />
+            {query !== "" ? (
+              <InputGroupAddon align="inline-end" className="pr-1">
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <InputGroupButton
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        aria-label={t("search.dialog.clear")}
+                        className="gap-1 text-xs text-muted-foreground hover:text-foreground"
+                        onClick={() => {
+                          setQuery("");
+                          setLimit(INITIAL_LIMIT);
+                          setMobilePreviewOpen(false);
+                          inputRef.current?.focus();
+                        }}
+                      />
+                    }
+                  >
+                    <X className="size-3" aria-hidden="true" />
+                    <span>{t("search.dialog.clearShort")}</span>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom" sideOffset={6}>
+                    {t("search.dialog.clear")}
+                  </TooltipContent>
+                </Tooltip>
+              </InputGroupAddon>
+            ) : null}
+          </InputGroup>
 
-          <DialogClose
-            render={
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                className="shrink-0 text-muted-foreground hover:text-foreground"
-                aria-label={t("search.dialog.close")}
-              />
-            }
-          >
-            <X className="size-4" />
-          </DialogClose>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <DialogClose
+                  render={
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      className="shrink-0 text-muted-foreground hover:text-foreground"
+                      aria-label={t("search.dialog.close")}
+                    />
+                  }
+                />
+              }
+            >
+              <X className="size-4" />
+            </TooltipTrigger>
+            <TooltipContent side="bottom" sideOffset={6}>
+              {t("search.dialog.close")}
+            </TooltipContent>
+          </Tooltip>
         </div>
 
         {/* Clean Single-Row Search Filter Bar */}
-        <div className="flex flex-wrap items-center gap-2 border-b border-border bg-muted/20 px-3.5 py-2 text-xs">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-muted/20 px-3.5 py-2 text-xs">
           <Select
             value={effectiveProjectFilter}
             onValueChange={(next) => {
@@ -727,8 +772,9 @@ export function SearchDialog({
           >
             <SelectTrigger
               size="sm"
+              surface="background"
               aria-label={t("search.dialog.projectFilterLabel")}
-              className="max-w-44 bg-background! text-xs"
+              className="max-w-44 text-xs"
             >
               <Folder className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
               <SelectValue>{selectedProjectLabel}</SelectValue>
@@ -748,7 +794,7 @@ export function SearchDialog({
                   <span className="flex items-center gap-1.5">
                     <span className="truncate">{project.name}</span>
                     {project.id === overlay.projectId ? (
-                      <Badge variant="secondary" className="h-4 px-1 text-[10px] font-normal text-muted-foreground">
+                      <Badge variant="secondary" className="px-1.5 text-xs font-normal text-muted-foreground">
                         {t("search.dialog.currentBadge")}
                       </Badge>
                     ) : null}
@@ -772,67 +818,58 @@ export function SearchDialog({
             onSelect={handleSelectSession}
           />
 
-          <ToggleGroup
-            variant="outline"
-            size="sm"
-            spacing={0}
-            aria-label={t("search.dialog.kindFilterLabel")}
-            value={[kindFilter]}
-            onValueChange={(value) => {
-              const next = value[0];
-              if (
-                next === "all" ||
-                next === "user" ||
-                next === "assistant" ||
-                next === "title" ||
-                next === "tool_output"
-              ) {
-                setKindFilter(next);
-                setLimit(INITIAL_LIMIT);
-              }
-            }}
-          >
-            <ToggleGroupItem value="all" className="text-xs font-normal">
-              {t("search.dialog.kindAll")}
-            </ToggleGroupItem>
-            <ToggleGroupItem value="user" className="text-xs font-normal">
-              {t("search.dialog.kindUser")}
-            </ToggleGroupItem>
-            <ToggleGroupItem value="assistant" className="text-xs font-normal">
-              {t("search.dialog.kindAssistant")}
-            </ToggleGroupItem>
-            <ToggleGroupItem value="title" className="text-xs font-normal">
-              {t("search.dialog.kindTitle")}
-            </ToggleGroupItem>
-            <ToggleGroupItem value="tool_output" className="text-xs font-normal">
-              {t("search.dialog.kindTool")}
-            </ToggleGroupItem>
-          </ToggleGroup>
+          <div className="max-w-full overflow-x-auto scroll-fade-x">
+            <ToggleGroup
+              variant="outline"
+              size="sm"
+              spacing={0}
+              aria-label={t("search.dialog.kindFilterLabel")}
+              value={[kindFilter]}
+              onValueChange={(value) => {
+                const next = value[0];
+                if (
+                  next === "all" ||
+                  next === "user" ||
+                  next === "assistant" ||
+                  next === "title" ||
+                  next === "tool_output"
+                ) {
+                  setKindFilter(next);
+                  setLimit(INITIAL_LIMIT);
+                }
+              }}
+            >
+              <ToggleGroupItem value="all" className="shrink-0 text-xs font-normal">
+                {t("search.dialog.kindAll")}
+              </ToggleGroupItem>
+              <ToggleGroupItem value="user" className="shrink-0 text-xs font-normal">
+                {t("search.dialog.kindUser")}
+              </ToggleGroupItem>
+              <ToggleGroupItem value="assistant" className="shrink-0 text-xs font-normal">
+                {t("search.dialog.kindAssistant")}
+              </ToggleGroupItem>
+              <ToggleGroupItem value="title" className="shrink-0 text-xs font-normal">
+                {t("search.dialog.kindTitle")}
+              </ToggleGroupItem>
+              <ToggleGroupItem value="tool_output" className="shrink-0 text-xs font-normal">
+                {t("search.dialog.kindTool")}
+              </ToggleGroupItem>
+            </ToggleGroup>
+          </div>
 
           <div className="ml-auto flex items-center gap-1.5">
             {selectedSession === undefined ? (
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      type="button"
-                      size="icon-sm"
-                      variant={groupBySession ? "secondary" : "outline"}
-                      aria-pressed={groupBySession}
-                      aria-label={
-                        groupBySession ? t("search.dialog.ungroupBySession") : t("search.dialog.groupBySession")
-                      }
-                      className={cn(!groupBySession && "bg-background! text-muted-foreground hover:text-foreground")}
-                      onClick={() => setGroupBySession((current) => !current)}
-                    >
-                      <Layers className="size-3.5" />
-                    </Button>
-                  }
-                />
-                <TooltipContent side="bottom" sideOffset={6}>
-                  {groupBySession ? t("search.dialog.ungroupBySession") : t("search.dialog.groupBySession")}
-                </TooltipContent>
-              </Tooltip>
+              <IconActionButton
+                tooltip={groupBySession ? t("search.dialog.ungroupBySession") : t("search.dialog.groupBySession")}
+                side="bottom"
+                sideOffset={6}
+                variant={groupBySession ? "secondary" : "outline-solid"}
+                aria-pressed={groupBySession}
+                className={cn(!groupBySession && "text-muted-foreground hover:text-foreground")}
+                onClick={() => setGroupBySession((current) => !current)}
+              >
+                <Layers className="size-3.5" />
+              </IconActionButton>
             ) : null}
 
             <Popover>
@@ -841,11 +878,11 @@ export function SearchDialog({
                   <Button
                     type="button"
                     size="sm"
-                    variant={extraFilterCount > 0 ? "secondary" : "outline"}
+                    variant={extraFilterCount > 0 ? "secondary" : "outline-solid"}
                     aria-label={t("search.dialog.moreFiltersLabel")}
                     className={cn(
                       "h-7 gap-1.5 px-2 text-xs font-normal",
-                      extraFilterCount === 0 && "bg-background! text-muted-foreground hover:text-foreground",
+                      extraFilterCount === 0 && "text-muted-foreground hover:text-foreground",
                     )}
                   />
                 }
@@ -853,34 +890,34 @@ export function SearchDialog({
                 <SlidersHorizontal className="size-3.5" aria-hidden="true" />
                 <span>{t("search.dialog.moreFilters")}</span>
                 {extraFilterCount > 0 ? (
-                  <Badge variant="default" className="h-4 min-w-4 justify-center px-1 text-[10px] tabular-nums">
+                  <Badge variant="default" className="min-w-4 justify-center px-1.5 text-xs tabular-nums">
                     {extraFilterCount}
                   </Badge>
                 ) : null}
               </PopoverTrigger>
               <PopoverContent align="end" sideOffset={6} className="w-72 p-3">
                 <div className="flex flex-col gap-3">
-                  <div className="flex items-start justify-between gap-3">
-                    <label htmlFor="search-opt-archived" className="flex cursor-pointer flex-col gap-0.5">
-                      <span className="text-xs font-medium text-foreground">
+                  <Field orientation="horizontal" className="items-start justify-between gap-3">
+                    <FieldContent>
+                      <FieldLabel htmlFor="search-opt-archived" className="cursor-pointer text-xs font-medium">
                         {t("search.dialog.includeArchivedFull")}
-                      </span>
-                      <span className="text-[11px] leading-snug text-muted-foreground">
+                      </FieldLabel>
+                      <FieldDescription className="text-xs leading-snug">
                         {t("search.dialog.includeArchivedHint")}
-                      </span>
-                    </label>
+                      </FieldDescription>
+                    </FieldContent>
                     <Switch id="search-opt-archived" checked={includeArchived} onCheckedChange={setIncludeArchived} />
-                  </div>
+                  </Field>
 
-                  <div className="flex items-start justify-between gap-3">
-                    <label htmlFor="search-opt-subagents" className="flex cursor-pointer flex-col gap-0.5">
-                      <span className="text-xs font-medium text-foreground">
+                  <Field orientation="horizontal" className="items-start justify-between gap-3">
+                    <FieldContent>
+                      <FieldLabel htmlFor="search-opt-subagents" className="cursor-pointer text-xs font-medium">
                         {t("search.dialog.includeSubagentsFull")}
-                      </span>
-                      <span className="text-[11px] leading-snug text-muted-foreground">
+                      </FieldLabel>
+                      <FieldDescription className="text-xs leading-snug">
                         {t("search.dialog.includeSubagentsHint")}
-                      </span>
-                    </label>
+                      </FieldDescription>
+                    </FieldContent>
                     <Switch
                       id="search-opt-subagents"
                       checked={includeSubagents}
@@ -889,7 +926,7 @@ export function SearchDialog({
                         setLimit(INITIAL_LIMIT);
                       }}
                     />
-                  </div>
+                  </Field>
                 </div>
               </PopoverContent>
             </Popover>
@@ -898,228 +935,243 @@ export function SearchDialog({
 
         {/* Disconnected Banner */}
         {!connected ? (
-          <div className="flex items-center gap-2 border-b border-border bg-warning/10 px-3.5 py-2 text-xs text-warning">
-            <CircleAlert className="size-3.5 shrink-0" aria-hidden="true" />
-            <span>{t("search.dialog.disconnected")}</span>
-          </div>
+          <Alert variant="warning" className="shrink-0 rounded-none border-x-0 border-t-0 py-2">
+            <CircleAlert aria-hidden="true" />
+            <AlertDescription className="text-xs">{t("search.dialog.disconnected")}</AlertDescription>
+          </Alert>
         ) : null}
 
-        {/* Body: Left Results/Empty-ScopePrompt + Optional Wide-Screen Context Preview */}
-        <div className="flex h-[min(480px,60dvh)] min-h-[280px] overflow-hidden">
-          <div ref={listRef} className="min-w-0 flex-1 overflow-y-auto px-2 py-1.5">
-            {trimmedQuery === "" ? (
-              <div className="flex h-full flex-col gap-3">
-                {overlay.recentQueries.length > 0 ? (
-                  <section className="flex flex-col gap-1.5 px-1.5 pt-1">
-                    <div className="flex items-center justify-between">
-                      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                        <Clock className="size-3" aria-hidden="true" />
-                        <span>{t("search.dialog.recentSearches")}</span>
-                      </span>
+        {/* Body: Left Results/Empty-ScopePrompt + Context Preview (split on md+, toggleable on <md) */}
+        <div className="flex h-[min(480px,calc(100dvh-11rem))] min-h-44 flex-1 overflow-hidden">
+          <ScrollArea
+            className={cn("min-h-0 min-w-0 flex-1", mobilePreviewOpen && activeHit !== undefined && "hidden md:flex")}
+          >
+            <div ref={listRef} className="px-2 py-1.5">
+              {trimmedQuery === "" ? (
+                <div className="flex h-full flex-col gap-3">
+                  {overlay.recentQueries.length > 0 ? (
+                    <section className="flex flex-col gap-1.5 px-1.5 pt-1">
+                      <div className="flex items-center justify-between">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                          <Clock className="size-3" aria-hidden="true" />
+                          <span>{t("search.dialog.recentSearches")}</span>
+                        </span>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          className="px-2 text-xs text-muted-foreground"
+                          onClick={onClearRecentQueries}
+                        >
+                          {t("search.dialog.clearRecentSearches")}
+                        </Button>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {overlay.recentQueries.map((item) => (
+                          <ButtonGroup key={item}>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              className="h-6 max-w-44 px-2 font-normal"
+                              onClick={() => {
+                                setQuery(item);
+                                setLimit(INITIAL_LIMIT);
+                                inputRef.current?.focus();
+                              }}
+                            >
+                              <span className="truncate">{item}</span>
+                            </Button>
+                            <IconActionButton
+                              tooltip={t("search.dialog.removeRecentSearch", { query: item })}
+                              side="top"
+                              variant="outline"
+                              size="icon-xs"
+                              wrapDisabledTooltip={false}
+                              className="size-6 text-muted-foreground hover:text-foreground"
+                              onClick={() => onRemoveRecentQuery(item)}
+                            >
+                              <X className="size-3" />
+                            </IconActionButton>
+                          </ButtonGroup>
+                        ))}
+                      </div>
+                    </section>
+                  ) : null}
+
+                  <Empty className="min-h-48 flex-1 border-0">
+                    <EmptyHeader>
+                      <EmptyDescription className="text-foreground">{activeScopeHint}</EmptyDescription>
+                      <EmptyDescription className="text-xs text-muted-foreground">
+                        {t("search.dialog.scopeSubHint")}
+                      </EmptyDescription>
+                    </EmptyHeader>
+                    {selectedSession !== undefined ? (
+                      <EmptyContent>
+                        <Button type="button" variant="outline" size="sm" onClick={() => handleSelectSession(null)}>
+                          {t("search.dialog.clearSessionFilter")}
+                        </Button>
+                      </EmptyContent>
+                    ) : null}
+                  </Empty>
+                </div>
+              ) : queryError !== null ? (
+                <div className="p-1.5">
+                  <Alert variant="destructive">
+                    <CircleAlert aria-hidden="true" />
+                    <AlertTitle>{t("search.dialog.failed", { message: "" }).replace(/[：:]\s*$/, "")}</AlertTitle>
+                    <AlertDescription>
+                      <Details text={queryError} />
+                    </AlertDescription>
+                    <AlertAction>
                       <Button
                         type="button"
-                        variant="ghost"
-                        size="xs"
-                        className="h-5 px-1.5 text-xs text-muted-foreground"
-                        onClick={onClearRecentQueries}
+                        variant="outline"
+                        size="sm"
+                        disabled={!connected}
+                        onClick={() => setRefreshSeq((seq) => seq + 1)}
                       >
-                        {t("search.dialog.clearRecentSearches")}
+                        {t("search.dialog.retry")}
                       </Button>
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {overlay.recentQueries.map((item) => (
-                        <span
-                          key={item}
-                          className="inline-flex items-center rounded-full border border-border bg-muted/40 pl-2.5 pr-1 text-xs text-foreground transition-colors hover:bg-muted"
-                        >
-                          <button
-                            type="button"
-                            className="max-w-44 truncate py-0.5 text-left outline-none focus-visible:underline"
-                            onClick={() => {
-                              setQuery(item);
-                              setLimit(INITIAL_LIMIT);
-                              inputRef.current?.focus();
-                            }}
-                          >
-                            {item}
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={t("search.dialog.removeRecentSearch", { query: item })}
-                            className="ml-0.5 inline-flex size-4 items-center justify-center rounded-full text-muted-foreground hover:bg-background hover:text-foreground"
-                            onClick={() => onRemoveRecentQuery(item)}
-                          >
-                            <X className="size-2.5" />
-                          </button>
-                        </span>
-                      ))}
-                    </div>
-                  </section>
-                ) : null}
-
-                <Empty className="min-h-48 flex-1 border-0">
+                    </AlertAction>
+                  </Alert>
+                </div>
+              ) : orderedHits.length === 0 && !loading ? (
+                <Empty className="min-h-60 border-0">
                   <EmptyHeader>
-                    <EmptyDescription className="text-foreground/80">{activeScopeHint}</EmptyDescription>
-                    <EmptyDescription className="text-xs text-muted-foreground">
-                      {t("search.dialog.scopeSubHint")}
+                    <EmptyDescription>
+                      {hiddenOnlyArchived ? t("search.dialog.emptyAllArchived") : t("search.dialog.empty")}
                     </EmptyDescription>
                   </EmptyHeader>
-                  {selectedSession !== undefined ? (
-                    <EmptyContent>
-                      <Button type="button" variant="outline" size="sm" onClick={() => handleSelectSession(null)}>
-                        {t("search.dialog.clearSessionFilter")}
-                      </Button>
-                    </EmptyContent>
-                  ) : null}
+                  <EmptyContent>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      {hiddenOnlyArchived || (!includeArchived && selectedSession === undefined) ? (
+                        <Button type="button" variant="outline" size="sm" onClick={() => setIncludeArchived(true)}>
+                          {t("search.dialog.relaxIncludeArchived")}
+                        </Button>
+                      ) : null}
+                      {selectedSession !== undefined ? (
+                        <Button type="button" variant="outline" size="sm" onClick={() => handleSelectSession(null)}>
+                          {t("search.dialog.relaxAllSessions")}
+                        </Button>
+                      ) : null}
+                      {selectedSession === undefined && effectiveProjectFilter !== "all" ? (
+                        <Button type="button" variant="outline" size="sm" onClick={() => handleSelectProject("all")}>
+                          {t("search.dialog.relaxAllProjects")}
+                        </Button>
+                      ) : null}
+                      {kindFilter === "all" ? (
+                        <Button type="button" variant="outline" size="sm" onClick={() => setKindFilter("tool_output")}>
+                          {t("search.dialog.relaxToolOutputs")}
+                        </Button>
+                      ) : (
+                        <Button type="button" variant="outline" size="sm" onClick={() => setKindFilter("all")}>
+                          {t("search.dialog.relaxAllKinds")}
+                        </Button>
+                      )}
+                      {!includeSubagents ? (
+                        <Button type="button" variant="outline" size="sm" onClick={() => setIncludeSubagents(true)}>
+                          {t("search.dialog.relaxIncludeSubagents")}
+                        </Button>
+                      ) : null}
+                    </div>
+                  </EmptyContent>
                 </Empty>
-              </div>
-            ) : queryError !== null ? (
-              <div className="p-1.5">
-                <Alert variant="destructive">
-                  <CircleAlert aria-hidden="true" />
-                  <AlertTitle>{t("search.dialog.failed", { message: "" }).replace(/[：:]\s*$/, "")}</AlertTitle>
-                  <AlertDescription>
-                    <Details text={queryError} />
-                  </AlertDescription>
-                  <AlertAction>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={!connected}
-                      onClick={() => setRefreshSeq((seq) => seq + 1)}
-                    >
-                      {t("search.dialog.retry")}
-                    </Button>
-                  </AlertAction>
-                </Alert>
-              </div>
-            ) : orderedHits.length === 0 && !loading ? (
-              <Empty className="min-h-60 border-0">
-                <EmptyHeader>
-                  <EmptyDescription>
-                    {hiddenOnlyArchived ? t("search.dialog.emptyAllArchived") : t("search.dialog.empty")}
-                  </EmptyDescription>
-                </EmptyHeader>
-                <EmptyContent>
-                  <div className="flex flex-wrap items-center justify-center gap-2">
-                    {hiddenOnlyArchived || (!includeArchived && selectedSession === undefined) ? (
-                      <Button type="button" variant="outline" size="sm" onClick={() => setIncludeArchived(true)}>
-                        {t("search.dialog.relaxIncludeArchived")}
-                      </Button>
-                    ) : null}
-                    {selectedSession !== undefined ? (
-                      <Button type="button" variant="outline" size="sm" onClick={() => handleSelectSession(null)}>
-                        {t("search.dialog.relaxAllSessions")}
-                      </Button>
-                    ) : null}
-                    {selectedSession === undefined && effectiveProjectFilter !== "all" ? (
-                      <Button type="button" variant="outline" size="sm" onClick={() => handleSelectProject("all")}>
-                        {t("search.dialog.relaxAllProjects")}
-                      </Button>
-                    ) : null}
-                    {kindFilter === "all" ? (
-                      <Button type="button" variant="outline" size="sm" onClick={() => setKindFilter("tool_output")}>
-                        {t("search.dialog.relaxToolOutputs")}
-                      </Button>
-                    ) : (
-                      <Button type="button" variant="outline" size="sm" onClick={() => setKindFilter("all")}>
-                        {t("search.dialog.relaxAllKinds")}
-                      </Button>
-                    )}
-                    {!includeSubagents ? (
-                      <Button type="button" variant="outline" size="sm" onClick={() => setIncludeSubagents(true)}>
-                        {t("search.dialog.relaxIncludeSubagents")}
-                      </Button>
-                    ) : null}
-                  </div>
-                </EmptyContent>
-              </Empty>
-            ) : (
-              <div
-                id="sokami-search-listbox"
-                role="listbox"
-                aria-label={t("search.dialog.title")}
-                className="flex flex-col"
-              >
-                {visibleGroups !== null
-                  ? (() => {
-                      let cursor = 0;
-                      return visibleGroups.map((group, groupIdx) => (
-                        <section
-                          key={group.sessionId}
-                          className={cn(groupIdx > 0 && "mt-2 border-t border-border/50 pt-2")}
-                        >
-                          {/* Clean borderless sticky session header glued to its own hits */}
-                          <div className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-background/95 px-2.5 py-1.5 backdrop-blur-xs">
-                            <div className="flex min-w-0 items-center gap-1.5">
-                              <span className="min-w-0 truncate text-xs font-semibold text-foreground">
-                                {group.sessionTitle || t("search.dialog.untitled")}
+              ) : (
+                <div
+                  id="sokami-search-listbox"
+                  role="listbox"
+                  aria-label={t("search.dialog.title")}
+                  className="flex flex-col"
+                >
+                  {visibleGroups !== null
+                    ? (() => {
+                        let cursor = 0;
+                        return visibleGroups.map((group, groupIdx) => (
+                          <section
+                            key={group.sessionId}
+                            className={cn(groupIdx > 0 && "mt-2 border-t border-border/50 pt-2")}
+                          >
+                            {/* Clean borderless sticky session header glued to its own hits */}
+                            <div className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-background/95 px-2.5 py-1.5 backdrop-blur-xs">
+                              <div className="flex min-w-0 items-center gap-1.5">
+                                <span className="min-w-0 truncate text-xs font-semibold text-foreground">
+                                  {group.sessionTitle || t("search.dialog.untitled")}
+                                </span>
+                                <span className="shrink-0 text-xs text-muted-foreground" aria-hidden="true">
+                                  ·
+                                </span>
+                                <span className="max-w-[120px] shrink-0 truncate text-xs text-muted-foreground">
+                                  {group.projectLabel ?? t("search.dialog.projectNone")}
+                                </span>
+                                {group.archived ? (
+                                  <Badge
+                                    variant="outline"
+                                    className="shrink-0 gap-0.5 px-1.5 text-xs font-normal text-muted-foreground"
+                                  >
+                                    <Archive className="size-3" aria-hidden="true" />
+                                    <span>{t("search.dialog.archivedBadge")}</span>
+                                  </Badge>
+                                ) : null}
+                              </div>
+                              <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                                {t("search.dialog.sessionHitsCount", { count: group.hits.length })}
                               </span>
-                              <span className="shrink-0 text-xs text-muted-foreground/45">·</span>
-                              <span className="max-w-[120px] shrink-0 truncate text-[11px] text-muted-foreground/75">
-                                {group.projectLabel ?? t("search.dialog.projectNone")}
-                              </span>
-                              {group.archived ? (
-                                <Badge
-                                  variant="outline"
-                                  className="h-4 shrink-0 gap-0.5 px-1 text-[10px] font-normal text-muted-foreground"
-                                >
-                                  <Archive className="size-2.5" aria-hidden="true" />
-                                  <span>{t("search.dialog.archivedBadge")}</span>
-                                </Badge>
-                              ) : null}
                             </div>
-                            <span className="shrink-0 text-[11px] text-muted-foreground/65 tabular-nums">
-                              {t("search.dialog.sessionHitsCount", { count: group.hits.length })}
-                            </span>
-                          </div>
 
-                          <div className="flex flex-col gap-0.5">
-                            {group.visibleHits.map((hit) => {
-                              const idx = cursor;
-                              cursor += 1;
-                              return renderGroupedHitRow(hit, idx);
-                            })}
-                          </div>
+                            <div className="flex flex-col gap-0.5">
+                              {group.visibleHits.map((hit) => {
+                                const idx = cursor;
+                                cursor += 1;
+                                return renderGroupedHitRow(hit, idx);
+                              })}
+                            </div>
 
-                          {group.hiddenCount > 0 ? (
-                            <button
-                              type="button"
-                              onClick={() => handleExpandGroup(group.sessionId)}
-                              className="mt-0.5 inline-flex items-center gap-1 rounded-md py-1 pl-[48px] pr-2 text-[11px] text-muted-foreground transition-colors hover:text-foreground"
-                            >
-                              <ChevronDown className="size-3" aria-hidden="true" />
-                              <span>{t("search.dialog.expandMoreHits", { count: group.hiddenCount })}</span>
-                            </button>
-                          ) : null}
-                        </section>
-                      ));
-                    })()
-                  : orderedHits.map((hit, idx) => renderFlatHitRow(hit, idx))}
+                            {group.hiddenCount > 0 ? (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="xs"
+                                onClick={() => handleExpandGroup(group.sessionId)}
+                                className="mt-0.5 ml-10 gap-1 px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
+                              >
+                                <ChevronDown className="size-3" aria-hidden="true" />
+                                <span>{t("search.dialog.expandMoreHits", { count: group.hiddenCount })}</span>
+                              </Button>
+                            ) : null}
+                          </section>
+                        ));
+                      })()
+                    : orderedHits.map((hit, idx) => renderFlatHitRow(hit, idx))}
 
-                {hasMore && limit < MAX_LIMIT ? (
-                  <div className="flex justify-center pt-2 pb-1">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={loading || !connected}
-                      onClick={() => setLimit((prev) => Math.min(MAX_LIMIT, prev + LOAD_MORE_STEP))}
-                    >
-                      {loadingSlow ? <Spinner className="size-3.5" /> : null}
-                      <span>{t("search.dialog.loadMore")}</span>
-                    </Button>
-                  </div>
-                ) : null}
-              </div>
-            )}
-          </div>
+                  {hasMore && limit < MAX_LIMIT ? (
+                    <div className="flex justify-center pt-2 pb-1">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={loading || !connected}
+                        onClick={() => setLimit((prev) => Math.min(MAX_LIMIT, prev + LOAD_MORE_STEP))}
+                      >
+                        {loadingSlow ? <Spinner className="size-3.5" /> : null}
+                        <span>{t("search.dialog.loadMore")}</span>
+                      </Button>
+                    </div>
+                  ) : null}
+                </div>
+              )}
+            </div>
+          </ScrollArea>
 
           {activeHit !== undefined ? (
             <SearchPreviewPane
               hit={activeHit}
               t={t}
+              mobileOpen={mobilePreviewOpen}
+              onBack={() => {
+                setMobilePreviewOpen(false);
+                requestAnimationFrame(() => inputRef.current?.focus());
+              }}
               onOpen={(hit) => openHit(hit, false)}
               onOpenInSplit={(hit) => openHit(hit, true)}
               onCopyExcerpt={onCopyExcerpt}
@@ -1128,7 +1180,7 @@ export function SearchDialog({
         </div>
 
         {/* Informative Footer Strip */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/20 px-3.5 py-2 text-xs text-muted-foreground">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/20 px-3.5 py-2 text-xs text-muted-foreground">
           <span className="inline-flex items-center gap-1.5 tabular-nums">
             {totalMs !== null && trimmedQuery !== "" ? (
               matchedSessionCount > 1 ? (
@@ -1164,7 +1216,27 @@ export function SearchDialog({
               })
             )}
           </span>
-          <span className="hidden sm:inline">{t("search.dialog.footerNav")}</span>
+          <div className="hidden items-center gap-2.5 sm:flex">
+            <span className="inline-flex items-center gap-1">
+              <KbdGroup>
+                <Kbd>↑</Kbd>
+                <Kbd>↓</Kbd>
+              </KbdGroup>
+              <span>{t("search.dialog.navSelect")}</span>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <Kbd>Enter</Kbd>
+              <span>{t("search.dialog.navJump")}</span>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <Kbd>Ctrl+Enter</Kbd>
+              <span>{t("search.dialog.navSplit")}</span>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <Kbd>Esc</Kbd>
+              <span>{t("search.dialog.navClose")}</span>
+            </span>
+          </div>
         </div>
       </DialogContent>
     </Dialog>

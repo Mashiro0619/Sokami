@@ -1,10 +1,10 @@
 // WorkspaceService: safe project-confined directory listing, optimistic-lock text I/O, ripgrep search, shallow watch.
 
 import { constants as fsConstants, mkdirSync } from "node:fs";
-import { lstat, open, readdir, stat } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { cp, lstat, open, readdir, realpath, stat } from "node:fs/promises";
+import { isAbsolute, join, relative } from "node:path";
 import { type Context, Service } from "@deepseek-ai/cordis";
-import { type ProjectId, type SessionId, SokamiError } from "@sokami/contracts";
+import { KeyedMutex, type ProjectId, type SessionId, SokamiError } from "@sokami/contracts";
 import type { ProjectService } from "@sokami/host-projects";
 import type { ToolService } from "@sokami/host-tools";
 import { atomicWriteBytes, detectTextFormat, encodeTextWithFormat, isLikelyBinary, sha256Hex } from "@sokami/text-io";
@@ -128,7 +128,7 @@ function compareEntries(a: WorkspaceEntry, b: WorkspaceEntry): number {
 export class WorkspaceService extends Service {
   private readonly deps: WorkspaceServiceDeps;
   private readonly maxReadBytes: number;
-  private readonly writeLocks = new Map<string, Promise<void>>();
+  private readonly writeLocks = new KeyedMutex();
 
   constructor(ctx: Context, deps: WorkspaceServiceDeps) {
     super(ctx, "workspace");
@@ -137,24 +137,9 @@ export class WorkspaceService extends Service {
   }
 
   /** Serializes optimistic-lock read-check-write sequences per canonical path so concurrent saves never race. */
-  private async withPathWriteLock<T>(canonicalPath: string, task: () => Promise<T>): Promise<T> {
+  private withPathWriteLock<T>(canonicalPath: string, task: () => Promise<T>): Promise<T> {
     const key = process.platform === "win32" ? canonicalPath.toLowerCase() : canonicalPath;
-    const prev = this.writeLocks.get(key) ?? Promise.resolve();
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const tail = prev.catch(() => {}).then(() => gate);
-    this.writeLocks.set(key, tail);
-    await prev.catch(() => {});
-    try {
-      return await task();
-    } finally {
-      release();
-      if (this.writeLocks.get(key) === tail) {
-        this.writeLocks.delete(key);
-      }
-    }
+    return this.writeLocks.run(key, task);
   }
 
   private resolveWorkspaceRoot(
@@ -505,6 +490,10 @@ export class WorkspaceService extends Service {
     sessionId?: SessionId,
   ): Promise<readonly string[]> {
     const sessionWs = sessionId !== undefined ? this.deps.resolveSessionWorkspace?.(sessionId) : undefined;
+    if (sessionId !== undefined && sessionWs === undefined) {
+      // Session may already be deleted or unindexed; target its isolated watch scope directly so handles never leak.
+      return this.deps.watcher.unwatch(null, relPaths, sessionId);
+    }
     const watchSessionId = sessionWs?.isolated ? sessionId : undefined;
     const effectiveProjectId = sessionWs !== undefined ? sessionWs.projectId : (projectId ?? null);
     return this.deps.watcher.unwatch(effectiveProjectId, relPaths, watchSessionId);
@@ -516,5 +505,67 @@ export class WorkspaceService extends Service {
 
   dropSession(sessionId: SessionId): Promise<void> {
     return this.deps.watcher.dropSession(sessionId);
+  }
+
+  /** Copies an isolated standalone session workspace into an existing empty external folder without mutating the source. */
+  async exportSession(sessionId: SessionId, targetPath: string): Promise<{ path: string; copiedEntries: number }> {
+    const trimmed = targetPath.trim();
+    if (trimmed === "" || !isAbsolute(trimmed)) {
+      throw new SokamiError(WorkspaceErrorCode.invalidPath, "Target project path must be an absolute directory path");
+    }
+    const { realRoot } = this.resolveWorkspaceRoot(null, sessionId, { allowCreate: true });
+    let targetStat: Awaited<ReturnType<typeof stat>>;
+    try {
+      targetStat = await stat(trimmed);
+    } catch (error) {
+      throw new SokamiError(WorkspaceErrorCode.notFound, `Target folder "${trimmed}" does not exist`, {
+        cause: error,
+      });
+    }
+    if (!targetStat.isDirectory()) {
+      throw new SokamiError(WorkspaceErrorCode.notDirectory, `Target path "${trimmed}" is not a directory`);
+    }
+    let realTarget: string;
+    try {
+      realTarget = await realpath(trimmed);
+    } catch (error) {
+      throw new SokamiError(WorkspaceErrorCode.ioFailed, `Failed to resolve target folder "${trimmed}"`, {
+        cause: error,
+      });
+    }
+    const sameKey = (p: string): string => (process.platform === "win32" ? p.toLowerCase() : p);
+    if (
+      sameKey(realTarget) === sameKey(realRoot) ||
+      this.deps.tools.isWithinRoot(realTarget, realRoot) ||
+      this.deps.tools.isWithinRoot(realRoot, realTarget)
+    ) {
+      throw new SokamiError(
+        WorkspaceErrorCode.invalidPath,
+        "Choose a folder outside the temporary session workspace directory",
+      );
+    }
+    const existingTarget = await readdir(realTarget);
+    if (existingTarget.length > 0) {
+      throw new SokamiError(
+        WorkspaceErrorCode.targetNotEmpty,
+        "Target folder must be empty before exporting a session workspace",
+      );
+    }
+    const entries = await readdir(realRoot);
+    try {
+      for (const entry of entries) {
+        await cp(join(realRoot, entry), join(realTarget, entry), {
+          recursive: true,
+          force: false,
+          errorOnExist: true,
+          verbatimSymlinks: true,
+        });
+      }
+    } catch (error) {
+      throw new SokamiError(WorkspaceErrorCode.ioFailed, "Failed to copy session workspace files to target folder", {
+        cause: error,
+      });
+    }
+    return { path: realTarget, copiedEntries: entries.length };
   }
 }

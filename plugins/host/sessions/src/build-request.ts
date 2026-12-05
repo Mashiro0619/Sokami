@@ -12,7 +12,7 @@ import type {
   ModelToolTimelineEntry,
 } from "@sokami/host-models/protocol";
 import type { SessionEvent, StepSnapshot } from "./events.ts";
-import { projectActiveEvents } from "./fold-events.ts";
+import { collectSupersededTurns, projectActiveEvents } from "./fold-events.ts";
 import type { UserAttachment } from "./protocol.ts";
 import { renderSystemPrompt } from "./system-prompt.ts";
 
@@ -161,20 +161,6 @@ export function resolveSessionCacheKey(
   return current;
 }
 
-/**
- * The messages `events` contribute to a request, in their order: user messages, incremental context reminders,
- * assistant messages (carrying text or completed tool calls), and tool results from every non-superseded turn.
- *
- * Guarantees valid LLM protocol message ordering across all 4 protocols:
- * 1. Every `tool.result` appears immediately after its owning `assistant(toolCall)` (any interleaved
- *    `context.message` / `plan.adopted` / `user.message` is flushed AFTER the tool batch finishes).
- * 2. Orphaned `tool.result`s whose owning `assistant` was cleared by `plan.adopted(clearContext: true)` or
- *    `compaction.completed` are dropped cleanly.
- * 3. Initial window-bootstrap `context.message` blocks (`turnId === null`, static sources) emitted right after a
- *    `compaction.completed` or `plan.adopted(clearContext: true)` are hoisted ahead of that synthetic summary so
- *    static prefixes (`AGENTS.md`, skills, memory, MCP catalog) keep hitting the prompt cache after window resets.
- * 4. Image-only user messages on text-only models receive a text placeholder instead of empty `""`.
- */
 /** Deterministic placeholder substituted when old inline images are evicted by the hysteresis byte budget. */
 export const IMAGE_EVICTED_PLACEHOLDER = "[Earlier image omitted to preserve prompt cache and request size budget]";
 
@@ -185,8 +171,13 @@ export const DEFAULT_IMAGE_HIGH_WATER_BYTES = 25 * 1024 * 1024;
 export const DEFAULT_IMAGE_LOW_WATER_BYTES = 15 * 1024 * 1024;
 
 /**
- * Drops oldest inline base64 images when cumulative base64 bytes exceed `highWaterBytes`, stopping as soon as
- * remaining bytes fall to or below `lowWaterBytes`. Leaves `messages` untouched (same reference) below threshold.
+ * Monotonically replays cumulative inline base64 image bytes from oldest to newest with true hysteresis:
+ * only when the surviving byte count crosses `highWaterBytes` does a batch drop oldest surviving images down
+ * to `<= lowWaterBytes`. Re-running on an appended prefix produces the exact same earlier eviction set,
+ * preserving Prompt Cache prefix bytes between `lowWaterBytes` and `highWaterBytes`.
+ * During an active mid-turn tool loop whose latest assistant message carries a signed replay `thinking` block,
+ * new eviction waves triggered by post-user `toolResult` images are deferred to the next turn boundary so
+ * `prefixFingerprint` stays intact and Anthropic extended-thinking signatures are never stripped mid-turn.
  */
 export function evictImagesWithHysteresis(
   messages: ModelMessage[],
@@ -194,31 +185,82 @@ export function evictImagesWithHysteresis(
 ): ModelMessage[] {
   const highWater = options?.highWaterBytes ?? DEFAULT_IMAGE_HIGH_WATER_BYTES;
   const lowWater = Math.min(highWater, Math.max(0, options?.lowWaterBytes ?? DEFAULT_IMAGE_LOW_WATER_BYTES));
-  let totalBytes = 0;
-  for (const msg of messages) {
+
+  // Find whether we are mid-turn inside a tool loop with an active replayable thinking block.
+  let scanLimit = messages.length;
+  if (messages.at(-1)?.role === "toolResult") {
+    let lastUserIdx = -1;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i]?.role === "user") {
+        lastUserIdx = i;
+        break;
+      }
+    }
+    let hasReplayThinkingInOpenTurn = false;
+    for (let i = lastUserIdx + 1; i < messages.length; i += 1) {
+      const m = messages[i];
+      if (
+        m?.role === "assistant" &&
+        m.output.replay !== undefined &&
+        m.output.blocks.some((b) => b.type === "thinking")
+      ) {
+        hasReplayThinkingInOpenTurn = true;
+        break;
+      }
+    }
+    if (hasReplayThinkingInOpenTurn && lastUserIdx >= 0) {
+      scanLimit = lastUserIdx + 1;
+    }
+  }
+
+  interface ImageSlot {
+    readonly msgIndex: number;
+    readonly partIndex: number;
+    readonly bytes: number;
+  }
+  const surviving: ImageSlot[] = [];
+  const evicted = new Set<string>();
+  let runningBytes = 0;
+
+  const pushImage = (msgIndex: number, partIndex: number, bytes: number): void => {
+    surviving.push({ msgIndex, partIndex, bytes });
+    runningBytes += bytes;
+    if (runningBytes > highWater) {
+      while (surviving.length > 0 && runningBytes > lowWater) {
+        const oldest = surviving.shift();
+        if (oldest === undefined) break;
+        runningBytes -= oldest.bytes;
+        evicted.add(`${oldest.msgIndex}:${oldest.partIndex}`);
+      }
+    }
+  };
+
+  for (let i = 0; i < scanLimit; i += 1) {
+    const msg = messages[i];
+    if (msg === undefined) continue;
     if (msg.role === "user" && msg.images !== undefined) {
-      for (const img of msg.images) totalBytes += img.data.length;
+      for (let j = 0; j < msg.images.length; j += 1) {
+        const img = msg.images[j];
+        if (img !== undefined) pushImage(i, j, img.data.length);
+      }
     } else if (msg.role === "toolResult") {
-      for (const part of msg.content) {
-        if (part.type === "image") totalBytes += part.data.length;
+      for (let j = 0; j < msg.content.length; j += 1) {
+        const part = msg.content[j];
+        if (part?.type === "image") pushImage(i, j, part.data.length);
       }
     }
   }
-  if (totalBytes <= highWater) return messages;
+  if (evicted.size === 0) return messages;
 
-  let remaining = totalBytes;
-  return messages.map((msg): ModelMessage => {
-    if (remaining <= lowWater) return msg;
+  return messages.map((msg, i): ModelMessage => {
     if (msg.role === "user" && msg.images !== undefined && msg.images.length > 0) {
       const kept: ModelImagePart[] = [];
       let evictedCount = 0;
-      for (const img of msg.images) {
-        if (remaining > lowWater) {
-          remaining -= img.data.length;
-          evictedCount += 1;
-        } else {
-          kept.push(img);
-        }
+      for (let j = 0; j < msg.images.length; j += 1) {
+        const img = msg.images[j];
+        if (img === undefined) continue;
+        if (evicted.has(`${i}:${j}`)) evictedCount += 1;
+        else kept.push(img);
       }
       if (evictedCount === 0) return msg;
       const notices = Array.from({ length: evictedCount }, () => IMAGE_EVICTED_PLACEHOLDER).join("\n");
@@ -227,9 +269,8 @@ export function evictImagesWithHysteresis(
     }
     if (msg.role === "toolResult") {
       let modified = false;
-      const content: ModelContentPart[] = msg.content.map((part) => {
-        if (part.type === "image" && remaining > lowWater) {
-          remaining -= part.data.length;
+      const content: ModelContentPart[] = msg.content.map((part, j) => {
+        if (part.type === "image" && evicted.has(`${i}:${j}`)) {
           modified = true;
           return { type: "text", text: IMAGE_EVICTED_PLACEHOLDER };
         }
@@ -248,13 +289,11 @@ export function historyProjection(
   hydration?: HistoryHydration,
 ): { messages: ModelMessage[]; toolTimeline?: ModelToolTimelineEntry[] } {
   const activeEvents = projectActiveEvents(events);
-  const superseded = new Set<TurnId>();
-  if (retryOf !== undefined) superseded.add(retryOf);
+  const superseded = collectSupersededTurns(activeEvents, retryOf);
   const sources = new Map<StepId, Extract<ModelMessage, { role: "assistant" }>["source"]>();
   let lastCompaction: Extract<SessionEvent, { type: "compaction.completed" }> | undefined;
 
   for (const event of activeEvents) {
-    if (event.type === "turn.started" && event.body.retryOf !== undefined) superseded.add(event.body.retryOf);
     if (event.type === "step.started") {
       sources.set(event.body.stepId, { providerId: event.body.provider.id, modelId: event.body.model.modelId });
     }
@@ -361,16 +400,20 @@ export function historyProjection(
     messages.push(msg);
   };
 
+  const applyClearAndPlan = (msg: ModelMessage, seq: number, clearPending: boolean): void => {
+    messages.length = 0;
+    activeCallIds.clear();
+    if (clearPending) pendingCallIds.clear();
+    resetTimelineForClear();
+    messages.push(msg);
+    bootstrapAnchor = { index: 0, afterSeq: seq, hoistedSources: new Set() };
+  };
+
   const flushDeferred = (): void => {
     if (deferred.length === 0) return;
     for (const action of deferred) {
       if (action.kind === "clear_and_plan") {
-        messages.length = 0;
-        activeCallIds.clear();
-        pendingCallIds.clear();
-        resetTimelineForClear();
-        messages.push(action.msg);
-        bootstrapAnchor = { index: 0, afterSeq: action.seq, hoistedSources: new Set() };
+        applyClearAndPlan(action.msg, action.seq, true);
       } else if (action.kind === "tools") {
         recordTools(messages.length, action.tools);
       } else {
@@ -388,8 +431,13 @@ export function historyProjection(
       if (pendingCallIds.size > 0) {
         deferred.push({ kind: "tools", tools: event.body.tools });
       } else {
-        // Before the first real message/step of a compacted/cleared window, fold into index 0 so the leading tool list matches window start.
-        const idx = bootstrapAnchor !== undefined ? 0 : messages.length;
+        // Before the first real message/step of a compacted/cleared window, fold into index 0 only if no later
+        // `beforeMessageIndex > 0` snapshot has been recorded yet so `rawTimeline` stays strictly monotonic.
+        const hasLaterTimeline = rawTimeline.some((entry) => entry.beforeMessageIndex > 0);
+        const idx =
+          bootstrapAnchor !== undefined && !hasLaterTimeline && messages.length <= bootstrapAnchor.index + 1
+            ? 0
+            : messages.length;
         recordTools(idx, event.body.tools);
       }
     } else if (event.type === "step.started") {
@@ -407,16 +455,10 @@ export function historyProjection(
       };
       if (pendingCallIds.size > 0) {
         deferred.push({ kind: event.body.clearContext ? "clear_and_plan" : "message", msg: planMsg, seq: event.seq });
+      } else if (event.body.clearContext) {
+        applyClearAndPlan(planMsg, event.seq, false);
       } else {
-        if (event.body.clearContext) {
-          messages.length = 0;
-          activeCallIds.clear();
-          resetTimelineForClear();
-          messages.push(planMsg);
-          bootstrapAnchor = { index: 0, afterSeq: event.seq, hoistedSources: new Set() };
-        } else {
-          messages.push(planMsg);
-        }
+        messages.push(planMsg);
       }
     } else if (event.type === "user.message") {
       if (superseded.has(event.turnId)) continue;

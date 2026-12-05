@@ -1,4 +1,4 @@
-// Which link addresses the conversation opens, and the rehype plugin that turns every other link into plain text.
+// Which link addresses Markdown renders as clickable links, and the rehype plugin that turns every other link into plain text.
 
 /** The part of a hast node the plugin reads and rewrites. */
 export interface HastNode {

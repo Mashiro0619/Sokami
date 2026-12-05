@@ -32,6 +32,7 @@ import {
   TraceLine,
   TraceTitle,
 } from "@sokami/ui-desktop/components/trace";
+import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import {
   AlertTriangle,
@@ -73,8 +74,8 @@ export interface ToolItemInjected {
   formatDuration(ms: number): string;
   onKillJob(jobId: BackgroundJobId): Promise<boolean>;
   onReadJobOutput(jobId: BackgroundJobId): Promise<string>;
-  onPromoteCall(callId: string): Promise<boolean>;
-  onKillCall(callId: string): Promise<boolean>;
+  onPromoteCall(callId: string, sessionId?: SessionId): Promise<boolean>;
+  onKillCall(callId: string, sessionId?: SessionId): Promise<boolean>;
   onReadResourceText(resourceId: ResourceId): Promise<{ text: string; truncated: boolean }>;
   onOpenSession(sessionId: SessionId): void;
   onCopy(text: string): Promise<boolean>;
@@ -119,9 +120,12 @@ export type ToolItemProps = SlotComponentProps<
 
 function UnifiedDiffLines({ diff }: { diff: string }) {
   const lines = diff.split("\n");
+  const seen = new Map<string, number>();
   return (
     <>
-      {lines.map((line, idx) => {
+      {lines.map((line) => {
+        const count = seen.get(line) ?? 0;
+        seen.set(line, count + 1);
         const isAdd = line.startsWith("+") && !line.startsWith("+++");
         const isDel = line.startsWith("-") && !line.startsWith("---");
         const isHunk = line.startsWith("@@");
@@ -129,8 +133,7 @@ function UnifiedDiffLines({ diff }: { diff: string }) {
         const content = isAdd || isDel ? line.slice(1) : line;
         return (
           <CodeBlockLine
-            // biome-ignore lint/suspicious/noArrayIndexKey: static diff lines from immutable snapshot
-            key={idx}
+            key={`${count}:${line}`}
             variant={variant}
             className={isHunk ? "text-muted-foreground" : undefined}
           >
@@ -193,8 +196,9 @@ export function ToolCallCard(props: ToolItemProps) {
   const [promoting, setPromoting] = useState(false);
   const [killedLocal, setKilledLocal] = useState(false);
   const [loadingFull, setLoadingFull] = useState(false);
-  const [fullText, setFullText] = useState<string | null>(null);
+  const [fullText, setFullText] = useState<{ text: string; outputBytes: number } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [showAllDiagnostics, setShowAllDiagnostics] = useState(false);
 
   if (item.type !== "toolCall") return null;
 
@@ -223,7 +227,7 @@ export function ToolCallCard(props: ToolItemProps) {
   const offloadResourceId = toolItem.truncated === true ? toolItem.resourceIds?.[0] : undefined;
   const liveTail =
     bgJobId !== null && liveJob !== undefined && liveJob.outputTail.trim() !== "" ? liveJob.outputTail : null;
-  const outputText = fullText ?? liveTail ?? extractToolText(toolItem, t);
+  const outputText = fullText?.text ?? liveTail ?? extractToolText(toolItem, t);
 
   const effectiveJobStatus = killedLocal ? "killed" : liveJob?.status;
   // Only treat a background job as running when Host's live job registry reports `running` (never on stale/historical sessions).
@@ -232,7 +236,8 @@ export function ToolCallCard(props: ToolItemProps) {
   const jobSucceeded = effectiveJobStatus === "exited" && liveJob?.exitCode === 0;
   const jobFailed = effectiveJobStatus === "exited" && liveJob?.exitCode !== 0;
 
-  const isRunning = toolItem.status === "running" || jobIsRunning;
+  const isAwaitingApproval = toolItem.status === "running" && toolItem.phase === "awaiting_approval";
+  const isRunning = (toolItem.status === "running" && !isAwaitingApproval) || jobIsRunning;
   const isError = toolItem.status === "error" || toolItem.status === "interrupted" || jobFailed;
   const isDenied = toolItem.status === "denied";
   const traceStatus = isRunning ? "running" : isError ? "error" : undefined;
@@ -318,7 +323,7 @@ export function ToolCallCard(props: ToolItemProps) {
     setPromoting(true);
     setActionError(null);
     try {
-      const ok = await props.onPromoteCall(toolItem.callId);
+      const ok = await props.onPromoteCall(toolItem.callId, props.sessionId);
       if (!ok) setActionError(t("tools.action.moveToBackgroundFailed"));
     } catch {
       setActionError(t("tools.action.moveToBackgroundFailed"));
@@ -332,7 +337,8 @@ export function ToolCallCard(props: ToolItemProps) {
     setKilling(true);
     setActionError(null);
     try {
-      await props.onKillCall(toolItem.callId);
+      const ok = await props.onKillCall(toolItem.callId, props.sessionId);
+      if (!ok) setActionError(t("tools.action.killFailed"));
     } catch {
       setActionError(t("tools.action.killFailed"));
     } finally {
@@ -340,11 +346,12 @@ export function ToolCallCard(props: ToolItemProps) {
     }
   };
 
+  const tailByteLen = liveJob !== undefined ? new TextEncoder().encode(liveJob.outputTail).byteLength : 0;
   const jobHasMoreOutput =
     bgJobId !== null &&
     liveJob !== undefined &&
-    liveJob.outputBytes > new TextEncoder().encode(liveJob.outputTail).byteLength;
-  const canLoadFull = (offloadResourceId !== undefined || jobHasMoreOutput) && fullText === null;
+    (fullText !== null ? liveJob.outputBytes > fullText.outputBytes : liveJob.outputBytes > tailByteLen);
+  const canLoadFull = jobHasMoreOutput || (offloadResourceId !== undefined && fullText === null);
 
   const handleLoadFull = async (): Promise<void> => {
     if (!canLoadFull || loadingFull) return;
@@ -352,11 +359,12 @@ export function ToolCallCard(props: ToolItemProps) {
     setActionError(null);
     try {
       if (bgJobId !== null && jobHasMoreOutput) {
+        const snapshotBytes = liveJob?.outputBytes ?? 0;
         const text = await props.onReadJobOutput(bgJobId);
-        setFullText(text);
+        setFullText({ text, outputBytes: Math.max(snapshotBytes, new TextEncoder().encode(text).byteLength) });
       } else if (offloadResourceId !== undefined) {
         const res = await props.onReadResourceText(offloadResourceId);
-        setFullText(res.text);
+        setFullText({ text: res.text, outputBytes: new TextEncoder().encode(res.text).byteLength });
       }
     } catch {
       setActionError(t("tools.action.loadFailed"));
@@ -365,10 +373,12 @@ export function ToolCallCard(props: ToolItemProps) {
     }
   };
 
-  const copyPayload = fullText ?? diff ?? outputText;
+  const copyPayload = fullText?.text ?? diff ?? outputText;
   const hasFooter = canLoadFull || actionError !== null;
 
-  const statusIcon: ReactNode = isRunning ? (
+  const statusIcon: ReactNode = isAwaitingApproval ? (
+    <ShieldAlert className="text-warning" />
+  ) : isRunning ? (
     <Spinner />
   ) : isError ? (
     <CircleAlert />
@@ -589,22 +599,40 @@ export function ToolCallCard(props: ToolItemProps) {
           <Alert variant={hasDiagErrors ? "destructive" : "warning"} className="text-xs">
             {hasDiagErrors ? <CircleAlert aria-hidden="true" /> : <AlertTriangle aria-hidden="true" />}
             <AlertDescription className="space-y-1 text-xs">
-              {inlineDiagnostics.slice(0, 3).map((diag) => (
-                <div key={`${diag.relPath}:${diag.line}:${diag.col ?? 0}:${diag.message}`} className="min-w-0">
-                  <span className="font-mono text-muted-foreground">
-                    {diag.relPath}:{diag.line}
-                    {diag.col !== undefined ? `:${diag.col}` : ""}
-                  </span>{" "}
-                  <span className="text-foreground">{diag.message}</span>
-                  {diag.code !== undefined ? (
-                    <span className="ml-1 font-mono text-muted-foreground">[{diag.code}]</span>
-                  ) : null}
-                </div>
-              ))}
+              {(() => {
+                const visibleDiagnostics = showAllDiagnostics ? inlineDiagnostics : inlineDiagnostics.slice(0, 3);
+                const seen = new Map<string, number>();
+                return visibleDiagnostics.map((diag) => {
+                  const base = `${diag.relPath}:${diag.line}:${diag.col ?? 0}:${diag.code ?? ""}:${diag.message}`;
+                  const occurrence = seen.get(base) ?? 0;
+                  seen.set(base, occurrence + 1);
+                  return (
+                    <div key={`${base}:${occurrence}`} className="min-w-0">
+                      <span className="font-mono text-muted-foreground">
+                        {diag.relPath}:{diag.line}
+                        {diag.col !== undefined ? `:${diag.col}` : ""}
+                      </span>{" "}
+                      <span className="text-foreground">{diag.message}</span>
+                      {diag.code !== undefined ? (
+                        <span className="ml-1 font-mono text-muted-foreground">[{diag.code}]</span>
+                      ) : null}
+                    </div>
+                  );
+                });
+              })()}
               {inlineDiagnostics.length > 3 ? (
-                <p className="pt-0.5 text-muted-foreground">
-                  {t("tools.diagnostics.more", { count: inlineDiagnostics.length - 3 })}
-                </p>
+                <Button
+                  type="button"
+                  variant="link"
+                  size="xs"
+                  className="-ml-2 h-6 px-2 text-xs text-muted-foreground"
+                  aria-expanded={showAllDiagnostics}
+                  onClick={() => setShowAllDiagnostics((prev) => !prev)}
+                >
+                  {showAllDiagnostics
+                    ? t("tools.diagnostics.collapse")
+                    : t("tools.diagnostics.more", { count: inlineDiagnostics.length - 3 })}
+                </Button>
               ) : null}
             </AlertDescription>
           </Alert>
@@ -626,66 +654,53 @@ export function ToolCallCard(props: ToolItemProps) {
           </CodeBlock>
         ) : null}
 
-        {diff === null || fullText !== null ? (
-          <CodeBlock size="sm" variant={isError ? "destructive" : "default"}>
-            {copyPayload !== "" ? (
-              <CodeBlockActions>
-                <CodeBlockCopyButton
-                  value={copyPayload}
-                  copyLabel={t("tools.action.copy")}
-                  copiedLabel={t("tools.action.copied")}
-                  onCopyText={props.onCopy}
-                />
-              </CodeBlockActions>
-            ) : null}
-            <CodeBlockContent wrap className="max-h-72">
-              {outputText === "" ? t("tools.output.empty") : outputText}
-            </CodeBlockContent>
-            {hasFooter ? (
-              <CodeBlockFooter className="justify-between border-t border-border/60 pt-2">
-                {actionError !== null ? (
-                  <p role="alert" className="text-xs text-destructive">
-                    {actionError}
-                  </p>
-                ) : (
-                  <span />
-                )}
-                {canLoadFull ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    disabled={!connected || loadingFull}
-                    onClick={() => void handleLoadFull()}
-                  >
-                    {loadingFull ? t("tools.action.loading") : t("tools.action.loadFull")}
-                  </Button>
+        {(() => {
+          const footerContent = hasFooter ? (
+            <>
+              {actionError !== null ? <RowError className="mt-0">{actionError}</RowError> : <span />}
+              {canLoadFull ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={!connected || loadingFull}
+                  onClick={() => void handleLoadFull()}
+                >
+                  {loadingFull ? t("tools.action.loading") : t("tools.action.loadFull")}
+                </Button>
+              ) : null}
+            </>
+          ) : null;
+
+          if (diff === null || fullText !== null) {
+            return (
+              <CodeBlock size="sm" variant={isError ? "destructive" : "default"}>
+                {copyPayload !== "" ? (
+                  <CodeBlockActions>
+                    <CodeBlockCopyButton
+                      value={copyPayload}
+                      copyLabel={t("tools.action.copy")}
+                      copiedLabel={t("tools.action.copied")}
+                      onCopyText={props.onCopy}
+                    />
+                  </CodeBlockActions>
                 ) : null}
-              </CodeBlockFooter>
-            ) : null}
-          </CodeBlock>
-        ) : hasFooter ? (
-          <div className="flex items-center justify-between gap-2">
-            {actionError !== null ? (
-              <p role="alert" className="text-xs text-destructive">
-                {actionError}
-              </p>
-            ) : (
-              <span />
-            )}
-            {canLoadFull ? (
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                disabled={!connected || loadingFull}
-                onClick={() => void handleLoadFull()}
-              >
-                {loadingFull ? t("tools.action.loading") : t("tools.action.loadFull")}
-              </Button>
-            ) : null}
-          </div>
-        ) : null}
+                <CodeBlockContent wrap className="max-h-72">
+                  {outputText === "" ? t("tools.output.empty") : outputText}
+                </CodeBlockContent>
+                {footerContent !== null ? (
+                  <CodeBlockFooter className="justify-between border-t border-border/60 pt-2">
+                    {footerContent}
+                  </CodeBlockFooter>
+                ) : null}
+              </CodeBlock>
+            );
+          }
+
+          return footerContent !== null ? (
+            <div className="flex items-center justify-between gap-2">{footerContent}</div>
+          ) : null;
+        })()}
       </TraceCollapsibleContent>
     </TraceCollapsible>
   );

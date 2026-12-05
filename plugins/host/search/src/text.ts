@@ -1,6 +1,7 @@
 // Pure text utilities for SQLite FTS5 indexing: CJK bigram generation, Unicode tokenization,
 // anti-injection query building, surrogate-safe tool-output capping, and Unicode-safe sentinel highlighting.
 
+import { slicePrefixSafe, sliceSuffixSafe } from "@sokami/text-io";
 import { SEARCH_HIGHLIGHT_CLOSE, SEARCH_HIGHLIGHT_OPEN } from "./protocol.ts";
 
 export const MAX_TOOL_OUTPUT_INDEX_BYTES = 16 * 1024;
@@ -11,28 +12,6 @@ const STARTS_WITH_NON_CJK_WORD_RE = /^[\p{Script=Latin}\p{Script=Cyrillic}\p{Scr
 const ENDS_WITH_NON_CJK_WORD_RE = /[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{N}_]$/u;
 const WORD_TOKEN_RE = /[\p{L}\p{N}_.-]+/gu;
 const FTS_RESERVED_WORDS = new Set(["AND", "OR", "NOT", "NEAR"]);
-
-function slicePrefixSafe(text: string, maxLen: number): string {
-  if (maxLen <= 0) return "";
-  if (text.length <= maxLen) return text;
-  let end = maxLen;
-  const lastCode = text.charCodeAt(end - 1);
-  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
-    end -= 1;
-  }
-  return text.slice(0, end);
-}
-
-function sliceSuffixSafe(text: string, maxLen: number): string {
-  if (maxLen <= 0) return "";
-  if (text.length <= maxLen) return text;
-  let start = text.length - maxLen;
-  const firstCode = text.charCodeAt(start);
-  if (firstCode >= 0xdc00 && firstCode <= 0xdfff) {
-    start += 1;
-  }
-  return text.slice(start);
-}
 
 function slicePrefixBytesSafe(text: string, maxBytes: number): string {
   if (maxBytes <= 0) return "";
@@ -176,12 +155,6 @@ export function buildFtsQuery(raw: string): string | null {
 
 function escapeRegExp(raw: string): string {
   return raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-/** Extracts display highlight needles from a raw query (primary full phrases/tokens first, optional CJK 2-grams second). */
-export function extractHighlightTerms(raw: string): string[] {
-  const { primary, secondary } = extractHighlightGroups(raw);
-  return [...new Set([...primary, ...secondary])].sort((a, b) => b.length - a.length);
 }
 
 function extractHighlightGroups(raw: string): { primary: string[]; secondary: string[] } {

@@ -13,15 +13,6 @@ import { SearchSettingsKey } from "./protocol.ts";
 import { SearchService } from "./service.ts";
 
 export type { SearchService } from "./service.ts";
-export {
-  buildCjkBigrams,
-  buildFtsQuery,
-  buildHighlightedPreview,
-  buildHighlightedSnippet,
-  capToolOutputForIndex,
-  parseFtsClauses,
-  prepareFtsText,
-} from "./text.ts";
 
 declare module "@deepseek-ai/cordis" {
   interface Context {

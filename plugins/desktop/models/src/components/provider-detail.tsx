@@ -62,7 +62,7 @@ export function ProviderDetail({ target, entry, provider, modelChecks, connected
 
       <section className="flex flex-col gap-2">
         <h2 className="px-1 text-xs text-muted-foreground">{t("models.detail.connection")}</h2>
-        <Card className="gap-0 py-0">
+        <Card className="gap-0 overflow-clip py-0">
           <ConnectionForm
             target={target}
             entry={entry}

@@ -2,6 +2,9 @@
 
 import type { Translate } from "@sokami/desktop-i18n";
 import type { ToolCallItem } from "@sokami/host-sessions/protocol";
+import { formatCompactTokens, formatExactTokens } from "@sokami/ui-desktop/lib/format";
+
+export { formatCompactTokens, formatExactTokens };
 
 function str(value: unknown): string {
   return typeof value === "string" ? value : "";
@@ -61,33 +64,6 @@ function parseGuardianUsage(raw: unknown): GuardianUsageInfo | undefined {
     reasoningTokens,
     totalTokens,
   };
-}
-
-/** Compact token count: `517` / `12.2K` / `517K` / `2.8M` / `1.2B`. */
-export function formatCompactTokens(value: number): string {
-  const safe = Math.max(0, Math.round(posFinite(value)));
-  if (safe < 1_000) return String(safe);
-  const scale = (candidate: number): string =>
-    candidate >= 100 ? String(Math.round(candidate)) : String(Math.round(candidate * 10) / 10);
-  if (safe < 999_500) {
-    const text = scale(safe / 1_000);
-    return text === "1000" ? "1M" : `${text}K`;
-  }
-  if (safe < 999_500_000) {
-    const text = scale(safe / 1_000_000);
-    return text === "1000" ? "1B" : `${text}M`;
-  }
-  return `${scale(safe / 1_000_000_000)}B`;
-}
-
-/** Exact integer token count with thousands separator (e.g. `12,480`). */
-export function formatExactTokens(value: number): string {
-  const digits = String(Math.max(0, Math.round(posFinite(value))));
-  const groups: string[] = [];
-  for (let end = digits.length; end > 0; end -= 3) {
-    groups.unshift(digits.slice(Math.max(0, end - 3), end));
-  }
-  return groups.join(",");
 }
 
 /** Formats a compact human-readable token breakdown line for a Guardian review tooltip. */

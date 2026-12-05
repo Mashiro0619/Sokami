@@ -103,6 +103,7 @@ export const WorkspaceErrorCode = {
   notFound: "workspace.not_found",
   notFile: "workspace.not_file",
   notDirectory: "workspace.not_directory",
+  targetNotEmpty: "workspace.target_not_empty",
   ioFailed: "workspace.io_failed",
 } as const;
 export type WorkspaceErrorCode = (typeof WorkspaceErrorCode)[keyof typeof WorkspaceErrorCode];
@@ -139,6 +140,10 @@ declare module "@sokami/contracts" {
     "workspace/unwatch": {
       params: { projectId?: ProjectId | null; sessionId?: SessionId; relPaths: string[] };
       result: { watched: readonly string[] };
+    };
+    "workspace/exportSession": {
+      params: { sessionId: SessionId; targetPath: string };
+      result: { path: string; copiedEntries: number };
     };
   }
 

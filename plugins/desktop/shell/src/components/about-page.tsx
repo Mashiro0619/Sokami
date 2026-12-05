@@ -176,7 +176,7 @@ export function AboutPage({
           </Button>
         </SettingRow>
       </SettingGroup>
-      <SettingGroup title={t("shell.about.legalTitle")}>
+      <SettingGroup title={t(projectUrl === null ? "shell.about.licenseTitle" : "shell.about.legalTitle")}>
         <SettingRow title={t("shell.about.license")}>
           <span className="text-muted-foreground">{license}</span>
         </SettingRow>

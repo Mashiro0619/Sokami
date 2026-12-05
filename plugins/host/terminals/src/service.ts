@@ -15,9 +15,16 @@ import {
 import { ManagedPtySession } from "./pty-session.ts";
 import { detectAvailableShells, resolveTerminalShell } from "./shells.ts";
 
+export interface ResolvedSessionTerminalCwd {
+  readonly cwd: string;
+  readonly ensureDir: boolean;
+  readonly projectId: ProjectId | null;
+  readonly isolated: boolean;
+}
+
 export interface TerminalServiceDeps {
   projects: Pick<ProjectService, "get">;
-  resolveSessionCwd?(sessionId: SessionId): { readonly cwd: string; readonly ensureDir: boolean } | undefined;
+  resolveSessionCwd?(sessionId: SessionId): ResolvedSessionTerminalCwd | "not_found" | undefined;
   getDefaultShell(): TerminalShellPreference;
   now(): number;
   onData(terminalId: TerminalId, data: string): void;
@@ -45,10 +52,11 @@ export class TerminalService extends Service {
     return detectAvailableShells();
   }
 
-  list(projectId?: ProjectId | null): TerminalInfo[] {
+  list(projectId?: ProjectId | null, sessionId?: SessionId): TerminalInfo[] {
     const out: TerminalInfo[] = [];
     for (const session of this.sessions.values()) {
       if (projectId !== undefined && session.projectId !== projectId) continue;
+      if (sessionId !== undefined && session.sessionId !== sessionId) continue;
       out.push(session.getInfo());
     }
     return out;
@@ -64,8 +72,32 @@ export class TerminalService extends Service {
   }): TerminalInfo {
     const projectId = input.projectId ?? null;
     let cwd = homedir();
+    let scopeSessionId: SessionId | undefined;
     const sessionCwd = input.sessionId !== undefined ? this.deps.resolveSessionCwd?.(input.sessionId) : undefined;
+    if (sessionCwd === "not_found") {
+      throw new SokamiError(TerminalErrorCode.spawnFailed, `Session "${input.sessionId}" does not exist`, {
+        details: {
+          projectId,
+          ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
+        },
+      });
+    }
     if (sessionCwd !== undefined) {
+      if (projectId !== null && sessionCwd.projectId !== projectId) {
+        throw new SokamiError(
+          TerminalErrorCode.spawnFailed,
+          `Session "${input.sessionId}" does not belong to project "${projectId}"`,
+          {
+            details: {
+              projectId,
+              ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
+            },
+          },
+        );
+      }
+      if (sessionCwd.isolated) {
+        scopeSessionId = input.sessionId;
+      }
       if (sessionCwd.ensureDir) {
         mkdirSync(sessionCwd.cwd, { recursive: true });
       }
@@ -102,7 +134,7 @@ export class TerminalService extends Service {
 
     let scopeCount = 0;
     for (const existing of this.sessions.values()) {
-      if (existing.projectId === projectId) scopeCount += 1;
+      if (existing.projectId === projectId && existing.sessionId === scopeSessionId) scopeCount += 1;
     }
     if (scopeCount >= TerminalLimits.maxPerScope || this.sessions.size >= TerminalLimits.maxTotal) {
       throw new SokamiError(TerminalErrorCode.limitReached, "Maximum open terminal limit reached", {
@@ -121,6 +153,7 @@ export class TerminalService extends Service {
       managed = new ManagedPtySession({
         id,
         projectId,
+        ...(scopeSessionId !== undefined ? { sessionId: scopeSessionId } : {}),
         title,
         shell,
         cwd,
@@ -192,6 +225,17 @@ export class TerminalService extends Service {
     const victims: ManagedPtySession[] = [];
     for (const [id, session] of this.sessions) {
       if (session.projectId === projectId) {
+        this.sessions.delete(id);
+        victims.push(session);
+      }
+    }
+    await Promise.all(victims.map((session) => session.close()));
+  }
+
+  async closeSession(sessionId: SessionId): Promise<void> {
+    const victims: ManagedPtySession[] = [];
+    for (const [id, session] of this.sessions) {
+      if (session.sessionId === sessionId) {
         this.sessions.delete(id);
         victims.push(session);
       }

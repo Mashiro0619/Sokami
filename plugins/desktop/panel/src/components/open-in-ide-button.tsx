@@ -15,6 +15,7 @@ import {
 } from "@sokami/ui-desktop/components/dropdown-menu";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
+import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { ChevronDown, Code2, FolderOpen, FolderPlus, RefreshCw, Settings2, Terminal } from "lucide-react";
 import type { OpenInIdeButtonProps } from "../entries.ts";
 
@@ -36,6 +37,7 @@ export function OpenInIdeButton({
   const scope = useScope();
   const ides = useIdes();
   const detecting = useDetecting();
+  const detectingSlow = useLasting(detecting);
   const preferredIde = usePreferredIde() ?? "";
   const customCommand = (useCustomCommand() ?? "").trim();
 
@@ -96,26 +98,37 @@ export function OpenInIdeButton({
       </Tooltip>
 
       <DropdownMenu>
-        <DropdownMenuTrigger
-          render={
-            <Button
-              variant="outline"
-              size="icon-sm"
-              aria-label={t("panel.ide.chooseMenu")}
-              className="w-6 text-muted-foreground"
-            />
-          }
-        >
-          <ChevronDown className="size-3" />
-        </DropdownMenuTrigger>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <DropdownMenuTrigger
+                render={
+                  <Button
+                    variant="outline"
+                    size="icon-sm"
+                    aria-label={t("panel.ide.chooseMenu")}
+                    className="w-6 text-muted-foreground"
+                  />
+                }
+              />
+            }
+          >
+            <ChevronDown className="size-3" />
+          </TooltipTrigger>
+          <TooltipContent side="bottom" sideOffset={6}>
+            {t("panel.ide.chooseMenu")}
+          </TooltipContent>
+        </Tooltip>
         <DropdownMenuContent align="end" className="w-56">
           <DropdownMenuGroup>
             <DropdownMenuLabel>{t("panel.ide.detectedGroup")}</DropdownMenuLabel>
             {detecting && ides.length === 0 ? (
-              <div className="flex items-center gap-2 px-2 py-1.5 text-xs text-muted-foreground">
-                <Spinner className="size-3" />
-                <span>{t("panel.ide.refreshing")}</span>
-              </div>
+              detectingSlow ? (
+                <div className="flex items-center gap-2 px-2 py-1.5 text-xs text-muted-foreground">
+                  <Spinner className="size-3" />
+                  <span>{t("panel.ide.refreshing")}</span>
+                </div>
+              ) : null
             ) : ides.length === 0 && customCommand === "" ? (
               <div className="px-2 py-1.5 text-xs text-muted-foreground">{t("panel.ide.noneDetected")}</div>
             ) : (

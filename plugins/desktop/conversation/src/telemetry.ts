@@ -2,6 +2,9 @@
 
 import type { Translate } from "@sokami/desktop-i18n";
 import type { CacheBreakDiagnostic, Item, SessionStats, SessionUsageTotals } from "@sokami/host-sessions/protocol";
+import { formatCompactTokens, formatExactTokens } from "@sokami/ui-desktop/lib/format";
+
+export { formatCompactTokens, formatExactTokens };
 
 function nonNegFinite(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
@@ -19,35 +22,6 @@ export function totalUsageTokens(
   usage: Pick<SessionUsageTotals, "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheWriteTokens">,
 ): number {
   return billedInputTokens(usage) + nonNegFinite(usage.outputTokens);
-}
-
-/** Compact token count: `517` / `12.2K` / `517K` / `2.8M` / `1.2B`. */
-export function formatCompactTokens(value: number): string {
-  const safe = Math.max(0, Math.round(nonNegFinite(value)));
-  if (safe < 1_000) return String(safe);
-  const scale = (candidate: number): string =>
-    candidate >= 100 ? String(Math.round(candidate)) : String(Math.round(candidate * 10) / 10);
-  if (safe < 999_500) {
-    const k = safe / 1_000;
-    const text = scale(k);
-    return text === "1000" ? "1M" : `${text}K`;
-  }
-  if (safe < 999_500_000) {
-    const m = safe / 1_000_000;
-    const text = scale(m);
-    return text === "1000" ? "1B" : `${text}M`;
-  }
-  return `${scale(safe / 1_000_000_000)}B`;
-}
-
-/** Exact integer token count with thousands separator (e.g. `2,842,190`). */
-export function formatExactTokens(value: number): string {
-  const digits = String(Math.max(0, Math.round(nonNegFinite(value))));
-  const groups: string[] = [];
-  for (let end = digits.length; end > 0; end -= 3) {
-    groups.unshift(digits.slice(Math.max(0, end - 3), end));
-  }
-  return groups.join(",");
 }
 
 /** Decode throughput number without unit: whole integer from 10 up, one decimal below. */

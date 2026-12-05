@@ -12,6 +12,7 @@ import {
   MessageScrollerViewport,
   useMessageScroller,
 } from "@sokami/ui-desktop/components/message-scroller";
+import { preferredScrollBehavior } from "@sokami/ui-desktop/lib/motion";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { findRevealTargetTurn, forkBoundary, partitionSessionMarkers, turnEntries } from "../turn-view.ts";
@@ -138,7 +139,12 @@ export function Transcript(props: TranscriptProps) {
         <ForkBoundary title={origin.title} t={t} onOpen={onOpenOrigin} />
         {afterForkItems.map((entry) =>
           entry.kind === "compaction" ? (
-            <CompactionMarker key={entry.compaction.id} compaction={entry.compaction} t={t} />
+            <CompactionMarker
+              key={entry.compaction.id}
+              compaction={entry.compaction}
+              connected={context.connected}
+              t={t}
+            />
           ) : (
             <SessionSwitchMarkerGroup key={`af:${entry.seq}`} markers={entry.markers} t={t} />
           ),
@@ -226,7 +232,7 @@ export function Transcript(props: TranscriptProps) {
       const performScroll = (): void => {
         if (cancelled) return;
         done = true;
-        scroller.scrollToMessage(target.entryTurnId, { align: "center", behavior: "smooth" });
+        scroller.scrollToMessage(target.entryTurnId, { align: "center", behavior: preferredScrollBehavior() });
         setHighlightedTurnId(target.entryTurnId);
         if (highlightTimerRef.current !== null) clearTimeout(highlightTimerRef.current);
         highlightTimerRef.current = setTimeout(() => {
@@ -298,7 +304,7 @@ export function Transcript(props: TranscriptProps) {
           {compactions
             .filter((c) => c.afterTurnId === null)
             .map((c) => (
-              <CompactionMarker key={c.id} compaction={c} t={t} />
+              <CompactionMarker key={c.id} compaction={c} connected={context.connected} t={t} />
             ))}
           {entries.map(({ turn, replaced, last }, index) => {
             const inlineMarkers = partitioned.inlineByTurn.get(turn.id);
@@ -318,7 +324,7 @@ export function Transcript(props: TranscriptProps) {
                   className={cn(
                     "flex flex-col gap-3 rounded-xl transition-[box-shadow,background-color] duration-300",
                     highlightedTurnId === turn.id &&
-                      "bg-warning/10 ring-2 ring-warning/60 ring-offset-4 ring-offset-background",
+                      "[content-visibility:visible] bg-warning/10 ring-2 ring-warning/60 ring-offset-4 ring-offset-background",
                   )}
                 >
                   {replaced.length === 0 ? null : (
@@ -344,7 +350,12 @@ export function Transcript(props: TranscriptProps) {
                 </MessageScrollerItem>
                 {boundaryItems.map((entry) =>
                   entry.kind === "compaction" ? (
-                    <CompactionMarker key={entry.compaction.id} compaction={entry.compaction} t={t} />
+                    <CompactionMarker
+                      key={entry.compaction.id}
+                      compaction={entry.compaction}
+                      connected={context.connected}
+                      t={t}
+                    />
                   ) : (
                     <SessionSwitchMarkerGroup key={`ms:${entry.seq}`} markers={entry.markers} t={t} />
                   ),
@@ -366,7 +377,7 @@ export function Transcript(props: TranscriptProps) {
           focusRegion();
         }}
       />
-      <div aria-live="polite" className="sr-only">
+      <div aria-live="polite" aria-atomic="true" className="sr-only">
         {announcement}
       </div>
     </>

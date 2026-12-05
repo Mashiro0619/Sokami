@@ -30,6 +30,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   let jobEventSeq = 0;
   let latestSyncId = 0;
   const liveOverrides = new Map<string, { seq: number; job: BackgroundJobInfo }>();
+  const removedTombstones = new Map<string, number>();
   let disposed = false;
   ctx.effect(() => () => {
     disposed = true;
@@ -45,7 +46,12 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       for (const job of res.jobs) {
         map[job.id] = job;
       }
-      // Keep any live `shell/jobUpdated` push that arrived while `shell/listJobs` was in-flight.
+      // Keep any live `shell/jobUpdated` push that arrived while `shell/listJobs` was in-flight,
+      // and suppress any job removed while the snapshot RPC was in-flight.
+      for (const [id, seq] of removedTombstones) {
+        if (seq > startedAtSeq) delete map[id];
+        else removedTombstones.delete(id);
+      }
       for (const [id, entry] of liveOverrides) {
         if (entry.seq > startedAtSeq) map[id] = entry.job;
         else liveOverrides.delete(id);
@@ -62,11 +68,14 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   host.onConnected(() => void syncJobs());
   host.onNotification("shell/jobUpdated", ({ job }) => {
     jobEventSeq += 1;
+    removedTombstones.delete(job.id);
     liveOverrides.set(job.id, { seq: jobEventSeq, job });
     jobsStore.update((prev) => ({ ...prev, [job.id]: job }));
   });
   host.onNotification("shell/jobRemoved", ({ jobId }) => {
+    jobEventSeq += 1;
     liveOverrides.delete(jobId);
+    removedTombstones.set(jobId, jobEventSeq);
     jobsStore.update((prev) => {
       if (!(jobId in prev)) return prev;
       const next = { ...prev };
@@ -90,12 +99,18 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           const res = await host.request("shell/readJobOutput", { jobId });
           return res.output;
         },
-        onPromoteCall: async (callId) => {
-          const res = await host.request("shell/promoteCall", { callId });
+        onPromoteCall: async (callId, sessionId) => {
+          const res = await host.request("shell/promoteCall", {
+            callId,
+            ...(sessionId === undefined ? {} : { sessionId }),
+          });
           return res.promoted;
         },
-        onKillCall: async (callId) => {
-          const res = await host.request("shell/killCall", { callId });
+        onKillCall: async (callId, sessionId) => {
+          const res = await host.request("shell/killCall", {
+            callId,
+            ...(sessionId === undefined ? {} : { sessionId }),
+          });
           return res.killed;
         },
         onReadResourceText: async (resourceId) => {

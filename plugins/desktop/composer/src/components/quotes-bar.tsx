@@ -12,7 +12,7 @@ import {
   AttachmentTrigger,
 } from "@sokami/ui-desktop/components/attachment";
 import { Button } from "@sokami/ui-desktop/components/button";
-import { CodeBlock, CodeBlockContent } from "@sokami/ui-desktop/components/code-block";
+import { CodeBlock, CodeBlockContent, CodeBlockFooter } from "@sokami/ui-desktop/components/code-block";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { AlertTriangle, Code2, MessageSquareQuote, X } from "lucide-react";
@@ -74,7 +74,7 @@ export function QuotesBar({ quotes, t, onRemove, onClearAll }: QuotesBarProps) {
                     render={
                       <AttachmentAction
                         aria-label={t("composer.quotes.remove")}
-                        className="size-5 rounded-md text-muted-foreground hover:text-foreground"
+                        className="size-6 rounded-md text-muted-foreground hover:text-foreground"
                         onClick={() => {
                           if (isExpanded) setExpandedId(null);
                           onRemove(quote.id);
@@ -112,6 +112,11 @@ export function QuotesBar({ quotes, t, onRemove, onClearAll }: QuotesBarProps) {
           <CodeBlockContent wrap className="max-h-36 text-xs">
             {expanded.markdown.slice(0, 8000)}
           </CodeBlockContent>
+          {expanded.markdown.length > 8000 ? (
+            <CodeBlockFooter className="text-xs">
+              {t("composer.quotes.truncated", { shown: 8000, total: expanded.markdown.length })}
+            </CodeBlockFooter>
+          ) : null}
         </CodeBlock>
       ) : null}
     </div>

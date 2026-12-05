@@ -70,10 +70,6 @@ export const ipcSchemas = {
   "sokami:host:status": none,
   "sokami:host:restart": none,
   "sokami:host:force-restart": none,
-  "sokami:window:minimize": none,
-  "sokami:window:toggle-maximize": none,
-  "sokami:window:close": none,
-  "sokami:window:is-maximized": none,
   "sokami:window:is-focused": none,
   "sokami:window:flash-frame": z.tuple([z.boolean()]),
   "sokami:window:set-title-bar-overlay": z.tuple([z.strictObject({ color, symbolColor: color })]),
@@ -279,21 +275,6 @@ export function registerIpc(options: IpcOptions): void {
     return undefined;
   });
 
-  handle("sokami:window:minimize", (event) => {
-    windowOf(event).minimize();
-    return undefined;
-  });
-  handle("sokami:window:toggle-maximize", (event) => {
-    const window = windowOf(event);
-    if (window.isMaximized()) window.unmaximize();
-    else window.maximize();
-    return undefined;
-  });
-  handle("sokami:window:close", (event) => {
-    windowOf(event).close();
-    return undefined;
-  });
-  handle("sokami:window:is-maximized", (event) => windowOf(event).isMaximized());
   handle("sokami:window:is-focused", (event) => windowOf(event).isFocused());
   handle("sokami:window:flash-frame", (event, flash) => {
     windowOf(event).flashFrame(flash);

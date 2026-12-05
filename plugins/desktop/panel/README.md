@@ -4,7 +4,7 @@
 
 - 包 `@sokami/desktop-panel`，目录 `plugins/desktop/panel`，导出的 `name` 是 `"panel"`。
 - 依赖的服务：`shell`、`sessions`、`projects`、`native`、`settings`、`slots`、`commands`、`i18n`、`host`。
-- 提供的服务：`ctx.panel`，用于注册标签页种类、关闭前守卫、打开/关闭/激活标签页并读取当前工程作用域与标签状态。
+- 提供的服务：`ctx.panel`，用于注册标签页种类（向标签组件注入带 selector 缓存的 `useSource`）、关闭前守卫、打开/关闭/激活标签页并读取当前工程作用域与标签状态。当 `subagents` 插件加载时，总览卡片直接复用 `ctx.subagents.listSource` 避免重复请求 `subagents/list`。
 - 插槽：
   - 注册到 `workbench.aside`：按工程分组的标签栏与内容容器（有标签时紧接末标签提供「+」新建标签页按钮，点击直接打开「新标签页」工作台入口视图并在选定功能后原地替换，支持中键关闭标签；关闭当前工程的最后一个标签页时直接收起右侧工作台而非停留在空主页；窄窗/空间不足时提供「返回对话」）。
   - 注册到 `workbench.main.actions`（`order: 10`）：「打开」外部编辑器拆分按钮（一键使用首选 IDE 打开当前工程，下拉切换其他已装 IDE、资源管理器或刷新；分屏下归属主会话顶栏 `group: "session"`）。

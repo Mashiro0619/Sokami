@@ -8,5 +8,4 @@ declare module "@sokami/desktop-commands" {
   }
 }
 
-/** The key the text area sends with. A fixed entry of the key table, not a binding of `composer.send`. */
-export const SEND_KEY = "Enter";
+export {};

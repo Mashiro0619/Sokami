@@ -53,8 +53,28 @@ export function htmlToMarkdown(html: string): { title: string | null; markdown: 
   const linkStack: Array<{ href: string; startIdx: number }> = [];
   const tableStack: Array<{ rowCount: number; currentCells: number; isHeaderRow: boolean; separatorEmitted: boolean }> =
     [];
-  let inTableCell = false;
-  let cellStartIdx = -1;
+  const cellStartStack: number[] = [];
+
+  const closeTopLink = (minIdx = 0): void => {
+    const top = linkStack.pop();
+    if (top === undefined || top.href === "") return;
+    if (top.startIdx < minIdx) {
+      // Unclosed cross-cell link: do not splice across the surrounding table cell boundary.
+      return;
+    }
+    const safeStart = Math.max(0, Math.min(top.startIdx, chunks.length));
+    const inner = chunks
+      .splice(safeStart)
+      .join("")
+      .replace(/\n+\s*#{1,6}\s+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (inner === "") {
+      if (chunks.length > minIdx && chunks.at(-1) === "[") chunks.pop();
+    } else {
+      push(`${inner}](${top.href})`);
+    }
+  };
 
   const push = (text: string): void => {
     if (text !== "") chunks.push(text);
@@ -154,8 +174,7 @@ export function htmlToMarkdown(html: string): { title: string | null; markdown: 
             tbl.currentCells += 1;
             if (tag === "th") tbl.isHeaderRow = true;
           }
-          inTableCell = true;
-          cellStartIdx = chunks.length;
+          cellStartStack.push(chunks.length);
           return;
         }
         if (BLOCK_TAGS.has(tag)) {
@@ -208,28 +227,18 @@ export function htmlToMarkdown(html: string): { title: string | null; markdown: 
           return;
         }
         if (tag === "a") {
-          const top = linkStack.pop();
-          if (top !== undefined && top.href !== "") {
-            // Collapse block-level newlines & heading prefixes inside `<a>...</a>` so card links stay valid Markdown.
-            const inner = chunks
-              .splice(top.startIdx)
-              .join("")
-              .replace(/\n+\s*#{1,6}\s+/g, " ")
-              .replace(/\s+/g, " ")
-              .trim();
-            if (inner === "") {
-              // Remove the opening `[` pushed on open when the link has no visible label.
-              if (chunks.at(-1) === "[") chunks.pop();
-            } else {
-              push(`${inner}](${top.href})`);
-            }
-          }
+          closeTopLink(cellStartStack.at(-1) ?? 0);
           return;
         }
-        if ((tag === "td" || tag === "th") && inTableCell) {
-          const cellText = chunks.splice(cellStartIdx).join("").replace(/\s+/g, " ").trim().replaceAll("|", "\\|");
-          inTableCell = false;
-          cellStartIdx = -1;
+        if ((tag === "td" || tag === "th") && cellStartStack.length > 0) {
+          const startIdx = cellStartStack.pop() ?? chunks.length;
+          while (linkStack.length > 0) {
+            const top = linkStack.at(-1);
+            if (top === undefined || top.startIdx < startIdx) break;
+            closeTopLink(startIdx);
+          }
+          const safeStart = Math.max(0, Math.min(startIdx, chunks.length));
+          const cellText = chunks.splice(safeStart).join("").replace(/\s+/g, " ").trim().replaceAll("|", "\\|");
           push(` ${cellText} |`);
           return;
         }
@@ -287,7 +296,7 @@ export function htmlToText(html: string): { title: string | null; text: string }
           inTitle = true;
           return;
         }
-        if (tag === "br" || tag === "li" || /^h[1-6]$/.test(tag) || BLOCK_TAGS.has(tag)) {
+        if (tag === "br" || tag === "li" || tag === "tr" || /^h[1-6]$/.test(tag) || BLOCK_TAGS.has(tag)) {
           chunks.push("\n");
         }
       },

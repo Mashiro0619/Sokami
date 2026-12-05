@@ -10,6 +10,7 @@ import type {} from "@sokami/desktop-settings";
 import type {} from "@sokami/desktop-shell";
 import type { ChangeActionResult } from "@sokami/host-changes/protocol";
 import { RpcError } from "@sokami/rpc";
+import { watchRemoved } from "@sokami/store";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { z } from "zod";
 import type {} from "./commands.ts";
@@ -217,20 +218,36 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
 
   host.onNotification("changes/pruned", ({ sessionId, turnIds }) => {
+    const prunedSet = new Set(turnIds);
+    for (const comment of store.getSnapshot().comments) {
+      if (comment.sessionId === sessionId && prunedSet.has(comment.turnId)) {
+        composer.removeQuote(comment.id, {
+          kind: "session",
+          sessionId: comment.composerSessionId ?? sessionId,
+        });
+      }
+    }
     store.actions.removeTurns(sessionId, turnIds);
   });
 
-  // Drop cached changes for removed sessions.
-  ctx.effect(() => {
-    let known = new Set<SessionId>(sessions.list().map((session) => session.id));
-    return sessions.listSource.subscribe(() => {
-      const now = new Set<SessionId>(sessions.list().map((session) => session.id));
-      for (const id of known) {
-        if (!now.has(id)) store.actions.dropSession(id);
-      }
-      known = now;
-    });
-  });
+  // Drop cached changes for removed sessions and remove any review quote chips staged in parent/other composers.
+  ctx.effect(() =>
+    watchRemoved(
+      sessions.listSource,
+      () => sessions.list().map((session) => session.id),
+      (id) => {
+        for (const comment of store.getSnapshot().comments) {
+          if (comment.sessionId === id) {
+            composer.removeQuote(comment.id, {
+              kind: "session",
+              sessionId: comment.composerSessionId ?? id,
+            });
+          }
+        }
+        store.actions.dropSession(id);
+      },
+    ),
+  );
 
   // Route inline review comments for child subagents to the displayed/root parent composer unless the subagent itself is active.
   const resolveComposerSessionForReview = (reviewSessionId: SessionId): SessionId => {

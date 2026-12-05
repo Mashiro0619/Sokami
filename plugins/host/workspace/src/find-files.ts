@@ -23,7 +23,18 @@ function listProjectFilesRaw(projectRoot: string, maxBytes = 8 * 1024 * 1024): P
   return new Promise((resolve, reject) => {
     const child = spawn(
       resolveRipgrepBinary(),
-      ["--files", "--hidden", "--glob", "!.git", "--glob", "!node_modules", "--color", "never"],
+      [
+        "--files",
+        "--hidden",
+        "--glob",
+        "!.git",
+        "--glob",
+        "!node_modules",
+        "--glob",
+        "!/.references/",
+        "--color",
+        "never",
+      ],
       {
         cwd: projectRoot,
         stdio: ["ignore", "pipe", "pipe"],
@@ -74,34 +85,67 @@ function listProjectFilesRaw(projectRoot: string, maxBytes = 8 * 1024 * 1024): P
   });
 }
 
+function isWordBoundary(text: string, index: number): boolean {
+  if (index === 0) return true;
+  const prev = text[index - 1];
+  return prev === "/" || prev === "-" || prev === "_" || prev === ".";
+}
+
 /** Scores how well `relPath` matches a lowercased query (higher is better; `-1` means no match). */
 export function scoreFileMatch(relPath: string, queryLower: string): number {
-  if (queryLower === "") return 1;
-  const lower = relPath.toLowerCase();
+  const query = queryLower.replaceAll("\\", "/").toLowerCase();
+  if (query === "") return 1;
+  const lower = relPath.replaceAll("\\", "/").toLowerCase();
   const base = basename(lower);
+  const inHiddenDir = lower
+    .split("/")
+    .slice(0, -1)
+    .some((seg) => seg.startsWith("."));
+  const queryTargetsHidden = query.startsWith(".") || query.includes("/.");
+  const hiddenPenalty = inHiddenDir && !queryTargetsHidden ? 80 : 0;
 
-  if (base === queryLower) return 1000;
-  if (base.startsWith(queryLower)) return 800 - base.length;
-  const baseIdx = base.indexOf(queryLower);
-  if (baseIdx !== -1) return 600 - baseIdx - base.length * 0.1;
-  const pathIdx = lower.indexOf(queryLower);
-  if (pathIdx !== -1) return 400 - pathIdx - lower.length * 0.05;
+  if (base === query) return Math.max(1, 1000 - hiddenPenalty);
+  if (base.startsWith(query)) return Math.max(1, 800 - base.length - hiddenPenalty);
+  const baseIdx = base.indexOf(query);
+  if (baseIdx !== -1) return Math.max(1, 600 - baseIdx - base.length * 0.1 - hiddenPenalty);
+  const pathIdx = lower.indexOf(query);
+  if (pathIdx !== -1) return Math.max(1, 400 - pathIdx - lower.length * 0.05 - hiddenPenalty);
 
-  // Ordered subsequence match across the path.
-  let qi = 0;
-  let score = 100;
-  let prevMatch = -1;
-  for (let i = 0; i < lower.length && qi < queryLower.length; i += 1) {
-    if (lower[i] === queryLower[qi]) {
-      if (prevMatch === i - 1) score += 8;
-      if (i === 0 || lower[i - 1] === "/" || lower[i - 1] === "-" || lower[i - 1] === "_" || lower[i - 1] === ".") {
-        score += 10;
+  // Ordered subsequence match is restricted to the filename (unless the query includes `/`)
+  // so long queries like `license` never match unrelated paths like `plugins/.../conversation/src/errors.ts`.
+  // Try each start position of `query[0]` and exempt jumps onto token boundaries (`-`, `_`, `.`, `/`)
+  // so abbreviations such as `cpal` -> `command-palette.tsx` match cleanly while noisy mid-word spans are rejected.
+  const hasSlash = query.includes("/");
+  const target = hasSlash ? lower : base;
+  const firstChar = query[0];
+  let best = -1;
+  for (let start = 0; start < target.length; start += 1) {
+    if (target[start] !== firstChar) continue;
+    let qi = 0;
+    let score = 100;
+    let prevMatch = -1;
+    let maxGap = 0;
+    let maxInnerGap = 0;
+    for (let i = start; i < target.length && qi < query.length; i += 1) {
+      if (target[i] !== query[qi]) continue;
+      const boundary = isWordBoundary(target, i);
+      if (prevMatch === i - 1) {
+        score += 12;
+      } else if (prevMatch !== -1) {
+        const gap = i - prevMatch - 1;
+        if (gap > maxGap) maxGap = gap;
+        if (!boundary && gap > maxInnerGap) maxInnerGap = gap;
       }
+      if (boundary) score += 10;
       prevMatch = i;
       qi += 1;
     }
+    if (qi !== query.length) break;
+    if (!hasSlash && query.length >= 4 && maxInnerGap > 6) continue;
+    const candidate = Math.max(1, score - Math.min(maxGap, 16) * 2 - target.length * 0.1 - hiddenPenalty);
+    if (candidate > best) best = candidate;
   }
-  return qi === queryLower.length ? score - lower.length * 0.05 : -1;
+  return best;
 }
 
 /** Finds and ranks project files matching `query` using `@vscode/ripgrep`. */

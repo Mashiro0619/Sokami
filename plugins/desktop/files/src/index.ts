@@ -7,8 +7,10 @@ import type {} from "@sokami/desktop-composer";
 import type {} from "@sokami/desktop-native";
 import type {} from "@sokami/desktop-panel";
 import type {} from "@sokami/desktop-projects";
+import type {} from "@sokami/desktop-sessions";
 import type {} from "@sokami/desktop-shell";
 import type {} from "@sokami/host-workspace/protocol";
+import { watchRemoved } from "@sokami/store";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { z } from "zod";
 import type {} from "./commands.ts";
@@ -67,6 +69,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const dirtyCloseResolvers = new Map<string, (allow: boolean) => void>();
   // Ref-counted shallow directory watches shared between `FileTreeTab` and open `CodeEditorTab`s.
   const watchRefCounts = new Map<string, number>();
+  let watchConnGen = 0;
 
   const normalizeWatchDir = (relPath: string): string => {
     const clean = relPath.replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
@@ -78,6 +81,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     relPaths: readonly string[],
     sessionId?: SessionId,
   ): Promise<void> => {
+    const gen = watchConnGen;
     const scopeKey = workspaceScopeKey(projectId, sessionId);
     const toWatch: string[] = [];
     for (const raw of relPaths) {
@@ -95,11 +99,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         relPaths: toWatch,
       });
     } catch (error) {
-      for (const dir of toWatch) {
-        const refKey = `${scopeKey}\0${dir}`;
-        const next = (watchRefCounts.get(refKey) ?? 1) - 1;
-        if (next <= 0) watchRefCounts.delete(refKey);
-        else watchRefCounts.set(refKey, next);
+      if (gen === watchConnGen) {
+        for (const dir of toWatch) {
+          watchRefCounts.delete(`${scopeKey}\0${dir}`);
+        }
       }
       logger.warn("workspace/watch failed", { projectId, sessionId, relPaths: toWatch, error });
     }
@@ -138,6 +141,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   ctx.effect(() =>
     host.connection.subscribe(() => {
       if (host.connection.getSnapshot().state !== "connected") {
+        watchConnGen += 1;
         watchRefCounts.clear();
       }
     }),
@@ -214,7 +218,6 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   new FilesService(ctx, {
     openFile,
-    openTree,
     setProjectDiagnostics: (projectId, items) => store.actions.setProjectDiagnostics(projectId, items),
     clearProjectDiagnostics: (projectId) => store.actions.clearProjectDiagnostics(projectId),
   });
@@ -224,16 +227,46 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     store.actions.bumpWorkspaceChanged(workspaceScopeKey(projectId, sessionId), paths, dirs);
   });
 
-  // Drop project cache when a project is removed.
-  ctx.effect(() => {
-    let known = new Set<ProjectId>(projects.list().map((project) => project.id));
-    return projects.listSource.subscribe(() => {
-      const now = new Set<ProjectId>(projects.list().map((project) => project.id));
-      for (const id of known) {
-        if (!now.has(id)) store.actions.dropProject(id);
-      }
-      known = now;
-    });
+  const dropDirtyCloseByPrefix = (
+    prefix: string,
+    matchesItem: (item: { projectId: ProjectId | null; sessionId?: SessionId | null }) => boolean,
+  ): void => {
+    for (const item of store.getSnapshot().pendingCloseQueue) {
+      if (matchesItem(item) || item.tabKey.startsWith(prefix)) resolveDirtyClose(item.tabKey, true);
+    }
+    for (const key of [...dirtyCloseResolvers.keys()]) {
+      if (key.startsWith(prefix)) resolveDirtyClose(key, true);
+    }
+  };
+
+  // Drop project cache and resolve any dangling dirty-close prompts when a project is removed.
+  ctx.effect(() =>
+    watchRemoved(
+      projects.listSource,
+      () => projects.list().map((project) => project.id),
+      (id) => {
+        dropDirtyCloseByPrefix(`${id}\0`, (item) => item.projectId === id);
+        store.actions.dropProject(id);
+      },
+    ),
+  );
+
+  // Drop isolated session cache (worktrees & standalone sessions) and dirty-close prompts when a session is deleted.
+  ctx.plugin({
+    name: "files-sessions",
+    inject: ["sessions"],
+    apply(inner: Context) {
+      inner.effect(() =>
+        watchRemoved(
+          inner.sessions.listSource,
+          () => inner.sessions.list().map((session) => session.id),
+          (id) => {
+            dropDirtyCloseByPrefix(`ses:${id}\0`, (item) => item.sessionId === id);
+            store.actions.dropSession(id);
+          },
+        ),
+      );
+    },
   });
 
   // Guard closing dirty editor tabs with a queued in-app AlertDialog (never `window.confirm`).

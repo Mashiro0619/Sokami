@@ -58,6 +58,7 @@ class Shell extends Service implements ShellService {
     toggleBottom(): void;
     setTerminalDock(dock: TerminalDock): void;
     registerAsideTerminalToggle(handler: () => void): () => void;
+    setAsideTerminalActive(active: boolean): void;
   };
 
   constructor(
@@ -107,6 +108,10 @@ class Shell extends Service implements ShellService {
   registerAsideTerminalToggle(handler: () => void): () => void {
     return this.ops.registerAsideTerminalToggle(handler);
   }
+
+  setAsideTerminalActive(active: boolean): void {
+    this.ops.setAsideTerminalActive(active);
+  }
 }
 
 function presenceSource<T>(entries: Source<readonly T[]>): { source: Source<boolean>; dispose(): void } {
@@ -124,14 +129,19 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   const store = createShellViewStore();
   const narrow = createStore(false);
+  const asideOverlay = createStore(false);
   ctx.effect(() => {
     const wide = window.matchMedia(WIDE_QUERY);
-    const sync = (): void => narrow.set(!wide.matches);
+    const sync = (): void => {
+      const isNarrow = !wide.matches;
+      narrow.set(isNarrow);
+      if (isNarrow) asideOverlay.set(true);
+    };
     sync();
     wide.addEventListener("change", sync);
     return () => wide.removeEventListener("change", sync);
   });
-  const model = createShellModel({ narrow, store });
+  const model = createShellModel({ narrow, asideOverlay, store });
   ctx.effect(() => () => model.dispose());
 
   const asidePresence = presenceSource(ctx.slots.entries("workbench.aside"));
@@ -154,6 +164,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     else document.getElementById(SIDEBAR_TOGGLE_ID)?.focus();
   };
   let asideTerminalToggle: (() => void) | null = null;
+  const asideTerminalActive = createStore(false);
 
   new Shell(
     ctx,
@@ -176,6 +187,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         return () => {
           if (asideTerminalToggle === handler) asideTerminalToggle = null;
         };
+      },
+      setAsideTerminalActive: (active) => {
+        asideTerminalActive.set(active);
       },
     },
   );
@@ -217,17 +231,6 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     },
   });
 
-  ctx.effect(() => {
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
-      if (!narrow.getSnapshot() || !store.getSnapshot().overlayOpen) return;
-      event.preventDefault();
-      store.actions.setOverlayOpen(false);
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  });
-
   const restart = createRestartControl({
     store,
     connection: host.connection,
@@ -264,6 +267,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         onSidebarResize: (width) => store.actions.setSidebarWidth(width),
         onAsideResize: (width) => store.actions.setAsideWidth(width),
         onBottomResize: (height) => store.actions.setBottomHeight(height),
+        onAsideOverlayChange: (overlay) => asideOverlay.set(overlay),
         dismissSidebar: model.dismissSidebar,
         closeAside: model.closeAside,
         closeBottom: model.closeBottom,
@@ -298,8 +302,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         sources: {
           asideCommand,
           bottomCommand,
+          asideOpen: model.asideOpen,
           hasAside: asidePresence.source,
           hasBottom: bottomPresence.source,
+          asideTerminalActive,
         },
         onToggleAside: () => void ctx.commands.run(TOGGLE_ASIDE),
         onToggleBottom: () => void ctx.commands.run(TOGGLE_BOTTOM),

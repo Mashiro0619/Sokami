@@ -1,9 +1,10 @@
 // Parsing & saving `<dataDir>/hooks.json`, `<project>/.sokami/hooks.json`, and `<project>/.claude/settings.json`,
 // canonical SHA-256 trust digest computation, matcher evaluation, and project-dir variable substitution.
 
-import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { atomicWriteUtf8Sync } from "@sokami/text-io";
 import { HOOK_EVENTS, type HookEventName, type HookRule } from "./protocol.ts";
 
 const VALID_EVENT_SET = new Set<string>(HOOK_EVENTS);
@@ -109,19 +110,7 @@ export function parseHooksFile(filePath: string): { exists: boolean; rules: Hook
 /** Atomically writes `<dataDir>/hooks.json`. */
 export function writeGlobalHooksFile(filePath: string, rules: readonly HookRule[]): HookRule[] {
   const normalized = rules.map((r) => normalizeRule(r)).filter((r): r is HookRule => r !== null);
-  mkdirSync(dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.${randomBytes(4).toString("hex")}.tmp`;
-  try {
-    writeFileSync(tmp, `${JSON.stringify({ version: 1, rules: normalized }, null, 2)}\n`, "utf8");
-    renameSync(tmp, filePath);
-  } catch (error) {
-    try {
-      unlinkSync(tmp);
-    } catch {
-      // Ignore temp cleanup failure.
-    }
-    throw error;
-  }
+  atomicWriteUtf8Sync(filePath, `${JSON.stringify({ version: 1, rules: normalized }, null, 2)}\n`);
   return normalized;
 }
 
@@ -147,7 +136,7 @@ const REDOS_NESTED_QUANTIFIER_RE = /\([^)]*[+*][^)]*\)[+*{]|(?:[+*]|\{\d+,?\d*\}
 /**
  * Safely rewrites `${SOKAMI_PROJECT_DIR}` and `${CLAUDE_PROJECT_DIR}` into shell environment variable references
  * rather than splicing raw filesystem paths into the command string (prevents OS command injection via hostile directory names).
- * On Windows, returns `useDelayedExpansion: true` when rewritten so `cmd.exe /d /v:on /s /c` expands `!VAR!` AFTER metacharacter parsing.
+ * On Windows, emits delayed-expansion `!VAR!` syntax for `cmd.exe /d /v:on /s /c` so expansion happens AFTER metacharacter parsing.
  */
 export function expandHookCommandVars(
   command: string,

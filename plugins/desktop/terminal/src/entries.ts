@@ -11,11 +11,15 @@ import type { AvailableTerminalShell, TerminalShellPreference } from "@sokami/ho
 import type { ShellPreference } from "@sokami/host-tool-shell/protocol";
 import type { Source } from "@sokami/store";
 import type { TerminalWorkspaceDeps } from "./components/terminal-workspace.tsx";
-import type { TerminalStore } from "./store.ts";
+import type { TerminalStore, TerminalViewState } from "./store.ts";
 
 export interface BottomTerminalInjected {
   sources: {
     bottomOpen: Source<boolean>;
+    state: Source<TerminalViewState>;
+    scope: Source<PanelScope>;
+    connection: Source<ConnectionState>;
+    terminalDock: Source<TerminalDock>;
   };
   deps: TerminalWorkspaceDeps;
 }

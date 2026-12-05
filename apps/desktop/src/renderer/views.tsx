@@ -1,8 +1,11 @@
 // The startup view and the startup failure view: shown by the renderer entry before any plugin has a root.
 
 import { Button } from "@sokami/ui-desktop/components/button";
+import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Details } from "@sokami/ui-desktop/composed/details";
-import { useEffect, useState } from "react";
+import { RowError } from "@sokami/ui-desktop/composed/row-error";
+import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
+import { useState } from "react";
 import { STARTUP_TEXT_DELAY_MS, type StartupFailure } from "./startup.ts";
 import { t } from "./strings.ts";
 
@@ -13,27 +16,24 @@ function DragRegion() {
 
 /** The application name and one status line; both appear only after a short delay, so a fast start shows neither. */
 export function StartupView() {
-  const [visible, setVisible] = useState(false);
-
-  // The delay is the browser's timer, not React state.
-  useEffect(() => {
-    const timer = setTimeout(() => setVisible(true), STARTUP_TEXT_DELAY_MS);
-    return () => clearTimeout(timer);
-  }, []);
+  const visible = useLasting(true, STARTUP_TEXT_DELAY_MS);
 
   return (
     <>
       <DragRegion />
-      <div className="flex h-full flex-col items-center justify-center gap-2">
-        {visible ? (
-          <>
-            <p className="text-xl font-bold text-foreground">{t("boot.name")}</p>
-            <p className="text-sm text-muted-foreground" role="status">
-              {t("boot.starting")}
-            </p>
-          </>
-        ) : null}
-      </div>
+      <main className="flex h-full flex-col items-center justify-center gap-2">
+        <div role="status" className="flex flex-col items-center gap-2">
+          {visible ? (
+            <div className="flex animate-in flex-col items-center gap-2 duration-150 fade-in-0">
+              <h1 className="text-xl font-bold text-foreground">{t("boot.name")}</h1>
+              <p className="flex items-center gap-2 text-sm text-muted-foreground">
+                <Spinner className="size-3.5" />
+                <span>{t("boot.starting")}</span>
+              </p>
+            </div>
+          ) : null}
+        </div>
+      </main>
     </>
   );
 }
@@ -49,6 +49,8 @@ export interface StartupFailureViewProps {
 export function StartupFailureView({ failure, onRetry, onOpenLogs }: StartupFailureViewProps) {
   const [busy, setBusy] = useState<"retry" | "openLogs" | undefined>(undefined);
   const [actionFailed, setActionFailed] = useState(false);
+  const retryingSlowly = useLasting(busy === "retry");
+  const openingLogsSlowly = useLasting(busy === "openLogs");
 
   const run = (which: "retry" | "openLogs", action: () => Promise<void>): void => {
     setBusy(which);
@@ -75,11 +77,13 @@ export function StartupFailureView({ failure, onRetry, onOpenLogs }: StartupFail
           <div className="flex flex-wrap gap-2">
             {failure.actions.includes("retry") ? (
               <Button disabled={busy !== undefined} onClick={() => run("retry", onRetry)}>
+                {retryingSlowly ? <Spinner /> : null}
                 {t("failure.retry")}
               </Button>
             ) : null}
             {failure.actions.includes("openLogs") ? (
               <Button variant="outline" disabled={busy !== undefined} onClick={() => run("openLogs", onOpenLogs)}>
+                {openingLogsSlowly ? <Spinner /> : null}
                 {t("failure.openLogs")}
               </Button>
             ) : null}
@@ -89,11 +93,7 @@ export function StartupFailureView({ failure, onRetry, onOpenLogs }: StartupFail
               {t("failure.restartingHost")}
             </p>
           ) : null}
-          {actionFailed ? (
-            <p className="text-sm text-destructive" role="status">
-              {t("failure.actionFailed")}
-            </p>
-          ) : null}
+          {actionFailed ? <RowError className="mt-0 text-sm">{t("failure.actionFailed")}</RowError> : null}
         </div>
       </main>
     </>

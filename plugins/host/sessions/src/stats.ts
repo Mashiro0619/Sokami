@@ -86,24 +86,6 @@ export function hasSessionStatsActivity(stats: SessionStats): boolean {
   return stats.steps > 0 || stats.toolMs > 0 || usageSum(stats.usage) > 0 || usageSum(stats.auxiliaryUsage) > 0;
 }
 
-/** True when committing this event can change the folded `SessionStats` of its session. */
-export function isStatsRelevantEvent(event: SessionEvent): boolean {
-  switch (event.type) {
-    case "assistant.message":
-    case "tool.result":
-      return true;
-    case "compaction.completed":
-    case "session.renamed":
-      return event.body.usage !== undefined;
-    case "turn.started":
-      return event.body.retryOf !== undefined;
-    case "session.rewound":
-      return true;
-    default:
-      return false;
-  }
-}
-
 /**
  * Folds an entire durable session event log into authoritative `SessionStats`:
  * - `turns` counts distinct non-superseded turns that settled at least one assistant step.

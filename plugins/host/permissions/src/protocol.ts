@@ -130,8 +130,6 @@ export const PermissionErrorCode = {
   bannedPrefix: "permission.banned_prefix",
   exceedsAncestorCeiling: "permission.exceeds_ancestor_ceiling",
   invalidPattern: "permission.invalid_pattern",
-  alreadyResolved: "permission.already_resolved",
-  guardianCircuitOpen: "permission.guardian_circuit_open",
 } as const;
 export type PermissionErrorCode = (typeof PermissionErrorCode)[keyof typeof PermissionErrorCode];
 

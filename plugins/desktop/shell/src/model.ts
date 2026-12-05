@@ -4,7 +4,7 @@ import { createStore, type Source } from "@sokami/store";
 import type { ShellView, TerminalDock } from "./types.ts";
 import type { ShellViewStore } from "./view-store.ts";
 
-/** How the sidebar is on display. */
+/** How the sidebar or right aside is on display. */
 export type SidebarMode = "docked" | "hidden" | "overlay";
 
 /** A wide window follows the saved choice; a narrow one only shows the sidebar as an overlay. */
@@ -13,9 +13,17 @@ export function sidebarMode(narrow: boolean, collapsed: boolean, overlayOpen: bo
   return collapsed ? "hidden" : "docked";
 }
 
+/** A wide workspace follows the saved docked choice; a narrow one only shows the aside when explicitly opened as an overlay. */
+export function asideMode(overlay: boolean, asideOpen: boolean, asideOverlayOpen: boolean): SidebarMode {
+  if (overlay) return asideOverlayOpen ? "overlay" : "hidden";
+  return asideOpen ? "docked" : "hidden";
+}
+
 export interface ShellModelOptions {
   /** Whether the window is narrower than the threshold right now. */
   narrow: Source<boolean>;
+  /** Whether the right workbench aside cannot dock side-by-side right now. Defaults to `narrow`. */
+  asideOverlay?: Source<boolean>;
   store: ShellViewStore;
 }
 
@@ -42,21 +50,25 @@ export interface ShellModel {
 }
 
 /** Creates the reactive sources' logic over the view store. */
-export function createShellModel({ narrow, store }: ShellModelOptions): ShellModel {
+export function createShellModel({ narrow, asideOverlay = narrow, store }: ShellModelOptions): ShellModel {
   const view = createStore<ShellView>("workbench");
   const visibleNow = (): boolean => {
     const { sidebarCollapsed, overlayOpen } = store.getSnapshot();
     return sidebarMode(narrow.getSnapshot(), sidebarCollapsed, overlayOpen) !== "hidden";
   };
+  const asideVisibleNow = (): boolean => {
+    const { asideOpen: dockedOpen, asideOverlayOpen } = store.getSnapshot();
+    return asideMode(asideOverlay.getSnapshot(), dockedOpen, asideOverlayOpen) !== "hidden";
+  };
   const sidebarVisible = createStore(visibleNow());
-  const asideOpen = createStore(store.getSnapshot().asideOpen);
+  const asideOpen = createStore(asideVisibleNow());
   const bottomOpen = createStore(store.getSnapshot().bottomOpen);
   const terminalDock = createStore<TerminalDock>(store.getSnapshot().terminalDock);
 
   const refresh = (): void => {
     const snapshot = store.getSnapshot();
     sidebarVisible.set(visibleNow());
-    asideOpen.set(snapshot.asideOpen);
+    asideOpen.set(asideVisibleNow());
     bottomOpen.set(snapshot.bottomOpen);
     terminalDock.set(snapshot.terminalDock);
   };
@@ -64,6 +76,10 @@ export function createShellModel({ narrow, store }: ShellModelOptions): ShellMod
   const offNarrow = narrow.subscribe(() => {
     // Crossing the threshold in either direction closes the overlay; the saved choice is not touched.
     store.actions.setOverlayOpen(false);
+    refresh();
+  });
+  const offAsideOverlay = asideOverlay.subscribe(() => {
+    store.actions.setAsideOverlayOpen(false);
     refresh();
   });
   const offStore = store.subscribe(refresh);
@@ -76,7 +92,10 @@ export function createShellModel({ narrow, store }: ShellModelOptions): ShellMod
     terminalDock,
     showView(next) {
       if (view.getSnapshot() === next) return;
-      if (next !== "workbench") store.actions.setOverlayOpen(false);
+      if (next !== "workbench") {
+        store.actions.setOverlayOpen(false);
+        store.actions.setAsideOverlayOpen(false);
+      }
       view.set(next);
     },
     toggleSidebar() {
@@ -86,12 +105,18 @@ export function createShellModel({ narrow, store }: ShellModelOptions): ShellMod
     },
     dismissSidebar: () => store.actions.setOverlayOpen(false),
     setAsideOpen(open) {
-      store.actions.setAsideOpen(open);
+      if (asideOverlay.getSnapshot()) store.actions.setAsideOverlayOpen(open);
+      else store.actions.setAsideOpen(open);
     },
     toggleAside() {
-      store.actions.setAsideOpen(!store.getSnapshot().asideOpen);
+      const snapshot = store.getSnapshot();
+      if (asideOverlay.getSnapshot()) store.actions.setAsideOverlayOpen(!snapshot.asideOverlayOpen);
+      else store.actions.setAsideOpen(!snapshot.asideOpen);
     },
-    closeAside: () => store.actions.setAsideOpen(false),
+    closeAside: () => {
+      if (asideOverlay.getSnapshot()) store.actions.setAsideOverlayOpen(false);
+      else store.actions.setAsideOpen(false);
+    },
     setBottomOpen(open) {
       store.actions.setBottomOpen(open);
     },
@@ -104,6 +129,7 @@ export function createShellModel({ narrow, store }: ShellModelOptions): ShellMod
     },
     dispose() {
       offNarrow();
+      offAsideOverlay();
       offStore();
     },
   };

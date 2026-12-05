@@ -1,6 +1,7 @@
 // Settings page for `@sokami/desktop-skills`: manage Sokami-installed skills and explicitly import discovered external tool skills.
 
 import type { Translate } from "@sokami/desktop-i18n";
+import type { SourceHook } from "@sokami/desktop-slots";
 import type {
   ExternalSkillCandidate,
   ExternalSkillRootInfo,
@@ -11,9 +12,8 @@ import type {
   SkillSourceKind,
   SkillSummary,
 } from "@sokami/host-skills/protocol";
-import type { Source } from "@sokami/store";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@sokami/ui-desktop/components/accordion";
-import { Alert, AlertAction, AlertDescription } from "@sokami/ui-desktop/components/alert";
+import { Alert, AlertDescription } from "@sokami/ui-desktop/components/alert";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -26,6 +26,12 @@ import {
 } from "@sokami/ui-desktop/components/alert-dialog";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
+import {
+  CodeBlock,
+  CodeBlockActions,
+  CodeBlockContent,
+  CodeBlockCopyButton,
+} from "@sokami/ui-desktop/components/code-block";
 import {
   Dialog,
   DialogContent,
@@ -54,12 +60,18 @@ import {
   InputGroupButton,
   InputGroupInput,
 } from "@sokami/ui-desktop/components/input-group";
+import { ScrollArea } from "@sokami/ui-desktop/components/scroll-area";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { Switch } from "@sokami/ui-desktop/components/switch";
 import { Tabs, TabsList, TabsTrigger } from "@sokami/ui-desktop/components/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@sokami/ui-desktop/components/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
+import { ConfirmDialog } from "@sokami/ui-desktop/composed/confirm-dialog";
+import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
+import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { SettingGroup } from "@sokami/ui-desktop/composed/setting-row";
+import { TrustBanner } from "@sokami/ui-desktop/composed/trust-banner";
+import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import {
   AlertTriangle,
@@ -80,7 +92,7 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { type DragEvent, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { type DragEvent, useEffect, useRef, useState } from "react";
 
 export interface SkillsViewState {
   readonly loading: boolean;
@@ -95,8 +107,8 @@ export interface SkillsViewState {
 
 export interface SkillsSettingsProps {
   readonly t: Translate;
-  readonly stateSource: Source<SkillsViewState>;
-  readonly connectedSource: Source<boolean>;
+  readonly useState: SourceHook<SkillsViewState>;
+  readonly useConnected: SourceHook<boolean>;
   onReload(): Promise<void>;
   onRefresh(): Promise<void>;
   onToggleSkill(skillKey: string, enabled: boolean): Promise<void>;
@@ -110,7 +122,7 @@ export interface SkillsSettingsProps {
   onRemoveExtraDir(dir: string): Promise<void>;
   onTrustProject(projectId: NonNullable<ProjectSkillsTrustInfo["projectId"]>, digest: string): Promise<void>;
   onRevokeProjectTrust(projectId: NonNullable<ProjectSkillsTrustInfo["projectId"]>): Promise<void>;
-  onGetSkill(name: string): Promise<SkillDetail>;
+  onGetSkill(name: string, key?: string): Promise<SkillDetail>;
   onOpenFolder(path: string): void;
 }
 
@@ -137,8 +149,8 @@ const SOURCE_GROUPS: Array<{
 
 export function SkillsSettingsPage({
   t,
-  stateSource,
-  connectedSource,
+  useState: useSkillsState,
+  useConnected,
   onReload,
   onRefresh,
   onToggleSkill,
@@ -155,8 +167,8 @@ export function SkillsSettingsPage({
   onGetSkill,
   onOpenFolder,
 }: SkillsSettingsProps) {
-  const state = useSyncExternalStore(stateSource.subscribe, stateSource.getSnapshot);
-  const connected = useSyncExternalStore(connectedSource.subscribe, connectedSource.getSnapshot);
+  const state = useSkillsState();
+  const connected = useConnected();
 
   const [tab, setTab] = useState<"installed" | "discover">("installed");
   const [query, setQuery] = useState("");
@@ -168,10 +180,14 @@ export function SkillsSettingsPage({
   const [draggingFiles, setDraggingFiles] = useState(false);
   const dragDepthRef = useRef(0);
   const [refreshing, setRefreshing] = useState(false);
+  const refreshingSlow = useLasting(refreshing);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [trustBusy, setTrustBusy] = useState(false);
   const [previewName, setPreviewName] = useState<string | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewDetail, setPreviewDetail] = useState<SkillDetail | null>(null);
+  const [removeSkillTarget, setRemoveSkillTarget] = useState<SkillSummary | null>(null);
+  const [removeDirTarget, setRemoveDirTarget] = useState<string | null>(null);
   const previewGenRef = useRef(0);
 
   const handleOpenPreview = async (skill: SkillSummary): Promise<void> => {
@@ -180,7 +196,7 @@ export function SkillsSettingsPage({
     setPreviewDetail(null);
     setPreviewLoading(true);
     try {
-      const detail = await onGetSkill(skill.name);
+      const detail = await onGetSkill(skill.name, skill.key);
       if (previewGenRef.current !== gen) return;
       setPreviewDetail(detail);
     } catch (error) {
@@ -240,29 +256,32 @@ export function SkillsSettingsPage({
   })();
 
   const handleToggle = async (skill: SkillSummary, checked: boolean): Promise<void> => {
+    setActionError(null);
     setBusyKey(skill.key);
     try {
       await onToggleSkill(skill.key, checked);
     } catch {
-      toast(t("skills.settings.toggleFailed"));
+      setActionError(t("skills.settings.toggleFailed"));
     } finally {
       setBusyKey(null);
     }
   };
 
   const handleRemove = async (skill: SkillSummary): Promise<void> => {
+    setActionError(null);
     setBusyKey(skill.key);
     try {
       await onRemoveSkill(skill.name);
       toast(t("skills.settings.removeDone", { name: skill.name }));
     } catch {
-      toast(t("skills.settings.actionFailed"));
+      setActionError(t("skills.settings.actionFailed"));
     } finally {
       setBusyKey(null);
     }
   };
 
   const handleImportOne = async (cand: ExternalSkillCandidate, overwrite: boolean): Promise<void> => {
+    setActionError(null);
     setBusyKey(cand.id);
     try {
       const res = await onImportSkills([cand.sourceBaseDir], overwrite);
@@ -272,7 +291,7 @@ export function SkillsSettingsPage({
         toast(t("skills.settings.importSkipped", { name: cand.name }));
       }
     } catch {
-      toast(t("skills.settings.actionFailed"));
+      setActionError(t("skills.settings.actionFailed"));
     } finally {
       setBusyKey(null);
     }
@@ -280,6 +299,7 @@ export function SkillsSettingsPage({
 
   const handleImportAllUnimported = async (): Promise<void> => {
     if (dedupedUnimportedDirs.length === 0) return;
+    setActionError(null);
     const CHUNK_SIZE = 64;
     setImportingAll(true);
     let totalImported = 0;
@@ -294,18 +314,26 @@ export function SkillsSettingsPage({
       toast(t("skills.settings.importBatchDone", { imported: totalImported, skipped: totalSkipped }));
     } catch {
       if (totalImported > 0) void onReload();
-      toast(t("skills.settings.actionFailed"));
+      setActionError(t("skills.settings.actionFailed"));
     } finally {
       setImportingAll(false);
     }
   };
 
-  const runLocalImport = async (paths: string[]): Promise<void> => {
+  const runLocalImport = async (paths: string[], overwrite = false): Promise<void> => {
     if (paths.length === 0) return;
+    setActionError(null);
     setImportingLocal(true);
     try {
-      const res = await onImportLocalSkills(paths, false);
-      if (res.skipped.length > 0) {
+      const res = await onImportLocalSkills(paths, overwrite);
+      if (overwrite) {
+        setPendingConflict(null);
+        toast(
+          res.imported.length === 1 && res.imported[0] !== undefined
+            ? t("skills.settings.localOverwriteDoneOne", { name: res.imported[0] })
+            : t("skills.settings.localOverwriteDoneMany", { count: res.imported.length }),
+        );
+      } else if (res.skipped.length > 0) {
         setPendingConflict({ paths, imported: res.imported, skipped: res.skipped });
       } else if (res.imported.length === 1 && res.imported[0] !== undefined) {
         toast(t("skills.settings.importDoneOne", { name: res.imported[0] }));
@@ -314,51 +342,34 @@ export function SkillsSettingsPage({
       }
     } catch (error) {
       const reason = error instanceof Error && error.message.trim() !== "" ? error.message.trim() : null;
-      toast(reason !== null ? t("skills.settings.localImportFailed", { reason }) : t("skills.settings.actionFailed"));
+      setActionError(
+        reason !== null ? t("skills.settings.localImportFailed", { reason }) : t("skills.settings.actionFailed"),
+      );
     } finally {
       setImportingLocal(false);
     }
   };
 
-  const handleImportLocalFolder = async (): Promise<void> => {
+  const pickAndImportLocal = async (pick: () => Promise<string[]>): Promise<void> => {
+    setActionError(null);
     try {
+      const picked = await pick();
+      if (picked.length > 0) await runLocalImport(picked);
+    } catch {
+      setActionError(t("skills.settings.actionFailed"));
+    }
+  };
+
+  const handleImportLocalFolder = (): Promise<void> =>
+    pickAndImportLocal(async () => {
       const picked = await onPickLocalSkillFolder();
-      if (picked === null) return;
-      await runLocalImport([picked]);
-    } catch {
-      toast(t("skills.settings.actionFailed"));
-    }
-  };
+      return picked === null ? [] : [picked];
+    });
 
-  const handleImportLocalFiles = async (): Promise<void> => {
-    try {
-      const picked = await onPickLocalSkillFiles();
-      if (picked.length === 0) return;
-      await runLocalImport(picked);
-    } catch {
-      toast(t("skills.settings.actionFailed"));
-    }
-  };
+  const handleImportLocalFiles = (): Promise<void> => pickAndImportLocal(onPickLocalSkillFiles);
 
-  const handleConfirmOverwrite = async (): Promise<void> => {
-    if (pendingConflict === null) return;
-    const conflict = pendingConflict;
-    setImportingLocal(true);
-    try {
-      const res = await onImportLocalSkills(conflict.paths, true);
-      setPendingConflict(null);
-      if (res.imported.length === 1 && res.imported[0] !== undefined) {
-        toast(t("skills.settings.localOverwriteDoneOne", { name: res.imported[0] }));
-      } else {
-        toast(t("skills.settings.localOverwriteDoneMany", { count: res.imported.length }));
-      }
-    } catch (error) {
-      const reason = error instanceof Error && error.message.trim() !== "" ? error.message.trim() : null;
-      toast(reason !== null ? t("skills.settings.localImportFailed", { reason }) : t("skills.settings.actionFailed"));
-    } finally {
-      setImportingLocal(false);
-    }
-  };
+  const handleConfirmOverwrite = (): Promise<void> =>
+    pendingConflict === null ? Promise.resolve() : runLocalImport(pendingConflict.paths, true);
 
   const handleDragEnter = (event: DragEvent<HTMLDivElement>): void => {
     if (tab !== "installed" || !connected || !event.dataTransfer.types.includes("Files")) return;
@@ -423,35 +434,39 @@ export function SkillsSettingsPage({
   );
 
   const handleRefresh = async (): Promise<void> => {
+    setActionError(null);
     setRefreshing(true);
     try {
       await onRefresh();
     } catch {
-      toast(t("skills.settings.actionFailed"));
+      setActionError(t("skills.settings.actionFailed"));
     } finally {
       setRefreshing(false);
     }
   };
 
   const handleAddDir = async (): Promise<void> => {
+    setActionError(null);
     try {
       await onAddExtraDir();
     } catch {
-      toast(t("skills.settings.actionFailed"));
+      setActionError(t("skills.settings.actionFailed"));
     }
   };
 
   const handleRemoveDir = async (dir: string): Promise<void> => {
+    setActionError(null);
     try {
       await onRemoveExtraDir(dir);
     } catch {
-      toast(t("skills.settings.actionFailed"));
+      setActionError(t("skills.settings.actionFailed"));
     }
   };
 
   const handleTrustToggle = async (): Promise<void> => {
     const trust = state.projectTrust;
     if (trust === null || trust.projectId === null) return;
+    setActionError(null);
     setTrustBusy(true);
     try {
       if (trust.trusted) {
@@ -462,7 +477,7 @@ export function SkillsSettingsPage({
         toast(t("skills.settings.trustDone"));
       }
     } catch {
-      toast(t("skills.settings.actionFailed"));
+      setActionError(t("skills.settings.actionFailed"));
     } finally {
       setTrustBusy(false);
     }
@@ -512,7 +527,7 @@ export function SkillsSettingsPage({
         <div className="flex flex-wrap items-center gap-2">
           {tab === "installed" ? (
             <>
-              {renderLocalImportMenu("default")}
+              {renderLocalImportMenu(state.skills.length === 0 ? "outline" : "default")}
               <Tooltip>
                 <TooltipTrigger
                   render={
@@ -549,11 +564,13 @@ export function SkillsSettingsPage({
             disabled={!connected || refreshing}
             onClick={() => void handleRefresh()}
           >
-            <RefreshCw className={cn("size-3.5", refreshing && "animate-spin")} />
+            <RefreshCw className={cn("size-3.5", refreshingSlow && "animate-spin")} />
             {t("skills.settings.refresh")}
           </Button>
         </div>
       </div>
+
+      {actionError !== null ? <RowError>{actionError}</RowError> : null}
 
       {/* Search bar using official InputGroup */}
       <InputGroup className="h-8">
@@ -563,6 +580,14 @@ export function SkillsSettingsPage({
         <InputGroupInput
           value={query}
           onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+            if (e.key === "Escape" && query !== "") {
+              e.preventDefault();
+              e.stopPropagation();
+              setQuery("");
+            }
+          }}
           placeholder={t("skills.settings.searchPlaceholder")}
           aria-label={t("skills.settings.searchPlaceholder")}
           className="h-8 text-sm"
@@ -580,28 +605,21 @@ export function SkillsSettingsPage({
       {tab === "installed" ? (
         <>
           {state.projectTrust !== null && state.projectTrust.projectId !== null ? (
-            <Alert
-              variant={state.projectTrust.trusted ? "default" : "warning"}
-              className="has-data-[slot=alert-action]:pr-30"
-            >
-              <AlertTriangle aria-hidden="true" />
-              <AlertDescription className="text-xs">
-                {state.projectTrust.trusted
+            <TrustBanner
+              trusted={state.projectTrust.trusted}
+              message={
+                state.projectTrust.trusted
                   ? t("skills.settings.trustedBanner", { count: state.projectTrust.count })
-                  : t("skills.settings.untrustedBanner", { count: state.projectTrust.count })}
-              </AlertDescription>
-              <AlertAction>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant={state.projectTrust.trusted ? "outline" : "default"}
-                  disabled={!connected || trustBusy}
-                  onClick={() => void handleTrustToggle()}
-                >
-                  {state.projectTrust.trusted ? t("skills.settings.revokeTrust") : t("skills.settings.trustProject")}
-                </Button>
-              </AlertAction>
-            </Alert>
+                  : t("skills.settings.untrustedBanner", { count: state.projectTrust.count })
+              }
+              digest={state.projectTrust.digest}
+              actionLabel={
+                state.projectTrust.trusted ? t("skills.settings.revokeTrust") : t("skills.settings.trustProject")
+              }
+              actionDisabled={!connected}
+              busy={trustBusy}
+              onAction={() => void handleTrustToggle()}
+            />
           ) : null}
 
           {state.diagnostics.length > 0 ? (
@@ -696,58 +714,31 @@ export function SkillsSettingsPage({
                               </Tooltip>
                             </div>
                             <div className="flex shrink-0 items-center gap-1.5">
-                              <Tooltip>
-                                <TooltipTrigger
-                                  render={
-                                    <Button
-                                      type="button"
-                                      variant="ghost"
-                                      size="icon-xs"
-                                      aria-label={t("skills.settings.previewSkill")}
-                                      disabled={!connected}
-                                      onClick={() => void handleOpenPreview(skill)}
-                                    />
-                                  }
-                                >
-                                  <Eye className="size-3.5 text-muted-foreground" />
-                                </TooltipTrigger>
-                                <TooltipContent>{t("skills.settings.previewSkill")}</TooltipContent>
-                              </Tooltip>
-                              <Tooltip>
-                                <TooltipTrigger
-                                  render={
-                                    <Button
-                                      type="button"
-                                      variant="ghost"
-                                      size="icon-xs"
-                                      aria-label={t("skills.settings.openFolder")}
-                                      onClick={() => onOpenFolder(skill.filePath)}
-                                    />
-                                  }
-                                >
-                                  <FolderOpen className="size-3.5 text-muted-foreground" />
-                                </TooltipTrigger>
-                                <TooltipContent>{t("skills.settings.openFolder")}</TooltipContent>
-                              </Tooltip>
+                              <IconActionButton
+                                tooltip={t("skills.settings.previewSkill")}
+                                size="icon-xs"
+                                disabled={!connected}
+                                onClick={() => void handleOpenPreview(skill)}
+                              >
+                                <Eye className="size-3.5 text-muted-foreground" />
+                              </IconActionButton>
+                              <IconActionButton
+                                tooltip={t("skills.settings.openFolder")}
+                                size="icon-xs"
+                                onClick={() => onOpenFolder(skill.filePath)}
+                              >
+                                <FolderOpen className="size-3.5 text-muted-foreground" />
+                              </IconActionButton>
                               {skill.managed === true ? (
-                                <Tooltip>
-                                  <TooltipTrigger
-                                    render={
-                                      <Button
-                                        type="button"
-                                        variant="ghost"
-                                        size="icon-xs"
-                                        className="text-muted-foreground hover:text-destructive"
-                                        aria-label={t("skills.settings.removeSkill")}
-                                        disabled={!connected || busyKey === skill.key}
-                                        onClick={() => void handleRemove(skill)}
-                                      />
-                                    }
-                                  >
-                                    <Trash2 className="size-3.5" />
-                                  </TooltipTrigger>
-                                  <TooltipContent>{t("skills.settings.removeSkill")}</TooltipContent>
-                                </Tooltip>
+                                <IconActionButton
+                                  tooltip={t("skills.settings.removeSkill")}
+                                  size="icon-xs"
+                                  className="text-muted-foreground hover:text-destructive"
+                                  disabled={!connected || busyKey === skill.key}
+                                  onClick={() => setRemoveSkillTarget(skill)}
+                                >
+                                  <Trash2 className="size-3.5" />
+                                </IconActionButton>
                               ) : null}
                               <Switch
                                 aria-label={skill.name}
@@ -803,42 +794,24 @@ export function SkillsSettingsPage({
                             {root.label}
                           </Badge>
                           {root.exists ? (
-                            <Tooltip>
-                              <TooltipTrigger
-                                render={
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="icon-xs"
-                                    aria-label={t("skills.settings.openFolder")}
-                                    onClick={() => onOpenFolder(root.dir)}
-                                  />
-                                }
-                              >
-                                <FolderOpen className="size-3.5 text-muted-foreground" />
-                              </TooltipTrigger>
-                              <TooltipContent>{t("skills.settings.openFolder")}</TooltipContent>
-                            </Tooltip>
+                            <IconActionButton
+                              tooltip={t("skills.settings.openFolder")}
+                              size="icon-xs"
+                              onClick={() => onOpenFolder(root.dir)}
+                            >
+                              <FolderOpen className="size-3.5 text-muted-foreground" />
+                            </IconActionButton>
                           ) : null}
                           {isExtra ? (
-                            <Tooltip>
-                              <TooltipTrigger
-                                render={
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="icon-xs"
-                                    className="text-muted-foreground hover:text-destructive"
-                                    disabled={!connected}
-                                    aria-label={t("skills.settings.removeDir")}
-                                    onClick={() => void handleRemoveDir(root.dir)}
-                                  />
-                                }
-                              >
-                                <Trash2 className="size-3.5" />
-                              </TooltipTrigger>
-                              <TooltipContent>{t("skills.settings.removeDir")}</TooltipContent>
-                            </Tooltip>
+                            <IconActionButton
+                              tooltip={t("skills.settings.removeDir")}
+                              size="icon-xs"
+                              className="text-muted-foreground hover:text-destructive"
+                              disabled={!connected}
+                              onClick={() => setRemoveDirTarget(root.dir)}
+                            >
+                              <Trash2 className="size-3.5" />
+                            </IconActionButton>
                           ) : null}
                         </div>
                       );
@@ -928,22 +901,13 @@ export function SkillsSettingsPage({
                       </div>
 
                       <div className="flex shrink-0 items-center gap-1.5">
-                        <Tooltip>
-                          <TooltipTrigger
-                            render={
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon-xs"
-                                aria-label={t("skills.settings.openFolder")}
-                                onClick={() => onOpenFolder(cand.filePath)}
-                              />
-                            }
-                          >
-                            <FolderOpen className="size-3.5 text-muted-foreground" />
-                          </TooltipTrigger>
-                          <TooltipContent>{t("skills.settings.openFolder")}</TooltipContent>
-                        </Tooltip>
+                        <IconActionButton
+                          tooltip={t("skills.settings.openFolder")}
+                          size="icon-xs"
+                          onClick={() => onOpenFolder(cand.filePath)}
+                        >
+                          <FolderOpen className="size-3.5 text-muted-foreground" />
+                        </IconActionButton>
                         {cand.importStatus === "imported" ? (
                           <Badge variant="success">
                             <Check className="size-3" />
@@ -1012,7 +976,11 @@ export function SkillsSettingsPage({
           ) : null}
           <AlertDialogFooter>
             <AlertDialogCancel disabled={importingLocal}>{t("skills.settings.conflictKeep")}</AlertDialogCancel>
-            <AlertDialogAction disabled={importingLocal} onClick={() => void handleConfirmOverwrite()}>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={importingLocal}
+              onClick={() => void handleConfirmOverwrite()}
+            >
               {t("skills.settings.conflictOverwrite")}
             </AlertDialogAction>
           </AlertDialogFooter>
@@ -1030,8 +998,12 @@ export function SkillsSettingsPage({
           }
         }}
       >
-        <DialogContent className="flex max-h-[80vh] max-w-2xl flex-col gap-3">
-          <DialogHeader>
+        <DialogContent
+          showCloseButton
+          closeLabel={t("skills.settings.previewClose")}
+          className="flex max-h-[80vh] flex-col gap-3 overflow-hidden sm:max-w-2xl"
+        >
+          <DialogHeader className="shrink-0 pr-8">
             <DialogTitle className="font-mono text-base">/{previewName ?? ""}</DialogTitle>
             <DialogDescription className="truncate font-mono text-xs">
               {previewDetail !== null ? `${previewDetail.sourceLabel} · ${previewDetail.filePath}` : ""}
@@ -1040,38 +1012,80 @@ export function SkillsSettingsPage({
           {previewLoading ? (
             <p className="py-6 text-center text-xs text-muted-foreground">{t("skills.settings.previewLoading")}</p>
           ) : previewDetail !== null ? (
-            <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1">
-              {previewDetail.allowedTools !== undefined && previewDetail.allowedTools.length > 0 ? (
-                <p className="text-xs text-muted-foreground">
-                  {t("skills.settings.previewAllowedTools", { tools: previewDetail.allowedTools.join(", ") })}
-                </p>
-              ) : null}
-              <pre className="rounded-md border border-border bg-muted/40 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words text-foreground">
-                {previewDetail.body}
-              </pre>
-              {previewDetail.files.length > 0 ? (
-                <div className="flex flex-col gap-1.5">
-                  <span className="text-xs font-medium text-muted-foreground">
-                    {t("skills.settings.previewCompanions", { count: previewDetail.files.length })}
-                  </span>
-                  <div className="flex flex-wrap gap-1.5">
-                    {previewDetail.files.map((rel) => (
-                      <Badge key={rel} variant="outline" className="font-mono text-xs">
-                        {rel}
-                      </Badge>
-                    ))}
+            <ScrollArea className="min-h-0 flex-1">
+              <div className="flex flex-col gap-3 pr-2">
+                {previewDetail.allowedTools !== undefined && previewDetail.allowedTools.length > 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    {t("skills.settings.previewAllowedTools", { tools: previewDetail.allowedTools.join(", ") })}
+                  </p>
+                ) : null}
+                <CodeBlock size="sm">
+                  <CodeBlockActions>
+                    <CodeBlockCopyButton
+                      value={previewDetail.body}
+                      copyLabel={t("skills.settings.copyBody")}
+                      copiedLabel={t("skills.settings.copied")}
+                    />
+                  </CodeBlockActions>
+                  <CodeBlockContent wrap className="leading-relaxed">
+                    {previewDetail.body}
+                  </CodeBlockContent>
+                </CodeBlock>
+                {previewDetail.files.length > 0 ? (
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-xs font-medium text-muted-foreground">
+                      {t("skills.settings.previewCompanions", { count: previewDetail.files.length })}
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {previewDetail.files.map((rel) => (
+                        <Badge key={rel} variant="outline" className="font-mono text-xs">
+                          {rel}
+                        </Badge>
+                      ))}
+                    </div>
                   </div>
-                </div>
-              ) : null}
-            </div>
+                ) : null}
+              </div>
+            </ScrollArea>
           ) : null}
-          <DialogFooter>
+          <DialogFooter className="shrink-0">
             <Button type="button" variant="outline" size="sm" onClick={() => setPreviewName(null)}>
               {t("skills.settings.previewClose")}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      <ConfirmDialog
+        open={removeSkillTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setRemoveSkillTarget(null);
+        }}
+        title={t("skills.settings.removeSkillConfirmTitle")}
+        description={t("skills.settings.removeSkillConfirmBody", { name: removeSkillTarget?.name ?? "" })}
+        cancelLabel={t("skills.settings.confirmCancel")}
+        confirmLabel={t("skills.settings.removeSkill")}
+        confirmVariant="destructive"
+        onConfirm={() => {
+          if (removeSkillTarget === null) return;
+          return handleRemove(removeSkillTarget);
+        }}
+      />
+
+      <ConfirmDialog
+        open={removeDirTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setRemoveDirTarget(null);
+        }}
+        title={t("skills.settings.removeDirConfirmTitle")}
+        description={t("skills.settings.removeDirConfirmBody", { dir: removeDirTarget ?? "" })}
+        cancelLabel={t("skills.settings.confirmCancel")}
+        confirmLabel={t("skills.settings.removeDir")}
+        confirmVariant="destructive"
+        onConfirm={() => {
+          if (removeDirTarget === null) return;
+          return handleRemoveDir(removeDirTarget);
+        }}
+      />
     </section>
   );
 }

@@ -131,7 +131,7 @@ preload 一侧：
 
 | 接口 | 规则 |
 |---|---|
-| 窗口控制：最小化、最大化与还原、关闭 | 没有参数，只作用于发起调用的窗口 |
+| 窗口焦点与提醒 | `window.isFocused()`（无参只读）与 `window.flashFrame(flash: boolean)`，仅作用于发起调用的窗口；最小化、最大化与关闭由系统原生标题栏按钮处理 |
 | 选择文件夹 | 对话框挂在发起调用的窗口上，同一个窗口同时只开一个。返回用户选定的一个绝对路径，或表示取消的空值。界面把路径交给 Host 的 `project/add`，Host 再校验一次 |
 | 选择文件 | 对话框挂在发起调用的窗口上（支持多选与可选扩展名过滤）。返回绝对路径数组，界面交由对应 Host 插件（如 `resource/stageFile`、`skills/importLocal`）完成路径、格式与体积校验后复制入库 |
 | 拖拽文件真实路径 | preload 通过 Electron `webUtils.getPathForFile(file)` 把拖放进窗口的 `File` 对象解析为本机绝对路径（沙箱下 `File.path` 不可读），随后经 `resource/stageFile` 交由 Host 读取 |

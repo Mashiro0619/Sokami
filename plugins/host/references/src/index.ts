@@ -149,6 +149,10 @@ export class ReferenceService extends Service {
     this.fileIndex.invalidate(key);
   }
 
+  dropProject(key: string): void {
+    this.fileIndex.drop(key);
+  }
+
   async listFiles(input: {
     projectId?: ProjectId | null;
     sessionId?: SessionId;
@@ -265,13 +269,20 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
 
   ctx.on("projects/removed", (projectId: ProjectId) => {
+    service.dropProject(projectId);
+  });
+  ctx.on("projects/relocated", (projectId: ProjectId) => {
     service.invalidateProject(projectId);
   });
-  ctx.on("sessions/workspaceMutated", (projectId: ProjectId) => {
-    service.invalidateProject(projectId);
+  ctx.on("sessions/workspaceMutated", (projectId: ProjectId | null, sessionId?: SessionId) => {
+    if (projectId !== null) service.invalidateProject(projectId);
+    if (sessionId !== undefined) {
+      service.invalidateProject(`wt:${sessionId}`);
+      service.invalidateProject(`ses:${sessionId}`);
+    }
   });
   ctx.on("sessions/deleted", (sessionId: SessionId) => {
-    service.invalidateProject(`wt:${sessionId}`);
-    service.invalidateProject(`ses:${sessionId}`);
+    service.dropProject(`wt:${sessionId}`);
+    service.dropProject(`ses:${sessionId}`);
   });
 }

@@ -4,16 +4,22 @@ import { type Context, Service } from "@deepseek-ai/cordis";
 import type { JsonValue, SettingKey, SettingValues } from "@sokami/contracts";
 import type { Source } from "@sokami/store";
 import type { SettingsCore, SettingsStatus } from "./model.ts";
-import type { SettingsModel, ViewSettingDefinition, ViewSettingKey } from "./types.ts";
+import type { SettingsModel, SettingsPageGuard, ViewSettingDefinition, ViewSettingKey } from "./types.ts";
 
 /** `ctx.settings`. */
 export class SettingsService extends Service implements SettingsModel {
   readonly status: Source<SettingsStatus>;
   private readonly model: SettingsCore;
+  private readonly registerGuard: (pageKey: string, guard: SettingsPageGuard) => () => void;
 
-  constructor(ctx: Context, model: SettingsCore) {
+  constructor(
+    ctx: Context,
+    model: SettingsCore,
+    registerGuard: (pageKey: string, guard: SettingsPageGuard) => () => void,
+  ) {
     super(ctx, "settings");
     this.model = model;
+    this.registerGuard = registerGuard;
     this.status = model.status;
   }
 
@@ -36,5 +42,10 @@ export class SettingsService extends Service implements SettingsModel {
 
   source<K extends SettingKey>(key: K): Source<SettingValues[K] | undefined> {
     return this.model.source(key) as Source<SettingValues[K] | undefined>;
+  }
+
+  registerPageGuard(pageKey: string, guard: SettingsPageGuard): () => void {
+    const registerGuard = this.registerGuard;
+    return this.ctx.effect(() => registerGuard(pageKey, guard));
   }
 }

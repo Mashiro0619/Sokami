@@ -3,8 +3,8 @@
 import type { Context } from "@deepseek-ai/cordis";
 import { isId, type JsonObject, type ModelId, type ModelProviderId, type ParamsOf } from "@sokami/contracts";
 import { z } from "zod";
-import { API_KEY_ENV_PATTERN, BASE_URL_MAX_LENGTH, isValidEndpointUrl } from "./endpoint.ts";
-import { ModelLimits } from "./protocol.ts";
+import { API_KEY_ENV_PATTERN, BASE_URL_MAX_LENGTH, isValidEndpointUrl, isValidProxyUrl } from "./endpoint.ts";
+import { MODEL_PROTOCOLS, ModelLimits } from "./protocol.ts";
 import type { ModelRequests } from "./requests.ts";
 import type { ConfigStore } from "./store.ts";
 
@@ -22,7 +22,7 @@ const KEY_CHARACTERS = /^[\x21-\x7E]+$/;
 const providerId = z.custom<ModelProviderId>((value) => isId("mpr", value));
 const modelKey = z.custom<ModelId>((value) => isId("mdl", value));
 const revision = z.string().regex(/^[1-9][0-9]*$/);
-const protocol = z.enum(["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"]);
+const protocol = z.enum(MODEL_PROTOCOLS);
 const protocolsList = z
   .array(protocol)
   .min(1)
@@ -81,20 +81,7 @@ const compat = z
 const proxyUrl = z
   .string()
   .max(ModelLimits.proxyUrlMaxLength)
-  .refine((value) => {
-    const text = value.trim();
-    if (!URL.canParse(text)) return false;
-    const url = new URL(text);
-    return (
-      (url.protocol === "http:" ||
-        url.protocol === "https:" ||
-        url.protocol === "socks5:" ||
-        url.protocol === "socks5h:") &&
-      url.hostname !== "" &&
-      !text.includes("?") &&
-      !text.includes("#")
-    );
-  }, "must be an http(s) or socks5(h) proxy URL");
+  .refine((value) => isValidProxyUrl(value), "must be an http(s) or socks5(h) proxy URL");
 
 const providerProxy = z.discriminatedUnion("mode", [
   z.strictObject({ mode: z.literal("inherit") }),
@@ -129,20 +116,24 @@ const QUERY_MESSAGE = "baseUrl must not include a query string unless fullUrl is
 /** The params schema of `modelProvider/list`. */
 export const providerListSchema: z.ZodType<ParamsOf<"modelProvider/list">> = z.strictObject({});
 
+const providerOptionalFields = {
+  fullUrl: z.boolean().exactOptional(),
+  apiKeyEnv: apiKeyEnv.exactOptional(),
+  authMode: authMode.exactOptional(),
+  cacheRetention: cacheRetention.exactOptional(),
+  headers: headers.exactOptional(),
+  compat: compat.exactOptional(),
+  proxy: providerProxy.exactOptional(),
+};
+
 /** The params schema of `modelProvider/create`. */
 export const providerCreateSchema: z.ZodType<ParamsOf<"modelProvider/create">> = z
   .strictObject({
     name: providerName,
     protocol,
     baseUrl: anyEndpointUrl,
-    fullUrl: z.boolean().exactOptional(),
     apiKey: apiKey.exactOptional(),
-    apiKeyEnv: apiKeyEnv.exactOptional(),
-    authMode: authMode.exactOptional(),
-    cacheRetention: cacheRetention.exactOptional(),
-    headers: headers.exactOptional(),
-    compat: compat.exactOptional(),
-    proxy: providerProxy.exactOptional(),
+    ...providerOptionalFields,
   })
   .refine((value) => isValidEndpointUrl(value.baseUrl, value.fullUrl ?? false), QUERY_MESSAGE);
 
@@ -155,14 +146,8 @@ export const providerUpdateSchema: z.ZodType<ParamsOf<"modelProvider/update">> =
       name: providerName.exactOptional(),
       protocol: protocol.exactOptional(),
       baseUrl: anyEndpointUrl.exactOptional(),
-      fullUrl: z.boolean().exactOptional(),
       apiKey: apiKey.nullable().exactOptional(),
-      apiKeyEnv: apiKeyEnv.exactOptional(),
-      authMode: authMode.exactOptional(),
-      cacheRetention: cacheRetention.exactOptional(),
-      headers: headers.exactOptional(),
-      compat: compat.exactOptional(),
-      proxy: providerProxy.exactOptional(),
+      ...providerOptionalFields,
     })
     .refine(
       (patch) => patch.baseUrl === undefined || patch.fullUrl !== false || isValidEndpointUrl(patch.baseUrl, false),
@@ -178,14 +163,8 @@ const draft = z
     providerId: providerId.exactOptional(),
     protocol,
     baseUrl: anyEndpointUrl,
-    fullUrl: z.boolean().exactOptional(),
     apiKey: apiKey.nullable().exactOptional(),
-    apiKeyEnv: apiKeyEnv.exactOptional(),
-    authMode: authMode.exactOptional(),
-    cacheRetention: cacheRetention.exactOptional(),
-    headers: headers.exactOptional(),
-    compat: compat.exactOptional(),
-    proxy: providerProxy.exactOptional(),
+    ...providerOptionalFields,
   })
   .refine(
     (value) =>
@@ -253,24 +232,28 @@ export const providerImportConfigSchema: z.ZodType<ParamsOf<"modelProvider/impor
   }),
 });
 
+const modelOptionalFields = {
+  name: modelName.exactOptional(),
+  protocol: protocol.nullable().exactOptional(),
+  protocols: protocolsList.nullable().exactOptional(),
+  baseUrl: anyEndpointUrl.nullable().exactOptional(),
+  fullUrl: z.boolean().exactOptional(),
+  contextWindow: tokens.exactOptional(),
+  maxOutputTokens: tokens.exactOptional(),
+  reasoningLevels: reasoningLevels.exactOptional(),
+  reasoningOffParam: reasoningOffParam.exactOptional(),
+  input: input.exactOptional(),
+  compat: compat.exactOptional(),
+  authMode: authMode.nullable().exactOptional(),
+  cacheRetention: cacheRetention.nullable().exactOptional(),
+};
+
 /** The params schema of `model/create`. */
 export const modelCreateSchema: z.ZodType<ParamsOf<"model/create">> = z
   .strictObject({
     providerId,
     modelId: upstreamModelId,
-    name: modelName.exactOptional(),
-    protocol: protocol.nullable().exactOptional(),
-    protocols: protocolsList.nullable().exactOptional(),
-    baseUrl: anyEndpointUrl.nullable().exactOptional(),
-    fullUrl: z.boolean().exactOptional(),
-    contextWindow: tokens.exactOptional(),
-    maxOutputTokens: tokens.exactOptional(),
-    reasoningLevels: reasoningLevels.exactOptional(),
-    reasoningOffParam: reasoningOffParam.exactOptional(),
-    input: input.exactOptional(),
-    compat: compat.exactOptional(),
-    authMode: authMode.nullable().exactOptional(),
-    cacheRetention: cacheRetention.nullable().exactOptional(),
+    ...modelOptionalFields,
   })
   .refine(fits, FITS_MESSAGE)
   .refine(
@@ -288,19 +271,7 @@ export const modelUpdateSchema: z.ZodType<ParamsOf<"model/update">> = z.strictOb
   patch: z
     .strictObject({
       modelId: upstreamModelId.exactOptional(),
-      name: modelName.exactOptional(),
-      protocol: protocol.nullable().exactOptional(),
-      protocols: protocolsList.nullable().exactOptional(),
-      baseUrl: anyEndpointUrl.nullable().exactOptional(),
-      fullUrl: z.boolean().exactOptional(),
-      contextWindow: tokens.exactOptional(),
-      maxOutputTokens: tokens.exactOptional(),
-      reasoningLevels: reasoningLevels.exactOptional(),
-      reasoningOffParam: reasoningOffParam.exactOptional(),
-      input: input.exactOptional(),
-      compat: compat.exactOptional(),
-      authMode: authMode.nullable().exactOptional(),
-      cacheRetention: cacheRetention.nullable().exactOptional(),
+      ...modelOptionalFields,
     })
     .refine(fits, FITS_MESSAGE)
     .refine(

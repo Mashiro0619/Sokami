@@ -36,7 +36,7 @@
 | `fullUrl` | 是否将 `baseUrl` 视为完整请求地址（不自动拼接协议路径） |
 | API Key / `apiKeyEnv` | 可以没有（本地服务不需要）。支持本地系统加密存储与 POSIX 环境变量引用（`apiKeyEnv`），本地已保存的 Key 优先；配置对象里的 `apiKey` 只暴露 `{ set, hint, envVar, envSet, unreadable }` 状态，界面可通过按需 RPC `modelProvider/revealApiKey` 解密查看或复制本地已保存 Key |
 | `authMode` | 默认认证头模式：`"default"`（按协议原生头）或 `"bearer"`（强制 `Authorization: Bearer`） |
-| `promptCache` | 默认提示词缓存开关（默认 `true`；为 `false` 时对 Anthropic 传入 `cacheRetention: "none"` 关闭 `cache_control`） |
+| `cacheRetention` | 默认提示词缓存保留策略：`"none"`（关闭）、`"short"`（默认，短期 5m）或 `"long"`（1h，仅严格主机白名单默认放行） |
 | `headers` | 附加的请求头，每次请求都带上。按普通配置保存，不加密 |
 | `compat` | 协议兼容开关，一个 JSON 对象或 `null`，见[兼容开关](#兼容开关) |
 | `proxy` | 出站代理覆盖：`{ mode: "inherit" }`（跟随全局）、`{ mode: "direct" }` 或 `{ mode: "custom", url }` |
@@ -60,7 +60,7 @@
 | `input` | 支持的输入：`text`，以及可选的 `image`（编辑模型界面可切换，供阶段 1 图片输入读取） |
 | `compat` | 模型级兼容开关覆盖；与模型服务里按协议过滤后的 `compat` 合并 |
 | `authMode` | 认证头模式覆盖；`null` 继承模型服务 |
-| `promptCache` | 提示词缓存开关覆盖；`null` 继承模型服务 |
+| `cacheRetention` | 提示词缓存保留策略覆盖（`"none"` / `"short"` / `"long"`）；`null` 继承模型服务 |
 
 规则：
 

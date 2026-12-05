@@ -1,6 +1,6 @@
 // Desktop plugin `subagents`: live subagent coordination strip, approval bubbling, and Git Worktree management controls.
 
-import type { Context } from "@deepseek-ai/cordis";
+import { type Context, Service } from "@deepseek-ai/cordis";
 import type { ModelId, ProjectId, SessionId } from "@sokami/contracts";
 // Type only: brings in desktop services, slots, and Host protocol declarations.
 import type {} from "@sokami/desktop-composer";
@@ -14,12 +14,40 @@ import type {} from "@sokami/desktop-slots";
 import type { GitIntegrateStrategy } from "@sokami/host-git/protocol";
 import type {} from "@sokami/host-sessions/protocol";
 import type { SubagentInfo } from "@sokami/host-subagents/protocol";
-import { createStore } from "@sokami/store";
+import { createStore, type Source } from "@sokami/store";
 import { z } from "zod";
 import { SubagentApprovalNotice, SubagentHeader } from "./components/subagent-bar.tsx";
 import { type SubagentsSettingsInjected, SubagentsSettingsSection } from "./components/subagents-settings-section.tsx";
 import { WorktreeNewButton } from "./components/worktree-new-button.tsx";
 import { zhCN } from "./locales/zh-CN.ts";
+
+export interface SubagentsClient {
+  /** Authoritative live list of subagent records mirrored from `subagents/list`. */
+  readonly listSource: Source<readonly SubagentInfo[]>;
+  /** Triggers a manual refresh against Host `subagents/list`. */
+  reload(): Promise<void>;
+}
+
+declare module "@deepseek-ai/cordis" {
+  interface Context {
+    subagents: SubagentsClient;
+  }
+}
+
+class SubagentsService extends Service implements SubagentsClient {
+  readonly listSource: Source<readonly SubagentInfo[]>;
+  private readonly reloadFn: () => Promise<void>;
+
+  constructor(ctx: Context, listSource: Source<readonly SubagentInfo[]>, reloadFn: () => Promise<void>) {
+    super(ctx, "subagents");
+    this.listSource = listSource;
+    this.reloadFn = reloadFn;
+  }
+
+  reload(): Promise<void> {
+    return this.reloadFn();
+  }
+}
 
 export const name = "subagents";
 export const inject = ["host", "sessions", "models", "settings", "slots", "i18n"];
@@ -41,17 +69,23 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   );
 
   let reloadGen = 0;
+  let alive = true;
+  ctx.effect(() => () => {
+    alive = false;
+  });
   const reloadSubagents = async (): Promise<void> => {
     if (host.connection.getSnapshot().state !== "connected") return;
     const gen = ++reloadGen;
     try {
       const res = await host.request("subagents/list", {});
-      if (gen !== reloadGen) return;
+      if (!alive || gen !== reloadGen) return;
       subagentsStore.set(res.subagents);
     } catch {
       // Ignore transient errors while disconnected.
     }
   };
+
+  new SubagentsService(ctx, subagentsStore, reloadSubagents);
 
   host.onConnected(() => {
     void reloadSubagents();
@@ -72,7 +106,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       id: "subagent-approval",
       order: 5,
       inject: () => ({
-        subagentsSource: subagentsStore,
+        sources: {
+          subagents: subagentsStore,
+        },
         onOpenSession: (sessionId: SessionId) => {
           sessions.open(sessionId);
         },
@@ -87,10 +123,12 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       id: "subagent-header",
       order: 20,
       inject: () => ({
-        sessionsSource: sessions.listSource,
-        panesSource: sessions.panesSource,
-        subagentsSource: subagentsStore,
-        connectedSource: connectedStore,
+        sources: {
+          sessions: sessions.listSource,
+          panes: sessions.panesSource,
+          subagents: subagentsStore,
+          connected: connectedStore,
+        },
         onOpenSession: (sessionId: SessionId) => {
           sessions.open(sessionId);
         },
@@ -138,7 +176,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           force: boolean,
           forceDeleteBranch?: boolean,
         ) => {
-          await host.request("git/cleanupManagedWorktree", {
+          const result = await host.request("git/cleanupManagedWorktree", {
             projectId,
             path,
             deleteBranch: true,
@@ -146,6 +184,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
             ...(forceDeleteBranch === undefined ? {} : { forceDeleteBranch }),
           });
           await host.request("session/updateMeta", { sessionId, worktree: null });
+          return { branchDeleted: result.branchDeleted };
         },
       }),
     },
@@ -158,7 +197,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       id: "worktree-new-session",
       order: 35,
       inject: () => ({
-        connectedSource: connectedStore,
+        sources: {
+          connected: connectedStore,
+        },
         onCreateWorktreeSession: async (projectId: ProjectId) => {
           const sel = models.defaultSelection();
           if (sel === null) {

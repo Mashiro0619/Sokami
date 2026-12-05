@@ -14,7 +14,13 @@ import {
 } from "@sokami/ui-desktop/components/attachment";
 import { Bubble, BubbleContent } from "@sokami/ui-desktop/components/bubble";
 import { Button } from "@sokami/ui-desktop/components/button";
-import { CodeBlock, CodeBlockContent } from "@sokami/ui-desktop/components/code-block";
+import {
+  CodeBlock,
+  CodeBlockActions,
+  CodeBlockContent,
+  CodeBlockCopyButton,
+  CodeBlockFooter,
+} from "@sokami/ui-desktop/components/code-block";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -22,9 +28,9 @@ import {
   ContextMenuTrigger,
 } from "@sokami/ui-desktop/components/context-menu";
 import { Dialog, DialogContent, DialogTitle } from "@sokami/ui-desktop/components/dialog";
+import { InputGroup, InputGroupAddon, InputGroupTextarea } from "@sokami/ui-desktop/components/input-group";
 import { Message, MessageContent } from "@sokami/ui-desktop/components/message";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
-import { Textarea } from "@sokami/ui-desktop/components/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { Details } from "@sokami/ui-desktop/composed/details";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
@@ -310,16 +316,30 @@ export function UserMessage({
               const state = loadedPasteText[att.resourceId];
               const body = att.inlineText ?? state?.text;
               return (
-                <CodeBlock size="sm" className="max-w-lg text-left">
+                <CodeBlock
+                  size="sm"
+                  variant={state?.status === "error" ? "destructive" : "default"}
+                  className="max-w-lg text-left"
+                >
                   {body !== undefined ? (
                     <>
+                      {body !== "" ? (
+                        <CodeBlockActions>
+                          <CodeBlockCopyButton
+                            value={body}
+                            copyLabel={t("conversation.user.copy")}
+                            copiedLabel={t("conversation.status.copied")}
+                            onCopyText={onCopy}
+                          />
+                        </CodeBlockActions>
+                      ) : null}
                       <CodeBlockContent wrap className="max-h-56">
                         {body.slice(0, 16_000)}
                       </CodeBlockContent>
                       {body.length > 16_000 ? (
-                        <p className="border-t border-border/60 px-2.5 py-1 text-xs text-muted-foreground">
+                        <CodeBlockFooter className="border-t border-border/60 text-xs text-muted-foreground">
                           {t("conversation.user.pasteTruncated", { shown: 16_000, total: body.length })}
-                        </p>
+                        </CodeBlockFooter>
                       ) : null}
                     </>
                   ) : state?.status === "error" ? (
@@ -356,9 +376,9 @@ export function UserMessage({
         )}
 
         {editing ? (
-          <div className="flex w-full max-w-[85%] flex-col gap-2 rounded-2xl border border-border bg-card p-3 shadow-xs">
+          <InputGroup surface="card" className="h-auto w-full max-w-[85%] flex-col items-stretch rounded-2xl shadow-xs">
             {editAttachments.length > 0 ? (
-              <div className="flex flex-wrap gap-1.5">
+              <InputGroupAddon align="block-start" className="flex-wrap gap-1.5 pb-1">
                 {editAttachments.map((att) => (
                   <Attachment key={att.resourceId} size="xs" className="max-w-52 min-w-0">
                     <AttachmentMedia>
@@ -384,9 +404,9 @@ export function UserMessage({
                     </AttachmentActions>
                   </Attachment>
                 ))}
-              </div>
+              </InputGroupAddon>
             ) : null}
-            <Textarea
+            <InputGroupTextarea
               ref={editTextarea}
               value={editDraft}
               maxLength={INPUT_MAX_LENGTH}
@@ -394,7 +414,7 @@ export function UserMessage({
               spellCheck={false}
               placeholder={t("conversation.user.editPlaceholder")}
               aria-label={t("conversation.user.editLabel")}
-              className="min-h-18 max-h-72 resize-none border-0 bg-transparent p-0 text-prose shadow-none focus-visible:ring-0 md:text-prose dark:bg-transparent"
+              className="min-h-18 max-h-72 px-3 py-2.5 text-prose md:text-prose"
               onChange={(event) => setEditDraft(event.target.value)}
               onKeyDown={(event) => {
                 if (event.nativeEvent.isComposing || event.keyCode === 229) return;
@@ -410,28 +430,32 @@ export function UserMessage({
                 }
               }}
             />
-            {!turn.last ? (
-              <p className="text-xs text-muted-foreground">{t("conversation.user.editRewindHint")}</p>
-            ) : null}
-            {editError !== null ? (
-              <div className="flex flex-col items-start">
-                <RowError className="mt-0">{t(editError.message)}</RowError>
-                {editError.details === null ? null : <Details className="mt-1" text={editError.details} />}
+            <InputGroupAddon align="block-end" className="flex-col items-stretch gap-2 pt-0">
+              {!turn.last ? (
+                <p className="text-xs font-normal text-muted-foreground">{t("conversation.user.editRewindHint")}</p>
+              ) : null}
+              {editError !== null ? (
+                <div className="flex flex-col items-start font-normal">
+                  <RowError className="mt-0">{t(editError.message)}</RowError>
+                  {editError.details === null ? null : <Details className="mt-1" text={editError.details} />}
+                </div>
+              ) : null}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-normal text-muted-foreground">
+                  {t("conversation.user.editShortcutHint")}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <Button type="button" variant="ghost" size="xs" disabled={editSubmitting} onClick={cancelInlineEdit}>
+                    {t("conversation.user.editCancel")}
+                  </Button>
+                  <Button type="button" size="xs" disabled={!canSubmitEdit} onClick={() => void submitInlineEdit()}>
+                    {editSlow ? <Spinner className="size-3" /> : null}
+                    {editSlow ? t("conversation.user.editSaving") : t("conversation.user.editSave")}
+                  </Button>
+                </div>
               </div>
-            ) : null}
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-              <span className="text-xs text-muted-foreground">{t("conversation.user.editShortcutHint")}</span>
-              <div className="flex items-center gap-1.5">
-                <Button type="button" variant="ghost" size="xs" disabled={editSubmitting} onClick={cancelInlineEdit}>
-                  {t("conversation.user.editCancel")}
-                </Button>
-                <Button type="button" size="xs" disabled={!canSubmitEdit} onClick={() => void submitInlineEdit()}>
-                  {editSlow ? <Spinner className="size-3" /> : null}
-                  {editSlow ? t("conversation.user.editSaving") : t("conversation.user.editSave")}
-                </Button>
-              </div>
-            </div>
-          </div>
+            </InputGroupAddon>
+          </InputGroup>
         ) : item.text !== "" || attachments.length === 0 ? (
           <ContextMenu
             onOpenChange={(next) => {
@@ -521,13 +545,19 @@ export function UserMessage({
         {editing ? null : (
           <div
             className={cn(
-              "absolute top-full right-0 z-10 flex h-6 items-center gap-1 text-xs text-muted-foreground",
-              !rewrite.pending && "opacity-0 group-focus-within/user:opacity-100 group-hover/user:opacity-100",
+              "mt-0.5 flex h-6 items-center gap-1 text-xs text-muted-foreground transition-opacity",
+              !rewrite.pending &&
+                "pointer-events-none opacity-0 group-focus-within/user:pointer-events-auto group-focus-within/user:opacity-100 group-hover/user:pointer-events-auto group-hover/user:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100",
             )}
           >
             <time dateTime={new Date(item.startedAt).toISOString()}>{formatRelativeTime(item.startedAt)}</time>
             {item.text !== "" ? (
-              <CopyButton label={t("conversation.user.copy")} variant="icon" onCopy={() => onCopy(item.text)} />
+              <CopyButton
+                label={t("conversation.user.copy")}
+                copiedLabel={t("conversation.status.copied")}
+                variant="icon"
+                onCopy={() => onCopy(item.text)}
+              />
             ) : null}
             <Tooltip>
               <TooltipTrigger render={<span className="inline-flex" />}>

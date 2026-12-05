@@ -4,6 +4,7 @@ import type { Context } from "@deepseek-ai/cordis";
 import type { SessionId } from "@sokami/contracts";
 // Type only: brings in optional ctx.native for Save File dialogs.
 import type { NativeService } from "@sokami/desktop-native";
+import { watchRemoved } from "@sokami/store";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { z } from "zod";
 import { createSessionsCommands } from "./commands.ts";
@@ -120,14 +121,13 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       offState();
     };
   });
-  ctx.effect(() => {
-    let known = new Set<SessionId>(model.list().map((session) => session.id));
-    return model.listSource.subscribe(() => {
-      const now = new Set<SessionId>(model.list().map((session) => session.id));
-      for (const id of known) if (!now.has(id)) store.actions.dropSession(id);
-      known = now;
-    });
-  });
+  ctx.effect(() =>
+    watchRemoved(
+      model.listSource,
+      () => model.list().map((session) => session.id),
+      (id) => store.actions.dropSession(id),
+    ),
+  );
   ctx.effect(() => () => model.dispose());
 
   const commands = createSessionsCommands({
@@ -191,7 +191,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         toast(i18n.t("sessions.export.done", { path: suggestedFilename }));
       }
     } catch (error) {
-      toast(i18n.t("sessions.export.failed", { message: error instanceof Error ? error.message : String(error) }));
+      toast.error(
+        i18n.t("sessions.export.failed", { message: error instanceof Error ? error.message : String(error) }),
+      );
     }
   };
 
@@ -224,7 +226,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
                   model.open(sessionId);
                 })
                 .catch((error) => {
-                  toast(
+                  toast.error(
                     i18n.t("sessions.meta.failed", {
                       message: error instanceof Error ? error.message : String(error),
                     }),
@@ -235,7 +237,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         });
       })
       .catch((error) => {
-        toast(i18n.t("sessions.meta.failed", { message: error instanceof Error ? error.message : String(error) }));
+        toast.error(
+          i18n.t("sessions.meta.failed", { message: error instanceof Error ? error.message : String(error) }),
+        );
       });
   };
 
@@ -339,11 +343,14 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       renameCommand,
       deleteCommand,
     },
+    formatRelativeTime: (timestamp, now) => i18n.formatRelativeTime(timestamp, now),
     onOpen: (sessionId) => void ctx.commands.run("sessions.open", { sessionId }),
     onOpenInSplit: (sessionId) => void ctx.commands.run("sessions.openInSplit", { sessionId }),
     onTogglePin: (sessionId, pinned) =>
       void model.updateMeta(sessionId, { pinned }).catch((error) => {
-        toast(i18n.t("sessions.meta.failed", { message: error instanceof Error ? error.message : String(error) }));
+        toast.error(
+          i18n.t("sessions.meta.failed", { message: error instanceof Error ? error.message : String(error) }),
+        );
       }),
     onToggleArchive: (sessionId, archived) => toggleSessionArchive(sessionId, archived),
     onEditTags: (sessionId) => store.actions.openEditTags(sessionId),
@@ -352,7 +359,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         await model.updateMeta(sessionId, { tags });
         toast(i18n.t("sessions.tags.saved"));
       } catch (error) {
-        toast(i18n.t("sessions.meta.failed", { message: error instanceof Error ? error.message : String(error) }));
+        toast.error(
+          i18n.t("sessions.meta.failed", { message: error instanceof Error ? error.message : String(error) }),
+        );
         throw error;
       }
     },

@@ -10,29 +10,7 @@ import type {} from "@sokami/host-settings";
 import { z } from "zod";
 import { GitService } from "./service.ts";
 
-export {
-  buildSingleHunkPatch,
-  parseBranchesOutput,
-  parsePorcelainV2Status,
-  parseUnifiedPatch,
-  parseWorktreeListPorcelain,
-} from "./parsers.ts";
-export type {
-  GitBranchesResult,
-  GitBranchInfo,
-  GitDiffHunk,
-  GitDiffResult,
-  GitFileEntry,
-  GitFileStatusKind,
-  GitIntegrateStrategy,
-  GitStatusResult,
-  GitWorktreeInfo,
-  ManagedWorktreeCreateResult,
-  ManagedWorktreeInspectResult,
-  ManagedWorktreeIntegrateResult,
-} from "./protocol.ts";
-export { GitErrorCode } from "./protocol.ts";
-export { GitService } from "./service.ts";
+export type { GitService } from "./service.ts";
 
 declare module "@deepseek-ai/cordis" {
   interface Context {

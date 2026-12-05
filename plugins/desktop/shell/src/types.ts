@@ -34,4 +34,6 @@ export interface ShellService {
   setTerminalDock(dock: TerminalDock): void;
   /** Registers the toggle handler invoked by `Ctrl+\`` when the terminal is docked in the right aside panel. */
   registerAsideTerminalToggle(handler: () => void): () => void;
+  /** Updates whether the terminal tab is currently the active tab inside the right aside panel. */
+  setAsideTerminalActive(active: boolean): void;
 }

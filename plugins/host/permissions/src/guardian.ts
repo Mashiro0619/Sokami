@@ -316,7 +316,6 @@ export interface GuardianReviewer {
   recordManualApproval(sessionId: SessionId): void;
   recordManualDenial(sessionId: SessionId): boolean;
   clearSession(sessionId: SessionId): void;
-  resetTurnStreak(sessionId: SessionId): void;
 }
 
 /** Creates the Guardian auto-reviewer backed by `ctx.models`. */
@@ -394,26 +393,30 @@ export function createGuardianReviewer(deps: {
       circuits.delete(sessionId);
     },
 
-    resetTurnStreak(sessionId) {
-      const state = circuits.get(sessionId);
-      if (state !== undefined) state.consecutiveDenies = 0;
-    },
-
     review(input) {
+      const cancelledResult = (): GuardianDecisionResult => ({
+        action: "deny",
+        cancelled: true,
+        summary: {
+          riskLevel: "medium",
+          userAuthorization: "unknown",
+          outcome: "deny",
+          rationale: "Guardian review cancelled.",
+          fallbackToManual: false,
+        },
+      });
+      const manualFallback = (rationale: string): GuardianDecisionResult => ({
+        action: "manual",
+        summary: {
+          riskLevel: "high",
+          userAuthorization: "unknown",
+          outcome: "deny",
+          rationale,
+          fallbackToManual: true,
+        },
+      });
       return runSerialized(input.sessionId, async (state) => {
-        if (input.signal.aborted) {
-          return {
-            action: "deny",
-            cancelled: true,
-            summary: {
-              riskLevel: "medium",
-              userAuthorization: "unknown",
-              outcome: "deny",
-              rationale: "Guardian review cancelled.",
-              fallbackToManual: false,
-            },
-          };
-        }
+        if (input.signal.aborted) return cancelledResult();
 
         // Automatically reset consecutive-deny streak when a new user turn starts (never permanently brick `auto_review`!).
         if (input.turnId !== undefined && state.lastTurnId !== null && state.lastTurnId !== input.turnId) {
@@ -440,56 +443,20 @@ export function createGuardianReviewer(deps: {
 
         const models = deps.getModels();
         if (models === undefined) {
-          return {
-            action: "manual",
-            summary: {
-              riskLevel: "high",
-              userAuthorization: "unknown",
-              outcome: "deny",
-              rationale: "Model service unavailable for Guardian review; falling back to manual confirmation.",
-              fallbackToManual: true,
-            },
-          };
+          return manualFallback("Model service unavailable for Guardian review; falling back to manual confirmation.");
         }
 
         const modelId = input.guardianModelId ?? input.sessionModelId;
         if (modelId === undefined) {
-          return {
-            action: "manual",
-            summary: {
-              riskLevel: "high",
-              userAuthorization: "unknown",
-              outcome: "deny",
-              rationale: "No Guardian or session model configured; falling back to manual confirmation.",
-              fallbackToManual: true,
-            },
-          };
+          return manualFallback("No Guardian or session model configured; falling back to manual confirmation.");
         }
         const model = models.getModel(modelId);
         if (model === undefined) {
-          return {
-            action: "manual",
-            summary: {
-              riskLevel: "high",
-              userAuthorization: "unknown",
-              outcome: "deny",
-              rationale: "Configured Guardian model not found; falling back to manual confirmation.",
-              fallbackToManual: true,
-            },
-          };
+          return manualFallback("Configured Guardian model not found; falling back to manual confirmation.");
         }
         const provider = models.getProvider(model.providerId);
         if (provider === undefined) {
-          return {
-            action: "manual",
-            summary: {
-              riskLevel: "high",
-              userAuthorization: "unknown",
-              outcome: "deny",
-              rationale: "Guardian model provider not found; falling back to manual confirmation.",
-              fallbackToManual: true,
-            },
-          };
+          return manualFallback("Guardian model provider not found; falling back to manual confirmation.");
         }
         const { defaultProtocol: protocol } = models.resolveProtocols(provider.protocol, model);
 
@@ -528,19 +495,7 @@ export function createGuardianReviewer(deps: {
         });
 
         for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
-          if (input.signal.aborted) {
-            return withTelemetry({
-              action: "deny",
-              cancelled: true,
-              summary: {
-                riskLevel: "medium",
-                userAuthorization: "unknown",
-                outcome: "deny",
-                rationale: "Guardian review cancelled.",
-                fallbackToManual: false,
-              },
-            });
-          }
+          if (input.signal.aborted) return withTelemetry(cancelledResult());
 
           const attemptController = new AbortController();
           const onParentAbort = (): void => attemptController.abort();
@@ -549,11 +504,7 @@ export function createGuardianReviewer(deps: {
 
           const desiredReasoning = input.reasoning ?? "off";
           const effectiveReasoning: ReasoningLevel =
-            desiredReasoning === "off" || model.reasoningLevels.length === 0
-              ? "off"
-              : model.reasoningLevels.includes(desiredReasoning)
-                ? desiredReasoning
-                : (model.reasoningLevels[0] ?? "off");
+            desiredReasoning !== "off" && model.reasoningLevels.includes(desiredReasoning) ? desiredReasoning : "off";
           const maxTokensCap = effectiveReasoning === "off" ? 512 : 2048;
 
           let output: AssistantOutput | undefined;
@@ -589,19 +540,7 @@ export function createGuardianReviewer(deps: {
 
           accumulatedUsage = mergeModelUsage(accumulatedUsage, output?.usage);
 
-          if (input.signal.aborted) {
-            return withTelemetry({
-              action: "deny",
-              cancelled: true,
-              summary: {
-                riskLevel: "medium",
-                userAuthorization: "unknown",
-                outcome: "deny",
-                rationale: "Guardian review cancelled.",
-                fallbackToManual: false,
-              },
-            });
-          }
+          if (input.signal.aborted) return withTelemetry(cancelledResult());
 
           if (output === undefined) {
             lastFailure = "Guardian model returned no output";
@@ -669,19 +608,7 @@ export function createGuardianReviewer(deps: {
         }
 
         // Never count user cancellation as a Guardian denial strike!
-        if (input.signal.aborted) {
-          return withTelemetry({
-            action: "deny",
-            cancelled: true,
-            summary: {
-              riskLevel: "medium",
-              userAuthorization: "unknown",
-              outcome: "deny",
-              rationale: "Guardian review cancelled.",
-              fallbackToManual: false,
-            },
-          });
-        }
+        if (input.signal.aborted) return withTelemetry(cancelledResult());
 
         // Fail closed on exhausted retries / timeout / parse error: never silently allow!
         const tripped = recordOutcome(state, true);

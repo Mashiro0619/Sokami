@@ -8,26 +8,56 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@sokami/ui-
 import { Marker, MarkerContent, MarkerIcon } from "@sokami/ui-desktop/components/marker";
 import { Separator } from "@sokami/ui-desktop/components/separator";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { ChevronRight, CircleAlert, Minimize2 } from "lucide-react";
 import { useState } from "react";
 
 export interface CompactionMarkerProps {
   readonly compaction: CompactionEntry;
+  /** False when disconnected from Host so running compactions stop spinning. */
+  readonly connected?: boolean;
   readonly t: Translate;
 }
 
+function splitCompactionPath(filePath: string): { dir: string; name: string } {
+  const withoutTrailing = filePath.replace(/[/\\]+$/, "");
+  if (withoutTrailing === "") return { dir: "", name: filePath };
+  const slash = Math.max(withoutTrailing.lastIndexOf("/"), withoutTrailing.lastIndexOf("\\"));
+  if (slash === -1) return { dir: "", name: filePath };
+  return { dir: filePath.slice(0, slash + 1), name: filePath.slice(slash + 1) };
+}
+
+function FilePathLine({ filePath }: { readonly filePath: string }) {
+  const { dir, name } = splitCompactionPath(filePath);
+  return (
+    <li className="min-w-0">
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <span className="flex min-w-0 items-baseline overflow-hidden">
+              {dir !== "" ? <span className="min-w-0 truncate text-muted-foreground">{dir}</span> : null}
+              <span className="max-w-full shrink-0 truncate font-medium text-foreground/90">{name}</span>
+            </span>
+          }
+        />
+        <TooltipContent className="max-w-md font-mono break-all">{filePath}</TooltipContent>
+      </Tooltip>
+    </li>
+  );
+}
+
 /** Renders a collapsible timeline divider showing that earlier messages were compacted into a summary. */
-export function CompactionMarker({ compaction, t }: CompactionMarkerProps) {
+export function CompactionMarker({ compaction, connected = true, t }: CompactionMarkerProps) {
   const [open, setOpen] = useState(false);
 
   if (compaction.status === "running") {
     return (
       <Marker variant="separator" className="my-2">
-        <MarkerIcon>
-          <Spinner className="size-3.5" />
-        </MarkerIcon>
-        <MarkerContent>{t("conversation.compaction.running")}</MarkerContent>
+        <MarkerIcon>{connected ? <Spinner className="size-3.5" /> : <Minimize2 className="size-3.5" />}</MarkerIcon>
+        <MarkerContent>
+          {connected ? t("conversation.compaction.running") : t("conversation.header.disconnected")}
+        </MarkerContent>
       </Marker>
     );
   }
@@ -37,20 +67,32 @@ export function CompactionMarker({ compaction, t }: CompactionMarkerProps) {
       ? t("conversation.compaction.failed")
       : compaction.status === "interrupted"
         ? t("conversation.compaction.interrupted")
-        : t("conversation.compaction.completed");
+        : open
+          ? t("conversation.compaction.completedExpanded")
+          : t("conversation.compaction.completed");
 
   const hasError = compaction.error !== undefined && compaction.error !== "";
   const hasFiles = compaction.readFiles.length > 0 || compaction.modifiedFiles.length > 0;
   const expandable = compaction.summary !== "" || hasError || hasFiles;
 
+  if (!expandable) {
+    return (
+      <Marker variant="separator" className="my-2">
+        <MarkerIcon>
+          <Minimize2 className="size-3.5" />
+        </MarkerIcon>
+        <MarkerContent>{label}</MarkerContent>
+      </Marker>
+    );
+  }
+
   return (
-    <Collapsible open={expandable && open} onOpenChange={expandable ? setOpen : undefined} className="my-2">
+    <Collapsible open={open} onOpenChange={setOpen} className="my-2">
       <CollapsibleTrigger
         render={
           <button
             type="button"
-            disabled={!expandable}
-            className="w-full cursor-pointer rounded-md outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-default"
+            className="w-full cursor-pointer rounded-md outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
           >
             <Marker variant="separator">
               <MarkerIcon>
@@ -58,68 +100,60 @@ export function CompactionMarker({ compaction, t }: CompactionMarkerProps) {
               </MarkerIcon>
               <MarkerContent className="inline-flex items-center gap-1">
                 <span>{label}</span>
-                {expandable && (
-                  <ChevronRight className={cn("size-3.5 transition-transform duration-150", open && "rotate-90")} />
-                )}
+                <ChevronRight className={cn("size-3.5 transition-transform duration-150", open && "rotate-90")} />
               </MarkerContent>
             </Marker>
           </button>
         }
       />
-      {expandable && (
-        <CollapsibleContent className="mt-2">
-          <Card size="sm">
-            <CardContent className="flex flex-col gap-3 text-xs">
-              {hasError && (
-                <Alert variant="destructive">
-                  <CircleAlert aria-hidden="true" />
-                  <AlertDescription>{compaction.error}</AlertDescription>
-                </Alert>
-              )}
-              {compaction.summary !== "" && (
-                <div className="max-h-72 overflow-auto whitespace-pre-wrap break-words leading-relaxed text-foreground">
-                  {compaction.summary}
+      <CollapsibleContent className="mt-2">
+        <Card size="sm">
+          <CardContent className="flex flex-col gap-3 text-xs">
+            {hasError && (
+              <Alert variant="destructive">
+                <CircleAlert aria-hidden="true" />
+                <AlertDescription>{compaction.error}</AlertDescription>
+              </Alert>
+            )}
+            {compaction.summary !== "" && (
+              <div className="max-h-72 overflow-auto whitespace-pre-wrap break-words leading-relaxed text-foreground">
+                {compaction.summary}
+              </div>
+            )}
+            {hasFiles && (
+              <>
+                <Separator />
+                <div className="grid gap-3 text-xs text-muted-foreground sm:grid-cols-2">
+                  {compaction.readFiles.length > 0 && (
+                    <div className="min-w-0">
+                      <div className="font-medium text-foreground">
+                        {t("conversation.compaction.readFiles", { count: compaction.readFiles.length })}
+                      </div>
+                      <ul className="mt-1 max-h-32 space-y-0.5 overflow-y-auto font-mono">
+                        {compaction.readFiles.map((filePath) => (
+                          <FilePathLine key={filePath} filePath={filePath} />
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {compaction.modifiedFiles.length > 0 && (
+                    <div className="min-w-0">
+                      <div className="font-medium text-foreground">
+                        {t("conversation.compaction.modifiedFiles", { count: compaction.modifiedFiles.length })}
+                      </div>
+                      <ul className="mt-1 max-h-32 space-y-0.5 overflow-y-auto font-mono">
+                        {compaction.modifiedFiles.map((filePath) => (
+                          <FilePathLine key={filePath} filePath={filePath} />
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                 </div>
-              )}
-              {hasFiles && (
-                <>
-                  <Separator />
-                  <div className="grid gap-3 text-xs text-muted-foreground sm:grid-cols-2">
-                    {compaction.readFiles.length > 0 && (
-                      <div>
-                        <div className="font-medium text-foreground">
-                          {t("conversation.compaction.readFiles", { count: compaction.readFiles.length })}
-                        </div>
-                        <ul className="mt-1 max-h-32 space-y-0.5 overflow-y-auto font-mono">
-                          {compaction.readFiles.map((filePath) => (
-                            <li key={filePath} className="truncate">
-                              {filePath}
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-                    {compaction.modifiedFiles.length > 0 && (
-                      <div>
-                        <div className="font-medium text-foreground">
-                          {t("conversation.compaction.modifiedFiles", { count: compaction.modifiedFiles.length })}
-                        </div>
-                        <ul className="mt-1 max-h-32 space-y-0.5 overflow-y-auto font-mono">
-                          {compaction.modifiedFiles.map((filePath) => (
-                            <li key={filePath} className="truncate">
-                              {filePath}
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-                  </div>
-                </>
-              )}
-            </CardContent>
-          </Card>
-        </CollapsibleContent>
-      )}
+              </>
+            )}
+          </CardContent>
+        </Card>
+      </CollapsibleContent>
     </Collapsible>
   );
 }

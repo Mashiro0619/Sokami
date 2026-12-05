@@ -41,6 +41,12 @@ export interface ViewStore<T, A extends Actions<T>> extends Source<T> {
 export function defineStore<T, A extends Actions<T>>(definition: { init: () => T; actions: A & Actions<T> }): ViewStore<T, A>;
 
 export function shallowEqual(a: unknown, b: unknown): boolean;
+
+export function watchRemoved<K>(
+  source: Source<unknown>,
+  getIds: () => Iterable<K>,
+  onRemoved: (id: K) => void,
+): () => void;
 ```
 
 ### Source

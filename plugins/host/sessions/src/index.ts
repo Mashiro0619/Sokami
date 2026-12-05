@@ -83,8 +83,8 @@ declare module "@deepseek-ai/cordis" {
       trigger: "manual" | "threshold" | "overflow";
       signal?: AbortSignal;
     }): Promise<void> | void;
-    /** Emitted after a tool batch modifies files or runs a shell command inside a project so indexes invalidate. */
-    "sessions/workspaceMutated"(projectId: ProjectId): void;
+    /** Emitted after a tool batch modifies files or runs a shell command inside a workspace so indexes invalidate. */
+    "sessions/workspaceMutated"(projectId: ProjectId | null, sessionId?: SessionId): void;
   }
 }
 
@@ -221,6 +221,9 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
         schema: z.boolean(),
         default: false,
       });
+      inner.settings.watch(SessionSettingsKey.cacheWarmingEnabled, (enabled) => {
+        if (!enabled) runnerRef?.disposeCacheWarmer();
+      });
       settings = inner.settings;
       inner.effect(() => () => {
         settings = undefined;
@@ -256,6 +259,7 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
   });
 
   let sessionsRef: SessionService | undefined;
+  let runnerRef: ReturnType<typeof createTurnRunner> | undefined;
   const runner = createTurnRunner({
     store,
     models,
@@ -308,8 +312,8 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
         logger.error("event listeners failed", { event: "sessions/preCompact", error });
       }
     },
-    onWorkspaceMutated: (projectId) => {
-      ctx.emit("sessions/workspaceMutated", projectId);
+    onWorkspaceMutated: (projectId, sessionId) => {
+      ctx.emit("sessions/workspaceMutated", projectId, sessionId);
     },
     dataDir: () => dataDir,
     project: (summary) => registeredProject(summary.projectId, project),
@@ -321,6 +325,7 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     error: (message, fields) => logger.error(message, fields),
     onCompleted: (sessionId, step) => titles.consider(sessionId, step),
   });
+  runnerRef = runner;
   const sessions = new SessionService(ctx, {
     store,
     runner,
@@ -328,6 +333,7 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     rpc,
     models,
     project,
+    listProjectPaths: () => (typeof projects.list === "function" ? projects.list().map((item) => item.path) : []),
     getResources: () => resources,
     getTools: () => tools,
     getPrompts: () => prompts,

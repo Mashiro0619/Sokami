@@ -14,8 +14,9 @@ import {
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Details } from "@sokami/ui-desktop/composed/details";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
+import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { useRef, useState } from "react";
-import type { Outcome, ShownError } from "../errors.ts";
+import { isDisconnected, type Outcome, removeError, type ShownError } from "../errors.ts";
 
 export interface DeleteDialogProps {
   /** The title of the session the dialog is open for, as its row shows it. */
@@ -33,18 +34,28 @@ export interface DeleteDialogProps {
 export function DeleteDialog({ title, running, connected, t, onConfirm, onClose }: DeleteDialogProps) {
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState<ShownError | null>(null);
+  const showSpinner = useLasting(pending);
   const cancel = useRef<HTMLButtonElement>(null);
 
   const confirm = (): void => {
     if (pending) return;
     setPending(true);
     setFailure(null);
-    onConfirm().then((outcome) => {
-      // Success unmounts the dialog; there is nothing left to update.
-      if (outcome === null) return;
-      setPending(false);
-      if (outcome !== "disconnected") setFailure(outcome);
-    });
+    onConfirm().then(
+      (outcome) => {
+        // Success unmounts the dialog; there is nothing left to update.
+        if (outcome === null) return;
+        setPending(false);
+        if (outcome !== "disconnected") setFailure(outcome);
+      },
+      (error: unknown) => {
+        setPending(false);
+        if (!isDisconnected(error)) {
+          const shown = removeError(error);
+          if (shown !== null) setFailure(shown);
+        }
+      },
+    );
   };
   return (
     <AlertDialog
@@ -74,7 +85,7 @@ export function DeleteDialog({ title, running, connected, t, onConfirm, onClose 
             {t("sessions.delete.cancel")}
           </AlertDialogCancel>
           <AlertDialogAction variant="destructive" disabled={pending || !connected} onClick={confirm}>
-            {pending ? <Spinner /> : null}
+            {showSpinner ? <Spinner /> : null}
             {t("sessions.delete.confirm")}
           </AlertDialogAction>
         </AlertDialogFooter>

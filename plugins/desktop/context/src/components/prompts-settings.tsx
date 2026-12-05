@@ -34,11 +34,12 @@ import {
 import { Input } from "@sokami/ui-desktop/components/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@sokami/ui-desktop/components/select";
 import { Separator } from "@sokami/ui-desktop/components/separator";
-import { toast } from "@sokami/ui-desktop/components/sonner";
 import { Textarea } from "@sokami/ui-desktop/components/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@sokami/ui-desktop/components/toggle-group";
+import { ConfirmDialog } from "@sokami/ui-desktop/composed/confirm-dialog";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { SettingGroup, SettingRow } from "@sokami/ui-desktop/composed/setting-row";
+import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { FolderOpen, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -50,6 +51,7 @@ export interface PromptsSettingsInjected {
     activeProjectId: Source<ProjectId | null>;
     projects: Source<readonly { readonly id: ProjectId; readonly name: string; readonly path: string }[]>;
   };
+  onDirtyChange?(dirty: boolean): void;
   onReload(projectId?: ProjectId | null): Promise<void>;
   onDiscoverRules(projectPath: string): Promise<readonly DiscoveredRuleFile[]>;
   onRevealPath(filePath: string): Promise<void>;
@@ -116,6 +118,7 @@ export function PromptsSettingsPage({
   useConnection,
   useActiveProjectId,
   useProjects,
+  onDirtyChange,
   onReload,
   onDiscoverRules,
   onRevealPath,
@@ -135,14 +138,27 @@ export function PromptsSettingsPage({
 
   const [slot, setSlot] = useState<"system" | "compaction" | "title">("system");
   const [scope, setScope] = useState<PromptLayerScope>("global");
+  const [selectedPreset, setSelectedPreset] = useState<string>("");
   const [presetName, setPresetName] = useState("");
   const [mode, setMode] = useState<PromptOverlayMode>("append");
   const [content, setContent] = useState("");
   const [dirty, setDirty] = useState(false);
+
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
+  useEffect(
+    () => () => {
+      onDirtyChange?.(false);
+    },
+    [onDirtyChange],
+  );
   const [savedHint, setSavedHint] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [pendingSwitch, setPendingSwitch] = useState<(() => void) | null>(null);
+  const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+  const discardCancelRef = useRef<HTMLButtonElement>(null);
   const [discoveredRules, setDiscoveredRules] = useState<readonly DiscoveredRuleFile[]>([]);
   const [loadingRules, setLoadingRules] = useState(false);
 
@@ -154,26 +170,38 @@ export function PromptsSettingsPage({
     setPendingSwitch(() => apply);
   };
 
+  const scanSeqRef = useRef(0);
   const scanRules = useCallback(
     (projectPath: string) => {
+      const seq = ++scanSeqRef.current;
       setLoadingRules(true);
       void onDiscoverRules(projectPath)
-        .then((files) => setDiscoveredRules(files))
-        .catch(() => setDiscoveredRules([]))
-        .finally(() => setLoadingRules(false));
+        .then((files) => {
+          if (scanSeqRef.current === seq) setDiscoveredRules(files);
+        })
+        .catch(() => {
+          if (scanSeqRef.current === seq) setDiscoveredRules([]);
+        })
+        .finally(() => {
+          if (scanSeqRef.current === seq) setLoadingRules(false);
+        });
     },
     [onDiscoverRules],
   );
 
+  const activeProjectPath = activeProject?.path ?? null;
   useEffect(() => {
-    if (!connected || activeProject === undefined) {
+    if (!connected || activeProjectPath === null) {
+      scanSeqRef.current += 1;
       setDiscoveredRules([]);
+      setLoadingRules(false);
       return;
     }
-    scanRules(activeProject.path);
-  }, [connected, activeProject, scanRules]);
+    scanRules(activeProjectPath);
+  }, [connected, activeProjectPath, scanRules]);
 
-  const selectionKey = `${slot}:${scope}:${scope === "project" ? (activeProjectId ?? "") : scope === "preset" ? presetName.trim() : ""}`;
+  // Only selecting an existing preset changes `selectionKey`; typing a new preset name never triggers discard/wipe!
+  const selectionKey = `${slot}:${scope}:${scope === "project" ? (activeProjectId ?? "") : scope === "preset" ? selectedPreset : ""}`;
   const lastSelectionKeyRef = useRef<string | null>(null);
   const autoPrefilledRef = useRef<string | null>(null);
 
@@ -184,28 +212,39 @@ export function PromptsSettingsPage({
       (scope !== "project" || entry.projectId === activeProjectId) &&
       (scope !== "preset" || entry.presetName === presetName.trim()),
   );
+  const selectedMatch = templates.find(
+    (entry) =>
+      entry.slot === slot &&
+      entry.scope === scope &&
+      (scope !== "project" || entry.projectId === activeProjectId) &&
+      (scope !== "preset" || entry.presetName === selectedPreset),
+  );
   const baseBeforeScope = resolveBaseBeforeScope(slot, scope, activeProjectId, defaults, templates);
 
   useEffect(() => {
     if (connected) void onReload(activeProjectId);
   }, [connected, activeProjectId, onReload]);
 
-  // Only overwrite editor fields when switching selection OR receiving fresh server data while clean (never wipe unsaved drafts or "saved" feedback!).
+  // Only overwrite editor fields when switching selection OR receiving fresh server data for `selectedMatch` while clean
+  // (never overwrite content while typing a new preset name or wipe "saved" feedback).
   useEffect(() => {
     const selectionChanged = lastSelectionKeyRef.current !== selectionKey;
     lastSelectionKeyRef.current = selectionKey;
 
     if (!selectionChanged && dirty) return;
 
-    setContent(currentMatch?.content ?? "");
-    setMode(currentMatch?.mode ?? "append");
+    // When renaming/saving a brand-new preset while reload hasn't echoed it yet, avoid wiping editor content on same-key re-run.
+    if (!selectionChanged && scope === "preset" && selectedMatch === undefined && savedHint) return;
+
+    setContent(selectedMatch?.content ?? "");
+    setMode(selectedMatch?.mode ?? "append");
     if (selectionChanged) {
       autoPrefilledRef.current = null;
       setDirty(false);
       setSavedHint(false);
       setErrorText(null);
     }
-  }, [selectionKey, currentMatch, dirty]);
+  }, [selectionKey, selectedMatch, dirty, scope, savedHint]);
 
   const canUseScope =
     scope === "global" ||
@@ -249,6 +288,11 @@ export function PromptsSettingsPage({
       mode,
     })
       .then(() => {
+        if (scope === "preset") {
+          const savedName = presetName.trim();
+          lastSelectionKeyRef.current = `${slot}:${scope}:${savedName}`;
+          setSelectedPreset(savedName);
+        }
         autoPrefilledRef.current = null;
         setDirty(false);
         setSavedHint(true);
@@ -259,41 +303,50 @@ export function PromptsSettingsPage({
       .finally(() => setBusy(false));
   };
 
-  const handleReset = (): void => {
+  const handleReset = async (): Promise<void> => {
     if (!canUseScope || busy) return;
     setBusy(true);
     setErrorText(null);
-    void onReset({
-      slot,
-      scope,
-      ...(scope === "project" ? { projectId: activeProjectId } : {}),
-      ...(scope === "preset" ? { presetName: presetName.trim() } : {}),
-    })
-      .then(() => {
-        autoPrefilledRef.current = null;
-        setContent("");
-        setMode("append");
-        setDirty(false);
-        setSavedHint(false);
-      })
-      .catch(() => {
-        setErrorText(t("context.prompts.resetFailed"));
-      })
-      .finally(() => setBusy(false));
+    try {
+      await onReset({
+        slot,
+        scope,
+        ...(scope === "project" ? { projectId: activeProjectId } : {}),
+        ...(scope === "preset" ? { presetName: presetName.trim() } : {}),
+      });
+      autoPrefilledRef.current = null;
+      setContent("");
+      setMode("append");
+      setDirty(false);
+      setSavedHint(false);
+    } catch {
+      setErrorText(t("context.prompts.resetFailed"));
+    } finally {
+      setBusy(false);
+    }
   };
+
+  const [presetError, setPresetError] = useState<string | null>(null);
+  const [revealError, setRevealError] = useState<string | null>(null);
+  const loadingRulesSlow = useLasting(loadingRules);
 
   return (
     <div className="flex flex-col gap-6">
       <SettingGroup title={t("context.prompts.activePresetGroup")}>
-        <SettingRow title={t("context.prompts.activePreset")} description={t("context.prompts.activePresetHint")}>
+        <SettingRow
+          title={t("context.prompts.activePreset")}
+          description={t("context.prompts.activePresetHint")}
+          below={presetError !== null ? <RowError>{presetError}</RowError> : undefined}
+        >
           <Select
             items={presetItems}
             disabled={!connected}
             value={activePreset ?? NO_PRESET_SENTINEL}
             onValueChange={(value) => {
               if (value === null) return;
+              setPresetError(null);
               void onSetActivePreset(value === NO_PRESET_SENTINEL ? null : value, activeProjectId).catch(() =>
-                toast(t("context.prompts.saveFailed")),
+                setPresetError(t("context.prompts.saveFailed")),
               );
             }}
           >
@@ -366,7 +419,20 @@ export function PromptsSettingsPage({
                       size="xs"
                       variant={presetName.trim() === name ? "secondary" : "outline"}
                       onClick={() => {
-                        if (presetName.trim() !== name) guardSwitch(() => setPresetName(name));
+                        if (selectedPreset !== name || presetName.trim() !== name) {
+                          guardSwitch(() => {
+                            if (selectedPreset === name) {
+                              setContent(selectedMatch?.content ?? "");
+                              setMode(selectedMatch?.mode ?? "append");
+                              autoPrefilledRef.current = null;
+                              setDirty(false);
+                              setSavedHint(false);
+                              setErrorText(null);
+                            }
+                            setSelectedPreset(name);
+                            setPresetName(name);
+                          });
+                        }
                       }}
                     >
                       {name}
@@ -380,7 +446,16 @@ export function PromptsSettingsPage({
               type="text"
               aria-label={t("context.prompts.presetName")}
               value={presetName}
-              onChange={(e) => setPresetName(e.target.value)}
+              onChange={(e) => {
+                const nextName = e.target.value;
+                setPresetName(nextName);
+                setDirty(
+                  nextName.trim() !== selectedPreset ||
+                    content !== (currentMatch?.content ?? "") ||
+                    mode !== (currentMatch?.mode ?? "append"),
+                );
+                setSavedHint(false);
+              }}
               placeholder={t("context.prompts.presetPlaceholder")}
               className="w-56"
             />
@@ -477,12 +552,17 @@ export function PromptsSettingsPage({
                 type="button"
                 size="sm"
                 variant="outline"
-                disabled={!connected || !canUseScope || busy}
-                onClick={handleReset}
+                disabled={!connected || !canUseScope || busy || currentMatch === undefined}
+                onClick={() => setResetConfirmOpen(true)}
               >
                 {t("context.prompts.reset")}
               </Button>
-              <Button type="button" size="sm" disabled={!connected || !canUseScope || busy} onClick={handleSave}>
+              <Button
+                type="button"
+                size="sm"
+                disabled={!connected || !canUseScope || busy || !dirty}
+                onClick={handleSave}
+              >
                 {t("context.prompts.save")}
               </Button>
             </div>
@@ -511,10 +591,11 @@ export function PromptsSettingsPage({
                   disabled={!connected || loadingRules}
                   onClick={() => scanRules(activeProject.path)}
                 >
-                  <RefreshCw className={cn("size-3", loadingRules && "animate-spin")} />
+                  <RefreshCw className={cn("size-3", loadingRulesSlow && "animate-spin")} />
                   {t("context.prompts.rulesRefresh")}
                 </Button>
               </div>
+              {revealError !== null ? <RowError>{revealError}</RowError> : null}
               {discoveredRules.length === 0 ? (
                 <p className="text-muted-foreground">{t("context.prompts.rulesEmpty")}</p>
               ) : (
@@ -527,9 +608,10 @@ export function PromptsSettingsPage({
                         type="button"
                         size="xs"
                         variant="ghost"
-                        onClick={() =>
-                          void onRevealPath(file.path).catch(() => toast(t("context.inspector.revealFailed")))
-                        }
+                        onClick={() => {
+                          setRevealError(null);
+                          void onRevealPath(file.path).catch(() => setRevealError(t("context.inspector.revealFailed")));
+                        }}
                       >
                         <FolderOpen className="size-3.5" />
                         {t("context.inspector.reveal")}
@@ -572,20 +654,33 @@ export function PromptsSettingsPage({
         </Accordion>
       </SettingGroup>
 
+      <ConfirmDialog
+        open={resetConfirmOpen}
+        onOpenChange={setResetConfirmOpen}
+        title={t("context.prompts.resetConfirmTitle")}
+        description={t("context.prompts.resetConfirmBody")}
+        cancelLabel={t("context.prompts.resetConfirmCancel")}
+        confirmLabel={t("context.prompts.resetConfirmAction")}
+        confirmVariant="destructive"
+        busy={busy}
+        onConfirm={handleReset}
+      />
+
       <AlertDialog
         open={pendingSwitch !== null}
         onOpenChange={(open) => {
           if (!open) setPendingSwitch(null);
         }}
       >
-        <AlertDialogContent>
+        <AlertDialogContent initialFocus={discardCancelRef}>
           <AlertDialogHeader>
             <AlertDialogTitle>{t("context.prompts.discardTitle")}</AlertDialogTitle>
             <AlertDialogDescription>{t("context.prompts.discardBody")}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>{t("context.prompts.discardCancel")}</AlertDialogCancel>
+            <AlertDialogCancel ref={discardCancelRef}>{t("context.prompts.discardCancel")}</AlertDialogCancel>
             <AlertDialogAction
+              variant="destructive"
               onClick={() => {
                 const run = pendingSwitch;
                 setPendingSwitch(null);

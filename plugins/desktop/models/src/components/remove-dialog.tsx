@@ -17,6 +17,7 @@ import { NoticeText } from "./notice.tsx";
 import { RequestButton } from "./request-button.tsx";
 
 export interface RemoveDialogViewProps {
+  open: boolean;
   dialog: RemoveDialog;
   /** The question, with the name of what goes. */
   title: string;
@@ -27,17 +28,31 @@ export interface RemoveDialogViewProps {
   connected: boolean;
   t: Translate;
   handlers: PageHandlers;
+  onExited?(): void;
 }
 
 /** The focus starts on "cancel". While the request runs nothing closes the dialog. */
-export function RemoveDialogView({ dialog, title, body, confirmLabel, connected, t, handlers }: RemoveDialogViewProps) {
+export function RemoveDialogView({
+  open,
+  dialog,
+  title,
+  body,
+  confirmLabel,
+  connected,
+  t,
+  handlers,
+  onExited,
+}: RemoveDialogViewProps) {
   const cancel = useRef<HTMLButtonElement>(null);
   const reason = connected ? null : t("models.common.disconnected");
   return (
     <AlertDialog
-      open
-      onOpenChange={(open) => {
-        if (!open && !dialog.busy) handlers.onCloseDialog();
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen && !dialog.busy) handlers.onCloseDialog();
+      }}
+      onOpenChangeComplete={(nextOpen) => {
+        if (!nextOpen) onExited?.();
       }}
     >
       {/* Where the focus goes afterwards is the page's: the dialog is gone the moment it closes. */}

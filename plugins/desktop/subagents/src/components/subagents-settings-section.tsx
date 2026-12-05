@@ -50,6 +50,7 @@ export function SubagentsSettingsSection({
   const maxConcurrent = useMaxConcurrent() ?? 5;
   const maxDepth = useMaxDepth() ?? 2;
 
+  const defaultModelMissing = defaultModel !== null && models.length > 0 && !models.some((m) => m.id === defaultModel);
   const modelItems = [
     { value: INHERIT_PARENT_SENTINEL, label: t("subagents.settings.inheritParent") },
     ...models.map((m) => ({ value: m.id, label: m.name })),
@@ -78,7 +79,12 @@ export function SubagentsSettingsSection({
 
   return (
     <SettingGroup title={t("subagents.settings.title")}>
-      <SettingRow title={t("subagents.settings.defaultModel")} description={t("subagents.settings.defaultModelHint")}>
+      <SettingRow
+        title={t("subagents.settings.defaultModel")}
+        description={
+          defaultModelMissing ? t("subagents.settings.defaultModelMissing") : t("subagents.settings.defaultModelHint")
+        }
+      >
         <Select
           items={modelItems}
           disabled={!connected}

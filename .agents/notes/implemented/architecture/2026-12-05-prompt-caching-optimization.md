@@ -14,7 +14,7 @@ Sokami 早期实现虽然对 Anthropic 打开了默认 `cacheRetention: "short"`
 
 ## 决策
 
-按 5 个原子提交（`5208cc3`、`d3e25dc`、`af9daa2`、`fdca65b`、`5664a9d`）落地四层 Prompt Cache 架构：
+按 5 个原子功能切片及配套文档/锁文件落地四层 Prompt Cache 架构：
 
 1. **缓存键、亲和路由与请求规范化**（`host-models`、`model-pi-ai`、`host-sessions`、`host-permissions`）：
    - `ModelRequest` 新增 `cacheKey`、`systemParts`、`toolTimeline`、`cacheWarming`。
@@ -24,7 +24,7 @@ Sokami 早期实现虽然对 Anthropic 打开了默认 `cacheRetention: "short"`
    - `prefix_replay` 压缩首试省略 `toolChoice`（改为尾部提示禁止调用工具），仅在模型只返回 `toolCall` 且正文为空时以 `toolChoice: "none"` 回退一次并合并用量；压缩与 `plan.adopted(clearContext: true)` 后首次写入的 `turnId === null` 静态引导 `context.message` 提前至合成摘要之前。
    - `run-turn.ts` 首步同步路径与后续步骤统一走 `historyProjection()`，保证 Step 1 与 Step 2+ 字节一致。
 2. **静态分层系统提示词与稳定工具/MCP 声明**（`host-prompts`、`host-tools`、`host-tool-shell`、`host-mcp`、`host-sessions`）：
-   - `renderSystem()` 仅输出静态 `{ content, parts, revision }`，在 Anthropic 非 OAuth 且无 `thread` 时拆分为 2 个带 `cache_control` 的 `system` 文本块（`[全局, 项目+预设]`，保持总断点 ≤ 4）；`environment` 与 `environment-shell` 改为会话窗口内首次全量、漂移时追加最小 `Environment updated:` 增量。
+   - `renderSystem()` 仅输出静态 `{ content, parts, revision }`，在 Anthropic 非 OAuth 且 `supportsMessageThreads !== true` 且无冲突 beta 时拆分为 2 个带 `cache_control` 的 `system` 文本块（`[全局, 项目+预设]`，保持总断点 ≤ 4）；`environment` 与 `environment-shell` 改为会话窗口内首次全量、发生漂移时分别追加最小 `Environment updated:` 增量（`environment-shell` 随激活 Shell 变化刷新）。
    - `AGENTS.md` / `CLAUDE.md` 规则头改用 POSIX 仓库相对路径，主仓库与 Git Worktree 共享同一前缀。
    - 工具排序改用区域无关 UTF-16 码点比较，支持 `baselineOrder` 锚定已声明顺序、新工具一律追加至尾部；窗口内锁定既有 `tool:<name>` 描述直至显式 `session/refreshPrompt`。
    - `shell` 工具描述改为常量 `STATIC_SHELL_TOOL_DESCRIPTION`，动态 Shell 信息经可选 `sessions` 上下文源 `environment-shell` 注入。
@@ -34,9 +34,9 @@ Sokami 早期实现虽然对 Anthropic 打开了默认 `cacheRetention: "short"`
    - 新增 `findLatestBalancedPrefixSeq` 与 `SessionService.createSubagentFork`；`spawn_agent` 支持 `inheritContext: "fresh" | "fork"`（默认 `"fresh"`），`"fork"` 复制父会话在当前步之前的平衡历史前缀（仅改写 `seq 1` 元数据并闭合未完轮次），共享根 `cacheKey` 与热 KV。
 4. **三态 `cacheRetention`、原生增量工具变更、Responses 状态护栏与图片滞回淘汰**（`host-models`、`model-pi-ai`、`host-sessions`、`desktop-models`）：
    - 迁移 `0005-cache-retention` 将 `prompt_cache` 升级为三态 `cache_retention`（`"none" | "short" | "long"`，默认 `"short"`，模型可 `null` 继承服务），同步零密钥导入导出与桌面端三态 `Select` 及成本说明。
-   - `model-pi-ai` 对 `cacheRetention: "long"` 实施严格主机白名单（仅 `api.anthropic.com`、`api.openai.com`、`openrouter.ai` 下 `anthropic/*` 默认放行，其余主机显式注入 `supportsLongCacheRetention: false` 并降级为 `"short"`，除非用户在 `compat` 中显式设置 `supportsLongCacheRetention: true`）；Anthropic 侧经 `enforceAnthropicMonotonicTtl` 保证 `tools -> system -> messages` TTL 单调非增；`desktop-models` 在非官方地址经 OpenAI 协议配置 Claude 模型时给出跨协议中转剥离缓存提示。
-   - `historyProjection()` 追踪窗口内 `tools.declared` 变化生成 `toolTimeline`（工具批次进行中延迟落点，避免撕裂 `toolCall`/`toolResult`）；`model-pi-ai` 在协议与 `compat` 支持原生增量工具变更时输出内联 `role: "system"` 增量消息，并按步级工具快照校验 Anthropic `prefixFingerprint` 以保留早期思考签名。
-   - OpenAI Responses `onPayload` 通过 `ensureResponsesFunctionCallStatus` 为缺少 `status` 的回放 `function_call` 补齐 `status: "completed"`。
+   - `model-pi-ai` 对 `cacheRetention: "long"` 实施严格主机白名单（仅 `api.anthropic.com`、`api.openai.com`、`openrouter.ai` 下 `anthropic-messages` 协议的 `anthropic/*` 默认放行，其余主机显式注入 `supportsLongCacheRetention: false` 并降级为 `"short"`，除非用户在 `compat` 中显式设置 `supportsLongCacheRetention: true`）；Anthropic 侧经 `enforceAnthropicMonotonicTtl` 保证 `tools -> system -> messages` TTL 单调非增（不写入显式 `undefined` 键）；`desktop-models` 在非官方地址经 OpenAI 协议配置 Claude 模型时给出跨协议中转剥离缓存提示。
+   - `historyProjection()` 追踪窗口内 `tools.declared` 变化生成单调 `toolTimeline`（工具批次进行中延迟落点，避免撕裂 `toolCall`/`toolResult`）；`model-pi-ai` 在协议与 `compat` 支持原生增量工具变更时输出内联 `role: "system"` 增量消息（Anthropic `prefixFingerprint` 仅哈希 `system` 与前置消息，不哈希 `tools`）。
+   - OpenAI Responses `onPayload` 通过 `ensureResponsesFunctionCallStatus` 为缺少 `status` 的回放 `function_call` 与 `custom_tool_call` 补齐 `status: "completed"`。
    - `evictImagesWithHysteresis` 在内联 base64 图片总字节超过 `25 MiB` 时将最旧图片替换为确定性占位文本，直到降至 `<= 15 MiB`，把前缀变动均摊到每 ~10 MiB 一次。
 5. **缓存击穿归因诊断、后台热前缀预压缩与可选自适应保活**（`host-sessions`、`model-pi-ai`、`desktop-conversation`、`desktop-context`）：
    - `cache-diagnostics.ts` 计算 4 维 SHA-256 指纹（`params`、`tools`、`system`、`messages[]`），当上步 `promptTokens >= 4096`、`cacheRetention !== "none"` 且本步 `cacheReadTokens < prevPromptTokens * 0.5` 时按固定优先级归因（`params_changed` / `tools_changed` / `system_changed` / `prefix_mutated` / `ttl_or_upstream_evicted`），写入 `assistant.message.body.cacheBreak` 并在 `TurnUsagePopover` 与上下文检查器展示；主动压缩、刷新提示词、重试/编辑回退时清理指纹避免误报。

@@ -2,6 +2,7 @@
 
 import type { MemoryTombstoneId, ModelId, ProjectId, SessionId } from "@sokami/contracts";
 import type { Translate } from "@sokami/desktop-i18n";
+import type { SourceHook } from "@sokami/desktop-slots";
 import type {
   MemoryDocument,
   MemoryScope,
@@ -10,7 +11,6 @@ import type {
   MemoryType,
 } from "@sokami/host-memory/protocol";
 import type { ModelProvider } from "@sokami/host-models/protocol";
-import type { Source } from "@sokami/store";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@sokami/ui-desktop/components/accordion";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
@@ -24,10 +24,14 @@ import { Switch } from "@sokami/ui-desktop/components/switch";
 import { Tabs, TabsList, TabsTrigger } from "@sokami/ui-desktop/components/tabs";
 import { Textarea } from "@sokami/ui-desktop/components/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
+import { ConfirmDialog } from "@sokami/ui-desktop/composed/confirm-dialog";
+import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
+import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { SettingGroup, SettingRow } from "@sokami/ui-desktop/composed/setting-row";
+import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { FolderOpen, Pencil, Plus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState } from "react";
 
 export interface MemoryScopeSnapshot {
   readonly rootDir: string;
@@ -48,9 +52,10 @@ export interface MemoryViewState {
 
 export interface MemorySettingsProps {
   readonly t: Translate;
-  readonly stateSource: Source<MemoryViewState>;
-  readonly connectedSource: Source<boolean>;
-  readonly providersSource: Source<readonly ModelProvider[]>;
+  readonly useState: SourceHook<MemoryViewState>;
+  readonly useConnected: SourceHook<boolean>;
+  readonly useProviders: SourceHook<readonly ModelProvider[]>;
+  onDirtyChange?(dirty: boolean): void;
   onReload(): Promise<void>;
   onSetDistillationEnabled(enabled: boolean): Promise<void>;
   onSetDistillationModel(modelId: ModelId | null): Promise<void>;
@@ -76,9 +81,10 @@ const DEFAULT_MODEL_SENTINEL = "__default__";
 
 export function MemorySettingsPage({
   t,
-  stateSource,
-  connectedSource,
-  providersSource,
+  useState: useMemoryState,
+  useConnected,
+  useProviders,
+  onDirtyChange,
   onReload,
   onSetDistillationEnabled,
   onSetDistillationModel,
@@ -90,9 +96,9 @@ export function MemorySettingsPage({
   onOpenPath,
   onOpenScopeDir,
 }: MemorySettingsProps) {
-  const state = useSyncExternalStore(stateSource.subscribe, stateSource.getSnapshot);
-  const connected = useSyncExternalStore(connectedSource.subscribe, connectedSource.getSnapshot);
-  const providers = useSyncExternalStore(providersSource.subscribe, providersSource.getSnapshot);
+  const state = useMemoryState();
+  const connected = useConnected();
+  const providers = useProviders();
 
   const [tab, setTab] = useState<"global" | "project" | "tombstones">("global");
   const [distilling, setDistilling] = useState(false);
@@ -108,27 +114,71 @@ export function MemorySettingsPage({
   const [description, setDescription] = useState("");
   const [memType, setMemType] = useState<MemoryType>("user");
   const [body, setBody] = useState("");
+  const [editorBaseline, setEditorBaseline] = useState("");
   const [saving, setSaving] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<MemorySummary | null>(null);
+  const [pendingDiscard, setPendingDiscard] = useState<(() => void) | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const loadingSlow = useLasting(state.loading);
 
   useEffect(() => {
     if (connected) void onReload();
   }, [connected, onReload]);
 
   const runAction = async (fn: () => Promise<void>): Promise<void> => {
+    setActionError(null);
     try {
       await fn();
     } catch (error) {
-      toast(t("memory.settings.actionFailed", { message: error instanceof Error ? error.message : String(error) }));
+      setActionError(
+        t("memory.settings.actionFailed", { message: error instanceof Error ? error.message : String(error) }),
+      );
     }
   };
 
+  const isEditorDirty =
+    editing !== null && JSON.stringify({ slug, name, description, memType, body }) !== editorBaseline;
+  const editorFormRef = useRef<HTMLFormElement>(null);
+
+  useEffect(() => {
+    onDirtyChange?.(isEditorDirty);
+  }, [isEditorDirty, onDirtyChange]);
+  useEffect(
+    () => () => {
+      onDirtyChange?.(false);
+    },
+    [onDirtyChange],
+  );
+  useEffect(() => {
+    if (editing === null) return;
+    const frame = requestAnimationFrame(() => {
+      editorFormRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      editorFormRef.current
+        ?.querySelector<HTMLElement>(
+          'input:not(:disabled):not([type="hidden"]):not([aria-hidden="true"]):not([tabindex="-1"]), textarea:not(:disabled)',
+        )
+        ?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [editing]);
+
+  const guardDiscard = (action: () => void): void => {
+    if (isEditorDirty) {
+      setPendingDiscard(() => action);
+      return;
+    }
+    action();
+  };
+
   const openCreateForm = (scope: MemoryScope): void => {
+    const defaultType: MemoryType = scope === "project" ? "project" : "user";
     setEditing({ mode: "create", scope, projectId: scope === "project" ? state.projectId : null });
     setSlug("");
     setName("");
     setDescription("");
-    setMemType(scope === "project" ? "project" : "user");
+    setMemType(defaultType);
     setBody("");
+    setEditorBaseline(JSON.stringify({ slug: "", name: "", description: "", memType: defaultType, body: "" }));
   };
 
   const openEditForm = async (scope: MemoryScope, itemSlug: string, itemProjectId: ProjectId | null): Promise<void> => {
@@ -140,11 +190,21 @@ export function MemorySettingsPage({
       setDescription(doc.description);
       setMemType(doc.type);
       setBody(doc.body);
+      setEditorBaseline(
+        JSON.stringify({
+          slug: doc.slug,
+          name: doc.name,
+          description: doc.description,
+          memType: doc.type,
+          body: doc.body,
+        }),
+      );
     });
   };
 
   const handleSave = async (): Promise<void> => {
     if (!connected || editing === null || slug.trim() === "" || name.trim() === "" || body.trim() === "") return;
+    setActionError(null);
     setSaving(true);
     try {
       await onWrite({
@@ -157,9 +217,12 @@ export function MemorySettingsPage({
         body: body.trim(),
       });
       toast(t("memory.settings.saveSuccess"));
+      setActionError(null);
       setEditing(null);
     } catch (error) {
-      toast(t("memory.settings.actionFailed", { message: error instanceof Error ? error.message : String(error) }));
+      setActionError(
+        t("memory.settings.actionFailed", { message: error instanceof Error ? error.message : String(error) }),
+      );
     } finally {
       setSaving(false);
     }
@@ -170,6 +233,7 @@ export function MemorySettingsPage({
       toast(t("memory.settings.distillNoSession"));
       return;
     }
+    setActionError(null);
     setDistilling(true);
     try {
       const result = await onDistillActiveSession();
@@ -180,7 +244,9 @@ export function MemorySettingsPage({
         }),
       );
     } catch (error) {
-      toast(t("memory.settings.actionFailed", { message: error instanceof Error ? error.message : String(error) }));
+      setActionError(
+        t("memory.settings.actionFailed", { message: error instanceof Error ? error.message : String(error) }),
+      );
     } finally {
       setDistilling(false);
     }
@@ -215,7 +281,7 @@ export function MemorySettingsPage({
   const activeScope: MemoryScope | null = tab === "global" ? "global" : tab === "project" ? "project" : null;
 
   return (
-    <div className="flex flex-col gap-5">
+    <section aria-label={t("memory.settings.title")} className="flex flex-col gap-5">
       <p className="text-sm text-muted-foreground">{t("memory.settings.subtitle")}</p>
 
       {/* Optional Distillation Settings Card using official SettingGroup / SettingRow / Select */}
@@ -271,8 +337,11 @@ export function MemorySettingsPage({
           value={tab}
           onValueChange={(next) => {
             if (next === "global" || next === "project" || next === "tombstones") {
-              setTab(next);
-              setEditing(null);
+              if (next === tab) return;
+              guardDiscard(() => {
+                setTab(next);
+                setEditing(null);
+              });
             }
           }}
         >
@@ -292,7 +361,12 @@ export function MemorySettingsPage({
         <div className="flex items-center gap-2">
           {activeScope !== null && (activeScope === "global" || state.projectId !== null) ? (
             <>
-              <Button type="button" size="sm" disabled={!connected} onClick={() => openCreateForm(activeScope)}>
+              <Button
+                type="button"
+                size="sm"
+                disabled={!connected}
+                onClick={() => guardDiscard(() => openCreateForm(activeScope))}
+              >
                 <Plus className="size-3.5" />
                 {t("memory.settings.newMemory")}
               </Button>
@@ -317,11 +391,13 @@ export function MemorySettingsPage({
             disabled={!connected || state.loading}
             onClick={() => void onReload()}
           >
-            <RefreshCw className={cn("size-3.5", state.loading && "animate-spin")} />
+            <RefreshCw className={cn("size-3.5", loadingSlow && "animate-spin")} />
             {t("memory.settings.refresh")}
           </Button>
         </div>
       </div>
+
+      {actionError !== null ? <RowError>{actionError}</RowError> : null}
 
       {/* Inline Editor */}
       {editing !== null ? (
@@ -332,7 +408,19 @@ export function MemorySettingsPage({
               : t("memory.settings.editorTitleEdit", { slug })
           }
         >
-          <div className="flex flex-col gap-3.5 p-4">
+          <form
+            ref={editorFormRef}
+            onSubmit={(e) => e.preventDefault()}
+            className="flex flex-col gap-3.5 p-4"
+            onKeyDown={(e) => {
+              if (e.defaultPrevented || e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (e.key !== "Escape") return;
+              if (!(e.target instanceof Node) || !e.currentTarget.contains(e.target)) return;
+              e.preventDefault();
+              e.stopPropagation();
+              guardDiscard(() => setEditing(null));
+            }}
+          >
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="memory-form-slug" className="text-xs text-muted-foreground">
@@ -408,7 +496,7 @@ export function MemorySettingsPage({
               />
             </div>
             <div className="flex justify-end gap-2">
-              <Button type="button" variant="outline" size="sm" onClick={() => setEditing(null)}>
+              <Button type="button" variant="outline" size="sm" onClick={() => guardDiscard(() => setEditing(null))}>
                 {t("memory.settings.cancel")}
               </Button>
               <Button
@@ -420,7 +508,7 @@ export function MemorySettingsPage({
                 {t("memory.settings.save")}
               </Button>
             </div>
-          </div>
+          </form>
         </SettingGroup>
       ) : null}
 
@@ -458,62 +546,30 @@ export function MemorySettingsPage({
                         ) : null}
                       </div>
                       <div className="flex shrink-0 items-center gap-1">
-                        <Tooltip>
-                          <TooltipTrigger
-                            render={
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon-xs"
-                                onClick={() => onOpenPath(item.filePath)}
-                                aria-label={t("memory.settings.locateFile")}
-                              />
-                            }
-                          >
-                            <FolderOpen className="size-3.5 text-muted-foreground" />
-                          </TooltipTrigger>
-                          <TooltipContent>{t("memory.settings.locateFile")}</TooltipContent>
-                        </Tooltip>
-                        <Tooltip>
-                          <TooltipTrigger
-                            render={
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon-xs"
-                                disabled={!connected}
-                                onClick={() => void openEditForm(item.scope, item.slug, item.projectId)}
-                                aria-label={t("memory.settings.edit")}
-                              />
-                            }
-                          >
-                            <Pencil className="size-3.5 text-muted-foreground" />
-                          </TooltipTrigger>
-                          <TooltipContent>{t("memory.settings.edit")}</TooltipContent>
-                        </Tooltip>
-                        <Tooltip>
-                          <TooltipTrigger
-                            render={
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon-xs"
-                                className="text-muted-foreground hover:text-destructive"
-                                disabled={!connected}
-                                onClick={() =>
-                                  void runAction(async () => {
-                                    await onDelete(item.scope, item.slug, item.projectId);
-                                    toast(t("memory.settings.deleteSuccess"));
-                                  })
-                                }
-                                aria-label={t("memory.settings.delete")}
-                              />
-                            }
-                          >
-                            <Trash2 className="size-3.5" />
-                          </TooltipTrigger>
-                          <TooltipContent>{t("memory.settings.delete")}</TooltipContent>
-                        </Tooltip>
+                        <IconActionButton
+                          tooltip={t("memory.settings.locateFile")}
+                          size="icon-xs"
+                          onClick={() => onOpenPath(item.filePath)}
+                        >
+                          <FolderOpen className="size-3.5 text-muted-foreground" />
+                        </IconActionButton>
+                        <IconActionButton
+                          tooltip={t("memory.settings.edit")}
+                          size="icon-xs"
+                          disabled={!connected}
+                          onClick={() => guardDiscard(() => void openEditForm(item.scope, item.slug, item.projectId))}
+                        >
+                          <Pencil className="size-3.5 text-muted-foreground" />
+                        </IconActionButton>
+                        <IconActionButton
+                          tooltip={t("memory.settings.delete")}
+                          size="icon-xs"
+                          className="text-muted-foreground hover:text-destructive"
+                          disabled={!connected}
+                          onClick={() => setDeleteTarget(item)}
+                        >
+                          <Trash2 className="size-3.5" />
+                        </IconActionButton>
                       </div>
                     </div>
                   ))}
@@ -599,6 +655,41 @@ export function MemorySettingsPage({
           </SettingGroup>
         )
       ) : null}
-    </div>
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTarget(null);
+        }}
+        title={t("memory.settings.deleteConfirmTitle")}
+        description={t("memory.settings.deleteConfirmBody", { name: deleteTarget?.name ?? deleteTarget?.slug ?? "" })}
+        cancelLabel={t("memory.settings.deleteConfirmCancel")}
+        confirmLabel={t("memory.settings.deleteConfirmAction")}
+        confirmVariant="destructive"
+        onConfirm={() => {
+          if (deleteTarget === null) return;
+          const target = deleteTarget;
+          return runAction(async () => {
+            await onDelete(target.scope, target.slug, target.projectId);
+            toast(t("memory.settings.deleteSuccess"));
+          });
+        }}
+      />
+      <ConfirmDialog
+        open={pendingDiscard !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingDiscard(null);
+        }}
+        title={t("memory.settings.discardConfirmTitle")}
+        description={t("memory.settings.discardConfirmBody")}
+        cancelLabel={t("memory.settings.cancel")}
+        confirmLabel={t("memory.settings.discardConfirmAction")}
+        confirmVariant="destructive"
+        onConfirm={() => {
+          const action = pendingDiscard;
+          setPendingDiscard(null);
+          action?.();
+        }}
+      />
+    </section>
   );
 }

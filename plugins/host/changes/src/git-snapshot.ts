@@ -6,6 +6,7 @@ import { existsSync, statSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { chunkArgvPaths } from "@sokami/process-tree";
 import type { ChangedFileStatus } from "./protocol.ts";
 
 const GIT_TIMEOUT_MS = 15_000;
@@ -258,37 +259,14 @@ async function runGit(
   return { stdout: res.stdout.toString("utf8"), stderr: res.stderr };
 }
 
-async function runGitBufferWithStatus(
-  cwd: string,
-  args: readonly string[],
-  env: NodeJS.ProcessEnv,
-): Promise<{ code: number; stdout: Buffer; stderr: string } | null> {
-  return runGitProcess(cwd, args, env);
-}
-
 async function runGitBuffer(cwd: string, args: readonly string[], env: NodeJS.ProcessEnv): Promise<Buffer | null> {
   const res = await runGitProcess(cwd, args, env);
   if (res === null || res.code !== 0) return null;
   return res.stdout;
 }
 
-function chunkPaths(paths: readonly string[], maxChars = GIT_ARGV_CHUNK_CHARS): string[][] {
-  const chunks: string[][] = [];
-  let current: string[] = [];
-  let chars = 0;
-  for (const p of paths) {
-    const cost = p.length + 4;
-    if (current.length > 0 && chars + cost > maxChars) {
-      chunks.push(current);
-      current = [];
-      chars = 0;
-    }
-    current.push(p);
-    chars += cost;
-  }
-  if (current.length > 0) chunks.push(current);
-  return chunks;
-}
+const chunkPaths = (paths: readonly string[], maxChars = GIT_ARGV_CHUNK_CHARS): string[][] =>
+  chunkArgvPaths(paths, maxChars);
 
 /**
  * Collects exact overrides for every configured `filter.<subsection>.{clean,smudge,process,required}` key.
@@ -722,7 +700,7 @@ export async function finishGitTurnSnapshot(scratch: GitTurnScratch): Promise<{
     // Evaluate `.gitattributes` from the corresponding snapshot tree (`startTree` for `before`, `endTree` for `after`)
     // so modifying `.gitattributes` in the same turn preserves exact historical EOL/encoding rules.
     const attrTree = side === "before" ? scratch.startTree : endTree;
-    const primary = await runGitBufferWithStatus(
+    const primary = await runGitProcess(
       scratch.repo.topLevel,
       [...filterCfg, `--attr-source=${attrTree}`, "cat-file", "--filters", `--path=${relPath}`, oid],
       env,

@@ -103,10 +103,11 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
 
   const isModalOpen = (): boolean =>
-    typeof document !== "undefined" && document.querySelector("[data-sokami-modal]") !== null;
+    typeof document !== "undefined" && document.querySelector("[data-sokami-modal]:not([hidden])") !== null;
 
   const dismissTopModals = (): void => {
-    const run = commands?.run as ((id: CommandId) => Promise<unknown>) | undefined;
+    const run =
+      commands !== undefined ? (commands.run.bind(commands) as (id: CommandId) => Promise<unknown>) : undefined;
     if (run !== undefined) {
       for (const id of ["settings.close", "palette.close", "search.close"]) {
         void run(id as CommandId).catch(() => {});
@@ -283,7 +284,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         keywords: "notifications.settings.keywords",
       },
       inject: () => ({
-        stateSource: stateStore,
+        sources: { state: stateStore },
         onSetApproval: (enabled: boolean) => settings.set(KEY_APPROVAL, enabled),
         onSetCompleted: (enabled: boolean) => settings.set(KEY_COMPLETED, enabled),
         onSetFailed: (enabled: boolean) => settings.set(KEY_FAILED, enabled),

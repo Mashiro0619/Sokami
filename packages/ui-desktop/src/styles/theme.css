@@ -9,6 +9,8 @@
 @custom-variant dark (&:is(.dark *));
 
 @theme {
+  --text-ui-sm: 0.8125rem;
+  --text-ui-sm--line-height: 1.25rem;
   --text-code: 0.8125rem;
   --text-code--line-height: 1.25rem;
   --text-prose: 0.9375rem;
@@ -97,13 +99,13 @@
   --secondary: #f5f5f5;
   --secondary-foreground: #171717;
   --muted: #f5f5f5;
-  --muted-foreground: #737373;
+  --muted-foreground: #616161;
   --accent: #e5e5e5;
   --accent-foreground: #171717;
-  --destructive: #e40014;
+  --destructive: #b13428;
   --border: #e5e5e5;
   --input: #e5e5e5;
-  --ring: #a1a1a1;
+  --ring: #737373;
   --sidebar: #fafafa;
   --sidebar-foreground: #0a0a0a;
   --sidebar-accent: #ebebeb;
@@ -120,8 +122,8 @@
   --agent-6: #0d9488;
   --diff-add-bg: rgb(26 127 60 / 10%);
   --diff-add-gutter: rgb(26 127 60 / 18%);
-  --diff-del-bg: rgb(228 0 20 / 9%);
-  --diff-del-gutter: rgb(228 0 20 / 16%);
+  --diff-del-bg: rgb(177 52 40 / 9%);
+  --diff-del-gutter: rgb(177 52 40 / 16%);
   --diff-hunk-bg: rgb(11 98 214 / 7%);
   --diff-select-bg: rgb(11 98 214 / 15%);
   --cm-tok-keyword: #cf222e;
@@ -130,7 +132,7 @@
   --cm-tok-comment: #6e7781;
   --cm-tok-type: #953800;
   --cm-tok-function: #8250df;
-  --cm-tok-property: #0550ae;
+  --cm-tok-property: #116329;
   --cm-tok-operator: #24292f;
   --cm-tok-meta: #116329;
 }
@@ -148,7 +150,7 @@
   --secondary: #262626;
   --secondary-foreground: #fafafa;
   --muted: #262626;
-  --muted-foreground: #a1a1a1;
+  --muted-foreground: #adadad;
   --accent: #404040;
   --accent-foreground: #fafafa;
   --destructive: #ff6568;
@@ -181,7 +183,7 @@
   --cm-tok-comment: #8b949e;
   --cm-tok-type: #ffa657;
   --cm-tok-function: #d2a8ff;
-  --cm-tok-property: #79c0ff;
+  --cm-tok-property: #7ee787;
   --cm-tok-operator: #e6edf3;
   --cm-tok-meta: #7ee787;
 }
@@ -189,8 +191,58 @@
 @layer base {
   * {
     @apply border-border outline-ring/50;
-    scrollbar-width: thin;
-    scrollbar-color: color-mix(in srgb, var(--foreground) 24%, transparent) transparent;
+  }
+  ::selection {
+    background-color: color-mix(in srgb, var(--link) 26%, transparent);
+    color: inherit;
+  }
+  /* Arrow-free thin pill scrollbars matching `ScrollArea` on Chromium/Electron (avoiding `scrollbar-width` which overrides `::-webkit-scrollbar` and shows Windows arrow buttons). */
+  *::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  *::-webkit-scrollbar-thumb {
+    border-radius: 9999px;
+    background-color: color-mix(in srgb, var(--foreground) 20%, transparent);
+  }
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: color-mix(in srgb, var(--foreground) 36%, transparent);
+  }
+  *::-webkit-scrollbar-button,
+  *::-webkit-scrollbar-button:single-button {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+  *::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+  [data-slot="scroll-area-viewport"]::-webkit-scrollbar,
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+  /* Soften secondary backdrops when nested Dialog/AlertDialog modals open above another modal so dim/blur never stacks harshly. */
+  :is([data-slot="dialog-portal"], [data-slot="alert-dialog-portal"]):has(
+      > :is([data-slot="dialog-overlay"], [data-slot="alert-dialog-overlay"])[data-open]
+    )
+    ~ :is([data-slot="dialog-portal"], [data-slot="alert-dialog-portal"])
+    > :is([data-slot="dialog-overlay"], [data-slot="alert-dialog-overlay"]) {
+    background-color: rgb(0 0 0 / 12%);
+    backdrop-filter: none;
+  }
+  .dark
+    :is([data-slot="dialog-portal"], [data-slot="alert-dialog-portal"]):has(
+      > :is([data-slot="dialog-overlay"], [data-slot="alert-dialog-overlay"])[data-open]
+    )
+    ~ :is([data-slot="dialog-portal"], [data-slot="alert-dialog-portal"])
+    > :is([data-slot="dialog-overlay"], [data-slot="alert-dialog-overlay"]) {
+    background-color: rgb(0 0 0 / 28%);
+    backdrop-filter: none;
   }
   body {
     @apply bg-background text-foreground antialiased;
@@ -246,13 +298,38 @@
   color: var(--cm-tok-meta);
 }
 
+@media (forced-colors: active) {
+  :where(
+    a,
+    button,
+    input,
+    select,
+    textarea,
+    summary,
+    [tabindex],
+    [role="button"],
+    [role="tab"],
+    [role="menuitem"],
+    [role="option"],
+    [role="treeitem"],
+    [role="separator"]
+  ):focus-visible {
+    outline: 2px solid Highlight !important;
+    outline-offset: 2px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  html,
   *,
   ::before,
   ::after {
+    animation-delay: 0s !important;
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
+    transition-delay: 0s !important;
     transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
   .animate-spin {
     animation-duration: 1s !important;

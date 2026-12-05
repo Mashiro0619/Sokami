@@ -117,6 +117,8 @@ class Boundary extends Component<BoundaryProps, BoundaryState> {
       <ErrorPlaceholder
         title={t("slots.error.title")}
         detailsLabel={t("slots.error.details")}
+        copyLabel={t("slots.error.copy")}
+        copiedLabel={t("slots.error.copied")}
         retryLabel={t("slots.error.retry")}
         errorText={describe(failure.error)}
         source={source}

@@ -41,7 +41,7 @@ function Reading({ first, second }: { first: string; second: string | null }) {
   return (
     <span className="min-w-0 truncate">
       {first}
-      <span className="mx-1.5 text-muted-foreground/45" aria-hidden="true">
+      <span className="mx-1.5 text-border" aria-hidden="true">
         ·
       </span>
       {second}
@@ -265,7 +265,7 @@ function UsageStatPill({
                 {t("conversation.stats.tokenCount", { count: formatExactTokens(auxTotal) })}
               </span>
             </div>
-            <p className="text-[11px] text-muted-foreground/80">{t("conversation.stats.auxiliaryHint")}</p>
+            <p className="text-xs text-muted-foreground">{t("conversation.stats.auxiliaryHint")}</p>
           </div>
         </>
       ) : null}

@@ -10,4 +10,5 @@ Sokami 的异步并行子 Agent 观察/纠偏/审批冒泡与原生 Git Worktree
   - Worktree 会话视图：以全宽托盘行展示 `Worktree: <branch>` 徽章与可展开的「审阅与合回 / 清理」抽屉（支持 `merge` / `squash` / `cherry_pick` / `patch` 与安全清理；`squash`/`cherry_pick`/`patch` 合回成功后清理自动传 `forceDeleteBranch: true` 以可靠删除 `sokami/*` 分支）。
 - 在 `composer.notice`（`id: "subagent-approval"`，`order: 5`）挂载 `SubagentApprovalNotice`：递归冒泡所有后代层级（含 `depth >= 2` 孙代）等待审批或澄清的子 Agent 警告横幅并显示角色路径。
 - 在 `composer.controls` 挂载 `WorktreeNewButton`：在项目新建会话页一键以托管 Worktree 隔离模式创建根会话。
+- 提供 `ctx.subagents` 服务（`SubagentsClient`），作为 `subagents/list` 实时快照的单一所有者（`listSource`、`reload()`），供工作台「子 Agent」标签页与总览复用，避免重复订阅和重复请求。
 - 在 `settings.chat.section`（`id: "subagents"`，`order: 35`）挂载 `SubagentsSettingsSection`：配置 `subagents.defaultModel`、`subagents.maxConcurrent` 与 `subagents.maxDepth`。

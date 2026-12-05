@@ -12,7 +12,6 @@ CREATE TABLE sessions_queued_message (
   position         INTEGER NOT NULL,
   text             TEXT    NOT NULL,
   attachments_json TEXT,
-  mentions_json    TEXT,
   created_at       INTEGER NOT NULL,
   updated_at       INTEGER NOT NULL
 ) STRICT;

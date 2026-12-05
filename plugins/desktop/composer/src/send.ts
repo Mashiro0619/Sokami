@@ -9,7 +9,7 @@ import type {
 } from "@sokami/host-models/protocol";
 import type { QueueMode as HostQueueMode, UserAttachment } from "@sokami/host-sessions/protocol";
 import type { Drafts } from "./draft.ts";
-import { isDisconnected, isNotRunning, sendError, stopError } from "./errors.ts";
+import { isDisconnected, isNotRunning, isQueueNotFound, sendError, stopError } from "./errors.ts";
 import { canEnqueue, contentReady, runningTurn, type SendState, sendState, textToSend } from "./send-state.ts";
 import { composeMessageWithQuotes } from "./types.ts";
 import { type ComposerViewStore, placeKey, samePlace } from "./view-store.ts";
@@ -173,12 +173,24 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
       }
       actions.adopt(key, { kind: "session", sessionId });
       drafts.save(target);
+      const adoptedKey = placeKey({ kind: "session", sessionId });
+      try {
+        await options.beforeFirstTurn?.({ target, sessionId });
+      } catch (error) {
+        actions.setSending(adoptedKey, false);
+        if (!isDisconnected(error)) actions.setError(adoptedKey, sendError(error));
+        if (options.openFromTarget !== undefined) {
+          options.openFromTarget(target, sessionId);
+        } else if (samePlace(options.current().current, target)) {
+          options.open(sessionId);
+        }
+        return;
+      }
       if (options.openFromTarget !== undefined) {
         options.openFromTarget(target, sessionId);
       } else if (samePlace(options.current().current, target)) {
         options.open(sessionId);
       }
-      await options.beforeFirstTurn?.({ target, sessionId });
       await startTurn(sessionId, text, attachments);
     },
 
@@ -229,11 +241,16 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
 
     async updateQueued(sessionId, messageId, text) {
       const clean = textToSend(text);
-      if (clean === "") return;
+      const existing = store.getSnapshot().queues[sessionId]?.find((m) => m.id === messageId);
+      const hasAttachments = (existing?.attachments?.length ?? 0) > 0;
+      if (clean === "" && !hasAttachments) return;
+      const key = placeKey({ kind: "session", sessionId });
       try {
         await request("turn/queueUpdate", { sessionId, messageId, text: clean });
-      } catch {
-        // Queue state stays reconciled by Host notifications.
+      } catch (error) {
+        if (!isDisconnected(error) && !isQueueNotFound(error)) {
+          actions.setError(key, sendError(error));
+        }
       }
     },
 
@@ -271,7 +288,7 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
           ...(mode === undefined ? {} : { mode }),
         });
       } catch (error) {
-        if (!isDisconnected(error)) {
+        if (!isDisconnected(error) && !isQueueNotFound(error)) {
           actions.setError(key, sendError(error));
         }
       }

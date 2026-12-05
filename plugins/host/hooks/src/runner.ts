@@ -63,12 +63,67 @@ export interface HookExecResult {
   readonly blocked: boolean;
 }
 
-function parseStdoutJson(raw: string, truncated: boolean): { output: ParsedHookOutput; parseError?: string } {
+const MAX_PLAIN_TEXT_CONTEXT_CHARS = 8_192;
+const STRICT_GATING_HOOK_EVENTS = new Set(["PreToolUse", "Stop"]);
+const JSON_LITERAL_PREFIX_RE = /^(?:\[|"|true\b|false\b|null\b|-?\d)/;
+
+function isNonObjectJsonLiteral(trimmed: string): boolean {
+  if (!JSON_LITERAL_PREFIX_RE.test(trimmed)) return false;
+  try {
+    const val: unknown = JSON.parse(trimmed);
+    return typeof val !== "object" || val === null || Array.isArray(val);
+  } catch {
+    return trimmed.startsWith("[");
+  }
+}
+
+function containsTrailingOrEmbeddedJsonObjectLine(trimmed: string): boolean {
+  const lines = trimmed.split(/\r?\n/);
+  if (lines.length < 2) return false;
+  for (let i = lines.length - 1; i >= 1; i -= 1) {
+    const line = (lines[i] ?? "").trim();
+    if (line === "") continue;
+    if (line.startsWith("{")) return true;
+  }
+  return false;
+}
+
+function capPlainTextContext(text: string, stdoutTruncated: boolean): string {
+  if (text.length <= MAX_PLAIN_TEXT_CONTEXT_CHARS && !stdoutTruncated) return text;
+  const sliced = text.slice(0, MAX_PLAIN_TEXT_CONTEXT_CHARS);
+  return `${sliced}\n…[hook stdout truncated to ${MAX_PLAIN_TEXT_CONTEXT_CHARS} chars]`;
+}
+
+function parseStdoutJson(
+  raw: string,
+  truncated: boolean,
+  options?: { readonly failClosed?: boolean; readonly event?: HookEventName },
+): { output: ParsedHookOutput; parseError?: string } {
   const trimmed = raw.trim();
   if (trimmed === "") return { output: {} };
-  // Per Claude Code & Sokami exit-0 contract, plain-text stdout injects `additionalContext` (never fails closed as `deny`).
   if (!trimmed.startsWith("{")) {
-    return { output: { additionalContext: trimmed } };
+    if (isNonObjectJsonLiteral(trimmed)) {
+      return { output: {}, parseError: "Hook stdout JSON must be an object" };
+    }
+    if (containsTrailingOrEmbeddedJsonObjectLine(trimmed)) {
+      return {
+        output: {},
+        parseError: "Hook stdout mixed non-JSON text before a JSON object line; emit clean JSON only",
+      };
+    }
+    if (truncated && options?.failClosed === true) {
+      return {
+        output: {},
+        parseError: `Hook stdout exceeded ${MAX_STDIO_BYTES}-byte cap and was truncated under failClosed mode`,
+      };
+    }
+    if (options?.failClosed === true && options.event !== undefined && STRICT_GATING_HOOK_EVENTS.has(options.event)) {
+      return {
+        output: {},
+        parseError: `failClosed ${options.event} hook emitted non-JSON stdout; return a JSON object or exit 2`,
+      };
+    }
+    return { output: { additionalContext: capPlainTextContext(trimmed, truncated) } };
   }
   if (truncated) {
     return { output: {}, parseError: `Hook JSON stdout exceeded ${MAX_STDIO_BYTES}-byte cap and was truncated` };
@@ -152,17 +207,21 @@ export function runHookCommand(options: {
   const startedAt = Date.now();
   const timeoutSec = Math.min(MAX_TIMEOUT_SEC, Math.max(1, rule.timeoutSec ?? DEFAULT_TIMEOUT_SEC));
 
+  const baseRecord = {
+    id: runId,
+    event: payload.event,
+    source,
+    command: rule.command,
+    ...(payload.toolName === undefined ? {} : { toolName: payload.toolName }),
+    ...(payload.sessionId === undefined ? {} : { sessionId: payload.sessionId }),
+    startedAt,
+  };
+
   // Pre-aborted signal MUST NOT spawn the hook process at all.
   if (signal?.aborted) {
     const reason = "Hook aborted";
     const record: HookRunRecord = {
-      id: runId,
-      event: payload.event,
-      source,
-      command: rule.command,
-      ...(payload.toolName === undefined ? {} : { toolName: payload.toolName }),
-      ...(payload.sessionId === undefined ? {} : { sessionId: payload.sessionId }),
-      startedAt,
+      ...baseRecord,
       durationMs: 0,
       exitCode: null,
       outcome: "error",
@@ -238,153 +297,85 @@ export function runHookCommand(options: {
 
       const durationMs = Math.max(0, Date.now() - startedAt);
       const stdoutText = Buffer.concat(stdoutChunks, stdoutBytes).toString("utf8");
+      const trimmedStdout = stdoutText.trim();
       const stderrText = (spawnError ?? Buffer.concat(stderrChunks, stderrBytes).toString("utf8")).trim();
+      const stderrPart = stderrText !== "" ? { stderrPreview: stderrText.slice(0, PREVIEW_CHARS) } : {};
+      const stdioPart = {
+        ...(trimmedStdout !== "" ? { stdoutPreview: trimmedStdout.slice(0, PREVIEW_CHARS) } : {}),
+        ...stderrPart,
+      };
+      const complete = (
+        fields: Omit<HookRunRecord, keyof typeof baseRecord | "durationMs">,
+        output: HookExecResult["output"],
+        blocked: boolean,
+      ): void => resolve({ record: { ...baseRecord, durationMs, ...fields }, output, blocked });
 
       if (aborted) {
         const reason = "Hook aborted";
-        resolve({
-          record: {
-            id: runId,
-            event: payload.event,
-            source,
-            command: rule.command,
-            ...(payload.toolName === undefined ? {} : { toolName: payload.toolName }),
-            ...(payload.sessionId === undefined ? {} : { sessionId: payload.sessionId }),
-            startedAt,
-            durationMs,
-            exitCode: null,
-            outcome: "error",
-            decision: "deny",
-            reason,
-            ...(stderrText !== "" ? { stderrPreview: stderrText.slice(0, PREVIEW_CHARS) } : {}),
-          },
-          output: { decision: "deny", reason },
-          blocked: true,
-        });
+        complete(
+          { exitCode: null, outcome: "error", decision: "deny", reason, ...stderrPart },
+          { decision: "deny", reason },
+          true,
+        );
         return;
       }
 
       if (timedOut) {
         const reason = `Hook timed out after ${timeoutSec}s`;
         const blocked = rule.failClosed === true;
-        resolve({
-          record: {
-            id: runId,
-            event: payload.event,
-            source,
-            command: rule.command,
-            ...(payload.toolName === undefined ? {} : { toolName: payload.toolName }),
-            ...(payload.sessionId === undefined ? {} : { sessionId: payload.sessionId }),
-            startedAt,
-            durationMs,
-            exitCode: null,
-            outcome: "timeout",
-            ...(blocked ? { decision: "deny" } : {}),
-            reason,
-            ...(stderrText !== "" ? { stderrPreview: stderrText.slice(0, PREVIEW_CHARS) } : {}),
-          },
-          output: blocked ? { decision: "deny", reason } : {},
+        complete(
+          { exitCode: null, outcome: "timeout", ...(blocked ? { decision: "deny" } : {}), reason, ...stderrPart },
+          blocked ? { decision: "deny", reason } : {},
           blocked,
-        });
+        );
         return;
       }
 
       if (exitCode === 2) {
-        const reason = stderrText || stdoutText.trim() || "Blocked by lifecycle hook (exit code 2)";
-        resolve({
-          record: {
-            id: runId,
-            event: payload.event,
-            source,
-            command: rule.command,
-            ...(payload.toolName === undefined ? {} : { toolName: payload.toolName }),
-            ...(payload.sessionId === undefined ? {} : { sessionId: payload.sessionId }),
-            startedAt,
-            durationMs,
-            exitCode: 2,
-            outcome: "blocked",
-            decision: "deny",
-            reason,
-            ...(stdoutText.trim() !== "" ? { stdoutPreview: stdoutText.trim().slice(0, PREVIEW_CHARS) } : {}),
-            ...(stderrText !== "" ? { stderrPreview: stderrText.slice(0, PREVIEW_CHARS) } : {}),
-          },
-          output: { decision: "deny", reason },
-          blocked: true,
-        });
+        const reason = stderrText || trimmedStdout || "Blocked by lifecycle hook (exit code 2)";
+        complete(
+          { exitCode: 2, outcome: "blocked", decision: "deny", reason, ...stdioPart },
+          { decision: "deny", reason },
+          true,
+        );
         return;
       }
 
       if (exitCode === 0) {
-        const { output: parsed, parseError } = parseStdoutJson(stdoutText, stdoutTruncated);
+        const { output: parsed, parseError } = parseStdoutJson(stdoutText, stdoutTruncated, {
+          failClosed: rule.failClosed === true,
+          event: payload.event,
+        });
         if (parseError !== undefined && rule.failClosed === true) {
-          resolve({
-            record: {
-              id: runId,
-              event: payload.event,
-              source,
-              command: rule.command,
-              ...(payload.toolName === undefined ? {} : { toolName: payload.toolName }),
-              ...(payload.sessionId === undefined ? {} : { sessionId: payload.sessionId }),
-              startedAt,
-              durationMs,
-              exitCode: 0,
-              outcome: "error",
-              decision: "deny",
-              reason: parseError,
-              ...(stdoutText.trim() !== "" ? { stdoutPreview: stdoutText.trim().slice(0, PREVIEW_CHARS) } : {}),
-              ...(stderrText !== "" ? { stderrPreview: stderrText.slice(0, PREVIEW_CHARS) } : {}),
-            },
-            output: { decision: "deny", reason: parseError },
-            blocked: true,
-          });
+          complete(
+            { exitCode: 0, outcome: "error", decision: "deny", reason: parseError, ...stdioPart },
+            { decision: "deny", reason: parseError },
+            true,
+          );
           return;
         }
         const blocked = parsed.decision === "deny" || parsed.decision === "block";
-        resolve({
-          record: {
-            id: runId,
-            event: payload.event,
-            source,
-            command: rule.command,
-            ...(payload.toolName === undefined ? {} : { toolName: payload.toolName }),
-            ...(payload.sessionId === undefined ? {} : { sessionId: payload.sessionId }),
-            startedAt,
-            durationMs,
+        complete(
+          {
             exitCode: 0,
             outcome: blocked ? "blocked" : "ok",
             ...(parsed.decision === undefined ? {} : { decision: parsed.decision }),
             ...(parsed.reason === undefined ? {} : { reason: parsed.reason }),
-            ...(stdoutText.trim() !== "" ? { stdoutPreview: stdoutText.trim().slice(0, PREVIEW_CHARS) } : {}),
-            ...(stderrText !== "" ? { stderrPreview: stderrText.slice(0, PREVIEW_CHARS) } : {}),
+            ...stdioPart,
           },
-          output: parsed,
+          parsed,
           blocked,
-        });
+        );
         return;
       }
 
       const reason = stderrText || `Hook exited with code ${String(exitCode)}`;
       const blocked = rule.failClosed === true;
-      resolve({
-        record: {
-          id: runId,
-          event: payload.event,
-          source,
-          command: rule.command,
-          ...(payload.toolName === undefined ? {} : { toolName: payload.toolName }),
-          ...(payload.sessionId === undefined ? {} : { sessionId: payload.sessionId }),
-          startedAt,
-          durationMs,
-          exitCode,
-          outcome: "error",
-          ...(blocked ? { decision: "deny" } : {}),
-          reason,
-          ...(stdoutText.trim() !== "" ? { stdoutPreview: stdoutText.trim().slice(0, PREVIEW_CHARS) } : {}),
-          ...(stderrText !== "" ? { stderrPreview: stderrText.slice(0, PREVIEW_CHARS) } : {}),
-        },
-        output: blocked ? { decision: "deny", reason } : {},
+      complete(
+        { exitCode, outcome: "error", ...(blocked ? { decision: "deny" } : {}), reason, ...stdioPart },
+        blocked ? { decision: "deny", reason } : {},
         blocked,
-      });
+      );
     };
 
     const onAbort = (): void => {
@@ -438,18 +429,7 @@ export function runHookCommand(options: {
       onAsyncCompleted?.(res.record);
     });
     return Promise.resolve({
-      record: {
-        id: runId,
-        event: payload.event,
-        source,
-        command: rule.command,
-        ...(payload.toolName === undefined ? {} : { toolName: payload.toolName }),
-        ...(payload.sessionId === undefined ? {} : { sessionId: payload.sessionId }),
-        startedAt,
-        durationMs: 0,
-        exitCode: null,
-        outcome: "async_started",
-      },
+      record: { ...baseRecord, durationMs: 0, exitCode: null, outcome: "async_started" },
       output: {},
       blocked: false,
     });

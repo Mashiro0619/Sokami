@@ -2,14 +2,14 @@
 
 import type { UserAttachment } from "@sokami/host-sessions/protocol";
 import { Alert, AlertAction, AlertDescription } from "@sokami/ui-desktop/components/alert";
-import { Button } from "@sokami/ui-desktop/components/button";
 import { InputGroup, InputGroupAddon, InputGroupTextarea } from "@sokami/ui-desktop/components/input-group";
+import { Popover, PopoverContent } from "@sokami/ui-desktop/components/popover";
 import { toast } from "@sokami/ui-desktop/components/sonner";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { Details } from "@sokami/ui-desktop/composed/details";
+import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
 import { cn } from "@sokami/ui-desktop/lib/utils";
-import { ArrowUp, CircleAlert, Paperclip, X } from "lucide-react";
-import { type ClipboardEvent, type DragEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { CircleAlert, CornerDownLeft, ListPlus, Paperclip, X } from "lucide-react";
+import { type ClipboardEvent, type DragEvent, type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
 import { type ComposerProps, INPUT_MAX_LENGTH } from "../entries.ts";
 import {
   type ActiveMention,
@@ -67,13 +67,21 @@ export function Composer(props: ComposerProps) {
   const largePasteChars = props.useLargePasteChars() ?? DEFAULT_LARGE_PASTE_CHARS;
   const largePasteLines = props.useLargePasteLines() ?? DEFAULT_LARGE_PASTE_LINES;
   const textarea = useRef<HTMLTextAreaElement>(null);
+  const inputGroupRef = useRef<HTMLDivElement>(null);
+  const dragDepthRef = useRef(0);
+  const [draggingFiles, setDraggingFiles] = useState(false);
   const composing = useRef(false);
+  const latestKeyRef = useRef(key);
+  latestKeyRef.current = key;
+  const mentionListId = useId();
+  const slashListId = useId();
 
   const [activeMention, setActiveMention] = useState<ActiveMention | null>(null);
   const [dirPrefix, setDirPrefix] = useState<string | null>(null);
   const [candidates, setCandidates] = useState<readonly MentionCandidate[]>([]);
   const [activeIndex, setActiveIndex] = useState(0);
   const [loadingMentions, setLoadingMentions] = useState(false);
+  const [mentionError, setMentionError] = useState<string | null>(null);
   const [dismissedSpan, setDismissedSpan] = useState<string | null>(null);
   const querySeq = useRef(0);
 
@@ -81,6 +89,7 @@ export function Composer(props: ComposerProps) {
   const [slashItems, setSlashItems] = useState<readonly SlashCommandItem[]>([]);
   const [slashActiveIndex, setSlashActiveIndex] = useState(0);
   const [loadingSlash, setLoadingSlash] = useState(false);
+  const [slashError, setSlashError] = useState<string | null>(null);
   const [dismissedSlashSpan, setDismissedSlashSpan] = useState<string | null>(null);
   const slashSeq = useRef(0);
 
@@ -142,6 +151,7 @@ export function Composer(props: ComposerProps) {
     if (!mentionOpen) return;
     const seq = ++querySeq.current;
     setLoadingMentions(true);
+    setMentionError(null);
     const timer = setTimeout(() => {
       void props
         .onQueryMentions({
@@ -153,11 +163,13 @@ export function Composer(props: ComposerProps) {
           if (querySeq.current !== seq) return;
           setCandidates(next);
           setActiveIndex(0);
+          setMentionError(null);
           setLoadingMentions(false);
         })
-        .catch(() => {
+        .catch((err: unknown) => {
           if (querySeq.current !== seq) return;
           setCandidates([]);
+          setMentionError(err instanceof Error ? err.message : String(err));
           setLoadingMentions(false);
         });
     }, 50);
@@ -170,6 +182,7 @@ export function Composer(props: ComposerProps) {
     if (!slashOpen) return;
     const seq = ++slashSeq.current;
     setLoadingSlash(true);
+    setSlashError(null);
     const timer = setTimeout(() => {
       void props
         .onQuerySlash({ target, query: slashQuery })
@@ -177,11 +190,13 @@ export function Composer(props: ComposerProps) {
           if (slashSeq.current !== seq) return;
           setSlashItems(next);
           setSlashActiveIndex(0);
+          setSlashError(null);
           setLoadingSlash(false);
         })
-        .catch(() => {
+        .catch((err: unknown) => {
           if (slashSeq.current !== seq) return;
           setSlashItems([]);
+          setSlashError(err instanceof Error ? err.message : String(err));
           setLoadingSlash(false);
         });
     }, 30);
@@ -362,7 +377,14 @@ export function Composer(props: ComposerProps) {
         return;
       }
     }
-    if (event.key === "Backspace" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+    if (
+      place?.sending !== true &&
+      event.key === "Backspace" &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !event.shiftKey
+    ) {
       const el = event.currentTarget;
       const start = el.selectionStart ?? 0;
       const end = el.selectionEnd ?? 0;
@@ -384,7 +406,15 @@ export function Composer(props: ComposerProps) {
     }
     if (!shouldSendOnKeyDown(event, sendKey)) return;
     event.preventDefault();
-    if (!event.repeat) props.onSend(target);
+    if (!event.repeat) {
+      if (state.kind === "unavailable" && state.reason !== null) {
+        if (text.trim() !== "" || attachments.length > 0 || quotes.length > 0) {
+          toast.warning(t(state.reason), { id: "composer-send-unavailable" });
+        }
+        return;
+      }
+      props.onSend(target);
+    }
   };
 
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>): void => {
@@ -411,11 +441,18 @@ export function Composer(props: ComposerProps) {
     if (kept + pasted.length > INPUT_MAX_LENGTH) toast(t("composer.input.tooLong"));
   };
 
-  const hasFiles = (event: DragEvent<HTMLTextAreaElement>): boolean => event.dataTransfer.types.includes("Files");
+  const hasFiles = (event: DragEvent<HTMLElement>): boolean => event.dataTransfer.types.includes("Files");
   const fromButton = (run: () => void) => (): void => {
     run();
     textarea.current?.focus();
   };
+  const activeListboxId = mentionOpen ? mentionListId : slashOpen ? slashListId : undefined;
+  const activeOptionId =
+    mentionOpen && candidates.length > 0
+      ? `${mentionListId}-opt-${activeIndex}`
+      : slashOpen && slashItems.length > 0
+        ? `${slashListId}-opt-${slashActiveIndex}`
+        : undefined;
 
   return (
     <div data-composer-session-id={target.kind === "session" ? target.sessionId : undefined} className="flex flex-col">
@@ -441,57 +478,83 @@ export function Composer(props: ComposerProps) {
               {error.details === null ? null : <Details className="w-full" text={error.details} />}
             </AlertDescription>
             <AlertAction>
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      variant="ghost"
-                      size="icon-xs"
-                      aria-label={t("composer.error.dismiss")}
-                      onClick={() => props.onDismissError(target)}
-                    />
-                  }
-                >
-                  <X />
-                </TooltipTrigger>
-                <TooltipContent>{t("composer.error.dismiss")}</TooltipContent>
-              </Tooltip>
+              <IconActionButton
+                tooltip={t("composer.error.dismiss")}
+                size="icon-xs"
+                onClick={() => props.onDismissError(target)}
+              >
+                <X />
+              </IconActionButton>
             </AlertAction>
           </Alert>
         )}
       </div>
 
-      {/* Two-layer dock with floating MentionPopover anchored cleanly above the input card (zero layout jump). */}
+      {/* Two-layer dock with official shadcn Portal Popover anchored directly to the InputGroup card. */}
       <div className="relative flex flex-col">
-        {mentionOpen ? (
-          <div className="absolute right-0 bottom-full left-0 z-30 mb-1.5">
-            <MentionPopover
-              candidates={candidates}
-              activeIndex={activeIndex}
-              dirPrefix={dirPrefix}
-              loading={loadingMentions}
-              t={t}
-              onHover={setActiveIndex}
-              onSelect={applyCandidate}
-              onDrillDir={drillIntoDir}
-            />
-          </div>
-        ) : slashOpen ? (
-          <div className="absolute right-0 bottom-full left-0 z-30 mb-1.5">
-            <SlashPopover
-              items={slashItems}
-              activeIndex={slashActiveIndex}
-              loading={loadingSlash}
-              t={t}
-              onHover={setSlashActiveIndex}
-              onSelect={applySlashItem}
-            />
-          </div>
-        ) : null}
+        <Popover
+          open={mentionOpen || slashOpen}
+          onOpenChange={(nextOpen, details) => {
+            if (nextOpen) return;
+            const rawEvent = details.event as { keyCode?: number; isComposing?: boolean } | undefined;
+            if (details.reason === "escape-key" && (rawEvent?.isComposing === true || rawEvent?.keyCode === 229)) {
+              details.cancel();
+              details.allowPropagation();
+              return;
+            }
+            if (details.reason === "escape-key" || details.reason === "outside-press") {
+              if (mentionOpen) {
+                setDismissedSpan(mentionSpanKey);
+                setDirPrefix(null);
+              }
+              if (slashOpen) {
+                setDismissedSlashSpan(slashSpanKey);
+              }
+              return;
+            }
+            details.cancel();
+          }}
+        >
+          <PopoverContent
+            anchor={inputGroupRef}
+            side="top"
+            align="start"
+            sideOffset={6}
+            initialFocus={false}
+            finalFocus={false}
+            className="w-(--anchor-width) gap-0 overflow-hidden p-0"
+          >
+            {mentionOpen ? (
+              <MentionPopover
+                listboxId={mentionListId}
+                candidates={candidates}
+                activeIndex={activeIndex}
+                dirPrefix={dirPrefix}
+                loading={loadingMentions}
+                error={mentionError}
+                t={t}
+                onHover={setActiveIndex}
+                onSelect={applyCandidate}
+                onDrillDir={drillIntoDir}
+              />
+            ) : slashOpen ? (
+              <SlashPopover
+                listboxId={slashListId}
+                items={slashItems}
+                activeIndex={slashActiveIndex}
+                loading={loadingSlash}
+                error={slashError}
+                t={t}
+                onHover={setSlashActiveIndex}
+                onSelect={applySlashItem}
+              />
+            ) : null}
+          </PopoverContent>
+        </Popover>
 
         <div
           data-slot="composer-header"
-          className="mx-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 overflow-hidden rounded-t-xl border border-b-0 border-border/80 bg-muted/45 px-2.5 py-1.5 text-xs text-muted-foreground empty:hidden"
+          className="mx-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 overflow-hidden rounded-t-xl border border-b-0 border-border/80 bg-muted/45 px-2.5 py-1.5 text-xs text-muted-foreground empty:hidden"
         >
           {header !== undefined && header !== null && header !== false ? (
             <div className="flex flex-wrap items-center gap-1">{header}</div>
@@ -499,7 +562,44 @@ export function Composer(props: ComposerProps) {
           {props.renderSlot("composer.header", { target, layout })}
         </div>
 
-        <InputGroup className="relative z-10 h-auto flex-col items-stretch rounded-2xl border-border/90 bg-card! shadow-sm transition-colors">
+        <InputGroup
+          ref={inputGroupRef}
+          surface="card"
+          onDragEnter={(event) => {
+            if (!hasFiles(event) || inputBlocked) return;
+            event.preventDefault();
+            dragDepthRef.current += 1;
+            setDraggingFiles(true);
+          }}
+          onDragOver={(event) => {
+            if (!hasFiles(event) || inputBlocked) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect = "copy";
+          }}
+          onDragLeave={(event) => {
+            if (!hasFiles(event)) return;
+            dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+            if (dragDepthRef.current === 0) setDraggingFiles(false);
+          }}
+          onDrop={(event) => {
+            dragDepthRef.current = 0;
+            setDraggingFiles(false);
+            if (!hasFiles(event)) return;
+            event.preventDefault();
+            if (inputBlocked) return;
+            const files = Array.from(event.dataTransfer.files);
+            if (files.length > 0) void props.onAttachFiles(target, files);
+          }}
+          className={cn(
+            "relative z-10 h-auto flex-col items-stretch rounded-2xl border-border/90 transition-colors duration-100 has-[[data-slot=input-group-control]:focus-visible]:border-foreground/45 has-[[data-slot=input-group-control]:focus-visible]:ring-2 has-[[data-slot=input-group-control]:focus-visible]:ring-ring/35",
+            draggingFiles && "border-ring ring-2 ring-ring/50",
+          )}
+        >
+          {draggingFiles ? (
+            <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-2xl bg-accent/60 text-xs font-medium text-accent-foreground backdrop-blur-[1px]">
+              {t("composer.attach.dropHint")}
+            </div>
+          ) : null}
           <QuotesBar
             quotes={quotes}
             t={t}
@@ -515,10 +615,19 @@ export function Composer(props: ComposerProps) {
             onExpandPaste={async (att) => {
               const raw = att.inlineText ?? (await props.onReadResourceText(att.resourceId));
               if (raw === null) {
-                toast(t("composer.attach.pasteLoadFailed"));
+                toast.error(t("composer.attach.pasteLoadFailed"));
                 return;
               }
-              const joined = text === "" ? raw : `${text.endsWith("\n") ? text : `${text}\n`}${raw}`;
+              const fresh = props.getFreshDraft?.(target) ?? {
+                text,
+                sending: place?.sending === true,
+                attachments,
+              };
+              if (fresh.sending || !fresh.attachments.some((item) => item.resourceId === att.resourceId)) {
+                return;
+              }
+              const joined =
+                fresh.text === "" ? raw : `${fresh.text.endsWith("\n") ? fresh.text : `${fresh.text}\n`}${raw}`;
               if (joined.length > INPUT_MAX_LENGTH) {
                 toast(t("composer.input.tooLong"));
                 return;
@@ -526,6 +635,7 @@ export function Composer(props: ComposerProps) {
               props.onChange(target, joined, false);
               props.onRemoveAttachment(target, att.resourceId);
               requestAnimationFrame(() => {
+                if (latestKeyRef.current !== key) return;
                 const box = textarea.current;
                 if (box === null) return;
                 box.focus();
@@ -534,120 +644,112 @@ export function Composer(props: ComposerProps) {
             }}
             onReadResourceText={props.onReadResourceText}
           />
-          <InputGroupTextarea
-            ref={textarea}
-            value={text}
-            maxLength={INPUT_MAX_LENGTH}
-            readOnly={place?.sending === true}
-            spellCheck={false}
-            rows={1}
-            placeholder={t("composer.input.placeholder")}
-            aria-label={t("composer.input.label")}
-            className={cn(
-              "max-h-[min(300px,38vh)] w-full px-3.5 pt-3 pb-1 text-prose md:text-prose",
-              layout === "hero" ? "min-h-[40px]" : "min-h-[32px]",
-            )}
-            onChange={(event) => {
-              const value = event.target.value;
-              const cursor = event.target.selectionStart ?? value.length;
-              props.onChange(target, value, composing.current);
-              syncMention(value, cursor);
-            }}
-            onClick={(event) => {
-              syncMention(event.currentTarget.value, event.currentTarget.selectionStart ?? 0);
-            }}
-            onKeyUp={(event) => {
-              if (
-                event.key === "ArrowLeft" ||
-                event.key === "ArrowRight" ||
-                event.key === "Home" ||
-                event.key === "End"
-              ) {
-                syncMention(event.currentTarget.value, event.currentTarget.selectionStart ?? 0);
+          <div
+            role="none"
+            className="w-full cursor-text pt-2.5"
+            onMouseDown={(event) => {
+              if (event.target === event.currentTarget) {
+                event.preventDefault();
+                textarea.current?.focus();
               }
             }}
-            onCompositionStart={() => {
-              composing.current = true;
-            }}
-            onCompositionEnd={(event) => {
-              composing.current = false;
-              const value = event.currentTarget.value;
-              props.onChange(target, value, false);
-              syncMention(value, event.currentTarget.selectionStart ?? value.length);
-            }}
-            onKeyDown={onKeyDown}
-            onPaste={onPaste}
-            onDragOver={(event) => {
-              if (hasFiles(event)) event.preventDefault();
-            }}
-            onDrop={(event) => {
-              if (!hasFiles(event)) return;
-              event.preventDefault();
-              if (inputBlocked) return;
-              const files = Array.from(event.dataTransfer.files);
-              if (files.length > 0) void props.onAttachFiles(target, files);
-            }}
-            onBlur={() => {
-              setActiveMention(null);
-              setDirPrefix(null);
-              setActiveSlash(null);
-              props.onBlur(target);
-            }}
-          />
-          <InputGroupAddon align="block-end" className="w-full items-center gap-1 px-2.5 pt-1 pb-2.5 font-normal">
-            <div className="flex min-w-0 items-center gap-0.5">
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      className="text-muted-foreground hover:text-foreground"
-                      disabled={inputBlocked}
-                      aria-label={t("composer.attach.button")}
-                      onClick={() => void props.onPickFiles(target)}
-                    />
-                  }
-                >
-                  <Paperclip className="size-3.5" />
-                </TooltipTrigger>
-                <TooltipContent>{t("composer.attach.button")}</TooltipContent>
-              </Tooltip>
+          >
+            <InputGroupTextarea
+              ref={textarea}
+              value={text}
+              maxLength={INPUT_MAX_LENGTH}
+              readOnly={place?.sending === true}
+              spellCheck={false}
+              rows={1}
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded={mentionOpen || slashOpen}
+              aria-controls={activeListboxId}
+              aria-activedescendant={activeOptionId}
+              placeholder={t("composer.input.placeholder")}
+              aria-label={t("composer.input.label")}
+              className={cn(
+                "max-h-[min(240px,28dvh)] w-full px-3.5 pt-0.5 pb-1 text-prose md:text-prose",
+                layout === "hero" ? "min-h-[36px]" : "min-h-[28px]",
+              )}
+              onChange={(event) => {
+                const value = event.target.value;
+                const cursor = event.target.selectionStart ?? value.length;
+                props.onChange(target, value, composing.current);
+                syncMention(value, cursor);
+              }}
+              onClick={(event) => {
+                syncMention(event.currentTarget.value, event.currentTarget.selectionStart ?? 0);
+              }}
+              onKeyUp={(event) => {
+                if (
+                  event.key === "ArrowLeft" ||
+                  event.key === "ArrowRight" ||
+                  event.key === "Home" ||
+                  event.key === "End"
+                ) {
+                  syncMention(event.currentTarget.value, event.currentTarget.selectionStart ?? 0);
+                }
+              }}
+              onCompositionStart={() => {
+                composing.current = true;
+              }}
+              onCompositionEnd={(event) => {
+                composing.current = false;
+                const value = event.currentTarget.value;
+                props.onChange(target, value, false);
+                syncMention(value, event.currentTarget.selectionStart ?? value.length);
+              }}
+              onKeyDown={onKeyDown}
+              onPaste={onPaste}
+              onBlur={() => {
+                setActiveMention(null);
+                setDirPrefix(null);
+                setActiveSlash(null);
+                props.onBlur(target);
+              }}
+            />
+          </div>
+          <InputGroupAddon
+            align="block-end"
+            className="w-full flex-wrap items-center justify-between gap-1 px-2.5 pt-1 pb-2.5 font-normal"
+          >
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-0.5">
+              <IconActionButton
+                tooltip={t("composer.attach.button")}
+                className="text-muted-foreground hover:text-foreground"
+                disabled={inputBlocked}
+                onClick={() => void props.onPickFiles(target)}
+              >
+                <Paperclip className="size-3.5" />
+              </IconActionButton>
               {props.renderSlot("composer.controls", { target })}
             </div>
-            <div className="flex min-w-0 flex-1 items-center justify-end gap-1.5 px-1">
+            <div className="ml-auto flex shrink-0 items-center gap-1.5">
               {enqueueable ? (
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <Button
-                        size="icon"
-                        variant="secondary"
-                        className="rounded-full"
-                        aria-label={
-                          midTurnSendMode === "steer" ? t("composer.queue.sendSteer") : t("composer.queue.sendQueue")
-                        }
-                        onClick={fromButton(() => props.onEnqueue(target))}
-                      />
-                    }
-                  >
-                    <ArrowUp className="size-4" />
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    {midTurnSendMode === "steer" ? t("composer.queue.sendSteer") : t("composer.queue.sendQueue")}
-                  </TooltipContent>
-                </Tooltip>
+                <IconActionButton
+                  tooltip={midTurnSendMode === "steer" ? t("composer.queue.sendSteer") : t("composer.queue.sendQueue")}
+                  size="icon"
+                  variant="secondary"
+                  className="rounded-full"
+                  onClick={fromButton(() => props.onEnqueue(target))}
+                >
+                  {midTurnSendMode === "steer" ? (
+                    <CornerDownLeft className="size-4" />
+                  ) : (
+                    <ListPlus className="size-4" />
+                  )}
+                </IconActionButton>
               ) : null}
+              <SendButton
+                state={state}
+                sendKey={sendKey}
+                stopKey={stopKey}
+                t={t}
+                onSend={fromButton(() => props.onSend(target))}
+                onStop={fromButton(() => props.onStop(target))}
+              />
             </div>
-            <SendButton
-              state={state}
-              sendKey={sendKey}
-              stopKey={stopKey}
-              t={t}
-              onSend={fromButton(() => props.onSend(target))}
-              onStop={fromButton(() => props.onStop(target))}
-            />
           </InputGroupAddon>
         </InputGroup>
       </div>

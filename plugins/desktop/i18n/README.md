@@ -41,15 +41,12 @@ export interface I18n {
   readonly t: Translate;
   readonly locale: Source<Locale>;
   readonly formatRelativeTime: (timestamp: number, now?: number) => string;
-  readonly formatDateTime: (timestamp: number) => string;
   readonly formatDuration: (ms: number) => string;
-  readonly formatCount: (n: number) => string;
-  readonly formatNumber: (n: number) => string;
 }
 ```
 
 - `src/index.ts` 用声明合并把 `i18n: I18n` 加到 `@deepseek-ai/cordis` 的 `Context` 上。
-- `t` 和五个格式化函数是不依赖 `this` 的函数，引用在 `i18n` 的整个生命周期里不变，可以直接作为值传出去：`inject: () => ({ formatRelativeTime: ctx.i18n.formatRelativeTime })`。
+- `t` 和两个格式化函数是不依赖 `this` 的函数，引用在 `i18n` 的整个生命周期里不变，可以直接作为值传出去：`inject: () => ({ formatRelativeTime: ctx.i18n.formatRelativeTime })`。
 - 类型定义在 `src/types.ts`，从包根导出；逻辑在不依赖 Cordis 的 `src/core.ts`（`createCore`），`src/index.ts` 里的服务只负责取调用方的插件名和挂撤销。
 - 上面的类型，连同[类型登记](#类型登记)里的写法和反例（写错的键、第一段不是本插件的键、没有登记的语言），在 TypeScript 7.0.2 的 `strict` 下做过类型检查。取词与格式化的规则由测试覆盖，见[测试](#测试)。
 
@@ -124,7 +121,7 @@ export function apply(ctx: Context): void {
 
 - 占位符写成 `{name}`，`name` 以字母开头，只含字母和数字（`[A-Za-z][A-Za-z0-9]*`）。不符合这个形状的花括号原样保留，没有转义的写法。
 - 参数是字符串时原样插入。
-- 参数是数字时按 `formatNumber` 插入，所以 `12345` 显示成 `12,345`。不想要千位分隔符的数字（端口、年份）由调用方先转成字符串。
+- 参数是数字时按 `Intl.NumberFormat` 插入，所以 `12345` 显示成 `12,345`。不想要千位分隔符的数字（端口、年份）由调用方先转成字符串。
 - 多给的参数被忽略。
 - 同一个占位符可以出现多次。
 
@@ -182,8 +179,6 @@ inject: () => ({
 - 它不自己刷新：调用时算一次，所在的列表重新渲染时再算。`now` 参数给测试用。
 - `month` 必须是 `"long"`：`"numeric"` 在 `zh-CN` 下给出的是 `11/15`。
 
-`formatDateTime(timestamp)`：完整的日期和时间，用在悬停提示和详情。`Intl.DateTimeFormat(语言, { year: "numeric", month: "long", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })`，结果如 `2026年11月15日 14:20`。
-
 `formatDuration(ms)`：时长。先取整秒 `s = Math.floor(ms / 1000)`，负数当作 0。
 
 | 条件 | 结果 | 词典 |
@@ -198,19 +193,9 @@ inject: () => ({
 - 一小时以上不显示秒，分取 `Math.floor(s / 60) % 60`。没有“天”：25 小时显示 `25 小时`。
 - 数字与单位的排列写在词典里，不在代码里拼接。不用 `Intl.DurationFormat`：它在 `zh-CN` 下给出的是 `2分钟5秒`，不是文案要求的 `2 分 5 秒`。
 
-`formatCount(n)`：token 数与容量的缩写。`n` 是非负整数。
+插值中的数字参数内部使用 `Intl.NumberFormat(语言)` 添加千位分隔符（如 `12,345`）。
 
-| 条件 | 结果 | 例 |
-|---|---|---|
-| `n < 1000` | `formatNumber(n)` | `950` |
-| `n / 1000` 四舍五入到一位小数后小于 1000 | 这个数加 ` K`（词典 `i18n.count.thousands`） | `1 K`、`1.5 K`、`128 K`、`999.9 K` |
-| 其余 | `n / 1_000_000` 四舍五入到一位小数，加 ` M`（词典 `i18n.count.millions`） | `1 M`（`999_950` 也是）、`1.3 M` |
-
-- 数字部分用 `Intl.NumberFormat(语言, { maximumFractionDigits: 1 })`，小数为 0 时自然省略。`K` 是一千，`M` 是一百万。
-
-`formatNumber(n)`：精确的数字，`Intl.NumberFormat(语言)`，每三位加千位分隔符：`12,345`。`t` 对数字参数用的就是它。
-
-本节各表里的结果都是测试里固定的期望值，包括跨零点的 `刚刚`、1 月 1 日的 `昨天`、`00:05`、`999.9 K` 与 `1 M` 的分界。测试在开发用的 Node 24.22.2（ICU 78.3）和 Electron 45.3.2 内嵌的 Node 上都通过；页面里用的是 Chromium 自带的 ICU，那里的输出在 W04 的界面检查里看。
+本节各表里的结果都是测试里固定的期望值，包括跨零点的 `刚刚`、1 月 1 日的 `昨天`、`00:05`。测试在开发用的 Node 24.22.2（ICU 78.3）和 Electron 45.3.2 内嵌的 Node 上都通过；页面里用的是 Chromium 自带的 ICU。
 
 ## 词典
 
@@ -226,10 +211,17 @@ inject: () => ({
 | `i18n.duration.minutesSeconds` | {minutes} 分 {seconds} 秒 |
 | `i18n.duration.hours` | {hours} 小时 |
 | `i18n.duration.hoursMinutes` | {hours} 小时 {minutes} 分 |
-| `i18n.count.thousands` | {value} K |
-| `i18n.count.millions` | {value} M |
+| `i18n.markdown.image` | 图片：{label} |
+| `i18n.markdown.imagePending` | 图片… |
+| `i18n.markdown.openLink` | 在浏览器中打开 |
+| `i18n.markdown.copyLink` | 复制链接地址 |
+| `i18n.markdown.copyCode` | 复制 |
+| `i18n.markdown.copied` | 已复制 |
+| `i18n.markdown.copyCodeStreaming` | 正在生成，完成后可复制 |
+| `i18n.markdown.wrapCode` | 自动换行 |
+| `i18n.markdown.unwrapCode` | 取消换行 |
 
-没有公共的词典。别的插件的文字各归各的插件：错误占位的文字在 `slots` 的词典里，“取消”“确定”这类通用的词每个插件用自己的键各写一份。唯一共用的是“详情”组件的四个词（详情、复制、已复制、无法写入剪贴板）：它们由挂载 [`UiProvider`](../../../packages/ui-desktop/README.md#uiprovider) 的 `shell` 从自己的词典给一次。
+其余业务文案各归各的插件：错误占位的文字在 `slots` 的词典里，“取消”“确定”这类通用的词每个插件用自己的键各写一份。跨插件复用的公共组件文案仅有两处：`i18n.markdown.*`（供 `@sokami/ui-desktop/composed/markdown` 的 `markdownLabels(t)` 使用）以及“详情”组件的四个词（由挂载 [`UiProvider`](../../../packages/ui-desktop/README.md#uiprovider) 的 `shell` 提供）。
 
 ## 状态
 
@@ -259,7 +251,7 @@ export const Config = z.strictObject({});
 - 复数：`zh-CN` 下取 `other`；`count` 不是数字、没给 `count` 时取 `other` 并记一次缺参数。英文的 `one` 没有测：没有第二种语言，`select` 给不出 `one`。
 - 缺词与缺参数：返回值，以及同一个键、同一个参数名只记一次。
 - `formatRelativeTime`：固定 `now`，五种情况，加上边界：`00:05`、昨天零点整、零点刚过时 40 秒前的时间是 `刚刚`、1 月 1 日的前一天是 `昨天`、再前一天带年份、`timestamp` 晚于 `now`。时间戳用本地时间的构造函数得到，所以测试不依赖机器的时区。
-- `formatDateTime`、`formatDuration`（六种情况、负数、一小时以上不显示秒、`25 小时`）、`formatCount`（`950`、`1000`、`1500`、`128000`、`999949`、`999950`、`1250000`）、`formatNumber`。
+- `formatDuration`（六种情况、负数、一小时以上不显示秒、`25 小时`）。
 - 经插件：词典的所有者是调用方的插件名，别的插件注册不了 `i18n.` 的键；`t` 和格式化函数脱离服务对象照常工作；插件卸载后它的词典撤销。
 
 ## 限制与后续

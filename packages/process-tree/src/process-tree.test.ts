@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
-import { attachProcessTreeGuard, scrubbedChildEnv } from "./index.ts";
+import {
+  attachProcessTreeGuard,
+  findExecutableOnPath,
+  resolveSafeSubprocessLaunch,
+  scrubbedChildEnv,
+} from "./index.ts";
 
 describe("process-tree", () => {
   it("scrubbedChildEnv removes SOKAMI_*, ELECTRON_RUN_AS_NODE, suffixed secrets, and sensitive keys while preserving PATH/PATHEXT and explicit extras", () => {
@@ -74,5 +82,63 @@ describe("process-tree", () => {
       exited,
       new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error("child did not exit")), 3000)),
     ]);
+  });
+
+  it("resolveSafeSubprocessLaunch forwards platform to buildSafePathEnv and strips repeated/forward slashes after %~dp0", () => {
+    const posixLaunch = resolveSafeSubprocessLaunch("/usr/bin/eslint", ["."], "linux");
+    assert.equal("error" in posixLaunch, false);
+    if (!("error" in posixLaunch)) {
+      assert.equal(posixLaunch.env.NoDefaultCurrentDirectoryInExePath, undefined);
+    }
+
+    const dir = mkdtempSync(join(tmpdir(), "sokami-shim-"));
+    try {
+      const cli = join(dir, "cli.js");
+      const shim = join(dir, "tool.cmd");
+      writeFileSync(cli, "console.log('ok');\n", "utf8");
+      writeFileSync(shim, '@ECHO off\r\nnode.exe "%~dp0/cli.js" %*\r\n', "utf8");
+      const winLaunch = resolveSafeSubprocessLaunch(shim, ["--flag"], "win32");
+      assert.equal("error" in winLaunch, false);
+      if (!("error" in winLaunch)) {
+        assert.equal(winLaunch.args[0], cli);
+        assert.equal(winLaunch.env.NoDefaultCurrentDirectoryInExePath, "1");
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("findExecutableOnPath keys cache by PATH and ignores CWD on Windows", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sokami-path-"));
+    const prevPath = process.env.PATH;
+    const prevPathMixed = process.env.Path;
+    const prevCwd = process.cwd();
+    try {
+      const cwdDir = join(dir, "cwd");
+      const binA = join(dir, "binA");
+      const binB = join(dir, "binB");
+      mkdirSync(cwdDir, { recursive: true });
+      mkdirSync(binA, { recursive: true });
+      mkdirSync(binB, { recursive: true });
+      const exeName = process.platform === "win32" ? "sokami-probe-bin.exe" : "sokami-probe-bin";
+      writeFileSync(join(cwdDir, exeName), "", "utf8");
+      writeFileSync(join(binA, exeName), "", "utf8");
+      writeFileSync(join(binB, exeName), "", "utf8");
+      process.chdir(cwdDir);
+      if (process.platform === "win32") {
+        delete process.env.Path;
+        process.env.PATH = binA;
+        assert.equal(findExecutableOnPath(exeName), join(binA, exeName));
+        process.env.PATH = binB;
+        assert.equal(findExecutableOnPath(exeName), join(binB, exeName));
+      }
+    } finally {
+      process.chdir(prevCwd);
+      if (prevPath === undefined) delete process.env.PATH;
+      else process.env.PATH = prevPath;
+      if (prevPathMixed === undefined) delete process.env.Path;
+      else process.env.Path = prevPathMixed;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

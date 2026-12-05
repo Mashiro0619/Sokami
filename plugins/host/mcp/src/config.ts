@@ -1,8 +1,9 @@
 // Global `<dataDir>/mcp.json` and project `<project>/.mcp.json` parsing, canonical SHA-256 trust digest, and tool name sanitization.
 
-import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { atomicWriteUtf8Sync } from "@sokami/text-io";
 import type { McpServerConfig, McpToolLoadingMode } from "./protocol.ts";
 
 interface RawMcpServerEntry {
@@ -189,19 +190,7 @@ export function writeGlobalMcpConfigFile(filePath: string, configs: readonly Mcp
     mcpServers[cfg.name] = entry;
   }
 
-  mkdirSync(dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.${randomBytes(4).toString("hex")}.tmp`;
-  try {
-    writeFileSync(tmp, `${JSON.stringify({ mcpServers }, null, 2)}\n`, "utf8");
-    renameSync(tmp, filePath);
-  } catch (error) {
-    try {
-      unlinkSync(tmp);
-    } catch {
-      // Ignore temp cleanup failure.
-    }
-    throw error;
-  }
+  atomicWriteUtf8Sync(filePath, `${JSON.stringify({ mcpServers }, null, 2)}\n`);
 }
 
 /** Computes a deterministic SHA-256 trust digest over the security-relevant execution fields of a server config. */

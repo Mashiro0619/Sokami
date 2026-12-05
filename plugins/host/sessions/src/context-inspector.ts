@@ -15,7 +15,7 @@ import {
   latestSystemSnapshot,
 } from "./build-request.ts";
 import type { SessionEvent } from "./events.ts";
-import { projectActiveEvents } from "./fold-events.ts";
+import { collectSupersededTurns, projectActiveEvents } from "./fold-events.ts";
 import type { ContextBucketBreakdown, ContextInspection, ContextUsageSummary } from "./protocol.ts";
 
 /** Zero-dep heuristic token estimator calibrated for mixed ASCII + CJK text (`ceil(ascii/4 + nonAscii/1.5)`). */
@@ -138,10 +138,7 @@ export function activeWindowBoundarySeq(events: readonly SessionEvent[]): number
 export function extractLoadedRulePaths(events: readonly SessionEvent[], baseRoot?: string): string[] {
   const activeEvents = projectActiveEvents(events);
   const boundarySeq = activeWindowBoundarySeq(activeEvents);
-  const superseded = new Set<string>();
-  for (const e of activeEvents) {
-    if (e.type === "turn.started" && e.body.retryOf !== undefined) superseded.add(e.body.retryOf);
-  }
+  const superseded = collectSupersededTurns(activeEvents);
   let resolvedBase: string | null = null;
   if (baseRoot !== undefined && baseRoot !== "") {
     try {
@@ -210,6 +207,8 @@ export interface InspectContextInput {
   currentSystemRevision: string | null;
   currentTools: readonly ModelToolDefinition[];
   resolveBlobPath?: (resourceId: ResourceId) => string | undefined;
+  /** Workspace root used to resolve relative rule file paths so desktop `showItemInFolder` receives absolute paths. */
+  ruleBaseRoot?: string;
 }
 
 /** Builds the complete dual-metric `ContextInspection` (authoritative total + 6 buckets + live preview). */
@@ -221,6 +220,7 @@ export function inspectSessionContext(input: InspectContextInput): ContextInspec
     currentSystemRevision,
     currentTools,
     resolveBlobPath,
+    ruleBaseRoot,
   } = input;
   const events = projectActiveEvents(rawEvents);
   const lockedSnapshot = latestSystemSnapshot(events);
@@ -230,10 +230,7 @@ export function inspectSessionContext(input: InspectContextInput): ContextInspec
 
   const boundarySeq = activeWindowBoundarySeq(events);
   const anchorFloorSeq = latestUsageAnchorFloorSeq(events);
-  const superseded = new Set<string>();
-  for (const e of events) {
-    if (e.type === "turn.started" && e.body.retryOf !== undefined) superseded.add(e.body.retryOf);
-  }
+  const superseded = collectSupersededTurns(events);
 
   // 1. Find latest valid provider usage anchor STRICTLY AFTER `anchorFloorSeq` (skipping pre-compaction kept messages & superseded turns!).
   // Include the anchor assistant message's own `outputTokens` because that reply enters the NEXT request's context!
@@ -474,7 +471,7 @@ export function inspectSessionContext(input: InspectContextInput): ContextInspec
     usage,
     lockedPromptRevision: lockedSnapshot?.revision ?? null,
     currentPromptRevision: currentSystemRevision,
-    loadedRuleFiles: extractLoadedRulePaths(events),
+    loadedRuleFiles: extractLoadedRulePaths(events, ruleBaseRoot),
     systemPromptPreview: effectiveSystem.length > 8000 ? `${effectiveSystem.slice(0, 8000)}…` : effectiveSystem,
     toolCount: effectiveTools.length,
     messageCount: messages.length,

@@ -1,6 +1,8 @@
-// Lazy-loaded xterm.js surface: snapshot reattach, FitAddon ResizeObserver, clickable URLs, Light/Dark sync.
+// Lazy-loaded xterm.js surface: CSS-token theme sync, reduced-motion cursor blink,
+// debounced deduplicated FitAddon ResizeObserver, CJK font fallback, snapshot reattach, and clickable URLs.
 
 import type { TerminalId } from "@sokami/contracts";
+import { prefersReducedMotion } from "@sokami/ui-desktop/lib/motion";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { type ITheme, Terminal } from "@xterm/xterm";
@@ -18,24 +20,45 @@ export interface XtermSurfaceProps {
   openExternal(url: string): void;
 }
 
+const DEFAULT_MONO_STACK =
+  '"Geist Mono Variable", "Cascadia Mono", "Cascadia Code", Consolas, "Microsoft YaHei UI", "Microsoft YaHei", monospace';
+
+function readCssToken(style: CSSStyleDeclaration, name: string, fallback: string): string {
+  const value = style.getPropertyValue(name).trim();
+  return value !== "" ? value : fallback;
+}
+
+/** Derives xterm base & ANSI semantic colors from `@sokami/ui-desktop` CSS tokens (eliminating duplicate base hex). */
 function readXtermTheme(): ITheme {
   const dark = typeof document !== "undefined" && document.documentElement.classList.contains("dark");
+  const style = typeof document !== "undefined" ? getComputedStyle(document.documentElement) : null;
+  const tok = (name: string, fallback: string) => (style === null ? fallback : readCssToken(style, name, fallback));
+
+  const background = tok("--background", dark ? "#0a0a0a" : "#ffffff");
+  const foreground = tok("--foreground", dark ? "#fafafa" : "#0a0a0a");
+  const cursor = dark ? foreground : tok("--primary", "#171717");
+  const red = tok("--destructive", dark ? "#ff6568" : "#b13428");
+  const green = tok("--success", dark ? "#73bd8b" : "#1a7f3c");
+  const yellow = tok("--warning", dark ? "#d7b07a" : "#8a5a00");
+  const blue = tok("--link", dark ? "#7ab7ff" : "#0b62d6");
+  const brightBlack = tok("--ring", "#737373");
+
   if (dark) {
     return {
-      background: "#0a0a0a",
-      foreground: "#fafafa",
-      cursor: "#fafafa",
-      cursorAccent: "#0a0a0a",
+      background,
+      foreground,
+      cursor,
+      cursorAccent: background,
       selectionBackground: "rgba(122, 183, 255, 0.28)",
-      black: "#171717",
-      red: "#ff6568",
-      green: "#73bd8b",
-      yellow: "#d7b07a",
-      blue: "#7ab7ff",
+      black: tok("--sidebar", "#171717"),
+      red,
+      green,
+      yellow,
+      blue,
       magenta: "#d2a8ff",
       cyan: "#76d7ea",
-      white: "#e5e5e5",
-      brightBlack: "#737373",
+      white: tok("--primary", "#e5e5e5"),
+      brightBlack,
       brightRed: "#ff8c8e",
       brightGreen: "#92d4a7",
       brightYellow: "#e8c897",
@@ -46,34 +69,38 @@ function readXtermTheme(): ITheme {
     };
   }
   return {
-    background: "#ffffff",
-    foreground: "#0a0a0a",
-    cursor: "#171717",
-    cursorAccent: "#ffffff",
+    background,
+    foreground,
+    cursor,
+    cursorAccent: background,
     selectionBackground: "rgba(11, 98, 214, 0.2)",
-    black: "#171717",
-    red: "#cf222e",
-    green: "#1a7f3c",
-    yellow: "#8a5a00",
-    blue: "#0b62d6",
-    magenta: "#8250df",
-    cyan: "#1b7c83",
-    white: "#d4d4d4",
-    brightBlack: "#737373",
-    brightRed: "#e40014",
-    brightGreen: "#2da44e",
-    brightYellow: "#9a6700",
-    brightBlue: "#218bff",
-    brightMagenta: "#a475f9",
-    brightCyan: "#3192aa",
-    brightWhite: "#fafafa",
+    black: tok("--primary", "#171717"),
+    red,
+    green,
+    yellow: "#7c4a03",
+    blue,
+    magenta: "#6f42c1",
+    cyan: "#0f6d74",
+    // Keep true light ANSI `white`/`brightWhite` so SGR 47/107 backgrounds & Powerline segments stay bright;
+    // xterm's `minimumContrastRatio: 4.5` automatically darkens foreground white text on light surfaces.
+    white: "#e5e7eb",
+    brightBlack: "#525252",
+    brightRed: "#b91c1c",
+    brightGreen: "#15803d",
+    brightYellow: "#6e4200",
+    brightBlue: "#1d4ed8",
+    brightMagenta: "#7e22ce",
+    brightCyan: "#0e7490",
+    brightWhite: "#ffffff",
   };
 }
 
 function readMonoFontFamily(): string {
-  if (typeof document === "undefined") return "monospace";
+  if (typeof document === "undefined") return DEFAULT_MONO_STACK;
   const value = getComputedStyle(document.documentElement).getPropertyValue("--font-mono").trim();
-  return value || '"Geist Mono Variable", "Cascadia Mono", Consolas, monospace';
+  if (value === "") return DEFAULT_MONO_STACK;
+  if (/YaHei|PingFang|Noto Sans/i.test(value)) return value;
+  return `${value}, "Cascadia Code", "Microsoft YaHei UI", "Microsoft YaHei", monospace`;
 }
 
 export default function XtermSurface({
@@ -88,6 +115,7 @@ export default function XtermSurface({
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
+  const lastSizeRef = useRef<{ cols: number; rows: number }>({ cols: 0, rows: 0 });
   const callbacksRef = useRef({ attach, write, resize, openExternal });
   callbacksRef.current = { attach, write, resize, openExternal };
 
@@ -99,8 +127,9 @@ export default function XtermSurface({
       fontFamily: readMonoFontFamily(),
       fontSize: 13,
       lineHeight: 1.35,
-      cursorBlink: true,
+      cursorBlink: !prefersReducedMotion(),
       scrollback: 2000,
+      minimumContrastRatio: 4.5,
       theme: readXtermTheme(),
       allowProposedApi: true,
     });
@@ -113,6 +142,18 @@ export default function XtermSurface({
     term.open(container);
     termRef.current = term;
     fitRef.current = fitAddon;
+    lastSizeRef.current = { cols: 0, rows: 0 };
+    let disposed = false;
+
+    // Synchronize cursorBlink when OS reduced-motion setting changes live.
+    const reducedMq =
+      typeof window !== "undefined" && typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-reduced-motion: reduce)")
+        : null;
+    const onMotionChange = (): void => {
+      if (!disposed) term.options.cursorBlink = !(reducedMq?.matches ?? false);
+    };
+    reducedMq?.addEventListener("change", onMotionChange);
 
     // Keyboard ergonomics: allow Ctrl+` to toggle terminal; Ctrl+C copies selection (or sends SIGINT when empty);
     // Ctrl+Shift+C / Ctrl+Shift+V copy/paste.
@@ -147,7 +188,7 @@ export default function XtermSurface({
         void navigator.clipboard
           .readText()
           .then((text) => {
-            if (text !== "") callbacksRef.current.write(terminalId, text);
+            if (!disposed && text !== "") term.paste(text);
           })
           .catch(() => {});
         return false;
@@ -169,7 +210,7 @@ export default function XtermSurface({
       void navigator.clipboard
         .readText()
         .then((text) => {
-          if (text !== "") callbacksRef.current.write(terminalId, text);
+          if (!disposed && text !== "") term.paste(text);
         })
         .catch(() => {});
     };
@@ -180,8 +221,6 @@ export default function XtermSurface({
     });
 
     // Safe fit helper: returns `null` when hidden (`0x0`) so background PTYs are never squashed to `80x24`.
-    let lastCols = 0;
-    let lastRows = 0;
     const syncSize = (notifyHost: boolean): { cols: number; rows: number } | null => {
       if (container.clientWidth === 0 || container.clientHeight === 0) return null;
       try {
@@ -191,19 +230,16 @@ export default function XtermSurface({
       }
       const cols = Math.max(20, term.cols);
       const rows = Math.max(5, term.rows);
-      if (notifyHost && (cols !== lastCols || rows !== lastRows)) {
-        lastCols = cols;
-        lastRows = rows;
+      if (notifyHost && (cols !== lastSizeRef.current.cols || rows !== lastSizeRef.current.rows)) {
+        lastSizeRef.current = { cols, rows };
         callbacksRef.current.resize(terminalId, cols, rows);
       }
       return { cols, rows };
     };
 
     // Host `terminal/attach` flushes all already-captured `emitQueue` frames onto the ordered MessagePort BEFORE
-    // returning `snapshot`, so any `terminal/data` arriving prior to the attach response is ALREADY inside `snapshot`.
-    // Discard pre-attach frames and stream only post-snapshot frames to guarantee zero duplicates and zero drops.
+    // returning `snapshot`, so discard pre-attach frames and stream only post-snapshot frames.
     let attached = false;
-    let disposed = false;
     const unsubscribeData = dataBus.subscribe(terminalId, (chunk) => {
       if (disposed || !attached) return;
       term.write(chunk);
@@ -211,8 +247,7 @@ export default function XtermSurface({
 
     const initialSize = syncSize(false);
     if (initialSize !== null) {
-      lastCols = initialSize.cols;
-      lastRows = initialSize.rows;
+      lastSizeRef.current = initialSize;
     }
 
     void callbacksRef.current
@@ -222,33 +257,35 @@ export default function XtermSurface({
         if (snapshot !== "") term.write(snapshot);
         attached = true;
       })
-      .catch(() => {
+      .catch((error: unknown) => {
+        if (disposed) return;
         attached = true;
+        const message = error instanceof Error && error.message !== "" ? error.message : String(error);
+        term.writeln(`\r\n\x1b[31m[attach failed] ${message}\x1b[0m`);
       });
 
-    // Debounced ResizeObserver + drawer transitionend refit syncs cols/rows cleanly with Host ConPTY.
+    // Debounce ResizeObserver past 150ms drawer transitions to prevent repeated ConPTY/pwsh redraw flicker.
     let resizeTimer: ReturnType<typeof setTimeout> | null = null;
-    const scheduleSync = (): void => {
+    const scheduleSync = (delayMs = 180): void => {
       if (resizeTimer !== null) clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => {
         resizeTimer = null;
-        syncSize(true);
-      }, 60);
+        if (!disposed) syncSize(true);
+      }, delayMs);
     };
-    const resizeObserver = new ResizeObserver(scheduleSync);
+    const resizeObserver = new ResizeObserver(() => scheduleSync(180));
     resizeObserver.observe(container);
-    const drawerHost = container.closest("aside, [id]") ?? null;
-    const onTransitionEnd = (event: Event): void => {
-      if (event instanceof TransitionEvent && (event.propertyName === "height" || event.propertyName === "width")) {
-        scheduleSync();
-      }
-    };
-    drawerHost?.addEventListener("transitionend", onTransitionEnd);
 
-    // Keep xterm color theme synchronized with Light <-> Dark switches with zero remount!
+    // Re-measure cell metrics once webfonts (Geist Mono Variable) finish loading.
+    void document.fonts?.ready.then(() => {
+      if (!disposed) scheduleSync(30);
+    });
+
+    // Keep xterm color theme synchronized with Light <-> Dark and font switches with zero remount.
     const themeObserver = new MutationObserver(() => {
       term.options.theme = readXtermTheme();
       term.options.fontFamily = readMonoFontFamily();
+      scheduleSync(30);
     });
     themeObserver.observe(document.documentElement, {
       attributes: true,
@@ -258,8 +295,8 @@ export default function XtermSurface({
     return () => {
       disposed = true;
       if (resizeTimer !== null) clearTimeout(resizeTimer);
+      reducedMq?.removeEventListener("change", onMotionChange);
       container.removeEventListener("contextmenu", onContextMenu);
-      drawerHost?.removeEventListener("transitionend", onTransitionEnd);
       resizeObserver.disconnect();
       themeObserver.disconnect();
       unsubscribeData();
@@ -270,7 +307,7 @@ export default function XtermSurface({
     };
   }, [terminalId, dataBus]);
 
-  // Refit & focus cleanly whenever tab becomes visible.
+  // Refit (deduplicated against lastCols/lastRows) & focus cleanly whenever tab becomes visible.
   useEffect(() => {
     if (!active) return;
     const container = containerRef.current;
@@ -281,7 +318,12 @@ export default function XtermSurface({
       if (container.clientWidth > 0 && container.clientHeight > 0) {
         try {
           fit.fit();
-          callbacksRef.current.resize(terminalId, Math.max(20, term.cols), Math.max(5, term.rows));
+          const cols = Math.max(20, term.cols);
+          const rows = Math.max(5, term.rows);
+          if (cols !== lastSizeRef.current.cols || rows !== lastSizeRef.current.rows) {
+            lastSizeRef.current = { cols, rows };
+            callbacksRef.current.resize(terminalId, cols, rows);
+          }
         } catch {
           // Ignore transient layout error.
         }
@@ -296,7 +338,7 @@ export default function XtermSurface({
       ref={containerRef}
       data-slot="xterm-surface"
       data-terminal-id={terminalId}
-      className="size-full overflow-hidden p-1.5"
+      className="size-full overflow-hidden px-3 py-2"
     />
   );
 }

@@ -39,7 +39,7 @@ export function NewSessionButton({
       variant="ghost"
       aria-current={selected ? "page" : undefined}
       className={cn(
-        "group/new h-8 w-full justify-start gap-2 rounded-lg px-2 text-[13px] font-normal hover:bg-sidebar-accent! hover:text-sidebar-foreground",
+        "group/new h-8 w-full justify-start gap-2 rounded-lg px-2 text-ui-sm font-normal hover:bg-muted hover:text-sidebar-foreground",
         selected ? "bg-sidebar-accent text-sidebar-accent-foreground" : "text-sidebar-foreground/80",
       )}
       onClick={() => {

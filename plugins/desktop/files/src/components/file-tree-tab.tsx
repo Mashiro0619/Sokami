@@ -22,13 +22,17 @@ import {
   InputGroupButton,
   InputGroupInput,
 } from "@sokami/ui-desktop/components/input-group";
+import { ScrollArea } from "@sokami/ui-desktop/components/scroll-area";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Toggle } from "@sokami/ui-desktop/components/toggle";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
+import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
+import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import {
   ChevronDown,
   ChevronRight,
+  Copy,
   ExternalLink,
   Eye,
   EyeOff,
@@ -37,13 +41,49 @@ import {
   Folder,
   FolderOpen,
   FolderTree,
+  MessageSquareQuote,
   RefreshCw,
   Search,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { type KeyboardEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { aggregateDiagnosticBadges, type DiagnosticCounts, type FilesStore } from "../store.ts";
 import { workspaceScopeKey } from "../types.ts";
+
+function HighlightedText({ text, query }: { readonly text: string; readonly query: string }) {
+  const q = query.trim().toLowerCase();
+  if (q === "") return text;
+  const idx = text.toLowerCase().indexOf(q);
+  if (idx === -1) return text;
+  return (
+    <>
+      {text.slice(0, idx)}
+      <mark className="rounded-xs bg-warning/25 px-0.5 text-foreground">{text.slice(idx, idx + q.length)}</mark>
+      {text.slice(idx + q.length)}
+    </>
+  );
+}
+
+/** Shows a tooltip only when the row label is truncated or nested (`relPath !== name`). */
+function FileNameLabel({ name, relPath }: { readonly name: string; readonly relPath: string }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [open, setOpen] = useState(false);
+  return (
+    <Tooltip
+      open={open}
+      onOpenChange={(next) => {
+        const el = ref.current;
+        const truncated = el !== null && el.scrollWidth > el.clientWidth;
+        setOpen(next && (truncated || relPath !== name));
+      }}
+    >
+      <TooltipTrigger render={<span ref={ref} className="min-w-0 flex-1 truncate font-mono text-xs" />}>
+        {name}
+      </TooltipTrigger>
+      <TooltipContent className="font-mono">{relPath}</TooltipContent>
+    </Tooltip>
+  );
+}
 
 export interface FileTreeTabDeps {
   readonly store: FilesStore;
@@ -129,10 +169,15 @@ function DiagnosticCountPill({ counts }: { readonly counts: DiagnosticCounts | u
   );
 }
 
-export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { readonly deps: FileTreeTabDeps }) {
+export function FileTreeTab({
+  scope,
+  active,
+  useSource,
+  deps,
+}: PanelTabComponentProps & { readonly deps: FileTreeTabDeps }) {
   const { store, connectionSource, t } = deps;
-  const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
-  const connection = useSyncExternalStore(connectionSource.subscribe, connectionSource.getSnapshot);
+  const state = useSource(store);
+  const connection = useSource(connectionSource);
   const connected = connection.state === "connected";
   const projectId = scope.projectId;
   const isolatedSessionId: SessionId | undefined =
@@ -145,13 +190,17 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
 
   const [showHidden, setShowHidden] = useState(false);
   const [query, setQuery] = useState("");
+  const [activeSearchIdx, setActiveSearchIdx] = useState(0);
+  const searchListId = useId();
   const [searchResults, setSearchResults] = useState<{
-    status: "idle" | "loading" | "ready";
+    status: "idle" | "loading" | "ready" | "error";
     files: readonly WorkspaceFindFileMatch[];
     truncated: boolean;
+    error?: string;
   }>({ status: "idle", files: [], truncated: false });
   const [dirCache, setDirCache] = useState<Readonly<Record<string, DirCacheEntry>>>({});
   const [manualRefresh, setManualRefresh] = useState(0);
+  const treeRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchSeq = useRef(0);
   const watchedRef = useRef<Set<string>>(new Set());
@@ -160,7 +209,12 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
   const dirLoadSeqRef = useRef<Map<string, number>>(new Map());
   const loadedDirRevsRef = useRef<Map<string, number>>(new Map());
   const failedDirsRef = useRef<Set<string>>(new Set());
-  const lastReloadBasisRef = useRef<{ wsKey: string | null; showHidden: boolean; manualRefresh: number } | null>(null);
+  const lastReloadBasisRef = useRef<{
+    wsKey: string | null;
+    workspacePath: string | null;
+    showHidden: boolean;
+    manualRefresh: number;
+  } | null>(null);
 
   const expandedDirs = useMemo(
     () => (wsKey === null ? [] : (state.expandedByProject[wsKey] ?? [])),
@@ -218,8 +272,8 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
     [deps],
   );
 
-  // Reset directory cache and revision tracking when switching projects/worktrees/standalone sessions.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: explicit reset on workspace switch.
+  // Reset directory cache and revision tracking when switching projects/worktrees/standalone sessions or relocating.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: explicit reset on workspace switch or relocation.
   useEffect(() => {
     dirLoadSeqRef.current.clear();
     loadedDirRevsRef.current.clear();
@@ -228,7 +282,7 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
     setDirCache({});
     setQuery("");
     setSearchResults({ status: "idle", files: [], truncated: false });
-  }, [wsKey]);
+  }, [wsKey, scope.workspacePath]);
 
   // Drop tracked watches & failed-dir revisions on disconnect so reconnect re-watches and retries cleanly.
   useEffect(() => {
@@ -246,12 +300,13 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
     const fullReload =
       prevBasis === null ||
       prevBasis.wsKey !== wsKey ||
+      prevBasis.workspacePath !== scope.workspacePath ||
       prevBasis.showHidden !== showHidden ||
       prevBasis.manualRefresh !== manualRefresh;
     if (fullReload) {
       loadedDirRevsRef.current.clear();
       failedDirsRef.current.clear();
-      lastReloadBasisRef.current = { wsKey, showHidden, manualRefresh };
+      lastReloadBasisRef.current = { wsKey, workspacePath: scope.workspacePath, showHidden, manualRefresh };
     }
     const targets = ["", ...expandedDirs];
     for (const rel of targets) {
@@ -264,6 +319,7 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
     }
   }, [
     wsKey,
+    scope.workspacePath,
     projectId,
     isolatedSessionId,
     connected,
@@ -275,6 +331,7 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
   ]);
 
   // Maintain shallow chokidar watches strictly for currently visible (root + expanded) directories.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-watches when project relocation updates workspacePath.
   useEffect(() => {
     if (wsKey === null || !connected) return;
     const desired = new Set<string>(["", ...expandedDirs]);
@@ -294,9 +351,10 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
       for (const rel of toUnwatch) watchedRef.current.delete(rel);
       void deps.unwatchDirs(projectId, toUnwatch, isolatedSessionId);
     }
-  }, [wsKey, projectId, isolatedSessionId, connected, expandedDirs, deps]);
+  }, [wsKey, scope.workspacePath, projectId, isolatedSessionId, connected, expandedDirs, deps]);
 
-  // Unwatch all dirs for this workspace when switching or unmounting.
+  // Unwatch all dirs for this workspace when switching, relocating, or unmounting.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: tears down old watches when project relocation updates workspacePath.
   useEffect(() => {
     return () => {
       if (wsKey !== null && watchedRef.current.size > 0) {
@@ -305,7 +363,7 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
         void deps.unwatchDirs(projectId, list, isolatedSessionId);
       }
     };
-  }, [wsKey, projectId, isolatedSessionId, deps]);
+  }, [wsKey, scope.workspacePath, projectId, isolatedSessionId, deps]);
 
   // Debounced ripgrep filename search when query is non-empty (refreshes on workspace changes and manual reload).
   // biome-ignore lint/correctness/useExhaustiveDependencies: treeRevision and manualRefresh intentionally re-run search.
@@ -324,13 +382,71 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
           if (searchSeq.current !== seq) return;
           setSearchResults({ status: "ready", files: res.files, truncated: res.truncated });
         })
-        .catch(() => {
+        .catch((error: unknown) => {
           if (searchSeq.current !== seq) return;
-          setSearchResults({ status: "ready", files: [], truncated: false });
+          const message = error instanceof Error && error.message !== "" ? error.message : String(error);
+          setSearchResults({ status: "error", files: [], truncated: false, error: message });
         });
     }, 90);
     return () => clearTimeout(timer);
   }, [wsKey, projectId, isolatedSessionId, connected, query, treeRevision, manualRefresh, deps]);
+
+  const handleTreeKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLButtonElement>, entry: WorkspaceEntry, isExpanded: boolean): void => {
+      const container = treeRef.current;
+      if (container === null) return;
+      const items = [...container.querySelectorAll<HTMLButtonElement>('[role="treeitem"]')];
+      const idx = items.indexOf(event.currentTarget);
+      if (idx === -1) return;
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        items[Math.min(items.length - 1, idx + 1)]?.focus();
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        items[Math.max(0, idx - 1)]?.focus();
+      } else if (event.key === "Home") {
+        event.preventDefault();
+        items[0]?.focus();
+      } else if (event.key === "End") {
+        event.preventDefault();
+        items.at(-1)?.focus();
+      } else if (event.key === "ArrowRight" && entry.kind === "dir") {
+        event.preventDefault();
+        if (!isExpanded && wsKey !== null) store.actions.toggleDir(wsKey, entry.relPath);
+        else items[Math.min(items.length - 1, idx + 1)]?.focus();
+      } else if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        if (entry.kind === "dir" && isExpanded && wsKey !== null) {
+          store.actions.toggleDir(wsKey, entry.relPath);
+          return;
+        }
+        const slash = entry.relPath.lastIndexOf("/");
+        if (slash > 0) {
+          const parentPath = entry.relPath.slice(0, slash);
+          items.find((el) => el.dataset.relPath === parentPath)?.focus();
+        }
+      }
+    },
+    [store.actions, wsKey],
+  );
+
+  const searching = query.trim() !== "";
+  const activeSearchIndex =
+    searching && searchResults.files.length > 0 ? Math.min(activeSearchIdx, searchResults.files.length - 1) : -1;
+  const activeSearchOption = activeSearchIndex >= 0 ? searchResults.files[activeSearchIndex] : undefined;
+  const activeSearchOptionId = activeSearchIndex >= 0 ? `${searchListId}-opt-${activeSearchIndex}` : undefined;
+
+  // Reset highlighted search match whenever query or result list changes.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset cursor on query or result replacement.
+  useEffect(() => {
+    setActiveSearchIdx(0);
+  }, [query, searchResults.files]);
+
+  // Keep keyboard-selected search match scrolled into view.
+  useEffect(() => {
+    if (activeSearchOptionId === undefined) return;
+    document.getElementById(activeSearchOptionId)?.scrollIntoView({ block: "nearest" });
+  }, [activeSearchOptionId]);
 
   if (wsKey === null) {
     return (
@@ -349,12 +465,13 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
   }
 
   const renderDirEntries = (relDir: string, depth: number) => {
+    const visualDepth = Math.min(depth, 10);
     const cached = dirCache[relDir];
     if (cached === undefined || (cached.status === "loading" && cached.entries.length === 0)) {
       return (
         <div
           className="flex items-center gap-1.5 py-1.5 text-xs text-muted-foreground"
-          style={{ paddingLeft: `${depth * 14 + 12}px` }}
+          style={{ paddingLeft: `${visualDepth * 14 + 12}px` }}
         >
           <Spinner className="size-3" />
           <span>{t("files.tree.loading")}</span>
@@ -363,25 +480,31 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
     }
     if (cached.status === "error") {
       return (
-        <div
-          className="flex items-center gap-2 py-1.5 text-xs text-destructive"
-          style={{ paddingLeft: `${depth * 14 + 12}px` }}
-        >
-          <span>{t("files.tree.loadFailed")}</span>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            onClick={() => loadDirectory(projectId, isolatedSessionId, relDir, showHidden)}
-          >
-            {t("files.tree.retry")}
-          </Button>
+        <div className="space-y-1 py-1.5 pr-2" style={{ paddingLeft: `${visualDepth * 14 + 12}px` }}>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <RowError className="mt-0 flex-1">
+              {cached.error !== undefined && cached.error !== ""
+                ? `${t("files.tree.loadFailed")} ${cached.error}`
+                : t("files.tree.loadFailed")}
+            </RowError>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={() => loadDirectory(projectId, isolatedSessionId, relDir, showHidden)}
+            >
+              {t("files.tree.retry")}
+            </Button>
+          </div>
         </div>
       );
     }
     if (cached.entries.length === 0) {
       return (
-        <div className="py-1 text-xs text-muted-foreground/75 italic" style={{ paddingLeft: `${depth * 14 + 26}px` }}>
+        <div
+          className="py-1 text-xs text-muted-foreground italic"
+          style={{ paddingLeft: `${visualDepth * 14 + 26}px` }}
+        >
           {t("files.tree.emptyDir")}
         </div>
       );
@@ -393,21 +516,24 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
       const badge = diagnosticBadges.get(entry.relPath);
 
       return (
-        <div key={entry.relPath}>
+        <div key={entry.relPath} role="none">
           <ContextMenu>
             <ContextMenuTrigger
               render={
                 <button
                   type="button"
+                  role="treeitem"
+                  aria-level={depth + 1}
                   data-slot="file-tree-row"
                   data-entry-kind={entry.kind}
                   data-rel-path={entry.relPath}
                   aria-expanded={isDir ? isExpanded : undefined}
                   className={cn(
-                    "group flex w-full items-center gap-1.5 rounded-md py-1 pr-2 text-left text-xs transition-colors hover:bg-accent/60 focus-visible:bg-accent/60 focus-visible:outline-none",
-                    entry.dimmed === true && "text-muted-foreground/75",
+                    "group flex min-h-6 w-full items-center gap-1.5 rounded-md py-1 pr-2 text-left text-xs transition-colors outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                    entry.dimmed === true && "text-muted-foreground",
                   )}
-                  style={{ paddingLeft: `${depth * 14 + 8}px` }}
+                  style={{ paddingLeft: `${visualDepth * 14 + 8}px` }}
+                  onKeyDown={(event) => handleTreeKeyDown(event, entry, isExpanded)}
                   onClick={() => {
                     if (isDir) {
                       store.actions.toggleDir(wsKey, entry.relPath);
@@ -441,26 +567,24 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
                   )}
                 </>
               )}
-              <Tooltip>
-                <TooltipTrigger render={<span className="min-w-0 flex-1 truncate font-mono text-xs" />}>
-                  {entry.name}
-                </TooltipTrigger>
-                <TooltipContent className="font-mono">{entry.relPath}</TooltipContent>
-              </Tooltip>
+              <FileNameLabel name={entry.name} relPath={entry.relPath} />
               <DiagnosticCountPill counts={badge} />
             </ContextMenuTrigger>
 
-            <ContextMenuContent className="w-48">
+            <ContextMenuContent className="w-52">
               {!isDir ? (
                 <ContextMenuItem onClick={() => deps.openFile(projectId, entry.relPath, isolatedSessionId)}>
-                  {t("files.tree.menuOpen")}
+                  <FileText className="size-3.5 text-muted-foreground" />
+                  <span>{t("files.tree.menuOpen")}</span>
                 </ContextMenuItem>
               ) : null}
               <ContextMenuItem onClick={() => deps.quotePath(entry.relPath)}>
-                {t("files.tree.menuQuotePath")}
+                <MessageSquareQuote className="size-3.5 text-muted-foreground" />
+                <span>{t("files.tree.menuQuotePath")}</span>
               </ContextMenuItem>
               <ContextMenuItem onClick={() => deps.copyPath(entry.relPath)}>
-                {t("files.tree.menuCopyRelPath")}
+                <Copy className="size-3.5 text-muted-foreground" />
+                <span>{t("files.tree.menuCopyRelPath")}</span>
               </ContextMenuItem>
               <ContextMenuSeparator />
               <ContextMenuItem onClick={() => deps.openInIde(entry.path)}>
@@ -468,7 +592,8 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
                 <span>{t("files.tree.menuOpenIde")}</span>
               </ContextMenuItem>
               <ContextMenuItem onClick={() => deps.revealInExplorer(entry.path)}>
-                {t("files.tree.menuReveal")}
+                <FolderOpen className="size-3.5 text-muted-foreground" />
+                <span>{t("files.tree.menuReveal")}</span>
               </ContextMenuItem>
             </ContextMenuContent>
           </ContextMenu>
@@ -478,8 +603,6 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
       );
     });
   };
-
-  const searching = query.trim() !== "";
 
   return (
     <div data-slot="file-tree-tab" className="flex size-full min-h-0 flex-col bg-background">
@@ -491,19 +614,41 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
           </InputGroupAddon>
           <InputGroupInput
             ref={searchInputRef}
+            role="combobox"
+            aria-expanded={searching && searchResults.files.length > 0}
+            aria-controls={searching && searchResults.files.length > 0 ? searchListId : undefined}
+            aria-activedescendant={activeSearchOptionId}
+            aria-autocomplete="list"
             value={query}
             placeholder={t("files.tree.searchPlaceholder")}
             aria-label={t("files.tree.searchPlaceholder")}
             className="text-xs"
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
               if (event.key === "Escape" && query !== "") {
                 event.preventDefault();
                 event.stopPropagation();
                 setQuery("");
-              } else if (event.key === "Enter" && searching && searchResults.files[0] !== undefined) {
+                return;
+              }
+              if (!searching || searchResults.files.length === 0) return;
+              const count = searchResults.files.length;
+              if (event.key === "ArrowDown") {
                 event.preventDefault();
-                deps.openFile(projectId, searchResults.files[0].relPath, isolatedSessionId);
+                setActiveSearchIdx((prev) => (prev + 1) % count);
+              } else if (event.key === "ArrowUp") {
+                event.preventDefault();
+                setActiveSearchIdx((prev) => (prev - 1 + count) % count);
+              } else if (event.key === "Home") {
+                event.preventDefault();
+                setActiveSearchIdx(0);
+              } else if (event.key === "End") {
+                event.preventDefault();
+                setActiveSearchIdx(count - 1);
+              } else if (event.key === "Enter" && activeSearchOption !== undefined) {
+                event.preventDefault();
+                deps.openFile(projectId, activeSearchOption.relPath, isolatedSessionId);
               }
             }}
           />
@@ -533,71 +678,101 @@ export function FileTreeTab({ scope, active, deps }: PanelTabComponentProps & { 
           <TooltipContent>{t("files.tree.toggleHidden")}</TooltipContent>
         </Tooltip>
 
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                className="shrink-0"
-                aria-label={t("files.tree.refresh")}
-                onClick={() => setManualRefresh((n) => n + 1)}
-              />
-            }
-          >
-            <RefreshCw className="size-3.5" />
-          </TooltipTrigger>
-          <TooltipContent>{t("files.tree.refresh")}</TooltipContent>
-        </Tooltip>
+        <IconActionButton
+          tooltip={t("files.tree.refresh")}
+          className="shrink-0"
+          onClick={() => setManualRefresh((n) => n + 1)}
+        >
+          <RefreshCw className="size-3.5" />
+        </IconActionButton>
       </div>
 
       {/* Tree or Search Results */}
-      <div className="min-h-0 flex-1 overflow-auto p-1.5">
-        {searching ? (
-          searchResults.status === "loading" && searchResults.files.length === 0 ? (
-            <div className="flex h-24 items-center justify-center gap-2 text-xs text-muted-foreground">
-              <Spinner className="size-3.5" />
-              <span>{t("files.tree.loading")}</span>
-            </div>
-          ) : searchResults.files.length === 0 ? (
-            <Empty className="min-h-24 border-0 py-6">
-              <EmptyHeader>
-                <EmptyDescription>{t("files.tree.noMatches")}</EmptyDescription>
-              </EmptyHeader>
-            </Empty>
-          ) : (
-            <div className="flex flex-col gap-0.5">
-              {searchResults.files.map((item) => (
-                <button
-                  key={item.relPath}
-                  type="button"
-                  data-slot="file-search-row"
-                  data-rel-path={item.relPath}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent/60"
-                  onClick={() => deps.openFile(projectId, item.relPath, isolatedSessionId)}
+      <ScrollArea className="min-h-0 flex-1">
+        <div className="p-1.5">
+          {searching ? (
+            searchResults.status === "loading" && searchResults.files.length === 0 ? (
+              <div className="flex h-24 items-center justify-center gap-2 text-xs text-muted-foreground">
+                <Spinner className="size-3.5" />
+                <span>{t("files.tree.loading")}</span>
+              </div>
+            ) : searchResults.status === "error" ? (
+              <div className="flex flex-col items-start gap-2 p-2">
+                <RowError className="mt-0">
+                  {searchResults.error !== undefined && searchResults.error !== ""
+                    ? `${t("files.tree.searchFailed")} ${searchResults.error}`
+                    : t("files.tree.searchFailed")}
+                </RowError>
+                <Button type="button" variant="outline" size="xs" onClick={() => setManualRefresh((n) => n + 1)}>
+                  {t("files.tree.retry")}
+                </Button>
+              </div>
+            ) : searchResults.files.length === 0 ? (
+              <Empty className="min-h-24 border-0 py-6">
+                <EmptyHeader>
+                  <EmptyDescription>{t("files.tree.noMatches")}</EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            ) : (
+              <>
+                <div
+                  id={searchListId}
+                  role="listbox"
+                  aria-label={t("files.tree.searchPlaceholder")}
+                  className="flex flex-col gap-0.5"
                 >
-                  {isCodeFile(item.name) ? (
-                    <FileCode2 className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                  ) : (
-                    <FileText className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                  )}
-                  <span className="truncate font-mono text-xs font-medium text-foreground">{item.name}</span>
-                  <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
-                    {item.relPath}
-                  </span>
-                  <DiagnosticCountPill counts={diagnosticBadges.get(item.relPath)} />
-                </button>
-              ))}
-              {searchResults.truncated ? (
-                <div className="px-2 py-1.5 text-xs text-muted-foreground">{t("files.tree.truncated")}</div>
-              ) : null}
+                  {searchResults.files.map((item, idx) => {
+                    const dirLabel = item.relPath === item.name ? "" : item.relPath.slice(0, -item.name.length - 1);
+                    const isSelected = idx === activeSearchIndex;
+                    return (
+                      <button
+                        key={item.relPath}
+                        id={`${searchListId}-opt-${idx}`}
+                        type="button"
+                        role="option"
+                        aria-selected={isSelected}
+                        data-slot="file-search-row"
+                        data-rel-path={item.relPath}
+                        className="flex min-h-6 w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors outline-none hover:bg-muted aria-selected:bg-accent aria-selected:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                        onMouseMove={() => {
+                          if (activeSearchIdx !== idx) setActiveSearchIdx(idx);
+                        }}
+                        onClick={() => deps.openFile(projectId, item.relPath, isolatedSessionId)}
+                      >
+                        {isCodeFile(item.name) ? (
+                          <FileCode2 className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                        ) : (
+                          <FileText className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                        )}
+                        <span className="truncate font-mono text-xs font-medium text-foreground">
+                          <HighlightedText text={item.name} query={query} />
+                        </span>
+                        {dirLabel !== "" ? (
+                          <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
+                            <HighlightedText text={dirLabel} query={query} />
+                          </span>
+                        ) : (
+                          <span className="min-w-0 flex-1" />
+                        )}
+                        <DiagnosticCountPill counts={diagnosticBadges.get(item.relPath)} />
+                      </button>
+                    );
+                  })}
+                </div>
+                {searchResults.truncated ? (
+                  <div role="status" className="px-2 py-1.5 text-xs text-muted-foreground">
+                    {t("files.tree.truncated")}
+                  </div>
+                ) : null}
+              </>
+            )
+          ) : (
+            <div ref={treeRef} role="tree" aria-label={t("files.tree.ariaLabel")}>
+              {renderDirEntries("", 0)}
             </div>
-          )
-        ) : (
-          renderDirEntries("", 0)
-        )}
-      </div>
+          )}
+        </div>
+      </ScrollArea>
     </div>
   );
 }

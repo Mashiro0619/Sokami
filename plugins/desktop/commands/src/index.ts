@@ -57,7 +57,7 @@ const keybindingsSchema = z.record(z.string(), z.array(z.string()));
 
 class CommandsService extends Service implements Commands {
   readonly registrySource: Source<number>;
-  readonly overridesSource: Source<KeybindingOverrides>;
+  private readonly overridesSource: Source<KeybindingOverrides>;
   private readonly core: CommandsCore;
   private readonly persistOverrides: (next: Record<string, string[]>) => Promise<void>;
 
@@ -245,7 +245,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       defaultPrevented: event.defaultPrevented,
       // 229 is what a key press handled by an input method reports.
       composing: event.isComposing || event.keyCode === 229,
-      modalOpen: document.querySelector("[data-sokami-modal]") !== null,
+      modalOpen: document.querySelector("[data-sokami-modal]:not([hidden])") !== null,
+      blockingModalOpen: document.querySelector("[data-sokami-modal-blocking]:not([hidden])") !== null,
       key: keyFromEvent(event),
       editable: isEditable(event.target),
       repeat: event.repeat,

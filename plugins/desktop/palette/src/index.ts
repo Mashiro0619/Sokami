@@ -12,9 +12,10 @@ import type { Target } from "@sokami/desktop-sessions";
 import type {} from "@sokami/desktop-settings";
 import type {} from "@sokami/desktop-shell";
 import type {} from "@sokami/desktop-slots";
-import type { ModelProvider, ReasoningLevel } from "@sokami/host-models/protocol";
+import type { ModelProtocol, ModelProvider, ReasoningLevel } from "@sokami/host-models/protocol";
 import type { PermissionMode } from "@sokami/host-permissions/protocol";
 import { createStore } from "@sokami/store";
+import { toast } from "@sokami/ui-desktop/components/sonner";
 import { z } from "zod";
 import "./commands.ts";
 import { CommandPalette } from "./components/command-palette.tsx";
@@ -76,9 +77,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
 
   const runCommandAny = (id: string, args?: unknown): void => {
-    void (commands.run as (cmdId: CommandId, payload?: unknown) => Promise<unknown>)(id as CommandId, args).catch(
-      () => {},
-    );
+    const run = commands.run.bind(commands) as (cmdId: CommandId, payload?: unknown) => Promise<unknown>;
+    void run(id as CommandId, args).catch(() => {});
   };
 
   commands.register({
@@ -86,13 +86,16 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     title: "palette.command.open",
     keys: ["Ctrl+K"],
     allowInModal: true,
-    run: () => {
+    run: async () => {
       if (openStore.getSnapshot()) {
         openStore.set(false);
         return;
       }
       runCommandAny("search.close");
-      runCommandAny("settings.close");
+      const run = commands.run.bind(commands) as (cmdId: CommandId, payload?: unknown) => Promise<unknown>;
+      await run("settings.close" as CommandId).catch(() => {});
+      // If Settings stayed open (e.g., unsaved-changes confirmation guard), yield instead of stacking palette on top.
+      if (commands.state("settings.close" as CommandId).getSnapshot().enabled) return;
       openStore.set(true);
     },
   });
@@ -117,31 +120,63 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       id: "command-palette",
       order: 10,
       inject: () => ({
-        openSource: openStore,
-        openCommandSource,
-        registrySource: commands.registrySource,
-        sessionsSource: sessions.listSource,
-        currentSource: sessions.currentSource,
-        projectsSource: projects.listSource,
-        settingsPagesSource,
-        providersSource: providersStore,
-        connectedSource: connectedStore,
+        sources: {
+          open: openStore,
+          openCommand: openCommandSource,
+          registry: commands.registrySource,
+          sessions: sessions.listSource,
+          current: sessions.currentSource,
+          projects: projects.listSource,
+          settingsPages: settingsPagesSource,
+          providers: providersStore,
+          connected: connectedStore,
+        },
         listCommands: () => commands.list(),
         getSelection: (target: Target) => modelsClient?.selectionFor(target) ?? null,
         onRunCommand: (id: string) => runCommandAny(id),
         onOpenSettingsPage: (page: string) => runCommandAny("settings.open", { page }),
         onOpenSearch: (initialQuery: string) => runCommandAny("search.open", { initialQuery }),
-        onSelectModel: (target: Target, modelId: ModelId, reasoning: ReasoningLevel) => {
+        onSelectModel: (
+          target: Target,
+          modelId: ModelId,
+          reasoning: ReasoningLevel,
+          protocol?: ModelProtocol | null,
+        ) => {
           if (modelsClient === undefined) return;
-          void modelsClient.select(target, { modelId, reasoning }).catch(() => {});
+          void modelsClient
+            .select(target, { modelId, reasoning, ...(protocol === undefined ? {} : { protocol }) })
+            .catch((error: unknown) => {
+              toast.error(
+                ctx.i18n.t("palette.dialog.actionFailed", {
+                  message: error instanceof Error ? error.message : String(error),
+                }),
+              );
+            });
         },
         onSetPermissionMode: (sessionId: SessionId, mode: PermissionMode) => {
           if (hostClient === undefined) return;
-          void hostClient.request("permission/setMode", { sessionId, mode }).catch(() => {});
+          void hostClient.request("permission/setMode", { sessionId, mode }).catch((error: unknown) => {
+            toast.error(
+              ctx.i18n.t("palette.dialog.actionFailed", {
+                message: error instanceof Error ? error.message : String(error),
+              }),
+            );
+          });
         },
-        onRenameSession: (sessionId: SessionId) => runCommandAny("sessions.rename", { sessionId }),
+        onRenameSession: (sessionId: SessionId) => {
+          if (!shell.sidebarVisible.getSnapshot()) {
+            void runCommandAny("shell.toggleSidebar");
+          }
+          setTimeout(() => runCommandAny("sessions.rename", { sessionId }), 30);
+        },
         onToggleArchiveSession: (sessionId: SessionId, archived: boolean) => {
-          void sessions.updateMeta(sessionId, { archived }).catch(() => {});
+          void sessions.updateMeta(sessionId, { archived }).catch((error: unknown) => {
+            toast.error(
+              ctx.i18n.t("palette.dialog.actionFailed", {
+                message: error instanceof Error ? error.message : String(error),
+              }),
+            );
+          });
         },
         onExportSession: (sessionId: SessionId) => runCommandAny("sessions.exportMarkdown", { sessionId }),
         onOpenSession: (sessionId: SessionId) => {
@@ -169,7 +204,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         keywords: "palette.shortcuts.keywords",
       },
       inject: () => ({
-        registrySource: commands.registrySource,
+        sources: {
+          registry: commands.registrySource,
+        },
         listCommands: () => commands.list(),
         conflictsFor: (key: string, excludeId?: string) => commands.conflictsFor(key, excludeId),
         keyFromEvent: (event: KeyboardEvent) => commands.keyFromEvent(event),

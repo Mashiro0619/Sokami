@@ -19,6 +19,7 @@ import type { AdapterCall, ModelAdapter } from "@sokami/host-models";
 import {
   type AssistantBlock,
   type AssistantOutput,
+  MODEL_PROTOCOLS,
   ModelErrorCode,
   type ModelProtocol,
   type ModelStreamEvent,
@@ -49,7 +50,38 @@ import {
   NO_KEY,
   OAUTH_REJECTED,
   stripCustomAnthropicBetaHeader,
+  usesGoogleThinkingLevelModel,
 } from "./request.ts";
+
+/** Inspects parsed Anthropic request payload blocks so `"ttl":"1h"` inside `tool_use.input` never triggers beta headers. */
+function payloadUsesAnthropicLongCacheTtl(rawBody: string): boolean {
+  if (!rawBody.includes('"1h"')) return false;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawBody);
+  } catch {
+    return false;
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+  const rec = parsed as Record<string, unknown>;
+  const has1h = (item: unknown): boolean => {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) return false;
+    const cc = (item as Record<string, unknown>).cache_control;
+    if (cc === null || typeof cc !== "object" || Array.isArray(cc)) return false;
+    const ccRec = cc as Record<string, unknown>;
+    return ccRec.type === "ephemeral" && ccRec.ttl === "1h";
+  };
+  if (Array.isArray(rec.tools) && rec.tools.some(has1h)) return true;
+  if (Array.isArray(rec.system) && rec.system.some(has1h)) return true;
+  if (Array.isArray(rec.messages)) {
+    for (const msg of rec.messages) {
+      if (msg === null || typeof msg !== "object" || Array.isArray(msg)) continue;
+      const content = (msg as Record<string, unknown>).content;
+      if (Array.isArray(content) && content.some(has1h)) return true;
+    }
+  }
+  return false;
+}
 
 /** Maximum `Retry-After` wait respected from a provider response (2 minutes). */
 export const MAX_RETRY_AFTER_MS = 120_000;
@@ -192,6 +224,7 @@ export function createAdapter(options: AdapterOptions): PiAiAdapter {
     let partial: PiAssistantMessage | undefined;
     let started = false;
     let lastRetryAfterMs: number | undefined;
+    let lastHttpStatus: number | undefined;
 
     const indexOf = (contentIndex: number, type: OpenBlock["type"]): number => {
       const known = indexes.get(contentIndex);
@@ -264,7 +297,7 @@ export function createAdapter(options: AdapterOptions): PiAiAdapter {
                     baseUrl: endpoint.baseUrl,
                     prefix:
                       endpoint.protocol === "anthropic-messages"
-                        ? prefixFingerprint(request.system, request.messages, request.tools)
+                        ? prefixFingerprint(request.system, request.messages)
                         : undefined,
                   },
                 ),
@@ -285,7 +318,7 @@ export function createAdapter(options: AdapterOptions): PiAiAdapter {
           };
           return withUsage(output, message.usage);
         }
-        return failed(classifyError(raw ?? ""), raw, message);
+        return failed(classifyError(raw ?? "", lastHttpStatus), raw, message);
       }
       return failed(ModelErrorCode.unknown, raw ?? `unexpected stop reason: ${message.stopReason}`, message);
     };
@@ -429,7 +462,7 @@ export function createAdapter(options: AdapterOptions): PiAiAdapter {
         ) {
           extraAnthropicBetas.push(...customAnthropicBetas.customBetas);
           const rawBody = nextInit?.body;
-          if (typeof rawBody === "string" && /"ttl"\s*:\s*"1h"/.test(rawBody)) {
+          if (typeof rawBody === "string" && payloadUsesAnthropicLongCacheTtl(rawBody)) {
             extraAnthropicBetas.push("extended-cache-ttl-2025-04-11");
           }
         }
@@ -452,16 +485,23 @@ export function createAdapter(options: AdapterOptions): PiAiAdapter {
           nextInit = { ...nextInit, headers };
         }
         const response = await baseTransportFetch(nextInput, nextInit);
-        if (response.status === 429 || response.status === 503) {
-          lastRetryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"));
-        }
+        lastHttpStatus = response.status >= 400 ? response.status : undefined;
+        lastRetryAfterMs =
+          response.status === 429 || response.status === 503
+            ? parseRetryAfterMs(response.headers.get("retry-after"))
+            : undefined;
         return response;
       };
       const isGoogle = endpoint.protocol === "google-generative-ai";
       const baseOptions = buildOptions(call, controller.signal, isGoogle ? undefined : observedFetch, {
         compat: description.compat as Record<string, unknown> | undefined,
       });
-      if (request.cacheWarming === true && !isCacheWarmingReplayable(description, baseOptions)) {
+      const isGoogleBudgetThinking =
+        isGoogle && baseOptions.reasoning !== undefined && !usesGoogleThinkingLevelModel(call.model.modelId);
+      if (
+        request.cacheWarming === true &&
+        (isGoogleBudgetThinking || !isCacheWarmingReplayable(description, baseOptions))
+      ) {
         yield { type: "end", output: { blocks: [], outcome: "completed" } };
         return;
       }
@@ -504,43 +544,35 @@ export function createAdapter(options: AdapterOptions): PiAiAdapter {
     }
   }
 
+  async function runWithProxyAbort<T>(
+    endpoint: AdapterCall["endpoint"],
+    signal: AbortSignal,
+    fn: (abortSignal: AbortSignal, fetchImpl: typeof globalThis.fetch) => Promise<T>,
+  ): Promise<T> {
+    const controller = new AbortController();
+    const onAbort = (): void => controller.abort(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) onAbort();
+    active.add(controller);
+    try {
+      return await fn(controller.signal, createProxyAwareFetch(endpoint.proxy, baseFetch, { readWindowsProxy }));
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+      active.delete(controller);
+    }
+  }
+
   return {
     id: ADAPTER_ID,
-    protocols: ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"],
+    protocols: [...MODEL_PROTOCOLS],
     stream,
-    async listRemoteModels(endpoint, signal) {
-      const controller = new AbortController();
-      const onAbort = (): void => controller.abort(signal.reason);
-      signal.addEventListener("abort", onAbort, { once: true });
-      if (signal.aborted) onAbort();
-      active.add(controller);
-      try {
-        return await listRemoteModels(
-          endpoint,
-          controller.signal,
-          createProxyAwareFetch(endpoint.proxy, baseFetch, { readWindowsProxy }),
-        );
-      } finally {
-        signal.removeEventListener("abort", onAbort);
-        active.delete(controller);
-      }
+    listRemoteModels(endpoint, signal) {
+      return runWithProxyAbort(endpoint, signal, (sig, fetchImpl) => listRemoteModels(endpoint, sig, fetchImpl));
     },
-    async probeConnection(endpoint, signal) {
-      const controller = new AbortController();
-      const onAbort = (): void => controller.abort(signal.reason);
-      signal.addEventListener("abort", onAbort, { once: true });
-      if (signal.aborted) onAbort();
-      active.add(controller);
-      try {
-        await probeAnthropicConnection(
-          endpoint,
-          controller.signal,
-          createProxyAwareFetch(endpoint.proxy, baseFetch, { readWindowsProxy }),
-        );
-      } finally {
-        signal.removeEventListener("abort", onAbort);
-        active.delete(controller);
-      }
+    probeConnection(endpoint, signal) {
+      return runWithProxyAbort(endpoint, signal, (sig, fetchImpl) =>
+        probeAnthropicConnection(endpoint, sig, fetchImpl),
+      );
     },
     fetchViaProxy(proxy, url, init) {
       return fetchViaResolvedProxy(proxy, url, init, { readWindowsProxy });

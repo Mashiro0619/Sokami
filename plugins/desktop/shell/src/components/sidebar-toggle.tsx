@@ -26,13 +26,13 @@ export function SidebarToggle({ narrow, t, useToggle, useStore, onToggle }: Side
           aria-controls={SIDEBAR_ID}
           disabled={!toggle.enabled}
           focusableWhenDisabled
-          className="size-6.5 text-muted-foreground hover:bg-sidebar-accent! hover:text-sidebar-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground aria-expanded:hover:bg-sidebar-accent! aria-expanded:hover:text-sidebar-foreground"
+          className="size-6.5 text-muted-foreground hover:bg-muted hover:text-sidebar-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground aria-expanded:hover:bg-muted aria-expanded:hover:text-sidebar-foreground"
           onClick={onToggle}
         >
           <PanelLeft />
         </Button>
       </TooltipTrigger>
-      <TooltipContent side="bottom" sideOffset={6}>
+      <TooltipContent side="right" sideOffset={8} collisionPadding={{ top: 4, right: 8, bottom: 8, left: 8 }}>
         {toggle.enabled ? name : t("shell.titlebar.sidebarUnavailable")}
         {toggle.enabled && key !== undefined ? (
           <KbdGroup>

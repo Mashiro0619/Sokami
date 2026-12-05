@@ -10,12 +10,13 @@ import { OnboardingNotice } from "./components/onboarding-notice.tsx";
 import { ProtocolControl } from "./components/protocol-control.tsx";
 import { ReasoningControl } from "./components/reasoning-control.tsx";
 import type { ControlInjected, OnboardingInjected, PageInjected } from "./entries.ts";
+import { isNewProviderFormDirty } from "./form.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { createModelsModel } from "./model.ts";
 import { defaultNames } from "./names.ts";
 import { switchFailure } from "./picker.ts";
 import { ModelsService } from "./service.ts";
-import { createModelsViewStore } from "./view-store.ts";
+import { createModelsViewStore, hasUnsavedChanges } from "./view-store.ts";
 
 export type { ModelsState, ModelsStatus } from "./model.ts";
 export type { ModelSelection, ResolvedSelection } from "./selection.ts";
@@ -131,6 +132,29 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     watch: [host.connection],
     run: commands.addProvider,
   });
+
+  ctx.effect(() =>
+    settings.registerPageGuard("models", {
+      isDirty: () => {
+        const view = store.getSnapshot();
+        if (view.newForm !== null && isNewProviderFormDirty(view.newForm.form)) {
+          return true;
+        }
+        return model.providersSource.getSnapshot().some((provider) => hasUnsavedChanges(view, provider));
+      },
+      discard: () => {
+        const view = store.getSnapshot();
+        if (view.newForm !== null && !view.newForm.saving) commands.cancel("new");
+        for (const provider of model.providersSource.getSnapshot()) {
+          if (hasUnsavedChanges(view, provider) && view.forms[provider.id]?.saving !== true) {
+            commands.cancel(provider.id);
+          }
+        }
+        commands.showList();
+        store.actions.consumeFocus();
+      },
+    }),
+  );
 
   ctx.slots.register(
     {

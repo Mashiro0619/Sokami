@@ -55,6 +55,13 @@ export const zhCN = {
   "memory.settings.scopeProjectBadge": "项目",
   "memory.settings.tombstoneHash": "内容指纹：{hash}",
   "memory.settings.actionFailed": "操作失败：{message}",
+  "memory.settings.deleteConfirmTitle": "删除这条记忆？",
+  "memory.settings.deleteConfirmBody": "将删除“{name}”并写入防复活墓碑，此操作无法撤回。",
+  "memory.settings.deleteConfirmCancel": "取消",
+  "memory.settings.deleteConfirmAction": "删除记忆",
+  "memory.settings.discardConfirmTitle": "放弃未保存的修改？",
+  "memory.settings.discardConfirmBody": "当前记忆编辑内容尚未保存，离开后将丢失这些修改。",
+  "memory.settings.discardConfirmAction": "放弃修改",
 } satisfies Dictionary<"memory">;
 
 declare module "@sokami/desktop-i18n" {

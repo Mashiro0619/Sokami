@@ -458,6 +458,20 @@ export function providerPatch(values: FormValues, keyEdit: KeyEdit, base: ModelP
   return patch;
 }
 
+/** Whether a brand-new provider draft differs from the untouched initial form. */
+export function isNewProviderFormDirty(form: ProviderForm): boolean {
+  if (form.protocol !== "openai-completions") return true;
+  if (form.name !== null && form.name.trim() !== "") return true;
+  if (form.baseUrl.trim() !== "" || form.fullUrl) return true;
+  if (form.apiKey.mode === "replace" && form.apiKey.value.trim() !== "") return true;
+  if (form.apiKeyEnv.trim() !== "") return true;
+  if (form.authMode !== "default" || form.cacheRetention !== "short") return true;
+  if (form.headers.some((row) => row.name.trim() !== "" || row.value.trim() !== "")) return true;
+  if (form.compat.trim() !== "") return true;
+  if (form.proxyMode !== "inherit" || form.proxyUrl.trim() !== "") return true;
+  return false;
+}
+
 /** Whether the form differs from `base`. It does not need a valid form: what cannot be compared counts as changed. */
 export function isDirty(form: ProviderForm, base: ModelProvider): boolean {
   if ((form.name ?? base.name).trim() !== base.name) return true;
@@ -494,7 +508,9 @@ export function checkDraft(values: FormValues, keyEdit: KeyEdit, base: ModelProv
   if (values.apiKeyEnv !== null) draft.apiKeyEnv = values.apiKeyEnv;
   else if (base !== null && base.apiKey.envVar !== null) draft.apiKeyEnv = null;
   if (values.authMode !== "default") draft.authMode = values.authMode;
-  if (values.cacheRetention !== "short") draft.cacheRetention = values.cacheRetention;
+  if (values.cacheRetention !== "short" || (base !== null && base.cacheRetention !== "short")) {
+    draft.cacheRetention = values.cacheRetention;
+  }
   if (values.proxy.mode !== "inherit") draft.proxy = values.proxy;
   if (base !== null) draft.providerId = base.id;
   if (values.newKey !== undefined) draft.apiKey = values.newKey;

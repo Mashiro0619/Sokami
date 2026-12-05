@@ -20,5 +20,5 @@ Host 插件：提供三层可自定义提示词体系（内置默认 → 全局 
 
 ## Prompt Cache 约定
 
-- `renderSystem(projectId)` 仅输出静态 `{ content, parts, revision }`（`[全局, 项目+预设]`，供 Anthropic 双断点缓存；`replace` 折叠为单段）；日期、操作系统、工作目录等易变字段经 `renderEnvironment` / `formatEnvironmentContext` / `diffEnvironmentContext` 作为独立上下文消息注入与增量更新。
+- `renderSystem(projectId)` 仅输出静态 `{ content, parts, revision }`（`[全局, 项目+预设]`，供 Anthropic 双断点缓存；`replace` 折叠为单段）；日期、操作系统、工作目录等易变字段经 `renderEnvironment` / `formatEnvironmentContext` 作为独立上下文消息注入，并由会话层增量更新。
 - `formatRuleFilesForContext(files, baseRoot?)` 输出 POSIX 仓库相对路径标题，确保主仓库与 Git Worktree 共享前缀缓存。

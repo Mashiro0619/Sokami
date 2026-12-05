@@ -1,20 +1,20 @@
 // One project row of the tree: the arrow, the name (or the rename input), the warning, the menu, and its error.
 
-import type { ProjectId } from "@sokami/contracts";
 import type { Translate } from "@sokami/desktop-i18n";
 import type { Project } from "@sokami/host-projects/protocol";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@sokami/ui-desktop/components/context-menu";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@sokami/ui-desktop/components/dropdown-menu";
-import { Input } from "@sokami/ui-desktop/components/input";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { Details } from "@sokami/ui-desktop/composed/details";
+import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
+import { InlineRenameInput } from "@sokami/ui-desktop/composed/inline-rename-input";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { ChevronRight, Ellipsis, Folder, FolderOpen, Plus, TriangleAlert } from "lucide-react";
-import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
 import { NAME_MAX_LENGTH } from "../entries.ts";
 import type { Outcome } from "../errors.ts";
 import type { RowErrorState } from "../view-store.ts";
@@ -47,84 +47,6 @@ export interface ProjectRowProps {
   onDismissError(): void;
   /** The project's sessions, when expanded. */
   children: ReactNode;
-}
-
-interface RenameInputProps {
-  projectId: ProjectId;
-  name: string;
-  t: Translate;
-  onSubmit(name: string): Promise<Outcome>;
-  onEnd(refocus: boolean): void;
-}
-
-/** The name as an input. Mounted for one rename: the request's state and its failure go away with it. */
-function RenameInput({ projectId, name, t, onSubmit, onEnd }: RenameInputProps) {
-  const [value, setValue] = useState(name);
-  const [pending, setPending] = useState(false);
-  const [failure, setFailure] = useState<RowErrorState | null>(null);
-  const input = useRef<HTMLInputElement>(null);
-  const errorId = `sokami-project-rename-error-${projectId}`;
-  // Focus and selection are the browser's: taken once, when the input appears.
-  useEffect(() => {
-    input.current?.focus();
-    input.current?.select();
-  }, []);
-
-  const confirm = (refocus: boolean): void => {
-    if (pending) return;
-    const trimmed = value.trim();
-    if (trimmed === "" || trimmed === name) {
-      onEnd(refocus);
-      return;
-    }
-    setPending(true);
-    onSubmit(trimmed).then((outcome) => {
-      setPending(false);
-      if (outcome === null) onEnd(refocus);
-      // The connection ended: the input stays open with its text, unmarked.
-      else if (outcome === "disconnected") setFailure(null);
-      else setFailure(outcome);
-    });
-  };
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
-    // Keys typed here are text editing: neither the tree nor the row acts on them.
-    event.stopPropagation();
-    if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-      event.preventDefault();
-      confirm(true);
-    } else if (event.key === "Escape") {
-      // Only the rename is cancelled: nothing behind it reacts to this Esc.
-      event.preventDefault();
-      if (!pending) onEnd(true);
-    }
-  };
-  return (
-    <div className="min-w-0 flex-1">
-      <Input
-        ref={input}
-        value={value}
-        maxLength={NAME_MAX_LENGTH}
-        readOnly={pending}
-        aria-label={t("projects.rename.label")}
-        aria-invalid={failure !== null}
-        aria-describedby={failure === null ? undefined : errorId}
-        className="h-6 px-1.5 text-sm"
-        onChange={(event) => setValue(event.target.value)}
-        onKeyDown={onKeyDown}
-        onClick={(event) => event.stopPropagation()}
-        // After a failure leaving the input no longer confirms: the text stays for another try, Esc gives up.
-        onBlur={() => {
-          if (failure === null) confirm(false);
-        }}
-      />
-      {failure === null ? null : (
-        <>
-          <RowError id={errorId}>{t(failure.message, failure.params)}</RowError>
-          {failure.details === null ? null : <Details className="mt-1" text={failure.details} />}
-        </>
-      )}
-    </div>
-  );
 }
 
 // The buttons at the end of a row show when the pointer is on the row, the focus is inside it, the row's menu
@@ -193,8 +115,8 @@ export function ProjectRow(props: ProjectRowProps) {
             />
           }
           className={cn(
-            "group/row flex min-h-8 cursor-default items-center gap-1.5 rounded-lg pr-1 pl-1.5 text-[13px] text-sidebar-foreground/90 outline-none",
-            "hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring active:bg-sidebar-accent",
+            "group/row flex min-h-8 cursor-default items-center gap-1.5 rounded-lg pr-1 pl-1.5 text-ui-sm text-sidebar-foreground transition-colors outline-none",
+            "hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring active:bg-sidebar-accent",
             renaming && "items-start py-1",
           )}
           onClick={(event) => {
@@ -212,7 +134,7 @@ export function ProjectRow(props: ProjectRowProps) {
           <ChevronRight
             aria-hidden="true"
             className={cn(
-              "size-3.5 shrink-0 text-muted-foreground/70 transition-transform duration-150 ease-out",
+              "size-3.5 shrink-0 text-muted-foreground transition-transform duration-150 ease-out",
               !collapsed && "rotate-90",
               renaming && "mt-1",
             )}
@@ -226,11 +148,18 @@ export function ProjectRow(props: ProjectRowProps) {
             />
           )}
           {renaming ? (
-            <RenameInput
-              projectId={project.id}
-              name={project.name}
-              t={t}
-              onSubmit={props.onSubmitRename}
+            <InlineRenameInput
+              initialValue={project.name}
+              maxLength={NAME_MAX_LENGTH}
+              ariaLabel={t("projects.rename.label")}
+              errorId={`sokami-project-rename-error-${project.id}`}
+              stopClickPropagation
+              onSubmit={async (name) => {
+                const outcome = await props.onSubmitRename(name);
+                return outcome === null || outcome === "disconnected"
+                  ? outcome
+                  : { text: t(outcome.message, outcome.params), details: outcome.details };
+              }}
               onEnd={props.onRenameEnd}
             />
           ) : (
@@ -253,28 +182,19 @@ export function ProjectRow(props: ProjectRowProps) {
             // Always takes its place, so that showing it neither widens the row nor moves where the name is cut.
             <span className="ml-auto flex shrink-0 items-center">
               {props.canNewSession ? (
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <Button
-                        variant="ghost"
-                        size="icon-xs"
-                        aria-label={t("projects.row.newSession")}
-                        // The tree is one Tab stop: from the keyboard the action is in the row's menu.
-                        tabIndex={-1}
-                        className={ROW_BUTTON}
-                        onClick={(event) => {
-                          // The button's click is not the row's: it does not collapse the group.
-                          event.stopPropagation();
-                          props.onNewSession();
-                        }}
-                      />
-                    }
-                  >
-                    <Plus />
-                  </TooltipTrigger>
-                  <TooltipContent>{t("projects.row.newSession")}</TooltipContent>
-                </Tooltip>
+                <IconActionButton
+                  tooltip={t("projects.row.newSession")}
+                  size="icon-xs"
+                  tabIndex={-1}
+                  className={ROW_BUTTON}
+                  onClick={(event) => {
+                    // The button's click is not the row's: it does not collapse the group.
+                    event.stopPropagation();
+                    props.onNewSession();
+                  }}
+                >
+                  <Plus />
+                </IconActionButton>
               ) : null}
               <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen} onOpenChangeComplete={onMenuClosed}>
                 <Tooltip>

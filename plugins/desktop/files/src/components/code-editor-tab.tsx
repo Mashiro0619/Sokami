@@ -47,8 +47,12 @@ import {
 import { Skeleton } from "@sokami/ui-desktop/components/skeleton";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
+import { ConfirmDialog } from "@sokami/ui-desktop/composed/confirm-dialog";
+import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
+import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
+import { prefersReducedMotion } from "@sokami/ui-desktop/lib/motion";
 import { AlertTriangle, ExternalLink, FileCode2, MessageSquareQuote, RefreshCw, Save } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fenceLanguageForPath, loadLanguageExtension, sokamiCodeMirrorTheme } from "../cm-languages.ts";
 import { type FilesStore, fileChangeKey } from "../store.ts";
 import { type FileDiagnosticItem, workspaceScopeKey } from "../types.ts";
@@ -138,10 +142,16 @@ function mapDiagnosticsToCodeMirror(doc: EditorState["doc"], items: readonly Fil
   return out;
 }
 
-export function CodeEditorTab({ tab, updateTab, deps }: PanelTabComponentProps & { readonly deps: CodeEditorTabDeps }) {
+export function CodeEditorTab({
+  tab,
+  scope,
+  updateTab,
+  useSource,
+  deps,
+}: PanelTabComponentProps & { readonly deps: CodeEditorTabDeps }) {
   const { store, connectionSource, t } = deps;
-  const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
-  const connection = useSyncExternalStore(connectionSource.subscribe, connectionSource.getSnapshot);
+  const state = useSource(store);
+  const connection = useSource(connectionSource);
   const connected = connection.state === "connected";
 
   const rawProjectId = readParam(tab.params.projectId);
@@ -155,12 +165,19 @@ export function CodeEditorTab({ tab, updateTab, deps }: PanelTabComponentProps &
   const jumpRequest = state.jumpByTabKey[tabKey];
   const pendingCloseForMe = state.pendingClose?.tabKey === tabKey ? state.pendingClose : null;
   const hasTarget = (projectId !== null || sessionId !== undefined) && relPath !== "";
+  const activeWorkspacePath =
+    scope.projectId === projectId && (sessionId === undefined || scope.sessionId === sessionId)
+      ? scope.workspacePath
+      : null;
 
   const [loaded, setLoaded] = useState<LoadedFile>({ status: "loading" });
   const [dirty, setDirty] = useState(() => tabKey in store.getSnapshot().dirtyKeys);
   const [saving, setSaving] = useState(false);
+  const savingSlow = useLasting(saving);
   const [diskChangedNotice, setDiskChangedNotice] = useState(false);
+  const [reloadConfirmOpen, setReloadConfirmOpen] = useState(false);
   const [saveConflict, setSaveConflict] = useState<SaveConflictState | null>(null);
+  const dirtyCloseCancelRef = useRef<HTMLButtonElement>(null);
   const [cursor, setCursor] = useState({ line: 1, col: 1, hasSelection: false });
   const [reloadNonce, setReloadNonce] = useState(0);
 
@@ -193,15 +210,19 @@ export function CodeEditorTab({ tab, updateTab, deps }: PanelTabComponentProps &
   const setDirtyFlagRef = useRef(setDirtyFlag);
   setDirtyFlagRef.current = setDirtyFlag;
 
-  // Preserve dirty keys and lifted draft buffers on unmount so project switches or resizes never lose edits.
+  // Preserve dirty keys and lifted draft buffers on unmount so project switches or resizes never lose edits,
+  // while resolving any active dirty-close confirmation for this tab so callers never hang forever.
   useEffect(() => {
     return () => {
+      if (store.getSnapshot().pendingCloseQueue.some((item) => item.tabKey === tabKey)) {
+        deps.resolveDirtyClose(tabKey, false);
+      }
       if (!dirtyRef.current) {
         store.actions.setDirty(tabKey, false);
         store.actions.clearDraftBuffer(tabKey);
       }
     };
-  }, [store, tabKey]);
+  }, [store, deps, tabKey]);
 
   const loadFromDisk = useCallback(
     async (discardDraft = false) => {
@@ -213,22 +234,44 @@ export function CodeEditorTab({ tab, updateTab, deps }: PanelTabComponentProps &
       setLoaded({ status: "loading" });
       setDiskChangedNotice(false);
       setSaveConflict(null);
+      const recoverDraft = (
+        path: string,
+        draft: { readonly content: string; readonly savedText: string; readonly baseHash?: string },
+        baseHash: string | undefined,
+      ): void => {
+        savedTextRef.current = draft.savedText;
+        baseHashRef.current = baseHash;
+        initialDocRef.current = draft.content;
+        setDirtyFlag(true);
+        updateTabRef.current({ dirty: true });
+        setDiskChangedNotice(true);
+        setLoaded({
+          status: "text",
+          path,
+          text: draft.savedText,
+          hash: baseHash ?? "",
+          lineEnding: "lf",
+          bom: false,
+        });
+      };
       try {
         const res = await deps.readFile(projectId, relPath, sessionId);
         if (seq !== loadSeqRef.current) return;
-        if (res.kind === "binary") {
-          setLoaded({ status: "binary", path: res.path, sizeBytes: res.sizeBytes });
-          store.actions.clearDraftBuffer(tabKey);
-          setDirtyFlag(false);
-          return;
-        }
-        if (res.kind === "too_large") {
-          setLoaded({ status: "too_large", path: res.path, sizeBytes: res.sizeBytes, maxBytes: res.maxBytes });
-          store.actions.clearDraftBuffer(tabKey);
-          setDirtyFlag(false);
-          return;
-        }
         const draft = discardDraft ? undefined : store.getSnapshot().draftBuffers[tabKey];
+        if (res.kind === "binary" || res.kind === "too_large") {
+          if (draft !== undefined) {
+            recoverDraft(res.path, draft, draft.baseHash);
+            return;
+          }
+          setLoaded(
+            res.kind === "binary"
+              ? { status: "binary", path: res.path, sizeBytes: res.sizeBytes }
+              : { status: "too_large", path: res.path, sizeBytes: res.sizeBytes, maxBytes: res.maxBytes },
+          );
+          store.actions.clearDraftBuffer(tabKey);
+          setDirtyFlag(false);
+          return;
+        }
         if (draft !== undefined) {
           savedTextRef.current = draft.savedText;
           baseHashRef.current = draft.baseHash ?? res.hash;
@@ -262,6 +305,11 @@ export function CodeEditorTab({ tab, updateTab, deps }: PanelTabComponentProps &
         }
       } catch (error) {
         if (seq !== loadSeqRef.current) return;
+        const draft = discardDraft ? undefined : store.getSnapshot().draftBuffers[tabKey];
+        if (draft !== undefined) {
+          recoverDraft(relPath, draft, undefined);
+          return;
+        }
         const message = error instanceof Error ? error.message : String(error);
         setLoaded({ status: "error", message });
       }
@@ -270,6 +318,7 @@ export function CodeEditorTab({ tab, updateTab, deps }: PanelTabComponentProps &
   );
 
   // Initial load, reconnect check (never clobbering dirty mounted buffers), and explicit user reload.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-runs when project relocation updates workspacePath.
   useEffect(() => {
     if (!connected || !hasTarget) return;
     const isExplicitReload = reloadNonce !== lastReloadNonceRef.current;
@@ -288,9 +337,10 @@ export function CodeEditorTab({ tab, updateTab, deps }: PanelTabComponentProps &
       return;
     }
     void loadFromDisk(isExplicitReload);
-  }, [connected, hasTarget, projectId, sessionId, relPath, reloadNonce, loadFromDisk, deps]);
+  }, [connected, hasTarget, projectId, sessionId, relPath, activeWorkspacePath, reloadNonce, loadFromDisk, deps]);
 
   // Watch this file's parent directory so external AI edits / Undo refresh even when the file tree tab is closed.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-watches when project relocation updates workspacePath.
   useEffect(() => {
     if (!connected || !hasTarget) return;
     const dir = parentDirOf(relPath);
@@ -298,7 +348,7 @@ export function CodeEditorTab({ tab, updateTab, deps }: PanelTabComponentProps &
     return () => {
       void deps.unwatchDir(projectId, dir, sessionId);
     };
-  }, [connected, hasTarget, projectId, sessionId, relPath, deps]);
+  }, [connected, hasTarget, projectId, sessionId, relPath, activeWorkspacePath, deps]);
 
   // React to external `workspace/changed` updates for this file!
   useEffect(() => {
@@ -359,10 +409,21 @@ export function CodeEditorTab({ tab, updateTab, deps }: PanelTabComponentProps &
         baseHashRef.current = result.hash;
         setSaveConflict(null);
         setDiskChangedNotice(false);
-        store.actions.clearDraftBuffer(tabKey);
-        setDirtyFlag(false);
+        const latestContent = viewRef.current?.state.doc.toString() ?? content;
+        const stillClean = latestContent === content;
+        if (stillClean) {
+          store.actions.clearDraftBuffer(tabKey);
+          setDirtyFlag(false);
+        } else {
+          store.actions.setDraftBuffer(tabKey, {
+            content: latestContent,
+            savedText: content,
+            baseHash: result.hash,
+          });
+          setDirtyFlag(true);
+        }
         deps.notifySaved(relPath);
-        return true;
+        return stillClean;
       } catch (error) {
         ignoreNextChangeRef.current = false;
         const reason = error instanceof Error ? error.message : String(error);
@@ -392,7 +453,7 @@ export function CodeEditorTab({ tab, updateTab, deps }: PanelTabComponentProps &
         highlightSpecialChars(),
         history(),
         foldGutter(),
-        drawSelection(),
+        drawSelection({ cursorBlinkRate: prefersReducedMotion() ? 0 : 1200 }),
         indentOnInput(),
         bracketMatching(),
         highlightActiveLine(),
@@ -577,30 +638,21 @@ export function CodeEditorTab({ tab, updateTab, deps }: PanelTabComponentProps &
                 disabled={!connected || saving || !dirty}
                 onClick={() => void handleSave(false)}
               >
-                {saving ? <Spinner className="size-3" /> : <Save className="size-3" />}
+                {savingSlow ? <Spinner className="size-3" /> : <Save className="size-3" />}
                 <span>{saving ? t("files.editor.saving") : t("files.editor.save")}</span>
               </Button>
             </>
           ) : null}
 
           {absPath !== null ? (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    className="size-6 text-muted-foreground hover:text-foreground"
-                    aria-label={t("files.editor.openInIde")}
-                    onClick={() => deps.openInIde(absPath, cursor.line, cursor.col)}
-                  />
-                }
-              >
-                <ExternalLink className="size-3.5" />
-              </TooltipTrigger>
-              <TooltipContent>{t("files.editor.openInIde")}</TooltipContent>
-            </Tooltip>
+            <IconActionButton
+              tooltip={t("files.editor.openInIde")}
+              size="icon-xs"
+              className="size-6 text-muted-foreground hover:text-foreground"
+              onClick={() => deps.openInIde(absPath, cursor.line, cursor.col)}
+            >
+              <ExternalLink className="size-3.5" />
+            </IconActionButton>
           ) : null}
         </div>
       </div>
@@ -612,7 +664,15 @@ export function CodeEditorTab({ tab, updateTab, deps }: PanelTabComponentProps &
           <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="text-foreground">{t("files.editor.diskChangedBanner")}</span>
             <div className="flex shrink-0 items-center gap-1">
-              <Button type="button" variant="outline" size="xs" onClick={() => setReloadNonce((n) => n + 1)}>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={() => {
+                  if (dirty) setReloadConfirmOpen(true);
+                  else setReloadNonce((n) => n + 1);
+                }}
+              >
                 <RefreshCw className="size-3" />
                 <span>{t("files.editor.reload")}</span>
               </Button>
@@ -734,34 +794,55 @@ export function CodeEditorTab({ tab, updateTab, deps }: PanelTabComponentProps &
               {t("files.conflict.reload")}
             </Button>
             <AlertDialogAction variant="destructive" disabled={saving} onClick={() => void handleSave(true)}>
-              {saving ? <Spinner className="size-3.5" /> : null}
+              {savingSlow ? <Spinner className="size-3.5" /> : null}
               <span>{t("files.conflict.overwrite")}</span>
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
 
+      {/* Dirty Reload Confirmation Dialog */}
+      <ConfirmDialog
+        open={reloadConfirmOpen}
+        onOpenChange={setReloadConfirmOpen}
+        title={t("files.reloadDirty.title")}
+        description={t("files.reloadDirty.description", { path: relPath })}
+        cancelLabel={t("files.reloadDirty.cancel")}
+        confirmLabel={t("files.reloadDirty.confirm")}
+        confirmVariant="destructive"
+        className="sm:max-w-md"
+        onConfirm={() => {
+          setDiskChangedNotice(false);
+          setReloadNonce((n) => n + 1);
+        }}
+      />
+
       {/* Dirty Tab Close Confirmation Dialog */}
       <AlertDialog
         open={pendingCloseForMe !== null}
         onOpenChange={(open) => {
-          if (!open && pendingCloseForMe !== null) {
+          if (!open && !saving && pendingCloseForMe !== null) {
             deps.resolveDirtyClose(tabKey, false);
           }
         }}
       >
-        <AlertDialogContent className="sm:max-w-md">
+        <AlertDialogContent initialFocus={dirtyCloseCancelRef} className="sm:max-w-md">
           <AlertDialogHeader>
             <AlertDialogTitle>{t("files.dirtyClose.title")}</AlertDialogTitle>
             <AlertDialogDescription>{t("files.dirtyClose.description", { path: relPath })}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter className="sm:flex-wrap">
-            <AlertDialogCancel onClick={() => deps.resolveDirtyClose(tabKey, false)}>
+            <AlertDialogCancel
+              ref={dirtyCloseCancelRef}
+              disabled={saving}
+              onClick={() => deps.resolveDirtyClose(tabKey, false)}
+            >
               {t("files.dirtyClose.cancel")}
             </AlertDialogCancel>
             <Button
               type="button"
               variant="destructive"
+              disabled={saving}
               onClick={() => {
                 store.actions.clearDraftBuffer(tabKey);
                 setDirtyFlag(false);
@@ -778,7 +859,7 @@ export function CodeEditorTab({ tab, updateTab, deps }: PanelTabComponentProps &
                 });
               }}
             >
-              {saving ? <Spinner className="size-3.5" /> : null}
+              {savingSlow ? <Spinner className="size-3.5" /> : null}
               <span>{t("files.dirtyClose.saveAndClose")}</span>
             </AlertDialogAction>
           </AlertDialogFooter>

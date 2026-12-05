@@ -292,9 +292,14 @@ test("buildContextMenuTemplate builds localized menus only for editable targets 
   assert.equal(editMenu[1]?.enabled, false);
 
   assert.deepEqual(resolveRelaunchOptions({}), {});
-  assert.deepEqual(resolveRelaunchOptions({ PORTABLE_EXECUTABLE_FILE: "D:\\Apps\\Sokami-Portable.exe" }), {
-    execPath: "D:\\Apps\\Sokami-Portable.exe",
-  });
+  assert.deepEqual(
+    resolveRelaunchOptions({ PORTABLE_EXECUTABLE_FILE: "D:\\Apps\\Sokami-Portable.exe" }, () => false),
+    {},
+  );
+  assert.deepEqual(
+    resolveRelaunchOptions({ PORTABLE_EXECUTABLE_FILE: "D:\\Apps\\Sokami-Portable.exe" }, () => true),
+    { execPath: "D:\\Apps\\Sokami-Portable.exe" },
+  );
 });
 
 const PRIMARY = { x: 0, y: 0, width: 1920, height: 1040 };
@@ -1081,8 +1086,12 @@ test("external-ide builds safe launch args, tokenizes custom templates, and vali
     { executable: "code", args: ["D:\\My Project"] },
   );
   assert.equal(quoteBatchArg("F:\\"), '"F:\\\\"');
-  assert.equal(UNSAFE_BATCH_ARG_RE.test("D:\\50% done\\proj"), false);
+  assert.equal(UNSAFE_BATCH_ARG_RE.test("D:\\50% done\\proj"), true);
   assert.equal(UNSAFE_BATCH_ARG_RE.test("D:\\%PATH%\\proj"), true);
+  assert.equal(UNSAFE_BATCH_ARG_RE.test("D:\\!SECRET!\\proj"), true);
+  assert.equal(UNSAFE_BATCH_ARG_RE.test("D:\\a&calc\\proj"), true);
+  assert.equal(UNSAFE_BATCH_ARG_RE.test("D:\\a|cmd\\proj"), true);
+  assert.equal(UNSAFE_BATCH_ARG_RE.test("D:\\My Project\\src\\app.ts"), false);
   assert.equal(parseCustomCommandTemplate('"unclosed quote', { dir: "", file: "", line: "1", col: "1" }), null);
 
   assert.equal(accepts("sokami:ide:detect"), true);

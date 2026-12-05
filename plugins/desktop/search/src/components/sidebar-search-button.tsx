@@ -2,27 +2,26 @@
 
 import type { CommandState } from "@sokami/desktop-commands";
 import type { Translate } from "@sokami/desktop-i18n";
-import type { Source } from "@sokami/store";
+import type { SourceHook } from "@sokami/desktop-slots";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { Kbd, KbdGroup } from "@sokami/ui-desktop/components/kbd";
 import { Search } from "lucide-react";
-import { useSyncExternalStore } from "react";
 
 export interface SidebarSearchButtonProps {
   readonly t: Translate;
   readonly dismissSidebar: () => void;
-  readonly openCommandSource: Source<CommandState>;
+  readonly useOpenCommand: SourceHook<CommandState>;
   onOpen(): void;
 }
 
-export function SidebarSearchButton({ t, dismissSidebar, openCommandSource, onOpen }: SidebarSearchButtonProps) {
-  const openCommand = useSyncExternalStore(openCommandSource.subscribe, openCommandSource.getSnapshot);
+export function SidebarSearchButton({ t, dismissSidebar, useOpenCommand, onOpen }: SidebarSearchButtonProps) {
+  const openCommand = useOpenCommand();
   const shortcut = openCommand.keys[0] ?? "";
   return (
     <Button
       type="button"
       variant="ghost"
-      className="group/search h-8 w-full justify-start gap-2 rounded-lg px-2 text-[13px] font-normal text-sidebar-foreground/80 hover:bg-sidebar-accent! hover:text-sidebar-foreground"
+      className="group/search h-8 w-full justify-start gap-2 rounded-lg px-2 text-ui-sm font-normal text-sidebar-foreground hover:bg-muted hover:text-sidebar-foreground"
       onClick={() => {
         dismissSidebar();
         onOpen();

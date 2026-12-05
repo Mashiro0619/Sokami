@@ -34,10 +34,7 @@ class I18nService extends Service implements I18n {
   readonly t: Translate;
   readonly locale: Source<Locale>;
   readonly formatRelativeTime: I18n["formatRelativeTime"];
-  readonly formatDateTime: I18n["formatDateTime"];
   readonly formatDuration: I18n["formatDuration"];
-  readonly formatCount: I18n["formatCount"];
-  readonly formatNumber: I18n["formatNumber"];
 
   constructor(ctx: Context, core: I18nCore) {
     super(ctx, "i18n");
@@ -45,10 +42,7 @@ class I18nService extends Service implements I18n {
     this.t = core.t;
     this.locale = core.locale;
     this.formatRelativeTime = core.formatRelativeTime;
-    this.formatDateTime = core.formatDateTime;
     this.formatDuration = core.formatDuration;
-    this.formatCount = core.formatCount;
-    this.formatNumber = core.formatNumber;
   }
 
   register(locale: Locale, dictionary: Dictionary): () => void {

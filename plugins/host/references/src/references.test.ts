@@ -127,3 +127,33 @@ test("ReferenceService.listExternal runs providers concurrently with timeout, er
     disposeB();
   }
 });
+
+test("walkProjectIndex skips .references and root .gitignore dirs while respecting negation; scoreFuzzyMatch stays non-negative", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sokami-ref-ignore-"));
+  try {
+    mkdirSync(join(dir, ".references", "vendor"), { recursive: true });
+    mkdirSync(join(dir, "tmp-cache"), { recursive: true });
+    mkdirSync(join(dir, "kept-dir", "sub"), { recursive: true });
+    mkdirSync(join(dir, ".agents", "skills"), { recursive: true });
+    mkdirSync(join(dir, "packages"), { recursive: true });
+    writeFileSync(join(dir, ".gitignore"), "\uFEFF# comment\r\ntmp-cache/\r\nkept-dir/\r\n!kept-dir/sub/\r\n");
+    writeFileSync(join(dir, ".references", "vendor", "pack.ts"), "");
+    writeFileSync(join(dir, "tmp-cache", "pack.ts"), "");
+    writeFileSync(join(dir, "kept-dir", "sub", "keep.ts"), "");
+    writeFileSync(join(dir, ".agents", "skills", "pack.ts"), "");
+    writeFileSync(join(dir, "package.json"), "{}");
+
+    const walked = await walkProjectIndex(dir);
+    const paths = walked.entries.map((e) => e.path);
+    assert.ok(!paths.some((p) => p.startsWith(".references")));
+    assert.ok(!paths.some((p) => p.startsWith("tmp-cache")));
+    assert.ok(paths.includes("kept-dir/sub/keep.ts"));
+    assert.ok(paths.includes("package.json"));
+    assert.ok(scoreFuzzyMatch("package.json", "pack") > scoreFuzzyMatch(".agents/skills/pack.ts", "pack"));
+    const veryDeepHidden = `.agents/${"nested-directory/".repeat(30)}target-file.ts`;
+    assert.ok(scoreFuzzyMatch(veryDeepHidden, "target") >= 1);
+    assert.ok(scoreFuzzyMatch(".agents/skills/pack.ts", ".agents/skills") > 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

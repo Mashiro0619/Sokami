@@ -15,6 +15,7 @@ import {
 } from "@sokami/ui-desktop/components/alert-dialog";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
+import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { AlertTriangle } from "lucide-react";
 
 export interface ConflictDialogState {
@@ -43,6 +44,7 @@ function localizeConflictReason(t: Translate, reason?: string): string {
 
 export function ConflictDialog({ state, busy, t, onClose, onViewDiff, onForceConfirm }: ConflictDialogProps) {
   const firstConflict = state?.items[0];
+  const busySlow = useLasting(busy);
 
   return (
     <AlertDialog
@@ -93,7 +95,7 @@ export function ConflictDialog({ state, busy, t, onClose, onViewDiff, onForceCon
             </Button>
           ) : null}
           <AlertDialogAction variant="destructive" disabled={busy} onClick={onForceConfirm}>
-            {busy ? <Spinner className="size-3.5" /> : null}
+            {busySlow ? <Spinner className="size-3.5" /> : null}
             <span>{state?.mode === "redo" ? t("changes.conflict.forceRedo") : t("changes.conflict.forceUndo")}</span>
           </AlertDialogAction>
         </AlertDialogFooter>

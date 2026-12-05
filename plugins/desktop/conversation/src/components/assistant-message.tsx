@@ -29,32 +29,43 @@ export function AssistantMessage(props: AssistantItemProps) {
   const notice = failureNotice(item);
   const firstTextIndex = firstVisibleTextIndex(item);
 
+  const renderThinkingBlock = (
+    block: Extract<(typeof item.blocks)[number], { type: "thinking" }>,
+    index: number,
+    wrapInTrace: boolean,
+  ) => {
+    const key = thinkingKey(item.id, index);
+    const userOverride = openThinking.includes(key) ? true : closedThinking.includes(key) ? false : undefined;
+    const thinkingProps = {
+      block,
+      inProgress: thinkingInProgress(item, block),
+      connected,
+      displayMode: thinkingDisplay,
+      showIcons: showTraceIcons,
+      userOverride,
+      t,
+      formatDuration: props.formatDuration,
+      onOpenChange: (open: boolean) => actions.setThinkingOpen(sessionId, item.id, index, open),
+      onOpenExternal: props.onOpenExternal,
+      onCopy: props.onCopy,
+    };
+    return wrapInTrace ? (
+      <Trace key={key}>
+        <ThinkingBlock {...thinkingProps} />
+      </Trace>
+    ) : (
+      <ThinkingBlock key={key} {...thinkingProps} />
+    );
+  };
+
   // Leading thinking slice pulled into the preceding `<Trace>` fold (matches sibling trace rows with no extra nesting).
   if (renderMode === "leadingThinkingOnly") {
     const limit = firstTextIndex === -1 ? item.blocks.length : firstTextIndex;
     return (
       <>
-        {item.blocks.map((block, index) => {
-          if (index >= limit || block === undefined || block.type !== "thinking") return null;
-          const key = thinkingKey(item.id, index);
-          const userOverride = openThinking.includes(key) ? true : closedThinking.includes(key) ? false : undefined;
-          return (
-            <ThinkingBlock
-              key={key}
-              block={block}
-              inProgress={thinkingInProgress(item, block)}
-              connected={connected}
-              displayMode={thinkingDisplay}
-              showIcons={showTraceIcons}
-              userOverride={userOverride}
-              t={t}
-              formatDuration={props.formatDuration}
-              onOpenChange={(open) => actions.setThinkingOpen(sessionId, item.id, index, open)}
-              onOpenExternal={props.onOpenExternal}
-              onCopy={props.onCopy}
-            />
-          );
-        })}
+        {item.blocks.map((block, index) =>
+          index < limit && block?.type === "thinking" ? renderThinkingBlock(block, index, false) : null,
+        )}
       </>
     );
   }
@@ -75,27 +86,9 @@ export function AssistantMessage(props: AssistantItemProps) {
   if (isThinkingOnly) {
     return (
       <>
-        {item.blocks.map((block, index) => {
-          if (block === undefined || block.type !== "thinking") return null;
-          const key = thinkingKey(item.id, index);
-          const userOverride = openThinking.includes(key) ? true : closedThinking.includes(key) ? false : undefined;
-          return (
-            <ThinkingBlock
-              key={key}
-              block={block}
-              inProgress={thinkingInProgress(item, block)}
-              connected={connected}
-              displayMode={thinkingDisplay}
-              showIcons={showTraceIcons}
-              userOverride={userOverride}
-              t={t}
-              formatDuration={props.formatDuration}
-              onOpenChange={(open) => actions.setThinkingOpen(sessionId, item.id, index, open)}
-              onOpenExternal={props.onOpenExternal}
-              onCopy={props.onCopy}
-            />
-          );
-        })}
+        {item.blocks.map((block, index) =>
+          block?.type === "thinking" ? renderThinkingBlock(block, index, false) : null,
+        )}
       </>
     );
   }
@@ -109,33 +102,11 @@ export function AssistantMessage(props: AssistantItemProps) {
         {item.blocks.map((block, index) => {
           if (index < startIndex || block === undefined) return null;
           // Blocks only ever get appended: the index is the block's identity.
-          const key = thinkingKey(item.id, index);
-          if (block.type === "thinking") {
-            const userOverride = openThinking.includes(key) ? true : closedThinking.includes(key) ? false : undefined;
-            return (
-              <Trace key={key}>
-                <ThinkingBlock
-                  block={block}
-                  inProgress={thinkingInProgress(item, block)}
-                  connected={connected}
-                  displayMode={thinkingDisplay}
-                  showIcons={showTraceIcons}
-                  userOverride={userOverride}
-                  t={t}
-                  formatDuration={props.formatDuration}
-                  onOpenChange={(open) => actions.setThinkingOpen(sessionId, item.id, index, open)}
-                  onOpenExternal={props.onOpenExternal}
-                  onCopy={props.onCopy}
-                />
-              </Trace>
-            );
-          }
-          if (block.type === "toolCall") {
-            return null;
-          }
+          if (block.type === "thinking") return renderThinkingBlock(block, index, true);
+          if (block.type === "toolCall") return null;
           return (
             <Markdown
-              key={key}
+              key={thinkingKey(item.id, index)}
               text={block.text}
               // The caret follows the text that is arriving, and only while the connection can bring more.
               streaming={streaming && connected && index === item.blocks.length - 1}

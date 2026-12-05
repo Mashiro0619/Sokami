@@ -2,12 +2,28 @@
 
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { Button } from "@sokami/ui-desktop/components/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
+import { markModalClosed, useTrackModalClose } from "@sokami/ui-desktop/lib/overlay";
 import { cn } from "cn";
 import { XIcon } from "lucide-react";
 import type * as React from "react";
 
-function Dialog({ ...props }: DialogPrimitive.Root.Props) {
-  return <DialogPrimitive.Root data-slot="dialog" {...props} />;
+function Dialog({ onOpenChange, onOpenChangeComplete, ...props }: DialogPrimitive.Root.Props) {
+  useTrackModalClose(props.open);
+  return (
+    <DialogPrimitive.Root
+      data-slot="dialog"
+      onOpenChange={(nextOpen, eventDetails) => {
+        onOpenChange?.(nextOpen, eventDetails);
+        if (!nextOpen && !eventDetails.isCanceled) markModalClosed();
+      }}
+      onOpenChangeComplete={(nextOpen) => {
+        if (!nextOpen) markModalClosed();
+        onOpenChangeComplete?.(nextOpen);
+      }}
+      {...props}
+    />
+  );
 }
 
 function DialogTrigger({ ...props }: DialogPrimitive.Trigger.Props) {
@@ -22,12 +38,13 @@ function DialogClose({ ...props }: DialogPrimitive.Close.Props) {
   return <DialogPrimitive.Close data-slot="dialog-close" {...props} />;
 }
 
-function DialogOverlay({ className, ...props }: DialogPrimitive.Backdrop.Props) {
+function DialogOverlay({ className, forceRender = true, ...props }: DialogPrimitive.Backdrop.Props) {
   return (
     <DialogPrimitive.Backdrop
       data-slot="dialog-overlay"
+      forceRender={forceRender}
       className={cn(
-        "fixed inset-0 isolate z-50 overscroll-contain bg-black/10 duration-100 [-webkit-app-region:no-drag] supports-backdrop-filter:backdrop-blur-xs data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
+        "fixed inset-0 isolate z-50 overscroll-contain bg-black/20 duration-100 [-webkit-app-region:no-drag] supports-backdrop-filter:backdrop-blur-xs dark:bg-black/50 data-open:animate-in data-open:fade-in-0 data-closed:pointer-events-none data-closed:animate-out data-closed:fade-out-0",
         className,
       )}
       {...props}
@@ -57,20 +74,27 @@ function DialogContent({
         data-slot="dialog-content"
         data-sokami-modal=""
         className={cn(
-          "fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 overscroll-contain rounded-xl bg-popover p-4 text-sm text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+          "fixed top-[calc(50%+16px)] left-1/2 z-50 grid max-h-[calc(100dvh-48px)] w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto overscroll-contain rounded-xl bg-popover p-4 text-sm text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
           className,
         )}
         {...props}
       >
         {children}
         {showCloseButton && (
-          <DialogPrimitive.Close
-            data-slot="dialog-close"
-            render={<Button variant="ghost" className="absolute top-2 right-2" size="icon-sm" />}
-          >
-            <XIcon />
-            <span className="sr-only">{closeLabel}</span>
-          </DialogPrimitive.Close>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <DialogPrimitive.Close
+                  data-slot="dialog-close"
+                  render={<Button variant="ghost" className="absolute top-2 right-2" size="icon-sm" />}
+                />
+              }
+            >
+              <XIcon />
+              <span className="sr-only">{closeLabel}</span>
+            </TooltipTrigger>
+            <TooltipContent>{closeLabel}</TooltipContent>
+          </Tooltip>
         )}
       </DialogPrimitive.Popup>
     </DialogPortal>

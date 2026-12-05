@@ -12,33 +12,7 @@ import type {} from "@sokami/host-workspace";
 import { z } from "zod";
 import { DiagnosticsService } from "./service.ts";
 
-export {
-  finalizeDiagnostics,
-  parseBiomeRdjson,
-  parseCargoJson,
-  parseEslintJson,
-  parseGenericOutput,
-  parseGoVetOutput,
-  parseOxlintJson,
-  parseRuffJson,
-  parseTscOutput,
-} from "./parsers.ts";
-export type {
-  DiagnosticItem,
-  DiagnosticRunnerInfo,
-  DiagnosticRunnerOrigin,
-  DiagnosticSeverity,
-  ProjectDiagnosticsSnapshot,
-} from "./protocol.ts";
-export { DiagnosticsErrorCode } from "./protocol.ts";
-export {
-  authorizeDiagnosticRunners,
-  detectProjectRunners,
-  resolveSafeSubprocessLaunch,
-  runFastFileDiagnostics,
-  runProjectDiagnostics,
-} from "./runners.ts";
-export { DiagnosticsService, formatDiagnosticsForModel } from "./service.ts";
+export type { DiagnosticsService } from "./service.ts";
 
 declare module "@deepseek-ai/cordis" {
   interface Context {
@@ -99,13 +73,13 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
 
   // Refresh single-file diagnostics when users save in the built-in editor or run manual Undo/Redo.
-  ctx.on("workspace/fileWritten", ({ projectId, absPath }) => {
+  ctx.on("workspace/fileWritten", ({ projectId, absPath, workspaceRoot }) => {
     if (projectId !== null) {
-      void service.refreshFile(projectId, absPath);
+      void service.refreshFile(projectId, absPath, workspaceRoot);
     }
   });
-  ctx.on("changes/applied", ({ cwd, paths }) => {
-    void service.refreshFilesInDir(cwd, paths);
+  ctx.on("changes/applied", ({ cwd, paths, projectId }) => {
+    void service.refreshFilesInDir(cwd, paths, projectId ?? undefined);
   });
 
   // Automatically inspect files edited/written by AI tools and enrich `tool.result` for self-healing.

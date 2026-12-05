@@ -32,6 +32,9 @@ type CommandDialogProps = Omit<React.ComponentProps<typeof Dialog>, "children"> 
   description: string;
   className?: string;
   finalFocus?: React.ComponentProps<typeof DialogContent>["finalFocus"];
+  /** Marks the dialog popup as a switchable top-level overlay (`data-sokami-overlay="top-level"`). */
+  topLevelOverlay?: boolean;
+  onKeyDown?: React.ComponentProps<typeof DialogContent>["onKeyDown"];
   children: React.ReactNode;
 } & ({ showCloseButton?: false; closeLabel?: never } | { showCloseButton: true; closeLabel: string });
 
@@ -41,6 +44,8 @@ function CommandDialog({
   children,
   className,
   finalFocus,
+  topLevelOverlay = false,
+  onKeyDown,
   showCloseButton = false,
   closeLabel,
   ...props
@@ -48,6 +53,8 @@ function CommandDialog({
   return (
     <Dialog {...props}>
       <DialogContent
+        {...(topLevelOverlay ? { "data-sokami-overlay": "top-level" } : {})}
+        {...(onKeyDown === undefined ? {} : { onKeyDown })}
         className={cn("top-1/3 translate-y-0 overflow-hidden rounded-xl! p-0", className)}
         {...(finalFocus === undefined ? {} : { finalFocus })}
         {...(showCloseButton && closeLabel !== undefined ? { showCloseButton: true, closeLabel } : {})}
@@ -62,7 +69,11 @@ function CommandDialog({
   );
 }
 
-function CommandInput({ className, ...props }: React.ComponentProps<typeof CommandPrimitive.Input>) {
+function CommandInput({
+  className,
+  endAddon,
+  ...props
+}: React.ComponentProps<typeof CommandPrimitive.Input> & { endAddon?: React.ReactNode }) {
   return (
     <div data-slot="command-input-wrapper" className="p-1 pb-0">
       <InputGroup className="h-8! rounded-lg! border-input/30 bg-input/30 shadow-none! *:data-[slot=input-group-addon]:pl-2!">
@@ -74,6 +85,11 @@ function CommandInput({ className, ...props }: React.ComponentProps<typeof Comma
         <InputGroupAddon>
           <SearchIcon className="size-4 shrink-0 opacity-50" />
         </InputGroupAddon>
+        {endAddon !== undefined ? (
+          <InputGroupAddon align="inline-end" className="pr-1! pl-0!">
+            {endAddon}
+          </InputGroupAddon>
+        ) : null}
       </InputGroup>
     </div>
   );
@@ -83,7 +99,7 @@ function CommandList({ className, ...props }: React.ComponentProps<typeof Comman
   return (
     <CommandPrimitive.List
       data-slot="command-list"
-      className={cn("no-scrollbar max-h-72 scroll-py-1 overflow-x-hidden overflow-y-auto outline-none", className)}
+      className={cn("max-h-72 scroll-py-1 overflow-x-hidden overflow-y-auto outline-none", className)}
       {...props}
     />
   );
@@ -127,7 +143,7 @@ function CommandItem({ className, children, ...props }: React.ComponentProps<typ
     <CommandPrimitive.Item
       data-slot="command-item"
       className={cn(
-        "group/command-item relative flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-hidden select-none in-data-[slot=dialog-content]:rounded-lg! data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 data-selected:bg-muted data-selected:text-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-selected:*:[svg]:text-foreground",
+        "group/command-item relative flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-hidden select-none in-data-[slot=dialog-content]:rounded-lg! data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 data-selected:bg-accent data-selected:text-accent-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-selected:*:[svg]:text-accent-foreground",
         className,
       )}
       {...props}

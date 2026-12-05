@@ -11,7 +11,7 @@ import * as storagePlugin from "@sokami/host-storage";
 import { discoverNestedRules, discoverRootRules, formatRuleFilesForContext } from "./agents-discovery.ts";
 import { DEFAULT_PROMPTS } from "./defaults.ts";
 import * as promptsPlugin from "./index.ts";
-import { diffEnvironmentContext, formatEnvironmentContext } from "./index.ts";
+import { formatEnvironmentContext } from "./index.ts";
 
 class FakePlatform extends Service {
   private readonly data: string;
@@ -169,12 +169,16 @@ test("AGENTS.md / CLAUDE.md root chain and nested subdirectory on-demand discove
     const formattedRel = formatRuleFilesForContext(nested, repo);
     assert.ok(formattedRel.includes("# Instructions from packages/core/AGENTS.md"));
     assert.ok(formattedRel.includes("# Instructions from packages/core/src/AGENTS.override.md"));
+
+    // Directory targets (e.g. `list_dir` / `grep_files` on a folder containing AGENTS.md) include rules inside that directory itself.
+    const dirTargetRules = discoverNestedRules(repo, [sub], new Set(rootFiles.map((f) => f.path)));
+    assert.ok(dirTargetRules.some((r) => r.content.includes("Src override instructions.")));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("renderSystem splits static global and project/preset segments while formatEnvironmentContext diffs cleanly", async (t) => {
+test("renderSystem splits static global and project/preset segments while formatEnvironmentContext formats cleanly", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "sokami-prompts-split-"));
   const ctx = new Context();
   new FakePlatform(ctx, dir);
@@ -220,6 +224,6 @@ test("renderSystem splits static global and project/preset segments while format
     project: { name: "Sokami", path: "D:\\Project\\Sokami" },
     hasTools: true,
   });
-  assert.equal(diffEnvironmentContext(day1, day1), null);
-  assert.equal(diffEnvironmentContext(day1, day2), "Environment updated:\n- Date: 2026-12-05");
+  assert.match(day1, /- Date: 2026-12-04/);
+  assert.match(day2, /- Date: 2026-12-05/);
 });

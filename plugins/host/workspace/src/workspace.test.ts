@@ -314,8 +314,43 @@ test("workspace isolates worktree sessions and lazily creates standalone scratch
     const wrote = await service.writeFile(null, "note.md", "hello\n", { sessionId: standaloneSession });
     assert.equal(wrote.ok, true);
     assert.equal(readFileSync(join(scratchDir, "note.md"), "utf8"), "hello\n");
+
+    // Export copies scratch workspace into an empty external folder and rejects nested/non-empty targets.
+    const exportDir = join(root, "exported-project");
+    mkdirSync(exportDir, { recursive: true });
+    const exported = await service.exportSession(standaloneSession, exportDir);
+    assert.equal(exported.copiedEntries, 1);
+    assert.equal(readFileSync(join(exportDir, "note.md"), "utf8"), "hello\n");
+    await assert.rejects(() => service.exportSession(standaloneSession, exportDir), /empty/i);
+    await assert.rejects(() => service.exportSession(standaloneSession, scratchDir), /outside/i);
   } finally {
     await watcher.dispose();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("scoreFileMatch rejects noisy matches while preserving boundary abbreviations, Windows slashes, and positive scores", () => {
+  assert.ok(scoreFileMatch("LICENSE", "license") > 900);
+  assert.equal(scoreFileMatch("plugins/desktop/conversation/src/errors.ts", "license"), -1);
+  assert.equal(scoreFileMatch("plugins/desktop/connection/src/index.ts", "license"), -1);
+  assert.ok(scoreFileMatch("src/button.tsx", "src/btn") > 0);
+  assert.ok(scoreFileMatch("src\\button.tsx", "src\\btn") > 0);
+  assert.ok(scoreFileMatch("package.json", "pack") > scoreFileMatch(".agents/package.json", "pack"));
+  assert.ok(scoreFileMatch("package.json", "pack") > scoreFileMatch(".agents\\package.json", "pack"));
+  // Word-boundary abbreviations across hyphens must not be dropped by gap threshold.
+  assert.ok(scoreFileMatch("command-palette.tsx", "cpal") > 0);
+  assert.ok(scoreFileMatch("session-header.tsx", "shdr") > 0);
+  assert.ok(scoreFileMatch("src/application-config.ts", "acfg") > 0);
+  assert.ok(scoreFileMatch("src/a-long-prefix-card.tsx", "acrd") > 0);
+  // Valid matches on long/hidden paths must remain positive (never dropped by `score > 0`).
+  assert.ok(scoreFileMatch("plugins/desktop/conversation/src/components/session-overview-card.tsx", "p/card") >= 1);
+  assert.ok(
+    scoreFileMatch(
+      ".agents/notes/implemented/architecture/2026-12-05-frontend-ui-ux-shadcn-alignment.md",
+      "notes/align",
+    ) >= 1,
+  );
+  assert.ok(
+    scoreFileMatch(".agents/notes/implemented/architecture/2026-12-05-frontend-ui-ux-shadcn-alignment.md", "26a") >= 1,
+  );
 });

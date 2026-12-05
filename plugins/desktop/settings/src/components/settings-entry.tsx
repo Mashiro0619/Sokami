@@ -17,7 +17,7 @@ export function SettingsEntry({ dismissSidebar, t, useOpen, onOpen }: SettingsEn
         render={
           <Button
             variant="ghost"
-            className="h-8 w-full justify-start gap-2 rounded-lg px-2 text-[13px] font-normal text-sidebar-foreground/80 hover:bg-sidebar-accent! hover:text-sidebar-foreground"
+            className="h-8 w-full justify-start gap-2 rounded-lg px-2 text-ui-sm font-normal text-sidebar-foreground hover:bg-muted hover:text-sidebar-foreground"
             onClick={() => {
               dismissSidebar();
               onOpen();

@@ -3,6 +3,7 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { crc32, inflateRawSync } from "node:zlib";
+import { isWithinPath } from "@sokami/text-io";
 
 const EOCD_SIGNATURE = 0x06054b50;
 const ZIP64_EOCD_SIGNATURE = 0x06064b50;
@@ -18,6 +19,7 @@ const UNIX_SYMLINK_MODE = 0o120000;
 const UNIX_DIR_MODE = 0o040000;
 const UNIX_FILE_TYPE_MASK = 0o170000;
 const DOS_DIR_ATTR = 0x10;
+const DOS_REPARSE_POINT_ATTR = 0x0400;
 const DOS_COMPAT_HOST_OS = new Set([0, 10, 11, 14]);
 
 export const MAX_ZIP_ARCHIVE_BYTES = 10 * 1024 * 1024;
@@ -180,9 +182,17 @@ export function parseZipEntries(
     if (z64Pos + 56 > locatorPos || buf.readUInt32LE(z64Pos) !== ZIP64_EOCD_SIGNATURE) {
       return { ok: false, message: "Corrupted ZIP64 archive: invalid ZIP64 EOCD record" };
     }
+    const z64SizeBig = buf.readBigUInt64LE(z64Pos + 4);
+    if (z64SizeBig < 44n || BigInt(z64Pos) + 12n + z64SizeBig > BigInt(locatorPos)) {
+      return { ok: false, message: "Corrupted ZIP64 archive: invalid ZIP64 EOCD record size" };
+    }
     diskNumber = buf.readUInt32LE(z64Pos + 16);
     cdDisk = buf.readUInt32LE(z64Pos + 20);
+    const diskEntriesBig = buf.readBigUInt64LE(z64Pos + 24);
     const totalEntriesBig = buf.readBigUInt64LE(z64Pos + 32);
+    if (diskEntriesBig !== totalEntriesBig) {
+      return { ok: false, message: "Multi-disk ZIP archives are not supported" };
+    }
     const cdSizeBig = buf.readBigUInt64LE(z64Pos + 40);
     const cdOffsetBig = buf.readBigUInt64LE(z64Pos + 48);
     if (
@@ -226,6 +236,7 @@ export function parseZipEntries(
     const fileNameLen = buf.readUInt16LE(offset + 28);
     const extraLen = buf.readUInt16LE(offset + 30);
     const commentLen = buf.readUInt16LE(offset + 32);
+    let diskNumberStart = buf.readUInt16LE(offset + 34);
     const externalAttr = buf.readUInt32LE(offset + 38);
     let localHeaderOffset = buf.readUInt32LE(offset + 42);
 
@@ -234,7 +245,12 @@ export function parseZipEntries(
       return { ok: false, message: "Corrupted ZIP archive: entry header truncated" };
     }
 
-    if (uncompressedSize === 0xffffffff || compressedSize === 0xffffffff || localHeaderOffset === 0xffffffff) {
+    if (
+      uncompressedSize === 0xffffffff ||
+      compressedSize === 0xffffffff ||
+      localHeaderOffset === 0xffffffff ||
+      diskNumberStart === 0xffff
+    ) {
       const extraStart = offset + 46 + fileNameLen;
       const extraEnd = extraStart + extraLen;
       let exPos = extraStart;
@@ -278,6 +294,13 @@ export function parseZipEntries(
               return { ok: false, message: "Corrupted ZIP64 archive: local header offset out of bounds" };
             }
             localHeaderOffset = Number(big);
+            cursor += 8;
+          }
+          if (diskNumberStart === 0xffff) {
+            if (cursor + 4 > fieldEnd) {
+              return { ok: false, message: "Corrupted ZIP64 entry extra field (diskNumberStart)" };
+            }
+            diskNumberStart = buf.readUInt32LE(cursor);
           }
           foundZip64 = true;
           break;
@@ -289,18 +312,25 @@ export function parseZipEntries(
       }
     }
 
+    if (diskNumberStart !== 0) {
+      return { ok: false, message: "Multi-disk ZIP archives are not supported" };
+    }
+
     const nameBytes = buf.subarray(offset + 46, offset + 46 + fileNameLen);
     const rawName = decodeEntryName(nameBytes, (flags & 0x0800) !== 0);
     offset = nextOffset;
 
     const unixFileType = (externalAttr >>> 16) & UNIX_FILE_TYPE_MASK;
     const isUnixHost = hostOS === UNIX_HOST_OS || hostOS === DARWIN_HOST_OS;
-    if (isUnixHost && unixFileType === UNIX_SYMLINK_MODE) {
+    const isDosCompatHost = DOS_COMPAT_HOST_OS.has(hostOS);
+    if (
+      ((isUnixHost || hostOS === 0) && unixFileType === UNIX_SYMLINK_MODE) ||
+      (isDosCompatHost && (externalAttr & DOS_REPARSE_POINT_ATTR) !== 0)
+    ) {
       return { ok: false, message: `ZIP archive contains symbolic link "${rawName}", which is not allowed` };
     }
     const isDirectoryAttr =
-      (isUnixHost && unixFileType === UNIX_DIR_MODE) ||
-      (DOS_COMPAT_HOST_OS.has(hostOS) && (externalAttr & DOS_DIR_ATTR) !== 0);
+      (isUnixHost && unixFileType === UNIX_DIR_MODE) || (isDosCompatHost && (externalAttr & DOS_DIR_ATTR) !== 0);
 
     const validated = normalizeAndValidateEntryPath(rawName, isDirectoryAttr);
     if (!validated.ok) return validated;
@@ -381,17 +411,8 @@ export function parseZipEntries(
   return { ok: true, entries, totalBytes };
 }
 
-function isInsideRoot(targetPath: string, rootReal: string): boolean {
-  const norm = (p: string): string => {
-    const s = resolve(p).replaceAll("\\", "/");
-    const trimmed = s === "/" || /^[a-zA-Z]:\/$/.test(s) ? s : s.replace(/\/+$/, "");
-    return process.platform === "win32" ? trimmed.toLowerCase() : trimmed;
-  };
-  const t = norm(targetPath);
-  const r = norm(rootReal);
-  if (t === r) return false;
-  return r.endsWith("/") ? t.startsWith(r) : t.startsWith(`${r}/`);
-}
+const isInsideRoot = (targetPath: string, rootReal: string): boolean =>
+  isWithinPath(resolve(targetPath), resolve(rootReal), { strict: true });
 
 /** Extracts a validated ZIP / `.skill` archive file into a fresh directory `destDir`. */
 export function extractZipToDirectory(

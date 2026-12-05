@@ -6,18 +6,7 @@ import type { ConnectionState } from "@sokami/desktop-connection";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
 import type { PermissionErrorCode, PermissionMode } from "@sokami/host-permissions/protocol";
 import type { Source } from "@sokami/store";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@sokami/ui-desktop/components/alert-dialog";
 import { Button } from "@sokami/ui-desktop/components/button";
-import { Checkbox } from "@sokami/ui-desktop/components/checkbox";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -25,12 +14,12 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@sokami/ui-desktop/components/dropdown-menu";
-import { Label } from "@sokami/ui-desktop/components/label";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { ChevronDown, ClipboardList, Shield, ShieldAlert, ShieldCheck, ShieldQuestion } from "lucide-react";
-import { useId, useState } from "react";
+import { useState } from "react";
 import { draftScopeKey, type PermissionsStore } from "../store.ts";
+import { type HighRiskPermissionMode, RiskConfirmDialog } from "./risk-confirm-dialog.tsx";
 
 export interface ModeSelectorInjected {
   sources: {
@@ -131,10 +120,8 @@ export function ModeSelector({
   const acknowledged = usePermState((s) => s.acknowledgedHighRiskModes);
 
   const [open, setOpen] = useState(false);
-  const [confirmMode, setConfirmMode] = useState<"auto_review" | "full_access" | null>(null);
-  const [checked, setChecked] = useState(false);
+  const [confirmMode, setConfirmMode] = useState<HighRiskPermissionMode | null>(null);
   const [switching, setSwitching] = useState(false);
-  const checkboxId = useId();
 
   const activeMeta = MODES.find((m) => m.mode === activeMode) ?? { mode: "workspace_auto", tint: "text-foreground" };
 
@@ -158,7 +145,7 @@ export function ModeSelector({
             : t("permissions.mode.exceedsCeilingGeneric"),
         );
       } else {
-        toast(t("permissions.mode.switchFailed"));
+        toast.error(t("permissions.mode.switchFailed"));
       }
     } finally {
       setSwitching(false);
@@ -169,19 +156,10 @@ export function ModeSelector({
     setOpen(false);
     if (next === activeMode || switching) return;
     if ((next === "auto_review" || next === "full_access") && !acknowledged[next]) {
-      setChecked(false);
       setConfirmMode(next);
       return;
     }
     void applyMode(next);
-  };
-
-  const confirmSwitch = (): void => {
-    if (confirmMode === null || !checked || switching) return;
-    const chosen = confirmMode;
-    setConfirmMode(null);
-    setChecked(false);
-    void applyMode(chosen, true);
   };
 
   return (
@@ -241,42 +219,13 @@ export function ModeSelector({
         </DropdownMenuContent>
       </DropdownMenu>
 
-      <AlertDialog
-        open={confirmMode !== null}
-        onOpenChange={(nextOpen) => {
-          if (!nextOpen) {
-            setConfirmMode(null);
-            setChecked(false);
-          }
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {confirmMode === "full_access"
-                ? t("permissions.risk.title.full_access")
-                : t("permissions.risk.title.auto_review")}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {confirmMode === "full_access"
-                ? t("permissions.risk.body.full_access")
-                : t("permissions.risk.body.auto_review")}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <div className="flex items-center gap-2.5 rounded-lg border border-border bg-muted px-3 py-2.5">
-            <Checkbox id={checkboxId} checked={checked} onCheckedChange={(val) => setChecked(val === true)} />
-            <Label htmlFor={checkboxId} className="cursor-pointer text-xs font-normal leading-snug text-foreground">
-              {t("permissions.risk.checkbox")}
-            </Label>
-          </div>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t("permissions.risk.cancel")}</AlertDialogCancel>
-            <AlertDialogAction disabled={!checked || switching} onClick={confirmSwitch}>
-              {t("permissions.risk.confirm")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <RiskConfirmDialog
+        mode={confirmMode}
+        busy={switching}
+        t={t}
+        onClose={() => setConfirmMode(null)}
+        onConfirm={(chosen) => applyMode(chosen, true)}
+      />
     </>
   );
 }

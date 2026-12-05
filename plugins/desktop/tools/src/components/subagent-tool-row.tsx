@@ -5,7 +5,6 @@
 import type { SessionId } from "@sokami/contracts";
 import type { Translate } from "@sokami/desktop-i18n";
 import type { SessionSummary, ToolCallItem } from "@sokami/host-sessions/protocol";
-import { Button } from "@sokami/ui-desktop/components/button";
 import {
   CodeBlock,
   CodeBlockActions,
@@ -13,7 +12,6 @@ import {
   CodeBlockCopyButton,
 } from "@sokami/ui-desktop/components/code-block";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import {
   TraceCollapsible,
   TraceCollapsibleContent,
@@ -23,6 +21,7 @@ import {
   TraceLine,
   TraceTitle,
 } from "@sokami/ui-desktop/components/trace";
+import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
 import { SubagentOrb } from "@sokami/ui-desktop/composed/subagent-orb";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import {
@@ -36,7 +35,7 @@ import {
   Square,
   Users,
 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { Children, type ReactNode, useState } from "react";
 import { extractToolText, parseWaitAgentsResult } from "../summary.ts";
 
 function asString(value: unknown): string {
@@ -66,23 +65,15 @@ function isKnownSession(sessions: readonly SessionSummary[], id: string): id is 
 function SplitOpenAction({ role, t, onClick }: { role: string; t: Translate; onClick(): void }) {
   const label = t("tools.subagent.openSplitLabel", { role });
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            aria-label={label}
-            className="shrink-0 text-muted-foreground opacity-0 transition-opacity group-focus-within/collab:opacity-100 group-hover/collab:opacity-100 hover:text-foreground focus-visible:opacity-100"
-            onClick={onClick}
-          />
-        }
-      >
-        <PanelRightOpen className="size-3.5" />
-      </TooltipTrigger>
-      <TooltipContent side="top">{label}</TooltipContent>
-    </Tooltip>
+    <IconActionButton
+      tooltip={label}
+      side="top"
+      size="icon-xs"
+      className="shrink-0 text-muted-foreground opacity-0 transition-opacity group-focus-within/collab:opacity-100 group-hover/collab:opacity-100 pointer-coarse:opacity-100 hover:text-foreground focus-visible:opacity-100"
+      onClick={onClick}
+    >
+      <PanelRightOpen className="size-3.5" />
+    </IconActionButton>
   );
 }
 
@@ -108,8 +99,9 @@ function ExpandableCollabRow({
   children?: ReactNode | undefined;
 }) {
   const [open, setOpen] = useState(false);
+  const hasChildren = Children.toArray(children).length > 0;
 
-  if (children === undefined) {
+  if (!hasChildren) {
     return (
       <div className="group/collab flex min-w-0 items-center gap-1.5">
         <TraceLine status={status} className="overflow-hidden">
@@ -215,7 +207,7 @@ export function SubagentToolRow({
         badge={
           branch !== "" ? (
             <GitBranch
-              className="size-3 shrink-0 text-muted-foreground/80"
+              className="size-3 shrink-0 text-muted-foreground"
               aria-label={t("tools.subagent.branchMeta", { branch })}
             />
           ) : null
@@ -364,7 +356,7 @@ export function SubagentToolRow({
 
     return (
       <div className="flex min-w-0 flex-col gap-2">
-        {finishedAgents.map((agent) => {
+        {finishedAgents.map((agent, idx) => {
           const role =
             resolveRoleFromSessions(sessions, agent.agentSessionId, agent.role) || t("tools.subagent.defaultRole");
           const openId = isKnownSession(sessions, agent.agentSessionId) ? agent.agentSessionId : null;
@@ -385,14 +377,14 @@ export function SubagentToolRow({
 
           return (
             <ExpandableCollabRow
-              key={`${item.id}:${agent.agentSessionId || role}`}
+              key={`${item.id}:${agent.agentSessionId || `${role}:${idx}`}`}
               icon={agentIcon}
               title={agentTitle}
               status={failed ? "error" : undefined}
               badge={
                 agent.branch !== undefined ? (
                   <GitBranch
-                    className="size-3 shrink-0 text-muted-foreground/80"
+                    className="size-3 shrink-0 text-muted-foreground"
                     aria-label={t("tools.subagent.branchMeta", { branch: agent.branch })}
                   />
                 ) : null

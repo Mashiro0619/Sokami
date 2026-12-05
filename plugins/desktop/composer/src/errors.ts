@@ -4,7 +4,7 @@ import type { MessageKey } from "@sokami/desktop-i18n";
 import type { ModelConfigErrorCode } from "@sokami/host-models/protocol";
 import type { ProjectErrorCode } from "@sokami/host-projects/protocol";
 import type { SessionErrorCode, TurnErrorCode } from "@sokami/host-sessions/protocol";
-import { businessCode, CONNECTION_CLOSED, isRpcError, RPC_CODE } from "@sokami/rpc";
+import { businessCode, isDisconnectedError, isRpcError, RPC_CODE, rpcErrorText } from "@sokami/rpc";
 import type {} from "./locales/zh-CN.ts";
 
 /** An error as an alert above the input area. */
@@ -33,19 +33,15 @@ const MODEL_NOT_FOUND: ModelConfigErrorCode = "model.not_found";
 
 /** The raw text of an error, for "details": the code when there is one, the message, and what was rejected. */
 export function errorText(error: unknown): string {
-  const code = businessCode(error);
-  const message = error instanceof Error ? error.message : String(error);
-  const lines = [code === undefined ? message : `${code}: ${message}`];
-  if (isRpcError(error)) {
-    for (const issue of error.data?.issues ?? []) lines.push(`${issue.path}: ${issue.message}`);
-  }
-  return lines.join("\n");
+  return rpcErrorText(error, { includeIssues: true });
+}
+
+export function isQueueNotFound(error: unknown): boolean {
+  return businessCode(error) === "queue.not_found";
 }
 
 /** Whether the request failed because the connection to the Host ended. */
-export function isDisconnected(error: unknown): boolean {
-  return businessCode(error) === CONNECTION_CLOSED;
-}
+export const isDisconnected = isDisconnectedError;
 
 /** Whether the place a draft belongs to is gone: its session was deleted or its project removed. */
 export function isPlaceGone(error: unknown): boolean {

@@ -9,6 +9,10 @@ export const LARGE_PASTE_LINES_SETTING = "view.composer.largePasteLines" as cons
 
 export const DEFAULT_LARGE_PASTE_CHARS = 4000;
 export const DEFAULT_LARGE_PASTE_LINES = 100;
+export const MIN_LARGE_PASTE_CHARS = 500;
+export const MAX_LARGE_PASTE_CHARS = 100_000;
+export const MIN_LARGE_PASTE_LINES = 10;
+export const MAX_LARGE_PASTE_LINES = 5_000;
 
 /** Which key submits the composer message. */
 export type SendKeyMode = "enter" | "ctrl+enter";
@@ -18,8 +22,16 @@ export type MidTurnSendMode = "steer" | "queue";
 
 export const sendKeySchema: z.ZodType<SendKeyMode> = z.enum(["enter", "ctrl+enter"]);
 export const midTurnSendModeSchema: z.ZodType<MidTurnSendMode> = z.enum(["steer", "queue"]);
-export const largePasteCharsSchema: z.ZodType<number> = z.number().int().min(500).max(100_000);
-export const largePasteLinesSchema: z.ZodType<number> = z.number().int().min(10).max(5_000);
+export const largePasteCharsSchema: z.ZodType<number> = z
+  .number()
+  .int()
+  .min(MIN_LARGE_PASTE_CHARS)
+  .max(MAX_LARGE_PASTE_CHARS);
+export const largePasteLinesSchema: z.ZodType<number> = z
+  .number()
+  .int()
+  .min(MIN_LARGE_PASTE_LINES)
+  .max(MAX_LARGE_PASTE_LINES);
 
 declare module "@sokami/contracts" {
   interface SettingValues {

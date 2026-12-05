@@ -4,14 +4,15 @@ import type { QueuedMessageId, SessionId } from "@sokami/contracts";
 import type { Translate } from "@sokami/desktop-i18n";
 import type { QueuedMessage, QueueMode } from "@sokami/host-sessions/protocol";
 import { Badge } from "@sokami/ui-desktop/components/badge";
-import { Button } from "@sokami/ui-desktop/components/button";
 import { Card, CardContent } from "@sokami/ui-desktop/components/card";
 import { Item, ItemActions, ItemContent, ItemGroup } from "@sokami/ui-desktop/components/item";
+import { ScrollArea } from "@sokami/ui-desktop/components/scroll-area";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Textarea } from "@sokami/ui-desktop/components/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
-import { Check, Paperclip, X } from "lucide-react";
-import { useState } from "react";
+import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
+import { Check, CornerDownLeft, Paperclip, Pencil, Trash2, X } from "lucide-react";
+import { useRef, useState } from "react";
 
 export interface QueueBarProps {
   sessionId: SessionId;
@@ -27,170 +28,179 @@ export interface QueueBarProps {
 export function QueueBar({ sessionId, messages, connected, running, t, onUpdate, onRemove, onPromote }: QueueBarProps) {
   const [editingId, setEditingId] = useState<QueuedMessageId | null>(null);
   const [draft, setDraft] = useState("");
+  const editButtonRefs = useRef<Map<QueuedMessageId, HTMLButtonElement>>(new Map());
 
   if (messages.length === 0) return null;
+
+  const finishEdit = (id: QueuedMessageId): void => {
+    setEditingId(null);
+    requestAnimationFrame(() => {
+      editButtonRefs.current.get(id)?.focus();
+    });
+  };
 
   const commitEdit = (msg: QueuedMessage): void => {
     const trimmed = draft.trim();
     const hasAttachments = (msg.attachments?.length ?? 0) > 0;
     if (trimmed !== "" || hasAttachments) onUpdate(sessionId, msg.id, trimmed);
-    setEditingId(null);
+    finishEdit(msg.id);
   };
+
+  const firstActiveSteerId = running ? messages.find((m) => m.paused !== true && m.mode === "steer")?.id : undefined;
 
   return (
     <Card size="sm" className="py-1.5">
       <CardContent className="px-1.5 text-xs">
-        <ItemGroup className="gap-0.5">
-          {messages.map((msg, index) => {
-            const isEditing = editingId === msg.id;
-            const isPaused = msg.paused === true || !running;
-            const alreadyImmediateTop = running && !isPaused && msg.mode === "steer" && index === 0;
-            const attachmentCount = msg.attachments?.length ?? 0;
-            return (
-              <Item key={msg.id} role="listitem" size="xs" className="flex-nowrap gap-1.5 px-1.5 py-1 text-xs">
-                {isPaused ? (
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <Badge variant="outline" className="shrink-0 font-normal text-warning">
-                          {t("composer.queue.badgePaused")}
-                        </Badge>
-                      }
-                    />
-                    <TooltipContent className="max-w-xs">{t("composer.queue.badgePausedHint")}</TooltipContent>
-                  </Tooltip>
-                ) : alreadyImmediateTop ? (
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <Badge variant="secondary" className="shrink-0 gap-1 font-normal">
-                          <Spinner className="size-3" />
-                          {t("composer.queue.badgeImmediate")}
-                        </Badge>
-                      }
-                    />
-                    <TooltipContent>{t("composer.queue.badgeImmediateHint")}</TooltipContent>
-                  </Tooltip>
-                ) : (
-                  <Badge variant={msg.mode === "steer" ? "secondary" : "outline"} className="shrink-0 font-normal">
-                    {msg.mode === "steer" ? t("composer.queue.badgeImmediate") : t("composer.queue.badgeQueued")}
-                  </Badge>
-                )}
-
-                {isEditing ? (
-                  <ItemContent className="flex-row items-start gap-1">
-                    <Textarea
-                      value={draft}
-                      autoFocus
-                      rows={Math.min(6, Math.max(1, draft.split("\n").length))}
-                      placeholder={t("composer.queue.editPlaceholder")}
-                      className="min-h-7 max-h-32 flex-1 resize-none py-1 text-xs leading-snug"
-                      onChange={(e) => setDraft(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                        if (e.key === "Enter" && !e.shiftKey) {
-                          e.preventDefault();
-                          commitEdit(msg);
-                        } else if (e.key === "Escape") {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          setEditingId(null);
+        <ScrollArea className="max-h-40">
+          <ItemGroup className="gap-0.5">
+            {messages.map((msg) => {
+              const isEditing = editingId === msg.id;
+              const isPaused = msg.paused === true || !running;
+              const alreadyImmediateTop = running && !isPaused && msg.id === firstActiveSteerId;
+              const attachmentCount = msg.attachments?.length ?? 0;
+              return (
+                <Item key={msg.id} role="listitem" size="xs" className="flex-nowrap gap-1.5 px-1.5 py-1 text-xs">
+                  {isPaused ? (
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <Badge variant="warning" className="shrink-0 font-normal">
+                            {t("composer.queue.badgePaused")}
+                          </Badge>
                         }
-                      }}
-                    />
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-xs"
-                      aria-label={t("composer.queue.save")}
-                      onClick={() => commitEdit(msg)}
-                    >
-                      <Check className="size-3.5" />
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-xs"
-                      aria-label={t("composer.queue.cancel")}
-                      onClick={() => setEditingId(null)}
-                    >
-                      <X className="size-3.5" />
-                    </Button>
-                  </ItemContent>
-                ) : (
-                  <>
-                    <ItemContent className="min-w-0 flex-row items-center gap-1.5">
-                      {msg.text !== "" ? (
-                        <Tooltip>
-                          <TooltipTrigger render={<span className="min-w-0 flex-1 truncate text-foreground/90" />}>
-                            {msg.text.replace(/\s*\n+\s*/g, " ↵ ")}
-                          </TooltipTrigger>
-                          <TooltipContent className="max-w-md whitespace-pre-wrap break-words">
-                            {msg.text.slice(0, 600)}
-                          </TooltipContent>
-                        </Tooltip>
-                      ) : (
-                        <span className="min-w-0 flex-1 truncate text-muted-foreground">
-                          {t("composer.queue.attachmentOnly")}
-                        </span>
-                      )}
-                      {attachmentCount > 0 ? (
-                        <Badge variant="outline" className="shrink-0 gap-0.5 px-1.5 font-normal text-muted-foreground">
-                          <Paperclip className="size-2.5" aria-hidden="true" />
-                          {t("composer.queue.attachmentCount", { count: attachmentCount })}
-                        </Badge>
-                      ) : null}
-                    </ItemContent>
-                    <ItemActions className="shrink-0 gap-0.5">
-                      {!alreadyImmediateTop ? (
-                        <Tooltip>
-                          <TooltipTrigger render={<span className="inline-flex" />}>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="xs"
-                              className="h-6 px-1.5 text-xs text-muted-foreground hover:text-foreground"
-                              disabled={!connected}
-                              onClick={() => onPromote(sessionId, msg.id, "steer")}
-                            >
-                              {t("composer.queue.sendNow")}
-                            </Button>
-                          </TooltipTrigger>
-                          <TooltipContent>{t("composer.queue.sendNowHint")}</TooltipContent>
-                        </Tooltip>
-                      ) : null}
+                      />
+                      <TooltipContent className="max-w-xs">{t("composer.queue.badgePausedHint")}</TooltipContent>
+                    </Tooltip>
+                  ) : alreadyImmediateTop ? (
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <Badge variant="secondary" className="shrink-0 gap-1 font-normal">
+                            <Spinner className="size-3" />
+                            {t("composer.queue.badgeImmediate")}
+                          </Badge>
+                        }
+                      />
+                      <TooltipContent>{t("composer.queue.badgeImmediateHint")}</TooltipContent>
+                    </Tooltip>
+                  ) : (
+                    <Badge variant={msg.mode === "steer" ? "secondary" : "outline"} className="shrink-0 font-normal">
+                      {msg.mode === "steer" ? t("composer.queue.badgeImmediate") : t("composer.queue.badgeQueued")}
+                    </Badge>
+                  )}
 
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        className="h-6 px-1.5 text-xs text-muted-foreground hover:text-foreground"
-                        disabled={!connected}
-                        onClick={() => {
-                          setEditingId(msg.id);
-                          setDraft(msg.text);
+                  {isEditing ? (
+                    <ItemContent className="flex-row items-start gap-1">
+                      <Textarea
+                        value={draft}
+                        autoFocus
+                        aria-label={t("composer.queue.editLabel")}
+                        rows={Math.min(6, Math.max(1, draft.split("\n").length))}
+                        placeholder={t("composer.queue.editPlaceholder")}
+                        className="max-h-32 min-h-7 flex-1 resize-none py-1 text-xs leading-snug"
+                        onChange={(e) => setDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                          if (e.key === "Enter" && !e.shiftKey) {
+                            e.preventDefault();
+                            commitEdit(msg);
+                          } else if (e.key === "Escape") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            finishEdit(msg.id);
+                          }
                         }}
+                      />
+                      <IconActionButton
+                        tooltip={t("composer.queue.save")}
+                        size="icon-xs"
+                        onClick={() => commitEdit(msg)}
                       >
-                        {t("composer.queue.edit")}
-                      </Button>
+                        <Check className="size-3.5" />
+                      </IconActionButton>
+                      <IconActionButton
+                        tooltip={t("composer.queue.cancel")}
+                        size="icon-xs"
+                        onClick={() => finishEdit(msg.id)}
+                      >
+                        <X className="size-3.5" />
+                      </IconActionButton>
+                    </ItemContent>
+                  ) : (
+                    <>
+                      <ItemContent className="min-w-0 flex-row items-center gap-1.5">
+                        {msg.text !== "" ? (
+                          <Tooltip>
+                            <TooltipTrigger render={<span className="min-w-0 flex-1 truncate text-foreground/90" />}>
+                              {msg.text.replace(/\s*\n+\s*/g, " ↵ ")}
+                            </TooltipTrigger>
+                            <TooltipContent className="max-w-md break-words whitespace-pre-wrap">
+                              {msg.text.slice(0, 600)}
+                            </TooltipContent>
+                          </Tooltip>
+                        ) : (
+                          <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                            {t("composer.queue.attachmentOnly")}
+                          </span>
+                        )}
+                        {attachmentCount > 0 ? (
+                          <Badge
+                            variant="outline"
+                            className="shrink-0 gap-0.5 px-1.5 font-normal text-muted-foreground"
+                          >
+                            <Paperclip className="size-2.5" aria-hidden="true" />
+                            {t("composer.queue.attachmentCount", { count: attachmentCount })}
+                          </Badge>
+                        ) : null}
+                      </ItemContent>
+                      <ItemActions className="shrink-0 gap-0.5">
+                        {!alreadyImmediateTop ? (
+                          <IconActionButton
+                            tooltip={t("composer.queue.sendNowHint")}
+                            label={t("composer.queue.sendNow")}
+                            size="icon-xs"
+                            className="text-muted-foreground hover:text-foreground"
+                            disabled={!connected}
+                            onClick={() => onPromote(sessionId, msg.id, "steer")}
+                          >
+                            <CornerDownLeft className="size-3.5" />
+                          </IconActionButton>
+                        ) : null}
 
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        className="h-6 px-1.5 text-xs text-muted-foreground hover:text-destructive"
-                        disabled={!connected}
-                        onClick={() => onRemove(sessionId, msg.id)}
-                      >
-                        {t("composer.queue.remove")}
-                      </Button>
-                    </ItemActions>
-                  </>
-                )}
-              </Item>
-            );
-          })}
-        </ItemGroup>
+                        <IconActionButton
+                          ref={(node) => {
+                            if (node === null) editButtonRefs.current.delete(msg.id);
+                            else editButtonRefs.current.set(msg.id, node);
+                          }}
+                          tooltip={t("composer.queue.edit")}
+                          size="icon-xs"
+                          className="text-muted-foreground hover:text-foreground"
+                          disabled={!connected}
+                          onClick={() => {
+                            setEditingId(msg.id);
+                            setDraft(msg.text);
+                          }}
+                        >
+                          <Pencil className="size-3.5" />
+                        </IconActionButton>
+
+                        <IconActionButton
+                          tooltip={t("composer.queue.remove")}
+                          size="icon-xs"
+                          className="text-muted-foreground hover:text-destructive"
+                          disabled={!connected}
+                          onClick={() => onRemove(sessionId, msg.id)}
+                        >
+                          <Trash2 className="size-3.5" />
+                        </IconActionButton>
+                      </ItemActions>
+                    </>
+                  )}
+                </Item>
+              );
+            })}
+          </ItemGroup>
+        </ScrollArea>
       </CardContent>
     </Card>
   );

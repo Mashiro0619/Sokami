@@ -1,13 +1,7 @@
 // The session menu: one list of items, rendered both as the "more" dropdown and as the context menu.
 
 import type { Translate } from "@sokami/desktop-i18n";
-import { ContextMenuItem, ContextMenuSeparator, ContextMenuShortcut } from "@sokami/ui-desktop/components/context-menu";
-import {
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuShortcut,
-} from "@sokami/ui-desktop/components/dropdown-menu";
-import { Fragment } from "react";
+import { ContextMenuEntries, DropdownMenuEntries } from "@sokami/ui-desktop/composed/menu-entries";
 
 /** One item of the session menu. */
 export interface MenuEntry {
@@ -115,36 +109,4 @@ export function menuEntries({
   ];
 }
 
-/** The items as the content of a DropdownMenu. */
-export function DropdownEntries({ entries }: { entries: readonly MenuEntry[] }) {
-  return entries.map((entry) => (
-    <Fragment key={entry.id}>
-      {entry.separatorBefore === true ? <DropdownMenuSeparator /> : null}
-      <DropdownMenuItem
-        variant={entry.destructive ? "destructive" : "default"}
-        disabled={entry.disabled}
-        onClick={entry.onSelect}
-      >
-        {entry.label}
-        {entry.shortcut !== "" ? <DropdownMenuShortcut>{entry.shortcut}</DropdownMenuShortcut> : null}
-      </DropdownMenuItem>
-    </Fragment>
-  ));
-}
-
-/** The items as the content of a ContextMenu. */
-export function ContextEntries({ entries }: { entries: readonly MenuEntry[] }) {
-  return entries.map((entry) => (
-    <Fragment key={entry.id}>
-      {entry.separatorBefore === true ? <ContextMenuSeparator /> : null}
-      <ContextMenuItem
-        variant={entry.destructive ? "destructive" : "default"}
-        disabled={entry.disabled}
-        onClick={entry.onSelect}
-      >
-        {entry.label}
-        {entry.shortcut !== "" ? <ContextMenuShortcut>{entry.shortcut}</ContextMenuShortcut> : null}
-      </ContextMenuItem>
-    </Fragment>
-  ));
-}
+export { ContextMenuEntries as ContextEntries, DropdownMenuEntries as DropdownEntries };

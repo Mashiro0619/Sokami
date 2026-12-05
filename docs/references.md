@@ -211,13 +211,14 @@ Codex 仓库根 `docs/` 下的 `agents_md.md`、`execpolicy.md`、`sandbox.md` �
 | DSH、Pi、Codex | Skills 的格式、来源、目录与加载（v0.5） | [Skills](../.agents/notes/proposed/feature/2026-11-16-skills.md) |
 | Codex、DSH、Pi | 子会话与委派（v0.6） | [子 Agent](../.agents/notes/proposed/feature/2026-11-16-subagents.md) |
 | Codex、DSH | 记忆的形态；会话历史搜索与中文检索（v0.6） | [记忆与搜索](../.agents/notes/proposed/feature/2026-11-16-memory-and-search.md) |
-| DSH、Codex、Pi、PI-Desktop | 安装包与更新（v0.4）；外部插件的包、安装、界面加载（v0.5） | [分发与外部插件](../.agents/notes/proposed/feature/2026-11-16-distribution-and-external-plugins.md) |
+| DSH、Pi、Codex、OpenCode、PI-Desktop | Windows 三件套安装/卸载/加固/托盘与多形态更新；外部插件预打包+按需依赖与 Git 安装、`allowBuilds` 逐包批准、权限明示、宿主单例与安全模式 | [分发与外部插件](../.agents/notes/proposed/feature/2026-11-16-distribution-and-external-plugins.md) |
 | Eta、Codex、T3 Code | 纯原生 Kotlin 本机执行、免 Root 系统能力、后台运行与远程连接桌面 Host（Android 阶段） | [Android](../.agents/notes/proposed/architecture/2026-11-16-android.md) |
 | T3 Code、Codex、DSH、Pi | 驱动外部 Agent：轮次执行者的扩展点、只说 ACP、换执行者时交接原文、记录的边界（提案，排在 v0.5 之后） | [驱动外部 Agent](../.agents/notes/proposed/feature/2026-11-24-external-agents.md) |
 | new-api | 网关用 `incomplete.length` 表示输出上限 | [`model-pi-ai` 的助手输出](../plugins/host/model-pi-ai/README.md#助手输出) |
 | Codex、DSH、Pi、T3 Code | 2026-11-25 长期蓝图与工程原则（取消死板版本号、5 档模式、DSH 双轨快照与 Windows 实测、多 Agent 与 Worktree、透明记忆） | [Harness 长期蓝图与工程原则](../.agents/notes/implemented/product/2026-11-25-harness-blueprint-and-principles.md) |
 | Pi、DSH、Codex、CC Switch、PI-Desktop、new-api | 多协议模型覆盖、四协议含 Gemini 原生、跨协议 URL 规范化与完整 URL、协议隔离 `compat`、凭据引用分离与零密钥导出 | [多协议模型覆盖与凭据引用分离](../.agents/notes/implemented/architecture/2026-11-25-multi-protocol-models-and-credentials.md) |
 | Codex、DSH、Pi、OpenCode、new-api、CLIProxyAPI | Prompt Cache 全链路优化：根缓存键与网关粘性路由、双断点分层系统提示词、相对路径规则头、稳定工具/MCP 与父子工具统一、Fork 继承、三态 `cacheRetention` 白名单、原生增量工具变更、图片滞回淘汰、击穿归因、热预压缩与可选保活 | [Prompt Cache 全链路命中率优化](../.agents/notes/implemented/architecture/2026-12-05-prompt-caching-optimization.md) |
+| DSH、Pi、Codex、OpenCode、T3 Code、PI-Desktop | 2026-12-05 方向重校准：个人通用 Agent 工作台定位、终态直达原则、砍掉第三方 npm 发行与 Tier 2 LSP、TS+HMR 自写插件 + ACP、富交互与内置浏览器、Swarm、多窗口/i18n、远程 Host + Web 与 Android 双向端 | [方向重校准与终态直达路线图](../.agents/notes/implemented/product/2026-12-05-direction-recalibration-and-end-state-roadmap.md) |
 | 各项目 | 同一个概念在各项目里的叫法 | [术语表：与参考项目的对应](glossary.md#与参考项目的对应) |
 
 ## 获取与更新

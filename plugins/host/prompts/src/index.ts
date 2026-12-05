@@ -64,8 +64,6 @@ export interface SystemRenderContext {
   hasTools: boolean;
   /** Active session working directory (always included when standalone or inside a Worktree). */
   cwd?: string;
-  /** Human-readable active shell description (e.g. `Windows PowerShell 5.1 (UTF-8)`). */
-  shell?: string;
 }
 
 export interface RenderedSystemPrompt {
@@ -93,38 +91,7 @@ export function formatEnvironmentContext(env: SystemRenderContext): string {
   if (env.cwd !== undefined && env.cwd !== "" && env.cwd !== env.project?.path) {
     envLines.push(`- Working directory: ${env.cwd}`);
   }
-  if (env.shell !== undefined && env.shell !== "") {
-    envLines.push(`- Shell: ${env.shell}`);
-  }
   return envLines.join("\n");
-}
-
-/**
- * Computes a compact delta between two `formatEnvironmentContext` snapshots so mid-session date/cwd/shell
- * updates append only the changed lines instead of repeating unchanged fields. Returns `null` when identical.
- */
-export function diffEnvironmentContext(previous: string, next: string): string | null {
-  const prevTrim = previous.trim();
-  const nextTrim = next.trim();
-  if (prevTrim === nextTrim) return null;
-  const parseEntries = (text: string): Map<string, string> => {
-    const map = new Map<string, string>();
-    for (const line of text.split(/\r?\n/)) {
-      const m = /^- ([^:]+):\s*(.*)$/.exec(line);
-      if (m?.[1] !== undefined) map.set(m[1], m[2] ?? "");
-    }
-    return map;
-  };
-  const prevMap = parseEntries(prevTrim);
-  const nextMap = parseEntries(nextTrim);
-  const changes: string[] = [];
-  for (const [key, value] of nextMap) {
-    if (prevMap.get(key) !== value) changes.push(`- ${key}: ${value}`);
-  }
-  for (const key of prevMap.keys()) {
-    if (!nextMap.has(key)) changes.push(`- ${key}: (removed)`);
-  }
-  return changes.length === 0 ? null : `Environment updated:\n${changes.join("\n")}`;
 }
 
 /** `ctx.prompts`: 3-layer prompt resolution (`default` -> `global` -> `project` -> `preset`) & `AGENTS.md` discovery. */
@@ -297,7 +264,7 @@ export class PromptService extends Service {
    * omitted here and emitted via `renderEnvironment()` as an append-only `context.message` so sessions & worktrees
    * share the exact same KV-cache prefix.
    */
-  renderSystem(projectId: ProjectId | null, _env?: SystemRenderContext): RenderedSystemPrompt {
+  renderSystem(projectId: ProjectId | null): RenderedSystemPrompt {
     const templates = this.listTemplates();
     const activePreset = this.getActivePreset(projectId);
     const matching = templates.filter((t) => t.slot === "system");

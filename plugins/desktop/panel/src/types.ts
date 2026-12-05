@@ -3,6 +3,9 @@
 import type { JsonObject, ProjectId, SessionId } from "@sokami/contracts";
 import type { Source } from "@sokami/store";
 import type { ComponentType } from "react";
+import type { PanelUseSource } from "./source-hook.ts";
+
+export type { PanelUseSource };
 
 /** Scope key for a tab group: one per project, plus `"global"` for sessions without a project. */
 export type PanelScopeId = ProjectId | "global";
@@ -60,6 +63,7 @@ export interface PanelTabComponentProps {
   readonly active: boolean;
   readonly close: () => void;
   readonly updateTab: (patch: PanelTabPatch) => void;
+  readonly useSource: PanelUseSource;
 }
 
 /** Optional quick-launch button registered on the panel header and empty state. */
@@ -120,7 +124,5 @@ export interface PanelService {
   /** Opens a project folder or file (optionally at `line`/`col`) using the user's preferred external IDE. */
   openInPreferredIde(path: string, line?: number, col?: number): void;
   readonly scopeSource: Source<PanelScope>;
-  readonly tabsSource: Source<readonly PanelTab[]>;
   readonly activeTabSource: Source<PanelTab | null>;
-  readonly kindsSource: Source<readonly StoredPanelKindDefinition[]>;
 }

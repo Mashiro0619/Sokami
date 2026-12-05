@@ -342,6 +342,7 @@ export class HooksService extends Service {
     sessionId: SessionId;
     projectId: ProjectId | null;
     cwd: string;
+    permissionMode?: string;
     toolName: string;
     args: JsonObject;
     signal: AbortSignal;
@@ -357,27 +358,21 @@ export class HooksService extends Service {
     const extraContexts: string[] = [];
 
     for (const { source, rule } of matched) {
-      const res = await runHookCommand({
-        rule,
+      const res = await this.execRule(
         source,
-        payload: {
+        rule,
+        {
           event: "PreToolUse",
           sessionId: input.sessionId,
           cwd: input.cwd,
+          ...(input.permissionMode === undefined ? {} : { permissionMode: input.permissionMode }),
           ...(projectDir === undefined ? {} : { projectDir }),
           toolName: input.toolName,
           toolInput: currentArgs,
         },
-        signal: input.signal,
-        activeGuards: this.activeGuards,
-        onAsyncCompleted: (rec) => this.recordRun(rec),
-        warn: this.deps.warn,
-      });
-      this.recordRun(res.record);
-
-      if (res.output.additionalContext !== undefined && res.output.additionalContext.trim() !== "") {
-        extraContexts.push(res.output.additionalContext.trim());
-      }
+        extraContexts,
+        input.signal,
+      );
       if (res.blocked) {
         return {
           decision: "deny",
@@ -396,18 +391,10 @@ export class HooksService extends Service {
       }
     }
 
-    if (forceAsk) {
+    if (forceAsk || argsChanged || extraContexts.length > 0) {
       return {
-        decision: "ask",
-        ...(askReason === undefined ? {} : { reason: askReason }),
-        ...(argsChanged ? { updatedArgs: currentArgs } : {}),
-        ...(extraContexts.length > 0 ? { additionalContext: extraContexts.join("\n\n") } : {}),
-        source: "hook:PreToolUse",
-      };
-    }
-    if (argsChanged || extraContexts.length > 0) {
-      return {
-        decision: "allow",
+        decision: forceAsk ? "ask" : "allow",
+        ...(forceAsk && askReason !== undefined ? { reason: askReason } : {}),
         ...(argsChanged ? { updatedArgs: currentArgs } : {}),
         ...(extraContexts.length > 0 ? { additionalContext: extraContexts.join("\n\n") } : {}),
         source: "hook:PreToolUse",
@@ -416,11 +403,34 @@ export class HooksService extends Service {
     return undefined;
   }
 
+  private async execRule(
+    source: HookSource,
+    rule: HookRule,
+    payload: HookExecutionPayload,
+    contexts: string[],
+    signal?: AbortSignal,
+  ) {
+    const res = await runHookCommand({
+      rule,
+      source,
+      payload,
+      ...(signal === undefined ? {} : { signal }),
+      activeGuards: this.activeGuards,
+      onAsyncCompleted: (rec) => this.recordRun(rec),
+      warn: this.deps.warn,
+    });
+    this.recordRun(res.record);
+    const extra = res.output.additionalContext?.trim();
+    if (extra !== undefined && extra !== "") contexts.push(extra);
+    return res;
+  }
+
   async runPostToolUse(input: {
     event: "PostToolUse" | "PostToolUseFailure";
     sessionId: SessionId;
     projectId: ProjectId | null;
     cwd: string;
+    permissionMode?: string;
     toolName: string;
     args: JsonObject;
     isError: boolean;
@@ -432,28 +442,18 @@ export class HooksService extends Service {
 
     const projectDir = this.resolveProjectDir(input.projectId);
     const contexts: string[] = [];
+    const payload: HookExecutionPayload = {
+      event: input.event,
+      sessionId: input.sessionId,
+      cwd: input.cwd,
+      ...(input.permissionMode === undefined ? {} : { permissionMode: input.permissionMode }),
+      ...(projectDir === undefined ? {} : { projectDir }),
+      toolName: input.toolName,
+      toolInput: input.args,
+      toolResult: { isError: input.isError, textPreview: input.textPreview.slice(0, 4000) },
+    };
     for (const { source, rule } of matched) {
-      const res = await runHookCommand({
-        rule,
-        source,
-        payload: {
-          event: input.event,
-          sessionId: input.sessionId,
-          cwd: input.cwd,
-          ...(projectDir === undefined ? {} : { projectDir }),
-          toolName: input.toolName,
-          toolInput: input.args,
-          toolResult: { isError: input.isError, textPreview: input.textPreview.slice(0, 4000) },
-        },
-        signal: input.signal,
-        activeGuards: this.activeGuards,
-        onAsyncCompleted: (rec) => this.recordRun(rec),
-        warn: this.deps.warn,
-      });
-      this.recordRun(res.record);
-      if (res.output.additionalContext !== undefined && res.output.additionalContext.trim() !== "") {
-        contexts.push(res.output.additionalContext.trim());
-      }
+      await this.execRule(source, rule, payload, contexts, input.signal);
     }
     return contexts.length > 0 ? contexts.join("\n\n") : null;
   }
@@ -462,6 +462,7 @@ export class HooksService extends Service {
     sessionId: SessionId;
     projectId: ProjectId | null;
     cwd: string;
+    permissionMode?: string;
     text: string;
     signal?: AbortSignal;
   }): Promise<{ blockReason?: string; additionalContext?: string }> {
@@ -470,30 +471,18 @@ export class HooksService extends Service {
 
     const projectDir = this.resolveProjectDir(input.projectId);
     const contexts: string[] = [];
+    const payload: HookExecutionPayload = {
+      event: "UserPromptSubmit",
+      sessionId: input.sessionId,
+      cwd: input.cwd,
+      ...(input.permissionMode === undefined ? {} : { permissionMode: input.permissionMode }),
+      ...(projectDir === undefined ? {} : { projectDir }),
+      prompt: input.text,
+    };
     for (const { source, rule } of matched) {
-      const res = await runHookCommand({
-        rule,
-        source,
-        payload: {
-          event: "UserPromptSubmit",
-          sessionId: input.sessionId,
-          cwd: input.cwd,
-          ...(projectDir === undefined ? {} : { projectDir }),
-          prompt: input.text,
-        },
-        ...(input.signal === undefined ? {} : { signal: input.signal }),
-        activeGuards: this.activeGuards,
-        onAsyncCompleted: (rec) => this.recordRun(rec),
-        warn: this.deps.warn,
-      });
-      this.recordRun(res.record);
-      if (res.output.additionalContext !== undefined && res.output.additionalContext.trim() !== "") {
-        contexts.push(res.output.additionalContext.trim());
-      }
+      const res = await this.execRule(source, rule, payload, contexts, input.signal);
       if (res.blocked) {
-        return {
-          blockReason: res.output.reason ?? `Prompt blocked by UserPromptSubmit hook (${rule.command})`,
-        };
+        return { blockReason: res.output.reason ?? `Prompt blocked by UserPromptSubmit hook (${rule.command})` };
       }
     }
     return contexts.length > 0 ? { additionalContext: contexts.join("\n\n") } : {};
@@ -503,6 +492,7 @@ export class HooksService extends Service {
     sessionId: SessionId;
     projectId: ProjectId | null;
     cwd: string;
+    permissionMode?: string;
     stopHookActive: boolean;
     signal?: AbortSignal;
   }): Promise<{ action: "allow"; additionalContext?: string } | { action: "continue"; reason: string }> {
@@ -511,39 +501,24 @@ export class HooksService extends Service {
 
     const projectDir = this.resolveProjectDir(input.projectId);
     const contexts: string[] = [];
+    const payload: HookExecutionPayload = {
+      event: "Stop",
+      sessionId: input.sessionId,
+      cwd: input.cwd,
+      ...(input.permissionMode === undefined ? {} : { permissionMode: input.permissionMode }),
+      ...(projectDir === undefined ? {} : { projectDir }),
+      stopHookActive: input.stopHookActive,
+    };
     for (const { source, rule } of matched) {
-      const res = await runHookCommand({
-        rule,
-        source,
-        payload: {
-          event: "Stop",
-          sessionId: input.sessionId,
-          cwd: input.cwd,
-          ...(projectDir === undefined ? {} : { projectDir }),
-          stopHookActive: input.stopHookActive,
-        },
-        ...(input.signal === undefined ? {} : { signal: input.signal }),
-        activeGuards: this.activeGuards,
-        onAsyncCompleted: (rec) => this.recordRun(rec),
-        warn: this.deps.warn,
-      });
-      this.recordRun(res.record);
-      if (res.output.additionalContext !== undefined && res.output.additionalContext.trim() !== "") {
-        contexts.push(res.output.additionalContext.trim());
-      }
-      if (input.signal?.aborted) {
-        return { action: "allow" };
-      }
+      const res = await this.execRule(source, rule, payload, contexts, input.signal);
+      if (input.signal?.aborted) return { action: "allow" };
       if (res.blocked && !input.stopHookActive) {
         const baseReason = res.output.reason ?? `Stop hook requested continuation (${rule.command})`;
         const combined =
           contexts.length > 0 && !contexts.every((c) => baseReason.includes(c))
             ? `${baseReason}\n\n${contexts.join("\n\n")}`
             : baseReason;
-        return {
-          action: "continue",
-          reason: combined,
-        };
+        return { action: "continue", reason: combined };
       }
     }
     return contexts.length > 0 ? { action: "allow", additionalContext: contexts.join("\n\n") } : { action: "allow" };
@@ -560,25 +535,14 @@ export class HooksService extends Service {
     if (matched.length === 0) return {};
     const projectDir = this.resolveProjectDir(projectId);
     const contexts: string[] = [];
+    const fullPayload: HookExecutionPayload = {
+      ...payload,
+      event,
+      ...(projectDir === undefined ? {} : { projectDir }),
+    };
     for (const { source, rule } of matched) {
       if (signal?.aborted) break;
-      const res = await runHookCommand({
-        rule,
-        source,
-        payload: {
-          ...payload,
-          event,
-          ...(projectDir === undefined ? {} : { projectDir }),
-        },
-        ...(signal === undefined ? {} : { signal }),
-        activeGuards: this.activeGuards,
-        onAsyncCompleted: (rec) => this.recordRun(rec),
-        warn: this.deps.warn,
-      });
-      this.recordRun(res.record);
-      if (res.output.additionalContext !== undefined && res.output.additionalContext.trim() !== "") {
-        contexts.push(res.output.additionalContext.trim());
-      }
+      await this.execRule(source, rule, fullPayload, contexts, signal);
     }
     return contexts.length > 0 ? { additionalContext: contexts.join("\n\n") } : {};
   }

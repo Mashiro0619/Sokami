@@ -181,7 +181,7 @@
   - `components.img` 换成本插件的组件，按上表显示成链接或文字，页面里不出现 `<img>`；`src` 是占位值 `streamdown:incomplete-image`（图片语法还没流完）时显示“图片…”。
   - `components.a` 换成本插件的组件，并传 `linkSafety={{ enabled: false }}` 关掉它自带的确认弹窗。组件在 `onClick` 里 `preventDefault()`，再按上表处理。
   - `rehypePlugins` 传默认数组去掉 `defaultRehypePlugins.raw` 的结果：原始 HTML 不解析，标签按字面显示成文字。
-  - 不是 `http:`、`https:` 的链接要显示成普通文字。`file:` 与自定义协议在 Streamdown 的净化步骤里会被换成带 `[blocked]` 的英文文字，到不了链接组件；`mailto:` 这类则会作为链接到达。所以本插件在 `rehypePlugins` 的最前面放自己的 `plainLinks`（`src/plain-links.ts`）：既不是 `http:`、`https:` 也不是 `#` 开头的链接，先换成只含链接文字的 `span`，地址放进 `title`；没有地址的链接换成不带 `title` 的 `span`。它对语法树的改写有测试；排在净化之前是否生效还没有在真应用里看过。
+  - 不是 `http:`、`https:` 的链接要显示成普通文字。`file:` 与自定义协议在 Streamdown 的净化步骤里会被换成带 `[blocked]` 的英文文字，到不了链接组件；`mailto:` 这类则会作为链接到达。共享渲染器（`@sokami/ui-desktop/composed/markdown`）在 `rehypePlugins` 的最前面放 `plainLinks`（`@sokami/ui-desktop/lib/plain-links`）：既不是 `http:`、`https:` 也不是 `#` 开头的链接，先换成只含链接文字的 `span`，地址放进 `title`；没有地址的链接换成不带 `title` 的 `span`。它对语法树的改写有测试。
   - 不传 `animated`，不引 `streamdown/styles.css`。`controls` 传 `{ code: false, table: false }`：表格不带它自带的复制与下载菜单，代码块控件由 shadcn `CodeBlockActions` 自己提供。另外传 `codeBlockMaxHeight={0}` 与 `tableMaxHeight={0}`（都不限高，滚动的是对话记录）。
   - 光标块用它的 `caret="block"`：正在输出时在最后一块的末尾加一个“▋”字符（`isAnimating` 为真时才有）。思考块里的文本不传 `caret`。
   - 样式靠 Tailwind 扫描它的构建产物，那条 `@source` 写在 `@sokami/ui-desktop` 的 `theme.css` 里（[样式入口](../../../packages/ui-desktop/README.md#样式入口)）。
@@ -536,7 +536,7 @@ interface ConversationComposerProps {
 
 会话被删除时，它名下的界面状态一并清除。标题的编辑状态、复制按钮的对勾是组件的局部状态。
 
-从数据算出显示内容的逻辑写成不导入 React 的纯函数，放在 `src/` 下以用途命名的文件里，组件只负责显示：主区显示什么（`main-view.ts`）、轮次状态行、重试链、分界的位置、“改写重发”的状态与“复制”的文本（`turn-view.ts`）、各种失败的文案（`errors.ts`）、项目位置（`project-location.ts`）、哪些链接可以打开（`plain-links.ts`）。发请求的操作在 `actions.ts`。
+从数据算出显示内容的逻辑写成不导入 React 的纯函数，放在 `src/` 下以用途命名的文件里，组件只负责显示：主区显示什么（`main-view.ts`）、轮次状态行、重试链、分界的位置、“改写重发”的状态与“复制”的文本（`turn-view.ts`）、各种失败的文案（`errors.ts`）、项目位置（`project-location.ts`）；链接校验与围栏解析已下沉至 `@sokami/ui-desktop/lib/plain-links` 与 `lib/code-fence`。发请求的操作在 `actions.ts`。
 
 一个轮次下方的状态行要随它的每个条目变化，所以轮次按会话 ID 和自己的 `itemIds` 订阅一个合起来的源（`items-source.ts`）：同一个会话的同一份 `itemIds` 得到同一个源，其中一条变了快照才换。条目的 ID 只在一个会话之内唯一（[条目按会话分开存](../sessions/README.md#客户端模型-ctxsessions)），所以键里带着会话。流式增量只让正在变化的那个轮次重新渲染。
 

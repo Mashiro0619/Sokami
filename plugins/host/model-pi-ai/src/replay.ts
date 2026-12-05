@@ -3,12 +3,12 @@
 import { createHash } from "node:crypto";
 import type { AssistantMessage as PiAssistantMessage } from "@earendil-works/pi-ai";
 import type { JsonValue } from "@sokami/contracts";
-import type {
-  AssistantBlock,
-  AssistantOutput,
-  ModelMessage,
-  ModelProtocol,
-  ModelToolDefinition,
+import {
+  type AssistantBlock,
+  type AssistantOutput,
+  MODEL_PROTOCOLS,
+  type ModelMessage,
+  type ModelProtocol,
 } from "@sokami/host-models/protocol";
 import { z } from "zod";
 
@@ -33,7 +33,7 @@ const replayBlock = z.discriminatedUnion("type", [
 ]);
 
 const replayData = z.strictObject({
-  protocol: z.enum(["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"]),
+  protocol: z.enum(MODEL_PROTOCOLS),
   baseUrl: z.string(),
   responseId: z.string().exactOptional(),
   prefix: z.string().exactOptional(),
@@ -66,11 +66,7 @@ function hashBase64(data: string): string {
  * Note: dynamic tool declarations (`tools`) are intentionally excluded so mid-turn deferred tool loading
  * (e.g. `mcp_load_tools`) never strips signed `thinking` blocks from open `tool_use` chains (HTTP 400).
  */
-export function prefixFingerprint(
-  system: string,
-  earlier: readonly ModelMessage[],
-  _tools?: readonly ModelToolDefinition[],
-): string {
+export function prefixFingerprint(system: string, earlier: readonly ModelMessage[]): string {
   const parts: unknown[] = [system];
   for (const message of earlier) {
     if (message.role === "user") {

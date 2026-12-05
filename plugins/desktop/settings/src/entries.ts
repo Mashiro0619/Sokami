@@ -17,6 +17,8 @@ export interface ViewInjected {
     status: Source<SettingsStatus>;
     loadError: Source<string | null>;
   };
+  isPageDirty(pageKey: string): boolean;
+  discardPage(pageKey: string): void;
   onClose(): void;
   onRetry(): void;
 }

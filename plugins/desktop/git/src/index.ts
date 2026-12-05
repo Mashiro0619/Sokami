@@ -19,11 +19,8 @@ import { zhCN } from "./locales/zh-CN.ts";
 export {
   combineUnstagedEntries,
   countGitChanges,
-  formatGitError,
   resolveSelectedGitFile,
   sortBranches,
-  statusColorClass,
-  statusLabel,
   statusLetter,
 } from "./helpers.ts";
 

@@ -1884,13 +1884,43 @@ test("Slice 1 regressions: Gemini 2.5 Pro off omits thinkingConfig, known catalo
   const dsReasoner = catalog.get("openai-completions\ndeepseek-reasoner")?.[0];
   assert.equal(dsReasoner?.maxTokens, 65536);
 
-  // 4. Anthropic prefixFingerprint is stable across dynamic tool additions (e.g. mcp_load_tools).
-  const baseMsgs = [{ role: "user" as const, text: "hi" }];
-  const fpNoTools = prefixFingerprint("sys", baseMsgs, []);
-  const fpWithTools = prefixFingerprint("sys", baseMsgs, [
-    { name: "mcp_extra", description: "dynamic", parameters: { type: "object" } },
-  ]);
-  assert.equal(fpNoTools, fpWithTools);
+  // 4. Adding dynamic tools does not invalidate Anthropic signed thinking replay (`prefixFingerprint` excludes `tools`).
+  const baseUser: ModelMessage = { role: "user", text: "hi" };
+  const baseAsst: ModelMessage = {
+    role: "assistant",
+    source: { providerId: PROVIDER, modelId: "claude-sonnet-4-6" },
+    output: {
+      outcome: "completed",
+      blocks: [
+        { type: "thinking", text: "plan" },
+        { type: "text", text: "ok" },
+      ],
+      replay: {
+        adapter: ADAPTER_ID,
+        version: 1,
+        data: {
+          protocol: "anthropic-messages",
+          baseUrl: "https://api.anthropic.com",
+          prefix: prefixFingerprint("be brief", [baseUser]),
+          blocks: [{ type: "thinking", signature: "sig_tool_stable" }, { type: "text" }],
+        },
+      },
+    },
+  };
+  const extraToolCall = makeCall({
+    protocol: "anthropic-messages",
+    baseUrl: "https://api.anthropic.com",
+    modelId: "claude-sonnet-4-6",
+    messages: [baseUser, baseAsst, { role: "user", text: "next" }],
+    tools: [{ name: "mcp_extra", description: "Dynamic tool", parameters: { type: "object" } }],
+  });
+  const extraToolCtx = buildContext(extraToolCall, buildModel(extraToolCall, undefined), quiet);
+  assert.equal(extraToolCtx.messages[1]?.role, "assistant");
+  if (extraToolCtx.messages[1]?.role === "assistant") {
+    assert.ok(
+      extraToolCtx.messages[1].content.some((b) => b.type === "thinking" && b.thinkingSignature === "sig_tool_stable"),
+    );
+  }
 
   // 5. Cross-model switch to Gemini 3+ downgrades foreign toolCall + toolResult into plain text (no missing thought_signature 400).
   const g3Call = makeCall({
@@ -2146,8 +2176,12 @@ test("long cache retention whitelist, monotonic Anthropic TTL, Responses functio
   );
   assert.equal(isWhitelistedLongCacheHost("openai-responses", "https://api.openai.com/v1", "gpt-5.4"), true);
   assert.equal(
-    isWhitelistedLongCacheHost("openai-completions", "https://openrouter.ai/api/v1", "anthropic/claude-sonnet-4-6"),
+    isWhitelistedLongCacheHost("anthropic-messages", "https://openrouter.ai/api/v1", "anthropic/claude-sonnet-4-6"),
     true,
+  );
+  assert.equal(
+    isWhitelistedLongCacheHost("openai-completions", "https://openrouter.ai/api/v1", "anthropic/claude-sonnet-4-6"),
+    false,
   );
   assert.equal(
     isWhitelistedLongCacheHost("openai-completions", "https://openrouter.ai/api/v1", "google/gemini-2.5-pro"),
@@ -2217,11 +2251,11 @@ test("long cache retention whitelist, monotonic Anthropic TTL, Responses functio
   assert.equal(ensureResponsesFunctionCallStatus({ input: [{ type: "message", role: "user" }] }), undefined);
 
   // 4. Native toolTimeline emits inline system delta messages when compat enables mid-convo tool changes,
-  //    keeping earlier Anthropic thinking blocks intact via per-step tool snapshot prefix fingerprinting.
+  //    keeping earlier Anthropic thinking blocks intact (`prefixFingerprint` ignores dynamic tool declarations).
   const readTool = { name: "read", description: "Read file", parameters: { type: "object" } };
   const mcpTool = { name: "mcp_search", description: "Search docs", parameters: { type: "object" } };
   const user0: ModelMessage = { role: "user", text: "step 1" };
-  const step1Prefix = prefixFingerprint("be brief", [user0], [readTool]);
+  const step1Prefix = prefixFingerprint("be brief", [user0]);
   const asst0: ModelMessage = {
     role: "assistant",
     source: { providerId: PROVIDER, modelId: "claude-sonnet-4-6" },
@@ -2274,6 +2308,57 @@ test("long cache retention whitelist, monotonic Anthropic TTL, Responses functio
       ["mcp_search"],
     );
     assert.equal(deltaMsg.toolsRemoved, undefined);
+  }
+});
+
+test("native Gemini 3+ toolCall clears stale downgradedForeignToolCallIds on colliding call ID", () => {
+  const user0: ModelMessage = { role: "user", text: "first" };
+  const foreignAssistant: ModelMessage = {
+    role: "assistant",
+    source: { providerId: PROVIDER, modelId: "gpt-5" },
+    output: {
+      outcome: "completed",
+      blocks: [{ type: "toolCall", id: "call_0", name: "list", arguments: {} }],
+    },
+  };
+  const user1: ModelMessage = { role: "user", text: "second" };
+  const nativePrefix = prefixFingerprint("be brief", [user0, foreignAssistant, user1]);
+  const nativeGeminiAssistant: ModelMessage = {
+    role: "assistant",
+    source: { providerId: PROVIDER, modelId: "gemini-3-pro" },
+    output: {
+      outcome: "completed",
+      blocks: [{ type: "toolCall", id: "call_0", name: "list", arguments: {} }],
+      replay: {
+        adapter: ADAPTER_ID,
+        version: 1,
+        data: {
+          protocol: "google-generative-ai",
+          baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+          prefix: nativePrefix,
+          blocks: [{ type: "toolCall", thoughtSignature: "sig-xyz" }],
+        },
+      },
+    },
+  };
+  const nativeResult: ModelMessage = {
+    role: "toolResult",
+    toolCallId: "call_0",
+    toolName: "list",
+    isError: false,
+    content: [{ type: "text", text: "file1.ts" }],
+  };
+  const call = makeCall({
+    protocol: "google-generative-ai",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    modelId: "gemini-3-pro",
+    messages: [user0, foreignAssistant, user1, nativeGeminiAssistant, nativeResult],
+  });
+  const ctx = buildContext(call, buildModel(call, undefined), quiet);
+  const last = ctx.messages.at(-1);
+  assert.equal(last?.role, "toolResult");
+  if (last?.role === "toolResult") {
+    assert.equal(last.toolCallId, "call_0");
   }
 });
 

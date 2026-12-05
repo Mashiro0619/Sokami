@@ -25,7 +25,7 @@ export interface ContextRingInjected {
   onRefreshPrompt(sessionId: SessionId): Promise<void>;
 }
 
-function formatCompactError(error: unknown, t: ContextRingProps["t"]): string {
+export function formatCompactError(error: unknown, t: ContextRingProps["t"]): string {
   if (typeof error === "object" && error !== null) {
     const obj = error as { code?: unknown; message?: unknown; data?: { code?: unknown; message?: unknown } };
     const code = typeof obj.data?.code === "string" ? obj.data.code : typeof obj.code === "string" ? obj.code : "";
@@ -51,12 +51,12 @@ export type ContextRingProps = SlotComponentProps<
 >;
 
 const BUCKET_META = [
-  { key: "systemPrompt", color: "bg-muted-foreground/70" },
+  { key: "systemPrompt", color: "bg-agent-4" },
   { key: "rulesAndEnv", color: "bg-link" },
-  { key: "toolDefinitions", color: "bg-primary/65" },
+  { key: "toolDefinitions", color: "bg-agent-6" },
   { key: "conversation", color: "bg-success" },
   { key: "toolOutputs", color: "bg-warning" },
-  { key: "attachments", color: "bg-destructive" },
+  { key: "attachments", color: "bg-agent-3" },
 ] as const;
 
 function formatCompactTokens(n: number): string {
@@ -87,13 +87,13 @@ export function ContextRing({
 
   if (sessionId === null) return null;
 
-  const ratio = usage?.ratio ?? 0;
-  const percent = Math.round(ratio * 100);
+  const clampedRatio = Math.min(1, Math.max(0, usage?.ratio ?? 0));
+  const percent = usage === undefined ? null : Math.min(100, Math.max(0, Math.round(clampedRatio * 100)));
   const radius = 6.5;
   const circumference = 2 * Math.PI * radius;
-  const dashOffset = circumference * (1 - Math.min(1, Math.max(0, ratio)));
+  const dashOffset = circumference * (1 - clampedRatio);
   const strokeClass =
-    ratio >= 0.9 ? "stroke-destructive" : ratio >= 0.75 ? "stroke-warning" : "stroke-muted-foreground";
+    clampedRatio >= 0.9 ? "stroke-destructive" : clampedRatio >= 0.75 ? "stroke-warning" : "stroke-muted-foreground";
 
   return (
     <Popover
@@ -110,11 +110,11 @@ export function ContextRing({
             variant="ghost"
             size="sm"
             disabled={!connected}
-            aria-label={t("context.ring.label", { percent })}
+            aria-label={percent === null ? t("context.ring.labelPending") : t("context.ring.label", { percent })}
             className="relative px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
           >
             <svg width="16" height="16" viewBox="0 0 18 18" className="-rotate-90" aria-hidden="true">
-              <circle cx="9" cy="9" r={radius} fill="none" strokeWidth="2" className="stroke-muted" />
+              <circle cx="9" cy="9" r={radius} fill="none" strokeWidth="2" className="stroke-foreground/18" />
               <circle
                 cx="9"
                 cy="9"
@@ -124,10 +124,10 @@ export function ContextRing({
                 strokeLinecap="round"
                 strokeDasharray={circumference}
                 strokeDashoffset={dashOffset}
-                className={cn("transition-[stroke-dashoffset] duration-300", strokeClass)}
+                className={cn("transition-[stroke-dashoffset] duration-200", strokeClass)}
               />
             </svg>
-            <span className="tabular-nums text-xs">{percent}%</span>
+            <span className="tabular-nums text-xs">{percent === null ? "—" : `${percent}%`}</span>
             {usage?.promptOutdated && <span className="size-1.5 rounded-full bg-link" />}
           </Button>
         }
@@ -142,7 +142,7 @@ export function ContextRing({
         </div>
 
         <div className="mt-1 flex items-baseline justify-between tabular-nums">
-          <span className="text-sm font-bold text-foreground">
+          <span className="text-sm font-medium text-foreground">
             {usage === undefined
               ? "—"
               : `${formatCompactTokens(usage.totalTokens)} / ${formatCompactTokens(usage.contextWindow)}`}
@@ -150,21 +150,46 @@ export function ContextRing({
           <span
             className={cn(
               "text-xs font-medium",
-              ratio >= 0.9 ? "text-destructive" : ratio >= 0.75 ? "text-warning" : "text-muted-foreground",
+              clampedRatio >= 0.9
+                ? "text-destructive"
+                : clampedRatio >= 0.75
+                  ? "text-warning"
+                  : "text-muted-foreground",
             )}
           >
-            {percent}%
+            {percent === null ? "—" : `${percent}%`}
           </span>
         </div>
 
         {usage !== undefined && (
           <>
-            <div className="mt-2 flex h-2 w-full overflow-hidden rounded-full bg-muted">
-              {BUCKET_META.map((b) => {
-                const pct = Math.max(0, usage.buckets[b.key].ratio * 100);
-                if (pct < 0.5) return null;
-                return <div key={b.key} className={cn("h-full", b.color)} style={{ width: `${pct}%` }} />;
-              })}
+            <div className="mt-2 flex h-2 w-full overflow-hidden rounded-full bg-foreground/12">
+              <div
+                className="flex h-full overflow-hidden rounded-full transition-[width] duration-200"
+                style={{
+                  width: usage.totalTokens <= 0 ? "0%" : `${Math.min(100, Math.max(1.5, clampedRatio * 100))}%`,
+                }}
+              >
+                {(() => {
+                  const entries = BUCKET_META.map((b) => {
+                    const raw = usage.buckets[b.key].ratio;
+                    return { key: b.key, color: b.color, ratio: Number.isFinite(raw) && raw > 0 ? raw : 0 };
+                  });
+                  const ratioSum = entries.reduce((acc, item) => acc + item.ratio, 0);
+                  if (ratioSum <= 0) {
+                    return usage.totalTokens > 0 ? <div className="h-full w-full bg-muted-foreground" /> : null;
+                  }
+                  return entries.map((item) =>
+                    item.ratio <= 0 ? null : (
+                      <div
+                        key={item.key}
+                        className={cn("h-full", item.color)}
+                        style={{ width: `${(item.ratio / ratioSum) * 100}%` }}
+                      />
+                    ),
+                  );
+                })()}
+              </div>
             </div>
 
             <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
@@ -202,7 +227,7 @@ export function ContextRing({
             size="xs"
             variant="outline"
             disabled={!connected || compacting || sessionRunning}
-            onClick={() => void onCompact(sessionId).catch((err) => toast(formatCompactError(err, t)))}
+            onClick={() => void onCompact(sessionId).catch((err) => toast.error(formatCompactError(err, t)))}
           >
             <Minimize2 className="size-3.5" />
             {compacting ? t("context.ring.compacting") : t("context.ring.compact")}
@@ -213,7 +238,7 @@ export function ContextRing({
               size="xs"
               variant="outline"
               disabled={!connected}
-              onClick={() => void onRefreshPrompt(sessionId).catch(() => toast(t("context.ring.refreshFailed")))}
+              onClick={() => void onRefreshPrompt(sessionId).catch(() => toast.error(t("context.ring.refreshFailed")))}
               className="border-link/40 text-link"
             >
               <RefreshCw className="size-3.5" />

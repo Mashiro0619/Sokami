@@ -1,11 +1,20 @@
 // Content-addressed blob store backed by SQLite metadata, many-to-many session refs, and atomic filesystem writes.
 
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { mkdir, open, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join, normalize, parse, sep, win32 } from "node:path";
-import { isId, type JsonObject, newId, type ResourceId, type SessionId, SokamiError } from "@sokami/contracts";
+import {
+  isId,
+  type JsonObject,
+  KeyedMutex,
+  newId,
+  type ResourceId,
+  type SessionId,
+  SokamiError,
+} from "@sokami/contracts";
 import type { StorageService } from "@sokami/host-storage";
+import { isWithinPath, sha256Hex } from "@sokami/text-io";
 import { guessMimeType, sniffImage } from "./image-meta.ts";
 import { type ImageResizer, resizeImageWithPhoton } from "./image-resize.ts";
 import {
@@ -130,20 +139,11 @@ function decodeMeta(row: ResourceRow): ResourceMeta {
   };
 }
 
-function sha256Hex(bytes: Uint8Array): string {
-  return createHash("sha256").update(bytes).digest("hex");
-}
-
 function sanitizeFilename(name: string | null | undefined): string | null {
   if (name === undefined || name === null) return null;
   const trimmed = name.trim();
   if (trimmed === "") return null;
   return trimmed.slice(0, ResourceLimits.filenameMaxLength);
-}
-
-function normalizeCompare(p: string): string {
-  const norm = normalize(p);
-  return process.platform === "win32" ? norm.toLowerCase() : norm;
 }
 
 function isInsideRoot(target: string, root: string): boolean {
@@ -153,11 +153,7 @@ function isInsideRoot(target: string, root: string): boolean {
   } catch {
     // Keep lexical root.
   }
-  const normTarget = normalizeCompare(target);
-  const normRoot = normalizeCompare(rootReal);
-  if (normTarget === normRoot) return true;
-  const prefix = normRoot.endsWith(sep) ? normRoot : `${normRoot}${sep}`;
-  return normTarget.startsWith(prefix);
+  return isWithinPath(normalize(target), normalize(rootReal));
 }
 
 /** Validates an untrusted RPC file path before any filesystem syscall (prevents arbitrary secret read & SMB NTLM leak). */
@@ -294,26 +290,11 @@ export function createResourceStore(options: ResourceStoreOptions): ResourceStor
   const tmpDir = join(rootDir, "tmp");
 
   /** Per-sha256 async mutex preventing create/unlink races on content-addressed disk blobs. */
-  const shaLocks = new Map<string, Promise<void>>();
+  const shaLocks = new KeyedMutex();
   /** Single-flight deduplication for concurrent image variant resize requests. */
   const inFlightVariants = new Map<string, Promise<ImageVariantResult>>();
 
-  async function withShaLock<T>(sha: string, fn: () => Promise<T>): Promise<T> {
-    const prev = shaLocks.get(sha) ?? Promise.resolve();
-    let release!: () => void;
-    const next = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const tail = prev.then(() => next);
-    shaLocks.set(sha, tail);
-    await prev;
-    try {
-      return await fn();
-    } finally {
-      release();
-      if (shaLocks.get(sha) === tail) shaLocks.delete(sha);
-    }
-  }
+  const withShaLock = <T>(sha: string, fn: () => Promise<T>): Promise<T> => shaLocks.run(sha, fn);
 
   const stmtInsertBlob = storage.prepare(
     `INSERT INTO resources_blob (sha256, size_bytes, mime_type, ref_count, created_at)

@@ -48,69 +48,43 @@ export interface NativeLink {
 
 export const name = "native";
 
-/** A value mirrored from the main process: unknown until the first report or the initial query settles. */
-interface Mirror<T> {
-  store: Store<T> | undefined;
-  /** The latest value reported before the store existed. */
-  early: { value: T } | undefined;
-  readonly listeners: Set<ListenerEntry<T>>;
-}
-
-/** Subscribes to both change events, waits for both initial values, then provides the service. */
+/** Subscribes to system theme & notification events, reads the initial theme, then provides the service. */
 export async function apply(ctx: Context, link: NativeLink): Promise<void> {
   const { bridge } = link;
   const logger = ctx.logger;
-  const maximized: Mirror<boolean> = { store: undefined, early: undefined, listeners: new Set() };
-  const systemTheme: Mirror<SystemTheme> = { store: undefined, early: undefined, listeners: new Set() };
+  let themeStore: Store<SystemTheme> | undefined;
+  let earlyTheme: SystemTheme | undefined;
   const notificationClickListeners = new Set<ListenerEntry<NativeNotificationClickEvent>>();
 
-  function report<T>(mirror: Mirror<T>, event: "maximized" | "systemTheme", value: T): void {
-    if (mirror.store === undefined) {
-      mirror.early = { value };
-      return;
-    }
-    if (Object.is(mirror.store.getSnapshot(), value)) return;
-    // The source first, so listeners already read the new value from it.
-    mirror.store.set(value);
-    for (const entry of [...mirror.listeners]) {
-      try {
-        entry.listener(value);
-      } catch (error) {
-        logger.error("native listener failed", { event, plugin: entry.owner, error });
+  ctx.effect(() =>
+    bridge.theme.onSystemChange((value) => {
+      if (themeStore === undefined) {
+        earlyTheme = value;
+        return;
       }
-    }
-  }
-
-  // One listener per event on the bridge; plugin listeners hang off the two sets.
-  ctx.effect(() => bridge.window.onMaximizedChange((value) => report(maximized, "maximized", value)));
-  ctx.effect(() => bridge.theme.onSystemChange((value) => report(systemTheme, "systemTheme", value)));
-  if (bridge.notifications !== undefined) {
-    const notifications = bridge.notifications;
-    ctx.effect(() =>
-      notifications.onClicked((event) => {
-        for (const entry of [...notificationClickListeners]) {
-          try {
-            entry.listener(event);
-          } catch (error) {
-            logger.error("native listener failed", { event: "notificationClick", plugin: entry.owner, error });
-          }
+      if (!Object.is(themeStore.getSnapshot(), value)) themeStore.set(value);
+    }),
+  );
+  ctx.effect(() =>
+    bridge.notifications.onClicked((event) => {
+      for (const entry of [...notificationClickListeners]) {
+        try {
+          entry.listener(event);
+        } catch (error) {
+          logger.error("native listener failed", { event: "notificationClick", plugin: entry.owner, error });
         }
-      }),
-    );
-  }
+      }
+    }),
+  );
 
-  const [isMaximized, theme] = await Promise.all([bridge.window.isMaximized(), bridge.theme.system()]);
+  const initialTheme = await bridge.theme.system();
   // A change that arrived while the query was in flight is newer than its result.
-  maximized.store = createStore(maximized.early === undefined ? isMaximized : maximized.early.value);
-  systemTheme.store = createStore(systemTheme.early === undefined ? theme : systemTheme.early.value);
+  themeStore = createStore(earlyTheme ?? initialTheme);
 
   new NativeService(ctx, {
     appVersion: link.appVersion,
     bridge,
-    maximized: maximized.store,
-    systemTheme: systemTheme.store,
-    maximizedListeners: maximized.listeners,
-    systemThemeListeners: systemTheme.listeners,
+    systemTheme: themeStore,
     notificationClickListeners,
   });
 }

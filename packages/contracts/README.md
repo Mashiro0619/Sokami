@@ -55,11 +55,23 @@ export function assertNever(value: never): never;   // 运行到就抛 Error，m
 
 // 脱敏
 export const REDACTED = "[REDACTED]";
+export function redact(value: string, options?: { secrets?: readonly string[] }): string;
 export function redact(value: unknown, options?: { secrets?: readonly string[] }): unknown;
 
 // 日志参数
 export interface LogArgs { msg: string; fields: Record<string, unknown> | undefined }
 export function readLogArgs(args: readonly unknown[]): LogArgs;
+
+// 键级异步互斥与可回退事件投影
+export class KeyedMutex {
+  run<T>(key: string, task: () => Promise<T>): Promise<T>;
+  get(key: string): Promise<void> | undefined;
+  keys(): IterableIterator<string>;
+}
+export function projectRewindableLog<T extends { readonly seq: number }>(
+  entries: readonly T[],
+  rewindTarget: (entry: T) => number | undefined,
+): { readonly active: T[]; readonly maxRewindSeq: number };
 ```
 
 ### ID

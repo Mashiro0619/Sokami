@@ -137,3 +137,31 @@ test("findLatestBalancedPrefixSeq stops before the active spawn step and skips u
   assert.equal(cut.throughSeq, resEvt.seq);
   assert.equal(cut.openTurnId, t2.turnId);
 });
+
+test("findLatestBalancedPrefixSeq skips superseded retryOf turns and handles plan.adopted(clearContext: false)", () => {
+  const log = createLog();
+  const t1 = addTurn(log, { text: "old attempt" });
+  const openStep = log.add({
+    type: "assistant.message",
+    turnId: t1.turnId,
+    body: {
+      itemId: t1.step.body.itemId,
+      stepId: t1.step.body.stepId,
+      output: {
+        outcome: "completed",
+        blocks: [{ type: "toolCall", id: "orphan_call", name: "read", arguments: { path: "a.ts" } }],
+      },
+    },
+  });
+  assert.ok(openStep.seq > 0);
+  const t2Id = newId("trn");
+  log.add({ type: "turn.started", turnId: t2Id, body: { retryOf: t1.turnId } });
+  const planEvt = log.add({
+    type: "plan.adopted",
+    turnId: t2Id,
+    body: { planId: newId("apr"), title: "Plan", markdown: "step 1", clearContext: false },
+  });
+  const cut = findLatestBalancedPrefixSeq(log.events);
+  assert.equal(cut.throughSeq, planEvt.seq);
+  assert.equal(cut.openTurnId, t2Id);
+});

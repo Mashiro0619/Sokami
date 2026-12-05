@@ -1,7 +1,7 @@
 // Deterministic geometric identity orb for subagents across conversation timeline rows and status bars.
 // Uses only `@sokami/ui-desktop` semantic `--agent-1`..`--agent-6` color tokens (zero hardcoded colors).
 
-import { cn } from "../lib/utils.ts";
+import { cn } from "@sokami/ui-desktop/lib/utils";
 
 const AGENT_TONE_CLASSES = [
   "text-agent-1",
@@ -19,11 +19,6 @@ function hashSeed(seed: string): number {
     h = Math.imul(h, 16777619);
   }
   return h >>> 0;
-}
-
-/** Stable palette index (`0..5`) derived from a subagent's session ID or role. */
-export function subagentToneIndex(seed: string): number {
-  return hashSeed(seed || "worker") % AGENT_TONE_CLASSES.length;
 }
 
 export interface SubagentOrbProps {

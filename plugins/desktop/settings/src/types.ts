@@ -16,6 +16,12 @@ export interface ViewSettingDefinition<K extends ViewSettingKey> {
   default: SettingValues[K];
 }
 
+/** Unsaved-changes guard registered by a settings page so switching tabs or closing asks before discarding. */
+export interface SettingsPageGuard {
+  isDirty(): boolean;
+  discard?(): void;
+}
+
 /** `ctx.settings`: the mirror of the Host's settings on the interface's side. */
 export interface SettingsModel {
   /** Whether the initial values have arrived. */
@@ -28,4 +34,6 @@ export interface SettingsModel {
   set<K extends SettingKey>(key: K, value: SettingValues[K]): Promise<void>;
   /** The source of one key; the same object for the same key. */
   source<K extends SettingKey>(key: K): Source<SettingValues[K] | undefined>;
+  /** Registers an unsaved-changes guard for a `settings.page` slot entry; undone on caller unload or returned disposer. */
+  registerPageGuard(pageKey: string, guard: SettingsPageGuard): () => void;
 }

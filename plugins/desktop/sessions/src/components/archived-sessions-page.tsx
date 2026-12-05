@@ -157,7 +157,7 @@ export function ArchivedSessionsPage({
 
   return (
     <div className="flex flex-col gap-5">
-      <InputGroup className="bg-background!">
+      <InputGroup surface="background">
         <InputGroupAddon align="inline-start" className="pr-0 text-muted-foreground">
           <Search className="size-3.5" />
         </InputGroupAddon>
@@ -202,13 +202,14 @@ export function ArchivedSessionsPage({
                 key={session.id}
                 title={
                   <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                    <button
+                    <Button
                       type="button"
-                      className="min-w-0 truncate text-left text-sm font-medium text-foreground underline-offset-4 hover:underline focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      variant="link"
+                      className="h-auto min-w-0 max-w-full justify-start p-0 text-left text-sm font-medium text-foreground"
                       onClick={() => onOpen(session.id)}
                     >
-                      {title}
-                    </button>
+                      <span className="truncate">{title}</span>
+                    </Button>
                     {tags.map((tag) => (
                       <Badge key={tag} variant="outline" className="font-normal">
                         #{tag}

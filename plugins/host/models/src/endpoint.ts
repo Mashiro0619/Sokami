@@ -22,6 +22,23 @@ export function isValidEndpointUrl(value: string, fullUrl: boolean): boolean {
   return true;
 }
 
+/** Checks whether `value` is a valid http(s) or socks5(h) proxy URL without query string or fragment. */
+export function isValidProxyUrl(value: string, options?: { readonly allowEmpty?: boolean }): boolean {
+  const text = value.trim();
+  if (text === "") return options?.allowEmpty === true;
+  if (!URL.canParse(text)) return false;
+  const url = new URL(text);
+  return (
+    (url.protocol === "http:" ||
+      url.protocol === "https:" ||
+      url.protocol === "socks5:" ||
+      url.protocol === "socks5h:") &&
+    url.hostname !== "" &&
+    !text.includes("?") &&
+    !text.includes("#")
+  );
+}
+
 /**
  * Resolves the supported wire protocols and preferred default protocol for a model under a provider.
  *

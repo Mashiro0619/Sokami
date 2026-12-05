@@ -5,10 +5,11 @@ import type { SessionId } from "@sokami/contracts";
 // Type only: brings in `models`, `panel`, `resource/*`, and `subagents/*`.
 import type {} from "@sokami/desktop-models";
 import type {} from "@sokami/desktop-panel";
+import type {} from "@sokami/desktop-subagents";
 import type { ModelProvider } from "@sokami/host-models/protocol";
 import type {} from "@sokami/host-resources/protocol";
-import type { SubagentInfo } from "@sokami/host-subagents/protocol";
-import { createStore } from "@sokami/store";
+import type {} from "@sokami/host-subagents/protocol";
+import { createStore, watchRemoved } from "@sokami/store";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { z } from "zod";
 import { createConversationActions } from "./actions.ts";
@@ -17,11 +18,7 @@ import { AssistantMessage } from "./components/assistant-message.tsx";
 import { ChatSettingsPage } from "./components/chat-settings-page.tsx";
 import { MainArea } from "./components/main-area.tsx";
 import { SessionStatsHeader } from "./components/session-stats-header.tsx";
-import {
-  createKeyedItemsHook,
-  SubagentsPanelTab,
-  type SubagentsPanelTabDeps,
-} from "./components/subagents-panel-tab.tsx";
+import { SubagentsPanelTab, type SubagentsPanelTabDeps } from "./components/subagents-panel-tab.tsx";
 import { UserMessage } from "./components/user-message.tsx";
 import type {
   AssistantItemInjected,
@@ -97,14 +94,13 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   // A failed retry has nothing left to say once any mounted session gets a new turn.
   ctx.effect(() => sessions.panesSource.subscribe(() => actions.turnsChanged()));
   // What the view store knows about a session goes when the session does.
-  ctx.effect(() => {
-    let known = new Set<SessionId>(sessions.list().map((session) => session.id));
-    return sessions.listSource.subscribe(() => {
-      const now = new Set<SessionId>(sessions.list().map((session) => session.id));
-      for (const id of known) if (!now.has(id)) store.actions.dropSession(id);
-      known = now;
-    });
-  });
+  ctx.effect(() =>
+    watchRemoved(
+      sessions.listSource,
+      () => sessions.list().map((session) => session.id),
+      (id) => store.actions.dropSession(id),
+    ),
+  );
 
   ctx.commands.register({
     id: COPY_LAST_REPLY,
@@ -146,6 +142,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     },
   });
 
+  const pinningSessions = new Set<SessionId>();
   const stopSessionRun = async (sessionId: SessionId, runningViaSubagent: boolean): Promise<Outcome> => {
     const turn = sessions.get(sessionId)?.lastTurn;
     try {
@@ -186,6 +183,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         },
         formatDuration: (ms) => i18n.formatDuration(ms),
         onPickProject: (projectId) => void ctx.commands.run("sessions.new", { projectId }),
+        formatRelativeTime: (timestamp, now) => i18n.formatRelativeTime(timestamp, now),
         onAddProject: () => void actions.addProject(),
         onSubmitRename: actions.submitRename,
         onDelete: (sessionId) => void ctx.commands.run("sessions.delete", { sessionId }),
@@ -196,17 +194,24 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         onFork: (sessionId, turnId) => void actions.fork(sessionId, turnId, "after"),
         onOpenSession: (sessionId) => void ctx.commands.run("sessions.open", { sessionId }),
         onOpenInSplit: (sessionId) => void ctx.commands.run("sessions.openInSplit", { sessionId }),
-        onCloseSplit: () => sessions.closeSplit(),
+        onCloseSplit: () => {
+          sessions.closeSplit();
+          void ctx.commands.run("composer.focus");
+        },
         onFocusPane: (pane) => sessions.focusPane(pane),
         onExitOverview: () => sessions.setViewMode("chat"),
         onMarkRead: (sessionId) => sessions.markRead(sessionId),
         onMarkAllRead: () => sessions.markAllRead(),
         onTogglePin: async (sessionId, pinned) => {
+          if (pinningSessions.has(sessionId)) return;
+          pinningSessions.add(sessionId);
           try {
             await sessions.updateMeta(sessionId, { pinned });
           } catch (error) {
             if (isDisconnected(error)) return;
-            toast(i18n.t("conversation.overview.pinFailed", { message: errorText(error) }));
+            toast.error(i18n.t("conversation.overview.pinFailed", { message: errorText(error) }));
+          } finally {
+            pinningSessions.delete(sessionId);
           }
         },
         onEditTags: (sessionId) => void ctx.commands.run("sessions.editTags", { sessionId }),
@@ -322,48 +327,18 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   // Codex-style `子智能体` tab and route opening any child subagent into it instead of opening a third column.
   ctx.plugin({
     name: "conversation-subagents-panel",
-    inject: ["panel", "models", "host", "sessions"],
+    inject: ["panel", "models", "host", "sessions", "subagents"],
     apply(inner: Context) {
       const panel = inner.panel;
       const models = inner.models;
       const innerHost = inner.host;
       const innerSessions = inner.sessions;
-      const subagentsStore = createStore<readonly SubagentInfo[]>([]);
-      let reloadGen = 0;
-      let alive = true;
-      inner.effect(() => () => {
-        alive = false;
-      });
-
-      const reloadSubagents = async (): Promise<void> => {
-        if (innerHost.connection.getSnapshot().state !== "connected") return;
-        const gen = ++reloadGen;
-        try {
-          const res = await innerHost.request("subagents/list", {});
-          if (!alive || gen !== reloadGen) return;
-          subagentsStore.set(res.subagents);
-        } catch {
-          // Ignore transient errors while disconnected.
-        }
-      };
-
-      innerHost.onConnected(() => {
-        void reloadSubagents();
-      });
-      innerHost.onNotification("subagents/updated", () => {
-        void reloadSubagents();
-      });
-      innerHost.onNotification("session/updated", () => {
-        void reloadSubagents();
-      });
-      innerHost.onNotification("session/removed", () => {
-        void reloadSubagents();
-      });
+      const innerSubagents = inner.subagents;
 
       const tabDeps: SubagentsPanelTabDeps = {
         panesSource: innerSessions.panesSource,
         sessionsSource: innerSessions.listSource,
-        subagentsSource: subagentsStore,
+        subagentsSource: innerSubagents.listSource,
         providersSource: models.providersSource,
         connectionSource: innerHost.connection,
         asideOpenSource: shell.asideOpen,
@@ -371,7 +346,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         thinkingDisplaySource: thinkingDisplay,
         performanceUsageSource: performanceUsage,
         store,
-        useItems: createKeyedItemsHook(itemsSource),
+        itemsSource,
         renderSlot: renderEmbeddedSlot,
         t: i18n.t,
         formatDuration: (ms) => i18n.formatDuration(ms),
@@ -379,7 +354,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         onSetAsideSession: (sessionId) => innerSessions.setAsideSession(sessionId),
         onStopAll: async (parentSessionId) => {
           const res = await innerHost.request("subagents/stopAll", { parentSessionId });
-          await reloadSubagents();
+          await innerSubagents.reload();
           return res.stoppedCount;
         },
         onResubscribe: (sessionId) => innerSessions.resubscribe(sessionId),

@@ -8,6 +8,7 @@ import { type FocusEvent, type KeyboardEvent, type ReactNode, useState } from "r
 import type { SectionProps } from "../entries.ts";
 import { filterActiveSessions } from "../rows.ts";
 import { DeleteDialog } from "./delete-dialog.tsx";
+import { useSessionListBindings } from "./project-sessions.tsx";
 import { SessionList } from "./session-list.tsx";
 import { TagsDialog } from "./tags-dialog.tsx";
 
@@ -15,47 +16,11 @@ const TREE_ITEM = '[role="treeitem"]';
 const TITLE_ID = "sokami-sessions-section-title";
 
 /** One Tab stop for the list; the arrow keys move between its rows without opening them. */
-export function SessionsSection({
-  dismissSidebar,
-  t,
-  useSessions,
-  useListState,
-  useCurrent,
-  usePanes,
-  useViewMode,
-  useConnection,
-  useRenameCommand,
-  useDeleteCommand,
-  useStore,
-  actions,
-  onOpen,
-  onOpenInSplit,
-  onTogglePin,
-  onToggleArchive,
-  onEditTags,
-  onSaveTags,
-  onExportMarkdown,
-  onRename,
-  onDelete,
-  onSubmitRename,
-  onConfirmDelete,
-  onRetry,
-}: SectionProps) {
+export function SessionsSection(props: SectionProps) {
+  const { t, useSessions, useListState, actions, onSaveTags, onConfirmDelete, onRetry } = props;
   const sessions = useSessions();
   const listState = useListState();
-  const viewMode = useViewMode();
-  const activeCurrentId = useCurrent((state) => (state.current?.kind === "session" ? state.current.sessionId : null));
-  const activeSplitId = usePanes((panes) => {
-    if (panes.secondary === null) return null;
-    const other = panes.activePane === "primary" ? panes.secondary.target : panes.primary.target;
-    return other?.kind === "session" ? other.sessionId : null;
-  });
-  const currentId = viewMode === "overview" ? null : activeCurrentId;
-  const splitId = viewMode === "overview" ? null : activeSplitId;
-  const renameShortcut = useRenameCommand((cmd) => cmd.keys[0] ?? "");
-  const deleteShortcut = useDeleteCommand((cmd) => cmd.keys[0] ?? "");
-  const connected = useConnection((connection) => connection.state === "connected");
-  const view = useStore();
+  const { connected, view, listProps } = useSessionListBindings(props);
   const loadingSlow = useLasting(listState.status === "loading");
   // Whether the focus is inside the list: then the container itself is not a Tab stop, so Shift+Tab can leave.
   const [inside, setInside] = useState(false);
@@ -100,7 +65,7 @@ export function SessionsSection({
   };
 
   const title = (
-    <h2 id={TITLE_ID} className="mb-0.5 flex h-7 items-center px-2 text-xs font-medium text-muted-foreground/80">
+    <h2 id={TITLE_ID} className="mb-0.5 flex h-7 items-center px-2 text-xs font-medium text-muted-foreground">
       {t("sessions.sidebar.title")}
     </h2>
   );
@@ -142,30 +107,7 @@ export function SessionsSection({
             }}
             onKeyDown={onTreeKeyDown}
           >
-            <SessionList
-              sessions={own}
-              listKey="none"
-              nested={false}
-              currentId={currentId}
-              splitId={splitId}
-              renameShortcut={renameShortcut}
-              deleteShortcut={deleteShortcut}
-              unread={listState.unread}
-              connected={connected}
-              view={view}
-              actions={actions}
-              t={t}
-              onOpen={onOpen}
-              onOpenInSplit={onOpenInSplit}
-              onTogglePin={onTogglePin}
-              onToggleArchive={onToggleArchive}
-              onEditTags={onEditTags}
-              onExportMarkdown={onExportMarkdown}
-              onRename={onRename}
-              onDelete={onDelete}
-              onSubmitRename={onSubmitRename}
-              dismissSidebar={dismissSidebar}
-            />
+            <SessionList {...listProps} sessions={own} listKey="none" nested={false} unread={listState.unread} />
           </div>
         </div>
       );
@@ -198,6 +140,7 @@ export function SessionsSection({
         <TagsDialog
           key={tagTarget.id}
           initialTags={tagTarget.tags ?? []}
+          suggestedTags={[...new Set(sessions.flatMap((s) => s.tags ?? []))].sort()}
           connected={connected}
           t={t}
           onSave={(tags) => onSaveTags(tagTarget.id, tags)}

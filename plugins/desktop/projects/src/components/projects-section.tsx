@@ -6,7 +6,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/comp
 import { Details } from "@sokami/ui-desktop/composed/details";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
-import { Plus } from "lucide-react";
+import { FolderPlus, Plus } from "lucide-react";
 import { type FocusEvent, type KeyboardEvent, useLayoutEffect, useRef, useState } from "react";
 import type { SectionProps } from "../entries.ts";
 import { ProjectRow } from "./project-row.tsx";
@@ -157,7 +157,7 @@ export function ProjectsSection({
   return (
     <div className="flex flex-col">
       <div className="mb-0.5 flex h-7 items-center justify-between px-2">
-        <h2 className="text-xs font-medium text-muted-foreground/80">{t("projects.sidebar.label")}</h2>
+        <h2 className="text-xs font-medium text-muted-foreground">{t("projects.sidebar.label")}</h2>
         <Tooltip>
           <TooltipTrigger render={<span className="inline-flex" />}>
             <Button
@@ -167,7 +167,7 @@ export function ProjectsSection({
               aria-label={t("projects.sidebar.add")}
               disabled={addDisabled}
               focusableWhenDisabled
-              className="text-muted-foreground hover:bg-sidebar-accent! hover:text-foreground"
+              className="text-muted-foreground hover:text-foreground"
               onClick={onAdd}
             >
               {addingSlow ? <Spinner className="size-3.5" /> : <Plus className="size-3.5" />}
@@ -178,7 +178,31 @@ export function ProjectsSection({
           </TooltipContent>
         </Tooltip>
       </div>
-      {projects.length === 0 ? null : (
+      {projects.length === 0 ? (
+        <div className="px-1 pt-1">
+          <Tooltip disabled={connected}>
+            <TooltipTrigger render={<span className="block" />}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={addDisabled}
+                focusableWhenDisabled
+                onClick={onAdd}
+                className="h-auto w-full justify-start gap-2 rounded-lg border border-dashed border-sidebar-border px-2.5 py-2 text-left text-xs font-normal text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                {addingSlow ? (
+                  <Spinner className="size-3.5 shrink-0" />
+                ) : (
+                  <FolderPlus className="size-3.5 shrink-0" aria-hidden="true" />
+                )}
+                <span className="truncate">{t("projects.sidebar.emptyAdd")}</span>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="right">{t("projects.sidebar.disconnected")}</TooltipContent>
+          </Tooltip>
+        </div>
+      ) : (
         <div
           ref={tree}
           role="tree"

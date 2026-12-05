@@ -9,9 +9,6 @@ import type { RootProps } from "../entries.ts";
 import { ConnectionBanner } from "./connection-banner.tsx";
 
 /** The title bar's content stays clear of the system buttons; 138px is the fallback width of their area. */
-/** Toasts start below the title bar (32px, `h-8` below), which is a drag region and takes every click. */
-const TOAST_TOP = 40;
-
 const TITLEBAR_PADDING_RIGHT =
   "calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 138px)))";
 
@@ -82,7 +79,7 @@ export function ShellRoot({
         </div>
       </div>
       {renderSlot("shell.overlay", { narrow })}
-      <Toaster top={TOAST_TOP} />
+      <Toaster />
     </UiProvider>
   );
 }

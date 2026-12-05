@@ -286,4 +286,93 @@ describe("host-git managed worktrees", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it("rolls back managed worktree auto-commit on preflight conflict and target checkout failure", async () => {
+    const root = mkdtempSync(join(tmpdir(), "sokami-wt-rollback-"));
+    const repo = join(root, "repo");
+    const dataDir = join(root, "data");
+    mkdirSync(repo, { recursive: true });
+    mkdirSync(dataDir, { recursive: true });
+
+    try {
+      git(repo, "init", "-b", "main");
+      git(repo, "config", "user.email", "test@sokami.local");
+      git(repo, "config", "user.name", "Sokami Test");
+      git(repo, "config", "commit.gpgsign", "false");
+      writeFileSync(join(repo, "shared.txt"), "base\n", "utf8");
+      git(repo, "add", "-A");
+      git(repo, "commit", "-m", "init");
+
+      const projectId = newId("prj", Date.now());
+      const service = new GitService(new Context(), {
+        projects: {
+          get: (id) =>
+            id === projectId
+              ? { id: projectId, path: repo, name: "repo", folderStatus: "available", createdAt: 0, updatedAt: 0 }
+              : undefined,
+          add: async () => {
+            throw new Error("unused");
+          },
+        },
+        models: {
+          listProviders: () => [],
+          getModel: () => undefined,
+          stream: async function* () {},
+        },
+        getDefaultModelId: () => null,
+        getDataDir: () => dataDir,
+      });
+
+      // A. `!preflight.ok` early return must roll back the auto-commit and preserve staged vs unstaged state.
+      const wtConflict = await service.createManagedWorktree(projectId, { slug: "preflight-rb" });
+      const wtConflictHead = git(wtConflict.path, "rev-parse", "HEAD");
+      writeFileSync(join(wtConflict.path, "staged.txt"), "staged work\n", "utf8");
+      git(wtConflict.path, "add", "staged.txt");
+      writeFileSync(join(wtConflict.path, "shared.txt"), "worktree edit\n", "utf8");
+
+      writeFileSync(join(repo, "shared.txt"), "main conflicting edit\n", "utf8");
+      git(repo, "add", "shared.txt");
+      git(repo, "commit", "-m", "main conflict");
+
+      const conflictRes = await service.integrateWorktree(projectId, {
+        path: wtConflict.path,
+        targetBranch: "main",
+        strategy: "squash",
+      });
+      assert.equal(conflictRes.ok, false);
+      assert.equal(git(wtConflict.path, "rev-parse", "HEAD"), wtConflictHead);
+      const afterConflict = await service.status(projectId, wtConflict.path);
+      assert.ok(afterConflict.staged.some((entry) => entry.path === "staged.txt"));
+      assert.ok(afterConflict.unstaged.some((entry) => entry.path === "shared.txt"));
+      assert.equal(readFileSync(join(wtConflict.path, "shared.txt"), "utf8"), "worktree edit\n");
+
+      // B. `git checkout targetBranch` failure must also roll back the auto-commit.
+      git(repo, "checkout", "-b", "other");
+      git(repo, "checkout", "main");
+      writeFileSync(join(repo, "blocker.txt"), "tracked on main\n", "utf8");
+      git(repo, "add", "blocker.txt");
+      git(repo, "commit", "-m", "add blocker on main");
+
+      const wtCheckout = await service.createManagedWorktree(projectId, { slug: "checkout-rb" });
+      const wtCheckoutHead = git(wtCheckout.path, "rev-parse", "HEAD");
+      writeFileSync(join(wtCheckout.path, "feature.txt"), "uncommitted feature\n", "utf8");
+
+      git(repo, "checkout", "other");
+      writeFileSync(join(repo, "blocker.txt"), "untracked blocker in main repo\n", "utf8");
+
+      await assert.rejects(() =>
+        service.integrateWorktree(projectId, {
+          path: wtCheckout.path,
+          targetBranch: "main",
+          strategy: "merge",
+        }),
+      );
+      assert.equal(git(wtCheckout.path, "rev-parse", "HEAD"), wtCheckoutHead);
+      assert.equal(readFileSync(join(wtCheckout.path, "feature.txt"), "utf8"), "uncommitted feature\n");
+      const afterCheckout = await service.status(projectId, wtCheckout.path);
+      assert.ok(afterCheckout.untracked.some((entry) => entry.path === "feature.txt"));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

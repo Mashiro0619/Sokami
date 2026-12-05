@@ -8,6 +8,7 @@ import {
   type ModelId,
   newId,
   type ProjectId,
+  projectRewindableLog,
   type SessionId,
   SokamiError,
 } from "@sokami/contracts";
@@ -55,18 +56,11 @@ const EMPTY_MEMORY_INDEX_NOTICE =
 function filterActiveUnrewoundEvents<T extends { readonly seq: number; readonly type: string; readonly body: unknown }>(
   events: readonly T[],
 ): T[] {
-  let active: T[] = [];
-  for (const ev of events) {
-    if (ev.type === "session.rewound") {
-      const keepThroughSeq = (ev.body as { readonly keepThroughSeq?: unknown })?.keepThroughSeq;
-      if (typeof keepThroughSeq === "number") {
-        active = active.filter((item) => item.seq <= keepThroughSeq);
-      }
-      continue;
-    }
-    active.push(ev);
-  }
-  return active;
+  return projectRewindableLog(events, (ev) => {
+    if (ev.type !== "session.rewound") return undefined;
+    const keep = (ev.body as { readonly keepThroughSeq?: unknown })?.keepThroughSeq;
+    return typeof keep === "number" ? keep : Number.POSITIVE_INFINITY;
+  }).active;
 }
 
 interface TombstoneRow {
@@ -424,27 +418,66 @@ export class MemoryService extends Service {
     if (projectId !== null) {
       appendScope("project", projectId);
     }
+    let activeEvents: Array<{ seq: number; type: string; turnId?: unknown; body: unknown }> | undefined;
+    let windowFloorSeq = 0;
+    let lastMemoryIndexText: string | null = null;
+    if (events !== undefined) {
+      activeEvents = filterActiveUnrewoundEvents(events);
+      for (const ev of activeEvents) {
+        if (ev.type === "compaction.completed") {
+          const body = ev.body as { readonly status?: unknown; readonly firstKeptSeq?: unknown };
+          if (body?.status === "completed") {
+            const floor =
+              typeof body.firstKeptSeq === "number" && body.firstKeptSeq > 0 ? body.firstKeptSeq - 1 : ev.seq;
+            windowFloorSeq = Math.max(windowFloorSeq, floor);
+          }
+        } else if (
+          ev.type === "plan.adopted" &&
+          (ev.body as { readonly clearContext?: unknown })?.clearContext === true
+        ) {
+          windowFloorSeq = Math.max(windowFloorSeq, ev.seq);
+        }
+      }
+      for (const ev of activeEvents) {
+        if (ev.seq <= windowFloorSeq) continue;
+        if (ev.type === "context.message") {
+          const body = ev.body as { readonly source?: unknown; readonly text?: unknown };
+          if (body?.source === "memory-index" && typeof body.text === "string") {
+            lastMemoryIndexText = body.text;
+          }
+        }
+      }
+      // Mid-turn Step 2+ optimization: if the current open turn already executed `memory_save` or `memory_delete`,
+      // its own `tool.result` is already in context — defer re-injecting the full `MEMORY.md` index until next turn start.
+      if (lastMemoryIndexText !== null) {
+        const endedTurns = new Set<string>();
+        let openTurnId: string | null = null;
+        for (const ev of activeEvents) {
+          if (ev.type === "turn.ended" && typeof ev.turnId === "string") endedTurns.add(ev.turnId);
+        }
+        for (let i = activeEvents.length - 1; i >= 0; i -= 1) {
+          const ev = activeEvents[i];
+          if (ev?.type === "turn.started" && typeof ev.turnId === "string" && !endedTurns.has(ev.turnId)) {
+            openTurnId = ev.turnId;
+            break;
+          }
+        }
+        if (
+          openTurnId !== null &&
+          activeEvents.some((ev) => {
+            if (ev.type !== "tool.result" || ev.turnId !== openTurnId) return false;
+            const toolName = (ev.body as { readonly toolName?: unknown })?.toolName;
+            return toolName === "memory_save" || toolName === "memory_delete";
+          })
+        ) {
+          return lastMemoryIndexText;
+        }
+      }
+    }
+
     if (sections.length === 0) {
-      if (events !== undefined) {
-        let lastCompactionSeq = 0;
-        for (const ev of events) {
-          if (
-            ev.type === "compaction.completed" &&
-            (ev.body as { readonly status?: unknown })?.status === "completed"
-          ) {
-            lastCompactionSeq = Math.max(lastCompactionSeq, ev.seq);
-          }
-        }
-        let hadPriorMemoryIndex = false;
-        for (const ev of events) {
-          if (ev.seq <= lastCompactionSeq) continue;
-          if (ev.type === "context.message" && (ev.body as { readonly source?: unknown })?.source === "memory-index") {
-            hadPriorMemoryIndex = true;
-          }
-        }
-        if (hadPriorMemoryIndex) {
-          return EMPTY_MEMORY_INDEX_NOTICE;
-        }
+      if (lastMemoryIndexText !== null) {
+        return EMPTY_MEMORY_INDEX_NOTICE;
       }
       return null;
     }
@@ -724,6 +757,17 @@ export class MemoryService extends Service {
    * when `delegationDepth > 0`.
    */
   buildToolsForSession(_scope: ToolScopeContext): ToolDefinition[] {
+    const toolError = (text: string, outcome: "error" | "denied" = "error") => ({
+      content: [{ type: "text" as const, text }],
+      isError: true as const,
+      outcome,
+    });
+    const missingProjectScope = (scope: string, projectId: ProjectId | null | undefined) =>
+      scope === "project" && (projectId === undefined || projectId === null)
+        ? toolError('Current session has no active project; use scope "global" instead.')
+        : undefined;
+    const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
     const tools: ToolDefinition[] = [
       {
         name: "memory_list",
@@ -740,17 +784,10 @@ export class MemoryService extends Service {
         describeTarget: () => ({ kind: "meta", summary: "List persistent memories" }),
         execute: async (rawArgs, execCtx) => {
           const parsed = listToolArgs.safeParse(rawArgs);
-          if (!parsed.success) {
-            return { content: [{ type: "text", text: parsed.error.message }], isError: true, outcome: "error" };
-          }
+          if (!parsed.success) return toolError(parsed.error.message);
           const reqScope = parsed.data.scope ?? "all";
-          if (reqScope === "project" && (execCtx.projectId === undefined || execCtx.projectId === null)) {
-            return {
-              content: [{ type: "text", text: 'Current session has no active project; use scope "global" instead.' }],
-              isError: true,
-              outcome: "error",
-            };
-          }
+          const scopeErr = missingProjectScope(reqScope, execCtx.projectId);
+          if (scopeErr !== undefined) return scopeErr;
           const out: MemorySummary[] = [];
           if (reqScope === "global" || reqScope === "all") out.push(...this.list("global", null).items);
           if (
@@ -787,16 +824,9 @@ export class MemoryService extends Service {
         }),
         execute: async (rawArgs, execCtx) => {
           const parsed = readToolArgs.safeParse(rawArgs);
-          if (!parsed.success) {
-            return { content: [{ type: "text", text: parsed.error.message }], isError: true, outcome: "error" };
-          }
-          if (parsed.data.scope === "project" && (execCtx.projectId === undefined || execCtx.projectId === null)) {
-            return {
-              content: [{ type: "text", text: 'Current session has no active project; use scope "global" instead.' }],
-              isError: true,
-              outcome: "error",
-            };
-          }
+          if (!parsed.success) return toolError(parsed.error.message);
+          const scopeErr = missingProjectScope(parsed.data.scope, execCtx.projectId);
+          if (scopeErr !== undefined) return scopeErr;
           try {
             const doc = this.read(parsed.data.scope, parsed.data.slug, execCtx.projectId ?? null);
             return {
@@ -804,11 +834,7 @@ export class MemoryService extends Service {
               isError: false,
             };
           } catch (error) {
-            return {
-              content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }],
-              isError: true,
-              outcome: "error",
-            };
+            return toolError(errorMessage(error));
           }
         },
       },
@@ -848,28 +874,15 @@ export class MemoryService extends Service {
         }),
         execute: async (rawArgs, execCtx) => {
           if ((execCtx.delegationDepth ?? 0) > 0) {
-            return {
-              content: [
-                {
-                  type: "text",
-                  text: "Delegated subagents cannot mutate persistent memories (`memory_save` is restricted to root sessions). Report durable findings back to the parent session instead.",
-                },
-              ],
-              isError: true,
-              outcome: "denied",
-            };
+            return toolError(
+              "Delegated subagents cannot mutate persistent memories (`memory_save` is restricted to root sessions). Report durable findings back to the parent session instead.",
+              "denied",
+            );
           }
           const parsed = saveToolArgs.safeParse(rawArgs);
-          if (!parsed.success) {
-            return { content: [{ type: "text", text: parsed.error.message }], isError: true, outcome: "error" };
-          }
-          if (parsed.data.scope === "project" && (execCtx.projectId === undefined || execCtx.projectId === null)) {
-            return {
-              content: [{ type: "text", text: 'Current session has no active project; use scope "global" instead.' }],
-              isError: true,
-              outcome: "error",
-            };
-          }
+          if (!parsed.success) return toolError(parsed.error.message);
+          const scopeErr = missingProjectScope(parsed.data.scope, execCtx.projectId);
+          if (scopeErr !== undefined) return scopeErr;
           try {
             const targetProjectId = parsed.data.scope === "project" ? (execCtx.projectId ?? null) : null;
             if (
@@ -881,16 +894,10 @@ export class MemoryService extends Service {
                 body: parsed.data.body,
               })
             ) {
-              return {
-                content: [
-                  {
-                    type: "text",
-                    text: `Refused to save "${parsed.data.slug}": this memory matches a user-deleted tombstone. Ask the user to clear the tombstone in Memory settings first.`,
-                  },
-                ],
-                isError: true,
-                outcome: "denied",
-              };
+              return toolError(
+                `Refused to save "${parsed.data.slug}": this memory matches a user-deleted tombstone. Ask the user to clear the tombstone in Memory settings first.`,
+                "denied",
+              );
             }
             const doc = this.write({
               scope: parsed.data.scope,
@@ -906,11 +913,7 @@ export class MemoryService extends Service {
               isError: false,
             };
           } catch (error) {
-            return {
-              content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }],
-              isError: true,
-              outcome: "error",
-            };
+            return toolError(errorMessage(error));
           }
         },
       },
@@ -936,28 +939,15 @@ export class MemoryService extends Service {
         }),
         execute: async (rawArgs, execCtx) => {
           if ((execCtx.delegationDepth ?? 0) > 0) {
-            return {
-              content: [
-                {
-                  type: "text",
-                  text: "Delegated subagents cannot delete persistent memories (`memory_delete` is restricted to root sessions).",
-                },
-              ],
-              isError: true,
-              outcome: "denied",
-            };
+            return toolError(
+              "Delegated subagents cannot delete persistent memories (`memory_delete` is restricted to root sessions).",
+              "denied",
+            );
           }
           const parsed = deleteToolArgs.safeParse(rawArgs);
-          if (!parsed.success) {
-            return { content: [{ type: "text", text: parsed.error.message }], isError: true, outcome: "error" };
-          }
-          if (parsed.data.scope === "project" && (execCtx.projectId === undefined || execCtx.projectId === null)) {
-            return {
-              content: [{ type: "text", text: 'Current session has no active project; use scope "global" instead.' }],
-              isError: true,
-              outcome: "error",
-            };
-          }
+          if (!parsed.success) return toolError(parsed.error.message);
+          const scopeErr = missingProjectScope(parsed.data.scope, execCtx.projectId);
+          if (scopeErr !== undefined) return scopeErr;
           try {
             const tomb = this.delete(parsed.data.scope, parsed.data.slug, execCtx.projectId ?? null);
             return {
@@ -965,22 +955,13 @@ export class MemoryService extends Service {
               isError: false,
             };
           } catch (error) {
-            return {
-              content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }],
-              isError: true,
-              outcome: "error",
-            };
+            return toolError(errorMessage(error));
           }
         },
       },
     );
 
     return tools;
-  }
-
-  /** @deprecated Use `buildToolsForSession` via dynamic provider so subagents do not receive mutating memory tools. */
-  createTools(): ToolDefinition[] {
-    return this.buildToolsForSession({ sessionId: newId("ses", 0), projectId: null, cwd: "", delegationDepth: 0 });
   }
 
   dispose(): void {

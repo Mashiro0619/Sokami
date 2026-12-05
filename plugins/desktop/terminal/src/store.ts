@@ -1,6 +1,6 @@
 // Terminal view store (interactive PTYs + background shell jobs) and zero-re-render PTY output stream bus.
 
-import type { BackgroundJobId, ProjectId, TerminalId } from "@sokami/contracts";
+import type { BackgroundJobId, ProjectId, SessionId, TerminalId } from "@sokami/contracts";
 import type { Target } from "@sokami/desktop-sessions";
 import type { AvailableTerminalShell, TerminalInfo } from "@sokami/host-terminals/protocol";
 import type { BackgroundJobInfo } from "@sokami/host-tool-shell/protocol";
@@ -18,7 +18,8 @@ export interface TerminalViewState {
   readonly activeByScope: Readonly<Record<string, ActiveTerminalEntry | null>>;
 }
 
-export function terminalScopeKey(projectId: ProjectId | null): string {
+export function terminalScopeKey(projectId: ProjectId | null, sessionId?: SessionId | null): string {
+  if (sessionId !== undefined && sessionId !== null) return `ses:${sessionId}`;
   return projectId ?? "global";
 }
 
@@ -71,10 +72,17 @@ export function createTerminalStore() {
         const activeByScope: Record<string, ActiveTerminalEntry | null> = { ...state.activeByScope };
         for (const [scopeKey, entry] of Object.entries(activeByScope)) {
           if (entry?.kind === "pty" && entry.id === terminalId) {
-            const replacement = terminals.find((t) => terminalScopeKey(t.projectId) === scopeKey);
+            const replacement = terminals.find((t) => terminalScopeKey(t.projectId, t.sessionId) === scopeKey);
             activeByScope[scopeKey] = replacement === undefined ? null : { kind: "pty", id: replacement.id };
           }
         }
+        return { ...state, terminals, activeByScope };
+      },
+      removeSessionTerminals: (state, sessionId: SessionId) => {
+        const scopeKey = terminalScopeKey(null, sessionId);
+        const terminals = state.terminals.filter((item) => item.sessionId !== sessionId);
+        if (terminals.length === state.terminals.length && !(scopeKey in state.activeByScope)) return state;
+        const { [scopeKey]: _removed, ...activeByScope } = state.activeByScope;
         return { ...state, terminals, activeByScope };
       },
       setShells: (state, shells: readonly AvailableTerminalShell[]) => ({ ...state, shells }),
@@ -90,7 +98,7 @@ export function createTerminalStore() {
         const activeByScope: Record<string, ActiveTerminalEntry | null> = { ...state.activeByScope };
         for (const [scopeKey, entry] of Object.entries(activeByScope)) {
           if (entry?.kind === "job" && entry.id === jobId) {
-            const replacement = state.terminals.find((t) => terminalScopeKey(t.projectId) === scopeKey);
+            const replacement = state.terminals.find((t) => terminalScopeKey(t.projectId, t.sessionId) === scopeKey);
             activeByScope[scopeKey] = replacement === undefined ? null : { kind: "pty", id: replacement.id };
           }
         }

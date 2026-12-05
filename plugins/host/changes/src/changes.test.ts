@@ -1602,3 +1602,42 @@ test("hardens .gitattributes CRLF on untracked files, filter bypasses (LFS/lfs.c
     }
   }
 });
+
+test("deleteTurns clears in-flight activeTurns entry and cleans up Git scratch dir", async () => {
+  const h = makeHarness();
+  try {
+    const repoDir = join(h.root, "repo-del-active");
+    mkdirSync(repoDir, { recursive: true });
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repoDir });
+    execFileSync("git", ["config", "user.email", "test@sokami.local"], { cwd: repoDir });
+    execFileSync("git", ["config", "user.name", "Sokami Test"], { cwd: repoDir });
+    const filePath = join(repoDir, "app.txt");
+    writeFileSync(filePath, "v1\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: repoDir });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repoDir });
+
+    const sid = newId("ses");
+    const tid = newId("trn");
+    h.addSession(sid);
+    h.service.onTurnStarted({ sessionId: sid, turnId: tid, cwd: repoDir });
+    await h.service.onBeforeToolExecute({
+      toolName: "write",
+      category: "write",
+      target: { kind: "write_file", paths: ["app.txt"], summary: "edit app.txt" },
+      ctx: makeExecCtx(sid, tid, repoDir),
+    });
+    writeFileSync(filePath, "v2\n", "utf8");
+
+    const scratchDir = join(h.root, "scratch");
+    assert.ok(existsSync(scratchDir) && readdirSync(scratchDir).length > 0, "expected active Git scratch directory");
+
+    await h.service.deleteTurns(sid, [tid]);
+    assert.deepEqual(readdirSync(scratchDir), [], "deleteTurns must clean up active turn Git scratch directory");
+
+    // Subsequent onTurnFinishing must be a no-op because the active track was removed using `turnKey`.
+    await h.service.onTurnFinishing({ sessionId: sid, turnId: tid, cwd: repoDir });
+    assert.equal(h.service.list(sid, tid).files.length, 0);
+  } finally {
+    h.cleanup();
+  }
+});

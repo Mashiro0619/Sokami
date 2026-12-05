@@ -13,6 +13,7 @@ import type {} from "@sokami/desktop-settings";
 import type {} from "@sokami/desktop-slots";
 import type { ProjectDiagnosticsSnapshot } from "@sokami/host-diagnostics/protocol";
 import type {} from "@sokami/host-lsp/protocol";
+import { watchRemoved } from "@sokami/store";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { z } from "zod";
 import { DiagnosticsSettingsSection } from "./components/diagnostics-settings-section.tsx";
@@ -81,19 +82,16 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   );
 
   // Drop cached diagnostics & editor markers when a project is removed.
-  ctx.effect(() => {
-    let known = new Set<ProjectId>(projects.list().map((project) => project.id));
-    return projects.listSource.subscribe(() => {
-      const now = new Set<ProjectId>(projects.list().map((project) => project.id));
-      for (const id of known) {
-        if (!now.has(id)) {
-          store.actions.dropProject(id);
-          files.clearProjectDiagnostics(id);
-        }
-      }
-      known = now;
-    });
-  });
+  ctx.effect(() =>
+    watchRemoved(
+      projects.listSource,
+      () => projects.list().map((project) => project.id),
+      (id) => {
+        store.actions.dropProject(id);
+        files.clearProjectDiagnostics(id);
+      },
+    ),
+  );
 
   const hydrateProject = async (projectId: ProjectId): Promise<void> => {
     if (host.connection.getSnapshot().state !== "connected") return;

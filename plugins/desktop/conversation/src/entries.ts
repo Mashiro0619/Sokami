@@ -47,6 +47,8 @@ export interface MainInjected {
   formatDuration(ms: number): string;
   /** Runs `sessions.new` for a project, or for none: the place changes and the focus goes to the input area. */
   onPickProject(projectId: ProjectId | null): void;
+  /** Formats a timestamp as a localized relative age string. */
+  formatRelativeTime(timestamp: number, now?: number): string;
   /** "Add project…" of the project picker. */
   onAddProject(): void;
   /** Sends the rename the title bar confirmed. */

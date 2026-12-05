@@ -1,12 +1,13 @@
 // DiagnosticsService: orchestrates Tier 1 runners + optional Tier 2 LSP + post-edit tool enrichment.
 
-import { existsSync, realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { type Context, Service } from "@deepseek-ai/cordis";
 import { type JsonObject, type ProjectId, SokamiError } from "@sokami/contracts";
 import type { LspService } from "@sokami/host-lsp";
 import type { ProjectService } from "@sokami/host-projects";
 import type { ToolResult } from "@sokami/host-tools/protocol";
+import { canonicalPathKey as canonicalExistingPathKey, isWithinPath } from "@sokami/text-io";
 import { finalizeDiagnostics, type RawDiagnostic } from "./parsers.ts";
 import {
   type DiagnosticItem,
@@ -39,31 +40,8 @@ function normalizePathKey(path: string): string {
   return process.platform === "win32" ? norm.toLowerCase() : norm;
 }
 
-function canonicalExistingPathKey(path: string): string {
-  let abs = resolve(path);
-  if (existsSync(abs)) {
-    try {
-      abs = realpathSync.native(abs);
-    } catch {
-      // Keep resolved path.
-    }
-  }
-  const slashed = abs.replaceAll("\\", "/");
-  const norm = /^[a-zA-Z]:\/+$/.test(slashed)
-    ? `${slashed.slice(0, 2)}/`
-    : slashed === "/"
-      ? "/"
-      : slashed.replace(/\/+$/, "");
-  return process.platform === "win32" ? norm.toLowerCase() : norm;
-}
-
-function isPathInsideRoot(projectRoot: string, targetPath: string): boolean {
-  const rootKey = canonicalExistingPathKey(projectRoot);
-  const targetKey = canonicalExistingPathKey(targetPath);
-  if (targetKey === rootKey) return true;
-  const prefix = rootKey.endsWith("/") ? rootKey : `${rootKey}/`;
-  return targetKey.startsWith(prefix);
-}
+const isPathInsideRoot = (projectRoot: string, targetPath: string): boolean =>
+  isWithinPath(targetPath, projectRoot, { canonicalize: true });
 
 function countBySeverity(items: readonly DiagnosticItem[]): { errorCount: number; warningCount: number } {
   let errorCount = 0;
@@ -238,9 +216,10 @@ export class DiagnosticsService extends Service {
 
   async run(
     projectId: ProjectId,
-    options?: { filePath?: string; runnerIds?: readonly string[] },
+    options?: { filePath?: string; runnerIds?: readonly string[]; rootOverride?: string },
   ): Promise<ProjectDiagnosticsSnapshot> {
-    const root = this.getProjectRoot(projectId);
+    const projectRoot = this.getProjectRoot(projectId);
+    const root = options?.rootOverride ?? projectRoot;
     const trustGen = this.getTrustGen(projectId);
     const projectTrusted = this.isProjectTrusted(projectId);
     if (!this.deps.isEnabled()) {
@@ -298,6 +277,16 @@ export class DiagnosticsService extends Service {
 
     try {
       if (targetAbsFile !== undefined) {
+        const targetKey = normalizePathKey(targetAbsFile);
+        const kept = prev.items.filter((item) => normalizePathKey(item.filePath) !== targetKey);
+        if (!existsSync(targetAbsFile)) {
+          const merged = finalizeDiagnostics(projectRoot, kept);
+          return this.commitSnapshot(projectId, prev.runnersUsed, merged, {
+            projectTrusted,
+            blockedProjectRunners: prev.blockedProjectRunners,
+            ...(prev.runnerErrors !== undefined ? { runnerErrors: prev.runnerErrors } : {}),
+          });
+        }
         const { runnersUsed, blockedRunners, items } = await this.diagnoseSingleFile(root, targetAbsFile, {
           ...authorization,
           allowLsp: projectTrusted,
@@ -305,12 +294,12 @@ export class DiagnosticsService extends Service {
         if (this.getTrustGen(projectId) !== trustGen) {
           return this.list(projectId);
         }
-        const targetKey = normalizePathKey(targetAbsFile);
-        const kept = prev.items.filter((item) => normalizePathKey(item.filePath) !== targetKey);
+        const mergedRunners = Array.from(new Set([...prev.runnersUsed, ...runnersUsed]));
         const merged = finalizeDiagnostics(root, [...kept, ...items]);
-        return this.commitSnapshot(projectId, runnersUsed, merged, {
+        return this.commitSnapshot(projectId, mergedRunners, merged, {
           projectTrusted,
           blockedProjectRunners: blockedRunners,
+          ...(prev.runnerErrors !== undefined ? { runnerErrors: prev.runnerErrors } : {}),
         });
       }
 
@@ -409,9 +398,11 @@ export class DiagnosticsService extends Service {
       const prev = this.list(projectId);
       const kept = prev.items.filter((item) => !modifiedKeys.has(normalizePathKey(item.filePath)));
       const merged = finalizeDiagnostics(root, [...kept, ...fileDiagnostics]);
-      this.commitSnapshot(projectId, [...runnersSet], merged, {
+      const mergedRunners = Array.from(new Set([...prev.runnersUsed, ...runnersSet]));
+      this.commitSnapshot(projectId, mergedRunners, merged, {
         projectTrusted,
         blockedProjectRunners: [...blockedSet],
+        ...(prev.runnerErrors !== undefined ? { runnerErrors: prev.runnerErrors } : {}),
         preserveUpdatedAt: runnersSet.size === 0 && blockedSet.size > 0 && prev.updatedAt === 0,
       });
     }
@@ -452,26 +443,32 @@ export class DiagnosticsService extends Service {
     }
   }
 
-  /** Silently refreshes diagnostics for one saved/reverted file when auto-diagnostics are enabled and authorized. */
-  async refreshFile(projectId: ProjectId, absFilePath: string): Promise<void> {
+  /** Silently refreshes diagnostics for one saved/reverted file (including deleting stale items when removed). */
+  async refreshFile(projectId: ProjectId, absFilePath: string, rootOverride?: string): Promise<void> {
     if (!this.deps.isEnabled() || !this.deps.isAutoAfterEdit()) return;
     if (!this.isProjectTrusted(projectId)) return;
     try {
-      await this.run(projectId, { filePath: absFilePath });
+      const projectRoot = this.getProjectRoot(projectId);
+      const effectiveRoot =
+        rootOverride ?? (isPathInsideRoot(projectRoot, absFilePath) ? projectRoot : dirname(absFilePath));
+      await this.run(projectId, {
+        filePath: absFilePath,
+        ...(effectiveRoot !== projectRoot ? { rootOverride: effectiveRoot } : {}),
+      });
     } catch {
       // Background refresh must not throw unhandled rejections on transient file delete or disconnect.
     }
   }
 
-  /** Refreshes diagnostics for edited/reverted files belonging to a registered trusted project. */
-  async refreshFilesInDir(cwd: string, absFilePaths: readonly string[]): Promise<void> {
+  /** Refreshes diagnostics for edited/reverted files belonging to a registered trusted project (or removes deleted ones). */
+  async refreshFilesInDir(cwd: string, absFilePaths: readonly string[], explicitProjectId?: ProjectId): Promise<void> {
     if (!this.deps.isEnabled() || !this.deps.isAutoAfterEdit() || absFilePaths.length === 0) return;
-    const projectId = this.findProjectIdByPath(cwd);
+    const projectId = explicitProjectId ?? this.findProjectIdByPath(cwd);
     if (projectId === null || !this.isProjectTrusted(projectId)) return;
+    const projectRoot = this.getProjectRoot(projectId);
+    const rootOverride = isPathInsideRoot(projectRoot, cwd) ? undefined : cwd;
     for (const filePath of absFilePaths.slice(0, 12)) {
-      if (existsSync(filePath)) {
-        await this.refreshFile(projectId, filePath);
-      }
+      await this.refreshFile(projectId, filePath, rootOverride);
     }
   }
 

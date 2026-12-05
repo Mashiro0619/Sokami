@@ -2,7 +2,7 @@
 // 16ms output coalescing with backpressure, and safe Windows process-tree teardown.
 
 import { execFile } from "node:child_process";
-import type { ProjectId, TerminalId } from "@sokami/contracts";
+import type { ProjectId, SessionId, TerminalId } from "@sokami/contracts";
 import { SerializeAddon } from "@xterm/addon-serialize";
 import xtermHeadless, { type Terminal as HeadlessTerminalType } from "@xterm/headless";
 import * as pty from "node-pty";
@@ -22,6 +22,7 @@ const EXIT_SETTLE_POLL_MS = 200;
 export interface ManagedPtyOptions {
   readonly id: TerminalId;
   readonly projectId: ProjectId | null;
+  readonly sessionId?: SessionId;
   readonly title: string;
   readonly shell: ResolvedTerminalShell;
   readonly cwd: string;
@@ -65,6 +66,7 @@ function runTaskkill(pid: number, force: boolean): Promise<void> {
 export class ManagedPtySession {
   readonly id: TerminalId;
   readonly projectId: ProjectId | null;
+  readonly sessionId: SessionId | undefined;
   readonly title: string;
   readonly shellKind: TerminalShellKind;
   readonly shellLabel: string;
@@ -96,6 +98,7 @@ export class ManagedPtySession {
     this.options = options;
     this.id = options.id;
     this.projectId = options.projectId;
+    this.sessionId = options.sessionId;
     this.title = options.title;
     this.shellKind = options.shell.kind;
     this.shellLabel = options.shell.label;
@@ -176,6 +179,7 @@ export class ManagedPtySession {
     return {
       id: this.id,
       projectId: this.projectId,
+      ...(this.sessionId !== undefined ? { sessionId: this.sessionId } : {}),
       title: this.title,
       shell: this.shellKind,
       shellLabel: this.shellLabel,
@@ -463,19 +467,11 @@ export class ManagedPtySession {
 
   private finishExit(exitCode: number | null): void {
     if (this.status === "exited") return;
-    if (this.emitTimer !== null) {
-      clearTimeout(this.emitTimer);
-      this.emitTimer = null;
-    }
-    // Drain any buffered output BEFORE notifying exit so the client receives the final prompt/error lines.
-    while (this.emitQueue.length > 0) {
-      const slice = this.emitQueue.slice(0, MAX_EMIT_CHUNK_CHARS);
-      this.emitQueue = this.emitQueue.slice(slice.length);
-      this.options.onData(this.id, slice);
-    }
     this.status = "exited";
     this.exitCode = exitCode;
     this.exitedAt = this.options.now();
+    // Drain any buffered output BEFORE notifying exit so the client receives the final prompt/error lines.
+    this.drainEmitQueueNow();
     this.pendingInput.length = 0;
 
     const resolvers = this.exitResolvers.splice(0, this.exitResolvers.length);

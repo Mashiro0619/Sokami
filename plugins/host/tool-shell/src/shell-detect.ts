@@ -1,11 +1,11 @@
 // Windows-first smart shell resolution (`pwsh` -> `powershell.exe` 5.1 -> Git Bash -> WSL) and UTF-8 command wrapping.
 
-import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, unlinkSync, writeFileSync } from "node:fs";
+import { unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SokamiError } from "@sokami/contracts";
+import { findExecutableOnPath, findGitBash } from "@sokami/process-tree";
 import { type ResolvedShellKind, ShellErrorCode, type ShellPreference } from "./protocol.ts";
 
 export interface ShellInvocation {
@@ -23,42 +23,6 @@ interface DetectedShell {
   executable: string;
   displayName: string;
   env?: NodeJS.ProcessEnv;
-}
-
-const executablePathCache = new Map<string, string | null>();
-
-/** Clears cached PATH lookups (useful in tests). */
-export function clearShellDetectCache(): void {
-  executablePathCache.clear();
-}
-
-function findExecutableOnPath(name: string): string | null {
-  const cached = executablePathCache.get(name);
-  if (cached !== undefined) return cached;
-  const probe = process.platform === "win32" ? "where.exe" : "which";
-  const result = spawnSync(probe, [name], { encoding: "utf8", windowsHide: true, timeout: 3000 });
-  const resolved =
-    result.status === 0 && typeof result.stdout === "string"
-      ? (result.stdout
-          .split(/\r?\n/)
-          .map((line) => line.trim())
-          .find((line) => line !== "") ?? null)
-      : null;
-  executablePathCache.set(name, resolved);
-  return resolved;
-}
-
-function findGitBash(): string | null {
-  const candidates = [
-    process.env.SOKAMI_GIT_BASH,
-    "C:\\Program Files\\Git\\bin\\bash.exe",
-    "C:\\Program Files\\Git\\usr\\bin\\bash.exe",
-    "C:\\Program Files (x86)\\Git\\bin\\bash.exe",
-  ];
-  for (const candidate of candidates) {
-    if (candidate !== undefined && existsSync(candidate)) return candidate;
-  }
-  return findExecutableOnPath("bash.exe");
 }
 
 function unlinkQuietly(filePath: string): void {
@@ -81,6 +45,7 @@ function unlinkQuietly(filePath: string): void {
 export function buildPowerShellFileInvocation(
   command: string,
   loadProfile = false,
+  cwd?: string,
 ): { args: string[]; cleanup: () => void } {
   const token = randomBytes(8).toString("hex");
   const userScriptPath = join(tmpdir(), `sokami-ps-cmd-${token}.ps1`);
@@ -100,6 +65,9 @@ export function buildPowerShellFileInvocation(
     "$global:LASTEXITCODE = 0",
     "$global:__sokami_ok = $true",
     "$Error.Clear()",
+    ...(loadProfile && cwd !== undefined && cwd !== ""
+      ? [`Set-Location -LiteralPath '${cwd.replaceAll("'", "''")}'`]
+      : []),
     `& '${escapedUserPath}'`,
     "$__sokami_outer_ok = $?",
     "if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
@@ -198,7 +166,7 @@ export function resolveShellInvocation(
   preference: ShellPreference,
   command: string,
   platform: NodeJS.Platform = process.platform,
-  options?: { loadProfile?: boolean },
+  options?: { loadProfile?: boolean; cwd?: string },
 ): ShellInvocation {
   const detected = detectShell(preference, platform);
   if (detected.kind === "bash") {
@@ -218,7 +186,7 @@ export function resolveShellInvocation(
       displayName: detected.displayName,
     };
   }
-  const { args, cleanup } = buildPowerShellFileInvocation(command, options?.loadProfile === true);
+  const { args, cleanup } = buildPowerShellFileInvocation(command, options?.loadProfile === true, options?.cwd);
   return {
     kind: detected.kind,
     executable: detected.executable,

@@ -16,9 +16,9 @@ export const ANTHROPIC_VERSION = "2023-06-01";
 const listResponse = z.object({ data: z.array(z.unknown()) });
 const listItem = z.object({
   id: z.string().min(1),
-  display_name: z.string().min(1).optional(),
-  owned_by: z.string().min(1).optional(),
-  supported_endpoint_types: z.array(z.string()).optional(),
+  display_name: z.string().nullish(),
+  owned_by: z.string().nullish(),
+  supported_endpoint_types: z.array(z.string()).nullish(),
 });
 
 const ENDPOINT_TYPE_MAP: Readonly<Record<string, ModelProtocol>> = {
@@ -69,10 +69,10 @@ export function protocolsFromOwnedBy(ownedBy: string | undefined): ModelProtocol
 const googleListResponse = z.object({ models: z.array(z.unknown()) });
 const googleListItem = z.object({
   name: z.string().min(1),
-  displayName: z.string().min(1).optional(),
-  inputTokenLimit: z.number().int().positive().optional(),
-  outputTokenLimit: z.number().int().positive().optional(),
-  supportedGenerationMethods: z.array(z.string()).optional(),
+  displayName: z.string().nullish(),
+  inputTokenLimit: z.number().int().positive().nullish(),
+  outputTokenLimit: z.number().int().positive().nullish(),
+  supportedGenerationMethods: z.array(z.string()).nullish(),
 });
 
 function failure(code: ModelErrorCode, rawMessage: string): SokamiError {
@@ -122,14 +122,20 @@ function parseGoogleModels(json: unknown, raw: string): AdapterRemoteModel[] {
     const entry = googleListItem.safeParse(item);
     if (!entry.success) continue;
     const methods = entry.data.supportedGenerationMethods;
-    if (methods !== undefined && !methods.includes("generateContent")) continue;
+    if (methods !== undefined && methods !== null && !methods.includes("generateContent")) continue;
     const modelId = entry.data.name.replace(/^models\//, "");
     if (modelId === "" || seen.has(modelId)) continue;
     seen.add(modelId);
     const model: AdapterRemoteModel = { modelId };
-    if (entry.data.displayName !== undefined) model.name = entry.data.displayName;
-    if (entry.data.inputTokenLimit !== undefined) model.contextWindow = entry.data.inputTokenLimit;
-    if (entry.data.outputTokenLimit !== undefined) model.maxOutputTokens = entry.data.outputTokenLimit;
+    if (entry.data.displayName !== undefined && entry.data.displayName !== null && entry.data.displayName !== "") {
+      model.name = entry.data.displayName;
+    }
+    if (entry.data.inputTokenLimit !== undefined && entry.data.inputTokenLimit !== null) {
+      model.contextWindow = entry.data.inputTokenLimit;
+    }
+    if (entry.data.outputTokenLimit !== undefined && entry.data.outputTokenLimit !== null) {
+      model.maxOutputTokens = entry.data.outputTokenLimit;
+    }
     models.push(model);
   }
   return models;
@@ -177,12 +183,18 @@ export async function listRemoteModels(
     const entry = listItem.safeParse(item);
     if (!entry.success || seen.has(entry.data.id)) continue;
     seen.add(entry.data.id);
-    const fromEndpoints = parseSupportedEndpointTypes(entry.data.supported_endpoint_types);
-    const protocols = fromEndpoints.length > 0 ? fromEndpoints : protocolsFromOwnedBy(entry.data.owned_by);
+    const fromEndpoints = parseSupportedEndpointTypes(entry.data.supported_endpoint_types ?? undefined);
+    const ownedBy =
+      entry.data.owned_by !== undefined && entry.data.owned_by !== null && entry.data.owned_by !== ""
+        ? entry.data.owned_by
+        : undefined;
+    const protocols = fromEndpoints.length > 0 ? fromEndpoints : protocolsFromOwnedBy(ownedBy);
     const model: AdapterRemoteModel = { modelId: entry.data.id };
-    if (entry.data.display_name !== undefined) model.name = entry.data.display_name;
+    if (entry.data.display_name !== undefined && entry.data.display_name !== null && entry.data.display_name !== "") {
+      model.name = entry.data.display_name;
+    }
     if (protocols.length > 0) model.protocols = protocols;
-    if (entry.data.owned_by !== undefined) model.ownedBy = entry.data.owned_by;
+    if (ownedBy !== undefined) model.ownedBy = ownedBy;
     models.push(model);
   }
   return models;
@@ -210,7 +222,7 @@ export async function probeAnthropicConnection(
       method: "POST",
       headers,
       body: JSON.stringify({
-        model: "claude-3-haiku-20240307",
+        model: "__sokami_connection_probe__",
         max_tokens: 1,
         messages: [{ role: "user", content: "ping" }],
       }),
@@ -229,13 +241,35 @@ export async function probeAnthropicConnection(
   if (status === 401 || status === 403 || status === 404 || status === 405 || status === 429 || status >= 500) {
     throw failure(classifyError(raw), raw);
   }
-  // 400/422 complaining about the probe placeholder model proves the `/v1/messages` endpoint and credentials work.
+  // 400/422 succeeds ONLY when the body clearly reports an invalid/unknown placeholder model (never auth/credit/rate-limit errors).
   if (status === 400 || status === 422) {
-    const code = classifyError(raw);
-    if (code === ModelErrorCode.unauthorized || code === ModelErrorCode.rateLimited) {
-      throw failure(code, raw);
+    let errorType = "";
+    let errorMessage = body;
+    try {
+      const parsed = JSON.parse(body) as { error?: { type?: unknown; message?: unknown }; message?: unknown };
+      if (typeof parsed.error?.type === "string") errorType = parsed.error.type;
+      if (typeof parsed.error?.message === "string") errorMessage = parsed.error.message;
+      else if (typeof parsed.message === "string") errorMessage = parsed.message;
+    } catch {
+      throw failure(ModelErrorCode.invalidRequest, raw);
     }
-    return;
+    const combined = `${errorType} ${errorMessage}`.toLowerCase();
+    if (/(?:invalid[\s_-]?api[\s_-]?key|authentication|unauthorized|permission_error|forbidden)/i.test(combined)) {
+      throw failure(ModelErrorCode.unauthorized, raw);
+    }
+    if (/(?:credit balance|insufficient|billing|quota|payment)/i.test(combined)) {
+      throw failure(ModelErrorCode.quotaExceeded, raw);
+    }
+    if (/(?:rate[\s_-]?limit|too many requests|overloaded)/i.test(combined)) {
+      throw failure(ModelErrorCode.rateLimited, raw);
+    }
+    const isUnknownModelError =
+      combined.includes("__sokami_connection_probe__") ||
+      /(?:invalid|unknown|unsupported|unrecognized|not[\s_-]?found|does not exist|no such).{0,40}model|model.{0,40}(?:invalid|unknown|unsupported|unrecognized|not[\s_-]?found|does not exist|no such)/i.test(
+        combined,
+      );
+    if (isUnknownModelError) return;
+    throw failure(classifyError(raw), raw);
   }
   throw failure(classifyError(raw), raw);
 }

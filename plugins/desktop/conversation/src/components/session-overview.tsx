@@ -29,6 +29,7 @@ import {
   InputGroupButton,
   InputGroupInput,
 } from "@sokami/ui-desktop/components/input-group";
+import { ScrollArea } from "@sokami/ui-desktop/components/scroll-area";
 import {
   Select,
   SelectContent,
@@ -39,9 +40,11 @@ import {
 } from "@sokami/ui-desktop/components/select";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
+import { Toggle } from "@sokami/ui-desktop/components/toggle";
 import { ToggleGroup, ToggleGroupItem } from "@sokami/ui-desktop/components/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { Details } from "@sokami/ui-desktop/composed/details";
+import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import {
@@ -63,7 +66,6 @@ import type { MainProps } from "../entries.ts";
 import {
   activeRootSessions,
   collectSubagentStats,
-  compactOverviewAge,
   deriveOverviewCardStatus,
   filterAndSortOverviewSessions,
   groupOverviewByProject,
@@ -243,10 +245,8 @@ export function SessionOverview({ main }: { main: MainProps }) {
     setQuery("");
   };
 
-  const formatAge = (timestamp: number): string => {
-    const age = compactOverviewAge(timestamp, now);
-    return age.unit === "now" ? t("conversation.overview.justNow") : `${age.value}${age.unit}`;
-  };
+  const formatAge = (timestamp: number): string => main.formatRelativeTime(timestamp, now);
+  const stoppingAllSlow = useLasting(stoppingAll);
 
   const handleNewSession = (): void => {
     const targetProject = projectIdFromFilter(effectiveProjectFilter, projects);
@@ -265,7 +265,7 @@ export function SessionOverview({ main }: { main: MainProps }) {
       const { stopped, failed } = await main.onStopAllTurns(targets);
       setConfirmStopAll(false);
       if (failed > 0) {
-        toast(t("conversation.overview.stoppedAllPartial", { stopped, failed }));
+        toast.warning(t("conversation.overview.stoppedAllPartial", { stopped, failed }));
       } else if (stopped > 0) {
         toast(t("conversation.overview.stoppedAllDone", { count: stopped }));
       }
@@ -300,12 +300,13 @@ export function SessionOverview({ main }: { main: MainProps }) {
   const renderCard = (session: SessionSummary) => {
     const status =
       statuses.get(session.id) ?? deriveOverviewCardStatus(session, unreadSet, subagentStats.get(session.id));
+    const location = projectLocation(session, (id) => projectsById.get(id));
     return (
       <SessionOverviewCard
         key={session.id}
         session={session}
         status={status}
-        location={projectLocation(session, (id) => projectsById.get(id))}
+        location={location}
         placement={panePlacementOf(session.id, panes)}
         subagents={subagentStats.get(session.id)}
         modelName={modelNames.get(session.modelId) ?? ""}
@@ -313,6 +314,7 @@ export function SessionOverview({ main }: { main: MainProps }) {
         activeTag={effectiveTag}
         connected={connected}
         canDelete={canDelete}
+        hideProject={groupByProject && location.kind !== "removed"}
         t={t}
         onOpen={main.onOpenSession}
         onOpenInSplit={main.onOpenInSplit}
@@ -389,45 +391,47 @@ export function SessionOverview({ main }: { main: MainProps }) {
       {listState.status === "ready" ? (
         <div className="flex shrink-0 flex-col gap-2 border-b border-border bg-muted/20 px-4 py-2.5">
           <div className="flex flex-wrap items-center gap-2">
-            <ToggleGroup
-              variant="outline"
-              size="sm"
-              spacing={0}
-              aria-label={t("conversation.overview.title")}
-              value={[effectiveFilter]}
-              onValueChange={(value) => {
-                const next = value[0];
-                if (
-                  next === "all" ||
-                  next === "running" ||
-                  next === "attention" ||
-                  next === "pinned" ||
-                  next === "unread"
-                ) {
-                  setFilter(next);
-                }
-              }}
-            >
-              <ToggleGroupItem value="all" className="text-xs font-normal tabular-nums">
-                {t("conversation.overview.filterAll", { count: activeRoots.length })}
-              </ToggleGroupItem>
-              <ToggleGroupItem value="running" className="text-xs font-normal tabular-nums">
-                {t("conversation.overview.filterRunning", { count: runningSessions.length })}
-              </ToggleGroupItem>
-              {attentionCount > 0 ? (
-                <ToggleGroupItem value="attention" className="text-xs font-normal tabular-nums">
-                  {t("conversation.overview.filterAttention", { count: attentionCount })}
+            <div className="max-w-full overflow-x-auto scroll-fade-x">
+              <ToggleGroup
+                variant="outline"
+                size="sm"
+                spacing={0}
+                aria-label={t("conversation.overview.title")}
+                value={[effectiveFilter]}
+                onValueChange={(value) => {
+                  const next = value[0];
+                  if (
+                    next === "all" ||
+                    next === "running" ||
+                    next === "attention" ||
+                    next === "pinned" ||
+                    next === "unread"
+                  ) {
+                    setFilter(next);
+                  }
+                }}
+              >
+                <ToggleGroupItem value="all" className="shrink-0 text-xs font-normal tabular-nums">
+                  {t("conversation.overview.filterAll", { count: activeRoots.length })}
                 </ToggleGroupItem>
-              ) : null}
-              <ToggleGroupItem value="pinned" className="text-xs font-normal tabular-nums">
-                {t("conversation.overview.filterPinned", { count: pinnedCount })}
-              </ToggleGroupItem>
-              <ToggleGroupItem value="unread" className="text-xs font-normal tabular-nums">
-                {t("conversation.overview.filterUnread", { count: unreadCount })}
-              </ToggleGroupItem>
-            </ToggleGroup>
+                <ToggleGroupItem value="running" className="shrink-0 text-xs font-normal tabular-nums">
+                  {t("conversation.overview.filterRunning", { count: runningSessions.length })}
+                </ToggleGroupItem>
+                {attentionCount > 0 ? (
+                  <ToggleGroupItem value="attention" className="shrink-0 text-xs font-normal tabular-nums">
+                    {t("conversation.overview.filterAttention", { count: attentionCount })}
+                  </ToggleGroupItem>
+                ) : null}
+                <ToggleGroupItem value="pinned" className="shrink-0 text-xs font-normal tabular-nums">
+                  {t("conversation.overview.filterPinned", { count: pinnedCount })}
+                </ToggleGroupItem>
+                <ToggleGroupItem value="unread" className="shrink-0 text-xs font-normal tabular-nums">
+                  {t("conversation.overview.filterUnread", { count: unreadCount })}
+                </ToggleGroupItem>
+              </ToggleGroup>
+            </div>
 
-            <InputGroup className="h-7 w-full bg-background! sm:w-56 md:w-64">
+            <InputGroup surface="background" className="h-7 w-full sm:w-56 md:w-64">
               <InputGroupAddon align="inline-start" className="pr-0 text-muted-foreground">
                 <Search className="size-3.5" aria-hidden="true" />
               </InputGroupAddon>
@@ -468,8 +472,9 @@ export function SessionOverview({ main }: { main: MainProps }) {
               >
                 <SelectTrigger
                   size="sm"
+                  surface="background"
                   aria-label={t("conversation.overview.projectFilterLabel")}
-                  className="max-w-44 bg-background! text-xs"
+                  className="max-w-44 text-xs"
                 >
                   <Folder className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                   <SelectValue>{selectedProjectLabel}</SelectValue>
@@ -506,8 +511,9 @@ export function SessionOverview({ main }: { main: MainProps }) {
             >
               <SelectTrigger
                 size="sm"
+                surface="background"
                 aria-label={t("conversation.overview.sortLabel")}
-                className="bg-background! text-xs"
+                className="text-xs"
               >
                 <ArrowUpDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                 <SelectValue>{sortLabel}</SelectValue>
@@ -523,32 +529,19 @@ export function SessionOverview({ main }: { main: MainProps }) {
               </SelectContent>
             </Select>
 
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    type="button"
-                    size="icon-sm"
-                    variant={groupByProject ? "secondary" : "outline"}
-                    aria-pressed={groupByProject}
-                    aria-label={
-                      groupByProject
-                        ? t("conversation.overview.ungroupByProject")
-                        : t("conversation.overview.groupByProject")
-                    }
-                    className={cn(!groupByProject && "bg-background! text-muted-foreground hover:text-foreground")}
-                    onClick={() => setGroupByProject((current) => !current)}
-                  >
-                    <FolderKanban className="size-3.5" />
-                  </Button>
-                }
-              />
-              <TooltipContent side="bottom" sideOffset={6}>
-                {groupByProject
-                  ? t("conversation.overview.ungroupByProject")
-                  : t("conversation.overview.groupByProject")}
-              </TooltipContent>
-            </Tooltip>
+            <IconActionButton
+              tooltip={
+                groupByProject ? t("conversation.overview.ungroupByProject") : t("conversation.overview.groupByProject")
+              }
+              side="bottom"
+              sideOffset={6}
+              variant={groupByProject ? "secondary" : "outline-solid"}
+              aria-pressed={groupByProject}
+              className={cn(!groupByProject && "text-muted-foreground hover:text-foreground")}
+              onClick={() => setGroupByProject((current) => !current)}
+            >
+              <FolderKanban className="size-3.5" />
+            </IconActionButton>
 
             {unreadCount > 0 || runningSessions.length > 0 ? (
               <div className="ml-auto flex items-center gap-1.5">
@@ -596,20 +589,19 @@ export function SessionOverview({ main }: { main: MainProps }) {
               {allTags.map((tag) => {
                 const selected = effectiveTag === tag;
                 return (
-                  <button
+                  <Toggle
                     key={tag}
-                    type="button"
-                    aria-pressed={selected}
+                    variant="outline"
+                    size="xs"
+                    pressed={selected}
+                    onPressedChange={() => setActiveTag((current) => (current === tag ? null : tag))}
                     className={cn(
-                      "inline-flex h-5 items-center rounded-full border px-2 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                      selected
-                        ? "border-foreground/25 bg-accent text-accent-foreground"
-                        : "border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground",
+                      "rounded-full px-2.5 text-xs font-normal",
+                      !selected && "bg-background text-muted-foreground hover:text-foreground",
                     )}
-                    onClick={() => setActiveTag((current) => (current === tag ? null : tag))}
                   >
                     #{tag}
-                  </button>
+                  </Toggle>
                 );
               })}
               {effectiveTag !== null ? (
@@ -617,7 +609,7 @@ export function SessionOverview({ main }: { main: MainProps }) {
                   type="button"
                   variant="ghost"
                   size="xs"
-                  className="h-5 px-1.5 text-xs text-muted-foreground"
+                  className="px-2 text-xs text-muted-foreground"
                   onClick={() => setActiveTag(null)}
                 >
                   {t("conversation.overview.clearTag")}
@@ -628,135 +620,135 @@ export function SessionOverview({ main }: { main: MainProps }) {
         </div>
       ) : null}
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
-        {listState.status === "loading" ? (
-          loadingSlow ? (
-            <div
-              role="status"
-              className="flex min-h-48 items-center justify-center gap-2 text-sm text-muted-foreground"
-            >
-              <Spinner />
-              <span>{t("conversation.overview.loading")}</span>
+      <ScrollArea className="min-h-0 flex-1">
+        <div className="p-4 sm:p-6">
+          {listState.status === "loading" ? (
+            loadingSlow ? (
+              <div
+                role="status"
+                className="flex min-h-48 items-center justify-center gap-2 text-sm text-muted-foreground"
+              >
+                <Spinner />
+                <span>{t("conversation.overview.loading")}</span>
+              </div>
+            ) : null
+          ) : listState.status === "error" ? (
+            <div className="mx-auto max-w-xl">
+              <Alert variant="destructive">
+                <CircleAlert aria-hidden="true" />
+                <AlertTitle>{t("conversation.overview.loadFailed")}</AlertTitle>
+                {listState.error === null ? null : (
+                  <AlertDescription>
+                    <Details text={listState.error.message} />
+                  </AlertDescription>
+                )}
+                <AlertAction>
+                  <Button type="button" variant="outline" size="sm" onClick={main.onReloadSessions}>
+                    {t("conversation.overview.retryLoad")}
+                  </Button>
+                </AlertAction>
+              </Alert>
             </div>
-          ) : null
-        ) : listState.status === "error" ? (
-          <div className="mx-auto max-w-xl">
-            <Alert variant="destructive">
-              <CircleAlert aria-hidden="true" />
-              <AlertTitle>{t("conversation.overview.loadFailed")}</AlertTitle>
-              {listState.error === null ? null : (
-                <AlertDescription>
-                  <Details text={listState.error.message} />
-                </AlertDescription>
-              )}
-              <AlertAction>
-                <Button type="button" variant="outline" size="sm" onClick={main.onReloadSessions}>
-                  {t("conversation.overview.retryLoad")}
-                </Button>
-              </AlertAction>
-            </Alert>
-          </div>
-        ) : activeRoots.length === 0 ? (
-          <Empty className="min-h-56 border border-dashed">
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <LayoutGrid className="size-4" />
-              </EmptyMedia>
-              <EmptyTitle>{t("conversation.overview.emptyAllTitle")}</EmptyTitle>
-              <EmptyDescription>{t("conversation.overview.emptyAllDescription")}</EmptyDescription>
-            </EmptyHeader>
-            <EmptyContent>
-              <Button type="button" size="sm" onClick={main.onNewSession}>
-                <Plus className="size-3.5" />
-                {t("conversation.overview.newSession")}
-              </Button>
-            </EmptyContent>
-          </Empty>
-        ) : visible.length === 0 ? (
-          <Empty className="min-h-48 border border-dashed">
-            <EmptyHeader>
-              <EmptyDescription>{renderEmptyMessage()}</EmptyDescription>
-            </EmptyHeader>
-            {hasNarrowingFilters || effectiveFilter !== "all" ? (
+          ) : activeRoots.length === 0 ? (
+            <Empty className="min-h-56 border border-dashed">
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <LayoutGrid className="size-4" />
+                </EmptyMedia>
+                <EmptyTitle>{t("conversation.overview.emptyAllTitle")}</EmptyTitle>
+                <EmptyDescription>{t("conversation.overview.emptyAllDescription")}</EmptyDescription>
+              </EmptyHeader>
               <EmptyContent>
-                <Button type="button" variant="outline" size="sm" onClick={resetFilters}>
-                  {t("conversation.overview.clearFilters")}
+                <Button type="button" size="sm" onClick={main.onNewSession}>
+                  <Plus className="size-3.5" />
+                  {t("conversation.overview.newSession")}
                 </Button>
               </EmptyContent>
-            ) : null}
-          </Empty>
-        ) : grouped !== null ? (
-          <div className="flex flex-col gap-6">
-            {grouped.map((group) => (
-              <section key={group.key} className="flex flex-col gap-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <Folder className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                    <h2 className="truncate text-xs font-medium text-muted-foreground">
-                      {group.kind === "project"
-                        ? group.project.name
-                        : group.kind === "removed"
-                          ? t("conversation.overview.projectRemoved")
-                          : t("conversation.overview.projectNone")}
-                    </h2>
-                    <Badge variant="secondary" className="px-1.5 font-normal tabular-nums">
-                      {group.sessions.length}
-                    </Badge>
+            </Empty>
+          ) : visible.length === 0 ? (
+            <Empty className="min-h-48 border border-dashed">
+              <EmptyHeader>
+                <EmptyDescription>{renderEmptyMessage()}</EmptyDescription>
+              </EmptyHeader>
+              {hasNarrowingFilters || effectiveFilter !== "all" ? (
+                <EmptyContent>
+                  <Button type="button" variant="outline" size="sm" onClick={resetFilters}>
+                    {t("conversation.overview.clearFilters")}
+                  </Button>
+                </EmptyContent>
+              ) : null}
+            </Empty>
+          ) : grouped !== null ? (
+            <div className="flex flex-col gap-6">
+              {grouped.map((group) => (
+                <section key={group.key} className="flex flex-col gap-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <Folder className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                      <h2 className="truncate text-xs font-medium text-muted-foreground">
+                        {group.kind === "project"
+                          ? group.project.name
+                          : group.kind === "removed"
+                            ? t("conversation.overview.projectRemoved")
+                            : t("conversation.overview.projectNone")}
+                      </h2>
+                      <Badge variant="secondary" className="px-1.5 font-normal tabular-nums">
+                        {group.sessions.length}
+                      </Badge>
+                    </div>
+                    {group.kind === "project" ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        className="text-muted-foreground hover:text-foreground"
+                        onClick={() => main.onPickProject(group.project.id)}
+                      >
+                        <Plus className="size-3" />
+                        <span>{t("conversation.overview.newSessionInProject")}</span>
+                      </Button>
+                    ) : null}
                   </div>
-                  {group.kind === "project" ? (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      className="text-muted-foreground hover:text-foreground"
-                      onClick={() => main.onPickProject(group.project.id)}
-                    >
-                      <Plus className="size-3" />
-                      <span>{t("conversation.overview.newSessionInProject")}</span>
-                    </Button>
-                  ) : null}
-                </div>
-                <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-                  {group.sessions.map(renderCard)}
-                </div>
-              </section>
-            ))}
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">{visible.map(renderCard)}</div>
-        )}
-      </div>
+                  <div className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-3">
+                    {group.sessions.map(renderCard)}
+                  </div>
+                </section>
+              ))}
+            </div>
+          ) : (
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-3">{visible.map(renderCard)}</div>
+          )}
+        </div>
+      </ScrollArea>
 
-      {confirmStopAll ? (
-        <AlertDialog
-          open
-          onOpenChange={(open) => {
-            if (!open && !stoppingAll) setConfirmStopAll(false);
-          }}
-        >
-          <AlertDialogContent initialFocus={stopAllCancelRef}>
-            <AlertDialogHeader>
-              <AlertDialogTitle>
-                {t("conversation.overview.stopAllTitle", { count: runningSessions.length })}
-              </AlertDialogTitle>
-              <AlertDialogDescription>{t("conversation.overview.stopAllDescription")}</AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel ref={stopAllCancelRef} disabled={stoppingAll}>
-                {t("conversation.overview.stopAllCancel")}
-              </AlertDialogCancel>
-              <AlertDialogAction
-                variant="destructive"
-                disabled={stoppingAll || !connected}
-                onClick={() => void handleConfirmStopAll()}
-              >
-                {stoppingAll ? <Spinner /> : null}
-                {stoppingAll ? t("conversation.overview.stoppingAll") : t("conversation.overview.stopAllConfirm")}
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
-      ) : null}
+      <AlertDialog
+        open={confirmStopAll}
+        onOpenChange={(open) => {
+          if (!open && !stoppingAll) setConfirmStopAll(false);
+        }}
+      >
+        <AlertDialogContent initialFocus={stopAllCancelRef}>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t("conversation.overview.stopAllTitle", { count: runningSessions.length })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>{t("conversation.overview.stopAllDescription")}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel ref={stopAllCancelRef} disabled={stoppingAll}>
+              {t("conversation.overview.stopAllCancel")}
+            </AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive-solid"
+              disabled={stoppingAll || !connected}
+              onClick={() => void handleConfirmStopAll()}
+            >
+              {stoppingAllSlow ? <Spinner /> : null}
+              {stoppingAll ? t("conversation.overview.stoppingAll") : t("conversation.overview.stopAllConfirm")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

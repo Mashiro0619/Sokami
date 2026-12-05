@@ -268,14 +268,14 @@ Host 入口和桌面的渲染入口都要回答同一个问题：插件装配完
 
 ## 外部插件与信任
 
-v0.5 起支持安装第三方插件。信任模型与 DSH 一致，现在就定下来：
+外部插件服务于项目所有者与 Agent 自身的低摩擦扩展（不做陌生第三方 npm 插件商店与发行体系），按 2026-12-05 [方向重校准](../../.agents/notes/implemented/product/2026-12-05-direction-recalibration-and-end-state-roadmap.md) 固化如下：
 
-- 第三方插件与第一方插件是同一种 Cordis 插件。装进来之后，它的 Host 部分在 Host 进程内运行，拥有应用的全部权限：能读写用户的文件、取凭据、发网络请求。没有运行时沙箱。
-- 信任在安装时由用户给出。安装界面直白地说明上面这一点，并显示来源和版本。
-- 外部插件是预先打包好的：安装是下载、校验、解包，不装依赖，不运行包里的任何脚本。
-- 外部插件在第一方插件装配成功之后单独装配。它启动失败不让应用启动失败，用户总能在不加载外部插件的情况下进入应用。
+- 外部插件与第一方插件是同一种 Cordis 插件，统一托管在全局 `<根目录>/plugins/`，不自动扫描项目仓库内的 `.sokami/plugins/`。装进来之后，其 Host 部分在 Host 进程内运行，拥有应用的全部权限，没有运行时沙箱。
+- 支持本地目录、Git 仓库、压缩包与 Agent 现场自写插件；直接支持 TS/TSX 零构建加载与双端真 HMR 热重载（仅 `.node` 占用等不可热换场景回退重启）；依赖按需调用本机 `pnpm`/`npm` 与 `git`，默认禁用生命周期脚本并保留 `allowBuilds` 逐包批准（预打包路径禁止 `.node`/`.dll`/`.exe`，经 `allowBuilds` 显式批准的 `.node` 不硬拦但不承诺 Electron ABI 兼容）。
+- 信任在安装或热加载时给出：`sokami.permissions` 为可选自述能力标签，界面醒目提示同进程完全信任（非硬隔离）；Agent 触发加载、重载、卸载或批准构建脚本时复用 5 档权限并强制高风险审批（展示 Diff 摘要，仅 `full_access` 自动放行），重载前必过语法/类型预检，失败保留旧版本。
+- 外部插件在第一方插件装配成功之后单独执行第二阶段 `assemble()`。单个插件失败不让应用启动失败，用户总能在安全模式（`--disable-plugins` / `--safe-mode`、连续启动崩溃自动降级或致命恢复对话框）下进入应用。
 
-v0.1 不为此做任何准备性的实现。安装、停用、卸载、失败恢复，以及外部插件的界面部分怎样加载进渲染进程，设计在[分发与外部插件](../../.agents/notes/proposed/feature/2026-11-16-distribution-and-external-plugins.md)。
+详细分发与外部插件提案见[分发与外部插件](../../.agents/notes/proposed/feature/2026-11-16-distribution-and-external-plugins.md)（以 [方向重校准与终态直达路线图](../../.agents/notes/implemented/product/2026-12-05-direction-recalibration-and-end-state-roadmap.md) 为准）。
 
 ## 没有采用的 Cordis 与 DSH 机制
 

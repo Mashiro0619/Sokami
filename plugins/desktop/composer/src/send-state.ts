@@ -87,15 +87,6 @@ export function sendState(input: SendStateInput): SendState {
   return { kind: "send" };
 }
 
-/** "A reply has to end first": a turn is running and there is something to send. */
-export function waitsForReply(input: SendStateInput): boolean {
-  return (
-    input.connected &&
-    input.running !== null &&
-    (textToSend(input.place?.text ?? "") !== "" || (input.quotesCount ?? 0) > 0)
-  );
-}
-
 /** Whether the user can submit the current text/attachments/quotes as a mid-turn Steer or queued follow-up right now. */
 export function canEnqueue(input: SendStateInput): boolean {
   if (!input.connected || input.running === null || input.place?.sending === true) return false;

@@ -74,3 +74,19 @@ export function toRpcError(error: unknown): RpcError {
 export function businessCode(error: unknown): string | undefined {
   return isRpcError(error) ? error.data?.code : undefined;
 }
+
+/** Whether a request failed because the connection to the peer closed. */
+export function isDisconnectedError(error: unknown): boolean {
+  return businessCode(error) === CONNECTION_CLOSED;
+}
+
+/** Formats a thrown error for expandable details (`code: message`, plus validation `issues` when `includeIssues` is true). */
+export function rpcErrorText(error: unknown, options?: { readonly includeIssues?: boolean }): string {
+  const code = businessCode(error);
+  const message = error instanceof Error ? error.message : String(error);
+  const head = code === undefined ? message : `${code}: ${message}`;
+  if (options?.includeIssues !== true || !isRpcError(error)) return head;
+  const issues = error.data?.issues;
+  if (issues === undefined || issues.length === 0) return head;
+  return [head, ...issues.map((issue) => `${issue.path}: ${issue.message}`)].join("\n");
+}

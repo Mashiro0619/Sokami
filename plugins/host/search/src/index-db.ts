@@ -14,7 +14,7 @@ import {
 } from "./text.ts";
 
 export const SEARCH_DB_APPLICATION_ID = 0x534b4d53; // "SKMS"
-export const SEARCH_DB_SCHEMA_VERSION = 5;
+export const SEARCH_DB_SCHEMA_VERSION = 6;
 
 export interface IndexDocumentInput {
   sessionId: SessionId;
@@ -219,37 +219,26 @@ export class SearchIndexDb {
     this.stmtSetMeta = this.db.prepare("INSERT OR REPLACE INTO search_meta (key, value) VALUES (?, ?)");
     this.stmtCountDocs = this.db.prepare("SELECT count(*) AS cnt FROM search_docs_raw");
     this.stmtCountSessions = this.db.prepare("SELECT count(DISTINCT session_id) AS cnt FROM search_docs_raw");
+    const ftsFilterClause =
+      "FROM search_docs " +
+      "JOIN search_docs_raw r ON r.doc_id = search_docs.rowid " +
+      "WHERE search_docs MATCH ? " +
+      "  AND (? = 0 OR (? = 1 AND r.project_id IS NULL) OR (? = 2 AND r.project_id = ?)) " +
+      "  AND (? = 1 OR r.is_subagent = 0) " +
+      "  AND (? = 1 OR r.is_archived = 0) " +
+      "  AND (? IS NULL OR r.session_id = ? OR (? = 1 AND r.parent_session_id = ?)) " +
+      "  AND ((? = 1 AND r.kind = 'title') OR (? = 1 AND r.kind = 'user') OR (? = 1 AND r.kind = 'assistant') OR (? = 1 AND r.kind = 'tool_output')) " +
+      "  AND (? IS NULL OR r.turn_id IS NULL OR r.turn_id != ?) " +
+      "  AND (? IS NULL OR NOT (r.session_id = ? AND r.kind = 'title')) ";
     // Push all scope/subagent/archived/session/kind/turn/title filters into SQL BEFORE LIMIT to avoid false 0-hit starvation!
     this.stmtQueryFiltered = this.db.prepare(
       "SELECT r.doc_id, r.session_id, r.project_id, r.seq, r.turn_id, r.kind, r.tool_name, r.title, r.content, r.created_at, " +
         "  bm25(search_docs, 6.0, 6.0, 2.0, 2.0) AS score " +
-        "FROM search_docs " +
-        "JOIN search_docs_raw r ON r.doc_id = search_docs.rowid " +
-        "WHERE search_docs MATCH ? " +
-        "  AND (? = 0 OR (? = 1 AND r.project_id IS NULL) OR (? = 2 AND r.project_id = ?)) " +
-        "  AND (? = 1 OR r.is_subagent = 0) " +
-        "  AND (? = 1 OR r.is_archived = 0) " +
-        "  AND (? IS NULL OR r.session_id = ? OR (? = 1 AND r.parent_session_id = ?)) " +
-        "  AND ((? = 1 AND r.kind = 'title') OR (? = 1 AND r.kind = 'user') OR (? = 1 AND r.kind = 'assistant') OR (? = 1 AND r.kind = 'tool_output')) " +
-        "  AND (? IS NULL OR r.turn_id IS NULL OR r.turn_id != ?) " +
-        "  AND (? IS NULL OR NOT (r.session_id = ? AND r.kind = 'title')) " +
+        ftsFilterClause +
         "ORDER BY score ASC, r.created_at DESC " +
         "LIMIT ?",
     );
-    this.stmtMatchSessionsForClause = this.db.prepare(
-      "SELECT DISTINCT r.session_id " +
-        "FROM search_docs " +
-        "JOIN search_docs_raw r ON r.doc_id = search_docs.rowid " +
-        "WHERE search_docs MATCH ? " +
-        "  AND (? = 0 OR (? = 1 AND r.project_id IS NULL) OR (? = 2 AND r.project_id = ?)) " +
-        "  AND (? = 1 OR r.is_subagent = 0) " +
-        "  AND (? = 1 OR r.is_archived = 0) " +
-        "  AND (? IS NULL OR r.session_id = ? OR (? = 1 AND r.parent_session_id = ?)) " +
-        "  AND ((? = 1 AND r.kind = 'title') OR (? = 1 AND r.kind = 'user') OR (? = 1 AND r.kind = 'assistant') OR (? = 1 AND r.kind = 'tool_output')) " +
-        "  AND (? IS NULL OR r.turn_id IS NULL OR r.turn_id != ?) " +
-        "  AND (? IS NULL OR NOT (r.session_id = ? AND r.kind = 'title')) " +
-        "LIMIT 200",
-    );
+    this.stmtMatchSessionsForClause = this.db.prepare(`SELECT DISTINCT r.session_id ${ftsFilterClause}LIMIT 200`);
     this.stmtQueryTitleCandidates = this.db.prepare(
       "SELECT r.doc_id, r.session_id, r.project_id, r.seq, r.turn_id, r.kind, r.tool_name, r.title, r.content, r.created_at, 0.0 AS score " +
         "FROM search_docs_raw r " +
@@ -277,15 +266,11 @@ export class SearchIndexDb {
     this.needsBackfill = state !== "complete";
   }
 
-  /** Resets all tables cleanly (used by `search/rebuild`). */
-  clearAll(): void {
+  private runInTx(fn: () => void): void {
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      this.db.exec("DELETE FROM search_docs");
-      this.db.exec("DELETE FROM search_docs_raw");
-      this.stmtSetMeta.run("backfill_state", "in_progress");
+      fn();
       this.db.exec("COMMIT");
-      this.needsBackfill = true;
     } catch (error) {
       try {
         this.db.exec("ROLLBACK");
@@ -294,6 +279,57 @@ export class SearchIndexDb {
       }
       throw error;
     }
+  }
+
+  private insertNormalizedDoc(doc: IndexDocumentInput, cleanTitle: string, cleanContent: string): void {
+    const [ftsTitle, ftsTitleCjk, ftsContent, ftsCjkBigrams] = this.ftsColumnsFor(doc, cleanTitle, cleanContent);
+    const inserted = this.stmtInsertRaw.run(
+      doc.sessionId,
+      doc.projectId,
+      doc.isSubagent === true ? 1 : 0,
+      doc.parentSessionId ?? null,
+      doc.isArchived === true ? 1 : 0,
+      doc.seq,
+      doc.turnId,
+      doc.kind,
+      doc.toolName ?? null,
+      cleanTitle,
+      cleanContent,
+      doc.createdAt,
+    );
+    this.stmtInsertFts.run(Number(inserted.lastInsertRowid), ftsTitle, ftsTitleCjk, ftsContent, ftsCjkBigrams);
+  }
+
+  private upsertTitleDoc(
+    sessionId: SessionId,
+    projectId: ProjectId | null,
+    cleanTitle: string,
+    createdAt: number,
+    meta?: { isSubagent?: boolean; parentSessionId?: SessionId | null; isArchived?: boolean },
+  ): void {
+    this.upsertDocument({
+      sessionId,
+      projectId,
+      isSubagent: meta?.isSubagent === true,
+      parentSessionId: meta?.parentSessionId ?? null,
+      isArchived: meta?.isArchived === true,
+      seq: 0,
+      turnId: null,
+      kind: "title",
+      title: cleanTitle,
+      content: cleanTitle,
+      createdAt,
+    });
+  }
+
+  /** Resets all tables cleanly (used by `search/rebuild`). */
+  clearAll(): void {
+    this.runInTx(() => {
+      this.db.exec("DELETE FROM search_docs");
+      this.db.exec("DELETE FROM search_docs_raw");
+      this.stmtSetMeta.run("backfill_state", "in_progress");
+    });
+    this.needsBackfill = true;
   }
 
   private ftsColumnsFor(
@@ -316,83 +352,30 @@ export class SearchIndexDb {
     const cleanContent = doc.content.trim();
     if (doc.kind === "title" ? cleanTitle === "" : cleanContent === "") return;
 
-    const [ftsTitle, ftsTitleCjk, ftsContent, ftsCjkBigrams] = this.ftsColumnsFor(doc, cleanTitle, cleanContent);
     const existing = this.stmtFindExisting.get(doc.sessionId, doc.seq, doc.kind) as { doc_id?: number } | undefined;
-
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
+    this.runInTx(() => {
       if (existing?.doc_id !== undefined) {
         this.stmtDeleteFtsById.run(existing.doc_id);
         this.stmtDeleteRawById.run(existing.doc_id);
       }
-      const inserted = this.stmtInsertRaw.run(
-        doc.sessionId,
-        doc.projectId,
-        doc.isSubagent === true ? 1 : 0,
-        doc.parentSessionId ?? null,
-        doc.isArchived === true ? 1 : 0,
-        doc.seq,
-        doc.turnId,
-        doc.kind,
-        doc.toolName ?? null,
-        cleanTitle,
-        cleanContent,
-        doc.createdAt,
-      );
-      const docId = Number(inserted.lastInsertRowid);
-      this.stmtInsertFts.run(docId, ftsTitle, ftsTitleCjk, ftsContent, ftsCjkBigrams);
-      this.db.exec("COMMIT");
-    } catch (error) {
-      try {
-        this.db.exec("ROLLBACK");
-      } catch {
-        // Ignore rollback failure.
-      }
-      throw error;
-    }
+      this.insertNormalizedDoc(doc, cleanTitle, cleanContent);
+    });
   }
 
   /** Replaces all documents belonging to one session inside a single transaction. */
   replaceSessionDocuments(sessionId: SessionId, docs: readonly IndexDocumentInput[]): void {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
+    this.runInTx(() => {
       const existingRows = this.stmtListSessionDocIds.all(sessionId) as Array<{ doc_id: number }>;
-      for (const row of existingRows) {
-        this.stmtDeleteFtsById.run(row.doc_id);
-      }
+      for (const row of existingRows) this.stmtDeleteFtsById.run(row.doc_id);
       this.stmtDeleteRawBySession.run(sessionId);
 
       for (const doc of docs) {
         const cleanTitle = doc.title.trim();
         const cleanContent = doc.content.trim();
         if (doc.kind === "title" ? cleanTitle === "" : cleanContent === "") continue;
-        const [ftsTitle, ftsTitleCjk, ftsContent, ftsCjkBigrams] = this.ftsColumnsFor(doc, cleanTitle, cleanContent);
-        const inserted = this.stmtInsertRaw.run(
-          doc.sessionId,
-          doc.projectId,
-          doc.isSubagent === true ? 1 : 0,
-          doc.parentSessionId ?? null,
-          doc.isArchived === true ? 1 : 0,
-          doc.seq,
-          doc.turnId,
-          doc.kind,
-          doc.toolName ?? null,
-          cleanTitle,
-          cleanContent,
-          doc.createdAt,
-        );
-        const docId = Number(inserted.lastInsertRowid);
-        this.stmtInsertFts.run(docId, ftsTitle, ftsTitleCjk, ftsContent, ftsCjkBigrams);
+        this.insertNormalizedDoc(doc, cleanTitle, cleanContent);
       }
-      this.db.exec("COMMIT");
-    } catch (error) {
-      try {
-        this.db.exec("ROLLBACK");
-      } catch {
-        // Ignore rollback failure.
-      }
-      throw error;
-    }
+    });
   }
 
   /** Updates cached display title for all docs of a session and upserts/removes its dedicated `title` doc. */
@@ -408,35 +391,15 @@ export class SearchIndexDb {
     if (clean === "") {
       const existing = this.stmtFindExisting.get(sessionId, 0, "title") as { doc_id?: number } | undefined;
       if (existing?.doc_id !== undefined) {
-        this.db.exec("BEGIN IMMEDIATE");
-        try {
-          this.stmtDeleteFtsById.run(existing.doc_id);
-          this.stmtDeleteRawById.run(existing.doc_id);
-          this.db.exec("COMMIT");
-        } catch (error) {
-          try {
-            this.db.exec("ROLLBACK");
-          } catch {
-            // Ignore rollback failure.
-          }
-          throw error;
-        }
+        const docId = existing.doc_id;
+        this.runInTx(() => {
+          this.stmtDeleteFtsById.run(docId);
+          this.stmtDeleteRawById.run(docId);
+        });
       }
       return;
     }
-    this.upsertDocument({
-      sessionId,
-      projectId,
-      isSubagent: meta?.isSubagent === true,
-      parentSessionId: meta?.parentSessionId ?? null,
-      isArchived: meta?.isArchived === true,
-      seq: 0,
-      turnId: null,
-      kind: "title",
-      title: clean,
-      content: clean,
-      createdAt: updatedAt,
-    });
+    this.upsertTitleDoc(sessionId, projectId, clean, updatedAt, meta);
   }
 
   /** Ensures a session's initial default title (derived from first message) is indexed as a `title` doc immediately. */
@@ -451,19 +414,7 @@ export class SearchIndexDb {
     if (clean === "") return;
     const existing = this.stmtFindExisting.get(sessionId, 0, "title") as { doc_id?: number } | undefined;
     if (existing?.doc_id !== undefined) return;
-    this.upsertDocument({
-      sessionId,
-      projectId,
-      isSubagent: meta?.isSubagent === true,
-      parentSessionId: meta?.parentSessionId ?? null,
-      isArchived: meta?.isArchived === true,
-      seq: 0,
-      turnId: null,
-      kind: "title",
-      title: clean,
-      content: clean,
-      createdAt,
-    });
+    this.upsertTitleDoc(sessionId, projectId, clean, createdAt, meta);
   }
 
   /** Synchronizes archive visibility for a session and any child subagents referencing it. */
@@ -477,22 +428,11 @@ export class SearchIndexDb {
   }
 
   deleteSession(sessionId: SessionId): void {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
+    this.runInTx(() => {
       const rows = this.stmtListSessionDocIds.all(sessionId) as Array<{ doc_id: number }>;
-      for (const row of rows) {
-        this.stmtDeleteFtsById.run(row.doc_id);
-      }
+      for (const row of rows) this.stmtDeleteFtsById.run(row.doc_id);
       this.stmtDeleteRawBySession.run(sessionId);
-      this.db.exec("COMMIT");
-    } catch (error) {
-      try {
-        this.db.exec("ROLLBACK");
-      } catch {
-        // Ignore rollback failure.
-      }
-      throw error;
-    }
+    });
   }
 
   /**

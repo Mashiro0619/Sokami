@@ -9,9 +9,6 @@ import type { CacheRetention, ModelRequest, ModelStreamEvent } from "@sokami/hos
 /** Minimum prompt tokens required before idle cache warming can arm. */
 export const CACHE_WARMING_MIN_PROMPT_TOKENS = 20_000;
 
-/** Default short prompt cache TTL (5 minutes in ms). */
-export const CACHE_WARMING_SHORT_TTL_MS = 5 * 60_000;
-
 /** Ping interval at 90% of 5m TTL (270s), preserving at least 10s margin before expiry. */
 export const CACHE_WARMING_DEFAULT_DELAY_MS = 270_000;
 
@@ -20,6 +17,8 @@ export const CACHE_WARMING_MAX_PINGS = 2;
 
 export interface CacheWarmerDeps {
   isEnabled(): boolean;
+  /** Optional live retention lookup evaluated right before firing so edits to `"long"`/`"none"` cancel pending pings. */
+  getCurrentCacheRetention?(sessionId: SessionId, request: ModelRequest): CacheRetention;
   stream(request: ModelRequest, signal: AbortSignal): AsyncIterable<ModelStreamEvent>;
   delayMs?: number;
   maxPings?: number;
@@ -96,6 +95,13 @@ export function createCacheWarmer(deps: CacheWarmerDeps): CacheWarmer {
   const runPing = async (sessionId: SessionId, entry: ArmedEntry): Promise<void> => {
     if (entry.disposed || entries.get(sessionId) !== entry) return;
     if (!deps.isEnabled()) {
+      cancel(sessionId);
+      return;
+    }
+    if (
+      deps.getCurrentCacheRetention !== undefined &&
+      deps.getCurrentCacheRetention(sessionId, entry.request) !== "short"
+    ) {
       cancel(sessionId);
       return;
     }

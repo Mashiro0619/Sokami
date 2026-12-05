@@ -63,6 +63,15 @@ export function fileItemKey(turnId: TurnId, path: string): string {
   return `${turnId}\0${path}`;
 }
 
+/** Splits a display path into its directory prefix (including separator) and basename, preserving separators and trailing slashes. */
+export function splitFilePath(display: string): { readonly dir: string; readonly base: string } {
+  const trimmed = display.replace(/[\\/]+$/, "");
+  if (trimmed === "") return { dir: "", base: display };
+  const idx = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  if (idx === -1) return { dir: "", base: display };
+  return { dir: display.slice(0, idx + 1), base: display.slice(idx + 1) };
+}
+
 /**
  * Resolves which turns and flattened file entries are shown in the continuous review stream.
  * Defaults to the latest turn when `selectedTurnId` is null or stale, and supports `"__all__"`

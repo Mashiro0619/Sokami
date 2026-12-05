@@ -142,7 +142,7 @@ declare module "@sokami/contracts" {
       };
     };
     "skills/get": {
-      params: { name: string; projectId?: ProjectId | null; cwd?: string };
+      params: { name: string; key?: string; projectId?: ProjectId | null; cwd?: string };
       result: { skill: SkillDetail };
     };
     "skills/setEnabled": {

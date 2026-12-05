@@ -10,8 +10,6 @@ import { createFileTools } from "./tools.ts";
 export {
   type AppliedEditResult,
   applyEditsToText,
-  buildUnifiedDiff,
-  detectTextFormat,
   type EditHunk,
 } from "./edit-engine.ts";
 export { type GrepMatch, parseRipgrepJson, resolveRipgrepBinary } from "./ripgrep.ts";

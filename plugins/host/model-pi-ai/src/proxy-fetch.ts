@@ -596,8 +596,10 @@ export async function proxiedFetch(
           const connectTimer = setTimeout(() => {
             req.destroy(new Error("proxy connect timed out"));
           }, PROXY_HANDSHAKE_TIMEOUT_MS);
+          connectTimer.unref?.();
           const clear = (): void => clearTimeout(connectTimer);
           socket.once("connect", clear);
+          socket.once("secureConnect", clear);
           socket.once("error", clear);
           socket.once("close", clear);
         }

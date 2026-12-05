@@ -12,11 +12,8 @@
     "@sokami/rpc": "workspace:*",
     "@sokami/store": "workspace:*",
     "@sokami/ui-desktop": "workspace:*",
-    "@streamdown/cjk": "1.0.5",
-    "@streamdown/code": "2.0.1",
     "lucide-react": "1.73.0",
     "react": "19.3.1",
-    "streamdown": "2.7.1",
     "zod": "4.6.7"
   },
   "devDependencies": {
@@ -31,6 +28,7 @@
     "@sokami/desktop-settings": "workspace:*",
     "@sokami/desktop-shell": "workspace:*",
     "@sokami/desktop-slots": "workspace:*",
+    "@sokami/desktop-subagents": "workspace:*",
     "@sokami/host-models": "workspace:*",
     "@sokami/host-projects": "workspace:*",
     "@sokami/host-resources": "workspace:*",

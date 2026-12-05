@@ -110,8 +110,9 @@ const readResourceSchema: z.ZodType<ParamsOf<"mcp/readResource">> = z.strictObje
   uri: z.string().min(1).max(2048),
   projectId: projectIdSchema.nullable().exactOptional(),
 });
+const SERVER_KEY_RE = /^(?:global:[^:\s/\\][^:\r\n]{0,127}|project:prj_[a-zA-Z0-9_-]{1,64}:[^:\r\n]{1,128})$/;
 const storeSecretSchema: z.ZodType<ParamsOf<"mcp/storeSecret">> = z.strictObject({
-  serverKey: z.string().min(1).max(256),
+  serverKey: z.string().min(1).max(256).regex(SERVER_KEY_RE, "invalid MCP server key"),
   secret: z.string().min(1).max(16_384),
 });
 

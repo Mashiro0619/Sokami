@@ -135,6 +135,16 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     }),
   );
 
+  let memoryDirty = false;
+  ctx.effect(() =>
+    settings.registerPageGuard("memory", {
+      isDirty: () => memoryDirty,
+      discard: () => {
+        memoryDirty = false;
+      },
+    }),
+  );
+
   ctx.slots.register(
     {
       name: "settings.page",
@@ -146,9 +156,14 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         keywords: "memory.settings.keywords",
       },
       inject: () => ({
-        stateSource: stateStore,
-        connectedSource: connectedStore,
-        providersSource: models.providersSource,
+        sources: {
+          state: stateStore,
+          connected: connectedStore,
+          providers: models.providersSource,
+        },
+        onDirtyChange: (dirty: boolean) => {
+          memoryDirty = dirty;
+        },
         onReload: () => reload(),
         onSetDistillationEnabled: async (enabled: boolean) => {
           await settings.set("memory.distillationEnabled", enabled);

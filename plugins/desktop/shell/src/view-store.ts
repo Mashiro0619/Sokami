@@ -10,7 +10,7 @@ export const SIDEBAR_WIDTH = { min: 200, max: 420, initial: 260, step: 16 } as c
 export const ASIDE_WIDTH = { min: 320, max: 960, initial: 480, step: 24 } as const;
 
 /** Minimum CSS pixel width reserved for the main conversation column when the aside is docked side-by-side. */
-export const MAIN_MIN_WIDTH = 432;
+export const MAIN_MIN_WIDTH = 380;
 
 /** The bottom drawer's height in CSS pixels. */
 export const BOTTOM_HEIGHT = { min: 140, max: 520, initial: 260, step: 20 } as const;
@@ -32,8 +32,10 @@ export interface ShellViewState {
   readonly overlayOpen: boolean;
   /** An integer within `ASIDE_WIDTH`. */
   readonly asideWidth: number;
-  /** Whether the right workbench panel is open. */
+  /** Whether the right workbench panel is open when docked in a wide window. */
   readonly asideOpen: boolean;
+  /** Whether the right workbench panel is open as a narrow-window sheet overlay; ephemeral (not persisted). */
+  readonly asideOverlayOpen: boolean;
   /** An integer within `BOTTOM_HEIGHT`. */
   readonly bottomHeight: number;
   /** Whether the bottom workbench drawer is open. */
@@ -72,6 +74,7 @@ export function createShellViewStore() {
       overlayOpen: false,
       asideWidth: ASIDE_WIDTH.initial,
       asideOpen: false,
+      asideOverlayOpen: false,
       bottomHeight: BOTTOM_HEIGHT.initial,
       bottomOpen: false,
       terminalDock: "bottom",
@@ -93,6 +96,8 @@ export function createShellViewStore() {
         return state.asideWidth === asideWidth ? state : { ...state, asideWidth };
       },
       setAsideOpen: (state, asideOpen: boolean) => (state.asideOpen === asideOpen ? state : { ...state, asideOpen }),
+      setAsideOverlayOpen: (state, asideOverlayOpen: boolean) =>
+        state.asideOverlayOpen === asideOverlayOpen ? state : { ...state, asideOverlayOpen },
       setBottomHeight: (state, height: number) => {
         const bottomHeight = clampBottomHeight(height);
         return state.bottomHeight === bottomHeight ? state : { ...state, bottomHeight };

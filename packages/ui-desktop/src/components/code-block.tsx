@@ -68,12 +68,18 @@ function CodeBlockTitle({ className, ...props }: React.ComponentProps<"div">) {
   );
 }
 
-function CodeBlockActions({ className, ...props }: React.ComponentProps<"div">) {
+function CodeBlockActions({
+  className,
+  alwaysVisible = false,
+  ...props
+}: React.ComponentProps<"div"> & { alwaysVisible?: boolean }) {
   return (
     <div
       data-slot="code-block-actions"
       className={cn(
-        "-my-1 ms-auto -me-1.5 flex shrink-0 items-center gap-0.5 text-muted-foreground [&_button]:rounded-full [&_button]:hover:bg-foreground/5 [&_button]:hover:text-foreground dark:[&_button]:hover:bg-foreground/10 [[data-slot=code-block]>&]:absolute [[data-slot=code-block]>&]:end-2.5 [[data-slot=code-block]>&]:top-2.5 [[data-slot=code-block]>&]:z-10 [[data-slot=code-block]>&]:m-0 [[data-slot=code-block]>&]:rounded-full [[data-slot=code-block]>&]:bg-muted/85 [[data-slot=code-block]>&]:p-0.5 [[data-slot=code-block]>&]:opacity-0 [[data-slot=code-block]>&]:backdrop-blur-xs [[data-slot=code-block]>&]:transition-opacity [[data-slot=code-block]>&]:group-focus-within/code-block:opacity-100 [[data-slot=code-block]>&]:group-hover/code-block:opacity-100 group-data-[size=sm]/code-block:[[data-slot=code-block]>&]:end-2 group-data-[size=sm]/code-block:[[data-slot=code-block]>&]:top-2 group-data-[variant=destructive]/code-block:[[data-slot=code-block]>&]:bg-destructive/10 dark:group-data-[variant=destructive]/code-block:[[data-slot=code-block]>&]:bg-destructive/15 [[data-slot=code-block]>&]:pointer-coarse:opacity-100",
+        "-my-1 ms-auto -me-1.5 flex shrink-0 items-center gap-0.5 text-muted-foreground [&_button]:rounded-full [&_button]:hover:bg-foreground/5 [&_button]:hover:text-foreground dark:[&_button]:hover:bg-foreground/10 [[data-slot=code-block]>&]:absolute [[data-slot=code-block]>&]:end-2.5 [[data-slot=code-block]>&]:top-2.5 [[data-slot=code-block]>&]:z-10 [[data-slot=code-block]>&]:m-0 [[data-slot=code-block]>&]:rounded-full [[data-slot=code-block]>&]:bg-muted/85 [[data-slot=code-block]>&]:p-0.5 [[data-slot=code-block]>&]:backdrop-blur-xs [[data-slot=code-block]>&]:transition-opacity group-data-[size=sm]/code-block:[[data-slot=code-block]>&]:end-2 group-data-[size=sm]/code-block:[[data-slot=code-block]>&]:top-2 group-data-[variant=destructive]/code-block:[[data-slot=code-block]>&]:bg-destructive/10 dark:group-data-[variant=destructive]/code-block:[[data-slot=code-block]>&]:bg-destructive/15",
+        !alwaysVisible &&
+          "[[data-slot=code-block]>&]:opacity-0 [[data-slot=code-block]>&]:group-focus-within/code-block:opacity-100 [[data-slot=code-block]>&]:group-hover/code-block:opacity-100 [[data-slot=code-block]>&]:pointer-coarse:opacity-100",
         className,
       )}
       {...props}
@@ -180,7 +186,7 @@ function CodeBlockContent({
       tabIndex={0}
       style={{ counterReset: `line ${startLine - 1}`, ...style }}
       className={cn(
-        "min-h-0 min-w-0 scroll-fade-x scrollbar-thin overflow-auto px-4 py-4 text-start font-mono font-normal leading-relaxed outline-none group-has-data-[slot=code-block-footer]/code-block:pb-2 group-has-data-[slot=code-block-header]/code-block:pt-2 group-data-[size=sm]/code-block:px-3 group-data-[size=sm]/code-block:py-3 group-data-[size=sm]/code-block:group-has-data-[slot=code-block-header]/code-block:pt-1.5 data-wrap:scroll-fade-y data-wrap:wrap-break-word data-wrap:whitespace-pre-wrap",
+        "min-h-0 min-w-0 scroll-fade-x overflow-auto px-4 py-4 text-start font-mono font-normal leading-relaxed outline-none group-has-data-[slot=code-block-footer]/code-block:pb-2 group-has-data-[slot=code-block-header]/code-block:pt-2 group-data-[size=sm]/code-block:px-3 group-data-[size=sm]/code-block:py-3 group-data-[size=sm]/code-block:group-has-data-[slot=code-block-header]/code-block:pt-1.5 data-wrap:scroll-fade-y data-wrap:wrap-break-word data-wrap:whitespace-pre-wrap",
         className,
       )}
       {...props}

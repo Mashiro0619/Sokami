@@ -220,7 +220,17 @@ export function validateUrlSyntaxAndHost(rawUrl: string, options: { allowLocalho
   }
 
   const lower = host.toLowerCase().replace(/\.+$/, "");
-  if (!options.allowLocalhost && (lower === "localhost" || lower.endsWith(".localhost"))) {
+  if (lower === "metadata.google.internal" || lower === "metadata.goog" || lower.endsWith(".internal")) {
+    throw new Error(`Blocked fetch to internal/metadata host "${host}"`);
+  }
+  if (
+    !options.allowLocalhost &&
+    (lower === "localhost" ||
+      lower.endsWith(".localhost") ||
+      lower === "localhost.localdomain" ||
+      lower === "ip6-localhost" ||
+      lower === "ip6-loopback")
+  ) {
     throw new Error(`Blocked fetch to local host "${host}" (enable tool-web.allowLocalhost to permit)`);
   }
   return parsed;
@@ -247,7 +257,7 @@ export async function validateAndResolveUrl(
   if (resolved.length === 0) {
     throw new Error(`DNS lookup returned no addresses for "${host}"`);
   }
-  const allowTunFakeIp = options.allowTunFakeIp ?? true;
+  const allowTunFakeIp = options.allowTunFakeIp ?? false;
   for (const addr of resolved) {
     const blocked = isBlockedIpAddress(addr.address, options.allowLocalhost, { allowTunFakeIp });
     if (blocked !== null) {

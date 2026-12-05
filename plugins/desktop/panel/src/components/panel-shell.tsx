@@ -12,6 +12,7 @@ import {
 } from "@sokami/ui-desktop/components/empty";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@sokami/ui-desktop/components/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
+import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import {
   AlertTriangle,
@@ -32,6 +33,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef } from "react";
 import type { PanelShellProps } from "../entries.ts";
+import { usePanelSource } from "../source-hook.ts";
 import { NEW_TAB_KIND, panelTabId } from "../store.ts";
 import type { PanelIconName, PanelScope, PanelTab, StoredPanelKindDefinition } from "../types.ts";
 
@@ -76,7 +78,7 @@ function PanelLauncherHome({
   const actionCount = enabledLaunchers.length + (targetWorkspacePath !== null ? 1 : 0);
 
   return (
-    <div className="flex size-full items-center justify-center p-6">
+    <div className="flex size-full items-center justify-center overflow-y-auto p-6">
       <Empty className="gap-5">
         <EmptyHeader>
           <EmptyMedia variant="icon">
@@ -117,15 +119,25 @@ function PanelLauncherHome({
               );
             })}
             {targetWorkspacePath !== null ? (
-              <Button
-                variant="outline"
-                size="default"
-                className="w-full justify-start font-normal"
-                onClick={() => onOpenPreferredIde(targetWorkspacePath)}
-              >
-                <ExternalLink className="size-3.5 shrink-0 text-muted-foreground" />
-                <span className="truncate">{t("panel.ide.open")}</span>
-              </Button>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      variant="outline"
+                      size="default"
+                      aria-label={t("panel.ide.openExternal")}
+                      className="w-full justify-start font-normal"
+                      onClick={() => onOpenPreferredIde(targetWorkspacePath)}
+                    />
+                  }
+                >
+                  <ExternalLink className="size-3.5 shrink-0 text-muted-foreground" />
+                  <span className="truncate">{t("panel.ide.openExternal")}</span>
+                </TooltipTrigger>
+                <TooltipContent side="bottom" sideOffset={6}>
+                  {t("panel.ide.openExternalHint")}
+                </TooltipContent>
+              </Tooltip>
             ) : null}
           </EmptyContent>
         ) : null}
@@ -192,6 +204,23 @@ export function PanelShell({
     activeEl?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [activeId, tabs.length]);
 
+  // Attach non-passive wheel listener so vertical wheel scrolls the horizontal tab strip without console warnings.
+  // Re-run whenever `hasTabs` toggles (`0 -> 1` tabs mounts `<TabsList>` for the first time or creates a fresh DOM node).
+  const hasTabs = tabs.length > 0;
+  useEffect(() => {
+    if (!hasTabs) return;
+    const el = tabListRef.current;
+    if (el === null) return;
+    const onWheel = (event: WheelEvent): void => {
+      if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+      if (el.scrollWidth <= el.clientWidth) return;
+      event.preventDefault();
+      el.scrollLeft += event.deltaY;
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [hasTabs]);
+
   const handleTabChange = (nextId: unknown): void => {
     if (typeof nextId !== "string") return;
     const match = tabs.find((tab) => panelTabId(tab.kind, tab.key) === nextId);
@@ -222,16 +251,10 @@ export function PanelShell({
           <div className="flex min-w-0 flex-1 items-center gap-1">
             <TabsList
               ref={tabListRef}
-              variant="line"
+              variant="pill"
+              size="auto"
               aria-label={t("panel.tabsLabel")}
-              onWheel={(event) => {
-                if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
-                const el = event.currentTarget;
-                if (el.scrollWidth <= el.clientWidth) return;
-                event.preventDefault();
-                el.scrollLeft += event.deltaY;
-              }}
-              className="h-auto! w-auto max-w-full min-w-0 shrink justify-start gap-1 overflow-x-auto p-0 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+              className="w-auto max-w-full min-w-0 shrink justify-start gap-1 scroll-fade-x overflow-x-auto p-0 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
             >
               {tabs.map((tab) => {
                 const id = panelTabId(tab.kind, tab.key);
@@ -258,12 +281,15 @@ export function PanelShell({
                         event.preventDefault();
                         onCloseTab(tab.kind, tab.key);
                       }}
-                      className="h-7 w-full min-w-0 flex-none cursor-pointer gap-1.5 overflow-hidden rounded-md pr-7 pl-2 text-xs font-normal after:hidden not-data-active:group-hover/tab:bg-accent/50! data-active:bg-accent! data-active:font-medium data-active:text-accent-foreground!"
+                      className="h-7 w-full min-w-0 flex-none cursor-pointer gap-1 overflow-hidden rounded-md pl-2 pr-6 text-xs font-normal transition-[background-color,color] duration-150 not-data-active:group-hover/tab:bg-muted data-active:font-medium"
                     >
                       <Icon className="size-3.5 shrink-0 opacity-80" aria-hidden="true" />
                       <span className="min-w-0 truncate">{title}</span>
                       {tab.dirty === true ? (
-                        <span className="size-1.5 shrink-0 rounded-full bg-foreground/70" aria-hidden="true" />
+                        <>
+                          <span className="size-1.5 shrink-0 rounded-full bg-foreground/70" aria-hidden="true" />
+                          <span className="sr-only">{t("panel.unsaved")}</span>
+                        </>
                       ) : null}
                       {tab.badge !== undefined && tab.badge > 0 ? (
                         <Badge variant="secondary" className="px-1.5 tabular-nums">
@@ -271,76 +297,52 @@ export function PanelShell({
                         </Badge>
                       ) : null}
                     </TabsTrigger>
-                    <Tooltip>
-                      <TooltipTrigger
-                        render={
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon-xs"
-                            aria-label={t("panel.closeTab")}
-                            className={cn(
-                              "absolute right-1 z-10 size-5 text-muted-foreground transition-opacity hover:bg-background/70 hover:text-foreground focus-visible:opacity-100",
-                              isActive
-                                ? "opacity-75 hover:opacity-100"
-                                : "opacity-0 group-hover/tab:opacity-75 hover:opacity-100",
-                            )}
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              onCloseTab(tab.kind, tab.key);
-                            }}
-                          />
-                        }
-                      >
-                        <X className="size-3" />
-                      </TooltipTrigger>
-                      <TooltipContent side="bottom">{t("panel.closeTab")}</TooltipContent>
-                    </Tooltip>
+                    <IconActionButton
+                      tooltip={t("panel.closeTab")}
+                      side="bottom"
+                      size="icon-xs"
+                      tabIndex={isActive ? 0 : -1}
+                      className={cn(
+                        "absolute right-0.5 z-10 size-5 text-muted-foreground transition-opacity hover:text-foreground group-focus-within/tab:opacity-100 pointer-coarse:opacity-100",
+                        isActive
+                          ? "opacity-75 hover:bg-background/70 hover:opacity-100"
+                          : "pointer-events-none opacity-0 group-hover/tab:pointer-events-auto group-hover/tab:opacity-75 group-focus-within/tab:pointer-events-auto group-focus-within/tab:opacity-75 hover:bg-accent hover:opacity-100 focus-visible:opacity-100 pointer-coarse:pointer-events-auto",
+                      )}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onCloseTab(tab.kind, tab.key);
+                      }}
+                    >
+                      <X className="size-3" />
+                    </IconActionButton>
                   </div>
                 );
               })}
             </TabsList>
 
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label={t("panel.newTab")}
-                    data-panel-new-tab=""
-                    className="shrink-0 text-muted-foreground hover:text-foreground"
-                    onClick={onNewTab}
-                  />
-                }
-              >
-                <Plus className="size-4" />
-              </TooltipTrigger>
-              <TooltipContent side="bottom" sideOffset={6}>
-                {t("panel.newTab")}
-              </TooltipContent>
-            </Tooltip>
+            <IconActionButton
+              tooltip={t("panel.newTab")}
+              side="bottom"
+              sideOffset={6}
+              data-panel-new-tab=""
+              className="shrink-0 text-muted-foreground hover:text-foreground"
+              onClick={onNewTab}
+            >
+              <Plus className="size-4" />
+            </IconActionButton>
           </div>
         )}
 
         {!narrow ? (
-          <Tooltip>
-            <TooltipTrigger render={<span className="inline-flex shrink-0" />}>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label={t("panel.closePanel")}
-                className="text-muted-foreground hover:text-foreground"
-                onClick={closeAside}
-              >
-                <X className="size-3.5" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom" sideOffset={6}>
-              {t("panel.closePanel")}
-            </TooltipContent>
-          </Tooltip>
+          <IconActionButton
+            tooltip={t("panel.closePanel")}
+            side="bottom"
+            sideOffset={6}
+            className="shrink-0 text-muted-foreground hover:text-foreground"
+            onClick={closeAside}
+          >
+            <X className="size-3.5" />
+          </IconActionButton>
         ) : null}
       </div>
 
@@ -381,7 +383,7 @@ export function PanelShell({
                     onOpenPreferredIde={onOpenPreferredIde}
                   />
                 ) : def === undefined ? (
-                  <div className="flex size-full items-center justify-center p-6">
+                  <div className="flex size-full items-center justify-center overflow-y-auto p-6">
                     <Empty>
                       <EmptyHeader>
                         <EmptyTitle>{t("panel.unknownKindTitle")}</EmptyTitle>
@@ -401,6 +403,7 @@ export function PanelShell({
                     active={isActive}
                     close={() => onCloseTab(tab.kind, tab.key)}
                     updateTab={(patch) => onUpdateTab(tab.kind, tab.key, patch)}
+                    useSource={usePanelSource}
                     deps={def.deps}
                   />
                 )}

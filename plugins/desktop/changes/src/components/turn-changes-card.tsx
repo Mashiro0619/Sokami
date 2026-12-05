@@ -4,6 +4,8 @@ import type { ChangedFile } from "@sokami/host-changes/protocol";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
+import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import {
   ChevronDown,
@@ -18,6 +20,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import type { TurnChangesCardProps } from "../entries.ts";
+import { splitFilePath } from "../review-helpers.ts";
 import { findTurnChanges } from "../store.ts";
 import { ConflictDialog, type ConflictDialogState } from "./conflict-dialog.tsx";
 
@@ -56,6 +59,7 @@ export function TurnChangesCard({
 
   const [expanded, setExpanded] = useState(false);
   const [busyMode, setBusyMode] = useState<"undo" | "redo" | null>(null);
+  const busySlow = useLasting(busyMode !== null);
   const [conflict, setConflict] = useState<ConflictDialogState | null>(null);
 
   if (turnChanges === undefined || turnChanges.files.length === 0) return null;
@@ -97,9 +101,11 @@ export function TurnChangesCard({
       className="mt-3 overflow-hidden rounded-xl border border-border/80 bg-card/70 text-foreground"
     >
       <div className="flex flex-wrap items-center gap-2 px-3 py-2">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
           <FileDiff className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-          <span className="truncate text-xs font-medium">{t("changes.card.title", { count: totalFiles })}</span>
+          <span className="whitespace-nowrap text-xs font-medium">
+            {t("changes.card.title", { count: totalFiles })}
+          </span>
           <span className="inline-flex items-center gap-1.5 font-mono text-xs tabular-nums">
             {turnChanges.additions > 0 ? <span className="text-success">+{turnChanges.additions}</span> : null}
             {turnChanges.deletions > 0 ? <span className="text-destructive">−{turnChanges.deletions}</span> : null}
@@ -132,7 +138,7 @@ export function TurnChangesCard({
               disabled={actionDisabled}
               onClick={() => void runAction("undo")}
             >
-              {busyMode === "undo" ? <Spinner className="size-3" /> : <Undo2 className="size-3.5" />}
+              {busyMode === "undo" && busySlow ? <Spinner className="size-3" /> : <Undo2 className="size-3.5" />}
               <span>{busyMode === "undo" ? t("changes.card.undoing") : t("changes.card.undo")}</span>
             </Button>
           ) : null}
@@ -146,7 +152,7 @@ export function TurnChangesCard({
               disabled={actionDisabled}
               onClick={() => void runAction("redo")}
             >
-              {busyMode === "redo" ? <Spinner className="size-3" /> : <Redo2 className="size-3.5" />}
+              {busyMode === "redo" && busySlow ? <Spinner className="size-3" /> : <Redo2 className="size-3.5" />}
               <span>{busyMode === "redo" ? t("changes.card.redoing") : t("changes.card.redo")}</span>
             </Button>
           ) : null}
@@ -163,14 +169,34 @@ export function TurnChangesCard({
               onClick={() => onOpenReview(sessionId, turn.id, file.path)}
             >
               <FileStatusIcon status={file.status} />
-              <span
-                className={cn(
-                  "min-w-0 flex-1 truncate font-mono text-xs",
-                  file.state === "reverted" && "text-muted-foreground line-through",
-                )}
-              >
-                {file.display}
-              </span>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <span
+                      className={cn(
+                        "flex min-w-0 flex-1 items-baseline overflow-hidden font-mono text-xs",
+                        file.state === "reverted" && "text-muted-foreground line-through",
+                      )}
+                    />
+                  }
+                >
+                  {(() => {
+                    const { dir, base } = splitFilePath(file.display);
+                    const reverted = file.state === "reverted";
+                    return (
+                      <>
+                        {dir !== "" ? <span className="min-w-0 truncate text-muted-foreground">{dir}</span> : null}
+                        <span
+                          className={cn("max-w-full shrink-0 truncate font-medium", !reverted && "text-foreground")}
+                        >
+                          {base}
+                        </span>
+                      </>
+                    );
+                  })()}
+                </TooltipTrigger>
+                <TooltipContent className="break-all font-mono">{file.display}</TooltipContent>
+              </Tooltip>
               {file.state === "reverted" ? <Badge variant="secondary">{t("changes.card.revertedBadge")}</Badge> : null}
               {file.hasOverrideBackup === true ? (
                 <Badge variant="warning">{t("changes.card.backupBadge")}</Badge>

@@ -110,8 +110,8 @@ export function TerminalSettingsSection({
         below={errorKey === "term" ? <RowError>{t("terminal.settings.saveFailed")}</RowError> : undefined}
       >
         <Select value={defaultShell} disabled={!connected || savingKey === "term"} onValueChange={handleShellChange}>
-          <SelectTrigger className="w-56" aria-label={t("terminal.settings.defaultShell")}>
-            <SelectValue>{shellLabel(defaultShell)}</SelectValue>
+          <SelectTrigger className="w-64 max-w-full" aria-label={t("terminal.settings.defaultShell")}>
+            <SelectValue className="truncate">{shellLabel(defaultShell)}</SelectValue>
           </SelectTrigger>
           <SelectContent align="end">
             {SHELL_OPTIONS.map((pref) => {
@@ -136,8 +136,8 @@ export function TerminalSettingsSection({
           disabled={!connected || savingKey === "agent"}
           onValueChange={handleAgentShellChange}
         >
-          <SelectTrigger className="w-56" aria-label={t("terminal.settings.agentShell")}>
-            <SelectValue>{shellLabel(agentShell)}</SelectValue>
+          <SelectTrigger className="w-64 max-w-full" aria-label={t("terminal.settings.agentShell")}>
+            <SelectValue className="truncate">{shellLabel(agentShell)}</SelectValue>
           </SelectTrigger>
           <SelectContent align="end">
             {AGENT_SHELL_OPTIONS.map((pref) => {

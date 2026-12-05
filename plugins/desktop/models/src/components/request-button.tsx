@@ -1,4 +1,4 @@
-// A button that may be unavailable for a reason the user can read, and one that is only an icon.
+// A button that may be unavailable for a reason the user can read.
 
 import { Button } from "@sokami/ui-desktop/components/button";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
@@ -36,27 +36,5 @@ export function RequestButton({ reason, hint, busy = false, disabled, children, 
       <TooltipTrigger render={<span className="inline-flex" />}>{button}</TooltipTrigger>
       <TooltipContent>{tip}</TooltipContent>
     </Tooltip>
-  );
-}
-
-export interface IconButtonProps extends Omit<ComponentProps<typeof Button>, "aria-label"> {
-  /** The accessible name. */
-  label: string;
-  /** The hover hint; the label when not given. */
-  hint?: string;
-  reason?: string | null;
-}
-
-/** A button that shows only an icon: it always has a name and a hint. */
-export function IconButton({
-  label,
-  hint,
-  reason = null,
-  variant = "ghost",
-  size = "icon-sm",
-  ...props
-}: IconButtonProps) {
-  return (
-    <RequestButton {...props} variant={variant} size={size} aria-label={label} reason={reason} hint={hint ?? label} />
   );
 }

@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { copyFile, mkdir, readdir, readlink, rename, rm, rmdir, stat, symlink } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, resolve, win32 } from "node:path";
 import type { HomeChangeMode, HomeTargetInspection } from "../shared/ipc.ts";
 import { isFullAbsolutePath, normalizeHomePath, writeBootstrap } from "./data-root.ts";
 import { text } from "./strings.ts";
@@ -110,13 +110,17 @@ export function inspectTargetHome(
   platform: NodeJS.Platform = process.platform,
 ): HomeTargetInspection {
   if (!isFullAbsolutePath(target, platform)) return { ok: false, reason: "not_absolute" };
-  const resolvedTarget = resolve(target);
+  const pathApi = platform === "win32" ? win32 : posix;
+  const resolvedTarget = pathApi.resolve(target);
+  const realTarget = resolveRealPath(resolvedTarget);
   const normCurrent = normalizeHomePath(resolveRealPath(currentHome), platform);
-  const normTarget = normalizeHomePath(resolveRealPath(resolvedTarget), platform);
+  const normTarget = normalizeHomePath(realTarget, platform);
   if (normCurrent === normTarget) return { ok: false, reason: "same_as_current" };
   if (isStrictSubpath(normCurrent, normTarget, platform)) return { ok: false, reason: "inside_current" };
   if (isStrictSubpath(normTarget, normCurrent, platform)) return { ok: false, reason: "contains_current" };
-  if (dirname(resolvedTarget) === resolvedTarget) return { ok: false, reason: "drive_root" };
+  if (pathApi.dirname(resolvedTarget) === resolvedTarget || pathApi.dirname(realTarget) === realTarget) {
+    return { ok: false, reason: "drive_root" };
+  }
 
   if (!existsSync(resolvedTarget)) {
     return { ok: true, target: resolvedTarget, state: "empty", recommendedMode: "migrate" };

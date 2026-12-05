@@ -13,10 +13,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@sokami/ui-desktop/components/dialog";
+import { Empty, EmptyDescription, EmptyHeader } from "@sokami/ui-desktop/components/empty";
 import { Label } from "@sokami/ui-desktop/components/label";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Switch } from "@sokami/ui-desktop/components/switch";
 import { Details } from "@sokami/ui-desktop/composed/details";
+import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { CircleAlert } from "lucide-react";
 import { useEffect, useId, useRef } from "react";
 import type { PageHandlers } from "../entries.ts";
@@ -205,6 +207,7 @@ function ReadyBody({ dialog, providerProtocol, models, t, handlers }: ReadyBodyP
 }
 
 export interface RemoteDialogViewProps {
+  open: boolean;
   dialog: RemoteDialog;
   /** The name of the provider the models come from. */
   providerName: string;
@@ -212,19 +215,24 @@ export interface RemoteDialogViewProps {
   connected: boolean;
   t: Translate;
   handlers: PageHandlers;
+  onExited?(): void;
 }
 
 /** Mounted for one opening of the dialog. While models are being added it cannot be closed, only stopped. */
 export function RemoteDialogView({
+  open,
   dialog,
   providerName,
   providerProtocol,
   connected,
   t,
   handlers,
+  onExited,
 }: RemoteDialogViewProps) {
   const { phase } = dialog;
   const adding = dialog.adding;
+  const stoppingSlow = useLasting(dialog.stopping);
+  const loadingSlow = useLasting(phase.status === "loading");
   const reason = connected ? null : t("models.common.disconnected");
   const [content, focusAfter] = useFocusAfter<HTMLDivElement>();
   const pending = phase.status === "ready" ? pendingSelection(phase.models, dialog.selected, dialog.added) : [];
@@ -237,16 +245,19 @@ export function RemoteDialogView({
 
   return (
     <Dialog
-      open
-      onOpenChange={(open, details) => {
-        if (open || adding !== null) return;
-        // A click beside the dialog does not throw away what was ticked.
+      open={open}
+      onOpenChange={(nextOpen, details) => {
+        if (nextOpen || adding !== null) return;
+        // Accidental clicks beside the dialog do not throw away what was ticked (README: Escape still closes).
         if (details.reason === "outside-press" && pending.length > 0) return;
         handlers.onCloseDialog();
       }}
+      onOpenChangeComplete={(nextOpen) => {
+        if (!nextOpen) onExited?.();
+      }}
     >
       {/* Where the focus goes afterwards is the page's: the dialog is gone the moment it closes. */}
-      <DialogContent ref={content} finalFocus={false} className="flex max-h-[calc(100dvh-2rem)] flex-col sm:max-w-130">
+      <DialogContent ref={content} finalFocus={false} className="flex max-h-[calc(100dvh-48px)] flex-col sm:max-w-130">
         <DialogHeader>
           <DialogTitle>{t("models.remote.title", { name: providerName })}</DialogTitle>
           {/* The dialog's description for a screen reader is what the body says. */}
@@ -254,10 +265,14 @@ export function RemoteDialogView({
         </DialogHeader>
 
         {phase.status === "loading" ? (
-          <p role="status" className="flex items-center gap-2 py-4 text-sm text-muted-foreground">
-            <Spinner />
-            {t("models.remote.loading")}
-          </p>
+          loadingSlow ? (
+            <p role="status" className="flex items-center gap-2 py-4 text-sm text-muted-foreground">
+              <Spinner />
+              {t("models.remote.loading")}
+            </p>
+          ) : (
+            <div className="py-4" aria-busy="true" />
+          )
         ) : phase.status === "failed" ? (
           <div className="flex flex-col gap-2">
             <NoticeText notice={{ message: "models.remote.failed", details: null }} t={t} />
@@ -278,7 +293,11 @@ export function RemoteDialogView({
             handlers={handlers}
           />
         ) : (
-          <p className="py-4 text-sm text-muted-foreground">{t("models.remote.empty")}</p>
+          <Empty className="border-0 py-6">
+            <EmptyHeader>
+              <EmptyDescription>{t("models.remote.empty")}</EmptyDescription>
+            </EmptyHeader>
+          </Empty>
         )}
 
         {reason === null ? null : (
@@ -296,7 +315,8 @@ export function RemoteDialogView({
               focusableWhenDisabled
               onClick={handlers.onStopRemote}
             >
-              {t("models.remote.stop")}
+              {stoppingSlow ? <Spinner /> : null}
+              {dialog.stopping ? t("models.remote.stopping") : t("models.remote.stop")}
             </Button>
           ) : (
             <Button data-remote-close="" variant="outline" onClick={handlers.onCloseDialog}>

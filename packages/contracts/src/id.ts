@@ -17,7 +17,6 @@ export type IdPrefix =
   | "job"
   | "clr"
   | "trm"
-  | "mcp"
   | "wkt"
   | "mem"
   | "hok";
@@ -40,7 +39,6 @@ export type QueuedMessageId = Id<"que">;
 export type BackgroundJobId = Id<"job">;
 export type ClarificationId = Id<"clr">;
 export type TerminalId = Id<"trm">;
-export type McpServerId = Id<"mcp">;
 export type WorktreeId = Id<"wkt">;
 export type MemoryTombstoneId = Id<"mem">;
 export type HookRunId = Id<"hok">;

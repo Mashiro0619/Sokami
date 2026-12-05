@@ -52,6 +52,8 @@ export interface ListInjected {
     renameCommand: Source<CommandState>;
     deleteCommand: Source<CommandState>;
   };
+  /** Formats a timestamp as a localized relative age string. */
+  formatRelativeTime(timestamp: number, now?: number): string;
   /** Each runs the command of the same name. */
   onOpen(id: SessionId): void;
   onOpenInSplit(id: SessionId): void;

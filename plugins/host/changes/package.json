@@ -10,13 +10,13 @@
   "dependencies": {
     "@deepseek-ai/cordis": "4.1.0",
     "@sokami/contracts": "workspace:*",
+    "@sokami/process-tree": "workspace:*",
     "@sokami/text-io": "workspace:*",
     "diff": "9.0.0",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@sokami/host-platform": "workspace:*",
-    "@sokami/host-projects": "workspace:*",
     "@sokami/host-rpc": "workspace:*",
     "@sokami/host-sessions": "workspace:*",
     "@sokami/host-storage": "workspace:*",

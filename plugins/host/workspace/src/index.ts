@@ -11,19 +11,7 @@ import { WorkspaceLimits } from "./protocol.ts";
 import { WorkspaceService } from "./service.ts";
 import { createWatchManager } from "./watcher.ts";
 
-export { findProjectFiles, scoreFileMatch } from "./find-files.ts";
-export type {
-  WorkspaceChangedNotification,
-  WorkspaceEntry,
-  WorkspaceEntryKind,
-  WorkspaceFindFileMatch,
-  WorkspaceFindFilesResult,
-  WorkspaceListResult,
-  WorkspaceReadFileResult,
-  WorkspaceWriteFileResult,
-} from "./protocol.ts";
-export { WorkspaceErrorCode, WorkspaceLimits } from "./protocol.ts";
-export { WorkspaceService } from "./service.ts";
+export type { WorkspaceService } from "./service.ts";
 
 declare module "@deepseek-ai/cordis" {
   interface Context {
@@ -31,7 +19,7 @@ declare module "@deepseek-ai/cordis" {
   }
   interface Events {
     /** Emitted after `workspace/writeFile` saves a text file cleanly to disk. */
-    "workspace/fileWritten"(info: { projectId: ProjectId | null; absPath: string }): void;
+    "workspace/fileWritten"(info: { projectId: ProjectId | null; absPath: string; workspaceRoot?: string }): void;
   }
 }
 
@@ -93,6 +81,11 @@ const watchParamsSchema: z.ZodType<ParamsOf<"workspace/watch">> = z
   })
   .refine(hasTarget, "projectId or sessionId is required");
 
+const exportSessionParamsSchema: z.ZodType<ParamsOf<"workspace/exportSession">> = z.strictObject({
+  sessionId: sessionIdSchema,
+  targetPath: z.string().min(1).max(4096),
+});
+
 export function apply(ctx: Context, config: z.output<typeof Config>): void {
   const logger = ctx.logger;
   const watcher = createWatchManager({
@@ -139,9 +132,7 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     inject: ["sessions"],
     apply(inner: Context) {
       sessions = inner.sessions;
-      inner.on("sessions/deleted", (sessionId) => {
-        void service.dropSession(sessionId);
-      });
+      inner.on("sessions/deleted", (sessionId) => service.dropSession(sessionId));
       inner.effect(() => () => {
         sessions = undefined;
       });
@@ -152,9 +143,8 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     void watcher.dispose();
   });
 
-  ctx.on("projects/removed", (projectId) => {
-    void service.dropProject(projectId);
-  });
+  ctx.on("projects/removed", (projectId) => service.dropProject(projectId));
+  ctx.on("projects/relocated", (projectId) => service.dropProject(projectId));
 
   ctx.rpc.method("workspace/list", {
     params: listParamsSchema,
@@ -173,7 +163,14 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
         ...(sessionId !== undefined ? { sessionId } : {}),
       });
       if (result.ok) {
-        ctx.parallel("workspace/fileWritten", { projectId: projectId ?? null, absPath: result.path }).catch(() => {});
+        const wtPath = sessionId !== undefined ? sessions?.getSummary(sessionId)?.worktree?.path : undefined;
+        ctx
+          .parallel("workspace/fileWritten", {
+            projectId: projectId ?? null,
+            absPath: result.path,
+            ...(wtPath !== undefined && wtPath !== "" ? { workspaceRoot: wtPath } : {}),
+          })
+          .catch(() => {});
       }
       return result;
     },
@@ -191,5 +188,9 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     handler: async ({ projectId, sessionId, relPaths }) => ({
       watched: await service.unwatch(projectId, relPaths, sessionId),
     }),
+  });
+  ctx.rpc.method("workspace/exportSession", {
+    params: exportSessionParamsSchema,
+    handler: ({ sessionId, targetPath }) => service.exportSession(sessionId, targetPath),
   });
 }

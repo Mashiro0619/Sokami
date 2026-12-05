@@ -28,6 +28,7 @@ export const zhCN = {
   "theme.appearance.fontEmpty": "没有匹配的字体。",
   "theme.appearance.fontLoading": "正在读取系统字体…",
   "theme.appearance.fontLoadFailed": "未能读取系统字体列表，当前可恢复为默认字体。",
+  "theme.appearance.fontLoadRetry": "重试",
   "theme.appearance.fontGroupDefault": "默认",
   "theme.appearance.fontGroupCjk": "中文字体",
   "theme.appearance.fontGroupLatin": "西文与通用字体",

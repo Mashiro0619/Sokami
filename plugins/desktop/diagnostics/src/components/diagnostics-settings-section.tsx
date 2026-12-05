@@ -7,11 +7,56 @@ import { Input } from "@sokami/ui-desktop/components/input";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Switch } from "@sokami/ui-desktop/components/switch";
+import { ConfirmDialog } from "@sokami/ui-desktop/composed/confirm-dialog";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { SettingGroup, SettingRow } from "@sokami/ui-desktop/composed/setting-row";
+import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { Plus, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { DiagnosticsSettingsProps } from "../entries.ts";
+
+const EMPTY_SERVERS: Readonly<Record<string, LspServerConfig>> = {};
+const LSP_EXTENSION_RE = /^\.[a-z0-9][a-z0-9._-]*$/i;
+
+function tokenizeArgs(raw: string): string[] | null {
+  const out: string[] = [];
+  let buf = "";
+  let quote: '"' | "'" | null = null;
+  let hasToken = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i] ?? "";
+    if (quote !== null) {
+      if (ch === "\\" && quote === '"' && i + 1 < raw.length && (raw[i + 1] === '"' || raw[i + 1] === "\\")) {
+        buf += raw[++i] ?? "";
+        continue;
+      }
+      if (ch === quote) {
+        quote = null;
+        continue;
+      }
+      buf += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      hasToken = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (hasToken) {
+        out.push(buf);
+        buf = "";
+        hasToken = false;
+      }
+      continue;
+    }
+    buf += ch;
+    hasToken = true;
+  }
+  if (quote !== null) return null;
+  if (hasToken) out.push(buf);
+  return out;
+}
 
 export function DiagnosticsSettingsSection({
   t,
@@ -36,7 +81,8 @@ export function DiagnosticsSettingsSection({
   const autoAfterEdit = useAutoAfterEdit() ?? true;
   const customCommand = useCustomCommand() ?? "";
   const lspEnabled = useLspEnabled() ?? false;
-  const lspServers = useLspServers() ?? {};
+  const lspServers = useLspServers() ?? EMPTY_SERVERS;
+  const statusSeqRef = useRef(0);
 
   const [cmdDraft, setCmdDraft] = useState(customCommand);
   const [saving, setSaving] = useState<string | null>(null);
@@ -47,6 +93,8 @@ export function DiagnosticsSettingsSection({
   const [lspStatusList, setLspStatusList] = useState<readonly LspServerStatus[]>([]);
   const [loadingStatus, setLoadingStatus] = useState(false);
   const [restartingLsp, setRestartingLsp] = useState(false);
+  const loadingStatusSlow = useLasting(loadingStatus);
+  const restartingLspSlow = useLasting(restartingLsp);
 
   // New custom LSP server form fields (`lsp.servers`).
   const [newId, setNewId] = useState("");
@@ -54,6 +102,7 @@ export function DiagnosticsSettingsSection({
   const [newArgs, setNewArgs] = useState("--stdio");
   const [newExts, setNewExts] = useState("");
   const [serverFormError, setServerFormError] = useState<string | null>(null);
+  const [removeServerId, setRemoveServerId] = useState<string | null>(null);
 
   useEffect(() => {
     setCmdDraft(customCommand);
@@ -64,21 +113,23 @@ export function DiagnosticsSettingsSection({
 
   const refreshLspStatus = useCallback(
     async (notifyOnError = false): Promise<void> => {
+      const seq = ++statusSeqRef.current;
       if (!connected || activeProjectId === null) {
         setLspStatusList([]);
+        setLoadingStatus(false);
         return;
       }
       setLoadingStatus(true);
       try {
         const res = await onFetchLspStatus(activeProjectId);
-        setLspStatusList(res.servers);
+        if (seq === statusSeqRef.current) setLspStatusList(res.servers);
       } catch (error) {
-        if (notifyOnError) {
+        if (notifyOnError && seq === statusSeqRef.current) {
           const reason = error instanceof Error ? error.message : String(error);
           toast.error(t("diagnostics.settings.lspStatusFailed", { reason }));
         }
       } finally {
-        setLoadingStatus(false);
+        if (seq === statusSeqRef.current) setLoadingStatus(false);
       }
     },
     [connected, activeProjectId, onFetchLspStatus, t],
@@ -89,14 +140,16 @@ export function DiagnosticsSettingsSection({
   useEffect(() => {
     if (connected && activeProjectId !== null && lspEnabled) {
       void refreshLspStatus(false);
-    } else if (!connected || activeProjectId === null) {
+    } else {
+      statusSeqRef.current += 1;
       setLspStatusList([]);
+      setLoadingStatus(false);
     }
   }, [connected, activeProjectId, lspEnabled, lspServers, refreshLspStatus]);
 
-  const runSave = (key: string, promise: Promise<void>, onSuccess?: () => void): void => {
+  const runSave = (key: string, promise: Promise<void>, onSuccess?: () => void): Promise<void> => {
     setSaving(key);
-    promise
+    return promise
       .then(
         () => {
           setErrorKey(null);
@@ -130,14 +183,17 @@ export function DiagnosticsSettingsSection({
       .map((ext) => ext.trim())
       .filter((ext) => ext !== "")
       .map((ext) => (ext.startsWith(".") ? ext.toLowerCase() : `.${ext.toLowerCase()}`));
-    if (id === "" || command === "" || extensions.length === 0) {
+    const args = tokenizeArgs(newArgs);
+    if (
+      id === "" ||
+      command === "" ||
+      extensions.length === 0 ||
+      extensions.some((ext) => !LSP_EXTENSION_RE.test(ext)) ||
+      args === null
+    ) {
       setServerFormError(t("diagnostics.settings.lspServerInvalid"));
       return;
     }
-    const args = newArgs
-      .split(/\s+/)
-      .map((part) => part.trim())
-      .filter((part) => part !== "");
     const nextEntry: LspServerConfig = {
       command,
       ...(args.length > 0 ? { args } : {}),
@@ -153,9 +209,9 @@ export function DiagnosticsSettingsSection({
     });
   };
 
-  const handleRemoveCustomServer = (id: string): void => {
+  const handleRemoveCustomServer = (id: string): Promise<void> => {
     const { [id]: _removed, ...rest } = lspServers;
-    runSave("lspServers", onSetLspServers(rest));
+    return runSave("lspServers", onSetLspServers(rest));
   };
 
   const customServerEntries = Object.entries(lspServers);
@@ -272,7 +328,7 @@ export function DiagnosticsSettingsSection({
             disabled={!connected || activeProjectId === null || loadingStatus}
             onClick={() => void refreshLspStatus(true)}
           >
-            {loadingStatus ? <Spinner className="size-3.5" /> : <RefreshCw className="size-3.5" />}
+            {loadingStatusSlow ? <Spinner className="size-3.5" /> : <RefreshCw className="size-3.5" />}
             <span>{t("diagnostics.settings.lspRefresh")}</span>
           </Button>
           <Button
@@ -282,7 +338,7 @@ export function DiagnosticsSettingsSection({
             disabled={!connected || activeProjectId === null || !lspEnabled || restartingLsp}
             onClick={() => void handleRestartLsp()}
           >
-            {restartingLsp ? <Spinner className="size-3.5" /> : <RotateCcw className="size-3.5" />}
+            {restartingLspSlow ? <Spinner className="size-3.5" /> : <RotateCcw className="size-3.5" />}
             <span>{t("diagnostics.settings.lspRestart")}</span>
           </Button>
         </div>
@@ -315,7 +371,7 @@ export function DiagnosticsSettingsSection({
                       variant="ghost"
                       disabled={!connected || saving === "lspServers"}
                       aria-label={t("diagnostics.settings.lspServerRemove")}
-                      onClick={() => handleRemoveCustomServer(id)}
+                      onClick={() => setRemoveServerId(id)}
                     >
                       <Trash2 className="size-3.5 text-muted-foreground hover:text-destructive" />
                     </Button>
@@ -387,6 +443,21 @@ export function DiagnosticsSettingsSection({
       >
         <span />
       </SettingRow>
+      <ConfirmDialog
+        open={removeServerId !== null}
+        onOpenChange={(open) => {
+          if (!open) setRemoveServerId(null);
+        }}
+        title={t("diagnostics.settings.lspRemoveConfirmTitle")}
+        description={t("diagnostics.settings.lspRemoveConfirmBody", { id: removeServerId ?? "" })}
+        cancelLabel={t("diagnostics.settings.lspRemoveConfirmCancel")}
+        confirmLabel={t("diagnostics.settings.lspServerRemove")}
+        confirmVariant="destructive"
+        onConfirm={() => {
+          if (removeServerId === null) return;
+          return handleRemoveCustomServer(removeServerId);
+        }}
+      />
     </SettingGroup>
   );
 }

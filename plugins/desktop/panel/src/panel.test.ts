@@ -157,10 +157,15 @@ test("new-tab page replaces itself in-place on launch, cleans up when focusing a
   );
   assert.equal(model.activeTabSource.getSnapshot()?.kind, NEW_TAB_KIND);
   assert.equal(savedLayouts.length, savesAfterA);
+  // Trigger a fresh layout save from SCOPE_B while NEW_TAB_KIND stays open in PRJ_A so `serializePanelLayout` runs over PRJ_A.
+  model.setScope(SCOPE_B);
+  model.open({ kind: "files.editor", key: "other.ts", params: { name: "other.ts" } });
+  assert.ok(savedLayouts.length > savesAfterA);
   assert.deepEqual(
-    model.getLayoutSnapshot()[PRJ_A]?.tabs.map((t) => t.key),
+    savedLayouts.at(-1)?.[PRJ_A]?.tabs.map((t) => t.key),
     ["a.ts"],
   );
+  model.setScope(SCOPE_A);
 
   // Launching a new view from the active New Tab replaces it in-place.
   model.open({ kind: "files.editor", key: "b.ts", params: { name: "b.ts" } });

@@ -1,8 +1,8 @@
 // Settings section mounted in `settings.chat.section`: Agent history search toggles and local FTS5 index maintenance.
 
 import type { Translate } from "@sokami/desktop-i18n";
+import type { SourceHook } from "@sokami/desktop-slots";
 import type { SearchModelToolScope, SearchStatus } from "@sokami/host-search/protocol";
-import type { Source } from "@sokami/store";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
@@ -12,13 +12,13 @@ import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { SettingGroup, SettingRow } from "@sokami/ui-desktop/composed/setting-row";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { RefreshCw } from "lucide-react";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useState } from "react";
 
 export interface SearchSettingsSectionProps {
   readonly t: Translate;
-  readonly connectedSource: Source<boolean>;
-  readonly modelToolEnabledSource: Source<boolean | undefined>;
-  readonly modelToolDefaultScopeSource: Source<SearchModelToolScope | undefined>;
+  readonly useConnected: SourceHook<boolean>;
+  readonly useModelToolEnabled: SourceHook<boolean | undefined>;
+  readonly useModelToolDefaultScope: SourceHook<SearchModelToolScope | undefined>;
   onSetModelToolEnabled(enabled: boolean): Promise<void>;
   onSetModelToolDefaultScope(scope: SearchModelToolScope): Promise<void>;
   onStatus(): Promise<SearchStatus>;
@@ -28,19 +28,17 @@ export interface SearchSettingsSectionProps {
 /** Exposes Agent session-search preferences and FTS5 rebuild inside Settings -> Chat. */
 export function SearchSettingsSection({
   t,
-  connectedSource,
-  modelToolEnabledSource,
-  modelToolDefaultScopeSource,
+  useConnected,
+  useModelToolEnabled,
+  useModelToolDefaultScope,
   onSetModelToolEnabled,
   onSetModelToolDefaultScope,
   onStatus,
   onRebuild,
 }: SearchSettingsSectionProps) {
-  const connected = useSyncExternalStore(connectedSource.subscribe, connectedSource.getSnapshot);
-  const modelToolEnabled =
-    useSyncExternalStore(modelToolEnabledSource.subscribe, modelToolEnabledSource.getSnapshot) ?? true;
-  const defaultScope =
-    useSyncExternalStore(modelToolDefaultScopeSource.subscribe, modelToolDefaultScopeSource.getSnapshot) ?? "project";
+  const connected = useConnected();
+  const modelToolEnabled = useModelToolEnabled() ?? true;
+  const defaultScope = useModelToolDefaultScope() ?? "project";
 
   const [status, setStatus] = useState<SearchStatus | null>(null);
   const [rebuilding, setRebuilding] = useState(false);

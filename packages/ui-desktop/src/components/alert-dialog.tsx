@@ -2,11 +2,26 @@
 
 import { AlertDialog as AlertDialogPrimitive } from "@base-ui/react/alert-dialog";
 import { Button } from "@sokami/ui-desktop/components/button";
+import { markModalClosed, useTrackModalClose } from "@sokami/ui-desktop/lib/overlay";
 import { cn } from "cn";
 import type * as React from "react";
 
-function AlertDialog({ ...props }: AlertDialogPrimitive.Root.Props) {
-  return <AlertDialogPrimitive.Root data-slot="alert-dialog" {...props} />;
+function AlertDialog({ onOpenChange, onOpenChangeComplete, ...props }: AlertDialogPrimitive.Root.Props) {
+  useTrackModalClose(props.open);
+  return (
+    <AlertDialogPrimitive.Root
+      data-slot="alert-dialog"
+      onOpenChange={(nextOpen, eventDetails) => {
+        onOpenChange?.(nextOpen, eventDetails);
+        if (!nextOpen && !eventDetails.isCanceled) markModalClosed();
+      }}
+      onOpenChangeComplete={(nextOpen) => {
+        if (!nextOpen) markModalClosed();
+        onOpenChangeComplete?.(nextOpen);
+      }}
+      {...props}
+    />
+  );
 }
 
 function AlertDialogTrigger({ ...props }: AlertDialogPrimitive.Trigger.Props) {
@@ -17,12 +32,13 @@ function AlertDialogPortal({ ...props }: AlertDialogPrimitive.Portal.Props) {
   return <AlertDialogPrimitive.Portal data-slot="alert-dialog-portal" {...props} />;
 }
 
-function AlertDialogOverlay({ className, ...props }: AlertDialogPrimitive.Backdrop.Props) {
+function AlertDialogOverlay({ className, forceRender = true, ...props }: AlertDialogPrimitive.Backdrop.Props) {
   return (
     <AlertDialogPrimitive.Backdrop
       data-slot="alert-dialog-overlay"
+      forceRender={forceRender}
       className={cn(
-        "fixed inset-0 isolate z-50 overscroll-contain bg-black/10 duration-100 [-webkit-app-region:no-drag] supports-backdrop-filter:backdrop-blur-xs data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
+        "fixed inset-0 isolate z-50 overscroll-contain bg-black/25 duration-100 [-webkit-app-region:no-drag] supports-backdrop-filter:backdrop-blur-xs dark:bg-black/55 data-open:animate-in data-open:fade-in-0 data-closed:pointer-events-none data-closed:animate-out data-closed:fade-out-0",
         className,
       )}
       {...props}
@@ -43,9 +59,13 @@ function AlertDialogContent({
       <AlertDialogPrimitive.Popup
         data-slot="alert-dialog-content"
         data-sokami-modal=""
+        data-sokami-modal-blocking=""
         data-size={size}
         className={cn(
-          "group/alert-dialog-content fixed top-1/2 left-1/2 z-50 grid w-full -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl bg-popover p-4 text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none data-[size=default]:max-w-xs data-[size=sm]:max-w-xs data-[size=default]:sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+          "group/alert-dialog-content fixed top-[calc(50%+16px)] left-1/2 z-50 grid max-h-[calc(100dvh-48px)] w-full -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto overscroll-contain rounded-xl bg-popover p-4 text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+          size === "sm"
+            ? "max-w-[min(var(--container-xs),calc(100%-2rem))]"
+            : "max-w-[min(var(--container-xs),calc(100%-2rem))] sm:max-w-sm",
           className,
         )}
         {...props}

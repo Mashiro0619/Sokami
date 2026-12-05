@@ -1,13 +1,14 @@
 // Desktop plugin `composer`: the input area — writing, attachments, `@` mentions, sending, stopping and keeping drafts.
 
 import type { Context } from "@deepseek-ai/cordis";
-import { isId, type ResourceId, type SessionId } from "@sokami/contracts";
+import { isId, type ResourceId } from "@sokami/contracts";
 // Type only: brings in `ctx.native`, `reference/*`, and `resource/*` contracts.
 import type {} from "@sokami/desktop-native";
 import type { Target } from "@sokami/desktop-sessions";
 import type {} from "@sokami/host-references/protocol";
 import type { ResourceMeta } from "@sokami/host-resources/protocol";
 import type { UserAttachment } from "@sokami/host-sessions/protocol";
+import { watchRemoved } from "@sokami/store";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { z } from "zod";
 import type {} from "./commands.ts";
@@ -238,7 +239,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
               await host.request("session/compact", { sessionId: sid });
               toast(i18n.t("composer.slash.builtinCompactDone"));
             } catch {
-              toast(i18n.t("composer.slash.builtinCompactFailed"));
+              toast.error(i18n.t("composer.slash.builtinCompactFailed"));
             }
           },
         },
@@ -256,7 +257,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
                   : i18n.t("composer.slash.builtinRefreshUnchanged"),
               );
             } catch {
-              toast(i18n.t("composer.slash.builtinRefreshFailed"));
+              toast.error(i18n.t("composer.slash.builtinRefreshFailed"));
             }
           },
         },
@@ -291,7 +292,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     const sessionId = target.kind === "session" ? target.sessionId : null;
     for (const file of files) {
       if (remainingCapacity(target) <= 0) {
-        toast(i18n.t("composer.attach.maxReached", { max: MAX_ATTACHMENTS_PER_PLACE }));
+        toast.warning(i18n.t("composer.attach.maxReached", { max: MAX_ATTACHMENTS_PER_PLACE }));
         break;
       }
       if (file.size > MAX_ATTACHMENT_BYTES) {
@@ -320,7 +321,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         attachStaged(target, toAttachment(resource, kind));
       } catch (error) {
         logger.warn("failed to attach file", { name: file.name, error });
-        toast(i18n.t("composer.attach.uploadFailed", { name: file.name || "file" }));
+        toast.error(i18n.t("composer.attach.uploadFailed", { name: file.name || "file" }));
       }
     }
   };
@@ -328,7 +329,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const onPickFiles = async (target: Target): Promise<void> => {
     if (!canModifyAttachments(target)) return;
     if (remainingCapacity(target) <= 0) {
-      toast(i18n.t("composer.attach.maxReached", { max: MAX_ATTACHMENTS_PER_PLACE }));
+      toast.warning(i18n.t("composer.attach.maxReached", { max: MAX_ATTACHMENTS_PER_PLACE }));
       return;
     }
     let paths: string[];
@@ -341,7 +342,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     const sessionId = target.kind === "session" ? target.sessionId : null;
     for (const filePath of paths) {
       if (remainingCapacity(target) <= 0) {
-        toast(i18n.t("composer.attach.maxReached", { max: MAX_ATTACHMENTS_PER_PLACE }));
+        toast.warning(i18n.t("composer.attach.maxReached", { max: MAX_ATTACHMENTS_PER_PLACE }));
         break;
       }
       const namePart = filePath.split(/[/\\]/).pop() ?? filePath;
@@ -351,7 +352,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         attachStaged(target, toAttachment(resource, kind));
       } catch (error) {
         logger.warn("failed to stage picked file", { filePath, error });
-        toast(i18n.t("composer.attach.uploadFailed", { name: namePart }));
+        toast.error(i18n.t("composer.attach.uploadFailed", { name: namePart }));
       }
     }
   };
@@ -359,13 +360,13 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const onPasteLargeText = async (target: Target, text: string): Promise<void> => {
     if (!canModifyAttachments(target)) return;
     if (remainingCapacity(target) <= 0) {
-      toast(i18n.t("composer.attach.maxReached", { max: MAX_ATTACHMENTS_PER_PLACE }));
+      toast.warning(i18n.t("composer.attach.maxReached", { max: MAX_ATTACHMENTS_PER_PLACE }));
       return;
     }
     const sessionId = target.kind === "session" ? target.sessionId : null;
     const bytes = new TextEncoder().encode(text);
     if (bytes.byteLength > MAX_ATTACHMENT_BYTES) {
-      toast(i18n.t("composer.attach.fileTooLarge", { name: "paste.txt" }));
+      toast.warning(i18n.t("composer.attach.fileTooLarge", { name: "paste.txt" }));
       return;
     }
     const lineCount = text.split(/\r?\n/).length;
@@ -389,7 +390,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       );
     } catch (error) {
       logger.warn("failed to stage large paste", { error });
-      toast(i18n.t("composer.attach.uploadFailed", { name: "paste.txt" }));
+      toast.error(i18n.t("composer.attach.uploadFailed", { name: "paste.txt" }));
     }
   };
 
@@ -537,36 +538,93 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   host.onNotification("session/queueBlocked", ({ sessionId, text: blockedText, attachments: blockedAtts, reason }) => {
     const target: Target = { kind: "session", sessionId };
     const key = placeKey(target);
-    const snap = store.getSnapshot();
-    const currentText = snap.places[key]?.text ?? "";
-    const currentAtts = snap.attachmentsByPlace[key] ?? [];
-    const canRestore = currentText.trim() === "" && currentAtts.length === 0;
-    if (canRestore && (blockedText !== "" || (blockedAtts?.length ?? 0) > 0)) {
+    const hasBlocked = blockedText !== "" || (blockedAtts?.length ?? 0) > 0;
+    if (!hasBlocked) {
+      toast.warning(i18n.t("composer.queue.blockedByHook", { reason }));
+      return;
+    }
+    const hydrateBlocked = (): void => {
+      if (blockedAtts === undefined) return;
+      for (const att of blockedAtts) {
+        if (att.kind === "image") hydrateThumbnail(att.resourceId);
+      }
+    };
+    const restoreIntoLoaded = (): boolean => {
+      const latest = store.getSnapshot();
+      const currentText = latest.places[key]?.text ?? "";
+      const currentAtts = latest.attachmentsByPlace[key] ?? [];
+      if (currentText.trim() !== "" || currentAtts.length > 0) return false;
       store.actions.ensure(target);
       if (blockedText !== "") drafts.change(target, blockedText, false);
       if (blockedAtts !== undefined && blockedAtts.length > 0) {
         store.actions.setAttachments(key, blockedAtts);
-        drafts.save(target);
+        hydrateBlocked();
       }
-      toast.warning(i18n.t("composer.queue.blockedRestored", { reason }));
-    } else {
-      toast.warning(i18n.t("composer.queue.blockedByHook", { reason }));
+      drafts.save(target);
+      return true;
+    };
+    if (store.getSnapshot().places[key]?.loaded === true) {
+      toast.warning(
+        i18n.t(restoreIntoLoaded() ? "composer.queue.blockedRestored" : "composer.queue.blockedByHook", { reason }),
+      );
+      return;
     }
+    void host
+      .request("draft/get", { target })
+      .then(async (disk) => {
+        const latest = store.getSnapshot();
+        if (latest.places[key]?.loaded === true) {
+          toast.warning(
+            i18n.t(restoreIntoLoaded() ? "composer.queue.blockedRestored" : "composer.queue.blockedByHook", { reason }),
+          );
+          return;
+        }
+        const localText = latest.places[key]?.text ?? "";
+        const localAtts = latest.attachmentsByPlace[key] ?? [];
+        const diskEmpty = disk.text.trim() === "" && (disk.attachments?.length ?? 0) === 0;
+        const localEmpty = localText.trim() === "" && localAtts.length === 0;
+        if (!diskEmpty || !localEmpty) {
+          toast.warning(i18n.t("composer.queue.blockedByHook", { reason }));
+          return;
+        }
+        await host.request("draft/set", {
+          target,
+          text: blockedText,
+          ...(blockedAtts !== undefined && blockedAtts.length > 0 ? { attachments: [...blockedAtts] } : {}),
+        });
+        const after = store.getSnapshot();
+        if (
+          after.places[key]?.loaded === true &&
+          (after.places[key]?.text ?? "").trim() === "" &&
+          (after.attachmentsByPlace[key]?.length ?? 0) === 0
+        ) {
+          if (blockedText !== "") {
+            store.actions.setText(key, blockedText);
+            store.actions.saved(key, blockedText);
+          }
+          if (blockedAtts !== undefined && blockedAtts.length > 0) {
+            store.actions.setAttachments(key, blockedAtts);
+            store.actions.attachmentsSaved(key, blockedAtts);
+            hydrateBlocked();
+          }
+        }
+        toast.warning(i18n.t("composer.queue.blockedRestored", { reason }));
+      })
+      .catch(() => {
+        toast.warning(i18n.t("composer.queue.blockedByHook", { reason }));
+      });
   });
   // A deleted session takes its draft and queue mirror with it.
-  ctx.effect(() => {
-    let known = new Set<SessionId>(sessions.list().map((session) => session.id));
-    return sessions.listSource.subscribe(() => {
-      const now = new Set<SessionId>(sessions.list().map((session) => session.id));
-      for (const id of known) {
-        if (!now.has(id)) {
-          drafts.sessionRemoved(id);
-          store.actions.dropSessionQueue(id);
-        }
-      }
-      known = now;
-    });
-  });
+  ctx.effect(() =>
+    watchRemoved(
+      sessions.listSource,
+      () => sessions.list().map((session) => session.id),
+      (id) => {
+        drafts.sessionRemoved(id);
+        store.actions.dropSessionQueue(id);
+      },
+    ),
+  );
   // The window is hidden or closed: nothing waits for the debounce.
   ctx.effect(() => {
     const save = (): void => drafts.saveAll();
@@ -645,6 +703,15 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         onRemoveQuote,
         onClearQuotes,
         onReadResourceText,
+        getFreshDraft: (target) => {
+          const snap = store.getSnapshot();
+          const key = placeKey(target);
+          return {
+            text: snap.places[key]?.text ?? "",
+            sending: snap.places[key]?.sending === true,
+            attachments: snap.attachmentsByPlace[key] ?? [],
+          };
+        },
         onQueryMentions,
         onQuerySlash: (input) => composerService.querySlashCommands(input),
       }),

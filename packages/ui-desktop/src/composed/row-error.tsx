@@ -1,7 +1,6 @@
 // RowError: the error text below a row, for operations that are not form fields.
 
-import { Button } from "@sokami/ui-desktop/components/button";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
+import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { CircleAlert, X } from "lucide-react";
 import type { ReactNode } from "react";
@@ -32,22 +31,9 @@ export function RowError({ children, id, className, onDismiss, dismissLabel }: R
       <CircleAlert aria-hidden="true" className="mt-px size-3.5 shrink-0" />
       <span className="min-w-0 flex-1 break-words">{children}</span>
       {onDismiss === undefined ? null : (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                className="-my-1 shrink-0"
-                aria-label={dismissLabel}
-                onClick={onDismiss}
-              />
-            }
-          >
-            <X />
-          </TooltipTrigger>
-          <TooltipContent>{dismissLabel}</TooltipContent>
-        </Tooltip>
+        <IconActionButton tooltip={dismissLabel} size="icon-xs" className="-my-1 shrink-0" onClick={onDismiss}>
+          <X />
+        </IconActionButton>
       )}
     </div>
   );

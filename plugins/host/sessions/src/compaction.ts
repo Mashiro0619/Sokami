@@ -33,8 +33,10 @@ import {
   collectTrackedFiles,
   estimateMessageTokens,
   estimateTextTokens,
+  latestUsageAnchorFloorSeq,
 } from "./context-inspector.ts";
 import type { SessionEvent } from "./events.ts";
+import { projectActiveEvents, sessionTopic } from "./fold-events.ts";
 import {
   type CompactionEntry,
   type CompactionMode,
@@ -53,6 +55,159 @@ const DEFAULT_FALLBACK_COMPACTION_PROMPT = [
   "## Pending Next Steps",
   "Preserve exact file paths, symbol names, commands, and verified results verbatim.",
 ].join("\n");
+
+function isAfterFork(events: readonly SessionEvent[]): boolean {
+  let lastForkSeq = 0;
+  let lastTurnStartedSeq = 0;
+  for (const evt of events) {
+    if (evt.type === "session.forked") lastForkSeq = evt.seq;
+    else if (evt.type === "turn.started") lastTurnStartedSeq = evt.seq;
+  }
+  return lastForkSeq > 0 && lastTurnStartedSeq < lastForkSeq;
+}
+
+function formatFileListFooter(tracked: {
+  readonly readFiles: readonly string[];
+  readonly modifiedFiles: readonly string[];
+}): string {
+  return [
+    tracked.readFiles.length > 0 ? `Files read so far:\n${tracked.readFiles.map((f) => `- ${f}`).join("\n")}` : "",
+    tracked.modifiedFiles.length > 0
+      ? `Files modified so far:\n${tracked.modifiedFiles.map((f) => `- ${f}`).join("\n")}`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+function resolveCompactionReasoning(
+  explicitReasoning: ReasoningLevel | null | undefined,
+  sessionReasoning: ReasoningLevel,
+  supportedLevels: readonly ReasoningLevel[],
+  isPrefixReplay: boolean,
+): ReasoningLevel {
+  const explicit = explicitReasoning ?? null;
+  if (explicit !== null) {
+    return explicit !== "off" && supportedLevels.includes(explicit) ? explicit : "off";
+  }
+  return isPrefixReplay && (sessionReasoning === "off" || supportedLevels.includes(sessionReasoning))
+    ? sessionReasoning
+    : "off";
+}
+
+async function hydrateReplayProjection(
+  deps: Pick<RunCompactionDeps, "hydrateImages" | "resolveBlobPath">,
+  eventsToSummarize: readonly SessionEvent[],
+  windowFloorSeq: number,
+  targetModelSupportsImage: boolean,
+  fallback: ReturnType<typeof historyProjection>,
+  signal: AbortSignal,
+): Promise<ReturnType<typeof historyProjection> | null> {
+  if (deps.hydrateImages === undefined || !targetModelSupportsImage) return fallback;
+  const imageIds = new Set<ResourceId>();
+  for (const evt of eventsToSummarize) {
+    if (evt.seq <= windowFloorSeq) continue;
+    if (evt.type === "user.message" && evt.body.attachments !== undefined) {
+      for (const att of evt.body.attachments) {
+        if (att.kind === "image") imageIds.add(att.resourceId);
+      }
+    }
+  }
+  if (imageIds.size === 0) return fallback;
+  const imageParts = await deps.hydrateImages([...imageIds], signal);
+  if (signal.aborted) return null;
+  return historyProjection(eventsToSummarize, undefined, {
+    ...(imageParts.size > 0 ? { imageParts } : {}),
+    ...(deps.resolveBlobPath === undefined ? {} : { resolveBlobPath: deps.resolveBlobPath }),
+  });
+}
+
+async function streamCompactionSummary(
+  models: RunCompactionDeps["models"],
+  params: {
+    modelId: ModelId;
+    maxOutputTokens: number;
+    protocol: ModelProtocol;
+    system: string;
+    systemParts?: readonly string[];
+    messages: ModelMessage[];
+    tools?: ModelToolDefinition[];
+    toolTimeline?: ModelToolTimelineEntry[];
+    cacheKey?: string;
+    reasoning: ReasoningLevel;
+    allowNoToolFallback: boolean;
+  },
+  signal: AbortSignal,
+): Promise<{ output: AssistantOutput | undefined; totalUsage: ModelUsage | undefined }> {
+  const invoke = async (forceNoTools: boolean): Promise<AssistantOutput | undefined> => {
+    let result: AssistantOutput | undefined;
+    const stream = models.stream(
+      {
+        modelId: params.modelId,
+        protocol: params.protocol,
+        system: params.system,
+        ...(params.systemParts !== undefined && params.systemParts.length >= 2
+          ? { systemParts: [...params.systemParts] }
+          : {}),
+        messages: params.messages,
+        // Keep `toolChoice` omitted on attempt 1 so Anthropic's `messages` prompt cache stays warm;
+        // fall back to `toolChoice: "none"` only if the model unexpectedly responds solely with tool calls.
+        ...(params.tools !== undefined
+          ? forceNoTools
+            ? { tools: params.tools, toolChoice: "none" as const }
+            : { tools: params.tools }
+          : {}),
+        ...(params.toolTimeline !== undefined && params.toolTimeline.length >= 2
+          ? { toolTimeline: params.toolTimeline }
+          : {}),
+        ...(params.cacheKey !== undefined && params.cacheKey !== "" ? { cacheKey: params.cacheKey } : {}),
+        reasoning: params.reasoning,
+        maxOutputTokens: Math.min(4096, params.maxOutputTokens),
+      },
+      signal,
+    );
+    for await (const event of stream) {
+      if (event.type === "end") {
+        result = event.output;
+        break;
+      }
+    }
+    return result;
+  };
+  let output = await invoke(false);
+  let totalUsage = output?.usage;
+  const needsFallback =
+    params.allowNoToolFallback &&
+    params.tools !== undefined &&
+    !signal.aborted &&
+    extractSummaryText(output) === "" &&
+    output !== undefined &&
+    (output.outcome === "completed" || output.outcome === "truncated") &&
+    output.blocks.some((b) => b.type === "toolCall");
+  if (needsFallback) {
+    const retryOutput = await invoke(true);
+    totalUsage = mergeCompactionUsage(totalUsage, retryOutput?.usage);
+    if (retryOutput !== undefined) output = retryOutput;
+  }
+  return { output, totalUsage };
+}
+
+function notifyCompactionAndStats(
+  rpc: RunCompactionDeps["rpc"],
+  store: SessionStore,
+  sessionId: SessionId,
+  compaction: CompactionEntry,
+  hasUsage: boolean,
+): void {
+  const topic = sessionTopic(sessionId);
+  rpc.notifyTopic(topic, "session/compactionUpdated", { sessionId, compaction });
+  if (hasUsage) {
+    const stats = foldSessionStats(store.events(sessionId));
+    if (hasSessionStatsActivity(stats)) {
+      rpc.notifyTopic(topic, "session/statsUpdated", { sessionId, stats });
+    }
+  }
+}
 
 /** Trims text from the end to fit within `maxTokens` using CJK-aware `estimateTextTokens`. */
 function trimPrefixToTokens(text: string, maxTokens: number): string {
@@ -268,26 +423,30 @@ export async function runSessionCompaction(
   const pre = input.precomputed;
   const lastEventSeq = events.at(-1)?.seq ?? 0;
   const windowFloorSeq = activeWindowBoundarySeq(events);
+  const usageAnchorFloor = latestUsageAnchorFloorSeq(events);
+  const currentPromptUsed = deps.getCompactionPrompt(summary.projectId).trim() || DEFAULT_FALLBACK_COMPACTION_PROMPT;
+  const preKeptTailTokens =
+    pre !== undefined && pre.upToSeq >= usageAnchorFloor && pre.upToSeq > windowFloorSeq && pre.upToSeq <= lastEventSeq
+      ? historyMessages(events.filter((e) => e.seq > pre.upToSeq)).reduce((acc, m) => acc + estimateMessageTokens(m), 0)
+      : Number.POSITIVE_INFINITY;
+  const combinedTokensAfter = pre !== undefined ? pre.tokensAfter + preKeptTailTokens : Number.POSITIVE_INFINITY;
   if (
     pre !== undefined &&
     input.trigger === "threshold" &&
     (input.instructions === undefined || input.instructions.trim() === "") &&
     pre.summary.trim() !== "" &&
+    pre.promptUsed === currentPromptUsed &&
     pre.modelId === targetModel.id &&
     pre.protocol === protocol &&
     pre.upToSeq > windowFloorSeq &&
-    pre.upToSeq <= lastEventSeq
+    pre.upToSeq >= usageAnchorFloor &&
+    pre.upToSeq <= lastEventSeq &&
+    combinedTokensAfter < targetModel.contextWindow * 0.9
   ) {
     const preFirstKeptSeq = pre.upToSeq + 1;
     const commitTime = now();
     const itemId = newId("itm", commitTime);
-    let lastForkSeq = 0;
-    let lastTurnStartedSeq = 0;
-    for (const evt of events) {
-      if (evt.type === "session.forked") lastForkSeq = evt.seq;
-      else if (evt.type === "turn.started") lastTurnStartedSeq = evt.seq;
-    }
-    const afterFork = lastForkSeq > 0 && lastTurnStartedSeq < lastForkSeq;
+    const afterFork = isAfterFork(events);
     const committed = store.write(input.sessionId, commitTime, (append) => {
       append({
         type: "compaction.requested",
@@ -324,7 +483,7 @@ export async function runSessionCompaction(
           promptUsed: pre.promptUsed,
           status: "completed",
           tokensBefore: pre.tokensBefore,
-          tokensAfter: pre.tokensAfter,
+          tokensAfter: combinedTokensAfter,
           ...(pre.usage === undefined ? {} : { usage: pre.usage }),
         },
       });
@@ -346,16 +505,7 @@ export async function runSessionCompaction(
       createdAt: pre.createdAt,
       completedAt: commitTime,
     };
-    rpc.notifyTopic(`session:${input.sessionId}`, "session/compactionUpdated", {
-      sessionId: input.sessionId,
-      compaction: finalEntry,
-    });
-    if (pre.usage !== undefined) {
-      const stats = foldSessionStats(store.events(input.sessionId));
-      if (hasSessionStatsActivity(stats)) {
-        rpc.notifyTopic(`session:${input.sessionId}`, "session/statsUpdated", { sessionId: input.sessionId, stats });
-      }
-    }
+    notifyCompactionAndStats(rpc, store, input.sessionId, finalEntry, pre.usage !== undefined);
     return finalEntry;
   }
 
@@ -425,13 +575,7 @@ export async function runSessionCompaction(
     }),
   );
 
-  let lastForkSeq = 0;
-  let lastTurnStartedSeq = 0;
-  for (const evt of events) {
-    if (evt.type === "session.forked") lastForkSeq = evt.seq;
-    else if (evt.type === "turn.started") lastTurnStartedSeq = evt.seq;
-  }
-  const afterFork = lastForkSeq > 0 && lastTurnStartedSeq < lastForkSeq;
+  const afterFork = isAfterFork(events);
 
   const pendingEntry: CompactionEntry = {
     id: itemId,
@@ -448,23 +592,13 @@ export async function runSessionCompaction(
     tokensBefore,
     createdAt: startTime,
   };
-  rpc.notifyTopic(`session:${input.sessionId}`, "session/compactionUpdated", {
-    sessionId: input.sessionId,
-    compaction: pendingEntry,
-  });
+  notifyCompactionAndStats(rpc, store, input.sessionId, pendingEntry, false);
 
   const controller = new AbortController();
   const onParentAbort = (): void => controller.abort();
   input.signal?.addEventListener("abort", onParentAbort, { once: true });
 
-  const fileListFooter = [
-    tracked.readFiles.length > 0 ? `Files read so far:\n${tracked.readFiles.map((f) => `- ${f}`).join("\n")}` : "",
-    tracked.modifiedFiles.length > 0
-      ? `Files modified so far:\n${tracked.modifiedFiles.map((f) => `- ${f}`).join("\n")}`
-      : "",
-  ]
-    .filter(Boolean)
-    .join("\n\n");
+  const fileListFooter = formatFileListFooter(tracked);
 
   let requestSystem: string;
   let requestMessages: ModelMessage[];
@@ -473,39 +607,24 @@ export async function runSessionCompaction(
 
   if (mode === "prefix_replay") {
     // Reuse locked system prompt + exact last declared tools + incremental tool timeline + hydrated images so Prompt Cache hits!
-    let replayHistory = rawHistory;
-    requestToolTimeline = rawProjection.toolTimeline;
-    if (deps.hydrateImages !== undefined && targetModel.input.includes("image")) {
-      const imageIds = new Set<ResourceId>();
-      for (const evt of eventsToSummarize) {
-        if (evt.type === "user.message" && evt.body.attachments !== undefined) {
-          for (const att of evt.body.attachments) {
-            if (att.kind === "image") imageIds.add(att.resourceId);
-          }
-        }
-      }
-      if (imageIds.size > 0) {
-        const imageParts = await deps.hydrateImages([...imageIds], controller.signal);
-        const hydrated = historyProjection(eventsToSummarize, undefined, {
-          ...(imageParts.size > 0 ? { imageParts } : {}),
-          ...(deps.resolveBlobPath === undefined ? {} : { resolveBlobPath: deps.resolveBlobPath }),
-        });
-        replayHistory = hydrated.messages;
-        requestToolTimeline = hydrated.toolTimeline;
-      }
-    }
+    const projected =
+      (await hydrateReplayProjection(
+        deps,
+        eventsToSummarize,
+        windowFloorSeq,
+        targetModel.input.includes("image"),
+        rawProjection,
+        controller.signal,
+      )) ?? rawProjection;
+    requestToolTimeline = projected.toolTimeline;
     requestSystem = replaySystem;
     if (replayTools.length > 0) requestTools = [...replayTools];
-    const replayPromptParts = [promptUsed];
-    if (requestTools !== undefined) replayPromptParts.push(NO_TOOLS_COMPACTION_NOTICE);
-    if (fileListFooter !== "") replayPromptParts.push(fileListFooter);
-    requestMessages = [
-      ...replayHistory,
-      {
-        role: "user",
-        text: replayPromptParts.join("\n\n"),
-      },
+    const replayPromptParts = [
+      promptUsed,
+      ...(requestTools !== undefined ? [NO_TOOLS_COMPACTION_NOTICE] : []),
+      ...(fileListFooter !== "" ? [fileListFooter] : []),
     ];
+    requestMessages = [...projected.messages, { role: "user", text: replayPromptParts.join("\n\n") }];
   } else {
     // Token-bounded transcript (60% of target window, CJK-safe via `estimateTextTokens`) with zero tools!
     const maxTranscriptTokens = Math.max(2_000, Math.floor(targetModel.contextWindow * 0.6));
@@ -519,77 +638,36 @@ export async function runSessionCompaction(
     ];
   }
 
-  const explicitReasoning = input.compactionReasoning ?? null;
-  const effectiveReasoning: ReasoningLevel =
-    explicitReasoning !== null
-      ? explicitReasoning === "off" || targetModel.reasoningLevels.length === 0
-        ? "off"
-        : targetModel.reasoningLevels.includes(explicitReasoning)
-          ? explicitReasoning
-          : (targetModel.reasoningLevels[0] ?? "off")
-      : mode === "prefix_replay" &&
-          (summary.reasoning === "off" || targetModel.reasoningLevels.includes(summary.reasoning))
-        ? summary.reasoning
-        : "off";
-
+  const effectiveReasoning = resolveCompactionReasoning(
+    input.compactionReasoning,
+    summary.reasoning,
+    targetModel.reasoningLevels,
+    mode === "prefix_replay",
+  );
   const effectiveCacheKey =
     mode === "prefix_replay" ? (input.cacheKey ?? resolveSessionCacheKey(input.sessionId, store)) : undefined;
-
-  const invokeCompaction = async (forceNoTools: boolean): Promise<AssistantOutput | undefined> => {
-    let result: AssistantOutput | undefined;
-    const stream = models.stream(
-      {
-        modelId: targetModel.id,
-        protocol,
-        system: requestSystem,
-        ...(mode === "prefix_replay" && locked?.parts !== undefined && locked.parts.length >= 2
-          ? { systemParts: [...locked.parts] }
-          : {}),
-        messages: requestMessages,
-        // Keep `toolChoice` omitted on attempt 1 so Anthropic's `messages` prompt cache stays warm;
-        // fall back to `toolChoice: "none"` only if the model unexpectedly responds solely with tool calls.
-        ...(requestTools !== undefined
-          ? forceNoTools
-            ? { tools: requestTools, toolChoice: "none" as const }
-            : { tools: requestTools }
-          : {}),
-        ...(requestToolTimeline !== undefined && requestToolTimeline.length >= 2
-          ? { toolTimeline: requestToolTimeline }
-          : {}),
-        ...(effectiveCacheKey !== undefined && effectiveCacheKey !== "" ? { cacheKey: effectiveCacheKey } : {}),
-        reasoning: effectiveReasoning,
-        maxOutputTokens: Math.min(4096, targetModel.maxOutputTokens),
-      },
-      controller.signal,
-    );
-    for await (const event of stream) {
-      if (event.type === "end") {
-        result = event.output;
-        break;
-      }
-    }
-    return result;
-  };
 
   let output: AssistantOutput | undefined;
   let totalUsage: ModelUsage | undefined;
   let caughtError: string | undefined;
   try {
-    output = await invokeCompaction(false);
-    totalUsage = output?.usage;
-    const needsNoToolFallback =
-      mode === "prefix_replay" &&
-      requestTools !== undefined &&
-      !controller.signal.aborted &&
-      extractSummaryText(output) === "" &&
-      output !== undefined &&
-      (output.outcome === "completed" || output.outcome === "truncated") &&
-      output.blocks.some((b) => b.type === "toolCall");
-    if (needsNoToolFallback) {
-      const retryOutput = await invokeCompaction(true);
-      totalUsage = mergeCompactionUsage(totalUsage, retryOutput?.usage);
-      if (retryOutput !== undefined) output = retryOutput;
-    }
+    ({ output, totalUsage } = await streamCompactionSummary(
+      models,
+      {
+        modelId: targetModel.id,
+        maxOutputTokens: targetModel.maxOutputTokens,
+        protocol,
+        system: requestSystem,
+        ...(mode === "prefix_replay" && locked?.parts !== undefined ? { systemParts: locked.parts } : {}),
+        messages: requestMessages,
+        ...(requestTools === undefined ? {} : { tools: requestTools }),
+        ...(requestToolTimeline === undefined ? {} : { toolTimeline: requestToolTimeline }),
+        ...(effectiveCacheKey === undefined ? {} : { cacheKey: effectiveCacheKey }),
+        reasoning: effectiveReasoning,
+        allowNoToolFallback: mode === "prefix_replay",
+      },
+      controller.signal,
+    ));
   } catch (error) {
     caughtError = error instanceof Error ? error.message : String(error);
   } finally {
@@ -650,16 +728,7 @@ export async function runSessionCompaction(
     completedAt: endTime,
   };
 
-  rpc.notifyTopic(`session:${input.sessionId}`, "session/compactionUpdated", {
-    sessionId: input.sessionId,
-    compaction: finalEntry,
-  });
-  if (totalUsage !== undefined) {
-    const stats = foldSessionStats(store.events(input.sessionId));
-    if (hasSessionStatsActivity(stats)) {
-      rpc.notifyTopic(`session:${input.sessionId}`, "session/statsUpdated", { sessionId: input.sessionId, stats });
-    }
-  }
+  notifyCompactionAndStats(rpc, store, input.sessionId, finalEntry, totalUsage !== undefined);
 
   return finalEntry;
 }
@@ -690,9 +759,10 @@ export async function precomputeWarmCompaction(
   const protocol =
     summary.protocol !== null && supported.includes(summary.protocol) ? summary.protocol : defaultProtocol;
   const events = store.events(input.sessionId);
-  if (input.upToSeq <= activeWindowBoundarySeq(events)) return null;
+  const windowFloorSeq = activeWindowBoundarySeq(events);
+  if (input.upToSeq <= windowFloorSeq) return null;
 
-  const eventsToSummarize = events.filter((e) => e.seq <= input.upToSeq);
+  const eventsToSummarize = projectActiveEvents(events).filter((e) => e.seq <= input.upToSeq);
   const baseHydration = deps.resolveBlobPath === undefined ? undefined : { resolveBlobPath: deps.resolveBlobPath };
   let projected = historyProjection(eventsToSummarize, undefined, baseHydration);
   if (projected.messages.length === 0) return null;
@@ -716,102 +786,55 @@ export async function precomputeWarmCompaction(
   input.signal?.addEventListener("abort", onParentAbort, { once: true });
 
   try {
-    if (deps.hydrateImages !== undefined && targetModel.input.includes("image")) {
-      const imageIds = new Set<ResourceId>();
-      for (const evt of eventsToSummarize) {
-        if (evt.type === "user.message" && evt.body.attachments !== undefined) {
-          for (const att of evt.body.attachments) {
-            if (att.kind === "image") imageIds.add(att.resourceId);
-          }
-        }
-      }
-      if (imageIds.size > 0) {
-        const imageParts = await deps.hydrateImages([...imageIds], controller.signal);
-        if (controller.signal.aborted) return null;
-        projected = historyProjection(eventsToSummarize, undefined, {
-          ...(imageParts.size > 0 ? { imageParts } : {}),
-          ...(deps.resolveBlobPath === undefined ? {} : { resolveBlobPath: deps.resolveBlobPath }),
-        });
-      }
-    }
+    const hydrated = await hydrateReplayProjection(
+      deps,
+      eventsToSummarize,
+      windowFloorSeq,
+      targetModel.input.includes("image"),
+      projected,
+      controller.signal,
+    );
+    if (hydrated === null) return null;
+    projected = hydrated;
 
-    const fileListFooter = [
-      tracked.readFiles.length > 0 ? `Files read so far:\n${tracked.readFiles.map((f) => `- ${f}`).join("\n")}` : "",
-      tracked.modifiedFiles.length > 0
-        ? `Files modified so far:\n${tracked.modifiedFiles.map((f) => `- ${f}`).join("\n")}`
-        : "",
-    ]
-      .filter(Boolean)
-      .join("\n\n");
+    const fileListFooter = formatFileListFooter(tracked);
     const requestTools = replayTools.length > 0 ? [...replayTools] : undefined;
-    const replayPromptParts = [promptUsed];
-    if (requestTools !== undefined) replayPromptParts.push(NO_TOOLS_COMPACTION_NOTICE);
-    if (fileListFooter !== "") replayPromptParts.push(fileListFooter);
+    const replayPromptParts = [
+      promptUsed,
+      ...(requestTools !== undefined ? [NO_TOOLS_COMPACTION_NOTICE] : []),
+      ...(fileListFooter !== "" ? [fileListFooter] : []),
+    ];
     const requestMessages: ModelMessage[] = [
       ...projected.messages,
       { role: "user", text: replayPromptParts.join("\n\n") },
     ];
 
-    const explicitReasoning = input.compactionReasoning ?? null;
-    const effectiveReasoning: ReasoningLevel =
-      explicitReasoning !== null
-        ? explicitReasoning === "off" || targetModel.reasoningLevels.length === 0
-          ? "off"
-          : targetModel.reasoningLevels.includes(explicitReasoning)
-            ? explicitReasoning
-            : (targetModel.reasoningLevels[0] ?? "off")
-        : summary.reasoning === "off" || targetModel.reasoningLevels.includes(summary.reasoning)
-          ? summary.reasoning
-          : "off";
+    const effectiveReasoning = resolveCompactionReasoning(
+      input.compactionReasoning,
+      summary.reasoning,
+      targetModel.reasoningLevels,
+      true,
+    );
     const effectiveCacheKey = input.cacheKey ?? resolveSessionCacheKey(input.sessionId, store);
 
-    const invoke = async (forceNoTools: boolean): Promise<AssistantOutput | undefined> => {
-      let result: AssistantOutput | undefined;
-      const stream = models.stream(
-        {
-          modelId: targetModel.id,
-          protocol,
-          system: replaySystem,
-          ...(locked?.parts !== undefined && locked.parts.length >= 2 ? { systemParts: [...locked.parts] } : {}),
-          messages: requestMessages,
-          ...(requestTools !== undefined
-            ? forceNoTools
-              ? { tools: requestTools, toolChoice: "none" as const }
-              : { tools: requestTools }
-            : {}),
-          ...(projected.toolTimeline !== undefined && projected.toolTimeline.length >= 2
-            ? { toolTimeline: projected.toolTimeline }
-            : {}),
-          ...(effectiveCacheKey !== "" ? { cacheKey: effectiveCacheKey } : {}),
-          reasoning: effectiveReasoning,
-          maxOutputTokens: Math.min(4096, targetModel.maxOutputTokens),
-        },
-        controller.signal,
-      );
-      for await (const event of stream) {
-        if (event.type === "end") {
-          result = event.output;
-          break;
-        }
-      }
-      return result;
-    };
-
     const createdAt = now();
-    let output = await invoke(false);
-    let totalUsage = output?.usage;
-    const needsFallback =
-      requestTools !== undefined &&
-      !controller.signal.aborted &&
-      extractSummaryText(output) === "" &&
-      output !== undefined &&
-      (output.outcome === "completed" || output.outcome === "truncated") &&
-      output.blocks.some((b) => b.type === "toolCall");
-    if (needsFallback) {
-      const retryOutput = await invoke(true);
-      totalUsage = mergeCompactionUsage(totalUsage, retryOutput?.usage);
-      if (retryOutput !== undefined) output = retryOutput;
-    }
+    const { output, totalUsage } = await streamCompactionSummary(
+      models,
+      {
+        modelId: targetModel.id,
+        maxOutputTokens: targetModel.maxOutputTokens,
+        protocol,
+        system: replaySystem,
+        ...(locked?.parts !== undefined ? { systemParts: locked.parts } : {}),
+        messages: requestMessages,
+        ...(requestTools === undefined ? {} : { tools: requestTools }),
+        ...(projected.toolTimeline === undefined ? {} : { toolTimeline: projected.toolTimeline }),
+        cacheKey: effectiveCacheKey,
+        reasoning: effectiveReasoning,
+        allowNoToolFallback: true,
+      },
+      controller.signal,
+    );
     if (controller.signal.aborted) return null;
     const summaryText = extractSummaryText(output);
     if (summaryText === "") return null;

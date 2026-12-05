@@ -4,7 +4,7 @@ import { lstatSync, realpathSync } from "node:fs";
 import { lstat, readFile, unlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { type Context, Service } from "@deepseek-ai/cordis";
-import { type SessionId, SokamiError, type TurnId } from "@sokami/contracts";
+import { KeyedMutex, type SessionId, SokamiError, type TurnId } from "@sokami/contracts";
 import type { RpcService } from "@sokami/host-rpc";
 import type { SessionService } from "@sokami/host-sessions";
 import type { ToolExecutionContext, ToolTargetDescriptor } from "@sokami/host-tools";
@@ -301,7 +301,7 @@ export class ChangesService extends Service {
   private readonly diffTimeoutMs: number;
   private readonly now: () => number;
   private readonly activeTurns = new Map<string, ActiveTurnTrack>();
-  private readonly sessionQueues = new Map<SessionId, Promise<unknown>>();
+  private readonly sessionQueues = new KeyedMutex();
 
   constructor(ctx: Context, deps: ChangesServiceDeps) {
     super(ctx, "changes");
@@ -317,17 +317,7 @@ export class ChangesService extends Service {
 
   /** Serializes mutating operations (undo/redo) per session so concurrent clicks never race on disk. */
   private enqueueSession<T>(sessionId: SessionId, task: () => Promise<T>): Promise<T> {
-    const prev = this.sessionQueues.get(sessionId) ?? Promise.resolve();
-    const next = prev.then(task);
-    const tail = next
-      .catch(() => {})
-      .finally(() => {
-        if (this.sessionQueues.get(sessionId) === tail) {
-          this.sessionQueues.delete(sessionId);
-        }
-      });
-    this.sessionQueues.set(sessionId, tail);
-    return next;
+    return this.sessionQueues.run(sessionId, task);
   }
 
   /** Called synchronously when a turn starts (`sessions/turnStarted`). */
@@ -1178,19 +1168,23 @@ export class ChangesService extends Service {
     });
   }
 
+  private async cleanupActiveTurn(track: ActiveTurnTrack): Promise<void> {
+    const scratch = track.gitStartPromise === null ? null : await track.gitStartPromise.catch(() => null);
+    if (scratch !== null) {
+      const finished = await finishGitTurnSnapshot(scratch).catch(() => null);
+      if (finished !== null) await finished.cleanup();
+    }
+  }
+
   deleteTurns(sessionId: SessionId, turnIds: readonly TurnId[]): Promise<readonly TurnId[]> {
     if (turnIds.length === 0) return Promise.resolve([]);
     return this.enqueueSession(sessionId, async () => {
       for (const turnId of turnIds) {
-        const key = `${sessionId}:${turnId}`;
+        const key = this.turnKey(sessionId, turnId);
         const track = this.activeTurns.get(key);
         if (track !== undefined) {
           this.activeTurns.delete(key);
-          const scratch = track.gitStartPromise === null ? null : await track.gitStartPromise.catch(() => null);
-          if (scratch !== null) {
-            const finished = await finishGitTurnSnapshot(scratch).catch(() => null);
-            if (finished !== null) await finished.cleanup();
-          }
+          await this.cleanupActiveTurn(track);
         }
       }
       return this.deps.store.deleteTurns(sessionId, turnIds);
@@ -1202,11 +1196,7 @@ export class ChangesService extends Service {
       for (const [key, track] of [...this.activeTurns]) {
         if (track.sessionId === sessionId) {
           this.activeTurns.delete(key);
-          const scratch = track.gitStartPromise === null ? null : await track.gitStartPromise.catch(() => null);
-          if (scratch !== null) {
-            const finished = await finishGitTurnSnapshot(scratch).catch(() => null);
-            if (finished !== null) await finished.cleanup();
-          }
+          await this.cleanupActiveTurn(track);
         }
       }
       await this.deps.store.deleteSession(sessionId);

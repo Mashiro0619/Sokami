@@ -15,6 +15,7 @@ import {
 } from "@sokami/ui-desktop/components/input-group";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
+import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { Check, Copy, Eye, EyeOff, TriangleAlert } from "lucide-react";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import type { KeyEdit } from "../form.ts";
@@ -30,6 +31,8 @@ export interface ApiKeyFieldProps {
   edit: KeyEdit;
   /** The environment variable name typed in the form; blank means unset. */
   apiKeyEnv: string;
+  /** Optional protocol-specific environment variable placeholder (e.g. `ANTHROPIC_API_KEY`). */
+  envPlaceholder?: string;
   /** What is saved; `null` while the provider is being added. */
   saved: ModelProvider["apiKey"] | null;
   /** The API key field's error, already in the user's language. */
@@ -58,6 +61,7 @@ export function ApiKeyField({
   providerId,
   edit,
   apiKeyEnv,
+  envPlaceholder,
   saved,
   error,
   envError,
@@ -76,6 +80,9 @@ export function ApiKeyField({
   // Plaintext decrypted on demand for a saved key; always cleared on hide, edit mode switch, or provider switch.
   const [savedSecret, setSavedSecret] = useState<string | null>(null);
   const [revealing, setRevealing] = useState(false);
+  const [copying, setCopying] = useState(false);
+  const revealingSlow = useLasting(revealing);
+  const copyingSlow = useLasting(copying);
   const [revealError, setRevealError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [controls, focusAfter] = useFocusAfter<HTMLDivElement>();
@@ -98,6 +105,7 @@ export function ApiKeyField({
     setRevealed(false);
     setSavedSecret(null);
     setRevealing(false);
+    setCopying(false);
     setRevealError(null);
     setCopied(false);
   }, [providerId, savedSet, savedHint, edit.mode]);
@@ -149,14 +157,14 @@ export function ApiKeyField({
   };
 
   const copySavedKey = async (): Promise<void> => {
-    if (providerId === null || revealing) return;
+    if (providerId === null || revealing || copying) return;
     setRevealError(null);
     requestIdRef.current += 1;
     const token = requestIdRef.current;
     let secret = savedSecret;
     if (secret === null) {
       if (!connected) return;
-      setRevealing(true);
+      setCopying(true);
       try {
         secret = await onRevealApiKey(providerId);
       } catch {
@@ -165,7 +173,7 @@ export function ApiKeyField({
         }
         return;
       } finally {
-        if (mountedRef.current && requestIdRef.current === token) setRevealing(false);
+        if (mountedRef.current && requestIdRef.current === token) setCopying(false);
       }
       if (!mountedRef.current || requestIdRef.current !== token) return;
     }
@@ -201,7 +209,7 @@ export function ApiKeyField({
         data-models-focus={focusKey({ kind: "field", field: "apiKeyEnv" })}
         className="font-mono"
         value={apiKeyEnv}
-        placeholder={t("models.form.apiKeyEnvPlaceholder")}
+        placeholder={envPlaceholder ?? t("models.form.apiKeyEnvPlaceholder")}
         readOnly={locked}
         autoCorrect="off"
         autoCapitalize="none"
@@ -266,12 +274,12 @@ export function ApiKeyField({
                         data-models-key-reveal=""
                         aria-label={toggleLabel}
                         aria-pressed={isRevealed}
-                        disabled={revealing || (!isRevealed && !canDecrypt)}
+                        disabled={revealing || copying || (!isRevealed && !canDecrypt)}
                         onClick={() => void toggleSavedReveal()}
                       />
                     }
                   >
-                    {revealing ? <Spinner /> : isRevealed ? <EyeOff /> : <Eye />}
+                    {revealingSlow ? <Spinner /> : isRevealed ? <EyeOff /> : <Eye />}
                   </TooltipTrigger>
                   <TooltipContent>{toggleLabel}</TooltipContent>
                 </Tooltip>
@@ -282,12 +290,12 @@ export function ApiKeyField({
                         size="icon-xs"
                         data-models-key-copy=""
                         aria-label={copyLabel}
-                        disabled={revealing || (!isRevealed && !canDecrypt)}
+                        disabled={revealing || copying || (!isRevealed && !canDecrypt)}
                         onClick={() => void copySavedKey()}
                       />
                     }
                   >
-                    {copied ? <Check className="text-success" /> : <Copy />}
+                    {copyingSlow ? <Spinner /> : copied ? <Check className="text-success" /> : <Copy />}
                   </TooltipTrigger>
                   <TooltipContent>{copyLabel}</TooltipContent>
                 </Tooltip>

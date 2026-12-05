@@ -22,6 +22,7 @@ import {
   type DefaultNames,
   formFromProvider,
   isDirty,
+  isNewProviderFormDirty,
   newProviderForm,
   type ProviderForm,
   providerInput,
@@ -2044,7 +2045,7 @@ test("presets, per-provider proxy, and model reasoningOffParam validate and patc
 test("multi-protocol overrides, fullUrl, apiKeyEnv, remote auto-match, and config import/export", async () => {
   const { resolveEffectiveModelUrl } = await import("./form.ts");
   const { hasAdvancedModelConfig } = await import("./model-form.ts");
-  const { effectiveRemoteProtocol, suggestNativeProtocol } = await import("./remote.ts");
+  const { effectiveRemoteProtocols, suggestNativeProtocol } = await import("./remote.ts");
 
   // Effective URL normalization preview mirrors Host rules.
   assert.deepEqual(
@@ -2150,9 +2151,12 @@ test("multi-protocol overrides, fullUrl, apiKeyEnv, remote auto-match, and confi
   assert.equal(suggestNativeProtocol("o3-mini"), "openai-responses");
   assert.equal(suggestNativeProtocol("google/gemini-2.5-pro"), "google-generative-ai");
   assert.equal(suggestNativeProtocol("deepseek-chat"), null);
-  assert.equal(effectiveRemoteProtocol("claude-sonnet-4-5", "openai-completions", false), null);
-  assert.equal(effectiveRemoteProtocol("claude-sonnet-4-5", "openai-completions", true), "anthropic-messages");
-  assert.equal(effectiveRemoteProtocol("claude-sonnet-4-5", "anthropic-messages", true), null);
+  assert.equal(effectiveRemoteProtocols({ modelId: "claude-sonnet-4-5" }, "openai-completions", false).protocol, null);
+  assert.equal(
+    effectiveRemoteProtocols({ modelId: "claude-sonnet-4-5" }, "openai-completions", true).protocol,
+    "anthropic-messages",
+  );
+  assert.equal(effectiveRemoteProtocols({ modelId: "claude-sonnet-4-5" }, "anthropic-messages", true).protocol, null);
 
   // Commands: remote submit respects autoMatchProtocol, and config import/export updates transferNotice.
   const h = setup();
@@ -2335,4 +2339,11 @@ test("multi-protocol form editing, gateway metadata for custom model names, reve
       badges: ["anthropic-messages", "openai-completions", "google-generative-ai"],
     },
   );
+});
+
+test("isNewProviderFormDirty treats protocol switches away from default as dirty", () => {
+  const initial = newProviderForm();
+  assert.equal(isNewProviderFormDirty(initial), false);
+  assert.equal(isNewProviderFormDirty({ ...initial, protocol: "anthropic-messages" }), true);
+  assert.equal(isNewProviderFormDirty({ ...initial, apiKey: { mode: "replace", value: "sk-test" } }), true);
 });

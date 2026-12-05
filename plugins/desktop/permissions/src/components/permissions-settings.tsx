@@ -15,30 +15,18 @@ import type {
 } from "@sokami/host-permissions/protocol";
 import type { Project } from "@sokami/host-projects/protocol";
 import type { Source } from "@sokami/store";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@sokami/ui-desktop/components/alert-dialog";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
-import { Checkbox } from "@sokami/ui-desktop/components/checkbox";
 import { Input } from "@sokami/ui-desktop/components/input";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@sokami/ui-desktop/components/input-group";
-import { Label } from "@sokami/ui-desktop/components/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@sokami/ui-desktop/components/select";
-import { toast } from "@sokami/ui-desktop/components/sonner";
 import { Switch } from "@sokami/ui-desktop/components/switch";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { SettingGroup, SettingRow } from "@sokami/ui-desktop/composed/setting-row";
 import { Trash2 } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useState } from "react";
 import type { PermissionsStore } from "../store.ts";
+import { type HighRiskPermissionMode, RiskConfirmDialog } from "./risk-confirm-dialog.tsx";
 
 export interface PermissionsSettingsInjected {
   sources: {
@@ -104,6 +92,48 @@ function formatRulePattern(rule: PermissionRule): string {
   }
 }
 
+function OptionSelect<T extends string>({
+  items,
+  value,
+  disabled,
+  ariaLabel,
+  triggerClassName,
+  onChange,
+}: {
+  readonly items: readonly { readonly value: T; readonly label: string }[];
+  readonly value: T;
+  readonly disabled: boolean;
+  readonly ariaLabel: string;
+  readonly triggerClassName?: string;
+  readonly onChange: (value: T) => void;
+}) {
+  return (
+    <Select
+      items={items}
+      disabled={disabled}
+      value={value}
+      onValueChange={(next) => {
+        const matched = items.find((entry) => entry.value === next);
+        if (matched !== undefined) onChange(matched.value);
+      }}
+    >
+      <SelectTrigger
+        aria-label={ariaLabel}
+        {...(triggerClassName === undefined ? {} : { className: triggerClassName })}
+      >
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent aria-label={ariaLabel}>
+        {items.map((entry) => (
+          <SelectItem key={entry.value} value={entry.value}>
+            {entry.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
 export function PermissionsSettingsPage({
   t,
   useStore: usePermState,
@@ -142,9 +172,7 @@ export function PermissionsSettingsPage({
   const [ruleInput, setRuleInput] = useState("");
   const [decision, setDecision] = useState<PermissionRuleDecision>("allow");
   const [ruleError, setRuleError] = useState<string | null>(null);
-  const [confirmMode, setConfirmMode] = useState<"auto_review" | "full_access" | null>(null);
-  const [confirmChecked, setConfirmChecked] = useState(false);
-  const confirmCheckboxId = useId();
+  const [confirmMode, setConfirmMode] = useState<HighRiskPermissionMode | null>(null);
 
   const timeoutSec = typeof guardianTimeoutMs === "number" ? Math.round(guardianTimeoutMs / 1000) : 90;
   const [timeoutDraft, setTimeoutDraft] = useState(String(timeoutSec));
@@ -168,10 +196,14 @@ export function PermissionsSettingsPage({
       : "off";
   const selectedGuardianModel =
     guardianModelValue !== DEFAULT_MODEL_SENTINEL ? models.find((m) => m.id === guardianModelValue) : undefined;
+  const guardianSupportsReasoning =
+    selectedGuardianModel === undefined || selectedGuardianModel.reasoningLevels.length > 0;
   const availableReasoningLevels: readonly ReasoningLevel[] =
-    selectedGuardianModel !== undefined && selectedGuardianModel.reasoningLevels.length > 0
-      ? ["off", ...selectedGuardianModel.reasoningLevels]
-      : REASONING_LEVELS;
+    selectedGuardianModel === undefined
+      ? REASONING_LEVELS
+      : selectedGuardianModel.reasoningLevels.length > 0
+        ? ["off", ...selectedGuardianModel.reasoningLevels]
+        : ["off"];
   const guardianReasoningItems = availableReasoningLevels.map((level) => ({
     value: level,
     label: t(`permissions.settings.reasoning.${level}`),
@@ -194,6 +226,8 @@ export function PermissionsSettingsPage({
     { value: "path", label: t("permissions.settings.rulePatternKind.path") },
   ];
 
+  const [saveError, setSaveError] = useState<string | null>(null);
+
   const commitTimeout = (): void => {
     const parsed = Number(timeoutDraft.trim());
     if (!Number.isFinite(parsed)) {
@@ -203,9 +237,10 @@ export function PermissionsSettingsPage({
     const clamped = Math.max(5, Math.min(300, Math.round(parsed)));
     setTimeoutDraft(String(clamped));
     if (clamped !== timeoutSec) {
+      setSaveError(null);
       void onSetGuardianTimeoutMs(clamped * 1000).catch(() => {
         setTimeoutDraft(String(timeoutSec));
-        toast(t("permissions.settings.saveFailed"));
+        setSaveError(t("permissions.settings.saveFailed"));
       });
     }
   };
@@ -213,21 +248,11 @@ export function PermissionsSettingsPage({
   const handleDefaultModeChange = (next: PermissionMode): void => {
     if (next === defaultMode) return;
     if ((next === "auto_review" || next === "full_access") && !acknowledged[next]) {
-      setConfirmChecked(false);
       setConfirmMode(next);
       return;
     }
-    void onSetDefaultMode(next).catch(() => toast(t("permissions.settings.saveFailed")));
-  };
-
-  const confirmDefaultMode = (): void => {
-    if (confirmMode === null || !confirmChecked) return;
-    const chosen = confirmMode;
-    setConfirmMode(null);
-    setConfirmChecked(false);
-    void onSetDefaultMode(chosen)
-      .then(() => onAcknowledgeRisk(chosen))
-      .catch(() => toast(t("permissions.settings.saveFailed")));
+    setSaveError(null);
+    void onSetDefaultMode(next).catch(() => setSaveError(t("permissions.settings.saveFailed")));
   };
 
   const handleAdd = (): void => {
@@ -272,31 +297,20 @@ export function PermissionsSettingsPage({
 
   return (
     <div className="flex flex-col gap-6">
+      {saveError !== null ? <RowError>{saveError}</RowError> : null}
       <SettingGroup title={t("permissions.settings.title")}>
         <SettingRow
           title={t("permissions.settings.defaultMode")}
           description={t(`permissions.mode.${defaultMode}.desc`)}
         >
-          <Select
+          <OptionSelect
             items={modeItems}
             disabled={!connected}
             value={defaultMode}
-            onValueChange={(value) => {
-              const mode = MODES.find((m) => m === value);
-              if (mode !== undefined) handleDefaultModeChange(mode);
-            }}
-          >
-            <SelectTrigger aria-label={t("permissions.settings.defaultMode")} className="min-w-44">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent aria-label={t("permissions.settings.defaultMode")}>
-              {modeItems.map((entry) => (
-                <SelectItem key={entry.value} value={entry.value}>
-                  {entry.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+            ariaLabel={t("permissions.settings.defaultMode")}
+            triggerClassName="min-w-44"
+            onChange={handleDefaultModeChange}
+          />
         </SettingRow>
 
         <SettingRow
@@ -307,9 +321,12 @@ export function PermissionsSettingsPage({
             aria-label={t("permissions.settings.fullAccessConfirm")}
             disabled={!connected}
             checked={fullAccessDangerConfirm !== false}
-            onCheckedChange={(checked) =>
-              void onSetFullAccessDangerConfirm(checked).catch(() => toast(t("permissions.settings.saveFailed")))
-            }
+            onCheckedChange={(checked) => {
+              setSaveError(null);
+              void onSetFullAccessDangerConfirm(checked).catch(() =>
+                setSaveError(t("permissions.settings.saveFailed")),
+              );
+            }}
           />
         </SettingRow>
       </SettingGroup>
@@ -319,56 +336,36 @@ export function PermissionsSettingsPage({
           title={t("permissions.settings.guardianModel")}
           description={t("permissions.settings.guardianModelHint")}
         >
-          <Select
+          <OptionSelect
             items={guardianModelItems}
             disabled={!connected}
             value={guardianModelValue}
-            onValueChange={(value) => {
-              if (value === null) return;
+            ariaLabel={t("permissions.settings.guardianModel")}
+            triggerClassName="min-w-48 max-w-60"
+            onChange={(value) => {
+              setSaveError(null);
               void onSetGuardianModel(value === DEFAULT_MODEL_SENTINEL ? null : (value as ModelId)).catch(() =>
-                toast(t("permissions.settings.saveFailed")),
+                setSaveError(t("permissions.settings.saveFailed")),
               );
             }}
-          >
-            <SelectTrigger aria-label={t("permissions.settings.guardianModel")} className="min-w-48 max-w-60">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent aria-label={t("permissions.settings.guardianModel")}>
-              {guardianModelItems.map((entry) => (
-                <SelectItem key={entry.value} value={entry.value}>
-                  {entry.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          />
         </SettingRow>
 
         <SettingRow
           title={t("permissions.settings.guardianReasoning")}
           description={t("permissions.settings.guardianReasoningHint")}
         >
-          <Select
+          <OptionSelect
             items={guardianReasoningItems}
-            disabled={!connected}
+            disabled={!connected || !guardianSupportsReasoning}
             value={availableReasoningLevels.includes(guardianReasoningValue) ? guardianReasoningValue : "off"}
-            onValueChange={(value) => {
-              const level = REASONING_LEVELS.find((lvl) => lvl === value);
-              if (level !== undefined) {
-                void onSetGuardianReasoning(level).catch(() => toast(t("permissions.settings.saveFailed")));
-              }
+            ariaLabel={t("permissions.settings.guardianReasoning")}
+            triggerClassName="min-w-28"
+            onChange={(level) => {
+              setSaveError(null);
+              void onSetGuardianReasoning(level).catch(() => setSaveError(t("permissions.settings.saveFailed")));
             }}
-          >
-            <SelectTrigger aria-label={t("permissions.settings.guardianReasoning")} className="min-w-28">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent aria-label={t("permissions.settings.guardianReasoning")}>
-              {guardianReasoningItems.map((entry) => (
-                <SelectItem key={entry.value} value={entry.value}>
-                  {entry.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          />
         </SettingRow>
 
         <SettingRow
@@ -402,108 +399,45 @@ export function PermissionsSettingsPage({
         <div className="flex flex-col gap-3 px-4 py-3.5">
           <div className="flex flex-col gap-2">
             <div className="flex flex-wrap items-center gap-2">
-              <Select
+              <OptionSelect
                 items={decisionItems}
                 disabled={!connected}
                 value={decision}
-                onValueChange={(value) => {
-                  if (value === "allow" || value === "deny") setDecision(value);
-                }}
-              >
-                <SelectTrigger aria-label={t("permissions.settings.ruleDecisionLabel")}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent aria-label={t("permissions.settings.ruleDecisionLabel")}>
-                  {decisionItems.map((entry) => (
-                    <SelectItem key={entry.value} value={entry.value}>
-                      {entry.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-
-              <Select
+                ariaLabel={t("permissions.settings.ruleDecisionLabel")}
+                onChange={setDecision}
+              />
+              <OptionSelect
                 items={scopeItems}
                 disabled={!connected}
                 value={ruleScope}
-                onValueChange={(value) => {
-                  if (value === "global" || value === "project") setRuleScope(value);
-                }}
-              >
-                <SelectTrigger aria-label={t("permissions.settings.ruleScopeLabel")}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent aria-label={t("permissions.settings.ruleScopeLabel")}>
-                  {scopeItems.map((entry) => (
-                    <SelectItem key={entry.value} value={entry.value}>
-                      {entry.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-
+                ariaLabel={t("permissions.settings.ruleScopeLabel")}
+                onChange={setRuleScope}
+              />
               {ruleScope === "project" && projects.length > 0 && effectiveProjectId !== null && (
-                <Select
+                <OptionSelect
                   items={projectItems}
                   disabled={!connected}
                   value={effectiveProjectId}
-                  onValueChange={(value) => {
-                    if (value !== null) setRuleProjectId(value as ProjectId);
-                  }}
-                >
-                  <SelectTrigger aria-label={t("permissions.settings.ruleProjectLabel")} className="max-w-44">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent aria-label={t("permissions.settings.ruleProjectLabel")}>
-                    {projectItems.map((entry) => (
-                      <SelectItem key={entry.value} value={entry.value}>
-                        {entry.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                  ariaLabel={t("permissions.settings.ruleProjectLabel")}
+                  triggerClassName="max-w-44"
+                  onChange={setRuleProjectId}
+                />
               )}
-
-              <Select
+              <OptionSelect
                 items={patternKindItems}
                 disabled={!connected}
                 value={patternKind}
-                onValueChange={(value) => {
-                  if (value === "command" || value === "path") setPatternKind(value);
-                }}
-              >
-                <SelectTrigger aria-label={t("permissions.settings.rulePatternKindLabel")}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent aria-label={t("permissions.settings.rulePatternKindLabel")}>
-                  {patternKindItems.map((entry) => (
-                    <SelectItem key={entry.value} value={entry.value}>
-                      {entry.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-
+                ariaLabel={t("permissions.settings.rulePatternKindLabel")}
+                onChange={setPatternKind}
+              />
               {patternKind === "path" && (
-                <Select
+                <OptionSelect
                   items={pathAccessItems}
                   disabled={!connected}
                   value={pathAccess}
-                  onValueChange={(value) => {
-                    if (value === "any" || value === "read" || value === "write") setPathAccess(value);
-                  }}
-                >
-                  <SelectTrigger aria-label={t("permissions.settings.rulePathAccessLabel")}>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent aria-label={t("permissions.settings.rulePathAccessLabel")}>
-                    {pathAccessItems.map((entry) => (
-                      <SelectItem key={entry.value} value={entry.value}>
-                        {entry.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                  ariaLabel={t("permissions.settings.rulePathAccessLabel")}
+                  onChange={setPathAccess}
+                />
               )}
             </div>
 
@@ -574,9 +508,12 @@ export function PermissionsSettingsPage({
                       size="icon-xs"
                       disabled={!connected}
                       aria-label={t("permissions.settings.ruleDelete")}
-                      onClick={() =>
-                        void onRemoveRule(rule.id).catch(() => toast(t("permissions.settings.ruleRemoveFailed")))
-                      }
+                      onClick={() => {
+                        setRuleError(null);
+                        void onRemoveRule(rule.id).catch(() =>
+                          setRuleError(t("permissions.settings.ruleRemoveFailed")),
+                        );
+                      }}
                     >
                       <Trash2 className="size-3.5 text-muted-foreground" />
                     </Button>
@@ -588,49 +525,17 @@ export function PermissionsSettingsPage({
         </div>
       </SettingGroup>
 
-      <AlertDialog
-        open={confirmMode !== null}
-        onOpenChange={(nextOpen) => {
-          if (!nextOpen) {
-            setConfirmMode(null);
-            setConfirmChecked(false);
-          }
+      <RiskConfirmDialog
+        mode={confirmMode}
+        t={t}
+        onClose={() => setConfirmMode(null)}
+        onConfirm={(chosen) => {
+          setSaveError(null);
+          return onSetDefaultMode(chosen)
+            .then(() => onAcknowledgeRisk(chosen))
+            .catch(() => setSaveError(t("permissions.settings.saveFailed")));
         }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {confirmMode === "full_access"
-                ? t("permissions.risk.title.full_access")
-                : t("permissions.risk.title.auto_review")}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {confirmMode === "full_access"
-                ? t("permissions.risk.body.full_access")
-                : t("permissions.risk.body.auto_review")}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <div className="flex items-center gap-2.5 rounded-lg border border-border bg-muted px-3 py-2.5">
-            <Checkbox
-              id={confirmCheckboxId}
-              checked={confirmChecked}
-              onCheckedChange={(val) => setConfirmChecked(val === true)}
-            />
-            <Label
-              htmlFor={confirmCheckboxId}
-              className="cursor-pointer text-xs font-normal leading-snug text-foreground"
-            >
-              {t("permissions.risk.checkbox")}
-            </Label>
-          </div>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t("permissions.risk.cancel")}</AlertDialogCancel>
-            <AlertDialogAction disabled={!confirmChecked} onClick={confirmDefaultMode}>
-              {t("permissions.risk.confirm")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      />
     </div>
   );
 }

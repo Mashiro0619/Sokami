@@ -12,15 +12,18 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@sokami/ui-desktop/components/dropdown-menu";
+import { Empty, EmptyDescription, EmptyHeader } from "@sokami/ui-desktop/components/empty";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
+import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
+import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { Check, Pencil, Plus, Trash2, Zap } from "lucide-react";
 import type { PageHandlers } from "../entries.ts";
 import { resolveModelProtocols } from "../form.ts";
 import { formatCapacity, sortLevels } from "../format.ts";
 import { focusKey, type ModelCheckState } from "../view-store.ts";
 import { NoticeText } from "./notice.tsx";
-import { IconButton, RequestButton } from "./request-button.tsx";
+import { RequestButton } from "./request-button.tsx";
 
 interface ModelRowProps {
   model: Model;
@@ -52,6 +55,7 @@ function ModelRow({
 }: ModelRowProps) {
   const levels = sortLevels(model.reasoningLevels);
   const running = check?.status === "running";
+  const runningSlow = useLasting(running);
   const { supported: supportedProtocols, defaultProtocol } = resolveModelProtocols(providerProtocol, model);
   const orderedProtocols = [defaultProtocol, ...supportedProtocols.filter((item) => item !== defaultProtocol)];
   const protocolBadges = supportedProtocols.length > 1 || defaultProtocol !== providerProtocol ? orderedProtocols : [];
@@ -125,33 +129,38 @@ function ModelRow({
             </DropdownMenuContent>
           </DropdownMenu>
         ) : (
-          <IconButton
+          <IconActionButton
             label={t(running ? "models.modelList.cancelTestLabel" : "models.modelList.testLabel", { name: model.name })}
-            hint={t(running ? "models.modelList.cancelTest" : "models.modelList.test")}
-            reason={running ? null : testReason}
+            tooltip={
+              (!running && testReason !== null ? testReason : null) ??
+              t(running ? "models.modelList.cancelTest" : "models.modelList.test")
+            }
+            disabled={!running && testReason !== null}
+            focusableWhenDisabled
             data-models-focus={focusKey({ kind: "modelTest", modelId: model.id })}
             onClick={running ? onCancelTest : () => onTest()}
           >
-            {running ? <Spinner /> : <Zap aria-hidden="true" />}
-          </IconButton>
+            {runningSlow ? <Spinner /> : <Zap aria-hidden="true" />}
+          </IconActionButton>
         )}
-        <IconButton
+        <IconActionButton
           label={t("models.modelList.editLabel", { name: model.name })}
-          hint={t("models.modelList.edit")}
+          tooltip={t("models.modelList.edit")}
           data-models-focus={focusKey({ kind: "modelEdit", modelId: model.id })}
           onClick={onEdit}
         >
           <Pencil />
-        </IconButton>
-        <IconButton
+        </IconActionButton>
+        <IconActionButton
           label={t("models.modelList.removeLabel", { name: model.name })}
-          hint={t("models.modelList.remove")}
-          reason={reason}
+          tooltip={reason ?? t("models.modelList.remove")}
+          disabled={reason !== null}
+          focusableWhenDisabled
           data-models-focus={focusKey({ kind: "modelRemove", modelId: model.id })}
           onClick={onRemove}
         >
           <Trash2 />
-        </IconButton>
+        </IconActionButton>
       </div>
       <div aria-live="polite" className="empty:hidden">
         {check?.status === "ok" ? (
@@ -216,7 +225,11 @@ export function ModelList({ provider, dirty, connected, modelChecks, t, handlers
       {dirty ? <p className="px-1 text-xs text-muted-foreground">{t("models.modelList.unsavedHint")}</p> : null}
       <Card role="list" aria-label={t("models.detail.models")} className="gap-0 py-0">
         {provider.models.length === 0 ? (
-          <p className="px-4 py-3 text-sm text-muted-foreground">{t("models.modelList.empty")}</p>
+          <Empty className="border-0 py-6">
+            <EmptyHeader>
+              <EmptyDescription>{t("models.modelList.empty")}</EmptyDescription>
+            </EmptyHeader>
+          </Empty>
         ) : (
           provider.models.map((model) => (
             <ModelRow

@@ -41,7 +41,7 @@ import {
 } from "./home-migration.ts";
 import { createHostSupervisor } from "./host-process.ts";
 import { registerIpc } from "./ipc.ts";
-import { type MainLog, openMainLog } from "./log.ts";
+import { type ManagedMainLog, openMainLog } from "./log.ts";
 import { createNotificationController } from "./notifications.ts";
 import { readProfilePatch } from "./profile-patch.ts";
 import { APP_ORIGIN, APP_URL, installSecurity, originOf, registerAppScheme } from "./security.ts";
@@ -69,7 +69,7 @@ function reasonOf(error: unknown): string {
 }
 
 /** Steps 1 to 5: everything that has to happen before the app is ready. Returns nothing when the app is ending. */
-function prepare(): { paths: DataPaths; log: MainLog } | undefined {
+function prepare(): { paths: DataPaths; log: ManagedMainLog } | undefined {
   // 1. The home root (`SOKAMI_HOME` > `bootstrap.json` > `~/.sokami`) and separated Electron runtime path.
   let paths: DataPaths;
   let pendingLocalStateFrom: string | undefined;
@@ -126,7 +126,7 @@ function prepare(): { paths: DataPaths; log: MainLog } | undefined {
   }
 
   // 5. The log.
-  let log: MainLog;
+  let log: ManagedMainLog;
   try {
     mkdirSync(paths.logs, { recursive: true });
     log = openMainLog(
@@ -152,7 +152,7 @@ function prepare(): { paths: DataPaths; log: MainLog } | undefined {
   return { paths, log };
 }
 
-async function run(paths: DataPaths, log: MainLog): Promise<void> {
+async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
   let window: BrowserWindow | undefined;
   /** Set once the exit flow has begun. */
   let exiting: Promise<void> | undefined;
@@ -272,7 +272,7 @@ async function run(paths: DataPaths, log: MainLog): Promise<void> {
           await host.stop();
           if (change.mode === "migrate") {
             log.info("storage", "migrating home directory", { target: inspection.target });
-            closeLogOnce();
+            log.pause();
             await migrateHomeDirectory({
               sourceHome: paths.root,
               targetHome: inspection.target,
@@ -287,20 +287,22 @@ async function run(paths: DataPaths, log: MainLog): Promise<void> {
               bootstrapPath: paths.bootstrap,
             });
             log.info("storage", "home directory switched, relaunching", { target: inspection.target });
-            closeLogOnce();
+            log.pause();
           }
+          closeLogOnce();
         } catch (error) {
           windowState.resume();
-          if (!logClosed) {
-            log.error("storage", "home directory change failed", { mode: change.mode, target: change.target, error });
-          } else {
-            const fallbackLog = openMainLog({ directory: paths.logs });
-            fallbackLog.error("storage", "home directory change failed", {
-              mode: change.mode,
-              target: change.target,
-              error,
-            });
-            fallbackLog.close();
+          try {
+            if (!logClosed) {
+              log.reopen();
+              log.error("storage", "home directory change failed", {
+                mode: change.mode,
+                target: change.target,
+                error,
+              });
+            }
+          } catch {
+            // Never let failure-path logging block Host recovery restart.
           }
           await host.restart().catch(() => {});
           throw error;
@@ -424,8 +426,6 @@ async function run(paths: DataPaths, log: MainLog): Promise<void> {
     created.show();
   });
   created.on("focus", () => created.flashFrame(false));
-  created.on("maximize", () => send("sokami:window:maximized-changed", true));
-  created.on("unmaximize", () => send("sokami:window:maximized-changed", false));
   created.webContents.on("context-menu", (_event, params) => {
     const template = buildContextMenuTemplate(params);
     if (template !== null) {

@@ -74,7 +74,8 @@ declare module "@deepseek-ai/cordis" {
 | 项 | 取值 | 说明 |
 |---|---|---|
 | 窗口最小尺寸 | 720 × 480 | 由 `apps/desktop` 建窗口时设置；本页的布局在这个尺寸下不破裂 |
-| 标题栏高度 | 32px | 与 `titleBarOverlay` 的高度相同，两处一起改；[Toaster](#toaster) 的 `top` 跟着它 |
+| 标题栏高度 | 32px | 与 `titleBarOverlay` 的高度相同，两处一起改 |
+| 主区最小宽度 | 380px | `MAIN_MIN_WIDTH`；右侧工作台在可用宽度不足时自动转入窄窗抽屉（`asideOverlay` / `asideOverlayOpen`） |
 | 系统按钮区 | 位置与宽度取 CSS 环境变量 `titlebar-area-*`；取不到时按右侧 138px | 见[标题栏](#标题栏) |
 | 侧栏宽度 | 默认 260px，可调范围 200–420px，整数 | 存成设置键 `view.shell.sidebarWidth` |
 | 调整手柄 | 可操作的宽度 8px，中线压在侧栏的右边线上 | 键盘每次 16px |
@@ -103,7 +104,7 @@ declare module "@deepseek-ai/cordis" {
 - 整条标题栏是可拖动区域（`-webkit-app-region: drag`），并且不能选中文字。两个插槽的出口容器整体是 `no-drag`，注册进来的控件不用自己处理拖动区域。
 - 系统按钮区不放任何内容。标题栏的内容限制在 `env(titlebar-area-x)`、`env(titlebar-area-width)` 给出的范围里：右内边距是 `calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 138px)))`。这组环境变量来自 Electron 文档对 `titleBarOverlay` 的说明（设置它之后页面可以使用 Window Controls Overlay 的环境变量），本项目的探针没有运行过这一项：变量是否存在、数值与三个按钮的实际宽度是否一致，实现时在真机上确认。
 - 双击可拖动区域最大化或还原、右键出现系统菜单、拖到屏幕边缘贴靠，都是系统对可拖动区域的行为，`shell` 不处理。
-- `shell` 不画最小化、最大化、关闭按钮，也不读 `ctx.native.maximized`：三个按钮是系统画的，最大化与还原的图标由系统切换；框架在最大化与还原两种状态下的布局相同。
+- `shell` 不画最小化、最大化、关闭按钮：三个按钮由系统 `titleBarOverlay` 原生绘制，最大化与还原的图标由系统切换；框架在最大化与还原两种状态下的布局相同。
 - 菜单栏不显示。应用菜单只为保留编辑类快捷键而存在，见 [`apps/desktop`](../../../apps/desktop/README.md)。
 - 系统按钮区的底色与符号色不归 `shell`：桌面 `theme` 在主题变化时调用 `ctx.native.window.setTitleBarOverlay()`，底色取与标题栏背景相同的令牌。
 
@@ -212,7 +213,7 @@ v0.1 的标题栏里只有一个控件：`shell` 自己注册到 `shell.titlebar
 
 ### Toaster
 
-`shell` 的根组件最外层是 `@sokami/ui-desktop` 的 [`UiProvider`](../../../packages/ui-desktop/README.md#uiprovider)（图标线宽、提示的延迟，以及“详情”组件的四个词：`labels` 取词典的 `shell.ui.details`、`shell.ui.copy`、`shell.ui.copied`、`shell.ui.copyFailed`），末尾挂载一次 `Toaster`，全应用只有这一个。别的插件不挂载 Toaster，发消息用 `@sokami/ui-desktop` 导出的 `toast`。toast 出现在窗口顶部居中，`shell` 给 `Toaster` 的 `top` 是 40px：标题栏 32px 加 8px 的间距。标题栏是可拖动区域，落在它上面的点击都被系统当成拖动窗口，toast 不能压在上面；标题栏的高度变了，这个数一起改。位置的理由、同时最多 3 条、停留时长与样式在[桌面视觉系统](../../../packages/ui-desktop/README.md#toast)；什么情况用 toast 在[交互](../../../docs/design/interaction.md#反馈)。`shell` 自己不发任何 toast。
+`shell` 的根组件最外层是 `@sokami/ui-desktop` 的 [`UiProvider`](../../../packages/ui-desktop/README.md#uiprovider)（图标线宽、提示的延迟，以及“详情”组件的四个词：`labels` 取词典的 `shell.ui.details`、`shell.ui.copy`、`shell.ui.copied`、`shell.ui.copyFailed`），末尾挂载一次 `Toaster`，全应用只有这一个。别的插件不挂载 Toaster，发消息用 `@sokami/ui-desktop` 导出的 `toast`。toast 出现在窗口右下角（`bottomOffset: 16`、`inset: 16`、`300px` 等宽、带关闭按钮），具体配置与样式在[桌面视觉系统](../../../packages/ui-desktop/README.md#toast)；什么情况用 toast 在[交互](../../../docs/design/interaction.md#反馈)。`shell` 自己不发任何 toast。
 
 ### 关于页
 
@@ -305,7 +306,7 @@ v0.1 的标题栏里只有一个控件：`shell` 自己注册到 `shell.titlebar
 | `workbench.sidebar.section` | 有序列表 | `{ dismissSidebar: () => void }` | 无，分组区域为空 |
 | `workbench.sidebar.bottom` | 有序列表 | `{ dismissSidebar: () => void }` | 无，不占高度 |
 | `workbench.main` | 单个 | `{}` | 无，主区只有背景 |
-| `workbench.main.actions` | 有序列表 | `{}` | 无，不占宽度（由主区顶部右侧渲染，承载外部打开、悬浮总览卡片、终端与工作台开关） |
+| `workbench.main.actions` | 有序列表 | `{ group?: "session" \| "window" }` | 无，不占宽度（由主区顶部右侧渲染；分屏下 `window` 固定锚定右上窗格，`session` 跟随当前激活窗格） |
 | `workbench.aside` | 单个 | `{ narrow: boolean; closeAside: () => void }` | 无，右侧可调宽工作台抽屉 |
 | `workbench.bottom` | 单个 | `{ closeBottom: () => void }` | 无，主区底部可调高终端抽屉 |
 
@@ -329,7 +330,7 @@ declare module "@sokami/desktop-slots" {
     "workbench.sidebar.section": { kind: "list"; props: { dismissSidebar: () => void } };
     "workbench.sidebar.bottom": { kind: "list"; props: { dismissSidebar: () => void } };
     "workbench.main": { kind: "single"; props: {} };
-    "workbench.main.actions": { kind: "list"; props: {} };
+    "workbench.main.actions": { kind: "list"; props: { group?: "session" | "window" } };
   }
 }
 ```
@@ -469,4 +470,4 @@ declare module "@sokami/contracts" {
 - 关于页不列第三方依赖及其许可证，也没有检查更新。对外分发安装包之前要补上第三方许可证的清单。
 - 与后台进程断开时不自动重启、不自动重新加载。
 - 重新启动没有时限。新的 Host 进程在运行却迟迟不回应握手时，提示条一直显示“正在重新连接后台进程…”，没有按钮；`shell` 不自己计时。
-- 最小化、最大化、关闭按钮在 Windows 上由系统提供。别的平台需要自己画按钮时，从 `ctx.native.maximized` 与 `ctx.native.window` 取状态与操作，放进 `shell.titlebar.end`。
+- 最小化、最大化、关闭按钮在 Windows 上由系统原生 `titleBarOverlay` 提供。后续其他平台若需自绘按钮，再按需扩展 `ctx.native.window` 与 `shell.titlebar.end`。

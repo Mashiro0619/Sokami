@@ -25,6 +25,7 @@
     "@sokami/desktop-settings": "workspace:*",
     "@sokami/desktop-shell": "workspace:*",
     "@sokami/desktop-slots": "workspace:*",
+    "@sokami/desktop-subagents": "workspace:*",
     "@sokami/host-changes": "workspace:*",
     "@sokami/host-diagnostics": "workspace:*",
     "@sokami/host-git": "workspace:*",

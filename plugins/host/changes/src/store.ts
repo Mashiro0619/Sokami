@@ -290,6 +290,17 @@ export function createChangesStore(options: ChangesStoreOptions) {
     };
   }
 
+  function mapTurnRow(rawTurn: Record<string, unknown>): StoredChangeTurnRow {
+    return {
+      sessionId: rawTurn.session_id as SessionId,
+      turnId: rawTurn.turn_id as TurnId,
+      cwd: String(rawTurn.cwd),
+      trackedByGit: Number(rawTurn.tracked_by_git) === 1,
+      shellCalls: Number(rawTurn.shell_calls),
+      updatedAt: Number(rawTurn.updated_at),
+    };
+  }
+
   function getTurnChanges(sessionId: SessionId, turnId: TurnId): TurnChanges {
     const rawTurn = selectTurnStmt.get(sessionId, turnId) as Record<string, unknown> | undefined;
     if (rawTurn === undefined) {
@@ -305,31 +316,15 @@ export function createChangesStore(options: ChangesStoreOptions) {
         canRedo: false,
       };
     }
-    const turn: StoredChangeTurnRow = {
-      sessionId: rawTurn.session_id as SessionId,
-      turnId: rawTurn.turn_id as TurnId,
-      cwd: String(rawTurn.cwd),
-      trackedByGit: Number(rawTurn.tracked_by_git) === 1,
-      shellCalls: Number(rawTurn.shell_calls),
-      updatedAt: Number(rawTurn.updated_at),
-    };
-    const rows = (selectFilesByTurnStmt.all(sessionId, turnId) as Record<string, unknown>[]).map(mapFileRow);
-    return buildTurnChanges(turn, rows);
+    return buildTurnChanges(mapTurnRow(rawTurn), getFileRows(sessionId, turnId));
   }
 
   function listSessionTurnChanges(sessionId: SessionId): TurnChanges[] {
     const rawTurns = selectSessionTurnsStmt.all(sessionId) as Record<string, unknown>[];
     const results: TurnChanges[] = [];
     for (const rawTurn of rawTurns) {
-      const turn: StoredChangeTurnRow = {
-        sessionId: rawTurn.session_id as SessionId,
-        turnId: rawTurn.turn_id as TurnId,
-        cwd: String(rawTurn.cwd),
-        trackedByGit: Number(rawTurn.tracked_by_git) === 1,
-        shellCalls: Number(rawTurn.shell_calls),
-        updatedAt: Number(rawTurn.updated_at),
-      };
-      const rows = (selectFilesByTurnStmt.all(sessionId, turn.turnId) as Record<string, unknown>[]).map(mapFileRow);
+      const turn = mapTurnRow(rawTurn);
+      const rows = getFileRows(sessionId, turn.turnId);
       if (rows.length === 0 && turn.shellCalls === 0) continue;
       results.push(buildTurnChanges(turn, rows));
     }
@@ -338,15 +333,7 @@ export function createChangesStore(options: ChangesStoreOptions) {
 
   function getTurnRow(sessionId: SessionId, turnId: TurnId): StoredChangeTurnRow | undefined {
     const rawTurn = selectTurnStmt.get(sessionId, turnId) as Record<string, unknown> | undefined;
-    if (rawTurn === undefined) return undefined;
-    return {
-      sessionId: rawTurn.session_id as SessionId,
-      turnId: rawTurn.turn_id as TurnId,
-      cwd: String(rawTurn.cwd),
-      trackedByGit: Number(rawTurn.tracked_by_git) === 1,
-      shellCalls: Number(rawTurn.shell_calls),
-      updatedAt: Number(rawTurn.updated_at),
-    };
+    return rawTurn === undefined ? undefined : mapTurnRow(rawTurn);
   }
 
   function getFileRows(sessionId: SessionId, turnId: TurnId): StoredChangeFileRow[] {
@@ -389,6 +376,36 @@ export function createChangesStore(options: ChangesStoreOptions) {
     });
   }
 
+  const selectReferencedHashesStmt = storage.prepare(`
+    SELECT before_hash AS hash FROM changes_file WHERE session_id = ? AND before_hash IS NOT NULL
+    UNION
+    SELECT after_hash AS hash FROM changes_file WHERE session_id = ? AND after_hash IS NOT NULL
+    UNION
+    SELECT override_hash AS hash FROM changes_file WHERE session_id = ? AND override_hash IS NOT NULL
+  `);
+
+  function gcUnreferencedBlobs(sessionId: SessionId): void {
+    const dir = sessionDir(sessionId);
+    if (!existsSync(dir)) return;
+    let files: string[];
+    try {
+      files = readdirSync(dir);
+    } catch {
+      return;
+    }
+    if (files.length === 0) return;
+    const rows = selectReferencedHashesStmt.all(sessionId, sessionId, sessionId) as Array<{ hash?: unknown }>;
+    const referenced = new Set<string>();
+    for (const row of rows) {
+      if (typeof row.hash === "string" && row.hash !== "") referenced.add(row.hash);
+    }
+    for (const name of files) {
+      if (!referenced.has(name)) {
+        void rm(join(dir, name), { force: true }).catch(() => {});
+      }
+    }
+  }
+
   function deleteTurns(sessionId: SessionId, turnIds: readonly TurnId[]): TurnId[] {
     if (turnIds.length === 0) return [];
     const removed: TurnId[] = [];
@@ -400,7 +417,10 @@ export function createChangesStore(options: ChangesStoreOptions) {
         if (Number(res.changes) > 0) removed.push(turnId);
       }
     });
-    if (removed.length > 0) sessionBytesCache.delete(sessionId);
+    if (removed.length > 0) {
+      sessionBytesCache.delete(sessionId);
+      gcUnreferencedBlobs(sessionId);
+    }
     return removed;
   }
 

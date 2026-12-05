@@ -14,8 +14,9 @@ import {
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Details } from "@sokami/ui-desktop/composed/details";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
+import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { useRef, useState } from "react";
-import type { Outcome } from "../errors.ts";
+import { isDisconnected, type Outcome, removeError } from "../errors.ts";
 import type { RowErrorState } from "../view-store.ts";
 
 export interface RemoveDialogProps {
@@ -32,18 +33,28 @@ export interface RemoveDialogProps {
 export function RemoveDialog({ name, connected, t, onConfirm, onClose }: RemoveDialogProps) {
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState<RowErrorState | null>(null);
+  const showSpinner = useLasting(pending);
   const cancel = useRef<HTMLButtonElement>(null);
 
   const confirm = (): void => {
     if (pending) return;
     setPending(true);
     setFailure(null);
-    onConfirm().then((outcome) => {
-      // Success unmounts the dialog; there is nothing left to update.
-      if (outcome === null) return;
-      setPending(false);
-      if (outcome !== "disconnected") setFailure(outcome);
-    });
+    onConfirm().then(
+      (outcome) => {
+        // Success unmounts the dialog; there is nothing left to update.
+        if (outcome === null) return;
+        setPending(false);
+        if (outcome !== "disconnected") setFailure(outcome);
+      },
+      (error: unknown) => {
+        setPending(false);
+        if (!isDisconnected(error)) {
+          const shown = removeError(error);
+          if (shown !== null) setFailure(shown);
+        }
+      },
+    );
   };
   return (
     <AlertDialog
@@ -70,7 +81,7 @@ export function RemoveDialog({ name, connected, t, onConfirm, onClose }: RemoveD
             {t("projects.remove.cancel")}
           </AlertDialogCancel>
           <AlertDialogAction variant="destructive" disabled={pending || !connected} onClick={confirm}>
-            {pending ? <Spinner /> : null}
+            {showSpinner ? <Spinner /> : null}
             {t("projects.remove.confirm")}
           </AlertDialogAction>
         </AlertDialogFooter>

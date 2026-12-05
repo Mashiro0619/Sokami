@@ -3,8 +3,16 @@
 
 import type { JsonObject, JsonValue, ModelId, ModelProviderId } from "@sokami/contracts";
 
+/** All supported model wire protocols in canonical order. */
+export const MODEL_PROTOCOLS = [
+  "openai-completions",
+  "openai-responses",
+  "anthropic-messages",
+  "google-generative-ai",
+] as const;
+
 /** The wire protocols a model provider or model can speak. */
-export type ModelProtocol = "openai-completions" | "openai-responses" | "anthropic-messages" | "google-generative-ai";
+export type ModelProtocol = (typeof MODEL_PROTOCOLS)[number];
 
 /** How the API key header is sent. `"default"` uses the protocol's native header; `"bearer"` sends `Authorization: Bearer`. */
 export type AuthMode = "default" | "bearer";

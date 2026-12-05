@@ -13,6 +13,10 @@ export interface SettingsCommandsOptions {
   store: SettingsViewStore;
   /** The keys of the registered settings pages. */
   pages(): readonly string[];
+  /** Checks whether `pageKey` currently holds unsaved changes that require confirmation before leaving. */
+  isPageDirty?(pageKey: string): boolean;
+  /** Optional hook before opening from closed state (e.g., close sibling top-level overlays; return `false` to abort). */
+  beforeOpen?(): boolean;
   logWarn(message: string, fields: Record<string, unknown>): void;
 }
 
@@ -23,24 +27,61 @@ export interface SettingsCommands {
   closeEnabled(): boolean;
 }
 
-/** Creates the handlers. Both are synchronous and cannot fail in an expected way. */
-export function createSettingsCommands({ store, pages, logWarn }: SettingsCommandsOptions): SettingsCommands {
+/** Creates the handlers. Both are synchronous and respect registered unsaved-changes guards. */
+export function createSettingsCommands({
+  store,
+  pages,
+  isPageDirty,
+  beforeOpen,
+  logWarn,
+}: SettingsCommandsOptions): SettingsCommands {
+  const activeKeyOf = (statePage: string | null, allPages: readonly string[]): string | undefined =>
+    (statePage !== null && allPages.includes(statePage) ? statePage : allPages[0]) ?? undefined;
+
   return {
     open(args) {
       const page = args?.page;
-      const isOpen = store.getSnapshot().open;
+      const snapshot = store.getSnapshot();
+      const allPages = pages();
+      let target: string | null;
       if (page === undefined) {
-        // Opened from closed it starts at the first page; already open, nothing changes.
-        if (isOpen) return;
-        store.actions.open(null);
-      } else if (pages().includes(page)) {
-        store.actions.open(page);
+        if (snapshot.open) return;
+        target = null;
+      } else if (allPages.includes(page)) {
+        target = page;
       } else {
         logWarn("settings page not found", { page });
-        store.actions.open(null);
+        target = null;
       }
+
+      if (!snapshot.open) {
+        if (beforeOpen?.() === false) return;
+        store.actions.open(target);
+        return;
+      }
+
+      const currentKey = activeKeyOf(snapshot.page, allPages);
+      const nextKey = activeKeyOf(target, allPages);
+      if (currentKey !== undefined && nextKey === currentKey) {
+        store.actions.showPage(target);
+        return;
+      }
+      if (currentKey !== undefined && isPageDirty?.(currentKey) === true) {
+        store.actions.requestLeave({ kind: "page", key: target });
+        return;
+      }
+      store.actions.open(target);
     },
-    close: () => store.actions.close(),
+    close() {
+      const snapshot = store.getSnapshot();
+      if (!snapshot.open) return;
+      const currentKey = activeKeyOf(snapshot.page, pages());
+      if (currentKey !== undefined && isPageDirty?.(currentKey) === true) {
+        store.actions.requestLeave({ kind: "close" });
+        return;
+      }
+      store.actions.close();
+    },
     closeEnabled: () => store.getSnapshot().open,
   };
 }

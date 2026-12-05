@@ -54,7 +54,7 @@ export function Details({ text, defaultOpen = false, onOpenChange, onCopyFailed,
       </CollapsibleTrigger>
       <CollapsibleContent className="w-full">
         <CodeBlock size="sm">
-          <CodeBlockActions>
+          <CodeBlockActions alwaysVisible>
             <CodeBlockCopyButton
               value={text}
               copyLabel={labels.copy}

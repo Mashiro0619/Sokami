@@ -1,6 +1,6 @@
 // Symlink-safe transparent Markdown storage for `<dataDir>/memory/` and `<dataDir>/projects/<projectId>/memory/`.
 
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import {
   existsSync,
   lstatSync,
@@ -8,13 +8,17 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
-  renameSync,
   statSync,
   unlinkSync,
-  writeFileSync,
 } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { type ProjectId, SokamiError } from "@sokami/contracts";
+import {
+  isWithinPath as isWithinDir,
+  slicePrefixSafe,
+  sliceSuffixSafe,
+  atomicWriteUtf8Sync as writeFileAtomicSync,
+} from "@sokami/text-io";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import {
   type MemoryDocument,
@@ -32,42 +36,8 @@ const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,79}$/;
 const WINDOWS_RESERVED_SLUG_RE = /^(?:con|prn|aux|nul|clock\$|conin\$|conout\$|com[0-9]|lpt[0-9])$/i;
 const CJK_RUN_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu;
 const WORD_TOKEN_RE = /[\p{L}\p{N}]+/gu;
-const RETRY_WAIT_BUF = new Int32Array(new SharedArrayBuffer(4));
 
-function pathKey(p: string): string {
-  const norm = p.replaceAll("\\", "/").replace(/\/+$/, "");
-  return process.platform === "win32" ? norm.toLowerCase() : norm;
-}
-
-function isWithinDir(targetReal: string, rootReal: string): boolean {
-  const t = pathKey(targetReal);
-  const r = pathKey(rootReal);
-  return t === r || t.startsWith(`${r}/`);
-}
-
-/** Slices a string prefix without splitting UTF-16 surrogate pairs. */
-export function slicePrefixSafe(text: string, maxLen: number): string {
-  if (maxLen <= 0) return "";
-  if (text.length <= maxLen) return text;
-  let end = maxLen;
-  const lastCode = text.charCodeAt(end - 1);
-  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
-    end -= 1;
-  }
-  return text.slice(0, end);
-}
-
-/** Slices a string suffix without splitting UTF-16 surrogate pairs. */
-export function sliceSuffixSafe(text: string, maxLen: number): string {
-  if (maxLen <= 0) return "";
-  if (text.length <= maxLen) return text;
-  let start = text.length - maxLen;
-  const firstCode = text.charCodeAt(start);
-  if (firstCode >= 0xdc00 && firstCode <= 0xdfff) {
-    start += 1;
-  }
-  return text.slice(start);
-}
+export { slicePrefixSafe, sliceSuffixSafe };
 
 /** Normalizes text (lowercase, punctuation stripped, whitespace collapsed) for anti-resurrection matching. */
 export function normalizeMemoryForMatch(text: string): string {
@@ -180,47 +150,39 @@ function assertNoSymlinkAncestors(dataDir: string, rootDir: string): void {
   }
 }
 
-export function ensureSafeRoot(rootDir: string, dataDir?: string): string {
-  if (dataDir !== undefined) {
-    assertNoSymlinkAncestors(dataDir, rootDir);
-  }
-  mkdirSync(rootDir, { recursive: true });
-  const st = lstatSync(rootDir);
-  if (st.isSymbolicLink() || !st.isDirectory()) {
-    throw new SokamiError(MemoryErrorCode.unsafePath, `Memory root "${rootDir}" cannot be a symbolic link`);
-  }
-  const rootReal = realpathSync.native(rootDir);
-  if (dataDir !== undefined) {
-    const dataReal = realpathSync.native(dataDir);
-    if (!isWithinDir(rootReal, dataReal)) {
-      throw new SokamiError(MemoryErrorCode.unsafePath, `Memory root realpath "${rootReal}" escapes data directory`);
-    }
-  }
-  return rootReal;
-}
-
-function resolveExistingSafeRoot(rootDir: string, dataDir?: string): string | null {
-  if (dataDir !== undefined) {
-    assertNoSymlinkAncestors(dataDir, rootDir);
-  }
+function resolveSafeRoot(rootDir: string, create: true, dataDir?: string): string;
+function resolveSafeRoot(rootDir: string, create: false, dataDir?: string): string | null;
+function resolveSafeRoot(rootDir: string, create: boolean, dataDir?: string): string | null {
+  if (dataDir !== undefined) assertNoSymlinkAncestors(dataDir, rootDir);
+  if (create) mkdirSync(rootDir, { recursive: true });
   let lst: ReturnType<typeof lstatSync>;
   try {
     lst = lstatSync(rootDir);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+    if (!create && (error as NodeJS.ErrnoException)?.code === "ENOENT") return null;
     throw error;
   }
   if (lst.isSymbolicLink() || !lst.isDirectory()) {
-    throw new SokamiError(MemoryErrorCode.unsafePath, `Memory root "${rootDir}" is not a safe directory`);
+    throw new SokamiError(
+      MemoryErrorCode.unsafePath,
+      create
+        ? `Memory root "${rootDir}" cannot be a symbolic link`
+        : `Memory root "${rootDir}" is not a safe directory`,
+    );
   }
   const rootReal = realpathSync.native(rootDir);
-  if (dataDir !== undefined) {
-    const dataReal = realpathSync.native(dataDir);
-    if (!isWithinDir(rootReal, dataReal)) {
-      throw new SokamiError(MemoryErrorCode.unsafePath, `Memory root realpath "${rootReal}" escapes data directory`);
-    }
+  if (dataDir !== undefined && !isWithinDir(rootReal, realpathSync.native(dataDir))) {
+    throw new SokamiError(MemoryErrorCode.unsafePath, `Memory root realpath "${rootReal}" escapes data directory`);
   }
   return rootReal;
+}
+
+export function ensureSafeRoot(rootDir: string, dataDir?: string): string {
+  return resolveSafeRoot(rootDir, true, dataDir);
+}
+
+function resolveExistingSafeRoot(rootDir: string, dataDir?: string): string | null {
+  return resolveSafeRoot(rootDir, false, dataDir);
 }
 
 function assertSafeMemoryFile(rootReal: string, filePath: string): void {
@@ -244,35 +206,6 @@ function assertSafeMemoryFile(rootReal: string, filePath: string): void {
     if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
       throw error;
     }
-  }
-}
-
-function writeFileAtomicSync(filePath: string, content: string): void {
-  const nonce = randomBytes(6).toString("hex");
-  const tmp = `${filePath}.${process.pid}.${nonce}.tmp`;
-  try {
-    writeFileSync(tmp, content, "utf8");
-    const maxAttempts = process.platform === "win32" ? 6 : 2;
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      try {
-        renameSync(tmp, filePath);
-        return;
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException)?.code;
-        if (attempt < maxAttempts && (code === "EPERM" || code === "EBUSY" || code === "EACCES")) {
-          Atomics.wait(RETRY_WAIT_BUF, 0, 0, 15 * attempt);
-          continue;
-        }
-        throw error;
-      }
-    }
-  } catch (error) {
-    try {
-      unlinkSync(tmp);
-    } catch {
-      // Ignore cleanup errors.
-    }
-    throw error;
   }
 }
 

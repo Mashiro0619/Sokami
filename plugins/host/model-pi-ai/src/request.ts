@@ -131,6 +131,10 @@ export function stripCustomAnthropicBetaHeader(headers: Record<string, string>):
   return { headers: cleaned, customBetas, suppressAll: false };
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 function applyEphemeralCacheControlToChatMessage(message: Record<string, unknown>): boolean {
   const marker = { type: "ephemeral" };
   const content = message.content;
@@ -142,15 +146,8 @@ function applyEphemeralCacheControlToChatMessage(message: Record<string, unknown
   if (Array.isArray(content)) {
     for (let i = content.length - 1; i >= 0; i -= 1) {
       const part = content[i];
-      if (
-        part !== null &&
-        typeof part === "object" &&
-        !Array.isArray(part) &&
-        (part as Record<string, unknown>).type === "text" &&
-        typeof (part as Record<string, unknown>).text === "string" &&
-        ((part as Record<string, unknown>).text as string).trim() !== ""
-      ) {
-        (part as Record<string, unknown>).cache_control = marker;
+      if (isRecord(part) && part.type === "text" && typeof part.text === "string" && part.text.trim() !== "") {
+        part.cache_control = marker;
         return true;
       }
     }
@@ -163,21 +160,14 @@ function applyEphemeralCacheControlToChatMessage(message: Record<string, unknown
  * matching Qwen's implicit tools+system caching behavior on OpenRouter). Mutates a shallow copy of the payload.
  */
 export function applyQwenCacheControl(payload: unknown): unknown {
-  if (payload === null || typeof payload !== "object" || Array.isArray(payload)) return undefined;
-  const record = payload as Record<string, unknown>;
-  if (!Array.isArray(record.messages) || record.messages.length === 0) return undefined;
-  const messages = record.messages.map((item) =>
-    item !== null && typeof item === "object" && !Array.isArray(item)
+  if (!isRecord(payload)) return undefined;
+  if (!Array.isArray(payload.messages) || payload.messages.length === 0) return undefined;
+  const messages = payload.messages.map((item) =>
+    isRecord(item)
       ? {
-          ...(item as Record<string, unknown>),
-          ...(Array.isArray((item as Record<string, unknown>).content)
-            ? {
-                content: ((item as Record<string, unknown>).content as unknown[]).map((part) =>
-                  part !== null && typeof part === "object" && !Array.isArray(part)
-                    ? { ...(part as Record<string, unknown>) }
-                    : part,
-                ),
-              }
+          ...item,
+          ...(Array.isArray(item.content)
+            ? { content: item.content.map((part) => (isRecord(part) ? { ...part } : part)) }
             : {}),
         }
       : item,
@@ -186,30 +176,24 @@ export function applyQwenCacheControl(payload: unknown): unknown {
   let systemIdx = -1;
   for (let i = 0; i < messages.length; i += 1) {
     const msg = messages[i];
-    if (msg !== null && typeof msg === "object" && !Array.isArray(msg)) {
-      const role = (msg as Record<string, unknown>).role;
-      if (role === "system" || role === "developer") {
-        if (applyEphemeralCacheControlToChatMessage(msg as Record<string, unknown>)) {
-          changed = true;
-          systemIdx = i;
-        }
-        break;
+    if (isRecord(msg) && (msg.role === "system" || msg.role === "developer")) {
+      if (applyEphemeralCacheControlToChatMessage(msg)) {
+        changed = true;
+        systemIdx = i;
       }
+      break;
     }
   }
   for (let i = messages.length - 1; i > systemIdx; i -= 1) {
     const msg = messages[i];
-    if (msg !== null && typeof msg === "object" && !Array.isArray(msg)) {
-      const role = (msg as Record<string, unknown>).role;
-      if (role === "user" || role === "assistant" || role === "tool") {
-        if (applyEphemeralCacheControlToChatMessage(msg as Record<string, unknown>)) {
-          changed = true;
-          break;
-        }
+    if (isRecord(msg) && (msg.role === "user" || msg.role === "assistant" || msg.role === "tool")) {
+      if (applyEphemeralCacheControlToChatMessage(msg)) {
+        changed = true;
+        break;
       }
     }
   }
-  return changed ? { ...record, messages } : undefined;
+  return changed ? { ...payload, messages } : undefined;
 }
 
 /** Audited first-party / gateway hosts proven to accept extended prompt cache retention TTLs (`1h` / `24h` / `30m`). */
@@ -217,7 +201,11 @@ export function isWhitelistedLongCacheHost(protocol: ModelProtocol, baseUrl: str
   const host = hostOf(baseUrl);
   if (host === "api.anthropic.com") return protocol === "anthropic-messages";
   if (host === "api.openai.com") return protocol === "openai-responses" || protocol === "openai-completions";
-  if (host === "openrouter.ai") return OPENROUTER_ANTHROPIC_RE.test(modelId) && !GATEWAY_GEMINI_RE.test(modelId);
+  if (host === "openrouter.ai") {
+    return (
+      protocol === "anthropic-messages" && OPENROUTER_ANTHROPIC_RE.test(modelId) && !GATEWAY_GEMINI_RE.test(modelId)
+    );
+  }
   return false;
 }
 
@@ -232,49 +220,31 @@ function applyHostCacheCompatDefaults(
   const host = hostOf(baseUrl);
   const next: Record<string, unknown> = { ...(compat ?? {}) };
   let mutated = false;
+  const setDefault = (key: string, value: unknown): void => {
+    if (next[key] === undefined) {
+      next[key] = value;
+      mutated = true;
+    }
+  };
   if (host === "openrouter.ai") {
-    if (protocol === "openai-completions") {
-      if (next.sendSessionAffinityHeaders === undefined) {
-        next.sendSessionAffinityHeaders = true;
-        mutated = true;
-      }
-      if (next.sessionAffinityFormat === undefined) {
-        next.sessionAffinityFormat = "openrouter";
-        mutated = true;
-      }
-      if (
-        next.cacheControlFormat === undefined &&
-        OPENROUTER_ANTHROPIC_RE.test(modelId) &&
-        !GATEWAY_GEMINI_RE.test(modelId)
-      ) {
-        next.cacheControlFormat = "anthropic";
-        mutated = true;
-      }
-    } else if (protocol === "anthropic-messages") {
-      if (next.sendSessionAffinityHeaders === undefined) {
-        next.sendSessionAffinityHeaders = true;
-        mutated = true;
-      }
-      if (next.sessionAffinityFormat === undefined) {
-        next.sessionAffinityFormat = "openrouter";
-        mutated = true;
-      }
+    if (protocol === "openai-completions" || protocol === "anthropic-messages") {
+      setDefault("sendSessionAffinityHeaders", true);
+      setDefault("sessionAffinityFormat", "openrouter");
     } else if (protocol === "openai-responses") {
-      if (next.sessionAffinityFormat === undefined) {
-        next.sessionAffinityFormat = "openrouter";
-        mutated = true;
-      }
+      setDefault("sessionAffinityFormat", "openrouter");
+    }
+    if (
+      protocol === "openai-completions" &&
+      OPENROUTER_ANTHROPIC_RE.test(modelId) &&
+      !GATEWAY_GEMINI_RE.test(modelId)
+    ) {
+      setDefault("cacheControlFormat", "anthropic");
     }
   }
   // `pi-ai@1.5.2` defaults `supportsLongCacheRetention` to `true` on all URLs; block non-whitelisted hosts
   // from leaking `prompt_cache_retention: "24h"` / `ttl: "1h"` unless explicitly enabled in user `compat`.
-  if (
-    cacheRetention === "long" &&
-    next.supportsLongCacheRetention === undefined &&
-    !isWhitelistedLongCacheHost(protocol, baseUrl, modelId)
-  ) {
-    next.supportsLongCacheRetention = false;
-    mutated = true;
+  if (cacheRetention === "long" && !isWhitelistedLongCacheHost(protocol, baseUrl, modelId)) {
+    setDefault("supportsLongCacheRetention", false);
   }
   if (!mutated) return compat;
   return Object.keys(next).length === 0 ? undefined : next;
@@ -328,23 +298,19 @@ export function diffToolDefinitions(
  * (`1h` can never follow a `5m`/bare ephemeral breakpoint). Returns a cloned payload only when modified.
  */
 export function enforceAnthropicMonotonicTtl(payload: unknown): unknown {
-  if (payload === null || typeof payload !== "object" || Array.isArray(payload)) return undefined;
-  const record = payload as Record<string, unknown>;
+  if (!isRecord(payload)) return undefined;
   let sawShort = false;
   let changed = false;
 
   const sanitizeBlock = (item: unknown): unknown => {
-    if (item === null || typeof item !== "object" || Array.isArray(item)) return item;
-    const obj = item as Record<string, unknown>;
-    const cc = obj.cache_control;
-    if (cc === null || typeof cc !== "object" || Array.isArray(cc)) return item;
-    const ccRec = cc as Record<string, unknown>;
+    if (!isRecord(item) || !isRecord(item.cache_control)) return item;
+    const ccRec = item.cache_control;
     if (ccRec.type !== "ephemeral") return item;
     if (ccRec.ttl === "1h") {
       if (sawShort) {
         const { ttl: _dropped, ...restCc } = ccRec;
         changed = true;
-        return { ...obj, cache_control: restCc };
+        return { ...item, cache_control: restCc };
       }
       return item;
     }
@@ -352,24 +318,28 @@ export function enforceAnthropicMonotonicTtl(payload: unknown): unknown {
     return item;
   };
 
-  const tools = Array.isArray(record.tools) ? record.tools.map(sanitizeBlock) : record.tools;
-  const system = Array.isArray(record.system) ? record.system.map(sanitizeBlock) : record.system;
-  const messages = Array.isArray(record.messages)
-    ? record.messages.map((msg) => {
-        if (msg === null || typeof msg !== "object" || Array.isArray(msg)) return msg;
-        const msgRec = msg as Record<string, unknown>;
-        if (!Array.isArray(msgRec.content)) return msg;
+  const tools = Array.isArray(payload.tools) ? payload.tools.map(sanitizeBlock) : payload.tools;
+  const system = Array.isArray(payload.system) ? payload.system.map(sanitizeBlock) : payload.system;
+  const messages = Array.isArray(payload.messages)
+    ? payload.messages.map((msg) => {
+        if (!isRecord(msg) || !Array.isArray(msg.content)) return msg;
         let msgChanged = false;
-        const content = msgRec.content.map((block) => {
+        const content = msg.content.map((block) => {
           const next = sanitizeBlock(block);
           if (next !== block) msgChanged = true;
           return next;
         });
-        return msgChanged ? { ...msgRec, content } : msg;
+        return msgChanged ? { ...msg, content } : msg;
       })
-    : record.messages;
+    : payload.messages;
 
-  return changed ? { ...record, tools, system, messages } : undefined;
+  if (!changed) return undefined;
+  return {
+    ...payload,
+    ...(tools === undefined ? {} : { tools }),
+    ...(system === undefined ? {} : { system }),
+    ...(messages === undefined ? {} : { messages }),
+  };
 }
 
 /**
@@ -377,20 +347,20 @@ export function enforceAnthropicMonotonicTtl(payload: unknown): unknown {
  * (matching `pi-ai` upstream fix for stable prefix hashing & strict Responses gateways).
  */
 export function ensureResponsesFunctionCallStatus(payload: unknown): unknown {
-  if (payload === null || typeof payload !== "object" || Array.isArray(payload)) return undefined;
-  const record = payload as Record<string, unknown>;
-  if (!Array.isArray(record.input)) return undefined;
+  if (!isRecord(payload) || !Array.isArray(payload.input)) return undefined;
   let changed = false;
-  const input = record.input.map((item) => {
-    if (item === null || typeof item !== "object" || Array.isArray(item)) return item;
-    const obj = item as Record<string, unknown>;
-    if (obj.type === "function_call" && obj.status === undefined) {
+  const input = payload.input.map((item) => {
+    if (
+      isRecord(item) &&
+      (item.type === "function_call" || item.type === "custom_tool_call") &&
+      item.status === undefined
+    ) {
       changed = true;
-      return { ...obj, status: "completed" };
+      return { ...item, status: "completed" };
     }
     return item;
   });
-  return changed ? { ...record, input } : undefined;
+  return changed ? { ...payload, input } : undefined;
 }
 
 /** Whether `model` on `baseUrl` should receive Qwen-style (`system` + tail, no `tools`) `cache_control`. */
@@ -406,38 +376,37 @@ function shouldApplyQwenCacheControl(
   return hostOf(baseUrl) === "openrouter.ai" && OPENROUTER_QWEN_RE.test(modelId);
 }
 
+/** Strips unmatched UTF-16 surrogate halves (matching `pi-ai`'s `sanitizeSurrogates`). */
+function sanitizeLoneSurrogates(text: string): string {
+  return text.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "");
+}
+
 /**
  * Splits a single Anthropic `system` text block into two cached blocks (`global` + `project/preset`) when
- * `systemParts` has ≥ 2 non-empty segments and `thread` is absent (keeping total breakpoints ≤ 4:
+ * `systemParts` has ≥ 2 non-empty segments and message-threads is absent (keeping total breakpoints ≤ 4:
  * `tools` + `system[0]` + `system[1]` + `messages[tail]`).
  */
 export function applyAnthropicDualSystemBreakpoints(payload: unknown, systemParts: readonly string[]): unknown {
-  const nonEmpty = systemParts.map((part) => part.trim()).filter((part) => part !== "");
-  if (nonEmpty.length < 2) return undefined;
-  if (payload === null || typeof payload !== "object" || Array.isArray(payload)) return undefined;
-  const record = payload as Record<string, unknown>;
+  const nonEmpty = systemParts.map((part) => sanitizeLoneSurrogates(part).trim()).filter((part) => part !== "");
+  if (nonEmpty.length < 2 || !isRecord(payload)) return undefined;
   // Anthropic message-threads reserves 1 of the 4 cache breakpoints server-side (client cap drops to 3).
-  if (record.thread !== undefined) return undefined;
-  if (!Array.isArray(record.system) || record.system.length !== 1) return undefined;
-  const single = record.system[0];
-  if (single === null || typeof single !== "object" || Array.isArray(single)) return undefined;
-  const singleRec = single as Record<string, unknown>;
-  if (singleRec.type !== "text") return undefined;
-  const cc = singleRec.cache_control;
+  if (payload.thread !== undefined) return undefined;
+  if (Array.isArray(payload.betas) && payload.betas.includes("message-threads-2026-08-12")) return undefined;
+  if (!Array.isArray(payload.system) || payload.system.length !== 1) return undefined;
+  const single = payload.system[0];
+  if (!isRecord(single) || single.type !== "text") return undefined;
+  const cc = single.cache_control;
   const first = nonEmpty[0];
   const rest = nonEmpty.slice(1).join("\n\n");
   if (first === undefined || rest === "") return undefined;
-  const block0: Record<string, unknown> = {
-    type: "text",
-    text: first,
-    ...(cc === undefined ? {} : { cache_control: cc }),
+  const ccPart = cc === undefined ? {} : { cache_control: cc };
+  return {
+    ...payload,
+    system: [
+      { type: "text", text: first, ...ccPart },
+      { type: "text", text: rest, ...ccPart },
+    ],
   };
-  const block1: Record<string, unknown> = {
-    type: "text",
-    text: rest,
-    ...(cc === undefined ? {} : { cache_control: cc }),
-  };
-  return { ...record, system: [block0, block1] };
 }
 
 /** The provider name of the model description: the provider's id, so that none of pi-ai's by-name handling applies. */
@@ -455,7 +424,7 @@ function geminiMajorVersion(modelId: string): number | undefined {
 }
 
 /** Whether a Google Gemini model uses `thinkingLevel` rather than numeric `thinkingBudget` (matches pi-ai). */
-function usesGoogleThinkingLevelModel(modelId: string): boolean {
+export function usesGoogleThinkingLevelModel(modelId: string): boolean {
   const bare = bareModelId(modelId);
   const major = geminiMajorVersion(bare);
   if (major !== undefined && major >= 3) return true;
@@ -529,7 +498,7 @@ export function buildModel(call: AdapterCall, match: CatalogMatch | undefined): 
   if (offParam === undefined || offParam === null) {
     if (catalogOff === null) {
       offValue = null;
-    } else if (match?.kind === "host" && typeof catalogOff === "string") {
+    } else if (typeof catalogOff === "string" && (match?.kind === "host" || catalogOff !== "none")) {
       offValue = catalogOff;
     } else if (isGoogle && isGoogleMandatoryBudgetThinkingModel(model.modelId)) {
       offValue = null;
@@ -651,6 +620,7 @@ export function buildOptions(
   const needsDualSystem =
     cacheEnabled &&
     endpoint.protocol === "anthropic-messages" &&
+    effectiveCompat?.supportsMessageThreads !== true &&
     !isOAuthKey(endpoint) &&
     systemParts !== undefined &&
     systemParts.filter((part) => part.trim() !== "").length >= 2;
@@ -762,7 +732,7 @@ function buildToolResultContent(
 function restoredContent(
   output: AssistantOutput,
   data: ReplayData,
-  options: { keepThinking: boolean; requireSignature: boolean; includeToolCalls: boolean },
+  options: { keepThinking: boolean; requireSignature: boolean },
 ): PiAssistantMessage["content"] {
   const content: PiAssistantMessage["content"] = [];
   output.blocks.forEach((block, index) => {
@@ -778,7 +748,7 @@ function restoredContent(
       return;
     }
     if (block.type === "toolCall") {
-      if (!options.includeToolCalls || block.id === "" || block.name === "") return;
+      if (block.id === "" || block.name === "") return;
       const call: ToolCall = {
         type: "toolCall",
         id: block.id,
@@ -863,6 +833,7 @@ export function buildContext(call: AdapterCall, description: PiModel<Api>, logge
     }
     if (message.role === "toolResult") {
       if (downgradedForeignToolCallIds.has(message.toolCallId)) {
+        downgradedForeignToolCallIds.delete(message.toolCallId);
         const parts = toPiContentParts(message.content);
         const textParts = parts
           .filter((p): p is TextContent => p.type === "text")
@@ -916,12 +887,10 @@ export function buildContext(call: AdapterCall, description: PiModel<Api>, logge
       sameNative = true;
       const anthropic = endpoint.protocol === "anthropic-messages";
       const samePrefix =
-        !anthropic ||
-        read.data.prefix === prefixFingerprint(request.system, request.messages.slice(0, messageIndex), activeTools);
+        !anthropic || read.data.prefix === prefixFingerprint(request.system, request.messages.slice(0, messageIndex));
       content = restoredContent(output, read.data, {
         keepThinking: samePrefix,
         requireSignature: anthropic,
-        includeToolCalls,
       });
       responseId = read.data.responseId;
     }
@@ -956,6 +925,7 @@ export function buildContext(call: AdapterCall, description: PiModel<Api>, logge
       if (block.type === "toolCall") {
         hasToolCall = true;
         activeToolCallIds.add(block.id);
+        downgradedForeignToolCallIds.delete(block.id);
       }
     }
     const origin = sameNative

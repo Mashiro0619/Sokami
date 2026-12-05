@@ -194,12 +194,7 @@ export type ToolPostExecuteHook = (input: {
 
 /** `code` values of `SokamiError` thrown by `tools`. */
 export const ToolErrorCode = {
-  notFound: "tool.not_found",
   duplicate: "tool.duplicate",
-  invalidArgs: "tool.invalid_args",
-  pathBlocked: "tool.path_blocked",
-  executionFailed: "tool.execution_failed",
-  denied: "tool.denied",
 } as const;
 export type ToolErrorCode = (typeof ToolErrorCode)[keyof typeof ToolErrorCode];
 

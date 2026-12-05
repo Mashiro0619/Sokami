@@ -6,6 +6,7 @@ import { Button } from "@sokami/ui-desktop/components/button";
 import { Card, CardContent } from "@sokami/ui-desktop/components/card";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
+import { ConfirmDialog } from "@sokami/ui-desktop/composed/confirm-dialog";
 import { Square, Terminal } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { BackgroundJobsBarProps } from "../entries.ts";
@@ -26,6 +27,10 @@ export function BackgroundJobsBar({
   const scope = useScope();
   const connected = useConnection((connection) => connection.state === "connected");
   const [killingIds, setKillingIds] = useState<ReadonlySet<BackgroundJobId>>(() => new Set());
+  const [stopConfirmJob, setStopConfirmJob] = useState<{
+    readonly id: BackgroundJobId;
+    readonly command: string;
+  } | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
   const runningJobs = useMemo(
@@ -34,6 +39,12 @@ export function BackgroundJobsBar({
   );
 
   const hasRunning = runningJobs.length > 0;
+  useEffect(() => {
+    if (stopConfirmJob !== null && !runningJobs.some((job) => job.id === stopConfirmJob.id)) {
+      setStopConfirmJob(null);
+    }
+  }, [runningJobs, stopConfirmJob]);
+
   useEffect(() => {
     if (!hasRunning) return;
     setNow(Date.now());
@@ -103,7 +114,7 @@ export function BackgroundJobsBar({
                   variant="destructive"
                   size="xs"
                   disabled={!connected || killing}
-                  onClick={() => void handleKill(job.id)}
+                  onClick={() => setStopConfirmJob({ id: job.id, command: job.command })}
                 >
                   <Square className="size-2.5 fill-current" />
                   <span>{killing ? t("terminal.jobs.stopping") : t("terminal.jobs.stop")}</span>
@@ -113,6 +124,21 @@ export function BackgroundJobsBar({
           );
         })}
       </CardContent>
+      <ConfirmDialog
+        open={stopConfirmJob !== null}
+        onOpenChange={(open) => {
+          if (!open) setStopConfirmJob(null);
+        }}
+        title={t("terminal.confirm.stopJobTitle")}
+        description={t("terminal.confirm.stopJobBody", { command: stopConfirmJob?.command ?? "" })}
+        cancelLabel={t("terminal.confirm.cancel")}
+        confirmLabel={t("terminal.confirm.stopJobAction")}
+        confirmVariant="destructive"
+        onConfirm={() => {
+          if (stopConfirmJob === null) return;
+          return handleKill(stopConfirmJob.id);
+        }}
+      />
     </Card>
   );
 }

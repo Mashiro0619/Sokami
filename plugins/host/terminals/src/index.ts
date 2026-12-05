@@ -10,16 +10,7 @@ import { z } from "zod";
 import { TerminalLimits, type TerminalShellPreference } from "./protocol.ts";
 import { TerminalService } from "./service.ts";
 
-export type {
-  AvailableTerminalShell,
-  TerminalInfo,
-  TerminalShellKind,
-  TerminalShellPreference,
-  TerminalStatus,
-} from "./protocol.ts";
-export { TerminalErrorCode, TerminalLimits } from "./protocol.ts";
-export { TerminalService } from "./service.ts";
-export { buildCleanPtyEnv, detectAvailableShells, resolveTerminalShell } from "./shells.ts";
+export type { TerminalService } from "./service.ts";
 
 declare module "@deepseek-ai/cordis" {
   interface Context {
@@ -48,6 +39,7 @@ const createSchema: z.ZodType<ParamsOf<"terminal/create">> = z.strictObject({
 
 const listSchema: z.ZodType<ParamsOf<"terminal/list">> = z.strictObject({
   projectId: projectIdSchema.nullable().exactOptional(),
+  sessionId: sessionIdSchema.exactOptional(),
 });
 
 const attachSchema: z.ZodType<ParamsOf<"terminal/attach">> = z.strictObject({
@@ -88,15 +80,15 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     resolveSessionCwd: (sessionId) => {
       if (sessions === undefined) return undefined;
       const summary = sessions.getSummary(sessionId);
-      if (summary === undefined) return undefined;
+      if (summary === undefined) return "not_found";
       const wtPath = summary.worktree?.path;
       if (wtPath !== undefined && wtPath !== "") {
-        return { cwd: wtPath, ensureDir: false };
+        return { cwd: wtPath, ensureDir: false, projectId: summary.projectId, isolated: true };
       }
       if (summary.projectId === null) {
-        return { cwd: sessions.resolveCwd(sessionId), ensureDir: true };
+        return { cwd: sessions.resolveCwd(sessionId), ensureDir: true, projectId: null, isolated: true };
       }
-      return undefined;
+      return { cwd: sessions.resolveCwd(sessionId), ensureDir: false, projectId: summary.projectId, isolated: false };
     },
     getDefaultShell: () => ctx.settings.get("terminals.defaultShell"),
     now: Date.now,
@@ -111,6 +103,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     inject: ["sessions"],
     apply(inner: Context) {
       sessions = inner.sessions;
+      inner.on("sessions/deleted", (sessionId) => service.closeSession(sessionId));
       inner.effect(() => () => {
         sessions = undefined;
       });
@@ -131,7 +124,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
   ctx.rpc.method("terminal/list", {
     params: listSchema,
-    handler: ({ projectId }) => ({ terminals: service.list(projectId) }),
+    handler: ({ projectId, sessionId }) => ({ terminals: service.list(projectId, sessionId) }),
   });
   ctx.rpc.method("terminal/attach", {
     params: attachSchema,

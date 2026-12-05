@@ -18,9 +18,7 @@ import type {
 /** `ctx.panel`. */
 export class PanelService extends Service implements PanelServiceContract {
   readonly scopeSource: Source<PanelScope>;
-  readonly tabsSource: Source<readonly PanelTab[]>;
   readonly activeTabSource: Source<PanelTab | null>;
-  readonly kindsSource: Source<readonly StoredPanelKindDefinition[]>;
   private readonly model: PanelModel;
   private readonly openIde: (path: string, line?: number, col?: number) => void;
 
@@ -29,9 +27,7 @@ export class PanelService extends Service implements PanelServiceContract {
     this.model = model;
     this.openIde = openIde;
     this.scopeSource = model.scopeSource;
-    this.tabsSource = model.tabsSource;
     this.activeTabSource = model.activeTabSource;
-    this.kindsSource = model.kindsSource;
   }
 
   registerKind<TDeps = undefined>(definition: PanelKindDefinition<TDeps>): () => void {

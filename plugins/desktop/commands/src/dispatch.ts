@@ -9,6 +9,8 @@ export interface DispatchInput {
   composing: boolean;
   /** A modal dialog is open. */
   modalOpen: boolean;
+  /** A blocking confirmation dialog (`AlertDialog`) is open — suppresses even `allowInModal` shortcuts. */
+  blockingModalOpen?: boolean;
   /** The canonical binding of the event, or `null`. */
   key: string | null;
   /** The event's target is an editable control. */
@@ -32,6 +34,7 @@ export function decideDispatch(input: DispatchInput): DispatchDecision {
   const { key } = input;
   if (key === null) return PASS;
   if (input.editable && isPlainKey(key)) return PASS;
+  if (input.blockingModalOpen === true) return PASS;
   const enabled = input
     .candidates(key)
     .filter((candidate) => candidate.enabled && (!input.modalOpen || candidate.allowInModal === true))

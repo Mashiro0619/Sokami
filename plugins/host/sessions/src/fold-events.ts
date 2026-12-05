@@ -72,6 +72,23 @@ export function projectActiveEvents(events: readonly SessionEvent[]): SessionEve
   return active;
 }
 
+/** Collects all `TurnId`s superseded by a later `turn.started` with `retryOf`, plus an optional pending `retryOf`. */
+export function collectSupersededTurns(events: readonly SessionEvent[], extra?: TurnId): Set<TurnId> {
+  const superseded = new Set<TurnId>();
+  if (extra !== undefined) superseded.add(extra);
+  for (const event of events) {
+    if (event.type === "turn.started" && event.body.retryOf !== undefined) {
+      superseded.add(event.body.retryOf);
+    }
+  }
+  return superseded;
+}
+
+/** The RPC notification topic for one session's live event stream. */
+export function sessionTopic(sessionId: SessionId): string {
+  return `session:${sessionId}`;
+}
+
 /** What `sessions_summary` holds of a session. The project is the recorded one, not resolved. */
 export interface SummaryState {
   sessionId: SessionId;
@@ -193,10 +210,10 @@ export function applyToSummary(
   }
 }
 
-/** The summary all of a session's events add up to. */
+/** The summary all active (un-rewound) events of a session add up to. */
 export function foldSummary(sessionId: SessionId, events: readonly SessionEvent[]): SummaryState {
   let summary: SummaryState | undefined;
-  for (const event of events) summary = applyToSummary(summary, sessionId, event);
+  for (const event of projectActiveEvents(events)) summary = applyToSummary(summary, sessionId, event);
   if (summary === undefined) throw new Error(`Session ${sessionId}: no events`);
   return summary;
 }

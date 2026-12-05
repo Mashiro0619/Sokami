@@ -16,6 +16,7 @@ export interface AvailableTerminalShell {
 export interface TerminalInfo {
   readonly id: TerminalId;
   readonly projectId: ProjectId | null;
+  readonly sessionId?: SessionId;
   readonly title: string;
   readonly shell: TerminalShellKind;
   readonly shellLabel: string;
@@ -64,7 +65,7 @@ declare module "@sokami/contracts" {
       result: { terminal: TerminalInfo };
     };
     "terminal/list": {
-      params: { projectId?: ProjectId | null };
+      params: { projectId?: ProjectId | null; sessionId?: SessionId };
       result: { terminals: readonly TerminalInfo[] };
     };
     "terminal/attach": {

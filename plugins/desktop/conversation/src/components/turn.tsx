@@ -6,6 +6,7 @@ import type { Translate } from "@sokami/desktop-i18n";
 import type { TurnView } from "@sokami/desktop-sessions";
 import type { KeyedSourceHook } from "@sokami/desktop-slots";
 import type { Item, SessionMarker, ToolCallItem } from "@sokami/host-sessions/protocol";
+import { Alert, AlertDescription } from "@sokami/ui-desktop/components/alert";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@sokami/ui-desktop/components/collapsible";
 import {
@@ -25,7 +26,7 @@ import {
   TraceTitle,
 } from "@sokami/ui-desktop/components/trace";
 import { ChevronRight, CircleAlert, FilePenLine, FolderSearch, Layers, Terminal } from "lucide-react";
-import { Fragment, type ReactNode, useEffect, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
 import type { TurnItems, TurnItemsKey } from "../items-source.ts";
 import type { PerformanceUsageMode, ThinkingDisplayMode } from "../settings.ts";
 import type { ConversationItemProps, ConversationTurnFooterProps } from "../slots.ts";
@@ -319,8 +320,11 @@ export function Turn(props: TurnProps) {
   const items = props.useItems({ sessionId, ids: turn.itemIds });
   const segments = groupTurnItems(items, turn.status, inlineMarkers);
   const { traceOpen, onTraceOpenChange } = props;
+  const lastExpandedNonceRef = useRef<number | undefined>(undefined);
   useEffect(() => {
-    if (expandTracesNonce === undefined) return;
+    if (expandTracesNonce === undefined || lastExpandedNonceRef.current === expandTracesNonce) return;
+    if (turn.itemIds.length > 0 && items.every((item) => item === undefined)) return;
+    lastExpandedNonceRef.current = expandTracesNonce;
     for (const seg of segments) {
       if (seg.kind !== "trace") continue;
       if (traceOpen[seg.key] !== true) onTraceOpenChange(seg.key, true);
@@ -330,7 +334,7 @@ export function Turn(props: TurnProps) {
         }
       }
     }
-  }, [expandTracesNonce, segments, traceOpen, onTraceOpenChange]);
+  }, [expandTracesNonce, items, turn.itemIds.length, segments, traceOpen, onTraceOpenChange]);
   // Only a turn that has nothing to show yet (or is counting down an auto-retry) ticks its clock.
   const waiting =
     turn.status === "running" &&
@@ -387,6 +391,20 @@ export function Turn(props: TurnProps) {
             </div>
           ),
         )}
+        {turn.status === "failed" &&
+        !items.some((item) => item === undefined) &&
+        !items.some((item) => item !== undefined && item.type === "assistantMessage" && item.error !== undefined) ? (
+          <Alert variant="destructive">
+            <CircleAlert aria-hidden="true" />
+            <AlertDescription>
+              {t(
+                last && !turn.superseded
+                  ? "conversation.status.failedFallback"
+                  : "conversation.status.failedFallbackNoRetry",
+              )}
+            </AlertDescription>
+          </Alert>
+        ) : null}
         {turn.status !== "running" ? (
           <div className="flex flex-col gap-2 empty:hidden">
             {props.renderTurnFooter({

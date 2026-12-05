@@ -73,7 +73,7 @@ pi-ai 的协议入口，`createAdapter()` 里各取一次（`apis` 给了某个�
 | `fetch` | 前三种协议传经代理/`fullUrl`/Bearer/`Retry-After` 包装后的 `fetch`；`google-generative-ai` 不传 `fetch` 选项（`@google/genai` 在 `options.fetch` 非默认时抛错），改为在调用 `streamSimple()` 时通过 `AsyncLocalStorage` 作用域路由 `globalThis.fetch` |
 | `cacheRetention` | 按 `endpoint.cacheRetention`（缺省 `"short"`）传 `"none"` / `"short"` / `"long"`；`"long"` 仅在官方白名单主机（`api.anthropic.com`、`api.openai.com`、`openrouter.ai` 下 `anthropic/*`）或用户显式 `compat.supportsLongCacheRetention: true` 时生效，其余主机显式注入 `supportsLongCacheRetention: false` 并降级为 `"short"`，同时避免 pi-ai 读环境变量 `PI_CACHE_RETENTION` |
 | `sessionId` / `metadata` / `onPayload` | `cacheRetention !== "none"` 且提供 `request.cacheKey` 时传 `sessionId`、Anthropic `metadata.user_id = "sokami_session_<cacheKey>"`（`compat.sendMetadataUserId === false` 可禁用）及 `api.x.ai` `x-grok-conv-id`；`onPayload` 负责 Anthropic 双 `system` 断点与单调 TTL 校验、OpenAI Responses `function_call.status = "completed"` 补全及 OpenRouter Qwen `system`+尾部断点；自定义 `anthropic-beta` 在 `observedFetch` 与 pi-ai 自动 beta 去重合并并在含 `"ttl":"1h"` 时自动追加 `extended-cache-ttl-2025-04-11` |
-| `toolTimeline` / `cacheWarming` | 协议与 `compat` 支持原生增量工具变更时把 `request.toolTimeline` 转为内联 `role: "system"` 增量消息并按步级工具快照校验 Anthropic `prefixFingerprint`；`request.cacheWarming === true` 时复用 pi-ai `isCacheWarmingReplayable` 与 `getCacheWarmingRequestOptions`（`maxTokens: 1, disableContinuation: true, maxRetries: 0`） |
+| `toolTimeline` / `cacheWarming` | 协议与 `compat` 支持原生增量工具变更时把 `request.toolTimeline` 转为内联 `role: "system"` 增量消息（注：`replay.ts` 中的 Anthropic `prefixFingerprint` 仅哈希 `system` 与前置消息，不哈希 `tools`）；`request.cacheWarming === true` 时复用 pi-ai `isCacheWarmingReplayable` 与 `getCacheWarmingRequestOptions`（`maxTokens: 1, disableContinuation: true, maxRetries: 0`），并跳过 Gemini 2.5 预算式思考模型 |
 | 其余（`transport`、`thinkingBudgets`、`deferred`、`env`、`identity`、`telemetry`、`onResponse`、`onProviderStreamEvent`、`samplingParams`、`websocketConnectTimeoutMs`、`maxRetryDelayMs`） | 不传 |
 
 保证与边界：
@@ -341,7 +341,7 @@ pi-ai 把底层错误压成一个字符串，所以只能解析文本。带状�
 - 模式在 `src/classify.ts`，以 DSH [`stream.ts`](../../../.references/dsh/packages/llm/llm-pi-ai/src/stream.ts) 的 `classifyPiAiError` 为起点。状态码只认文本开头的那一个：正文里出现的数字不算。
 - 有状态码时不再看措辞，只有 429 例外：额度用完常常也以 429 返回，所以 429 加上额度的措辞归为额度。别的状态码的响应体里出现“rate limit”“connection”这类词不改变分类，状态码比措辞可靠。
 - 认不出的状态码（例如 409）按没有状态码处理，看措辞。
-- 第 1、2 行看的是 pi-ai 的结束消息（`isContextOverflow()` 的入参是 `AssistantMessage`，不是字符串），在[助手输出](#助手输出)的判断里完成；第 3 行起是纯函数 `classifyError(text)`，有针对性测试，样本的来源见[测试](#测试)。
+- 第 1、2 行看的是 pi-ai 的结束消息（`isContextOverflow()` 的入参是 `AssistantMessage`，不是字符串），在[助手输出](#助手输出)的判断里完成；第 3 行起是纯函数 `classifyError(text, observedStatus?)`：当文本中读不出前导状态码或数字 `error.code` 时（例如 `@google/genai` 遇到聚合网关返回字符串 `error.code` 的 `401`/`404` JSON 并丢弃 HTTP 状态码），回落到 `observedFetch` 观测到的非 2xx `observedStatus`（`429` 仍优先匹配额度措辞）。样本来源见[测试](#测试)。
 
 ### listRemoteModels
 
@@ -355,7 +355,7 @@ pi-ai 把底层错误压成一个字符串，所以只能解析文本。带状�
 
 - 所有协议都带 `Accept: application/json` 和 `endpoint.headers`；同名时以 `endpoint.headers` 为准。
 - 只有这里规整地址；模型请求用的仍是 `endpoint.baseUrl`。
-- OpenAI / Anthropic 响应体为 `{ data: [...] }`（`id` 与可选 `display_name`、`owned_by`、`supported_endpoint_types`）：对聚合网关返回的 `supported_endpoint_types`（如 `new-api` 的 `openai`、`openai-response`、`anthropic`、`gemini`）按顺序去重映射为 `protocols`；未提供 `supported_endpoint_types` 但 `owned_by` 明确指向 `anthropic`/`claude` 或 `google`/`gemini`/`vertex` 时作为回落写入对应原生协议，使自定义模型别名不依赖名称即可准确识别协议。Gemini 响应体为 `{ models: [...] }`，过滤 `supportedGenerationMethods` 含 `generateContent` 的条目（字段缺省时放行），剥离 `models/` 前缀，取 `displayName`、可选 `inputTokenLimit` 与 `outputTokenLimit`。保持服务给出的顺序，重复的 `modelId` 只留第一个；缺失的容量与思考档位由 [`describeModel`](#describemodel) 补。
+- OpenAI / Anthropic 响应体为 `{ data: [...] }`（`id` 与可选/可 `null` 的 `display_name`、`owned_by`、`supported_endpoint_types`）：对聚合网关返回的 `supported_endpoint_types`（如 `new-api` 的 `openai`、`openai-response`、`anthropic`、`gemini`）按顺序去重映射为 `protocols`；未提供 `supported_endpoint_types` 但 `owned_by` 明确指向 `anthropic`/`claude` 或 `google`/`gemini`/`vertex` 时作为回落写入对应原生协议，使自定义模型别名不依赖名称即可准确识别协议。Gemini 响应体为 `{ models: [...] }`，同样接受显式 JSON `null`（`new-api` 网关常返回 `supportedGenerationMethods: null`、`inputTokenLimit: null`、`outputTokenLimit: null`），仅在 `supportedGenerationMethods` 为数组时过滤含 `generateContent` 的条目，剥离 `models/` 前缀，取非空 `displayName` 与正整数 `inputTokenLimit`/`outputTokenLimit`。保持服务给出的顺序，重复的 `modelId` 只留第一个；缺失的容量与思考档位由 [`describeModel`](#describemodel) 补。
 - 失败时抛 `SokamiError(分类码, ModelErrorMessage[分类码], { details: { rawMessage } })`：状态码不是 2xx 时按[错误分类](#错误分类)的状态码规则；`fetch` 抛出时是 `model.network`；响应体不是 JSON 或没有 `data` 数组时是 `model.unknown`。`rawMessage` 是状态码加响应体的前 2000 个字符。
 - `signal` 中止时以 `signal.reason` 拒绝，不包成 `SokamiError`；是超时还是调用方中止由 `models` 区分。
 - 只发一次请求，不重试，不翻页。
@@ -410,7 +410,7 @@ pi-ai 把底层错误压成一个字符串，所以只能解析文本。带状�
 - `replay` 的编码、校验与历史消息的两种转法。
 - `listRemoteModels()` 的地址规整与响应解析；`describeModel()` 的保守默认。
 
-不在这里测的：三种协议的流解析是 pi-ai 的代码，不为它保存录制的真实流；真实服务上的表现在 v0.1.0 W06 到 W08 的人工检查里看。
+- 脱敏真实流离线重放（`src/fixtures/recorded-streams.json` + `src/recorded-streams.test.ts`）：2026-12-05 通过真实 `createAdapter()` 在 `new-api` 聚合网关与 Vertex Gemini 通道录制全部四种协议的纯文本/思考与两轮 `replay` 往返、工具调用与 `toolResult` 回填、长度截断（含 `length`、`incomplete.max_output_tokens`、`incomplete.length`、`max_tokens`、`MAX_TOKENS` + `continuationToken`）、Prompt Cache 命中（`cacheReadTokens`）、`401`/`404` `new_api_error` 与三端 `listRemoteModels` 响应（含 64 字节分片流重装）。所有密钥、域名、请求/响应/工具调用 ID、时间戳、UUID 签名及 Gemini `thoughtSignature`/`continuationToken` 均替换为保持格式合法的确定性占位符，并由单测断言无密钥与长不透明令牌残留。
 
 `./testing` 导出 `createFauxAdapter(logger, { findCatalogEntry? })`，返回 `{ adapter, faux }`：`adapter` 是三种协议都接在同一个 faux 入口上的真实适配器，`faux` 是 `createFauxCore()` 的句柄（`setResponses()`、`state`）。同一个入口还原样导出 pi-ai 排回复用的 `fauxAssistantMessage`、`fauxText`、`fauxThinking`，别的插件的测试不用为它们自己依赖 pi-ai。别的 Host 插件的测试要让真实的 `models` 与本适配器一起工作时用它，自己登记到 `ctx.models.registerAdapter()`（Host [`sessions`](../sessions/README.md#测试) 的一个测试这样做）。产品代码不导入这个入口。
 
@@ -470,7 +470,7 @@ pi-ai 把底层错误压成一个字符串，所以只能解析文本。带状�
 - 重启应用之后发出的请求同样带着重启之前的思考与签名：它们从会话事件里读回。
 - 替身换了签名的密钥之后（它早先签过的都不再认）：请求被回 400，轮次失败，分类是 `model.invalid_request`；原样重试得到同样的结果；换一个模型后重试，历史只带正文，请求被接受。
 
-对真实服务只发过会被拒绝的请求（v0.1.0 W06，不带 Key 或带一个编造的 Key，见[桌面 `models` 验证过的行为](../../desktop/models/README.md#验证过的行为)）；没有任何一次请求被真实服务接受过，思考内容在真实服务上的来回没有验证。本文件里仍标着“实现时确认”的各处没有核对。
+运行确认的（2026-12-05，Node 24.22.2，经真实 `createAdapter()` 对 `new-api` 网关录制四协议并离线固化至 `src/fixtures/recorded-streams.json`）：`openai-completions` / `openai-responses` / `anthropic-messages`（`deepseek-v4.1-flash`）与 `google-generative-ai`（原生 Vertex `gemini-4-hydrogen`）均完成两轮思考/签名 `replay` 往返与工具调用 + `toolResult` 闭环，实测捕获并修复两处真实网关兼容缺陷（`/v1beta/models` 显式 JSON `null` 字段静默丢弃全部模型；`@google/genai` 在字符串 `error.code` 下丢失 HTTP 状态码导致 `401`/`404` 误判 `model.unknown`）。OpenAI 与 Anthropic 官方原厂接口的思考内容与签名带回仍待有原厂凭据时单独验证。
 
 ## 限制与后续
 

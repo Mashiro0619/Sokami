@@ -138,11 +138,6 @@ export function createFilesStore() {
         };
       },
 
-      setExpandedDirs: (state, scopeKey: string, dirs: readonly string[]) => ({
-        ...state,
-        expandedByProject: { ...state.expandedByProject, [scopeKey]: [...dirs] },
-      }),
-
       bumpWorkspaceChanged: (state, scopeKey: string, paths: readonly string[], dirs: readonly string[] = []) => {
         const nextTreeRev = (state.treeRevisionByProject[scopeKey] ?? 0) + 1;
         const fileRevision = { ...state.fileRevision };
@@ -240,13 +235,38 @@ export function createFilesStore() {
         const { [projectId]: _r, ...treeRevisionByProject } = state.treeRevisionByProject;
         const { [projectId]: _dr, ...dirRevisionByProject } = state.dirRevisionByProject;
         const { [projectId]: _d, ...diagnosticsByProject } = state.diagnosticsByProject;
-        const pendingCloseQueue = state.pendingCloseQueue.filter((item) => !item.tabKey.startsWith(prefix));
+        const pendingCloseQueue = state.pendingCloseQueue.filter(
+          (item) => item.projectId !== projectId && !item.tabKey.startsWith(prefix),
+        );
         return {
           ...state,
           expandedByProject,
           treeRevisionByProject,
           dirRevisionByProject,
           diagnosticsByProject,
+          fileRevision: omitByPrefix(state.fileRevision, prefix),
+          dirtyKeys: omitByPrefix(state.dirtyKeys, prefix),
+          draftBuffers: omitByPrefix(state.draftBuffers, prefix),
+          jumpByTabKey: omitByPrefix(state.jumpByTabKey, prefix),
+          pendingCloseQueue,
+          pendingClose: pendingCloseQueue[0] ?? null,
+        };
+      },
+
+      dropSession: (state, sessionId: SessionId) => {
+        const scopeKey = `ses:${sessionId}`;
+        const prefix = `${scopeKey}\0`;
+        const { [scopeKey]: _e, ...expandedByProject } = state.expandedByProject;
+        const { [scopeKey]: _r, ...treeRevisionByProject } = state.treeRevisionByProject;
+        const { [scopeKey]: _dr, ...dirRevisionByProject } = state.dirRevisionByProject;
+        const pendingCloseQueue = state.pendingCloseQueue.filter(
+          (item) => item.sessionId !== sessionId && !item.tabKey.startsWith(prefix),
+        );
+        return {
+          ...state,
+          expandedByProject,
+          treeRevisionByProject,
+          dirRevisionByProject,
           fileRevision: omitByPrefix(state.fileRevision, prefix),
           dirtyKeys: omitByPrefix(state.dirtyKeys, prefix),
           draftBuffers: omitByPrefix(state.draftBuffers, prefix),

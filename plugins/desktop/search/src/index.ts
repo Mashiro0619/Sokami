@@ -156,7 +156,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       await navigator.clipboard.writeText(text);
       return true;
     } catch {
-      toast(i18n.t("search.dialog.copyFailed"));
+      toast.error(i18n.t("search.dialog.copyFailed"));
       return false;
     }
   };
@@ -168,15 +168,18 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     title: "search.command.open",
     keys: ["Ctrl+Shift+F"],
     allowInModal: true,
-    run: (args) => {
+    run: async (args) => {
       if (stateStore.getSnapshot().open && args?.initialQuery === undefined) {
         closeDialog();
         return;
       }
-      // Close other top-level overlays when switching via global shortcut.
-      const runAny = ctx.commands.run as (id: string) => Promise<unknown>;
+      // Close other top-level overlays when switching via global shortcut (bind `this` on `CommandsService`).
+      const runAny = ctx.commands.run.bind(ctx.commands) as (id: string) => Promise<unknown>;
       void runAny("palette.close").catch(() => {});
-      void runAny("settings.close").catch(() => {});
+      await runAny("settings.close").catch(() => {});
+      // If Settings stayed open due to an unsaved-changes guard, keep focus on its confirmation dialog.
+      const stateAny = ctx.commands.state.bind(ctx.commands) as (id: string) => { getSnapshot(): { enabled: boolean } };
+      if (stateAny("settings.close").getSnapshot().enabled) return;
       openDialog(args?.initialQuery);
     },
   });
@@ -197,10 +200,13 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       id: "search-dialog",
       order: 20,
       inject: () => ({
-        stateSource: stateStore,
-        connectedSource: connectedStore,
-        sessionsSource: sessions.listSource,
-        projectsSource: projects.listSource,
+        sources: {
+          state: stateStore,
+          connected: connectedStore,
+          sessions: sessions.listSource,
+          projects: projects.listSource,
+        },
+        formatRelativeTime: (timestamp: number, now?: number) => i18n.formatRelativeTime(timestamp, now),
         onClose: closeDialog,
         onRecordRecentQuery: recordRecentQuery,
         onRemoveRecentQuery: deleteRecentQuery,
@@ -232,7 +238,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       id: "search-trigger",
       order: 20,
       inject: () => ({
-        openCommandSource,
+        sources: {
+          openCommand: openCommandSource,
+        },
         onOpen: () => openDialog(),
       }),
     },
@@ -245,9 +253,11 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       id: "search-settings",
       order: 40,
       inject: () => ({
-        connectedSource: connectedStore,
-        modelToolEnabledSource: modelToolSrc,
-        modelToolDefaultScopeSource: defaultScopeSrc,
+        sources: {
+          connected: connectedStore,
+          modelToolEnabled: modelToolSrc,
+          modelToolDefaultScope: defaultScopeSrc,
+        },
         onSetModelToolEnabled: async (enabled: boolean) => {
           await settings.set("search.modelToolEnabled", enabled);
         },

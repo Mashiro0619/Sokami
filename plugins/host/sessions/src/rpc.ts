@@ -20,11 +20,6 @@ const turnId = z.custom<TurnId>((value) => isId("trn", value));
 const projectId = z.custom<ProjectId>((value) => isId("prj", value));
 const modelId = z.custom<ModelId>((value) => isId("mdl", value));
 const queuedMessageId = z.custom<QueuedMessageId>((value) => isId("que", value));
-const nonBlankText = z
-  .string()
-  .min(1)
-  .max(SessionLimits.inputTextMaxLength)
-  .refine((value) => value.trim() !== "", "must not be blank");
 const queueMode = z.enum(["steer", "queue"]);
 
 const target: z.ZodType<DraftTarget> = z.discriminatedUnion("kind", [
@@ -140,7 +135,7 @@ export const turnQueueUpdateSchema: z.ZodType<ParamsOf<"turn/queueUpdate">> = z
   .strictObject({
     sessionId,
     messageId: queuedMessageId,
-    text: nonBlankText.exactOptional(),
+    text: z.string().max(SessionLimits.inputTextMaxLength).exactOptional(),
     mode: queueMode.exactOptional(),
   })
   .refine((v) => v.text !== undefined || v.mode !== undefined, "at least one of text or mode must be provided");

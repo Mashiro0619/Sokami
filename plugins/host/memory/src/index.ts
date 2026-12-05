@@ -22,7 +22,6 @@ import { tombstoneSummary } from "./migrations/0002-tombstone-summary.ts";
 import { MemorySettingsKey } from "./protocol.ts";
 import { MemoryService } from "./service.ts";
 
-export { computeMemoryContentHash, normalizeMemorySlug } from "./files.ts";
 export type { MemoryService } from "./service.ts";
 
 declare module "@deepseek-ai/cordis" {
@@ -171,6 +170,26 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     inject: ["tools"],
     apply(inner: Context) {
       inner.tools.registerDynamicProvider((scope) => service.buildToolsForSession(scope));
+      inner.tools.addPreGuardHook(({ tool, ctx: execCtx }) => {
+        if ((execCtx.delegationDepth ?? 0) <= 0) return undefined;
+        if (tool.name === "memory_save") {
+          return {
+            decision: "deny",
+            outcome: "denied",
+            reason:
+              "Delegated subagents cannot mutate persistent memories (`memory_save` is restricted to root sessions). Report durable findings back to the parent session instead.",
+          };
+        }
+        if (tool.name === "memory_delete") {
+          return {
+            decision: "deny",
+            outcome: "denied",
+            reason:
+              "Delegated subagents cannot delete persistent memories (`memory_delete` is restricted to root sessions).",
+          };
+        }
+        return undefined;
+      });
     },
   });
 

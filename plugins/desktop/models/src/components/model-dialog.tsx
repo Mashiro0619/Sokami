@@ -49,16 +49,18 @@ import { RequestButton } from "./request-button.tsx";
 const INHERIT = "__inherit__";
 
 export interface ModelDialogViewProps {
+  open: boolean;
   dialog: ModelDialog;
   /** The parent provider, for displaying inherited defaults and live effective URL preview. */
   provider: ModelProvider | undefined;
   connected: boolean;
   t: Translate;
   handlers: PageHandlers;
+  onExited?(): void;
 }
 
 /** Mounted for one opening. What is typed lives in the view store, so a failed request loses nothing. */
-export function ModelDialogView({ dialog, provider, connected, t, handlers }: ModelDialogViewProps) {
+export function ModelDialogView({ open, dialog, provider, connected, t, handlers, onExited }: ModelDialogViewProps) {
   const { base, form, errors, busy } = dialog;
   const id = useId();
   const adding = base === null;
@@ -124,13 +126,14 @@ export function ModelDialogView({ dialog, provider, connected, t, handlers }: Mo
   const allSameEffectiveUrl =
     effectiveUrls.length > 0 && effectiveUrls.every((item) => item.baseUrl === effectiveUrls[0]?.baseUrl);
 
+  const canSubmit = adding ? form.modelId.trim() !== "" : touched;
   const edit = (patch: Partial<ModelForm>): void => handlers.onEditModelForm({ ...form, ...patch });
   const submit = (): void => {
-    if (!locked && connected && (adding || touched)) handlers.onSubmitModel();
+    if (!locked && connected && canSubmit) handlers.onSubmitModel();
   };
   const onEnter = (event: KeyboardEvent<HTMLInputElement>): void => {
     // While the input method composes, Enter belongs to it.
-    if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+    if (event.key !== "Enter" || event.nativeEvent.isComposing || event.keyCode === 229) return;
     event.preventDefault();
     submit();
   };
@@ -206,16 +209,19 @@ export function ModelDialogView({ dialog, provider, connected, t, handlers }: Mo
 
   return (
     <Dialog
-      open
-      onOpenChange={(open, details) => {
-        if (open || busy) return;
-        // A click beside the dialog does not throw away what was typed.
+      open={open}
+      onOpenChange={(nextOpen, details) => {
+        if (nextOpen || busy) return;
+        // Accidental clicks beside the dialog do not throw away what was typed (README: Escape still closes).
         if (details.reason === "outside-press" && touched) return;
         handlers.onCloseDialog();
       }}
+      onOpenChangeComplete={(nextOpen) => {
+        if (!nextOpen) onExited?.();
+      }}
     >
       {/* Where the focus goes afterwards is the page's: the dialog is gone the moment it closes. */}
-      <DialogContent finalFocus={false} className="flex max-h-[calc(100dvh-2rem)] flex-col sm:max-w-130">
+      <DialogContent finalFocus={false} className="flex max-h-[calc(100dvh-48px)] flex-col sm:max-w-130">
         <DialogHeader>
           <DialogTitle>{t(adding ? "models.modelForm.addTitle" : "models.modelForm.editTitle")}</DialogTitle>
           <DialogDescription className="sr-only">
@@ -232,7 +238,13 @@ export function ModelDialogView({ dialog, provider, connected, t, handlers }: Mo
               {...fieldProps("modelId")}
               className="font-mono"
               value={form.modelId}
-              placeholder="gpt-5-mini"
+              placeholder={
+                effectiveDefaultProtocol === "anthropic-messages"
+                  ? "claude-sonnet-4-5"
+                  : effectiveDefaultProtocol === "google-generative-ai"
+                    ? "gemini-2.5-pro"
+                    : "gpt-5-mini"
+              }
               maxLength={LIMITS.modelIdMaxLength * 2}
               autoCorrect="off"
               autoCapitalize="none"
@@ -652,7 +664,7 @@ export function ModelDialogView({ dialog, provider, connected, t, handlers }: Mo
             {t(removed ? "models.common.close" : "models.common.cancel")}
           </Button>
           {removed ? null : (
-            <RequestButton reason={reason} busy={busy} disabled={!adding && !touched} onClick={submit}>
+            <RequestButton reason={reason} busy={busy} disabled={!canSubmit} onClick={submit}>
               {t(adding ? "models.modelForm.add" : "models.common.save")}
             </RequestButton>
           )}

@@ -1,0 +1,122 @@
+// Shared pure IPC DTO types exchanged between Electron main/preload (`apps/desktop`) and `@sokami/desktop-native`.
+// Zero Cordis / runtime dependencies so `tsconfig.preload.json`, `tsconfig.desktop.json`, and `tsconfig.host.json` can all type-import it.
+
+/** Light or dark. */
+export type SystemTheme = "light" | "dark";
+
+/** One font family installed on the host OS. */
+export interface SystemFont {
+  readonly name: string;
+  readonly monospace: boolean;
+  readonly cjk: boolean;
+}
+
+/** Category of an installed external editor or terminal. */
+export type ExternalIdeKind =
+  | "vscode"
+  | "vscode-insiders"
+  | "cursor"
+  | "windsurf"
+  | "antigravity"
+  | "jetbrains"
+  | "visual-studio"
+  | "windows-terminal"
+  | "custom";
+
+/** One detected external editor or terminal on the host OS. */
+export interface ExternalIde {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: ExternalIdeKind;
+  readonly executable: string;
+}
+
+/** Request to open a directory or file[:line[:column]] in an external editor. */
+export interface OpenInIdeRequest {
+  readonly ideId: string;
+  readonly path: string;
+  readonly file?: string;
+  readonly line?: number;
+  readonly column?: number;
+  readonly customCommand?: string;
+}
+
+/** Where the active Sokami home directory came from. */
+export type HomeSource = "env" | "custom" | "default";
+
+/** The root, data and log directories, plus how the root was chosen. */
+export interface NativePaths {
+  readonly root: string;
+  readonly data: string;
+  readonly logs: string;
+  readonly source: HomeSource;
+}
+
+/** Why a candidate target folder cannot be used as the Sokami home directory. */
+export type HomeTargetRejectReason =
+  | "not_absolute"
+  | "same_as_current"
+  | "inside_current"
+  | "contains_current"
+  | "drive_root"
+  | "not_directory"
+  | "inaccessible";
+
+/** Contents classification of a valid candidate home directory. */
+export type HomeTargetState = "empty" | "has_sokami_data" | "non_empty";
+
+/** How to switch to a new home directory. */
+export type HomeChangeMode = "migrate" | "switch";
+
+/** Outcome of inspecting a user-selected candidate home directory. */
+export type HomeTargetInspection =
+  | { readonly ok: false; readonly reason: HomeTargetRejectReason }
+  | {
+      readonly ok: true;
+      readonly target: string;
+      readonly state: HomeTargetState;
+      readonly recommendedMode: HomeChangeMode;
+    };
+
+/** Parameters for migrating or switching the Sokami home directory. */
+export interface ChangeHomeOptions {
+  readonly target: string;
+  readonly mode: HomeChangeMode;
+  readonly removeOld?: boolean;
+}
+
+/** One file-type filter entry accepted by native open/save dialogs. */
+export interface DialogFileFilter {
+  readonly name: string;
+  readonly extensions: readonly string[];
+}
+
+/** Options for picking local files via a native open dialog. */
+export interface PickFilesOptions {
+  readonly title: string;
+  readonly multiple?: boolean;
+  readonly filters?: readonly DialogFileFilter[];
+}
+
+/** Options for saving a UTF-8 text file via a native save dialog. */
+export interface SaveTextFileOptions {
+  readonly title: string;
+  readonly defaultPath?: string;
+  readonly content: string;
+  readonly filters?: readonly DialogFileFilter[];
+}
+
+/** Payload for a native OS notification toast. */
+export interface NativeNotificationPayload {
+  readonly tag: string;
+  readonly title: string;
+  readonly body: string;
+  readonly silent?: boolean;
+  readonly sessionId?: string;
+}
+
+/** Event fired when the user clicks a native OS notification. */
+export interface NativeNotificationClickEvent {
+  readonly tag: string;
+  readonly sessionId?: string;
+}

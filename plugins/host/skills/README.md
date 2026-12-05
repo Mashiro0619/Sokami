@@ -19,4 +19,4 @@ Host 技能插件：Sokami 托管目录与项目级 `SKILL.md` 发现、外部�
 - 服务：`ctx.skills`（`registerRoot`、`list`、`get`、`readCompanionFile`、`importExternal`、`importLocal`、`removeManaged`、`trustProject`、`revokeProjectTrust`）
 - 上下文源：`skills-catalog`（`refreshWhenChanged: true`，按变更刷新紧凑摘要目录，上限 12 KiB，不预载正文）；`/` 显式触发支持跳过消息前导 Markdown 引用块（`> ...`），并记录会话级手动调用以便 `disable-model-invocation: true` 技能在用户主动触发后仍可读取附属文件（重启/Fork 后可从会话事件重建）
 - 工具：`skill`（按名称加载 `SKILL.md` 正文或受目录边界约束的 companion 文件）
-- RPC：`skills/list`、`skills/get`（设置页预览详情，含未信任/被覆盖项）、`skills/setEnabled`、`skills/setExtraDirs`、`skills/refresh`、`skills/trustProject`、`skills/revokeProjectTrust`、`skills/import`、`skills/importLocal`、`skills/remove`；通知：`skills/updated`
+- RPC：`skills/list`、`skills/get`（支持可选 `key` 精确预览未信任/被覆盖条目，避免与同名全局技能混淆）、`skills/setEnabled`、`skills/setExtraDirs`、`skills/refresh`、`skills/trustProject`、`skills/revokeProjectTrust`、`skills/import`、`skills/importLocal`、`skills/remove`；通知：`skills/updated`

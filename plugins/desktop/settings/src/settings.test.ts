@@ -6,6 +6,7 @@ import type { JsonValue } from "@sokami/contracts";
 import { CONNECTION_CLOSED, RpcError } from "@sokami/rpc";
 import { z } from "zod";
 import { createSettingsCommands } from "./commands.ts";
+import { createPageGuardRegistry } from "./guards.ts";
 import { createSettingsModel } from "./model.ts";
 import { createSettingsViewStore } from "./view-store.ts";
 
@@ -265,28 +266,42 @@ test("only the latest read is used", async () => {
 test("the view store: open, showPage, close, and redundant calls are no-ops", () => {
   const store = createSettingsViewStore();
   const changes = count(store);
-  assert.deepEqual(store.getSnapshot(), { open: false, page: null });
+  assert.deepEqual(store.getSnapshot(), { open: false, page: null, pendingLeave: null });
   store.actions.showPage(null);
   store.actions.close();
   assert.equal(changes.calls, 0);
   store.actions.open("models");
   store.actions.open("models");
-  assert.deepEqual([store.getSnapshot(), changes.calls], [{ open: true, page: "models" }, 1]);
+  assert.deepEqual([store.getSnapshot(), changes.calls], [{ open: true, page: "models", pendingLeave: null }, 1]);
   store.actions.showPage("about");
   store.actions.showPage("about");
-  assert.deepEqual([store.getSnapshot(), changes.calls], [{ open: true, page: "about" }, 2]);
+  assert.deepEqual([store.getSnapshot(), changes.calls], [{ open: true, page: "about", pendingLeave: null }, 2]);
+  store.actions.requestLeave({ kind: "close" });
+  store.actions.requestLeave({ kind: "close" });
+  assert.deepEqual(
+    [store.getSnapshot(), changes.calls],
+    [{ open: true, page: "about", pendingLeave: { kind: "close" } }, 3],
+  );
+  store.actions.clearPendingLeave();
+  store.actions.clearPendingLeave();
+  assert.deepEqual([store.getSnapshot(), changes.calls], [{ open: true, page: "about", pendingLeave: null }, 4]);
   store.actions.close();
   store.actions.close();
-  assert.deepEqual([store.getSnapshot(), changes.calls], [{ open: false, page: "about" }, 3]);
+  assert.deepEqual([store.getSnapshot(), changes.calls], [{ open: false, page: "about", pendingLeave: null }, 5]);
 });
 
-function commandSetup(initialOpen: boolean) {
+function commandSetup(
+  initialOpen: boolean,
+  options?: { isPageDirty?: (key: string) => boolean; beforeOpen?: () => boolean },
+) {
   const warnings: { message: string; fields: Record<string, unknown> }[] = [];
   const store = createSettingsViewStore();
   if (initialOpen) store.actions.open(null);
   const commands = createSettingsCommands({
     store,
     pages: () => ["appearance", "models", "about"],
+    ...(options?.isPageDirty === undefined ? {} : { isPageDirty: options.isPageDirty }),
+    ...(options?.beforeOpen === undefined ? {} : { beforeOpen: options.beforeOpen }),
     logWarn: (message, fields) => warnings.push({ message, fields }),
   });
   return { commands, store, warnings };
@@ -296,24 +311,24 @@ test("settings.open: the four cases of open state and page", () => {
   const fromClosed = commandSetup(false);
   fromClosed.store.actions.showPage("about");
   fromClosed.commands.open(undefined);
-  assert.deepEqual(fromClosed.store.getSnapshot(), { open: true, page: null });
+  assert.deepEqual(fromClosed.store.getSnapshot(), { open: true, page: null, pendingLeave: null });
 
   const withPage = commandSetup(false);
   withPage.commands.open({ page: "models" });
-  assert.deepEqual(withPage.store.getSnapshot(), { open: true, page: "models" });
+  assert.deepEqual(withPage.store.getSnapshot(), { open: true, page: "models", pendingLeave: null });
 
   const alreadyOpen = commandSetup(true);
   alreadyOpen.store.actions.showPage("about");
   alreadyOpen.commands.open(undefined);
   alreadyOpen.commands.open({});
-  assert.deepEqual(alreadyOpen.store.getSnapshot(), { open: true, page: "about" });
+  assert.deepEqual(alreadyOpen.store.getSnapshot(), { open: true, page: "about", pendingLeave: null });
   alreadyOpen.commands.open({ page: "models" });
-  assert.deepEqual(alreadyOpen.store.getSnapshot(), { open: true, page: "models" });
+  assert.deepEqual(alreadyOpen.store.getSnapshot(), { open: true, page: "models", pendingLeave: null });
 
   const unknown = commandSetup(false);
   unknown.store.actions.showPage("about");
   unknown.commands.open({ page: "nope" });
-  assert.deepEqual(unknown.store.getSnapshot(), { open: true, page: null });
+  assert.deepEqual(unknown.store.getSnapshot(), { open: true, page: null, pendingLeave: null });
   assert.deepEqual(unknown.warnings, [{ message: "settings page not found", fields: { page: "nope" } }]);
 });
 
@@ -325,4 +340,66 @@ test("settings.close is only available while the dialog is open", () => {
   open.commands.close();
   assert.equal(open.store.getSnapshot().open, false);
   assert.equal(open.commands.closeEnabled(), false);
+});
+
+test("page guards block dirty settings.open/close commands and respect beforeOpen", () => {
+  const blocked = commandSetup(false, { beforeOpen: () => false });
+  blocked.commands.open({ page: "models" });
+  assert.equal(blocked.store.getSnapshot().open, false);
+
+  let dirty = true;
+  const guarded = commandSetup(true, { isPageDirty: (key) => key === "models" && dirty });
+  guarded.store.actions.showPage("models");
+  // Same-page open does not trigger confirmation.
+  guarded.commands.open({ page: "models" });
+  assert.equal(guarded.store.getSnapshot().pendingLeave, null);
+  // Switching to another page requests confirmation instead of silently switching.
+  guarded.commands.open({ page: "about" });
+  assert.deepEqual(guarded.store.getSnapshot(), {
+    open: true,
+    page: "models",
+    pendingLeave: { kind: "page", key: "about" },
+  });
+  // Closing requests confirmation and leaves the dialog open (`closeEnabled()` stays true).
+  guarded.commands.close();
+  assert.deepEqual(guarded.store.getSnapshot(), {
+    open: true,
+    page: "models",
+    pendingLeave: { kind: "close" },
+  });
+  assert.equal(guarded.commands.closeEnabled(), true);
+
+  dirty = false;
+  guarded.commands.close();
+  assert.deepEqual(guarded.store.getSnapshot(), { open: false, page: "models", pendingLeave: null });
+});
+
+test("createPageGuardRegistry isolates duplicate registrations and discards only dirty guards", () => {
+  const registry = createPageGuardRegistry();
+  let discardedClean = 0;
+  let discardedDirty = 0;
+  const shared = {
+    isDirty: () => true,
+    discard: () => {
+      discardedDirty += 1;
+    },
+  };
+  const offFirst = registry.register("prompts", shared);
+  const offSecond = registry.register("prompts", shared);
+  const offClean = registry.register("prompts", {
+    isDirty: () => false,
+    discard: () => {
+      discardedClean += 1;
+    },
+  });
+  // Disposing the first registration must not remove the second registration of the same guard object.
+  offFirst();
+  assert.equal(registry.isDirty("prompts"), true);
+  registry.discard("prompts");
+  assert.equal(discardedDirty, 1);
+  assert.equal(discardedClean, 0);
+
+  offSecond();
+  assert.equal(registry.isDirty("prompts"), false);
+  offClean();
 });

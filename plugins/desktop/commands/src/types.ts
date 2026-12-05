@@ -84,8 +84,6 @@ export interface Commands {
   list(): readonly CommandDescriptor[];
   /** Monotonic revision source that notifies whenever commands register/unregister or keybindings change. */
   readonly registrySource: Source<number>;
-  /** Current persisted user keybinding overrides. */
-  readonly overridesSource: Source<KeybindingOverrides>;
   /** Sets custom keybindings for a command (pass `[]` to unbind); throws `SokamiError` on invalid/reserved keys. */
   setKeybinding(id: string, keys: readonly string[]): Promise<void>;
   /** Atomically updates custom keybindings for multiple commands in a single persisted write (e.g. conflict swaps). */

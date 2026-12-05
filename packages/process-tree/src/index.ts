@@ -4,6 +4,8 @@
 
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
+import { join } from "node:path";
+import { buildSafePathEnv } from "./launch.ts";
 
 export interface ProcessTreeGuard {
   /** Kills the entire process tree cleanly and closes the underlying handle. */
@@ -20,7 +22,7 @@ interface Win32JobBindings {
   SetInformationJobObject(job: unknown, infoClass: number, info: unknown, len: number): number;
   OpenProcess(access: number, inherit: number, pid: number): unknown;
   AssignProcessToJobObject(job: unknown, proc: unknown): number;
-  GetExitCodeProcess(proc: unknown, exitCode: Uint32Array): number;
+  WaitForSingleObject(handle: unknown, ms: number): number;
   TerminateJobObject(job: unknown, exitCode: number): number;
   CloseHandle(handle: unknown): number;
   infoSize: number;
@@ -30,8 +32,8 @@ const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
 const JOB_OBJECT_EXTENDED_LIMIT_INFO_CLASS = 9;
 const PROCESS_SET_QUOTA = 0x0100;
 const PROCESS_TERMINATE = 0x0001;
-const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
-const STILL_ACTIVE = 259;
+const SYNCHRONIZE = 0x00100000;
+const WAIT_OBJECT_0 = 0;
 
 const SCRUBBED_ENV_KEY_RE =
   /^(?:SOKAMI_|ELECTRON_RUN_AS_NODE$|AWS_ACCESS_KEY_ID$|AWS_SESSION_TOKEN$|SSH_AUTH_SOCK$|GPG_AGENT_INFO$|KUBECONFIG$|DOCKER_AUTH_CONFIG$|DATABASE_URL$|DIRECT_URL$|REDIS_URL$|MONGODB_URI$)|(?:^|_)(?:SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|APIKEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIAL|CREDENTIALS|COOKIE|PAT)(?:_|$)/i;
@@ -92,9 +94,9 @@ function loadWin32JobBindings(
       AssignProcessToJobObject: kernel32.func(
         "int __stdcall AssignProcessToJobObject(void* job, void* proc)",
       ) as Win32JobBindings["AssignProcessToJobObject"],
-      GetExitCodeProcess: kernel32.func(
-        "int __stdcall GetExitCodeProcess(void* proc, _Out_ uint32* exitCode)",
-      ) as Win32JobBindings["GetExitCodeProcess"],
+      WaitForSingleObject: kernel32.func(
+        "uint32 __stdcall WaitForSingleObject(void* handle, uint32 ms)",
+      ) as Win32JobBindings["WaitForSingleObject"],
       TerminateJobObject: kernel32.func(
         "int __stdcall TerminateJobObject(void* job, uint32 exitCode)",
       ) as Win32JobBindings["TerminateJobObject"],
@@ -114,35 +116,56 @@ function loadWin32JobBindings(
   }
 }
 
+function killDirectPid(pid: number): void {
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch {
+    // Already exited.
+  }
+}
+
 function fallbackKillTree(pid: number): void {
   if (process.platform === "win32") {
+    const sysRoot = process.env.SystemRoot;
+    const taskkillExe =
+      typeof sysRoot === "string" && sysRoot !== "" ? join(sysRoot, "System32", "taskkill.exe") : "taskkill.exe";
+    let fellBack = false;
+    const fallbackOnce = (): void => {
+      if (fellBack) return;
+      fellBack = true;
+      killDirectPid(pid);
+    };
     try {
-      const killer = spawn("taskkill.exe", ["/F", "/T", "/PID", String(pid)], {
+      const killer = spawn(taskkillExe, ["/F", "/T", "/PID", String(pid)], {
+        env: buildSafePathEnv(),
         windowsHide: true,
         stdio: "ignore",
       });
-      killer.on("error", () => {});
+      killer.once("error", fallbackOnce);
+      killer.once("exit", (code) => {
+        if (code !== 0) fallbackOnce();
+      });
       killer.unref();
     } catch {
-      // Best-effort non-blocking process-tree cleanup.
+      fallbackOnce();
     }
     return;
   }
   try {
     process.kill(-pid, "SIGKILL");
   } catch {
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch {
-      // Already exited.
-    }
+    killDirectPid(pid);
   }
 }
 
 /** Attaches `pid` to a dedicated Win32 Job Object (on Windows) or POSIX process-group fallback. */
 export function attachProcessTreeGuard(
   pid: number | undefined,
-  options?: { warn?: (message: string, fields: Record<string, unknown>) => void },
+  options?: {
+    warn?: (message: string, fields: Record<string, unknown>) => void;
+    /** Guards PID-based fallback termination after the direct child is already reaped (prevents recycled-PID kills). */
+    isExited?: () => boolean;
+  },
 ): ProcessTreeGuard {
   if (pid === undefined) {
     return { terminate() {}, close() {} };
@@ -182,11 +205,7 @@ export function attachProcessTreeGuard(
         info,
         bindings.infoSize,
       );
-      const procHandle = bindings.OpenProcess(
-        PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
-        0,
-        pid,
-      );
+      const procHandle = bindings.OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE | SYNCHRONIZE, 0, pid);
       if (configured !== 0 && procHandle) {
         const assigned = bindings.AssignProcessToJobObject(job, procHandle);
         if (assigned !== 0) {
@@ -210,12 +229,11 @@ export function attachProcessTreeGuard(
           };
         }
         // Short-lived child processes can exit between `OpenProcess` and `AssignProcessToJobObject`,
-        // keeping `procHandle` valid while Node still holds the ChildProcess handle. Avoid falling
-        // back to PID-based `taskkill.exe` (slow + PID reuse window) when the process is already gone.
-        const exitCodeBuf = new Uint32Array(1);
-        const gotExit = bindings.GetExitCodeProcess(procHandle, exitCodeBuf);
+        // keeping `procHandle` valid while Node still holds the ChildProcess handle. `WaitForSingleObject(h, 0)`
+        // returns `WAIT_OBJECT_0` unambiguously for exited processes (even when exit code happens to be 259).
+        const alreadyExited = bindings.WaitForSingleObject(procHandle, 0) === WAIT_OBJECT_0;
         bindings.CloseHandle(procHandle);
-        if (gotExit !== 0 && exitCodeBuf[0] !== STILL_ACTIVE) {
+        if (alreadyExited) {
           bindings.CloseHandle(job);
           return { terminate() {}, close() {} };
         }
@@ -236,6 +254,7 @@ export function attachProcessTreeGuard(
     terminate() {
       if (terminated) return;
       terminated = true;
+      if (options?.isExited?.() === true) return;
       fallbackKillTree(pid);
     },
     close() {
@@ -280,3 +299,16 @@ export function scrubbedChildEnv(
   }
   return out;
 }
+
+export {
+  buildSafePathEnv,
+  chunkArgvPaths,
+  findExecutableOnPath,
+  findGitBash,
+  projectLocalBinDirs,
+  resolveProjectOrPathBinary,
+  resolveSafeSubprocessLaunch,
+  type SafeSubprocessLaunch,
+  splitAbsolutePathSegments,
+  WIN_EXE_PRIORITY,
+} from "./launch.ts";

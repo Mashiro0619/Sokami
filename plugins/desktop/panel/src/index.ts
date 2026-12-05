@@ -7,14 +7,15 @@ import type {} from "@sokami/desktop-projects";
 import type {} from "@sokami/desktop-sessions";
 import type {} from "@sokami/desktop-settings";
 import type {} from "@sokami/desktop-shell";
+import type {} from "@sokami/desktop-subagents";
 import type {} from "@sokami/host-changes/protocol";
 import type {} from "@sokami/host-diagnostics/protocol";
 import type {} from "@sokami/host-git/protocol";
 import type {} from "@sokami/host-mcp/protocol";
 import type {} from "@sokami/host-skills/protocol";
-import type {} from "@sokami/host-subagents/protocol";
+import type { SubagentInfo } from "@sokami/host-subagents/protocol";
 import type {} from "@sokami/host-workspace/protocol";
-import { createStore } from "@sokami/store";
+import { createStore, type Source } from "@sokami/store";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { z } from "zod";
 import { OpenInIdeButton } from "./components/open-in-ide-button.tsx";
@@ -64,6 +65,7 @@ export type {
   PanelTab,
   PanelTabComponentProps,
   PanelTabPatch,
+  PanelUseSource,
   StoredPanelKindDefinition,
 } from "./types.ts";
 
@@ -406,6 +408,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     return next;
   };
 
+  let sharedSubagentsSource: Source<readonly SubagentInfo[]> | null = null;
+
   const refreshOverview = (full: boolean): void => {
     if (!loaded) return;
     const sessionId = resolveOverviewRootSessionId();
@@ -422,27 +426,32 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     const allSessions = sessions.list();
     const descendantIds = sessionId === null ? [] : collectDescendantSessionIds(sessionId, allSessions);
 
+    const filterFamilySubagents = (subagents: readonly SubagentInfo[]): OverviewSnapshot["subagents"] => {
+      if (sessionId === null) return [];
+      // Include direct children and any nested descendants belonging to `sessionId`.
+      const familySet = new Set<SessionId>([sessionId, ...descendantIds]);
+      let grew = true;
+      while (grew) {
+        grew = false;
+        for (const sub of subagents) {
+          if (familySet.has(sub.parentSessionId) && !familySet.has(sub.sessionId)) {
+            familySet.add(sub.sessionId);
+            grew = true;
+          }
+        }
+      }
+      return subagents.filter((sub) => sub.sessionId !== sessionId && familySet.has(sub.sessionId));
+    };
+
     const subagentsPromise =
       sessionId === null
         ? Promise.resolve([] as OverviewSnapshot["subagents"])
-        : host
-            .request("subagents/list", {})
-            .then(({ subagents }) => {
-              // Include direct children and any nested descendants belonging to `sessionId`.
-              const familySet = new Set<SessionId>([sessionId, ...descendantIds]);
-              let grew = true;
-              while (grew) {
-                grew = false;
-                for (const sub of subagents) {
-                  if (familySet.has(sub.parentSessionId) && !familySet.has(sub.sessionId)) {
-                    familySet.add(sub.sessionId);
-                    grew = true;
-                  }
-                }
-              }
-              return subagents.filter((sub) => sub.sessionId !== sessionId && familySet.has(sub.sessionId));
-            })
-            .catch(() => [] as OverviewSnapshot["subagents"]);
+        : sharedSubagentsSource !== null
+          ? Promise.resolve(filterFamilySubagents(sharedSubagentsSource.getSnapshot()))
+          : host
+              .request("subagents/list", {})
+              .then(({ subagents }) => filterFamilySubagents(subagents))
+              .catch(() => [] as OverviewSnapshot["subagents"]);
 
     if (!full) {
       const gen = ++lightOverviewGen;
@@ -493,11 +502,33 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     void Promise.all([subagentsPromise, gitPromise, diagnosticsPromise, skillsPromise, mcpPromise]).then(
       ([subagents, git, diagnostics, skills, mcp]) => {
         if (!loaded || gen !== fullOverviewGen) return;
+        if (resolveOverviewRootSessionId() !== sessionId) return;
+        // Re-read authoritative `ctx.subagents.listSource` at commit time so slow git/mcp requests
+        // never overwrite newer subagent updates written while `Promise.all` was in flight.
+        const freshSubagents =
+          sessionId !== null && sharedSubagentsSource !== null
+            ? (() => {
+                const latestDescendants = collectDescendantSessionIds(sessionId, sessions.list());
+                const familySet = new Set<SessionId>([sessionId, ...latestDescendants]);
+                const all = sharedSubagentsSource.getSnapshot();
+                let grew = true;
+                while (grew) {
+                  grew = false;
+                  for (const sub of all) {
+                    if (familySet.has(sub.parentSessionId) && !familySet.has(sub.sessionId)) {
+                      familySet.add(sub.sessionId);
+                      grew = true;
+                    }
+                  }
+                }
+                return all.filter((sub) => sub.sessionId !== sessionId && familySet.has(sub.sessionId));
+              })()
+            : subagents;
         overviewStore.set({
           loading: false,
           sessionId,
           projectId,
-          subagents,
+          subagents: freshSubagents,
           git,
           diagnostics,
           skills,
@@ -531,7 +562,28 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       }
     }),
   );
+  ctx.plugin({
+    name: "panel-subagents-sync",
+    inject: ["subagents"],
+    apply(inner: Context) {
+      const src = inner.subagents.listSource;
+      sharedSubagentsSource = src;
+      if (loaded) refreshOverview(false);
+      inner.effect(() => {
+        const off = src.subscribe(() => {
+          if (!loaded) return;
+          refreshOverview(false);
+        });
+        return () => {
+          off();
+          if (sharedSubagentsSource === src) sharedSubagentsSource = null;
+        };
+      });
+    },
+  });
+
   host.onNotification("subagents/updated", ({ parentSessionId }) => {
+    if (sharedSubagentsSource !== null && !overviewOpen) return;
     const rootId = resolveOverviewRootSessionId();
     if (rootId !== null && resolveOverviewFamilyIds(rootId).includes(parentSessionId)) {
       refreshOverview(overviewOpen);
@@ -674,23 +726,32 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         },
         onSaveAsProject: (workspacePath) => {
           const activeScope = model.scopeSource.getSnapshot();
-          const ensure =
-            activeScope.projectId === null &&
-            activeScope.sessionId !== null &&
-            host.connection.getSnapshot().state === "connected"
-              ? host
-                  .request("workspace/list", { projectId: null, sessionId: activeScope.sessionId, relPath: "" })
-                  .catch(() => {})
-              : Promise.resolve();
-          void ensure
-            .then(() => projects.add(workspacePath))
-            .then(({ project }) => {
+          const isStandalone = activeScope.projectId === null && activeScope.sessionId !== null;
+          if (isStandalone && host.connection.getSnapshot().state !== "connected") {
+            toast.error(i18n.t("panel.settings.disconnected"));
+            return;
+          }
+          const run = async (): Promise<void> => {
+            if (isStandalone && activeScope.sessionId !== null) {
+              const targetPath = await native.dialog.pickFolder({
+                title: i18n.t("panel.ide.pickSaveProjectDir"),
+              });
+              if (targetPath === null) return;
+              const exported = await host.request("workspace/exportSession", {
+                sessionId: activeScope.sessionId,
+                targetPath,
+              });
+              const { project } = await projects.add(exported.path);
               toast(i18n.t("panel.ide.savedAsProject", { name: project.name }));
-            })
-            .catch((error: unknown) => {
-              const reason = error instanceof Error ? error.message : String(error);
-              toast.error(i18n.t("panel.ide.saveAsProjectFailed", { reason }));
-            });
+              return;
+            }
+            const { project } = await projects.add(workspacePath);
+            toast(i18n.t("panel.ide.savedAsProject", { name: project.name }));
+          };
+          void run().catch((error: unknown) => {
+            const reason = error instanceof Error ? error.message : String(error);
+            toast.error(i18n.t("panel.ide.saveAsProjectFailed", { reason }));
+          });
         },
         onRefreshIdes: () => refreshIdes(true),
         onOpenWorkbenchSettings: () => void ctx.commands.run("settings.open", { page: "workbench" }),

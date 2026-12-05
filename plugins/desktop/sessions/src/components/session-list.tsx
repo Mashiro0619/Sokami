@@ -3,12 +3,13 @@
 import type { SessionId } from "@sokami/contracts";
 import type { Translate } from "@sokami/desktop-i18n";
 import type { SessionSummary } from "@sokami/host-sessions/protocol";
+import { Toggle } from "@sokami/ui-desktop/components/toggle";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { GitBranch } from "lucide-react";
-import { Fragment, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import type { Outcome } from "../errors.ts";
-import { compactAge, filterActiveSessions, type ListKey, rowStatus, visibleRows } from "../rows.ts";
+import { filterActiveSessions, type ListKey, rowStatus, visibleRows } from "../rows.ts";
 import type { SessionsViewState, SessionsViewStore } from "../view-store.ts";
 import { SessionRow } from "./session-row.tsx";
 
@@ -27,6 +28,7 @@ export interface SessionListProps {
   view: SessionsViewState;
   actions: SessionsViewStore["actions"];
   t: Translate;
+  formatRelativeTime(timestamp: number, now?: number): string;
   onOpen(id: SessionId): void;
   onOpenInSplit(id: SessionId): void;
   onTogglePin(id: SessionId, pinned: boolean): void;
@@ -66,124 +68,130 @@ export function SessionList(props: SessionListProps) {
   const expanded = view.expanded.includes(listKey);
   const { rows, toggle } = visibleRows(orderedActive, expanded, [currentId, splitId, view.renamingId]);
   const onToggle = (): void => actions.setExpanded(listKey, !expanded);
-  const formatAge = (timestamp: number): string => {
-    const age = compactAge(timestamp, now);
-    return age.unit === "now" ? t("sessions.row.justNow") : `${age.value}${age.unit}`;
-  };
+  const formatAge = (timestamp: number): string => props.formatRelativeTime(timestamp, now);
 
-  const renderSessionTreeItem = (session: SessionSummary) => (
-    <Fragment key={session.id}>
-      <SessionRow
-        sessionId={session.id}
-        title={session.title}
-        age={formatAge(session.lastActivityAt)}
-        nested={nested}
-        current={session.id === currentId}
-        inSplit={session.id === splitId}
-        pinned={session.pinned === true}
-        archived={session.archivedAt !== undefined}
-        {...(props.renameShortcut !== undefined ? { renameShortcut: props.renameShortcut } : {})}
-        {...(props.deleteShortcut !== undefined ? { deleteShortcut: props.deleteShortcut } : {})}
-        status={rowStatus(session, props.unread.includes(session.id))}
-        renaming={view.renamingId === session.id}
-        connected={props.connected}
-        focusRequested={view.pendingFocus === session.id}
-        t={t}
-        onOpen={() => {
-          props.onOpen(session.id);
-          props.dismissSidebar();
-        }}
-        onOpenInSplit={() => {
-          props.onOpenInSplit(session.id);
-          props.dismissSidebar();
-        }}
-        onTogglePin={() => props.onTogglePin(session.id, !session.pinned)}
-        onEditTags={() => props.onEditTags(session.id)}
-        onExportMarkdown={() => props.onExportMarkdown(session.id)}
-        onToggleArchive={() => props.onToggleArchive(session.id, session.archivedAt === undefined)}
-        onRename={() => props.onRename(session.id)}
-        onDelete={() => props.onDelete(session.id)}
-        onSubmitRename={(title) => props.onSubmitRename(session.id, title)}
-        onRenameEnd={(refocus) => {
-          actions.endRename();
-          if (refocus) actions.requestFocus(session.id);
-        }}
-        onFocusChange={(focused) => {
-          if (focused) actions.focusSession(session.id);
-          else actions.blurSession(session.id);
-        }}
-        onFocusHandled={actions.consumeFocus}
-      />
-      {(session.tags ?? []).length > 0 ? (
-        <div className={cn("flex flex-wrap gap-1 px-2 pb-0.5", nested ? "pl-8" : "pl-4")}>
-          {(session.tags ?? []).map((tag) => (
-            <button
-              key={tag}
-              type="button"
-              onClick={() => setActiveTag((cur) => (cur === tag ? null : tag))}
-              className={cn(
-                "rounded px-1.5 py-0 text-xs transition-colors",
-                effectiveTag === tag
-                  ? "bg-primary/20 text-primary"
-                  : "bg-muted text-muted-foreground hover:text-foreground",
-              )}
+  const renderSessionTreeItem = (session: SessionSummary) => {
+    const isCurrent = session.id === currentId;
+    const isSplit = session.id === splitId;
+    const tags = session.tags ?? [];
+    const hasMeta = tags.length > 0 || session.worktree !== undefined;
+    return (
+      <div
+        key={session.id}
+        role="none"
+        className={cn(
+          "rounded-lg transition-colors",
+          isCurrent
+            ? "bg-sidebar-accent text-sidebar-accent-foreground"
+            : isSplit
+              ? "bg-sidebar-accent/55 text-sidebar-foreground hover:bg-muted"
+              : "text-sidebar-foreground hover:bg-muted",
+          hasMeta && "pb-1",
+        )}
+      >
+        <SessionRow
+          sessionId={session.id}
+          title={session.title}
+          age={formatAge(session.lastActivityAt)}
+          nested={nested}
+          current={isCurrent}
+          inSplit={isSplit}
+          pinned={session.pinned === true}
+          archived={session.archivedAt !== undefined}
+          {...(props.renameShortcut !== undefined ? { renameShortcut: props.renameShortcut } : {})}
+          {...(props.deleteShortcut !== undefined ? { deleteShortcut: props.deleteShortcut } : {})}
+          status={rowStatus(session, props.unread.includes(session.id))}
+          renaming={view.renamingId === session.id}
+          connected={props.connected}
+          focusRequested={view.pendingFocus === session.id}
+          t={t}
+          onOpen={() => {
+            props.onOpen(session.id);
+            props.dismissSidebar();
+          }}
+          onOpenInSplit={() => {
+            props.onOpenInSplit(session.id);
+            props.dismissSidebar();
+          }}
+          onTogglePin={() => props.onTogglePin(session.id, !session.pinned)}
+          onEditTags={() => props.onEditTags(session.id)}
+          onExportMarkdown={() => props.onExportMarkdown(session.id)}
+          onToggleArchive={() => props.onToggleArchive(session.id, session.archivedAt === undefined)}
+          onRename={() => props.onRename(session.id)}
+          onDelete={() => props.onDelete(session.id)}
+          onSubmitRename={(title) => props.onSubmitRename(session.id, title)}
+          onRenameEnd={(refocus) => {
+            actions.endRename();
+            if (refocus) actions.requestFocus(session.id);
+          }}
+          onFocusChange={(focused) => {
+            if (focused) actions.focusSession(session.id);
+            else actions.blurSession(session.id);
+          }}
+          onFocusHandled={actions.consumeFocus}
+        />
+        {tags.length > 0 ? (
+          <div role="none" className={cn("flex flex-wrap gap-1 px-2 pb-0.5", nested ? "pl-6" : "pl-2")}>
+            {tags.map((tag) => (
+              <Toggle
+                key={tag}
+                size="xs"
+                variant="outline"
+                pressed={effectiveTag === tag}
+                onPressedChange={() => setActiveTag((cur) => (cur === tag ? null : tag))}
+                className="h-5 rounded-md bg-background/60 px-1.5 text-xs font-normal"
+              >
+                #{tag}
+              </Toggle>
+            ))}
+          </div>
+        ) : null}
+        {session.worktree !== undefined ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <div
+                  className={cn(
+                    "flex items-center gap-1 truncate px-2 pb-0.5 text-xs text-muted-foreground",
+                    nested ? "pl-6" : "pl-2",
+                  )}
+                />
+              }
             >
-              #{tag}
-            </button>
-          ))}
-        </div>
-      ) : null}
-      {session.worktree !== undefined ? (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <div
-                className={cn(
-                  "flex items-center gap-1 truncate px-2 pb-0.5 text-xs text-muted-foreground/80",
-                  nested ? "pl-8" : "pl-4",
-                )}
-              />
-            }
-          >
-            <GitBranch className="size-3 shrink-0" />
-            <span className="truncate font-mono">{session.worktree.branch}</span>
-          </TooltipTrigger>
-          <TooltipContent>{t("sessions.row.worktreeBadge", { branch: session.worktree.branch })}</TooltipContent>
-        </Tooltip>
-      ) : null}
-    </Fragment>
-  );
+              <GitBranch className="size-3 shrink-0" />
+              <span className="truncate font-mono">{session.worktree.branch}</span>
+            </TooltipTrigger>
+            <TooltipContent>{t("sessions.row.worktreeBadge", { branch: session.worktree.branch })}</TooltipContent>
+          </Tooltip>
+        ) : null}
+      </div>
+    );
+  };
 
   return (
     <>
       {allTags.length > 0 ? (
-        <div className={cn("mb-1 flex flex-wrap gap-1 px-2", nested && "pl-7")}>
-          <button
-            type="button"
-            onClick={() => setActiveTag(null)}
-            className={cn(
-              "rounded px-1.5 py-0.5 text-xs",
-              effectiveTag === null
-                ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground"
-                : "text-muted-foreground hover:text-foreground",
-            )}
+        <div role="none" className={cn("mb-1 flex flex-wrap gap-1 px-2", nested && "pl-6")}>
+          <Toggle
+            size="xs"
+            variant="default"
+            pressed={effectiveTag === null}
+            onPressedChange={() => setActiveTag(null)}
+            className="rounded-md px-2 text-xs font-normal data-pressed:bg-sidebar-accent data-pressed:font-medium data-pressed:text-sidebar-accent-foreground"
           >
             {t("sessions.list.allTags")}
-          </button>
+          </Toggle>
           {allTags.map((tag) => (
-            <button
+            <Toggle
               key={tag}
-              type="button"
-              onClick={() => setActiveTag((cur) => (cur === tag ? null : tag))}
-              className={cn(
-                "rounded px-1.5 py-0.5 text-xs",
-                effectiveTag === tag
-                  ? "bg-primary/20 font-medium text-primary"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
+              size="xs"
+              variant="default"
+              pressed={effectiveTag === tag}
+              onPressedChange={() => setActiveTag((cur) => (cur === tag ? null : tag))}
+              className="rounded-md px-2 text-xs font-normal"
             >
               #{tag}
-            </button>
+            </Toggle>
           ))}
         </div>
       ) : null}
@@ -196,9 +204,9 @@ export function SessionList(props: SessionListProps) {
           tabIndex={-1}
           aria-selected={false}
           className={cn(
-            "flex h-8 cursor-default items-center rounded-lg px-2 text-xs text-muted-foreground outline-none",
-            "hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring",
-            nested && "pl-7",
+            "flex h-8 cursor-default items-center rounded-lg px-2 text-xs text-muted-foreground transition-colors outline-none",
+            "hover:bg-muted hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring",
+            nested && "pl-6",
           )}
           onClick={onToggle}
           onKeyDown={(event) => {

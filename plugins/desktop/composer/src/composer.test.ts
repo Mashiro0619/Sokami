@@ -13,7 +13,7 @@ import { errorText, sendError, stopError } from "./errors.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { applyMentionReplacement, detectMentionAtCursor, formatPathMention, formatSessionMention } from "./mention.ts";
 import { createComposerFlow } from "./send.ts";
-import { contentReady, runningTurn, type SendStateInput, sendState, textToSend, waitsForReply } from "./send-state.ts";
+import { contentReady, runningTurn, type SendStateInput, sendState, textToSend } from "./send-state.ts";
 import { sendKeyLabel, shouldSendOnKeyDown } from "./settings.ts";
 import { type ComposerQuote, composeMessageWithQuotes } from "./types.ts";
 import { createComposerViewStore, placeKey, samePlace } from "./view-store.ts";
@@ -286,12 +286,6 @@ test("the send button: the earlier row wins when several apply", () => {
       .kind,
     "sending",
   );
-
-  // "A reply has to end first" needs a running turn, text and a connection.
-  assert.equal(waitsForReply(input({ running: turnId })), true);
-  assert.equal(waitsForReply(input({ running: turnId, place: { text: " ", sending: false, stopping: null } })), false);
-  assert.equal(waitsForReply(input()), false);
-  assert.equal(waitsForReply(input({ running: turnId, connected: false })), false);
 });
 
 test("whether a turn runs and whether the content is there are read from the current session", () => {

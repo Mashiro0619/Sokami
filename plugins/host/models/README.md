@@ -225,11 +225,18 @@ type ModelPatch = Partial<Omit<ModelInput, "providerId">>;
 ```ts
 interface ModelRequest {
   modelId: ModelId;
-  protocol?: ModelProtocol;        // 缺省用模型的首选默认协议；显式指定时必须在模型支持列表内
+  protocol?: ModelProtocol;          // 缺省用模型的首选默认协议；显式指定时必须在模型支持列表内
   system: string;
+  systemParts?: readonly string[];   // 可选静态系统分段（如 [全局, 项目+预设]），供 Anthropic 双断点缓存
   messages: ModelMessage[];
-  reasoning: ReasoningLevel;       // "off"：不带思考参数
-  maxOutputTokens?: number;        // 缺省用模型的 maxOutputTokens
+  tools?: ModelToolDefinition[];     // 声明给模型的工具列表；省略或为空表示纯文本生成
+  toolTimeline?: ModelToolTimelineEntry[]; // 可选窗口内工具快照时间线（用于原生增量工具变更）
+  toolChoice?: ToolChoice;           // 可选 "auto" 或 "none"
+  reasoning: ReasoningLevel;         // "off"：不带思考参数
+  temperature?: number;              // 可选采样温度覆盖（如 Guardian 自动审查使用 0）
+  cacheKey?: string;                 // 可选稳定缓存/亲和路由会话键（如根 sessionId 或 guardian:<id>）
+  cacheWarming?: boolean;            // true 时发送 1-token 非续写保活请求且不重试（跳过预算式思考模型）
+  maxOutputTokens?: number;          // 缺省用模型的 maxOutputTokens
 }
 
 type ModelMessage =

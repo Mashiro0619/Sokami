@@ -65,7 +65,7 @@ describe("host-subagents", () => {
             {
               seq: 1,
               type: "assistant.message",
-              turnId: newId("trn", 1),
+              turnId: sessionsMap.get(id)?.lastTurn?.id ?? newId("trn", 1),
               createdAt: Date.now(),
               body: {
                 itemId: newId("itm", 1),
@@ -427,7 +427,7 @@ describe("host-subagents", () => {
             {
               seq: 1,
               type: "assistant.message",
-              turnId: newId("trn", 501),
+              turnId: sessionsMap.get(id)?.lastTurn?.id ?? newId("trn", 501),
               createdAt: Date.now(),
               body: {
                 itemId: newId("itm", 501),

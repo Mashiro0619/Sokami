@@ -11,6 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@sokami/ui-desktop/components/switch";
 import { Textarea } from "@sokami/ui-desktop/components/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@sokami/ui-desktop/components/toggle-group";
+import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
 import { Check, ChevronRight, Plus, Trash2, TriangleAlert } from "lucide-react";
 import { type KeyboardEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import type { PageHandlers } from "../entries.ts";
@@ -34,7 +35,7 @@ import { type CheckState, type FormState, type FormTarget, focusKey } from "../v
 import { ApiKeyField } from "./api-key-field.tsx";
 import { FieldNote } from "./field-note.tsx";
 import { NoticeAlert, NoticeText } from "./notice.tsx";
-import { IconButton, RequestButton } from "./request-button.tsx";
+import { RequestButton } from "./request-button.tsx";
 import { useFocusAfter } from "./use-focus-after.ts";
 
 /** Example addresses, not interface text: the same in every language. */
@@ -43,6 +44,12 @@ const URL_PLACEHOLDER: Readonly<Record<ModelProtocol, string>> = {
   "openai-responses": "https://api.openai.com/v1",
   "anthropic-messages": "https://api.anthropic.com",
   "google-generative-ai": "https://generativelanguage.googleapis.com/v1beta",
+};
+const ENV_PLACEHOLDER: Readonly<Record<ModelProtocol, string>> = {
+  "openai-completions": "OPENAI_API_KEY",
+  "openai-responses": "OPENAI_API_KEY",
+  "anthropic-messages": "ANTHROPIC_API_KEY",
+  "google-generative-ai": "GEMINI_API_KEY",
 };
 const COMPAT_PLACEHOLDER = '{ "supportsDeveloperRole": false }';
 
@@ -300,6 +307,9 @@ export function ConnectionForm({ target, entry, current, connected, t, handlers 
         providerId={base === null ? null : base.id}
         edit={form.apiKey}
         apiKeyEnv={form.apiKeyEnv}
+        envPlaceholder={
+          matchPreset(form.protocol, form.baseUrl) === "deepseek" ? "DEEPSEEK_API_KEY" : ENV_PLACEHOLDER[form.protocol]
+        }
         saved={base === null ? null : base.apiKey}
         error={errorOf("apiKey")}
         envError={errorOf("apiKeyEnv")}
@@ -455,9 +465,10 @@ export function ConnectionForm({ target, entry, current, connected, t, handlers 
                       onChange={(event) => change({ value: event.target.value })}
                       onKeyDown={onEnter}
                     />
-                    <IconButton
-                      label={t("models.form.headerRemove")}
+                    <IconActionButton
+                      tooltip={t("models.form.headerRemove")}
                       disabled={locked}
+                      focusableWhenDisabled
                       onClick={() => {
                         edit({ ...form, headers: form.headers.filter((item) => item.id !== row.id) });
                         // The row is gone with its button: the focus goes to the button that adds one.
@@ -465,7 +476,7 @@ export function ConnectionForm({ target, entry, current, connected, t, handlers 
                       }}
                     >
                       <Trash2 />
-                    </IconButton>
+                    </IconActionButton>
                   </div>
                   <FieldNote id={`${id}-header-${row.id}-name`} error={nameError} />
                   <FieldNote id={`${id}-header-${row.id}-value`} error={valueError} />
@@ -566,7 +577,7 @@ export function ConnectionForm({ target, entry, current, connected, t, handlers 
         />
       ) : null}
 
-      <div className="flex flex-col gap-2">
+      <div className="sticky bottom-0 z-10 -mx-4 -mb-4 flex flex-col gap-2 border-t border-border/80 bg-card/95 px-4 py-3 backdrop-blur-xs">
         <div className="flex flex-wrap items-center gap-2">
           <RequestButton
             variant="outline"

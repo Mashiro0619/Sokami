@@ -10,12 +10,23 @@ import type { Source } from "@sokami/store";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@sokami/ui-desktop/components/empty";
+import {
+  type GroupImperativeHandle,
+  type LayoutChangedMeta,
+  type PanelImperativeHandle,
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+} from "@sokami/ui-desktop/components/resizable";
+import { ScrollArea } from "@sokami/ui-desktop/components/scroll-area";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@sokami/ui-desktop/components/select";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Toggle } from "@sokami/ui-desktop/components/toggle";
 import { ToggleGroup, ToggleGroupItem } from "@sokami/ui-desktop/components/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import type { DiffLineSelection, DiffViewMode } from "@sokami/ui-desktop/composed/diff-view";
+import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
+import { preferredScrollBehavior } from "@sokami/ui-desktop/lib/motion";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import {
   ArrowLeftRight,
@@ -32,20 +43,7 @@ import {
   Undo2,
   WrapText,
 } from "lucide-react";
-import {
-  type CSSProperties,
-  Fragment,
-  type KeyboardEvent,
-  type PointerEvent,
-  type ReactNode,
-  useCallback,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { Fragment, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ReviewTabActions } from "../entries.ts";
 import {
   ALL_TURNS_VALUE,
@@ -53,7 +51,6 @@ import {
   buildReviewEntries,
   clampFileListWidth,
   computeInitialEagerKeys,
-  computeResizedFileListWidth,
   FILE_LIST_WIDTH,
   type FileSectionMeasurement,
   fileItemKey,
@@ -64,6 +61,7 @@ import {
   pickVisibleFileKey,
   type ReviewFileEntry,
   type ReviewTurnSelection,
+  splitFilePath,
   toggleCollapseAll,
 } from "../review-helpers.ts";
 import type { DiffModeSetting, FileListSideSetting } from "../settings.ts";
@@ -114,6 +112,8 @@ function withDisabledTooltip(button: ReactNode, disabled: boolean, reason: strin
 export function ChangesReviewTab({
   tab,
   active,
+  updateTab,
+  useSource,
   deps,
 }: PanelTabComponentProps & { readonly deps: ChangesReviewTabDeps }) {
   const {
@@ -126,13 +126,12 @@ export function ChangesReviewTab({
     t,
     actions,
   } = deps;
-  const changesState = useSyncExternalStore(store.subscribe, store.getSnapshot);
-  const currentState = useSyncExternalStore(currentSource.subscribe, currentSource.getSnapshot);
-  const connection = useSyncExternalStore(connectionSource.subscribe, connectionSource.getSnapshot);
-  const diffMode = useSyncExternalStore(diffModeSource.subscribe, diffModeSource.getSnapshot) ?? "unified";
-  const savedFileListWidth =
-    useSyncExternalStore(fileListWidthSource.subscribe, fileListWidthSource.getSnapshot) ?? FILE_LIST_WIDTH.initial;
-  const fileListSide = useSyncExternalStore(fileListSideSource.subscribe, fileListSideSource.getSnapshot) ?? "left";
+  const changesState = useSource(store);
+  const currentState = useSource(currentSource);
+  const connection = useSource(connectionSource);
+  const diffMode = useSource(diffModeSource) ?? "unified";
+  const savedFileListWidth = useSource(fileListWidthSource) ?? FILE_LIST_WIDTH.initial;
+  const fileListSide = useSource(fileListSideSource) ?? "left";
   const fileListId = useId();
 
   const connected = connection.state === "connected";
@@ -140,8 +139,39 @@ export function ChangesReviewTab({
   const paramTurnId = readParamString(tab.params.turnId) as TurnId | undefined;
   const paramPath = readParamString(tab.params.path);
 
+  const currentSessionId: SessionId | null =
+    currentState.current?.kind === "session" ? currentState.current.sessionId : null;
+  // Track which conversation session was active when `tab.params` was last stamped (no render-time ref mutation).
+  // Once the user switches to a different session (or opens New Session), follow the live session and clear stale
+  // persisted `tab.params` so the review panel never displays or restores diffs from a previous session.
+  const [pinState, setPinState] = useState<{
+    readonly paramsRef: typeof tab.params;
+    readonly openedFromCurrent: SessionId | null;
+  }>(() => ({
+    paramsRef: tab.params,
+    openedFromCurrent: currentSessionId,
+  }));
+  const isFreshParams = pinState.paramsRef !== tab.params;
+  const hasNavParams = paramSessionId !== undefined || paramTurnId !== undefined || paramPath !== undefined;
+  const isDetached = !isFreshParams && hasNavParams && currentSessionId !== pinState.openedFromCurrent;
+
   const activeSessionId: SessionId | null =
-    paramSessionId ?? (currentState.current?.kind === "session" ? currentState.current.sessionId : null);
+    paramSessionId !== undefined && !isDetached ? paramSessionId : currentSessionId;
+
+  const renderOutlineFileLabel = (display: string, reverted: boolean) => {
+    const { dir, base } = splitFilePath(display);
+    return (
+      <span
+        className={cn(
+          "flex min-w-0 flex-1 items-baseline overflow-hidden font-mono text-xs",
+          reverted && "text-muted-foreground line-through opacity-75",
+        )}
+      >
+        {dir !== "" ? <span className="min-w-0 truncate opacity-75">{dir}</span> : null}
+        <span className={cn("max-w-full shrink-0 truncate font-medium", !reverted && "text-foreground")}>{base}</span>
+      </span>
+    );
+  };
 
   const sessionTurns: readonly TurnChanges[] = useMemo(() => {
     if (activeSessionId === null) return [];
@@ -155,11 +185,7 @@ export function ChangesReviewTab({
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [bodyEl, setBodyEl] = useState<HTMLDivElement | null>(null);
   const [bodyWidth, setBodyWidth] = useState(0);
-  const [fileListDrag, setFileListDrag] = useState<{
-    readonly start: number;
-    readonly from: number;
-    readonly current: number;
-  } | null>(null);
+  const fileListPanelRef = useRef<PanelImperativeHandle | null>(null);
   const [wrap, setWrap] = useState(false);
   const [collapsedKeys, setCollapsedKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [requestedKeys, setRequestedKeys] = useState<ReadonlySet<string>>(() => new Set());
@@ -226,6 +252,20 @@ export function ChangesReviewTab({
     };
   }, []);
 
+  // Keep `pinState` synced with explicit `tab.params` navigation and clear persisted params on session switch.
+  useEffect(() => {
+    if (isFreshParams) {
+      setPinState({ paramsRef: tab.params, openedFromCurrent: currentSessionId });
+      return;
+    }
+    if (!isDetached) return;
+    setSelectedTurnId(null);
+    setActiveFileKey(null);
+    setPendingScrollTarget(null);
+    setPendingUnresolvedPath(null);
+    updateTab({ params: {} });
+  }, [currentSessionId, isDetached, isFreshParams, tab.params, updateTab]);
+
   // Reset per-session transient caches when switching sessions.
   // biome-ignore lint/correctness/useExhaustiveDependencies: explicit reset when session changes.
   useEffect(() => {
@@ -240,8 +280,8 @@ export function ChangesReviewTab({
     setDraftComment(null);
     setCommentText("");
     setActiveConflict(null);
-    if (paramTurnId === undefined) setSelectedTurnId(null);
-    if (paramPath === undefined) {
+    if (isDetached || paramTurnId === undefined) setSelectedTurnId(null);
+    if (isDetached || paramPath === undefined) {
       setActiveFileKey(null);
       setPendingScrollTarget(null);
       setPendingUnresolvedPath(null);
@@ -322,7 +362,7 @@ export function ChangesReviewTab({
   }, [entries, effectiveActiveFileKey, pendingScrollTarget]);
 
   const scrollSectionIntoStream = useCallback(
-    (key: string, behavior: ScrollBehavior = "smooth") => {
+    (key: string, behavior: ScrollBehavior = preferredScrollBehavior()) => {
       const root = scrollRoot;
       const node = sectionNodesRef.current.get(key);
       if (root === null || node === undefined) return;
@@ -586,7 +626,7 @@ export function ChangesReviewTab({
       scrollAnchorRef.current = key;
       scrollSpySuppressUntilRef.current = performance.now() + 450;
       requestAnimationFrame(() => {
-        scrollSectionIntoStream(key, "smooth");
+        scrollSectionIntoStream(key, preferredScrollBehavior());
       });
     },
     [scrollSectionIntoStream],
@@ -684,7 +724,7 @@ export function ChangesReviewTab({
     [actions],
   );
 
-  // Measure review body width so the resizable file-list sidebar never starves the diff stream.
+  // Measure review body width to switch between stacked (<672px / @2xl) and horizontal Resizable split.
   useEffect(() => {
     if (bodyEl === null) return;
     const sync = (): void => {
@@ -697,69 +737,99 @@ export function ChangesReviewTab({
     return () => observer.disconnect();
   }, [bodyEl]);
 
-  // Keep global col-resize cursor & suppress accidental text selection while dragging the divider.
-  const draggingFileList = fileListDrag !== null;
-  useEffect(() => {
-    if (!draggingFileList) return;
-    const prevCursor = document.body.style.cursor;
-    const prevUserSelect = document.body.style.userSelect;
-    document.body.style.cursor = "col-resize";
-    document.body.style.userSelect = "none";
-    return () => {
-      document.body.style.cursor = prevCursor;
-      document.body.style.userSelect = prevUserSelect;
-    };
-  }, [draggingFileList]);
-
+  const wideSplit = bodyWidth >= 672;
   const maxFileListWidth = maxFileListWidthForContainer(bodyWidth);
-  const fileListWidth = clampFileListWidth(fileListDrag?.current ?? savedFileListWidth, bodyWidth);
+  const fileListWidth = clampFileListWidth(savedFileListWidth, bodyWidth);
 
-  const onFileListPointerDown = (event: PointerEvent<HTMLDivElement>): void => {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    event.currentTarget.focus();
-    event.currentTarget.setPointerCapture(event.pointerId);
-    setFileListDrag({ start: event.clientX, from: fileListWidth, current: fileListWidth });
-  };
-  const onFileListPointerMove = (event: PointerEvent<HTMLDivElement>): void => {
-    if (fileListDrag === null) return;
-    setFileListDrag({
-      ...fileListDrag,
-      current: computeResizedFileListWidth(
-        fileListDrag.from,
-        event.clientX - fileListDrag.start,
-        fileListSide,
-        bodyWidth,
-      ),
-    });
-  };
-  const onFileListPointerUp = (): void => {
-    if (fileListDrag === null) return;
-    if (fileListDrag.current !== fileListDrag.from) actions.setFileListWidth(fileListDrag.current);
-    setFileListDrag(null);
-  };
-  const onFileListKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-    if (event.key === "Escape") {
-      if (fileListDrag === null) return;
-      event.preventDefault();
-      setFileListDrag(null);
-      return;
+  const reviewGroupRef = useRef<HTMLDivElement | null>(null);
+  const reviewGroupHandleRef = useRef<GroupImperativeHandle | null>(null);
+
+  useEffect(() => {
+    if (!wideSplit || !sidebarOpen) return;
+    if ((reviewGroupRef.current?.getBoundingClientRect().width ?? 0) <= 0) return;
+    const layout = reviewGroupHandleRef.current?.getLayout();
+    if (layout === undefined || !Object.hasOwn(layout, "outline")) return;
+    const panel = fileListPanelRef.current;
+    if (panel !== null && Math.round(panel.getSize().inPixels) !== fileListWidth) {
+      panel.resize(fileListWidth);
     }
-    const deltaStep = fileListSide === "right" ? -FILE_LIST_WIDTH.step : FILE_LIST_WIDTH.step;
-    const target =
-      event.key === "ArrowLeft"
-        ? fileListWidth - deltaStep
-        : event.key === "ArrowRight"
-          ? fileListWidth + deltaStep
-          : event.key === "Home"
-            ? FILE_LIST_WIDTH.min
-            : event.key === "End"
-              ? maxFileListWidth
-              : null;
-    if (target === null) return;
-    event.preventDefault();
-    actions.setFileListWidth(clampFileListWidth(target, bodyWidth));
-  };
+  }, [wideSplit, sidebarOpen, fileListWidth]);
+
+  const handleFileListLayoutChanged = useCallback(
+    (_layout: unknown, meta: LayoutChangedMeta) => {
+      if (!meta.isUserInteraction || !sidebarOpen) return;
+      const pixels = fileListPanelRef.current?.getSize().inPixels;
+      if (pixels === undefined) return;
+      const next = clampFileListWidth(pixels, bodyWidth);
+      if (next !== savedFileListWidth) actions.setFileListWidth(next);
+    },
+    [sidebarOpen, bodyWidth, savedFileListWidth, actions],
+  );
+
+  const fileOutlineNav = (
+    <ScrollArea className="size-full bg-muted/20">
+      <nav id={fileListId} aria-label={t("changes.review.fileListLabel")} className="min-w-0 p-1.5">
+        <div className="flex flex-col gap-0.5">
+          {activeTurns.map((turn) => {
+            const turnIndex = sessionTurns.findIndex((item) => item.turnId === turn.turnId) + 1;
+            return (
+              <Fragment key={turn.turnId}>
+                {scope === "all" ? (
+                  <div className="px-2 pt-2 pb-1 text-xs font-medium text-muted-foreground first:pt-1">
+                    {t("changes.review.turnLabel", { index: turnIndex })}
+                  </div>
+                ) : null}
+                {turn.files.map((file) => {
+                  const key = fileItemKey(turn.turnId, file.path);
+                  const isActive = key === effectiveActiveFileKey;
+                  const commentCount = commentsByFileKey.get(key)?.length ?? 0;
+                  return (
+                    <button
+                      key={key}
+                      ref={(node) => {
+                        if (node === null) outlineNodesRef.current.delete(key);
+                        else outlineNodesRef.current.set(key, node);
+                      }}
+                      type="button"
+                      aria-current={isActive ? "true" : undefined}
+                      className={cn(
+                        "flex w-full cursor-pointer items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                        isActive
+                          ? "bg-accent font-medium text-accent-foreground"
+                          : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                      )}
+                      onClick={() => jumpToFile(key)}
+                    >
+                      <FileStatusBadge status={file.status} />
+                      <Tooltip>
+                        <TooltipTrigger render={renderOutlineFileLabel(file.display, file.state === "reverted")} />
+                        <TooltipContent className="font-mono">{file.display}</TooltipContent>
+                      </Tooltip>
+                      {commentCount > 0 ? (
+                        <Badge variant="secondary" className="min-w-5 px-1.5 tabular-nums">
+                          {commentCount}
+                        </Badge>
+                      ) : null}
+                      {file.stored && file.binary !== true ? (
+                        <span className="shrink-0 font-mono text-xs tabular-nums">
+                          {file.additions !== null && file.additions > 0 ? (
+                            <span className="text-success">+{file.additions}</span>
+                          ) : null}
+                          {file.deletions !== null && file.deletions > 0 ? (
+                            <span className="ms-1 text-destructive">−{file.deletions}</span>
+                          ) : null}
+                        </span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </Fragment>
+            );
+          })}
+        </div>
+      </nav>
+    </ScrollArea>
+  );
 
   if (entries.length === 0) {
     return (
@@ -858,51 +928,25 @@ export function ChangesReviewTab({
           </Tooltip>
 
           {sidebarOpen ? (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    className="hidden size-7 @2xl:inline-flex"
-                    aria-label={
-                      fileListSide === "left"
-                        ? t("changes.review.moveFileListRight")
-                        : t("changes.review.moveFileListLeft")
-                    }
-                    onClick={() => actions.setFileListSide(fileListSide === "left" ? "right" : "left")}
-                  />
-                }
-              >
-                <ArrowLeftRight className="size-3.5" />
-              </TooltipTrigger>
-              <TooltipContent>
-                {fileListSide === "left" ? t("changes.review.moveFileListRight") : t("changes.review.moveFileListLeft")}
-              </TooltipContent>
-            </Tooltip>
+            <IconActionButton
+              tooltip={
+                fileListSide === "left" ? t("changes.review.moveFileListRight") : t("changes.review.moveFileListLeft")
+              }
+              className="hidden size-7 @2xl:inline-flex"
+              onClick={() => actions.setFileListSide(fileListSide === "left" ? "right" : "left")}
+            >
+              <ArrowLeftRight className="size-3.5" />
+            </IconActionButton>
           ) : null}
 
           {entries.length > 1 ? (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    className="size-7"
-                    aria-label={allCollapsed ? t("changes.review.expandAll") : t("changes.review.collapseAll")}
-                    onClick={() => setCollapsedKeys((prev) => toggleCollapseAll(entries, prev))}
-                  />
-                }
-              >
-                {allCollapsed ? <ChevronsUpDown className="size-3.5" /> : <ChevronsDownUp className="size-3.5" />}
-              </TooltipTrigger>
-              <TooltipContent>
-                {allCollapsed ? t("changes.review.expandAll") : t("changes.review.collapseAll")}
-              </TooltipContent>
-            </Tooltip>
+            <IconActionButton
+              tooltip={allCollapsed ? t("changes.review.expandAll") : t("changes.review.collapseAll")}
+              className="size-7"
+              onClick={() => setCollapsedKeys((prev) => toggleCollapseAll(entries, prev))}
+            >
+              {allCollapsed ? <ChevronsUpDown className="size-3.5" /> : <ChevronsDownUp className="size-3.5" />}
+            </IconActionButton>
           ) : null}
 
           <ToggleGroup
@@ -1004,258 +1048,193 @@ export function ChangesReviewTab({
         </div>
       ) : null}
 
-      {/* Responsive body: stacked below @2xl (672px), two-column resizable outline + all-files diff stream above @2xl */}
-      <div
-        ref={setBodyEl}
-        className={cn(
-          "relative min-h-0 flex-1",
-          sidebarOpen
-            ? fileListSide === "right"
-              ? "grid grid-rows-[auto_1fr] @2xl:grid-cols-[1fr_var(--changes-file-list-width)] @2xl:grid-rows-1"
-              : "grid grid-rows-[auto_1fr] @2xl:grid-cols-[var(--changes-file-list-width)_1fr] @2xl:grid-rows-1"
-            : "flex flex-col",
-        )}
-        style={sidebarOpen ? ({ "--changes-file-list-width": `${fileListWidth}px` } as CSSProperties) : undefined}
-      >
-        {/* File outline navigator (left or right dockable above @2xl) */}
-        {sidebarOpen ? (
-          <nav
-            id={fileListId}
-            aria-label={t("changes.review.fileListLabel")}
-            className={cn(
-              "max-h-36 min-w-0 overflow-x-hidden overflow-y-auto border-b border-border bg-muted/20 p-1.5 @2xl:max-h-none @2xl:border-b-0",
-              fileListSide === "right" ? "@2xl:order-2 @2xl:border-l" : "@2xl:order-1 @2xl:border-r",
-            )}
-          >
-            <div className="flex flex-col gap-0.5">
-              {activeTurns.map((turn) => {
-                const turnIndex = sessionTurns.findIndex((item) => item.turnId === turn.turnId) + 1;
-                return (
-                  <Fragment key={turn.turnId}>
-                    {scope === "all" ? (
-                      <div className="px-2 pt-2 pb-1 text-xs font-medium text-muted-foreground first:pt-1">
-                        {t("changes.review.turnLabel", { index: turnIndex })}
-                      </div>
-                    ) : null}
-                    {turn.files.map((file) => {
-                      const key = fileItemKey(turn.turnId, file.path);
-                      const isActive = key === effectiveActiveFileKey;
-                      const commentCount = commentsByFileKey.get(key)?.length ?? 0;
-                      return (
-                        <button
-                          key={key}
-                          ref={(node) => {
-                            if (node === null) outlineNodesRef.current.delete(key);
-                            else outlineNodesRef.current.set(key, node);
-                          }}
-                          type="button"
-                          aria-current={isActive ? "true" : undefined}
-                          className={cn(
-                            "flex w-full cursor-pointer items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs transition-colors",
-                            isActive
-                              ? "bg-accent font-medium text-accent-foreground"
-                              : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
-                          )}
-                          onClick={() => jumpToFile(key)}
-                        >
-                          <FileStatusBadge status={file.status} />
-                          <Tooltip>
-                            <TooltipTrigger
-                              render={
-                                <span
-                                  className={cn(
-                                    "min-w-0 flex-1 truncate font-mono text-xs",
-                                    file.state === "reverted" && "line-through opacity-75",
-                                  )}
-                                />
-                              }
-                            >
-                              {file.display}
-                            </TooltipTrigger>
-                            <TooltipContent className="font-mono">{file.display}</TooltipContent>
-                          </Tooltip>
-                          {commentCount > 0 ? (
-                            <Badge variant="secondary" className="min-w-5 px-1.5 tabular-nums">
-                              {commentCount}
-                            </Badge>
-                          ) : null}
-                          {file.stored && file.binary !== true ? (
-                            <span className="shrink-0 font-mono text-xs tabular-nums">
-                              {file.additions !== null && file.additions > 0 ? (
-                                <span className="text-success">+{file.additions}</span>
+      {/* Responsive body: vertical Resizable below 672px, horizontal Resizable (left/right dockable) above 672px */}
+      <div ref={setBodyEl} className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        <ResizablePanelGroup
+          key={wideSplit ? `h-${fileListSide}` : "v"}
+          elementRef={reviewGroupRef}
+          groupRef={reviewGroupHandleRef}
+          orientation={wideSplit ? "horizontal" : "vertical"}
+          {...(wideSplit ? { onLayoutChanged: handleFileListLayoutChanged } : {})}
+        >
+          {sidebarOpen && (!wideSplit || fileListSide === "left") ? (
+            <>
+              <ResizablePanel
+                id="outline"
+                panelRef={wideSplit ? fileListPanelRef : undefined}
+                defaultSize={wideSplit ? fileListWidth : 144}
+                minSize={wideSplit ? FILE_LIST_WIDTH.min : 72}
+                maxSize={wideSplit ? maxFileListWidth : "50%"}
+                groupResizeBehavior="preserve-pixel-size"
+                className="min-h-0 min-w-0 overflow-hidden"
+              >
+                {fileOutlineNav}
+              </ResizablePanel>
+              <ResizableHandle
+                aria-label={t("changes.review.resizeFileList")}
+                aria-controls={fileListId}
+                disableDoubleClick={wideSplit}
+                onDoubleClick={
+                  wideSplit
+                    ? () => {
+                        const next = clampFileListWidth(FILE_LIST_WIDTH.initial, bodyWidth);
+                        fileListPanelRef.current?.resize(next);
+                        actions.setFileListWidth(next);
+                      }
+                    : undefined
+                }
+              />
+            </>
+          ) : null}
+          <ResizablePanel id="stream" minSize={wideSplit ? 240 : 140} className="min-h-0 min-w-0 overflow-hidden">
+            <div
+              ref={setScrollRoot}
+              data-slot="changes-diff-stream"
+              className="size-full overflow-x-hidden overflow-y-auto"
+            >
+              <div className="flex flex-col gap-3 px-2.5 pt-2.5 pb-4">
+                {entries.map((entry, index) => {
+                  const prevEntry = index > 0 ? entries[index - 1] : undefined;
+                  const showTurnDivider = scope === "all" && prevEntry?.turn.turnId !== entry.turn.turnId;
+                  const diffState = diffCache[entry.key]?.state ?? IDLE_DIFF_STATE;
+                  const fileComments = commentsByFileKey.get(entry.key) ?? EMPTY_COMMENTS;
+                  const isDraftTarget = draftComment?.entry.key === entry.key;
+                  const fileBusyMode: "undo" | "redo" | null =
+                    busyActionKey === formatBusyActionKey(entry.turn.turnId, "undo", [entry.file.path])
+                      ? "undo"
+                      : busyActionKey === formatBusyActionKey(entry.turn.turnId, "redo", [entry.file.path])
+                        ? "redo"
+                        : null;
+
+                  return (
+                    <Fragment key={entry.key}>
+                      {showTurnDivider ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 first:pt-0">
+                          <div className="flex items-center gap-2 text-xs">
+                            <span className="font-medium text-foreground">
+                              {t("changes.review.turnLabel", { index: entry.turnIndex })}
+                            </span>
+                            <span className="text-muted-foreground">
+                              {t("changes.review.filesCount", { count: entry.turn.files.length })}
+                            </span>
+                            <span className="inline-flex items-center gap-1 font-mono text-xs tabular-nums">
+                              {entry.turn.additions > 0 ? (
+                                <span className="text-success">+{entry.turn.additions}</span>
                               ) : null}
-                              {file.deletions !== null && file.deletions > 0 ? (
-                                <span className="ms-1 text-destructive">−{file.deletions}</span>
+                              {entry.turn.deletions > 0 ? (
+                                <span className="text-destructive">−{entry.turn.deletions}</span>
                               ) : null}
                             </span>
-                          ) : null}
-                        </button>
-                      );
-                    })}
-                  </Fragment>
-                );
-              })}
+                          </div>
+
+                          <div className="flex items-center gap-1">
+                            {entry.turn.canUndo
+                              ? withDisabledTooltip(
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="xs"
+                                    disabled={actionDisabled}
+                                    focusableWhenDisabled={actionDisabled && disabledReason !== null}
+                                    onClick={() => void runAction(entry.turn, "undo")}
+                                  >
+                                    {busyActionKey === formatBusyActionKey(entry.turn.turnId, "undo") ? (
+                                      <Spinner className="size-3" />
+                                    ) : (
+                                      <Undo2 className="size-3" />
+                                    )}
+                                    <span>{t("changes.review.undoTurn")}</span>
+                                  </Button>,
+                                  actionDisabled,
+                                  disabledReason,
+                                )
+                              : null}
+                            {entry.turn.canRedo
+                              ? withDisabledTooltip(
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="xs"
+                                    disabled={actionDisabled}
+                                    focusableWhenDisabled={actionDisabled && disabledReason !== null}
+                                    onClick={() => void runAction(entry.turn, "redo")}
+                                  >
+                                    {busyActionKey === formatBusyActionKey(entry.turn.turnId, "redo") ? (
+                                      <Spinner className="size-3" />
+                                    ) : (
+                                      <Redo2 className="size-3" />
+                                    )}
+                                    <span>{t("changes.review.redoTurn")}</span>
+                                  </Button>,
+                                  actionDisabled,
+                                  disabledReason,
+                                )
+                              : null}
+                          </div>
+                        </div>
+                      ) : null}
+
+                      <ReviewFileCard
+                        entry={entry}
+                        diffState={diffState}
+                        viewMode={diffMode}
+                        wrap={wrap}
+                        collapsed={collapsedKeys.has(entry.key)}
+                        actionDisabled={actionDisabled}
+                        busyMode={fileBusyMode}
+                        disabledReason={disabledReason}
+                        scrollRoot={scrollRoot}
+                        fileComments={fileComments}
+                        selectedRange={selectedLine?.key === entry.key ? selectedLine.range : null}
+                        draftComment={isDraftTarget ? draftComment.range : null}
+                        commentText={isDraftTarget ? commentText : ""}
+                        t={t}
+                        registerRef={registerSectionRef}
+                        onToggleCollapse={handleToggleCollapse}
+                        onRequestLoad={handleRequestLoad}
+                        onRetry={handleRetryFile}
+                        onUndoFile={handleUndoFile}
+                        onRedoFile={handleRedoFile}
+                        onOpenInIde={handleOpenInIde}
+                        onSelectRange={handleSelectRange}
+                        onStartComment={handleStartComment}
+                        onCommentTextChange={setCommentText}
+                        onCancelComment={handleCancelComment}
+                        onSubmitComment={handleSubmitComment}
+                        onRemoveComment={handleRemoveComment}
+                      />
+                    </Fragment>
+                  );
+                })}
+              </div>
             </div>
-          </nav>
-        ) : null}
-
-        {sidebarOpen ? (
-          // biome-ignore lint/a11y/useSemanticElements: a focusable separator is a widget with a value; `hr` is not.
-          <div
-            role="separator"
-            tabIndex={0}
-            aria-orientation="vertical"
-            aria-valuemin={FILE_LIST_WIDTH.min}
-            aria-valuemax={maxFileListWidth}
-            aria-valuenow={fileListWidth}
-            aria-label={t("changes.review.resizeFileList")}
-            aria-controls={fileListId}
-            className={cn(
-              "group absolute inset-y-0 z-10 hidden w-2 cursor-col-resize touch-none outline-none @2xl:block",
-              fileListSide === "right" ? "translate-x-1/2" : "-translate-x-1/2",
-            )}
-            style={fileListSide === "right" ? { right: fileListWidth } : { left: fileListWidth }}
-            onPointerDown={onFileListPointerDown}
-            onPointerMove={onFileListPointerMove}
-            onPointerUp={onFileListPointerUp}
-            onPointerCancel={() => setFileListDrag(null)}
-            onDoubleClick={() => actions.setFileListWidth(FILE_LIST_WIDTH.initial)}
-            onKeyDown={onFileListKeyDown}
-          >
-            <div
-              className={cn(
-                "mx-auto h-full w-0.5 transition-colors group-hover:bg-ring group-focus-visible:bg-ring",
-                fileListDrag !== null && "bg-ring",
-              )}
-            />
-          </div>
-        ) : null}
-
-        {/* Continuous PR-style all-files diff stream */}
-        <div
-          ref={setScrollRoot}
-          data-slot="changes-diff-stream"
-          className={cn(
-            "min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden",
-            sidebarOpen && (fileListSide === "right" ? "@2xl:order-1" : "@2xl:order-2"),
-          )}
-        >
-          <div className="flex flex-col gap-3 px-2.5 pt-2.5 pb-4">
-            {entries.map((entry, index) => {
-              const prevEntry = index > 0 ? entries[index - 1] : undefined;
-              const showTurnDivider = scope === "all" && prevEntry?.turn.turnId !== entry.turn.turnId;
-              const diffState = diffCache[entry.key]?.state ?? IDLE_DIFF_STATE;
-              const fileComments = commentsByFileKey.get(entry.key) ?? EMPTY_COMMENTS;
-              const isDraftTarget = draftComment?.entry.key === entry.key;
-              const fileBusyMode: "undo" | "redo" | null =
-                busyActionKey === formatBusyActionKey(entry.turn.turnId, "undo", [entry.file.path])
-                  ? "undo"
-                  : busyActionKey === formatBusyActionKey(entry.turn.turnId, "redo", [entry.file.path])
-                    ? "redo"
-                    : null;
-
-              return (
-                <Fragment key={entry.key}>
-                  {showTurnDivider ? (
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 first:pt-0">
-                      <div className="flex items-center gap-2 text-xs">
-                        <span className="font-medium text-foreground">
-                          {t("changes.review.turnLabel", { index: entry.turnIndex })}
-                        </span>
-                        <span className="text-muted-foreground">
-                          {t("changes.review.filesCount", { count: entry.turn.files.length })}
-                        </span>
-                        <span className="inline-flex items-center gap-1 font-mono text-xs tabular-nums">
-                          {entry.turn.additions > 0 ? (
-                            <span className="text-success">+{entry.turn.additions}</span>
-                          ) : null}
-                          {entry.turn.deletions > 0 ? (
-                            <span className="text-destructive">−{entry.turn.deletions}</span>
-                          ) : null}
-                        </span>
-                      </div>
-
-                      <div className="flex items-center gap-1">
-                        {entry.turn.canUndo
-                          ? withDisabledTooltip(
-                              <Button
-                                type="button"
-                                variant="outline"
-                                size="xs"
-                                disabled={actionDisabled}
-                                focusableWhenDisabled={actionDisabled && disabledReason !== null}
-                                onClick={() => void runAction(entry.turn, "undo")}
-                              >
-                                {busyActionKey === formatBusyActionKey(entry.turn.turnId, "undo") ? (
-                                  <Spinner className="size-3" />
-                                ) : (
-                                  <Undo2 className="size-3" />
-                                )}
-                                <span>{t("changes.review.undoTurn")}</span>
-                              </Button>,
-                              actionDisabled,
-                              disabledReason,
-                            )
-                          : null}
-                        {entry.turn.canRedo
-                          ? withDisabledTooltip(
-                              <Button
-                                type="button"
-                                variant="outline"
-                                size="xs"
-                                disabled={actionDisabled}
-                                focusableWhenDisabled={actionDisabled && disabledReason !== null}
-                                onClick={() => void runAction(entry.turn, "redo")}
-                              >
-                                {busyActionKey === formatBusyActionKey(entry.turn.turnId, "redo") ? (
-                                  <Spinner className="size-3" />
-                                ) : (
-                                  <Redo2 className="size-3" />
-                                )}
-                                <span>{t("changes.review.redoTurn")}</span>
-                              </Button>,
-                              actionDisabled,
-                              disabledReason,
-                            )
-                          : null}
-                      </div>
-                    </div>
-                  ) : null}
-
-                  <ReviewFileCard
-                    entry={entry}
-                    diffState={diffState}
-                    viewMode={diffMode}
-                    wrap={wrap}
-                    collapsed={collapsedKeys.has(entry.key)}
-                    actionDisabled={actionDisabled}
-                    busyMode={fileBusyMode}
-                    disabledReason={disabledReason}
-                    scrollRoot={scrollRoot}
-                    fileComments={fileComments}
-                    selectedRange={selectedLine?.key === entry.key ? selectedLine.range : null}
-                    draftComment={isDraftTarget ? draftComment.range : null}
-                    commentText={isDraftTarget ? commentText : ""}
-                    t={t}
-                    registerRef={registerSectionRef}
-                    onToggleCollapse={handleToggleCollapse}
-                    onRequestLoad={handleRequestLoad}
-                    onRetry={handleRetryFile}
-                    onUndoFile={handleUndoFile}
-                    onRedoFile={handleRedoFile}
-                    onOpenInIde={handleOpenInIde}
-                    onSelectRange={handleSelectRange}
-                    onStartComment={handleStartComment}
-                    onCommentTextChange={setCommentText}
-                    onCancelComment={handleCancelComment}
-                    onSubmitComment={handleSubmitComment}
-                    onRemoveComment={handleRemoveComment}
-                  />
-                </Fragment>
-              );
-            })}
-          </div>
-        </div>
+          </ResizablePanel>
+          {sidebarOpen && wideSplit && fileListSide === "right" ? (
+            <>
+              <ResizableHandle
+                aria-label={t("changes.review.resizeFileList")}
+                aria-controls={fileListId}
+                disableDoubleClick
+                onDoubleClick={() => {
+                  const next = clampFileListWidth(FILE_LIST_WIDTH.initial, bodyWidth);
+                  fileListPanelRef.current?.resize(next);
+                  actions.setFileListWidth(next);
+                }}
+              />
+              <ResizablePanel
+                id="outline"
+                panelRef={fileListPanelRef}
+                defaultSize={fileListWidth}
+                minSize={FILE_LIST_WIDTH.min}
+                maxSize={maxFileListWidth}
+                groupResizeBehavior="preserve-pixel-size"
+                className="min-h-0 min-w-0 overflow-hidden"
+              >
+                {fileOutlineNav}
+              </ResizablePanel>
+            </>
+          ) : null}
+        </ResizablePanelGroup>
       </div>
 
       <ConflictDialog

@@ -15,7 +15,6 @@ import { initial } from "./migrations/0001-initial.ts";
 import { HOOK_EVENTS, type HookEventName, type HookRule, HookSettingsKey } from "./protocol.ts";
 import { HooksService } from "./service.ts";
 
-export { computeHooksDigest, expandHookCommandVars, matchesHookTarget, parseHooksFile } from "./config.ts";
 export type { HooksService } from "./service.ts";
 
 declare module "@deepseek-ai/cordis" {
@@ -108,32 +107,38 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     warn: (message, fields) => ctx.logger.warn(message, fields),
   });
 
+  let getPermissionMode: ((sessionId: SessionId) => string | undefined) | undefined;
+
   // Wire PreToolUse, PostToolUse, and PostToolUseFailure into `host-tools`.
   ctx.plugin({
     name: "hooks",
     inject: ["tools"],
     apply(inner: Context) {
-      inner.tools.addPreGuardHook(({ tool, args, ctx: execCtx }) =>
-        service.runPreToolUse({
+      inner.tools.addPreGuardHook(({ tool, args, ctx: execCtx }) => {
+        const permissionMode = getPermissionMode?.(execCtx.sessionId);
+        return service.runPreToolUse({
           sessionId: execCtx.sessionId,
           projectId: execCtx.projectId ?? null,
           cwd: execCtx.cwd,
+          ...(permissionMode === undefined ? {} : { permissionMode }),
           toolName: tool.name,
           args,
           signal: execCtx.signal,
-        }),
-      );
+        });
+      });
       inner.tools.addPostExecuteHook(async ({ tool, args, ctx: execCtx, result }) => {
         const textPreview = result.content
           .filter((p) => p.type === "text")
           .map((p) => p.text)
           .join("\n");
         const event = result.isError ? "PostToolUseFailure" : "PostToolUse";
+        const permissionMode = getPermissionMode?.(execCtx.sessionId);
         const extra = await service.runPostToolUse({
           event,
           sessionId: execCtx.sessionId,
           projectId: execCtx.projectId ?? null,
           cwd: execCtx.cwd,
+          ...(permissionMode === undefined ? {} : { permissionMode }),
           toolName: tool.name,
           args,
           isError: result.isError,
@@ -159,10 +164,12 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         sessions = undefined;
       });
       inner.sessions.addBeforeUserMessageHook(async ({ sessionId, projectId, cwd, text, signal }) => {
+        const permissionMode = getPermissionMode?.(sessionId);
         const res = await service.runUserPromptSubmit({
           sessionId,
           projectId,
           cwd,
+          ...(permissionMode === undefined ? {} : { permissionMode }),
           text,
           ...(signal === undefined ? {} : { signal }),
         });
@@ -180,7 +187,15 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       });
 
       inner.sessions.addStopGate(async ({ sessionId, projectId, cwd, stopHookActive, signal }) => {
-        const res = await service.runStop({ sessionId, projectId, cwd, stopHookActive, signal });
+        const permissionMode = getPermissionMode?.(sessionId);
+        const res = await service.runStop({
+          sessionId,
+          projectId,
+          cwd,
+          ...(permissionMode === undefined ? {} : { permissionMode }),
+          stopHookActive,
+          signal,
+        });
         if (res.action === "continue") {
           return { block: true, reason: res.reason, source: "hook:Stop" };
         }
@@ -201,8 +216,17 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         const summary = inner.sessions.getSummary(sessionId);
         const projectId = summary?.projectId ?? null;
         const cwd = inner.sessions.resolveCwd(sessionId);
+        const permissionMode = getPermissionMode?.(sessionId);
         void service
-          .runNotificationEvent("SessionStart", { sessionId, ...(cwd === undefined ? {} : { cwd }) }, projectId)
+          .runNotificationEvent(
+            "SessionStart",
+            {
+              sessionId,
+              ...(cwd === undefined ? {} : { cwd }),
+              ...(permissionMode === undefined ? {} : { permissionMode }),
+            },
+            projectId,
+          )
           .then((res) => {
             if (res.additionalContext !== undefined) {
               try {
@@ -214,11 +238,21 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
                 // Ignore if session was already deleted.
               }
             }
+          })
+          .catch((error: unknown) => {
+            ctx.logger.warn("SessionStart hook failed", { sessionId, error });
           });
       });
 
       inner.on("sessions/preCompact", async ({ sessionId, cwd, projectId, trigger, signal }) => {
-        await service.runNotificationEvent("PreCompact", { sessionId, cwd, trigger }, projectId, undefined, signal);
+        const permissionMode = getPermissionMode?.(sessionId);
+        await service.runNotificationEvent(
+          "PreCompact",
+          { sessionId, cwd, trigger, ...(permissionMode === undefined ? {} : { permissionMode }) },
+          projectId,
+          undefined,
+          signal,
+        );
       });
     },
   });
@@ -228,11 +262,15 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     name: "hooks",
     inject: ["permissions"],
     apply(inner: Context) {
+      getPermissionMode = (sid: SessionId) =>
+        typeof inner.permissions.getMode === "function" ? inner.permissions.getMode(sid) : undefined;
+      inner.effect(() => () => {
+        getPermissionMode = undefined;
+      });
       inner.on("permissions/approvalRequested", (approval) => {
         const projectId = sessions?.getSummary(approval.sessionId)?.projectId ?? null;
         const cwd = sessions?.resolveCwd(approval.sessionId);
-        const permissionMode =
-          typeof inner.permissions.getMode === "function" ? inner.permissions.getMode(approval.sessionId) : undefined;
+        const permissionMode = getPermissionMode?.(approval.sessionId);
         void service
           .runNotificationEvent(
             "PermissionRequest",
@@ -262,6 +300,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
                 // Ignore if session was deleted.
               }
             }
+          })
+          .catch((error: unknown) => {
+            ctx.logger.warn("PermissionRequest hook failed", { sessionId: approval.sessionId, error });
           });
       });
     },
@@ -299,6 +340,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
 
   ctx.on("projects/removed", (projectId: ProjectId) => {
+    service.deleteProjectTrust(projectId);
+  });
+  ctx.on("projects/relocated", (projectId: ProjectId) => {
     service.deleteProjectTrust(projectId);
   });
 

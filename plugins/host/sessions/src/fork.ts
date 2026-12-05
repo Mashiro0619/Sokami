@@ -2,7 +2,7 @@
 
 import type { StepId, TurnId } from "@sokami/contracts";
 import type { EventOf, SessionEvent } from "./events.ts";
-import { projectActiveEvents } from "./fold-events.ts";
+import { collectSupersededTurns, projectActiveEvents } from "./fold-events.ts";
 import type { ForkCut, UserAttachment } from "./protocol.ts";
 
 /** What a fork takes from its source. */
@@ -70,6 +70,7 @@ export function findLatestBalancedPrefixSeq(
   beforeStepId?: StepId,
 ): { throughSeq: number; openTurnId: TurnId | null } {
   const activeEvents = projectActiveEvents(events);
+  const supersededTurns = collectSupersededTurns(activeEvents);
   let lastBalancedSeq = activeEvents[0]?.seq ?? 1;
   let lastBalancedOpenTurnId: TurnId | null = null;
   let currentOpenTurnId: TurnId | null = null;
@@ -77,6 +78,9 @@ export function findLatestBalancedPrefixSeq(
   const activeCallIds = new Set<string>();
 
   for (const event of activeEvents) {
+    if (event.turnId !== null && supersededTurns.has(event.turnId)) {
+      continue;
+    }
     if (event.type === "step.started" && beforeStepId !== undefined && event.body.stepId === beforeStepId) {
       break;
     }
@@ -118,12 +122,19 @@ export function findLatestBalancedPrefixSeq(
       }
       continue;
     }
-    if (event.type === "plan.adopted" && event.body.clearContext) {
+    if (event.type === "plan.adopted") {
       if (pendingCallIds.size === 0) {
-        activeCallIds.clear();
+        if (event.body.clearContext) activeCallIds.clear();
         lastBalancedSeq = event.seq;
         lastBalancedOpenTurnId = currentOpenTurnId;
       }
+      continue;
+    }
+    if (event.type === "compaction.completed" && event.body.status === "completed") {
+      pendingCallIds.clear();
+      activeCallIds.clear();
+      lastBalancedSeq = event.seq;
+      lastBalancedOpenTurnId = currentOpenTurnId;
       continue;
     }
     if (
@@ -132,8 +143,7 @@ export function findLatestBalancedPrefixSeq(
         event.type === "system.snapshot" ||
         event.type === "tools.declared" ||
         event.type === "context.message" ||
-        event.type === "user.message" ||
-        (event.type === "compaction.completed" && event.body.status === "completed"))
+        event.type === "user.message")
     ) {
       lastBalancedSeq = event.seq;
       lastBalancedOpenTurnId = currentOpenTurnId;

@@ -86,15 +86,6 @@ export function effectiveRemoteProtocols(
   return { protocol: null, protocols: null, badges: [] };
 }
 
-/** Returns the explicit protocol override to save when auto-matching is enabled, or `null` to inherit provider default. */
-export function effectiveRemoteProtocol(
-  modelId: string,
-  providerProtocol: ModelProtocol,
-  autoMatchProtocol: boolean,
-): ModelProtocol | null {
-  return effectiveRemoteProtocols({ modelId }, providerProtocol, autoMatchProtocol).protocol;
-}
-
 /** Whether a model of the list is in the provider already, by the list or by an add of this dialog. */
 export function isAdded(model: RemoteModel, added: readonly string[]): boolean {
   return model.added || added.includes(model.modelId);

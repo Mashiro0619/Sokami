@@ -339,6 +339,12 @@ importers:
       '@shadcn/react':
         specifier: 0.3.1
         version: 0.3.1(@types/react@19.3.0)(react@19.3.1)
+      '@streamdown/cjk':
+        specifier: 1.0.5
+        version: 1.0.5(@types/mdast@4.0.4)(micromark-util-types@2.0.3)(micromark@4.0.3(supports-color@7.2.0))(react@19.3.1)(supports-color@7.2.0)(unified@11.0.5)
+      '@streamdown/code':
+        specifier: 2.0.1
+        version: 2.0.1(react@19.3.1)
       class-variance-authority:
         specifier: 0.7.1
         version: 0.7.1
@@ -354,12 +360,18 @@ importers:
       react:
         specifier: 19.3.1
         version: 19.3.1
+      react-resizable-panels:
+        specifier: 4.27.0
+        version: 4.27.0(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       shiki:
         specifier: 4.6.0
         version: 4.6.0
       sonner:
         specifier: 2.0.8
         version: 2.0.8(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      streamdown:
+        specifier: 2.7.1
+        version: 2.7.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@7.2.0)
     devDependencies:
       '@types/react':
         specifier: 19.3.0
@@ -648,21 +660,12 @@ importers:
       '@sokami/ui-desktop':
         specifier: workspace:*
         version: link:../../../packages/ui-desktop
-      '@streamdown/cjk':
-        specifier: 1.0.5
-        version: 1.0.5(@types/mdast@4.0.4)(micromark-util-types@2.0.3)(micromark@4.0.3(supports-color@7.2.0))(react@19.3.1)(supports-color@7.2.0)(unified@11.0.5)
-      '@streamdown/code':
-        specifier: 2.0.1
-        version: 2.0.1(react@19.3.1)
       lucide-react:
         specifier: 1.73.0
         version: 1.73.0(@types/react@19.3.0)(react@19.3.1)
       react:
         specifier: 19.3.1
         version: 19.3.1
-      streamdown:
-        specifier: 2.7.1
-        version: 2.7.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@7.2.0)
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -700,6 +703,9 @@ importers:
       '@sokami/desktop-slots':
         specifier: workspace:*
         version: link:../slots
+      '@sokami/desktop-subagents':
+        specifier: workspace:*
+        version: link:../subagents
       '@sokami/host-models':
         specifier: workspace:*
         version: link:../../host/models
@@ -827,9 +833,6 @@ importers:
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
-      '@sokami/rpc':
-        specifier: workspace:*
-        version: link:../../../packages/rpc
       '@sokami/store':
         specifier: workspace:*
         version: link:../../../packages/store
@@ -922,9 +925,6 @@ importers:
       '@sokami/desktop-sessions':
         specifier: workspace:*
         version: link:../sessions
-      '@sokami/desktop-settings':
-        specifier: workspace:*
-        version: link:../settings
       '@sokami/host-changes':
         specifier: workspace:*
         version: link:../../host/changes
@@ -1365,6 +1365,9 @@ importers:
       '@sokami/desktop-slots':
         specifier: workspace:*
         version: link:../slots
+      '@sokami/desktop-subagents':
+        specifier: workspace:*
+        version: link:../subagents
       '@sokami/host-changes':
         specifier: workspace:*
         version: link:../../host/changes
@@ -1435,6 +1438,9 @@ importers:
       '@sokami/desktop-models':
         specifier: workspace:*
         version: link:../models
+      '@sokami/desktop-native':
+        specifier: workspace:*
+        version: link:../native
       '@sokami/desktop-projects':
         specifier: workspace:*
         version: link:../projects
@@ -1630,9 +1636,6 @@ importers:
       '@sokami/desktop-slots':
         specifier: workspace:*
         version: link:../slots
-      '@sokami/host-models':
-        specifier: workspace:*
-        version: link:../../host/models
       '@sokami/host-sessions':
         specifier: workspace:*
         version: link:../../host/sessions
@@ -1890,9 +1893,6 @@ importers:
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
-      '@sokami/rpc':
-        specifier: workspace:*
-        version: link:../../../packages/rpc
       '@sokami/store':
         specifier: workspace:*
         version: link:../../../packages/store
@@ -1918,9 +1918,6 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
-      '@sokami/desktop-commands':
-        specifier: workspace:*
-        version: link:../commands
       '@sokami/desktop-composer':
         specifier: workspace:*
         version: link:../composer
@@ -2058,6 +2055,9 @@ importers:
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
+      '@sokami/process-tree':
+        specifier: workspace:*
+        version: link:../../../packages/process-tree
       '@sokami/text-io':
         specifier: workspace:*
         version: link:../../../packages/text-io
@@ -2071,9 +2071,6 @@ importers:
       '@sokami/host-platform':
         specifier: workspace:*
         version: link:../platform
-      '@sokami/host-projects':
-        specifier: workspace:*
-        version: link:../projects
       '@sokami/host-rpc':
         specifier: workspace:*
         version: link:../rpc
@@ -2108,6 +2105,12 @@ importers:
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
+      '@sokami/process-tree':
+        specifier: workspace:*
+        version: link:../../../packages/process-tree
+      '@sokami/text-io':
+        specifier: workspace:*
+        version: link:../../../packages/text-io
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -2145,6 +2148,9 @@ importers:
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
+      '@sokami/process-tree':
+        specifier: workspace:*
+        version: link:../../../packages/process-tree
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -2179,6 +2185,9 @@ importers:
       '@sokami/process-tree':
         specifier: workspace:*
         version: link:../../../packages/process-tree
+      '@sokami/text-io':
+        specifier: workspace:*
+        version: link:../../../packages/text-io
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -2235,6 +2244,9 @@ importers:
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
+      '@sokami/process-tree':
+        specifier: workspace:*
+        version: link:../../../packages/process-tree
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -2266,6 +2278,9 @@ importers:
       '@sokami/process-tree':
         specifier: workspace:*
         version: link:../../../packages/process-tree
+      '@sokami/text-io':
+        specifier: workspace:*
+        version: link:../../../packages/text-io
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -2309,6 +2324,9 @@ importers:
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
+      '@sokami/text-io':
+        specifier: workspace:*
+        version: link:../../../packages/text-io
       yaml:
         specifier: 2.9.1
         version: 2.9.1
@@ -2392,9 +2410,6 @@ importers:
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
-      '@sokami/rpc':
-        specifier: workspace:*
-        version: link:../../../packages/rpc
       tree-sitter-bash:
         specifier: 0.25.1
         version: 0.25.1
@@ -2472,25 +2487,16 @@ importers:
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
-      '@sokami/rpc':
-        specifier: workspace:*
-        version: link:../../../packages/rpc
       zod:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
-      '@sokami/host-projects':
-        specifier: workspace:*
-        version: link:../projects
       '@sokami/host-rpc':
         specifier: workspace:*
         version: link:../rpc
       '@sokami/host-storage':
         specifier: workspace:*
         version: link:../storage
-      '@sokami/host-tools':
-        specifier: workspace:*
-        version: link:../tools
 
   plugins/host/references:
     dependencies:
@@ -2500,9 +2506,6 @@ importers:
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
-      '@sokami/rpc':
-        specifier: workspace:*
-        version: link:../../../packages/rpc
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -2528,6 +2531,9 @@ importers:
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
+      '@sokami/text-io':
+        specifier: workspace:*
+        version: link:../../../packages/text-io
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -2565,6 +2571,9 @@ importers:
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
+      '@sokami/text-io':
+        specifier: workspace:*
+        version: link:../../../packages/text-io
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -2658,6 +2667,9 @@ importers:
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
+      '@sokami/text-io':
+        specifier: workspace:*
+        version: link:../../../packages/text-io
       yaml:
         specifier: 2.9.1
         version: 2.9.1
@@ -2739,6 +2751,9 @@ importers:
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
+      '@sokami/process-tree':
+        specifier: workspace:*
+        version: link:../../../packages/process-tree
       '@xterm/addon-serialize':
         specifier: 0.14.0
         version: 0.14.0
@@ -2786,9 +2801,6 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
-      '@sokami/host-models':
-        specifier: workspace:*
-        version: link:../models
       '@sokami/host-resources':
         specifier: workspace:*
         version: link:../resources
@@ -6338,6 +6350,16 @@ packages:
     peerDependencies:
       '@types/react': '*'
       react: ^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0 || ^19.0.0-rc
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
+
+  react-resizable-panels@4.27.0:
+    resolution: {integrity: sha512-Vx1iV27gJ3P0yYTJPWMlrVw/k8DUGKGossvM+igzfr5Hia4zeVHoC9EalqU/v+BCmFYBxmIdDXbp6W84HX1q3w==}
+    peerDependencies:
+      '@types/react': ^18.2.6 || ^19.0.0
+      react: ^18.0.0 || ^19.0.0
+      react-dom: ^18.0.0 || ^19.0.0
     peerDependenciesMeta:
       '@types/react':
         optional: true
@@ -10657,6 +10679,13 @@ snapshots:
       tslib: 2.9.1
       use-callback-ref: 1.3.3(@types/react@19.3.0)(react@19.3.1)
       use-sidecar: 1.1.3(@types/react@19.3.0)(react@19.3.1)
+    optionalDependencies:
+      '@types/react': 19.3.0
+
+  react-resizable-panels@4.27.0(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1):
+    dependencies:
+      react: 19.3.1
+      react-dom: 19.3.1(react@19.3.1)
     optionalDependencies:
       '@types/react': 19.3.0
 

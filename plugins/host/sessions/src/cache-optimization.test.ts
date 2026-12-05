@@ -10,9 +10,11 @@ import { Context, Service } from "@deepseek-ai/cordis";
 import { newId } from "@sokami/contracts";
 import type { ModelRequest, ModelStreamEvent, ModelUsage } from "@sokami/host-models/protocol";
 import * as storagePlugin from "@sokami/host-storage";
+import { evictImagesWithHysteresis } from "./build-request.ts";
 import { detectCacheBreak, fingerprintModelRequest } from "./cache-diagnostics.ts";
 import { createCacheWarmer } from "./cache-warming.ts";
 import { precomputeWarmCompaction, runSessionCompaction } from "./compaction.ts";
+import { decodeEvent } from "./events.ts";
 import { initial } from "./migrations/0001-initial.ts";
 import { sessionProtocol } from "./migrations/0002-session-protocol.ts";
 import { queuedMessages } from "./migrations/0003-queued-messages.ts";
@@ -385,4 +387,145 @@ test("precomputeWarmCompaction runs without writing events and runSessionCompact
   assert.equal(entry.status, "completed");
   assert.equal(entry.summary, "Warm precomputed checkpoint summary.");
   assert.equal(entry.firstKeptSeq, t1Done.result.seq + 1);
+});
+
+test("store.fork strips inherited session.forked/worktree/meta_updated, projects before slicing, foldSummary clears rewound Turn 1 title, and cacheBreak accepts/rounds floats", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "sokami-fork-guard-"));
+  const ctx = new Context();
+  class LocalPlatform extends Service {
+    constructor(c: Context) {
+      super(c, "platform");
+    }
+    paths() {
+      return { data: dir, credentials: join(dir, "cred"), logs: join(dir, "logs") };
+    }
+  }
+  new LocalPlatform(ctx);
+  await ctx.plugin(storagePlugin);
+  t.after(async () => {
+    await ctx.fiber.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  ctx.storage.migrate("sessions", [
+    initial,
+    sessionProtocol,
+    queuedMessages,
+    draftAttachments,
+    stage3SessionMeta,
+    queuePaused,
+  ]);
+  const store = createSessionStore(ctx.storage);
+  const parentId = newId("ses", 10);
+  const childId = newId("ses", 11);
+  const modelId = newId("mdl", 1);
+  const parentWt = { id: newId("wkt", 1), path: "/tmp/parent-wt", branch: "sokami/p", baseBranch: "main" };
+
+  const t1 = newId("trn", 10);
+  store.write(parentId, 100, (append) => {
+    append({
+      type: "session.created",
+      turnId: null,
+      body: { projectId: newId("prj", 1), modelId, reasoning: "off", worktree: parentWt },
+    });
+    append({
+      type: "session.forked",
+      turnId: null,
+      body: { from: { sessionId: newId("ses", 9), turnId: newId("trn", 9), cut: "after" } },
+    });
+    append({
+      type: "session.meta_updated",
+      turnId: null,
+      body: { pinned: true, tags: ["keep"], worktree: parentWt },
+    });
+    append({ type: "turn.started", turnId: t1, body: {} });
+    append({ type: "user.message", turnId: t1, body: { itemId: newId("itm", 10), text: "Old Topic Title" } });
+    append({ type: "turn.completed", turnId: t1, body: { status: "completed" } });
+  });
+  const seqBeforeRewind = store.lastSeq(parentId);
+  assert.equal(store.requireSummary(parentId).title, "Old Topic Title");
+
+  // Rewind Turn 1 (`keepThroughSeq: 3`): foldSummary MUST drop "Old Topic Title".
+  store.write(parentId, 200, (append) => {
+    append({ type: "session.rewound", turnId: null, body: { fromTurnId: t1, keepThroughSeq: 3 } });
+  });
+  assert.equal(store.requireSummary(parentId).title, "");
+
+  // Forking subagent with `throughSeq = seqBeforeRewind` (before `session.rewound`) MUST NOT resurrect rewound Turn 1,
+  // MUST NOT degrade to `kind: "root"`, and MUST NOT inherit parent's worktree or pinned/tags meta.
+  const forked = store.fork(
+    {
+      sourceId: parentId,
+      targetId: childId,
+      throughSeq: seqBeforeRewind,
+      now: 300,
+      draft: "",
+      createdOverride: {
+        parentSessionId: parentId,
+        kind: "subagent",
+        agentRole: "worker",
+        delegationDepth: 1,
+      },
+    },
+    () => {},
+  );
+  assert.equal(forked.summary.kind, "subagent");
+  assert.equal(forked.summary.parentSessionId, parentId);
+  assert.equal(forked.summary.delegationDepth, 1);
+  assert.equal(forked.summary.worktree, null);
+  assert.equal(forked.summary.pinned, false);
+  assert.deepEqual(forked.summary.tags, []);
+  assert.equal(forked.summary.createdAt, 300);
+  assert.equal(
+    store.events(childId).some((e) => e.type === "user.message" && e.body.text === "Old Topic Title"),
+    false,
+  );
+
+  // cacheBreak rounds float usage counts and schema accepts legacy float rows cleanly.
+  const fp1 = fingerprintModelRequest(baseRequest(), { cacheRetention: "short", timestamp: 1000.4 });
+  const fp2 = fingerprintModelRequest(baseRequest({ reasoning: "high" }), {
+    cacheRetention: "short",
+    timestamp: 2500.9,
+  });
+  const brk = detectCacheBreak({ ...fp1, promptTokens: 5000.6 }, fp2, {
+    inputTokens: 4999.4,
+    outputTokens: 10,
+    cacheReadTokens: 1.6,
+    cacheWriteTokens: 0.2,
+  });
+  assert.ok(brk !== undefined);
+  assert.equal(Number.isInteger(brk.prevPromptTokens), true);
+  assert.equal(Number.isInteger(brk.elapsedMs), true);
+  const decoded = decodeEvent(parentId, {
+    seq: 1,
+    type: "assistant.message",
+    turn_id: newId("trn", 1),
+    created_at: 1,
+    body_json: JSON.stringify({
+      itemId: newId("itm", 1),
+      stepId: newId("stp", 1),
+      output: { blocks: [], outcome: "completed" },
+      cacheBreak: { ...brk, inputTokens: 123.45 },
+    }),
+  });
+  assert.equal(decoded.type, "assistant.message");
+
+  // True monotonic image hysteresis: after crossing highWater once, appending small images stays below highWater
+  // without re-evicting earlier surviving images on every turn.
+  const img = (bytes: number) => ({ type: "image" as const, mimeType: "image/png" as const, data: "a".repeat(bytes) });
+  const m1: ModelRequest["messages"] = [
+    { role: "user", text: "1", images: [img(100)] },
+    { role: "user", text: "2", images: [img(100)] },
+    { role: "user", text: "3", images: [img(60)] },
+  ];
+  const e1 = evictImagesWithHysteresis([...m1], { highWaterBytes: 250, lowWaterBytes: 150 });
+  assert.equal(e1[0]?.role === "user" ? e1[0].images : undefined, undefined);
+  assert.equal(e1[1]?.role === "user" ? (e1[1].images?.length ?? 0) : 0, 0);
+  assert.equal(e1[2]?.role === "user" ? (e1[2].images?.length ?? 0) : 0, 1);
+  // Appending 100 bytes keeps surviving total at 160 <= 250 -> image 3 MUST survive intact!
+  const e2 = evictImagesWithHysteresis([...m1, { role: "user", text: "4", images: [img(100)] }], {
+    highWaterBytes: 250,
+    lowWaterBytes: 150,
+  });
+  assert.equal(e2[2]?.role === "user" ? e2[2].images?.length : 0, 1);
+  assert.equal(e2[3]?.role === "user" ? e2[3].images?.length : 0, 1);
 });

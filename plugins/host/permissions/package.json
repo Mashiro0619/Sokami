@@ -10,7 +10,6 @@
   "dependencies": {
     "@deepseek-ai/cordis": "4.1.0",
     "@sokami/contracts": "workspace:*",
-    "@sokami/rpc": "workspace:*",
     "tree-sitter-bash": "0.25.1",
     "tree-sitter-powershell": "0.26.6",
     "web-tree-sitter": "0.27.2",

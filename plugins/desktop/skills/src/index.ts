@@ -162,8 +162,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         keywords: "skills.settings.keywords",
       },
       inject: () => ({
-        stateSource: stateStore,
-        connectedSource: connectedStore,
+        sources: {
+          state: stateStore,
+          connected: connectedStore,
+        },
         onReload: () => reload(),
         onRefresh: async () => {
           const projectId = resolveProjectId();
@@ -232,9 +234,13 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           await host.request("skills/revokeProjectTrust", { projectId });
           await reload(projectId);
         },
-        onGetSkill: async (skillName: string): Promise<SkillDetail> => {
+        onGetSkill: async (skillName: string, skillKey?: string): Promise<SkillDetail> => {
           const projectId = cachedProjectId !== undefined ? cachedProjectId : resolveProjectId();
-          const { skill } = await host.request("skills/get", { name: skillName, projectId });
+          const { skill } = await host.request("skills/get", {
+            name: skillName,
+            ...(skillKey === undefined ? {} : { key: skillKey }),
+            projectId,
+          });
           return skill;
         },
         onOpenFolder: (path: string) => {

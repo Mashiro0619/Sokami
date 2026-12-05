@@ -79,103 +79,35 @@ export function parsePorcelainV2Status(stdout: string, repoRoot: string): GitSta
       continue;
     }
 
-    if (token.startsWith("1 ")) {
-      // Ordinary changed entry: `1 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <path>`
-      const xy = token.slice(2, 4);
-      const indexStatus = xy[0] ?? ".";
-      const worktreeStatus = xy[1] ?? ".";
-      // Find path after the 8th space.
+    const fieldAfterSpaces = (line: string, count: number): string => {
       let spaces = 0;
-      let pathStart = -1;
-      for (let pos = 0; pos < token.length; pos += 1) {
-        if (token[pos] === " ") {
-          spaces += 1;
-          if (spaces === 8) {
-            pathStart = pos + 1;
-            break;
-          }
-        }
+      for (let pos = 0; pos < line.length; pos += 1) {
+        if (line[pos] === " " && ++spaces === count) return line.slice(pos + 1);
       }
-      const filePath = pathStart === -1 ? "" : token.slice(pathStart);
-      if (filePath !== "") {
-        if (indexStatus !== ".") {
-          staged.push({
-            path: filePath,
-            status: mapStatusChar(indexStatus),
-            indexStatus,
-            worktreeStatus,
-          });
-        }
-        if (worktreeStatus !== ".") {
-          unstaged.push({
-            path: filePath,
-            status: mapStatusChar(worktreeStatus),
-            indexStatus,
-            worktreeStatus,
-          });
-        }
-      }
-      i += 1;
-      continue;
-    }
+      return "";
+    };
 
-    if (token.startsWith("2 ")) {
-      // Rename/copy entry: `2 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <X><score> <path>\0<origPath>`
+    if (token.startsWith("1 ") || token.startsWith("2 ")) {
+      // `1 <XY> ... <path>` (8 spaces) or `2 <XY> ... <X><score> <path>\0<origPath>` (9 spaces).
+      const isRename = token.startsWith("2 ");
       const xy = token.slice(2, 4);
       const indexStatus = xy[0] ?? ".";
       const worktreeStatus = xy[1] ?? ".";
-      let spaces = 0;
-      let pathStart = -1;
-      for (let pos = 0; pos < token.length; pos += 1) {
-        if (token[pos] === " ") {
-          spaces += 1;
-          if (spaces === 9) {
-            pathStart = pos + 1;
-            break;
-          }
-        }
-      }
-      const filePath = pathStart === -1 ? "" : token.slice(pathStart);
-      const origPath = tokens[i + 1] ?? "";
+      const filePath = fieldAfterSpaces(token, isRename ? 9 : 8);
+      const origPath = isRename ? (tokens[i + 1] ?? "") : "";
       if (filePath !== "") {
-        if (indexStatus !== ".") {
-          staged.push({
-            path: filePath,
-            ...(origPath !== "" ? { origPath } : {}),
-            status: mapStatusChar(indexStatus),
-            indexStatus,
-            worktreeStatus,
-          });
-        }
-        if (worktreeStatus !== ".") {
-          unstaged.push({
-            path: filePath,
-            ...(origPath !== "" ? { origPath } : {}),
-            status: mapStatusChar(worktreeStatus),
-            indexStatus,
-            worktreeStatus,
-          });
-        }
+        const base = { path: filePath, ...(origPath !== "" ? { origPath } : {}), indexStatus, worktreeStatus };
+        if (indexStatus !== ".") staged.push({ ...base, status: mapStatusChar(indexStatus) });
+        if (worktreeStatus !== ".") unstaged.push({ ...base, status: mapStatusChar(worktreeStatus) });
       }
-      i += 2;
+      i += isRename ? 2 : 1;
       continue;
     }
 
     if (token.startsWith("u ")) {
       // Unmerged entry: `u <XY> <sub> <m1> <m2> <m3> <mW> <h1> <h2> <h3> <path>`
       const xy = token.slice(2, 4);
-      let spaces = 0;
-      let pathStart = -1;
-      for (let pos = 0; pos < token.length; pos += 1) {
-        if (token[pos] === " ") {
-          spaces += 1;
-          if (spaces === 10) {
-            pathStart = pos + 1;
-            break;
-          }
-        }
-      }
-      const filePath = pathStart === -1 ? "" : token.slice(pathStart);
+      const filePath = fieldAfterSpaces(token, 10);
       if (filePath !== "") {
         conflicted.push({
           path: filePath,
@@ -279,27 +211,6 @@ export function parseUnifiedPatch(rawDiff: string): ParsedUnifiedPatch {
 
   for (const line of lines) {
     const cleanLine = line.endsWith("\r") ? line.slice(0, -1) : line;
-    if (current === null) {
-      if (cleanLine.startsWith("Binary files ") || cleanLine === "GIT binary patch") {
-        binary = true;
-      }
-      const match = HUNK_HEADER_RE.exec(cleanLine);
-      if (match !== null) {
-        current = {
-          oldStart: Number(match[1]),
-          oldLines: match[2] === undefined ? 1 : Number(match[2]),
-          newStart: Number(match[3]),
-          newLines: match[4] === undefined ? 1 : Number(match[4]),
-          header: cleanLine,
-          rawLines: [],
-          displayLines: [],
-        };
-      } else {
-        headerLines.push(cleanLine);
-      }
-      continue;
-    }
-
     const match = HUNK_HEADER_RE.exec(cleanLine);
     if (match !== null) {
       finalizeCurrent();
@@ -314,7 +225,11 @@ export function parseUnifiedPatch(rawDiff: string): ParsedUnifiedPatch {
       };
       continue;
     }
-
+    if (current === null) {
+      if (cleanLine.startsWith("Binary files ") || cleanLine === "GIT binary patch") binary = true;
+      headerLines.push(cleanLine);
+      continue;
+    }
     current.rawLines.push(line);
     if (!cleanLine.startsWith("\\")) {
       current.displayLines.push(cleanLine);

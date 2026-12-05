@@ -6,10 +6,20 @@ import type { ConnectionState } from "@sokami/desktop-connection";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
 import type { ModelProvider, ReasoningLevel } from "@sokami/host-models/protocol";
 import type { Source } from "@sokami/store";
+import { Button } from "@sokami/ui-desktop/components/button";
+import {
+  Combobox,
+  ComboboxContent,
+  ComboboxEmpty,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxList,
+  ComboboxTrigger,
+} from "@sokami/ui-desktop/components/combobox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@sokami/ui-desktop/components/select";
 import { Slider } from "@sokami/ui-desktop/components/slider";
-import { toast } from "@sokami/ui-desktop/components/sonner";
 import { Switch } from "@sokami/ui-desktop/components/switch";
+import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { SettingGroup, SettingRow } from "@sokami/ui-desktop/composed/setting-row";
 import { useEffect, useState } from "react";
 
@@ -48,6 +58,87 @@ const INHERIT_MODEL_SENTINEL = "__inherit__";
 const AUTO_REASONING_SENTINEL = "__auto__";
 const REASONING_LEVELS: readonly ReasoningLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
+interface AuxModelOption {
+  readonly value: string;
+  readonly label: string;
+  readonly providerName?: string;
+}
+
+function AuxModelPicker({
+  value,
+  options,
+  ariaLabel,
+  searchPlaceholder,
+  emptyLabel,
+  disabled,
+  onSelect,
+}: {
+  value: string;
+  options: readonly AuxModelOption[];
+  ariaLabel: string;
+  searchPlaceholder: string;
+  emptyLabel: string;
+  disabled: boolean;
+  onSelect(nextValue: string): void;
+}) {
+  const [open, setOpen] = useState(false);
+  const selectedOption = options.find((opt) => opt.value === value) ?? options[0];
+  return (
+    <Combobox
+      items={options}
+      value={selectedOption ?? null}
+      open={open}
+      onOpenChange={setOpen}
+      disabled={disabled}
+      itemToStringLabel={(item) =>
+        item.providerName !== undefined ? `${item.providerName} / ${item.label}` : item.label
+      }
+      isItemEqualToValue={(a, b) => a.value === b.value}
+      onValueChange={(next) => {
+        if (next === null) return;
+        setOpen(false);
+        if (next.value !== value) onSelect(next.value);
+      }}
+    >
+      <ComboboxTrigger
+        render={
+          <Button
+            type="button"
+            variant="outline"
+            disabled={disabled}
+            aria-label={ariaLabel}
+            className="min-w-52 max-w-68 justify-between font-normal"
+          />
+        }
+      >
+        <span className="min-w-0 truncate text-left">
+          {selectedOption === undefined
+            ? ""
+            : selectedOption.providerName !== undefined
+              ? `${selectedOption.providerName} / ${selectedOption.label}`
+              : selectedOption.label}
+        </span>
+      </ComboboxTrigger>
+      <ComboboxContent side="bottom" align="end" className="w-72">
+        <ComboboxInput showSearch showTrigger={false} placeholder={searchPlaceholder} />
+        <ComboboxEmpty>{emptyLabel}</ComboboxEmpty>
+        <ComboboxList>
+          {(item: AuxModelOption) => (
+            <ComboboxItem key={item.value} value={item}>
+              <div className="flex min-w-0 flex-1 flex-col">
+                <span className="truncate">{item.label}</span>
+                {item.providerName !== undefined ? (
+                  <span className="truncate text-xs text-muted-foreground">{item.providerName}</span>
+                ) : null}
+              </div>
+            </ComboboxItem>
+          )}
+        </ComboboxList>
+      </ComboboxContent>
+    </Combobox>
+  );
+}
+
 export function ChatAuxSettingsSection({
   t,
   useConnection,
@@ -70,7 +161,9 @@ export function ChatAuxSettingsSection({
   onSetCacheWarmingEnabled,
 }: ChatAuxSettingsProps) {
   const connected = useConnection((c) => c.state === "connected");
-  const models = useProviders().flatMap((p) => p.models);
+  const providers = useProviders();
+  const models = providers.flatMap((p) => p.models);
+  const [saveErrorKey, setSaveErrorKey] = useState<"title" | "compaction" | "cache" | null>(null);
   const autoTitle = useAutoTitle();
   const titleModel = useTitleModel();
   const titleReasoning = useTitleReasoning() ?? "off";
@@ -86,24 +179,38 @@ export function ChatAuxSettingsSection({
     setDraftPct(savedPct);
   }, [savedPct]);
 
-  const modelItems = [
+  const multiProvider = providers.length > 1;
+  const modelItems: readonly AuxModelOption[] = [
     { value: INHERIT_MODEL_SENTINEL, label: t("context.settings.inheritSessionModel") },
-    ...models.map((m) => ({ value: m.id, label: m.name })),
+    ...providers.flatMap((provider) =>
+      provider.models.map((m) => ({
+        value: m.id,
+        label: m.name,
+        ...(multiProvider ? { providerName: provider.name } : {}),
+      })),
+    ),
   ];
   const selectedTitleModel = titleModel != null ? models.find((m) => m.id === titleModel) : undefined;
+  const titleSupportsReasoning = selectedTitleModel === undefined || selectedTitleModel.reasoningLevels.length > 0;
   const titleReasoningLevels: readonly ReasoningLevel[] =
-    selectedTitleModel !== undefined && selectedTitleModel.reasoningLevels.length > 0
-      ? ["off", ...selectedTitleModel.reasoningLevels]
-      : REASONING_LEVELS;
+    selectedTitleModel === undefined
+      ? REASONING_LEVELS
+      : selectedTitleModel.reasoningLevels.length > 0
+        ? ["off", ...selectedTitleModel.reasoningLevels]
+        : ["off"];
   const titleReasoningItems = titleReasoningLevels.map((lvl) => ({
     value: lvl,
     label: t(`context.settings.reasoning.${lvl}`),
   }));
   const selectedCompactionModel = compactionModel != null ? models.find((m) => m.id === compactionModel) : undefined;
+  const compactionSupportsReasoning =
+    selectedCompactionModel === undefined || selectedCompactionModel.reasoningLevels.length > 0;
   const compactionReasoningLevels: readonly ReasoningLevel[] =
-    selectedCompactionModel !== undefined && selectedCompactionModel.reasoningLevels.length > 0
-      ? ["off", ...selectedCompactionModel.reasoningLevels]
-      : REASONING_LEVELS;
+    selectedCompactionModel === undefined
+      ? REASONING_LEVELS
+      : selectedCompactionModel.reasoningLevels.length > 0
+        ? ["off", ...selectedCompactionModel.reasoningLevels]
+        : ["off"];
   const compactionReasoningItems = [
     { value: AUTO_REASONING_SENTINEL, label: t("context.settings.reasoning.auto") },
     ...compactionReasoningLevels.map((lvl) => ({
@@ -112,8 +219,11 @@ export function ChatAuxSettingsSection({
     })),
   ];
 
-  const reportSaveError = (): void => {
-    toast(t("context.settings.saveFailed"));
+  const runSave = (section: "title" | "compaction" | "cache", promise: Promise<void>): void => {
+    void promise.then(
+      () => setSaveErrorKey((cur) => (cur === section ? null : cur)),
+      () => setSaveErrorKey(section),
+    );
   };
 
   const titleEnabled = autoTitle !== false;
@@ -122,40 +232,33 @@ export function ChatAuxSettingsSection({
   return (
     <>
       <SettingGroup title={t("context.settings.titleGroup")}>
-        <SettingRow title={t("context.settings.autoTitle")} description={t("context.settings.autoTitleHint")}>
+        <SettingRow
+          title={t("context.settings.autoTitle")}
+          description={t("context.settings.autoTitleHint")}
+          below={saveErrorKey === "title" ? <RowError>{t("context.settings.saveFailed")}</RowError> : undefined}
+        >
           <Switch
             aria-label={t("context.settings.autoTitle")}
             disabled={!connected}
             checked={titleEnabled}
-            onCheckedChange={(v) => void onSetAutoTitle(v).catch(reportSaveError)}
+            onCheckedChange={(v) => runSave("title", onSetAutoTitle(v))}
           />
         </SettingRow>
 
         {titleEnabled ? (
           <>
             <SettingRow title={t("context.settings.titleModel")} description={t("context.settings.titleModelHint")}>
-              <Select
-                items={modelItems}
-                disabled={!connected}
+              <AuxModelPicker
                 value={titleModel ?? INHERIT_MODEL_SENTINEL}
-                onValueChange={(value) => {
-                  if (value === null) return;
-                  void onSetTitleModel(value === INHERIT_MODEL_SENTINEL ? null : (value as ModelId)).catch(
-                    reportSaveError,
-                  );
-                }}
-              >
-                <SelectTrigger aria-label={t("context.settings.titleModel")} className="min-w-52 max-w-68">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent aria-label={t("context.settings.titleModel")}>
-                  {modelItems.map((entry) => (
-                    <SelectItem key={entry.value} value={entry.value}>
-                      {entry.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                options={modelItems}
+                ariaLabel={t("context.settings.titleModel")}
+                searchPlaceholder={t("context.settings.modelSearchPlaceholder")}
+                emptyLabel={t("context.settings.modelSearchEmpty")}
+                disabled={!connected}
+                onSelect={(value) =>
+                  runSave("title", onSetTitleModel(value === INHERIT_MODEL_SENTINEL ? null : (value as ModelId)))
+                }
+              />
             </SettingRow>
             <SettingRow
               title={t("context.settings.titleReasoning")}
@@ -163,11 +266,11 @@ export function ChatAuxSettingsSection({
             >
               <Select
                 items={titleReasoningItems}
-                disabled={!connected}
+                disabled={!connected || !titleSupportsReasoning}
                 value={titleReasoningLevels.includes(titleReasoning) ? titleReasoning : "off"}
                 onValueChange={(value) => {
                   const found = REASONING_LEVELS.find((lvl) => lvl === value);
-                  if (found !== undefined) void onSetTitleReasoning(found).catch(reportSaveError);
+                  if (found !== undefined) runSave("title", onSetTitleReasoning(found));
                 }}
               >
                 <SelectTrigger aria-label={t("context.settings.titleReasoning")} className="min-w-28">
@@ -190,12 +293,13 @@ export function ChatAuxSettingsSection({
         <SettingRow
           title={t("context.settings.compactionEnabled")}
           description={t("context.settings.compactionEnabledHint")}
+          below={saveErrorKey === "compaction" ? <RowError>{t("context.settings.saveFailed")}</RowError> : undefined}
         >
           <Switch
             aria-label={t("context.settings.compactionEnabled")}
             disabled={!connected}
             checked={compactionOn}
-            onCheckedChange={(v) => void onSetCompactionEnabled(v).catch(reportSaveError)}
+            onCheckedChange={(v) => runSave("compaction", onSetCompactionEnabled(v))}
           />
         </SettingRow>
 
@@ -221,10 +325,13 @@ export function ChatAuxSettingsSection({
                     onValueCommitted={(next) => {
                       const val = Array.isArray(next) ? next[0] : next;
                       if (typeof val === "number" && val !== savedPct) {
-                        void onSetCompactionThreshold(val / 100).catch(() => {
-                          setDraftPct(savedPct);
-                          reportSaveError();
-                        });
+                        void onSetCompactionThreshold(val / 100).then(
+                          () => setSaveErrorKey((cur) => (cur === "compaction" ? null : cur)),
+                          () => {
+                            setDraftPct(savedPct);
+                            setSaveErrorKey("compaction");
+                          },
+                        );
                       }
                     }}
                   />
@@ -239,28 +346,20 @@ export function ChatAuxSettingsSection({
               title={t("context.settings.compactionModel")}
               description={t("context.settings.compactionModelHint")}
             >
-              <Select
-                items={modelItems}
-                disabled={!connected}
+              <AuxModelPicker
                 value={compactionModel ?? INHERIT_MODEL_SENTINEL}
-                onValueChange={(value) => {
-                  if (value === null) return;
-                  void onSetCompactionModel(value === INHERIT_MODEL_SENTINEL ? null : (value as ModelId)).catch(
-                    reportSaveError,
-                  );
-                }}
-              >
-                <SelectTrigger aria-label={t("context.settings.compactionModel")} className="min-w-52 max-w-68">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent aria-label={t("context.settings.compactionModel")}>
-                  {modelItems.map((entry) => (
-                    <SelectItem key={entry.value} value={entry.value}>
-                      {entry.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                options={modelItems}
+                ariaLabel={t("context.settings.compactionModel")}
+                searchPlaceholder={t("context.settings.modelSearchPlaceholder")}
+                emptyLabel={t("context.settings.modelSearchEmpty")}
+                disabled={!connected}
+                onSelect={(value) =>
+                  runSave(
+                    "compaction",
+                    onSetCompactionModel(value === INHERIT_MODEL_SENTINEL ? null : (value as ModelId)),
+                  )
+                }
+              />
             </SettingRow>
 
             <SettingRow
@@ -269,7 +368,7 @@ export function ChatAuxSettingsSection({
             >
               <Select
                 items={compactionReasoningItems}
-                disabled={!connected}
+                disabled={!connected || !compactionSupportsReasoning}
                 value={
                   compactionReasoning !== null && compactionReasoningLevels.includes(compactionReasoning)
                     ? compactionReasoning
@@ -278,11 +377,11 @@ export function ChatAuxSettingsSection({
                 onValueChange={(value) => {
                   if (value === null) return;
                   if (value === AUTO_REASONING_SENTINEL) {
-                    void onSetCompactionReasoning(null).catch(reportSaveError);
+                    runSave("compaction", onSetCompactionReasoning(null));
                     return;
                   }
                   const found = REASONING_LEVELS.find((lvl) => lvl === value);
-                  if (found !== undefined) void onSetCompactionReasoning(found).catch(reportSaveError);
+                  if (found !== undefined) runSave("compaction", onSetCompactionReasoning(found));
                 }}
               >
                 <SelectTrigger aria-label={t("context.settings.compactionReasoning")} className="min-w-36">
@@ -305,12 +404,13 @@ export function ChatAuxSettingsSection({
         <SettingRow
           title={t("context.settings.cacheWarmingEnabled")}
           description={t("context.settings.cacheWarmingEnabledHint")}
+          below={saveErrorKey === "cache" ? <RowError>{t("context.settings.saveFailed")}</RowError> : undefined}
         >
           <Switch
             aria-label={t("context.settings.cacheWarmingEnabled")}
             disabled={!connected}
             checked={cacheWarmingOn}
-            onCheckedChange={(v) => void onSetCacheWarmingEnabled(v).catch(reportSaveError)}
+            onCheckedChange={(v) => runSave("cache", onSetCacheWarmingEnabled(v))}
           />
         </SettingRow>
       </SettingGroup>

@@ -204,10 +204,6 @@ export class SokamiMcpOAuthProvider implements OAuthClientProvider {
     });
   }
 
-  isInvalidated(): boolean {
-    return this.invalidated;
-  }
-
   isCurrentFlow(flowId: number): boolean {
     return !this.invalidated && this.flowId === flowId;
   }

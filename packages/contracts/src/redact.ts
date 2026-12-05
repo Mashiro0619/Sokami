@@ -27,6 +27,8 @@ const SHAPES: readonly (readonly [RegExp, string])[] = [
  * Returns a redacted copy of `value`; never mutates the input. Secrets are recognised by field name,
  * by shape, and by the exact values in `options.secrets` (values shorter than 8 characters are ignored).
  */
+export function redact(value: string, options?: { secrets?: readonly string[] }): string;
+export function redact(value: unknown, options?: { secrets?: readonly string[] }): unknown;
 export function redact(value: unknown, options?: { secrets?: readonly string[] }): unknown {
   const secrets = [...new Set((options?.secrets ?? []).filter((secret) => secret.length >= MIN_SECRET_LENGTH))];
   // Longest first, so a secret that contains another one is replaced as a whole.

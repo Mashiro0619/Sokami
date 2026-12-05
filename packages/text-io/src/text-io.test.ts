@@ -1,17 +1,22 @@
 // Tests for @sokami/text-io: binary detection, BOM/EOL formatting, SHA-256, and atomic file writes.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
   atomicWriteBytes,
   atomicWriteUtf8,
+  canonicalPathKey,
   detectTextFormat,
   encodeTextWithFormat,
   isLikelyBinary,
+  isWithinPath,
+  pathKey,
   sha256Hex,
+  slicePrefixSafe,
+  sliceSuffixSafe,
 } from "./index.ts";
 
 test("isLikelyBinary detects NUL bytes within the sampled prefix and passes UTF-8 text", () => {
@@ -59,4 +64,58 @@ test("atomicWriteBytes and atomicWriteUtf8 create parent dirs, overwrite cleanly
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("pathKey and isWithinPath preserve POSIX backslashes, normalize Win32 extended prefixes, reject empty roots, and collapse ..", () => {
+  // POSIX literal backslash in filenames must never act as a separator.
+  assert.equal(pathKey("/app/root\\secret.txt", "linux"), "/app/root\\secret.txt");
+  assert.equal(isWithinPath("/app/root\\secret.txt", "/app/root", { platform: "linux" }), false);
+  assert.equal(isWithinPath("/home/user/.sokami\\photo.png", "/home/user/.sokami", { platform: "linux" }), false);
+  assert.equal(pathKey("///", "linux"), "/");
+  assert.equal(isWithinPath("///", "/", { platform: "linux" }), true);
+
+  // Empty and bare UNC roots never match arbitrary paths.
+  assert.equal(pathKey("", "linux"), "");
+  assert.equal(pathKey("\\\\", "win32"), "");
+  assert.equal(isWithinPath("/etc/passwd", "", { platform: "linux" }), false);
+  assert.equal(isWithinPath("\\\\srv\\share\\a", "", { platform: "win32" }), false);
+  assert.equal(isWithinPath("\\\\srv\\share\\a", "\\\\", { platform: "win32" }), false);
+
+  // Windows extended-length prefixes normalize identically to standard paths, keeping device paths distinct.
+  assert.equal(pathKey("\\\\?\\C:\\", "win32"), "c:/");
+  assert.equal(pathKey("\\\\?\\C:", "win32"), "c:/");
+  assert.equal(pathKey("\\\\?\\C:\\Windows\\System32\\", "win32"), "c:/windows/system32");
+  assert.equal(pathKey("\\\\?\\UNC\\Srv\\Share\\File.txt", "win32"), "//srv/share/file.txt");
+  assert.equal(isWithinPath("\\\\?\\C:\\Windows", "C:\\Windows", { platform: "win32" }), true);
+  assert.equal(isWithinPath("C:\\Windows\\System32", "\\\\?\\C:\\", { platform: "win32" }), true);
+  assert.equal(pathKey("\\\\?\\Volume{abc}\\foo", "win32"), "//?/volume{abc}/foo");
+
+  // Non-canonical mode collapses `..` segments cleanly.
+  assert.equal(isWithinPath("C:\\root\\..\\secret", "C:\\root", { platform: "win32" }), false);
+  assert.equal(isWithinPath("/app/root/../secret", "/app/root", { platform: "linux" }), false);
+
+  // `canonicalPathKey` resolves nearest existing symlinked/junctioned ancestor for non-existent targets.
+  const dir = mkdtempSync(join(tmpdir(), "sokami-pathkey-"));
+  try {
+    const realDir = join(dir, "real");
+    const linkDir = join(dir, "link");
+    mkdirSync(realDir, { recursive: true });
+    symlinkSync(realDir, linkDir, process.platform === "win32" ? "junction" : "dir");
+    assert.equal(
+      canonicalPathKey(join(linkDir, "missing", "leaf.txt")),
+      canonicalPathKey(join(realDir, "missing", "leaf.txt")),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("slicePrefixSafe and sliceSuffixSafe handle NaN, fractional bounds, and surrogate pairs", () => {
+  assert.equal(slicePrefixSafe("hello", Number.NaN), "");
+  assert.equal(sliceSuffixSafe("hello", Number.NaN), "");
+  assert.equal(slicePrefixSafe("😀a", 1.5), "");
+  assert.equal(sliceSuffixSafe("a😀", 1.5), "");
+  assert.equal(slicePrefixSafe("a😀", 3), "a😀");
+  assert.equal(sliceSuffixSafe("a😀", 3), "a😀");
+  assert.equal(sliceSuffixSafe("hello", Number.POSITIVE_INFINITY), "hello");
 });

@@ -150,14 +150,19 @@ function FontPicker({
         ) : (
           <>
             <ComboboxEmpty>{t("theme.appearance.fontEmpty")}</ComboboxEmpty>
-            <ComboboxList className="max-h-72">
+            <ComboboxList>
               {(group: PickerGroup) => (
                 <ComboboxGroup key={group.value} items={group.items}>
                   <ComboboxLabel>{group.label}</ComboboxLabel>
                   <ComboboxCollection>
                     {(item: string) => (
                       <ComboboxItem key={item} value={item}>
-                        <span className="min-w-0 flex-1 truncate">{item === DEFAULT_OPTION ? defaultLabel : item}</span>
+                        <span
+                          className="min-w-0 flex-1 truncate"
+                          style={item === DEFAULT_OPTION ? undefined : { fontFamily: JSON.stringify(item) }}
+                        >
+                          {item === DEFAULT_OPTION ? defaultLabel : item}
+                        </span>
                       </ComboboxItem>
                     )}
                   </ComboboxCollection>
@@ -203,8 +208,10 @@ export function AppearancePage({
   const [fonts, setFonts] = useState<readonly SystemFont[]>([]);
   const [loadingFonts, setLoadingFonts] = useState(true);
   const [fontsFailed, setFontsFailed] = useState(false);
+  const [fontLoadSeq, setFontLoadSeq] = useState(0);
 
   useEffect(() => {
+    void fontLoadSeq;
     let active = true;
     setLoadingFonts(true);
     setFontsFailed(false);
@@ -223,7 +230,7 @@ export function AppearancePage({
     return () => {
       active = false;
     };
-  }, [listFonts]);
+  }, [listFonts, fontLoadSeq]);
 
   if (mode === undefined || fontCjk === undefined || fontLatin === undefined || fontMono === undefined) return null;
 
@@ -304,7 +311,7 @@ export function AppearancePage({
   ];
 
   return (
-    <div className="flex flex-col gap-6">
+    <section aria-label={t("theme.appearance.title")} className="flex flex-col gap-6">
       <SettingGroup title={t("theme.appearance.themeGroup")}>
         <SettingRow
           title={t("theme.appearance.mode")}
@@ -391,11 +398,16 @@ export function AppearancePage({
           </div>
           <div data-slot="font-preview" className="mt-2 flex flex-col gap-1.5 rounded-lg bg-muted px-3.5 py-3">
             <p className="text-sm font-medium text-foreground">{t("theme.appearance.fontPreviewHeading")}</p>
-            <p className="text-sm text-foreground">{t("theme.appearance.fontPreviewBody")}</p>
+            <p className="text-prose text-foreground">{t("theme.appearance.fontPreviewBody")}</p>
             <p className="font-mono text-code text-muted-foreground">{t("theme.appearance.fontPreviewCode")}</p>
           </div>
           {fontsFailed ? (
-            <p className="mt-2 text-xs text-muted-foreground">{t("theme.appearance.fontLoadFailed")}</p>
+            <div role="alert" className="mt-2 flex flex-wrap items-center gap-2 text-xs text-destructive">
+              <span>{t("theme.appearance.fontLoadFailed")}</span>
+              <Button type="button" variant="outline" size="xs" onClick={() => setFontLoadSeq((n) => n + 1)}>
+                {t("theme.appearance.fontLoadRetry")}
+              </Button>
+            </div>
           ) : null}
           {fontFailure?.slot === "reset" ? (
             <>
@@ -405,6 +417,6 @@ export function AppearancePage({
           ) : null}
         </div>
       </SettingGroup>
-    </div>
+    </section>
   );
 }

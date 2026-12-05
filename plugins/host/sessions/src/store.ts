@@ -86,7 +86,6 @@ export interface SessionStore {
   lastSeq(sessionId: SessionId): number;
   hasTurn(sessionId: SessionId, turnId: TurnId): boolean;
   titleMarks(sessionId: SessionId): { requested: boolean; renamedByUser: boolean };
-  firstUserMessage(sessionId: SessionId): EventOf<"user.message"> | undefined;
   summary(sessionId: SessionId): SummaryState | undefined;
   requireSummary(sessionId: SessionId): SummaryState;
   summaries(): SummaryState[];
@@ -108,7 +107,6 @@ export interface SessionStore {
     patch: { text?: string; mode?: QueueMode; now: number },
   ): QueuedMessage;
   removeQueuedMessage(sessionId: SessionId, messageId: QueuedMessageId): void;
-  removeQueuedMessageIfExists(sessionId: SessionId, messageId: QueuedMessageId): boolean;
   removeQueuedMessageIfMatches(sessionId: SessionId, expected: QueuedMessage): boolean;
   promoteQueuedMessage(
     sessionId: SessionId,
@@ -116,9 +114,7 @@ export interface SessionStore {
     mode: QueueMode | undefined,
     now: number,
   ): QueuedMessage[];
-  drainSteer(sessionId: SessionId): QueuedMessage[];
   peekNextQueued(sessionId: SessionId): QueuedMessage | undefined;
-  popNextQueued(sessionId: SessionId): QueuedMessage | undefined;
 }
 
 const EVENT_COLUMNS = "seq, type, turn_id, created_at, body_json";
@@ -265,9 +261,6 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
     "INSERT INTO sessions_event (session_id, seq, type, turn_id, created_at, body_json) VALUES (?, ?, ?, ?, ?, ?)",
   );
   const selectEvents = storage.prepare(`SELECT ${EVENT_COLUMNS} FROM sessions_event WHERE session_id = ? ORDER BY seq`);
-  const selectFirstUserMessage = storage.prepare(
-    `SELECT ${EVENT_COLUMNS} FROM sessions_event WHERE session_id = ? AND type = 'user.message' ORDER BY seq LIMIT 1`,
-  );
   const selectTurnEvent = storage.prepare(
     "SELECT seq FROM sessions_event WHERE session_id = ? AND turn_id = ? LIMIT 1",
   );
@@ -325,9 +318,6 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
     "UPDATE sessions_queued_message SET paused = 1 WHERE session_id = ? AND paused = 0",
   );
   const deleteQueueItem = storage.prepare("DELETE FROM sessions_queued_message WHERE session_id = ? AND id = ?");
-  const deleteQueueByMode = storage.prepare(
-    "DELETE FROM sessions_queued_message WHERE session_id = ? AND mode = ? AND paused = 0",
-  );
   const deleteQueueBySession = storage.prepare("DELETE FROM sessions_queued_message WHERE session_id = ?");
 
   function decode(sessionId: SessionId, raw: Record<string, unknown>): SessionEvent {
@@ -467,14 +457,36 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
     fork(input, fn) {
       const { sourceId, targetId, throughSeq, now, draft, draftAttachments = [], createdOverride } = input;
       const written = storage.transaction(() => {
-        // Copy only the active branch (excising rewound dead turns) while preserving original `seq` numbers so
-        // `compaction.completed.firstKeptSeq` and `throughSeq` remain exact without remapping.
-        const sourcePrefix = events(sourceId).filter((e) => e.seq <= throughSeq);
-        const activePrefix = projectActiveEvents(sourcePrefix).map((evt) =>
-          evt.type === "session.created" && createdOverride !== undefined
-            ? { ...evt, body: { ...evt.body, ...createdOverride } }
-            : evt,
-        );
+        // Project active branch FIRST (so `session.rewound` after `throughSeq` still excises rewound dead turns),
+        // then slice `seq <= throughSeq` preserving original `seq` numbers for `compaction.completed.firstKeptSeq`.
+        const activeAll = projectActiveEvents(events(sourceId)).filter((e) => e.seq <= throughSeq);
+        const activePrefix: SessionEvent[] = [];
+        for (const evt of activeAll) {
+          if (createdOverride !== undefined) {
+            if (evt.type === "session.forked") {
+              // Never inherit an ancestor root-fork event into a forked subagent; otherwise foldSummary resets
+              // kind/parentSessionId/delegationDepth/worktree back to an independent root session.
+              continue;
+            }
+            if (evt.type === "session.created") {
+              const { worktree: _inheritedWorktree, ...baseBody } = evt.body;
+              const mergedBody = { ...baseBody, ...createdOverride };
+              if (createdOverride.worktree === undefined) {
+                delete mergedBody.worktree;
+              }
+              activePrefix.push({ ...evt, createdAt: now, body: mergedBody });
+              continue;
+            }
+            if (evt.type === "session.meta_updated") {
+              // Parent's historical worktree/pin/archive/tags mutations must never overwrite a forked subagent's own state.
+              const { worktree: _wt, pinned: _pin, archivedAt: _arc, tags: _tags, ...rest } = evt.body;
+              if (Object.keys(rest).length === 0) continue;
+              activePrefix.push({ ...evt, body: rest });
+              continue;
+            }
+          }
+          activePrefix.push(evt);
+        }
         for (const evt of activePrefix) {
           insertEvent.run(targetId, evt.seq, evt.type, evt.turnId, evt.createdAt, JSON.stringify(evt.body));
         }
@@ -502,11 +514,6 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
         else marks.requested = true;
       }
       return marks;
-    },
-    firstUserMessage(sessionId) {
-      const raw = selectFirstUserMessage.get(sessionId);
-      const event = raw === undefined ? undefined : decode(sessionId, raw);
-      return event?.type === "user.message" ? event : undefined;
     },
     summary,
     requireSummary(sessionId) {
@@ -603,10 +610,6 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
         });
       }
     },
-    removeQueuedMessageIfExists(sessionId, messageId) {
-      const result = deleteQueueItem.run(sessionId, messageId);
-      return Number(result.changes) > 0;
-    },
     removeQueuedMessageIfMatches(sessionId, expected) {
       return storage.transaction(() => {
         const raw = selectQueueById.get(sessionId, expected.id);
@@ -634,29 +637,12 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
         return listQueue(sessionId);
       });
     },
-    drainSteer(sessionId) {
-      return storage.transaction(() => {
-        const items = listQueue(sessionId, "steer", { excludePaused: true });
-        if (items.length > 0) deleteQueueByMode.run(sessionId, "steer");
-        return items;
-      });
-    },
     peekNextQueued(sessionId) {
       // Drain any active (non-paused) `steer` messages stranded during `finishTurn`'s async `onTurnFinishing` window before `queue` messages.
       return (
         listQueue(sessionId, "steer", { excludePaused: true })[0] ??
         listQueue(sessionId, "queue", { excludePaused: true })[0]
       );
-    },
-    popNextQueued(sessionId) {
-      return storage.transaction(() => {
-        const first =
-          listQueue(sessionId, "steer", { excludePaused: true })[0] ??
-          listQueue(sessionId, "queue", { excludePaused: true })[0];
-        if (first === undefined) return undefined;
-        deleteQueueItem.run(sessionId, first.id);
-        return first;
-      });
     },
   };
 }

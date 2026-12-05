@@ -4,6 +4,7 @@
 import type { MethodName, ParamsOf, ProjectId, ResultOf, SessionId, TurnId } from "@sokami/contracts";
 import type { CurrentState, PanesState } from "@sokami/desktop-sessions";
 import type { ForkCut, Item, UserAttachment } from "@sokami/host-sessions/protocol";
+import { isWebUrl } from "@sokami/ui-desktop/lib/plain-links";
 import {
   addProjectError,
   editError,
@@ -13,7 +14,6 @@ import {
   renameError,
   retryError,
 } from "./errors.ts";
-import { isWebUrl } from "./plain-links.ts";
 import { lastReplyText } from "./turn-view.ts";
 import type { ConversationViewStore } from "./view-store.ts";
 

@@ -9,52 +9,10 @@ import type { SessionService } from "@sokami/host-sessions";
 import type { SettingsService } from "@sokami/host-settings";
 import type {} from "@sokami/host-tools";
 import { z } from "zod";
-import {
-  type ExternalSkillCandidate,
-  type ExternalSkillImportStatus,
-  type ExternalSkillOrigin,
-  type ExternalSkillRootInfo,
-  type ProjectSkillsTrustInfo,
-  type SkillDetail,
-  type SkillDiagnostic,
-  SkillErrorCode,
-  type SkillRootInfo,
-  SkillSettingsKey,
-  type SkillSourceKind,
-  type SkillSummary,
-} from "./protocol.ts";
+import { SkillSettingsKey } from "./protocol.ts";
 import { SkillsService } from "./service.ts";
 
-export {
-  buildExternalSkillRoots,
-  buildSkillRoots,
-  computeProjectSkillsDigest,
-  computeSkillContentHash,
-  discoverExternalSkills,
-  discoverSkills,
-  importExternalSkillDir,
-  importLocalSkillPath,
-  listSkillCompanionFiles,
-  loadSkillDetail,
-  readSkillCompanionFile,
-  removeManagedSkillDir,
-} from "./discovery.ts";
-export { parseSkillDocument, repairFrontmatterScalarFields } from "./parser.ts";
-export { SkillsService } from "./service.ts";
-export { extractZipToDirectory, parseZipEntries } from "./zip.ts";
-export type {
-  ExternalSkillCandidate,
-  ExternalSkillImportStatus,
-  ExternalSkillOrigin,
-  ExternalSkillRootInfo,
-  ProjectSkillsTrustInfo,
-  SkillDetail,
-  SkillDiagnostic,
-  SkillRootInfo,
-  SkillSourceKind,
-  SkillSummary,
-};
-export { SkillErrorCode, SkillSettingsKey };
+export type { SkillsService } from "./service.ts";
 
 declare module "@deepseek-ai/cordis" {
   interface Context {
@@ -75,6 +33,7 @@ const listSchema: z.ZodType<ParamsOf<"skills/list">> = z.strictObject({
 
 const getSchema: z.ZodType<ParamsOf<"skills/get">> = z.strictObject({
   name: z.string().min(1).max(64),
+  key: z.string().min(1).max(4096).exactOptional(),
   projectId: projectIdSchema.nullable().exactOptional(),
   cwd: z.string().min(1).max(4096).exactOptional(),
 });
@@ -206,8 +165,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       });
       inner.rpc.method("skills/get", {
         params: getSchema,
-        handler: ({ name: skillName, projectId, cwd }) => ({
+        handler: ({ name: skillName, key, projectId, cwd }) => ({
           skill: service.get(skillName, {
+            ...(key === undefined ? {} : { key }),
             ...(projectId === undefined ? {} : { projectId }),
             ...(cwd === undefined ? {} : { cwd }),
             allowInactive: true,
@@ -382,10 +342,11 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         refreshWhenChanged: true,
         collect: ({ projectId, cwd }) => service.renderCatalogForContext({ projectId, cwd }),
       });
-      inner.sessions.addBeforeUserMessageHook(({ sessionId, projectId, cwd, text }) => {
+      inner.sessions.addBeforeUserMessageHook(({ projectId, cwd, text }) => {
         const invoked = service.resolveSlashInvocation(text, { projectId, cwd });
         if (invoked === null) return undefined;
-        service.markManualInvocation(sessionId, invoked.skillName);
+        // Do NOT pre-mark `manualInvokedBySession` before remaining `UserPromptSubmit` hooks settle;
+        // once accepted, `context.message(source: "skill:<name>")` is appended and read by `isManuallyInvoked`.
         return {
           additionalContext: invoked.contextText,
           source: `skill:${invoked.skillName}`,

@@ -9,12 +9,14 @@ import type {} from "@sokami/desktop-connection";
 import type {} from "@sokami/desktop-conversation";
 import type {} from "@sokami/desktop-i18n";
 import type {} from "@sokami/desktop-models";
+import type {} from "@sokami/desktop-native";
 import type {} from "@sokami/desktop-projects";
 import type {} from "@sokami/desktop-sessions";
 import type {} from "@sokami/desktop-settings";
 import type {} from "@sokami/desktop-slots";
 import type {} from "@sokami/host-permissions/protocol";
 import type {} from "@sokami/host-sessions/protocol";
+import { createStore, watchRemoved } from "@sokami/store";
 import { z } from "zod";
 import { ModeSelector, type ModeSelectorInjected } from "./components/mode-selector.tsx";
 import { type PermissionsSettingsInjected, PermissionsSettingsPage } from "./components/permissions-settings.tsx";
@@ -39,11 +41,15 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   const store = createPermissionsStore();
   let syncGen = 0;
+  const modeReqSeq = new Map<SessionId, number>();
 
   const loadSessionMode = async (sessionId: SessionId): Promise<void> => {
     if (host.connection.getSnapshot().state !== "connected") return;
+    const seq = (modeReqSeq.get(sessionId) ?? 0) + 1;
+    modeReqSeq.set(sessionId, seq);
     try {
       const res = await host.request("permission/getMode", { sessionId });
+      if (modeReqSeq.get(sessionId) !== seq) return;
       store.actions.setDefaultMode(res.defaultMode);
       store.actions.setSessionMode(sessionId, res.mode);
       store.actions.setSessionCeiling(sessionId, res.ceiling);
@@ -95,6 +101,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   host.onNotification("permission/modeChanged", ({ sessionId, mode, ceiling }) => {
     if (sessionId === null) store.actions.setDefaultMode(mode);
     else {
+      modeReqSeq.set(sessionId, (modeReqSeq.get(sessionId) ?? 0) + 1);
       store.actions.setSessionMode(sessionId, mode);
       store.actions.setSessionCeiling(sessionId, ceiling);
     }
@@ -112,7 +119,6 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   // Per-scope draft modes (`newSessionModes[scopeKey]`) are ONLY applied via the race-free `composer.registerBeforeFirstTurn`
   // handshake when the user sends from a New Session draft — so subagents, forked sessions, and external sessions
   // never accidentally steal a draft mode, and `permission/setMode` always settles BEFORE `turn/start`!
-  let known = new Set<SessionId>(sessions.list().map((s) => s.id));
   const pendingDraftApplies = new Map<SessionId, Promise<void>>();
 
   const applyDraftModeForScope = (sessionId: SessionId, scopeKey: string): Promise<void> => {
@@ -124,12 +130,17 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     }
     store.actions.setNewSessionMode(scopeKey, null);
     store.actions.setSessionMode(sessionId, draftMode);
+    modeReqSeq.set(sessionId, (modeReqSeq.get(sessionId) ?? 0) + 1);
     const task = host
       .request("permission/setMode", { sessionId, mode: draftMode })
       .then((res) => {
         store.actions.setSessionMode(sessionId, res.mode);
       })
-      .catch(() => loadSessionMode(sessionId))
+      .catch((error: unknown) => {
+        store.actions.setNewSessionMode(scopeKey, draftMode);
+        void loadSessionMode(sessionId);
+        throw error;
+      })
       .finally(() => {
         pendingDraftApplies.delete(sessionId);
       });
@@ -149,17 +160,15 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
 
   ctx.effect(() =>
-    sessions.listSource.subscribe(() => {
-      const list = sessions.list();
-      const now = new Set<SessionId>(list.map((s) => s.id));
-      for (const id of known) {
-        if (!now.has(id)) {
-          store.actions.dropSession(id);
-          pendingDraftApplies.delete(id);
-        }
-      }
-      known = now;
-    }),
+    watchRemoved(
+      sessions.listSource,
+      () => sessions.list().map((s) => s.id),
+      (id) => {
+        store.actions.dropSession(id);
+        pendingDraftApplies.delete(id);
+        modeReqSeq.delete(id);
+      },
+    ),
   );
 
   // Fetch per-session mode whenever any Split View pane opens a session (skipping while `beforeFirstTurn` applies a draft mode).
@@ -186,8 +195,12 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       inject: (): ModeSelectorInjected => ({
         sources: { connection: host.connection },
         onSelectSessionMode: async (mode, sessionId) => {
+          const seq = (modeReqSeq.get(sessionId) ?? 0) + 1;
+          modeReqSeq.set(sessionId, seq);
           const res = await host.request("permission/setMode", { mode, sessionId });
-          store.actions.setSessionMode(sessionId, res.mode);
+          if (modeReqSeq.get(sessionId) === seq) {
+            store.actions.setSessionMode(sessionId, res.mode);
+          }
         },
         onSelectNewSessionMode: (scopeKey, mode) => {
           store.actions.setNewSessionMode(scopeKey, mode);
@@ -230,6 +243,20 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     PromptBar,
   );
 
+  const openExternalStore = createStore<((url: string) => void) | undefined>(undefined);
+  ctx.plugin({
+    name: "permissions-native",
+    inject: ["native"],
+    apply(inner: Context) {
+      openExternalStore.set((url: string) => {
+        void inner.native.shell.openExternal(url).catch(() => {});
+      });
+      inner.effect(() => () => {
+        openExternalStore.set(undefined);
+      });
+    },
+  });
+
   // 3. Plan review card in `conversation.item` (`key: "planProposal"`).
   ctx.slots.register(
     {
@@ -237,7 +264,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       key: "planProposal",
       store,
       inject: (): PlanCardInjected => ({
-        sources: { connection: host.connection },
+        sources: { connection: host.connection, openExternal: openExternalStore },
         onRespondPlan: async ({ planId, decision, feedback, nextMode }) => {
           await host.request("plan/respond", {
             planId,

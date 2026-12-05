@@ -80,10 +80,10 @@ function hashMessage(message: ModelMessage): string {
 /** Computes 4 orthogonal prefix fingerprints (`tools`, `system`, per-message `messages[]`, and `params`) for a step request. */
 export function fingerprintModelRequest(
   request: ModelRequest,
-  options: { cacheRetention: CacheRetention; timestamp: number },
+  options: { cacheRetention: CacheRetention; timestamp: number; nativeToolTimeline?: boolean },
 ): RequestCacheFingerprint {
   const leadingTools =
-    request.toolTimeline !== undefined && request.toolTimeline.length >= 2
+    options.nativeToolTimeline === true && request.toolTimeline !== undefined && request.toolTimeline.length >= 2
       ? (request.toolTimeline[0]?.tools ?? request.tools ?? [])
       : (request.tools ?? []);
   const toolHashes = new Map<string, string>();
@@ -114,9 +114,13 @@ export function fingerprintModelRequest(
   };
 }
 
+function toNonNegInt(value: number): number {
+  return Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
+}
+
 /** Sums prompt-side tokens (`input + cacheRead + cacheWrite`). */
 export function promptTokensOf(usage: ModelUsage): number {
-  return Math.max(0, usage.inputTokens) + Math.max(0, usage.cacheReadTokens) + Math.max(0, usage.cacheWriteTokens);
+  return toNonNegInt(usage.inputTokens) + toNonNegInt(usage.cacheReadTokens) + toNonNegInt(usage.cacheWriteTokens);
 }
 
 /**
@@ -129,18 +133,19 @@ export function detectCacheBreak(
   usage: ModelUsage,
 ): CacheBreakDiagnostic | undefined {
   if (current.params.cacheRetention === "none") return undefined;
-  if (prev.promptTokens < CACHE_BREAK_MIN_PREV_PROMPT_TOKENS) return undefined;
-  const cacheReadTokens = Math.max(0, usage.cacheReadTokens);
-  const cacheWriteTokens = Math.max(0, usage.cacheWriteTokens);
-  const inputTokens = Math.max(0, usage.inputTokens);
-  if (cacheReadTokens >= prev.promptTokens * CACHE_BREAK_DROP_RATIO) return undefined;
+  const prevPromptTokens = toNonNegInt(prev.promptTokens);
+  if (prevPromptTokens < CACHE_BREAK_MIN_PREV_PROMPT_TOKENS) return undefined;
+  const cacheReadTokens = toNonNegInt(usage.cacheReadTokens);
+  const cacheWriteTokens = toNonNegInt(usage.cacheWriteTokens);
+  const inputTokens = toNonNegInt(usage.inputTokens);
+  if (cacheReadTokens >= prevPromptTokens * CACHE_BREAK_DROP_RATIO) return undefined;
 
   const base = {
-    prevPromptTokens: prev.promptTokens,
+    prevPromptTokens,
     cacheReadTokens,
     cacheWriteTokens,
     inputTokens,
-    elapsedMs: Math.max(0, current.timestamp - prev.timestamp),
+    elapsedMs: toNonNegInt(current.timestamp - prev.timestamp),
   };
 
   const changedParams: string[] = [];

@@ -24,6 +24,13 @@ interface KnownIdeSpec {
   readonly commonPaths: (env: NodeJS.ProcessEnv) => readonly string[];
 }
 
+const standardInstallPaths =
+  (folder: string, exe: string) =>
+  (env: NodeJS.ProcessEnv): readonly string[] => [
+    ...(env.LOCALAPPDATA ? [join(env.LOCALAPPDATA, "Programs", folder, exe)] : []),
+    ...(env.ProgramFiles ? [join(env.ProgramFiles, folder, exe)] : []),
+  ];
+
 const KNOWN_IDES: readonly KnownIdeSpec[] = [
   {
     id: "antigravity",
@@ -33,10 +40,7 @@ const KNOWN_IDES: readonly KnownIdeSpec[] = [
     exeNames: ["Antigravity.exe"],
     binShims: ["antigravity.cmd", "antigravity"],
     displayNamePattern: /^antigravity\b/i,
-    commonPaths: (env) => [
-      ...(env.LOCALAPPDATA ? [join(env.LOCALAPPDATA, "Programs", "Antigravity", "Antigravity.exe")] : []),
-      ...(env.ProgramFiles ? [join(env.ProgramFiles, "Antigravity", "Antigravity.exe")] : []),
-    ],
+    commonPaths: standardInstallPaths("Antigravity", "Antigravity.exe"),
   },
   {
     id: "vscode",
@@ -46,10 +50,7 @@ const KNOWN_IDES: readonly KnownIdeSpec[] = [
     exeNames: ["Code.exe"],
     binShims: ["code.cmd", "code"],
     displayNamePattern: /^microsoft visual studio code(?!.*insiders)/i,
-    commonPaths: (env) => [
-      ...(env.LOCALAPPDATA ? [join(env.LOCALAPPDATA, "Programs", "Microsoft VS Code", "Code.exe")] : []),
-      ...(env.ProgramFiles ? [join(env.ProgramFiles, "Microsoft VS Code", "Code.exe")] : []),
-    ],
+    commonPaths: standardInstallPaths("Microsoft VS Code", "Code.exe"),
   },
   {
     id: "vscode-insiders",
@@ -59,12 +60,7 @@ const KNOWN_IDES: readonly KnownIdeSpec[] = [
     exeNames: ["Code - Insiders.exe"],
     binShims: ["code-insiders.cmd", "code-insiders"],
     displayNamePattern: /^microsoft visual studio code insiders/i,
-    commonPaths: (env) => [
-      ...(env.LOCALAPPDATA
-        ? [join(env.LOCALAPPDATA, "Programs", "Microsoft VS Code Insiders", "Code - Insiders.exe")]
-        : []),
-      ...(env.ProgramFiles ? [join(env.ProgramFiles, "Microsoft VS Code Insiders", "Code - Insiders.exe")] : []),
-    ],
+    commonPaths: standardInstallPaths("Microsoft VS Code Insiders", "Code - Insiders.exe"),
   },
   {
     id: "cursor",
@@ -74,10 +70,7 @@ const KNOWN_IDES: readonly KnownIdeSpec[] = [
     exeNames: ["Cursor.exe"],
     binShims: ["cursor.cmd", "cursor"],
     displayNamePattern: /^cursor\b/i,
-    commonPaths: (env) => [
-      ...(env.LOCALAPPDATA ? [join(env.LOCALAPPDATA, "Programs", "cursor", "Cursor.exe")] : []),
-      ...(env.ProgramFiles ? [join(env.ProgramFiles, "cursor", "Cursor.exe")] : []),
-    ],
+    commonPaths: standardInstallPaths("cursor", "Cursor.exe"),
   },
   {
     id: "windsurf",
@@ -87,10 +80,7 @@ const KNOWN_IDES: readonly KnownIdeSpec[] = [
     exeNames: ["Windsurf.exe"],
     binShims: ["windsurf.cmd", "windsurf"],
     displayNamePattern: /^windsurf\b/i,
-    commonPaths: (env) => [
-      ...(env.LOCALAPPDATA ? [join(env.LOCALAPPDATA, "Programs", "Windsurf", "Windsurf.exe")] : []),
-      ...(env.ProgramFiles ? [join(env.ProgramFiles, "Windsurf", "Windsurf.exe")] : []),
-    ],
+    commonPaths: standardInstallPaths("Windsurf", "Windsurf.exe"),
   },
   {
     id: "windows-terminal",
@@ -270,8 +260,8 @@ export function quoteBatchArg(value: string): string {
   return `"${value.replace(/\\+$/, (slashes) => `${slashes}${slashes}`)}"`;
 }
 
-/** Rejects raw quotes/control chars and paired `%VAR%` sequences that `cmd.exe` expands even inside quotes. */
-export const UNSAFE_BATCH_ARG_RE = /["\r\n\0]|%[^%]+%/;
+/** Rejects cmd.exe metacharacters, quotes, control chars, and `%` expansion characters. */
+export const UNSAFE_BATCH_ARG_RE = /[&|<>^!"%\r\n\0]/;
 
 const PLACEHOLDER_RE = /\{(?:dir|file|line|col)\}/;
 
@@ -333,13 +323,24 @@ export function parseCustomCommandTemplate(
   const rawArgs = tokens.slice(1);
   const filteredRawArgs: string[] = [];
   if (vars.isDirectory === true) {
+    let insertedDir = hasDirPlaceholder;
+    const pushDirOnce = (): void => {
+      if (!insertedDir) {
+        insertedDir = true;
+        filteredRawArgs.push("{dir}");
+      }
+    };
     for (let i = 0; i < rawArgs.length; i++) {
       const tok = rawArgs[i] ?? "";
       const next = rawArgs[i + 1];
-      // Drop file-jump flags such as `--goto {file}:{line}:{col}` or `--line {line}` when opening a directory.
+      // Drop file-jump flags such as `--goto {file}:{line}:{col}`, `--goto={file}`, or `--line {line}` / `--line={line}` when opening a directory.
       if ((tok === "--goto" || tok === "-g") && next !== undefined && next.includes("{file}")) {
         i += 1;
-        if (!hasDirPlaceholder) filteredRawArgs.push("{dir}");
+        pushDirOnce();
+        continue;
+      }
+      if (/^--(goto|file)=/.test(tok) && tok.includes("{file}")) {
+        pushDirOnce();
         continue;
       }
       if (
@@ -350,11 +351,18 @@ export function parseCustomCommandTemplate(
         i += 1;
         continue;
       }
-      if (tok.includes("{file}") && (tok.includes("{line}") || tok.includes("{col}"))) {
-        if (!hasDirPlaceholder) filteredRawArgs.push("{dir}");
+      if (/^--(line|column)=/.test(tok) && (tok.includes("{line}") || tok.includes("{col}"))) {
         continue;
       }
-      filteredRawArgs.push(tok === "{file}" ? "{dir}" : tok);
+      if (tok.includes("{file}") && (tok.includes("{line}") || tok.includes("{col}"))) {
+        pushDirOnce();
+        continue;
+      }
+      if (tok === "{file}") {
+        pushDirOnce();
+        continue;
+      }
+      filteredRawArgs.push(tok);
     }
   } else {
     filteredRawArgs.push(...rawArgs);
@@ -753,7 +761,7 @@ export function createExternalIdeController(log: MainLog): ExternalIdeController
       }
       spawnExe = env.ComSpec ?? "cmd.exe";
       const line = [quoteBatchArg(executable), ...args.map(quoteBatchArg)].join(" ");
-      spawnArgs = ["/d", "/s", "/c", `"${line}"`];
+      spawnArgs = ["/d", "/v:off", "/s", "/c", `"${line}"`];
       windowsVerbatimArguments = true;
     }
 

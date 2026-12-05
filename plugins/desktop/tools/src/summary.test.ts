@@ -60,7 +60,7 @@ describe("desktop-tools subagent summaries & wait_agents parsing", () => {
         makeToolItem("wait_agents", { status: "running", arguments: { timeoutSeconds: 180 } }),
         t as never,
       ),
-      "正在等待子代理…",
+      "正在等待子 Agent…",
     );
     assert.equal(
       summarizeToolCall(makeToolItem("wait_agents", { details: { steered: true, agents: [] } }), t as never),
@@ -72,7 +72,7 @@ describe("desktop-tools subagent summaries & wait_agents parsing", () => {
     );
     assert.equal(
       summarizeToolCall(makeToolItem("list_agents", { details: { count: 2 } }), t as never),
-      "已查看子代理状态（2 个）",
+      "已查看子 Agent 状态（2 个）",
     );
   });
 

@@ -3,7 +3,7 @@
 import { readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { Context } from "@deepseek-ai/cordis";
-import { isId, type ParamsOf, type SessionId, type TurnId } from "@sokami/contracts";
+import { isId, type ParamsOf, type ProjectId, type SessionId, type TurnId } from "@sokami/contracts";
 import type {} from "@sokami/host-platform";
 import type {} from "@sokami/host-rpc";
 import type {} from "@sokami/host-sessions";
@@ -16,23 +16,7 @@ import { ChangesLimits } from "./protocol.ts";
 import { ChangesService } from "./service.ts";
 import { createChangesStore } from "./store.ts";
 
-export { computeBufferDiff } from "./diff.ts";
-export { detectGitRepo, finishGitTurnSnapshot, parseRawDiffTreeZ, startGitTurnSnapshot } from "./git-snapshot.ts";
-export type {
-  ChangeActionItemResult,
-  ChangeActionOutcome,
-  ChangeActionResult,
-  ChangedFile,
-  ChangedFileStatus,
-  ChangeFileState,
-  ChangeTrackSource,
-  DiffHunk,
-  FileDiff,
-  TurnChanges,
-  UnstoredReason,
-} from "./protocol.ts";
-export { ChangesErrorCode, ChangesLimits } from "./protocol.ts";
-export { ChangesService, canonicalChangePath } from "./service.ts";
+export type { ChangesService } from "./service.ts";
 
 declare module "@deepseek-ai/cordis" {
   interface Context {
@@ -40,7 +24,7 @@ declare module "@deepseek-ai/cordis" {
   }
   interface Events {
     /** Emitted after manual `changes/undo` or `changes/redo` writes one or more files back to disk. */
-    "changes/applied"(info: { cwd: string; paths: readonly string[] }): void;
+    "changes/applied"(info: { cwd: string; paths: readonly string[]; projectId?: ProjectId | null }): void;
   }
 }
 
@@ -178,34 +162,21 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     params: diffParamsSchema,
     handler: ({ sessionId, turnId, path }) => service.diff(sessionId, turnId, path),
   });
-  ctx.rpc.method("changes/undo", {
-    params: actionParamsSchema,
-    handler: async ({ sessionId, turnId, paths, force }) => {
-      const result = await service.undo(sessionId, turnId, {
+  const handleChangeAction =
+    (run: typeof service.undo) =>
+    async ({ sessionId, turnId, paths, force }: z.output<typeof actionParamsSchema>) => {
+      const result = await run.call(service, sessionId, turnId, {
         ...(paths === undefined ? {} : { paths }),
         ...(force === undefined ? {} : { force }),
       });
       if (result.changedCount > 0) {
         const applied = result.results.filter((item) => item.outcome === "done").map((item) => item.path);
         const cwd = ctx.sessions.resolveCwd(sessionId);
-        ctx.parallel("changes/applied", { cwd, paths: applied }).catch(() => {});
+        const projectId = ctx.sessions.getSummary(sessionId)?.projectId ?? null;
+        ctx.parallel("changes/applied", { cwd, paths: applied, projectId }).catch(() => {});
       }
       return result;
-    },
-  });
-  ctx.rpc.method("changes/redo", {
-    params: actionParamsSchema,
-    handler: async ({ sessionId, turnId, paths, force }) => {
-      const result = await service.redo(sessionId, turnId, {
-        ...(paths === undefined ? {} : { paths }),
-        ...(force === undefined ? {} : { force }),
-      });
-      if (result.changedCount > 0) {
-        const applied = result.results.filter((item) => item.outcome === "done").map((item) => item.path);
-        const cwd = ctx.sessions.resolveCwd(sessionId);
-        ctx.parallel("changes/applied", { cwd, paths: applied }).catch(() => {});
-      }
-      return result;
-    },
-  });
+    };
+  ctx.rpc.method("changes/undo", { params: actionParamsSchema, handler: handleChangeAction(service.undo) });
+  ctx.rpc.method("changes/redo", { params: actionParamsSchema, handler: handleChangeAction(service.redo) });
 }

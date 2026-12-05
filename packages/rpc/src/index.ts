@@ -43,9 +43,11 @@ export type { RpcErrorData } from "./rpc-error.ts";
 export {
   businessCode,
   CONNECTION_CLOSED,
+  isDisconnectedError,
   isRpcError,
   REQUEST_CANCELLED,
   RPC_CODE,
   RpcError,
+  rpcErrorText,
   toRpcError,
 } from "./rpc-error.ts";

@@ -10,7 +10,7 @@ import type {
   ProjectDiagnosticsSnapshot,
 } from "@sokami/host-diagnostics/protocol";
 import type { Source } from "@sokami/store";
-import { Alert, AlertAction, AlertDescription } from "@sokami/ui-desktop/components/alert";
+import { Alert, AlertDescription } from "@sokami/ui-desktop/components/alert";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
 import {
@@ -25,9 +25,11 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "@sokami/ui-desktop
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@sokami/ui-desktop/components/tabs";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
+import { TrustBanner } from "@sokami/ui-desktop/composed/trust-banner";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { AlertTriangle, CheckCircle2, CircleAlert, Info, Play, Search, ShieldCheck, Sparkles } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { type DiagnosticFilterMode, filterDiagnostics } from "../helpers.ts";
 import type { DiagnosticsStore } from "../store.ts";
 
@@ -53,11 +55,11 @@ export type ProblemsTabProps = PanelTabComponentProps & {
   readonly deps: ProblemsTabDeps;
 };
 
-export function ProblemsTab({ scope, updateTab, deps }: ProblemsTabProps) {
+export function ProblemsTab({ scope, updateTab, useSource, deps }: ProblemsTabProps) {
   const { store, connectionSource, t, actions } = deps;
-  const connection = useSyncExternalStore(connectionSource.subscribe, connectionSource.getSnapshot);
+  const connection = useSource(connectionSource);
   const connected = connection.state === "connected";
-  const storeState = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const storeState = useSource(store);
   const projectId = scope.projectId;
   const snapshot = projectId !== null ? storeState.byProject[projectId] : undefined;
   const runners = projectId !== null ? (storeState.runnersByProject[projectId] ?? []) : [];
@@ -177,27 +179,31 @@ export function ProblemsTab({ scope, updateTab, deps }: ProblemsTabProps) {
   const errorCount = snapshot?.errorCount ?? 0;
   const warningCount = snapshot?.warningCount ?? 0;
   const hasEverRun = snapshot !== undefined && snapshot.updatedAt > 0;
+  const runLabel = isRunning
+    ? t("diagnostics.action.running")
+    : hasEverRun
+      ? t("diagnostics.action.run")
+      : t("diagnostics.action.runFirst");
+  const runDisabled = !connected || isRunning || needsTrustBanner;
 
   return (
     <div data-slot="diagnostics-problems" className="flex h-full min-h-0 flex-col bg-background">
       {/* Toolbar */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
         <Tabs value={mode} onValueChange={(value) => setMode(value as DiagnosticFilterMode)}>
-          <TabsList className="h-7!">
+          <TabsList size="sm">
             <TabsTrigger value="all" className="px-2 text-xs">
               {t("diagnostics.filter.all", { count: items.length })}
             </TabsTrigger>
-            <TabsTrigger
-              value="error"
-              className={cn("px-2 text-xs", errorCount > 0 && "text-destructive! data-active:text-destructive!")}
-            >
-              {t("diagnostics.filter.errors", { count: errorCount })}
+            <TabsTrigger value="error" className="px-2 text-xs">
+              <span className={cn(errorCount > 0 && "text-destructive")}>
+                {t("diagnostics.filter.errors", { count: errorCount })}
+              </span>
             </TabsTrigger>
-            <TabsTrigger
-              value="warning"
-              className={cn("px-2 text-xs", warningCount > 0 && "text-warning! data-active:text-warning!")}
-            >
-              {t("diagnostics.filter.warnings", { count: warningCount })}
+            <TabsTrigger value="warning" className="px-2 text-xs">
+              <span className={cn(warningCount > 0 && "text-warning")}>
+                {t("diagnostics.filter.warnings", { count: warningCount })}
+              </span>
             </TabsTrigger>
           </TabsList>
         </Tabs>
@@ -209,16 +215,22 @@ export function ProblemsTab({ scope, updateTab, deps }: ProblemsTabProps) {
               <span>{t("diagnostics.action.sendAllErrors", { count: errorCount })}</span>
             </Button>
           ) : null}
-          <Button
-            type="button"
-            size="xs"
-            variant="default"
-            disabled={!connected || isRunning}
-            onClick={() => void handleRun()}
-          >
-            {isRunning ? <Spinner className="size-3" /> : <Play className="size-3" />}
-            <span>{isRunning ? t("diagnostics.action.running") : t("diagnostics.action.run")}</span>
-          </Button>
+          <Tooltip disabled={!needsTrustBanner}>
+            <TooltipTrigger render={<span className="inline-flex" />}>
+              <Button
+                type="button"
+                size="xs"
+                variant={needsTrustBanner || (!hasEverRun && items.length === 0) ? "outline" : "default"}
+                disabled={runDisabled}
+                focusableWhenDisabled={needsTrustBanner}
+                onClick={() => void handleRun()}
+              >
+                {isRunning ? <Spinner className="size-3" /> : <Play className="size-3" />}
+                <span>{runLabel}</span>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>{t("diagnostics.toast.untrusted")}</TooltipContent>
+          </Tooltip>
         </div>
       </div>
 
@@ -263,22 +275,18 @@ export function ProblemsTab({ scope, updateTab, deps }: ProblemsTabProps) {
           )}
         </div>
         {needsTrustBanner ? (
-          <Alert>
-            <AlertDescription className="text-xs">
-              {t("diagnostics.trust.required", { runners: trustRequiredRunners.join("、") })}
-            </AlertDescription>
-            <AlertAction>
-              <Button
-                type="button"
-                size="xs"
-                disabled={!connected || isRunning || trustBusy}
-                onClick={() => void handleTrustAndRun()}
-              >
-                {trustBusy ? <Spinner className="size-3" /> : <ShieldCheck className="size-3" />}
-                <span>{t("diagnostics.action.trustAndRun")}</span>
-              </Button>
-            </AlertAction>
-          </Alert>
+          <TrustBanner
+            message={t("diagnostics.trust.required", {
+              runners: new Intl.ListFormat(undefined, { style: "narrow", type: "conjunction" }).format(
+                trustRequiredRunners,
+              ),
+            })}
+            actionLabel={t("diagnostics.action.trustAndRun")}
+            actionVariant="default"
+            actionDisabled={!connected || isRunning}
+            busy={trustBusy}
+            onAction={() => void handleTrustAndRun()}
+          />
         ) : null}
         {(snapshot?.runnerErrors?.length ?? 0) > 0 ? (
           <Alert variant="warning">
@@ -309,10 +317,23 @@ export function ProblemsTab({ scope, updateTab, deps }: ProblemsTabProps) {
                 <EmptyDescription>{t("diagnostics.empty.notRunDesc")}</EmptyDescription>
               </EmptyHeader>
               <EmptyContent>
-                <Button type="button" size="sm" disabled={!connected || isRunning} onClick={() => void handleRun()}>
-                  {isRunning ? <Spinner className="size-3.5" /> : <Play className="size-3.5" />}
-                  <span>{t("diagnostics.action.run")}</span>
-                </Button>
+                {needsTrustBanner ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={!connected || isRunning || trustBusy}
+                    onClick={() => void handleTrustAndRun()}
+                  >
+                    {trustBusy ? <Spinner className="size-3.5" /> : <ShieldCheck className="size-3.5" />}
+                    <span>{t("diagnostics.action.trustAndRun")}</span>
+                  </Button>
+                ) : (
+                  <Button type="button" size="sm" disabled={!connected || isRunning} onClick={() => void handleRun()}>
+                    {isRunning ? <Spinner className="size-3.5" /> : <Play className="size-3.5" />}
+                    <span>{runLabel}</span>
+                  </Button>
+                )}
               </EmptyContent>
             </Empty>
           </div>

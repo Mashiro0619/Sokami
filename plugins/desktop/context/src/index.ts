@@ -17,7 +17,7 @@ import type {} from "@sokami/desktop-shell";
 import type {} from "@sokami/desktop-slots";
 import type {} from "@sokami/host-prompts/protocol";
 import type {} from "@sokami/host-sessions/protocol";
-import { createStore } from "@sokami/store";
+import { createStore, watchRemoved } from "@sokami/store";
 import { z } from "zod";
 import { type ChatAuxSettingsInjected, ChatAuxSettingsSection } from "./components/chat-aux-settings.tsx";
 import { type ContextInspectorInjected, ContextInspectorModal } from "./components/context-inspector-modal.tsx";
@@ -137,17 +137,14 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       }
     }),
   );
-  ctx.effect(() => {
-    let known = new Set<SessionId>(sessions.list().map((s) => s.id));
-    return sessions.listSource.subscribe(() => {
-      syncActiveProject();
-      const now = new Set<SessionId>(sessions.list().map((s) => s.id));
-      for (const id of known) {
-        if (!now.has(id)) store.actions.dropSession(id);
-      }
-      known = now;
-    });
-  });
+  ctx.effect(() => sessions.listSource.subscribe(syncActiveProject));
+  ctx.effect(() =>
+    watchRemoved(
+      sessions.listSource,
+      () => sessions.list().map((s) => s.id),
+      (id) => store.actions.dropSession(id),
+    ),
+  );
 
   host.onConnected(() => {
     for (const sid of visibleSessionIds()) {
@@ -197,6 +194,15 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   );
 
   // 3. 3-layer Prompts & Rules settings page in `settings.page`.
+  let promptsDirty = false;
+  ctx.effect(() =>
+    settings.registerPageGuard("prompts", {
+      isDirty: () => promptsDirty,
+      discard: () => {
+        promptsDirty = false;
+      },
+    }),
+  );
   ctx.slots.register(
     {
       name: "settings.page",
@@ -209,6 +215,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           connection: host.connection,
           activeProjectId: activeProjectStore,
           projects: projects.listSource,
+        },
+        onDirtyChange: (dirty) => {
+          promptsDirty = dirty;
         },
         onReload: reloadPrompts,
         onDiscoverRules: async (projectPath) => {

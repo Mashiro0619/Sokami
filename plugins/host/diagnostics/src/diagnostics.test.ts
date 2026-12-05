@@ -28,7 +28,6 @@ import {
   resolveSafeSubprocessLaunch,
   runFastFileDiagnostics,
   runnerRequiresTrust,
-  selectPreferredWindowsBinary,
 } from "./runners.ts";
 import { DiagnosticsService, formatDiagnosticsForModel } from "./service.ts";
 
@@ -388,13 +387,6 @@ describe("@sokami/host-diagnostics service post-edit enrichment", () => {
         oxlint: { command: "C:\\tools\\oxlint.exe", origin: "path" as const, requiresTrust: true },
         biome: { command: "C:\\tools\\biome.exe", origin: "path" as const, requiresTrust: false },
       },
-      commands: {
-        oxlint: "C:\\tools\\oxlint.exe",
-        biome: "C:\\tools\\biome.exe",
-      },
-      hasTsConfig: false,
-      hasCargoToml: false,
-      hasGoMod: false,
     };
 
     const untrusted = authorizeDiagnosticRunners(syntheticDetected, {
@@ -465,16 +457,6 @@ describe("@sokami/host-diagnostics service post-edit enrichment", () => {
         assert.equal(safeEnv.PATH, "C:\\Windows\\System32");
         assert.equal(safeEnv.NoDefaultCurrentDirectoryInExePath, "1");
       }
-
-      assert.equal(
-        selectPreferredWindowsBinary(["C:\\npm\\biome", "C:\\npm\\biome.cmd", "C:\\npm\\biome.ps1"]),
-        "C:\\npm\\biome.cmd",
-      );
-      assert.equal(
-        selectPreferredWindowsBinary(["C:\\tools\\ruff", "C:\\tools\\ruff.exe", "C:\\tools\\ruff.cmd"]),
-        "C:\\tools\\ruff.exe",
-      );
-      assert.equal(selectPreferredWindowsBinary(["C:\\npm\\biome"]), null);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -600,17 +582,6 @@ describe("@sokami/host-diagnostics service post-edit enrichment", () => {
       });
       assert.equal(safeEnv.PATH, "C:\\Windows\\System32;\\\\srv\\share\\bin");
       assert.equal(safeEnv.NoDefaultCurrentDirectoryInExePath, "1");
-
-      assert.equal(
-        selectPreferredWindowsBinary(["C:\\first\\biome", "C:\\first\\biome.cmd", "C:\\second\\biome.exe"]),
-        "C:\\first\\biome.cmd",
-        "must preserve PATH directory precedence instead of picking an exe from a later directory",
-      );
-      assert.equal(
-        selectPreferredWindowsBinary(["C:\\first\\biome.cmd", "C:\\first\\biome.exe"]),
-        "C:\\first\\biome.exe",
-        "must still prefer .exe over .cmd within the same PATH directory",
-      );
 
       const dir = await mkdtemp(join(tmpdir(), "sokami-diag-shim-r2-"));
       try {

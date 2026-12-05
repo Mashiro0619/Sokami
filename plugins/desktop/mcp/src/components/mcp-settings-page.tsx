@@ -2,6 +2,7 @@
 
 import type { ProjectId } from "@sokami/contracts";
 import type { Translate } from "@sokami/desktop-i18n";
+import type { SourceHook } from "@sokami/desktop-slots";
 import type {
   McpResourceInfo,
   McpServerConfig,
@@ -9,10 +10,15 @@ import type {
   McpToolLoadingMode,
   McpTransportKind,
 } from "@sokami/host-mcp/protocol";
-import type { Source } from "@sokami/store";
-import { Alert, AlertAction, AlertDescription } from "@sokami/ui-desktop/components/alert";
+import { Alert, AlertDescription } from "@sokami/ui-desktop/components/alert";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
+import {
+  CodeBlock,
+  CodeBlockActions,
+  CodeBlockContent,
+  CodeBlockCopyButton,
+} from "@sokami/ui-desktop/components/code-block";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@sokami/ui-desktop/components/collapsible";
 import {
   Dialog,
@@ -24,17 +30,32 @@ import {
 } from "@sokami/ui-desktop/components/dialog";
 import { Empty, EmptyDescription, EmptyHeader } from "@sokami/ui-desktop/components/empty";
 import { Input } from "@sokami/ui-desktop/components/input";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+  InputGroupInput,
+} from "@sokami/ui-desktop/components/input-group";
+import { Item } from "@sokami/ui-desktop/components/item";
 import { Label } from "@sokami/ui-desktop/components/label";
+import { ScrollArea } from "@sokami/ui-desktop/components/scroll-area";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { Switch } from "@sokami/ui-desktop/components/switch";
 import { Textarea } from "@sokami/ui-desktop/components/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@sokami/ui-desktop/components/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
+import { ConfirmDialog } from "@sokami/ui-desktop/composed/confirm-dialog";
+import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
+import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { SettingGroup, SettingRow } from "@sokami/ui-desktop/composed/setting-row";
+import { TrustBanner } from "@sokami/ui-desktop/composed/trust-banner";
+import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import {
   ChevronDown,
   ChevronRight,
+  Eye,
+  EyeOff,
   FileText,
   Globe,
   KeyRound,
@@ -42,11 +63,9 @@ import {
   Pencil,
   Plus,
   RefreshCw,
-  ShieldAlert,
-  ShieldCheck,
   Trash2,
 } from "lucide-react";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState } from "react";
 
 export interface McpViewState {
   readonly loading: boolean;
@@ -55,12 +74,14 @@ export interface McpViewState {
   readonly totalEnabledTools: number;
   readonly webFetchEnabled: boolean;
   readonly webFetchAllowLocalhost: boolean;
+  readonly webFetchAllowTunFakeIp: boolean;
 }
 
 export interface McpSettingsProps {
   readonly t: Translate;
-  readonly stateSource: Source<McpViewState>;
-  readonly connectedSource: Source<boolean>;
+  readonly useState: SourceHook<McpViewState>;
+  readonly useConnected: SourceHook<boolean>;
+  onDirtyChange?(dirty: boolean): void;
   onReload(): Promise<void>;
   onUpsertServer(config: McpServerConfig): Promise<void>;
   onRemoveServer(name: string): Promise<void>;
@@ -75,6 +96,7 @@ export interface McpSettingsProps {
   onSetDeferThreshold(value: number): Promise<void>;
   onSetWebFetchEnabled(enabled: boolean): Promise<void>;
   onSetWebFetchAllowLocalhost(allow: boolean): Promise<void>;
+  onSetWebFetchAllowTunFakeIp(allow: boolean): Promise<void>;
   onStoreSecret(serverKey: string, secret: string): Promise<{ credentialId: string; placeholder: string }>;
   onListResources(serverName: string): Promise<McpResourceInfo[]>;
   onReadResource(
@@ -116,8 +138,9 @@ function statusMeta(status: McpServerState["status"], t: Translate): { label: st
 
 export function McpSettingsPage({
   t,
-  stateSource,
-  connectedSource,
+  useState: useMcpState,
+  useConnected,
+  onDirtyChange,
   onReload,
   onUpsertServer,
   onRemoveServer,
@@ -132,16 +155,23 @@ export function McpSettingsPage({
   onSetDeferThreshold,
   onSetWebFetchEnabled,
   onSetWebFetchAllowLocalhost,
+  onSetWebFetchAllowTunFakeIp,
   onStoreSecret,
   onListResources,
   onReadResource,
 }: McpSettingsProps) {
-  const state = useSyncExternalStore(stateSource.subscribe, stateSource.getSnapshot);
-  const connected = useSyncExternalStore(connectedSource.subscribe, connectedSource.getSnapshot);
+  const state = useMcpState();
+  const connected = useConnected();
+  const [removeServerTarget, setRemoveServerTarget] = useState<string | null>(null);
+  const [revokeOAuthTarget, setRevokeOAuthTarget] = useState<{ readonly key: string; readonly name: string } | null>(
+    null,
+  );
 
   const [adding, setAdding] = useState(false);
   const [editingOriginalName, setEditingOriginalName] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const loadingSlow = useLasting(state.loading);
   const [expandedKeys, setExpandedKeys] = useState<ReadonlySet<string>>(new Set());
   const [thresholdInput, setThresholdInput] = useState(String(state.deferThreshold));
 
@@ -157,12 +187,17 @@ export function McpSettingsPage({
   const [oauthEnabled, setOAuthEnabled] = useState(false);
   const [oauthClientId, setOAuthClientId] = useState("");
   const [oauthScopesText, setOAuthScopesText] = useState("");
+  const [formBaseline, setFormBaseline] = useState("");
+  const [pendingDiscard, setPendingDiscard] = useState<(() => void) | null>(null);
 
-  // Secret storage dialog state (`mcp/storeSecret`)
+  // Secret storage dialog state (`mcp/storeSecret`) — deferred until server save so renaming/cancelling never leaks orphan vault entries.
   const [secretDialogOpen, setSecretDialogOpen] = useState(false);
   const [secretKeyName, setSecretKeyName] = useState("");
   const [secretValue, setSecretValue] = useState("");
+  const [secretRevealed, setSecretRevealed] = useState(false);
   const [secretBusy, setSecretBusy] = useState(false);
+  const pendingSecretsRef = useRef<Map<string, string>>(new Map());
+  const pendingSecretSeqRef = useRef(0);
 
   // Resource browser modal state (`mcp/listResources` + `mcp/readResource`)
   const [resourceServer, setResourceServer] = useState<string | null>(null);
@@ -173,9 +208,104 @@ export function McpSettingsPage({
   const [resourceContents, setResourceContents] = useState<
     readonly { uri: string; mimeType?: string; text?: string; blobBase64?: string }[]
   >([]);
+  const resourceListSeqRef = useRef(0);
+  const resourceReadSeqRef = useRef(0);
+
+  const serializeForm = (fields: {
+    name: string;
+    transport: McpTransportKind;
+    command: string;
+    argsText: string;
+    cwd: string;
+    envText: string;
+    url: string;
+    headersText: string;
+    oauthEnabled: boolean;
+    oauthClientId: string;
+    oauthScopesText: string;
+  }): string => JSON.stringify(fields);
+
+  const emptyBaseline = serializeForm({
+    name: "",
+    transport: "stdio",
+    command: "",
+    argsText: "",
+    cwd: "",
+    envText: "",
+    url: "",
+    headersText: "",
+    oauthEnabled: false,
+    oauthClientId: "",
+    oauthScopesText: "",
+  });
+
+  const hasActivePendingSecrets = (): boolean => {
+    for (const token of pendingSecretsRef.current.keys()) {
+      if (envText.includes(token) || headersText.includes(token)) return true;
+    }
+    return false;
+  };
+
+  const isFormDirty =
+    adding &&
+    (hasActivePendingSecrets() ||
+      serializeForm({
+        name,
+        transport,
+        command,
+        argsText,
+        cwd,
+        envText,
+        url,
+        headersText,
+        oauthEnabled,
+        oauthClientId,
+        oauthScopesText,
+      }) !== (formBaseline || emptyBaseline));
+
+  const formRef = useRef<HTMLFormElement>(null);
+
+  useEffect(() => {
+    onDirtyChange?.(isFormDirty);
+  }, [isFormDirty, onDirtyChange]);
+  useEffect(
+    () => () => {
+      onDirtyChange?.(false);
+    },
+    [onDirtyChange],
+  );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-focus the first visible field when switching which server is being edited.
+  useEffect(() => {
+    if (!adding) return;
+    const frame = requestAnimationFrame(() => {
+      formRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      formRef.current
+        ?.querySelector<HTMLElement>(
+          'input:not(:disabled):not([type="hidden"]):not([aria-hidden="true"]):not([tabindex="-1"]), textarea:not(:disabled)',
+        )
+        ?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [adding, editingOriginalName]);
+
+  const closeSecretDialog = (): void => {
+    setSecretDialogOpen(false);
+    setSecretValue("");
+    setSecretKeyName("");
+    setSecretRevealed(false);
+  };
+
+  const guardDiscard = (action: () => void): void => {
+    if (isFormDirty) {
+      setPendingDiscard(() => action);
+      return;
+    }
+    action();
+  };
 
   const resetForm = (): void => {
     setEditingOriginalName(null);
+    pendingSecretsRef.current.clear();
     setName("");
     setTransport("stdio");
     setCommand("");
@@ -187,16 +317,44 @@ export function McpSettingsPage({
     setOAuthEnabled(false);
     setOAuthClientId("");
     setOAuthScopesText("");
+    setFormBaseline(emptyBaseline);
   };
 
   const openEditForm = (server: McpServerState): void => {
+    pendingSecretsRef.current.clear();
+    setActionError(null);
     const cfg = server.config;
+    const nextArgs = (cfg.args ?? []).join("\n");
+    const nextEnv = Object.entries(cfg.env ?? {})
+      .map(([k, v]) => `${k}=${v}`)
+      .join("\n");
+    const nextHeaders = Object.entries(cfg.headers ?? {})
+      .map(([k, v]) => `${k}: ${v}`)
+      .join("\n");
+    const nextOAuthEnabled = cfg.oauth?.enabled === true;
+    const nextOAuthClientId = cfg.oauth?.clientId ?? "";
+    const nextOAuthScopes = (cfg.oauth?.scopes ?? []).join(" ");
     setEditingOriginalName(server.name);
     setName(server.name);
     setTransport(cfg.transport);
     setCommand(cfg.command ?? "");
-    setArgsText((cfg.args ?? []).join("\n"));
+    setArgsText(nextArgs);
     setCwd(cfg.cwd ?? "");
+    setFormBaseline(
+      serializeForm({
+        name: server.name,
+        transport: cfg.transport,
+        command: cfg.command ?? "",
+        argsText: nextArgs,
+        cwd: cfg.cwd ?? "",
+        envText: nextEnv,
+        url: cfg.url ?? "",
+        headersText: nextHeaders,
+        oauthEnabled: nextOAuthEnabled,
+        oauthClientId: nextOAuthClientId,
+        oauthScopesText: nextOAuthScopes,
+      }),
+    );
     setEnvText(
       Object.entries(cfg.env ?? {})
         .map(([k, v]) => `${k}=${v}`)
@@ -220,7 +378,15 @@ export function McpSettingsPage({
     if (trimmedName === "" || trimmedSecret === "") return;
     setSecretBusy(true);
     try {
-      const { placeholder } = await onStoreSecret(`global:${trimmedName}`, trimmedSecret);
+      let placeholder: string;
+      if (editingOriginalName !== null) {
+        const stored = await onStoreSecret(`global:${editingOriginalName}`, trimmedSecret);
+        placeholder = stored.placeholder;
+      } else {
+        const token = `\${pending_secret:${++pendingSecretSeqRef.current}}`;
+        pendingSecretsRef.current.set(token, trimmedSecret);
+        placeholder = token;
+      }
       const fieldKey = secretKeyName.trim();
       if (transport === "stdio") {
         const line = fieldKey !== "" ? `${fieldKey}=${placeholder}` : `API_KEY=${placeholder}`;
@@ -230,9 +396,7 @@ export function McpSettingsPage({
         setHeadersText((prev) => (prev.trim() === "" ? line : `${prev.trimEnd()}\n${line}`));
       }
       toast(t("mcp.settings.storeSecretSaved", { placeholder }));
-      setSecretValue("");
-      setSecretKeyName("");
-      setSecretDialogOpen(false);
+      closeSecretDialog();
     } catch (error) {
       toast.error(t("mcp.settings.actionFailed", { message: error instanceof Error ? error.message : String(error) }));
     } finally {
@@ -241,33 +405,44 @@ export function McpSettingsPage({
   };
 
   const handleOpenResources = async (serverName: string): Promise<void> => {
+    const listSeq = ++resourceListSeqRef.current;
+    resourceReadSeqRef.current += 1;
     setResourceServer(serverName);
     setResourceList([]);
     setSelectedResourceUri(null);
     setResourceContents([]);
+    setResourceReading(false);
     setResourceLoading(true);
     try {
       const list = await onListResources(serverName);
+      if (listSeq !== resourceListSeqRef.current) return;
       setResourceList(list);
     } catch (error) {
+      if (listSeq !== resourceListSeqRef.current) return;
       toast.error(t("mcp.settings.actionFailed", { message: error instanceof Error ? error.message : String(error) }));
       setResourceServer(null);
     } finally {
-      setResourceLoading(false);
+      if (listSeq === resourceListSeqRef.current) setResourceLoading(false);
     }
   };
 
   const handleSelectResource = async (serverName: string, uri: string): Promise<void> => {
+    const readSeq = ++resourceReadSeqRef.current;
     setSelectedResourceUri(uri);
     setResourceContents([]);
     setResourceReading(true);
     try {
       const contents = await onReadResource(serverName, uri);
+      if (readSeq !== resourceReadSeqRef.current) return;
       setResourceContents(contents);
     } catch (error) {
-      toast.error(t("mcp.settings.actionFailed", { message: error instanceof Error ? error.message : String(error) }));
+      if (readSeq === resourceReadSeqRef.current) {
+        toast.error(
+          t("mcp.settings.actionFailed", { message: error instanceof Error ? error.message : String(error) }),
+        );
+      }
     } finally {
-      setResourceReading(false);
+      if (readSeq === resourceReadSeqRef.current) setResourceReading(false);
     }
   };
 
@@ -289,24 +464,40 @@ export function McpSettingsPage({
   };
 
   const runAction = async (fn: () => Promise<void>): Promise<void> => {
+    setActionError(null);
     try {
       await fn();
     } catch (error) {
-      toast(t("mcp.settings.actionFailed", { message: error instanceof Error ? error.message : String(error) }));
+      setActionError(
+        t("mcp.settings.actionFailed", { message: error instanceof Error ? error.message : String(error) }),
+      );
     }
   };
 
   const handleSaveServer = async (): Promise<void> => {
     const trimmedName = name.trim();
     if (trimmedName === "") return;
+    setActionError(null);
     setSaving(true);
     try {
       const args = argsText
         .split(/\r?\n/)
         .map((s) => s.trim())
         .filter((s) => s !== "");
-      const env = parseKeyValueLines(envText, "=");
-      const headers = parseKeyValueLines(headersText, ":");
+      const resolvePendingTokens = async (raw: string): Promise<string> => {
+        let resolved = raw;
+        for (const [token, secret] of [...pendingSecretsRef.current.entries()]) {
+          if (!resolved.includes(token)) continue;
+          const stored = await onStoreSecret(`global:${trimmedName}`, secret);
+          resolved = resolved.replaceAll(token, stored.placeholder);
+          pendingSecretsRef.current.delete(token);
+        }
+        return resolved;
+      };
+      const resolvedEnvText = await resolvePendingTokens(envText);
+      const resolvedHeadersText = await resolvePendingTokens(headersText);
+      const env = parseKeyValueLines(resolvedEnvText, "=");
+      const headers = parseKeyValueLines(resolvedHeadersText, ":");
       const scopes = oauthScopesText
         .split(/[\s,]+/)
         .map((s) => s.trim())
@@ -315,43 +506,52 @@ export function McpSettingsPage({
         editingOriginalName !== null
           ? state.servers.find((s) => s.source === "global" && s.name === editingOriginalName)?.config
           : undefined;
-      const oauthConfig =
-        oauthEnabled || oauthClientId.trim() !== "" || scopes.length > 0
-          ? {
-              ...(oauthEnabled ? { enabled: true } : {}),
-              ...(oauthClientId.trim() !== "" ? { clientId: oauthClientId.trim() } : {}),
-              ...(scopes.length > 0 ? { scopes } : {}),
-            }
+      const oauthConfig = oauthEnabled
+        ? {
+            enabled: true,
+            ...(oauthClientId.trim() !== "" ? { clientId: oauthClientId.trim() } : {}),
+            ...(scopes.length > 0 ? { scopes } : {}),
+          }
+        : existing?.oauth !== undefined
+          ? { enabled: false }
           : undefined;
+      const preservedTimeouts = {
+        ...(existing?.startupTimeoutSec !== undefined ? { startupTimeoutSec: existing.startupTimeoutSec } : {}),
+        ...(existing?.toolTimeoutSec !== undefined ? { toolTimeoutSec: existing.toolTimeoutSec } : {}),
+      };
+      const commonConfig = {
+        name: trimmedName,
+        ...preservedTimeouts,
+        enabled: existing?.enabled ?? true,
+        toolLoading: existing?.toolLoading ?? "auto",
+        ...(existing?.disabledTools !== undefined ? { disabledTools: existing.disabledTools } : {}),
+      };
       const config: McpServerConfig =
         transport === "stdio"
           ? {
-              name: trimmedName,
+              ...commonConfig,
               transport: "stdio",
               command: command.trim(),
               ...(args.length > 0 ? { args } : {}),
               ...(cwd.trim() !== "" ? { cwd: cwd.trim() } : {}),
               ...(Object.keys(env).length > 0 ? { env } : {}),
-              enabled: existing?.enabled ?? true,
-              toolLoading: existing?.toolLoading ?? "auto",
-              ...(existing?.disabledTools !== undefined ? { disabledTools: existing.disabledTools } : {}),
             }
           : {
-              name: trimmedName,
+              ...commonConfig,
               transport: "http",
               url: url.trim(),
               ...(Object.keys(headers).length > 0 ? { headers } : {}),
               ...(oauthConfig !== undefined ? { oauth: oauthConfig } : {}),
-              enabled: existing?.enabled ?? true,
-              toolLoading: existing?.toolLoading ?? "auto",
-              ...(existing?.disabledTools !== undefined ? { disabledTools: existing.disabledTools } : {}),
             };
       await onUpsertServer(config);
+      setActionError(null);
       toast(t("mcp.settings.saveSuccess", { name: trimmedName }));
       setAdding(false);
       resetForm();
     } catch (error) {
-      toast(t("mcp.settings.actionFailed", { message: error instanceof Error ? error.message : String(error) }));
+      setActionError(
+        t("mcp.settings.actionFailed", { message: error instanceof Error ? error.message : String(error) }),
+      );
     } finally {
       setSaving(false);
     }
@@ -367,7 +567,7 @@ export function McpSettingsPage({
   };
 
   return (
-    <div className="flex flex-col gap-5">
+    <section aria-label={t("mcp.settings.title")} className="flex flex-col gap-5">
       <p className="text-sm text-muted-foreground">{t("mcp.settings.subtitle")}</p>
 
       {/* Built-in web_fetch & global defer threshold card */}
@@ -390,14 +590,30 @@ export function McpSettingsPage({
         </SettingRow>
 
         {state.webFetchEnabled ? (
-          <SettingRow title={t("mcp.settings.webFetchLocalhost")} description={t("mcp.settings.webFetchLocalhostDesc")}>
-            <Switch
-              aria-label={t("mcp.settings.webFetchLocalhost")}
-              checked={state.webFetchAllowLocalhost}
-              disabled={!connected}
-              onCheckedChange={(checked) => void runAction(() => onSetWebFetchAllowLocalhost(checked))}
-            />
-          </SettingRow>
+          <>
+            <SettingRow
+              title={t("mcp.settings.webFetchLocalhost")}
+              description={t("mcp.settings.webFetchLocalhostDesc")}
+            >
+              <Switch
+                aria-label={t("mcp.settings.webFetchLocalhost")}
+                checked={state.webFetchAllowLocalhost}
+                disabled={!connected}
+                onCheckedChange={(checked) => void runAction(() => onSetWebFetchAllowLocalhost(checked))}
+              />
+            </SettingRow>
+            <SettingRow
+              title={t("mcp.settings.webFetchTunFakeIp")}
+              description={t("mcp.settings.webFetchTunFakeIpDesc")}
+            >
+              <Switch
+                aria-label={t("mcp.settings.webFetchTunFakeIp")}
+                checked={state.webFetchAllowTunFakeIp}
+                disabled={!connected}
+                onCheckedChange={(checked) => void runAction(() => onSetWebFetchAllowTunFakeIp(checked))}
+              />
+            </SettingRow>
+          </>
         ) : null}
 
         <SettingRow
@@ -424,7 +640,7 @@ export function McpSettingsPage({
             onChange={(e) => setThresholdInput(e.target.value)}
             onBlur={commitThreshold}
             onKeyDown={(e) => {
-              if (e.key === "Enter") commitThreshold();
+              if (!e.nativeEvent.isComposing && e.keyCode !== 229 && e.key === "Enter") commitThreshold();
             }}
             className="w-20 text-right font-mono text-sm tabular-nums"
           />
@@ -439,10 +655,15 @@ export function McpSettingsPage({
           disabled={!connected}
           onClick={() => {
             if (adding && editingOriginalName === null) {
-              setAdding(false);
+              guardDiscard(() => {
+                setAdding(false);
+                resetForm();
+              });
             } else {
-              resetForm();
-              setAdding(true);
+              guardDiscard(() => {
+                resetForm();
+                setAdding(true);
+              });
             }
           }}
         >
@@ -456,10 +677,12 @@ export function McpSettingsPage({
           disabled={!connected || state.loading}
           onClick={() => void onReload()}
         >
-          <RefreshCw className={cn("size-3.5", state.loading && "animate-spin")} />
+          <RefreshCw className={cn("size-3.5", loadingSlow && "animate-spin")} />
           {t("mcp.settings.refresh")}
         </Button>
       </div>
+
+      {actionError !== null ? <RowError>{actionError}</RowError> : null}
 
       {/* Add / Edit Server Form */}
       {adding ? (
@@ -470,7 +693,22 @@ export function McpSettingsPage({
               : t("mcp.settings.addServer")
           }
         >
-          <div className="flex flex-col gap-3.5 p-4">
+          <form
+            ref={formRef}
+            onSubmit={(e) => e.preventDefault()}
+            className="flex flex-col gap-3.5 p-4"
+            onKeyDown={(e) => {
+              if (e.defaultPrevented || e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (e.key !== "Escape") return;
+              if (!(e.target instanceof Node) || !e.currentTarget.contains(e.target)) return;
+              e.preventDefault();
+              e.stopPropagation();
+              guardDiscard(() => {
+                setAdding(false);
+                resetForm();
+              });
+            }}
+          >
             <div className="flex flex-col gap-3">
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="mcp-form-name" className="text-xs text-muted-foreground">
@@ -496,10 +734,10 @@ export function McpSettingsPage({
                     if (next === "stdio" || next === "http") setTransport(next);
                   }}
                 >
-                  <ToggleGroupItem value="stdio" className="px-3! text-xs">
+                  <ToggleGroupItem value="stdio" className="px-3 text-xs">
                     {t("mcp.settings.transportStdio")}
                   </ToggleGroupItem>
-                  <ToggleGroupItem value="http" className="px-3! text-xs">
+                  <ToggleGroupItem value="http" className="px-3 text-xs">
                     {t("mcp.settings.transportHttp")}
                   </ToggleGroupItem>
                 </ToggleGroup>
@@ -650,10 +888,12 @@ export function McpSettingsPage({
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => {
-                  setAdding(false);
-                  resetForm();
-                }}
+                onClick={() =>
+                  guardDiscard(() => {
+                    setAdding(false);
+                    resetForm();
+                  })
+                }
               >
                 {t("mcp.settings.cancel")}
               </Button>
@@ -668,17 +908,19 @@ export function McpSettingsPage({
                 {t("mcp.settings.save")}
               </Button>
             </div>
-          </div>
+          </form>
         </SettingGroup>
       ) : null}
 
       {/* Server List */}
       {state.servers.length === 0 ? (
-        <Empty className="border border-dashed">
-          <EmptyHeader>
-            <EmptyDescription>{t("mcp.settings.empty")}</EmptyDescription>
-          </EmptyHeader>
-        </Empty>
+        adding ? null : (
+          <Empty className="border border-dashed">
+            <EmptyHeader>
+              <EmptyDescription>{t("mcp.settings.empty")}</EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        )
       ) : (
         <div className="flex flex-col gap-3">
           {state.servers.map((server) => {
@@ -749,29 +991,22 @@ export function McpSettingsPage({
                     </ToggleGroup>
 
                     {server.config.transport === "http" && server.trusted ? (
-                      server.oauthConnected ? (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="xs"
-                          disabled={!connected}
-                          onClick={() => void runAction(() => onRevokeOAuth(server.key))}
-                        >
-                          <KeyRound className="size-3" />
-                          {t("mcp.settings.oauthRevoke")}
-                        </Button>
-                      ) : (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="xs"
-                          disabled={!connected}
-                          onClick={() => void runAction(() => onStartOAuth(server.key))}
-                        >
-                          <KeyRound className="size-3" />
-                          {t("mcp.settings.oauthLogin")}
-                        </Button>
-                      )
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        disabled={!connected}
+                        onClick={() => {
+                          if (server.oauthConnected) {
+                            setRevokeOAuthTarget({ key: server.key, name: server.name });
+                          } else {
+                            void runAction(() => onStartOAuth(server.key));
+                          }
+                        }}
+                      >
+                        <KeyRound className="size-3" />
+                        {t(server.oauthConnected ? "mcp.settings.oauthRevoke" : "mcp.settings.oauthLogin")}
+                      </Button>
                     ) : null}
 
                     {server.status === "connected" && server.resourceCount > 0 ? (
@@ -788,63 +1023,36 @@ export function McpSettingsPage({
                     ) : null}
 
                     {server.trusted ? (
-                      <Tooltip>
-                        <TooltipTrigger
-                          render={
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon-xs"
-                              aria-label={t("mcp.settings.reconnect")}
-                              disabled={!connected}
-                              onClick={() => void runAction(() => onReconnect(server.key))}
-                            />
-                          }
-                        >
-                          <RefreshCw className="size-3.5 text-muted-foreground" />
-                        </TooltipTrigger>
-                        <TooltipContent>{t("mcp.settings.reconnect")}</TooltipContent>
-                      </Tooltip>
+                      <IconActionButton
+                        tooltip={t("mcp.settings.reconnect")}
+                        size="icon-xs"
+                        disabled={!connected}
+                        onClick={() => void runAction(() => onReconnect(server.key))}
+                      >
+                        <RefreshCw className="size-3.5 text-muted-foreground" />
+                      </IconActionButton>
                     ) : null}
 
                     {server.source === "global" ? (
                       <>
-                        <Tooltip>
-                          <TooltipTrigger
-                            render={
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon-xs"
-                                className="text-muted-foreground hover:text-foreground"
-                                aria-label={t("mcp.settings.edit")}
-                                disabled={!connected}
-                                onClick={() => openEditForm(server)}
-                              />
-                            }
-                          >
-                            <Pencil className="size-3.5" />
-                          </TooltipTrigger>
-                          <TooltipContent>{t("mcp.settings.edit")}</TooltipContent>
-                        </Tooltip>
-                        <Tooltip>
-                          <TooltipTrigger
-                            render={
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon-xs"
-                                className="text-muted-foreground hover:text-destructive"
-                                aria-label={t("mcp.settings.remove")}
-                                disabled={!connected}
-                                onClick={() => void runAction(() => onRemoveServer(server.name))}
-                              />
-                            }
-                          >
-                            <Trash2 className="size-3.5" />
-                          </TooltipTrigger>
-                          <TooltipContent>{t("mcp.settings.remove")}</TooltipContent>
-                        </Tooltip>
+                        <IconActionButton
+                          tooltip={t("mcp.settings.edit")}
+                          size="icon-xs"
+                          className="text-muted-foreground hover:text-foreground"
+                          disabled={!connected}
+                          onClick={() => guardDiscard(() => openEditForm(server))}
+                        >
+                          <Pencil className="size-3.5" />
+                        </IconActionButton>
+                        <IconActionButton
+                          tooltip={t("mcp.settings.remove")}
+                          size="icon-xs"
+                          className="text-muted-foreground hover:text-destructive"
+                          disabled={!connected}
+                          onClick={() => setRemoveServerTarget(server.name)}
+                        >
+                          <Trash2 className="size-3.5" />
+                        </IconActionButton>
                       </>
                     ) : server.trusted && server.projectId !== null ? (
                       <Button
@@ -873,29 +1081,18 @@ export function McpSettingsPage({
                 {/* Project `.mcp.json` Trust Gate Banner */}
                 {!server.trusted && server.projectId !== null ? (
                   <div className="border-t border-border p-3">
-                    <Alert variant="warning" className="has-data-[slot=alert-action]:pr-30">
-                      <ShieldAlert aria-hidden="true" />
-                      <AlertDescription className="min-w-0 text-xs">
-                        <p>{t("mcp.settings.trustWarning", { digest: server.trustDigest.slice(0, 12) })}</p>
-                        <p className="mt-0.5 truncate font-mono opacity-80">{targetSummary}</p>
-                      </AlertDescription>
-                      <AlertAction>
-                        <Button
-                          type="button"
-                          size="xs"
-                          disabled={!connected}
-                          onClick={() => {
-                            const pid = server.projectId;
-                            if (pid !== null) {
-                              void runAction(() => onTrustProject(pid, server.name, server.trustDigest));
-                            }
-                          }}
-                        >
-                          <ShieldCheck className="size-3.5" />
-                          {t("mcp.settings.trustApprove")}
-                        </Button>
-                      </AlertAction>
-                    </Alert>
+                    <TrustBanner
+                      message={t("mcp.settings.trustWarning", { digest: server.trustDigest.slice(0, 12) })}
+                      detail={targetSummary}
+                      actionLabel={t("mcp.settings.trustApprove")}
+                      actionDisabled={!connected}
+                      onAction={() => {
+                        const pid = server.projectId;
+                        if (pid !== null) {
+                          void runAction(() => onTrustProject(pid, server.name, server.trustDigest));
+                        }
+                      }}
+                    />
                   </div>
                 ) : null}
 
@@ -976,9 +1173,18 @@ export function McpSettingsPage({
       )}
 
       {/* Store Encrypted Secret Dialog (`mcp/storeSecret`) */}
-      <Dialog open={secretDialogOpen} onOpenChange={setSecretDialogOpen}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
+      <Dialog
+        open={secretDialogOpen}
+        onOpenChange={(open) => {
+          if (open) {
+            setSecretDialogOpen(true);
+            return;
+          }
+          closeSecretDialog();
+        }}
+      >
+        <DialogContent showCloseButton closeLabel={t("mcp.settings.cancel")} className="sm:max-w-md">
+          <DialogHeader className="pr-8">
             <DialogTitle>{t("mcp.settings.storeSecretTitle", { server: name.trim() })}</DialogTitle>
             <DialogDescription>{t("mcp.settings.storeSecretDesc", { server: name.trim() })}</DialogDescription>
           </DialogHeader>
@@ -999,17 +1205,40 @@ export function McpSettingsPage({
               <Label htmlFor="mcp-secret-value" className="text-xs text-muted-foreground">
                 {t("mcp.settings.storeSecretField")}
               </Label>
-              <Input
-                id="mcp-secret-value"
-                type="password"
-                value={secretValue}
-                onChange={(e) => setSecretValue(e.target.value)}
-                className="font-mono text-xs"
-              />
+              <InputGroup>
+                <InputGroupInput
+                  id="mcp-secret-value"
+                  type={secretRevealed ? "text" : "password"}
+                  value={secretValue}
+                  placeholder={t("mcp.settings.storeSecretPlaceholder")}
+                  onChange={(e) => {
+                    if (e.target.value === "") setSecretRevealed(false);
+                    setSecretValue(e.target.value);
+                  }}
+                  className="font-mono text-xs"
+                />
+                <InputGroupAddon align="inline-end">
+                  <InputGroupButton
+                    type="button"
+                    size="icon-xs"
+                    variant="ghost"
+                    disabled={secretValue === ""}
+                    aria-label={t(secretRevealed ? "mcp.settings.storeSecretHide" : "mcp.settings.storeSecretShow")}
+                    aria-pressed={secretRevealed}
+                    onClick={() => setSecretRevealed((prev) => !prev)}
+                  >
+                    {secretRevealed ? (
+                      <EyeOff className="size-3.5" aria-hidden="true" />
+                    ) : (
+                      <Eye className="size-3.5" aria-hidden="true" />
+                    )}
+                  </InputGroupButton>
+                </InputGroupAddon>
+              </InputGroup>
             </div>
           </div>
           <DialogFooter>
-            <Button type="button" variant="outline" size="sm" onClick={() => setSecretDialogOpen(false)}>
+            <Button type="button" variant="outline" size="sm" onClick={closeSecretDialog}>
               {t("mcp.settings.cancel")}
             </Button>
             <Button
@@ -1036,8 +1265,12 @@ export function McpSettingsPage({
           }
         }}
       >
-        <DialogContent className="flex max-h-[80vh] max-w-3xl flex-col gap-3">
-          <DialogHeader>
+        <DialogContent
+          showCloseButton
+          closeLabel={t("mcp.settings.resourceClose")}
+          className="flex max-h-[80vh] flex-col gap-3 overflow-hidden sm:max-w-3xl"
+        >
+          <DialogHeader className="shrink-0 pr-8">
             <DialogTitle className="font-mono text-base">
               {t("mcp.settings.resourcesTitle", { server: resourceServer ?? "" })}
             </DialogTitle>
@@ -1048,67 +1281,134 @@ export function McpSettingsPage({
             <p className="py-6 text-center text-xs text-muted-foreground">{t("mcp.settings.resourcesEmpty")}</p>
           ) : (
             <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden sm:grid-cols-5">
-              <div className="flex flex-col gap-1 overflow-y-auto pr-1 sm:col-span-2">
-                {resourceList.map((res) => {
-                  const selected = selectedResourceUri === res.uri;
-                  return (
-                    <button
-                      key={res.uri}
-                      type="button"
-                      onClick={() => {
-                        if (resourceServer !== null) void handleSelectResource(resourceServer, res.uri);
-                      }}
-                      className={cn(
-                        "flex flex-col items-start gap-0.5 rounded-md border px-2.5 py-2 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                        selected
-                          ? "border-primary/50 bg-accent text-accent-foreground"
-                          : "border-border/70 bg-background hover:bg-muted/50",
-                      )}
-                    >
-                      <span className="w-full truncate font-medium">{res.name}</span>
-                      <span className="w-full truncate font-mono text-muted-foreground">{res.uri}</span>
-                    </button>
-                  );
-                })}
-              </div>
-              <div className="flex min-h-40 flex-col gap-2 overflow-y-auto rounded-md border border-border bg-muted/30 p-3 sm:col-span-3">
-                {selectedResourceUri === null ? (
-                  <p className="text-xs text-muted-foreground">
-                    {t("mcp.settings.browseResources", { count: resourceList.length })}
-                  </p>
-                ) : resourceReading ? (
-                  <p className="text-xs text-muted-foreground">{t("mcp.settings.resourceReading")}</p>
-                ) : (
-                  resourceContents.map((part) => (
-                    <div
-                      key={`${part.uri}:${part.mimeType ?? ""}:${part.text?.slice(0, 32) ?? part.blobBase64?.slice(0, 32) ?? ""}`}
-                      className="flex flex-col gap-1"
-                    >
-                      {part.text !== undefined ? (
-                        <pre className="font-mono text-xs leading-relaxed whitespace-pre-wrap break-words text-foreground">
-                          {part.text}
-                        </pre>
-                      ) : (
-                        <p className="font-mono text-xs text-muted-foreground">
-                          {t("mcp.settings.resourceBinary", {
-                            mime: part.mimeType ?? "application/octet-stream",
-                            bytes: part.blobBase64 !== undefined ? Math.floor((part.blobBase64.length * 3) / 4) : 0,
-                          })}
-                        </p>
-                      )}
-                    </div>
-                  ))
-                )}
-              </div>
+              <ScrollArea className="min-h-0 sm:col-span-2">
+                <div className="flex flex-col gap-1 pr-2">
+                  {resourceList.map((res) => {
+                    const selected = selectedResourceUri === res.uri;
+                    return (
+                      <Item
+                        key={res.uri}
+                        variant="outline"
+                        size="xs"
+                        render={
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (resourceServer !== null) void handleSelectResource(resourceServer, res.uri);
+                            }}
+                          />
+                        }
+                        className={cn(
+                          "cursor-pointer flex-col items-start gap-0.5 rounded-md text-left text-xs",
+                          selected
+                            ? "border-primary/50 bg-accent text-accent-foreground"
+                            : "border-border/70 bg-background hover:bg-muted/50",
+                        )}
+                      >
+                        <span className="w-full truncate font-medium">{res.name}</span>
+                        <span className="w-full truncate font-mono text-muted-foreground">{res.uri}</span>
+                      </Item>
+                    );
+                  })}
+                </div>
+              </ScrollArea>
+              <ScrollArea className="min-h-0 rounded-md border border-border bg-muted/30 sm:col-span-3 sm:min-h-40">
+                <div className="flex flex-col gap-2 p-3">
+                  {selectedResourceUri === null ? (
+                    <p className="text-xs text-muted-foreground">
+                      {t("mcp.settings.browseResources", { count: resourceList.length })}
+                    </p>
+                  ) : resourceReading ? (
+                    <p className="text-xs text-muted-foreground">{t("mcp.settings.resourceReading")}</p>
+                  ) : (
+                    resourceContents.map((part) => (
+                      <div
+                        key={`${part.uri}:${part.mimeType ?? ""}:${part.text?.slice(0, 32) ?? part.blobBase64?.slice(0, 32) ?? ""}`}
+                        className="flex flex-col gap-1"
+                      >
+                        {part.text !== undefined ? (
+                          <CodeBlock size="sm">
+                            <CodeBlockActions>
+                              <CodeBlockCopyButton
+                                value={part.text}
+                                copyLabel={t("mcp.settings.copyResource")}
+                                copiedLabel={t("mcp.settings.copied")}
+                              />
+                            </CodeBlockActions>
+                            <CodeBlockContent wrap className="leading-relaxed">
+                              {part.text}
+                            </CodeBlockContent>
+                          </CodeBlock>
+                        ) : (
+                          <p className="font-mono text-xs text-muted-foreground">
+                            {t("mcp.settings.resourceBinary", {
+                              mime: part.mimeType ?? "application/octet-stream",
+                              bytes: part.blobBase64 !== undefined ? Math.floor((part.blobBase64.length * 3) / 4) : 0,
+                            })}
+                          </p>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </ScrollArea>
             </div>
           )}
-          <DialogFooter>
+          <DialogFooter className="shrink-0">
             <Button type="button" variant="outline" size="sm" onClick={() => setResourceServer(null)}>
               {t("mcp.settings.resourceClose")}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+      <ConfirmDialog
+        open={removeServerTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setRemoveServerTarget(null);
+        }}
+        title={t("mcp.settings.removeConfirmTitle")}
+        description={t("mcp.settings.removeConfirmBody", { name: removeServerTarget ?? "" })}
+        cancelLabel={t("mcp.settings.confirmCancel")}
+        confirmLabel={t("mcp.settings.remove")}
+        confirmVariant="destructive"
+        onConfirm={() => {
+          if (removeServerTarget === null) return;
+          return runAction(() => onRemoveServer(removeServerTarget));
+        }}
+      />
+
+      <ConfirmDialog
+        open={revokeOAuthTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setRevokeOAuthTarget(null);
+        }}
+        title={t("mcp.settings.oauthRevokeConfirmTitle")}
+        description={t("mcp.settings.oauthRevokeConfirmBody", { name: revokeOAuthTarget?.name ?? "" })}
+        cancelLabel={t("mcp.settings.confirmCancel")}
+        confirmLabel={t("mcp.settings.oauthRevoke")}
+        confirmVariant="destructive"
+        onConfirm={() => {
+          if (revokeOAuthTarget === null) return;
+          return runAction(() => onRevokeOAuth(revokeOAuthTarget.key));
+        }}
+      />
+
+      <ConfirmDialog
+        open={pendingDiscard !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingDiscard(null);
+        }}
+        title={t("mcp.settings.discardConfirmTitle")}
+        description={t("mcp.settings.discardConfirmBody")}
+        cancelLabel={t("mcp.settings.confirmCancel")}
+        confirmLabel={t("mcp.settings.discardConfirmAction")}
+        confirmVariant="destructive"
+        onConfirm={() => {
+          const action = pendingDiscard;
+          setPendingDiscard(null);
+          action?.();
+        }}
+      />
+    </section>
   );
 }

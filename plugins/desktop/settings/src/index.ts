@@ -7,6 +7,7 @@ import { createSettingsCommands } from "./commands.ts";
 import { SettingsEntry } from "./components/settings-entry.tsx";
 import { SettingsView } from "./components/settings-view.tsx";
 import { type EntryInjected, VIEW_CHILDREN, type ViewInjected } from "./entries.ts";
+import { createPageGuardRegistry } from "./guards.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { createSettingsModel } from "./model.ts";
 import { SettingsService } from "./service.ts";
@@ -16,7 +17,13 @@ import { createSettingsViewStore } from "./view-store.ts";
 
 export type { SettingsPageIcon } from "./icons.ts";
 export type { SettingsPageMeta, SettingsPageProps } from "./slots.ts";
-export type { SettingsModel, SettingsStatus, ViewSettingDefinition, ViewSettingKey } from "./types.ts";
+export type {
+  SettingsModel,
+  SettingsPageGuard,
+  SettingsStatus,
+  ViewSettingDefinition,
+  ViewSettingKey,
+} from "./types.ts";
 
 declare module "@deepseek-ai/cordis" {
   interface Context {
@@ -43,7 +50,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     logWarn: (message, fields) => logger.warn(message, fields),
     logError: (message, fields) => logger.error(message, fields),
   });
-  new SettingsService(ctx, model);
+  const guards = createPageGuardRegistry();
+
+  new SettingsService(ctx, model, guards.register);
   // The notification first: nothing that changes after the read's response is missed.
   host.onNotification("settings/changed", ({ key, value }) => model.applyChange(key, value));
   // The first read and the read after every reconnect are the same path.
@@ -51,15 +60,31 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   const store = createSettingsViewStore();
   const pages = ctx.slots.entries("settings.page");
+  const runAny = ctx.commands.run.bind(ctx.commands) as (id: string) => Promise<unknown>;
   const commands = createSettingsCommands({
     store,
     pages: () => pages.getSnapshot().map((page) => page.key),
+    isPageDirty: guards.isDirty,
+    beforeOpen: () => {
+      // Do not stack Settings on top of non-switchable business dialogs (e.g., Tags, Context Inspector, Worktree Sheet).
+      if (
+        typeof document !== "undefined" &&
+        document.querySelector('[data-sokami-modal]:not([hidden]):not([data-sokami-overlay="top-level"])') !== null
+      ) {
+        return false;
+      }
+      // Mutually close switchable top-level overlays (`Ctrl+K` palette and `Ctrl+Shift+F` search) when switching.
+      void runAny("palette.close").catch(() => {});
+      void runAny("search.close").catch(() => {});
+      return true;
+    },
     logWarn: (message, fields) => logger.warn(message, fields),
   });
   ctx.commands.register({
     id: "settings.open",
     title: "settings.command.open",
     keys: ["Ctrl+,"],
+    allowInModal: true,
     run: commands.open,
   });
   ctx.commands.register({
@@ -80,6 +105,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       store,
       inject: (): ViewInjected => ({
         sources: { pages, status: model.status, loadError: model.loadError },
+        isPageDirty: guards.isDirty,
+        discardPage: guards.discard,
         onClose: () => void ctx.commands.run("settings.close"),
         onRetry: () => void model.load(),
       }),

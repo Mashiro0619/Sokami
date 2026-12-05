@@ -24,6 +24,7 @@ import {
   DiffView,
   type DiffViewMode,
 } from "@sokami/ui-desktop/composed/diff-view";
+import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import {
@@ -40,7 +41,7 @@ import {
   Undo2,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useRef } from "react";
-import type { ReviewFileEntry } from "../review-helpers.ts";
+import { type ReviewFileEntry, splitFilePath } from "../review-helpers.ts";
 import { formatLineRangeLabel, type InlineReviewComment } from "../store.ts";
 
 export type DiffLoadState =
@@ -180,23 +181,14 @@ export const ReviewFileCard = memo(function ReviewFileCard({
               </div>
               <p className="whitespace-pre-wrap text-foreground">{item.comment}</p>
             </div>
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label={t("changes.review.commentRemove")}
-                    className="shrink-0 text-muted-foreground hover:text-destructive"
-                    onClick={() => onRemoveComment(item.sessionId, item.id)}
-                  />
-                }
-              >
-                <Trash2 className="size-3.5" />
-              </TooltipTrigger>
-              <TooltipContent>{t("changes.review.commentRemove")}</TooltipContent>
-            </Tooltip>
+            <IconActionButton
+              tooltip={t("changes.review.commentRemove")}
+              size="icon-xs"
+              className="shrink-0 text-muted-foreground hover:text-destructive"
+              onClick={() => onRemoveComment(item.sessionId, item.id)}
+            >
+              <Trash2 className="size-3.5" />
+            </IconActionButton>
           </div>
         ))}
 
@@ -263,7 +255,7 @@ export const ReviewFileCard = memo(function ReviewFileCard({
       <div
         data-slot="changes-file-header"
         className={cn(
-          "sticky top-0 z-10 flex flex-wrap items-center gap-1.5 bg-card px-2.5 py-1.5 text-xs shadow-[0_-4px_0_0_var(--background)]",
+          "sticky top-0 z-10 flex flex-wrap items-center gap-1.5 bg-card px-2.5 py-1.5 text-xs",
           collapsed ? "rounded-lg" : "rounded-t-lg border-b border-border/70",
         )}
       >
@@ -289,13 +281,24 @@ export const ReviewFileCard = memo(function ReviewFileCard({
               render={
                 <span
                   className={cn(
-                    "min-w-0 truncate font-mono text-xs font-medium text-foreground",
+                    "flex min-w-0 items-baseline overflow-hidden font-mono text-xs",
                     file.state === "reverted" && "text-muted-foreground line-through",
                   )}
                 />
               }
             >
-              {file.display}
+              {(() => {
+                const { dir, base } = splitFilePath(file.display);
+                const reverted = file.state === "reverted";
+                return (
+                  <>
+                    {dir !== "" ? <span className="min-w-0 truncate text-muted-foreground">{dir}</span> : null}
+                    <span className={cn("max-w-full shrink-0 truncate font-medium", !reverted && "text-foreground")}>
+                      {base}
+                    </span>
+                  </>
+                );
+              })()}
             </TooltipTrigger>
             <TooltipContent className="font-mono">{file.path}</TooltipContent>
           </Tooltip>
@@ -357,25 +360,16 @@ export const ReviewFileCard = memo(function ReviewFileCard({
             : null}
 
           {file.status !== "deleted" ? (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    className="size-6 text-muted-foreground hover:text-foreground"
-                    aria-label={t("changes.review.openInIde")}
-                    onClick={() =>
-                      onOpenInIde(file.path, selectedRange?.side === "new" ? selectedRange.startLine : undefined)
-                    }
-                  />
-                }
-              >
-                <ExternalLink className="size-3.5" />
-              </TooltipTrigger>
-              <TooltipContent>{t("changes.review.openInIde")}</TooltipContent>
-            </Tooltip>
+            <IconActionButton
+              tooltip={t("changes.review.openInIde")}
+              size="icon-xs"
+              className="size-6 text-muted-foreground hover:text-foreground"
+              onClick={() =>
+                onOpenInIde(file.path, selectedRange?.side === "new" ? selectedRange.startLine : undefined)
+              }
+            >
+              <ExternalLink className="size-3.5" />
+            </IconActionButton>
           ) : null}
         </div>
       </div>

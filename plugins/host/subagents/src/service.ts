@@ -1,7 +1,15 @@
 // SubagentService (`ctx.subagents`): non-blocking spawn, monotonic permission clamping, event-driven wait_agents, and mailbox delivery.
 
 import { type Context, Service } from "@deepseek-ai/cordis";
-import { isId, type ModelId, type ProjectId, type SessionId, SokamiError, type TurnId } from "@sokami/contracts";
+import {
+  isId,
+  type ModelId,
+  type ProjectId,
+  projectRewindableLog,
+  type SessionId,
+  SokamiError,
+  type TurnId,
+} from "@sokami/contracts";
 import type { GitService } from "@sokami/host-git";
 import type { ModelService } from "@sokami/host-models";
 import type { ModelProtocol, ReasoningLevel } from "@sokami/host-models/protocol";
@@ -173,17 +181,25 @@ export class SubagentService extends Service {
     return Math.min(MAX_GLOBAL_CONCURRENT_CAP, Math.max(this.getMaxConcurrent() * 3, 15));
   }
 
-  private extractLastAssistantOutcome(sessionId: SessionId): {
+  private extractLastAssistantOutcome(
+    sessionId: SessionId,
+    targetTurnId?: TurnId | null,
+  ): {
     text: string | undefined;
     errorMessage: string | undefined;
   } {
     let text: string | undefined;
     let errorMessage: string | undefined;
     try {
-      const events = this.deps.sessions.getEvents(sessionId);
-      for (let i = events.length - 1; i >= 0; i--) {
-        const ev = events[i];
+      const { active } = projectRewindableLog(this.deps.sessions.getEvents(sessionId), (ev) =>
+        ev.type === "session.rewound" ? ev.body.keepThroughSeq : undefined,
+      );
+      for (let i = active.length - 1; i >= 0; i--) {
+        const ev = active[i];
         if (ev?.type !== "assistant.message") continue;
+        // Scope to the child's own completed/failed turn so a failed or interrupted forked subagent never leaks
+        // an inherited parent `assistant.message` as its `summaryText` or `lastReplyPreview`.
+        if (targetTurnId !== undefined && targetTurnId !== null && ev.turnId !== targetTurnId) continue;
         if (errorMessage === undefined && ev.body.output.outcome === "failed" && ev.body.output.error !== undefined) {
           errorMessage = ev.body.output.error.message || ev.body.output.error.code;
         }
@@ -214,7 +230,7 @@ export class SubagentService extends Service {
     if (cached !== undefined && cached.turnId === turnId) {
       return { text: cached.text, errorMessage: cached.errorMessage };
     }
-    const outcome = this.extractLastAssistantOutcome(summary.id);
+    const outcome = this.extractLastAssistantOutcome(summary.id, turnId);
     this.replyPreviewCache.set(summary.id, { turnId, ...outcome });
     return outcome;
   }
@@ -395,7 +411,8 @@ export class SubagentService extends Service {
             parentSummary.reasoning !== "off" && defModel.reasoningLevels.includes(parentSummary.reasoning)
               ? parentSummary.reasoning
               : "off";
-          return { modelId: defModel.id, protocol: null, reasoning, reasoningLevels: defModel.reasoningLevels };
+          const protocol: ModelProtocol | null = defModel.id === parentSummary.modelId ? parentSummary.protocol : null;
+          return { modelId: defModel.id, protocol, reasoning, reasoningLevels: defModel.reasoningLevels };
         }
       }
       const parentModel = models?.getModel(parentSummary.modelId);
@@ -451,7 +468,7 @@ export class SubagentService extends Service {
     if (summary.kind !== "subagent" || summary.parentSessionId === undefined) return;
     // Update reply preview cache right away for O(1) subsequent `subagents/list` queries.
     const resolvedTurnId = turnId ?? summary.lastTurn?.id;
-    const outcome = this.extractLastAssistantOutcome(summary.id);
+    const outcome = this.extractLastAssistantOutcome(summary.id, resolvedTurnId);
     this.replyPreviewCache.set(summary.id, { turnId: resolvedTurnId ?? null, ...outcome });
 
     // If a queued follow-up turn is starting immediately on this child, do NOT emit premature terminal completion!
@@ -546,6 +563,31 @@ export class SubagentService extends Service {
    * `spawn_agent.execute()` and announced via the child's trailing `subagent-policy` context message.
    */
   buildToolsForSession(scope: ToolScopeContext): ToolDefinition[] {
+    const toolError = (text: string, outcome: "error" | "denied" | "interrupted" = "error") => ({
+      content: [{ type: "text" as const, text }],
+      isError: true as const,
+      outcome,
+    });
+    const requireOwnedChild = (agentSessionId: SessionId, parentSessionId: SessionId) => {
+      const child = this.deps.sessions.getSummary(agentSessionId);
+      return child !== undefined && child.parentSessionId === parentSessionId
+        ? { ok: true as const, child }
+        : { ok: false as const, error: toolError(`Subagent "${agentSessionId}" does not belong to this session.`) };
+    };
+    const checkConcurrencyLimits = (parentSessionId: SessionId) => {
+      const pendingForParent = this.pendingSpawnsByParent.get(parentSessionId) ?? 0;
+      if (this.countActiveSubagents(parentSessionId) + pendingForParent >= this.getMaxConcurrent()) {
+        return toolError(
+          `Maximum concurrent subagents (${this.getMaxConcurrent()}) reached; wait for or stop an active subagent first.`,
+        );
+      }
+      if (this.countActiveSubagents() + this.pendingSpawnsTotal >= this.getGlobalMaxConcurrent()) {
+        return toolError(
+          `Global concurrent subagent limit (${this.getGlobalMaxConcurrent()}) reached; wait for or stop active subagents first.`,
+        );
+      }
+      return undefined;
+    };
     const tools: ToolDefinition[] = [];
 
     tools.push({
@@ -589,36 +631,15 @@ export class SubagentService extends Service {
       }),
       execute: async (rawArgs, execCtx) => {
         const parsed = spawnArgsSchema.safeParse(rawArgs);
-        if (!parsed.success) {
-          return {
-            content: [{ type: "text", text: `Invalid spawn_agent arguments: ${parsed.error.message}` }],
-            isError: true,
-            outcome: "error",
-          };
-        }
+        if (!parsed.success) return toolError(`Invalid spawn_agent arguments: ${parsed.error.message}`);
         const parent = this.deps.sessions.getSummary(execCtx.sessionId);
-        if (parent === undefined) {
-          return { content: [{ type: "text", text: "Parent session not found." }], isError: true, outcome: "error" };
-        }
+        if (parent === undefined) return toolError("Parent session not found.");
         const parentDepth = parent.delegationDepth ?? 0;
         if (parentDepth >= this.getMaxDepth()) {
-          return {
-            content: [{ type: "text", text: `Subagent delegation depth limit (${this.getMaxDepth()}) reached.` }],
-            isError: true,
-            outcome: "denied",
-          };
+          return toolError(`Subagent delegation depth limit (${this.getMaxDepth()}) reached.`, "denied");
         }
         if (parsed.data.isolation === "worktree" && parent.projectId === null) {
-          return {
-            content: [
-              {
-                type: "text",
-                text: "Worktree isolation requires a registered Git project; this session has no project.",
-              },
-            ],
-            isError: true,
-            outcome: "error",
-          };
+          return toolError("Worktree isolation requires a registered Git project; this session has no project.");
         }
 
         const selection = this.resolveRequestedModel(parent, parsed.data.model);
@@ -628,46 +649,15 @@ export class SubagentService extends Service {
           selection.reasoningLevels !== undefined &&
           !selection.reasoningLevels.includes(reasoning)
         ) {
-          return {
-            content: [
-              {
-                type: "text",
-                text: `Reasoning level "${reasoning}" is not supported by the selected subagent model (supported: ${selection.reasoningLevels.join(", ") || "off"}).`,
-              },
-            ],
-            isError: true,
-            outcome: "error",
-          };
+          return toolError(
+            `Reasoning level "${reasoning}" is not supported by the selected subagent model (supported: ${selection.reasoningLevels.join(", ") || "off"}).`,
+          );
         }
 
         // Synchronously reserve per-parent and global concurrency slots BEFORE any `await` to eliminate TOCTOU races.
+        const limitErr = checkConcurrencyLimits(parent.id);
+        if (limitErr !== undefined) return limitErr;
         const pendingForParent = this.pendingSpawnsByParent.get(parent.id) ?? 0;
-        const activeForParent = this.countActiveSubagents(parent.id);
-        if (activeForParent + pendingForParent >= this.getMaxConcurrent()) {
-          return {
-            content: [
-              {
-                type: "text",
-                text: `Maximum concurrent subagents (${this.getMaxConcurrent()}) reached; wait for or stop an active subagent first.`,
-              },
-            ],
-            isError: true,
-            outcome: "error",
-          };
-        }
-        const activeTotal = this.countActiveSubagents();
-        if (activeTotal + this.pendingSpawnsTotal >= this.getGlobalMaxConcurrent()) {
-          return {
-            content: [
-              {
-                type: "text",
-                text: `Global concurrent subagent limit (${this.getGlobalMaxConcurrent()}) reached; wait for or stop active subagents first.`,
-              },
-            ],
-            isError: true,
-            outcome: "error",
-          };
-        }
 
         this.pendingSpawnsByParent.set(parent.id, pendingForParent + 1);
         this.pendingSpawnsTotal += 1;
@@ -677,24 +667,14 @@ export class SubagentService extends Service {
         try {
           if (parsed.data.isolation === "worktree" && parent.projectId !== null) {
             const git = this.deps.getGit();
-            if (git === undefined) {
-              return {
-                content: [{ type: "text", text: "Git worktree isolation is unavailable in this Host profile." }],
-                isError: true,
-                outcome: "error",
-              };
-            }
+            if (git === undefined) return toolError("Git worktree isolation is unavailable in this Host profile.");
             const wt = await git.createManagedWorktree(parent.projectId, { slug: parsed.data.role });
             worktree = { id: wt.worktreeId, path: wt.path, branch: wt.branch, baseBranch: wt.baseBranch };
             if (execCtx.signal.aborted) {
               await git
                 .cleanupManagedWorktree(parent.projectId, { path: wt.path, deleteBranch: true, force: true })
                 .catch(() => {});
-              return {
-                content: [{ type: "text", text: "Subagent spawn cancelled because the parent turn was stopped." }],
-                isError: true,
-                outcome: "interrupted",
-              };
+              return toolError("Subagent spawn cancelled because the parent turn was stopped.", "interrupted");
             }
           }
 
@@ -814,19 +794,10 @@ export class SubagentService extends Service {
         }),
         execute: async (rawArgs, execCtx) => {
           const parsed = sendMessageArgsSchema.safeParse(rawArgs);
-          if (!parsed.success) {
-            return { content: [{ type: "text", text: parsed.error.message }], isError: true, outcome: "error" };
-          }
-          const child = this.deps.sessions.getSummary(parsed.data.agentSessionId);
-          if (child === undefined || child.parentSessionId !== execCtx.sessionId) {
-            return {
-              content: [
-                { type: "text", text: `Subagent "${parsed.data.agentSessionId}" does not belong to this session.` },
-              ],
-              isError: true,
-              outcome: "error",
-            };
-          }
+          if (!parsed.success) return toolError(parsed.error.message);
+          const owned = requireOwnedChild(parsed.data.agentSessionId, execCtx.sessionId);
+          if (!owned.ok) return owned.error;
+          const { child } = owned;
           if (this.isSessionRunning(child.id)) {
             const queueMode = parsed.data.mode === "followup" ? "queue" : "steer";
             this.deps.sessions.enqueueTurn(child.id, { text: parsed.data.message, mode: queueMode });
@@ -842,33 +813,8 @@ export class SubagentService extends Service {
             };
           }
           // Enforce concurrency limits when reactivating a finished subagent.
-          const activeForParent = this.countActiveSubagents(execCtx.sessionId);
-          const pendingForParent = this.pendingSpawnsByParent.get(execCtx.sessionId) ?? 0;
-          if (activeForParent + pendingForParent >= this.getMaxConcurrent()) {
-            return {
-              content: [
-                {
-                  type: "text",
-                  text: `Maximum concurrent subagents (${this.getMaxConcurrent()}) reached; wait for or stop an active subagent first.`,
-                },
-              ],
-              isError: true,
-              outcome: "error",
-            };
-          }
-          const activeTotal = this.countActiveSubagents();
-          if (activeTotal + this.pendingSpawnsTotal >= this.getGlobalMaxConcurrent()) {
-            return {
-              content: [
-                {
-                  type: "text",
-                  text: `Global concurrent subagent limit (${this.getGlobalMaxConcurrent()}) reached; wait for or stop active subagents first.`,
-                },
-              ],
-              isError: true,
-              outcome: "error",
-            };
-          }
+          const limitErr = checkConcurrencyLimits(execCtx.sessionId);
+          if (limitErr !== undefined) return limitErr;
           this.deps.sessions.startTurn(child.id, { text: parsed.data.message });
           this.deps.getRpc()?.notify("subagents/updated", { parentSessionId: execCtx.sessionId });
           return {
@@ -928,9 +874,7 @@ export class SubagentService extends Service {
             };
           }
           const parsed = waitArgsSchema.safeParse(rawArgs);
-          if (!parsed.success) {
-            return { content: [{ type: "text", text: parsed.error.message }], isError: true, outcome: "error" };
-          }
+          if (!parsed.success) return toolError(parsed.error.message);
           const mode = parsed.data.mode ?? "all";
           const timeoutSec = Math.min(
             MAX_WAIT_TIMEOUT_SEC,
@@ -1141,19 +1085,10 @@ export class SubagentService extends Service {
         }),
         execute: async (rawArgs, execCtx) => {
           const parsed = stopArgsSchema.safeParse(rawArgs);
-          if (!parsed.success) {
-            return { content: [{ type: "text", text: parsed.error.message }], isError: true, outcome: "error" };
-          }
-          const child = this.deps.sessions.getSummary(parsed.data.agentSessionId);
-          if (child === undefined || child.parentSessionId !== execCtx.sessionId) {
-            return {
-              content: [
-                { type: "text", text: `Subagent "${parsed.data.agentSessionId}" does not belong to this session.` },
-              ],
-              isError: true,
-              outcome: "error",
-            };
-          }
+          if (!parsed.success) return toolError(parsed.error.message);
+          const owned = requireOwnedChild(parsed.data.agentSessionId, execCtx.sessionId);
+          if (!owned.ok) return owned.error;
+          const { child } = owned;
           await this.stopSubagent(child.id);
           return {
             content: [{ type: "text", text: `Stopped subagent ${child.id}.` }],
@@ -1207,46 +1142,20 @@ export class SubagentService extends Service {
         }),
         execute: async (rawArgs, execCtx) => {
           const parsed = cleanupWorktreeArgsSchema.safeParse(rawArgs);
-          if (!parsed.success) {
-            return { content: [{ type: "text", text: parsed.error.message }], isError: true, outcome: "error" };
-          }
-          const child = this.deps.sessions.getSummary(parsed.data.agentSessionId);
-          if (child === undefined || child.parentSessionId !== execCtx.sessionId) {
-            return {
-              content: [
-                { type: "text", text: `Subagent "${parsed.data.agentSessionId}" does not belong to this session.` },
-              ],
-              isError: true,
-              outcome: "error",
-            };
-          }
+          if (!parsed.success) return toolError(parsed.error.message);
+          const owned = requireOwnedChild(parsed.data.agentSessionId, execCtx.sessionId);
+          if (!owned.ok) return owned.error;
+          const { child } = owned;
           if (child.worktree === undefined || child.projectId === null) {
-            return {
-              content: [{ type: "text", text: `Subagent "${child.id}" does not have an attached managed worktree.` }],
-              isError: true,
-              outcome: "error",
-            };
+            return toolError(`Subagent "${child.id}" does not have an attached managed worktree.`);
           }
           if (this.isSessionRunning(child.id)) {
-            return {
-              content: [
-                {
-                  type: "text",
-                  text: `Subagent "${child.id}" is still running; wait for or stop it before cleaning up its worktree.`,
-                },
-              ],
-              isError: true,
-              outcome: "error",
-            };
+            return toolError(
+              `Subagent "${child.id}" is still running; wait for or stop it before cleaning up its worktree.`,
+            );
           }
           const git = this.deps.getGit();
-          if (git === undefined) {
-            return {
-              content: [{ type: "text", text: "Git service is unavailable in this Host profile." }],
-              isError: true,
-              outcome: "error",
-            };
-          }
+          if (git === undefined) return toolError("Git service is unavailable in this Host profile.");
           const deleteBranch = parsed.data.deleteBranch ?? true;
           const force = parsed.data.force ?? false;
           const wt = child.worktree;

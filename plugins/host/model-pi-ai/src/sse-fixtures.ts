@@ -26,9 +26,6 @@ const RESPONSES_ITEM = {
   content: [{ type: "output_text", text: "hello", annotations: [] }],
 };
 
-/** The text every fixture answers with. */
-export const FIXTURE_TEXT = "hello";
-
 /** The body of a streaming response that says `hello` and ends normally, per protocol. */
 export const SSE_FIXTURES: Record<ModelProtocol, string> = {
   "openai-completions": sse([

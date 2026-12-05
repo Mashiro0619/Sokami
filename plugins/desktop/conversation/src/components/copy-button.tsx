@@ -1,7 +1,7 @@
 // A "copy" button: after a successful write it shows a check mark for two seconds.
 
 import { Button } from "@sokami/ui-desktop/components/button";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
+import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
 import { Check, Copy } from "lucide-react";
 import { useEffect, useState } from "react";
 
@@ -9,6 +9,8 @@ const COPIED_FEEDBACK_MS = 2000;
 
 export interface CopyButtonProps {
   label: string;
+  /** Shown in the tooltip and live region briefly after copying succeeds. */
+  copiedLabel?: string;
   /** `text`: the label stands next to the icon. `icon`: the label is the button's name and its tooltip. */
   variant: "icon" | "text";
   disabled?: boolean;
@@ -17,7 +19,7 @@ export interface CopyButtonProps {
 }
 
 /** Keeps the check mark as its own state: it is nobody else's business. */
-export function CopyButton({ label, variant, disabled = false, onCopy }: CopyButtonProps) {
+export function CopyButton({ label, copiedLabel, variant, disabled = false, onCopy }: CopyButtonProps) {
   const [copied, setCopied] = useState(false);
   // The timer belongs to the browser, not to React state: cleared when the flag flips or on unmount.
   useEffect(() => {
@@ -31,24 +33,31 @@ export function CopyButton({ label, variant, disabled = false, onCopy }: CopyBut
       if (written) setCopied(true);
     });
   };
+  const activeLabel = copied && copiedLabel !== undefined ? copiedLabel : label;
   const icon = copied ? <Check /> : <Copy />;
+  const announcement =
+    copiedLabel === undefined ? null : (
+      <span aria-live="polite" aria-atomic="true" className="sr-only">
+        {copied ? copiedLabel : ""}
+      </span>
+    );
   if (variant === "text") {
     return (
-      <Button variant="ghost" size="xs" disabled={disabled} onClick={copy}>
-        {icon}
-        {label}
-      </Button>
+      <>
+        <Button variant="ghost" size="xs" disabled={disabled} onClick={copy}>
+          {icon}
+          {activeLabel}
+        </Button>
+        {announcement}
+      </>
     );
   }
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={<Button variant="ghost" size="icon-xs" aria-label={label} disabled={disabled} />}
-        onClick={copy}
-      >
+    <>
+      <IconActionButton tooltip={activeLabel} size="icon-xs" disabled={disabled} onClick={copy}>
         {icon}
-      </TooltipTrigger>
-      <TooltipContent>{label}</TooltipContent>
-    </Tooltip>
+      </IconActionButton>
+      {announcement}
+    </>
   );
 }

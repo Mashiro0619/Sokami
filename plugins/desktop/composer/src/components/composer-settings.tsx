@@ -9,6 +9,10 @@ import type { ComposerSettingsProps } from "../entries.ts";
 import {
   DEFAULT_LARGE_PASTE_CHARS,
   DEFAULT_LARGE_PASTE_LINES,
+  MAX_LARGE_PASTE_CHARS,
+  MAX_LARGE_PASTE_LINES,
+  MIN_LARGE_PASTE_CHARS,
+  MIN_LARGE_PASTE_LINES,
   type MidTurnSendMode,
   type SendKeyMode,
 } from "../settings.ts";
@@ -45,8 +49,8 @@ export function ComposerSettingsSection({
   const [linesDraft, setLinesDraft] = useState(String(savedLines));
   const [sendKeyFailed, setSendKeyFailed] = useState(false);
   const [midTurnFailed, setMidTurnFailed] = useState(false);
-  const [pasteCharsFailed, setPasteCharsFailed] = useState(false);
-  const [pasteLinesFailed, setPasteLinesFailed] = useState(false);
+  const [pasteCharsError, setPasteCharsError] = useState<string | null>(null);
+  const [pasteLinesError, setPasteLinesError] = useState<string | null>(null);
 
   useEffect(() => {
     setCharsDraft(String(savedChars));
@@ -72,38 +76,60 @@ export function ComposerSettingsSection({
   };
 
   const commitChars = (): void => {
-    const parsed = Number(charsDraft.trim());
-    if (!Number.isFinite(parsed)) {
+    const raw = charsDraft.trim();
+    if (raw === "") {
       setCharsDraft(String(savedChars));
+      setPasteCharsError(null);
       return;
     }
-    const clamped = Math.max(200, Math.min(100_000, Math.round(parsed)));
-    setCharsDraft(String(clamped));
-    if (clamped !== savedChars) {
-      onSetLargePasteChars(clamped).then(
-        () => setPasteCharsFailed(false),
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || !Number.isInteger(parsed)) {
+      setCharsDraft(String(savedChars));
+      setPasteCharsError(t("composer.settings.outOfRange", { min: MIN_LARGE_PASTE_CHARS, max: MAX_LARGE_PASTE_CHARS }));
+      return;
+    }
+    if (parsed < MIN_LARGE_PASTE_CHARS || parsed > MAX_LARGE_PASTE_CHARS) {
+      setPasteCharsError(t("composer.settings.outOfRange", { min: MIN_LARGE_PASTE_CHARS, max: MAX_LARGE_PASTE_CHARS }));
+      return;
+    }
+    setPasteCharsError(null);
+    setCharsDraft(String(parsed));
+    if (parsed !== savedChars) {
+      onSetLargePasteChars(parsed).then(
+        () => setPasteCharsError(null),
         () => {
           setCharsDraft(String(savedChars));
-          setPasteCharsFailed(true);
+          setPasteCharsError(t("composer.settings.saveFailed"));
         },
       );
     }
   };
 
   const commitLines = (): void => {
-    const parsed = Number(linesDraft.trim());
-    if (!Number.isFinite(parsed)) {
+    const raw = linesDraft.trim();
+    if (raw === "") {
       setLinesDraft(String(savedLines));
+      setPasteLinesError(null);
       return;
     }
-    const clamped = Math.max(5, Math.min(2_000, Math.round(parsed)));
-    setLinesDraft(String(clamped));
-    if (clamped !== savedLines) {
-      onSetLargePasteLines(clamped).then(
-        () => setPasteLinesFailed(false),
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || !Number.isInteger(parsed)) {
+      setLinesDraft(String(savedLines));
+      setPasteLinesError(t("composer.settings.outOfRange", { min: MIN_LARGE_PASTE_LINES, max: MAX_LARGE_PASTE_LINES }));
+      return;
+    }
+    if (parsed < MIN_LARGE_PASTE_LINES || parsed > MAX_LARGE_PASTE_LINES) {
+      setPasteLinesError(t("composer.settings.outOfRange", { min: MIN_LARGE_PASTE_LINES, max: MAX_LARGE_PASTE_LINES }));
+      return;
+    }
+    setPasteLinesError(null);
+    setLinesDraft(String(parsed));
+    if (parsed !== savedLines) {
+      onSetLargePasteLines(parsed).then(
+        () => setPasteLinesError(null),
         () => {
           setLinesDraft(String(savedLines));
-          setPasteLinesFailed(true);
+          setPasteLinesError(t("composer.settings.saveFailed"));
         },
       );
     }
@@ -166,16 +192,20 @@ export function ComposerSettingsSection({
       <SettingRow
         title={t("composer.settings.largePasteChars")}
         description={t("composer.settings.largePasteCharsHint")}
-        below={pasteCharsFailed ? <RowError>{t("composer.settings.saveFailed")}</RowError> : undefined}
+        below={pasteCharsError !== null ? <RowError>{pasteCharsError}</RowError> : undefined}
       >
         <InputGroup className="w-32">
           <InputGroupInput
             type="text"
             inputMode="numeric"
             aria-label={t("composer.settings.largePasteChars")}
+            aria-invalid={pasteCharsError !== null}
             disabled={!connected}
             value={charsDraft}
-            onChange={(e) => setCharsDraft(e.target.value.replace(/[^\d]/g, ""))}
+            onChange={(e) => {
+              setCharsDraft(e.target.value.replace(/[^\d]/g, ""));
+              if (pasteCharsError !== null) setPasteCharsError(null);
+            }}
             onBlur={commitChars}
             onKeyDown={(e) => {
               if (!e.nativeEvent.isComposing && e.keyCode !== 229 && e.key === "Enter") {
@@ -191,16 +221,20 @@ export function ComposerSettingsSection({
       <SettingRow
         title={t("composer.settings.largePasteLines")}
         description={t("composer.settings.largePasteLinesHint")}
-        below={pasteLinesFailed ? <RowError>{t("composer.settings.saveFailed")}</RowError> : undefined}
+        below={pasteLinesError !== null ? <RowError>{pasteLinesError}</RowError> : undefined}
       >
         <InputGroup className="w-32">
           <InputGroupInput
             type="text"
             inputMode="numeric"
             aria-label={t("composer.settings.largePasteLines")}
+            aria-invalid={pasteLinesError !== null}
             disabled={!connected}
             value={linesDraft}
-            onChange={(e) => setLinesDraft(e.target.value.replace(/[^\d]/g, ""))}
+            onChange={(e) => {
+              setLinesDraft(e.target.value.replace(/[^\d]/g, ""));
+              if (pasteLinesError !== null) setPasteLinesError(null);
+            }}
             onBlur={commitLines}
             onKeyDown={(e) => {
               if (!e.nativeEvent.isComposing && e.keyCode !== 229 && e.key === "Enter") {

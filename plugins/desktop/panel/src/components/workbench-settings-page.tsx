@@ -6,6 +6,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { SettingGroup, SettingRow } from "@sokami/ui-desktop/composed/setting-row";
+import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { WorkbenchSettingsPageProps } from "../entries.ts";
@@ -34,6 +35,8 @@ export function WorkbenchSettingsPage({
   const [draftCustom, setDraftCustom] = useState(savedCustom);
   const [savingIde, setSavingIde] = useState(false);
   const [savingCustom, setSavingCustom] = useState(false);
+  const detectingSlow = useLasting(detecting);
+  const savingCustomSlow = useLasting(savingCustom);
   const [ideError, setIdeError] = useState(false);
   const [customError, setCustomError] = useState(false);
   const [savedIndicator, setSavedIndicator] = useState(false);
@@ -108,7 +111,7 @@ export function WorkbenchSettingsPage({
               </SelectContent>
             </Select>
             <Button variant="outline" size="sm" disabled={detecting} onClick={onRefreshIdes}>
-              {detecting ? <Spinner className="size-3.5" /> : <RefreshCw className="size-3.5" />}
+              {detectingSlow ? <Spinner className="size-3.5" /> : <RefreshCw className="size-3.5" />}
               <span>{t("panel.settings.redetect")}</span>
             </Button>
           </div>
@@ -136,6 +139,7 @@ export function WorkbenchSettingsPage({
                 setSavedIndicator(false);
               }}
               onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                 if (event.key === "Enter" && customDirty) {
                   event.preventDefault();
                   handleSaveCustom();
@@ -148,7 +152,7 @@ export function WorkbenchSettingsPage({
               disabled={!connected || savingCustom || !customDirty}
               onClick={handleSaveCustom}
             >
-              {savingCustom ? <Spinner className="size-3.5" /> : null}
+              {savingCustomSlow ? <Spinner className="size-3.5" /> : null}
               <span>{savedIndicator && !customDirty ? t("panel.settings.saved") : t("panel.settings.save")}</span>
             </Button>
           </div>

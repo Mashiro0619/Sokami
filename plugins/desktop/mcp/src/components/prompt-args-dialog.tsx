@@ -2,8 +2,8 @@
 
 import type { Translate } from "@sokami/desktop-i18n";
 import type { Target } from "@sokami/desktop-sessions";
+import type { SourceHook } from "@sokami/desktop-slots";
 import type { McpPromptInfo } from "@sokami/host-mcp/protocol";
-import type { Source } from "@sokami/store";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
 import {
@@ -16,7 +16,7 @@ import {
 } from "@sokami/ui-desktop/components/dialog";
 import { Field, FieldDescription, FieldLabel } from "@sokami/ui-desktop/components/field";
 import { Input } from "@sokami/ui-desktop/components/input";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useState } from "react";
 
 export interface PendingPromptArgs {
   readonly prompt: McpPromptInfo;
@@ -26,18 +26,20 @@ export interface PendingPromptArgs {
 
 export interface PromptArgsDialogProps {
   readonly t: Translate;
-  readonly pendingSource: Source<PendingPromptArgs | null>;
+  readonly usePending: SourceHook<PendingPromptArgs | null>;
   onSubmit(pending: PendingPromptArgs, args: Record<string, string>): Promise<void>;
   onClose(): void;
 }
 
-export function PromptArgsDialog({ t, pendingSource, onSubmit, onClose }: PromptArgsDialogProps) {
-  const pending = useSyncExternalStore(pendingSource.subscribe, pendingSource.getSnapshot);
+export function PromptArgsDialog({ t, usePending, onSubmit, onClose }: PromptArgsDialogProps) {
+  const pending = usePending();
+  const [renderedPending, setRenderedPending] = useState<PendingPromptArgs | null>(pending);
   const [values, setValues] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     if (pending === null) return;
+    setRenderedPending(pending);
     const init: Record<string, string> = {};
     for (const arg of pending.prompt.arguments ?? []) {
       init[arg.name] = "";
@@ -46,13 +48,14 @@ export function PromptArgsDialog({ t, pendingSource, onSubmit, onClose }: Prompt
     setSubmitting(false);
   }, [pending]);
 
-  if (pending === null) return null;
+  const active = pending ?? renderedPending;
+  if (active === null) return null;
 
-  const argsDef = pending.prompt.arguments ?? [];
+  const argsDef = active.prompt.arguments ?? [];
   const missingRequired = argsDef.some((arg) => arg.required === true && (values[arg.name] ?? "").trim() === "");
 
   const handleSubmit = async (): Promise<void> => {
-    if (submitting || missingRequired) return;
+    if (pending === null || submitting || missingRequired) return;
     const filled: Record<string, string> = {};
     for (const arg of argsDef) {
       const raw = values[arg.name] ?? "";
@@ -73,15 +76,18 @@ export function PromptArgsDialog({ t, pendingSource, onSubmit, onClose }: Prompt
 
   return (
     <Dialog
-      open
+      open={pending !== null}
       onOpenChange={(open) => {
         if (!open && !submitting) onClose();
+      }}
+      onOpenChangeComplete={(open) => {
+        if (!open) setRenderedPending(null);
       }}
     >
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{t("mcp.promptDialog.title")}</DialogTitle>
-          <DialogDescription>{t("mcp.promptDialog.description", { name: pending.commandName })}</DialogDescription>
+          <DialogDescription>{t("mcp.promptDialog.description", { name: active.commandName })}</DialogDescription>
         </DialogHeader>
 
         <div className="flex flex-col gap-3">

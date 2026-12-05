@@ -1,7 +1,8 @@
 // SessionService: ctx.sessions. Sessions, their content, turns, compactions, audit events, queue and drafts.
 
+import { realpathSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { type Context, Service } from "@deepseek-ai/cordis";
 import {
   type ApprovalId,
@@ -18,7 +19,7 @@ import {
   type TurnId,
 } from "@sokami/contracts";
 import type { ModelService } from "@sokami/host-models";
-import type { ModelConfigErrorCode, ModelImagePart, ModelProtocol, ReasoningLevel } from "@sokami/host-models/protocol";
+import type { ModelConfigErrorCode, ModelProtocol, ReasoningLevel } from "@sokami/host-models/protocol";
 import type { ProjectErrorCode } from "@sokami/host-projects/protocol";
 import type { PromptService } from "@sokami/host-prompts";
 import type { ResourceService } from "@sokami/host-resources";
@@ -49,13 +50,16 @@ import {
   TurnErrorCode,
   type UserAttachment,
 } from "./protocol.ts";
-import { type SessionContextSource, type StopGateHook, sessionTopic, type TurnRunner } from "./run-turn.ts";
+import {
+  hydrateResourceImages,
+  type SessionContextSource,
+  type StopGateHook,
+  sessionTopic,
+  type TurnRunner,
+} from "./run-turn.ts";
 import { type DraftKind, queuedMessageMatchesVersion, type SessionStore } from "./store.ts";
 import { type ProjectLookup, readSummary, registeredProject } from "./summary.ts";
-import { extractActiveShellFromTools, localDate, renderSystemPrompt, SYSTEM_PROMPT_VERSION } from "./system-prompt.ts";
-
-const MODEL_IMAGE_MAX_DIM = 1568;
-const MODEL_IMAGE_MAX_BYTES = 4 * 1024 * 1024;
+import { localDate, renderSystemPrompt, SYSTEM_PROMPT_VERSION } from "./system-prompt.ts";
 
 /** Decision returned by a `UserPromptSubmit` hook before a new turn begins. */
 export type BeforeUserMessageDecision =
@@ -79,6 +83,8 @@ export interface SessionServiceParts {
   rpc: Pick<RpcService, "notify" | "notifyTopic" | "subscribe" | "unsubscribe" | "clearTopic">;
   models: Pick<ModelService, "getModel" | "getProvider" | "resolveProtocols" | "resolveEffectiveBaseUrl" | "stream">;
   project: ProjectLookup;
+  /** Returns registered active project paths so deleting a standalone session never deletes a registered project directory. */
+  listProjectPaths?: () => readonly string[];
   getResources?: () =>
     | Pick<
         ResourceService,
@@ -89,7 +95,8 @@ export interface SessionServiceParts {
     | (Pick<ToolService, "listModelDefinitions"> & Partial<Pick<ToolService, "resolveModelDefinitions">>)
     | undefined;
   getPrompts?: () =>
-    | Pick<PromptService, "resolveSlot" | "renderSystem" | "resolveToolDescriptionOverrides">
+    | (Pick<PromptService, "resolveSlot" | "renderSystem" | "resolveToolDescriptionOverrides"> &
+        Partial<Pick<PromptService, "renderEnvironment">>)
     | undefined;
   getSettings?: () => Pick<SettingsService, "get"> | undefined;
   dataDir?: () => string | undefined;
@@ -135,37 +142,29 @@ export class SessionService extends Service {
     this.parts = parts;
   }
 
-  /** Registers a disposable context source injected once per active window (`skills-catalog`, `memory-index`, `mcp-catalog`). */
-  registerContextSource(source: SessionContextSource): () => void {
+  private registerInList<T>(list: T[], item: T): () => void {
     return this.ctx.effect(() => {
-      this.contextSources.push(source);
+      list.push(item);
       return () => {
-        const index = this.contextSources.indexOf(source);
-        if (index !== -1) this.contextSources.splice(index, 1);
+        const index = list.indexOf(item);
+        if (index !== -1) list.splice(index, 1);
       };
     });
+  }
+
+  /** Registers a disposable context source injected once per active window (`skills-catalog`, `memory-index`, `mcp-catalog`). */
+  registerContextSource(source: SessionContextSource): () => void {
+    return this.registerInList(this.contextSources, source);
   }
 
   /** Registers a disposable hook run before a user prompt starts a turn (`UserPromptSubmit`). */
   addBeforeUserMessageHook(hook: BeforeUserMessageHook): () => void {
-    return this.ctx.effect(() => {
-      this.beforeUserMessageHooks.push(hook);
-      return () => {
-        const index = this.beforeUserMessageHooks.indexOf(hook);
-        if (index !== -1) this.beforeUserMessageHooks.splice(index, 1);
-      };
-    });
+    return this.registerInList(this.beforeUserMessageHooks, hook);
   }
 
   /** Registers a disposable stop-gate hook run before a clean turn finishes (`Stop`). */
   addStopGate(gate: StopGateHook): () => void {
-    return this.ctx.effect(() => {
-      this.stopGates.push(gate);
-      return () => {
-        const index = this.stopGates.indexOf(gate);
-        if (index !== -1) this.stopGates.splice(index, 1);
-      };
-    });
+    return this.registerInList(this.stopGates, gate);
   }
 
   /** Returns true when at least one `UserPromptSubmit` before-user-message hook is registered. */
@@ -314,6 +313,24 @@ export class SessionService extends Service {
     write();
   }
 
+  private writeAuditEvent<
+    T extends "approval.requested" | "approval.resolved" | "clarification.requested" | "clarification.resolved",
+  >(
+    sessionId: SessionId,
+    turnId: TurnId,
+    type: T,
+    body: Extract<
+      Parameters<Parameters<SessionStore["write"]>[2]>[0] extends (e: infer E) => unknown ? E : never,
+      { type: T }
+    >["body"],
+  ): void {
+    const { store, now } = this.parts;
+    if (store.summary(sessionId) === undefined) return;
+    store.write(sessionId, now(), (append) => {
+      append({ type, turnId, body } as Parameters<typeof append>[0]);
+    });
+  }
+
   /** Records an immutable `approval.requested` audit event inside `turnId`. */
   recordApprovalRequested(
     sessionId: SessionId,
@@ -328,22 +345,14 @@ export class SessionService extends Service {
       paths?: string[];
     },
   ): void {
-    const { store, now } = this.parts;
-    if (store.summary(sessionId) === undefined) return;
-    store.write(sessionId, now(), (append) => {
-      append({
-        type: "approval.requested",
-        turnId,
-        body: {
-          approvalId: input.approvalId,
-          toolName: input.toolName,
-          summary: input.summary,
-          riskLevel: input.riskLevel,
-          reason: input.reason,
-          ...(input.command === undefined ? {} : { command: input.command }),
-          ...(input.paths === undefined ? {} : { paths: input.paths }),
-        },
-      });
+    this.writeAuditEvent(sessionId, turnId, "approval.requested", {
+      approvalId: input.approvalId,
+      toolName: input.toolName,
+      summary: input.summary,
+      riskLevel: input.riskLevel,
+      reason: input.reason,
+      ...(input.command === undefined ? {} : { command: input.command }),
+      ...(input.paths === undefined ? {} : { paths: input.paths }),
     });
   }
 
@@ -357,18 +366,10 @@ export class SessionService extends Service {
       reason?: string;
     },
   ): void {
-    const { store, now } = this.parts;
-    if (store.summary(sessionId) === undefined) return;
-    store.write(sessionId, now(), (append) => {
-      append({
-        type: "approval.resolved",
-        turnId,
-        body: {
-          approvalId: input.approvalId,
-          decision: input.decision,
-          ...(input.reason === undefined ? {} : { reason: input.reason }),
-        },
-      });
+    this.writeAuditEvent(sessionId, turnId, "approval.resolved", {
+      approvalId: input.approvalId,
+      decision: input.decision,
+      ...(input.reason === undefined ? {} : { reason: input.reason }),
     });
   }
 
@@ -378,18 +379,10 @@ export class SessionService extends Service {
     turnId: TurnId,
     input: { clarificationId: ClarificationId; questionCount: number; titles: string[] },
   ): void {
-    const { store, now } = this.parts;
-    if (store.summary(sessionId) === undefined) return;
-    store.write(sessionId, now(), (append) => {
-      append({
-        type: "clarification.requested",
-        turnId,
-        body: {
-          clarificationId: input.clarificationId,
-          questionCount: input.questionCount,
-          titles: input.titles,
-        },
-      });
+    this.writeAuditEvent(sessionId, turnId, "clarification.requested", {
+      clarificationId: input.clarificationId,
+      questionCount: input.questionCount,
+      titles: input.titles,
     });
   }
 
@@ -399,19 +392,11 @@ export class SessionService extends Service {
     turnId: TurnId,
     input: { clarificationId: ClarificationId; cancelled: boolean; skippedAll: boolean; answerCount: number },
   ): void {
-    const { store, now } = this.parts;
-    if (store.summary(sessionId) === undefined) return;
-    store.write(sessionId, now(), (append) => {
-      append({
-        type: "clarification.resolved",
-        turnId,
-        body: {
-          clarificationId: input.clarificationId,
-          cancelled: input.cancelled,
-          skippedAll: input.skippedAll,
-          answerCount: input.answerCount,
-        },
-      });
+    this.writeAuditEvent(sessionId, turnId, "clarification.resolved", {
+      clarificationId: input.clarificationId,
+      cancelled: input.cancelled,
+      skippedAll: input.skippedAll,
+      answerCount: input.answerCount,
     });
   }
 
@@ -528,6 +513,9 @@ export class SessionService extends Service {
           },
         });
       });
+      if (input.clearContext) {
+        this.parts.runner.clearCacheState(sessionId);
+      }
     };
     if (this.parts.runner.enqueuePostBatch(sessionId, write)) return;
     write();
@@ -684,11 +672,56 @@ export class SessionService extends Service {
         body: { modelId, modelName: model.name, ...(protocol === null ? {} : { protocol }), reasoning },
       }),
     );
+    this.parts.runner.clearCacheState(sessionId);
     const published = this.publish(summary);
     if (summary.lastTurn !== null) {
       this.publishMarkers(sessionId, result.seq);
     }
     return published;
+  }
+
+  private appendModelOverrideIfChanged(
+    append: Parameters<Parameters<SessionStore["fork"]>[1]>[0],
+    inherited: { modelId: ModelId; protocol: ModelProtocol | null; reasoning: ReasoningLevel },
+    desired: { modelId: ModelId; protocol: ModelProtocol | null; reasoning: ReasoningLevel },
+  ): void {
+    if (
+      inherited.modelId === desired.modelId &&
+      inherited.protocol === desired.protocol &&
+      inherited.reasoning === desired.reasoning
+    ) {
+      return;
+    }
+    const modelName = this.parts.models.getModel(desired.modelId)?.name;
+    append({
+      type: "session.model_changed",
+      turnId: null,
+      body: {
+        modelId: desired.modelId,
+        ...(modelName === undefined ? {} : { modelName }),
+        ...(desired.protocol === null ? {} : { protocol: desired.protocol }),
+        reasoning: desired.reasoning,
+      },
+    });
+  }
+
+  private cloneInheritedResources(targetId: SessionId, draftAttachments?: readonly UserAttachment[]): void {
+    const resources = this.parts.getResources?.();
+    if (resources === undefined) return;
+    const refIds: ResourceId[] = [];
+    for (const evt of this.parts.store.events(targetId)) {
+      if (evt.type === "user.message" && evt.body.attachments !== undefined) {
+        for (const att of evt.body.attachments) refIds.push(att.resourceId);
+      } else if (evt.type === "tool.result" && evt.body.resourceIds !== undefined) {
+        refIds.push(...evt.body.resourceIds);
+      } else if (evt.type === "plan.proposed" && evt.body.resourceId !== null) {
+        refIds.push(evt.body.resourceId);
+      }
+    }
+    if (draftAttachments !== undefined) {
+      for (const att of draftAttachments) refIds.push(att.resourceId);
+    }
+    if (refIds.length > 0) resources.cloneForSession(refIds, targetId);
   }
 
   fork(sessionId: SessionId, turnId: TurnId, cut: ForkCut): SessionSummary {
@@ -727,44 +760,11 @@ export class SessionService extends Service {
             body: { title: source.title, source: byUser ? "user" : "auto" },
           });
         }
-        if (
-          inherited.modelId !== source.modelId ||
-          inherited.protocol !== source.protocol ||
-          inherited.reasoning !== source.reasoning
-        ) {
-          const modelName = this.parts.models.getModel(source.modelId)?.name;
-          append({
-            type: "session.model_changed",
-            turnId: null,
-            body: {
-              modelId: source.modelId,
-              ...(modelName === undefined ? {} : { modelName }),
-              ...(source.protocol === null ? {} : { protocol: source.protocol }),
-              reasoning: source.reasoning,
-            },
-          });
-        }
+        this.appendModelOverrideIfChanged(append, inherited, source);
       },
     );
-    // Register shared resource references (many-to-many) for every inherited attachment, tool output, plan & draft
-    // so deleting the source session never orphans forked resources while keeping all ResourceIds intact!
-    const resources = this.parts.getResources?.();
-    if (resources !== undefined) {
-      const refIds: ResourceId[] = [];
-      for (const evt of store.events(targetId)) {
-        if (evt.type === "user.message" && evt.body.attachments !== undefined) {
-          for (const att of evt.body.attachments) refIds.push(att.resourceId);
-        } else if (evt.type === "tool.result" && evt.body.resourceIds !== undefined) {
-          refIds.push(...evt.body.resourceIds);
-        } else if (evt.type === "plan.proposed" && evt.body.resourceId !== null) {
-          refIds.push(evt.body.resourceId);
-        }
-      }
-      if (plan.draftAttachments !== undefined) {
-        for (const att of plan.draftAttachments) refIds.push(att.resourceId);
-      }
-      if (refIds.length > 0) resources.cloneForSession(refIds, targetId);
-    }
+    // Register shared resource references so deleting the source session never orphans forked resources.
+    this.cloneInheritedResources(targetId, plan.draftAttachments);
     this.parts.onSessionCreated?.(targetId);
     return this.publish(summary);
   }
@@ -792,7 +792,6 @@ export class SessionService extends Service {
     );
     const time = now();
     const targetId = newId("ses", time);
-    const desiredProtocol = input.protocol ?? null;
     const { summary } = store.fork(
       {
         sourceId: input.parentSessionId,
@@ -813,39 +812,14 @@ export class SessionService extends Service {
         if (openTurnId !== null) {
           append({ type: "turn.completed", turnId: openTurnId, body: { status: "completed" } });
         }
-        if (
-          inherited.modelId !== input.modelId ||
-          inherited.protocol !== desiredProtocol ||
-          inherited.reasoning !== input.reasoning
-        ) {
-          const modelName = this.parts.models.getModel(input.modelId)?.name;
-          append({
-            type: "session.model_changed",
-            turnId: null,
-            body: {
-              modelId: input.modelId,
-              ...(modelName === undefined ? {} : { modelName }),
-              ...(desiredProtocol === null ? {} : { protocol: desiredProtocol }),
-              reasoning: input.reasoning,
-            },
-          });
-        }
+        this.appendModelOverrideIfChanged(append, inherited, {
+          modelId: input.modelId,
+          protocol: input.protocol ?? null,
+          reasoning: input.reasoning,
+        });
       },
     );
-    const resources = this.parts.getResources?.();
-    if (resources !== undefined) {
-      const refIds: ResourceId[] = [];
-      for (const evt of store.events(targetId)) {
-        if (evt.type === "user.message" && evt.body.attachments !== undefined) {
-          for (const att of evt.body.attachments) refIds.push(att.resourceId);
-        } else if (evt.type === "tool.result" && evt.body.resourceIds !== undefined) {
-          refIds.push(...evt.body.resourceIds);
-        } else if (evt.type === "plan.proposed" && evt.body.resourceId !== null) {
-          refIds.push(evt.body.resourceId);
-        }
-      }
-      if (refIds.length > 0) resources.cloneForSession(refIds, targetId);
-    }
+    this.cloneInheritedResources(targetId);
     this.parts.onSessionCreated?.(targetId);
     return this.publish(summary);
   }
@@ -893,7 +867,29 @@ export class SessionService extends Service {
       }
       const dataDir = this.parts.dataDir?.();
       if (dataDir !== undefined && dataDir !== "") {
-        await rm(join(dataDir, "workspaces", sessionId), { recursive: true, force: true }).catch(() => {});
+        const scratchDir = join(dataDir, "workspaces", sessionId);
+        const canonicalize = (p: string): string => {
+          let resolved = resolve(p);
+          try {
+            resolved = realpathSync(resolved);
+          } catch {
+            // Fall back to lexical resolution when the directory does not exist yet.
+          }
+          const normalized = resolved.replaceAll("\\", "/").replace(/\/+$/, "");
+          return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+        };
+        const scratchKey = canonicalize(scratchDir);
+        const occupiedByProject = (this.parts.listProjectPaths?.() ?? []).some((projectPath) => {
+          const projectKey = canonicalize(projectPath);
+          return (
+            projectKey === scratchKey ||
+            projectKey.startsWith(`${scratchKey}/`) ||
+            scratchKey.startsWith(`${projectKey}/`)
+          );
+        });
+        if (!occupiedByProject) {
+          await rm(scratchDir, { recursive: true, force: true }).catch(() => {});
+        }
       }
       rpc.notify("session/removed", { sessionId });
       rpc.clearTopic(sessionTopic(sessionId));
@@ -969,15 +965,7 @@ export class SessionService extends Service {
     let currentSystemPrompt: string;
     let currentSystemRevision: string | null = null;
     if (prompts !== undefined) {
-      const shell = extractActiveShellFromTools(currentTools);
-      const rendered = prompts.renderSystem(summary.projectId, {
-        date: localDate(now()),
-        os: osName,
-        project: proj,
-        hasTools: currentTools.length > 0,
-        cwd,
-        ...(shell === undefined ? {} : { shell }),
-      });
+      const rendered = prompts.renderSystem(summary.projectId);
       currentSystemPrompt = rendered.content;
       currentSystemRevision = rendered.revision;
     } else {
@@ -994,6 +982,7 @@ export class SessionService extends Service {
       currentSystemPrompt,
       currentSystemRevision,
       currentTools,
+      ruleBaseRoot: cwd,
       ...(resolveBlobPath === undefined ? {} : { resolveBlobPath }),
     });
   }
@@ -1061,15 +1050,7 @@ export class SessionService extends Service {
             const locked = latestSystemSnapshot(events);
             if (locked !== undefined) return locked.content;
             if (prompts !== undefined) {
-              const shell = extractActiveShellFromTools(resolvedTools);
-              return prompts.renderSystem(summary.projectId, {
-                date: localDate(now()),
-                os: osName,
-                project: proj,
-                hasTools: resolvedTools.length > 0,
-                cwd,
-                ...(shell === undefined ? {} : { shell }),
-              }).content;
+              return prompts.renderSystem(summary.projectId).content;
             }
             return renderSystemPrompt(SYSTEM_PROMPT_VERSION, {
               date: localDate(now()),
@@ -1081,29 +1062,7 @@ export class SessionService extends Service {
           ...(resolveBlobPath === undefined ? {} : { resolveBlobPath }),
           ...(resources === undefined
             ? {}
-            : {
-                hydrateImages: async (imageIds, signal) => {
-                  const map = new Map<ResourceId, ModelImagePart>();
-                  for (const id of imageIds) {
-                    if (signal?.aborted) break;
-                    try {
-                      const variant = await resources.ensureImageVariant(id, {
-                        maxDimension: MODEL_IMAGE_MAX_DIM,
-                        maxBytes: MODEL_IMAGE_MAX_BYTES,
-                      });
-                      if (signal?.aborted) break;
-                      map.set(id, {
-                        type: "image",
-                        mimeType: variant.mimeType,
-                        data: Buffer.from(variant.buffer).toString("base64"),
-                      });
-                    } catch {
-                      // Skip broken image; compaction proceeds cleanly.
-                    }
-                  }
-                  return map;
-                },
-              }),
+            : { hydrateImages: (imageIds, signal) => hydrateResourceImages(resources, imageIds, signal) }),
         },
         {
           sessionId,
@@ -1150,19 +1109,9 @@ export class SessionService extends Service {
             toolOverrides,
           )
         : (tools?.listModelDefinitions(toolOverrides) ?? []);
-    const hasTools = resolvedTools.length > 0;
-
-    const shell = extractActiveShellFromTools(resolvedTools);
     const rendered =
       prompts !== undefined
-        ? prompts.renderSystem(summary.projectId, {
-            date: localDate(now()),
-            os: osName,
-            project: proj,
-            hasTools,
-            cwd,
-            ...(shell === undefined ? {} : { shell }),
-          })
+        ? prompts.renderSystem(summary.projectId)
         : {
             content: renderSystemPrompt(SYSTEM_PROMPT_VERSION, {
               date: localDate(now()),
@@ -1334,14 +1283,14 @@ export class SessionService extends Service {
     return { extraContexts };
   }
 
-  /** Runs registered `UserPromptSubmit` hooks with per-session concurrency & shutdown tracking, then starts a new turn. */
-  async startTurnAsync(
+  private async runUserTurnAsync(
     sessionId: SessionId,
     input: {
       text: string;
       attachments?: UserAttachment[];
       extraContexts?: ReadonlyArray<{ source: string; text: string }>;
     },
+    editOf?: TurnId,
   ): Promise<TurnId> {
     this.parts.store.requireSummary(sessionId);
     if (this.isRunning(sessionId)) {
@@ -1354,7 +1303,6 @@ export class SessionService extends Service {
         details: { sessionId },
       });
     }
-
     const preExistingQueueIds = new Set(this.parts.store.listQueue(sessionId).map((m) => m.id));
     const controller = new AbortController();
     let started = false;
@@ -1366,24 +1314,27 @@ export class SessionService extends Service {
       try {
         const evaluated = await this.evaluateBeforeUserMessage(sessionId, input.text, controller.signal);
         if (controller.signal.aborted || this.startingTurns.get(sessionId) !== record) {
-          throw new SokamiError(TurnErrorCode.notRunning, "turn start was aborted", { details: { sessionId } });
+          throw new SokamiError(
+            TurnErrorCode.notRunning,
+            editOf === undefined ? "turn start was aborted" : "turn edit was aborted",
+            { details: { sessionId } },
+          );
         }
         if (evaluated.blockReason !== undefined) {
-          throw new SokamiError(TurnErrorCode.blockedByHook, evaluated.blockReason, {
-            details: { sessionId },
-          });
+          throw new SokamiError(TurnErrorCode.blockedByHook, evaluated.blockReason, { details: { sessionId } });
         }
         if (this.parts.store.summary(sessionId) === undefined) {
           throw new SokamiError(SessionErrorCode.notFound, "the session does not exist", { details: { sessionId } });
         }
         const collectedContexts = [...(input.extraContexts ?? []), ...evaluated.extraContexts];
-        const turnId = this.parts.runner.start(sessionId, {
+        const nextTurnId = this.parts.runner.start(sessionId, {
+          ...(editOf === undefined ? {} : { editOf }),
           text: input.text,
           ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
           ...(collectedContexts.length > 0 ? { extraContexts: collectedContexts } : {}),
         });
         started = true;
-        return turnId;
+        return nextTurnId;
       } catch (error) {
         if (this.isSessionConfigStartError(error)) skipAutoAdvance = true;
         throw error;
@@ -1394,13 +1345,23 @@ export class SessionService extends Service {
     try {
       return await promise;
     } finally {
-      if (this.startingTurns.get(sessionId) === record) {
-        this.startingTurns.delete(sessionId);
-      }
+      if (this.startingTurns.get(sessionId) === record) this.startingTurns.delete(sessionId);
       if (!started && !skipAutoAdvance && !controller.signal.aborted) {
         this.advanceQueuedTurnIfIdle(sessionId, { skipIds: preExistingQueueIds });
       }
     }
+  }
+
+  /** Runs registered `UserPromptSubmit` hooks with per-session concurrency & shutdown tracking, then starts a new turn. */
+  startTurnAsync(
+    sessionId: SessionId,
+    input: {
+      text: string;
+      attachments?: UserAttachment[];
+      extraContexts?: ReadonlyArray<{ source: string; text: string }>;
+    },
+  ): Promise<TurnId> {
+    return this.runUserTurnAsync(sessionId, input);
   }
 
   /** Auto-starts the next queued turn cleanly (sync fast-path when no `UserPromptSubmit` hooks exist; async lock otherwise). */
@@ -1543,6 +1504,9 @@ export class SessionService extends Service {
         return undefined;
       } catch (error) {
         this.ctx.logger.error("failed to start queued turn", { sessionId, error });
+        if (store.pauseQueue(sessionId)) {
+          rpc.notify("session/queueUpdated", { sessionId, messages: store.listQueue(sessionId) });
+        }
         return undefined;
       } finally {
         if (this.startingTurns.get(sessionId) === record) {
@@ -1579,6 +1543,7 @@ export class SessionService extends Service {
     },
   ): TurnId {
     this.assertNotStarting(sessionId);
+    this.parts.titles.abort(sessionId);
     return this.parts.runner.start(sessionId, {
       editOf: turnId,
       text: input.text,
@@ -1588,7 +1553,7 @@ export class SessionService extends Service {
   }
 
   /** Evaluates registered `UserPromptSubmit` hooks before rewinding and restarting an edited turn in-place. */
-  async editTurnAsync(
+  editTurnAsync(
     sessionId: SessionId,
     turnId: TurnId,
     input: {
@@ -1597,64 +1562,7 @@ export class SessionService extends Service {
       extraContexts?: ReadonlyArray<{ source: string; text: string }>;
     },
   ): Promise<TurnId> {
-    this.parts.store.requireSummary(sessionId);
-    if (this.isRunning(sessionId)) {
-      throw new SokamiError(TurnErrorCode.alreadyRunning, "the session has a running turn", {
-        details: { sessionId },
-      });
-    }
-    if (this.inflightCompactions.has(sessionId)) {
-      throw new SokamiError(SessionErrorCode.compactionRunning, "a compaction is already running for this session", {
-        details: { sessionId },
-      });
-    }
-
-    const preExistingQueueIds = new Set(this.parts.store.listQueue(sessionId).map((m) => m.id));
-    const controller = new AbortController();
-    let started = false;
-    let skipAutoAdvance = false;
-    const record: StartingTurnRecord = { controller, promise: Promise.resolve(undefined) };
-    this.startingTurns.set(sessionId, record);
-    const promise = (async (): Promise<TurnId> => {
-      try {
-        const evaluated = await this.evaluateBeforeUserMessage(sessionId, input.text, controller.signal);
-        if (controller.signal.aborted || this.startingTurns.get(sessionId) !== record) {
-          throw new SokamiError(TurnErrorCode.notRunning, "turn edit was aborted", { details: { sessionId } });
-        }
-        if (evaluated.blockReason !== undefined) {
-          throw new SokamiError(TurnErrorCode.blockedByHook, evaluated.blockReason, {
-            details: { sessionId },
-          });
-        }
-        if (this.parts.store.summary(sessionId) === undefined) {
-          throw new SokamiError(SessionErrorCode.notFound, "the session does not exist", { details: { sessionId } });
-        }
-        const collectedContexts = [...(input.extraContexts ?? []), ...evaluated.extraContexts];
-        const nextTurnId = this.parts.runner.start(sessionId, {
-          editOf: turnId,
-          text: input.text,
-          ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
-          ...(collectedContexts.length > 0 ? { extraContexts: collectedContexts } : {}),
-        });
-        started = true;
-        return nextTurnId;
-      } catch (error) {
-        if (this.isSessionConfigStartError(error)) skipAutoAdvance = true;
-        throw error;
-      }
-    })();
-
-    record.promise = promise;
-    try {
-      return await promise;
-    } finally {
-      if (this.startingTurns.get(sessionId) === record) {
-        this.startingTurns.delete(sessionId);
-      }
-      if (!started && !skipAutoAdvance && !controller.signal.aborted) {
-        this.advanceQueuedTurnIfIdle(sessionId, { skipIds: preExistingQueueIds });
-      }
-    }
+    return this.runUserTurnAsync(sessionId, input, turnId);
   }
 
   interruptTurn(sessionId: SessionId, turnId: TurnId): Promise<void> {
@@ -1663,7 +1571,13 @@ export class SessionService extends Service {
 
   /** Stops the currently running or starting (UserPromptSubmit hook) turn on `sessionId`, if any. */
   async stopTurn(sessionId: SessionId): Promise<void> {
-    this.abortStartingTurn(sessionId);
+    const abortedStarting = this.abortStartingTurn(sessionId);
+    if (abortedStarting && this.parts.store.pauseQueue(sessionId)) {
+      this.parts.rpc.notify("session/queueUpdated", {
+        sessionId,
+        messages: this.parts.store.listQueue(sessionId),
+      });
+    }
     await this.parts.runner.stop(sessionId);
   }
 
@@ -1721,6 +1635,12 @@ export class SessionService extends Service {
   ): QueuedMessage {
     const { store, runner, now, rpc } = this.parts;
     store.requireSummary(sessionId);
+    if (patch.text !== undefined && patch.text.trim() === "") {
+      const existing = store.getQueuedMessage(sessionId, messageId);
+      if (existing !== undefined && (existing.attachments?.length ?? 0) === 0) {
+        throw invalid("text", "must not be blank when the queued message has no attachments");
+      }
+    }
     const updated = store.updateQueuedMessage(sessionId, messageId, {
       ...(patch.text === undefined ? {} : { text: patch.text }),
       ...(patch.mode === undefined ? {} : { mode: patch.mode }),
@@ -1734,7 +1654,7 @@ export class SessionService extends Service {
       starting.onQueuedMessageUpdated?.();
     }
     rpc.notify("session/queueUpdated", { sessionId, messages: store.listQueue(sessionId) });
-    if (updated.mode === "steer") runner.notifySteer(sessionId);
+    if (updated.mode === "steer" && updated.paused !== true) runner.notifySteer(sessionId);
     return updated;
   }
 
@@ -1787,13 +1707,8 @@ export class SessionService extends Service {
       return remaining;
     }
     rpc.notify("session/queueUpdated", { sessionId, messages });
-    if (messages.some((m) => m.mode === "steer")) runner.notifySteer(sessionId);
+    if (messages.some((m) => m.mode === "steer" && m.paused !== true)) runner.notifySteer(sessionId);
     return messages;
-  }
-
-  getDraft(target: DraftTarget): string {
-    const [kind, id] = this.draftKey(target);
-    return this.parts.store.draft(kind, id);
   }
 
   getDraftRecord(target: DraftTarget): { text: string; attachments?: UserAttachment[] } {

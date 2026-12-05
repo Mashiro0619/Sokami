@@ -2,12 +2,16 @@
 
 import type { ProjectId } from "@sokami/contracts";
 import type { Translate } from "@sokami/desktop-i18n";
+import type { SourceHook } from "@sokami/desktop-slots";
 import type { HookEventName, HookRule, HookRunRecord, HookSource, HookSourceGroup } from "@sokami/host-hooks/protocol";
-import type { Source } from "@sokami/store";
-import { Alert, AlertAction, AlertDescription } from "@sokami/ui-desktop/components/alert";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
-import { CodeBlock, CodeBlockContent } from "@sokami/ui-desktop/components/code-block";
+import {
+  CodeBlock,
+  CodeBlockActions,
+  CodeBlockContent,
+  CodeBlockCopyButton,
+} from "@sokami/ui-desktop/components/code-block";
 import { Empty, EmptyDescription, EmptyHeader } from "@sokami/ui-desktop/components/empty";
 import { Input } from "@sokami/ui-desktop/components/input";
 import { Label } from "@sokami/ui-desktop/components/label";
@@ -17,10 +21,15 @@ import { Switch } from "@sokami/ui-desktop/components/switch";
 import { Tabs, TabsList, TabsTrigger } from "@sokami/ui-desktop/components/tabs";
 import { Textarea } from "@sokami/ui-desktop/components/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
+import { ConfirmDialog } from "@sokami/ui-desktop/composed/confirm-dialog";
+import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
+import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { SettingGroup, SettingRow } from "@sokami/ui-desktop/composed/setting-row";
+import { TrustBanner } from "@sokami/ui-desktop/composed/trust-banner";
+import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { cn } from "@sokami/ui-desktop/lib/utils";
-import { Code2, FolderOpen, Pencil, Play, Plus, RefreshCw, ShieldAlert, ShieldCheck, Trash2 } from "lucide-react";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { Code2, FolderOpen, Pencil, Play, Plus, RefreshCw, Trash2, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 
 const ALL_EVENTS: readonly HookEventName[] = [
   "SessionStart",
@@ -46,8 +55,9 @@ export interface HooksViewState {
 
 export interface HooksSettingsProps {
   readonly t: Translate;
-  readonly stateSource: Source<HooksViewState>;
-  readonly connectedSource: Source<boolean>;
+  readonly useState: SourceHook<HooksViewState>;
+  readonly useConnected: SourceHook<boolean>;
+  onDirtyChange?(dirty: boolean): void;
   onReload(): Promise<void>;
   onSetEnabled(enabled: boolean): Promise<void>;
   onSetCompatClaude(enabled: boolean): Promise<void>;
@@ -60,8 +70,9 @@ export interface HooksSettingsProps {
 
 export function HooksSettingsPage({
   t,
-  stateSource,
-  connectedSource,
+  useState: useHooksState,
+  useConnected,
+  onDirtyChange,
   onReload,
   onSetEnabled,
   onSetCompatClaude,
@@ -71,16 +82,20 @@ export function HooksSettingsPage({
   onTestRun,
   onOpenFile,
 }: HooksSettingsProps) {
-  const state = useSyncExternalStore(stateSource.subscribe, stateSource.getSnapshot);
-  const connected = useSyncExternalStore(connectedSource.subscribe, connectedSource.getSnapshot);
+  const state = useHooksState();
+  const connected = useConnected();
 
   const [tab, setTab] = useState<"global" | "project" | "runs">("global");
   const [adding, setAdding] = useState(false);
-  const [editingIdx, setEditingIdx] = useState<number | null>(null);
+  const [editingRule, setEditingRule] = useState<HookRule | null>(null);
+  const [editingRuleId, setEditingRuleId] = useState<string | null>(null);
+  const [editingFallbackIdx, setEditingFallbackIdx] = useState<number | null>(null);
   const [jsonMode, setJsonMode] = useState(false);
   const [jsonDraft, setJsonDraft] = useState("[]");
-  const [testingCmd, setTestingCmd] = useState<string | null>(null);
+  const [testingKey, setTestingKey] = useState<string | null>(null);
   const [lastTestRun, setLastTestRun] = useState<HookRunRecord | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ readonly idx: number; readonly command: string } | null>(null);
+  const [pendingDiscard, setPendingDiscard] = useState<(() => void) | null>(null);
 
   // New rule form
   const [event, setEvent] = useState<HookEventName>("PreToolUse");
@@ -102,16 +117,24 @@ export function HooksSettingsPage({
       g.source === "project_sokami" || g.source === "project_claude",
   );
 
+  const [actionError, setActionError] = useState<string | null>(null);
+  const loadingSlow = useLasting(state.loading);
+
   const runAction = async (fn: () => Promise<void>): Promise<void> => {
+    setActionError(null);
     try {
       await fn();
     } catch (error) {
-      toast(t("hooks.settings.actionFailed", { message: error instanceof Error ? error.message : String(error) }));
+      setActionError(
+        t("hooks.settings.actionFailed", { message: error instanceof Error ? error.message : String(error) }),
+      );
     }
   };
 
   const resetRuleForm = (): void => {
-    setEditingIdx(null);
+    setEditingRule(null);
+    setEditingRuleId(null);
+    setEditingFallbackIdx(null);
     setEvent("PreToolUse");
     setMatcher("");
     setCommand("");
@@ -122,7 +145,9 @@ export function HooksSettingsPage({
   };
 
   const openEditRule = (idx: number, rule: HookRule): void => {
-    setEditingIdx(idx);
+    setEditingRule(rule);
+    setEditingRuleId(rule.id ?? null);
+    setEditingFallbackIdx(idx);
     setEvent(rule.event);
     setMatcher(rule.matcher ?? "");
     setCommand(rule.command);
@@ -137,22 +162,42 @@ export function HooksSettingsPage({
   const handleAddRule = async (): Promise<void> => {
     if (command.trim() === "") return;
     const timeoutNum = Number.parseInt(timeoutSec, 10);
-    const existing = editingIdx !== null ? globalRules[editingIdx] : undefined;
+    const resolvedIdx = (() => {
+      if (editingRuleId !== null) {
+        const byId = globalRules.findIndex((r) => r.id === editingRuleId);
+        if (byId !== -1) return byId;
+      }
+      if (editingRule !== null) {
+        const byRef = globalRules.indexOf(editingRule);
+        if (byRef !== -1) return byRef;
+        const byFields = globalRules.findIndex(
+          (r) =>
+            r.event === editingRule.event &&
+            r.command === editingRule.command &&
+            (r.matcher ?? "") === (editingRule.matcher ?? "") &&
+            (r.note ?? "") === (editingRule.note ?? ""),
+        );
+        if (byFields !== -1) return byFields;
+      }
+      if (editingFallbackIdx !== null && editingFallbackIdx >= 0 && editingFallbackIdx < globalRules.length) {
+        return editingFallbackIdx;
+      }
+      return -1;
+    })();
+    const existing = resolvedIdx !== -1 ? globalRules[resolvedIdx] : undefined;
     const nextRule: HookRule = {
-      ...(existing?.id !== undefined ? { id: existing.id } : {}),
+      ...(existing?.id !== undefined ? { id: existing.id } : editingRuleId !== null ? { id: editingRuleId } : {}),
       event,
       ...(matcher.trim() !== "" ? { matcher: matcher.trim() } : {}),
       command: command.trim(),
       ...(Number.isFinite(timeoutNum) && timeoutNum > 0 ? { timeoutSec: Math.min(120, timeoutNum) } : {}),
       ...(isAsync ? { async: true } : {}),
       ...(failClosed ? { failClosed: true } : {}),
-      enabled: existing?.enabled ?? true,
+      enabled: existing?.enabled ?? editingRule?.enabled ?? true,
       ...(note.trim() !== "" ? { note: note.trim() } : {}),
     };
     const nextList =
-      editingIdx !== null && editingIdx >= 0 && editingIdx < globalRules.length
-        ? globalRules.map((r, i) => (i === editingIdx ? nextRule : r))
-        : [...globalRules, nextRule];
+      resolvedIdx !== -1 ? globalRules.map((r, i) => (i === resolvedIdx ? nextRule : r)) : [...globalRules, nextRule];
     await runAction(async () => {
       await onSaveGlobal(nextList);
       toast(t("hooks.settings.saveSuccess"));
@@ -172,12 +217,17 @@ export function HooksSettingsPage({
   };
 
   const handleToggleJsonMode = (): void => {
-    if (!jsonMode) {
-      setJsonDraft(JSON.stringify(globalRules, null, 2));
-      setJsonMode(true);
-    } else {
-      setJsonMode(false);
-    }
+    guardDiscard(() => {
+      setActionError(null);
+      if (!jsonMode) {
+        setAdding(false);
+        resetRuleForm();
+        setJsonDraft(JSON.stringify(globalRules, null, 2));
+        setJsonMode(true);
+      } else {
+        setJsonMode(false);
+      }
+    });
   };
 
   const handleSaveJson = async (): Promise<void> => {
@@ -185,11 +235,11 @@ export function HooksSettingsPage({
     try {
       parsed = JSON.parse(jsonDraft);
     } catch {
-      toast(t("hooks.settings.jsonInvalid"));
+      setActionError(t("hooks.settings.jsonInvalid"));
       return;
     }
     if (!Array.isArray(parsed)) {
-      toast(t("hooks.settings.jsonInvalid"));
+      setActionError(t("hooks.settings.jsonInvalid"));
       return;
     }
     await runAction(async () => {
@@ -199,21 +249,165 @@ export function HooksSettingsPage({
     });
   };
 
-  const handleTest = async (rule: HookRule, source: HookSource): Promise<void> => {
-    setTestingCmd(rule.command);
+  const isRuleFormDirty =
+    adding &&
+    !jsonMode &&
+    (editingRule === null
+      ? event !== "PreToolUse" ||
+        matcher !== "" ||
+        command !== "" ||
+        timeoutSec !== "15" ||
+        isAsync ||
+        failClosed ||
+        note !== ""
+      : event !== editingRule.event ||
+        matcher !== (editingRule.matcher ?? "") ||
+        command !== editingRule.command ||
+        timeoutSec !== String(editingRule.timeoutSec ?? 15) ||
+        isAsync !== (editingRule.async === true) ||
+        failClosed !== (editingRule.failClosed === true) ||
+        note !== (editingRule.note ?? ""));
+  const isJsonDirty = jsonMode && jsonDraft !== JSON.stringify(globalRules, null, 2);
+  const pageDirty = isRuleFormDirty || isJsonDirty;
+  const formRef = useRef<HTMLFormElement>(null);
+  const jsonFormRef = useRef<HTMLFormElement>(null);
+
+  useEffect(() => {
+    onDirtyChange?.(pageDirty);
+  }, [pageDirty, onDirtyChange]);
+  useEffect(
+    () => () => {
+      onDirtyChange?.(false);
+    },
+    [onDirtyChange],
+  );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-focus the first visible field when switching which rule is edited.
+  useEffect(() => {
+    if (!adding || jsonMode) return;
+    const frame = requestAnimationFrame(() => {
+      formRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      formRef.current
+        ?.querySelector<HTMLElement>(
+          'input:not(:disabled):not([type="hidden"]):not([aria-hidden="true"]):not([tabindex="-1"]), textarea:not(:disabled)',
+        )
+        ?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [adding, jsonMode, editingRule]);
+  useEffect(() => {
+    if (!jsonMode) return;
+    const frame = requestAnimationFrame(() => {
+      jsonFormRef.current?.querySelector<HTMLElement>("textarea:not(:disabled)")?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [jsonMode]);
+
+  const guardDiscard = (action: () => void): void => {
+    if (pageDirty) {
+      setPendingDiscard(() => action);
+      return;
+    }
+    action();
+  };
+
+  const ruleKeyOf = (rule: HookRule, idx: number, source: HookSource): string =>
+    rule.id !== undefined ? `${source}:id:${rule.id}` : `${source}:${idx}:${rule.event}:${rule.command}`;
+
+  const handleTest = async (rule: HookRule, idx: number, source: HookSource): Promise<void> => {
+    const key = ruleKeyOf(rule, idx, source);
+    setTestingKey(key);
     try {
       const rec = await onTestRun(rule, source);
       setLastTestRun(rec);
       toast(t("hooks.settings.testDone", { outcome: rec.outcome, ms: rec.durationMs }));
     } catch (error) {
-      toast(t("hooks.settings.actionFailed", { message: error instanceof Error ? error.message : String(error) }));
+      toast.error(
+        t("hooks.settings.actionFailed", { message: error instanceof Error ? error.message : String(error) }),
+      );
     } finally {
-      setTestingCmd(null);
+      setTestingKey(null);
     }
   };
 
+  const nonEmptyProjectGroups = projectGroups.filter((g) => g.rules.length > 0);
+
+  const renderRuleRow = (rule: HookRule, idx: number, source: HookSource, editable: boolean, testDisabled: boolean) => {
+    const testBtn = (
+      <IconActionButton
+        tooltip={t("hooks.settings.testRun")}
+        size="icon-xs"
+        disabled={testDisabled}
+        onClick={() => void handleTest(rule, idx, source)}
+      >
+        <Play className="size-3.5 text-muted-foreground" />
+      </IconActionButton>
+    );
+    return (
+      <div
+        key={rule.id ?? `${source}:${idx}:${rule.event}:${rule.matcher ?? ""}:${rule.command}`}
+        className={`flex items-center px-4 ${editable ? "gap-4 py-3" : "gap-3 py-2.5"}`}
+      >
+        <div className="min-w-0 flex-1">
+          <div className={`flex items-center gap-1.5 ${editable ? "flex-wrap" : ""}`}>
+            <Badge variant="outline" className="font-mono">
+              {rule.event}
+            </Badge>
+            {rule.matcher !== undefined ? (
+              <Badge variant="secondary" className="font-mono">
+                /{rule.matcher}/
+              </Badge>
+            ) : null}
+            {rule.async === true ? <Badge variant="outline">{t("hooks.settings.asyncBadge")}</Badge> : null}
+            {rule.failClosed === true ? (
+              <Badge variant="destructive">{t("hooks.settings.failClosedBadge")}</Badge>
+            ) : null}
+          </div>
+          <Tooltip>
+            <TooltipTrigger
+              render={<p className={`mt-1 truncate font-mono text-xs ${editable ? "text-foreground" : ""}`} />}
+            >
+              {rule.command}
+            </TooltipTrigger>
+            <TooltipContent className="max-w-md font-mono break-all">{rule.command}</TooltipContent>
+          </Tooltip>
+          {rule.note !== undefined ? <p className="mt-0.5 text-xs text-muted-foreground">{rule.note}</p> : null}
+        </div>
+        {editable ? (
+          <div className="flex shrink-0 items-center gap-1.5">
+            {testBtn}
+            <IconActionButton
+              tooltip={t("hooks.settings.editAction")}
+              size="icon-xs"
+              disabled={!connected}
+              onClick={() => guardDiscard(() => openEditRule(idx, rule))}
+            >
+              <Pencil className="size-3.5 text-muted-foreground" />
+            </IconActionButton>
+            <IconActionButton
+              tooltip={t("hooks.settings.deleteRule")}
+              size="icon-xs"
+              className="text-muted-foreground hover:text-destructive"
+              disabled={!connected}
+              onClick={() => setDeleteTarget({ idx, command: rule.command })}
+            >
+              <Trash2 className="size-3.5" />
+            </IconActionButton>
+            <Switch
+              aria-label={rule.command}
+              checked={rule.enabled !== false}
+              disabled={!connected}
+              onCheckedChange={(checked) => void handleToggleRule(idx, checked)}
+            />
+          </div>
+        ) : (
+          testBtn
+        )}
+      </div>
+    );
+  };
+
   return (
-    <div className="flex flex-col gap-5">
+    <section aria-label={t("hooks.settings.title")} className="flex flex-col gap-5">
       <p className="text-sm text-muted-foreground">{t("hooks.settings.subtitle")}</p>
 
       {/* Top toggles using official SettingGroup / SettingRow */}
@@ -241,7 +435,15 @@ export function HooksSettingsPage({
         <Tabs
           value={tab}
           onValueChange={(next) => {
-            if (next === "global" || next === "project" || next === "runs") setTab(next);
+            if (next === "global" || next === "project" || next === "runs") {
+              if (next === tab) return;
+              guardDiscard(() => {
+                setAdding(false);
+                resetRuleForm();
+                setJsonMode(false);
+                setTab(next);
+              });
+            }
           }}
         >
           <TabsList aria-label={t("hooks.settings.title")}>
@@ -259,12 +461,18 @@ export function HooksSettingsPage({
                 size="sm"
                 disabled={!connected}
                 onClick={() => {
-                  if (adding && editingIdx === null) {
-                    setAdding(false);
+                  if (adding && editingRule === null && !jsonMode) {
+                    guardDiscard(() => {
+                      setAdding(false);
+                      resetRuleForm();
+                    });
                   } else {
-                    resetRuleForm();
-                    setJsonMode(false);
-                    setAdding(true);
+                    guardDiscard(() => {
+                      setActionError(null);
+                      resetRuleForm();
+                      setJsonMode(false);
+                      setAdding(true);
+                    });
                   }
                 }}
               >
@@ -284,11 +492,13 @@ export function HooksSettingsPage({
             disabled={!connected || state.loading}
             onClick={() => void onReload()}
           >
-            <RefreshCw className={cn("size-3.5", state.loading && "animate-spin")} />
+            <RefreshCw className={cn("size-3.5", loadingSlow && "animate-spin")} />
             {t("hooks.settings.refresh")}
           </Button>
         </div>
       </div>
+
+      {actionError !== null ? <RowError>{actionError}</RowError> : null}
 
       {/* Live Test Run Output Card */}
       {lastTestRun !== null ? (
@@ -301,9 +511,24 @@ export function HooksSettingsPage({
             <span className="tabular-nums text-muted-foreground">
               exit={String(lastTestRun.exitCode)} · {lastTestRun.durationMs}ms
             </span>
+            <IconActionButton
+              tooltip={t("hooks.settings.dismissTestRun")}
+              size="icon-xs"
+              className="ml-auto text-muted-foreground hover:text-foreground"
+              onClick={() => setLastTestRun(null)}
+            >
+              <X className="size-3.5" />
+            </IconActionButton>
           </div>
           {lastTestRun.stdoutPreview !== undefined ? (
             <CodeBlock size="sm" className="mt-2">
+              <CodeBlockActions>
+                <CodeBlockCopyButton
+                  value={lastTestRun.stdoutPreview}
+                  copyLabel={t("hooks.settings.copyOutput")}
+                  copiedLabel={t("hooks.settings.copied")}
+                />
+              </CodeBlockActions>
               <CodeBlockContent wrap className="max-h-32">
                 {lastTestRun.stdoutPreview}
               </CodeBlockContent>
@@ -311,6 +536,13 @@ export function HooksSettingsPage({
           ) : null}
           {lastTestRun.stderrPreview !== undefined ? (
             <CodeBlock size="sm" variant="destructive" className="mt-1.5">
+              <CodeBlockActions>
+                <CodeBlockCopyButton
+                  value={lastTestRun.stderrPreview}
+                  copyLabel={t("hooks.settings.copyOutput")}
+                  copiedLabel={t("hooks.settings.copied")}
+                />
+              </CodeBlockActions>
               <CodeBlockContent wrap className="max-h-24">
                 {lastTestRun.stderrPreview}
               </CodeBlockContent>
@@ -323,8 +555,23 @@ export function HooksSettingsPage({
       {tab === "global" ? (
         <div className="flex flex-col gap-4">
           {adding && !jsonMode ? (
-            <SettingGroup title={editingIdx !== null ? t("hooks.settings.editRule") : t("hooks.settings.addRule")}>
-              <div className="flex flex-col gap-3.5 p-4">
+            <SettingGroup title={editingRule !== null ? t("hooks.settings.editRule") : t("hooks.settings.addRule")}>
+              <form
+                ref={formRef}
+                onSubmit={(e) => e.preventDefault()}
+                className="flex flex-col gap-3.5 p-4"
+                onKeyDown={(e) => {
+                  if (e.defaultPrevented || e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  if (e.key !== "Escape") return;
+                  if (!(e.target instanceof Node) || !e.currentTarget.contains(e.target)) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  guardDiscard(() => {
+                    setAdding(false);
+                    resetRuleForm();
+                  });
+                }}
+              >
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div className="flex flex-col gap-1.5">
                     <Label htmlFor="hook-form-event" className="text-xs text-muted-foreground">
@@ -421,10 +668,12 @@ export function HooksSettingsPage({
                     type="button"
                     variant="outline"
                     size="sm"
-                    onClick={() => {
-                      setAdding(false);
-                      resetRuleForm();
-                    }}
+                    onClick={() =>
+                      guardDiscard(() => {
+                        setAdding(false);
+                        resetRuleForm();
+                      })
+                    }
                   >
                     {t("hooks.settings.cancel")}
                   </Button>
@@ -434,131 +683,69 @@ export function HooksSettingsPage({
                     disabled={!connected || command.trim() === ""}
                     onClick={() => void handleAddRule()}
                   >
-                    {editingIdx !== null ? t("hooks.settings.updateRule") : t("hooks.settings.saveRule")}
+                    {editingRule !== null ? t("hooks.settings.updateRule") : t("hooks.settings.saveRule")}
                   </Button>
                 </div>
-              </div>
+              </form>
             </SettingGroup>
           ) : null}
 
           {jsonMode ? (
-            <div className="flex flex-col gap-2.5">
+            <form
+              ref={jsonFormRef}
+              onSubmit={(e) => e.preventDefault()}
+              className="flex flex-col gap-2.5"
+              onKeyDown={(e) => {
+                if (e.defaultPrevented || e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key !== "Escape") return;
+                if (!(e.target instanceof Node) || !e.currentTarget.contains(e.target)) return;
+                e.preventDefault();
+                e.stopPropagation();
+                guardDiscard(() => setJsonMode(false));
+              }}
+            >
               <Textarea
                 rows={12}
                 value={jsonDraft}
-                onChange={(e) => setJsonDraft(e.target.value)}
-                className="font-mono text-xs"
+                onChange={(e) => {
+                  setJsonDraft(e.target.value);
+                  if (actionError !== null) setActionError(null);
+                }}
+                className="min-h-56 font-mono text-xs"
               />
               <div className="flex justify-end gap-2">
-                <Button type="button" variant="outline" size="sm" onClick={() => setJsonMode(false)}>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => guardDiscard(() => setJsonMode(false))}
+                >
                   {t("hooks.settings.cancel")}
                 </Button>
-                <Button type="button" size="sm" disabled={!connected} onClick={() => void handleSaveJson()}>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={!connected || !isJsonDirty}
+                  onClick={() => void handleSaveJson()}
+                >
                   {t("hooks.settings.saveJson")}
                 </Button>
               </div>
-            </div>
+            </form>
           ) : globalRules.length === 0 ? (
-            <Empty className="border border-dashed">
-              <EmptyHeader>
-                <EmptyDescription>{t("hooks.settings.emptyGlobal")}</EmptyDescription>
-              </EmptyHeader>
-            </Empty>
+            adding ? null : (
+              <Empty className="border border-dashed">
+                <EmptyHeader>
+                  <EmptyDescription>{t("hooks.settings.emptyGlobal")}</EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            )
           ) : (
             <SettingGroup>
               <div className="divide-y divide-border">
-                {globalRules.map((rule, idx) => (
-                  <div
-                    key={rule.id ?? `global:${idx}:${rule.event}:${rule.matcher ?? ""}:${rule.command}`}
-                    className="flex items-center gap-4 px-4 py-3"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Badge variant="outline" className="font-mono">
-                          {rule.event}
-                        </Badge>
-                        {rule.matcher !== undefined ? (
-                          <Badge variant="secondary" className="font-mono">
-                            /{rule.matcher}/
-                          </Badge>
-                        ) : null}
-                        {rule.async === true ? <Badge variant="outline">{t("hooks.settings.asyncBadge")}</Badge> : null}
-                        {rule.failClosed === true ? (
-                          <Badge variant="destructive">{t("hooks.settings.failClosedBadge")}</Badge>
-                        ) : null}
-                      </div>
-                      <Tooltip>
-                        <TooltipTrigger render={<p className="mt-1 truncate font-mono text-xs text-foreground" />}>
-                          {rule.command}
-                        </TooltipTrigger>
-                        <TooltipContent className="max-w-md font-mono break-all">{rule.command}</TooltipContent>
-                      </Tooltip>
-                      {rule.note !== undefined ? (
-                        <p className="mt-0.5 text-xs text-muted-foreground">{rule.note}</p>
-                      ) : null}
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <Tooltip>
-                        <TooltipTrigger
-                          render={
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon-xs"
-                              aria-label={t("hooks.settings.testRun")}
-                              disabled={!connected || testingCmd === rule.command}
-                              onClick={() => void handleTest(rule, "global")}
-                            />
-                          }
-                        >
-                          <Play className="size-3.5 text-muted-foreground" />
-                        </TooltipTrigger>
-                        <TooltipContent>{t("hooks.settings.testRun")}</TooltipContent>
-                      </Tooltip>
-                      <Tooltip>
-                        <TooltipTrigger
-                          render={
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon-xs"
-                              aria-label={t("hooks.settings.editAction")}
-                              disabled={!connected}
-                              onClick={() => openEditRule(idx, rule)}
-                            />
-                          }
-                        >
-                          <Pencil className="size-3.5 text-muted-foreground" />
-                        </TooltipTrigger>
-                        <TooltipContent>{t("hooks.settings.editAction")}</TooltipContent>
-                      </Tooltip>
-                      <Tooltip>
-                        <TooltipTrigger
-                          render={
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon-xs"
-                              className="text-muted-foreground hover:text-destructive"
-                              aria-label={t("hooks.settings.deleteRule")}
-                              disabled={!connected}
-                              onClick={() => void handleDeleteRule(idx)}
-                            />
-                          }
-                        >
-                          <Trash2 className="size-3.5" />
-                        </TooltipTrigger>
-                        <TooltipContent>{t("hooks.settings.deleteRule")}</TooltipContent>
-                      </Tooltip>
-                      <Switch
-                        aria-label={rule.command}
-                        checked={rule.enabled !== false}
-                        disabled={!connected}
-                        onCheckedChange={(checked) => void handleToggleRule(idx, checked)}
-                      />
-                    </div>
-                  </div>
-                ))}
+                {globalRules.map((rule, idx) =>
+                  renderRuleRow(rule, idx, "global", true, !connected || testingKey === ruleKeyOf(rule, idx, "global")),
+                )}
               </div>
             </SettingGroup>
           )}
@@ -567,7 +754,7 @@ export function HooksSettingsPage({
 
       {/* Project Tab */}
       {tab === "project" ? (
-        projectGroups.filter((g) => g.rules.length > 0).length === 0 ? (
+        nonEmptyProjectGroups.length === 0 ? (
           <Empty className="border border-dashed">
             <EmptyHeader>
               <EmptyDescription>{t("hooks.settings.emptyProject")}</EmptyDescription>
@@ -575,126 +762,71 @@ export function HooksSettingsPage({
           </Empty>
         ) : (
           <div className="flex flex-col gap-4">
-            {projectGroups
-              .filter((g) => g.rules.length > 0)
-              .map((group) => (
-                <SettingGroup key={group.source}>
-                  <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-medium">
-                        {group.source === "project_claude"
-                          ? t("hooks.settings.sourceProjectClaude")
-                          : t("hooks.settings.sourceProjectSokami")}
-                      </span>
-                      <Badge variant={group.trusted ? "secondary" : "destructive"}>
-                        {group.trusted ? t("hooks.settings.trustedBadge") : t("hooks.settings.untrustedBadge")}
-                      </Badge>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <Tooltip>
-                        <TooltipTrigger
-                          render={
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon-xs"
-                              aria-label={t("hooks.settings.openFile")}
-                              onClick={() => onOpenFile(group.filePath)}
-                            />
-                          }
-                        >
-                          <FolderOpen className="size-3.5 text-muted-foreground" />
-                        </TooltipTrigger>
-                        <TooltipContent>{t("hooks.settings.openFile")}</TooltipContent>
-                      </Tooltip>
-                      {group.trusted && state.projectId !== null ? (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="xs"
-                          disabled={!connected}
-                          onClick={() => {
-                            const pid = state.projectId;
-                            if (pid !== null) void runAction(() => onRevokeTrust(pid, group.source));
-                          }}
-                        >
-                          {t("hooks.settings.trustRevoke")}
-                        </Button>
-                      ) : null}
-                    </div>
+            {nonEmptyProjectGroups.map((group) => (
+              <SettingGroup key={group.source}>
+                <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-medium">
+                      {group.source === "project_claude"
+                        ? t("hooks.settings.sourceProjectClaude")
+                        : t("hooks.settings.sourceProjectSokami")}
+                    </span>
+                    <Badge variant={group.trusted ? "secondary" : "destructive"}>
+                      {group.trusted ? t("hooks.settings.trustedBadge") : t("hooks.settings.untrustedBadge")}
+                    </Badge>
                   </div>
-
-                  {!group.trusted && state.projectId !== null ? (
-                    <div className="border-t border-border p-3">
-                      <Alert variant="warning" className="has-data-[slot=alert-action]:pr-30">
-                        <ShieldAlert aria-hidden="true" />
-                        <AlertDescription className="text-xs">
-                          {t("hooks.settings.trustBanner", { digest: group.digest.slice(0, 12) })}
-                        </AlertDescription>
-                        <AlertAction>
-                          <Button
-                            type="button"
-                            size="xs"
-                            disabled={!connected}
-                            onClick={() => {
-                              const pid = state.projectId;
-                              if (pid !== null) void runAction(() => onTrustProject(pid, group.source, group.digest));
-                            }}
-                          >
-                            <ShieldCheck className="size-3.5" />
-                            {t("hooks.settings.trustApprove")}
-                          </Button>
-                        </AlertAction>
-                      </Alert>
-                    </div>
-                  ) : null}
-
-                  <div className="divide-y divide-border border-t border-border">
-                    {group.rules.map((rule, idx) => (
-                      <div
-                        key={rule.id ?? `${group.source}:${idx}:${rule.event}:${rule.matcher ?? ""}:${rule.command}`}
-                        className="flex items-center gap-3 px-4 py-2.5"
+                  <div className="flex items-center gap-1.5">
+                    <IconActionButton
+                      tooltip={t("hooks.settings.openFile")}
+                      size="icon-xs"
+                      onClick={() => onOpenFile(group.filePath)}
+                    >
+                      <FolderOpen className="size-3.5 text-muted-foreground" />
+                    </IconActionButton>
+                    {group.trusted && state.projectId !== null ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        disabled={!connected}
+                        onClick={() => {
+                          const pid = state.projectId;
+                          if (pid !== null) void runAction(() => onRevokeTrust(pid, group.source));
+                        }}
                       >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
-                            <Badge variant="outline" className="font-mono">
-                              {rule.event}
-                            </Badge>
-                            {rule.matcher !== undefined ? (
-                              <Badge variant="secondary" className="font-mono">
-                                /{rule.matcher}/
-                              </Badge>
-                            ) : null}
-                          </div>
-                          <Tooltip>
-                            <TooltipTrigger render={<p className="mt-1 truncate font-mono text-xs" />}>
-                              {rule.command}
-                            </TooltipTrigger>
-                            <TooltipContent className="max-w-md font-mono break-all">{rule.command}</TooltipContent>
-                          </Tooltip>
-                        </div>
-                        <Tooltip>
-                          <TooltipTrigger
-                            render={
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon-xs"
-                                aria-label={t("hooks.settings.testRun")}
-                                disabled={!connected || !group.trusted}
-                                onClick={() => void handleTest(rule, group.source)}
-                              />
-                            }
-                          >
-                            <Play className="size-3.5 text-muted-foreground" />
-                          </TooltipTrigger>
-                          <TooltipContent>{t("hooks.settings.testRun")}</TooltipContent>
-                        </Tooltip>
-                      </div>
-                    ))}
+                        {t("hooks.settings.trustRevoke")}
+                      </Button>
+                    ) : null}
                   </div>
-                </SettingGroup>
-              ))}
+                </div>
+
+                {!group.trusted && state.projectId !== null ? (
+                  <div className="border-t border-border p-3">
+                    <TrustBanner
+                      message={t("hooks.settings.trustBanner", { digest: group.digest.slice(0, 12) })}
+                      actionLabel={t("hooks.settings.trustApprove")}
+                      actionDisabled={!connected}
+                      onAction={() => {
+                        const pid = state.projectId;
+                        if (pid !== null) void runAction(() => onTrustProject(pid, group.source, group.digest));
+                      }}
+                    />
+                  </div>
+                ) : null}
+
+                <div className="divide-y divide-border border-t border-border">
+                  {group.rules.map((rule, idx) =>
+                    renderRuleRow(
+                      rule,
+                      idx,
+                      group.source,
+                      false,
+                      !connected || !group.trusted || testingKey === ruleKeyOf(rule, idx, group.source),
+                    ),
+                  )}
+                </div>
+              </SettingGroup>
+            ))}
           </div>
         )
       ) : null}
@@ -729,19 +861,37 @@ export function HooksSettingsPage({
                   <div className="truncate font-mono text-xs text-muted-foreground">{run.command}</div>
                   {run.reason !== undefined ? <div className="text-destructive">{run.reason}</div> : null}
                   {run.stdoutPreview !== undefined && run.stdoutPreview !== "" ? (
-                    <div className="mt-1 flex flex-col gap-0.5">
+                    <div className="mt-1 flex flex-col gap-1">
                       <span className="font-mono text-xs text-muted-foreground">{t("hooks.settings.stdoutLabel")}</span>
-                      <pre className="max-h-28 overflow-auto rounded border border-border bg-muted/40 px-2 py-1 font-mono text-xs whitespace-pre-wrap break-all text-foreground">
-                        {run.stdoutPreview}
-                      </pre>
+                      <CodeBlock size="sm">
+                        <CodeBlockActions>
+                          <CodeBlockCopyButton
+                            value={run.stdoutPreview}
+                            copyLabel={t("hooks.settings.copyOutput")}
+                            copiedLabel={t("hooks.settings.copied")}
+                          />
+                        </CodeBlockActions>
+                        <CodeBlockContent wrap className="max-h-28 break-all">
+                          {run.stdoutPreview}
+                        </CodeBlockContent>
+                      </CodeBlock>
                     </div>
                   ) : null}
                   {run.stderrPreview !== undefined && run.stderrPreview !== "" ? (
-                    <div className="mt-1 flex flex-col gap-0.5">
+                    <div className="mt-1 flex flex-col gap-1">
                       <span className="font-mono text-xs text-destructive">{t("hooks.settings.stderrLabel")}</span>
-                      <pre className="max-h-28 overflow-auto rounded border border-destructive/40 bg-destructive/5 px-2 py-1 font-mono text-xs whitespace-pre-wrap break-all text-destructive">
-                        {run.stderrPreview}
-                      </pre>
+                      <CodeBlock size="sm" variant="destructive">
+                        <CodeBlockActions>
+                          <CodeBlockCopyButton
+                            value={run.stderrPreview}
+                            copyLabel={t("hooks.settings.copyOutput")}
+                            copiedLabel={t("hooks.settings.copied")}
+                          />
+                        </CodeBlockActions>
+                        <CodeBlockContent wrap className="max-h-28 break-all">
+                          {run.stderrPreview}
+                        </CodeBlockContent>
+                      </CodeBlock>
                     </div>
                   ) : null}
                 </div>
@@ -750,6 +900,37 @@ export function HooksSettingsPage({
           </SettingGroup>
         )
       ) : null}
-    </div>
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTarget(null);
+        }}
+        title={t("hooks.settings.deleteConfirmTitle")}
+        description={t("hooks.settings.deleteConfirmBody", { command: deleteTarget?.command ?? "" })}
+        cancelLabel={t("hooks.settings.deleteConfirmCancel")}
+        confirmLabel={t("hooks.settings.deleteConfirmAction")}
+        confirmVariant="destructive"
+        onConfirm={() => {
+          if (deleteTarget === null) return;
+          return handleDeleteRule(deleteTarget.idx);
+        }}
+      />
+      <ConfirmDialog
+        open={pendingDiscard !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingDiscard(null);
+        }}
+        title={t("hooks.settings.discardConfirmTitle")}
+        description={t("hooks.settings.discardConfirmBody")}
+        cancelLabel={t("hooks.settings.cancel")}
+        confirmLabel={t("hooks.settings.discardConfirmAction")}
+        confirmVariant="destructive"
+        onConfirm={() => {
+          const action = pendingDiscard;
+          setPendingDiscard(null);
+          action?.();
+        }}
+      />
+    </section>
   );
 }

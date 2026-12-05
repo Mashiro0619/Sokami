@@ -6,7 +6,7 @@ import type { ConnectionState } from "@sokami/desktop-connection";
 import { CONNECTION_CLOSED, RpcError } from "@sokami/rpc";
 import { createStore } from "@sokami/store";
 import { bannerOf } from "./banner.ts";
-import { createShellModel, sidebarMode } from "./model.ts";
+import { asideMode, createShellModel, sidebarMode } from "./model.ts";
 import { createRestartControl } from "./restart.ts";
 import { createSidebarPersistence } from "./settings.ts";
 import { clampAsideWidth, clampBottomHeight, clampSidebarWidth, createShellViewStore } from "./view-store.ts";
@@ -514,4 +514,42 @@ test("workbench aside, bottom drawer, and terminalDock clamp, toggle, and persis
     { key: "view.shell.terminalDock", value: "aside" },
   ]);
   undo();
+});
+
+test("asideMode and shell model: narrow asideOverlay hides docked aside without changing saved asideOpen", () => {
+  assert.equal(asideMode(false, false, false), "hidden");
+  assert.equal(asideMode(false, true, false), "docked");
+  assert.equal(asideMode(true, true, false), "hidden");
+  assert.equal(asideMode(true, true, true), "overlay");
+
+  const narrow = createStore(false);
+  const asideOverlay = createStore(false);
+  const store = createShellViewStore();
+  const model = createShellModel({ narrow, asideOverlay, store });
+
+  model.setAsideOpen(true);
+  assert.equal(store.getSnapshot().asideOpen, true);
+  assert.equal(model.asideOpen.getSnapshot(), true);
+
+  // Shrinking into overlay mode hides the docked panel silently without overwriting persisted asideOpen.
+  asideOverlay.set(true);
+  assert.equal(store.getSnapshot().asideOpen, true);
+  assert.equal(store.getSnapshot().asideOverlayOpen, false);
+  assert.equal(model.asideOpen.getSnapshot(), false);
+
+  // Explicit toggle in overlay mode only flips ephemeral asideOverlayOpen.
+  model.toggleAside();
+  assert.equal(store.getSnapshot().asideOverlayOpen, true);
+  assert.equal(model.asideOpen.getSnapshot(), true);
+  model.closeAside();
+  assert.equal(store.getSnapshot().asideOverlayOpen, false);
+  assert.equal(store.getSnapshot().asideOpen, true);
+
+  // Widening back restores the saved docked state and resets ephemeral overlay flag.
+  model.setAsideOpen(true);
+  asideOverlay.set(false);
+  assert.equal(store.getSnapshot().asideOverlayOpen, false);
+  assert.equal(model.asideOpen.getSnapshot(), true);
+
+  model.dispose();
 });

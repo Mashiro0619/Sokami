@@ -1,5 +1,6 @@
 // The one window: its options, the title bar colours, the application menu, and keeping window-state.json current.
 
+import { existsSync } from "node:fs";
 import type {
   BrowserWindow,
   BrowserWindowConstructorOptions,
@@ -128,9 +129,12 @@ export function buildContextMenuTemplate(
 }
 
 /** Resolves `app.relaunch()` options so electron-builder Portable builds relaunch the outer wrapper executable. */
-export function resolveRelaunchOptions(env: NodeJS.ProcessEnv = process.env): { execPath?: string } {
+export function resolveRelaunchOptions(
+  env: NodeJS.ProcessEnv = process.env,
+  fileExists: (path: string) => boolean = existsSync,
+): { execPath?: string } {
   const portable = env.PORTABLE_EXECUTABLE_FILE?.trim();
-  return portable !== undefined && portable !== "" ? { execPath: portable } : {};
+  return portable !== undefined && portable !== "" && fileExists(portable) ? { execPath: portable } : {};
 }
 
 /** How many times `applyBounds` adjusts a window before it accepts what it got. */

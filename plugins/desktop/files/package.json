@@ -23,7 +23,6 @@
     "@deepseek-ai/cordis": "4.1.0",
     "@lezer/highlight": "1.2.5",
     "@sokami/contracts": "workspace:*",
-    "@sokami/rpc": "workspace:*",
     "@sokami/store": "workspace:*",
     "@sokami/ui-desktop": "workspace:*",
     "lucide-react": "1.73.0",

@@ -45,7 +45,7 @@ interface SessionService {
   interruptTurn(sessionId: SessionId, turnId: TurnId): Promise<void>;
 
   // 草稿
-  getDraft(target: DraftTarget): string;
+  getDraftRecord(target: DraftTarget): { text: string; attachments?: UserAttachment[] };
   setDraft(target: DraftTarget, text: string): void;
 }
 ```
@@ -63,8 +63,8 @@ interface SessionService {
 | `startTurn(sessionId, input)` | `turn/start` | 发送一条消息，返回新轮次的 ID。过程见[发送与重试](#发送与重试) | `session.not_found`、`turn.already_running`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported` | 发送事务；通知；开始模型请求 |
 | `retryTurn(sessionId, turnId)` | `turn/retry` | 重试最后一个轮次，返回新轮次的 ID | `session.not_found`、`turn.not_found`、`turn.already_running`、`turn.not_last`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported` | 同 `startTurn` |
 | `interruptTurn(sessionId, turnId)` | `turn/interrupt` | 停止运行中的轮次，过程见[停止](#停止)。兑现时轮次已经结束、落库，通知已经发出 | `session.not_found`、`turn.not_found`、`turn.not_running`；结束事务失败时以那个错误拒绝 | 中止模型请求；结束事务；通知 |
-| `getDraft(target)` | `draft/get` | 这个位置的草稿；没有时是空串 | `session.not_found`：会话位置的会话不存在。`project.not_found`：“新会话”位置的 `projectId` 不为 `null`，而项目不在册 | 无 |
-| `setDraft(target, text)` | `draft/set` | 把这个位置的草稿设成 `text`，原样保存；`text` 是空串时删除这一行 | 同 `getDraft` | 写或删 `sessions_draft` 的一行。没有通知 |
+| `getDraftRecord(target)` | `draft/get` | 这个位置的草稿文本与附件；没有时返回 `{ text: "" }` | `session.not_found`：会话位置的会话不存在。`project.not_found`：“新会话”位置的 `projectId` 不为 `null`，而项目不在册 | 无 |
+| `setDraft(target, text)` | `draft/set` | 把这个位置的草稿设成 `text`，原样保存；`text` 是空串时删除这一行 | 同 `getDraftRecord` | 写或删 `sessions_draft` 的一行。没有通知 |
 
 对全部方法成立的规则：
 
@@ -593,4 +593,4 @@ You write titles for conversations in Sokami, a desktop AI assistant app. The us
 
 ### v0.2 起
 
-阶段 1（Slice 1A–1E）及后续阶段 3 扩展已落地多步 Agent 循环、工具批次调度（8 路并行只读 + 独占写入栅栏 + 批次后置事件缓冲）、运行期 Steer / Queue（含附件与 `@session` 冻结；`UserPromptSubmit` 钩子等待期经 `startingTurns` 互斥并支持 `enqueueTurn`、`stopTurn` 与 `promoteQueue` 队首重评，`peekNextQueued` / `popNextQueued` 优先 `steer` 再 `queue`，自动启动通过单事务 `writeAndConsumeQueued` 原子出队，未完成抢占步若 `steer` 被拦截则续跑下一步，被拒的 `startTurnAsync` / `editTurnAsync` 保持此前已暂停队列不变）、上下文检查器与自动/手动双轨压缩（`prefix_replay` + `serialized_transcript`）、权限/审批/澄清审计事件落盘（`permission.mode_changed`、`approval.requested`/`resolved`、`clarification.requested`/`resolved`、`step.started.permissionMode`）、时间线切换分界（`SessionMarker` 随 `session/subscribe` 返回并经 `session/markersUpdated` 实时推送，`session.created`/`session.model_changed` 快照 `modelName`）、附件草稿持久化（`0004-draft-attachments`）及防越界重试/分叉保护（`turn.not_retryable`、`turn.not_forkable`、`session.compaction_empty`、`session.compaction_running`）。精确协议契约以 [`src/protocol.ts`](src/protocol.ts) 与 [`src/events.ts`](src/events.ts) 为准；Prompt Cache 全链路机制（根会话 `cacheKey`、`historyProjection` 引导上下文提前与 `toolTimeline`、`25 MiB → 15 MiB` 图片滞回淘汰、窗口内工具描述与 `environment` 增量锁定、子 Agent 平衡前缀 `createSubagentFork`、4 维指纹缓存击穿归因 `cacheBreak`、`threshold - 12%` 后台热前缀预压缩与默认关闭的 `sessions.cacheWarmingEnabled` 保活）见 [Prompt Cache 优化决策](../../../.agents/notes/implemented/architecture/2026-12-05-prompt-caching-optimization.md)；子 Agent 等后续能力见[会话的 v0.2 一节](../../../docs/subsystems/sessions.md#v02-起)与[路线图](../../../docs/product/roadmap.md#能力推进路线)。
+阶段 1（Slice 1A–1E）及后续阶段 3 扩展已落地多步 Agent 循环、工具批次调度（8 路并行只读 + 独占写入栅栏 + 批次后置事件缓冲）、运行期 Steer / Queue（含附件与 `@session` 冻结；`UserPromptSubmit` 钩子等待期经 `startingTurns` 互斥并支持 `enqueueTurn`、`stopTurn` 与 `promoteQueue` 队首重评，`peekNextQueued` 优先 `steer` 再 `queue`，自动启动通过单事务 `writeAndConsumeQueued` 原子出队，未完成抢占步若 `steer` 被拦截则续跑下一步，被拒的 `startTurnAsync` / `editTurnAsync` 保持此前已暂停队列不变）、上下文检查器与自动/手动双轨压缩（`prefix_replay` + `serialized_transcript`）、权限/审批/澄清审计事件落盘（`permission.mode_changed`、`approval.requested`/`resolved`、`clarification.requested`/`resolved`、`step.started.permissionMode`）、时间线切换分界（`SessionMarker` 随 `session/subscribe` 返回并经 `session/markersUpdated` 实时推送，`session.created`/`session.model_changed` 快照 `modelName`）、附件草稿持久化（`0004-draft-attachments`）及防越界重试/分叉保护（`turn.not_retryable`、`turn.not_forkable`、`session.compaction_empty`、`session.compaction_running`）。精确协议契约以 [`src/protocol.ts`](src/protocol.ts) 与 [`src/events.ts`](src/events.ts) 为准；Prompt Cache 全链路机制（根会话 `cacheKey`、`historyProjection` 引导上下文提前与 `toolTimeline`、`25 MiB → 15 MiB` 图片滞回淘汰、窗口内工具描述与 `environment` 增量锁定、子 Agent 平衡前缀 `createSubagentFork`、4 维指纹缓存击穿归因 `cacheBreak`、`threshold - 12%` 后台热前缀预压缩与默认关闭的 `sessions.cacheWarmingEnabled` 保活）见 [Prompt Cache 优化决策](../../../.agents/notes/implemented/architecture/2026-12-05-prompt-caching-optimization.md)；子 Agent 等后续能力见[会话的 v0.2 一节](../../../docs/subsystems/sessions.md#v02-起)与[路线图](../../../docs/product/roadmap.md#能力推进路线)。

@@ -1769,6 +1769,7 @@ test("path allow_session authorizes sibling reads in same external dir without b
   assert.equal((await pC).isError, false);
   const saved = service.listRules().find((r) => r.pattern.kind === "path_prefix" && r.pattern.path === fileC);
   assert.equal(saved?.toolName, "*");
+  assert.equal(saved?.pattern.kind === "path_prefix" ? saved.pattern.access : undefined, "read");
 });
 
 test("Guardian passes configured reasoning level and raises maxOutputTokens cap to 2048", async () => {

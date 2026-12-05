@@ -9,6 +9,7 @@ import {
   type FormField,
   formFromProvider,
   isDirty,
+  isNewProviderFormDirty,
   newProviderForm,
   type ProviderForm,
 } from "./form.ts";
@@ -267,8 +268,14 @@ export function createModelsViewStore() {
         const next = show(state, { kind: "new" });
         return next.newForm === null ? { ...next, newForm: freshForm(null) } : next;
       },
-      /** The page is going away (another settings page, the workbench): a read-only form does not survive it. */
+      /**
+       * The page is going away (another settings page, the workbench): a read-only form does not survive it,
+       * and an untouched new-provider form resets back to the provider list.
+       */
       leavePage: (state) => {
+        if (state.page.kind === "new" && (state.newForm === null || !isNewProviderFormDirty(state.newForm.form))) {
+          return { ...state, newForm: null, page: { kind: "list" } };
+        }
         const next = leave(state);
         return next === state ? state : { ...next, page: { kind: "list" } };
       },

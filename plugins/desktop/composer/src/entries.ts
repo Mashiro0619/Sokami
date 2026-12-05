@@ -8,7 +8,7 @@ import type {} from "@sokami/desktop-conversation";
 import type { ModelsState, ResolvedSelection } from "@sokami/desktop-models";
 import type { CurrentState, PanesState, Target } from "@sokami/desktop-sessions";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
-import type { QueueMode, SessionLimits } from "@sokami/host-sessions/protocol";
+import type { QueueMode, SessionLimits, UserAttachment } from "@sokami/host-sessions/protocol";
 import type { Source } from "@sokami/store";
 import type { MentionCandidate } from "./components/mention-popover.tsx";
 import type { MidTurnSendMode, SendKeyMode } from "./settings.ts";
@@ -49,6 +49,7 @@ export interface ComposerInjected {
   onRemoveQuote(target: Target, quoteId: string): void;
   onClearQuotes(target: Target): void;
   onReadResourceText(resourceId: ResourceId): Promise<string | null>;
+  getFreshDraft?(target: Target): { text: string; sending: boolean; attachments: readonly UserAttachment[] };
   onQueryMentions(input: { target: Target; query: string; dirPrefix?: string }): Promise<MentionCandidate[]>;
   onQuerySlash(input: { target: Target; query: string }): Promise<SlashCommandItem[]>;
 }

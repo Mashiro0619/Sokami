@@ -12,6 +12,7 @@
     "@modelcontextprotocol/client": "2.4.0",
     "@sokami/contracts": "workspace:*",
     "@sokami/process-tree": "workspace:*",
+    "@sokami/text-io": "workspace:*",
     "zod": "4.6.7"
   },
   "devDependencies": {

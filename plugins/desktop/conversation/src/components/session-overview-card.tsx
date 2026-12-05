@@ -13,10 +13,10 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@sokami/ui-desktop/components/dropdown-menu";
-import { Input } from "@sokami/ui-desktop/components/input";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { Details } from "@sokami/ui-desktop/composed/details";
+import { InlineRenameInput } from "@sokami/ui-desktop/composed/inline-rename-input";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { cn } from "@sokami/ui-desktop/lib/utils";
@@ -33,7 +33,7 @@ import {
   Square,
   TriangleAlert,
 } from "lucide-react";
-import { type KeyboardEvent, type MouseEvent, useEffect, useRef, useState } from "react";
+import { type MouseEvent, useEffect, useRef, useState } from "react";
 import { TITLE_MAX_LENGTH } from "../entries.ts";
 import type { Outcome, ShownError } from "../errors.ts";
 import type { OverviewCardStatus, PanePlacement, SubagentStats } from "../overview-helpers.ts";
@@ -52,6 +52,8 @@ export interface SessionOverviewCardProps {
   session: SessionSummary;
   status: OverviewCardStatus;
   location: ProjectLocation;
+  /** Hides the redundant project row when cards are already rendered under a project group heading. */
+  hideProject?: boolean;
   placement: PanePlacement;
   subagents: SubagentStats | undefined;
   modelName: string;
@@ -73,87 +75,12 @@ export interface SessionOverviewCardProps {
   onSelectTag(tag: string): void;
 }
 
-interface CardRenameInputProps {
-  sessionId: SessionId;
-  title: string;
-  connected: boolean;
-  t: Translate;
-  onSubmit(title: string): Promise<Outcome>;
-  onEnd(): void;
-}
-
-function CardRenameInput({ sessionId, title, connected, t, onSubmit, onEnd }: CardRenameInputProps) {
-  const [value, setValue] = useState(title);
-  const [pending, setPending] = useState(false);
-  const [failure, setFailure] = useState<ShownError | null>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const errorId = `sokami-overview-rename-error-${sessionId}`;
-
-  useEffect(() => {
-    inputRef.current?.focus();
-    inputRef.current?.select();
-  }, []);
-
-  const confirm = (): void => {
-    if (pending) return;
-    const trimmed = value.trim();
-    if (trimmed === "" || trimmed === title) {
-      onEnd();
-      return;
-    }
-    if (!connected) return;
-    setPending(true);
-    void onSubmit(trimmed).then((outcome) => {
-      setPending(false);
-      if (outcome === null) onEnd();
-      else if (outcome === "disconnected") setFailure(null);
-      else setFailure(outcome);
-    });
-  };
-
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
-    event.stopPropagation();
-    if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-      event.preventDefault();
-      confirm();
-    } else if (event.key === "Escape") {
-      event.preventDefault();
-      if (!pending) onEnd();
-    }
-  };
-
-  return (
-    <div data-overview-interactive="true" className="min-w-0 flex-1">
-      <Input
-        ref={inputRef}
-        value={value}
-        maxLength={TITLE_MAX_LENGTH}
-        readOnly={pending}
-        aria-label={t("conversation.header.titleLabel")}
-        aria-invalid={failure !== null}
-        aria-describedby={failure === null ? undefined : errorId}
-        className="h-7 px-1.5 text-sm"
-        onChange={(event) => setValue(event.target.value)}
-        onKeyDown={onKeyDown}
-        onBlur={() => {
-          if (failure === null) confirm();
-        }}
-      />
-      {failure === null ? null : (
-        <>
-          <RowError id={errorId}>{t(failure.message)}</RowError>
-          {failure.details === null ? null : <Details className="mt-1" text={failure.details} />}
-        </>
-      )}
-    </div>
-  );
-}
-
 /** Interactive session card inside the Multi-Session Overview grid. */
 export function SessionOverviewCard({
   session,
   status,
   location,
+  hideProject = false,
   placement,
   subagents,
   modelName,
@@ -270,7 +197,9 @@ export function SessionOverviewCard({
       case "idle":
         return (
           <Badge variant="outline" className="text-muted-foreground">
-            {t("conversation.overview.idle")}
+            {session.lastTurn?.status === "completed"
+              ? t("conversation.overview.completed")
+              : t("conversation.overview.idle")}
           </Badge>
         );
     }
@@ -286,7 +215,7 @@ export function SessionOverviewCard({
       size="sm"
       onClick={handleCardClick}
       className={cn(
-        "justify-between transition-colors",
+        "justify-between transition-[box-shadow,background-color]",
         !editing && "cursor-pointer hover:ring-foreground/25",
         placement !== null && "ring-foreground/20",
       )}
@@ -295,19 +224,24 @@ export function SessionOverviewCard({
         <div className="flex min-w-0 items-start justify-between gap-2">
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
             {editing ? (
-              <CardRenameInput
-                sessionId={session.id}
-                title={session.title}
+              <InlineRenameInput
+                initialValue={session.title}
+                maxLength={TITLE_MAX_LENGTH}
+                ariaLabel={t("conversation.header.titleLabel")}
+                errorId={`sokami-overview-rename-error-${session.id}`}
                 connected={connected}
-                t={t}
-                onSubmit={(nextTitle) => onSubmitRename(session.id, nextTitle)}
+                inputClassName="h-7 px-1.5 text-sm"
+                dataOverviewInteractive
+                onSubmit={async (nextTitle) => {
+                  const outcome = await onSubmitRename(session.id, nextTitle);
+                  return outcome === null || outcome === "disconnected"
+                    ? outcome
+                    : { text: t(outcome.message), details: outcome.details };
+                }}
                 onEnd={endRename}
               />
             ) : (
               <>
-                {pinned ? (
-                  <Pin className="size-3.5 shrink-0 text-warning" aria-label={t("conversation.overview.pinnedLabel")} />
-                ) : null}
                 <Tooltip>
                   <TooltipTrigger
                     render={
@@ -318,10 +252,6 @@ export function SessionOverviewCard({
                         onClick={(event) => {
                           event.stopPropagation();
                           onOpen(session.id);
-                        }}
-                        onDoubleClick={(event) => {
-                          event.stopPropagation();
-                          if (connected) setEditing(true);
                         }}
                       />
                     }
@@ -356,7 +286,7 @@ export function SessionOverviewCard({
                     "transition-opacity",
                     pinned
                       ? "text-warning hover:text-warning"
-                      : "text-muted-foreground opacity-0 hover:text-foreground group-hover/card:opacity-100 group-focus-within/card:opacity-100",
+                      : "text-muted-foreground opacity-0 hover:text-foreground group-hover/card:opacity-100 group-focus-within/card:opacity-100 pointer-coarse:opacity-100",
                   )}
                   onClick={(event) => {
                     event.stopPropagation();
@@ -517,7 +447,7 @@ export function SessionOverviewCard({
 
       <CardContent className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-          {location.kind === "project" ? (
+          {hideProject ? null : location.kind === "project" ? (
             <Tooltip>
               <TooltipTrigger
                 render={
@@ -536,7 +466,7 @@ export function SessionOverviewCard({
                   <span className="inline-flex max-w-full items-center gap-1 truncate">
                     <Folder className="size-3 shrink-0" aria-hidden="true" />
                     <span className="truncate">{session.removedProject?.name || location.tail}</span>
-                    <Badge variant="outline" className="h-4 px-1 text-[11px] font-normal">
+                    <Badge variant="outline" className="px-1.5 text-xs font-normal">
                       {t("conversation.header.removed")}
                     </Badge>
                   </span>

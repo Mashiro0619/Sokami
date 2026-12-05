@@ -55,7 +55,9 @@ export class ComposerService extends Service implements ComposerServiceContract 
   }
 
   async runBeforeFirstTurn(input: Parameters<BeforeFirstTurnHook>[0]): Promise<void> {
-    await Promise.allSettled([...this.beforeFirstTurnHooks].map((hook) => hook(input)));
+    for (const hook of [...this.beforeFirstTurnHooks]) {
+      await hook(input);
+    }
   }
 
   /** Queries all registered slash providers in parallel, deduplicates by id, and sorts cleanly by group. */
@@ -90,12 +92,6 @@ export class ComposerService extends Service implements ComposerServiceContract 
     const resolved = this.resolveTarget(target);
     if (resolved === null) return;
     this.deps.store.actions.removeQuote(placeKey(resolved), quoteId);
-  }
-
-  clearQuotes(target?: Target): void {
-    const resolved = this.resolveTarget(target);
-    if (resolved === null) return;
-    this.deps.store.actions.clearQuotes(placeKey(resolved));
   }
 
   listQuotes(target?: Target): readonly ComposerQuote[] {

@@ -23,6 +23,8 @@ export const zhCN = {
   "git.branch.createPlaceholder": "输入新分支名称，例如 feat/git-panel",
   "git.branch.create": "创建并切换",
   "git.branch.empty": "暂无本地分支。",
+  "git.branch.searchPlaceholder": "搜索分支…",
+  "git.branch.noMatch": "未找到匹配的分支",
   "git.remote.fetch": "获取",
   "git.remote.pull": "拉取",
   "git.remote.push": "推送",
@@ -44,8 +46,8 @@ export const zhCN = {
   "git.action.unstageHunk": "取消暂存此块",
   "git.action.discardHunk": "放弃此块",
   "git.action.openFile": "打开文件",
-  "git.diff.unified": "单栏",
-  "git.diff.split": "双栏",
+  "git.diff.unified": "统一",
+  "git.diff.split": "分栏",
   "git.diff.stagedTag": "已暂存",
   "git.diff.unstagedTag": "未暂存",
   "git.status.added": "新增",
@@ -97,7 +99,7 @@ export const zhCN = {
   "git.error.noModel": "未配置默认模型，无法自动生成提交说明。",
   "git.error.nothingToCommit": "没有已暂存的更改可供提交。",
   "git.error.staleHunk": "文件差异已发生变化，已自动刷新，请确认后重新选择代码块。",
-  "git.error.disconnected": "未连接到 Host，当前仅可浏览。",
+  "git.layout.resizeDiff": "调整文件列表与差异预览高度",
 } satisfies Dictionary<"git">;
 
 declare module "@sokami/desktop-i18n" {

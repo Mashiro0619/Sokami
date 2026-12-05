@@ -73,11 +73,6 @@ function protocolError(code: ProtocolErrorCode, message: string, details?: RpcEr
   return new RpcError(RPC_CODE.application, message, details === undefined ? { code } : { code, details });
 }
 
-function redactText(text: string): string {
-  const out = redact(text);
-  return typeof out === "string" ? out : text;
-}
-
 /**
  * Redacts error details and brings them back to plain JSON: a member that is `undefined` is dropped, a number
  * that is not finite becomes `null`. Never throws, because it runs while an error is being answered; details
@@ -278,13 +273,13 @@ export class RpcHub {
       const data: RpcErrorData = { code: error.code };
       const details = this.detailsOf(method, error.code, error.details);
       if (details !== undefined) data.details = details;
-      return new RpcError(RPC_CODE.application, redactText(error.message), data);
+      return new RpcError(RPC_CODE.application, redact(error.message), data);
     }
     if (isRpcError(error)) {
-      if (error.data?.details === undefined) return new RpcError(error.code, redactText(error.message), error.data);
+      if (error.data?.details === undefined) return new RpcError(error.code, redact(error.message), error.data);
       const { details: raw, ...data } = error.data;
       const details = this.detailsOf(method, data.code, raw);
-      return new RpcError(error.code, redactText(error.message), details === undefined ? data : { ...data, details });
+      return new RpcError(error.code, redact(error.message), details === undefined ? data : { ...data, details });
     }
     if (signal.aborted && error instanceof Error && error.name === "AbortError") {
       return protocolError(ProtocolErrorCode.requestCancelled, "Request cancelled");

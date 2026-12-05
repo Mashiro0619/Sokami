@@ -4,7 +4,7 @@ import { getSupportedThinkingLevels, type Model as PiModel } from "@earendil-wor
 import { getBuiltinModels, getBuiltinProviders } from "@earendil-works/pi-ai/providers/all";
 import type { JsonObject } from "@sokami/contracts";
 import type { ModelDefaults } from "@sokami/host-models";
-import { ConservativeModelDefaults, type ModelProtocol } from "@sokami/host-models/protocol";
+import { ConservativeModelDefaults, MODEL_PROTOCOLS, type ModelProtocol } from "@sokami/host-models/protocol";
 
 /** A catalogue entry of one of the four protocols. */
 export type CatalogEntry = PiModel<ModelProtocol>;
@@ -34,12 +34,7 @@ export const MODEL_INTRINSIC_COMPAT_KEYS: readonly string[] = ["forceAdaptiveThi
 /** Never taken from the catalogue: it lets the service answer with another model. */
 export const FALLBACK_COMPAT_KEY = "allowedFallbackModels";
 
-const PROTOCOLS: ReadonlySet<string> = new Set<ModelProtocol>([
-  "openai-completions",
-  "openai-responses",
-  "anthropic-messages",
-  "google-generative-ai",
-]);
+const PROTOCOLS: ReadonlySet<string> = new Set<ModelProtocol>(MODEL_PROTOCOLS);
 
 /** Known `pi-ai` (and adapter-local) compat keys per protocol, used to strip incompatible provider keys on cross-protocol model overrides. */
 const PROTOCOL_COMPAT_KEYS: Record<ModelProtocol, ReadonlySet<string>> = {

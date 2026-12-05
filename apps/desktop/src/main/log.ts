@@ -20,6 +20,11 @@ export interface MainLog {
   close(): void;
 }
 
+export interface ManagedMainLog extends MainLog {
+  pause(): void;
+  reopen(): void;
+}
+
 export interface MainLogOptions {
   /** The logs directory; it must exist. */
   directory: string;
@@ -95,12 +100,13 @@ export function expiredLogFiles(files: readonly string[], today: Date): string[]
 }
 
 /** Opens the log. Throws when today's file cannot be opened; after that a failed write only drops its record. */
-export function openMainLog(options: MainLogOptions): MainLog {
+export function openMainLog(options: MainLogOptions): ManagedMainLog {
   const now = options.now ?? (() => new Date());
   let date = "";
   let fd: number | undefined;
   let bytes = 0;
   let full = false;
+  let paused = false;
   let closed = false;
 
   function prune(today: Date): void {
@@ -137,7 +143,7 @@ export function openMainLog(options: MainLogOptions): MainLog {
   }
 
   function write(level: LogLevel, name: string, msg: string, fields?: Record<string, unknown>): void {
-    if (closed) return;
+    if (closed || paused) return;
     const time = now();
     options.writeConsole?.(`${formatConsoleLine(time, level, name, msg, fields)}\n`);
     try {
@@ -169,8 +175,25 @@ export function openMainLog(options: MainLogOptions): MainLog {
     info: (name, msg, fields) => write("info", name, msg, fields),
     warn: (name, msg, fields) => write("warn", name, msg, fields),
     error: (name, msg, fields) => write("error", name, msg, fields),
+    pause() {
+      paused = true;
+      if (fd !== undefined) {
+        try {
+          closeSync(fd);
+        } catch {
+          // Descriptor already closed or unusable.
+        }
+        fd = undefined;
+      }
+    },
+    reopen() {
+      if (closed) return;
+      paused = false;
+      open(now());
+    },
     close() {
       closed = true;
+      paused = false;
       if (fd !== undefined) closeSync(fd);
       fd = undefined;
     },
