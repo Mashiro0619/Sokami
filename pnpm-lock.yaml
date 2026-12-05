@@ -2056,6 +2056,70 @@ importers:
         specifier: workspace:*
         version: link:../../host/subagents
 
+  plugins/desktop/swarm:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.1.0
+        version: 4.1.0
+      '@sokami/contracts':
+        specifier: workspace:*
+        version: link:../../../packages/contracts
+      '@sokami/store':
+        specifier: workspace:*
+        version: link:../../../packages/store
+      '@sokami/ui-desktop':
+        specifier: workspace:*
+        version: link:../../../packages/ui-desktop
+      lucide-react:
+        specifier: 1.73.0
+        version: 1.73.0(@types/react@19.3.0)(react@19.3.1)
+      react:
+        specifier: 19.3.1
+        version: 19.3.1
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@sokami/desktop-commands':
+        specifier: workspace:*
+        version: link:../commands
+      '@sokami/desktop-composer':
+        specifier: workspace:*
+        version: link:../composer
+      '@sokami/desktop-connection':
+        specifier: workspace:*
+        version: link:../connection
+      '@sokami/desktop-i18n':
+        specifier: workspace:*
+        version: link:../i18n
+      '@sokami/desktop-models':
+        specifier: workspace:*
+        version: link:../models
+      '@sokami/desktop-panel':
+        specifier: workspace:*
+        version: link:../panel
+      '@sokami/desktop-sessions':
+        specifier: workspace:*
+        version: link:../sessions
+      '@sokami/desktop-slots':
+        specifier: workspace:*
+        version: link:../slots
+      '@sokami/host-git':
+        specifier: workspace:*
+        version: link:../../host/git
+      '@sokami/host-models':
+        specifier: workspace:*
+        version: link:../../host/models
+      '@sokami/host-sessions':
+        specifier: workspace:*
+        version: link:../../host/sessions
+      '@sokami/host-swarm':
+        specifier: workspace:*
+        version: link:../../host/swarm
+      '@types/react':
+        specifier: 19.3.0
+        version: 19.3.0
+
   plugins/desktop/terminal:
     dependencies:
       '@deepseek-ai/cordis':
@@ -2963,6 +3027,46 @@ importers:
         specifier: workspace:*
         version: link:../tools
 
+  plugins/host/swarm:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.1.0
+        version: 4.1.0
+      '@sokami/contracts':
+        specifier: workspace:*
+        version: link:../../../packages/contracts
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@sokami/host-git':
+        specifier: workspace:*
+        version: link:../git
+      '@sokami/host-models':
+        specifier: workspace:*
+        version: link:../models
+      '@sokami/host-permissions':
+        specifier: workspace:*
+        version: link:../permissions
+      '@sokami/host-projects':
+        specifier: workspace:*
+        version: link:../projects
+      '@sokami/host-rpc':
+        specifier: workspace:*
+        version: link:../rpc
+      '@sokami/host-sessions':
+        specifier: workspace:*
+        version: link:../sessions
+      '@sokami/host-settings':
+        specifier: workspace:*
+        version: link:../settings
+      '@sokami/host-storage':
+        specifier: workspace:*
+        version: link:../storage
+      '@sokami/host-tools':
+        specifier: workspace:*
+        version: link:../tools
+
   plugins/host/terminals:
     dependencies:
       '@deepseek-ai/cordis':
@@ -3235,6 +3339,9 @@ importers:
       '@sokami/desktop-subagents':
         specifier: workspace:*
         version: link:../../plugins/desktop/subagents
+      '@sokami/desktop-swarm':
+        specifier: workspace:*
+        version: link:../../plugins/desktop/swarm
       '@sokami/desktop-terminal':
         specifier: workspace:*
         version: link:../../plugins/desktop/terminal
@@ -3313,6 +3420,9 @@ importers:
       '@sokami/host-subagents':
         specifier: workspace:*
         version: link:../../plugins/host/subagents
+      '@sokami/host-swarm':
+        specifier: workspace:*
+        version: link:../../plugins/host/swarm
       '@sokami/host-terminals':
         specifier: workspace:*
         version: link:../../plugins/host/terminals

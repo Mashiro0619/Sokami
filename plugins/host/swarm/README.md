@@ -1,0 +1,24 @@
+# `@sokami/host-swarm`
+
+完整多 Agent Swarm 协作 Host 插件（与轻量 `spawn_agent` 并存）：基于 SQLite 持久化团队、成员、共享消息板与任务看板，复用 `ctx.sessions`、`ctx.permissions`（单调权限夹紧）与 `ctx.git`（托管 Worktree 隔离）。
+
+## 核心机制
+
+- **共享消息板与 `@mention` 同级唤醒**：支持 `@worker`、`@coordinator`、`@all` 公开广播（自动忽略代码块、行内代码与邮箱），支持 Worker 之间直接同级协作与用户随时插话；350ms 防抖合批投递为 `source: "swarm-board"` 上下文（所有模型可见内容完整落库）。
+- **共享任务看板与切片分发**：`pending` / `in_progress` / `blocked` / `done` / `failed`、依赖 ID、认领与负责人、`n` 副本或 `tasks: [...]` 分片派工（自动生成 `<name>-1..k`）。
+- **工作区隔离与历史分叉**：`workspace: "inherit"` 共享目录，`"share"` / `"branch"` 自动创建托管 Git Worktree（`sokami/swarm-<name>-*` 分支），支持 `fork` 继承协调者或任意成员的平衡对话前缀。
+- **动态切换模型**：成员处于 `waiting` / `stopped` 时可切换模型并保留完整上下文。
+- **停滞看门狗**：定时检测存在未完成任务但全员静默超时（默认 `swarm.stallThresholdSec = 180` 秒）的团队，向 `@coordinator` 发布公开提醒（`0` 可关闭）。
+
+## Agent 工具（4 个）
+
+- `swarm_manage`：`title` / `status` / `models` / `add` / `model` / `stop` / `kill` / `close`
+- `swarm_post`：向共享消息板发言并唤醒被 `@mention` 成员
+- `swarm_read_board`：读取消息板增量记录与花名册/任务概览
+- `swarm_task`：`list` / `create` / `claim` / `update` / `delete`
+
+## 设置项
+
+- `swarm.enabled`（`boolean`，默认 `true`）
+- `swarm.maxWorkers`（`number`，默认 `8`，范围 `1..24`）
+- `swarm.stallThresholdSec`（`number`，默认 `180`，`0` 关闭）

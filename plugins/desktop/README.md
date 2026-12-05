@@ -40,6 +40,7 @@
 | [`mcp`](mcp/README.md) | — | `host`、`sessions`、`composer`、`native`、`settings`、`slots`、`i18n` | Composer `/` MCP Prompts 提供者与「MCP 服务」管理设置页 |
 | [`hooks`](hooks/README.md) | — | `host`、`sessions`、`native`、`settings`、`slots`、`i18n` | 「生命周期钩子」设置页、项目信任授权、测试运行与审计日志 |
 | [`subagents`](subagents/README.md) | — | `host`、`sessions`、`models`、`slots`、`i18n` | 父子会话导航/审批冒泡条、子 Agent 一键停止与 Worktree 集成管理抽屉 |
+| [`swarm`](swarm/README.md) | `ctx.swarm` | `host`、`panel`、`sessions`、`models`、`slots`、`commands`、`i18n` | 多 Agent Swarm 工作台面板（共享消息板、随时插话、花名册模型热切换、Worktree 审查合并、任务看板）与输入区状态胶囊 |
 | [`memory`](memory/README.md) | — | `host`、`sessions`、`models`、`native`、`settings`、`slots`、`i18n` | 「透明记忆」设置页、全局/项目 Markdown 在线编辑、墓碑清理与提炼控制 |
 | [`search`](search/README.md) | `ctx.search` | `host`、`sessions`、`settings`、`shell`、`commands`、`slots`、`i18n` | `Ctrl+Shift+F` 全量检索弹窗与侧栏搜索入口 |
 | [`palette`](palette/README.md) | — | `commands`、`sessions`、`projects`、`shell`、`slots`、`i18n` | `Ctrl+K` 全局命令面板与「快捷键」自定义录制/冲突检测设置页 |
@@ -76,6 +77,7 @@
                permissions(host, models, projects, sessions, settings, slots, i18n)
                context(host, models, projects, sessions, settings, slots, i18n)
                subagents(host, sessions, models, slots, i18n)
+               swarm(host, panel, sessions, models, slots, commands, i18n)
                memory(host, sessions, models, native, settings, slots, i18n)
                terminal(host, shell, panel, native, settings, slots, i18n)
                artifacts(panel, commands, native, i18n)
@@ -96,7 +98,7 @@
 
 ## 入口固定挂载的两个
 
-`native` 与 `connection` 是渲染进程与外界的两个接口，由 [`apps/desktop`](../../apps/desktop/README.md#渲染入口) 的渲染入口固定挂载，不在组合的清单里，不能经用户补丁停用。其余 30 个在[桌面应用的默认组合](../../profiles/desktop/README.md)里。
+`native` 与 `connection` 是渲染进程与外界的两个接口，由 [`apps/desktop`](../../apps/desktop/README.md#渲染入口) 的渲染入口固定挂载，不在组合的清单里，不能经用户补丁停用。其余 33 个在[桌面应用的默认组合](../../profiles/desktop/README.md)里。
 
 | 插件 | 入口交给它的 | 它转成什么 |
 |---|---|---|
@@ -133,6 +135,8 @@
 | `mcp` | [`mcp`](../host/mcp/README.md)、[`tool-web`](../host/tool-web/README.md) | `mcp/*` 的全部方法与通知，`tool-web.*` 设置镜像 |
 | `hooks` | [`hooks`](../host/hooks/README.md) | `hooks/*` 的全部方法与通知 |
 | `subagents` | [`subagents`](../host/subagents/README.md)、`git`、`sessions` | `subagents/*`、`git/inspectWorktree`、`git/integrateWorktree`、`git/cleanupManagedWorktree`、`session/updateMeta` |
+| `swarm` | [`swarm`](../host/swarm/README.md)、`git` | `swarm/*` 的全部方法与通知、`git/inspectWorktree`、`git/integrateWorktree` |
+| `browser` | [`browser`](../host/browser/README.md) | `browser/*` 的全部方法与通知 |
 | `memory` | [`memory`](../host/memory/README.md)、`models` | `memory/*` 的全部方法与通知 |
 | `search` | [`search`](../host/search/README.md) | `search/*` 的全部方法与设置镜像 |
 | `notifications` | `permissions`、`sessions` | 订阅 `approval/requested`、`clarification/requested`、`plan/proposed`、`session/updated`、`turn/completed` 通知 |
@@ -141,7 +145,7 @@
 | `native`、`i18n`、`slots`、`commands` | — | 不接触 Host（`commands` 的自定义键位经桌面的 `ctx.settings` 读写） |
 
 - Host 的 `platform`、`storage`、`credentials`、`model-pi-ai`、`tools`、`tool-files` 没有直接对应的桌面插件。
-- 两组里有 17 对同名的插件：`logger`、`settings`、`projects`、`sessions`、`models`、`tools`、`permissions`、`changes`、`git`、`diagnostics`、`skills`、`mcp`、`hooks`、`subagents`、`memory`、`search`、`plugin-manager`。文档里提到时带上“Host”或“桌面”。
+- 两组里有 19 对同名的插件：`logger`、`settings`、`projects`、`sessions`、`models`、`tools`、`browser`、`permissions`、`changes`、`git`、`diagnostics`、`skills`、`mcp`、`hooks`、`subagents`、`swarm`、`memory`、`search`、`plugin-manager`。文档里提到时带上“Host”或“桌面”。
 - 同一个功能的 Host 插件与桌面插件之间没有共享的运行时代码；两边都要用的放 `packages/`。
 - 一个 Host 插件在不在运行，桌面插件从 [`ctx.host.plugins`](connection/README.md#plugins) 判断。
 - 每个方法的参数、结果和错误码在 Host 插件的 README 里；桌面插件的 README 只写它调用哪些、失败时界面显示什么。
@@ -173,6 +177,9 @@
 | `mcp` | — | — | —（`mcp.*` 与 `tool-web.*` 归 Host `mcp` / `tool-web`） |
 | `hooks` | — | — | —（`hooks.*` 归 Host `hooks`） |
 | `subagents` | — | — | — |
+| `swarm` | — | `swarm.*` | —（`swarm.*` 归 Host `swarm`） |
+| `artifacts` | — | `artifacts.*` | — |
+| `browser` | — | `browser.*` | `view.browser.autoReveal`（`browser.*` 归 Host `browser`） |
 | `memory` | — | — | —（`memory.*` 归 Host `memory`） |
 | `search` | — | `search.*` | —（`search.modelToolEnabled` 归 Host `search`） |
 | `palette` | — | `palette.*` | — |

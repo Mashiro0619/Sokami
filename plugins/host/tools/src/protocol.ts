@@ -59,6 +59,8 @@ export interface ToolTargetDescriptor {
   mcpServer?: string;
   /** Optional MCP behavioral hints for risk evaluation. */
   mcpAnnotations?: ToolBehavioralAnnotations;
+  /** Optional flag for multi-action internal `meta` tools indicating this specific call is read-only. */
+  readOnly?: boolean;
   /** Set by a pre-guard lifecycle hook (`ask`) to force interactive approval even when normally auto-allowed. */
   forceAsk?: boolean;
   /** Human-readable reason accompanying `forceAsk`. */

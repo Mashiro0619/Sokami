@@ -1013,6 +1013,8 @@ export class SessionService extends Service {
    */
   createSubagentFork(input: {
     parentSessionId: SessionId;
+    /** Optional history source session to fork from (defaults to `parentSessionId`). Keeps permission ancestry on `parentSessionId`. */
+    sourceSessionId?: SessionId;
     beforeStepId?: StepId;
     modelId: ModelId;
     protocol?: ModelProtocol | null;
@@ -1022,16 +1024,14 @@ export class SessionService extends Service {
     worktree?: SessionWorktreeInfo;
   }): SessionSummary {
     const { store, now } = this.parts;
-    const source = store.requireSummary(input.parentSessionId);
-    const { throughSeq, openTurnId } = findLatestBalancedPrefixSeq(
-      store.events(input.parentSessionId),
-      input.beforeStepId,
-    );
+    const historySourceId = input.sourceSessionId ?? input.parentSessionId;
+    const source = store.requireSummary(historySourceId);
+    const { throughSeq, openTurnId } = findLatestBalancedPrefixSeq(store.events(historySourceId), input.beforeStepId);
     const time = now();
     const targetId = newId("ses", time);
     const { summary } = store.fork(
       {
-        sourceId: input.parentSessionId,
+        sourceId: historySourceId,
         targetId,
         throughSeq,
         now: time,

@@ -1,0 +1,656 @@
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { describe, it } from "node:test";
+import { Context } from "@deepseek-ai/cordis";
+import { type ModelId, newId, type ProjectId, type SessionId, type StepId, type TurnId } from "@sokami/contracts";
+import type { PermissionMode } from "@sokami/host-permissions/protocol";
+import type { SessionSummary } from "@sokami/host-sessions/protocol";
+import type { Migration } from "@sokami/host-storage";
+import { expandWorkerNames, parseMentions, validateWorkerName, wouldCreateTaskCycle } from "./mentions.ts";
+import { SwarmService } from "./service.ts";
+
+function makeInMemoryStorage() {
+  const db = new DatabaseSync(":memory:");
+  db.exec("PRAGMA foreign_keys = ON;");
+  let version = 0;
+  return {
+    db,
+    migrate(_plugin: string, migrations: readonly Migration[]) {
+      for (const m of migrations) {
+        if (m.version > version) {
+          db.exec(m.sql);
+          version = m.version;
+        }
+      }
+    },
+    prepare(sql: string) {
+      return db.prepare(sql);
+    },
+    transaction<T>(fn: () => T): T {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const res = fn();
+        db.exec("COMMIT");
+        return res;
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
+    },
+  };
+}
+
+function makeHarness(
+  options: {
+    startTime?: number;
+    rootWorktreePath?: string;
+    failWorktreeAtCall?: number;
+    settings?: Record<string, unknown>;
+  } = {},
+) {
+  let clock = options.startTime ?? 1_700_000_000_000;
+  const ctx = new Context();
+  const storage = makeInMemoryStorage();
+  const projectId: ProjectId = newId("prj");
+  const modelA: ModelId = newId("mdl");
+  const modelB: ModelId = newId("mdl");
+  const modelNoReason: ModelId = newId("mdl");
+  const rootId: SessionId = newId("ses");
+  const sessionsMap = new Map<SessionId, SessionSummary>();
+  const deletedSessions: SessionId[] = [];
+  const sessionModes = new Map<SessionId, PermissionMode>([[rootId, "full_access"]]);
+  const running = new Set<SessionId>();
+  const wakeups: { sessionId: SessionId; text: string; mode: "live" | "system" }[] = [];
+  const createdWorktrees: string[] = [];
+  const cleanedWorktrees: { path: string; force: boolean }[] = [];
+  const rpcUpdates: unknown[] = [];
+  const settingsMap = new Map<string, unknown>(Object.entries(options.settings ?? {}));
+  let wtCalls = 0;
+
+  const mkSummary = (id: SessionId, overrides: Partial<SessionSummary> = {}): SessionSummary =>
+    ({
+      id,
+      projectId,
+      modelId: modelA,
+      protocol: null,
+      reasoning: "medium",
+      title: "Root Session",
+      kind: "root",
+      delegationDepth: 0,
+      createdAt: clock,
+      updatedAt: clock,
+      lastTurn: null,
+      ...overrides,
+    }) as SessionSummary;
+
+  sessionsMap.set(
+    rootId,
+    mkSummary(
+      rootId,
+      options.rootWorktreePath !== undefined
+        ? {
+            worktree: {
+              id: newId("wkt"),
+              path: options.rootWorktreePath,
+              branch: "sokami/root-branch",
+              baseBranch: "main",
+            },
+          }
+        : {},
+    ),
+  );
+
+  // Mirror real `PermissionService.initSessionMode`: return early when a row exists unless `override === true`!
+  const initSessionMode = (
+    sessionId: SessionId,
+    mode?: PermissionMode,
+    opts?: { override?: boolean },
+  ): PermissionMode => {
+    const existing = sessionModes.get(sessionId);
+    if (existing !== undefined && opts?.override !== true) return existing;
+    const resolved = mode ?? "full_access";
+    sessionModes.set(sessionId, resolved);
+    return resolved;
+  };
+
+  const service = new SwarmService(ctx, {
+    storage,
+    now: () => clock,
+    coalesceMs: 10,
+    maxCoalesceMs: 40,
+    watchdogIntervalMs: 0,
+    sessions: {
+      getSummary: (id: SessionId) => sessionsMap.get(id),
+      isRunning: (id: SessionId) => running.has(id),
+      isCompacting: () => false,
+      create: (input: {
+        projectId: ProjectId | null;
+        modelId: ModelId;
+        protocol?: SessionSummary["protocol"];
+        reasoning: SessionSummary["reasoning"];
+        kind?: SessionSummary["kind"];
+        parentSessionId?: SessionId;
+        agentRole?: string;
+        delegationDepth?: number;
+        worktree?: SessionSummary["worktree"];
+      }) => {
+        const id = newId("ses");
+        const s = mkSummary(id, {
+          projectId: input.projectId,
+          modelId: input.modelId,
+          protocol: input.protocol ?? null,
+          reasoning: input.reasoning,
+          kind: input.kind ?? "subagent",
+          ...(input.parentSessionId !== undefined ? { parentSessionId: input.parentSessionId } : {}),
+          ...(input.agentRole !== undefined ? { agentRole: input.agentRole } : {}),
+          ...(input.delegationDepth !== undefined ? { delegationDepth: input.delegationDepth } : {}),
+          ...(input.worktree !== undefined ? { worktree: input.worktree } : {}),
+        });
+        sessionsMap.set(id, s);
+        // Simulate synchronous `sessions/created` listener initializing permission from root ceiling (`full_access`).
+        initSessionMode(id, "full_access");
+        return s;
+      },
+      delete: async (id: SessionId) => {
+        deletedSessions.push(id);
+        sessionsMap.delete(id);
+        running.delete(id);
+      },
+      updateMeta: (id: SessionId, patch: { worktree?: SessionSummary["worktree"] | null }) => {
+        const prev = sessionsMap.get(id);
+        if (prev !== undefined && patch.worktree === null) {
+          const { worktree: _drop, ...rest } = prev;
+          sessionsMap.set(id, rest as SessionSummary);
+        }
+        return sessionsMap.get(id) as SessionSummary;
+      },
+      rename: (id: SessionId, title: string) => {
+        const prev = sessionsMap.get(id);
+        if (prev) sessionsMap.set(id, { ...prev, title });
+        return sessionsMap.get(id) as SessionSummary;
+      },
+      setModel: (
+        id: SessionId,
+        modelId: ModelId,
+        reasoning: SessionSummary["reasoning"],
+        protocol: SessionSummary["protocol"] = null,
+      ) => {
+        const prev = sessionsMap.get(id) as SessionSummary;
+        const next = { ...prev, modelId, reasoning, protocol };
+        sessionsMap.set(id, next);
+        return next;
+      },
+      stopTurn: (id: SessionId) => {
+        running.delete(id);
+        return Promise.resolve();
+      },
+      appendContextMessage: (id: SessionId, item: { text: string }) => {
+        wakeups.push({ sessionId: id, text: item.text, mode: "live" });
+      },
+      deliverTurnContext: (id: SessionId, item: { text: string }) => {
+        wakeups.push({ sessionId: id, text: item.text, mode: "live" });
+        return true;
+      },
+      startSystemTurn: (id: SessionId, items: readonly { text: string }[]) => {
+        running.add(id);
+        wakeups.push({ sessionId: id, text: items.map((i) => i.text).join("\n"), mode: "system" });
+        return newId("trn") as TurnId;
+      },
+      startTurn: (id: SessionId, input: { text: string }) => {
+        running.add(id);
+        wakeups.push({ sessionId: id, text: input.text, mode: "system" });
+        return newId("trn") as TurnId;
+      },
+    } as unknown as ConstructorParameters<typeof SwarmService>[1]["sessions"],
+    getPermissions: () => ({
+      getMode: (id: SessionId) => sessionModes.get(id) ?? "full_access",
+      initSessionMode,
+      listPending: () => ({ approvals: [], clarifications: [], plans: [] }),
+    }),
+    getModels: () => ({
+      getModel: (id) => {
+        if (id === modelB) {
+          return { id: modelB, modelId: "m-b", name: "Model B", reasoningLevels: ["low", "high"] } as never;
+        }
+        if (id === modelNoReason) {
+          return { id: modelNoReason, modelId: "m-nr", name: "NoReason", reasoningLevels: [] } as never;
+        }
+        return { id: modelA, modelId: "m-a", name: "Model A", reasoningLevels: ["low", "medium", "high"] } as never;
+      },
+      listProviders: () => [
+        {
+          name: "Test",
+          models: [
+            { id: modelA, modelId: "m-a", name: "Model A", reasoningLevels: ["low", "medium", "high"] },
+            { id: modelB, modelId: "m-b", name: "Model B", reasoningLevels: ["low", "high"] },
+            { id: modelNoReason, modelId: "m-nr", name: "NoReason", reasoningLevels: [] },
+          ],
+        } as never,
+      ],
+    }),
+    getGit: () => ({
+      createManagedWorktree: async (_pid, input) => {
+        wtCalls += 1;
+        if (options.failWorktreeAtCall === wtCalls) {
+          throw new Error("simulated git worktree failure");
+        }
+        const wtPath = `F:\\work\\wt\\${input?.slug ?? "x"}-${wtCalls}`;
+        createdWorktrees.push(wtPath);
+        return {
+          worktreeId: newId("wkt"),
+          path: wtPath,
+          branch: `sokami/${input?.slug ?? "x"}-${wtCalls}`,
+          baseBranch: "main",
+          headSha: "abc123",
+          mainDirtyWarning: false,
+        };
+      },
+      cleanupManagedWorktree: async (_pid, input) => {
+        cleanedWorktrees.push({ path: input.path, force: input.force === true });
+        return { ok: true as const, branchDeleted: true };
+      },
+    }),
+    getSettings: () => ({ get: (key: string) => settingsMap.get(key) }) as never,
+    getRpc: () => ({ notify: (_m, payload) => rpcUpdates.push(payload) }),
+  });
+
+  const makeExecCtx = (sessionId: SessionId) =>
+    ({
+      sessionId,
+      turnId: newId("trn"),
+      stepId: newId("stp") as StepId,
+      cwd: "F:\\work\\repo",
+      signal: new AbortController().signal,
+    }) as never;
+
+  return {
+    service,
+    rootId,
+    projectId,
+    modelA,
+    modelB,
+    modelNoReason,
+    sessionsMap,
+    deletedSessions,
+    sessionModes,
+    settingsMap,
+    running,
+    wakeups,
+    createdWorktrees,
+    cleanedWorktrees,
+    rpcUpdates,
+    mkSummary,
+    makeExecCtx,
+    advance: (ms: number) => {
+      clock += ms;
+    },
+    close: () => {
+      service.dispose();
+      storage.db.close();
+    },
+  };
+}
+
+describe("@sokami/host-swarm mentions & naming", () => {
+  it("validates worker names and rejects reserved names", () => {
+    assert.equal(validateWorkerName("alice").ok, true);
+    assert.equal(validateWorkerName("api-1_test").ok, true);
+    assert.equal(validateWorkerName("all").ok, false);
+    assert.equal(validateWorkerName("coordinator").ok, false);
+    assert.equal(validateWorkerName("coordinator-1").ok, false);
+    assert.equal(validateWorkerName("Alice").ok, false);
+    assert.equal(validateWorkerName("a".repeat(25)).ok, false);
+  });
+
+  it("expands sharded names for tasks and n copies, rejecting both simultaneously", () => {
+    const sharded = expandWorkerNames("rev", { tasks: ["src/a.ts", "src/b.ts"] });
+    assert.equal(sharded.ok, true);
+    if (sharded.ok) {
+      assert.deepEqual(sharded.specs, [
+        { name: "rev-1", sliceTarget: "src/a.ts" },
+        { name: "rev-2", sliceTarget: "src/b.ts" },
+      ]);
+    }
+    const copies = expandWorkerNames("coder", { n: 3 });
+    assert.equal(copies.ok, true);
+    if (copies.ok)
+      assert.deepEqual(
+        copies.specs.map((s) => s.name),
+        ["coder-1", "coder-2", "coder-3"],
+      );
+
+    assert.equal(expandWorkerNames("x", { n: 2, tasks: ["a.ts"] }).ok, false);
+    assert.equal(expandWorkerNames("x", { tasks: Array.from({ length: 17 }, (_, i) => `f${i}`) }).ok, false);
+  });
+
+  it("extracts @mentions ignoring fences (incl. 4-tick & unclosed), multi-tick inline spans, emails, and @scope/pkg", () => {
+    const body = [
+      "Hi @alice and @Coordinator, ignore foo@bar.com, @sokami/host-swarm, `@bob`, and ``@double``.",
+      "Inline triple tick ` ``` ` should NOT swallow @real!",
+      "````md",
+      "```ts",
+      "@inside_nested",
+      "```",
+      "````",
+      "Also ping @all and @alice again.",
+      "```js",
+      "// unclosed fence @eof_ghost",
+    ].join("\n");
+    assert.deepEqual(parseMentions(body), ["alice", "coordinator", "real", "all"]);
+  });
+
+  it("detects task dependency cycles", () => {
+    const edges = new Map<string, readonly string[]>([
+      ["a", ["b"]],
+      ["b", ["c"]],
+    ]);
+    assert.equal(wouldCreateTaskCycle("c", ["a"], edges), true);
+    assert.equal(wouldCreateTaskCycle("d", ["a"], edges), false);
+  });
+});
+
+describe("@sokami/host-swarm service", () => {
+  it("creates team, spawns sharded worktree workers, wakes peer-to-peer via @mention, switches model, and cleans up worktree on kill", async () => {
+    const h = makeHarness();
+    try {
+      const snap = h.service.ensureTeam(h.rootId, "Build Auth");
+      assert.equal(snap.members.length, 1);
+      assert.equal(snap.members[0]?.name, "coordinator");
+
+      const added = await h.service.addMembers({
+        swarmId: snap.team.id,
+        addedBy: "coordinator",
+        callerSessionId: h.rootId,
+        name: "dev",
+        brief: "Implement slice (do NOT wake @coordinator from inside brief!)",
+        workspace: "share",
+        tasks: ["auth/login.ts", "auth/token.ts"],
+      });
+      assert.equal(added.length, 2);
+      const dev1 = added[0];
+      const dev2 = added[1];
+      assert.ok(dev1 !== undefined && dev2 !== undefined);
+      assert.equal(h.createdWorktrees.length, 2);
+
+      // Flush scheduled initial wakeup deliveries — only dev-1 and dev-2 wake, NOT coordinator!
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(h.wakeups.length, 2);
+      assert.ok(h.wakeups[0]?.text.includes('Swarm worker "@dev-1"'));
+
+      // Direct peer-to-peer post from dev-1 mentioning @dev-2 (while dev-2 is idle).
+      h.running.clear();
+      h.service.handleTurnCompleted(dev1.sessionId, "completed");
+      h.service.handleTurnCompleted(dev2.sessionId, "completed");
+      const post = h.service.postMessage({
+        swarmId: snap.team.id,
+        senderName: "dev-1",
+        senderKind: "agent",
+        body: "@dev-2 please expose verifyToken() type",
+      });
+      assert.deepEqual(post.woken, ["dev-2"]);
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(h.wakeups[h.wakeups.length - 1]?.sessionId, dev2.sessionId);
+
+      // Switch model of idle dev-1 (reject while busy, succeed while waiting; leading `@` normalized).
+      h.running.add(dev1.sessionId);
+      assert.throws(() =>
+        h.service.setMemberModel({
+          swarmId: snap.team.id,
+          name: "@dev-1",
+          model: h.modelB,
+          callerName: "coordinator",
+        }),
+      );
+      h.running.delete(dev1.sessionId);
+      const switched = h.service.setMemberModel({
+        swarmId: snap.team.id,
+        name: "@dev-1",
+        model: h.modelB,
+        callerName: "coordinator",
+      });
+      assert.equal(switched.modelName, "Model B");
+
+      // Worker dev-1 cannot kill peer dev-2 that coordinator added.
+      await assert.rejects(() => h.service.killMember({ swarmId: snap.team.id, name: "dev-2", callerName: "dev-1" }));
+
+      // Coordinator kills dev-2: removes worktree AND clears `SessionSummary.worktree`.
+      const killed = await h.service.killMember({ swarmId: snap.team.id, name: "dev-2", callerName: "coordinator" });
+      assert.equal(killed.member.state, "killed");
+      assert.equal(killed.worktreeRemoved, true);
+      assert.equal(h.cleanedWorktrees.length, 1);
+      assert.equal(h.sessionsMap.get(dev2.sessionId)?.worktree, undefined);
+
+      // Killed worker cannot post or receive new task assignment.
+      assert.throws(() =>
+        h.service.postMessage({ swarmId: snap.team.id, senderName: "dev-2", senderKind: "agent", body: "@all hi" }),
+      );
+      assert.throws(() =>
+        h.service.createTask({ swarmId: snap.team.id, title: "Nope", assignee: "dev-2", createdBy: "coordinator" }),
+      );
+
+      // Watchdog triggers nudge after threshold — wakes ONLY @coordinator (not @dev-1), capped at 2!
+      h.running.clear();
+      h.service.handleTurnCompleted(dev1.sessionId, "completed");
+      assert.equal(h.service.runWatchdogTick(), 0);
+      h.advance(200_000);
+      const beforeWake = h.wakeups.length;
+      assert.equal(h.service.runWatchdogTick(), 1);
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(h.wakeups.length, beforeWake + 1);
+      assert.equal(h.wakeups[h.wakeups.length - 1]?.sessionId, h.rootId);
+      // Repeated tick without new messages does not spam nudge.
+      assert.equal(h.service.runWatchdogTick(), 0);
+      // Disabled setting stops watchdog.
+      h.settingsMap.set("swarm.enabled", false);
+      h.advance(500_000);
+      assert.equal(h.service.runWatchdogTick(), 0);
+      h.settingsMap.set("swarm.enabled", true);
+
+      // Closing allows starting a fresh Swarm team later on the same root session.
+      await h.service.closeSwarm(snap.team.id, { callerName: "coordinator" });
+      const fresh = h.service.ensureTeam(h.rootId, "Second Wave");
+      assert.notEqual(fresh.team.id, snap.team.id);
+      assert.equal(fresh.team.status, "active");
+    } finally {
+      h.close();
+    }
+  });
+
+  it("enforces monotonic permission clamping ({ override: true }), caller parentSessionId, and depth cap", async () => {
+    const h = makeHarness({ settings: { "swarm.maxDepth": 2 } });
+    try {
+      const snap = h.service.ensureTeam(h.rootId, "Clamping");
+      const [alice] = await h.service.addMembers({
+        swarmId: snap.team.id,
+        addedBy: "coordinator",
+        callerSessionId: h.rootId,
+        name: "alice",
+        brief: "Lead worker",
+      });
+      assert.ok(alice !== undefined);
+      // Downgrade alice to `plan` while root stays `full_access`.
+      h.sessionModes.set(alice.sessionId, "plan");
+
+      const [helper] = await h.service.addMembers({
+        swarmId: snap.team.id,
+        addedBy: "alice",
+        callerSessionId: alice.sessionId,
+        name: "helper",
+        brief: "Sub helper",
+      });
+      assert.ok(helper !== undefined);
+      assert.equal(h.sessionModes.get(helper.sessionId), "plan");
+      assert.equal(h.sessionsMap.get(helper.sessionId)?.parentSessionId, alice.sessionId);
+
+      // Helper is at delegationDepth = 2 === maxDepth, so spawning deeper fails.
+      await assert.rejects(
+        () =>
+          h.service.addMembers({
+            swarmId: snap.team.id,
+            addedBy: "helper",
+            callerSessionId: helper.sessionId,
+            name: "too-deep",
+            brief: "Blocked",
+          }),
+        /depth cap/u,
+      );
+    } finally {
+      h.close();
+    }
+  });
+
+  it("prevents coordinator spoofing by non-Swarm subagents and rejects self-stop deadlock", async () => {
+    const h = makeHarness();
+    try {
+      const snap = h.service.ensureTeam(h.rootId, "Auth");
+      const [alice] = await h.service.addMembers({
+        swarmId: snap.team.id,
+        addedBy: "coordinator",
+        callerSessionId: h.rootId,
+        name: "alice",
+        brief: "Worker",
+      });
+      assert.ok(alice !== undefined);
+
+      const outsiderId = newId("ses");
+      h.sessionsMap.set(
+        outsiderId,
+        h.mkSummary(outsiderId, { kind: "subagent", parentSessionId: h.rootId, agentRole: "researcher" }),
+      );
+
+      const tools = h.service.buildToolsForSession({ sessionId: outsiderId, projectId: h.projectId } as never);
+      const manage = tools.find((t) => t.name === "swarm_manage");
+      assert.ok(manage !== undefined);
+
+      // Outsider spawn_agent subagent cannot spoof coordinator to rename or spawn.
+      const spoofRes = await manage.execute({ action: "title", title: "Hijacked" }, h.makeExecCtx(outsiderId));
+      assert.equal(spoofRes.isError, true);
+      assert.equal(h.service.buildSnapshot(snap.team.id).team.title, "Auth");
+
+      // Self-stop via tool rejects immediately instead of deadlocking.
+      const selfStop = await manage.execute({ action: "stop", name: "alice" }, h.makeExecCtx(alice.sessionId));
+      assert.equal(selfStop.isError, true);
+      const missingNameStop = await manage.execute({ action: "stop" }, h.makeExecCtx(alice.sessionId));
+      assert.equal(missingNameStop.isError, true);
+    } finally {
+      h.close();
+    }
+  });
+
+  it("rolls back all allocated worktrees atomically when a later shard fails", async () => {
+    const h = makeHarness({ failWorktreeAtCall: 2 });
+    try {
+      const snap = h.service.ensureTeam(h.rootId, "Atomic Shards");
+      await assert.rejects(
+        () =>
+          h.service.addMembers({
+            swarmId: snap.team.id,
+            addedBy: "coordinator",
+            callerSessionId: h.rootId,
+            name: "s",
+            brief: "Shard work",
+            workspace: "worktree",
+            tasks: ["a.ts", "b.ts"],
+          }),
+        /simulated git worktree failure/u,
+      );
+      // Shard 1 worktree was force-cleaned during rollback; 0 workers or tasks persisted!
+      assert.equal(h.createdWorktrees.length, 1);
+      assert.equal(h.cleanedWorktrees.length, 1);
+      assert.equal(h.cleanedWorktrees[0]?.force, true);
+      const after = h.service.buildSnapshot(snap.team.id);
+      assert.equal(after.members.length, 1);
+      assert.equal(after.tasks.length, 0);
+    } finally {
+      h.close();
+    }
+  });
+
+  it("protects coordinator root worktree and uses force=false for worker worktrees on root session deletion", async () => {
+    const rootWt = "F:\\work\\wt\\user-root";
+    const h = makeHarness({ rootWorktreePath: rootWt });
+    try {
+      const snap = h.service.ensureTeam(h.rootId, "Root WT");
+      const [w1] = await h.service.addMembers({
+        swarmId: snap.team.id,
+        addedBy: "coordinator",
+        callerSessionId: h.rootId,
+        name: "w1",
+        brief: "Edit",
+        workspace: "worktree",
+      });
+      assert.ok(w1 !== undefined);
+
+      await h.service.handleSessionDeleted(h.rootId);
+      assert.equal(h.service.getSnapshot({ swarmId: snap.team.id }), null);
+      assert.equal(h.deletedSessions.includes(w1.sessionId), true);
+      assert.equal(h.cleanedWorktrees.length, 1);
+      assert.notEqual(h.cleanedWorktrees[0]?.path, rootWt);
+      assert.equal(h.cleanedWorktrees[0]?.force, false);
+    } finally {
+      h.close();
+    }
+  });
+
+  it("enforces task ownership, cycle detection on updateTask, dependsOn cleanup on deleteTask, and invalid reasoning rejection", async () => {
+    const h = makeHarness();
+    try {
+      const snap = h.service.ensureTeam(h.rootId, "Tasks");
+      const [w1] = await h.service.addMembers({
+        swarmId: snap.team.id,
+        addedBy: "coordinator",
+        callerSessionId: h.rootId,
+        name: "w1",
+        brief: "Worker 1",
+      });
+      assert.ok(w1 !== undefined);
+
+      // Invalid explicit reasoning on non-reasoning model fails before any worktree call.
+      await assert.rejects(
+        () =>
+          h.service.addMembers({
+            swarmId: snap.team.id,
+            addedBy: "coordinator",
+            callerSessionId: h.rootId,
+            name: "bad",
+            brief: "Nope",
+            model: h.modelNoReason,
+            reasoning: "high",
+            workspace: "worktree",
+          }),
+        /does not support reasoning/u,
+      );
+      assert.equal(h.createdWorktrees.length, 0);
+
+      const t1 = h.service.createTask({ swarmId: snap.team.id, title: "T1", createdBy: "coordinator" });
+      const t2 = h.service.createTask({
+        swarmId: snap.team.id,
+        title: "T2",
+        dependsOn: [t1.id],
+        createdBy: "coordinator",
+      });
+
+      // Cycle detection on updateTask!
+      assert.throws(
+        () =>
+          h.service.updateTask({
+            swarmId: snap.team.id,
+            taskId: t1.id,
+            dependsOn: [t2.id],
+            callerName: "coordinator",
+          }),
+        /cycle/u,
+      );
+
+      // Worker cannot delete coordinator's task.
+      assert.throws(() => h.service.deleteTask(snap.team.id, t1.id, "w1"));
+
+      // Deleting T1 cleans T2's `dependsOn`.
+      assert.equal(h.service.deleteTask(snap.team.id, t1.id, "coordinator"), true);
+      const after = h.service.buildSnapshot(snap.team.id);
+      assert.deepEqual(after.tasks.find((t) => t.id === t2.id)?.dependsOn, []);
+    } finally {
+      h.close();
+    }
+  });
+});

@@ -32,6 +32,11 @@ const PERMISSION_RANK: Record<PermissionMode, number> = {
   full_access: 4,
 };
 
+/** Returns true when a subagent session is owned by `@sokami/host-swarm` rather than `spawn_agent`. */
+function isSwarmOwnedSubagent(summary: SessionSummary): boolean {
+  return summary.agentRole?.startsWith("swarm:") === true;
+}
+
 /** Monotonic security invariant: a child subagent can NEVER exceed its parent's permission mode. */
 export function clampChildPermissionMode(parentMode: PermissionMode, requested?: PermissionMode): PermissionMode {
   if (requested === undefined) return parentMode;
@@ -240,7 +245,9 @@ export class SubagentService extends Service {
   }
 
   private toSubagentInfo(summary: SessionSummary): SubagentInfo | null {
-    if (summary.kind !== "subagent" || summary.parentSessionId === undefined) return null;
+    if (summary.kind !== "subagent" || summary.parentSessionId === undefined || isSwarmOwnedSubagent(summary)) {
+      return null;
+    }
     const pending = this.deps.getPermissions()?.listPending(summary.id);
     const pendingApprovalCount =
       (pending?.approvals.length ?? 0) + (pending?.clarifications.length ?? 0) + (pending?.plans.length ?? 0);
@@ -290,7 +297,9 @@ export class SubagentService extends Service {
 
   /** Collects all descendant subagent sessions (BFS with cycle guard). */
   private collectDescendantSubagents(rootSessionId: SessionId): SessionSummary[] {
-    const all = this.deps.sessions.list().filter((s) => s.kind === "subagent" && s.parentSessionId !== undefined);
+    const all = this.deps.sessions
+      .list()
+      .filter((s) => s.kind === "subagent" && s.parentSessionId !== undefined && !isSwarmOwnedSubagent(s));
     const byParent = new Map<SessionId, SessionSummary[]>();
     for (const s of all) {
       if (s.parentSessionId === undefined) continue;
@@ -321,7 +330,7 @@ export class SubagentService extends Service {
 
   async stopSubagent(sessionId: SessionId): Promise<void> {
     const summary = this.deps.sessions.getSummary(sessionId);
-    if (summary === undefined || summary.kind !== "subagent") {
+    if (summary === undefined || summary.kind !== "subagent" || isSwarmOwnedSubagent(summary)) {
       throw new SokamiError(SubagentErrorCode.notFound, `Subagent session "${sessionId}" not found`);
     }
     await this.deps.sessions.stopTurn(sessionId);
@@ -465,7 +474,7 @@ export class SubagentService extends Service {
     turnId?: TurnId,
     hasQueuedMessages?: boolean,
   ): void {
-    if (summary.kind !== "subagent" || summary.parentSessionId === undefined) return;
+    if (summary.kind !== "subagent" || summary.parentSessionId === undefined || isSwarmOwnedSubagent(summary)) return;
     // Update reply preview cache right away for O(1) subsequent `subagents/list` queries.
     const resolvedTurnId = turnId ?? summary.lastTurn?.id;
     const outcome = this.extractLastAssistantOutcome(summary.id, resolvedTurnId);
@@ -505,7 +514,7 @@ export class SubagentService extends Service {
 
   handleApprovalChanged(sessionId: SessionId): void {
     const summary = this.deps.sessions.getSummary(sessionId);
-    if (summary?.kind === "subagent" && summary.parentSessionId !== undefined) {
+    if (summary?.kind === "subagent" && summary.parentSessionId !== undefined && !isSwarmOwnedSubagent(summary)) {
       this.deps.getRpc()?.notify("subagents/updated", { parentSessionId: summary.parentSessionId });
     }
   }
@@ -528,7 +537,11 @@ export class SubagentService extends Service {
     }
 
     // Clean up managed worktree owned by the deleted session (non-forced so dirty user work is never destroyed silently).
-    if (deletedSummary?.worktree !== undefined && deletedSummary.projectId !== null) {
+    if (
+      deletedSummary?.worktree !== undefined &&
+      deletedSummary.projectId !== null &&
+      !isSwarmOwnedSubagent(deletedSummary)
+    ) {
       const git = this.deps.getGit();
       if (git !== undefined) {
         await git
@@ -547,7 +560,11 @@ export class SubagentService extends Service {
       }
     }
 
-    if (deletedSummary?.kind === "subagent" && deletedSummary.parentSessionId !== undefined) {
+    if (
+      deletedSummary?.kind === "subagent" &&
+      deletedSummary.parentSessionId !== undefined &&
+      !isSwarmOwnedSubagent(deletedSummary)
+    ) {
       this.deps.getRpc()?.notify("subagents/updated", { parentSessionId: deletedSummary.parentSessionId });
     }
   }
@@ -570,7 +587,7 @@ export class SubagentService extends Service {
     });
     const requireOwnedChild = (agentSessionId: SessionId, parentSessionId: SessionId) => {
       const child = this.deps.sessions.getSummary(agentSessionId);
-      return child !== undefined && child.parentSessionId === parentSessionId
+      return child !== undefined && child.parentSessionId === parentSessionId && !isSwarmOwnedSubagent(child)
         ? { ok: true as const, child }
         : { ok: false as const, error: toolError(`Subagent "${agentSessionId}" does not belong to this session.`) };
     };
@@ -1107,7 +1124,13 @@ export class SubagentService extends Service {
       this.deps.getGit() !== undefined &&
       this.deps.sessions
         .list()
-        .some((s) => s.kind === "subagent" && s.parentSessionId === scope.sessionId && s.worktree !== undefined);
+        .some(
+          (s) =>
+            s.kind === "subagent" &&
+            s.parentSessionId === scope.sessionId &&
+            s.worktree !== undefined &&
+            !isSwarmOwnedSubagent(s),
+        );
 
     if (hasWorktreeChildren) {
       tools.push({

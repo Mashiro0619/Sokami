@@ -29,6 +29,7 @@ import * as shell from "@sokami/desktop-shell";
 import * as skills from "@sokami/desktop-skills";
 import * as slots from "@sokami/desktop-slots";
 import * as subagents from "@sokami/desktop-subagents";
+import * as swarm from "@sokami/desktop-swarm";
 import * as terminal from "@sokami/desktop-terminal";
 import * as theme from "@sokami/desktop-theme";
 import * as tools from "@sokami/desktop-tools";
@@ -63,6 +64,7 @@ export default defineProfile([
   entry({ id: "hooks", plugin: hooks }),
   entry({ id: "plugin-manager", plugin: pluginManager }),
   entry({ id: "subagents", plugin: subagents }),
+  entry({ id: "swarm", plugin: swarm }),
   entry({ id: "memory", plugin: memory }),
   entry({ id: "search", plugin: search }),
   entry({ id: "palette", plugin: palette }),

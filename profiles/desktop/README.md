@@ -1,10 +1,10 @@
 # @sokami/profile-desktop
 
-桌面应用的默认组合：29 个 Host 插件和 32 个桌面 GUI 插件的清单。另有四个插件由入口固定挂载，不在清单里：Host 的 `platform`、`rpc`，桌面的 `native`、`connection`（[组合](../../docs/subsystems/plugins.md#组合)）。[`apps/host`](../../apps/host/README.md) 装配 `./host` 的清单，[`apps/desktop`](../../apps/desktop/README.md) 的渲染入口装配 `./desktop` 的清单。清单的写法、用户补丁 `profile.patch.json` 和 `"."` 导出的接口见[组合](../README.md)。
+桌面应用的默认组合：30 个 Host 插件和 33 个桌面 GUI 插件的清单。另有四个插件由入口固定挂载，不在清单里：Host 的 `platform`、`rpc`，桌面的 `native`、`connection`（[组合](../../docs/subsystems/plugins.md#组合)）。[`apps/host`](../../apps/host/README.md) 装配 `./host` 的清单，[`apps/desktop`](../../apps/desktop/README.md) 的渲染入口装配 `./desktop` 的清单。清单的写法、用户补丁 `profile.patch.json` 和 `"."` 导出的接口见[组合](../README.md)。
 
 - 两份清单里的条目都不带 `config`：每个插件的默认值写在它自己的 `Config` 里，这个组合不覆盖任何一个。字段与默认值见各插件 README 的“配置”一节。
 - 没有停用的条目。
-- 条目的 `id` 与插件的目录同名。两份清单各自是一个命名空间，所以 `logger`、`settings`、`projects`、`sessions`、`models`、`tools`、`browser`、`permissions`、`changes`、`git`、`diagnostics`、`skills`、`mcp`、`hooks`、`subagents`、`memory`、`search`、`plugin-manager` 这 18 个插件在两边各出现一次；补丁里用 `host`、`desktop` 两段区分它们。
+- 条目的 `id` 与插件的目录同名。两份清单各自是一个命名空间，所以 `logger`、`settings`、`projects`、`sessions`、`models`、`tools`、`browser`、`permissions`、`changes`、`git`、`diagnostics`、`skills`、`mcp`、`hooks`、`subagents`、`swarm`、`memory`、`search`、`plugin-manager` 这 19 个插件在两边各出现一次；补丁里用 `host`、`desktop` 两段区分它们。
 - 装配顺序只由各插件的 `inject` 决定，与下面两张表的顺序无关。
 
 ## Host 插件（`./host`）
@@ -37,6 +37,7 @@
 | `mcp` | [`@sokami/host-mcp`](../../plugins/host/mcp/README.md) | `ctx.mcp`；现代 MCP 延迟加载客户端、Resources/Prompts 与 OAuth 2.1 |
 | `hooks` | [`@sokami/host-hooks`](../../plugins/host/hooks/README.md) | `ctx.hooks`；8 生命周期节点命令钩子与项目信任门禁 |
 | `subagents` | [`@sokami/host-subagents`](../../plugins/host/subagents/README.md) | `ctx.subagents`；异步并行子 Agent 编排与托管 Worktree 会话 |
+| `swarm` | [`@sokami/host-swarm`](../../plugins/host/swarm/README.md) | `ctx.swarm`；多 Agent Swarm 花名册、共享消息板、`@mention` 唤醒、任务看板与 4 个工具 |
 | `memory` | [`@sokami/host-memory`](../../plugins/host/memory/README.md) | `ctx.memory`；透明 Markdown 分层记忆、防复活墓碑与可选后台提炼 |
 | `search` | [`@sokami/host-search`](../../plugins/host/search/README.md) | `ctx.search`；独立 SQLite FTS5 中英全量检索与 `session_search` 工具 |
 | `plugin-manager` | [`@sokami/host-plugin-manager`](../../plugins/host/plugin-manager/README.md) | `ctx.pluginManager`；外部插件零构建编译、双端 HMR、依赖/Git 安装与 8 个 `plugin_*` 工具 |
@@ -76,6 +77,7 @@
 | `mcp` | [`@sokami/desktop-mcp`](../../plugins/desktop/mcp/README.md) | Composer `/` MCP Prompts 提供者与「MCP 服务」管理设置页 |
 | `hooks` | [`@sokami/desktop-hooks`](../../plugins/desktop/hooks/README.md) | 「生命周期钩子」设置页、项目信任授权与运行审计日志 |
 | `subagents` | [`@sokami/desktop-subagents`](../../plugins/desktop/subagents/README.md) | 父子会话导航/审批冒泡条、子 Agent 一键停止与 Worktree 集成管理 |
+| `swarm` | [`@sokami/desktop-swarm`](../../plugins/desktop/swarm/README.md) | `ctx.swarm`；Swarm 协作面板（消息板、随时插话、花名册模型热切换、任务看板与 Worktree 合并） |
 | `memory` | [`@sokami/desktop-memory`](../../plugins/desktop/memory/README.md) | 「透明记忆」设置页、Markdown 在线编辑、墓碑清理与提炼控制 |
 | `search` | [`@sokami/desktop-search`](../../plugins/desktop/search/README.md) | `ctx.search`；`Ctrl+Shift+F` 全量检索弹窗与侧栏搜索入口 |
 | `palette` | [`@sokami/desktop-palette`](../../plugins/desktop/palette/README.md) | `Ctrl+K` 全局命令面板与「快捷键」自定义录制设置页 |
@@ -97,7 +99,7 @@
 
 改这个包之后：
 
-- Host 清单有针对性测试：`id` 没有重复；每个条目的 `id` 等于它的插件导出的 `name`；`resolveProfile` 在没有补丁时原样返回全部条目。当前默认组合为 29 个 Host 插件与 32 个桌面插件（`apps/host/src/host.test.ts` 另覆盖真实 Host 全清单冷启零报错装配）。
+- Host 清单有针对性测试：`id` 没有重复；每个条目的 `id` 等于它的插件导出的 `name`；`resolveProfile` 在没有补丁时原样返回全部条目。当前默认组合为 30 个 Host 插件与 33 个桌面插件（`apps/host/src/host.test.ts` 另覆盖真实 Host 全清单冷启零报错装配）。
 - 桌面清单没有测试文件：它导入的桌面插件带 `.tsx`，Node 加载不了（[测试](../../docs/testing.md)）。`id` 没有重复、`id` 等于插件导出的 `name` 由 `defineProfile()` 在清单加载时检查，两份清单都一样；桌面清单靠类型检查和启动应用确认。
 - 类型检查能发现写错的 `config` 字段。
 - 启动应用，确认装配成功；调换清单里任意两项再启动一次，结果相同。

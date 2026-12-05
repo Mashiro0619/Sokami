@@ -23,6 +23,7 @@ import * as settings from "@sokami/host-settings";
 import * as skills from "@sokami/host-skills";
 import * as storage from "@sokami/host-storage";
 import * as subagents from "@sokami/host-subagents";
+import * as swarm from "@sokami/host-swarm";
 import * as terminals from "@sokami/host-terminals";
 import * as toolFiles from "@sokami/host-tool-files";
 import * as toolShell from "@sokami/host-tool-shell";
@@ -62,6 +63,7 @@ export default defineProfile([
   entry({ id: "mcp", plugin: mcp }),
   entry({ id: "hooks", plugin: hooks }),
   entry({ id: "subagents", plugin: subagents }),
+  entry({ id: "swarm", plugin: swarm }),
   entry({ id: "memory", plugin: memory }),
   entry({ id: "search", plugin: search }),
   entry({ id: "plugin-manager", plugin: pluginManager }),

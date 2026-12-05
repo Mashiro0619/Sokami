@@ -38,6 +38,7 @@
 | [`mcp`](mcp/README.md) | `ctx.mcp` | `platform`、`storage`、`projects`、`credentials`、`tools`、`sessions`、`references`、`settings`、`rpc` | 现代 MCP 客户端（Stdio/HTTP/OAuth 2.1）、信任门禁、延迟加载与 Resources/Prompts |
 | [`hooks`](hooks/README.md) | `ctx.hooks` | `platform`、`storage`、`projects`、`tools`、`sessions`、`permissions`、`settings`、`rpc` | 8 生命周期节点命令钩子引擎、项目 SHA-256 信任门禁与审计日志 |
 | [`subagents`](subagents/README.md) | `ctx.subagents` | `sessions`、`tools`、`permissions`、`git`、`models`、`rpc` | 异步并行子 Agent 编排、单调权限夹紧、事件邮箱唤醒与托管 Worktree |
+| [`swarm`](swarm/README.md) | `ctx.swarm` | `storage`、`sessions`、`tools`、`rpc`、`settings`（可选 `permissions`、`models`、`git`） | 完整多 Agent Swarm 协作（花名册、共享消息板、点对点 `@mention` 唤醒、任务分片看板、模型热切换、停滞看门狗与 4 个工具） |
 | [`memory`](memory/README.md) | `ctx.memory` | `storage`、`rpc`、`settings`（可选挂接 `platform`、`sessions`、`models`、`tools`） | 透明 Markdown 分层记忆、`MEMORY.md` 索引、防复活墓碑与可选后台提炼 |
 | [`search`](search/README.md) | `ctx.search` | `platform`、`rpc`、`settings`（可选挂接 `sessions`、`tools`） | 独立 SQLite FTS5 中英全量检索（`<dataDir>/search-index.db`）与 `session_search` 动态工具 |
 | [`plugin-manager`](plugin-manager/README.md) | `ctx.pluginManager` | `platform`、`rpc`、`storage`、`settings`、`credentials`、`tools` | 外部插件零构建编译（Rolldown）、双端 HMR 与回滚、依赖/Git 安装（`allowBuilds`）、安全模式与 8 个 `plugin_*` 工具 |
@@ -67,10 +68,11 @@
 第 6 层        mcp(platform, storage, projects, credentials, tools, sessions, references, settings, rpc)
                hooks(platform, storage, projects, tools, sessions, permissions, settings, rpc)
                subagents(sessions, tools, permissions, git, models, rpc)
+               swarm(storage, sessions, tools, rpc, settings; 可选 permissions, models, git)
                plugin-manager(platform, rpc, storage, settings, credentials, tools)
 ```
 
-- `platform` 与 `rpc` 是 Host 进程与外界的两个接口，不在组合的清单里，由 [`apps/host`](../../apps/host/README.md) 固定挂载并交给它们各自的连接；其余 29 个在[桌面应用的默认组合](../../profiles/desktop/README.md)里，可以经用户补丁改配置或停用。
+- `platform` 与 `rpc` 是 Host 进程与外界的两个接口，不在组合的清单里，由 [`apps/host`](../../apps/host/README.md) 固定挂载并交给它们各自的连接；其余 30 个在[桌面应用的默认组合](../../profiles/desktop/README.md)里，可以经用户补丁改配置或停用。
 - 同一层的插件之间没有先后。`model-pi-ai` 晚于 `sessions` 就绪也没有关系：适配器是在发请求时按协议查找的，查不到时这次请求以 `model.unavailable` 结束。
 - 退出时入口按挂载的逆序逐个卸载，每个插件在自己的清理函数里收尾：`sessions` 结束运行中的轮次，`storage` 做检查点并关闭数据库。Cordis 保证被依赖的插件在依赖它的插件清理完之后才开始清理（[生命周期](../../docs/subsystems/plugins.md#生命周期)，过程见 [`apps/host`](../../apps/host/README.md)）。
 - 任何一个插件启动失败，Host 的装配就以失败告终，界面显示启动失败视图（[装配的结果](../../docs/subsystems/plugins.md#装配的结果)）。
@@ -118,6 +120,7 @@
 | `mcp` | `mcp_server`、`mcp_project_trust`、`mcp_tool_policy`、`mcp_oauth_token` | `mcp.deferThreshold` | —（凭据经 `ctx.credentials` 落盘） | `mcp/*` |
 | `hooks` | `hooks_project_trust`、`hooks_run_log` | `hooks.enabled`、`hooks.compatClaudeSettings` | `data/hooks.json` | `hooks/*` |
 | `subagents` | — | — | — | `subagents/*` |
+| `swarm` | `swarm_team`、`swarm_member`、`swarm_message`、`swarm_task` | `swarm.enabled`、`swarm.maxWorkers`、`swarm.stallThresholdSec` | —（复用 `git` 托管 Worktree） | `swarm/*` |
 | `memory` | `memory_tombstone`、`memory_distill_watermark` | `memory.distillationEnabled`、`memory.distillationModel` | `data/memory/`、`data/projects/<projectId>/memory/` | `memory/*` |
 | `search` | — | `search.modelToolEnabled` | `data/search-index.db`（独立 FTS5 衍生索引库） | `search/*` |
 | `plugin-manager` | — | —（外部插件使用 `ext.<id>.*` / `view.ext.<id>.*`） | `plugins/`（`registry.json`、`compatibility.json`、`.compiled/`、`.sokami-types/`） | `plugin/*` |

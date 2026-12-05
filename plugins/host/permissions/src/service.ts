@@ -1222,13 +1222,14 @@ export class PermissionService extends Service {
         return this.guardSubagent({
           ...base,
           isolation: typeof args.isolation === "string" ? args.isolation : undefined,
+          workspace: typeof args.workspace === "string" ? args.workspace : undefined,
         });
       }
       if (target.kind === "meta" && (target.paths === undefined || target.paths.length === 0)) {
         const isExecute = tool.category === "execute";
         return this.guardInternalMeta({
           ...base,
-          isWrite: tool.category === "write" || isExecute,
+          isWrite: isExecute || (tool.category === "write" && target.readOnly !== true),
           ...(isExecute ? { forceAskRiskLevel: "high", askRiskLevel: "high" } : {}),
           ...(target.command === undefined ? {} : { command: target.command }),
         });
@@ -1347,6 +1348,7 @@ export class PermissionService extends Service {
   private async guardSubagent(input: {
     toolName: string;
     isolation?: string | undefined;
+    workspace?: string | undefined;
     summary: string;
     forceAsk: boolean;
     forceAskReason?: string;
@@ -1354,17 +1356,25 @@ export class PermissionService extends Service {
     projectId: ProjectId | null;
     execCtx: Parameters<ToolGuard>[0]["ctx"];
   }): Promise<ToolGuardDecision> {
-    const { toolName, isolation, summary, forceAsk, forceAskReason, mode, projectId, execCtx } = input;
+    const { toolName, isolation, workspace, summary, forceAsk, forceAskReason, mode, projectId, execCtx } = input;
+    const createsWorktree =
+      (toolName === "spawn_agent" && isolation === "worktree") ||
+      (toolName === "swarm_manage" && (workspace === "worktree" || workspace === "share" || workspace === "branch"));
     const sessionKey = `subagent:${toolName}`;
-    const ruleVerdict = this.deps.store.matchPath(toolName, [], "read", projectId, execCtx.sessionId, sessionKey);
-    if (ruleVerdict === "deny") {
+    const readVerdict = this.deps.store.matchPath(toolName, [], "read", projectId, execCtx.sessionId, sessionKey);
+    if (readVerdict === "deny") {
       return { decision: "deny", reason: `Blocked by permission deny rule for ${toolName}.` };
     }
-    if (mode === "plan" && toolName === "spawn_agent" && isolation === "worktree") {
+    const writeVerdict = createsWorktree
+      ? this.deps.store.matchPath(toolName, [], "write", projectId, execCtx.sessionId, sessionKey)
+      : null;
+    if (writeVerdict === "deny") {
+      return { decision: "deny", reason: `Blocked by permission write deny rule for ${toolName}.` };
+    }
+    if (mode === "plan" && createsWorktree) {
       return {
         decision: "deny",
-        reason:
-          "Permission denied: creating a Git worktree via spawn_agent(isolation: 'worktree') is disabled in Plan mode.",
+        reason: `Permission denied: creating a Git worktree via ${toolName} is disabled in Plan mode.`,
       };
     }
     if (forceAsk) {
@@ -1375,6 +1385,18 @@ export class PermissionService extends Service {
         summary,
         reason: forceAskReason ?? `Hook requested confirmation for ${toolName}`,
         sessionKey,
+      });
+    }
+    if (createsWorktree && mode === "ask" && writeVerdict !== "allow" && readVerdict !== "allow") {
+      return this.requestManualApproval({
+        execCtx,
+        projectId,
+        toolName,
+        summary,
+        riskLevel: "medium",
+        reason: `Creating a Git worktree via "${toolName}" requires confirmation in "ask" mode`,
+        sessionKey,
+        canAlwaysAllow: false,
       });
     }
     return { decision: "allow" };

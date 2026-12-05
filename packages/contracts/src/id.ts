@@ -21,7 +21,10 @@ export type IdPrefix =
   | "mem"
   | "hok"
   | "agt"
-  | "brw";
+  | "brw"
+  | "swm"
+  | "smb"
+  | "stk";
 
 /** `<prefix>_<26 lowercase ULID chars>`, branded so one kind of ID cannot be passed as another. */
 export type Id<P extends IdPrefix> = string & { readonly __id: P };
@@ -46,6 +49,9 @@ export type MemoryTombstoneId = Id<"mem">;
 export type HookRunId = Id<"hok">;
 export type ExternalAgentId = Id<"agt">;
 export type BrowserTabId = Id<"brw">;
+export type SwarmId = Id<"swm">;
+export type SwarmMessageId = Id<"smb">;
+export type SwarmTaskId = Id<"stk">;
 
 // Crockford Base32, lowercase: no i, l, o, u.
 const ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz";

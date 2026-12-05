@@ -1,0 +1,2799 @@
+// SwarmService (`ctx.swarm`): persistent multi-agent teams, shared `@mention` peer-to-peer message board,
+// sharded task board, Git worktree isolation, live model switching, and stall watchdog.
+
+import type { StatementSync } from "node:sqlite";
+import { type Context, Service } from "@deepseek-ai/cordis";
+import {
+  isId,
+  isSokamiError,
+  type ModelId,
+  newId,
+  type ProjectId,
+  type SessionId,
+  SokamiError,
+  type StepId,
+  type SwarmId,
+  type SwarmMessageId,
+  type SwarmTaskId,
+} from "@sokami/contracts";
+import type { GitService } from "@sokami/host-git";
+import type { ModelService } from "@sokami/host-models";
+import type { ModelProtocol, ReasoningLevel } from "@sokami/host-models/protocol";
+import type { PermissionService } from "@sokami/host-permissions";
+import type { PermissionMode } from "@sokami/host-permissions/protocol";
+import type { RpcService } from "@sokami/host-rpc";
+import type { SessionService } from "@sokami/host-sessions";
+import type { SessionSummary, SessionWorktreeInfo } from "@sokami/host-sessions/protocol";
+import type { SettingsService } from "@sokami/host-settings";
+import type { StorageService } from "@sokami/host-storage";
+import type { ToolDefinition, ToolResult, ToolScopeContext } from "@sokami/host-tools";
+import { z } from "zod";
+import { expandWorkerNames, normalizeMemberName, parseMentions, wouldCreateTaskCycle } from "./mentions.ts";
+import { SWARM_MIGRATIONS } from "./migrations.ts";
+import {
+  SwarmErrorCode,
+  type SwarmMember,
+  type SwarmMemberState,
+  type SwarmMessage,
+  type SwarmSenderKind,
+  SwarmSettingsKey,
+  type SwarmSnapshot,
+  type SwarmStats,
+  type SwarmSummary,
+  type SwarmTask,
+  type SwarmTaskStatus,
+  type SwarmTeam,
+  type SwarmWorkspaceInput,
+  type SwarmWorkspaceMode,
+} from "./protocol.ts";
+
+const DEFAULT_MAX_WORKERS = 8;
+const MAX_WORKERS_HARD_CAP = 24;
+const DEFAULT_MAX_DEPTH = 3;
+const MAX_DEPTH_HARD_CAP = 8;
+const DEFAULT_STALL_THRESHOLD_SEC = 180;
+const WATCHDOG_INTERVAL_MS = 30_000;
+const MAX_CONSECUTIVE_NUDGES = 2;
+const MAX_CONSECUTIVE_AUTO_WAKEUPS = 30;
+const DEFAULT_COALESCE_MS = 350;
+const DEFAULT_MAX_COALESCE_MS = 1_500;
+const MAX_DELIVERY_RETRIES = 12;
+const MAX_COMPACTION_WAIT_MS = 120_000;
+const MAX_DELIVERY_CHARS = 48_000;
+const ACTIVITY_TOUCH_THROTTLE_MS = 10_000;
+const DEFAULT_MESSAGE_LIMIT = 200;
+const MAX_MESSAGE_BODY_CHARS = 32_000;
+
+const PERMANENT_DELIVERY_ERROR_CODES = new Set([
+  "session.not_found",
+  "session.executor_unavailable",
+  "model.not_found",
+  "model.unavailable",
+]);
+
+const PERMISSION_RANK: Record<PermissionMode, number> = {
+  plan: 0,
+  ask: 1,
+  workspace_auto: 2,
+  auto_review: 3,
+  full_access: 4,
+};
+
+function strictestPermissionMode(
+  a: PermissionMode | undefined,
+  b: PermissionMode | undefined,
+): PermissionMode | undefined {
+  if (a === undefined) return b;
+  if (b === undefined) return a;
+  return PERMISSION_RANK[a] <= PERMISSION_RANK[b] ? a : b;
+}
+
+export interface SwarmServiceDeps {
+  readonly storage: Pick<StorageService, "migrate" | "prepare" | "transaction">;
+  readonly sessions: Pick<
+    SessionService,
+    "getSummary" | "create" | "rename" | "setModel" | "stopTurn" | "appendContextMessage" | "startTurn"
+  > &
+    Partial<
+      Pick<
+        SessionService,
+        | "isRunning"
+        | "isCompacting"
+        | "startSystemTurn"
+        | "deliverTurnContext"
+        | "createSubagentFork"
+        | "delete"
+        | "updateMeta"
+      >
+    >;
+  readonly getPermissions: () => Pick<PermissionService, "getMode" | "initSessionMode" | "listPending"> | undefined;
+  readonly getModels: () => Pick<ModelService, "listProviders" | "getModel"> | undefined;
+  readonly getGit: () => Pick<GitService, "createManagedWorktree" | "cleanupManagedWorktree"> | undefined;
+  readonly getSettings: () => Pick<SettingsService, "get"> | undefined;
+  readonly getRpc: () => Pick<RpcService, "notify"> | undefined;
+  readonly now?: () => number;
+  readonly coalesceMs?: number;
+  readonly maxCoalesceMs?: number;
+  readonly watchdogIntervalMs?: number;
+}
+
+interface TeamRow {
+  id: string;
+  root_session_id: string;
+  project_id: string | null;
+  title: string;
+  status: string;
+  stall_threshold_ms: number;
+  last_nudge_at: number | null;
+  last_nudge_seq: number;
+  consecutive_nudges: number;
+  consecutive_auto_wakeups: number;
+  created_at: number;
+  updated_at: number;
+}
+
+interface MemberRow {
+  swarm_id: string;
+  name: string;
+  role: string;
+  session_id: string;
+  added_by: string;
+  workspace_mode: string;
+  worktree_path: string | null;
+  worktree_branch: string | null;
+  worktree_base_branch: string | null;
+  brief: string;
+  slice_target: string | null;
+  state: string;
+  last_activity_at: number;
+  created_at: number;
+  killed_at: number | null;
+}
+
+interface MessageRow {
+  id: string;
+  swarm_id: string;
+  seq: number;
+  sender_name: string;
+  sender_kind: string;
+  body: string;
+  mentions_json: string;
+  created_at: number;
+}
+
+interface TaskRow {
+  id: string;
+  swarm_id: string;
+  title: string;
+  description: string;
+  slice_target: string | null;
+  status: string;
+  assignee: string | null;
+  depends_on_json: string;
+  note: string | null;
+  created_by: string;
+  created_at: number;
+  updated_at: number;
+}
+
+interface PendingDelivery {
+  readonly swarmId: SwarmId;
+  readonly memberName: string;
+  readonly messages: SwarmMessage[];
+  introHeader?: string;
+  firstQueuedAt: number;
+  compactionSince: number | null;
+  retries: number;
+}
+
+function safeJsonStringArray(raw: string): string[] {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function toolErr(message: string): ToolResult {
+  return { content: [{ type: "text", text: message }], isError: true, outcome: "error" };
+}
+
+function normalizeWorkspaceMode(input?: SwarmWorkspaceInput): SwarmWorkspaceMode {
+  if (input === "share" || input === "branch" || input === "worktree") return "worktree";
+  return "inherit";
+}
+
+function asTaskStatus(raw: string): SwarmTaskStatus {
+  if (raw === "pending" || raw === "in_progress" || raw === "blocked" || raw === "done" || raw === "failed") {
+    return raw;
+  }
+  return "pending";
+}
+
+const manageToolSchema = z
+  .strictObject({
+    action: z.enum(["title", "status", "models", "add", "model", "stop", "kill", "close"]),
+    title: z.string().min(1).max(120).optional(),
+    name: z.string().min(1).max(40).optional(),
+    brief: z.string().min(1).max(16_000).optional(),
+    model: z.string().min(1).max(160).optional(),
+    reasoning: z.enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"]).optional(),
+    workspace: z.enum(["inherit", "share", "branch", "worktree"]).optional(),
+    fork: z.string().min(1).max(40).optional(),
+    n: z.number().int().min(1).max(16).optional(),
+    tasks: z.array(z.string().min(1).max(400)).min(1).max(16).optional(),
+    cleanupWorktree: z.boolean().optional(),
+    force: z.boolean().optional(),
+    resume: z.boolean().optional(),
+  })
+  .refine((v) => !(v.n !== undefined && v.tasks !== undefined), {
+    message: "Specify either `n` or `tasks`, not both.",
+  });
+
+const postToolSchema = z.strictObject({
+  body: z.string().min(1).max(MAX_MESSAGE_BODY_CHARS),
+});
+
+const readBoardToolSchema = z.strictObject({
+  sinceSeq: z.number().int().min(0).optional(),
+  limit: z.number().int().min(1).max(200).optional(),
+  member: z.string().min(1).max(40).optional(),
+});
+
+const taskToolSchema = z.strictObject({
+  action: z.enum(["list", "create", "claim", "update", "delete"]).optional(),
+  taskId: z.custom<SwarmTaskId>((v) => isId("stk", v)).optional(),
+  title: z.string().min(1).max(200).optional(),
+  description: z.string().max(8_000).optional(),
+  sliceTarget: z.string().max(400).nullable().optional(),
+  status: z.enum(["pending", "in_progress", "blocked", "done", "failed"]).optional(),
+  assignee: z.string().max(40).nullable().optional(),
+  dependsOn: z
+    .array(z.custom<SwarmTaskId>((v) => isId("stk", v)))
+    .max(24)
+    .optional(),
+  note: z.string().max(2_000).nullable().optional(),
+});
+
+/** `ctx.swarm`: manages multi-agent Swarm teams, shared message boards, tasks, worktrees, and watchdog checks. */
+export class SwarmService extends Service {
+  private readonly deps: SwarmServiceDeps;
+  private readonly now: () => number;
+  private readonly coalesceMs: number;
+  private readonly maxCoalesceMs: number;
+  private readonly pendingDeliveries = new Map<SessionId, PendingDelivery>();
+  private readonly deliveryTimers = new Map<SessionId, ReturnType<typeof setTimeout>>();
+  private readonly pendingNames = new Map<SwarmId, Set<string>>();
+  private readonly killingSessions = new Set<SessionId>();
+  private readonly lastActivityTouch = new Map<SessionId, number>();
+  private watchdogTimer: ReturnType<typeof setInterval> | undefined;
+  private disposed = false;
+
+  // Prepared statements
+  private readonly stmtInsertTeam: StatementSync;
+  private readonly stmtGetTeamById: StatementSync;
+  private readonly stmtGetActiveTeamByRoot: StatementSync;
+  private readonly stmtGetLatestTeamByRoot: StatementSync;
+  private readonly stmtListTeamsByRoot: StatementSync;
+  private readonly stmtListTeamsAll: StatementSync;
+  private readonly stmtListTeamsActive: StatementSync;
+  private readonly stmtListTeamsByProjectAll: StatementSync;
+  private readonly stmtListTeamsByProjectActive: StatementSync;
+  private readonly stmtListActiveTeams: StatementSync;
+  private readonly stmtUpdateTeamTitle: StatementSync;
+  private readonly stmtUpdateTeamStatus: StatementSync;
+  private readonly stmtUpdateTeamNudge: StatementSync;
+  private readonly stmtSetTeamAutoWakeups: StatementSync;
+  private readonly stmtResetTeamUserBudget: StatementSync;
+  private readonly stmtClearProject: StatementSync;
+  private readonly stmtTouchTeam: StatementSync;
+  private readonly stmtDeleteTeam: StatementSync;
+
+  private readonly stmtInsertMember: StatementSync;
+  private readonly stmtGetMember: StatementSync;
+  private readonly stmtGetActiveMemberBySession: StatementSync;
+  private readonly stmtGetLatestMemberBySession: StatementSync;
+  private readonly stmtListMembers: StatementSync;
+  private readonly stmtUpdateMemberState: StatementSync;
+  private readonly stmtTouchMemberActivity: StatementSync;
+  private readonly stmtKillMember: StatementSync;
+  private readonly stmtClearMemberWorktree: StatementSync;
+  private readonly stmtNormalizeStaleWorking: StatementSync;
+
+  private readonly stmtNextSeq: StatementSync;
+  private readonly stmtInsertMessage: StatementSync;
+  private readonly stmtListMessages: StatementSync;
+  private readonly stmtListMessagesBefore: StatementSync;
+  private readonly stmtListMessagesSince: StatementSync;
+  private readonly stmtListMessagesSinceBySender: StatementSync;
+  private readonly stmtCountMessages: StatementSync;
+  private readonly stmtLatestMessageMeta: StatementSync;
+
+  private readonly stmtInsertTask: StatementSync;
+  private readonly stmtGetTask: StatementSync;
+  private readonly stmtListTasks: StatementSync;
+  private readonly stmtUpdateTask: StatementSync;
+  private readonly stmtUpdateTaskDeps: StatementSync;
+  private readonly stmtDeleteTask: StatementSync;
+
+  constructor(ctx: Context, deps: SwarmServiceDeps) {
+    super(ctx, "swarm");
+    this.deps = deps;
+    this.now = deps.now ?? (() => Date.now());
+    this.coalesceMs = deps.coalesceMs ?? DEFAULT_COALESCE_MS;
+    this.maxCoalesceMs = deps.maxCoalesceMs ?? Math.max(this.coalesceMs * 4, DEFAULT_MAX_COALESCE_MS);
+
+    deps.storage.migrate("swarm", SWARM_MIGRATIONS);
+
+    this.stmtInsertTeam = deps.storage.prepare(
+      `INSERT INTO swarm_team
+        (id, root_session_id, project_id, title, status, stall_threshold_ms, last_nudge_at, last_nudge_seq, consecutive_nudges, consecutive_auto_wakeups, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'active', ?, NULL, 0, 0, 0, ?, ?)`,
+    );
+    this.stmtGetTeamById = deps.storage.prepare(`SELECT * FROM swarm_team WHERE id = ?`);
+    this.stmtGetActiveTeamByRoot = deps.storage.prepare(
+      `SELECT * FROM swarm_team WHERE root_session_id = ? AND status = 'active' LIMIT 1`,
+    );
+    this.stmtGetLatestTeamByRoot = deps.storage.prepare(
+      `SELECT * FROM swarm_team WHERE root_session_id = ? ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, created_at DESC LIMIT 1`,
+    );
+    this.stmtListTeamsByRoot = deps.storage.prepare(`SELECT * FROM swarm_team WHERE root_session_id = ?`);
+    this.stmtListTeamsAll = deps.storage.prepare(`SELECT * FROM swarm_team ORDER BY updated_at DESC LIMIT 200`);
+    this.stmtListTeamsActive = deps.storage.prepare(
+      `SELECT * FROM swarm_team WHERE status = 'active' ORDER BY updated_at DESC LIMIT 200`,
+    );
+    this.stmtListTeamsByProjectAll = deps.storage.prepare(
+      `SELECT * FROM swarm_team WHERE project_id = ? ORDER BY updated_at DESC LIMIT 200`,
+    );
+    this.stmtListTeamsByProjectActive = deps.storage.prepare(
+      `SELECT * FROM swarm_team WHERE project_id = ? AND status = 'active' ORDER BY updated_at DESC LIMIT 200`,
+    );
+    this.stmtListActiveTeams = deps.storage.prepare(`SELECT * FROM swarm_team WHERE status = 'active'`);
+    this.stmtUpdateTeamTitle = deps.storage.prepare(`UPDATE swarm_team SET title = ?, updated_at = ? WHERE id = ?`);
+    this.stmtUpdateTeamStatus = deps.storage.prepare(`UPDATE swarm_team SET status = ?, updated_at = ? WHERE id = ?`);
+    this.stmtUpdateTeamNudge = deps.storage.prepare(
+      `UPDATE swarm_team SET last_nudge_at = ?, last_nudge_seq = ?, consecutive_nudges = ?, updated_at = ? WHERE id = ?`,
+    );
+    this.stmtSetTeamAutoWakeups = deps.storage.prepare(
+      `UPDATE swarm_team SET consecutive_auto_wakeups = ?, updated_at = ? WHERE id = ?`,
+    );
+    this.stmtResetTeamUserBudget = deps.storage.prepare(
+      `UPDATE swarm_team SET consecutive_auto_wakeups = 0, consecutive_nudges = 0, updated_at = ? WHERE id = ?`,
+    );
+    this.stmtClearProject = deps.storage.prepare(
+      `UPDATE swarm_team SET project_id = NULL, updated_at = ? WHERE project_id = ?`,
+    );
+    this.stmtTouchTeam = deps.storage.prepare(`UPDATE swarm_team SET updated_at = ? WHERE id = ?`);
+    this.stmtDeleteTeam = deps.storage.prepare(`DELETE FROM swarm_team WHERE id = ?`);
+
+    this.stmtInsertMember = deps.storage.prepare(
+      `INSERT INTO swarm_member
+        (swarm_id, name, role, session_id, added_by, workspace_mode, worktree_path, worktree_branch, worktree_base_branch, brief, slice_target, state, last_activity_at, created_at, killed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+    );
+    this.stmtGetMember = deps.storage.prepare(`SELECT * FROM swarm_member WHERE swarm_id = ? AND name = ?`);
+    this.stmtGetActiveMemberBySession = deps.storage.prepare(
+      `SELECT m.* FROM swarm_member m
+       JOIN swarm_team t ON t.id = m.swarm_id
+       WHERE m.session_id = ? AND t.status = 'active'
+       ORDER BY m.created_at DESC LIMIT 1`,
+    );
+    this.stmtGetLatestMemberBySession = deps.storage.prepare(
+      `SELECT m.* FROM swarm_member m
+       JOIN swarm_team t ON t.id = m.swarm_id
+       WHERE m.session_id = ?
+       ORDER BY CASE WHEN t.status = 'active' THEN 0 ELSE 1 END, t.created_at DESC LIMIT 1`,
+    );
+    this.stmtListMembers = deps.storage.prepare(
+      `SELECT * FROM swarm_member WHERE swarm_id = ? ORDER BY CASE WHEN role = 'coordinator' THEN 0 ELSE 1 END, created_at ASC, name ASC`,
+    );
+    this.stmtUpdateMemberState = deps.storage.prepare(
+      `UPDATE swarm_member SET state = ?, last_activity_at = ? WHERE swarm_id = ? AND name = ? AND state != 'killed'`,
+    );
+    this.stmtTouchMemberActivity = deps.storage.prepare(
+      `UPDATE swarm_member SET last_activity_at = ? WHERE swarm_id = ? AND name = ? AND state != 'killed'`,
+    );
+    this.stmtKillMember = deps.storage.prepare(
+      `UPDATE swarm_member SET state = 'killed', killed_at = ?, last_activity_at = ? WHERE swarm_id = ? AND name = ? AND state != 'killed'`,
+    );
+    this.stmtClearMemberWorktree = deps.storage.prepare(
+      `UPDATE swarm_member SET worktree_path = NULL, worktree_branch = NULL, worktree_base_branch = NULL WHERE swarm_id = ? AND name = ?`,
+    );
+    this.stmtNormalizeStaleWorking = deps.storage.prepare(
+      `UPDATE swarm_member SET state = 'stopped' WHERE state = 'working'`,
+    );
+
+    this.stmtNextSeq = deps.storage.prepare(
+      `SELECT COALESCE(MAX(seq), 0) AS max_seq FROM swarm_message WHERE swarm_id = ?`,
+    );
+    this.stmtInsertMessage = deps.storage.prepare(
+      `INSERT INTO swarm_message (id, swarm_id, seq, sender_name, sender_kind, body, mentions_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    this.stmtListMessages = deps.storage.prepare(
+      `SELECT * FROM (SELECT * FROM swarm_message WHERE swarm_id = ? ORDER BY seq DESC LIMIT ?) ORDER BY seq ASC`,
+    );
+    this.stmtListMessagesBefore = deps.storage.prepare(
+      `SELECT * FROM (SELECT * FROM swarm_message WHERE swarm_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?) ORDER BY seq ASC`,
+    );
+    this.stmtListMessagesSince = deps.storage.prepare(
+      `SELECT * FROM swarm_message WHERE swarm_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?`,
+    );
+    this.stmtListMessagesSinceBySender = deps.storage.prepare(
+      `SELECT * FROM swarm_message WHERE swarm_id = ? AND seq > ? AND sender_name = ? ORDER BY seq ASC LIMIT ?`,
+    );
+    this.stmtCountMessages = deps.storage.prepare(`SELECT COUNT(*) AS cnt FROM swarm_message WHERE swarm_id = ?`);
+    this.stmtLatestMessageMeta = deps.storage.prepare(
+      `SELECT COALESCE(MAX(seq), 0) AS max_seq, COALESCE(MAX(created_at), 0) AS max_ts FROM swarm_message WHERE swarm_id = ?`,
+    );
+
+    this.stmtInsertTask = deps.storage.prepare(
+      `INSERT INTO swarm_task (id, swarm_id, title, description, slice_target, status, assignee, depends_on_json, note, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, NULL, ?, ?, ?)`,
+    );
+    this.stmtGetTask = deps.storage.prepare(`SELECT * FROM swarm_task WHERE swarm_id = ? AND id = ?`);
+    this.stmtListTasks = deps.storage.prepare(
+      `SELECT * FROM swarm_task WHERE swarm_id = ? ORDER BY created_at ASC, id ASC`,
+    );
+    this.stmtUpdateTask = deps.storage.prepare(
+      `UPDATE swarm_task SET title = ?, description = ?, slice_target = ?, status = ?, assignee = ?, depends_on_json = ?, note = ?, updated_at = ? WHERE swarm_id = ? AND id = ?`,
+    );
+    this.stmtUpdateTaskDeps = deps.storage.prepare(
+      `UPDATE swarm_task SET depends_on_json = ?, updated_at = ? WHERE swarm_id = ? AND id = ?`,
+    );
+    this.stmtDeleteTask = deps.storage.prepare(`DELETE FROM swarm_task WHERE swarm_id = ? AND id = ?`);
+
+    // Recover after Host restart: no turn survives a Host exit, so any previously 'working' member starts 'stopped'.
+    this.stmtNormalizeStaleWorking.run();
+
+    const intervalMs = deps.watchdogIntervalMs ?? WATCHDOG_INTERVAL_MS;
+    if (intervalMs > 0) {
+      this.watchdogTimer = setInterval(() => {
+        if (!this.disposed) {
+          try {
+            this.runWatchdogTick();
+          } catch (error) {
+            this.ctx.logger.warn("swarm watchdog tick failed", { error });
+          }
+        }
+      }, intervalMs);
+      this.watchdogTimer.unref?.();
+    }
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    if (this.watchdogTimer !== undefined) {
+      clearInterval(this.watchdogTimer);
+      this.watchdogTimer = undefined;
+    }
+    for (const timer of this.deliveryTimers.values()) clearTimeout(timer);
+    this.deliveryTimers.clear();
+    this.pendingDeliveries.clear();
+    this.pendingNames.clear();
+    this.killingSessions.clear();
+    this.lastActivityTouch.clear();
+  }
+
+  isEnabled(): boolean {
+    return this.deps.getSettings()?.get(SwarmSettingsKey.enabled) !== false;
+  }
+
+  getMaxWorkers(): number {
+    const raw = this.deps.getSettings()?.get(SwarmSettingsKey.maxWorkers);
+    if (typeof raw === "number" && Number.isInteger(raw) && raw >= 1) {
+      return Math.min(MAX_WORKERS_HARD_CAP, raw);
+    }
+    return DEFAULT_MAX_WORKERS;
+  }
+
+  getMaxDepth(): number {
+    const raw = this.deps.getSettings()?.get(SwarmSettingsKey.maxDepth);
+    if (typeof raw === "number" && Number.isInteger(raw) && raw >= 1) {
+      return Math.min(MAX_DEPTH_HARD_CAP, raw);
+    }
+    return DEFAULT_MAX_DEPTH;
+  }
+
+  getStallThresholdMs(): number {
+    const raw = this.deps.getSettings()?.get(SwarmSettingsKey.stallThresholdSec);
+    if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0) {
+      return raw === 0 ? 0 : Math.max(15, Math.min(3600, Math.round(raw))) * 1000;
+    }
+    return DEFAULT_STALL_THRESHOLD_SEC * 1000;
+  }
+
+  private isSessionRunning(sessionId: SessionId): boolean {
+    if (this.deps.sessions.isRunning !== undefined) {
+      return this.deps.sessions.isRunning(sessionId);
+    }
+    return this.deps.sessions.getSummary(sessionId)?.lastTurn?.status === "running";
+  }
+
+  private toTeam(row: TeamRow): SwarmTeam {
+    return {
+      id: row.id as SwarmId,
+      rootSessionId: row.root_session_id as SessionId,
+      projectId: row.project_id as ProjectId | null,
+      title: row.title,
+      status: row.status === "closed" ? "closed" : "active",
+      stallThresholdMs: row.stall_threshold_ms,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  private toMember(row: MemberRow): SwarmMember {
+    const sessionId = row.session_id as SessionId;
+    const summary = this.deps.sessions.getSummary(sessionId);
+    const modelId = summary?.modelId ?? null;
+    const modelName = modelId !== null ? (this.deps.getModels()?.getModel(modelId)?.name ?? modelId) : "";
+    const pending = this.deps.getPermissions()?.listPending(sessionId);
+    const pendingApprovalCount =
+      (pending?.approvals.length ?? 0) + (pending?.clarifications.length ?? 0) + (pending?.plans.length ?? 0);
+    let state = row.state as SwarmMemberState;
+    if (state !== "killed" && this.isSessionRunning(sessionId)) {
+      state = "working";
+    }
+    return {
+      swarmId: row.swarm_id as SwarmId,
+      name: row.name,
+      role: row.role === "coordinator" ? "coordinator" : "worker",
+      sessionId,
+      addedBy: row.added_by,
+      modelId,
+      modelName,
+      reasoning: summary?.reasoning ?? null,
+      workspaceMode: row.workspace_mode === "worktree" ? "worktree" : "inherit",
+      worktreePath: row.worktree_path,
+      worktreeBranch: row.worktree_branch,
+      worktreeBaseBranch: row.worktree_base_branch,
+      brief: row.brief,
+      sliceTarget: row.slice_target,
+      state,
+      pendingApprovalCount,
+      lastActivityAt: row.last_activity_at,
+      createdAt: row.created_at,
+      killedAt: row.killed_at,
+    };
+  }
+
+  private toMessage(row: MessageRow): SwarmMessage {
+    return {
+      id: row.id as SwarmMessageId,
+      swarmId: row.swarm_id as SwarmId,
+      seq: row.seq,
+      senderName: row.sender_name,
+      senderKind: row.sender_kind === "user" ? "user" : row.sender_kind === "system" ? "system" : "agent",
+      body: row.body,
+      mentions: safeJsonStringArray(row.mentions_json),
+      createdAt: row.created_at,
+    };
+  }
+
+  private toTask(row: TaskRow): SwarmTask {
+    return {
+      id: row.id as SwarmTaskId,
+      swarmId: row.swarm_id as SwarmId,
+      title: row.title,
+      description: row.description,
+      sliceTarget: row.slice_target,
+      status: asTaskStatus(row.status),
+      assignee: row.assignee,
+      dependsOn: safeJsonStringArray(row.depends_on_json).filter((id): id is SwarmTaskId => isId("stk", id)),
+      note: row.note,
+      createdBy: row.created_by,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  private computeStats(swarmId: SwarmId, members: readonly SwarmMember[], tasks: readonly SwarmTask[]): SwarmStats {
+    let activeWorkers = 0;
+    let workingCount = 0;
+    let waitingCount = 0;
+    let stoppedCount = 0;
+    let killedCount = 0;
+    for (const m of members) {
+      if (m.state === "killed") {
+        killedCount += 1;
+        continue;
+      }
+      if (m.role === "worker") activeWorkers += 1;
+      if (m.state === "working") workingCount += 1;
+      else if (m.state === "stopped") stoppedCount += 1;
+      else waitingCount += 1;
+    }
+    const taskCounts = { pending: 0, in_progress: 0, blocked: 0, done: 0, failed: 0 };
+    for (const t of tasks) {
+      taskCounts[t.status] += 1;
+    }
+    const cntRow = this.stmtCountMessages.get(swarmId) as { cnt?: number } | undefined;
+    return {
+      totalMembers: members.length,
+      activeWorkers,
+      workingCount,
+      waitingCount,
+      stoppedCount,
+      killedCount,
+      messageCount: typeof cntRow?.cnt === "number" ? cntRow.cnt : 0,
+      taskCounts,
+    };
+  }
+
+  private emitUpdated(swarmId: SwarmId, rootSessionId: SessionId): void {
+    if (this.disposed) return;
+    this.deps.getRpc()?.notify("swarm/updated", { swarmId, rootSessionId });
+  }
+
+  private requireTeam(swarmId: SwarmId): TeamRow {
+    const row = this.stmtGetTeamById.get(swarmId) as unknown as TeamRow | undefined;
+    if (row === undefined) {
+      throw new SokamiError(SwarmErrorCode.notFound, `Swarm team not found: ${swarmId}`);
+    }
+    return row;
+  }
+
+  private requireActiveTeam(swarmId: SwarmId): TeamRow {
+    const row = this.requireTeam(swarmId);
+    if (row.status === "closed") {
+      throw new SokamiError(SwarmErrorCode.teamClosed, `Swarm team "${row.title}" is closed.`);
+    }
+    return row;
+  }
+
+  private requireRootSession(sessionId: SessionId): SessionSummary {
+    const summary = this.deps.sessions.getSummary(sessionId);
+    if (summary === undefined) {
+      throw new SokamiError(SwarmErrorCode.notFound, `Session not found: ${sessionId}`);
+    }
+    if (summary.kind === "subagent" || summary.parentSessionId !== undefined) {
+      throw new SokamiError(
+        SwarmErrorCode.forbidden,
+        "Only a root session may create a Swarm team; child sessions must belong to the team roster.",
+      );
+    }
+    return summary;
+  }
+
+  /** Resolves the caller's swarm membership for `sessionId` (prefers active team; `null` if not a member). */
+  getMembership(sessionId: SessionId): { readonly team: SwarmTeam; readonly member: SwarmMember } | null {
+    const mRow = this.stmtGetLatestMemberBySession.get(sessionId) as unknown as MemberRow | undefined;
+    if (mRow === undefined) return null;
+    const tRow = this.stmtGetTeamById.get(mRow.swarm_id) as unknown as TeamRow | undefined;
+    if (tRow === undefined) return null;
+    return { team: this.toTeam(tRow), member: this.toMember(mRow) };
+  }
+
+  /** Creates a new active Swarm team attached to root `rootSessionId` or returns the currently active one. */
+  ensureTeam(rootSessionId: SessionId, title?: string): SwarmSnapshot {
+    const root = this.requireRootSession(rootSessionId);
+    const existing = this.stmtGetActiveTeamByRoot.get(root.id) as unknown as TeamRow | undefined;
+    if (existing !== undefined) {
+      if (title !== undefined && title.trim() !== "") {
+        this.stmtUpdateTeamTitle.run(title.trim().slice(0, 120), this.now(), existing.id);
+        this.emitUpdated(existing.id as SwarmId, root.id);
+      }
+      return this.buildSnapshot(existing.id as SwarmId, DEFAULT_MESSAGE_LIMIT);
+    }
+
+    const time = this.now();
+    const swarmId = newId("swm", time);
+    const cleanTitle = (title ?? "").trim().slice(0, 120) || (root.title?.trim() || "Swarm Team").slice(0, 120);
+    const threshold = this.getStallThresholdMs();
+    const coordState: SwarmMemberState = this.isSessionRunning(root.id) ? "working" : "waiting";
+
+    this.deps.storage.transaction(() => {
+      this.stmtInsertTeam.run(swarmId, root.id, root.projectId, cleanTitle, threshold, time, time);
+      this.stmtInsertMember.run(
+        swarmId,
+        "coordinator",
+        "coordinator",
+        root.id,
+        "user",
+        "inherit",
+        root.worktree?.path ?? null,
+        root.worktree?.branch ?? null,
+        root.worktree?.baseBranch ?? null,
+        "",
+        null,
+        coordState,
+        time,
+        time,
+      );
+    });
+    this.emitUpdated(swarmId, root.id);
+    return this.buildSnapshot(swarmId, DEFAULT_MESSAGE_LIMIT);
+  }
+
+  buildSnapshot(swarmId: SwarmId, messageLimit = DEFAULT_MESSAGE_LIMIT, beforeSeq?: number): SwarmSnapshot {
+    const tRow = this.requireTeam(swarmId);
+    const mRows = this.stmtListMembers.all(swarmId) as unknown as MemberRow[];
+    const clampedLimit = Math.max(1, Math.min(500, messageLimit));
+    const rawMsgRows = (beforeSeq !== undefined
+      ? this.stmtListMessagesBefore.all(swarmId, beforeSeq, clampedLimit + 1)
+      : this.stmtListMessages.all(swarmId, clampedLimit + 1)) as unknown as MessageRow[];
+    const hasMoreMessages = rawMsgRows.length > clampedLimit;
+    const msgRows = hasMoreMessages ? rawMsgRows.slice(rawMsgRows.length - clampedLimit) : rawMsgRows;
+    const taskRows = this.stmtListTasks.all(swarmId) as unknown as TaskRow[];
+    const members = mRows.map((r) => this.toMember(r));
+    const tasks = taskRows.map((r) => this.toTask(r));
+    return {
+      team: this.toTeam(tRow),
+      members,
+      messages: msgRows.map((r) => this.toMessage(r)),
+      hasMoreMessages,
+      tasks,
+      stats: this.computeStats(swarmId, members, tasks),
+    };
+  }
+
+  getSnapshot(query: {
+    readonly swarmId?: SwarmId;
+    readonly rootSessionId?: SessionId;
+    readonly messageLimit?: number;
+    readonly beforeSeq?: number;
+  }): SwarmSnapshot | null {
+    const limit = query.messageLimit ?? DEFAULT_MESSAGE_LIMIT;
+    if (query.swarmId !== undefined) {
+      const row = this.stmtGetTeamById.get(query.swarmId) as unknown as TeamRow | undefined;
+      return row === undefined ? null : this.buildSnapshot(row.id as SwarmId, limit, query.beforeSeq);
+    }
+    if (query.rootSessionId !== undefined) {
+      const byRoot = this.stmtGetLatestTeamByRoot.get(query.rootSessionId) as unknown as TeamRow | undefined;
+      if (byRoot !== undefined) {
+        return this.buildSnapshot(byRoot.id as SwarmId, limit, query.beforeSeq);
+      }
+      const byMember = this.stmtGetLatestMemberBySession.get(query.rootSessionId) as unknown as MemberRow | undefined;
+      if (byMember !== undefined) {
+        return this.buildSnapshot(byMember.swarm_id as SwarmId, limit, query.beforeSeq);
+      }
+      return null;
+    }
+    return null;
+  }
+
+  listSwarms(filter: { readonly projectId?: ProjectId; readonly includeClosed?: boolean } = {}): SwarmSummary[] {
+    const includeClosed = filter.includeClosed === true;
+    const rows = (filter.projectId !== undefined
+      ? includeClosed
+        ? this.stmtListTeamsByProjectAll.all(filter.projectId)
+        : this.stmtListTeamsByProjectActive.all(filter.projectId)
+      : includeClosed
+        ? this.stmtListTeamsAll.all()
+        : this.stmtListTeamsActive.all()) as unknown as TeamRow[];
+    const out: SwarmSummary[] = [];
+    for (const row of rows) {
+      const swarmId = row.id as SwarmId;
+      const members = (this.stmtListMembers.all(swarmId) as unknown as MemberRow[]).map((r) => this.toMember(r));
+      const tasks = (this.stmtListTasks.all(swarmId) as unknown as TaskRow[]).map((r) => this.toTask(r));
+      out.push({ team: this.toTeam(row), stats: this.computeStats(swarmId, members, tasks) });
+    }
+    return out;
+  }
+
+  setTitle(swarmId: SwarmId, title: string, callerName: string): SwarmTeam {
+    if (callerName !== "coordinator" && callerName !== "user") {
+      throw new SokamiError(SwarmErrorCode.forbidden, "Only the coordinator or user can rename the swarm.");
+    }
+    const row = this.requireActiveTeam(swarmId);
+    const clean = title.trim().slice(0, 120);
+    if (clean === "") throw new SokamiError(SwarmErrorCode.invalidArgs, "Swarm title cannot be empty.");
+    const time = this.now();
+    this.stmtUpdateTeamTitle.run(clean, time, swarmId);
+    this.emitUpdated(swarmId, row.root_session_id as SessionId);
+    return this.toTeam(this.requireTeam(swarmId));
+  }
+
+  private resolveModelSelection(
+    requested: string | undefined,
+    fallback: SessionSummary,
+    requestedReasoning?: ReasoningLevel,
+  ): { readonly modelId: ModelId; readonly reasoning: ReasoningLevel; readonly protocol: ModelProtocol | null } {
+    const modelsSvc = this.deps.getModels();
+    let targetModelId = fallback.modelId;
+    let resolvedSupported: readonly ReasoningLevel[] | undefined;
+
+    if (requested !== undefined && requested.trim() !== "") {
+      const q = requested.trim();
+      if (isId("mdl", q)) {
+        const found = modelsSvc?.getModel(q);
+        if (found === undefined) {
+          throw new SokamiError(SwarmErrorCode.invalidArgs, `Model not found: ${q}`);
+        }
+        targetModelId = found.id;
+        resolvedSupported = found.reasoningLevels;
+      } else {
+        const providers = modelsSvc?.listProviders() ?? [];
+        const lower = q.toLowerCase();
+        const match = providers
+          .flatMap((p) => p.models)
+          .find((m) => m.modelId.toLowerCase() === lower || m.name.toLowerCase() === lower);
+        if (match === undefined) {
+          throw new SokamiError(SwarmErrorCode.invalidArgs, `Model "${q}" not found in configured providers.`);
+        }
+        targetModelId = match.id;
+        resolvedSupported = match.reasoningLevels;
+      }
+    } else if (modelsSvc !== undefined) {
+      resolvedSupported = modelsSvc.getModel(targetModelId)?.reasoningLevels;
+    }
+
+    let reasoning: ReasoningLevel = requestedReasoning ?? fallback.reasoning;
+    if (resolvedSupported !== undefined) {
+      if (resolvedSupported.length === 0) {
+        if (requestedReasoning !== undefined && requestedReasoning !== "off") {
+          throw new SokamiError(
+            SwarmErrorCode.invalidArgs,
+            `Model "${targetModelId}" does not support reasoning level "${requestedReasoning}".`,
+          );
+        }
+        reasoning = "off";
+      } else if (reasoning !== "off" && !resolvedSupported.includes(reasoning)) {
+        if (requestedReasoning !== undefined) {
+          throw new SokamiError(
+            SwarmErrorCode.invalidArgs,
+            `Model "${targetModelId}" does not support reasoning level "${requestedReasoning}" (supported: ${resolvedSupported.join(", ")}).`,
+          );
+        }
+        reasoning = resolvedSupported[resolvedSupported.length - 1] ?? "off";
+      }
+    }
+
+    const protocol: ModelProtocol | null = targetModelId === fallback.modelId ? (fallback.protocol ?? null) : null;
+    return { modelId: targetModelId, reasoning, protocol };
+  }
+
+  /**
+   * Three-phase atomic worker spawn (`n` copies or `tasks` slices):
+   * 1) Allocate all managed worktrees (re-checking active team, caller liveness, dispose, and abort after each await).
+   * 2) Create all sessions (with `parentSessionId = callerSessionId` & `{ override: true }` monotonic clamping) and
+   *    insert all `swarm_member` + shard `swarm_task` rows in one SQLite transaction.
+   * 3) Post targeted briefs (`explicitTargets: [spec.name]`) and schedule wakeups.
+   * Any failure in phases 1–2 cleanly deletes created sessions and removes allocated worktrees.
+   */
+  async addMembers(input: {
+    readonly swarmId: SwarmId;
+    readonly addedBy: string;
+    readonly callerSessionId: SessionId;
+    readonly name: string;
+    readonly brief: string;
+    readonly model?: string;
+    readonly reasoning?: ReasoningLevel;
+    readonly workspace?: SwarmWorkspaceInput;
+    readonly fork?: string;
+    readonly beforeStepId?: StepId;
+    readonly n?: number;
+    readonly tasks?: readonly string[];
+    readonly signal?: AbortSignal;
+  }): Promise<readonly SwarmMember[]> {
+    if (this.disposed) {
+      throw new SokamiError(SwarmErrorCode.teamClosed, "Swarm service is shutting down.");
+    }
+    if (input.signal?.aborted === true) {
+      throw new SokamiError(SwarmErrorCode.invalidArgs, "Operation aborted.");
+    }
+    const teamRow = this.requireActiveTeam(input.swarmId);
+    const expanded = expandWorkerNames(normalizeMemberName(input.name), {
+      ...(input.n !== undefined ? { n: input.n } : {}),
+      ...(input.tasks !== undefined ? { tasks: input.tasks } : {}),
+    });
+    if (!expanded.ok) {
+      throw new SokamiError(SwarmErrorCode.invalidName, expanded.reason);
+    }
+    const cleanBrief = input.brief.trim();
+    if (cleanBrief === "") {
+      throw new SokamiError(SwarmErrorCode.invalidArgs, "Worker brief must be non-empty.");
+    }
+
+    const rootSessionId = teamRow.root_session_id as SessionId;
+    const callerSummary = this.deps.sessions.getSummary(input.callerSessionId);
+    const rootSummary = this.deps.sessions.getSummary(rootSessionId);
+    if (rootSummary === undefined) {
+      throw new SokamiError(SwarmErrorCode.notFound, "Coordinator session no longer exists.");
+    }
+    if (input.addedBy !== "user") {
+      if (callerSummary === undefined) {
+        throw new SokamiError(SwarmErrorCode.memberNotFound, "Caller session no longer exists.");
+      }
+      const callerMember = this.stmtGetMember.get(input.swarmId, input.addedBy) as unknown as MemberRow | undefined;
+      if (callerMember === undefined || callerMember.state === "killed") {
+        throw new SokamiError(SwarmErrorCode.memberKilled, `Member "@${input.addedBy}" cannot add helpers.`);
+      }
+    }
+    const baseSummary = callerSummary ?? rootSummary;
+    const baseDepth = baseSummary.delegationDepth ?? 0;
+    const maxDepth = this.getMaxDepth();
+    if (baseDepth >= maxDepth) {
+      throw new SokamiError(
+        SwarmErrorCode.limitReached,
+        `Cannot spawn worker: delegation depth cap (${maxDepth}) reached.`,
+      );
+    }
+
+    // Resolve fork source member (if requested).
+    let forkSourceSessionId: SessionId | undefined;
+    if (input.fork !== undefined && input.fork.trim() !== "") {
+      if (this.deps.sessions.createSubagentFork === undefined) {
+        throw new SokamiError(
+          SwarmErrorCode.invalidArgs,
+          "Session forking (`fork`) is unavailable in this Host environment.",
+        );
+      }
+      const forkName = normalizeMemberName(input.fork);
+      const forkRow = this.stmtGetMember.get(input.swarmId, forkName) as unknown as MemberRow | undefined;
+      if (forkRow === undefined) {
+        throw new SokamiError(SwarmErrorCode.memberNotFound, `Fork source member "@${forkName}" not found.`);
+      }
+      if (forkRow.state === "killed") {
+        throw new SokamiError(SwarmErrorCode.memberKilled, `Fork source member "@${forkName}" has been killed.`);
+      }
+      forkSourceSessionId = forkRow.session_id as SessionId;
+    }
+
+    const wsMode = normalizeWorkspaceMode(input.workspace);
+    const projectId = teamRow.project_id as ProjectId | null;
+    if (wsMode === "worktree" && projectId === null) {
+      throw new SokamiError(
+        SwarmErrorCode.worktreeUnavailable,
+        "Worktree isolation requires the root session to belong to a registered Git project.",
+      );
+    }
+    if (wsMode === "worktree" && this.deps.getGit() === undefined) {
+      throw new SokamiError(SwarmErrorCode.worktreeUnavailable, "Git service is unavailable.");
+    }
+
+    const selection = this.resolveModelSelection(input.model, baseSummary, input.reasoning);
+    const maxWorkers = this.getMaxWorkers();
+
+    // Validate capacity & name uniqueness BEFORE allocating entry in `pendingNames` (avoid leaking empty Sets).
+    const existingRows = this.stmtListMembers.all(input.swarmId) as unknown as MemberRow[];
+    const existingNames = new Set(existingRows.map((r) => r.name));
+    const existingReserved = this.pendingNames.get(input.swarmId);
+    let unpersistedReservedCount = 0;
+    if (existingReserved !== undefined) {
+      for (const name of existingReserved) {
+        if (!existingNames.has(name)) unpersistedReservedCount += 1;
+      }
+    }
+    const livingWorkerCount = existingRows.filter((r) => r.role === "worker" && r.state !== "killed").length;
+    if (livingWorkerCount + unpersistedReservedCount + expanded.specs.length > maxWorkers) {
+      throw new SokamiError(
+        SwarmErrorCode.limitReached,
+        `Cannot add ${expanded.specs.length} worker(s): active worker cap is ${maxWorkers} (current ${livingWorkerCount}).`,
+      );
+    }
+    for (const spec of expanded.specs) {
+      if (existingNames.has(spec.name) || existingReserved?.has(spec.name) === true) {
+        throw new SokamiError(SwarmErrorCode.nameTaken, `Worker name "@${spec.name}" already exists in this swarm.`);
+      }
+    }
+
+    let reserved = existingReserved;
+    if (reserved === undefined) {
+      reserved = new Set();
+      this.pendingNames.set(input.swarmId, reserved);
+    }
+    for (const spec of expanded.specs) reserved.add(spec.name);
+
+    const allocatedWorktrees: { readonly specIndex: number; readonly info: SessionWorktreeInfo }[] = [];
+    const createdSessions: SessionSummary[] = [];
+    const rollback = async (): Promise<void> => {
+      if (this.deps.sessions.delete !== undefined && createdSessions.length > 0) {
+        await Promise.allSettled(createdSessions.map((s) => this.deps.sessions.delete?.(s.id)));
+      }
+      if (projectId !== null && allocatedWorktrees.length > 0) {
+        const git = this.deps.getGit();
+        if (git !== undefined) {
+          await Promise.allSettled(
+            allocatedWorktrees.map((wt) =>
+              git.cleanupManagedWorktree(projectId, {
+                path: wt.info.path,
+                deleteBranch: true,
+                force: true,
+              }),
+            ),
+          );
+        }
+      }
+    };
+
+    const assertStillValid = (): TeamRow => {
+      if (this.disposed) {
+        throw new SokamiError(SwarmErrorCode.teamClosed, "Swarm service is shutting down.");
+      }
+      if (input.signal?.aborted === true) {
+        throw new SokamiError(SwarmErrorCode.invalidArgs, "Operation aborted.");
+      }
+      const liveTeam = this.requireActiveTeam(input.swarmId);
+      if (input.addedBy !== "user") {
+        const liveCaller = this.stmtGetMember.get(input.swarmId, input.addedBy) as unknown as MemberRow | undefined;
+        if (liveCaller === undefined || liveCaller.state === "killed") {
+          throw new SokamiError(SwarmErrorCode.memberKilled, `Member "@${input.addedBy}" was killed while spawning.`);
+        }
+      }
+      return liveTeam;
+    };
+
+    const added: SwarmMember[] = [];
+    const pendingPosts: { readonly spec: (typeof expanded.specs)[number]; readonly worktree?: SessionWorktreeInfo }[] =
+      [];
+
+    try {
+      // Phase 1: allocate all isolated Git worktrees first.
+      const worktreeByIndex = new Map<number, SessionWorktreeInfo>();
+      if (wsMode === "worktree" && projectId !== null) {
+        const git = this.deps.getGit();
+        if (git === undefined) {
+          throw new SokamiError(SwarmErrorCode.worktreeUnavailable, "Git service is unavailable.");
+        }
+        for (let i = 0; i < expanded.specs.length; i += 1) {
+          assertStillValid();
+          const spec = expanded.specs[i];
+          if (spec === undefined) continue;
+          const createdWt = await git.createManagedWorktree(projectId, { slug: `swarm-${spec.name}` });
+          const info: SessionWorktreeInfo = {
+            id: createdWt.worktreeId,
+            path: createdWt.path,
+            branch: createdWt.branch,
+            baseBranch: createdWt.baseBranch,
+          };
+          allocatedWorktrees.push({ specIndex: i, info });
+          worktreeByIndex.set(i, info);
+        }
+      }
+
+      const liveTeam = assertStillValid();
+      const ownerParentId = callerSummary !== undefined ? callerSummary.id : rootSessionId;
+
+      // Re-read permission ceiling synchronously right before creating sessions: strictest of caller & root!
+      const perms = this.deps.getPermissions();
+      const callerMode = callerSummary !== undefined ? perms?.getMode(callerSummary.id) : undefined;
+      const rootMode = perms?.getMode(rootSessionId);
+      const clampedMode = strictestPermissionMode(callerMode, rootMode);
+
+      // Phase 2: create all backing sessions & persist member/task rows in a single atomic SQLite transaction.
+      const preparedRows: {
+        readonly spec: (typeof expanded.specs)[number];
+        readonly session: SessionSummary;
+        readonly worktree?: SessionWorktreeInfo;
+      }[] = [];
+
+      for (let i = 0; i < expanded.specs.length; i += 1) {
+        const spec = expanded.specs[i];
+        if (spec === undefined) continue;
+        const worktreeInfo = worktreeByIndex.get(i);
+        let workerSession: SessionSummary;
+        if (forkSourceSessionId !== undefined && this.deps.sessions.createSubagentFork !== undefined) {
+          const isSelfFork = forkSourceSessionId === input.callerSessionId;
+          workerSession = this.deps.sessions.createSubagentFork({
+            parentSessionId: ownerParentId,
+            sourceSessionId: forkSourceSessionId,
+            ...(isSelfFork && input.beforeStepId !== undefined ? { beforeStepId: input.beforeStepId } : {}),
+            modelId: selection.modelId,
+            protocol: selection.protocol,
+            reasoning: selection.reasoning,
+            agentRole: `swarm:${spec.name}`,
+            delegationDepth: baseDepth + 1,
+            ...(worktreeInfo !== undefined ? { worktree: worktreeInfo } : {}),
+          });
+        } else {
+          workerSession = this.deps.sessions.create({
+            projectId: liveTeam.project_id as ProjectId | null,
+            modelId: selection.modelId,
+            protocol: selection.protocol,
+            reasoning: selection.reasoning,
+            kind: "subagent",
+            parentSessionId: ownerParentId,
+            agentRole: `swarm:${spec.name}`,
+            delegationDepth: baseDepth + 1,
+            ...(worktreeInfo !== undefined ? { worktree: worktreeInfo } : {}),
+          });
+        }
+        createdSessions.push(workerSession);
+        this.deps.sessions.rename(workerSession.id, `@${spec.name} · ${liveTeam.title}`.slice(0, 120));
+        if (perms !== undefined && clampedMode !== undefined) {
+          // `{ override: true }` is mandatory because `sessions/created` already ran `initSessionMode`.
+          perms.initSessionMode(workerSession.id, clampedMode, { override: true });
+        }
+        preparedRows.push({
+          spec,
+          session: workerSession,
+          ...(worktreeInfo !== undefined ? { worktree: worktreeInfo } : {}),
+        });
+      }
+
+      const time = this.now();
+      this.deps.storage.transaction(() => {
+        for (const item of preparedRows) {
+          this.stmtInsertMember.run(
+            input.swarmId,
+            item.spec.name,
+            "worker",
+            item.session.id,
+            input.addedBy,
+            wsMode,
+            item.worktree?.path ?? null,
+            item.worktree?.branch ?? null,
+            item.worktree?.baseBranch ?? null,
+            cleanBrief,
+            item.spec.sliceTarget,
+            "waiting",
+            time,
+            time,
+          );
+          if (item.spec.sliceTarget !== null) {
+            const taskId = newId("stk", time);
+            this.stmtInsertTask.run(
+              taskId,
+              input.swarmId,
+              item.spec.sliceTarget.slice(0, 200),
+              cleanBrief.slice(0, 2000),
+              item.spec.sliceTarget,
+              item.spec.name,
+              "[]",
+              input.addedBy,
+              time,
+              time,
+            );
+          }
+        }
+        this.stmtTouchTeam.run(time, input.swarmId);
+      });
+
+      for (const item of preparedRows) {
+        const memberRow = this.stmtGetMember.get(input.swarmId, item.spec.name) as unknown as MemberRow;
+        added.push(this.toMember(memberRow));
+        pendingPosts.push({ spec: item.spec, ...(item.worktree !== undefined ? { worktree: item.worktree } : {}) });
+      }
+
+      // Phase 3: post targeted briefs (NEVER wake unrelated `@mentions` embedded inside brief prose!).
+      for (const item of pendingPosts) {
+        const introHeader = [
+          `You are Swarm worker "@${item.spec.name}" in team "${liveTeam.title}" (added by ${input.addedBy}).`,
+          `Workspace mode: ${wsMode === "worktree" ? `isolated Git worktree (${item.worktree?.branch ?? ""} @ ${item.worktree?.path ?? ""})` : "shared workspace (inherit)"}.`,
+          ...(item.spec.sliceTarget !== null ? [`Assigned shard slice: ${item.spec.sliceTarget}`] : []),
+          `Collaboration protocol: use \`swarm_post\` with explicit \`@mentions\` (e.g. \`@${input.addedBy === "user" ? "coordinator" : input.addedBy}\`, \`@<peer>\`, or \`@all\`) to report findings or ask peers directly; use \`swarm_task\` to claim/update shared tasks; use \`swarm_read_board\` to catch up.`,
+        ].join("\n");
+
+        const briefPost =
+          item.spec.sliceTarget !== null
+            ? `@${item.spec.name} [Slice: ${item.spec.sliceTarget}]\n\n${cleanBrief}`
+            : `@${item.spec.name}\n\n${cleanBrief}`;
+        this.postMessageInternal({
+          swarmId: input.swarmId,
+          senderName: input.addedBy,
+          senderKind: input.addedBy === "user" ? "user" : "agent",
+          body: briefPost,
+          explicitTargets: [item.spec.name],
+          explicitIntroByMember: new Map([[item.spec.name, introHeader]]),
+          emit: false,
+        });
+      }
+    } catch (error) {
+      await rollback();
+      throw error;
+    } finally {
+      for (const spec of expanded.specs) reserved.delete(spec.name);
+      if (reserved.size === 0) this.pendingNames.delete(input.swarmId);
+    }
+
+    this.emitUpdated(input.swarmId, rootSessionId);
+    return added;
+  }
+
+  /** Switches a waiting/stopped member's model (keeping conversation history) and posts a public board notice. */
+  setMemberModel(input: {
+    readonly swarmId: SwarmId;
+    readonly name: string;
+    readonly model: string;
+    readonly reasoning?: ReasoningLevel;
+    readonly callerName: string;
+    readonly resume?: boolean;
+  }): SwarmMember {
+    const teamRow = this.requireActiveTeam(input.swarmId);
+    const targetName = normalizeMemberName(input.name);
+    const row = this.stmtGetMember.get(input.swarmId, targetName) as unknown as MemberRow | undefined;
+    if (row === undefined) {
+      throw new SokamiError(SwarmErrorCode.memberNotFound, `Member "@${targetName}" not found.`);
+    }
+    if (
+      input.callerName !== "user" &&
+      input.callerName !== "coordinator" &&
+      input.callerName !== targetName &&
+      row.added_by !== input.callerName
+    ) {
+      throw new SokamiError(
+        SwarmErrorCode.forbidden,
+        `Worker "@${input.callerName}" cannot switch model of "@${targetName}".`,
+      );
+    }
+    if (row.state === "killed") {
+      throw new SokamiError(SwarmErrorCode.memberKilled, `Member "@${targetName}" has been killed.`);
+    }
+    const sessionId = row.session_id as SessionId;
+    if (this.isSessionRunning(sessionId) || this.killingSessions.has(sessionId)) {
+      throw new SokamiError(
+        SwarmErrorCode.memberBusy,
+        `Member "@${targetName}" is currently working; stop it or wait until idle before switching model.`,
+      );
+    }
+    const summary = this.deps.sessions.getSummary(sessionId);
+    if (summary === undefined) {
+      throw new SokamiError(SwarmErrorCode.memberNotFound, `Backing session for "@${targetName}" is missing.`);
+    }
+    const selection = this.resolveModelSelection(input.model, summary, input.reasoning);
+    this.deps.sessions.setModel(sessionId, selection.modelId, selection.reasoning, selection.protocol);
+    const modelName = this.deps.getModels()?.getModel(selection.modelId)?.name ?? selection.modelId;
+
+    const notice =
+      input.resume === true
+        ? `@${targetName} Model switched to "${modelName}" (reasoning: ${selection.reasoning}). Please resume any unfinished work.`
+        : `Switched model of ${targetName} to "${modelName}" (reasoning: ${selection.reasoning}).`;
+    this.postMessageInternal({
+      swarmId: input.swarmId,
+      senderName: "system",
+      senderKind: "system",
+      body: notice,
+      skipWakeup: input.resume !== true,
+      explicitTargets: input.resume === true ? [targetName] : [],
+      emit: false,
+    });
+    this.emitUpdated(input.swarmId, teamRow.root_session_id as SessionId);
+    return this.toMember(this.stmtGetMember.get(input.swarmId, targetName) as unknown as MemberRow);
+  }
+
+  /** Stops a member's currently running turn without killing it (it stays revivable by `@mention`). */
+  async stopMember(input: {
+    readonly swarmId: SwarmId;
+    readonly name: string;
+    readonly callerName: string;
+  }): Promise<SwarmMember> {
+    const teamRow = this.requireActiveTeam(input.swarmId);
+    const targetName = normalizeMemberName(input.name);
+    if (input.callerName !== "user" && input.callerName === targetName) {
+      throw new SokamiError(
+        SwarmErrorCode.invalidArgs,
+        "A member cannot stop its own active turn (would deadlock); simply finish replying instead.",
+      );
+    }
+    const row = this.stmtGetMember.get(input.swarmId, targetName) as unknown as MemberRow | undefined;
+    if (row === undefined) {
+      throw new SokamiError(SwarmErrorCode.memberNotFound, `Member "@${targetName}" not found.`);
+    }
+    if (input.callerName !== "user" && input.callerName !== "coordinator" && row.added_by !== input.callerName) {
+      throw new SokamiError(SwarmErrorCode.forbidden, `Worker "@${input.callerName}" cannot stop "@${targetName}".`);
+    }
+    if (row.state === "killed") return this.toMember(row);
+    const sessionId = row.session_id as SessionId;
+    this.clearPendingDelivery(sessionId);
+    const summary = this.deps.sessions.getSummary(sessionId);
+    if (this.isSessionRunning(sessionId) || summary?.lastTurn?.status === "running") {
+      await Promise.resolve(this.deps.sessions.stopTurn(sessionId)).catch(() => {});
+    }
+    if (this.disposed) return this.toMember(row);
+    const liveRow = this.stmtGetMember.get(input.swarmId, targetName) as unknown as MemberRow | undefined;
+    if (liveRow === undefined) {
+      throw new SokamiError(SwarmErrorCode.memberNotFound, `Member "@${targetName}" not found.`);
+    }
+    if (liveRow.state !== "killed" && !this.isSessionRunning(sessionId)) {
+      this.stmtUpdateMemberState.run("stopped", this.now(), input.swarmId, targetName);
+    }
+    this.emitUpdated(input.swarmId, teamRow.root_session_id as SessionId);
+    return this.toMember(this.stmtGetMember.get(input.swarmId, targetName) as unknown as MemberRow);
+  }
+
+  /** Permanently kills a worker member, stops any running turn, and optionally deletes its managed worktree. */
+  async killMember(input: {
+    readonly swarmId: SwarmId;
+    readonly name: string;
+    readonly callerName: string;
+    readonly cleanupWorktree?: boolean;
+    readonly force?: boolean;
+  }): Promise<{ readonly member: SwarmMember; readonly worktreeRemoved: boolean }> {
+    const teamRow = this.requireTeam(input.swarmId);
+    const targetName = normalizeMemberName(input.name);
+    const row = this.stmtGetMember.get(input.swarmId, targetName) as unknown as MemberRow | undefined;
+    if (row === undefined) {
+      throw new SokamiError(SwarmErrorCode.memberNotFound, `Member "@${targetName}" not found.`);
+    }
+    if (row.role === "coordinator") {
+      throw new SokamiError(SwarmErrorCode.forbidden, "Cannot kill the coordinator; close the swarm instead.");
+    }
+    if (input.callerName !== "user" && input.callerName !== "coordinator" && row.added_by !== input.callerName) {
+      throw new SokamiError(SwarmErrorCode.forbidden, `Worker "@${input.callerName}" may only kill helpers it added.`);
+    }
+    const alreadyKilled = row.state === "killed";
+    if (
+      teamRow.status === "closed" &&
+      !(alreadyKilled && row.worktree_path !== null && input.cleanupWorktree !== false)
+    ) {
+      throw new SokamiError(SwarmErrorCode.teamClosed, `Swarm team "${teamRow.title}" is closed.`);
+    }
+
+    const sessionId = row.session_id as SessionId;
+    if (alreadyKilled && (row.worktree_path === null || input.cleanupWorktree === false)) {
+      return { member: this.toMember(row), worktreeRemoved: false };
+    }
+
+    this.killingSessions.add(sessionId);
+    try {
+      this.clearPendingDelivery(sessionId);
+      const summary = this.deps.sessions.getSummary(sessionId);
+      if (this.isSessionRunning(sessionId) || summary?.lastTurn?.status === "running") {
+        await Promise.resolve(this.deps.sessions.stopTurn(sessionId)).catch(() => {});
+      }
+      if (this.disposed) {
+        return { member: this.toMember(row), worktreeRemoved: false };
+      }
+
+      let worktreeRemoved = false;
+      const shouldCleanup = input.cleanupWorktree !== false;
+      if (
+        shouldCleanup &&
+        row.workspace_mode === "worktree" &&
+        row.worktree_path !== null &&
+        teamRow.project_id !== null
+      ) {
+        const git = this.deps.getGit();
+        if (git !== undefined) {
+          try {
+            await git.cleanupManagedWorktree(teamRow.project_id as ProjectId, {
+              path: row.worktree_path,
+              deleteBranch: true,
+              force: input.force === true,
+            });
+            worktreeRemoved = true;
+            this.stmtClearMemberWorktree.run(input.swarmId, targetName);
+            if (this.deps.sessions.getSummary(sessionId) !== undefined) {
+              this.deps.sessions.updateMeta?.(sessionId, { worktree: null });
+            }
+          } catch (err) {
+            if (input.force !== true && !alreadyKilled) throw err;
+            this.ctx.logger.warn("failed to clean up swarm worker worktree", {
+              swarmId: input.swarmId,
+              name: targetName,
+              path: row.worktree_path,
+              error: err,
+            });
+          }
+        }
+      }
+
+      if (this.disposed) {
+        return { member: this.toMember(row), worktreeRemoved };
+      }
+
+      // Stop again defensively in case anything started right before `killingSessions` took effect.
+      this.clearPendingDelivery(sessionId);
+      if (this.isSessionRunning(sessionId)) {
+        await Promise.resolve(this.deps.sessions.stopTurn(sessionId)).catch(() => {});
+      }
+
+      const time = this.now();
+      const killInfo = this.stmtKillMember.run(time, time, input.swarmId, targetName);
+      const newlyKilled = Number(killInfo.changes) > 0;
+      if (newlyKilled || worktreeRemoved) {
+        this.stmtTouchTeam.run(time, input.swarmId);
+      }
+      if (newlyKilled && teamRow.status === "active") {
+        this.postMessageInternal({
+          swarmId: input.swarmId,
+          senderName: "system",
+          senderKind: "system",
+          body: `Worker "${targetName}" was killed by ${input.callerName}${worktreeRemoved ? " (isolated worktree removed)" : ""}.`,
+          skipWakeup: true,
+          emit: false,
+        });
+      }
+      this.emitUpdated(input.swarmId, teamRow.root_session_id as SessionId);
+      const latest = this.stmtGetMember.get(input.swarmId, targetName) as unknown as MemberRow | undefined;
+      return {
+        member: this.toMember(latest ?? row),
+        worktreeRemoved,
+      };
+    } finally {
+      this.killingSessions.delete(sessionId);
+    }
+  }
+
+  /** Closes the swarm team atomically FIRST, clears pending wakeups, then stops running workers concurrently. */
+  async closeSwarm(
+    swarmId: SwarmId,
+    options: { readonly stopRunning?: boolean; readonly callerName: string },
+  ): Promise<SwarmTeam> {
+    if (options.callerName !== "user" && options.callerName !== "coordinator") {
+      throw new SokamiError(SwarmErrorCode.forbidden, "Only the coordinator or user can close the swarm.");
+    }
+    const teamRow = this.requireTeam(swarmId);
+    if (teamRow.status === "closed") {
+      return this.toTeam(teamRow);
+    }
+
+    // Commit closed state synchronously BEFORE awaiting `stopTurn` so concurrent spawns/wakeups are blocked immediately.
+    const time = this.now();
+    this.stmtUpdateTeamStatus.run("closed", time, swarmId);
+    const members = this.stmtListMembers.all(swarmId) as unknown as MemberRow[];
+    const toStop: { readonly name: string; readonly sessionId: SessionId }[] = [];
+    for (const m of members) {
+      const sid = m.session_id as SessionId;
+      this.clearPendingDelivery(sid);
+      if (options.stopRunning !== false && m.role === "worker" && m.state !== "killed") {
+        toStop.push({ name: m.name, sessionId: sid });
+      }
+    }
+
+    if (toStop.length > 0) {
+      await Promise.allSettled(
+        toStop.map((item) => {
+          const s = this.deps.sessions.getSummary(item.sessionId);
+          if (this.isSessionRunning(item.sessionId) || s?.lastTurn?.status === "running") {
+            return Promise.resolve(this.deps.sessions.stopTurn(item.sessionId));
+          }
+          return Promise.resolve();
+        }),
+      );
+      if (!this.disposed) {
+        const stoppedAt = this.now();
+        for (const item of toStop) {
+          this.clearPendingDelivery(item.sessionId);
+          this.stmtUpdateMemberState.run("stopped", stoppedAt, swarmId, item.name);
+        }
+      }
+    }
+
+    if (!this.disposed) {
+      this.emitUpdated(swarmId, teamRow.root_session_id as SessionId);
+      const latest = this.stmtGetTeamById.get(swarmId) as unknown as TeamRow | undefined;
+      if (latest !== undefined) return this.toTeam(latest);
+    }
+    return this.toTeam({ ...teamRow, status: "closed", updated_at: time });
+  }
+
+  /** Public message post (from UI user interjection or agent `swarm_post`). */
+  postMessage(input: {
+    readonly swarmId: SwarmId;
+    readonly senderName: string;
+    readonly senderKind: SwarmSenderKind;
+    readonly body: string;
+  }): { readonly message: SwarmMessage; readonly woken: readonly string[] } {
+    const teamRow = this.requireActiveTeam(input.swarmId);
+    const cleanBody = input.body.trim();
+    if (cleanBody === "") {
+      throw new SokamiError(SwarmErrorCode.invalidArgs, "Message body must be non-empty.");
+    }
+    if (cleanBody.length > MAX_MESSAGE_BODY_CHARS) {
+      throw new SokamiError(
+        SwarmErrorCode.invalidArgs,
+        `Message body exceeds ${MAX_MESSAGE_BODY_CHARS} character limit.`,
+      );
+    }
+    if (input.senderKind === "agent") {
+      const senderRow = this.stmtGetMember.get(input.swarmId, input.senderName) as unknown as MemberRow | undefined;
+      if (senderRow === undefined || senderRow.state === "killed") {
+        throw new SokamiError(SwarmErrorCode.memberKilled, `Member "@${input.senderName}" cannot post to the board.`);
+      }
+    }
+    const res = this.postMessageInternal({
+      swarmId: input.swarmId,
+      senderName: input.senderName,
+      senderKind: input.senderKind,
+      body: cleanBody,
+      emit: false,
+    });
+    this.emitUpdated(input.swarmId, teamRow.root_session_id as SessionId);
+    return res;
+  }
+
+  private postMessageInternal(input: {
+    readonly swarmId: SwarmId;
+    readonly senderName: string;
+    readonly senderKind: SwarmSenderKind;
+    readonly body: string;
+    readonly skipWakeup?: boolean;
+    readonly explicitTargets?: readonly string[];
+    readonly explicitIntroByMember?: ReadonlyMap<string, string>;
+    readonly emit?: boolean;
+  }): { readonly message: SwarmMessage; readonly woken: readonly string[] } {
+    const teamRow = this.requireTeam(input.swarmId);
+    const parsedMentions = input.explicitTargets !== undefined ? [...input.explicitTargets] : parseMentions(input.body);
+    const time = this.now();
+    const id = newId("smb", time);
+
+    const inserted = this.deps.storage.transaction(() => {
+      const nextRow = this.stmtNextSeq.get(input.swarmId) as { max_seq?: number } | undefined;
+      const seq = (typeof nextRow?.max_seq === "number" ? nextRow.max_seq : 0) + 1;
+      this.stmtInsertMessage.run(
+        id,
+        input.swarmId,
+        seq,
+        input.senderName,
+        input.senderKind,
+        input.body,
+        JSON.stringify(parsedMentions),
+        time,
+      );
+      if (input.senderKind === "user") {
+        this.stmtResetTeamUserBudget.run(time, input.swarmId);
+      } else {
+        this.stmtTouchTeam.run(time, input.swarmId);
+      }
+      return {
+        id,
+        swarmId: input.swarmId,
+        seq,
+        senderName: input.senderName,
+        senderKind: input.senderKind,
+        body: input.body,
+        mentions: parsedMentions,
+        createdAt: time,
+      } satisfies SwarmMessage;
+    });
+
+    const woken: string[] = [];
+    if (input.skipWakeup !== true && teamRow.status === "active") {
+      const members = this.stmtListMembers.all(input.swarmId) as unknown as MemberRow[];
+      const targetSet = new Set(parsedMentions);
+      // User interjection without explicit `@mention` broadcasts to `@all` living members.
+      const broadcastAll =
+        input.explicitTargets === undefined &&
+        (targetSet.has("all") || (input.senderKind === "user" && targetSet.size === 0));
+
+      const candidates: MemberRow[] = [];
+      for (const m of members) {
+        if (m.state === "killed") continue;
+        if (m.name === input.senderName) continue;
+        if (this.killingSessions.has(m.session_id as SessionId)) continue;
+        if (broadcastAll || targetSet.has(m.name)) {
+          candidates.push(m);
+        }
+      }
+
+      if (input.senderKind === "agent" && candidates.length > 0 && input.explicitIntroByMember === undefined) {
+        const currentBudget = teamRow.consecutive_auto_wakeups;
+        if (currentBudget >= MAX_CONSECUTIVE_AUTO_WAKEUPS) {
+          if (currentBudget === MAX_CONSECUTIVE_AUTO_WAKEUPS) {
+            this.stmtSetTeamAutoWakeups.run(currentBudget + 1, time, input.swarmId);
+            this.postMessageInternal({
+              swarmId: input.swarmId,
+              senderName: "system",
+              senderKind: "system",
+              body: `Auto-wakeup rate cap (${MAX_CONSECUTIVE_AUTO_WAKEUPS} consecutive agent wakeups without user input) reached. Post a user message to reset and continue autonomous handoffs.`,
+              skipWakeup: true,
+              emit: false,
+            });
+          }
+          if (input.emit !== false) {
+            this.emitUpdated(input.swarmId, teamRow.root_session_id as SessionId);
+          }
+          return { message: inserted, woken: [] };
+        }
+        const remaining = MAX_CONSECUTIVE_AUTO_WAKEUPS - currentBudget;
+        const allowed = candidates.slice(0, remaining);
+        this.stmtSetTeamAutoWakeups.run(currentBudget + allowed.length, time, input.swarmId);
+        for (const m of allowed) {
+          this.enqueueBoardDelivery(input.swarmId, m, inserted, undefined);
+          woken.push(m.name);
+        }
+      } else {
+        for (const m of candidates) {
+          const intro = input.explicitIntroByMember?.get(m.name);
+          this.enqueueBoardDelivery(input.swarmId, m, inserted, intro);
+          woken.push(m.name);
+        }
+      }
+    }
+
+    if (input.emit !== false) {
+      this.emitUpdated(input.swarmId, teamRow.root_session_id as SessionId);
+    }
+    return { message: inserted, woken };
+  }
+
+  private clearPendingDelivery(sessionId: SessionId): void {
+    const timer = this.deliveryTimers.get(sessionId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.deliveryTimers.delete(sessionId);
+    }
+    this.pendingDeliveries.delete(sessionId);
+  }
+
+  private enqueueBoardDelivery(swarmId: SwarmId, member: MemberRow, message: SwarmMessage, introHeader?: string): void {
+    if (this.disposed) return;
+    const sessionId = member.session_id as SessionId;
+    if (this.killingSessions.has(sessionId)) return;
+
+    // Fast path ONLY when there are no earlier buffered messages (preserves strict FIFO seq order!).
+    if (introHeader === undefined && !this.pendingDeliveries.has(sessionId) && this.isSessionRunning(sessionId)) {
+      try {
+        const text = this.formatDeliveryBlock(swarmId, member.name, [message]);
+        if (this.deps.sessions.deliverTurnContext !== undefined) {
+          if (this.deps.sessions.deliverTurnContext(sessionId, { source: "swarm-board", text })) {
+            return;
+          }
+        } else {
+          this.deps.sessions.appendContextMessage(sessionId, { source: "swarm-board", text });
+          return;
+        }
+      } catch (error) {
+        this.ctx.logger.warn("swarm live context delivery failed; falling back to mailbox queue", {
+          swarmId,
+          member: member.name,
+          sessionId,
+          error,
+        });
+      }
+    }
+
+    const nowMs = this.now();
+    const existing = this.pendingDeliveries.get(sessionId);
+    if (existing !== undefined) {
+      existing.messages.push(message);
+      if (introHeader !== undefined && existing.introHeader === undefined) {
+        existing.introHeader = introHeader;
+      }
+      // Fresh message resets transient retry budget so a new mention isn't dropped immediately.
+      existing.retries = 0;
+    } else {
+      this.pendingDeliveries.set(sessionId, {
+        swarmId,
+        memberName: member.name,
+        messages: [message],
+        ...(introHeader !== undefined ? { introHeader } : {}),
+        firstQueuedAt: nowMs,
+        compactionSince: null,
+        retries: 0,
+      });
+    }
+
+    const entry = this.pendingDeliveries.get(sessionId);
+    const elapsed = entry !== undefined ? Math.max(0, nowMs - entry.firstQueuedAt) : 0;
+    const delay = introHeader !== undefined ? 0 : Math.max(0, Math.min(this.coalesceMs, this.maxCoalesceMs - elapsed));
+    this.scheduleDeliveryFlush(sessionId, delay);
+  }
+
+  private scheduleDeliveryFlush(sessionId: SessionId, delayMs: number): void {
+    const prev = this.deliveryTimers.get(sessionId);
+    if (prev !== undefined) clearTimeout(prev);
+    const timer = setTimeout(() => {
+      this.deliveryTimers.delete(sessionId);
+      try {
+        this.flushDelivery(sessionId);
+      } catch (error) {
+        this.ctx.logger.warn("swarm delivery flush crashed unexpectedly", { sessionId, error });
+        this.pendingDeliveries.delete(sessionId);
+      }
+    }, delayMs);
+    timer.unref?.();
+    this.deliveryTimers.set(sessionId, timer);
+  }
+
+  private takeBoundedBatch(
+    messages: SwarmMessage[],
+    introHeader?: string,
+  ): {
+    readonly batch: SwarmMessage[];
+    readonly overflow: SwarmMessage[];
+  } {
+    const baseLen = (introHeader?.length ?? 0) + 512;
+    let total = baseLen;
+    const batch: SwarmMessage[] = [];
+    for (let i = 0; i < messages.length; i += 1) {
+      const m = messages[i];
+      if (m === undefined) continue;
+      const itemLen = m.body.length + 64;
+      if (batch.length > 0 && total + itemLen > MAX_DELIVERY_CHARS) {
+        return { batch, overflow: messages.slice(i) };
+      }
+      batch.push(m);
+      total += itemLen;
+    }
+    return { batch, overflow: [] };
+  }
+
+  private flushDelivery(sessionId: SessionId): void {
+    if (this.disposed || this.killingSessions.has(sessionId)) {
+      this.pendingDeliveries.delete(sessionId);
+      return;
+    }
+    const pending = this.pendingDeliveries.get(sessionId);
+    if (pending === undefined || pending.messages.length === 0) {
+      this.pendingDeliveries.delete(sessionId);
+      return;
+    }
+
+    const tRow = this.stmtGetTeamById.get(pending.swarmId) as unknown as TeamRow | undefined;
+    const mRow = this.stmtGetMember.get(pending.swarmId, pending.memberName) as unknown as MemberRow | undefined;
+    if (tRow === undefined || tRow.status === "closed" || mRow === undefined || mRow.state === "killed") {
+      this.pendingDeliveries.delete(sessionId);
+      return;
+    }
+    if (this.deps.sessions.getSummary(sessionId) === undefined) {
+      this.pendingDeliveries.delete(sessionId);
+      return;
+    }
+
+    const { batch, overflow } = this.takeBoundedBatch(pending.messages, pending.introHeader);
+    const text = this.formatDeliveryBlock(pending.swarmId, pending.memberName, batch, pending.introHeader);
+
+    const finalizeDelivered = (): void => {
+      if (overflow.length > 0) {
+        this.pendingDeliveries.set(sessionId, {
+          swarmId: pending.swarmId,
+          memberName: pending.memberName,
+          messages: overflow,
+          firstQueuedAt: this.now(),
+          compactionSince: null,
+          retries: 0,
+        });
+        this.scheduleDeliveryFlush(sessionId, this.coalesceMs);
+      } else {
+        this.pendingDeliveries.delete(sessionId);
+      }
+    };
+
+    if (this.isSessionRunning(sessionId)) {
+      try {
+        let delivered: boolean;
+        if (this.deps.sessions.deliverTurnContext !== undefined) {
+          delivered = this.deps.sessions.deliverTurnContext(sessionId, { source: "swarm-board", text });
+        } else {
+          this.deps.sessions.appendContextMessage(sessionId, { source: "swarm-board", text });
+          delivered = true;
+        }
+        if (delivered) {
+          finalizeDelivered();
+          return;
+        }
+      } catch (error) {
+        if (isSokamiError(error) && PERMANENT_DELIVERY_ERROR_CODES.has(error.code)) {
+          this.ctx.logger.warn("dropping swarm wakeup due to permanent live-delivery error", {
+            swarmId: pending.swarmId,
+            member: pending.memberName,
+            code: error.code,
+          });
+          this.pendingDeliveries.delete(sessionId);
+          return;
+        }
+      }
+    } else if (this.deps.sessions.isCompacting?.(sessionId) === true) {
+      const nowMs = this.now();
+      if (pending.compactionSince === null) {
+        pending.compactionSince = nowMs;
+      }
+      if (nowMs - pending.compactionSince < MAX_COMPACTION_WAIT_MS) {
+        this.scheduleDeliveryFlush(sessionId, 1_500);
+        return;
+      }
+      this.ctx.logger.warn("dropping swarm wakeup after compaction wait timeout", {
+        swarmId: pending.swarmId,
+        member: pending.memberName,
+        queuedCount: pending.messages.length,
+      });
+      this.pendingDeliveries.delete(sessionId);
+      return;
+    } else {
+      pending.compactionSince = null;
+      try {
+        if (this.deps.sessions.startSystemTurn !== undefined) {
+          this.deps.sessions.startSystemTurn(sessionId, [{ source: "swarm-board", text }]);
+        } else {
+          this.deps.sessions.startTurn(sessionId, { text });
+        }
+        // Delete BEFORE touching DB/emitting so a post-start error never retries an already-started turn!
+        finalizeDelivered();
+        try {
+          this.stmtUpdateMemberState.run("working", this.now(), pending.swarmId, pending.memberName);
+          this.emitUpdated(pending.swarmId, tRow.root_session_id as SessionId);
+        } catch (postErr) {
+          this.ctx.logger.warn("swarm post-wakeup state update failed", {
+            swarmId: pending.swarmId,
+            member: pending.memberName,
+            error: postErr,
+          });
+        }
+        return;
+      } catch (error) {
+        if (isSokamiError(error) && PERMANENT_DELIVERY_ERROR_CODES.has(error.code)) {
+          this.ctx.logger.warn("dropping swarm wakeup due to permanent session error", {
+            swarmId: pending.swarmId,
+            member: pending.memberName,
+            code: error.code,
+          });
+          this.pendingDeliveries.delete(sessionId);
+          return;
+        }
+      }
+    }
+
+    pending.retries += 1;
+    if (pending.retries >= MAX_DELIVERY_RETRIES) {
+      this.ctx.logger.warn("dropping swarm wakeup after max retries", {
+        swarmId: pending.swarmId,
+        member: pending.memberName,
+        queuedCount: pending.messages.length,
+        retries: pending.retries,
+      });
+      this.pendingDeliveries.delete(sessionId);
+      return;
+    }
+    const backoff = Math.min(5_000, Math.max(50, this.coalesceMs) * pending.retries);
+    this.scheduleDeliveryFlush(sessionId, backoff);
+  }
+
+  private formatDeliveryBlock(
+    swarmId: SwarmId,
+    memberName: string,
+    messages: readonly SwarmMessage[],
+    introHeader?: string,
+  ): string {
+    const lines: string[] = [];
+    if (introHeader !== undefined) {
+      lines.push(introHeader, "");
+    }
+    lines.push(`[Swarm message board update for @${memberName} (team ${swarmId})]`);
+    for (const msg of messages) {
+      lines.push(`--- #${msg.seq} from @${msg.senderName} (${msg.senderKind}) ---`, msg.body);
+    }
+    lines.push(
+      "",
+      "Respond via `swarm_post` with explicit `@mentions` (e.g. `@coordinator`, `@<peer>`, or `@all`) so the right teammate wakes up; update shared tasks via `swarm_task`.",
+    );
+    return lines.join("\n");
+  }
+
+  // ---- Shared task board ----
+
+  private buildTaskEdgeMap(swarmId: SwarmId): Map<string, readonly string[]> {
+    const all = this.stmtListTasks.all(swarmId) as unknown as TaskRow[];
+    const edgeMap = new Map<string, readonly string[]>();
+    for (const r of all) {
+      edgeMap.set(r.id, safeJsonStringArray(r.depends_on_json));
+    }
+    return edgeMap;
+  }
+
+  private validateAssignee(swarmId: SwarmId, raw: string | null): string | null {
+    if (raw === null || raw.trim() === "") return null;
+    const normalized = normalizeMemberName(raw);
+    const mRow = this.stmtGetMember.get(swarmId, normalized) as unknown as MemberRow | undefined;
+    if (mRow === undefined) {
+      throw new SokamiError(SwarmErrorCode.memberNotFound, `Assignee "@${normalized}" is not in this swarm.`);
+    }
+    if (mRow.state === "killed") {
+      throw new SokamiError(SwarmErrorCode.memberKilled, `Cannot assign task to killed member "@${normalized}".`);
+    }
+    return normalized;
+  }
+
+  private validateDependsOn(swarmId: SwarmId, taskId: SwarmTaskId, rawDeps: readonly SwarmTaskId[]): SwarmTaskId[] {
+    const deps = Array.from(new Set(rawDeps));
+    if (deps.length === 0) return [];
+    const edgeMap = this.buildTaskEdgeMap(swarmId);
+    for (const dep of deps) {
+      if (!edgeMap.has(dep)) {
+        throw new SokamiError(SwarmErrorCode.taskNotFound, `Dependency task not found: ${dep}`);
+      }
+    }
+    if (wouldCreateTaskCycle(taskId, deps, edgeMap)) {
+      throw new SokamiError(SwarmErrorCode.invalidArgs, "Task dependency cycle detected.");
+    }
+    return deps;
+  }
+
+  createTask(input: {
+    readonly swarmId: SwarmId;
+    readonly title: string;
+    readonly description?: string;
+    readonly sliceTarget?: string | null;
+    readonly assignee?: string | null;
+    readonly dependsOn?: readonly SwarmTaskId[];
+    readonly createdBy: string;
+  }): SwarmTask {
+    const teamRow = this.requireActiveTeam(input.swarmId);
+    const title = input.title.trim().slice(0, 200);
+    if (title === "") throw new SokamiError(SwarmErrorCode.invalidArgs, "Task title must be non-empty.");
+    const assignee = this.validateAssignee(input.swarmId, input.assignee ?? null);
+    const time = this.now();
+    const id = newId("stk", time);
+    const deps = this.validateDependsOn(input.swarmId, id, input.dependsOn ?? []);
+    const slice =
+      input.sliceTarget !== undefined && input.sliceTarget !== null && input.sliceTarget.trim() !== ""
+        ? input.sliceTarget.trim().slice(0, 400)
+        : null;
+
+    this.deps.storage.transaction(() => {
+      this.stmtInsertTask.run(
+        id,
+        input.swarmId,
+        title,
+        (input.description ?? "").trim().slice(0, 8_000),
+        slice,
+        assignee,
+        JSON.stringify(deps),
+        input.createdBy,
+        time,
+        time,
+      );
+      this.stmtTouchTeam.run(time, input.swarmId);
+    });
+    this.emitUpdated(input.swarmId, teamRow.root_session_id as SessionId);
+    return this.toTask(this.stmtGetTask.get(input.swarmId, id) as unknown as TaskRow);
+  }
+
+  updateTask(input: {
+    readonly swarmId: SwarmId;
+    readonly taskId: SwarmTaskId;
+    readonly callerName: string;
+    readonly isClaim?: boolean;
+    readonly title?: string;
+    readonly description?: string;
+    readonly sliceTarget?: string | null;
+    readonly status?: SwarmTaskStatus;
+    readonly assignee?: string | null;
+    readonly dependsOn?: readonly SwarmTaskId[];
+    readonly note?: string | null;
+  }): SwarmTask {
+    const teamRow = this.requireActiveTeam(input.swarmId);
+    const row = this.stmtGetTask.get(input.swarmId, input.taskId) as unknown as TaskRow | undefined;
+    if (row === undefined) {
+      throw new SokamiError(SwarmErrorCode.taskNotFound, `Task not found: ${input.taskId}`);
+    }
+
+    const isPrivileged = input.callerName === "user" || input.callerName === "coordinator";
+    if (!isPrivileged) {
+      const callerMember = this.stmtGetMember.get(input.swarmId, input.callerName) as unknown as MemberRow | undefined;
+      if (callerMember === undefined || callerMember.state === "killed") {
+        throw new SokamiError(SwarmErrorCode.memberKilled, `Member "@${input.callerName}" cannot update tasks.`);
+      }
+      if (input.isClaim === true) {
+        if (row.status === "done" || row.status === "failed") {
+          throw new SokamiError(
+            SwarmErrorCode.forbidden,
+            `Task "${row.title}" is already ${row.status}; ask @coordinator to reopen it.`,
+          );
+        }
+        if (row.assignee !== null && row.assignee !== input.callerName) {
+          const holder = this.stmtGetMember.get(input.swarmId, row.assignee) as unknown as MemberRow | undefined;
+          if (holder !== undefined && holder.state !== "killed" && row.status === "in_progress") {
+            throw new SokamiError(
+              SwarmErrorCode.forbidden,
+              `Task "${row.title}" is already in_progress by @${row.assignee}.`,
+            );
+          }
+        }
+      } else {
+        const ownsTask =
+          row.assignee === input.callerName || (row.assignee === null && row.created_by === input.callerName);
+        if (!ownsTask) {
+          throw new SokamiError(
+            SwarmErrorCode.forbidden,
+            `Worker "@${input.callerName}" may only update tasks assigned to itself (current assignee: ${row.assignee ?? "unassigned"}).`,
+          );
+        }
+        if (
+          input.assignee !== undefined &&
+          input.assignee !== null &&
+          normalizeMemberName(input.assignee) !== input.callerName
+        ) {
+          throw new SokamiError(
+            SwarmErrorCode.forbidden,
+            `Worker "@${input.callerName}" cannot reassign a task to another teammate; ask @coordinator.`,
+          );
+        }
+      }
+    }
+
+    const nextTitle = input.title !== undefined ? input.title.trim().slice(0, 200) : row.title;
+    if (nextTitle === "") throw new SokamiError(SwarmErrorCode.invalidArgs, "Task title must be non-empty.");
+    const nextDesc = input.description !== undefined ? input.description.trim().slice(0, 8_000) : row.description;
+    const nextSlice =
+      input.sliceTarget !== undefined
+        ? input.sliceTarget !== null && input.sliceTarget.trim() !== ""
+          ? input.sliceTarget.trim().slice(0, 400)
+          : null
+        : row.slice_target;
+    const nextStatus = input.status ?? asTaskStatus(row.status);
+    const nextAssignee =
+      input.assignee !== undefined ? this.validateAssignee(input.swarmId, input.assignee) : row.assignee;
+    const nextDepsJson =
+      input.dependsOn !== undefined
+        ? JSON.stringify(this.validateDependsOn(input.swarmId, input.taskId, input.dependsOn))
+        : row.depends_on_json;
+    const nextNote =
+      input.note !== undefined ? (input.note !== null ? input.note.trim().slice(0, 2_000) : null) : row.note;
+
+    const time = this.now();
+    this.deps.storage.transaction(() => {
+      this.stmtUpdateTask.run(
+        nextTitle,
+        nextDesc,
+        nextSlice,
+        nextStatus,
+        nextAssignee,
+        nextDepsJson,
+        nextNote,
+        time,
+        input.swarmId,
+        input.taskId,
+      );
+      this.stmtTouchTeam.run(time, input.swarmId);
+    });
+    this.emitUpdated(input.swarmId, teamRow.root_session_id as SessionId);
+    return this.toTask(this.stmtGetTask.get(input.swarmId, input.taskId) as unknown as TaskRow);
+  }
+
+  deleteTask(swarmId: SwarmId, taskId: SwarmTaskId, callerName: string): boolean {
+    const teamRow = this.requireActiveTeam(swarmId);
+    const row = this.stmtGetTask.get(swarmId, taskId) as unknown as TaskRow | undefined;
+    if (row === undefined) return false;
+    if (callerName !== "user" && callerName !== "coordinator" && row.created_by !== callerName) {
+      throw new SokamiError(SwarmErrorCode.forbidden, `Worker "@${callerName}" may only delete tasks it created.`);
+    }
+    const time = this.now();
+    const deleted = this.deps.storage.transaction(() => {
+      const info = this.stmtDeleteTask.run(swarmId, taskId);
+      if (Number(info.changes) === 0) return false;
+      const remaining = this.stmtListTasks.all(swarmId) as unknown as TaskRow[];
+      for (const sibling of remaining) {
+        const parsed = safeJsonStringArray(sibling.depends_on_json);
+        if (parsed.includes(taskId)) {
+          const next = parsed.filter((dep) => dep !== taskId);
+          this.stmtUpdateTaskDeps.run(JSON.stringify(next), time, swarmId, sibling.id);
+        }
+      }
+      this.stmtTouchTeam.run(time, swarmId);
+      return true;
+    });
+    if (deleted) {
+      this.emitUpdated(swarmId, teamRow.root_session_id as SessionId);
+    }
+    return deleted;
+  }
+
+  // ---- Session & project lifecycle hooks ----
+
+  handleTurnStarted(sessionId: SessionId): void {
+    if (this.disposed) return;
+    const mRow = this.stmtGetActiveMemberBySession.get(sessionId) as unknown as MemberRow | undefined;
+    if (mRow === undefined || mRow.state === "killed") return;
+    const tRow = this.stmtGetTeamById.get(mRow.swarm_id) as unknown as TeamRow | undefined;
+    if (tRow === undefined || tRow.status !== "active") return;
+    const time = this.now();
+    this.lastActivityTouch.set(sessionId, time);
+    this.stmtUpdateMemberState.run("working", time, mRow.swarm_id, mRow.name);
+    this.emitUpdated(mRow.swarm_id as SwarmId, tRow.root_session_id as SessionId);
+  }
+
+  handleTurnCompleted(
+    sessionId: SessionId,
+    status: "completed" | "failed" | "interrupted",
+    hasQueuedMessages?: boolean,
+  ): void {
+    if (this.disposed) return;
+    const mRow = this.stmtGetActiveMemberBySession.get(sessionId) as unknown as MemberRow | undefined;
+    if (mRow === undefined || mRow.state === "killed") return;
+    const tRow = this.stmtGetTeamById.get(mRow.swarm_id) as unknown as TeamRow | undefined;
+    if (tRow === undefined || tRow.status !== "active") return;
+    const time = this.now();
+    this.lastActivityTouch.set(sessionId, time);
+    if (hasQueuedMessages === true) {
+      this.stmtTouchMemberActivity.run(time, mRow.swarm_id, mRow.name);
+      return;
+    }
+    const nextState: SwarmMemberState = status === "interrupted" ? "stopped" : "waiting";
+    this.stmtUpdateMemberState.run(nextState, time, mRow.swarm_id, mRow.name);
+    this.emitUpdated(mRow.swarm_id as SwarmId, tRow.root_session_id as SessionId);
+
+    // Kick any queued board messages right away once the session becomes idle.
+    if (this.pendingDeliveries.has(sessionId) && !this.killingSessions.has(sessionId)) {
+      this.scheduleDeliveryFlush(sessionId, 0);
+    }
+  }
+
+  handleSessionEvent(sessionId: SessionId, eventType: string): void {
+    if (this.disposed) return;
+    const mRow = this.stmtGetActiveMemberBySession.get(sessionId) as unknown as MemberRow | undefined;
+    if (mRow === undefined || mRow.state === "killed") return;
+    const tRow = this.stmtGetTeamById.get(mRow.swarm_id) as unknown as TeamRow | undefined;
+    if (tRow === undefined || tRow.status !== "active") return;
+
+    if (eventType === "session.model_changed") {
+      this.emitUpdated(mRow.swarm_id as SwarmId, tRow.root_session_id as SessionId);
+      return;
+    }
+
+    const time = this.now();
+    const prev = this.lastActivityTouch.get(sessionId) ?? 0;
+    if (time - prev >= ACTIVITY_TOUCH_THROTTLE_MS) {
+      this.lastActivityTouch.set(sessionId, time);
+      this.stmtTouchMemberActivity.run(time, mRow.swarm_id, mRow.name);
+    }
+  }
+
+  handleApprovalChanged(sessionId: SessionId): void {
+    if (this.disposed) return;
+    const mRow = this.stmtGetActiveMemberBySession.get(sessionId) as unknown as MemberRow | undefined;
+    if (mRow === undefined) return;
+    const tRow = this.stmtGetTeamById.get(mRow.swarm_id) as unknown as TeamRow | undefined;
+    if (tRow === undefined || tRow.status !== "active") return;
+    this.emitUpdated(mRow.swarm_id as SwarmId, tRow.root_session_id as SessionId);
+  }
+
+  handleProjectRemoved(projectId: ProjectId): void {
+    if (this.disposed) return;
+    const affected = this.stmtListTeamsByProjectAll.all(projectId) as unknown as TeamRow[];
+    if (affected.length === 0) return;
+    this.stmtClearProject.run(this.now(), projectId);
+    for (const row of affected) {
+      this.emitUpdated(row.id as SwarmId, row.root_session_id as SessionId);
+    }
+  }
+
+  /**
+   * Handles root or single-worker session deletion safely:
+   * - Never deletes `coordinator`'s root Git worktree!
+   * - Deletes team row(s) immediately upfront to close async race windows.
+   * - Stops all worker turns concurrently before non-forced (`force: false`) worktree cleanup so dirty edits are never silently wiped.
+   */
+  async handleSessionDeleted(sessionId: SessionId): Promise<void> {
+    if (this.disposed) return;
+    this.clearPendingDelivery(sessionId);
+    this.lastActivityTouch.delete(sessionId);
+
+    const rootTeams = this.stmtListTeamsByRoot.all(sessionId) as unknown as TeamRow[];
+    if (rootTeams.length > 0) {
+      const workerSessionIds: SessionId[] = [];
+      const workerWorktrees: { readonly projectId: ProjectId; readonly path: string }[] = [];
+
+      // Snapshot worker metadata & remove team rows synchronously first.
+      this.deps.storage.transaction(() => {
+        for (const team of rootTeams) {
+          const members = this.stmtListMembers.all(team.id) as unknown as MemberRow[];
+          for (const m of members) {
+            const sid = m.session_id as SessionId;
+            this.clearPendingDelivery(sid);
+            this.lastActivityTouch.delete(sid);
+            if (m.role !== "worker") continue;
+            workerSessionIds.push(sid);
+            if (m.workspace_mode === "worktree" && m.worktree_path !== null && team.project_id !== null) {
+              workerWorktrees.push({ projectId: team.project_id as ProjectId, path: m.worktree_path });
+            }
+          }
+          this.stmtDeleteTeam.run(team.id);
+        }
+      });
+
+      if (workerSessionIds.length > 0) {
+        await Promise.allSettled(
+          workerSessionIds.map((sid) =>
+            this.isSessionRunning(sid) ? Promise.resolve(this.deps.sessions.stopTurn(sid)) : Promise.resolve(),
+          ),
+        );
+        if (this.deps.sessions.delete !== undefined) {
+          await Promise.allSettled(
+            workerSessionIds.map((sid) =>
+              this.deps.sessions.getSummary(sid) !== undefined
+                ? Promise.resolve(this.deps.sessions.delete?.(sid))
+                : Promise.resolve(),
+            ),
+          );
+        }
+      }
+
+      const git = this.deps.getGit();
+      if (git !== undefined && workerWorktrees.length > 0) {
+        await Promise.allSettled(
+          workerWorktrees.map((wt) =>
+            git
+              .cleanupManagedWorktree(wt.projectId, {
+                path: wt.path,
+                deleteBranch: true,
+                force: false,
+              })
+              .catch((error) => {
+                this.ctx.logger.warn("skipped dirty swarm worker worktree cleanup on root session delete", {
+                  worktreePath: wt.path,
+                  error,
+                });
+              }),
+          ),
+        );
+      }
+      for (const team of rootTeams) {
+        this.emitUpdated(team.id as SwarmId, sessionId);
+      }
+      return;
+    }
+
+    const asMember = this.stmtGetLatestMemberBySession.get(sessionId) as unknown as MemberRow | undefined;
+    if (asMember !== undefined && asMember.role === "worker") {
+      const tRow = this.stmtGetTeamById.get(asMember.swarm_id) as unknown as TeamRow | undefined;
+      const time = this.now();
+      this.stmtKillMember.run(time, time, asMember.swarm_id, asMember.name);
+      if (asMember.workspace_mode === "worktree" && asMember.worktree_path !== null && tRow?.project_id != null) {
+        const git = this.deps.getGit();
+        if (git !== undefined) {
+          await git
+            .cleanupManagedWorktree(tRow.project_id as ProjectId, {
+              path: asMember.worktree_path,
+              deleteBranch: true,
+              force: false,
+            })
+            .then(() => {
+              if (!this.disposed) this.stmtClearMemberWorktree.run(asMember.swarm_id, asMember.name);
+            })
+            .catch((error) => {
+              this.ctx.logger.warn("skipped dirty swarm worker worktree cleanup on worker delete", {
+                swarmId: asMember.swarm_id,
+                name: asMember.name,
+                worktreePath: asMember.worktree_path,
+                error,
+              });
+            });
+        }
+      }
+      if (tRow !== undefined && !this.disposed) {
+        this.emitUpdated(tRow.id as SwarmId, tRow.root_session_id as SessionId);
+      }
+    }
+  }
+
+  // ---- Stall watchdog ----
+
+  /** Checks all active swarms for stalled progress and posts a bounded `@coordinator`-only nudge. */
+  runWatchdogTick(): number {
+    if (this.disposed || !this.isEnabled()) return 0;
+    const settingThreshold = this.getStallThresholdMs();
+    if (settingThreshold <= 0) return 0;
+
+    const now = this.now();
+    const teams = this.stmtListActiveTeams.all() as unknown as TeamRow[];
+    let nudged = 0;
+
+    for (const team of teams) {
+      const swarmId = team.id as SwarmId;
+      const threshold =
+        team.stall_threshold_ms > 0 ? Math.min(settingThreshold, team.stall_threshold_ms) : settingThreshold;
+      const members = (this.stmtListMembers.all(swarmId) as unknown as MemberRow[]).map((r) => this.toMember(r));
+      const livingWorkers = members.filter((m) => m.role === "worker" && m.state !== "killed");
+      if (livingWorkers.length === 0) continue;
+
+      // Never auto-wake if any member is awaiting manual user approval or clarification.
+      if (members.some((m) => m.pendingApprovalCount > 0)) continue;
+
+      const tasks = (this.stmtListTasks.all(swarmId) as unknown as TaskRow[]).map((r) => this.toTask(r));
+      const openTasks = tasks.filter(
+        (t) => t.status === "pending" || t.status === "in_progress" || t.status === "blocked",
+      );
+      if (openTasks.length === 0) continue;
+
+      const latest = this.stmtLatestMessageMeta.get(swarmId) as { max_seq?: number; max_ts?: number } | undefined;
+      const latestSeq = typeof latest?.max_seq === "number" ? latest.max_seq : 0;
+      const latestTs = typeof latest?.max_ts === "number" && latest.max_ts > 0 ? latest.max_ts : team.created_at;
+
+      // Hard cap consecutive watchdog nudges between user messages so idle teams NEVER loop overnight!
+      if (team.consecutive_nudges >= MAX_CONSECUTIVE_NUDGES) continue;
+      if (team.last_nudge_at !== null && latestSeq <= team.last_nudge_seq) continue;
+      if (team.last_nudge_at !== null && now - team.last_nudge_at < threshold * 2) continue;
+
+      const working = members.filter((m) => m.state === "working");
+      const allWorkersUserStopped = livingWorkers.every((w) => w.state === "stopped");
+      const allIdleStalled = working.length === 0 && !allWorkersUserStopped && now - latestTs >= threshold;
+      const stuckWorkers = working.filter((m) => now - m.lastActivityAt >= threshold * 2);
+
+      if (!allIdleStalled && stuckWorkers.length === 0) continue;
+
+      // Use plain names (NO `@` prefixes on worker/task labels) and pass `explicitTargets: ["coordinator"]`!
+      const summaryLines = [
+        `@coordinator [Swarm watchdog] Progress on "${team.title}" appears stalled for ${Math.round((now - latestTs) / 1000)}s.`,
+        `Open tasks (${openTasks.length}): ${openTasks
+          .slice(0, 8)
+          .map((t) => `[${t.status}] ${t.title.replace(/@/g, "")}${t.assignee !== null ? ` (${t.assignee})` : ""}`)
+          .join("; ")}`,
+      ];
+      if (stuckWorkers.length > 0) {
+        summaryLines.push(`Long-running members: ${stuckWorkers.map((w) => w.name).join(", ")}`);
+      }
+      summaryLines.push(
+        "Please check the board (`swarm_read_board`), ping whoever owns the next blocker, reassign/stop stuck workers, or close the swarm if done.",
+      );
+
+      const post = this.postMessageInternal({
+        swarmId,
+        senderName: "system",
+        senderKind: "system",
+        body: summaryLines.join("\n"),
+        explicitTargets: ["coordinator"],
+      });
+      this.stmtUpdateTeamNudge.run(now, post.message.seq, team.consecutive_nudges + 1, now, swarmId);
+      nudged += 1;
+    }
+
+    return nudged;
+  }
+
+  // ---- Dynamic Agent tools ----
+
+  buildToolsForSession(scope: ToolScopeContext): ToolDefinition[] {
+    if (!this.isEnabled()) return [];
+
+    // Strict caller identity resolution — NEVER spoof `coordinator` for non-Swarm child sessions!
+    const resolveCaller = (
+      sessionId: SessionId,
+      autoCreate: boolean,
+      requireAlive = false,
+    ): { readonly team: SwarmTeam; readonly member: SwarmMember } | null => {
+      const direct = this.getMembership(sessionId);
+      if (direct !== null) {
+        if (requireAlive && direct.member.state === "killed") {
+          throw new SokamiError(SwarmErrorCode.memberKilled, `Member "@${direct.member.name}" has been killed.`);
+        }
+        return direct;
+      }
+      if (!autoCreate) return null;
+      const summary = this.deps.sessions.getSummary(sessionId);
+      if (summary === undefined || summary.kind === "subagent" || summary.parentSessionId !== undefined) {
+        throw new SokamiError(
+          SwarmErrorCode.forbidden,
+          "Only a root session or an existing Swarm roster member can invoke Swarm team mutations.",
+        );
+      }
+      const snap = this.ensureTeam(sessionId);
+      const coord = snap.members.find((m) => m.sessionId === sessionId);
+      if (coord === undefined) {
+        throw new SokamiError(SwarmErrorCode.forbidden, "Caller is not a member of this Swarm team.");
+      }
+      return { team: snap.team, member: coord };
+    };
+
+    const swarmManage: ToolDefinition = {
+      name: "swarm_manage",
+      description:
+        "Manage a persistent multi-agent Swarm team sharing a message board and task board. " +
+        "Actions: `title`, `status`, `models`, `add` (supports `workspace: 'inherit'|'share'|'branch'|'worktree'`, `fork`, `n`, `tasks` sharding), " +
+        "`model` (live-switch an idle member's model keeping its history; requires `name`), `stop` (requires `name`, cannot self-stop), `kill`, `close`.",
+      parameters: {
+        type: "object",
+        required: ["action"],
+        properties: {
+          action: {
+            type: "string",
+            enum: ["title", "status", "models", "add", "model", "stop", "kill", "close"],
+          },
+          title: { type: "string", description: "Short team title for action='title'." },
+          name: { type: "string", description: "Worker roster name (lowercase a-z/0-9/-/_ up to 24 chars)." },
+          brief: { type: "string", description: "Public assignment brief for action='add'." },
+          model: { type: "string", description: "Model ID, modelId slug, or display name for action='add'|'model'." },
+          reasoning: {
+            type: "string",
+            enum: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+          },
+          workspace: {
+            type: "string",
+            enum: ["inherit", "share", "branch", "worktree"],
+            description: "'inherit' shares repo; 'share'/'branch'/'worktree' creates an isolated Git worktree.",
+          },
+          fork: { type: "string", description: "Optional roster name (e.g. 'coordinator') to fork history from." },
+          n: { type: "number", description: "Spawn n copies (<name>-1..<name>-n) for action='add'." },
+          tasks: {
+            type: "array",
+            items: { type: "string" },
+            description: "Per-worker shard slice targets (<name>-1..<name>-k); auto-creates shared tasks.",
+          },
+          cleanupWorktree: { type: "boolean", description: "Delete isolated worktree on kill (default true)." },
+          force: { type: "boolean", description: "Force remove dirty worktree and unmerged branch on kill." },
+          resume: { type: "boolean", description: "Wake member after switching model (default false)." },
+        },
+      },
+      category: "write",
+      concurrency: "exclusive",
+      describeTarget: (args) => {
+        const action = typeof args.action === "string" ? args.action : "status";
+        const name = typeof args.name === "string" ? ` @${normalizeMemberName(args.name)}` : "";
+        if (action === "add") {
+          return {
+            kind: "subagent",
+            summary: `Swarm add${name}`,
+          };
+        }
+        const readOnly = action === "status" || action === "models";
+        const forceKill = action === "kill" && args.force === true;
+        return {
+          kind: "meta",
+          readOnly,
+          ...(forceKill
+            ? {
+                forceAsk: true,
+                forceAskReason: `Force-killing Swarm worker${name} permanently discards uncommitted worktree edits and deletes its branch.`,
+              }
+            : {}),
+          summary: `Swarm ${action}${name}`,
+        };
+      },
+      execute: async (rawArgs, execCtx) => {
+        const parsed = manageToolSchema.safeParse(rawArgs);
+        if (!parsed.success) return toolErr(`Invalid swarm_manage arguments: ${parsed.error.message}`);
+        const d = parsed.data;
+        try {
+          if (d.action === "models") {
+            const providers = this.deps.getModels()?.listProviders() ?? [];
+            const lines = providers.flatMap((p) =>
+              p.models.map(
+                (m) =>
+                  `- ${m.name} (id=${m.id}, modelId=${m.modelId}, provider=${p.name}, reasoning=[${m.reasoningLevels.join(",")}])`,
+              ),
+            );
+            return {
+              content: [{ type: "text", text: lines.length > 0 ? lines.join("\n") : "No models configured." }],
+              isError: false,
+            };
+          }
+          if (d.action === "status") {
+            const caller = resolveCaller(execCtx.sessionId, false);
+            if (caller === null) {
+              return { content: [{ type: "text", text: "No active Swarm team for this session." }], isError: false };
+            }
+            const snap = this.buildSnapshot(caller.team.id, 1);
+            const rosterLines = snap.members.map((m) => {
+              const wt = m.worktreeBranch !== null ? ` branch=${m.worktreeBranch}` : "";
+              const slice = m.sliceTarget !== null ? ` slice="${m.sliceTarget}"` : "";
+              const apr = m.pendingApprovalCount > 0 ? ` awaiting_approval=${m.pendingApprovalCount}` : "";
+              return `- @${m.name} [${m.role}] state=${m.state} model="${m.modelName}" addedBy=${m.addedBy}${wt}${slice}${apr}`;
+            });
+            return {
+              content: [
+                {
+                  type: "text",
+                  text: [
+                    `Swarm "${snap.team.title}" (${snap.team.id}) — status=${snap.team.status}, messages=${snap.stats.messageCount}`,
+                    `Tasks: pending=${snap.stats.taskCounts.pending} in_progress=${snap.stats.taskCounts.in_progress} blocked=${snap.stats.taskCounts.blocked} done=${snap.stats.taskCounts.done} failed=${snap.stats.taskCounts.failed}`,
+                    "Roster:",
+                    ...rosterLines,
+                  ].join("\n"),
+                },
+              ],
+              isError: false,
+              details: {
+                swarmId: snap.team.id,
+                totalMembers: snap.stats.totalMembers,
+                workingCount: snap.stats.workingCount,
+                messageCount: snap.stats.messageCount,
+              },
+            };
+          }
+          if (d.action === "title") {
+            if (d.title === undefined) return toolErr("Missing required `title` for action='title'.");
+            const caller = resolveCaller(execCtx.sessionId, true, true);
+            if (caller === null) return toolErr("No Swarm team found.");
+            const team = this.setTitle(caller.team.id, d.title, caller.member.name);
+            return { content: [{ type: "text", text: `Swarm title set to "${team.title}".` }], isError: false };
+          }
+          if (d.action === "add") {
+            if (d.name === undefined || d.brief === undefined) {
+              return toolErr("action='add' requires both `name` and `brief`.");
+            }
+            const caller = resolveCaller(execCtx.sessionId, true, true);
+            if (caller === null) return toolErr("Unable to create or locate Swarm team.");
+            const added = await this.addMembers({
+              swarmId: caller.team.id,
+              addedBy: caller.member.name,
+              callerSessionId: execCtx.sessionId,
+              beforeStepId: execCtx.stepId,
+              name: d.name,
+              brief: d.brief,
+              ...(d.model !== undefined ? { model: d.model } : {}),
+              ...(d.reasoning !== undefined ? { reasoning: d.reasoning } : {}),
+              ...(d.workspace !== undefined ? { workspace: d.workspace } : {}),
+              ...(d.fork !== undefined ? { fork: d.fork } : {}),
+              ...(d.n !== undefined ? { n: d.n } : {}),
+              ...(d.tasks !== undefined ? { tasks: d.tasks } : {}),
+              signal: execCtx.signal,
+            });
+            const summary = added
+              .map(
+                (m) =>
+                  `- @${m.name} (session=${m.sessionId}, model="${m.modelName}", workspace=${m.workspaceMode}${m.worktreeBranch !== null ? `:${m.worktreeBranch}` : ""}${m.sliceTarget !== null ? `, slice="${m.sliceTarget}"` : ""})`,
+              )
+              .join("\n");
+            return {
+              content: [{ type: "text", text: `Added ${added.length} Swarm member(s) and posted brief:\n${summary}` }],
+              isError: false,
+              details: { swarmId: caller.team.id, added: added.map((m) => m.name) },
+            };
+          }
+          if (d.action === "model") {
+            if (d.name === undefined) {
+              return toolErr("action='model' requires an explicit idle target `name`.");
+            }
+            if (d.model === undefined) return toolErr("action='model' requires `model`.");
+            const caller = resolveCaller(execCtx.sessionId, false, true);
+            if (caller === null) return toolErr("No active Swarm team for this session.");
+            const updated = this.setMemberModel({
+              swarmId: caller.team.id,
+              name: d.name,
+              model: d.model,
+              ...(d.reasoning !== undefined ? { reasoning: d.reasoning } : {}),
+              ...(d.resume !== undefined ? { resume: d.resume } : {}),
+              callerName: caller.member.name,
+            });
+            return {
+              content: [
+                {
+                  type: "text",
+                  text: `Switched @${updated.name} to model "${updated.modelName}" (reasoning=${updated.reasoning ?? "off"}).`,
+                },
+              ],
+              isError: false,
+            };
+          }
+          if (d.action === "stop") {
+            if (d.name === undefined) {
+              return toolErr("action='stop' requires an explicit target `name` (cannot self-stop).");
+            }
+            const caller = resolveCaller(execCtx.sessionId, false, true);
+            if (caller === null) return toolErr("No active Swarm team for this session.");
+            const updated = await this.stopMember({
+              swarmId: caller.team.id,
+              name: d.name,
+              callerName: caller.member.name,
+            });
+            return {
+              content: [{ type: "text", text: `Stopped @${updated.name} (state=${updated.state}).` }],
+              isError: false,
+            };
+          }
+          if (d.action === "kill") {
+            if (d.name === undefined) return toolErr("action='kill' requires `name`.");
+            const caller = resolveCaller(execCtx.sessionId, false, true);
+            if (caller === null) return toolErr("No active Swarm team for this session.");
+            const res = await this.killMember({
+              swarmId: caller.team.id,
+              name: d.name,
+              callerName: caller.member.name,
+              ...(d.cleanupWorktree !== undefined ? { cleanupWorktree: d.cleanupWorktree } : {}),
+              ...(d.force !== undefined ? { force: d.force } : {}),
+            });
+            return {
+              content: [
+                {
+                  type: "text",
+                  text: `Killed @${res.member.name}${res.worktreeRemoved ? " and removed its isolated worktree" : ""}.`,
+                },
+              ],
+              isError: false,
+            };
+          }
+          const caller = resolveCaller(execCtx.sessionId, false, true);
+          if (caller === null) return toolErr("No active Swarm team for this session.");
+          await this.closeSwarm(caller.team.id, { callerName: caller.member.name, stopRunning: true });
+          return { content: [{ type: "text", text: `Closed Swarm "${caller.team.title}".` }], isError: false };
+        } catch (err) {
+          return toolErr(err instanceof Error ? err.message : String(err));
+        }
+      },
+    };
+
+    const swarmPost: ToolDefinition = {
+      name: "swarm_post",
+      description:
+        "Post a message to the shared Swarm message board. Include explicit `@<member>`, `@coordinator`, or `@all` mentions to wake those teammates directly (peer-to-peer).",
+      parameters: {
+        type: "object",
+        required: ["body"],
+        properties: {
+          body: {
+            type: "string",
+            description: "Public message text containing `@mentions` for whoever should wake up.",
+          },
+        },
+      },
+      // Allowed in Plan mode (`readOnly: true` internal coordination message) so planning workers can report back!
+      category: "read",
+      concurrency: "shared",
+      describeTarget: () => ({ kind: "meta", readOnly: true, summary: "Post message to Swarm board" }),
+      execute: async (rawArgs, execCtx) => {
+        const parsed = postToolSchema.safeParse(rawArgs);
+        if (!parsed.success) return toolErr(`Invalid swarm_post arguments: ${parsed.error.message}`);
+        try {
+          const caller = resolveCaller(execCtx.sessionId, false, true);
+          if (caller === null) {
+            return toolErr("No active Swarm team for this session. Start one via `swarm_manage(action='add')` first.");
+          }
+          const res = this.postMessage({
+            swarmId: caller.team.id,
+            senderName: caller.member.name,
+            senderKind: "agent",
+            body: parsed.data.body,
+          });
+          const wokenText =
+            res.woken.length > 0 ? ` Woken: ${res.woken.map((n) => `@${n}`).join(", ")}.` : " (No teammates woken.)";
+          return {
+            content: [
+              { type: "text", text: `Posted message #${res.message.seq} as @${caller.member.name}.${wokenText}` },
+            ],
+            isError: false,
+            details: { seq: res.message.seq, woken: [...res.woken] },
+          };
+        } catch (err) {
+          return toolErr(err instanceof Error ? err.message : String(err));
+        }
+      },
+    };
+
+    const swarmReadBoard: ToolDefinition = {
+      name: "swarm_read_board",
+      description:
+        "Read messages from the shared Swarm message board (supports incremental `sinceSeq` and SQL-side `member` filter).",
+      parameters: {
+        type: "object",
+        properties: {
+          sinceSeq: { type: "number", description: "Return messages strictly after this sequence number (default 0)." },
+          limit: { type: "number", description: "Max messages to return (1..200, default 50)." },
+          member: { type: "string", description: "Optional sender roster name filter." },
+        },
+      },
+      category: "read",
+      concurrency: "shared",
+      describeTarget: () => ({ kind: "meta", readOnly: true, summary: "Read Swarm message board" }),
+      execute: async (rawArgs, execCtx) => {
+        const parsed = readBoardToolSchema.safeParse(rawArgs);
+        if (!parsed.success) return toolErr(`Invalid swarm_read_board arguments: ${parsed.error.message}`);
+        try {
+          const caller = resolveCaller(execCtx.sessionId, false);
+          if (caller === null) return { content: [{ type: "text", text: "No Swarm team found." }], isError: false };
+          const sinceSeq = parsed.data.sinceSeq ?? 0;
+          const limit = parsed.data.limit ?? 50;
+          const memberFilter = parsed.data.member !== undefined ? normalizeMemberName(parsed.data.member) : null;
+          const rawRows = (memberFilter !== null
+            ? this.stmtListMessagesSinceBySender.all(caller.team.id, sinceSeq, memberFilter, limit + 1)
+            : this.stmtListMessagesSince.all(caller.team.id, sinceSeq, limit + 1)) as unknown as MessageRow[];
+          const hasMore = rawRows.length > limit;
+          const rows = hasMore ? rawRows.slice(0, limit) : rawRows;
+          const latestMeta = this.stmtLatestMessageMeta.get(caller.team.id) as { max_seq?: number } | undefined;
+          const latestSeq = typeof latestMeta?.max_seq === "number" ? latestMeta.max_seq : 0;
+          if (rows.length === 0) {
+            return {
+              content: [
+                { type: "text", text: `No matching messages after seq #${sinceSeq} (latestSeq=#${latestSeq}).` },
+              ],
+              isError: false,
+              details: { count: 0, latestSeq, hasMore: false },
+            };
+          }
+          const lastReturnedSeq = rows[rows.length - 1]?.seq ?? sinceSeq;
+          const text = rows.map((r) => `#${r.seq} @${r.sender_name} (${r.sender_kind}):\n${r.body}`).join("\n\n");
+          const footer = hasMore ? `\n\n[More messages available; pass sinceSeq=${lastReturnedSeq}]` : "";
+          return {
+            content: [{ type: "text", text: `${text}${footer}` }],
+            isError: false,
+            details: { count: rows.length, nextSeq: lastReturnedSeq, latestSeq, hasMore },
+          };
+        } catch (err) {
+          return toolErr(err instanceof Error ? err.message : String(err));
+        }
+      },
+    };
+
+    const swarmTask: ToolDefinition = {
+      name: "swarm_task",
+      description:
+        "Inspect, create, claim, update (including `dependsOn` and `sliceTarget`), or delete shared tasks on the Swarm task board.",
+      parameters: {
+        type: "object",
+        properties: {
+          action: { type: "string", enum: ["list", "create", "claim", "update", "delete"] },
+          taskId: { type: "string", description: "Target task ID (`stk_...`) for claim/update/delete." },
+          title: { type: "string" },
+          description: { type: "string" },
+          sliceTarget: { type: ["string", "null"] },
+          status: { type: "string", enum: ["pending", "in_progress", "blocked", "done", "failed"] },
+          assignee: { type: ["string", "null"] },
+          dependsOn: { type: "array", items: { type: "string" } },
+          note: { type: ["string", "null"] },
+        },
+      },
+      category: "write",
+      concurrency: "exclusive",
+      describeTarget: (args) => {
+        const action = typeof args.action === "string" ? args.action : "list";
+        return {
+          kind: "meta",
+          readOnly: action === "list",
+          summary: `Swarm task ${action}`,
+        };
+      },
+      execute: async (rawArgs, execCtx) => {
+        const parsed = taskToolSchema.safeParse(rawArgs);
+        if (!parsed.success) return toolErr(`Invalid swarm_task arguments: ${parsed.error.message}`);
+        const d = parsed.data;
+        const action = d.action ?? "list";
+        try {
+          const caller = resolveCaller(execCtx.sessionId, action === "create", action !== "list");
+          if (caller === null) {
+            return { content: [{ type: "text", text: "No Swarm team found." }], isError: false };
+          }
+          if (action === "list") {
+            const tasks = (this.stmtListTasks.all(caller.team.id) as unknown as TaskRow[]).map((r) => this.toTask(r));
+            if (tasks.length === 0) {
+              return { content: [{ type: "text", text: "No tasks on the Swarm board yet." }], isError: false };
+            }
+            const lines = tasks.map((t) => {
+              const who = t.assignee !== null ? ` @${t.assignee}` : " unassigned";
+              const deps = t.dependsOn.length > 0 ? ` deps=[${t.dependsOn.join(",")}]` : "";
+              const slice = t.sliceTarget !== null ? ` slice="${t.sliceTarget}"` : "";
+              const note = t.note !== null && t.note !== "" ? ` — ${t.note}` : "";
+              return `- ${t.id} [${t.status}]${who}: ${t.title}${slice}${deps}${note}`;
+            });
+            return { content: [{ type: "text", text: lines.join("\n") }], isError: false };
+          }
+          if (action === "create") {
+            if (d.title === undefined) return toolErr("action='create' requires `title`.");
+            const task = this.createTask({
+              swarmId: caller.team.id,
+              title: d.title,
+              ...(d.description !== undefined ? { description: d.description } : {}),
+              ...(d.sliceTarget !== undefined ? { sliceTarget: d.sliceTarget } : {}),
+              ...(d.assignee !== undefined ? { assignee: d.assignee } : {}),
+              ...(d.dependsOn !== undefined ? { dependsOn: d.dependsOn } : {}),
+              createdBy: caller.member.name,
+            });
+            return {
+              content: [{ type: "text", text: `Created task ${task.id}: "${task.title}" [${task.status}].` }],
+              isError: false,
+              details: { taskId: task.id },
+            };
+          }
+          if (d.taskId === undefined) return toolErr(`action='${action}' requires \`taskId\`.`);
+          if (action === "claim") {
+            const task = this.updateTask({
+              swarmId: caller.team.id,
+              taskId: d.taskId,
+              callerName: caller.member.name,
+              isClaim: true,
+              assignee: caller.member.name,
+              status: "in_progress",
+              ...(d.note !== undefined ? { note: d.note } : {}),
+            });
+            return {
+              content: [
+                { type: "text", text: `Claimed task ${task.id} ("${task.title}") for @${caller.member.name}.` },
+              ],
+              isError: false,
+            };
+          }
+          if (action === "update") {
+            const task = this.updateTask({
+              swarmId: caller.team.id,
+              taskId: d.taskId,
+              callerName: caller.member.name,
+              ...(d.title !== undefined ? { title: d.title } : {}),
+              ...(d.description !== undefined ? { description: d.description } : {}),
+              ...(d.sliceTarget !== undefined ? { sliceTarget: d.sliceTarget } : {}),
+              ...(d.status !== undefined ? { status: d.status } : {}),
+              ...(d.assignee !== undefined ? { assignee: d.assignee } : {}),
+              ...(d.dependsOn !== undefined ? { dependsOn: d.dependsOn } : {}),
+              ...(d.note !== undefined ? { note: d.note } : {}),
+            });
+            return {
+              content: [{ type: "text", text: `Updated task ${task.id}: "${task.title}" [${task.status}].` }],
+              isError: false,
+            };
+          }
+          const deleted = this.deleteTask(caller.team.id, d.taskId, caller.member.name);
+          return {
+            content: [{ type: "text", text: deleted ? `Deleted task ${d.taskId}.` : `Task ${d.taskId} not found.` }],
+            isError: false,
+          };
+        } catch (err) {
+          return toolErr(err instanceof Error ? err.message : String(err));
+        }
+      },
+    };
+
+    void scope;
+    return [swarmManage, swarmPost, swarmReadBoard, swarmTask];
+  }
+}
