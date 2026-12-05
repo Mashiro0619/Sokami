@@ -188,6 +188,11 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       registryRev.update((rev) => rev + 1);
     }),
   );
+  ctx.effect(() =>
+    i18n.locale.subscribe(() => {
+      registryRev.update((rev) => rev + 1);
+    }),
+  );
 
   let saveToSettings: ((next: Record<string, string[]>) => Promise<void>) | undefined;
   let settingsStatus: (() => "loading" | "ready" | "failed") | undefined;

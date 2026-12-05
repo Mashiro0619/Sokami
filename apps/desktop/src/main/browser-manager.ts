@@ -1764,7 +1764,12 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
         }
       }
 
-      const shouldShow = request.visible && targetTab !== undefined && !targetTab.disposed && clipped !== null;
+      const shouldShow =
+        request.visible &&
+        ownerWindow.isVisible() &&
+        targetTab !== undefined &&
+        !targetTab.disposed &&
+        clipped !== null;
 
       if (!shouldShow) {
         let snapshotDataUrl: string | undefined;

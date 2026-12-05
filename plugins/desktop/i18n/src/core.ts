@@ -13,6 +13,8 @@ export type I18nErrorCode = (typeof I18nErrorCode)[keyof typeof I18nErrorCode];
 
 export interface CoreOptions {
   warn(message: string, fields: Record<string, string>): void;
+  /** Optional initial locale (defaults to `"zh-CN"`). */
+  initialLocale?: Locale;
 }
 
 /** Everything `ctx.i18n` offers, with the owner of a dictionary passed in instead of read from the context. */
@@ -21,6 +23,7 @@ export interface I18nCore {
   register(plugin: string, locale: Locale, dictionary: Dictionary): () => void;
   readonly t: Translate;
   readonly locale: Source<Locale>;
+  setLocale(next: Locale): void;
   readonly formatRelativeTime: (timestamp: number, now?: number) => string;
   readonly formatDuration: (ms: number) => string;
 }
@@ -40,7 +43,7 @@ const MINUTE_MS = 60_000;
 /** Creates the state of one `i18n` activation. */
 export function createCore(options: CoreOptions): I18nCore {
   const { warn } = options;
-  const locale = createStore<Locale>("zh-CN");
+  const locale = createStore<Locale>(options.initialLocale ?? "zh-CN");
   const dictionaries = new Map<Locale, Map<string, Message>>();
   const formats = new Map<Locale, Formats>();
   /** Keys whose absence was logged, and `key name` pairs whose missing parameter was. */
@@ -66,20 +69,30 @@ export function createCore(options: CoreOptions): I18nCore {
 
   const formatNumber = (n: number): string => formatsOf(locale.getSnapshot()).number.format(n);
 
-  function missingParameter(key: string, name: string): void {
-    const mark = `${key} ${name}`;
+  function missingParameter(language: Locale, key: string, name: string): void {
+    const mark = `${language}:${key} ${name}`;
     if (warned.has(mark)) return;
     warned.add(mark);
     warn("missing message parameter", { key, name });
   }
 
-  // Looks up any key; the typed `t` below is this function.
+  // Looks up any key; falls back symmetrically (`en-US <-> zh-CN`) so single-language external plugins stay readable.
   function translate(key: string, params?: MessageParams): string {
     const language = locale.getSnapshot();
-    const entry = dictionaries.get(language)?.get(key);
+    let resolvedLocale: Locale = language;
+    let entry = dictionaries.get(language)?.get(key);
     if (entry === undefined) {
-      if (!warned.has(key)) {
-        warned.add(key);
+      const fallback: Locale = language === "zh-CN" ? "en-US" : "zh-CN";
+      const fbEntry = dictionaries.get(fallback)?.get(key);
+      if (fbEntry !== undefined) {
+        entry = fbEntry;
+        resolvedLocale = fallback;
+      }
+    }
+    if (entry === undefined) {
+      const warnKey = `${language}:${key}`;
+      if (!warned.has(warnKey)) {
+        warned.add(warnKey);
         warn("missing message", { key, locale: language });
       }
       return key;
@@ -87,17 +100,17 @@ export function createCore(options: CoreOptions): I18nCore {
     let text: string;
     if (typeof entry === "string") text = entry;
     else {
-      const count = params?.count;
-      if (typeof count === "number") text = entry[formatsOf(language).plural.select(count)] ?? entry.other;
+      const count = params !== undefined && Object.hasOwn(params, "count") ? params.count : undefined;
+      if (typeof count === "number") text = entry[formatsOf(resolvedLocale).plural.select(count)] ?? entry.other;
       else {
-        missingParameter(key, "count");
+        missingParameter(language, key, "count");
         text = entry.other;
       }
     }
     return text.replace(PLACEHOLDER, (placeholder, name: string) => {
-      const value = params?.[name];
+      const value = params !== undefined && Object.hasOwn(params, name) ? params[name] : undefined;
       if (value === undefined) {
-        missingParameter(key, name);
+        missingParameter(language, key, name);
         return placeholder;
       }
       return typeof value === "number" ? formatNumber(value) : value;
@@ -140,6 +153,11 @@ export function createCore(options: CoreOptions): I18nCore {
 
     t,
     locale,
+    setLocale(next) {
+      if (next !== "zh-CN" && next !== "en-US") return;
+      if (locale.getSnapshot() === next) return;
+      locale.set(next);
+    },
 
     formatRelativeTime(timestamp, now = Date.now()) {
       if (now - timestamp < MINUTE_MS) return t("i18n.time.justNow");

@@ -12,6 +12,7 @@ import { ProtocolControl } from "./components/protocol-control.tsx";
 import { ReasoningControl } from "./components/reasoning-control.tsx";
 import type { ControlInjected, ControlProps, OnboardingInjected, PageInjected } from "./entries.ts";
 import { isNewProviderFormDirty } from "./form.ts";
+import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { createModelsModel } from "./model.ts";
 import { defaultNames } from "./names.ts";
@@ -45,6 +46,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const sessions = ctx.sessions;
   const i18n = ctx.i18n;
   i18n.register("zh-CN", zhCN);
+  i18n.register("en-US", enUS);
 
   const model = createModelsModel({
     request: (method, params, options) => host.request(method, params, options),

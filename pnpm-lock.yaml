@@ -3091,6 +3091,9 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
+      '@sokami/host-platform':
+        specifier: workspace:*
+        version: link:../platform
       '@sokami/host-projects':
         specifier: workspace:*
         version: link:../projects
@@ -3147,6 +3150,9 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
+      '@sokami/host-platform':
+        specifier: workspace:*
+        version: link:../platform
       '@sokami/host-rpc':
         specifier: workspace:*
         version: link:../rpc

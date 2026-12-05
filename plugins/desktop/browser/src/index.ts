@@ -15,6 +15,7 @@ import { createStore } from "@sokami/store";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { z } from "zod";
 import { BrowserPanelTab, type BrowserPanelTabDeps } from "./components/browser-panel-tab.tsx";
+import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { createBrowserViewStore } from "./store.ts";
 
@@ -157,6 +158,7 @@ export const Config = z.strictObject({});
 export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const { host, panel, shell, commands, settings, native, i18n } = ctx;
   i18n.register("zh-CN", zhCN);
+  i18n.register("en-US", enUS);
 
   settings.define(BROWSER_AUTO_REVEAL_SETTING, { schema: z.boolean(), default: true });
   const autoRevealSource = settings.source(BROWSER_AUTO_REVEAL_SETTING);

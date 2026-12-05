@@ -234,6 +234,8 @@ export interface TurnRunner {
   interrupt(sessionId: SessionId, turnId: TurnId): Promise<void>;
   stop(sessionId: SessionId): Promise<void>;
   has(sessionId: SessionId): boolean;
+  /** Returns IDs of all sessions with an active native turn (O(active turns), no SQLite scan). */
+  runningIds(): readonly SessionId[];
   /** Queues a post-batch/post-step event writer while a step stream or tool batch is in flight; returns `true` if queued. */
   enqueuePostBatch(sessionId: SessionId, fn: () => void): boolean;
   /**
@@ -2822,6 +2824,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       if (entry !== undefined) await end(entry, "user");
     },
     has: (sessionId) => turns.has(sessionId),
+    runningIds: () => [...turns.keys()],
     enqueuePostBatch(sessionId, fn) {
       const entry = turns.get(sessionId);
       if (entry === undefined || (!entry.inToolBatch && !entry.inStreamingStep)) return false;

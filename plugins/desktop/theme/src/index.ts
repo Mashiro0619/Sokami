@@ -5,6 +5,7 @@ import { z } from "zod";
 import { AppearancePage } from "./components/appearance-page.tsx";
 import type { AppearanceInjected } from "./entries.ts";
 import { createFontModel, type FontSlotKind } from "./fonts.ts";
+import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { createThemeModel } from "./model.ts";
 import {
@@ -49,6 +50,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const native = ctx.native;
   const host = ctx.host;
   ctx.i18n.register("zh-CN", zhCN);
+  ctx.i18n.register("en-US", enUS);
 
   settings.define(THEME_MODE_KEY, { schema: themeModeSchema, default: "system" });
   settings.define(FONT_CJK_KEY, { schema: fontNameSchema, default: "" });

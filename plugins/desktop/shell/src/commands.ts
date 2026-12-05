@@ -5,6 +5,7 @@ declare module "@sokami/desktop-commands" {
     "shell.toggleSidebar": undefined;
     "shell.toggleAside": undefined;
     "shell.toggleBottom": undefined;
+    "shell.newWindow": undefined;
   }
 }
 
@@ -14,3 +15,5 @@ export const TOGGLE_SIDEBAR = "shell.toggleSidebar";
 export const TOGGLE_ASIDE = "shell.toggleAside";
 /** Toggle the bottom workbench drawer (`Ctrl+\``). */
 export const TOGGLE_BOTTOM = "shell.toggleBottom";
+/** Open a new desktop window sharing the same Host process (`Ctrl+Shift+N`). */
+export const NEW_WINDOW = "shell.newWindow";

@@ -1,0 +1,42 @@
+// English (`en-US`) dictionary of the desktop plugin `i18n`.
+
+import type { Dictionary } from "../types.ts";
+import type { zhCN } from "./zh-CN.ts";
+
+export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"i18n"> = {
+  "i18n.time.justNow": "Just now",
+  "i18n.time.yesterday": "Yesterday",
+  "i18n.duration.underSecond": "< 1s",
+  "i18n.duration.seconds": "{seconds}s",
+  "i18n.duration.minutes": "{minutes}m",
+  "i18n.duration.minutesSeconds": "{minutes}m {seconds}s",
+  "i18n.duration.hours": "{hours}h",
+  "i18n.duration.hoursMinutes": "{hours}h {minutes}m",
+  "i18n.markdown.image": "Image: {label}",
+  "i18n.markdown.imagePending": "Image…",
+  "i18n.markdown.openLink": "Open in external browser",
+  "i18n.markdown.openLinkInBrowser": "Open in built-in browser",
+  "i18n.markdown.copyLink": "Copy link address",
+  "i18n.markdown.copyCode": "Copy",
+  "i18n.markdown.copied": "Copied",
+  "i18n.markdown.copyCodeStreaming": "Generating… copy available once complete",
+  "i18n.markdown.wrapCode": "Word wrap",
+  "i18n.markdown.unwrapCode": "Disable wrap",
+  "i18n.markdown.preview": "Preview",
+  "i18n.markdown.source": "Source",
+  "i18n.markdown.zoom": "Zoom",
+  "i18n.markdown.zoomIn": "Zoom in",
+  "i18n.markdown.zoomOut": "Zoom out",
+  "i18n.markdown.zoomReset": "Reset zoom",
+  "i18n.markdown.refresh": "Rerun",
+  "i18n.markdown.download": "Download file",
+  "i18n.markdown.openInWorkbench": "Open in workbench",
+  "i18n.markdown.rendering": "Rendering diagram…",
+  "i18n.markdown.renderError": "Render failed: {message}",
+  "i18n.markdown.close": "Close",
+  "i18n.markdown.mathTitle": "Math formula",
+  "i18n.markdown.mermaidTitle": "Mermaid diagram",
+  "i18n.markdown.htmlTitle": "HTML preview",
+  "i18n.markdown.svgTitle": "SVG preview",
+  "i18n.markdown.sandboxBadge": "Offline sandbox",
+};

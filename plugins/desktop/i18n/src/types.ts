@@ -3,7 +3,7 @@
 import type { Source } from "@sokami/store";
 
 /** The languages the interface has. */
-export type Locale = "zh-CN";
+export type Locale = "zh-CN" | "en-US";
 
 /** Registry of every plugin's dictionary type, keyed by plugin name; filled in by declaration merging. */
 // biome-ignore lint/suspicious/noEmptyInterface: filled in by declaration merging.
@@ -40,6 +40,8 @@ export interface I18n {
   register(locale: Locale, dictionary: Dictionary): () => void;
   readonly t: Translate;
   readonly locale: Source<Locale>;
+  /** Switches the active UI language immediately (reactively updating slots and commands). */
+  setLocale(locale: Locale): void;
   /** For lists: just now, the time, yesterday, the date, the date with its year. */
   readonly formatRelativeTime: (timestamp: number, now?: number) => string;
   /** A length of time given in milliseconds. */

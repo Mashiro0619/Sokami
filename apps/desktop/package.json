@@ -78,6 +78,10 @@
     "electronDist": "../../node_modules/electron/dist",
     "extraResources": [
       {
+        "from": "build/icon.ico",
+        "to": "icon.ico"
+      },
+      {
         "from": "../../extensions",
         "to": "extensions",
         "filter": [
@@ -89,6 +93,15 @@
       }
     ],
     "afterExtract": "./packaging/after-extract.ts",
+    "electronFuses": {
+      "runAsNode": false,
+      "enableCookieEncryption": true,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true,
+      "grantFileProtocolExtraPrivileges": false
+    },
     "win": {
       "target": [
         {
@@ -114,7 +127,10 @@
     "nsis": {
       "oneClick": false,
       "perMachine": false,
-      "allowToChangeInstallationDirectory": true
+      "allowElevation": false,
+      "allowToChangeInstallationDirectory": true,
+      "deleteAppDataOnUninstall": false,
+      "include": "./packaging/installer.nsh"
     },
     "portable": {
       "artifactName": "${productName} ${version} Portable.${ext}"

@@ -1,11 +1,31 @@
 // The platform end of the platform connection: encrypts and decrypts credentials, receives host/startFailed
 // and asks the Host to shut down.
 
-import type { PlatformErrorCode, PlatformRequests, StartFailure } from "@sokami/host-platform/protocol";
+import type {
+  HostActivitySummary,
+  PlatformErrorCode,
+  PlatformRequests,
+  StartFailure,
+} from "@sokami/host-platform/protocol";
 import { type Connection, isRpcError, RPC_CODE, RpcError, type Transport } from "@sokami/rpc";
 import { createConnection } from "@sokami/rpc/node";
 import { z } from "zod";
 import type { MainLog } from "./log.ts";
+
+const activitySummarySchema: z.ZodType<HostActivitySummary> = z.strictObject({
+  runningTurns: z.number().int().min(0),
+  backgroundJobs: z.number().int().min(0),
+  runningTerminals: z.number().int().min(0),
+  pluginInstalls: z.number().int().min(0),
+  items: z
+    .array(
+      z.strictObject({
+        kind: z.enum(["turn", "background_job", "terminal", "plugin_install"]),
+        label: z.string().max(200),
+      }),
+    )
+    .max(20),
+});
 
 const startFailureSchema: z.ZodType<StartFailure> = z.strictObject({
   kind: z.enum(["profile", "assembly"]),
@@ -73,6 +93,8 @@ export interface PlatformEndOptions {
   onStartFailed(failure: StartFailure | undefined): void;
   /** Called at most once per Host when `host/bootStable` arrives after external plugin boot finishes. */
   onBootStable?(): void;
+  /** Called whenever the Host emits `host/activityChanged`. */
+  onActivityChanged?(summary: HostActivitySummary): void;
 }
 
 /** Opens the connection on the port the main process kept. There is no handshake: both ends are one build. */
@@ -161,6 +183,12 @@ export function createPlatformEnd(transport: Transport, options: PlatformEndOpti
   const connection: Connection = createConnection(transport, {
     onRequest: (method, params, signal) => handle(method, params, signal),
     onNotification(method, params) {
+      if (method === "host/activityChanged") {
+        const parsed = activitySummarySchema.safeParse(params);
+        if (parsed.success) options.onActivityChanged?.(parsed.data);
+        else log.warn("host", "invalid host/activityChanged payload", { issues: parsed.error.issues.length });
+        return;
+      }
       if (method === "host/bootStable") {
         if (!stableReported) {
           stableReported = true;

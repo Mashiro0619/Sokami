@@ -34,4 +34,19 @@ delete cleanEnv.npm_execpath;
 delete cleanEnv.npm_config_user_agent;
 
 await runStep("electron-vite", ["build"], cleanEnv);
+
+// Generate third-party open-source license manifest into out/renderer/licenses.json before packaging asar.
+await new Promise<void>((resolvePromise, reject) => {
+  const gen = spawn(
+    process.execPath,
+    [join(repoRoot, "scripts", "generate-licenses.ts"), join(desktopDir, "out", "renderer", "licenses.json")],
+    { cwd: repoRoot, env: cleanEnv, stdio: "inherit" },
+  );
+  gen.once("error", reject);
+  gen.once("exit", (code) => {
+    if (code === 0) resolvePromise();
+    else reject(new Error(`generate-licenses.ts exited with code ${code ?? "null"}`));
+  });
+});
+
 await runStep("electron-builder", ["--win", "nsis", "portable", "zip", "--x64", "--publish", "never"], cleanEnv);

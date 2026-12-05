@@ -112,20 +112,13 @@ function withDisabledTooltip(button: ReactNode, disabled: boolean, reason: strin
 export function ChangesReviewTab({
   tab,
   active,
+  t,
   updateTab,
   useSource,
   deps,
 }: PanelTabComponentProps & { readonly deps: ChangesReviewTabDeps }) {
-  const {
-    store,
-    currentSource,
-    connectionSource,
-    diffModeSource,
-    fileListWidthSource,
-    fileListSideSource,
-    t,
-    actions,
-  } = deps;
+  const { store, currentSource, connectionSource, diffModeSource, fileListWidthSource, fileListSideSource, actions } =
+    deps;
   const changesState = useSource(store);
   const currentState = useSource(currentSource);
   const connection = useSource(connectionSource);

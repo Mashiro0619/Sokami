@@ -8,6 +8,7 @@ import type { Source } from "@sokami/store";
 import type { ComponentType } from "react";
 import { createRoot } from "react-dom/client";
 import { z } from "zod";
+import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import {
   createRegistry,
@@ -134,6 +135,7 @@ class SlotsService extends Service implements Slots {
 export function apply(ctx: Context, config: z.output<typeof Config>): void {
   const logger = ctx.logger;
   ctx.i18n.register("zh-CN", zhCN);
+  ctx.i18n.register("en-US", enUS);
   const rootStatus = createRootStatus();
   const renderer = createRenderer({
     // The renderer is created before the registry it reads: `bind` needs it, and it only reads while rendering.

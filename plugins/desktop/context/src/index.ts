@@ -23,6 +23,7 @@ import { type ChatAuxSettingsInjected, ChatAuxSettingsSection } from "./componen
 import { type ContextInspectorInjected, ContextInspectorModal } from "./components/context-inspector-modal.tsx";
 import { ContextRing, type ContextRingInjected } from "./components/context-ring.tsx";
 import { type PromptsSettingsInjected, PromptsSettingsPage } from "./components/prompts-settings.tsx";
+import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { createContextViewStore } from "./store.ts";
 
@@ -40,6 +41,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const settings = ctx.settings;
   const native = ctx.native;
   ctx.i18n.register("zh-CN", zhCN);
+  ctx.i18n.register("en-US", enUS);
 
   const store = createContextViewStore();
 

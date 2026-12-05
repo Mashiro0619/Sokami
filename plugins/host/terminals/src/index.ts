@@ -2,6 +2,7 @@
 
 import type { Context } from "@deepseek-ai/cordis";
 import { isId, type ParamsOf, type ProjectId, type SessionId, type TerminalId } from "@sokami/contracts";
+import type {} from "@sokami/host-platform";
 import type {} from "@sokami/host-projects";
 import type {} from "@sokami/host-rpc";
 import type { SessionService } from "@sokami/host-sessions";
@@ -74,6 +75,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
 
   let sessions: Pick<SessionService, "getSummary" | "resolveCwd"> | undefined;
+  let notifyActivity = (): void => {};
 
   const service = new TerminalService(ctx, {
     projects: ctx.projects,
@@ -93,9 +95,36 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     getDefaultShell: () => ctx.settings.get("terminals.defaultShell"),
     now: Date.now,
     onData: (terminalId, data) => ctx.rpc.notify("terminal/data", { terminalId, data }),
-    onExit: (terminalId, exitCode) => ctx.rpc.notify("terminal/exit", { terminalId, exitCode }),
-    onUpdated: (terminal) => ctx.rpc.notify("terminal/updated", { terminal }),
+    onExit: (terminalId, exitCode) => {
+      ctx.rpc.notify("terminal/exit", { terminalId, exitCode });
+      notifyActivity();
+    },
+    onUpdated: (terminal) => {
+      ctx.rpc.notify("terminal/updated", { terminal });
+      notifyActivity();
+    },
     logWarn: (message, fields) => logger.warn(message, fields),
+  });
+
+  ctx.plugin({
+    name: "terminals-activity",
+    inject: ["platform"],
+    apply(inner: Context) {
+      notifyActivity = () => inner.platform.notifyActivityChanged();
+      inner.platform.registerActivityProvider("terminals", () => {
+        const active = service.list(undefined, undefined).filter((t) => t.status === "running");
+        return {
+          runningTerminals: active.length,
+          items: active.slice(0, 6).map((t) => ({
+            kind: "terminal" as const,
+            label: t.title || t.id,
+          })),
+        };
+      });
+      inner.effect(() => () => {
+        notifyActivity = () => {};
+      });
+    },
   });
 
   ctx.plugin({
@@ -120,7 +149,11 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   ctx.rpc.method("terminal/create", {
     params: createSchema,
-    handler: (params) => ({ terminal: service.create(params) }),
+    handler: (params) => {
+      const terminal = service.create(params);
+      notifyActivity();
+      return { terminal };
+    },
   });
   ctx.rpc.method("terminal/list", {
     params: listSchema,
@@ -146,11 +179,19 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
   ctx.rpc.method("terminal/kill", {
     params: idOnlySchema,
-    handler: async ({ terminalId }) => ({ killed: await service.kill(terminalId) }),
+    handler: async ({ terminalId }) => {
+      const killed = await service.kill(terminalId);
+      notifyActivity();
+      return { killed };
+    },
   });
   ctx.rpc.method("terminal/close", {
     params: idOnlySchema,
-    handler: async ({ terminalId }) => ({ closed: await service.close(terminalId) }),
+    handler: async ({ terminalId }) => {
+      const closed = await service.close(terminalId);
+      notifyActivity();
+      return { closed };
+    },
   });
   ctx.rpc.method("terminal/shells", {
     params: emptySchema,

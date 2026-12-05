@@ -1,7 +1,8 @@
-// The text of the system dialogs the main process shows. zh-CN only, like the rest of the interface.
+// Bilingual (`zh-CN` / `en-US`) strings for main-process system dialogs, tray menu, and context menus.
 
-/** Every sentence a system dialog of the main process can show. `{name}` marks a parameter. */
-export const strings = {
+export type MainLocale = "zh-CN" | "en-US";
+
+const zhCN = {
   "error.title": "Sokami 无法启动",
   "error.homeNotAbsolute": "环境变量 SOKAMI_HOME 必须是绝对路径。当前的值：{value}",
   "error.bootstrapInvalid": "数据目录配置文件 bootstrap.json 无效：{path}（{reason}）",
@@ -39,9 +40,114 @@ export const strings = {
   "context.copy": "复制",
   "context.paste": "粘贴",
   "context.selectAll": "全选",
+  "tray.tooltipIdle": "Sokami",
+  "tray.tooltipBusy": "Sokami — {count} 项后台任务运行中",
+  "tray.statusIdle": "状态：空闲",
+  "tray.statusBusy": "状态：{count} 项后台任务运行中",
+  "tray.open": "打开 Sokami",
+  "tray.newWindow": "新建窗口",
+  "tray.checkUpdate": "检查更新",
+  "tray.restartToUpdate": "重启以更新到 {version}",
+  "tray.quit": "退出 Sokami",
+  "tray.firstHideTitle": "Sokami 仍在后台运行",
+  "tray.firstHideBodyIdle": "点击托盘图标可恢复窗口，右键托盘图标可退出。",
+  "tray.firstHideBodyBusy": "当前有 {count} 项后台任务运行中。点击托盘图标可恢复窗口，右键可退出。",
+  "quitConfirm.title": "确认退出 Sokami",
+  "quitConfirm.message": "当前仍有 {count} 项后台任务正在运行，确定要退出吗？",
+  "quitConfirm.detail": "{summary}\n\n退出后这些任务将被中止。",
+  "quitConfirm.detailTurns": "{count} 个运行中对话",
+  "quitConfirm.detailJobs": "{count} 个后台命令",
+  "quitConfirm.detailTerminals": "{count} 个存活终端",
+  "quitConfirm.detailInstalls": "{count} 个插件安装",
+  "quitConfirm.detailDownload": "正在下载应用更新",
+  "quitConfirm.quit": "停止并退出",
+  "quitConfirm.hideToTray": "最小化到托盘",
+  "quitConfirm.cancel": "取消",
 } as const;
 
-/** Returns the sentence for `key` with its parameters filled in. */
-export function text(key: keyof typeof strings, params: Record<string, string> = {}): string {
-  return strings[key].replace(/\{(\w+)\}/g, (placeholder, name: string) => params[name] ?? placeholder);
+export type MainStringKey = keyof typeof zhCN;
+
+const enUS: Record<MainStringKey, string> = {
+  "error.title": "Sokami Failed to Start",
+  "error.homeNotAbsolute": "Environment variable SOKAMI_HOME must be an absolute path. Current value: {value}",
+  "error.bootstrapInvalid": "Data directory config bootstrap.json is invalid: {path} ({reason})",
+  "error.dataDirUnusable": "Cannot create or write to data directory: {path} ({reason})",
+  "error.rendererLoadFailed": "Interface failed to load ({reason}).",
+  "renderer.gone": "The renderer process has stopped.",
+  "renderer.goneDetail": "You can reload the interface or quit the application.",
+  "renderer.goneDetailSafeMode": "You can reload the interface, restart with external plugins disabled, or quit.",
+  "renderer.unresponsive": "The interface is temporarily unresponsive.",
+  "renderer.unresponsiveDetail": "You can keep waiting or restart the application.",
+  "renderer.unresponsiveDetailSafeMode": "You can keep waiting, restart, or restart with external plugins disabled.",
+  "renderer.wait": "Keep Waiting",
+  "renderer.reload": "Reload",
+  "renderer.restart": "Restart",
+  "renderer.restartSafeMode": "Disable Plugins & Restart",
+  "renderer.quit": "Quit",
+  "error.mainCrashed": "Sokami encountered an error and needs to close. Details are in the main log file.",
+  "homeChange.title": "Confirm Data Directory Change",
+  "homeChange.migrateMessage": "Migrate Sokami data to the new directory and restart?",
+  "homeChange.migrateRemoveMessage": "Migrate data and permanently delete the original directory?",
+  "homeChange.switchMessage": "Switch Sokami data directory and restart?",
+  "homeChange.detailMigrate":
+    "Current directory: {source}\nTarget directory: {target}\n\nAfter confirming, the background process will pause, copy all data to the target directory, and restart. The original directory is kept.",
+  "homeChange.detailMigrateRemove":
+    "Current directory: {source}\nTarget directory: {target}\n\nWarning: After verifying migration, the original directory and all its files will be permanently deleted. This cannot be undone.",
+  "homeChange.detailSwitch":
+    "Current directory: {source}\nTarget directory: {target}\n\nAfter confirming, Sokami will switch directly to the target directory and restart without copying or modifying the original folder.\n\nNote: If the target folder comes from another device or lacks this machine's Windows DPAPI key, saved API keys and credentials may need to be re-entered.",
+  "homeChange.confirmMigrate": "Migrate & Restart",
+  "homeChange.confirmMigrateRemove": "Migrate & Delete Original",
+  "homeChange.confirmSwitch": "Switch & Restart",
+  "homeChange.cancel": "Cancel",
+  "context.undo": "Undo",
+  "context.redo": "Redo",
+  "context.cut": "Cut",
+  "context.copy": "Copy",
+  "context.paste": "Paste",
+  "context.selectAll": "Select All",
+  "tray.tooltipIdle": "Sokami",
+  "tray.tooltipBusy": "Sokami — {count} background task(s) running",
+  "tray.statusIdle": "Status: Idle",
+  "tray.statusBusy": "Status: {count} background task(s) running",
+  "tray.open": "Open Sokami",
+  "tray.newWindow": "New Window",
+  "tray.checkUpdate": "Check for Updates",
+  "tray.restartToUpdate": "Restart to Update ({version})",
+  "tray.quit": "Quit Sokami",
+  "tray.firstHideTitle": "Sokami is still running in the background",
+  "tray.firstHideBodyIdle": "Click the tray icon to restore the window, or right-click it to quit.",
+  "tray.firstHideBodyBusy":
+    "{count} background task(s) still running. Click the tray icon to restore, or right-click to quit.",
+  "quitConfirm.title": "Confirm Quit",
+  "quitConfirm.message": "{count} background task(s) are still running. Quit anyway?",
+  "quitConfirm.detail": "{summary}\n\nThese tasks will be stopped if you quit.",
+  "quitConfirm.detailTurns": "{count} active conversation(s)",
+  "quitConfirm.detailJobs": "{count} background command(s)",
+  "quitConfirm.detailTerminals": "{count} running terminal(s)",
+  "quitConfirm.detailInstalls": "{count} plugin installation(s)",
+  "quitConfirm.detailDownload": "Update download in progress",
+  "quitConfirm.quit": "Stop & Quit",
+  "quitConfirm.hideToTray": "Minimize to Tray",
+  "quitConfirm.cancel": "Cancel",
+};
+
+export const strings = zhCN;
+export { enUS };
+
+let currentLocale: MainLocale = "zh-CN";
+
+export function setMainLocale(locale: MainLocale): void {
+  currentLocale = locale;
+}
+
+export function getMainLocale(): MainLocale {
+  return currentLocale;
+}
+
+/** Returns the localized sentence for `key` with `{name}` parameters filled in. */
+export function text(key: MainStringKey, params: Record<string, string> = {}, locale?: MainLocale): string {
+  const table = (locale ?? currentLocale) === "en-US" ? enUS : zhCN;
+  return table[key].replace(/\{(\w+)\}/g, (placeholder, name: string) =>
+    Object.hasOwn(params, name) ? (params[name] ?? placeholder) : placeholder,
+  );
 }

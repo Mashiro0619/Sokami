@@ -10,6 +10,7 @@ import { toast } from "@sokami/ui-desktop/components/sonner";
 import type { ArtifactDescriptor, ArtifactKind } from "@sokami/ui-desktop/lib/artifact-sandbox";
 import { z } from "zod";
 import { ArtifactPanelTab, type ArtifactPanelTabDeps } from "./components/artifact-panel-tab.tsx";
+import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 
 /** Inline small artifacts in `tab.params` so tabs survive restart; keep large ones in bounded memory cache. */
@@ -67,6 +68,7 @@ export const Config = z.strictObject({});
 export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const { panel, commands, native, i18n } = ctx;
   i18n.register("zh-CN", zhCN);
+  i18n.register("en-US", enUS);
 
   const artifactsStore = createStore<Readonly<Record<string, ArtifactDescriptor>>>({});
   const cacheOrder: string[] = [];
@@ -86,20 +88,19 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   };
 
   const openArtifact = (artifact: ArtifactDescriptor): string => {
-    const fallbackTitle = i18n.t(
-      artifact.kind === "svg" ? "artifacts.defaultTitle.svg" : "artifacts.defaultTitle.html",
-    );
-    const cleanTitle = artifact.title.trim() !== "" ? artifact.title.trim().slice(0, 60) : fallbackTitle;
-    const normalized: ArtifactDescriptor = { kind: artifact.kind, title: cleanTitle, code: artifact.code };
+    // Keep raw trimmed title (empty when untitled) for `stableHashKey` and omit `tab.title`/`params.title`
+    // so untitled tabs localize dynamically on locale switch without spawning duplicate tabs.
+    const rawTitle = artifact.title.trim().slice(0, 60);
+    const normalized: ArtifactDescriptor = { kind: artifact.kind, title: rawTitle, code: artifact.code };
     const key = stableHashKey(normalized.kind, normalized.title, normalized.code);
     rememberArtifact(key, normalized);
     panel.open({
       kind: ARTIFACT_TAB_KIND,
       key,
-      title: cleanTitle,
+      ...(rawTitle !== "" ? { title: rawTitle } : {}),
       params: {
         kind: normalized.kind,
-        title: cleanTitle,
+        ...(rawTitle !== "" ? { title: rawTitle } : {}),
         ...(normalized.code.length <= MAX_PERSISTED_CODE_CHARS ? { code: normalized.code } : {}),
       },
       reveal: true,

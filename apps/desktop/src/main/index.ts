@@ -1,8 +1,10 @@
-// The main process entry: the start-up steps, the one window, and the exit flow.
+// The main process entry: start-up steps, multi-window orchestration, system tray, updater, and unified exit flow.
 
-import { existsSync, mkdirSync, rmSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { EMPTY_HOST_ACTIVITY, type HostActivitySummary } from "@sokami/host-platform/protocol";
 import {
   app,
   BrowserWindow,
@@ -21,7 +23,7 @@ import {
   shell,
   utilityProcess,
 } from "electron";
-import type { ChangeHomeOptions, IpcEvents, RelaunchOptions, Theme } from "../shared/ipc.ts";
+import type { AppLocale, ChangeHomeOptions, IpcEvents, RelaunchOptions, Theme } from "../shared/ipc.ts";
 import {
   BOOT_GUARD_FILENAME,
   BOOT_STABLE_GRACE_MS,
@@ -60,7 +62,9 @@ import {
   originOf,
   registerAppScheme,
 } from "./security.ts";
-import { text } from "./strings.ts";
+import { getMainLocale, setMainLocale, text } from "./strings.ts";
+import { computeActivityCounts, createTrayController, formatActivitySummaryText, type TrayController } from "./tray.ts";
+import { createUpdateController, detectInstallMode, semverGt } from "./updater.ts";
 import {
   applyBounds,
   buildContextMenuTemplate,
@@ -69,9 +73,22 @@ import {
   resolveRelaunchOptions,
   windowOptions,
 } from "./window.ts";
-import { fitBounds, readWindowState, type WindowState } from "./window-state.ts";
+import { cascadeBounds, fitBounds, readWindowState, type WindowState } from "./window-state.ts";
+
+declare const __SOKAMI_UPDATE_FEED_URL__: string | undefined;
+declare const __SOKAMI_RELEASE_PAGE_URL__: string | undefined;
 
 const packaged = app.isPackaged;
+const MAX_OPEN_WINDOWS = 16;
+
+function readBuildDefine(value: () => string | undefined): string | undefined {
+  try {
+    const raw = value()?.trim();
+    return raw !== undefined && raw !== "" ? raw : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /** Reports a failure of the synchronous start-up steps and ends the process. */
 function fatal(message: string): void {
@@ -168,27 +185,89 @@ function prepare(): { paths: DataPaths; log: ManagedMainLog } | undefined {
 }
 
 async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
-  let window: BrowserWindow | undefined;
+  const windows = new Map<number, BrowserWindow>();
+  const hiddenByTray = new Set<number>();
+  const pendingShow = new Set<number>();
+  let trackedWindowId: number | undefined;
+  let untrackWindow: (() => void) | undefined;
+  let lastFocusedWindowId: number | undefined;
+  let cascadeCount = 0;
+  let hiddenInTray = false;
+  let forceQuitting = false;
+  let quitDialogOpen = false;
   /** Set once the exit flow has begun. */
   let exiting: Promise<void> | undefined;
   let exited = false;
   let relaunch = false;
+  let pendingInstallerPath: string | undefined;
   let migrationCommitted = false;
   let relaunchSafeMode: boolean | undefined;
   let stableTimer: ReturnType<typeof setTimeout> | undefined;
   let bootStableReceived = false;
   let runtimeCrashed = false;
+  let currentHostActivity: HostActivitySummary = EMPTY_HOST_ACTIVITY;
 
+  function activeWindow(): BrowserWindow | undefined {
+    const focused = BrowserWindow.getFocusedWindow();
+    if (focused !== null && !focused.isDestroyed() && windows.has(focused.id)) return focused;
+    if (lastFocusedWindowId !== undefined) {
+      const remembered = windows.get(lastFocusedWindowId);
+      if (remembered !== undefined && !remembered.isDestroyed()) return remembered;
+    }
+    for (const candidate of windows.values()) {
+      if (!candidate.isDestroyed()) return candidate;
+    }
+    return undefined;
+  }
+
+  function countActiveWindowsExcluding(excludeId: number): number {
+    let count = 0;
+    for (const [id, win] of windows) {
+      if (id !== excludeId && !win.isDestroyed() && (win.isVisible() || pendingShow.has(id))) count += 1;
+    }
+    return count;
+  }
+
+  function hasAnyLiveVisibleOrPendingWindow(): boolean {
+    for (const [id, win] of windows) {
+      if (!win.isDestroyed() && (win.isVisible() || pendingShow.has(id))) return true;
+    }
+    return false;
+  }
+
+  function ensureWindowTracked(candidate?: BrowserWindow): void {
+    if (trackedWindowId !== undefined) {
+      const current = windows.get(trackedWindowId);
+      if (current !== undefined && !current.isDestroyed()) return;
+      untrackWindow?.();
+      untrackWindow = undefined;
+      trackedWindowId = undefined;
+    }
+    const target =
+      candidate !== undefined && !candidate.isDestroyed()
+        ? candidate
+        : [...windows.values()].find((w) => !w.isDestroyed());
+    if (target === undefined) return;
+    trackedWindowId = target.id;
+    untrackWindow = windowState.track(target);
+  }
+
+  function broadcast<C extends keyof IpcEvents>(channel: C, payload: IpcEvents[C]): void {
+    for (const win of windows.values()) {
+      if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+        win.webContents.send(channel, payload);
+      }
+    }
+  }
+
+  let onRestorePrimary: (() => void) | undefined;
   app.on("second-instance", () => {
     if (exiting !== undefined) {
       // The user opened the app again while the Host is still finishing: start once more after the exit.
       relaunch = true;
       return;
     }
-    if (window === undefined || window.isDestroyed()) return;
-    if (window.isMinimized()) window.restore();
-    window.show();
-    window.focus();
+    onRestorePrimary?.();
   });
 
   // 6.
@@ -209,6 +288,40 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
       ? { ...saved.state, bounds: fitBounds(saved.state.bounds, workAreas, primary) }
       : { bounds: fitBounds(undefined, workAreas, primary), maximized: false, theme: systemTheme() };
   const windowState = createWindowStateKeeper({ path: paths.windowState, initial, log });
+
+  const initialLocale: AppLocale = initial.locale ?? "zh-CN";
+  setMainLocale(initialLocale);
+
+  const appVersion = app.getVersion();
+  const prevVersion = initial.lastLaunchedVersion;
+  const updatesDir = join(paths.electron, "updates");
+  if (prevVersion !== undefined && semverGt(appVersion, prevVersion)) {
+    log.info("main", "application upgraded", { from: prevVersion, to: appVersion });
+    // Prune staged installers left behind by a completed upgrade.
+    if (existsSync(updatesDir)) {
+      try {
+        for (const entry of readdirSync(updatesDir)) {
+          if (entry.endsWith(".exe") || entry.endsWith(".tmp")) {
+            rmSync(join(updatesDir, entry), { force: true });
+          }
+        }
+      } catch {
+        // Best-effort cleanup.
+      }
+    }
+  } else if (existsSync(updatesDir)) {
+    // Always clean orphan `.tmp` files from interrupted prior downloads.
+    try {
+      for (const entry of readdirSync(updatesDir)) {
+        if (entry.endsWith(".tmp")) rmSync(join(updatesDir, entry), { force: true });
+      }
+    } catch {
+      // Best-effort cleanup.
+    }
+  }
+  if (prevVersion !== appVersion) {
+    windowState.updateMeta({ lastLaunchedVersion: appVersion });
+  }
 
   // 8. Security handlers, the menu, the preload interface.
   // A packaged app never reads the dev server address: it only loads the page it was shipped with.
@@ -257,11 +370,6 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
   });
   Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate(packaged)));
 
-  function send<C extends keyof IpcEvents>(channel: C, payload: IpcEvents[C]): void {
-    if (window === undefined || window.isDestroyed() || window.webContents.isDestroyed()) return;
-    window.webContents.send(channel, payload);
-  }
-
   const bundledExtensionsCandidate = packaged
     ? join(process.resourcesPath, "extensions")
     : resolve(import.meta.dirname, "../../../../extensions");
@@ -275,12 +383,209 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
 
   function triggerRelaunch(options?: RelaunchOptions): void {
     if (changingHomeBusy && !migrationCommitted) return;
+    forceQuitting = true;
     relaunch = true;
     if (options?.safeMode !== undefined) {
       relaunchSafeMode = options.safeMode;
     }
     setImmediate(() => app.quit());
   }
+
+  const installMode = detectInstallMode({
+    packaged,
+    execPath: process.execPath,
+    resourcesPath: process.resourcesPath,
+    env: process.env,
+  });
+  const feedUrl = readBuildDefine(() => __SOKAMI_UPDATE_FEED_URL__);
+  const releasePageUrl = readBuildDefine(() => __SOKAMI_RELEASE_PAGE_URL__);
+  // Declare before `createUpdateController` so callbacks never hit a TDZ ReferenceError.
+  let trayRef: TrayController | undefined;
+  const update = createUpdateController({
+    currentVersion: appVersion,
+    installMode,
+    ...(feedUrl !== undefined ? { feedUrl } : {}),
+    ...(releasePageUrl !== undefined ? { releasePageUrl } : {}),
+    downloadDir: updatesDir,
+    fetchFn: (input, init) => net.fetch(input instanceof URL ? input.href : input, init),
+    autoCheck: feedUrl !== undefined && packaged,
+    onLaunchInstaller: (installerPath) => {
+      if (exiting !== undefined || forceQuitting || changingHomeBusy) return;
+      pendingInstallerPath = installerPath;
+      forceQuitting = true;
+      setImmediate(() => app.quit());
+    },
+    onStateChanged: (next) => {
+      broadcast("sokami:update:state-changed", next);
+      trayRef?.refresh();
+    },
+    logWarn: (message, fields) => log.warn("updater", message, fields),
+  });
+
+  const currentActivityCounts = () => computeActivityCounts(currentHostActivity, update.isDownloading());
+
+  const iconPath = packaged
+    ? join(process.resourcesPath, "icon.ico")
+    : join(import.meta.dirname, "../../build/icon.ico");
+
+  let createAppWindowRef: ((options?: { readonly secondary?: boolean }) => BrowserWindow | undefined) | undefined;
+
+  function restoreOrCreateWindow(): void {
+    hiddenInTray = false;
+    tray.setHiddenInTray(false);
+    // Restore every window previously hidden to the tray so none remain orphaned and invisible.
+    for (const id of [...hiddenByTray]) {
+      hiddenByTray.delete(id);
+      const win = windows.get(id);
+      if (win === undefined || win.isDestroyed()) continue;
+      if (win.isMinimized()) win.restore();
+      win.show();
+    }
+    const target = activeWindow();
+    if (target !== undefined) {
+      if (target.isMinimized()) target.restore();
+      if (!target.isVisible()) target.show();
+      target.focus();
+      return;
+    }
+    createAppWindowRef?.({ secondary: false });
+  }
+
+  function hideWindowToTray(win: BrowserWindow): boolean {
+    if (!tray.setHiddenInTray(true)) {
+      log.warn("tray", "refusing to hide window because tray icon is unavailable");
+      return false;
+    }
+    hiddenInTray = true;
+    hiddenByTray.add(win.id);
+    pendingShow.delete(win.id);
+    void browser.setViewport(win, { tabId: null, visible: false }).catch(() => {});
+    win.hide();
+    tray.notifyFirstHideIfNeeded();
+    return true;
+  }
+
+  function hideAllToTray(): boolean {
+    if (!tray.setHiddenInTray(true)) {
+      log.warn("tray", "refusing to hide windows because tray icon is unavailable");
+      return false;
+    }
+    hiddenInTray = true;
+    for (const win of windows.values()) {
+      if (!win.isDestroyed() && (win.isVisible() || pendingShow.has(win.id))) {
+        hiddenByTray.add(win.id);
+        pendingShow.delete(win.id);
+        void browser.setViewport(win, { tabId: null, visible: false }).catch(() => {});
+        win.hide();
+      }
+    }
+    tray.notifyFirstHideIfNeeded();
+    return true;
+  }
+
+  async function requestQuit(parentWindow?: BrowserWindow): Promise<void> {
+    if (exiting !== undefined || forceQuitting || changingHomeBusy) return;
+    const counts = currentActivityCounts();
+    if (counts.total <= 0) {
+      forceQuitting = true;
+      app.quit();
+      return;
+    }
+    if (quitDialogOpen) return;
+    quitDialogOpen = true;
+    try {
+      const summary = formatActivitySummaryText(counts);
+      const boxOptions: Electron.MessageBoxOptions = {
+        type: "warning",
+        title: text("quitConfirm.title"),
+        message: text("quitConfirm.message", { count: String(counts.total) }),
+        detail: text("quitConfirm.detail", { summary }),
+        buttons: [text("quitConfirm.quit"), text("quitConfirm.hideToTray"), text("quitConfirm.cancel")],
+        defaultId: 2,
+        cancelId: 2,
+        noLink: true,
+      };
+      const parent = parentWindow !== undefined && !parentWindow.isDestroyed() ? parentWindow : activeWindow();
+      const visibleParent = parent?.isVisible() ? parent : undefined;
+      const choice =
+        visibleParent !== undefined
+          ? await dialog.showMessageBox(visibleParent, boxOptions)
+          : await dialog.showMessageBox(boxOptions);
+      if (exiting !== undefined || forceQuitting || changingHomeBusy) return;
+      if (choice.response === 0) {
+        forceQuitting = true;
+        app.quit();
+      } else if (choice.response === 1) {
+        hideAllToTray();
+      }
+    } finally {
+      quitDialogOpen = false;
+    }
+  }
+
+  const tray = createTrayController({
+    iconPath,
+    initialPrefs: {
+      closeBehavior: initial.closeBehavior ?? "when_busy",
+      alwaysShow: initial.trayAlwaysShow ?? false,
+    },
+    hasShownFirstHideNotice: () => windowState.current().trayNoticeShown === true,
+    markFirstHideNoticeShown: () => {
+      windowState.updateMeta({ trayNoticeShown: true });
+    },
+    getActivity: currentActivityCounts,
+    getUpdateState: () => update.getState(),
+    onOpenWindow: () => restoreOrCreateWindow(),
+    onNewWindow: () => {
+      if (exiting !== undefined || forceQuitting || changingHomeBusy) return;
+      if (windows.size >= MAX_OPEN_WINDOWS) {
+        restoreOrCreateWindow();
+        return;
+      }
+      const created = createAppWindowRef?.({ secondary: windows.size > 0 });
+      if (created !== undefined) {
+        hiddenInTray = false;
+        tray.setHiddenInTray(false);
+        // Also reveal any previously tray-hidden windows? No, keep them tracked so closing the new window exits cleanly.
+      }
+    },
+    onCheckUpdate: () => {
+      void update.check(true);
+    },
+    onInstallUpdate: (rev) => {
+      if (exiting !== undefined || forceQuitting || changingHomeBusy || quitDialogOpen) return;
+      quitDialogOpen = true;
+      void (async () => {
+        try {
+          const counts = currentActivityCounts();
+          if (counts.total > 0) {
+            const summary = formatActivitySummaryText(counts);
+            const choice = await dialog.showMessageBox({
+              type: "warning",
+              title: text("quitConfirm.title"),
+              message: text("quitConfirm.message", { count: String(counts.total) }),
+              detail: text("quitConfirm.detail", { summary }),
+              buttons: [text("quitConfirm.quit"), text("quitConfirm.cancel")],
+              defaultId: 1,
+              cancelId: 1,
+              noLink: true,
+            });
+            if (choice.response !== 0) return;
+          }
+          if (exiting !== undefined || forceQuitting || changingHomeBusy) return;
+          await update.install(rev);
+        } finally {
+          quitDialogOpen = false;
+        }
+      })().catch((error: unknown) => log.warn("updater", "tray install failed", { error }));
+    },
+    onRequestQuit: () => {
+      void requestQuit();
+    },
+    logWarn: (message, fields) => log.warn("tray", message, fields),
+  });
+  trayRef = tray;
+  onRestorePrimary = restoreOrCreateWindow;
 
   const host = createHostSupervisor<MessagePortMain>({
     fork: () =>
@@ -293,7 +598,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
     crypto: safeStorage,
     onBrowserCall: (action, params, signal) => browser.handleCall(action, params, signal),
     start: {
-      appVersion: app.getVersion(),
+      appVersion,
       paths: {
         root: paths.root,
         data: paths.data,
@@ -311,12 +616,18 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
     log,
     onStatus: (status) => {
       if (status.state === "exited") {
+        currentHostActivity = EMPTY_HOST_ACTIVITY;
+        tray.refresh();
         cancelStableTimer();
         if (exiting === undefined && !changingHomeBusy && status.code !== 0) {
           runtimeCrashed = true;
         }
       }
-      send("sokami:host:status-changed", status);
+      broadcast("sokami:host:status-changed", status);
+    },
+    onActivityChanged: (summary) => {
+      currentHostActivity = summary;
+      tray.refresh();
     },
     onBootStable: () => {
       cancelStableTimer();
@@ -411,6 +722,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
 
         // Committed: bootstrap.json now points to the new home. Prevent further writes into the old home and relaunch.
         migrationCommitted = true;
+        forceQuitting = true;
         relaunch = true;
         if (removeOld) {
           try {
@@ -436,13 +748,29 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
 
   const externalIde = createExternalIdeController(log);
   const notifications = createNotificationController({
-    getWindow: () => window,
-    onClicked: (event) => send("sokami:notification:clicked", event),
+    getWindow: () => activeWindow(),
+    onClicked: (event) => {
+      restoreOrCreateWindow();
+      const target = activeWindow();
+      if (target !== undefined && !target.webContents.isDestroyed()) {
+        target.webContents.send("sokami:notification:clicked", event);
+      }
+    },
     factory: {
       isSupported: () => Notification.isSupported(),
       create: (opts) => new Notification(opts),
     },
   });
+
+  async function openChromiumLicenses(): Promise<void> {
+    const candidates = [join(dirname(process.execPath), "LICENSES.chromium.html")];
+    const target = candidates.find((p) => existsSync(p));
+    if (target === undefined) {
+      throw new Error("LICENSES.chromium.html not found alongside executable");
+    }
+    const failure = await shell.openPath(target);
+    if (failure !== "") throw new Error(failure);
+  }
 
   registerIpc({
     ipcMain,
@@ -482,6 +810,58 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
       if (changingHomeBusy) throw new Error("sokami.home_change.busy");
       triggerRelaunch(relaunchOptions);
     },
+    openNewWindow: () => {
+      if (exiting !== undefined || forceQuitting || changingHomeBusy) {
+        throw new Error("cannot open a new window while shutting down or changing data directory");
+      }
+      if (windows.size >= MAX_OPEN_WINDOWS) {
+        throw new Error(`maximum open window limit (${MAX_OPEN_WINDOWS}) reached`);
+      }
+      const created = createAppWindowRef?.({ secondary: windows.size > 0 });
+      if (created !== undefined) {
+        hiddenInTray = false;
+        tray.setHiddenInTray(false);
+      }
+    },
+    setLocale: (locale) => {
+      if (locale === getMainLocale() && windowState.current().locale === locale) return;
+      setMainLocale(locale);
+      tray.refresh();
+      if (!windowState.updateMeta({ locale })) {
+        throw new Error("window-state.json could not be written");
+      }
+    },
+    openChromiumLicenses,
+    getActivity: currentActivityCounts,
+    tray: {
+      getPrefs: () => tray.getPrefs(),
+      setPrefs: (patchPrefs) => {
+        const next = tray.setPrefs(patchPrefs);
+        broadcast("sokami:tray:prefs-changed", next);
+        if (
+          !windowState.updateMeta({
+            closeBehavior: next.closeBehavior,
+            trayAlwaysShow: next.alwaysShow,
+          })
+        ) {
+          throw new Error("window-state.json could not be written");
+        }
+        return next;
+      },
+    },
+    update: {
+      getState: () => update.getState(),
+      check: () => update.check(true),
+      download: (expectedRevision) => {
+        if (changingHomeBusy) throw new Error("sokami.home_change.busy");
+        return update.download(expectedRevision);
+      },
+      cancelDownload: () => update.cancelDownload(),
+      install: (expectedRevision) => {
+        if (changingHomeBusy) throw new Error("sokami.home_change.busy");
+        return update.install(expectedRevision);
+      },
+    },
     rememberTheme: (resolved) => windowState.rememberTheme(resolved),
     listFonts: () => listSystemFonts(log),
     ide: externalIde,
@@ -492,14 +872,19 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
     },
   });
 
-  // The exit flow is one path, whatever started it: closing the window, Alt+F4, or a failure.
-  app.on("window-all-closed", () => app.quit());
+  // The exit flow is one path, whatever started it: closing the last window, Alt+F4, tray Quit, or a failure.
+  app.on("window-all-closed", () => {
+    if (!hiddenInTray || forceQuitting) app.quit();
+  });
   app.on("before-quit", (event) => {
     if (exited) return;
     event.preventDefault();
-    // A quit that did not start with closing the window leaves it open: hide it, so the page's reaction to the
-    // Host going away is never seen. It is closed, and its state saved, by the quit that follows.
-    if (window !== undefined && !window.isDestroyed()) window.hide();
+    forceQuitting = true;
+    tray.dispose();
+    // Hide all open windows immediately so the page's reaction to the Host going away is never flashed.
+    for (const win of windows.values()) {
+      if (!win.isDestroyed()) win.hide();
+    }
     exiting ??= (async () => {
       cancelStableTimer();
       if (migratingTask !== undefined && !migrationCommitted) {
@@ -510,6 +895,8 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
       if (relaunchSafeMode === false || (!liveDisablePlugins && bootStableReceived && !runtimeCrashed)) {
         clearBootGuard(guardPath, undefined, logBootGuardError);
       }
+      // Abort any active update download immediately before waiting on Host shutdown.
+      update.dispose();
       await host.quit();
       browser.dispose();
       notifications.dispose();
@@ -518,7 +905,21 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
         log.info("main", "main exiting");
         closeLogOnce();
       }
-      if (relaunch) {
+      if (pendingInstallerPath !== undefined && existsSync(pendingInstallerPath)) {
+        try {
+          // Assisted NSIS installers (`oneClick: false`) require `--force-run` to relaunch after silent `/S` upgrade.
+          const child = spawn(pendingInstallerPath, ["/S", "--updated", "--force-run"], {
+            detached: true,
+            stdio: "ignore",
+          });
+          child.on("error", () => {
+            // Swallow async spawn errors (e.g. AV quarantine) during teardown so no crash box pops on exit.
+          });
+          child.unref();
+        } catch {
+          // Installer launch failure after shutdown cannot be rolled back here.
+        }
+      } else if (relaunch) {
         app.relaunch(
           resolveRelaunchOptions(
             process.env,
@@ -531,119 +932,219 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
     })();
   });
 
-  // 9. The Host starts before the window and neither waits for the other.
+  // 9. The Host starts before the first window and neither waits for the other.
   host.start();
 
-  // 10. The window.
-  const state = windowState.current();
-  window = new BrowserWindow(
-    windowOptions({
-      bounds: state.bounds,
-      theme: state.theme,
-      appVersion: app.getVersion(),
-      packaged,
-      preload: join(import.meta.dirname, "../preload/index.cjs"),
-      ...(packaged ? {} : { icon: join(import.meta.dirname, "../../build/icon.ico") }),
-      safeMode: bootDecision.disablePlugins,
-      hasExternalPlugins: hasPlugins,
-    }),
-  );
-  const created = window;
-  applyBounds(created, state.bounds);
-  created.setMenuBarVisibility(false);
-  windowState.track(created);
-  created.once("ready-to-show", () => {
-    if (state.maximized) created.maximize();
-    created.show();
-  });
-  created.on("focus", () => created.flashFrame(false));
-  created.webContents.on("context-menu", (_event, params) => {
-    const template = buildContextMenuTemplate(params);
-    if (template !== null) {
-      Menu.buildFromTemplate(template).popup({ window: created });
+  // 10. Multi-window factory (every window connects via its own MessagePort to the single shared Host).
+  function createAppWindow(opts?: { readonly secondary?: boolean }): BrowserWindow | undefined {
+    if (windows.size >= MAX_OPEN_WINDOWS) {
+      log.warn("window", "refusing to open another window past limit", { limit: MAX_OPEN_WINDOWS });
+      return undefined;
     }
-  });
+    const isSecondary = opts?.secondary === true;
+    const state = windowState.current();
+    const liveWorkAreas = screen.getAllDisplays().map((display) => display.workArea);
+    const livePrimary = screen.getPrimaryDisplay().workArea;
+    // Anchor cascading on the saved primary bounds (not the newest window) to avoid quadratic diagonal drift.
+    const bounds = isSecondary
+      ? cascadeBounds(state.bounds, cascadeCount++, liveWorkAreas, livePrimary)
+      : fitBounds(state.bounds, liveWorkAreas, livePrimary);
+
+    const created = new BrowserWindow(
+      windowOptions({
+        bounds,
+        theme: state.theme,
+        locale: state.locale ?? "zh-CN",
+        appVersion,
+        packaged,
+        preload: join(import.meta.dirname, "../preload/index.cjs"),
+        ...(packaged ? {} : { icon: iconPath }),
+        safeMode: liveDisablePlugins,
+        hasExternalPlugins: hasEnabledExternalPlugins(paths.plugins),
+      }),
+    );
+    const winId = created.id;
+    windows.set(winId, created);
+    pendingShow.add(winId);
+    lastFocusedWindowId = winId;
+
+    applyBounds(created, bounds);
+    created.setMenuBarVisibility(false);
+    ensureWindowTracked(created);
+    created.once("ready-to-show", () => {
+      pendingShow.delete(winId);
+      if (created.isDestroyed() || exiting !== undefined || forceQuitting) return;
+      if (hiddenInTray) {
+        hiddenByTray.add(winId);
+        return;
+      }
+      if (!isSecondary && state.maximized) created.maximize();
+      created.show();
+      created.focus();
+    });
+    created.on("show", () => {
+      hiddenByTray.delete(winId);
+      // Prompt renderer ResizeObservers (e.g. built-in browser WebContentsView) to re-sync after tray restore.
+      if (!created.isDestroyed() && !created.webContents.isDestroyed()) {
+        void created.webContents.executeJavaScript("window.dispatchEvent(new Event('resize'))").catch(() => {});
+      }
+    });
+    created.on("focus", () => {
+      lastFocusedWindowId = winId;
+      created.flashFrame(false);
+    });
+    created.on("close", (event) => {
+      if (exiting !== undefined || forceQuitting) {
+        if (!created.isDestroyed()) {
+          void browser.setViewport(created, { tabId: null, visible: false }).catch(() => {});
+        }
+        return;
+      }
+      if (countActiveWindowsExcluding(winId) > 0) {
+        void browser.setViewport(created, { tabId: null, visible: false }).catch(() => {});
+        return;
+      }
+      // Last visible window: honor tray close behavior (only if tray icon is actually available) & busy confirmation.
+      if (tray.shouldHideOnLastWindowClose()) {
+        event.preventDefault();
+        if (hideWindowToTray(created)) return;
+        // Tray icon unavailable: fall through to quit flow with busy check so the app never locks out.
+        void requestQuit(created);
+        return;
+      }
+      const counts = currentActivityCounts();
+      if (counts.total > 0) {
+        event.preventDefault();
+        void requestQuit(created);
+        return;
+      }
+      void browser.setViewport(created, { tabId: null, visible: false }).catch(() => {});
+    });
+    created.on("closed", () => {
+      windows.delete(winId);
+      hiddenByTray.delete(winId);
+      pendingShow.delete(winId);
+      if (trackedWindowId === winId) {
+        untrackWindow?.();
+        untrackWindow = undefined;
+        trackedWindowId = undefined;
+        ensureWindowTracked();
+      }
+      if (lastFocusedWindowId === winId) {
+        lastFocusedWindowId = windows.keys().next().value;
+      }
+      // Prevent invisible zombie processes if hidden tray windows remained while `hiddenInTray` was cleared.
+      if (!hiddenInTray && exiting === undefined && !hasAnyLiveVisibleOrPendingWindow()) {
+        forceQuitting = true;
+        app.quit();
+      }
+    });
+    created.webContents.on("context-menu", (_event, params) => {
+      const template = buildContextMenuTemplate(params);
+      if (template !== null) {
+        Menu.buildFromTemplate(template).popup({ window: created });
+      }
+    });
+
+    let loadFailed = false;
+    const failLoad = (reason: string): void => {
+      if (loadFailed || exiting !== undefined) return;
+      loadFailed = true;
+      log.error("window", "renderer load failed", { reason, windowId: winId });
+      dialog.showErrorBox(text("error.title"), text("error.rendererLoadFailed", { reason }));
+      if (windows.size <= 1) app.quit();
+      else if (!created.isDestroyed()) created.destroy();
+    };
+    created.webContents.on("did-fail-load", (_event, code, description, _url, isMainFrame) => {
+      // -3 is an aborted load: a reload or a navigation that replaced this one, not a failure.
+      if (isMainFrame && code !== -3) failLoad(`${description} (${code})`);
+    });
+    created.webContents.on("preload-error", (_event, _path, error) => failLoad(`preload: ${error.message}`));
+
+    let unresponsiveDialogOpen = false;
+    created.on("unresponsive", () => {
+      cancelStableTimer();
+      runtimeCrashed = true;
+      if (unresponsiveDialogOpen || created.isDestroyed() || exiting !== undefined) return;
+      unresponsiveDialogOpen = true;
+      log.warn("window", "renderer window unresponsive", { windowId: winId });
+      const showSafeMode = !liveDisablePlugins && hasEnabledExternalPlugins(paths.plugins);
+      const buttons = showSafeMode
+        ? [text("renderer.wait"), text("renderer.restart"), text("renderer.restartSafeMode")]
+        : [text("renderer.wait"), text("renderer.restart")];
+      void dialog
+        .showMessageBox(created, {
+          type: "warning",
+          message: text("renderer.unresponsive"),
+          detail: text(showSafeMode ? "renderer.unresponsiveDetailSafeMode" : "renderer.unresponsiveDetail"),
+          buttons,
+          defaultId: 0,
+          cancelId: 0,
+          noLink: true,
+        })
+        .then((choice) => {
+          unresponsiveDialogOpen = false;
+          if (choice.response === 1) triggerRelaunch();
+          else if (showSafeMode && choice.response === 2) triggerRelaunch({ safeMode: true });
+        })
+        .catch(() => {
+          unresponsiveDialogOpen = false;
+        });
+    });
+
+    created.webContents.on("render-process-gone", (_event, details) => {
+      if (details.reason === "clean-exit") return;
+      cancelStableTimer();
+      runtimeCrashed = true;
+      log.error("window", "renderer process gone", {
+        reason: details.reason,
+        exitCode: details.exitCode,
+        windowId: winId,
+      });
+      if (created.isDestroyed() || exiting !== undefined) return;
+      const showSafeMode = !liveDisablePlugins && hasEnabledExternalPlugins(paths.plugins);
+      const buttons = showSafeMode
+        ? [text("renderer.reload"), text("renderer.restartSafeMode"), text("renderer.quit")]
+        : [text("renderer.reload"), text("renderer.quit")];
+      void dialog
+        .showMessageBox(created, {
+          type: "error",
+          message: text("renderer.gone"),
+          detail: text(showSafeMode ? "renderer.goneDetailSafeMode" : "renderer.goneDetail"),
+          buttons,
+          defaultId: 0,
+          cancelId: buttons.length - 1,
+          noLink: true,
+        })
+        .then((choice) => {
+          if (choice.response === 0 && !created.isDestroyed()) created.webContents.reload();
+          else if (showSafeMode && choice.response === 1) triggerRelaunch({ safeMode: true });
+          else if (countActiveWindowsExcluding(winId) > 0 && !created.isDestroyed()) {
+            created.destroy();
+          } else {
+            forceQuitting = true;
+            app.quit();
+          }
+        })
+        .catch(() => {
+          // Ignore dialog dismissal errors during shutdown.
+        });
+    });
+
+    created.loadURL(pageUrl).catch((error: unknown) => failLoad(reasonOf(error)));
+    return created;
+  }
+  createAppWindowRef = createAppWindow;
 
   let lastSystemTheme = systemTheme();
   nativeTheme.on("updated", () => {
     const next = systemTheme();
     if (next === lastSystemTheme) return;
     lastSystemTheme = next;
-    send("sokami:theme:system-changed", next);
+    broadcast("sokami:theme:system-changed", next);
   });
 
-  let loadFailed = false;
-  const failLoad = (reason: string): void => {
-    if (loadFailed || exiting !== undefined) return;
-    loadFailed = true;
-    log.error("window", "renderer load failed", { reason });
-    dialog.showErrorBox(text("error.title"), text("error.rendererLoadFailed", { reason }));
-    app.quit();
-  };
-  created.webContents.on("did-fail-load", (_event, code, description, _url, isMainFrame) => {
-    // -3 is an aborted load: a reload or a navigation that replaced this one, not a failure.
-    if (isMainFrame && code !== -3) failLoad(`${description} (${code})`);
-  });
-  created.webContents.on("preload-error", (_event, _path, error) => failLoad(`preload: ${error.message}`));
-  let unresponsiveDialogOpen = false;
-  created.on("unresponsive", () => {
-    cancelStableTimer();
-    runtimeCrashed = true;
-    if (unresponsiveDialogOpen || created.isDestroyed() || exiting !== undefined) return;
-    unresponsiveDialogOpen = true;
-    log.warn("window", "renderer window unresponsive");
-    const showSafeMode = !liveDisablePlugins && hasEnabledExternalPlugins(paths.plugins);
-    const buttons = showSafeMode
-      ? [text("renderer.wait"), text("renderer.restart"), text("renderer.restartSafeMode")]
-      : [text("renderer.wait"), text("renderer.restart")];
-    void dialog
-      .showMessageBox(created, {
-        type: "warning",
-        message: text("renderer.unresponsive"),
-        detail: text(showSafeMode ? "renderer.unresponsiveDetailSafeMode" : "renderer.unresponsiveDetail"),
-        buttons,
-        defaultId: 0,
-        cancelId: 0,
-        noLink: true,
-      })
-      .then((choice) => {
-        unresponsiveDialogOpen = false;
-        if (choice.response === 1) triggerRelaunch();
-        else if (showSafeMode && choice.response === 2) triggerRelaunch({ safeMode: true });
-      })
-      .catch(() => {
-        unresponsiveDialogOpen = false;
-      });
-  });
-
-  created.webContents.on("render-process-gone", (_event, details) => {
-    if (details.reason === "clean-exit") return;
-    cancelStableTimer();
-    runtimeCrashed = true;
-    log.error("window", "renderer process gone", { reason: details.reason, exitCode: details.exitCode });
-    if (created.isDestroyed() || exiting !== undefined) return;
-    const showSafeMode = !liveDisablePlugins && hasEnabledExternalPlugins(paths.plugins);
-    const buttons = showSafeMode
-      ? [text("renderer.reload"), text("renderer.restartSafeMode"), text("renderer.quit")]
-      : [text("renderer.reload"), text("renderer.quit")];
-    void dialog
-      .showMessageBox(created, {
-        type: "error",
-        message: text("renderer.gone"),
-        detail: text(showSafeMode ? "renderer.goneDetailSafeMode" : "renderer.goneDetail"),
-        buttons,
-        defaultId: 0,
-        cancelId: buttons.length - 1,
-        noLink: true,
-      })
-      .then((choice) => {
-        if (choice.response === 0 && !created.isDestroyed()) created.webContents.reload();
-        else if (showSafeMode && choice.response === 1) triggerRelaunch({ safeMode: true });
-        else app.quit();
-      });
-  });
-
-  created.loadURL(pageUrl).catch((error: unknown) => failLoad(reasonOf(error)));
+  createAppWindow({ secondary: false });
 }
 
 const prepared = prepare();

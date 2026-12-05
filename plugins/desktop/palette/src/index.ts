@@ -20,6 +20,7 @@ import { z } from "zod";
 import "./commands.ts";
 import { CommandPalette } from "./components/command-palette.tsx";
 import { ShortcutsSettingsPage } from "./components/shortcuts-settings-page.tsx";
+import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 
 export const name = "palette";
@@ -32,6 +33,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const projects = ctx.projects;
   const shell = ctx.shell;
   ctx.i18n.register("zh-CN", zhCN);
+  ctx.i18n.register("en-US", enUS);
 
   const openStore = createStore<boolean>(false);
   const providersStore = createStore<readonly ModelProvider[]>([]);

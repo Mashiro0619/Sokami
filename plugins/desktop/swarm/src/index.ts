@@ -17,6 +17,7 @@ import { resolveRootSessionId } from "@sokami/ui-desktop/lib/format";
 import { z } from "zod";
 import { SwarmComposerBadge } from "./components/swarm-composer-badge.tsx";
 import { SwarmPanelTab, type SwarmPanelTabDeps } from "./components/swarm-panel-tab.tsx";
+import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { createSwarmViewStore } from "./store.ts";
 
@@ -86,6 +87,7 @@ export const Config = z.strictObject({});
 export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const { host, panel, sessions, models, slots, commands, i18n } = ctx;
   i18n.register("zh-CN", zhCN);
+  i18n.register("en-US", enUS);
 
   const store = createSwarmViewStore();
   let fetchSeq = 0;

@@ -139,7 +139,7 @@ test("opening creates the data directory, sets the pragmas and records its own v
   assert.equal(storage.prepare("PRAGMA synchronous").get()?.synchronous, 1);
   assert.equal(storage.prepare("PRAGMA foreign_keys").get()?.foreign_keys, 1);
   assert.equal(storage.prepare("PRAGMA busy_timeout").get()?.timeout, BUSY_TIMEOUT_MS);
-  assert.deepEqual(tables(storage), ["storage_migration"]);
+  assert.deepEqual(tables(storage), ["storage_meta", "storage_migration"]);
   const row = version(storage, "storage") as { version: number; applied_at: number };
   assert.equal(row.version, STORAGE_SCHEMA_VERSION);
   assert.ok(row.applied_at > 0);
@@ -240,7 +240,7 @@ test("a database written by a newer storage fails with storage.newer_schema and 
 test("migrate runs every version on an empty database", async (t) => {
   const storage = (await mount(t)).storage();
   storage.migrate("test", [V1, V2]);
-  assert.deepEqual(tables(storage), ["storage_migration", "test_item", "test_tag"]);
+  assert.deepEqual(tables(storage), ["storage_meta", "storage_migration", "test_item", "test_tag"]);
   assert.equal((version(storage, "test") as { version: number }).version, 2);
   storage.prepare("INSERT INTO test_item (id, n, note) VALUES ('a', 1, 'x')").run();
 });
@@ -276,7 +276,7 @@ test("migrate rejects a list that is not 1..n in order", async (t) => {
     assert.ok(error instanceof Error && !(error instanceof SokamiError));
     assert.equal(error.message, 'storage.migrate("test"): versions must be 1..n in order');
   }
-  assert.deepEqual(tables(storage), ["storage_migration"]);
+  assert.deepEqual(tables(storage), ["storage_meta", "storage_migration"]);
 });
 
 test("migrate refuses a database that is ahead of the code and runs no SQL", async (t) => {
@@ -287,7 +287,7 @@ test("migrate refuses a database that is ahead of the code and runs no SQL", asy
     StorageErrorCode.newerSchema,
   );
   assert.deepEqual(error.details, { plugin: "test", databaseVersion: 2, codeVersion: 1 });
-  assert.deepEqual(tables(storage), ["storage_migration", "test_item", "test_tag"]);
+  assert.deepEqual(tables(storage), ["storage_meta", "storage_migration", "test_item", "test_tag"]);
   assert.equal((version(storage, "test") as { version: number }).version, 2);
   // The connection is usable afterwards.
   storage.transaction(() => storage.prepare("INSERT INTO test_item (id, n) VALUES ('a', 1)").run());
@@ -304,10 +304,12 @@ test("a failing migration rolls the whole batch back, tables included", async (t
     thrown(() => storage.migrate("test", [V1, V2, broken])),
     StorageErrorCode.migrationFailed,
   );
-  assert.deepEqual(error.details, { plugin: "test", version: 3 });
+  assert.equal(error.details?.plugin, "test");
+  assert.equal(error.details?.version, 3);
+  assert.equal(typeof error.details?.backupPath, "string");
   assert.ok(error.cause instanceof Error);
   assert.match(error.cause.message, /already exists/);
-  assert.deepEqual(tables(storage), ["storage_migration", "test_item"]);
+  assert.deepEqual(tables(storage), ["storage_meta", "storage_migration", "test_item"]);
   assert.equal((version(storage, "test") as { version: number }).version, 1);
   storage.migrate("test", [V1, V2]);
   assert.equal((version(storage, "test") as { version: number }).version, 2);
@@ -525,7 +527,7 @@ test("purgeExternalPlugin drops ext_<safeId>__* objects case-insensitively witho
   const result = storage.purgeExternalPlugin("my-ext");
   assert.equal(result.droppedObjects, 5);
   assert.equal(result.removedMigration, true);
-  assert.deepEqual(tables(storage), ["ext_my_ext_pro__keep", "storage_migration", "test_item"]);
+  assert.deepEqual(tables(storage), ["ext_my_ext_pro__keep", "storage_meta", "storage_migration", "test_item"]);
   assert.equal(version(storage, "ext.my-ext"), undefined);
   assert.notEqual(version(storage, "ext.my-ext-pro"), undefined);
   assert.notEqual(version(storage, "sessions"), undefined);

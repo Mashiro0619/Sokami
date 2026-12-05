@@ -2,7 +2,7 @@
 
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { z } from "zod";
-import type { Theme } from "../shared/ipc.ts";
+import type { AppLocale, CloseBehavior, Theme } from "../shared/ipc.ts";
 
 export const DEFAULT_WIDTH = 1280;
 export const DEFAULT_HEIGHT = 800;
@@ -27,6 +27,16 @@ export interface WindowState {
   maximized: boolean;
   /** The last resolved theme; only used for the window background before the page paints. */
   theme: Theme;
+  /** What closing the last visible window does (`when_busy` | `tray` | `quit`). */
+  closeBehavior?: CloseBehavior;
+  /** Whether the Windows system tray icon stays visible even while a window is open. */
+  trayAlwaysShow?: boolean;
+  /** Whether the one-time "minimized to tray" OS notice has already been shown. */
+  trayNoticeShown?: boolean;
+  /** Last selected UI language, used by main-process dialogs, tray menu, and early renderer boot. */
+  locale?: AppLocale;
+  /** Last launched application version, used to detect post-update launches. */
+  lastLaunchedVersion?: string;
 }
 
 /** Minor fractional-DPI rounding slack (e.g. 125%/150% reporting 719x479 instead of 720x480) clamped on read. */
@@ -49,6 +59,11 @@ const windowStateSchema: z.ZodType<WindowState> = z.strictObject({
   }),
   maximized: z.boolean(),
   theme: z.enum(["light", "dark"]),
+  closeBehavior: z.enum(["when_busy", "tray", "quit"]).exactOptional(),
+  trayAlwaysShow: z.boolean().exactOptional(),
+  trayNoticeShown: z.boolean().exactOptional(),
+  locale: z.enum(["zh-CN", "en-US"]).exactOptional(),
+  lastLaunchedVersion: z.string().min(1).max(64).exactOptional(),
 });
 
 /** The outcome of reading the file: the state, nothing saved, or a file that cannot be understood. */
@@ -129,5 +144,32 @@ export function fitBounds(saved: Rect | undefined, workAreas: readonly Rect[], p
     y: saved.y,
     width: Math.min(saved.width, best.area.width),
     height: Math.min(saved.height, best.area.height),
+  };
+}
+
+const CASCADE_STEP_PX = 32;
+
+/** Computes a cascaded rect (+32px X/Y per extra window, wrapping cleanly) clamped inside visible work areas. */
+export function cascadeBounds(base: Rect, offsetIndex: number, workAreas: readonly Rect[], primary: Rect): Rect {
+  const step = ((offsetIndex % 6) + 1) * CASCADE_STEP_PX;
+  const fitted = fitBounds(
+    { x: base.x + step, y: base.y + step, width: base.width, height: base.height },
+    workAreas,
+    primary,
+  );
+  const host =
+    workAreas.find(
+      (area) =>
+        fitted.x >= area.x && fitted.y >= area.y && fitted.x < area.x + area.width && fitted.y < area.y + area.height,
+    ) ?? primary;
+  const width = Math.min(fitted.width, host.width);
+  const height = Math.min(fitted.height, host.height);
+  const maxX = host.x + host.width - width;
+  const maxY = host.y + host.height - height;
+  return {
+    x: Math.max(host.x, Math.min(fitted.x, maxX)),
+    y: Math.max(host.y, Math.min(fitted.y, maxY)),
+    width,
+    height,
   };
 }

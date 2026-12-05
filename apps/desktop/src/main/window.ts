@@ -7,7 +7,7 @@ import type {
   ContextMenuParams,
   MenuItemConstructorOptions,
 } from "electron";
-import { BOOT_ARGUMENT, type Theme } from "../shared/ipc.ts";
+import { type AppLocale, BOOT_ARGUMENT, type Theme } from "../shared/ipc.ts";
 import type { MainLog } from "./log.ts";
 import { text } from "./strings.ts";
 import { MIN_HEIGHT, MIN_WIDTH, type Rect, type WindowState, writeWindowState } from "./window-state.ts";
@@ -36,6 +36,8 @@ export interface WindowOptionsInput {
   preload: string;
   /** Absolute path of the icon used when running unpackaged; omitted in packaged builds to use the executable icon. */
   icon?: string;
+  /** Initial UI locale forwarded synchronously to the preload script. */
+  locale?: AppLocale;
   /** Whether external plugins are disabled for this run. */
   safeMode?: boolean;
   /** Whether at least one enabled external plugin exists in `<root>/plugins/registry.json`. */
@@ -74,6 +76,7 @@ export function windowOptions(input: WindowOptionsInput): BrowserWindowConstruct
       additionalArguments: [
         `${BOOT_ARGUMENT.appVersion}${input.appVersion}`,
         `${BOOT_ARGUMENT.theme}${input.theme}`,
+        ...(input.locale !== undefined ? [`${BOOT_ARGUMENT.locale}${input.locale}`] : []),
         ...(input.safeMode === true ? [BOOT_ARGUMENT.safeMode] : []),
         ...(input.hasExternalPlugins === true ? [BOOT_ARGUMENT.hasExternalPlugins] : []),
       ],
@@ -110,7 +113,7 @@ export function menuTemplate(packaged: boolean): MenuItemConstructorOptions[] {
   ];
 }
 
-/** Builds a native Chinese context menu for editable controls or selected text; returns `null` elsewhere. */
+/** Builds a localized native context menu for editable controls or selected text; returns `null` elsewhere. */
 export function buildContextMenuTemplate(
   params: Pick<ContextMenuParams, "isEditable" | "selectionText"> & {
     readonly editFlags: Pick<
@@ -189,6 +192,7 @@ export function applyBounds(window: Pick<BrowserWindow, "getBounds" | "setBounds
 /** The part of a `BrowserWindow` the state keeper uses. */
 export type TrackedWindow = Pick<BrowserWindow, "getNormalBounds" | "isMaximized"> & {
   on(event: "resize" | "move" | "maximize" | "unmaximize" | "close", listener: () => void): unknown;
+  off?(event: "resize" | "move" | "maximize" | "unmaximize" | "close", listener: () => void): unknown;
 };
 
 export interface WindowStateKeeperOptions {
@@ -199,13 +203,20 @@ export interface WindowStateKeeperOptions {
   write?: (path: string, state: WindowState) => void;
 }
 
+/** Editable non-geometry metadata fields persisted inside `window-state.json`. */
+export type WindowStateMetaPatch = Partial<
+  Pick<WindowState, "closeBehavior" | "trayAlwaysShow" | "trayNoticeShown" | "locale" | "lastLaunchedVersion">
+>;
+
 /** Holds the window state in memory and writes it to window-state.json. */
 export interface WindowStateKeeper {
   current(): WindowState;
-  /** Follows the window: a delayed write after it moved or resized, an immediate one when it closes. */
-  track(window: TrackedWindow): void;
+  /** Follows the window: a delayed write after it moved or resized, an immediate one when it closes. Returns cleanup. */
+  track(window: TrackedWindow): () => void;
   /** Stores the resolved theme and writes at once when it changed. Throws when the write fails. */
   rememberTheme(theme: Theme): void;
+  /** Merges non-geometry preferences (`closeBehavior`, `trayAlwaysShow`, `locale`, etc.) and writes immediately. Returns `false` if disk write failed. */
+  updateMeta(patch: WindowStateMetaPatch): boolean;
   /** Stops all further writes (used right before migrating or deleting the old home directory). */
   stop(): void;
   /** Resumes writes if an in-progress home migration failed and fell back to the current home. */
@@ -237,8 +248,9 @@ export function createWindowStateKeeper(options: WindowStateKeeperOptions): Wind
   return {
     current: () => state,
     track(window) {
+      let active = true;
       const changed = (): void => {
-        if (stopped) return;
+        if (stopped || !active) return;
         const bounds = window.getNormalBounds();
         state = {
           ...state,
@@ -253,18 +265,47 @@ export function createWindowStateKeeper(options: WindowStateKeeperOptions): Wind
         clearTimeout(timer);
         timer = setTimeout(save, WINDOW_STATE_SAVE_DELAY_MS);
       };
+      const onClose = (): void => {
+        if (active) save();
+      };
       window.on("resize", changed);
       window.on("move", changed);
       window.on("maximize", changed);
       window.on("unmaximize", changed);
-      window.on("close", () => {
-        save();
-      });
+      window.on("close", onClose);
+      return () => {
+        active = false;
+        window.off?.("resize", changed);
+        window.off?.("move", changed);
+        window.off?.("maximize", changed);
+        window.off?.("unmaximize", changed);
+        window.off?.("close", onClose);
+      };
     },
     rememberTheme(theme) {
       if (theme === state.theme) return;
       state = { ...state, theme };
       if (!save()) throw new Error("window-state.json could not be written");
+    },
+    updateMeta(patch) {
+      let changed = false;
+      const next: WindowState = { ...state };
+      for (const key of [
+        "closeBehavior",
+        "trayAlwaysShow",
+        "trayNoticeShown",
+        "locale",
+        "lastLaunchedVersion",
+      ] as const) {
+        const value = patch[key];
+        if (value !== undefined && next[key] !== value) {
+          (next as unknown as Record<string, unknown>)[key] = value;
+          changed = true;
+        }
+      }
+      if (!changed) return true;
+      state = next;
+      return save();
     },
     stop() {
       stopped = true;

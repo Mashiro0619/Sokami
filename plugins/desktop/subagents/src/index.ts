@@ -19,6 +19,7 @@ import { z } from "zod";
 import { SubagentApprovalNotice, SubagentHeader } from "./components/subagent-bar.tsx";
 import { type SubagentsSettingsInjected, SubagentsSettingsSection } from "./components/subagents-settings-section.tsx";
 import { WorktreeNewButton } from "./components/worktree-new-button.tsx";
+import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 
 export interface SubagentsClient {
@@ -59,6 +60,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const models = ctx.models;
   const settings = ctx.settings;
   ctx.i18n.register("zh-CN", zhCN);
+  ctx.i18n.register("en-US", enUS);
 
   const subagentsStore = createStore<readonly SubagentInfo[]>([]);
   const connectedStore = createStore<boolean>(host.connection.getSnapshot().state === "connected");

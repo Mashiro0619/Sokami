@@ -1,0 +1,47 @@
+// English (`en-US`) dictionary for `@sokami/desktop-projects`.
+
+import type { Dictionary } from "@sokami/desktop-i18n";
+import type { zhCN } from "./zh-CN.ts";
+
+export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"projects"> = {
+  "projects.sidebar.label": "Projects",
+  "projects.sidebar.add": "Add Project",
+  "projects.sidebar.emptyAdd": "Add local project folder…",
+  "projects.sidebar.loading": "Loading projects…",
+  "projects.sidebar.loadFailed": "Could not load projects.",
+  "projects.sidebar.retry": "Retry",
+  "projects.sidebar.disconnected": "Disconnected from Host",
+  "projects.row.newSession": "New session in this project",
+  "projects.row.more": "More actions",
+  "projects.row.folderMissing": "Folder not found: {path}",
+  "projects.row.dismissError": "Dismiss",
+  "projects.menu.rename": "Rename",
+  "projects.menu.reveal": "Reveal in Explorer",
+  "projects.menu.relocate": "Relocate…",
+  "projects.menu.remove": "Remove Project",
+  "projects.command.add": "Add Project",
+  "projects.command.rename": "Rename Project",
+  "projects.command.reveal": "Reveal in Explorer",
+  "projects.command.relocate": "Relocate Project",
+  "projects.command.remove": "Remove Project",
+  "projects.add.dialogTitle": "Select Project Folder",
+  "projects.add.exists": "This folder has already been added.",
+  "projects.add.notFound": "Cannot add: folder not found.",
+  "projects.add.inaccessible": "Cannot add: folder is inaccessible.",
+  "projects.add.failed": "Could not add project.",
+  "projects.rename.label": "Project name",
+  "projects.rename.failed": "Could not rename project.",
+  "projects.relocate.dialogTitle": "Select New Folder for “{name}”",
+  "projects.relocate.inUse": "This folder is already registered as “{name}”.",
+  "projects.relocate.inUseUnknown": "This folder is already registered as another project.",
+  "projects.relocate.pathFailed": "Cannot use this folder.",
+  "projects.relocate.failed": "Could not relocate project.",
+  "projects.reveal.failed": "Could not reveal folder in Explorer.",
+  "projects.remove.title": "Remove project “{name}”?",
+  "projects.remove.body":
+    "Only removes it from Sokami; files on disk are untouched. Its sessions move to the “Sessions” group.",
+  "projects.remove.cancel": "Cancel",
+  "projects.remove.confirm": "Remove Project",
+  "projects.remove.failed": "Could not remove project.",
+  "projects.error.notFound": "This project no longer exists.",
+};

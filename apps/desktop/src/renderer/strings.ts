@@ -1,7 +1,6 @@
-// The dictionary of the startup view and the startup failure view. zh-CN only; the entry does not go through i18n.
+// Bilingual (`zh-CN` / `en-US`) dictionary for the startup view and startup failure view (runs before i18n mounts).
 
-/** Every sentence the two views can show. `{name}` marks a parameter. */
-export const strings = {
+const zhCN = {
   "boot.name": "Sokami",
   "boot.starting": "正在启动…",
   "failure.title": "Sokami 无法启动",
@@ -31,16 +30,65 @@ export const strings = {
   "failure.actionFailed": "操作没有完成。",
 } as const;
 
+/** Every sentence the two views can show. `{name}` marks a parameter. */
+export const strings = zhCN;
+
 /** A key of the dictionary. */
-export type StringKey = keyof typeof strings;
+export type StringKey = keyof typeof zhCN;
+
+export const enUS: Record<StringKey, string> = {
+  "boot.name": "Sokami",
+  "boot.starting": "Starting…",
+  "failure.title": "Sokami Failed to Start",
+  "failure.profile": "There is an error in profile.patch.json. Fix it and reopen Sokami.",
+  "failure.hostPlugin": "Host plugin {id} failed to start: {message}",
+  "failure.hostWaiting": "Some Host plugins are waiting on missing dependencies.",
+  "failure.hostNotStarted": "The Host background process did not start.",
+  "failure.versionMismatch": "The UI and Host versions do not match. Reinstalling Sokami should fix this.",
+  "failure.desktopPlugin": "Desktop plugin {id} failed to start: {message}",
+  "failure.desktopWaiting": "Some desktop plugins are waiting on missing dependencies.",
+  "failure.hostNoResponse": "The Host process is not responding. Wait again or quit and reopen Sokami.",
+  "failure.desktopNoResult": "The interface did not finish starting. Please try again.",
+  "failure.entryError": "An error occurred while starting the interface.",
+  "failure.rootEmpty": "No interface could be rendered. Check disabled plugins in profile.patch.json.",
+  "failure.rootFailed": "The interface encountered an error and could not continue.",
+  "failure.code.storage.newer_schema": "Data was created by a newer version of Sokami and cannot be read.",
+  "failure.code.storage.open_failed": "Could not open the database.",
+  "failure.code.storage.migration_failed": "Data upgrade failed. Your previous data remains intact.",
+  "failure.code.logger.open_failed": "Could not write to the log file.",
+  "failure.details": "Details",
+  "failure.copy": "Copy",
+  "failure.copied": "Copied",
+  "failure.retry": "Retry",
+  "failure.retrySafeMode": "Retry Without Plugins",
+  "failure.restartingHost": "Restarting background process (up to 10s)…",
+  "failure.openLogs": "Open Logs Folder",
+  "failure.actionFailed": "Action could not be completed.",
+};
+
+function currentBootLocale(): "zh-CN" | "en-US" {
+  // Prefer live `<html lang>` over immutable `boot.locale` so mid-session switches update late crash views.
+  if (typeof document !== "undefined") {
+    const lang = document.documentElement?.lang;
+    if (lang === "en-US" || lang === "zh-CN") return lang;
+  }
+  const fromBridge =
+    typeof window !== "undefined"
+      ? (window as unknown as { sokami?: { boot?: { locale?: string } } }).sokami?.boot?.locale
+      : undefined;
+  return fromBridge === "en-US" ? "en-US" : "zh-CN";
+}
 
 /** Returns the sentence for `key` with its parameters filled in. */
-export function t(key: StringKey, params: Record<string, string> = {}): string {
-  return strings[key].replace(/\{(\w+)\}/g, (placeholder, name: string) => params[name] ?? placeholder);
+export function t(key: StringKey, params: Record<string, string> = {}, locale?: "zh-CN" | "en-US"): string {
+  const table = (locale ?? currentBootLocale()) === "en-US" ? enUS : zhCN;
+  return table[key].replace(/\{(\w+)\}/g, (placeholder, name: string) =>
+    Object.hasOwn(params, name) ? (params[name] ?? placeholder) : placeholder,
+  );
 }
 
 /** The sentence for a startup error code of a plugin, when the dictionary has one. */
 export function codeKey(code: string | undefined): StringKey | undefined {
   const key = `failure.code.${code}`;
-  return key in strings ? (key as StringKey) : undefined;
+  return key in zhCN ? (key as StringKey) : undefined;
 }

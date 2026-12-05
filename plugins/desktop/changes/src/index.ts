@@ -18,6 +18,7 @@ import { ChangesReviewTab, type ChangesReviewTabDeps } from "./components/change
 import { ChangesSettingsSection } from "./components/changes-settings-section.tsx";
 import { TurnChangesCard } from "./components/turn-changes-card.tsx";
 import type { ChangesSettingsInjected, ReviewTabActions, TurnChangesCardInjected } from "./entries.ts";
+import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { FILE_LIST_WIDTH } from "./review-helpers.ts";
 import {
@@ -57,6 +58,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const settings = ctx.settings;
   const i18n = ctx.i18n;
   i18n.register("zh-CN", zhCN);
+  i18n.register("en-US", enUS);
 
   settings.define(DIFF_MODE_SETTING, { schema: diffModeSchema, default: "unified" });
   settings.define(AUTO_OPEN_REVIEW_SETTING, { schema: autoOpenReviewSchema, default: false });

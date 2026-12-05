@@ -13,6 +13,7 @@ import type {
 } from "electron";
 import { z } from "zod";
 import {
+  type AppLocale,
   type BrowserViewportRequest,
   type BrowserViewportResult,
   type ChangeHomeOptions,
@@ -21,12 +22,15 @@ import {
   type HomeTargetInspection,
   type HostStatus,
   type IpcInvoke,
+  type NativeActivityCounts,
   type NativeNotificationPayload,
   type NativePaths,
   type OpenInIdeRequest,
   type RelaunchOptions,
   type SystemFont,
   type Theme,
+  type TrayPrefs,
+  type UpdateState,
 } from "../shared/ipc.ts";
 import { isFullAbsolutePath } from "./data-root.ts";
 import type { MainLog } from "./log.ts";
@@ -36,6 +40,9 @@ import { TITLE_BAR_HEIGHT } from "./window.ts";
 const none = z.tuple([]);
 const color = z.string().regex(/^#[0-9a-fA-F]{6}$/, "must be #rrggbb");
 const theme = z.enum(["light", "dark"]);
+const appLocale = z.enum(["zh-CN", "en-US"]);
+const closeBehavior = z.enum(["when_busy", "tray", "quit"]);
+const revision = z.number().int().min(1).max(1_000_000_000);
 
 const externalUrl = z
   .string()
@@ -86,9 +93,25 @@ export const ipcSchemas = {
     z.tuple([z.strictObject({ disablePlugins: z.boolean().exactOptional() })]),
   ]),
   "sokami:app:relaunch": z.union([none, z.tuple([z.strictObject({ safeMode: z.boolean().exactOptional() })])]),
+  "sokami:app:set-locale": z.tuple([appLocale]),
+  "sokami:app:open-chromium-licenses": none,
+  "sokami:app:activity": none,
   "sokami:window:is-focused": none,
   "sokami:window:flash-frame": z.tuple([z.boolean()]),
   "sokami:window:set-title-bar-overlay": z.tuple([z.strictObject({ color, symbolColor: color })]),
+  "sokami:window:open-new": none,
+  "sokami:tray:get-prefs": none,
+  "sokami:tray:set-prefs": z.tuple([
+    z.strictObject({
+      closeBehavior: closeBehavior.exactOptional(),
+      alwaysShow: z.boolean().exactOptional(),
+    }),
+  ]),
+  "sokami:update:get-state": none,
+  "sokami:update:check": none,
+  "sokami:update:download": z.tuple([revision]),
+  "sokami:update:cancel-download": none,
+  "sokami:update:install": z.tuple([revision]),
   "sokami:theme:system": none,
   "sokami:theme:remember": z.tuple([theme]),
   "sokami:fonts:list": none,
@@ -268,6 +291,27 @@ export interface IpcOptions {
   };
   /** Relaunches the desktop application (optional when omitted in unit tests). */
   relaunchApp?(options?: RelaunchOptions): Promise<void> | void;
+  /** Opens a new desktop window sharing the same Host process. */
+  openNewWindow?(): Promise<void> | void;
+  /** Persists and applies the main-process UI locale. */
+  setLocale?(locale: AppLocale): void;
+  /** Opens Electron's bundled `LICENSES.chromium.html` in the default browser. */
+  openChromiumLicenses?(): Promise<void>;
+  /** Returns current aggregated background activity counts. */
+  getActivity?(): NativeActivityCounts;
+  /** System tray & close-behavior preferences controller. */
+  tray?: {
+    getPrefs(): TrayPrefs;
+    setPrefs(patch: Partial<TrayPrefs>): TrayPrefs;
+  };
+  /** Three-target desktop updater controller. */
+  update?: {
+    getState(): UpdateState;
+    check(): Promise<void>;
+    download(expectedRevision: number): Promise<void>;
+    cancelDownload(): Promise<void>;
+    install(expectedRevision: number): Promise<void>;
+  };
   /** Stores the resolved theme in window-state.json; throws when the file cannot be written. */
   rememberTheme(resolved: Theme): void;
   /** Enumerates font families installed on the OS. */
@@ -349,6 +393,26 @@ export function registerIpc(options: IpcOptions): void {
     await options.relaunchApp?.(relaunchOptions);
     return undefined;
   });
+  handle("sokami:app:set-locale", (_event, locale) => {
+    options.setLocale?.(locale);
+    return undefined;
+  });
+  handle("sokami:app:open-chromium-licenses", async () => {
+    await options.openChromiumLicenses?.();
+    return undefined;
+  });
+  handle("sokami:app:activity", () => {
+    return (
+      options.getActivity?.() ?? {
+        total: 0,
+        runningTurns: 0,
+        backgroundJobs: 0,
+        runningTerminals: 0,
+        pluginInstalls: 0,
+        downloadingUpdate: false,
+      }
+    );
+  });
 
   handle("sokami:window:is-focused", (event) => windowOf(event).isFocused());
   handle("sokami:window:flash-frame", (event, flash) => {
@@ -361,6 +425,49 @@ export function registerIpc(options: IpcOptions): void {
       symbolColor: colors.symbolColor,
       height: TITLE_BAR_HEIGHT,
     });
+    return undefined;
+  });
+  handle("sokami:window:open-new", async () => {
+    await options.openNewWindow?.();
+    return undefined;
+  });
+
+  handle("sokami:tray:get-prefs", (): TrayPrefs => {
+    return options.tray?.getPrefs() ?? { closeBehavior: "when_busy", alwaysShow: false };
+  });
+  handle("sokami:tray:set-prefs", (_event, patch): TrayPrefs => {
+    if (options.tray === undefined) {
+      return {
+        closeBehavior: patch.closeBehavior ?? "when_busy",
+        alwaysShow: patch.alwaysShow ?? false,
+      };
+    }
+    return options.tray.setPrefs(patch);
+  });
+
+  handle("sokami:update:get-state", (): UpdateState => {
+    return (
+      options.update?.getState() ?? {
+        status: "unsupported",
+        reason: "unpackaged",
+        installMode: "unpackaged",
+      }
+    );
+  });
+  handle("sokami:update:check", async () => {
+    await options.update?.check();
+    return undefined;
+  });
+  handle("sokami:update:download", async (_event, expectedRevision) => {
+    await options.update?.download(expectedRevision);
+    return undefined;
+  });
+  handle("sokami:update:cancel-download", async () => {
+    await options.update?.cancelDownload();
+    return undefined;
+  });
+  handle("sokami:update:install", async (_event, expectedRevision) => {
+    await options.update?.install(expectedRevision);
     return undefined;
   });
 

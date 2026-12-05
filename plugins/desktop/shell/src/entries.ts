@@ -2,7 +2,15 @@
 
 import type { CommandState } from "@sokami/desktop-commands";
 import type { ConnectionState } from "@sokami/desktop-connection";
-import type { ChangeHomeOptions, HomeTargetInspection, StageArtifactRequest } from "@sokami/desktop-native";
+import type { Locale } from "@sokami/desktop-i18n";
+import type {
+  ChangeHomeOptions,
+  HomeTargetInspection,
+  NativeActivityCounts,
+  StageArtifactRequest,
+  TrayPrefs,
+  UpdateState,
+} from "@sokami/desktop-native";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
 import type { Source } from "@sokami/store";
 import type { ShellView } from "./types.ts";
@@ -89,17 +97,44 @@ export interface WorkbenchTogglesInjected {
   onToggleBottom(): void;
 }
 
+/** The slots the about page renders. */
+export const ABOUT_CHILDREN = {
+  "about.section": "list",
+} as const;
+
 export interface AboutInjected {
+  sources: {
+    locale: Source<Locale>;
+    trayPrefs: Source<TrayPrefs>;
+    updateState: Source<UpdateState>;
+  };
   appVersion: string;
   license: string;
   /** `null` while the project has no public address. */
   projectUrl: string | null;
+  onSetLocale(locale: Locale): void;
+  onSetTrayPrefs(patch: Partial<TrayPrefs>): Promise<TrayPrefs>;
+  onNewWindow(): Promise<void>;
+  onCheckUpdate(): Promise<void>;
+  onDownloadUpdate(revision: number): Promise<void>;
+  onCancelDownload(): Promise<void>;
+  onInstallUpdate(revision: number): Promise<void>;
+  onGetActivity(): Promise<NativeActivityCounts>;
+  onOpenExternal(url: string): Promise<void>;
+  onOpenChromiumLicenses(): Promise<void>;
   onOpenFolder(which: "root" | "data" | "logs"): void;
   onPickHomeFolder(): Promise<string | null>;
   onInspectHomeTarget(target: string): Promise<HomeTargetInspection>;
   onChangeHome(options: ChangeHomeOptions): Promise<boolean>;
   /** Rejects when the link could not be opened. */
   onOpenProject(): Promise<void>;
+}
+
+export interface UpdateBannerInjected {
+  sources: {
+    updateState: Source<UpdateState>;
+  };
+  onOpenAbout(): void;
 }
 
 export type RootProps = SlotComponentProps<"root", typeof ROOT_CHILDREN, ShellViewStore, RootInjected>;
@@ -123,10 +158,11 @@ export type WorkbenchTogglesProps = SlotComponentProps<
   ShellViewStore,
   WorkbenchTogglesInjected
 >;
-export type AboutPageProps = SlotComponentProps<
-  "settings.page",
+export type AboutPageProps = SlotComponentProps<"settings.page", typeof ABOUT_CHILDREN, ShellViewStore, AboutInjected>;
+export type UpdateBannerProps = SlotComponentProps<
+  "workbench.sidebar.bottom",
   // biome-ignore lint/complexity/noBannedTypes: `{}` is "declares no slots", as the slot types write it.
   {},
   ShellViewStore,
-  AboutInjected
+  UpdateBannerInjected
 >;

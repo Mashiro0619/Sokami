@@ -4,22 +4,26 @@ import { type Context, Service } from "@deepseek-ai/cordis";
 import { createStore, type Source } from "@sokami/store";
 import { z } from "zod";
 import { LICENSE, PROJECT_URL } from "./about.ts";
-import { TOGGLE_ASIDE, TOGGLE_BOTTOM, TOGGLE_SIDEBAR } from "./commands.ts";
+import { NEW_WINDOW, TOGGLE_ASIDE, TOGGLE_BOTTOM, TOGGLE_SIDEBAR } from "./commands.ts";
 import { AboutPage } from "./components/about-page.tsx";
 import { ShellRoot } from "./components/root.tsx";
 import { SidebarToggle } from "./components/sidebar-toggle.tsx";
+import { UpdateSidebarBanner } from "./components/update-sidebar-banner.tsx";
 import { Workbench } from "./components/workbench.tsx";
 import { WorkbenchToggles } from "./components/workbench-toggles.tsx";
 import {
+  ABOUT_CHILDREN,
   type AboutInjected,
   ROOT_CHILDREN,
   type RootInjected,
   SIDEBAR_TOGGLE_ID,
   type SidebarToggleInjected,
+  type UpdateBannerInjected,
   WORKBENCH_CHILDREN,
   type WorkbenchInjected,
   type WorkbenchTogglesInjected,
 } from "./entries.ts";
+import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { createShellModel } from "./model.ts";
 import { createRestartControl } from "./restart.ts";
@@ -126,6 +130,30 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const host = ctx.host;
   const native = ctx.native;
   ctx.i18n.register("zh-CN", zhCN);
+  ctx.i18n.register("en-US", enUS);
+
+  let applyingFromSetting = false;
+  const persistReloadLocaleHint = (next: "zh-CN" | "en-US"): void => {
+    try {
+      sessionStorage.setItem("sokami:locale", next);
+    } catch {
+      // Ignore storage unavailability in restricted contexts.
+    }
+  };
+  ctx.effect(() => {
+    let lastNotified = ctx.i18n.locale.getSnapshot();
+    persistReloadLocaleHint(lastNotified);
+    return ctx.i18n.locale.subscribe(() => {
+      const next = ctx.i18n.locale.getSnapshot();
+      if (next === lastNotified) return;
+      lastNotified = next;
+      persistReloadLocaleHint(next);
+      // Avoid N-window IPC fan-out when mirroring a remote `settings/changed` broadcast.
+      if (!applyingFromSetting) {
+        native.app.setLocale(next).catch((error: unknown) => logger.warn("sync main locale failed", { error }));
+      }
+    });
+  });
 
   const store = createShellViewStore();
   const narrow = createStore(false);
@@ -230,6 +258,14 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       model.toggleBottom();
     },
   });
+  ctx.commands.register({
+    id: NEW_WINDOW,
+    title: "shell.command.newWindow",
+    keys: ["Ctrl+Shift+N"],
+    run: () => {
+      void native.window.openNew().catch((error: unknown) => logger.error("open new window failed", { error }));
+    },
+  });
 
   const restart = createRestartControl({
     store,
@@ -315,17 +351,54 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     WorkbenchToggles,
   );
 
+  const runAnyCommand = ctx.commands.run.bind(ctx.commands) as (id: string, arg?: unknown) => Promise<unknown>;
+  ctx.slots.register(
+    {
+      name: "workbench.sidebar.bottom",
+      id: "update-banner",
+      order: 5,
+      store,
+      inject: (): UpdateBannerInjected => ({
+        sources: { updateState: native.update.state },
+        onOpenAbout: () => {
+          void runAnyCommand("settings.open", { page: "about" }).catch((error: unknown) => {
+            logger.warn("failed to open about settings page from update banner", { error });
+          });
+        },
+      }),
+    },
+    UpdateSidebarBanner,
+  );
+
   ctx.slots.register(
     {
       name: "settings.page",
       key: "about",
       order: 99,
+      children: ABOUT_CHILDREN,
       meta: { title: "shell.about.title", icon: "Info", keywords: "shell.about.keywords" },
       store,
       inject: (): AboutInjected => ({
+        sources: {
+          locale: ctx.i18n.locale,
+          trayPrefs: native.tray.prefs,
+          updateState: native.update.state,
+        },
         appVersion: native.appVersion,
         license: LICENSE,
         projectUrl: PROJECT_URL,
+        onSetLocale: (nextLocale) => {
+          ctx.i18n.setLocale(nextLocale);
+        },
+        onSetTrayPrefs: (patch) => native.tray.setPrefs(patch),
+        onNewWindow: () => native.window.openNew(),
+        onCheckUpdate: () => native.update.check(),
+        onDownloadUpdate: (rev) => native.update.download(rev),
+        onCancelDownload: () => native.update.cancelDownload(),
+        onInstallUpdate: (rev) => native.update.install(rev),
+        onGetActivity: () => native.app.activity(),
+        onOpenExternal: (url) => native.shell.openExternal(url),
+        onOpenChromiumLicenses: () => native.app.openChromiumLicenses(),
         onOpenFolder: (which) => {
           native.shell
             .openFolder(which)
@@ -360,7 +433,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     apply(child: Context): void {
       try {
         const settings = child.settings;
-        const { width, collapsed, asideWidth, asideOpen, bottomHeight, bottomOpen, terminalDock } = sidebarSettings;
+        const { width, collapsed, asideWidth, asideOpen, bottomHeight, bottomOpen, terminalDock, locale } =
+          sidebarSettings;
         settings.define(width.key, { schema: width.schema, default: width.default });
         settings.define(collapsed.key, { schema: collapsed.schema, default: collapsed.default });
         settings.define(asideWidth.key, { schema: asideWidth.schema, default: asideWidth.default });
@@ -368,6 +442,81 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         settings.define(bottomHeight.key, { schema: bottomHeight.schema, default: bottomHeight.default });
         settings.define(bottomOpen.key, { schema: bottomOpen.schema, default: bottomOpen.default });
         settings.define(terminalDock.key, { schema: terminalDock.schema, default: terminalDock.default });
+        settings.define(locale.key, { schema: locale.schema, default: locale.default });
+
+        // Live bidirectional locale sync across all open windows & across app restarts.
+        // Tracks `writeSeq` & `pendingLocale` so rapid `zh-CN -> en-US -> zh-CN` toggles never drop the second write.
+        const localeSource = settings.source(locale.key);
+        let localeArrived = false;
+        let localeTouched = false;
+        let writeSeq = 0;
+        let pendingLocale: "zh-CN" | "en-US" | null = null;
+        const applyRemoteLocale = (target: "zh-CN" | "en-US", syncMain: boolean): void => {
+          if (target === ctx.i18n.locale.getSnapshot()) return;
+          applyingFromSetting = true;
+          try {
+            ctx.i18n.setLocale(target);
+          } finally {
+            applyingFromSetting = false;
+          }
+          if (syncMain) {
+            native.app.setLocale(target).catch((error: unknown) => logger.warn("sync main locale failed", { error }));
+          }
+        };
+        const writeLocale = (next: "zh-CN" | "en-US"): void => {
+          const seq = ++writeSeq;
+          pendingLocale = next;
+          void settings.set(locale.key, next).then(
+            () => {
+              if (writeSeq === seq) pendingLocale = null;
+            },
+            (error: unknown) => {
+              logger.warn("locale setting not saved", { error });
+              if (writeSeq === seq) {
+                pendingLocale = null;
+                const authoritative = localeSource.getSnapshot();
+                if (authoritative !== undefined) applyRemoteLocale(authoritative, true);
+              }
+            },
+          );
+        };
+        const onSavedLocale = (): void => {
+          const savedLocale = localeSource.getSnapshot();
+          if (savedLocale === undefined) return;
+          const isInitial = !localeArrived;
+          if (isInitial) {
+            localeArrived = true;
+            if (localeTouched) {
+              const localValue = ctx.i18n.locale.getSnapshot();
+              if (localValue !== savedLocale) writeLocale(localValue);
+              return;
+            }
+          }
+          // Ignore stale echoes while a newer local write is still in flight.
+          if (pendingLocale !== null) {
+            if (savedLocale === pendingLocale) pendingLocale = null;
+            return;
+          }
+          applyRemoteLocale(savedLocale, isInitial);
+        };
+        const offSavedLocale = localeSource.subscribe(onSavedLocale);
+        const offLocalLocale = ctx.i18n.locale.subscribe(() => {
+          if (applyingFromSetting) return;
+          const next = ctx.i18n.locale.getSnapshot();
+          if (!localeArrived) {
+            localeTouched = true;
+            return;
+          }
+          const latestTarget = pendingLocale ?? localeSource.getSnapshot();
+          if (latestTarget !== next) {
+            writeLocale(next);
+          }
+        });
+        onSavedLocale();
+        child.effect(() => () => {
+          offSavedLocale();
+          offLocalLocale();
+        });
         const undo = createSidebarPersistence({
           store,
           width: {

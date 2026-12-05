@@ -7,6 +7,7 @@ import { z } from "zod";
 import { createProjectsCommands } from "./commands.ts";
 import { ProjectsSection } from "./components/projects-section.tsx";
 import { SECTION_CHILDREN, type SectionInjected } from "./entries.ts";
+import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { createProjectsModel } from "./model.ts";
 import { ProjectsService } from "./service.ts";
@@ -36,6 +37,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const settings = ctx.settings;
   const i18n = ctx.i18n;
   ctx.i18n.register("zh-CN", zhCN);
+  ctx.i18n.register("en-US", enUS);
 
   const connected = (): boolean => host.connection.getSnapshot().state === "connected";
   const model = createProjectsModel({

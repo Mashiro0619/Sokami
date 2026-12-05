@@ -15,6 +15,7 @@ import { createStore } from "@sokami/store";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { z } from "zod";
 import { SkillsSettingsPage, type SkillsViewState } from "./components/skills-settings-page.tsx";
+import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 
 export const name = "skills";
@@ -38,6 +39,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const native = ctx.native;
   const i18n = ctx.i18n;
   i18n.register("zh-CN", zhCN);
+  i18n.register("en-US", enUS);
 
   const stateStore = createStore<SkillsViewState>({
     loading: false,

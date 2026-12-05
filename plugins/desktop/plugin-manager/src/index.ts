@@ -12,6 +12,7 @@ import { createStore } from "@sokami/store";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { z } from "zod";
 import { PluginsSettingsPage } from "./components/plugins-settings-page.tsx";
+import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { INITIAL_PLUGIN_VIEW_STATE, type PluginManagerViewState, recordInstallJobProgress } from "./state.ts";
 
@@ -28,6 +29,7 @@ export const Config = z.strictObject({});
 export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const { host, native, commands, slots, i18n, logger } = ctx;
   i18n.register("zh-CN", zhCN);
+  i18n.register("en-US", enUS);
 
   const viewStore = createStore<PluginManagerViewState>(INITIAL_PLUGIN_VIEW_STATE);
   const connectedStore = createStore<boolean>(host.connection.getSnapshot().state === "connected");

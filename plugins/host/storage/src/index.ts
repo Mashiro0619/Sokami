@@ -6,8 +6,8 @@ import type {} from "@sokami/host-platform";
 import { openDatabase } from "./database.ts";
 import { StorageService } from "./service.ts";
 
-export { StorageErrorCode } from "./database.ts";
-export type { Migration, StorageService } from "./service.ts";
+export { createDatabaseBackup, MAX_RETAINED_BACKUPS, StorageErrorCode } from "./database.ts";
+export type { Migration, StorageService, StorageServiceOptions } from "./service.ts";
 
 declare module "@deepseek-ai/cordis" {
   interface Context {
@@ -18,10 +18,22 @@ declare module "@deepseek-ai/cordis" {
 export const name = "storage";
 export const inject = ["platform"];
 
-/** Opens the database and provides the service. Throws `storage.open_failed` or `storage.newer_schema`. */
+/** Opens the database and provides the service. Throws `storage.open_failed`, `storage.newer_schema`, or `storage.backup_failed`. */
 export function apply(ctx: Context): void {
   const logger = ctx.logger;
-  const db = openDatabase(ctx.platform.paths().data, Date.now);
+  const dataDir = ctx.platform.paths().data;
+  const appVersion = ctx.platform.appVersion;
+  let initialBackupPath: string | null = null;
+  const db = openDatabase(dataDir, Date.now, {
+    appVersion,
+    onBackupCreated: (backupPath) => {
+      initialBackupPath = backupPath;
+      logger.info("created pre-upgrade database backup", { backupPath, appVersion });
+    },
+    onExistingUpgradeBackup: (backupPath) => {
+      initialBackupPath = backupPath;
+    },
+  });
   // Plugins that use the database finish their cleanup before this one runs.
   ctx.effect(() => () => {
     try {
@@ -32,5 +44,5 @@ export function apply(ctx: Context): void {
     }
     db.close();
   });
-  new StorageService(ctx, db, Date.now);
+  new StorageService(ctx, db, Date.now, { dataDirectory: dataDir, appVersion, initialBackupPath });
 }

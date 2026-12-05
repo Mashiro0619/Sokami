@@ -1,12 +1,14 @@
-// NativeService: ctx.native. Forwards to the preload bridge and fans the two change events out to plugin listeners.
+// NativeService: ctx.native. Forwards to the preload bridge and fans system, tray, update, and notification events out to plugins.
 
 import { type Context, Service } from "@deepseek-ai/cordis";
 import type { Source } from "@sokami/store";
 import type {
+  AppLocale,
   BrowserViewportBounds,
   BrowserViewportRequest,
   BrowserViewportResult,
   ChangeHomeOptions,
+  CloseBehavior,
   DialogFileFilter,
   ExternalIde,
   ExternalIdeKind,
@@ -15,6 +17,8 @@ import type {
   HomeTargetInspection,
   HomeTargetRejectReason,
   HomeTargetState,
+  InstallMode,
+  NativeActivityCounts,
   NativeNotificationClickEvent,
   NativeNotificationPayload,
   NativePaths,
@@ -26,13 +30,17 @@ import type {
   StageArtifactRequest,
   SystemFont,
   SystemTheme,
+  TrayPrefs,
+  UpdateState,
 } from "./bridge.ts";
 
 export type {
+  AppLocale,
   BrowserViewportBounds,
   BrowserViewportRequest,
   BrowserViewportResult,
   ChangeHomeOptions,
+  CloseBehavior,
   DialogFileFilter,
   ExternalIde,
   ExternalIdeKind,
@@ -41,6 +49,8 @@ export type {
   HomeTargetInspection,
   HomeTargetRejectReason,
   HomeTargetState,
+  InstallMode,
+  NativeActivityCounts,
   NativeNotificationClickEvent,
   NativeNotificationPayload,
   NativePaths,
@@ -52,6 +62,8 @@ export type {
   StageArtifactRequest,
   SystemFont,
   SystemTheme,
+  TrayPrefs,
+  UpdateState,
 };
 
 /** The system capabilities the preload exposes; implemented by `apps/desktop`. */
@@ -61,6 +73,8 @@ export interface NativeBridge {
     flashFrame(flash: boolean): Promise<void>;
     /** Both colours are `#rrggbb`. */
     setTitleBarOverlay(colors: { color: string; symbolColor: string }): Promise<void>;
+    /** Opens an additional desktop window sharing the same Host process. */
+    openNew?(): Promise<void>;
   };
   theme: {
     system(): Promise<SystemTheme>;
@@ -104,8 +118,26 @@ export interface NativeBridge {
     showItemInFolder(path: string): Promise<void>;
     openFolder(which: "root" | "data" | "logs" | "plugins"): Promise<void>;
   };
+  /** Optional system tray & close-behavior preferences (present on desktop Electron shell). */
+  tray?: {
+    getPrefs(): Promise<TrayPrefs>;
+    setPrefs(patch: Partial<TrayPrefs>): Promise<TrayPrefs>;
+    onPrefsChanged(listener: (prefs: TrayPrefs) => void): () => void;
+  };
+  /** Optional three-target desktop updater bridge (present on desktop Electron shell). */
+  update?: {
+    getState(): Promise<UpdateState>;
+    onStateChanged(listener: (state: UpdateState) => void): () => void;
+    check(): Promise<void>;
+    download(expectedRevision: number): Promise<void>;
+    cancelDownload(): Promise<void>;
+    install(expectedRevision: number): Promise<void>;
+  };
   app: {
     relaunch(options?: RelaunchOptions): Promise<void>;
+    setLocale?(locale: AppLocale): Promise<void>;
+    openChromiumLicenses?(): Promise<void>;
+    activity?(): Promise<NativeActivityCounts>;
   };
   storage: {
     inspectTarget(target: string): Promise<HomeTargetInspection>;
@@ -121,11 +153,32 @@ export interface ListenerEntry<T> {
   readonly owner: string;
 }
 
+/** Default tray prefs used when running without the Electron tray bridge (e.g. unit tests). */
+export const DEFAULT_TRAY_PREFS: TrayPrefs = { closeBehavior: "when_busy", alwaysShow: false };
+
+/** Default update state used when running without the Electron updater bridge. */
+export const DEFAULT_UPDATE_STATE: UpdateState = {
+  status: "unsupported",
+  reason: "unpackaged",
+  installMode: "unpackaged",
+};
+
+const EMPTY_ACTIVITY_COUNTS: NativeActivityCounts = {
+  total: 0,
+  runningTurns: 0,
+  backgroundJobs: 0,
+  runningTerminals: 0,
+  pluginInstalls: 0,
+  downloadingUpdate: false,
+};
+
 /** What the service needs from `apply`. */
 export interface NativeState {
   readonly appVersion: string;
   readonly bridge: NativeBridge;
   readonly systemTheme: Source<SystemTheme>;
+  readonly trayPrefs: Source<TrayPrefs>;
+  readonly updateState: Source<UpdateState>;
   readonly notificationClickListeners: Set<ListenerEntry<NativeNotificationClickEvent>>;
 }
 
@@ -135,7 +188,7 @@ export class NativeService extends Service {
   readonly appVersion: string;
   /** Whether the system is light or dark right now; not the application's own theme. */
   readonly systemTheme: Source<SystemTheme>;
-  readonly window: NativeBridge["window"];
+  readonly window: Required<NativeBridge["window"]>;
   readonly theme: Pick<NativeBridge["theme"], "system" | "remember">;
   readonly dialog: Required<NativeBridge["dialog"]>;
   readonly browser: {
@@ -145,11 +198,22 @@ export class NativeService extends Service {
   readonly artifacts: {
     stage(request: StageArtifactRequest): Promise<string | null>;
   };
+  readonly tray: {
+    readonly prefs: Source<TrayPrefs>;
+    setPrefs(patch: Partial<TrayPrefs>): Promise<TrayPrefs>;
+  };
+  readonly update: {
+    readonly state: Source<UpdateState>;
+    check(): Promise<void>;
+    download(expectedRevision: number): Promise<void>;
+    cancelDownload(): Promise<void>;
+    install(expectedRevision: number): Promise<void>;
+  };
   readonly files: NativeBridge["files"];
   readonly fonts: NativeBridge["fonts"];
   readonly ide: NativeBridge["ide"];
   readonly shell: NativeBridge["shell"];
-  readonly app: NativeBridge["app"];
+  readonly app: Required<NativeBridge["app"]>;
   readonly storage: NativeBridge["storage"];
   private readonly state: NativeState;
 
@@ -164,6 +228,8 @@ export class NativeService extends Service {
       dialog,
       browser,
       artifacts,
+      tray,
+      update,
       files,
       fonts,
       ide,
@@ -175,6 +241,7 @@ export class NativeService extends Service {
       isFocused: () => win.isFocused(),
       flashFrame: (flash) => win.flashFrame(flash),
       setTitleBarOverlay: (colors) => win.setTitleBarOverlay(colors),
+      openNew: () => (win.openNew ? win.openNew() : Promise.resolve()),
     };
     this.theme = {
       system: () => theme.system(),
@@ -193,6 +260,17 @@ export class NativeService extends Service {
     this.artifacts = {
       stage: (request) => (artifacts ? artifacts.stage(request) : Promise.resolve(null)),
     };
+    this.tray = {
+      prefs: state.trayPrefs,
+      setPrefs: (patch) => (tray ? tray.setPrefs(patch) : Promise.resolve(state.trayPrefs.getSnapshot())),
+    };
+    this.update = {
+      state: state.updateState,
+      check: () => (update ? update.check() : Promise.resolve()),
+      download: (expectedRevision) => (update ? update.download(expectedRevision) : Promise.resolve()),
+      cancelDownload: () => (update ? update.cancelDownload() : Promise.resolve()),
+      install: (expectedRevision) => (update ? update.install(expectedRevision) : Promise.resolve()),
+    };
     this.files = {
       getPathForFile: (file) => files.getPathForFile(file),
     };
@@ -210,6 +288,10 @@ export class NativeService extends Service {
     };
     this.app = {
       relaunch: (options) => appBridge.relaunch(options),
+      setLocale: (locale) => (appBridge.setLocale ? appBridge.setLocale(locale) : Promise.resolve()),
+      openChromiumLicenses: () =>
+        appBridge.openChromiumLicenses ? appBridge.openChromiumLicenses() : Promise.resolve(),
+      activity: () => (appBridge.activity ? appBridge.activity() : Promise.resolve(EMPTY_ACTIVITY_COUNTS)),
     };
     this.storage = {
       inspectTarget: (target) => storage.inspectTarget(target),

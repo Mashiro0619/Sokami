@@ -842,6 +842,7 @@ export class PluginManagerService extends Service {
       throw error;
     } finally {
       this.activeJobs.delete(jobId);
+      this.notifyJobsChanged();
       removeOrTrashDir(this.deps.pluginsDir, tempDir, `install-${jobId}`);
     }
   }
@@ -1606,6 +1607,7 @@ export class PluginManagerService extends Service {
       throw error;
     } finally {
       this.activeJobs.delete(jobId);
+      this.notifyJobsChanged();
     }
   }
 
@@ -1868,6 +1870,15 @@ export class PluginManagerService extends Service {
     if (idx !== -1) this.mountOrder.splice(idx, 1);
   }
 
+  /** Snapshot of active plugin install/update/build-approval job IDs (for Host background activity reporting). */
+  listActiveJobIds(): readonly string[] {
+    return [...this.activeJobs.keys()];
+  }
+
+  private notifyJobsChanged(): void {
+    this.ctx.get("platform")?.notifyActivityChanged();
+  }
+
   private claimJob(rawJobId: string | undefined): { readonly jobId: string; readonly controller: AbortController } {
     const jobId = rawJobId ?? `job_${randomUUID().slice(0, 12)}`;
     if (!JOB_ID_RE.test(jobId)) {
@@ -1878,6 +1889,7 @@ export class PluginManagerService extends Service {
     }
     const controller = new AbortController();
     this.activeJobs.set(jobId, controller);
+    this.notifyJobsChanged();
     return { jobId, controller };
   }
 

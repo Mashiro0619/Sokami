@@ -24,6 +24,7 @@ import type {
   BottomTerminalProps,
   TerminalSettingsInjected,
 } from "./entries.ts";
+import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { createTerminalDataBus, createTerminalStore, terminalScopeKey } from "./store.ts";
 
@@ -90,6 +91,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const settings = ctx.settings;
   const i18n = ctx.i18n;
   i18n.register("zh-CN", zhCN);
+  i18n.register("en-US", enUS);
 
   const store = createTerminalStore();
   const dataBus = createTerminalDataBus();

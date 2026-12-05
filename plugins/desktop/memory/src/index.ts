@@ -14,6 +14,7 @@ import type { MemoryScope, MemoryType } from "@sokami/host-memory/protocol";
 import { createStore } from "@sokami/store";
 import { z } from "zod";
 import { MemorySettingsPage, type MemoryViewState } from "./components/memory-settings-page.tsx";
+import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 
 export const name = "memory";
@@ -30,6 +31,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const settings = ctx.settings;
   const i18n = ctx.i18n;
   i18n.register("zh-CN", zhCN);
+  i18n.register("en-US", enUS);
 
   const distillEnabledSrc = settings.source("memory.distillationEnabled");
   const distillModelSrc = settings.source("memory.distillationModel");

@@ -4,6 +4,7 @@
 import type { Context } from "@deepseek-ai/cordis";
 import { type BackgroundJobId, isId, type ParamsOf, type SessionId, SokamiError } from "@sokami/contracts";
 // Type only: brings in injected Host service declarations.
+import type {} from "@sokami/host-platform";
 import type {} from "@sokami/host-rpc";
 import type {} from "@sokami/host-sessions";
 import type {} from "@sokami/host-settings";
@@ -49,12 +50,40 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   let getLoadProfile = (): boolean => false;
   let notifyJobUpdated = (_job: BackgroundJobInfo): void => {};
   let notifyJobRemoved = (_jobId: BackgroundJobId): void => {};
+  let notifyActivity = (): void => {};
 
   const jobs: ShellJobManager = createShellJobManager({
     now: Date.now,
-    onJobUpdated: (job) => notifyJobUpdated(job),
-    onJobRemoved: (jobId) => notifyJobRemoved(jobId),
+    onJobUpdated: (job) => {
+      notifyJobUpdated(job);
+      notifyActivity();
+    },
+    onJobRemoved: (jobId) => {
+      notifyJobRemoved(jobId);
+      notifyActivity();
+    },
     warn: (message, fields) => ctx.logger.warn(message, fields),
+  });
+
+  ctx.plugin({
+    name: "tool-shell-activity",
+    inject: ["platform"],
+    apply(inner: Context) {
+      notifyActivity = () => inner.platform.notifyActivityChanged();
+      inner.platform.registerActivityProvider("jobs", () => {
+        const active = jobs.list().filter((j) => j.status === "running");
+        return {
+          backgroundJobs: active.length,
+          items: active.slice(0, 6).map((j) => ({
+            kind: "background_job" as const,
+            label: j.command.slice(0, 60),
+          })),
+        };
+      });
+      inner.effect(() => () => {
+        notifyActivity = () => {};
+      });
+    },
   });
 
   ctx.effect(() => () => jobs.killAll());

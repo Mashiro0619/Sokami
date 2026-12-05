@@ -132,8 +132,8 @@ function renderPlainSegment(
     if (start > cursor) {
       nodes.push(<span key={`t:${baseOffset + cursor}`}>{segment.slice(cursor, start)}</span>);
     }
-    const isGlobal = token === "all" || token === "coordinator";
-    const isMention = isGlobal || activeMentions.has(token);
+    const isMention = activeMentions.has(token);
+    const isGlobal = isMention && (token === "all" || token === "coordinator");
     if (isMention) {
       nodes.push(
         <span

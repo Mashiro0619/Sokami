@@ -1,5 +1,6 @@
 // The settings of the desktop plugin `shell`, and saving the sidebar / workbench layout state into them.
 
+import type { Locale } from "@sokami/desktop-i18n";
 import { businessCode, CONNECTION_CLOSED } from "@sokami/rpc";
 import type { Source } from "@sokami/store";
 import { z } from "zod";
@@ -14,6 +15,7 @@ declare module "@sokami/contracts" {
     "view.shell.bottomHeight": number;
     "view.shell.bottomOpen": boolean;
     "view.shell.terminalDock": TerminalDock;
+    "view.shell.locale": Locale;
   }
 }
 
@@ -38,6 +40,7 @@ export const sidebarSettings = {
   },
   bottomOpen: { key: "view.shell.bottomOpen", schema: z.boolean(), default: false },
   terminalDock: { key: "view.shell.terminalDock", schema: z.enum(["bottom", "aside"]), default: "bottom" as const },
+  locale: { key: "view.shell.locale", schema: z.enum(["zh-CN", "en-US"]), default: "zh-CN" as const },
 } as const;
 
 /** One saved value: its source in ctx.settings and how to write it. */

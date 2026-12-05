@@ -14,6 +14,7 @@ import type {} from "@sokami/host-workspace/protocol";
 import { createStore } from "@sokami/store";
 import { z } from "zod";
 import { type GitPanelActions, GitPanelTab, type GitPanelTabDeps } from "./components/git-panel-tab.tsx";
+import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 
 export {
@@ -39,6 +40,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const sessions = ctx.sessions;
   const i18n = ctx.i18n;
   i18n.register("zh-CN", zhCN);
+  i18n.register("en-US", enUS);
 
   const activeWorktreeCwd = (projectId: ProjectId): string | undefined => {
     const cur = sessions.currentSource.getSnapshot().current;

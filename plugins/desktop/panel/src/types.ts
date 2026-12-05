@@ -1,6 +1,7 @@
 // Public types of the desktop plugin `panel`: scopes, tabs, kinds, close guards, and `ctx.panel`.
 
 import type { JsonObject, ProjectId, SessionId } from "@sokami/contracts";
+import type { Translate } from "@sokami/desktop-i18n";
 import type { Source } from "@sokami/store";
 import type { ComponentType } from "react";
 import type { PanelUseSource } from "./source-hook.ts";
@@ -64,6 +65,8 @@ export interface PanelTabComponentProps {
   readonly tab: PanelTab;
   readonly scope: PanelScope;
   readonly active: boolean;
+  /** Reactive per-locale translator from `slots` (updates reference on locale switches so `React.memo` children re-render). */
+  readonly t: Translate;
   readonly close: () => void;
   readonly updateTab: (patch: PanelTabPatch) => void;
   readonly useSource: PanelUseSource;

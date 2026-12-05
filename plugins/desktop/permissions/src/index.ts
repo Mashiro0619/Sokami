@@ -22,6 +22,7 @@ import { ModeSelector, type ModeSelectorInjected } from "./components/mode-selec
 import { type PermissionsSettingsInjected, PermissionsSettingsPage } from "./components/permissions-settings.tsx";
 import { PlanCard, type PlanCardInjected } from "./components/plan-card.tsx";
 import { PromptBar, type PromptBarInjected } from "./components/prompt-bar.tsx";
+import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { createPermissionsStore, draftScopeKey } from "./store.ts";
 
@@ -38,6 +39,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const models = ctx.models;
   const settings = ctx.settings;
   ctx.i18n.register("zh-CN", zhCN);
+  ctx.i18n.register("en-US", enUS);
 
   const store = createPermissionsStore();
   let syncGen = 0;

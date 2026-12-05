@@ -11,6 +11,7 @@ import type { BackgroundJobInfo } from "@sokami/host-tool-shell/protocol";
 import { createStore } from "@sokami/store";
 import { z } from "zod";
 import { ToolCallCard, type ToolItemInjected } from "./components/tool-call-card.tsx";
+import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 
 export { extractToolText, summarizeToolCall } from "./summary.ts";
@@ -25,6 +26,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const host = ctx.host;
   const i18n = ctx.i18n;
   i18n.register("zh-CN", zhCN);
+  i18n.register("en-US", enUS);
 
   const jobsStore = createStore<Readonly<Record<string, BackgroundJobInfo>>>({});
   let jobEventSeq = 0;

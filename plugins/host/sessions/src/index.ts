@@ -404,6 +404,26 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
   });
   registerRpc(ctx, sessions);
 
+  ctx.plugin({
+    name: "sessions-activity",
+    inject: ["platform"],
+    apply(inner: Context) {
+      inner.platform.registerActivityProvider("turns", () => {
+        const runningIds = sessions.listRunningSessionIds();
+        const items: { kind: "turn"; label: string }[] = [];
+        for (const id of runningIds.slice(0, 6)) {
+          const summary = store.summary(id);
+          const title = summary?.title.trim() ?? "";
+          items.push({ kind: "turn", label: title !== "" ? title : id });
+        }
+        return { runningTurns: runningIds.length, items };
+      });
+      inner.on("sessions/turnStarted", () => inner.platform.notifyActivityChanged());
+      inner.on("sessions/turnCompleted", () => inner.platform.notifyActivityChanged());
+      inner.on("sessions/deleted", () => inner.platform.notifyActivityChanged());
+    },
+  });
+
   ctx.effect(() => async () => {
     titles.close();
     const turnsOver = runner.shutdown();

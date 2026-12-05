@@ -303,6 +303,14 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     handler: (params) => service.reportDesktop(params),
   });
 
+  ctx.platform.registerActivityProvider("installs", () => {
+    const jobs = service.listActiveJobIds();
+    return {
+      pluginInstalls: jobs.length,
+      items: jobs.slice(0, 6).map((jobId) => ({ kind: "plugin_install" as const, label: jobId })),
+    };
+  });
+
   ctx.effect(() => async () => {
     await service.disposeExternalPlugins();
   });

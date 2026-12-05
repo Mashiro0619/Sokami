@@ -14,6 +14,7 @@ import { OverviewButton } from "./components/overview-button.tsx";
 import { ProjectSessions } from "./components/project-sessions.tsx";
 import { SessionsSection } from "./components/sessions-section.tsx";
 import type { ArchivedPageInjected, ListInjected, NewSessionInjected, OverviewButtonInjected } from "./entries.ts";
+import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { createSessionsModel } from "./model.ts";
 import { SessionsService } from "./service.ts";
@@ -56,6 +57,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const projects = ctx.projects;
   const i18n = ctx.i18n;
   i18n.register("zh-CN", zhCN);
+  i18n.register("en-US", enUS);
   settings.define(LAST_OPENED_KEY, { schema: lastOpenedSchema, default: null });
 
   let native: NativeService | undefined;

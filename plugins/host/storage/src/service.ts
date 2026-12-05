@@ -1,9 +1,19 @@
 // StorageService: ctx.storage. Migrations per plugin, prepared statements and synchronous transactions.
 
+import { existsSync } from "node:fs";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { type Context, Service } from "@deepseek-ai/cordis";
 import { SokamiError } from "@sokami/contracts";
-import { StorageErrorCode } from "./database.ts";
+import { createDatabaseBackup, StorageErrorCode } from "./database.ts";
+
+export interface StorageServiceOptions {
+  /** Data directory where `<dataDir>/backups/` snapshots are stored before upgrading existing plugin schemas. */
+  readonly dataDirectory?: string;
+  /** Current Host app version string used to label automatic pre-migration backups. */
+  readonly appVersion?: string;
+  /** Backup path already created during `openDatabase` for this boot, if any. */
+  readonly initialBackupPath?: string | null;
+}
 
 /** One step of a plugin's schema. Versions start at 1 and are consecutive. */
 export interface Migration {
@@ -16,15 +26,26 @@ export interface Migration {
 export class StorageService extends Service {
   private readonly db: DatabaseSync;
   private readonly now: () => number;
+  private readonly dataDirectory: string | undefined;
+  private readonly appVersion: string | undefined;
+  private bootBackupPath: string | null;
   /** How many `transaction()` calls are on the stack. */
   private depth = 0;
   /** The first error thrown by a nested call of the current outermost transaction. */
   private innerFailure: { error: unknown } | undefined;
 
-  constructor(ctx: Context, db: DatabaseSync, now: () => number) {
+  constructor(ctx: Context, db: DatabaseSync, now: () => number, options?: StorageServiceOptions) {
     super(ctx, "storage");
     this.db = db;
     this.now = now;
+    this.dataDirectory = options?.dataDirectory;
+    this.appVersion = options?.appVersion;
+    this.bootBackupPath = options?.initialBackupPath ?? null;
+  }
+
+  /** Absolute path of the automatic backup taken during this Host boot, or `null` if none was needed. */
+  lastBackupPath(): string | null {
+    return this.bootBackupPath;
   }
 
   /**
@@ -37,7 +58,26 @@ export class StorageService extends Service {
       throw new Error(`storage.migrate("${plugin}"): versions must be 1..n in order`);
     }
     const db = this.db;
+    if (db.isTransaction) {
+      throw new Error(`storage.migrate("${plugin}"): cannot run inside an active transaction`);
+    }
     const codeVersion = migrations.length;
+
+    // Verify any cached boot backup path still exists on disk before reusing it.
+    if (this.bootBackupPath !== null && !existsSync(this.bootBackupPath)) {
+      this.bootBackupPath = null;
+    }
+
+    // Take at most one atomic `VACUUM INTO` backup per boot BEFORE entering `BEGIN IMMEDIATE`
+    // whenever an already-initialized plugin schema is about to advance (`existing > 0 && target > existing`).
+    if (this.bootBackupPath === null && this.dataDirectory !== undefined) {
+      const preRow = db.prepare("SELECT version FROM storage_migration WHERE plugin = ?").get(plugin);
+      const preVersion = typeof preRow?.version === "number" ? preRow.version : 0;
+      if (preVersion > 0 && codeVersion > preVersion) {
+        this.bootBackupPath = createDatabaseBackup(db, this.dataDirectory, this.appVersion ?? "pre-migrate", this.now);
+      }
+    }
+
     db.exec("BEGIN IMMEDIATE");
     try {
       const row = db.prepare("SELECT version FROM storage_migration WHERE plugin = ?").get(plugin);
@@ -48,7 +88,11 @@ export class StorageService extends Service {
         });
       }
       for (const migration of migrations.slice(databaseVersion)) {
-        const details = { plugin, version: migration.version };
+        const details = {
+          plugin,
+          version: migration.version,
+          ...(this.bootBackupPath !== null ? { backupPath: this.bootBackupPath } : {}),
+        };
         try {
           db.exec(migration.sql);
         } catch (error) {
@@ -67,13 +111,24 @@ export class StorageService extends Service {
           );
         }
       }
-      if (databaseVersion < codeVersion) {
-        db.prepare(
-          "INSERT INTO storage_migration (plugin, version, applied_at) VALUES (?, ?, ?) " +
-            "ON CONFLICT (plugin) DO UPDATE SET version = excluded.version, applied_at = excluded.applied_at",
-        ).run(plugin, codeVersion, this.now());
+      try {
+        if (databaseVersion < codeVersion) {
+          db.prepare(
+            "INSERT INTO storage_migration (plugin, version, applied_at) VALUES (?, ?, ?) " +
+              "ON CONFLICT (plugin) DO UPDATE SET version = excluded.version, applied_at = excluded.applied_at",
+          ).run(plugin, codeVersion, this.now());
+        }
+        db.exec("COMMIT");
+      } catch (error) {
+        throw new SokamiError(StorageErrorCode.migrationFailed, `migration ${codeVersion} of "${plugin}" failed`, {
+          details: {
+            plugin,
+            version: codeVersion,
+            ...(this.bootBackupPath !== null ? { backupPath: this.bootBackupPath } : {}),
+          },
+          cause: error,
+        });
       }
-      db.exec("COMMIT");
     } catch (error) {
       this.rollback();
       throw error;

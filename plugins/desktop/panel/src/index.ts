@@ -28,6 +28,7 @@ import type {
   PanelShellInjected,
   WorkbenchSettingsInjected,
 } from "./entries.ts";
+import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import {
   collectDescendantSessionIds,
@@ -140,6 +141,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const settings = ctx.settings;
   const i18n = ctx.i18n;
   i18n.register("zh-CN", zhCN);
+  i18n.register("en-US", enUS);
 
   settings.define(PANEL_LAYOUT_KEY, { schema: panelLayoutSchema, default: {} });
   settings.define(PREFERRED_IDE_KEY, { schema: preferredIdeSchema, default: "" });

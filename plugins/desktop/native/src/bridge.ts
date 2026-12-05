@@ -165,3 +165,68 @@ export interface NativeNotificationClickEvent {
   readonly tag: string;
   readonly sessionId?: string;
 }
+
+/** Supported UI languages. */
+export type AppLocale = "zh-CN" | "en-US";
+
+/** What closing the last visible desktop window does. */
+export type CloseBehavior = "when_busy" | "tray" | "quit";
+
+/** Persisted system tray and window-close preferences (owned by main process `window-state.json`). */
+export interface TrayPrefs {
+  readonly closeBehavior: CloseBehavior;
+  readonly alwaysShow: boolean;
+}
+
+/** Detected Windows distribution shape. */
+export type InstallMode = "nsis" | "portable" | "zip" | "unpackaged";
+
+/** State machine of the three-target desktop updater. */
+export type UpdateState =
+  | {
+      readonly status: "unsupported";
+      readonly reason: "unpackaged" | "unconfigured";
+      readonly installMode: InstallMode;
+    }
+  | { readonly status: "idle"; readonly installMode: InstallMode; readonly checkedAt?: number }
+  | { readonly status: "checking"; readonly installMode: InstallMode; readonly manual: boolean }
+  | {
+      readonly status: "available";
+      readonly installMode: InstallMode;
+      readonly revision: number;
+      readonly version: string;
+      readonly notesUrl: string;
+      readonly bytes?: number;
+      readonly canAutoInstall: boolean;
+    }
+  | {
+      readonly status: "downloading";
+      readonly installMode: "nsis";
+      readonly revision: number;
+      readonly version: string;
+      readonly percent: number;
+    }
+  | {
+      readonly status: "ready";
+      readonly installMode: "nsis";
+      readonly revision: number;
+      readonly version: string;
+      readonly notesUrl: string;
+    }
+  | {
+      readonly status: "error";
+      readonly installMode: InstallMode;
+      readonly stage: "check" | "download" | "verify";
+      readonly version?: string;
+      readonly message: string;
+    };
+
+/** Aggregated background activity counts across Host and updater (for quit/update confirmation). */
+export interface NativeActivityCounts {
+  readonly total: number;
+  readonly runningTurns: number;
+  readonly backgroundJobs: number;
+  readonly runningTerminals: number;
+  readonly pluginInstalls: number;
+  readonly downloadingUpdate: boolean;
+}

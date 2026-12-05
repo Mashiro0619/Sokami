@@ -1,10 +1,12 @@
 // The IPC channel table shared by the main process and the preload: channel names, arguments, results. Types and constants only.
 
 import type {
+  AppLocale,
   BrowserViewportBounds,
   BrowserViewportRequest,
   BrowserViewportResult,
   ChangeHomeOptions,
+  CloseBehavior,
   DialogFileFilter,
   ExternalIde,
   ExternalIdeKind,
@@ -13,6 +15,8 @@ import type {
   HomeTargetInspection,
   HomeTargetRejectReason,
   HomeTargetState,
+  InstallMode,
+  NativeActivityCounts,
   NativeNotificationClickEvent,
   NativeNotificationPayload,
   NativePaths,
@@ -24,14 +28,18 @@ import type {
   StageArtifactRequest,
   SystemFont,
   SystemTheme,
+  TrayPrefs,
+  UpdateState,
 } from "@sokami/desktop-native/bridge";
 import type { StartFailure } from "@sokami/host-platform/protocol";
 
 export type {
+  AppLocale,
   BrowserViewportBounds,
   BrowserViewportRequest,
   BrowserViewportResult,
   ChangeHomeOptions,
+  CloseBehavior,
   DialogFileFilter,
   ExternalIde,
   ExternalIdeKind,
@@ -40,6 +48,8 @@ export type {
   HomeTargetInspection,
   HomeTargetRejectReason,
   HomeTargetState,
+  InstallMode,
+  NativeActivityCounts,
   NativeNotificationClickEvent,
   NativeNotificationPayload,
   NativePaths,
@@ -50,6 +60,8 @@ export type {
   SaveTextFileOptions,
   StageArtifactRequest,
   SystemFont,
+  TrayPrefs,
+  UpdateState,
 };
 
 /** Light or dark. */
@@ -70,9 +82,20 @@ export interface IpcInvoke {
   "sokami:host:restart": { args: []; result: undefined };
   "sokami:host:force-restart": { args: [options?: { readonly disablePlugins?: boolean }]; result: undefined };
   "sokami:app:relaunch": { args: [options?: RelaunchOptions]; result: undefined };
+  "sokami:app:set-locale": { args: [locale: AppLocale]; result: undefined };
+  "sokami:app:open-chromium-licenses": { args: []; result: undefined };
+  "sokami:app:activity": { args: []; result: NativeActivityCounts };
   "sokami:window:is-focused": { args: []; result: boolean };
   "sokami:window:flash-frame": { args: [flash: boolean]; result: undefined };
   "sokami:window:set-title-bar-overlay": { args: [colors: { color: string; symbolColor: string }]; result: undefined };
+  "sokami:window:open-new": { args: []; result: undefined };
+  "sokami:tray:get-prefs": { args: []; result: TrayPrefs };
+  "sokami:tray:set-prefs": { args: [patch: Partial<TrayPrefs>]; result: TrayPrefs };
+  "sokami:update:get-state": { args: []; result: UpdateState };
+  "sokami:update:check": { args: []; result: undefined };
+  "sokami:update:download": { args: [expectedRevision: number]; result: undefined };
+  "sokami:update:cancel-download": { args: []; result: undefined };
+  "sokami:update:install": { args: [expectedRevision: number]; result: undefined };
   "sokami:theme:system": { args: []; result: Theme };
   "sokami:theme:remember": { args: [resolved: Theme]; result: undefined };
   "sokami:fonts:list": { args: []; result: readonly SystemFont[] };
@@ -98,6 +121,8 @@ export interface IpcInvoke {
 export interface IpcEvents {
   "sokami:host:status-changed": HostStatus;
   "sokami:theme:system-changed": Theme;
+  "sokami:tray:prefs-changed": TrayPrefs;
+  "sokami:update:state-changed": UpdateState;
   "sokami:notification:clicked": NativeNotificationClickEvent;
 }
 
@@ -108,6 +133,7 @@ export const HOST_PORT_CHANNEL = "sokami:host-port";
 export const BOOT_ARGUMENT = {
   appVersion: "--sokami-app-version=",
   theme: "--sokami-theme=",
+  locale: "--sokami-locale=",
   safeMode: "--sokami-safe-mode=1",
   hasExternalPlugins: "--sokami-has-plugins=1",
 } as const;

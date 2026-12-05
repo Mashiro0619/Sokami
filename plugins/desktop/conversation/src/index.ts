@@ -31,6 +31,7 @@ import type {
 } from "./entries.ts";
 import { errorText, isDisconnected, type Outcome } from "./errors.ts";
 import { createItemsSource } from "./items-source.ts";
+import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import {
   EDIT_MESSAGE_MODE_KEY,
@@ -63,6 +64,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const settings = ctx.settings;
   const i18n = ctx.i18n;
   i18n.register("zh-CN", zhCN);
+  i18n.register("en-US", enUS);
 
   settings.define(EDIT_MESSAGE_MODE_KEY, { schema: editMessageModeSchema, default: "in_place" });
   settings.define(THINKING_DISPLAY_KEY, { schema: thinkingDisplaySchema, default: "preview" });

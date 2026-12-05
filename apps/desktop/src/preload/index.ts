@@ -34,10 +34,25 @@ const theme = argument(BOOT_ARGUMENT.theme);
 if (theme !== "light" && theme !== "dark")
   throw new Error(`window argument ${BOOT_ARGUMENT.theme} is not light or dark`);
 
-// Apply the resolved boot theme as soon as `<html>` is inserted so the first paint never flashes light under dark mode.
+const rawLocale = process.argv
+  .find((value) => value.startsWith(BOOT_ARGUMENT.locale))
+  ?.slice(BOOT_ARGUMENT.locale.length);
+if (rawLocale !== undefined && rawLocale !== "zh-CN" && rawLocale !== "en-US") {
+  throw new Error(`window argument ${BOOT_ARGUMENT.locale} is not zh-CN or en-US`);
+}
+let locale: "zh-CN" | "en-US" = rawLocale ?? "zh-CN";
+try {
+  const savedReloadLocale = sessionStorage.getItem("sokami:locale");
+  if (savedReloadLocale === "zh-CN" || savedReloadLocale === "en-US") locale = savedReloadLocale;
+} catch {
+  // Ignore sessionStorage access errors in restricted contexts.
+}
+
+// Apply the resolved boot theme & locale as soon as `<html>` is inserted so the first paint matches saved preferences.
 const applyBootTheme = (): boolean => {
   if (document.documentElement === null) return false;
   document.documentElement.classList.toggle("dark", theme === "dark");
+  document.documentElement.lang = locale;
   return true;
 };
 if (!applyBootTheme()) {
@@ -56,6 +71,7 @@ const bridge: SokamiBridge = {
   boot: {
     appVersion: argument(BOOT_ARGUMENT.appVersion),
     theme,
+    locale,
     safeMode: process.argv.includes(BOOT_ARGUMENT.safeMode),
     hasExternalPlugins: process.argv.includes(BOOT_ARGUMENT.hasExternalPlugins),
   },
@@ -77,6 +93,7 @@ const bridge: SokamiBridge = {
       isFocused: () => invoke("sokami:window:is-focused"),
       flashFrame: (flash) => invoke("sokami:window:flash-frame", flash),
       setTitleBarOverlay: (colors) => invoke("sokami:window:set-title-bar-overlay", colors),
+      openNew: () => invoke("sokami:window:open-new"),
     },
     theme: {
       system: () => invoke("sokami:theme:system"),
@@ -115,9 +132,25 @@ const bridge: SokamiBridge = {
       showItemInFolder: (path) => invoke("sokami:shell:show-item-in-folder", path),
       openFolder: (which) => invoke("sokami:shell:open-folder", which),
     },
+    tray: {
+      getPrefs: () => invoke("sokami:tray:get-prefs"),
+      setPrefs: (patch) => invoke("sokami:tray:set-prefs", patch),
+      onPrefsChanged: events("sokami:tray:prefs-changed"),
+    },
+    update: {
+      getState: () => invoke("sokami:update:get-state"),
+      onStateChanged: events("sokami:update:state-changed"),
+      check: () => invoke("sokami:update:check"),
+      download: (expectedRevision) => invoke("sokami:update:download", expectedRevision),
+      cancelDownload: () => invoke("sokami:update:cancel-download"),
+      install: (expectedRevision) => invoke("sokami:update:install", expectedRevision),
+    },
     app: {
       relaunch: (options) =>
         options === undefined ? invoke("sokami:app:relaunch") : invoke("sokami:app:relaunch", options),
+      setLocale: (nextLocale) => invoke("sokami:app:set-locale", nextLocale),
+      openChromiumLicenses: () => invoke("sokami:app:open-chromium-licenses"),
+      activity: () => invoke("sokami:app:activity"),
     },
     storage: {
       inspectTarget: (target) => invoke("sokami:storage:inspect-target", target),

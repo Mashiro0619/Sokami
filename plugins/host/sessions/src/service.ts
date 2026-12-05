@@ -332,6 +332,14 @@ export class SessionService extends Service {
     );
   }
 
+  /** Returns IDs of all sessions currently starting or executing a native or external turn (in-memory, no DB scan). */
+  listRunningSessionIds(): readonly SessionId[] {
+    const ids = new Set<SessionId>(this.parts.runner.runningIds());
+    for (const id of this.activeExternalTurns.keys()) ids.add(id);
+    for (const id of this.startingTurns.keys()) ids.add(id);
+    return [...ids];
+  }
+
   /** True when a manual compaction is currently executing on `sessionId`. */
   isCompacting(sessionId: SessionId): boolean {
     return this.inflightCompactions.has(sessionId);
@@ -2047,6 +2055,7 @@ export class SessionService extends Service {
       } finally {
         if (this.activeExternalTurns.get(sessionId) === record) {
           this.activeExternalTurns.delete(sessionId);
+          this.ctx.get("platform")?.notifyActivityChanged();
         }
       }
     })();

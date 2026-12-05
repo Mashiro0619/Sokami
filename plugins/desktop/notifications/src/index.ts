@@ -19,6 +19,7 @@ import {
   NotificationsSettingsPage,
   type NotificationsSettingsState,
 } from "./components/notifications-settings-page.tsx";
+import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { type ChimeKind, disposeAudioContext, playNotificationChime } from "./sound.ts";
 
@@ -63,6 +64,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const shell = ctx.shell;
   const i18n = ctx.i18n;
   i18n.register("zh-CN", zhCN);
+  i18n.register("en-US", enUS);
 
   settings.define(KEY_APPROVAL, { schema: z.boolean(), default: true });
   settings.define(KEY_COMPLETED, { schema: z.boolean(), default: true });

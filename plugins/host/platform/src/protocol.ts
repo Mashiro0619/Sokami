@@ -1,5 +1,28 @@
 // The Host plugin's contract with the platform: messages on the platform connection, types and constants only.
 
+/** Single active background item reported by the Host to the desktop shell (tray tooltip & close guard). */
+export interface HostActivityItem {
+  readonly kind: "turn" | "background_job" | "terminal" | "plugin_install";
+  readonly label: string;
+}
+
+/** Aggregated background activity summary owned by Host `platform`. */
+export interface HostActivitySummary {
+  readonly runningTurns: number;
+  readonly backgroundJobs: number;
+  readonly runningTerminals: number;
+  readonly pluginInstalls: number;
+  readonly items: readonly HostActivityItem[];
+}
+
+export const EMPTY_HOST_ACTIVITY: HostActivitySummary = {
+  runningTurns: 0,
+  backgroundJobs: 0,
+  runningTerminals: 0,
+  pluginInstalls: 0,
+  items: [],
+};
+
 /** Requests the Host sends to the platform. */
 export interface PlatformRequests {
   "platform/credential/encrypt": { params: { plaintext: string }; result: { ciphertext: string } };
@@ -10,6 +33,7 @@ export interface PlatformRequests {
 /** Requests the platform sends to the Host. */
 export interface HostRequests {
   "host/shutdown": { params: Record<string, never>; result: Record<string, never> };
+  "host/activity": { params: Record<string, never>; result: HostActivitySummary };
 }
 
 /** Why external plugins were disabled for the current run. */
@@ -19,6 +43,7 @@ export type SafeModeReason = "cli" | "manual" | "crash_guard";
 export interface PlatformNotifications {
   "host/startFailed": StartFailure;
   "host/bootStable": Record<string, never>;
+  "host/activityChanged": HostActivitySummary;
 }
 
 /** Notifications the platform sends to the Host. */

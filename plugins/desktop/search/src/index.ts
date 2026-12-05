@@ -20,6 +20,7 @@ import "./commands.ts";
 import { SearchDialog, type SearchOverlayState } from "./components/search-dialog.tsx";
 import { SearchSettingsSection } from "./components/search-settings-section.tsx";
 import { SidebarSearchButton } from "./components/sidebar-search-button.tsx";
+import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { pushRecentQuery, removeRecentQuery } from "./search-helpers.ts";
 
@@ -65,6 +66,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const shell = ctx.shell;
   const i18n = ctx.i18n;
   i18n.register("zh-CN", zhCN);
+  i18n.register("en-US", enUS);
 
   const modelToolSrc = settings.source("search.modelToolEnabled");
   const defaultScopeSrc = settings.source("search.modelToolDefaultScope");

@@ -1,0 +1,68 @@
+// English (`en-US`) dictionary for `@sokami/desktop-files`.
+
+import type { Dictionary } from "@sokami/desktop-i18n";
+import type { zhCN } from "./zh-CN.ts";
+
+export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"files"> = {
+  "files.tree.tabTitle": "Files",
+  "files.tree.launcher": "Files",
+  "files.tree.searchPlaceholder": "Search filenames (Ctrl+P)…",
+  "files.tree.clearSearch": "Clear search",
+  "files.tree.refresh": "Refresh tree",
+  "files.tree.toggleHidden": "Toggle .git folder visibility",
+  "files.tree.emptyNoProjectTitle": "No Project Selected",
+  "files.tree.emptyNoProjectDesc": "Select a local project to browse directories, search files, and edit code.",
+  "files.tree.emptyDir": "This folder is empty",
+  "files.tree.noMatches": "No matching files",
+  "files.tree.loading": "Loading directory…",
+  "files.tree.loadFailed": "Could not read directory",
+  "files.tree.retry": "Retry",
+  "files.tree.truncated": "Results truncated; enter a more specific filename",
+  "files.tree.menuOpen": "Open in editor",
+  "files.tree.menuQuotePath": "Quote path in composer",
+  "files.tree.menuOpenIde": "Open in external editor",
+  "files.tree.menuCopyRelPath": "Copy relative path",
+  "files.tree.menuReveal": "Reveal in Explorer",
+  "files.tree.copiedPath": "Copied path: {path}",
+
+  "files.editor.save": "Save",
+  "files.editor.saving": "Saving…",
+  "files.editor.saved": "Saved {path}",
+  "files.editor.unsaved": "Unsaved",
+  "files.editor.quoteSelection": "Quote in composer",
+  "files.editor.quoted": "Added code selection to composer",
+  "files.editor.openInIde": "Open in external editor",
+  "files.editor.reload": "Reload",
+  "files.editor.ignore": "Ignore",
+  "files.editor.diskChangedBanner": "This file was modified externally on disk.",
+  "files.editor.loading": "Loading file…",
+  "files.editor.loadFailed": "Could not read file",
+  "files.editor.binaryTitle": "Binary File",
+  "files.editor.binaryDesc": "The built-in editor does not support binary files. Open in an external editor instead.",
+  "files.editor.tooLargeTitle": "File Too Large",
+  "files.editor.tooLargeDesc": "This file exceeds the {maxMb} MB editor limit. Open in an external editor instead.",
+  "files.editor.saveFailed": "Save failed: {reason}",
+  "files.editor.lineCol": "Ln {line}, Col {col}",
+  "files.editor.diagnosticsCount": "{count} issue(s)",
+
+  "files.conflict.title": "Save Conflict: Modified Externally",
+  "files.conflict.description":
+    "“{path}” changed on disk after you opened it. Discard local changes and reload, or overwrite the file on disk.",
+  "files.conflict.cancel": "Cancel",
+  "files.conflict.reload": "Discard & Reload",
+  "files.conflict.overwrite": "Overwrite Disk",
+
+  "files.dirtyClose.title": "Close Unsaved File?",
+  "files.dirtyClose.description": "“{path}” has unsaved changes that will be lost if you close it.",
+  "files.dirtyClose.cancel": "Keep Editing",
+  "files.dirtyClose.discard": "Close Without Saving",
+  "files.dirtyClose.saveAndClose": "Save & Close",
+  "files.reloadDirty.title": "Discard Local Changes & Reload?",
+  "files.reloadDirty.description": "“{path}” has unsaved changes that will be lost after reloading from disk.",
+  "files.reloadDirty.cancel": "Keep Local Changes",
+  "files.reloadDirty.confirm": "Discard & Reload",
+
+  "files.command.quickOpen": "Quick Open Project File",
+  "files.tree.ariaLabel": "Project file tree",
+  "files.tree.searchFailed": "File search failed.",
+};

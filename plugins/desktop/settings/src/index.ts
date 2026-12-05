@@ -8,6 +8,7 @@ import { SettingsEntry } from "./components/settings-entry.tsx";
 import { SettingsView } from "./components/settings-view.tsx";
 import { type EntryInjected, VIEW_CHILDREN, type ViewInjected } from "./entries.ts";
 import { createPageGuardRegistry } from "./guards.ts";
+import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { createSettingsModel } from "./model.ts";
 import { SettingsService } from "./service.ts";
@@ -41,6 +42,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const logger = ctx.logger;
   const host = ctx.host;
   ctx.i18n.register("zh-CN", zhCN);
+  ctx.i18n.register("en-US", enUS);
 
   const model = createSettingsModel({
     read: async () => (await host.request("settings/get", {})).values,

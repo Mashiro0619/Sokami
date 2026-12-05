@@ -4,11 +4,11 @@ import type { Context } from "@deepseek-ai/cordis";
 import { redact } from "@sokami/contracts";
 import { RPC_CODE, RpcError, type Transport } from "@sokami/rpc";
 import { createConnection } from "@sokami/rpc/node";
-import type { SafeModeReason, StartFailure } from "./protocol.ts";
-import { type PlatformPaths, PlatformService } from "./service.ts";
+import type { HostActivityItem, HostActivitySummary, SafeModeReason, StartFailure } from "./protocol.ts";
+import { type HostActivityProvider, type PlatformPaths, PlatformService } from "./service.ts";
 
-export type { SafeModeReason } from "./protocol.ts";
-export type { PlatformPaths, PlatformService } from "./service.ts";
+export type { HostActivityItem, HostActivitySummary, SafeModeReason } from "./protocol.ts";
+export type { HostActivityProvider, PlatformPaths, PlatformService } from "./service.ts";
 export {
   PLATFORM_BROWSER_MAX_TIMEOUT_MS,
   PLATFORM_BROWSER_TIMEOUT_MS,
@@ -50,6 +50,49 @@ export function apply(ctx: Context, link: PlatformLink): void {
     readonly listener: (event: string, payload: unknown) => void;
     readonly owner: string;
   }>();
+  const activityProviders = new Map<string, HostActivityProvider>();
+  let lastActivityDigest = "";
+
+  const sanitizeCount = (raw: unknown): number => {
+    if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) return 0;
+    return Math.min(1_000_000, Math.trunc(raw));
+  };
+
+  const collectActivity = (): HostActivitySummary => {
+    let runningTurns = 0;
+    let backgroundJobs = 0;
+    let runningTerminals = 0;
+    let pluginInstalls = 0;
+    const items: HostActivityItem[] = [];
+    for (const [key, provider] of activityProviders) {
+      try {
+        const part = provider();
+        runningTurns += sanitizeCount(part.runningTurns);
+        backgroundJobs += sanitizeCount(part.backgroundJobs);
+        runningTerminals += sanitizeCount(part.runningTerminals);
+        pluginInstalls += sanitizeCount(part.pluginInstalls);
+        if (Array.isArray(part.items)) {
+          for (const item of part.items) {
+            if (items.length >= 20) break;
+            if (
+              typeof item === "object" &&
+              item !== null &&
+              typeof item.label === "string" &&
+              (item.kind === "turn" ||
+                item.kind === "background_job" ||
+                item.kind === "terminal" ||
+                item.kind === "plugin_install")
+            ) {
+              items.push({ kind: item.kind, label: item.label.slice(0, 200) });
+            }
+          }
+        }
+      } catch (error) {
+        logger.warn("activity provider failed", { provider: key, error });
+      }
+    }
+    return { runningTurns, backgroundJobs, runningTerminals, pluginInstalls, items };
+  };
 
   const connection = createConnection(link.transport, {
     onNotification: (method, params) => {
@@ -70,6 +113,14 @@ export function apply(ctx: Context, link: PlatformLink): void {
       }
     },
     onRequest: async (method, params) => {
+      if (method === "host/activity") {
+        if (!isEmptyObject(params)) {
+          throw new RpcError(RPC_CODE.invalidParams, "Invalid params", {
+            issues: [{ path: "", message: "expected an empty object" }],
+          });
+        }
+        return collectActivity();
+      }
       if (method !== "host/shutdown") {
         throw new RpcError(RPC_CODE.methodNotFound, `Method not found: ${method}`);
       }
@@ -104,6 +155,19 @@ export function apply(ctx: Context, link: PlatformLink): void {
     await connection.closed;
   });
 
+  const emitActivityChanged = (): void => {
+    if (disposed) return;
+    const summary = collectActivity();
+    const digest = JSON.stringify(summary);
+    if (digest === lastActivityDigest) return;
+    try {
+      connection.notify("host/activityChanged", summary);
+      lastActivityDigest = digest;
+    } catch {
+      // Ignore while platform connection is shutting down.
+    }
+  };
+
   new PlatformService(ctx, {
     appVersion: link.appVersion,
     paths: link.paths,
@@ -112,6 +176,9 @@ export function apply(ctx: Context, link: PlatformLink): void {
     connection,
     logger,
     browserEventListeners,
+    activityProviders,
+    collectActivity,
+    emitActivityChanged,
   });
 }
 

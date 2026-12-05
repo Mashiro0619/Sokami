@@ -16,6 +16,7 @@ import { z } from "zod";
 import type {} from "./commands.ts";
 import { CodeEditorTab, type CodeEditorTabDeps } from "./components/code-editor-tab.tsx";
 import { FileTreeTab, type FileTreeTabDeps } from "./components/file-tree-tab.tsx";
+import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { FilesService } from "./service.ts";
 import { createFilesStore } from "./store.ts";
@@ -64,6 +65,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const native = ctx.native;
   const i18n = ctx.i18n;
   i18n.register("zh-CN", zhCN);
+  i18n.register("en-US", enUS);
 
   const store = createFilesStore();
   const dirtyCloseResolvers = new Map<string, (allow: boolean) => void>();

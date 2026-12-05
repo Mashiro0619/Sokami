@@ -3,7 +3,16 @@
 import { type Context, Service } from "@deepseek-ai/cordis";
 import { isSokamiError, SokamiError } from "@sokami/contracts";
 import { type Connection, isRpcError, RPC_CODE } from "@sokami/rpc";
-import { PlatformErrorCode, type PlatformRequests, type SafeModeReason } from "./protocol.ts";
+import {
+  type HostActivityItem,
+  type HostActivitySummary,
+  PlatformErrorCode,
+  type PlatformRequests,
+  type SafeModeReason,
+} from "./protocol.ts";
+
+/** Provider registered by a Host plugin to report live background activity counts. */
+export type HostActivityProvider = () => Partial<HostActivitySummary>;
 
 /** How long a request to the platform may take. A protocol constant, not configuration. */
 export const PLATFORM_REQUEST_TIMEOUT_MS = 10_000;
@@ -37,6 +46,11 @@ export interface PlatformState {
     readonly listener: (event: string, payload: unknown) => void;
     readonly owner: string;
   }>;
+  /** Registered background activity providers aggregated for `host/activity` and `host/activityChanged`. */
+  readonly activityProviders?: Map<string, HostActivityProvider>;
+  /** Shared getter/notifier populated by `apply`. */
+  readonly collectActivity?: () => HostActivitySummary;
+  readonly emitActivityChanged?: () => void;
 }
 
 const PASSED_THROUGH: ReadonlySet<string> = new Set([
@@ -139,6 +153,41 @@ export class PlatformService extends Service {
         listeners.delete(entry);
       };
     });
+  }
+
+  /** Registers a background activity provider (`sessions`, `tool-shell`, `terminals`, `plugin-manager`). Disposed with caller ctx. */
+  registerActivityProvider(id: string, provider: HostActivityProvider): () => void {
+    const providers = this.state.activityProviders;
+    if (providers === undefined) return () => {};
+    const key = `${this.ctx.fiber.name}:${id}`;
+    return this.ctx.effect(() => {
+      providers.set(key, provider);
+      this.state.emitActivityChanged?.();
+      return () => {
+        if (providers.get(key) === provider) {
+          providers.delete(key);
+          this.state.emitActivityChanged?.();
+        }
+      };
+    });
+  }
+
+  /** Pushes `host/activityChanged` over the platform connection when the aggregated summary changed. */
+  notifyActivityChanged(): void {
+    this.state.emitActivityChanged?.();
+  }
+
+  /** Returns the current aggregated background activity snapshot. */
+  getActivity(): HostActivitySummary {
+    return (
+      this.state.collectActivity?.() ?? {
+        runningTurns: 0,
+        backgroundJobs: 0,
+        runningTerminals: 0,
+        pluginInstalls: 0,
+        items: [] as readonly HostActivityItem[],
+      }
+    );
   }
 
   private async request<M extends keyof PlatformRequests>(

@@ -407,6 +407,7 @@ export function PanelShell({
                     tab={tab}
                     scope={scope}
                     active={isActive}
+                    t={t}
                     close={() => onCloseTab(tab.kind, tab.key)}
                     updateTab={(patch) => onUpdateTab(tab.kind, tab.key, patch)}
                     useSource={usePanelSource}

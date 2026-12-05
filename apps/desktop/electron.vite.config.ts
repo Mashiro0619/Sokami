@@ -1,5 +1,6 @@
 // The three builds of the desktop app: main (with the Host entry as a second input), preload, renderer.
 
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
@@ -25,10 +26,33 @@ function devContentSecurityPolicy(): Plugin {
   };
 }
 
+function devLicensesMiddleware(): Plugin {
+  const builtLicenses = resolve(import.meta.dirname, "out/renderer/licenses.json");
+  return {
+    name: "sokami:dev-licenses",
+    apply: "serve",
+    configureServer(server) {
+      server.middlewares.use("/licenses.json", (_req, res, next) => {
+        if (!existsSync(builtLicenses)) {
+          next();
+          return;
+        }
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        res.setHeader("Cache-Control", "no-store");
+        res.end(readFileSync(builtLicenses));
+      });
+    },
+  };
+}
+
 export default defineConfig({
   // Only packages listed in `dependencies` (native addons, WASM assets, platform binaries) and Electron/Node
   // built-ins stay external; internal packages and pure-JS libraries are bundled from source.
   main: {
+    define: {
+      __SOKAMI_UPDATE_FEED_URL__: JSON.stringify(process.env.SOKAMI_UPDATE_FEED_URL ?? ""),
+      __SOKAMI_RELEASE_PAGE_URL__: JSON.stringify(process.env.SOKAMI_RELEASE_PAGE_URL ?? ""),
+    },
     build: {
       rollupOptions: {
         external: [
@@ -61,6 +85,6 @@ export default defineConfig({
   renderer: {
     root: resolve(import.meta.dirname, "src/renderer"),
     build: { rollupOptions: { input: { index: resolve(import.meta.dirname, "src/renderer/index.html") } } },
-    plugins: [react(), tailwindcss(), devContentSecurityPolicy()],
+    plugins: [react(), tailwindcss(), devContentSecurityPolicy(), devLicensesMiddleware()],
   },
 });

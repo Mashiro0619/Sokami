@@ -1,7 +1,7 @@
 // Starts, supervises and ends the Host process, and hands out the ports of the GUI connections.
 
 import type { ClientMessage, StartMessage } from "@sokami/app-host/messages";
-import type { StartFailure } from "@sokami/host-platform/protocol";
+import type { HostActivitySummary, StartFailure } from "@sokami/host-platform/protocol";
 import { type PortLike, portTransport } from "@sokami/rpc/node";
 import type { HostStatus } from "../shared/ipc.ts";
 import type { MainLog } from "./log.ts";
@@ -40,6 +40,8 @@ export interface HostSupervisorOptions<P extends PortLike> {
   onStatus(status: HostStatus): void;
   /** Called when a Host instance emits `host/bootStable`. */
   onBootStable?(): void;
+  /** Called when a Host instance emits `host/activityChanged` (reset to empty on Host exit). */
+  onActivityChanged?(summary: HostActivitySummary): void;
 }
 
 export interface ForceRestartOptions {
@@ -111,6 +113,9 @@ export function createHostSupervisor<P extends PortLike>(options: HostSupervisor
         },
         onBootStable() {
           if (current === running) options.onBootStable?.();
+        },
+        onActivityChanged(summary) {
+          if (current === running) options.onActivityChanged?.(summary);
         },
       }),
       exited: exit.promise,

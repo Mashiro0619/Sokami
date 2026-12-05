@@ -17,6 +17,7 @@ import { ComposerSettingsSection } from "./components/composer-settings.tsx";
 import type { MentionCandidate } from "./components/mention-popover.tsx";
 import { createDrafts } from "./draft.ts";
 import type { ComposerInjected, ComposerSettingsInjected } from "./entries.ts";
+import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { createComposerFlow } from "./send.ts";
 import { ComposerService } from "./service.ts";
@@ -114,6 +115,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const settings = ctx.settings;
   const i18n = ctx.i18n;
   i18n.register("zh-CN", zhCN);
+  i18n.register("en-US", enUS);
 
   settings.define(SEND_KEY_SETTING, { schema: sendKeySchema, default: "enter" });
   settings.define(MID_TURN_SEND_MODE_SETTING, { schema: midTurnSendModeSchema, default: "steer" });

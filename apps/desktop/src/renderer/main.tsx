@@ -40,8 +40,19 @@ declare global {
 }
 
 const bridge = window.sokami;
-// Before anything renders, so the first paint already has the theme the window background was chosen for.
+// Before anything renders, so the first paint already has the theme & locale chosen for this window.
 document.documentElement.classList.toggle("dark", bridge.boot.theme === "dark");
+{
+  let reloadLocale: string | null = null;
+  try {
+    reloadLocale = sessionStorage.getItem("sokami:locale");
+  } catch {
+    // Ignore storage unavailability inside sandboxed error states.
+  }
+  const bootLocale =
+    reloadLocale === "en-US" || reloadLocale === "zh-CN" ? reloadLocale : (bridge.boot.locale ?? "zh-CN");
+  document.documentElement.lang = bootLocale;
+}
 
 function container(id: string): HTMLElement {
   const element = document.getElementById(id);
@@ -52,14 +63,13 @@ function container(id: string): HTMLElement {
 const bootElement = container("boot");
 let bootRoot = createRoot(bootElement);
 
-const labels = {
-  details: t("failure.details"),
-  copy: t("failure.copy"),
-  copied: t("failure.copied"),
-  copyFailed: t("failure.actionFailed"),
-};
-
 function render(view: ReactNode): void {
+  const labels = {
+    details: t("failure.details"),
+    copy: t("failure.copy"),
+    copied: t("failure.copied"),
+    copyFailed: t("failure.actionFailed"),
+  };
   bootRoot.render(<UiProvider labels={labels}>{view}</UiProvider>);
 }
 
