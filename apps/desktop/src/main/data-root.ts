@@ -60,6 +60,8 @@ export interface DataPaths {
   /** Owned by the Host plugin `credentials`. */
   readonly credentials: string;
   readonly logs: string;
+  /** External plugins root (`<root>/plugins`). Owned by `@sokami/host-plugin-manager`. */
+  readonly plugins: string;
   /** Electron's own data (`userData` and `sessionData`), separated from the business home directory. */
   readonly electron: string;
   /** Pointer file storing a GUI-selected custom home path. */
@@ -227,6 +229,7 @@ export function resolveDataPaths(options: ResolveDataPathsOptions): ResolvedData
       data: join(root, "data"),
       credentials: join(root, "credentials"),
       logs: join(root, "logs"),
+      plugins: join(root, "plugins"),
       electron: runtimeDirForHome(runtimeRoot, root, platform),
       bootstrap,
       runtimeRoot,

@@ -1,0 +1,499 @@
+// Unit & lifecycle integration tests for `@sokami/host-plugin-manager`.
+
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { crc32, gzipSync } from "node:zlib";
+import { Context, Service } from "@deepseek-ai/cordis";
+import { isSokamiError, SokamiError } from "@sokami/contracts";
+import { extractPluginArchive, parseTarEntries, parseZipEntries } from "./archive.ts";
+import { compileDesktopPlugin, compileHostPlugin, precheckPlugin, stripAnsi } from "./compiler.ts";
+import {
+  checkPluginCompatibility,
+  diffPermissions,
+  isSafeSvg,
+  readPluginManifest,
+  scanPluginBinaries,
+} from "./manifest.ts";
+import { PluginErrorCode } from "./protocol.ts";
+import { PluginManagerService } from "./service.ts";
+
+function makeTempDir(prefix = "sokami-pm-"): string {
+  return mkdtempSync(join(tmpdir(), prefix));
+}
+
+/** Builds a valid stored-mode ZIP buffer for testing archive validation guards. */
+function buildZip(
+  entries: readonly { name: string; content: Buffer | string; unixMode?: number; badCrc?: boolean }[],
+): Buffer {
+  const localParts: Buffer[] = [];
+  const cdParts: Buffer[] = [];
+  let offset = 0;
+
+  for (const item of entries) {
+    const nameBuf = Buffer.from(item.name, "utf8");
+    const data = typeof item.content === "string" ? Buffer.from(item.content, "utf8") : item.content;
+    const rawCrc = crc32(data) >>> 0;
+    const entryCrc = item.badCrc === true ? (rawCrc ^ 0xdeadbeef) >>> 0 : rawCrc;
+
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6);
+    local.writeUInt16LE(0, 8);
+    local.writeUInt32LE(entryCrc, 14);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    localParts.push(local, nameBuf, data);
+
+    const cd = Buffer.alloc(46);
+    cd.writeUInt32LE(0x02014b50, 0);
+    cd.writeUInt16LE((3 << 8) | 20, 4); // Unix host OS
+    cd.writeUInt16LE(20, 6);
+    cd.writeUInt16LE(0x0800, 8);
+    cd.writeUInt16LE(0, 10);
+    cd.writeUInt32LE(entryCrc, 16);
+    cd.writeUInt32LE(data.length, 20);
+    cd.writeUInt32LE(data.length, 24);
+    cd.writeUInt16LE(nameBuf.length, 28);
+    cd.writeUInt32LE(((item.unixMode ?? 0o100644) << 16) >>> 0, 38);
+    cd.writeUInt32LE(offset, 42);
+    cdParts.push(cd, nameBuf);
+
+    offset += local.length + nameBuf.length + data.length;
+  }
+
+  const cdBuf = Buffer.concat(cdParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cdBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...localParts, cdBuf, eocd]);
+}
+
+/** Builds a valid USTAR TAR buffer for testing `.tgz` extraction & link/checksum guards. */
+function buildTar(
+  entries: readonly { name: string; content?: string; typeFlag?: string; linkName?: string }[],
+): Buffer {
+  const chunks: Buffer[] = [];
+  for (const item of entries) {
+    const data = Buffer.from(item.content ?? "", "utf8");
+    const hdr = Buffer.alloc(512, 0);
+    Buffer.from(item.name, "utf8").copy(hdr, 0, 0, 100);
+    Buffer.from("0000644\0", "ascii").copy(hdr, 100);
+    Buffer.from("0000000\0", "ascii").copy(hdr, 108);
+    Buffer.from("0000000\0", "ascii").copy(hdr, 116);
+    Buffer.from(`${data.length.toString(8).padStart(11, "0")}\0`, "ascii").copy(hdr, 124);
+    Buffer.from("00000000000\0", "ascii").copy(hdr, 136);
+    hdr.fill(0x20, 148, 156);
+    hdr[156] = (item.typeFlag ?? "0").charCodeAt(0);
+    if (item.linkName !== undefined) {
+      Buffer.from(item.linkName, "utf8").copy(hdr, 157, 0, 100);
+    }
+    Buffer.from("ustar\0", "ascii").copy(hdr, 257);
+    Buffer.from("00", "ascii").copy(hdr, 263);
+    let sum = 0;
+    for (let i = 0; i < 512; i += 1) sum += hdr[i] ?? 0;
+    Buffer.from(`${sum.toString(8).padStart(6, "0")}\0 `, "ascii").copy(hdr, 148);
+    chunks.push(hdr);
+    if (data.length > 0) {
+      chunks.push(data);
+      const pad = (512 - (data.length % 512)) % 512;
+      if (pad > 0) chunks.push(Buffer.alloc(pad, 0));
+    }
+  }
+  chunks.push(Buffer.alloc(1024, 0));
+  return Buffer.concat(chunks);
+}
+
+function writeSamplePlugin(
+  dir: string,
+  options: {
+    id: string;
+    version: string;
+    helperValue?: string;
+    enginesSokami?: string;
+    throwOnApply?: boolean;
+    syntaxError?: boolean;
+    withDesktop?: boolean;
+  },
+): void {
+  mkdirSync(join(dir, "src"), { recursive: true });
+  writeFileSync(
+    join(dir, "package.json"),
+    JSON.stringify(
+      {
+        name: `test-${options.id}`,
+        version: options.version,
+        type: "module",
+        ...(options.enginesSokami !== undefined ? { engines: { sokami: options.enginesSokami } } : {}),
+        sokami: {
+          manifestVersion: 1,
+          id: options.id,
+          displayName: `Test ${options.id}`,
+          host: "./src/host.ts",
+          ...(options.withDesktop === true
+            ? { desktop: { entry: "./src/desktop.tsx", styles: ["./src/style.css"] } }
+            : {}),
+        },
+      },
+      null,
+      2,
+    ),
+  );
+  writeFileSync(
+    join(dir, "src", "helper.ts"),
+    options.syntaxError === true
+      ? "export const broken = ((("
+      : `export enum Mode { Fast = "fast" }\nexport const VALUE = ${JSON.stringify(options.helperValue ?? "v1")};\n`,
+  );
+  writeFileSync(
+    join(dir, "src", "host.ts"),
+    `import { Service, type Context } from "@deepseek-ai/cordis";
+import { SokamiError } from "@sokami/contracts";
+import { Mode, VALUE } from "./helper";
+
+class DemoService extends Service {
+  constructor(ctx: Context) {
+    super(ctx, "demoExt");
+  }
+  getInfo() {
+    return {
+      value: VALUE,
+      mode: Mode.Fast,
+      pluginDir: __SOKAMI_PLUGIN_DIR__,
+      err: new SokamiError("ext.demo", "sample"),
+    };
+  }
+}
+
+export function apply(ctx: Context): void {
+  ${options.throwOnApply === true ? 'throw new Error("apply exploded");' : "new DemoService(ctx);"}
+}
+`,
+  );
+  if (options.withDesktop === true) {
+    writeFileSync(join(dir, "src", "style.css"), ".global-badge { color: green; }\n");
+    writeFileSync(join(dir, "src", "card.module.css"), ".title { font-weight: 600; }\n");
+    writeFileSync(
+      join(dir, "src", "desktop.tsx"),
+      `import styles from "./card.module.css";
+export function apply(): void {
+  const el = <div className={styles.title}>Hello</div>;
+  void el;
+}
+`,
+    );
+  }
+}
+
+test("manifest validation supports optional permissions, SVG safety, reserved ids, and prerelease SemVer", (t) => {
+  const dir = makeTempDir();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeSamplePlugin(dir, { id: "alpha-ext", version: "1.2.0", enginesSokami: ">=0.1.0" });
+  writeFileSync(join(dir, "icon.svg"), '<svg xmlns="http://www.w3.org/2000/svg"><circle r="4"/></svg>');
+  const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { sokami: Record<string, unknown> };
+  pkg.sokami.icon = "./icon.svg";
+  writeFileSync(join(dir, "package.json"), JSON.stringify(pkg));
+
+  const parsed = readPluginManifest(dir);
+  assert.equal(parsed.id, "alpha-ext");
+  assert.deepEqual(parsed.permissions, []);
+  assert.ok(parsed.iconDataUrl?.startsWith("data:image/svg+xml;base64,"));
+  // In SemVer, `0.2.0-rc.1` satisfies `>=0.1.0` only when `includePrerelease: true` is passed (`0.1.0-rc.1` < `0.1.0`).
+  assert.equal(checkPluginCompatibility(parsed, "0.2.0-rc.1").compatible, true);
+  assert.equal(checkPluginCompatibility(parsed, "0.1.0-rc.1").compatible, false);
+  assert.equal(checkPluginCompatibility({ enginesSokami: ">=2.0.0" }, "0.1.0").compatible, false);
+  assert.equal(checkPluginCompatibility({ platforms: ["darwin"] }, "0.1.0", "win32").compatible, false);
+  assert.deepEqual(diffPermissions(["ui"], ["ui", "shell", "network"]), ["shell", "network"]);
+
+  // Unsafe SVG icon rejected.
+  assert.equal(isSafeSvg("<svg><script>alert(1)</script></svg>"), false);
+  assert.equal(isSafeSvg('<svg onload="alert(1)"/>'), false);
+  writeFileSync(join(dir, "icon.svg"), "<svg><script>alert(1)</script></svg>");
+  assert.throws(
+    () => readPluginManifest(dir),
+    (err) => isSokamiError(err) && err.code === PluginErrorCode.invalidManifest,
+  );
+
+  // Reserved builtin id rejected.
+  writeFileSync(join(dir, "icon.svg"), "<svg/>");
+  pkg.sokami.id = "sessions";
+  writeFileSync(join(dir, "package.json"), JSON.stringify(pkg));
+  assert.throws(
+    () => readPluginManifest(dir),
+    (err) => isSokamiError(err) && err.code === PluginErrorCode.reservedId,
+  );
+
+  // Binary scanner finds .node/.dll/.exe.
+  writeFileSync(join(dir, "bad.node"), "bin");
+  assert.deepEqual(scanPluginBinaries(dir, { skipNodeModules: true }), ["bad.node"]);
+});
+
+test("archive extractor unpacks .zip and .tgz (with wrapper dir) and blocks traversal, links, bad CRC, and binaries", (t) => {
+  const base = makeTempDir();
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+
+  const validTar = buildTar([
+    { name: "package/package.json", content: '{"name":"x","version":"1.0.0"}' },
+    { name: "package/src/host.ts", content: "export function apply() {}" },
+  ]);
+  const tgzPath = join(base, "demo.tgz");
+  writeFileSync(tgzPath, gzipSync(validTar));
+  const outTgz = extractPluginArchive(tgzPath, join(base, "out-tgz"));
+  assert.equal(outTgz.fileCount, 2);
+  assert.ok(existsSync(join(outTgz.rootDir, "package.json")));
+
+  const validZip = buildZip([
+    { name: "repo-main/package.json", content: '{"name":"z","version":"1.0.0"}' },
+    { name: "repo-main/src/host.ts", content: "export function apply() {}" },
+  ]);
+  const zipPath = join(base, "demo.zip");
+  writeFileSync(zipPath, validZip);
+  const outZip = extractPluginArchive(zipPath, join(base, "out-zip"));
+  assert.equal(outZip.fileCount, 2);
+  assert.ok(existsSync(join(outZip.rootDir, "package.json")));
+
+  // Traversal, symlink, hardlink, bad CRC, and pre-bundled binary rejections.
+  assert.throws(() => parseTarEntries(buildTar([{ name: "../escape.txt", content: "x" }])), /unsafe path segment/);
+  assert.throws(
+    () => parseTarEntries(buildTar([{ name: "link", typeFlag: "2", linkName: "/etc/passwd" }])),
+    /link entry/,
+  );
+  assert.throws(() => parseTarEntries(buildTar([{ name: "hard", typeFlag: "1", linkName: "a" }])), /link entry/);
+  assert.throws(
+    () => parseTarEntries(buildTar([{ name: "native.node", content: "x" }])),
+    (err) => isSokamiError(err) && err.code === PluginErrorCode.unsafeBinary,
+  );
+  assert.throws(() => parseZipEntries(buildZip([{ name: "../bad.txt", content: "x" }])), /unsafe path segment/);
+  assert.throws(
+    () => parseZipEntries(buildZip([{ name: "sym", content: "target", unixMode: 0o120777 }])),
+    /symbolic link/,
+  );
+  assert.throws(() => parseZipEntries(buildZip([{ name: "a.txt", content: "hi", badCrc: true }])), /CRC-32/);
+  assert.throws(
+    () => parseZipEntries(buildZip([{ name: "evil.dll", content: "mz" }])),
+    (err) => isSokamiError(err) && err.code === PluginErrorCode.unsafeBinary,
+  );
+  assert.throws(() => parseZipEntries(buildZip([{ name: "CON.txt", content: "x" }])), /invalid filename/);
+});
+
+test("compiler bundles TS enum + TSX + scoped .module.css and reports ANSI-free diagnostics", async (t) => {
+  const base = makeTempDir();
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const srcDir = join(base, "src-plugin");
+  const pluginsDir = join(base, "plugins");
+  writeSamplePlugin(srcDir, { id: "ui-demo", version: "0.1.0", withDesktop: true });
+
+  const manifest = readPluginManifest(srcDir);
+  const check = await precheckPlugin(manifest);
+  assert.equal(check.ok, true);
+
+  const hostOut = await compileHostPlugin(pluginsDir, manifest, 1);
+  assert.ok(existsSync(hostOut.entryPath));
+  assert.ok(readFileSync(hostOut.entryPath, "utf8").includes("__SOKAMI_PLUGIN_DIR__"));
+
+  const deskOut = await compileDesktopPlugin(pluginsDir, manifest, 1);
+  assert.ok(deskOut.entryUrl === "sokami://app/plugins/ui-demo/rev-1/desktop.mjs");
+  assert.ok(deskOut.cssUrl === "sokami://app/plugins/ui-demo/rev-1/desktop.css");
+  const deskJs = readFileSync(deskOut.entryPath, "utf8");
+  assert.ok(deskJs.includes("export default function __sokamiPluginFactory(require, module, exports)"));
+  const deskCss = readFileSync(deskOut.cssPath as string, "utf8");
+  assert.ok(deskCss.includes(".global-badge"));
+  assert.match(deskCss, /\.ext_ui_demo_[0-9a-f]{6}_title/);
+
+  // Relative import escaping plugin dir fails precheck cleanly.
+  writeFileSync(join(base, "outside.ts"), "export const secret = 1;\n");
+  writeFileSync(
+    join(srcDir, "src", "host.ts"),
+    'import { secret } from "../../outside.ts"; export const apply = () => secret;',
+  );
+  const bad = await precheckPlugin(readPluginManifest(srcDir));
+  assert.equal(bad.ok, false);
+  assert.equal(stripAnsi("\x1b[31merr\x1b[0m"), "err");
+});
+
+test("PluginManagerService handles singletons, transitive HMR reload, syntax rejection, runtime rollback, update/revert, safe mode, and full data wipe", async (t) => {
+  const base = makeTempDir();
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+
+  const pluginsDir = join(base, "plugins");
+  const linkSource = join(base, "dev-plugin");
+  const localSource = join(base, "local-plugin");
+  writeSamplePlugin(linkSource, { id: "hmr-demo", version: "1.0.0", helperValue: "alpha", withDesktop: true });
+  writeSamplePlugin(localSource, { id: "ver-demo", version: "1.0.0", helperValue: "one" });
+
+  // Mini real SQLite + fake settings/credentials trackers for uninstall wipe verification.
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  db.exec(`
+    CREATE TABLE storage_migration (plugin TEXT PRIMARY KEY, version INTEGER NOT NULL, applied_at INTEGER NOT NULL);
+    CREATE TABLE ext_ver_demo_parent (id TEXT PRIMARY KEY);
+    CREATE TABLE ext_ver_demo_child (id TEXT PRIMARY KEY, parent_id TEXT REFERENCES ext_ver_demo_parent(id));
+    INSERT INTO storage_migration VALUES ('ext.ver-demo', 1, 100);
+    INSERT INTO storage_migration VALUES ('sessions', 6, 100);
+  `);
+  const purgedPrefixes: string[] = [];
+  const purgedOwners: string[] = [];
+  let bootStableCalls = 0;
+
+  const ctx = new Context();
+  const pm = new PluginManagerService(ctx, {
+    rootCtx: ctx,
+    logger: ctx.logger("plugin-manager"),
+    pluginsDir,
+    appVersion: "0.1.0",
+    safeMode: false,
+    notifyChanged: () => {},
+    notifyProgress: () => {},
+    notifyDesktopSync: () => {},
+    notifyBootStable: () => {
+      bootStableCalls += 1;
+    },
+    purgeData: {
+      purgeStorage: (pluginId) => {
+        const prefix = `ext_${pluginId.replaceAll("-", "_")}_`;
+        const rows = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[];
+        let dropped = 0;
+        for (const r of rows.filter((x) => x.name.startsWith(prefix)).reverse()) {
+          db.exec(`DROP TABLE IF EXISTS "${r.name}"`);
+          dropped += 1;
+        }
+        const del = db.prepare("DELETE FROM storage_migration WHERE plugin = ?").run(`ext.${pluginId}`);
+        return { droppedObjects: dropped, removedMigration: Number(del.changes) > 0 };
+      },
+      deleteSettingsByPrefix: (prefix) => {
+        purgedPrefixes.push(prefix);
+        return 1;
+      },
+      purgeCredentialsOwner: async (owner) => {
+        purgedOwners.push(owner);
+      },
+    },
+  });
+  t.after(async () => {
+    await pm.disposeExternalPlugins();
+  });
+
+  await pm.bootExternalPlugins();
+  assert.equal(bootStableCalls, 1);
+
+  // 1. Install dev-link plugin & verify live singleton identity (`instanceof Service` & `instanceof SokamiError`).
+  const installed = await pm.install({ source: { kind: "link", path: linkSource } });
+  assert.equal(installed.plugin.state, "active");
+  assert.equal(installed.plugin.hostLoaded, true);
+  assert.equal(installed.plugin.desktopRev, 1);
+  const svc1 = (ctx as unknown as { get(k: string): { getInfo(): { value: string; err: unknown } } }).get("demoExt");
+  assert.ok(svc1 instanceof Service, "external Service must share Host Cordis singleton");
+  assert.equal(svc1.getInfo().value, "alpha");
+  assert.ok(svc1.getInfo().err instanceof SokamiError, "external SokamiError must share Host contracts singleton");
+
+  // 2. Edit transitive helper file & HMR reload -> fresh value without restart.
+  writeSamplePlugin(linkSource, { id: "hmr-demo", version: "1.0.1", helperValue: "beta", withDesktop: true });
+  const reloaded = await pm.reload("hmr-demo");
+  assert.equal(reloaded.hostReloaded, true);
+  assert.equal(reloaded.restartRequired, false);
+  const svc2 = (ctx as unknown as { get(k: string): { getInfo(): { value: string } } }).get("demoExt");
+  assert.equal(svc2.getInfo().value, "beta");
+
+  // 3. Syntax error -> precheck rejects without unloading working `beta` fiber.
+  writeSamplePlugin(linkSource, { id: "hmr-demo", version: "1.0.2", syntaxError: true });
+  await assert.rejects(
+    () => pm.reload("hmr-demo"),
+    (err) => isSokamiError(err) && err.code === PluginErrorCode.compileFailed,
+  );
+  assert.equal(
+    (ctx as unknown as { get(k: string): { getInfo(): { value: string } } }).get("demoExt").getInfo().value,
+    "beta",
+  );
+
+  // 4. Runtime throw inside `apply()` -> fails AND rolls back to `beta` with clean `active` state & v1.0.1 metadata!
+  writeSamplePlugin(linkSource, { id: "hmr-demo", version: "1.0.3", throwOnApply: true });
+  await assert.rejects(
+    () => pm.reload("hmr-demo"),
+    (err) => isSokamiError(err) && err.code === PluginErrorCode.loadFailed,
+  );
+  assert.equal(
+    (ctx as unknown as { get(k: string): { getInfo(): { value: string } } }).get("demoExt").getInfo().value,
+    "beta",
+  );
+  const afterRollback = pm.getSummary("hmr-demo");
+  assert.equal(afterRollback?.state, "active");
+  assert.equal(afterRollback?.version, "1.0.1");
+
+  // Path-traversal `jobId` is rejected before creating any staging directory.
+  await assert.rejects(
+    () => pm.install({ source: { kind: "link", path: linkSource }, overwrite: true, jobId: "../escape" }),
+    (err) => isSokamiError(err) && err.code === PluginErrorCode.invalidSource,
+  );
+
+  // 5. Uninstalling dev-link keeps original source folder completely intact.
+  await pm.uninstall("hmr-demo");
+  assert.equal(existsSync(join(linkSource, "package.json")), true);
+
+  // 6. Managed local plugin: install -> update -> revert -> uninstall with deleteData: true.
+  await pm.install({ source: { kind: "local", path: localSource } });
+  writeSamplePlugin(localSource, { id: "ver-demo", version: "1.1.0", helperValue: "two" });
+  const checkUp = await pm.checkUpdate("ver-demo");
+  assert.equal(checkUp.hasUpdate, true);
+  assert.equal(checkUp.latestVersion, "1.1.0");
+  const updated = await pm.update({ id: "ver-demo" });
+  assert.equal(updated.plugin.version, "1.1.0");
+  assert.equal(updated.plugin.previousVersion, "1.0.0");
+
+  const reverted = await pm.revert("ver-demo");
+  assert.equal(reverted.plugin.version, "1.0.0");
+
+  const wiped = await pm.uninstall("ver-demo", { deleteData: true });
+  assert.equal(wiped.deletedData, true);
+  assert.deepEqual(purgedPrefixes, ["ext.ver-demo.", "view.ext.ver-demo."]);
+  assert.deepEqual(purgedOwners, ["ext.ver-demo"]);
+  const remainingMigrations = (db.prepare("SELECT plugin FROM storage_migration").all() as { plugin: string }[]).map(
+    (r) => r.plugin,
+  );
+  assert.deepEqual(remainingMigrations, ["sessions"]);
+
+  // 7. Incompatible plugin blocked unless exempted with `acceptRisk: true`.
+  const incompatDir = join(base, "incompat");
+  writeSamplePlugin(incompatDir, { id: "future-ext", version: "2.0.0", enginesSokami: ">=9.0.0" });
+  await assert.rejects(
+    () => pm.install({ source: { kind: "local", path: incompatDir } }),
+    (err) => isSokamiError(err) && err.code === PluginErrorCode.incompatible,
+  );
+  const exemptInstall = await pm.install({ source: { kind: "local", path: incompatDir }, acceptRisk: true });
+  assert.equal(exemptInstall.plugin.compatibilityExempt, true);
+  assert.equal(exemptInstall.plugin.state, "active");
+
+  // 8. Safe-mode boot keeps enabled plugins unloaded and reports `state: "safe_mode"`.
+  const safeCtx = new Context();
+  const safePm = new PluginManagerService(safeCtx, {
+    rootCtx: safeCtx,
+    logger: safeCtx.logger("pm-safe"),
+    pluginsDir,
+    appVersion: "0.1.0",
+    safeMode: true,
+    safeModeReason: "crash_guard",
+    notifyChanged: () => {},
+    notifyProgress: () => {},
+    notifyDesktopSync: () => {},
+    notifyBootStable: () => {},
+    purgeData: {
+      purgeStorage: () => ({ droppedObjects: 0, removedMigration: false }),
+      deleteSettingsByPrefix: () => 0,
+      purgeCredentialsOwner: async () => {},
+    },
+  });
+  await safePm.bootExternalPlugins();
+  const safeList = safePm.list();
+  assert.equal(safeList.safeMode, true);
+  assert.equal(safeList.safeModeReason, "crash_guard");
+  assert.equal(safeList.plugins[0]?.state, "safe_mode");
+  assert.equal(safeList.plugins[0]?.hostLoaded, false);
+  await safePm.disposeExternalPlugins();
+});

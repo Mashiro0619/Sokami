@@ -39,8 +39,9 @@ const SETTINGS_GROUPS = [
   {
     id: "workspace",
     labelKey: "settings.view.group.workspace",
-    keys: ["workbench", "permissions", "skills", "mcp", "hooks"],
+    keys: ["workbench", "permissions", "skills", "mcp", "hooks", "plugins"],
   },
+  { id: "extensions", labelKey: "settings.view.group.extensions", keys: [] },
   { id: "system", labelKey: "settings.view.group.system", keys: ["archived", "about"] },
 ] as const;
 
@@ -103,7 +104,7 @@ export function SettingsView({
     const buckets = new Map<string, (typeof visiblePages)[number][]>();
     for (const group of SETTINGS_GROUPS) buckets.set(group.id, []);
     for (const item of visiblePages) {
-      const groupId = GROUP_BY_KEY.get(item.key) ?? "workspace";
+      const groupId = GROUP_BY_KEY.get(item.key) ?? "extensions";
       buckets.get(groupId)?.push(item);
     }
     return SETTINGS_GROUPS.map((group) => {
@@ -282,7 +283,9 @@ export function SettingsView({
                         {t(group.labelKey)}
                       </div>
                       {group.items.map((item) => {
-                        const Icon = pageIcons[item.meta.icon];
+                        const Icon = Object.hasOwn(pageIcons, item.meta.icon)
+                          ? pageIcons[item.meta.icon]
+                          : pageIcons.Puzzle;
                         const selected = item.key === page?.key;
                         const label = t(item.meta.title);
                         return (

@@ -1,12 +1,12 @@
 # 当前状态
 
-更新：2026-12-05
+更新：2026-12-06
 
 ## 阶段
 
 [v0.1.0](versions/v0.1.0.md)（对话闭环）与 [v0.1.1](versions/v0.1.1.md)（分叉会话）均已完成并封存。2026-11-25 取消后续死板版本号切块，改为按[路线图](product/roadmap.md#能力推进路线)的六个能力阶段滚动推进；永久工程原则、整体拍板与交互/运行时细则分别记在 [Harness 长期蓝图与工程原则](../.agents/notes/implemented/product/2026-11-25-harness-blueprint-and-principles.md) 与 [Harness 交互与运行时细则](../.agents/notes/implemented/product/2026-11-25-harness-ux-and-runtime-details.md)。
 
-当前已完成里程碑（2026-11-25 – 2026-12-05）：
+当前已完成里程碑（2026-11-25 – 2026-12-06）：
 
 - **阶段 0 全部落地**：参考项目全量更新、Windows Git 私有索引快照探针通过、桌面前端改版与 `~/.sokami` 数据根目录迁移、四协议多协议模型覆盖（新增 `google-generative-ai`）、凭据引用分离与按需查看、出站代理与瞬时错误自动重试、对话设置页均已落地并验收。
 - **阶段 1（编程 Agent 核心内核，Phase 0 + Slice 1A–1E）全部实现、完成 4 路对抗审查、P0/P1/P2/P3 全量加固、实机全链路交互/真 API/打包验收，并已完成 12 笔原子化 SSH 签名提交**：
@@ -48,9 +48,17 @@
 - **零上下文黑盒实机 UX 盲测与 6 切片体验修复收口（2026-12-05，6 笔原子化 SSH 签名提交 `8e539eb..18a977b`）**：由 2 路完全隔离的零上下文代理对打包态 `win-unpacked\Sokami.exe` 做真实鼠标/拖拽/滚轮/键盘盲测（基线 `6.8` & `6.5 / 10`，累计 246 张截图，去重 1 P0 / 14 P1 / 22+ P2），随后按 4 个主切片 + 2 个复测收口切片全量修复，复测升至 **`8.2` & `8.4 / 10`**（16 次启停 `0` 报错/`0` 警告），第 3 轮 CDP 回归 `8/8` 通过（`thinCount: 0`）。注：后续 3 路对抗复审针对 `d025294..1981142` 的进一步加固见下条。
 - **盲测修复 diff 3 路对抗复审与 3 切片加固（2026-12-05，3 笔原子化 SSH 签名提交 `5827e9e`、`651a025` 与 R3 收口）**：针对 `d025294..1981142` 检出的 P0×1、P1×16、P2×28 及 P3/文档漂移完成全量收口——**R1**（`5827e9e`）在 `settings` 脏页期间锁定 `committedPage` 禁止搜索自动卸载、将 `pendingLeave` 与 token 化 `createPageGuardRegistry` 纳入 `settings.open`/`close` 与 `palette`/`search` 互斥链、`data-sokami-overlay="top-level"` 防止 `Ctrl+,` 叠加在业务弹窗上、修复 `SearchDialog` `md:flex` 窄→宽布局丢失与 `Workbench` 折叠侧栏后等待 `workspaceGroup` 实际拓宽再恢复右侧栏宽、`Toaster` 统一定位右下角等宽 `300px` + `closeButton`、`overlay.ts` 300ms 焦点抑制与次级嵌套遮罩柔化、清零 `h-0!`/`w-0!`/`dark:*-white/*`/`title=`；**R2**（`651a025`）放宽失败轮次兜底提示并区分末轮/历史文案、垂直分屏首帧 `useLayoutEffect` 与分屏顶栏 `window`/`session` 动作归属分离、水平分屏标题 Tooltip 携带项目路径与置顶防重入、输入区空内容不弹不可发送 Toast 及聚焦代理、上下文环清零插件最后 2 处 `dark:` 并归一化分桶、`prompts` 改名脏态、`session-row` 触控防重叠、`tags-dialog` 先去重后校验 `>20` 上限、统一 `自动审查` 术语、`host-references`/`host-workspace` 补齐 `.gitignore` 256 KiB 上限/`!` 取反/Windows `\`/边界缩写与正分下限；**R3** 修复 MCP 密钥弹窗关闭清空明文与显隐态及资源弹窗窄屏滚动、改动审查去渲染期 ref 写入并切会话清空持久化 `tab.params`、清零最后 3 处原生 `title=` 并复用 `splitFilePath`、工作台 Tab 固定 `pr-6` 消除悬停跳动与遮字、`models` 协议脏态/离页列表态守卫/防 `createSucceeded` 劫持、`xterm` 恢复浅色真白 `SGR 47`/`107` 背景与按 `scopeId` 隔离终端前序 Tab、文件搜索完整 ARIA `combobox`/`listbox` 键盘导航、诊断空态单一主按钮、`palette` 真实命令别名/去掉 `forceMount` 冲突/清空焦点回输入框、`hooks`/`memory`/`mcp` 排除 Base UI 隐藏 `<input>` 自动聚焦，并同步核心 README 与本文。
 - **阶段 0 尾项收口：四协议真实脱敏流样本与两处网关兼容修复（2026-12-05）**：经真实 `createAdapter()` 录制 `openai-completions` / `openai-responses` / `anthropic-messages`（`deepseek-v4.1-flash`）与 `google-generative-ai`（原生 Vertex `gemini-4-hydrogen`）的文本/思考与两轮 `replay` 往返、工具调用闭环、长度截断（含真实 `incomplete.length`、`incomplete.max_output_tokens`、`MAX_TOKENS` + `continuationToken`）、`cacheReadTokens` 命中、`401`/`404` 错误体及三端模型列表，脱敏固化至 `plugins/host/model-pi-ai/src/fixtures/recorded-streams.json` 并补齐 `recorded-streams.test.ts`（含 64B 分片流与防泄露守卫）；顺带捕获并修复 `list.ts` 拒绝显式 JSON `null` 导致 Google `/v1beta/models` 静默返回 `0` 个模型，以及 `@google/genai` 在字符串 `error.code` 下丢失 HTTP 状态码导致 `401`/`404` 误判 `model.unknown`（`classifyError(text, observedStatus?)` + `adapter.ts` `lastHttpStatus` 回落），均已实机复测通过。
+- **方向重校准与模块 0（移除 Tier 2 LSP 客户端，2026-12-05，`72bc08b`、`f7f359c`、`93ff48d`）**：落盘「终态直达，不做阉割过渡版」原则与 6 模块终态路线图（[方向重校准](../.agents/notes/implemented/product/2026-12-05-direction-recalibration-and-end-state-roadmap.md)）；移除原 Tier 2 `@sokami/host-lsp` 客户端与相关设置，代码诊断收口至 Tier 1 静态检查。
+- **模块 1（终态外部插件底座 + 首个官方捆绑 ACP 插件，2026-12-06，`841879e..c2ef849`，含 3 路并行对抗审查与 6 笔加固提交）**：
+  - **探针与双端零构建底座（`841879e`、`ecadd1b`、`248b9ce`）**：新增 `@sokami/host-plugin-manager`（`rolldown@1.2.19` 零构建编译 TS/TSX/CSS、Node 24 `module.registerHooks` 单例共享与 ES2022 字符串导出别名兼容 Zod v4 保留字导出、`<根目录>/plugins/.compiled/<id>/rev-<N>/` 双端事务性 HMR 与失败回滚、主进程 `sokami://app/plugins/<id>/...` 路由隔离与崩溃循环安全模式），仅放行 `desktop.mjs`/`desktop.css`（`host.mjs` 返回 HTTP `403`）、拦截 `/plugins/...` 顶层导航并对 `assets/` 与 `.svg` 注入 `Content-Security-Policy: default-src 'none'; sandbox`。
+  - **按需依赖/Git 安装器、构建审批与自写工具（`feefd18`）**：支持 `local`、`link`、`archive`（`.zip`/ZIP64、`.tgz`/USTAR/PAX/GNU longname）、`git`、`bundled` 五类来源；`yaml` AST 严格校验 `pnpm-workspace.yaml` `allowBuilds`、`pnpm`/`npm` 隔离安装与 29 项 `GIT_*`/`SSH_*` 环境变量清洗、防 PID 复用锁；注册 8 个 `plugin_*` Agent 工具（全部写操作 `forceAsk: true`，`plugin_reload` 支持 `precheckOnly: true`）。
+  - **桌面端管理页与安全模式 UX（`2a6cbca`）**：新增 `@sokami/desktop-plugin-manager`（官方内置扩展、已安装插件卡片、安装/脚手架/构建审批/卸载弹窗、`ext.<id>` 动态「扩展」设置分组、安全模式横幅与重启恢复）。
+  - **`TurnExecutor` 扩展点与首个官方捆绑插件 `extensions/acp`（`22ff7aa`、`e1c4500`）**：`host-sessions` 新增 `TurnExecutor` 扩展点、便携转录提取（`extractPortableTranscript`）与 `executor.*` 事件/折叠，`host-permissions` 新增 `askExternal` 与自定义 `choices` 审批通道；`extensions/acp` 实现双代 ACP v1/v2 stdio NDJSON 客户端（含 Antigravity `protocolVersion: 2` + `agentInfo` 兼容探测）、Win32 Job Object 托管、预算化完整消息便携交接（三态 `pending`/`inline`/`delivered` + `last_synced_turn_id` 增量交接 + 前导 `/command` 延迟去重）、3 档权限策略（`ask`/`auto_workspace`/`auto_all`）、`ext_acp__agent`/`ext_acp__thread` 双下划线表与桌面端设置/执行者切换/失败恢复/流式 Diff 渲染（官方预设为 **Codex** 与 **Claude Agent**，无应用内订阅登录）。
+  - **3 路对抗审查加固与 CSP 清零（`dcc1899`、`d1638c8`、`fe75cbc`、`4461d02`、`85af8fb`、`c2ef849`）**：外部插件 SQLite 前缀升级为防碰撞双下划线 `ext_<safeId>__*`（ID 禁止 `--`）；加固 `resolveNearestRealpath` 悬空符号链接与 `yaml`/归档/安装器/单例释放；修复主进程资源隔离、安全模式重启与渲染进程 HMR 竞态及冻结共享模块；修复 `sameSummary` 遗漏 `executor`、外部回合并发/取消/交接边界与审批选项校验；修复 `extensions/acp` 桌面端 12 处 `store.setState` → `store.update`、`auto_workspace` 路径/符号链接/URI/ADS/`allow_always` 守卫、Windows 裸命令 `.cmd` 启动、16 MiB stdout 帧上限与温池跳过冗余 `resume`；渲染进程入口启用 Zod v4 `jitless` 模式（`apps/desktop/src/renderer/zod-csp.ts`）消除严格 CSP 下 `allowsEval` 探针告警。
+  - **验证与打包**：`node scripts/typecheck.ts`、`extensions/acp` strict `tsc`、`pnpm lint`（855 文件 0 告警）、`pnpm test`（**1,192/1,192** 通过）、`extensions/acp/src/acp.test.ts`（**10/10** 通过）；`pnpm package:win` 刷新 `apps/desktop/release/` 三件套（`resources/extensions/acp/` 已确认排除 `*.test.ts` 与 `fake-acp-server.mjs`）；隔离 `SOKAMI_HOME` 下打包态 `Sokami.exe` 全链路 CDP E2E 全部通过（dev-link 安装、`host.mjs` `403`、双端 HMR `v1 → v2` 零整页刷新、捆绑 ACP 安装与只读探测、ACP v2 握手/3 选项外部审批/流式回复/`git_patch` Diff、实时切回 `Sokami 原生`、`deleteData: true` 卸载清库且保留 dev-link 源码、`--safe-mode` 横幅，**0** 控制台/页面/CSP 错误、**0** 残留进程）。
 - **双端技术栈拍板（2026-11-26）**：项目所有者明确确认 Windows 桌面端保持 `Electron + React + TypeScript` 不变，Android 端放弃在手机上塞入 Bionic Node Host，改为纯原生 `Kotlin + Jetpack Compose`（统一 `SessionBackend` 双后端：手机本机纯 Kotlin 独立引擎 + 远程连接 Windows 桌面 Host），详见 [Android 提案](../.agents/notes/proposed/architecture/2026-11-16-android.md)。
 
-应用当前装配：桌面固定挂载 `native`、`connection`，默认组合装配 29 个桌面插件（`logger`、`i18n`、`slots`、`commands`、`shell`、`settings`、`theme`、`projects`、`sessions`、`panel`、`models`、`conversation`、`tools`、`permissions`、`context`、`composer`、`changes`、`files`、`terminal`、`git`、`diagnostics`、`skills`、`mcp`、`hooks`、`subagents`、`memory`、`search`、`palette`、`notifications`）；Host 固定挂载 `platform`、`rpc`，默认组合装配 28 个 Host 插件（`logger`、`storage`、`settings`、`credentials`、`resources`、`projects`、`prompts`、`models`、`model-pi-ai`、`tools`、`tool-files`、`tool-shell`、`tool-web`、`permissions`、`sessions`、`changes`、`workspace`、`terminals`、`git`、`lsp`、`diagnostics`、`references`、`skills`、`mcp`、`hooks`、`subagents`、`memory`、`search`）。
+应用当前装配：桌面固定挂载 `native`、`connection`，默认组合装配 30 个桌面插件（`logger`、`i18n`、`slots`、`commands`、`shell`、`settings`、`theme`、`projects`、`sessions`、`panel`、`models`、`conversation`、`tools`、`permissions`、`context`、`composer`、`changes`、`files`、`terminal`、`git`、`diagnostics`、`skills`、`mcp`、`hooks`、`subagents`、`memory`、`search`、`palette`、`notifications`、`plugin-manager`）；Host 固定挂载 `platform`、`rpc`，默认组合装配 28 个 Host 插件（`logger`、`storage`、`settings`、`credentials`、`resources`、`projects`、`prompts`、`models`、`model-pi-ai`、`tools`、`tool-files`、`tool-shell`、`tool-web`、`permissions`、`sessions`、`changes`、`workspace`、`terminals`、`git`、`diagnostics`、`references`、`skills`、`mcp`、`hooks`、`subagents`、`memory`、`search`、`plugin-manager`；原 Tier 2 `lsp` 已于模块 0 移除）；随应用 `extraResources` 捆绑分发 1 个官方零构建外部插件 `extensions/acp`。
 
 开发用的 Node 为 24.22.2（与 Electron 45.3.2 内嵌一致，见[开发环境](development.md#需要的工具)）。
 
@@ -58,21 +66,19 @@
 
 按 2026-12-05 `/grill-me` [方向重校准与终态直达路线图](../.agents/notes/implemented/product/2026-12-05-direction-recalibration-and-end-state-roadmap.md)（终态直达，不做阉割过渡版），后续依次推进：
 
-1. **模块 0（移除 Tier 2 LSP 瘦身）**：删除 `plugins/host/lsp` 及 `diagnostics` 中的 LSP 接线、设置项与文档（保留 Tier 1 静态检查）。
-2. **模块 1（终态外部插件底座 + 标杆插件 ACP）**：TS/TSX 零构建直载、双端真 HMR、本地/Git/压缩包、按需 `pnpm`/`npm`（`allowBuilds`）、Agent 自写/重载工具（高风险审批 + 预检）、安全模式，并直接落地标准 ACP 外部 Agent 插件验透全链路。
-3. **模块 2（富交互渲染 + 内置浏览器）**：离线 KaTeX/Mermaid、严格沙箱 HTML/SVG Artifacts、工作台内嵌隔离 `WebContentsView` 浏览器与完整 Agent 自动化工具。
-4. **模块 3（完整多 Agent Swarm 协作）**：共享消息板 `@mention` 广播与同级协作、任务看板与切片、Worktree 隔离、停滞看门狗与可视化协作面板。
-5. **模块 4（桌面分发与壳完善，Windows x64）**：系统托盘、数据库版本备份、开源许可证、自定义 NSIS 卸载页、`electronFuses`、三件套多形态更新、多窗口与中英文切换（`zh-CN`/`en-US`）。
-6. **模块 5（远程 Host 服务 + 浏览器轻量 Web 端）**：默认关闭的 WebSocket/WSS 服务（含无界面常驻）、配对码 + 设备令牌认证、断线重连同步与浏览器轻量 Web 端。
-7. **模块 6（Android 纯原生双向端）**：Kotlin + Jetpack Compose（远程连电脑 Host + 手机本机独立与免 Root 系统能力）。
-8. **首次公开分发前**：将 Electron 升至当时最新 45.x 补丁版（目前 45.3.2），确认远端仓库、公开时间、项目地址、`SECURITY.md` 与代码签名证书。
+1. **模块 2（富交互渲染 + 内置浏览器）**：离线 KaTeX/Mermaid、严格沙箱 HTML/SVG Artifacts、工作台内嵌隔离 `WebContentsView` 浏览器与完整 Agent 自动化工具。
+2. **模块 3（完整多 Agent Swarm 协作）**：共享消息板 `@mention` 广播与同级协作、任务看板与切片、Worktree 隔离、停滞看门狗与可视化协作面板。
+3. **模块 4（桌面分发与壳完善，Windows x64）**：系统托盘、数据库版本备份、开源许可证、自定义 NSIS 卸载页、`electronFuses`、三件套多形态更新、多窗口与中英文切换（`zh-CN`/`en-US`）。
+4. **模块 5（远程 Host 服务 + 浏览器轻量 Web 端）**：默认关闭的 WebSocket/WSS 服务（含无界面常驻）、配对码 + 设备令牌认证、断线重连同步与浏览器轻量 Web 端。
+5. **模块 6（Android 纯原生双向端）**：Kotlin + Jetpack Compose（远程连电脑 Host + 手机本机独立与免 Root 系统能力）。
+6. **首次公开分发前**：将 Electron 升至当时最新 45.x 补丁版（目前 45.3.2），确认远端仓库、公开时间、项目地址、`SECURITY.md` 与代码签名证书。
 
 ## 没有实际运行过的
 
 - 2026-12-05 死代码清理重构（`f02aac8..39a6553`）后的桌面 GUI 人工冒烟（思考块折叠、Plan Card Markdown 标题层级/外链/复制、输入栏协议与思考强度控件、风险确认弹窗、DiffView 双视图与行内重命名），以及 POSIX 真机下的 `pathKey` 与 `process.kill(-pid)`（当前已通过 Windows 参数化单测与源码校验）。
 - 真实物理显示器 150% DPI 缩放、真实微软拼音输入法肉眼组字交互，以及 Anthropic / OpenAI Responses / Gemini 协议下的真实多步工具链（阶段 1 已完成开发态 18 项全链路 CDP 实机交互与截图审看、`openai-completions` 真实模型工具调用/中途停止/错误 Key 实测，以及 Windows NSIS `win-unpacked` 打包态 `photon-node`/`ripgrep`/`tree-sitter`/`koffi` 实机运行）。
 - OpenAI 与 Anthropic 官方原厂接口的思考内容与签名带回；真实断网恢复。
-- 驱动外部 Agent（阶段 5）：ACP 适配器（`codex-acp`、`claude-agent-acp`）与真实轮次未运行过。
+- 上游 npm 适配器包（`@agentclientprotocol/codex-acp`、`@agentclientprotocol/claude-agent-acp`）的真实联网安装与外部 CLI 真实轮次（当前本机仅被动探测到 `codex.cmd` 与 `claude.exe`，适配器未预装；双代 ACP v1/v2、Antigravity 特例、便携交接、外部审批与打包态 CDP UI 全链路已通过 `fake-acp-server.mjs` 实测）。
 - Android 纯原生端（阶段 5）：Kotlin + Compose 本地引擎、免 Root 设备控制与远程连接桌面 Host 尚未进入实现阶段。
 
 ## 等项目所有者回答
@@ -85,6 +91,7 @@
 
 仓库外的工作材料在 F 盘，会被清理；结论都已写进仓库里的文档。
 
+- 2026-12-06 模块 1 外部插件与 ACP 打包态 CDP E2E 脚本、报告、截图与文档检查日志：`F:\work\sokami\module1-verify\`。
 - 2026-12-05 前端 UI/UX/动效与官方 shadcn 全面对齐审查、静态扫描、Electron 45 CDP 实机截图（16 张）、测试与 Windows 打包日志：`F:\work\sokami\ui-ux-audit-2026-12-05\`、`F:\work\sokami\ui-ux-goal-2026-12-05\`。
 - 2026-12-05 死代码清理重构与 4 路对抗复审校验/文档检查日志：`F:\work\sokami\dead-code-plan-2026-12-05\`。
 - 2026-12-05 23 笔提交对抗复审 8 切片修复与 Windows 打包日志：`F:\work\sokami\review-fixes-2026-12-05\`。

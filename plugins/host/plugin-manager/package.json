@@ -1,5 +1,5 @@
 {
-  "name": "@sokami/host-lsp",
+  "name": "@sokami/host-plugin-manager",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -11,12 +11,19 @@
     "@deepseek-ai/cordis": "4.1.0",
     "@sokami/contracts": "workspace:*",
     "@sokami/process-tree": "workspace:*",
+    "@sokami/text-io": "workspace:*",
+    "rolldown": "1.2.19",
+    "semver": "7.8.6",
+    "yaml": "2.9.1",
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@sokami/host-projects": "workspace:*",
+    "@sokami/host-credentials": "workspace:*",
+    "@sokami/host-permissions": "workspace:*",
+    "@sokami/host-platform": "workspace:*",
     "@sokami/host-rpc": "workspace:*",
     "@sokami/host-settings": "workspace:*",
-    "@types/node": "24.12.2"
+    "@sokami/host-storage": "workspace:*",
+    "@sokami/host-tools": "workspace:*"
   }
 }

@@ -1,9 +1,8 @@
-// Host plugin `diagnostics`: registers Tier 1/2 diagnostics RPCs, settings, and post-edit tool enrichment hook.
+// Host plugin `diagnostics`: registers Tier 1 static diagnostics RPCs, settings, and post-edit tool enrichment hook.
 
 import type { Context } from "@deepseek-ai/cordis";
 import { isId, type ParamsOf, type ProjectId } from "@sokami/contracts";
 import type {} from "@sokami/host-changes";
-import type {} from "@sokami/host-lsp";
 import type {} from "@sokami/host-projects";
 import type {} from "@sokami/host-rpc";
 import type {} from "@sokami/host-settings";
@@ -21,7 +20,7 @@ declare module "@deepseek-ai/cordis" {
 }
 
 export const name = "diagnostics";
-export const inject = ["projects", "tools", "settings", "rpc", "lsp"];
+export const inject = ["projects", "tools", "settings", "rpc"];
 
 export const Config = z.strictObject({});
 
@@ -53,7 +52,6 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   const service = new DiagnosticsService(ctx, {
     projects: ctx.projects,
-    lsp: ctx.lsp,
     isEnabled: () => ctx.settings.get("diagnostics.enabled"),
     isAutoAfterEdit: () => ctx.settings.get("diagnostics.autoAfterEdit"),
     getCustomCommand: () => ctx.settings.get("diagnostics.customCommand"),

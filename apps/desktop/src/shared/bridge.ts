@@ -6,7 +6,12 @@ import type { NativeBridge } from "@sokami/desktop-native";
 /** The one object the preload exposes to the page. */
 export interface SokamiBridge {
   /** Start-up data that is readable synchronously. */
-  readonly boot: { readonly appVersion: string; readonly theme: "light" | "dark" };
+  readonly boot: {
+    readonly appVersion: string;
+    readonly theme: "light" | "dark";
+    readonly safeMode: boolean;
+    readonly hasExternalPlugins: boolean;
+  };
   /** The `desktop` section of the user patch. Rejects in a run where the main process could not read the patch. */
   profilePatch(): Promise<unknown>;
   /** Hands the reason and details of the startup failure view to the main process for its log. */
@@ -15,7 +20,7 @@ export interface SokamiBridge {
    * Ends a Host that runs but does not answer, then starts a new one. Only the startup failure view calls it;
    * everything else restarts an exited Host through `host.restart()`.
    */
-  forceRestartHost(): Promise<void>;
+  forceRestartHost(options?: { readonly disablePlugins?: boolean }): Promise<void>;
   readonly host: ConnectionBridge;
   readonly native: NativeBridge;
 }

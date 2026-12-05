@@ -6,10 +6,13 @@ import type { EventOf, SessionEvent } from "./events.ts";
 import type {
   AssistantMessageItem,
   CompactionEntry,
+  ExecutorActivityItem,
+  ExecutorMessageItem,
   InterruptReason,
   Item,
   PlanProposalItem,
   SessionContent,
+  SessionExecutorRef,
   SessionMarker,
   SessionWorktreeInfo,
   ToolCallItem,
@@ -22,6 +25,7 @@ import { defaultTitle } from "./title.ts";
 
 const SESSION_METADATA_EVENT_TYPES = new Set<SessionEvent["type"]>([
   "session.created",
+  "session.executor_changed",
   "session.meta_updated",
   "session.model_changed",
   "permission.mode_changed",
@@ -108,6 +112,7 @@ export interface SummaryState {
   archivedAt: number | null;
   pinned: boolean;
   tags: string[];
+  executor: SessionExecutorRef | null;
 }
 
 /** The summary after `event`. `summary` is `undefined` only before `session.created`. */
@@ -136,12 +141,15 @@ export function applyToSummary(
       archivedAt: null,
       pinned: false,
       tags: [],
+      executor: event.body.executor ?? null,
     };
   }
   if (summary === undefined) {
     throw new Error(`Session ${sessionId}: event at seq ${event.seq} comes before session.created`);
   }
   switch (event.type) {
+    case "session.executor_changed":
+      return { ...summary, executor: event.body.executor };
     case "session.renamed":
       return { ...summary, title: event.body.title };
     case "session.meta_updated":
@@ -204,6 +212,11 @@ export function applyToSummary(
     case "system.snapshot":
     case "compaction.requested":
     case "compaction.completed":
+    case "executor.input":
+    case "executor.message_started":
+    case "executor.message":
+    case "executor.activity_started":
+    case "executor.activity_ended":
       return summary;
     default:
       return assertNever(event);
@@ -220,22 +233,24 @@ export function foldSummary(sessionId: SessionId, events: readonly SessionEvent[
 
 /** The turn a `turn.started` event opens. */
 export function startedTurn(event: EventOf<"turn.started">): Turn {
-  const { retryOf } = event.body;
+  const { retryOf, executor } = event.body;
   return {
     id: event.turnId,
     status: "running",
     ...(retryOf === undefined ? {} : { retryOf }),
+    ...(executor === undefined ? {} : { executor }),
     startedAt: event.createdAt,
   };
 }
 
 /** `turn` as its `turn.completed` event leaves it. */
 export function completedTurn(turn: Turn, event: EventOf<"turn.completed">): Turn {
-  const { status, interruptReason } = event.body;
+  const { status, interruptReason, error } = event.body;
   return {
     ...turn,
     status,
     ...(interruptReason === undefined ? {} : { interruptReason }),
+    ...(error === undefined ? {} : { error }),
     completedAt: event.createdAt,
   };
 }
@@ -454,6 +469,8 @@ export function foldMarkers(
       case "step.started":
       case "tool.call":
       case "plan.proposed":
+      case "executor.message_started":
+      case "executor.activity_started":
         if (event.turnId === activeTurnId) {
           activeTurnLastItemId = event.body.itemId;
         }
@@ -569,6 +586,10 @@ export function foldMarkers(
       case "plan.resolved":
       case "plan.adopted":
       case "system.snapshot":
+      case "session.executor_changed":
+      case "executor.input":
+      case "executor.message":
+      case "executor.activity_ended":
         break;
       default:
         assertNever(event);
@@ -742,7 +763,80 @@ export function foldContent(
         compactionById.set(updated.id, updated);
         break;
       }
+      case "executor.message_started": {
+        const msg: ExecutorMessageItem = {
+          type: "executorMessage",
+          id: event.body.itemId,
+          executor: event.body.executor,
+          startedAt: event.createdAt,
+          text: "",
+          ...(event.body.handoffSummary === undefined ? {} : { handoffSummary: event.body.handoffSummary }),
+        };
+        entryOf(event).items.push(msg);
+        break;
+      }
+      case "executor.message": {
+        const { items } = entryOf(event);
+        const index = items.findIndex((item) => item.id === event.body.itemId);
+        const existing = items[index];
+        const completed: ExecutorMessageItem = {
+          type: "executorMessage",
+          id: event.body.itemId,
+          executor: event.body.executor,
+          startedAt: existing?.startedAt ?? event.createdAt,
+          completedAt: event.createdAt,
+          text: event.body.text,
+          ...(event.body.thinking === undefined ? {} : { thinking: event.body.thinking }),
+          ...(event.body.handoffSummary !== undefined
+            ? { handoffSummary: event.body.handoffSummary }
+            : existing?.type === "executorMessage" && existing.handoffSummary !== undefined
+              ? { handoffSummary: existing.handoffSummary }
+              : {}),
+          outcome: event.body.outcome,
+          ...(event.body.error === undefined ? {} : { error: event.body.error }),
+          ...(event.body.usage === undefined ? {} : { usage: event.body.usage }),
+        };
+        if (index !== -1) items[index] = completed;
+        else items.push(completed);
+        break;
+      }
+      case "executor.activity_started": {
+        const act: ExecutorActivityItem = {
+          type: "executorActivity",
+          id: event.body.itemId,
+          activityId: event.body.activityId,
+          executor: event.body.executor,
+          kind: event.body.kind,
+          title: event.body.title,
+          status: "running",
+          ...(event.body.detail === undefined ? {} : { detail: event.body.detail }),
+          startedAt: event.createdAt,
+        };
+        entryOf(event).items.push(act);
+        break;
+      }
+      case "executor.activity_ended": {
+        const { items } = entryOf(event);
+        const index = items.findIndex((item) => item.id === event.body.itemId);
+        const existing = items[index];
+        if (existing === undefined || existing.type !== "executorActivity") {
+          throw new Error(`No executor.activity_started for executor.activity_ended at seq ${event.seq}`);
+        }
+        items[index] = {
+          ...existing,
+          status: event.body.status,
+          ...(event.body.title === undefined ? {} : { title: event.body.title }),
+          ...(event.body.detail === undefined ? {} : { detail: event.body.detail }),
+          ...(event.body.output === undefined ? {} : { output: event.body.output }),
+          ...(event.body.diffs === undefined ? {} : { diffs: event.body.diffs }),
+          completedAt: event.createdAt,
+          durationMs: event.body.durationMs,
+        };
+        break;
+      }
       case "session.created":
+      case "session.executor_changed":
+      case "executor.input":
       case "session.rewound":
       case "session.renamed":
       case "session.meta_updated":

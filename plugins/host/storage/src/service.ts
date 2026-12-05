@@ -130,6 +130,78 @@ export class StorageService extends Service {
     return result;
   }
 
+  /**
+   * Removes every SQLite trigger, view, and table belonging to external plugin `pluginId` (`ext_<safeId>__*`,
+   * double underscore delimiter so `foo` never collides with `foo-bar`, matched case-insensitively)
+   * along with its `storage_migration` row (`ext.<id>`).
+   */
+  purgeExternalPlugin(pluginId: string): { readonly droppedObjects: number; readonly removedMigration: boolean } {
+    if (!/^(?!.*--)[a-z][a-z0-9-]{2,31}$/.test(pluginId)) {
+      throw new Error(`storage.purgeExternalPlugin: invalid external plugin id "${pluginId}"`);
+    }
+    const prefix = `ext_${pluginId.replaceAll("-", "_")}__`;
+    const quoteIdent = (ident: string): string => `"${ident.replaceAll('"', '""')}"`;
+
+    // Temporarily disable FK enforcement outside the transaction so cyclic FKs between tables of the same plugin drop cleanly.
+    const toggleForeignKeys = !this.db.isTransaction;
+    if (toggleForeignKeys) this.db.exec("PRAGMA foreign_keys = OFF");
+    try {
+      return this.transaction(() => {
+        const rows = this.db
+          .prepare("SELECT type, name FROM sqlite_master WHERE type IN ('trigger', 'view', 'table') ORDER BY name")
+          .all() as { type?: unknown; name?: unknown }[];
+
+        const triggers: string[] = [];
+        const views: string[] = [];
+        const tables: string[] = [];
+        for (const row of rows) {
+          if (typeof row.type !== "string" || typeof row.name !== "string") continue;
+          if (!row.name.toLowerCase().startsWith(prefix)) continue;
+          if (row.type === "trigger") triggers.push(row.name);
+          else if (row.type === "view") views.push(row.name);
+          else if (row.type === "table") tables.push(row.name);
+        }
+
+        let droppedObjects = 0;
+        for (const name of triggers) {
+          this.db.exec(`DROP TRIGGER IF EXISTS ${quoteIdent(name)}`);
+          droppedObjects += 1;
+        }
+        for (const name of views) {
+          this.db.exec(`DROP VIEW IF EXISTS ${quoteIdent(name)}`);
+          droppedObjects += 1;
+        }
+        // Drop tables in passes so child tables referencing parent tables inside the same plugin drop first even inside nested tx.
+        let remaining = [...tables];
+        let lastError: unknown;
+        for (let pass = 0; pass < tables.length && remaining.length > 0; pass += 1) {
+          const next: string[] = [];
+          for (const name of remaining) {
+            try {
+              this.db.exec(`DROP TABLE IF EXISTS ${quoteIdent(name)}`);
+              droppedObjects += 1;
+            } catch (error) {
+              lastError = error;
+              next.push(name);
+            }
+          }
+          if (next.length === remaining.length) break;
+          remaining = next;
+        }
+        if (remaining.length > 0) {
+          throw new Error(`storage.purgeExternalPlugin("${pluginId}"): could not drop tables ${remaining.join(", ")}`, {
+            cause: lastError,
+          });
+        }
+
+        const deleted = this.db.prepare("DELETE FROM storage_migration WHERE plugin = ?").run(`ext.${pluginId}`);
+        return { droppedObjects, removedMigration: Number(deleted.changes) > 0 };
+      });
+    } finally {
+      if (toggleForeignKeys) this.db.exec("PRAGMA foreign_keys = ON");
+    }
+  }
+
   // A method, so that the compiler does not assume the field is still what the outermost call assigned:
   // nested calls set it while `fn` runs.
   private takeInnerFailure(): { error: unknown } | undefined {

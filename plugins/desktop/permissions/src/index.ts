@@ -193,7 +193,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       order: 30,
       store,
       inject: (): ModeSelectorInjected => ({
-        sources: { connection: host.connection },
+        sources: { connection: host.connection, sessions: sessions.listSource },
         onSelectSessionMode: async (mode, sessionId) => {
           const seq = (modeReqSeq.get(sessionId) ?? 0) + 1;
           modeReqSeq.set(sessionId, seq);
@@ -220,13 +220,14 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       store,
       inject: (): PromptBarInjected => ({
         sources: { connection: host.connection },
-        onRespondApproval: async ({ approvalId, decision, reason }) => {
+        onRespondApproval: async ({ approvalId, decision, choiceId, reason }) => {
           await host.request("approval/respond", {
             approvalId,
             decision,
+            ...(choiceId === undefined ? {} : { choiceId }),
             ...(reason === undefined ? {} : { reason }),
           });
-          if (decision === "allow_always") {
+          if (decision === "allow_always" && choiceId === undefined) {
             const rulesRes = await host.request("permission/listRules", {}).catch(() => null);
             if (rulesRes !== null) store.actions.setRules(rulesRes.rules);
           }

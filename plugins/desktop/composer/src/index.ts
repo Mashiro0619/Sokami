@@ -191,6 +191,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     selectionFor: (target) => models.selectionFor(target),
     defaultSelection: () => models.defaultSelection(),
     midTurnSendMode: () => settings.get(MID_TURN_SEND_MODE_SETTING) ?? "steer",
+    hasExternalExecutor: (target) => target.kind === "session" && sessions.get(target.sessionId)?.executor != null,
     beforeFirstTurn: (input) => composerService.runBeforeFirstTurn(input),
   });
   const composerService = new ComposerService(ctx, {
@@ -678,6 +679,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         sources: {
           current: sessions.currentSource,
           panes: sessions.panesSource,
+          sessions: sessions.listSource,
           connection: host.connection,
           models: models.stateSource,
           selection: (target) => models.selectionSource(target),

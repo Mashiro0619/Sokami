@@ -1,6 +1,7 @@
 // The renderer entry: shows the startup view, assembles the desktop plugins, and removes the view or shows the failure.
 
 import "./style.css";
+import "./zod-csp.ts";
 import { Context } from "@deepseek-ai/cordis";
 import { isSokamiError } from "@sokami/contracts";
 import * as connection from "@sokami/desktop-connection";
@@ -19,6 +20,7 @@ import { UiProvider } from "@sokami/ui-desktop/composed/ui-provider";
 import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import type { SokamiBridge } from "../shared/bridge.ts";
+import { attachExternalDesktopPlugins } from "./external-plugins.ts";
 import {
   decideStartup,
   type LogLine,
@@ -106,6 +108,19 @@ async function retry(failure: StartupFailure): Promise<void> {
   window.location.reload();
 }
 
+const SAFE_MODE_RETRY_KEY = "sokami:safe-mode-retry";
+
+/** Restarts the Host in one-shot safe mode (external plugins disabled), then reloads the page. */
+async function retrySafeMode(): Promise<void> {
+  await bridge.forceRestartHost({ disablePlugins: true });
+  try {
+    sessionStorage.setItem(SAFE_MODE_RETRY_KEY, "1");
+  } catch {
+    // Ignore storage unavailability inside sandboxed error states.
+  }
+  window.location.reload();
+}
+
 function settle(): void {
   clearTimeout(timer);
   stopWatching?.();
@@ -123,10 +138,18 @@ function evaluate(): void {
     bootElement.hidden = false;
     bootRoot = createRoot(bootElement);
   }
+  let retriedSafeMode = false;
+  try {
+    retriedSafeMode = sessionStorage.getItem(SAFE_MODE_RETRY_KEY) === "1";
+  } catch {
+    // Ignore storage unavailability.
+  }
+  const canOfferSafeMode = bridge.boot.hasExternalPlugins && !bridge.boot.safeMode && !retriedSafeMode;
   render(
     <StartupFailureView
       failure={failure}
       onRetry={() => retry(failure)}
+      {...(canOfferSafeMode ? { onRetrySafeMode: retrySafeMode } : {})}
       onOpenLogs={() => bridge.native.shell.openFolder("logs")}
     />,
   );
@@ -202,6 +225,7 @@ async function start(): Promise<void> {
       settle();
       bootRoot.unmount();
       bootElement.hidden = true;
+      if (ctx !== undefined) attachExternalDesktopPlugins(ctx);
     };
     // The subscription lives as long as the page does.
     slots.rootStatus.subscribe(onRoot);

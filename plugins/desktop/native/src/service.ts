@@ -17,6 +17,7 @@ import type {
   NativePaths,
   OpenInIdeRequest,
   PickFilesOptions,
+  RelaunchOptions,
   SaveTextFileOptions,
   SystemFont,
   SystemTheme,
@@ -37,6 +38,7 @@ export type {
   NativePaths,
   OpenInIdeRequest,
   PickFilesOptions,
+  RelaunchOptions,
   SaveTextFileOptions,
   SystemFont,
   SystemTheme,
@@ -80,7 +82,10 @@ export interface NativeBridge {
   shell: {
     openExternal(url: string): Promise<void>;
     showItemInFolder(path: string): Promise<void>;
-    openFolder(which: "root" | "data" | "logs"): Promise<void>;
+    openFolder(which: "root" | "data" | "logs" | "plugins"): Promise<void>;
+  };
+  app: {
+    relaunch(options?: RelaunchOptions): Promise<void>;
   };
   storage: {
     inspectTarget(target: string): Promise<HomeTargetInspection>;
@@ -117,6 +122,7 @@ export class NativeService extends Service {
   readonly fonts: NativeBridge["fonts"];
   readonly ide: NativeBridge["ide"];
   readonly shell: NativeBridge["shell"];
+  readonly app: NativeBridge["app"];
   readonly storage: NativeBridge["storage"];
   private readonly state: NativeState;
 
@@ -125,7 +131,7 @@ export class NativeService extends Service {
     this.state = state;
     this.appVersion = state.appVersion;
     this.systemTheme = state.systemTheme;
-    const { window: win, theme, dialog, files, fonts, ide, shell, storage } = state.bridge;
+    const { window: win, theme, dialog, files, fonts, ide, shell, app: appBridge, storage } = state.bridge;
     this.window = {
       isFocused: () => win.isFocused(),
       flashFrame: (flash) => win.flashFrame(flash),
@@ -154,6 +160,9 @@ export class NativeService extends Service {
       openExternal: (url) => shell.openExternal(url),
       showItemInFolder: (path) => shell.showItemInFolder(path),
       openFolder: (which) => shell.openFolder(which),
+    };
+    this.app = {
+      relaunch: (options) => appBridge.relaunch(options),
     };
     this.storage = {
       inspectTarget: (target) => storage.inspectTarget(target),

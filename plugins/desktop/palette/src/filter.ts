@@ -7,7 +7,7 @@ export const FALLBACK_SEARCH_PREFIX = "__fallback_search__";
 /** Extra English/topic search aliases keyed by command ID. */
 export const COMMAND_ALIASES: Readonly<Record<string, string>> = {
   "shell.toggleSidebar": "sidebar left navigation nav panel collapse",
-  "shell.toggleAside": "workbench right panel aside drawer files git diff changes diagnostics problems lsp",
+  "shell.toggleAside": "workbench right panel aside drawer files git diff changes diagnostics problems",
   "shell.toggleBottom": "terminal bottom panel console shell",
   "sessions.toggleOverview": "overview grid cards dashboard",
   "sessions.new": "new session chat create",
@@ -21,6 +21,7 @@ export const COMMAND_ALIASES: Readonly<Record<string, string>> = {
   "settings.open": "settings preferences config options",
   "models.openSettings": "models provider api key llm",
   "models.addProvider": "add provider api key openai anthropic gemini deepseek ollama",
+  "plugins.openSettings": "plugin extension external hmr reload acp install uninstall git 插件 扩展 热重载",
 };
 
 /** Extra English/topic search aliases keyed by `settings.page` slot key. */
@@ -32,11 +33,12 @@ export const SETTINGS_PAGE_ALIASES: Readonly<Record<string, string>> = {
   models: "provider api key llm proxy retry openai anthropic gemini",
   prompts: "rules system prompt template agents.md claude.md",
   memory: "remember markdown memory distillation",
-  workbench: "terminal shell ide editor lsp diagnostics git diff",
+  workbench: "terminal shell ide editor diagnostics git diff",
   permissions: "security approval sandbox mode plan auto review",
   skills: "skill slash commands import",
   mcp: "web fetch server tool oauth stdio http",
   hooks: "lifecycle pretooluse posttooluse script",
+  plugins: "plugin extension external hmr reload acp install uninstall git 插件 扩展 热重载",
   archived: "archive history restore deleted",
   about: "version license data folder logs",
 };

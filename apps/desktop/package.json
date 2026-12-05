@@ -17,6 +17,7 @@
     "@vscode/ripgrep": "1.18.0",
     "koffi": "3.3.8",
     "node-pty": "1.1.0",
+    "rolldown": "1.2.19",
     "tree-sitter-bash": "0.25.1",
     "tree-sitter-powershell": "0.26.6",
     "web-tree-sitter": "0.27.2"
@@ -29,8 +30,10 @@
     "@sokami/desktop-native": "workspace:*",
     "@sokami/desktop-slots": "workspace:*",
     "@sokami/host-platform": "workspace:*",
+    "@sokami/host-plugin-manager": "workspace:*",
     "@sokami/profile-desktop": "workspace:*",
     "@sokami/rpc": "workspace:*",
+    "@sokami/store": "workspace:*",
     "@sokami/ui-desktop": "workspace:*",
     "@tailwindcss/vite": "4.3.5",
     "@types/react": "19.3.0",
@@ -39,6 +42,7 @@
     "electron": "45.3.2",
     "electron-builder": "26.18.0",
     "electron-vite": "6.0.0",
+    "lucide-react": "1.73.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "tailwindcss": "4.3.5",
@@ -55,7 +59,8 @@
       "out/**",
       "!node_modules/tree-sitter-powershell/{prebuilds,src,bindings}/**",
       "!node_modules/tree-sitter-bash/{prebuilds,src,bindings}/**",
-      "!node_modules/node-pty/prebuilds/{darwin-*,linux-*,win32-arm64}/**"
+      "!node_modules/node-pty/prebuilds/{darwin-*,linux-*,win32-arm64}/**",
+      "!node_modules/@rolldown/binding-{darwin-*,linux-*,freebsd-*,openbsd-*,android-*,win32-arm64-*,win32-ia32-*}/**"
     ],
     "asarUnpack": [
       "node_modules/@silvia-odwyer/photon-node/**",
@@ -64,11 +69,25 @@
       "node_modules/koffi/**",
       "node_modules/@koromix/koffi-*/**",
       "node_modules/node-pty/**",
+      "node_modules/rolldown/**",
+      "node_modules/@rolldown/**",
       "node_modules/web-tree-sitter/**",
       "node_modules/tree-sitter-bash/**/*.wasm",
       "node_modules/tree-sitter-powershell/**/*.wasm"
     ],
     "electronDist": "../../node_modules/electron/dist",
+    "extraResources": [
+      {
+        "from": "../../extensions",
+        "to": "extensions",
+        "filter": [
+          "**/*",
+          "!**/node_modules/**",
+          "!**/*.test.ts",
+          "!**/fake-acp-server.mjs"
+        ]
+      }
+    ],
     "afterExtract": "./packaging/after-extract.ts",
     "win": {
       "target": [

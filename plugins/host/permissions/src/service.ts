@@ -34,6 +34,7 @@ import {
   type ApprovalDecision,
   type ClarificationAnswer,
   type ClarificationQuestion,
+  type ExternalApprovalChoice,
   type GuardianReviewSummary,
   type PendingApproval,
   type PendingClarification,
@@ -79,14 +80,33 @@ function resolveDirectoryCandidate(targetPath: string): string {
   return dirname(targetPath);
 }
 
+/** Input for `ctx.permissions.askExternal(...)` used by external `TurnExecutor` plugins (e.g. ACP). */
+export interface ExternalApprovalInput {
+  sessionId: SessionId;
+  turnId: TurnId;
+  toolName: string;
+  title: string;
+  description?: string;
+  command?: string;
+  paths?: string[];
+  riskLevel?: RiskLevel;
+  externalAgentName: string;
+  choices: readonly ExternalApprovalChoice[];
+  signal?: AbortSignal;
+}
+
+/** Result returned by `ctx.permissions.askExternal(...)`. */
+export type ExternalApprovalResult = { outcome: "selected"; choiceId: string } | { outcome: "cancelled" };
+
 interface ApprovalWaiter {
   pending: PendingApproval;
   sessionKey: string;
   projectId: ProjectId | null;
   isForceAsk: boolean;
+  externalChoices?: readonly ExternalApprovalChoice[];
   sessionAllowDirs?: { dirs: string[]; access: "read" | "write" | "any" };
   pathAccess?: "read" | "write";
-  resolve(result: { decision: ApprovalDecision | "cancelled"; reason?: string }): void;
+  resolve(result: { decision: ApprovalDecision | "cancelled"; choiceId?: string; reason?: string }): void;
 }
 
 interface ClarificationWaiter {
@@ -222,6 +242,8 @@ export class PermissionService extends Service {
   private readonly pendingPlans = new Map<ApprovalId, PlanWaiter>();
   private readonly previousNonPlanModes = new Map<SessionId, Exclude<PermissionMode, "plan">>();
   private readonly sessionQueues = new Map<SessionId, Promise<void>>();
+  private readonly sessionAbortControllers = new Map<SessionId, AbortController>();
+  private readonly globalAbortController = new AbortController();
 
   constructor(ctx: Context, deps: PermissionServiceDeps) {
     super(ctx, "permissions");
@@ -425,6 +447,7 @@ export class PermissionService extends Service {
   respondApproval(input: {
     approvalId: ApprovalId;
     decision: ApprovalDecision;
+    choiceId?: string;
     ruleScope?: PermissionRuleScope;
     customPrefix?: string[];
     reason?: string;
@@ -437,6 +460,54 @@ export class PermissionService extends Service {
     }
 
     const { pending, sessionKey, projectId } = waiter;
+
+    // External executor approvals forward the selected `choiceId` without mutating Sokami's internal rules table.
+    if (waiter.externalChoices !== undefined) {
+      let chosen: ExternalApprovalChoice | undefined;
+      if (input.choiceId !== undefined) {
+        chosen = waiter.externalChoices.find((c) => c.id === input.choiceId);
+        if (chosen === undefined) {
+          throw new SokamiError(PermissionErrorCode.invalidPattern, "Invalid external approval choice", {
+            details: { approvalId: input.approvalId, choiceId: input.choiceId },
+          });
+        }
+      } else if (input.decision === "deny") {
+        chosen = waiter.externalChoices.find((c) => c.kind === "reject");
+      } else if (input.decision === "allow_always") {
+        chosen =
+          waiter.externalChoices.find((c) => c.kind === "allow_always") ??
+          waiter.externalChoices.find((c) => c.kind === "allow");
+      } else {
+        // Never escalate a one-shot/session allow decision to `allow_always`.
+        chosen = waiter.externalChoices.find((c) => c.kind === "allow");
+      }
+      if (chosen === undefined) {
+        throw new SokamiError(PermissionErrorCode.invalidPattern, "No matching external approval choice", {
+          details: { approvalId: input.approvalId, decision: input.decision },
+        });
+      }
+      const auditDecision: ApprovalDecision =
+        chosen.kind === "reject" ? "deny" : chosen.kind === "allow_always" ? "allow_always" : "allow_once";
+      this.deps.getSessions()?.recordApprovalResolved?.(pending.sessionId, pending.turnId, {
+        approvalId: input.approvalId,
+        decision: auditDecision,
+        ...(input.reason === undefined ? {} : { reason: input.reason }),
+      });
+      this.pendingApprovals.delete(input.approvalId);
+      this.deps.rpc.notify("approval/resolved", {
+        approvalId: input.approvalId,
+        sessionId: pending.sessionId,
+        decision: auditDecision,
+        choiceId: chosen.id,
+      });
+      this.notifyObserver("onPendingChanged", () => this.deps.onPendingChanged?.(pending.sessionId));
+      waiter.resolve({
+        decision: auditDecision,
+        choiceId: chosen.id,
+        ...(input.reason === undefined ? {} : { reason: input.reason }),
+      });
+      return;
+    }
 
     if (input.decision === "allow_always") {
       if (!pending.canAlwaysAllow) {
@@ -766,6 +837,11 @@ export class PermissionService extends Service {
 
   /** Cancels every pending prompt for `sessionId` and cleans up its mode, session allowlist, and Guardian cache. */
   clearSession(sessionId: SessionId): void {
+    const controller = this.sessionAbortControllers.get(sessionId);
+    if (controller !== undefined) {
+      this.sessionAbortControllers.delete(sessionId);
+      controller.abort();
+    }
     this.cancelPendingPrompts({ sessionId, notifyRpc: true, recordEvents: false });
     this.deps.store.deleteSessionState(sessionId);
     this.previousNonPlanModes.delete(sessionId);
@@ -775,7 +851,21 @@ export class PermissionService extends Service {
 
   /** Cancels all pending interactive prompts across all sessions (used on Host dispose). */
   cancelAllPending(): void {
+    this.globalAbortController.abort();
+    for (const controller of this.sessionAbortControllers.values()) {
+      controller.abort();
+    }
+    this.sessionAbortControllers.clear();
     this.cancelPendingPrompts({ notifyRpc: false, recordEvents: true });
+  }
+
+  private getSessionAbortSignal(sessionId: SessionId): AbortSignal {
+    let controller = this.sessionAbortControllers.get(sessionId);
+    if (controller === undefined) {
+      controller = new AbortController();
+      this.sessionAbortControllers.set(sessionId, controller);
+    }
+    return controller.signal;
   }
 
   /** Used by `ask_user` meta-tool to pause until the user submits or skips answers (wakes on steerSignal too). */
@@ -945,6 +1035,119 @@ export class PermissionService extends Service {
       sessionId,
     });
     return saved.id;
+  }
+
+  /**
+   * Queues an interactive approval prompt on behalf of an external `TurnExecutor` (e.g. ACP agent), reusing
+   * Sokami's per-session queue, RPC notifications, cancellation, and session audit log without touching internal rules.
+   */
+  async askExternal(input: ExternalApprovalInput): Promise<ExternalApprovalResult> {
+    if (input.choices.length === 0) {
+      throw new SokamiError(PermissionErrorCode.invalidPattern, "External approval requires at least one choice.");
+    }
+    const seenChoiceIds = new Set<string>();
+    const normalizedChoices: ExternalApprovalChoice[] = input.choices.map((choice) => {
+      if (choice.id.length === 0 || choice.id.length > 128) {
+        throw new SokamiError(
+          PermissionErrorCode.invalidPattern,
+          `External approval choice id must be 1–128 characters (got length ${choice.id.length}).`,
+        );
+      }
+      if (seenChoiceIds.has(choice.id)) {
+        throw new SokamiError(
+          PermissionErrorCode.invalidPattern,
+          `Duplicate external approval choice id "${choice.id}".`,
+        );
+      }
+      seenChoiceIds.add(choice.id);
+      return {
+        id: choice.id,
+        label: choice.label,
+        kind: choice.kind,
+      };
+    });
+    if (this.globalAbortController.signal.aborted || input.signal?.aborted === true) {
+      return { outcome: "cancelled" };
+    }
+    const signals: AbortSignal[] = [this.globalAbortController.signal, this.getSessionAbortSignal(input.sessionId)];
+    if (input.signal !== undefined) signals.push(input.signal);
+    const signal = AbortSignal.any(signals);
+    const riskLevel: RiskLevel = input.riskLevel ?? "medium";
+    const reason = input.description !== undefined && input.description.trim() !== "" ? input.description : input.title;
+
+    const outcome = await this.enqueueInteractive(
+      input.sessionId,
+      signal,
+      () => ({ decision: "cancelled" as const }),
+      async () => {
+        if (signal.aborted) {
+          return { decision: "cancelled" as const };
+        }
+        const approvalId = newId("apr", this.now());
+        const pending: PendingApproval = {
+          id: approvalId,
+          sessionId: input.sessionId,
+          turnId: input.turnId,
+          toolName: input.toolName,
+          summary: input.title,
+          ...(input.command === undefined ? {} : { command: input.command }),
+          ...(input.paths === undefined ? {} : { paths: input.paths }),
+          riskLevel,
+          reason,
+          canAlwaysAllow: false,
+          externalAgentName: input.externalAgentName,
+          choices: normalizedChoices,
+          createdAt: this.now(),
+        };
+
+        const sessions = this.deps.getSessions();
+        sessions?.recordApprovalRequested?.(input.sessionId, input.turnId, {
+          approvalId,
+          toolName: input.toolName,
+          summary: input.title,
+          riskLevel,
+          reason,
+          ...(input.command === undefined ? {} : { command: input.command }),
+          ...(input.paths === undefined ? {} : { paths: input.paths }),
+        });
+
+        return this.awaitAbortablePending(this.pendingApprovals, approvalId, input.sessionId, signal, {
+          makeWaiter: (resolve) => ({
+            pending,
+            sessionKey: `external:${input.externalAgentName}:${input.toolName}`,
+            projectId: null,
+            isForceAsk: true,
+            externalChoices: normalizedChoices,
+            resolve,
+          }),
+          onAbort: () => {
+            try {
+              sessions?.recordApprovalResolved?.(input.sessionId, input.turnId, {
+                approvalId,
+                decision: "cancelled",
+              });
+            } catch (error) {
+              this.deps.warn?.("failed to record aborted external approval", { approvalId, error });
+            }
+            this.deps.rpc.notify("approval/resolved", {
+              approvalId,
+              sessionId: input.sessionId,
+              decision: "cancelled",
+            });
+            return { decision: "cancelled" as const };
+          },
+          onRequested: () => {
+            this.deps.rpc.notify("approval/requested", { approval: pending });
+            this.notifyObserver("onApprovalRequested", () => this.deps.onApprovalRequested?.(pending));
+          },
+        });
+      },
+    );
+
+    if (outcome.decision === "cancelled" || outcome.choiceId === undefined) {
+      return { outcome: "cancelled" };
+    }
+    return { outcome: "selected", choiceId: outcome.choiceId };
   }
 
   /** Re-validates a cross-origin HTTP redirect target against `host-permissions` rules, Guardian, or manual approval. */

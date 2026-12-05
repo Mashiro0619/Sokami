@@ -499,3 +499,34 @@ test("a write waits for the lock of another program and then fails", async (t) =
     other.close();
   }
 });
+
+test("purgeExternalPlugin drops ext_<safeId>__* objects case-insensitively without colliding sibling prefixes", async (t) => {
+  const storage = (await mount(t)).storage();
+  storage.migrate("sessions", [V1]);
+  storage.migrate("ext.my-ext", [
+    {
+      version: 1,
+      sql:
+        "CREATE TABLE ext_my_ext__parent (id TEXT PRIMARY KEY, cid TEXT REFERENCES ext_my_ext__child(id)) STRICT;" +
+        "CREATE TABLE ext_my_ext__child (id TEXT PRIMARY KEY, pid TEXT REFERENCES ext_my_ext__parent(id)) STRICT;" +
+        "CREATE TABLE EXT_MY_EXT__UPPER (id TEXT PRIMARY KEY) STRICT;" +
+        "CREATE VIEW ext_my_ext__view AS SELECT id FROM ext_my_ext__parent;" +
+        "CREATE TRIGGER ext_my_ext__trg AFTER INSERT ON ext_my_ext__parent BEGIN SELECT 1; END;",
+    },
+  ]);
+  storage.migrate("ext.my-ext-pro", [
+    {
+      version: 1,
+      sql: "CREATE TABLE ext_my_ext_pro__keep (id TEXT PRIMARY KEY) STRICT;",
+    },
+  ]);
+  assert.throws(() => storage.purgeExternalPlugin("BAD_ID"), /invalid external plugin id/);
+  assert.throws(() => storage.purgeExternalPlugin("bad--id"), /invalid external plugin id/);
+  const result = storage.purgeExternalPlugin("my-ext");
+  assert.equal(result.droppedObjects, 5);
+  assert.equal(result.removedMigration, true);
+  assert.deepEqual(tables(storage), ["ext_my_ext_pro__keep", "storage_migration", "test_item"]);
+  assert.equal(version(storage, "ext.my-ext"), undefined);
+  assert.notEqual(version(storage, "ext.my-ext-pro"), undefined);
+  assert.notEqual(version(storage, "sessions"), undefined);
+});

@@ -199,6 +199,9 @@ importers:
       node-pty:
         specifier: 1.1.0
         version: 1.1.0
+      rolldown:
+        specifier: 1.2.19
+        version: 1.2.19
       tree-sitter-bash:
         specifier: 0.25.1
         version: 0.25.1
@@ -230,12 +233,18 @@ importers:
       '@sokami/host-platform':
         specifier: workspace:*
         version: link:../../plugins/host/platform
+      '@sokami/host-plugin-manager':
+        specifier: workspace:*
+        version: link:../../plugins/host/plugin-manager
       '@sokami/profile-desktop':
         specifier: workspace:*
         version: link:../../profiles/desktop
       '@sokami/rpc':
         specifier: workspace:*
         version: link:../../packages/rpc
+      '@sokami/store':
+        specifier: workspace:*
+        version: link:../../packages/store
       '@sokami/ui-desktop':
         specifier: workspace:*
         version: link:../../packages/ui-desktop
@@ -260,6 +269,9 @@ importers:
       electron-vite:
         specifier: 6.0.0
         version: 6.0.0(supports-color@7.2.0)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0)(yaml@2.9.1))
+      lucide-react:
+        specifier: 1.73.0
+        version: 1.73.0(@types/react@19.3.0)(react@19.3.1)
       react:
         specifier: 19.3.1
         version: 19.3.1
@@ -776,9 +788,6 @@ importers:
       '@sokami/host-diagnostics':
         specifier: workspace:*
         version: link:../../host/diagnostics
-      '@sokami/host-lsp':
-        specifier: workspace:*
-        version: link:../../host/lsp
       '@types/react':
         specifier: 19.3.0
         version: 19.3.0
@@ -1469,6 +1478,55 @@ importers:
         specifier: workspace:*
         version: link:../../host/settings
 
+  plugins/desktop/plugin-manager:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.1.0
+        version: 4.1.0
+      '@sokami/contracts':
+        specifier: workspace:*
+        version: link:../../../packages/contracts
+      '@sokami/store':
+        specifier: workspace:*
+        version: link:../../../packages/store
+      '@sokami/ui-desktop':
+        specifier: workspace:*
+        version: link:../../../packages/ui-desktop
+      lucide-react:
+        specifier: 1.73.0
+        version: 1.73.0(@types/react@19.3.0)(react@19.3.1)
+      react:
+        specifier: 19.3.1
+        version: 19.3.1
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@sokami/desktop-commands':
+        specifier: workspace:*
+        version: link:../commands
+      '@sokami/desktop-connection':
+        specifier: workspace:*
+        version: link:../connection
+      '@sokami/desktop-i18n':
+        specifier: workspace:*
+        version: link:../i18n
+      '@sokami/desktop-native':
+        specifier: workspace:*
+        version: link:../native
+      '@sokami/desktop-settings':
+        specifier: workspace:*
+        version: link:../settings
+      '@sokami/desktop-slots':
+        specifier: workspace:*
+        version: link:../slots
+      '@sokami/host-platform':
+        specifier: workspace:*
+        version: link:../../host/platform
+      '@sokami/host-plugin-manager':
+        specifier: workspace:*
+        version: link:../../host/plugin-manager
+
   plugins/desktop/projects:
     dependencies:
       '@deepseek-ai/cordis':
@@ -2118,9 +2176,6 @@ importers:
       '@sokami/host-changes':
         specifier: workspace:*
         version: link:../changes
-      '@sokami/host-lsp':
-        specifier: workspace:*
-        version: link:../lsp
       '@sokami/host-projects':
         specifier: workspace:*
         version: link:../projects
@@ -2235,34 +2290,6 @@ importers:
       '@sokami/host-rpc':
         specifier: workspace:*
         version: link:../rpc
-
-  plugins/host/lsp:
-    dependencies:
-      '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
-      '@sokami/contracts':
-        specifier: workspace:*
-        version: link:../../../packages/contracts
-      '@sokami/process-tree':
-        specifier: workspace:*
-        version: link:../../../packages/process-tree
-      zod:
-        specifier: 4.6.7
-        version: 4.6.7
-    devDependencies:
-      '@sokami/host-projects':
-        specifier: workspace:*
-        version: link:../projects
-      '@sokami/host-rpc':
-        specifier: workspace:*
-        version: link:../rpc
-      '@sokami/host-settings':
-        specifier: workspace:*
-        version: link:../settings
-      '@types/node':
-        specifier: 24.12.2
-        version: 24.12.2
 
   plugins/host/mcp:
     dependencies:
@@ -2459,6 +2486,55 @@ importers:
       '@sokami/rpc':
         specifier: workspace:*
         version: link:../../../packages/rpc
+
+  plugins/host/plugin-manager:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.1.0
+        version: 4.1.0
+      '@sokami/contracts':
+        specifier: workspace:*
+        version: link:../../../packages/contracts
+      '@sokami/process-tree':
+        specifier: workspace:*
+        version: link:../../../packages/process-tree
+      '@sokami/text-io':
+        specifier: workspace:*
+        version: link:../../../packages/text-io
+      rolldown:
+        specifier: 1.2.19
+        version: 1.2.19
+      semver:
+        specifier: 7.8.6
+        version: 7.8.6
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@sokami/host-credentials':
+        specifier: workspace:*
+        version: link:../credentials
+      '@sokami/host-permissions':
+        specifier: workspace:*
+        version: link:../permissions
+      '@sokami/host-platform':
+        specifier: workspace:*
+        version: link:../platform
+      '@sokami/host-rpc':
+        specifier: workspace:*
+        version: link:../rpc
+      '@sokami/host-settings':
+        specifier: workspace:*
+        version: link:../settings
+      '@sokami/host-storage':
+        specifier: workspace:*
+        version: link:../storage
+      '@sokami/host-tools':
+        specifier: workspace:*
+        version: link:../tools
 
   plugins/host/projects:
     dependencies:
@@ -2982,6 +3058,9 @@ importers:
       '@sokami/desktop-permissions':
         specifier: workspace:*
         version: link:../../plugins/desktop/permissions
+      '@sokami/desktop-plugin-manager':
+        specifier: workspace:*
+        version: link:../../plugins/desktop/plugin-manager
       '@sokami/desktop-projects':
         specifier: workspace:*
         version: link:../../plugins/desktop/projects
@@ -3033,9 +3112,6 @@ importers:
       '@sokami/host-logger':
         specifier: workspace:*
         version: link:../../plugins/host/logger
-      '@sokami/host-lsp':
-        specifier: workspace:*
-        version: link:../../plugins/host/lsp
       '@sokami/host-mcp':
         specifier: workspace:*
         version: link:../../plugins/host/mcp
@@ -3051,6 +3127,9 @@ importers:
       '@sokami/host-permissions':
         specifier: workspace:*
         version: link:../../plugins/host/permissions
+      '@sokami/host-plugin-manager':
+        specifier: workspace:*
+        version: link:../../plugins/host/plugin-manager
       '@sokami/host-projects':
         specifier: workspace:*
         version: link:../../plugins/host/projects
@@ -9439,7 +9518,7 @@ snapshots:
       es6-error: 4.1.1
       matcher: 3.0.0
       roarr: 2.15.4
-      semver: 7.7.4
+      semver: 7.8.6
       serialize-error: 7.0.1
     optional: true
 
@@ -10388,7 +10467,7 @@ snapshots:
 
   node-abi@4.40.0:
     dependencies:
-      semver: 7.7.4
+      semver: 7.8.6
 
   node-addon-api@7.1.1: {}
 
@@ -10396,7 +10475,7 @@ snapshots:
 
   node-api-version@0.2.1:
     dependencies:
-      semver: 7.7.4
+      semver: 7.8.6
 
   node-domexception@1.0.0: {}
 
@@ -10415,7 +10494,7 @@ snapshots:
       graceful-fs: 4.2.12
       nopt: 9.0.0
       proc-log: 6.1.0
-      semver: 7.7.4
+      semver: 7.8.6
       tar: 7.5.23
       tinyglobby: 0.2.17
       undici: 6.29.1

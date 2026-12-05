@@ -22,6 +22,7 @@ const TURN = {
   protocolUnsupported: "turn.protocol_unsupported",
   reasoningUnsupported: "turn.reasoning_unsupported",
   imagesUnsupported: "turn.images_unsupported",
+  executorUnavailable: "turn.executor_unavailable",
 } as const satisfies Record<string, TurnErrorCode>;
 const SESSION = {
   notFound: "session.not_found",
@@ -74,6 +75,8 @@ export function sendError(error: unknown): ShownError {
       return { message: "composer.error.reasoningUnsupported", details: null };
     case TURN.imagesUnsupported:
       return { message: "composer.error.imagesUnsupported", details: null };
+    case TURN.executorUnavailable:
+      return { message: "composer.error.executorUnavailable", details: errorText(error) };
   }
   if (isRpcError(error) && error.code === RPC_CODE.invalidParams) {
     return { message: "composer.error.invalid", details: errorText(error) };

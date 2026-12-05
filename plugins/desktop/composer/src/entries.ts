@@ -8,7 +8,7 @@ import type {} from "@sokami/desktop-conversation";
 import type { ModelsState, ResolvedSelection } from "@sokami/desktop-models";
 import type { CurrentState, PanesState, Target } from "@sokami/desktop-sessions";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
-import type { QueueMode, SessionLimits, UserAttachment } from "@sokami/host-sessions/protocol";
+import type { QueueMode, SessionLimits, SessionSummary, UserAttachment } from "@sokami/host-sessions/protocol";
 import type { Source } from "@sokami/store";
 import type { MentionCandidate } from "./components/mention-popover.tsx";
 import type { MidTurnSendMode, SendKeyMode } from "./settings.ts";
@@ -24,6 +24,7 @@ export interface ComposerInjected {
   sources: {
     current: Source<CurrentState>;
     panes: Source<PanesState>;
+    sessions: Source<readonly SessionSummary[]>;
     connection: Source<ConnectionState>;
     models: Source<ModelsState>;
     selection: (target: Target) => Source<ResolvedSelection>;

@@ -27,6 +27,7 @@ test("session.created makes the summary of a session without turns", () => {
     archivedAt: null,
     pinned: false,
     tags: [],
+    executor: null,
   });
 });
 

@@ -62,12 +62,15 @@ export interface PlatformEndOptions {
   crypto: CredentialCrypto;
   /** Called at most once per Host; `undefined` when the report did not have the expected shape. */
   onStartFailed(failure: StartFailure | undefined): void;
+  /** Called at most once per Host when `host/bootStable` arrives after external plugin boot finishes. */
+  onBootStable?(): void;
 }
 
 /** Opens the connection on the port the main process kept. There is no handshake: both ends are one build. */
 export function createPlatformEnd(transport: Transport, options: PlatformEndOptions): PlatformEnd {
-  const { log, crypto, onStartFailed } = options;
+  const { log, crypto, onStartFailed, onBootStable } = options;
   let reported = false;
+  let stableReported = false;
 
   // Stateless: nothing is kept, and neither plaintext nor ciphertext reaches the log.
   async function encrypt(raw: unknown): Promise<Result<"platform/credential/encrypt">> {
@@ -124,6 +127,13 @@ export function createPlatformEnd(transport: Transport, options: PlatformEndOpti
   const connection: Connection = createConnection(transport, {
     onRequest: (method, params) => handle(method, params),
     onNotification(method, params) {
+      if (method === "host/bootStable") {
+        if (!stableReported) {
+          stableReported = true;
+          onBootStable?.();
+        }
+        return;
+      }
       if (method !== "host/startFailed" || reported) return;
       reported = true;
       const parsed = startFailureSchema.safeParse(params);

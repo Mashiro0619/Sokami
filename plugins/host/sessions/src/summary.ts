@@ -35,6 +35,7 @@ export function readSummary(state: SummaryState, project: ProjectLookup): Sessio
     ...(state.archivedAt !== null ? { archivedAt: state.archivedAt } : {}),
     ...(state.pinned ? { pinned: true } : {}),
     ...(state.tags.length > 0 ? { tags: [...state.tags] } : {}),
+    ...(state.executor !== null ? { executor: state.executor } : {}),
   };
 }
 

@@ -42,17 +42,20 @@ export interface StartupFailureViewProps {
   failure: StartupFailure;
   /** Restarts the Host when it has exited, then reloads the page. */
   onRetry(): Promise<void>;
+  /** Restarts the Host in one-shot safe mode (external plugins disabled), then reloads the page. */
+  onRetrySafeMode?(): Promise<void>;
   onOpenLogs(): Promise<void>;
 }
 
-/** The title, one sentence of reason, the details, and one or two buttons. */
-export function StartupFailureView({ failure, onRetry, onOpenLogs }: StartupFailureViewProps) {
-  const [busy, setBusy] = useState<"retry" | "openLogs" | undefined>(undefined);
+/** The title, one sentence of reason, the details, and action buttons. */
+export function StartupFailureView({ failure, onRetry, onRetrySafeMode, onOpenLogs }: StartupFailureViewProps) {
+  const [busy, setBusy] = useState<"retry" | "safeMode" | "openLogs" | undefined>(undefined);
   const [actionFailed, setActionFailed] = useState(false);
   const retryingSlowly = useLasting(busy === "retry");
+  const safeModeSlowly = useLasting(busy === "safeMode");
   const openingLogsSlowly = useLasting(busy === "openLogs");
 
-  const run = (which: "retry" | "openLogs", action: () => Promise<void>): void => {
+  const run = (which: "retry" | "safeMode" | "openLogs", action: () => Promise<void>): void => {
     setBusy(which);
     setActionFailed(false);
     action().then(
@@ -81,6 +84,12 @@ export function StartupFailureView({ failure, onRetry, onOpenLogs }: StartupFail
                 {t("failure.retry")}
               </Button>
             ) : null}
+            {failure.actions.includes("retry") && onRetrySafeMode !== undefined ? (
+              <Button variant="outline" disabled={busy !== undefined} onClick={() => run("safeMode", onRetrySafeMode)}>
+                {safeModeSlowly ? <Spinner /> : null}
+                {t("failure.retrySafeMode")}
+              </Button>
+            ) : null}
             {failure.actions.includes("openLogs") ? (
               <Button variant="outline" disabled={busy !== undefined} onClick={() => run("openLogs", onOpenLogs)}>
                 {openingLogsSlowly ? <Spinner /> : null}
@@ -88,7 +97,7 @@ export function StartupFailureView({ failure, onRetry, onOpenLogs }: StartupFail
               </Button>
             ) : null}
           </div>
-          {busy === "retry" && failure.restartHost ? (
+          {(busy === "retry" && failure.restartHost) || busy === "safeMode" ? (
             <p className="text-sm text-muted-foreground" role="status">
               {t("failure.restartingHost")}
             </p>

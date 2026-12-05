@@ -31,6 +31,21 @@ function messageType(data: unknown): unknown {
   return typeof data === "object" && data !== null && "type" in data ? data.type : undefined;
 }
 
+interface ExternalPluginLifecycle {
+  bootExternalPlugins(): Promise<void>;
+  disposeExternalPlugins(): Promise<void>;
+}
+
+function getPluginManager(ctx: Context): ExternalPluginLifecycle | undefined {
+  const candidate = (ctx as unknown as { get(name: string): unknown }).get("pluginManager");
+  if (typeof candidate !== "object" || candidate === null) return undefined;
+  const record = candidate as Partial<ExternalPluginLifecycle>;
+  if (typeof record.bootExternalPlugins === "function" && typeof record.disposeExternalPlugins === "function") {
+    return record as ExternalPluginLifecycle;
+  }
+  return undefined;
+}
+
 function parseStart(data: unknown, transports: readonly Transport[]): { start: StartMessage; transport: Transport } {
   const parsed = startMessageSchema.safeParse(data);
   if (!parsed.success) {
@@ -95,7 +110,10 @@ export function runHost(io: HostIo, entries: readonly ProfileEntry[]): void {
     let shuttingDown: Promise<void> | undefined;
 
     const platformLink: PlatformLink = {
+      appVersion: start.appVersion,
       paths: start.paths,
+      ...(start.disablePlugins !== undefined ? { disablePlugins: start.disablePlugins } : {}),
+      ...(start.safeModeReason !== undefined ? { safeModeReason: start.safeModeReason } : {}),
       transport: platformTransport,
       startFailure: startFailure.promise,
       shutdown: () => {
@@ -150,6 +168,14 @@ export function runHost(io: HostIo, entries: readonly ProfileEntry[]): void {
         const plugins = mounted.map((item) => item.id);
         logger.info("host started", { plugins });
         started.resolve(plugins);
+        const manager = getPluginManager(ctx);
+        if (manager !== undefined) {
+          void manager.bootExternalPlugins().catch((error: unknown) => {
+            logger.error("external plugin boot failed", { error });
+          });
+        } else {
+          ctx.get("platform")?.notifyBootStable();
+        }
       } else {
         logger.error("host assembly failed", { failed: result.failed, waiting: result.waiting });
         startFailure.resolve(assemblyFailure(result));
@@ -163,6 +189,14 @@ export function runHost(io: HostIo, entries: readonly ProfileEntry[]): void {
       logger.info("host shutting down");
       for (const transport of queue.splice(0)) transport.close();
       const { mounted } = await assembling;
+      const manager = getPluginManager(ctx);
+      if (manager !== undefined) {
+        try {
+          await manager.disposeExternalPlugins();
+        } catch (error) {
+          logger.error("external plugin shutdown failed", { error });
+        }
+      }
       // Reverse of the mount order; `platform` stays so that it can still send the response.
       // A throwing cleanup does not reject dispose(): Cordis catches it and logs it under the plugin's name.
       for (const item of [...mounted].reverse()) {

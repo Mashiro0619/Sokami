@@ -1,6 +1,6 @@
 // The credential files: one ciphertext file per credential, written through a temporary file, one operation at a time per file.
 
-import { mkdir, open, readFile, rename, unlink } from "node:fs/promises";
+import { mkdir, open, readFile, rename, rm, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { type CredentialId, isId, isSokamiError, SokamiError } from "@sokami/contracts";
 
@@ -27,6 +27,7 @@ export interface CredentialFiles {
   rename(from: string, to: string): Promise<void>;
   read(path: string): Promise<string>;
   unlink(path: string): Promise<void>;
+  rmdir?(path: string): Promise<void>;
 }
 
 /** The real file system. The permission bits do nothing on Windows. */
@@ -44,6 +45,7 @@ export const nodeFiles: CredentialFiles = {
   rename,
   read: (path) => readFile(path, "utf8"),
   unlink,
+  rmdir: async (path) => void (await rm(path, { recursive: true, force: true })),
 };
 
 export interface CredentialStoreOptions {
@@ -65,9 +67,12 @@ export interface CredentialStore {
   set(owner: string, id: CredentialId, secret: string): Promise<void>;
   get(owner: string, id: CredentialId): Promise<string>;
   delete(owner: string, id: CredentialId): Promise<void>;
+  /** Deletes the entire credential folder of an external plugin owner (`ext.<id>`). */
+  purgeOwner(owner: string): Promise<void>;
 }
 
-const OWNER = /^[a-z][a-z0-9-]*$/;
+const OWNER = /^(?:[a-z][a-z0-9-]*|ext\.[a-z][a-z0-9-]{2,31})$/;
+const EXT_OWNER = /^ext\.[a-z][a-z0-9-]{2,31}$/;
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const BLOCKED: ReadonlySet<string> = new Set(["EPERM", "EBUSY", "EACCES"]);
 
@@ -196,6 +201,38 @@ export function createCredentialStore(options: CredentialStoreOptions): Credenti
           await remove(id, at.temporary);
         } catch (error) {
           throw failed(CredentialErrorCode.deleteFailed, "cannot delete the credential", id, error);
+        }
+      });
+    },
+
+    async purgeOwner(owner) {
+      if (!EXT_OWNER.test(owner)) {
+        throw new Error(`credentials: purgeOwner only permits external plugin owners ("ext.<id>"), got "${owner}"`);
+      }
+      const folder = join(directory, owner);
+      const pending: Promise<void>[] = [];
+      const prefix = `${folder}${folder.includes("\\") ? "\\" : "/"}`;
+      for (const [key, tail] of tails) {
+        if (key === folder || key.startsWith(prefix)) pending.push(tail);
+      }
+      if (pending.length > 0) await Promise.allSettled(pending);
+      const rmdir =
+        files.rmdir ?? (async (target: string) => void (await rm(target, { recursive: true, force: true })));
+      await enqueue(folder, async () => {
+        for (let attempt = 0; ; attempt += 1) {
+          try {
+            await rmdir(folder);
+            return;
+          } catch (error) {
+            const delay = RETRY_DELAYS_MS[attempt];
+            if (delay === undefined || !BLOCKED.has(errno(error) ?? "")) {
+              throw new SokamiError(CredentialErrorCode.deleteFailed, `cannot purge credentials for "${owner}"`, {
+                details: { owner },
+                cause: error,
+              });
+            }
+            await sleep(delay);
+          }
         }
       });
     },

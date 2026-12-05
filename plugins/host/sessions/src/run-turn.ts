@@ -2935,6 +2935,9 @@ function fold(item: AssistantMessageItem, event: ItemDelta): void {
   if (event.type === "toolcall.delta") {
     return;
   }
+  if (event.type !== "text.delta" && event.type !== "thinking.delta") {
+    return;
+  }
   const type = event.type === "text.delta" ? "text" : "thinking";
   const current = item.blocks[event.index];
   const prevText = current !== undefined && current.type === type ? current.text : "";

@@ -80,6 +80,9 @@ function fakeBridge(): FakeBridge {
       showItemInFolder: (path) => call("shell.showItemInFolder", [path], undefined),
       openFolder: (which) => call("shell.openFolder", [which], undefined),
     },
+    app: {
+      relaunch: (options) => call("app.relaunch", [options], undefined),
+    },
     storage: {
       inspectTarget: (target) =>
         call("storage.inspectTarget", [target], {
@@ -95,6 +98,7 @@ function fakeBridge(): FakeBridge {
         root: "F:\\root",
         data: "F:\\root\\data",
         logs: "F:\\root\\logs",
+        plugins: "F:\\root\\plugins",
         source: "default",
       }),
   };
@@ -231,6 +235,7 @@ test("every forwarded method calls the bridge once with the same arguments and r
     root: "F:\\root",
     data: "F:\\root\\data",
     logs: "F:\\root\\logs",
+    plugins: "F:\\root\\plugins",
     source: "default",
   });
   await fiber.dispose();

@@ -245,16 +245,17 @@ interface RunningTurn {
 | 方法 | 调用方 | 参数 | 返回 | `data.code` | 引发的通知 | 响应取消 |
 |---|---|---|---|---|---|---|
 | `session/list` | 桌面 `sessions` | `{}` | `{ sessions: SessionSummary[] }` | — | 无 | 否 |
-| `session/create` | 桌面 `composer` | `{ projectId: ProjectId \| null, modelId, protocol?, reasoning }` | `{ session: SessionSummary }` | `project.not_found`、`model.not_found` | `session/updated` | 否 |
+| `session/create` | 桌面 `composer` | `{ projectId: ProjectId \| null, modelId, protocol?, reasoning, executor? }` | `{ session: SessionSummary }` | `project.not_found`、`model.not_found` | `session/updated` | 否 |
 | `session/rename` | 桌面 `sessions` | `{ sessionId, title }` | `{ session: SessionSummary }` | `session.not_found` | 标题变了时 `session/updated` | 否 |
 | `session/setModel` | 桌面 `models` | `{ sessionId, modelId, protocol?, reasoning }` | `{ session: SessionSummary }` | `session.not_found`、`model.not_found` | 有变化时 `session/updated` | 否 |
+| `session/setExecutor` | 桌面 `composer` / 外部执行器插件 | `{ sessionId, executor: SessionExecutorRef \| null }` | `{ session: SessionSummary }` | `session.not_found`、`turn.already_running` | 有变化时追加 `session.executor_changed` 并 `session/updated` | 否 |
 | `session/fork` | 桌面 `sessions` | `{ sessionId, turnId, cut }` | `{ session: SessionSummary }`，新会话的摘要 | `session.not_found`、`turn.not_found`、`turn.not_ended` | `session/updated`（新会话） | 否 |
 | `session/delete` | 桌面 `sessions` | `{ sessionId }` | `{}` | `session.not_found` | 有运行中的轮次时先是它的 `item/completed`、`turn/completed`、`session/updated`；最后 `session/removed` | 否 |
 | `session/subscribe` | 桌面 `sessions` | `{ sessionId, afterSeq? }` | `SessionContent`，即 `{ seq, turns: [{ turn, items }], forkedFrom?, stats? }` | `session.not_found` | 无 | 否 |
 | `session/unsubscribe` | 桌面 `sessions` | `{ sessionId }` | `{}` | — | 无 | 否 |
-| `turn/start` | 桌面 `composer` | `{ sessionId, input: { text } }` | `{ turnId }` | `session.not_found`、`turn.already_running`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported` | [时序表](#一个轮次的时序)的全部通知，前五条先于响应 | 否 |
+| `turn/start` | 桌面 `composer` | `{ sessionId, input: { text } }` | `{ turnId }` | `session.not_found`、`turn.already_running`、`turn.executor_unavailable`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported` | [时序表](#一个轮次的时序)的全部通知（外部执行器轮次发射 `executor.*` 增量与条目），前五条先于响应 | 否 |
 | `turn/interrupt` | 桌面 `composer` | `{ sessionId, turnId }` | `{}` | `session.not_found`、`turn.not_found`、`turn.not_running` | 时序表的后三条，先于响应 | 否 |
-| `turn/retry` | 桌面 `conversation` | `{ sessionId, turnId }` | `{ turnId }`，新轮次的 ID | `session.not_found`、`turn.not_found`、`turn.already_running`、`turn.not_last`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported` | 同 `turn/start` | 否 |
+| `turn/retry` | 桌面 `conversation` | `{ sessionId, turnId }` | `{ turnId }`，新轮次的 ID | `session.not_found`、`turn.not_found`、`turn.already_running`、`turn.not_last`、`turn.retry_unsupported`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported` | 同 `turn/start` | 否 |
 | `turn/edit` | 桌面 `conversation` | `{ sessionId, turnId, input: { text, attachments? } }` | `{ turnId }`，新轮次的 ID | `session.not_found`、`turn.not_found`、`turn.already_running`、`session.compaction_running`、`turn.not_editable`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported`、`turn.images_unsupported`、`turn.blocked_by_hook` | 先 `session/rewound`（只追加 `session.rewound` 事务事件，保留会话级元信息与累计用量统计），再同 `turn/start` | 否 |
 | `draft/get` | 桌面 `composer` | `{ target }` | `{ text }` | `session.not_found`、`project.not_found` | 无 | 否 |
 | `draft/set` | 桌面 `composer` | `{ target, text }` | `{}` | `session.not_found`、`project.not_found` | 无 | 否 |
@@ -326,6 +327,8 @@ export type TurnErrorCode = (typeof TurnErrorCode)[keyof typeof TurnErrorCode];
 | `turn.not_editable` | 目标轮次不能在会话内直接编辑（如已被取代、缺少主用户消息、已被压缩或 Plan 清空上下文覆盖） | `{ sessionId, turnId }` |
 | `turn.already_running` | 会话有运行中的轮次 | `{ sessionId, turnId }`：运行中的那个轮次 |
 | `turn.model_unavailable` | 会话选定的模型或它的模型服务已不存在 | `{ sessionId, modelId }` |
+| `turn.executor_unavailable` | 会话选定的外部 `TurnExecutor` 未注册或未就绪（如插件已停用或处于安全模式） | `{ sessionId, executor }` |
+| `turn.retry_unsupported` | 外部执行器轮次不支持原地重试 | `{ sessionId, turnId }` |
 | `turn.protocol_unsupported` | 会话显式记录的协议不在模型当前支持的协议列表里 | `{ sessionId, modelId, protocol }` |
 | `turn.reasoning_unsupported` | 会话选定的思考强度不在模型当前的档位里 | `{ sessionId, modelId, reasoning }` |
 | `project.not_found` | 定义在 [`projects`](../projects/README.md#错误码) | `{ projectId }` |
@@ -341,7 +344,7 @@ export type TurnErrorCode = (typeof TurnErrorCode)[keyof typeof TurnErrorCode];
 | `session/removed` | `ctx.rpc.notify` | `{ sessionId }` |
 | `turn/started` | `ctx.rpc.notifyTopic` | `{ sessionId, seq, turn: Turn }` |
 | `item/started` | `ctx.rpc.notifyTopic` | `{ sessionId, seq, turnId, item: Item }` |
-| `item/delta` | `ctx.rpc.notifyTopic` | `{ sessionId, turnId, itemId, delta }`，`delta` 是模型流增量（`text.delta`、`thinking.delta`、`toolcall.start`、`toolcall.delta`、`block.end`、`retrying`）或工具实时输出/前置阶段（`tool.delta`、`tool.phase`） |
+| `item/delta` | `ctx.rpc.notifyTopic` | `{ sessionId, turnId, itemId, delta }`，`delta` 是模型流增量（`text.delta`、`thinking.delta`、`toolcall.start`、`toolcall.delta`、`block.end`、`retrying`）、工具实时输出/前置阶段（`tool.delta`、`tool.phase`）或外部执行器流增量（`executor.*`） |
 | `item/completed` | `ctx.rpc.notifyTopic` | `{ sessionId, seq, turnId, item: Item }` |
 | `turn/completed` | `ctx.rpc.notifyTopic` | `{ sessionId, seq, turn: Turn }` |
 | `session/statsUpdated` | `ctx.rpc.notifyTopic` | `{ sessionId, stats: SessionStats }`（步/工具/轮次/重试/压缩/自动标题/编辑回退落库后紧随主事件推送；启动补记不发送） |

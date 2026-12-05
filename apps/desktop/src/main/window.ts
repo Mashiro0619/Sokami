@@ -36,6 +36,10 @@ export interface WindowOptionsInput {
   preload: string;
   /** Absolute path of the icon used when running unpackaged; omitted in packaged builds to use the executable icon. */
   icon?: string;
+  /** Whether external plugins are disabled for this run. */
+  safeMode?: boolean;
+  /** Whether at least one enabled external plugin exists in `<root>/plugins/registry.json`. */
+  hasExternalPlugins?: boolean;
 }
 
 /** The options every window is created with. Each `webPreferences` entry is written out, defaults included. */
@@ -66,8 +70,13 @@ export function windowOptions(input: WindowOptionsInput): BrowserWindowConstruct
       spellcheck: false,
       devTools: !input.packaged,
       preload: input.preload,
-      // Two separate arguments, not one JSON value: Windows rewrites quotes in command-line arguments.
-      additionalArguments: [`${BOOT_ARGUMENT.appVersion}${input.appVersion}`, `${BOOT_ARGUMENT.theme}${input.theme}`],
+      // Separate arguments, not one JSON value: Windows rewrites quotes in command-line arguments.
+      additionalArguments: [
+        `${BOOT_ARGUMENT.appVersion}${input.appVersion}`,
+        `${BOOT_ARGUMENT.theme}${input.theme}`,
+        ...(input.safeMode === true ? [BOOT_ARGUMENT.safeMode] : []),
+        ...(input.hasExternalPlugins === true ? [BOOT_ARGUMENT.hasExternalPlugins] : []),
+      ],
     },
   };
 }
@@ -128,13 +137,23 @@ export function buildContextMenuTemplate(
   return null;
 }
 
-/** Resolves `app.relaunch()` options so electron-builder Portable builds relaunch the outer wrapper executable. */
+/** Resolves `app.relaunch()` options, preserving Portable wrapper execPath and optionally toggling `--safe-mode`. */
 export function resolveRelaunchOptions(
   env: NodeJS.ProcessEnv = process.env,
   fileExists: (path: string) => boolean = existsSync,
-): { execPath?: string } {
+  options?: { readonly safeMode?: boolean; readonly argv?: readonly string[] },
+): { execPath?: string; args?: string[] } {
   const portable = env.PORTABLE_EXECUTABLE_FILE?.trim();
-  return portable !== undefined && portable !== "" && fileExists(portable) ? { execPath: portable } : {};
+  const base: { execPath?: string; args?: string[] } =
+    portable !== undefined && portable !== "" && fileExists(portable) ? { execPath: portable } : {};
+  const rawArgs = (options?.argv ?? process.argv).slice(1);
+  const hasSafeFlag = rawArgs.some((arg) => arg === "--safe-mode" || arg === "--disable-plugins");
+  if (options?.safeMode !== undefined || hasSafeFlag) {
+    const filtered = rawArgs.filter((arg) => arg !== "--safe-mode" && arg !== "--disable-plugins");
+    if (options?.safeMode === true) filtered.push("--safe-mode");
+    base.args = filtered;
+  }
+  return base;
 }
 
 /** How many times `applyBounds` adjusts a window before it accepts what it got. */

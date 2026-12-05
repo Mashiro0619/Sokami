@@ -57,6 +57,13 @@ export interface GuardianReviewSummary {
   fallbackToManual?: boolean;
 }
 
+/** One custom approval option forwarded verbatim from an external executor (e.g. an ACP agent). */
+export interface ExternalApprovalChoice {
+  id: string;
+  label: string;
+  kind: "allow" | "allow_always" | "reject";
+}
+
 /** A pending tool approval waiting for interactive user input. */
 export interface PendingApproval {
   id: ApprovalId;
@@ -75,6 +82,10 @@ export interface PendingApproval {
   /** Safe narrow command prefix eligible for one-click "Always allow", if non-banned and cleanly parsed. */
   suggestedPrefix?: string[];
   canAlwaysAllow: boolean;
+  /** Present when requested by an external TurnExecutor (e.g. an ACP agent) rather than Sokami's native loop. */
+  externalAgentName?: string;
+  /** Custom choices owned by the external executor; selecting one never mutates Sokami's internal rules table. */
+  choices?: ExternalApprovalChoice[];
   createdAt: number;
 }
 
@@ -192,6 +203,8 @@ declare module "@sokami/contracts" {
       params: {
         approvalId: ApprovalId;
         decision: ApprovalDecision;
+        /** Required/honored when responding to a pending external executor approval carrying custom `choices`. */
+        choiceId?: string;
         ruleScope?: PermissionRuleScope;
         customPrefix?: string[];
         reason?: string;
@@ -220,7 +233,12 @@ declare module "@sokami/contracts" {
   interface Notifications {
     "permission/modeChanged": { sessionId: SessionId | null; mode: PermissionMode; ceiling?: PermissionMode };
     "approval/requested": { approval: PendingApproval };
-    "approval/resolved": { approvalId: ApprovalId; sessionId: SessionId; decision: ApprovalDecision | "cancelled" };
+    "approval/resolved": {
+      approvalId: ApprovalId;
+      sessionId: SessionId;
+      decision: ApprovalDecision | "cancelled";
+      choiceId?: string;
+    };
     "clarification/requested": { clarification: PendingClarification };
     "clarification/resolved": { clarificationId: ClarificationId; sessionId: SessionId; cancelled?: boolean };
     "plan/proposed": { plan: PendingPlan };

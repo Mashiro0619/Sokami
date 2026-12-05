@@ -53,10 +53,16 @@ ipcRenderer.on(HOST_PORT_CHANNEL, (event) => {
 });
 
 const bridge: SokamiBridge = {
-  boot: { appVersion: argument(BOOT_ARGUMENT.appVersion), theme },
+  boot: {
+    appVersion: argument(BOOT_ARGUMENT.appVersion),
+    theme,
+    safeMode: process.argv.includes(BOOT_ARGUMENT.safeMode),
+    hasExternalPlugins: process.argv.includes(BOOT_ARGUMENT.hasExternalPlugins),
+  },
   profilePatch: () => invoke("sokami:profile-patch"),
   reportStartupFailure: (report) => invoke("sokami:startup-failure", report),
-  forceRestartHost: () => invoke("sokami:host:force-restart"),
+  forceRestartHost: (options) =>
+    options === undefined ? invoke("sokami:host:force-restart") : invoke("sokami:host:force-restart", options),
   host: {
     connect: () => {
       // A rejection is already in the main process log as `ipc rejected`.
@@ -100,6 +106,10 @@ const bridge: SokamiBridge = {
       openExternal: (url) => invoke("sokami:shell:open-external", url),
       showItemInFolder: (path) => invoke("sokami:shell:show-item-in-folder", path),
       openFolder: (which) => invoke("sokami:shell:open-folder", which),
+    },
+    app: {
+      relaunch: (options) =>
+        options === undefined ? invoke("sokami:app:relaunch") : invoke("sokami:app:relaunch", options),
     },
     storage: {
       inspectTarget: (target) => invoke("sokami:storage:inspect-target", target),

@@ -13,7 +13,13 @@ import { type CredentialCrypto, MAX_CIPHERTEXT_LENGTH, MAX_PLAINTEXT_LENGTH } fr
 
 const START = {
   appVersion: "0.1.0",
-  paths: { root: "F:\\root", data: "F:\\root\\data", credentials: "F:\\root\\credentials", logs: "F:\\root\\logs" },
+  paths: {
+    root: "F:\\root",
+    data: "F:\\root\\data",
+    credentials: "F:\\root\\credentials",
+    logs: "F:\\root\\logs",
+    plugins: "F:\\root\\plugins",
+  },
   patch: {},
   consoleLog: false,
 };

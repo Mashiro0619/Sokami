@@ -2,7 +2,7 @@
 
 import type { Context } from "@deepseek-ai/cordis";
 import type { ProjectId } from "@sokami/contracts";
-// Type-only imports bring in `ctx.panel`, `ctx.files`, `ctx.projects`, `ctx.composer`, `ctx.settings`, and Host diagnostics/lsp protocols.
+// Type-only imports bring in `ctx.panel`, `ctx.files`, `ctx.projects`, `ctx.composer`, `ctx.settings`, and Host diagnostics protocol.
 import type {} from "@sokami/desktop-composer";
 import type {} from "@sokami/desktop-connection";
 import type {} from "@sokami/desktop-files";
@@ -12,7 +12,6 @@ import type {} from "@sokami/desktop-projects";
 import type {} from "@sokami/desktop-settings";
 import type {} from "@sokami/desktop-slots";
 import type { ProjectDiagnosticsSnapshot } from "@sokami/host-diagnostics/protocol";
-import type {} from "@sokami/host-lsp/protocol";
 import { watchRemoved } from "@sokami/store";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { z } from "zod";
@@ -189,20 +188,13 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       inject: (): DiagnosticsSettingsInjected => ({
         sources: {
           connection: host.connection,
-          scope: panel.scopeSource,
           enabled: settings.source("diagnostics.enabled"),
           autoAfterEdit: settings.source("diagnostics.autoAfterEdit"),
           customCommand: settings.source("diagnostics.customCommand"),
-          lspEnabled: settings.source("lsp.enabled"),
-          lspServers: settings.source("lsp.servers"),
         },
         onSetEnabled: (value) => settings.set("diagnostics.enabled", value),
         onSetAutoAfterEdit: (value) => settings.set("diagnostics.autoAfterEdit", value),
         onSetCustomCommand: (value) => settings.set("diagnostics.customCommand", value),
-        onSetLspEnabled: (value) => settings.set("lsp.enabled", value),
-        onSetLspServers: (value) => settings.set("lsp.servers", value),
-        onFetchLspStatus: (projectId) => host.request("lsp/status", { projectId }),
-        onRestartLsp: (projectId) => host.request("lsp/restart", { projectId }),
       }),
     },
     DiagnosticsSettingsSection,

@@ -159,11 +159,36 @@ function SessionView({
               renderItem={(props) =>
                 main.renderSlot("conversation.item", props, {
                   key: props.item.type,
-                  fallback: (
-                    <p className="text-sm text-muted-foreground">
-                      {t("conversation.item.unknown", { type: props.item.type })}
-                    </p>
-                  ),
+                  fallback:
+                    props.item.type === "executorMessage" ? (
+                      <div className="flex flex-col gap-1.5 rounded-lg border border-border/60 bg-muted/30 p-3 text-sm">
+                        <p className="text-xs text-muted-foreground">{t("conversation.executor.pluginUnloaded")}</p>
+                        {props.item.text !== "" ? (
+                          <div className="whitespace-pre-wrap break-words text-foreground">{props.item.text}</div>
+                        ) : null}
+                        {props.item.error !== undefined ? (
+                          <p className="text-xs text-destructive">{props.item.error}</p>
+                        ) : null}
+                      </div>
+                    ) : props.item.type === "executorActivity" ? (
+                      <div className="flex flex-col gap-1 rounded-md border border-border/60 bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
+                        <span className="font-medium text-foreground">
+                          {t("conversation.executor.activityFallback", {
+                            title: props.item.title,
+                            status: props.item.status,
+                          })}
+                        </span>
+                        {props.item.output !== undefined && props.item.output !== "" ? (
+                          <div className="max-h-32 overflow-auto font-mono whitespace-pre-wrap break-all">
+                            {props.item.output}
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : (
+                      <p className="text-sm text-muted-foreground">
+                        {t("conversation.item.unknown", { type: props.item.type })}
+                      </p>
+                    ),
                 })
               }
               renderTurnFooter={(props) => main.renderSlot("conversation.turn.footer", props)}

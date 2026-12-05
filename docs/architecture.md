@@ -59,6 +59,7 @@ plugins/         插件，按运行位置分组
   host/<name>/     Host 插件：桌面与远程连接复用的业务能力 @sokami/host-<name>
   desktop/<name>/  桌面 GUI 插件：React                  @sokami/desktop-<name>
   android/         Android 原生端（Kotlin + Compose），占位
+extensions/      随应用捆绑的官方零构建外部插件（打包至 resources/extensions/），如 acp
 profiles/        组合：一个应用装配哪些插件
   desktop/       桌面应用的默认组合（host.ts、desktop.ts）
 docs/            文档，分层见 docs/AGENTS.md
@@ -72,7 +73,7 @@ docs/            文档，分层见 docs/AGENTS.md
 
 ## 插件清单
 
-当前默认桌面组合包含 30 个 Host 插件和 31 个桌面 GUI 插件。其中四个是进程与外界的接口，由入口固定挂载：Host 的 `platform`、`rpc`，桌面的 `native`、`connection`；其余 28 + 29 个在[桌面应用的默认组合](../profiles/desktop/README.md)里（[组合](subsystems/plugins.md#组合)）。装配顺序只由各插件的 `inject` 决定，与表中的顺序无关；每个插件依赖哪些服务，见 [Host 插件](../plugins/host/README.md)与[桌面 GUI 插件](../plugins/desktop/README.md)两组的说明和各自的 README。
+当前默认桌面组合包含 30 个 Host 插件和 32 个桌面 GUI 插件。其中四个是进程与外界的接口，由入口固定挂载：Host 的 `platform`、`rpc`，桌面的 `native`、`connection`；其余 28 + 30 个在[桌面应用的默认组合](../profiles/desktop/README.md)里（[组合](subsystems/plugins.md#组合)）。装配顺序只由各插件的 `inject` 决定，与表中的顺序无关；每个插件依赖哪些服务，见 [Host 插件](../plugins/host/README.md)与[桌面 GUI 插件](../plugins/desktop/README.md)两组的说明和各自的 README。外部插件另在第二阶段由 `plugin-manager` 动态装配，首个官方捆绑扩展见 [`extensions/acp`](../extensions/acp/README.md)。
 
 ### Host 插件
 
@@ -92,15 +93,14 @@ docs/            文档，分层见 docs/AGENTS.md
 | [`tool-files`](../plugins/host/tool-files/README.md) | —（向 `ctx.tools` 注册文件工具） | `read`、`list`、`glob`、`grep`、`write`、`edit` 六个文件与代码检索工具 |
 | [`tool-shell`](../plugins/host/tool-shell/README.md) | —（向 `ctx.tools` 注册命令工具） | Windows 优先 Shell 执行、Win32 Job Object 进程树强杀、超时自动后台化与任务管理 |
 | [`tool-web`](../plugins/host/tool-web/README.md) | —（向 `ctx.tools` 注册动态 `web_fetch`） | 可开关的内置网页抓取工具，含完整 IPv4/IPv6/Metadata/CGNAT 防 SSRF 与逐跳重定向 DNS 校验 |
-| [`permissions`](../plugins/host/permissions/README.md) | `ctx.permissions` | 5 档权限模式、fail-closed 命令语法解析、持久化规则、Guardian 自动审查与 `ask_user` / `propose_plan` 元工具 |
+| [`permissions`](../plugins/host/permissions/README.md) | `ctx.permissions` | 5 档权限模式、fail-closed 命令语法解析、持久化规则、Guardian 自动审查、`ask_user` / `propose_plan` 与外部执行者审批通道（`askExternal`） |
 | [`prompts`](../plugins/host/prompts/README.md) | `ctx.prompts` | 三层可自定义提示词体系与 `AGENTS.md` / `CLAUDE.md` 规则自动发现 |
-| [`sessions`](../plugins/host/sessions/README.md) | `ctx.sessions` | 会话事件与投影、多步 Agent 循环、Steer/Queue、上下文检查与压缩、附件与草稿 |
+| [`sessions`](../plugins/host/sessions/README.md) | `ctx.sessions` | 会话事件与投影、多步 Agent 循环、外部 `TurnExecutor` 扩展点、Steer/Queue、上下文检查与压缩、附件与草稿 |
 | [`changes`](../plugins/host/changes/README.md) | `ctx.changes` | DSH 加固双轨改动追踪（私有 Git 树快照 + 文件工具前捕获）、持久化快照与可反悔 Undo/Redo |
 | [`workspace`](../plugins/host/workspace/README.md) | `ctx.workspace` | 项目文件树目录列表、带 `baseHash` 乐观锁与编码保留读写、`chokidar` 局部监听与 `ripgrep` 文件搜索 |
 | [`terminals`](../plugins/host/terminals/README.md) | `ctx.terminals` | Windows 优先多标签交互式 PTY（`node-pty` + `@xterm/headless` 重连快照与进程树清理） |
 | [`git`](../plugins/host/git/README.md) | `ctx.git` | 完整 Git 工作流（状态、按文件/按块暂存与丢弃、AI 生成提交说明、分支、远程与 Worktree） |
-| [`lsp`](../plugins/host/lsp/README.md) | `ctx.lsp` | 可选 Tier 2 Stdio LSP 客户端（仅连接本机已安装/配置服务器，不自动下载） |
-| [`diagnostics`](../plugins/host/diagnostics/README.md) | `ctx.diagnostics` | 双层代码诊断（Tier 1 零配置 Biome/Oxlint/ESLint/Ruff/tsc/Cargo/Go + 可选 Tier 2 LSP + 编辑后自动注入） |
+| [`diagnostics`](../plugins/host/diagnostics/README.md) | `ctx.diagnostics` | Tier 1 静态代码诊断（零配置 Biome/Oxlint/ESLint/Ruff/tsc/Cargo/Go 与自定义命令 + 编辑后自动注入） |
 | [`references`](../plugins/host/references/README.md) | `ctx.references`（注册 `reference/*` RPC） | `@file` / `@dir` 有界项目文件索引、`@session` 模糊检索与 `@mcp:` 等外部引用扩展点 |
 | [`skills`](../plugins/host/skills/README.md) | `ctx.skills` | 多源 Skills 发现与符号链接守卫、`skills-catalog`、`skill` 工具与 `/<name>` 展开 |
 | [`mcp`](../plugins/host/mcp/README.md) | `ctx.mcp` | 现代 MCP 客户端（Stdio + Job Object / Streamable HTTP + OAuth 2.1）、`.mcp.json` 信任门禁、延迟加载、Resources/Prompts |
@@ -108,6 +108,7 @@ docs/            文档，分层见 docs/AGENTS.md
 | [`subagents`](../plugins/host/subagents/README.md) | `ctx.subagents` | 异步并行子 Agent 编排（5 工具 + 单调权限夹紧 + 邮箱合并唤醒）与托管 Git Worktree 会话 |
 | [`memory`](../plugins/host/memory/README.md) | `ctx.memory` | 全局/项目透明 Markdown 分层记忆、`MEMORY.md` 索引、防复活墓碑与可选后台提炼 |
 | [`search`](../plugins/host/search/README.md) | `ctx.search` | 独立衍生 SQLite FTS5 中英全量检索（`<dataDir>/search-index.db`）与 `session_search` 动态工具 |
+| [`plugin-manager`](../plugins/host/plugin-manager/README.md) | `ctx.pluginManager` | 外部插件零构建编译（Rolldown）、双端 HMR 与回滚、依赖/Git 安装（`allowBuilds`）、安全模式与 8 个 `plugin_*` 工具 |
 
 ### 桌面 GUI 插件
 
@@ -135,7 +136,7 @@ docs/            文档，分层见 docs/AGENTS.md
 | [`files`](../plugins/desktop/files/README.md) | `ctx.files` | 项目文件树（按需展开与搜索）、CodeMirror 6 轻编辑、冲突保存与未保存守卫、选区引用与诊断标记同步 | `workspace` |
 | [`terminal`](../plugins/desktop/terminal/README.md) | — | 懒加载 `xterm.js` 多标签交互终端（底部抽屉与右侧面板停靠切换）及 `tool-shell` 后台任务统一视图 | `terminals`、`tool-shell` |
 | [`git`](../plugins/desktop/git/README.md) | — | Git 工作流面板（按文件/按块暂存与丢弃、AI 生成提交说明与提交、分支与 Worktree 管理） | `git`、`workspace`、`changes` |
-| [`diagnostics`](../plugins/desktop/diagnostics/README.md) | — | 「问题」面板、一键发送给 AI 修复、文件树与编辑器波浪线联动、诊断与 Tier 2 LSP 设置分组 | `diagnostics`、`lsp` |
+| [`diagnostics`](../plugins/desktop/diagnostics/README.md) | — | 「问题」面板、一键发送给 AI 修复、文件树与编辑器波浪线联动、代码诊断设置分组 | `diagnostics` |
 | [`skills`](../plugins/desktop/skills/README.md) | — | Composer `/` 斜杠 Skills 提供者与「技能」设置页 | `skills` |
 | [`mcp`](../plugins/desktop/mcp/README.md) | — | Composer `/` MCP Prompts 提供者（含弹窗参数填写）与「MCP 与网页工具」设置页 | `mcp`、`tool-web` |
 | [`hooks`](../plugins/desktop/hooks/README.md) | — | 「生命周期钩子」设置页（全局/项目编辑、信任授权、测试运行与审计日志） | `hooks` |
@@ -144,6 +145,7 @@ docs/            文档，分层见 docs/AGENTS.md
 | [`search`](../plugins/desktop/search/README.md) | `ctx.search` | `Ctrl+Shift+F` 全量检索弹窗（中英高亮片段、项目/工具输出筛选与索引重建）及侧栏入口 | `search` |
 | [`palette`](../plugins/desktop/palette/README.md) | — | `Ctrl+K` 统一命令面板与「快捷键」自定义录制/冲突检测设置页 | — |
 | [`notifications`](../plugins/desktop/notifications/README.md) | — | 焦点与分屏可见性免打扰 Windows 原生通知、点击直达、可选提示音与「通知与提示音」设置页 | `permissions`、`sessions` |
+| [`plugin-manager`](../plugins/desktop/plugin-manager/README.md) | — | 「插件」设置页（4 源安装、捆绑扩展、HMR 热重载、`allowBuilds` 审批、脚手架与安全模式恢复） | `plugin-manager` |
 
 `credentials`、`storage`、`platform`、`model-pi-ai`、`tools`、`tool-files` 没有对应的独立 GUI 协议消费页（`tools`、`tool-files`、`tool-web` 的调用结果经 `sessions` 的 `toolCall` 条目呈现，`tool-web` 的开关由桌面 `mcp` 设置页管理）。设置弹窗包含外观、对话、模型、工作台、权限、提示词与规则、技能、MCP 与网页工具、生命周期钩子、透明记忆、快捷键、通知与提示音、关于等设置页，均通过 `settings.page` 插槽注册。启动视图与启动失败视图属于 `apps/desktop` 的渲染入口，不是插件，插件体系起不来时它们也能显示。各插槽由谁声明、谁注册见[桌面 GUI](subsystems/desktop-gui.md)。
 

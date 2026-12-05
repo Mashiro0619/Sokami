@@ -4,9 +4,10 @@ import type { Context } from "@deepseek-ai/cordis";
 import { redact } from "@sokami/contracts";
 import { RPC_CODE, RpcError, type Transport } from "@sokami/rpc";
 import { createConnection } from "@sokami/rpc/node";
-import type { StartFailure } from "./protocol.ts";
+import type { SafeModeReason, StartFailure } from "./protocol.ts";
 import { type PlatformPaths, PlatformService } from "./service.ts";
 
+export type { SafeModeReason } from "./protocol.ts";
 export type { PlatformPaths, PlatformService } from "./service.ts";
 export { PLATFORM_REQUEST_TIMEOUT_MS } from "./service.ts";
 
@@ -18,8 +19,14 @@ declare module "@deepseek-ai/cordis" {
 
 /** The runtime object the Host entry hands over when it mounts this plugin. */
 export interface PlatformLink {
+  /** The application version, matching `start.appVersion`. */
+  readonly appVersion: string;
   /** Arrives with the start parameters. */
   readonly paths: PlatformPaths;
+  /** When true, external plugins are skipped for this run. */
+  readonly disablePlugins?: boolean;
+  /** Reason safe mode was enabled. */
+  readonly safeModeReason?: SafeModeReason;
   /** The transport of the platform connection. */
   readonly transport: Transport;
   /** Fulfils when assembly fails; never settles when it succeeds. */
@@ -72,7 +79,14 @@ export function apply(ctx: Context, link: PlatformLink): void {
     await connection.closed;
   });
 
-  new PlatformService(ctx, { paths: link.paths, connection, logger });
+  new PlatformService(ctx, {
+    appVersion: link.appVersion,
+    paths: link.paths,
+    disablePlugins: link.disablePlugins === true,
+    ...(link.safeModeReason !== undefined ? { safeModeReason: link.safeModeReason } : {}),
+    connection,
+    logger,
+  });
 }
 
 function isEmptyObject(value: unknown): boolean {

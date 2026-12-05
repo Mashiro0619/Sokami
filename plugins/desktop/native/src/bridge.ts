@@ -44,12 +44,19 @@ export interface OpenInIdeRequest {
 /** Where the active Sokami home directory came from. */
 export type HomeSource = "env" | "custom" | "default";
 
-/** The root, data and log directories, plus how the root was chosen. */
+/** The root, data, log and plugin directories, plus how the root was chosen. */
 export interface NativePaths {
   readonly root: string;
   readonly data: string;
   readonly logs: string;
+  readonly plugins: string;
   readonly source: HomeSource;
+}
+
+/** Options for relaunching the desktop application. */
+export interface RelaunchOptions {
+  /** When true, starts the next instance with `--safe-mode` (external plugins disabled). */
+  readonly safeMode?: boolean;
 }
 
 /** Why a candidate target folder cannot be used as the Sokami home directory. */

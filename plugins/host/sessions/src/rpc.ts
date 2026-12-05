@@ -11,7 +11,7 @@ import {
   type TurnId,
 } from "@sokami/contracts";
 import { z } from "zod";
-import { protocolSchema, reasoningSchema, userAttachmentSchema } from "./events.ts";
+import { protocolSchema, reasoningSchema, sessionExecutorRefSchema, userAttachmentSchema } from "./events.ts";
 import { type DraftTarget, SessionLimits } from "./protocol.ts";
 import type { SessionService } from "./service.ts";
 
@@ -34,6 +34,12 @@ export const sessionCreateSchema: z.ZodType<ParamsOf<"session/create">> = z.stri
   modelId,
   protocol: protocolSchema.nullable().exactOptional(),
   reasoning: reasoningSchema,
+  executor: sessionExecutorRefSchema.nullable().exactOptional(),
+});
+
+export const sessionSetExecutorSchema: z.ZodType<ParamsOf<"session/setExecutor">> = z.strictObject({
+  sessionId,
+  executor: sessionExecutorRefSchema.nullable(),
 });
 
 export const sessionRenameSchema: z.ZodType<ParamsOf<"session/rename">> = z.strictObject({
@@ -168,7 +174,14 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
   });
   rpc.method("session/create", {
     params: sessionCreateSchema,
-    handler: (params) => ({ session: sessions.create(params) }),
+    handler: (params) =>
+      params.executor !== undefined && params.executor !== null
+        ? sessions.createAsync(params).then((session) => ({ session }))
+        : { session: sessions.create(params) },
+  });
+  rpc.method("session/setExecutor", {
+    params: sessionSetExecutorSchema,
+    handler: async ({ sessionId: id, executor }) => ({ session: await sessions.setExecutor(id, executor) }),
   });
   rpc.method("session/rename", {
     params: sessionRenameSchema,

@@ -281,8 +281,8 @@ Host 入口和桌面的渲染入口都要回答同一个问题：插件装配完
 
 | 机制 | 不用的原因 |
 |---|---|
-| YAML loader 与 `cordis.yml` | 第一方插件静态打包，见“组合” |
-| 热重载（HMR 插件） | 开发时由 Vite 重载渲染进程；Host 改动后重启 |
+| YAML loader 与 `cordis.yml` | 第一方插件静态打包，外部插件用 `package.json` `sokami` 清单 |
+| Cordis 内置 HMR 插件 | 第一方开发由 Vite 处理；外部插件由 `host-plugin-manager` 经 Rolldown 编译与 `rev-<N>` 事务替换实现双端真 HMR 与失败回滚 |
 | 分组与 `isolate`（给一组插件独立的服务实例） | 没有同一服务要并存两个实例的需要 |
 | Schemastery 与可热更新的配置字段 | 配置用 Zod，改配置需要重启 |
 | `@Inject` 装饰器 | 装饰器不是可擦除的语法，`node --test` 直接运行源码时不支持 |

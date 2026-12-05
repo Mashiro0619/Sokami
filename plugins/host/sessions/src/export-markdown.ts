@@ -184,6 +184,44 @@ export function exportSessionToMarkdown(
         lines.push("");
         lines.push(item.markdown);
         lines.push("");
+      } else if (item.type === "executorMessage") {
+        const agentLabel = collapseHeading(item.executor.name ?? item.executor.kind);
+        lines.push(`### Assistant (\`${agentLabel}\`)`);
+        lines.push("");
+        if (includeThinking && item.thinking !== undefined && item.thinking.trim() !== "") {
+          lines.push("<details>");
+          lines.push("<summary>Thinking</summary>");
+          lines.push("");
+          lines.push(escapeDetailsTags(item.thinking.trim()));
+          lines.push("");
+          lines.push("</details>");
+          lines.push("");
+        }
+        if (item.text.trim() !== "") {
+          lines.push(item.text);
+          lines.push("");
+        }
+        if (item.error !== undefined) {
+          lines.push(`> Error: ${item.error}`);
+          lines.push("");
+        }
+      } else if (item.type === "executorActivity") {
+        if (!includeToolOutputs) continue;
+        lines.push("<details>");
+        lines.push(
+          `<summary>Activity (${escapeHtml(item.kind)}): ${escapeHtml(item.title)} (${escapeHtml(item.status)})</summary>`,
+        );
+        lines.push("");
+        if (item.detail !== undefined && item.detail.trim() !== "") {
+          lines.push(escapeDetailsTags(item.detail.trim()));
+          lines.push("");
+        }
+        if (item.output !== undefined && item.output.trim() !== "") {
+          lines.push(fencedCodeBlock("text", escapeDetailsTags(item.output)));
+          lines.push("");
+        }
+        lines.push("</details>");
+        lines.push("");
       }
     }
 

@@ -28,8 +28,12 @@ import type {
 import { z } from "zod";
 import type {
   CacheBreakDiagnostic,
+  ExecutorActivityStatus,
+  ExecutorDiff,
+  ExecutorUsage,
   ForkCut,
   InterruptReason,
+  SessionExecutorRef,
   SessionWorktreeInfo,
   UserAttachment,
   UserMessageDelivery,
@@ -98,7 +102,13 @@ export type NewEvent =
         agentRole?: string;
         delegationDepth?: number;
         worktree?: SessionWorktreeInfo;
+        executor?: SessionExecutorRef | null;
       };
+    }
+  | {
+      type: "session.executor_changed";
+      turnId: null;
+      body: { executor: SessionExecutorRef | null };
     }
   | { type: "session.renamed"; turnId: null; body: { title: string; source: "user" | "auto"; usage?: ModelUsage } }
   | {
@@ -119,7 +129,7 @@ export type NewEvent =
   | { type: "session.forked"; turnId: null; body: { from: { sessionId: SessionId; turnId: TurnId; cut: ForkCut } } }
   | { type: "session.rewound"; turnId: null; body: { fromTurnId: TurnId; keepThroughSeq: number } }
   | { type: "title.requested"; turnId: null; body: TitleSnapshot }
-  | { type: "turn.started"; turnId: TurnId; body: { retryOf?: TurnId } }
+  | { type: "turn.started"; turnId: TurnId; body: { retryOf?: TurnId; executor?: SessionExecutorRef } }
   | {
       type: "user.message";
       turnId: TurnId;
@@ -277,9 +287,70 @@ export type NewEvent =
       };
     }
   | {
+      type: "executor.input";
+      turnId: TurnId;
+      body: {
+        executor: SessionExecutorRef;
+        prompt: string;
+        handoffUsed?: boolean;
+        handoffMessageCount?: number;
+        handoffDeferred?: boolean;
+        nativeThreadId?: string;
+      };
+    }
+  | {
+      type: "executor.message_started";
+      turnId: TurnId;
+      body: {
+        itemId: ItemId;
+        executor: SessionExecutorRef;
+        handoffSummary?: string;
+      };
+    }
+  | {
+      type: "executor.message";
+      turnId: TurnId;
+      body: {
+        itemId: ItemId;
+        executor: SessionExecutorRef;
+        text: string;
+        thinking?: string;
+        handoffSummary?: string;
+        outcome: "completed" | "interrupted" | "failed";
+        error?: string;
+        usage?: ExecutorUsage;
+      };
+    }
+  | {
+      type: "executor.activity_started";
+      turnId: TurnId;
+      body: {
+        itemId: ItemId;
+        activityId: string;
+        executor: SessionExecutorRef;
+        kind: string;
+        title: string;
+        detail?: string;
+      };
+    }
+  | {
+      type: "executor.activity_ended";
+      turnId: TurnId;
+      body: {
+        itemId: ItemId;
+        activityId: string;
+        status: ExecutorActivityStatus;
+        title?: string;
+        detail?: string;
+        output?: string;
+        diffs?: ExecutorDiff[];
+        durationMs: number;
+      };
+    }
+  | {
       type: "turn.completed";
       turnId: TurnId;
-      body: { status: "completed" | "interrupted" | "failed"; interruptReason?: InterruptReason };
+      body: { status: "completed" | "interrupted" | "failed"; interruptReason?: InterruptReason; error?: string };
     };
 
 /** An event of a session as it is saved. */
@@ -445,6 +516,37 @@ const selection = z.strictObject({
   reasoning: reasoningSchema,
 });
 
+export const sessionExecutorRefSchema: z.ZodType<SessionExecutorRef> = z.strictObject({
+  kind: z
+    .string()
+    .min(1)
+    .max(64)
+    .regex(/^[a-z0-9][a-z0-9._-]*$/),
+  id: z.string().min(1).max(128),
+  name: z.string().min(1).max(120).exactOptional(),
+});
+
+const executorActivityStatusSchema: z.ZodType<ExecutorActivityStatus> = z.enum([
+  "running",
+  "completed",
+  "error",
+  "interrupted",
+  "unknown",
+]);
+
+export const executorDiffSchema: z.ZodType<ExecutorDiff> = z.strictObject({
+  path: z.string(),
+  oldText: z.string().exactOptional(),
+  newText: z.string().exactOptional(),
+  patch: z.string().exactOptional(),
+});
+
+export const executorUsageSchema: z.ZodType<ExecutorUsage> = z.strictObject({
+  inputTokens: z.number().min(0).exactOptional(),
+  outputTokens: z.number().min(0).exactOptional(),
+  cachedTokens: z.number().min(0).exactOptional(),
+});
+
 const eventSchema: z.ZodType<NewEvent> = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("session.created"),
@@ -460,6 +562,14 @@ const eventSchema: z.ZodType<NewEvent> = z.discriminatedUnion("type", [
       agentRole: z.string().min(1).max(100).exactOptional(),
       delegationDepth: z.number().int().min(0).max(16).exactOptional(),
       worktree: sessionWorktreeSchema.exactOptional(),
+      executor: sessionExecutorRefSchema.nullable().exactOptional(),
+    }),
+  }),
+  z.strictObject({
+    type: z.literal("session.executor_changed"),
+    turnId: z.null(),
+    body: z.strictObject({
+      executor: sessionExecutorRefSchema.nullable(),
     }),
   }),
   z.strictObject({
@@ -509,7 +619,10 @@ const eventSchema: z.ZodType<NewEvent> = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("turn.started"),
     turnId: sessionTurnId,
-    body: z.strictObject({ retryOf: sessionTurnId.exactOptional() }),
+    body: z.strictObject({
+      retryOf: sessionTurnId.exactOptional(),
+      executor: sessionExecutorRefSchema.exactOptional(),
+    }),
   }),
   z.strictObject({
     type: z.literal("user.message"),
@@ -731,12 +844,74 @@ const eventSchema: z.ZodType<NewEvent> = z.discriminatedUnion("type", [
     }),
   }),
   z.strictObject({
+    type: z.literal("executor.input"),
+    turnId: sessionTurnId,
+    body: z.strictObject({
+      executor: sessionExecutorRefSchema,
+      prompt: z.string(),
+      handoffUsed: z.boolean().exactOptional(),
+      handoffMessageCount: z.number().int().min(0).exactOptional(),
+      handoffDeferred: z.boolean().exactOptional(),
+      nativeThreadId: z.string().exactOptional(),
+    }),
+  }),
+  z.strictObject({
+    type: z.literal("executor.message_started"),
+    turnId: sessionTurnId,
+    body: z.strictObject({
+      itemId,
+      executor: sessionExecutorRefSchema,
+      handoffSummary: z.string().exactOptional(),
+    }),
+  }),
+  z.strictObject({
+    type: z.literal("executor.message"),
+    turnId: sessionTurnId,
+    body: z.strictObject({
+      itemId,
+      executor: sessionExecutorRefSchema,
+      text: z.string(),
+      thinking: z.string().exactOptional(),
+      handoffSummary: z.string().exactOptional(),
+      outcome: z.enum(["completed", "interrupted", "failed"]),
+      error: z.string().exactOptional(),
+      usage: executorUsageSchema.exactOptional(),
+    }),
+  }),
+  z.strictObject({
+    type: z.literal("executor.activity_started"),
+    turnId: sessionTurnId,
+    body: z.strictObject({
+      itemId,
+      activityId: z.string().min(1),
+      executor: sessionExecutorRefSchema,
+      kind: z.string(),
+      title: z.string(),
+      detail: z.string().exactOptional(),
+    }),
+  }),
+  z.strictObject({
+    type: z.literal("executor.activity_ended"),
+    turnId: sessionTurnId,
+    body: z.strictObject({
+      itemId,
+      activityId: z.string().min(1),
+      status: executorActivityStatusSchema,
+      title: z.string().exactOptional(),
+      detail: z.string().exactOptional(),
+      output: z.string().exactOptional(),
+      diffs: z.array(executorDiffSchema).exactOptional(),
+      durationMs: z.number().min(0),
+    }),
+  }),
+  z.strictObject({
     type: z.literal("turn.completed"),
     turnId: sessionTurnId,
     body: z
       .strictObject({
         status: z.enum(["completed", "interrupted", "failed"]),
         interruptReason: interruptReason.exactOptional(),
+        error: z.string().exactOptional(),
       })
       .refine((body) => (body.status === "interrupted") === (body.interruptReason !== undefined)),
   }),

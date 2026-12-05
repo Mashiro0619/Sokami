@@ -6,12 +6,12 @@ import * as diagnostics from "@sokami/host-diagnostics";
 import * as git from "@sokami/host-git";
 import * as hooks from "@sokami/host-hooks";
 import * as logger from "@sokami/host-logger";
-import * as lsp from "@sokami/host-lsp";
 import * as mcp from "@sokami/host-mcp";
 import * as memory from "@sokami/host-memory";
 import * as modelPiAi from "@sokami/host-model-pi-ai";
 import * as models from "@sokami/host-models";
 import * as permissions from "@sokami/host-permissions";
+import * as pluginManager from "@sokami/host-plugin-manager";
 import * as projects from "@sokami/host-projects";
 import * as prompts from "@sokami/host-prompts";
 import * as references from "@sokami/host-references";
@@ -54,7 +54,6 @@ export default defineProfile([
   entry({ id: "workspace", plugin: workspace }),
   entry({ id: "terminals", plugin: terminals }),
   entry({ id: "git", plugin: git }),
-  entry({ id: "lsp", plugin: lsp }),
   entry({ id: "diagnostics", plugin: diagnostics }),
   entry({ id: "references", plugin: references }),
   entry({ id: "skills", plugin: skills }),
@@ -63,4 +62,5 @@ export default defineProfile([
   entry({ id: "subagents", plugin: subagents }),
   entry({ id: "memory", plugin: memory }),
   entry({ id: "search", plugin: search }),
+  entry({ id: "plugin-manager", plugin: pluginManager }),
 ]);

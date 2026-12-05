@@ -6,6 +6,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
+  BOOT_GUARD_THRESHOLD,
+  beginGuardedBoot,
+  clearBootGuard,
+  hasEnabledExternalPlugins,
+  hasSafeModeFlag,
+  readBootGuard,
+} from "./boot-guard.ts";
+import {
   BootstrapInvalidError,
   completePendingLocalState,
   HomeDirNotAbsoluteError,
@@ -37,7 +45,16 @@ import {
 import { checkArgs, isTrustedSender, registerIpc } from "./ipc.ts";
 import { createNotificationController, type NotificationLike } from "./notifications.ts";
 import { readProfilePatch } from "./profile-patch.ts";
-import { APP_ORIGIN, allowPermission, isOwnOrigin, originOf, resolveAsset, serveAsset } from "./security.ts";
+import {
+  APP_ORIGIN,
+  allowPermission,
+  isAllowedNavigation,
+  isOwnOrigin,
+  originOf,
+  resolveAsset,
+  resolvePluginAsset,
+  serveAsset,
+} from "./security.ts";
 import { strings, text } from "./strings.ts";
 import {
   applyBounds,
@@ -834,6 +851,7 @@ test("registerIpc forwards the calling window to storage.changeHome and returns 
       root: "C:\\Users\\u\\.sokami",
       data: "C:\\Users\\u\\.sokami\\data",
       logs: "C:\\Users\\u\\.sokami\\logs",
+      plugins: "C:\\Users\\u\\.sokami\\plugins",
       source: "default",
     },
     storage: {
@@ -932,6 +950,7 @@ test("pickFiles validates schema and shares the per-window dialog lock with pick
       root: "C:\\Users\\u\\.sokami",
       data: "C:\\Users\\u\\.sokami\\data",
       logs: "C:\\Users\\u\\.sokami\\logs",
+      plugins: "C:\\Users\\u\\.sokami\\plugins",
       source: "default",
     },
     storage: {
@@ -1200,6 +1219,7 @@ test("Stage 3 IPC channels validate schemas, lock save-text-file per window, and
       root: "C:\\Users\\u\\.sokami",
       data: "C:\\Users\\u\\.sokami\\data",
       logs: "C:\\Users\\u\\.sokami\\logs",
+      plugins: "C:\\Users\\u\\.sokami\\plugins",
       source: "default",
     },
     storage: {
@@ -1291,4 +1311,150 @@ test("createNotificationController caps active instances, deduplicates by tag, a
 
   controller.dispose();
   assert.equal(created[2]?.closed, true);
+});
+
+test("boot-guard tracks consecutive unconfirmed boots, activates one-shot crash_guard, and resets on clear", () => {
+  const base = scratch();
+  const guardPath = join(base, "boot-guard.json");
+  const pluginsDir = join(base, "plugins");
+
+  assert.equal(hasSafeModeFlag(["sokami.exe"]), false);
+  assert.equal(hasSafeModeFlag(["sokami.exe", "--safe-mode"]), true);
+  assert.equal(hasSafeModeFlag(["sokami.exe", "--disable-plugins"]), true);
+  assert.equal(hasEnabledExternalPlugins(pluginsDir), false);
+
+  mkdirSync(pluginsDir, { recursive: true });
+  writeFileSync(
+    join(pluginsDir, "registry.json"),
+    JSON.stringify({ version: 1, plugins: [{ id: "demo", enabled: true }] }),
+  );
+  assert.equal(hasEnabledExternalPlugins(pluginsDir), true);
+
+  // CLI flag bypasses counter increment.
+  const cli = beginGuardedBoot(guardPath, { argv: ["app", "--safe-mode"], hasPlugins: true });
+  assert.deepEqual(cli, { disablePlugins: true, safeModeReason: "cli", pendingCrashes: 0 });
+
+  // Unconfirmed boots increment up to threshold, then enter one-shot crash_guard and reset to 0.
+  for (let i = 1; i <= BOOT_GUARD_THRESHOLD; i += 1) {
+    const step = beginGuardedBoot(guardPath, { argv: ["app"], hasPlugins: true });
+    assert.equal(step.disablePlugins, false);
+    assert.equal(step.pendingCrashes, i);
+  }
+  const tripped = beginGuardedBoot(guardPath, { argv: ["app"], hasPlugins: true });
+  assert.equal(tripped.disablePlugins, true);
+  assert.equal(tripped.safeModeReason, "crash_guard");
+  assert.equal(readBootGuard(guardPath).pendingCrashes, 0);
+
+  // Next boot increments to 1, then clearBootGuard resets it to 0.
+  assert.equal(beginGuardedBoot(guardPath, { argv: ["app"], hasPlugins: true }).pendingCrashes, 1);
+  clearBootGuard(guardPath);
+  assert.equal(readBootGuard(guardPath).pendingCrashes, 0);
+
+  // Corrupt JSON degrades safely to 0.
+  writeFileSync(guardPath, "{broken-json");
+  assert.deepEqual(readBootGuard(guardPath), { pendingCrashes: 0 });
+});
+
+test("resolvePluginAsset and serveAsset enforce containment, allowlists, routes.json, and security headers", async () => {
+  const base = scratch();
+  const renderer = join(base, "renderer");
+  const plugins = join(base, "plugins");
+  const revDir = join(plugins, ".compiled", "demo-ext", "rev-3");
+  const assetsDir = join(base, "ext-assets");
+  mkdirSync(renderer, { recursive: true });
+  mkdirSync(revDir, { recursive: true });
+  mkdirSync(assetsDir, { recursive: true });
+  writeFileSync(join(revDir, "desktop.mjs"), "export default () => {};");
+  writeFileSync(join(revDir, "desktop.css"), ".x { color: red; }");
+  writeFileSync(join(revDir, "host.mjs"), "export const secret = 1;");
+  writeFileSync(join(revDir, "secret.exe"), "nope");
+  writeFileSync(join(assetsDir, "logo.svg"), "<svg/>");
+  writeFileSync(join(assetsDir, "evil.js"), "alert(1)");
+  writeFileSync(
+    join(plugins, ".compiled", "routes.json"),
+    JSON.stringify({
+      "demo-ext": { activeRev: 3, assetsRoot: assetsDir },
+      "bad-rel": { assetsRoot: "." },
+    }),
+  );
+
+  assert.equal(resolvePluginAsset(plugins, "sokami://app/plugins/demo-ext/rev-3/desktop.mjs").status, 200);
+  assert.equal(resolvePluginAsset(plugins, "sokami://app/plugins/demo-ext/rev-3/desktop.css").status, 200);
+  assert.equal(resolvePluginAsset(plugins, "sokami://app/plugins/demo-ext/rev-3/host.mjs").status, 403);
+  assert.equal(resolvePluginAsset(plugins, "sokami://app/plugins/demo-ext/rev-2/desktop.mjs").status, 404);
+  assert.equal(resolvePluginAsset(plugins, "sokami://app/plugins/demo-ext/rev-3/secret.exe").status, 403);
+  assert.equal(resolvePluginAsset(plugins, "sokami://app/plugins/BAD_ID/rev-3/desktop.mjs").status, 403);
+  assert.equal(resolvePluginAsset(plugins, "sokami://app/plugins/demo-ext/rev-3/..%2F..%2Froutes.json").status, 403);
+  assert.equal(resolvePluginAsset(plugins, "sokami://app/plugins/demo-ext/assets/logo.svg").status, 200);
+  assert.equal(resolvePluginAsset(plugins, "sokami://app/plugins/demo-ext/assets/evil.js").status, 403);
+  assert.equal(resolvePluginAsset(plugins, "sokami://app/plugins/unknown-ext/assets/logo.svg").status, 404);
+  assert.equal(resolvePluginAsset(plugins, "sokami://app/plugins/bad-rel/assets/package.json").status, 404);
+  assert.equal(resolvePluginAsset(plugins, "sokami://app/plugins/toString/assets/logo.svg").status, 403);
+
+  assert.equal(isAllowedNavigation("sokami://app/index.html", [APP_ORIGIN]), true);
+  assert.equal(isAllowedNavigation("sokami://app/plugins/demo-ext/assets/logo.svg", [APP_ORIGIN]), false);
+  assert.equal(isAllowedNavigation("https://example.com/", [APP_ORIGIN]), false);
+
+  const res = await serveAsset(
+    renderer,
+    { method: "GET", url: "sokami://app/plugins/demo-ext/rev-3/desktop.mjs?rev=3" },
+    async (p) => new Response(readFileSync(p)),
+    { pluginsDir: plugins, devOrigin: "http://localhost:5173" },
+  );
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("X-Content-Type-Options"), "nosniff");
+  assert.equal(res.headers.get("Cache-Control"), "no-store");
+  assert.equal(res.headers.get("Content-Type"), "text/javascript; charset=utf-8");
+  assert.equal(res.headers.get("Access-Control-Allow-Origin"), "http://localhost:5173");
+
+  const svgRes = await serveAsset(
+    renderer,
+    { method: "GET", url: "sokami://app/plugins/demo-ext/assets/logo.svg" },
+    async (p) => new Response(readFileSync(p)),
+    { pluginsDir: plugins, devOrigin: "null" },
+  );
+  assert.equal(svgRes.status, 200);
+  assert.equal(svgRes.headers.get("Content-Security-Policy"), "default-src 'none'; sandbox");
+  assert.equal(svgRes.headers.get("Access-Control-Allow-Origin"), null);
+
+  const safeBlocked = await serveAsset(
+    renderer,
+    { method: "GET", url: "sokami://app/plugins/demo-ext/rev-3/desktop.mjs" },
+    async (p) => new Response(readFileSync(p)),
+    { pluginsDir: plugins, isSafeMode: () => true },
+  );
+  assert.equal(safeBlocked.status, 403);
+
+  let canceled = false;
+  const headRes = await serveAsset(
+    renderer,
+    { method: "HEAD", url: "sokami://app/plugins/demo-ext/rev-3/desktop.mjs" },
+    async () =>
+      new Response(
+        new ReadableStream({
+          cancel() {
+            canceled = true;
+          },
+        }),
+      ),
+    { pluginsDir: plugins },
+  );
+  assert.equal(headRes.status, 200);
+  assert.equal(headRes.body, null);
+  assert.equal(canceled, true);
+
+  assert.deepEqual(
+    resolveRelaunchOptions({}, undefined, { safeMode: true, argv: ["app.exe", "--foo", "--disable-plugins"] }),
+    { args: ["--foo", "--safe-mode"] },
+  );
+  assert.deepEqual(
+    resolveRelaunchOptions({}, undefined, { safeMode: false, argv: ["app.exe", "--foo", "--safe-mode"] }),
+    { args: ["--foo"] },
+  );
+  assert.deepEqual(resolveRelaunchOptions({}, undefined, { argv: ["app.exe", "--foo", "--safe-mode"] }), {
+    args: ["--foo"],
+  });
+  assert.equal(accepts("sokami:shell:open-folder", "plugins"), true);
+  assert.equal(accepts("sokami:host:force-restart", { disablePlugins: true }), true);
+  assert.equal(accepts("sokami:app:relaunch", { safeMode: true }), true);
 });

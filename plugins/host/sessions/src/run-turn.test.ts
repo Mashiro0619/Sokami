@@ -586,7 +586,7 @@ test("the plugin declares its name, its services and a strict configuration", ()
   assert.equal(sessions.Config.safeParse({ title: true }).success, false);
 });
 
-test("the twenty-four methods are registered; only delete, compact and interrupt are asynchronous", async (t) => {
+test("the twenty-five methods are registered; only delete, compact, setExecutor and interrupt are asynchronous", async (t) => {
   const h = await mount(t);
   assert.deepEqual([...h.rpc.methods.keys()].filter((name) => /^(session|turn|draft)\//.test(name)).sort(), [
     "draft/get",
@@ -600,6 +600,7 @@ test("the twenty-four methods are registered; only delete, compact and interrupt
     "session/list",
     "session/refreshPrompt",
     "session/rename",
+    "session/setExecutor",
     "session/setModel",
     "session/subscribe",
     "session/unsubscribe",
@@ -920,6 +921,7 @@ test("a message is accepted in one step: three adjacent events, five notificatio
     archived_at: null,
     pinned: 0,
     tags_json: "[]",
+    executor_json: null,
   });
 
   assert.equal(h.fake.streams.length, 1);
@@ -2148,6 +2150,12 @@ const EVENT_TYPES: Record<
     | "compaction.completed"
     | "session.meta_updated"
     | "session.rewound"
+    | "session.executor_changed"
+    | "executor.input"
+    | "executor.message_started"
+    | "executor.message"
+    | "executor.activity_started"
+    | "executor.activity_ended"
   >,
   true
 > = {

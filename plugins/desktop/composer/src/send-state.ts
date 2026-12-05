@@ -53,6 +53,8 @@ export interface SendStateInput {
   quotesCount?: number;
   /** Whether any staged attachment is an image. */
   hasImageAttachments?: boolean;
+  /** True when an existing session is assigned to an external `TurnExecutor` (does not require a Sokami native model). */
+  hasExternalExecutor?: boolean;
 }
 
 const UNAVAILABLE: SendState = { kind: "unavailable", reason: null };
@@ -65,20 +67,22 @@ export function sendState(input: SendStateInput): SendState {
   if (place?.sending === true) return { kind: "sending" };
   // The content of the session is still to come: whether a turn is running there is not known yet.
   if (!input.contentReady) return UNAVAILABLE;
-  if (input.modelsStatus === "loading") return UNAVAILABLE;
-  if (input.modelsStatus === "error") return { kind: "unavailable", reason: "composer.send.modelsFailed" };
-  switch (input.selection.state) {
-    case "none":
-      return { kind: "unavailable", reason: "composer.send.noModel" };
-    case "model_missing":
-      return { kind: "unavailable", reason: "composer.send.modelMissing" };
-    case "protocol_unsupported":
-      return { kind: "unavailable", reason: "composer.send.protocolUnsupported" };
-    case "reasoning_unsupported":
-      return { kind: "unavailable", reason: "composer.send.reasoningUnsupported" };
-  }
-  if (input.hasImageAttachments === true && !input.selection.model.input.includes("image")) {
-    return { kind: "unavailable", reason: "composer.send.imagesUnsupported" };
+  if (input.hasExternalExecutor !== true) {
+    if (input.modelsStatus === "loading") return UNAVAILABLE;
+    if (input.modelsStatus === "error") return { kind: "unavailable", reason: "composer.send.modelsFailed" };
+    switch (input.selection.state) {
+      case "none":
+        return { kind: "unavailable", reason: "composer.send.noModel" };
+      case "model_missing":
+        return { kind: "unavailable", reason: "composer.send.modelMissing" };
+      case "protocol_unsupported":
+        return { kind: "unavailable", reason: "composer.send.protocolUnsupported" };
+      case "reasoning_unsupported":
+        return { kind: "unavailable", reason: "composer.send.reasoningUnsupported" };
+    }
+    if (input.hasImageAttachments === true && !input.selection.model.input.includes("image")) {
+      return { kind: "unavailable", reason: "composer.send.imagesUnsupported" };
+    }
   }
   const hasContent =
     place !== undefined &&
@@ -91,6 +95,7 @@ export function sendState(input: SendStateInput): SendState {
 export function canEnqueue(input: SendStateInput): boolean {
   if (!input.connected || input.running === null || input.place?.sending === true) return false;
   if (
+    input.hasExternalExecutor !== true &&
     input.hasImageAttachments === true &&
     input.selection.state === "ok" &&
     !input.selection.model.input.includes("image")

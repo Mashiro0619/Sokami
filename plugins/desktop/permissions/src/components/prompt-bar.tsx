@@ -7,6 +7,7 @@ import type { SlotComponentProps } from "@sokami/desktop-slots";
 import type {
   ApprovalDecision,
   ClarificationAnswer,
+  ExternalApprovalChoice,
   PendingApproval,
   PendingClarification,
 } from "@sokami/host-permissions/protocol";
@@ -44,7 +45,12 @@ export interface PromptBarInjected {
   sources: {
     connection: Source<ConnectionState>;
   };
-  onRespondApproval(input: { approvalId: ApprovalId; decision: ApprovalDecision; reason?: string }): Promise<void>;
+  onRespondApproval(input: {
+    approvalId: ApprovalId;
+    decision: ApprovalDecision;
+    choiceId?: string;
+    reason?: string;
+  }): Promise<void>;
   onRespondClarification(input: {
     clarificationId: ClarificationId;
     answers: ClarificationAnswer[];
@@ -112,7 +118,7 @@ function ApprovalCard({
 
   const disabled = !connected || busy;
 
-  const submit = (decision: ApprovalDecision): void => {
+  const submit = (decision: ApprovalDecision, choiceId?: string): void => {
     if (disabled) return;
     setBusy(true);
     setErrorText(null);
@@ -120,7 +126,8 @@ function ApprovalCard({
     void onRespond({
       approvalId: approval.id,
       decision,
-      ...(decision === "deny" && trimmed !== "" ? { reason: trimmed } : {}),
+      ...(choiceId === undefined ? {} : { choiceId }),
+      ...(choiceId === undefined && decision === "deny" && trimmed !== "" ? { reason: trimmed } : {}),
     })
       .then(() => {
         setDenyReason("");
@@ -134,9 +141,16 @@ function ApprovalCard({
       });
   };
 
+  const submitExternalChoice = (choice: ExternalApprovalChoice): void => {
+    const decision: ApprovalDecision =
+      choice.kind === "reject" ? "deny" : choice.kind === "allow_always" ? "allow_always" : "allow_once";
+    submit(decision, choice.id);
+  };
+
+  const externalChoices = approval.choices !== undefined && approval.choices.length > 0 ? approval.choices : null;
   const isCritical = approval.riskLevel === "critical";
   const isHigh = approval.riskLevel === "high" || approval.dangerousReason !== undefined;
-  const localizedReason = localizeApprovalReason(approval.reason, t);
+  const localizedReason = externalChoices !== null ? approval.reason : localizeApprovalReason(approval.reason, t);
   const targetPreview =
     approval.command !== undefined
       ? approval.command
@@ -144,11 +158,16 @@ function ApprovalCard({
         ? approval.paths.join("\n")
         : approval.summary;
 
+  const regionTitle =
+    approval.externalAgentName !== undefined
+      ? t("permissions.approval.externalTitle", { agent: approval.externalAgentName })
+      : t("permissions.approval.title");
+
   return (
     <Card
       size="sm"
       role="region"
-      aria-label={t("permissions.approval.title")}
+      aria-label={regionTitle}
       className={cn(isCritical ? "ring-destructive/40" : isHigh ? "ring-warning/40" : undefined)}
     >
       <CardHeader>
@@ -158,7 +177,7 @@ function ApprovalCard({
           ) : (
             <ShieldCheck className="size-4 shrink-0 text-link" />
           )}
-          <span>{t("permissions.approval.title")}</span>
+          <span>{regionTitle}</span>
           <Badge variant="outline" className="font-mono">
             {approval.toolName}
           </Badge>
@@ -202,82 +221,109 @@ function ApprovalCard({
           </Alert>
         )}
 
-        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-          <Button
-            type="button"
-            size="sm"
-            variant={isCritical ? "outline" : "default"}
-            disabled={disabled}
-            onClick={() => submit("allow_once")}
-          >
-            {t("permissions.approval.allowOnce")}
-          </Button>
-          {!isCritical && (
+        {externalChoices !== null ? (
+          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+            {externalChoices.map((choice) => (
+              <Button
+                key={choice.id}
+                type="button"
+                size="sm"
+                variant={
+                  choice.kind === "reject"
+                    ? isCritical
+                      ? "destructive-solid"
+                      : "destructive"
+                    : choice.kind === "allow_always"
+                      ? "outline"
+                      : isCritical
+                        ? "outline"
+                        : "default"
+                }
+                disabled={disabled}
+                onClick={() => submitExternalChoice(choice)}
+              >
+                {choice.label}
+              </Button>
+            ))}
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
             <Button
               type="button"
               size="sm"
-              variant="secondary"
+              variant={isCritical ? "outline" : "default"}
               disabled={disabled}
-              onClick={() => submit("allow_session")}
+              onClick={() => submit("allow_once")}
             >
-              {t("permissions.approval.allowSession")}
+              {t("permissions.approval.allowOnce")}
             </Button>
-          )}
-          {approval.canAlwaysAllow && !isCritical && (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={disabled}
-                    className="max-w-full min-w-0"
-                    onClick={() => submit("allow_always")}
-                  />
-                }
+            {!isCritical && (
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={disabled}
+                onClick={() => submit("allow_session")}
               >
-                <span className="truncate">
+                {t("permissions.approval.allowSession")}
+              </Button>
+            )}
+            {approval.canAlwaysAllow && !isCritical && (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={disabled}
+                      className="max-w-full min-w-0"
+                      onClick={() => submit("allow_always")}
+                    />
+                  }
+                >
+                  <span className="truncate">
+                    {approval.suggestedPrefix !== undefined
+                      ? t("permissions.approval.allowAlways", { prefix: approval.suggestedPrefix.join(" ") })
+                      : t("permissions.approval.allowAlwaysPath")}
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent className="max-w-md font-mono break-all">
                   {approval.suggestedPrefix !== undefined
                     ? t("permissions.approval.allowAlways", { prefix: approval.suggestedPrefix.join(" ") })
                     : t("permissions.approval.allowAlwaysPath")}
-                </span>
-              </TooltipTrigger>
-              <TooltipContent className="max-w-md font-mono break-all">
-                {approval.suggestedPrefix !== undefined
-                  ? t("permissions.approval.allowAlways", { prefix: approval.suggestedPrefix.join(" ") })
-                  : t("permissions.approval.allowAlwaysPath")}
-              </TooltipContent>
-            </Tooltip>
-          )}
-          <div className="ml-auto flex min-w-44 flex-1 items-center gap-1.5 sm:max-w-72">
-            <Input
-              type="text"
-              aria-label={t("permissions.approval.denyInputLabel")}
-              value={denyReason}
-              disabled={disabled}
-              placeholder={t("permissions.approval.denyPlaceholder")}
-              onChange={(e) => setDenyReason(e.target.value)}
-              onKeyDown={(e) => {
-                if (isImeEvent(e)) return;
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  submit("deny");
-                }
-              }}
-              className="h-7 min-w-0 flex-1 text-xs"
-            />
-            <Button
-              type="button"
-              size="sm"
-              variant={isCritical ? "destructive-solid" : "destructive"}
-              disabled={disabled}
-              onClick={() => submit("deny")}
-            >
-              {t("permissions.approval.deny")}
-            </Button>
+                </TooltipContent>
+              </Tooltip>
+            )}
+            <div className="ml-auto flex min-w-44 flex-1 items-center gap-1.5 sm:max-w-72">
+              <Input
+                type="text"
+                aria-label={t("permissions.approval.denyInputLabel")}
+                value={denyReason}
+                disabled={disabled}
+                placeholder={t("permissions.approval.denyPlaceholder")}
+                onChange={(e) => setDenyReason(e.target.value)}
+                onKeyDown={(e) => {
+                  if (isImeEvent(e)) return;
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    submit("deny");
+                  }
+                }}
+                className="h-7 min-w-0 flex-1 text-xs"
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant={isCritical ? "destructive-solid" : "destructive"}
+                disabled={disabled}
+                onClick={() => submit("deny")}
+              >
+                {t("permissions.approval.deny")}
+              </Button>
+            </div>
           </div>
-        </div>
+        )}
       </CardContent>
     </Card>
   );
@@ -579,7 +625,11 @@ export function PromptBar({
 
   const liveAnnouncement =
     activeApproval !== undefined
-      ? `${t("permissions.approval.title")}：${activeApproval.toolName}`
+      ? `${
+          activeApproval.externalAgentName !== undefined
+            ? t("permissions.approval.externalTitle", { agent: activeApproval.externalAgentName })
+            : t("permissions.approval.title")
+        }：${activeApproval.toolName}`
       : activeClarification !== undefined
         ? t("permissions.clarification.title")
         : "";

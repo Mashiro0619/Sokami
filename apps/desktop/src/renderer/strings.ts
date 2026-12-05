@@ -25,6 +25,7 @@ export const strings = {
   "failure.copy": "复制",
   "failure.copied": "已复制",
   "failure.retry": "重试",
+  "failure.retrySafeMode": "不加载插件并重试",
   "failure.restartingHost": "正在重新启动后台进程，最多需要 10 秒…",
   "failure.openLogs": "打开日志文件夹",
   "failure.actionFailed": "操作没有完成。",

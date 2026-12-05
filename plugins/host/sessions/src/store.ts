@@ -19,6 +19,7 @@ import {
   protocolSchema,
   reasoningSchema,
   type SessionEvent,
+  sessionExecutorRefSchema,
   userAttachmentSchema,
 } from "./events.ts";
 import { applyToSummary, foldSummary, projectActiveEvents, type SummaryState } from "./fold-events.ts";
@@ -123,7 +124,7 @@ const SUMMARY_COLUMNS =
   "last_turn_id, last_turn_status, last_turn_interrupt_reason, " +
   "parent_session_id, kind, agent_role, delegation_depth, " +
   "worktree_id, worktree_path, worktree_branch, worktree_base_branch, " +
-  "archived_at, pinned, tags_json";
+  "archived_at, pinned, tags_json, executor_json";
 const QUEUE_COLUMNS = "id, session_id, mode, position, text, attachments_json, paused, created_at, updated_at";
 
 const summaryRow = z.object({
@@ -149,6 +150,7 @@ const summaryRow = z.object({
   archived_at: z.number().nullable(),
   pinned: z.number().int(),
   tags_json: z.string(),
+  executor_json: z.string().nullable().optional(),
 });
 
 const queueRow = z.object({
@@ -180,6 +182,16 @@ function parseTagsJson(raw: string): string[] {
     return parsed.success ? parsed.data : [];
   } catch {
     return [];
+  }
+}
+
+function parseExecutorJson(raw: string | null | undefined): SummaryState["executor"] {
+  if (typeof raw !== "string" || raw === "") return null;
+  try {
+    const parsed = sessionExecutorRefSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
   }
 }
 
@@ -227,6 +239,7 @@ function toSummary(raw: Record<string, unknown>): SummaryState {
     archivedAt: row.archived_at,
     pinned: row.pinned !== 0,
     tags: parseTagsJson(row.tags_json),
+    executor: parseExecutorJson(row.executor_json),
   };
 }
 
@@ -268,14 +281,15 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
   const selectSummary = storage.prepare(`SELECT ${SUMMARY_COLUMNS} FROM sessions_summary WHERE session_id = ?`);
   const selectSummaries = storage.prepare(`SELECT ${SUMMARY_COLUMNS} FROM sessions_summary`);
   const upsertSummary = storage.prepare(
-    `INSERT INTO sessions_summary (${SUMMARY_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ` +
+    `INSERT INTO sessions_summary (${SUMMARY_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ` +
       "ON CONFLICT (session_id) DO UPDATE SET title = excluded.title, model_id = excluded.model_id, " +
       "protocol = excluded.protocol, reasoning = excluded.reasoning, last_activity_at = excluded.last_activity_at, " +
       "last_turn_id = excluded.last_turn_id, last_turn_status = excluded.last_turn_status, " +
       "last_turn_interrupt_reason = excluded.last_turn_interrupt_reason, " +
       "worktree_id = excluded.worktree_id, worktree_path = excluded.worktree_path, " +
       "worktree_branch = excluded.worktree_branch, worktree_base_branch = excluded.worktree_base_branch, " +
-      "archived_at = excluded.archived_at, pinned = excluded.pinned, tags_json = excluded.tags_json",
+      "archived_at = excluded.archived_at, pinned = excluded.pinned, tags_json = excluded.tags_json, " +
+      "executor_json = excluded.executor_json",
   );
   const deleteSummary = storage.prepare("DELETE FROM sessions_summary WHERE session_id = ?");
   const selectDraft = storage.prepare(
@@ -385,6 +399,7 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
       state.archivedAt,
       state.pinned ? 1 : 0,
       JSON.stringify(state.tags),
+      state.executor === null ? null : JSON.stringify(state.executor),
     );
     return { result, summary: state, committed };
   }

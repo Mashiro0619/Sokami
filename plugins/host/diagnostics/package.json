@@ -16,7 +16,6 @@
   },
   "devDependencies": {
     "@sokami/host-changes": "workspace:*",
-    "@sokami/host-lsp": "workspace:*",
     "@sokami/host-projects": "workspace:*",
     "@sokami/host-rpc": "workspace:*",
     "@sokami/host-settings": "workspace:*",

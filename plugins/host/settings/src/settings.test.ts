@@ -566,3 +566,26 @@ test("reentrant settings.set inside a watch listener emits notifications in writ
     { notify: "settings/changed", payload: { key: "test.count", value: 9 } },
   ]);
 });
+
+test("external plugin settings (ext.<id>.* and view.ext.<id>.*) work via declare, RPC, and deleteByPrefix", async (t) => {
+  const h = await mount(t);
+  let svc: Context["settings"] | undefined;
+  await h.plugin("ext.demo", (ctx) => {
+    svc = ctx.settings;
+    ctx.settings.declare("ext.demo.count" as "test.count", count);
+  });
+  await h.plugin("test", (ctx) => {
+    ctx.settings.declare("test.count", count);
+    ctx.settings.set("test.count", 11);
+  });
+  assert.deepEqual(h.call("settings/set", { key: "ext.demo.count", value: 42 }), {});
+  assert.deepEqual(h.call("settings/set", { key: "view.ext.demo.width", value: 320 }), {});
+  assert.equal(values(h)["ext.demo.count"], 42);
+  assert.equal(values(h)["view.ext.demo.width"], 320);
+
+  assert.ok(svc !== undefined);
+  assert.throws(() => svc?.deleteByPrefix("test."), /only permits/);
+  assert.equal(svc.deleteByPrefix("ext.demo."), 1);
+  assert.equal(svc.deleteByPrefix("view.ext.demo."), 1);
+  assert.deepEqual(values(h), { "test.count": 11 });
+});

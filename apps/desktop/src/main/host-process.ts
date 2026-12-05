@@ -36,6 +36,13 @@ export interface HostSupervisorOptions<P extends PortLike> {
   crypto: CredentialCrypto;
   /** Called for every change of the status, in order. */
   onStatus(status: HostStatus): void;
+  /** Called when a Host instance emits `host/bootStable`. */
+  onBootStable?(): void;
+}
+
+export interface ForceRestartOptions {
+  /** Override `disablePlugins` for the newly launched Host (`safeModeReason: "manual"` when true). */
+  readonly disablePlugins?: boolean;
 }
 
 /** The supervisor of the one Host process. */
@@ -49,7 +56,7 @@ export interface HostSupervisor<P> {
    * Ends the Host if it is still there, on the usual shutdown path, then starts a new one. For a Host that runs
    * but does not answer: `restart()` cannot help there. Rejects when the fork throws.
    */
-  forceRestart(): Promise<void>;
+  forceRestart(options?: ForceRestartOptions): Promise<void>;
   /** Hands a new GUI connection to the Host and its other port to `deliver`. Does nothing unless the Host is running. */
   connect(deliver: (port: P) => void): void;
   /** Stops the running Host cleanly without preventing a subsequent `restart()`. */
@@ -76,6 +83,8 @@ export function createHostSupervisor<P extends PortLike>(options: HostSupervisor
   let quitting = false;
   let forcing: Promise<void> | undefined;
 
+  let startConfig: Omit<StartMessage, "type"> = options.start;
+
   function setStatus(next: HostStatus): void {
     status = next;
     options.onStatus(next);
@@ -94,6 +103,9 @@ export function createHostSupervisor<P extends PortLike>(options: HostSupervisor
           if (failure !== undefined) log.error("host", "host start failed", { ...failure });
           running.failure = failure;
           void stop(running);
+        },
+        onBootStable() {
+          if (current === running) options.onBootStable?.();
         },
       }),
       exited: exit.promise,
@@ -129,7 +141,7 @@ export function createHostSupervisor<P extends PortLike>(options: HostSupervisor
     });
 
     // Sent right after fork, without waiting for spawn: the message is queued until the child is up.
-    child.postMessage({ type: "start", ...options.start }, [port1]);
+    child.postMessage({ type: "start", ...startConfig }, [port1]);
     log.info("host", "host starting");
     setStatus({ state: "starting" });
   }
@@ -175,8 +187,14 @@ export function createHostSupervisor<P extends PortLike>(options: HostSupervisor
         throw error;
       }
     },
-    forceRestart() {
+    forceRestart(restartOptions) {
       if (quitting || options.patchFailure !== undefined) return Promise.resolve();
+      if (restartOptions?.disablePlugins !== undefined) {
+        const { disablePlugins: _prevFlag, safeModeReason: _prevReason, ...rest } = startConfig;
+        startConfig = restartOptions.disablePlugins
+          ? { ...rest, disablePlugins: true, safeModeReason: "manual" }
+          : rest;
+      }
       // Calls that arrive while one is under way wait for the same restart.
       forcing ??= (async () => {
         try {

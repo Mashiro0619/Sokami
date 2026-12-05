@@ -178,7 +178,7 @@ export function UserMessage({
   const editLabel = t("conversation.user.edit");
   const rewriteLabel = t("conversation.user.rewrite");
   const attachments = item.attachments ?? [];
-  const canEditInPlace = !turn.superseded && item.delivery !== "steer";
+  const canEditInPlace = !turn.superseded && item.delivery !== "steer" && turn.executor === undefined;
   const inlineEditDisabled = !connected || sessionRunning || rewrite.pending;
   const primaryUsesInPlace = editMessageMode === "in_place" && canEditInPlace;
   const primaryActionLabel = primaryUsesInPlace ? editLabel : rewriteLabel;

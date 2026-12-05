@@ -40,7 +40,7 @@ export interface SettingsCore {
   load(): Promise<void>;
 }
 
-const VIEW_KEY = /^view\.([a-z][a-z0-9-]*)\.[a-z][a-zA-Z0-9]*$/;
+const VIEW_KEY = /^view\.((?:ext\.)?[a-z][a-z0-9-]*)\.[a-z][a-zA-Z0-9]*$/;
 const MAX_KEY_LENGTH = 128;
 
 function isViewKey(key: string): boolean {

@@ -18,6 +18,7 @@ import * as notifications from "@sokami/desktop-notifications";
 import * as palette from "@sokami/desktop-palette";
 import * as panel from "@sokami/desktop-panel";
 import * as permissions from "@sokami/desktop-permissions";
+import * as pluginManager from "@sokami/desktop-plugin-manager";
 import * as projects from "@sokami/desktop-projects";
 import * as search from "@sokami/desktop-search";
 import * as sessions from "@sokami/desktop-sessions";
@@ -56,6 +57,7 @@ export default defineProfile([
   entry({ id: "skills", plugin: skills }),
   entry({ id: "mcp", plugin: mcp }),
   entry({ id: "hooks", plugin: hooks }),
+  entry({ id: "plugin-manager", plugin: pluginManager }),
   entry({ id: "subagents", plugin: subagents }),
   entry({ id: "memory", plugin: memory }),
   entry({ id: "search", plugin: search }),

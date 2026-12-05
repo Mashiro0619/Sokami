@@ -4,7 +4,9 @@ import { createHash, randomBytes } from "node:crypto";
 import {
   type BigIntStats,
   constants as fsConstants,
+  lstatSync,
   mkdirSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   unlinkSync,
@@ -176,7 +178,10 @@ export function pathKey(targetPath: string, platform: NodeJS.Platform = process.
   return norm.toLowerCase();
 }
 
-function resolveNearestRealpath(absPath: string): string {
+const MAX_DANGLING_SYMLINK_DEPTH = 16;
+
+function resolveNearestRealpath(absPath: string, depth = 0): string {
+  if (depth > MAX_DANGLING_SYMLINK_DEPTH) return "";
   const tail: string[] = [];
   let current = absPath;
   for (;;) {
@@ -185,7 +190,20 @@ function resolveNearestRealpath(absPath: string): string {
       return tail.length === 0 ? real : join(real, ...tail.reverse());
     } catch (err) {
       const code = (err as NodeJS.ErrnoException | null)?.code;
-      if (code !== "ENOENT" && code !== "ENOTDIR") return absPath;
+      // Fail closed on access errors, symlink loops, or device failures rather than falling back to lexical path.
+      if (code !== "ENOENT" && code !== "ENOTDIR") return "";
+      try {
+        const lst = lstatSync(current);
+        if (lst.isSymbolicLink()) {
+          const linkTarget = readlinkSync(current);
+          const resolvedTarget = resolve(dirname(current), linkTarget);
+          const nextPath = tail.length === 0 ? resolvedTarget : join(resolvedTarget, ...tail.reverse());
+          return resolveNearestRealpath(nextPath, depth + 1);
+        }
+      } catch (lstatErr) {
+        const lcode = (lstatErr as NodeJS.ErrnoException | null)?.code;
+        if (lcode !== "ENOENT" && lcode !== "ENOTDIR") return "";
+      }
       const parent = dirname(current);
       if (parent === current) return absPath;
       tail.push(basename(current));
@@ -194,10 +212,11 @@ function resolveNearestRealpath(absPath: string): string {
   }
 }
 
-/** Resolves `targetPath` (dereferencing the target or its nearest existing ancestor via `realpathSync.native`) and returns its `pathKey`. */
+/** Resolves `targetPath` (dereferencing the target, dangling symlinks, or nearest existing ancestor via `realpathSync.native`) and returns its `pathKey`. Returns `""` on fail-closed errors (`EACCES`/`EPERM`/`ELOOP`). */
 export function canonicalPathKey(targetPath: string): string {
   if (targetPath === "") return "";
-  return pathKey(resolveNearestRealpath(resolve(targetPath)));
+  const resolved = resolveNearestRealpath(resolve(targetPath));
+  return resolved === "" ? "" : pathKey(resolved);
 }
 
 /** Returns whether `target` resides within `root` (pass `strict: true` to reject equality; `canonicalize` to resolve symlinks). */

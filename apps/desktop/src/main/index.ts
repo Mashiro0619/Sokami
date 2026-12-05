@@ -1,7 +1,7 @@
 // The main process entry: the start-up steps, the one window, and the exit flow.
 
-import { mkdirSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   app,
@@ -21,7 +21,14 @@ import {
   shell,
   utilityProcess,
 } from "electron";
-import type { ChangeHomeOptions, IpcEvents, Theme } from "../shared/ipc.ts";
+import type { ChangeHomeOptions, IpcEvents, RelaunchOptions, Theme } from "../shared/ipc.ts";
+import {
+  BOOT_GUARD_FILENAME,
+  BOOT_STABLE_GRACE_MS,
+  beginGuardedBoot,
+  clearBootGuard,
+  hasEnabledExternalPlugins,
+} from "./boot-guard.ts";
 import {
   BootstrapInvalidError,
   completePendingLocalState,
@@ -158,6 +165,11 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
   let exiting: Promise<void> | undefined;
   let exited = false;
   let relaunch = false;
+  let migrationCommitted = false;
+  let relaunchSafeMode: boolean | undefined;
+  let stableTimer: ReturnType<typeof setTimeout> | undefined;
+  let bootStableReceived = false;
+  let runtimeCrashed = false;
 
   app.on("second-instance", () => {
     if (exiting !== undefined) {
@@ -194,12 +206,33 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
   // A packaged app never reads the dev server address: it only loads the page it was shipped with.
   const devUrl = packaged ? undefined : process.env.ELECTRON_RENDERER_URL;
   const pageUrl = devUrl === undefined || devUrl === "" ? APP_URL : devUrl;
+  const rawDevOrigin = pageUrl === APP_URL ? undefined : new URL(pageUrl).origin;
+  const devOrigin = rawDevOrigin !== undefined && rawDevOrigin !== "null" ? rawDevOrigin : undefined;
   const origins = [pageUrl === APP_URL ? APP_ORIGIN : originOf(pageUrl)];
+  const guardPath = join(paths.electron, BOOT_GUARD_FILENAME);
+  const logBootGuardError = (error: unknown): void => {
+    log.warn("main", "failed to update boot-guard.json", { path: guardPath, error });
+  };
+  const hasPlugins = hasEnabledExternalPlugins(paths.plugins);
+  const bootDecision = beginGuardedBoot(guardPath, {
+    argv: process.argv,
+    hasPlugins,
+    onError: logBootGuardError,
+  });
+  let liveDisablePlugins = bootDecision.disablePlugins;
+  if (bootDecision.disablePlugins) {
+    log.warn("main", "safe mode enabled (external plugins disabled)", {
+      reason: bootDecision.safeModeReason ?? "cli",
+    });
+  }
   installSecurity({
     app,
     protocol,
     session: session.defaultSession,
     rendererRoot: join(import.meta.dirname, "../renderer"),
+    pluginsDir: paths.plugins,
+    ...(devOrigin !== undefined ? { devOrigin } : {}),
+    isSafeMode: () => liveDisablePlugins,
     origins,
     fetchFile: (path) => net.fetch(pathToFileURL(path).toString()),
   });
@@ -208,6 +241,26 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
   function send<C extends keyof IpcEvents>(channel: C, payload: IpcEvents[C]): void {
     if (window === undefined || window.isDestroyed() || window.webContents.isDestroyed()) return;
     window.webContents.send(channel, payload);
+  }
+
+  const bundledExtensionsCandidate = packaged
+    ? join(process.resourcesPath, "extensions")
+    : resolve(import.meta.dirname, "../../../../extensions");
+  const bundledExtensions = existsSync(bundledExtensionsCandidate) ? bundledExtensionsCandidate : undefined;
+
+  let changingHomeBusy = false;
+  function cancelStableTimer(): void {
+    clearTimeout(stableTimer);
+    stableTimer = undefined;
+  }
+
+  function triggerRelaunch(options?: RelaunchOptions): void {
+    if (changingHomeBusy && !migrationCommitted) return;
+    relaunch = true;
+    if (options?.safeMode !== undefined) {
+      relaunchSafeMode = options.safeMode;
+    }
+    setImmediate(() => app.quit());
   }
 
   const host = createHostSupervisor<MessagePortMain>({
@@ -221,16 +274,43 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
     crypto: safeStorage,
     start: {
       appVersion: app.getVersion(),
-      paths: { root: paths.root, data: paths.data, credentials: paths.credentials, logs: paths.logs },
+      paths: {
+        root: paths.root,
+        data: paths.data,
+        credentials: paths.credentials,
+        logs: paths.logs,
+        plugins: paths.plugins,
+        ...(bundledExtensions !== undefined ? { bundledExtensions } : {}),
+      },
       patch: patch.ok ? (patch.patch.host ?? {}) : {},
       consoleLog: !packaged,
+      ...(bootDecision.disablePlugins ? { disablePlugins: true } : {}),
+      ...(bootDecision.safeModeReason !== undefined ? { safeModeReason: bootDecision.safeModeReason } : {}),
     },
     ...(patch.ok ? {} : { patchFailure: patch.failure }),
     log,
-    onStatus: (status) => send("sokami:host:status-changed", status),
+    onStatus: (status) => {
+      if (status.state === "exited") {
+        cancelStableTimer();
+        if (exiting === undefined && !changingHomeBusy && status.code !== 0) {
+          runtimeCrashed = true;
+        }
+      }
+      send("sokami:host:status-changed", status);
+    },
+    onBootStable: () => {
+      cancelStableTimer();
+      if (liveDisablePlugins || runtimeCrashed) return;
+      bootStableReceived = true;
+      stableTimer = setTimeout(() => {
+        stableTimer = undefined;
+        if (!liveDisablePlugins && !runtimeCrashed) {
+          clearBootGuard(guardPath, undefined, logBootGuardError);
+        }
+      }, BOOT_STABLE_GRACE_MS);
+    },
   });
 
-  let changingHomeBusy = false;
   let migratingTask: Promise<void> | undefined;
   let logClosed = false;
   function closeLogOnce(): void {
@@ -309,6 +389,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
         }
 
         // Committed: bootstrap.json now points to the new home. Prevent further writes into the old home and relaunch.
+        migrationCommitted = true;
         relaunch = true;
         if (removeOld) {
           try {
@@ -324,11 +405,11 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
       try {
         await task;
       } finally {
-        if (!relaunch) migratingTask = undefined;
+        if (!migrationCommitted) migratingTask = undefined;
       }
       return true;
     } finally {
-      if (!relaunch) changingHomeBusy = false;
+      if (!migrationCommitted) changingHomeBusy = false;
     }
   }
 
@@ -359,19 +440,28 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
         if (changingHomeBusy) throw new Error("sokami.home_change.busy");
         await host.restart();
       },
-      forceRestart: async () => {
+      forceRestart: async (restartOptions) => {
         if (changingHomeBusy) throw new Error("sokami.home_change.busy");
-        await host.forceRestart();
+        cancelStableTimer();
+        bootStableReceived = false;
+        if (restartOptions?.disablePlugins !== undefined) {
+          liveDisablePlugins = restartOptions.disablePlugins;
+        }
+        await host.forceRestart(restartOptions);
       },
       connect: (deliver) => {
         if (changingHomeBusy) return;
         host.connect(deliver);
       },
     },
+    relaunchApp: (relaunchOptions) => {
+      if (changingHomeBusy) throw new Error("sokami.home_change.busy");
+      triggerRelaunch(relaunchOptions);
+    },
     rememberTheme: (resolved) => windowState.rememberTheme(resolved),
     listFonts: () => listSystemFonts(log),
     ide: externalIde,
-    paths: { root: paths.root, data: paths.data, logs: paths.logs, source: paths.source },
+    paths: { root: paths.root, data: paths.data, logs: paths.logs, plugins: paths.plugins, source: paths.source },
     storage: {
       inspectTarget: (target) => inspectTargetHome(paths.root, target),
       changeHome,
@@ -387,8 +477,14 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
     // Host going away is never seen. It is closed, and its state saved, by the quit that follows.
     if (window !== undefined && !window.isDestroyed()) window.hide();
     exiting ??= (async () => {
-      if (migratingTask !== undefined && !relaunch) {
+      cancelStableTimer();
+      if (migratingTask !== undefined && !migrationCommitted) {
         await migratingTask.catch(() => {});
+      }
+      // Clear crash guard on healthy quick quit (so two fast restarts do not falsely trip crash_guard)
+      // or when the user explicitly opts to restore external plugins (`safeMode: false`).
+      if (relaunchSafeMode === false || (!liveDisablePlugins && bootStableReceived && !runtimeCrashed)) {
+        clearBootGuard(guardPath, undefined, logBootGuardError);
       }
       await host.quit();
       notifications.dispose();
@@ -397,7 +493,15 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
         log.info("main", "main exiting");
         closeLogOnce();
       }
-      if (relaunch) app.relaunch(resolveRelaunchOptions(process.env));
+      if (relaunch) {
+        app.relaunch(
+          resolveRelaunchOptions(
+            process.env,
+            undefined,
+            relaunchSafeMode === undefined ? undefined : { safeMode: relaunchSafeMode },
+          ),
+        );
+      }
       app.quit();
     })();
   });
@@ -415,6 +519,8 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
       packaged,
       preload: join(import.meta.dirname, "../preload/index.cjs"),
       ...(packaged ? {} : { icon: join(import.meta.dirname, "../../build/icon.ico") }),
+      safeMode: bootDecision.disablePlugins,
+      hasExternalPlugins: hasPlugins,
     }),
   );
   const created = window;
@@ -454,22 +560,60 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
     if (isMainFrame && code !== -3) failLoad(`${description} (${code})`);
   });
   created.webContents.on("preload-error", (_event, _path, error) => failLoad(`preload: ${error.message}`));
+  let unresponsiveDialogOpen = false;
+  created.on("unresponsive", () => {
+    cancelStableTimer();
+    runtimeCrashed = true;
+    if (unresponsiveDialogOpen || created.isDestroyed() || exiting !== undefined) return;
+    unresponsiveDialogOpen = true;
+    log.warn("window", "renderer window unresponsive");
+    const showSafeMode = !liveDisablePlugins && hasEnabledExternalPlugins(paths.plugins);
+    const buttons = showSafeMode
+      ? [text("renderer.wait"), text("renderer.restart"), text("renderer.restartSafeMode")]
+      : [text("renderer.wait"), text("renderer.restart")];
+    void dialog
+      .showMessageBox(created, {
+        type: "warning",
+        message: text("renderer.unresponsive"),
+        detail: text(showSafeMode ? "renderer.unresponsiveDetailSafeMode" : "renderer.unresponsiveDetail"),
+        buttons,
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      })
+      .then((choice) => {
+        unresponsiveDialogOpen = false;
+        if (choice.response === 1) triggerRelaunch();
+        else if (showSafeMode && choice.response === 2) triggerRelaunch({ safeMode: true });
+      })
+      .catch(() => {
+        unresponsiveDialogOpen = false;
+      });
+  });
+
   created.webContents.on("render-process-gone", (_event, details) => {
     if (details.reason === "clean-exit") return;
+    cancelStableTimer();
+    runtimeCrashed = true;
     log.error("window", "renderer process gone", { reason: details.reason, exitCode: details.exitCode });
     if (created.isDestroyed() || exiting !== undefined) return;
+    const showSafeMode = !liveDisablePlugins && hasEnabledExternalPlugins(paths.plugins);
+    const buttons = showSafeMode
+      ? [text("renderer.reload"), text("renderer.restartSafeMode"), text("renderer.quit")]
+      : [text("renderer.reload"), text("renderer.quit")];
     void dialog
       .showMessageBox(created, {
         type: "error",
         message: text("renderer.gone"),
-        buttons: [text("renderer.reload"), text("renderer.quit")],
+        detail: text(showSafeMode ? "renderer.goneDetailSafeMode" : "renderer.goneDetail"),
+        buttons,
         defaultId: 0,
-        cancelId: 1,
+        cancelId: buttons.length - 1,
         noLink: true,
       })
       .then((choice) => {
-        // The Host is untouched either way; a reloaded page asks for a new GUI connection.
         if (choice.response === 0 && !created.isDestroyed()) created.webContents.reload();
+        else if (showSafeMode && choice.response === 1) triggerRelaunch({ safeMode: true });
         else app.quit();
       });
   });

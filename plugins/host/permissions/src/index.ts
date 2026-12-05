@@ -21,7 +21,8 @@ import { createPermissionStore } from "./rules.ts";
 import { PermissionService, type PermissionSessionsBridge } from "./service.ts";
 
 export type { CommandAnalysis, DangerReport, ParsedCommandSegment, ShellFlavor } from "./command-parser.ts";
-export type { PermissionService } from "./service.ts";
+export type { ExternalApprovalChoice } from "./protocol.ts";
+export type { ExternalApprovalInput, ExternalApprovalResult, PermissionService } from "./service.ts";
 
 declare module "@deepseek-ai/cordis" {
   interface Context {

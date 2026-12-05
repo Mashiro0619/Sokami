@@ -38,4 +38,9 @@ export class CredentialsService extends Service {
   async delete(id: CredentialId): Promise<void> {
     await this.store.delete(this.ctx.fiber.name, id);
   }
+
+  /** Internal helper for `plugin-manager`: removes all encrypted credentials owned by an uninstalled external plugin (`ext.<id>`). */
+  async purgeOwner(owner: string): Promise<void> {
+    await this.store.purgeOwner(owner);
+  }
 }

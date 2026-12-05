@@ -17,6 +17,8 @@ export interface ConversationItemProps {
     readonly superseded: boolean;
     /** The turn is the last of the session. */
     readonly last: boolean;
+    /** Present when this turn was executed by an external `TurnExecutor` (disables native in-place edit). */
+    readonly executor?: { readonly kind: string; readonly id: string; readonly name?: string };
   };
   /** The item is still being generated: it has no `completedAt`. */
   readonly streaming: boolean;
@@ -34,6 +36,7 @@ export interface ConversationTurnFooterProps {
     readonly status: TurnStatus;
     readonly superseded: boolean;
     readonly last: boolean;
+    readonly executor?: { readonly kind: string; readonly id: string; readonly name?: string };
   };
 }
 

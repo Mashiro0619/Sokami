@@ -40,6 +40,8 @@ export interface ComposerFlowOptions {
   defaultSelection(): { modelId: ModelId; protocol?: HostModelProtocol | null; reasoning: HostReasoningLevel } | null;
   /** Configured default mid-turn send mode (`view.composer.midTurnSendMode`, defaults to `"steer"`). */
   midTurnSendMode?(): HostQueueMode;
+  /** Returns true when `target` is a session currently assigned to an external `TurnExecutor`. */
+  hasExternalExecutor?(target: Target): boolean;
   /** Awaited after `session/create` for a New Session draft and right before the first `turn/start`. */
   beforeFirstTurn?(input: { target: Extract<Target, { kind: "new" }>; sessionId: SessionId }): Promise<void>;
 }
@@ -94,6 +96,7 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
       attachmentsCount: attachments.length,
       quotesCount: quotes.length,
       hasImageAttachments: attachments.some((item) => item.kind === "image"),
+      ...(options.hasExternalExecutor?.(target) === true ? { hasExternalExecutor: true } : {}),
     };
   };
 
@@ -267,7 +270,8 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
       const key = placeKey(target);
       actions.setError(key, null);
       const selection = options.selectionFor(target);
-      if (selection.state !== "ok" && runningTurn(target, { view: viewFor(target) }) === null) {
+      const isExternal = options.hasExternalExecutor?.(target) === true;
+      if (!isExternal && selection.state !== "ok" && runningTurn(target, { view: viewFor(target) }) === null) {
         const message =
           selection.state === "none"
             ? "composer.send.noModel"

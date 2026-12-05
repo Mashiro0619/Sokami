@@ -341,6 +341,15 @@ export function inspectSessionContext(input: InspectContextInput): ContextInspec
       }
       buckets.conversation.tokens += t;
       if (isTail) tailEstimatedTokens += t;
+    } else if (evt.type === "executor.message") {
+      if (superseded.has(evt.turnId)) continue;
+      if (evt.body.text.trim() === "") continue;
+      const label = evt.body.executor.name ?? `${evt.body.executor.kind}:${evt.body.executor.id}`;
+      const formatted = `[Historical assistant reply via ${label}]:\n${evt.body.text}`;
+      buckets.conversation.chars += formatted.length;
+      const t = estimateTextTokens(formatted) + 8;
+      buckets.conversation.tokens += t;
+      if (isTail) tailEstimatedTokens += t;
     } else if (evt.type === "tool.result") {
       if (superseded.has(evt.turnId)) continue;
       let t = 4 + estimateTextTokens(evt.body.toolName);

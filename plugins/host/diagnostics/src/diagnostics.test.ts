@@ -116,7 +116,7 @@ describe("@sokami/host-diagnostics parsers", () => {
     const items = finalizeDiagnostics("D:/repo", [
       { filePath: "src/b.ts", line: 1, severity: "warning", message: "warn", source: "biome" },
       { filePath: "src/a.ts", line: 5, severity: "error", message: "err", source: "tsc", code: "TS1" },
-      { filePath: "src/a.ts", line: 5, severity: "error", message: "err", source: "lsp", code: "TS1" },
+      { filePath: "src/a.ts", line: 5, severity: "error", message: "err", source: "eslint", code: "TS1" },
     ]);
     assert.equal(items.length, 2);
     assert.equal(items[0]?.severity, "error");
@@ -126,7 +126,7 @@ describe("@sokami/host-diagnostics parsers", () => {
 });
 
 describe("@sokami/host-diagnostics service post-edit enrichment", () => {
-  it("runs Tier 1 / Tier 2 diagnostics on edit and enriches tool.result & snapshot", async () => {
+  it("runs Tier 1 diagnostics on edit and enriches tool.result & snapshot", async () => {
     const dir = await mkdtemp(join(tmpdir(), "sokami-diag-test-"));
     const ctx = new Context();
     try {
@@ -145,27 +145,31 @@ describe("@sokami/host-diagnostics service post-edit enrichment", () => {
             { id: projectId, path: dir, name: "demo", folderStatus: "available", createdAt: 1, updatedAt: 1 },
           ],
         },
-        lsp: {
-          isEnabled: () => true,
-          diagnoseFile: async (_root, absFile) => [
-            {
-              filePath: absFile,
-              line: 1,
-              col: 14,
-              severity: "error",
-              message: "Type 'string' is not assignable to type 'number'.",
-              source: "lsp:typescript",
-              code: "TS2322",
-            },
-          ],
-        },
+        runFastFile: async (_root, absFile, _custom, auth) =>
+          auth.allowProjectCode
+            ? {
+                runnersUsed: ["tsc"],
+                blockedRunners: [],
+                items: [
+                  {
+                    filePath: absFile,
+                    line: 1,
+                    col: 14,
+                    severity: "error",
+                    message: "Type 'string' is not assignable to type 'number'.",
+                    source: "tsc",
+                    code: "TS2322",
+                  },
+                ],
+              }
+            : { runnersUsed: [], blockedRunners: ["tsc"], items: [] },
         isEnabled: () => true,
         isAutoAfterEdit: () => true,
         getCustomCommand: () => "",
         notifyUpdated: (snap) => notifications.push(snap),
       });
 
-      // Untrusted by default: Tier 2 LSP does NOT run on post-edit until the project is explicitly trusted.
+      // Untrusted by default: project-code runners do NOT execute on post-edit until the project is explicitly trusted.
       const untrustedResult = await service.enrichAfterEdit(dir, [brokenFile], {
         content: [{ type: "text", text: "Edited broken.ts successfully." }],
         isError: false,
@@ -462,7 +466,7 @@ describe("@sokami/host-diagnostics service post-edit enrichment", () => {
     }
   });
 
-  it("guards fast file diagnostics against CLI option injection, passes --no-cache to untrusted ruff, stops LSP on trust revocation, and matches drive-root projects", async () => {
+  it("guards fast file diagnostics against CLI option injection, passes --no-cache to untrusted ruff, and matches drive-root projects", async () => {
     const dir = await mkdtemp(join(tmpdir(), "sokami-diag-args-"));
     const fakeBin = join(dir, "bin");
     const proj = join(dir, "proj");
@@ -519,9 +523,8 @@ describe("@sokami/host-diagnostics service post-edit enrichment", () => {
       assert.equal(trustedArgv.includes("--no-cache"), false, "trusted ruff may retain cache");
       assert.equal(trustedArgv.includes("--isolated"), false, "trusted ruff may read project config");
 
-      // Also verify `setProjectTrust(false)` stops running LSP servers and drive-root project lookup matches subdirs.
+      // Also verify drive-root project lookup matches subdirs and trust revocation clears state.
       const ctx = new Context();
-      const stoppedProjects: ProjectId[] = [];
       const driveRoot = parse(proj).root;
       const rootPrjId = newId("prj") as ProjectId;
       const service = new DiagnosticsService(ctx, {
@@ -534,14 +537,6 @@ describe("@sokami/host-diagnostics service post-edit enrichment", () => {
             { id: rootPrjId, path: driveRoot, name: "root", folderStatus: "available", createdAt: 1, updatedAt: 1 },
           ],
         },
-        lsp: {
-          isEnabled: () => false,
-          diagnoseFile: async () => [],
-          stopProject: async (pid) => {
-            stoppedProjects.push(pid);
-            return 1;
-          },
-        },
         isEnabled: () => true,
         isAutoAfterEdit: () => true,
         getCustomCommand: () => "",
@@ -549,7 +544,7 @@ describe("@sokami/host-diagnostics service post-edit enrichment", () => {
       });
       await service.setProjectTrust(rootPrjId, true);
       await service.setProjectTrust(rootPrjId, false);
-      assert.deepEqual(stoppedProjects, [rootPrjId], "revoking trust must stop running LSP server processes");
+      assert.equal(service.isProjectTrusted(rootPrjId), false);
 
       const baseResult = { content: [{ type: "text" as const, text: "ok" }], isError: false };
       await service.enrichAfterEdit(proj, [targetPy], baseResult);
@@ -618,18 +613,17 @@ describe("@sokami/host-diagnostics service post-edit enrichment", () => {
       }
     }
 
-    // Revoking trust mid-run must await `stopProject` and discard stale in-flight snapshot commits.
+    // Revoking trust mid-run must discard stale in-flight snapshot commits.
     const dir = await mkdtemp(join(tmpdir(), "sokami-diag-race-"));
     try {
       const target = join(dir, "a.ts");
       await writeFile(target, "export const x = 1;\n", "utf8");
       const prjId = newId("prj") as ProjectId;
-      let releaseLsp!: () => void;
-      let lspStarted!: () => void;
-      const lspStartedP = new Promise<void>((r) => {
-        lspStarted = r;
+      let releaseRun!: () => void;
+      let runStarted!: () => void;
+      const runStartedP = new Promise<void>((r) => {
+        runStarted = r;
       });
-      let stopFinished = false;
       const service = new DiagnosticsService(new Context(), {
         projects: {
           get: (id) =>
@@ -638,20 +632,16 @@ describe("@sokami/host-diagnostics service post-edit enrichment", () => {
               : undefined,
           list: () => [{ id: prjId, path: dir, name: "p", folderStatus: "available", createdAt: 1, updatedAt: 1 }],
         },
-        lsp: {
-          isEnabled: () => true,
-          diagnoseFile: async () => {
-            lspStarted();
-            await new Promise<void>((r) => {
-              releaseLsp = r;
-            });
-            return [{ filePath: target, line: 1, col: 1, severity: "error", message: "stale", source: "lsp:ts" }];
-          },
-          stopProject: async () => {
-            await new Promise((r) => setTimeout(r, 25));
-            stopFinished = true;
-            return 1;
-          },
+        runFastFile: async () => {
+          runStarted();
+          await new Promise<void>((r) => {
+            releaseRun = r;
+          });
+          return {
+            runnersUsed: ["eslint"],
+            blockedRunners: [],
+            items: [{ filePath: target, line: 1, col: 1, severity: "error", message: "stale", source: "eslint" }],
+          };
         },
         isEnabled: () => true,
         isAutoAfterEdit: () => true,
@@ -660,10 +650,9 @@ describe("@sokami/host-diagnostics service post-edit enrichment", () => {
       });
       await service.setProjectTrust(prjId, true);
       const inflight = service.run(prjId, { filePath: "a.ts" });
-      await lspStartedP;
+      await runStartedP;
       await service.setProjectTrust(prjId, false);
-      assert.equal(stopFinished, true, "setProjectTrust(false) must await stopProject completion");
-      releaseLsp();
+      releaseRun();
       await inflight;
       const snap = service.list(prjId);
       assert.equal(snap.projectTrusted, false);

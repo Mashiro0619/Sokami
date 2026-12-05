@@ -24,6 +24,7 @@ export const zhCN = {
   "settings.view.group.general": "通用",
   "settings.view.group.conversation": "对话与模型",
   "settings.view.group.workspace": "工作台与扩展",
+  "settings.view.group.extensions": "扩展",
   "settings.view.group.system": "数据与关于",
 } satisfies Dictionary<"settings">;
 

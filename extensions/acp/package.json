@@ -1,0 +1,32 @@
+{
+  "name": "@sokami/ext-acp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Sokami 官方捆绑外部 Agent（ACP v1/v2）插件：接入 Codex、Claude Agent 与自定义 ACP 代理，支持便携式上下文交接与双端热重载。",
+  "author": "Sokami",
+  "engines": {
+    "sokami": ">=0.1.0"
+  },
+  "sokami": {
+    "manifestVersion": 1,
+    "id": "acp",
+    "displayName": "外部 Agent（ACP）",
+    "description": "通过标准 Agent Client Protocol (v1/v2) 接入 Codex、Claude Agent 或任意自定义外部编码 Agent，支持便携式上下文交接。",
+    "permissions": [
+      "shell",
+      "network",
+      "filesystem",
+      "sessions",
+      "storage",
+      "ui"
+    ],
+    "host": "./src/host.ts",
+    "desktop": {
+      "entry": "./src/desktop.tsx",
+      "styles": [
+        "./src/desktop.css"
+      ]
+    }
+  }
+}

@@ -45,6 +45,43 @@ export type ToolCallStatus = "running" | "completed" | "error" | "interrupted" |
 /** Transient pre-execution phase while a tool call is waiting on Guardian auto-review or manual approval. */
 export type ToolCallPhase = "guardian_reviewing" | "awaiting_approval";
 
+/** Reference to an external `TurnExecutor` owning a session or having produced a turn. */
+export interface SessionExecutorRef {
+  /** Executor kind registered via `ctx.sessions.registerTurnExecutor` (e.g. `"ext.acp"`). */
+  kind: string;
+  /** Executor-owned target identifier (e.g. `agt_...`). */
+  id: string;
+  /** Snapshot display name shown in badges and historical attributions when the plugin is offline. */
+  name?: string;
+}
+
+/** Lifecycle status of one external executor activity item (e.g. ACP tool call). */
+export type ExecutorActivityStatus = "running" | "completed" | "error" | "interrupted" | "unknown";
+
+/** Portable file diff carried by an external executor activity item (ACP v1 old/new text or v2 git patch). */
+export interface ExecutorDiff {
+  path: string;
+  oldText?: string;
+  newText?: string;
+  patch?: string;
+}
+
+/** Lightweight token usage reported by an external executor. */
+export interface ExecutorUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  cachedTokens?: number;
+}
+
+/** One intact user or assistant text entry returned by `ctx.sessions.transcript(sessionId)`. */
+export interface TranscriptMessage {
+  turnId?: TurnId;
+  role: "user" | "assistant";
+  text: string;
+  createdAt: number;
+  executor?: SessionExecutorRef;
+}
+
 /** The work one user input led to. */
 export interface Turn {
   id: TurnId;
@@ -53,6 +90,10 @@ export interface Turn {
   interruptReason?: InterruptReason;
   /** The turn this one retries. A turn something else retries is superseded. */
   retryOf?: TurnId;
+  /** Present when this turn was executed by an external `TurnExecutor` instead of Sokami's native loop. */
+  executor?: SessionExecutorRef;
+  /** Optional turn-level failure detail (used by external executors when no item carries a `ModelError`). */
+  error?: string;
   startedAt: number;
   /** Missing while the turn runs. */
   completedAt?: number;
@@ -179,8 +220,45 @@ export interface PlanProposalItem {
   completedAt?: number;
 }
 
+export interface ExecutorMessageItem {
+  type: "executorMessage";
+  id: ItemId;
+  executor: SessionExecutorRef;
+  startedAt: number;
+  completedAt?: number;
+  text: string;
+  thinking?: string;
+  /** Human-readable portable handoff summary banner when history was handed off on this turn. */
+  handoffSummary?: string;
+  outcome?: "completed" | "interrupted" | "failed";
+  error?: string;
+  usage?: ExecutorUsage;
+}
+
+export interface ExecutorActivityItem {
+  type: "executorActivity";
+  id: ItemId;
+  activityId: string;
+  executor: SessionExecutorRef;
+  kind: string;
+  title: string;
+  status: ExecutorActivityStatus;
+  detail?: string;
+  output?: string;
+  diffs?: ExecutorDiff[];
+  startedAt: number;
+  completedAt?: number;
+  durationMs?: number;
+}
+
 /** What the conversation shows and the model context is made of. */
-export type Item = UserMessageItem | AssistantMessageItem | ToolCallItem | PlanProposalItem;
+export type Item =
+  | UserMessageItem
+  | AssistantMessageItem
+  | ToolCallItem
+  | PlanProposalItem
+  | ExecutorMessageItem
+  | ExecutorActivityItem;
 
 /** A pending user message waiting to steer the current turn or run in the next turn. */
 export interface QueuedMessage {
@@ -238,6 +316,8 @@ export interface SessionSummary {
   pinned?: boolean;
   /** User-assigned tags for filtering and organization; omitted when empty. */
   tags?: string[];
+  /** Active external `TurnExecutor` for future turns, omitted when using Sokami's native Agent loop. */
+  executor?: SessionExecutorRef | null;
 }
 
 /**
@@ -434,14 +514,25 @@ export interface SessionContent {
 /** A place a draft belongs to: a session, or the "new session" place of a project or of no project. */
 export type DraftTarget = { kind: "session"; sessionId: SessionId } | { kind: "new"; projectId: ProjectId | null };
 
-/** What `item/delta` carries: stream events of the model layer or live tool output/phase while executing. */
+/** What `item/delta` carries: stream events of the model layer or live tool/executor output while executing. */
 export type ItemDelta =
   | Extract<
       ModelStreamEvent,
       { type: "text.delta" | "thinking.delta" | "toolcall.start" | "toolcall.delta" | "block.end" | "retrying" }
     >
   | { type: "tool.delta"; stream?: "stdout" | "stderr" | "info"; text: string }
-  | { type: "tool.phase"; phase: ToolCallPhase | null };
+  | { type: "tool.phase"; phase: ToolCallPhase | null }
+  | { type: "executor.text"; text: string }
+  | { type: "executor.thinking"; text: string }
+  | {
+      type: "executor.activity";
+      title?: string;
+      detail?: string;
+      output?: string;
+      appendOutput?: string;
+      diffs?: ExecutorDiff[];
+      status?: ExecutorActivityStatus;
+    };
 
 declare module "@sokami/contracts" {
   interface SettingValues {
@@ -463,7 +554,12 @@ declare module "@sokami/contracts" {
         modelId: ModelId;
         protocol?: ModelProtocol | null;
         reasoning: ReasoningLevel;
+        executor?: SessionExecutorRef | null;
       };
+      result: { session: SessionSummary };
+    };
+    "session/setExecutor": {
+      params: { sessionId: SessionId; executor: SessionExecutorRef | null };
       result: { session: SessionSummary };
     };
     "session/rename": { params: { sessionId: SessionId; title: string }; result: { session: SessionSummary } };
@@ -604,6 +700,8 @@ export const TurnErrorCode = {
   reasoningUnsupported: "turn.reasoning_unsupported",
   imagesUnsupported: "turn.images_unsupported",
   blockedByHook: "turn.blocked_by_hook",
+  retryUnsupported: "turn.retry_unsupported",
+  executorUnavailable: "turn.executor_unavailable",
 } as const;
 export type TurnErrorCode = (typeof TurnErrorCode)[keyof typeof TurnErrorCode];
 

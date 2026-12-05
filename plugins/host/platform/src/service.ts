@@ -3,22 +3,28 @@
 import { type Context, Service } from "@deepseek-ai/cordis";
 import { isSokamiError, SokamiError } from "@sokami/contracts";
 import { type Connection, isRpcError, RPC_CODE } from "@sokami/rpc";
-import { PlatformErrorCode, type PlatformRequests } from "./protocol.ts";
+import { PlatformErrorCode, type PlatformRequests, type SafeModeReason } from "./protocol.ts";
 
 /** How long a request to the platform may take. A protocol constant, not configuration. */
 export const PLATFORM_REQUEST_TIMEOUT_MS = 10_000;
 
-/** Absolute paths of the application data root and its three directories. */
+/** Absolute paths of the application data root and its directories. */
 export interface PlatformPaths {
   readonly root: string;
   readonly data: string;
   readonly credentials: string;
   readonly logs: string;
+  readonly plugins: string;
+  /** Optional directory containing official bundled external plugins (e.g. `extensions/`). */
+  readonly bundledExtensions?: string;
 }
 
 /** What the service needs from `apply`. */
 export interface PlatformState {
+  readonly appVersion: string;
   readonly paths: PlatformPaths;
+  readonly disablePlugins: boolean;
+  readonly safeModeReason?: SafeModeReason;
   readonly connection: Connection;
   /** The plugin's own logger: service methods run with the caller's context. */
   readonly logger: Context["logger"];
@@ -32,15 +38,33 @@ const PASSED_THROUGH: ReadonlySet<string> = new Set([
 /** `ctx.platform`. */
 export class PlatformService extends Service {
   private readonly state: PlatformState;
+  private bootStableSent = false;
+
+  /** The application version string of this Host build. */
+  readonly appVersion: string;
+  /** True when external plugins must stay unloaded for this run (safe mode). */
+  readonly disablePlugins: boolean;
+  /** Why safe mode is active, when `disablePlugins` is true. */
+  readonly safeModeReason: SafeModeReason | undefined;
 
   constructor(ctx: Context, state: PlatformState) {
     super(ctx, "platform");
     this.state = state;
+    this.appVersion = state.appVersion;
+    this.disablePlugins = state.disablePlugins;
+    this.safeModeReason = state.safeModeReason;
   }
 
-  /** The three directories. Their owners create them on first use. */
+  /** The application directories. Their owners create them on first use. */
   paths(): PlatformPaths {
     return this.state.paths;
+  }
+
+  /** Notifies the platform once that startup (including external plugin boot) finished without crashing. */
+  notifyBootStable(): void {
+    if (this.bootStableSent) return;
+    this.bootStableSent = true;
+    this.state.connection.notify("host/bootStable", {});
   }
 
   /** Asks the platform to encrypt `plaintext`; resolves to base64 ciphertext. */

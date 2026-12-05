@@ -8,8 +8,9 @@ import { MAX_KEY_LENGTH, MAX_VALUE_LENGTH, type SettingsStore } from "./store.ts
 /** The params schema of `settings/get`. */
 export const settingsGetSchema: z.ZodType<ParamsOf<"settings/get">> = z.strictObject({});
 
-/** `<plugin>.<name>` or `view.<plugin>.<name>`; `view` alone is not a plugin name. */
-export const KEY_PATTERN = /^(?:view\.[a-z][a-z0-9-]*|(?!view\.)[a-z][a-z0-9-]*)\.[a-z][a-zA-Z0-9]*$/;
+/** `<plugin>.<name>`, `ext.<id>.<name>`, `view.<plugin>.<name>`, or `view.ext.<id>.<name>`. */
+export const KEY_PATTERN =
+  /^(?:view\.)?(?:ext\.[a-z][a-z0-9-]{2,31}|(?!view\.|ext\.)[a-z][a-z0-9-]*)\.[a-z][a-zA-Z0-9]*$/;
 
 /** The params schema of `settings/set`. */
 export const settingsSetSchema: z.ZodType<ParamsOf<"settings/set">> = z.strictObject({

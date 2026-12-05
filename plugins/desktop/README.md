@@ -33,7 +33,7 @@
 | [`files`](files/README.md) | `ctx.files` | `host`、`panel`、`composer`、`i18n` | 项目文件树、CodeMirror 6 轻编辑、冲突保存与未保存守卫、选区引用与诊断标记渲染 |
 | [`terminal`](terminal/README.md) | — | `host`、`shell`、`panel`、`native`、`settings`、`slots`、`i18n` | 懒加载 `xterm.js` 多标签交互终端（底部抽屉与右侧停靠切换）及后台任务统一视图 |
 | [`git`](git/README.md) | — | `host`、`panel`、`files`、`i18n` | Git 工作流面板（按文件/按块暂存、AI 提交说明生成、提交、分支与 Worktree 管理） |
-| [`diagnostics`](diagnostics/README.md) | — | `host`、`panel`、`files`、`composer`、`settings`、`slots`、`i18n` | 「问题」面板、文件树/编辑器波浪线同步、一键发给 AI 修复与代码诊断/LSP 设置分组 |
+| [`diagnostics`](diagnostics/README.md) | — | `host`、`panel`、`files`、`composer`、`settings`、`slots`、`i18n` | 「问题」面板、文件树/编辑器波浪线同步、一键发给 AI 修复与代码诊断设置分组 |
 | [`skills`](skills/README.md) | — | `host`、`sessions`、`composer`、`native`、`settings`、`slots`、`i18n` | Composer `/` 斜杠 Skills 提供者与「技能」管理设置页 |
 | [`mcp`](mcp/README.md) | — | `host`、`sessions`、`composer`、`native`、`settings`、`slots`、`i18n` | Composer `/` MCP Prompts 提供者与「MCP 服务」管理设置页 |
 | [`hooks`](hooks/README.md) | — | `host`、`sessions`、`native`、`settings`、`slots`、`i18n` | 「生命周期钩子」设置页、项目信任授权、测试运行与审计日志 |
@@ -42,6 +42,7 @@
 | [`search`](search/README.md) | `ctx.search` | `host`、`sessions`、`settings`、`shell`、`commands`、`slots`、`i18n` | `Ctrl+Shift+F` 全量检索弹窗与侧栏搜索入口 |
 | [`palette`](palette/README.md) | — | `commands`、`sessions`、`projects`、`shell`、`slots`、`i18n` | `Ctrl+K` 全局命令面板与「快捷键」自定义录制/冲突检测设置页 |
 | [`notifications`](notifications/README.md) | — | `host`、`sessions`、`native`、`settings`、`shell`、`slots`、`i18n` | 焦点/分屏免打扰 Windows 原生通知、点击直达、可选提示音与设置页 |
+| [`plugin-manager`](plugin-manager/README.md) | — | `host`、`slots`、`i18n`、`commands`、`native` | 「插件」设置页（4 源安装、官方捆绑扩展、HMR 热重载、`allowBuilds` 审批、脚手架与安全模式恢复） |
 
 - “依赖的服务”一列就是各插件 `inject` 的内容，写的是服务的键：`host` 由 `connection` 提供，其余的键与提供它的插件同名。
 - `ctx.logger` 不在其中：它是 Cordis 自带的，每个插件直接用，桌面 `logger` 只是它的输出端。
@@ -57,6 +58,7 @@
 第 2 层        slots(i18n)                  commands(i18n; 可选 settings)
 第 3 层        shell(slots, i18n, commands, host, native; 可选 settings)
                tools(host, slots, i18n)
+               plugin-manager(host, slots, i18n, commands, native)
 第 4 层        settings(host, slots, commands, i18n, shell)
 第 5 层        theme(settings, native, host, slots, i18n)
                projects(host, slots, i18n, commands, native, settings)
@@ -90,7 +92,7 @@
 
 ## 入口固定挂载的两个
 
-`native` 与 `connection` 是渲染进程与外界的两个接口，由 [`apps/desktop`](../../apps/desktop/README.md#渲染入口) 的渲染入口固定挂载，不在组合的清单里，不能经用户补丁停用。其余 29 个在[桌面应用的默认组合](../../profiles/desktop/README.md)里。
+`native` 与 `connection` 是渲染进程与外界的两个接口，由 [`apps/desktop`](../../apps/desktop/README.md#渲染入口) 的渲染入口固定挂载，不在组合的清单里，不能经用户补丁停用。其余 30 个在[桌面应用的默认组合](../../profiles/desktop/README.md)里。
 
 | 插件 | 入口交给它的 | 它转成什么 |
 |---|---|---|
@@ -122,7 +124,7 @@
 | `files` | [`workspace`](../host/workspace/README.md) | `workspace/*` 的全部方法与通知 |
 | `terminal` | [`terminals`](../host/terminals/README.md)、`tool-shell` | `terminal/*`、`shell/listJobs`、`shell/killJob`、`shell/jobUpdated` |
 | `git` | [`git`](../host/git/README.md)、`workspace`、`changes` | `git/*`、`workspace/changed`、`changes/updated` |
-| `diagnostics` | [`diagnostics`](../host/diagnostics/README.md)、[`lsp`](../host/lsp/README.md) | `diagnostics/*`、`lsp/*` 设置镜像 |
+| `diagnostics` | [`diagnostics`](../host/diagnostics/README.md) | `diagnostics/*` |
 | `skills` | [`skills`](../host/skills/README.md) | `skills/*` 的全部方法与通知 |
 | `mcp` | [`mcp`](../host/mcp/README.md)、[`tool-web`](../host/tool-web/README.md) | `mcp/*` 的全部方法与通知，`tool-web.*` 设置镜像 |
 | `hooks` | [`hooks`](../host/hooks/README.md) | `hooks/*` 的全部方法与通知 |
@@ -130,11 +132,12 @@
 | `memory` | [`memory`](../host/memory/README.md)、`models` | `memory/*` 的全部方法与通知 |
 | `search` | [`search`](../host/search/README.md) | `search/*` 的全部方法与设置镜像 |
 | `notifications` | `permissions`、`sessions` | 订阅 `approval/requested`、`clarification/requested`、`plan/proposed`、`session/updated`、`turn/completed` 通知 |
+| `plugin-manager` | [`plugin-manager`](../host/plugin-manager/README.md) | `plugin/*` 的全部方法与通知 |
 | `theme`、`shell`、`panel`、`palette` | — | 不发业务请求。自己的 `view.` 设置键经桌面的 `ctx.settings` 读写 |
 | `native`、`i18n`、`slots`、`commands` | — | 不接触 Host（`commands` 的自定义键位经桌面的 `ctx.settings` 读写） |
 
 - Host 的 `platform`、`storage`、`credentials`、`model-pi-ai`、`tools`、`tool-files` 没有直接对应的桌面插件。
-- 两组里有 16 对同名的插件：`logger`、`settings`、`projects`、`sessions`、`models`、`tools`、`permissions`、`changes`、`git`、`diagnostics`、`skills`、`mcp`、`hooks`、`subagents`、`memory`、`search`。文档里提到时带上“Host”或“桌面”。
+- 两组里有 17 对同名的插件：`logger`、`settings`、`projects`、`sessions`、`models`、`tools`、`permissions`、`changes`、`git`、`diagnostics`、`skills`、`mcp`、`hooks`、`subagents`、`memory`、`search`、`plugin-manager`。文档里提到时带上“Host”或“桌面”。
 - 同一个功能的 Host 插件与桌面插件之间没有共享的运行时代码；两边都要用的放 `packages/`。
 - 一个 Host 插件在不在运行，桌面插件从 [`ctx.host.plugins`](connection/README.md#plugins) 判断。
 - 每个方法的参数、结果和错误码在 Host 插件的 README 里；桌面插件的 README 只写它调用哪些、失败时界面显示什么。
@@ -161,7 +164,7 @@
 | `files` | — | `files.*` | — |
 | `terminal` | — | — | —（`terminals.defaultShell` 归 Host `terminals`） |
 | `git` | — | — | — |
-| `diagnostics` | — | — | —（`diagnostics.*` 与 `lsp.*` 归 Host `diagnostics` / `lsp`） |
+| `diagnostics` | — | — | —（`diagnostics.*` 归 Host `diagnostics`） |
 | `skills` | — | — | —（`skills.*` 归 Host `skills`） |
 | `mcp` | — | — | —（`mcp.*` 与 `tool-web.*` 归 Host `mcp` / `tool-web`） |
 | `hooks` | — | — | —（`hooks.*` 归 Host `hooks`） |
@@ -170,6 +173,7 @@
 | `search` | — | `search.*` | —（`search.modelToolEnabled` 归 Host `search`） |
 | `palette` | — | `palette.*` | — |
 | `notifications` | — | — | `view.notifications.onApprovalNeeded`、`view.notifications.onTurnCompleted`、`view.notifications.onTurnFailed`、`view.notifications.soundEnabled` |
+| `plugin-manager` | — | — | — |
 | `native`、`connection`、`logger`、`i18n` | — | — | — |
 
 这张表只用来找到所有者，每一项的定义在所属插件的 README 里。谁往哪个插槽注册见[插槽表](../../docs/subsystems/desktop-gui.md#v01-的插槽)，全部命令与默认键位见 [`commands` 的总表](commands/README.md)。每个有界面文字的插件另有自己的词典，键的第一段是插件名。
@@ -197,7 +201,7 @@
 | 词典键 | `<插件>.<区域>.<含义>` | `sessions.sidebar.newSession` |
 | 设置键 | `view.<插件>.<名字>` | `view.shell.sidebarWidth` |
 
-- 桌面插件随应用静态打包，全部源码是同一个 TypeScript 程序：注册者不需要为了看到一条登记去 import 声明者。运行时不加载界面插件。
+- 第一方桌面插件随应用静态打包，全部源码是同一个 TypeScript 程序；外部桌面插件由 Host `plugin-manager` 经 Rolldown 编译为严格 CSP 同源 ESM 工厂（`sokami://app/plugins/<id>/rev-<N>/...`），通过渲染入口的 `shared-modules` 共享 React/Cordis/`@sokami/ui-desktop/*` 并支持双端 HMR。
 - 桌面插件之间需要对方的类型时，从对方的包根 `import type`；桌面插件没有 `./protocol`。
 - 数据层的纯逻辑用 `node --test` 测试，界面靠人工操作（[测试](../../docs/testing.md#界面的人工检查)）。每个插件的 README 列出它自己要测的逻辑和人工检查的清单。
 

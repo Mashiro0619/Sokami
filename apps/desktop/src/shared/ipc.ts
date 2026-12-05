@@ -15,6 +15,7 @@ import type {
   NativePaths,
   OpenInIdeRequest,
   PickFilesOptions,
+  RelaunchOptions,
   SaveTextFileOptions,
   SystemFont,
   SystemTheme,
@@ -36,6 +37,7 @@ export type {
   NativePaths,
   OpenInIdeRequest,
   PickFilesOptions,
+  RelaunchOptions,
   SaveTextFileOptions,
   SystemFont,
 };
@@ -56,7 +58,8 @@ export interface IpcInvoke {
   "sokami:host:connect": { args: []; result: undefined };
   "sokami:host:status": { args: []; result: HostStatus };
   "sokami:host:restart": { args: []; result: undefined };
-  "sokami:host:force-restart": { args: []; result: undefined };
+  "sokami:host:force-restart": { args: [options?: { readonly disablePlugins?: boolean }]; result: undefined };
+  "sokami:app:relaunch": { args: [options?: RelaunchOptions]; result: undefined };
   "sokami:window:is-focused": { args: []; result: boolean };
   "sokami:window:flash-frame": { args: [flash: boolean]; result: undefined };
   "sokami:window:set-title-bar-overlay": { args: [colors: { color: string; symbolColor: string }]; result: undefined };
@@ -71,7 +74,7 @@ export interface IpcInvoke {
   "sokami:notification:show": { args: [payload: NativeNotificationPayload]; result: boolean };
   "sokami:shell:open-external": { args: [url: string]; result: undefined };
   "sokami:shell:show-item-in-folder": { args: [path: string]; result: undefined };
-  "sokami:shell:open-folder": { args: [which: "root" | "data" | "logs"]; result: undefined };
+  "sokami:shell:open-folder": { args: [which: "root" | "data" | "logs" | "plugins"]; result: undefined };
   "sokami:storage:inspect-target": { args: [target: string]; result: HomeTargetInspection };
   "sokami:storage:change-home": { args: [options: ChangeHomeOptions]; result: boolean };
   "sokami:paths": { args: []; result: NativePaths };
@@ -87,8 +90,10 @@ export interface IpcEvents {
 /** The channel that carries the GUI connection's port to the preload, and the message the preload re-posts to the page. */
 export const HOST_PORT_CHANNEL = "sokami:host-port";
 
-/** Prefixes of the two window arguments the preload reads its boot data from. */
+/** Prefixes of the window arguments the preload reads its boot data from. */
 export const BOOT_ARGUMENT = {
   appVersion: "--sokami-app-version=",
   theme: "--sokami-theme=",
+  safeMode: "--sokami-safe-mode=1",
+  hasExternalPlugins: "--sokami-has-plugins=1",
 } as const;

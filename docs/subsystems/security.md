@@ -45,7 +45,7 @@ Sokami 在用户的设备上保存 API Key 和对话，并把模型输出的内�
 窗口只加载随应用打包的渲染入口，不加载任何远程页面。
 
 - 打包后的应用从自定义协议 `sokami://app/` 加载渲染入口，不用 `file://`。主进程在 `app` 就绪之前用 `protocol.registerSchemesAsPrivileged` 把 `sokami` 登记为 `standard`、`secure` 的协议，就绪后用 `protocol.handle` 提供文件。
-- 协议的处理函数只接受 `GET` 和 `HEAD`，只提供渲染产物目录里的文件。请求的路径解码并解析成绝对路径后必须仍在这个目录之内，否则返回 403；文件不存在返回 404。
+- 协议的处理函数只接受 `GET` 和 `HEAD`，只提供渲染产物目录里的文件，以及只读映射外部插件产物 `sokami://app/plugins/<id>/rev-<N>/<file>`（位于 `<根目录>/plugins/.compiled/<id>/rev-<N>/`）和静态资源 `sokami://app/plugins/<id>/assets/<path>`（由 `.compiled/routes.json` 登记根目录，禁止 JS/HTML）；严格校验 `<id>`、`rev-<N>` 与扩展名白名单，`realpathSync.native` 校验防符号链接与路径穿越（开发模式仅对 Vite 开发源放行 `/plugins/...` CORS）。请求的路径解码并解析成绝对路径后必须仍在对应根目录之内，否则返回 403；文件不存在返回 404。
 - 开发模式从 electron-vite 的开发服务器（`http://localhost:<端口>`）加载，以便热更新。
 - 下文的“页面自己的源”指：打包后是 `sokami://app`，开发时是开发服务器的地址。
 - 主进程判断一个地址是不是页面自己的源时，用 `URL` 解析后比较 `protocol` 和 `host` 两个字段，不比较 `origin`：Node 的 `URL` 对 `sokami:` 这样的自定义协议给出的 `origin` 是字符串 `"null"`，拿它比较会把所有自定义协议的地址当成同一个源。
@@ -199,6 +199,8 @@ API Key 等凭据加密保存。保存的位置、密文文件的读写顺序和
 | 模型请求 | Host | 用户发送消息、重试、多步工具循环 |
 | 辅助模型请求（自动标题、上下文压缩、Guardian 自动审查） | Host | 首个完成轮次后的自动标题、自动或手动上下文压缩、`auto_review` 模式下工具风险审查（默认走当前模型，可在设置中指定独立辅助模型） |
 | 连接检查、获取模型列表 | Host | 用户在模型设置里点对应的按钮 |
+| 外部插件依赖 / Git 安装 | Host（[`plugin-manager`](../../plugins/host/plugin-manager/README.md)） | 仅在用户显式点击安装/更新/批准构建脚本或确认 Agent 自写工具 `plugin_*` 时，按需调用本机 `pnpm` / `npm` / `git`（默认关闭生命周期脚本，`GIT_*` 环境加固） |
+| 外部 Agent 子进程（如 ACP） | 外部插件子进程（[`acp`](../../extensions/acp/README.md)） | 仅在用户主动安装、配置并选用对应外部 Agent 执行会话轮次时，由该本机 CLI 进程自行通信 |
 
 - 渲染进程和主进程不发网络请求。渲染进程由 CSP 限制；主进程不调用 `crashReporter.start()`，不使用 `autoUpdater`。
 - 用户点击外部链接时，地址交给系统浏览器，请求由浏览器发出。

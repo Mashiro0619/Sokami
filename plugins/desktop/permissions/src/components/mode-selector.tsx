@@ -5,6 +5,7 @@ import type { SessionId } from "@sokami/contracts";
 import type { ConnectionState } from "@sokami/desktop-connection";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
 import type { PermissionErrorCode, PermissionMode } from "@sokami/host-permissions/protocol";
+import type { SessionSummary } from "@sokami/host-sessions/protocol";
 import type { Source } from "@sokami/store";
 import { Button } from "@sokami/ui-desktop/components/button";
 import {
@@ -24,6 +25,7 @@ import { type HighRiskPermissionMode, RiskConfirmDialog } from "./risk-confirm-d
 export interface ModeSelectorInjected {
   sources: {
     connection: Source<ConnectionState>;
+    sessions: Source<readonly SessionSummary[]>;
   };
   onSelectSessionMode(mode: PermissionMode, sessionId: SessionId): Promise<void>;
   onSelectNewSessionMode(scopeKey: string, mode: PermissionMode): void;
@@ -104,12 +106,16 @@ export function ModeSelector({
   t,
   useStore: usePermState,
   useConnection,
+  useSessions,
   onSelectSessionMode,
   onSelectNewSessionMode,
   onAcknowledgeRisk,
 }: ModeSelectorProps) {
   const connected = useConnection((c) => c.state === "connected");
   const sessionId = target.kind === "session" ? target.sessionId : undefined;
+  const hasExternalExecutor = useSessions(
+    (list) => sessionId !== undefined && list.find((s) => s.id === sessionId)?.executor != null,
+  );
   const scopeKey = target.kind === "new" ? draftScopeKey(target.projectId) : undefined;
   const activeMode = usePermState((s) =>
     sessionId !== undefined
@@ -161,6 +167,8 @@ export function ModeSelector({
     }
     void applyMode(next);
   };
+
+  if (hasExternalExecutor) return null;
 
   return (
     <>

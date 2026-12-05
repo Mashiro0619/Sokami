@@ -1,4 +1,4 @@
-// Contract of `@sokami/host-diagnostics`: Tier 1 static runners + optional Tier 2 LSP diagnostics.
+// Contract of `@sokami/host-diagnostics`: Tier 1 static diagnostic runners.
 // Types and constants only.
 
 import type { ProjectId } from "@sokami/contracts";

@@ -31,8 +31,7 @@
 | [`workspace`](workspace/README.md) | `ctx.workspace` | `projects`、`tools`、`rpc` | 项目目录树、带 `baseHash` 乐观锁与编码保留的读写、`chokidar` 局部监听与 `ripgrep` 文件名搜索 |
 | [`terminals`](terminals/README.md) | `ctx.terminals` | `projects`、`settings`、`rpc` | Windows 优先多标签交互式 PTY（`node-pty` + `@xterm/headless` 重连快照与进程树清理） |
 | [`git`](git/README.md) | `ctx.git` | `projects`、`models`、`settings`、`rpc` | Git 状态、文件/块级暂存与丢弃、AI 提交说明生成与提交、分支/远程与 Worktree 管理 |
-| [`lsp`](lsp/README.md) | `ctx.lsp` | `projects`、`settings`、`rpc` | 可选 Tier 2 Stdio LSP 客户端（仅连接本机已装/配置服务器，不自动下载） |
-| [`diagnostics`](diagnostics/README.md) | `ctx.diagnostics` | `projects`、`tools`、`settings`、`rpc`、`lsp` | Tier 1 静态检查器与 Tier 2 LSP 合并诊断，编辑后自动注入错误摘要与 `diagnostics/updated` |
+| [`diagnostics`](diagnostics/README.md) | `ctx.diagnostics` | `projects`、`tools`、`settings`、`rpc` | Tier 1 静态检查器诊断，编辑后自动注入错误摘要与 `diagnostics/updated` |
 | [`references`](references/README.md) | `ctx.references`（注册 `reference/*` RPC） | `projects`、`sessions`、`rpc` | 项目文件有界模糊索引、会话摘要搜索与外部引用提供者 |
 | [`skills`](skills/README.md) | `ctx.skills` | `platform`、`projects`、`sessions`、`tools`、`settings`、`rpc` | 多源 Skills 发现、符号链接守卫、`skills-catalog`、`skill` 工具与 `/<name>` 展开 |
 | [`mcp`](mcp/README.md) | `ctx.mcp` | `platform`、`storage`、`projects`、`credentials`、`tools`、`sessions`、`references`、`settings`、`rpc` | 现代 MCP 客户端（Stdio/HTTP/OAuth 2.1）、信任门禁、延迟加载与 Resources/Prompts |
@@ -40,6 +39,7 @@
 | [`subagents`](subagents/README.md) | `ctx.subagents` | `sessions`、`tools`、`permissions`、`git`、`models`、`rpc` | 异步并行子 Agent 编排、单调权限夹紧、事件邮箱唤醒与托管 Worktree |
 | [`memory`](memory/README.md) | `ctx.memory` | `storage`、`rpc`、`settings`（可选挂接 `platform`、`sessions`、`models`、`tools`） | 透明 Markdown 分层记忆、`MEMORY.md` 索引、防复活墓碑与可选后台提炼 |
 | [`search`](search/README.md) | `ctx.search` | `platform`、`rpc`、`settings`（可选挂接 `sessions`、`tools`） | 独立 SQLite FTS5 中英全量检索（`<dataDir>/search-index.db`）与 `session_search` 动态工具 |
+| [`plugin-manager`](plugin-manager/README.md) | `ctx.pluginManager` | `platform`、`rpc`、`storage`、`settings`、`credentials`、`tools` | 外部插件零构建编译（Rolldown）、双端 HMR 与回滚、依赖/Git 安装（`allowBuilds`）、安全模式与 8 个 `plugin_*` 工具 |
 
 “依赖的服务”一列就是各插件 `inject` 的内容（括号内为通过可选子插件延迟挂接的服务）。`ctx.logger` 不在其中：它是 Cordis 自带的，每个插件直接用（[`logger`](logger/README.md#服务)）。
 
@@ -58,14 +58,14 @@
                sessions(storage, rpc, projects, models)
 第 5 层        references(projects, sessions, rpc)        changes(platform, storage, rpc, sessions, tools)
                workspace(projects, tools, rpc)            terminals(projects, settings, rpc)
-               git(projects, models, settings, rpc)       lsp(projects, settings, rpc)
+               git(projects, models, settings, rpc)       diagnostics(projects, tools, settings, rpc)
                skills(platform, projects, sessions, tools, settings, rpc)
                memory(storage, rpc, settings; 可选 platform, sessions, models, tools)
                search(platform, rpc, settings; 可选 sessions, tools)
-第 6 层        diagnostics(projects, tools, settings, rpc, lsp)
-               mcp(platform, storage, projects, credentials, tools, sessions, references, settings, rpc)
+第 6 层        mcp(platform, storage, projects, credentials, tools, sessions, references, settings, rpc)
                hooks(platform, storage, projects, tools, sessions, permissions, settings, rpc)
                subagents(sessions, tools, permissions, git, models, rpc)
+               plugin-manager(platform, rpc, storage, settings, credentials, tools)
 ```
 
 - `platform` 与 `rpc` 是 Host 进程与外界的两个接口，不在组合的清单里，由 [`apps/host`](../../apps/host/README.md) 固定挂载并交给它们各自的连接；其余 28 个在[桌面应用的默认组合](../../profiles/desktop/README.md)里，可以经用户补丁改配置或停用。
@@ -110,8 +110,7 @@
 | `workspace` | — | — | — | `workspace/*` |
 | `terminals` | — | `terminals.defaultShell` | — | `terminal/*` |
 | `git` | — | — | `data/worktrees/<projectId>/`（托管 Worktree 池） | `git/*` |
-| `lsp` | — | `lsp.enabled`、`lsp.servers` | — | `lsp/*` |
-| `diagnostics` | — | `diagnostics.enabled`、`diagnostics.autoAfterEdit`、`diagnostics.customCommand` | — | `diagnostics/*` |
+| `diagnostics` | — | `diagnostics.enabled`、`diagnostics.autoAfterEdit`、`diagnostics.customCommand`、`diagnostics.trustedProjects` | — | `diagnostics/*` |
 | `references` | — | — | — | `reference/*` |
 | `skills` | — | `skills.disabled`、`skills.extraDirs`、`skills.trustedProjects` | —（扫描用户/项目/自定义目录中的 `SKILL.md`） | `skills/*` |
 | `mcp` | `mcp_server`、`mcp_project_trust`、`mcp_tool_policy`、`mcp_oauth_token` | `mcp.deferThreshold` | —（凭据经 `ctx.credentials` 落盘） | `mcp/*` |
@@ -119,6 +118,7 @@
 | `subagents` | — | — | — | `subagents/*` |
 | `memory` | `memory_tombstone`、`memory_distill_watermark` | `memory.distillationEnabled`、`memory.distillationModel` | `data/memory/`、`data/projects/<projectId>/memory/` | `memory/*` |
 | `search` | — | `search.modelToolEnabled` | `data/search-index.db`（独立 FTS5 衍生索引库） | `search/*` |
+| `plugin-manager` | — | —（外部插件使用 `ext.<id>.*` / `view.ext.<id>.*`） | `plugins/`（`registry.json`、`compatibility.json`、`.compiled/`、`.sokami-types/`） | `plugin/*` |
 
 每一项的定义在所属插件的 README 里，这张表只用来找到所有者。别的插件的表、设置键、文件只经它的服务访问。
 

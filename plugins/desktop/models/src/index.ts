@@ -2,6 +2,7 @@
 // view, and the model picker, the reasoning control and the onboarding notice of the input area.
 
 import type { Context } from "@deepseek-ai/cordis";
+import { type ComponentType, createElement } from "react";
 import { z } from "zod";
 import { createModelsCommands } from "./commands.ts";
 import { ModelPicker } from "./components/model-picker.tsx";
@@ -9,7 +10,7 @@ import { ModelsPage } from "./components/models-page.tsx";
 import { OnboardingNotice } from "./components/onboarding-notice.tsx";
 import { ProtocolControl } from "./components/protocol-control.tsx";
 import { ReasoningControl } from "./components/reasoning-control.tsx";
-import type { ControlInjected, OnboardingInjected, PageInjected } from "./entries.ts";
+import type { ControlInjected, ControlProps, OnboardingInjected, PageInjected } from "./entries.ts";
 import { isNewProviderFormDirty } from "./form.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { createModelsModel } from "./model.ts";
@@ -238,6 +239,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     sources: {
       providers: model.providersSource,
       connection: host.connection,
+      sessions: sessions.listSource,
       selection: (target) => model.selectionSource(target),
     },
     onSelect: async (target, selection, control) => {
@@ -252,13 +254,25 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     // The command is the desktop plugin `composer`'s.
     onFocusInput: () => void ctx.commands.run("composer.focus"),
   });
-  ctx.slots.register({ name: "composer.controls", id: "model", order: 10, inject: controlInjected }, ModelPicker);
+  const nativeOnly = (Component: ComponentType<ControlProps>): ComponentType<ControlProps> =>
+    function NativeOnlyControl(props: ControlProps) {
+      const target = props.target;
+      const hasExternalExecutor = props.useSessions(
+        (list) => target.kind === "session" && list.find((s) => s.id === target.sessionId)?.executor != null,
+      );
+      if (hasExternalExecutor) return null;
+      return createElement(Component, props);
+    };
+  ctx.slots.register(
+    { name: "composer.controls", id: "model", order: 10, inject: controlInjected },
+    nativeOnly(ModelPicker),
+  );
   ctx.slots.register(
     { name: "composer.controls", id: "protocol", order: 15, inject: controlInjected },
-    ProtocolControl,
+    nativeOnly(ProtocolControl),
   );
   ctx.slots.register(
     { name: "composer.controls", id: "reasoning", order: 20, inject: controlInjected },
-    ReasoningControl,
+    nativeOnly(ReasoningControl),
   );
 }

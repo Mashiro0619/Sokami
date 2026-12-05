@@ -8,6 +8,7 @@ import {
   type ApprovalId,
   type ClarificationId,
   type ItemId,
+  KeyedMutex,
   type ModelId,
   newId,
   type ProjectId,
@@ -28,27 +29,46 @@ import type { SettingsService } from "@sokami/host-settings";
 import type { ToolService } from "@sokami/host-tools";
 import { RPC_CODE, RpcError } from "@sokami/rpc";
 import type { AutoTitle } from "./auto-title.ts";
-import { lastDeclaredTools, latestSystemSnapshot } from "./build-request.ts";
+import { extractPortableTranscript, lastDeclaredTools, latestSystemSnapshot } from "./build-request.ts";
 import { runSessionCompaction } from "./compaction.ts";
 import { inspectSessionContext } from "./context-inspector.ts";
 import type { SessionEvent } from "./events.ts";
+import type { TurnExecutor, TurnExecutorActivityHandle, TurnExecutorMessageHandle } from "./executor.ts";
 import { type ExportMarkdownOptions, exportSessionToMarkdown } from "./export-markdown.ts";
-import { foldContent, foldMarkers, projectActiveEvents, type SummaryState } from "./fold-events.ts";
+import {
+  completedTurn,
+  foldContent,
+  foldMarkers,
+  projectActiveEvents,
+  type SummaryState,
+  startedTurn,
+  userMessageItem,
+} from "./fold-events.ts";
 import { findLatestBalancedPrefixSeq, planFork } from "./fork.ts";
 import {
   type CompactionEntry,
   type ContextInspection,
   type DraftTarget,
+  type ExecutorActivityItem,
+  type ExecutorActivityStatus,
+  type ExecutorMessageItem,
+  type ExecutorUsage,
   type ForkCut,
+  type InterruptReason,
+  type Item,
   type QueuedMessage,
   type QueueMode,
   type SessionContent,
   SessionErrorCode,
+  type SessionExecutorRef,
   SessionSettingsKey,
   type SessionSummary,
   type SessionWorktreeInfo,
+  type TranscriptMessage,
   TurnErrorCode,
+  type TurnStatus,
   type UserAttachment,
+  type UserMessageDelivery,
 } from "./protocol.ts";
 import {
   hydrateResourceImages,
@@ -110,8 +130,52 @@ export interface SessionServiceParts {
     trigger: "manual" | "threshold" | "overflow";
     signal?: AbortSignal;
   }) => Promise<void> | void;
+  onTurnStarted?: (info: { sessionId: SessionId; turnId: TurnId; cwd: string; projectId: ProjectId | null }) => void;
+  onTurnFinishing?: (info: {
+    sessionId: SessionId;
+    turnId: TurnId;
+    cwd: string;
+    projectId: ProjectId | null;
+    status: Exclude<TurnStatus, "running">;
+  }) => Promise<void> | void;
+  onTurnCompleted?: (info: {
+    sessionId: SessionId;
+    turnId: TurnId;
+    cwd: string;
+    projectId: ProjectId | null;
+    status: Exclude<TurnStatus, "running">;
+    summary: SummaryState;
+    hasQueuedMessages?: boolean;
+  }) => void;
   setPermissionModeReader?: (reader: ((sessionId: SessionId) => string | undefined) | undefined) => void;
   now(): number;
+}
+
+const MAX_EXECUTOR_ACTIVITY_OUTPUT_CHARS = 8_000;
+
+function trimOutputTailSafe(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  let start = text.length - maxChars;
+  // Avoid splitting a UTF-16 surrogate pair at the slice boundary.
+  const code = text.charCodeAt(start);
+  if (code >= 0xdc00 && code <= 0xdfff && start + 1 < text.length) {
+    start += 1;
+  }
+  return text.slice(start);
+}
+
+function sameExecutorRef(a: SessionExecutorRef | null, b: SessionExecutorRef | null): boolean {
+  if (a === null || b === null) return a === b;
+  return a.kind === b.kind && a.id === b.id && a.name === b.name;
+}
+
+interface ActiveExternalTurn {
+  turnId: TurnId;
+  executorKind: string;
+  controller: AbortController;
+  promise: Promise<void>;
+  liveItems: Map<ItemId, Item>;
+  interruptReason?: InterruptReason;
 }
 
 interface StartingTurnRecord {
@@ -130,6 +194,9 @@ export class SessionService extends Service {
     { controller: AbortController; promise: Promise<CompactionEntry> }
   >();
   private readonly startingTurns = new Map<SessionId, StartingTurnRecord>();
+  private readonly activeExternalTurns = new Map<SessionId, ActiveExternalTurn>();
+  private readonly executorSwitchLocks = new KeyedMutex();
+  private readonly turnExecutors = new Map<string, TurnExecutor>();
   private readonly abortedStartingTurns = new Set<{ sessionId: SessionId; promise: Promise<unknown> }>();
   private shuttingDown = false;
   private readonly contextSources: SessionContextSource[] = [];
@@ -165,6 +232,49 @@ export class SessionService extends Service {
   /** Registers a disposable stop-gate hook run before a clean turn finishes (`Stop`). */
   addStopGate(gate: StopGateHook): () => void {
     return this.registerInList(this.stopGates, gate);
+  }
+
+  /**
+   * Registers an external `TurnExecutor` keyed by `executor.kind`. Unregistering (or disposing the registering plugin
+   * during HMR) removes the kind and aborts any in-flight turns driven by it.
+   */
+  registerTurnExecutor(executor: TurnExecutor): () => void {
+    if (this.turnExecutors.has(executor.kind)) {
+      throw new Error(`TurnExecutor kind "${executor.kind}" is already registered`);
+    }
+    return this.ctx.effect(() => {
+      this.turnExecutors.set(executor.kind, executor);
+      return async () => {
+        if (this.turnExecutors.get(executor.kind) === executor) {
+          this.turnExecutors.delete(executor.kind);
+        }
+        const awaiting: Promise<void>[] = [];
+        for (const active of this.activeExternalTurns.values()) {
+          if (active.executorKind === executor.kind) {
+            active.interruptReason ??= "host_shutdown";
+            active.controller.abort();
+            awaiting.push(active.promise);
+          }
+        }
+        if (awaiting.length > 0) {
+          await Promise.race([
+            Promise.allSettled(awaiting),
+            new Promise((resolveWait) => setTimeout(resolveWait, 5_000)),
+          ]);
+        }
+      };
+    });
+  }
+
+  /** Lists currently registered external `TurnExecutor` kinds. */
+  listTurnExecutors(): string[] {
+    return [...this.turnExecutors.keys()];
+  }
+
+  /** Returns portable intact user/assistant text messages of `sessionId` (for cross-executor handoff). */
+  transcript(sessionId: SessionId): TranscriptMessage[] {
+    this.parts.store.requireSummary(sessionId);
+    return extractPortableTranscript(this.parts.store.events(sessionId));
   }
 
   /** Returns true when at least one `UserPromptSubmit` before-user-message hook is registered. */
@@ -215,9 +325,11 @@ export class SessionService extends Service {
     };
   }
 
-  /** True when a turn is currently running or starting (running UserPromptSubmit hooks) on `sessionId`. */
+  /** True when a turn is currently running (native or external executor) or starting on `sessionId`. */
   isRunning(sessionId: SessionId): boolean {
-    return this.parts.runner.has(sessionId) || this.startingTurns.has(sessionId);
+    return (
+      this.parts.runner.has(sessionId) || this.activeExternalTurns.has(sessionId) || this.startingTurns.has(sessionId)
+    );
   }
 
   /** True when a manual compaction is currently executing on `sessionId`. */
@@ -225,11 +337,16 @@ export class SessionService extends Service {
     return this.inflightCompactions.has(sessionId);
   }
 
-  /** Aborts and awaits all active turn-start hooks and manual compactions cleanly during Host shutdown. */
+  /** Aborts and awaits all active turn-start hooks, external turns, and manual compactions cleanly during Host shutdown. */
   async shutdown(): Promise<void> {
     this.shuttingDown = true;
     const activeStarts = [...this.startingTurns.values()];
     for (const item of activeStarts) {
+      item.controller.abort();
+    }
+    const activeExternal = [...this.activeExternalTurns.values()];
+    for (const item of activeExternal) {
+      item.interruptReason ??= "host_shutdown";
       item.controller.abort();
     }
     const activeCompactions = [...this.inflightCompactions.values()];
@@ -239,6 +356,7 @@ export class SessionService extends Service {
     await Promise.allSettled([
       ...activeStarts.map((item) => item.promise),
       ...[...this.abortedStartingTurns].map((item) => item.promise),
+      ...activeExternal.map((item) => item.promise),
       ...activeCompactions.map((item) => item.promise),
     ]);
   }
@@ -563,6 +681,7 @@ export class SessionService extends Service {
     agentRole?: string;
     delegationDepth?: number;
     worktree?: SessionWorktreeInfo;
+    executor?: SessionExecutorRef | null;
   }): SessionSummary {
     const { store, now } = this.parts;
     const { projectId, modelId, reasoning } = input;
@@ -570,6 +689,13 @@ export class SessionService extends Service {
     this.requireProject(projectId);
     if (input.worktree !== undefined && projectId === null) {
       throw invalid("worktree", "worktree sessions require a registered projectId");
+    }
+    if (input.executor !== undefined && input.executor !== null && !this.turnExecutors.has(input.executor.kind)) {
+      throw new SokamiError(
+        TurnErrorCode.executorUnavailable,
+        `External executor "${input.executor.kind}" is not registered.`,
+        { details: { kind: input.executor.kind, id: input.executor.id } },
+      );
     }
     const model = this.requireSelection(modelId, reasoning, protocol);
     const time = now();
@@ -589,11 +715,115 @@ export class SessionService extends Service {
           ...(input.agentRole === undefined ? {} : { agentRole: input.agentRole }),
           ...(input.delegationDepth === undefined ? {} : { delegationDepth: input.delegationDepth }),
           ...(input.worktree === undefined ? {} : { worktree: input.worktree }),
+          ...(input.executor !== undefined && input.executor !== null ? { executor: input.executor } : {}),
         },
       }),
     );
     this.parts.onSessionCreated?.(sessionId);
     return this.publish(summary);
+  }
+
+  /** Async variant used by `session/create` RPC so external `TurnExecutor.validate` runs before persisting. */
+  async createAsync(input: Parameters<SessionService["create"]>[0]): Promise<SessionSummary> {
+    if (input.executor !== undefined && input.executor !== null) {
+      const impl = this.turnExecutors.get(input.executor.kind);
+      if (impl === undefined) {
+        throw new SokamiError(
+          TurnErrorCode.executorUnavailable,
+          `External executor "${input.executor.kind}" is not registered.`,
+          { details: { kind: input.executor.kind, id: input.executor.id } },
+        );
+      }
+      if (impl.validate !== undefined) {
+        await impl.validate(input.executor);
+      }
+      if (this.turnExecutors.get(input.executor.kind) !== impl) {
+        throw new SokamiError(
+          TurnErrorCode.executorUnavailable,
+          `External executor "${input.executor.kind}" is no longer available.`,
+          { details: { kind: input.executor.kind, id: input.executor.id } },
+        );
+      }
+    }
+    return this.create(input);
+  }
+
+  /** Switches a session's active `TurnExecutor` (`null` restores Sokami's native Agent loop). */
+  async setExecutor(sessionId: SessionId, executor: SessionExecutorRef | null): Promise<SessionSummary> {
+    return this.executorSwitchLocks.run(sessionId, async () => {
+      const { store, now } = this.parts;
+      if (this.shuttingDown || this.inflightDeletes.has(sessionId)) {
+        throw new SokamiError(SessionErrorCode.notFound, "the session is being deleted or host is shutting down", {
+          details: { sessionId },
+        });
+      }
+      store.requireSummary(sessionId);
+      if (this.isRunning(sessionId)) {
+        throw new SokamiError(TurnErrorCode.alreadyRunning, "cannot switch executor while a turn is running", {
+          details: { sessionId },
+        });
+      }
+      if (this.inflightCompactions.has(sessionId)) {
+        throw new SokamiError(SessionErrorCode.compactionRunning, "a compaction is already running for this session", {
+          details: { sessionId },
+        });
+      }
+      let validatedImpl: TurnExecutor | undefined;
+      if (executor !== null) {
+        const impl = this.turnExecutors.get(executor.kind);
+        if (impl === undefined) {
+          throw new SokamiError(
+            TurnErrorCode.executorUnavailable,
+            `External executor "${executor.kind}" is not available.`,
+            { details: { sessionId, kind: executor.kind, id: executor.id } },
+          );
+        }
+        validatedImpl = impl;
+        if (impl.validate !== undefined) {
+          await impl.validate(executor);
+        }
+        // Re-check all guards after async validation (turn start, compaction, delete, shutdown, or HMR unload).
+        if (this.shuttingDown || this.inflightDeletes.has(sessionId)) {
+          throw new SokamiError(SessionErrorCode.notFound, "the session is being deleted or host is shutting down", {
+            details: { sessionId },
+          });
+        }
+        if (this.isRunning(sessionId)) {
+          throw new SokamiError(TurnErrorCode.alreadyRunning, "cannot switch executor while a turn is running", {
+            details: { sessionId },
+          });
+        }
+        if (this.inflightCompactions.has(sessionId)) {
+          throw new SokamiError(
+            SessionErrorCode.compactionRunning,
+            "a compaction is already running for this session",
+            {
+              details: { sessionId },
+            },
+          );
+        }
+        if (this.turnExecutors.get(executor.kind) !== validatedImpl) {
+          throw new SokamiError(
+            TurnErrorCode.executorUnavailable,
+            `External executor "${executor.kind}" was unloaded during validation.`,
+            { details: { sessionId, kind: executor.kind, id: executor.id } },
+          );
+        }
+      }
+      const latest = store.requireSummary(sessionId);
+      if (sameExecutorRef(latest.executor, executor)) {
+        return this.read(latest);
+      }
+      const { summary } = store.write(sessionId, now(), (append) =>
+        append({
+          type: "session.executor_changed",
+          turnId: null,
+          body: { executor },
+        }),
+      );
+      this.parts.runner.clearCacheState(sessionId);
+      return this.publish(summary);
+    });
   }
 
   /** Updates archive, pin, tags, or worktree metadata on `sessionId` via an immutable `session.meta_updated` event. */
@@ -761,6 +991,13 @@ export class SessionService extends Service {
           });
         }
         this.appendModelOverrideIfChanged(append, inherited, source);
+        if (!sameExecutorRef(inherited.executor, source.executor)) {
+          append({
+            type: "session.executor_changed",
+            turnId: null,
+            body: { executor: source.executor },
+          });
+        }
       },
     );
     // Register shared resource references so deleting the source session never orphans forked resources.
@@ -852,12 +1089,25 @@ export class SessionService extends Service {
           continue;
         }
         runner.clearCacheState(sessionId);
+        const externalTurn = this.activeExternalTurns.get(sessionId);
+        if (externalTurn !== undefined) {
+          externalTurn.interruptReason ??= "user";
+          externalTurn.controller.abort();
+          await externalTurn.promise.catch(() => {});
+          continue;
+        }
         if (!runner.has(sessionId)) break;
         await runner.stop(sessionId);
       }
       titles.abort(sessionId);
       const deletedSummary = this.read(store.requireSummary(sessionId));
       store.remove(sessionId);
+      // Notify external TurnExecutors so per-session native threads/child processes terminate cleanly before scratch dir removal.
+      if (this.turnExecutors.size > 0) {
+        await Promise.allSettled(
+          [...this.turnExecutors.values()].map((impl) => Promise.resolve(impl.forget?.(sessionId))),
+        );
+      }
       // Await downstream listeners (e.g. `tool-shell` killing background processes, `subagents` cleaning worktrees)
       // BEFORE deleting the scratch workspace directory so Windows never fails with EBUSY!
       await Promise.resolve(this.parts.emitDeleted?.(sessionId, deletedSummary)).catch(() => {});
@@ -918,6 +1168,16 @@ export class SessionService extends Service {
       for (const { turn, items } of content.turns) {
         if (turn.id !== running.turnId) continue;
         for (const liveItem of running.items) {
+          const index = items.findIndex((item) => item.id === liveItem.id);
+          if (index !== -1) items[index] = liveItem;
+        }
+      }
+    }
+    const activeExternal = this.activeExternalTurns.get(sessionId);
+    if (activeExternal !== undefined) {
+      for (const { turn, items } of content.turns) {
+        if (turn.id !== activeExternal.turnId) continue;
+        for (const liveItem of activeExternal.liveItems.values()) {
           const index = items.findIndex((item) => item.id === liveItem.id);
           if (index !== -1) items[index] = liveItem;
         }
@@ -1197,6 +1457,7 @@ export class SessionService extends Service {
       error.code === TurnErrorCode.modelUnavailable ||
       error.code === TurnErrorCode.protocolUnsupported ||
       error.code === TurnErrorCode.reasoningUnsupported ||
+      error.code === TurnErrorCode.executorUnavailable ||
       error.code === SessionErrorCode.notFound
     );
   }
@@ -1221,6 +1482,582 @@ export class SessionService extends Service {
     this.startQueuedTurn(sessionId, nextQueued);
   }
 
+  private startExternalTurn(
+    sessionId: SessionId,
+    input: {
+      text: string;
+      attachments?: UserAttachment[];
+      extraContexts?: ReadonlyArray<{ readonly source: string; readonly text: string }>;
+      delivery?: UserMessageDelivery;
+      consumeQueued?: QueuedMessage;
+    },
+  ): TurnId {
+    const { store, rpc, now } = this.parts;
+    if (this.shuttingDown || this.inflightDeletes.has(sessionId)) {
+      throw new SokamiError(SessionErrorCode.notFound, "the session is being deleted or host is shutting down", {
+        details: { sessionId },
+      });
+    }
+    const summary = store.requireSummary(sessionId);
+    const executorRef = summary.executor;
+    if (executorRef === null) {
+      throw new SokamiError(TurnErrorCode.executorUnavailable, "session has no external executor assigned", {
+        details: { sessionId },
+      });
+    }
+    if (this.parts.runner.has(sessionId) || this.activeExternalTurns.has(sessionId)) {
+      throw new SokamiError(TurnErrorCode.alreadyRunning, "the session has a running turn", {
+        details: { sessionId },
+      });
+    }
+    if (this.inflightCompactions.has(sessionId)) {
+      throw new SokamiError(SessionErrorCode.compactionRunning, "a compaction is already running for this session", {
+        details: { sessionId },
+      });
+    }
+    const impl = this.turnExecutors.get(executorRef.kind);
+    if (impl === undefined) {
+      throw new SokamiError(
+        TurnErrorCode.executorUnavailable,
+        `External executor "${executorRef.kind}" is not loaded or was disabled.`,
+        { details: { sessionId, kind: executorRef.kind, id: executorRef.id } },
+      );
+    }
+
+    const time = now();
+    const turnId = newId("trn", time);
+    const userItemId = newId("itm", time);
+    if (input.attachments !== undefined && input.attachments.length > 0) {
+      this.parts.getResources?.()?.attachToSession(
+        input.attachments.map((a) => a.resourceId),
+        sessionId,
+      );
+    }
+
+    const writeStart = (append: Parameters<Parameters<SessionStore["write"]>[2]>[0]) => {
+      const startedEvt = append({
+        type: "turn.started",
+        turnId,
+        body: { executor: executorRef },
+      });
+      const userEvt = append({
+        type: "user.message",
+        turnId,
+        body: {
+          itemId: userItemId,
+          text: input.text,
+          ...(input.attachments !== undefined && input.attachments.length > 0
+            ? { attachments: input.attachments }
+            : {}),
+          ...(input.delivery === undefined ? {} : { delivery: input.delivery }),
+        },
+      });
+      return { startedEvt, userEvt };
+    };
+
+    const written =
+      input.consumeQueued !== undefined
+        ? store.writeAndConsumeQueued(sessionId, time, input.consumeQueued, writeStart)
+        : store.write(sessionId, time, writeStart);
+    if (written === undefined) {
+      throw new SokamiError(TurnErrorCode.notRunning, "queued message changed before turn started", {
+        details: { sessionId },
+      });
+    }
+
+    const topic = sessionTopic(sessionId);
+    const turn = startedTurn(written.result.startedEvt);
+    rpc.notifyTopic(topic, "turn/started", { sessionId, seq: written.result.startedEvt.seq, turn });
+    rpc.notifyTopic(topic, "item/started", {
+      sessionId,
+      seq: written.result.userEvt.seq,
+      turnId,
+      item: userMessageItem(written.result.userEvt),
+    });
+    rpc.notifyTopic(topic, "item/completed", {
+      sessionId,
+      seq: written.result.userEvt.seq,
+      turnId,
+      item: userMessageItem(written.result.userEvt),
+    });
+    this.publish(written.summary);
+
+    const cwd = this.resolveCwd(sessionId);
+    const projectId = written.summary.projectId;
+    const controller = new AbortController();
+    const liveItems = new Map<ItemId, Item>();
+    const openMessages = new Set<(finalStatus: Exclude<TurnStatus, "running">) => void>();
+    const openActivities = new Set<(finalStatus: Exclude<TurnStatus, "running">) => void>();
+    let turnEnded = false;
+    const record: ActiveExternalTurn = {
+      turnId,
+      executorKind: executorRef.kind,
+      controller,
+      promise: Promise.resolve(),
+      liveItems,
+    };
+    // Register BEFORE `onTurnStarted` and `impl.runTurn` so synchronous re-entrant calls observe `isRunning === true`.
+    this.activeExternalTurns.set(sessionId, record);
+
+    const sanitizeUsage = (raw: ExecutorUsage | undefined): ExecutorUsage | undefined => {
+      if (raw === undefined) return undefined;
+      const nonNeg = (n: number | undefined): number | undefined =>
+        typeof n === "number" && Number.isFinite(n) && n >= 0 ? Math.floor(n) : undefined;
+      const inputTokens = nonNeg(raw.inputTokens);
+      const outputTokens = nonNeg(raw.outputTokens);
+      const cachedTokens = nonNeg(raw.cachedTokens);
+      if (inputTokens === undefined && outputTokens === undefined && cachedTokens === undefined) {
+        return undefined;
+      }
+      return {
+        ...(inputTokens === undefined ? {} : { inputTokens }),
+        ...(outputTokens === undefined ? {} : { outputTokens }),
+        ...(cachedTokens === undefined ? {} : { cachedTokens }),
+      };
+    };
+
+    try {
+      this.parts.onTurnStarted?.({ sessionId, turnId, cwd, projectId });
+    } catch (hookError) {
+      this.ctx.logger.warn("onTurnStarted observer threw during external turn", {
+        sessionId,
+        turnId,
+        error: hookError,
+      });
+    }
+
+    const startMessage = (options?: { handoffSummary?: string }): TurnExecutorMessageHandle => {
+      if (turnEnded || store.summary(sessionId) === undefined) {
+        return {
+          itemId: newId("itm", now()),
+          appendText() {},
+          appendThinking() {},
+          complete() {},
+        };
+      }
+      const msgTime = now();
+      const itemId = newId("itm", msgTime);
+      let text = "";
+      let thinking = "";
+      let closed = false;
+      const { result: evt } = store.write(sessionId, msgTime, (append) =>
+        append({
+          type: "executor.message_started",
+          turnId,
+          body: {
+            itemId,
+            executor: executorRef,
+            ...(options?.handoffSummary === undefined ? {} : { handoffSummary: options.handoffSummary }),
+          },
+        }),
+      );
+      const live: ExecutorMessageItem = {
+        type: "executorMessage",
+        id: itemId,
+        executor: executorRef,
+        startedAt: evt.createdAt,
+        text: "",
+        ...(options?.handoffSummary === undefined ? {} : { handoffSummary: options.handoffSummary }),
+      };
+      liveItems.set(itemId, live);
+      rpc.notifyTopic(topic, "item/started", { sessionId, seq: evt.seq, turnId, item: live });
+
+      const finish = (
+        completeInput?: Parameters<TurnExecutorMessageHandle["complete"]>[0],
+        fromAutoClose = false,
+      ): void => {
+        if (closed || (turnEnded && !fromAutoClose)) return;
+        closed = true;
+        openMessages.delete(autoClose);
+        liveItems.delete(itemId);
+        if (store.summary(sessionId) === undefined) return;
+        const finalText = completeInput?.text ?? text;
+        const finalThinking = completeInput?.thinking ?? (thinking !== "" ? thinking : undefined);
+        const finalHandoff = completeInput?.handoffSummary ?? options?.handoffSummary;
+        const finalOutcome = completeInput?.outcome ?? (controller.signal.aborted ? "interrupted" : "completed");
+        const safeUsage = sanitizeUsage(completeInput?.usage);
+        const { result: doneEvt } = store.write(sessionId, now(), (append) =>
+          append({
+            type: "executor.message",
+            turnId,
+            body: {
+              itemId,
+              executor: executorRef,
+              text: finalText,
+              ...(finalThinking === undefined ? {} : { thinking: finalThinking }),
+              ...(finalHandoff === undefined ? {} : { handoffSummary: finalHandoff }),
+              outcome: finalOutcome,
+              ...(completeInput?.error === undefined ? {} : { error: completeInput.error }),
+              ...(safeUsage === undefined ? {} : { usage: safeUsage }),
+            },
+          }),
+        );
+        const completedItem: ExecutorMessageItem = {
+          type: "executorMessage",
+          id: itemId,
+          executor: executorRef,
+          startedAt: evt.createdAt,
+          completedAt: doneEvt.createdAt,
+          text: finalText,
+          ...(finalThinking === undefined ? {} : { thinking: finalThinking }),
+          ...(finalHandoff === undefined ? {} : { handoffSummary: finalHandoff }),
+          outcome: finalOutcome,
+          ...(completeInput?.error === undefined ? {} : { error: completeInput.error }),
+          ...(safeUsage === undefined ? {} : { usage: safeUsage }),
+        };
+        rpc.notifyTopic(topic, "item/completed", { sessionId, seq: doneEvt.seq, turnId, item: completedItem });
+      };
+      const autoClose = (finalStatus: Exclude<TurnStatus, "running">): void => {
+        const outcome: "completed" | "interrupted" | "failed" =
+          finalStatus === "failed"
+            ? "failed"
+            : finalStatus === "interrupted" || controller.signal.aborted
+              ? "interrupted"
+              : "completed";
+        finish({ outcome }, true);
+      };
+      openMessages.add(autoClose);
+
+      return {
+        itemId,
+        appendText(delta: string) {
+          if (closed || turnEnded || delta === "") return;
+          text += delta;
+          const prev = liveItems.get(itemId);
+          if (prev?.type === "executorMessage") {
+            liveItems.set(itemId, { ...prev, text });
+          }
+          rpc.notifyTopic(topic, "item/delta", {
+            sessionId,
+            turnId,
+            itemId,
+            delta: { type: "executor.text", text: delta },
+          });
+        },
+        appendThinking(delta: string) {
+          if (closed || turnEnded || delta === "") return;
+          thinking += delta;
+          const prev = liveItems.get(itemId);
+          if (prev?.type === "executorMessage") {
+            liveItems.set(itemId, { ...prev, thinking });
+          }
+          rpc.notifyTopic(topic, "item/delta", {
+            sessionId,
+            turnId,
+            itemId,
+            delta: { type: "executor.thinking", text: delta },
+          });
+        },
+        complete: (ci) => finish(ci, false),
+      };
+    };
+
+    const startActivity = (actInput: {
+      activityId: string;
+      kind: string;
+      title: string;
+      detail?: string;
+    }): TurnExecutorActivityHandle => {
+      const safeActivityId = actInput.activityId.trim() !== "" ? actInput.activityId : newId("itm", now());
+      const safeKind = actInput.kind.trim() !== "" ? actInput.kind : "tool";
+      const safeTitle = actInput.title.trim() !== "" ? actInput.title : safeKind;
+      if (turnEnded || store.summary(sessionId) === undefined) {
+        return {
+          itemId: newId("itm", now()),
+          activityId: safeActivityId,
+          update() {},
+          complete() {},
+        };
+      }
+      const actTime = now();
+      const itemId = newId("itm", actTime);
+      let currentTitle = safeTitle;
+      let currentDetail = actInput.detail;
+      let currentOutput: string | undefined;
+      let currentDiffs = undefined as ExecutorActivityItem["diffs"];
+      let currentStatus: ExecutorActivityStatus = "running";
+      let closed = false;
+      const { result: evt } = store.write(sessionId, actTime, (append) =>
+        append({
+          type: "executor.activity_started",
+          turnId,
+          body: {
+            itemId,
+            activityId: safeActivityId,
+            executor: executorRef,
+            kind: safeKind,
+            title: safeTitle,
+            ...(actInput.detail === undefined ? {} : { detail: actInput.detail }),
+          },
+        }),
+      );
+      const live: ExecutorActivityItem = {
+        type: "executorActivity",
+        id: itemId,
+        activityId: safeActivityId,
+        executor: executorRef,
+        kind: safeKind,
+        title: safeTitle,
+        status: "running",
+        ...(actInput.detail === undefined ? {} : { detail: actInput.detail }),
+        startedAt: evt.createdAt,
+      };
+      liveItems.set(itemId, live);
+      rpc.notifyTopic(topic, "item/started", { sessionId, seq: evt.seq, turnId, item: live });
+
+      const finish = (
+        completeInput: Parameters<TurnExecutorActivityHandle["complete"]>[0],
+        fromAutoClose = false,
+      ): void => {
+        if (closed || (turnEnded && !fromAutoClose)) return;
+        closed = true;
+        openActivities.delete(autoClose);
+        liveItems.delete(itemId);
+        if (store.summary(sessionId) === undefined) return;
+        const doneTime = now();
+        const durationMs = Math.max(0, doneTime - evt.createdAt);
+        const rawTitle = completeInput.title ?? currentTitle;
+        const finalTitle = rawTitle.trim() !== "" ? rawTitle : currentTitle;
+        const finalDetail = completeInput.detail ?? currentDetail;
+        const rawOut = completeInput.output ?? currentOutput;
+        const finalOutput =
+          rawOut === undefined ? undefined : trimOutputTailSafe(rawOut, MAX_EXECUTOR_ACTIVITY_OUTPUT_CHARS);
+        const finalDiffs = completeInput.diffs ?? currentDiffs;
+        const { result: doneEvt } = store.write(sessionId, doneTime, (append) =>
+          append({
+            type: "executor.activity_ended",
+            turnId,
+            body: {
+              itemId,
+              activityId: safeActivityId,
+              status: completeInput.status,
+              title: finalTitle,
+              ...(finalDetail === undefined ? {} : { detail: finalDetail }),
+              ...(finalOutput === undefined ? {} : { output: finalOutput }),
+              ...(finalDiffs === undefined ? {} : { diffs: finalDiffs }),
+              durationMs,
+            },
+          }),
+        );
+        const completedItem: ExecutorActivityItem = {
+          type: "executorActivity",
+          id: itemId,
+          activityId: safeActivityId,
+          executor: executorRef,
+          kind: safeKind,
+          title: finalTitle,
+          status: completeInput.status,
+          ...(finalDetail === undefined ? {} : { detail: finalDetail }),
+          ...(finalOutput === undefined ? {} : { output: finalOutput }),
+          ...(finalDiffs === undefined ? {} : { diffs: finalDiffs }),
+          startedAt: evt.createdAt,
+          completedAt: doneEvt.createdAt,
+          durationMs,
+        };
+        rpc.notifyTopic(topic, "item/completed", { sessionId, seq: doneEvt.seq, turnId, item: completedItem });
+      };
+      const autoClose = (finalStatus: Exclude<TurnStatus, "running">): void => {
+        finish(
+          {
+            status:
+              finalStatus === "interrupted" || controller.signal.aborted
+                ? "interrupted"
+                : finalStatus === "failed"
+                  ? "error"
+                  : "unknown",
+          },
+          true,
+        );
+      };
+      openActivities.add(autoClose);
+
+      return {
+        itemId,
+        activityId: safeActivityId,
+        update(patch) {
+          if (closed || turnEnded) return;
+          if (patch.title !== undefined && patch.title.trim() !== "") currentTitle = patch.title;
+          if (patch.detail !== undefined) currentDetail = patch.detail;
+          if (patch.output !== undefined) {
+            currentOutput = trimOutputTailSafe(patch.output, MAX_EXECUTOR_ACTIVITY_OUTPUT_CHARS);
+          } else if (patch.appendOutput !== undefined) {
+            currentOutput = trimOutputTailSafe(
+              `${currentOutput ?? ""}${patch.appendOutput}`,
+              MAX_EXECUTOR_ACTIVITY_OUTPUT_CHARS,
+            );
+          }
+          if (patch.diffs !== undefined) currentDiffs = patch.diffs;
+          if (patch.status !== undefined) currentStatus = patch.status;
+          liveItems.set(itemId, {
+            type: "executorActivity",
+            id: itemId,
+            activityId: safeActivityId,
+            executor: executorRef,
+            kind: safeKind,
+            title: currentTitle,
+            status: currentStatus,
+            ...(currentDetail === undefined ? {} : { detail: currentDetail }),
+            ...(currentOutput === undefined ? {} : { output: currentOutput }),
+            ...(currentDiffs === undefined ? {} : { diffs: currentDiffs }),
+            startedAt: evt.createdAt,
+          });
+          rpc.notifyTopic(topic, "item/delta", {
+            sessionId,
+            turnId,
+            itemId,
+            delta: {
+              type: "executor.activity",
+              ...(patch.title !== undefined && patch.title.trim() !== "" ? { title: patch.title } : {}),
+              ...(patch.detail === undefined ? {} : { detail: patch.detail }),
+              ...(patch.output === undefined || currentOutput === undefined ? {} : { output: currentOutput }),
+              ...(patch.appendOutput === undefined ? {} : { appendOutput: patch.appendOutput }),
+              ...(patch.diffs === undefined ? {} : { diffs: patch.diffs }),
+              ...(patch.status === undefined ? {} : { status: patch.status }),
+            },
+          });
+        },
+        complete: (ci) => finish(ci, false),
+      };
+    };
+
+    const runPromise = (async (): Promise<void> => {
+      let status: Exclude<TurnStatus, "running"> = "completed";
+      let interruptReason: InterruptReason | undefined;
+      let errorMessage: string | undefined;
+      try {
+        try {
+          const result = await impl.runTurn({
+            sessionId,
+            turnId,
+            projectId,
+            cwd,
+            executor: executorRef,
+            input: {
+              text: input.text,
+              ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
+              ...(input.extraContexts !== undefined && input.extraContexts.length > 0
+                ? { extraContexts: input.extraContexts }
+                : {}),
+            },
+            signal: controller.signal,
+            priorTranscript: () => extractPortableTranscript(store.events(sessionId), { excludeTurnId: turnId }),
+            recordInput: (info) => {
+              if (turnEnded || store.summary(sessionId) === undefined) return;
+              store.write(sessionId, now(), (append) =>
+                append({
+                  type: "executor.input",
+                  turnId,
+                  body: {
+                    executor: executorRef,
+                    prompt: info.prompt,
+                    ...(info.handoffUsed === undefined ? {} : { handoffUsed: info.handoffUsed }),
+                    ...(info.handoffMessageCount === undefined
+                      ? {}
+                      : { handoffMessageCount: info.handoffMessageCount }),
+                    ...(info.handoffDeferred === undefined ? {} : { handoffDeferred: info.handoffDeferred }),
+                    ...(info.nativeThreadId === undefined ? {} : { nativeThreadId: info.nativeThreadId }),
+                  },
+                }),
+              );
+            },
+            startMessage,
+            startActivity,
+          });
+          status = result.status;
+          if (status === "interrupted") {
+            interruptReason = result.interruptReason ?? record.interruptReason ?? "user";
+          } else if (status === "failed" && result.error !== undefined) {
+            errorMessage = result.error;
+          }
+        } catch (error: unknown) {
+          if (controller.signal.aborted) {
+            status = "interrupted";
+            interruptReason = record.interruptReason ?? "user";
+          } else {
+            status = "failed";
+            errorMessage = error instanceof Error ? error.message : String(error);
+            this.ctx.logger.error("external turn executor failed", {
+              sessionId,
+              turnId,
+              executor: executorRef.kind,
+              error,
+            });
+          }
+        } finally {
+          turnEnded = true;
+          for (const closeAct of [...openActivities]) {
+            try {
+              closeAct(status);
+            } catch (closeErr) {
+              this.ctx.logger.error("failed to auto-close external activity", { sessionId, turnId, error: closeErr });
+            }
+          }
+          for (const closeMsg of [...openMessages]) {
+            try {
+              closeMsg(status);
+            } catch (closeErr) {
+              this.ctx.logger.error("failed to auto-close external message", { sessionId, turnId, error: closeErr });
+            }
+          }
+        }
+
+        if (store.summary(sessionId) === undefined) return;
+
+        // Await `onTurnFinishing` BEFORE persisting `turn.completed` so subscribers never observe a duplicate completion.
+        if (this.parts.onTurnFinishing !== undefined) {
+          await Promise.resolve(this.parts.onTurnFinishing({ sessionId, turnId, cwd, projectId, status })).catch(
+            () => {},
+          );
+        }
+        if (store.summary(sessionId) === undefined) return;
+
+        const endWritten = store.write(sessionId, now(), (append) =>
+          append({
+            type: "turn.completed",
+            turnId,
+            body: {
+              status,
+              ...(status === "interrupted" ? { interruptReason: interruptReason ?? "user" } : {}),
+              ...(status === "failed" && errorMessage !== undefined ? { error: errorMessage } : {}),
+            },
+          }),
+        );
+        if (status !== "completed" && store.pauseQueue(sessionId)) {
+          rpc.notify("session/queueUpdated", { sessionId, messages: store.listQueue(sessionId) });
+        }
+        if (this.activeExternalTurns.get(sessionId) === record) {
+          this.activeExternalTurns.delete(sessionId);
+        }
+        const doneTurn = completedTurn(turn, endWritten.result);
+        rpc.notifyTopic(topic, "turn/completed", { sessionId, seq: endWritten.result.seq, turn: doneTurn });
+        this.publish(endWritten.summary);
+        const hasQueuedMessages = store.peekNextQueued(sessionId) !== undefined;
+        this.parts.onTurnCompleted?.({
+          sessionId,
+          turnId,
+          cwd,
+          projectId,
+          status,
+          summary: endWritten.summary,
+          hasQueuedMessages,
+        });
+        if (status === "completed" && hasQueuedMessages) {
+          this.advanceQueuedTurnIfIdle(sessionId);
+        }
+      } finally {
+        if (this.activeExternalTurns.get(sessionId) === record) {
+          this.activeExternalTurns.delete(sessionId);
+        }
+      }
+    })();
+
+    record.promise = runPromise;
+    void runPromise.catch((error: unknown) => {
+      this.ctx.logger.error("unexpected external turn completion error", { sessionId, turnId, error });
+    });
+    return turnId;
+  }
+
   startTurn(
     sessionId: SessionId,
     input: {
@@ -1230,6 +2067,14 @@ export class SessionService extends Service {
     },
   ): TurnId {
     this.assertNotStarting(sessionId);
+    const summary = this.parts.store.requireSummary(sessionId);
+    if (summary.executor !== null) {
+      return this.startExternalTurn(sessionId, {
+        text: input.text,
+        ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
+        ...(input.extraContexts === undefined ? {} : { extraContexts: input.extraContexts }),
+      });
+    }
     return this.parts.runner.start(sessionId, {
       text: input.text,
       ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
@@ -1240,6 +2085,19 @@ export class SessionService extends Service {
   /** Starts an internal/system-initiated turn (e.g. async subagent wakeup) without injecting a synthetic `user.message`. */
   startSystemTurn(sessionId: SessionId, contexts: ReadonlyArray<{ source: string; text: string }>): TurnId {
     this.assertNotStarting(sessionId);
+    if (this.isRunning(sessionId)) {
+      throw new SokamiError(TurnErrorCode.alreadyRunning, "the session has a running turn", {
+        details: { sessionId },
+      });
+    }
+    const summary = this.parts.store.requireSummary(sessionId);
+    if (summary.executor !== null) {
+      throw new SokamiError(
+        TurnErrorCode.executorUnavailable,
+        "cannot start a native system turn while an external executor is assigned",
+        { details: { sessionId, kind: summary.executor.kind, id: summary.executor.id } },
+      );
+    }
     return this.parts.runner.start(sessionId, { systemContexts: contexts });
   }
 
@@ -1323,16 +2181,34 @@ export class SessionService extends Service {
         if (evaluated.blockReason !== undefined) {
           throw new SokamiError(TurnErrorCode.blockedByHook, evaluated.blockReason, { details: { sessionId } });
         }
-        if (this.parts.store.summary(sessionId) === undefined) {
+        const liveSummary = this.parts.store.summary(sessionId);
+        if (liveSummary === undefined) {
           throw new SokamiError(SessionErrorCode.notFound, "the session does not exist", { details: { sessionId } });
         }
         const collectedContexts = [...(input.extraContexts ?? []), ...evaluated.extraContexts];
-        const nextTurnId = this.parts.runner.start(sessionId, {
-          ...(editOf === undefined ? {} : { editOf }),
-          text: input.text,
-          ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
-          ...(collectedContexts.length > 0 ? { extraContexts: collectedContexts } : {}),
-        });
+        let nextTurnId: TurnId;
+        if (editOf === undefined && liveSummary.executor !== null) {
+          nextTurnId = this.startExternalTurn(sessionId, {
+            text: input.text,
+            ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
+            ...(collectedContexts.length > 0 ? { extraContexts: collectedContexts } : {}),
+          });
+        } else {
+          let rewoundExternalKinds: Set<string> | undefined;
+          if (editOf !== undefined) {
+            this.assertTurnEditableForExecutor(sessionId, editOf, liveSummary);
+            rewoundExternalKinds = this.collectExternalExecutorKindsFrom(sessionId, editOf);
+          }
+          nextTurnId = this.parts.runner.start(sessionId, {
+            ...(editOf === undefined ? {} : { editOf }),
+            text: input.text,
+            ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
+            ...(collectedContexts.length > 0 ? { extraContexts: collectedContexts } : {}),
+          });
+          if (rewoundExternalKinds !== undefined) {
+            this.forgetExternalExecutors(sessionId, rewoundExternalKinds);
+          }
+        }
         started = true;
         return nextTurnId;
       } catch (error) {
@@ -1373,15 +2249,28 @@ export class SessionService extends Service {
       const live = store.getQueuedMessage(sessionId, queued.id);
       if (live === undefined || !queuedMessageMatchesVersion(live, queued)) return;
       try {
-        this.parts.runner.start(sessionId, {
-          text: live.text,
-          ...(live.attachments === undefined ? {} : { attachments: live.attachments }),
-          delivery: "queue",
-          consumeQueued: live,
-        });
+        const currentSummary = store.requireSummary(sessionId);
+        if (currentSummary.executor !== null) {
+          this.startExternalTurn(sessionId, {
+            text: live.text,
+            ...(live.attachments === undefined ? {} : { attachments: live.attachments }),
+            delivery: "queue",
+            consumeQueued: live,
+          });
+        } else {
+          this.parts.runner.start(sessionId, {
+            text: live.text,
+            ...(live.attachments === undefined ? {} : { attachments: live.attachments }),
+            delivery: "queue",
+            consumeQueued: live,
+          });
+        }
         rpc.notify("session/queueUpdated", { sessionId, messages: store.listQueue(sessionId) });
       } catch (error) {
         this.ctx.logger.error("failed to start queued turn", { sessionId, error });
+        if (store.pauseQueue(sessionId)) {
+          rpc.notify("session/queueUpdated", { sessionId, messages: store.listQueue(sessionId) });
+        }
       }
       return;
     }
@@ -1449,7 +2338,13 @@ export class SessionService extends Service {
             return undefined;
           }
           if (store.summary(sessionId) === undefined) return undefined;
-          if (this.parts.runner.has(sessionId) || this.inflightCompactions.has(sessionId)) return undefined;
+          if (
+            this.parts.runner.has(sessionId) ||
+            this.activeExternalTurns.has(sessionId) ||
+            this.inflightCompactions.has(sessionId)
+          ) {
+            return undefined;
+          }
 
           const head = store.peekNextQueued(sessionId);
           if (head === undefined) {
@@ -1487,13 +2382,23 @@ export class SessionService extends Service {
 
           // Commit point: single atomic SQLite transaction deletes `target` and appends turn-start events before
           // `steerController` inspects any *remaining* steer messages.
-          const turnId = this.parts.runner.start(sessionId, {
-            text: target.text,
-            ...(target.attachments === undefined ? {} : { attachments: target.attachments }),
-            delivery: "queue",
-            ...(evaluated.extraContexts.length > 0 ? { extraContexts: evaluated.extraContexts } : {}),
-            consumeQueued: target,
-          });
+          const liveSummary = store.requireSummary(sessionId);
+          const turnId =
+            liveSummary.executor !== null
+              ? this.startExternalTurn(sessionId, {
+                  text: target.text,
+                  ...(target.attachments === undefined ? {} : { attachments: target.attachments }),
+                  ...(evaluated.extraContexts.length > 0 ? { extraContexts: evaluated.extraContexts } : {}),
+                  delivery: "queue",
+                  consumeQueued: target,
+                })
+              : this.parts.runner.start(sessionId, {
+                  text: target.text,
+                  ...(target.attachments === undefined ? {} : { attachments: target.attachments }),
+                  delivery: "queue",
+                  ...(evaluated.extraContexts.length > 0 ? { extraContexts: evaluated.extraContexts } : {}),
+                  consumeQueued: target,
+                });
           rpc.notify("session/queueUpdated", { sessionId, messages: store.listQueue(sessionId) });
           return turnId;
         }
@@ -1527,9 +2432,65 @@ export class SessionService extends Service {
     });
   }
 
+  private isExternalTurn(sessionId: SessionId, turnId: TurnId): boolean {
+    const events = this.parts.store.events(sessionId);
+    for (const evt of events) {
+      if (evt.type === "turn.started" && evt.turnId === turnId) {
+        return evt.body.executor !== undefined;
+      }
+    }
+    return false;
+  }
+
+  private assertTurnEditableForExecutor(sessionId: SessionId, turnId: TurnId, summary: SummaryState): void {
+    if (summary.executor !== null || this.isExternalTurn(sessionId, turnId)) {
+      throw new SokamiError(
+        TurnErrorCode.notEditable,
+        "Turns belonging to an external executor cannot be edited in place; fork the session instead.",
+        { details: { sessionId, turnId } },
+      );
+    }
+  }
+
   retryTurn(sessionId: SessionId, turnId: TurnId): TurnId {
     this.assertNotStarting(sessionId);
+    const summary = this.parts.store.requireSummary(sessionId);
+    if (summary.executor !== null || this.isExternalTurn(sessionId, turnId)) {
+      throw new SokamiError(
+        TurnErrorCode.retryUnsupported,
+        "Turns executed by an external agent cannot be retried directly.",
+        { details: { sessionId, turnId } },
+      );
+    }
     return this.parts.runner.start(sessionId, { retryOf: turnId });
+  }
+
+  private collectExternalExecutorKindsFrom(sessionId: SessionId, fromTurnId: TurnId): Set<string> {
+    const kinds = new Set<string>();
+    let after = false;
+    for (const evt of this.parts.store.events(sessionId)) {
+      if (evt.type === "turn.started" && evt.turnId === fromTurnId) {
+        after = true;
+      }
+      if (after && evt.type === "turn.started" && evt.body.executor !== undefined) {
+        kinds.add(evt.body.executor.kind);
+      }
+    }
+    return kinds;
+  }
+
+  private forgetExternalExecutors(sessionId: SessionId, kinds: ReadonlySet<string>): void {
+    for (const kind of kinds) {
+      const impl = this.turnExecutors.get(kind);
+      if (impl?.forget === undefined) continue;
+      void Promise.resolve(impl.forget(sessionId)).catch((error: unknown) => {
+        this.ctx.logger.warn("failed to forget external executor session state after edit rewind", {
+          sessionId,
+          kind,
+          error,
+        });
+      });
+    }
   }
 
   /** Edits an existing turn's user message in-place by rewinding the session tail from `turnId` and starting a new turn. */
@@ -1543,13 +2504,18 @@ export class SessionService extends Service {
     },
   ): TurnId {
     this.assertNotStarting(sessionId);
+    const summary = this.parts.store.requireSummary(sessionId);
+    this.assertTurnEditableForExecutor(sessionId, turnId, summary);
+    const rewoundExternalKinds = this.collectExternalExecutorKindsFrom(sessionId, turnId);
     this.parts.titles.abort(sessionId);
-    return this.parts.runner.start(sessionId, {
+    const nextTurnId = this.parts.runner.start(sessionId, {
       editOf: turnId,
       text: input.text,
       ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
       ...(input.extraContexts === undefined ? {} : { extraContexts: input.extraContexts }),
     });
+    this.forgetExternalExecutors(sessionId, rewoundExternalKinds);
+    return nextTurnId;
   }
 
   /** Evaluates registered `UserPromptSubmit` hooks before rewinding and restarting an edited turn in-place. */
@@ -1565,8 +2531,20 @@ export class SessionService extends Service {
     return this.runUserTurnAsync(sessionId, input, turnId);
   }
 
-  interruptTurn(sessionId: SessionId, turnId: TurnId): Promise<void> {
-    return this.parts.runner.interrupt(sessionId, turnId);
+  async interruptTurn(sessionId: SessionId, turnId: TurnId): Promise<void> {
+    const activeExternal = this.activeExternalTurns.get(sessionId);
+    if (activeExternal !== undefined) {
+      if (activeExternal.turnId !== turnId) {
+        throw new SokamiError(TurnErrorCode.notRunning, "the turn is not running", {
+          details: { sessionId, turnId },
+        });
+      }
+      activeExternal.interruptReason ??= "user";
+      activeExternal.controller.abort();
+      await activeExternal.promise;
+      return;
+    }
+    await this.parts.runner.interrupt(sessionId, turnId);
   }
 
   /** Stops the currently running or starting (UserPromptSubmit hook) turn on `sessionId`, if any. */
@@ -1577,6 +2555,12 @@ export class SessionService extends Service {
         sessionId,
         messages: this.parts.store.listQueue(sessionId),
       });
+    }
+    const activeExternal = this.activeExternalTurns.get(sessionId);
+    if (activeExternal !== undefined) {
+      activeExternal.interruptReason ??= "user";
+      activeExternal.controller.abort();
+      await activeExternal.promise;
     }
     await this.parts.runner.stop(sessionId);
   }
@@ -1594,7 +2578,7 @@ export class SessionService extends Service {
     }
     const attachments = input.attachments;
     const hasImages = attachments?.some((a) => a.kind === "image") ?? false;
-    if (hasImages) {
+    if (hasImages && summary.executor === null) {
       const model = models.getModel(summary.modelId);
       if (model !== undefined && !model.input.includes("image")) {
         throw new SokamiError(TurnErrorCode.imagesUnsupported, "the selected model does not support image inputs", {
@@ -1675,7 +2659,7 @@ export class SessionService extends Service {
     const { store, runner, models, now, rpc } = this.parts;
     const summary = store.requireSummary(sessionId);
     const existing = store.getQueuedMessage(sessionId, messageId);
-    if (existing?.attachments?.some((a) => a.kind === "image")) {
+    if (summary.executor === null && existing?.attachments?.some((a) => a.kind === "image")) {
       const model = models.getModel(summary.modelId);
       if (model !== undefined && !model.input.includes("image")) {
         throw new SokamiError(TurnErrorCode.imagesUnsupported, "the selected model does not support image inputs", {

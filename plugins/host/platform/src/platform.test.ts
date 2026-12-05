@@ -16,6 +16,7 @@ const PATHS = {
   data: "F:\\root\\data",
   credentials: "F:\\root\\credentials",
   logs: "F:\\root\\logs",
+  plugins: "F:\\root\\plugins",
 };
 
 interface Harness {
@@ -53,6 +54,7 @@ async function mount(onRequest: (method: string, params: unknown) => unknown = (
     },
   };
   const link: PlatformLink = {
+    appVersion: "0.1.0",
     paths: PATHS,
     transport: hostEnd,
     startFailure: startFailure.promise,

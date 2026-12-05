@@ -45,6 +45,9 @@ export function thinkingLabel(
 }
 
 function assistantMessageText(item: Item | undefined): string | null {
+  if (item?.type === "executorMessage") {
+    return item.text.trim() === "" ? null : item.text;
+  }
   if (item?.type !== "assistantMessage") return null;
   const texts: string[] = [];
   for (const block of item.blocks) {
@@ -130,11 +133,15 @@ function lastAssistant(items: readonly (Item | undefined)[]): AssistantMessageIt
 
 function runningLine(input: TurnFooterInput): StatusLine {
   if (!input.connected) return { kind: "disconnected" };
-  // While any tool call or pending plan proposal is actively running, the card itself shows live progress.
+  // While any tool call, external executor activity/stream, or pending plan proposal is actively running, the card itself shows live progress.
   if (
     input.items.some(
       (entry) =>
         (entry?.type === "toolCall" && entry.status === "running") ||
+        (entry?.type === "executorActivity" && entry.status === "running") ||
+        (entry?.type === "executorMessage" &&
+          entry.completedAt === undefined &&
+          (entry.text !== "" || (entry.thinking !== undefined && entry.thinking !== ""))) ||
         (entry?.type === "planProposal" && entry.status === "pending"),
     )
   ) {
@@ -177,7 +184,8 @@ export function turnFooter(input: TurnFooterInput): TurnFooter {
         : turn.interruptReason === "user"
           ? { kind: "stopped" }
           : { kind: "interrupted" };
-  const retry = !input.last || turn.superseded ? "hidden" : input.connected ? "enabled" : "disabled";
+  const retry =
+    !input.last || turn.superseded || turn.executor !== undefined ? "hidden" : input.connected ? "enabled" : "disabled";
   const info =
     turn.status === "completed" && item !== undefined && turn.completedAt !== undefined
       ? { item, durationMs: turn.completedAt - turn.startedAt }

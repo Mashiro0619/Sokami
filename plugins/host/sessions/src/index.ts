@@ -24,6 +24,7 @@ import { queuedMessages } from "./migrations/0003-queued-messages.ts";
 import { draftAttachments } from "./migrations/0004-draft-attachments.ts";
 import { stage3SessionMeta } from "./migrations/0005-stage3-session-meta.ts";
 import { queuePaused } from "./migrations/0006-queue-paused.ts";
+import { sessionExecutor } from "./migrations/0007-session-executor.ts";
 import { SessionSettingsKey, type SessionSummary, type TurnStatus } from "./protocol.ts";
 import { recoverTurns } from "./recover-turns.ts";
 import { registerRpc } from "./rpc.ts";
@@ -33,6 +34,13 @@ import { createSessionStore } from "./store.ts";
 import { type ProjectLookup, readSummary, registeredProject } from "./summary.ts";
 
 export type { SessionEvent } from "./events.ts";
+export type {
+  TurnExecutor,
+  TurnExecutorActivityHandle,
+  TurnExecutorMessageHandle,
+  TurnExecutorResult,
+  TurnExecutorRunContext,
+} from "./executor.ts";
 export type { SessionContextSource, StopGateHook } from "./run-turn.ts";
 export type { BeforeUserMessageDecision, BeforeUserMessageHook, SessionService } from "./service.ts";
 
@@ -115,6 +123,7 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     draftAttachments,
     stage3SessionMeta,
     queuePaused,
+    sessionExecutor,
   ]);
   const store = createSessionStore(ctx.storage, {
     onEventsCommitted: (sessionId, committed, summary) => {
@@ -356,6 +365,27 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
       } catch (error: unknown) {
         logger.error("event listeners failed", { event: "sessions/preCompact", error });
       }
+    },
+    onTurnStarted: (info) => {
+      ctx.emit("sessions/turnStarted", info);
+    },
+    onTurnFinishing: async (info) => {
+      try {
+        await ctx.parallel("sessions/turnFinishing", info);
+      } catch (error: unknown) {
+        logger.error("event listeners failed", { event: "sessions/turnFinishing", error });
+      }
+    },
+    onTurnCompleted: (info) => {
+      ctx.emit("sessions/turnCompleted", {
+        sessionId: info.sessionId,
+        turnId: info.turnId,
+        cwd: info.cwd,
+        projectId: info.projectId,
+        status: info.status,
+        summary: readSummary(info.summary, project),
+        ...(info.hasQueuedMessages === undefined ? {} : { hasQueuedMessages: info.hasQueuedMessages }),
+      });
     },
     setPermissionModeReader: (reader) => {
       permissionModeReader = reader;

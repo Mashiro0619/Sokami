@@ -21,6 +21,7 @@ import { queuedMessages } from "./migrations/0003-queued-messages.ts";
 import { draftAttachments } from "./migrations/0004-draft-attachments.ts";
 import { stage3SessionMeta } from "./migrations/0005-stage3-session-meta.ts";
 import { queuePaused } from "./migrations/0006-queue-paused.ts";
+import { sessionExecutor } from "./migrations/0007-session-executor.ts";
 import { createSessionStore } from "./store.ts";
 
 function baseRequest(overrides: Partial<ModelRequest> = {}): ModelRequest {
@@ -239,6 +240,7 @@ test("precomputeWarmCompaction runs without writing events and runSessionCompact
     draftAttachments,
     stage3SessionMeta,
     queuePaused,
+    sessionExecutor,
   ]);
   const store = createSessionStore(ctx.storage);
   const providerId = newId("mpr", 1);
@@ -413,6 +415,7 @@ test("store.fork strips inherited session.forked/worktree/meta_updated, projects
     draftAttachments,
     stage3SessionMeta,
     queuePaused,
+    sessionExecutor,
   ]);
   const store = createSessionStore(ctx.storage);
   const parentId = newId("ses", 10);

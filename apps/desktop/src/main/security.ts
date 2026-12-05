@@ -1,8 +1,9 @@
-// The page's own origin, the sokami:// file handler, and the navigation, window-open and permission rules.
+// The page's own origin, the sokami:// file handler (renderer + compiled external plugins), and navigation/permission rules.
 
-import { statSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { readFileSync, realpathSync, statSync } from "node:fs";
+import { extname, join, resolve, sep } from "node:path";
 import type { App, Protocol, Session } from "electron";
+import { isFullAbsolutePath } from "./data-root.ts";
 
 /** An origin as the main process compares it: Node's `URL` reports the origin of custom schemes as "null". */
 export interface PageOrigin {
@@ -18,6 +19,28 @@ export const APP_ORIGIN: PageOrigin = { protocol: `${APP_SCHEME}:`, host: "app" 
 
 /** The address of the packaged page. */
 export const APP_URL = `${APP_SCHEME}://app/index.html`;
+
+const PLUGIN_ID_RE = /^[a-z][a-z0-9-]{2,31}$/;
+const PLUGIN_REV_RE = /^rev-(\d+)$/;
+
+/** Strict filename allowlist under `.compiled/<id>/rev-<N>/` — never expose `host.mjs` to the renderer. */
+const COMPILED_DESKTOP_FILES: Readonly<Record<string, string>> = {
+  "desktop.mjs": "text/javascript; charset=utf-8",
+  "desktop.css": "text/css; charset=utf-8",
+};
+
+const ASSET_MIME: Readonly<Record<string, string>> = {
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
+};
 
 /** Turns the dev server address into an origin. */
 export function originOf(url: string): PageOrigin {
@@ -36,8 +59,158 @@ export function isOwnOrigin(url: string, origins: readonly PageOrigin[]): boolea
   return origins.some((origin) => origin.protocol === parsed.protocol && origin.host === parsed.host);
 }
 
-/** Where a sokami:// request leads: a file inside the renderer output, or the status to answer with. */
-export type AssetResolution = { status: 200; path: string } | { status: 403 } | { status: 404 };
+/** Whether a top-level navigation target is allowed. Plugin subpaths (e.g. `.svg`) are never navigable documents. */
+export function isAllowedNavigation(url: string, origins: readonly PageOrigin[]): boolean {
+  if (!isOwnOrigin(url, origins)) return false;
+  try {
+    const parsed = new URL(url);
+    return !parsed.pathname.startsWith("/plugins/");
+  } catch {
+    return false;
+  }
+}
+
+/** Where a sokami:// request leads: a file inside the renderer or plugin output, or the status to answer with. */
+export type AssetResolution =
+  | { status: 200; path: string; contentType?: string; pluginAsset?: true; sandbox?: true }
+  | { status: 403 }
+  | { status: 404 };
+
+function isWithinRealDir(target: string, root: string): boolean {
+  const normRoot = process.platform === "win32" ? root.toLowerCase() : root;
+  const normTarget = process.platform === "win32" ? target.toLowerCase() : target;
+  const prefix = normRoot.endsWith(sep) ? normRoot : normRoot + sep;
+  return normTarget.startsWith(prefix);
+}
+
+function resolveContainedFile(
+  baseDir: string,
+  relSegments: readonly string[],
+  mimeTable: Readonly<Record<string, string>>,
+  options?: { readonly parentRoot?: string; readonly sandbox?: true },
+): AssetResolution {
+  if (relSegments.length === 0) return { status: 404 };
+  for (const seg of relSegments) {
+    if (seg === "" || seg === "." || seg === ".." || seg.includes("\\") || seg.includes("/") || seg.includes("\0")) {
+      return { status: 403 };
+    }
+  }
+  let baseReal: string;
+  try {
+    baseReal = realpathSync.native(resolve(baseDir));
+  } catch {
+    return { status: 404 };
+  }
+  if (options?.parentRoot !== undefined) {
+    let parentReal: string;
+    try {
+      parentReal = realpathSync.native(resolve(options.parentRoot));
+    } catch {
+      return { status: 404 };
+    }
+    if (!isWithinRealDir(baseReal, parentReal)) return { status: 403 };
+  }
+  const candidate = resolve(baseReal, ...relSegments);
+  if (!isWithinRealDir(candidate, baseReal)) return { status: 403 };
+
+  let targetReal: string;
+  try {
+    targetReal = realpathSync.native(candidate);
+  } catch {
+    return { status: 404 };
+  }
+  if (!isWithinRealDir(targetReal, baseReal)) return { status: 403 };
+  try {
+    if (!statSync(targetReal).isFile()) return { status: 404 };
+  } catch {
+    return { status: 404 };
+  }
+  const ext = extname(targetReal).toLowerCase();
+  const contentType = mimeTable[ext];
+  if (contentType === undefined) return { status: 403 };
+  const sandbox = options?.sandbox === true || ext === ".svg";
+  return { status: 200, path: targetReal, contentType, pluginAsset: true, ...(sandbox ? { sandbox: true } : {}) };
+}
+
+interface PluginRouteEntry {
+  readonly assetsRoot?: string;
+  readonly activeRev?: number;
+}
+
+function readPluginRoute(pluginsDir: string, pluginId: string): PluginRouteEntry | undefined {
+  const routesPath = join(pluginsDir, ".compiled", "routes.json");
+  try {
+    const parsed = JSON.parse(readFileSync(routesPath, "utf8")) as unknown;
+    if (typeof parsed !== "object" || parsed === null || !Object.hasOwn(parsed, pluginId)) return undefined;
+    const entry = (parsed as Record<string, unknown>)[pluginId];
+    if (typeof entry !== "object" || entry === null) return undefined;
+    const rawRoot = (entry as { assetsRoot?: unknown }).assetsRoot;
+    const rawRev = (entry as { activeRev?: unknown }).activeRev;
+    const assetsRoot = typeof rawRoot === "string" && isFullAbsolutePath(rawRoot) ? rawRoot : undefined;
+    const activeRev = typeof rawRev === "number" && Number.isInteger(rawRev) && rawRev >= 0 ? rawRev : undefined;
+    return {
+      ...(assetsRoot !== undefined ? { assetsRoot } : {}),
+      ...(activeRev !== undefined ? { activeRev } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Resolves a `sokami://app/plugins/...` request against either:
+ * - `<pluginsDir>/.compiled/<id>/rev-<N>/{desktop.mjs,desktop.css}` (never `host.mjs`, verified within `.compiled` and active `routes.json` rev when recorded), or
+ * - `<routes[id].assetsRoot>/<relPath>` (static plugin assets only; JS/HTML forbidden; served with sandboxed CSP).
+ */
+export function resolvePluginAsset(pluginsDir: string, requestUrl: string): AssetResolution {
+  let pathname: string;
+  try {
+    const parsed = new URL(requestUrl);
+    if (parsed.protocol !== APP_ORIGIN.protocol || parsed.host !== APP_ORIGIN.host) return { status: 403 };
+    pathname = decodeURIComponent(parsed.pathname);
+  } catch {
+    return { status: 403 };
+  }
+  if (pathname.includes("\0") || pathname.includes("\\")) return { status: 403 };
+  if (!pathname.startsWith("/plugins/")) return { status: 404 };
+
+  const parts = pathname.slice("/plugins/".length).split("/");
+  const pluginId = parts[0];
+  const bucket = parts[1];
+  const rest = parts.slice(2);
+  if (pluginId === undefined || !PLUGIN_ID_RE.test(pluginId) || bucket === undefined) {
+    return { status: 403 };
+  }
+  const revMatch = PLUGIN_REV_RE.exec(bucket);
+  if (revMatch !== null) {
+    const requestedRev = Number(revMatch[1]);
+    if (rest.length !== 1) return { status: 403 };
+    const filename = rest[0];
+    if (filename === undefined || !Object.hasOwn(COMPILED_DESKTOP_FILES, filename)) {
+      return { status: 403 };
+    }
+    const route = readPluginRoute(pluginsDir, pluginId);
+    if (route === undefined || (route.activeRev !== undefined && route.activeRev !== requestedRev)) {
+      return { status: 404 };
+    }
+    const compiledRoot = join(pluginsDir, ".compiled");
+    return resolveContainedFile(
+      join(compiledRoot, pluginId, bucket),
+      rest,
+      {
+        ".mjs": "text/javascript; charset=utf-8",
+        ".css": "text/css; charset=utf-8",
+      },
+      { parentRoot: compiledRoot },
+    );
+  }
+  if (bucket === "assets") {
+    const route = readPluginRoute(pluginsDir, pluginId);
+    if (route?.assetsRoot === undefined) return { status: 404 };
+    return resolveContainedFile(route.assetsRoot, rest, ASSET_MIME, { sandbox: true });
+  }
+  return { status: 403 };
+}
 
 /** Resolves a request URL against the renderer output directory; nothing outside that directory is ever served. */
 export function resolveAsset(root: string, requestUrl: string): AssetResolution {
@@ -61,16 +234,76 @@ export function resolveAsset(root: string, requestUrl: string): AssetResolution 
   return { status: 200, path: target };
 }
 
+export interface ServeAssetOptions {
+  /** `<root>/plugins` directory used to serve `/plugins/<id>/...` requests. */
+  readonly pluginsDir?: string;
+  /** Unpackaged Vite dev origin (e.g. `http://localhost:5173`) allowed via CORS on `/plugins/...` only. */
+  readonly devOrigin?: string;
+  /** Returns `true` when external plugins are currently disabled (Safe Mode). */
+  readonly isSafeMode?: () => boolean;
+}
+
 /** Answers one sokami:// request. `fetchFile` reads a file as a response with its content type. */
 export async function serveAsset(
   root: string,
   request: { method: string; url: string },
   fetchFile: (path: string) => Promise<Response>,
+  options: ServeAssetOptions = {},
 ): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") return new Response(null, { status: 405 });
-  const resolved = resolveAsset(root, request.url);
+  let pathname = "";
+  try {
+    const parsed = new URL(request.url);
+    if (parsed.protocol !== APP_ORIGIN.protocol || parsed.host !== APP_ORIGIN.host) {
+      return new Response(null, { status: 403 });
+    }
+    pathname = parsed.pathname;
+  } catch {
+    return new Response(null, { status: 403 });
+  }
+
+  const isPluginPath = options.pluginsDir !== undefined && pathname.startsWith("/plugins/");
+  if (isPluginPath && options.isSafeMode?.() === true) {
+    return new Response(null, { status: 403 });
+  }
+  const resolved = isPluginPath
+    ? resolvePluginAsset(options.pluginsDir as string, request.url)
+    : resolveAsset(root, request.url);
   if (resolved.status !== 200) return new Response(null, { status: resolved.status });
-  return fetchFile(resolved.path);
+
+  const response = await fetchFile(resolved.path);
+  if (!resolved.pluginAsset) {
+    if (request.method === "HEAD") {
+      void response.body?.cancel();
+      return new Response(null, {
+        status: response.status,
+        statusText: response.statusText,
+        headers: response.headers,
+      });
+    }
+    return response;
+  }
+
+  const headers = new Headers(response.headers);
+  if (resolved.contentType !== undefined) headers.set("Content-Type", resolved.contentType);
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("Cache-Control", "no-store");
+  if (resolved.sandbox === true) {
+    headers.set("Content-Security-Policy", "default-src 'none'; sandbox");
+  }
+  if (options.devOrigin !== undefined && options.devOrigin !== "null") {
+    headers.set("Access-Control-Allow-Origin", options.devOrigin);
+    headers.set("Vary", "Origin");
+  }
+  if (request.method === "HEAD") {
+    void response.body?.cancel();
+    return new Response(null, { status: response.status, statusText: response.statusText, headers });
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
 }
 
 /** The only permission ever granted: the copy button's clipboard write, for the main frame of the page itself. */
@@ -86,7 +319,10 @@ export function allowPermission(
 /** Registers the scheme as standard and secure. Must run before the app is ready. */
 export function registerAppScheme(protocol: Protocol): void {
   protocol.registerSchemesAsPrivileged([
-    { scheme: APP_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true } },
+    {
+      scheme: APP_SCHEME,
+      privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
+    },
   ]);
 }
 
@@ -96,15 +332,26 @@ export interface SecurityOptions {
   session: Session;
   /** The renderer output directory. */
   rendererRoot: string;
+  /** External plugins directory (`<root>/plugins`). */
+  pluginsDir?: string;
+  /** Dev server origin when unpackaged (`http://localhost:<port>`). */
+  devOrigin?: string;
+  /** Returns `true` when external plugins are disabled (Safe Mode). */
+  isSafeMode?: () => boolean;
   origins: readonly PageOrigin[];
   fetchFile(path: string): Promise<Response>;
 }
 
 /** Installs the file handler, both permission handlers, and the per-webContents navigation rules. */
 export function installSecurity(options: SecurityOptions): void {
-  const { app, protocol, session, rendererRoot, origins, fetchFile } = options;
+  const { app, protocol, session, rendererRoot, pluginsDir, devOrigin, isSafeMode, origins, fetchFile } = options;
+  const serveOptions: ServeAssetOptions = {
+    ...(pluginsDir !== undefined ? { pluginsDir } : {}),
+    ...(devOrigin !== undefined ? { devOrigin } : {}),
+    ...(isSafeMode !== undefined ? { isSafeMode } : {}),
+  };
 
-  protocol.handle(APP_SCHEME, (request) => serveAsset(rendererRoot, request, fetchFile));
+  protocol.handle(APP_SCHEME, (request) => serveAsset(rendererRoot, request, fetchFile, serveOptions));
 
   // Both are required: without them Electron grants every permission request.
   session.setPermissionRequestHandler((_webContents, permission, callback, details) => {
@@ -116,7 +363,7 @@ export function installSecurity(options: SecurityOptions): void {
 
   app.on("web-contents-created", (_event, contents) => {
     contents.on("will-navigate", (event, url) => {
-      if (!isOwnOrigin(url, origins)) event.preventDefault();
+      if (!isAllowedNavigation(url, origins)) event.preventDefault();
     });
     // Blocked addresses are not handed to the system browser: the only way out is the native open-external call.
     contents.setWindowOpenHandler(() => ({ action: "deny" }));

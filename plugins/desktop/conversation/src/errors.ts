@@ -97,6 +97,8 @@ const TURN = {
   reasoningUnsupported: "turn.reasoning_unsupported",
   imagesUnsupported: "turn.images_unsupported",
   blockedByHook: "turn.blocked_by_hook",
+  retryUnsupported: "turn.retry_unsupported",
+  executorUnavailable: "turn.executor_unavailable",
 } as const satisfies Record<string, TurnErrorCode>;
 const SESSION = {
   notFound: "session.not_found",
@@ -133,6 +135,8 @@ export function retryError(error: unknown): ShownError {
       return { message: "conversation.retry.notLast", details: null };
     case TURN.notRetryable:
       return { message: "conversation.retry.notRetryable", details: null };
+    case TURN.retryUnsupported:
+      return { message: "conversation.retry.retryUnsupported", details: null };
     case SESSION.compactionRunning:
       return { message: "conversation.retry.compactionRunning", details: null };
     case SESSION_NOT_FOUND:

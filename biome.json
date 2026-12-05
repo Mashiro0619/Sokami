@@ -74,6 +74,16 @@
           }
         }
       }
+    },
+    {
+      "includes": ["extensions/**"],
+      "linter": {
+        "rules": {
+          "correctness": {
+            "noUndeclaredDependencies": "off"
+          }
+        }
+      }
     }
   ],
   "vcs": {

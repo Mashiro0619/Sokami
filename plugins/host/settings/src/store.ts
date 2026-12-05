@@ -11,7 +11,8 @@ export const MAX_KEY_LENGTH = 128;
 /** The longest serialized value. */
 export const MAX_VALUE_LENGTH = 65536;
 
-const HOST_KEY = /^[a-z][a-z0-9-]*\.[a-z][a-zA-Z0-9]*$/;
+const HOST_KEY = /^(?:ext\.[a-z][a-z0-9-]{2,31}|[a-z][a-z0-9-]*)\.[a-z][a-zA-Z0-9]*$/;
+const EXT_SETTING_PREFIX = /^(?:view\.)?ext\.[a-z][a-z0-9-]{2,31}\.$/;
 const VIEW_PREFIX = "view.";
 
 /** A declaration with the value types erased; the typed surface is `SettingsService`. */
@@ -50,6 +51,8 @@ export interface SettingsStore {
   values(): { [key: string]: JsonValue };
   /** What `settings/set` does: `view.` keys are saved as they are, Host keys are checked against their schema. */
   setFromConnection(key: string, value: JsonValue): void;
+  /** Internal cleanup for uninstalled external plugins: deletes persisted rows matching `ext.<id>.` or `view.ext.<id>.`. */
+  deleteByPrefix(prefix: string): number;
 }
 
 /** Runs the migration, reads the whole table into memory and returns the store. */
@@ -101,10 +104,12 @@ export function createStore(options: StoreOptions): SettingsStore {
   return {
     declare(owner, key, definition) {
       // `view.` belongs to the desktop plugins: a Host key there would be saved without its schema.
-      const own = HOST_KEY.test(key) && !key.startsWith(VIEW_PREFIX) && key.slice(0, key.indexOf(".")) === owner;
+      const lastDot = key.lastIndexOf(".");
+      const keyOwner = lastDot > 0 ? key.slice(0, lastDot) : "";
+      const own = HOST_KEY.test(key) && !key.startsWith(VIEW_PREFIX) && keyOwner === owner;
       if (key.length > MAX_KEY_LENGTH || !own) {
-        const first = key.includes(".") ? key.slice(0, key.indexOf(".")) : key;
-        throw new Error(`setting "${key}" must be declared by plugin "${first}"`);
+        const expected = keyOwner !== "" ? keyOwner : key;
+        throw new Error(`setting "${key}" must be declared by plugin "${expected}"`);
       }
       if (declared.has(key)) throw new Error(`setting "${key}" is already declared`);
       if (!definition.schema.safeParse(definition.default).success) {
@@ -192,6 +197,32 @@ export function createStore(options: StoreOptions): SettingsStore {
         });
       }
       this.set(key, parsed.data);
+    },
+
+    deleteByPrefix(prefix) {
+      if (!EXT_SETTING_PREFIX.test(prefix)) {
+        throw new Error(`settings: deleteByPrefix only permits "ext.<id>." or "view.ext.<id>.", got "${prefix}"`);
+      }
+      const keysToDelete: string[] = [];
+      for (const key of saved.keys()) {
+        if (key.startsWith(prefix)) keysToDelete.push(key);
+      }
+      // Escape SQL LIKE wildcards so prefix matching also deletes any rows whose JSON failed to parse on boot.
+      const escapedPrefix = prefix.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_");
+      const removeStmt = storage.prepare("DELETE FROM settings_entry WHERE key LIKE ? ESCAPE '\\'");
+      let deletedChanges = 0;
+      storage.transaction(() => {
+        const res = removeStmt.run(`${escapedPrefix}%`);
+        deletedChanges = Number(res.changes);
+      });
+      // Mutate in-memory maps only after SQLite commits successfully.
+      for (const key of keysToDelete) {
+        saved.delete(key);
+      }
+      for (const key of [...declared.keys()]) {
+        if (key.startsWith(prefix)) declared.delete(key);
+      }
+      return Math.max(keysToDelete.length, deletedChanges);
     },
   };
 }

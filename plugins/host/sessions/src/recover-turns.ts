@@ -62,6 +62,10 @@ export function recoverTurns(store: SessionStore, now: () => number): number {
     const resolvedCallKeys = new Set<string>();
     const proposedPlans = new Map<string, EventOf<"plan.proposed">>();
     const resolvedPlanIds = new Set<string>();
+    const startedExecutorMsgs = new Map<ItemId, EventOf<"executor.message_started">>();
+    const completedExecutorMsgs = new Set<ItemId>();
+    const startedExecutorActivities = new Map<ItemId, EventOf<"executor.activity_started">>();
+    const endedExecutorActivities = new Set<ItemId>();
     const assistantSteps: EventOf<"assistant.message">[] = [];
     const stepCwds = new Map<StepId, string>();
 
@@ -79,6 +83,14 @@ export function recoverTurns(store: SessionStore, now: () => number): number {
         proposedPlans.set(event.body.planId, event);
       } else if (event.type === "plan.resolved") {
         resolvedPlanIds.add(event.body.planId);
+      } else if (event.type === "executor.message_started") {
+        startedExecutorMsgs.set(event.body.itemId, event);
+      } else if (event.type === "executor.message") {
+        completedExecutorMsgs.add(event.body.itemId);
+      } else if (event.type === "executor.activity_started") {
+        startedExecutorActivities.set(event.body.itemId, event);
+      } else if (event.type === "executor.activity_ended") {
+        endedExecutorActivities.add(event.body.itemId);
       }
     }
 
@@ -174,6 +186,34 @@ export function recoverTurns(store: SessionStore, now: () => number): number {
             itemId: proposal.body.itemId,
             planId: proposal.body.planId,
             status: "cancelled",
+          },
+        });
+      }
+
+      // 3b. Close any dangling external executor messages and activities honestly (`unknown` outcome on crash).
+      for (const [msgItemId, startedMsg] of startedExecutorMsgs) {
+        if (completedExecutorMsgs.has(msgItemId)) continue;
+        append({
+          type: "executor.message",
+          turnId: turn.id,
+          body: {
+            itemId: msgItemId,
+            executor: startedMsg.body.executor,
+            text: "",
+            outcome: "interrupted",
+          },
+        });
+      }
+      for (const [actItemId, startedAct] of startedExecutorActivities) {
+        if (endedExecutorActivities.has(actItemId)) continue;
+        append({
+          type: "executor.activity_ended",
+          turnId: turn.id,
+          body: {
+            itemId: actItemId,
+            activityId: startedAct.body.activityId,
+            status: "unknown",
+            durationMs: Math.max(0, time - startedAct.createdAt),
           },
         });
       }

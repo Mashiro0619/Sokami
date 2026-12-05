@@ -1,6 +1,6 @@
 // The ipcMain handlers behind window.sokami: the sender check, the argument schemas, and what each channel does.
 
-import { writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import type { BrowserWindow, Dialog, IpcMain, IpcMainInvokeEvent, NativeTheme, Shell, WebContents } from "electron";
 import { z } from "zod";
 import {
@@ -13,6 +13,7 @@ import {
   type NativeNotificationPayload,
   type NativePaths,
   type OpenInIdeRequest,
+  type RelaunchOptions,
   type SystemFont,
   type Theme,
 } from "../shared/ipc.ts";
@@ -69,7 +70,11 @@ export const ipcSchemas = {
   "sokami:host:connect": none,
   "sokami:host:status": none,
   "sokami:host:restart": none,
-  "sokami:host:force-restart": none,
+  "sokami:host:force-restart": z.union([
+    none,
+    z.tuple([z.strictObject({ disablePlugins: z.boolean().exactOptional() })]),
+  ]),
+  "sokami:app:relaunch": z.union([none, z.tuple([z.strictObject({ safeMode: z.boolean().exactOptional() })])]),
   "sokami:window:is-focused": none,
   "sokami:window:flash-frame": z.tuple([z.boolean()]),
   "sokami:window:set-title-bar-overlay": z.tuple([z.strictObject({ color, symbolColor: color })]),
@@ -122,7 +127,7 @@ export const ipcSchemas = {
   ]),
   "sokami:shell:open-external": z.tuple([externalUrl]),
   "sokami:shell:show-item-in-folder": z.tuple([absolutePath]),
-  "sokami:shell:open-folder": z.tuple([z.enum(["root", "data", "logs"])]),
+  "sokami:shell:open-folder": z.tuple([z.enum(["root", "data", "logs", "plugins"])]),
   "sokami:storage:inspect-target": z.tuple([absolutePath]),
   "sokami:storage:change-home": z.tuple([
     z.strictObject({
@@ -197,9 +202,11 @@ export interface IpcOptions {
   host: {
     status(): HostStatus;
     restart(): Promise<void>;
-    forceRestart(): Promise<void>;
+    forceRestart(options?: { readonly disablePlugins?: boolean }): Promise<void>;
     connect(deliver: (port: Electron.MessagePortMain) => void): void;
   };
+  /** Relaunches the desktop application (optional when omitted in unit tests). */
+  relaunchApp?(options?: RelaunchOptions): Promise<void> | void;
   /** Stores the resolved theme in window-state.json; throws when the file cannot be written. */
   rememberTheme(resolved: Theme): void;
   /** Enumerates font families installed on the OS. */
@@ -270,8 +277,12 @@ export function registerIpc(options: IpcOptions): void {
     return undefined;
   });
 
-  handle("sokami:host:force-restart", async () => {
-    await host.forceRestart();
+  handle("sokami:host:force-restart", async (_event, restartOptions) => {
+    await host.forceRestart(restartOptions);
+    return undefined;
+  });
+  handle("sokami:app:relaunch", async (_event, relaunchOptions) => {
+    await options.relaunchApp?.(relaunchOptions);
     return undefined;
   });
 
@@ -370,6 +381,9 @@ export function registerIpc(options: IpcOptions): void {
     return undefined;
   });
   handle("sokami:shell:open-folder", async (_event, which) => {
+    if (which === "plugins") {
+      await mkdir(paths.plugins, { recursive: true });
+    }
     const failure = await shell.openPath(paths[which]);
     if (failure !== "") throw new Error(failure);
     return undefined;
@@ -380,6 +394,7 @@ export function registerIpc(options: IpcOptions): void {
     root: paths.root,
     data: paths.data,
     logs: paths.logs,
+    plugins: paths.plugins,
     source: paths.source,
   }));
 }

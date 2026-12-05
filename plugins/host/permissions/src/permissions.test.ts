@@ -1858,3 +1858,96 @@ test("Guardian passes configured reasoning level and raises maxOutputTokens cap 
   assert.equal(capturedReasoning, "medium");
   assert.equal(capturedMaxTokens, 2048);
 });
+
+test("askExternal: queues custom choices, forwards choiceId without mutating internal rules, rejects invalid choiceId & cancels on abort", async (t) => {
+  const env = await mountTestEnv(t);
+  const sessionId = newId("ses");
+  const turnId = newId("trn");
+  env.knownSessions.add(sessionId);
+
+  // Empty choices fail fast.
+  await assert.rejects(
+    () =>
+      env.service.askExternal({
+        sessionId,
+        turnId,
+        toolName: "acp.shell",
+        title: "Run tests",
+        externalAgentName: "Codex ACP",
+        choices: [],
+      }),
+    (err: unknown) => (err as { code?: string })?.code === PermissionErrorCode.invalidPattern,
+  );
+
+  const rulesBefore = env.service.listRules().length;
+  const askPromise = env.service.askExternal({
+    sessionId,
+    turnId,
+    toolName: "acp.shell",
+    title: "Run pnpm test",
+    description: "Execute workspace unit tests",
+    command: "pnpm test",
+    riskLevel: "medium",
+    externalAgentName: "Codex ACP",
+    choices: [
+      { id: "allow_once", label: "Allow once", kind: "allow" },
+      { id: "allow_always_acp", label: "Always allow in Codex", kind: "allow_always" },
+      { id: "deny_acp", label: "Reject", kind: "reject" },
+    ],
+  });
+
+  await new Promise((r) => setTimeout(r, 20));
+  const pending = env.service.listPending(sessionId).approvals;
+  assert.equal(pending.length, 1);
+  const first = pending[0];
+  assert.ok(first !== undefined);
+  assert.equal(first.externalAgentName, "Codex ACP");
+  assert.equal(first.canAlwaysAllow, false);
+  assert.equal(first.choices?.length, 3);
+
+  // Unknown choiceId is rejected and keeps approval pending.
+  assert.throws(
+    () => env.service.respondApproval({ approvalId: first.id, decision: "allow_once", choiceId: "nope" }),
+    (err: unknown) => (err as { code?: string })?.code === PermissionErrorCode.invalidPattern,
+  );
+  assert.equal(env.service.listPending(sessionId).approvals.length, 1);
+
+  // Selecting allow_always external choice resolves with exact choiceId and NEVER inserts into Sokami rules!
+  env.service.respondApproval({
+    approvalId: first.id,
+    decision: "allow_always",
+    choiceId: "allow_always_acp",
+  });
+  const selected = await askPromise;
+  assert.deepEqual(selected, { outcome: "selected", choiceId: "allow_always_acp" });
+  assert.equal(env.service.listRules().length, rulesBefore);
+  assert.equal(env.service.listPending(sessionId).approvals.length, 0);
+
+  const resolvedNote = env.notifications.findLast((n) => n.method === "approval/resolved");
+  assert.deepEqual(resolvedNote?.params, {
+    approvalId: first.id,
+    sessionId,
+    decision: "allow_always",
+    choiceId: "allow_always_acp",
+  });
+
+  // Aborting signal cancels cleanly and broadcasts approval/resolved with decision=cancelled.
+  const ac = new AbortController();
+  const abortPromise = env.service.askExternal({
+    sessionId,
+    turnId,
+    toolName: "acp.edit",
+    title: "Edit file",
+    externalAgentName: "Claude Agent",
+    choices: [
+      { id: "ok", label: "Allow", kind: "allow" },
+      { id: "no", label: "Deny", kind: "reject" },
+    ],
+    signal: ac.signal,
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(env.service.listPending(sessionId).approvals.length, 1);
+  ac.abort();
+  assert.deepEqual(await abortPromise, { outcome: "cancelled" });
+  assert.equal(env.service.listPending(sessionId).approvals.length, 0);
+});

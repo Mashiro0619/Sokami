@@ -54,7 +54,7 @@ export const zhCN = {
   "panel.overview.mcpEmpty": "未配置",
   "panel.settings.title": "工作台",
   "panel.settings.keywords":
-    "工作台 面板 外部 编辑器 IDE VS Code Cursor Windsurf Antigravity JetBrains 终端 Diff 审查 诊断 LSP",
+    "工作台 面板 外部 编辑器 IDE VS Code Cursor Windsurf Antigravity JetBrains 终端 Diff 审查 诊断",
   "panel.settings.ideGroup": "外部编辑器",
   "panel.settings.preferredIde": "默认编辑器",
   "panel.settings.preferredIdeDesc": "点击标题栏“打开”或在文件树、编辑器中跳转时使用的外部工具。",

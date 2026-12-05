@@ -7,6 +7,7 @@ import type { TurnView } from "@sokami/desktop-sessions";
 import type { KeyedSourceHook } from "@sokami/desktop-slots";
 import type { Item, SessionMarker, ToolCallItem } from "@sokami/host-sessions/protocol";
 import { Alert, AlertDescription } from "@sokami/ui-desktop/components/alert";
+import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@sokami/ui-desktop/components/collapsible";
 import {
@@ -25,7 +26,7 @@ import {
   TraceLine,
   TraceTitle,
 } from "@sokami/ui-desktop/components/trace";
-import { ChevronRight, CircleAlert, FilePenLine, FolderSearch, Layers, Terminal } from "lucide-react";
+import { Bot, ChevronRight, CircleAlert, FilePenLine, FolderSearch, Layers, Terminal } from "lucide-react";
 import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
 import type { TurnItems, TurnItemsKey } from "../items-source.ts";
 import type { PerformanceUsageMode, ThinkingDisplayMode } from "../settings.ts";
@@ -338,7 +339,14 @@ export function Turn(props: TurnProps) {
   // Only a turn that has nothing to show yet (or is counting down an auto-retry) ticks its clock.
   const waiting =
     turn.status === "running" &&
-    !items.some((item) => (item?.type === "assistantMessage" && item.blocks.length > 0) || item?.type === "toolCall");
+    !items.some(
+      (item) =>
+        (item?.type === "assistantMessage" && item.blocks.length > 0) ||
+        item?.type === "toolCall" ||
+        item?.type === "executorActivity" ||
+        (item?.type === "executorMessage" &&
+          (item.text !== "" || (item.thinking !== undefined && item.thinking !== ""))),
+    );
   const retrying =
     turn.status === "running" && items.some((item) => item?.type === "assistantMessage" && item.retrying !== undefined);
   const now = useNow(waiting || retrying);
@@ -355,7 +363,13 @@ export function Turn(props: TurnProps) {
     props.renderItem({
       sessionId,
       item,
-      turn: { id: turn.id, status: turn.status, superseded: turn.superseded, last },
+      turn: {
+        id: turn.id,
+        status: turn.status,
+        superseded: turn.superseded,
+        last,
+        ...(turn.executor === undefined ? {} : { executor: turn.executor }),
+      },
       streaming: item.completedAt === undefined,
       showTraceIcons: props.showTraceIcons,
       ...(renderMode === "all" ? {} : { renderMode }),
@@ -364,6 +378,14 @@ export function Turn(props: TurnProps) {
   return (
     <ContextMenu disabled={!footer.copy && footer.retry === "hidden" && footer.fork === "hidden"}>
       <ContextMenuTrigger className="group/turn flex flex-col gap-4 select-text">
+        {turn.executor !== undefined ? (
+          <div className="-mb-2 flex items-center gap-1.5">
+            <Badge variant="outline" className="gap-1 text-xs font-normal text-muted-foreground">
+              <Bot className="size-3" aria-hidden="true" />
+              {t("conversation.executor.badge", { name: turn.executor.name ?? turn.executor.kind })}
+            </Badge>
+          </div>
+        ) : null}
         {segments.map((segment) =>
           segment.kind === "trace" ? (
             <TraceSegmentView
@@ -393,15 +415,22 @@ export function Turn(props: TurnProps) {
         )}
         {turn.status === "failed" &&
         !items.some((item) => item === undefined) &&
-        !items.some((item) => item !== undefined && item.type === "assistantMessage" && item.error !== undefined) ? (
+        !items.some(
+          (item) =>
+            item !== undefined &&
+            ((item.type === "assistantMessage" && item.error !== undefined) ||
+              (item.type === "executorMessage" && item.error !== undefined)),
+        ) ? (
           <Alert variant="destructive">
             <CircleAlert aria-hidden="true" />
             <AlertDescription>
-              {t(
-                last && !turn.superseded
-                  ? "conversation.status.failedFallback"
-                  : "conversation.status.failedFallbackNoRetry",
-              )}
+              {turn.error !== undefined && turn.error.trim() !== ""
+                ? turn.error
+                : t(
+                    last && !turn.superseded && turn.executor === undefined
+                      ? "conversation.status.failedFallback"
+                      : "conversation.status.failedFallbackNoRetry",
+                  )}
             </AlertDescription>
           </Alert>
         ) : null}
@@ -409,7 +438,13 @@ export function Turn(props: TurnProps) {
           <div className="flex flex-col gap-2 empty:hidden">
             {props.renderTurnFooter({
               sessionId,
-              turn: { id: turn.id, status: turn.status, superseded: turn.superseded, last },
+              turn: {
+                id: turn.id,
+                status: turn.status,
+                superseded: turn.superseded,
+                last,
+                ...(turn.executor === undefined ? {} : { executor: turn.executor }),
+              },
             })}
           </div>
         ) : null}

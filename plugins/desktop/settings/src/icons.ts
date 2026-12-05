@@ -3,6 +3,7 @@
 import {
   Archive,
   Bell,
+  Bot,
   Box,
   Brain,
   FileText,
@@ -12,6 +13,7 @@ import {
   Palette,
   PanelRight,
   Plug,
+  Puzzle,
   Shield,
   Sparkles,
   Webhook,
@@ -20,6 +22,7 @@ import {
 export const pageIcons = {
   Archive,
   Bell,
+  Bot,
   Box,
   Brain,
   FileText,
@@ -29,6 +32,7 @@ export const pageIcons = {
   Palette,
   PanelRight,
   Plug,
+  Puzzle,
   Shield,
   Sparkles,
   Webhook,

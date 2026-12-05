@@ -49,6 +49,7 @@ export type {
   BackgroundJobId,
   ClarificationId,
   CredentialId,
+  ExternalAgentId,
   HookRunId,
   Id,
   IdPrefix,

@@ -142,6 +142,9 @@ function sameSummary(a: SessionSummary, b: SessionSummary): boolean {
     a.worktree?.baseBranch === b.worktree?.baseBranch &&
     a.archivedAt === b.archivedAt &&
     a.pinned === b.pinned &&
+    a.executor?.kind === b.executor?.kind &&
+    a.executor?.id === b.executor?.id &&
+    a.executor?.name === b.executor?.name &&
     sameTags(a.tags, b.tags)
   );
 }
@@ -187,8 +190,43 @@ export function toTurnViews(content: SessionContent): TurnView[] {
   }));
 }
 
+function trimDeltaTailSafe(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  let start = text.length - maxChars;
+  const code = text.charCodeAt(start);
+  if (code >= 0xdc00 && code <= 0xdfff && start + 1 < text.length) {
+    start += 1;
+  }
+  return text.slice(start);
+}
+
 /** `item` with one stream delta folded in. An item that takes no deltas comes back as it is. */
 export function foldDelta(item: Item, delta: PayloadOf<"item/delta">["delta"]): Item {
+  if (delta.type === "executor.text") {
+    if (item.type !== "executorMessage") return item;
+    return { ...item, text: item.text + delta.text };
+  }
+  if (delta.type === "executor.thinking") {
+    if (item.type !== "executorMessage") return item;
+    return { ...item, thinking: (item.thinking ?? "") + delta.text };
+  }
+  if (delta.type === "executor.activity") {
+    if (item.type !== "executorActivity") return item;
+    const nextOutput =
+      delta.output !== undefined
+        ? trimDeltaTailSafe(delta.output, 8_000)
+        : delta.appendOutput !== undefined
+          ? trimDeltaTailSafe(`${item.output ?? ""}${delta.appendOutput}`, 8_000)
+          : item.output;
+    return {
+      ...item,
+      ...(delta.title === undefined ? {} : { title: delta.title }),
+      ...(delta.detail === undefined ? {} : { detail: delta.detail }),
+      ...(nextOutput === undefined ? {} : { output: nextOutput }),
+      ...(delta.diffs === undefined ? {} : { diffs: delta.diffs }),
+      ...(delta.status === undefined ? {} : { status: delta.status }),
+    };
+  }
   if (delta.type === "tool.delta") {
     if (item.type !== "toolCall") return item;
     const combined = `${item.outputPreview ?? ""}${delta.text}`;

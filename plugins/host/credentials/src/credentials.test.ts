@@ -526,3 +526,14 @@ test("through the plugin, each calling plugin has its own credentials", async (t
   await models.delete(id);
   await failure(models.get(id), CredentialErrorCode.notFound);
 });
+
+test("external plugin credentials use ext.<id> and purgeOwner removes the entire folder", async (t) => {
+  const h = setup(t);
+  const id = newId("crd");
+  await h.store.set("ext.my-ext", id, SECRET);
+  assert.equal(await h.store.get("ext.my-ext", id), SECRET);
+  await assert.rejects(() => h.store.purgeOwner("models"), /external plugin owner/);
+  await h.store.purgeOwner("ext.my-ext");
+  assert.equal(existsSync(join(h.directory, "ext.my-ext")), false);
+  await failure(h.store.get("ext.my-ext", id), CredentialErrorCode.notFound);
+});

@@ -19,7 +19,13 @@ import { runHost } from "./host.ts";
 const START = {
   type: "start",
   appVersion: "0.1.0",
-  paths: { root: "F:\\root", data: "F:\\root\\data", credentials: "F:\\root\\credentials", logs: "F:\\root\\logs" },
+  paths: {
+    root: "F:\\root",
+    data: "F:\\root\\data",
+    credentials: "F:\\root\\credentials",
+    logs: "F:\\root\\logs",
+    plugins: "F:\\root\\plugins",
+  },
   patch: {},
   consoleLog: true,
 };
@@ -411,10 +417,12 @@ test("real desktop host profile mounts every plugin with zero errors or warnings
     data: join(root, "data"),
     credentials: join(root, "credentials"),
     logs: join(root, "logs"),
+    plugins: join(root, "plugins"),
   };
   mkdirSync(paths.data, { recursive: true });
   mkdirSync(paths.credentials, { recursive: true });
   mkdirSync(paths.logs, { recursive: true });
+  mkdirSync(paths.plugins, { recursive: true });
 
   const h = boot(hostProfile);
   try {

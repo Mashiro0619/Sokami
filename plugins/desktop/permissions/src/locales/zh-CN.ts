@@ -35,6 +35,7 @@ export const zhCN = {
   "permissions.risk.confirm": "确认切换",
 
   "permissions.approval.title": "等待权限确认",
+  "permissions.approval.externalTitle": "{agent} 请求权限确认",
   "permissions.approval.highRisk": "高风险操作",
   "permissions.approval.criticalRisk": "极高危操作",
   "permissions.approval.guardianNote": "自动审查摘要：",

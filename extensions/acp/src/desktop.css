@@ -1,0 +1,39 @@
+/* Semantic styles for the official bundled external plugin `acp` (zero hardcoded theme hex or dark: selectors). */
+
+.ext-acp-stream-caret {
+  display: inline-block;
+  width: 0.45rem;
+  height: 1em;
+  margin-left: 0.15rem;
+  vertical-align: text-bottom;
+  border-radius: 1px;
+  background-color: var(--foreground);
+  opacity: 0.7;
+  animation: ext-acp-caret-blink 1s steps(1, end) infinite;
+}
+
+@keyframes ext-acp-caret-blink {
+  0%,
+  49% {
+    opacity: 0.7;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
+.ext-acp-diff-line-add {
+  background-color: color-mix(in oklab, var(--success, oklch(0.62 0.17 145)) 14%, transparent);
+  color: var(--foreground);
+}
+
+.ext-acp-diff-line-del {
+  background-color: color-mix(in oklab, var(--destructive) 14%, transparent);
+  color: var(--foreground);
+}
+
+.ext-acp-diff-line-hunk {
+  color: var(--muted-foreground);
+  background-color: color-mix(in oklab, var(--muted) 65%, transparent);
+}

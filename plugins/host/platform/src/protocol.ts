@@ -11,9 +11,13 @@ export interface HostRequests {
   "host/shutdown": { params: Record<string, never>; result: Record<string, never> };
 }
 
+/** Why external plugins were disabled for the current run. */
+export type SafeModeReason = "cli" | "manual" | "crash_guard";
+
 /** Notifications the Host sends to the platform. */
 export interface PlatformNotifications {
   "host/startFailed": StartFailure;
+  "host/bootStable": Record<string, never>;
 }
 
 /** Why the Host did not start: the user patch is invalid, or assembly ended in failure. */

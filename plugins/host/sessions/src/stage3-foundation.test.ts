@@ -19,6 +19,7 @@ import { queuedMessages } from "./migrations/0003-queued-messages.ts";
 import { draftAttachments } from "./migrations/0004-draft-attachments.ts";
 import { stage3SessionMeta } from "./migrations/0005-stage3-session-meta.ts";
 import { queuePaused } from "./migrations/0006-queue-paused.ts";
+import { sessionExecutor } from "./migrations/0007-session-executor.ts";
 import { sessionCreateSchema } from "./rpc.ts";
 import { createTurnRunner } from "./run-turn.ts";
 import { SessionService } from "./service.ts";
@@ -274,6 +275,7 @@ test("TurnRunner + SessionService enforce post-step subagent delivery, StopGate 
     draftAttachments,
     stage3SessionMeta,
     queuePaused,
+    sessionExecutor,
   ]);
   const store = createSessionStore(ctx.storage);
 
@@ -443,6 +445,7 @@ test("SessionService drains steer enqueued during onTurnFinishing, allows enqueu
     draftAttachments,
     stage3SessionMeta,
     queuePaused,
+    sessionExecutor,
   ]);
   const store = createSessionStore(ctx.storage);
 
@@ -649,6 +652,7 @@ test("auto-started steer keeps Step 1 tools enabled, blocked steer does not drop
     draftAttachments,
     stage3SessionMeta,
     queuePaused,
+    sessionExecutor,
   ]);
   const store = createSessionStore(ctx.storage);
 

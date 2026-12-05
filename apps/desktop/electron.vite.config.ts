@@ -14,7 +14,14 @@ function devContentSecurityPolicy(): Plugin {
   return {
     name: "sokami:dev-csp",
     apply: "serve",
-    transformIndexHtml: (html) => html.replace("script-src 'self';", "script-src 'self' 'unsafe-inline';"),
+    transformIndexHtml: (html) =>
+      html
+        .replace("script-src 'self';", "script-src 'self' 'unsafe-inline' sokami://app;")
+        .replace("style-src 'self' 'unsafe-inline';", "style-src 'self' 'unsafe-inline' sokami://app;")
+        .replace(
+          "img-src 'self' data:;",
+          "img-src 'self' data: sokami://app; font-src 'self' sokami://app; connect-src 'self' sokami://app;",
+        ),
   };
 }
 
@@ -29,6 +36,7 @@ export default defineConfig({
           "@vscode/ripgrep",
           "koffi",
           "node-pty",
+          "rolldown",
           "web-tree-sitter",
           "tree-sitter-bash",
           "tree-sitter-powershell",

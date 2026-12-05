@@ -27,6 +27,7 @@ export type {
   NativeService,
   OpenInIdeRequest,
   PickFilesOptions,
+  RelaunchOptions,
   SaveTextFileOptions,
   SystemFont,
   SystemTheme,

@@ -16,6 +16,7 @@ import type {
   ModelProvider,
   RetryStrategy,
 } from "@sokami/host-models/protocol";
+import type { SessionSummary } from "@sokami/host-sessions/protocol";
 import type { Source } from "@sokami/store";
 import type { ProviderForm } from "./form.ts";
 import type { ModelsState } from "./model.ts";
@@ -123,6 +124,7 @@ export interface ControlInjected {
   sources: {
     providers: Source<readonly ModelProvider[]>;
     connection: Source<ConnectionState>;
+    sessions: Source<readonly SessionSummary[]>;
     /** `ctx.models.selectionSource`. */
     selection: (target: Target) => Source<ResolvedSelection>;
   };

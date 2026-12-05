@@ -85,6 +85,8 @@ export const zhCN = {
   "composer.error.protocolUnsupported": "这个模型不支持当前的协议。重新选择协议。",
   "composer.error.reasoningUnsupported": "这个模型不支持当前的思考强度。重新选择思考强度。",
   "composer.error.imagesUnsupported": "当前模型不支持图片输入。移除图片附件，或切换到支持图片的模型后再试。",
+  "composer.error.executorUnavailable":
+    "当前会话指定的外部 Agent 插件未加载或已停用。请重新启用插件，或切回 Sokami 原生继续。",
   "composer.error.invalid": "这条消息无法发送。原因见详情。",
   "composer.error.failed": "无法发送。原因见详情。",
   "composer.error.stopFailed": "无法停止这次回复。",

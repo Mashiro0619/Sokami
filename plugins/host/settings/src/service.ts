@@ -50,4 +50,9 @@ export class SettingsService extends Service {
     const store = this.store;
     return this.ctx.effect(() => store.watch(key, (value) => listener(value as SettingValues[K])));
   }
+
+  /** Internal helper for `plugin-manager`: removes persisted keys matching `ext.<id>.` or `view.ext.<id>.`. */
+  deleteByPrefix(prefix: string): number {
+    return this.store.deleteByPrefix(prefix);
+  }
 }

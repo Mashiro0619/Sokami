@@ -22,6 +22,7 @@ Electron 自身的运行时数据（Chromium 缓存、单实例锁、`Local Stat
     sokami.db                      SQLite 数据库，连同 sokami.db-wal、sokami.db-shm
     resources/                     大块内容的文件（后续阶段）
   credentials/                     凭据的密文，一个凭据一个文件，文件名是凭据 ID
+  plugins/                         用户安装的外部插件目录（全局唯一，含 registry.json、<id>/ 与 .compiled/）
   logs/                            日志，按天一个文件
   profile.patch.json               用户对默认组合的修改
   window-state.json                窗口的大小与位置、上次的明暗主题
@@ -36,6 +37,7 @@ Electron 自身的运行时数据（Chromium 缓存、单实例锁、`Local Stat
 | `data/sokami.db` | Host 的 [`storage`](../../plugins/host/storage/README.md) | 其他插件经 `ctx.storage` 读写自己的表 |
 | `data/resources/` | Host 的 `resources`（后续阶段） | 见[资源](#资源v02-起) |
 | `credentials/` | Host 的 [`credentials`](../../plugins/host/credentials/README.md) | 见[凭据](#凭据) |
+| `plugins/` | Host 的 [`plugin-manager`](../../plugins/host/plugin-manager/README.md) | 外部插件全局安装目录（不扫描项目内 `.sokami/plugins/`），含 `registry.json`、`compatibility.json`、`<id>/`、`.staging/`、`.trash/`、`.sokami-types/` 与 `.compiled/<id>/rev-<N>/` 零构建编译产物缓存（主进程经 `sokami://app/plugins/<id>/...` 同源只读提供桌面端脚本、样式与静态资源） |
 | `logs/` | 目录由两个写入者共用：Host 的 [`logger`](../../plugins/host/logger/README.md) 拥有 `host-<日期>.log`，主进程拥有 `main-<日期>.log` | 一个文件一个写入者。格式、保留天数、脱敏见该 README；主进程的那一份见 [apps/desktop](../../apps/desktop/README.md) |
 | `profile.patch.json` | 用户编辑；主进程（[apps/desktop](../../apps/desktop/README.md)）读取 | 应用不写这个文件。主进程在建窗口之前读一次，Host 和渲染进程不读它；怎样叠加到默认组合见[组合](plugins.md#组合) |
 | `window-state.json` | 主进程（[apps/desktop](../../apps/desktop/README.md)） | 见[窗口状态](#窗口状态) |
@@ -105,6 +107,7 @@ ctx.storage.transaction(() => {                                    // 回调里�
 | `permissions` | `permissions_rule`、`permissions_session_mode` |
 | `prompts` | `prompts_template`、`prompts_preset` |
 | `sessions` | `sessions_event`、`sessions_summary`、`sessions_draft`、`sessions_queued_message` |
+| 外部插件（`<id>`） | 仅允许 `ext_<safeId>__*` 双下划线前缀表（`<id>` 内短横线转为下划线，且禁止连续 `--` 以防相邻插件前缀碰撞），随 `uninstall({ deleteData: true })` 经 `ctx.storage.purgeExternalPlugin(id)` 一并删除表、视图、触发器与迁移记录 |
 
 `logger`、`rpc`、`platform`、`credentials`、`model-pi-ai`、`tools`、`tool-files`、`tool-shell`、`references` 没有表。
 
@@ -217,8 +220,8 @@ API Key 等凭据不进数据库、不进日志、不进会话事件。密文存
 应用级的小设置存在 `settings` 插件的键值表 `settings_entry` 里，经 `ctx.settings.get`、`set`、`watch` 读写；表结构、键的声明方式和 RPC 见 [`settings` 的 README](../../plugins/host/settings/README.md)。
 
 - 每个键只有一个所有者。所有者定义它的 schema 和默认值，别处不写第二份默认值。
-- Host 插件拥有的键命名为 `<Host 插件名>.<名字>`，名字小驼峰，例如 `models.defaultModel`。所有者在 Host 一侧声明 schema 和默认值，`settings` 在写入时按它校验。
-- 桌面 GUI 插件拥有的键一律以 `view.` 开头：`view.<桌面插件名>.<名字>`，例如 `view.theme.mode`、`view.shell.sidebarWidth`、`view.sessions.lastOpened`、`view.projects.collapsed`。它们是只有界面关心的状态与偏好。Host 不解读它们的值，只负责保存和通知；所有者在读取时校验并补默认值。
+- Host 插件拥有的键命名为 `<Host 插件名>.<名字>`，名字小驼峰，例如 `models.defaultModel`。外部插件拥有的键命名为 `ext.<id>.<名字>`。所有者在 Host 一侧声明 schema 和默认值，`settings` 在写入时按它校验。
+- 桌面 GUI 插件拥有的键一律以 `view.` 开头：`view.<桌面插件名>.<名字>`（外部插件为 `view.ext.<id>.<名字>`），例如 `view.theme.mode`、`view.shell.sidebarWidth`、`view.sessions.lastOpened`、`view.projects.collapsed`。它们是只有界面关心的状态与偏好。Host 不解读它们的值，只负责保存和通知；所有者在读取时校验并补默认值。外部插件卸载并勾选删除数据时同步清理 `ext.<id>.*` 与 `view.ext.<id>.*` 设置键以及 `credentials/ext.<id>/` 凭据目录。
 - 值是 JSON。只放小的、应用级的设置；有自己结构和生命周期的数据（模型服务、项目、草稿）用自己的表。
 - 每个键的含义、类型和默认值写在拥有它的插件的 README 里。
 - 窗口的大小与位置不在这里，见[窗口状态](#窗口状态)。

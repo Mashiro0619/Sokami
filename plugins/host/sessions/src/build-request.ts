@@ -1,7 +1,14 @@
 // Builds the model request of a step from the session's events: strict tool-batch message ordering,
 // safe non-completed toolCall stripping, image fallback placeholders, and @session mention extraction.
 
-import { isId, type ResourceId, type SessionId, type StepId, type TurnId } from "@sokami/contracts";
+import {
+  isId,
+  type ModelProviderId,
+  type ResourceId,
+  type SessionId,
+  type StepId,
+  type TurnId,
+} from "@sokami/contracts";
 import type {
   AssistantOutput,
   ModelContentPart,
@@ -13,7 +20,7 @@ import type {
 } from "@sokami/host-models/protocol";
 import type { SessionEvent, StepSnapshot } from "./events.ts";
 import { collectSupersededTurns, projectActiveEvents } from "./fold-events.ts";
-import type { UserAttachment } from "./protocol.ts";
+import type { TranscriptMessage, UserAttachment } from "./protocol.ts";
 import { renderSystemPrompt } from "./system-prompt.ts";
 
 /** Regex extracting frozen `@session` references (`@[Title](sokami-session:<ses_...>)`). */
@@ -524,6 +531,39 @@ export function historyProjection(
           activeCallIds.add(block.id);
         }
       }
+    } else if (event.type === "executor.message") {
+      if (superseded.has(event.turnId)) continue;
+      const trimmed = event.body.text.trim();
+      if (trimmed === "") continue;
+      flushDeferred();
+      closeBootstrapAnchorIfPast(event.seq);
+      pendingCallIds = new Set();
+      const label = event.body.executor.name ?? `${event.body.executor.kind}:${event.body.executor.id}`;
+      const formattedText = `[Historical assistant reply via ${label}]:\n${event.body.text}`;
+      const prev = messages[messages.length - 1];
+      // Merge consecutive plain-text assistant turns so strict alternating APIs (Anthropic / Gemini) never reject with 400.
+      if (prev !== undefined && prev.role === "assistant" && prev.output.blocks.every((b) => b.type !== "toolCall")) {
+        messages[messages.length - 1] = {
+          ...prev,
+          output: {
+            ...prev.output,
+            blocks: [...prev.output.blocks, { type: "text", text: formattedText }],
+          },
+        };
+      } else {
+        messages.push({
+          role: "assistant",
+          output: {
+            blocks: [{ type: "text", text: formattedText }],
+            outcome: event.body.outcome,
+          },
+          source: {
+            // Stable sentinel provider id (`mpr_` + 26 zero ULID chars) distinguished from user-configured providers.
+            providerId: "mpr_00000000000000000000000000" as ModelProviderId,
+            modelId: `${event.body.executor.kind}:${event.body.executor.id}`,
+          },
+        });
+      }
     } else if (event.type === "tool.result") {
       if (superseded.has(event.turnId)) continue;
       // Drop orphaned tool results whose owning assistant(toolCall) is not in the active window!
@@ -552,6 +592,100 @@ export function historyProjection(
     };
   }
   return { messages: boundedMessages };
+}
+
+/**
+ * Extracts portable, intact user and assistant text messages from `events` (for cross-executor handoff).
+ * Excludes superseded/rewound turns, reasoning/thinking blocks, native tool calls/results, and attachments.
+ */
+export function extractPortableTranscript(
+  events: readonly SessionEvent[],
+  options?: { excludeTurnId?: TurnId },
+): TranscriptMessage[] {
+  const activeEvents = projectActiveEvents(events);
+  const superseded = collectSupersededTurns(activeEvents, options?.excludeTurnId);
+
+  // Respect the active context window boundary (`compaction.completed` and `plan.adopted` with `clearContext: true`).
+  let minSeq = 1;
+  let lastCompaction: Extract<SessionEvent, { type: "compaction.completed" }> | undefined;
+  let lastClearPlan: Extract<SessionEvent, { type: "plan.adopted" }> | undefined;
+  for (const event of activeEvents) {
+    if (event.type === "compaction.completed" && event.body.status === "completed") {
+      lastCompaction = event;
+      if (event.body.firstKeptSeq > minSeq) minSeq = event.body.firstKeptSeq;
+    } else if (event.type === "plan.adopted" && event.body.clearContext) {
+      if (event.turnId !== null && superseded.has(event.turnId)) continue;
+      lastClearPlan = event;
+      if (event.seq + 1 > minSeq) minSeq = event.seq + 1;
+    }
+  }
+
+  const out: TranscriptMessage[] = [];
+  if (
+    lastCompaction !== undefined &&
+    (lastClearPlan === undefined || lastCompaction.seq > lastClearPlan.seq) &&
+    lastCompaction.body.summary.trim() !== ""
+  ) {
+    out.push({
+      role: "assistant",
+      text: `[Compacted conversation summary]:\n${lastCompaction.body.summary}`,
+      createdAt: lastCompaction.createdAt,
+    });
+  } else if (lastClearPlan !== undefined && lastClearPlan.body.markdown.trim() !== "") {
+    out.push({
+      role: "user",
+      text: `[Approved plan "${lastClearPlan.body.title}"]:\n${lastClearPlan.body.markdown}`,
+      createdAt: lastClearPlan.createdAt,
+    });
+  }
+
+  for (const event of activeEvents) {
+    if (event.seq < minSeq) continue;
+    if (event.type === "user.message") {
+      if (superseded.has(event.turnId)) continue;
+      const parts: string[] = [];
+      if (event.body.text.trim() !== "") parts.push(event.body.text);
+      for (const att of event.body.attachments ?? []) {
+        if (att.kind === "paste" && att.inlineText !== undefined && att.inlineText.trim() !== "") {
+          parts.push(att.inlineText);
+        }
+      }
+      const combined = parts.join("\n\n");
+      if (combined === "") continue;
+      out.push({
+        turnId: event.turnId,
+        role: "user",
+        text: combined,
+        createdAt: event.createdAt,
+      });
+    } else if (event.type === "assistant.message") {
+      if (superseded.has(event.turnId)) continue;
+      const parts: string[] = [];
+      for (const block of event.body.output.blocks) {
+        if (block.type === "text" && block.text.trim() !== "") {
+          parts.push(block.text);
+        }
+      }
+      if (parts.length === 0) continue;
+      out.push({
+        turnId: event.turnId,
+        role: "assistant",
+        text: parts.join("\n\n"),
+        createdAt: event.createdAt,
+      });
+    } else if (event.type === "executor.message") {
+      if (superseded.has(event.turnId)) continue;
+      if (event.body.text.trim() === "") continue;
+      out.push({
+        turnId: event.turnId,
+        role: "assistant",
+        text: event.body.text,
+        createdAt: event.createdAt,
+        executor: event.body.executor,
+      });
+    }
+  }
+  return out;
 }
 
 /**

@@ -1,10 +1,9 @@
-// DiagnosticsService: orchestrates Tier 1 runners + optional Tier 2 LSP + post-edit tool enrichment.
+// DiagnosticsService: orchestrates Tier 1 static diagnostic runners and post-edit tool enrichment.
 
 import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { type Context, Service } from "@deepseek-ai/cordis";
 import { type JsonObject, type ProjectId, SokamiError } from "@sokami/contracts";
-import type { LspService } from "@sokami/host-lsp";
 import type { ProjectService } from "@sokami/host-projects";
 import type { ToolResult } from "@sokami/host-tools/protocol";
 import { canonicalPathKey as canonicalExistingPathKey, isWithinPath } from "@sokami/text-io";
@@ -26,12 +25,12 @@ import {
 
 export interface DiagnosticsServiceDeps {
   projects: Pick<ProjectService, "get" | "list">;
-  lsp?: Pick<LspService, "isEnabled" | "diagnoseFile"> & Partial<Pick<LspService, "stopProject" | "recheckOpenFiles">>;
   isEnabled(): boolean;
   isAutoAfterEdit(): boolean;
   getCustomCommand(): string;
   getTrustedProjects?(): Readonly<Record<string, string>>;
   setTrustedProjects?(value: Record<string, string>): void;
+  runFastFile?: typeof runFastFileDiagnostics;
   notifyUpdated(snapshot: ProjectDiagnosticsSnapshot): void;
 }
 
@@ -163,9 +162,6 @@ export class DiagnosticsService extends Service {
         };
     this.snapshots.set(projectId, snap);
     this.deps.notifyUpdated(snap);
-    if (!trusted) {
-      await this.deps.lsp?.stopProject?.(projectId)?.catch(() => {});
-    }
     return snap;
   }
 
@@ -287,10 +283,11 @@ export class DiagnosticsService extends Service {
             ...(prev.runnerErrors !== undefined ? { runnerErrors: prev.runnerErrors } : {}),
           });
         }
-        const { runnersUsed, blockedRunners, items } = await this.diagnoseSingleFile(root, targetAbsFile, {
-          ...authorization,
-          allowLsp: projectTrusted,
-        });
+        const { runnersUsed, blockedRunners, items } = await this.diagnoseSingleFile(
+          root,
+          targetAbsFile,
+          authorization,
+        );
         if (this.getTrustGen(projectId) !== trustGen) {
           return this.list(projectId);
         }
@@ -303,23 +300,12 @@ export class DiagnosticsService extends Service {
         });
       }
 
-      const includeLsp =
-        projectTrusted &&
-        this.deps.lsp?.isEnabled() === true &&
-        (options?.runnerIds === undefined || options.runnerIds.length === 0 || options.runnerIds.includes("lsp"));
-      const [res, lspItems] = await Promise.all([
-        runProjectDiagnostics(root, this.deps.getCustomCommand(), authorization, options?.runnerIds),
-        includeLsp && this.deps.lsp?.recheckOpenFiles !== undefined
-          ? this.deps.lsp.recheckOpenFiles(root)
-          : Promise.resolve([]),
-      ]);
+      const res = await runProjectDiagnostics(root, this.deps.getCustomCommand(), authorization, options?.runnerIds);
       if (this.getTrustGen(projectId) !== trustGen) {
         return this.list(projectId);
       }
-      const runnersUsed = [...res.runnersUsed];
-      if (lspItems.length > 0 && !runnersUsed.includes("lsp")) runnersUsed.push("lsp");
-      const finalized = finalizeDiagnostics(root, [...res.items, ...lspItems]);
-      return this.commitSnapshot(projectId, runnersUsed, finalized, {
+      const finalized = finalizeDiagnostics(root, res.items);
+      return this.commitSnapshot(projectId, res.runnersUsed, finalized, {
         projectTrusted,
         blockedProjectRunners: res.blockedRunners,
         runnerErrors: res.runnerErrors,
@@ -334,32 +320,20 @@ export class DiagnosticsService extends Service {
     }
   }
 
-  /** Runs fast Tier 1 + optional Tier 2 LSP diagnostics on one file, enforcing execution authorization. */
+  /** Runs fast Tier 1 static diagnostics on one file, enforcing execution authorization. */
   async diagnoseSingleFile(
     projectRoot: string,
     absFilePath: string,
-    authorization: RunnerExecutionAuthorization & { readonly allowLsp?: boolean },
+    authorization: RunnerExecutionAuthorization,
   ): Promise<{ runnersUsed: string[]; blockedRunners: string[]; items: RawDiagnostic[] }> {
-    const allowLsp = authorization.allowLsp ?? authorization.allowProjectCode;
-    const [tier1, tier2] = await Promise.all([
-      runFastFileDiagnostics(projectRoot, absFilePath, this.deps.getCustomCommand(), authorization),
-      allowLsp && this.deps.lsp?.isEnabled()
-        ? this.deps.lsp.diagnoseFile(projectRoot, absFilePath)
-        : Promise.resolve([]),
-    ]);
-    const runnersUsed = [...tier1.runnersUsed];
-    if (tier2.length > 0 && !runnersUsed.includes("lsp")) runnersUsed.push("lsp");
-    return {
-      runnersUsed,
-      blockedRunners: tier1.blockedRunners,
-      items: [...tier1.items, ...tier2],
-    };
+    const runFast = this.deps.runFastFile ?? runFastFileDiagnostics;
+    return runFast(projectRoot, absFilePath, this.deps.getCustomCommand(), authorization);
   }
 
   /**
    * Post-execute hook for `edit` and `write` tools:
    * - Enforces project trust before executing project-local binaries or project-code diagnostic runners.
-   * - Runs authorized fast single-file diagnostics + optional LSP on modified files.
+   * - Runs authorized fast single-file static diagnostics on modified files.
    * - Updates cached project snapshot & notifies clients.
    * - Enriches `result.content` & `result.details.diagnostics` when errors/warnings exist.
    */
@@ -372,10 +346,9 @@ export class DiagnosticsService extends Service {
     const trustGen = projectId !== null ? this.getTrustGen(projectId) : 0;
     const root = projectId !== null ? this.getProjectRoot(projectId) : cwd;
     const projectTrusted = projectId !== null && this.isProjectTrusted(projectId);
-    const authorization = {
+    const authorization: RunnerExecutionAuthorization = {
       allowProjectBinaries: projectTrusted,
       allowProjectCode: projectTrusted,
-      allowLsp: projectTrusted,
     };
 
     const allRaw: RawDiagnostic[] = [];

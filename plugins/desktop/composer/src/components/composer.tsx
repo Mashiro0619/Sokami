@@ -50,6 +50,9 @@ export function Composer(props: ComposerProps) {
     target.kind === "session" ? (state.queues[target.sessionId] ?? EMPTY_QUEUE) : EMPTY_QUEUE,
   );
   const connected = props.useConnection((connection) => connection.state === "connected");
+  const hasExternalExecutor = props.useSessions(
+    (list) => target.kind === "session" && list.find((s) => s.id === target.sessionId)?.executor != null,
+  );
   const paneView = props.usePanes((panes) => {
     if (target.kind !== "session") return null;
     if (panes.primary.view?.sessionId === target.sessionId) return panes.primary.view;
@@ -94,7 +97,8 @@ export function Composer(props: ComposerProps) {
   const slashSeq = useRef(0);
 
   const hasImageAttachments = attachments.some((item) => item.kind === "image");
-  const imagesUnsupported = hasImageAttachments && selection.state === "ok" && !selection.model.input.includes("image");
+  const imagesUnsupported =
+    !hasExternalExecutor && hasImageAttachments && selection.state === "ok" && !selection.model.input.includes("image");
 
   const input = {
     place,
@@ -106,6 +110,7 @@ export function Composer(props: ComposerProps) {
     attachmentsCount: attachments.length,
     quotesCount: quotes.length,
     hasImageAttachments,
+    hasExternalExecutor,
   };
   const state = sendState(input);
   const enqueueable = target.kind === "session" && canEnqueue(input);

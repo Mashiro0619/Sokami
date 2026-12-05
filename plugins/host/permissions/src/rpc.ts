@@ -56,6 +56,7 @@ const listPendingSchema: z.ZodType<ParamsOf<"approval/listPending">> = z.strictO
 const respondApprovalSchema: z.ZodType<ParamsOf<"approval/respond">> = z.strictObject({
   approvalId,
   decision: z.enum(["allow_once", "allow_session", "allow_always", "deny"]),
+  choiceId: z.string().min(1).max(128).exactOptional(),
   ruleScope: z.enum(["global", "project"]).exactOptional(),
   customPrefix: z.array(z.string().min(1).max(200)).min(1).max(16).exactOptional(),
   reason: z.string().max(1000).exactOptional(),

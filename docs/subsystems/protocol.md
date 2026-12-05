@@ -89,7 +89,6 @@ declare module "@sokami/contracts" {
 | `workspace/` | `workspace.*` | [`workspace`](../../plugins/host/workspace/README.md) |
 | `terminal/` | `terminal.*` | [`terminals`](../../plugins/host/terminals/README.md) |
 | `git/` | `git.*` | [`git`](../../plugins/host/git/README.md) |
-| `lsp/` | `lsp.*` | [`lsp`](../../plugins/host/lsp/README.md) |
 | `diagnostics/` | `diagnostics.*` | [`diagnostics`](../../plugins/host/diagnostics/README.md) |
 | `platform/`、`host/`（只在平台连接上） | `platform.*` | [`platform`](../../plugins/host/platform/README.md) |
 
