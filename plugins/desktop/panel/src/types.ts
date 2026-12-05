@@ -25,15 +25,18 @@ export interface PanelScope {
 /** Allowed Lucide icon names for panel tabs and launchers. */
 export type PanelIconName =
   | "AlertTriangle"
+  | "AppWindow"
   | "Bot"
   | "FileCode2"
   | "FileText"
   | "FolderTree"
   | "GitBranch"
   | "GitCompareArrows"
+  | "Globe"
   | "Layers"
   | "PanelRight"
-  | "SquareTerminal";
+  | "SquareTerminal"
+  | "Users";
 
 /** One tab inside a project scope group. */
 export interface PanelTab {

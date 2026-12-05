@@ -22,6 +22,7 @@ export function ShellRoot({
   onRestart,
   onReload,
   onWorkbenchShown,
+  stageArtifact,
   renderSlot,
 }: RootProps) {
   const view = useView();
@@ -49,7 +50,7 @@ export function ShellRoot({
 
   const onWorkbench = view === "workbench";
   return (
-    <UiProvider labels={labels}>
+    <UiProvider labels={labels} stageArtifact={stageArtifact}>
       <div className="flex h-screen w-screen flex-col overflow-hidden bg-sidebar text-sm text-foreground">
         <header
           className="flex h-8 shrink-0 items-center pl-3 text-sidebar-foreground select-none [-webkit-app-region:drag]"

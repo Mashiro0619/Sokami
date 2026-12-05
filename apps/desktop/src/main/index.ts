@@ -29,6 +29,7 @@ import {
   clearBootGuard,
   hasEnabledExternalPlugins,
 } from "./boot-guard.ts";
+import { createBrowserManager } from "./browser-manager.ts";
 import {
   BootstrapInvalidError,
   completePendingLocalState,
@@ -51,7 +52,14 @@ import { registerIpc } from "./ipc.ts";
 import { type ManagedMainLog, openMainLog } from "./log.ts";
 import { createNotificationController } from "./notifications.ts";
 import { readProfilePatch } from "./profile-patch.ts";
-import { APP_ORIGIN, APP_URL, installSecurity, originOf, registerAppScheme } from "./security.ts";
+import {
+  APP_ORIGIN,
+  APP_URL,
+  createArtifactStageStore,
+  installSecurity,
+  originOf,
+  registerAppScheme,
+} from "./security.ts";
 import { text } from "./strings.ts";
 import {
   applyBounds,
@@ -225,14 +233,25 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
       reason: bootDecision.safeModeReason ?? "cli",
     });
   }
+  const artifacts = createArtifactStageStore();
+  let hostNotifyBrowserEvent: ((event: string, payload: unknown) => void) | undefined;
+  const browser = createBrowserManager({
+    log,
+    onEvent: (event, payload) => {
+      hostNotifyBrowserEvent?.(event, payload);
+    },
+  });
+
   installSecurity({
     app,
     protocol,
     session: session.defaultSession,
     rendererRoot: join(import.meta.dirname, "../renderer"),
+    artifacts,
     pluginsDir: paths.plugins,
     ...(devOrigin !== undefined ? { devOrigin } : {}),
     isSafeMode: () => liveDisablePlugins,
+    isIsolatedBrowserSession: (target) => browser.isIsolatedSession(target),
     origins,
     fetchFile: (path) => net.fetch(pathToFileURL(path).toString()),
   });
@@ -272,6 +291,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
       }),
     createChannel: () => new MessageChannelMain(),
     crypto: safeStorage,
+    onBrowserCall: (action, params, signal) => browser.handleCall(action, params, signal),
     start: {
       appVersion: app.getVersion(),
       paths: {
@@ -310,6 +330,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
       }, BOOT_STABLE_GRACE_MS);
     },
   });
+  hostNotifyBrowserEvent = (event, payload) => host.notifyBrowserEvent(event, payload);
 
   let migratingTask: Promise<void> | undefined;
   let logClosed = false;
@@ -429,6 +450,9 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
     shell,
     nativeTheme,
     notifications,
+    browser,
+    isIsolatedBrowserSession: (target) => browser.isIsolatedSession(target),
+    stageArtifact: (request) => artifacts.stage(request),
     log,
     origins,
     windowOf: (sender) => BrowserWindow.fromWebContents(sender),
@@ -487,6 +511,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
         clearBootGuard(guardPath, undefined, logBootGuardError);
       }
       await host.quit();
+      browser.dispose();
       notifications.dispose();
       exited = true;
       if (!logClosed) {

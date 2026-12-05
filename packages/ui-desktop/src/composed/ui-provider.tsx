@@ -1,4 +1,4 @@
-// UiProvider: the interface context at the top of every React root (icon stroke, tooltip delay, Details labels).
+// UiProvider: the interface context at the top of every React root (icon stroke, tooltip delay, Details labels, artifact stager).
 
 import { TooltipProvider } from "@sokami/ui-desktop/components/tooltip";
 import { LucideProvider } from "lucide-react";
@@ -12,8 +12,16 @@ export interface UiLabels {
   copyFailed: string;
 }
 
+/** Optional platform stager serving HTML/SVG artifact documents over an isolated scheme with HTTP CSP headers. */
+export type ArtifactStageFn = (request: {
+  readonly html: string;
+  readonly kind: "html" | "svg";
+  readonly allowExternal?: boolean;
+}) => Promise<string | null>;
+
 export interface UiProviderProps {
   labels: UiLabels;
+  stageArtifact?: ArtifactStageFn;
   children: ReactNode;
 }
 
@@ -21,14 +29,17 @@ const ICON_STROKE_WIDTH = 1.5;
 const TOOLTIP_DELAY_MS = 500;
 
 const UiLabelsContext = createContext<UiLabels | null>(null);
+const ArtifactStageContext = createContext<ArtifactStageFn | null>(null);
 
 /** Wraps a React root. Only the renderer entry and the `shell` root component mount it. */
-export function UiProvider({ labels, children }: UiProviderProps) {
+export function UiProvider({ labels, stageArtifact, children }: UiProviderProps) {
   return (
     <UiLabelsContext value={labels}>
-      <LucideProvider strokeWidth={ICON_STROKE_WIDTH}>
-        <TooltipProvider delay={TOOLTIP_DELAY_MS}>{children}</TooltipProvider>
-      </LucideProvider>
+      <ArtifactStageContext value={stageArtifact ?? null}>
+        <LucideProvider strokeWidth={ICON_STROKE_WIDTH}>
+          <TooltipProvider delay={TOOLTIP_DELAY_MS}>{children}</TooltipProvider>
+        </LucideProvider>
+      </ArtifactStageContext>
     </UiLabelsContext>
   );
 }
@@ -40,4 +51,9 @@ export function useUiLabels(component: string): UiLabels {
     throw new Error(`${component} must be rendered inside UiProvider`);
   }
   return labels;
+}
+
+/** Returns the optional host `sokami-artifact://` stager, or `null` outside Electron desktop roots. */
+export function useArtifactStage(): ArtifactStageFn | null {
+  return useContext(ArtifactStageContext);
 }

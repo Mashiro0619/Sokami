@@ -12,6 +12,7 @@ import type { ModelProvider } from "@sokami/host-models/protocol";
 import type { Project } from "@sokami/host-projects/protocol";
 import type { SessionLimits, SessionSummary, UserAttachment } from "@sokami/host-sessions/protocol";
 import type { Source } from "@sokami/store";
+import type { ArtifactDescriptor } from "@sokami/ui-desktop/composed/markdown";
 import type { Outcome } from "./errors.ts";
 import type { TurnItems, TurnItemsKey } from "./items-source.ts";
 import type { EditMessageMode, PerformanceUsageMode, ThinkingDisplayMode } from "./settings.ts";
@@ -122,15 +123,23 @@ export interface UserItemInjected {
 export interface AssistantItemInjected {
   sources: {
     connection: Source<ConnectionState>;
-    /** The states of `models.openSettings` and `sessions.new`: what is not registered is not offered. */
+    /** The states of optional commands: what is not registered is not offered. */
     modelSettingsCommand: Source<CommandState>;
     newCommand: Source<CommandState>;
+    openArtifactCommand: Source<CommandState>;
+    openInBrowserCommand: Source<CommandState>;
     thinkingDisplay: Source<ThinkingDisplayMode | undefined>;
   };
   formatDuration(ms: number): string;
   onCopy(text: string): Promise<boolean>;
   /** Opens a web address in the system browser. */
   onOpenExternal(url: string): void;
+  /** Opens a web address inside Sokami's isolated built-in browser panel. */
+  onOpenInBrowser(url: string): void;
+  /** Docks an HTML/SVG artifact into the right workbench panel. */
+  onOpenArtifact(artifact: ArtifactDescriptor): void;
+  /** Saves an HTML/SVG artifact or Mermaid diagram via the native save dialog. */
+  onDownloadArtifact(filename: string, content: string, mime: string): void;
   /** Runs `models.openSettings` for the provider. */
   onOpenModelSettings(providerId: ModelProviderId): void;
   /** Runs `sessions.new` without arguments. */

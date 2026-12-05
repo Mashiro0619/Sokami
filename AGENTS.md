@@ -59,7 +59,7 @@ docs/        文档（docs/AGENTS.md）
 
 ## 环境
 
-- 工具链装在 `D:\Environments`。缓存、临时文件、探针工程、调试日志、截图放 F 盘的 `F:\work\sokami\<任务名>`，工具的输出路径也指向那里。
+- **严禁占用 C 盘空间（C 盘余量紧张）。** 工具链装在 `D:\Environments`（大体积 SDK 如 Android SDK/AVD 一律放 F 盘）；**所有构建缓存、依赖缓存（pnpm/npm/Electron/Gradle/Android）、临时文件、探针工程、测试数据、调试日志、截图一律放到 F 盘 `F:\work\sokami\`**，工具输出路径也指向那里；CDP 测试结束后清理在 `%LOCALAPPDATA%\Sokami\runtime\` 下产生的隔离测试哈希目录（不动用户默认目录）。
 - 命令在环境脚本里运行；VS Code 终端带着 `ELECTRON_RUN_AS_NODE=1`，启动 Electron 前要清掉（[开发环境](docs/development.md)）。
 - 从仓库根检索时排除 `.references/`。
 

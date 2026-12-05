@@ -113,6 +113,44 @@ export interface SaveTextFileOptions {
   readonly filters?: readonly DialogFileFilter[];
 }
 
+/** Options for saving a base64-encoded binary file (e.g. PNG screenshot) via a native save dialog. */
+export interface SaveBinaryFileOptions {
+  readonly title: string;
+  readonly defaultPath?: string;
+  readonly dataBase64: string;
+  readonly filters?: readonly DialogFileFilter[];
+}
+
+/** Viewport rectangle inside the calling window (CSS pixels, relative to contentView top-left). */
+export interface BrowserViewportBounds {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** Synchronizes the isolated `WebContentsView` attachment, bounds, and occlusion state for the calling window. */
+export interface BrowserViewportRequest {
+  readonly tabId: string | null;
+  readonly bounds?: BrowserViewportBounds;
+  readonly visible: boolean;
+  /** When hiding a visible tab (e.g. behind a dialog/popover), capture a static snapshot first. */
+  readonly captureSnapshot?: boolean;
+}
+
+/** Result returned by `native.browser.setViewport`. */
+export interface BrowserViewportResult {
+  readonly snapshotDataUrl?: string;
+  readonly snapshotTabId?: string;
+}
+
+/** Stages an HTML/SVG artifact document behind `sokami-artifact://` with authoritative HTTP CSP headers. */
+export interface StageArtifactRequest {
+  readonly html: string;
+  readonly kind: "html" | "svg";
+  readonly allowExternal?: boolean;
+}
+
 /** Payload for a native OS notification toast. */
 export interface NativeNotificationPayload {
   readonly tag: string;

@@ -1,5 +1,6 @@
 @import "@fontsource-variable/geist";
 @import "@fontsource-variable/geist-mono";
+@import "katex/dist/katex.min.css";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 
@@ -296,6 +297,21 @@
 .cm-editor .tok-tagName,
 .cm-editor .tok-heading {
   color: var(--cm-tok-meta);
+}
+
+/* Offline KaTeX formulas: prevent clipping in narrow panes & inherit semantic foreground across dark/light themes. */
+.katex {
+  color: inherit;
+  font-size: 1.04em;
+}
+.katex-display {
+  margin: 0.75rem 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.25rem 0;
+}
+.katex-display > .katex {
+  white-space: nowrap;
 }
 
 @media (forced-colors: active) {

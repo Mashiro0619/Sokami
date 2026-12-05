@@ -63,8 +63,14 @@
    | `PNPM_CONFIG_STORE_DIR` | `F:\.pnpm-store` | pnpm 的 store |
    | `PNPM_CONFIG_CACHE_DIR` | `F:\work\sokami\cache\pnpm` | pnpm 的包元数据缓存 |
    | `npm_config_cache` | `F:\work\sokami\cache\npm` | npm 的缓存，直接运行 `npm`、`npx` 时用到 |
+   | `COREPACK_HOME` | `F:\work\sokami\cache\corepack` | Corepack 缓存 |
+   | `XDG_CACHE_HOME` | `F:\work\sokami\cache\xdg` | 遵循 XDG 约定的通用构建/CLI 缓存 |
    | `electron_config_cache` | `F:\work\sokami\cache\electron` | 安装 `electron` 包时下载的 Electron 压缩包 |
    | `ELECTRON_BUILDER_CACHE` | `F:\work\sokami\cache\electron-builder` | electron-builder 下载的打包工具（NSIS、7zip） |
+   | `GRADLE_USER_HOME` | `F:\work\sokami\cache\gradle` | Android/Kotlin Gradle 依赖与 Wrapper 缓存 |
+   | `GRADLE_OPTS` | `-Djava.io.tmpdir=F:\work\sokami\tmp` | Gradle JVM 临时文件目录 |
+   | `ANDROID_USER_HOME` | `F:\work\sokami\cache\android` | Android CLI / SDK 用户配置与缓存 |
+   | `ANDROID_AVD_HOME` | `F:\work\sokami\cache\android\avd` | Android 模拟器 AVD 镜像 |
    | `SOKAMI_DEV_DATA_ROOT` | `F:\work\sokami\dev` | 开发数据的上级目录，`pnpm dev`、`pnpm start` 的包装脚本读它（[开发数据](#开发数据)） |
    | `TEMP`、`TMP` | `F:\work\sokami\tmp` | 各工具的临时文件（下载中的压缩包、打包的中间文件、测试的临时目录）。目录不存在时脚本创建它 |
 

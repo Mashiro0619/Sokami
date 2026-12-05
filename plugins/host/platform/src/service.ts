@@ -7,6 +7,10 @@ import { PlatformErrorCode, type PlatformRequests, type SafeModeReason } from ".
 
 /** How long a request to the platform may take. A protocol constant, not configuration. */
 export const PLATFORM_REQUEST_TIMEOUT_MS = 10_000;
+/** Default timeout for built-in browser automation calls (page navigation / DOM waits). */
+export const PLATFORM_BROWSER_TIMEOUT_MS = 35_000;
+/** Upper bound for built-in browser call timeout. */
+export const PLATFORM_BROWSER_MAX_TIMEOUT_MS = 90_000;
 
 /** Absolute paths of the application data root and its directories. */
 export interface PlatformPaths {
@@ -28,11 +32,21 @@ export interface PlatformState {
   readonly connection: Connection;
   /** The plugin's own logger: service methods run with the caller's context. */
   readonly logger: Context["logger"];
+  /** Listeners notified when the platform emits `platform/browser/event`. */
+  readonly browserEventListeners?: Set<{
+    readonly listener: (event: string, payload: unknown) => void;
+    readonly owner: string;
+  }>;
 }
 
 const PASSED_THROUGH: ReadonlySet<string> = new Set([
   PlatformErrorCode.encryptionUnavailable,
   PlatformErrorCode.decryptFailed,
+  PlatformErrorCode.browserUnavailable,
+  PlatformErrorCode.browserBlocked,
+  PlatformErrorCode.browserNotFound,
+  PlatformErrorCode.browserTimeout,
+  PlatformErrorCode.browserFailed,
 ]);
 
 /** `ctx.platform`. */
@@ -78,22 +92,99 @@ export class PlatformService extends Service {
     return this.request("platform/credential/decrypt", { ciphertext });
   }
 
+  /** Forwards one isolated built-in browser action to the platform shell (returns `browser_unavailable` in headless hosts). */
+  async browserCall<T = unknown>(
+    action: string,
+    params: Record<string, unknown> = {},
+    options?: { readonly timeoutMs?: number; readonly signal?: AbortSignal },
+  ): Promise<T> {
+    const rawTimeout = options?.timeoutMs;
+    const requested =
+      typeof rawTimeout === "number" && Number.isFinite(rawTimeout) ? rawTimeout : PLATFORM_BROWSER_TIMEOUT_MS;
+    const timeoutMs = Math.max(1_000, Math.min(PLATFORM_BROWSER_MAX_TIMEOUT_MS, Math.round(requested)));
+    try {
+      return (await this.request(
+        "platform/browser/call",
+        { action, params },
+        timeoutMs,
+        options?.signal,
+        PlatformErrorCode.browserTimeout,
+      )) as T;
+    } catch (error) {
+      if (isSokamiError(error) && error.code === PlatformErrorCode.unavailable) {
+        const cause = error.cause;
+        if (isRpcError(cause) && cause.code === RPC_CODE.methodNotFound) {
+          throw new SokamiError(
+            PlatformErrorCode.browserUnavailable,
+            "Built-in browser is not available on this platform",
+          );
+        }
+        if (isRpcError(cause) && cause.code === RPC_CODE.invalidParams) {
+          throw new SokamiError(PlatformErrorCode.browserFailed, "Invalid browser request parameters", { cause });
+        }
+      }
+      throw error;
+    }
+  }
+
+  /** Subscribes to `platform/browser/event` notifications from the desktop shell. Automatically disposed with caller ctx. */
+  onBrowserEvent(listener: (event: string, payload: unknown) => void): () => void {
+    const listeners = this.state.browserEventListeners;
+    if (listeners === undefined) return () => {};
+    const callerCtx = this.ctx;
+    return callerCtx.effect(() => {
+      const entry = { listener, owner: callerCtx.fiber.name };
+      listeners.add(entry);
+      return () => {
+        listeners.delete(entry);
+      };
+    });
+  }
+
   private async request<M extends keyof PlatformRequests>(
     method: M,
     params: PlatformRequests[M]["params"],
+    timeoutMs: number = PLATFORM_REQUEST_TIMEOUT_MS,
+    callerSignal?: AbortSignal,
+    timeoutCode: PlatformErrorCode = PlatformErrorCode.unavailable,
   ): Promise<PlatformRequests[M]["result"]> {
     const { connection, logger } = this.state;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => {
-        reject(new SokamiError(PlatformErrorCode.unavailable, "platform did not respond in time"));
-      }, PLATFORM_REQUEST_TIMEOUT_MS);
+    const controller = new AbortController();
+    let timedOut = false;
+    let callerAborted = false;
+    let rejectAbort!: (err: Error) => void;
+    const abortRace = new Promise<never>((_resolve, reject) => {
+      rejectAbort = reject;
     });
+    const onCallerAbort = (): void => {
+      callerAborted = true;
+      controller.abort();
+      rejectAbort(new SokamiError(timeoutCode, "platform request was cancelled"));
+    };
+    if (callerSignal?.aborted === true) {
+      throw new SokamiError(timeoutCode, "platform request was cancelled");
+    }
+    callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+      rejectAbort(new SokamiError(timeoutCode, "platform did not respond in time"));
+    }, timeoutMs);
+    const reqPromise = connection.request(method, params, { signal: controller.signal });
+    // Prevent unhandled rejection when `abortRace` wins and the unresponsive peer later rejects/closes.
+    reqPromise.catch(() => {});
     try {
       // Both ends are built together, so the result is trusted like any typed call.
-      return (await Promise.race([connection.request(method, params), timeout])) as PlatformRequests[M]["result"];
+      return (await Promise.race([reqPromise, abortRace])) as PlatformRequests[M]["result"];
     } catch (error) {
-      const failure = toPlatformError(error);
+      const failure =
+        timedOut || callerAborted
+          ? new SokamiError(
+              timeoutCode,
+              timedOut ? "platform did not respond in time" : "platform request was cancelled",
+              { cause: error },
+            )
+          : toPlatformError(error);
       // Neither plaintext nor ciphertext may reach the log: only the method and the code.
       const fields = { method, code: failure.code };
       if (isRpcError(error) && error.code === RPC_CODE.invalidParams) {
@@ -104,6 +195,7 @@ export class PlatformService extends Service {
       throw failure;
     } finally {
       clearTimeout(timer);
+      callerSignal?.removeEventListener("abort", onCallerAbort);
     }
   }
 }

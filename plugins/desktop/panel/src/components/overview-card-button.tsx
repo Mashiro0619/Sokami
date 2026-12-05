@@ -12,6 +12,7 @@ import { SubagentOrb } from "@sokami/ui-desktop/composed/subagent-orb";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import {
   AlertTriangle,
+  AppWindow,
   Bot,
   ChevronRight,
   CircleAlert,
@@ -20,6 +21,7 @@ import {
   FolderTree,
   GitBranch,
   GitCompareArrows,
+  Globe,
   Layers,
   LayoutList,
   type LucideIcon,
@@ -27,6 +29,7 @@ import {
   Plug,
   Sparkles,
   SquareTerminal,
+  Users,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { OverviewCardProps } from "../entries.ts";
@@ -34,15 +37,18 @@ import type { PanelIconName, StoredPanelKindDefinition } from "../types.ts";
 
 const PANEL_ICONS: Record<PanelIconName, LucideIcon> = {
   AlertTriangle,
+  AppWindow,
   Bot,
   FileCode2,
   FileText,
   FolderTree,
   GitBranch,
   GitCompareArrows,
+  Globe,
   Layers,
   PanelRight,
   SquareTerminal,
+  Users,
 };
 
 const MAX_SUBAGENTS = 4;

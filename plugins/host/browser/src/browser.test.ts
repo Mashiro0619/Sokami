@@ -1,0 +1,251 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { Context, Service } from "@deepseek-ai/cordis";
+import { newId, SokamiError } from "@sokami/contracts";
+import type { DynamicToolProvider, ToolDefinition, ToolExecutionContext } from "@sokami/host-tools";
+import * as browserPlugin from "./index.ts";
+import { BrowserErrorCode, BrowserSettingsKey } from "./protocol.ts";
+
+// Minimal 1x1 transparent PNG.
+const TINY_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+function makeExecCtx(overrides: Partial<ToolExecutionContext> = {}): ToolExecutionContext {
+  return {
+    sessionId: newId("ses"),
+    turnId: newId("trn"),
+    stepId: newId("stp"),
+    callId: "call_1",
+    cwd: "D:\\work",
+    workspaceRoot: "D:\\work",
+    sokamiDataRoot: "D:\\data",
+    modelSupportsImages: true,
+    signal: new AbortController().signal,
+    onDelta: () => {},
+    ...overrides,
+  };
+}
+
+function setupHarness(options: {
+  readonly handler: (action: string, params: Record<string, unknown>) => Promise<unknown>;
+  readonly withResources?: boolean;
+}) {
+  const ctx = new Context();
+  const settings = new Map<string, unknown>();
+  const rpcMethods = new Map<string, (params: unknown) => Promise<unknown>>();
+  const notifications: { method: string; payload: unknown }[] = [];
+  const providers: DynamicToolProvider[] = [];
+  const browserListeners = new Set<(event: string, payload: unknown) => void>();
+  const stagedBuffers: { filename: string | null | undefined; bytes: number }[] = [];
+
+  class FakePlatform extends Service {
+    constructor(c: Context) {
+      super(c, "platform");
+    }
+    browserCall<T>(action: string, params: Record<string, unknown> = {}): Promise<T> {
+      return options.handler(action, params) as Promise<T>;
+    }
+    onBrowserEvent(listener: (event: string, payload: unknown) => void): () => void {
+      browserListeners.add(listener);
+      return () => void browserListeners.delete(listener);
+    }
+  }
+  class FakeRpc extends Service {
+    constructor(c: Context) {
+      super(c, "rpc");
+    }
+    method(
+      name: string,
+      def: { params: { parse: (v: unknown) => unknown }; handler: (p: unknown) => Promise<unknown> },
+    ) {
+      rpcMethods.set(name, (raw) => def.handler(def.params.parse(raw)));
+    }
+    notify(method: string, payload: unknown) {
+      notifications.push({ method, payload });
+    }
+  }
+  class FakeSettings extends Service {
+    constructor(c: Context) {
+      super(c, "settings");
+    }
+    declare(key: string, spec: { default: unknown }) {
+      if (!settings.has(key)) settings.set(key, spec.default);
+    }
+    get(key: string) {
+      return settings.get(key);
+    }
+    set(key: string, value: unknown) {
+      settings.set(key, value);
+    }
+  }
+  class FakeTools extends Service {
+    constructor(c: Context) {
+      super(c, "tools");
+    }
+    registerDynamicProvider(provider: DynamicToolProvider) {
+      providers.push(provider);
+      return () => {};
+    }
+  }
+  class FakeResources extends Service {
+    constructor(c: Context) {
+      super(c, "resources");
+    }
+    async createFromBuffer(input: { data: Uint8Array; filename?: string | null; mimeType: string }) {
+      const id = newId("res");
+      stagedBuffers.push({ filename: input.filename, bytes: input.data.byteLength });
+      return { id, mimeType: input.mimeType, sizeBytes: input.data.byteLength, width: 1, height: 1 };
+    }
+    async ensureImageVariant() {
+      return {
+        buffer: Buffer.from(TINY_PNG_BASE64, "base64"),
+        mimeType: "image/png",
+        width: 1,
+        height: 1,
+        resized: false,
+      };
+    }
+    async delete() {
+      return true;
+    }
+  }
+
+  const ready = (async () => {
+    await ctx.plugin({ name: "fake-platform", apply: (c) => void new FakePlatform(c) });
+    await ctx.plugin({ name: "fake-rpc", apply: (c) => void new FakeRpc(c) });
+    await ctx.plugin({ name: "fake-settings", apply: (c) => void new FakeSettings(c) });
+    await ctx.plugin({ name: "fake-tools", apply: (c) => void new FakeTools(c) });
+    if (options.withResources !== false) {
+      await ctx.plugin({ name: "fake-resources", apply: (c) => void new FakeResources(c) });
+    }
+    await ctx.plugin(browserPlugin, {});
+  })();
+
+  const resolveTools = (): readonly ToolDefinition[] =>
+    providers.flatMap((p) => p({ sessionId: newId("ses"), projectId: null, cwd: "D:\\work" }));
+
+  return {
+    ctx,
+    ready,
+    dispose: () => ctx.fiber.dispose(),
+    settings,
+    rpcMethods,
+    notifications,
+    stagedBuffers,
+    emitBrowserEvent: (event: string, payload: unknown) => {
+      for (const listener of browserListeners) listener(event, payload);
+    },
+    resolveTools,
+  };
+}
+
+describe("@sokami/host-browser", () => {
+  it("registers 7 dynamic tools gated by browser.enabled and marks browser_eval as forceAsk", async () => {
+    const h = setupHarness({ handler: async () => ({ tabs: [], activeTabId: null }) });
+    await h.ready;
+    try {
+      const tools = h.resolveTools();
+      assert.deepEqual(
+        tools.map((t) => t.name),
+        [
+          "browser_tabs",
+          "browser_navigate",
+          "browser_snapshot",
+          "browser_act",
+          "browser_eval",
+          "browser_diagnostics",
+          "browser_screenshot",
+        ],
+      );
+      const evalTool = tools.find((t) => t.name === "browser_eval");
+      assert.equal(evalTool?.category, "execute");
+      const evalTarget = evalTool?.describeTarget?.({ expression: "document.title", args: [1] }, "D:\\work");
+      assert.equal(evalTarget?.forceAsk, true);
+      assert.ok(evalTarget?.command?.includes("document.title"));
+      const navTool = tools.find((t) => t.name === "browser_navigate");
+      assert.equal(navTool?.describeTarget?.({ url: "localhost:3000" }, "D:\\work").url, "http://localhost:3000");
+      assert.equal(navTool?.describeTarget?.({ url: "about:blank" }, "D:\\work").kind, "meta");
+
+      h.settings.set(BrowserSettingsKey.enabled, false);
+      assert.equal(h.resolveTools().length, 0);
+      h.settings.set(BrowserSettingsKey.enabled, true);
+      assert.equal(h.resolveTools().length, 7);
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it("maps platform browser errors cleanly (including headless browser.unavailable)", async () => {
+    const h = setupHarness({
+      handler: async (action) => {
+        if (action === "listTabs") {
+          throw new SokamiError("platform.browser_unavailable", "No GUI shell");
+        }
+        throw new SokamiError("platform.browser_blocked", "Blocked file:");
+      },
+    });
+    await h.ready;
+    try {
+      const list = h.rpcMethods.get("browser/listTabs");
+      assert.ok(list);
+      await assert.rejects(
+        () => list({}),
+        (err: unknown) => err instanceof SokamiError && err.code === BrowserErrorCode.unavailable,
+      );
+      const navTool = h.resolveTools().find((t) => t.name === "browser_navigate");
+      assert.ok(navTool);
+      const res = await navTool.execute({ url: "file:///C:/Windows/win.ini" }, makeExecCtx());
+      assert.equal(res.isError, true);
+      assert.match(res.content[0]?.type === "text" ? res.content[0].text : "", /Blocked file:/);
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it("stages browser_screenshot PNG into resources and returns image part for vision models only", async () => {
+    const h = setupHarness({
+      handler: async () => ({
+        tabId: "brw_01",
+        url: "http://localhost:5173/",
+        title: "Dev App",
+        dataBase64: TINY_PNG_BASE64,
+        mimeType: "image/png",
+        width: 1,
+        height: 1,
+        cached: false,
+      }),
+    });
+    await h.ready;
+    try {
+      const shotTool = h.resolveTools().find((t) => t.name === "browser_screenshot");
+      assert.ok(shotTool);
+      const visionRes = await shotTool.execute({}, makeExecCtx({ modelSupportsImages: true }));
+      assert.equal(visionRes.isError, false);
+      assert.equal(visionRes.content.length, 2);
+      assert.equal(visionRes.content[1]?.type, "image");
+      assert.equal(visionRes.resourceIds?.length, 1);
+
+      const textOnlyRes = await shotTool.execute({}, makeExecCtx({ modelSupportsImages: false }));
+      assert.equal(textOnlyRes.isError, false);
+      assert.equal(textOnlyRes.content.length, 1);
+      assert.equal(textOnlyRes.resourceIds?.length, 1);
+      assert.equal(h.stagedBuffers.length, 2);
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it("forwards platform tabsChanged and reveal notifications to ctx.rpc", async () => {
+    const h = setupHarness({ handler: async () => ({ tabs: [], activeTabId: null }) });
+    await h.ready;
+    try {
+      h.emitBrowserEvent("tabsChanged", { tabs: [], activeTabId: null });
+      h.emitBrowserEvent("reveal", { tabId: "brw_01" });
+      assert.equal(h.notifications.length, 2);
+      assert.equal(h.notifications[0]?.method, "browser/tabsChanged");
+      assert.equal(h.notifications[1]?.method, "browser/reveal");
+    } finally {
+      await h.dispose();
+    }
+  });
+});

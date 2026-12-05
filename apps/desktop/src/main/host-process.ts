@@ -34,6 +34,8 @@ export interface HostSupervisorOptions<P extends PortLike> {
   log: MainLog;
   /** Electron's `safeStorage`, for the credential requests of the platform connection. */
   crypto: CredentialCrypto;
+  /** Optional isolated built-in browser handler forwarded to the Host's platform connection. */
+  onBrowserCall?(action: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
   /** Called for every change of the status, in order. */
   onStatus(status: HostStatus): void;
   /** Called when a Host instance emits `host/bootStable`. */
@@ -59,6 +61,8 @@ export interface HostSupervisor<P> {
   forceRestart(options?: ForceRestartOptions): Promise<void>;
   /** Hands a new GUI connection to the Host and its other port to `deliver`. Does nothing unless the Host is running. */
   connect(deliver: (port: P) => void): void;
+  /** Forwards a `platform/browser/event` notification to the currently active Host instance, if any. */
+  notifyBrowserEvent(event: string, payload: unknown): void;
   /** Stops the running Host cleanly without preventing a subsequent `restart()`. */
   stop(): Promise<void>;
   /** Ends the Host for good; settles once the process has exited. After this, restart and connect do nothing. */
@@ -99,6 +103,7 @@ export function createHostSupervisor<P extends PortLike>(options: HostSupervisor
       platform: createPlatformEnd(portTransport(port2), {
         log,
         crypto: options.crypto,
+        ...(options.onBrowserCall !== undefined ? { onBrowserCall: options.onBrowserCall } : {}),
         onStartFailed(failure) {
           if (failure !== undefined) log.error("host", "host start failed", { ...failure });
           running.failure = failure;
@@ -220,6 +225,10 @@ export function createHostSupervisor<P extends PortLike>(options: HostSupervisor
       const { port1, port2 } = options.createChannel();
       current.child.postMessage({ type: "client" }, [port1]);
       deliver(port2);
+    },
+    notifyBrowserEvent(event, payload) {
+      if (quitting || current === undefined) return;
+      current.platform.notifyBrowserEvent(event, payload);
     },
     async stop() {
       if (current !== undefined) await stop(current);

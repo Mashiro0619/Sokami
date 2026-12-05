@@ -1225,7 +1225,13 @@ export class PermissionService extends Service {
         });
       }
       if (target.kind === "meta" && (target.paths === undefined || target.paths.length === 0)) {
-        return this.guardInternalMeta({ ...base, isWrite: tool.category === "write" });
+        const isExecute = tool.category === "execute";
+        return this.guardInternalMeta({
+          ...base,
+          isWrite: tool.category === "write" || isExecute,
+          ...(isExecute ? { forceAskRiskLevel: "high", askRiskLevel: "high" } : {}),
+          ...(target.command === undefined ? {} : { command: target.command }),
+        });
       }
       if (target.kind === "shell_command" || tool.category === "execute") {
         return this.guardShell({
@@ -1287,8 +1293,10 @@ export class PermissionService extends Service {
     projectId: ProjectId | null;
     execCtx: Parameters<ToolGuard>[0]["ctx"];
     planDenyReason?: string;
+    forceAskRiskLevel?: RiskLevel;
     askRiskLevel?: RiskLevel;
     askReason?: string;
+    command?: string;
   }): Promise<ToolGuardDecision> {
     const { toolName, isWrite, summary, forceAsk, forceAskReason, mode, projectId, execCtx } = input;
     const sessionKey = `meta:${toolName}`;
@@ -1317,6 +1325,8 @@ export class PermissionService extends Service {
         summary,
         reason: forceAskReason ?? `Hook requested manual confirmation for ${toolName}`,
         sessionKey,
+        ...(input.forceAskRiskLevel === undefined ? {} : { riskLevel: input.forceAskRiskLevel }),
+        ...(input.command === undefined ? {} : { command: input.command }),
       });
     }
     if (isWrite && mode === "ask" && ruleVerdict !== "allow") {

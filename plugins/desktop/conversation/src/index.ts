@@ -2,7 +2,9 @@
 
 import type { Context } from "@deepseek-ai/cordis";
 import type { SessionId } from "@sokami/contracts";
-// Type only: brings in `models`, `panel`, `resource/*`, and `subagents/*`.
+// Type only: brings in `artifacts`, `browser`, `models`, `panel`, `resource/*`, and `subagents/*`.
+import type {} from "@sokami/desktop-artifacts";
+import type {} from "@sokami/desktop-browser";
 import type {} from "@sokami/desktop-models";
 import type {} from "@sokami/desktop-panel";
 import type {} from "@sokami/desktop-subagents";
@@ -121,8 +123,28 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const newCommand = ctx.commands.state("sessions.new");
   const deleteCommand = ctx.commands.state("sessions.delete");
   const modelSettingsCommand = ctx.commands.state("models.openSettings");
+  const openArtifactCommand = ctx.commands.state("artifacts.open", { kind: "html", title: "", code: "" });
+  const openInBrowserCommand = ctx.commands.state("browser.openUrl", { url: "about:blank" });
   const copy = (text: string): Promise<boolean> => actions.copy(text);
   const openNew = (): void => void ctx.commands.run("sessions.new");
+  const downloadArtifact = (filename: string, content: string): void => {
+    const isSvg = filename.toLowerCase().endsWith(".svg");
+    void native.dialog
+      .saveTextFile({
+        title: i18n.t("i18n.markdown.download"),
+        defaultPath: filename,
+        content,
+        filters: [
+          isSvg
+            ? { name: i18n.t("i18n.markdown.svgTitle"), extensions: ["svg"] }
+            : { name: i18n.t("i18n.markdown.htmlTitle"), extensions: ["html", "htm"] },
+        ],
+      })
+      .catch((error: unknown) => {
+        logger.warn("failed to save artifact", { filename, error });
+        toast.error(i18n.t("i18n.markdown.renderError", { message: errorText(error) }));
+      });
+  };
 
   // Optional mirror of configured model providers so Multi-Session Overview can resolve readable model names
   // without making `@sokami/desktop-models` a hard dependency of `conversation`.
@@ -272,10 +294,20 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       key: "assistantMessage",
       store,
       inject: (): AssistantItemInjected => ({
-        sources: { connection: host.connection, modelSettingsCommand, newCommand, thinkingDisplay },
+        sources: {
+          connection: host.connection,
+          modelSettingsCommand,
+          newCommand,
+          openArtifactCommand,
+          openInBrowserCommand,
+          thinkingDisplay,
+        },
         formatDuration: (ms) => i18n.formatDuration(ms),
         onCopy: copy,
         onOpenExternal: (url) => void actions.openLink(url),
+        onOpenInBrowser: (url) => void ctx.commands.run("browser.openUrl", { url }),
+        onOpenArtifact: (artifact) => void ctx.commands.run("artifacts.open", artifact),
+        onDownloadArtifact: (filename, content) => downloadArtifact(filename, content),
         onOpenModelSettings: (providerId) => void ctx.commands.run("models.openSettings", { providerId }),
         onNewSession: openNew,
       }),

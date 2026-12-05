@@ -1,5 +1,6 @@
 // The Host plugin manifest of the desktop profile. Each work item of v0.1.0 adds the plugins it delivers.
 
+import * as browser from "@sokami/host-browser";
 import * as changes from "@sokami/host-changes";
 import * as credentials from "@sokami/host-credentials";
 import * as diagnostics from "@sokami/host-diagnostics";
@@ -46,6 +47,7 @@ export default defineProfile([
   entry({ id: "tool-files", plugin: toolFiles }),
   entry({ id: "tool-shell", plugin: toolShell }),
   entry({ id: "tool-web", plugin: toolWeb }),
+  entry({ id: "browser", plugin: browser }),
   // `permissions` mounts before `sessions` so on shutdown (reverse order) `sessions` aborts active turns
   // BEFORE `permissions` cancels pending interactive approvals/plans!
   entry({ id: "permissions", plugin: permissions }),

@@ -4,6 +4,7 @@
 export interface PlatformRequests {
   "platform/credential/encrypt": { params: { plaintext: string }; result: { ciphertext: string } };
   "platform/credential/decrypt": { params: { ciphertext: string }; result: { plaintext: string; reencrypt: boolean } };
+  "platform/browser/call": { params: { action: string; params: Record<string, unknown> }; result: unknown };
 }
 
 /** Requests the platform sends to the Host. */
@@ -18,6 +19,11 @@ export type SafeModeReason = "cli" | "manual" | "crash_guard";
 export interface PlatformNotifications {
   "host/startFailed": StartFailure;
   "host/bootStable": Record<string, never>;
+}
+
+/** Notifications the platform sends to the Host. */
+export interface HostNotifications {
+  "platform/browser/event": { event: string; payload: unknown };
 }
 
 /** Why the Host did not start: the user patch is invalid, or assembly ended in failure. */
@@ -38,5 +44,10 @@ export const PlatformErrorCode = {
   encryptionUnavailable: "platform.encryption_unavailable",
   decryptFailed: "platform.decrypt_failed",
   unavailable: "platform.unavailable",
+  browserUnavailable: "platform.browser_unavailable",
+  browserBlocked: "platform.browser_blocked",
+  browserNotFound: "platform.browser_not_found",
+  browserTimeout: "platform.browser_timeout",
+  browserFailed: "platform.browser_failed",
 } as const;
 export type PlatformErrorCode = (typeof PlatformErrorCode)[keyof typeof PlatformErrorCode];

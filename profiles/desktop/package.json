@@ -11,6 +11,8 @@
   "dependencies": {
     "@deepseek-ai/cordis": "4.1.0",
     "@sokami/contracts": "workspace:*",
+    "@sokami/desktop-artifacts": "workspace:*",
+    "@sokami/desktop-browser": "workspace:*",
     "@sokami/desktop-changes": "workspace:*",
     "@sokami/desktop-commands": "workspace:*",
     "@sokami/desktop-composer": "workspace:*",
@@ -41,6 +43,7 @@
     "@sokami/desktop-terminal": "workspace:*",
     "@sokami/desktop-theme": "workspace:*",
     "@sokami/desktop-tools": "workspace:*",
+    "@sokami/host-browser": "workspace:*",
     "@sokami/host-changes": "workspace:*",
     "@sokami/host-credentials": "workspace:*",
     "@sokami/host-diagnostics": "workspace:*",

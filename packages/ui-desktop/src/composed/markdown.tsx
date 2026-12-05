@@ -19,7 +19,15 @@ import {
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@sokami/ui-desktop/components/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
+import {
+  ArtifactCodeBlock,
+  MathFenceBlock,
+  MermaidBlock,
+  type RichBlockLabels,
+  STRICT_KATEX_OPTIONS,
+} from "@sokami/ui-desktop/composed/rich-blocks";
 import { useRootDark } from "@sokami/ui-desktop/hooks/use-root-dark";
+import { type ArtifactDescriptor, artifactKindForLanguage } from "@sokami/ui-desktop/lib/artifact-sandbox";
 import {
   isShellFenceLanguage,
   parseCodeFenceMeta,
@@ -43,10 +51,13 @@ import {
   useMemo,
   useState,
 } from "react";
+import rehypeKatex from "rehype-katex";
+import remarkMath from "remark-math";
 import {
   type Components,
   type ControlsConfig,
   defaultRehypePlugins,
+  defaultRemarkPlugins,
   type ExtraProps,
   type LinkSafetyConfig,
   type PluginConfig,
@@ -55,23 +66,82 @@ import {
   useIsCodeFenceIncomplete,
 } from "streamdown";
 
+export type { ArtifactDescriptor, ArtifactKind } from "@sokami/ui-desktop/lib/artifact-sandbox";
+
 /** The `src` Streamdown hands to the image component while an image's Markdown is still arriving. */
 const INCOMPLETE_IMAGE = "streamdown:incomplete-image";
 
-// Fenced code blocks are rendered by our own shadcn `CodeBlock` with `@streamdown/code` highlighting directly,
-// so Streamdown only needs the CJK plugin here.
+// Fenced code blocks, Mermaid diagrams, and Artifacts are rendered by our own shadcn components;
+// inline & display KaTeX math runs via `remark-math` + `rehype-katex` (`trust: false`, bundled offline CSS/fonts).
 const PLUGINS: PluginConfig = { cjk };
 
 const SHIKI_THEMES: HighlightOptions["themes"] = ["github-light", "github-dark"];
 
-// Streamdown's own list without `raw`: HTML in the model's output is not parsed and shows as text. The
-// plugin for links goes first, before sanitizing replaces what it does not allow.
-const REHYPE_PLUGINS: NonNullable<StreamdownProps["rehypePlugins"]> = [
-  plainLinks,
-  ...Object.entries(defaultRehypePlugins)
-    .filter(([name]) => name !== "raw")
-    .map(([, plugin]) => plugin),
+const REMARK_PLUGINS: NonNullable<StreamdownProps["remarkPlugins"]> = [
+  ...Object.values(defaultRemarkPlugins),
+  // Single `$` triggers false positives on coding prose (`$HOME and $PATH`, `$5 or $10`); keep `$$...$$` + fenced math/latex/tex.
+  [remarkMath, { singleDollarTextMath: false }],
 ];
+
+// Rehype helper: rewrite fenced ```` ```math ```` blocks (which have `language-math` WITHOUT `math-display` from `$$...$$`)
+// before `rehype-katex` runs so they flow into our `MathFenceBlock` component with source toggle, copy, and zoom lightbox.
+interface HastLikeNode {
+  readonly type?: string;
+  readonly tagName?: string;
+  readonly properties?: { className?: unknown };
+  readonly children?: readonly HastLikeNode[];
+}
+
+function preserveFencedMathPlugin() {
+  const walk = (node: HastLikeNode, insidePre: boolean): void => {
+    if (node.type === "element" && node.tagName === "code" && insidePre && node.properties !== undefined) {
+      const cls = node.properties.className;
+      if (Array.isArray(cls) && cls.includes("language-math") && !cls.includes("math-display")) {
+        node.properties.className = cls.map((c) => (c === "language-math" ? "language-sokami-math" : c));
+      }
+      return;
+    }
+    const nextPre = node.type === "element" && node.tagName === "pre";
+    if (Array.isArray(node.children)) {
+      for (const child of node.children) walk(child, nextPre);
+    }
+  };
+  return (tree: HastLikeNode) => {
+    walk(tree, false);
+  };
+}
+
+// Extend `rehype-sanitize` only enough to preserve `remark-math`'s plain-text `code` classes (`language-math`,
+// `math-inline`, `math-display`) so `rehype-katex` (strict `trust: false`) can run AFTER HTML sanitization.
+function buildMathSafeRehypePlugins(): NonNullable<StreamdownProps["rehypePlugins"]> {
+  const out: NonNullable<StreamdownProps["rehypePlugins"]> = [plainLinks];
+  for (const [name, plugin] of Object.entries(defaultRehypePlugins)) {
+    if (name === "raw") continue;
+    if (name === "sanitize" && Array.isArray(plugin) && plugin.length >= 2) {
+      const [fn, rawSchema, ...rest] = plugin;
+      const schema = (rawSchema ?? {}) as { attributes?: Record<string, unknown[]> };
+      const existingCodeAttrs = schema.attributes?.code ?? [];
+      out.push([
+        fn,
+        {
+          ...schema,
+          attributes: {
+            ...schema.attributes,
+            code: [...existingCodeAttrs, ["className", "language-math", "math-inline", "math-display"]],
+          },
+        },
+        ...rest,
+      ] as (typeof out)[number]);
+      continue;
+    }
+    out.push(plugin);
+  }
+  out.push(preserveFencedMathPlugin as (typeof out)[number]);
+  out.push([rehypeKatex, STRICT_KATEX_OPTIONS]);
+  return out;
+}
+
+const REHYPE_PLUGINS = buildMathSafeRehypePlugins();
 
 // Links are opened by the caller's own handler; Streamdown's confirmation dialog is not used.
 const LINK_SAFETY: LinkSafetyConfig = { enabled: false };
@@ -108,6 +178,7 @@ const defaultCopy = (text: string): Promise<boolean> => {
 
 export type MarkdownLabelKey =
   | "i18n.markdown.openLink"
+  | "i18n.markdown.openLinkInBrowser"
   | "i18n.markdown.copyLink"
   | "i18n.markdown.copyCode"
   | "i18n.markdown.copied"
@@ -115,14 +186,29 @@ export type MarkdownLabelKey =
   | "i18n.markdown.wrapCode"
   | "i18n.markdown.unwrapCode"
   | "i18n.markdown.imagePending"
-  | "i18n.markdown.image";
+  | "i18n.markdown.image"
+  | "i18n.markdown.preview"
+  | "i18n.markdown.source"
+  | "i18n.markdown.zoom"
+  | "i18n.markdown.zoomIn"
+  | "i18n.markdown.zoomOut"
+  | "i18n.markdown.zoomReset"
+  | "i18n.markdown.close"
+  | "i18n.markdown.refresh"
+  | "i18n.markdown.download"
+  | "i18n.markdown.openInWorkbench"
+  | "i18n.markdown.rendering"
+  | "i18n.markdown.renderError"
+  | "i18n.markdown.mathTitle"
+  | "i18n.markdown.mermaidTitle"
+  | "i18n.markdown.htmlTitle"
+  | "i18n.markdown.svgTitle"
+  | "i18n.markdown.sandboxBadge";
 
-export interface MarkdownLabels {
+export interface MarkdownLabels extends RichBlockLabels {
   readonly openLink: string;
+  readonly openLinkInBrowser: string;
   readonly copyLink: string;
-  readonly copyCode: string;
-  readonly copied: string;
-  readonly copyCodeStreaming: string;
   readonly wrapCode: string;
   readonly unwrapCode: string;
   readonly imagePending: string;
@@ -131,10 +217,11 @@ export interface MarkdownLabels {
 
 /** Builds `MarkdownLabels` from any translator covering the shared `i18n.markdown.*` keys. */
 export function markdownLabels(
-  t: (key: MarkdownLabelKey, params?: { readonly label: string }) => string,
+  t: (key: MarkdownLabelKey, params?: { readonly label: string } | { readonly message: string }) => string,
 ): MarkdownLabels {
   return {
     openLink: t("i18n.markdown.openLink"),
+    openLinkInBrowser: t("i18n.markdown.openLinkInBrowser"),
     copyLink: t("i18n.markdown.copyLink"),
     copyCode: t("i18n.markdown.copyCode"),
     copied: t("i18n.markdown.copied"),
@@ -143,6 +230,23 @@ export function markdownLabels(
     unwrapCode: t("i18n.markdown.unwrapCode"),
     imagePending: t("i18n.markdown.imagePending"),
     image: (label) => t("i18n.markdown.image", { label }),
+    preview: t("i18n.markdown.preview"),
+    source: t("i18n.markdown.source"),
+    zoom: t("i18n.markdown.zoom"),
+    zoomIn: t("i18n.markdown.zoomIn"),
+    zoomOut: t("i18n.markdown.zoomOut"),
+    zoomReset: t("i18n.markdown.zoomReset"),
+    close: t("i18n.markdown.close"),
+    refresh: t("i18n.markdown.refresh"),
+    download: t("i18n.markdown.download"),
+    openInWorkbench: t("i18n.markdown.openInWorkbench"),
+    rendering: t("i18n.markdown.rendering"),
+    renderError: (message) => t("i18n.markdown.renderError", { message }),
+    mathTitle: t("i18n.markdown.mathTitle"),
+    mermaidTitle: t("i18n.markdown.mermaidTitle"),
+    htmlTitle: t("i18n.markdown.htmlTitle"),
+    svgTitle: t("i18n.markdown.svgTitle"),
+    sandboxBadge: t("i18n.markdown.sandboxBadge"),
   };
 }
 
@@ -150,6 +254,9 @@ interface MarkdownContextValue {
   readonly labels: MarkdownLabels;
   readonly quiet: boolean;
   readonly onOpenExternal: ((url: string) => void) | undefined;
+  readonly onOpenInBrowser: ((url: string) => void) | undefined;
+  readonly onOpenArtifact: ((artifact: ArtifactDescriptor) => void) | undefined;
+  readonly onDownloadArtifact: ((filename: string, content: string, mime: string) => void) | undefined;
   readonly onCopy: (text: string) => Promise<boolean>;
 }
 
@@ -166,11 +273,12 @@ interface WebLinkProps {
   readonly children: ReactNode;
   readonly labels: MarkdownLabels;
   readonly onOpenExternal: ((url: string) => void) | undefined;
+  readonly onOpenInBrowser: ((url: string) => void) | undefined;
   readonly onCopy: (text: string) => Promise<boolean>;
 }
 
 /** A link to a web address: opens via `onOpenExternal` when wired, otherwise stays non-clickable text with copy menu. */
-function WebLink({ href, children, labels, onOpenExternal, onCopy }: WebLinkProps) {
+function WebLink({ href, children, labels, onOpenExternal, onOpenInBrowser, onCopy }: WebLinkProps) {
   return (
     <ContextMenu>
       {/* The link's menu is its own: the menu of the turn around it stays closed. */}
@@ -209,6 +317,9 @@ function WebLink({ href, children, labels, onOpenExternal, onCopy }: WebLinkProp
         </Tooltip>
       </ContextMenuTrigger>
       <ContextMenuContent className="w-auto min-w-44">
+        {onOpenInBrowser !== undefined ? (
+          <ContextMenuItem onClick={() => onOpenInBrowser(href)}>{labels.openLinkInBrowser}</ContextMenuItem>
+        ) : null}
         {onOpenExternal !== undefined ? (
           <ContextMenuItem onClick={() => onOpenExternal(href)}>{labels.openLink}</ContextMenuItem>
         ) : null}
@@ -414,6 +525,8 @@ function MarkdownCodeBlock({ codeText, className, metastring }: MarkdownCodeBloc
 type MarkdownCodeProps = ComponentProps<"code"> & ExtraProps & { "data-block"?: string };
 
 function MarkdownCode({ node, className, children, "data-block": isBlock, ...rest }: MarkdownCodeProps) {
+  const { labels, quiet, onCopy, onOpenArtifact, onDownloadArtifact } = useMarkdownContext();
+  const isIncomplete = useIsCodeFenceIncomplete();
   if (isBlock === undefined) {
     return (
       <code
@@ -427,11 +540,60 @@ function MarkdownCode({ node, className, children, "data-block": isBlock, ...res
   }
   const metastring = typeof node?.properties?.metastring === "string" ? node.properties.metastring : undefined;
   const codeText = trimTrailingNewlines(extractCodeText(children));
-  return <MarkdownCodeBlock codeText={codeText} className={className} metastring={metastring} />;
+  const meta = parseCodeFenceMeta(className, metastring);
+  const lang = meta.language.toLowerCase();
+  const renderSource = () => <MarkdownCodeBlock codeText={codeText} className={className} metastring={metastring} />;
+
+  if (lang === "mermaid") {
+    return (
+      <MermaidBlock
+        code={codeText}
+        isIncomplete={isIncomplete}
+        quiet={quiet}
+        {...(meta.title === null ? {} : { title: meta.title })}
+        labels={labels}
+        onCopy={onCopy}
+        {...(onDownloadArtifact === undefined ? {} : { onDownload: onDownloadArtifact })}
+        renderSource={renderSource}
+      />
+    );
+  }
+  if (lang === "math" || lang === "sokami-math" || lang === "latex" || lang === "tex") {
+    return (
+      <MathFenceBlock
+        code={codeText}
+        isIncomplete={isIncomplete}
+        quiet={quiet}
+        {...(meta.title === null ? {} : { title: meta.title })}
+        labels={labels}
+        onCopy={onCopy}
+        renderSource={renderSource}
+      />
+    );
+  }
+  const artifactKind = artifactKindForLanguage(lang);
+  if (artifactKind !== null && !quiet) {
+    return (
+      <ArtifactCodeBlock
+        kind={artifactKind}
+        code={codeText}
+        {...(metastring === undefined ? {} : { metastring })}
+        {...(meta.title === null ? {} : { metaTitle: meta.title })}
+        isIncomplete={isIncomplete}
+        quiet={quiet}
+        labels={labels}
+        onCopy={onCopy}
+        {...(onOpenArtifact === undefined ? {} : { onOpenArtifact })}
+        {...(onDownloadArtifact === undefined ? {} : { onDownload: onDownloadArtifact })}
+        renderSource={renderSource}
+      />
+    );
+  }
+  return renderSource();
 }
 
 function MarkdownLink({ href, children }: ComponentProps<"a"> & ExtraProps) {
-  const { labels, onOpenExternal, onCopy } = useMarkdownContext();
+  const { labels, onOpenExternal, onOpenInBrowser, onCopy } = useMarkdownContext();
   // What is neither a web address nor a reference inside the message arrives here as text already
   // (see `plainLinks`); an address the later steps changed is shown the same way.
   if (typeof href !== "string") return <span>{children}</span>;
@@ -461,14 +623,20 @@ function MarkdownLink({ href, children }: ComponentProps<"a"> & ExtraProps) {
     );
   }
   return (
-    <WebLink href={href} labels={labels} onOpenExternal={onOpenExternal} onCopy={onCopy}>
+    <WebLink
+      href={href}
+      labels={labels}
+      onOpenExternal={onOpenExternal}
+      onOpenInBrowser={onOpenInBrowser}
+      onCopy={onCopy}
+    >
       {children}
     </WebLink>
   );
 }
 
 function MarkdownImage({ src, alt }: ComponentProps<"img"> & ExtraProps) {
-  const { labels, onOpenExternal, onCopy } = useMarkdownContext();
+  const { labels, onOpenExternal, onOpenInBrowser, onCopy } = useMarkdownContext();
   // Never an `<img>`: loading an address from the model's output would send a request to any server.
   if (typeof src !== "string" || src === INCOMPLETE_IMAGE) {
     return <span>{labels.imagePending}</span>;
@@ -476,7 +644,13 @@ function MarkdownImage({ src, alt }: ComponentProps<"img"> & ExtraProps) {
   const label = labels.image(alt === undefined || alt === "" ? src : alt);
   if (!isWebUrl(src)) return <span>{label}</span>;
   return (
-    <WebLink href={src} labels={labels} onOpenExternal={onOpenExternal} onCopy={onCopy}>
+    <WebLink
+      href={src}
+      labels={labels}
+      onOpenExternal={onOpenExternal}
+      onOpenInBrowser={onOpenInBrowser}
+      onCopy={onCopy}
+    >
       {label}
     </WebLink>
   );
@@ -532,10 +706,19 @@ export interface MarkdownProps {
   readonly labels: MarkdownLabels;
   /** Opens a web address in the system browser. */
   readonly onOpenExternal?: (url: string) => void;
+  /** Optional handler to open a link inside the built-in isolated workbench browser. */
+  readonly onOpenInBrowser?: (url: string) => void;
+  /** Optional handler to dock an HTML/SVG artifact into the right workbench panel. */
+  readonly onOpenArtifact?: (artifact: ArtifactDescriptor) => void;
+  /** Optional native save-file handler for downloading HTML/SVG artifacts & Mermaid SVGs. */
+  readonly onDownloadArtifact?: (filename: string, content: string, mime: string) => void;
   readonly onCopy?: (text: string) => Promise<boolean>;
 }
 
-/** Renders nothing the model's output could use to load anything: no HTML elements, no images. */
+/**
+ * Renders safe offline Markdown (including KaTeX math, lazy Mermaid diagrams, and strictly sandboxed opaque-origin
+ * HTML/SVG artifact previews): no raw inline HTML, no external `<img>` loads, and strict link sanitization.
+ */
 export const Markdown = memo(function Markdown({
   text,
   streaming,
@@ -543,11 +726,14 @@ export const Markdown = memo(function Markdown({
   className,
   labels,
   onOpenExternal,
+  onOpenInBrowser,
+  onOpenArtifact,
+  onDownloadArtifact,
   onCopy = defaultCopy,
 }: MarkdownProps) {
   const ctxValue = useMemo<MarkdownContextValue>(
-    () => ({ labels, quiet, onOpenExternal, onCopy }),
-    [labels, quiet, onOpenExternal, onCopy],
+    () => ({ labels, quiet, onOpenExternal, onOpenInBrowser, onOpenArtifact, onDownloadArtifact, onCopy }),
+    [labels, quiet, onOpenExternal, onOpenInBrowser, onOpenArtifact, onDownloadArtifact, onCopy],
   );
   return (
     <MarkdownContext.Provider value={ctxValue}>
@@ -555,6 +741,7 @@ export const Markdown = memo(function Markdown({
         className={cn(PROSE_BASE, quiet ? PROSE_QUIET : PROSE_DEFAULT, className)}
         components={COMPONENTS}
         plugins={PLUGINS}
+        remarkPlugins={REMARK_PLUGINS}
         rehypePlugins={REHYPE_PLUGINS}
         linkSafety={LINK_SAFETY}
         controls={CONTROLS}

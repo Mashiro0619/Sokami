@@ -1,9 +1,20 @@
 // The ipcMain handlers behind window.sokami: the sender check, the argument schemas, and what each channel does.
 
 import { mkdir, writeFile } from "node:fs/promises";
-import type { BrowserWindow, Dialog, IpcMain, IpcMainInvokeEvent, NativeTheme, Shell, WebContents } from "electron";
+import type {
+  BrowserWindow,
+  Dialog,
+  IpcMain,
+  IpcMainInvokeEvent,
+  NativeTheme,
+  Session,
+  Shell,
+  WebContents,
+} from "electron";
 import { z } from "zod";
 import {
+  type BrowserViewportRequest,
+  type BrowserViewportResult,
   type ChangeHomeOptions,
   type ExternalIde,
   HOST_PORT_CHANNEL,
@@ -116,6 +127,44 @@ export const ipcSchemas = {
       filters: dialogFileFilters.exactOptional(),
     }),
   ]),
+  "sokami:dialog:save-binary-file": z.tuple([
+    z.strictObject({
+      title: z.string().min(1).max(200),
+      defaultPath: z
+        .string()
+        .max(400)
+        .refine((value) => !value.includes("\0"), "must not contain NUL")
+        .exactOptional(),
+      dataBase64: z
+        .base64()
+        .min(1)
+        .max(32 * 1024 * 1024),
+      filters: dialogFileFilters.exactOptional(),
+    }),
+  ]),
+  "sokami:browser:set-viewport": z.tuple([
+    z.strictObject({
+      tabId: z.string().min(1).max(64).nullable(),
+      bounds: z
+        .strictObject({
+          x: z.number().min(-100_000).max(100_000),
+          y: z.number().min(-100_000).max(100_000),
+          width: z.number().min(0).max(100_000),
+          height: z.number().min(0).max(100_000),
+        })
+        .exactOptional(),
+      visible: z.boolean(),
+      captureSnapshot: z.boolean().exactOptional(),
+    }),
+  ]),
+  "sokami:browser:focus-view": z.tuple([z.string().min(1).max(64)]),
+  "sokami:artifact:stage": z.tuple([
+    z.strictObject({
+      html: z.string().max(4 * 1024 * 1024),
+      kind: z.enum(["html", "svg"]),
+      allowExternal: z.boolean().exactOptional(),
+    }),
+  ]),
   "sokami:notification:show": z.tuple([
     z.strictObject({
       tag: z.string().min(1).max(160),
@@ -192,6 +241,18 @@ export interface IpcOptions {
   notifications?: {
     show(payload: NativeNotificationPayload): boolean;
   };
+  browser?: {
+    setViewport(window: BrowserWindow, request: BrowserViewportRequest): Promise<BrowserViewportResult>;
+    focusView(window: BrowserWindow, tabId: string): void;
+  };
+  /** Rejects IPC senders running inside isolated built-in browser partitions (dev-mode defense-in-depth). */
+  isIsolatedBrowserSession?(target: Session): boolean;
+  /** Optional `sokami-artifact://` protocol stager for sandboxed HTML/SVG previews. */
+  stageArtifact?(request: {
+    readonly html: string;
+    readonly kind: "html" | "svg";
+    readonly allowExternal?: boolean;
+  }): string;
   log: MainLog;
   origins: readonly PageOrigin[];
   /** `BrowserWindow.fromWebContents`. */
@@ -236,7 +297,10 @@ export function registerIpc(options: IpcOptions): void {
   /** The one wrapper every handler goes through: sender, then arguments, then the handler. */
   function handle<C extends keyof IpcInvoke>(channel: C, handler: Handler<C>): void {
     ipcMain.handle(channel, (event, ...args: unknown[]) => {
-      if (!isTrustedSender(event.senderFrame, event.sender.mainFrame, origins)) {
+      if (
+        options.isIsolatedBrowserSession?.(event.sender.session) === true ||
+        !isTrustedSender(event.senderFrame, event.sender.mainFrame, origins)
+      ) {
         log.warn("ipc", "ipc rejected", { channel, reason: "sender" });
         throw new Error(`${channel}: rejected`);
       }
@@ -365,6 +429,43 @@ export function registerIpc(options: IpcOptions): void {
       .finally(() => openDialogs.delete(window));
     openDialogs.set(window, { kind: "save", promise: pending });
     return pending;
+  });
+
+  handle("sokami:dialog:save-binary-file", (event, save) => {
+    if (dialog.showSaveDialog === undefined) return Promise.resolve(null);
+    const window = windowOf(event);
+    const open = openDialogs.get(window);
+    if (open !== undefined) return open.kind === "save" ? open.promise : Promise.resolve(null);
+    const pending = dialog
+      .showSaveDialog(window, {
+        title: save.title,
+        ...(save.defaultPath !== undefined ? { defaultPath: save.defaultPath } : {}),
+        ...(save.filters !== undefined
+          ? { filters: save.filters.map((f) => ({ name: f.name, extensions: [...f.extensions] })) }
+          : {}),
+      })
+      .then(async (result) => {
+        if (result.canceled || result.filePath === undefined || result.filePath === "") return null;
+        await writeFile(result.filePath, Buffer.from(save.dataBase64, "base64"));
+        return result.filePath;
+      })
+      .finally(() => openDialogs.delete(window));
+    openDialogs.set(window, { kind: "save", promise: pending });
+    return pending;
+  });
+
+  handle("sokami:browser:set-viewport", (event, request) => {
+    if (options.browser === undefined) return Promise.resolve({});
+    return options.browser.setViewport(windowOf(event), request);
+  });
+
+  handle("sokami:browser:focus-view", (event, tabId) => {
+    options.browser?.focusView(windowOf(event), tabId);
+    return undefined;
+  });
+
+  handle("sokami:artifact:stage", (_event, request) => {
+    return options.stageArtifact ? options.stageArtifact(request) : null;
   });
 
   handle("sokami:notification:show", (_event, payload) => {

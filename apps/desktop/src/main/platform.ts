@@ -41,6 +41,11 @@ const decryptSchema: z.ZodType<Params<"platform/credential/decrypt">> = z.strict
   ciphertext: z.base64().min(1).max(MAX_CIPHERTEXT_LENGTH),
 });
 
+const browserCallSchema = z.strictObject({
+  action: z.string().min(1).max(64),
+  params: z.record(z.string(), z.unknown()),
+});
+
 function failure(code: PlatformErrorCode, message: string): RpcError {
   return new RpcError(RPC_CODE.application, message, { code });
 }
@@ -53,6 +58,8 @@ function invalidParams(): RpcError {
 export interface PlatformEnd {
   /** Sends `host/shutdown` and settles when the Host answered or the connection ended; never rejects. */
   requestShutdown(): Promise<void>;
+  /** Pushes a `platform/browser/event` notification to the Host. */
+  notifyBrowserEvent(event: string, payload: unknown): void;
   close(): void;
 }
 
@@ -60,6 +67,8 @@ export interface PlatformEndOptions {
   log: MainLog;
   /** Electron's `safeStorage`; tests pass a fake. */
   crypto: CredentialCrypto;
+  /** Optional isolated built-in browser handler for `platform/browser/call`. */
+  onBrowserCall?(action: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
   /** Called at most once per Host; `undefined` when the report did not have the expected shape. */
   onStartFailed(failure: StartFailure | undefined): void;
   /** Called at most once per Host when `host/bootStable` arrives after external plugin boot finishes. */
@@ -107,16 +116,41 @@ export function createPlatformEnd(transport: Transport, options: PlatformEndOpti
     }
   }
 
-  async function handle(method: string, params: unknown): Promise<unknown> {
+  async function browserCall(raw: unknown, signal?: AbortSignal): Promise<unknown> {
+    if (options.onBrowserCall === undefined) {
+      throw failure("platform.browser_unavailable", "Built-in browser is not available");
+    }
+    const parsed = browserCallSchema.safeParse(raw);
+    if (!parsed.success) throw invalidParams();
+    try {
+      return await options.onBrowserCall(parsed.data.action, parsed.data.params, signal);
+    } catch (error) {
+      if (isRpcError(error)) throw error;
+      const errCode = (error as { code?: unknown } | null)?.code;
+      const validCode: PlatformErrorCode =
+        errCode === "platform.browser_unavailable" ||
+        errCode === "platform.browser_blocked" ||
+        errCode === "platform.browser_not_found" ||
+        errCode === "platform.browser_timeout" ||
+        errCode === "platform.browser_failed"
+          ? errCode
+          : "platform.browser_failed";
+      throw failure(validCode, error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  async function handle(method: string, params: unknown, signal?: AbortSignal): Promise<unknown> {
     const run =
       method === "platform/credential/encrypt"
-        ? encrypt
+        ? () => encrypt(params)
         : method === "platform/credential/decrypt"
-          ? decrypt
-          : undefined;
+          ? () => decrypt(params)
+          : method === "platform/browser/call"
+            ? () => browserCall(params, signal)
+            : undefined;
     if (run === undefined) throw new RpcError(RPC_CODE.methodNotFound, "Method not found");
     try {
-      return await run(params);
+      return await run();
     } catch (error) {
       const code = isRpcError(error) ? (error.data?.code ?? "invalid_params") : "internal";
       log.warn("host", "platform request failed", { method, code });
@@ -125,7 +159,7 @@ export function createPlatformEnd(transport: Transport, options: PlatformEndOpti
   }
 
   const connection: Connection = createConnection(transport, {
-    onRequest: (method, params) => handle(method, params),
+    onRequest: (method, params, signal) => handle(method, params, signal),
     onNotification(method, params) {
       if (method === "host/bootStable") {
         if (!stableReported) {
@@ -154,6 +188,13 @@ export function createPlatformEnd(transport: Transport, options: PlatformEndOpti
         // The connection ended, or the Host answered with an error: either way the wait is over.
         () => {},
       ),
+    notifyBrowserEvent(event, payload) {
+      try {
+        connection.notify("platform/browser/event", { event, payload });
+      } catch {
+        // Ignore when connection is already closing.
+      }
+    },
     close: () => connection.close(),
   };
 }

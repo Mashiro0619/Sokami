@@ -9,7 +9,11 @@ import { type PlatformPaths, PlatformService } from "./service.ts";
 
 export type { SafeModeReason } from "./protocol.ts";
 export type { PlatformPaths, PlatformService } from "./service.ts";
-export { PLATFORM_REQUEST_TIMEOUT_MS } from "./service.ts";
+export {
+  PLATFORM_BROWSER_MAX_TIMEOUT_MS,
+  PLATFORM_BROWSER_TIMEOUT_MS,
+  PLATFORM_REQUEST_TIMEOUT_MS,
+} from "./service.ts";
 
 declare module "@deepseek-ai/cordis" {
   interface Context {
@@ -42,8 +46,29 @@ export function apply(ctx: Context, link: PlatformLink): void {
   const logger = ctx.logger;
   let disposed = false;
   let shutdown: Promise<void> | undefined;
+  const browserEventListeners = new Set<{
+    readonly listener: (event: string, payload: unknown) => void;
+    readonly owner: string;
+  }>();
 
   const connection = createConnection(link.transport, {
+    onNotification: (method, params) => {
+      if (method !== "platform/browser/event") return;
+      if (typeof params !== "object" || params === null || Array.isArray(params)) return;
+      const record = params as { event?: unknown; payload?: unknown };
+      if (typeof record.event !== "string") return;
+      for (const entry of [...browserEventListeners]) {
+        try {
+          entry.listener(record.event, record.payload);
+        } catch (error) {
+          logger.error("platform browser event listener failed", {
+            event: record.event,
+            plugin: entry.owner,
+            error,
+          });
+        }
+      }
+    },
     onRequest: async (method, params) => {
       if (method !== "host/shutdown") {
         throw new RpcError(RPC_CODE.methodNotFound, `Method not found: ${method}`);
@@ -86,6 +111,7 @@ export function apply(ctx: Context, link: PlatformLink): void {
     ...(link.safeModeReason !== undefined ? { safeModeReason: link.safeModeReason } : {}),
     connection,
     logger,
+    browserEventListeners,
   });
 }
 

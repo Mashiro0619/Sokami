@@ -1,0 +1,77 @@
+// Simplified Chinese dictionary for `@sokami/desktop-browser`.
+
+import type { Dictionary } from "@sokami/desktop-i18n";
+
+export const zhCN = {
+  "browser.tabTitle": "内置浏览器",
+  "browser.launcher": "内置浏览器",
+  "browser.command.open": "打开内置浏览器",
+  "browser.command.openUrl": "在内置浏览器中打开链接",
+  "browser.tab.untitled": "新标签页",
+  "browser.tab.incognito": "无痕",
+  "browser.tab.new": "新建标签页",
+  "browser.tab.newIncognito": "新建无痕标签页",
+  "browser.tab.close": "关闭标签页",
+  "browser.nav.back": "后退",
+  "browser.nav.forward": "前进",
+  "browser.nav.reload": "刷新",
+  "browser.nav.stop": "停止加载",
+  "browser.nav.urlPlaceholder": "输入网址或本地开发地址，例如 localhost:5173",
+  "browser.nav.urlLabel": "浏览器地址栏",
+  "browser.nav.go": "前往",
+  "browser.action.diagnostics": "控制台与网络诊断",
+  "browser.action.devTools": "打开开发者工具",
+  "browser.action.openExternal": "在系统浏览器中打开",
+  "browser.action.more": "更多操作",
+  "browser.action.saveScreenshot": "保存当前截图",
+  "browser.action.clearData": "清空缓存与 Cookie",
+  "browser.action.autoRevealOn": "Agent 导航时自动展开：已开启",
+  "browser.action.autoRevealOff": "Agent 导航时自动展开：已关闭",
+  "browser.action.toolsEnabled": "Agent 浏览器工具：已启用",
+  "browser.action.toolsDisabled": "Agent 浏览器工具：已停用",
+  "browser.empty.title": "隔离内置浏览器",
+  "browser.empty.description":
+    "独立会话分区、无应用桥接权限，安全预览本地开发服务与网页文档，支持 AI 直接读写诊断与截图。",
+  "browser.empty.presets": "常用本地端口",
+  "browser.empty.create": "打开新标签页",
+  "browser.empty.unavailable": "当前运行环境不支持内置浏览器视图。",
+  "browser.empty.disconnected": "正在等待连接 Host…",
+  "browser.notice.isolated": "已隔离沙箱会话（无 window.sokami 权限）",
+  "browser.notice.occluded": "已暂停原生视图以显示上层弹窗",
+  "browser.notice.snapshotAlt": "内置浏览器静态预览快照",
+  "browser.diag.title": "诊断日志",
+  "browser.diag.tab.all": "全部",
+  "browser.diag.tab.console": "控制台",
+  "browser.diag.tab.network": "网络",
+  "browser.diag.tab.page": "页面",
+  "browser.diag.refresh": "刷新诊断",
+  "browser.diag.clear": "清空日志",
+  "browser.diag.close": "关闭诊断面板",
+  "browser.diag.sendToAi": "发给 AI 修复",
+  "browser.diag.empty": "当前标签页暂无控制台或网络记录。",
+  "browser.diag.quoteLabel": "浏览器诊断（{count} 项异常）",
+  "browser.diag.quoteHeading": "浏览器诊断：{url}",
+  "browser.diag.quoteSummary":
+    "控制台错误：{consoleErrors}，警告：{consoleWarnings}，网络错误：{networkErrors}，页面错误：{pageErrors}",
+  "browser.diag.quoteSectionPage": "页面错误：",
+  "browser.diag.quoteSectionNetwork": "网络失败请求：",
+  "browser.diag.quoteSectionConsole": "控制台错误与警告：",
+  "browser.diag.quoteSent": "已将浏览器诊断引用添加到输入框",
+  "browser.diag.quoteEmpty": "当前没有可发送的错误或警告",
+  "browser.diag.composerUnavailable": "当前输入框服务不可用",
+  "browser.diag.kind.load": "加载失败",
+  "browser.diag.kind.crash": "进程异常",
+  "browser.diag.kind.blocked": "安全拦截",
+  "browser.toast.cleared": "已清空内置浏览器缓存与 Cookie",
+  "browser.toast.screenshotSaved": "截图已保存到 {path}",
+  "browser.toast.screenshotFailed": "保存截图失败：{message}",
+  "browser.toast.actionFailed": "浏览器操作失败：{message}",
+  "browser.toast.blocked": "已拦截不安全的地址：{message}",
+  "browser.filter.png": "PNG 图片",
+} satisfies Dictionary<"browser">;
+
+declare module "@sokami/desktop-i18n" {
+  interface Messages {
+    browser: typeof zhCN;
+  }
+}

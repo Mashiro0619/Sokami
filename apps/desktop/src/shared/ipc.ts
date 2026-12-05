@@ -1,6 +1,9 @@
 // The IPC channel table shared by the main process and the preload: channel names, arguments, results. Types and constants only.
 
 import type {
+  BrowserViewportBounds,
+  BrowserViewportRequest,
+  BrowserViewportResult,
   ChangeHomeOptions,
   DialogFileFilter,
   ExternalIde,
@@ -16,13 +19,18 @@ import type {
   OpenInIdeRequest,
   PickFilesOptions,
   RelaunchOptions,
+  SaveBinaryFileOptions,
   SaveTextFileOptions,
+  StageArtifactRequest,
   SystemFont,
   SystemTheme,
 } from "@sokami/desktop-native/bridge";
 import type { StartFailure } from "@sokami/host-platform/protocol";
 
 export type {
+  BrowserViewportBounds,
+  BrowserViewportRequest,
+  BrowserViewportResult,
   ChangeHomeOptions,
   DialogFileFilter,
   ExternalIde,
@@ -38,7 +46,9 @@ export type {
   OpenInIdeRequest,
   PickFilesOptions,
   RelaunchOptions,
+  SaveBinaryFileOptions,
   SaveTextFileOptions,
+  StageArtifactRequest,
   SystemFont,
 };
 
@@ -71,6 +81,10 @@ export interface IpcInvoke {
   "sokami:dialog:pick-folder": { args: [options: { title: string }]; result: string | null };
   "sokami:dialog:pick-files": { args: [options: PickFilesOptions]; result: string[] };
   "sokami:dialog:save-text-file": { args: [options: SaveTextFileOptions]; result: string | null };
+  "sokami:dialog:save-binary-file": { args: [options: SaveBinaryFileOptions]; result: string | null };
+  "sokami:browser:set-viewport": { args: [request: BrowserViewportRequest]; result: BrowserViewportResult };
+  "sokami:browser:focus-view": { args: [tabId: string]; result: undefined };
+  "sokami:artifact:stage": { args: [request: StageArtifactRequest]; result: string | null };
   "sokami:notification:show": { args: [payload: NativeNotificationPayload]; result: boolean };
   "sokami:shell:open-external": { args: [url: string]; result: undefined };
   "sokami:shell:show-item-in-folder": { args: [path: string]; result: undefined };

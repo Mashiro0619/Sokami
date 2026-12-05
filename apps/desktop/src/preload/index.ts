@@ -94,6 +94,14 @@ const bridge: SokamiBridge = {
       pickFolder: (options) => invoke("sokami:dialog:pick-folder", options),
       pickFiles: (options) => invoke("sokami:dialog:pick-files", options),
       saveTextFile: (options) => invoke("sokami:dialog:save-text-file", options),
+      saveBinaryFile: (options) => invoke("sokami:dialog:save-binary-file", options),
+    },
+    browser: {
+      setViewport: (request) => invoke("sokami:browser:set-viewport", request),
+      focusView: (tabId) => invoke("sokami:browser:focus-view", tabId),
+    },
+    artifacts: {
+      stage: (request) => invoke("sokami:artifact:stage", request),
     },
     notifications: {
       show: (payload) => invoke("sokami:notification:show", payload),

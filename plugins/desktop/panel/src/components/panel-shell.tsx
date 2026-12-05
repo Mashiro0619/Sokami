@@ -16,6 +16,7 @@ import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import {
   AlertTriangle,
+  AppWindow,
   ArrowLeft,
   Bot,
   ExternalLink,
@@ -24,11 +25,13 @@ import {
   FolderTree,
   GitBranch,
   GitCompareArrows,
+  Globe,
   Layers,
   type LucideIcon,
   PanelRight,
   Plus,
   SquareTerminal,
+  Users,
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef } from "react";
@@ -39,15 +42,18 @@ import type { PanelIconName, PanelScope, PanelTab, StoredPanelKindDefinition } f
 
 const PANEL_ICONS: Record<PanelIconName, LucideIcon> = {
   AlertTriangle,
+  AppWindow,
   Bot,
   FileCode2,
   FileText,
   FolderTree,
   GitBranch,
   GitCompareArrows,
+  Globe,
   Layers,
   PanelRight,
   SquareTerminal,
+  Users,
 };
 
 type LauncherKindDefinition = StoredPanelKindDefinition & {

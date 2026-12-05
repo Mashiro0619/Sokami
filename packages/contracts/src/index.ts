@@ -47,6 +47,7 @@ export function assertNever(value: never): never {
 export type {
   ApprovalId,
   BackgroundJobId,
+  BrowserTabId,
   ClarificationId,
   CredentialId,
   ExternalAgentId,

@@ -20,6 +20,8 @@ export function AssistantMessage(props: AssistantItemProps) {
   const connected = props.useConnection((connection) => connection.state === "connected");
   const canOpenModelSettings = props.useModelSettingsCommand((command) => command.registered);
   const canOpenNew = props.useNewCommand((command) => command.registered);
+  const canOpenArtifact = props.useOpenArtifactCommand((command) => command.registered);
+  const canOpenInBrowser = props.useOpenInBrowserCommand((command) => command.registered);
   const thinkingDisplay = props.useThinkingDisplay() ?? "preview";
   // The list keeps its reference until a block of this session is opened or closed.
   const openThinking = useStore((state) => state.sessions[sessionId]?.thinking ?? EMPTY_SESSION.thinking);
@@ -112,6 +114,9 @@ export function AssistantMessage(props: AssistantItemProps) {
               streaming={streaming && connected && index === item.blocks.length - 1}
               t={t}
               onOpenExternal={props.onOpenExternal}
+              {...(canOpenInBrowser ? { onOpenInBrowser: props.onOpenInBrowser } : {})}
+              {...(canOpenArtifact ? { onOpenArtifact: props.onOpenArtifact } : {})}
+              onDownloadArtifact={props.onDownloadArtifact}
               onCopy={props.onCopy}
             />
           );

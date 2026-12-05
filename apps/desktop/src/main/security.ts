@@ -1,8 +1,10 @@
 // The page's own origin, the sokami:// file handler (renderer + compiled external plugins), and navigation/permission rules.
 
+import { randomBytes } from "node:crypto";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { extname, join, resolve, sep } from "node:path";
 import type { App, Protocol, Session } from "electron";
+import { validateBrowserUrl } from "./browser-url.ts";
 import { isFullAbsolutePath } from "./data-root.ts";
 
 /** An origin as the main process compares it: Node's `URL` reports the origin of custom schemes as "null". */
@@ -13,6 +15,71 @@ export interface PageOrigin {
 
 /** The scheme the packaged page is served from. */
 export const APP_SCHEME = "sokami";
+
+/** Isolated custom protocol for HTML/SVG Artifact iframes so HTTP CSP headers govern them without parent CSP inheritance. */
+export const ARTIFACT_SCHEME = "sokami-artifact";
+const ARTIFACT_HOST = "sandbox";
+const ARTIFACT_ID_RE = /^\/([0-9a-f]{32})\.html$/;
+const MAX_STAGED_ARTIFACTS = 64;
+
+const ARTIFACT_CSP_SVG =
+  "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+const ARTIFACT_CSP_HTML_OFFLINE =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+const ARTIFACT_CSP_HTML_EXTERNAL =
+  "default-src https: data: blob: 'unsafe-inline'; script-src https: 'unsafe-inline'; style-src https: 'unsafe-inline'; img-src https: data: blob:; font-src https: data:; media-src https: data: blob:; connect-src https:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+
+export interface ArtifactStageStore {
+  stage(input: { readonly html: string; readonly kind: "html" | "svg"; readonly allowExternal?: boolean }): string;
+  serve(request: { method: string; url: string }): Response;
+}
+
+/** Bounded in-memory LRU store serving sandboxed artifact documents with authoritative HTTP CSP headers. */
+export function createArtifactStageStore(): ArtifactStageStore {
+  const entries = new Map<string, { readonly html: string; readonly csp: string }>();
+  return {
+    stage({ html, kind, allowExternal }) {
+      const id = randomBytes(16).toString("hex");
+      const csp =
+        kind === "svg"
+          ? ARTIFACT_CSP_SVG
+          : allowExternal === true
+            ? ARTIFACT_CSP_HTML_EXTERNAL
+            : ARTIFACT_CSP_HTML_OFFLINE;
+      entries.set(id, { html, csp });
+      while (entries.size > MAX_STAGED_ARTIFACTS) {
+        const oldest = entries.keys().next().value;
+        if (oldest === undefined) break;
+        entries.delete(oldest);
+      }
+      return `${ARTIFACT_SCHEME}://${ARTIFACT_HOST}/${id}.html`;
+    },
+    serve(request) {
+      if (request.method !== "GET" && request.method !== "HEAD") return new Response(null, { status: 405 });
+      let parsed: URL;
+      try {
+        parsed = new URL(request.url);
+      } catch {
+        return new Response(null, { status: 403 });
+      }
+      if (parsed.protocol !== `${ARTIFACT_SCHEME}:` || parsed.host !== ARTIFACT_HOST) {
+        return new Response(null, { status: 403 });
+      }
+      const match = ARTIFACT_ID_RE.exec(parsed.pathname);
+      if (match === null) return new Response(null, { status: 404 });
+      const entry = entries.get(match[1] as string);
+      if (entry === undefined) return new Response(null, { status: 404 });
+      const headers = new Headers({
+        "Content-Type": "text/html; charset=utf-8",
+        "Content-Security-Policy": entry.csp,
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+        "Referrer-Policy": "no-referrer",
+      });
+      return new Response(request.method === "HEAD" ? null : entry.html, { status: 200, headers });
+    },
+  };
+}
 
 /** The origin of the packaged page. */
 export const APP_ORIGIN: PageOrigin = { protocol: `${APP_SCHEME}:`, host: "app" };
@@ -316,12 +383,16 @@ export function allowPermission(
   return permission === "clipboard-sanitized-write" && isMainFrame && url !== undefined && isOwnOrigin(url, origins);
 }
 
-/** Registers the scheme as standard and secure. Must run before the app is ready. */
+/** Registers app & artifact schemes before the app is ready. */
 export function registerAppScheme(protocol: Protocol): void {
   protocol.registerSchemesAsPrivileged([
     {
       scheme: APP_SCHEME,
       privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
+    },
+    {
+      scheme: ARTIFACT_SCHEME,
+      privileges: { standard: true, secure: true, supportFetchAPI: false, corsEnabled: false },
     },
   ]);
 }
@@ -332,12 +403,16 @@ export interface SecurityOptions {
   session: Session;
   /** The renderer output directory. */
   rendererRoot: string;
+  /** Optional in-memory store for `sokami-artifact://` sandboxed preview iframes. */
+  artifacts?: ArtifactStageStore;
   /** External plugins directory (`<root>/plugins`). */
   pluginsDir?: string;
   /** Dev server origin when unpackaged (`http://localhost:<port>`). */
   devOrigin?: string;
   /** Returns `true` when external plugins are disabled (Safe Mode). */
   isSafeMode?: () => boolean;
+  /** Returns `true` for isolated built-in browser partitions that manage their own navigation/popup containment. */
+  isIsolatedBrowserSession?: (target: Session) => boolean;
   origins: readonly PageOrigin[];
   fetchFile(path: string): Promise<Response>;
 }
@@ -352,6 +427,10 @@ export function installSecurity(options: SecurityOptions): void {
   };
 
   protocol.handle(APP_SCHEME, (request) => serveAsset(rendererRoot, request, fetchFile, serveOptions));
+  if (options.artifacts !== undefined) {
+    const artifactStore = options.artifacts;
+    protocol.handle(ARTIFACT_SCHEME, (request) => artifactStore.serve(request));
+  }
 
   // Both are required: without them Electron grants every permission request.
   session.setPermissionRequestHandler((_webContents, permission, callback, details) => {
@@ -360,13 +439,59 @@ export function installSecurity(options: SecurityOptions): void {
   session.setPermissionCheckHandler((_webContents, permission, requestingOrigin, details) =>
     allowPermission(permission, details.requestingUrl ?? requestingOrigin, details.isMainFrame, origins),
   );
+  session.on("will-download", (event, item) => {
+    event.preventDefault();
+    item.cancel();
+  });
 
   app.on("web-contents-created", (_event, contents) => {
+    contents.on("will-attach-webview", (event) => event.preventDefault());
+    contents.on("did-attach-webview", (_attachEvent, guestContents) => {
+      try {
+        guestContents.close();
+      } catch {
+        // Ignore already-destroyed guest webContents.
+      }
+    });
+    // Default-deny new windows everywhere (browser tabs install a rate-limited, same-session override explicitly).
+    contents.setWindowOpenHandler(() => ({ action: "deny" }));
+
+    if (options.isIsolatedBrowserSession?.(contents.session) === true) {
+      // Baseline containment even for auxiliary Chromium guest WebContents (e.g. MimeHandlerView) in isolated sessions.
+      contents.on("will-navigate", (event, url) => {
+        if (!validateBrowserUrl(url).ok) event.preventDefault();
+      });
+      contents.on("will-frame-navigate", (event) => {
+        if (event.url === "about:blank" || event.url === "about:srcdoc") return;
+        if (!validateBrowserUrl(event.url).ok) event.preventDefault();
+      });
+      contents.on("will-redirect", (event, url) => {
+        if (!validateBrowserUrl(url).ok) event.preventDefault();
+      });
+      return;
+    }
+
     contents.on("will-navigate", (event, url) => {
       if (!isAllowedNavigation(url, origins)) event.preventDefault();
     });
-    // Blocked addresses are not handed to the system browser: the only way out is the native open-external call.
-    contents.setWindowOpenHandler(() => ({ action: "deny" }));
-    contents.on("will-attach-webview", (event) => event.preventDefault());
+    contents.on("will-frame-navigate", (event) => {
+      if (event.isMainFrame) {
+        if (!isAllowedNavigation(event.url, origins)) event.preventDefault();
+        return;
+      }
+      // Block sandboxed artifact iframes from self-navigating (e.g. via location.href or <meta http-equiv="refresh">).
+      const currentFrameUrl = event.frame?.url ?? "";
+      if (currentFrameUrl.startsWith(`${ARTIFACT_SCHEME}://`)) {
+        event.preventDefault();
+        return;
+      }
+      if (
+        event.url !== "about:blank" &&
+        event.url !== "about:srcdoc" &&
+        !event.url.startsWith(`${ARTIFACT_SCHEME}://${ARTIFACT_HOST}/`)
+      ) {
+        event.preventDefault();
+      }
+    });
   });
 }

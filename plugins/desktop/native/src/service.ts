@@ -3,6 +3,9 @@
 import { type Context, Service } from "@deepseek-ai/cordis";
 import type { Source } from "@sokami/store";
 import type {
+  BrowserViewportBounds,
+  BrowserViewportRequest,
+  BrowserViewportResult,
   ChangeHomeOptions,
   DialogFileFilter,
   ExternalIde,
@@ -18,12 +21,17 @@ import type {
   OpenInIdeRequest,
   PickFilesOptions,
   RelaunchOptions,
+  SaveBinaryFileOptions,
   SaveTextFileOptions,
+  StageArtifactRequest,
   SystemFont,
   SystemTheme,
 } from "./bridge.ts";
 
 export type {
+  BrowserViewportBounds,
+  BrowserViewportRequest,
+  BrowserViewportResult,
   ChangeHomeOptions,
   DialogFileFilter,
   ExternalIde,
@@ -39,7 +47,9 @@ export type {
   OpenInIdeRequest,
   PickFilesOptions,
   RelaunchOptions,
+  SaveBinaryFileOptions,
   SaveTextFileOptions,
+  StageArtifactRequest,
   SystemFont,
   SystemTheme,
 };
@@ -70,6 +80,16 @@ export interface NativeBridge {
     pickFolder(options: { title: string }): Promise<string | null>;
     pickFiles(options: PickFilesOptions): Promise<string[]>;
     saveTextFile(options: SaveTextFileOptions): Promise<string | null>;
+    saveBinaryFile?(options: SaveBinaryFileOptions): Promise<string | null>;
+  };
+  /** Optional isolated built-in browser viewport bridge (present on desktop Electron shell). */
+  browser?: {
+    setViewport(request: BrowserViewportRequest): Promise<BrowserViewportResult>;
+    focusView(tabId: string): Promise<void>;
+  };
+  /** Optional `sokami-artifact://` protocol stager (present on desktop Electron shell). */
+  artifacts?: {
+    stage(request: StageArtifactRequest): Promise<string | null>;
   };
   notifications: {
     show(payload: NativeNotificationPayload): Promise<boolean>;
@@ -117,7 +137,14 @@ export class NativeService extends Service {
   readonly systemTheme: Source<SystemTheme>;
   readonly window: NativeBridge["window"];
   readonly theme: Pick<NativeBridge["theme"], "system" | "remember">;
-  readonly dialog: NativeBridge["dialog"];
+  readonly dialog: Required<NativeBridge["dialog"]>;
+  readonly browser: {
+    setViewport(request: BrowserViewportRequest): Promise<BrowserViewportResult>;
+    focusView(tabId: string): Promise<void>;
+  };
+  readonly artifacts: {
+    stage(request: StageArtifactRequest): Promise<string | null>;
+  };
   readonly files: NativeBridge["files"];
   readonly fonts: NativeBridge["fonts"];
   readonly ide: NativeBridge["ide"];
@@ -131,7 +158,19 @@ export class NativeService extends Service {
     this.state = state;
     this.appVersion = state.appVersion;
     this.systemTheme = state.systemTheme;
-    const { window: win, theme, dialog, files, fonts, ide, shell, app: appBridge, storage } = state.bridge;
+    const {
+      window: win,
+      theme,
+      dialog,
+      browser,
+      artifacts,
+      files,
+      fonts,
+      ide,
+      shell,
+      app: appBridge,
+      storage,
+    } = state.bridge;
     this.window = {
       isFocused: () => win.isFocused(),
       flashFrame: (flash) => win.flashFrame(flash),
@@ -145,6 +184,14 @@ export class NativeService extends Service {
       pickFolder: (options) => dialog.pickFolder(options),
       pickFiles: (options) => dialog.pickFiles(options),
       saveTextFile: (options) => dialog.saveTextFile(options),
+      saveBinaryFile: (options) => (dialog.saveBinaryFile ? dialog.saveBinaryFile(options) : Promise.resolve(null)),
+    };
+    this.browser = {
+      setViewport: (request) => (browser ? browser.setViewport(request) : Promise.resolve({})),
+      focusView: (tabId) => (browser ? browser.focusView(tabId) : Promise.resolve()),
+    };
+    this.artifacts = {
+      stage: (request) => (artifacts ? artifacts.stage(request) : Promise.resolve(null)),
     };
     this.files = {
       getPathForFile: (file) => files.getPathForFile(file),

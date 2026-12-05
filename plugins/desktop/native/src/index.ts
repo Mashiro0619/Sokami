@@ -11,6 +11,9 @@ import {
 } from "./service.ts";
 
 export type {
+  BrowserViewportBounds,
+  BrowserViewportRequest,
+  BrowserViewportResult,
   ChangeHomeOptions,
   DialogFileFilter,
   ExternalIde,
@@ -28,7 +31,9 @@ export type {
   OpenInIdeRequest,
   PickFilesOptions,
   RelaunchOptions,
+  SaveBinaryFileOptions,
   SaveTextFileOptions,
+  StageArtifactRequest,
   SystemFont,
   SystemTheme,
 } from "./service.ts";

@@ -2,7 +2,7 @@
 
 import type { CommandState } from "@sokami/desktop-commands";
 import type { ConnectionState } from "@sokami/desktop-connection";
-import type { ChangeHomeOptions, HomeTargetInspection } from "@sokami/desktop-native";
+import type { ChangeHomeOptions, HomeTargetInspection, StageArtifactRequest } from "@sokami/desktop-native";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
 import type { Source } from "@sokami/store";
 import type { ShellView } from "./types.ts";
@@ -49,6 +49,8 @@ export interface RootInjected {
   onReload(): void;
   /** Called once the workbench is on display again: gives the focus back to where it was. */
   onWorkbenchShown(): void;
+  /** Stages an HTML/SVG artifact behind `sokami-artifact://` with authoritative HTTP CSP headers. */
+  stageArtifact(request: StageArtifactRequest): Promise<string | null>;
 }
 
 export interface WorkbenchInjected {

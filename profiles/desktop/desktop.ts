@@ -1,5 +1,7 @@
 // The desktop GUI plugin manifest of the desktop profile. Each work item of v0.1.0 adds the plugins it delivers.
 
+import * as artifacts from "@sokami/desktop-artifacts";
+import * as browser from "@sokami/desktop-browser";
 import * as changes from "@sokami/desktop-changes";
 import * as commands from "@sokami/desktop-commands";
 import * as composer from "@sokami/desktop-composer";
@@ -43,6 +45,8 @@ export default defineProfile([
   entry({ id: "projects", plugin: projects }),
   entry({ id: "sessions", plugin: sessions }),
   entry({ id: "panel", plugin: panel }),
+  entry({ id: "artifacts", plugin: artifacts }),
+  entry({ id: "browser", plugin: browser }),
   entry({ id: "models", plugin: models }),
   entry({ id: "conversation", plugin: conversation }),
   entry({ id: "tools", plugin: tools }),

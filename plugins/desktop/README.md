@@ -23,6 +23,8 @@
 | [`projects`](projects/README.md) | `ctx.projects` | `host`、`slots`、`i18n`、`commands`、`native`、`settings` | 项目的客户端模型；侧栏的项目分组、添加项目、项目菜单 |
 | [`sessions`](sessions/README.md) | `ctx.sessions` | `host`、`slots`、`i18n`、`commands`、`settings`、`projects`、`shell` | 会话的客户端模型（列表、订阅、当前会话）；侧栏的会话列表、新会话入口 |
 | [`panel`](panel/README.md) | `ctx.panel` | `host`、`shell`、`projects`、`sessions`、`native`、`settings`、`slots`、`commands`、`i18n` | 右侧工作台按项目分组多标签容器、顶栏外部 IDE「打开」按钮、设置「工作台」页框架 |
+| [`artifacts`](artifacts/README.md) | `ctx.artifacts` | `panel`、`commands`、`native`、`i18n` | 严格无同源沙箱 HTML/SVG Artifacts 工作台预览（预览/分栏/源码、离线默认、可选 HTTPS 外联与保存） |
+| [`browser`](browser/README.md) | `ctx.browser` | `host`、`panel`、`shell`、`commands`、`settings`、`native`、`i18n`（可选 `composer`） | 工作台独立分区 `WebContentsView` 内置浏览器、浮层遮挡快照守卫与诊断“发给 AI 修复” |
 | [`conversation`](conversation/README.md) | — | `sessions`、`projects`、`host`、`slots`、`commands`、`i18n`、`native`、`shell`、`settings` | 主区：新会话视图、对话记录、用户附件与图片灯箱、只读工具分组、压缩分割线、轮次页脚插槽、轮次状态、错误提示、滚动跟随、对话设置页 |
 | [`tools`](tools/README.md) | — | `host`、`slots`、`i18n` | 对话内工具调用条目卡片渲染（单行摘要、彩色 Diff、内联诊断错误、流式输出、后台任务终止与完整输出按需加载） |
 | [`permissions`](permissions/README.md) | — | `host`、`models`、`projects`、`sessions`、`settings`、`slots`、`i18n` | 5 档模式选择器、高风险确认弹窗、底部审批与澄清问答条、Plan 审阅卡、权限与 Guardian 设置页 |
@@ -76,6 +78,8 @@
                subagents(host, sessions, models, slots, i18n)
                memory(host, sessions, models, native, settings, slots, i18n)
                terminal(host, shell, panel, native, settings, slots, i18n)
+               artifacts(panel, commands, native, i18n)
+               browser(host, panel, shell, commands, settings, native, i18n; 可选 composer)
 第 9 层        files(host, panel, composer, i18n)
                changes(host, sessions, panel, composer, settings, slots, commands, i18n)
                skills(host, sessions, composer, native, settings, slots, i18n)
