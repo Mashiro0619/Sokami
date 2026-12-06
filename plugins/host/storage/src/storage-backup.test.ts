@@ -5,7 +5,13 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, it } from "node:test";
 import { Context } from "@deepseek-ai/cordis";
 import { isSokamiError } from "@sokami/contracts";
-import { createDatabaseBackup, openDatabase, StorageErrorCode } from "./database.ts";
+import {
+  commitBootStable,
+  createDatabaseBackup,
+  openDatabase,
+  STALE_BACKUP_TMP_AGE_MS,
+  StorageErrorCode,
+} from "./database.ts";
 import { StorageService } from "./service.ts";
 
 const TEST_ROOT = "F:\\work\\sokami\\tmp\\storage-backup-test";
@@ -112,5 +118,101 @@ describe("@sokami/host-storage automatic VACUUM INTO backup", () => {
       (err: unknown) => isSokamiError(err) && err.code === StorageErrorCode.backupFailed,
     );
     db.close();
+  });
+
+  it("defers last_app_version until commitBootStable, reuses crash-loop backup, resists downgrade, and only prunes stale .tmp files", () => {
+    const dir = freshDir("bootstable");
+    cleanupDirs.push(dir);
+    let clock = 1_700_000_200_000;
+    const backupDir = join(dir, "backups");
+
+    // 1. Fresh DB at 0.2.0.
+    const db1 = openDatabase(dir, () => clock, { appVersion: "0.2.0" });
+    const ctx1 = new Context();
+    const svc1 = new StorageService(ctx1, db1, () => clock, { dataDirectory: dir, appVersion: "0.2.0" });
+    svc1.migrate("demo", [{ version: 1, sql: "CREATE TABLE demo_t (id INTEGER PRIMARY KEY) STRICT;" }]);
+    db1.close();
+
+    // 2. First boot of 0.3.0 creates one upgrade backup, but leaves last_app_version at 0.2.0 until commitBootStable.
+    clock += 60_000;
+    let firstBackup: string | null = null;
+    const db2 = openDatabase(dir, () => clock, {
+      appVersion: "0.3.0",
+      onBackupCreated: (p) => {
+        firstBackup = p;
+      },
+    });
+    const lastBeforeStable = db2.prepare("SELECT value FROM storage_meta WHERE key = 'last_app_version'").get()?.value;
+    assert.equal(lastBeforeStable, "0.2.0");
+    assert.ok(firstBackup !== null && existsSync(firstBackup));
+    db2.close();
+
+    // 3. Crash-loop retry of 0.3.0 BEFORE commitBootStable reuses existing pre-upgrade backup (no duplicate).
+    clock += 10_000;
+    let reused: string | null = null;
+    let createdOnRetry = false;
+    const db3 = openDatabase(dir, () => clock, {
+      appVersion: "0.3.0",
+      onBackupCreated: () => {
+        createdOnRetry = true;
+      },
+      onExistingUpgradeBackup: (p) => {
+        reused = p;
+      },
+    });
+    assert.equal(createdOnRetry, false);
+    assert.equal(reused, firstBackup);
+    commitBootStable(db3, "0.3.0");
+    assert.equal(db3.prepare("SELECT value FROM storage_meta WHERE key = 'last_app_version'").get()?.value, "0.3.0");
+    assert.equal(db3.prepare("SELECT value FROM storage_meta WHERE key = 'upgrade_backup_version'").get(), undefined);
+    db3.close();
+
+    // 4. Subsequent same-version 0.3.0 restart with new schema migration takes a fresh backup (markers were cleared).
+    clock += 60_000;
+    let existingAfterStable: string | null = null;
+    const db4 = openDatabase(dir, () => clock, {
+      appVersion: "0.3.0",
+      onExistingUpgradeBackup: (p) => {
+        existingAfterStable = p;
+      },
+    });
+    assert.equal(existingAfterStable, null);
+    const ctx4 = new Context();
+    const svc4 = new StorageService(ctx4, db4, () => clock, { dataDirectory: dir, appVersion: "0.3.0" });
+    svc4.migrate("demo", [
+      { version: 1, sql: "CREATE TABLE demo_t (id INTEGER PRIMARY KEY) STRICT;" },
+      { version: 2, sql: "ALTER TABLE demo_t ADD COLUMN note TEXT;" },
+    ]);
+    assert.ok(svc4.lastBackupPath() !== null && svc4.lastBackupPath() !== firstBackup);
+    db4.close();
+
+    // 5. Accidental downgrade (0.1.0 opening 0.3.0 DB) does NOT overwrite last_app_version or create a backup.
+    clock += 60_000;
+    let downgradeBackup = false;
+    const db5 = openDatabase(dir, () => clock, {
+      appVersion: "0.1.0",
+      onBackupCreated: () => {
+        downgradeBackup = true;
+      },
+    });
+    commitBootStable(db5, "0.1.0");
+    assert.equal(downgradeBackup, false);
+    assert.equal(db5.prepare("SELECT value FROM storage_meta WHERE key = 'last_app_version'").get()?.value, "0.3.0");
+
+    // 6. Fresh `.db.tmp` (< 1 hour old) survives pruning while stale `.db.tmp` (>= 1 hour old) is removed.
+    const freshTmp = join(backupDir, "sokami-fresh.db.tmp");
+    const staleTmp = join(backupDir, "sokami-stale.db.tmp");
+    writeFileSync(freshTmp, "wip", "utf8");
+    writeFileSync(staleTmp, "old", "utf8");
+    utimesSync(freshTmp, new Date(clock - 10_000), new Date(clock - 10_000));
+    utimesSync(
+      staleTmp,
+      new Date(clock - STALE_BACKUP_TMP_AGE_MS - 1_000),
+      new Date(clock - STALE_BACKUP_TMP_AGE_MS - 1_000),
+    );
+    createDatabaseBackup(db5, dir, "0.3.0", () => clock);
+    assert.equal(existsSync(freshTmp), true);
+    assert.equal(existsSync(staleTmp), false);
+    db5.close();
   });
 });

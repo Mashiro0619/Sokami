@@ -19,6 +19,8 @@ const zhCN = {
   "failure.code.storage.newer_schema": "数据由更新版本的 Sokami 创建，当前版本无法读取。",
   "failure.code.storage.open_failed": "无法打开数据库。",
   "failure.code.storage.migration_failed": "数据升级失败，数据保持原样。",
+  "failure.code.storage.backup_failed": "升级前无法创建数据库备份，已中止启动以保护原有数据。",
+  "failure.code.protocol.forbidden": "无权执行此操作。",
   "failure.code.logger.open_failed": "无法写入日志文件。",
   "failure.details": "详情",
   "failure.copy": "复制",
@@ -55,6 +57,9 @@ export const enUS: Record<StringKey, string> = {
   "failure.code.storage.newer_schema": "Data was created by a newer version of Sokami and cannot be read.",
   "failure.code.storage.open_failed": "Could not open the database.",
   "failure.code.storage.migration_failed": "Data upgrade failed. Your previous data remains intact.",
+  "failure.code.storage.backup_failed":
+    "Could not create a pre-upgrade database backup. Startup was halted to protect your data.",
+  "failure.code.protocol.forbidden": "Permission denied for this operation.",
   "failure.code.logger.open_failed": "Could not write to the log file.",
   "failure.details": "Details",
   "failure.copy": "Copy",

@@ -154,6 +154,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     try {
       const res = await host.request("swarm/get", { rootSessionId: rootId });
       if (!alive || seq !== fetchSeq || currentRootSessionId() !== rootId) return;
+      bgFetchSeqByRoot.set(rootId, (bgFetchSeqByRoot.get(rootId) ?? 0) + 1);
       store.setSnapshot(rootId, res.snapshot);
     } catch (error) {
       if (!alive || seq !== fetchSeq || currentRootSessionId() !== rootId) return;
@@ -223,6 +224,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       }
       if (visible.has(payload.rootSessionId)) {
         scheduleNotifyRefresh(payload.rootSessionId);
+      } else {
+        // Invalidate cached snapshot for off-screen roots so Split View badges never show stale counts.
+        bgFetchSeqByRoot.set(payload.rootSessionId, (bgFetchSeqByRoot.get(payload.rootSessionId) ?? 0) + 1);
+        store.invalidateCache(payload.rootSessionId);
       }
     }),
   );
@@ -280,6 +285,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         });
         if (!alive) return false;
         const resolvedRoot = res.snapshot.team.rootSessionId;
+        bgFetchSeqByRoot.set(resolvedRoot, (bgFetchSeqByRoot.get(resolvedRoot) ?? 0) + 1);
         if (currentRootSessionId() === resolvedRoot) {
           fetchSeq += 1;
           store.setSnapshot(resolvedRoot, res.snapshot);
@@ -319,6 +325,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       });
       if (!alive) return;
       const resolvedRoot = res.snapshot.team.rootSessionId;
+      bgFetchSeqByRoot.set(resolvedRoot, (bgFetchSeqByRoot.get(resolvedRoot) ?? 0) + 1);
       if (currentRootSessionId() === resolvedRoot) {
         fetchSeq += 1;
         store.setSnapshot(resolvedRoot, res.snapshot);

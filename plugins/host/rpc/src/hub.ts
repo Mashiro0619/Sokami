@@ -93,10 +93,21 @@ function redactDetails(details: JsonObject): JsonObject | undefined {
   }
 }
 
+/** Registration options controlling who may invoke an RPC method. */
+export interface RegisterMethodOptions {
+  /** Whether authenticated remote connections (`origin === "remote"`) may call this method. Defaults to `false`. */
+  readonly allowRemote?: boolean;
+}
+
+interface RegisteredMethod {
+  readonly entry: MethodEntry;
+  readonly allowRemote: boolean;
+}
+
 /** Owns every GUI connection of the Host and everything registered against them. */
 export class RpcHub {
   private readonly options: HubOptions;
-  private readonly methods = new Map<string, MethodEntry>();
+  private readonly methods = new Map<string, RegisteredMethod>();
   /** In the order the connections were established: notifications go out in this order. */
   private readonly clients = new Map<ConnectionId, Client>();
   private nextId = 1;
@@ -107,13 +118,18 @@ export class RpcHub {
   }
 
   /** Registers a method and returns the function that removes it. Throws when the name is taken. */
-  register(name: string, entry: MethodEntry): () => void {
+  register(name: string, entry: MethodEntry, options?: RegisterMethodOptions): () => void {
     if (name === "initialize" || this.methods.has(name)) {
       throw new Error(`RPC method "${name}" is already registered`);
     }
-    this.methods.set(name, entry);
+    // External plugin methods (`ext/*`) are strictly local-only and cannot opt into remote exposure.
+    if (name.startsWith("ext/") && options?.allowRemote === true) {
+      throw new Error(`External RPC method "${name}" cannot set allowRemote: true`);
+    }
+    const record: RegisteredMethod = { entry, allowRemote: !name.startsWith("ext/") && options?.allowRemote === true };
+    this.methods.set(name, record);
     return () => {
-      if (this.methods.get(name) === entry) this.methods.delete(name);
+      if (this.methods.get(name) === record) this.methods.delete(name);
     };
   }
 
@@ -225,12 +241,16 @@ export class RpcHub {
     if (!client.initialized) {
       throw protocolError(ProtocolErrorCode.notInitialized, "Connection is not initialized");
     }
-    const entry = this.methods.get(method);
-    if (entry === undefined) {
+    const record = this.methods.get(method);
+    if (record === undefined) {
       this.options.logger.warn("rpc method not found", { method });
       throw new RpcError(RPC_CODE.methodNotFound, `Method not found: ${method}`);
     }
-    const checked = entry(params);
+    if (client.origin === "remote" && !record.allowRemote) {
+      this.options.logger.warn("remote rpc method denied", { connection: client.id, method });
+      throw protocolError(ProtocolErrorCode.forbidden, `Method "${method}" is only permitted from local connections`);
+    }
+    const checked = record.entry(params);
     if (!checked.ok) {
       throw new RpcError(RPC_CODE.invalidParams, "Invalid params", { issues: checked.issues });
     }

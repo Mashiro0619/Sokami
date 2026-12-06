@@ -6,7 +6,7 @@
 //   idle timeout during downloads, strict SemVer without downgrades, and `.exe`-only containment inside `downloadDir`.
 
 import { createHash, timingSafeEqual } from "node:crypto";
-import { createReadStream, createWriteStream, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
 import type { InstallMode, UpdateState } from "@sokami/desktop-native/bridge";
@@ -345,19 +345,63 @@ function safeDownloadPath(downloadDir: string, rawPath: string): string {
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
-async function fetchSameOriginSafe(
+/** Default HTTPS redirect hosts permitted for GitHub Releases CDN downloads (P2-22). */
+export const GITHUB_RELEASE_REDIRECT_HOSTS: readonly string[] = [
+  "github.com",
+  "objects.githubusercontent.com",
+  "release-assets.githubusercontent.com",
+];
+
+function isTrustedNotesUrl(url: string, feedOrigin: string): boolean {
+  try {
+    const parsed = new URL(url);
+    if (parsed.username !== "" || parsed.password !== "") return false;
+    if (parsed.origin === feedOrigin) return true;
+    return parsed.protocol === "https:" && parsed.hostname.toLowerCase() === "github.com";
+  } catch {
+    return false;
+  }
+}
+
+function pruneSupersededInstallers(downloadDir: string, keepFilePath: string | null): void {
+  if (!existsSync(downloadDir)) return;
+  const keepName = keepFilePath !== null ? basename(keepFilePath).toLowerCase() : null;
+  try {
+    for (const entry of readdirSync(downloadDir)) {
+      if (!entry.toLowerCase().endsWith(".exe")) continue;
+      if (keepName !== null && entry.toLowerCase() === keepName) continue;
+      try {
+        rmSync(join(downloadDir, entry), { force: true });
+      } catch {
+        // Best-effort cleanup of superseded installer binary.
+      }
+    }
+  } catch {
+    // Ignore directory listing errors.
+  }
+}
+
+export async function fetchUpdateSafe(
   fetchFn: typeof fetch,
   initialUrl: string,
   allowedOrigin: string,
   allowInsecureHttp: boolean,
-  options: { readonly headers?: Record<string, string>; readonly signal: AbortSignal },
+  options: {
+    readonly headers?: Record<string, string>;
+    readonly signal: AbortSignal;
+    readonly allowedRedirectHosts?: ReadonlySet<string>;
+  },
 ): Promise<Response> {
+  const redirectHosts = options.allowedRedirectHosts ?? new Set(GITHUB_RELEASE_REDIRECT_HOSTS);
   let currentUrl = initialUrl;
+  let sawHttps = new URL(initialUrl).protocol === "https:";
   for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
+    const currentOrigin = new URL(currentUrl).origin;
+    const sendHeaders = currentOrigin === allowedOrigin ? options.headers : undefined;
     const res = await fetchFn(currentUrl, {
       method: "GET",
       redirect: "manual",
-      ...(options.headers !== undefined ? { headers: options.headers } : {}),
+      ...(sendHeaders !== undefined ? { headers: sendHeaders } : {}),
       signal: options.signal,
     });
     if (!REDIRECT_STATUSES.has(res.status)) return res;
@@ -379,12 +423,19 @@ async function fetchSameOriginSafe(
     if (nextUrl.username !== "" || nextUrl.password !== "") {
       throw new Error("refusing redirect URL with credentials");
     }
+    // Strictly forbid HTTPS -> HTTP downgrades even when loopback HTTP is enabled for tests.
+    if (sawHttps && nextUrl.protocol !== "https:") {
+      throw new Error("refusing insecure redirect protocol downgrade");
+    }
     if (nextUrl.protocol !== "https:" && !isAllowedLoopbackHttp(nextUrl, allowInsecureHttp)) {
       throw new Error("refusing insecure redirect protocol");
     }
-    if (nextUrl.origin !== allowedOrigin) {
+    const isSameOrigin = nextUrl.origin === allowedOrigin;
+    const isAllowedHttpsCdn = nextUrl.protocol === "https:" && redirectHosts.has(nextUrl.hostname.toLowerCase());
+    if (!isSameOrigin && !isAllowedHttpsCdn) {
       throw new Error("refusing cross-origin redirect for update request");
     }
+    if (nextUrl.protocol === "https:") sawHttps = true;
     currentUrl = nextUrl.href;
   }
   throw new Error("too many redirects while fetching update");
@@ -430,6 +481,8 @@ export interface UpdateControllerOptions {
   readonly feedUrl?: string;
   /** Optional public release page fallback URL for `portable` / `zip` downloads. */
   readonly releasePageUrl?: string;
+  /** Optional extra HTTPS hostnames permitted for release asset redirects (merged with GitHub Releases CDN hosts). */
+  readonly allowedRedirectHosts?: readonly string[];
   /** Directory under `%LOCALAPPDATA%\Sokami\runtime\<hash>\updates` for staged NSIS downloads. */
   readonly downloadDir: string;
   /** Only for automated local HTTP unit/integration tests. Never true in production builds. */
@@ -437,7 +490,7 @@ export interface UpdateControllerOptions {
   /** Optional idle timeout override in milliseconds (defaults to 60s). */
   readonly idleTimeoutMs?: number;
   /** Launches verified NSIS installer after quitting app (invoked by `install()`). */
-  readonly onLaunchInstaller: (installerPath: string) => Promise<void> | void;
+  readonly onLaunchInstaller: (installerPath: string, sha512: string) => Promise<void> | void;
   /** Called whenever `UpdateState` changes. */
   readonly onStateChanged: (state: UpdateState) => void;
   readonly autoCheck?: boolean;
@@ -465,6 +518,13 @@ export function createUpdateController(options: UpdateControllerOptions): Update
   const normalizedFeed = validateFeedUrl(options.feedUrl, allowInsecure);
   const feedOrigin = normalizedFeed !== null ? new URL(`${normalizedFeed}/`).origin : null;
   const validatedReleasePage = validateReleaseUrl(options.releasePageUrl, allowInsecure);
+  const allowedRedirectHosts = new Set<string>(GITHUB_RELEASE_REDIRECT_HOSTS);
+  for (const host of options.allowedRedirectHosts ?? []) {
+    const trimmed = host.trim().toLowerCase();
+    if (trimmed !== "" && !trimmed.includes("/") && !trimmed.includes(":")) {
+      allowedRedirectHosts.add(trimmed);
+    }
+  }
 
   let state: UpdateState =
     options.installMode === "unpackaged" && !allowInsecure
@@ -474,8 +534,12 @@ export function createUpdateController(options: UpdateControllerOptions): Update
         : { status: "idle", installMode: options.installMode };
 
   let revision = 0;
-  let candidate: { readonly revision: number; readonly parsed: ParsedLatestYml; readonly notesUrl: string } | null =
-    null;
+  let candidate: {
+    readonly revision: number;
+    readonly parsed: ParsedLatestYml;
+    readonly notesUrl: string;
+    readonly downloadPageUrl: string;
+  } | null = null;
   let readyFile: {
     readonly revision: number;
     readonly path: string;
@@ -484,8 +548,10 @@ export function createUpdateController(options: UpdateControllerOptions): Update
     readonly notesUrl: string;
   } | null = null;
   let inflightCheck: Promise<void> | null = null;
+  let checkAbort: AbortController | null = null;
   let inflightCheckManual = false;
   let downloadAbort: AbortController | null = null;
+  let inflightDownload: Promise<void> | null = null;
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
   let failCount = 0;
   let autoCheck = options.autoCheck === true;
@@ -515,13 +581,15 @@ export function createUpdateController(options: UpdateControllerOptions): Update
 
   const check = async (manual = true): Promise<void> => {
     if (disposed || state.status === "unsupported" || normalizedFeed === null || feedOrigin === null) return;
-    if (state.status === "downloading") return;
+    if (downloadAbort !== null) return;
     if (inflightCheck !== null) {
       if (manual) inflightCheckManual = true;
       return inflightCheck;
     }
 
     const prevState = state;
+    const thisCheckAbort = new AbortController();
+    checkAbort = thisCheckAbort;
     inflightCheckManual = manual;
     // On silent background polls, avoid flashing `checking` over an already-ready verified installer.
     if (manual || prevState.status !== "ready") {
@@ -530,21 +598,26 @@ export function createUpdateController(options: UpdateControllerOptions): Update
 
     inflightCheck = (async () => {
       try {
-        const res = await fetchSameOriginSafe(fetchFn, `${normalizedFeed}/latest.yml`, feedOrigin, allowInsecure, {
+        const res = await fetchUpdateSafe(fetchFn, `${normalizedFeed}/latest.yml`, feedOrigin, allowInsecure, {
           headers: { "Cache-Control": "no-cache" },
-          signal: AbortSignal.timeout(idleTimeoutMs),
+          signal: AbortSignal.any([thisCheckAbort.signal, AbortSignal.timeout(idleTimeoutMs)]),
+          allowedRedirectHosts,
         });
         if (!res.ok) {
           await res.body?.cancel().catch(() => {});
           throw new Error(`HTTP ${res.status} fetching latest.yml`);
         }
         const text = await readBoundedText(res, MAX_YAML_BYTES);
+        if (disposed || downloadAbort !== null || thisCheckAbort.signal.aborted) return;
         const parsed = parseLatestYml(text);
         failCount = 0;
 
         if (!semverGt(parsed.version, options.currentVersion)) {
           candidate = null;
-          readyFile = null;
+          if (readyFile !== null) {
+            readyFile = null;
+            pruneSupersededInstallers(options.downloadDir, null);
+          }
           setState({ status: "idle", installMode: options.installMode, checkedAt: now() });
         } else if (
           readyFile !== null &&
@@ -562,15 +635,23 @@ export function createUpdateController(options: UpdateControllerOptions): Update
           });
         } else {
           revision += 1;
-          const notesUrl = parsed.releaseNotesUrl ?? validatedReleasePage ?? `${normalizedFeed}/`;
-          candidate = { revision, parsed, notesUrl };
-          readyFile = null;
+          const downloadPageUrl = validatedReleasePage ?? `${normalizedFeed}/`;
+          const notesUrl =
+            parsed.releaseNotesUrl !== undefined && isTrustedNotesUrl(parsed.releaseNotesUrl, feedOrigin)
+              ? parsed.releaseNotesUrl
+              : downloadPageUrl;
+          candidate = { revision, parsed, notesUrl, downloadPageUrl };
+          if (readyFile !== null) {
+            readyFile = null;
+            pruneSupersededInstallers(options.downloadDir, null);
+          }
           setState({
             status: "available",
             installMode: options.installMode,
             revision,
             version: parsed.version,
             notesUrl,
+            downloadPageUrl,
             ...(parsed.size !== undefined ? { bytes: parsed.size } : {}),
             canAutoInstall: options.installMode === "nsis",
           });
@@ -578,18 +659,23 @@ export function createUpdateController(options: UpdateControllerOptions): Update
         const jitter = 0.8 + Math.random() * 0.4;
         scheduleNextPoll(Math.round(BASE_POLL_INTERVAL_MS * jitter));
       } catch (err) {
+        if (disposed || downloadAbort !== null || thisCheckAbort.signal.aborted) return;
         const message = err instanceof Error ? err.message : String(err);
         options.logWarn?.("update check failed", { manual: inflightCheckManual, error: message });
         const backoff =
           BACKOFF_STEPS_MS[Math.min(failCount, BACKOFF_STEPS_MS.length - 1)] ?? BACKOFF_STEPS_MS[0] ?? 600_000;
         failCount += 1;
-        if (inflightCheckManual) {
+        // Preserve an already-verified staged installer on transient manual or background check failures.
+        if (prevState.status === "ready" && readyFile !== null && existsSync(readyFile.path)) {
+          setState(prevState);
+        } else if (inflightCheckManual) {
           setState({ status: "error", installMode: options.installMode, stage: "check", message });
         } else {
           setState(prevState.status === "checking" ? { status: "idle", installMode: options.installMode } : prevState);
         }
         scheduleNextPoll(backoff);
       } finally {
+        if (checkAbort === thisCheckAbort) checkAbort = null;
         inflightCheck = null;
         inflightCheckManual = false;
       }
@@ -600,18 +686,18 @@ export function createUpdateController(options: UpdateControllerOptions): Update
 
   const download = async (expectedRevision: number): Promise<void> => {
     if (disposed || normalizedFeed === null || feedOrigin === null || options.installMode !== "nsis") return;
+    if (downloadAbort !== null) {
+      await inflightDownload;
+      return;
+    }
     if (candidate === null || candidate.revision !== expectedRevision) {
       throw new Error("update candidate expired; please check again");
     }
-    if (downloadAbort !== null) return;
+
+    // Abort any in-flight `check()` so it can never overwrite the active download state.
+    checkAbort?.abort();
 
     const target = candidate;
-    const artifactUrl = resolveArtifactUrl(normalizedFeed, target.parsed.path);
-
-    mkdirSync(options.downloadDir, { recursive: true });
-    const finalPath = safeDownloadPath(options.downloadDir, target.parsed.path);
-    const tmpPath = `${finalPath}.tmp`;
-
     const controller = new AbortController();
     downloadAbort = controller;
     let timedOut = false;
@@ -642,6 +728,7 @@ export function createUpdateController(options: UpdateControllerOptions): Update
 
     let fileStream: ReturnType<typeof createWriteStream> | null = null;
     let streamError: Error | null = null;
+    let tmpPath: string | null = null;
     const closeStream = async (): Promise<void> => {
       if (fileStream === null) return;
       const stream = fileStream;
@@ -653,173 +740,192 @@ export function createUpdateController(options: UpdateControllerOptions): Update
       });
     };
 
-    try {
-      if (existsSync(tmpPath)) rmSync(tmpPath, { force: true });
-      armIdleTimer();
-      const res = await fetchSameOriginSafe(fetchFn, artifactUrl.href, feedOrigin, allowInsecure, {
-        signal: controller.signal,
-      });
-      if (!res.ok || res.body === null) {
-        await res.body?.cancel().catch(() => {});
-        throw new Error(`HTTP ${res.status} downloading update package`);
-      }
-      const headerLen = Number.parseInt(res.headers.get("content-length") ?? "", 10);
-      const totalBytes = Number.isFinite(headerLen) && headerLen > 0 ? headerLen : (target.parsed.size ?? 0);
-      if (totalBytes > MAX_INSTALLER_BYTES) {
-        await res.body.cancel().catch(() => {});
-        throw new Error("update package exceeds size limit");
-      }
-
-      const activeStream = createWriteStream(tmpPath);
-      fileStream = activeStream;
-      activeStream.on("error", (err) => {
-        streamError = err instanceof Error ? err : new Error(String(err));
-      });
-
-      const reader = res.body.getReader();
-      let received = 0;
+    const runDownload = (async (): Promise<void> => {
       try {
-        while (true) {
-          armIdleTimer();
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (streamError !== null) throw streamError;
-          received += value.byteLength;
-          if (received > MAX_INSTALLER_BYTES) {
-            throw new Error("update package exceeded size limit during download");
-          }
-          if (!activeStream.write(value)) {
-            await new Promise<void>((resolveDrain, rejectDrain) => {
-              const onDrain = (): void => {
-                cleanup();
-                resolveDrain();
-              };
-              const onErr = (err: Error): void => {
-                cleanup();
-                rejectDrain(err);
-              };
-              const onAbort = (): void => {
-                cleanup();
-                rejectDrain(new Error(timedOut ? "update download timed out" : "update download cancelled"));
-              };
-              const cleanup = (): void => {
-                activeStream.off("drain", onDrain);
-                activeStream.off("error", onErr);
-                controller.signal.removeEventListener("abort", onAbort);
-              };
-              activeStream.on("drain", onDrain);
-              activeStream.on("error", onErr);
-              controller.signal.addEventListener("abort", onAbort, { once: true });
-            });
-          }
-          if (totalBytes > 0) {
-            const pct = Math.min(99, Math.floor((received / totalBytes) * 100));
-            if (pct !== lastPercent) {
-              lastPercent = pct;
-              setState({
-                status: "downloading",
-                installMode: "nsis",
-                revision: target.revision,
-                version: target.parsed.version,
-                percent: pct,
+        const artifactUrl = resolveArtifactUrl(normalizedFeed, target.parsed.path);
+        mkdirSync(options.downloadDir, { recursive: true });
+        const finalPath = safeDownloadPath(options.downloadDir, target.parsed.path);
+        tmpPath = `${finalPath}.tmp`;
+        if (existsSync(tmpPath)) rmSync(tmpPath, { force: true });
+        armIdleTimer();
+        const res = await fetchUpdateSafe(fetchFn, artifactUrl.href, feedOrigin, allowInsecure, {
+          signal: controller.signal,
+          allowedRedirectHosts,
+        });
+        if (!res.ok || res.body === null) {
+          await res.body?.cancel().catch(() => {});
+          throw new Error(`HTTP ${res.status} downloading update package`);
+        }
+        const headerLen = Number.parseInt(res.headers.get("content-length") ?? "", 10);
+        const totalBytes = Number.isFinite(headerLen) && headerLen > 0 ? headerLen : (target.parsed.size ?? 0);
+        if (totalBytes > MAX_INSTALLER_BYTES) {
+          await res.body.cancel().catch(() => {});
+          throw new Error("update package exceeds size limit");
+        }
+
+        const activeStream = createWriteStream(tmpPath);
+        fileStream = activeStream;
+        activeStream.on("error", (err) => {
+          streamError = err instanceof Error ? err : new Error(String(err));
+        });
+
+        const reader = res.body.getReader();
+        let received = 0;
+        try {
+          while (true) {
+            armIdleTimer();
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (streamError !== null) throw streamError;
+            received += value.byteLength;
+            if (received > MAX_INSTALLER_BYTES) {
+              throw new Error("update package exceeded size limit during download");
+            }
+            if (!activeStream.write(value)) {
+              await new Promise<void>((resolveDrain, rejectDrain) => {
+                const onDrain = (): void => {
+                  cleanup();
+                  resolveDrain();
+                };
+                const onErr = (err: Error): void => {
+                  cleanup();
+                  rejectDrain(err);
+                };
+                const onAbort = (): void => {
+                  cleanup();
+                  rejectDrain(new Error(timedOut ? "update download timed out" : "update download cancelled"));
+                };
+                const cleanup = (): void => {
+                  activeStream.off("drain", onDrain);
+                  activeStream.off("error", onErr);
+                  controller.signal.removeEventListener("abort", onAbort);
+                };
+                activeStream.on("drain", onDrain);
+                activeStream.on("error", onErr);
+                controller.signal.addEventListener("abort", onAbort, { once: true });
               });
             }
+            if (totalBytes > 0) {
+              const pct = Math.min(99, Math.floor((received / totalBytes) * 100));
+              if (pct !== lastPercent) {
+                lastPercent = pct;
+                setState({
+                  status: "downloading",
+                  installMode: "nsis",
+                  revision: target.revision,
+                  version: target.parsed.version,
+                  percent: pct,
+                });
+              }
+            }
           }
+          clearIdleTimer();
+          if (streamError !== null) throw streamError;
+          await new Promise<void>((resolveEnd, rejectEnd) => {
+            const onFinish = (): void => {
+              cleanup();
+              resolveEnd();
+            };
+            const onErr = (err: Error): void => {
+              cleanup();
+              rejectEnd(err);
+            };
+            const cleanup = (): void => {
+              activeStream.off("close", onFinish);
+              activeStream.off("error", onErr);
+            };
+            activeStream.on("close", onFinish);
+            activeStream.on("error", onErr);
+            activeStream.end();
+          });
+          fileStream = null;
+        } catch (err) {
+          await reader.cancel().catch(() => {});
+          await closeStream();
+          throw err;
+        } finally {
+          reader.releaseLock();
         }
-        clearIdleTimer();
-        if (streamError !== null) throw streamError;
-        await new Promise<void>((resolveEnd, rejectEnd) => {
-          const onFinish = (): void => {
-            cleanup();
-            resolveEnd();
-          };
-          const onErr = (err: Error): void => {
-            cleanup();
-            rejectEnd(err);
-          };
-          const cleanup = (): void => {
-            activeStream.off("close", onFinish);
-            activeStream.off("error", onErr);
-          };
-          activeStream.on("close", onFinish);
-          activeStream.on("error", onErr);
-          activeStream.end();
-        });
-        fileStream = null;
-      } catch (err) {
-        await reader.cancel().catch(() => {});
-        await closeStream();
-        throw err;
-      } finally {
-        reader.releaseLock();
-      }
 
-      const valid = await verifyFileSha512(tmpPath, target.parsed.sha512);
-      if (!valid) {
-        rmSync(tmpPath, { force: true });
+        const valid = await verifyFileSha512(tmpPath, target.parsed.sha512);
+        if (!valid) {
+          rmSync(tmpPath, { force: true });
+          setState({
+            status: "error",
+            installMode: "nsis",
+            stage: "verify",
+            version: target.parsed.version,
+            message: "SHA-512 checksum mismatch; update package discarded.",
+          });
+          return;
+        }
+
+        // Replace atomically without pre-deleting `finalPath`, then prune any superseded `.exe` files.
+        renameSync(tmpPath, finalPath);
+        pruneSupersededInstallers(options.downloadDir, finalPath);
+        readyFile = {
+          revision: target.revision,
+          path: finalPath,
+          version: target.parsed.version,
+          sha512: target.parsed.sha512,
+          notesUrl: target.notesUrl,
+        };
+        setState({
+          status: "ready",
+          installMode: "nsis",
+          revision: target.revision,
+          version: target.parsed.version,
+          notesUrl: target.notesUrl,
+        });
+      } catch (err) {
+        clearIdleTimer();
+        await closeStream();
+        try {
+          if (tmpPath !== null && existsSync(tmpPath)) rmSync(tmpPath, { force: true });
+        } catch {
+          // Ignore cleanup errors on locked files.
+        }
+        if (controller.signal.aborted && !timedOut) {
+          if (candidate?.revision === target.revision) {
+            setState({
+              status: "available",
+              installMode: "nsis",
+              revision: target.revision,
+              version: target.parsed.version,
+              notesUrl: target.notesUrl,
+              downloadPageUrl: target.downloadPageUrl,
+              ...(target.parsed.size !== undefined ? { bytes: target.parsed.size } : {}),
+              canAutoInstall: true,
+            });
+          }
+          return;
+        }
         setState({
           status: "error",
           installMode: "nsis",
-          stage: "verify",
+          stage: "download",
           version: target.parsed.version,
-          message: "SHA-512 checksum mismatch; update package discarded.",
+          message: timedOut ? "update download timed out" : err instanceof Error ? err.message : String(err),
         });
-        return;
-      }
-
-      // Replace atomically without pre-deleting `finalPath`.
-      renameSync(tmpPath, finalPath);
-      readyFile = {
-        revision: target.revision,
-        path: finalPath,
-        version: target.parsed.version,
-        sha512: target.parsed.sha512,
-        notesUrl: target.notesUrl,
-      };
-      setState({
-        status: "ready",
-        installMode: "nsis",
-        revision: target.revision,
-        version: target.parsed.version,
-        notesUrl: target.notesUrl,
-      });
-    } catch (err) {
-      clearIdleTimer();
-      await closeStream();
-      try {
-        if (existsSync(tmpPath)) rmSync(tmpPath, { force: true });
-      } catch {
-        // Ignore cleanup errors on locked files.
-      }
-      if (controller.signal.aborted && !timedOut) {
-        if (candidate?.revision === target.revision) {
-          setState({
-            status: "available",
-            installMode: "nsis",
-            revision: target.revision,
-            version: target.parsed.version,
-            notesUrl: target.notesUrl,
-            ...(target.parsed.size !== undefined ? { bytes: target.parsed.size } : {}),
-            canAutoInstall: true,
-          });
+      } finally {
+        clearIdleTimer();
+        if (downloadAbort === controller) {
+          downloadAbort = null;
+          inflightDownload = null;
         }
-        return;
       }
-      setState({
-        status: "error",
-        installMode: "nsis",
-        stage: "download",
-        version: target.parsed.version,
-        message: timedOut ? "update download timed out" : err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      clearIdleTimer();
-      if (downloadAbort === controller) downloadAbort = null;
-    }
+    })();
+
+    inflightDownload = runDownload;
+    return runDownload;
   };
 
   const cancelDownload = async (): Promise<void> => {
+    const active = inflightDownload;
     downloadAbort?.abort();
+    if (active !== null) {
+      await active.catch(() => {});
+    }
   };
 
   const install = async (expectedRevision: number): Promise<void> => {
@@ -848,7 +954,7 @@ export function createUpdateController(options: UpdateControllerOptions): Update
       });
       throw new Error("update package failed SHA-512 verification before launch");
     }
-    await options.onLaunchInstaller(readyFile.path);
+    await options.onLaunchInstaller(readyFile.path, readyFile.sha512);
   };
 
   if (autoCheck && normalizedFeed !== null && state.status !== "unsupported") {
@@ -857,7 +963,7 @@ export function createUpdateController(options: UpdateControllerOptions): Update
 
   return {
     getState: () => state,
-    isDownloading: () => state.status === "downloading",
+    isDownloading: () => downloadAbort !== null,
     check,
     download,
     cancelDownload,
@@ -870,6 +976,8 @@ export function createUpdateController(options: UpdateControllerOptions): Update
     dispose() {
       disposed = true;
       clearPoll();
+      checkAbort?.abort();
+      checkAbort = null;
       downloadAbort?.abort();
       downloadAbort = null;
     },

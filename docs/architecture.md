@@ -25,9 +25,9 @@
 - Host 是独立的 Node 进程：Electron 的 `utilityProcess`，使用 Electron 内嵌的 Node。全部业务在这里：会话、模型请求、数据库、凭据、日志。窗口重新加载或重建不影响它，运行中的轮次继续，新窗口握手后重新订阅。入口在 [`apps/host`](../apps/host/README.md)。
 - 桌面界面是窗口里的 React 应用，运行在沙箱里（`sandbox: true`、`contextIsolation: true`、`nodeIntegration: false`）。业务只经 GUI 连接上的 JSON-RPC 使用 Host；需要窗口的系统能力（窗口控制、选择文件夹、用系统浏览器打开链接、在文件管理器里显示、系统主题）经 preload 暴露的接口使用主进程。渲染入口在 `apps/desktop`，界面本身在 `plugins/desktop/`。
 
-两种连接都是 JSON-RPC 2.0，桌面上跑在 Electron 的 MessagePort 上。连接、握手、错误、订阅见[通信协议](subsystems/protocol.md)，各进程的信任边界见[安全](subsystems/security.md)。
+两种连接都是 JSON-RPC 2.0，桌面上跑在 Electron 的 MessagePort 上；开启远程 Host 服务（`@sokami/host-remote`，默认关闭）后，浏览器轻量 Web 端（[`apps/web`](../apps/web/README.md)）与 Android 端（[`apps/android`](../apps/android/README.md)）也经 WebSocket/WSS 复用同一套 JSON-RPC 2.0 协议。连接、握手、错误、订阅见[通信协议](subsystems/protocol.md)，各进程的信任边界见[安全](subsystems/security.md)。
 
-v0.1 只有一个窗口，关闭它即退出应用。
+桌面端支持多窗口共享同一个 Host 进程与可选系统托盘后台常驻。
 
 ## 万物皆插件
 
@@ -45,20 +45,21 @@ README.md  AGENTS.md  CONTRIBUTING.md
   notes/         Agent Notes：决策与提案，按 proposed／implemented／rejected 分
   skills/        Skills：可重复执行的工作流程
 apps/            应用入口，只做启动与装配
-  desktop/       Electron 壳：主进程、preload、渲染入口、打包
-  host/          Host 入口：按组合装配 Host 插件，接上传输
-  android/       Android 应用（Kotlin），占位
+  desktop/       Electron 壳：主进程、preload、渲染入口、打包（含多窗口、托盘、更新器）
+  host/          Host 入口：按组合装配 Host 插件，接上传输（另含无界面守护进程 `src/headless.ts`）
+  web/           轻量响应式浏览器 Web 端（打包至 `resources/web/`），经 WS/WSS 连接 Host
+  android/       Android 应用入口（纯原生 Kotlin + Jetpack Compose，Gradle 根工程，无 `package.json`）
 packages/        不是插件的库
   contracts/     跨进程基础类型：ID、错误、Methods 与 Notifications、协议版本
   process-tree/  Win32 Job Object 子进程树强杀（koffi）与子进程环境变量清洗，供 tool-shell / mcp / hooks 共用
-  rpc/           JSON-RPC 连接与传输（MessagePort、stdio）
+  rpc/           JSON-RPC 连接与传输（MessagePort、stdio、WebSocket）
   store/         不依赖 React 的可观察状态原语，桌面界面的数据层用它
   text-io/       共享文本编码检测（UTF-8/BOM/CRLF）、二进制嗅探、SHA-256 与 Windows 重试原子写
   ui-desktop/    桌面视觉系统：令牌、基础组件与 DiffView
 plugins/         插件，按运行位置分组
   host/<name>/     Host 插件：桌面与远程连接复用的业务能力 @sokami/host-<name>
   desktop/<name>/  桌面 GUI 插件：React                  @sokami/desktop-<name>
-  android/         Android 原生端（Kotlin + Compose），占位
+  android/         Android 原生库模块（Kotlin + Compose：`:core`、`:ui`、`:remote`、`:local-tools`、`:local-agent`，无 `package.json`）
 extensions/      随应用捆绑的官方零构建外部插件（打包至 resources/extensions/），如 acp
 profiles/        组合：一个应用装配哪些插件
   desktop/       桌面应用的默认组合（host.ts、desktop.ts）
@@ -73,7 +74,7 @@ docs/            文档，分层见 docs/AGENTS.md
 
 ## 插件清单
 
-当前默认桌面组合包含 30 个 Host 插件和 32 个桌面 GUI 插件。其中四个是进程与外界的接口，由入口固定挂载：Host 的 `platform`、`rpc`，桌面的 `native`、`connection`；其余 28 + 30 个在[桌面应用的默认组合](../profiles/desktop/README.md)里（[组合](subsystems/plugins.md#组合)）。装配顺序只由各插件的 `inject` 决定，与表中的顺序无关；每个插件依赖哪些服务，见 [Host 插件](../plugins/host/README.md)与[桌面 GUI 插件](../plugins/desktop/README.md)两组的说明和各自的 README。外部插件另在第二阶段由 `plugin-manager` 动态装配，首个官方捆绑扩展见 [`extensions/acp`](../extensions/acp/README.md)。
+当前默认桌面组合包含 33 个 Host 插件和 36 个桌面 GUI 插件。其中四个是进程与外界的接口，由入口固定挂载：Host 的 `platform`、`rpc`，桌面的 `native`、`connection`；其余 31 + 34 个在[桌面应用的默认组合](../profiles/desktop/README.md)里（[组合](subsystems/plugins.md#组合)）。装配顺序只由各插件的 `inject` 决定，与表中的顺序无关；每个插件依赖哪些服务，见 [Host 插件](../plugins/host/README.md)与[桌面 GUI 插件](../plugins/desktop/README.md)两组的说明和各自的 README。外部插件另在第二阶段由 `plugin-manager` 动态装配，首个官方捆绑扩展见 [`extensions/acp`](../extensions/acp/README.md)。
 
 ### Host 插件
 
@@ -93,6 +94,7 @@ docs/            文档，分层见 docs/AGENTS.md
 | [`tool-files`](../plugins/host/tool-files/README.md) | —（向 `ctx.tools` 注册文件工具） | `read`、`list`、`glob`、`grep`、`write`、`edit` 六个文件与代码检索工具 |
 | [`tool-shell`](../plugins/host/tool-shell/README.md) | —（向 `ctx.tools` 注册命令工具） | Windows 优先 Shell 执行、Win32 Job Object 进程树强杀、超时自动后台化与任务管理 |
 | [`tool-web`](../plugins/host/tool-web/README.md) | —（向 `ctx.tools` 注册动态 `web_fetch`） | 可开关的内置网页抓取工具，含完整 IPv4/IPv6/Metadata/CGNAT 防 SSRF 与逐跳重定向 DNS 校验 |
+| [`browser`](../plugins/host/browser/README.md) | `ctx.browser` | 隔离 `WebContentsView` 浏览器会话管理与 7 个 Agent 自动化工具（导航/点击/填表/读无障碍树/抓报错/截图） |
 | [`permissions`](../plugins/host/permissions/README.md) | `ctx.permissions` | 5 档权限模式、fail-closed 命令语法解析、持久化规则、Guardian 自动审查、`ask_user` / `propose_plan` 与外部执行者审批通道（`askExternal`） |
 | [`prompts`](../plugins/host/prompts/README.md) | `ctx.prompts` | 三层可自定义提示词体系与 `AGENTS.md` / `CLAUDE.md` 规则自动发现 |
 | [`sessions`](../plugins/host/sessions/README.md) | `ctx.sessions` | 会话事件与投影、多步 Agent 循环、外部 `TurnExecutor` 扩展点、Steer/Queue、上下文检查与压缩、附件与草稿 |
@@ -106,9 +108,11 @@ docs/            文档，分层见 docs/AGENTS.md
 | [`mcp`](../plugins/host/mcp/README.md) | `ctx.mcp` | 现代 MCP 客户端（Stdio + Job Object / Streamable HTTP + OAuth 2.1）、`.mcp.json` 信任门禁、延迟加载、Resources/Prompts |
 | [`hooks`](../plugins/host/hooks/README.md) | `ctx.hooks` | 8 生命周期节点命令钩子引擎、项目 SHA-256 信任门禁与审计日志 |
 | [`subagents`](../plugins/host/subagents/README.md) | `ctx.subagents` | 异步并行子 Agent 编排（5 工具 + 单调权限夹紧 + 邮箱合并唤醒）与托管 Git Worktree 会话 |
+| [`swarm`](../plugins/host/swarm/README.md) | `ctx.swarm` | 多 Agent Swarm 团队协作：共享消息板 `@mention` 广播唤醒、任务看板与切片、Worktree 隔离与停滞看门狗 |
 | [`memory`](../plugins/host/memory/README.md) | `ctx.memory` | 全局/项目透明 Markdown 分层记忆、`MEMORY.md` 索引、防复活墓碑与可选后台提炼 |
 | [`search`](../plugins/host/search/README.md) | `ctx.search` | 独立衍生 SQLite FTS5 中英全量检索（`<dataDir>/search-index.db`）与 `session_search` 动态工具 |
 | [`plugin-manager`](../plugins/host/plugin-manager/README.md) | `ctx.pluginManager` | 外部插件零构建编译（Rolldown）、双端 HMR 与回滚、依赖/Git 安装（`allowBuilds`）、安全模式与 8 个 `plugin_*` 工具 |
+| [`remote`](../plugins/host/remote/README.md) | `ctx.remote` | 默认关闭的远程 HTTP/WS(S) 服务：一次性配对码、设备 Bearer 令牌管理与撤销、`/api/health`、`/ws` RPC 接入与静态托管 Web 端 |
 
 ### 桌面 GUI 插件
 
@@ -126,6 +130,8 @@ docs/            文档，分层见 docs/AGENTS.md
 | [`projects`](../plugins/desktop/projects/README.md) | `ctx.projects` | 项目的客户端模型；侧栏的项目分组、添加项目、项目菜单 | `projects` |
 | [`sessions`](../plugins/desktop/sessions/README.md) | `ctx.sessions` | 会话的客户端模型（列表、双栏分屏并发订阅、总览模式、置顶/标签/归档/导出 Markdown）；侧栏活跃会话列表、新会话入口与「设置 → 归档会话」管理页 | `sessions` |
 | [`panel`](../plugins/desktop/panel/README.md) | `ctx.panel` | 右侧工作台按项目分组多标签容器、顶栏「打开」外部 IDE 拆分按钮与设置「工作台」页框架 | — |
+| [`artifacts`](../plugins/desktop/artifacts/README.md) | `ctx.artifacts` | 严格无同源沙箱 HTML/SVG Artifacts 预览卡片与工作台大屏标签页 | — |
+| [`browser`](../plugins/desktop/browser/README.md) | `ctx.browser` | 工作台内嵌隔离 `WebContentsView` 多标签浏览器、浮层遮挡守卫与人机接管登录 | `browser` |
 | [`conversation`](../plugins/desktop/conversation/README.md) | — | 主区：单栏与双栏分屏对话、多会话总览卡片网格、新会话视图、对话记录、附件灯箱、只读工具分组、压缩分割线、轮次页脚插槽、滚动跟随 | `sessions`、`resources` |
 | [`tools`](../plugins/desktop/tools/README.md) | — | 工具调用卡片渲染（语义单行摘要、彩色 Diff、内联诊断错误、流式输出、后台任务终止与完整输出加载） | `sessions`、`tool-shell`、`resources` |
 | [`permissions`](../plugins/desktop/permissions/README.md) | — | 5 档模式选择器、底部停靠审批与澄清问答条、对话内 Plan 审阅卡、权限与 Guardian 设置页 | `permissions`、`models` |
@@ -141,13 +147,15 @@ docs/            文档，分层见 docs/AGENTS.md
 | [`mcp`](../plugins/desktop/mcp/README.md) | — | Composer `/` MCP Prompts 提供者（含弹窗参数填写）与「MCP 与网页工具」设置页 | `mcp`、`tool-web` |
 | [`hooks`](../plugins/desktop/hooks/README.md) | — | 「生命周期钩子」设置页（全局/项目编辑、信任授权、测试运行与审计日志） | `hooks` |
 | [`subagents`](../plugins/desktop/subagents/README.md) | — | 输入区父子会话导航与审批冒泡条、子 Agent 一键停止、Worktree 新建与集成管理抽屉 | `subagents`、`git`、`sessions` |
+| [`swarm`](../plugins/desktop/swarm/README.md) | — | Swarm 团队协作面板（成员状态、共享消息板 `@mention` 与任务看板） | `swarm`、`git` |
 | [`memory`](../plugins/desktop/memory/README.md) | — | 「透明记忆」设置页（全局/项目 Markdown 在线编辑、`MEMORY.md` 预览、墓碑清理与提炼控制） | `memory`、`models` |
 | [`search`](../plugins/desktop/search/README.md) | `ctx.search` | `Ctrl+Shift+F` 全量检索弹窗（中英高亮片段、项目/工具输出筛选与索引重建）及侧栏入口 | `search` |
 | [`palette`](../plugins/desktop/palette/README.md) | — | `Ctrl+K` 统一命令面板与「快捷键」自定义录制/冲突检测设置页 | — |
 | [`notifications`](../plugins/desktop/notifications/README.md) | — | 焦点与分屏可见性免打扰 Windows 原生通知、点击直达、可选提示音与「通知与提示音」设置页 | `permissions`、`sessions` |
 | [`plugin-manager`](../plugins/desktop/plugin-manager/README.md) | — | 「插件」设置页（4 源安装、捆绑扩展、HMR 热重载、`allowBuilds` 审批、脚手架与安全模式恢复） | `plugin-manager` |
+| [`remote`](../plugins/desktop/remote/README.md) | — | 「远程访问」设置页（监听配置、生成一次性配对码、已配对设备列表与即时令牌撤销） | `remote` |
 
-`credentials`、`storage`、`platform`、`model-pi-ai`、`tools`、`tool-files` 没有对应的独立 GUI 协议消费页（`tools`、`tool-files`、`tool-web` 的调用结果经 `sessions` 的 `toolCall` 条目呈现，`tool-web` 的开关由桌面 `mcp` 设置页管理）。设置弹窗包含外观、对话、模型、工作台、权限、提示词与规则、技能、MCP 与网页工具、生命周期钩子、透明记忆、快捷键、通知与提示音、关于等设置页，均通过 `settings.page` 插槽注册。启动视图与启动失败视图属于 `apps/desktop` 的渲染入口，不是插件，插件体系起不来时它们也能显示。各插槽由谁声明、谁注册见[桌面 GUI](subsystems/desktop-gui.md)。
+`credentials`、`storage`、`platform`、`model-pi-ai`、`tools`、`tool-files` 没有对应的独立 GUI 协议消费页（`tools`、`tool-files`、`tool-web` 的调用结果经 `sessions` 的 `toolCall` 条目呈现，`tool-web` 的开关由桌面 `mcp` 设置页管理）。设置弹窗包含外观、对话、模型、工作台、归档会话、权限、提示词与规则、技能、MCP 与网页工具、生命周期钩子、透明记忆、插件、远程访问、快捷键、通知与提示音、关于等设置页，均通过 `settings.page` 插槽注册。启动视图与启动失败视图属于 `apps/desktop` 的渲染入口，不是插件，插件体系起不来时它们也能显示。各插槽由谁声明、谁注册见[桌面 GUI](subsystems/desktop-gui.md)。
 
 ## 启动顺序
 
@@ -245,19 +253,19 @@ desktop conversation   按条目渲染对话记录和轮次状态，跟随滚动
 
 2026-11-26 由项目所有者拍板：**Windows 桌面端保持 `Electron + Node Host + React + TypeScript`；Android 端采用纯原生 `Kotlin + Jetpack Compose`，不在手机上运行 Node Host。** 两端通过开放标准（Skills、远程 MCP、提示词规范）和远程 JSON-RPC 协议互通。
 
-| 部分 | Windows 桌面（现行） | Android（提案） |
+| 部分 | Windows 桌面（现行） | Android（现行，纯原生） |
 |---|---|---|
-| 应用壳与界面 | Electron + `plugins/desktop/*`（React，Cordis 上下文） | 纯原生 Kotlin + `plugins/android/*`（Jetpack Compose + Material 3，Gradle 编译期装配） |
-| 本地核心引擎 | `apps/host` + `plugins/host/*`（Node `utilityProcess` + Cordis） | 进程内纯 Kotlin 协程引擎（`ForegroundService` + Ktor + 原生 SQLite/FTS5 + Keystore），无 Node |
-| 视觉系统 | [`packages/ui-desktop`](../packages/ui-desktop/README.md) | Android 原生 Material 3 UI 模块 |
-| 本地设备与系统能力 | 主进程 preload 接口（`native`）与 Host 工具插件 | Kotlin 进程内直调（文件整理、无障碍、通知、剪贴板、Shizuku / 无线 ADB） |
-| 远程协同 | 可选远程连接器插件对外提供加密 JSON-RPC 通道（默认关闭） | 同一界面内置远程后端，经加密 JSON-RPC 连接电脑端桌面 Host |
+| 应用壳与界面 | Electron + `plugins/desktop/*`（React，Cordis 上下文） | 纯原生 Kotlin + [`plugins/android/*`](../plugins/android/README.md)（Jetpack Compose + Material 3，Gradle 编译期装配） |
+| 本地核心引擎 | `apps/host` + `plugins/host/*`（Node `utilityProcess` + Cordis） | 进程内纯 Kotlin 协程引擎（`ForegroundService` + OkHttp + 原生 SQLite/FTS5 + Keystore），无 Node |
+| 视觉系统 | [`packages/ui-desktop`](../packages/ui-desktop/README.md) | Android 原生 Material 3 `:ui` 模块（单色 Zinc 深浅主题 + 233 条双语资源） |
+| 本地设备与系统能力 | 主进程 preload 接口（`native`）与 Host 工具插件 | Kotlin 进程内直调（可撤销文件整理/SAF、SSRF 防护 `web_fetch`、无障碍、通知、剪贴板、Shizuku / 无线 ADB 探测） |
+| 远程协同 | `@sokami/host-remote`（默认关闭，WS/WSS JSON-RPC + 配对码/令牌）与 `apps/web` | 同一界面内置 `RemoteDesktopBackend`，经 `/api/pair` + `/ws` JSON-RPC 消费桌面 Host 协议 |
 
-- 桌面 Host 插件只用 Node API，不碰 Electron、DOM、React，确保业务逻辑与 Electron 窗口完全解耦、且协议可被桌面窗口与未来远程移动端共同消费。
-- 协议载荷保持纯 JSON 可序列化与传输无关，使 Android 端远程操控电脑端桌面 Host 时可直接复用现有 `session/*`、`turn/*`、`permission/*` 等方法与通知。
+- 桌面 Host 插件只用 Node API，不碰 Electron、DOM、React，确保业务逻辑与 Electron 窗口完全解耦、且协议可被桌面窗口、轻量 Web 端与 Android 远程端共同消费。
+- 协议载荷保持纯 JSON 可序列化与传输无关，使 Web 端与 Android 端远程操控电脑端桌面 Host 时可直接复用现有 `session/*`、`turn/*`、`permission/*`、`swarm/*` 等方法与通知。
 - 两端直接共享标准 Markdown Skills、远程 MCP（Streamable HTTP）、三层提示词规范，以及统一的产品概念、状态与文案（[设计](design/README.md)）；桌面第三方 JS/TS 插件仅限桌面端。
 
-Android 一列是提案，没有任何一部分在设备上运行过。完整架构、选型取舍与验收标准见 [Android 提案](../.agents/notes/proposed/architecture/2026-11-16-android.md)。
+Android 端已落地于 [`apps/android/`](../apps/android/README.md) 与 [`plugins/android/`](../plugins/android/README.md)，设计记录见 [Android 架构记录](../.agents/notes/proposed/architecture/2026-11-16-android.md)。
 
 ## 子系统页
 

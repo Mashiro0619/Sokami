@@ -71,16 +71,16 @@ export function SwarmComposerBadge({ target, t, useView, useSessions, onOpen }: 
             <Users className="size-3.5 text-muted-foreground" aria-hidden="true" />
             <span>{t("swarm.badge.summary", { members: snap.stats.totalMembers })}</span>
             {snap.team.status === "closed" ? (
-              <Badge variant="secondary" className="h-4 px-1 text-[10px]">
+              <Badge variant="secondary" className="h-4 px-1 text-xs">
                 {t("swarm.badge.closed")}
               </Badge>
             ) : snap.stats.workingCount > 0 ? (
-              <Badge variant="default" className="h-4 px-1 text-[10px]">
+              <Badge variant="default" className="h-4 px-1 text-xs">
                 {t("swarm.badge.working", { count: snap.stats.workingCount })}
               </Badge>
             ) : null}
             {pendingApprovals > 0 ? (
-              <Badge variant="destructive" className="h-4 px-1 text-[10px]">
+              <Badge variant="destructive" className="h-4 px-1 text-xs">
                 {t("swarm.badge.approvals", { count: pendingApprovals })}
               </Badge>
             ) : null}

@@ -212,7 +212,7 @@ export type WindowStateMetaPatch = Partial<
 export interface WindowStateKeeper {
   current(): WindowState;
   /** Follows the window: a delayed write after it moved or resized, an immediate one when it closes. Returns cleanup. */
-  track(window: TrackedWindow): () => void;
+  track(window: TrackedWindow, options?: { readonly sampleInitial?: boolean }): () => void;
   /** Stores the resolved theme and writes at once when it changed. Throws when the write fails. */
   rememberTheme(theme: Theme): void;
   /** Merges non-geometry preferences (`closeBehavior`, `trayAlwaysShow`, `locale`, etc.) and writes immediately. Returns `false` if disk write failed. */
@@ -247,10 +247,9 @@ export function createWindowStateKeeper(options: WindowStateKeeperOptions): Wind
 
   return {
     current: () => state,
-    track(window) {
+    track(window, trackOptions) {
       let active = true;
-      const changed = (): void => {
-        if (stopped || !active) return;
+      const sample = (): void => {
         const bounds = window.getNormalBounds();
         state = {
           ...state,
@@ -262,9 +261,16 @@ export function createWindowStateKeeper(options: WindowStateKeeperOptions): Wind
           },
           maximized: window.isMaximized(),
         };
+      };
+      const changed = (): void => {
+        if (stopped || !active) return;
+        sample();
         clearTimeout(timer);
         timer = setTimeout(save, WINDOW_STATE_SAVE_DELAY_MS);
       };
+      if (trackOptions?.sampleInitial === true && !stopped) {
+        sample();
+      }
       const onClose = (): void => {
         if (active) save();
       };

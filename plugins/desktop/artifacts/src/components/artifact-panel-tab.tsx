@@ -62,8 +62,18 @@ export function ArtifactPanelTab({
       : t(paramKind === "svg" ? "artifacts.defaultTitle.svg" : "artifacts.defaultTitle.html");
   const paramCode = typeof tab.params.code === "string" ? tab.params.code : undefined;
 
-  const artifact: ArtifactDescriptor | null =
+  const rawArtifact: ArtifactDescriptor | null =
     cached ?? (paramCode !== undefined ? { kind: paramKind, title: paramTitle, code: paramCode } : null);
+  // P2-6: Ensure untitled cached artifacts always receive a localized accessible title for UI & `<iframe title>`.
+  const artifact: ArtifactDescriptor | null =
+    rawArtifact === null
+      ? null
+      : rawArtifact.title.trim() !== ""
+        ? rawArtifact
+        : {
+            ...rawArtifact,
+            title: t(rawArtifact.kind === "svg" ? "artifacts.defaultTitle.svg" : "artifacts.defaultTitle.html"),
+          };
 
   const [mode, setMode] = useState<ViewMode>("preview");
   const [canvasTheme, setCanvasTheme] = useState<CanvasTheme>("auto");

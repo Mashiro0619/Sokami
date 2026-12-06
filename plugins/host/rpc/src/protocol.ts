@@ -27,6 +27,7 @@ export const ProtocolErrorCode = {
   versionMismatch: "protocol.version_mismatch",
   notInitialized: "protocol.not_initialized",
   alreadyInitialized: "protocol.already_initialized",
+  forbidden: "protocol.forbidden",
   requestCancelled: REQUEST_CANCELLED,
   shuttingDown: "protocol.shutting_down",
   connectionClosed: CONNECTION_CLOSED,

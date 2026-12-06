@@ -14,11 +14,11 @@ Sokami 作为个人借助 AI 全力打造的开源 Agent Harness，自 2026-11-2
 | **阶段 3**（已完成） | 生态、异步子 Agent、透明记忆与效率套件 | Skills 与 `/` 菜单、现代 MCP（延迟加载/OAuth/Resources/Prompts）+ `web_fetch`、Hooks、异步并行子 Agent + Git Worktree、分层 Markdown 透明记忆与防复活墓碑、SQLite FTS5 检索、`Ctrl+K` 命令面板、多会话总览/分屏、系统通知与导出 Markdown | 全量验收通过 |
 | **模块 0**（已完成） | 移除 Tier 2 LSP 瘦身 | 去除闲置的重型 LSP 客户端，保持诊断聚焦轻快的 Tier 1 静态检查 | `plugins/host/lsp` 及相关接线/设置/文档已彻底移除并验收通过 |
 | **模块 1**（已完成） | 终态外部插件底座 + 标杆插件 ACP | 通过本地目录、Git 仓库、压缩包、官方捆绑扩展或直接让 Agent 现场编写/修改并**热加载（HMR）**标准 Cordis 插件（TS/TSX/CSS 零构建直载、按需本机 `pnpm`/`npm` 含 `allowBuilds`、强制审批与预检、安全模式）；安装首个官方外部插件 **ACP**（v1/v2 + Antigravity 兼容）驱动 Codex / Claude Agent 或自定义代理并同会话便携交接 | 见 [`host-plugin-manager`](../../plugins/host/plugin-manager/README.md)、[`desktop-plugin-manager`](../../plugins/desktop/plugin-manager/README.md) 与 [`extensions/acp`](../../extensions/acp/README.md) |
-| **模块 2** | 富交互渲染 + 内置浏览器 | 对话内离线渲染 KaTeX 公式与 Mermaid 图表，交互式 HTML/SVG Artifacts 沙箱预览并一键投送工作台大屏；右侧工作台内嵌隔离 `WebContentsView` 浏览器（多标签、人机接管登录、本地预览）并支持 Agent 点击/填表/读无障碍树/抓报错/截图 | KaTeX/Mermaid/Artifacts 双主题与零外联 CSP 验收通过；内置浏览器浮层避让、人机接管与 Agent 完整自动化闭环实机通过 |
-| **模块 3** | 完整多 Agent Swarm 协作 | 在轻量 `spawn_agent` 之外启用团队 Swarm：共享消息板（`@worker`/`@all` 广播唤醒与同级协作）、共享任务看板与切片、Worktree/目录隔离、停滞看门狗与可视化 Swarm 协作面板 | 多 Worker 同级 `@mention` 协作、独立 Worktree 并发改动审查合并、看门狗提醒与面板实时观测实机通过 |
-| **模块 4** | 桌面分发与壳完善（Windows x64） | 后台活跃度与系统托盘（有任务留托盘/无任务退出可调）、版本变更前数据库 `VACUUM INTO` 自动备份、开源许可证清单、自定义 NSIS 卸载页（默认保留数据可选清空）、`electronFuses` 加固、三件套多形态更新（NSIS 应用内更新 / 便携版与 `zip` 只读检查跳转）、**多窗口**、**中英文切换（`zh-CN`/`en-US`）** | 干净 Windows 安装/升级/保留与清空卸载跑通；多窗口共享同一 Host 并发操作无串态；中英文词典全覆盖切换无硬编码残留 |
-| **模块 5** | 远程 Host 服务 + 浏览器轻量 Web 端 | 默认关闭的 Host 远程 WebSocket/WSS 服务（LAN / Tailscale，支持托盘与无界面常驻、配对码 + 设备令牌 + 撤销 + 断线重连同步），以及复用同一套协议的浏览器轻量 Web 端 | 局域网/Tailscale 认证接入、令牌撤销、断线重连与浏览器 Web 端发起/审批/观察轮次实机通过 |
-| **模块 6** | Android 纯原生双向端 | 纯原生 Kotlin + Jetpack Compose，双后端融合「远程连接电脑端桌面 Host 操控」与「手机本机独立运行 Agent（文件整理与免 Root 系统能力 + 前台保活）」 | arm64 真机（或模拟器预检 + 真机）验证远程操控与本机独立引擎均通过 |
+| **模块 2**（已完成） | 富交互渲染 + 内置浏览器 | 对话内离线渲染 KaTeX 公式与 Mermaid 图表，交互式 HTML/SVG Artifacts 沙箱预览并一键投送工作台大屏；右侧工作台内嵌隔离 `WebContentsView` 浏览器（多标签、人机接管登录、本地预览）并支持 Agent 点击/填表/读无障碍树/抓报错/截图 | 全量验收通过（`23/23` CDP E2E，零外联沙箱与隔离协议 CSP） |
+| **模块 3**（已完成） | 完整多 Agent Swarm 协作 | 在轻量 `spawn_agent` 之外启用团队 Swarm：共享消息板（`@worker`/`@all` 广播唤醒与同级协作）、共享任务看板与切片、Worktree/目录隔离、停滞看门狗与可视化 Swarm 协作面板 | 全量验收通过（42 项审查加固 + `18/18` CDP E2E） |
+| **模块 4**（已完成） | 桌面分发与壳完善（Windows x64） | 后台活跃度与系统托盘（有任务留托盘/无任务退出可调）、版本变更前数据库 `VACUUM INTO` 自动备份、开源许可证清单、自定义 NSIS 卸载页（默认保留数据可选清空）、`electronFuses` 加固、三件套多形态更新（NSIS 应用内更新 / 便携版与 `zip` 只读检查跳转）、**多窗口**、**中英文切换（`zh-CN`/`en-US`）** | 全量验收通过（44 项审查加固 + `19/19` CDP E2E + Windows 三件套） |
+| **模块 5**（已完成） | 远程 Host 服务 + 浏览器轻量 Web 端 | 默认关闭的 Host 远程 WebSocket/WSS 服务（LAN / Tailscale，支持托盘与无界面常驻、配对码 + 设备令牌 + 撤销 + 断线重连同步），以及复用同一套协议的浏览器轻量 Web 端 | 全量验收通过（38 文件审查加固 + `19/19` 打包态 CDP E2E + 无界面守护进程实测） |
+| **模块 6**（已完成） | Android 纯原生双向端 | 纯原生 Kotlin + Jetpack Compose，双后端融合「远程连接电脑端桌面 Host 操控」与「手机本机独立运行 Agent（文件整理与免 Root 系统能力 + 前台保活）」 | 全量验收通过（5 模块 22/22 单测、43 文件审查加固、`app-debug.apk` 与 Android 15 实机 `15/15` 配对 E2E） |
 
 ## 历史版本记录
 
@@ -48,7 +48,8 @@ v0.1.0 排在最前面的理由见[第一个版本先做对话闭环](../../.age
 | 阶段 3 | 异步多 Agent 与 Worktree、透明 Markdown 记忆、全量 FTS5 搜索与效率套件 | 已落地，现行契约见 [`subagents`](../../plugins/host/subagents/README.md)、[`memory`](../../plugins/host/memory/README.md)、[`search`](../../plugins/host/search/README.md)、[`palette`](../../plugins/desktop/palette/README.md)、[`notifications`](../../plugins/desktop/notifications/README.md) |
 | 方向重校准 | 终态直达原则、减法清单与 6 大模块顺序 | [方向重校准与终态直达路线图](../../.agents/notes/implemented/product/2026-12-05-direction-recalibration-and-end-state-roadmap.md) |
 | 模块 1 | 外部插件（TS/TSX + 双端 HMR + AI 自写）与 ACP 标杆插件 | 已落地，探针见[模块 1 本机探针记录](../../.agents/notes/implemented/architecture/2026-12-06-module1-probes.md)，现行契约见 [`host-plugin-manager`](../../plugins/host/plugin-manager/README.md)、[`desktop-plugin-manager`](../../plugins/desktop/plugin-manager/README.md) 与 [`extensions/acp`](../../extensions/acp/README.md) |
-| 模块 4 / 6 | 桌面分发（托盘/更新/卸载/多窗口/i18n）与 Android 双向端 | [分发与外部插件](../../.agents/notes/proposed/feature/2026-11-16-distribution-and-external-plugins.md)、[Android](../../.agents/notes/proposed/architecture/2026-11-16-android.md) |
+| 模块 2–5 | 富渲染/Artifacts/内置浏览器、Swarm、桌面分发与双语、远程 Host 与轻量 Web 端 | 已全部落地，现行契约见 [`host-browser`](../../plugins/host/browser/README.md)、[`desktop-artifacts`](../../plugins/desktop/artifacts/README.md)、[`host-swarm`](../../plugins/host/swarm/README.md)、[`host-remote`](../../plugins/host/remote/README.md)、[`apps/web`](../../apps/web/README.md) 与 [分发与外部插件](../../.agents/notes/proposed/feature/2026-11-16-distribution-and-external-plugins.md) |
+| 模块 6 | Android 纯原生双向端（Kotlin + Jetpack Compose） | 已落地，现行入口与模块契约见 [`apps/android`](../../apps/android/README.md)、[`plugins/android`](../../plugins/android/README.md) 与 [Android 架构记录](../../.agents/notes/proposed/architecture/2026-11-16-android.md) |
 
 ## 还没有排进版本的能力
 

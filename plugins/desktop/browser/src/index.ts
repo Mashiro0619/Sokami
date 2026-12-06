@@ -249,6 +249,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   ctx.effect(() =>
     host.onNotification("browser/reveal", () => {
       if (autoRevealSource.getSnapshot() === false) return;
+      // P1-3: In multi-window mode, only auto-reveal the panel in the focused window instead of popping all windows.
+      if (typeof document !== "undefined" && !document.hasFocus()) return;
       openPanel();
     }),
   );

@@ -138,6 +138,7 @@
 | `hooks` | [`hooks`](../host/hooks/README.md) | `hooks/*` 的全部方法与通知 |
 | `subagents` | [`subagents`](../host/subagents/README.md)、`git`、`sessions` | `subagents/*`、`git/inspectWorktree`、`git/integrateWorktree`、`git/cleanupManagedWorktree`、`session/updateMeta` |
 | `swarm` | [`swarm`](../host/swarm/README.md)、`git` | `swarm/*` 的全部方法与通知、`git/inspectWorktree`、`git/integrateWorktree` |
+| `artifacts` | — | 不发业务请求；提供严格无同源沙箱 HTML/SVG Artifacts 预览卡片与工作台大屏标签页 |
 | `browser` | [`browser`](../host/browser/README.md) | `browser/*` 的全部方法与通知 |
 | `memory` | [`memory`](../host/memory/README.md)、`models` | `memory/*` 的全部方法与通知 |
 | `search` | [`search`](../host/search/README.md) | `search/*` 的全部方法与设置镜像 |

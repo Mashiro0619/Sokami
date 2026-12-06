@@ -21,20 +21,6 @@ declare module "@deepseek-ai/cordis" {
   }
 }
 
-export const name = "remote";
-export const inject = ["platform", "storage", "settings", "rpc"] as const;
-export const Config = z.strictObject({
-  /** Optional heartbeat interval override in ms (`0` disables; intended for tests). */
-  heartbeatMs: z.number().int().min(0).max(600_000).optional(),
-  /** Allow setting `remote.port` to `0` for OS-assigned ephemeral ports (intended for tests). */
-  allowEphemeralPort: z.boolean().optional(),
-});
-
-const emptyParams = z.strictObject({});
-const deviceIdSchema = z
-  .string()
-  .refine((v): v is RemoteDeviceId => isId("rdv", v), "must be a valid remote device id (rdv_...)");
-
 const allowedOriginSchema = z
   .string()
   .refine((v) => normalizeAllowedOrigin(v) !== null, "must be a valid http(s) origin without path, query, or wildcard");
@@ -49,6 +35,35 @@ const tlsPathSchema = z
   .string()
   .max(1024)
   .refine((v) => !v.includes("\0") && !/[\r\n]/.test(v), "must not contain null or newline characters");
+
+const remoteOverridesSchema = z.strictObject({
+  enabled: z.boolean().exactOptional(),
+  host: bindHostSchema.exactOptional(),
+  port: z.number().int().min(0).max(65_535).exactOptional(),
+  serveWeb: z.boolean().exactOptional(),
+  tlsCertPath: tlsPathSchema.exactOptional(),
+  tlsKeyPath: tlsPathSchema.exactOptional(),
+  allowedOrigins: z.array(allowedOriginSchema).max(RemoteLimits.maxAllowedOrigins).exactOptional(),
+});
+
+export const name = "remote";
+export const inject = ["platform", "storage", "settings", "rpc"] as const;
+export const Config = z.strictObject({
+  /** Optional heartbeat interval override in ms (`0` disables; intended for tests). */
+  heartbeatMs: z.number().int().min(0).max(600_000).optional(),
+  /** Allow setting `remote.port` to `0` for OS-assigned ephemeral ports (intended for tests). */
+  allowEphemeralPort: z.boolean().optional(),
+  /**
+   * In-memory startup overrides (e.g. headless daemon CLI flags) applied BEFORE the initial bind so there is
+   * never a transient plaintext HTTP window and shared SQLite settings are not silently overwritten.
+   */
+  overrides: remoteOverridesSchema.optional(),
+});
+
+const emptyParams = z.strictObject({});
+const deviceIdSchema = z
+  .string()
+  .refine((v): v is RemoteDeviceId => isId("rdv", v), "must be a valid remote device id (rdv_...)");
 
 function assertLocalCaller(call: RpcCall, action: string): void {
   if (call.origin === "remote") {
@@ -96,6 +111,10 @@ export function apply(ctx: Context, config: z.output<typeof Config> = {}): void 
     default: [],
   });
 
+  if (config.overrides?.port === 0 && config.allowEphemeralPort !== true) {
+    throw new SokamiError(RemoteErrorCode.invalidConfig, "remote port 0 requires allowEphemeralPort");
+  }
+
   const store = createRemoteDeviceStore(storage);
   const service = new RemoteService(ctx, {
     platform,
@@ -104,12 +123,14 @@ export function apply(ctx: Context, config: z.output<typeof Config> = {}): void 
     store,
     logger: ctx.logger,
     ...(config.heartbeatMs !== undefined ? { heartbeatMs: config.heartbeatMs } : {}),
+    ...(config.overrides !== undefined ? { overrides: config.overrides } : {}),
   });
 
   let batchDepth = 0;
 
   rpc.method("remote/status", {
     params: emptyParams,
+    allowRemote: true,
     handler: (_params, call) => ({ status: service.getStatus(call.origin === "remote") }),
   });
 
@@ -125,9 +146,15 @@ export function apply(ctx: Context, config: z.output<typeof Config> = {}): void 
     }),
     handler: async (patch, call) => {
       assertLocalCaller(call, "Updating remote server configuration");
+      const effective = service.getEffectiveConfig();
+      const touchedKeys = Object.keys(patch) as Array<keyof typeof patch>;
+      if (touchedKeys.length === 0) {
+        await service.scheduleReconcile();
+        return { status: service.getStatus(false) };
+      }
       // Validate TLS pairing against the resulting effective values before writing anything.
-      const nextCert = (patch.tlsCertPath ?? settings.get(RemoteSettingsKey.tlsCertPath)).trim();
-      const nextKey = (patch.tlsKeyPath ?? settings.get(RemoteSettingsKey.tlsKeyPath)).trim();
+      const nextCert = (patch.tlsCertPath ?? effective.tlsCertPath).trim();
+      const nextKey = (patch.tlsKeyPath ?? effective.tlsKeyPath).trim();
       if (nextCert.length > 0 !== nextKey.length > 0) {
         throw new SokamiError(
           RemoteErrorCode.tlsInvalid,
@@ -178,6 +205,7 @@ export function apply(ctx: Context, config: z.output<typeof Config> = {}): void 
         batchDepth -= 1;
       }
 
+      service.clearOverrides(touchedKeys);
       await service.scheduleReconcile();
       return { status: service.getStatus(false) };
     },

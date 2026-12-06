@@ -123,7 +123,7 @@ export function resolveLocalAppData(
 ): string {
   if (platform === "win32") {
     const local = env.LOCALAPPDATA;
-    if (local !== undefined && local !== "" && isAbsolute(local)) return local;
+    if (local !== undefined && local !== "" && isFullAbsolutePath(local, platform)) return local;
     return join(homeDir, "AppData", "Local");
   }
   return appData;

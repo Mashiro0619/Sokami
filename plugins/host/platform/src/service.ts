@@ -40,6 +40,7 @@ export interface PlatformState {
   readonly paths: PlatformPaths;
   readonly disablePlugins: boolean;
   readonly safeModeReason?: SafeModeReason;
+  readonly supportsBrowser?: boolean;
   readonly connection: Connection;
   /** The plugin's own logger: service methods run with the caller's context. */
   readonly logger: Context["logger"];
@@ -69,6 +70,7 @@ const PASSED_THROUGH: ReadonlySet<string> = new Set([
 export class PlatformService extends Service {
   private readonly state: PlatformState;
   private bootStableSent = false;
+  private readonly bootStableListeners = new Set<() => void>();
 
   /** The application version string of this Host build. */
   readonly appVersion: string;
@@ -76,6 +78,8 @@ export class PlatformService extends Service {
   readonly disablePlugins: boolean;
   /** Why safe mode is active, when `disablePlugins` is true. */
   readonly safeModeReason: SafeModeReason | undefined;
+  /** True when the hosting platform exposes Electron's built-in isolated browser (`false` in headless daemon). */
+  readonly supportsBrowser: boolean;
 
   constructor(ctx: Context, state: PlatformState) {
     super(ctx, "platform");
@@ -83,6 +87,7 @@ export class PlatformService extends Service {
     this.appVersion = state.appVersion;
     this.disablePlugins = state.disablePlugins;
     this.safeModeReason = state.safeModeReason;
+    this.supportsBrowser = state.supportsBrowser !== false;
   }
 
   /** The application directories. Their owners create them on first use. */
@@ -90,10 +95,34 @@ export class PlatformService extends Service {
     return this.state.paths;
   }
 
+  /** Registers a callback invoked once when Host startup reaches `bootStable` (fires immediately if already sent). */
+  onBootStable(listener: () => void): () => void {
+    if (this.bootStableSent) {
+      try {
+        listener();
+      } catch (error) {
+        this.state.logger.warn("bootStable listener threw", { error });
+      }
+      return () => {};
+    }
+    this.bootStableListeners.add(listener);
+    return () => {
+      this.bootStableListeners.delete(listener);
+    };
+  }
+
   /** Notifies the platform once that startup (including external plugin boot) finished without crashing. */
   notifyBootStable(): void {
     if (this.bootStableSent) return;
     this.bootStableSent = true;
+    for (const listener of [...this.bootStableListeners]) {
+      try {
+        listener();
+      } catch (error) {
+        this.state.logger.warn("bootStable listener threw", { error });
+      }
+    }
+    this.bootStableListeners.clear();
     this.state.connection.notify("host/bootStable", {});
   }
 

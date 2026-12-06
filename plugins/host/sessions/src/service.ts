@@ -1034,6 +1034,9 @@ export class SessionService extends Service {
     const { store, now } = this.parts;
     const historySourceId = input.sourceSessionId ?? input.parentSessionId;
     const source = store.requireSummary(historySourceId);
+    if (source.projectId === null && input.worktree !== undefined) {
+      throw new SokamiError("session.invalid_worktree", "Cannot bind a worktree to a forked session without a project");
+    }
     const { throughSeq, openTurnId } = findLatestBalancedPrefixSeq(store.events(historySourceId), input.beforeStepId);
     const time = now();
     const targetId = newId("ses", time);

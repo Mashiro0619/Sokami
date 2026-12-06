@@ -75,10 +75,12 @@ export function createRemoteViewStore(): RemoteViewStore {
     setIssuedCode: (issuedCode) =>
       store.update((prev) => {
         if (issuedCode === null) return { ...prev, issuedCode: null };
-        const active = prev.status?.activePairingCode;
-        // Reject stale responses if a newer code was already reported via `remote/updated`.
-        if (active !== null && active !== undefined && active.expiresAt > issuedCode.expiresAt) {
-          return prev;
+        const status = prev.status;
+        if (status !== null && status.activePairingCode !== null) {
+          // Reject stale responses if a different same-or-newer code was already reported via `remote/updated`.
+          if (!matchesActiveCode(issuedCode, status) && status.activePairingCode.expiresAt >= issuedCode.expiresAt) {
+            return prev;
+          }
         }
         return { ...prev, issuedCode };
       }),

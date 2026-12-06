@@ -536,6 +536,10 @@ test("end-to-end bundled plugin load via @sokami/host-plugin-manager: compile ho
     readonly disablePlugins = false;
     readonly safeModeReason = undefined;
     notifyBootStable() {}
+    registerActivityProvider() {
+      return () => {};
+    }
+    notifyActivityChanged() {}
   }
 
   class TestRpc extends Service {
@@ -553,6 +557,9 @@ test("end-to-end bundled plugin load via @sokami/host-plugin-manager: compile ho
       });
     }
     notify(name: string, payload: unknown) {
+      this.notifications.push({ name, payload });
+    }
+    notifyOrigin(_origin: "local" | "remote", name: string, payload: unknown) {
       this.notifications.push({ name, payload });
     }
     notifyTopic(_topic: string, name: string, payload: unknown) {
@@ -744,6 +751,13 @@ test("end-to-end bundled plugin load via @sokami/host-plugin-manager: compile ho
     enabled: true,
   });
   await ctx.sessions.setExecutor(session.id, { kind: "ext.acp", id: agentB.id, name: agentB.name });
+  // P1-13: Under default `workspace_auto`, `auto_all` is monotonically clamped to `auto_workspace`.
+  const clampedState = await callRpc<{ permissionTier: string }>("ext/acp/getSessionState", {
+    sessionId: session.id,
+    agentId: agentB.id,
+  });
+  assert.equal(clampedState.permissionTier, "auto_workspace");
+  ctx.permissions.setMode("full_access", session.id);
   ctx.sessions.startTurn(session.id, { text: "Side quest on agent B" });
   for (let i = 0; i < 60; i += 1) {
     if (!ctx.sessions.isRunning(session.id)) break;

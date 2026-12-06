@@ -26,6 +26,7 @@ export interface SwarmViewStore {
   setLoading(loading: boolean): void;
   setSnapshot(rootSessionId: SessionId | null, snapshot: SwarmSnapshot | null): void;
   cacheSnapshot(rootSessionId: SessionId, snapshot: SwarmSnapshot | null): void;
+  invalidateCache(rootSessionId: SessionId): void;
   pruneCache(keepRoots: ReadonlySet<SessionId>): void;
   setError(error: string | null): void;
   setActiveTab(tab: SwarmPanelSubTab): void;
@@ -101,6 +102,13 @@ export function createSwarmViewStore(): SwarmViewStore {
     },
     cacheSnapshot(rootSessionId, snapshot) {
       store.update((prev) => {
+        const isActive =
+          prev.rootSessionId === rootSessionId ||
+          (snapshot !== null && prev.rootSessionId === snapshot.team.rootSessionId);
+        // Never allow a background Split View prefetch to clobber the active root session's fresher snapshot.
+        if (isActive && prev.loaded) {
+          return prev;
+        }
         const nextCache: Record<string, SwarmSnapshot | null> = {
           ...prev.snapshotsByRoot,
           [rootSessionId]: snapshot,
@@ -108,14 +116,19 @@ export function createSwarmViewStore(): SwarmViewStore {
         if (snapshot !== null) {
           nextCache[snapshot.team.rootSessionId] = snapshot;
         }
-        const matchesActive =
-          prev.rootSessionId === rootSessionId ||
-          (snapshot !== null && prev.rootSessionId === snapshot.team.rootSessionId);
         return {
           ...prev,
           snapshotsByRoot: nextCache,
-          ...(matchesActive ? { snapshot, loaded: true } : {}),
+          ...(isActive ? { snapshot, loaded: true } : {}),
         };
+      });
+    },
+    invalidateCache(rootSessionId) {
+      store.update((prev) => {
+        if (!Object.hasOwn(prev.snapshotsByRoot, rootSessionId)) return prev;
+        const nextCache = { ...prev.snapshotsByRoot };
+        delete nextCache[rootSessionId];
+        return { ...prev, snapshotsByRoot: nextCache };
       });
     },
     pruneCache(keepRoots) {

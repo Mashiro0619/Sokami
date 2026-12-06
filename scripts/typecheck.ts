@@ -1,4 +1,4 @@
-// Type-checks the four TypeScript programs and reports the errors of all of them, not only of the first to fail.
+// Type-checks the five TypeScript programs and reports the errors of all of them, not only of the first to fail.
 // Usage: node scripts/typecheck.ts
 
 import { spawnSync } from "node:child_process";

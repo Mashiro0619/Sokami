@@ -20,7 +20,7 @@ root = os.path.abspath(sys.argv[1])
 out_path = sys.argv[2]
 
 # Checkouts, dependencies and generated output are not documents of this repository.
-SKIP_DIRS = {'.git', '.references', 'node_modules', 'out', 'release', 'dist'}
+SKIP_DIRS = {'.git', '.gradle', '.references', 'build', 'dist', 'node_modules', 'out', 'release'}
 
 
 def walk(exts):
@@ -80,8 +80,9 @@ stats = {'markdownFiles': len(md_files), 'htmlFiles': len(html_files),
 
 def check_target(src, target, kind):
     target = target.strip()
-    if not target or target.startswith(('http://', 'https://', 'mailto:')):
-        stats['externalLinks'] += 1
+    if not target or target.startswith(('http://', 'https://', 'mailto:', 'data:')):
+        if not target.startswith('data:'):
+            stats['externalLinks'] += 1
         return
     if re.match(r'^[A-Za-z]:[\\/]', target):
         stats['driveLinks'] += 1
@@ -92,7 +93,12 @@ def check_target(src, target, kind):
     path_part, _, frag = target.partition('#')
     path_part = unquote(path_part)
     frag = unquote(frag)
-    dest = src if not path_part else os.path.normpath(os.path.join(os.path.dirname(src), path_part))
+    if not path_part:
+        dest = src
+    elif kind == 'html' and path_part.startswith('/'):
+        dest = os.path.normpath(os.path.join(os.path.dirname(src), path_part.lstrip('/')))
+    else:
+        dest = os.path.normpath(os.path.join(os.path.dirname(src), path_part))
     stats['localLinks'] += 1
     if not os.path.exists(dest):
         failures.append({'file': rel(src), 'kind': kind, 'target': target, 'problem': 'file missing'})

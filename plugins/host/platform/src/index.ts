@@ -31,6 +31,8 @@ export interface PlatformLink {
   readonly disablePlugins?: boolean;
   /** Reason safe mode was enabled. */
   readonly safeModeReason?: SafeModeReason;
+  /** Whether the hosting platform provides the isolated built-in browser (defaults to `true`). */
+  readonly supportsBrowser?: boolean;
   /** The transport of the platform connection. */
   readonly transport: Transport;
   /** Fulfils when assembly fails; never settles when it succeeds. */
@@ -173,6 +175,7 @@ export function apply(ctx: Context, link: PlatformLink): void {
     paths: link.paths,
     disablePlugins: link.disablePlugins === true,
     ...(link.safeModeReason !== undefined ? { safeModeReason: link.safeModeReason } : {}),
+    supportsBrowser: link.supportsBrowser !== false,
     connection,
     logger,
     browserEventListeners,

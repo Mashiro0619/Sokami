@@ -18,7 +18,7 @@ import { multiProtocolSelection } from "./migrations/0004-multi-protocol-selecti
 import { cacheRetentionMigration } from "./migrations/0005-cache-retention.ts";
 import { MODEL_PROTOCOLS, ModelLimits } from "./protocol.ts";
 import { createRequests } from "./requests.ts";
-import { registerRpc } from "./rpc.ts";
+import { registerRpc, sanitizeProviderForRemote } from "./rpc.ts";
 import { ModelService } from "./service.ts";
 import { createConfigStore } from "./store.ts";
 
@@ -170,7 +170,10 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     },
     adapters,
     now: Date.now,
-    notifyProviderUpdated: (provider) => rpc.notify("modelProvider/updated", { provider }),
+    notifyProviderUpdated: (provider) => {
+      rpc.notifyOrigin("local", "modelProvider/updated", { provider });
+      rpc.notifyOrigin("remote", "modelProvider/updated", { provider: sanitizeProviderForRemote(provider) });
+    },
     notifyProviderRemoved: (providerId) => rpc.notify("modelProvider/removed", { providerId }),
     notifyModelUpdated: (model) => rpc.notify("model/updated", { model }),
     notifyModelRemoved: (modelId, providerId) => rpc.notify("model/removed", { modelId, providerId }),

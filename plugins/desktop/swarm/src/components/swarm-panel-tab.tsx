@@ -140,8 +140,8 @@ function renderPlainSegment(
           key={`m:${baseOffset + start}:${token}`}
           className={
             isGlobal
-              ? "inline-flex items-center rounded bg-primary/15 px-1 font-mono text-[11px] font-medium text-primary"
-              : "inline-flex items-center rounded bg-muted px-1 font-mono text-[11px] font-medium text-foreground"
+              ? "inline-flex items-center rounded bg-primary/15 px-1 font-mono text-xs font-medium text-primary"
+              : "inline-flex items-center rounded bg-muted px-1 font-mono text-xs font-medium text-foreground"
           }
         >
           {raw}
@@ -161,7 +161,7 @@ function renderPlainSegment(
 function renderBodyWithMentions(body: string, messageMentions: readonly string[]): ReactNode {
   const mentionSet = new Set(messageMentions.map((m) => m.toLowerCase()));
   const nodes: ReactNode[] = [];
-  const lines = body.split("\n");
+  const lines = body.split(/\r?\n/u);
   let fenceChar = "";
   let fenceLen = 0;
   let offset = 0;
@@ -180,7 +180,7 @@ function renderBodyWithMentions(body: string, messageMentions: readonly string[]
         fenceLen = 0;
       }
       nodes.push(
-        <span key={`f:${lineStart}`} className="font-mono text-[11px]">
+        <span key={`f:${lineStart}`} className="font-mono text-xs">
           {line}
           {suffix}
         </span>,
@@ -194,7 +194,7 @@ function renderBodyWithMentions(body: string, messageMentions: readonly string[]
       fenceChar = openBacktick !== null ? "`" : "~";
       fenceLen = (openBacktick?.[1] ?? openTilde?.[1] ?? "```").length;
       nodes.push(
-        <span key={`fo:${lineStart}`} className="font-mono text-[11px]">
+        <span key={`fo:${lineStart}`} className="font-mono text-xs">
           {line}
           {suffix}
         </span>,
@@ -233,7 +233,7 @@ function renderBodyWithMentions(body: string, messageMentions: readonly string[]
           renderPlainSegment(line.slice(plainStart, i), lineStart + plainStart, mentionSet, nodes);
         }
         nodes.push(
-          <code key={`c:${lineStart + i}`} className="rounded bg-muted px-0.5 font-mono text-[11px]">
+          <code key={`c:${lineStart + i}`} className="rounded bg-muted px-0.5 font-mono text-xs">
             {line.slice(i, closeIdx)}
           </code>,
         );
@@ -384,6 +384,7 @@ export function SwarmPanelTab({
     setDeleteTaskRef(null);
     setNewTaskOpen(false);
     setNewTaskAssignee(UNASSIGNED_VALUE);
+    setDraftMessage("");
     shouldStickBottomRef.current = true;
   }, [view.rootSessionId, currentTeamId]);
 
@@ -603,13 +604,14 @@ export function SwarmPanelTab({
       : null;
 
   const runMemberAction = async (memberName: string, fn: () => Promise<void>): Promise<void> => {
-    setBusyMembers((prev) => new Set(prev).add(memberName));
+    const busyKey = `${snapshot.team.id}:${memberName}`;
+    setBusyMembers((prev) => new Set(prev).add(busyKey));
     try {
       await fn();
     } finally {
       setBusyMembers((prev) => {
         const next = new Set(prev);
-        next.delete(memberName);
+        next.delete(busyKey);
         return next;
       });
     }
@@ -758,7 +760,7 @@ export function SwarmPanelTab({
                     <Pencil className="size-3" aria-hidden="true" />
                   </IconActionButton>
                 ) : null}
-                <Badge variant={isClosed ? "secondary" : "default"} className="shrink-0 text-[10px]">
+                <Badge variant={isClosed ? "secondary" : "default"} className="shrink-0 text-xs">
                   {isClosed ? t("swarm.status.closed") : t("swarm.status.active")}
                 </Badge>
               </>
@@ -803,7 +805,7 @@ export function SwarmPanelTab({
             ) : null}
           </div>
         </div>
-        <div className="text-[11px] text-muted-foreground">
+        <div className="text-xs text-muted-foreground">
           {t("swarm.stats.summary", {
             members: stats.totalMembers,
             working: stats.workingCount,
@@ -843,21 +845,21 @@ export function SwarmPanelTab({
             <TabsTrigger value="board" className="text-xs">
               <MessageSquare className="size-3.5" aria-hidden="true" />
               <span>{t("swarm.tabs.board")}</span>
-              <Badge variant="secondary" className="h-4 px-1 text-[10px]">
+              <Badge variant="secondary" className="h-4 px-1 text-xs">
                 {stats.messageCount}
               </Badge>
             </TabsTrigger>
             <TabsTrigger value="roster" className="text-xs">
               <Users className="size-3.5" aria-hidden="true" />
               <span>{t("swarm.tabs.roster")}</span>
-              <Badge variant="secondary" className="h-4 px-1 text-[10px]">
+              <Badge variant="secondary" className="h-4 px-1 text-xs">
                 {stats.totalMembers}
               </Badge>
             </TabsTrigger>
             <TabsTrigger value="tasks" className="text-xs">
               <ListTodo className="size-3.5" aria-hidden="true" />
               <span>{t("swarm.tabs.tasks")}</span>
-              <Badge variant="secondary" className="h-4 px-1 text-[10px]">
+              <Badge variant="secondary" className="h-4 px-1 text-xs">
                 {totalTasks}
               </Badge>
             </TabsTrigger>
@@ -888,7 +890,7 @@ export function SwarmPanelTab({
               </SelectContent>
             </Select>
             {isTruncated ? (
-              <span className="truncate text-[10px] text-muted-foreground">
+              <span className="truncate text-xs text-muted-foreground">
                 {t("swarm.board.truncatedNotice", { shown: messages.length, total: stats.messageCount })}
               </span>
             ) : null}
@@ -919,12 +921,12 @@ export function SwarmPanelTab({
                           <span className="truncate font-mono text-xs font-medium">@{msg.senderName}</span>
                           <Badge
                             variant={msg.senderKind === "user" ? "default" : "outline"}
-                            className="h-4 px-1 text-[10px]"
+                            className="h-4 px-1 text-xs"
                           >
                             {senderRoleLabel(t, msg)}
                           </Badge>
                         </div>
-                        <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+                        <span className="shrink-0 font-mono text-xs text-muted-foreground">
                           #{msg.seq} · {formatClock(msg.createdAt)}
                         </span>
                       </div>
@@ -947,7 +949,7 @@ export function SwarmPanelTab({
                   size="xs"
                   variant="ghost"
                   disabled={sendingMessage}
-                  className="h-5 px-1.5 font-mono text-[10px]"
+                  className="h-5 px-1.5 font-mono text-xs"
                   onClick={() => insertMention("all")}
                 >
                   @all
@@ -959,7 +961,7 @@ export function SwarmPanelTab({
                     size="xs"
                     variant="ghost"
                     disabled={sendingMessage}
-                    className="h-5 px-1.5 font-mono text-[10px]"
+                    className="h-5 px-1.5 font-mono text-xs"
                     onClick={() => insertMention(member.name)}
                   >
                     @{member.name}
@@ -986,7 +988,7 @@ export function SwarmPanelTab({
               }}
             />
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[10px] text-muted-foreground">{t("swarm.board.sendHint")}</span>
+              <span className="text-xs text-muted-foreground">{t("swarm.board.sendHint")}</span>
               <Button
                 type="button"
                 size="xs"
@@ -1006,7 +1008,7 @@ export function SwarmPanelTab({
           <ScrollArea className="min-h-0 flex-1 px-3 py-2">
             <div className="flex flex-col gap-2">
               {members.map((member) => {
-                const isActionBusy = busyMembers.has(member.name);
+                const isActionBusy = busyMembers.has(`${team.id}:${member.name}`);
                 const canSwitchModel =
                   !isClosed && !isActionBusy && (member.state === "waiting" || member.state === "stopped");
                 const canStop = !isClosed && member.state === "working";
@@ -1027,7 +1029,7 @@ export function SwarmPanelTab({
                   >
                     <SelectTrigger
                       size="sm"
-                      className="h-6 max-w-44 text-[11px]"
+                      className="h-6 max-w-44 text-xs"
                       aria-label={`${t("swarm.roster.modelLabel")} @${member.name}`}
                     >
                       <SelectValue>
@@ -1053,16 +1055,16 @@ export function SwarmPanelTab({
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                         <span className="font-mono text-xs font-semibold">@{member.name}</span>
-                        <Badge variant="outline" className="h-4 px-1 text-[10px]">
+                        <Badge variant="outline" className="h-4 px-1 text-xs">
                           {member.role === "coordinator"
                             ? t("swarm.roster.roleCoordinator")
                             : t("swarm.roster.roleWorker")}
                         </Badge>
-                        <Badge variant={memberStateVariant(member.state)} className="h-4 px-1 text-[10px]">
+                        <Badge variant={memberStateVariant(member.state)} className="h-4 px-1 text-xs">
                           {memberStateLabel(t, member.state)}
                         </Badge>
                         {member.pendingApprovalCount > 0 ? (
-                          <Badge variant="destructive" className="h-4 px-1 text-[10px]">
+                          <Badge variant="destructive" className="h-4 px-1 text-xs">
                             {t("swarm.roster.pendingApprovals", { count: member.pendingApprovalCount })}
                           </Badge>
                         ) : null}
@@ -1107,7 +1109,7 @@ export function SwarmPanelTab({
                     </div>
 
                     {member.sliceTarget !== null ? (
-                      <div className="font-mono text-[11px] text-muted-foreground">{member.sliceTarget}</div>
+                      <div className="font-mono text-xs text-muted-foreground">{member.sliceTarget}</div>
                     ) : null}
 
                     {member.brief.trim().length > 0 ? (
@@ -1126,12 +1128,12 @@ export function SwarmPanelTab({
                             modelSelect
                           )
                         ) : (
-                          <Badge variant="secondary" className="h-5 px-1.5 text-[10px]">
+                          <Badge variant="secondary" className="h-5 px-1.5 text-xs">
                             {member.modelName.length > 0 ? member.modelName : t("swarm.roster.modelDefault")}
                           </Badge>
                         )}
                         {member.role === "worker" ? (
-                          <span className="text-[10px] text-muted-foreground">
+                          <span className="text-xs text-muted-foreground">
                             {t("swarm.roster.addedBy", { name: member.addedBy })}
                           </span>
                         ) : null}
@@ -1146,7 +1148,7 @@ export function SwarmPanelTab({
                                 size="xs"
                                 variant="outline"
                                 aria-label={`${t("swarm.roster.inspectWorktree")}: ${member.worktreeBranch ?? member.name}`}
-                                className="h-6 gap-1 font-mono text-[10px]"
+                                className="h-6 gap-1 font-mono text-xs"
                                 onClick={() => setWorktreeTargetRef({ swarmId: team.id, name: member.name })}
                               >
                                 <GitBranch className="size-3" aria-hidden="true" />
@@ -1159,7 +1161,7 @@ export function SwarmPanelTab({
                           <TooltipContent>{t("swarm.roster.inspectWorktree")}</TooltipContent>
                         </Tooltip>
                       ) : (
-                        <span className="text-[10px] text-muted-foreground">{t("swarm.roster.workspaceInherit")}</span>
+                        <span className="text-xs text-muted-foreground">{t("swarm.roster.workspaceInherit")}</span>
                       )}
                     </div>
                   </div>
@@ -1325,22 +1327,20 @@ export function SwarmPanelTab({
                         ) : null}
                       </div>
                       {task.sliceTarget !== null ? (
-                        <div className="font-mono text-[11px] text-muted-foreground">{task.sliceTarget}</div>
+                        <div className="font-mono text-xs text-muted-foreground">{task.sliceTarget}</div>
                       ) : null}
                       {task.description.trim().length > 0 ? (
                         <p className="text-xs whitespace-pre-wrap text-muted-foreground">{task.description}</p>
                       ) : null}
                       {task.dependsOn.length > 0 ? (
-                        <div className="text-[10px] text-muted-foreground">
+                        <div className="text-xs text-muted-foreground">
                           {t("swarm.tasks.dependsOn", {
                             items: task.dependsOn.map((id) => taskTitleById.get(id) ?? id).join(", "),
                           })}
                         </div>
                       ) : null}
                       {task.note !== null && task.note.trim().length > 0 ? (
-                        <div className="rounded bg-muted/40 px-2 py-1 text-[11px] text-muted-foreground">
-                          {task.note}
-                        </div>
+                        <div className="rounded bg-muted/40 px-2 py-1 text-xs text-muted-foreground">{task.note}</div>
                       ) : null}
                       <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                         <Select
@@ -1360,7 +1360,7 @@ export function SwarmPanelTab({
                         >
                           <SelectTrigger
                             size="sm"
-                            className="h-6 min-w-24 text-[11px]"
+                            className="h-6 min-w-24 text-xs"
                             aria-label={`${t("swarm.tasks.statusLabel")}: ${task.title}`}
                           >
                             <SelectValue>{taskStatusLabel(t, task.status)}</SelectValue>
@@ -1389,7 +1389,7 @@ export function SwarmPanelTab({
                         >
                           <SelectTrigger
                             size="sm"
-                            className="h-6 min-w-24 text-[11px]"
+                            className="h-6 min-w-24 text-xs"
                             aria-label={`${t("swarm.tasks.assigneeLabel")}: ${task.title}`}
                           >
                             <SelectValue>
@@ -1426,6 +1426,7 @@ export function SwarmPanelTab({
 
       {/* Dialogs bound strictly to captured `swarmId` */}
       <AddMemberDialog
+        key={team.id}
         open={!isClosed && addTeamId === team.id}
         t={t}
         models={modelOptions}

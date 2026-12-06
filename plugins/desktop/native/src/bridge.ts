@@ -195,7 +195,10 @@ export type UpdateState =
       readonly installMode: InstallMode;
       readonly revision: number;
       readonly version: string;
+      /** Verified release notes link (same-origin as update feed or `github.com` only). */
       readonly notesUrl: string;
+      /** Fixed build-time release download page URL (never overridden by remote `latest.yml`). */
+      readonly downloadPageUrl: string;
       readonly bytes?: number;
       readonly canAutoInstall: boolean;
     }

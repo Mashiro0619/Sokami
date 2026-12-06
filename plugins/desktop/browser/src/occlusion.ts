@@ -68,9 +68,24 @@ export function hasIntersectingOverlay(viewportRect: RectLike, ignoreContainer?:
   if (typeof document === "undefined") return false;
   if (document.hidden) return true;
   if (viewportRect.width < 10 || viewportRect.height < 10) return true;
+  // P1-2: When the workbench panel itself lives inside a narrow-screen `<SheetContent>`, ignore our own ancestor
+  // sheet/dialog wrapper AND its sibling `[data-slot="sheet-overlay"]` backdrop inside the same portal!
+  const ownSheetContent = ignoreContainer?.closest('[data-slot="sheet-content"]') ?? null;
+  const ownSheetPortal =
+    ownSheetContent?.closest('[data-slot="sheet-portal"]') ?? ownSheetContent?.parentElement ?? null;
+
   const overlays = document.querySelectorAll(OVERLAY_SELECTOR);
   for (const el of overlays) {
-    if (ignoreContainer?.contains(el)) continue;
+    if (ignoreContainer !== null && ignoreContainer !== undefined) {
+      if (ignoreContainer.contains(el) || el.contains(ignoreContainer)) continue;
+      if (
+        ownSheetPortal !== null &&
+        el.matches('[data-slot="sheet-overlay"]') &&
+        (el.closest('[data-slot="sheet-portal"]') === ownSheetPortal || el.parentElement === ownSheetPortal)
+      ) {
+        continue;
+      }
+    }
     if (!(el instanceof HTMLElement)) continue;
     if (
       el.hidden ||

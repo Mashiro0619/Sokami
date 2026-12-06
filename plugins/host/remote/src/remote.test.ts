@@ -16,7 +16,13 @@ import { createConnection, wsClientTransport } from "@sokami/rpc/node";
 import { memoryTransportPair } from "@sokami/rpc/testing";
 import * as remote from "./index.ts";
 import { REMOTE_WS_CLOSE_REVOKED, REMOTE_WS_PROTOCOL, type RemoteDevice, type RemoteStatus } from "./protocol.ts";
-import { isLoopbackHost, isValidBindHost, rateLimitKeyForIp, timingSafeHexEqual } from "./security.ts";
+import {
+  isLoopbackHost,
+  isValidBindHost,
+  normalizeAllowedOrigin,
+  rateLimitKeyForIp,
+  timingSafeHexEqual,
+} from "./security.ts";
 
 const tempDirs: string[] = [];
 
@@ -402,6 +408,8 @@ describe("@sokami/host-remote integration", () => {
     assert.equal(isValidBindHost("[::1"), false);
     assert.equal(isValidBindHost("[127.0.0.1]"), false);
     assert.equal(isValidBindHost("[::1]"), true);
+    assert.equal(normalizeAllowedOrigin("https://*.example.com"), null);
+    assert.equal(normalizeAllowedOrigin("https://app.example.com"), "https://app.example.com");
     assert.equal(rateLimitKeyForIp("2001:db8:abcd:12::1"), rateLimitKeyForIp("2001:db8:abcd:12::beef"));
 
     const webDir = makeTempDir("sokami-remote-sec-web-");
@@ -459,7 +467,7 @@ describe("@sokami/host-remote integration", () => {
         400,
       );
 
-      // DNS rebinding Host reflection rejected 403
+      // DNS rebinding Host reflection rejected 403 (both with Origin and without Origin!)
       assert.equal(
         await rawUpgradeStatus(`${baseUrl}/ws`, {
           Host: `evil.example:${port}`,
@@ -468,6 +476,30 @@ describe("@sokami/host-remote integration", () => {
         }),
         403,
       );
+      const rebindHealth = await new Promise<number>((resolve, reject) => {
+        const req = httpRequest({
+          hostname: "127.0.0.1",
+          port,
+          path: "/api/health",
+          method: "GET",
+          headers: { Host: `evil.example:${port}` },
+        });
+        req.on("response", (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        });
+        req.on("error", reject);
+        req.end();
+      });
+      assert.equal(rebindHealth, 403);
+
+      // CSP connect-src allows cross-origin http/https/ws/wss under non-TLS (P1-21 decision).
+      const healthRes = await fetch(`${baseUrl}/api/health`);
+      assert.match(healthRes.headers.get("content-security-policy") ?? "", /connect-src 'self' http: https: ws: wss:/);
+
+      // CORS exposes Retry-After header.
+      const corsHealth = await fetch(`${baseUrl}/api/health`, { headers: { Origin: baseUrl } });
+      assert.equal(corsHealth.headers.get("access-control-expose-headers"), "Retry-After");
 
       // /api/auth-check returns 200 for active token
       const authOk = await fetch(`${baseUrl}/api/auth-check`, {
@@ -497,18 +529,22 @@ describe("@sokami/host-remote integration", () => {
         client: { name: "remote-check", version: "0.1.0" },
       });
 
-      // Local issues a pairing code; remote `remote/status` must strip `activePairingCode`!
+      // Local issues a pairing code; remote `remote/status` must strip pairing hint, endpoints, host & lastError!
       await h.localClient.request("remote/createPairingCode", {});
       const remoteStatus = (await remoteRpc.request("remote/status", {})) as { status: RemoteStatus };
       assert.equal(remoteStatus.status.activePairingCode, null);
+      assert.deepEqual(remoteStatus.status.urls, []);
+      assert.deepEqual(remoteStatus.status.endpoints, []);
+      assert.equal(remoteStatus.status.host, "");
 
-      // Remote cannot mint pairing codes, list/revoke devices, update remote config, or mutate remote.* settings
+      // Remote default-deny allowlist blocks non-allowlisted methods (including settings/get, settings/set, remote/* mutations).
       await assert.rejects(() => remoteRpc.request("remote/createPairingCode", {}));
       await assert.rejects(() => remoteRpc.request("remote/cancelPairingCode", {}));
       await assert.rejects(() => remoteRpc.request("remote/listDevices", {}));
       await assert.rejects(() => remoteRpc.request("remote/revokeDevice", { deviceId }));
       await assert.rejects(() => remoteRpc.request("remote/revokeAll", {}));
       await assert.rejects(() => remoteRpc.request("remote/updateConfig", { host: "0.0.0.0" }));
+      await assert.rejects(() => remoteRpc.request("settings/get", {}));
       await assert.rejects(() => remoteRpc.request("settings/set", { key: "remote.tlsCertPath", value: "" }));
 
       // Revoke and verify /api/auth-check returns 401

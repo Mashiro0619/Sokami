@@ -1,0 +1,224 @@
+package com.mashiro.sokami.core
+
+/** Streaming deltas applied live onto [SessionContent] items (mirrors `apps/web/src/session-reducer.ts`). */
+sealed interface ItemDelta {
+    data class TextDelta(val index: Int, val text: String) : ItemDelta
+    data class ThinkingDelta(val index: Int, val text: String) : ItemDelta
+    data class ToolCallStart(val index: Int, val id: String, val name: String) : ItemDelta
+    data class ToolCallDelta(val index: Int, val delta: String) : ItemDelta
+    data class BlockEnd(val index: Int, val block: AssistantBlock) : ItemDelta
+    data class Retrying(val notice: RetryNotice) : ItemDelta
+    data class ToolOutputDelta(val text: String) : ItemDelta
+    data class ToolPhaseDelta(val phase: ToolCallPhase?) : ItemDelta
+    data class ExecutorText(val text: String) : ItemDelta
+    data class ExecutorThinking(val text: String) : ItemDelta
+    data class ExecutorActivityDelta(
+        val title: String? = null,
+        val detail: String? = null,
+        val status: String? = null,
+        val output: String? = null,
+        val appendOutput: String? = null,
+        val diffs: List<ExecutorDiff>? = null,
+    ) : ItemDelta
+}
+
+object SessionReducer {
+    const val MAX_BLOCK_INDEX = 256
+    const val MAX_STREAM_PREVIEW_CHARS = 16_384
+
+    /** Trims from the head without stranding a lone UTF-16 low surrogate (`U+DC00..U+DFFF`). */
+    fun trimTailSafe(text: String, maxChars: Int = MAX_STREAM_PREVIEW_CHARS): String {
+        if (text.length <= maxChars) return text
+        var start = text.length - maxChars
+        if (start < text.length && Character.isLowSurrogate(text[start]) && start + 1 < text.length) {
+            start += 1
+        }
+        return text.substring(start)
+    }
+
+    fun applyTurnStarted(content: SessionContent, seq: Long, turn: Turn): SessionContent {
+        if (seq <= content.seq) return content
+        val exists = content.turns.any { it.turn.id == turn.id }
+        val nextTurns = if (exists) {
+            content.turns.map { if (it.turn.id == turn.id) it.copy(turn = turn) else it }
+        } else {
+            content.turns + TurnEntry(turn = turn, items = emptyList())
+        }
+        return content.copy(seq = seq, turns = nextTurns)
+    }
+
+    fun applyTurnCompleted(content: SessionContent, seq: Long, turn: Turn): SessionContent {
+        if (seq <= content.seq) return content
+        var changed = false
+        val nextTurns = content.turns.map { entry ->
+            if (entry.turn.id == turn.id) {
+                changed = true
+                entry.copy(turn = turn)
+            } else {
+                entry
+            }
+        }
+        return if (changed) content.copy(seq = seq, turns = nextTurns) else content.copy(seq = seq)
+    }
+
+    fun applyItemUpsert(
+        content: SessionContent,
+        seq: Long,
+        turnId: String,
+        item: ConversationItem,
+    ): SessionContent {
+        if (seq <= content.seq) return content
+        var changed = false
+        val nextTurns = content.turns.map { entry ->
+            if (entry.turn.id != turnId) return@map entry
+            changed = true
+            val idx = entry.items.indexOfFirst { it.id == item.id }
+            val nextItems = if (idx == -1) {
+                entry.items + item
+            } else {
+                entry.items.toMutableList().apply { this[idx] = item }
+            }
+            entry.copy(items = nextItems)
+        }
+        return if (changed) content.copy(seq = seq, turns = nextTurns) else content.copy(seq = seq)
+    }
+
+    fun applySessionRewound(
+        content: SessionContent,
+        seq: Long,
+        removedTurnIds: Set<String>,
+    ): SessionContent {
+        if (seq <= content.seq) return content
+        return content.copy(
+            seq = seq,
+            turns = content.turns.filterNot { it.turn.id in removedTurnIds },
+        )
+    }
+
+    fun applyItemDelta(
+        content: SessionContent,
+        turnId: String,
+        itemId: String,
+        delta: ItemDelta,
+    ): SessionContent {
+        val turnIdx = content.turns.indexOfFirst { it.turn.id == turnId }
+        if (turnIdx == -1) return content
+        val entry = content.turns[turnIdx]
+        val itemIdx = entry.items.indexOfFirst { it.id == itemId }
+        if (itemIdx == -1) return content
+        val existing = entry.items[itemIdx]
+        val updated = reduceSingleItem(existing, delta)
+        if (updated === existing) return content
+
+        val nextItems = entry.items.toMutableList().apply { this[itemIdx] = updated }
+        val nextTurns = content.turns.toMutableList().apply { this[turnIdx] = entry.copy(items = nextItems) }
+        return content.copy(turns = nextTurns)
+    }
+
+    private fun isValidBlockIndex(index: Int): Boolean = index in 0 until MAX_BLOCK_INDEX
+
+    private fun patchBlocks(
+        blocks: List<AssistantBlock>,
+        index: Int,
+        next: AssistantBlock,
+    ): List<AssistantBlock> {
+        val copy = blocks.toMutableList()
+        while (copy.size <= index) {
+            copy.add(AssistantBlock.Text(""))
+        }
+        copy[index] = next
+        return copy
+    }
+
+    private fun stripRetrying(item: ConversationItem.AssistantMessage): ConversationItem.AssistantMessage =
+        if (item.retrying == null) item else item.copy(retrying = null)
+
+    private fun reduceSingleItem(item: ConversationItem, delta: ItemDelta): ConversationItem = when (item) {
+        is ConversationItem.AssistantMessage -> when (delta) {
+            is ItemDelta.Retrying -> item.copy(retrying = delta.notice)
+            is ItemDelta.TextDelta -> {
+                if (!isValidBlockIndex(delta.index) || (delta.text.isEmpty() && item.retrying == null)) {
+                    item
+                } else {
+                    val base = stripRetrying(item)
+                    val prev = (base.blocks.getOrNull(delta.index) as? AssistantBlock.Text)?.text.orEmpty()
+                    base.copy(blocks = patchBlocks(base.blocks, delta.index, AssistantBlock.Text(prev + delta.text)))
+                }
+            }
+            is ItemDelta.ThinkingDelta -> {
+                if (!isValidBlockIndex(delta.index) || (delta.text.isEmpty() && item.retrying == null)) {
+                    item
+                } else {
+                    val base = stripRetrying(item)
+                    val prev = (base.blocks.getOrNull(delta.index) as? AssistantBlock.Thinking)?.text.orEmpty()
+                    base.copy(blocks = patchBlocks(base.blocks, delta.index, AssistantBlock.Thinking(prev + delta.text)))
+                }
+            }
+            is ItemDelta.ToolCallStart -> {
+                if (!isValidBlockIndex(delta.index)) {
+                    item
+                } else {
+                    val base = stripRetrying(item)
+                    base.copy(
+                        blocks = patchBlocks(
+                            base.blocks,
+                            delta.index,
+                            AssistantBlock.ToolCallRef(id = delta.id, name = delta.name),
+                        ),
+                    )
+                }
+            }
+            is ItemDelta.ToolCallDelta -> stripRetrying(item)
+            is ItemDelta.BlockEnd -> {
+                if (!isValidBlockIndex(delta.index)) {
+                    item
+                } else {
+                    val base = stripRetrying(item)
+                    base.copy(blocks = patchBlocks(base.blocks, delta.index, delta.block))
+                }
+            }
+            else -> item
+        }
+
+        is ConversationItem.ToolCall -> when (delta) {
+            is ItemDelta.ToolOutputDelta -> {
+                if (delta.text.isEmpty()) item
+                else item.copy(outputPreview = trimTailSafe((item.outputPreview.orEmpty()) + delta.text))
+            }
+            is ItemDelta.ToolPhaseDelta -> {
+                if (item.phase == delta.phase) item else item.copy(phase = delta.phase)
+            }
+            else -> item
+        }
+
+        is ConversationItem.ExecutorMessage -> when (delta) {
+            is ItemDelta.ExecutorText -> {
+                if (delta.text.isEmpty()) item else item.copy(text = item.text + delta.text)
+            }
+            is ItemDelta.ExecutorThinking -> {
+                if (delta.text.isEmpty()) item else item.copy(thinking = item.thinking.orEmpty() + delta.text)
+            }
+            else -> item
+        }
+
+        is ConversationItem.ExecutorActivity -> when (delta) {
+            is ItemDelta.ExecutorActivityDelta -> {
+                val nextOutput = when {
+                    delta.output != null -> trimTailSafe(delta.output)
+                    delta.appendOutput != null -> trimTailSafe(item.output.orEmpty() + delta.appendOutput)
+                    else -> item.output
+                }
+                item.copy(
+                    title = delta.title ?: item.title,
+                    detail = delta.detail ?: item.detail,
+                    status = delta.status ?: item.status,
+                    output = nextOutput,
+                    diffs = delta.diffs ?: item.diffs,
+                )
+            }
+            else -> item
+        }
+
+        else -> item
+    }
+}

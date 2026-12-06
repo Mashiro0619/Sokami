@@ -425,6 +425,7 @@ export const sessionWorktreeSchema: z.ZodType<SessionWorktreeInfo> = z.strictObj
   path: z.string().min(1).max(4096),
   branch: z.string().min(1).max(256),
   baseBranch: z.string().min(1).max(256),
+  inherited: z.boolean().exactOptional(),
 });
 const json = z.custom<JsonValue>((value) => value !== undefined);
 const jsonObject = z.custom<JsonObject>(

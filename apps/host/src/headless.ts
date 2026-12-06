@@ -179,6 +179,41 @@ export async function startHeadlessHost(options: HeadlessHostOptions): Promise<H
     throw error;
   }
 
+  const remoteOverrides: Record<string, unknown> = {};
+  if (options.tlsCertPath !== undefined) remoteOverrides.tlsCertPath = resolveNonEmptyPath(options.tlsCertPath) ?? "";
+  if (options.tlsKeyPath !== undefined) remoteOverrides.tlsKeyPath = resolveNonEmptyPath(options.tlsKeyPath) ?? "";
+  if (options.remoteHost !== undefined) remoteOverrides.host = options.remoteHost;
+  if (options.remotePort !== undefined) remoteOverrides.port = options.remotePort;
+  if (options.serveWeb !== undefined) remoteOverrides.serveWeb = options.serveWeb;
+  if (options.enableRemote !== undefined) remoteOverrides.enabled = options.enableRemote;
+
+  // Inject CLI remote overrides into `host-remote`'s plugin config BEFORE initial mount so the server never
+  // briefly binds plaintext HTTP using stale DB settings and never overwrites shared SQLite settings silently.
+  const effectiveEntries = options.entries ?? hostEntries;
+  if (Object.keys(remoteOverrides).length > 0 && effectiveEntries.some((item) => item.id === "remote")) {
+    const existingRemote = patch.remote ?? {};
+    const existingCfg = existingRemote.config ?? {};
+    const existingOverrides =
+      typeof existingCfg.overrides === "object" &&
+      existingCfg.overrides !== null &&
+      !Array.isArray(existingCfg.overrides)
+        ? (existingCfg.overrides as Record<string, unknown>)
+        : {};
+    patch = {
+      ...patch,
+      remote: {
+        ...existingRemote,
+        config: {
+          ...existingCfg,
+          overrides: {
+            ...existingOverrides,
+            ...remoteOverrides,
+          },
+        },
+      },
+    };
+  }
+
   const appVersion = options.appVersion ?? resolveDefaultAppVersion();
   const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
   const bundledExtOpt = resolveNonEmptyPath(options.bundledExtensions);
@@ -274,6 +309,7 @@ export async function startHeadlessHost(options: HeadlessHostOptions): Promise<H
     },
     patch,
     consoleLog: options.consoleLog ?? true,
+    supportsBrowser: false,
     ...(options.disablePlugins === true ? { disablePlugins: true, safeModeReason: "cli" } : {}),
   };
 
@@ -350,17 +386,9 @@ export async function startHeadlessHost(options: HeadlessHostOptions): Promise<H
     plugins = opened.plugins;
 
     if (plugins.includes("remote")) {
-      const patchObj: Record<string, unknown> = {};
-      if (options.tlsCertPath !== undefined) patchObj.tlsCertPath = resolveNonEmptyPath(options.tlsCertPath) ?? "";
-      if (options.tlsKeyPath !== undefined) patchObj.tlsKeyPath = resolveNonEmptyPath(options.tlsKeyPath) ?? "";
-      if (options.remoteHost !== undefined) patchObj.host = options.remoteHost;
-      if (options.remotePort !== undefined) patchObj.port = options.remotePort;
-      if (options.serveWeb !== undefined) patchObj.serveWeb = options.serveWeb;
-      if (options.enableRemote !== undefined) patchObj.enabled = options.enableRemote;
-
-      // Apply all remote overrides atomically AND await `reconcileNow()` so there is zero transient
-      // plain-HTTP window and `--print-pairing-code` sees the final bound listener immediately.
-      await adminConn.request("remote/updateConfig", patchObj);
+      // Wait for the initial reconcile (already using in-memory `config.overrides`) to finish before returning
+      // so `--print-pairing-code` and `getRemoteStatus()` immediately observe the final bound listener.
+      await adminConn.request("remote/updateConfig", {});
     }
     adminConn.close();
     await adminConn.closed;
@@ -414,11 +442,11 @@ function printHelp(): void {
       "",
       "Options:",
       "  --home <dir>           Data directory (default: $SOKAMI_HOME or ~/.sokami)",
-      "  --enable-remote        Persistently enable the remote WebSocket/HTTP server",
-      "  --host <addr>          Override remote.host (e.g. 127.0.0.1 or 0.0.0.0)",
-      "  --port <num>           Override remote.port (1..65535)",
-      "  --tls-cert <path>      PEM TLS certificate path (enables HTTPS/WSS with --tls-key)",
-      "  --tls-key <path>       PEM TLS private key path",
+      "  --enable-remote        Enable the remote WebSocket/HTTP server for this daemon run (in-memory override)",
+      "  --host <addr>          Override remote.host in memory (e.g. 127.0.0.1 or 0.0.0.0)",
+      "  --port <num>           Override remote.port in memory (1..65535)",
+      "  --tls-cert <path>      PEM TLS certificate path (enables HTTPS/WSS with --tls-key, in-memory override)",
+      "  --tls-key <path>       PEM TLS private key path (in-memory override)",
       "  --web-dir <dir>        Override built Web UI directory (apps/web/dist)",
       "  --no-web               Disable serving the static Web UI",
       "  --key-file <path>      Master key file for AES-256-GCM credential encryption",
@@ -464,6 +492,13 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (
+    values["init-key-file"] === true &&
+    (values["key-file"] === undefined || values["key-file"].trim().length === 0)
+  ) {
+    throw new Error("--init-key-file requires --key-file <path>");
+  }
+
   let remotePort: number | undefined;
   if (values.port !== undefined) {
     if (!/^\d+$/.test(values.port)) {
@@ -475,6 +510,12 @@ async function main(): Promise<void> {
     }
   }
 
+  const rawHome = values.home !== undefined ? values.home : process.env.SOKAMI_HOME;
+  if (rawHome !== undefined && rawHome.trim().length === 0) {
+    throw new Error("--home / SOKAMI_HOME must not be empty");
+  }
+  const homeDir = rawHome !== undefined ? rawHome.trim() : join(homedir(), ".sokami");
+
   // Strip master key from process.env BEFORE booting Host so no agent shell/PTY/MCP/git subprocess inherits it.
   const masterKeyEnv = consumeMasterKeyEnv(process.env);
 
@@ -483,7 +524,10 @@ async function main(): Promise<void> {
   let exiting = false;
 
   const beginShutdown = (signal: string, handle: HeadlessHostHandle): void => {
-    if (exiting) return;
+    if (exiting) {
+      writeSync(2, `sokami-headless: received second ${signal}, forcing exit\n`);
+      process.exit(130);
+    }
     exiting = true;
     process.stdout.write(`sokami-headless: received ${signal}, shutting down...\n`);
     void handle
@@ -512,8 +556,12 @@ async function main(): Promise<void> {
   };
   process.on("SIGINT", () => onSignal("SIGINT"));
   process.on("SIGTERM", () => onSignal("SIGTERM"));
+  if (process.platform === "win32") {
+    process.on("SIGBREAK", () => onSignal("SIGBREAK"));
+  } else {
+    process.on("SIGHUP", () => onSignal("SIGHUP"));
+  }
 
-  const homeDir = values.home ?? process.env.SOKAMI_HOME ?? join(homedir(), ".sokami");
   const handle = await startHeadlessHost({
     homeDir,
     consoleLog: values.quiet !== true,
@@ -556,6 +604,11 @@ async function main(): Promise<void> {
           );
         }
         if (values["print-pairing-code"] === true) {
+          if (process.stdout.isTTY !== true) {
+            process.stderr.write(
+              "sokami-headless: warning: printing single-use pairing code to non-TTY stdout; protect redirected logs.\n",
+            );
+          }
           const pair = await handle.createPairingCode();
           process.stdout.write(
             `sokami-headless: pairing code ${pair.code} (single-use, expires ${new Date(pair.expiresAt).toISOString()})\n`,

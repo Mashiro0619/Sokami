@@ -7,10 +7,10 @@ import {
   existsSync,
   constants as fsConstants,
   fstatSync,
-  lstatSync,
   openSync,
   readSync,
   realpathSync,
+  statSync,
 } from "node:fs";
 import {
   createServer as createHttpServer,
@@ -48,6 +48,7 @@ import {
   extractWsAuth,
   generateBearerToken,
   generatePairingCode,
+  isHostHeaderTrusted,
   isLoopbackHost,
   isOriginAllowed,
   isValidBindHost,
@@ -65,7 +66,9 @@ import {
 import type { RemoteDeviceStore } from "./store.ts";
 
 const PAIR_BODY_MAX_BYTES = 4096;
+const PAIR_BODY_TIMEOUT_MS = 5_000;
 const PAIR_MAX_CONCURRENT = 16;
+const PAIR_MAX_CONCURRENT_PER_IP = 2;
 const TLS_FILE_MAX_BYTES = 1024 * 1024;
 const WS_MAX_PAYLOAD_BYTES = 4 * 1024 * 1024;
 const SERVER_MAX_CONNECTIONS = 128;
@@ -74,7 +77,6 @@ const PAIR_MAX_FAILURES_PER_IP = 5;
 const PAIR_MAX_FAILURES_GLOBAL = 20;
 const WS_AUTH_WINDOW_MS = 60 * 1000;
 const WS_AUTH_MAX_FAILURES_PER_IP = 15;
-const WS_AUTH_MAX_FAILURES_GLOBAL = 120;
 const REVOKE_TERMINATE_GRACE_MS = 2000;
 const DEFAULT_HEARTBEAT_MS = 30_000;
 const O_NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0;
@@ -109,6 +111,16 @@ interface ServerConfigSnapshot {
   readonly allowedOrigins: readonly string[];
 }
 
+export interface RemoteConfigOverrides {
+  enabled?: boolean | undefined;
+  host?: string | undefined;
+  port?: number | undefined;
+  serveWeb?: boolean | undefined;
+  tlsCertPath?: string | undefined;
+  tlsKeyPath?: string | undefined;
+  allowedOrigins?: readonly string[] | undefined;
+}
+
 export interface RemoteServiceDeps {
   readonly platform: PlatformService;
   readonly settings: SettingsService;
@@ -116,6 +128,7 @@ export interface RemoteServiceDeps {
   readonly store: RemoteDeviceStore;
   readonly logger: Context["logger"];
   readonly heartbeatMs?: number;
+  readonly overrides?: RemoteConfigOverrides;
   readonly now?: () => number;
 }
 
@@ -154,7 +167,7 @@ function makeBodyError(message: string, status: number, overflow = false): BodyR
   return err;
 }
 
-function readJsonBody(req: IncomingMessage, maxBytes: number): Promise<unknown> {
+function readJsonBody(req: IncomingMessage, maxBytes: number, timeoutMs = PAIR_BODY_TIMEOUT_MS): Promise<unknown> {
   const rawLength = req.headers["content-length"];
   if (rawLength !== undefined) {
     const declared = Number(rawLength);
@@ -171,8 +184,13 @@ function readJsonBody(req: IncomingMessage, maxBytes: number): Promise<unknown> 
     const chunks: Buffer[] = [];
     let total = 0;
     let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
 
     const cleanup = (): void => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
       req.off("data", onData);
       req.off("end", onEnd);
       req.off("error", onError);
@@ -184,6 +202,11 @@ function readJsonBody(req: IncomingMessage, maxBytes: number): Promise<unknown> 
       cleanup();
       reject(err);
     };
+    timer = setTimeout(() => {
+      req.pause();
+      fail(makeBodyError("Request body timed out", 408, true));
+    }, timeoutMs);
+    timer.unref?.();
     const onData = (chunk: Buffer | string): void => {
       const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
       total += buf.byteLength;
@@ -222,23 +245,23 @@ function readJsonBody(req: IncomingMessage, maxBytes: number): Promise<unknown> 
   });
 }
 
-function readPemBounded(pathStr: string, label: string): { readonly data: Buffer; readonly mtimeMs: number } {
+function readPemBounded(
+  pathStr: string,
+  label: string,
+  checkPrivateKeyMode = false,
+): { readonly data: Buffer; readonly sigPart: string } {
   const trimmed = pathStr.trim();
-  let lstat: ReturnType<typeof lstatSync>;
+  // Resolve symlinks (e.g. Let's Encrypt / Certbot `/etc/letsencrypt/live/* -> ../../archive/*`),
+  // then open the resolved real path with O_NOFOLLOW to close TOCTOU symlink swaps.
+  let realPath: string;
   try {
-    lstat = lstatSync(trimmed);
+    realPath = realpathSync.native(trimmed);
   } catch {
     throw new SokamiError(RemoteErrorCode.tlsInvalid, `TLS ${label} file not found: ${trimmed}`);
   }
-  if (lstat.isSymbolicLink()) {
-    throw new SokamiError(RemoteErrorCode.tlsInvalid, `TLS ${label} must not be a symbolic link: ${trimmed}`);
-  }
-  if (!lstat.isFile()) {
-    throw new SokamiError(RemoteErrorCode.tlsInvalid, `TLS ${label} path must be a regular file: ${trimmed}`);
-  }
   let fd: number;
   try {
-    fd = openSync(trimmed, fsConstants.O_RDONLY | O_NOFOLLOW);
+    fd = openSync(realPath, fsConstants.O_RDONLY | O_NOFOLLOW);
   } catch (error) {
     throw new SokamiError(
       RemoteErrorCode.tlsInvalid,
@@ -250,6 +273,12 @@ function readPemBounded(pathStr: string, label: string): { readonly data: Buffer
     if (!st.isFile()) {
       throw new SokamiError(RemoteErrorCode.tlsInvalid, `TLS ${label} path must be a regular file: ${trimmed}`);
     }
+    if (checkPrivateKeyMode && process.platform !== "win32" && (st.mode & 0o077) !== 0) {
+      throw new SokamiError(
+        RemoteErrorCode.tlsInvalid,
+        `TLS ${label} file permissions are too permissive (expected 0600 or stricter): ${trimmed}`,
+      );
+    }
     if (st.size <= 0 || st.size > TLS_FILE_MAX_BYTES) {
       throw new SokamiError(RemoteErrorCode.tlsInvalid, `TLS ${label} file is empty or exceeds 1 MiB`);
     }
@@ -260,7 +289,7 @@ function readPemBounded(pathStr: string, label: string): { readonly data: Buffer
       if (n <= 0) break;
       offset += n;
     }
-    return { data: buf.subarray(0, offset), mtimeMs: st.mtimeMs };
+    return { data: buf.subarray(0, offset), sigPart: `${realPath}@${st.mtimeMs}` };
   } finally {
     closeSync(fd);
   }
@@ -279,17 +308,19 @@ function readTlsMaterial(
       "Both remote.tlsCertPath and remote.tlsKeyPath must be configured together",
     );
   }
-  const cert = readPemBounded(certPath, "certificate");
-  const key = readPemBounded(keyPath, "private key");
-  return { cert: cert.data, key: key.data, sig: `${cert.mtimeMs}:${key.mtimeMs}` };
+  const cert = readPemBounded(certPath, "certificate", false);
+  const key = readPemBounded(keyPath, "private key", true);
+  return { cert: cert.data, key: key.data, sig: `${cert.sigPart}|${key.sigPart}` };
 }
 
 function tlsMtimeSig(certPath: string, keyPath: string): string {
   if (certPath.length === 0 && keyPath.length === 0) return "";
   try {
-    const cs = lstatSync(certPath);
-    const ks = lstatSync(keyPath);
-    return `${cs.mtimeMs}:${ks.mtimeMs}`;
+    const certReal = realpathSync.native(certPath);
+    const keyReal = realpathSync.native(keyPath);
+    const cs = statSync(certReal);
+    const ks = statSync(keyReal);
+    return `${certReal}@${cs.mtimeMs}|${keyReal}@${ks.mtimeMs}`;
   } catch {
     return "missing";
   }
@@ -308,8 +339,14 @@ function resolveWebRootReal(candidate: string | undefined): string | null {
 }
 
 function stripStatusForRemote(status: RemoteStatus): RemoteStatus {
-  if (status.activePairingCode === null) return status;
-  return { ...status, activePairingCode: null };
+  return {
+    ...status,
+    host: "",
+    urls: [],
+    endpoints: [],
+    lastError: status.lastError !== null ? "Remote server error (inspect local Host logs)" : null,
+    activePairingCode: null,
+  };
 }
 
 export class RemoteService extends Service {
@@ -319,7 +356,7 @@ export class RemoteService extends Service {
   private readonly pairIpLimiter: SlidingWindowLimiter;
   private readonly pairGlobalLimiter: SlidingWindowLimiter;
   private readonly wsAuthIpLimiter: SlidingWindowLimiter;
-  private readonly wsAuthGlobalLimiter: SlidingWindowLimiter;
+  private readonly overrides: RemoteConfigOverrides;
 
   private server: HttpServer | HttpsServer | null = null;
   private wss: WebSocketServer | null = null;
@@ -334,6 +371,7 @@ export class RemoteService extends Service {
   private readonly activeByDevice = new Map<RemoteDeviceId, Set<ActiveWsClient>>();
   private totalActive = 0;
   private inFlightPairs = 0;
+  private readonly inFlightPairsByIp = new Map<string, number>();
   private disposed = false;
   private reconcileChain: Promise<void> = Promise.resolve();
 
@@ -342,12 +380,24 @@ export class RemoteService extends Service {
     this.deps = deps;
     this.now = deps.now ?? Date.now;
     this.heartbeatMs = deps.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
+    this.overrides = deps.overrides !== undefined ? { ...deps.overrides } : {};
     this.pairIpLimiter = new SlidingWindowLimiter(PAIR_MAX_FAILURES_PER_IP, PAIR_WINDOW_MS, this.now);
     this.pairGlobalLimiter = new SlidingWindowLimiter(PAIR_MAX_FAILURES_GLOBAL, PAIR_WINDOW_MS, this.now);
     this.wsAuthIpLimiter = new SlidingWindowLimiter(WS_AUTH_MAX_FAILURES_PER_IP, WS_AUTH_WINDOW_MS, this.now);
-    this.wsAuthGlobalLimiter = new SlidingWindowLimiter(WS_AUTH_MAX_FAILURES_GLOBAL, WS_AUTH_WINDOW_MS, this.now);
     this.currentConfig = this.readConfig();
     this.webRootReal = resolveWebRootReal(deps.platform.paths().webRoot);
+  }
+
+  /** Returns the current effective config merging saved settings with any in-memory startup overrides. */
+  getEffectiveConfig(): ServerConfigSnapshot {
+    return this.readConfig();
+  }
+
+  /** Clears specific in-memory overrides when an explicit local `remote/updateConfig` writes those keys. */
+  clearOverrides(keys: readonly (keyof RemoteConfigOverrides)[]): void {
+    for (const key of keys) {
+      delete this.overrides[key];
+    }
   }
 
   /** Serializes server start / restart / stop transitions; catches internally so it never emits unhandledRejection. */
@@ -374,7 +424,7 @@ export class RemoteService extends Service {
     this.pairIpLimiter.clear();
     this.pairGlobalLimiter.clear();
     this.wsAuthIpLimiter.clear();
-    this.wsAuthGlobalLimiter.clear();
+    this.inFlightPairsByIp.clear();
   }
 
   /** Returns the current public status snapshot of the remote server (`forRemote` strips pairing code hints). */
@@ -424,14 +474,9 @@ export class RemoteService extends Service {
     if (!status.listening) {
       throw new SokamiError(RemoteErrorCode.notRunning, "Remote server is not listening");
     }
-    const globalRetry = this.pairGlobalLimiter.retryAfterSeconds("global");
-    if (globalRetry > 0) {
-      throw new SokamiError(
-        RemoteErrorCode.rateLimited,
-        `Pairing temporarily locked due to failed attempts; retry in ${globalRetry}s`,
-        { details: { retryAfterSeconds: globalRetry } },
-      );
-    }
+    // Never let remote brute-force failures lock out the local operator from minting a fresh code;
+    // reset the global counter for the newly issued single-use code (per-IP attacker lockouts stay enforced).
+    this.pairGlobalLimiter.reset("global");
     const rawSec = Number.isFinite(ttlSeconds) ? Math.trunc(ttlSeconds) : RemoteLimits.pairingDefaultTtlSeconds;
     const clampedSec = Math.max(RemoteLimits.pairingMinTtlSeconds, Math.min(RemoteLimits.pairingMaxTtlSeconds, rawSec));
     const ttlMs = clampedSec * 1000;
@@ -508,14 +553,19 @@ export class RemoteService extends Service {
 
   private readConfig(): ServerConfigSnapshot {
     const s = this.deps.settings;
+    const o = this.overrides;
+    const rawOrigins = o.allowedOrigins ?? s.get(RemoteSettingsKey.allowedOrigins);
+    const allowedOrigins = rawOrigins
+      .map((entry) => normalizeAllowedOrigin(entry))
+      .filter((entry): entry is string => entry !== null);
     return {
-      enabled: s.get(RemoteSettingsKey.enabled),
-      host: s.get(RemoteSettingsKey.host).trim(),
-      port: s.get(RemoteSettingsKey.port),
-      serveWeb: s.get(RemoteSettingsKey.serveWeb),
-      tlsCertPath: s.get(RemoteSettingsKey.tlsCertPath).trim(),
-      tlsKeyPath: s.get(RemoteSettingsKey.tlsKeyPath).trim(),
-      allowedOrigins: s.get(RemoteSettingsKey.allowedOrigins),
+      enabled: o.enabled ?? s.get(RemoteSettingsKey.enabled),
+      host: (o.host ?? s.get(RemoteSettingsKey.host)).trim(),
+      port: o.port ?? s.get(RemoteSettingsKey.port),
+      serveWeb: o.serveWeb ?? s.get(RemoteSettingsKey.serveWeb),
+      tlsCertPath: (o.tlsCertPath ?? s.get(RemoteSettingsKey.tlsCertPath)).trim(),
+      tlsKeyPath: (o.tlsKeyPath ?? s.get(RemoteSettingsKey.tlsKeyPath)).trim(),
+      allowedOrigins,
     };
   }
 
@@ -605,6 +655,23 @@ export class RemoteService extends Service {
             reject(new Error("Unexpected server address type"));
             return;
           }
+          // Assign active listener identity synchronously before yielding to the microtask queue
+          // so immediate connections never race against `boundPort === 0` or `this.wss !== wss`.
+          if (!this.disposed) {
+            this.server = activeServer;
+            this.wss = wss;
+            this.listeningTls = isTls;
+            this.boundHost = listenHost;
+            this.boundPort = addr.port;
+            this.activeBindKey = JSON.stringify([
+              cfg.host,
+              cfg.port,
+              cfg.tlsCertPath,
+              cfg.tlsKeyPath,
+              tlsMaterial?.sig ?? "",
+            ]);
+            this.lastError = null;
+          }
           resolvePromise(addr);
         };
         activeServer.once("error", onError);
@@ -613,6 +680,13 @@ export class RemoteService extends Service {
       });
 
       if (this.disposed) {
+        if (this.server === activeServer) {
+          this.server = null;
+          this.wss = null;
+          this.listeningTls = false;
+          this.boundPort = 0;
+          this.activeBindKey = null;
+        }
         await new Promise<void>((r) => {
           activeServer.close(() => r());
           activeServer.closeIdleConnections?.();
@@ -626,25 +700,18 @@ export class RemoteService extends Service {
         this.deps.logger.warn("remote server runtime error", { error: err.message });
       });
 
-      this.server = activeServer;
-      this.wss = wss;
-      this.listeningTls = isTls;
-      this.boundHost = listenHost;
-      this.boundPort = bound.port;
-      this.activeBindKey = JSON.stringify([
-        cfg.host,
-        cfg.port,
-        cfg.tlsCertPath,
-        cfg.tlsKeyPath,
-        tlsMaterial?.sig ?? "",
-      ]);
-      this.lastError = null;
       this.deps.logger.info("remote server listening", {
         host: listenHost,
         port: bound.port,
         tls: isTls,
         serveWeb: cfg.serveWeb && this.webRootReal !== null,
       });
+      if (!isLoopbackHost(listenHost) && !isTls) {
+        this.deps.logger.warn("remote server bound to non-loopback address without TLS", {
+          host: listenHost,
+          port: bound.port,
+        });
+      }
     } catch (error) {
       wss.close();
       if (server !== null) {
@@ -747,13 +814,16 @@ export class RemoteService extends Service {
 
   private applyCorsIfAllowed(req: IncomingMessage, res: ServerResponse, tls: boolean): boolean {
     const origin = req.headers.origin;
-    if (origin === undefined) return true;
+    if (origin === undefined) {
+      return isHostHeaderTrusted(req.headers.host, this.serverIdentity(tls), this.currentConfig.allowedOrigins);
+    }
     if (!isOriginAllowed(origin, req.headers.host, this.serverIdentity(tls), this.currentConfig.allowedOrigins)) {
       return false;
     }
     const normalized = normalizeAllowedOrigin(origin);
     if (normalized !== null) {
       res.setHeader("Access-Control-Allow-Origin", normalized);
+      res.setHeader("Access-Control-Expose-Headers", "Retry-After");
       res.setHeader("Vary", "Origin");
     }
     return true;
@@ -885,6 +955,14 @@ export class RemoteService extends Service {
       return;
     }
 
+    if (!isHostHeaderTrusted(req.headers.host, this.serverIdentity(tls), this.currentConfig.allowedOrigins)) {
+      applySecurityHeaders(res, tls, "no-store");
+      res.setHeader("Content-Type", "text/plain; charset=utf-8");
+      res.statusCode = 403;
+      res.end("Forbidden\n");
+      return;
+    }
+
     if (!this.currentConfig.serveWeb || this.webRootReal === null) {
       applySecurityHeaders(res, tls, "no-store");
       res.setHeader("Content-Type", "text/plain; charset=utf-8");
@@ -935,10 +1013,7 @@ export class RemoteService extends Service {
   private handleAuthCheck(req: IncomingMessage, res: ServerResponse, tls: boolean): void {
     const ip = normalizeRemoteIp(req.socket.remoteAddress);
     const bucket = rateLimitKeyForIp(ip);
-    const retryAfter = Math.max(
-      this.wsAuthGlobalLimiter.retryAfterSeconds("global"),
-      this.wsAuthIpLimiter.retryAfterSeconds(bucket),
-    );
+    const retryAfter = this.wsAuthIpLimiter.retryAfterSeconds(bucket);
     if (retryAfter > 0) {
       this.sendJson(
         res,
@@ -952,14 +1027,12 @@ export class RemoteService extends Service {
     const token = extractAuthorizationBearer(req.headers);
     if (token === null || token === "invalid") {
       this.wsAuthIpLimiter.recordFailure(bucket);
-      this.wsAuthGlobalLimiter.recordFailure("global");
       this.sendJson(res, 401, tls, { ok: false, error: "unauthorized" });
       return;
     }
     const device = this.deps.store.findActiveByTokenHash(sha256Hex(token));
     if (device === null) {
       this.wsAuthIpLimiter.recordFailure(bucket);
-      this.wsAuthGlobalLimiter.recordFailure("global");
       this.sendJson(res, 401, tls, { ok: false, error: "unauthorized" });
       return;
     }
@@ -972,15 +1045,25 @@ export class RemoteService extends Service {
   }
 
   private async handlePairRequest(req: IncomingMessage, res: ServerResponse, tls: boolean): Promise<void> {
-    if (this.inFlightPairs >= PAIR_MAX_CONCURRENT) {
-      this.sendJson(res, 503, tls, { error: "server_busy" }, { "Retry-After": "2" });
+    const ip = normalizeRemoteIp(req.socket.remoteAddress);
+    const bucket = rateLimitKeyForIp(ip);
+    const perIpActive = this.inFlightPairsByIp.get(bucket) ?? 0;
+    if (this.inFlightPairs >= PAIR_MAX_CONCURRENT || perIpActive >= PAIR_MAX_CONCURRENT_PER_IP) {
+      this.sendJson(
+        res,
+        perIpActive >= PAIR_MAX_CONCURRENT_PER_IP ? 429 : 503,
+        tls,
+        {
+          error: perIpActive >= PAIR_MAX_CONCURRENT_PER_IP ? "too_many_concurrent_requests" : "server_busy",
+          retryAfterSeconds: 2,
+        },
+        { "Retry-After": "2" },
+      );
       return;
     }
     this.inFlightPairs += 1;
+    this.inFlightPairsByIp.set(bucket, perIpActive + 1);
     try {
-      const ip = normalizeRemoteIp(req.socket.remoteAddress);
-      const bucket = rateLimitKeyForIp(ip);
-
       const checkLimit = (): boolean => {
         const retryAfter = Math.max(
           this.pairGlobalLimiter.retryAfterSeconds("global"),
@@ -1009,19 +1092,14 @@ export class RemoteService extends Service {
 
       let rawBody: unknown;
       try {
-        rawBody = await readJsonBody(req, PAIR_BODY_MAX_BYTES);
+        rawBody = await readJsonBody(req, PAIR_BODY_MAX_BYTES, PAIR_BODY_TIMEOUT_MS);
       } catch (error) {
         const bodyErr = error as Partial<BodyReadError> | null;
         const status = bodyErr?.status ?? 400;
-        const isOverflow = bodyErr?.overflow === true || status === 413;
-        this.sendJson(
-          res,
-          status,
-          tls,
-          { error: isOverflow ? "payload_too_large" : "invalid_json" },
-          isOverflow ? { Connection: "close" } : undefined,
-        );
-        if (isOverflow) {
+        const shouldClose = bodyErr?.overflow === true || status === 413 || status === 408;
+        const errorCode = status === 413 ? "payload_too_large" : status === 408 ? "request_timeout" : "invalid_json";
+        this.sendJson(res, status, tls, { error: errorCode }, shouldClose ? { Connection: "close" } : undefined);
+        if (shouldClose) {
           res.once("finish", () => req.socket.destroy());
         }
         return;
@@ -1086,6 +1164,9 @@ export class RemoteService extends Service {
       });
     } finally {
       this.inFlightPairs = Math.max(0, this.inFlightPairs - 1);
+      const nextPerIp = (this.inFlightPairsByIp.get(bucket) ?? 1) - 1;
+      if (nextPerIp <= 0) this.inFlightPairsByIp.delete(bucket);
+      else this.inFlightPairsByIp.set(bucket, nextPerIp);
     }
   }
 
@@ -1130,10 +1211,7 @@ export class RemoteService extends Service {
     }
 
     const bucket = rateLimitKeyForIp(ip);
-    const retryAfter = Math.max(
-      this.wsAuthGlobalLimiter.retryAfterSeconds("global"),
-      this.wsAuthIpLimiter.retryAfterSeconds(bucket),
-    );
+    const retryAfter = this.wsAuthIpLimiter.retryAfterSeconds(bucket);
     if (retryAfter > 0) {
       writeHttpRejection(socket, 429, "Too Many Requests", { "Retry-After": String(retryAfter) });
       return;
@@ -1143,7 +1221,6 @@ export class RemoteService extends Service {
     if (!auth.ok) {
       if (auth.status === 401) {
         this.wsAuthIpLimiter.recordFailure(bucket);
-        this.wsAuthGlobalLimiter.recordFailure("global");
       }
       writeHttpRejection(socket, auth.status, auth.status === 400 ? "Bad Request" : "Unauthorized");
       return;
@@ -1152,7 +1229,6 @@ export class RemoteService extends Service {
     const device = this.deps.store.findActiveByTokenHash(sha256Hex(auth.token));
     if (device === null) {
       this.wsAuthIpLimiter.recordFailure(bucket);
-      this.wsAuthGlobalLimiter.recordFailure("global");
       writeHttpRejection(socket, 401, "Unauthorized");
       return;
     }
@@ -1209,6 +1285,7 @@ export class RemoteService extends Service {
       ws.on("close", onClose);
       if (ws.readyState === 3) {
         onClose();
+        this.deps.rpc.disconnectClient(connectionId);
         return;
       }
 

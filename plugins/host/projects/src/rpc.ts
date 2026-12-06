@@ -42,6 +42,7 @@ export const projectRemoveSchema: z.ZodType<ParamsOf<"project/remove">> = z.stri
 export function registerRpc(ctx: Context, registry: ProjectRegistry): void {
   ctx.rpc.method("project/list", {
     params: projectListSchema,
+    allowRemote: true,
     // What `refresh()` resolves with was read after the last status changed: nothing is awaited in between.
     handler: async () => ({ projects: await registry.refresh() }),
   });

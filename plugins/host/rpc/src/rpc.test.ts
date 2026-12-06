@@ -618,3 +618,47 @@ test("the plugin: queued transports are served, registrations follow their owner
   await gui.closed;
   assert.equal(listeners.size, 0);
 });
+
+test("remote connections are fail-closed by default and ext/* cannot set allowRemote", async () => {
+  const h = harness();
+  h.start();
+  h.hub.register(
+    "test/localOnly",
+    echo(({ text }) => ({ text })),
+  );
+  h.hub.register(
+    "test/remoteOk",
+    echo(({ text }) => ({ text })),
+    { allowRemote: true },
+  );
+  assert.throws(
+    () =>
+      h.hub.register(
+        "ext/demo/secret",
+        echo(({ text }) => ({ text })),
+        { allowRemote: true },
+      ),
+    /External RPC method "ext\/demo\/secret" cannot set allowRemote: true/,
+  );
+
+  let remoteHandler: ((method: string, params: unknown, signal: AbortSignal) => unknown) | undefined;
+  const closed = Promise.withResolvers<void>();
+  h.hub.attach((options) => {
+    remoteHandler = options.onRequest;
+    return {
+      request: () => Promise.reject(new Error("unused")),
+      notify: () => {},
+      close: () => closed.resolve(),
+      closed: closed.promise,
+    };
+  }, "remote");
+  assert.ok(remoteHandler !== undefined);
+  const sig = new AbortController().signal;
+  await remoteHandler("initialize", { protocolVersion: PROTOCOL_VERSION, client: { name: "r", version: "1" } }, sig);
+
+  assert.deepEqual(remoteHandler("test/remoteOk", { text: "hi" }, sig), { text: "hi" });
+  const denied = rpcError(() => remoteHandler?.("test/localOnly", { bad: 1 }, sig));
+  assert.equal(denied.code, RPC_CODE.application);
+  assert.equal(denied.data?.code, "protocol.forbidden");
+  await h.hub.closeAll();
+});

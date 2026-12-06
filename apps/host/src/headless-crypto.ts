@@ -29,7 +29,6 @@ const SCRYPT_R = 8;
 const SCRYPT_P = 1;
 const SCRYPT_MAXMEM = 128 * 1024 * 1024;
 const HEX_KEY_RE = /^(?:hex:)?([0-9a-fA-F]{64})$/;
-const BASE64_KEY_RE = /^base64:([A-Za-z0-9+/=]{43,44})$/;
 const SALT_FILENAME = ".master.salt";
 const O_NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0;
 
@@ -176,16 +175,16 @@ function parseKeyMaterial(raw: string, credentialsDir: string): Buffer {
   if (trimmed.length === 0) {
     throw new Error("Master key must not be empty");
   }
-  // Fail closed when an explicit encoding prefix (`hex:` / `base64:`) is malformed instead of falling through to scrypt.
-  if (trimmed.startsWith("hex:")) {
-    const hexMatch = HEX_KEY_RE.exec(trimmed);
+  // Fail closed when an explicit encoding prefix (`hex:` / `base64:`, case-insensitive) is malformed instead of falling through to scrypt.
+  if (/^hex:/i.test(trimmed)) {
+    const hexMatch = /^(?:hex:)([0-9a-fA-F]{64})$/i.exec(trimmed);
     if (hexMatch?.[1] === undefined) {
       throw new Error("hex: master key must contain exactly 64 hexadecimal characters (32 bytes)");
     }
     return Buffer.from(hexMatch[1], "hex");
   }
-  if (trimmed.startsWith("base64:")) {
-    const b64Match = BASE64_KEY_RE.exec(trimmed);
+  if (/^base64:/i.test(trimmed)) {
+    const b64Match = /^base64:([A-Za-z0-9+/=]{43,44})$/i.exec(trimmed);
     if (b64Match?.[1] === undefined) {
       throw new Error(`base64: master key must be valid base64 encoding exactly ${KEY_BYTES} bytes`);
     }
@@ -213,9 +212,18 @@ function parseKeyMaterial(raw: string, credentialsDir: string): Buffer {
   });
 }
 
+function readKeyFileText(keyFile: string): string {
+  const raw = readRegularFileBounded(keyFile, "master key file", MAX_KEY_FILE_BYTES, true);
+  try {
+    return raw.toString("utf8");
+  } finally {
+    raw.fill(0);
+  }
+}
+
 function loadOrInitKeyFile(keyFile: string, initKeyFile: boolean): string {
   try {
-    return readRegularFileBounded(keyFile, "master key file", MAX_KEY_FILE_BYTES, true).toString("utf8");
+    return readKeyFileText(keyFile);
   } catch (error) {
     if (!isErrno(error, "ENOENT")) throw error;
   }
@@ -230,7 +238,7 @@ function loadOrInitKeyFile(keyFile: string, initKeyFile: boolean): string {
     return generated;
   } catch (error) {
     if (isErrno(error, "EEXIST")) {
-      return readRegularFileBounded(keyFile, "master key file", MAX_KEY_FILE_BYTES, true).toString("utf8");
+      return readKeyFileText(keyFile);
     }
     throw error;
   } finally {

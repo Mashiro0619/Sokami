@@ -150,7 +150,6 @@ export const enUS: Record<ShellMessageKey, string> & Dictionary<"shell"> = {
   "shell.about.licensesEmpty": "No matching packages.",
   "shell.about.licensesNoText": "No standalone LICENSE text shipped with this package.",
   "shell.about.licensesShowMore": "Load more ({shown} / {total} shown)",
-  "shell.about.licensesShowAll": "Show all {count} entries",
   "shell.about.licensesFullSpdx": "License: {license}",
   "shell.about.licensesHomepage": "Homepage",
   "shell.about.licensesHomepageAria": "Open {name} homepage",

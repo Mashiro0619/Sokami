@@ -16,6 +16,7 @@
     "@sokami/host-git": "workspace:*",
     "@sokami/host-models": "workspace:*",
     "@sokami/host-permissions": "workspace:*",
+    "@sokami/host-platform": "workspace:*",
     "@sokami/host-projects": "workspace:*",
     "@sokami/host-rpc": "workspace:*",
     "@sokami/host-sessions": "workspace:*",

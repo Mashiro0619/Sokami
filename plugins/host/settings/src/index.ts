@@ -27,7 +27,7 @@ export function apply(ctx: Context): void {
   ctx.storage.migrate("settings", [initial]);
   const store = createStore({
     storage: ctx.storage,
-    notify: (key, value) => rpc.notify("settings/changed", { key, value }),
+    notify: (key, value) => rpc.notifyOrigin("local", "settings/changed", { key, value }),
     warn: (message, fields) => logger.warn(message, fields),
     error: (message, fields) => logger.error(message, fields),
     now: Date.now,

@@ -10,38 +10,48 @@ GUI 连接在 Host 一侧的全部管理：握手、方法的登记与分发、�
 
 ```ts
 import type { MethodName, NotificationName, ParamsOf, PayloadOf, ResultOf } from "@sokami/contracts";
+import type { Transport } from "@sokami/rpc";
 import type { z } from "zod";
 
 export type ConnectionId = string & { readonly __brand: "ConnectionId" };
+export type ConnectionOrigin = "local" | "remote";
 
 export interface RpcCall {
   readonly connection: ConnectionId;   // 发来这个请求的连接
+  readonly origin: ConnectionOrigin;   // 信任边界：本地 MessagePort（"local"）或远程 WebSocket（"remote"）
   readonly signal: AbortSignal;        // 对端取消这个请求、或连接结束时中止
 }
 
 export interface MethodDefinition<M extends MethodName> {
   params: z.ZodType<ParamsOf<M>>;
+  allowRemote?: boolean;               // 是否允许已鉴权的远程连接调用，默认 false（默认拒绝，返回 protocol.forbidden）
   handler: (params: ParamsOf<M>, call: RpcCall) => ResultOf<M> | Promise<ResultOf<M>>;
 }
 
 export interface RpcService {
   method<M extends MethodName>(name: M, definition: MethodDefinition<M>): () => void;
   notify<N extends NotificationName>(name: N, payload: PayloadOf<N>): void;
+  notifyOrigin<N extends NotificationName>(origin: ConnectionOrigin, name: N, payload: PayloadOf<N>): void;
   notifyTopic<N extends NotificationName>(topic: string, name: N, payload: PayloadOf<N>): void;
   subscribe(connection: ConnectionId, topic: string): boolean;
   unsubscribe(connection: ConnectionId, topic: string): boolean;
   clearTopic(topic: string): void;
+  attachClient(transport: Transport, origin?: ConnectionOrigin): ConnectionId;
+  disconnectClient(connection: ConnectionId): boolean;
 }
 ```
 
 | 方法 | 语义 | 失败 |
 |---|---|---|
-| `method(name, { params, handler })` | 登记一个 RPC 方法。返回撤销函数；登记挂在调用它的插件上，插件卸载时自动撤销 | 同名方法已经登记：抛 `Error`（`RPC method "<name>" is already registered`），调用它的插件启动失败 |
+| `method(name, { params, allowRemote, handler })` | 登记一个 RPC 方法（`allowRemote` 默认 `false`，远程默认拒绝）。返回撤销函数；登记挂在调用它的插件上，插件卸载时自动撤销 | 同名方法已经登记：抛 `Error`（`RPC method "<name>" is already registered`），调用它的插件启动失败 |
 | `notify(name, payload)` | 把通知发给所有完成握手的连接 | 不失败 |
+| `notifyOrigin(origin, name, payload)` | 仅把通知发给指定 `origin`（`"local"` 或 `"remote"`）且已完成握手的连接（防止本地凭据/敏感事件外泄给远程客户端） | 不失败 |
 | `notifyTopic(topic, name, payload)` | 把通知发给订阅了 `topic` 的连接 | 不失败。没有订阅者时什么也不做 |
 | `subscribe(connection, topic)` | 让这条连接订阅 `topic`。返回 `true` 表示新增，`false` 表示它已经订阅 | 连接已经结束或还没有完成握手：返回 `false`，不登记 |
 | `unsubscribe(connection, topic)` | 取消订阅。返回 `true` 表示取消了一项，`false` 表示它本来就没有订阅 | 不失败 |
 | `clearTopic(topic)` | 清掉所有连接对 `topic` 的订阅。对象被删除时由它的所有者调用 | 不失败 |
+| `attachClient(transport, origin)` | 将已鉴权的外部 GUI 传输（如 `@sokami/host-remote` WebSocket）接入共享 RPC Hub，默认 `origin = "remote"` | 不失败 |
+| `disconnectClient(connection)` | 按 `ConnectionId` 主动断开单条客户端连接（用于设备令牌撤销等） | 不存在时返回 `false` |
 
 规则：
 
@@ -81,6 +91,7 @@ export function registerRpc(ctx: Context, service: ProjectService): void {
 | `protocol.already_initialized` | 握手成功之后又发 `initialize` | — |
 | `protocol.request_cancelled` | 请求被取消，并且处理函数响应了取消 | — |
 | `protocol.shutting_down` | Host 已经开始退出 | — |
+| `protocol.forbidden` | 远程连接（`origin === "remote"`）调用未显式声明 `allowRemote: true` 的方法 | `{ method }` |
 
 `protocol.connection_closed` 不由 Host 返回，它由连接的另一端在本地产生（[`@sokami/rpc`](../../../packages/rpc/README.md#request)）。
 
@@ -94,6 +105,7 @@ export const ProtocolErrorCode = {
   alreadyInitialized: "protocol.already_initialized",
   requestCancelled: REQUEST_CANCELLED,     // 这两项的字符串定义在 @sokami/rpc，这里引用
   shuttingDown: "protocol.shutting_down",
+  forbidden: "protocol.forbidden",
   connectionClosed: CONNECTION_CLOSED,
 } as const;
 export type ProtocolErrorCode = (typeof ProtocolErrorCode)[keyof typeof ProtocolErrorCode];

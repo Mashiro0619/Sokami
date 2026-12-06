@@ -280,6 +280,8 @@ export interface SessionWorktreeInfo {
   path: string;
   branch: string;
   baseBranch: string;
+  /** True when inherited from a parent session (`workspace/isolation: "inherit"`); child must never delete it. */
+  inherited?: boolean;
 }
 
 /** The part of a session the sidebar and the title bar show. */

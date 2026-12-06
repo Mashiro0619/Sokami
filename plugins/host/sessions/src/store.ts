@@ -484,12 +484,20 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
               continue;
             }
             if (evt.type === "session.created") {
-              const { worktree: _inheritedWorktree, ...baseBody } = evt.body;
+              // Strip parent's worktree & external ACP executor unless explicitly supplied by `createdOverride` (P1-13).
+              const { worktree: _inheritedWorktree, executor: _inheritedExecutor, ...baseBody } = evt.body;
               const mergedBody = { ...baseBody, ...createdOverride };
               if (createdOverride.worktree === undefined) {
                 delete mergedBody.worktree;
               }
+              if (createdOverride.executor === undefined) {
+                delete mergedBody.executor;
+              }
               activePrefix.push({ ...evt, createdAt: now, body: mergedBody });
+              continue;
+            }
+            if (evt.type === "session.executor_changed") {
+              // Never inherit parent's historical external executor swaps into a forked subagent/Swarm worker.
               continue;
             }
             if (evt.type === "session.meta_updated") {

@@ -64,7 +64,7 @@ import {
 } from "./security.ts";
 import { getMainLocale, setMainLocale, text } from "./strings.ts";
 import { computeActivityCounts, createTrayController, formatActivitySummaryText, type TrayController } from "./tray.ts";
-import { createUpdateController, detectInstallMode, semverGt } from "./updater.ts";
+import { createUpdateController, detectInstallMode, semverGt, verifyFileSha512 } from "./updater.ts";
 import {
   applyBounds,
   buildContextMenuTemplate,
@@ -102,6 +102,13 @@ function reasonOf(error: unknown): string {
 
 /** Steps 1 to 5: everything that has to happen before the app is ready. Returns nothing when the app is ending. */
 function prepare(): { paths: DataPaths; log: ManagedMainLog } | undefined {
+  // Initialize early boot locale from OS locale so fatal startup dialogs match the user's language.
+  try {
+    const sysLocale = app.getLocale().toLowerCase();
+    setMainLocale(sysLocale.startsWith("zh") ? "zh-CN" : "en-US");
+  } catch {
+    // Fallback to default locale if OS locale cannot be queried before ready.
+  }
   // 1. The home root (`SOKAMI_HOME` > `bootstrap.json` > `~/.sokami`) and separated Electron runtime path.
   let paths: DataPaths;
   let pendingLocalStateFrom: string | undefined;
@@ -199,7 +206,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
   let exiting: Promise<void> | undefined;
   let exited = false;
   let relaunch = false;
-  let pendingInstallerPath: string | undefined;
+  let pendingInstaller: { readonly path: string; readonly sha512: string } | undefined;
   let migrationCommitted = false;
   let relaunchSafeMode: boolean | undefined;
   let stableTimer: ReturnType<typeof setTimeout> | undefined;
@@ -235,7 +242,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
     return false;
   }
 
-  function ensureWindowTracked(candidate?: BrowserWindow): void {
+  function ensureWindowTracked(candidate?: BrowserWindow, opts?: { readonly sampleInitial?: boolean }): void {
     if (trackedWindowId !== undefined) {
       const current = windows.get(trackedWindowId);
       if (current !== undefined && !current.isDestroyed()) return;
@@ -249,7 +256,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
         : [...windows.values()].find((w) => !w.isDestroyed());
     if (target === undefined) return;
     trackedWindowId = target.id;
-    untrackWindow = windowState.track(target);
+    untrackWindow = windowState.track(target, opts);
   }
 
   function broadcast<C extends keyof IpcEvents>(channel: C, payload: IpcEvents[C]): void {
@@ -289,7 +296,8 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
       : { bounds: fitBounds(undefined, workAreas, primary), maximized: false, theme: systemTheme() };
   const windowState = createWindowStateKeeper({ path: paths.windowState, initial, log });
 
-  const initialLocale: AppLocale = initial.locale ?? "zh-CN";
+  const systemDefaultLocale: AppLocale = app.getLocale().toLowerCase().startsWith("zh") ? "zh-CN" : "en-US";
+  const initialLocale: AppLocale = initial.locale ?? systemDefaultLocale;
   setMainLocale(initialLocale);
 
   const appVersion = app.getVersion();
@@ -378,6 +386,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
     ? join(process.resourcesPath, "web")
     : resolve(import.meta.dirname, "../../../../apps/web/dist");
 
+  let homeDialogOpen = false;
   let changingHomeBusy = false;
   function cancelStableTimer(): void {
     clearTimeout(stableTimer);
@@ -412,9 +421,9 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
     downloadDir: updatesDir,
     fetchFn: (input, init) => net.fetch(input instanceof URL ? input.href : input, init),
     autoCheck: feedUrl !== undefined && packaged,
-    onLaunchInstaller: (installerPath) => {
+    onLaunchInstaller: (installerPath, sha512) => {
       if (exiting !== undefined || forceQuitting || changingHomeBusy) return;
-      pendingInstallerPath = installerPath;
+      pendingInstaller = { path: installerPath, sha512 };
       forceQuitting = true;
       setImmediate(() => app.quit());
     },
@@ -433,9 +442,16 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
 
   let createAppWindowRef: ((options?: { readonly secondary?: boolean }) => BrowserWindow | undefined) | undefined;
 
+  function syncTrayHiddenState(): void {
+    for (const id of [...hiddenByTray]) {
+      const win = windows.get(id);
+      if (win === undefined || win.isDestroyed()) hiddenByTray.delete(id);
+    }
+    hiddenInTray = hiddenByTray.size > 0;
+    tray.setHiddenInTray(hiddenInTray);
+  }
+
   function restoreOrCreateWindow(): void {
-    hiddenInTray = false;
-    tray.setHiddenInTray(false);
     // Restore every window previously hidden to the tray so none remain orphaned and invisible.
     for (const id of [...hiddenByTray]) {
       hiddenByTray.delete(id);
@@ -444,6 +460,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
       if (win.isMinimized()) win.restore();
       win.show();
     }
+    syncTrayHiddenState();
     const target = activeWindow();
     if (target !== undefined) {
       if (target.isMinimized()) target.restore();
@@ -462,7 +479,8 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
     hiddenInTray = true;
     hiddenByTray.add(win.id);
     pendingShow.delete(win.id);
-    void browser.setViewport(win, { tabId: null, visible: false }).catch(() => {});
+    // P2-5: Capture a snapshot before hiding to tray so remote `browser_screenshot` calls keep a live frame.
+    void browser.setViewport(win, { tabId: null, visible: false, captureSnapshot: true }).catch(() => {});
     win.hide();
     tray.notifyFirstHideIfNeeded();
     return true;
@@ -478,7 +496,8 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
       if (!win.isDestroyed() && (win.isVisible() || pendingShow.has(win.id))) {
         hiddenByTray.add(win.id);
         pendingShow.delete(win.id);
-        void browser.setViewport(win, { tabId: null, visible: false }).catch(() => {});
+        // P2-5: Capture a snapshot before hiding to tray so remote `browser_screenshot` calls keep a live frame.
+        void browser.setViewport(win, { tabId: null, visible: false, captureSnapshot: true }).catch(() => {});
         win.hide();
       }
     }
@@ -547,9 +566,8 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
       }
       const created = createAppWindowRef?.({ secondary: windows.size > 0 });
       if (created !== undefined) {
-        hiddenInTray = false;
-        tray.setHiddenInTray(false);
-        // Also reveal any previously tray-hidden windows? No, keep them tracked so closing the new window exits cleanly.
+        // Keep tray icon alive while any older window remains hidden in `hiddenByTray` (P2-17).
+        syncTrayHiddenState();
       }
     },
     onCheckUpdate: () => {
@@ -656,7 +674,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
   }
 
   async function changeHome(change: ChangeHomeOptions, parentWindow: BrowserWindow): Promise<boolean> {
-    if (changingHomeBusy) throw new Error("sokami.home_change.busy");
+    if (homeDialogOpen || changingHomeBusy) throw new Error("sokami.home_change.busy");
     if (paths.source === "env") {
       throw new Error("sokami.home_change.env_controlled");
     }
@@ -666,7 +684,8 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
       throw new Error("sokami.home_change.target_not_empty");
     }
 
-    changingHomeBusy = true;
+    // Hold `homeDialogOpen` (not `changingHomeBusy`) while waiting for confirmation so renderer Host connects keep working (P1-19).
+    homeDialogOpen = true;
     try {
       const removeOld = change.mode === "migrate" && change.removeOld === true;
       const choice = await dialog.showMessageBox(
@@ -681,72 +700,79 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
       if (choice.response !== HOME_CHANGE_CONFIRM_BUTTON) {
         return false;
       }
-
-      const task = (async (): Promise<void> => {
-        windowState.stop();
-        try {
-          await host.stop();
-          if (change.mode === "migrate") {
-            log.info("storage", "migrating home directory", { target: inspection.target });
-            log.pause();
-            await migrateHomeDirectory({
-              sourceHome: paths.root,
-              targetHome: inspection.target,
-              sourceElectron: paths.electron,
-              targetElectron: runtimeDirForHome(paths.runtimeRoot, inspection.target),
-              bootstrapPath: paths.bootstrap,
-            });
-          } else {
-            switchHomeDirectory({
-              sourceHome: paths.root,
-              targetHome: inspection.target,
-              bootstrapPath: paths.bootstrap,
-            });
-            log.info("storage", "home directory switched, relaunching", { target: inspection.target });
-            log.pause();
-          }
-          closeLogOnce();
-        } catch (error) {
-          windowState.resume();
-          try {
-            if (!logClosed) {
-              log.reopen();
-              log.error("storage", "home directory change failed", {
-                mode: change.mode,
-                target: change.target,
-                error,
-              });
-            }
-          } catch {
-            // Never let failure-path logging block Host recovery restart.
-          }
-          await host.restart().catch(() => {});
-          throw error;
-        }
-
-        // Committed: bootstrap.json now points to the new home. Prevent further writes into the old home and relaunch.
-        migrationCommitted = true;
-        forceQuitting = true;
-        relaunch = true;
-        if (removeOld) {
-          try {
-            rmSync(paths.root, { recursive: true, force: true });
-          } catch {
-            // Best-effort cleanup: the new home is already committed, so a locked file in the old folder must not abort relaunch.
-          }
-        }
-        setImmediate(() => app.quit());
-      })();
-
-      migratingTask = task;
-      try {
-        await task;
-      } finally {
-        if (!migrationCommitted) migratingTask = undefined;
+      if (changingHomeBusy || exiting !== undefined || forceQuitting) {
+        throw new Error("sokami.home_change.busy");
       }
-      return true;
+      changingHomeBusy = true;
+      try {
+        const task = (async (): Promise<void> => {
+          windowState.stop();
+          try {
+            await host.stop();
+            if (change.mode === "migrate") {
+              log.info("storage", "migrating home directory", { target: inspection.target });
+              log.pause();
+              await migrateHomeDirectory({
+                sourceHome: paths.root,
+                targetHome: inspection.target,
+                sourceElectron: paths.electron,
+                targetElectron: runtimeDirForHome(paths.runtimeRoot, inspection.target),
+                bootstrapPath: paths.bootstrap,
+              });
+            } else {
+              switchHomeDirectory({
+                sourceHome: paths.root,
+                targetHome: inspection.target,
+                bootstrapPath: paths.bootstrap,
+              });
+              log.info("storage", "home directory switched, relaunching", { target: inspection.target });
+              log.pause();
+            }
+            closeLogOnce();
+          } catch (error) {
+            windowState.resume();
+            try {
+              if (!logClosed) {
+                log.reopen();
+                log.error("storage", "home directory change failed", {
+                  mode: change.mode,
+                  target: change.target,
+                  error,
+                });
+              }
+            } catch {
+              // Never let failure-path logging block Host recovery restart.
+            }
+            await host.restart().catch(() => {});
+            throw error;
+          }
+
+          // Committed: bootstrap.json now points to the new home. Prevent further writes into the old home and relaunch.
+          migrationCommitted = true;
+          forceQuitting = true;
+          relaunch = true;
+          if (removeOld) {
+            try {
+              rmSync(paths.root, { recursive: true, force: true });
+            } catch {
+              // Best-effort cleanup: the new home is already committed, so a locked file in the old folder must not abort relaunch.
+            }
+          }
+          setImmediate(() => app.quit());
+        })();
+
+        migratingTask = task;
+        try {
+          await task;
+        } finally {
+          if (!migrationCommitted) migratingTask = undefined;
+        }
+        return true;
+      } finally {
+        if (!migrationCommitted) changingHomeBusy = false;
+      }
     } finally {
-      if (!migrationCommitted) changingHomeBusy = false;
+      homeDialogOpen = false;
     }
   }
 
@@ -823,8 +849,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
       }
       const created = createAppWindowRef?.({ secondary: windows.size > 0 });
       if (created !== undefined) {
-        hiddenInTray = false;
-        tray.setHiddenInTray(false);
+        syncTrayHiddenState();
       }
     },
     setLocale: (locale) => {
@@ -905,23 +930,47 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
       browser.dispose();
       notifications.dispose();
       exited = true;
-      if (!logClosed) {
-        log.info("main", "main exiting");
-        closeLogOnce();
-      }
-      if (pendingInstallerPath !== undefined && existsSync(pendingInstallerPath)) {
+      if (pendingInstaller !== undefined && existsSync(pendingInstaller.path)) {
         try {
-          // Assisted NSIS installers (`oneClick: false`) require `--force-run` to relaunch after silent `/S` upgrade.
-          const child = spawn(pendingInstallerPath, ["/S", "--updated", "--force-run"], {
-            detached: true,
-            stdio: "ignore",
-          });
-          child.on("error", () => {
-            // Swallow async spawn errors (e.g. AV quarantine) during teardown so no crash box pops on exit.
-          });
-          child.unref();
-        } catch {
-          // Installer launch failure after shutdown cannot be rolled back here.
+          // Re-verify SHA-512 immediately before `spawn` to eliminate the shutdown TOCTOU window (P1-20).
+          const intact = await verifyFileSha512(pendingInstaller.path, pendingInstaller.sha512);
+          if (!intact) {
+            if (!logClosed) {
+              log.error("updater", "refusing to launch installer: SHA-512 mismatch right before spawn", {
+                path: pendingInstaller.path,
+              });
+            }
+            try {
+              rmSync(pendingInstaller.path, { force: true });
+            } catch {
+              // Best-effort cleanup of tampered binary.
+            }
+          } else {
+            // Assisted NSIS installers (`oneClick: false`) require `--force-run` to relaunch after silent `/S` upgrade.
+            const child = spawn(pendingInstaller.path, ["/S", "--updated", "--force-run"], {
+              detached: true,
+              stdio: "ignore",
+            });
+            child.on("error", (error) => {
+              if (!logClosed) {
+                log.error("updater", "async error launching update installer", {
+                  path: pendingInstaller?.path,
+                  error,
+                });
+              }
+            });
+            child.unref();
+            if (!logClosed) {
+              log.info("updater", "launched verified update installer", { path: pendingInstaller.path });
+            }
+          }
+        } catch (error) {
+          if (!logClosed) {
+            log.error("updater", "failed to verify or launch update installer", {
+              path: pendingInstaller.path,
+              error,
+            });
+          }
         }
       } else if (relaunch) {
         app.relaunch(
@@ -931,6 +980,10 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
             relaunchSafeMode === undefined ? undefined : { safeMode: relaunchSafeMode },
           ),
         );
+      }
+      if (!logClosed) {
+        log.info("main", "main exiting");
+        closeLogOnce();
       }
       app.quit();
     })();
@@ -958,7 +1011,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
       windowOptions({
         bounds,
         theme: state.theme,
-        locale: state.locale ?? "zh-CN",
+        locale: state.locale ?? initialLocale,
         appVersion,
         packaged,
         preload: join(import.meta.dirname, "../preload/index.cjs"),
@@ -978,16 +1031,15 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
     created.once("ready-to-show", () => {
       pendingShow.delete(winId);
       if (created.isDestroyed() || exiting !== undefined || forceQuitting) return;
-      if (hiddenInTray) {
-        hiddenByTray.add(winId);
-        return;
-      }
+      // Only suppress showing if THIS window was explicitly hidden to tray (e.g. `hideAllToTray`), not when an older window is hidden.
+      if (hiddenByTray.has(winId)) return;
       if (!isSecondary && state.maximized) created.maximize();
       created.show();
       created.focus();
     });
     created.on("show", () => {
       hiddenByTray.delete(winId);
+      syncTrayHiddenState();
       // Prompt renderer ResizeObservers (e.g. built-in browser WebContentsView) to re-sync after tray restore.
       if (!created.isDestroyed() && !created.webContents.isDestroyed()) {
         void created.webContents.executeJavaScript("window.dispatchEvent(new Event('resize'))").catch(() => {});
@@ -998,13 +1050,18 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
       created.flashFrame(false);
     });
     created.on("close", (event) => {
+      if (migratingTask !== undefined && !migrationCommitted) {
+        // Never allow closing a window to interrupt an active home-directory migration (P1-19).
+        event.preventDefault();
+        return;
+      }
       if (exiting !== undefined || forceQuitting) {
         if (!created.isDestroyed()) {
           void browser.setViewport(created, { tabId: null, visible: false }).catch(() => {});
         }
         return;
       }
-      if (countActiveWindowsExcluding(winId) > 0) {
+      if (countActiveWindowsExcluding(winId) > 0 || hiddenByTray.size > 0) {
         void browser.setViewport(created, { tabId: null, visible: false }).catch(() => {});
         return;
       }
@@ -1032,12 +1089,14 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
         untrackWindow?.();
         untrackWindow = undefined;
         trackedWindowId = undefined;
-        ensureWindowTracked();
+        // Sample the surviving window's current bounds/maximized flag so closing it immediately persists accurately (P2-21).
+        ensureWindowTracked(undefined, { sampleInitial: true });
       }
       if (lastFocusedWindowId === winId) {
         lastFocusedWindowId = windows.keys().next().value;
       }
-      // Prevent invisible zombie processes if hidden tray windows remained while `hiddenInTray` was cleared.
+      syncTrayHiddenState();
+      // Exit only when neither visible/pending nor tray-hidden windows remain.
       if (!hiddenInTray && exiting === undefined && !hasAnyLiveVisibleOrPendingWindow()) {
         forceQuitting = true;
         app.quit();

@@ -5,6 +5,7 @@ import { isId, type ModelId, type ProjectId, type SessionId, type SwarmId, type 
 import type { GitService } from "@sokami/host-git";
 import type { ModelService } from "@sokami/host-models";
 import type { PermissionService } from "@sokami/host-permissions";
+import type { PlatformService } from "@sokami/host-platform";
 import type {} from "@sokami/host-projects";
 import type {} from "@sokami/host-rpc";
 import type {} from "@sokami/host-sessions";
@@ -79,6 +80,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   let permissions: Pick<PermissionService, "getMode" | "initSessionMode" | "listPending"> | undefined;
   let models: Pick<ModelService, "listProviders" | "getModel"> | undefined;
   let git: Pick<GitService, "createManagedWorktree" | "cleanupManagedWorktree"> | undefined;
+  let platform: Pick<PlatformService, "registerActivityProvider" | "notifyActivityChanged"> | undefined;
 
   const service = new SwarmService(ctx, {
     storage: ctx.storage,
@@ -88,8 +90,22 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     getGit: () => git,
     getSettings: () => ctx.settings,
     getRpc: () => ctx.rpc,
+    onActivityChanged: () => platform?.notifyActivityChanged(),
   });
   ctx.effect(() => () => service.dispose());
+
+  ctx.plugin({
+    name: "swarm-platform",
+    inject: ["platform"],
+    apply(inner: Context) {
+      platform = inner.platform;
+      const disposeActivity = inner.platform.registerActivityProvider("swarm", () => service.getActivityContribution());
+      inner.effect(() => () => {
+        disposeActivity();
+        platform = undefined;
+      });
+    },
+  });
 
   ctx.plugin({
     name: "swarm-permissions",
@@ -144,6 +160,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       messageLimit: z.number().int().min(1).max(500).exactOptional(),
       beforeSeq: z.number().int().min(1).exactOptional(),
     }),
+    allowRemote: true,
     handler: (params) => ({ snapshot: service.getSnapshot(params) }),
   });
 
@@ -160,7 +177,11 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       rootSessionId: sessionIdSchema,
       title: z.string().min(1).max(120).exactOptional(),
     }),
-    handler: (params) => ({ snapshot: service.ensureTeam(params.rootSessionId, params.title) }),
+    allowRemote: true,
+    handler: (params) => {
+      service.assertEnabled();
+      return { snapshot: service.ensureTeam(params.rootSessionId, params.title) };
+    },
   });
 
   ctx.rpc.method("swarm/setTitle", {
@@ -168,7 +189,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       swarmId: swarmIdSchema,
       title: z.string().min(1).max(120),
     }),
-    handler: (params) => ({ team: service.setTitle(params.swarmId, params.title, "user") }),
+    handler: (params) => {
+      service.assertEnabled();
+      return { team: service.setTitle(params.swarmId, params.title, "user") };
+    },
   });
 
   ctx.rpc.method("swarm/addMember", {
@@ -188,6 +212,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         message: "Specify either `n` or `tasks`, not both.",
       }),
     handler: async (params) => {
+      service.assertEnabled();
       const snap = service.buildSnapshot(params.swarmId, 1);
       const added = await service.addMembers({
         swarmId: params.swarmId,
@@ -214,16 +239,19 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       reasoning: reasoningSchema.exactOptional(),
       resume: z.boolean().exactOptional(),
     }),
-    handler: (params) => ({
-      member: service.setMemberModel({
-        swarmId: params.swarmId,
-        name: params.name,
-        model: params.modelId,
-        ...(params.reasoning !== undefined ? { reasoning: params.reasoning } : {}),
-        ...(params.resume !== undefined ? { resume: params.resume } : {}),
-        callerName: "user",
-      }),
-    }),
+    handler: (params) => {
+      service.assertEnabled();
+      return {
+        member: service.setMemberModel({
+          swarmId: params.swarmId,
+          name: params.name,
+          model: params.modelId,
+          ...(params.reasoning !== undefined ? { reasoning: params.reasoning } : {}),
+          ...(params.resume !== undefined ? { resume: params.resume } : {}),
+          callerName: "user",
+        }),
+      };
+    },
   });
 
   ctx.rpc.method("swarm/stopMember", {
@@ -258,13 +286,16 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       swarmId: swarmIdSchema,
       body: z.string().min(1).max(32_000),
     }),
-    handler: (params) =>
-      service.postMessage({
+    allowRemote: true,
+    handler: (params) => {
+      service.assertEnabled();
+      return service.postMessage({
         swarmId: params.swarmId,
         senderName: "user",
         senderKind: "user",
         body: params.body,
-      }),
+      });
+    },
   });
 
   ctx.rpc.method("swarm/createTask", {
@@ -276,17 +307,21 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       assignee: z.string().max(40).nullable().exactOptional(),
       dependsOn: z.array(taskIdSchema).max(24).exactOptional(),
     }),
-    handler: (params) => ({
-      task: service.createTask({
-        swarmId: params.swarmId,
-        title: params.title,
-        ...(params.description !== undefined ? { description: params.description } : {}),
-        ...(params.sliceTarget !== undefined ? { sliceTarget: params.sliceTarget } : {}),
-        ...(params.assignee !== undefined ? { assignee: params.assignee } : {}),
-        ...(params.dependsOn !== undefined ? { dependsOn: params.dependsOn } : {}),
-        createdBy: "user",
-      }),
-    }),
+    allowRemote: true,
+    handler: (params) => {
+      service.assertEnabled();
+      return {
+        task: service.createTask({
+          swarmId: params.swarmId,
+          title: params.title,
+          ...(params.description !== undefined ? { description: params.description } : {}),
+          ...(params.sliceTarget !== undefined ? { sliceTarget: params.sliceTarget } : {}),
+          ...(params.assignee !== undefined ? { assignee: params.assignee } : {}),
+          ...(params.dependsOn !== undefined ? { dependsOn: params.dependsOn } : {}),
+          createdBy: "user",
+        }),
+      };
+    },
   });
 
   ctx.rpc.method("swarm/updateTask", {
@@ -301,7 +336,11 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       dependsOn: z.array(taskIdSchema).max(24).exactOptional(),
       note: z.string().max(2_000).nullable().exactOptional(),
     }),
-    handler: (params) => ({ task: service.updateTask({ ...params, callerName: "user" }) }),
+    allowRemote: true,
+    handler: (params) => {
+      service.assertEnabled();
+      return { task: service.updateTask({ ...params, callerName: "user" }) };
+    },
   });
 
   ctx.rpc.method("swarm/deleteTask", {
@@ -309,7 +348,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       swarmId: swarmIdSchema,
       taskId: taskIdSchema,
     }),
-    handler: (params) => ({ deleted: service.deleteTask(params.swarmId, params.taskId, "user") }),
+    handler: (params) => {
+      service.assertEnabled();
+      return { deleted: service.deleteTask(params.swarmId, params.taskId, "user") };
+    },
   });
 
   ctx.rpc.method("swarm/close", {

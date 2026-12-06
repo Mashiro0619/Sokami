@@ -329,60 +329,96 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     }
   }
 
+  const latestTabsById = new Map<string, BrowserTabSummary>();
+  let latestActiveTabId: string | null = null;
+  const sessionTabHints = new Map<string, string>();
+
+  const isLocalBrowserUrl = (raw: string): boolean => {
+    try {
+      const h = new URL(raw).hostname.replace(/^\[|\]$/gu, "").toLowerCase();
+      return h === "localhost" || h.endsWith(".localhost") || h === "127.0.0.1" || h === "::1";
+    } catch {
+      return false;
+    }
+  };
+
   ctx.platform.onBrowserEvent((event, payload) => {
     if (event === "tabsChanged" && typeof payload === "object" && payload !== null) {
-      ctx.rpc.notify("browser/tabsChanged", payload as BrowserTabsState);
+      const state = payload as BrowserTabsState;
+      latestTabsById.clear();
+      if (Array.isArray(state.tabs)) {
+        for (const t of state.tabs) latestTabsById.set(t.id, t);
+      }
+      latestActiveTabId = typeof state.activeTabId === "string" ? state.activeTabId : null;
+      for (const [sid, tid] of sessionTabHints) {
+        if (!latestTabsById.has(tid)) sessionTabHints.delete(sid);
+      }
+      ctx.rpc.notifyOrigin("local", "browser/tabsChanged", state);
     } else if (event === "reveal" && typeof payload === "object" && payload !== null) {
       const tabId = (payload as { tabId?: unknown }).tabId;
       if (typeof tabId === "string" && tabId !== "") {
-        ctx.rpc.notify("browser/reveal", { tabId });
+        ctx.rpc.notifyOrigin("local", "browser/reveal", { tabId });
       }
     }
   });
 
-  // RPC methods for desktop/remote clients.
+  // RPC methods for local desktop clients only (`allowRemote` defaults to `false`).
   ctx.rpc.method("browser/listTabs", {
     params: emptyParams,
-    handler: () => callPlatform<BrowserTabsState>("listTabs"),
+    handler: (_params, call) => callPlatform<BrowserTabsState>("listTabs", {}, undefined, call.signal),
   });
   ctx.rpc.method("browser/createTab", {
     params: createTabParams,
-    handler: (params) =>
-      callPlatform<{ tab: BrowserTabSummary; activeTabId: string | null }>("createTab", { ...params }, 25_000),
+    handler: (params, call) =>
+      callPlatform<{ tab: BrowserTabSummary; activeTabId: string | null }>(
+        "createTab",
+        { ...params },
+        25_000,
+        call.signal,
+      ),
   });
   ctx.rpc.method("browser/activateTab", {
     params: activateTabParams,
-    handler: (params) =>
-      callPlatform<{ tab: BrowserTabSummary; activeTabId: string | null }>("activateTab", { ...params }),
+    handler: (params, call) =>
+      callPlatform<{ tab: BrowserTabSummary; activeTabId: string | null }>(
+        "activateTab",
+        { ...params },
+        undefined,
+        call.signal,
+      ),
   });
   ctx.rpc.method("browser/closeTab", {
     params: closeTabParams,
-    handler: (params) => callPlatform<{ closed: boolean; activeTabId: string | null }>("closeTab", { ...params }),
+    handler: (params, call) =>
+      callPlatform<{ closed: boolean; activeTabId: string | null }>("closeTab", { ...params }, undefined, call.signal),
   });
   ctx.rpc.method("browser/navigate", {
     params: navigateParams,
-    handler: (params) =>
+    handler: (params, call) =>
       callPlatform<{ tab: BrowserTabSummary; activeTabId: string | null }>(
         "navigate",
         { ...params },
         (params.timeoutMs ?? 15_000) + 10_000,
+        call.signal,
       ),
   });
   ctx.rpc.method("browser/diagnostics", {
     params: diagnosticsParams,
-    handler: (params) => callPlatform<BrowserDiagnosticsResult>("diagnostics", { ...params }),
+    handler: (params, call) =>
+      callPlatform<BrowserDiagnosticsResult>("diagnostics", { ...params }, undefined, call.signal),
   });
   ctx.rpc.method("browser/clearData", {
     params: clearDataParams,
-    handler: (params) => callPlatform<{ cleared: boolean }>("clearData", { ...params }),
+    handler: (params, call) => callPlatform<{ cleared: boolean }>("clearData", { ...params }, undefined, call.signal),
   });
   ctx.rpc.method("browser/screenshot", {
     params: screenshotParams,
-    handler: (params) => callPlatform<BrowserScreenshotResult>("screenshot", { ...params }, 10_000),
+    handler: (params, call) => callPlatform<BrowserScreenshotResult>("screenshot", { ...params }, 10_000, call.signal),
   });
   ctx.rpc.method("browser/openDevTools", {
     params: openDevToolsParams,
-    handler: (params) => callPlatform<{ opened: boolean; tabId: string }>("openDevTools", { ...params }),
+    handler: (params, call) =>
+      callPlatform<{ opened: boolean; tabId: string }>("openDevTools", { ...params }, undefined, call.signal),
   });
 
   // 7 dynamic Agent browser automation tools.
@@ -404,7 +440,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         activate: { type: "boolean", description: "Whether to focus the created tab (default true)." },
       },
     },
-    category: "read",
+    category: "write",
     concurrency: "exclusive",
     describeTarget: (args) => {
       const action = typeof args.action === "string" ? args.action : "list";
@@ -415,7 +451,11 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           return { kind: "network_fetch", url: normalized, summary: `Open browser tab ${normalized.slice(0, 120)}` };
         }
       }
-      return { kind: "meta", summary: `Browser tabs: ${action}` };
+      return {
+        kind: "meta",
+        readOnly: action === "list" || action === "activate",
+        summary: `Browser tabs: ${action}`,
+      };
     },
     execute: async (rawArgs, execCtx) => {
       const parsed = tabsToolSchema.safeParse(rawArgs);
@@ -437,11 +477,13 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
               ...(parsed.data.url !== undefined ? { url: parsed.data.url } : {}),
               ...(parsed.data.ephemeral !== undefined ? { ephemeral: parsed.data.ephemeral } : {}),
               ...(parsed.data.activate !== undefined ? { activate: parsed.data.activate } : {}),
+              sessionId: execCtx.sessionId,
               reveal: true,
             },
             25_000,
             execCtx.signal,
           );
+          sessionTabHints.set(execCtx.sessionId, res.tab.id);
           return {
             content: [{ type: "text", text: `Opened tab:\n${formatTabLine(res.tab, res.activeTabId)}` }],
             isError: false,
@@ -454,11 +496,13 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
             "activateTab",
             {
               tabId: parsed.data.tabId,
+              sessionId: execCtx.sessionId,
               reveal: true,
             },
             undefined,
             execCtx.signal,
           );
+          sessionTabHints.set(execCtx.sessionId, res.tab.id);
           return {
             content: [{ type: "text", text: `Activated tab:\n${formatTabLine(res.tab, res.activeTabId)}` }],
             isError: false,
@@ -469,6 +513,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           "closeTab",
           {
             ...(parsed.data.tabId !== undefined ? { tabId: parsed.data.tabId } : {}),
+            sessionId: execCtx.sessionId,
           },
           undefined,
           execCtx.signal,
@@ -509,7 +554,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         timeoutMs: { type: "number", description: "Max wait time in ms (1000..30000, default 15000)." },
       },
     },
-    category: "read",
+    category: "write",
     concurrency: "exclusive",
     describeTarget: (args) => {
       const action = typeof args.action === "string" ? args.action : "goto";
@@ -520,7 +565,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           return { kind: "network_fetch", url: normalized, summary: `Browse URL ${normalized.slice(0, 120)}` };
         }
       }
-      return { kind: "meta", summary: `Browser navigate: ${action}` };
+      return { kind: "meta", readOnly: action === "stop", summary: `Browser navigate: ${action}` };
     },
     execute: async (rawArgs, execCtx) => {
       const parsed = navigateToolSchema.safeParse(rawArgs);
@@ -534,12 +579,14 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
             ...(parsed.data.action !== undefined ? { action: parsed.data.action } : {}),
             ...(parsed.data.url !== undefined ? { url: parsed.data.url } : {}),
             ...(parsed.data.waitUntil !== undefined ? { waitUntil: parsed.data.waitUntil } : {}),
+            sessionId: execCtx.sessionId,
             timeoutMs,
             reveal: true,
           },
           timeoutMs + 10_000,
           execCtx.signal,
         );
+        sessionTabHints.set(execCtx.sessionId, res.tab.id);
         return {
           content: [{ type: "text", text: formatTabLine(res.tab, res.activeTabId) }],
           isError: false,
@@ -577,7 +624,12 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       const parsed = snapshotToolSchema.safeParse(rawArgs);
       if (!parsed.success) return toolErr(`Invalid browser_snapshot arguments: ${parsed.error.message}`);
       try {
-        const snap = await callPlatform<BrowserSnapshotResult>("snapshot", { ...parsed.data }, 15_000, execCtx.signal);
+        const snap = await callPlatform<BrowserSnapshotResult>(
+          "snapshot",
+          { ...parsed.data, sessionId: execCtx.sessionId },
+          15_000,
+          execCtx.signal,
+        );
         return {
           content: [{ type: "text", text: formatSnapshotText(snap) }],
           isError: false,
@@ -628,14 +680,40 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
             : typeof args.waitForSelector === "string"
               ? args.waitForSelector.slice(0, 60)
               : "";
-      return { kind: "meta", summary: `Browser ${kind}${target ? ` ${target}` : ""}` };
+      const isReadOnlyAct = kind === "wait" || kind === "scroll" || kind === "hover";
+      const requestedTabId = typeof args.tabId === "string" ? args.tabId : latestActiveTabId;
+      const tabInfo = requestedTabId !== null ? latestTabsById.get(requestedTabId) : undefined;
+      // P1-7: Require manual approval when mutating a persistent (logged-in) non-localhost page.
+      const needsPersistentConfirm =
+        !isReadOnlyAct &&
+        tabInfo !== undefined &&
+        !tabInfo.ephemeral &&
+        tabInfo.url !== "" &&
+        tabInfo.url !== "about:blank" &&
+        !isLocalBrowserUrl(tabInfo.url);
+      return {
+        kind: "meta",
+        readOnly: isReadOnlyAct,
+        ...(needsPersistentConfirm
+          ? {
+              forceAsk: true,
+              forceAskReason: `Interacting (${kind}) with persistent non-local page "${tabInfo.url}" requires confirmation.`,
+            }
+          : {}),
+        summary: `Browser ${kind}${target ? ` ${target}` : ""}`,
+      };
     },
     execute: async (rawArgs, execCtx) => {
       const parsed = actToolSchema.safeParse(rawArgs);
       if (!parsed.success) return toolErr(`Invalid browser_act arguments: ${parsed.error.message}`);
       try {
         const rpcTimeout = Math.max(parsed.data.timeoutMs ?? 10_000, parsed.data.waitMs ?? 1_000) + 5_000;
-        const res = await callPlatform<Record<string, unknown>>("act", { ...parsed.data }, rpcTimeout, execCtx.signal);
+        const res = await callPlatform<Record<string, unknown>>(
+          "act",
+          { ...parsed.data, sessionId: execCtx.sessionId },
+          rpcTimeout,
+          execCtx.signal,
+        );
         return {
           content: [{ type: "text", text: JSON.stringify(res, null, 2) }],
           isError: false,
@@ -665,11 +743,18 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     concurrency: "exclusive",
     describeTarget: (args) => {
       const fullExpr = typeof args.expression === "string" ? args.expression.trim() : "";
-      const argsSummary =
-        Array.isArray(args.args) && args.args.length > 0
-          ? `\n// args (${args.args.length}): ${JSON.stringify(args.args).slice(0, 512)}`
-          : "";
-      const fullPayload = `${fullExpr.slice(0, 4096)}${argsSummary}`;
+      // P1-1: NEVER silently truncate executable JS expression or arguments in the approval dialog!
+      let argsSummary = "";
+      if (Array.isArray(args.args) && args.args.length > 0) {
+        let serialized: string;
+        try {
+          serialized = JSON.stringify(args.args);
+        } catch {
+          serialized = "[unserializable args]";
+        }
+        argsSummary = `\n// args (${args.args.length}): ${serialized}`;
+      }
+      const fullPayload = `${fullExpr}${argsSummary}`;
       const preview = fullExpr.replace(/\s+/gu, " ").slice(0, 120);
       return {
         kind: "meta",
@@ -689,7 +774,12 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           kind: string;
           result: string;
           truncated: boolean;
-        }>("eval", { ...parsed.data }, (parsed.data.timeoutMs ?? 5_000) + 5_000, execCtx.signal);
+        }>(
+          "eval",
+          { ...parsed.data, sessionId: execCtx.sessionId },
+          (parsed.data.timeoutMs ?? 5_000) + 5_000,
+          execCtx.signal,
+        );
         const header = `Tab: ${res.tabId} (${res.url}) | type: ${res.kind}${res.truncated ? " [truncated at 32 KiB]" : ""}`;
         return {
           content: [{ type: "text", text: `${header}\n${res.result}` }],
@@ -718,10 +808,11 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         clear: { type: "boolean", description: "Clear recorded buffers after reading (default false)." },
       },
     },
-    category: "read",
+    category: "write",
     concurrency: "exclusive",
     describeTarget: (args) => ({
       kind: "meta",
+      readOnly: args.clear !== true,
       summary: `Read browser diagnostics${args.clear === true ? " (and clear)" : ""}`,
     }),
     execute: async (rawArgs, execCtx) => {
@@ -730,7 +821,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       try {
         const diag = await callPlatform<BrowserDiagnosticsResult>(
           "diagnostics",
-          { ...parsed.data },
+          { ...parsed.data, sessionId: execCtx.sessionId },
           undefined,
           execCtx.signal,
         );
@@ -773,7 +864,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       try {
         const shot = await callPlatform<BrowserScreenshotResult>(
           "screenshot",
-          { ...parsed.data },
+          { ...parsed.data, sessionId: execCtx.sessionId },
           10_000,
           execCtx.signal,
         );
@@ -897,6 +988,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   ];
 
   ctx.tools.registerDynamicProvider(() => {
+    // P2-5: Hide built-in browser tools in headless daemon mode where no Electron browser exists.
+    if (ctx.platform.supportsBrowser === false) return [];
     const enabled = ctx.settings.get(BrowserSettingsKey.enabled) !== false;
     return enabled ? allTools : [];
   });

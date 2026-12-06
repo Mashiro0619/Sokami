@@ -26,6 +26,76 @@ export const STORAGE_SCHEMA_VERSION = 1;
 /** Number of automatic pre-upgrade database backup files retained in `<dataDir>/backups/`. */
 export const MAX_RETAINED_BACKUPS = 2;
 
+/** Minimum age before an orphan `.db.tmp` file from an interrupted `VACUUM INTO` is pruned (1 hour). */
+export const STALE_BACKUP_TMP_AGE_MS = 60 * 60 * 1000;
+
+const SEMVER_RE =
+  /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u;
+
+/** Compares two strict SemVer 2.0.0 strings. Returns `1` if `a > b`, `-1` if `a < b`, `0` if equal, or `null` if invalid. */
+export function compareAppSemver(a: string, b: string): -1 | 0 | 1 | null {
+  const ma = SEMVER_RE.exec(a.trim());
+  const mb = SEMVER_RE.exec(b.trim());
+  if (ma === null || mb === null) return null;
+  for (let i = 1; i <= 3; i += 1) {
+    const na = Number(ma[i]);
+    const nb = Number(mb[i]);
+    if (!Number.isSafeInteger(na) || !Number.isSafeInteger(nb)) return null;
+    if (na !== nb) return na > nb ? 1 : -1;
+  }
+  const pa = ma[4] !== undefined && ma[4] !== "" ? ma[4].split(".") : [];
+  const pb = mb[4] !== undefined && mb[4] !== "" ? mb[4].split(".") : [];
+  if (pa.length === 0 && pb.length === 0) return 0;
+  if (pa.length === 0) return 1;
+  if (pb.length === 0) return -1;
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i += 1) {
+    const ia = pa[i];
+    const ib = pb[i];
+    if (ia === undefined) return -1;
+    if (ib === undefined) return 1;
+    if (ia === ib) continue;
+    const aNum = /^(?:0|[1-9]\d*)$/u.test(ia);
+    const bNum = /^(?:0|[1-9]\d*)$/u.test(ib);
+    if (aNum && bNum) return Number(ia) > Number(ib) ? 1 : -1;
+    if (aNum) return -1;
+    if (bNum) return 1;
+    return ia > ib ? 1 : -1;
+  }
+  return 0;
+}
+
+/** Reads any currently recorded pre-upgrade backup filename from `storage_meta` so pruning never evicts it. */
+export function getProtectedBackupNames(db: DatabaseSync): Set<string> {
+  const names = new Set<string>();
+  const row = db.prepare("SELECT value FROM storage_meta WHERE key = 'upgrade_backup_file'").get();
+  if (typeof row?.value === "string" && row.value.trim() !== "") {
+    names.add(basename(row.value.trim()));
+  }
+  return names;
+}
+
+/**
+ * Commits `last_app_version` (never overwriting a newer SemVer on accidental downgrade) and clears pending
+ * `upgrade_backup_*` markers once startup and all migrations reach `bootStable`.
+ */
+export function commitBootStable(db: DatabaseSync, appVersion: string | undefined): void {
+  if (appVersion === undefined || appVersion.trim() === "") return;
+  const prevRow = db.prepare("SELECT value FROM storage_meta WHERE key = 'last_app_version'").get();
+  const prevVersion = typeof prevRow?.value === "string" ? prevRow.value : undefined;
+  const cmp = prevVersion !== undefined ? compareAppSemver(appVersion, prevVersion) : null;
+  if (cmp === -1) {
+    // Accidental downgrade: keep the higher `last_app_version` and preserve any pending pre-upgrade snapshot markers.
+    return;
+  }
+  if (prevVersion !== appVersion) {
+    db.prepare(
+      "INSERT INTO storage_meta (key, value) VALUES ('last_app_version', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+    ).run(appVersion);
+  }
+  db.prepare("DELETE FROM storage_meta WHERE key IN ('upgrade_backup_version', 'upgrade_backup_file')").run();
+}
+
 /** `code` values of the `SokamiError` thrown by `ctx.storage` and by this plugin's start. */
 export const StorageErrorCode = {
   openFailed: "storage.open_failed",
@@ -122,24 +192,33 @@ export function createDatabaseBackup(
   const keepSet = new Set(protectedNames);
   keepSet.add(finalName);
   try {
-    pruneOldBackups(backupDir, maxRetained, keepSet);
+    pruneOldBackups(backupDir, maxRetained, keepSet, now());
   } catch {
     // Ignore transient directory listing errors; next backup will retry cleanup.
   }
   return finalPath;
 }
 
-function pruneOldBackups(backupDir: string, maxRetained: number, protectedNames: ReadonlySet<string>): void {
+function pruneOldBackups(
+  backupDir: string,
+  maxRetained: number,
+  protectedNames: ReadonlySet<string>,
+  nowMs: number,
+): void {
   const keep = Math.max(1, maxRetained);
   const entries = readdirSync(backupDir);
 
-  // Clean up orphan `.db.tmp` files left behind by interrupted prior VACUUM INTO runs.
+  // Clean up orphan `.db.tmp` files older than 1 hour left behind by interrupted prior VACUUM INTO runs.
   for (const name of entries) {
     if (name.startsWith("sokami-") && name.endsWith(".db.tmp")) {
+      const fullPath = join(backupDir, name);
       try {
-        rmSync(join(backupDir, name), { force: true });
+        const ageMs = nowMs - statSync(fullPath).mtimeMs;
+        if (ageMs >= STALE_BACKUP_TMP_AGE_MS) {
+          rmSync(fullPath, { force: true });
+        }
       } catch {
-        // Ignore locked temp file.
+        // Ignore locked or unstatable temp file.
       }
     }
   }
@@ -226,29 +305,47 @@ export function openDatabase(directory: string, now: () => number, options?: Ope
         return typeof row?.value === "string" ? row.value : undefined;
       };
       const prevVersion = getMeta("last_app_version");
+      const recordedVer = getMeta("upgrade_backup_version");
+      const recordedFile = getMeta("upgrade_backup_file");
       const hasLegacyPluginRows =
         prevVersion === undefined &&
         existedBeforeOpen &&
         db.prepare("SELECT 1 FROM storage_migration WHERE plugin <> 'storage' LIMIT 1").get() !== undefined;
 
-      if (existedBeforeOpen && ((prevVersion !== undefined && prevVersion !== appVersion) || hasLegacyPluginRows)) {
-        const label = prevVersion ?? "legacy";
-        const backupPath = createDatabaseBackup(db, directory, label, now);
-        upsertMeta.run("upgrade_backup_version", appVersion);
-        upsertMeta.run("upgrade_backup_file", basename(backupPath));
-        options?.onBackupCreated?.(backupPath);
-      } else if (prevVersion === appVersion) {
-        const recordedVer = getMeta("upgrade_backup_version");
-        const recordedFile = getMeta("upgrade_backup_file");
-        if (recordedVer === appVersion && recordedFile !== undefined && recordedFile !== "") {
-          const candidate = join(directory, "backups", basename(recordedFile));
-          if (existsSync(candidate)) {
-            options?.onExistingUpgradeBackup?.(candidate);
+      if (!existedBeforeOpen) {
+        // Brand-new database: record initial app version immediately (no pre-upgrade snapshot needed).
+        upsertMeta.run("last_app_version", appVersion);
+      } else {
+        const versionCmp = prevVersion !== undefined ? compareAppSemver(appVersion, prevVersion) : null;
+        const isDowngrade = versionCmp === -1;
+        const isVersionUpgrade =
+          !isDowngrade && ((prevVersion !== undefined && prevVersion !== appVersion) || hasLegacyPluginRows);
+
+        if (isVersionUpgrade) {
+          // Reuse an existing pre-upgrade backup if this exact target version is retrying after a failed boot before `bootStable`.
+          const existingCandidate =
+            recordedVer === appVersion && recordedFile !== undefined && recordedFile !== ""
+              ? join(directory, "backups", basename(recordedFile))
+              : undefined;
+          if (existingCandidate !== undefined && existsSync(existingCandidate)) {
+            options?.onExistingUpgradeBackup?.(existingCandidate);
+          } else {
+            const label = prevVersion ?? "legacy";
+            const backupPath = createDatabaseBackup(db, directory, label, now);
+            upsertMeta.run("upgrade_backup_version", appVersion);
+            upsertMeta.run("upgrade_backup_file", basename(backupPath));
+            options?.onBackupCreated?.(backupPath);
+          }
+          // Defer updating `last_app_version` and clearing `upgrade_backup_*` until `commitBootStable()`.
+        } else if (!isDowngrade && prevVersion === appVersion) {
+          if (recordedVer === appVersion && recordedFile !== undefined && recordedFile !== "") {
+            const candidate = join(directory, "backups", basename(recordedFile));
+            if (existsSync(candidate)) {
+              options?.onExistingUpgradeBackup?.(candidate);
+            }
           }
         }
-      }
-      if (prevVersion !== appVersion) {
-        upsertMeta.run("last_app_version", appVersion);
+        // On accidental downgrade (`isDowngrade === true`): leave `last_app_version` and existing upgrade backups untouched.
       }
     }
   } catch (error) {

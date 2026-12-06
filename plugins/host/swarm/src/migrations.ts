@@ -81,4 +81,10 @@ export const SWARM_MIGRATIONS: readonly Migration[] = [
       CREATE INDEX idx_swarm_task_swarm_status ON swarm_task (swarm_id, status);
     `,
   },
+  {
+    version: 2,
+    sql: `
+      CREATE INDEX IF NOT EXISTS idx_swarm_team_status_updated ON swarm_team (status, updated_at DESC);
+    `,
+  },
 ];

@@ -106,7 +106,11 @@ describe("headless credential crypto (AES-256-GCM fail-closed)", () => {
     assert.throws(() =>
       createHeadlessCredentialCrypto({ credentialsDir: dir, masterKeyEnv: "hex:not-64-hex-chars-long" }),
     );
+    assert.throws(() =>
+      createHeadlessCredentialCrypto({ credentialsDir: dir, masterKeyEnv: "HEX:not-64-hex-chars-long" }),
+    );
     assert.throws(() => createHeadlessCredentialCrypto({ credentialsDir: dir, masterKeyEnv: "base64:c2hvcnQta2V5" }));
+    assert.throws(() => createHeadlessCredentialCrypto({ credentialsDir: dir, masterKeyEnv: "BASE64:c2hvcnQta2V5" }));
 
     const env: NodeJS.ProcessEnv = { sokami_master_key: "secret-value-1234", OTHER: "keep" };
     const captured = consumeMasterKeyEnv(env);

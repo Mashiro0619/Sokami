@@ -1,0 +1,149 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { afterEach, describe, it } from "node:test";
+import { runtimeHash } from "../src/main/data-root.ts";
+
+const HELPER = resolve(import.meta.dirname, "uninst-helper.ps1");
+const TEST_ROOT = "F:\\work\\sokami\\tmp\\nsis-helper-test";
+const cleanup: string[] = [];
+
+function freshDir(label: string): string {
+  const dir = join(TEST_ROOT, `${label}-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`);
+  mkdirSync(dir, { recursive: true });
+  cleanup.push(dir);
+  return dir;
+}
+
+function runHelper(action: "resolve" | "delete", extraEnv: Record<string, string>): void {
+  execFileSync(
+    "powershell.exe",
+    ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", HELPER, "-Action", action],
+    {
+      env: { ...process.env, ...extraEnv },
+      stdio: "pipe",
+      timeout: 30_000,
+    },
+  );
+}
+
+afterEach(() => {
+  for (const dir of cleanup.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("NSIS uninst-helper.ps1 (P0-5 reparse-point-safe delete & validation)", {
+  skip: process.platform !== "win32",
+}, () => {
+  it("removes nested NTFS junctions without deleting target files and preserves sibling runtime Local State", () => {
+    const base = freshDir("junction");
+    const localAppData = join(base, "local");
+    const userProfile = join(base, "profile");
+    const customHome = join(base, "sokami-home");
+    const externalSecretDir = join(base, "external-target");
+    const uninstDir = join(base, "install");
+    const outFile = join(base, "out.txt");
+
+    mkdirSync(join(localAppData, "Sokami", "runtime"), { recursive: true });
+    mkdirSync(userProfile, { recursive: true });
+    mkdirSync(join(customHome, "skills"), { recursive: true });
+    mkdirSync(externalSecretDir, { recursive: true });
+    mkdirSync(uninstDir, { recursive: true });
+
+    writeFileSync(join(customHome, "regular.txt"), "delete-me", "utf8");
+    const secretFile = join(externalSecretDir, "keep-me.txt");
+    writeFileSync(secretFile, "must-survive", "utf8");
+    symlinkSync(externalSecretDir, join(customHome, "skills", "linked-skill"), "junction");
+
+    writeFileSync(join(localAppData, "Sokami", "bootstrap.json"), JSON.stringify({ home: customHome }), "utf8");
+
+    const expectedHash = runtimeHash(customHome, "win32");
+    const targetRuntime = join(localAppData, "Sokami", "runtime", expectedHash);
+    const siblingRuntime = join(localAppData, "Sokami", "runtime", "0123456789abcdef");
+    mkdirSync(targetRuntime, { recursive: true });
+    mkdirSync(siblingRuntime, { recursive: true });
+    writeFileSync(join(targetRuntime, "Local State"), "target-dpapi", "utf8");
+    writeFileSync(join(siblingRuntime, "Local State"), "portable-dpapi", "utf8");
+
+    runHelper("resolve", {
+      LOCALAPPDATA: localAppData,
+      USERPROFILE: userProfile,
+      SOKAMI_UNINST_DIR: uninstDir,
+      SOKAMI_OUT_FILE: outFile,
+    });
+    const [status, resolvedHome, hash] = readFileSync(outFile, "utf16le").split(/\r?\n/u);
+    assert.equal(status, "custom");
+    assert.equal(resolvedHome?.toLowerCase(), customHome.toLowerCase());
+    assert.equal(hash, expectedHash);
+
+    runHelper("delete", {
+      LOCALAPPDATA: localAppData,
+      USERPROFILE: userProfile,
+      SOKAMI_UNINST_DIR: uninstDir,
+      SOKAMI_DEL_HOME: resolvedHome ?? "",
+      SOKAMI_DEL_HASH: hash ?? "",
+    });
+
+    assert.equal(existsSync(customHome), false, "customHome itself should be removed");
+    assert.equal(existsSync(secretFile), true, "NTFS junction target file MUST survive untouched");
+    assert.equal(readFileSync(secretFile, "utf8"), "must-survive");
+    assert.equal(existsSync(targetRuntime), false, "matching runtime dir should be removed");
+    assert.equal(existsSync(join(localAppData, "Sokami", "bootstrap.json")), false, "bootstrap.json removed");
+    assert.equal(
+      readFileSync(join(siblingRuntime, "Local State"), "utf8"),
+      "portable-dpapi",
+      "sibling portable/zip runtime Local State MUST survive",
+    );
+  });
+
+  it("rejects default ~/.sokami when it is a junction, and blocks %LOCALAPPDATA%\\Programs\\ prefix and OneDrive", () => {
+    const base = freshDir("reject");
+    const localAppData = join(base, "local");
+    const userProfile = join(base, "profile");
+    const external = join(base, "external");
+    const uninstDir = join(base, "install");
+    const outFile = join(base, "out.txt");
+    const oneDriveDir = join(base, "OneDriveWork");
+
+    mkdirSync(join(localAppData, "Sokami"), { recursive: true });
+    mkdirSync(userProfile, { recursive: true });
+    mkdirSync(external, { recursive: true });
+    mkdirSync(uninstDir, { recursive: true });
+    mkdirSync(oneDriveDir, { recursive: true });
+
+    // 1. Default ~/.sokami as NTFS junction (no bootstrap.json).
+    symlinkSync(external, join(userProfile, ".sokami"), "junction");
+    runHelper("resolve", {
+      LOCALAPPDATA: localAppData,
+      USERPROFILE: userProfile,
+      SOKAMI_UNINST_DIR: uninstDir,
+      SOKAMI_OUT_FILE: outFile,
+    });
+    assert.equal(readFileSync(outFile, "utf16le").split(/\r?\n/u)[0], "invalid");
+
+    // 2. bootstrap.json pointing inside %LOCALAPPDATA%\Programs\<subpath>.
+    const underPrograms = join(localAppData, "Programs", "OtherApp");
+    mkdirSync(underPrograms, { recursive: true });
+    writeFileSync(join(localAppData, "Sokami", "bootstrap.json"), JSON.stringify({ home: underPrograms }), "utf8");
+    runHelper("resolve", {
+      LOCALAPPDATA: localAppData,
+      USERPROFILE: userProfile,
+      SOKAMI_UNINST_DIR: uninstDir,
+      SOKAMI_OUT_FILE: outFile,
+    });
+    assert.equal(readFileSync(outFile, "utf16le").split(/\r?\n/u)[0], "invalid");
+
+    // 3. bootstrap.json pointing directly at $env:OneDriveCommercial.
+    writeFileSync(join(localAppData, "Sokami", "bootstrap.json"), JSON.stringify({ home: oneDriveDir }), "utf8");
+    runHelper("resolve", {
+      LOCALAPPDATA: localAppData,
+      USERPROFILE: userProfile,
+      OneDriveCommercial: oneDriveDir,
+      SOKAMI_UNINST_DIR: uninstDir,
+      SOKAMI_OUT_FILE: outFile,
+    });
+    assert.equal(readFileSync(outFile, "utf16le").split(/\r?\n/u)[0], "invalid");
+  });
+});

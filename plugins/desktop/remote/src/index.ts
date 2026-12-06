@@ -119,6 +119,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   ctx.effect(() =>
     host.onNotification("remote/updated", ({ status }) => {
       if (!alive) return;
+      statusSeq += 1;
       viewStore.setStatus(status);
       // Avoid fanning out `remote/listDevices` RPCs across up to 16 background windows when Settings is closed.
       scheduleDevicesRefresh();
@@ -134,6 +135,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
 
   const saveConfig = async (draft: RemoteConfigDraft): Promise<RemoteStatus> => {
+    const seq = ++statusSeq;
     // Atomic single RPC prevents transient plaintext exposure, intermediate TLS errors, and multi-restarts.
     const res = await host.request("remote/updateConfig", {
       host: draft.host,
@@ -142,7 +144,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       tlsKeyPath: draft.tlsKeyPath,
       allowedOrigins: draft.allowedOrigins,
     });
-    if (alive) {
+    if (alive && seq === statusSeq) {
       viewStore.setStatus(res.status);
     }
     return res.status;
@@ -182,12 +184,14 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         },
         onRefresh: refresh,
         onToggleEnabled: async (enabled) => {
+          const seq = ++statusSeq;
           const res = await host.request("remote/updateConfig", { enabled });
-          if (alive) viewStore.setStatus(res.status);
+          if (alive && seq === statusSeq) viewStore.setStatus(res.status);
         },
         onToggleServeWeb: async (serveWeb) => {
+          const seq = ++statusSeq;
           const res = await host.request("remote/updateConfig", { serveWeb });
-          if (alive) viewStore.setStatus(res.status);
+          if (alive && seq === statusSeq) viewStore.setStatus(res.status);
         },
         onSaveConfig: saveConfig,
         onGenerateCode: async () => {

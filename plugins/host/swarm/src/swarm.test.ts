@@ -518,7 +518,11 @@ describe("@sokami/host-swarm service", () => {
         h.mkSummary(outsiderId, { kind: "subagent", parentSessionId: h.rootId, agentRole: "researcher" }),
       );
 
-      const tools = h.service.buildToolsForSession({ sessionId: outsiderId, projectId: h.projectId } as never);
+      // Non-Swarm spawn_agent subagent does not receive Swarm tools at all, and even direct tool invocation rejects spoofing.
+      const outsiderTools = h.service.buildToolsForSession({ sessionId: outsiderId, projectId: h.projectId } as never);
+      assert.equal(outsiderTools.length, 0);
+
+      const tools = h.service.buildToolsForSession({ sessionId: alice.sessionId, projectId: h.projectId } as never);
       const manage = tools.find((t) => t.name === "swarm_manage");
       assert.ok(manage !== undefined);
 
@@ -532,6 +536,17 @@ describe("@sokami/host-swarm service", () => {
       assert.equal(selfStop.isError, true);
       const missingNameStop = await manage.execute({ action: "stop" }, h.makeExecCtx(alice.sessionId));
       assert.equal(missingNameStop.isError, true);
+
+      // P1-12: After closing the first Swarm on root, `swarm_manage` autoCreate starts a fresh active team.
+      await h.service.closeSwarm(snap.team.id, { callerName: "user" });
+      const rootTools = h.service.buildToolsForSession({ sessionId: h.rootId, projectId: h.projectId } as never);
+      const rootManage = rootTools.find((t) => t.name === "swarm_manage");
+      assert.ok(rootManage !== undefined);
+      const reopenRes = await rootManage.execute({ action: "title", title: "Round 2" }, h.makeExecCtx(h.rootId));
+      assert.equal(reopenRes.isError, false);
+      const reopened = h.service.getSnapshot({ rootSessionId: h.rootId });
+      assert.ok(reopened !== null && reopened.team.id !== snap.team.id && reopened.team.status === "active");
+      assert.equal(reopened.team.title, "Round 2");
     } finally {
       h.close();
     }

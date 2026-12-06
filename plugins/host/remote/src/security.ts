@@ -159,7 +159,7 @@ export function isWildcardBindHost(host: string): boolean {
 /** Validates and normalizes an explicit allowed origin (`http(s)://host[:port]`, no `*`, path, query, or userinfo). */
 export function normalizeAllowedOrigin(raw: string): string | null {
   const trimmed = raw.trim();
-  if (trimmed.length === 0 || trimmed === "*" || trimmed.length > 512) return null;
+  if (trimmed.length === 0 || trimmed.includes("*") || trimmed.length > 512) return null;
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
@@ -167,6 +167,7 @@ export function normalizeAllowedOrigin(raw: string): string | null {
     return null;
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  if (parsed.hostname.includes("*")) return null;
   if (parsed.username !== "" || parsed.password !== "") return null;
   if (parsed.pathname !== "/" || parsed.search !== "" || parsed.hash !== "") return null;
   return parsed.origin;
@@ -220,9 +221,57 @@ function isTrustedHostForServer(parsedHostUrl: URL, identity: BoundServerIdentit
   return reqHost === bindTrimmed;
 }
 
+function parseHostHeaderUrl(hostHeader: string | undefined, tls: boolean): URL | null {
+  if (hostHeader === undefined) return null;
+  const trimmedHost = hostHeader.trim();
+  if (trimmedHost.length === 0 || trimmedHost.length > 260 || /[\s/@\\?#]/.test(trimmedHost)) {
+    return null;
+  }
+  const scheme = tls ? "https:" : "http:";
+  let hostUrl: URL;
+  try {
+    hostUrl = new URL(`${scheme}//${trimmedHost}`);
+  } catch {
+    return null;
+  }
+  if (
+    hostUrl.username !== "" ||
+    hostUrl.password !== "" ||
+    hostUrl.pathname !== "/" ||
+    hostUrl.search !== "" ||
+    hostUrl.hash !== ""
+  ) {
+    return null;
+  }
+  return hostUrl;
+}
+
+/** Validates HTTP `Host` header against bound server identity or explicitly allowed origins (DNS-rebinding defense). */
+export function isHostHeaderTrusted(
+  hostHeader: string | undefined,
+  identity: BoundServerIdentity,
+  allowedOrigins: readonly string[],
+): boolean {
+  const hostUrl = parseHostHeaderUrl(hostHeader, identity.tls);
+  if (hostUrl === null) return false;
+  if (isTrustedHostForServer(hostUrl, identity)) return true;
+  const reqHost = hostUrl.host.toLowerCase();
+  for (const entry of allowedOrigins) {
+    const allowed = normalizeAllowedOrigin(entry);
+    if (allowed === null) continue;
+    try {
+      if (new URL(allowed).host.toLowerCase() === reqHost) return true;
+    } catch {
+      // Ignore malformed entry.
+    }
+  }
+  return false;
+}
+
 /**
  * Validates the `Origin` header for CSWSH & DNS-rebinding defense.
- * - Absent `Origin`: allowed (native Android OkHttp, Node CLI).
+ * - Absent `Origin`: allowed only when the HTTP `Host` header matches bound identity or `allowedOrigins`
+ *   (covers native Android OkHttp, Node CLI, and same-origin GET while blocking DNS rebinding).
  * - `"null"` or malformed origin: ALWAYS rejected.
  * - Exact match in `allowedOrigins`: allowed.
  * - Same origin as `http(s)://<Host>` AND `<Host>` matches the server's bound IP/loopback & port: allowed.
@@ -233,7 +282,9 @@ export function isOriginAllowed(
   identity: BoundServerIdentity,
   allowedOrigins: readonly string[],
 ): boolean {
-  if (originHeader === undefined) return true;
+  if (originHeader === undefined) {
+    return isHostHeaderTrusted(hostHeader, identity, allowedOrigins);
+  }
   const normalized = normalizeAllowedOrigin(originHeader);
   if (normalized === null) return false;
 
@@ -242,27 +293,8 @@ export function isOriginAllowed(
     if (allowed !== null && allowed === normalized) return true;
   }
 
-  if (hostHeader === undefined) return false;
-  const trimmedHost = hostHeader.trim();
-  if (trimmedHost.length === 0 || trimmedHost.length > 260 || /[\s/@\\?#]/.test(trimmedHost)) {
-    return false;
-  }
-  const scheme = identity.tls ? "https:" : "http:";
-  let hostUrl: URL;
-  try {
-    hostUrl = new URL(`${scheme}//${trimmedHost}`);
-  } catch {
-    return false;
-  }
-  if (
-    hostUrl.username !== "" ||
-    hostUrl.password !== "" ||
-    hostUrl.pathname !== "/" ||
-    hostUrl.search !== "" ||
-    hostUrl.hash !== ""
-  ) {
-    return false;
-  }
+  const hostUrl = parseHostHeaderUrl(hostHeader, identity.tls);
+  if (hostUrl === null) return false;
   if (hostUrl.origin !== normalized) return false;
   return isTrustedHostForServer(hostUrl, identity);
 }
@@ -423,7 +455,8 @@ export function applySecurityHeaders(res: ServerResponse, tls: boolean, cacheCon
   if (cacheControl.includes("no-store")) {
     res.setHeader("Pragma", "no-cache");
   }
-  const connectSrc = tls ? "connect-src 'self' wss:" : "connect-src 'self' ws: wss:";
+  // Cross-origin Host pairing & WebSocket connections are explicitly supported (`https:`/`wss:` under TLS).
+  const connectSrc = tls ? "connect-src 'self' https: wss:" : "connect-src 'self' http: https: ws: wss:";
   res.setHeader(
     "Content-Security-Policy",
     [

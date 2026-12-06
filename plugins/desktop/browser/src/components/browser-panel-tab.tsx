@@ -296,6 +296,13 @@ export function BrowserPanelTab(props: PanelTabComponentProps & { readonly deps:
 
     window.addEventListener("resize", schedule);
     window.addEventListener("scroll", schedule, true);
+    // P1-3: On window focus (e.g. after another window temporarily held the native WebContentsView),
+    // clear our cached dedupe key and force re-sync so the focused window cleanly reclaims the view.
+    const onFocus = (): void => {
+      lastShownRef.current = { tabId: null, visible: false, key: "" };
+      schedule();
+    };
+    window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", schedule);
     document.addEventListener("transitionend", schedule, true);
     document.addEventListener("animationend", schedule, true);
@@ -307,6 +314,7 @@ export function BrowserPanelTab(props: PanelTabComponentProps & { readonly deps:
       mutationObserver.disconnect();
       window.removeEventListener("resize", schedule);
       window.removeEventListener("scroll", schedule, true);
+      window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", schedule);
       document.removeEventListener("transitionend", schedule, true);
       document.removeEventListener("animationend", schedule, true);
@@ -371,7 +379,7 @@ export function BrowserPanelTab(props: PanelTabComponentProps & { readonly deps:
               <EmptyDescription>{t("browser.empty.description")}</EmptyDescription>
             </EmptyHeader>
             <EmptyContent className="flex flex-col items-center gap-3">
-              <div className="text-[11px] font-medium text-muted-foreground">{t("browser.empty.presets")}</div>
+              <div className="text-xs font-medium text-muted-foreground">{t("browser.empty.presets")}</div>
               <div className="flex flex-wrap items-center justify-center gap-1.5">
                 {LOCAL_PRESETS.map((preset) => (
                   <Button
@@ -385,7 +393,7 @@ export function BrowserPanelTab(props: PanelTabComponentProps & { readonly deps:
                   </Button>
                 ))}
               </div>
-              <Badge variant="secondary" className="mt-1 gap-1 text-[11px] font-normal text-muted-foreground">
+              <Badge variant="secondary" className="mt-1 gap-1 text-xs font-normal text-muted-foreground">
                 <ShieldCheck className="size-3" />
                 <span>{t("browser.notice.isolated")}</span>
               </Badge>
@@ -442,7 +450,7 @@ export function BrowserPanelTab(props: PanelTabComponentProps & { readonly deps:
                   <span className="truncate">{tabLabel(tab, t("browser.tab.untitled"))}</span>
                 </Button>
                 {tab.errorCount > 0 ? (
-                  <Badge variant="destructive" className="h-4 px-1 text-[10px] leading-none">
+                  <Badge variant="destructive" className="h-4 px-1 text-xs leading-none">
                     {tab.errorCount > 99 ? "99+" : tab.errorCount}
                   </Badge>
                 ) : null}
@@ -544,7 +552,7 @@ export function BrowserPanelTab(props: PanelTabComponentProps & { readonly deps:
         >
           <Bug className="size-3.5" />
           {errorCount > 0 ? (
-            <Badge variant="destructive" className="h-4 px-1 text-[10px] leading-none">
+            <Badge variant="destructive" className="h-4 px-1 text-xs leading-none">
               {errorCount > 99 ? "99+" : errorCount}
             </Badge>
           ) : null}

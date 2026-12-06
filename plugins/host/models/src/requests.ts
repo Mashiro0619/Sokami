@@ -536,6 +536,39 @@ export function createRequests(options: RequestsOptions): ModelRequests {
     if (typeof draft.apiKey === "string") {
       apiKey = draft.apiKey.trim();
     } else if (draft.apiKey === undefined && saved !== undefined && saved.credentialId !== null) {
+      let draftOrigin: string;
+      let savedOrigin: string;
+      try {
+        draftOrigin = new URL(draft.baseUrl.trim()).origin;
+        savedOrigin = new URL(saved.provider.baseUrl.trim()).origin;
+      } catch {
+        return {
+          type: "failed",
+          error: modelError(ModelErrorCode.invalidRequest, "baseUrl must be a valid http(s) URL"),
+        };
+      }
+      if (draftOrigin !== savedOrigin) {
+        return {
+          type: "failed",
+          error: modelError(
+            ModelErrorCode.invalidRequest,
+            "cannot reuse saved API key across a different baseUrl origin; re-enter the API key",
+          ),
+        };
+      }
+      if (
+        draft.proxy !== undefined &&
+        draft.proxy.mode === "custom" &&
+        (saved.provider.proxy.mode !== "custom" || draft.proxy.url.trim() !== saved.provider.proxy.url.trim())
+      ) {
+        return {
+          type: "failed",
+          error: modelError(
+            ModelErrorCode.invalidRequest,
+            "cannot reuse saved API key with a different custom proxy URL; re-enter the API key",
+          ),
+        };
+      }
       const resolvedKey = await resolveStoredKey(saved.credentialId, null);
       if (!resolvedKey.ok) return { type: "failed", error: resolvedKey.error };
       apiKey = resolvedKey.apiKey;

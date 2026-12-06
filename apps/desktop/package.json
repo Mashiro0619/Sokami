@@ -60,6 +60,12 @@
       "!node_modules/tree-sitter-powershell/{prebuilds,src,bindings}/**",
       "!node_modules/tree-sitter-bash/{prebuilds,src,bindings}/**",
       "!node_modules/node-pty/prebuilds/{darwin-*,linux-*,win32-arm64}/**",
+      "!node_modules/node-pty/prebuilds/win32-x64/*.pdb",
+      "!node_modules/node-pty/lib/**/*.test.js*",
+      "!node_modules/node-pty/lib/**/*.map",
+      "!node_modules/node-pty/{third_party,src,deps,scripts,build,typings}/**",
+      "!node_modules/web-tree-sitter/debug/**",
+      "!node_modules/web-tree-sitter/**/*.map",
       "!node_modules/@rolldown/binding-{darwin-*,linux-*,freebsd-*,openbsd-*,android-*,win32-arm64-*,win32-ia32-*}/**"
     ],
     "asarUnpack": [

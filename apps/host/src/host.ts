@@ -114,6 +114,7 @@ export function runHost(io: HostIo, entries: readonly ProfileEntry[]): void {
       paths: start.paths,
       ...(start.disablePlugins !== undefined ? { disablePlugins: start.disablePlugins } : {}),
       ...(start.safeModeReason !== undefined ? { safeModeReason: start.safeModeReason } : {}),
+      ...(start.supportsBrowser !== undefined ? { supportsBrowser: start.supportsBrowser } : {}),
       transport: platformTransport,
       startFailure: startFailure.promise,
       shutdown: () => {

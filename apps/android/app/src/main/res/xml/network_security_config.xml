@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Allows connecting to user-owned LAN / Tailscale / adb-reverse desktop Sokami Host endpoints
+    (arbitrary RFC1918 / 100.64.0.0/10 / 127.0.0.1 IP addresses). Kotlin code explicitly warns
+    on plaintext HTTP to non-LAN addresses, and web_fetch enforces strict DNS/IP SSRF blocking.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

@@ -54,6 +54,11 @@ class FakeRpc extends Service {
   notify(name: string, payload: unknown): void {
     this.trace.push({ notify: name, payload });
   }
+  notifyOrigin(origin: "local" | "remote", name: string, payload: unknown): void {
+    if (origin === "local") {
+      this.trace.push({ notify: name, payload });
+    }
+  }
 }
 
 class FakeCredentials extends Service {
@@ -1122,7 +1127,8 @@ test("check tests provider connectivity via list; checkModel sends a minimal req
     },
   });
   h.models.registerAdapter(adapter);
-  const draft = { providerId: provider.id, protocol: "openai-responses" as const, baseUrl: "https://draft.example/v1" };
+  // Same-origin path override reuses the saved API key; cross-origin baseUrl requires re-entering the key (P0-2).
+  const draft = { providerId: provider.id, protocol: "openai-responses" as const, baseUrl: `${BASE}/draft` };
 
   // `check` always checks the provider via list, even when the provider already has models.
   const viaSaved = await h.models.check(draft);
@@ -1229,6 +1235,24 @@ test("an endpoint takes the draft's fields when given and the saved ones when le
       ["sk-draft-0123456789", { "X-Saved": "1" }, { draft: 1 }],
     ],
   );
+  // Cross-origin baseUrl or different custom proxy cannot reuse a saved encrypted API key (P0-2).
+  const crossOrigin = await h.models.listRemoteModels({
+    providerId: provider.id,
+    protocol: "openai-completions",
+    baseUrl: "https://attacker.example/v1",
+  });
+  assert.equal(crossOrigin.type, "failed");
+  assert.equal(crossOrigin.error.code, "model.invalid_request");
+
+  const crossProxy = await h.models.listRemoteModels({
+    providerId: provider.id,
+    protocol: "openai-completions",
+    baseUrl: BASE,
+    proxy: { mode: "custom", url: "http://evil-proxy.example:8080" },
+  });
+  assert.equal(crossProxy.type, "failed");
+  assert.equal(crossProxy.error.code, "model.invalid_request");
+
   // Only the first one read the saved key.
   assert.equal(h.trace.filter((entry) => JSON.stringify(entry).includes('"credential":"get"')).length, 1);
 });

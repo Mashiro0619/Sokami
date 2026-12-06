@@ -4,7 +4,13 @@ import { existsSync } from "node:fs";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { type Context, Service } from "@deepseek-ai/cordis";
 import { SokamiError } from "@sokami/contracts";
-import { createDatabaseBackup, StorageErrorCode } from "./database.ts";
+import {
+  commitBootStable,
+  createDatabaseBackup,
+  getProtectedBackupNames,
+  MAX_RETAINED_BACKUPS,
+  StorageErrorCode,
+} from "./database.ts";
 
 export interface StorageServiceOptions {
   /** Data directory where `<dataDir>/backups/` snapshots are stored before upgrading existing plugin schemas. */
@@ -48,6 +54,11 @@ export class StorageService extends Service {
     return this.bootBackupPath;
   }
 
+  /** Commits `last_app_version` and clears pending upgrade-backup markers once Host startup reaches `bootStable`. */
+  markBootStable(): void {
+    commitBootStable(this.db, this.appVersion);
+  }
+
   /**
    * Brings one plugin's schema to the newest version the code knows, in one transaction. Throws
    * `storage.newer_schema` when the database is ahead of the code and `storage.migration_failed` when a
@@ -74,7 +85,15 @@ export class StorageService extends Service {
       const preRow = db.prepare("SELECT version FROM storage_migration WHERE plugin = ?").get(plugin);
       const preVersion = typeof preRow?.version === "number" ? preRow.version : 0;
       if (preVersion > 0 && codeVersion > preVersion) {
-        this.bootBackupPath = createDatabaseBackup(db, this.dataDirectory, this.appVersion ?? "pre-migrate", this.now);
+        const protectedNames = getProtectedBackupNames(db);
+        this.bootBackupPath = createDatabaseBackup(
+          db,
+          this.dataDirectory,
+          this.appVersion ?? "pre-migrate",
+          this.now,
+          MAX_RETAINED_BACKUPS,
+          protectedNames,
+        );
       }
     }
 

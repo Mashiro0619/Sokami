@@ -34,7 +34,7 @@ const PERMISSION_RANK: Record<PermissionMode, number> = {
 
 /** Returns true when a subagent session is owned by `@sokami/host-swarm` rather than `spawn_agent`. */
 function isSwarmOwnedSubagent(summary: SessionSummary): boolean {
-  return summary.agentRole?.startsWith("swarm:") === true;
+  return summary.agentRole !== undefined && /^swarm:/i.test(summary.agentRole);
 }
 
 /** Monotonic security invariant: a child subagent can NEVER exceed its parent's permission mode. */
@@ -51,7 +51,11 @@ const MAX_WAIT_TIMEOUT_SEC = 300;
 const MAX_REPLY_PREVIEW_CHARS = 1_600;
 
 const spawnArgsSchema = z.strictObject({
-  role: z.string().min(1).max(64),
+  role: z
+    .string()
+    .min(1)
+    .max(64)
+    .refine((value) => !/^swarm:/i.test(value.trim()), 'role must not start with reserved prefix "swarm:"'),
   task: z.string().min(1).max(16_000),
   model: z.string().min(1).max(128).optional(),
   reasoning: z.enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"]).optional(),
@@ -536,11 +540,13 @@ export class SubagentService extends Service {
       await Promise.allSettled(directChildren.map((child) => this.deps.sessions.delete(child.id)));
     }
 
-    // Clean up managed worktree owned by the deleted session (non-forced so dirty user work is never destroyed silently).
+    // Clean up managed worktree owned by the deleted session (never inherited parent worktrees or shared paths!).
     if (
       deletedSummary?.worktree !== undefined &&
+      deletedSummary.worktree.inherited !== true &&
       deletedSummary.projectId !== null &&
-      !isSwarmOwnedSubagent(deletedSummary)
+      !isSwarmOwnedSubagent(deletedSummary) &&
+      !this.deps.sessions.list().some((s) => s.id !== sessionId && s.worktree?.path === deletedSummary.worktree?.path)
     ) {
       const git = this.deps.getGit();
       if (git !== undefined) {
@@ -679,14 +685,14 @@ export class SubagentService extends Service {
         this.pendingSpawnsByParent.set(parent.id, pendingForParent + 1);
         this.pendingSpawnsTotal += 1;
 
-        let worktree: SessionWorktreeInfo | undefined;
+        let allocatedWorktree: SessionWorktreeInfo | undefined;
         let childId: SessionId | undefined;
         try {
           if (parsed.data.isolation === "worktree" && parent.projectId !== null) {
             const git = this.deps.getGit();
             if (git === undefined) return toolError("Git worktree isolation is unavailable in this Host profile.");
             const wt = await git.createManagedWorktree(parent.projectId, { slug: parsed.data.role });
-            worktree = { id: wt.worktreeId, path: wt.path, branch: wt.branch, baseBranch: wt.baseBranch };
+            allocatedWorktree = { id: wt.worktreeId, path: wt.path, branch: wt.branch, baseBranch: wt.baseBranch };
             if (execCtx.signal.aborted) {
               await git
                 .cleanupManagedWorktree(parent.projectId, { path: wt.path, deleteBranch: true, force: true })
@@ -694,6 +700,10 @@ export class SubagentService extends Service {
               return toolError("Subagent spawn cancelled because the parent turn was stopped.", "interrupted");
             }
           }
+          // P0-3: When `isolation` is `"inherit"` and parent lives inside a worktree, stay inside parent's worktree
+          // with `inherited: true` so the child never escapes to main repo root AND never deletes parent's worktree.
+          const worktree: SessionWorktreeInfo | undefined =
+            allocatedWorktree ?? (parent.worktree !== undefined ? { ...parent.worktree, inherited: true } : undefined);
 
           const childDepth = parentDepth + 1;
           const requestedInherit = parsed.data.inheritContext ?? "fresh";
@@ -772,10 +782,14 @@ export class SubagentService extends Service {
           if (childId !== undefined) {
             await this.deps.sessions.delete(childId).catch(() => {});
           }
-          if (worktree !== undefined && parent.projectId !== null) {
+          if (allocatedWorktree !== undefined && parent.projectId !== null) {
             await this.deps
               .getGit()
-              ?.cleanupManagedWorktree(parent.projectId, { path: worktree.path, deleteBranch: true, force: true })
+              ?.cleanupManagedWorktree(parent.projectId, {
+                path: allocatedWorktree.path,
+                deleteBranch: true,
+                force: true,
+              })
               .catch(() => {});
           }
           throw error;
@@ -1129,6 +1143,7 @@ export class SubagentService extends Service {
             s.kind === "subagent" &&
             s.parentSessionId === scope.sessionId &&
             s.worktree !== undefined &&
+            s.worktree.inherited !== true &&
             !isSwarmOwnedSubagent(s),
         );
 
@@ -1169,25 +1184,36 @@ export class SubagentService extends Service {
           const owned = requireOwnedChild(parsed.data.agentSessionId, execCtx.sessionId);
           if (!owned.ok) return owned.error;
           const { child } = owned;
-          if (child.worktree === undefined || child.projectId === null) {
-            return toolError(`Subagent "${child.id}" does not have an attached managed worktree.`);
+          if (child.worktree === undefined || child.worktree.inherited === true || child.projectId === null) {
+            return toolError(`Subagent "${child.id}" does not own a dedicated managed worktree.`);
           }
           if (this.isSessionRunning(child.id)) {
             return toolError(
               `Subagent "${child.id}" is still running; wait for or stop it before cleaning up its worktree.`,
             );
           }
+          const wt = child.worktree;
+          const sharingSessions = this.deps.sessions
+            .list()
+            .filter((s) => s.id !== child.id && s.worktree?.path === wt.path);
+          if (sharingSessions.length > 0 && parsed.data.force !== true) {
+            return toolError(
+              `Worktree of subagent "${child.id}" is still shared with ${sharingSessions.length} descendant session(s); stop/delete them first or pass force: true.`,
+            );
+          }
           const git = this.deps.getGit();
           if (git === undefined) return toolError("Git service is unavailable in this Host profile.");
           const deleteBranch = parsed.data.deleteBranch ?? true;
           const force = parsed.data.force ?? false;
-          const wt = child.worktree;
           const res = await git.cleanupManagedWorktree(child.projectId, {
             path: wt.path,
             deleteBranch,
             force,
           });
           this.deps.sessions.updateMeta?.(child.id, { worktree: null });
+          for (const shared of sharingSessions) {
+            this.deps.sessions.updateMeta?.(shared.id, { worktree: null });
+          }
           this.deps.getRpc()?.notify("subagents/updated", { parentSessionId: execCtx.sessionId });
           const payload = {
             agentSessionId: child.id,

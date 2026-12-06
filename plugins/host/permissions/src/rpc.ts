@@ -88,6 +88,7 @@ const respondPlanSchema: z.ZodType<ParamsOf<"plan/respond">> = z.strictObject({
 export function registerPermissionsRpc(ctx: Context, service: PermissionService): void {
   ctx.rpc.method("permission/getMode", {
     params: getModeSchema,
+    allowRemote: true,
     handler: ({ sessionId: sid }) => {
       const ceiling = service.getCeiling(sid);
       return {
@@ -100,6 +101,7 @@ export function registerPermissionsRpc(ctx: Context, service: PermissionService)
 
   ctx.rpc.method("permission/setMode", {
     params: setModeSchema,
+    allowRemote: true,
     handler: ({ sessionId: sid, mode }) => ({
       mode: service.setMode(mode, sid),
     }),
@@ -136,11 +138,13 @@ export function registerPermissionsRpc(ctx: Context, service: PermissionService)
 
   ctx.rpc.method("approval/listPending", {
     params: listPendingSchema,
+    allowRemote: true,
     handler: ({ sessionId: sid }) => service.listPending(sid),
   });
 
   ctx.rpc.method("approval/respond", {
     params: respondApprovalSchema,
+    allowRemote: true,
     handler: (params) => {
       service.respondApproval(params);
       return {};
@@ -149,6 +153,7 @@ export function registerPermissionsRpc(ctx: Context, service: PermissionService)
 
   ctx.rpc.method("clarification/respond", {
     params: respondClarificationSchema,
+    allowRemote: true,
     handler: (params) => {
       service.respondClarification(params);
       return {};
@@ -157,6 +162,7 @@ export function registerPermissionsRpc(ctx: Context, service: PermissionService)
 
   ctx.rpc.method("plan/respond", {
     params: respondPlanSchema,
+    allowRemote: true,
     handler: (params) => {
       service.respondPlan(params);
       return {};

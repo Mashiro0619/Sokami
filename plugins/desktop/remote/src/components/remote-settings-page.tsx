@@ -290,8 +290,10 @@ export function RemoteSettingsPage({
     [savedHost, savedPortText, savedTlsCert, savedTlsKey, savedOriginsText],
   );
 
-  // Sync page-leave guard synchronously and clear on unmount.
-  setDirtyState(dirty, discardDraft);
+  // Sync page-leave guard in an effect (never mutate external callbacks during render) and clear on unmount.
+  useEffect(() => {
+    setDirtyState(dirty, discardDraft);
+  }, [dirty, discardDraft, setDirtyState]);
   useEffect(() => () => setDirtyState(false, () => {}), [setDirtyState]);
 
   const activeExpiry = view.issuedCode?.expiresAt ?? view.status?.activePairingCode?.expiresAt ?? null;

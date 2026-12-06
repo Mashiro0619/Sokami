@@ -109,6 +109,9 @@ interface TabEntry {
   canGoForward: boolean;
   lastError: string | null;
   pendingBlockReason: string | null;
+  pendingBlockNavSeq: number;
+  navSeq: number;
+  opQueue: Promise<void>;
   popupTimestamps: number[];
   consoleLogs: BrowserConsoleEntry[];
   networkErrors: BrowserNetworkErrorEntry[];
@@ -362,10 +365,13 @@ function buildSnapshotScript(options: {
             let cur = parent;
             while (cur && cur !== target.parentElement) {
               if (isSensitiveEl(cur)) return NodeFilter.FILTER_REJECT;
+              if (cur.hasAttribute('hidden')) return NodeFilter.FILTER_REJECT;
+              const cst = window.getComputedStyle(cur);
+              if (cst.display === 'none' || cst.visibility === 'hidden' || cst.opacity === '0') {
+                return NodeFilter.FILTER_REJECT;
+              }
               cur = cur.parentElement;
             }
-            const st = window.getComputedStyle(parent);
-            if (st.display === 'none' || st.visibility === 'hidden') return NodeFilter.FILTER_REJECT;
             return NodeFilter.FILTER_ACCEPT;
           }
         });
@@ -418,10 +424,21 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
   const windowViewportSeq = new WeakMap<BrowserWindow, number>();
   const trackedWindows = new WeakSet<BrowserWindow>();
   const activeTimers = new Set<ReturnType<typeof setTimeout>>();
+  const sessionDefaultTab = new Map<string, string>();
   const freeEphemeralSlots: number[] = Array.from({ length: MAX_TABS }, (_v, i) => i);
   let activeTabId: string | null = null;
   let disposed = false;
   let notifyTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /** Serializes mutating/DOM operations on one tab so concurrent subagents never interleave refs or nav state (P1-8). */
+  function runTabSerial<T>(tab: TabEntry, fn: () => Promise<T>): Promise<T> {
+    const next = tab.opQueue.then(fn, fn);
+    tab.opQueue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
 
   function assertAlive(tab: TabEntry, signal?: AbortSignal): void {
     if (signal?.aborted) {
@@ -546,6 +563,7 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
     if (isMainFrame) {
       tab.lastError = reason;
       tab.pendingBlockReason = reason;
+      tab.pendingBlockNavSeq = tab.navSeq;
     }
     pushRing(
       tab.pageErrors,
@@ -578,6 +596,16 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
     } catch {
       if (isSensitiveInternalHostname(lower)) {
         return `Blocked internal metadata-like host "${lower}" (DNS resolution failed)`;
+      }
+      // P1-4: Under direct (non-proxied) connectivity, fail closed on DNS resolution errors instead of fail-open.
+      try {
+        const proxyStr = await targetSession.resolveProxy(`https://${lower}/`);
+        const isDirect = proxyStr.trim() === "" || proxyStr.trim().toUpperCase().startsWith("DIRECT");
+        if (isDirect) {
+          return `Blocked host "${lower}": DNS resolution failed on direct connection`;
+        }
+      } catch {
+        return `Blocked host "${lower}": DNS and proxy resolution failed`;
       }
       return null;
     }
@@ -645,7 +673,10 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
                 callback({});
               }
             },
-            () => callback({}),
+            () => {
+              // Fail closed if DNS check promise rejects unexpectedly (P1-4).
+              callback({ cancel: true });
+            },
           );
           return;
         }
@@ -719,9 +750,27 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
     }
   }
 
+  function detachWindowActiveTab(owner: BrowserWindow): void {
+    const currentId = windowActiveTab.get(owner);
+    if (currentId === undefined) return;
+    windowActiveTab.delete(owner);
+    const tab = tabs.get(currentId);
+    if (tab !== undefined && tab.attachedWindow === owner) {
+      detachTabFromWindow(tab);
+    }
+  }
+
   function trackWindow(owner: BrowserWindow): void {
     if (trackedWindows.has(owner)) return;
     trackedWindows.add(owner);
+    // P1-10: Detach native WebContentsView immediately on renderer reload (Ctrl+R) or crash so it never floats over #boot.
+    const wc = owner.webContents;
+    wc.on("did-start-navigation", (_event, _url, isInPlace, isMainFrame) => {
+      if (isMainFrame && !isInPlace) detachWindowActiveTab(owner);
+    });
+    wc.on("render-process-gone", () => {
+      detachWindowActiveTab(owner);
+    });
     owner.on("closed", () => {
       const currentId = windowActiveTab.get(owner);
       windowActiveTab.delete(owner);
@@ -742,8 +791,9 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
     tab.canGoForward = nav.canGoForward();
   }
 
-  function resolveTab(tabId?: string): TabEntry {
-    const id = tabId ?? activeTabId;
+  function resolveTab(tabId?: string, sessionId?: string): TabEntry {
+    const sessionBound = sessionId !== undefined ? sessionDefaultTab.get(sessionId) : undefined;
+    const id = tabId ?? (sessionBound !== undefined && tabs.has(sessionBound) ? sessionBound : activeTabId);
     if (id === null) {
       throw new BrowserManagerError("platform.browser_not_found", "No browser tab is open");
     }
@@ -878,6 +928,9 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
       canGoForward: false,
       lastError: null,
       pendingBlockReason: null,
+      pendingBlockNavSeq: 0,
+      navSeq: 0,
+      opQueue: Promise.resolve(),
       popupTimestamps: [],
       consoleLogs: [],
       networkErrors: [],
@@ -1040,6 +1093,12 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
       log.warn("browser", "isolated browser tab process gone", { tabId: id, reason: details.reason });
       emitTabsChanged(true);
     });
+    // P1-9: Clean up tab metadata and recycle ephemeral partition slot if WebContents is destroyed externally.
+    wc.once("destroyed", () => {
+      if (!tab.disposed) {
+        void closeTab(id).catch(() => {});
+      }
+    });
 
     emitTabsChanged(true);
     return tab;
@@ -1084,13 +1143,36 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
         if (!started) return;
         done();
       };
+      const expectedNavSeq = tab.navSeq;
+      let abortGraceTimer: ReturnType<typeof setTimeout> | undefined;
+      const takeBlockReason = (): string | null => {
+        if (tab.pendingBlockReason !== null && tab.pendingBlockNavSeq === expectedNavSeq) {
+          const reason = tab.pendingBlockReason;
+          tab.pendingBlockReason = null;
+          return reason;
+        }
+        return null;
+      };
       const onFail = (_event: unknown, code: number, desc: string, _url: string, isMainFrame: boolean): void => {
         if (!isMainFrame) return;
         if (code === -3) {
-          if (tab.pendingBlockReason !== null) {
-            const reason = tab.pendingBlockReason;
-            tab.pendingBlockReason = null;
-            failFn(new BrowserManagerError("platform.browser_blocked", reason));
+          const blocked = takeBlockReason();
+          if (blocked !== null) {
+            failFn(new BrowserManagerError("platform.browser_blocked", blocked));
+            return;
+          }
+          // P2-4: Reject ERR_ABORTED promptly instead of hanging for the full 15–30s navigation timeout.
+          if (started && abortGraceTimer === undefined) {
+            abortGraceTimer = setTimeout(() => {
+              abortGraceTimer = undefined;
+              const lateBlocked = takeBlockReason();
+              if (lateBlocked !== null) {
+                failFn(new BrowserManagerError("platform.browser_blocked", lateBlocked));
+              } else {
+                failFn(new BrowserManagerError("platform.browser_failed", "Navigation was aborted (ERR_ABORTED)"));
+              }
+            }, 80);
+            activeTimers.add(abortGraceTimer);
           }
           return;
         }
@@ -1099,24 +1181,31 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
       const onGone = (_event: unknown, details: { reason: string }): void => {
         failFn(new BrowserManagerError("platform.browser_failed", `Renderer process gone: ${details.reason}`));
       };
-      const onDestroyed = (): void => done();
+      const onDestroyed = (): void => {
+        failFn(new BrowserManagerError("platform.browser_failed", "Browser tab closed during navigation"));
+      };
       const onAbort = (): void => {
         failFn(new BrowserManagerError("platform.browser_timeout", "Navigation was cancelled"));
       };
       const timer = setTimeout(() => {
-        if (tab.pendingBlockReason !== null) {
-          const reason = tab.pendingBlockReason;
-          tab.pendingBlockReason = null;
-          failFn(new BrowserManagerError("platform.browser_blocked", reason));
+        const blocked = takeBlockReason();
+        if (blocked !== null) {
+          failFn(new BrowserManagerError("platform.browser_blocked", blocked));
           return;
         }
-        done();
+        // P2-4: Never silently succeed on navigation timeout.
+        failFn(new BrowserManagerError("platform.browser_timeout", `Navigation timed out after ${timeoutMs}ms`));
       }, timeoutMs);
       activeTimers.add(timer);
 
       cleanup = () => {
         clearTimeout(timer);
         activeTimers.delete(timer);
+        if (abortGraceTimer !== undefined) {
+          clearTimeout(abortGraceTimer);
+          activeTimers.delete(abortGraceTimer);
+          abortGraceTimer = undefined;
+        }
         signal?.removeEventListener("abort", onAbort);
         wc.removeListener("did-start-navigation", onStartNav);
         wc.removeListener("did-navigate", onCommit);
@@ -1190,6 +1279,7 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
       }
     }
     assertAlive(tab, opts.signal);
+    tab.navSeq += 1;
     tab.lastError = null;
     tab.pendingBlockReason = null;
     if (opts.reveal) emitReveal(tab.id);
@@ -1253,6 +1343,9 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
     tab.disposed = true;
     tabs.delete(tabId);
     tabByWebContentsId.delete(tab.webContentsId);
+    for (const [sid, boundTabId] of sessionDefaultTab) {
+      if (boundTabId === tabId) sessionDefaultTab.delete(sid);
+    }
     detachTabFromWindow(tab);
     // Update `activeTabId` synchronously BEFORE any await so concurrent calls never hit a dangling tab ID.
     if (activeTabId === tabId) {
@@ -1276,11 +1369,30 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
           // Ignore DevTools close race.
         }
       }
-      try {
-        wc.close();
-      } catch {
-        // Ignore teardown race.
-      }
+      // P1-9: Await actual `destroyed` event (with short timeout) BEFORE wiping & recycling ephemeral slot
+      // so `pagehide` / IndexedDB flushes cannot leak state into the next incognito tab.
+      await new Promise<void>((resolveDestroyed) => {
+        if (wc.isDestroyed()) {
+          resolveDestroyed();
+          return;
+        }
+        let settled = false;
+        const finish = (): void => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          activeTimers.delete(timer);
+          resolveDestroyed();
+        };
+        const timer = setTimeout(finish, 1_500);
+        activeTimers.add(timer);
+        wc.once("destroyed", finish);
+        try {
+          wc.close();
+        } catch {
+          finish();
+        }
+      });
     }
     emitTabsChanged(true);
 
@@ -1414,8 +1526,7 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
     return { x: found.x, y: found.y, tag: found.tag, name: found.name };
   }
 
-  async function handleAct(params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
-    const tab = resolveTab(parseOptionalString(params, "tabId"));
+  async function handleAct(tab: TabEntry, params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
     assertAlive(tab, signal);
     const kind = parseOptionalString(params, "kind") ?? "";
     const ref = parseOptionalString(params, "ref");
@@ -1658,8 +1769,7 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
     }
   }
 
-  async function handleEval(params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
-    const tab = resolveTab(parseOptionalString(params, "tabId"));
+  async function handleEval(tab: TabEntry, params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
     assertAlive(tab, signal);
     const expression = parseOptionalString(params, "expression");
     if (expression === undefined || expression.trim() === "") {
@@ -1809,6 +1919,18 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
         detachTabFromWindow(previousTab);
       }
       if (targetTab.attachedWindow !== null && targetTab.attachedWindow !== ownerWindow) {
+        // P1-3: Multi-window arbitration — never allow an unfocused background window to steal the view
+        // away from the currently focused window; return a cached snapshot so it stays rendered until focused.
+        if (targetTab.attachedWindow.isFocused() && !ownerWindow.isFocused()) {
+          const snap = targetTab.cachedSnapshot;
+          if (snap !== null && snap.url === targetTab.url) {
+            return {
+              snapshotDataUrl: `data:${snap.mimeType};base64,${snap.dataBase64}`,
+              snapshotTabId: targetTab.id,
+            };
+          }
+          return {};
+        }
         detachTabFromWindow(targetTab);
       }
       if (targetTab.attachedWindow !== ownerWindow) {
@@ -1842,6 +1964,7 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
 
         case "createTab": {
           const rawUrl = parseOptionalString(params, "url");
+          const sessionId = parseOptionalString(params, "sessionId");
           const ephemeral = parseOptionalBoolean(params, "ephemeral") === true;
           const activate = parseOptionalBoolean(params, "activate") !== false;
           const reveal = parseOptionalBoolean(params, "reveal") !== false;
@@ -1852,29 +1975,44 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
             }
           }
           const tab = createTabSync({ ephemeral, activate });
+          if (sessionId !== undefined) sessionDefaultTab.set(sessionId, tab.id);
           if (rawUrl !== undefined && rawUrl.trim() !== "" && rawUrl.trim() !== "about:blank") {
-            const summary = await navigateTab(tab, rawUrl, {
-              waitUntil: "load",
-              timeoutMs: 15_000,
-              reveal,
-              ...(signal !== undefined ? { signal } : {}),
-            });
-            return { tab: summary, activeTabId };
+            try {
+              const summary = await runTabSerial(tab, () =>
+                navigateTab(tab, rawUrl, {
+                  waitUntil: "load",
+                  timeoutMs: 15_000,
+                  reveal,
+                  ...(signal !== undefined ? { signal } : {}),
+                }),
+              );
+              return { tab: summary, activeTabId };
+            } catch (err) {
+              // P2-4: Roll back empty orphan tab when initial navigation fails or is cancelled.
+              await closeTab(tab.id).catch(() => {});
+              throw err;
+            }
           }
           if (reveal) emitReveal(tab.id);
           return { tab: summaryOf(tab), activeTabId };
         }
 
         case "activateTab": {
-          const tab = resolveTab(parseOptionalString(params, "tabId"));
+          const sessionId = parseOptionalString(params, "sessionId");
+          const tab = resolveTab(parseOptionalString(params, "tabId"), sessionId);
           activeTabId = tab.id;
+          if (sessionId !== undefined) sessionDefaultTab.set(sessionId, tab.id);
           emitTabsChanged(true);
           if (parseOptionalBoolean(params, "reveal") === true) emitReveal(tab.id);
           return { tab: summaryOf(tab), activeTabId };
         }
 
         case "closeTab": {
-          const tabId = parseOptionalString(params, "tabId") ?? activeTabId;
+          const sessionId = parseOptionalString(params, "sessionId");
+          const sessionBound = sessionId !== undefined ? sessionDefaultTab.get(sessionId) : undefined;
+          const tabId =
+            parseOptionalString(params, "tabId") ??
+            (sessionBound !== undefined && tabs.has(sessionBound) ? sessionBound : activeTabId);
           if (tabId === null) return { closed: false, activeTabId: null };
           return closeTab(tabId);
         }
@@ -1915,6 +2053,7 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
           );
           const reveal = parseOptionalBoolean(params, "reveal") !== false;
           const requestedTabId = parseOptionalString(params, "tabId");
+          const sessionId = parseOptionalString(params, "sessionId");
 
           if (navAction === "goto") {
             if (rawUrl === undefined || rawUrl.trim() === "") {
@@ -1924,108 +2063,135 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
             if (!check.ok) {
               throw new BrowserManagerError("platform.browser_blocked", check.reason);
             }
+            const sessionBound = sessionId !== undefined ? sessionDefaultTab.get(sessionId) : undefined;
+            const autoCreated =
+              requestedTabId === undefined &&
+              !(sessionBound !== undefined && tabs.has(sessionBound)) &&
+              !(activeTabId !== null && tabs.has(activeTabId));
             const tab =
               requestedTabId !== undefined
-                ? resolveTab(requestedTabId)
-                : activeTabId !== null && tabs.has(activeTabId)
-                  ? (tabs.get(activeTabId) as TabEntry)
-                  : createTabSync({ activate: true });
-            const summary = await navigateTab(tab, rawUrl, {
-              waitUntil,
-              timeoutMs,
-              reveal,
-              ...(signal !== undefined ? { signal } : {}),
-            });
-            return { tab: summary, activeTabId };
+                ? resolveTab(requestedTabId, sessionId)
+                : sessionBound !== undefined && tabs.has(sessionBound)
+                  ? (tabs.get(sessionBound) as TabEntry)
+                  : activeTabId !== null && tabs.has(activeTabId)
+                    ? (tabs.get(activeTabId) as TabEntry)
+                    : createTabSync({ activate: true });
+            if (sessionId !== undefined) sessionDefaultTab.set(sessionId, tab.id);
+            try {
+              const summary = await runTabSerial(tab, () =>
+                navigateTab(tab, rawUrl, {
+                  waitUntil,
+                  timeoutMs,
+                  reveal,
+                  ...(signal !== undefined ? { signal } : {}),
+                }),
+              );
+              return { tab: summary, activeTabId };
+            } catch (err) {
+              if (autoCreated) {
+                await closeTab(tab.id).catch(() => {});
+              }
+              throw err;
+            }
           }
 
-          const tab = resolveTab(requestedTabId);
-          const wc = tab.view.webContents;
-          if (navAction === "back") {
-            if (wc.navigationHistory.canGoBack()) {
+          const tab = resolveTab(requestedTabId, sessionId);
+          return runTabSerial(tab, async () => {
+            const wc = tab.view.webContents;
+            tab.navSeq += 1;
+            tab.pendingBlockReason = null;
+            if (navAction === "back") {
+              if (wc.navigationHistory.canGoBack()) {
+                const waiter = createNavigationWaiter(tab, waitUntil, timeoutMs, signal);
+                wc.navigationHistory.goBack();
+                try {
+                  await waiter.promise;
+                } finally {
+                  waiter.cancel();
+                }
+              }
+            } else if (navAction === "forward") {
+              if (wc.navigationHistory.canGoForward()) {
+                const waiter = createNavigationWaiter(tab, waitUntil, timeoutMs, signal);
+                wc.navigationHistory.goForward();
+                try {
+                  await waiter.promise;
+                } finally {
+                  waiter.cancel();
+                }
+              }
+            } else if (navAction === "reload") {
               const waiter = createNavigationWaiter(tab, waitUntil, timeoutMs, signal);
-              wc.navigationHistory.goBack();
+              wc.reload();
               try {
                 await waiter.promise;
               } finally {
                 waiter.cancel();
               }
+            } else if (navAction === "stop") {
+              wc.stop();
+              tab.loading = false;
+            } else {
+              throw new BrowserManagerError("platform.browser_failed", `Unsupported navigate action: ${navAction}`);
             }
-          } else if (navAction === "forward") {
-            if (wc.navigationHistory.canGoForward()) {
-              const waiter = createNavigationWaiter(tab, waitUntil, timeoutMs, signal);
-              wc.navigationHistory.goForward();
-              try {
-                await waiter.promise;
-              } finally {
-                waiter.cancel();
-              }
+            if (!tab.disposed && !wc.isDestroyed()) {
+              const liveUrl = wc.getURL();
+              if (liveUrl !== "") tab.url = liveUrl;
+              tab.title = wc.getTitle();
+              tab.loading = wc.isLoading();
+              syncNavFlags(tab);
             }
-          } else if (navAction === "reload") {
-            const waiter = createNavigationWaiter(tab, waitUntil, timeoutMs, signal);
-            wc.reload();
-            try {
-              await waiter.promise;
-            } finally {
-              waiter.cancel();
-            }
-          } else if (navAction === "stop") {
-            wc.stop();
-            tab.loading = false;
-          } else {
-            throw new BrowserManagerError("platform.browser_failed", `Unsupported navigate action: ${navAction}`);
-          }
-          if (!tab.disposed && !wc.isDestroyed()) {
-            const liveUrl = wc.getURL();
-            if (liveUrl !== "") tab.url = liveUrl;
-            tab.title = wc.getTitle();
-            tab.loading = wc.isLoading();
-            syncNavFlags(tab);
-          }
-          emitTabsChanged(true);
-          return { tab: summaryOf(tab), activeTabId };
+            emitTabsChanged(true);
+            return { tab: summaryOf(tab), activeTabId };
+          });
         }
 
         case "snapshot": {
-          const tab = resolveTab(parseOptionalString(params, "tabId"));
-          const includeAxTree = parseOptionalBoolean(params, "includeAxTree") !== false;
-          const includeText = parseOptionalBoolean(params, "includeText") !== false;
-          const selector = parseOptionalString(params, "selector");
-          const maxNodes = Math.max(10, Math.min(300, Math.round(parseOptionalNumber(params, "maxNodes") ?? 120)));
-          const maxTextChars = Math.max(
-            200,
-            Math.min(32_000, Math.round(parseOptionalNumber(params, "maxTextChars") ?? 8_000)),
-          );
-          const domSnap = await runInIsolatedWorld<Record<string, unknown>>(
-            tab,
-            buildSnapshotScript({
-              includeText,
-              ...(selector !== undefined && selector !== "" ? { selector } : {}),
-              maxRefs: MAX_SNAPSHOT_REFS,
-              maxTextChars,
-            }),
-            8_000,
-            signal,
-          );
-          if (typeof domSnap.error === "string") {
-            throw new BrowserManagerError("platform.browser_failed", domSnap.error);
-          }
-          const ax = includeAxTree ? await getAxTreeText(tab, maxNodes, signal) : null;
-          return {
-            tabId: tab.id,
-            ...domSnap,
-            ...(ax !== null ? { axTree: ax.text, axNodeCount: ax.count, axTruncated: ax.truncated } : {}),
-          };
+          const tab = resolveTab(parseOptionalString(params, "tabId"), parseOptionalString(params, "sessionId"));
+          return runTabSerial(tab, async () => {
+            const includeAxTree = parseOptionalBoolean(params, "includeAxTree") !== false;
+            const includeText = parseOptionalBoolean(params, "includeText") !== false;
+            const selector = parseOptionalString(params, "selector");
+            const maxNodes = Math.max(10, Math.min(300, Math.round(parseOptionalNumber(params, "maxNodes") ?? 120)));
+            const maxTextChars = Math.max(
+              200,
+              Math.min(32_000, Math.round(parseOptionalNumber(params, "maxTextChars") ?? 8_000)),
+            );
+            const domSnap = await runInIsolatedWorld<Record<string, unknown>>(
+              tab,
+              buildSnapshotScript({
+                includeText,
+                ...(selector !== undefined && selector !== "" ? { selector } : {}),
+                maxRefs: MAX_SNAPSHOT_REFS,
+                maxTextChars,
+              }),
+              8_000,
+              signal,
+            );
+            if (typeof domSnap.error === "string") {
+              throw new BrowserManagerError("platform.browser_failed", domSnap.error);
+            }
+            const ax = includeAxTree ? await getAxTreeText(tab, maxNodes, signal) : null;
+            return {
+              tabId: tab.id,
+              ...domSnap,
+              ...(ax !== null ? { axTree: ax.text, axNodeCount: ax.count, axTruncated: ax.truncated } : {}),
+            };
+          });
         }
 
-        case "act":
-          return handleAct(params, signal);
+        case "act": {
+          const tab = resolveTab(parseOptionalString(params, "tabId"), parseOptionalString(params, "sessionId"));
+          return runTabSerial(tab, () => handleAct(tab, params, signal));
+        }
 
-        case "eval":
-          return handleEval(params, signal);
+        case "eval": {
+          const tab = resolveTab(parseOptionalString(params, "tabId"), parseOptionalString(params, "sessionId"));
+          return runTabSerial(tab, () => handleEval(tab, params, signal));
+        }
 
         case "diagnostics": {
-          const tab = resolveTab(parseOptionalString(params, "tabId"));
+          const tab = resolveTab(parseOptionalString(params, "tabId"), parseOptionalString(params, "sessionId"));
           const clear = parseOptionalBoolean(params, "clear") === true;
           const level = parseOptionalString(params, "level");
           const consoleLogs =
@@ -2063,7 +2229,7 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
         }
 
         case "screenshot": {
-          const tab = resolveTab(parseOptionalString(params, "tabId"));
+          const tab = resolveTab(parseOptionalString(params, "tabId"), parseOptionalString(params, "sessionId"));
           const rawFmt = parseOptionalString(params, "format");
           const format = rawFmt === "jpeg" ? "jpeg" : "png";
           const quality = parseOptionalNumber(params, "quality");
@@ -2093,6 +2259,7 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
     dispose() {
       if (disposed) return;
       disposed = true;
+      sessionDefaultTab.clear();
       notifyTimer = undefined;
       for (const timer of activeTimers) clearTimeout(timer);
       activeTimers.clear();

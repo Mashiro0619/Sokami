@@ -282,9 +282,18 @@ export class PermissionService extends Service {
     let ceiling: PermissionMode | undefined;
     while (cursor !== undefined && cursor !== null && !visited.has(cursor)) {
       visited.add(cursor);
-      const ancestorMode = this.deps.store.getSessionMode(cursor) ?? this.getDefaultMode();
+      const ancestorSummary = sessions.getSummary(cursor);
+      const storedAncestorMode = this.deps.store.getSessionMode(cursor);
+      if (ancestorSummary === undefined && storedAncestorMode === undefined) {
+        // P1-11: Intermediate ancestor session was deleted and its mode row cleared.
+        // Fail closed — NEVER fall back to a permissive global `defaultMode` that lets descendants escalate!
+        const ownStored = this.deps.store.getSessionMode(sessionId) ?? "plan";
+        ceiling = ceiling === undefined ? ownStored : clampPermissionMode(ceiling, ownStored);
+        break;
+      }
+      const ancestorMode = storedAncestorMode ?? this.getDefaultMode();
       ceiling = ceiling === undefined ? ancestorMode : clampPermissionMode(ceiling, ancestorMode);
-      cursor = sessions.getSummary(cursor)?.parentSessionId;
+      cursor = ancestorSummary?.parentSessionId;
     }
     return ceiling;
   }
@@ -1229,6 +1238,7 @@ export class PermissionService extends Service {
         const isExecute = tool.category === "execute";
         return this.guardInternalMeta({
           ...base,
+          sessionModelId,
           isWrite: isExecute || (tool.category === "write" && target.readOnly !== true),
           ...(isExecute ? { forceAskRiskLevel: "high", askRiskLevel: "high" } : {}),
           ...(target.command === undefined ? {} : { command: target.command }),
@@ -1292,6 +1302,7 @@ export class PermissionService extends Service {
     forceAskReason?: string;
     mode: PermissionMode;
     projectId: ProjectId | null;
+    sessionModelId?: ModelId | undefined;
     execCtx: Parameters<ToolGuard>[0]["ctx"];
     planDenyReason?: string;
     forceAskRiskLevel?: RiskLevel;
@@ -1330,6 +1341,31 @@ export class PermissionService extends Service {
         ...(input.command === undefined ? {} : { command: input.command }),
       });
     }
+    if (
+      isWrite &&
+      toolName === "browser_act" &&
+      mode === "auto_review" &&
+      ruleVerdict !== "allow" &&
+      this.resolveGuardianModelId(input.sessionModelId) !== undefined
+    ) {
+      return this.reviewWithGuardian({
+        execCtx,
+        sessionModelId: input.sessionModelId,
+        toolName,
+        summary,
+        denyPrefix: "Guardian denied browser interaction",
+        manualApproval: (guardianSummary) => ({
+          execCtx,
+          projectId,
+          toolName,
+          summary,
+          riskLevel: "medium",
+          reason: `Browser interaction "${summary}" requires confirmation (${guardianSummary})`,
+          sessionKey,
+          canAlwaysAllow: false,
+        }),
+      });
+    }
     if (isWrite && mode === "ask" && ruleVerdict !== "allow") {
       return this.requestManualApproval({
         execCtx,
@@ -1354,6 +1390,7 @@ export class PermissionService extends Service {
     forceAskReason?: string;
     mode: PermissionMode;
     projectId: ProjectId | null;
+    sessionModelId?: ModelId | undefined;
     execCtx: Parameters<ToolGuard>[0]["ctx"];
   }): Promise<ToolGuardDecision> {
     const { toolName, isolation, workspace, summary, forceAsk, forceAskReason, mode, projectId, execCtx } = input;
@@ -1387,7 +1424,7 @@ export class PermissionService extends Service {
         sessionKey,
       });
     }
-    if (createsWorktree && mode === "ask" && writeVerdict !== "allow" && readVerdict !== "allow") {
+    if (createsWorktree && mode === "ask" && writeVerdict !== "allow") {
       return this.requestManualApproval({
         execCtx,
         projectId,

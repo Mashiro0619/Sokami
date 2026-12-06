@@ -542,7 +542,14 @@ function MarkdownCode({ node, className, children, "data-block": isBlock, ...res
   const codeText = trimTrailingNewlines(extractCodeText(children));
   const meta = parseCodeFenceMeta(className, metastring);
   const lang = meta.language.toLowerCase();
-  const renderSource = () => <MarkdownCodeBlock codeText={codeText} className={className} metastring={metastring} />;
+  // P2-7: Restore user-facing `language-math` when displaying source/streaming for `preserveFencedMathPlugin` blocks.
+  const displayClassName =
+    lang === "sokami-math" && typeof className === "string"
+      ? className.replace(/\blanguage-sokami-math\b/gu, "language-math")
+      : className;
+  const renderSource = () => (
+    <MarkdownCodeBlock codeText={codeText} className={displayClassName} metastring={metastring} />
+  );
 
   if (lang === "mermaid") {
     return (

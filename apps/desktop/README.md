@@ -9,7 +9,7 @@
 
 ## 结构
 
-三段代码运行在两个进程里，分属三个 TypeScript 程序（[四份 tsconfig](../../docs/conventions.md#typescript)）；Host 的入口在 [`apps/host`](../host/README.md)，由这个包一起构建。
+三段代码运行在两个进程里，与独立 Web 端一起由全仓[五份 tsconfig](../../docs/conventions.md#typescript) 检查（`tsconfig.host.json`、`tsconfig.desktop.json`、`tsconfig.desktop-test.json`、`tsconfig.web.json`、`tsconfig.preload.json`）；Host 的入口在 [`apps/host`](../host/README.md)，由这个包一起构建。
 
 | 部分 | 运行在 | TypeScript 程序 | 产物 |
 |---|---|---|---|
@@ -26,32 +26,45 @@ apps/desktop/
   build/                     打包用的资源：icon.ico
   packaging/
     after-extract.ts         electron-builder 的 afterExtract 钩子：去掉 Electron 的默认应用
+    installer.nsh            自定义 NSIS 卸载页（默认保留数据、可选安全清空，按 `$LANGUAGE` 切换中英文）
+    uninst-helper.ps1        迭代式防重解析点/联接点穿透与 Known Folder 守卫的卸载清理脚本
+    package-win.ts           Windows 三件套打包入口（NSIS + Portable + Zip）
   src/
     shared/
       ipc.ts                 IPC 通道名与每个通道的参数、返回类型；主进程与 preload 共用，只有类型和常量
       bridge.ts              SokamiBridge 的类型；preload 与渲染入口共用
     main/
-      index.ts               启动步骤与退出
+      index.ts               启动步骤、多窗口管理与退出
+      boot-guard.ts          崩溃循环检测与 `--safe-mode` 守卫
+      browser-manager.ts     内置隔离 `WebContentsView` 多标签浏览器管理与遮挡仲裁
+      browser-url.ts         内置浏览器 URL/协议/SSRF 校验
       data-root.ts           数据根目录、bootstrap.json 与分离的 Electron 运行时路径
+      external-ide.ts        Windows 外部 IDE 探测与拉起
       home-migration.ts      候选目标目录检查、业务数据迁移与切换
       log.ts                 logs/main-<日期>.log
+      notifications.ts       Windows 原生通知句柄生命周期与点击直达
       window-state.ts        window-state.json 的读写与校验
       window.ts              建窗口、标题栏、应用菜单
+      tray.ts                系统托盘、隐藏窗口计数与多语言菜单
+      updater.ts             三件套多形态更新器（SHA-512 校验与受控 GitHub Releases 重定向）
       security.ts            页面自己的源、协议的处理函数、导航与权限的处理
       host-process.ts        启动、监管、结束 Host
       platform.ts            平台连接在主进程的一端
       profile-patch.ts       读 profile.patch.json，把读不懂的情况变成启动失败的报告
       ipc.ts                 ipcMain 的处理函数：来源核对、参数校验
       fonts.ts               Windows 字体枚举（经 koffi 调用 gdi32 EnumFontFamiliesExW）
-      strings.ts             系统对话框用的文案
+      strings.ts             系统对话框用的中英文文案
     preload/
       index.ts               window.sokami
     renderer/
       index.html             带内容安全策略的页面；id 为 root 与 boot 的两个容器
       main.tsx               渲染入口
+      external-plugins.ts    外部插件桌面模块加载与 HMR 事务挂载
+      shared-modules.ts      外部插件共享单例模块表（冻结导出）
+      zod-csp.ts             严格 CSP 下的 Zod v4 `jitless` 初始化
       startup.ts             启动的流程：Host 的状态、时限、失败原因的判定
       views.tsx              启动视图与启动失败视图
-      strings.ts             两个视图的词典
+      strings.ts             两个视图的中英文词典
       style.css              引入 @sokami/ui-desktop 的样式
 ```
 
@@ -492,7 +505,7 @@ const patch = await bridge.profilePatch();
 const { result } = await assemble(ctx, [...fixed, ...resolveProfile(desktopEntries, patch, "desktop")]);
 ```
 
-- `native` 与 `connection` 不在清单里，不导出 `Config`，`apply` 收到的就是这里给的对象（[组合](../../docs/subsystems/plugins.md#组合)）。两个链接对象的类型归它们自己：`NativeLink`、`ConnectionLink`。清单是其余 15 个桌面插件。
+- `native` 与 `connection` 不在清单里，不导出 `Config`，`apply` 收到的就是这里给的对象（[组合](../../docs/subsystems/plugins.md#组合)）。两个链接对象的类型归它们自己：`NativeLink`、`ConnectionLink`。默认组合清单是其余 34 个桌面插件。
 - 入口不调用 `host.connect()`，也不碰端口：取得端口并握手是 `connection` 的 `apply` 做的事，握手成功后 `ctx.host` 才出现，依赖它的插件随之启动。
 - 入口不经 `i18n` 插件取文案，不经 `ctx.native` 调用系统能力：两个视图在插件体系起不来时也要能显示，所以它们直接用入口自己的词典和 `window.sokami`。
 
@@ -547,6 +560,8 @@ const { result } = await assemble(ctx, [...fixed, ...resolveProfile(desktopEntri
 | `storage.newer_schema` | 数据由更新版本的 Sokami 创建，当前版本无法读取。 |
 | `storage.open_failed` | 无法打开数据库。 |
 | `storage.migration_failed` | 数据升级失败，数据保持原样。 |
+| `storage.backup_failed` | 升级前自动备份数据库失败，未修改原数据。 |
+| `protocol.forbidden` | 当前连接无权调用该 RPC 方法。 |
 | `logger.open_failed` | 无法写入日志文件。 |
 
 - 这张表的键是字符串字面量，对应 Host 的 [`storage`](../../plugins/host/storage/README.md) 与 [`logger`](../../plugins/host/logger/README.md) 在启动时抛出的 `SokamiError`。入口在桌面那个 TypeScript 程序里，引用不到 Host 插件包根的类型，所以键不受类型约束；新增一种启动时的错误码而没有加文案时，界面显示的是那句带 `{message}` 的通用原因。
@@ -690,7 +705,7 @@ electron-builder 的配置在 `package.json` 的 `build` 字段：
 - `afterExtract` 补上 electron-builder 在这种用法下跳过的清理。它自己下载 Electron 时会删掉 `resources\default_app.asar`（Electron 的默认应用：找不到 `app.asar` 时启动的就是它）和 `version` 文件；给了 `electronDist` 就原样保留（读 `app-builder-lib` 的 `ElectronFramework.js`）。钩子在 Electron 复制过来之后、应用文件放进去之前删掉这两个。钩子是 TypeScript 文件，由 Node 直接加载；只处理 Windows 的目录布局，别的平台直接报错。打包后实测（2026-11-24）：`resources\` 里只有 `app.asar` 与 `elevate.exe`；写进 `Sokami.exe` 的 asar 完整性清单从两条（`app.asar`、`default_app.asar`）变成只有 `app.asar` 一条；产物的复制品照常走完下表“打包后的产物走完整流程”那一行。
 - 产物在 `apps/desktop/release/`，包含 Windows x64 全套产物：NSIS 安装包（按用户安装、可改安装目录，`Sokami Setup <版本>.exe`）、单文件便携版（`Sokami <版本> Portable.exe`）、绿色压缩包（`Sokami-<版本>-win.zip`）与解包目录 `win-unpacked/`。`nsis` 与 `npmRebuild` 两项照探针。
 - `appId` 是 `com.mashiro.sokami`，与 Android 的应用 ID 相同：一个产品在各平台用同一个标识，两个平台的标识各在各的命名空间里，不会相撞。它决定安装后的标识（卸载项、开始菜单与任务栏对窗口的归并），首次分发之后不能改；项目所有者在 2026-11-25 确认了这个取值。
-- 图标是 `build/icon.ico`（W01 起是占位图标）。没有证书时跳过签名。签名、fuses、自动更新属于[首次分发](#v04-起)。
+- 图标是 `build/icon.ico`（W01 起是占位图标）。没有证书时跳过签名。正式代码签名证书与图标定稿见[首次公开分发前](#首次公开分发前)。
 
 哪些在探针里实际运行过，哪些没有：
 
@@ -759,17 +774,16 @@ electron-builder 的配置在 `package.json` 的 `build` 字段：
 
 ## 限制与后续
 
-- 只有一个窗口，关闭它即退出应用。没有托盘，没有后台常驻。
+- 已支持多窗口共享同一 Host 进程、系统托盘（含后台运行保护与按窗口跟踪隐藏状态）、`electronFuses` 9 位加固、三件套多形态更新器（含 SHA-512 校验与 GitHub Releases 受控重定向）、自定义 NSIS 安全卸载页与 `zh-CN` / `en-US` 双语界面及主进程对话框。
 - Host 退出后不自动重启；重新启动不重新读补丁。补丁写错时要重新打开应用，启动失败视图没有“重试”。
 - 结束不回应的 Host 只有启动失败视图的“重试”这一条路；工作台出现之后 Host 不回应时，界面只有等待，要结束它只能退出应用，主进程等 10 秒后结束进程。
 - 启动失败视图与 Host 意外退出的提示条都拿不到 Host 标准错误的内容，只有退出码。原文在 `logs/main-<日期>.log` 里。
 - 渲染入口显示的每一次启动失败都经 `reportStartupFailure` 写进主进程的日志。装配成功之后界面一侧的记录走桌面的 `logger`，不走这个接口。
 - 系统关机或注销时 Windows 不保证等应用收尾，Host 可能在轮次结束之前被结束。没有专门的处理，没有结束的轮次由下次启动的补记处理。
-- 界面只有 `zh-CN`，主进程的系统对话框也是。
 
-### v0.4 起
+### 首次公开分发前
 
-首次分发时处理代码签名、Electron fuses、自动更新、应用图标与安装器的定稿，设计见[分发与外部插件](../../.agents/notes/proposed/feature/2026-11-16-distribution-and-external-plugins.md)，安全方面的条目见[安全页](../../docs/subsystems/security.md#v04-起)。
+代码签名证书、正式应用图标定稿、Electron 45.x 最新补丁升级与干净 Windows 虚拟机安装/卸载向导点击验收，设计见[分发与外部插件](../../.agents/notes/proposed/feature/2026-11-16-distribution-and-external-plugins.md)，安全方面的条目见[安全页](../../docs/subsystems/security.md#v04-起)。
 
 ### Android
 

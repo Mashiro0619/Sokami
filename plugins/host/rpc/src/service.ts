@@ -10,6 +10,8 @@ import { type ConnectionId, type ConnectionOrigin, type RpcCall, type RpcHub, to
 /** How a Host plugin defines one RPC method: a strict params schema and the handler. */
 export interface MethodDefinition<M extends MethodName> {
   params: z.ZodType<ParamsOf<M>>;
+  /** Whether authenticated remote connections (`origin === "remote"`) may call this method. Defaults to `false`. */
+  allowRemote?: boolean;
   /** Keep it synchronous when it can be: a non-promise result is written out without any await around it. */
   handler: (params: ParamsOf<M>, call: RpcCall) => ResultOf<M> | Promise<ResultOf<M>>;
 }
@@ -28,11 +30,15 @@ export class RpcService extends Service {
     const hub = this.hub;
     // `this.ctx` is the caller's context, so the registration is undone when the caller unloads.
     return this.ctx.effect(() =>
-      hub.register(name, (raw) => {
-        const parsed = definition.params.safeParse(raw);
-        if (!parsed.success) return { ok: false, issues: toParamIssues(parsed.error) };
-        return { ok: true, run: (call) => definition.handler(parsed.data, call) };
-      }),
+      hub.register(
+        name,
+        (raw) => {
+          const parsed = definition.params.safeParse(raw);
+          if (!parsed.success) return { ok: false, issues: toParamIssues(parsed.error) };
+          return { ok: true, run: (call) => definition.handler(parsed.data, call) };
+        },
+        { allowRemote: definition.allowRemote === true },
+      ),
     );
   }
 

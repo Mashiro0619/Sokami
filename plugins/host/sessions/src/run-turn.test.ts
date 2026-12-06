@@ -90,6 +90,11 @@ class FakeRpc extends Service {
     this.trace.push({ kind: "notify", name, payload: structuredClone(payload) });
     this.onNotify?.(name, payload);
   }
+  notifyOrigin(origin: "local" | "remote", name: string, payload: unknown): void {
+    if (origin === "local") {
+      this.notify(name, payload);
+    }
+  }
   notifyTopic(topic: string, name: string, payload: unknown): void {
     this.trace.push({ kind: "topic", topic, name, payload: structuredClone(payload) });
     this.onNotify?.(name, payload);

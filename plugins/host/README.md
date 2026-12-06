@@ -109,22 +109,23 @@
 | `tool-files` | — | — | — | — |
 | `tool-shell` | — | `tool-shell.*` | — | `shell/*` |
 | `tool-web` | — | `tool-web.enabled`、`tool-web.allowLocalhost`、`tool-web.allowTunFakeIp` | — | — |
-| `permissions` | `permissions_rule`、`permissions_session_mode` | `permissions.defaultMode`、`permissions.guardianModel`、`permissions.guardianTimeoutMs`、`permissions.fullAccessDangerConfirm` | — | `permission/*`、`approval/*`、`clarification/*`、`plan/*` |
+| `browser` | — | `browser.enabled` | —（转发至桌面主进程隔离分区 `WebContentsView`） | `browser/*`（仅本地连接） |
+| `permissions` | `permissions_rule`、`permissions_session_mode` | `permissions.defaultMode`、`permissions.guardianModel`、`permissions.guardianReasoning`、`permissions.guardianTimeoutMs`、`permissions.fullAccessDangerConfirm` | — | `permission/*`、`approval/*`、`clarification/*`、`plan/*` |
 | `prompts` | `prompts_template`、`prompts_preset` | — | — | `prompt/*` |
-| `sessions` | `sessions_event`、`sessions_summary`、`sessions_draft`、`sessions_queued_message` | `sessions.autoTitle`、`sessions.titleModel`、`sessions.compactionEnabled`、`sessions.compactionThreshold`、`sessions.compactionModel` | `data/workspaces/<sessionId>/`（无项目会话临时工作区） | `session/*`、`turn/*`、`draft/*` |
+| `sessions` | `sessions_event`、`sessions_summary`、`sessions_draft`、`sessions_queued_message` | `sessions.autoTitle`、`sessions.titleModel`、`sessions.titleReasoning`、`sessions.compactionEnabled`、`sessions.compactionThreshold`、`sessions.compactionModel`、`sessions.compactionReasoning`、`sessions.cacheWarmingEnabled` | `data/workspaces/<sessionId>/`（无项目会话临时工作区） | `session/*`、`turn/*`、`draft/*` |
 | `changes` | `changes_turn`、`changes_file` | — | `data/changes/<sessionId>/`（按 SHA-256 存快照） | `changes/*` |
 | `workspace` | — | — | — | `workspace/*` |
 | `terminals` | — | `terminals.defaultShell` | — | `terminal/*` |
 | `git` | — | — | `data/worktrees/<projectId>/`（托管 Worktree 池） | `git/*` |
 | `diagnostics` | — | `diagnostics.enabled`、`diagnostics.autoAfterEdit`、`diagnostics.customCommand`、`diagnostics.trustedProjects` | — | `diagnostics/*` |
 | `references` | — | — | — | `reference/*` |
-| `skills` | — | `skills.disabled`、`skills.extraDirs`、`skills.trustedProjects` | —（扫描用户/项目/自定义目录中的 `SKILL.md`） | `skills/*` |
+| `skills` | — | `skills.disabledKeys`、`skills.extraDirs`、`skills.trustedProjectDigests` | —（扫描用户/项目/自定义目录中的 `SKILL.md`） | `skills/*` |
 | `mcp` | `mcp_server`、`mcp_project_trust`、`mcp_tool_policy`、`mcp_oauth_token` | `mcp.deferThreshold` | —（凭据经 `ctx.credentials` 落盘） | `mcp/*` |
 | `hooks` | `hooks_project_trust`、`hooks_run_log` | `hooks.enabled`、`hooks.compatClaudeSettings` | `data/hooks.json` | `hooks/*` |
-| `subagents` | — | — | — | `subagents/*` |
-| `swarm` | `swarm_team`、`swarm_member`、`swarm_message`、`swarm_task` | `swarm.enabled`、`swarm.maxWorkers`、`swarm.stallThresholdSec` | —（复用 `git` 托管 Worktree） | `swarm/*` |
+| `subagents` | — | `subagents.maxDepth`、`subagents.maxConcurrent`、`subagents.defaultModel` | — | `subagents/*` |
+| `swarm` | `swarm_team`、`swarm_member`、`swarm_message`、`swarm_task` | `swarm.enabled`、`swarm.maxWorkers`、`swarm.maxDepth`、`swarm.stallThresholdSec` | —（复用 `git` 托管 Worktree） | `swarm/*` |
 | `memory` | `memory_tombstone`、`memory_distill_watermark` | `memory.distillationEnabled`、`memory.distillationModel` | `data/memory/`、`data/projects/<projectId>/memory/` | `memory/*` |
-| `search` | — | `search.modelToolEnabled` | `data/search-index.db`（独立 FTS5 衍生索引库） | `search/*` |
+| `search` | — | `search.modelToolEnabled`、`search.modelToolDefaultScope` | `data/search-index.db`（独立 FTS5 衍生索引库） | `search/*` |
 | `plugin-manager` | — | —（外部插件使用 `ext.<id>.*` / `view.ext.<id>.*`） | `plugins/`（`registry.json`、`compatibility.json`、`.compiled/`、`.sokami-types/`） | `plugin/*` |
 | `remote` | `remote_device` | `remote.enabled`、`remote.host`、`remote.port`、`remote.serveWeb`、`remote.tlsCertPath`、`remote.tlsKeyPath`、`remote.allowedOrigins` | —（静态 Web 端目录由 `platform.paths().webRoot` 传入） | `remote/*` |
 

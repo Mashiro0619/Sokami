@@ -1,0 +1,45 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, it } from "node:test";
+import { transformDevCsp } from "../../electron.vite.config.ts";
+import { createArtifactStageStore } from "./security.ts";
+
+describe("createArtifactStageStore (true LRU + byte cap + release)", () => {
+  it("refreshes recency on serve() and evicts the least-recently-used entry under count and byte caps", () => {
+    const store = createArtifactStageStore({ maxEntries: 2, maxSingleBytes: 1024, maxTotalBytes: 2048 });
+    const u1 = store.stage({ html: "<html>1</html>", kind: "html" });
+    const u2 = store.stage({ html: "<html>2</html>", kind: "html" });
+    // Access u1 so u2 becomes the LRU victim.
+    assert.equal(store.serve({ method: "GET", url: u1 }).status, 200);
+    const u3 = store.stage({ html: "<html>3</html>", kind: "html" });
+    assert.equal(store.serve({ method: "GET", url: u1 }).status, 200);
+    assert.equal(store.serve({ method: "GET", url: u2 }).status, 404);
+    assert.equal(store.serve({ method: "GET", url: u3 }).status, 200);
+
+    // Byte cap evicts older entries even when count limit has room.
+    const small = createArtifactStageStore({ maxEntries: 10, maxSingleBytes: 100, maxTotalBytes: 120 });
+    const a = small.stage({ html: "a".repeat(70), kind: "html" });
+    const b = small.stage({ html: "b".repeat(70), kind: "html" });
+    assert.equal(small.serve({ method: "GET", url: a }).status, 404);
+    assert.equal(small.serve({ method: "GET", url: b }).status, 200);
+    assert.equal(small.release(b), true);
+    assert.equal(small.serve({ method: "GET", url: b }).status, 404);
+
+    assert.throws(() => small.stage({ html: "x".repeat(101), kind: "html" }), /exceeds maximum stage size/);
+  });
+});
+
+describe("renderer CSP & transformDevCsp", () => {
+  it("keeps strict font-src 'self' in production and emits zero duplicate font-src directives in dev", () => {
+    const html = readFileSync(resolve(import.meta.dirname, "../renderer/index.html"), "utf8");
+    assert.match(html, /font-src 'self';/);
+    assert.doesNotMatch(html, /font-src[^;]*data:/);
+
+    const devHtml = transformDevCsp(html);
+    const fontSrcMatches = devHtml.match(/\bfont-src\b/g) ?? [];
+    assert.equal(fontSrcMatches.length, 1);
+    assert.match(devHtml, /font-src 'self' sokami:\/\/app;/);
+    assert.match(devHtml, /connect-src 'self' sokami:\/\/app;/);
+  });
+});

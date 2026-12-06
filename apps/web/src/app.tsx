@@ -184,7 +184,7 @@ export function App() {
   const [theme, setTheme] = useState<"dark" | "light">(() => loadInitialTheme());
   const [creds, setCreds] = useState<StoredCreds | null>(() => loadStoredCreds());
   const [authErrorReason, setAuthErrorReason] = useState<AuthFailureReason | null>(null);
-  const [initialUrl] = useState<string>(() => defaultServerUrl());
+  const [initialUrl, setInitialUrl] = useState<string>(() => defaultServerUrl());
 
   const [connState, setConnState] = useState<ConnectionSnapshot>({
     phase: "disconnected",
@@ -206,6 +206,7 @@ export function App() {
   const [clarifications, setClarifications] = useState<PendingClarification[]>([]);
   const [plans, setPlans] = useState<PendingPlan[]>([]);
   const [swarm, setSwarm] = useState<SwarmSnapshot | null>(null);
+  const [queuedCount, setQueuedCount] = useState(0);
   const [activeTab, setActiveTab] = useState<"chat" | "swarm">("chat");
 
   const [search, setSearch] = useState("");
@@ -225,9 +226,12 @@ export function App() {
 
   const clientRef = useRef<SokamiRemoteClient | null>(null);
   const activeSessionRef = useRef<SessionId | null>(null);
+  const sessionsRef = useRef<readonly SessionSummary[]>([]);
+  sessionsRef.current = sessions;
   const swarmRef = useRef<SwarmSnapshot | null>(null);
   swarmRef.current = swarm;
   const sendingRef = useRef(false);
+  const tRef = useRef<(key: WebMessageKey, params?: Record<string, string | number>) => string>(() => "");
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const nearBottomRef = useRef(true);
@@ -235,6 +239,34 @@ export function App() {
   const swarmSeqRef = useRef(0);
 
   const t = useMemo(() => createTranslator(locale), [locale]);
+  tRef.current = t;
+
+  const resetClientState = useCallback((): void => {
+    subSeqRef.current += 1;
+    swarmSeqRef.current += 1;
+    activeSessionRef.current = null;
+    sendingRef.current = false;
+    setSessions([]);
+    setProjects([]);
+    setProviders([]);
+    setActiveSessionId(null);
+    setContent(null);
+    setSessionLoadError(null);
+    setSwarm(null);
+    setQueuedCount(0);
+    setApprovals([]);
+    setClarifications([]);
+    setPlans([]);
+    setActiveTab("chat");
+    setSearch("");
+    setComposer("");
+    setSending(false);
+    setStopping(false);
+    setDeleteTarget(null);
+    setNewModalOpen(false);
+    setDrawerOpen(false);
+    setBannerError(null);
+  }, []);
 
   useEffect(() => {
     document.documentElement.lang = locale;
@@ -312,10 +344,11 @@ export function App() {
       const seq = ++subSeqRef.current;
       setSessionLoadError(null);
       try {
-        const [sub, modeRes, pendingRes] = await Promise.all([
+        const [sub, modeRes, pendingRes, queueRes] = await Promise.all([
           client.request("session/subscribe", { sessionId }),
           client.request("permission/getMode", { sessionId }),
           client.request("approval/listPending", {}),
+          client.request("turn/queueList", { sessionId }).catch(() => ({ messages: [] })),
         ]);
         if (clientRef.current !== client || seq !== subSeqRef.current || activeSessionRef.current !== sessionId) return;
         setContent(sub);
@@ -323,6 +356,7 @@ export function App() {
         setApprovals(pendingRes.approvals);
         setClarifications(pendingRes.clarifications);
         setPlans(pendingRes.plans);
+        setQueuedCount(queueRes.messages.length);
         await refreshSwarm(client, sessionId);
       } catch (error) {
         if (clientRef.current !== client || seq !== subSeqRef.current || activeSessionRef.current !== sessionId) return;
@@ -347,10 +381,14 @@ export function App() {
     const offStatus = client.onStatus((snap) => {
       if (disposed || clientRef.current !== client) return;
       setConnState(snap);
+      if (snap.phase !== "connected") {
+        setStopping(false);
+      }
       if (snap.authFailure !== null) {
         if (snap.authFailure === "revoked" || snap.authFailure === "unauthorized") {
           clearStoredToken();
         }
+        resetClientState();
         setAuthErrorReason(snap.authFailure);
         setCreds(null);
       }
@@ -438,6 +476,38 @@ export function App() {
       client.onNotification("modelProvider/removed", ({ providerId }) => {
         setProviders((prev) => prev.filter((p) => p.id !== providerId));
       }),
+      client.onNotification("model/updated", ({ model }) => {
+        setProviders((prev) =>
+          prev.map((provider) => {
+            if (provider.id !== model.providerId) return provider;
+            const exists = provider.models.some((m) => m.id === model.id);
+            const models = exists
+              ? provider.models.map((m) => (m.id === model.id ? model : m))
+              : [...provider.models, model];
+            return { ...provider, models };
+          }),
+        );
+      }),
+      client.onNotification("model/removed", ({ modelId, providerId }) => {
+        setProviders((prev) =>
+          prev.map((provider) =>
+            provider.id !== providerId
+              ? provider
+              : { ...provider, models: provider.models.filter((m) => m.id !== modelId) },
+          ),
+        );
+      }),
+      client.onNotification("session/queueUpdated", ({ sessionId, messages }) => {
+        if (sessionId !== activeSessionRef.current) return;
+        setQueuedCount(messages.length);
+      }),
+      client.onNotification("session/queueBlocked", ({ sessionId, text, reason }) => {
+        if (sessionId !== activeSessionRef.current) return;
+        setBannerError(tRef.current("chat.queueBlocked", { reason }));
+        if (text.trim().length > 0) {
+          setComposer((prev) => (prev.trim().length === 0 ? text : `${prev}\n${text}`));
+        }
+      }),
       client.onNotification("turn/started", ({ sessionId, seq, turn }) => {
         if (sessionId !== activeSessionRef.current) return;
         setContent((prev) => (prev === null ? prev : applyTurnStarted(prev, seq, turn)));
@@ -488,8 +558,19 @@ export function App() {
         const cur = activeSessionRef.current;
         const currentTeam = swarmRef.current?.team;
         if (cur === null) return;
-        // Match both root sessions AND worker/subagent sessions belonging to the active Swarm!
-        if (rootSessionId !== cur && currentTeam?.rootSessionId !== rootSessionId && currentTeam?.id !== swarmId) {
+        // Walk `parentSessionId` chain so worker/subagent sessions match even before initial swarm load finishes.
+        let ancestor: SessionId | undefined = cur;
+        let matchesLineage = false;
+        const visited = new Set<SessionId>();
+        while (ancestor !== undefined && !visited.has(ancestor)) {
+          visited.add(ancestor);
+          if (ancestor === rootSessionId) {
+            matchesLineage = true;
+            break;
+          }
+          ancestor = sessionsRef.current.find((s) => s.id === ancestor)?.parentSessionId;
+        }
+        if (!matchesLineage && currentTeam?.rootSessionId !== rootSessionId && currentTeam?.id !== swarmId) {
           return;
         }
         if (swarmDebounce !== undefined) clearTimeout(swarmDebounce);
@@ -510,7 +591,7 @@ export function App() {
       client.dispose();
       if (clientRef.current === client) clientRef.current = null;
     };
-  }, [creds, loadSessionDetail, refreshSwarm]);
+  }, [creds, loadSessionDetail, refreshSwarm, resetClientState]);
 
   // Follow streaming updates only when user is already near the bottom of the chat timeline.
   useEffect(() => {
@@ -534,6 +615,7 @@ export function App() {
     setActiveTab("chat");
     setContent(null);
     setSwarm(null);
+    setQueuedCount(0);
     setSessionLoadError(null);
     setStopping(false);
     nearBottomRef.current = true;
@@ -544,16 +626,8 @@ export function App() {
 
   const handleLogout = (): void => {
     clearStoredToken();
-    activeSessionRef.current = null;
+    resetClientState();
     setAuthErrorReason(null);
-    setSessions([]);
-    setContent(null);
-    setSessionLoadError(null);
-    setActiveSessionId(null);
-    setSwarm(null);
-    setApprovals([]);
-    setClarifications([]);
-    setPlans([]);
     setCreds(null);
   };
 
@@ -572,6 +646,7 @@ export function App() {
         onToggleTheme={toggleTheme}
         onAuthenticated={({ serverOrigin, token, remember }) => {
           setAuthErrorReason(null);
+          setInitialUrl(serverOrigin);
           saveCreds(serverOrigin, token, remember);
           setCreds({ serverOrigin, token });
         }}
@@ -1187,6 +1262,11 @@ export function App() {
                   className="max-h-40 w-full resize-none bg-transparent text-sm text-fg outline-none"
                 />
                 <div className="flex items-center justify-end gap-1.5">
+                  {queuedCount > 0 ? (
+                    <span className="mr-auto rounded-md bg-surface-2 px-2 py-0.5 text-xs text-muted">
+                      {t("chat.queuedCount", { count: queuedCount })}
+                    </span>
+                  ) : null}
                   {runningTurn !== null ? (
                     <>
                       <button

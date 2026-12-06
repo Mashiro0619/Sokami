@@ -27,6 +27,8 @@ export interface StartMessage {
   disablePlugins?: boolean;
   /** Reason safe mode was activated for this run. */
   safeModeReason?: SafeModeReason;
+  /** Whether the hosting platform provides the isolated built-in Electron browser (`false` in headless daemon). */
+  supportsBrowser?: boolean;
 }
 
 /** Sent once per GUI connection the page asks for, together with that connection's port. */
@@ -56,4 +58,5 @@ export const startMessageSchema: z.ZodType<StartMessage> = z.strictObject({
   consoleLog: z.boolean(),
   disablePlugins: z.boolean().exactOptional(),
   safeModeReason: safeModeReasonSchema.exactOptional(),
+  supportsBrowser: z.boolean().exactOptional(),
 });

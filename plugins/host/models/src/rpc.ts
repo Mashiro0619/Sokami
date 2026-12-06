@@ -11,7 +11,7 @@ import {
 } from "@sokami/contracts";
 import { z } from "zod";
 import { API_KEY_ENV_PATTERN, BASE_URL_MAX_LENGTH, isValidEndpointUrl, isValidProxyUrl } from "./endpoint.ts";
-import { MODEL_PROTOCOLS, ModelLimits } from "./protocol.ts";
+import { MODEL_PROTOCOLS, ModelLimits, type ModelProvider, type ProviderProxy } from "./protocol.ts";
 import type { ModelRequests } from "./requests.ts";
 import type { ConfigStore } from "./store.ts";
 
@@ -300,13 +300,44 @@ export const modelCheckSchema: z.ZodType<ParamsOf<"model/check">> = z.strictObje
   protocol: protocol.exactOptional(),
 });
 
+function stripProxyUrlCredentials(raw: string): string {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.username !== "" || parsed.password !== "") {
+      parsed.username = "";
+      parsed.password = "";
+      return parsed.toString();
+    }
+    return raw;
+  } catch {
+    return "";
+  }
+}
+
+/** Strips sensitive custom HTTP headers and proxy credentials before exposing provider metadata to remote clients. */
+export function sanitizeProviderForRemote(provider: ModelProvider): ModelProvider {
+  const proxy: ProviderProxy =
+    provider.proxy.mode === "custom"
+      ? { mode: "custom", url: stripProxyUrlCredentials(provider.proxy.url) }
+      : provider.proxy;
+  return {
+    ...provider,
+    headers: {},
+    proxy,
+  };
+}
+
 /** Registers the provider and model RPC methods. */
 export function registerRpc(ctx: Context, store: ConfigStore, requests: ModelRequests): void {
   ctx.rpc.method("modelProvider/list", {
     params: providerListSchema,
-    handler: async () => {
+    allowRemote: true,
+    handler: async (_params, call) => {
       await store.probeCredentials({ notify: false });
-      return { providers: store.listProviders() };
+      const providers = store.listProviders();
+      return {
+        providers: call.origin === "remote" ? providers.map(sanitizeProviderForRemote) : providers,
+      };
     },
   });
   ctx.rpc.method("modelProvider/create", {

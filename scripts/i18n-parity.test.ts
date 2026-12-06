@@ -11,6 +11,9 @@ const REPO_ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const DESKTOP_PLUGINS_DIR = join(REPO_ROOT, "plugins", "desktop");
 const I18N_PLACEHOLDER_RE = /\{([A-Za-z][A-Za-z0-9]*)\}/g;
 const STRINGS_PLACEHOLDER_RE = /\{(\w+)\}/g;
+const HAN_CHAR_RE = /\p{Script=Han}/u;
+/** Explicit native language autonym keys allowed to contain Chinese script in `en-US` dictionaries. */
+const ALLOWED_EN_AUTONYM_KEYS: ReadonlySet<string> = new Set(["shell.about.languageZh", "sidebar.langZh"]);
 
 type MessageEntry = string | { readonly [form: string]: string | undefined; readonly other: string };
 
@@ -47,6 +50,9 @@ function assertTablesMatch(
     if (typeof eVal === "string") {
       if (typeof zVal !== "string") assert.fail(`${label}: ${key} should be PluralForms in en-US`);
       assert.ok(eVal.trim().length > 0, `${label}: ${key} is empty in en-US`);
+      if (!ALLOWED_EN_AUTONYM_KEYS.has(key)) {
+        assert.equal(HAN_CHAR_RE.test(eVal), false, `${label}: untranslated CJK text in en-US key ${key} ("${eVal}")`);
+      }
       assert.deepEqual(
         extractPlaceholders(eVal, pattern),
         basePlaceholders,
@@ -69,6 +75,13 @@ function assertTablesMatch(
       for (const [form, text] of Object.entries(eVal)) {
         if (typeof text !== "string") continue;
         assert.ok(text.trim().length > 0, `${label}: ${key}.${form} is empty in en-US`);
+        if (!ALLOWED_EN_AUTONYM_KEYS.has(key)) {
+          assert.equal(
+            HAN_CHAR_RE.test(text),
+            false,
+            `${label}: untranslated CJK text in en-US plural ${key}.${form} ("${text}")`,
+          );
+        }
         for (const token of extractPlaceholders(text, pattern)) {
           assert.ok(allowedSet.has(token), `${label}: unexpected placeholder {${token}} on plural ${key}.${form}`);
         }
@@ -152,5 +165,14 @@ describe("i18n zh-CN / en-US dictionary parity", () => {
     assert.ok(Object.keys(zh).length > 50, "expected ext.acp keys");
     assertTablesMatch(fileLabel, zh, en);
     assert.match(src, /ctx\.i18n\.register\("en-US",\s*EN_US\)/);
+  });
+
+  it("keeps apps/web/src/i18n.ts zhCN and enUS dictionaries aligned without untranslated CJK", async () => {
+    const webMod = (await import(pathToFileURL(join(REPO_ROOT, "apps", "web", "src", "i18n.ts")).href)) as {
+      zhCN: Record<string, string>;
+      enUS: Record<string, string>;
+    };
+    assert.ok(Object.keys(webMod.zhCN).length >= 140, "expected apps/web i18n keys");
+    assertTablesMatch("apps/web/src/i18n.ts", webMod.zhCN, webMod.enUS, I18N_PLACEHOLDER_RE);
   });
 });

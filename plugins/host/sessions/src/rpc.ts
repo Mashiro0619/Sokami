@@ -8,6 +8,7 @@ import {
   type ProjectId,
   type QueuedMessageId,
   type SessionId,
+  SokamiError,
   type TurnId,
 } from "@sokami/contracts";
 import { z } from "zod";
@@ -170,14 +171,20 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
   const rpc = ctx.rpc;
   rpc.method("session/list", {
     params: sessionListSchema,
+    allowRemote: true,
     handler: () => ({ sessions: sessions.list() }),
   });
   rpc.method("session/create", {
     params: sessionCreateSchema,
-    handler: (params) =>
-      params.executor !== undefined && params.executor !== null
+    allowRemote: true,
+    handler: (params, call) => {
+      if (call.origin === "remote" && params.executor !== undefined && params.executor !== null) {
+        throw new SokamiError("permission.forbidden", "External executors can only be attached from local connections");
+      }
+      return params.executor !== undefined && params.executor !== null
         ? sessions.createAsync(params).then((session) => ({ session }))
-        : { session: sessions.create(params) },
+        : { session: sessions.create(params) };
+    },
   });
   rpc.method("session/setExecutor", {
     params: sessionSetExecutorSchema,
@@ -185,6 +192,7 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
   });
   rpc.method("session/rename", {
     params: sessionRenameSchema,
+    allowRemote: true,
     handler: ({ sessionId: id, title }) => ({ session: sessions.rename(id, title) }),
   });
   rpc.method("session/updateMeta", {
@@ -208,6 +216,7 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
   });
   rpc.method("session/setModel", {
     params: sessionSetModelSchema,
+    allowRemote: true,
     handler: ({ sessionId: id, modelId: model, protocol, reasoning }) => ({
       session: sessions.setModel(id, model, reasoning, protocol ?? null),
     }),
@@ -218,6 +227,7 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
   });
   rpc.method("session/delete", {
     params: sessionDeleteSchema,
+    allowRemote: true,
     handler: async ({ sessionId: id }) => {
       await sessions.delete(id);
       return {};
@@ -225,10 +235,12 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
   });
   rpc.method("session/subscribe", {
     params: sessionSubscribeSchema,
+    allowRemote: true,
     handler: ({ sessionId: id, afterSeq }, call) => sessions.subscribe(call.connection, id, afterSeq),
   });
   rpc.method("session/unsubscribe", {
     params: sessionUnsubscribeSchema,
+    allowRemote: true,
     handler: ({ sessionId: id }, call) => {
       sessions.unsubscribe(call.connection, id);
       return {};
@@ -250,6 +262,7 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
   });
   rpc.method("turn/start", {
     params: turnStartSchema,
+    allowRemote: true,
     handler: ({ sessionId: id, input }) =>
       sessions.hasBeforeUserMessageHooks()
         ? sessions.startTurnAsync(id, input).then((turnId) => ({ turnId }))
@@ -257,6 +270,7 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
   });
   rpc.method("turn/interrupt", {
     params: turnInterruptSchema,
+    allowRemote: true,
     handler: async ({ sessionId: id, turnId: turn }) => {
       await sessions.interruptTurn(id, turn);
       return {};
@@ -275,6 +289,7 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
   });
   rpc.method("turn/enqueue", {
     params: turnEnqueueSchema,
+    allowRemote: true,
     handler: ({ sessionId: id, text, attachments, mode }) => ({
       message: sessions.enqueueTurn(id, {
         text,
@@ -285,6 +300,7 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
   });
   rpc.method("turn/queueList", {
     params: turnQueueListSchema,
+    allowRemote: true,
     handler: ({ sessionId: id }) => ({ messages: sessions.listQueue(id) }),
   });
   rpc.method("turn/queueUpdate", {

@@ -6,7 +6,14 @@ import type {} from "@sokami/host-platform";
 import { openDatabase } from "./database.ts";
 import { StorageService } from "./service.ts";
 
-export { createDatabaseBackup, MAX_RETAINED_BACKUPS, StorageErrorCode } from "./database.ts";
+export {
+  commitBootStable,
+  compareAppSemver,
+  createDatabaseBackup,
+  MAX_RETAINED_BACKUPS,
+  STALE_BACKUP_TMP_AGE_MS,
+  StorageErrorCode,
+} from "./database.ts";
 export type { Migration, StorageService, StorageServiceOptions } from "./service.ts";
 
 declare module "@deepseek-ai/cordis" {
@@ -44,5 +51,16 @@ export function apply(ctx: Context): void {
     }
     db.close();
   });
-  new StorageService(ctx, db, Date.now, { dataDirectory: dataDir, appVersion, initialBackupPath });
+  const service = new StorageService(ctx, db, Date.now, { dataDirectory: dataDir, appVersion, initialBackupPath });
+  if (typeof ctx.platform.onBootStable === "function") {
+    ctx.effect(() =>
+      ctx.platform.onBootStable(() => {
+        try {
+          service.markBootStable();
+        } catch (error) {
+          logger.warn("failed to commit storage bootStable metadata", { error });
+        }
+      }),
+    );
+  }
 }

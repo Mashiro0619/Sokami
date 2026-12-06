@@ -8,21 +8,22 @@ import { defineConfig } from "electron-vite";
 import type { Plugin } from "vite";
 
 /**
- * The dev server's page gets a relaxed policy: React Fast Refresh needs the inline preamble script that
- * `@vitejs/plugin-react` injects. Built pages keep the policy written in index.html.
+ * Rewrites the production `<meta>` CSP for the Vite dev server without emitting duplicate directives (P2-1).
+ * React Fast Refresh requires `'unsafe-inline'` for its inline preamble script in dev only.
  */
+export function transformDevCsp(html: string): string {
+  return html
+    .replace("script-src 'self';", "script-src 'self' 'unsafe-inline' sokami://app;")
+    .replace("style-src 'self' 'unsafe-inline';", "style-src 'self' 'unsafe-inline' sokami://app;")
+    .replace("img-src 'self' data:;", "img-src 'self' data: sokami://app; connect-src 'self' sokami://app;")
+    .replace("font-src 'self';", "font-src 'self' sokami://app;");
+}
+
 function devContentSecurityPolicy(): Plugin {
   return {
     name: "sokami:dev-csp",
     apply: "serve",
-    transformIndexHtml: (html) =>
-      html
-        .replace("script-src 'self';", "script-src 'self' 'unsafe-inline' sokami://app;")
-        .replace("style-src 'self' 'unsafe-inline';", "style-src 'self' 'unsafe-inline' sokami://app;")
-        .replace(
-          "img-src 'self' data:;",
-          "img-src 'self' data: sokami://app; font-src 'self' sokami://app; connect-src 'self' sokami://app;",
-        ),
+    transformIndexHtml: transformDevCsp,
   };
 }
 
@@ -84,7 +85,11 @@ export default defineConfig({
   },
   renderer: {
     root: resolve(import.meta.dirname, "src/renderer"),
-    build: { rollupOptions: { input: { index: resolve(import.meta.dirname, "src/renderer/index.html") } } },
+    build: {
+      // Never inline font files (e.g. KaTeX_Size3-Regular.woff2) as `data:` URIs so production keeps strict `font-src 'self'`.
+      assetsInlineLimit: (filePath) => (/\.(?:woff2?|ttf|otf|eot)(?:\?.*)?$/iu.test(filePath) ? false : undefined),
+      rollupOptions: { input: { index: resolve(import.meta.dirname, "src/renderer/index.html") } },
+    },
     plugins: [react(), tailwindcss(), devContentSecurityPolicy(), devLicensesMiddleware()],
   },
 });

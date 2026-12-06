@@ -84,6 +84,23 @@ export function toWebSocketUrl(origin: string): string {
   return parsed.toString();
 }
 
+async function readRetryAfterSeconds(res: Response, fallback: number): Promise<number> {
+  const headerRaw = res.headers.get("retry-after");
+  if (headerRaw !== null && headerRaw.trim().length > 0) {
+    const parsed = Number(headerRaw);
+    if (Number.isFinite(parsed) && parsed > 0) return Math.ceil(parsed);
+  }
+  const body = (await res.json().catch(() => null)) as { retryAfterSeconds?: unknown } | null;
+  if (
+    typeof body?.retryAfterSeconds === "number" &&
+    Number.isFinite(body.retryAfterSeconds) &&
+    body.retryAfterSeconds > 0
+  ) {
+    return Math.ceil(body.retryAfterSeconds);
+  }
+  return fallback;
+}
+
 /** Exchanges a single-use pairing code for a long-lived device bearer token via `POST /api/pair`. */
 export async function pairWithHost(serverOrigin: string, code: string, deviceName: string): Promise<PairResult> {
   try {
@@ -94,11 +111,11 @@ export async function pairWithHost(serverOrigin: string, code: string, deviceNam
       body: JSON.stringify({ code: code.trim(), deviceName: deviceName.trim() }),
     });
     if (res.status === 429) {
-      const retryHeader = Number(res.headers.get("retry-after") ?? "60");
+      const retryAfterSeconds = await readRetryAfterSeconds(res, 60);
       return {
         ok: false,
         kind: "rate_limited",
-        retryAfterSeconds: Number.isFinite(retryHeader) && retryHeader > 0 ? Math.ceil(retryHeader) : 60,
+        retryAfterSeconds,
         message: "Rate limited",
       };
     }
@@ -153,6 +170,8 @@ export class SokamiRemoteClient {
   private conn: Connection | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   private countdownTimer: ReturnType<typeof setInterval> | undefined;
+  private probeAbort: AbortController | null = null;
+  private generation = 0;
   private attempt = 0;
   private disposed = false;
   private everConnected = false;
@@ -252,7 +271,16 @@ export class SokamiRemoteClient {
     }
   }
 
+  private cancelProbe(): void {
+    if (this.probeAbort !== null) {
+      this.probeAbort.abort();
+      this.probeAbort = null;
+    }
+  }
+
   private teardownSocket(): void {
+    this.generation += 1;
+    this.cancelProbe();
     const oldConn = this.conn;
     const oldSock = this.socket;
     this.conn = null;
@@ -271,6 +299,9 @@ export class SokamiRemoteClient {
 
   private openSocket(): void {
     if (this.disposed) return;
+    this.clearTimers();
+    this.teardownSocket();
+    const gen = this.generation;
     this.setSnapshot({
       ...this.snapshot,
       phase: "connecting",
@@ -283,14 +314,16 @@ export class SokamiRemoteClient {
     try {
       // Pass bearer token via Sec-WebSocket-Protocol subprotocol (never URL query string!).
       ws = new WebSocket(wsUrl, [WS_PROTOCOL, `bearer.${this.token}`]);
-    } catch {
+    } catch (error) {
+      // Never wipe a valid device token on client-side WebSocket errors (e.g. mixed-content SecurityError).
+      const message = error instanceof Error ? error.message : String(error);
       this.setSnapshot({
         phase: "disconnected",
         retryInSeconds: 0,
         hostVersion: null,
         plugins: [],
-        authFailure: "unauthorized",
-        lastError: "unauthorized",
+        authFailure: null,
+        lastError: message,
       });
       return;
     }
@@ -300,13 +333,14 @@ export class SokamiRemoteClient {
     ws.addEventListener(
       "open",
       () => {
-        if (this.disposed || this.socket !== ws) {
+        if (this.disposed || gen !== this.generation || this.socket !== ws) {
           ws.close(1000, "Superseded");
           return;
         }
         opened = true;
         const conn = createConnection(wsClientTransport(ws), {
           onNotification: (method, payload) => {
+            if (this.disposed || gen !== this.generation || this.socket !== ws) return;
             for (const listener of this.notifListeners) {
               listener(method, payload);
             }
@@ -320,7 +354,7 @@ export class SokamiRemoteClient {
             client: { name: "sokami-web", version: "0.1.0" },
           })
           .then((raw) => {
-            if (this.disposed || this.socket !== ws) return;
+            if (this.disposed || gen !== this.generation || this.socket !== ws) return;
             const res = raw as { host: { version: string }; plugins: string[] };
             this.everConnected = true;
             this.attempt = 0;
@@ -337,7 +371,7 @@ export class SokamiRemoteClient {
             }
           })
           .catch((error: unknown) => {
-            if (this.disposed || this.socket !== ws) return;
+            if (this.disposed || gen !== this.generation || this.socket !== ws) return;
             const msg = error instanceof Error ? error.message : String(error);
             this.setSnapshot({ ...this.snapshot, lastError: msg });
             ws.close(1008, "Handshake failed");
@@ -349,7 +383,7 @@ export class SokamiRemoteClient {
     ws.addEventListener(
       "close",
       (event) => {
-        if (this.disposed || this.socket !== ws) return;
+        if (this.disposed || gen !== this.generation || this.socket !== ws) return;
         const conn = this.conn;
         this.conn = null;
         this.socket = null;
@@ -370,7 +404,7 @@ export class SokamiRemoteClient {
         // Only probe `/api/auth-check` when the HTTP WebSocket upgrade itself failed before `open`
         // (works for BOTH first connect AND offline revocation after `everConnected`!).
         if (!opened) {
-          void this.probeUpgradeFailure();
+          void this.probeUpgradeFailure(gen);
           return;
         }
 
@@ -380,14 +414,18 @@ export class SokamiRemoteClient {
     );
   }
 
-  private async probeUpgradeFailure(): Promise<void> {
+  private async probeUpgradeFailure(gen: number): Promise<void> {
+    this.cancelProbe();
+    const controller = new AbortController();
+    this.probeAbort = controller;
     try {
       const res = await fetch(`${this.serverOrigin}/api/auth-check`, {
         method: "GET",
         headers: { Authorization: `Bearer ${this.token}` },
         cache: "no-store",
+        signal: controller.signal,
       });
-      if (this.disposed) return;
+      if (this.disposed || gen !== this.generation) return;
       if (res.status === 401) {
         const reason: AuthFailureReason = this.everConnected ? "revoked" : "unauthorized";
         this.setSnapshot({
@@ -412,21 +450,27 @@ export class SokamiRemoteClient {
         return;
       }
       if (res.status === 429) {
-        const retrySec = Number(res.headers.get("retry-after") ?? "10");
-        const delayMs =
-          Number.isFinite(retrySec) && retrySec > 0 ? Math.min(60_000, Math.ceil(retrySec) * 1000) : 10_000;
+        const retrySec = await readRetryAfterSeconds(res, 10);
+        if (this.disposed || gen !== this.generation) return;
+        const delayMs = Math.min(60_000, retrySec * 1000);
         this.scheduleReconnect("Rate limited", delayMs);
         return;
       }
       // 503 (Too Many Connections) or 200 (proxy hiccup) keeps the valid token and retries cleanly!
     } catch {
-      if (this.disposed) return;
+      if (this.disposed || gen !== this.generation) return;
+    } finally {
+      if (this.probeAbort === controller) {
+        this.probeAbort = null;
+      }
     }
+    if (this.disposed || gen !== this.generation) return;
     this.scheduleReconnect(null);
   }
 
   private scheduleReconnect(reason: string | null, overrideDelayMs?: number): void {
     if (this.disposed) return;
+    this.clearTimers();
     const base = Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * 2 ** Math.min(this.attempt, 5));
     const jitter = Math.round(Math.random() * 400);
     const delayMs = overrideDelayMs ?? base + jitter;

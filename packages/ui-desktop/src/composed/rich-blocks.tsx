@@ -90,6 +90,8 @@ async function renderMermaidSerialized(source: string, dark: boolean, isCancelle
     mermaid.initialize({
       startOnLoad: false,
       securityLevel: "strict",
+      // P2-2: Lock down directive keys so `%%{init:...}%%` in diagram source cannot weaken security settings.
+      secure: ["secure", "securityLevel", "startOnLoad", "maxTextSize", "maxEdges", "htmlLabels"],
       suppressErrorRendering: true,
       theme: dark ? "dark" : "neutral",
       htmlLabels: false,
@@ -152,26 +154,37 @@ function isSafeDomHref(raw: string, allowHttp: boolean): boolean {
   return false;
 }
 
-function isSafeInlineStyle(raw: string): boolean {
+function isSafeCssText(raw: string): boolean {
+  // Reject CSS backslash escapes so obfuscated `\75 rl(...)` / `ex\70 ression(...)` cannot bypass checks.
+  if (raw.includes("\\")) return false;
   const lower = raw.toLowerCase();
   if (
     lower.includes("expression(") ||
     lower.includes("@import") ||
+    lower.includes("@font-face") ||
     lower.includes("javascript:") ||
-    lower.includes("behavior:")
+    lower.includes("vbscript:") ||
+    lower.includes("behavior:") ||
+    lower.includes("-moz-binding") ||
+    lower.includes("image-set(")
   ) {
     return false;
   }
-  const urlMatches = lower.matchAll(/url\(\s*(['"]?)([^)'"]+)\1\s*\)/g);
+  const urlMatches = lower.matchAll(/url\(\s*(['"]?)([^)'"]*)\1\s*\)/g);
   for (const m of urlMatches) {
     const target = (m[2] ?? "").trim();
     if (!target.startsWith("#")) return false;
   }
+  if (/url\s*\(\s*['"]?\s*(?!#)/u.test(lower)) return false;
   return true;
 }
 
+function isSafeInlineStyle(raw: string): boolean {
+  return isSafeCssText(raw);
+}
+
 /** Fail-closed XML DOM sanitizer for inline Mermaid SVG injection. Returns `""` on any parser error. */
-function sanitizeRenderedSvg(rawSvg: string): string {
+export function sanitizeRenderedSvg(rawSvg: string): string {
   const stripped = stripUnsafeSvgMarkup(rawSvg);
   if (typeof DOMParser === "undefined" || typeof XMLSerializer === "undefined") {
     return "";
@@ -185,11 +198,32 @@ function sanitizeRenderedSvg(rawSvg: string): string {
     if (root === null || root.localName.toLowerCase() !== "svg") {
       return "";
     }
+    // P2-2: Recursively strip XML comments (8), processing instructions (7), and CDATA sections (4).
+    const stripUnsafeNodes = (parent: Node): void => {
+      for (const child of [...parent.childNodes]) {
+        if (child.nodeType === 4 || child.nodeType === 7 || child.nodeType === 8) {
+          child.parentNode?.removeChild(child);
+        } else if (child.nodeType === 1) {
+          stripUnsafeNodes(child);
+        }
+      }
+    };
+    stripUnsafeNodes(root);
+
     const allElements = [root, ...root.getElementsByTagName("*")];
     for (const el of allElements) {
       const local = el.localName.toLowerCase();
       if (FORBIDDEN_SVG_ELEMENTS.has(local)) {
         el.remove();
+        continue;
+      }
+      if (local === "style") {
+        const cssText = (el.textContent ?? "").replace(/\/\*[\s\S]*?\*\//g, "");
+        if (!isSafeCssText(cssText)) {
+          el.remove();
+        } else if (cssText !== el.textContent) {
+          el.textContent = cssText;
+        }
         continue;
       }
       if (local === "use") {
@@ -281,6 +315,7 @@ export function ArtifactFrame({
   const [height, setHeight] = useState(kind === "svg" ? 260 : 300);
   const [stagedUrl, setStagedUrl] = useState<string | null>(null);
   const [stagePending, setStagePending] = useState(stageArtifact !== null);
+  const [stageError, setStageError] = useState<string | null>(null);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset cached auto-height whenever content or reloadKey changes.
   useEffect(() => {
@@ -307,10 +342,14 @@ export function ArtifactFrame({
   useEffect(() => {
     if (stageArtifact === null) {
       setStagedUrl(null);
+      setStageError(null);
       setStagePending(false);
       return;
     }
     let cancelled = false;
+    // P1-6: Immediately clear previous stagedUrl so disabling `allowExternal` NEVER remounts the old URL!
+    setStagedUrl(null);
+    setStageError(null);
     setStagePending(true);
     void stageArtifact({ html: srcDoc, kind, allowExternal: effectiveExternal }).then(
       (url) => {
@@ -318,9 +357,10 @@ export function ArtifactFrame({
         setStagedUrl(url);
         setStagePending(false);
       },
-      () => {
+      (err: unknown) => {
         if (cancelled) return;
         setStagedUrl(null);
+        setStageError(err instanceof Error ? err.message : "Failed to stage sandboxed artifact preview.");
         setStagePending(false);
       },
     );
@@ -340,6 +380,21 @@ export function ArtifactFrame({
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
   }, [fill, kind, token, minHeight, maxHeight]);
+
+  // P2-8: Surface explicit staging errors instead of silently degrading to CSP-restricted `srcDoc`.
+  if (stageError !== null) {
+    return (
+      <div
+        className={cn("flex w-full items-center justify-center bg-background p-4", fill ? "h-full" : "", className)}
+        style={fill ? undefined : { minHeight: `${Math.min(height, 160)}px` }}
+      >
+        <Alert variant="destructive" className="max-w-lg">
+          <CircleAlert aria-hidden="true" />
+          <AlertDescription className="text-xs break-words">{stageError}</AlertDescription>
+        </Alert>
+      </div>
+    );
+  }
 
   if (stagePending && stagedUrl === null) {
     return (
@@ -563,7 +618,13 @@ export function MermaidBlock({
             tabIndex={0}
             aria-label={labels.zoom}
             onClick={(e) => {
-              if ((e.target as HTMLElement | null)?.closest("a") !== null) return;
+              const anchor = (e.target as Element | null)?.closest("a");
+              if (anchor !== null) {
+                // P2-2: Never let SVG `<a>` links navigate the main Electron renderer window.
+                e.preventDefault();
+                e.stopPropagation();
+                return;
+              }
               setLightboxOpen(true);
             }}
             onKeyDown={(e) => {
@@ -596,9 +657,22 @@ export function MermaidBlock({
           }
         >
           {(zoom) => (
+            // biome-ignore lint/a11y/noStaticElementInteractions: Defensive interceptor blocks navigation on sanitized Mermaid SVG links.
             <div
               className="origin-center transition-transform duration-150 [&_svg]:max-w-none"
               style={{ transform: `scale(${zoom})` }}
+              onClick={(e) => {
+                if ((e.target as Element | null)?.closest("a") !== null) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                }
+              }}
+              onKeyDown={(e) => {
+                if ((e.key === "Enter" || e.key === " ") && (e.target as Element | null)?.closest("a") !== null) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                }
+              }}
               // biome-ignore lint/security/noDangerouslySetInnerHtml: Mermaid output sanitized via `sanitizeRenderedSvg`.
               dangerouslySetInnerHTML={{ __html: svg }}
             />
@@ -751,7 +825,9 @@ export function ArtifactCodeBlock({
   }
 
   const mode = userMode ?? (autoPreview ? "preview" : "source");
-  const title = resolveArtifactTitle(kind, code, metaTitle, kind === "svg" ? labels.svgTitle : labels.htmlTitle);
+  // P2-6: Pass empty fallback to workbench opener so untitled artifacts deduplicate and re-localize cleanly on locale switch.
+  const explicitTitle = resolveArtifactTitle(kind, code, metaTitle, "");
+  const title = explicitTitle !== "" ? explicitTitle : kind === "svg" ? labels.svgTitle : labels.htmlTitle;
   const btnSize = quiet ? "icon-xs" : "icon-sm";
   const mime = kind === "svg" ? "image/svg+xml;charset=utf-8" : "text/html;charset=utf-8";
 
@@ -799,7 +875,7 @@ export function ArtifactCodeBlock({
               <IconActionButton
                 tooltip={labels.openInWorkbench}
                 size={btnSize}
-                onClick={() => onOpenArtifact({ kind, title, code })}
+                onClick={() => onOpenArtifact({ kind, title: explicitTitle, code })}
               >
                 <PanelRightOpen className="size-3.5" aria-hidden="true" />
               </IconActionButton>
@@ -852,7 +928,7 @@ export function ArtifactCodeBlock({
                   size="icon-sm"
                   onClick={() => {
                     setFullscreen(false);
-                    onOpenArtifact({ kind, title, code });
+                    onOpenArtifact({ kind, title: explicitTitle, code });
                   }}
                 >
                   <PanelRightOpen className="size-3.5" aria-hidden="true" />

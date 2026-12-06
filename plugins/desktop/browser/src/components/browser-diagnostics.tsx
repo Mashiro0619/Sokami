@@ -142,15 +142,15 @@ export function BrowserDiagnosticsPanel(props: BrowserDiagnosticsPanelProps) {
                   <div key={row.key} className="flex items-start gap-2 bg-destructive/5 px-2.5 py-1.5">
                     <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-destructive" />
                     <div className="min-w-0 flex-1 break-all">
-                      <Badge variant="destructive" className="mr-1.5 px-1 py-0 text-[10px]">
+                      <Badge variant="destructive" className="mr-1.5 px-1 py-0 text-xs">
                         {t(kindKey)}
                       </Badge>
                       <span className="text-foreground">{row.entry.message}</span>
                       {row.entry.url ? (
-                        <div className="truncate text-[11px] text-muted-foreground">{row.entry.url}</div>
+                        <div className="truncate text-xs text-muted-foreground">{row.entry.url}</div>
                       ) : null}
                     </div>
-                    <span className="shrink-0 text-[10px] text-muted-foreground">{formatTime(row.ts)}</span>
+                    <span className="shrink-0 text-xs text-muted-foreground">{formatTime(row.ts)}</span>
                   </div>
                 );
               }
@@ -159,13 +159,13 @@ export function BrowserDiagnosticsPanel(props: BrowserDiagnosticsPanelProps) {
                   <div key={row.key} className="flex items-start gap-2 bg-destructive/5 px-2.5 py-1.5">
                     <Globe className="mt-0.5 size-3.5 shrink-0 text-destructive" />
                     <div className="min-w-0 flex-1 break-all">
-                      <Badge variant="outline" className="mr-1.5 px-1 py-0 text-[10px] text-destructive">
+                      <Badge variant="outline" className="mr-1.5 px-1 py-0 text-xs text-destructive">
                         {row.entry.statusCode !== null ? `HTTP ${row.entry.statusCode}` : row.entry.error}
                       </Badge>
                       <span className="mr-1 font-medium text-foreground">{row.entry.method}</span>
                       <span className="text-muted-foreground">{row.entry.url}</span>
                     </div>
-                    <span className="shrink-0 text-[10px] text-muted-foreground">{formatTime(row.ts)}</span>
+                    <span className="shrink-0 text-xs text-muted-foreground">{formatTime(row.ts)}</span>
                   </div>
                 );
               }
@@ -192,12 +192,12 @@ export function BrowserDiagnosticsPanel(props: BrowserDiagnosticsPanelProps) {
                   <div className="min-w-0 flex-1 break-all">
                     <span className="text-foreground">{row.entry.message}</span>
                     {row.entry.source ? (
-                      <span className="ml-1.5 text-[11px] text-muted-foreground">
+                      <span className="ml-1.5 text-xs text-muted-foreground">
                         {row.entry.source}:{row.entry.line}
                       </span>
                     ) : null}
                   </div>
-                  <span className="shrink-0 text-[10px] text-muted-foreground">{formatTime(row.ts)}</span>
+                  <span className="shrink-0 text-xs text-muted-foreground">{formatTime(row.ts)}</span>
                 </div>
               );
             })}

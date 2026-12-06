@@ -143,7 +143,6 @@ export const zhCN = {
   "shell.about.licensesEmpty": "没有匹配的开源组件。",
   "shell.about.licensesNoText": "该依赖包未随附单独的 LICENSE 文件。",
   "shell.about.licensesShowMore": "加载更多（已显示 {shown} / {total} 项）",
-  "shell.about.licensesShowAll": "显示全部 {count} 项",
   "shell.about.licensesFullSpdx": "许可证：{license}",
   "shell.about.licensesHomepage": "访问主页",
   "shell.about.licensesHomepageAria": "访问 {name} 主页",

@@ -28,6 +28,9 @@ release/
 /apps/android/local.properties
 /apps/android/keystore.properties
 /apps/android/signing.properties
+/plugins/android/**/.gradle/
+/plugins/android/**/.kotlin/
+/plugins/android/**/build/
 
 # Local editor and operating-system files
 .idea/

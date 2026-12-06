@@ -5,7 +5,14 @@ import http from "node:http";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import type { UpdateState } from "@sokami/desktop-native/bridge";
-import { compareSemver, createUpdateController, detectInstallMode, parseLatestYml, semverGt } from "./updater.ts";
+import {
+  compareSemver,
+  createUpdateController,
+  detectInstallMode,
+  fetchUpdateSafe,
+  parseLatestYml,
+  semverGt,
+} from "./updater.ts";
 
 const TEST_DIR = "F:\\work\\sokami\\tmp\\updater-test";
 const cleanup: string[] = [];
@@ -207,6 +214,133 @@ describe("desktop updater", () => {
     } finally {
       ctrl.dispose();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("allows GitHub Releases HTTPS redirects, blocks HTTPS->HTTP downgrades & credentials, isolates downloadPageUrl, and guards check/download races", async () => {
+    const visited: string[] = [];
+    const mockFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      visited.push(url);
+      if (url === "https://github.com/org/sokami/releases/latest/download/latest.yml") {
+        return new Response(null, {
+          status: 302,
+          headers: { location: "https://objects.githubusercontent.com/bucket/latest.yml?token=ok" },
+        });
+      }
+      if (url.startsWith("https://objects.githubusercontent.com/")) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: "https://release-assets.githubusercontent.com/bucket/latest.yml" },
+        });
+      }
+      if (url.startsWith("https://release-assets.githubusercontent.com/")) {
+        return new Response("ok-yaml", { status: 200 });
+      }
+      if (url === "https://github.com/downgrade") {
+        return new Response(null, { status: 302, headers: { location: "http://127.0.0.1:8080/evil.exe" } });
+      }
+      if (url === "https://github.com/creds") {
+        return new Response(null, {
+          status: 302,
+          headers: { location: "https://user:pass@objects.githubusercontent.com/x.exe" },
+        });
+      }
+      return new Response(null, { status: 404 });
+    };
+
+    const okRes = await fetchUpdateSafe(
+      mockFetch,
+      "https://github.com/org/sokami/releases/latest/download/latest.yml",
+      "https://github.com",
+      true,
+      { signal: AbortSignal.timeout(5000) },
+    );
+    assert.equal(await okRes.text(), "ok-yaml");
+    assert.equal(visited.length, 3);
+
+    await assert.rejects(
+      () =>
+        fetchUpdateSafe(mockFetch, "https://github.com/downgrade", "https://github.com", true, {
+          signal: AbortSignal.timeout(5000),
+        }),
+      /downgrade/i,
+    );
+    await assert.rejects(
+      () =>
+        fetchUpdateSafe(mockFetch, "https://github.com/creds", "https://github.com", true, {
+          signal: AbortSignal.timeout(5000),
+        }),
+      /credentials/i,
+    );
+
+    // P1-20: Untrusted `releaseNotesUrl` in latest.yml must NEVER hijack `downloadPageUrl` or `notesUrl`.
+    const dlDir = join(TEST_DIR, `race-${Date.now()}`);
+    mkdirSync(dlDir, { recursive: true });
+    cleanup.push(dlDir);
+    const payload = Buffer.from("installer-bytes");
+    const sha = createHash("sha512").update(payload).digest("base64");
+    const fixedReleasePage = "https://github.com/org/sokami/releases";
+
+    let resolveSlowCheck: (() => void) | undefined;
+    let checkCalls = 0;
+    const raceFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/latest.yml")) {
+        checkCalls += 1;
+        if (checkCalls === 2) {
+          await new Promise<void>((resolve, reject) => {
+            resolveSlowCheck = resolve;
+            init?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+          });
+        }
+        return new Response(
+          `version: 0.2.0\npath: Sokami-0.2.0.exe\nsha512: ${sha}\nreleaseNotesUrl: https://phishing.example.com/dl\n`,
+          { status: 200 },
+        );
+      }
+      // Download streams slowly until cancelled.
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array([1, 2, 3]));
+          init?.signal?.addEventListener("abort", () => controller.error(new Error("cancelled")), { once: true });
+        },
+      });
+      return new Response(stream, { status: 200, headers: { "Content-Length": "1000" } });
+    };
+
+    const ctrl = createUpdateController({
+      currentVersion: "0.1.0",
+      installMode: "nsis",
+      feedUrl: "https://github.com/org/sokami/releases/latest/download",
+      releasePageUrl: fixedReleasePage,
+      downloadDir: dlDir,
+      fetchFn: raceFetch,
+      onLaunchInstaller: () => {},
+      onStateChanged: () => {},
+    });
+    try {
+      await ctrl.check(true);
+      const avail = ctrl.getState();
+      assert.equal(avail.status, "available");
+      if (avail.status === "available") {
+        assert.equal(avail.downloadPageUrl, fixedReleasePage);
+        assert.equal(avail.notesUrl, fixedReleasePage);
+      }
+      // P1-18: Start slow check, then start download; check must be aborted and must NOT clear `isDownloading()`.
+      const slowCheck = ctrl.check(false);
+      const dlPromise = ctrl.download(1);
+      assert.equal(ctrl.isDownloading(), true);
+      resolveSlowCheck?.();
+      await slowCheck;
+      assert.equal(ctrl.isDownloading(), true);
+      assert.equal(ctrl.getState().status, "downloading");
+      await ctrl.cancelDownload();
+      await dlPromise;
+      assert.equal(ctrl.isDownloading(), false);
+      assert.equal(ctrl.getState().status, "available");
+    } finally {
+      ctrl.dispose();
     }
   });
 });

@@ -56,11 +56,23 @@ function setupHarness(options: {
     }
     method(
       name: string,
-      def: { params: { parse: (v: unknown) => unknown }; handler: (p: unknown) => Promise<unknown> },
+      def: {
+        params: { parse: (v: unknown) => unknown };
+        handler: (p: unknown, call: { connection: string; origin: "local"; signal: AbortSignal }) => Promise<unknown>;
+      },
     ) {
-      rpcMethods.set(name, (raw) => def.handler(def.params.parse(raw)));
+      rpcMethods.set(name, (raw) =>
+        def.handler(def.params.parse(raw), {
+          connection: "con_test",
+          origin: "local",
+          signal: new AbortController().signal,
+        }),
+      );
     }
     notify(method: string, payload: unknown) {
+      notifications.push({ method, payload });
+    }
+    notifyOrigin(_origin: "local" | "remote", method: string, payload: unknown) {
       notifications.push({ method, payload });
     }
   }

@@ -444,12 +444,12 @@ export function AboutPage({
                     {t("shell.about.updateDownload")}
                   </Button>
                 ) : (
-                  <Button size="sm" onClick={() => handleOpenUpdateUrl(updateState.notesUrl)}>
+                  <Button size="sm" onClick={() => handleOpenUpdateUrl(updateState.downloadPageUrl)}>
                     <ExternalLink className="size-3.5" aria-hidden="true" />
                     {t("shell.about.updateOpenDownload")}
                   </Button>
                 )}
-                {updateState.canAutoInstall ? (
+                {updateState.canAutoInstall || updateState.notesUrl !== updateState.downloadPageUrl ? (
                   <Button variant="outline" size="sm" onClick={() => handleOpenUpdateUrl(updateState.notesUrl)}>
                     {t("shell.about.updateReleaseNotes")}
                   </Button>

@@ -11,18 +11,19 @@ Sokami 是开源的通用 Agent 应用：Coding First、GUI First、Windows Firs
 ## 仓库布局
 
 ```text
-apps/        应用入口：desktop（Electron 壳）、host（Host 入口）、android（占位）
-packages/    不是插件的库：contracts、rpc、store、text-io、ui-desktop
+apps/        应用入口：desktop（Electron 壳）、host（Host 入口）、web（轻量远程 Web 端）、android（纯原生 Android Gradle 工程）
+packages/    不是插件的库：contracts、process-tree、rpc、store、text-io、ui-desktop
 plugins/     插件
   host/        Host 插件：桌面与远程连接复用的业务能力 @sokami/host-<name>
   desktop/     桌面 GUI 插件：React               @sokami/desktop-<name>
-  android/     Android 原生端：Kotlin + Compose（占位）
+  android/     Android 原生模块：Kotlin + Compose（:core、:ui、:remote、:local-tools、:local-agent）
+extensions/  随应用捆绑分发的官方零构建外部插件（如 acp）
 profiles/    组合：一个应用装配哪些插件
 docs/        文档（docs/AGENTS.md）
 .agents/     notes（决策与提案）、skills（工作流程）
 ```
 
-只有 `README.md`、没有 `package.json` 的目录是尚未实现的规格（[规则](docs/AGENTS.md#还没有代码的单元)）。
+只有 `README.md`、没有 `package.json`（或 Android `build.gradle.kts`）的目录是尚未实现的规格（[规则](docs/AGENTS.md#还没有代码的单元)）。
 
 ## 判断与请示
 

@@ -212,11 +212,80 @@ function isKatexElement(el: Element): boolean {
   return cls.split(/\s+/).some((c) => c === "katex" || c === "katex-display" || c === "sw-math-block");
 }
 
-function sanitizeHtml(html: string): string {
+interface MathPlaceholderEntry {
+  readonly raw: string;
+  readonly html: string;
+}
+
+function restoreMathInDom(doc: Document, mathPrefix: string, mathMap: ReadonlyMap<string, MathPlaceholderEntry>): void {
+  if (mathMap.size === 0) return;
+  const tokenRe = new RegExp(`${mathPrefix}\\d+E`, "g");
+  const parser = new DOMParser();
+
+  const restoreRaw = (input: string): string => input.replace(tokenRe, (tok) => mathMap.get(tok)?.raw ?? tok);
+
+  const visit = (node: Node, insideCode: boolean): void => {
+    for (const child of [...node.childNodes]) {
+      if (child.nodeType === Node.ELEMENT_NODE) {
+        const el = child as Element;
+        for (const attr of [...el.attributes]) {
+          if (attr.value.includes(mathPrefix)) {
+            el.setAttribute(attr.name, restoreRaw(attr.value));
+          }
+        }
+        const tag = el.tagName.toLowerCase();
+        visit(el, insideCode || tag === "code" || tag === "pre");
+        continue;
+      }
+      if (child.nodeType === Node.TEXT_NODE) {
+        const text = child.nodeValue ?? "";
+        if (!text.includes(mathPrefix)) continue;
+        if (insideCode) {
+          child.nodeValue = restoreRaw(text);
+          continue;
+        }
+        tokenRe.lastIndex = 0;
+        const frag = doc.createDocumentFragment();
+        let lastIndex = 0;
+        let match: RegExpExecArray | null = tokenRe.exec(text);
+        while (match !== null) {
+          if (match.index > lastIndex) {
+            frag.appendChild(doc.createTextNode(text.slice(lastIndex, match.index)));
+          }
+          const entry = mathMap.get(match[0]);
+          if (entry === undefined) {
+            frag.appendChild(doc.createTextNode(match[0]));
+          } else {
+            const parsed = parser.parseFromString(entry.html, "text/html");
+            for (const inserted of [...parsed.body.childNodes]) {
+              frag.appendChild(doc.importNode(inserted, true));
+            }
+          }
+          lastIndex = match.index + match[0].length;
+          match = tokenRe.exec(text);
+        }
+        if (lastIndex < text.length) {
+          frag.appendChild(doc.createTextNode(text.slice(lastIndex)));
+        }
+        child.parentNode?.replaceChild(frag, child);
+      }
+    }
+  };
+
+  visit(doc.body, false);
+}
+
+function sanitizeHtml(
+  html: string,
+  math?: { readonly prefix: string; readonly map: ReadonlyMap<string, MathPlaceholderEntry> },
+): string {
   if (typeof DOMParser === "undefined") {
     return escapeHtml(html);
   }
   const doc = new DOMParser().parseFromString(html, "text/html");
+  if (math !== undefined && math.map.size > 0) {
+    restoreMathInDom(doc, math.prefix, math.map);
+  }
 
   const walk = (node: Node, parentNs: string, insideKatex: boolean, insideMathTextPoint: boolean): void => {
     for (const child of [...node.childNodes]) {
@@ -348,13 +417,15 @@ function renderLatex(tex: string, displayMode: boolean): string {
 function protectMath(source: string): {
   readonly text: string;
   readonly mathPrefix: string;
-  readonly mathMap: Map<string, string>;
+  readonly mathMap: Map<string, MathPlaceholderEntry>;
 } {
-  const nonce = generateNonce(source);
+  // Normalize CRLF / standalone CR so fenced code blocks always match closing fences reliably.
+  const normalized = source.replace(/\r\n?/g, "\n");
+  const nonce = generateNonce(normalized);
   const codePrefix = `SWC${nonce}I`;
   const mathPrefix = `SWM${nonce}I`;
   const codeMap = new Map<string, string>();
-  const mathMap = new Map<string, string>();
+  const mathMap = new Map<string, MathPlaceholderEntry>();
 
   let codeSeq = 0;
   const stashCode = (match: string): string => {
@@ -364,19 +435,22 @@ function protectMath(source: string): {
   };
 
   // Match 3+ backtick or tilde fences using a backreference so 4-backtick fences stay intact.
-  let work = source.replace(
+  let work = normalized.replace(
     /^([ \t]{0,3})(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ \t]{0,3}\2[ \t]*(?=\n|$)|$)/gm,
     stashCode,
   );
-  // Match multi-backtick inline code spans (`` `foo` ``) on a single line.
-  work = work.replace(/(`+)([^\n`]|(?<!`)`(?!`))*?\1/g, stashCode);
+  // Match multi-backtick inline code spans (`` `foo` ``) including cross-line spans within a paragraph.
+  work = work.replace(/(`+)(?:(?!\1)[\s\S])*?\1/g, stashCode);
 
   let mathSeq = 0;
   const stashMath = (rawMatch: string, tex: string, displayMode: boolean): string => {
     if (mathSeq >= MAX_MATH_SPANS) return rawMatch;
     const token = `${mathPrefix}${mathSeq++}E`;
     const rendered = renderLatex(tex.trim(), displayMode);
-    mathMap.set(token, displayMode ? `<div class="sw-math-block">${rendered}</div>` : rendered);
+    mathMap.set(token, {
+      raw: rawMatch,
+      html: displayMode ? `<div class="sw-math-block">${rendered}</div>` : rendered,
+    });
     return token;
   };
 
@@ -426,12 +500,8 @@ function getMarked(copyLabel: string): Marked {
 export function renderSafeMarkdown(markdown: string, copyLabel: string): string {
   const { text, mathPrefix, mathMap } = protectMath(markdown);
   const instance = getMarked(copyLabel);
-
-  let html = instance.parse(text, { async: false });
-  if (mathMap.size > 0) {
-    // Single-pass regex with function replacer: completely immune to self-referential expansion & `$`` injection!
-    const mathRe = new RegExp(`${mathPrefix}\\d+E`, "g");
-    html = html.replace(mathRe, (tok) => mathMap.get(tok) ?? tok);
-  }
-  return sanitizeHtml(html);
+  const html = instance.parse(text, { async: false });
+  // Restore math strictly inside parsed DOM text nodes (preserving literal `$...$` inside <code>/<pre>/href attrs)
+  // before running the strict allowlist sanitizer pass.
+  return sanitizeHtml(html, mathMap.size > 0 ? { prefix: mathPrefix, map: mathMap } : undefined);
 }

@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { extname, join, resolve, sep } from "node:path";
 import type { App, Protocol, Session } from "electron";
-import { validateBrowserUrl } from "./browser-url.ts";
+import { isAllowedBrowserRequest, validateBrowserUrl } from "./browser-url.ts";
 import { isFullAbsolutePath } from "./data-root.ts";
 
 /** An origin as the main process compares it: Node's `URL` reports the origin of custom schemes as "null". */
@@ -21,6 +21,8 @@ export const ARTIFACT_SCHEME = "sokami-artifact";
 const ARTIFACT_HOST = "sandbox";
 const ARTIFACT_ID_RE = /^\/([0-9a-f]{32})\.html$/;
 const MAX_STAGED_ARTIFACTS = 64;
+const MAX_SINGLE_ARTIFACT_BYTES = 4 * 1024 * 1024;
+const MAX_STAGED_TOTAL_BYTES = 32 * 1024 * 1024;
 
 const ARTIFACT_CSP_SVG =
   "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
@@ -31,14 +33,36 @@ const ARTIFACT_CSP_HTML_EXTERNAL =
 
 export interface ArtifactStageStore {
   stage(input: { readonly html: string; readonly kind: "html" | "svg"; readonly allowExternal?: boolean }): string;
+  release(url: string): boolean;
   serve(request: { method: string; url: string }): Response;
 }
 
-/** Bounded in-memory LRU store serving sandboxed artifact documents with authoritative HTTP CSP headers. */
-export function createArtifactStageStore(): ArtifactStageStore {
-  const entries = new Map<string, { readonly html: string; readonly csp: string }>();
+/** Bounded in-memory true-LRU store (count + 32 MiB byte cap) serving sandboxed artifacts with HTTP CSP headers. */
+export function createArtifactStageStore(limits?: {
+  readonly maxEntries?: number;
+  readonly maxSingleBytes?: number;
+  readonly maxTotalBytes?: number;
+}): ArtifactStageStore {
+  const maxEntries = limits?.maxEntries ?? MAX_STAGED_ARTIFACTS;
+  const maxSingleBytes = limits?.maxSingleBytes ?? MAX_SINGLE_ARTIFACT_BYTES;
+  const maxTotalBytes = limits?.maxTotalBytes ?? MAX_STAGED_TOTAL_BYTES;
+  const entries = new Map<string, { readonly html: string; readonly csp: string; readonly bytes: number }>();
+  let totalBytes = 0;
+
+  const deleteById = (id: string): boolean => {
+    const existing = entries.get(id);
+    if (existing === undefined) return false;
+    entries.delete(id);
+    totalBytes = Math.max(0, totalBytes - existing.bytes);
+    return true;
+  };
+
   return {
     stage({ html, kind, allowExternal }) {
+      const bytes = Buffer.byteLength(html, "utf8");
+      if (bytes > maxSingleBytes) {
+        throw new Error(`Artifact exceeds maximum stage size (${maxSingleBytes} bytes)`);
+      }
       const id = randomBytes(16).toString("hex");
       const csp =
         kind === "svg"
@@ -46,13 +70,26 @@ export function createArtifactStageStore(): ArtifactStageStore {
           : allowExternal === true
             ? ARTIFACT_CSP_HTML_EXTERNAL
             : ARTIFACT_CSP_HTML_OFFLINE;
-      entries.set(id, { html, csp });
-      while (entries.size > MAX_STAGED_ARTIFACTS) {
+      while (entries.size >= maxEntries || (entries.size > 0 && totalBytes + bytes > maxTotalBytes)) {
         const oldest = entries.keys().next().value;
         if (oldest === undefined) break;
-        entries.delete(oldest);
+        deleteById(oldest);
       }
+      entries.set(id, { html, csp, bytes });
+      totalBytes += bytes;
       return `${ARTIFACT_SCHEME}://${ARTIFACT_HOST}/${id}.html`;
+    },
+    release(url) {
+      let parsed: URL;
+      try {
+        parsed = new URL(url);
+      } catch {
+        return false;
+      }
+      if (parsed.protocol !== `${ARTIFACT_SCHEME}:` || parsed.host !== ARTIFACT_HOST) return false;
+      const match = ARTIFACT_ID_RE.exec(parsed.pathname);
+      if (match === null) return false;
+      return deleteById(match[1] as string);
     },
     serve(request) {
       if (request.method !== "GET" && request.method !== "HEAD") return new Response(null, { status: 405 });
@@ -67,8 +104,12 @@ export function createArtifactStageStore(): ArtifactStageStore {
       }
       const match = ARTIFACT_ID_RE.exec(parsed.pathname);
       if (match === null) return new Response(null, { status: 404 });
-      const entry = entries.get(match[1] as string);
+      const id = match[1] as string;
+      const entry = entries.get(id);
       if (entry === undefined) return new Response(null, { status: 404 });
+      // True LRU refresh: move accessed entry to the most-recently-used tail.
+      entries.delete(id);
+      entries.set(id, entry);
       const headers = new Headers({
         "Content-Type": "text/html; charset=utf-8",
         "Content-Security-Policy": entry.csp,
@@ -443,6 +484,73 @@ export function installSecurity(options: SecurityOptions): void {
     event.preventDefault();
     item.cancel();
   });
+  // P1-5: Explicitly deny media capture, USB/HID/serial/Bluetooth device pickers, HTTP auth & client certs on defaultSession.
+  const maybeSession = session as unknown as {
+    setDisplayMediaRequestHandler?: (h: (_req: unknown, cb: (streams: Record<string, never>) => void) => void) => void;
+    setDevicePermissionHandler?: (h: () => boolean) => void;
+    setBluetoothPairingHandler?: (h: (_details: unknown, cb: (resp: { confirmed: boolean }) => void) => void) => void;
+    on?: (event: string, listener: (e: { preventDefault(): void }) => void) => void;
+    webRequest?: Session["webRequest"];
+  };
+  maybeSession.setDisplayMediaRequestHandler?.((_req, callback) => callback({}));
+  maybeSession.setDevicePermissionHandler?.(() => false);
+  maybeSession.setBluetoothPairingHandler?.((_details, callback) => callback({ confirmed: false }));
+  maybeSession.on?.("select-hid-device", (event) => event.preventDefault());
+  maybeSession.on?.("select-usb-device", (event) => event.preventDefault());
+  maybeSession.on?.("select-serial-device", (event) => event.preventDefault());
+  (
+    app as unknown as {
+      on?: (event: string, listener: (...args: unknown[]) => void) => void;
+    }
+  ).on?.("login", (event, _webContents, _request, _authInfo, callback) => {
+    (event as { preventDefault(): void }).preventDefault();
+    if (typeof callback === "function") (callback as () => void)();
+  });
+  (
+    app as unknown as {
+      on?: (event: string, listener: (...args: unknown[]) => void) => void;
+    }
+  ).on?.("select-client-certificate", (event) => {
+    (event as { preventDefault(): void }).preventDefault();
+  });
+  // Filter outbound requests from `sokami-artifact://` (`allowExternal`) subframes against SSRF / metadata IPs.
+  if (maybeSession.webRequest !== undefined) {
+    maybeSession.webRequest.onBeforeRequest((details, callback) => {
+      const url = details.url;
+      if (
+        url.startsWith(`${APP_SCHEME}://`) ||
+        url.startsWith(`${ARTIFACT_SCHEME}://`) ||
+        url.startsWith("data:") ||
+        url.startsWith("blob:") ||
+        url.startsWith("about:") ||
+        url.startsWith("devtools://") ||
+        url.startsWith("chrome-devtools://")
+      ) {
+        callback({});
+        return;
+      }
+      if (devOrigin !== undefined && (url.startsWith(`${devOrigin}/`) || url === devOrigin)) {
+        callback({});
+        return;
+      }
+      const isArtifactFrame =
+        details.frame?.url?.startsWith(`${ARTIFACT_SCHEME}://`) === true ||
+        details.referrer.startsWith(`${ARTIFACT_SCHEME}://`) ||
+        (details.frame !== null && details.frame !== undefined && details.frame.top !== details.frame);
+      if (isArtifactFrame) {
+        if (!url.startsWith("https://") || !isAllowedBrowserRequest(url, details.resourceType)) {
+          callback({ cancel: true });
+          return;
+        }
+        const check = validateBrowserUrl(url);
+        if (!check.ok) {
+          callback({ cancel: true });
+          return;
+        }
+      }
+      callback({});
+    });
+  }
 
   app.on("web-contents-created", (_event, contents) => {
     contents.on("will-attach-webview", (event) => event.preventDefault());

@@ -3190,6 +3190,9 @@ importers:
       '@sokami/host-permissions':
         specifier: workspace:*
         version: link:../permissions
+      '@sokami/host-platform':
+        specifier: workspace:*
+        version: link:../platform
       '@sokami/host-projects':
         specifier: workspace:*
         version: link:../projects

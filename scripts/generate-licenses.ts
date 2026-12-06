@@ -105,103 +105,157 @@ function readLicenseText(pkgDir: string): string | undefined {
   return combined.length > MAX_LICENSE_TEXT_CHARS ? `${combined.slice(0, MAX_LICENSE_TEXT_CHARS)}\n…` : combined;
 }
 
-function scanNodeModulesDir(nmDir: string, out: string[], visited: Set<string>, depth: number): void {
-  if (depth > 4 || !existsSync(nmDir)) return;
-  let real: string;
+interface RawPkgJson {
+  name?: unknown;
+  version?: unknown;
+  license?: unknown;
+  licenses?: unknown;
+  author?: unknown;
+  description?: unknown;
+  homepage?: unknown;
+  repository?: unknown;
+  dependencies?: Record<string, unknown>;
+  optionalDependencies?: Record<string, unknown>;
+  devDependencies?: Record<string, unknown>;
+}
+
+/** Build-time / type-only dev tooling packages never shipped inside the packaged desktop bundle. */
+const BUILD_TOOL_PACKAGES: ReadonlySet<string> = new Set([
+  "@biomejs/biome",
+  "@tailwindcss/vite",
+  "@vitejs/plugin-react",
+  "electron",
+  "electron-builder",
+  "electron-vite",
+  "tailwindcss",
+  "typescript",
+  "vite",
+]);
+
+function isExcludedBuildDep(name: string): boolean {
+  return name.startsWith("@types/") || BUILD_TOOL_PACKAGES.has(name);
+}
+
+function readPkgJson(pkgDir: string): RawPkgJson | null {
+  const pkgJsonPath = join(pkgDir, "package.json");
+  if (!existsSync(pkgJsonPath)) return null;
   try {
-    real = realpathSync(nmDir);
+    return JSON.parse(readFileSync(pkgJsonPath, "utf8")) as RawPkgJson;
   } catch {
-    return;
-  }
-  const key = process.platform === "win32" ? real.toLowerCase() : real;
-  if (visited.has(key)) return;
-  visited.add(key);
-  let children: string[];
-  try {
-    children = readdirSync(nmDir);
-  } catch {
-    return;
-  }
-  for (const child of children) {
-    if (child.startsWith(".")) continue;
-    const childPath = join(nmDir, child);
-    if (child.startsWith("@")) {
-      let scoped: string[];
-      try {
-        scoped = readdirSync(childPath);
-      } catch {
-        continue;
-      }
-      for (const sub of scoped) {
-        if (sub.startsWith(".")) continue;
-        const pkgPath = join(childPath, sub);
-        out.push(pkgPath);
-        scanNodeModulesDir(join(pkgPath, "node_modules"), out, visited, depth + 1);
-      }
-    } else {
-      out.push(childPath);
-      scanNodeModulesDir(join(childPath, "node_modules"), out, visited, depth + 1);
-    }
+    return null;
   }
 }
 
-function collectFromNodeModules(rootDir: string, out: Map<string, LicenseEntry>): void {
-  const candidatePkgDirs: string[] = [];
-  const visited = new Set<string>();
-
-  // Scan hoisted root `node_modules` (plus nested overrides).
-  scanNodeModulesDir(join(rootDir, "node_modules"), candidatePkgDirs, visited, 0);
-
-  // Also scan `.pnpm` virtual store if present (non-hoisted linker setups).
-  const pnpmStoreDir = join(rootDir, "node_modules", ".pnpm");
-  if (existsSync(pnpmStoreDir)) {
-    let entries: string[] = [];
-    try {
-      entries = readdirSync(pnpmStoreDir);
-    } catch {
-      entries = [];
+function resolveDependencyDir(fromDir: string, depName: string, repoRoot: string): string | null {
+  const realRoot = realpathSync(repoRoot);
+  let cur = fromDir;
+  while (true) {
+    const candidate = join(cur, "node_modules", depName);
+    if (existsSync(join(candidate, "package.json"))) {
+      try {
+        return realpathSync(candidate);
+      } catch {
+        return candidate;
+      }
     }
-    for (const entry of entries) {
-      if (entry === "node_modules" || entry === "lock.yaml") continue;
-      scanNodeModulesDir(join(pnpmStoreDir, entry, "node_modules"), candidatePkgDirs, visited, 0);
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+    if (cur.length < dirname(realRoot).length) break;
+  }
+  const hoisted = join(repoRoot, "node_modules", depName);
+  if (existsSync(join(hoisted, "package.json"))) {
+    try {
+      return realpathSync(hoisted);
+    } catch {
+      return hoisted;
+    }
+  }
+  return null;
+}
+
+function collectProductionClosure(repoRoot: string, out: Map<string, LicenseEntry>): void {
+  const visitedDirs = new Set<string>();
+  const queue: { readonly dir: string; readonly includeBundledDevDeps: boolean }[] = [];
+
+  const enqueue = (dir: string, includeBundledDevDeps = false): void => {
+    if (!existsSync(join(dir, "package.json"))) return;
+    let real: string;
+    try {
+      real = realpathSync(dir);
+    } catch {
+      return;
+    }
+    const key = `${process.platform === "win32" ? real.toLowerCase() : real}|${includeBundledDevDeps ? "1" : "0"}`;
+    if (visitedDirs.has(key)) return;
+    visitedDirs.add(key);
+    queue.push({ dir: real, includeBundledDevDeps });
+  };
+
+  // Seed from shipped runtime entrypoints (`apps/desktop` bundles its non-tooling devDeps via electron-vite).
+  enqueue(join(repoRoot, "apps", "desktop"), true);
+  enqueue(join(repoRoot, "apps", "host"), false);
+  enqueue(join(repoRoot, "apps", "web"), false);
+  const extRoot = join(repoRoot, "extensions");
+  if (existsSync(extRoot)) {
+    for (const child of readdirSync(extRoot)) {
+      enqueue(join(extRoot, child), false);
     }
   }
 
-  for (const pkgDir of candidatePkgDirs) {
-    const pkgJsonPath = join(pkgDir, "package.json");
-    if (!existsSync(pkgJsonPath)) continue;
-    let raw: Record<string, unknown>;
-    try {
-      raw = JSON.parse(readFileSync(pkgJsonPath, "utf8")) as Record<string, unknown>;
-    } catch {
-      continue;
-    }
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (current === undefined) break;
+    const raw = readPkgJson(current.dir);
+    if (raw === null) continue;
     const name = typeof raw.name === "string" ? raw.name.trim() : "";
     const version = typeof raw.version === "string" ? raw.version.trim() : "";
-    if (name === "" || version === "" || name.startsWith("@sokami/")) continue;
-    const key = `${name}@${version}`;
-    if (out.has(key)) continue;
+    const isWorkspacePkg = name.startsWith("@sokami/");
 
-    const author = extractAuthor(raw.author);
-    const description =
-      typeof raw.description === "string" && raw.description.trim() !== ""
-        ? raw.description.trim().slice(0, 300)
-        : undefined;
-    const homepage =
-      typeof raw.homepage === "string" && /^https?:\/\//iu.test(raw.homepage.trim()) ? raw.homepage.trim() : undefined;
-    const repository = extractRepository(raw.repository);
-    const licenseText = readLicenseText(pkgDir);
+    if (name !== "" && version !== "" && !isWorkspacePkg) {
+      const key = `${name}@${version}`;
+      if (!out.has(key)) {
+        const author = extractAuthor(raw.author);
+        const description =
+          typeof raw.description === "string" && raw.description.trim() !== ""
+            ? raw.description.trim().slice(0, 300)
+            : undefined;
+        const homepage =
+          typeof raw.homepage === "string" && /^https?:\/\//iu.test(raw.homepage.trim())
+            ? raw.homepage.trim()
+            : undefined;
+        const repository = extractRepository(raw.repository);
+        const licenseText = readLicenseText(current.dir);
+        out.set(key, {
+          name,
+          version,
+          license: extractLicense(raw as Record<string, unknown>),
+          ...(author !== undefined ? { author } : {}),
+          ...(description !== undefined ? { description } : {}),
+          ...(homepage !== undefined ? { homepage } : {}),
+          ...(repository !== undefined ? { repository } : {}),
+          ...(licenseText !== undefined ? { licenseText } : {}),
+        });
+      }
+    }
 
-    out.set(key, {
-      name,
-      version,
-      license: extractLicense(raw),
-      ...(author !== undefined ? { author } : {}),
-      ...(description !== undefined ? { description } : {}),
-      ...(homepage !== undefined ? { homepage } : {}),
-      ...(repository !== undefined ? { repository } : {}),
-      ...(licenseText !== undefined ? { licenseText } : {}),
-    });
+    const depNames = new Set<string>();
+    for (const dep of Object.keys(raw.dependencies ?? {})) depNames.add(dep);
+    for (const dep of Object.keys(raw.optionalDependencies ?? {})) depNames.add(dep);
+    if (current.includeBundledDevDeps) {
+      for (const dep of Object.keys(raw.devDependencies ?? {})) {
+        if (!isExcludedBuildDep(dep)) depNames.add(dep);
+      }
+    }
+
+    for (const depName of depNames) {
+      if (isExcludedBuildDep(depName)) continue;
+      if (/^@rolldown\/binding-(?!win32-x64)/u.test(depName)) continue;
+      const resolved = resolveDependencyDir(current.dir, depName, repoRoot);
+      if (resolved !== null) {
+        enqueue(resolved, false);
+      }
+    }
   }
 }
 
@@ -211,7 +265,7 @@ export function generateLicenseManifest(repoRoot: string): LicenseManifest {
   const appVersion = typeof desktopPkg.version === "string" ? desktopPkg.version : "0.0.0";
 
   const map = new Map<string, LicenseEntry>();
-  collectFromNodeModules(repoRoot, map);
+  collectProductionClosure(repoRoot, map);
 
   const packages = Array.from(map.values()).sort((a, b) => {
     const byName = a.name.localeCompare(b.name);

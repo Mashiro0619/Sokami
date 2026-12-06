@@ -56,6 +56,9 @@ class FakeRpc extends Service {
   notify(name: string, payload: unknown): void {
     this.trace.push({ notify: name, payload });
   }
+  notifyOrigin(_origin: "local" | "remote", name: string, payload: unknown): void {
+    this.trace.push({ notify: name, payload });
+  }
 }
 
 interface LogLine {

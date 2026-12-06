@@ -81,6 +81,7 @@ interface StorageLike {
 interface RpcLike {
   method(name: string, def: { params: z.ZodType; handler: (params: never) => unknown }): void;
   notify(name: string, payload: unknown): void;
+  notifyOrigin?(origin: "local" | "remote", name: string, payload: unknown): void;
 }
 
 interface SettingsLike {
@@ -90,9 +91,15 @@ interface SettingsLike {
 
 interface PlatformLike {
   paths(): { data: string; credentials: string; logs: string; plugins: string };
+  registerActivityProvider?(
+    id: string,
+    provider: () => { pluginInstalls?: number; items?: ReadonlyArray<{ kind: "plugin_install"; label: string }> },
+  ): () => void;
+  notifyActivityChanged?(): void;
 }
 
 interface PermissionsLike {
+  getMode?(sessionId?: string): string;
   askExternal(input: {
     sessionId: string;
     turnId: string;
@@ -625,6 +632,21 @@ export function apply(ctx: AcpHostContext): void {
   const runningInstalls = new Map<string, RunningInstall>();
   const deferredThreadTurns = new Map<string, Set<string>>();
 
+  // P2-11: Expose running ACP adapter installs on the Host Activity Bus so shutdown/tray warn the user.
+  const disposeInstallActivity = ctx.platform.registerActivityProvider?.("acp-installs", () => {
+    if (runningInstalls.size === 0) return {};
+    return {
+      pluginInstalls: runningInstalls.size,
+      items: [...runningInstalls.values()].map((entry) => ({
+        kind: "plugin_install" as const,
+        label: `ACP adapter: ${entry.profile}`,
+      })),
+    };
+  });
+  ctx.effect(() => () => {
+    disposeInstallActivity?.();
+  });
+
   const poolKey = (sessionId: string, agentId: string): string => `${sessionId}:${agentId}`;
   const threadKey = (sessionId: string, agentId: string, nativeThreadId: string): string =>
     `${sessionId}:${agentId}:${nativeThreadId}`;
@@ -637,7 +659,12 @@ export function apply(ctx: AcpHostContext): void {
 
   const safeNotify = (name: string, payload: unknown): void => {
     if (disposed) return;
-    ctx.rpc.notify(name, payload);
+    // ACP extension RPC/notifications (incl. plaintext `env_json` in `agentsChanged`) are strictly local-only.
+    if (ctx.rpc.notifyOrigin !== undefined) {
+      ctx.rpc.notifyOrigin("local", name, payload);
+    } else {
+      ctx.rpc.notify(name, payload);
+    }
   };
 
   const getGlobalDefaultTier = (): AcpPermissionTier => {
@@ -799,7 +826,17 @@ export function apply(ctx: AcpHostContext): void {
 
   const resolveEffectiveTier = (sessionId: string, agent: AcpAgentRecord): AcpPermissionTier => {
     const thread = getThread(sessionId, agent.id);
-    return thread?.permissionTier ?? agent.defaultPermissionTier ?? getGlobalDefaultTier();
+    const requested: AcpPermissionTier =
+      thread?.permissionTier ?? agent.defaultPermissionTier ?? getGlobalDefaultTier();
+    // P1-13: Monotonically clamp ACP permission tier against the session's live permission ceiling (`ctx.permissions.getMode`).
+    const mode = ctx.permissions.getMode?.(sessionId);
+    if (mode === "plan" || mode === "ask") {
+      return "ask";
+    }
+    if ((mode === "workspace_auto" || mode === "auto_review") && requested === "auto_all") {
+      return "auto_workspace";
+    }
+    return requested;
   };
 
   // Register `TurnExecutor` (`kind: "ext.acp"`).
@@ -1600,6 +1637,7 @@ export function apply(ctx: AcpHostContext): void {
         stderrForwarder.flush();
         guard.close();
         runningInstalls.delete(installId);
+        ctx.platform.notifyActivityChanged?.();
         if (timedOut) {
           emit({
             installId,
@@ -1642,6 +1680,7 @@ export function apply(ctx: AcpHostContext): void {
           if (!exited) guard.terminate();
         },
       });
+      ctx.platform.notifyActivityChanged?.();
       return { installId };
     },
   });
@@ -1713,6 +1752,7 @@ export function apply(ctx: AcpHostContext): void {
       active.cancel();
     }
     runningInstalls.clear();
+    ctx.platform.notifyActivityChanged?.();
     const probes = [...probeClients];
     probeClients.clear();
     const entries = [...pool.values()];

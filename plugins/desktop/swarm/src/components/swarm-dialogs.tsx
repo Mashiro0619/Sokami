@@ -77,16 +77,19 @@ export function AddMemberDialog({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const mountedRef = useRef(true);
+  const submitSeqRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      submitSeqRef.current += 1;
     };
   }, []);
 
   useEffect(() => {
     if (!open) return;
+    submitSeqRef.current += 1;
     setName("");
     setBrief("");
     setModelValue(INHERIT_MODEL_VALUE);
@@ -148,6 +151,7 @@ export function AddMemberDialog({
       if (parsedCopies > 1) validatedCopies = parsedCopies;
     }
 
+    const seq = ++submitSeqRef.current;
     setSubmitting(true);
     setError(null);
     try {
@@ -164,11 +168,12 @@ export function AddMemberDialog({
             : {}),
       };
       await onSubmit(payload);
-      if (mountedRef.current) onOpenChange(false);
+      if (mountedRef.current && seq === submitSeqRef.current) onOpenChange(false);
     } catch (err) {
-      if (mountedRef.current) setError(err instanceof Error ? err.message : String(err));
+      if (mountedRef.current && seq === submitSeqRef.current)
+        setError(err instanceof Error ? err.message : String(err));
     } finally {
-      if (mountedRef.current) setSubmitting(false);
+      if (mountedRef.current && seq === submitSeqRef.current) setSubmitting(false);
     }
   };
 
@@ -570,7 +575,7 @@ export function WorktreeReviewDialog({
                     <div className="flex flex-col gap-1 font-mono text-xs">
                       {info.changedFiles.map((file) => (
                         <div key={`${file.status}:${file.path}`} className="flex items-center gap-2">
-                          <Badge variant="outline" className="h-4 min-w-6 justify-center px-1 text-[10px]">
+                          <Badge variant="outline" className="h-4 min-w-6 justify-center px-1 text-xs">
                             {file.status}
                           </Badge>
                           <span className="truncate">{file.path}</span>
@@ -580,7 +585,7 @@ export function WorktreeReviewDialog({
                   </ScrollArea>
                   {info.diffStat.trim().length > 0 ? (
                     <ScrollArea className="max-h-28 rounded-md border border-border bg-muted/20 p-2">
-                      <code className="block font-mono text-[11px] whitespace-pre text-muted-foreground">
+                      <code className="block font-mono text-xs whitespace-pre text-muted-foreground">
                         {info.diffStat}
                       </code>
                       <ScrollBar orientation="horizontal" />
