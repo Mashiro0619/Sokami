@@ -1,0 +1,131 @@
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, describe, it } from "node:test";
+import { consumeMasterKeyEnv, startHeadlessHost } from "./headless.ts";
+import { createHeadlessCredentialCrypto } from "./headless-crypto.ts";
+
+const tempRoots: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const base = process.env.TMP ?? process.env.TEMP ?? tmpdir();
+  mkdirSync(base, { recursive: true });
+  const dir = mkdtempSync(join(base, prefix));
+  tempRoots.push(dir);
+  return dir;
+}
+
+after(() => {
+  for (const dir of tempRoots) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("headless credential crypto (AES-256-GCM fail-closed)", () => {
+  it("fails closed when neither SOKAMI_MASTER_KEY nor --key-file is set", async () => {
+    const dir = makeTempDir("sokami-hc-none-");
+    const crypto = createHeadlessCredentialCrypto({ credentialsDir: dir });
+    assert.equal(crypto.available, false);
+    assert.equal(crypto.source, "none");
+    assert.equal(await crypto.isAsyncEncryptionAvailable(), false);
+    await assert.rejects(() => crypto.encryptStringAsync("secret"));
+    await assert.rejects(() => crypto.decryptStringAsync(Buffer.from("anything")));
+  });
+
+  it("encrypts and decrypts with raw 64-hex key and rejects wrong keys or tampering", async () => {
+    const dir = makeTempDir("sokami-hc-hex-");
+    const key1 = randomBytes(32).toString("hex");
+    const key2 = randomBytes(32).toString("hex");
+    const c1 = createHeadlessCredentialCrypto({ credentialsDir: dir, masterKeyEnv: key1 });
+    const c2 = createHeadlessCredentialCrypto({ credentialsDir: dir, masterKeyEnv: key2 });
+
+    const blob = Buffer.from(await c1.encryptStringAsync("sk-live-super-secret-value"));
+    assert.equal(blob.subarray(0, 4).toString("ascii"), "SKM1");
+    assert.equal(blob.includes(Buffer.from("super-secret")), false);
+
+    const ok = await c1.decryptStringAsync(blob);
+    assert.deepEqual(ok, { result: "sk-live-super-secret-value", shouldReEncrypt: false });
+
+    await assert.rejects(() => c2.decryptStringAsync(blob));
+
+    const tampered = Buffer.from(blob);
+    const lastIdx = tampered.byteLength - 1;
+    tampered[lastIdx] = (tampered[lastIdx] ?? 0) ^ 0x01;
+    await assert.rejects(() => c1.decryptStringAsync(tampered));
+
+    c1.dispose();
+    assert.equal(await c1.isAsyncEncryptionAvailable(), false);
+    await assert.rejects(() => c1.decryptStringAsync(blob));
+    c2.dispose();
+  });
+
+  it("derives key from strong passphrase with persistent salt and rejects weak passphrases", async () => {
+    const dir = makeTempDir("sokami-hc-pass-");
+    assert.throws(() => createHeadlessCredentialCrypto({ credentialsDir: dir, masterKeyEnv: "short" }));
+
+    const c1 = createHeadlessCredentialCrypto({ credentialsDir: dir, masterKeyEnv: "correct-horse-battery-staple" });
+    const blob = Buffer.from(await c1.encryptStringAsync("api-key-123456"));
+    c1.dispose();
+
+    assert.equal(existsSync(join(dir, ".master.salt")), true);
+    const c2 = createHeadlessCredentialCrypto({ credentialsDir: dir, masterKeyEnv: "correct-horse-battery-staple" });
+    assert.equal((await c2.decryptStringAsync(blob)).result, "api-key-123456");
+    c2.dispose();
+
+    const wrong = createHeadlessCredentialCrypto({ credentialsDir: dir, masterKeyEnv: "wrong-horse-battery-staple" });
+    await assert.rejects(() => wrong.decryptStringAsync(blob));
+    wrong.dispose();
+  });
+
+  it("initializes key file only when --init-key-file is requested", async () => {
+    const dir = makeTempDir("sokami-hc-file-");
+    const keyFile = join(dir, "keys", "master.key");
+    assert.throws(() => createHeadlessCredentialCrypto({ credentialsDir: dir, keyFile }));
+
+    const c1 = createHeadlessCredentialCrypto({ credentialsDir: dir, keyFile, initKeyFile: true });
+    assert.equal(c1.source, "key-file");
+    const blob = Buffer.from(await c1.encryptStringAsync("token-xyz"));
+    c1.dispose();
+
+    const c2 = createHeadlessCredentialCrypto({ credentialsDir: dir, keyFile });
+    assert.equal((await c2.decryptStringAsync(blob)).result, "token-xyz");
+    c2.dispose();
+
+    // Corrupt salt length fails closed.
+    const corruptDir = makeTempDir("sokami-hc-salt-");
+    writeFileSync(join(corruptDir, ".master.salt"), Buffer.from([1, 2, 3]));
+    assert.throws(() =>
+      createHeadlessCredentialCrypto({ credentialsDir: corruptDir, masterKeyEnv: "long-valid-passphrase-123" }),
+    );
+  });
+
+  it("rejects malformed hex:/base64: prefixes instead of falling back to scrypt, and strips SOKAMI_MASTER_KEY from env", () => {
+    const dir = makeTempDir("sokami-hc-prefix-");
+    assert.throws(() =>
+      createHeadlessCredentialCrypto({ credentialsDir: dir, masterKeyEnv: "hex:not-64-hex-chars-long" }),
+    );
+    assert.throws(() => createHeadlessCredentialCrypto({ credentialsDir: dir, masterKeyEnv: "base64:c2hvcnQta2V5" }));
+
+    const env: NodeJS.ProcessEnv = { sokami_master_key: "secret-value-1234", OTHER: "keep" };
+    const captured = consumeMasterKeyEnv(env);
+    assert.equal(captured, "secret-value-1234");
+    assert.equal(env.sokami_master_key, undefined);
+    assert.equal(env.OTHER, "keep");
+  });
+});
+
+describe("startHeadlessHost", () => {
+  it("boots a minimal headless Host, fails closed without key, and shuts down cleanly", async () => {
+    const home = makeTempDir("sokami-headless-home-");
+    const handle = await startHeadlessHost({
+      homeDir: home,
+      consoleLog: false,
+      entries: [],
+    });
+    assert.equal(handle.encryptionAvailable, false);
+    assert.deepEqual(handle.plugins, ["platform", "rpc"]);
+    await handle.shutdown();
+  });
+});

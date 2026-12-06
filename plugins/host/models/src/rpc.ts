@@ -1,7 +1,14 @@
 // The `modelProvider/*` and `model/*` methods: the params schemas and the handlers.
 
 import type { Context } from "@deepseek-ai/cordis";
-import { isId, type JsonObject, type ModelId, type ModelProviderId, type ParamsOf } from "@sokami/contracts";
+import {
+  isId,
+  type JsonObject,
+  type ModelId,
+  type ModelProviderId,
+  type ParamsOf,
+  SokamiError,
+} from "@sokami/contracts";
 import { z } from "zod";
 import { API_KEY_ENV_PATTERN, BASE_URL_MAX_LENGTH, isValidEndpointUrl, isValidProxyUrl } from "./endpoint.ts";
 import { MODEL_PROTOCOLS, ModelLimits } from "./protocol.ts";
@@ -330,7 +337,12 @@ export function registerRpc(ctx: Context, store: ConfigStore, requests: ModelReq
   });
   ctx.rpc.method("modelProvider/revealApiKey", {
     params: providerRevealApiKeySchema,
-    handler: async ({ providerId: id }) => ({ apiKey: await store.revealApiKey(id) }),
+    handler: async ({ providerId: id }, call) => {
+      if (call.origin === "remote") {
+        throw new SokamiError("permission.forbidden", "Revealing API keys is only permitted locally");
+      }
+      return { apiKey: await store.revealApiKey(id) };
+    },
   });
   ctx.rpc.method("modelProvider/exportConfig", {
     params: providerExportConfigSchema,

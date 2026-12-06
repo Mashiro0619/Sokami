@@ -9,14 +9,28 @@ import { fileURLToPath } from "node:url";
 const desktopDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = resolve(desktopDir, "..", "..");
 
-function runStep(binName: string, args: readonly string[], env: NodeJS.ProcessEnv): Promise<void> {
-  const rel = binName === "electron-vite" ? "electron-vite/bin/electron-vite.js" : "electron-builder/cli.js";
-  const entry = [join(desktopDir, "node_modules", rel), join(repoRoot, "node_modules", rel)].find((p) => existsSync(p));
+function runStep(
+  binName: string,
+  args: readonly string[],
+  env: NodeJS.ProcessEnv,
+  cwd: string = desktopDir,
+): Promise<void> {
+  const rel =
+    binName === "electron-vite"
+      ? "electron-vite/bin/electron-vite.js"
+      : binName === "vite"
+        ? "vite/bin/vite.js"
+        : "electron-builder/cli.js";
+  const entry = [
+    join(cwd, "node_modules", rel),
+    join(desktopDir, "node_modules", rel),
+    join(repoRoot, "node_modules", rel),
+  ].find((p) => existsSync(p));
   if (entry === undefined) throw new Error(`Missing ${binName} entry (${rel})`);
 
   return new Promise((resolvePromise, reject) => {
     const child = spawn(process.execPath, [entry, ...args], {
-      cwd: desktopDir,
+      cwd,
       env,
       stdio: "inherit",
     });
@@ -33,6 +47,7 @@ delete cleanEnv.ELECTRON_RUN_AS_NODE;
 delete cleanEnv.npm_execpath;
 delete cleanEnv.npm_config_user_agent;
 
+await runStep("vite", ["build"], cleanEnv, join(repoRoot, "apps", "web"));
 await runStep("electron-vite", ["build"], cleanEnv);
 
 // Generate third-party open-source license manifest into out/renderer/licenses.json before packaging asar.

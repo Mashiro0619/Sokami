@@ -1,0 +1,35 @@
+{
+  "name": "@sokami/app-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@sokami/contracts": "workspace:*",
+    "@sokami/rpc": "workspace:*",
+    "katex": "0.16.47",
+    "lucide-react": "1.73.0",
+    "marked": "16.4.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@sokami/host-models": "workspace:*",
+    "@sokami/host-permissions": "workspace:*",
+    "@sokami/host-projects": "workspace:*",
+    "@sokami/host-remote": "workspace:*",
+    "@sokami/host-rpc": "workspace:*",
+    "@sokami/host-sessions": "workspace:*",
+    "@sokami/host-swarm": "workspace:*",
+    "@tailwindcss/vite": "4.3.5",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.0",
+    "tailwindcss": "4.3.5",
+    "vite": "8.3.8"
+  }
+}

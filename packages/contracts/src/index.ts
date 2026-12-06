@@ -61,6 +61,7 @@ export type {
   PermissionRuleId,
   ProjectId,
   QueuedMessageId,
+  RemoteDeviceId,
   ResourceId,
   SessionId,
   StepId,

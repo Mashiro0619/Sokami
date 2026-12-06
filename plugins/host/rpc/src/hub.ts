@@ -15,10 +15,15 @@ import { type InitializeParams, type InitializeResult, ProtocolErrorCode } from 
 /** Identifies one GUI connection inside this Host process. Never stored, never sent to the GUI. */
 export type ConnectionId = string & { readonly __brand: "ConnectionId" };
 
+/** Trust boundary of a GUI connection: local IPC (`MessagePort`) vs authenticated remote WebSocket. */
+export type ConnectionOrigin = "local" | "remote";
+
 /** What a handler learns about the request it is serving. */
 export interface RpcCall {
   /** The connection the request arrived on. */
   readonly connection: ConnectionId;
+  /** Whether the request came from the local shell/daemon or a remote paired client. */
+  readonly origin: ConnectionOrigin;
   /** Aborted when the peer cancels this request, and when the connection ends. */
   readonly signal: AbortSignal;
 }
@@ -51,6 +56,7 @@ export interface HubOptions {
 
 interface Client {
   readonly id: ConnectionId;
+  readonly origin: ConnectionOrigin;
   readonly connection: Connection;
   initialized: boolean;
   ended: boolean;
@@ -94,6 +100,7 @@ export class RpcHub {
   /** In the order the connections were established: notifications go out in this order. */
   private readonly clients = new Map<ConnectionId, Client>();
   private nextId = 1;
+  private closed = false;
 
   constructor(options: HubOptions) {
     this.options = options;
@@ -111,7 +118,7 @@ export class RpcHub {
   }
 
   /** Takes over a new GUI connection: `open` creates it with the hub's handlers. */
-  attach(open: (options: ConnectionOptions) => Connection): ConnectionId {
+  attach(open: (options: ConnectionOptions) => Connection, origin: ConnectionOrigin = "local"): ConnectionId {
     const id = `con_${this.nextId}` as ConnectionId;
     this.nextId += 1;
     // The handlers only run once messages arrive, after `client` is assigned.
@@ -125,8 +132,13 @@ export class RpcHub {
         this.options.logger.warn("unexpected notification", { connection: id, method });
       },
     });
+    if (this.closed || (origin === "remote" && this.options.closing.aborted)) {
+      connection.close();
+      return id;
+    }
     const created: Client = {
       id,
+      origin,
       connection,
       initialized: false,
       ended: false,
@@ -141,15 +153,17 @@ export class RpcHub {
       created.controllers.clear();
       created.topics.clear();
       this.clients.delete(id);
-      this.options.logger.info("client disconnected", { connection: id });
+      this.options.logger.info("client disconnected", { connection: id, origin });
     });
     return id;
   }
 
   /** Sends a notification to every connection that completed the handshake. */
-  notify(name: string, payload: unknown): void {
+  notify(name: string, payload: unknown, filterOrigin?: ConnectionOrigin): void {
     for (const client of this.clients.values()) {
-      if (client.initialized) client.connection.notify(name, payload);
+      if (client.initialized && (filterOrigin === undefined || client.origin === filterOrigin)) {
+        client.connection.notify(name, payload);
+      }
     }
   }
 
@@ -178,11 +192,22 @@ export class RpcHub {
     for (const client of this.clients.values()) client.topics.delete(topic);
   }
 
+  /** Closes a single connection by id (`true` if found and not yet ended). */
+  disconnect(connection: ConnectionId): boolean {
+    const client = this.clients.get(connection);
+    if (client === undefined || client.ended) return false;
+    client.connection.close();
+    return true;
+  }
+
   /** Closes every connection and settles once all of them have ended. */
   async closeAll(): Promise<void> {
-    const clients = [...this.clients.values()];
-    for (const client of clients) client.connection.close();
-    await Promise.all(clients.map((client) => client.connection.closed));
+    this.closed = true;
+    while (this.clients.size > 0) {
+      const clients = [...this.clients.values()];
+      for (const client of clients) client.connection.close();
+      await Promise.all(clients.map((client) => client.connection.closed));
+    }
   }
 
   // Returns the result itself for a synchronous handler: nothing may be awaited around it, so the response
@@ -225,7 +250,7 @@ export class RpcHub {
 
     let result: unknown;
     try {
-      result = checked.run({ connection: client.id, signal: controller.signal });
+      result = checked.run({ connection: client.id, origin: client.origin, signal: controller.signal });
     } catch (error) {
       return fail(error);
     }
@@ -246,6 +271,9 @@ export class RpcHub {
     }
     // Fulfils once assembly succeeded. On failure it never does: the Host exits and the connection ends.
     const plugins = await this.options.started;
+    if (this.options.closing.aborted || this.closed) {
+      throw protocolError(ProtocolErrorCode.shuttingDown, "Host is shutting down");
+    }
     const { protocolVersion, client: peer } = parsed.data;
     if (protocolVersion !== PROTOCOL_VERSION) {
       throw protocolError(ProtocolErrorCode.versionMismatch, "Protocol version mismatch", {

@@ -2,8 +2,10 @@
 
 import { type Context, Service } from "@deepseek-ai/cordis";
 import type { MethodName, NotificationName, ParamsOf, PayloadOf, ResultOf } from "@sokami/contracts";
+import type { Transport } from "@sokami/rpc";
+import { createConnection } from "@sokami/rpc/node";
 import type { z } from "zod";
-import { type ConnectionId, type RpcCall, type RpcHub, toParamIssues } from "./hub.ts";
+import { type ConnectionId, type ConnectionOrigin, type RpcCall, type RpcHub, toParamIssues } from "./hub.ts";
 
 /** How a Host plugin defines one RPC method: a strict params schema and the handler. */
 export interface MethodDefinition<M extends MethodName> {
@@ -39,6 +41,11 @@ export class RpcService extends Service {
     this.hub.notify(name, payload);
   }
 
+  /** Sends a notification only to initialized connections matching `origin` (`"local"` or `"remote"`). */
+  notifyOrigin<N extends NotificationName>(origin: ConnectionOrigin, name: N, payload: PayloadOf<N>): void {
+    this.hub.notify(name, payload, origin);
+  }
+
   /** Sends a notification to the connections subscribed to `topic`. */
   notifyTopic<N extends NotificationName>(topic: string, name: N, payload: PayloadOf<N>): void {
     this.hub.notifyTopic(topic, name, payload);
@@ -57,5 +64,15 @@ export class RpcService extends Service {
   /** Removes every connection's subscription to `topic`. Called by the owner when the object is deleted. */
   clearTopic(topic: string): void {
     this.hub.clearTopic(topic);
+  }
+
+  /** Attaches an authenticated external GUI transport (e.g. remote WebSocket) to the shared RPC hub as `"remote"`. */
+  attachClient(transport: Transport, origin: ConnectionOrigin = "remote"): ConnectionId {
+    return this.hub.attach((options) => createConnection(transport, options), origin);
+  }
+
+  /** Disconnects a single client connection by id. */
+  disconnectClient(connection: ConnectionId): boolean {
+    return this.hub.disconnect(connection);
   }
 }

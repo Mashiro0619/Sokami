@@ -1,0 +1,603 @@
+// Standalone headless Sokami Host daemon entry (no Electron required).
+// Usage: node apps/host/src/headless.ts [--home <dir>] [--enable-remote] [--host 127.0.0.1] [--port 7420]
+//        [--tls-cert <pem>] [--tls-key <pem>] [--web-dir <dir>] [--no-web]
+//        [--key-file <path>] [--init-key-file] [--print-pairing-code] [--disable-plugins] [--quiet]
+
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { inspect, parseArgs } from "node:util";
+import { MessageChannel, type MessagePort } from "node:worker_threads";
+import { PROTOCOL_VERSION, redact } from "@sokami/contracts";
+import type { PlatformErrorCode, StartFailure } from "@sokami/host-platform/protocol";
+import { type ProfileEntry, type ProfilePatchSection, parseProfilePatch } from "@sokami/profile-desktop";
+import hostEntries from "@sokami/profile-desktop/host";
+import { type Connection, RPC_CODE, RpcError, type Transport } from "@sokami/rpc";
+import { createConnection, type PortLike, portTransport } from "@sokami/rpc/node";
+import { z } from "zod";
+import { createHeadlessCredentialCrypto, type HeadlessCredentialCrypto } from "./headless-crypto.ts";
+import { runHost } from "./host.ts";
+import type { StartMessage } from "./messages.ts";
+
+const MAX_PLAINTEXT_LENGTH = 65_536;
+const MAX_CIPHERTEXT_LENGTH = 1_048_576;
+const SHUTDOWN_TIMEOUT_MS = 15_000;
+
+const encryptParamsSchema = z.strictObject({
+  plaintext: z.string().min(1).max(MAX_PLAINTEXT_LENGTH),
+});
+
+const decryptParamsSchema = z.strictObject({
+  ciphertext: z.base64().min(1).max(MAX_CIPHERTEXT_LENGTH),
+});
+
+export interface HeadlessHostOptions {
+  readonly homeDir: string;
+  readonly appVersion?: string;
+  readonly consoleLog?: boolean;
+  readonly disablePlugins?: boolean;
+  readonly bundledExtensions?: string;
+  readonly webRoot?: string;
+  readonly masterKeyEnv?: string;
+  readonly keyFile?: string;
+  readonly initKeyFile?: boolean;
+  readonly enableRemote?: boolean;
+  readonly remoteHost?: string;
+  readonly remotePort?: number;
+  readonly tlsCertPath?: string;
+  readonly tlsKeyPath?: string;
+  readonly serveWeb?: boolean;
+  readonly entries?: readonly ProfileEntry[];
+  readonly writeStdout?: (text: string) => void;
+}
+
+export interface HeadlessRemoteSummary {
+  readonly enabled: boolean;
+  readonly listening: boolean;
+  readonly tls: boolean;
+  readonly host: string;
+  readonly port: number;
+  readonly urls: readonly string[];
+  readonly nonLoopbackWithoutTls: boolean;
+  readonly lastError: string | null;
+}
+
+export interface HeadlessHostHandle {
+  readonly homeDir: string;
+  readonly encryptionAvailable: boolean;
+  readonly encryptionSource: "none" | "env" | "key-file";
+  readonly plugins: readonly string[];
+  /** Opens a local in-process JSON-RPC client connection to this headless Host. */
+  connectClient(): Promise<Connection>;
+  /** Queries `remote/status` if `@sokami/host-remote` is mounted. */
+  getRemoteStatus(): Promise<HeadlessRemoteSummary | null>;
+  /** Creates a single-use pairing code via `remote/createPairingCode`. */
+  createPairingCode(ttlSeconds?: number): Promise<{ code: string; expiresAt: number; urls: readonly string[] }>;
+  /** Requests graceful `host/shutdown`, closes connections, zeroes out key; resolves `false` if shutdown timed out. */
+  shutdown(): Promise<boolean>;
+}
+
+function adaptWorkerPort(port: MessagePort): PortLike {
+  const wrappers = new Map<(event: { data: unknown }) => void, (data: unknown) => void>();
+  return {
+    on(event: "message" | "close", listener: ((event: { data: unknown }) => void) | (() => void)) {
+      if (event === "close") {
+        port.on("close", listener as () => void);
+        return;
+      }
+      const wrapper = (data: unknown): void => listener({ data });
+      wrappers.set(listener, wrapper);
+      port.on("message", wrapper);
+    },
+    off(_event, listener) {
+      const wrapper = wrappers.get(listener);
+      if (wrapper !== undefined) {
+        wrappers.delete(listener);
+        port.off("message", wrapper);
+      }
+    },
+    postMessage: (message) => port.postMessage(message),
+    start: () => port.start(),
+    close: () => port.close(),
+  };
+}
+
+function createInProcessTransportPair(): [Transport, Transport] {
+  const { port1, port2 } = new MessageChannel();
+  return [portTransport(adaptWorkerPort(port1)), portTransport(adaptWorkerPort(port2))];
+}
+
+function platformFailure(code: PlatformErrorCode, message: string): RpcError {
+  return new RpcError(RPC_CODE.application, message, { code });
+}
+
+function readHostPatch(homeDir: string): ProfilePatchSection {
+  const patchPath = join(homeDir, "profile.patch.json");
+  if (!existsSync(patchPath)) return {};
+  const text = readFileSync(patchPath, "utf8");
+  const parsed = parseProfilePatch(text);
+  return parsed.host ?? {};
+}
+
+function resolveDefaultAppVersion(): string {
+  try {
+    const pkgPath = resolve(dirname(fileURLToPath(import.meta.url)), "..", "package.json");
+    const parsed = JSON.parse(readFileSync(pkgPath, "utf8")) as { version?: unknown };
+    if (typeof parsed.version === "string" && parsed.version.length > 0) return parsed.version;
+  } catch {
+    // Fall back when bundled without adjacent package.json.
+  }
+  return "0.1.0";
+}
+
+function resolveNonEmptyPath(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  return trimmed.length === 0 ? "" : resolve(trimmed);
+}
+
+/** Captures and strips `SOKAMI_MASTER_KEY` (case-insensitively on Windows) from `process.env` so subprocesses never inherit it. */
+export function consumeMasterKeyEnv(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  let captured: string | undefined;
+  for (const key of Object.keys(env)) {
+    if (/^SOKAMI_MASTER_KEY$/i.test(key)) {
+      if (captured === undefined && env[key] !== undefined) {
+        captured = env[key];
+      }
+      delete env[key];
+    }
+  }
+  return captured;
+}
+
+/** Starts a standalone headless Sokami Host in-process and resolves once plugins finish initializing. */
+export async function startHeadlessHost(options: HeadlessHostOptions): Promise<HeadlessHostHandle> {
+  const homeDir = resolve(options.homeDir);
+  const paths = {
+    root: homeDir,
+    data: join(homeDir, "data"),
+    credentials: join(homeDir, "credentials"),
+    logs: join(homeDir, "logs"),
+    plugins: join(homeDir, "plugins"),
+  };
+  mkdirSync(paths.root, { recursive: true });
+
+  const resolvedKeyFile = resolveNonEmptyPath(options.keyFile);
+  const crypto: HeadlessCredentialCrypto = createHeadlessCredentialCrypto({
+    credentialsDir: paths.credentials,
+    ...(options.masterKeyEnv !== undefined ? { masterKeyEnv: options.masterKeyEnv } : {}),
+    ...(resolvedKeyFile !== undefined && resolvedKeyFile.length > 0 ? { keyFile: resolvedKeyFile } : {}),
+    ...(options.initKeyFile !== undefined ? { initKeyFile: options.initKeyFile } : {}),
+  });
+
+  let patch: ProfilePatchSection;
+  try {
+    patch = readHostPatch(homeDir);
+  } catch (error) {
+    crypto.dispose();
+    throw error;
+  }
+
+  const appVersion = options.appVersion ?? resolveDefaultAppVersion();
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+  const bundledExtOpt = resolveNonEmptyPath(options.bundledExtensions);
+  const bundledExtensions =
+    bundledExtOpt !== undefined && bundledExtOpt.length > 0
+      ? bundledExtOpt
+      : existsSync(join(repoRoot, "extensions"))
+        ? join(repoRoot, "extensions")
+        : undefined;
+  const webRootOpt = resolveNonEmptyPath(options.webRoot);
+  // Always pass candidate path so RemoteService re-checks `index.html` dynamically on reconcile.
+  const webRoot =
+    webRootOpt !== undefined && webRootOpt.length > 0 ? webRootOpt : join(repoRoot, "apps", "web", "dist");
+
+  let messageListener: ((data: unknown, transports: readonly Transport[]) => void) | undefined;
+  const openClients = new Set<Connection>();
+  let startFailedReject: ((error: Error) => void) | undefined;
+  const startFailedPromise = new Promise<never>((_resolve, reject) => {
+    startFailedReject = reject;
+  });
+  startFailedPromise.catch(() => {});
+
+  const [platformEndTransport, platformHostTransport] = createInProcessTransportPair();
+  const platformConn = createConnection(platformEndTransport, {
+    async onRequest(method, params) {
+      if (method === "platform/credential/encrypt") {
+        const parsed = encryptParamsSchema.safeParse(params);
+        if (!parsed.success) throw new RpcError(RPC_CODE.invalidParams, "Invalid params");
+        if (!(await crypto.isAsyncEncryptionAvailable())) {
+          throw platformFailure("platform.encryption_unavailable", "Headless credential encryption is unavailable");
+        }
+        try {
+          const encrypted = await crypto.encryptStringAsync(parsed.data.plaintext);
+          return { ciphertext: Buffer.from(encrypted).toString("base64") };
+        } catch {
+          throw platformFailure("platform.encryption_unavailable", "Encryption failed");
+        }
+      }
+      if (method === "platform/credential/decrypt") {
+        const parsed = decryptParamsSchema.safeParse(params);
+        if (!parsed.success) throw new RpcError(RPC_CODE.invalidParams, "Invalid params");
+        if (!(await crypto.isAsyncEncryptionAvailable())) {
+          throw platformFailure("platform.encryption_unavailable", "Headless credential encryption is unavailable");
+        }
+        try {
+          const { result, shouldReEncrypt } = await crypto.decryptStringAsync(
+            Buffer.from(parsed.data.ciphertext, "base64"),
+          );
+          return { plaintext: result, reencrypt: shouldReEncrypt };
+        } catch {
+          throw platformFailure("platform.decrypt_failed", "The credential cannot be decrypted");
+        }
+      }
+      if (method === "platform/browser/call") {
+        throw platformFailure("platform.browser_unavailable", "Built-in browser is unavailable in headless Host mode");
+      }
+      throw new RpcError(RPC_CODE.methodNotFound, `Method not found: ${method}`);
+    },
+    onNotification(method, params) {
+      if (method === "host/startFailed") {
+        const failure = params as Partial<StartFailure> | undefined;
+        startFailedReject?.(new Error(failure?.message ?? "Headless Host failed to start"));
+      }
+    },
+  });
+
+  try {
+    runHost(
+      {
+        onMessage(listener) {
+          messageListener = listener;
+        },
+        writeStdout(text) {
+          if (options.writeStdout !== undefined) options.writeStdout(text);
+          else process.stdout.write(text);
+        },
+      },
+      options.entries ?? hostEntries,
+    );
+  } catch (error) {
+    platformConn.close();
+    crypto.dispose();
+    throw error;
+  }
+
+  const startMsg: StartMessage = {
+    type: "start",
+    appVersion,
+    paths: {
+      ...paths,
+      ...(bundledExtensions !== undefined ? { bundledExtensions } : {}),
+      webRoot,
+    },
+    patch,
+    consoleLog: options.consoleLog ?? true,
+    ...(options.disablePlugins === true ? { disablePlugins: true, safeModeReason: "cli" } : {}),
+  };
+
+  if (messageListener === undefined) {
+    crypto.dispose();
+    platformConn.close();
+    throw new Error("Host did not register a process message listener");
+  }
+  messageListener(startMsg, [platformHostTransport]);
+
+  let shuttingDown: Promise<boolean> | undefined;
+  const connectRawClient = async (): Promise<{ conn: Connection; plugins: string[] }> => {
+    if (shuttingDown !== undefined) {
+      throw new Error("Headless Host is shutting down");
+    }
+    const [clientTransport, hostTransport] = createInProcessTransportPair();
+    messageListener?.({ type: "client" }, [hostTransport]);
+    const conn = createConnection(clientTransport);
+    openClients.add(conn);
+    void conn.closed.then(() => {
+      openClients.delete(conn);
+    });
+    try {
+      const init = (await Promise.race([
+        conn.request("initialize", {
+          protocolVersion: PROTOCOL_VERSION,
+          client: { name: "sokami-headless", version: appVersion },
+        }),
+        startFailedPromise,
+      ])) as { plugins: string[] };
+      return { conn, plugins: init.plugins };
+    } catch (error) {
+      conn.close();
+      await conn.closed;
+      throw error;
+    }
+  };
+
+  const shutdown = (): Promise<boolean> => {
+    shuttingDown ??= (async () => {
+      for (const client of [...openClients]) {
+        client.close();
+      }
+      let timedOut = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<void>((resolveTimer) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          resolveTimer();
+        }, SHUTDOWN_TIMEOUT_MS);
+        timer.unref?.();
+      });
+      await Promise.race([
+        platformConn.request("host/shutdown", {}).then(
+          () => {},
+          () => {},
+        ),
+        timeout,
+      ]);
+      if (timer !== undefined) clearTimeout(timer);
+      platformConn.close();
+      await platformConn.closed;
+      crypto.dispose();
+      return !timedOut;
+    })();
+    return shuttingDown;
+  };
+
+  let plugins: string[] = [];
+  let adminConn: Connection | undefined;
+  try {
+    const opened = await connectRawClient();
+    adminConn = opened.conn;
+    plugins = opened.plugins;
+
+    if (plugins.includes("remote")) {
+      const patchObj: Record<string, unknown> = {};
+      if (options.tlsCertPath !== undefined) patchObj.tlsCertPath = resolveNonEmptyPath(options.tlsCertPath) ?? "";
+      if (options.tlsKeyPath !== undefined) patchObj.tlsKeyPath = resolveNonEmptyPath(options.tlsKeyPath) ?? "";
+      if (options.remoteHost !== undefined) patchObj.host = options.remoteHost;
+      if (options.remotePort !== undefined) patchObj.port = options.remotePort;
+      if (options.serveWeb !== undefined) patchObj.serveWeb = options.serveWeb;
+      if (options.enableRemote !== undefined) patchObj.enabled = options.enableRemote;
+
+      // Apply all remote overrides atomically AND await `reconcileNow()` so there is zero transient
+      // plain-HTTP window and `--print-pairing-code` sees the final bound listener immediately.
+      await adminConn.request("remote/updateConfig", patchObj);
+    }
+    adminConn.close();
+    await adminConn.closed;
+  } catch (error) {
+    adminConn?.close();
+    await shutdown();
+    throw error;
+  }
+
+  return {
+    homeDir,
+    encryptionAvailable: crypto.available,
+    encryptionSource: crypto.source,
+    plugins,
+    async connectClient() {
+      const { conn } = await connectRawClient();
+      return conn;
+    },
+    async getRemoteStatus() {
+      if (!plugins.includes("remote")) return null;
+      const { conn } = await connectRawClient();
+      try {
+        const res = (await conn.request("remote/status", {})) as { status: HeadlessRemoteSummary };
+        return res.status;
+      } finally {
+        conn.close();
+        await conn.closed;
+      }
+    },
+    async createPairingCode(ttlSeconds?: number) {
+      const { conn } = await connectRawClient();
+      try {
+        return (await conn.request("remote/createPairingCode", ttlSeconds !== undefined ? { ttlSeconds } : {})) as {
+          code: string;
+          expiresAt: number;
+          urls: readonly string[];
+        };
+      } finally {
+        conn.close();
+        await conn.closed;
+      }
+    },
+    shutdown,
+  };
+}
+
+function printHelp(): void {
+  process.stdout.write(
+    [
+      "Sokami Headless Host Daemon",
+      "",
+      "Options:",
+      "  --home <dir>           Data directory (default: $SOKAMI_HOME or ~/.sokami)",
+      "  --enable-remote        Persistently enable the remote WebSocket/HTTP server",
+      "  --host <addr>          Override remote.host (e.g. 127.0.0.1 or 0.0.0.0)",
+      "  --port <num>           Override remote.port (1..65535)",
+      "  --tls-cert <path>      PEM TLS certificate path (enables HTTPS/WSS with --tls-key)",
+      "  --tls-key <path>       PEM TLS private key path",
+      "  --web-dir <dir>        Override built Web UI directory (apps/web/dist)",
+      "  --no-web               Disable serving the static Web UI",
+      "  --key-file <path>      Master key file for AES-256-GCM credential encryption",
+      "  --init-key-file        Generate --key-file if missing (32-byte CSPRNG, owner-only ACL)",
+      "  --print-pairing-code   Issue and print one single-use pairing code on startup",
+      "  --disable-plugins      Start in safe mode without external plugins",
+      "  --quiet                Suppress Host console log output",
+      "  -h, --help             Show this help text",
+      "",
+      "Environment:",
+      "  SOKAMI_MASTER_KEY      64-char hex, base64:<32-bytes>, or >=12-char passphrase",
+      "                         (stripped from process.env before booting child tools;",
+      "                         if unset and no --key-file, credential store fails closed)",
+      "",
+    ].join("\n"),
+  );
+}
+
+async function main(): Promise<void> {
+  const { values } = parseArgs({
+    options: {
+      home: { type: "string" },
+      "enable-remote": { type: "boolean" },
+      host: { type: "string" },
+      port: { type: "string" },
+      "tls-cert": { type: "string" },
+      "tls-key": { type: "string" },
+      "web-dir": { type: "string" },
+      "no-web": { type: "boolean" },
+      "key-file": { type: "string" },
+      "init-key-file": { type: "boolean" },
+      "print-pairing-code": { type: "boolean" },
+      "disable-plugins": { type: "boolean" },
+      quiet: { type: "boolean" },
+      help: { type: "boolean", short: "h" },
+    },
+    strict: true,
+    allowPositionals: false,
+  });
+
+  if (values.help === true) {
+    printHelp();
+    return;
+  }
+
+  let remotePort: number | undefined;
+  if (values.port !== undefined) {
+    if (!/^\d+$/.test(values.port)) {
+      throw new Error(`Invalid --port value: ${values.port}`);
+    }
+    remotePort = Number(values.port);
+    if (!Number.isInteger(remotePort) || remotePort < 1 || remotePort > 65_535) {
+      throw new Error(`--port must be between 1 and 65535 (got ${values.port})`);
+    }
+  }
+
+  // Strip master key from process.env BEFORE booting Host so no agent shell/PTY/MCP/git subprocess inherits it.
+  const masterKeyEnv = consumeMasterKeyEnv(process.env);
+
+  let activeHandle: HeadlessHostHandle | undefined;
+  let pendingSignal: string | undefined;
+  let exiting = false;
+
+  const beginShutdown = (signal: string, handle: HeadlessHostHandle): void => {
+    if (exiting) return;
+    exiting = true;
+    process.stdout.write(`sokami-headless: received ${signal}, shutting down...\n`);
+    void handle
+      .shutdown()
+      .then((clean) => {
+        if (!clean) {
+          writeSync(2, "sokami-headless: graceful shutdown timed out\n");
+          process.exit(1);
+        }
+        process.exit(0);
+      })
+      .catch((error: unknown) => {
+        const detail = error instanceof Error ? (error.stack ?? error.message) : inspect(error);
+        writeSync(2, `sokami-headless: shutdown error\n${redact(detail)}\n`);
+        process.exit(1);
+      });
+  };
+
+  const onSignal = (signal: string): void => {
+    if (activeHandle !== undefined) {
+      beginShutdown(signal, activeHandle);
+    } else if (pendingSignal === undefined) {
+      pendingSignal = signal;
+      process.stdout.write(`sokami-headless: received ${signal} during startup, will shut down once ready...\n`);
+    }
+  };
+  process.on("SIGINT", () => onSignal("SIGINT"));
+  process.on("SIGTERM", () => onSignal("SIGTERM"));
+
+  const homeDir = values.home ?? process.env.SOKAMI_HOME ?? join(homedir(), ".sokami");
+  const handle = await startHeadlessHost({
+    homeDir,
+    consoleLog: values.quiet !== true,
+    disablePlugins: values["disable-plugins"] === true,
+    ...(masterKeyEnv !== undefined ? { masterKeyEnv } : {}),
+    ...(values["key-file"] !== undefined ? { keyFile: values["key-file"] } : {}),
+    ...(values["init-key-file"] === true ? { initKeyFile: true } : {}),
+    ...(values["enable-remote"] === true ? { enableRemote: true } : {}),
+    ...(values.host !== undefined ? { remoteHost: values.host } : {}),
+    ...(remotePort !== undefined ? { remotePort } : {}),
+    ...(values["tls-cert"] !== undefined ? { tlsCertPath: values["tls-cert"] } : {}),
+    ...(values["tls-key"] !== undefined ? { tlsKeyPath: values["tls-key"] } : {}),
+    ...(values["web-dir"] !== undefined ? { webRoot: values["web-dir"] } : {}),
+    ...(values["no-web"] === true ? { serveWeb: false } : {}),
+  });
+  activeHandle = handle;
+
+  if (pendingSignal !== undefined) {
+    beginShutdown(pendingSignal, handle);
+    return;
+  }
+
+  try {
+    process.stdout.write(`sokami-headless: ready (home=${handle.homeDir}, credentials=${handle.encryptionSource})\n`);
+    if (!handle.encryptionAvailable) {
+      process.stderr.write(
+        "sokami-headless: warning: no SOKAMI_MASTER_KEY or --key-file set; encrypted credential store is disabled (fail-closed).\n",
+      );
+    }
+
+    const status = await handle.getRemoteStatus();
+    if (status !== null) {
+      if (status.listening) {
+        process.stdout.write(
+          `sokami-headless: remote listening (${status.tls ? "TLS" : "plain"}): ${status.urls.join(", ")}\n`,
+        );
+        if (status.nonLoopbackWithoutTls) {
+          process.stderr.write(
+            "sokami-headless: WARNING: bound to a non-loopback address without TLS. Use Tailscale or pass --tls-cert/--tls-key.\n",
+          );
+        }
+        if (values["print-pairing-code"] === true) {
+          const pair = await handle.createPairingCode();
+          process.stdout.write(
+            `sokami-headless: pairing code ${pair.code} (single-use, expires ${new Date(pair.expiresAt).toISOString()})\n`,
+          );
+        }
+      } else if (status.lastError !== null) {
+        process.stderr.write(`sokami-headless: remote not listening: ${redact(status.lastError)}\n`);
+      } else {
+        process.stdout.write("sokami-headless: remote server is disabled (pass --enable-remote to start listening).\n");
+      }
+    }
+  } catch (error) {
+    await handle.shutdown();
+    throw error;
+  }
+}
+
+function isDirectEntrypoint(): boolean {
+  if (process.argv[1] === undefined) return false;
+  try {
+    const argvReal = realpathSync.native(resolve(process.argv[1]));
+    const selfReal = realpathSync.native(fileURLToPath(import.meta.url));
+    return process.platform === "win32" ? argvReal.toLowerCase() === selfReal.toLowerCase() : argvReal === selfReal;
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectEntrypoint()) {
+  process.on("uncaughtException", (error) => {
+    const detail = error instanceof Error ? (error.stack ?? error.message) : inspect(error);
+    writeSync(2, `sokami-headless: uncaught exception\n${redact(detail)}\n`);
+    process.exit(1);
+  });
+  process.on("unhandledRejection", (error) => {
+    const detail = error instanceof Error ? (error.stack ?? error.message) : inspect(error);
+    writeSync(2, `sokami-headless: unhandled rejection\n${redact(detail)}\n`);
+    process.exit(1);
+  });
+  void main().catch((error: unknown) => {
+    const detail = error instanceof Error ? error.message : inspect(error);
+    writeSync(2, `sokami-headless: ${redact(detail)}\n`);
+    process.exit(1);
+  });
+}

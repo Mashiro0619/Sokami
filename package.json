@@ -10,6 +10,7 @@
   "scripts": {
     "dev": "node scripts/run-app.ts dev",
     "start": "node scripts/run-app.ts start",
+    "host:headless": "node apps/host/src/headless.ts",
     "typecheck": "node scripts/typecheck.ts",
     "lint": "biome check && node scripts/check-boundaries.ts",
     "lint:fix": "biome check --write",

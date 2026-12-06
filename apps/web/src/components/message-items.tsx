@@ -1,0 +1,224 @@
+import type { ExecutorActivityStatus, Item, PlanProposalStatus, ToolCallItem } from "@sokami/host-sessions/protocol";
+import { AlertCircle, Bot, ChevronRight, FileText, Loader2, Wrench } from "lucide-react";
+import { useMemo, useState } from "react";
+import type { WebMessageKey } from "../i18n.ts";
+import { MarkdownView } from "./markdown-view.tsx";
+
+interface ItemViewProps {
+  readonly item: Item;
+  readonly t: (key: WebMessageKey, params?: Record<string, string | number>) => string;
+}
+
+const PLAN_STATUS_KEY: Record<PlanProposalStatus, WebMessageKey> = {
+  pending: "chat.planStatus.pending",
+  approved_keep: "chat.planStatus.approved_keep",
+  approved_clear: "chat.planStatus.approved_clear",
+  revised: "chat.planStatus.revised",
+  cancelled: "chat.planStatus.cancelled",
+};
+
+const ACTIVITY_STATUS_KEY: Record<ExecutorActivityStatus, WebMessageKey> = {
+  running: "chat.activityStatus.running",
+  completed: "chat.activityStatus.completed",
+  error: "chat.activityStatus.error",
+  interrupted: "chat.activityStatus.interrupted",
+  unknown: "chat.activityStatus.unknown",
+};
+
+function toolBadge(item: ToolCallItem, t: (key: WebMessageKey) => string): { label: string; cls: string } {
+  if (item.status === "running") {
+    if (item.phase === "guardian_reviewing") {
+      return { label: t("chat.toolGuardian"), cls: "text-warn" };
+    }
+    if (item.phase === "awaiting_approval") {
+      return { label: t("chat.toolAwaiting"), cls: "text-warn" };
+    }
+    return { label: t("chat.toolRunning"), cls: "text-muted" };
+  }
+  if (item.status === "completed") return { label: t("chat.toolCompleted"), cls: "text-ok" };
+  if (item.status === "denied") return { label: t("chat.toolDenied"), cls: "text-danger" };
+  if (item.status === "interrupted") return { label: t("chat.toolInterrupted"), cls: "text-muted" };
+  return { label: t("chat.toolError"), cls: "text-danger" };
+}
+
+function CollapsibleThinking({ text, label }: { readonly text: string; readonly label: string }) {
+  const [open, setOpen] = useState(false);
+  if (text.trim().length === 0) return null;
+  return (
+    <div className="rounded-lg border border-border bg-surface/70 text-xs">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-muted hover:text-fg"
+      >
+        <ChevronRight className={`size-3.5 transition-transform ${open ? "rotate-90" : ""}`} aria-hidden="true" />
+        <span>{label}</span>
+      </button>
+      {open ? (
+        <div className="border-t border-border px-3 py-2 break-words whitespace-pre-wrap text-muted">{text}</div>
+      ) : null}
+    </div>
+  );
+}
+
+function ToolCallCard({ item, t }: { readonly item: ToolCallItem; readonly t: (key: WebMessageKey) => string }) {
+  const [open, setOpen] = useState(item.status === "running" && (item.outputPreview?.length ?? 0) > 0);
+  const badge = toolBadge(item, t);
+  const formattedArgs = useMemo(() => JSON.stringify(item.arguments, null, 2), [item.arguments]);
+  const finalOutput =
+    item.content?.map((part) => (part.type === "text" ? part.text : `[image:${part.mimeType}]`)).join("\n") ??
+    item.outputPreview;
+
+  return (
+    <div className="rounded-lg border border-border bg-surface text-xs">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left hover:bg-surface-2"
+      >
+        <span className="flex min-w-0 items-center gap-1.5">
+          {item.status === "running" ? (
+            <Loader2 className="size-3.5 shrink-0 animate-spin text-muted" aria-hidden="true" />
+          ) : (
+            <Wrench className="size-3.5 shrink-0 text-muted" aria-hidden="true" />
+          )}
+          <span className="truncate font-mono font-medium text-fg">{item.toolName}</span>
+        </span>
+        <span className={`shrink-0 text-[11px] ${badge.cls}`}>{badge.label}</span>
+      </button>
+      {open ? (
+        <div className="flex flex-col gap-2 border-t border-border bg-bg/60 p-2.5 font-mono text-[11px]">
+          <div className="max-h-40 overflow-auto whitespace-pre-wrap text-muted">{formattedArgs}</div>
+          {finalOutput !== undefined && finalOutput.length > 0 ? (
+            <div className="max-h-60 overflow-auto rounded border border-border bg-bg p-2 whitespace-pre-wrap text-fg">
+              {finalOutput}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function MessageItemView({ item, t }: ItemViewProps) {
+  if (item.type === "userMessage") {
+    return (
+      <div className="flex justify-end">
+        <div className="max-w-[88%] break-words rounded-2xl border border-border bg-surface-2 px-3.5 py-2.5 text-sm whitespace-pre-wrap text-fg">
+          {item.text}
+          {item.attachments && item.attachments.length > 0 ? (
+            <div className="mt-1.5 flex flex-wrap gap-1">
+              {item.attachments.map((att) => (
+                <span
+                  key={att.resourceId}
+                  className="rounded border border-border bg-surface px-1.5 py-0.5 text-[11px] text-muted"
+                >
+                  {att.filename ?? att.kind}
+                </span>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      </div>
+    );
+  }
+
+  if (item.type === "assistantMessage") {
+    // Render thinking & text blocks in their true interleaved stream order instead of gluing text blocks with "".
+    const visibleBlocks = item.blocks.filter(
+      (b) => (b.type === "thinking" && b.text.trim().length > 0) || (b.type === "text" && b.text.length > 0),
+    );
+    return (
+      <div className="flex flex-col gap-2">
+        {visibleBlocks.length > 0 ? (
+          visibleBlocks.map((block, idx) =>
+            block.type === "thinking" ? (
+              // biome-ignore lint/suspicious/noArrayIndexKey: ordered block stream per assistant step.
+              <CollapsibleThinking key={idx} text={block.text} label={t("chat.thinking")} />
+            ) : block.type === "text" ? (
+              // biome-ignore lint/suspicious/noArrayIndexKey: ordered block stream per assistant step.
+              <MarkdownView key={idx} content={block.text} copyLabel={t("chat.copy")} copiedLabel={t("chat.copied")} />
+            ) : null,
+          )
+        ) : item.completedAt === undefined ? (
+          <div className="flex items-center gap-1.5 text-xs text-muted">
+            <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+            <span>{item.request.model.name}</span>
+          </div>
+        ) : null}
+        {item.retrying ? (
+          <div className="text-xs text-warn">
+            {t("chat.retrying", { attempt: item.retrying.attempt, max: item.retrying.maxAttempts })}
+          </div>
+        ) : null}
+        {item.error ? (
+          <div className="flex items-start gap-2 rounded-lg border border-danger/40 bg-danger-bg px-3 py-2 text-xs text-danger">
+            <AlertCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+            <span className="break-words">{item.error.rawMessage ?? item.error.message}</span>
+          </div>
+        ) : null}
+        {item.usage ? (
+          <div className="text-[11px] text-muted">
+            {item.request.model.name} · {t("chat.tokens", { in: item.usage.inputTokens, out: item.usage.outputTokens })}
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
+  if (item.type === "toolCall") {
+    return <ToolCallCard item={item} t={t} />;
+  }
+
+  if (item.type === "planProposal") {
+    return (
+      <div className="rounded-xl border border-border bg-surface p-3 text-xs">
+        <div className="mb-1.5 flex items-center gap-1.5 font-medium text-fg">
+          <FileText className="size-3.5 text-muted" aria-hidden="true" />
+          <span>{t("chat.planTitle", { title: item.title })}</span>
+          <span className="ml-auto rounded bg-surface-2 px-1.5 py-0.5 text-[10px] text-muted">
+            {t(PLAN_STATUS_KEY[item.status])}
+          </span>
+        </div>
+        <MarkdownView content={item.markdown} copyLabel={t("chat.copy")} copiedLabel={t("chat.copied")} />
+      </div>
+    );
+  }
+
+  if (item.type === "executorMessage") {
+    return (
+      <div className="flex flex-col gap-1.5">
+        <div className="flex items-center gap-1.5 text-[11px] text-muted">
+          <Bot className="size-3.5" aria-hidden="true" />
+          <span>{item.executor.name ?? item.executor.kind}</span>
+        </div>
+        {item.thinking ? <CollapsibleThinking text={item.thinking} label={t("chat.thinking")} /> : null}
+        {item.text.length > 0 ? (
+          <MarkdownView content={item.text} copyLabel={t("chat.copy")} copiedLabel={t("chat.copied")} />
+        ) : null}
+        {item.error ? (
+          <div className="break-words rounded-lg border border-danger/40 bg-danger-bg px-3 py-2 text-xs text-danger">
+            {item.error}
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
+  return (
+    <div className="rounded-lg border border-border bg-surface px-3 py-2 text-xs">
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-medium text-fg">{item.title}</span>
+        <span className="text-[11px] text-muted">{t(ACTIVITY_STATUS_KEY[item.status])}</span>
+      </div>
+      {item.detail ? <p className="mt-0.5 break-words text-muted">{item.detail}</p> : null}
+      {item.output ? (
+        <div className="mt-1.5 max-h-40 overflow-auto rounded border border-border bg-bg p-2 font-mono text-[11px] whitespace-pre-wrap text-fg">
+          {item.output}
+        </div>
+      ) : null}
+    </div>
+  );
+}

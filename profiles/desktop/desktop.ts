@@ -22,6 +22,7 @@ import * as panel from "@sokami/desktop-panel";
 import * as permissions from "@sokami/desktop-permissions";
 import * as pluginManager from "@sokami/desktop-plugin-manager";
 import * as projects from "@sokami/desktop-projects";
+import * as remote from "@sokami/desktop-remote";
 import * as search from "@sokami/desktop-search";
 import * as sessions from "@sokami/desktop-sessions";
 import * as settings from "@sokami/desktop-settings";
@@ -63,6 +64,7 @@ export default defineProfile([
   entry({ id: "mcp", plugin: mcp }),
   entry({ id: "hooks", plugin: hooks }),
   entry({ id: "plugin-manager", plugin: pluginManager }),
+  entry({ id: "remote", plugin: remote }),
   entry({ id: "subagents", plugin: subagents }),
   entry({ id: "swarm", plugin: swarm }),
   entry({ id: "memory", plugin: memory }),

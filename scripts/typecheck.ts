@@ -4,8 +4,14 @@
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 
-// The Host program, the desktop program, the desktop tests and the preload (docs/conventions.md).
-const PROJECTS = ["tsconfig.host.json", "tsconfig.desktop.json", "tsconfig.desktop-test.json", "tsconfig.preload.json"];
+// The Host program, the desktop program, the desktop tests, the web client and the preload (docs/conventions.md).
+const PROJECTS = [
+  "tsconfig.host.json",
+  "tsconfig.desktop.json",
+  "tsconfig.desktop-test.json",
+  "tsconfig.web.json",
+  "tsconfig.preload.json",
+];
 
 const root = join(import.meta.dirname, "..");
 // The compiler's launcher is a script: run on this Node, it needs neither a shell nor a PATH lookup.

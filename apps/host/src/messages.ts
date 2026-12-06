@@ -17,6 +17,7 @@ export interface StartMessage {
     logs: string;
     plugins: string;
     bundledExtensions?: string;
+    webRoot?: string;
   };
   /** The `host` section of the user patch; `{}` when there is none. */
   patch: ProfilePatchSection;
@@ -49,6 +50,7 @@ export const startMessageSchema: z.ZodType<StartMessage> = z.strictObject({
     logs: absolutePath,
     plugins: absolutePath,
     bundledExtensions: absolutePath.exactOptional(),
+    webRoot: absolutePath.exactOptional(),
   }),
   patch: profilePatchSectionSchema,
   consoleLog: z.boolean(),

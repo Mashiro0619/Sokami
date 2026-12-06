@@ -30,6 +30,8 @@ export interface PlatformPaths {
   readonly plugins: string;
   /** Optional directory containing official bundled external plugins (e.g. `extensions/`). */
   readonly bundledExtensions?: string;
+  /** Optional directory containing the built lightweight Web UI (`apps/web/dist` or `resources/web`). */
+  readonly webRoot?: string;
 }
 
 /** What the service needs from `apply`. */

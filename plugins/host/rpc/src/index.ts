@@ -6,7 +6,7 @@ import { createConnection } from "@sokami/rpc/node";
 import { RpcHub } from "./hub.ts";
 import { RpcService } from "./service.ts";
 
-export type { ConnectionId, RpcCall } from "./hub.ts";
+export type { ConnectionId, ConnectionOrigin, RpcCall } from "./hub.ts";
 export type { MethodDefinition, RpcService } from "./service.ts";
 
 declare module "@deepseek-ai/cordis" {

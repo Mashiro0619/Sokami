@@ -1,0 +1,231 @@
+@import "tailwindcss";
+@import "katex/dist/katex.min.css";
+
+:root,
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --sw-bg: #0b0b0c;
+  --sw-surface: #121215;
+  --sw-surface-2: #18181c;
+  --sw-border: #27272c;
+  --sw-fg: #f4f4f6;
+  --sw-muted: #9a9aa6;
+  --sw-accent: #f4f4f6;
+  --sw-accent-fg: #0b0b0c;
+  --sw-accent-muted: rgba(244, 244, 246, 0.14);
+  --sw-ok: #22c55e;
+  --sw-warn: #f59e0b;
+  --sw-danger: #ef4444;
+  --sw-danger-bg: rgba(239, 68, 68, 0.12);
+  --sw-warn-bg: rgba(245, 158, 11, 0.12);
+  --sw-ok-bg: rgba(34, 197, 94, 0.12);
+}
+
+html[data-theme="light"] {
+  color-scheme: light;
+  --sw-bg: #fafafa;
+  --sw-surface: #ffffff;
+  --sw-surface-2: #f4f4f5;
+  --sw-border: #e4e4e7;
+  --sw-fg: #111114;
+  --sw-muted: #646470;
+  --sw-accent: #18181b;
+  --sw-accent-fg: #ffffff;
+  --sw-accent-muted: rgba(24, 24, 27, 0.1);
+  --sw-ok: #16a34a;
+  --sw-warn: #d97706;
+  --sw-danger: #dc2626;
+  --sw-danger-bg: rgba(220, 38, 38, 0.08);
+  --sw-warn-bg: rgba(217, 119, 6, 0.1);
+  --sw-ok-bg: rgba(22, 163, 74, 0.1);
+}
+
+@theme inline {
+  --color-bg: var(--sw-bg);
+  --color-surface: var(--sw-surface);
+  --color-surface-2: var(--sw-surface-2);
+  --color-border: var(--sw-border);
+  --color-fg: var(--sw-fg);
+  --color-muted: var(--sw-muted);
+  --color-accent: var(--sw-accent);
+  --color-accent-fg: var(--sw-accent-fg);
+  --color-accent-muted: var(--sw-accent-muted);
+  --color-ok: var(--sw-ok);
+  --color-warn: var(--sw-warn);
+  --color-danger: var(--sw-danger);
+  --color-danger-bg: var(--sw-danger-bg);
+  --color-warn-bg: var(--sw-warn-bg);
+  --color-ok-bg: var(--sw-ok-bg);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  min-height: 100dvh;
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+.sw-safe-bottom {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+.sw-safe-top {
+  padding-top: max(0.625rem, env(safe-area-inset-top));
+}
+
+.sw-md {
+  font-size: 0.9rem;
+  line-height: 1.65;
+  word-break: break-word;
+}
+
+.sw-md > *:first-child {
+  margin-top: 0;
+}
+
+.sw-md > *:last-child {
+  margin-bottom: 0;
+}
+
+.sw-md p,
+.sw-md ul,
+.sw-md ol,
+.sw-md blockquote,
+.sw-md table {
+  margin: 0.55rem 0;
+}
+
+.sw-md h1,
+.sw-md h2,
+.sw-md h3,
+.sw-md h4 {
+  font-weight: 600;
+  line-height: 1.35;
+  margin: 1rem 0 0.45rem;
+}
+
+.sw-md h1 {
+  font-size: 1.25rem;
+}
+.sw-md h2 {
+  font-size: 1.1rem;
+}
+.sw-md h3 {
+  font-size: 0.98rem;
+}
+
+.sw-md ul {
+  list-style: disc;
+  padding-left: 1.35rem;
+}
+
+.sw-md ol {
+  list-style: decimal;
+  padding-left: 1.35rem;
+}
+
+.sw-md li + li {
+  margin-top: 0.2rem;
+}
+
+.sw-md blockquote {
+  border-left: 2px solid var(--sw-border);
+  padding-left: 0.75rem;
+  color: var(--sw-muted);
+}
+
+.sw-md a {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.sw-md code:not(.sw-code-block) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.82em;
+  background: var(--sw-surface-2);
+  border: 1px solid var(--sw-border);
+  border-radius: 0.3rem;
+  padding: 0.1rem 0.32rem;
+}
+
+.sw-code-wrap {
+  margin: 0.65rem 0;
+  border: 1px solid var(--sw-border);
+  border-radius: 0.55rem;
+  background: var(--sw-surface);
+  overflow: hidden;
+}
+
+.sw-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.3rem 0.65rem;
+  border-bottom: 1px solid var(--sw-border);
+  background: var(--sw-surface-2);
+  font-size: 0.72rem;
+  color: var(--sw-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.sw-code-copy {
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid var(--sw-border);
+  color: var(--sw-fg);
+  border-radius: 0.3rem;
+  padding: 0.12rem 0.45rem;
+  font-size: 0.7rem;
+}
+
+.sw-code-copy:hover {
+  background: var(--sw-accent-muted);
+}
+
+.sw-code-scroll {
+  overflow-x: auto;
+  padding: 0.7rem 0.8rem;
+  margin: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  white-space: pre;
+}
+
+.sw-md table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.84rem;
+  display: block;
+  overflow-x: auto;
+}
+
+.sw-md th,
+.sw-md td {
+  border: 1px solid var(--sw-border);
+  padding: 0.35rem 0.6rem;
+  text-align: left;
+}
+
+.sw-md th {
+  background: var(--sw-surface-2);
+  font-weight: 600;
+}
+
+.sw-md hr {
+  border: none;
+  border-top: 1px solid var(--sw-border);
+  margin: 0.85rem 0;
+}
+
+.sw-math-block {
+  overflow-x: auto;
+  margin: 0.6rem 0;
+  padding: 0.25rem 0;
+}

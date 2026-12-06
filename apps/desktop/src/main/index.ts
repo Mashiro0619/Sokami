@@ -374,6 +374,9 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
     ? join(process.resourcesPath, "extensions")
     : resolve(import.meta.dirname, "../../../../extensions");
   const bundledExtensions = existsSync(bundledExtensionsCandidate) ? bundledExtensionsCandidate : undefined;
+  const webRoot = packaged
+    ? join(process.resourcesPath, "web")
+    : resolve(import.meta.dirname, "../../../../apps/web/dist");
 
   let changingHomeBusy = false;
   function cancelStableTimer(): void {
@@ -606,6 +609,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
         logs: paths.logs,
         plugins: paths.plugins,
         ...(bundledExtensions !== undefined ? { bundledExtensions } : {}),
+        webRoot,
       },
       patch: patch.ok ? (patch.patch.host ?? {}) : {},
       consoleLog: !packaged,

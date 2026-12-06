@@ -82,6 +82,10 @@
         "to": "icon.ico"
       },
       {
+        "from": "../web/dist",
+        "to": "web"
+      },
+      {
         "from": "../../extensions",
         "to": "extensions",
         "filter": [

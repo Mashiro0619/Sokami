@@ -1,7 +1,7 @@
 // `settings/get` and `settings/set`: the params schemas and the handlers.
 
 import type { Context } from "@deepseek-ai/cordis";
-import type { ParamsOf } from "@sokami/contracts";
+import { type ParamsOf, SokamiError } from "@sokami/contracts";
 import { z } from "zod";
 import { MAX_KEY_LENGTH, MAX_VALUE_LENGTH, type SettingsStore } from "./store.ts";
 
@@ -26,7 +26,10 @@ export function registerRpc(ctx: Context, store: SettingsStore): void {
   });
   ctx.rpc.method("settings/set", {
     params: settingsSetSchema,
-    handler: ({ key, value }) => {
+    handler: ({ key, value }, call) => {
+      if (call.origin === "remote" && key.startsWith("remote.")) {
+        throw new SokamiError("permission.forbidden", "Remote server settings can only be changed locally");
+      }
       store.setFromConnection(key, value);
       return {};
     },

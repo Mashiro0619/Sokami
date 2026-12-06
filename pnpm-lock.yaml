@@ -316,6 +316,70 @@ importers:
         specifier: 45.3.2
         version: 45.3.2(supports-color@7.2.0)
 
+  apps/web:
+    dependencies:
+      '@sokami/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      '@sokami/rpc':
+        specifier: workspace:*
+        version: link:../../packages/rpc
+      katex:
+        specifier: 0.16.47
+        version: 0.16.47
+      lucide-react:
+        specifier: 1.73.0
+        version: 1.73.0(@types/react@19.3.0)(react@19.3.1)
+      marked:
+        specifier: 16.4.2
+        version: 16.4.2
+      react:
+        specifier: 19.3.1
+        version: 19.3.1
+      react-dom:
+        specifier: 19.3.1
+        version: 19.3.1(react@19.3.1)
+    devDependencies:
+      '@sokami/host-models':
+        specifier: workspace:*
+        version: link:../../plugins/host/models
+      '@sokami/host-permissions':
+        specifier: workspace:*
+        version: link:../../plugins/host/permissions
+      '@sokami/host-projects':
+        specifier: workspace:*
+        version: link:../../plugins/host/projects
+      '@sokami/host-remote':
+        specifier: workspace:*
+        version: link:../../plugins/host/remote
+      '@sokami/host-rpc':
+        specifier: workspace:*
+        version: link:../../plugins/host/rpc
+      '@sokami/host-sessions':
+        specifier: workspace:*
+        version: link:../../plugins/host/sessions
+      '@sokami/host-swarm':
+        specifier: workspace:*
+        version: link:../../plugins/host/swarm
+      '@tailwindcss/vite':
+        specifier: 4.3.5
+        version: 4.3.5(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0)(yaml@2.9.1))
+      '@types/react':
+        specifier: 19.3.0
+        version: 19.3.0
+      '@types/react-dom':
+        specifier: 19.3.0
+        version: 19.3.0(@types/react@19.3.0)
+      '@vitejs/plugin-react':
+        specifier: 6.3.0
+        version: 6.3.0(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0)(yaml@2.9.1))
+      tailwindcss:
+        specifier: 4.3.5
+        version: 4.3.5
+      vite:
+        specifier: 8.3.8
+        version: 8.3.8(@types/node@24.19.2)(jiti@2.7.0)(yaml@2.9.1)
+
   packages/contracts: {}
 
   packages/process-tree:
@@ -332,6 +396,10 @@ importers:
       vscode-jsonrpc:
         specifier: 10.0.0
         version: 10.0.0
+    devDependencies:
+      ws:
+        specifier: 8.23.0
+        version: 8.23.0
 
   packages/store: {}
 
@@ -1695,6 +1763,49 @@ importers:
         specifier: 19.3.0
         version: 19.3.0
 
+  plugins/desktop/remote:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.1.0
+        version: 4.1.0
+      '@sokami/contracts':
+        specifier: workspace:*
+        version: link:../../../packages/contracts
+      '@sokami/store':
+        specifier: workspace:*
+        version: link:../../../packages/store
+      '@sokami/ui-desktop':
+        specifier: workspace:*
+        version: link:../../../packages/ui-desktop
+      lucide-react:
+        specifier: 1.73.0
+        version: 1.73.0(@types/react@19.3.0)(react@19.3.1)
+      react:
+        specifier: 19.3.1
+        version: 19.3.1
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@sokami/desktop-connection':
+        specifier: workspace:*
+        version: link:../connection
+      '@sokami/desktop-i18n':
+        specifier: workspace:*
+        version: link:../i18n
+      '@sokami/desktop-settings':
+        specifier: workspace:*
+        version: link:../settings
+      '@sokami/desktop-slots':
+        specifier: workspace:*
+        version: link:../slots
+      '@sokami/host-remote':
+        specifier: workspace:*
+        version: link:../../host/remote
+      '@types/react':
+        specifier: 19.3.0
+        version: 19.3.0
+
   plugins/desktop/search:
     dependencies:
       '@deepseek-ai/cordis':
@@ -2804,6 +2915,37 @@ importers:
         specifier: workspace:*
         version: link:../sessions
 
+  plugins/host/remote:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.1.0
+        version: 4.1.0
+      '@sokami/contracts':
+        specifier: workspace:*
+        version: link:../../../packages/contracts
+      '@sokami/rpc':
+        specifier: workspace:*
+        version: link:../../../packages/rpc
+      ws:
+        specifier: 8.23.0
+        version: 8.23.0
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@sokami/host-platform':
+        specifier: workspace:*
+        version: link:../platform
+      '@sokami/host-rpc':
+        specifier: workspace:*
+        version: link:../rpc
+      '@sokami/host-settings':
+        specifier: workspace:*
+        version: link:../settings
+      '@sokami/host-storage':
+        specifier: workspace:*
+        version: link:../storage
+
   plugins/host/resources:
     dependencies:
       '@deepseek-ai/cordis':
@@ -3324,6 +3466,9 @@ importers:
       '@sokami/desktop-projects':
         specifier: workspace:*
         version: link:../../plugins/desktop/projects
+      '@sokami/desktop-remote':
+        specifier: workspace:*
+        version: link:../../plugins/desktop/remote
       '@sokami/desktop-search':
         specifier: workspace:*
         version: link:../../plugins/desktop/search
@@ -3405,6 +3550,9 @@ importers:
       '@sokami/host-references':
         specifier: workspace:*
         version: link:../../plugins/host/references
+      '@sokami/host-remote':
+        specifier: workspace:*
+        version: link:../../plugins/host/remote
       '@sokami/host-resources':
         specifier: workspace:*
         version: link:../../plugins/host/resources

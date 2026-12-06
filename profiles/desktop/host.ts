@@ -16,6 +16,7 @@ import * as pluginManager from "@sokami/host-plugin-manager";
 import * as projects from "@sokami/host-projects";
 import * as prompts from "@sokami/host-prompts";
 import * as references from "@sokami/host-references";
+import * as remote from "@sokami/host-remote";
 import * as resources from "@sokami/host-resources";
 import * as search from "@sokami/host-search";
 import * as sessions from "@sokami/host-sessions";
@@ -67,4 +68,5 @@ export default defineProfile([
   entry({ id: "memory", plugin: memory }),
   entry({ id: "search", plugin: search }),
   entry({ id: "plugin-manager", plugin: pluginManager }),
+  entry({ id: "remote", plugin: remote }),
 ]);

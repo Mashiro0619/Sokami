@@ -12,15 +12,21 @@ const MIN_SECRET_LENGTH = 8;
 
 // Field names are compared lowercased with "-" and "_" removed.
 const SECRET_FIELD =
-  /^(authorization|proxyauthorization|cookie|setcookie|.*(apikey|accesskey|secretkey|privatekey|token|secret|password|passwd))$/;
+  /^(authorization|proxyauthorization|cookie|setcookie|secwebsocketprotocol|passphrase|pairingcode|masterkey|.*(apikey|accesskey|secretkey|privatekey|masterkey|passphrase|token|secret|password|passwd))$/;
 
 const SHAPES: readonly (readonly [RegExp, string])[] = [
+  [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, REDACTED],
   [/\b(Bearer)[ \t]+[A-Za-z0-9._~+/-]{16,}=*/gi, `$1 ${REDACTED}`],
+  [/\bbearer\.[A-Za-z0-9._~+/-]{16,}=*/gi, `bearer.${REDACTED}`],
   [/\bsk-[A-Za-z0-9_-]{20,}/g, REDACTED],
+  [/\bskm_[A-Za-z0-9_-]{24,}/g, REDACTED],
   [/\bAIza[0-9A-Za-z_-]{35}\b/g, REDACTED],
-  [/\b((?:https?|socks5h?):\/\/)([^:@\s/"'<>]+:[^@\s/"'<>]+)(@)/gi, `$1${REDACTED}$3`],
+  [/\b((?:https?|wss?|socks5h?):\/\/)([^:@\s/"'<>]+:[^@\s/"'<>]+)(@)/gi, `$1${REDACTED}$3`],
   [/([?&](?:key|api_key|apikey|token|access_token)=)[^&#\s"']+/gi, `$1${REDACTED}`],
-  [/\b((?:api[_-]?key|token|secret|password)["']?\s*[:=]\s*["']?)[^\s"',;&]{8,}/gi, `$1${REDACTED}`],
+  [
+    /\b((?:api[_-]?key|master[_-]?key|passphrase|token|secret|password)["']?\s*[:=]\s*["']?)[^\s"',;&]{8,}/gi,
+    `$1${REDACTED}`,
+  ],
 ];
 
 /**
@@ -51,6 +57,9 @@ function walk(value: unknown, secrets: readonly string[], depth: number): unknow
   }
   if (value instanceof Error) {
     return redactError(value, secrets, depth);
+  }
+  if (value instanceof Uint8Array) {
+    return `[Binary ${value.byteLength} bytes]`;
   }
   if (Array.isArray(value)) {
     return value.map((item) => walk(item, secrets, depth + 1));

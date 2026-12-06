@@ -42,6 +42,7 @@
 | [`memory`](memory/README.md) | `ctx.memory` | `storage`、`rpc`、`settings`（可选挂接 `platform`、`sessions`、`models`、`tools`） | 透明 Markdown 分层记忆、`MEMORY.md` 索引、防复活墓碑与可选后台提炼 |
 | [`search`](search/README.md) | `ctx.search` | `platform`、`rpc`、`settings`（可选挂接 `sessions`、`tools`） | 独立 SQLite FTS5 中英全量检索（`<dataDir>/search-index.db`）与 `session_search` 动态工具 |
 | [`plugin-manager`](plugin-manager/README.md) | `ctx.pluginManager` | `platform`、`rpc`、`storage`、`settings`、`credentials`、`tools` | 外部插件零构建编译（Rolldown）、双端 HMR 与回滚、依赖/Git 安装（`allowBuilds`）、安全模式与 8 个 `plugin_*` 工具 |
+| [`remote`](remote/README.md) | `ctx.remote` | `platform`、`storage`、`settings`、`rpc` | 默认关闭的远程 WebSocket/WSS JSON-RPC 服务（配对码、SHA-256 令牌、限流、即时撤销、Origin 校验与静态 Web 端托管） |
 
 “依赖的服务”一列就是各插件 `inject` 的内容（括号内为通过可选子插件延迟挂接的服务）。`ctx.logger` 不在其中：它是 Cordis 自带的，每个插件直接用（[`logger`](logger/README.md#服务)）。
 
@@ -70,9 +71,10 @@
                subagents(sessions, tools, permissions, git, models, rpc)
                swarm(storage, sessions, tools, rpc, settings; 可选 permissions, models, git)
                plugin-manager(platform, rpc, storage, settings, credentials, tools)
+               remote(platform, storage, settings, rpc)
 ```
 
-- `platform` 与 `rpc` 是 Host 进程与外界的两个接口，不在组合的清单里，由 [`apps/host`](../../apps/host/README.md) 固定挂载并交给它们各自的连接；其余 30 个在[桌面应用的默认组合](../../profiles/desktop/README.md)里，可以经用户补丁改配置或停用。
+- `platform` 与 `rpc` 是 Host 进程与外界的两个接口，不在组合的清单里，由 [`apps/host`](../../apps/host/README.md) 固定挂载并交给它们各自的连接；其余 31 个在[桌面应用的默认组合](../../profiles/desktop/README.md)里，可以经用户补丁改配置或停用。
 - 同一层的插件之间没有先后。`model-pi-ai` 晚于 `sessions` 就绪也没有关系：适配器是在发请求时按协议查找的，查不到时这次请求以 `model.unavailable` 结束。
 - 退出时入口按挂载的逆序逐个卸载，每个插件在自己的清理函数里收尾：`sessions` 结束运行中的轮次，`storage` 做检查点并关闭数据库。Cordis 保证被依赖的插件在依赖它的插件清理完之后才开始清理（[生命周期](../../docs/subsystems/plugins.md#生命周期)，过程见 [`apps/host`](../../apps/host/README.md)）。
 - 任何一个插件启动失败，Host 的装配就以失败告终，界面显示启动失败视图（[装配的结果](../../docs/subsystems/plugins.md#装配的结果)）。
@@ -124,6 +126,7 @@
 | `memory` | `memory_tombstone`、`memory_distill_watermark` | `memory.distillationEnabled`、`memory.distillationModel` | `data/memory/`、`data/projects/<projectId>/memory/` | `memory/*` |
 | `search` | — | `search.modelToolEnabled` | `data/search-index.db`（独立 FTS5 衍生索引库） | `search/*` |
 | `plugin-manager` | — | —（外部插件使用 `ext.<id>.*` / `view.ext.<id>.*`） | `plugins/`（`registry.json`、`compatibility.json`、`.compiled/`、`.sokami-types/`） | `plugin/*` |
+| `remote` | `remote_device` | `remote.enabled`、`remote.host`、`remote.port`、`remote.serveWeb`、`remote.tlsCertPath`、`remote.tlsKeyPath`、`remote.allowedOrigins` | —（静态 Web 端目录由 `platform.paths().webRoot` 传入） | `remote/*` |
 
 每一项的定义在所属插件的 README 里，这张表只用来找到所有者。别的插件的表、设置键、文件只经它的服务访问。
 

@@ -46,6 +46,7 @@
 | [`palette`](palette/README.md) | — | `commands`、`sessions`、`projects`、`shell`、`slots`、`i18n` | `Ctrl+K` 全局命令面板与「快捷键」自定义录制/冲突检测设置页 |
 | [`notifications`](notifications/README.md) | — | `host`、`sessions`、`native`、`settings`、`shell`、`slots`、`i18n` | 焦点/分屏免打扰 Windows 原生通知、点击直达、可选提示音与设置页 |
 | [`plugin-manager`](plugin-manager/README.md) | — | `host`、`slots`、`i18n`、`commands`、`native` | 「插件」设置页（4 源安装、官方捆绑扩展、HMR 热重载、`allowBuilds` 审批、脚手架与安全模式恢复） |
+| [`remote`](remote/README.md) | — | `host`、`settings`、`slots`、`i18n` | 「远程访问」设置页（服务开关、地址/端口、TLS 与 Origin 策略、一次性配对码与已配对设备即时撤销） |
 
 - “依赖的服务”一列就是各插件 `inject` 的内容，写的是服务的键：`host` 由 `connection` 提供，其余的键与提供它的插件同名。
 - `ctx.logger` 不在其中：它是 Cordis 自带的，每个插件直接用，桌面 `logger` 只是它的输出端。
@@ -65,6 +66,7 @@
 第 4 层        settings(host, slots, commands, i18n, shell)
 第 5 层        theme(settings, native, host, slots, i18n)
                projects(host, slots, i18n, commands, native, settings)
+               remote(host, settings, slots, i18n)
 第 6 层        sessions(host, slots, i18n, commands, settings, projects, shell; 可选 native)
 第 7 层        models(host, slots, i18n, commands, settings, sessions)
                panel(host, shell, projects, sessions, native, settings, slots, commands, i18n)
@@ -98,7 +100,7 @@
 
 ## 入口固定挂载的两个
 
-`native` 与 `connection` 是渲染进程与外界的两个接口，由 [`apps/desktop`](../../apps/desktop/README.md#渲染入口) 的渲染入口固定挂载，不在组合的清单里，不能经用户补丁停用。其余 33 个在[桌面应用的默认组合](../../profiles/desktop/README.md)里。
+`native` 与 `connection` 是渲染进程与外界的两个接口，由 [`apps/desktop`](../../apps/desktop/README.md#渲染入口) 的渲染入口固定挂载，不在组合的清单里，不能经用户补丁停用。其余 34 个在[桌面应用的默认组合](../../profiles/desktop/README.md)里。
 
 | 插件 | 入口交给它的 | 它转成什么 |
 |---|---|---|
@@ -141,11 +143,12 @@
 | `search` | [`search`](../host/search/README.md) | `search/*` 的全部方法与设置镜像 |
 | `notifications` | `permissions`、`sessions` | 订阅 `approval/requested`、`clarification/requested`、`plan/proposed`、`session/updated`、`turn/completed` 通知 |
 | `plugin-manager` | [`plugin-manager`](../host/plugin-manager/README.md) | `plugin/*` 的全部方法与通知 |
+| `remote` | [`remote`](../host/remote/README.md) | `remote/*` 的全部方法与通知、`remote.*` 设置镜像 |
 | `theme`、`shell`、`panel`、`palette` | — | 不发业务请求。自己的 `view.` 设置键经桌面的 `ctx.settings` 读写 |
 | `native`、`i18n`、`slots`、`commands` | — | 不接触 Host（`commands` 的自定义键位经桌面的 `ctx.settings` 读写） |
 
 - Host 的 `platform`、`storage`、`credentials`、`model-pi-ai`、`tools`、`tool-files` 没有直接对应的桌面插件。
-- 两组里有 19 对同名的插件：`logger`、`settings`、`projects`、`sessions`、`models`、`tools`、`browser`、`permissions`、`changes`、`git`、`diagnostics`、`skills`、`mcp`、`hooks`、`subagents`、`swarm`、`memory`、`search`、`plugin-manager`。文档里提到时带上“Host”或“桌面”。
+- 两组里有 20 对同名的插件：`logger`、`settings`、`projects`、`sessions`、`models`、`tools`、`browser`、`permissions`、`changes`、`git`、`diagnostics`、`skills`、`mcp`、`hooks`、`subagents`、`swarm`、`memory`、`search`、`plugin-manager`、`remote`。文档里提到时带上“Host”或“桌面”。
 - 同一个功能的 Host 插件与桌面插件之间没有共享的运行时代码；两边都要用的放 `packages/`。
 - 一个 Host 插件在不在运行，桌面插件从 [`ctx.host.plugins`](connection/README.md#plugins) 判断。
 - 每个方法的参数、结果和错误码在 Host 插件的 README 里；桌面插件的 README 只写它调用哪些、失败时界面显示什么。
@@ -185,6 +188,7 @@
 | `palette` | — | `palette.*` | — |
 | `notifications` | — | — | `view.notifications.onApprovalNeeded`、`view.notifications.onTurnCompleted`、`view.notifications.onTurnFailed`、`view.notifications.soundEnabled` |
 | `plugin-manager` | — | — | — |
+| `remote` | — | — | —（`remote.*` 归 Host `remote`） |
 | `native`、`connection`、`logger`、`i18n` | — | — | — |
 
 这张表只用来找到所有者，每一项的定义在所属插件的 README 里。谁往哪个插槽注册见[插槽表](../../docs/subsystems/desktop-gui.md#v01-的插槽)，全部命令与默认键位见 [`commands` 的总表](commands/README.md)。每个有界面文字的插件另有自己的词典，键的第一段是插件名。

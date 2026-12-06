@@ -1,0 +1,455 @@
+// WebSocket JSON-RPC 2.0 client for `apps/web` with pairing API, Sec-WebSocket-Protocol bearer auth
+// (never query-string tokens), exponential-backoff auto-reconnect, `/api/auth-check` revocation check
+// (never wipes valid tokens on 503/429/transient errors!), and 4001 instant revocation detection.
+
+import {
+  type MethodName,
+  type NotificationName,
+  type ParamsOf,
+  type PayloadOf,
+  PROTOCOL_VERSION,
+  type ResultOf,
+} from "@sokami/contracts";
+import type {} from "@sokami/host-models/protocol";
+import type {} from "@sokami/host-permissions/protocol";
+import type {} from "@sokami/host-projects/protocol";
+import type {} from "@sokami/host-remote/protocol";
+import type {} from "@sokami/host-rpc/protocol";
+import type {} from "@sokami/host-sessions/protocol";
+import type {} from "@sokami/host-swarm/protocol";
+import type { Connection } from "@sokami/rpc";
+import { createConnection, wsClientTransport } from "@sokami/rpc/browser";
+
+const WS_PROTOCOL = "sokami-rpc";
+const WS_CLOSE_REVOKED = 4001;
+const RECONNECT_BASE_MS = 1000;
+const RECONNECT_MAX_MS = 15_000;
+export const BEARER_TOKEN_RE = /^skm_[A-Za-z0-9_-]{43}$/;
+
+export type ConnectionPhase = "disconnected" | "connecting" | "connected" | "reconnecting";
+export type AuthFailureReason = "revoked" | "unauthorized" | "origin";
+
+export interface ConnectionSnapshot {
+  readonly phase: ConnectionPhase;
+  readonly retryInSeconds: number;
+  readonly hostVersion: string | null;
+  readonly plugins: readonly string[];
+  /** Set when token is definitively rejected (`4001` or `/api/auth-check` `401`) or browser Origin is rejected (`403`). */
+  readonly authFailure: AuthFailureReason | null;
+  readonly lastError: string | null;
+}
+
+export interface PairSuccess {
+  readonly deviceId: string;
+  readonly deviceName: string;
+  readonly token: string;
+  readonly protocolVersion: number;
+  readonly hostVersion: string;
+}
+
+export type PairResult =
+  | { readonly ok: true; readonly data: PairSuccess }
+  | {
+      readonly ok: false;
+      readonly kind: "invalid_code" | "invalid_device" | "rate_limited" | "origin" | "network";
+      readonly retryAfterSeconds?: number;
+      readonly message: string;
+    };
+
+/** Normalizes a user-supplied Host URL into canonical `http(s)://host[:port]` (strips path/query/hash). */
+export function normalizeServerUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  if (parsed.username !== "" || parsed.password !== "") return null;
+  return parsed.origin;
+}
+
+export function isValidTokenFormat(raw: string): boolean {
+  return BEARER_TOKEN_RE.test(raw);
+}
+
+export function toWebSocketUrl(origin: string): string {
+  const parsed = new URL(origin);
+  parsed.protocol = parsed.protocol === "https:" ? "wss:" : "ws:";
+  parsed.pathname = "/ws";
+  parsed.search = "";
+  parsed.hash = "";
+  return parsed.toString();
+}
+
+/** Exchanges a single-use pairing code for a long-lived device bearer token via `POST /api/pair`. */
+export async function pairWithHost(serverOrigin: string, code: string, deviceName: string): Promise<PairResult> {
+  try {
+    const res = await fetch(`${serverOrigin}/api/pair`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      cache: "no-store",
+      body: JSON.stringify({ code: code.trim(), deviceName: deviceName.trim() }),
+    });
+    if (res.status === 429) {
+      const retryHeader = Number(res.headers.get("retry-after") ?? "60");
+      return {
+        ok: false,
+        kind: "rate_limited",
+        retryAfterSeconds: Number.isFinite(retryHeader) && retryHeader > 0 ? Math.ceil(retryHeader) : 60,
+        message: "Rate limited",
+      };
+    }
+    if (res.status === 403) {
+      return { ok: false, kind: "origin", message: "Origin not allowed" };
+    }
+    if (res.status === 400) {
+      const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
+      if (body?.error === "invalid_device_name") {
+        return { ok: false, kind: "invalid_device", message: "Invalid device name" };
+      }
+      return { ok: false, kind: "invalid_code", message: "Invalid pairing code" };
+    }
+    if (res.status === 401) {
+      return { ok: false, kind: "invalid_code", message: "Invalid or expired pairing code" };
+    }
+    if (!res.ok) {
+      return { ok: false, kind: "network", message: `HTTP ${res.status}` };
+    }
+    const json = (await res.json()) as Partial<PairSuccess>;
+    if (typeof json.token !== "string" || !isValidTokenFormat(json.token) || typeof json.deviceId !== "string") {
+      return { ok: false, kind: "network", message: "Malformed pair response" };
+    }
+    return {
+      ok: true,
+      data: {
+        deviceId: json.deviceId,
+        deviceName: typeof json.deviceName === "string" ? json.deviceName : deviceName.trim(),
+        token: json.token,
+        protocolVersion: typeof json.protocolVersion === "number" ? json.protocolVersion : PROTOCOL_VERSION,
+        hostVersion: typeof json.hostVersion === "string" ? json.hostVersion : "0.1.0",
+      },
+    };
+  } catch (error) {
+    return { ok: false, kind: "network", message: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+type NotificationListener = (method: string, payload: unknown) => void;
+type StatusListener = (snapshot: ConnectionSnapshot) => void;
+type ConnectedListener = () => void;
+
+/** Reconnecting WebSocket JSON-RPC 2.0 client managing auth, handshake, subscriptions, and revocation. */
+export class SokamiRemoteClient {
+  private readonly serverOrigin: string;
+  private readonly token: string;
+  private readonly statusListeners = new Set<StatusListener>();
+  private readonly notifListeners = new Set<NotificationListener>();
+  private readonly connectedListeners = new Set<ConnectedListener>();
+
+  private socket: WebSocket | null = null;
+  private conn: Connection | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+  private countdownTimer: ReturnType<typeof setInterval> | undefined;
+  private attempt = 0;
+  private disposed = false;
+  private everConnected = false;
+  private snapshot: ConnectionSnapshot = {
+    phase: "disconnected",
+    retryInSeconds: 0,
+    hostVersion: null,
+    plugins: [],
+    authFailure: null,
+    lastError: null,
+  };
+
+  constructor(serverOrigin: string, token: string) {
+    this.serverOrigin = serverOrigin;
+    this.token = token;
+  }
+
+  getSnapshot(): ConnectionSnapshot {
+    return this.snapshot;
+  }
+
+  onStatus(listener: StatusListener): () => void {
+    this.statusListeners.add(listener);
+    return () => this.statusListeners.delete(listener);
+  }
+
+  onConnected(listener: ConnectedListener): () => void {
+    this.connectedListeners.add(listener);
+    if (this.snapshot.phase === "connected") listener();
+    return () => this.connectedListeners.delete(listener);
+  }
+
+  onNotification<N extends NotificationName>(name: N, listener: (payload: PayloadOf<N>) => void): () => void {
+    const wrapped: NotificationListener = (method, payload) => {
+      if (method === name) listener(payload as PayloadOf<N>);
+    };
+    this.notifListeners.add(wrapped);
+    return () => this.notifListeners.delete(wrapped);
+  }
+
+  async request<M extends MethodName>(method: M, params: ParamsOf<M>): Promise<ResultOf<M>> {
+    if (this.conn === null || this.snapshot.phase !== "connected") {
+      throw new Error("Not connected to Host");
+    }
+    return (await this.conn.request(method, params)) as ResultOf<M>;
+  }
+
+  start(): void {
+    if (this.disposed) return;
+    if (!isValidTokenFormat(this.token)) {
+      this.setSnapshot({
+        phase: "disconnected",
+        retryInSeconds: 0,
+        hostVersion: null,
+        plugins: [],
+        authFailure: "unauthorized",
+        lastError: "unauthorized",
+      });
+      return;
+    }
+    this.clearTimers();
+    this.openSocket();
+  }
+
+  reconnectNow(): void {
+    if (this.disposed || this.snapshot.authFailure !== null) return;
+    this.attempt = 0;
+    this.clearTimers();
+    this.teardownSocket();
+    this.openSocket();
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.clearTimers();
+    this.teardownSocket();
+    this.statusListeners.clear();
+    this.notifListeners.clear();
+    this.connectedListeners.clear();
+  }
+
+  private setSnapshot(next: ConnectionSnapshot): void {
+    this.snapshot = next;
+    for (const listener of this.statusListeners) {
+      listener(next);
+    }
+  }
+
+  private clearTimers(): void {
+    if (this.reconnectTimer !== undefined) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = undefined;
+    }
+    if (this.countdownTimer !== undefined) {
+      clearInterval(this.countdownTimer);
+      this.countdownTimer = undefined;
+    }
+  }
+
+  private teardownSocket(): void {
+    const oldConn = this.conn;
+    const oldSock = this.socket;
+    this.conn = null;
+    this.socket = null;
+    oldConn?.close();
+    if (oldSock !== null) {
+      try {
+        if (oldSock.readyState === WebSocket.OPEN || oldSock.readyState === WebSocket.CONNECTING) {
+          oldSock.close(1000, "Client closing");
+        }
+      } catch {
+        // Ignore already-closed sockets.
+      }
+    }
+  }
+
+  private openSocket(): void {
+    if (this.disposed) return;
+    this.setSnapshot({
+      ...this.snapshot,
+      phase: "connecting",
+      retryInSeconds: 0,
+      lastError: null,
+    });
+
+    const wsUrl = toWebSocketUrl(this.serverOrigin);
+    let ws: WebSocket;
+    try {
+      // Pass bearer token via Sec-WebSocket-Protocol subprotocol (never URL query string!).
+      ws = new WebSocket(wsUrl, [WS_PROTOCOL, `bearer.${this.token}`]);
+    } catch {
+      this.setSnapshot({
+        phase: "disconnected",
+        retryInSeconds: 0,
+        hostVersion: null,
+        plugins: [],
+        authFailure: "unauthorized",
+        lastError: "unauthorized",
+      });
+      return;
+    }
+    this.socket = ws;
+
+    let opened = false;
+    ws.addEventListener(
+      "open",
+      () => {
+        if (this.disposed || this.socket !== ws) {
+          ws.close(1000, "Superseded");
+          return;
+        }
+        opened = true;
+        const conn = createConnection(wsClientTransport(ws), {
+          onNotification: (method, payload) => {
+            for (const listener of this.notifListeners) {
+              listener(method, payload);
+            }
+          },
+        });
+        this.conn = conn;
+
+        void conn
+          .request("initialize", {
+            protocolVersion: PROTOCOL_VERSION,
+            client: { name: "sokami-web", version: "0.1.0" },
+          })
+          .then((raw) => {
+            if (this.disposed || this.socket !== ws) return;
+            const res = raw as { host: { version: string }; plugins: string[] };
+            this.everConnected = true;
+            this.attempt = 0;
+            this.setSnapshot({
+              phase: "connected",
+              retryInSeconds: 0,
+              hostVersion: res.host.version,
+              plugins: res.plugins,
+              authFailure: null,
+              lastError: null,
+            });
+            for (const listener of this.connectedListeners) {
+              listener();
+            }
+          })
+          .catch((error: unknown) => {
+            if (this.disposed || this.socket !== ws) return;
+            const msg = error instanceof Error ? error.message : String(error);
+            this.setSnapshot({ ...this.snapshot, lastError: msg });
+            ws.close(1008, "Handshake failed");
+          });
+      },
+      { once: true },
+    );
+
+    ws.addEventListener(
+      "close",
+      (event) => {
+        if (this.disposed || this.socket !== ws) return;
+        const conn = this.conn;
+        this.conn = null;
+        this.socket = null;
+        conn?.close();
+
+        if (event.code === WS_CLOSE_REVOKED) {
+          this.setSnapshot({
+            phase: "disconnected",
+            retryInSeconds: 0,
+            hostVersion: null,
+            plugins: [],
+            authFailure: "revoked",
+            lastError: "revoked",
+          });
+          return;
+        }
+
+        // Only probe `/api/auth-check` when the HTTP WebSocket upgrade itself failed before `open`
+        // (works for BOTH first connect AND offline revocation after `everConnected`!).
+        if (!opened) {
+          void this.probeUpgradeFailure();
+          return;
+        }
+
+        this.scheduleReconnect(event.reason || null);
+      },
+      { once: true },
+    );
+  }
+
+  private async probeUpgradeFailure(): Promise<void> {
+    try {
+      const res = await fetch(`${this.serverOrigin}/api/auth-check`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${this.token}` },
+        cache: "no-store",
+      });
+      if (this.disposed) return;
+      if (res.status === 401) {
+        const reason: AuthFailureReason = this.everConnected ? "revoked" : "unauthorized";
+        this.setSnapshot({
+          phase: "disconnected",
+          retryInSeconds: 0,
+          hostVersion: null,
+          plugins: [],
+          authFailure: reason,
+          lastError: reason,
+        });
+        return;
+      }
+      if (res.status === 403) {
+        this.setSnapshot({
+          phase: "disconnected",
+          retryInSeconds: 0,
+          hostVersion: null,
+          plugins: [],
+          authFailure: "origin",
+          lastError: "origin",
+        });
+        return;
+      }
+      if (res.status === 429) {
+        const retrySec = Number(res.headers.get("retry-after") ?? "10");
+        const delayMs =
+          Number.isFinite(retrySec) && retrySec > 0 ? Math.min(60_000, Math.ceil(retrySec) * 1000) : 10_000;
+        this.scheduleReconnect("Rate limited", delayMs);
+        return;
+      }
+      // 503 (Too Many Connections) or 200 (proxy hiccup) keeps the valid token and retries cleanly!
+    } catch {
+      if (this.disposed) return;
+    }
+    this.scheduleReconnect(null);
+  }
+
+  private scheduleReconnect(reason: string | null, overrideDelayMs?: number): void {
+    if (this.disposed) return;
+    const base = Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * 2 ** Math.min(this.attempt, 5));
+    const jitter = Math.round(Math.random() * 400);
+    const delayMs = overrideDelayMs ?? base + jitter;
+    this.attempt += 1;
+    const targetAt = Date.now() + delayMs;
+    let lastReported = -1;
+
+    const updateCountdown = (): void => {
+      const left = Math.max(1, Math.ceil((targetAt - Date.now()) / 1000));
+      if (left === lastReported && this.snapshot.phase === "reconnecting") return;
+      lastReported = left;
+      this.setSnapshot({
+        ...this.snapshot,
+        phase: "reconnecting",
+        retryInSeconds: left,
+        lastError: reason ?? this.snapshot.lastError,
+      });
+    };
+    updateCountdown();
+    this.countdownTimer = setInterval(updateCountdown, 500);
+    this.reconnectTimer = setTimeout(() => {
+      this.clearTimers();
+      this.openSocket();
+    }, delayMs);
+  }
+}

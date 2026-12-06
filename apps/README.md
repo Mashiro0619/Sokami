@@ -5,7 +5,8 @@
 | 应用 | 包 | 是什么 |
 |---|---|---|
 | [`desktop/`](desktop/README.md) | `@sokami/app-desktop` | Electron 壳：主进程、preload、渲染入口，以及整个桌面应用的构建与打包 |
-| [`host/`](host/README.md) | `@sokami/app-host` | Host 进程的入口：收下启动参数与连接，装配 Host 插件，报告装配的结果，按平台的要求退出 |
+| [`host/`](host/README.md) | `@sokami/app-host` | Host 进程的入口：收下启动参数与连接，装配 Host 插件，报告装配的结果，按平台的要求退出（另含无界面守护进程入口 `src/headless.ts`） |
+| [`web/`](web/README.md) | `@sokami/app-web` | 轻量响应式浏览器 Web 端：经 WebSocket/WSS 复用同一套 JSON-RPC 2.0 协议连接桌面或无界面 Host |
 | `android/` | — | 占位。Android 应用在后续阶段建立（[Android 提案](../.agents/notes/proposed/architecture/2026-11-16-android.md)） |
 
 对这一层成立的规则：

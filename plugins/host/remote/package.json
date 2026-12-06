@@ -1,0 +1,23 @@
+{
+  "name": "@sokami/host-remote",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./protocol": "./src/protocol.ts"
+  },
+  "dependencies": {
+    "@deepseek-ai/cordis": "4.1.0",
+    "@sokami/contracts": "workspace:*",
+    "@sokami/rpc": "workspace:*",
+    "ws": "8.23.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@sokami/host-platform": "workspace:*",
+    "@sokami/host-rpc": "workspace:*",
+    "@sokami/host-settings": "workspace:*",
+    "@sokami/host-storage": "workspace:*"
+  }
+}
