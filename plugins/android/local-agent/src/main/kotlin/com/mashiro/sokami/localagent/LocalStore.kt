@@ -24,6 +24,7 @@ import com.mashiro.sokami.core.ReasoningLevel
 import com.mashiro.sokami.core.SecretStore
 import com.mashiro.sokami.core.SensitiveMeta
 import com.mashiro.sokami.core.SessionContent
+import com.mashiro.sokami.core.SessionReducer
 import com.mashiro.sokami.core.SessionSummary
 import com.mashiro.sokami.core.ToolCallStatus
 import com.mashiro.sokami.core.Turn
@@ -864,10 +865,12 @@ class SqliteLocalAgentStore(
                 itemsByTurn.getOrPut(c.getString(1)) { mutableListOf() }.add(item)
             }
         }
+        val entries = turns.map { t -> TurnEntry(t, itemsByTurn[t.id].orEmpty()) }
         return SessionContent(
             seq = seq,
-            turns = turns.map { t -> TurnEntry(t, itemsByTurn[t.id].orEmpty()) },
+            turns = entries,
             readOnlyUnreadable = anyUnreadable,
+            todos = SessionReducer.deriveTodosFromTurns(entries),
         )
     }
 
@@ -1357,7 +1360,12 @@ class InMemoryLocalAgentStore : LocalAgentStore {
             }
             TurnEntry(t, items)
         }
-        return SessionContent(seq = seqs[sessionId] ?: 0L, turns = entries, readOnlyUnreadable = unreadable)
+        return SessionContent(
+            seq = seqs[sessionId] ?: 0L,
+            turns = entries,
+            readOnlyUnreadable = unreadable,
+            todos = SessionReducer.deriveTodosFromTurns(entries),
+        )
     }
 
     @Synchronized

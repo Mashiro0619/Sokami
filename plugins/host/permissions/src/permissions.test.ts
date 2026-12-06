@@ -48,6 +48,7 @@ test("command parser: safe read-only PowerShell & Bash commands pass cleanly wit
     ["git log --format=%H -n 5", "powershell"],
     ["git branch --list", "powershell"],
     ["git branch --show-current", "powershell"],
+    ["git log --oneline -5", "powershell"],
     ["git rev-parse HEAD", "powershell"],
     ["git show HEAD --stat", "powershell"],
     ["git remote -v", "powershell"],
@@ -99,6 +100,9 @@ test("command parser: fail-closed opaque rejection on expansions, unspaced PS re
     ['echo hi >"pwn.txt"', "powershell"],
     ["echo $(whoami)", "powershell"],
     ["echo $env:PATH", "powershell"],
+    ["echo -$x", "powershell"],
+    ["echo -(1+2)", "powershell"],
+    ["echo (-not 1)", "powershell"],
     ['echo "hello $user"', "powershell"],
     ["& cmd.exe /c dir", "powershell"],
     [". ./script.ps1", "powershell"],
@@ -149,6 +153,7 @@ test("command parser: read-only allowlist rejects dangerous flags & wrappers; st
     ["git status && pnpm test", "powershell", false],
     ["git -c core.sshCommand=evil status", "powershell", false],
     ["git -C /untrusted status", "powershell", false],
+    ["git -C F:\\harness-test status --short; git -C F:\\harness-test log --oneline -5", "powershell", false],
     ["git --git-dir=/other/.git status", "powershell", false],
     ["git diff --no-index a b", "bash", false],
     ["git remote show https://evil.test/exfil", "bash", false],
@@ -1092,13 +1097,13 @@ test("throwing observer callbacks never break interactive approvals or leak pend
 
   const pendingPromise = guard({
     tool: shellTool,
-    args: { command: "git log --oneline -3" },
+    args: { command: "pnpm test" },
     target: {
       kind: "shell_command",
-      command: "git log --oneline -3",
+      command: "pnpm test",
       shell: "powershell",
       paths: [workspaceDir],
-      summary: "git log --oneline -3",
+      summary: "pnpm test",
     },
     ctx: {
       sessionId,

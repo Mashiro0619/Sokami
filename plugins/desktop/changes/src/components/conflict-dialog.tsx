@@ -31,6 +31,8 @@ export interface ConflictDialogProps {
   onClose(): void;
   onViewDiff?(filePath: string): void;
   onForceConfirm(): void;
+  readonly fallbackLabel?: string;
+  onFallbackConfirm?(): void;
 }
 
 function localizeConflictReason(t: Translate, reason?: string): string {
@@ -42,7 +44,16 @@ function localizeConflictReason(t: Translate, reason?: string): string {
   return t("changes.conflict.reasonChanged");
 }
 
-export function ConflictDialog({ state, busy, t, onClose, onViewDiff, onForceConfirm }: ConflictDialogProps) {
+export function ConflictDialog({
+  state,
+  busy,
+  t,
+  onClose,
+  onViewDiff,
+  onForceConfirm,
+  fallbackLabel,
+  onFallbackConfirm,
+}: ConflictDialogProps) {
   const firstConflict = state?.items[0];
   const busySlow = useLasting(busy);
 
@@ -92,6 +103,11 @@ export function ConflictDialog({ state, busy, t, onClose, onViewDiff, onForceCon
               }}
             >
               {t("changes.conflict.viewDiff")}
+            </Button>
+          ) : null}
+          {onFallbackConfirm !== undefined && fallbackLabel !== undefined ? (
+            <Button type="button" variant="outline" disabled={busy} onClick={onFallbackConfirm}>
+              {fallbackLabel}
             </Button>
           ) : null}
           <AlertDialogAction variant="destructive" disabled={busy} onClick={onForceConfirm}>

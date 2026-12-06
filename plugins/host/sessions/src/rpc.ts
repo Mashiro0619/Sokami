@@ -98,6 +98,11 @@ export const sessionCompactSchema: z.ZodType<ParamsOf<"session/compact">> = z.st
 
 export const sessionRefreshPromptSchema: z.ZodType<ParamsOf<"session/refreshPrompt">> = z.strictObject({ sessionId });
 
+export const sessionRewindSchema: z.ZodType<ParamsOf<"session/rewind">> = z.strictObject({
+  sessionId,
+  throughTurnId: turnId,
+});
+
 export const turnStartSchema: z.ZodType<ParamsOf<"turn/start">> = z.strictObject({
   sessionId,
   input: z
@@ -224,6 +229,10 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
   rpc.method("session/fork", {
     params: sessionForkSchema,
     handler: ({ sessionId: id, turnId: turn, cut }) => ({ session: sessions.fork(id, turn, cut) }),
+  });
+  rpc.method("session/rewind", {
+    params: sessionRewindSchema,
+    handler: ({ sessionId: id, throughTurnId }) => sessions.rewind(id, throughTurnId),
   });
   rpc.method("session/delete", {
     params: sessionDeleteSchema,

@@ -177,15 +177,20 @@ export function ModeSelector({
           render={
             <Button
               type="button"
-              variant="ghost"
+              variant="outline"
               size="sm"
               disabled={!connected || switching}
-              aria-label={`${t("permissions.mode.label")}：${t(`permissions.mode.${activeMode}`)}`}
-              className={cn("gap-1 px-2 text-xs font-normal", activeMeta.tint)}
+              aria-label={`${t("permissions.mode.label")}: ${t(`permissions.mode.${activeMode}`)}`}
+              className={cn(
+                "gap-1.5 rounded-full px-3 text-xs font-normal",
+                activeMode === "full_access" && "border-destructive/50",
+                activeMode === "auto_review" && "border-warning/50",
+                activeMeta.tint,
+              )}
             >
               <ModeIcon mode={activeMode} />
               <span>{t(`permissions.mode.${activeMode}.short`)}</span>
-              <ChevronDown className="size-3 opacity-60" aria-hidden="true" />
+              <ChevronDown className="size-3.5 text-muted-foreground" aria-hidden="true" />
             </Button>
           }
         />

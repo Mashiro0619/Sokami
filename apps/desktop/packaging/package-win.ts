@@ -2,12 +2,42 @@
 // so `pnpm --filter @sokami/app-desktop package:win` never hangs in electron-builder's pnpm collector.
 
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const desktopDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = resolve(desktopDir, "..", "..");
+
+/** Fails fast before `electron-builder` wipes `release/win-unpacked` if a packaged executable is currently running. */
+function assertReleaseNotInUse(): void {
+  const releaseDir = join(desktopDir, "release");
+  const candidates = [join(releaseDir, "win-unpacked", "Sokami.exe")];
+  if (existsSync(releaseDir)) {
+    for (const name of readdirSync(releaseDir)) {
+      if (name.endsWith(".exe") || name.endsWith(".zip")) {
+        candidates.push(join(releaseDir, name));
+      }
+    }
+  }
+  for (const filePath of candidates) {
+    if (!existsSync(filePath)) continue;
+    let fd: number | undefined;
+    try {
+      fd = openSync(filePath, "r+");
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code === "EBUSY" || code === "EPERM" || code === "EACCES") {
+        throw new Error(
+          `Cannot package Windows artifacts because "${filePath}" is currently running or locked (${code}). Close Sokami first so electron-builder does not partially wipe release/win-unpacked.`,
+        );
+      }
+      throw error;
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
+  }
+}
 
 function runStep(
   binName: string,
@@ -47,6 +77,8 @@ delete cleanEnv.ELECTRON_RUN_AS_NODE;
 delete cleanEnv.npm_execpath;
 delete cleanEnv.npm_config_user_agent;
 
+assertReleaseNotInUse();
+
 await runStep("vite", ["build"], cleanEnv, join(repoRoot, "apps", "web"));
 await runStep("electron-vite", ["build"], cleanEnv);
 
@@ -64,4 +96,5 @@ await new Promise<void>((resolvePromise, reject) => {
   });
 });
 
+assertReleaseNotInUse();
 await runStep("electron-builder", ["--win", "nsis", "portable", "zip", "--x64", "--publish", "never"], cleanEnv);

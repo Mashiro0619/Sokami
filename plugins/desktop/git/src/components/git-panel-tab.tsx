@@ -34,6 +34,7 @@ import {
 } from "@sokami/ui-desktop/components/dialog";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@sokami/ui-desktop/components/empty";
 import { Input } from "@sokami/ui-desktop/components/input";
+import { Item, ItemActions, ItemContent } from "@sokami/ui-desktop/components/item";
 import { Label } from "@sokami/ui-desktop/components/label";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@sokami/ui-desktop/components/resizable";
 import { ScrollArea } from "@sokami/ui-desktop/components/scroll-area";
@@ -147,38 +148,44 @@ function GitFileRow({
   const letter = statusLetter(entry.status);
   const label = statusLabel(t, entry.status);
   return (
-    <div
+    <Item
+      size="xs"
       data-git-file={entry.path}
       data-git-staged={staged ? "true" : "false"}
       className={cn(
-        "group/row flex items-center gap-1 rounded-md px-1.5 py-1 text-xs transition-colors",
+        "group/row flex-nowrap items-center gap-1 rounded-xl border-0 px-1.5 py-0.5 text-xs transition-colors",
         selected ? "bg-accent text-accent-foreground" : "hover:bg-muted/60",
       )}
     >
-      <button
-        type="button"
-        onClick={onSelect}
-        className="flex min-w-0 flex-1 items-center gap-1.5 text-left outline-none focus-visible:underline"
-      >
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <span
-                className={cn(
-                  "w-3.5 shrink-0 text-center font-mono text-xs font-semibold",
-                  statusColorClass(entry.status),
-                )}
-              />
-            }
-          >
-            {letter}
-          </TooltipTrigger>
-          <TooltipContent>{label}</TooltipContent>
-        </Tooltip>
-        <span className="min-w-0 flex-1 truncate font-mono text-xs">{entry.path}</span>
-      </button>
+      <ItemContent className="min-w-0">
+        <Button
+          type="button"
+          variant="plain"
+          size="xs"
+          aria-current={selected ? "true" : undefined}
+          onClick={onSelect}
+          className="h-6 w-full justify-start gap-1.5 rounded-lg px-0.5 text-left text-xs font-normal focus-visible:underline"
+        >
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <span
+                  className={cn(
+                    "w-3.5 shrink-0 text-center font-mono text-xs font-semibold",
+                    statusColorClass(entry.status),
+                  )}
+                />
+              }
+            >
+              {letter}
+            </TooltipTrigger>
+            <TooltipContent>{label}</TooltipContent>
+          </Tooltip>
+          <span className="min-w-0 flex-1 truncate font-mono text-xs">{entry.path}</span>
+        </Button>
+      </ItemContent>
 
-      <div className="flex shrink-0 items-center gap-0.5 opacity-85 group-hover/row:opacity-100">
+      <ItemActions className="shrink-0 gap-0.5 opacity-85 group-hover/row:opacity-100">
         {entry.status !== "deleted" ? (
           <IconActionButton tooltip={t("git.action.openFile")} size="icon-xs" className="size-5" onClick={onOpenEditor}>
             <ExternalLink className="size-3" />
@@ -204,8 +211,8 @@ function GitFileRow({
         >
           {staged ? <Minus className="size-3" /> : <Plus className="size-3" />}
         </IconActionButton>
-      </div>
-    </div>
+      </ItemActions>
+    </Item>
   );
 }
 

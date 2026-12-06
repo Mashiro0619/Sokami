@@ -25,13 +25,17 @@ import com.mashiro.sokami.core.ReasoningLevel
 import com.mashiro.sokami.core.RetryNotice
 import com.mashiro.sokami.core.RiskLevel
 import com.mashiro.sokami.core.SessionContent
+import com.mashiro.sokami.core.SessionReducer
 import com.mashiro.sokami.core.SessionSummary
+import com.mashiro.sokami.core.SessionTodoState
 import com.mashiro.sokami.core.SwarmMember
 import com.mashiro.sokami.core.SwarmMessage
 import com.mashiro.sokami.core.SwarmSnapshot
 import com.mashiro.sokami.core.SwarmTask
 import com.mashiro.sokami.core.SwarmTaskStatus
 import com.mashiro.sokami.core.SwarmTeam
+import com.mashiro.sokami.core.TodoItem
+import com.mashiro.sokami.core.TodoStatus
 import com.mashiro.sokami.core.ToolCallPhase
 import com.mashiro.sokami.core.ToolCallStatus
 import com.mashiro.sokami.core.Turn
@@ -152,6 +156,24 @@ object RemoteProtocolCodec {
         )
     }
 
+    fun parseSessionTodos(el: JsonElement?): SessionTodoState? {
+        val obj = el as? JsonObject ?: return null
+        val items = obj.arr("todos")?.mapNotNull { raw ->
+            val row = raw as? JsonObject ?: return@mapNotNull null
+            val content = row.str("content")?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val status = TodoStatus.fromWire(row.str("status")) ?: return@mapNotNull null
+            TodoItem(content = content, status = status)
+        }.orEmpty()
+        if (items.isEmpty()) return null
+        return SessionTodoState(
+            todos = items,
+            explanation = obj.str("explanation")?.trim()?.takeIf { it.isNotEmpty() },
+            updatedAt = obj.lng("updatedAt") ?: 0L,
+            turnId = obj.str("turnId").orEmpty(),
+            callId = obj.str("callId").orEmpty(),
+        )
+    }
+
     fun parseSessionContent(obj: JsonObject): SessionContent {
         val seq = obj.lng("seq") ?: 0L
         val turns = obj.arr("turns")?.mapNotNull { el ->
@@ -160,7 +182,8 @@ object RemoteProtocolCodec {
             val items = entry.arr("items")?.mapNotNull { (it as? JsonObject)?.let(::parseItem) }.orEmpty()
             TurnEntry(turn = turn, items = items)
         }.orEmpty()
-        return SessionContent(seq = seq, turns = turns)
+        val todos = if ("todos" in obj) parseSessionTodos(obj["todos"]) else SessionReducer.deriveTodosFromTurns(turns)
+        return SessionContent(seq = seq, turns = turns, todos = todos)
     }
 
     fun parseAssistantBlock(obj: JsonObject): AssistantBlock = when (obj.str("type")) {

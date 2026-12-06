@@ -4,7 +4,11 @@ import { useSyncExternalStore } from "react";
 
 /** Returns true while `<html>` has the `dark` class; re-renders when the class changes. */
 export function useRootDark(): boolean {
-  return useSyncExternalStore(subscribe, getSnapshot);
+  return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+}
+
+function getServerSnapshot(): boolean {
+  return false;
 }
 
 function subscribe(onChange: () => void): () => void {

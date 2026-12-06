@@ -533,15 +533,15 @@ export function SessionOverviewCard({
             {tags.map((tag) => {
               const selected = activeTag === tag;
               return (
-                <button
+                <Button
                   key={tag}
                   type="button"
+                  variant={selected ? "secondary" : "outline"}
+                  size="xs"
                   aria-pressed={selected}
                   className={cn(
-                    "inline-flex h-5 items-center rounded-full border px-2 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    selected
-                      ? "border-foreground/25 bg-accent text-accent-foreground"
-                      : "border-border text-muted-foreground hover:bg-muted hover:text-foreground",
+                    "h-5 px-2 text-xs font-normal",
+                    selected ? "border-foreground/25 bg-accent text-accent-foreground" : "text-muted-foreground",
                   )}
                   onClick={(event) => {
                     event.stopPropagation();
@@ -549,7 +549,7 @@ export function SessionOverviewCard({
                   }}
                 >
                   #{tag}
-                </button>
+                </Button>
               );
             })}
           </div>

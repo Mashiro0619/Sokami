@@ -4,9 +4,9 @@
 
 ## 能力
 
-- **配对与令牌认证**：支持 8 位一次性配对码（`POST /api/pair`）与 `skm_...` 设备令牌直连；WebSocket 经 `Sec-WebSocket-Protocol: sokami-rpc, bearer.<token>` 传令牌（绝不进入 URL 查询参数）。默认仅存 `sessionStorage`，勾选「记住令牌」后写入 `localStorage`。
+- **配对与令牌认证**：采用 `base-rhea` 柔和圆角卡片（`rounded-3xl`）与胶囊控件，支持 `input-otp` 8 格（`XXXX — XXXX`，自动规范化粘贴）一次性配对码（`POST /api/pair`）与 `skm_...` 设备令牌直连；WebSocket 经 `Sec-WebSocket-Protocol: sokami-rpc, bearer.<token>` 传令牌（绝不进入 URL 查询参数）。默认仅存 `sessionStorage`，勾选「记住令牌」后写入 `localStorage`。
 - **断线自动重连与撤销感知**：指数退避重连（1s–15s + 抖动），重连后自动刷新会话/模型/待审批列表并重新 `session/subscribe`；收到 `4001` 撤销关闭码时立即清除本地令牌并退回配对页。
-- **实时对话与交互审批**：离线 Markdown + KaTeX 数学公式（严格 DOM 白名单消毒、零外联 CDN）、代码块一键复制、思考块折叠、工具调用流式预览、Steer / Queue / Stop、工具审批（含 ACP 自定义选项与 Guardian 说明）、`ask_user` 澄清与计划评审。
+- **实时对话与交互审批**：离线 Markdown + `shadcn/typeset` 零优先级流式排版 + KaTeX 数学公式（严格 DOM 白名单消毒、零外联 CDN）、柔和圆角代码块与胶囊一键复制、思考块折叠、工具调用流式预览、`todo_write` 实时任务清单停靠条（`TodoStrip`）与内联清单卡片（随 `turn/started`、`item/upsert`、`session/rewound` 同步）、Steer / Queue / Stop、工具审批（含 ACP 自定义选项与 Guardian 说明）、`ask_user` 澄清与计划评审。
 - **Swarm 协作视图**：实时成员状态、`@mention` 快捷插入与高亮、共享消息板发言与任务看板状态切换。
 - **中英文 & 深浅双主题**：内置 `zh-CN` / `en-US` 即时切换与深浅主题切换，适配手机抽屉与桌面分栏。
 

@@ -16,6 +16,7 @@ import {
   ContextMenuItem,
   ContextMenuTrigger,
 } from "@sokami/ui-desktop/components/context-menu";
+import { HoverCard, HoverCardContent, HoverCardTrigger } from "@sokami/ui-desktop/components/hover-card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@sokami/ui-desktop/components/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
@@ -34,11 +35,18 @@ import {
   shouldShowCodeLineNumbers,
   trimTrailingNewlines,
 } from "@sokami/ui-desktop/lib/code-fence";
-import { isInPageLink, isWebUrl, plainLinks } from "@sokami/ui-desktop/lib/plain-links";
+import {
+  formatSafeDisplayUrl,
+  isInPageLink,
+  isSafeExternalWebUrl,
+  isWebUrl,
+  normalizeCitationUrl,
+  plainLinks,
+} from "@sokami/ui-desktop/lib/plain-links";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { cjk } from "@streamdown/cjk";
 import { code as codeHighlighter, type HighlightOptions, type HighlightResult } from "@streamdown/code";
-import { FileCode2, Terminal, WrapText } from "lucide-react";
+import { FileCode2, Globe, Terminal, WrapText } from "lucide-react";
 import {
   type ComponentProps,
   type CSSProperties,
@@ -150,21 +158,20 @@ const LINK_SAFETY: LinkSafetyConfig = { enabled: false };
 const CONTROLS: ControlsConfig = { code: false, table: false };
 
 const LINK =
-  "rounded-sm text-link underline underline-offset-2 outline-none focus-visible:ring-3 focus-visible:ring-ring/50";
+  "rounded-sm text-link underline underline-offset-2 outline-none focus-visible:ring-3 focus-visible:ring-ring/30";
 
-// Shared prose base; font-size & heading scales are separated between default (`text-prose`) and `quiet` (`text-sm`)
-// so `cn()` never emits conflicting custom `@theme` tokens alongside standard Tailwind text sizes.
+// Shared prose base built on official `shadcn/typeset` (zero-specificity `:where()`, append-safe streaming rhythm,
+// automatic `[data-slot]` and `.not-typeset` opt-out for shadcn CodeBlock/Table and rich artifact blocks).
+// `space-y-0` strips Streamdown's built-in `space-y-4` via tailwind-merge, while `my-[revert-layer]` hands vertical
+// rhythm back down to `@layer components` (`typeset.css`).
 const PROSE_BASE = cn(
-  "min-w-0 select-text",
-  "[&_:is(h1,h2,h3,h4,h5,h6)]:font-bold",
+  "typeset min-w-0 select-text space-y-0 [&>:not(:last-child):not(.not-typeset):not([data-slot])]:my-[revert-layer]",
   // The caret Streamdown puts after the text that is arriving blinks once a second.
   "[&>*:last-child]:after:animate-[caret-blink_1s_ease-out_infinite] [&>*:last-child]:after:motion-reduce:animate-none",
 );
 
-const PROSE_DEFAULT =
-  "text-prose [&_h1]:text-xl [&_h2]:text-lg [&_h3]:text-base [&_h4]:text-prose [&_h5]:text-prose [&_h6]:text-prose";
-const PROSE_QUIET =
-  "text-sm text-muted-foreground [&_h1]:text-base [&_h1]:text-foreground [&_h2]:text-prose [&_h2]:text-foreground [&_h3]:text-sm [&_h3]:text-foreground [&_h4]:text-sm [&_h5]:text-sm [&_h6]:text-sm";
+const PROSE_DEFAULT = "typeset-chat";
+const PROSE_QUIET = "typeset-compact text-muted-foreground";
 
 const defaultCopy = (text: string): Promise<boolean> => {
   if (typeof navigator === "undefined" || navigator.clipboard === undefined) {
@@ -250,9 +257,20 @@ export function markdownLabels(
   };
 }
 
+export interface MarkdownCitation {
+  readonly url: string;
+  readonly displayUrl?: string;
+  readonly host: string;
+  readonly title?: string;
+  readonly snippet?: string;
+}
+
+const InsideLinkContext = createContext(false);
+
 interface MarkdownContextValue {
   readonly labels: MarkdownLabels;
   readonly quiet: boolean;
+  readonly citations: ReadonlyMap<string, MarkdownCitation> | undefined;
   readonly onOpenExternal: ((url: string) => void) | undefined;
   readonly onOpenInBrowser: ((url: string) => void) | undefined;
   readonly onOpenArtifact: ((artifact: ArtifactDescriptor) => void) | undefined;
@@ -268,64 +286,135 @@ function useMarkdownContext(): MarkdownContextValue {
   return value;
 }
 
+function lookupCitation(
+  citations: ReadonlyMap<string, MarkdownCitation> | undefined,
+  href: string,
+): MarkdownCitation | undefined {
+  if (citations === undefined || citations.size === 0) return undefined;
+  const direct = citations.get(href);
+  if (direct !== undefined) return direct;
+  const normalized = normalizeCitationUrl(href);
+  if (normalized === null) return undefined;
+  const matched = citations.get(normalized);
+  if (matched !== undefined) return matched;
+  for (const [key, value] of citations.entries()) {
+    if (normalizeCitationUrl(key) === normalized) return value;
+  }
+  return undefined;
+}
+
 interface WebLinkProps {
   readonly href: string;
   readonly children: ReactNode;
   readonly labels: MarkdownLabels;
+  readonly citation?: MarkdownCitation | undefined;
   readonly onOpenExternal: ((url: string) => void) | undefined;
   readonly onOpenInBrowser: ((url: string) => void) | undefined;
   readonly onCopy: (text: string) => Promise<boolean>;
 }
 
-/** A link to a web address: opens via `onOpenExternal` when wired, otherwise stays non-clickable text with copy menu. */
-function WebLink({ href, children, labels, onOpenExternal, onOpenInBrowser, onCopy }: WebLinkProps) {
+/** A link to a web address: renders an official `HoverCard` citation pill when matched to a fetched source. */
+function WebLink({ href, children, labels, citation, onOpenExternal, onOpenInBrowser, onCopy }: WebLinkProps) {
+  const [hoverOpen, setHoverOpen] = useState(false);
+  const isSafeUrl = isSafeExternalWebUrl(href);
+  const canOpenExternal = onOpenExternal !== undefined && isSafeUrl;
+  const canOpenInBrowser = onOpenInBrowser !== undefined && isSafeUrl;
+  const safeDisplayUrl = citation?.displayUrl ?? formatSafeDisplayUrl(citation?.url ?? href);
+  const safeHrefLabel = formatSafeDisplayUrl(href);
+
+  const citationPillClass =
+    "inline rounded-2xl border border-border/80 bg-muted/70 px-2 py-0.5 text-xs font-medium text-foreground no-underline box-decoration-clone transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/30";
+
+  const triggerElement = canOpenExternal ? (
+    // The address is real; the click hands it to the system browser instead of navigating this window.
+    // biome-ignore lint/a11y/useAnchorContent: Base UI Trigger injects children via `render` prop cloning.
+    <a
+      href={href}
+      className={citation !== undefined ? cn(citationPillClass, "hover:bg-muted") : LINK}
+      onClick={(event) => {
+        event.preventDefault();
+        onOpenExternal(href);
+      }}
+    />
+  ) : canOpenInBrowser ? (
+    // biome-ignore lint/a11y/useAnchorContent: Base UI Trigger injects children via `render` prop cloning.
+    <a
+      href={href}
+      className={citation !== undefined ? cn(citationPillClass, "hover:bg-muted") : LINK}
+      onClick={(event) => {
+        event.preventDefault();
+        onOpenInBrowser(href);
+      }}
+    />
+  ) : (
+    <span
+      // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard-focusable trigger for read-only URL preview.
+      tabIndex={0}
+      className={
+        citation !== undefined
+          ? cn(citationPillClass, "cursor-default")
+          : "cursor-default rounded-sm underline decoration-dotted underline-offset-2 outline-none focus-visible:ring-3 focus-visible:ring-ring/30"
+      }
+    />
+  );
+
   return (
-    <ContextMenu>
-      {/* The link's menu is its own: the menu of the turn around it stays closed. */}
-      <ContextMenuTrigger render={<span />} className="select-text" onContextMenu={(event) => event.stopPropagation()}>
-        <Tooltip>
-          {onOpenExternal !== undefined ? (
-            <TooltipTrigger
-              render={
-                // The address is real; the click hands it to the system browser instead of navigating this window.
-                <a
-                  href={href}
-                  className={LINK}
-                  onClick={(event) => {
-                    event.preventDefault();
-                    onOpenExternal(href);
-                  }}
+    <InsideLinkContext.Provider value={true}>
+      <ContextMenu
+        onOpenChange={(next) => {
+          if (next) setHoverOpen(false);
+        }}
+      >
+        {/* The link's menu is its own: the menu of the turn around it stays closed. */}
+        <ContextMenuTrigger
+          render={<span />}
+          className="select-text"
+          onContextMenu={(event) => {
+            event.stopPropagation();
+            setHoverOpen(false);
+          }}
+        >
+          {citation !== undefined ? (
+            <HoverCard open={hoverOpen} onOpenChange={setHoverOpen}>
+              <HoverCardTrigger render={triggerElement}>
+                <Globe
+                  className="mr-1 inline size-3 shrink-0 align-[-0.125em] text-muted-foreground"
+                  aria-hidden="true"
                 />
-              }
-            >
-              {children}
-            </TooltipTrigger>
+                {children}
+              </HoverCardTrigger>
+              <HoverCardContent side="top" align="start" className="not-typeset w-80 space-y-1.5 text-xs">
+                <div className="flex items-center gap-1.5 text-muted-foreground">
+                  <Globe className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate font-mono">{citation.host}</span>
+                </div>
+                {citation.title !== undefined ? (
+                  <p className="text-sm leading-snug font-medium text-foreground">{citation.title}</p>
+                ) : null}
+                {citation.snippet !== undefined ? (
+                  <p className="line-clamp-3 leading-relaxed text-muted-foreground">{citation.snippet}</p>
+                ) : null}
+                <p className="truncate font-mono text-muted-foreground">{safeDisplayUrl}</p>
+              </HoverCardContent>
+            </HoverCard>
           ) : (
-            <TooltipTrigger
-              render={
-                <span
-                  // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard-focusable tooltip trigger for read-only URL preview.
-                  tabIndex={0}
-                  className="cursor-default rounded-sm underline decoration-dotted underline-offset-2 outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-                />
-              }
-            >
-              {children}
-            </TooltipTrigger>
+            <Tooltip>
+              <TooltipTrigger render={triggerElement}>{children}</TooltipTrigger>
+              <TooltipContent className="break-all">{safeHrefLabel}</TooltipContent>
+            </Tooltip>
           )}
-          <TooltipContent className="break-all">{href}</TooltipContent>
-        </Tooltip>
-      </ContextMenuTrigger>
-      <ContextMenuContent className="w-auto min-w-44">
-        {onOpenInBrowser !== undefined ? (
-          <ContextMenuItem onClick={() => onOpenInBrowser(href)}>{labels.openLinkInBrowser}</ContextMenuItem>
-        ) : null}
-        {onOpenExternal !== undefined ? (
-          <ContextMenuItem onClick={() => onOpenExternal(href)}>{labels.openLink}</ContextMenuItem>
-        ) : null}
-        <ContextMenuItem onClick={() => void onCopy(href)}>{labels.copyLink}</ContextMenuItem>
-      </ContextMenuContent>
-    </ContextMenu>
+        </ContextMenuTrigger>
+        <ContextMenuContent className="w-auto min-w-44">
+          {canOpenInBrowser ? (
+            <ContextMenuItem onClick={() => onOpenInBrowser(href)}>{labels.openLinkInBrowser}</ContextMenuItem>
+          ) : null}
+          {canOpenExternal ? (
+            <ContextMenuItem onClick={() => onOpenExternal(href)}>{labels.openLink}</ContextMenuItem>
+          ) : null}
+          <ContextMenuItem onClick={() => void onCopy(safeHrefLabel)}>{labels.copyLink}</ContextMenuItem>
+        </ContextMenuContent>
+      </ContextMenu>
+    </InsideLinkContext.Provider>
   );
 }
 
@@ -600,7 +689,7 @@ function MarkdownCode({ node, className, children, "data-block": isBlock, ...res
 }
 
 function MarkdownLink({ href, children }: ComponentProps<"a"> & ExtraProps) {
-  const { labels, onOpenExternal, onOpenInBrowser, onCopy } = useMarkdownContext();
+  const { labels, citations, onOpenExternal, onOpenInBrowser, onCopy } = useMarkdownContext();
   // What is neither a web address nor a reference inside the message arrives here as text already
   // (see `plainLinks`); an address the later steps changed is shown the same way.
   if (typeof href !== "string") return <span>{children}</span>;
@@ -619,7 +708,7 @@ function MarkdownLink({ href, children }: ComponentProps<"a"> & ExtraProps) {
             <span
               // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard-focusable tooltip trigger for read-only link preview.
               tabIndex={0}
-              className="cursor-default rounded-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+              className="cursor-default rounded-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/30"
             />
           }
         >
@@ -633,6 +722,7 @@ function MarkdownLink({ href, children }: ComponentProps<"a"> & ExtraProps) {
     <WebLink
       href={href}
       labels={labels}
+      citation={lookupCitation(citations, href)}
       onOpenExternal={onOpenExternal}
       onOpenInBrowser={onOpenInBrowser}
       onCopy={onCopy}
@@ -644,12 +734,14 @@ function MarkdownLink({ href, children }: ComponentProps<"a"> & ExtraProps) {
 
 function MarkdownImage({ src, alt }: ComponentProps<"img"> & ExtraProps) {
   const { labels, onOpenExternal, onOpenInBrowser, onCopy } = useMarkdownContext();
+  const insideLink = useContext(InsideLinkContext);
   // Never an `<img>`: loading an address from the model's output would send a request to any server.
   if (typeof src !== "string" || src === INCOMPLETE_IMAGE) {
     return <span>{labels.imagePending}</span>;
   }
   const label = labels.image(alt === undefined || alt === "" ? src : alt);
-  if (!isWebUrl(src)) return <span>{label}</span>;
+  // Avoid invalid nested `<a>` inside `<a>` and duplicate `onOpenExternal` calls for `[![alt](img)](url)`.
+  if (insideLink || !isWebUrl(src)) return <span>{label}</span>;
   return (
     <WebLink
       href={src}
@@ -665,7 +757,7 @@ function MarkdownImage({ src, alt }: ComponentProps<"img"> & ExtraProps) {
 
 function MarkdownTable({ className, node: _node, ...props }: ComponentProps<"table"> & ExtraProps) {
   return (
-    <div className="my-3 overflow-hidden rounded-lg border border-border">
+    <div className="not-typeset my-3 overflow-hidden rounded-2xl border border-border first:mt-0">
       <Table className={className} {...props} />
     </div>
   );
@@ -691,7 +783,70 @@ function MarkdownTd({ className, node: _node, ...props }: ComponentProps<"td"> &
   return <TableCell className={cn("px-3 py-2 whitespace-normal", className)} {...props} />;
 }
 
+// Plain semantic overrides stripping Streamdown's built-in `@layer utilities` classes so zero-specificity
+// `shadcn/typeset` (`@layer components`) governs heading scale, nested lists, blockquotes, and vertical rhythm.
+function PlainH1({ node: _node, className: _c, ...props }: ComponentProps<"h1"> & ExtraProps) {
+  return <h1 {...props} />;
+}
+function PlainH2({ node: _node, className: _c, ...props }: ComponentProps<"h2"> & ExtraProps) {
+  return <h2 {...props} />;
+}
+function PlainH3({ node: _node, className: _c, ...props }: ComponentProps<"h3"> & ExtraProps) {
+  return <h3 {...props} />;
+}
+function PlainH4({ node: _node, className: _c, ...props }: ComponentProps<"h4"> & ExtraProps) {
+  return <h4 {...props} />;
+}
+function PlainH5({ node: _node, className: _c, ...props }: ComponentProps<"h5"> & ExtraProps) {
+  return <h5 {...props} />;
+}
+function PlainH6({ node: _node, className: _c, ...props }: ComponentProps<"h6"> & ExtraProps) {
+  return <h6 {...props} />;
+}
+function PlainP({ node: _node, className: _c, ...props }: ComponentProps<"p"> & ExtraProps) {
+  return <p {...props} />;
+}
+function PlainUl({ node: _node, className: _c, ...props }: ComponentProps<"ul"> & ExtraProps) {
+  return <ul {...props} />;
+}
+function PlainOl({ node: _node, className: _c, ...props }: ComponentProps<"ol"> & ExtraProps) {
+  return <ol {...props} />;
+}
+function PlainLi({ node: _node, className: _c, ...props }: ComponentProps<"li"> & ExtraProps) {
+  return <li {...props} />;
+}
+function PlainBlockquote({ node: _node, className: _c, ...props }: ComponentProps<"blockquote"> & ExtraProps) {
+  return <blockquote {...props} />;
+}
+function PlainHr({ node: _node, className: _c, ...props }: ComponentProps<"hr"> & ExtraProps) {
+  return <hr {...props} />;
+}
+function PlainStrong({ node: _node, className: _c, ...props }: ComponentProps<"strong"> & ExtraProps) {
+  return <strong {...props} />;
+}
+function PlainSup({ node: _node, className: _c, ...props }: ComponentProps<"sup"> & ExtraProps) {
+  return <sup {...props} />;
+}
+function PlainSub({ node: _node, className: _c, ...props }: ComponentProps<"sub"> & ExtraProps) {
+  return <sub {...props} />;
+}
+
 const COMPONENTS: Components = {
+  h1: PlainH1,
+  h2: PlainH2,
+  h3: PlainH3,
+  h4: PlainH4,
+  h5: PlainH5,
+  h6: PlainH6,
+  p: PlainP,
+  ul: PlainUl,
+  ol: PlainOl,
+  li: PlainLi,
+  blockquote: PlainBlockquote,
+  hr: PlainHr,
+  strong: PlainStrong,
+  sup: PlainSup,
+  sub: PlainSub,
   a: MarkdownLink,
   img: MarkdownImage,
   code: MarkdownCode,
@@ -711,6 +866,8 @@ export interface MarkdownProps {
   readonly quiet?: boolean;
   readonly className?: string;
   readonly labels: MarkdownLabels;
+  /** Optional turn-scoped fetched URL metadata enabling inline citation pill `HoverCard` previews. */
+  readonly citations?: ReadonlyMap<string, MarkdownCitation>;
   /** Opens a web address in the system browser. */
   readonly onOpenExternal?: (url: string) => void;
   /** Optional handler to open a link inside the built-in isolated workbench browser. */
@@ -732,6 +889,7 @@ export const Markdown = memo(function Markdown({
   quiet = false,
   className,
   labels,
+  citations,
   onOpenExternal,
   onOpenInBrowser,
   onOpenArtifact,
@@ -739,8 +897,8 @@ export const Markdown = memo(function Markdown({
   onCopy = defaultCopy,
 }: MarkdownProps) {
   const ctxValue = useMemo<MarkdownContextValue>(
-    () => ({ labels, quiet, onOpenExternal, onOpenInBrowser, onOpenArtifact, onDownloadArtifact, onCopy }),
-    [labels, quiet, onOpenExternal, onOpenInBrowser, onOpenArtifact, onDownloadArtifact, onCopy],
+    () => ({ labels, quiet, citations, onOpenExternal, onOpenInBrowser, onOpenArtifact, onDownloadArtifact, onCopy }),
+    [labels, quiet, citations, onOpenExternal, onOpenInBrowser, onOpenArtifact, onDownloadArtifact, onCopy],
   );
   return (
     <MarkdownContext.Provider value={ctxValue}>

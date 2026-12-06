@@ -43,6 +43,7 @@ import { AuthScreen } from "./components/auth-screen.tsx";
 import { MessageItemView } from "./components/message-items.tsx";
 import { PromptsBar } from "./components/prompts-bar.tsx";
 import { SwarmView } from "./components/swarm-view.tsx";
+import { TodoStrip } from "./components/todo-strip.tsx";
 import { createTranslator, detectInitialLocale, type WebLocale, type WebMessageKey } from "./i18n.ts";
 import {
   type AuthFailureReason,
@@ -529,9 +530,9 @@ export function App() {
         if (sessionId !== activeSessionRef.current) return;
         setContent((prev) => (prev === null ? prev : applyItemDelta(prev, turnId, itemId, delta)));
       }),
-      client.onNotification("session/rewound", ({ sessionId, seq, removedTurnIds }) => {
+      client.onNotification("session/rewound", ({ sessionId, seq, removedTurnIds, todos }) => {
         if (sessionId !== activeSessionRef.current) return;
-        setContent((prev) => (prev === null ? prev : applySessionRewound(prev, seq, removedTurnIds)));
+        setContent((prev) => (prev === null ? prev : applySessionRewound(prev, seq, removedTurnIds, todos)));
       }),
       client.onNotification("permission/modeChanged", ({ sessionId, mode }) => {
         if (sessionId === activeSessionRef.current) setPermMode(mode);
@@ -1249,6 +1250,8 @@ export function App() {
               onRespondClarification={handleRespondClarification}
               onRespondPlan={handleRespondPlan}
             />
+
+            <TodoStrip todos={content?.todos} running={runningTurn !== null} t={t} />
 
             <div className="sw-safe-bottom border-t border-border bg-surface px-3 pt-3 sm:px-4">
               <div className="mx-auto flex max-w-3xl flex-col gap-2 rounded-xl border border-border bg-bg p-2.5 focus-within:border-accent">

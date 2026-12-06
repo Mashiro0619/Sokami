@@ -77,6 +77,6 @@ export const MarkdownView = memo(function MarkdownView({ content, copyLabel, cop
 
   return (
     // biome-ignore lint/security/noDangerouslySetInnerHtml: HTML is strictly sanitized via namespace-aware allowlist in `renderSafeMarkdown`.
-    <div ref={containerRef} className="sw-md" dangerouslySetInnerHTML={{ __html: html }} />
+    <div ref={containerRef} className="typeset sw-md" dangerouslySetInnerHTML={{ __html: html }} />
   );
 });

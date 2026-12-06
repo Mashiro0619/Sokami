@@ -1,9 +1,31 @@
-import { KeyRound, Languages, Moon, ShieldCheck, Sun, Terminal } from "lucide-react";
+import { OTPInput, type SlotProps } from "input-otp";
+import { KeyRound, Languages, Minus, Moon, ShieldCheck, Sun, Terminal } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
 import type { WebLocale, WebMessageKey } from "../i18n.ts";
 import { isValidTokenFormat, normalizeServerUrl, pairWithHost } from "../rpc-client.ts";
 
 const CROCKFORD_CODE_RE = /^[0-9A-HJKMNP-TV-Z]{8}$/;
+
+function OtpSlot({ char, hasFakeCaret, isActive }: SlotProps) {
+  return (
+    <div
+      data-slot="input-otp-slot"
+      data-active={isActive}
+      className={`relative flex h-10 min-w-0 max-w-9.5 flex-1 items-center justify-center border-y border-r border-border bg-bg font-mono text-sm font-semibold text-fg uppercase transition-[border-color,box-shadow] duration-150 first:rounded-l-2xl first:border-l last:rounded-r-2xl ${
+        isActive
+          ? "z-10 border-accent ring-2 ring-accent/25 not-first:before:pointer-events-none not-first:before:absolute not-first:before:-inset-y-px not-first:before:-left-px not-first:before:w-px not-first:before:bg-accent"
+          : ""
+      }`}
+    >
+      {char ?? ""}
+      {hasFakeCaret ? (
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+          <div className="h-4 w-px animate-pulse bg-fg" />
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 export interface AuthScreenProps {
   readonly initialUrl: string;
@@ -111,12 +133,12 @@ export function AuthScreen({
   };
 
   return (
-    <div className="relative flex min-h-dvh flex-col bg-bg px-4 py-4">
+    <div className="relative flex min-h-dvh flex-col bg-bg px-3 py-4 sm:px-4">
       <div className="sw-safe-top flex w-full items-center justify-end gap-2 pb-4">
         <button
           type="button"
           onClick={onToggleLocale}
-          className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs text-fg hover:bg-surface-2"
+          className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-surface px-3 text-xs font-medium text-fg transition hover:bg-surface-2"
         >
           <Languages className="size-3.5" aria-hidden="true" />
           <span>{locale === "zh-CN" ? "EN" : "中文"}</span>
@@ -125,23 +147,23 @@ export function AuthScreen({
           type="button"
           onClick={onToggleTheme}
           aria-label={theme === "dark" ? t("sidebar.themeLight") : t("sidebar.themeDark")}
-          className="inline-flex items-center justify-center rounded-md border border-border bg-surface p-1.5 text-fg hover:bg-surface-2"
+          className="inline-flex size-8 items-center justify-center rounded-full border border-border bg-surface text-fg transition hover:bg-surface-2"
         >
           {theme === "dark" ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
         </button>
       </div>
 
       <div className="sw-safe-bottom flex flex-1 items-center justify-center">
-        <div className="w-full max-w-md rounded-2xl border border-border bg-surface p-6 shadow-xl">
+        <div className="w-full max-w-md rounded-3xl border border-border bg-surface p-4 shadow-xl sm:p-6">
           <div className="mb-6 flex flex-col items-center text-center">
-            <div className="mb-3 flex size-11 items-center justify-center rounded-xl border border-border bg-surface-2">
+            <div className="mb-3 flex size-11 items-center justify-center rounded-2xl border border-border bg-surface-2">
               <Terminal className="size-5 text-fg" aria-hidden="true" />
             </div>
             <h1 className="text-lg font-semibold text-fg">{t("app.name")}</h1>
             <p className="mt-1 text-xs text-muted">{t("app.subtitle")}</p>
           </div>
 
-          <div role="tablist" className="mb-5 grid grid-cols-2 gap-1 rounded-lg border border-border bg-bg p-1">
+          <div role="tablist" className="mb-5 grid grid-cols-2 gap-1 rounded-2xl border border-border bg-bg p-1">
             <button
               type="button"
               role="tab"
@@ -150,8 +172,8 @@ export function AuthScreen({
                 setMode("pair");
                 setError(null);
               }}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${
-                mode === "pair" ? "bg-surface-2 text-fg" : "text-muted hover:text-fg"
+              className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition ${
+                mode === "pair" ? "bg-surface-2 text-fg shadow-xs" : "text-muted hover:text-fg"
               }`}
             >
               <KeyRound className="size-3.5" aria-hidden="true" />
@@ -165,8 +187,8 @@ export function AuthScreen({
                 setMode("token");
                 setError(null);
               }}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${
-                mode === "token" ? "bg-surface-2 text-fg" : "text-muted hover:text-fg"
+              className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition ${
+                mode === "token" ? "bg-surface-2 text-fg shadow-xs" : "text-muted hover:text-fg"
               }`}
             >
               <ShieldCheck className="size-3.5" aria-hidden="true" />
@@ -183,24 +205,47 @@ export function AuthScreen({
                 value={serverUrl}
                 onChange={(e) => setServerUrl(e.target.value)}
                 placeholder={t("auth.serverUrlPlaceholder")}
-                className="rounded-lg border border-border bg-bg px-3 py-2 font-mono text-xs text-fg outline-none focus:border-accent"
+                className="h-9 rounded-2xl border border-border bg-bg px-3.5 font-mono text-xs text-fg outline-none transition focus:border-accent focus:ring-2 focus:ring-accent/20"
               />
             </label>
 
             {mode === "pair" ? (
               <>
-                <label className="flex flex-col gap-1.5 text-xs">
-                  <span className="font-medium text-fg">{t("auth.pairingCode")}</span>
-                  <input
-                    type="text"
-                    required
-                    autoComplete="one-time-code"
-                    value={code}
-                    onChange={(e) => setCode(e.target.value.toUpperCase())}
-                    placeholder={t("auth.pairingCodePlaceholder")}
-                    className="rounded-lg border border-border bg-bg px-3 py-2.5 text-center font-mono text-base tracking-[0.2em] text-fg uppercase outline-none focus:border-accent"
-                  />
-                </label>
+                <div className="flex flex-col gap-2 text-xs">
+                  <label htmlFor="sokami-pair-otp" className="font-medium text-fg">
+                    {t("auth.pairingCode")}
+                  </label>
+                  <div className="flex justify-center py-0.5">
+                    <OTPInput
+                      id="sokami-pair-otp"
+                      maxLength={8}
+                      autoComplete="one-time-code"
+                      inputMode="text"
+                      aria-label={t("auth.pairingCode")}
+                      value={code}
+                      pasteTransformer={(pasted) => pasted.replace(/[^0-9a-zA-Z]+/g, "").toUpperCase()}
+                      onChange={(next) => setCode(next.replace(/[^0-9a-zA-Z]/g, "").toUpperCase())}
+                      containerClassName="flex w-full max-w-[330px] items-center justify-center gap-1.5 sm:gap-2"
+                      render={({ slots }) => (
+                        <>
+                          <div className="flex min-w-0 max-w-[152px] flex-1 items-center rounded-2xl">
+                            {slots.slice(0, 4).map((slot, idx) => (
+                              // biome-ignore lint/suspicious/noArrayIndexKey: fixed 4-slot OTP prefix group.
+                              <OtpSlot key={idx} {...slot} />
+                            ))}
+                          </div>
+                          <Minus className="size-3 shrink-0 text-muted sm:size-3.5" aria-hidden="true" />
+                          <div className="flex min-w-0 max-w-[152px] flex-1 items-center rounded-2xl">
+                            {slots.slice(4, 8).map((slot, idx) => (
+                              // biome-ignore lint/suspicious/noArrayIndexKey: fixed 4-slot OTP suffix group.
+                              <OtpSlot key={idx + 4} {...slot} />
+                            ))}
+                          </div>
+                        </>
+                      )}
+                    />
+                  </div>
+                </div>
                 <label className="flex flex-col gap-1.5 text-xs">
                   <span className="font-medium text-fg">{t("auth.deviceName")}</span>
                   <input
@@ -210,7 +255,7 @@ export function AuthScreen({
                     value={deviceName}
                     onChange={(e) => setDeviceName(e.target.value)}
                     placeholder={t("auth.deviceNamePlaceholder")}
-                    className="rounded-lg border border-border bg-bg px-3 py-2 text-xs text-fg outline-none focus:border-accent"
+                    className="h-9 rounded-2xl border border-border bg-bg px-3.5 text-xs text-fg outline-none transition focus:border-accent focus:ring-2 focus:ring-accent/20"
                   />
                 </label>
               </>
@@ -224,7 +269,7 @@ export function AuthScreen({
                   value={token}
                   onChange={(e) => setToken(e.target.value)}
                   placeholder={t("auth.tokenPlaceholder")}
-                  className="rounded-lg border border-border bg-bg px-3 py-2 font-mono text-xs text-fg outline-none focus:border-accent"
+                  className="h-9 rounded-2xl border border-border bg-bg px-3.5 font-mono text-xs text-fg outline-none transition focus:border-accent focus:ring-2 focus:ring-accent/20"
                 />
               </label>
             )}
@@ -234,7 +279,7 @@ export function AuthScreen({
                 type="checkbox"
                 checked={remember}
                 onChange={(e) => setRemember(e.target.checked)}
-                className="size-3.5 accent-accent"
+                className="size-3.5 rounded accent-accent"
               />
               <span>{t("auth.remember")}</span>
             </label>
@@ -242,7 +287,7 @@ export function AuthScreen({
             {error !== null ? (
               <div
                 role="alert"
-                className="break-words rounded-lg border border-danger/40 bg-danger-bg px-3 py-2 text-xs text-danger"
+                className="rounded-2xl border border-danger/40 bg-danger-bg px-3.5 py-2.5 text-xs break-words text-danger"
               >
                 {error}
               </div>
@@ -251,7 +296,7 @@ export function AuthScreen({
             <button
               type="submit"
               disabled={busy}
-              className="mt-1 rounded-lg bg-accent px-4 py-2.5 text-xs font-semibold text-accent-fg transition hover:opacity-90 disabled:opacity-50"
+              className="mt-1 h-10 rounded-full bg-accent px-4 text-xs font-semibold text-accent-fg transition hover:opacity-90 disabled:opacity-50"
             >
               {busy
                 ? mode === "pair"

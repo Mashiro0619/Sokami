@@ -175,6 +175,13 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         closeDialog();
         return;
       }
+      // Do not stack Search on top of non-switchable business dialogs/sheets (e.g., ToolSheet, Lightbox).
+      if (
+        typeof document !== "undefined" &&
+        document.querySelector('[data-sokami-modal]:not([hidden]):not([data-sokami-overlay="top-level"])') !== null
+      ) {
+        return;
+      }
       // Close other top-level overlays when switching via global shortcut (bind `this` on `CommandsService`).
       const runAny = ctx.commands.run.bind(ctx.commands) as (id: string) => Promise<unknown>;
       void runAny("palette.close").catch(() => {});

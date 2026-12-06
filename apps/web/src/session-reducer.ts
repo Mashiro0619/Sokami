@@ -2,7 +2,15 @@
 
 import type { ItemId, TurnId } from "@sokami/contracts";
 import type { AssistantBlock } from "@sokami/host-models/protocol";
-import type { AssistantMessageItem, Item, ItemDelta, SessionContent, Turn } from "@sokami/host-sessions/protocol";
+import type {
+  AssistantMessageItem,
+  Item,
+  ItemDelta,
+  SessionContent,
+  SessionTodoItem,
+  SessionTodoState,
+  Turn,
+} from "@sokami/host-sessions/protocol";
 
 const MAX_BLOCK_INDEX = 256;
 const MAX_STREAM_PREVIEW_CHARS = 16_384;
@@ -37,19 +45,93 @@ function stripRetrying(item: AssistantMessageItem): AssistantMessageItem {
   return rest;
 }
 
+export function extractTodoFromItem(item: Item, turnId: TurnId): SessionTodoState | null | undefined {
+  if (item.type === "planProposal" && item.status === "approved_clear") return null;
+  if (
+    item.type !== "toolCall" ||
+    item.toolName !== "todo_write" ||
+    item.status !== "completed" ||
+    item.isError === true
+  ) {
+    return undefined;
+  }
+  const source =
+    item.details !== undefined && Array.isArray(item.details.todos)
+      ? item.details
+      : Array.isArray(item.arguments.todos)
+        ? item.arguments
+        : null;
+  if (source === null || !Array.isArray(source.todos)) return undefined;
+  const todos: SessionTodoItem[] = [];
+  for (const raw of source.todos) {
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+    const obj = raw as Record<string, unknown>;
+    if (typeof obj.content !== "string") return undefined;
+    const content = obj.content.trim();
+    if (content === "") return undefined;
+    const status = obj.status;
+    if (status !== "pending" && status !== "in_progress" && status !== "completed") return undefined;
+    todos.push({ content, status });
+  }
+  if (todos.length === 0) return null;
+  const explanation =
+    typeof source.explanation === "string" && source.explanation.trim() !== "" ? source.explanation.trim() : undefined;
+  return {
+    todos,
+    ...(explanation === undefined ? {} : { explanation }),
+    updatedAt: item.completedAt ?? item.startedAt,
+    turnId,
+    callId: item.callId,
+  };
+}
+
+function deriveTodosFromTurns(turns: SessionContent["turns"]): SessionTodoState | undefined {
+  const superseded = new Set<TurnId>();
+  for (const entry of turns) {
+    if (entry.turn.retryOf !== undefined) superseded.add(entry.turn.retryOf);
+  }
+  let state: SessionTodoState | undefined;
+  for (const entry of turns) {
+    if (superseded.has(entry.turn.id)) continue;
+    if (
+      entry.turn.retryOf === undefined &&
+      state !== undefined &&
+      state.todos.every((item) => item.status === "completed")
+    ) {
+      state = undefined;
+    }
+    for (const item of entry.items) {
+      const next = extractTodoFromItem(item, entry.turn.id);
+      if (next === null) state = undefined;
+      else if (next !== undefined) state = next;
+    }
+  }
+  return state;
+}
+
 export function applyTurnStarted(content: SessionContent, seq: number, turn: Turn): SessionContent {
   if (seq <= content.seq) return content;
-  if (content.turns.some((t) => t.turn.id === turn.id)) {
+  const clearDone =
+    turn.retryOf === undefined &&
+    content.todos !== undefined &&
+    content.todos.todos.every((item) => item.status === "completed");
+  const base = clearDone
+    ? (() => {
+        const { todos: _drop, ...rest } = content;
+        return rest;
+      })()
+    : content;
+  if (base.turns.some((t) => t.turn.id === turn.id)) {
     return {
-      ...content,
+      ...base,
       seq,
-      turns: content.turns.map((entry) => (entry.turn.id === turn.id ? { ...entry, turn } : entry)),
+      turns: base.turns.map((entry) => (entry.turn.id === turn.id ? { ...entry, turn } : entry)),
     };
   }
   return {
-    ...content,
+    ...base,
     seq,
-    turns: [...content.turns, { turn, items: [] }],
+    turns: [...base.turns, { turn, items: [] }],
   };
 }
 
@@ -76,20 +158,32 @@ export function applyItemUpsert(content: SessionContent, seq: number, turnId: Tu
     next[idx] = item;
     return { ...entry, items: next };
   });
-  return changed ? { ...content, seq, turns } : { ...content, seq };
+  if (!changed) return { ...content, seq };
+  const nextTodos = extractTodoFromItem(item, turnId);
+  if (nextTodos === undefined) return { ...content, seq, turns };
+  if (nextTodos === null) {
+    const { todos: _drop, ...rest } = content;
+    return { ...rest, seq, turns };
+  }
+  return { ...content, seq, turns, todos: nextTodos };
 }
 
 export function applySessionRewound(
   content: SessionContent,
   seq: number,
   removedTurnIds: readonly TurnId[],
+  todos?: SessionTodoState | null,
 ): SessionContent {
   if (seq <= content.seq) return content;
   const drop = new Set(removedTurnIds);
+  const keptTurns = content.turns.filter((entry) => !drop.has(entry.turn.id));
+  const resolvedTodos = todos !== undefined ? (todos ?? undefined) : deriveTodosFromTurns(keptTurns);
+  const { todos: _prev, ...rest } = content;
   return {
-    ...content,
+    ...rest,
     seq,
-    turns: content.turns.filter((entry) => !drop.has(entry.turn.id)),
+    turns: keptTurns,
+    ...(resolvedTodos === undefined ? {} : { todos: resolvedTodos }),
   };
 }
 

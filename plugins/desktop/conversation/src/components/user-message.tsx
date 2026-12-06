@@ -15,6 +15,14 @@ import {
 import { Bubble, BubbleContent } from "@sokami/ui-desktop/components/bubble";
 import { Button } from "@sokami/ui-desktop/components/button";
 import {
+  Carousel,
+  type CarouselApi,
+  CarouselContent,
+  CarouselItem,
+  CarouselNext,
+  CarouselPrevious,
+} from "@sokami/ui-desktop/components/carousel";
+import {
   CodeBlock,
   CodeBlockActions,
   CodeBlockContent,
@@ -27,16 +35,16 @@ import {
   ContextMenuItem,
   ContextMenuTrigger,
 } from "@sokami/ui-desktop/components/context-menu";
-import { Dialog, DialogContent, DialogTitle } from "@sokami/ui-desktop/components/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@sokami/ui-desktop/components/dialog";
 import { InputGroup, InputGroupAddon, InputGroupTextarea } from "@sokami/ui-desktop/components/input-group";
-import { Message, MessageContent } from "@sokami/ui-desktop/components/message";
+import { Message, MessageContent, MessageFooter } from "@sokami/ui-desktop/components/message";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { Details } from "@sokami/ui-desktop/composed/details";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { cn } from "@sokami/ui-desktop/lib/utils";
-import { ClipboardPaste, FileText, ImageIcon, PencilLine, X } from "lucide-react";
+import { ClipboardPaste, FileText, ImageIcon, Pencil, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { INPUT_MAX_LENGTH, type UserItemProps } from "../entries.ts";
 import type { ShownError } from "../errors.ts";
@@ -118,9 +126,9 @@ export function UserMessage({
   const [lightbox, setLightbox] = useState<{
     resourceId: ResourceId;
     label: string;
-    status: "loading" | "ready" | "error";
-    src: string | null;
+    openSeq: number;
   } | null>(null);
+  const lightboxSeqRef = useRef(0);
   const [expandedPasteId, setExpandedPasteId] = useState<ResourceId | null>(null);
   const [loadedPasteText, setLoadedPasteText] = useState<
     Record<string, { status: "loading" | "ready" | "error"; text?: string }>
@@ -147,32 +155,6 @@ export function UserMessage({
     element.focus();
     element.setSelectionRange(element.value.length, element.value.length);
   }, [editing]);
-
-  const lightboxResourceId = lightbox?.resourceId ?? null;
-  useEffect(() => {
-    if (lightboxResourceId === null) return;
-    let active = true;
-    void onReadImageDataUrl(lightboxResourceId)
-      .then((url) => {
-        if (!active) return;
-        setLightbox((prev) =>
-          prev === null || prev.resourceId !== lightboxResourceId
-            ? prev
-            : url !== null
-              ? { ...prev, status: "ready", src: url }
-              : { ...prev, status: "error", src: null },
-        );
-      })
-      .catch(() => {
-        if (!active) return;
-        setLightbox((prev) =>
-          prev === null || prev.resourceId !== lightboxResourceId ? prev : { ...prev, status: "error", src: null },
-        );
-      });
-    return () => {
-      active = false;
-    };
-  }, [lightboxResourceId, onReadImageDataUrl]);
 
   if (item.type !== "userMessage") return null;
   const editLabel = t("conversation.user.edit");
@@ -279,7 +261,10 @@ export function UserMessage({
                 attachment={att}
                 onReadImageDataUrl={onReadImageDataUrl}
                 altFallback={t("conversation.user.imageAlt")}
-                onOpenLightbox={(resourceId, label) => setLightbox({ resourceId, label, status: "loading", src: null })}
+                onOpenLightbox={(resourceId, label) => {
+                  lightboxSeqRef.current += 1;
+                  setLightbox({ resourceId, label, openSeq: lightboxSeqRef.current });
+                }}
               />
             ) : att.kind === "paste" ? (
               <Attachment key={att.resourceId} size="xs" className="min-w-0">
@@ -470,7 +455,7 @@ export function UserMessage({
             <ContextMenuTrigger render={<Bubble variant="secondary" align="end" />}>
               <BubbleContent
                 tabIndex={0}
-                className="outline-none select-text focus-visible:ring-3 focus-visible:ring-ring/50"
+                className="outline-none select-text focus-visible:ring-3 focus-visible:ring-ring/30"
               >
                 <div
                   ref={text}
@@ -502,38 +487,19 @@ export function UserMessage({
           </ContextMenu>
         ) : null}
 
-        {/* Portal-backed image lightbox: escapes `ReplacedTurns(opacity-60)` stacking context and traps focus/Esc. */}
-        <Dialog
-          open={lightbox !== null}
-          onOpenChange={(nextOpen) => {
-            if (!nextOpen) setLightbox(null);
-          }}
-        >
-          <DialogContent
-            showCloseButton
-            closeLabel={t("conversation.user.lightboxClose")}
-            className="flex max-h-[90vh] w-auto max-w-[92vw] flex-col items-center gap-3 bg-popover p-4 sm:max-w-[92vw]"
-          >
-            <DialogTitle className="w-full pr-8 truncate text-xs font-medium text-muted-foreground">
-              {lightbox?.label ?? t("conversation.user.imageAlt")}
-            </DialogTitle>
-            {lightbox?.status === "ready" && lightbox.src !== null ? (
-              <img
-                src={lightbox.src}
-                alt={lightbox.label}
-                className="max-h-[80vh] max-w-[86vw] rounded-lg object-contain"
-              />
-            ) : lightbox?.status === "error" ? (
-              <div className="flex min-h-32 max-w-sm items-center justify-center px-6 text-center text-xs text-destructive">
-                {t("conversation.user.lightboxFailed")}
-              </div>
-            ) : (
-              <div className="flex size-32 items-center justify-center">
-                <Spinner className="size-6" />
-              </div>
-            )}
-          </DialogContent>
-        </Dialog>
+        {/* Portal-backed image lightbox with official shadcn Carousel when multiple images are attached. */}
+        <ImageLightboxDialog
+          lightbox={lightbox}
+          images={attachments.filter((att) => att.kind === "image")}
+          onReadImageDataUrl={onReadImageDataUrl}
+          onClose={() => setLightbox(null)}
+          fallbackAlt={t("conversation.user.imageAlt")}
+          closeLabel={t("conversation.user.lightboxClose")}
+          prevLabel={t("conversation.user.lightboxPrev")}
+          nextLabel={t("conversation.user.lightboxNext")}
+          failedLabel={t("conversation.user.lightboxFailed")}
+          retryLabel={t("conversation.transcript.retryLoad")}
+        />
 
         {rewrite.error === null ? null : (
           <div className="flex max-w-[80%] flex-col items-end">
@@ -543,14 +509,16 @@ export function UserMessage({
         )}
         {/* Laid over the gap below the bubble, so that showing it moves nothing. It stays while its request runs. */}
         {editing ? null : (
-          <div
+          <MessageFooter
             className={cn(
-              "mt-0.5 flex h-6 items-center gap-1 text-xs text-muted-foreground transition-opacity",
+              "mt-0.5 h-7 gap-0.5 px-1 text-xs font-normal text-muted-foreground transition-opacity",
               !rewrite.pending &&
                 "pointer-events-none opacity-0 group-focus-within/user:pointer-events-auto group-focus-within/user:opacity-100 group-hover/user:pointer-events-auto group-hover/user:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100",
             )}
           >
-            <time dateTime={new Date(item.startedAt).toISOString()}>{formatRelativeTime(item.startedAt)}</time>
+            <time className="mr-1" dateTime={new Date(item.startedAt).toISOString()}>
+              {formatRelativeTime(item.startedAt)}
+            </time>
             {item.text !== "" ? (
               <CopyButton
                 label={t("conversation.user.copy")}
@@ -563,7 +531,8 @@ export function UserMessage({
               <TooltipTrigger render={<span className="inline-flex" />}>
                 <Button
                   variant="ghost"
-                  size="icon-xs"
+                  size="icon-sm"
+                  className="rounded-full text-muted-foreground hover:text-foreground [&_svg]:size-3.5"
                   aria-label={primaryActionLabel}
                   disabled={primaryActionDisabled}
                   // The focus stays on the button while its request runs.
@@ -573,14 +542,246 @@ export function UserMessage({
                     else onRewrite(sessionId, turn.id);
                   }}
                 >
-                  {!primaryUsesInPlace && rewriteSlow ? <Spinner className="size-3" /> : <PencilLine />}
+                  {!primaryUsesInPlace && rewriteSlow ? <Spinner className="size-3.5" /> : <Pencil />}
                 </Button>
               </TooltipTrigger>
               <TooltipContent>{primaryActionLabel}</TooltipContent>
             </Tooltip>
-          </div>
+          </MessageFooter>
         )}
       </MessageContent>
     </Message>
+  );
+}
+
+function LightboxSlideImage({
+  resourceId,
+  label,
+  active,
+  single = false,
+  onReadImageDataUrl,
+  failedLabel,
+  retryLabel,
+}: {
+  readonly resourceId: ResourceId;
+  readonly label: string;
+  readonly active: boolean;
+  readonly single?: boolean;
+  readonly onReadImageDataUrl: (resourceId: ResourceId, maxDimension?: number) => Promise<string | null>;
+  readonly failedLabel: string;
+  readonly retryLabel: string;
+}) {
+  const [activated, setActivated] = useState(active);
+  const [attempt, setAttempt] = useState(0);
+  const [state, setState] = useState<{ status: "idle" | "loading" | "ready" | "error"; src: string | null }>({
+    status: active ? "loading" : "idle",
+    src: null,
+  });
+
+  useEffect(() => {
+    if (active && !activated) setActivated(true);
+  }, [active, activated]);
+
+  useEffect(() => {
+    if (!activated || attempt < 0) return;
+    let alive = true;
+    setState({ status: "loading", src: null });
+    void onReadImageDataUrl(resourceId)
+      .then((url) => {
+        if (!alive) return;
+        setState(url !== null ? { status: "ready", src: url } : { status: "error", src: null });
+      })
+      .catch(() => {
+        if (alive) setState({ status: "error", src: null });
+      });
+    return () => {
+      alive = false;
+    };
+  }, [activated, attempt, onReadImageDataUrl, resourceId]);
+
+  if (state.status === "ready" && state.src !== null) {
+    return (
+      <img
+        src={state.src}
+        alt={label}
+        className={
+          single
+            ? "max-h-[80vh] max-w-[86vw] rounded-2xl object-contain select-none"
+            : "mx-auto max-h-[76vh] max-w-full rounded-2xl object-contain select-none"
+        }
+      />
+    );
+  }
+  if (state.status === "error") {
+    return (
+      <div className="flex min-h-40 max-w-sm flex-col items-center justify-center gap-2.5 px-6 text-center text-xs text-destructive">
+        <span>{failedLabel}</span>
+        <Button type="button" variant="outline" size="xs" onClick={() => setAttempt((n) => n + 1)}>
+          {retryLabel}
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <div className={single ? "flex size-32 items-center justify-center" : "flex min-h-40 items-center justify-center"}>
+      {activated ? <Spinner className="size-6" /> : null}
+    </div>
+  );
+}
+
+const LIGHTBOX_INTERACTIVE_SELECTOR =
+  'input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="textbox"], [role="slider"], [role="spinbutton"]';
+
+function ImageLightboxDialog({
+  lightbox,
+  images,
+  onReadImageDataUrl,
+  onClose,
+  fallbackAlt,
+  closeLabel,
+  prevLabel,
+  nextLabel,
+  failedLabel,
+  retryLabel,
+}: {
+  readonly lightbox: {
+    readonly resourceId: ResourceId;
+    readonly label: string;
+    readonly openSeq: number;
+  } | null;
+  readonly images: readonly UserAttachment[];
+  readonly onReadImageDataUrl: (resourceId: ResourceId, maxDimension?: number) => Promise<string | null>;
+  readonly onClose: () => void;
+  readonly fallbackAlt: string;
+  readonly closeLabel: string;
+  readonly prevLabel: string;
+  readonly nextLabel: string;
+  readonly failedLabel: string;
+  readonly retryLabel: string;
+}) {
+  // Retain last open snapshot during the Dialog exit transition so closing never flashes a spinner.
+  const [snapshot, setSnapshot] = useState(lightbox);
+  useEffect(() => {
+    if (lightbox !== null) setSnapshot(lightbox);
+  }, [lightbox]);
+
+  const activeLightbox = lightbox ?? snapshot;
+  const isMulti = images.length > 1 && activeLightbox !== null;
+  const startIndex =
+    activeLightbox === null
+      ? 0
+      : Math.max(
+          0,
+          images.findIndex((att) => att.resourceId === activeLightbox.resourceId),
+        );
+  const [api, setApi] = useState<CarouselApi>();
+  const [currentIndex, setCurrentIndex] = useState(startIndex);
+
+  useEffect(() => {
+    if (lightbox !== null) {
+      setCurrentIndex(startIndex);
+    }
+  }, [lightbox, startIndex]);
+
+  useEffect(() => {
+    if (api === undefined) return;
+    const sync = () => setCurrentIndex(api.selectedScrollSnap());
+    sync();
+    api.on("select", sync);
+    api.on("reInit", sync);
+    return () => {
+      api.off("select", sync);
+      api.off("reInit", sync);
+    };
+  }, [api]);
+
+  const activeImage = isMulti ? images[currentIndex] : undefined;
+  const activeLabel = activeImage?.filename ?? (isMulti ? fallbackAlt : (activeLightbox?.label ?? fallbackAlt));
+
+  return (
+    <Dialog
+      open={lightbox !== null}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onClose();
+      }}
+      onOpenChangeComplete={(nextOpen) => {
+        if (!nextOpen) setSnapshot(null);
+      }}
+    >
+      <DialogContent
+        showCloseButton
+        closeLabel={closeLabel}
+        onKeyDown={(event) => {
+          if (
+            !isMulti ||
+            api === undefined ||
+            event.defaultPrevented ||
+            event.nativeEvent.isComposing ||
+            event.altKey ||
+            event.ctrlKey ||
+            event.metaKey
+          ) {
+            return;
+          }
+          if (event.target instanceof Element && event.target.closest(LIGHTBOX_INTERACTIVE_SELECTOR) !== null) {
+            return;
+          }
+          if (event.key === "ArrowLeft") {
+            event.preventDefault();
+            api.scrollPrev();
+          } else if (event.key === "ArrowRight") {
+            event.preventDefault();
+            api.scrollNext();
+          }
+        }}
+        className="flex max-h-[90vh] w-auto max-w-[92vw] flex-col items-center gap-3 bg-popover p-4 sm:max-w-[92vw]"
+      >
+        <DialogTitle className="flex w-full items-center gap-2 truncate pr-10 text-xs font-medium text-muted-foreground">
+          <span className="truncate">{activeLabel}</span>
+          {isMulti ? (
+            <span className="shrink-0 font-mono text-xs tabular-nums">
+              {currentIndex + 1} / {images.length}
+            </span>
+          ) : null}
+        </DialogTitle>
+        <DialogDescription className="sr-only">{activeLabel}</DialogDescription>
+        {isMulti && activeLightbox !== null ? (
+          <Carousel
+            key={`${activeLightbox.resourceId}:${activeLightbox.openSeq}`}
+            setApi={setApi}
+            opts={{ startIndex, loop: false }}
+            className="w-[min(78vw,900px)] px-10"
+          >
+            <CarouselContent>
+              {images.map((att, index) => (
+                <CarouselItem key={att.resourceId} className="flex items-center justify-center">
+                  <LightboxSlideImage
+                    resourceId={att.resourceId}
+                    label={att.filename ?? fallbackAlt}
+                    active={Math.abs(index - currentIndex) <= 1}
+                    onReadImageDataUrl={onReadImageDataUrl}
+                    failedLabel={failedLabel}
+                    retryLabel={retryLabel}
+                  />
+                </CarouselItem>
+              ))}
+            </CarouselContent>
+            <CarouselPrevious label={prevLabel} focusableWhenDisabled className="left-0" />
+            <CarouselNext label={nextLabel} focusableWhenDisabled className="right-0" />
+          </Carousel>
+        ) : activeLightbox !== null ? (
+          <LightboxSlideImage
+            key={`${activeLightbox.resourceId}:${activeLightbox.openSeq}`}
+            resourceId={activeLightbox.resourceId}
+            label={activeLightbox.label}
+            active
+            single
+            onReadImageDataUrl={onReadImageDataUrl}
+            failedLabel={failedLabel}
+            retryLabel={retryLabel}
+          />
+        ) : null}
+      </DialogContent>
+    </Dialog>
   );
 }

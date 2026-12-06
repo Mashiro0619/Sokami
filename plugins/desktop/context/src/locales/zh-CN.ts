@@ -5,7 +5,9 @@ import type { Dictionary } from "@sokami/desktop-i18n";
 export const zhCN = {
   "context.ring.label": "上下文占用 {percent}%",
   "context.ring.labelPending": "上下文使用情况（待加载）",
-  "context.ring.title": "上下文使用情况",
+  "context.ring.pill": "{percent}% 上下文",
+  "context.ring.pillPending": "上下文",
+  "context.ring.shortTitle": "上下文",
   "context.ring.anchored": "提供商实际用量锚定",
   "context.ring.estimated": "实时估算",
   "context.ring.promptOutdated": "提示词已更新",
@@ -32,6 +34,7 @@ export const zhCN = {
   "context.inspector.summary": "总计 {tokens} / {window} tokens（{percent}%）· {messages} 条消息 · {tools} 个工具",
   "context.inspector.bucketsTitle": "六维度构成拆解",
   "context.inspector.tokens": "{count} token",
+  "context.inspector.tokensLabel": "Token 用量",
   "context.inspector.bucketMeta": "{percent}% · {chars} 字符",
   "context.inspector.bucketMetaWithImages": "{percent}% · {chars} 字符 · {images} 张图片",
   "context.inspector.approxTokens": "约 {count} token",

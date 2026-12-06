@@ -195,7 +195,7 @@ export interface PermissionServiceDeps {
   warn?: (message: string, fields: Record<string, unknown>) => void;
 }
 
-const META_EXEMPT_TOOLS = new Set(["ask_user", "propose_plan"]);
+const META_EXEMPT_TOOLS = new Set(["ask_user", "propose_plan", "todo_write"]);
 const SESSION_JOB_READ_TOOLS = new Set(["shell_status", "shell_wait"]);
 
 const PERMISSION_RANK: Record<PermissionMode, number> = {

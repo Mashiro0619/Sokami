@@ -28,6 +28,7 @@ import * as swarm from "@sokami/host-swarm";
 import * as terminals from "@sokami/host-terminals";
 import * as toolFiles from "@sokami/host-tool-files";
 import * as toolShell from "@sokami/host-tool-shell";
+import * as toolTodo from "@sokami/host-tool-todo";
 import * as toolWeb from "@sokami/host-tool-web";
 import * as tools from "@sokami/host-tools";
 import * as workspace from "@sokami/host-workspace";
@@ -48,6 +49,7 @@ export default defineProfile([
   entry({ id: "tools", plugin: tools }),
   entry({ id: "tool-files", plugin: toolFiles }),
   entry({ id: "tool-shell", plugin: toolShell }),
+  entry({ id: "tool-todo", plugin: toolTodo }),
   entry({ id: "tool-web", plugin: toolWeb }),
   entry({ id: "browser", plugin: browser }),
   // `permissions` mounts before `sessions` so on shutdown (reverse order) `sessions` aborts active turns

@@ -1641,3 +1641,100 @@ test("deleteTurns clears in-flight activeTurns entry and cleans up Git scratch d
     h.cleanup();
   }
 });
+
+test("undoAfterTurn merges multi-turn edits, aborts atomically on conflict, detects inter-turn edits, and supports force", async () => {
+  const h = makeHarness();
+  try {
+    const dir = join(h.root, "ws-undo-range");
+    mkdirSync(dir, { recursive: true });
+    const foo = join(dir, "foo.txt");
+    const bar = join(dir, "bar.txt");
+    const added = join(dir, "created.txt");
+    writeFileSync(foo, "v1\n", "utf8");
+    writeFileSync(bar, "b1\n", "utf8");
+
+    const sid = newId("ses");
+    const t2 = newId("trn");
+    const t3 = newId("trn");
+    h.addSession(sid);
+
+    // Turn 2: foo v1->v2, bar b1->b2, create created.txt
+    h.service.onTurnStarted({ sessionId: sid, turnId: t2, cwd: dir });
+    await h.service.onBeforeToolExecute({
+      toolName: "write",
+      category: "write",
+      target: { kind: "write_file", paths: ["foo.txt", "bar.txt", "created.txt"], summary: "t2" },
+      ctx: makeExecCtx(sid, t2, dir),
+    });
+    writeFileSync(foo, "v2\n", "utf8");
+    writeFileSync(bar, "b2\n", "utf8");
+    writeFileSync(added, "new\n", "utf8");
+    await h.service.onTurnFinishing({ sessionId: sid, turnId: t2, cwd: dir });
+
+    // Turn 3: foo v2->v3 (same file modified again)
+    h.service.onTurnStarted({ sessionId: sid, turnId: t3, cwd: dir });
+    await h.service.onBeforeToolExecute({
+      toolName: "write",
+      category: "write",
+      target: { kind: "write_file", paths: ["foo.txt"], summary: "t3" },
+      ctx: makeExecCtx(sid, t3, dir),
+    });
+    writeFileSync(foo, "v3\n", "utf8");
+    await h.service.onTurnFinishing({ sessionId: sid, turnId: t3, cwd: dir });
+
+    // External edit to bar.txt -> atomic preflight MUST abort with ZERO disk mutations (foo.txt stays v3, created.txt stays)!
+    writeFileSync(bar, "b-manual\n", "utf8");
+    const blocked = await h.service.undoAfterTurn(sid, [t3, t2], { skipContextNote: true });
+    assert.equal(blocked.conflictCount, 1);
+    assert.equal(blocked.changedCount, 0);
+    assert.equal(readFileSync(foo, "utf8"), "v3\n");
+    assert.equal(existsSync(added), true);
+
+    // Restore bar.txt to b2 -> clean net revert across both turns (foo->v1, bar->b1, created.txt unlinked).
+    writeFileSync(bar, "b2\n", "utf8");
+    const clean = await h.service.undoAfterTurn(sid, [t3, t2], { skipContextNote: true });
+    assert.equal(clean.conflictCount, 0);
+    assert.equal(clean.changedCount, 3);
+    assert.equal(readFileSync(foo, "utf8"), "v1\n");
+    assert.equal(readFileSync(bar, "utf8"), "b1\n");
+    assert.equal(existsSync(added), false);
+    assert.equal(h.contextMessages.length, 0);
+
+    // Inter-turn manual edit detection (`prev.afterHash !== next.beforeHash`).
+    const t4 = newId("trn");
+    const t5 = newId("trn");
+    h.service.onTurnStarted({ sessionId: sid, turnId: t4, cwd: dir });
+    await h.service.onBeforeToolExecute({
+      toolName: "write",
+      category: "write",
+      target: { kind: "write_file", paths: ["foo.txt"], summary: "t4" },
+      ctx: makeExecCtx(sid, t4, dir),
+    });
+    writeFileSync(foo, "v4\n", "utf8");
+    await h.service.onTurnFinishing({ sessionId: sid, turnId: t4, cwd: dir });
+
+    // User manually edits foo between turns t4 and t5.
+    writeFileSync(foo, "v4-user\n", "utf8");
+    h.service.onTurnStarted({ sessionId: sid, turnId: t5, cwd: dir });
+    await h.service.onBeforeToolExecute({
+      toolName: "write",
+      category: "write",
+      target: { kind: "write_file", paths: ["foo.txt"], summary: "t5" },
+      ctx: makeExecCtx(sid, t5, dir),
+    });
+    writeFileSync(foo, "v5\n", "utf8");
+    await h.service.onTurnFinishing({ sessionId: sid, turnId: t5, cwd: dir });
+
+    const interConflict = await h.service.undoAfterTurn(sid, [t4, t5], { skipContextNote: true });
+    assert.equal(interConflict.conflictCount, 1);
+    assert.equal(interConflict.changedCount, 0);
+    assert.equal(readFileSync(foo, "utf8"), "v5\n");
+
+    const forced = await h.service.undoAfterTurn(sid, [t4, t5], { force: true, skipContextNote: true });
+    assert.equal(forced.conflictCount, 0);
+    assert.equal(forced.changedCount, 1);
+    assert.equal(readFileSync(foo, "utf8"), "v1\n");
+  } finally {
+    h.cleanup();
+  }
+});

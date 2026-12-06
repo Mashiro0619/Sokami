@@ -34,6 +34,27 @@ const theme = argument(BOOT_ARGUMENT.theme);
 if (theme !== "light" && theme !== "dark")
   throw new Error(`window argument ${BOOT_ARGUMENT.theme} is not light or dark`);
 
+const VALID_BASE_COLORS = new Set(["neutral", "stone", "zinc", "mauve", "olive", "mist", "taupe"] as const);
+type BootBaseColor = "neutral" | "stone" | "zinc" | "mauve" | "olive" | "mist" | "taupe";
+
+function isBootBaseColor(value: string | null | undefined): value is BootBaseColor {
+  return value !== null && value !== undefined && VALID_BASE_COLORS.has(value as BootBaseColor);
+}
+
+const rawBaseColor = process.argv
+  .find((value) => value.startsWith(BOOT_ARGUMENT.baseColor))
+  ?.slice(BOOT_ARGUMENT.baseColor.length);
+if (rawBaseColor !== undefined && !isBootBaseColor(rawBaseColor)) {
+  throw new Error(`window argument ${BOOT_ARGUMENT.baseColor} is not a supported base color`);
+}
+let baseColor: BootBaseColor = rawBaseColor ?? "neutral";
+try {
+  const savedReloadBaseColor = sessionStorage.getItem("sokami:baseColor");
+  if (isBootBaseColor(savedReloadBaseColor)) baseColor = savedReloadBaseColor;
+} catch {
+  // Ignore sessionStorage access errors in restricted contexts.
+}
+
 const rawLocale = process.argv
   .find((value) => value.startsWith(BOOT_ARGUMENT.locale))
   ?.slice(BOOT_ARGUMENT.locale.length);
@@ -48,10 +69,12 @@ try {
   // Ignore sessionStorage access errors in restricted contexts.
 }
 
-// Apply the resolved boot theme & locale as soon as `<html>` is inserted so the first paint matches saved preferences.
+// Apply the resolved boot theme, palette & locale as soon as `<html>` is inserted so the first paint matches saved preferences.
 const applyBootTheme = (): boolean => {
   if (document.documentElement === null) return false;
   document.documentElement.classList.toggle("dark", theme === "dark");
+  if (baseColor === "neutral") delete document.documentElement.dataset.baseColor;
+  else document.documentElement.dataset.baseColor = baseColor;
   document.documentElement.lang = locale;
   return true;
 };
@@ -71,6 +94,7 @@ const bridge: SokamiBridge = {
   boot: {
     appVersion: argument(BOOT_ARGUMENT.appVersion),
     theme,
+    baseColor,
     locale,
     safeMode: process.argv.includes(BOOT_ARGUMENT.safeMode),
     hasExternalPlugins: process.argv.includes(BOOT_ARGUMENT.hasExternalPlugins),
@@ -98,7 +122,10 @@ const bridge: SokamiBridge = {
     theme: {
       system: () => invoke("sokami:theme:system"),
       onSystemChange: events("sokami:theme:system-changed"),
-      remember: (resolved) => invoke("sokami:theme:remember", resolved),
+      remember: (resolved, nextBaseColor) =>
+        nextBaseColor === undefined
+          ? invoke("sokami:theme:remember", resolved)
+          : invoke("sokami:theme:remember", resolved, nextBaseColor),
     },
     fonts: {
       list: () => invoke("sokami:fonts:list"),

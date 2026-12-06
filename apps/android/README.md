@@ -4,15 +4,15 @@
 
 应用内通过统一 `SessionBackend` 抽象无缝切换双后端：
 
-1. **手机本机独立引擎（`LocalAndroidBackend`）**：纯 Kotlin 协程直跑，四协议模型流式对话、Android Keystore AES-256-GCM 密钥与敏感结果加密、SQLite + FTS5（含 CJK 回退与崩溃恢复）、5 档权限与交互审批 / `ask_user` / `propose_plan`、可撤销文件整理与软回收站（`.sokami-trash/` + 可选 SAF 目录）、SSRF 防护 `web_fetch`、免 Root 系统能力（无障碍、通知、剪贴板、Shizuku/无线 ADB 探测）、Markdown `SKILL.md` 与 Streamable HTTP 远程 MCP。
-2. **远程连接电脑端 Host（`RemoteDesktopBackend`）**：通过 `http(s)` 一次性配对码（`/api/pair`）或 Bearer 令牌连接桌面 / 无界面 Host 的 `/ws` JSON-RPC 2.0 服务，实时同步会话流、工具审批、澄清问答、Plan 审阅、权限模式与 Swarm 消息板/任务看板。
+1. **手机本机独立引擎（`LocalAndroidBackend`）**：纯 Kotlin 协程直跑，四协议模型流式对话、Android Keystore AES-256-GCM 密钥与敏感结果加密、SQLite + FTS5（含 CJK 回退与崩溃恢复）、5 档权限与交互审批 / `ask_user` / `propose_plan` / `todo_write`（复用已落库 `ToolCall.argumentsJson` 零迁移投影）、可撤销文件整理与软回收站（`.sokami-trash/` + 可选 SAF 目录）、SSRF 防护 `web_fetch`、免 Root 系统能力（无障碍、通知、剪贴板、Shizuku/无线 ADB 探测）、Markdown `SKILL.md` 与 Streamable HTTP 远程 MCP。
+2. **远程连接电脑端 Host（`RemoteDesktopBackend`）**：通过 `http(s)` 一次性配对码（`/api/pair`）或 Bearer 令牌连接桌面 / 无界面 Host 的 `/ws` JSON-RPC 2.0 服务，实时同步会话流、`todo_write` 实时任务清单（`TodoDockStrip` + 内联行）、工具审批、澄清问答、Plan 审阅、权限模式与 Swarm 消息板/任务看板。
 
 ## 工程结构
 
 - `settings.gradle.kts` / `build.gradle.kts` / `gradle/libs.versions.toml` / `gradlew(.bat)`：官方 Gradle `8.14.3` Wrapper（离线可用），静态 `include` [原生模块](../../plugins/android/README.md)（`:core`、`:ui`、`:remote`、`:local-tools`、`:local-agent`）。
 - `app/src/main/kotlin/com/mashiro/sokami/`：`MainActivity`（边到边布局、系统返回键 `BackHandler`、API 33+ `LocaleManager` 双语同步、分享文本接收与通知直达）、`SokamiApplication`、`AppContainer` 与 `service/`（`AgentForegroundService`、`SokamiAccessibilityService`、`SokamiNotificationListenerService`）。
 - `app/src/main/res/xml/`：`network_security_config.xml`、`data_extraction_rules.xml`、`accessibility_service_config.xml`、`locales_config.xml`（`en-US` / `zh-CN`）。
-- `app/src/test/kotlin/com/mashiro/sokami/StringParityTest.kt`：校验 `values/strings.xml` 与 `values-zh-rCN/strings.xml` 的键集与占位符 100% 一致（当前 245 项，0 闲置）。
+- `app/src/test/kotlin/com/mashiro/sokami/StringParityTest.kt`：校验 `values/strings.xml` 与 `values-zh-rCN/strings.xml` 的键集与占位符 100% 一致（当前 249 项，0 闲置）。
 
 ## 构建与测试
 

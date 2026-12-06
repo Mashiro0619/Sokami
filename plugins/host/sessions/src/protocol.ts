@@ -494,6 +494,22 @@ export interface SessionStats {
   auxiliaryUsage: SessionUsageTotals;
 }
 
+export type SessionTodoStatus = "pending" | "in_progress" | "completed";
+
+export interface SessionTodoItem {
+  content: string;
+  status: SessionTodoStatus;
+}
+
+/** Latest active in-session task checklist projected from `todo_write` tool results. */
+export interface SessionTodoState {
+  todos: SessionTodoItem[];
+  explanation?: string;
+  updatedAt: number;
+  turnId: TurnId;
+  callId: string;
+}
+
 /** The content of a session as `session/subscribe` returns it. */
 export interface SessionContent {
   /** The `seq` of the session's last event: what the content corresponds to. */
@@ -506,6 +522,8 @@ export interface SessionContent {
   markers?: SessionMarker[];
   /** Whole-log telemetry and token usage totals, present once any step, tool, or auxiliary usage exists. */
   stats?: SessionStats;
+  /** Active in-session task checklist (`todo_write`), omitted when cleared or never created. */
+  todos?: SessionTodoState;
   /**
    * There for a forked session: the session and the turn it was forked at, and how many of its turns, counted
    * from the first, were copied from there. The source may be gone by now.
@@ -591,6 +609,11 @@ declare module "@sokami/contracts" {
       params: { sessionId: SessionId; turnId: TurnId; cut: ForkCut };
       result: { session: SessionSummary };
     };
+    /** Appends `session.rewound` keeping `throughTurnId` and removing all subsequent turns (local-only). */
+    "session/rewind": {
+      params: { sessionId: SessionId; throughTurnId: TurnId };
+      result: { removedTurnIds: TurnId[]; seq: number };
+    };
     "session/delete": { params: { sessionId: SessionId }; result: Record<string, never> };
     "session/subscribe": { params: { sessionId: SessionId; afterSeq?: number }; result: SessionContent };
     "session/unsubscribe": { params: { sessionId: SessionId }; result: Record<string, never> };
@@ -659,7 +682,7 @@ declare module "@sokami/contracts" {
     "session/markersUpdated": { sessionId: SessionId; seq: number; markers: SessionMarker[] };
     /** Whole-log session telemetry update pushed after settled steps, tools, or compactions. */
     "session/statsUpdated": { sessionId: SessionId; stats: SessionStats };
-    /** In-place message edit rewound the session tail starting at `fromTurnId`, removing `removedTurnIds`. */
+    /** In-place message edit or checkpoint rewind removed the session tail starting at `fromTurnId`. */
     "session/rewound": {
       sessionId: SessionId;
       seq: number;
@@ -668,6 +691,7 @@ declare module "@sokami/contracts" {
       compactions?: CompactionEntry[];
       markers?: SessionMarker[];
       inheritedTurns?: number;
+      todos?: SessionTodoState | null;
     };
     /** The five below go to the connections subscribed to the session. `seq` is that of the event they stand for. */
     "turn/started": { sessionId: SessionId; seq: number; turn: Turn };

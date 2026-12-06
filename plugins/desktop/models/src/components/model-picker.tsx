@@ -191,13 +191,13 @@ export function ModelPicker({
             render={
               <Button
                 ref={trigger}
-                variant="ghost"
+                variant="outline"
                 size="sm"
                 // A button does not shrink by itself: this one follows its wrapper.
                 className={
                   names === null
-                    ? "min-w-0 shrink px-2 text-xs font-normal text-warning hover:text-warning aria-expanded:text-warning"
-                    : "min-w-0 shrink px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
+                    ? "min-w-0 shrink rounded-full border-warning/50 px-3 text-xs font-normal text-warning hover:text-warning aria-expanded:text-warning"
+                    : "min-w-0 shrink rounded-full px-3 text-xs font-normal text-foreground"
                 }
                 aria-label={
                   names === null ? t("models.picker.choose") : t("models.picker.label", { model: names.model })

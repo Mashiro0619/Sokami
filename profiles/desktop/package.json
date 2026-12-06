@@ -73,6 +73,7 @@
     "@sokami/host-terminals": "workspace:*",
     "@sokami/host-tool-files": "workspace:*",
     "@sokami/host-tool-shell": "workspace:*",
+    "@sokami/host-tool-todo": "workspace:*",
     "@sokami/host-tool-web": "workspace:*",
     "@sokami/host-tools": "workspace:*",
     "@sokami/host-workspace": "workspace:*",

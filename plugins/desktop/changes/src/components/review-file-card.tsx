@@ -249,18 +249,20 @@ export const ReviewFileCard = memo(function ReviewFileCard({
       data-slot="changes-file-section"
       data-file-path={file.path}
       data-turn-id={turn.turnId}
-      className="scroll-mt-2.5 rounded-lg border border-border bg-background"
+      className="scroll-mt-2.5 overflow-clip rounded-2xl border border-border bg-background"
     >
       {/* Sticky collapsible file header */}
       <div
         data-slot="changes-file-header"
         className={cn(
           "sticky top-0 z-10 flex flex-wrap items-center gap-1.5 bg-card px-2.5 py-1.5 text-xs",
-          collapsed ? "rounded-lg" : "rounded-t-lg border-b border-border/70",
+          collapsed ? "rounded-2xl" : "rounded-t-2xl border-b border-border/70",
         )}
       >
-        <button
+        <Button
           type="button"
+          variant="plain"
+          size="xs"
           aria-expanded={!collapsed}
           aria-label={
             collapsed
@@ -268,7 +270,7 @@ export const ReviewFileCard = memo(function ReviewFileCard({
               : t("changes.review.collapseFile", { path: file.display })
           }
           onClick={() => onToggleCollapse(entry.key)}
-          className="flex min-w-36 flex-1 cursor-pointer items-center gap-1.5 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="h-auto min-w-36 flex-1 justify-start gap-1.5 rounded-xl px-1.5 py-0.5 text-left text-xs font-normal hover:bg-muted/60"
         >
           {collapsed ? (
             <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -312,7 +314,7 @@ export const ReviewFileCard = memo(function ReviewFileCard({
               ) : null}
             </span>
           ) : null}
-        </button>
+        </Button>
 
         {fileComments.length > 0 ? (
           <Badge variant="secondary" className="gap-1">

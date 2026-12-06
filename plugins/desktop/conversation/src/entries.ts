@@ -44,6 +44,7 @@ export interface MainInjected {
     showTraceIcons: Source<boolean | undefined>;
     thinkingDisplay: Source<ThinkingDisplayMode | undefined>;
     performanceUsage: Source<PerformanceUsageMode | undefined>;
+    canInsertSuggestion: Source<boolean>;
   };
   formatDuration(ms: number): string;
   /** Runs `sessions.new` for a project, or for none: the place changes and the focus goes to the input area. */
@@ -65,6 +66,8 @@ export interface MainInjected {
   onRetry(sessionId: SessionId, turnId: TurnId): void;
   /** Forks the session after the turn; the new session is opened once it is made. */
   onFork(sessionId: SessionId, turnId: TurnId): void;
+  /** Opens a session's parent turn source URL in the system browser. */
+  onOpenExternal(url: string): void;
   /** Runs `sessions.open` for the session. */
   onOpenSession(sessionId: SessionId): void;
   /** Opens `sessionId` in the secondary side-by-side Split View pane. */
@@ -95,6 +98,8 @@ export interface MainInjected {
   ): Promise<{ stopped: number; failed: number }>;
   /** Writes to the clipboard; `false` when it failed, which the user has been told. */
   onCopy(text: string): Promise<boolean>;
+  /** Inserts a starter suggestion prompt into the new-session composer and focuses it. */
+  onInsertSuggestion(projectId: ProjectId | null, text: string): void;
 }
 
 /** What the renderer of user messages is given. */

@@ -22,6 +22,7 @@ import {
   EmptyTitle,
 } from "@sokami/ui-desktop/components/empty";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@sokami/ui-desktop/components/input-group";
+import { Item, ItemActions, ItemContent, ItemGroup } from "@sokami/ui-desktop/components/item";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@sokami/ui-desktop/components/tabs";
@@ -374,52 +375,54 @@ export function ProblemsTab({ scope, updateTab, useSource, deps }: ProblemsTabPr
             </Empty>
           </div>
         ) : (
-          <div className="space-y-1">
+          <ItemGroup className="has-data-[size=xs]:gap-1">
             {filtered.map((item) => (
-              <div
+              <Item
                 key={item.id}
+                role="listitem"
+                size="xs"
                 data-diagnostic-severity={item.severity}
-                className="group/diag flex items-start gap-2 rounded-lg border border-transparent px-2.5 py-2 text-xs transition-colors hover:border-border hover:bg-muted/40"
+                className="group/diag items-start gap-2 rounded-2xl border-transparent px-2.5 py-2 text-xs hover:border-border hover:bg-muted/40"
               >
-                <button
-                  type="button"
-                  onClick={() => actions.openLocation(projectId, item)}
-                  className="flex min-w-0 flex-1 items-start gap-2 text-left outline-none focus-visible:underline"
-                >
-                  {item.severity === "error" ? (
-                    <CircleAlert className="mt-0.5 size-3.5 shrink-0 text-destructive" />
-                  ) : item.severity === "warning" ? (
-                    <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" />
-                  ) : (
-                    <Info className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
-                  )}
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <p className="break-words text-foreground">{item.message}</p>
-                    <div className="flex flex-wrap items-center gap-1.5 font-mono text-xs text-muted-foreground">
-                      <span className="truncate">
-                        {item.relPath}:{item.line}
-                        {item.col !== undefined ? `:${item.col}` : ""}
+                <ItemContent className="min-w-0">
+                  <Button
+                    type="button"
+                    variant="plain"
+                    size="xs"
+                    onClick={() => actions.openLocation(projectId, item)}
+                    className="h-auto w-full items-start justify-start gap-2 rounded-xl px-0 py-0 text-left text-xs font-normal whitespace-normal focus-visible:underline"
+                  >
+                    {item.severity === "error" ? (
+                      <CircleAlert className="mt-0.5 size-3.5 shrink-0 text-destructive" />
+                    ) : item.severity === "warning" ? (
+                      <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" />
+                    ) : (
+                      <Info className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+                    )}
+                    <span className="block min-w-0 flex-1 space-y-0.5">
+                      <span className="block break-words text-foreground">{item.message}</span>
+                      <span className="flex flex-wrap items-center gap-1.5 font-mono text-xs text-muted-foreground">
+                        <span className="truncate">
+                          {item.relPath}:{item.line}
+                          {item.col !== undefined ? `:${item.col}` : ""}
+                        </span>
+                        <Badge variant="secondary" className="font-mono">
+                          {item.code !== undefined ? `${item.source}/${item.code}` : item.source}
+                        </Badge>
                       </span>
-                      <Badge variant="secondary" className="font-mono">
-                        {item.code !== undefined ? `${item.source}/${item.code}` : item.source}
-                      </Badge>
-                    </div>
-                  </div>
-                </button>
+                    </span>
+                  </Button>
+                </ItemContent>
 
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  className="shrink-0 opacity-85 group-hover/diag:opacity-100"
-                  onClick={() => actions.sendOneToAi(item)}
-                >
-                  <Sparkles className="size-3" />
-                  <span>{t("diagnostics.action.sendOne")}</span>
-                </Button>
-              </div>
+                <ItemActions className="shrink-0 opacity-85 group-hover/diag:opacity-100">
+                  <Button type="button" variant="ghost" size="xs" onClick={() => actions.sendOneToAi(item)}>
+                    <Sparkles className="size-3" />
+                    <span>{t("diagnostics.action.sendOne")}</span>
+                  </Button>
+                </ItemActions>
+              </Item>
             ))}
-          </div>
+          </ItemGroup>
         )}
       </div>
     </div>

@@ -193,6 +193,7 @@ function SessionView({
               }
               renderTurnFooter={(props) => main.renderSlot("conversation.turn.footer", props)}
               onCopy={main.onCopy}
+              onOpenExternal={main.onOpenExternal}
               onRetry={(turnId) => main.onRetry(sessionId, turnId)}
               onFork={(turnId) => main.onFork(sessionId, turnId)}
               onTraceOpenChange={(traceKey, open) => actions.setTraceOpen(sessionId, traceKey, open)}
@@ -255,6 +256,7 @@ function NewSession({ main, view }: { main: MainProps; view: Extract<MainView, {
   const projects = main.useProjects();
   const adding = main.useProjectsState((state) => state.adding);
   const connected = main.useConnection((connection) => connection.state === "connected");
+  const canSuggest = main.useCanInsertSuggestion();
   const error = main.useStore((state) => state.addProjectError);
   return (
     <NewSessionView
@@ -267,6 +269,7 @@ function NewSession({ main, view }: { main: MainProps; view: Extract<MainView, {
       onPick={main.onPickProject}
       onAdd={main.onAddProject}
       onMenuOpen={() => main.actions.setAddProjectError(null)}
+      {...(canSuggest ? { onPickSuggestion: (prompt) => main.onInsertSuggestion(view.projectId, prompt) } : {})}
     />
   );
 }

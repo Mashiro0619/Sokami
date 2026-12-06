@@ -17,9 +17,12 @@
   },
   "devDependencies": {
     "@sokami/desktop-commands": "workspace:*",
+    "@sokami/desktop-composer": "workspace:*",
     "@sokami/desktop-connection": "workspace:*",
     "@sokami/desktop-conversation": "workspace:*",
+    "@sokami/desktop-files": "workspace:*",
     "@sokami/desktop-i18n": "workspace:*",
+    "@sokami/desktop-projects": "workspace:*",
     "@sokami/desktop-sessions": "workspace:*",
     "@sokami/desktop-slots": "workspace:*",
     "@sokami/host-resources": "workspace:*",

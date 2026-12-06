@@ -12,17 +12,19 @@ import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@sokami/ui-desktop/components/empty";
 import { Input } from "@sokami/ui-desktop/components/input";
+import { InputOTP, InputOTPGroup, InputOTPSeparator, InputOTPSlot } from "@sokami/ui-desktop/components/input-otp";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Switch } from "@sokami/ui-desktop/components/switch";
 import { Textarea } from "@sokami/ui-desktop/components/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { ConfirmDialog } from "@sokami/ui-desktop/composed/confirm-dialog";
+import { DataTable, type DataTableColumnDef, DataTableColumnHeader } from "@sokami/ui-desktop/composed/data-table";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { SettingGroup, SettingRow } from "@sokami/ui-desktop/composed/setting-row";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { Copy, KeyRound, RefreshCw, ShieldAlert, Smartphone, Trash2, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RemoteMessageKey } from "../locales/zh-CN.ts";
 import type { RemoteViewState } from "../store.ts";
 
@@ -223,6 +225,12 @@ export function RemoteSettingsPage({
   const [revokeTarget, setRevokeTarget] = useState<RemoteDevice | null>(null);
   const [lastRevokeName, setLastRevokeName] = useState("");
   const [revokeAllOpen, setRevokeAllOpen] = useState(false);
+
+  const handleRequestRevoke = useCallback((device: RemoteDevice) => {
+    setDialogError(null);
+    setLastRevokeName(device.name);
+    setRevokeTarget(device);
+  }, []);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const showRefreshSpinner = useLasting(view.loading, 300);
@@ -668,14 +676,38 @@ export function RemoteSettingsPage({
           description={status?.listening ? t("remote.pair.desc") : t("remote.pair.disabledHint")}
           below={
             issuedStillLive && view.issuedCode !== null ? (
-              <div className="mt-2 flex flex-col gap-3 rounded-lg border border-border bg-muted/40 p-3">
+              <div className="mt-2 flex flex-col gap-3 rounded-2xl border border-border bg-muted/40 p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span
-                    data-remote-pairing-code
-                    className="font-mono text-2xl font-semibold tracking-[0.18em] text-foreground select-all"
-                  >
-                    {view.issuedCode.code}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span data-remote-pairing-code className="sr-only">
+                      {view.issuedCode.code}
+                    </span>
+                    <InputOTP
+                      readOnly
+                      tabIndex={-1}
+                      aria-hidden="true"
+                      autoComplete="off"
+                      pushPasswordManagerStrategy="none"
+                      maxLength={8}
+                      value={view.issuedCode.code.replace(/[\s-]+/g, "").toUpperCase()}
+                      className="pointer-events-none cursor-default"
+                      containerClassName="pointer-events-none gap-2 select-none"
+                    >
+                      <InputOTPGroup>
+                        <InputOTPSlot index={0} className="size-9 bg-background font-mono text-base font-semibold" />
+                        <InputOTPSlot index={1} className="size-9 bg-background font-mono text-base font-semibold" />
+                        <InputOTPSlot index={2} className="size-9 bg-background font-mono text-base font-semibold" />
+                        <InputOTPSlot index={3} className="size-9 bg-background font-mono text-base font-semibold" />
+                      </InputOTPGroup>
+                      <InputOTPSeparator />
+                      <InputOTPGroup>
+                        <InputOTPSlot index={4} className="size-9 bg-background font-mono text-base font-semibold" />
+                        <InputOTPSlot index={5} className="size-9 bg-background font-mono text-base font-semibold" />
+                        <InputOTPSlot index={6} className="size-9 bg-background font-mono text-base font-semibold" />
+                        <InputOTPSlot index={7} className="size-9 bg-background font-mono text-base font-semibold" />
+                      </InputOTPGroup>
+                    </InputOTP>
+                  </div>
                   <Badge variant="secondary" className="font-mono text-xs">
                     {t("remote.pair.expiresIn", { remaining: formatCountdown(remainingMs) })}
                   </Badge>
@@ -774,52 +806,9 @@ export function RemoteSettingsPage({
             </Empty>
           </div>
         ) : (
-          view.devices.map((device) => {
-            const isRevoked = device.revokedAt !== null;
-            const created = formatTimestamp(device.createdAt, locale);
-            const lastSeen =
-              device.lastSeenAt !== null ? formatTimestamp(device.lastSeenAt, locale) : t("remote.devices.neverSeen");
-            const meta =
-              device.lastIp !== null && device.lastIp.length > 0
-                ? t("remote.devices.metaWithIp", { created, lastSeen, ip: device.lastIp })
-                : t("remote.devices.meta", { created, lastSeen });
-            return (
-              <SettingRow
-                key={device.id}
-                title={
-                  <span className="flex flex-wrap items-center gap-2">
-                    <span className={isRevoked ? "text-muted-foreground line-through" : "text-foreground"}>
-                      {device.name}
-                    </span>
-                    {isRevoked ? (
-                      <Badge variant="secondary" className="text-xs">
-                        {t("remote.devices.revokedBadge")}
-                      </Badge>
-                    ) : device.activeConnections > 0 ? (
-                      <Badge variant="default" className="text-xs">
-                        {t("remote.devices.activeBadge", { count: device.activeConnections })}
-                      </Badge>
-                    ) : null}
-                  </span>
-                }
-                description={meta}
-              >
-                {!isRevoked ? (
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    onClick={() => {
-                      setDialogError(null);
-                      setLastRevokeName(device.name);
-                      setRevokeTarget(device);
-                    }}
-                  >
-                    {t("remote.devices.revoke")}
-                  </Button>
-                ) : null}
-              </SettingRow>
-            );
-          })
+          <div className="px-4 pb-4">
+            <PairedDevicesTable devices={view.devices} locale={locale} t={t} onRevoke={handleRequestRevoke} />
+          </div>
         )}
       </SettingGroup>
 
@@ -874,5 +863,106 @@ export function RemoteSettingsPage({
         {dialogError !== null ? <RowError>{dialogError}</RowError> : null}
       </ConfirmDialog>
     </div>
+  );
+}
+
+function PairedDevicesTable({
+  devices,
+  locale,
+  t,
+  onRevoke,
+}: {
+  readonly devices: readonly RemoteDevice[];
+  readonly locale: Locale;
+  readonly t: RemoteSettingsPageProps["t"];
+  readonly onRevoke: (device: RemoteDevice) => void;
+}) {
+  const columns = useMemo<readonly DataTableColumnDef<RemoteDevice, unknown>[]>(
+    () => [
+      {
+        id: "name",
+        accessorFn: (row) => row.name,
+        header: ({ column }) => <DataTableColumnHeader column={column} title={t("remote.devices.colName")} />,
+        cell: ({ row }) => {
+          const device = row.original;
+          const isRevoked = device.revokedAt !== null;
+          return (
+            <span className="flex flex-wrap items-center gap-1.5 text-xs">
+              <span className={isRevoked ? "text-muted-foreground line-through" : "font-medium text-foreground"}>
+                {device.name}
+              </span>
+              {isRevoked ? (
+                <Badge variant="secondary" className="text-xs">
+                  {t("remote.devices.revokedBadge")}
+                </Badge>
+              ) : device.activeConnections > 0 ? (
+                <Badge variant="default" className="text-xs">
+                  {t("remote.devices.activeBadge", { count: device.activeConnections })}
+                </Badge>
+              ) : null}
+            </span>
+          );
+        },
+      },
+      {
+        id: "lastSeenAt",
+        accessorFn: (row) => row.lastSeenAt ?? undefined,
+        sortUndefined: "last",
+        header: ({ column }) => <DataTableColumnHeader column={column} title={t("remote.devices.colLastSeen")} />,
+        cell: ({ row }) => (
+          <span className="font-mono text-xs text-muted-foreground tabular-nums">
+            {row.original.lastSeenAt !== null
+              ? formatTimestamp(row.original.lastSeenAt, locale)
+              : t("remote.devices.neverSeen")}
+          </span>
+        ),
+      },
+      {
+        id: "lastIp",
+        accessorFn: (row) => row.lastIp ?? "",
+        header: ({ column }) => <DataTableColumnHeader column={column} title={t("remote.devices.colIp")} />,
+        cell: ({ row }) => (
+          <span className="font-mono text-xs text-muted-foreground tabular-nums">{row.original.lastIp ?? "—"}</span>
+        ),
+      },
+      {
+        id: "createdAt",
+        accessorFn: (row) => row.createdAt,
+        header: ({ column }) => <DataTableColumnHeader column={column} title={t("remote.devices.colCreated")} />,
+        cell: ({ row }) => (
+          <span className="font-mono text-xs text-muted-foreground tabular-nums">
+            {formatTimestamp(row.original.createdAt, locale)}
+          </span>
+        ),
+      },
+      {
+        id: "actions",
+        enableSorting: false,
+        header: () => null,
+        cell: ({ row }) =>
+          row.original.revokedAt === null ? (
+            <div className="flex justify-end">
+              <Button variant="outline" size="xs" onClick={() => onRevoke(row.original)}>
+                {t("remote.devices.revoke")}
+              </Button>
+            </div>
+          ) : null,
+      },
+    ],
+    [locale, onRevoke, t],
+  );
+
+  return (
+    <DataTable
+      columns={columns}
+      data={devices}
+      getRowId={(row) => row.id}
+      initialSorting={[{ id: "lastSeenAt", desc: true }]}
+      searchPlaceholder={t("remote.devices.search")}
+      clearSearchLabel={t("remote.devices.searchClear")}
+      filterFn={(row, query) => `${row.name} ${row.lastIp ?? ""}`.toLowerCase().includes(query)}
+      emptyContent={t("remote.devices.noMatch")}
+      ariaLabel={t("remote.devices.group")}
+    />
   );
 }

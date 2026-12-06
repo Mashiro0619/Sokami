@@ -40,15 +40,24 @@ declare global {
 }
 
 const bridge = window.sokami;
-// Before anything renders, so the first paint already has the theme & locale chosen for this window.
+// Before anything renders, so the first paint already has the theme, palette & locale chosen for this window.
 document.documentElement.classList.toggle("dark", bridge.boot.theme === "dark");
 {
+  const validBaseColors = new Set(["neutral", "stone", "zinc", "mauve", "olive", "mist", "taupe"]);
+  let reloadBaseColor: string | null = null;
   let reloadLocale: string | null = null;
   try {
+    reloadBaseColor = sessionStorage.getItem("sokami:baseColor");
     reloadLocale = sessionStorage.getItem("sokami:locale");
   } catch {
     // Ignore storage unavailability inside sandboxed error states.
   }
+  const bootBaseColor =
+    reloadBaseColor !== null && validBaseColors.has(reloadBaseColor)
+      ? reloadBaseColor
+      : (bridge.boot.baseColor ?? "neutral");
+  if (bootBaseColor === "neutral") delete document.documentElement.dataset.baseColor;
+  else document.documentElement.dataset.baseColor = bootBaseColor;
   const bootLocale =
     reloadLocale === "en-US" || reloadLocale === "zh-CN" ? reloadLocale : (bridge.boot.locale ?? "zh-CN");
   document.documentElement.lang = bootLocale;

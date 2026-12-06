@@ -11,7 +11,14 @@ import type {
   SessionId,
   TurnId,
 } from "@sokami/contracts";
-import type { ForkCut, Item, SessionContent, SessionSummary } from "@sokami/host-sessions/protocol";
+import type {
+  ForkCut,
+  Item,
+  SessionContent,
+  SessionSummary,
+  SessionTodoItem,
+  SessionTodoState,
+} from "@sokami/host-sessions/protocol";
 import { businessCode, CONNECTION_CLOSED, toRpcError } from "@sokami/rpc";
 import { createStore, type Source, type Store } from "@sokami/store";
 import type {
@@ -108,6 +115,45 @@ export interface SessionsModel {
   applyMarkersUpdated(payload: PayloadOf<"session/markersUpdated">): void;
   applyStatsUpdated(payload: PayloadOf<"session/statsUpdated">): void;
   applySessionRewound(payload: PayloadOf<"session/rewound">): void;
+}
+
+function extractTodosFromItem(item: Item, turnId: TurnId): SessionTodoState | null | undefined {
+  if (item.type === "planProposal" && item.status === "approved_clear") {
+    return null;
+  }
+  if (
+    item.type !== "toolCall" ||
+    item.toolName !== "todo_write" ||
+    item.status !== "completed" ||
+    item.isError === true
+  ) {
+    return undefined;
+  }
+  const raw = item.details?.todos;
+  if (!Array.isArray(raw)) return undefined;
+  const todos: SessionTodoItem[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return undefined;
+    const obj = entry as Record<string, unknown>;
+    if (typeof obj.content !== "string") return undefined;
+    const content = obj.content.trim();
+    if (content === "") return undefined;
+    const status = obj.status;
+    if (status !== "pending" && status !== "in_progress" && status !== "completed") return undefined;
+    todos.push({ content, status });
+  }
+  if (todos.length === 0) return null;
+  const explanation =
+    typeof item.details?.explanation === "string" && item.details.explanation.trim() !== ""
+      ? item.details.explanation.trim()
+      : undefined;
+  return {
+    todos,
+    ...(explanation === undefined ? {} : { explanation }),
+    updatedAt: item.completedAt ?? item.startedAt,
+    turnId,
+    callId: item.callId,
+  };
 }
 
 function sameTags(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
@@ -467,6 +513,7 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
           turns,
           ...(content.compactions === undefined ? {} : { compactions: content.compactions }),
           ...(content.markers === undefined ? {} : { markers: content.markers }),
+          ...(content.todos === undefined ? {} : { todos: content.todos }),
           stats: content.stats ?? null,
           forkedFrom: content.forkedFrom ?? null,
         });
@@ -484,6 +531,7 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
           turns: before?.turns ?? [],
           ...(before?.compactions === undefined ? {} : { compactions: before.compactions }),
           ...(before?.markers === undefined ? {} : { markers: before.markers }),
+          ...(before?.todos === undefined ? {} : { todos: before.todos }),
           stats: before?.stats ?? null,
           forkedFrom: before?.forkedFrom ?? null,
         });
@@ -972,7 +1020,16 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
       const turns = view.turns.map((existing) =>
         existing.id === turn.retryOf && !existing.superseded ? { ...existing, superseded: true } : existing,
       );
-      setView({ ...view, seq, turns: [...turns, { ...turn, superseded: false, itemIds: [] }] });
+      const clearFinishedTodos =
+        turn.retryOf === undefined &&
+        view.todos !== undefined &&
+        view.todos.todos.every((item) => item.status === "completed");
+      if (clearFinishedTodos) {
+        const { todos: _cleared, ...rest } = view;
+        setView({ ...rest, seq, turns: [...turns, { ...turn, superseded: false, itemIds: [] }] });
+      } else {
+        setView({ ...view, seq, turns: [...turns, { ...turn, superseded: false, itemIds: [] }] });
+      }
     },
 
     applyItemStarted({ sessionId, seq, turnId, item }) {
@@ -993,11 +1050,19 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
       store.set(foldDelta(item, delta));
     },
 
-    applyItemCompleted({ sessionId, seq, item }) {
+    applyItemCompleted({ sessionId, seq, turnId, item }) {
       const view = liveView(sessionId);
       if (view === undefined) return;
       itemStore(sessionId, item.id).set(item);
-      setView({ ...view, seq });
+      const nextTodos = extractTodosFromItem(item, turnId);
+      if (nextTodos === undefined) {
+        setView({ ...view, seq });
+      } else if (nextTodos === null) {
+        const { todos: _cleared, ...rest } = view;
+        setView({ ...rest, seq });
+      } else {
+        setView({ ...view, seq, todos: nextTodos });
+      }
     },
 
     applyTurnCompleted({ sessionId, seq, turn }) {
@@ -1049,7 +1114,7 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
       setView({ ...view, stats });
     },
 
-    applySessionRewound({ sessionId, seq, removedTurnIds, compactions, markers, inheritedTurns }) {
+    applySessionRewound({ sessionId, seq, removedTurnIds, compactions, markers, inheritedTurns, todos }) {
       const view = liveView(sessionId);
       if (view === undefined) return;
       const removed = new Set<TurnId>(removedTurnIds);
@@ -1065,7 +1130,13 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
         }
         keptTurns.push(turn);
       }
-      const { compactions: _prevCompactions, markers: _prevMarkers, ...rest } = view;
+      const { compactions: _prevCompactions, markers: _prevMarkers, todos: prevTodos, ...rest } = view;
+      const nextTodos =
+        todos !== undefined
+          ? (todos ?? undefined)
+          : prevTodos !== undefined && removed.has(prevTodos.turnId)
+            ? undefined
+            : prevTodos;
       const forkedFrom =
         view.forkedFrom !== null && inheritedTurns !== undefined
           ? { ...view.forkedFrom, inheritedTurns }
@@ -1077,6 +1148,7 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
         forkedFrom,
         ...(compactions !== undefined && compactions.length > 0 ? { compactions } : {}),
         ...(markers !== undefined && markers.length > 0 ? { markers } : {}),
+        ...(nextTodos !== undefined ? { todos: nextTodos } : {}),
       });
     },
   };

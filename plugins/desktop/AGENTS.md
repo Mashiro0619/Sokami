@@ -30,7 +30,7 @@
 
 ## 界面
 
-- **优先官方 shadcn，先查再造。** 新增或改造控件前先查 [`@sokami/ui-desktop` 的组件目录](../../packages/ui-desktop/README.md) 与官方 `@shadcn` 注册表（`base-nova`）；有适合的官方组件时一律引入或扩展变体，不手写同类原生控件、非 Portal 浮层、遮罩抽屉或拖拽分栏。基础组件只从 `@sokami/ui-desktop` 引入，插件里不直接使用 `@base-ui/react`。
+- **优先官方 shadcn，先查再造。** 新增或改造控件前先查 [`@sokami/ui-desktop` 的组件目录](../../packages/ui-desktop/README.md) 与官方 `@shadcn` 注册表（`base-rhea`）；有适合的官方组件时一律引入或扩展变体，不手写同类原生控件、非 Portal 浮层、遮罩抽屉或拖拽分栏。基础组件只从 `@sokami/ui-desktop` 引入，插件里不直接使用 `@base-ui/react`。
 - **样式只用语义令牌。** 颜色、圆角、阴影来自 `@sokami/ui-desktop` 的变量和对应的 Tailwind 工具类，不写颜色字面量。中文的层次靠字号和颜色，不靠 500 与 600 的字重差别。
 - **文案走词典。** 组件里没有写死的界面文字；用渲染器给的 `t`，键是 `<插件>.<区域>.<含义>`。状态用词按[术语表](../../docs/glossary.md#状态用词)，写法按[文案](../../docs/design/copy.md)。
 - **按钮、菜单项、快捷键调用同一个命令。** 能由键盘触发的操作注册成命令，组件调用注入的回调，不各写一份逻辑。

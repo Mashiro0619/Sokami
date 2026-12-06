@@ -33,7 +33,9 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   Columns2,
+  FolderTree,
   GitCompareArrows,
+  List,
   MessageSquareQuote,
   PanelLeft,
   PanelRight,
@@ -45,6 +47,7 @@ import {
 } from "lucide-react";
 import { Fragment, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ReviewTabActions } from "../entries.ts";
+import { buildFileTree, hasNestedFolders } from "../file-tree.ts";
 import {
   ALL_TURNS_VALUE,
   areAllFilesCollapsed,
@@ -66,6 +69,7 @@ import {
 } from "../review-helpers.ts";
 import type { DiffModeSetting, FileListSideSetting } from "../settings.ts";
 import { type ChangesStore, type InlineReviewComment, turnRevisionKey } from "../store.ts";
+import { ChangesFileTree } from "./changes-file-tree.tsx";
 import { ConflictDialog, type ConflictDialogState } from "./conflict-dialog.tsx";
 import { type DiffLoadState, FileStatusBadge, ReviewFileCard } from "./review-file-card.tsx";
 
@@ -325,14 +329,17 @@ export function ChangesReviewTab({
     return entries[0]?.key ?? null;
   }, [entries, activeFileKey]);
 
-  // Keep the highlighted outline item visible inside the sidebar scroll viewport.
+  const [fileListView, setFileListView] = useState<"tree" | "flat">("tree");
+
+  // Keep the highlighted outline item visible inside the sidebar scroll viewport (also after switching tree/flat view).
   useEffect(() => {
+    void fileListView;
     if (!sidebarOpen || effectiveActiveFileKey === null) return;
     const btn = outlineNodesRef.current.get(effectiveActiveFileKey);
     if (btn !== undefined && typeof btn.scrollIntoView === "function") {
       btn.scrollIntoView({ block: "nearest" });
     }
-  }, [sidebarOpen, effectiveActiveFileKey]);
+  }, [sidebarOpen, effectiveActiveFileKey, fileListView]);
 
   // Seed eager loading for the initial visible batch whenever entries or focused target changes.
   useEffect(() => {
@@ -759,12 +766,28 @@ export function ChangesReviewTab({
     [sidebarOpen, bodyWidth, savedFileListWidth, actions],
   );
 
+  const outlineHasFolders = useMemo(
+    () => activeTurns.some((turn) => hasNestedFolders(turn.files, (file) => file.display)),
+    [activeTurns],
+  );
+  const useTreeOutline = outlineHasFolders && fileListView === "tree";
+  const turnTreesById = useMemo(() => {
+    if (!useTreeOutline) return null;
+    return new Map(activeTurns.map((turn) => [turn.turnId, buildFileTree(turn.files, (file) => file.display)]));
+  }, [activeTurns, useTreeOutline]);
+
+  const registerOutlineNode = useCallback((key: string, node: HTMLButtonElement | null) => {
+    if (node === null) outlineNodesRef.current.delete(key);
+    else outlineNodesRef.current.set(key, node);
+  }, []);
+
   const fileOutlineNav = (
     <ScrollArea className="size-full bg-muted/20">
       <nav id={fileListId} aria-label={t("changes.review.fileListLabel")} className="min-w-0 p-1.5">
         <div className="flex flex-col gap-0.5">
           {activeTurns.map((turn) => {
             const turnIndex = sessionTurns.findIndex((item) => item.turnId === turn.turnId) + 1;
+            const turnTreeNodes = turnTreesById?.get(turn.turnId) ?? null;
             return (
               <Fragment key={turn.turnId}>
                 {scope === "all" ? (
@@ -772,50 +795,98 @@ export function ChangesReviewTab({
                     {t("changes.review.turnLabel", { index: turnIndex })}
                   </div>
                 ) : null}
-                {turn.files.map((file) => {
-                  const key = fileItemKey(turn.turnId, file.path);
-                  const isActive = key === effectiveActiveFileKey;
-                  const commentCount = commentsByFileKey.get(key)?.length ?? 0;
-                  return (
-                    <button
-                      key={key}
-                      ref={(node) => {
-                        if (node === null) outlineNodesRef.current.delete(key);
-                        else outlineNodesRef.current.set(key, node);
-                      }}
-                      type="button"
-                      aria-current={isActive ? "true" : undefined}
-                      className={cn(
-                        "flex w-full cursor-pointer items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                        isActive
-                          ? "bg-accent font-medium text-accent-foreground"
-                          : "text-muted-foreground hover:bg-muted hover:text-foreground",
-                      )}
-                      onClick={() => jumpToFile(key)}
-                    >
-                      <FileStatusBadge status={file.status} />
-                      <Tooltip>
-                        <TooltipTrigger render={renderOutlineFileLabel(file.display, file.state === "reverted")} />
-                        <TooltipContent className="font-mono">{file.display}</TooltipContent>
-                      </Tooltip>
-                      {commentCount > 0 ? (
-                        <Badge variant="secondary" className="min-w-5 px-1.5 tabular-nums">
-                          {commentCount}
-                        </Badge>
-                      ) : null}
-                      {file.stored && file.binary !== true ? (
-                        <span className="shrink-0 font-mono text-xs tabular-nums">
-                          {file.additions !== null && file.additions > 0 ? (
-                            <span className="text-success">+{file.additions}</span>
+                {turnTreeNodes !== null ? (
+                  <ChangesFileTree
+                    nodes={turnTreeNodes}
+                    getKey={(file) => fileItemKey(turn.turnId, file.path)}
+                    activeKey={effectiveActiveFileKey}
+                    registerFileRef={registerOutlineNode}
+                    onSelect={(file) => jumpToFile(fileItemKey(turn.turnId, file.path))}
+                    renderFileContent={(file, basename) => {
+                      const key = fileItemKey(turn.turnId, file.path);
+                      const commentCount = commentsByFileKey.get(key)?.length ?? 0;
+                      return (
+                        <>
+                          <FileStatusBadge status={file.status} />
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <span
+                                  className={cn(
+                                    "min-w-0 flex-1 truncate font-mono text-xs",
+                                    file.state === "reverted" && "line-through opacity-70",
+                                  )}
+                                />
+                              }
+                            >
+                              {basename}
+                            </TooltipTrigger>
+                            <TooltipContent className="font-mono">{file.display}</TooltipContent>
+                          </Tooltip>
+                          {commentCount > 0 ? (
+                            <Badge variant="secondary" className="min-w-5 px-1.5 tabular-nums">
+                              {commentCount}
+                            </Badge>
                           ) : null}
-                          {file.deletions !== null && file.deletions > 0 ? (
-                            <span className="ms-1 text-destructive">−{file.deletions}</span>
+                          {file.stored && file.binary !== true ? (
+                            <span className="shrink-0 font-mono text-xs tabular-nums">
+                              {file.additions !== null && file.additions > 0 ? (
+                                <span className="text-success">+{file.additions}</span>
+                              ) : null}
+                              {file.deletions !== null && file.deletions > 0 ? (
+                                <span className="ms-1 text-destructive">−{file.deletions}</span>
+                              ) : null}
+                            </span>
                           ) : null}
-                        </span>
-                      ) : null}
-                    </button>
-                  );
-                })}
+                        </>
+                      );
+                    }}
+                  />
+                ) : (
+                  turn.files.map((file) => {
+                    const key = fileItemKey(turn.turnId, file.path);
+                    const isActive = key === effectiveActiveFileKey;
+                    const commentCount = commentsByFileKey.get(key)?.length ?? 0;
+                    return (
+                      <Button
+                        key={key}
+                        ref={(node) => registerOutlineNode(key, node)}
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        aria-current={isActive ? "true" : undefined}
+                        className={cn(
+                          "h-7 w-full justify-start gap-1.5 rounded-xl px-2 text-left text-xs font-normal",
+                          isActive
+                            ? "bg-accent font-medium text-accent-foreground hover:bg-accent"
+                            : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                        )}
+                        onClick={() => jumpToFile(key)}
+                      >
+                        <FileStatusBadge status={file.status} />
+                        <Tooltip>
+                          <TooltipTrigger render={renderOutlineFileLabel(file.display, file.state === "reverted")} />
+                          <TooltipContent className="font-mono">{file.display}</TooltipContent>
+                        </Tooltip>
+                        {commentCount > 0 ? (
+                          <Badge variant="secondary" className="min-w-5 px-1.5 tabular-nums">
+                            {commentCount}
+                          </Badge>
+                        ) : null}
+                        {file.stored && file.binary !== true ? (
+                          <span className="shrink-0 font-mono text-xs tabular-nums">
+                            {file.additions !== null && file.additions > 0 ? (
+                              <span className="text-success">+{file.additions}</span>
+                            ) : null}
+                            {file.deletions !== null && file.deletions > 0 ? (
+                              <span className="ms-1 text-destructive">−{file.deletions}</span>
+                            ) : null}
+                          </span>
+                        ) : null}
+                      </Button>
+                    );
+                  })
+                )}
               </Fragment>
             );
           })}
@@ -919,6 +990,16 @@ export function ChangesReviewTab({
               {sidebarOpen ? t("changes.review.hideFileList") : t("changes.review.showFileList")}
             </TooltipContent>
           </Tooltip>
+
+          {sidebarOpen && outlineHasFolders ? (
+            <IconActionButton
+              tooltip={fileListView === "tree" ? t("changes.review.viewFlat") : t("changes.review.viewTree")}
+              className="size-7"
+              onClick={() => setFileListView((prev) => (prev === "tree" ? "flat" : "tree"))}
+            >
+              {fileListView === "tree" ? <List className="size-3.5" /> : <FolderTree className="size-3.5" />}
+            </IconActionButton>
+          ) : null}
 
           {sidebarOpen ? (
             <IconActionButton

@@ -10,6 +10,7 @@ import type {
 import { Check, FileCheck2, HelpCircle, ShieldAlert, X } from "lucide-react";
 import { useRef, useState } from "react";
 import type { WebMessageKey } from "../i18n.ts";
+import { localizeWebApprovalReason, localizeWebDangerousReason } from "../lib/approval-text.ts";
 import { MarkdownView } from "./markdown-view.tsx";
 
 interface PromptsBarProps {
@@ -329,6 +330,14 @@ export function PromptsBar({
             setBusyIds(new Set(busyRef.current));
           }
         };
+        const isExternal = item.choices !== undefined && item.choices.length > 0;
+        const localizedDanger =
+          item.dangerousReason === undefined
+            ? undefined
+            : isExternal
+              ? item.dangerousReason
+              : localizeWebDangerousReason(item.dangerousReason, t);
+        const localizedReason = isExternal ? item.reason : localizeWebApprovalReason(item.reason, t, item.riskLevel);
         return (
           <div
             key={item.id}
@@ -351,9 +360,9 @@ export function PromptsBar({
               </span>
             </div>
             <p className="mt-1.5 break-words text-fg">{item.summary}</p>
-            {item.dangerousReason ? (
+            {localizedDanger ? (
               <p className="mt-1 break-words rounded border border-danger/30 bg-danger-bg px-2 py-1 text-[11px] text-danger">
-                {t("approval.dangerLabel", { reason: item.dangerousReason })}
+                {t("approval.dangerLabel", { reason: localizedDanger })}
               </p>
             ) : null}
             {item.command ? (
@@ -374,7 +383,7 @@ export function PromptsBar({
                 {t("approval.mcpLabel", { server: item.mcpServer })}
               </div>
             ) : null}
-            <p className="mt-1 break-words text-muted">{item.reason}</p>
+            <p className="mt-1 break-words text-muted">{localizedReason}</p>
             {item.guardian ? (
               <p className="mt-1 break-words text-[11px] text-muted">
                 {t("approval.guardianLabel", { rationale: item.guardian.rationale })}

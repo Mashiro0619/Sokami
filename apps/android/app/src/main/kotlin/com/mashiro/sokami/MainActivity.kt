@@ -94,6 +94,7 @@ import com.mashiro.sokami.remote.PairOutcome
 import com.mashiro.sokami.service.AgentForegroundService
 import com.mashiro.sokami.ui.ApprovalPromptBar
 import com.mashiro.sokami.ui.ComposerBar
+import com.mashiro.sokami.ui.TodoDockStrip
 import com.mashiro.sokami.ui.LocalSokamiColors
 import com.mashiro.sokami.ui.MessageTimeline
 import com.mashiro.sokami.ui.NewSessionDialog
@@ -707,6 +708,12 @@ private fun SokamiRootScreen(
                             onRespondApproval = activeBackend::respondApproval,
                             onRespondClarification = activeBackend::respondClarification,
                             onRespondPlan = activeBackend::respondPlan,
+                        )
+
+                        TodoDockStrip(
+                            todoState = uiState.content?.todos,
+                            isRunning = uiState.runningTurn != null,
+                            sessionKey = session.id,
                         )
 
                         ComposerBar(

@@ -329,9 +329,11 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"models"> = {
   "models.picker.empty": "No matching models.",
   "models.picker.manage": "Manage Models…",
 
+  "models.level.prefix": "Effort",
   "models.level.button": "{level}",
   "models.level.label": "Reasoning: {level}",
   "models.level.unsupported": "Model does not support “{level}”. Pick another level.",
+  "models.protocolControl.prefix": "Protocol",
   "models.protocolControl.label": "Protocol: {protocol}",
   "models.protocolControl.unsupported": "Model no longer enables “{protocol}”. Pick another protocol.",
 

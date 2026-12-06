@@ -7,6 +7,6 @@
 | 插槽 | 标识 / 键 | 用途 |
 |---|---|---|
 | `composer.controls` | `id: "permission-mode"` | 5 档模式选择器；首次切入 `auto_review` / `full_access` 弹出带复选框的风险确认框；子智能体会话实时同步祖先权限上限 `ceiling`，顶部提示上限并禁用超出档位，服务端拒切时按 `permission.exceeds_ancestor_ceiling` 明确提示原因 |
-| `composer.notice` | `id: "permission-prompt"` | 底部停靠审批条（高危徽章、自动审查摘要、允许一次/本会话/总是允许安全前缀/拒绝+原因，IME 组字保护）与澄清问答条 |
+| `composer.notice` | `id: "permission-prompt"` | 底部停靠审批条（严格对齐官方 shadcn AI Elements `Confirmation`：`Item variant="outline" size="sm"` 透明细描边 + `Button size="sm"` 完整胶囊 `拒绝` / `允许`，无 `bg-card`、无 `warning` 棕框与 `[shell]`/`[高风险操作]` 徽标堆叠；次要操作 `本会话允许` / `总是允许安全前缀` / `附带拒绝原因` 收进尾部低噪 `⋯` `DropdownMenu`，菜单关闭后自动聚焦拒绝原因框、`Esc` 焦回触发按钮、IME 组字保护；仅 `shell` 工具使用终端图标与 `运行 {command}？` 标题，干净单行目标 `≤160` 字符内联按词折行展示，含换行/`\r`/`\t`/控制符/BiDi 字符/异常空白、超长、极高危、多路径或外部 Agent 时才展开扁平无框 `CodeBlock`，仅 `critical` 风险启用 `destructive` 描边与徽标；`reason` 与 `dangerousReason` 经 `approval-text.ts` 按高优先级顺序双语本地化，未知或外部 Agent 原文原样保留）与澄清问答条 |
 | `conversation.item` | `key: "planProposal"` | 对话时间线内嵌的 Plan 审阅卡（Markdown 折叠预览、修改意见、保留/清空上下文执行） |
-| `settings.page` | `key: "permissions"` | 默认权限模式、自动审查模型与超时、完全权限极高危确认开关、持久化规则增删管理 |
+| `settings.page` | `key: "permissions"` | 默认权限模式、自动审查模型与超时、完全权限极高危确认开关、持久化规则增删与 `DataTable`（TanStack Table v9）排序/全局搜索筛选管理 |

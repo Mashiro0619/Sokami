@@ -66,6 +66,7 @@ export interface SubagentsPanelTabDeps {
   onRetry(sessionId: SessionId, turnId: TurnId): void;
   onFork(sessionId: SessionId, turnId: TurnId): void;
   onOpenSession(sessionId: SessionId): void;
+  onOpenExternal(url: string): void;
   onCopy(text: string): Promise<boolean>;
 }
 
@@ -309,6 +310,7 @@ function SubagentSessionDetail({
                 })
               }
               renderTurnFooter={(props) => deps.renderSlot("conversation.turn.footer", props)}
+              onOpenExternal={deps.onOpenExternal}
               onCopy={deps.onCopy}
               onRetry={(turnId) => deps.onRetry(sessionId, turnId)}
               onFork={(turnId) => deps.onFork(sessionId, turnId)}

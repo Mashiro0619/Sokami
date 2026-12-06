@@ -94,7 +94,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         order: 5,
         collect: ({ sessionId }) => {
           if (service.getMode(sessionId) !== "plan") return null;
-          return 'Current permission mode is "plan": Plan (read-only planning — file writes and mutating shell commands are blocked; inspect the codebase and call propose_plan when ready).';
+          return 'Current permission mode is "plan": Plan (read-only planning — file writes and mutating shell commands are blocked; inspect the codebase and call propose_plan when ready rather than substituting todo_write).';
         },
       });
       inner.effect(() => () => {

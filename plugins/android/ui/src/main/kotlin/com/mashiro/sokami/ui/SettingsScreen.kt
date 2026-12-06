@@ -49,6 +49,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -211,7 +212,15 @@ private fun RemoteSettingsTab(
     var deviceName by remember { mutableStateOf(snapshot.deviceName ?: defaultDeviceName) }
     var busy by remember { mutableStateOf(false) }
     var statusMsg by remember { mutableStateOf<String?>(null) }
+    var statusIsPairing by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(snapshot.phase, statusIsPairing) {
+        if (statusIsPairing && snapshot.phase == ConnectionPhase.CONNECTED) {
+            statusMsg = null
+            statusIsPairing = false
+        }
+    }
 
     val authErrText = when (snapshot.authFailure) {
         AuthFailureReason.REVOKED -> stringResource(R.string.conn_error_revoked)
@@ -359,7 +368,7 @@ private fun RemoteSettingsTab(
                     shape = RoundedCornerShape(10.dp),
                     onClick = {
                         if (busy) return@OutlinedButton
-                        busy = true; errorMsg = null; statusMsg = null
+                        busy = true; errorMsg = null; statusMsg = null; statusIsPairing = false
                         scope.launch {
                             try {
                                 val res = callbacks.onCheckHealth(hostUrl)
@@ -378,7 +387,7 @@ private fun RemoteSettingsTab(
                     modifier = Modifier.weight(1f),
                     onClick = {
                         if (busy) return@Button
-                        errorMsg = null; statusMsg = null
+                        errorMsg = null; statusMsg = null; statusIsPairing = false
                         if (UrlSecurity.normalizeServerOrigin(hostUrl) == null) {
                             errorMsg = invalidUrlStr; return@Button
                         }
@@ -390,7 +399,7 @@ private fun RemoteSettingsTab(
                             scope.launch {
                                 try {
                                     val res = callbacks.onPairRemote(hostUrl, code, deviceName)
-                                    res.onSuccess { msg -> statusMsg = msg; code = "" }
+                                    res.onSuccess { msg -> statusMsg = msg; statusIsPairing = true; code = "" }
                                         .onFailure { errorMsg = it.message ?: ctx.getString(R.string.err_pair_failed) }
                                 } finally {
                                     busy = false

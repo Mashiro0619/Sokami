@@ -24,7 +24,55 @@ export interface NewSessionViewProps {
   onAdd(): void;
   /** The menu was opened: the error of the last attempt has been seen. */
   onMenuOpen(): void;
+  /** Fills the new-session composer with a starter suggestion prompt and focuses it. */
+  onPickSuggestion?(prompt: string): void;
 }
+
+const PROJECT_SUGGESTIONS = [
+  {
+    id: "architecture",
+    labelKey: "conversation.new.suggest.project.architecture.label",
+    promptKey: "conversation.new.suggest.project.architecture.prompt",
+  },
+  {
+    id: "review",
+    labelKey: "conversation.new.suggest.project.review.label",
+    promptKey: "conversation.new.suggest.project.review.prompt",
+  },
+  {
+    id: "tests",
+    labelKey: "conversation.new.suggest.project.tests.label",
+    promptKey: "conversation.new.suggest.project.tests.prompt",
+  },
+  {
+    id: "plan",
+    labelKey: "conversation.new.suggest.project.plan.label",
+    promptKey: "conversation.new.suggest.project.plan.prompt",
+  },
+] as const;
+
+const GENERAL_SUGGESTIONS = [
+  {
+    id: "summarize",
+    labelKey: "conversation.new.suggest.general.summarize.label",
+    promptKey: "conversation.new.suggest.general.summarize.prompt",
+  },
+  {
+    id: "compare",
+    labelKey: "conversation.new.suggest.general.compare.label",
+    promptKey: "conversation.new.suggest.general.compare.prompt",
+  },
+  {
+    id: "script",
+    labelKey: "conversation.new.suggest.general.script.label",
+    promptKey: "conversation.new.suggest.general.script.prompt",
+  },
+  {
+    id: "explain",
+    labelKey: "conversation.new.suggest.general.explain.label",
+    promptKey: "conversation.new.suggest.general.explain.prompt",
+  },
+] as const;
 
 /** Minimal geometric emblem centered above the greeting. */
 function BrandMark({ label }: { readonly label: string }) {
@@ -52,8 +100,10 @@ export function NewSessionView({
   onPick,
   onAdd,
   onMenuOpen,
+  onPickSuggestion,
 }: NewSessionViewProps) {
   const current = projectId === null ? undefined : projects.find((project) => project.id === projectId);
+  const suggestions = current !== undefined ? PROJECT_SUGGESTIONS : GENERAL_SUGGESTIONS;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 pb-8">
@@ -90,6 +140,29 @@ export function NewSessionView({
           </>
         )}
       </h1>
+      {onPickSuggestion !== undefined ? (
+        <section
+          aria-label={t("conversation.new.suggestionsLabel")}
+          data-slot="new-session-suggestions"
+          className="mt-2 flex w-full max-w-[680px] min-w-0 justify-start overflow-x-auto scroll-fade-x no-scrollbar px-1 py-1 sm:justify-center"
+        >
+          <div className="flex w-max items-center gap-2">
+            {suggestions.map((entry) => (
+              <Button
+                key={entry.id}
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={!connected}
+                className="shrink-0 rounded-full text-xs font-normal text-muted-foreground hover:text-foreground"
+                onClick={() => onPickSuggestion(t(entry.promptKey))}
+              >
+                {t(entry.labelKey)}
+              </Button>
+            ))}
+          </div>
+        </section>
+      ) : null}
       {error === null ? null : (
         <div className="flex max-w-md flex-col items-center">
           <RowError className="mt-0">{t(error.message)}</RowError>

@@ -23,11 +23,19 @@ const COLOR_TOKENS = [
   "--border",
   "--input",
   "--ring",
+  "--chart-1",
+  "--chart-2",
+  "--chart-3",
+  "--chart-4",
+  "--chart-5",
   "--sidebar",
   "--sidebar-foreground",
+  "--sidebar-primary",
+  "--sidebar-primary-foreground",
   "--sidebar-accent",
   "--sidebar-accent-foreground",
   "--sidebar-border",
+  "--sidebar-ring",
   "--success",
   "--warning",
   "--link",
@@ -201,4 +209,130 @@ test("text, status, and focus ring tokens satisfy WCAG 2.1 AA contrast ratios", 
     const ratio = contrastRatio(fg, bg);
     assert.ok(ratio >= min, `${label}: ${ratio.toFixed(2)}:1 < ${min}:1`);
   }
+});
+
+function parseOklchToSrgb(raw: string | undefined, name: string): readonly [number, number, number] {
+  assert.ok(raw !== undefined, `missing ${name}`);
+  const match = raw.trim().match(/^oklch\(\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)\s*\)$/);
+  assert.ok(match !== null, `expected opaque oklch() for ${name}, got ${raw}`);
+  const L = Number(match[1]);
+  const C = Number(match[2]);
+  const H = (Number(match[3]) * Math.PI) / 180;
+  const a = C * Math.cos(H);
+  const b = C * Math.sin(H);
+  const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
+  const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
+  const s_ = L - 0.0894841775 * a - 1.291485548 * b;
+  const l = l_ ** 3;
+  const m = m_ ** 3;
+  const s = s_ ** 3;
+  const toSrgb = (lin: number): number => {
+    const clamped = Math.min(1, Math.max(0, lin));
+    const encoded = clamped <= 0.0031308 ? 12.92 * clamped : 1.055 * clamped ** (1 / 2.4) - 0.055;
+    return Math.round(encoded * 255);
+  };
+  return [
+    toSrgb(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
+    toSrgb(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
+    toSrgb(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s),
+  ];
+}
+
+function readPaletteVars(css: string, selector: string): Map<string, string> {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = css.match(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`));
+  assert.ok(match !== null, `missing block ${selector}`);
+  const map = new Map<string, string>();
+  for (const [, k, v] of (match[1] ?? "").matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/g)) {
+    if (k !== undefined && v !== undefined) map.set(k, v.trim());
+  }
+  return map;
+}
+
+test("palettes.css defines light, dark, swatch rules and WCAG 2.1 AA contrast for all official non-neutral base colors", () => {
+  const palettesCss = readFileSync(new URL("./palettes.css", import.meta.url), "utf8");
+  const lDestructive = parseHex(light.get("--destructive"), "light --destructive");
+  const dDestructive = parseHex(dark.get("--destructive"), "dark --destructive");
+  assert.ok(palettesCss.includes('[data-palette-swatch="neutral"]'));
+
+  for (const palette of ["stone", "zinc", "mauve", "olive", "mist", "taupe"]) {
+    assert.ok(palettesCss.includes(`[data-palette-swatch="${palette}"]`), `missing swatch ${palette}`);
+    const lv = readPaletteVars(palettesCss, `:root[data-base-color="${palette}"]`);
+    const dv = readPaletteVars(palettesCss, `.dark[data-base-color="${palette}"]`);
+
+    // Hover (--muted) and selected (--accent / --sidebar-accent) must stay visually distinct.
+    assert.notEqual(lv.get("--accent"), lv.get("--muted"), `${palette} light --accent must differ from --muted`);
+    assert.notEqual(
+      lv.get("--sidebar-accent"),
+      lv.get("--muted"),
+      `${palette} light --sidebar-accent must differ from --muted`,
+    );
+    assert.notEqual(dv.get("--accent"), dv.get("--muted"), `${palette} dark --accent must differ from --muted`);
+    assert.notEqual(
+      dv.get("--sidebar-accent"),
+      dv.get("--muted"),
+      `${palette} dark --sidebar-accent must differ from --muted`,
+    );
+
+    const pLightBg = parseOklchToSrgb(lv.get("--background"), `${palette} light --background`);
+    const pLightSidebar = parseOklchToSrgb(lv.get("--sidebar"), `${palette} light --sidebar`);
+    const pLightMuted = parseOklchToSrgb(lv.get("--muted"), `${palette} light --muted`);
+    const pLightAccent = parseOklchToSrgb(lv.get("--accent"), `${palette} light --accent`);
+    const pLightSidebarAccent = parseOklchToSrgb(lv.get("--sidebar-accent"), `${palette} light --sidebar-accent`);
+    const pLightFg = parseOklchToSrgb(lv.get("--foreground"), `${palette} light --foreground`);
+    const pLightMutedFg = parseOklchToSrgb(lv.get("--muted-foreground"), `${palette} light --muted-foreground`);
+    const pLightRing = parseOklchToSrgb(lv.get("--ring"), `${palette} light --ring`);
+    const pLightSidebarRing = parseOklchToSrgb(lv.get("--sidebar-ring"), `${palette} light --sidebar-ring`);
+
+    for (const [label, fg, bg, min] of [
+      [`${palette} light fg/accent`, pLightFg, pLightAccent, 4.5],
+      [`${palette} light muted-fg/bg`, pLightMutedFg, pLightBg, 4.5],
+      [`${palette} light muted-fg/sidebar`, pLightMutedFg, pLightSidebar, 4.5],
+      [`${palette} light muted-fg/muted`, pLightMutedFg, pLightMuted, 4.5],
+      [`${palette} light muted-fg/accent`, pLightMutedFg, pLightAccent, 4.5],
+      [`${palette} light muted-fg/sidebar-accent`, pLightMutedFg, pLightSidebarAccent, 4.5],
+      [`${palette} light destructive/destructive-20`, lDestructive, mixRgb(lDestructive, pLightBg, 0.2), 4.5],
+      [`${palette} light ring/bg`, pLightRing, pLightBg, 3.0],
+      [`${palette} light sidebar-ring/sidebar`, pLightSidebarRing, pLightSidebar, 3.0],
+    ] as const) {
+      const ratio = contrastRatio(fg, bg);
+      assert.ok(ratio >= min, `${label}: ${ratio.toFixed(2)}:1 < ${min}:1`);
+    }
+
+    const pDarkBg = parseOklchToSrgb(dv.get("--background"), `${palette} dark --background`);
+    const pDarkCard = parseOklchToSrgb(dv.get("--card"), `${palette} dark --card`);
+    const pDarkSidebar = parseOklchToSrgb(dv.get("--sidebar"), `${palette} dark --sidebar`);
+    const pDarkMuted = parseOklchToSrgb(dv.get("--muted"), `${palette} dark --muted`);
+    const pDarkAccent = parseOklchToSrgb(dv.get("--accent"), `${palette} dark --accent`);
+    const pDarkSidebarAccent = parseOklchToSrgb(dv.get("--sidebar-accent"), `${palette} dark --sidebar-accent`);
+    const pDarkFg = parseOklchToSrgb(dv.get("--foreground"), `${palette} dark --foreground`);
+    const pDarkMutedFg = parseOklchToSrgb(dv.get("--muted-foreground"), `${palette} dark --muted-foreground`);
+    const pDarkRing = parseOklchToSrgb(dv.get("--ring"), `${palette} dark --ring`);
+    const pDarkSidebarRing = parseOklchToSrgb(dv.get("--sidebar-ring"), `${palette} dark --sidebar-ring`);
+
+    for (const [label, fg, bg, min] of [
+      [`${palette} dark fg/accent`, pDarkFg, pDarkAccent, 4.5],
+      [`${palette} dark muted-fg/bg`, pDarkMutedFg, pDarkBg, 4.5],
+      [`${palette} dark muted-fg/card`, pDarkMutedFg, pDarkCard, 4.5],
+      [`${palette} dark muted-fg/muted`, pDarkMutedFg, pDarkMuted, 4.5],
+      [`${palette} dark muted-fg/accent`, pDarkMutedFg, pDarkAccent, 4.5],
+      [`${palette} dark muted-fg/sidebar-accent`, pDarkMutedFg, pDarkSidebarAccent, 4.5],
+      [`${palette} dark destructive/card`, dDestructive, pDarkCard, 4.5],
+      [`${palette} dark destructive/destructive-20`, dDestructive, mixRgb(dDestructive, pDarkCard, 0.2), 4.5],
+      [`${palette} dark ring/card`, pDarkRing, pDarkCard, 3.0],
+      [`${palette} dark sidebar-ring/sidebar`, pDarkSidebarRing, pDarkSidebar, 3.0],
+    ] as const) {
+      const ratio = contrastRatio(fg, bg);
+      assert.ok(ratio >= min, `${label}: ${ratio.toFixed(2)}:1 < ${min}:1`);
+    }
+  }
+});
+
+test("typeset.css provides append-safe .typeset base and Sokami chat/compact/docs presets", () => {
+  const typesetCss = readFileSync(new URL("./typeset.css", import.meta.url), "utf8");
+  assert.ok(typesetCss.includes(".typeset {"));
+  assert.ok(typesetCss.includes(".typeset-chat {"));
+  assert.ok(typesetCss.includes(".typeset-compact {"));
+  assert.ok(typesetCss.includes(".typeset-docs {"));
+  assert.ok(typesetCss.includes(".typeset-scroll"));
 });

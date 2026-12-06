@@ -1,5 +1,11 @@
 package com.mashiro.sokami.core
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+
 /** Streaming deltas applied live onto [SessionContent] items (mirrors `apps/web/src/session-reducer.ts`). */
 sealed interface ItemDelta {
     data class TextDelta(val index: Int, val text: String) : ItemDelta
@@ -25,6 +31,61 @@ sealed interface ItemDelta {
 object SessionReducer {
     const val MAX_BLOCK_INDEX = 256
     const val MAX_STREAM_PREVIEW_CHARS = 16_384
+    private val todoJson = Json { ignoreUnknownKeys = true }
+
+    /** Parses a completed `todo_write` call's arguments JSON into a normalized checklist snapshot. */
+    fun parseTodoArgs(argumentsJson: String): Pair<List<TodoItem>, String?>? {
+        val obj = runCatching { todoJson.parseToJsonElement(argumentsJson) as? JsonObject }.getOrNull() ?: return null
+        val arr = obj["todos"] as? JsonArray ?: return null
+        val items = mutableListOf<TodoItem>()
+        for (el in arr) {
+            val row = el as? JsonObject ?: return null
+            val rawContent = (row["content"] as? JsonPrimitive)?.contentOrNull ?: return null
+            val content = rawContent.trim().replace(Regex("\\s+"), " ")
+            if (content.isEmpty()) return null
+            val status = TodoStatus.fromWire((row["status"] as? JsonPrimitive)?.contentOrNull) ?: return null
+            items.add(TodoItem(content = content, status = status))
+        }
+        val explanation = (obj["explanation"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        return items to explanation
+    }
+
+    /** Reconstructs the active in-session `todo_write` checklist from loaded turns (mirrors Host `foldSessionTodos`). */
+    fun deriveTodosFromTurns(turns: List<TurnEntry>): SessionTodoState? {
+        val superseded = turns.mapNotNull { it.turn.retryOf }.toSet()
+        var state: SessionTodoState? = null
+        for (entry in turns) {
+            if (entry.turn.id in superseded) continue
+            if (entry.turn.retryOf == null && state != null && state.todos.all { it.status == TodoStatus.COMPLETED }) {
+                state = null
+            }
+            for (item in entry.items) {
+                when (item) {
+                    is ConversationItem.PlanProposal -> {
+                        if (item.status == PlanProposalStatus.APPROVED_CLEAR) state = null
+                    }
+                    is ConversationItem.ToolCall -> {
+                        if (item.toolName == "todo_write" && item.status == ToolCallStatus.COMPLETED && !item.isError) {
+                            val parsed = parseTodoArgs(item.argumentsJson) ?: continue
+                            state = if (parsed.first.isEmpty()) {
+                                null
+                            } else {
+                                SessionTodoState(
+                                    todos = parsed.first,
+                                    explanation = parsed.second,
+                                    updatedAt = item.completedAt ?: item.startedAt,
+                                    turnId = entry.turn.id,
+                                    callId = item.callId,
+                                )
+                            }
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+        }
+        return state
+    }
 
     /** Trims from the head without stranding a lone UTF-16 low surrogate (`U+DC00..U+DFFF`). */
     fun trimTailSafe(text: String, maxChars: Int = MAX_STREAM_PREVIEW_CHARS): String {
@@ -44,7 +105,8 @@ object SessionReducer {
         } else {
             content.turns + TurnEntry(turn = turn, items = emptyList())
         }
-        return content.copy(seq = seq, turns = nextTurns)
+        val clearDone = turn.retryOf == null && content.todos != null && content.todos.todos.all { it.status == TodoStatus.COMPLETED }
+        return content.copy(seq = seq, turns = nextTurns, todos = if (clearDone) null else content.todos)
     }
 
     fun applyTurnCompleted(content: SessionContent, seq: Long, turn: Turn): SessionContent {
@@ -80,18 +142,45 @@ object SessionReducer {
             }
             entry.copy(items = nextItems)
         }
-        return if (changed) content.copy(seq = seq, turns = nextTurns) else content.copy(seq = seq)
+        if (!changed) return content.copy(seq = seq)
+        val nextTodos = when (item) {
+            is ConversationItem.PlanProposal -> if (item.status == PlanProposalStatus.APPROVED_CLEAR) null else content.todos
+            is ConversationItem.ToolCall -> {
+                if (item.toolName == "todo_write" && item.status == ToolCallStatus.COMPLETED && !item.isError) {
+                    val parsed = parseTodoArgs(item.argumentsJson)
+                    when {
+                        parsed == null -> content.todos
+                        parsed.first.isEmpty() -> null
+                        else -> SessionTodoState(
+                            todos = parsed.first,
+                            explanation = parsed.second,
+                            updatedAt = item.completedAt ?: item.startedAt,
+                            turnId = turnId,
+                            callId = item.callId,
+                        )
+                    }
+                } else {
+                    content.todos
+                }
+            }
+            else -> content.todos
+        }
+        return content.copy(seq = seq, turns = nextTurns, todos = nextTodos)
     }
 
     fun applySessionRewound(
         content: SessionContent,
         seq: Long,
         removedTurnIds: Set<String>,
+        explicitTodos: Pair<Boolean, SessionTodoState?> = false to null,
     ): SessionContent {
         if (seq <= content.seq) return content
+        val keptTurns = content.turns.filterNot { it.turn.id in removedTurnIds }
+        val nextTodos = if (explicitTodos.first) explicitTodos.second else deriveTodosFromTurns(keptTurns)
         return content.copy(
             seq = seq,
-            turns = content.turns.filterNot { it.turn.id in removedTurnIds },
+            turns = keptTurns,
+            todos = nextTodos,
         )
     }
 

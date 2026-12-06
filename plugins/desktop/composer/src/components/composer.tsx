@@ -8,7 +8,7 @@ import { toast } from "@sokami/ui-desktop/components/sonner";
 import { Details } from "@sokami/ui-desktop/composed/details";
 import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
 import { cn } from "@sokami/ui-desktop/lib/utils";
-import { CircleAlert, CornerDownLeft, ListPlus, Paperclip, X } from "lucide-react";
+import { CircleAlert, CornerDownLeft, ListPlus, Plus, X } from "lucide-react";
 import { type ClipboardEvent, type DragEvent, type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
 import { type ComposerProps, INPUT_MAX_LENGTH } from "../entries.ts";
 import {
@@ -717,16 +717,18 @@ export function Composer(props: ComposerProps) {
           </div>
           <InputGroupAddon
             align="block-end"
-            className="w-full flex-wrap items-center justify-between gap-1 px-2.5 pt-1 pb-2.5 font-normal"
+            className="w-full flex-wrap items-center justify-between gap-1.5 px-3 pt-1 pb-2.5 font-normal"
           >
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-0.5">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
               <IconActionButton
                 tooltip={t("composer.attach.button")}
-                className="text-muted-foreground hover:text-foreground"
+                variant="outline"
+                size="icon-sm"
+                className="rounded-full text-muted-foreground hover:text-foreground"
                 disabled={inputBlocked}
                 onClick={() => void props.onPickFiles(target)}
               >
-                <Paperclip className="size-3.5" />
+                <Plus className="size-4" />
               </IconActionButton>
               {props.renderSlot("composer.controls", { target })}
             </div>

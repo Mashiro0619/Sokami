@@ -265,3 +265,39 @@ test("createFontModel updates CSS variables lazily, isolates overlapping CJK Lat
   assert.equal(vars.get(FONT_CSS_VARS.mono), null);
   assert.equal(css, "");
 });
+
+test("createThemeModel switches base color palettes and refreshes title bar overlay without rewriting dark class", () => {
+  const mode = createStore<ThemeMode | undefined>("light");
+  const baseColor = createStore<"neutral" | "stone" | "mauve" | undefined>("neutral");
+  const systemTheme = createStore<ResolvedTheme>("light");
+  const steps: string[] = [];
+  let appliedPalette = "neutral";
+  const stop = createThemeModel({
+    mode,
+    baseColor,
+    systemTheme,
+    current: "light",
+    currentBaseColor: "neutral",
+    setDark: (dark) => void steps.push(`dark:${String(dark)}`),
+    setBaseColor: (next) => {
+      appliedPalette = next;
+      steps.push(`palette:${next}`);
+    },
+    readToken: (name) => (name === "--sidebar" ? (appliedPalette === "mauve" ? "#f9f8fa" : "#fafafa") : "#0a0a0a"),
+    remember: async (resolved) => void steps.push(`remember:${resolved}`),
+    rememberBaseColor: async (resolved, color) => void steps.push(`rememberBase:${resolved}:${color}`),
+    setTitleBarOverlay: async ({ color }) => void steps.push(`overlay:${color}`),
+    logError: () => assert.fail("unexpected error"),
+  });
+
+  assert.deepEqual(steps, []);
+  baseColor.set("mauve");
+  assert.deepEqual(steps, ["palette:mauve", "rememberBase:light:mauve", "overlay:#f9f8fa"]);
+  steps.length = 0;
+  baseColor.set("mauve");
+  assert.deepEqual(steps, []);
+  // Reverting from `mauve` back to `neutral` clears the palette and restores default titlebar overlay.
+  baseColor.set("neutral");
+  assert.deepEqual(steps, ["palette:neutral", "rememberBase:light:neutral", "overlay:#fafafa"]);
+  stop();
+});

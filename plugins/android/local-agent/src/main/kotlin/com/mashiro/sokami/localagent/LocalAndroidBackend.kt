@@ -1002,6 +1002,20 @@ class LocalAndroidBackend(
                 return
             }
 
+            // Stateless event-sourced meta-tool: todo_write (auto-allowed in all 5 permission modes)
+            if (call.name == "todo_write") {
+                val (out, ok) = handleTodoWrite(argsObj)
+                completeToolItem(
+                    sessionId,
+                    turnId,
+                    initial,
+                    out,
+                    isError = !ok,
+                    status = if (ok) ToolCallStatus.COMPLETED else ToolCallStatus.ERROR,
+                )
+                return
+            }
+
             // Remote MCP tool: resolved via sanitized <=64-char alias map (falling back to `mcp__<serverId>__<tool>`).
             val mappedMcp = mcpAliasMap[call.name]
             if (mappedMcp != null || call.name.startsWith("mcp__")) {
@@ -1495,13 +1509,52 @@ class LocalAndroidBackend(
         return out
     }
 
+    private fun handleTodoWrite(args: JsonObject): Pair<String, Boolean> {
+        val allowedKeys = setOf("todos", "explanation")
+        val extra = args.keys.firstOrNull { it !in allowedKeys }
+        if (extra != null) return "Invalid todo_write arguments: unexpected key '$extra'" to false
+        val arr = args["todos"] as? JsonArray ?: return "Invalid todo_write arguments: todos must be an array" to false
+        if (arr.size > 32) return "Invalid todo_write arguments: at most 32 todo items are allowed" to false
+        val explanationEl = args["explanation"]
+        if (explanationEl != null) {
+            val exp = (explanationEl as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+                ?: return "Invalid todo_write arguments: explanation must be a string" to false
+            if (exp.length > 400) return "Invalid todo_write arguments: explanation exceeds 400 characters" to false
+        }
+        val seen = HashSet<String>()
+        var pending = 0
+        var inProgress = 0
+        var completed = 0
+        val validItemKeys = setOf("content", "status")
+        for ((idx, el) in arr.withIndex()) {
+            val row = el as? JsonObject ?: return "Invalid todo_write arguments: todos[$idx] must be an object" to false
+            val badKey = row.keys.firstOrNull { it !in validItemKeys }
+            if (badKey != null) return "Invalid todo_write arguments: todos[$idx] unexpected key '$badKey'" to false
+            val rawContent = (row["content"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+                ?: return "Invalid todo_write arguments: todos[$idx].content must be a string" to false
+            val content = rawContent.trim().replace(Regex("\\s+"), " ")
+            if (content.isEmpty()) return "Invalid todo_write arguments: todos[$idx].content must not be blank" to false
+            if (content.length > 240) return "Invalid todo_write arguments: todos[$idx].content exceeds 240 characters" to false
+            if (!seen.add(content)) return "Invalid todo_write arguments: duplicate todo content \"$content\"" to false
+            when ((row["status"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull) {
+                "pending" -> pending += 1
+                "in_progress" -> inProgress += 1
+                "completed" -> completed += 1
+                else -> return "Invalid todo_write arguments: todos[$idx].status must be pending, in_progress, or completed" to false
+            }
+        }
+        if (arr.isEmpty()) return "Todo list cleared." to true
+        return "Updated todo list: $pending pending, $inProgress in progress, $completed completed." to true
+    }
+
     private fun buildSystemPrompt(mode: PermissionMode): String = buildString {
         appendLine("You are Sokami running natively on Android as an on-device personal Agent.")
         appendLine("Current permission mode: ${mode.wireValue}.")
+        appendLine("For multi-step tasks (3+ steps), maintain a concise live checklist with todo_write; skip it for trivial single-step answers.")
         appendLine("When organizing user files, prefer calling preview_organize_files first so the user can review planned moves; every organize_move_files or trash_file call is recorded as an undoable batch.")
         appendLine("Never hard-delete files; use trash_file. If a system permission is missing or revoked, explain plainly and guide the user to Settings -> Device Capabilities.")
         if (mode == PermissionMode.PLAN) {
-            appendLine("PLAN MODE IS ACTIVE: do not call mutating tools; explore read-only and call propose_plan when ready.")
+            appendLine("PLAN MODE IS ACTIVE: do not call mutating tools; explore read-only and call propose_plan when ready rather than substituting todo_write.")
         }
         val activeSkills = _skills.value.filter { it.enabled }
         if (activeSkills.isNotEmpty()) {
@@ -1544,6 +1597,57 @@ class LocalAndroidBackend(
                         },
                     )
                     put("required", buildJsonArray { add(JsonPrimitive("title")); add(JsonPrimitive("markdown")) })
+                },
+            ),
+        )
+        list.add(
+            ToolDeclaration(
+                name = "todo_write",
+                description = "Replace the live in-session task checklist (0-32 unique items). Use for 3+ step tasks; pass [] to clear. In Plan mode prefer propose_plan for the final plan.",
+                parameters = buildJsonObject {
+                    put("type", "object")
+                    put(
+                        "properties",
+                        buildJsonObject {
+                            put(
+                                "todos",
+                                buildJsonObject {
+                                    put("type", "array")
+                                    put(
+                                        "items",
+                                        buildJsonObject {
+                                            put("type", "object")
+                                            put(
+                                                "properties",
+                                                buildJsonObject {
+                                                    put("content", buildJsonObject { put("type", "string") })
+                                                    put(
+                                                        "status",
+                                                        buildJsonObject {
+                                                            put("type", "string")
+                                                            put(
+                                                                "enum",
+                                                                buildJsonArray {
+                                                                    add(JsonPrimitive("pending"))
+                                                                    add(JsonPrimitive("in_progress"))
+                                                                    add(JsonPrimitive("completed"))
+                                                                },
+                                                            )
+                                                        },
+                                                    )
+                                                },
+                                            )
+                                            put("required", buildJsonArray { add(JsonPrimitive("content")); add(JsonPrimitive("status")) })
+                                            put("additionalProperties", false)
+                                        },
+                                    )
+                                },
+                            )
+                            put("explanation", buildJsonObject { put("type", "string") })
+                        },
+                    )
+                    put("required", buildJsonArray { add(JsonPrimitive("todos")) })
+                    put("additionalProperties", false)
                 },
             ),
         )

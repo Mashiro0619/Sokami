@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "katex/dist/katex.min.css";
+@import "./typeset.css";
 
 :root,
 html[data-theme="dark"] {
@@ -45,6 +46,9 @@ html[data-theme="light"] {
   --color-surface: var(--sw-surface);
   --color-surface-2: var(--sw-surface-2);
   --color-border: var(--sw-border);
+  --color-foreground: var(--sw-fg);
+  --color-muted-foreground: var(--sw-muted);
+  --color-background: var(--sw-bg);
   --color-fg: var(--sw-fg);
   --color-muted: var(--sw-muted);
   --color-accent: var(--sw-accent);
@@ -80,84 +84,20 @@ body,
 }
 
 .sw-md {
-  font-size: 0.9rem;
-  line-height: 1.65;
+  /* `typeset.css` paints inline `<code>` and bare `<pre>` with `var(--color-muted)` as a surface token;
+     in `apps/web`, root `--color-muted` maps to foreground `--sw-muted`, so scope it to `--sw-surface-2` here. */
+  --color-muted: var(--sw-surface-2);
+  --typeset-size: 0.9rem;
+  --typeset-leading: 1.65;
+  --typeset-flow: 0.8em;
+  font-size: var(--typeset-size);
   word-break: break-word;
 }
 
-.sw-md > *:first-child {
-  margin-top: 0;
-}
-
-.sw-md > *:last-child {
-  margin-bottom: 0;
-}
-
-.sw-md p,
-.sw-md ul,
-.sw-md ol,
-.sw-md blockquote,
-.sw-md table {
-  margin: 0.55rem 0;
-}
-
-.sw-md h1,
-.sw-md h2,
-.sw-md h3,
-.sw-md h4 {
-  font-weight: 600;
-  line-height: 1.35;
-  margin: 1rem 0 0.45rem;
-}
-
-.sw-md h1 {
-  font-size: 1.25rem;
-}
-.sw-md h2 {
-  font-size: 1.1rem;
-}
-.sw-md h3 {
-  font-size: 0.98rem;
-}
-
-.sw-md ul {
-  list-style: disc;
-  padding-left: 1.35rem;
-}
-
-.sw-md ol {
-  list-style: decimal;
-  padding-left: 1.35rem;
-}
-
-.sw-md li + li {
-  margin-top: 0.2rem;
-}
-
-.sw-md blockquote {
-  border-left: 2px solid var(--sw-border);
-  padding-left: 0.75rem;
-  color: var(--sw-muted);
-}
-
-.sw-md a {
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
-.sw-md code:not(.sw-code-block) {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.82em;
-  background: var(--sw-surface-2);
-  border: 1px solid var(--sw-border);
-  border-radius: 0.3rem;
-  padding: 0.1rem 0.32rem;
-}
-
 .sw-code-wrap {
-  margin: 0.65rem 0;
+  margin: 0.75rem 0;
   border: 1px solid var(--sw-border);
-  border-radius: 0.55rem;
+  border-radius: 1rem;
   background: var(--sw-surface);
   overflow: hidden;
 }
@@ -166,7 +106,7 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0.3rem 0.65rem;
+  padding: 0.4rem 0.85rem;
   border-bottom: 1px solid var(--sw-border);
   background: var(--sw-surface-2);
   font-size: 0.72rem;
@@ -179,8 +119,8 @@ body,
   background: transparent;
   border: 1px solid var(--sw-border);
   color: var(--sw-fg);
-  border-radius: 0.3rem;
-  padding: 0.12rem 0.45rem;
+  border-radius: 9999px;
+  padding: 0.14rem 0.6rem;
   font-size: 0.7rem;
 }
 

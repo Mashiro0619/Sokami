@@ -2,10 +2,10 @@
 // Uses quiet iconless rows by default (showing spinning/error/denied status when active or abnormal),
 // or semantic per-tool Lucide icons when `view.conversation.showTraceIcons` is enabled.
 
-import type { BackgroundJobId, ResourceId, SessionId } from "@sokami/contracts";
+import type { BackgroundJobId, ItemId, ResourceId, SessionId } from "@sokami/contracts";
 import type { ConnectionState } from "@sokami/desktop-connection";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
-import type { SessionSummary, ToolCallItem } from "@sokami/host-sessions/protocol";
+import type { SessionSummary, SessionTodoItem, ToolCallItem } from "@sokami/host-sessions/protocol";
 import type { BackgroundJobInfo } from "@sokami/host-tool-shell/protocol";
 import type { Source } from "@sokami/store";
 import { Alert, AlertDescription } from "@sokami/ui-desktop/components/alert";
@@ -21,6 +21,8 @@ import {
   CodeBlockLine,
   CodeBlockTitle,
 } from "@sokami/ui-desktop/components/code-block";
+import { ScrollArea } from "@sokami/ui-desktop/components/scroll-area";
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@sokami/ui-desktop/components/sheet";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import {
@@ -32,6 +34,7 @@ import {
   TraceLine,
   TraceTitle,
 } from "@sokami/ui-desktop/components/trace";
+import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import {
@@ -45,6 +48,8 @@ import {
   FolderOpen,
   FolderSearch,
   Image,
+  ListTodo,
+  PanelRightOpen,
   Search,
   ShieldAlert,
   ShieldCheck,
@@ -52,7 +57,8 @@ import {
   Terminal,
   Wrench,
 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useMemo, useRef, useState } from "react";
+import { parseStackTrace } from "../stack-trace.ts";
 import {
   extractGuardianReview,
   extractShellCommand,
@@ -63,15 +69,23 @@ import {
   SUBAGENT_TOOL_NAMES,
   summarizeToolCall,
 } from "../summary.ts";
+import { parseTestResults } from "../test-results.ts";
+import { StackTraceView } from "./stack-trace-view.tsx";
 import { SubagentToolRow } from "./subagent-tool-row.tsx";
+import { TestResultsView } from "./test-results-view.tsx";
+import { TodoToolRow } from "./todo-tool-row.tsx";
 
 export interface ToolItemInjected {
   sources: {
     connection: Source<ConnectionState>;
     jobs: Source<Readonly<Record<string, BackgroundJobInfo>>>;
     sessions: Source<readonly SessionSummary[]>;
+    projectPaths: Source<Readonly<Record<string, string>>>;
+    canOpenFile: Source<boolean>;
   };
   formatDuration(ms: number): string;
+  onOpenFile(sessionId: SessionId, relPath: string, line: number, col?: number): void;
+  getPreviousTodos(sessionId: SessionId, itemId: ItemId): readonly SessionTodoItem[] | null;
   onKillJob(jobId: BackgroundJobId): Promise<boolean>;
   onReadJobOutput(jobId: BackgroundJobId): Promise<string>;
   onPromoteCall(callId: string, sessionId?: SessionId): Promise<boolean>;
@@ -105,6 +119,8 @@ function toolActionIcon(toolName: string, isImage: boolean): ReactNode {
       return <CircleHelp />;
     case "propose_plan":
       return <ClipboardList />;
+    case "todo_write":
+      return <ListTodo />;
     default:
       return <Wrench />;
   }
@@ -184,21 +200,86 @@ export function ToolCallCard(props: ToolItemProps) {
   const connected = props.useConnection((c) => c.state === "connected");
   const isSubagentTool = item.type === "toolCall" && SUBAGENT_TOOL_NAMES.has(item.toolName);
   const sessions = props.useSessions((list) => (isSubagentTool ? list : EMPTY_SESSIONS));
+  const sessionProjectId = props.useSessions((list) => list.find((s) => s.id === props.sessionId)?.projectId ?? null);
+  const sessionWorktreePath = props.useSessions(
+    (list) => list.find((s) => s.id === props.sessionId)?.worktree?.path ?? null,
+  );
+  const projectPath = props.useProjectPaths((map) =>
+    sessionProjectId === null ? null : (map[sessionProjectId] ?? null),
+  );
+  const canOpenFileService = props.useCanOpenFile();
   const bgJobId =
     item.type === "toolCall" && item.details?.backgrounded === true && typeof item.details.jobId === "string"
       ? (item.details.jobId as BackgroundJobId)
       : null;
   const liveJob = props.useJobs((map) => (bgJobId === null ? undefined : map[bgJobId]));
-  const [open, setOpen] = useState(
-    () => item.type === "toolCall" && item.toolName === "shell" && item.status === "running",
-  );
+  const [open, setOpen] = useState(false);
   const [killing, setKilling] = useState(false);
   const [promoting, setPromoting] = useState(false);
   const [killedLocal, setKilledLocal] = useState(false);
   const [loadingFull, setLoadingFull] = useState(false);
-  const [fullText, setFullText] = useState<{ text: string; outputBytes: number } | null>(null);
+  const [fullText, setFullText] = useState<{ text: string; outputBytes: number; truncated?: boolean } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [sheetMode, setSheetMode] = useState<"diff" | "output" | null>(null);
+  const [sheetSnapshotMode, setSheetSnapshotMode] = useState<"diff" | "output" | null>(null);
   const [showAllDiagnostics, setShowAllDiagnostics] = useState(false);
+
+  const openSheet = (mode: "diff" | "output"): void => {
+    setSheetSnapshotMode(mode);
+    setSheetMode(mode);
+  };
+
+  const workspaceRoot = sessionWorktreePath ?? projectPath;
+  const canJumpToFile = canOpenFileService && (sessionProjectId === null || projectPath !== null);
+  const toolCwd = item.type === "toolCall" && typeof item.arguments.cwd === "string" ? item.arguments.cwd : null;
+  const rawOutputForParse =
+    item.type !== "toolCall" || isSubagentTool
+      ? ""
+      : (fullText?.text ??
+        (bgJobId !== null && liveJob !== undefined && liveJob.outputTail.trim() !== "" ? liveJob.outputTail : null) ??
+        extractToolText(item, t));
+  const isSettledShell =
+    item.type === "toolCall" &&
+    (item.toolName === "shell" || item.toolName === "shell_status" || item.toolName === "shell_wait") &&
+    item.status !== "running" &&
+    (bgJobId === null || (killedLocal ? "killed" : liveJob?.status) !== "running");
+  const parsedTestResults = useMemo(
+    () => (isSettledShell && rawOutputForParse !== "" ? parseTestResults(rawOutputForParse) : null),
+    [isSettledShell, rawOutputForParse],
+  );
+  const shouldParseErrorStack =
+    open &&
+    parsedTestResults === null &&
+    item.type === "toolCall" &&
+    !isSubagentTool &&
+    (item.status === "error" ||
+      item.status === "interrupted" ||
+      ((killedLocal ? "killed" : liveJob?.status) === "exited" && liveJob?.exitCode !== 0)) &&
+    rawOutputForParse !== "";
+  const parsedStackTrace = useMemo(
+    () => (shouldParseErrorStack ? parseStackTrace(rawOutputForParse, { workspaceRoot, toolCwd }) : null),
+    [shouldParseErrorStack, rawOutputForParse, workspaceRoot, toolCwd],
+  );
+  const handleOpenFile = canJumpToFile
+    ? (relPath: string, line: number, col?: number): void => {
+        props.onOpenFile(props.sessionId, relPath, line, col);
+      }
+    : undefined;
+
+  const sheetBodyRef = useRef<HTMLDivElement>(null);
+  const activeSheetMode = sheetMode ?? sheetSnapshotMode;
+  const rawSheetDiff =
+    item.type === "toolCall" && typeof item.details?.diff === "string" && item.details.diff !== ""
+      ? item.details.diff
+      : null;
+  const rawSheetText =
+    activeSheetMode === "diff" ? (rawSheetDiff ?? "") : activeSheetMode === "output" ? rawOutputForParse : "";
+  const sheetLines = useMemo(() => {
+    if (activeSheetMode === null || rawSheetText === "") return [];
+    const normalized = rawSheetText.replace(/\r\n?/g, "\n");
+    const withoutTrailingNewline = normalized.endsWith("\n") ? normalized.slice(0, -1) : normalized;
+    return withoutTrailingNewline === "" ? [] : withoutTrailingNewline.split("\n");
+  }, [activeSheetMode, rawSheetText]);
 
   if (item.type !== "toolCall") return null;
 
@@ -212,6 +293,21 @@ export function ToolCallCard(props: ToolItemProps) {
         formatDuration={props.formatDuration}
         onOpenSession={props.onOpenSession}
         onCopy={props.onCopy}
+      />
+    );
+  }
+
+  if (
+    item.toolName === "todo_write" &&
+    (item.status === "running" || (item.status === "completed" && item.isError !== true))
+  ) {
+    return (
+      <TodoToolRow
+        sessionId={props.sessionId}
+        item={item}
+        showTraceIcons={showTraceIcons}
+        t={t}
+        getPreviousTodos={props.getPreviousTodos}
       />
     );
   }
@@ -295,6 +391,18 @@ export function ToolCallCard(props: ToolItemProps) {
     }
   } else if (toolItem.status === "interrupted") {
     description = t("tools.status.interrupted");
+  } else if (parsedTestResults !== null) {
+    const s = parsedTestResults.summary;
+    const badge =
+      s.failed > 0
+        ? t("tools.tests.badgeFailed", { failed: s.failed, total: s.total })
+        : t("tools.tests.badgePassed", { passed: s.passed });
+    const dur =
+      toolItem.durationMs !== undefined && toolItem.durationMs >= 1000
+        ? props.formatDuration(toolItem.durationMs)
+        : null;
+    description = dur !== null ? `${badge} · ${dur}` : badge;
+    if (s.failed === 0 && !isError) descriptionClass = "text-success";
   } else if (toolItem.status === "error") {
     description = t("tools.status.error");
   } else if (toolItem.status === "completed" && toolItem.durationMs !== undefined && toolItem.durationMs >= 1000) {
@@ -353,8 +461,8 @@ export function ToolCallCard(props: ToolItemProps) {
     (fullText !== null ? liveJob.outputBytes > fullText.outputBytes : liveJob.outputBytes > tailByteLen);
   const canLoadFull = jobHasMoreOutput || (offloadResourceId !== undefined && fullText === null);
 
-  const handleLoadFull = async (): Promise<void> => {
-    if (!canLoadFull || loadingFull) return;
+  const handleLoadFull = async (): Promise<boolean> => {
+    if (!canLoadFull || loadingFull) return false;
     setLoadingFull(true);
     setActionError(null);
     try {
@@ -362,12 +470,21 @@ export function ToolCallCard(props: ToolItemProps) {
         const snapshotBytes = liveJob?.outputBytes ?? 0;
         const text = await props.onReadJobOutput(bgJobId);
         setFullText({ text, outputBytes: Math.max(snapshotBytes, new TextEncoder().encode(text).byteLength) });
-      } else if (offloadResourceId !== undefined) {
-        const res = await props.onReadResourceText(offloadResourceId);
-        setFullText({ text: res.text, outputBytes: new TextEncoder().encode(res.text).byteLength });
+        return true;
       }
+      if (offloadResourceId !== undefined) {
+        const res = await props.onReadResourceText(offloadResourceId);
+        setFullText({
+          text: res.text,
+          outputBytes: new TextEncoder().encode(res.text).byteLength,
+          ...(res.truncated === true ? { truncated: true } : {}),
+        });
+        return true;
+      }
+      return false;
     } catch {
       setActionError(t("tools.action.loadFailed"));
+      return false;
     } finally {
       setLoadingFull(false);
     }
@@ -606,12 +723,31 @@ export function ToolCallCard(props: ToolItemProps) {
                   const base = `${diag.relPath}:${diag.line}:${diag.col ?? 0}:${diag.code ?? ""}:${diag.message}`;
                   const occurrence = seen.get(base) ?? 0;
                   seen.set(base, occurrence + 1);
+                  const locationText = `${diag.relPath}:${diag.line}${diag.col !== undefined ? `:${diag.col}` : ""}`;
                   return (
                     <div key={`${base}:${occurrence}`} className="min-w-0">
-                      <span className="font-mono text-muted-foreground">
-                        {diag.relPath}:{diag.line}
-                        {diag.col !== undefined ? `:${diag.col}` : ""}
-                      </span>{" "}
+                      {handleOpenFile !== undefined ? (
+                        <Tooltip>
+                          <TooltipTrigger
+                            render={
+                              <Button
+                                type="button"
+                                variant="link"
+                                size="xs"
+                                className="h-auto shrink rounded-sm p-0 text-left font-mono text-xs break-all whitespace-normal text-link underline-offset-3"
+                                onClick={() => handleOpenFile(diag.relPath, diag.line, diag.col)}
+                              />
+                            }
+                          >
+                            {locationText}
+                          </TooltipTrigger>
+                          <TooltipContent className="font-mono">
+                            {t("tools.stackTrace.jumpHint", { location: locationText })}
+                          </TooltipContent>
+                        </Tooltip>
+                      ) : (
+                        <span className="font-mono text-muted-foreground">{locationText}</span>
+                      )}{" "}
                       <span className="text-foreground">{diag.message}</span>
                       {diag.code !== undefined ? (
                         <span className="ml-1 font-mono text-muted-foreground">[{diag.code}]</span>
@@ -641,6 +777,15 @@ export function ToolCallCard(props: ToolItemProps) {
         {diff !== null ? (
           <CodeBlock size="sm">
             <CodeBlockActions>
+              {diff.length > 1000 || diff.split("\n").length > 18 ? (
+                <IconActionButton
+                  tooltip={t("tools.action.inspectSheet")}
+                  size="icon-xs"
+                  onClick={() => openSheet("diff")}
+                >
+                  <PanelRightOpen className="size-3.5" />
+                </IconActionButton>
+              ) : null}
               <CodeBlockCopyButton
                 value={diff}
                 copyLabel={t("tools.action.copy")}
@@ -673,10 +818,48 @@ export function ToolCallCard(props: ToolItemProps) {
           ) : null;
 
           if (diff === null || fullText !== null) {
+            if (parsedTestResults !== null && outputText !== "") {
+              return (
+                <TestResultsView
+                  results={parsedTestResults}
+                  rawText={copyPayload}
+                  workspaceRoot={workspaceRoot}
+                  toolCwd={toolCwd}
+                  t={t}
+                  formatDuration={props.formatDuration}
+                  onOpenFile={handleOpenFile}
+                  onCopy={props.onCopy}
+                  footer={footerContent}
+                />
+              );
+            }
+            if (parsedStackTrace !== null && outputText !== "") {
+              return (
+                <StackTraceView
+                  trace={parsedStackTrace}
+                  rawText={copyPayload}
+                  t={t}
+                  onOpenFile={handleOpenFile}
+                  onCopy={props.onCopy}
+                  footer={footerContent}
+                />
+              );
+            }
+            const showSheetAction =
+              outputText !== "" && (outputText.length > 1000 || outputText.split("\n").length > 18);
             return (
               <CodeBlock size="sm" variant={isError ? "destructive" : "default"}>
                 {copyPayload !== "" ? (
                   <CodeBlockActions>
+                    {showSheetAction ? (
+                      <IconActionButton
+                        tooltip={t("tools.action.inspectSheet")}
+                        size="icon-xs"
+                        onClick={() => openSheet("output")}
+                      >
+                        <PanelRightOpen className="size-3.5" />
+                      </IconActionButton>
+                    ) : null}
                     <CodeBlockCopyButton
                       value={copyPayload}
                       copyLabel={t("tools.action.copy")}
@@ -702,6 +885,88 @@ export function ToolCallCard(props: ToolItemProps) {
           ) : null;
         })()}
       </TraceCollapsibleContent>
+      <Sheet
+        open={sheetMode !== null}
+        onOpenChange={(next) => {
+          if (!next) setSheetMode(null);
+        }}
+        onOpenChangeComplete={(next) => {
+          if (!next) setSheetSnapshotMode(null);
+        }}
+      >
+        {activeSheetMode !== null ? (
+          <SheetContent
+            side="right"
+            modal
+            showCloseButton
+            closeLabel={t("tools.action.closeSheet")}
+            initialFocus={() => sheetBodyRef.current}
+            className="flex w-full flex-col gap-3 p-0 sm:max-w-2xl"
+          >
+            <SheetHeader className="gap-1.5 border-b border-border px-5 py-4 pr-12">
+              <SheetTitle className="truncate font-mono text-sm">{summary}</SheetTitle>
+              <div className="flex flex-wrap items-center gap-2">
+                <SheetDescription className="text-xs tabular-nums">
+                  {(() => {
+                    const numLocale =
+                      typeof document !== "undefined" && document.documentElement.lang !== ""
+                        ? document.documentElement.lang
+                        : undefined;
+                    const chars = rawSheetText.length.toLocaleString(numLocale);
+                    return sheetLines.length === 1
+                      ? t("tools.sheet.metaOneLine", { chars })
+                      : t("tools.sheet.meta", {
+                          lines: sheetLines.length.toLocaleString(numLocale),
+                          chars,
+                        });
+                  })()}
+                </SheetDescription>
+                {activeSheetMode === "output" && canLoadFull ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={!connected || loadingFull}
+                    onClick={() => {
+                      void handleLoadFull();
+                    }}
+                  >
+                    {loadingFull ? t("tools.action.loading") : t("tools.action.loadFull")}
+                  </Button>
+                ) : null}
+              </div>
+              {activeSheetMode === "output" && fullText?.truncated === true ? (
+                <p className="text-xs text-muted-foreground">{t("tools.sheet.truncated")}</p>
+              ) : null}
+              {actionError !== null ? <RowError className="mt-0">{actionError}</RowError> : null}
+            </SheetHeader>
+            <ScrollArea className="min-h-0 flex-1 px-4 pb-4">
+              <div ref={sheetBodyRef} tabIndex={-1} className="outline-none">
+                <CodeBlock size="sm" variant={activeSheetMode === "output" && isError ? "destructive" : "default"}>
+                  <CodeBlockActions alwaysVisible>
+                    <CodeBlockCopyButton
+                      value={rawSheetText}
+                      copyLabel={t("tools.action.copy")}
+                      copiedLabel={t("tools.action.copied")}
+                      onCopyText={props.onCopy}
+                    />
+                  </CodeBlockActions>
+                  <CodeBlockContent lineNumbers={activeSheetMode === "output"}>
+                    {activeSheetMode === "diff" ? (
+                      <UnifiedDiffLines diff={rawSheetText} />
+                    ) : (
+                      sheetLines.map((line, idx) => (
+                        // biome-ignore lint/suspicious/noArrayIndexKey: derived normalized lines indexed by 1-based line number.
+                        <CodeBlockLine key={idx}>{line}</CodeBlockLine>
+                      ))
+                    )}
+                  </CodeBlockContent>
+                </CodeBlock>
+              </div>
+            </ScrollArea>
+          </SheetContent>
+        ) : null}
+      </Sheet>
     </TraceCollapsible>
   );
 }

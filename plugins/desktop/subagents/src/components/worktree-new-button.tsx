@@ -43,11 +43,11 @@ export function WorktreeNewButton({ target, t, useConnected, onCreateWorktreeSes
         render={
           <Button
             type="button"
-            variant="ghost"
+            variant="outline"
             size="sm"
             disabled={!connected || creating}
             onClick={() => void handleClick()}
-            className="gap-1 px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
+            className="gap-1.5 rounded-full px-3 text-xs font-normal text-muted-foreground hover:text-foreground"
           />
         }
       >

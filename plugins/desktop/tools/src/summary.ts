@@ -190,6 +190,18 @@ export function summarizeToolCall(item: ToolCallItem, t: Translate): string {
       if (title !== "") return t("tools.summary.proposePlan", { title });
       return t("tools.name.proposePlan");
     }
+    case "todo_write": {
+      const raw = Array.isArray(details?.todos) ? details.todos : Array.isArray(args.todos) ? args.todos : null;
+      if (raw !== null && raw.length === 0) return t("tools.todo.cleared");
+      if (raw !== null) {
+        const done = raw.filter(
+          (entry) =>
+            typeof entry === "object" && entry !== null && (entry as { status?: unknown }).status === "completed",
+        ).length;
+        return t("tools.todo.updated", { progress: t("tools.todo.progress", { done, total: raw.length }) });
+      }
+      return t("tools.name.todoWrite");
+    }
     case "spawn_agent": {
       const role = str(details?.role) || str(args.role) || t("tools.subagent.defaultRole");
       if (item.status === "running") return t("tools.subagent.starting", { role });

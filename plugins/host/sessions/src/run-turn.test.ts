@@ -591,7 +591,7 @@ test("the plugin declares its name, its services and a strict configuration", ()
   assert.equal(sessions.Config.safeParse({ title: true }).success, false);
 });
 
-test("the twenty-five methods are registered; only delete, compact, setExecutor and interrupt are asynchronous", async (t) => {
+test("the twenty-six methods are registered; only delete, compact, setExecutor and interrupt are asynchronous", async (t) => {
   const h = await mount(t);
   assert.deepEqual([...h.rpc.methods.keys()].filter((name) => /^(session|turn|draft)\//.test(name)).sort(), [
     "draft/get",
@@ -605,6 +605,7 @@ test("the twenty-five methods are registered; only delete, compact, setExecutor 
     "session/list",
     "session/refreshPrompt",
     "session/rename",
+    "session/rewind",
     "session/setExecutor",
     "session/setModel",
     "session/subscribe",
@@ -3154,6 +3155,38 @@ test("turn/queuePromote with mode=steer immediately starts a stranded queued mes
   const lastMsg = h.stream().request.messages.at(-1);
   assert.equal(lastMsg?.role === "user" ? lastMsg.text : "", "queued follow-up");
   h.stream().end(TEXT_OUTPUT("started right away"));
+  await flush();
+});
+
+test("session/rewind keeps throughTurnId, removes subsequent turns via session.rewound, and validates guards", async (t) => {
+  const { h, sessionId } = await withSession(t);
+  const t1 = h.send(sessionId, "turn one");
+  t1.stream.end(TEXT_OUTPUT("reply one"));
+  await flush();
+  const t2 = h.send(sessionId, "turn two");
+  t2.stream.end(TEXT_OUTPUT("reply two"));
+  await flush();
+  const t3 = h.send(sessionId, "turn three");
+  t3.stream.end(TEXT_OUTPUT("reply three"));
+  await flush();
+
+  assert.throws(() => h.call("session/rewind", { sessionId, throughTurnId: t3.turnId }), code("turn.not_editable"));
+  assert.throws(() => h.call("session/rewind", { sessionId, throughTurnId: newId("trn") }), code("turn.not_found"));
+
+  h.call("session/subscribe", { sessionId });
+  const res = h.call("session/rewind", { sessionId, throughTurnId: t1.turnId });
+  assert.deepEqual(res.removedTurnIds, [t2.turnId, t3.turnId]);
+  assert.equal(h.last("session/rewound").fromTurnId, t2.turnId);
+  assert.deepEqual(h.last("session/rewound").removedTurnIds, [t2.turnId, t3.turnId]);
+  assert.equal(h.last("session/rewound").todos, null);
+
+  const sub = h.call("session/subscribe", { sessionId });
+  assert.equal(sub.turns.length, 1);
+  assert.equal(sub.turns[0]?.turn.id, t1.turnId);
+
+  const t4 = h.send(sessionId, "running turn");
+  assert.throws(() => h.call("session/rewind", { sessionId, throughTurnId: t1.turnId }), code("turn.already_running"));
+  t4.stream.end(TEXT_OUTPUT("done"));
   await flush();
 });
 

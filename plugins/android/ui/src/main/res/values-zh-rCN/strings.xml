@@ -262,4 +262,8 @@
     <string name="a11y_service_label">Sokami 设备操控</string>
     <string name="a11y_service_desc">可选级别 1 服务：允许 Sokami 读取界面节点（加密保存）并在审批后执行点击与输入。</string>
     <string name="notif_listener_label">Sokami 通知读取</string>
+    <string name="todo_title">任务清单</string>
+    <string name="todo_updated_fmt">更新任务清单（%1$d/%2$d）</string>
+    <string name="todo_cleared">已清空任务清单</string>
+    <string name="todo_paused">已暂停</string>
 </resources>

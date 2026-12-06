@@ -262,4 +262,8 @@
     <string name="a11y_service_label">Sokami Device Control</string>
     <string name="a11y_service_desc">Optional Level 1 service letting Sokami read screen nodes (encrypted) and perform approval-gated clicks or text entry.</string>
     <string name="notif_listener_label">Sokami Notification Reader</string>
+    <string name="todo_title">Tasks</string>
+    <string name="todo_updated_fmt">Updated tasks (%1$d/%2$d)</string>
+    <string name="todo_cleared">Cleared task checklist</string>
+    <string name="todo_paused">Paused</string>
 </resources>

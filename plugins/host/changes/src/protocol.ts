@@ -121,6 +121,11 @@ declare module "@sokami/contracts" {
       params: { sessionId: SessionId; turnId: TurnId; paths?: string[]; force?: boolean };
       result: ChangeActionResult;
     };
+    /** Atomically preflights and reverts net file edits across multiple turns in reverse chain order. */
+    "changes/undoAfterTurn": {
+      params: { sessionId: SessionId; turnIds: TurnId[]; force?: boolean; skipContextNote?: boolean };
+      result: ChangeActionResult;
+    };
   }
 
   interface Notifications {

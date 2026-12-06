@@ -29,6 +29,7 @@ import {
   type RelaunchOptions,
   type SystemFont,
   type Theme,
+  type ThemeBaseColor,
   type TrayPrefs,
   type UpdateState,
 } from "../shared/ipc.ts";
@@ -40,6 +41,7 @@ import { TITLE_BAR_HEIGHT } from "./window.ts";
 const none = z.tuple([]);
 const color = z.string().regex(/^#[0-9a-fA-F]{6}$/, "must be #rrggbb");
 const theme = z.enum(["light", "dark"]);
+const themeBaseColor = z.enum(["neutral", "stone", "zinc", "mauve", "olive", "mist", "taupe"]);
 const appLocale = z.enum(["zh-CN", "en-US"]);
 const closeBehavior = z.enum(["when_busy", "tray", "quit"]);
 const revision = z.number().int().min(1).max(1_000_000_000);
@@ -113,7 +115,7 @@ export const ipcSchemas = {
   "sokami:update:cancel-download": none,
   "sokami:update:install": z.tuple([revision]),
   "sokami:theme:system": none,
-  "sokami:theme:remember": z.tuple([theme]),
+  "sokami:theme:remember": z.union([z.tuple([theme]), z.tuple([theme, themeBaseColor])]),
   "sokami:fonts:list": none,
   "sokami:ide:detect": z.union([z.tuple([]), z.tuple([z.strictObject({ refresh: z.boolean().exactOptional() })])]),
   "sokami:ide:open": z.tuple([
@@ -313,7 +315,7 @@ export interface IpcOptions {
     install(expectedRevision: number): Promise<void>;
   };
   /** Stores the resolved theme in window-state.json; throws when the file cannot be written. */
-  rememberTheme(resolved: Theme): void;
+  rememberTheme(resolved: Theme, baseColor?: ThemeBaseColor): void;
   /** Enumerates font families installed on the OS. */
   listFonts(): readonly SystemFont[] | Promise<readonly SystemFont[]>;
   /** Detects installed external IDEs and opens directories or files in them. */
@@ -472,8 +474,8 @@ export function registerIpc(options: IpcOptions): void {
   });
 
   handle("sokami:theme:system", () => (nativeTheme.shouldUseDarkColors ? "dark" : "light"));
-  handle("sokami:theme:remember", (_event, resolved) => {
-    options.rememberTheme(resolved);
+  handle("sokami:theme:remember", (_event, resolved, baseColor) => {
+    options.rememberTheme(resolved, baseColor);
     return undefined;
   });
   handle("sokami:fonts:list", () => options.listFonts());

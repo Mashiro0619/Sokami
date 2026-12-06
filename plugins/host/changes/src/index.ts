@@ -71,6 +71,13 @@ const actionParamsSchema: z.ZodType<ParamsOf<"changes/undo">> = z.strictObject({
   force: z.boolean().exactOptional(),
 });
 
+const undoAfterTurnParamsSchema: z.ZodType<ParamsOf<"changes/undoAfterTurn">> = z.strictObject({
+  sessionId: sessionIdSchema,
+  turnIds: z.array(turnIdSchema).max(500),
+  force: z.boolean().exactOptional(),
+  skipContextNote: z.boolean().exactOptional(),
+});
+
 export function apply(ctx: Context, config: z.output<typeof Config>): void {
   const logger = ctx.logger;
   const dataDir = ctx.platform.paths().data;
@@ -179,4 +186,20 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     };
   ctx.rpc.method("changes/undo", { params: actionParamsSchema, handler: handleChangeAction(service.undo) });
   ctx.rpc.method("changes/redo", { params: actionParamsSchema, handler: handleChangeAction(service.redo) });
+  ctx.rpc.method("changes/undoAfterTurn", {
+    params: undoAfterTurnParamsSchema,
+    handler: async ({ sessionId, turnIds, force, skipContextNote }) => {
+      const result = await service.undoAfterTurn(sessionId, turnIds, {
+        ...(force === undefined ? {} : { force }),
+        ...(skipContextNote === undefined ? {} : { skipContextNote }),
+      });
+      if (result.changedCount > 0) {
+        const applied = result.results.filter((item) => item.outcome === "done").map((item) => item.path);
+        const cwd = ctx.sessions.resolveCwd(sessionId);
+        const projectId = ctx.sessions.getSummary(sessionId)?.projectId ?? null;
+        ctx.parallel("changes/applied", { cwd, paths: applied, projectId }).catch(() => {});
+      }
+      return result;
+    },
+  });
 }

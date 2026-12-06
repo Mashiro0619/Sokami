@@ -10,6 +10,7 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"settings"> = 
   "settings.view.label": "Settings",
   "settings.view.search": "Search settings…",
   "settings.view.clearSearch": "Clear search",
+  "settings.view.toggleNav": "Toggle settings sidebar",
   "settings.view.noMatch": "No matches",
   "settings.view.noMatchTitle": "No matching settings page",
   "settings.view.noMatchDescription": "Try another keyword or clear search to see all settings.",

@@ -4,6 +4,9 @@
 /** Light or dark. */
 export type SystemTheme = "light" | "dark";
 
+/** Official shadcn neutral base color palettes cached for cold-start rendering. */
+export type ThemeBaseColor = "neutral" | "stone" | "zinc" | "mauve" | "olive" | "mist" | "taupe";
+
 /** One font family installed on the host OS. */
 export interface SystemFont {
   readonly name: string;

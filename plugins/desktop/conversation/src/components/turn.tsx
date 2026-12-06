@@ -27,10 +27,11 @@ import {
   TraceTitle,
 } from "@sokami/ui-desktop/components/trace";
 import { Bot, ChevronRight, CircleAlert, FilePenLine, FolderSearch, Layers, Terminal } from "lucide-react";
-import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { TurnItems, TurnItemsKey } from "../items-source.ts";
 import type { PerformanceUsageMode, ThinkingDisplayMode } from "../settings.ts";
 import type { ConversationItemProps, ConversationTurnFooterProps } from "../slots.ts";
+import { buildCitationMap, extractTurnSources } from "../sources.ts";
 import { summarizeTurnUsage } from "../telemetry.ts";
 import {
   groupTurnItems,
@@ -46,6 +47,7 @@ import type { ForkState, RetryState } from "../view-store.ts";
 import { SessionSwitchMarkerGroup } from "./session-switch-marker.tsx";
 import { useStayInPlace } from "./stay-in-place.ts";
 import { TurnFooter } from "./turn-footer.tsx";
+import { TurnCitationsContext, TurnSources } from "./turn-sources.tsx";
 
 /** What every turn of a conversation is given alike. */
 export interface TurnContext {
@@ -71,6 +73,7 @@ export interface TurnContext {
   /** Renders contributed cards at the end of a finished turn (`conversation.turn.footer`). */
   renderTurnFooter(props: ConversationTurnFooterProps): ReactNode;
   onCopy(text: string): Promise<boolean>;
+  onOpenExternal?(url: string): void;
   onRetry(turnId: TurnId): void;
   /** Forks the session after the turn. */
   onFork(turnId: TurnId): void;
@@ -375,80 +378,105 @@ export function Turn(props: TurnProps) {
       ...(renderMode === "all" ? {} : { renderMode }),
     });
 
+  // Memoize settled tool call references so streaming assistant text deltas never rebuild `sources`/`citationMap`
+  // or invalidate `memo(Markdown)` on already-stable blocks.
+  const settledToolsRef = useRef<readonly ToolCallItem[]>([]);
+  const nextSettledTools: ToolCallItem[] = [];
+  for (const item of items) {
+    if (item !== undefined && item.type === "toolCall" && item.status === "completed" && item.isError !== true) {
+      nextSettledTools.push(item);
+    }
+  }
+  const prevSettled = settledToolsRef.current;
+  const settledChanged =
+    nextSettledTools.length !== prevSettled.length || nextSettledTools.some((item, idx) => item !== prevSettled[idx]);
+  if (settledChanged) {
+    settledToolsRef.current = nextSettledTools;
+  }
+  const settledTools = settledToolsRef.current;
+
+  const sources = useMemo(() => extractTurnSources(settledTools), [settledTools]);
+  const citationMap = useMemo(() => buildCitationMap(sources), [sources]);
+
   return (
-    <ContextMenu disabled={!footer.copy && footer.retry === "hidden" && footer.fork === "hidden"}>
-      <ContextMenuTrigger className="group/turn flex flex-col gap-4 select-text">
-        {turn.executor !== undefined ? (
-          <div className="-mb-2 flex items-center gap-1.5">
-            <Badge variant="outline" className="gap-1 text-xs font-normal text-muted-foreground">
-              <Bot className="size-3" aria-hidden="true" />
-              {t("conversation.executor.badge", { name: turn.executor.name ?? turn.executor.kind })}
-            </Badge>
+    <TurnCitationsContext.Provider value={citationMap}>
+      <ContextMenu disabled={!footer.copy && footer.retry === "hidden" && footer.fork === "hidden"}>
+        <ContextMenuTrigger className="group/turn flex flex-col gap-2 select-text">
+          <div className="flex flex-col gap-4 empty:hidden">
+            {turn.executor !== undefined ? (
+              <div className="-mb-2 flex items-center gap-1.5">
+                <Badge variant="outline" className="gap-1 text-xs font-normal text-muted-foreground">
+                  <Bot className="size-3" aria-hidden="true" />
+                  {t("conversation.executor.badge", { name: turn.executor.name ?? turn.executor.kind })}
+                </Badge>
+              </div>
+            ) : null}
+            {segments.map((segment) =>
+              segment.kind === "trace" ? (
+                <TraceSegmentView
+                  key={segment.key}
+                  segment={segment}
+                  showIcons={props.showTraceIcons}
+                  thinkingDisplay={props.thinkingDisplay}
+                  traceOpen={props.traceOpen}
+                  onTraceOpenChange={props.onTraceOpenChange}
+                  t={t}
+                  formatDuration={props.formatDuration}
+                  renderOne={renderOne}
+                />
+              ) : segment.kind === "collab" ? (
+                <Trace key={segment.key}>
+                  {segment.items.map((toolItem) => (
+                    <Fragment key={toolItem.id}>{renderOne(toolItem, "all")}</Fragment>
+                  ))}
+                </Trace>
+              ) : segment.kind === "markers" ? (
+                <SessionSwitchMarkerGroup key={segment.key} markers={segment.markers} t={t} />
+              ) : (
+                <div key={segment.item.id} className="min-w-0 empty:hidden">
+                  {renderOne(segment.item, segment.renderMode)}
+                </div>
+              ),
+            )}
+            {turn.status === "failed" &&
+            !items.some((item) => item === undefined) &&
+            !items.some(
+              (item) =>
+                item !== undefined &&
+                ((item.type === "assistantMessage" && item.error !== undefined) ||
+                  (item.type === "executorMessage" && item.error !== undefined)),
+            ) ? (
+              <Alert variant="destructive">
+                <CircleAlert aria-hidden="true" />
+                <AlertDescription>
+                  {turn.error !== undefined && turn.error.trim() !== ""
+                    ? turn.error
+                    : t(
+                        last && !turn.superseded && turn.executor === undefined
+                          ? "conversation.status.failedFallback"
+                          : "conversation.status.failedFallbackNoRetry",
+                      )}
+                </AlertDescription>
+              </Alert>
+            ) : null}
+            {turn.status !== "running" && sources.length > 0 ? (
+              <TurnSources sources={sources} t={t} onOpenExternal={props.onOpenExternal} onCopy={props.onCopy} />
+            ) : null}
+            {turn.status !== "running" ? (
+              <div className="flex flex-col gap-2 empty:hidden">
+                {props.renderTurnFooter({
+                  sessionId,
+                  turn: {
+                    id: turn.id,
+                    status: turn.status,
+                    superseded: turn.superseded,
+                    last,
+                    ...(turn.executor === undefined ? {} : { executor: turn.executor }),
+                  },
+                })}
+              </div>
+            ) : null}
           </div>
-        ) : null}
-        {segments.map((segment) =>
-          segment.kind === "trace" ? (
-            <TraceSegmentView
-              key={segment.key}
-              segment={segment}
-              showIcons={props.showTraceIcons}
-              thinkingDisplay={props.thinkingDisplay}
-              traceOpen={props.traceOpen}
-              onTraceOpenChange={props.onTraceOpenChange}
-              t={t}
-              formatDuration={props.formatDuration}
-              renderOne={renderOne}
-            />
-          ) : segment.kind === "collab" ? (
-            <Trace key={segment.key}>
-              {segment.items.map((toolItem) => (
-                <Fragment key={toolItem.id}>{renderOne(toolItem, "all")}</Fragment>
-              ))}
-            </Trace>
-          ) : segment.kind === "markers" ? (
-            <SessionSwitchMarkerGroup key={segment.key} markers={segment.markers} t={t} />
-          ) : (
-            <div key={segment.item.id} className="min-w-0">
-              {renderOne(segment.item, segment.renderMode)}
-            </div>
-          ),
-        )}
-        {turn.status === "failed" &&
-        !items.some((item) => item === undefined) &&
-        !items.some(
-          (item) =>
-            item !== undefined &&
-            ((item.type === "assistantMessage" && item.error !== undefined) ||
-              (item.type === "executorMessage" && item.error !== undefined)),
-        ) ? (
-          <Alert variant="destructive">
-            <CircleAlert aria-hidden="true" />
-            <AlertDescription>
-              {turn.error !== undefined && turn.error.trim() !== ""
-                ? turn.error
-                : t(
-                    last && !turn.superseded && turn.executor === undefined
-                      ? "conversation.status.failedFallback"
-                      : "conversation.status.failedFallbackNoRetry",
-                  )}
-            </AlertDescription>
-          </Alert>
-        ) : null}
-        {turn.status !== "running" ? (
-          <div className="flex flex-col gap-2 empty:hidden">
-            {props.renderTurnFooter({
-              sessionId,
-              turn: {
-                id: turn.id,
-                status: turn.status,
-                superseded: turn.superseded,
-                last,
-                ...(turn.executor === undefined ? {} : { executor: turn.executor }),
-              },
-            })}
-          </div>
-        ) : null}
-        <div className="-mt-2">
           <TurnFooter
             footer={footer}
             turnUsage={turnUsage}
@@ -465,24 +493,24 @@ export function Turn(props: TurnProps) {
             onRetry={() => props.onRetry(turn.id)}
             onFork={() => props.onFork(turn.id)}
           />
-        </div>
-      </ContextMenuTrigger>
-      <ContextMenuContent className="w-auto min-w-44">
-        {footer.copy ? (
-          <ContextMenuItem onClick={() => void copy()}>{t("conversation.status.copy")}</ContextMenuItem>
-        ) : null}
-        {footer.retry === "hidden" ? null : (
-          <ContextMenuItem disabled={retryDisabled} onClick={() => props.onRetry(turn.id)}>
-            {t("conversation.status.retry")}
-          </ContextMenuItem>
-        )}
-        {footer.fork === "hidden" ? null : (
-          <ContextMenuItem disabled={footer.fork === "disabled" || forkBusy} onClick={() => props.onFork(turn.id)}>
-            {t("conversation.fork.action")}
-          </ContextMenuItem>
-        )}
-      </ContextMenuContent>
-    </ContextMenu>
+        </ContextMenuTrigger>
+        <ContextMenuContent className="w-auto min-w-44">
+          {footer.copy ? (
+            <ContextMenuItem onClick={() => void copy()}>{t("conversation.status.copy")}</ContextMenuItem>
+          ) : null}
+          {footer.retry === "hidden" ? null : (
+            <ContextMenuItem disabled={retryDisabled} onClick={() => props.onRetry(turn.id)}>
+              {t("conversation.status.retry")}
+            </ContextMenuItem>
+          )}
+          {footer.fork === "hidden" ? null : (
+            <ContextMenuItem disabled={footer.fork === "disabled" || forkBusy} onClick={() => props.onFork(turn.id)}>
+              {t("conversation.fork.action")}
+            </ContextMenuItem>
+          )}
+        </ContextMenuContent>
+      </ContextMenu>
+    </TurnCitationsContext.Provider>
   );
 }
 

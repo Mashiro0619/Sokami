@@ -7,7 +7,7 @@ import type {} from "@sokami/desktop-conversation";
 import type {} from "@sokami/desktop-panel";
 import type { PanesState } from "@sokami/desktop-sessions";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
-import type { ChangeActionResult, FileDiff } from "@sokami/host-changes/protocol";
+import type { ChangeActionItemResult, ChangeActionResult, FileDiff } from "@sokami/host-changes/protocol";
 import type { Source } from "@sokami/store";
 import type { DiffSide } from "@sokami/ui-desktop/composed/diff-view";
 import type { DiffModeSetting, FileListSideSetting } from "./settings.ts";
@@ -29,6 +29,35 @@ export type TurnChangesCardProps = SlotComponentProps<
   {},
   ChangesStore,
   TurnChangesCardInjected
+>;
+
+export type CheckpointRestoreOutcome =
+  | { readonly kind: "done" }
+  | { readonly kind: "conflict"; readonly items: readonly ChangeActionItemResult[] }
+  | { readonly kind: "failed" };
+
+export interface CheckpointMarkerInjected {
+  sources: {
+    connection: Source<ConnectionState>;
+    panes: Source<PanesState>;
+  };
+  onFork(sessionId: SessionId, turnId: TurnId): Promise<void>;
+  onRestoreFilesAndRewind(
+    sessionId: SessionId,
+    throughTurnId: TurnId,
+    subsequentTurnIds: readonly TurnId[],
+    force?: boolean,
+  ): Promise<CheckpointRestoreOutcome>;
+  onRewindDialogueOnly(sessionId: SessionId, throughTurnId: TurnId): Promise<boolean>;
+  onOpenReview(sessionId: SessionId, turnId: TurnId, filePath?: string): void;
+}
+
+export type CheckpointMarkerProps = SlotComponentProps<
+  "conversation.turn.footer",
+  // biome-ignore lint/complexity/noBannedTypes: `{}` means the marker declares no child slots.
+  {},
+  ChangesStore,
+  CheckpointMarkerInjected
 >;
 
 export interface ChangesSettingsInjected {

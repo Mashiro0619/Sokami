@@ -325,9 +325,11 @@ export const zhCN = {
   "models.picker.empty": "没有匹配的模型。",
   "models.picker.manage": "管理模型…",
 
+  "models.level.prefix": "思考",
   "models.level.button": "{level}",
   "models.level.label": "思考强度：{level}",
   "models.level.unsupported": "这个模型不支持“{level}”。重新选择一个档位。",
+  "models.protocolControl.prefix": "协议",
   "models.protocolControl.label": "协议：{protocol}",
   "models.protocolControl.unsupported": "这个模型已不再启用“{protocol}”。重新选择一个协议。",
 

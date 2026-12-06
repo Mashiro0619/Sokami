@@ -356,6 +356,28 @@ function extractPsStaticLiteral(node: SyntaxNode): { ok: true; value: string } |
     const inner = node.namedChild(0);
     return inner === null ? { ok: false, reason: "empty_unary" } : extractPsStaticLiteral(inner);
   }
+  if (node.type === "expression_with_unary_operator") {
+    if (node.childCount === 2 && node.namedChildCount === 1) {
+      const op = node.child(0);
+      const operand = node.child(1);
+      if (
+        op !== null &&
+        !op.isNamed &&
+        (op.text === "-" || op.text === "+") &&
+        operand !== null &&
+        operand.type === "unary_expression" &&
+        operand.childCount === 1 &&
+        operand.namedChildCount === 1 &&
+        /^[-+]\d+(?:\.\d+)?$/.test(node.text)
+      ) {
+        const inner = operand.namedChild(0);
+        if (inner !== null && (inner.type === "integer_literal" || inner.type === "real_literal")) {
+          return { ok: true, value: node.text };
+        }
+      }
+    }
+    return { ok: false, reason: "powershell_unary_operator" };
+  }
   if (node.type === "integer_literal" || node.type === "real_literal") {
     return { ok: true, value: node.text };
   }

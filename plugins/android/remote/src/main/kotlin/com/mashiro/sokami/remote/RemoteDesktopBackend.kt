@@ -504,7 +504,12 @@ class RemoteDesktopBackend(
                 ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                 ?.toSet()
                 .orEmpty()
-            SessionReducer.applySessionRewound(content, seq, removed)
+            val explicitTodos = if ("todos" in params) {
+                true to RemoteProtocolCodec.parseSessionTodos(params["todos"])
+            } else {
+                false to null
+            }
+            SessionReducer.applySessionRewound(content, seq, removed, explicitTodos)
         }
         else -> content
     }

@@ -50,6 +50,7 @@ import { type PrecomputedCompaction, precomputeWarmCompaction, runSessionCompact
 import { activeWindowBoundarySeq, extractLoadedRulePaths, inspectSessionContext } from "./context-inspector.ts";
 import type { EventOf, SessionEvent, StepSnapshot } from "./events.ts";
 import {
+  collectSupersededTurns,
   completedAssistantItem,
   completedToolCallItem,
   completedTurn,
@@ -231,6 +232,8 @@ export interface TurnRunner {
           extraContexts?: ReadonlyArray<{ source: string; text: string }>;
         },
   ): TurnId;
+  /** Rewinds the session in-place keeping `throughTurnId` and removing all subsequent turns via `session.rewound`. */
+  rewindAfter(sessionId: SessionId, throughTurnId: TurnId): { removedTurnIds: TurnId[]; seq: number };
   interrupt(sessionId: SessionId, turnId: TurnId): Promise<void>;
   stop(sessionId: SessionId): Promise<void>;
   has(sessionId: SessionId): boolean;
@@ -1298,6 +1301,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
         ...(foldedRewind.compactions === undefined ? {} : { compactions: foldedRewind.compactions }),
         ...(foldedRewind.markers === undefined ? {} : { markers: foldedRewind.markers }),
         ...(foldedRewind.forkedFrom === undefined ? {} : { inheritedTurns: foldedRewind.forkedFrom.inheritedTurns }),
+        todos: foldedRewind.todos ?? null,
       });
     }
     rpc.notifyTopic(topic, "turn/started", { sessionId, seq: saved.started.seq, turn });
@@ -2860,6 +2864,92 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     clearCacheState,
     disposeCacheWarmer() {
       cacheWarmer.dispose();
+    },
+    rewindAfter(sessionId, throughTurnId) {
+      if (turns.has(sessionId)) {
+        throw turnError(TurnErrorCode.alreadyRunning, "cannot rewind while a turn is running", {
+          sessionId,
+          turnId: throughTurnId,
+        });
+      }
+      store.requireSummary(sessionId);
+      const rawEvents = store.events(sessionId);
+      const activeEvents = projectActiveEvents(rawEvents);
+      const superseded = collectSupersededTurns(activeEvents);
+      const targetStart = activeEvents.find((evt) => evt.type === "turn.started" && evt.turnId === throughTurnId);
+      if (targetStart === undefined) {
+        throw turnError(TurnErrorCode.notFound, "the session has no such turn", {
+          sessionId,
+          turnId: throughTurnId,
+        });
+      }
+      if (superseded.has(throughTurnId)) {
+        throw turnError(TurnErrorCode.notEditable, "cannot rewind to a superseded turn", {
+          sessionId,
+          turnId: throughTurnId,
+        });
+      }
+      const targetEnd = activeEvents.find((evt) => evt.type === "turn.completed" && evt.turnId === throughTurnId);
+      if (targetEnd === undefined) {
+        throw turnError(TurnErrorCode.alreadyRunning, "cannot rewind to an unfinished turn", {
+          sessionId,
+          turnId: throughTurnId,
+        });
+      }
+      const removedTurnIds: TurnId[] = [];
+      let firstRemovedSeq = -1;
+      for (const evt of activeEvents) {
+        if (evt.type === "turn.started" && evt.seq > targetEnd.seq) {
+          if (firstRemovedSeq === -1) firstRemovedSeq = evt.seq;
+          removedTurnIds.push(evt.turnId);
+        }
+      }
+      const firstRemovedTurnId = removedTurnIds[0];
+      if (firstRemovedTurnId === undefined || firstRemovedSeq === -1) {
+        throw turnError(TurnErrorCode.notEditable, "there are no subsequent turns to rewind", {
+          sessionId,
+          turnId: throughTurnId,
+        });
+      }
+      const boundarySeq = activeWindowBoundarySeq(activeEvents);
+      if (firstRemovedSeq <= boundarySeq) {
+        throw turnError(TurnErrorCode.notEditable, "cannot rewind across a compaction or plan reset boundary", {
+          sessionId,
+          turnId: throughTurnId,
+        });
+      }
+
+      const time = now();
+      const written = store.write(sessionId, time, (append) =>
+        append({
+          type: "session.rewound",
+          turnId: null,
+          body: { fromTurnId: firstRemovedTurnId, keepThroughSeq: targetEnd.seq },
+        }),
+      );
+      const rewindSeq = written.result.seq;
+      cacheWarmer.cancel(sessionId);
+      cancelPrecompaction(sessionId);
+      lastStepFingerprints.delete(sessionId);
+
+      const postEvents = store.events(sessionId);
+      const folded = foldContent(sessionId, postEvents, undefined, {
+        resolveModelName: (id) => models.getModel(id)?.name,
+      });
+      rpc.notifyTopic(sessionTopic(sessionId), "session/rewound", {
+        sessionId,
+        seq: rewindSeq,
+        fromTurnId: firstRemovedTurnId,
+        removedTurnIds,
+        ...(folded.compactions === undefined ? {} : { compactions: folded.compactions }),
+        ...(folded.markers === undefined ? {} : { markers: folded.markers }),
+        ...(folded.forkedFrom === undefined ? {} : { inheritedTurns: folded.forkedFrom.inheritedTurns }),
+        todos: folded.todos ?? null,
+      });
+      rpc.notify("session/updated", { session: summaryOf(written.summary) });
+      emitSessionStats(sessionId);
+      emitContextUsageIfActive(sessionId, written.summary);
+      return { removedTurnIds, seq: rewindSeq };
     },
     async shutdown() {
       cacheWarmer.dispose();

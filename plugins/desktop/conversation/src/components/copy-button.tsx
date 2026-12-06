@@ -54,7 +54,13 @@ export function CopyButton({ label, copiedLabel, variant, disabled = false, onCo
   }
   return (
     <>
-      <IconActionButton tooltip={activeLabel} size="icon-xs" disabled={disabled} onClick={copy}>
+      <IconActionButton
+        tooltip={activeLabel}
+        size="icon-sm"
+        disabled={disabled}
+        className="rounded-full text-muted-foreground hover:text-foreground [&_svg]:size-3.5"
+        onClick={copy}
+      >
         {icon}
       </IconActionButton>
       {announcement}

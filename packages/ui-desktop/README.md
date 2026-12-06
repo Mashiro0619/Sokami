@@ -3,7 +3,7 @@
 `@sokami/ui-desktop` 是桌面的视觉系统：主题样式表（明暗两套语义令牌）、`cn()`、基础组件、几个组合组件和 `toast`。它是库，不是插件：没有 `apply`，不进组合，不接触 `ctx`。
 
 - 使用者：`apps/desktop` 的渲染入口（引入样式表、画启动视图）和全部桌面 GUI 插件。插件怎样使用它见[桌面插件规则](../../plugins/desktop/AGENTS.md)与[代码规范的样式一节](../../docs/conventions.md#样式)。
-- 依赖：`react`、`@base-ui/react`、`@shadcn/react`（对话滚动容器与澄清问卷）、`@fontsource-variable/geist`、`@fontsource-variable/geist-mono`、`class-variance-authority`、`cmdk`、`cn`、`lucide-react`、`react-resizable-panels`（可拖拽分栏）、`shiki`、`sonner`、`streamdown`、`@streamdown/cjk`、`@streamdown/code`；构建时需要 `tailwindcss`、`tw-animate-css`、`shadcn`（命令行工具，同时提供 `shadcn/tailwind.css`）。不依赖任何 `@sokami/*` 包。
+- 依赖：`react`、`@base-ui/react`、`@shadcn/react`（对话滚动容器与澄清问卷）、`@fontsource-variable/geist`、`@fontsource-variable/geist-mono`、`@tanstack/react-table`（v9 `DataTable`）、`class-variance-authority`、`cmdk`、`cn`、`embla-carousel-react`（多图 `Carousel`）、`input-otp`（8 位配对码 `InputOTP`）、`katex`、`lucide-react`、`mermaid`、`react-resizable-panels`（可拖拽分栏）、`recharts`（`Chart` 数据可视化）、`rehype-katex`、`remark-math`、`shiki`、`sonner`、`streamdown`、`@streamdown/cjk`、`@streamdown/code`；构建时需要 `tailwindcss`、`tw-animate-css`、`shadcn`（命令行工具，同时提供 `shadcn/tailwind.css`）。不依赖任何 `@sokami/*` 包。
 - 本文写什么：令牌的名字与取值、什么场合用哪个组件、Sokami 对组件库的源码改了什么。组件库自己的默认 props 不重抄（[组件库与规范的分工](../../docs/design/README.md#组件库与规范的分工)）；各平台一致的交互规则在[交互](../../docs/design/interaction.md)；一块界面的规格在拥有它的桌面插件的 README。
 
 本文的事实有三种来源，行文里分开写。“探针实测”是界面栈探针实际运行得到的结果，记录在[桌面界面技术栈](../../.agents/notes/implemented/architecture/2026-11-16-desktop-ui-stack.md)的“验证”一节。“读源码”是只读了生成代码或依赖的源码、没有运行。其余是设计上的决定。颜色、字号、圆角、阴影的取值是设计初值：令牌的名字和角色固定，取值在真实界面上看过才算定下来，规则见[规范怎么用](../../docs/design/README.md#规范怎么用)。
@@ -17,22 +17,27 @@ packages/ui-desktop/
   package.json
   components.json            shadcn 命令行工具的配置，手写
   src/
-    styles/theme.css         主题样式表：令牌、Tailwind 的主题映射、扫描范围
-    components/              shadcn add 生成的基础组件，一个组件一个文件
+    styles/theme.css         主题样式表：令牌（含 --chart-1..5、--sidebar-*）、Tailwind 的主题映射、扫描范围与流式消息微动效
+    styles/typeset.css       vendored 官方 shadcn/typeset 零优先级流式排版与 .typeset-chat/.typeset-compact/.typeset-docs 预设
+    styles/palettes.css      官方 6 套非默认 OKLCH 基础色盘（stone/zinc/mauve/olive/mist/taupe）与 [data-palette-swatch] 规则
+    components/              shadcn add 生成的 base-rhea 基础组件（55 个），一个组件一个文件
     composed/                Sokami 自己写的组合组件
       confirm-dialog.tsx
+      data-table.tsx         基于 TanStack Table v9 的可排序与全局搜索筛选表格
       details.tsx
       diff-view.tsx
       icon-action-button.tsx
       inline-rename-input.tsx
       markdown.tsx
       menu-entries.tsx
+      rich-blocks.tsx        离线 KaTeX 数学公式、严格模式 Mermaid 图表（含 XML DOM SVG 清洗）与沙箱 Artifact 预览块
       row-error.tsx
       setting-row.tsx
       subagent-orb.tsx
       trust-banner.tsx
       ui-provider.tsx
     hooks/use-lasting.ts     一件事持续够久了没有：等待超过 300ms 才显示进度
+    hooks/use-mobile.ts      响应式视口断点（<768px）检测，供 Sidebar 使用
     hooks/use-root-dark.ts   读根元素有没有 .dark 类
     lib/
       code-fence.ts          围栏代码块元信息解析与行号策略
@@ -45,12 +50,13 @@ packages/ui-desktop/
       utils.ts               cn()
 ```
 
-`exports` 有五条（示意；`./composed/*` 之外的四条取自探针，实测能通过类型检查与构建）：
+`exports` 有六条：
 
 ```json
 {
   "exports": {
     "./theme.css": "./src/styles/theme.css",
+    "./typeset.css": "./src/styles/typeset.css",
     "./components/*": "./src/components/*.tsx",
     "./composed/*": "./src/composed/*.tsx",
     "./lib/*": "./src/lib/*.ts",
@@ -61,16 +67,19 @@ packages/ui-desktop/
 
 | 引入路径 | 得到什么 |
 |---|---|
-| `@sokami/ui-desktop/theme.css` | 主题样式表，只由应用入口的 CSS 引入一次（[样式入口](#样式入口)） |
+| `@sokami/ui-desktop/theme.css` | 主题样式表（内置引入 `typeset.css` 与 `palettes.css`），只由应用入口的 CSS 引入一次（[样式入口](#样式入口)） |
+| `@sokami/ui-desktop/typeset.css` | 官方 `shadcn/typeset` 零优先级流式排版样式与桌面密度预设（`.typeset-chat` / `.typeset-compact` / `.typeset-docs`） |
 | `@sokami/ui-desktop/components/<文件名>` | 一个基础组件文件的全部具名导出，例如 `import { Button } from "@sokami/ui-desktop/components/button"`（[基础组件](#基础组件)） |
 | `@sokami/ui-desktop/components/sonner` | `Toaster` 与 `toast`（[toast](#toast)） |
 | `@sokami/ui-desktop/composed/confirm-dialog` | `ConfirmDialog` |
+| `@sokami/ui-desktop/composed/data-table` | `DataTable`、`DataTableColumnHeader`、`DataTableColumnDef`（TanStack Table v9） |
 | `@sokami/ui-desktop/composed/details` | `Details` |
 | `@sokami/ui-desktop/composed/diff-view` | `DiffView` |
 | `@sokami/ui-desktop/composed/icon-action-button` | `IconActionButton` |
 | `@sokami/ui-desktop/composed/inline-rename-input` | `InlineRenameInput` |
-| `@sokami/ui-desktop/composed/markdown` | `Markdown`、`markdownLabels` |
+| `@sokami/ui-desktop/composed/markdown` | `Markdown`、`MarkdownCitation`、`markdownLabels` |
 | `@sokami/ui-desktop/composed/menu-entries` | `DropdownMenuEntries`、`ContextMenuEntries` |
+| `@sokami/ui-desktop/composed/rich-blocks` | `MermaidBlock`、`MathFenceBlock`、`ArtifactPreviewCard` |
 | `@sokami/ui-desktop/composed/row-error` | `RowError` |
 | `@sokami/ui-desktop/composed/setting-row` | `SettingGroup`、`SettingRow` |
 | `@sokami/ui-desktop/composed/subagent-orb` | `SubagentOrb` |
@@ -82,15 +91,16 @@ packages/ui-desktop/
 | `@sokami/ui-desktop/lib/format` | `formatCompactTokens`、`formatExactTokens`、`resolveRootSessionId` |
 | `@sokami/ui-desktop/lib/motion` | `prefersReducedMotion`、`preferredScrollBehavior`（同步命令式 JS 滚动/光标闪烁与系统减少动效偏好） |
 | `@sokami/ui-desktop/lib/overlay` | `DEFAULT_COLLISION_PADDING`（`{ top: 36, right: 8, bottom: 8, left: 8 }`）、`FOCUS_RESTORE_SUPPRESS_MS`（`300`）、`markModalClosed`、`isModalFocusRestoring` |
-| `@sokami/ui-desktop/lib/plain-links` | `isWebUrl`、`isInPageLink`、`plainLinks` |
+| `@sokami/ui-desktop/lib/plain-links` | `MAX_WEB_URL_LENGTH`、`isWebUrl`、`isSafeExternalWebUrl`、`normalizeCitationUrl`、`formatSafeDisplayUrl`、`isInPageLink`、`plainLinks` |
 | `@sokami/ui-desktop/lib/utils` | `cn()`：合并条件类名，Tailwind 的冲突类后者胜出 |
 | `@sokami/ui-desktop/hooks/use-lasting` | `useLasting(active, delayMs?)`：`active` 持续满 `delayMs`（默认 `PROGRESS_DELAY_MS`，300）之后为 `true`，一结束就回到 `false`。各处“超过 300ms 才出现转圈”都用它 |
+| `@sokami/ui-desktop/hooks/use-mobile` | `useIsMobile(): boolean`（`<768px`） |
 | `@sokami/ui-desktop/hooks/use-root-dark` | `useRootDark(): boolean` |
 
 规则：
 
 - 没有 `"."` 入口。按文件引入，应用只打包用到的组件。
-- 插件不直接引入 `@base-ui/react`、`react-resizable-panels`、`sonner`、`cn`、`class-variance-authority`，只从本包引入。图标直接从 `lucide-react` 按名字引入（[图标](#图标)）。
+- 插件不直接引入 `@base-ui/react`、`@tanstack/react-table`、`embla-carousel-react`、`input-otp`、`react-resizable-panels`、`recharts`、`sonner`、`cn`、`class-variance-authority`，只从本包引入。图标直接从 `lucide-react` 按名字引入（[图标](#图标)）。
 - `src/components/` 只放 `shadcn add` 生成的文件，包内互相引用写包名路径（`@sokami/ui-desktop/components/button`），这是生成代码的原样（探针实测：没有相对导入，没有 `@/`）。Sokami 自己写的组件放 `src/composed/`，这样 Biome 对生成代码的局部放宽不会落到自己写的代码上，文件名也不会与 registry 撞上。
 - `exports` 的通配只匹配一种扩展名。`src/lib/`、`src/hooks/` 下出现 `.tsx` 文件时要为它加一条精确条目，并且排在通配之前。不能写成数组回退：探针实测 `"./lib/*": ["./src/lib/*.ts", "./src/lib/*.tsx"]` 时 `tsc` 通过而 `vite build` 失败，`exports` 写得对不对以构建为准。
 
@@ -106,7 +116,8 @@ packages/ui-desktop/
 - 加减这个类的是桌面插件 [`theme`](../../plugins/desktop/theme/README.md)，本包不决定用哪一套，也不保存主题设置。
 - `@custom-variant dark (&:is(.dark *));` 把 `dark:` 变体编译成 `:is(.dark *)` 选择器。探针实测：产物里 `prefers-color-scheme` 出现 0 次；用真实点击切换后，`body`、Card、toast 的计算样式立即变成深色的取值，组件源码没有改动。
 - 换取值不用改组件：`@theme inline` 让工具类直接引用变量（`.bg-card{background-color:var(--card)}`），变量在哪个作用域改，组件就跟着变（探针实测）。
-- 明暗的差异由令牌层与基础组件自身的官方 `dark:` 类共同表达。插件的组件不写 `dark:` 变体；`src/components/` 下的基础组件完整保留 shadcn 官方 `base-nova` 默认的 `dark:` 类（如输入框与描边按钮的 `dark:bg-input/30`、开关滑块的 `dark:data-checked:bg-primary-foreground` / `dark:data-unchecked:bg-foreground`、危险态的 `dark:bg-destructive/20`），确保深浅两套主题与 `ui.shadcn.com` 官方视觉质感一致。
+- 明暗的差异由令牌层与基础组件自身的官方 `dark:` 类共同表达。插件的组件不写 `dark:` 变体；`src/components/` 下的基础组件完整保留 shadcn 官方 `base-rhea` 默认的 `dark:` 类（如输入框与描边按钮的 `dark:bg-input/30`、开关滑块的 `dark:data-checked:bg-primary-foreground` / `dark:data-unchecked:bg-foreground`、危险态的 `dark:bg-destructive/20`），确保深浅两套主题与 `ui.shadcn.com` 官方视觉质感一致。
+- 基础色盘由根元素上的 `data-base-color` 属性控制（默认 `neutral` 使用 `theme.css`）；`src/styles/palettes.css` 定义官方其余 6 套 OKLCH 基础色盘（`stone`、`zinc`、`mauve`、`olive`、`mist`、`taupe`）的明暗覆写与 `[data-palette-swatch="..."]` 色点样式，插件内零硬编码色值。
 
 ### 颜色
 
@@ -144,6 +155,8 @@ packages/ui-desktop/
 | `--diff-add-bg` / `--diff-add-gutter` | `rgb(26 127 60 / 10%)` / `18%` | `rgb(115 189 139 / 13%)` / `22%` | `DiffView` 新增行与行号槽底色 |
 | `--diff-del-bg` / `--diff-del-gutter` | `rgb(177 52 40 / 9%)` / `16%` | `rgb(255 101 104 / 13%)` / `22%` | `DiffView` 删除行与行号槽底色 |
 | `--diff-hunk-bg` / `--diff-select-bg` | `rgb(11 98 214 / 7%)` / `15%` | `rgb(122 183 255 / 10%)` / `18%` | `DiffView` hunk 头与选区底色 |
+| `--sidebar-primary` / `--sidebar-primary-foreground` / `--sidebar-ring` | 官方 `Sidebar` 令牌 | 官方 `Sidebar` 令牌 | 侧栏主强调与焦点环（`theme.css` 定义，`palettes.css` 随色盘覆写） |
+| `--chart-1`–`--chart-5` | 官方明色 OKLCH 序列 | 官方暗色 OKLCH 序列 | `Chart` 数据可视化语义色（上下文 6 维度横向柱状图等） |
 | `--cm-tok-*`（9 项） | GitHub Light 语义色（见 `theme.css`） | GitHub Dark 语义色（见 `theme.css`） | CodeMirror 6 零重建主题语法高亮 |
 
 规则：
@@ -193,7 +206,7 @@ packages/ui-desktop/
 - 默认中文字体微软雅黑仍只有 Light / Regular / Bold 三个离散字重，中文层级依然优先靠字号与颜色区分。
 - 等宽字体的中文默认回退到微软雅黑（或用户指定的中文字体），不追求中英文严格 2:1 等宽。
 
-字号沿用 Tailwind 的默认阶梯，另加两个 Sokami 的字号。字号和行高成对使用，写一个工具类同时得到两者。
+字号沿用 Tailwind 的默认阶梯，另加三个 Sokami 的字号。字号和行高成对使用，写一个工具类同时得到两者。
 
 | 工具类 | 字号／行高 | 用途 |
 |---|---|---|
@@ -206,7 +219,7 @@ packages/ui-desktop/
 | `text-xl` | 20px／28px | 页面标题 |
 | `text-2xl` | 24px／32px | 空状态的大标题 |
 
-- `text-code` 与 `text-prose` 在 `@theme` 里定义：`--text-code: 0.8125rem; --text-code--line-height: 1.25rem; --text-prose: 0.9375rem; --text-prose--line-height: 1.625rem;`。这个写法没有经过探针，实现时确认生成了对应的工具类。
+- `text-ui-sm`、`text-code` 与 `text-prose` 在 `src/styles/theme.css` 的 `@theme` 里定义，并在 `src/lib/utils.ts` 中通过 `cn/config` 的 `createCn` 注册进 `theme.text`（由 `src/lib/utils.test.ts` 校验与 `@theme` 同步）。所有组件必须经 `@sokami/ui-desktop/lib/utils` 导入 `cn`，禁止直接 `from "cn"`，否则自定义字号会被误判为文字颜色并吞掉 `text-muted-foreground` 等颜色类。
 - 界面文字不小于 12px，承载主要内容的文字不小于 13px。对话正文用 15px：中文长文在 14px 下偏吃力。
 - 生成的基础组件用 `text-sm` 与 `text-xs`，不改。
 
@@ -237,12 +250,12 @@ packages/ui-desktop/
 | 工具类 | 取值 | 用途 |
 |---|---|---|
 | `rounded-sm` | 6px（基准的 0.6 倍） | 行内代码、键位提示、小徽标 |
-| `rounded-md` | 8px（0.8 倍） | 紧凑控件、菜单项、侧栏行、列表行 |
-| `rounded-lg` | 10px（1 倍） | 标准控件、菜单与弹出层的外框 |
-| `rounded-xl` | 14px（1.4 倍） | 卡片、代码块、对话框、用户消息气泡 |
-| `rounded-2xl` | 18px（1.8 倍） | 输入区 |
-| `rounded-3xl` | 22px（2.2 倍） | 对话消息气泡胶囊（`bubble`） |
-| `rounded-4xl` | 26px（2.6 倍） | 胶囊徽标（`badge`） |
+| `rounded-md` | 8px（0.8 倍） | 紧凑微件、表格滚动容器 |
+| `rounded-lg` | 10px（1 倍） | 内嵌小徽章与细节容器 |
+| `rounded-xl` | 14px（1.4 倍） | 菜单项、侧栏/目录导航行、紧凑列表项 |
+| `rounded-2xl` | 18px（1.8 倍） | 按钮、输入框、分段控件、菜单、代码块、表格外框（在 `h-8` 32px 下形成完整胶囊） |
+| `rounded-3xl` | 22px（2.2 倍） | 浮层（Popover / HoverCard / Select / DropdownMenu）与用户消息气泡（`bubble`） |
+| `rounded-4xl` | 26px（2.6 倍） | 卡片、对话框（`rounded-[min(var(--radius-4xl),24px)]`）与胶囊徽标（`badge`） |
 | `rounded-full` | 9999px | 胶囊、圆形按钮、状态点 |
 
 - 生成的基础组件已经各自选好了圆角，不改。上表给插件自己的元素用。
@@ -257,8 +270,8 @@ packages/ui-desktop/
 | 层 | 表达 |
 |---|---|
 | 贴在页面上的卡片、输入框 | 没有阴影，1px 的 `--border` 或 `--input` 描边 |
-| 菜单、弹出层 | `shadow-md` 加 `ring-1 ring-foreground/10`，这是生成代码的原样 |
-| 对话框 | 没有阴影：遮罩加 `ring-1 ring-foreground/10`，这是生成代码的原样 |
+| 菜单、弹出层 | `shadow-lg` 加 `ring-1 ring-foreground/5 dark:ring-foreground/10`，这是 `base-rhea` 生成代码的原样 |
+| 对话框 | `shadow-xl` 加 `ring-1 ring-foreground/5 dark:ring-foreground/10` 与遮罩 |
 | 停靠在窗口边上的浮层（桌面 `shell` 的侧栏浮层） | `shadow-lg` 加 `ring-1 ring-foreground/10`，这一组类就是“浮层阴影” |
 
 - 阴影用 Tailwind 的默认取值。深色下它几乎看不见，浮层靠 `--popover` 比下层更亮和那一圈描边区分。
@@ -307,7 +320,7 @@ toast 在所有层之上：Sonner 自带的样式给容器 `z-index: 999999999`�
 
 键盘焦点用 `--ring` 这个颜色表达，只在键盘操作时显示（`:focus-visible`）。
 
-- 基础组件的焦点样式是生成代码的原样（读源码）：`focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50`，即 1px 的描边变成 `--ring`，外面再加一圈 3px、50% 透明的 `--ring`。输入框也是这一组，不另有一套。
+- 基础组件的焦点样式统一为 `focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30`（`base-rhea` 默认值），即 1px 描边变为 `--ring`，外加一圈 3px、30% 透明的 `--ring`。输入框也是这一组，不另有一套。
 - 插件自己组合的可聚焦元素写 `outline-none` 加同样的三个类，并且要有 1px 的描边供它变色；没有可见描边的元素写 `border border-transparent`。
 - `--ring` 对四层基础表面的对比度见[对比度](#对比度)一节（浅色不低于 5.07，深色不低于 7.05），这是那一圈 1px 描边的对比度。外面 50% 的那一圈叠到表面上之后，浅色是 2.15 至 2.22，深色是 2.86 至 3.09（计算值），单看它达不到 3:1。焦点在两套主题下是否足够明显，在真实界面上确认；不够时把基础组件里的 `ring-ring/50` 改成 `ring-ring`。
 - 焦点与悬停、选中叠加时的要求见[控件状态](../../docs/design/interaction.md#控件状态)。
@@ -347,7 +360,7 @@ toast 在所有层之上：Sonner 自带的样式给容器 `z-index: 999999999`�
 
 原因：`@base-ui/react` 1.9.0 的 `useFocusableWhenDisabled` 对 Tab 以外的每个 keydown 调用 `preventDefault()`，而[命令分发](../../plugins/desktop/commands/README.md)把已被 `preventDefault()` 的按键当作控件处理过的按键，于是焦点停在这种按钮上时所有快捷键失效。在构建出的应用里看过（v0.1.0 W07，输入区的发送按钮，没有模型时不可用）：改之前焦点在它上面按 `Ctrl+,` 打不开设置；改之后能打开，`Enter` 与 `Space` 不触发点击，聚焦时提示“先添加一个模型”照常出现。
 
-列表行（侧栏的会话行、设置视图的目录行）用这张表：高 32px（`h-8`），`rounded-md`，水平内边距 8px（`px-2`），`text-sm`，标题单行截断。选中比悬停明显，因为 `--accent` 的透明度高于 `--muted`。
+列表行（侧栏的会话行、设置视图的目录行）用这张表：高 32px（`h-8`），`rounded-xl`，水平内边距 8px–12px（`px-2` / `px-3`），`text-sm` / `text-ui-sm`，标题单行截断。选中（`--accent` / `--sidebar-accent`）与悬停（`--muted`）在全部 7 套色盘的明暗两套下均保持明显阶差（由 `theme.test.ts` 回归校验）。
 
 ## 样式入口
 
@@ -382,7 +395,7 @@ toast 在所有层之上：Sonner 自带的样式给容器 `z-index: 999999999`�
 - 新增一个桌面插件不用改 CSS。反过来，放在 `plugins/desktop/` 下但没有装配进应用的插件，它的类名同样进产物。
 - 扫描按目录，不按引用：本包里没有被任何插件引入的组件，它的类也进 CSS。探针里 34 个组件全扫是 116 291 B，只扫用到的 5 个是 36 047 B。不为此维护一份按组件的 `@source` 清单。
 - `shadcn/tailwind.css` 来自 `shadcn` 这个 npm 包，它定义了 `data-open`、`data-closed`、`data-checked` 等 9 个自定义变体和 `scroll-fade-*`、`shimmer-*`、`no-scrollbar` 工具类。去掉这行 import 构建不报错，但这些类从产物里消失。所以 `shadcn` 必须留在本包的依赖里。
-- 相对 `shadcn init` 生成的样式表，`theme.css` 的改动：去掉 `@import "tailwindcss"`（挪到应用入口）；引入 `@fontsource-variable/geist` 与 `@fontsource-variable/geist-mono` 并通过 `--sokami-font-sans`/`--sokami-font-mono` 支持桌面 `theme` 动态覆写字体栈；加两条 `@source`；保留官方 Neutral 颜色并追加 `--success`/`--warning`/`--link`、删掉没有使用者的图表与侧栏主色变量；加两个字号和“减少动效”的规则。
+- 相对 `shadcn init` 生成的样式表，`theme.css` 的改动：去掉 `@import "tailwindcss"`（挪到应用入口）；引入 `@fontsource-variable/geist` 与 `@fontsource-variable/geist-mono` 并通过 `--sokami-font-sans`/`--sokami-font-mono` 支持桌面 `theme` 动态覆写字体栈；引入 `./typeset.css` 与 `./palettes.css`；加两条 `@source`；保留官方 Neutral 颜色、`--chart-1..5` 与 `--sidebar-*` 令牌并追加 `--success`/`--warning`/`--link`/`--agent-1..6`/`--diff-*`/`--cm-tok-*`；加两个字号、流式消息微动效 `sokami-message-enter`（160ms）和“减少动效”的规则。
 - Streamdown（`streamdown`、`@streamdown/cjk`、`@streamdown/code`）由本包的 `composed/markdown.tsx`（及配套 `lib/plain-links.ts`、`lib/code-fence.ts`）统一封装，供桌面 [`conversation`](../../plugins/desktop/conversation/README.md) 与 [`permissions`](../../plugins/desktop/permissions/README.md)（Plan Card）复用；其样式靠 `theme.css` 中的 `@source` 扫描构建产物（不加时标题、链接类不生成；加上增加约 12 311 B）。`streamdown/styles.css` 只有 `animated` 属性用的动画，不引入。
 - 两条指向 `node_modules` 的路径（Streamdown 的 `@source`、`shadcn/tailwind.css` 的解析）只在 pnpm 的 `nodeLinker: hoisted` 下验证过。
 - Biome 要开 `css.parser.tailwindDirectives`，否则 `theme.css` 与入口 CSS 里的 `@source`、`@custom-variant`、`@theme`、`@apply` 报解析错误。
@@ -391,7 +404,7 @@ toast 在所有层之上：Sonner 自带的样式给容器 `z-index: 999999999`�
 
 ### 内容安全策略
 
-页面的内容安全策略由 [`apps/desktop`](../../apps/desktop/README.md) 设置，取值与理由在[安全](../../docs/subsystems/security.md)。本包对它的要求只有 `style-src` 里的 `'unsafe-inline'`，原因只有 Sonner 一个。
+页面的内容安全策略由 [`apps/desktop`](../../apps/desktop/README.md) 设置，取值与理由在[安全](../../docs/subsystems/security.md)。本包对它的要求只有 `style-src` 里的 `'unsafe-inline'`，由 Sonner、`input-otp`（运行时注入 `<style id="input-otp-style">` 隐藏原生输入光标与选中底色）及桌面 `theme` 动态字体样式表（`<style id="sokami-custom-fonts">`）共同使用；`chart` 已做 CSP 安全改造，不注入 `<style>` 标签。
 
 - 探针实测（`style-src 'self' 'unsafe-inline'`、`script-src 'self'`）：Card、Button、Switch、Tabs、Alert、Dialog、Popover、DropdownMenu、对话滚动容器、toast、Streamdown 加代码高亮，违规 0 条。
 - 探针实测（把 `style-src` 收紧成 `'self'`）：违规只有 2 条，都来自 Sonner。Sonner 在被引入时往页面插一个 `<style>` 元素，不管有没有挂载 `Toaster`；它被拦下后 toast 失去定位和背景。其余组件、Streamdown 与 Shiki 照常：它们的行内样式经 React 设置，不受 `style-src-elem` 限制。
@@ -400,13 +413,13 @@ toast 在所有层之上：Sonner 自带的样式给容器 `z-index: 999999999`�
 
 ## 基础组件
 
-基础组件是 shadcn/ui 的 Base UI 版本（style `base-nova`）的源码，由 `shadcn add` 写进 `src/components/`。下表一行一个文件：什么场合用、Sokami 改了什么。组件的部件名和 props 以源码为准，这里不抄。
+基础组件是 shadcn/ui 的 Base UI 版本（style **`base-rhea`**，55 个原语、0 闲置）的源码，由 `shadcn add` 写进 `src/components/`。保持紧凑桌面高度（`h-8`/`h-7`）与柔和胶囊/卡片圆角（`rounded-2xl` 按钮/输入框/菜单/代码块、`rounded-3xl` 浮层/悬停卡、`rounded-[min(var(--radius-4xl),24px)]` 卡片/对话框）。下表一行一个文件：什么场合用、Sokami 改了什么。组件的部件名和 props 以源码为准，这里不抄。
 
-所有文件共同的改动：经 Biome 格式化；保留官方 `base-nova` 的 `dark:` 样式类；写死的英文文字改成由调用方传入（下表各行写明是哪个 prop）。组件自身不含界面文字，文字来自调用方的词典。
+所有文件共同的改动：经 Biome 格式化；保留官方 `base-rhea` 的 `dark:` 样式类；剥离注册表占位符；写死的英文文字改成由调用方传入（下表各行写明是哪个 prop）。组件自身不含界面文字，文字来自调用方的词典。
 
 | 文件 | 场合 | Sokami 改了什么 |
 |---|---|---|
-| `button` | 一切按钮。变体：`default`（一个视图里最主要的操作，最多一个）、`outline`、`outline-solid`（实心 `bg-background` 描边）、`secondary`（普通操作）、`ghost`（工具栏、与内容并排的操作）、`destructive`（柔和危险态）、`destructive-solid`（实心高危确认）、`link`。尺寸：`default` 32px、`sm` 28px、`xs` 24px、`lg` 36px；只有图标的正方形 `icon` 32px、`icon-sm` 28px、`icon-xs` 24px、`icon-lg` 36px | `disabled` 加 `focusableWhenDisabled` 由本包处理，不交给 Base UI（[控件状态的样式](#控件状态的样式)）；过渡限定于颜色/背景/边框/阴影/变换/透明度（`duration-100`）；`outline-solid` / `destructive-solid` 消除插件 `!important` 覆盖。只有图标的按钮由调用方给 `aria-label` 并包一层 Tooltip |
+| `button` | 一切按钮。变体：`default`（一个视图里最主要的操作，最多一个）、`outline`、`outline-solid`（实心 `bg-background` 描边）、`secondary`（普通操作）、`ghost`（工具栏、与内容并排的操作）、`plain`（无背景悬停的透明触发器，避免 `ghost` 的 `dark:hover:bg-muted/50` 穿透插件行容器）、`destructive`（柔和危险态）、`destructive-solid`（实心高危确认）、`link`。尺寸：`default` 32px、`sm` 28px、`xs` 24px、`lg` 36px；只有图标的正方形 `icon` 32px、`icon-sm` 28px、`icon-xs` 24px、`icon-lg` 36px | 透传 `data-variant={variant}` 以匹配 `ButtonGroup` 的 `has-[>[data-variant=outline]]` 规则；`disabled` 加 `focusableWhenDisabled` 由本包处理，不交给 Base UI（[控件状态的样式](#控件状态的样式)）；过渡限定于颜色/背景/边框/阴影/变换/透明度（`duration-100`）；`outline-solid` / `destructive-solid` / `plain` 消除插件 `!important` 与 `dark:` 覆盖。只有图标的按钮由调用方给 `aria-label` 并包一层 Tooltip |
 | `input` | 单行文本 | 无 |
 | `textarea` | 多行文本；设置里的等宽原文加 `font-mono text-code` | 无 |
 | `input-group` | 带前置图标、后置操作或上下扩展栏的输入组合（对话输入区卡片、设置搜索栏、API Key 显隐） | 禁用样式只在输入控件本身被禁用时出现；点 addon 空白处同时兼容聚焦 `input` 与 `textarea`；位于 `combobox-content` 内部时抑制重复的焦点环与外描边；支持 `surface?: "default" \| "card" \| "background"` |
@@ -431,11 +444,11 @@ toast 在所有层之上：Sonner 自带的样式给容器 `z-index: 999999999`�
 | `avatar` | 实体/模型服务头像或首字母标识（`Avatar`、`AvatarImage`、`AvatarFallback`、`AvatarBadge`、`AvatarGroup`、`AvatarGroupCount`） | 无 |
 | `button-group` | 相邻按钮与分裂按钮组合（`ButtonGroup`、`ButtonGroupSeparator`、`ButtonGroupText`） | 无 |
 | `tabs` | 水平或垂直标签页（工作台面板栏、设置目录、终端多标签、Git/Hooks/Memory/Skills 视图切换） | `TabsList` 与 `TabsTrigger` 改为匹配自身 `data-horizontal:` / `data-vertical:` 防止嵌套穿透；新增 `variant="pill"` 与 `size?: "default" \| "sm" \| "auto"` |
-| `table` | 结构化可横向滚动表格（对话 Markdown 表格等） | 外层 `[data-slot="table-container"]` 带 `tabIndex={0}` 与焦点环，支持键盘横向滚动 |
+| `table` | 结构化可横向滚动表格（对话 Markdown 表格等） | 外层 `[data-slot="table-container"]` 启用 `overflow-x-auto` 与焦点环（依赖 Chromium 130+ 原生可滚容器键盘聚焦，避免无溢出表格产生多余 Tab 停靠点） |
 | `radio-group` | 互斥单选组（数据目录迁移模式选择卡等） | 无 |
 | `accordion` | 纵向堆叠的手风琴折叠区（设置页提示词/记忆/技能展开区） | 单一 `ChevronDownIcon` 150ms 旋转过渡；面板使用 `--accordion-panel-height` 150ms `ease-out` 高度过渡 |
 | `skeleton` | 脉冲加载占位骨架 | 无 |
-| `command` | 命令面板与可搜索列表（`Command`、`CommandDialog`、`CommandInput`、`CommandList`、`CommandEmpty`、`CommandGroup`、`CommandItem`、`CommandSeparator`、`CommandShortcut`） | 对齐官方 `base-nova`；`CommandDialog` 的 `title`/`description`/`closeLabel` 改为必填本地化 prop，支持 `topLevelOverlay?: boolean`（标 `data-sokami-overlay="top-level"`）与 `onKeyDown` 透传到 `DialogContent`，且将 `DialogHeader` 置于 `DialogContent` 内保证读屏可达；`CommandInput` 支持 `endAddon`；选中态使用 `bg-accent text-accent-foreground` |
+| `command` | 命令面板与可搜索列表（`Command`、`CommandDialog`、`CommandInput`、`CommandList`、`CommandEmpty`、`CommandGroup`、`CommandItem`、`CommandSeparator`、`CommandShortcut`） | 对齐官方 `base-rhea`；`CommandDialog` 的 `title`/`description`/`closeLabel` 改为必填本地化 prop，支持 `topLevelOverlay?: boolean`（标 `data-sokami-overlay="top-level"`）与 `onKeyDown` 透传到 `DialogContent`，且将 `DialogHeader` 置于 `DialogContent` 内保证读屏可达；`CommandInput` 支持 `endAddon`；选中态使用 `bg-accent text-accent-foreground` |
 | `spinner` | 转圈，颜色跟随文字，只在真的有操作在进行时出现 | `aria-label="Loading"` 改成 prop `label?: string`：传了就是 `role="status"` 加这个名称；不传就是 `aria-hidden="true"`，用在已经有文字说明的按钮里 |
 | `kbd` | 键位提示与键位组（`Kbd`、`KbdGroup`） | 无 |
 | `separator` | 分隔线 | 无 |
@@ -455,7 +468,11 @@ toast 在所有层之上：Sonner 自带的样式给容器 `z-index: 999999999`�
 | `code-block` | 对话 Markdown 围栏代码块、工具输出、统一 diff 与只读提示词预览等结构化代码/原文块（`CodeBlock`、`CodeBlockHeader`、`CodeBlockTitle`、`CodeBlockActions`、`CodeBlockCopyButton`、`CodeBlockContent`、`CodeBlockLine`、`CodeBlockFooter`） | 对齐 `ui.shadcn.com` 官网对话页的无硬框线柔和底色（`bg-muted`、`rounded-2xl`/`rounded-xl`）与圆形无框悬停操作按钮（`rounded-full`，无顶栏悬浮态按变体用同色磨砂胶囊替代黑底描边）；`CodeBlockCopyButton` 写死的英文改为必填 prop `copyLabel`、`copiedLabel`（另支持可选 `disabledLabel`）并内置 Tooltip；`CodeBlockLine` 的 `added` 变体用 `--success` 语义令牌；Markdown 围栏高亮由 `conversation` 结合 `@streamdown/code` 逐行喂入 `CodeBlockLine` |
 | `questionnaire` | 模型提问澄清栏（`Questionnaire`、`QuestionnaireProgress`、`QuestionnaireItem`、`QuestionnaireTitle`、`QuestionnaireDescription`、`QuestionnaireChoices`、`QuestionnaireChoice`、`QuestionnaireChoiceDescription`、`QuestionnaireInput`、`QuestionnaireError`、`QuestionnaireActions`、`QuestionnairePrevious`、`QuestionnaireSkip`、`QuestionnaireNext`、`QuestionnaireSubmit`） | 移除四个导航按钮写死的英文回退文字，由调用方传入本地化标签 |
 | `message-scroller` | 对话记录的滚动容器，由桌面 `conversation` 使用 | `MessageScrollerViewport` 的 `aria-label` 改为必填；`MessageScrollerButton` 里写死的 `Scroll to end`、`Scroll to start` 改成必填的 prop `label` |
-| `sonner` | 全应用唯一的 toast 容器 | 见 [toast](#toast) |
+| `input-otp` | 分格一次性验证码 / 8 位远程配对码（`InputOTP`、`InputOTPGroup`、`InputOTPSlot`、`InputOTPSeparator`，再导出 `REGEXP_ONLY_*`） | 支持 `readOnly` 上下文抑制激活焦点环与假光标、`group/input-otp` 联动兄弟 `<input aria-invalid="true">` 错误描边，以及非首格激活态无抖动左侧 1px `before:` 边框补齐（基于 `input-otp@1.5.0`；运行时注入 `<style id="input-otp-style">`） |
+| `carousel` | 多图灯箱与横/纵向轮播（`Carousel`、`CarouselContent`、`CarouselItem`、`CarouselPrevious`、`CarouselNext`、`CarouselApi`） | 冒泡阶段 `onKeyDown`（忽略修饰键/IME/可编辑与方向键交互目标）、支持 `opts.axis === "y"` 垂直轴与 RTL 镜像、卸载时 cleanup 调用 `setApi(undefined)`、`useMemo` 稳定 context，并为 `CarouselPrevious`/`CarouselNext` 新增本地化 `label` prop（基于 `embla-carousel-react@8.6.0`） |
+| `chart` | 数据可视化图表容器与浮层提示（`ChartContainer`、`ChartTooltip`、`ChartTooltipContent`、`ChartLegend`、`ChartLegendContent`，再导出常用 Recharts 原语） | **CSP 安全改造**：移除 `dangerouslySetInnerHTML` 内联 `<style>`，改为 React 内联 `style` 注入 `--color-*` 变量并结合 `useRootDark()` 响应明暗切换；先过滤 `type !== "none"`、正确渲染数字型 `label` 与 `0`、修复 `hideIcon` 仍画色块并补齐 `item.value` 回退与 `min-w-0`（基于 `recharts@3.8.0`） |
+| `sidebar` | 可折叠图标导航侧栏（如设置弹窗 `sidebar-13` 模式） | 去除不适用于 Electron 的 `document.cookie` 写入；修复 `variant="outline"` 的 Tailwind v4 `var(--sidebar-*)`（去 `hsl(...)`）与 `SidebarSeparator` `data-horizontal:w-auto`；修复非受控 `onOpenChange` 更新与 `Ctrl/Cmd+B` 大小写/修饰键/IME/模态守卫；`SidebarProvider`/`Sidebar` 自动联动 `contained` 并支持 `keyboardShortcut`、`responsive`、移动 `Sheet` `modal` 与本地化 `mobileTitle`/`mobileDescription`/`label`；折叠 `offcanvas` 与图标态 `SidebarGroupLabel` 补 `inert` 与 `pointer-events-none`；`SidebarMenuSkeleton` 改用 `useId()` 确定性宽度 |
+| `sonner` | 全应用唯一的 toast 容器 | 见 [toast](#toast)（圆角同步为 `--radius-2xl`） |
 
 Alert 的 `warning` 变体是在 `alert.tsx` 的 `cva` 里加一个键，照 `destructive` 的写法换成 `warning` 令牌（取自探针，实测通过类型检查并生成了对应的规则）：
 
@@ -476,17 +493,19 @@ variant: {
 - 对话滚动容器必须显式传 `autoScroll`，它默认是 `false`（读源码）。探针实测：传了之后内容增长时一直贴底；用户向上滚 240px 后停止跟随并显示“回到底部”按钮，继续增长时位置不动；点按钮回到底部并恢复跟随；不传时内容增长而视口不动。离底部 8px 以内算在底部（`scrollEdgeThreshold` 的默认值，读源码）。消息项带 `content-visibility: auto`，没进过视口的消息用估计高度。行为在 `@shadcn/react` 的 `./message-scroller` 入口里，这个包还在 0.x，版本精确锁定。
 - 探针页面里放过、在引擎里读过 DOM 与计算样式的组件是 Button、Card、Switch、Tabs、Alert、Dialog、Popover、DropdownMenu、对话滚动容器、toast。Tooltip、ContextMenu、Select、Combobox、ScrollArea、ToggleGroup 等只确认了类型检查、lint 与构建通过，表里关于它们的行为是按组件库的文档写的。
 - `alert-dialog` 同时带 `data-sokami-modal-blocking=""` 标记不可经遮罩关闭的阻塞确认框；全部 7 类 Positioner 浮层（`tooltip`、`hover-card`、`popover`、`dropdown-menu`、`select`、`context-menu`、`combobox`）共用 `DEFAULT_COLLISION_PADDING`（`top: 36`），避开 Windows 32px `titleBarOverlay` 系统按钮区。
-- 页面的内容安全策略允许 `style-src 'unsafe-inline'`，由 Sonner 运行时插入样式与桌面 `theme` 动态注入 `<style id="sokami-custom-fonts">` 使用。
+- 页面的内容安全策略允许 `style-src 'unsafe-inline'`，由 Sonner、`input-otp`（`<style id="input-otp-style">`）运行时插入样式与桌面 `theme` 动态注入 `<style id="sokami-custom-fonts">` 使用。
 
 ## 组合组件
 
-组合组件是 Sokami 用基础组件拼出来、多个插件共用的组件，在 `src/composed/`：`Details`、`DiffView`、`IconActionButton`、`InlineRenameInput`、`Markdown`、`DropdownMenuEntries` / `ContextMenuEntries`、`RowError`、`SettingGroup` / `SettingRow`、`SubagentOrb`、`UiProvider`。它们同样不含界面文字：`Details` 的四个固定用词由 `UiProvider` 的 `labels` 给，其余文字由调用方传入。
+组合组件是 Sokami 用基础组件拼出来、多个插件共用的组件，在 `src/composed/`：`ConfirmDialog`、`DataTable`、`Details`、`DiffView`、`IconActionButton`、`InlineRenameInput`、`Markdown`、`DropdownMenuEntries` / `ContextMenuEntries`、`MermaidBlock` / `MathFenceBlock` / `ArtifactPreviewCard`（`rich-blocks.tsx`）、`RowError`、`SettingGroup` / `SettingRow`、`SubagentOrb`、`TrustBanner`、`UiProvider`。它们同样不含界面文字：`Details` 的四个固定用词由 `UiProvider` 的 `labels` 给，其余文字由调用方传入。
 
 - `ConfirmDialog`：基于官方 `AlertDialog` 的破坏性/不可逆操作确认框；默认焦点落在取消按钮（`initialFocus={cancelRef}`）、异步确认期间锁定不可关闭并用 `useLasting(300ms)` 延迟显示 `Spinner`。
+- `DataTable`：基于 `@tanstack/react-table@9.3.1`（`tableFeatures` + `useTable` + `<table.FlexRender />`）的可排序、可列筛选与全局搜索筛选表格，配套 `DataTableColumnHeader`（支持三态排序重置与 Shift 多列排序、`aria-sort`）与 `InputGroup` 搜索栏；传入自定义 `filterFn` 时前置 `useMemo` 过滤以兼容纯展示列与动态闭包。
 - `IconActionButton`：内置 `Tooltip` 与自动 `aria-label` 的图标按钮；`wrapDisabledTooltip` 默认 `true`（禁用态仍可悬停查看原因，置于 `<ButtonGroup>` 内时传 `false`）。
 - `InlineRenameInput`：行内重命名输入框（自动聚焦/全选、IME 组字保护、`Enter`/失焦提交、`Esc` 取消、编辑即清除旧错）；`floatingError` 经非抢焦点 Portal `Popover` 锚定输入框展示错误，避免被 `overflow-hidden` 裁切。
-- `Markdown`：基于 Streamdown + `CodeBlock` + `@streamdown/code` 的安全 Markdown 渲染器（禁原始 HTML、禁外链图片、校验 http(s)/页内链接、浅色代码注释 `#57606a` 满足 WCAG AA）。
+- `Markdown`：基于 Streamdown + `shadcn/typeset`（`.typeset-chat`/`.typeset-compact`，经无样式语义标签覆写与 `space-y-0` + `revert-layer` 剥离 Streamdown `@layer utilities` 覆盖）+ `CodeBlock` + `@streamdown/code` + KaTeX + Mermaid 的安全 Markdown 渲染器（禁原始 HTML、禁外链图片、消除 `[![alt](img)](url)` 嵌套 `<a>`、凭据拒绝与敏感查询参数 `REDACTED` 脱敏、支持可选 `citations` 映射将匹配的网页链接渲染为可折行带 `HoverCard` 摘要预览的胶囊行内引用、表格外包 `not-typeset rounded-2xl first:mt-0`）。
 - `DropdownMenuEntries` / `ContextMenuEntries`：将 `ActionMenuEntry[]` 统一渲染为下拉菜单或右键菜单项与分隔线。
+- `rich-blocks`：`MermaidBlock`（strict 模式 + XML DOM SVG 清洗与放大灯箱）、`MathFenceBlock`（离线 KaTeX `trust: false`）与 `ArtifactPreviewCard`（无同源隔离沙箱 HTML/SVG 预览）。
 - `SubagentOrb`：按 `seed` 生成的确定性子 Agent 几何徽标，仅使用 `--agent-1`–`--agent-6` 令牌。
 - `TrustBanner`：统一的 Trust-by-Digest 安全确认横幅（复用 `Alert`、`Badge`、`Button`），响应式弹性排版避免窄栏裁切动作按钮，供 `skills`、`mcp`、`hooks`、`diagnostics` 共用。
 
@@ -589,7 +608,7 @@ toast 用 Sonner。`Toaster` 与 `toast` 都从 `@sokami/ui-desktop/components/s
 - 内部配置固定为 `position="bottom-right" offset={{ bottom: bottomOffset, right: inset }} visibleToasts={3} duration={3500} closeButton`：统一 `300px` 等宽（`--width: 300px`，`max-w-[calc(100vw-2rem)]`）使堆叠对齐；带 `closeButton` 可随时手动关闭；避开顶部设置 `×` 与工作台 `统一 | 分栏` 控件，也不遮挡设置弹窗左下导航。
 - 各语义状态图标使用 `text-success` / `text-warning` / `text-destructive` 语义令牌。
 - 明暗跟根元素的 `.dark` 类。`Toaster` 没有 `theme` 参数，不依赖 `next-themes`，也不需要任何插件把主题传进来。
-- toast 的底色、文字、描边取语义令牌：`sonner.tsx` 把 Sonner 的 `--normal-bg`、`--normal-text`、`--normal-border` 接到 `--popover`、`--popover-foreground`、`--border`，圆角接到 `--radius`；`theme={useRootDark() ? "dark" : "light"}` 同步 `data-sonner-theme`。
+- toast 的底色、文字、描边取语义令牌：`sonner.tsx` 把 Sonner 的 `--normal-bg`、`--normal-text`、`--normal-border` 接到 `--popover`、`--popover-foreground`、`--border`，圆角接到 `--radius-2xl`；`theme={useRootDark() ? "dark" : "light"}` 同步 `data-sonner-theme`。
 - Sokami 不用 `richColors`、`invert`。`toast` 是 Sonner 的 `toast` 原样再导出；调用方传已本地化的文字，带操作的 toast 传 `action` 并把 `duration` 设为 `8000`。
 - 什么情况用 toast、为什么错误不只放在 toast 里，见[反馈](../../docs/design/interaction.md#反馈)。
 
@@ -616,7 +635,7 @@ toast 用 Sonner。`Toaster` 与 `toast` 都从 `@sokami/ui-desktop/components/s
 3. 格式化与自动修复。在仓库根运行 `pnpm exec biome check --write packages/ui-desktop/src`。
 4. 类型检查。运行 `pnpm typecheck`。出现 TS2375 或 TS2379 时按下面“严格 TypeScript”的写法改。
 5. Lint。运行 `pnpm lint`。有剩余时按下面“Biome”的原则处理。
-6. 手改。逐项看：`src/lib/`、`src/hooks/` 下有没有新增的 `.tsx` 文件，有就给 `exports` 加精确条目；`package.json` 的依赖有没有变、是不是精确版本；`theme.css` 有没有被改动；写死的英文文字改成 prop；保留官方 `base-nova` 的 `dark:` 类；在[基础组件](#基础组件)的表里加一行。
+6. 手改。逐项看：`src/lib/`、`src/hooks/` 下有没有新增的 `.tsx` 文件，有就给 `exports` 加精确条目；`package.json` 的依赖有没有变、是不是精确版本；`theme.css` 有没有被改动；写死的英文文字改成 prop；保留官方 `base-rhea` 的 `dark:` 类；在[基础组件](#基础组件)的表里加一行。
 7. 构建。运行 `pnpm build`，并且要有代码真的引入了新组件：`exports` 漏了条目时类型检查可能发现不了。
 
 之后在明暗两套主题下把新组件的全部状态看一遍（[界面的人工检查](../../docs/testing.md#界面的人工检查)）。
@@ -624,7 +643,7 @@ toast 用 Sonner。`Toaster` 与 `toast` 都从 `@sokami/ui-desktop/components/s
 要避开的：
 
 - 非交互地运行第 2 步会静默失败。探针实测：`pnpm exec shadcn add tabs sheet -y` 在没有终端输入的环境里停在“是否覆盖 `button.tsx`”的提问上，退出码是 0，只写出了 `tabs.tsx`，没有任何报错；`-y` 不回答这个提问。在脚本或 Agent 的命令行里写 `printf 'n\n' | pnpm exec shadcn add <组件名> -y`（每个提问喂一个 `n`），跑完核对文件确实生成了。
-- `shadcn init` 与 `shadcn apply` 在本包里不能用（探针实测：报找不到受支持的框架）。`components.json` 是手写的：`style` 为 `base-nova`，`tailwind.css` 指向 `src/styles/theme.css`，`aliases` 用包自引用（`@sokami/ui-desktop/components`、`@sokami/ui-desktop/lib`、`@sokami/ui-desktop/hooks`）。命令行工具按 `package.json` 的 `exports` 解析这些别名，不需要 tsconfig 的 `paths`。
+- `shadcn init` 与 `shadcn apply` 在本包里不能用（探针实测：报找不到受支持的框架）。`components.json` 是手写的：`style` 为 `base-rhea`，`tailwind.css` 指向 `src/styles/theme.css`，`aliases` 用包自引用（`@sokami/ui-desktop/components`、`@sokami/ui-desktop/lib`、`@sokami/ui-desktop/hooks`）。命令行工具按 `package.json` 的 `exports` 解析这些别名，不需要 tsconfig 的 `paths`。
 - 更新一个已有组件到 registry 的新版本没有自动的办法：在临时目录里生成新版，与仓库里的文件对比后手工合并。探针没有执行过 `--overwrite`。
 
 严格 TypeScript。根 tsconfig 开着 `exactOptionalPropertyTypes`，生成代码里“把可能是 `undefined` 的值传给可选属性”的地方报 TS2375 或 TS2379。探针里 34 个组件只有两行：

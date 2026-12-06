@@ -1,7 +1,19 @@
 import type { ExecutorActivityStatus, Item, PlanProposalStatus, ToolCallItem } from "@sokami/host-sessions/protocol";
-import { AlertCircle, Bot, ChevronRight, FileText, Loader2, Wrench } from "lucide-react";
+import {
+  AlertCircle,
+  Bot,
+  Check,
+  ChevronRight,
+  CircleDashed,
+  CircleDot,
+  FileText,
+  ListTodo,
+  Loader2,
+  Wrench,
+} from "lucide-react";
 import { useMemo, useState } from "react";
 import type { WebMessageKey } from "../i18n.ts";
+import { extractTodoFromItem } from "../session-reducer.ts";
 import { MarkdownView } from "./markdown-view.tsx";
 
 interface ItemViewProps {
@@ -62,13 +74,72 @@ function CollapsibleThinking({ text, label }: { readonly text: string; readonly 
   );
 }
 
-function ToolCallCard({ item, t }: { readonly item: ToolCallItem; readonly t: (key: WebMessageKey) => string }) {
-  const [open, setOpen] = useState(item.status === "running" && (item.outputPreview?.length ?? 0) > 0);
+function ToolCallCard({
+  item,
+  t,
+}: {
+  readonly item: ToolCallItem;
+  readonly t: (key: WebMessageKey, params?: Record<string, string | number>) => string;
+}) {
+  const [open, setOpen] = useState(false);
   const badge = toolBadge(item, t);
   const formattedArgs = useMemo(() => JSON.stringify(item.arguments, null, 2), [item.arguments]);
   const finalOutput =
     item.content?.map((part) => (part.type === "text" ? part.text : `[image:${part.mimeType}]`)).join("\n") ??
     item.outputPreview;
+
+  if (item.toolName === "todo_write" && item.status === "completed" && item.isError !== true) {
+    const snap = extractTodoFromItem(item, "trn_view" as never);
+    if (snap === null) {
+      return (
+        <div className="flex items-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-muted">
+          <ListTodo className="size-3.5 shrink-0" aria-hidden="true" />
+          <span>{t("chat.todoCleared")}</span>
+        </div>
+      );
+    }
+    if (snap !== undefined) {
+      const done = snap.todos.filter((entry) => entry.status === "completed").length;
+      return (
+        <div className="rounded-lg border border-border bg-surface text-xs">
+          <button
+            type="button"
+            aria-expanded={open}
+            onClick={() => setOpen((v) => !v)}
+            className="flex w-full items-center gap-1.5 px-3 py-1.5 text-left text-fg hover:bg-surface-2"
+          >
+            <ChevronRight
+              className={`size-3.5 shrink-0 text-muted transition-transform ${open ? "rotate-90" : ""}`}
+              aria-hidden="true"
+            />
+            <ListTodo className="size-3.5 shrink-0 text-muted" aria-hidden="true" />
+            <span className="truncate font-medium">{t("chat.todoUpdated", { done, total: snap.todos.length })}</span>
+          </button>
+          {open ? (
+            <div className="border-t border-border bg-bg/60 px-3 py-2">
+              {snap.explanation ? <p className="mb-1.5 text-muted">{snap.explanation}</p> : null}
+              <ul className="flex flex-col gap-1">
+                {snap.todos.map((entry) => (
+                  <li key={entry.content} className="flex items-start gap-2">
+                    {entry.status === "completed" ? (
+                      <Check className="mt-0.5 size-3.5 shrink-0 text-ok" aria-hidden="true" />
+                    ) : entry.status === "in_progress" ? (
+                      <CircleDot className="mt-0.5 size-3.5 shrink-0 text-accent" aria-hidden="true" />
+                    ) : (
+                      <CircleDashed className="mt-0.5 size-3.5 shrink-0 text-muted" aria-hidden="true" />
+                    )}
+                    <span className={entry.status === "completed" ? "text-muted line-through" : "text-fg"}>
+                      {entry.content}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+        </div>
+      );
+    }
+  }
 
   return (
     <div className="rounded-lg border border-border bg-surface text-xs">

@@ -2,7 +2,6 @@
 // the model supports.
 
 import type { ReasoningLevel } from "@sokami/host-models/protocol";
-import { Brain } from "lucide-react";
 import type { ControlProps } from "../entries.ts";
 import { levelOptions, showsReasoning } from "../picker.ts";
 import { RadioOptionControl } from "./radio-option-control.tsx";
@@ -22,11 +21,11 @@ export function ReasoningControl({ target, t, useConnection, useSelection, onSel
           options: levelOptions(model),
           unsupported,
           ariaLabel: t("models.level.label", { level: levelName }),
+          prefixLabel: t("models.level.prefix"),
           buttonLabel: t("models.level.button", { level: levelName }),
           tooltip: unsupported
             ? t("models.level.unsupported", { level: levelName })
             : t("models.level.label", { level: levelName }),
-          icon: <Brain aria-hidden="true" className="size-3.5 text-muted-foreground" />,
           menuMinWidthClass: "min-w-36",
           optionLabel: (level: ReasoningLevel) => t(`models.reasoning.${level}`),
           onCommit: (level: ReasoningLevel) => {

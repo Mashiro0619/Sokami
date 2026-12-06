@@ -193,9 +193,15 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     }
   };
 
-  const openFile = (projectId: ProjectId, relPath: string, options?: OpenWorkspaceFileOptions): void => {
+  const openFile = (projectId: ProjectId | null, relPath: string, options?: OpenWorkspaceFileOptions): void => {
+    if (projectId === null && options?.sessionId === undefined) return;
+    if (options?.sessionId !== undefined) {
+      openWorkspaceFile(projectId, relPath, options);
+      return;
+    }
     const activeScope = panel.scopeSource.getSnapshot();
     const useWorktreeSession =
+      projectId !== null &&
       activeScope.projectId === projectId &&
       activeScope.sessionId !== null &&
       activeScope.workspacePath !== null &&

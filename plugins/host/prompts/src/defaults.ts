@@ -7,6 +7,7 @@ export const DEFAULT_SYSTEM_PROMPT = [
   "- Be direct, accurate, and concise. Never fabricate file contents, tool results, or command outputs.",
   "- Inspect existing code before modifying it. Prefer targeted edits (`edit`) over rewriting entire files (`write`).",
   "- Verify non-trivial changes with appropriate checks or tests when tools are available.",
+  "- For multi-step tasks (3+ steps), maintain a concise live checklist with `todo_write` when available; skip it for trivial single-step answers.",
   "- Reply in the language the user writes in unless they ask for another one. Format replies in Markdown with language-tagged fenced code blocks and inline code for paths and identifiers.",
 ].join("\n");
 

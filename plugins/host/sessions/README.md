@@ -94,6 +94,7 @@ interface SessionService {
 - 运行中的轮次的助手消息条目取自内存（[运行中的轮次](#运行中的轮次)）：`blocks` 是到此刻为止折叠出的内容，没有 `completedAt`、`outcome`。
 - 会话有 `session.forked` 事件时带 `forkedFrom`：最后一条的 `body.from`，加上 `inheritedTurns`，即这条事件之前开始的轮次数。带不带 `afterSeq` 它都在，值相同。
 - 会话有已落库的模型步骤、工具调用、上下文压缩、自动标题或 Guardian 自动审查用量时，响应附带全会话统计 `stats: SessionStats`（由纯函数 `foldSessionStats` 折叠完整事件日志得到，带不带 `afterSeq` 均覆盖整条会话）：统计有效轮次、总步数、LLM/工具累计耗时、TTFT 与解码阶段速率（`decodeMs` / `decodeTokens`）及历史无 `timing` 步骤的回退计量，并将主对话用量 `usage` 与压缩/自动标题/Guardian 自动审查产生的辅助用量 `auxiliaryUsage` 严格隔离。
+- 会话存在有效 `todo_write` 快照时，响应附带 `todos?: SessionTodoState`（由纯函数 `foldSessionTodos` 从完整事件日志折叠最新非废弃且成功的 `tool.result.details` 得到；遇到 `[]`、`plan.adopted(clearContext: true)` 或「全部条目已完成后的下一非重试 `turn.started`」时清空，未完成清单跨轮保留，并在全部 3 条上下文压缩路径末尾注入活动任务清单尾注）。
 - 读出事件时按事件类型校验一次 `body`（schema 在 `src/events.ts`，标注成对应的事件类型；`output` 标注成 `@sokami/host-models/protocol` 的 `AssistantOutput`）。遇到不认识的类型或不合结构的 `body` 时抛 `Error`（`Session <会话 ID>: invalid event at seq <序号>`），请求以 `-32603` 结束，不跳过这条事件。
 - v0.1 不合并增量（见[接收与结束](#接收与结束)），所以读出状态时没有尚未发出的增量，[订阅](../../../docs/subsystems/sessions.md#订阅)里“先发出尚未发出的增量”这一步在这里是空的。
 
@@ -250,8 +251,9 @@ interface RunningTurn {
 | `session/setModel` | 桌面 `models` | `{ sessionId, modelId, protocol?, reasoning }` | `{ session: SessionSummary }` | `session.not_found`、`model.not_found` | 有变化时 `session/updated` | 否 |
 | `session/setExecutor` | 桌面 `composer` / 外部执行器插件 | `{ sessionId, executor: SessionExecutorRef \| null }` | `{ session: SessionSummary }` | `session.not_found`、`turn.already_running` | 有变化时追加 `session.executor_changed` 并 `session/updated` | 否 |
 | `session/fork` | 桌面 `sessions` | `{ sessionId, turnId, cut }` | `{ session: SessionSummary }`，新会话的摘要 | `session.not_found`、`turn.not_found`、`turn.not_ended` | `session/updated`（新会话） | 否 |
+| `session/rewind` | 桌面 `changes`（仅本地） | `{ sessionId, throughTurnId }` | `{ removedTurnIds, seq }` | `session.not_found`、`turn.not_found`、`turn.already_running`、`session.compaction_running`、`turn.not_ended`、`turn.not_editable` | 只追加 `session.rewound` 保留 `throughTurnId` 并抹除后续轮次（严禁跨越 `activeWindowBoundarySeq` 压缩边界），取消缓存保活/预压缩，清理被回退外部执行器状态，发出 `session/rewound`（含 `todos`）、`session/updated` 与统计更新 | 否 |
 | `session/delete` | 桌面 `sessions` | `{ sessionId }` | `{}` | `session.not_found` | 有运行中的轮次时先是它的 `item/completed`、`turn/completed`、`session/updated`；最后 `session/removed` | 否 |
-| `session/subscribe` | 桌面 `sessions` | `{ sessionId, afterSeq? }` | `SessionContent`，即 `{ seq, turns: [{ turn, items }], forkedFrom?, stats? }` | `session.not_found` | 无 | 否 |
+| `session/subscribe` | 桌面 `sessions` | `{ sessionId, afterSeq? }` | `SessionContent`，即 `{ seq, turns: [{ turn, items }], forkedFrom?, stats?, todos? }` | `session.not_found` | 无 | 否 |
 | `session/unsubscribe` | 桌面 `sessions` | `{ sessionId }` | `{}` | — | 无 | 否 |
 | `turn/start` | 桌面 `composer` | `{ sessionId, input: { text } }` | `{ turnId }` | `session.not_found`、`turn.already_running`、`turn.executor_unavailable`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported` | [时序表](#一个轮次的时序)的全部通知（外部执行器轮次发射 `executor.*` 增量与条目），前五条先于响应 | 否 |
 | `turn/interrupt` | 桌面 `composer` | `{ sessionId, turnId }` | `{}` | `session.not_found`、`turn.not_found`、`turn.not_running` | 时序表的后三条，先于响应 | 否 |
@@ -348,7 +350,7 @@ export type TurnErrorCode = (typeof TurnErrorCode)[keyof typeof TurnErrorCode];
 | `item/completed` | `ctx.rpc.notifyTopic` | `{ sessionId, seq, turnId, item: Item }` |
 | `turn/completed` | `ctx.rpc.notifyTopic` | `{ sessionId, seq, turn: Turn }` |
 | `session/statsUpdated` | `ctx.rpc.notifyTopic` | `{ sessionId, stats: SessionStats }`（步/工具/轮次/重试/压缩/自动标题/编辑回退落库后紧随主事件推送；启动补记不发送） |
-| `session/rewound` | `ctx.rpc.notifyTopic` | `{ sessionId, seq, fromTurnId, removedTurnIds, compactions?, markers?, inheritedTurns? }`（`turn/edit` 写库后先于新轮次的 `turn/started` 发出，通知客户端裁剪回退的轮次与条目） |
+| `session/rewound` | `ctx.rpc.notifyTopic` | `{ sessionId, seq, fromTurnId, removedTurnIds, compactions?, markers?, inheritedTurns?, todos? }`（`turn/edit` 与 `session/rewind` 写库后发出，通知客户端裁剪回退的轮次与条目并同步最新 `todos` 投影） |
 
 - `topic` 是 `session:<会话 ID>`。`notify` 发给所有完成握手的连接，`notifyTopic` 发给订阅了这个 `topic` 的连接。
 - `seq` 是这条通知对应的那条事件的序号（[通知与事件的对应](../../../docs/subsystems/sessions.md#通知与事件的对应)）。

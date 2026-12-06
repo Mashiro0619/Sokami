@@ -4,6 +4,7 @@
 
 import type { SessionId } from "@sokami/contracts";
 import type { ConnectionState } from "@sokami/desktop-connection";
+import type { Locale } from "@sokami/desktop-i18n";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
 import type { CacheBreakDiagnostic, SessionSummary } from "@sokami/host-sessions/protocol";
 import type { Source } from "@sokami/store";
@@ -11,6 +12,18 @@ import { Alert, AlertDescription } from "@sokami/ui-desktop/components/alert";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { Card, CardContent } from "@sokami/ui-desktop/components/card";
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  type ChartConfig,
+  ChartContainer,
+  ChartTooltip,
+  ChartTooltipContent,
+  XAxis,
+  YAxis,
+} from "@sokami/ui-desktop/components/chart";
 import { CodeBlock, CodeBlockContent } from "@sokami/ui-desktop/components/code-block";
 import {
   Dialog,
@@ -30,7 +43,7 @@ import { toast } from "@sokami/ui-desktop/components/sonner";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { CircleAlert, FolderOpen, Minimize2, RefreshCw, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { ContextViewStore } from "../store.ts";
 import { formatCompactError } from "./context-ring.tsx";
 
@@ -38,6 +51,7 @@ export interface ContextInspectorInjected {
   sources: {
     connection: Source<ConnectionState>;
     sessions: Source<readonly SessionSummary[]>;
+    locale: Source<Locale>;
   };
   onClose(): void;
   onRefresh(sessionId: SessionId): Promise<void>;
@@ -55,9 +69,11 @@ const PARAM_LABEL_KEYS = {
   cacheRetention: "context.inspector.cacheBreak.param.cacheRetention",
 } as const;
 
-const PARAM_LIST_FORMAT = new Intl.ListFormat("zh-CN", { type: "conjunction", style: "narrow" });
-
-function describeInspectorCacheBreak(diag: CacheBreakDiagnostic, t: ContextInspectorProps["t"]): string {
+function describeInspectorCacheBreak(
+  diag: CacheBreakDiagnostic,
+  t: ContextInspectorProps["t"],
+  listFormat: Intl.ListFormat,
+): string {
   switch (diag.reason) {
     case "tools_changed": {
       const parts: string[] = [];
@@ -80,7 +96,7 @@ function describeInspectorCacheBreak(diag: CacheBreakDiagnostic, t: ContextInspe
       const labels = (diag.changedParams ?? []).map((key) =>
         key in PARAM_LABEL_KEYS ? t(PARAM_LABEL_KEYS[key as keyof typeof PARAM_LABEL_KEYS]) : key,
       );
-      return t("context.inspector.cacheBreak.params_changed", { params: PARAM_LIST_FORMAT.format(labels) });
+      return t("context.inspector.cacheBreak.params_changed", { params: listFormat.format(labels) });
     }
     case "ttl_or_upstream_evicted":
       return t("context.inspector.cacheBreak.ttl_or_upstream_evicted", {
@@ -106,11 +122,21 @@ const BUCKET_KEYS = [
   "attachments",
 ] as const;
 
+const BUCKET_COLORS: Record<(typeof BUCKET_KEYS)[number], string> = {
+  systemPrompt: "var(--chart-1)",
+  rulesAndEnv: "var(--chart-2)",
+  toolDefinitions: "var(--chart-3)",
+  conversation: "var(--chart-4)",
+  toolOutputs: "var(--chart-5)",
+  attachments: "var(--muted-foreground)",
+};
+
 export function ContextInspectorModal({
   t,
   useStore,
   useConnection,
   useSessions,
+  useLocale,
   onClose,
   onRefresh,
   onCompact,
@@ -123,6 +149,12 @@ export function ContextInspectorModal({
   const loading = useStore((s) => s.loadingInspection);
   const compacting = useStore((s) => sessionId !== null && s.compactingSessionId === sessionId);
   const connected = useConnection((c) => c.state === "connected");
+  const locale = useLocale();
+  const paramListFormat = useMemo(
+    () => new Intl.ListFormat(locale, { type: "conjunction", style: locale.startsWith("zh") ? "narrow" : "short" }),
+    [locale],
+  );
+  const yAxisWidth = locale.startsWith("en") ? 140 : 96;
   const sessionRunning = useSessions((list) =>
     sessionId === null ? false : list.find((s) => s.id === sessionId)?.lastTurn?.status === "running",
   );
@@ -140,6 +172,29 @@ export function ContextInspectorModal({
 
   const usage = inspection?.usage;
   const percent = usage !== undefined ? Math.min(100, Math.max(0, Math.round(usage.ratio * 100))) : 0;
+
+  const bucketChartConfig = useMemo<ChartConfig>(() => {
+    const cfg: ChartConfig = {
+      tokens: { label: t("context.inspector.tokensLabel"), color: "var(--chart-1)" },
+    };
+    for (const key of BUCKET_KEYS) {
+      cfg[key] = { label: t(`context.bucket.${key}`), color: BUCKET_COLORS[key] };
+    }
+    return cfg;
+  }, [t]);
+
+  const bucketChartData = useMemo(
+    () =>
+      usage === undefined
+        ? []
+        : BUCKET_KEYS.map((key) => ({
+            key,
+            label: t(`context.bucket.${key}`),
+            tokens: usage.buckets[key].tokens,
+            fill: BUCKET_COLORS[key],
+          })).filter((entry) => entry.tokens > 0),
+    [usage, t],
+  );
 
   return (
     <Dialog
@@ -266,7 +321,7 @@ export function ContextInspectorModal({
                     <AlertDescription className="flex flex-col gap-0.5 text-xs">
                       <span className="font-medium text-foreground">
                         {t("context.inspector.cacheBreakTitle", {
-                          reason: describeInspectorCacheBreak(inspection.lastCacheBreak, t),
+                          reason: describeInspectorCacheBreak(inspection.lastCacheBreak, t, paramListFormat),
                         })}
                       </span>
                       <span className="text-muted-foreground tabular-nums">
@@ -280,8 +335,69 @@ export function ContextInspectorModal({
                   </Alert>
                 )}
 
-                <section className="space-y-2">
+                <section className="space-y-2.5">
                   <h3 className="text-sm font-medium text-foreground">{t("context.inspector.bucketsTitle")}</h3>
+                  {bucketChartData.length > 0 ? (
+                    <Card size="sm" className="py-3">
+                      <CardContent className="px-3">
+                        <ChartContainer
+                          config={bucketChartConfig}
+                          className="aspect-auto w-full"
+                          style={{ height: Math.max(112, bucketChartData.length * 30 + 16) }}
+                        >
+                          <BarChart
+                            accessibilityLayer
+                            data={bucketChartData}
+                            layout="vertical"
+                            margin={{ left: 4, right: 16, top: 4, bottom: 4 }}
+                          >
+                            <CartesianGrid horizontal={false} strokeDasharray="3 3" />
+                            <YAxis
+                              dataKey="label"
+                              type="category"
+                              tickLine={false}
+                              axisLine={false}
+                              width={yAxisWidth}
+                              tickMargin={6}
+                            />
+                            <XAxis dataKey="tokens" type="number" hide />
+                            <ChartTooltip
+                              cursor={{ fill: "var(--muted)", opacity: 0.45 }}
+                              content={
+                                <ChartTooltipContent
+                                  hideLabel
+                                  nameKey="key"
+                                  formatter={(value, _name, item) => {
+                                    const entry = item.payload as { label?: string; fill?: string } | undefined;
+                                    const num = typeof value === "number" ? value : Number(value);
+                                    return (
+                                      <div className="flex flex-1 items-center justify-between gap-3">
+                                        <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                                          <span
+                                            className="size-2 shrink-0 rounded-full"
+                                            style={{ backgroundColor: entry?.fill }}
+                                          />
+                                          {entry?.label}
+                                        </span>
+                                        <span className="font-mono font-medium text-foreground tabular-nums">
+                                          {t("context.inspector.tokens", { count: num.toLocaleString(locale) })}
+                                        </span>
+                                      </div>
+                                    );
+                                  }}
+                                />
+                              }
+                            />
+                            <Bar dataKey="tokens" radius={8} barSize={18} minPointSize={4}>
+                              {bucketChartData.map((entry) => (
+                                <Cell key={entry.key} fill={entry.fill} />
+                              ))}
+                            </Bar>
+                          </BarChart>
+                        </ChartContainer>
+                      </CardContent>
+                    </Card>
+                  ) : null}
                   <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                     {BUCKET_KEYS.map((key) => {
                       const b = inspection.usage.buckets[key];
@@ -289,7 +405,14 @@ export function ContextInspectorModal({
                       return (
                         <Card key={key} size="sm" className="py-2.5">
                           <CardContent className="flex flex-col gap-0.5 px-3">
-                            <div className="text-xs text-muted-foreground">{t(`context.bucket.${key}`)}</div>
+                            <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                              <span
+                                aria-hidden="true"
+                                className="size-2 shrink-0 rounded-full"
+                                style={{ backgroundColor: BUCKET_COLORS[key] }}
+                              />
+                              <span className="truncate">{t(`context.bucket.${key}`)}</span>
+                            </div>
                             <div className="font-mono text-sm font-medium tabular-nums text-foreground">
                               {t("context.inspector.tokens", { count: b.tokens.toLocaleString() })}
                             </div>

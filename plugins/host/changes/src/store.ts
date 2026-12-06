@@ -202,7 +202,7 @@ export function createChangesStore(options: ChangesStoreOptions) {
     `SELECT session_id, turn_id, cwd, tracked_by_git, shell_calls, updated_at FROM changes_turn WHERE session_id = ? AND turn_id = ?`,
   );
   const selectSessionTurnsStmt = storage.prepare(
-    `SELECT session_id, turn_id, cwd, tracked_by_git, shell_calls, updated_at FROM changes_turn WHERE session_id = ? ORDER BY updated_at ASC`,
+    `SELECT session_id, turn_id, cwd, tracked_by_git, shell_calls, updated_at FROM changes_turn WHERE session_id = ? ORDER BY rowid ASC`,
   );
   const selectFilesByTurnStmt = storage.prepare(
     `SELECT * FROM changes_file WHERE session_id = ? AND turn_id = ? ORDER BY display ASC`,

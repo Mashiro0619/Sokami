@@ -1,5 +1,5 @@
 // Desktop GUI entry of the official bundled external plugin `acp` (`@sokami/ext-acp`).
-// Built exclusively on `@sokami/ui-desktop` official shadcn primitives (`base-nova`), zero hardcoded strings,
+// Built exclusively on `@sokami/ui-desktop` official shadcn primitives (`base-rhea`), zero hardcoded strings,
 // zero `dark:` classes, zero native DOM `title=`, and three-layer `@sokami/store` subscriptions.
 
 import { createStore, type Source, type Store } from "@sokami/store";
@@ -1172,17 +1172,17 @@ function ExecutorPicker(props: ExecutorPickerProps) {
     (target.kind === "session" ? sessionTier : draftTier) ?? activeAgent?.defaultPermissionTier ?? "ask";
 
   return (
-    <div className="flex items-center gap-0.5">
+    <div className="flex items-center gap-1.5">
       <DropdownMenu>
         <DropdownMenuTrigger
           render={
             <Button
               type="button"
-              variant="ghost"
+              variant="outline"
               size="sm"
               disabled={!connected || busy}
-              aria-label={`${t("ext.acp.picker.label")}：${activeLabel}`}
-              className="max-w-40 gap-1 px-2 text-xs font-normal"
+              aria-label={`${t("ext.acp.picker.label")}: ${activeLabel}`}
+              className="max-w-40 gap-1.5 rounded-full px-3 text-xs font-normal"
             >
               {activeAgentId !== null ? (
                 <Bot className="size-3.5 shrink-0 text-link" aria-hidden="true" />
@@ -1190,7 +1190,7 @@ function ExecutorPicker(props: ExecutorPickerProps) {
                 <Sparkles className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
               )}
               <span className="truncate">{activeLabel}</span>
-              <ChevronDown className="size-3 shrink-0 opacity-60" aria-hidden="true" />
+              <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
             </Button>
           }
         />
@@ -1251,15 +1251,15 @@ function ExecutorPicker(props: ExecutorPickerProps) {
             render={
               <Button
                 type="button"
-                variant="ghost"
+                variant="outline"
                 size="sm"
                 disabled={!connected || busy}
-                aria-label={`${t("ext.acp.tier.label")}：${t(`ext.acp.tier.${effectiveTier}`)}`}
-                className="gap-1 px-2 text-xs font-normal"
+                aria-label={`${t("ext.acp.tier.label")}: ${t(`ext.acp.tier.${effectiveTier}`)}`}
+                className="gap-1.5 rounded-full px-3 text-xs font-normal"
               >
                 <TierIcon tier={effectiveTier} />
                 <span>{t(`ext.acp.tier.${effectiveTier}`)}</span>
-                <ChevronDown className="size-3 opacity-60" aria-hidden="true" />
+                <ChevronDown className="size-3.5 text-muted-foreground" aria-hidden="true" />
               </Button>
             }
           />
@@ -1509,7 +1509,7 @@ function ExecutorActivityCard({ item, t }: { item: ExecutorActivityItemLike; t: 
     (item.output !== undefined && item.output.trim() !== "") ||
     (item.diffs !== undefined && item.diffs.length > 0) ||
     item.status === "unknown";
-  const [open, setOpen] = useState(item.status === "running" || (item.diffs?.length ?? 0) > 0);
+  const [open, setOpen] = useState(false);
 
   const keyedDiffs = useMemo(() => {
     const counts = new Map<string, number>();

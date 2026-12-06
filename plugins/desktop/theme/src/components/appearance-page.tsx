@@ -23,7 +23,12 @@ import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { useEffect, useMemo, useState } from "react";
 import type { AppearancePageProps } from "../entries.ts";
 import { type FontSlotKind, groupFontsForSlot } from "../fonts.ts";
-import type { ThemeMode } from "../types.ts";
+import { BASE_COLORS, type BaseColor, type ThemeMode } from "../types.ts";
+
+const PALETTES = BASE_COLORS.map((color) => ({
+  color,
+  label: `theme.appearance.palette.${color}` as const,
+}));
 
 const MODES = [
   { mode: "system", label: "theme.appearance.modeSystem" },
@@ -180,17 +185,20 @@ function FontPicker({
 export function AppearancePage({
   t,
   useMode,
+  useBaseColor,
   useFontCjk,
   useFontLatin,
   useFontMono,
   useSystemTheme,
   useConnection,
   onSelectMode,
+  onSelectBaseColor,
   onSelectFont,
   onResetFonts,
   listFonts,
 }: AppearancePageProps) {
   const mode = useMode();
+  const baseColor = useBaseColor();
   const fontCjk = useFontCjk();
   const fontLatin = useFontLatin();
   const fontMono = useFontMono();
@@ -200,6 +208,10 @@ export function AppearancePage({
   const [savingMode, setSavingMode] = useState(false);
   const [modeFailure, setModeFailure] = useState<string | null>(null);
   const slowMode = useLasting(savingMode);
+
+  const [savingBaseColor, setSavingBaseColor] = useState(false);
+  const [baseColorFailure, setBaseColorFailure] = useState<string | null>(null);
+  const slowBaseColor = useLasting(savingBaseColor);
 
   const [savingFont, setSavingFont] = useState<FontSlotKind | "reset" | null>(null);
   const [fontFailure, setFontFailure] = useState<{ slot: FontSlotKind | "reset"; text: string } | null>(null);
@@ -232,7 +244,15 @@ export function AppearancePage({
     };
   }, [listFonts, fontLoadSeq]);
 
-  if (mode === undefined || fontCjk === undefined || fontLatin === undefined || fontMono === undefined) return null;
+  if (
+    mode === undefined ||
+    baseColor === undefined ||
+    fontCjk === undefined ||
+    fontLatin === undefined ||
+    fontMono === undefined
+  ) {
+    return null;
+  }
 
   const selectMode = (next: ThemeMode): void => {
     if (savingMode || next === mode) return;
@@ -243,6 +263,17 @@ export function AppearancePage({
         (error: unknown) => setModeFailure(error instanceof Error ? error.message : String(error)),
       )
       .finally(() => setSavingMode(false));
+  };
+
+  const selectBaseColor = (next: BaseColor): void => {
+    if (savingBaseColor || next === baseColor) return;
+    setSavingBaseColor(true);
+    onSelectBaseColor(next)
+      .then(
+        () => setBaseColorFailure(null),
+        (error: unknown) => setBaseColorFailure(error instanceof Error ? error.message : String(error)),
+      )
+      .finally(() => setSavingBaseColor(false));
   };
 
   const selectFont = (slot: FontSlotKind, family: string): void => {
@@ -348,6 +379,54 @@ export function AppearancePage({
             ))}
           </ToggleGroup>
         </SettingRow>
+
+        <SettingRow
+          title={t("theme.appearance.baseColor")}
+          description={connected ? t("theme.appearance.baseColorDesc") : t("theme.appearance.disconnected")}
+          below={
+            <>
+              <ToggleGroup
+                variant="outline"
+                size="sm"
+                spacing={2}
+                aria-label={t("theme.appearance.baseColor")}
+                value={[baseColor]}
+                disabled={!connected}
+                className="mt-2.5 flex-wrap"
+                onValueChange={(value) => {
+                  const next = PALETTES.find((item) => item.color === value[0]);
+                  if (next !== undefined) selectBaseColor(next.color);
+                }}
+              >
+                {PALETTES.map((item) => (
+                  <ToggleGroupItem
+                    key={item.color}
+                    value={item.color}
+                    aria-busy={savingBaseColor || undefined}
+                    className="gap-1.5 rounded-2xl px-3 font-normal aria-pressed:border-foreground/30 aria-pressed:font-medium"
+                  >
+                    <span
+                      aria-hidden="true"
+                      data-palette-swatch={item.color}
+                      className="size-3 shrink-0 rounded-full ring-1 ring-foreground/15"
+                    />
+                    <span>{t(item.label)}</span>
+                  </ToggleGroupItem>
+                ))}
+              </ToggleGroup>
+              {baseColorFailure === null ? null : (
+                <div className="mt-2">
+                  <RowError>{t("theme.appearance.baseColorSaveFailed")}</RowError>
+                  {baseColorFailure === "" ? null : <Details className="mt-1 ml-4.5" text={baseColorFailure} />}
+                </div>
+              )}
+            </>
+          }
+        >
+          <span className="flex size-4 items-center justify-center text-muted-foreground">
+            {slowBaseColor ? <Spinner /> : null}
+          </span>
+        </SettingRow>
       </SettingGroup>
 
       <SettingGroup title={t("theme.appearance.fontsGroup")}>
@@ -396,7 +475,7 @@ export function AppearancePage({
               </Button>
             ) : null}
           </div>
-          <div data-slot="font-preview" className="mt-2 flex flex-col gap-1.5 rounded-lg bg-muted px-3.5 py-3">
+          <div data-slot="font-preview" className="mt-2 flex flex-col gap-1.5 rounded-2xl bg-muted px-4 py-3">
             <p className="text-sm font-medium text-foreground">{t("theme.appearance.fontPreviewHeading")}</p>
             <p className="text-prose text-foreground">{t("theme.appearance.fontPreviewBody")}</p>
             <p className="font-mono text-code text-muted-foreground">{t("theme.appearance.fontPreviewCode")}</p>

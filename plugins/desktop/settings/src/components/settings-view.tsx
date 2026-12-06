@@ -19,6 +19,21 @@ import {
 } from "@sokami/ui-desktop/components/input-group";
 import { Kbd } from "@sokami/ui-desktop/components/kbd";
 import { ScrollArea } from "@sokami/ui-desktop/components/scroll-area";
+import { Separator } from "@sokami/ui-desktop/components/separator";
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarGroup,
+  SidebarGroupContent,
+  SidebarGroupLabel,
+  SidebarHeader,
+  SidebarInset,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarProvider,
+  SidebarTrigger,
+} from "@sokami/ui-desktop/components/sidebar";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@sokami/ui-desktop/components/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
@@ -27,7 +42,7 @@ import { Details } from "@sokami/ui-desktop/composed/details";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { CircleAlert, Search, X } from "lucide-react";
-import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import type { SettingsViewProps } from "../entries.ts";
 import { pageIcons } from "../icons.ts";
 
@@ -78,6 +93,7 @@ export function SettingsView({
   const status = useStatus();
   const loadError = useLoadError();
   const [query, setQuery] = useState("");
+  const [navOpen, setNavOpen] = useState(true);
   const searchRef = useRef<HTMLInputElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
 
@@ -178,7 +194,12 @@ export function SettingsView({
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "/" && !event.ctrlKey && !event.altKey && !event.metaKey && !isEditable(event.target)) {
       event.preventDefault();
-      searchRef.current?.focus();
+      if (!navOpen) {
+        setNavOpen(true);
+        requestAnimationFrame(() => searchRef.current?.focus());
+      } else {
+        searchRef.current?.focus();
+      }
     }
   };
 
@@ -200,7 +221,7 @@ export function SettingsView({
         data-sokami-overlay="top-level"
         initialFocus={() => panelRef.current}
         onKeyDown={onDialogKeyDown}
-        className="top-[calc(50%+16px)] flex h-[clamp(380px,84dvh,940px)] max-h-[calc(100dvh-48px)] w-[clamp(660px,82vw,1360px)] max-w-[calc(100vw-2rem)] flex-row gap-0 overflow-hidden rounded-xl bg-background p-0 ring-1 ring-foreground/10 sm:max-w-[calc(100vw-2rem)]"
+        className="top-[calc(50%+16px)] flex h-[clamp(380px,84dvh,940px)] max-h-[calc(100dvh-48px)] w-[clamp(660px,82vw,1360px)] max-w-[calc(100vw-2rem)] flex-row gap-0 overflow-hidden rounded-[min(var(--radius-4xl),24px)] bg-background p-0 shadow-xl ring-1 ring-foreground/5 sm:max-w-[calc(100vw-2rem)]"
       >
         <DialogTitle className="sr-only">{t("settings.view.label")}</DialogTitle>
         <DialogDescription className="sr-only">{title ?? t("settings.view.label")}</DialogDescription>
@@ -213,207 +234,299 @@ export function SettingsView({
           }}
           className="flex min-h-0 min-w-0 flex-1 flex-row gap-0 overflow-hidden"
         >
-          {/* Left navigation rail */}
-          <aside
-            className={cn(
-              "flex shrink-0 flex-col gap-2.5 border-r border-border bg-sidebar p-2.5 text-sidebar-foreground",
-              narrow ? "w-44" : "w-56 lg:w-64",
-            )}
+          <SidebarProvider
+            open={navOpen}
+            onOpenChange={setNavOpen}
+            keyboardShortcut={false}
+            responsive={false}
+            contained
+            style={
+              {
+                "--sidebar-width": narrow ? "11.5rem" : "15rem",
+                "--sidebar-width-icon": "3.25rem",
+              } as CSSProperties
+            }
+            className="h-full min-h-0 w-full flex-1"
           >
-            <InputGroup surface="background" className="h-8 shrink-0">
-              <InputGroupAddon align="inline-start" className="pr-0 text-muted-foreground">
-                <Search className="size-3.5" aria-hidden="true" />
-              </InputGroupAddon>
-              <InputGroupInput
-                ref={searchRef}
-                value={query}
-                placeholder={t("settings.view.search")}
-                aria-label={t("settings.view.search")}
-                spellCheck={false}
-                onChange={(event) => setQuery(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-                  if (event.key === "Escape" && query !== "") {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    setQuery("");
-                  } else if (event.key === "Enter" && visiblePages.length > 0) {
-                    event.preventDefault();
-                    const first = groupedVisiblePages[0]?.items[0] ?? visiblePages[0];
-                    if (first !== undefined) {
-                      requestPageChange(first.key);
-                    }
-                  }
-                }}
-              />
-              <InputGroupAddon align="inline-end" className="pr-1.5">
-                {query === "" ? (
-                  <Kbd>/</Kbd>
-                ) : (
-                  <InputGroupButton
-                    size="icon-xs"
-                    aria-label={t("settings.view.clearSearch")}
-                    onClick={() => {
-                      setQuery("");
-                      searchRef.current?.focus();
-                    }}
-                  >
-                    <X />
-                  </InputGroupButton>
-                )}
-              </InputGroupAddon>
-            </InputGroup>
-
-            {visiblePages.length === 0 ? (
-              <p className="px-2.5 py-2 text-xs text-muted-foreground">{t("settings.view.noMatch")}</p>
-            ) : (
-              <ScrollArea className="min-h-0 flex-1 -mx-1 px-1">
-                <TabsList
-                  variant="pill"
-                  aria-label={t("settings.view.label")}
-                  className="w-full flex-col items-stretch justify-start gap-3 p-0 pr-2 pb-2"
-                >
-                  {groupedVisiblePages.map((group) => (
-                    <div key={group.id} role="none" className="flex flex-col gap-0.5">
-                      <div
-                        role="none"
-                        aria-hidden="true"
-                        className="px-2.5 pt-1 pb-0.5 text-xs font-medium text-muted-foreground select-none"
-                      >
-                        {t(group.labelKey)}
-                      </div>
-                      {group.items.map((item) => {
-                        const Icon = Object.hasOwn(pageIcons, item.meta.icon)
-                          ? pageIcons[item.meta.icon]
-                          : pageIcons.Puzzle;
-                        const selected = item.key === page?.key;
-                        const label = t(item.meta.title);
-                        return (
-                          <TabsTrigger
-                            key={item.key}
-                            id={TAB_ID + item.key}
-                            value={item.key}
-                            className="h-8 flex-none justify-start gap-2.5 rounded-lg px-2.5 text-ui-sm font-normal text-sidebar-foreground after:hidden hover:bg-muted data-active:bg-sidebar-accent data-active:font-medium data-active:text-sidebar-accent-foreground"
-                          >
-                            <Icon
-                              aria-hidden="true"
-                              className={cn("size-4 shrink-0", selected ? "text-foreground" : "text-muted-foreground")}
-                            />
-                            <span className="min-w-0 truncate">{label}</span>
-                          </TabsTrigger>
-                        );
-                      })}
-                    </div>
-                  ))}
-                </TabsList>
-              </ScrollArea>
-            )}
-          </aside>
-
-          {/* Right content column */}
-          <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
-            <header className="flex h-12 shrink-0 items-center justify-between border-b border-border px-5">
-              <Breadcrumb aria-label={t("settings.view.label")}>
-                <BreadcrumbList>
-                  <BreadcrumbItem>
-                    <span className="text-muted-foreground">{t("settings.view.label")}</span>
-                  </BreadcrumbItem>
-                  {title === null ? null : (
-                    <>
-                      <BreadcrumbSeparator>/</BreadcrumbSeparator>
-                      <BreadcrumbItem>
-                        <BreadcrumbPage>{title}</BreadcrumbPage>
-                      </BreadcrumbItem>
-                    </>
-                  )}
-                </BreadcrumbList>
-              </Breadcrumb>
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      className="text-muted-foreground hover:text-foreground"
-                      aria-label={t("settings.command.close")}
-                      onClick={requestClose}
+            {/* Official shadcn `sidebar-13` collapsible icon navigation rail */}
+            <Sidebar collapsible="icon" contained className="border-r border-border">
+              <SidebarHeader className="p-2.5 group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:p-2">
+                {navOpen ? (
+                  <InputGroup surface="background" className="h-8 shrink-0">
+                    <InputGroupAddon align="inline-start" className="pr-0 text-muted-foreground">
+                      <Search className="size-3.5" aria-hidden="true" />
+                    </InputGroupAddon>
+                    <InputGroupInput
+                      ref={searchRef}
+                      value={query}
+                      placeholder={t("settings.view.search")}
+                      aria-label={t("settings.view.search")}
+                      spellCheck={false}
+                      onChange={(event) => setQuery(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                        if (event.key === "Escape" && query !== "") {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          setQuery("");
+                        } else if (event.key === "Enter" && visiblePages.length > 0) {
+                          event.preventDefault();
+                          const first = groupedVisiblePages[0]?.items[0] ?? visiblePages[0];
+                          if (first !== undefined) {
+                            requestPageChange(first.key);
+                          }
+                        }
+                      }}
                     />
-                  }
-                >
-                  <X />
-                </TooltipTrigger>
-                <TooltipContent side="bottom" sideOffset={6}>
-                  {t("settings.command.close")}
-                </TooltipContent>
-              </Tooltip>
-            </header>
-
-            <TabsContent
-              ref={panelRef}
-              key={page?.key ?? ""}
-              value={page?.key ?? ""}
-              tabIndex={-1}
-              className="flex min-h-0 flex-1 flex-col overflow-hidden outline-none"
-            >
-              <ScrollArea className="min-h-0 flex-1">
-                <div className="mx-auto flex w-full max-w-[820px] flex-col gap-5 px-6 py-5 lg:px-8 lg:py-6">
-                  {noSearchMatch ? (
-                    <Empty className="py-16">
-                      <EmptyHeader>
-                        <EmptyTitle>{t("settings.view.noMatchTitle")}</EmptyTitle>
-                        <EmptyDescription>{t("settings.view.noMatchDescription")}</EmptyDescription>
-                      </EmptyHeader>
-                      <EmptyContent>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
+                    <InputGroupAddon align="inline-end" className="pr-1.5">
+                      {query === "" ? (
+                        <Kbd>/</Kbd>
+                      ) : (
+                        <InputGroupButton
+                          size="icon-xs"
+                          aria-label={t("settings.view.clearSearch")}
                           onClick={() => {
                             setQuery("");
                             searchRef.current?.focus();
                           }}
                         >
-                          {t("settings.view.clearSearch")}
-                        </Button>
-                      </EmptyContent>
-                    </Empty>
-                  ) : page === undefined || title === null ? (
-                    <Empty>
-                      <EmptyHeader>
-                        <EmptyTitle>{t("settings.view.empty")}</EmptyTitle>
-                      </EmptyHeader>
-                    </Empty>
+                          <X />
+                        </InputGroupButton>
+                      )}
+                    </InputGroupAddon>
+                  </InputGroup>
+                ) : (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          type="button"
+                          variant={query !== "" ? "secondary" : "ghost"}
+                          size="icon-sm"
+                          aria-label={t("settings.view.search")}
+                          className="relative"
+                          onClick={() => {
+                            setNavOpen(true);
+                            requestAnimationFrame(() => searchRef.current?.focus());
+                          }}
+                        />
+                      }
+                    >
+                      <Search className="size-4" aria-hidden="true" />
+                      {query !== "" ? (
+                        <span
+                          aria-hidden="true"
+                          className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-primary"
+                        />
+                      ) : null}
+                    </TooltipTrigger>
+                    <TooltipContent side="right">
+                      {query !== "" ? `${t("settings.view.search")}: ${query}` : t("settings.view.search")}
+                    </TooltipContent>
+                  </Tooltip>
+                )}
+              </SidebarHeader>
+
+              <SidebarContent className="min-h-0 flex-1 overflow-hidden">
+                {visiblePages.length === 0 ? (
+                  navOpen ? (
+                    <p className="px-3 py-2 text-xs text-muted-foreground">{t("settings.view.noMatch")}</p>
                   ) : (
-                    <>
-                      {status === "ready" ? renderSlot("settings.page", {}, { key: page.key }) : null}
-                      {slowRead ? (
-                        <p role="status" className="flex items-center gap-2 text-muted-foreground">
-                          <Spinner />
-                          {t("settings.view.loading")}
-                        </p>
-                      ) : null}
-                      {status === "failed" ? (
-                        <Alert variant="destructive">
-                          <CircleAlert aria-hidden="true" />
-                          <AlertTitle>{t("settings.view.loadFailed")}</AlertTitle>
-                          {loadError === null || loadError === "" ? null : (
-                            <AlertDescription>
-                              <Details text={loadError} />
-                            </AlertDescription>
-                          )}
-                          <AlertAction>
-                            <Button variant="outline" size="sm" onClick={onRetry}>
-                              {t("settings.view.retry")}
-                            </Button>
-                          </AlertAction>
-                        </Alert>
-                      ) : null}
-                    </>
-                  )}
+                    <div className="flex justify-center py-2">
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-sm"
+                              aria-label={t("settings.view.clearSearch")}
+                              onClick={() => {
+                                setQuery("");
+                                requestAnimationFrame(() => panelRef.current?.focus());
+                              }}
+                            />
+                          }
+                        >
+                          <X className="size-4 text-muted-foreground" aria-hidden="true" />
+                        </TooltipTrigger>
+                        <TooltipContent side="right">{t("settings.view.clearSearch")}</TooltipContent>
+                      </Tooltip>
+                    </div>
+                  )
+                ) : (
+                  <ScrollArea className="min-h-0 flex-1">
+                    <TabsList
+                      variant="pill"
+                      aria-label={t("settings.view.label")}
+                      className="w-full flex-col items-stretch justify-start gap-0 bg-transparent p-0"
+                    >
+                      {groupedVisiblePages.map((group) => (
+                        <SidebarGroup
+                          key={group.id}
+                          className="px-2 py-1.5 group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:px-1.5"
+                        >
+                          <SidebarGroupLabel>{t(group.labelKey)}</SidebarGroupLabel>
+                          <SidebarGroupContent>
+                            <SidebarMenu role="presentation">
+                              {group.items.map((item) => {
+                                const Icon = Object.hasOwn(pageIcons, item.meta.icon)
+                                  ? pageIcons[item.meta.icon]
+                                  : pageIcons.Puzzle;
+                                const selected = item.key === page?.key;
+                                const label = t(item.meta.title);
+                                return (
+                                  <SidebarMenuItem key={item.key} role="presentation">
+                                    <SidebarMenuButton
+                                      isActive={selected}
+                                      tooltip={label}
+                                      render={
+                                        <TabsTrigger
+                                          id={TAB_ID + item.key}
+                                          value={item.key}
+                                          className="flex-none rounded-xl text-ui-sm font-normal after:hidden data-active:bg-sidebar-accent data-active:font-medium data-active:text-sidebar-accent-foreground"
+                                        />
+                                      }
+                                    >
+                                      <Icon
+                                        aria-hidden="true"
+                                        className={cn(
+                                          "size-4 shrink-0",
+                                          selected ? "text-foreground" : "text-muted-foreground",
+                                        )}
+                                      />
+                                      <span className="min-w-0 truncate">{label}</span>
+                                    </SidebarMenuButton>
+                                  </SidebarMenuItem>
+                                );
+                              })}
+                            </SidebarMenu>
+                          </SidebarGroupContent>
+                        </SidebarGroup>
+                      ))}
+                    </TabsList>
+                  </ScrollArea>
+                )}
+              </SidebarContent>
+            </Sidebar>
+
+            {/* Right content column */}
+            <SidebarInset className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
+              <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-4">
+                <div className="flex min-w-0 items-center gap-2">
+                  <Tooltip>
+                    <TooltipTrigger render={<SidebarTrigger label={t("settings.view.toggleNav")} />} />
+                    <TooltipContent side="bottom" sideOffset={6}>
+                      {t("settings.view.toggleNav")}
+                    </TooltipContent>
+                  </Tooltip>
+                  <Separator orientation="vertical" className="h-4 data-vertical:self-center" />
+                  <Breadcrumb aria-label={t("settings.view.label")}>
+                    <BreadcrumbList>
+                      <BreadcrumbItem>
+                        <span className="text-muted-foreground">{t("settings.view.label")}</span>
+                      </BreadcrumbItem>
+                      {title === null ? null : (
+                        <>
+                          <BreadcrumbSeparator>/</BreadcrumbSeparator>
+                          <BreadcrumbItem>
+                            <BreadcrumbPage>{title}</BreadcrumbPage>
+                          </BreadcrumbItem>
+                        </>
+                      )}
+                    </BreadcrumbList>
+                  </Breadcrumb>
                 </div>
-              </ScrollArea>
-            </TabsContent>
-          </div>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        className="text-muted-foreground hover:text-foreground"
+                        aria-label={t("settings.command.close")}
+                        onClick={requestClose}
+                      />
+                    }
+                  >
+                    <X />
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom" sideOffset={6}>
+                    {t("settings.command.close")}
+                  </TooltipContent>
+                </Tooltip>
+              </header>
+
+              <TabsContent
+                ref={panelRef}
+                key={page?.key ?? ""}
+                value={page?.key ?? ""}
+                tabIndex={-1}
+                className="flex min-h-0 flex-1 flex-col overflow-hidden outline-none"
+              >
+                <ScrollArea className="min-h-0 flex-1">
+                  <div className="mx-auto flex w-full max-w-[820px] flex-col gap-5 px-6 py-5 lg:px-8 lg:py-6">
+                    {noSearchMatch ? (
+                      <Empty className="py-16">
+                        <EmptyHeader>
+                          <EmptyTitle>{t("settings.view.noMatchTitle")}</EmptyTitle>
+                          <EmptyDescription>{t("settings.view.noMatchDescription")}</EmptyDescription>
+                        </EmptyHeader>
+                        <EmptyContent>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => {
+                              setQuery("");
+                              requestAnimationFrame(() => {
+                                if (searchRef.current !== null) searchRef.current.focus();
+                                else panelRef.current?.focus();
+                              });
+                            }}
+                          >
+                            {t("settings.view.clearSearch")}
+                          </Button>
+                        </EmptyContent>
+                      </Empty>
+                    ) : page === undefined || title === null ? (
+                      <Empty>
+                        <EmptyHeader>
+                          <EmptyTitle>{t("settings.view.empty")}</EmptyTitle>
+                        </EmptyHeader>
+                      </Empty>
+                    ) : (
+                      <>
+                        {status === "ready" ? renderSlot("settings.page", {}, { key: page.key }) : null}
+                        {slowRead ? (
+                          <p role="status" className="flex items-center gap-2 text-muted-foreground">
+                            <Spinner />
+                            {t("settings.view.loading")}
+                          </p>
+                        ) : null}
+                        {status === "failed" ? (
+                          <Alert variant="destructive">
+                            <CircleAlert aria-hidden="true" />
+                            <AlertTitle>{t("settings.view.loadFailed")}</AlertTitle>
+                            {loadError === null || loadError === "" ? null : (
+                              <AlertDescription>
+                                <Details text={loadError} />
+                              </AlertDescription>
+                            )}
+                            <AlertAction>
+                              <Button variant="outline" size="sm" onClick={onRetry}>
+                                {t("settings.view.retry")}
+                              </Button>
+                            </AlertAction>
+                          </Alert>
+                        ) : null}
+                      </>
+                    )}
+                  </div>
+                </ScrollArea>
+              </TabsContent>
+            </SidebarInset>
+          </SidebarProvider>
         </Tabs>
       </DialogContent>
       <ConfirmDialog

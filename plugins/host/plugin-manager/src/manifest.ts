@@ -41,6 +41,7 @@ export const RESERVED_PLUGIN_IDS: ReadonlySet<string> = new Set([
   "tools",
   "tool-files",
   "tool-shell",
+  "tool-todo",
   "tool-web",
   "permissions",
   "sessions",

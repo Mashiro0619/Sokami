@@ -21,10 +21,12 @@ import { Input } from "@sokami/ui-desktop/components/input";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@sokami/ui-desktop/components/input-group";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@sokami/ui-desktop/components/select";
 import { Switch } from "@sokami/ui-desktop/components/switch";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
+import { DataTable, type DataTableColumnDef, DataTableColumnHeader } from "@sokami/ui-desktop/composed/data-table";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { SettingGroup, SettingRow } from "@sokami/ui-desktop/composed/setting-row";
 import { Trash2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { PermissionsStore } from "../store.ts";
 import { type HighRiskPermissionMode, RiskConfirmDialog } from "./risk-confirm-dialog.tsx";
 
@@ -293,7 +295,31 @@ export function PermissionsSettingsPage({
       });
   };
 
-  const projectNameById = new Map(projects.map((p) => [p.id, p.name]));
+  const [removingIds, setRemovingIds] = useState<ReadonlySet<PermissionRuleId>>(() => new Set());
+  const projectNameById = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects]);
+
+  const handleRemoveRule = useCallback(
+    (ruleId: PermissionRuleId) => {
+      if (removingIds.has(ruleId)) return;
+      setRuleError(null);
+      setRemovingIds((prev) => {
+        const next = new Set(prev);
+        next.add(ruleId);
+        return next;
+      });
+      void onRemoveRule(ruleId)
+        .catch(() => setRuleError(t("permissions.settings.ruleRemoveFailed")))
+        .finally(() => {
+          setRemovingIds((prev) => {
+            if (!prev.has(ruleId)) return prev;
+            const next = new Set(prev);
+            next.delete(ruleId);
+            return next;
+          });
+        });
+    },
+    [onRemoveRule, removingIds, t],
+  );
 
   return (
     <div className="flex flex-col gap-6">
@@ -484,43 +510,14 @@ export function PermissionsSettingsPage({
           {rules.length === 0 ? (
             <p className="text-xs text-muted-foreground">{t("permissions.settings.rulesEmpty")}</p>
           ) : (
-            <div className="flex flex-col divide-y divide-border rounded-lg border border-border">
-              {rules.map((rule) => {
-                const projLabel =
-                  rule.scope === "project" && rule.projectId !== null
-                    ? (projectNameById.get(rule.projectId) ?? rule.projectId)
-                    : null;
-                return (
-                  <div key={rule.id} className="flex items-center gap-2 px-3 py-2 text-xs">
-                    <Badge variant={rule.decision === "allow" ? "secondary" : "destructive"}>
-                      {t(`permissions.settings.ruleDecision.${rule.decision}`)}
-                    </Badge>
-                    <Badge variant="outline">
-                      {projLabel !== null
-                        ? `${t("permissions.settings.ruleScope.project")}: ${projLabel}`
-                        : t(`permissions.settings.ruleScope.${rule.scope}`)}
-                    </Badge>
-                    <span className="font-mono text-muted-foreground">{rule.toolName}</span>
-                    <span className="min-w-0 flex-1 truncate font-mono text-foreground">{formatRulePattern(rule)}</span>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-xs"
-                      disabled={!connected}
-                      aria-label={t("permissions.settings.ruleDelete")}
-                      onClick={() => {
-                        setRuleError(null);
-                        void onRemoveRule(rule.id).catch(() =>
-                          setRuleError(t("permissions.settings.ruleRemoveFailed")),
-                        );
-                      }}
-                    >
-                      <Trash2 className="size-3.5 text-muted-foreground" />
-                    </Button>
-                  </div>
-                );
-              })}
-            </div>
+            <PermissionRulesTable
+              rules={rules}
+              projectNameById={projectNameById}
+              removingIds={removingIds}
+              connected={connected}
+              t={t}
+              onRemove={handleRemoveRule}
+            />
           )}
         </div>
       </SettingGroup>
@@ -537,5 +534,130 @@ export function PermissionsSettingsPage({
         }}
       />
     </div>
+  );
+}
+
+function PermissionRulesTable({
+  rules,
+  projectNameById,
+  removingIds,
+  connected,
+  t,
+  onRemove,
+}: {
+  readonly rules: readonly PermissionRule[];
+  readonly projectNameById: ReadonlyMap<ProjectId, string>;
+  readonly removingIds: ReadonlySet<PermissionRuleId>;
+  readonly connected: boolean;
+  readonly t: PermissionsSettingsProps["t"];
+  readonly onRemove: (ruleId: PermissionRuleId) => void;
+}) {
+  const columns = useMemo<readonly DataTableColumnDef<PermissionRule, unknown>[]>(
+    () => [
+      {
+        id: "decision",
+        accessorFn: (row) => row.decision,
+        header: ({ column }) => <DataTableColumnHeader column={column} title={t("permissions.settings.colDecision")} />,
+        cell: ({ row }) => (
+          <Badge variant={row.original.decision === "allow" ? "secondary" : "destructive"}>
+            {t(`permissions.settings.ruleDecision.${row.original.decision}`)}
+          </Badge>
+        ),
+      },
+      {
+        id: "scope",
+        accessorFn: (row) => {
+          if (row.scope === "project" && row.projectId !== null) {
+            return `${t("permissions.settings.ruleScope.project")}: ${projectNameById.get(row.projectId) ?? row.projectId}`;
+          }
+          return t(`permissions.settings.ruleScope.${row.scope}`);
+        },
+        header: ({ column }) => <DataTableColumnHeader column={column} title={t("permissions.settings.colScope")} />,
+        cell: ({ getValue }) => {
+          const text = String(getValue());
+          return (
+            <Tooltip>
+              <TooltipTrigger render={<Badge variant="outline" className="max-w-44" />}>
+                <span className="truncate">{text}</span>
+              </TooltipTrigger>
+              <TooltipContent className="break-all">{text}</TooltipContent>
+            </Tooltip>
+          );
+        },
+      },
+      {
+        id: "toolName",
+        accessorFn: (row) => row.toolName,
+        header: ({ column }) => <DataTableColumnHeader column={column} title={t("permissions.settings.colTool")} />,
+        cell: ({ row }) => <span className="font-mono text-xs text-muted-foreground">{row.original.toolName}</span>,
+      },
+      {
+        id: "pattern",
+        accessorFn: (row) => formatRulePattern(row),
+        header: ({ column }) => <DataTableColumnHeader column={column} title={t("permissions.settings.colPattern")} />,
+        cell: ({ getValue }) => {
+          const patternText = String(getValue());
+          return (
+            <Tooltip>
+              <TooltipTrigger render={<span className="block max-w-64 truncate font-mono text-xs text-foreground" />}>
+                {patternText}
+              </TooltipTrigger>
+              <TooltipContent className="max-w-md font-mono break-all whitespace-pre-wrap">
+                {patternText}
+              </TooltipContent>
+            </Tooltip>
+          );
+        },
+      },
+      {
+        id: "actions",
+        enableSorting: false,
+        header: () => null,
+        cell: ({ row }) => {
+          const removing = removingIds.has(row.original.id);
+          return (
+            <div className="flex justify-end">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                disabled={!connected || removing}
+                focusableWhenDisabled={removing}
+                aria-label={t("permissions.settings.ruleDelete")}
+                onClick={() => onRemove(row.original.id)}
+              >
+                <Trash2 className="size-3.5 text-muted-foreground" />
+              </Button>
+            </div>
+          );
+        },
+      },
+    ],
+    [connected, onRemove, projectNameById, removingIds, t],
+  );
+
+  const filterRule = useCallback(
+    (row: PermissionRule, query: string): boolean => {
+      const proj = row.projectId !== null ? (projectNameById.get(row.projectId) ?? row.projectId) : "";
+      const decisionLabel = t(`permissions.settings.ruleDecision.${row.decision}`);
+      const scopeLabel = t(`permissions.settings.ruleScope.${row.scope}`);
+      return `${row.decision} ${decisionLabel} ${row.scope} ${scopeLabel} ${proj} ${row.toolName} ${formatRulePattern(row)}`
+        .toLowerCase()
+        .includes(query);
+    },
+    [projectNameById, t],
+  );
+
+  return (
+    <DataTable
+      columns={columns}
+      data={rules}
+      getRowId={(row) => row.id}
+      searchPlaceholder={t("permissions.settings.rulesSearch")}
+      clearSearchLabel={t("permissions.settings.rulesSearchClear")}
+      filterFn={filterRule}
+      emptyContent={t("permissions.settings.rulesNoMatch")}
+      ariaLabel={t("permissions.settings.rulesSection")}
+    />
   );
 }

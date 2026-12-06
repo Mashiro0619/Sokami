@@ -52,7 +52,25 @@ function extractRepository(raw: unknown): string | undefined {
   return url.replace(/^git\+/u, "").replace(/\.git$/u, "");
 }
 
-function extractLicense(pkg: Record<string, unknown>): string {
+function inferLicenseFromText(licenseText: string | undefined): string | undefined {
+  if (licenseText === undefined) return undefined;
+  const head = licenseText.slice(0, 600);
+  if (
+    /^\s*(?:The\s+)?MIT\s+License(?:\s*\(MIT\))?\s*$/imu.test(head) &&
+    head.includes("Permission is hereby granted, free of charge")
+  ) {
+    return "MIT";
+  }
+  if (/^\s*ISC\s+License\s*$/imu.test(head) && head.includes("Permission to use, copy, modify")) {
+    return "ISC";
+  }
+  if (/Apache\s+License[\s,]+Version\s+2\.0/iu.test(head)) {
+    return "Apache-2.0";
+  }
+  return undefined;
+}
+
+function extractLicense(pkg: Record<string, unknown>, licenseText?: string): string {
   if (typeof pkg.license === "string" && pkg.license.trim() !== "") return pkg.license.trim();
   if (
     typeof pkg.license === "object" &&
@@ -73,7 +91,7 @@ function extractLicense(pkg: Record<string, unknown>): string {
       .filter((s) => s !== "");
     if (types.length > 0) return types.join(" OR ");
   }
-  return "UNKNOWN";
+  return inferLicenseFromText(licenseText) ?? "UNKNOWN";
 }
 
 function readLicenseText(pkgDir: string): string | undefined {
@@ -229,7 +247,7 @@ function collectProductionClosure(repoRoot: string, out: Map<string, LicenseEntr
         out.set(key, {
           name,
           version,
-          license: extractLicense(raw as Record<string, unknown>),
+          license: extractLicense(raw as Record<string, unknown>, licenseText),
           ...(author !== undefined ? { author } : {}),
           ...(description !== undefined ? { description } : {}),
           ...(homepage !== undefined ? { homepage } : {}),

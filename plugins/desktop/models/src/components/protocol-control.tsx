@@ -2,7 +2,6 @@
 // (or when a session records a protocol that was later unchecked on the model).
 
 import type { ModelProtocol } from "@sokami/host-models/protocol";
-import { Waypoints } from "lucide-react";
 import type { ControlProps } from "../entries.ts";
 import { levelFor, showsProtocol } from "../picker.ts";
 import { RadioOptionControl } from "./radio-option-control.tsx";
@@ -22,11 +21,11 @@ export function ProtocolControl({ target, t, useConnection, useSelection, onSele
           options: supportedProtocols,
           unsupported,
           ariaLabel: t("models.protocolControl.label", { protocol: fullName }),
+          prefixLabel: t("models.protocolControl.prefix"),
           buttonLabel: t(`models.protocol.short.${protocol}`),
           tooltip: unsupported
             ? t("models.protocolControl.unsupported", { protocol: fullName })
             : t("models.protocolControl.label", { protocol: fullName }),
-          icon: <Waypoints aria-hidden="true" className="size-3.5 text-muted-foreground" />,
           menuMinWidthClass: "min-w-44",
           optionLabel: (item: ModelProtocol) => t(`models.protocol.${item}`),
           onCommit: (next: ModelProtocol) =>

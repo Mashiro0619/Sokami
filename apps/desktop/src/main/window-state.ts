@@ -2,7 +2,7 @@
 
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { z } from "zod";
-import type { AppLocale, CloseBehavior, Theme } from "../shared/ipc.ts";
+import type { AppLocale, CloseBehavior, Theme, ThemeBaseColor } from "../shared/ipc.ts";
 
 export const DEFAULT_WIDTH = 1280;
 export const DEFAULT_HEIGHT = 800;
@@ -27,6 +27,8 @@ export interface WindowState {
   maximized: boolean;
   /** The last resolved theme; only used for the window background before the page paints. */
   theme: Theme;
+  /** The last selected neutral base color palette; avoids cold-start flash back to `neutral`. */
+  baseColor?: ThemeBaseColor;
   /** What closing the last visible window does (`when_busy` | `tray` | `quit`). */
   closeBehavior?: CloseBehavior;
   /** Whether the Windows system tray icon stays visible even while a window is open. */
@@ -59,6 +61,7 @@ const windowStateSchema: z.ZodType<WindowState> = z.strictObject({
   }),
   maximized: z.boolean(),
   theme: z.enum(["light", "dark"]),
+  baseColor: z.enum(["neutral", "stone", "zinc", "mauve", "olive", "mist", "taupe"]).exactOptional(),
   closeBehavior: z.enum(["when_busy", "tray", "quit"]).exactOptional(),
   trayAlwaysShow: z.boolean().exactOptional(),
   trayNoticeShown: z.boolean().exactOptional(),

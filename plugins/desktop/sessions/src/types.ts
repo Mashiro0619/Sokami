@@ -9,6 +9,7 @@ import type {
   SessionMarker,
   SessionStats,
   SessionSummary,
+  SessionTodoState,
   Turn,
 } from "@sokami/host-sessions/protocol";
 import type { RpcError } from "@sokami/rpc";
@@ -53,6 +54,8 @@ export interface SessionView {
   readonly markers?: readonly SessionMarker[];
   /** Whole-log session telemetry and token usage totals, or `null` before any activity. */
   readonly stats: SessionStats | null;
+  /** Active in-session task checklist projected from `todo_write`, omitted when cleared or unused. */
+  readonly todos?: SessionTodoState;
   /**
    * Where the session was forked from: its first `inheritedTurns` turns are the copied ones. `null` for a
    * session that is not a fork, and before the content has arrived.

@@ -9,16 +9,19 @@ import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { createThemeModel } from "./model.ts";
 import {
+  baseColorSchema,
   FONT_CJK_KEY,
   FONT_LATIN_KEY,
   FONT_MONO_KEY,
   fontNameSchema,
+  THEME_BASE_COLOR_KEY,
   THEME_MODE_KEY,
   themeModeSchema,
 } from "./settings.ts";
 import { readTokenColor } from "./token-color.ts";
+import type { BaseColor } from "./types.ts";
 
-export type { ResolvedTheme, ThemeMode } from "./types.ts";
+export type { BaseColor, ResolvedTheme, ThemeMode } from "./types.ts";
 
 export const name = "theme";
 export const inject = ["settings", "native", "host", "slots", "i18n"];
@@ -53,26 +56,42 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   ctx.i18n.register("en-US", enUS);
 
   settings.define(THEME_MODE_KEY, { schema: themeModeSchema, default: "system" });
+  settings.define(THEME_BASE_COLOR_KEY, { schema: baseColorSchema, default: "neutral" });
   settings.define(FONT_CJK_KEY, { schema: fontNameSchema, default: "" });
   settings.define(FONT_LATIN_KEY, { schema: fontNameSchema, default: "" });
   settings.define(FONT_MONO_KEY, { schema: fontNameSchema, default: "" });
 
   const mode = settings.source(THEME_MODE_KEY);
+  const baseColor = settings.source(THEME_BASE_COLOR_KEY);
   const fontCjk = settings.source(FONT_CJK_KEY);
   const fontLatin = settings.source(FONT_LATIN_KEY);
   const fontMono = settings.source(FONT_MONO_KEY);
 
   const root = document.documentElement;
+  const parsedBase = baseColorSchema.safeParse(root.dataset.baseColor);
+  const currentBaseColor: BaseColor = parsedBase.success ? parsedBase.data : "neutral";
   const stopTheme = createThemeModel({
     mode,
+    baseColor,
     systemTheme: native.systemTheme,
     // The renderer entry set the class from the main process's cache before any plugin ran.
     current: root.classList.contains("dark") ? "dark" : "light",
+    currentBaseColor,
     setDark: (dark) => {
       root.classList.toggle("dark", dark);
     },
+    setBaseColor: (next) => {
+      if (next === "neutral") delete root.dataset.baseColor;
+      else root.dataset.baseColor = next;
+      try {
+        sessionStorage.setItem("sokami:baseColor", next);
+      } catch {
+        // Ignore sessionStorage unavailability in restricted contexts.
+      }
+    },
     readToken: readTokenColor,
-    remember: (resolved) => native.theme.remember(resolved),
+    remember: (resolved) => native.theme.remember(resolved, baseColor.getSnapshot() ?? currentBaseColor),
+    rememberBaseColor: (resolved, next) => native.theme.remember(resolved, next),
     setTitleBarOverlay: (colors) => native.window.setTitleBarOverlay(colors),
     logError: (message, fields) => logger.error(message, fields),
   });
@@ -102,8 +121,17 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       order: 10,
       meta: { title: "theme.appearance.title", icon: "Palette", keywords: "theme.appearance.keywords" },
       inject: (): AppearanceInjected => ({
-        sources: { mode, fontCjk, fontLatin, fontMono, systemTheme: native.systemTheme, connection: host.connection },
+        sources: {
+          mode,
+          baseColor,
+          fontCjk,
+          fontLatin,
+          fontMono,
+          systemTheme: native.systemTheme,
+          connection: host.connection,
+        },
         onSelectMode: (next) => settings.set(THEME_MODE_KEY, next),
+        onSelectBaseColor: (next) => settings.set(THEME_BASE_COLOR_KEY, next),
         onSelectFont: (kind, family) => settings.set(fontKey(kind), family),
         onResetFonts: async () => {
           await Promise.all([

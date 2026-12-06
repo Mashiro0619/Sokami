@@ -7,7 +7,7 @@ import type {
   ContextMenuParams,
   MenuItemConstructorOptions,
 } from "electron";
-import { type AppLocale, BOOT_ARGUMENT, type Theme } from "../shared/ipc.ts";
+import { type AppLocale, BOOT_ARGUMENT, type Theme, type ThemeBaseColor } from "../shared/ipc.ts";
 import type { MainLog } from "./log.ts";
 import { text } from "./strings.ts";
 import { MIN_HEIGHT, MIN_WIDTH, type Rect, type WindowState, writeWindowState } from "./window-state.ts";
@@ -36,6 +36,8 @@ export interface WindowOptionsInput {
   preload: string;
   /** Absolute path of the icon used when running unpackaged; omitted in packaged builds to use the executable icon. */
   icon?: string;
+  /** Initial neutral base color palette forwarded synchronously to the preload script. */
+  baseColor?: ThemeBaseColor;
   /** Initial UI locale forwarded synchronously to the preload script. */
   locale?: AppLocale;
   /** Whether external plugins are disabled for this run. */
@@ -76,6 +78,9 @@ export function windowOptions(input: WindowOptionsInput): BrowserWindowConstruct
       additionalArguments: [
         `${BOOT_ARGUMENT.appVersion}${input.appVersion}`,
         `${BOOT_ARGUMENT.theme}${input.theme}`,
+        ...(input.baseColor !== undefined && input.baseColor !== "neutral"
+          ? [`${BOOT_ARGUMENT.baseColor}${input.baseColor}`]
+          : []),
         ...(input.locale !== undefined ? [`${BOOT_ARGUMENT.locale}${input.locale}`] : []),
         ...(input.safeMode === true ? [BOOT_ARGUMENT.safeMode] : []),
         ...(input.hasExternalPlugins === true ? [BOOT_ARGUMENT.hasExternalPlugins] : []),
@@ -213,8 +218,8 @@ export interface WindowStateKeeper {
   current(): WindowState;
   /** Follows the window: a delayed write after it moved or resized, an immediate one when it closes. Returns cleanup. */
   track(window: TrackedWindow, options?: { readonly sampleInitial?: boolean }): () => void;
-  /** Stores the resolved theme and writes at once when it changed. Throws when the write fails. */
-  rememberTheme(theme: Theme): void;
+  /** Stores the resolved theme (and optional base color palette) and writes at once when changed. Throws when the write fails. */
+  rememberTheme(theme: Theme, baseColor?: ThemeBaseColor): void;
   /** Merges non-geometry preferences (`closeBehavior`, `trayAlwaysShow`, `locale`, etc.) and writes immediately. Returns `false` if disk write failed. */
   updateMeta(patch: WindowStateMetaPatch): boolean;
   /** Stops all further writes (used right before migrating or deleting the old home directory). */
@@ -288,9 +293,13 @@ export function createWindowStateKeeper(options: WindowStateKeeperOptions): Wind
         window.off?.("close", onClose);
       };
     },
-    rememberTheme(theme) {
-      if (theme === state.theme) return;
-      state = { ...state, theme };
+    rememberTheme(theme, baseColor) {
+      const nextBase = baseColor === undefined ? state.baseColor : baseColor === "neutral" ? undefined : baseColor;
+      if (theme === state.theme && nextBase === state.baseColor) return;
+      const next: WindowState = { ...state, theme };
+      if (nextBase === undefined) delete next.baseColor;
+      else next.baseColor = nextBase;
+      state = next;
       if (!save()) throw new Error("window-state.json could not be written");
     },
     updateMeta(patch) {

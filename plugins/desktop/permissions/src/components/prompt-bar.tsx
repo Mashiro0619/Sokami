@@ -1,5 +1,7 @@
 // Bottom-docked Approval Bar and Clarification Bar registered into `composer.notice`.
-// Built on official shadcn `Card`, `CodeBlock`, `Input`, `Alert`, and `Questionnaire` (`base-nova`).
+// ApprovalCard uses the official shadcn AI Elements `Confirmation` composition verbatim (`Item` variant="outline"
+// + `Button` size="sm"), keeping secondary options (`allow_session`, `allow_always`, deny reason) inside a quiet
+// trailing `DropdownMenu` and expanding a flat `CodeBlock` only for multiline, long, critical, external, or unsafe-char payloads.
 
 import type { ApprovalId, ClarificationId } from "@sokami/contracts";
 import type { ConnectionState } from "@sokami/desktop-connection";
@@ -17,7 +19,23 @@ import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@sokami/ui-desktop/components/card";
 import { CodeBlock, CodeBlockContent } from "@sokami/ui-desktop/components/code-block";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@sokami/ui-desktop/components/dropdown-menu";
 import { Input } from "@sokami/ui-desktop/components/input";
+import {
+  Item,
+  ItemActions,
+  ItemContent,
+  ItemDescription,
+  ItemFooter,
+  ItemMedia,
+  ItemTitle,
+} from "@sokami/ui-desktop/components/item";
 import {
   Questionnaire,
   QuestionnaireActions,
@@ -37,8 +55,9 @@ import {
 } from "@sokami/ui-desktop/components/questionnaire";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { cn } from "@sokami/ui-desktop/lib/utils";
-import { CircleAlert, HelpCircle, ShieldAlert, ShieldCheck } from "lucide-react";
+import { CircleAlert, Ellipsis, FilePenLine, HelpCircle, ShieldAlert, ShieldCheck, Terminal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { localizeApprovalReason, localizeDangerousReason } from "../approval-text.ts";
 import type { PermissionsStore } from "../store.ts";
 
 export interface PromptBarInjected {
@@ -70,31 +89,23 @@ function isImeEvent(event: React.KeyboardEvent): boolean {
   return event.nativeEvent.isComposing || event.keyCode === 229;
 }
 
-/** Localizes common Host approval reason strings while preserving any dynamic/custom rationale verbatim. */
-function localizeApprovalReason(reason: string, t: PromptBarProps["t"]): string {
-  const lower = reason.toLowerCase();
-  if (lower.includes("protected path") || lower.includes("sensitive")) {
-    return t("permissions.approval.reason.protectedPath");
+const MAX_INLINE_TARGET_CHARS = 160;
+
+/** Returns true if `value` contains C0/C1 control characters or Unicode BiDi override/isolate marks. */
+function hasUnsafeInlineChars(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (
+      code <= 0x1f ||
+      code === 0x7f ||
+      (code >= 0x80 && code <= 0x9f) ||
+      (code >= 0x202a && code <= 0x202e) ||
+      (code >= 0x2066 && code <= 0x2069)
+    ) {
+      return true;
+    }
   }
-  if (lower.includes("outside workspace") || lower.includes("outside the workspace")) {
-    return t("permissions.approval.reason.outsideWorkspace");
-  }
-  if (lower.includes("manual") || lower.includes("ask mode") || lower.includes('"ask" mode')) {
-    return t("permissions.approval.reason.manualConfirm");
-  }
-  if (lower.includes("opaque") || lower.includes("static")) {
-    return t("permissions.approval.reason.opaqueCommand");
-  }
-  if (lower.includes("guardian")) {
-    return t("permissions.approval.reason.guardianFallback");
-  }
-  if (lower.includes("critical") || lower.includes("destructive")) {
-    return t("permissions.approval.reason.criticalDanger");
-  }
-  if (lower.includes("shell") || lower.includes("command")) {
-    return t("permissions.approval.reason.shellCommand");
-  }
-  return reason;
+  return false;
 }
 
 function ApprovalCard({
@@ -113,10 +124,21 @@ function ApprovalCard({
   onResolved: () => void;
 }) {
   const [denyReason, setDenyReason] = useState("");
+  const [reasonOpen, setReasonOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const reasonInputRef = useRef<HTMLInputElement>(null);
+  const moreTriggerRef = useRef<HTMLButtonElement>(null);
+  const focusReasonOnCloseRef = useRef(false);
 
   const disabled = !connected || busy;
+
+  const handleMenuOpenChangeComplete = (open: boolean): void => {
+    if (!open && focusReasonOnCloseRef.current) {
+      focusReasonOnCloseRef.current = false;
+      reasonInputRef.current?.focus();
+    }
+  };
 
   const submit = (decision: ApprovalDecision, choiceId?: string): void => {
     if (disabled) return;
@@ -131,6 +153,7 @@ function ApprovalCard({
     })
       .then(() => {
         setDenyReason("");
+        setReasonOpen(false);
         onResolved();
       })
       .catch(() => {
@@ -149,105 +172,132 @@ function ApprovalCard({
 
   const externalChoices = approval.choices !== undefined && approval.choices.length > 0 ? approval.choices : null;
   const isCritical = approval.riskLevel === "critical";
-  const isHigh = approval.riskLevel === "high" || approval.dangerousReason !== undefined;
-  const localizedReason = externalChoices !== null ? approval.reason : localizeApprovalReason(approval.reason, t);
+  const localizedReason =
+    externalChoices !== null ? approval.reason : localizeApprovalReason(approval.reason, t, approval.riskLevel);
+  const localizedDanger =
+    approval.dangerousReason === undefined
+      ? undefined
+      : externalChoices !== null
+        ? approval.dangerousReason
+        : localizeDangerousReason(approval.dangerousReason, t);
+  const isShell = approval.toolName === "shell";
+  const isFileTool = approval.toolName === "write" || approval.toolName === "edit";
   const targetPreview =
     approval.command !== undefined
       ? approval.command
       : approval.paths !== undefined && approval.paths.length > 0
         ? approval.paths.join("\n")
         : approval.summary;
+  const isCleanInlineTarget =
+    targetPreview.length > 0 &&
+    targetPreview.length <= MAX_INLINE_TARGET_CHARS &&
+    !hasUnsafeInlineChars(targetPreview) &&
+    targetPreview === targetPreview.trim().replace(/ +/g, " ");
+  const hasMultiplePaths = !isShell && approval.paths !== undefined && approval.paths.length > 1;
+  const isExternal = externalChoices !== null || approval.externalAgentName !== undefined;
+  const showCodePreview = !isCleanInlineTarget || isCritical || isExternal || hasMultiplePaths;
+  const headline =
+    approval.externalAgentName !== undefined
+      ? t("permissions.approval.externalTitle", { agent: approval.externalAgentName })
+      : isShell && !showCodePreview
+        ? t("permissions.approval.runCommand", { command: targetPreview })
+        : isShell
+          ? t("permissions.approval.runShell")
+          : t("permissions.approval.allowTool", { tool: approval.toolName });
+  const showInlineTargetInDesc = !isShell && !showCodePreview && targetPreview !== approval.toolName;
 
   const regionTitle =
     approval.externalAgentName !== undefined
       ? t("permissions.approval.externalTitle", { agent: approval.externalAgentName })
       : t("permissions.approval.title");
 
+  const alwaysAllowLabel =
+    approval.suggestedPrefix !== undefined
+      ? t("permissions.approval.allowAlways", { prefix: approval.suggestedPrefix.join(" ") })
+      : t("permissions.approval.allowAlwaysPath");
+
+  const hasFooterContent = showCodePreview || approval.guardian !== undefined || errorText !== null || reasonOpen;
+
+  const leadingIcon = isCritical ? (
+    <ShieldAlert className="text-destructive" aria-hidden="true" />
+  ) : isShell ? (
+    <Terminal aria-hidden="true" />
+  ) : isFileTool ? (
+    <FilePenLine aria-hidden="true" />
+  ) : (
+    <ShieldCheck aria-hidden="true" />
+  );
+
   return (
-    <Card
+    <Item
+      variant="outline"
       size="sm"
       role="region"
       aria-label={regionTitle}
-      className={cn(isCritical ? "ring-destructive/40" : isHigh ? "ring-warning/40" : undefined)}
+      data-slot="approval-confirmation"
+      className={cn("gap-x-3 gap-y-2.5 px-3.5 py-2.5", isCritical && "border-destructive/40")}
     >
-      <CardHeader>
-        <CardTitle className="flex flex-wrap items-center gap-2 text-sm">
-          {isHigh || isCritical ? (
-            <ShieldAlert className={cn("size-4 shrink-0", isCritical ? "text-destructive" : "text-warning")} />
-          ) : (
-            <ShieldCheck className="size-4 shrink-0 text-link" />
-          )}
-          <span>{regionTitle}</span>
-          <Badge variant="outline" className="font-mono">
-            {approval.toolName}
-          </Badge>
+      <ItemMedia variant="icon">{leadingIcon}</ItemMedia>
+
+      <ItemContent className="min-w-44 gap-0.5">
+        <ItemTitle className="line-clamp-none w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 [display:flex]">
+          <span className="min-w-0 wrap-anywhere">{headline}</span>
           {isCritical && <Badge variant="destructive">{t("permissions.approval.criticalRisk")}</Badge>}
-          {!isCritical && isHigh && <Badge variant="warning">{t("permissions.approval.highRisk")}</Badge>}
-        </CardTitle>
-        {remainingCount > 0 && (
-          <CardAction>
-            <span className="text-xs text-muted-foreground">
+          {remainingCount > 0 && (
+            <span className="text-xs font-normal text-muted-foreground tabular-nums">
               {t("permissions.approval.queueCount", { count: remainingCount })}
             </span>
-          </CardAction>
-        )}
-      </CardHeader>
-
-      <CardContent className="flex flex-col gap-2.5 text-xs">
-        <CodeBlock size="sm" variant={isCritical ? "destructive" : "default"}>
-          <CodeBlockContent wrap className="max-h-28">
-            {targetPreview}
-          </CodeBlockContent>
-        </CodeBlock>
-
-        <div className="flex flex-col gap-0.5">
-          {approval.dangerousReason !== undefined && (
-            <div className="font-medium text-destructive">{approval.dangerousReason}</div>
           )}
-          <div className="text-muted-foreground">{localizedReason}</div>
-        </div>
+        </ItemTitle>
+        <ItemDescription className="line-clamp-none text-xs leading-normal">
+          {showInlineTargetInDesc ? (
+            <>
+              <span className="font-mono text-foreground/85 wrap-anywhere">{targetPreview}</span>
+              {" · "}
+              {localizedReason}
+            </>
+          ) : (
+            localizedReason
+          )}
+        </ItemDescription>
+        {localizedDanger !== undefined && <p className="text-xs leading-normal text-destructive">{localizedDanger}</p>}
+      </ItemContent>
 
-        {approval.guardian !== undefined && (
-          <div className="rounded-lg bg-muted px-2.5 py-1.5 text-xs text-muted-foreground">
-            <span className="font-medium text-foreground">{t("permissions.approval.guardianNote")}</span>
-            {approval.guardian.rationale}
-          </div>
-        )}
-
-        {errorText !== null && (
-          <Alert variant="destructive">
-            <CircleAlert aria-hidden="true" />
-            <AlertDescription className="text-xs">{errorText}</AlertDescription>
-          </Alert>
-        )}
-
+      <ItemActions className="ml-auto shrink-0 gap-2">
         {externalChoices !== null ? (
-          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-            {externalChoices.map((choice) => (
-              <Button
-                key={choice.id}
-                type="button"
-                size="sm"
-                variant={
-                  choice.kind === "reject"
-                    ? isCritical
-                      ? "destructive-solid"
-                      : "destructive"
-                    : choice.kind === "allow_always"
+          externalChoices.map((choice) => (
+            <Button
+              key={choice.id}
+              type="button"
+              size="sm"
+              variant={
+                choice.kind === "reject"
+                  ? isCritical
+                    ? "destructive-solid"
+                    : "outline"
+                  : choice.kind === "allow_always"
+                    ? "outline"
+                    : isCritical
                       ? "outline"
-                      : isCritical
-                        ? "outline"
-                        : "default"
-                }
-                disabled={disabled}
-                onClick={() => submitExternalChoice(choice)}
-              >
-                {choice.label}
-              </Button>
-            ))}
-          </div>
+                      : "default"
+              }
+              disabled={disabled}
+              onClick={() => submitExternalChoice(choice)}
+            >
+              {choice.label}
+            </Button>
+          ))
         ) : (
-          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+          <>
+            <Button
+              type="button"
+              size="sm"
+              variant={isCritical ? "destructive-solid" : "outline"}
+              disabled={disabled}
+              onClick={() => submit("deny")}
+            >
+              {t("permissions.approval.deny")}
+            </Button>
             <Button
               type="button"
               size="sm"
@@ -255,48 +305,97 @@ function ApprovalCard({
               disabled={disabled}
               onClick={() => submit("allow_once")}
             >
-              {t("permissions.approval.allowOnce")}
+              {isCritical ? t("permissions.approval.allowOnce") : t("permissions.approval.approve")}
             </Button>
-            {!isCritical && (
-              <Button
-                type="button"
-                size="sm"
-                variant="secondary"
-                disabled={disabled}
-                onClick={() => submit("allow_session")}
-              >
-                {t("permissions.approval.allowSession")}
-              </Button>
-            )}
-            {approval.canAlwaysAllow && !isCritical && (
+            <DropdownMenu onOpenChangeComplete={handleMenuOpenChangeComplete}>
               <Tooltip>
                 <TooltipTrigger
                   render={
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={disabled}
-                      className="max-w-full min-w-0"
-                      onClick={() => submit("allow_always")}
+                    <DropdownMenuTrigger
+                      render={
+                        <Button
+                          ref={moreTriggerRef}
+                          type="button"
+                          size="icon-sm"
+                          variant={reasonOpen ? "secondary" : "ghost"}
+                          aria-label={t("permissions.approval.moreActions")}
+                          disabled={disabled}
+                          className="text-muted-foreground hover:text-foreground"
+                        />
+                      }
                     />
                   }
                 >
-                  <span className="truncate">
-                    {approval.suggestedPrefix !== undefined
-                      ? t("permissions.approval.allowAlways", { prefix: approval.suggestedPrefix.join(" ") })
-                      : t("permissions.approval.allowAlwaysPath")}
-                  </span>
+                  <Ellipsis aria-hidden="true" />
                 </TooltipTrigger>
-                <TooltipContent className="max-w-md font-mono break-all">
-                  {approval.suggestedPrefix !== undefined
-                    ? t("permissions.approval.allowAlways", { prefix: approval.suggestedPrefix.join(" ") })
-                    : t("permissions.approval.allowAlwaysPath")}
-                </TooltipContent>
+                <TooltipContent side="top">{t("permissions.approval.moreActions")}</TooltipContent>
               </Tooltip>
-            )}
-            <div className="ml-auto flex min-w-44 flex-1 items-center gap-1.5 sm:max-w-72">
+              <DropdownMenuContent align="end" side="top" className="max-w-80 min-w-44">
+                {!isCritical && (
+                  <>
+                    <DropdownMenuItem onClick={() => submit("allow_session")}>
+                      {t("permissions.approval.allowSession")}
+                    </DropdownMenuItem>
+                    {approval.canAlwaysAllow && (
+                      <DropdownMenuItem
+                        className="font-mono text-xs wrap-anywhere whitespace-normal"
+                        onClick={() => submit("allow_always")}
+                      >
+                        {alwaysAllowLabel}
+                      </DropdownMenuItem>
+                    )}
+                    <DropdownMenuSeparator />
+                  </>
+                )}
+                <DropdownMenuItem
+                  onClick={() => {
+                    setReasonOpen((prev) => {
+                      const next = !prev;
+                      if (next) focusReasonOnCloseRef.current = true;
+                      return next;
+                    });
+                  }}
+                >
+                  {t("permissions.approval.denyWithReason")}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </>
+        )}
+      </ItemActions>
+
+      {hasFooterContent && (
+        <ItemFooter className="flex-col items-stretch gap-2 text-xs">
+          {showCodePreview && (
+            <CodeBlock
+              size="sm"
+              variant={isCritical ? "destructive" : "default"}
+              className={cn(!isCritical && "bg-muted/50 ring-0")}
+            >
+              <CodeBlockContent wrap className="max-h-28 group-data-[size=sm]/code-block:py-2">
+                {targetPreview}
+              </CodeBlockContent>
+            </CodeBlock>
+          )}
+
+          {approval.guardian !== undefined && (
+            <p className="rounded-xl bg-muted/50 px-3 py-1.5 text-xs text-muted-foreground">
+              <span className="font-medium text-foreground">{t("permissions.approval.guardianNote")}</span>
+              {approval.guardian.rationale}
+            </p>
+          )}
+
+          {errorText !== null && (
+            <Alert variant="destructive">
+              <CircleAlert aria-hidden="true" />
+              <AlertDescription className="text-xs">{errorText}</AlertDescription>
+            </Alert>
+          )}
+
+          {reasonOpen && externalChoices === null && (
+            <div className="flex items-center gap-2">
               <Input
+                ref={reasonInputRef}
                 type="text"
                 aria-label={t("permissions.approval.denyInputLabel")}
                 value={denyReason}
@@ -308,9 +407,13 @@ function ApprovalCard({
                   if (e.key === "Enter") {
                     e.preventDefault();
                     submit("deny");
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    setReasonOpen(false);
+                    queueMicrotask(() => moreTriggerRef.current?.focus());
                   }
                 }}
-                className="h-7 min-w-0 flex-1 text-xs"
+                className="h-7 min-w-0 flex-1 px-3 text-xs"
               />
               <Button
                 type="button"
@@ -319,13 +422,13 @@ function ApprovalCard({
                 disabled={disabled}
                 onClick={() => submit("deny")}
               >
-                {t("permissions.approval.deny")}
+                {t("permissions.approval.submitDeny")}
               </Button>
             </div>
-          </div>
-        )}
-      </CardContent>
-    </Card>
+          )}
+        </ItemFooter>
+      )}
+    </Item>
   );
 }
 
@@ -629,7 +732,7 @@ export function PromptBar({
           activeApproval.externalAgentName !== undefined
             ? t("permissions.approval.externalTitle", { agent: activeApproval.externalAgentName })
             : t("permissions.approval.title")
-        }：${activeApproval.toolName}`
+        }: ${activeApproval.toolName}`
       : activeClarification !== undefined
         ? t("permissions.clarification.title")
         : "";

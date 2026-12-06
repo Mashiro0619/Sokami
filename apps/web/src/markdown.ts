@@ -487,7 +487,7 @@ function getMarked(copyLabel: string): Marked {
         const lang = (token.lang ?? "").trim().replace(/[^a-zA-Z0-9_+-]/g, "") || "text";
         // Never duplicate code into `data-*` or call `encodeURIComponent` (crashes on lone UTF-16 surrogates!).
         // `MarkdownView` reads `textContent` directly from `code.sw-code-block`.
-        return `<div class="sw-code-wrap"><div class="sw-code-head"><span>${escapeHtml(lang)}</span><button type="button" class="sw-code-copy" data-copy-btn="1">${escapeHtml(copyLabel)}</button></div><pre class="sw-code-scroll"><code class="sw-code-block">${escapeHtml(token.text)}</code></pre></div>`;
+        return `<div class="sw-code-wrap not-typeset"><div class="sw-code-head"><span>${escapeHtml(lang)}</span><button type="button" class="sw-code-copy" data-copy-btn="1">${escapeHtml(copyLabel)}</button></div><pre class="sw-code-scroll"><code class="sw-code-block">${escapeHtml(token.text)}</code></pre></div>`;
       },
     },
   });

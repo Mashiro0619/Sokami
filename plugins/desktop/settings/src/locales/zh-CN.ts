@@ -9,6 +9,7 @@ export const zhCN = {
   "settings.view.label": "设置",
   "settings.view.search": "搜索设置…",
   "settings.view.clearSearch": "清除搜索",
+  "settings.view.toggleNav": "展开或收起设置侧栏",
   "settings.view.noMatch": "无匹配项",
   "settings.view.noMatchTitle": "没有找到匹配的设置页",
   "settings.view.noMatchDescription": "尝试更换关键词，或清除搜索查看全部设置。",

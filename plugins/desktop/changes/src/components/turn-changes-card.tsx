@@ -5,6 +5,7 @@ import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
+import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import {
@@ -14,14 +15,18 @@ import {
   FileMinus,
   FilePen,
   FilePlus,
+  FolderTree,
   GitCompareArrows,
+  List,
   Redo2,
   Undo2,
 } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { TurnChangesCardProps } from "../entries.ts";
+import { buildFileTree, hasNestedFolders } from "../file-tree.ts";
 import { splitFilePath } from "../review-helpers.ts";
 import { findTurnChanges } from "../store.ts";
+import { ChangesFileTree } from "./changes-file-tree.tsx";
 import { ConflictDialog, type ConflictDialogState } from "./conflict-dialog.tsx";
 
 const PREVIEW_LIMIT = 5;
@@ -58,9 +63,18 @@ export function TurnChangesCard({
   });
 
   const [expanded, setExpanded] = useState(false);
+  const [viewMode, setViewMode] = useState<"flat" | "tree">("flat");
   const [busyMode, setBusyMode] = useState<"undo" | "redo" | null>(null);
   const busySlow = useLasting(busyMode !== null);
   const [conflict, setConflict] = useState<ConflictDialogState | null>(null);
+
+  const allFiles = turnChanges?.files ?? [];
+  const visibleFiles = useMemo(() => (expanded ? allFiles : allFiles.slice(0, PREVIEW_LIMIT)), [allFiles, expanded]);
+  const canTree = useMemo(() => hasNestedFolders(allFiles, (file) => file.display), [allFiles]);
+  const treeNodes = useMemo(
+    () => (canTree && viewMode === "tree" ? buildFileTree(visibleFiles, (file) => file.display) : []),
+    [visibleFiles, canTree, viewMode],
+  );
 
   if (turnChanges === undefined || turnChanges.files.length === 0) return null;
 
@@ -69,7 +83,6 @@ export function TurnChangesCard({
   const allReverted = revertedCount === totalFiles;
   const partiallyReverted = revertedCount > 0 && revertedCount < totalFiles;
 
-  const visibleFiles = expanded ? turnChanges.files : turnChanges.files.slice(0, PREVIEW_LIMIT);
   const hiddenCount = Math.max(0, totalFiles - PREVIEW_LIMIT);
   const actionDisabled = !connected || sessionRunning || busyMode !== null;
 
@@ -98,7 +111,7 @@ export function TurnChangesCard({
     <div
       data-slot="turn-changes-card"
       data-turn-id={turn.id}
-      className="mt-3 overflow-hidden rounded-xl border border-border/80 bg-card/70 text-foreground"
+      className="mt-3 overflow-hidden rounded-2xl border border-border/80 bg-card/70 text-foreground"
     >
       <div className="flex flex-wrap items-center gap-2 px-3 py-2">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
@@ -118,6 +131,16 @@ export function TurnChangesCard({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          {canTree ? (
+            <IconActionButton
+              tooltip={viewMode === "tree" ? t("changes.card.viewFlat") : t("changes.card.viewTree")}
+              size="icon-xs"
+              className="text-muted-foreground hover:text-foreground"
+              onClick={() => setViewMode((prev) => (prev === "tree" ? "flat" : "tree"))}
+            >
+              {viewMode === "tree" ? <List className="size-3.5" /> : <FolderTree className="size-3.5" />}
+            </IconActionButton>
+          ) : null}
           <Button
             type="button"
             variant="ghost"
@@ -159,13 +182,65 @@ export function TurnChangesCard({
         </div>
       </div>
 
-      {visibleFiles.length > 0 ? (
-        <div className="border-t border-border/60 divide-y divide-border/40">
+      {canTree && viewMode === "tree" ? (
+        <div className="border-t border-border/60 p-1.5">
+          <ChangesFileTree
+            nodes={treeNodes}
+            getKey={(file) => file.path}
+            onSelect={(file) => onOpenReview(sessionId, turn.id, file.path)}
+            renderFileContent={(file, basename) => (
+              <>
+                <FileStatusIcon status={file.status} />
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <span
+                        className={cn(
+                          "min-w-0 flex-1 truncate font-mono text-xs font-medium",
+                          file.state === "reverted" ? "text-muted-foreground line-through" : "text-foreground",
+                        )}
+                      />
+                    }
+                  >
+                    {basename}
+                  </TooltipTrigger>
+                  <TooltipContent className="break-all font-mono">{file.display}</TooltipContent>
+                </Tooltip>
+                {file.state === "reverted" ? (
+                  <Badge variant="secondary">{t("changes.card.revertedBadge")}</Badge>
+                ) : null}
+                {file.hasOverrideBackup === true ? (
+                  <Badge variant="warning">{t("changes.card.backupBadge")}</Badge>
+                ) : null}
+                <span className="flex shrink-0 items-center gap-1 font-mono text-xs tabular-nums">
+                  {file.binary === true ? (
+                    <span className="font-sans text-muted-foreground">{t("changes.card.binary")}</span>
+                  ) : !file.stored ? (
+                    <span className="font-sans text-muted-foreground">{t("changes.card.unstored")}</span>
+                  ) : (
+                    <>
+                      {file.additions !== null && file.additions > 0 ? (
+                        <span className="text-success">+{file.additions}</span>
+                      ) : null}
+                      {file.deletions !== null && file.deletions > 0 ? (
+                        <span className="text-destructive">−{file.deletions}</span>
+                      ) : null}
+                    </>
+                  )}
+                </span>
+              </>
+            )}
+          />
+        </div>
+      ) : visibleFiles.length > 0 ? (
+        <div className="divide-y divide-border/40 border-t border-border/60">
           {visibleFiles.map((file) => (
-            <button
+            <Button
               key={file.path}
               type="button"
-              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors hover:bg-accent/50"
+              variant="ghost"
+              size="sm"
+              className="h-auto w-full justify-start gap-2 rounded-none px-3 py-1.5 text-left text-xs font-normal hover:bg-accent/50"
               onClick={() => onOpenReview(sessionId, turn.id, file.path)}
             >
               <FileStatusIcon status={file.status} />
@@ -217,20 +292,22 @@ export function TurnChangesCard({
                   </>
                 )}
               </span>
-            </button>
+            </Button>
           ))}
-
-          {hiddenCount > 0 ? (
-            <button
-              type="button"
-              className="flex w-full items-center justify-center gap-1 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent/40 hover:text-foreground"
-              onClick={() => setExpanded((prev) => !prev)}
-            >
-              {expanded ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
-              <span>{expanded ? t("changes.card.showLess") : t("changes.card.showMore", { count: hiddenCount })}</span>
-            </button>
-          ) : null}
         </div>
+      ) : null}
+
+      {hiddenCount > 0 ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          className="h-auto w-full justify-center gap-1 rounded-none border-t border-border/50 py-1.5 text-xs font-normal text-muted-foreground hover:bg-accent/40 hover:text-foreground"
+          onClick={() => setExpanded((prev) => !prev)}
+        >
+          {expanded ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
+          <span>{expanded ? t("changes.card.showLess") : t("changes.card.showMore", { count: hiddenCount })}</span>
+        </Button>
       ) : null}
 
       <ConflictDialog

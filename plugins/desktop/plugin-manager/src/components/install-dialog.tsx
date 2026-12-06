@@ -1,4 +1,4 @@
-// Multi-source external plugin install/link dialog built strictly on official shadcn `base-nova` primitives.
+// Multi-source external plugin install/link dialog built strictly on official shadcn `base-rhea` primitives.
 // 3 steps: Select source (local / link / archive / git) -> Inspect & review trust -> Live progress & log tail.
 
 import type { Translate } from "@sokami/desktop-i18n";

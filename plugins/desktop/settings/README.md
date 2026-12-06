@@ -10,7 +10,7 @@
 
 ## 界面
 
-设置是工作台之上的居中模态弹窗（`@sokami/ui-desktop` 的 `Dialog`，带 `data-sokami-modal`），打开时背景工作台保留可见并加暗色遮罩，不整页替换工作台。弹窗分两栏：左边是带搜索框（支持 `/` 快捷聚焦）的导航目录，右边是面包屑顶栏（`设置 / <当前页>` 与关闭按钮 `×`）加可滚动的页面区。
+设置是工作台之上的居中模态弹窗（`@sokami/ui-desktop` 的 `Dialog`，`rounded-[min(var(--radius-4xl),24px)]`，带 `data-sokami-modal` 与 `data-sokami-overlay="top-level"`），打开时背景工作台保留可见并加暗色遮罩，不整页替换工作台。弹窗采用官方 shadcn `sidebar-13` 布局（`SidebarProvider` 设 `keyboardShortcut={false}` 与 `responsive={false}`、`Sidebar` 设 `collapsible="icon"` 与 `contained`）：左边是可折叠为图标栏的分组搜索导航目录（支持 `/` 自动展开并聚焦搜索、折叠态悬停图标显示右侧 `Tooltip`），右边是带 `SidebarTrigger` 的面包屑顶栏（`设置 / <当前页>` 与关闭按钮 `×`）加可滚动的页面区。
 
 ```text
 ┌───────────────────┬────────────────────────────────────────────┐
@@ -117,7 +117,8 @@
 |---|---|---|
 | `settings.sidebar.open` | 设置 | 侧栏底部的入口 |
 | `settings.command.open` | 打开设置 | 命令 `settings.open` 的标题 |
-| `settings.command.close` | 返回工作台 | 命令 `settings.close` 的标题 |
+| `settings.command.close` | 关闭设置 | 命令 `settings.close` 的标题 |
+| `settings.view.toggleNav` | 展开或收起设置侧栏 | 顶栏 `SidebarTrigger` 按钮的可访问名称与悬停提示 |
 | `settings.view.label` | 设置 | 目录的可访问名称 |
 | `settings.view.back` | 返回 | “返回”按钮 |
 | `settings.view.loading` | 正在读取设置… | 加载 |

@@ -2,9 +2,10 @@
 
 import type { Context } from "@deepseek-ai/cordis";
 import type { SessionId } from "@sokami/contracts";
-// Type only: brings in `artifacts`, `browser`, `models`, `panel`, `resource/*`, and `subagents/*`.
+// Type only: brings in `artifacts`, `browser`, `composer`, `models`, `panel`, `resource/*`, and `subagents/*`.
 import type {} from "@sokami/desktop-artifacts";
 import type {} from "@sokami/desktop-browser";
+import type { ComposerService } from "@sokami/desktop-composer";
 import type {} from "@sokami/desktop-models";
 import type {} from "@sokami/desktop-panel";
 import type {} from "@sokami/desktop-subagents";
@@ -76,6 +77,20 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const performanceUsage = settings.source(PERFORMANCE_USAGE_KEY);
 
   const store = createConversationViewStore();
+  let composerService: ComposerService | undefined;
+  const canInsertSuggestion = createStore(false);
+  ctx.plugin({
+    name: "conversation-composer",
+    inject: ["composer"],
+    apply(inner: Context) {
+      composerService = inner.composer;
+      canInsertSuggestion.set(true);
+      inner.effect(() => () => {
+        composerService = undefined;
+        canInsertSuggestion.set(false);
+      });
+    },
+  });
   const actions = createConversationActions({
     request: (method, params) => host.request(method, params),
     store,
@@ -204,6 +219,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           showTraceIcons,
           thinkingDisplay,
           performanceUsage,
+          canInsertSuggestion,
         },
         formatDuration: (ms) => i18n.formatDuration(ms),
         onPickProject: (projectId) => void ctx.commands.run("sessions.new", { projectId }),
@@ -216,6 +232,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         onResubscribe: (sessionId) => sessions.resubscribe(sessionId),
         onRetry: (sessionId, turnId) => void actions.retry(sessionId, turnId),
         onFork: (sessionId, turnId) => void actions.fork(sessionId, turnId, "after"),
+        onOpenExternal: (url) => void actions.openLink(url),
         onOpenSession: (sessionId) => void ctx.commands.run("sessions.open", { sessionId }),
         onOpenInSplit: (sessionId) => void ctx.commands.run("sessions.openInSplit", { sessionId }),
         onCloseSplit: () => {
@@ -256,6 +273,11 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           return { stopped, failed };
         },
         onCopy: copy,
+        onInsertSuggestion: (projectId, text) => {
+          if (composerService === undefined) return;
+          composerService.insertText(text, { kind: "new", projectId });
+          composerService.focus();
+        },
       }),
     },
     MainArea,
@@ -395,6 +417,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         onRetry: (sessionId, turnId) => void actions.retry(sessionId, turnId),
         onFork: (sessionId, turnId) => void actions.fork(sessionId, turnId, "after"),
         onOpenSession: (sessionId) => void ctx.commands.run("sessions.open", { sessionId }),
+        onOpenExternal: (url) => void actions.openLink(url),
         onCopy: copy,
       };
 

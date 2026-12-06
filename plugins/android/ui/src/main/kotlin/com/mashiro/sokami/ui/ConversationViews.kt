@@ -31,12 +31,15 @@ import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Pending
 import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Visibility
@@ -77,6 +80,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -95,6 +99,10 @@ import com.mashiro.sokami.core.QueueMode
 import com.mashiro.sokami.core.RiskLevel
 import com.mashiro.sokami.core.SensitiveMeta
 import com.mashiro.sokami.core.SessionContent
+import com.mashiro.sokami.core.SessionReducer
+import com.mashiro.sokami.core.SessionTodoState
+import com.mashiro.sokami.core.TodoItem
+import com.mashiro.sokami.core.TodoStatus
 import com.mashiro.sokami.core.ToolCallPhase
 import com.mashiro.sokami.core.ToolCallStatus
 import com.mashiro.sokami.core.Turn
@@ -401,7 +409,7 @@ private fun ToolCallCard(
     val semantic = LocalSokamiColors.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var expanded by remember(item.id) { mutableStateOf(item.status == ToolCallStatus.RUNNING || item.sensitive != null) }
+    var expanded by remember(item.id) { mutableStateOf(false) }
     var revealed by remember(item.id, defaultPlaintext) { mutableStateOf(defaultPlaintext) }
     var decryptedText by remember(item.id) { mutableStateOf<String?>(null) }
     var decryptError by remember(item.id) { mutableStateOf(item.sensitive?.unreadable == true) }
@@ -416,6 +424,63 @@ private fun ToolCallCard(
             val res = withContext(Dispatchers.IO) { onDecryptSensitive(meta) }
             decryptedText = res.getOrNull()
             decryptError = res.isFailure
+        }
+    }
+
+    if (item.toolName == "todo_write" && item.status == ToolCallStatus.COMPLETED && !item.isError) {
+        val parsed = remember(item.argumentsJson) { SessionReducer.parseTodoArgs(item.argumentsJson) }
+        if (parsed != null) {
+            val (todos, explanation) = parsed
+            val done = todos.count { it.status == TodoStatus.COMPLETED }
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = cs.surfaceContainer,
+                border = BorderStroke(1.dp, semantic.border),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .let { m -> if (todos.isNotEmpty()) m.clickable { expanded = !expanded } else m }
+                            .padding(horizontal = 11.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Checklist,
+                            contentDescription = null,
+                            tint = if (todos.isNotEmpty() && done == todos.size) semantic.success else semantic.subtleText,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = if (todos.isEmpty()) {
+                                stringResource(R.string.todo_cleared)
+                            } else {
+                                stringResource(R.string.todo_updated_fmt, done, todos.size)
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = cs.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (todos.isNotEmpty()) {
+                            Icon(
+                                imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                contentDescription = null,
+                                tint = semantic.subtleText,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                    if (expanded && todos.isNotEmpty()) {
+                        HorizontalDivider(color = semantic.border)
+                        TodoItemsColumn(todos = todos, explanation = explanation, running = false)
+                    }
+                }
+            }
+            return
         }
     }
 
@@ -1143,6 +1208,188 @@ private fun PlanReviewCard(
                         }
                     },
                 ) { Text(stringResource(R.string.plan_revise)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TodoItemsColumn(
+    todos: List<TodoItem>,
+    explanation: String?,
+    running: Boolean,
+) {
+    val cs = MaterialTheme.colorScheme
+    val semantic = LocalSokamiColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (!explanation.isNullOrBlank()) {
+            Text(
+                text = explanation,
+                style = MaterialTheme.typography.bodySmall,
+                color = semantic.subtleText,
+            )
+        }
+        todos.forEach { entry ->
+            val activeRunning = entry.status == TodoStatus.IN_PROGRESS && running
+            val activePaused = entry.status == TodoStatus.IN_PROGRESS && !running
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                when {
+                    entry.status == TodoStatus.COMPLETED -> Icon(
+                        imageVector = Icons.Outlined.CheckCircle,
+                        contentDescription = null,
+                        tint = semantic.success,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    activeRunning -> CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                    )
+                    activePaused -> Icon(
+                        imageVector = Icons.Outlined.Pending,
+                        contentDescription = null,
+                        tint = semantic.warning,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    else -> Icon(
+                        imageVector = Icons.Outlined.RadioButtonUnchecked,
+                        contentDescription = null,
+                        tint = semantic.subtleText,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+                Text(
+                    text = entry.content,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (entry.status == TodoStatus.COMPLETED) semantic.subtleText else cs.onSurface,
+                    textDecoration = if (entry.status == TodoStatus.COMPLETED) TextDecoration.LineThrough else TextDecoration.None,
+                    modifier = Modifier.weight(1f),
+                )
+                if (activePaused) {
+                    Text(
+                        text = stringResource(R.string.todo_paused),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = semantic.warning,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Compact collapsible live task checklist bar mounted directly above [ComposerBar]. */
+@Composable
+fun TodoDockStrip(
+    todoState: SessionTodoState?,
+    isRunning: Boolean,
+    sessionKey: String,
+    modifier: Modifier = Modifier,
+) {
+    if (todoState == null || todoState.todos.isEmpty()) return
+    val cs = MaterialTheme.colorScheme
+    val semantic = LocalSokamiColors.current
+    val total = todoState.todos.size
+    val done = todoState.todos.count { it.status == TodoStatus.COMPLETED }
+    val active = todoState.todos.count { it.status == TodoStatus.IN_PROGRESS }
+    val allDone = done == total
+    val focus = todoState.todos.firstOrNull { it.status == TodoStatus.IN_PROGRESS }?.content
+        ?: todoState.todos.firstOrNull { it.status == TodoStatus.PENDING }?.content
+        ?: todoState.todos.lastOrNull()?.content
+    val extra = (active - 1).coerceAtLeast(0)
+    var manualOpen by remember(sessionKey) { mutableStateOf<Boolean?>(null) }
+    val expanded = manualOpen ?: (isRunning && !allDone)
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = cs.surfaceContainerLow,
+        border = BorderStroke(1.dp, semantic.border),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { manualOpen = !expanded }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                when {
+                    isRunning && active > 0 -> CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                    )
+                    allDone -> Icon(
+                        imageVector = Icons.Outlined.CheckCircle,
+                        contentDescription = null,
+                        tint = semantic.success,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    else -> Icon(
+                        imageVector = Icons.Outlined.Checklist,
+                        contentDescription = null,
+                        tint = semantic.subtleText,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.todo_title),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = cs.onSurface,
+                )
+                Text(
+                    text = "$done/$total",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = semantic.subtleText,
+                )
+                if (!expanded && !focus.isNullOrBlank()) {
+                    Text(
+                        text = "· $focus",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = semantic.subtleText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
+                if (!expanded && extra > 0) {
+                    Text(
+                        text = "+$extra",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = cs.onSurface,
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                    contentDescription = null,
+                    tint = semantic.subtleText,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            if (expanded) {
+                HorizontalDivider(color = semantic.border)
+                Box(modifier = Modifier.heightIn(max = 176.dp).verticalScroll(rememberScrollState())) {
+                    TodoItemsColumn(
+                        todos = todoState.todos,
+                        explanation = todoState.explanation,
+                        running = isRunning,
+                    )
+                }
             }
         }
     }

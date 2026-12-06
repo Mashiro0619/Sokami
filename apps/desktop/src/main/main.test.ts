@@ -358,6 +358,12 @@ test("rememberTheme writes at once when the theme changed and not at all when it
   assert.equal(writes.length, 0);
   keeper.rememberTheme("light");
   assert.deepEqual(writes, [{ ...STATE, theme: "light" }]);
+  keeper.rememberTheme("light", "mauve");
+  assert.deepEqual(writes.at(-1), { ...STATE, theme: "light", baseColor: "mauve" });
+  keeper.rememberTheme("light", "mauve");
+  assert.equal(writes.length, 2);
+  keeper.rememberTheme("light", "neutral");
+  assert.deepEqual(writes.at(-1), { ...STATE, theme: "light" });
 });
 
 test("rememberTheme throws and logs when the file cannot be written", () => {
@@ -599,6 +605,8 @@ test("openFolder, storage channels, and remember take their schemas only", () =>
   assert.equal(accepts("sokami:storage:change-home", { target: "relative", mode: "migrate" }), false);
   assert.equal(accepts("sokami:storage:change-home", { target: "D:\\Sokami", mode: "copy" }), false);
   assert.equal(accepts("sokami:theme:remember", "dark"), true);
+  assert.equal(accepts("sokami:theme:remember", "dark", "olive"), true);
+  assert.equal(accepts("sokami:theme:remember", "dark", "neon"), false);
   assert.equal(accepts("sokami:theme:remember", "system"), false);
 });
 

@@ -14,6 +14,8 @@ import type {
   SessionContent,
   SessionExecutorRef,
   SessionMarker,
+  SessionTodoItem,
+  SessionTodoState,
   SessionWorktreeInfo,
   ToolCallItem,
   Turn,
@@ -862,12 +864,90 @@ export function foldContent(
       : entries.filter((entry) => entry.lastSeq > afterSeq || entry.turn.status === "running");
   const markers = foldMarkers(events, options?.resolveModelName);
   const stats = foldSessionStats(events);
+  const todos = foldSessionTodos(events);
   return {
     seq: events.at(-1)?.seq ?? 0,
     turns: kept.map(({ turn, items }) => ({ turn, items })),
     ...(compactions.length > 0 ? { compactions } : {}),
     ...(markers.length > 0 ? { markers } : {}),
     ...(hasSessionStatsActivity(stats) ? { stats } : {}),
+    ...(todos === undefined ? {} : { todos }),
     ...(forkedFrom === undefined ? {} : { forkedFrom }),
   };
+}
+
+function extractTodoItemsFromDetails(details: unknown): {
+  readonly todos: SessionTodoItem[];
+  readonly explanation?: string;
+} | null {
+  if (typeof details !== "object" || details === null || Array.isArray(details)) return null;
+  const obj = details as Record<string, unknown>;
+  if (!Array.isArray(obj.todos)) return null;
+  const todos: SessionTodoItem[] = [];
+  for (const raw of obj.todos) {
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+    const item = raw as Record<string, unknown>;
+    if (typeof item.content !== "string") return null;
+    const content = item.content.trim();
+    if (content === "") return null;
+    const status = item.status;
+    if (status !== "pending" && status !== "in_progress" && status !== "completed") return null;
+    todos.push({ content, status });
+  }
+  const explanation =
+    typeof obj.explanation === "string" && obj.explanation.trim() !== "" ? obj.explanation.trim() : undefined;
+  return { todos, ...(explanation === undefined ? {} : { explanation }) };
+}
+
+/**
+ * Pure projection of the active in-session `todo_write` checklist across the un-rewound event stream.
+ * - Skips superseded retry turns and failed/denied/interrupted `todo_write` calls.
+ * - Clears when `todo_write` commits an empty list `[]`, when `plan.adopted` clears context, or when a new
+ *   non-retry turn starts after every previous item was already `completed`.
+ * - Preserves unfinished checklists across turns so multi-turn tasks never lose remaining steps.
+ */
+export function foldSessionTodos(events: readonly SessionEvent[]): SessionTodoState | undefined {
+  const active = projectActiveEvents(events);
+  const superseded = collectSupersededTurns(active);
+  let state: SessionTodoState | undefined;
+
+  for (const event of active) {
+    if (event.type === "plan.adopted" && event.body.clearContext) {
+      state = undefined;
+      continue;
+    }
+    if (event.type === "turn.started") {
+      if (superseded.has(event.turnId)) continue;
+      if (
+        event.body.retryOf === undefined &&
+        state !== undefined &&
+        state.todos.every((item) => item.status === "completed")
+      ) {
+        state = undefined;
+      }
+      continue;
+    }
+    if (
+      event.type === "tool.result" &&
+      event.body.toolName === "todo_write" &&
+      event.body.outcome === "completed" &&
+      !event.body.isError &&
+      !superseded.has(event.turnId)
+    ) {
+      const parsed = extractTodoItemsFromDetails(event.body.details);
+      if (parsed === null) continue;
+      if (parsed.todos.length === 0) {
+        state = undefined;
+      } else {
+        state = {
+          todos: parsed.todos,
+          ...(parsed.explanation === undefined ? {} : { explanation: parsed.explanation }),
+          updatedAt: event.createdAt,
+          turnId: event.turnId,
+          callId: event.body.callId,
+        };
+      }
+    }
+  }
+  return state;
 }

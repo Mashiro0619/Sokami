@@ -725,15 +725,17 @@ export function FileTreeTab({
                     const dirLabel = item.relPath === item.name ? "" : item.relPath.slice(0, -item.name.length - 1);
                     const isSelected = idx === activeSearchIndex;
                     return (
-                      <button
+                      <Button
                         key={item.relPath}
                         id={`${searchListId}-opt-${idx}`}
                         type="button"
+                        variant="ghost"
+                        size="xs"
                         role="option"
                         aria-selected={isSelected}
                         data-slot="file-search-row"
                         data-rel-path={item.relPath}
-                        className="flex min-h-6 w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors outline-none hover:bg-muted aria-selected:bg-accent aria-selected:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                        className="h-auto min-h-7 w-full justify-start gap-2 rounded-xl px-2 py-1.5 text-left text-xs font-normal aria-selected:bg-accent aria-selected:text-accent-foreground"
                         onMouseMove={() => {
                           if (activeSearchIdx !== idx) setActiveSearchIdx(idx);
                         }}
@@ -755,7 +757,7 @@ export function FileTreeTab({
                           <span className="min-w-0 flex-1" />
                         )}
                         <DiagnosticCountPill counts={diagnosticBadges.get(item.relPath)} />
-                      </button>
+                      </Button>
                     );
                   })}
                 </div>

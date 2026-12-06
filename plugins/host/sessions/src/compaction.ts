@@ -36,12 +36,13 @@ import {
   latestUsageAnchorFloorSeq,
 } from "./context-inspector.ts";
 import type { SessionEvent } from "./events.ts";
-import { projectActiveEvents, sessionTopic } from "./fold-events.ts";
+import { foldSessionTodos, projectActiveEvents, sessionTopic } from "./fold-events.ts";
 import {
   type CompactionEntry,
   type CompactionMode,
   type CompactionTrigger,
   SessionErrorCode,
+  type SessionTodoState,
   TurnErrorCode,
 } from "./protocol.ts";
 import { foldSessionStats, hasSessionStatsActivity } from "./stats.ts";
@@ -64,6 +65,21 @@ function isAfterFork(events: readonly SessionEvent[]): boolean {
     else if (evt.type === "turn.started") lastTurnStartedSeq = evt.seq;
   }
   return lastForkSeq > 0 && lastTurnStartedSeq < lastForkSeq;
+}
+
+export function formatActiveTodosFooter(todos: SessionTodoState | undefined): string {
+  if (todos === undefined || todos.todos.length === 0) return "";
+  if (todos.todos.every((item) => item.status === "completed")) return "";
+  const lines = todos.todos.map((item) => {
+    if (item.status === "completed") return `- [x] ${item.content}`;
+    if (item.status === "in_progress") return `- [~] ${item.content} (in progress)`;
+    return `- [ ] ${item.content}`;
+  });
+  return [
+    "Active todo checklist (preserve exact remaining items and statuses in Pending Next Steps):",
+    ...(todos.explanation !== undefined ? [`Note: ${todos.explanation}`] : []),
+    ...lines,
+  ].join("\n");
 }
 
 function formatFileListFooter(tracked: {
@@ -598,7 +614,9 @@ export async function runSessionCompaction(
   const onParentAbort = (): void => controller.abort();
   input.signal?.addEventListener("abort", onParentAbort, { once: true });
 
-  const fileListFooter = formatFileListFooter(tracked);
+  const fileListFooter = [formatFileListFooter(tracked), formatActiveTodosFooter(foldSessionTodos(eventsToSummarize))]
+    .filter(Boolean)
+    .join("\n\n");
 
   let requestSystem: string;
   let requestMessages: ModelMessage[];
@@ -797,7 +815,9 @@ export async function precomputeWarmCompaction(
     if (hydrated === null) return null;
     projected = hydrated;
 
-    const fileListFooter = formatFileListFooter(tracked);
+    const fileListFooter = [formatFileListFooter(tracked), formatActiveTodosFooter(foldSessionTodos(eventsToSummarize))]
+      .filter(Boolean)
+      .join("\n\n");
     const requestTools = replayTools.length > 0 ? [...replayTools] : undefined;
     const replayPromptParts = [
       promptUsed,

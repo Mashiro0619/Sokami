@@ -28,6 +28,7 @@ import type {
   StageArtifactRequest,
   SystemFont,
   SystemTheme,
+  ThemeBaseColor,
   TrayPrefs,
   UpdateState,
 } from "@sokami/desktop-native/bridge";
@@ -60,6 +61,7 @@ export type {
   SaveTextFileOptions,
   StageArtifactRequest,
   SystemFont,
+  ThemeBaseColor,
   TrayPrefs,
   UpdateState,
 };
@@ -97,7 +99,7 @@ export interface IpcInvoke {
   "sokami:update:cancel-download": { args: []; result: undefined };
   "sokami:update:install": { args: [expectedRevision: number]; result: undefined };
   "sokami:theme:system": { args: []; result: Theme };
-  "sokami:theme:remember": { args: [resolved: Theme]; result: undefined };
+  "sokami:theme:remember": { args: [resolved: Theme, baseColor?: ThemeBaseColor]; result: undefined };
   "sokami:fonts:list": { args: []; result: readonly SystemFont[] };
   "sokami:ide:detect": { args: [options?: { readonly refresh?: boolean }]; result: readonly ExternalIde[] };
   "sokami:ide:open": { args: [request: OpenInIdeRequest]; result: undefined };
@@ -133,6 +135,7 @@ export const HOST_PORT_CHANNEL = "sokami:host-port";
 export const BOOT_ARGUMENT = {
   appVersion: "--sokami-app-version=",
   theme: "--sokami-theme=",
+  baseColor: "--sokami-base-color=",
   locale: "--sokami-locale=",
   safeMode: "--sokami-safe-mode=1",
   hasExternalPlugins: "--sokami-has-plugins=1",

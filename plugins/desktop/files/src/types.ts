@@ -22,11 +22,13 @@ export interface OpenWorkspaceFileOptions {
   readonly line?: number;
   readonly col?: number;
   readonly reveal?: boolean;
+  /** Optional explicit session scope for Git worktrees, split panes, or standalone (`projectId: null`) sessions. */
+  readonly sessionId?: SessionId;
 }
 
-/** `ctx.files`: cross-plugin service for opening project files in the light editor and pushing diagnostic markers. */
+/** `ctx.files`: cross-plugin service for opening project or session-scoped files in the light editor and pushing diagnostic markers. */
 export interface FilesService {
-  openFile(projectId: ProjectId, relPath: string, options?: OpenWorkspaceFileOptions): void;
+  openFile(projectId: ProjectId | null, relPath: string, options?: OpenWorkspaceFileOptions): void;
   /** Replaces diagnostic markers for a project (used by `desktop-diagnostics` for tree badges and CM6 squiggles). */
   setProjectDiagnostics(projectId: ProjectId, items: readonly FileDiagnosticItem[]): void;
   clearProjectDiagnostics(projectId: ProjectId): void;

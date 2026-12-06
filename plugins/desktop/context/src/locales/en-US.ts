@@ -6,7 +6,9 @@ import type { zhCN } from "./zh-CN.ts";
 export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"context"> = {
   "context.ring.label": "Context usage {percent}%",
   "context.ring.labelPending": "Context usage (loading)",
-  "context.ring.title": "Context Usage",
+  "context.ring.pill": "{percent}% context",
+  "context.ring.pillPending": "Context",
+  "context.ring.shortTitle": "Context",
   "context.ring.anchored": "Anchored to provider usage",
   "context.ring.estimated": "Live estimate",
   "context.ring.promptOutdated": "Prompt updated",
@@ -33,6 +35,7 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"context"> = {
   "context.inspector.summary": "{tokens} / {window} tokens ({percent}%) · {messages} messages · {tools} tools",
   "context.inspector.bucketsTitle": "Breakdown by Category",
   "context.inspector.tokens": "{count} tokens",
+  "context.inspector.tokensLabel": "Tokens",
   "context.inspector.bucketMeta": "{percent}% · {chars} chars",
   "context.inspector.bucketMetaWithImages": "{percent}% · {chars} chars · {images} image(s)",
   "context.inspector.approxTokens": "~{count} tokens",

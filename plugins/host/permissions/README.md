@@ -7,7 +7,7 @@ Host 插件：提供五档统一权限体系（`plan` / `ask` / `workspace_auto`
 - **提供服务**：`ctx.permissions`（`PermissionService`，含内置工具守卫及供外部 `TurnExecutor` 复用的 `askExternal(req)` 交互式审批通道——复用同一条排队、可取消等待与审计日志路径，不写入内置 `permissions_rule` 表）。
 - **必须注入**：`storage`、`tools`、`rpc`、`settings`。
 - **可选接入**（子插件监听）：`models`（Guardian 审查）、`sessions`（注册权限模式读取器与 `permission-mode` 初始上下文源——会话初始处于 `plan` 模式时在首个上下文窗口注入只读规划约束、`permission.mode_changed` / `approval.*` / `clarification.*` 审计事件落盘、模式切换增量 `context.message`、Plan 提案落盘与清空上下文切换）、`resources`（Plan Markdown 落盘及会话自有资源读取豁免）。
-- **扩展点**：向 `ctx.tools.addGuard(...)` 注册统一安全守卫（自动审查期间经 `execCtx.onPhase("guardian_reviewing" | "awaiting_approval" | null)` 实时回传阶段，并把 Guardian 研判结果、所用模型名 `modelName` 及含重试累计的 Token 用量 `usage` 写入 `ToolGuardDecision.details.guardian` 随 `tool.result` 落盘，供会话辅助用量统计与工具审查卡片消费）；注册 `ask_user`、`propose_plan` 两个元工具；监听 `sessions/created` 锁定新会话初始模式、`sessions/deleted` 清理挂起提示与会话级放行集、`projects/removed` 清理对应项目级权限规则。
+- **扩展点**：向 `ctx.tools.addGuard(...)` 注册统一安全守卫（内置显式元工具白名单 `META_EXEMPT_TOOLS = {"ask_user", "propose_plan", "todo_write"}` 在 5 档模式下均自动放行且不暴露通用 `kind: "meta"` 豁免，Plan 模式另附提示词引导使用 `propose_plan` 提交最终计划；自动审查期间经 `execCtx.onPhase("guardian_reviewing" | "awaiting_approval" | null)` 实时回传阶段，并把 Guardian 研判结果、所用模型名 `modelName` 及含重试累计的 Token 用量 `usage` 写入 `ToolGuardDecision.details.guardian` 随 `tool.result` 落盘，供会话辅助用量统计与工具审查卡片消费）；注册 `ask_user`、`propose_plan` 两个元工具；监听 `sessions/created` 锁定新会话初始模式、`sessions/deleted` 清理挂起提示与会话级放行集、`projects/removed` 清理对应项目级权限规则。
 
 ## 协议（`./protocol`）
 

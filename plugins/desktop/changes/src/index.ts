@@ -16,8 +16,15 @@ import { z } from "zod";
 import type {} from "./commands.ts";
 import { ChangesReviewTab, type ChangesReviewTabDeps } from "./components/changes-review-tab.tsx";
 import { ChangesSettingsSection } from "./components/changes-settings-section.tsx";
+import { CheckpointMarker } from "./components/checkpoint-marker.tsx";
 import { TurnChangesCard } from "./components/turn-changes-card.tsx";
-import type { ChangesSettingsInjected, ReviewTabActions, TurnChangesCardInjected } from "./entries.ts";
+import type {
+  ChangesSettingsInjected,
+  CheckpointMarkerInjected,
+  CheckpointRestoreOutcome,
+  ReviewTabActions,
+  TurnChangesCardInjected,
+} from "./entries.ts";
 import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { FILE_LIST_WIDTH } from "./review-helpers.ts";
@@ -356,6 +363,94 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       }),
     },
     TurnChangesCard,
+  );
+
+  const forkFromCheckpoint = async (sessionId: SessionId, turnId: TurnId): Promise<void> => {
+    try {
+      const forkedId = await sessions.fork(sessionId, turnId, "after");
+      void ctx.commands.run("sessions.open", { sessionId: forkedId });
+    } catch (error: unknown) {
+      logger.warn("failed to fork from checkpoint", { sessionId, turnId, error });
+      toast.error(i18n.t("changes.checkpoint.toastForkFailed"));
+    }
+  };
+
+  const rewindDialogueOnly = async (sessionId: SessionId, throughTurnId: TurnId): Promise<boolean> => {
+    try {
+      const res = await host.request("session/rewind", { sessionId, throughTurnId });
+      toast(i18n.t("changes.checkpoint.toastRestoredDialogue", { turns: res.removedTurnIds.length }));
+      return true;
+    } catch (error: unknown) {
+      const reason = error instanceof Error ? error.message : String(error);
+      toast.error(i18n.t("changes.checkpoint.toastRestoreFailed", { reason }));
+      return false;
+    }
+  };
+
+  const restoreFilesAndRewind = async (
+    sessionId: SessionId,
+    throughTurnId: TurnId,
+    subsequentTurnIds: readonly TurnId[],
+    force = false,
+  ): Promise<CheckpointRestoreOutcome> => {
+    try {
+      const undoRes = await host.request("changes/undoAfterTurn", {
+        sessionId,
+        turnIds: [...subsequentTurnIds],
+        ...(force ? { force: true } : {}),
+        skipContextNote: true,
+      });
+      if (!force && undoRes.conflictCount > 0) {
+        return { kind: "conflict", items: undoRes.results.filter((item) => item.outcome === "conflict") };
+      }
+      const backupFailed = undoRes.results.filter(
+        (item) => item.outcome === "unavailable" && item.reason?.startsWith("backup failed:"),
+      );
+      if (backupFailed.length > 0) {
+        toast.error(i18n.t("changes.toast.backupAborted", { count: backupFailed.length }));
+        return { kind: "failed" };
+      }
+      const rewindRes = await host.request("session/rewind", { sessionId, throughTurnId });
+      toast(
+        i18n.t("changes.checkpoint.toastRestoredBoth", {
+          turns: rewindRes.removedTurnIds.length,
+          files: undoRes.changedCount,
+        }),
+      );
+      const unavailableCount = undoRes.results.filter((item) => item.outcome === "unavailable").length;
+      if (unavailableCount > 0) {
+        toast(i18n.t("changes.toast.partialUnavailable", { count: unavailableCount }));
+      }
+      return { kind: "done" };
+    } catch (error: unknown) {
+      if (isRpcCode(error, "changes.turn_running") || isRpcCode(error, "turn.already_running")) {
+        toast.error(i18n.t("changes.toast.turnRunning"));
+      } else {
+        const reason = error instanceof Error ? error.message : String(error);
+        toast.error(i18n.t("changes.checkpoint.toastRestoreFailed", { reason }));
+      }
+      return { kind: "failed" };
+    }
+  };
+
+  ctx.slots.register(
+    {
+      name: "conversation.turn.footer",
+      id: "changes-checkpoint-marker",
+      order: 20,
+      store,
+      inject: (): CheckpointMarkerInjected => ({
+        sources: {
+          connection: host.connection,
+          panes: sessions.panesSource,
+        },
+        onFork: forkFromCheckpoint,
+        onRestoreFilesAndRewind: restoreFilesAndRewind,
+        onRewindDialogueOnly: rewindDialogueOnly,
+        onOpenReview: openReview,
+      }),
+    },
+    CheckpointMarker,
   );
 
   // Register `changes.review` tab kind in `ctx.panel`.

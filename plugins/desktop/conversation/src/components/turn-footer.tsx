@@ -6,6 +6,7 @@ import type { AssistantMessageItem, CacheBreakDiagnostic } from "@sokami/host-se
 import { Alert, AlertDescription } from "@sokami/ui-desktop/components/alert";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@sokami/ui-desktop/components/hover-card";
+import { MessageFooter } from "@sokami/ui-desktop/components/message";
 import { Popover, PopoverContent, PopoverTrigger } from "@sokami/ui-desktop/components/popover";
 import { Separator } from "@sokami/ui-desktop/components/separator";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
@@ -14,7 +15,7 @@ import { Details } from "@sokami/ui-desktop/composed/details";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { cn } from "@sokami/ui-desktop/lib/utils";
-import { Database, GitFork, RotateCw, TriangleAlert } from "lucide-react";
+import { Database, GitFork, RefreshCcw, TriangleAlert } from "lucide-react";
 import type { ShownError } from "../errors.ts";
 import type { PerformanceUsageMode } from "../settings.ts";
 import {
@@ -63,9 +64,9 @@ function ModelInfo({
         render={
           <Button
             type="button"
-            variant="ghost"
+            variant="plain"
             size="xs"
-            className="h-6 min-w-0 max-w-full cursor-default px-1 font-normal text-muted-foreground hover:bg-transparent hover:text-foreground"
+            className="h-6 min-w-0 max-w-full cursor-default px-1 font-normal text-muted-foreground hover:text-foreground"
           />
         }
       >
@@ -346,11 +347,11 @@ export function TurnFooter({
         </p>
       ) : null}
       {row && (actions || info !== null || showTurnUsage) ? (
-        <div className="flex min-h-6 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+        <div className="flex min-h-7 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
           {actions ? (
-            <div
+            <MessageFooter
               className={cn(
-                "-ml-1 flex shrink-0 items-center gap-0.5 transition-opacity",
+                "-ml-1.5 shrink-0 gap-0.5 px-0 font-normal transition-opacity",
                 // Earlier turns show their actions to the pointer and to the keyboard, and while one of them runs.
                 !last &&
                   !forkPending &&
@@ -370,13 +371,14 @@ export function TurnFooter({
                   <TooltipTrigger render={<span className="inline-flex" />}>
                     <Button
                       variant="ghost"
-                      size="icon-xs"
+                      size="icon-sm"
+                      className="rounded-full text-muted-foreground hover:text-foreground [&_svg]:size-3.5"
                       aria-label={t("conversation.status.retry")}
                       disabled={footer.retry === "disabled" || retryPending}
                       focusableWhenDisabled
                       onClick={onRetry}
                     >
-                      {retrySlow ? <Spinner className="size-3" /> : <RotateCw />}
+                      {retrySlow ? <Spinner className="size-3.5" /> : <RefreshCcw />}
                     </Button>
                   </TooltipTrigger>
                   <TooltipContent>{t("conversation.status.retry")}</TooltipContent>
@@ -387,19 +389,20 @@ export function TurnFooter({
                   <TooltipTrigger render={<span className="inline-flex" />}>
                     <Button
                       variant="ghost"
-                      size="icon-xs"
+                      size="icon-sm"
+                      className="rounded-full text-muted-foreground hover:text-foreground [&_svg]:size-3.5"
                       aria-label={t("conversation.fork.action")}
                       disabled={footer.fork === "disabled" || forkBusy}
                       focusableWhenDisabled
                       onClick={onFork}
                     >
-                      {forkSlow ? <Spinner className="size-3" /> : <GitFork />}
+                      {forkSlow ? <Spinner className="size-3.5" /> : <GitFork />}
                     </Button>
                   </TooltipTrigger>
                   <TooltipContent>{t("conversation.fork.action")}</TooltipContent>
                 </Tooltip>
               )}
-            </div>
+            </MessageFooter>
           ) : null}
           {info !== null || showTurnUsage ? (
             <div className="ml-auto flex min-w-0 items-center gap-1">

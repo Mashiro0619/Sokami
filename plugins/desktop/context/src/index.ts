@@ -184,7 +184,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       order: 20,
       store,
       inject: (): ContextInspectorInjected => ({
-        sources: { connection: host.connection, sessions: sessions.listSource },
+        sources: { connection: host.connection, sessions: sessions.listSource, locale: ctx.i18n.locale },
         onClose: () => store.actions.closeInspector(),
         onRefresh: fetchInspection,
         onCompact: runCompact,

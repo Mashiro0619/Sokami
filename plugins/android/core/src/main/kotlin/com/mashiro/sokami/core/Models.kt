@@ -249,10 +249,36 @@ data class TurnEntry(
     val items: List<ConversationItem>,
 )
 
+enum class TodoStatus(val wireValue: String) {
+    PENDING("pending"),
+    IN_PROGRESS("in_progress"),
+    COMPLETED("completed"),
+    ;
+
+    companion object {
+        fun fromWire(value: String?): TodoStatus? =
+            entries.firstOrNull { it.wireValue == value }
+    }
+}
+
+data class TodoItem(
+    val content: String,
+    val status: TodoStatus,
+)
+
+data class SessionTodoState(
+    val todos: List<TodoItem>,
+    val explanation: String? = null,
+    val updatedAt: Long = 0L,
+    val turnId: String = "",
+    val callId: String = "",
+)
+
 data class SessionContent(
     val seq: Long,
     val turns: List<TurnEntry>,
     val readOnlyUnreadable: Boolean = false,
+    val todos: SessionTodoState? = null,
 )
 
 data class ModelUsage(

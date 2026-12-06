@@ -1,6 +1,6 @@
 # @sokami/desktop-theme
 
-桌面 GUI 插件 `theme` 负责应用的明暗主题与自定义字体：它按设置键 `view.theme.mode` 和系统的明暗在根元素上加减 `.dark` 类并同步窗口原生部分，同时按 `view.theme.fontCjk`（中文字体）、`view.theme.fontLatin`（其他语言单个字体）与 `view.theme.fontMono`（代码字体）动态更新 `--sokami-font-sans`、`--sokami-font-mono` 与必要的 CJK `@font-face` 隔离规则。它不提供服务，往设置视图注册“外观”页。
+桌面 GUI 插件 `theme` 负责应用的明暗主题、基础色盘与自定义字体：它按设置键 `view.theme.mode` 和系统的明暗在根元素上加减 `.dark` 类，按 `view.theme.baseColor`（7 套官方 OKLCH 色盘：`neutral`、`stone`、`zinc`、`mauve`、`olive`、`mist`、`taupe`）设置 `data-base-color` 属性并经 `OffscreenCanvas` 换算后同步窗口原生 `titleBarOverlay` 颜色，同时按 `view.theme.fontCjk`（中文字体）、`view.theme.fontLatin`（其他语言单个字体）与 `view.theme.fontMono`（代码字体）动态更新 `--sokami-font-sans`、`--sokami-font-mono` 与必要的 CJK `@font-face` 隔离规则。它不提供服务，往设置视图注册“外观”页。
 
 - 依赖的服务：`settings`、`native`、`host`、`slots`、`i18n`。
 - 消费的 Host 协议：自己不发 RPC 请求，也不订阅通知。设置键经桌面的 [`ctx.settings`](../settings/README.md#ctxsettings) 读写，连接状态读 `ctx.host.connection`，系统字体列表经 `ctx.native.fonts.list()` 读取。
@@ -98,7 +98,7 @@ export function readTokenColor(name: `--${string}`): string {
 
 外观页是设置视图的第一页，分为“主题”与“字体”两组卡片：
 
-1. **主题**：主题模式（`view.theme.mode`），分段控件单选“跟随系统 / 浅色 / 深色”。模式是跟随系统时显示“系统现在是深色。”或“系统现在是浅色。”。
+1. **主题**：主题模式（`view.theme.mode`），分段控件单选“跟随系统 / 浅色 / 深色”（模式是跟随系统时显示“系统现在是深色。”或“系统现在是浅色。”）；**基础色盘**（`view.theme.baseColor`），7 枚胶囊色点单选按钮（`Neutral`、`Stone`、`Zinc`、`Mauve`、`Olive`、`Mist`、`Taupe`，色点样式来自 `@sokami/ui-desktop` `palettes.css` 的 `[data-palette-swatch]`，插件零硬编码颜色），实时切换 `html[data-base-color]` 并刷新 Windows 原生标题栏按钮区底色。
 2. **字体**：支持分别自定义以下三个槽位，并提供底部“实时预览”区与“恢复默认字体”按钮：
    - **中文字体**（`view.theme.fontCjk`）：控制中文字符与中文标点；默认“默认（微软雅黑）”。列表优先展示本机已安装中文字体，下方展示其余已安装字体，支持实时搜索。
    - **其他语言字体**（`view.theme.fontLatin`）：单个字体，控制英文、数字、符号及其他非中文字符；默认“默认（Geist）”。列表优先展示西文与通用字体。
@@ -117,6 +117,7 @@ export function readTokenColor(name: `--${string}`): string {
 | 键 | 类型 | 默认值 | 含义 |
 |---|---|---|---|
 | `view.theme.mode` | `"system" \| "light" \| "dark"` | `"system"` | 用户选的主题模式：跟随系统、浅色、深色 |
+| `view.theme.baseColor` | `"neutral" \| "stone" \| "zinc" \| "mauve" \| "olive" \| "mist" \| "taupe"` | `"neutral"` | 官方 OKLCH 基础色盘，切换 `html[data-base-color]` 并同步原生标题栏 |
 | `view.theme.fontCjk` | `string`（≤ 128 字符） | `""` | 自定义中文字体族名，空串表示默认系统中文 |
 | `view.theme.fontLatin` | `string`（≤ 128 字符） | `""` | 自定义其他语言（单个）字体族名，空串表示默认 Geist |
 | `view.theme.fontMono` | `string`（≤ 128 字符） | `""` | 自定义代码/等宽字体族名，空串表示默认 Geist Mono |

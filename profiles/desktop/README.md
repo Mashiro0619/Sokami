@@ -1,6 +1,6 @@
 # @sokami/profile-desktop
 
-桌面应用的默认组合：31 个 Host 插件和 34 个桌面 GUI 插件的清单。另有四个插件由入口固定挂载，不在清单里：Host 的 `platform`、`rpc`，桌面的 `native`、`connection`（[组合](../../docs/subsystems/plugins.md#组合)）。[`apps/host`](../../apps/host/README.md) 装配 `./host` 的清单，[`apps/desktop`](../../apps/desktop/README.md) 的渲染入口装配 `./desktop` 的清单。清单的写法、用户补丁 `profile.patch.json` 和 `"."` 导出的接口见[组合](../README.md)。
+桌面应用的默认组合：32 个 Host 插件和 34 个桌面 GUI 插件的清单。另有四个插件由入口固定挂载，不在清单里：Host 的 `platform`、`rpc`，桌面的 `native`、`connection`（[组合](../../docs/subsystems/plugins.md#组合)）。[`apps/host`](../../apps/host/README.md) 装配 `./host` 的清单，[`apps/desktop`](../../apps/desktop/README.md) 的渲染入口装配 `./desktop` 的清单。清单的写法、用户补丁 `profile.patch.json` 和 `"."` 导出的接口见[组合](../README.md)。
 
 - 两份清单里的条目都不带 `config`：每个插件的默认值写在它自己的 `Config` 里，这个组合不覆盖任何一个。字段与默认值见各插件 README 的“配置”一节。
 - 没有停用的条目。
@@ -23,6 +23,7 @@
 | `tool-files` | [`@sokami/host-tool-files`](../../plugins/host/tool-files/README.md) | 向 `ctx.tools` 注册文件与检索工具 |
 | `tool-shell` | [`@sokami/host-tool-shell`](../../plugins/host/tool-shell/README.md) | 向 `ctx.tools` 注册命令与后台任务工具 |
 | `tool-web` | [`@sokami/host-tool-web`](../../plugins/host/tool-web/README.md) | 向 `ctx.tools` 注册可开关、防 SSRF 的 `web_fetch` 工具 |
+| `tool-todo` | [`@sokami/host-tool-todo`](../../plugins/host/tool-todo/README.md) | 向 `ctx.tools` 注册纯事件溯源的 `todo_write` 任务清单元工具 |
 | `browser` | [`@sokami/host-browser`](../../plugins/host/browser/README.md) | 隔离内置浏览器 RPC 与 7 个动态自动化工具 |
 | `permissions` | [`@sokami/host-permissions`](../../plugins/host/permissions/README.md) | `ctx.permissions`；安全守卫、Guardian、`ask_user` / `propose_plan` |
 | `prompts` | [`@sokami/host-prompts`](../../plugins/host/prompts/README.md) | `ctx.prompts`；三层提示词与 `AGENTS.md` 发现 |
@@ -101,7 +102,7 @@
 
 改这个包之后：
 
-- Host 清单有针对性测试：`id` 没有重复；每个条目的 `id` 等于它的插件导出的 `name`；`resolveProfile` 在没有补丁时原样返回全部条目。当前默认组合为 31 个 Host 插件与 34 个桌面插件（`apps/host/src/host.test.ts` 另覆盖真实 Host 全清单冷启零报错装配）。
+- Host 清单有针对性测试：`id` 没有重复；每个条目的 `id` 等于它的插件导出的 `name`；`resolveProfile` 在没有补丁时原样返回全部条目。当前默认组合为 32 个 Host 插件与 34 个桌面插件（`apps/host/src/host.test.ts` 另覆盖真实 Host 全清单冷启零报错装配）。
 - 桌面清单没有测试文件：它导入的桌面插件带 `.tsx`，Node 加载不了（[测试](../../docs/testing.md)）。`id` 没有重复、`id` 等于插件导出的 `name` 由 `defineProfile()` 在清单加载时检查，两份清单都一样；桌面清单靠类型检查和启动应用确认。
 - 类型检查能发现写错的 `config` 字段。
 - 启动应用，确认装配成功；调换清单里任意两项再启动一次，结果相同。

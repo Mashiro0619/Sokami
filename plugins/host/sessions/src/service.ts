@@ -2505,6 +2505,33 @@ export class SessionService extends Service {
     }
   }
 
+  /** Rewinds the session in-place keeping `throughTurnId` and removing every subsequent turn (append-only `session.rewound`). */
+  rewind(sessionId: SessionId, throughTurnId: TurnId): { removedTurnIds: TurnId[]; seq: number } {
+    this.assertNotStarting(sessionId);
+    if (this.activeExternalTurns.has(sessionId)) {
+      throw new SokamiError(TurnErrorCode.alreadyRunning, "cannot rewind while a turn is running", {
+        details: { sessionId, turnId: throughTurnId },
+      });
+    }
+    const rawEvents = this.parts.store.events(sessionId);
+    const activeEvents = projectActiveEvents(rawEvents);
+    const targetEnd = activeEvents.find((evt) => evt.type === "turn.completed" && evt.turnId === throughTurnId);
+    const firstRemoved =
+      targetEnd === undefined
+        ? undefined
+        : activeEvents.find((evt) => evt.type === "turn.started" && evt.seq > targetEnd.seq)?.turnId;
+    const rewoundExternalKinds =
+      firstRemoved === undefined || firstRemoved === null
+        ? new Set<string>()
+        : this.collectExternalExecutorKindsFrom(sessionId, firstRemoved);
+    this.parts.titles.abort(sessionId);
+    const result = this.parts.runner.rewindAfter(sessionId, throughTurnId);
+    if (rewoundExternalKinds.size > 0) {
+      this.forgetExternalExecutors(sessionId, rewoundExternalKinds);
+    }
+    return result;
+  }
+
   /** Edits an existing turn's user message in-place by rewinding the session tail from `turnId` and starting a new turn. */
   editTurn(
     sessionId: SessionId,

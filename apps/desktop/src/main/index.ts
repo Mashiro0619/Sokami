@@ -891,7 +891,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
         return update.install(expectedRevision);
       },
     },
-    rememberTheme: (resolved) => windowState.rememberTheme(resolved),
+    rememberTheme: (resolved, baseColor) => windowState.rememberTheme(resolved, baseColor),
     listFonts: () => listSystemFonts(log),
     ide: externalIde,
     paths: { root: paths.root, data: paths.data, logs: paths.logs, plugins: paths.plugins, source: paths.source },
@@ -1011,6 +1011,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
       windowOptions({
         bounds,
         theme: state.theme,
+        ...(state.baseColor !== undefined ? { baseColor: state.baseColor } : {}),
         locale: state.locale ?? initialLocale,
         appVersion,
         packaged,

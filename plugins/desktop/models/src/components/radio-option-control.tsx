@@ -27,9 +27,11 @@ export interface RadioOptionConfig<T extends string> {
   readonly options: readonly T[];
   readonly unsupported: boolean;
   readonly ariaLabel: string;
+  /** Quiet muted prefix rendered before the selected value (e.g. `Effort Medium`, matching shadcn Model Selector). */
+  readonly prefixLabel?: string;
   readonly buttonLabel: string;
   readonly tooltip: string;
-  readonly icon: ReactNode;
+  readonly icon?: ReactNode;
   readonly menuMinWidthClass: string;
   readonly optionLabel: (item: T) => string;
   readonly onCommit: (next: T) => ReturnType<ControlProps["onSelect"]>;
@@ -120,12 +122,12 @@ export function RadioOptionControl<T extends string>({
           <DropdownMenuTrigger
             render={
               <Button
-                variant="ghost"
+                variant="outline"
                 size="sm"
                 className={
                   config.unsupported
-                    ? `px-2 text-xs font-normal ${WARNING}`
-                    : "px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
+                    ? `gap-1.5 rounded-full border-warning/50 px-3 text-xs font-normal ${WARNING}`
+                    : "gap-1.5 rounded-full px-3 text-xs font-normal text-foreground"
                 }
                 aria-label={config.ariaLabel}
                 disabled={!connected}
@@ -133,9 +135,15 @@ export function RadioOptionControl<T extends string>({
               />
             }
           >
-            {config.unsupported ? <TriangleAlert aria-hidden="true" /> : config.icon}
-            {config.buttonLabel}
-            <ChevronDown aria-hidden="true" className="text-muted-foreground" />
+            {config.unsupported ? (
+              <TriangleAlert aria-hidden="true" />
+            ) : config.prefixLabel !== undefined ? (
+              <span className="text-muted-foreground">{config.prefixLabel}</span>
+            ) : (
+              config.icon
+            )}
+            <span>{config.buttonLabel}</span>
+            <ChevronDown aria-hidden="true" className="size-3.5 text-muted-foreground" />
           </DropdownMenuTrigger>
         </TooltipTrigger>
         <TooltipContent>{connected ? config.tooltip : t("models.picker.disconnected")}</TooltipContent>

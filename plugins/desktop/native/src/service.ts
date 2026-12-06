@@ -30,6 +30,7 @@ import type {
   StageArtifactRequest,
   SystemFont,
   SystemTheme,
+  ThemeBaseColor,
   TrayPrefs,
   UpdateState,
 } from "./bridge.ts";
@@ -62,6 +63,7 @@ export type {
   StageArtifactRequest,
   SystemFont,
   SystemTheme,
+  ThemeBaseColor,
   TrayPrefs,
   UpdateState,
 };
@@ -79,8 +81,8 @@ export interface NativeBridge {
   theme: {
     system(): Promise<SystemTheme>;
     onSystemChange(listener: (theme: SystemTheme) => void): () => void;
-    /** Stored in `window-state.json` and used as the window background at the next start. */
-    remember(resolved: SystemTheme): Promise<void>;
+    /** Stored in `window-state.json` and used as the window background & palette at the next start. */
+    remember(resolved: SystemTheme, baseColor?: ThemeBaseColor): Promise<void>;
   };
   fonts: {
     list(): Promise<readonly SystemFont[]>;
@@ -245,7 +247,8 @@ export class NativeService extends Service {
     };
     this.theme = {
       system: () => theme.system(),
-      remember: (resolved) => theme.remember(resolved),
+      remember: (resolved, baseColor) =>
+        baseColor === undefined ? theme.remember(resolved) : theme.remember(resolved, baseColor),
     };
     this.dialog = {
       pickFolder: (options) => dialog.pickFolder(options),

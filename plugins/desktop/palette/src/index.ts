@@ -93,6 +93,13 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         openStore.set(false);
         return;
       }
+      // Do not stack the command palette on top of non-switchable business dialogs/sheets (e.g., ToolSheet, Lightbox).
+      if (
+        typeof document !== "undefined" &&
+        document.querySelector('[data-sokami-modal]:not([hidden]):not([data-sokami-overlay="top-level"])') !== null
+      ) {
+        return;
+      }
       runCommandAny("search.close");
       const run = commands.run.bind(commands) as (cmdId: CommandId, payload?: unknown) => Promise<unknown>;
       await run("settings.close" as CommandId).catch(() => {});

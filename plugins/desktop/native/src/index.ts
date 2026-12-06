@@ -44,6 +44,7 @@ export type {
   StageArtifactRequest,
   SystemFont,
   SystemTheme,
+  ThemeBaseColor,
   TrayPrefs,
   UpdateState,
 } from "./service.ts";

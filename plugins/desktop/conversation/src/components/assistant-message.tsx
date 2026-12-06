@@ -6,6 +6,7 @@ import { Message, MessageContent } from "@sokami/ui-desktop/components/message";
 import { Trace } from "@sokami/ui-desktop/components/trace";
 import { Details } from "@sokami/ui-desktop/composed/details";
 import { CircleAlert } from "lucide-react";
+import { useEffect, useState } from "react";
 import type { AssistantItemProps } from "../entries.ts";
 import { failureNotice } from "../errors.ts";
 import { firstVisibleTextIndex, isVisibleTextBlock, isVisibleThinkingBlock } from "../trace-grouping.ts";
@@ -13,16 +14,34 @@ import { thinkingInProgress } from "../turn-view.ts";
 import { EMPTY_SESSION, thinkingKey } from "../view-store.ts";
 import { Markdown } from "./markdown.tsx";
 import { ThinkingBlock } from "./thinking-block.tsx";
+import { useTurnCitations } from "./turn-sources.tsx";
+
+const MAX_ANIMATED_MESSAGE_IDS = 500;
+const animatedMessageIds = new Set<string>();
+
+function rememberAnimatedMessage(id: string): void {
+  if (animatedMessageIds.has(id)) return;
+  if (animatedMessageIds.size >= MAX_ANIMATED_MESSAGE_IDS) {
+    const oldest = animatedMessageIds.values().next().value;
+    if (oldest !== undefined) animatedMessageIds.delete(oldest);
+  }
+  animatedMessageIds.add(id);
+}
 
 /** No bubble: the message stands on the background of the main area, as wide as the content column. */
 export function AssistantMessage(props: AssistantItemProps) {
   const { sessionId, item, turn, streaming, showTraceIcons, renderMode = "all", t, useStore, actions } = props;
   const connected = props.useConnection((connection) => connection.state === "connected");
+  const [shouldAnimateEnter] = useState(() => streaming && connected && !animatedMessageIds.has(item.id));
+  useEffect(() => {
+    if (shouldAnimateEnter) rememberAnimatedMessage(item.id);
+  }, [shouldAnimateEnter, item.id]);
   const canOpenModelSettings = props.useModelSettingsCommand((command) => command.registered);
   const canOpenNew = props.useNewCommand((command) => command.registered);
   const canOpenArtifact = props.useOpenArtifactCommand((command) => command.registered);
   const canOpenInBrowser = props.useOpenInBrowserCommand((command) => command.registered);
   const thinkingDisplay = props.useThinkingDisplay() ?? "preview";
+  const citations = useTurnCitations();
   // The list keeps its reference until a block of this session is opened or closed.
   const openThinking = useStore((state) => state.sessions[sessionId]?.thinking ?? EMPTY_SESSION.thinking);
   const closedThinking = useStore((state) => state.sessions[sessionId]?.thinkingClosed ?? EMPTY_SESSION.thinkingClosed);
@@ -99,7 +118,7 @@ export function AssistantMessage(props: AssistantItemProps) {
   const action = turn.superseded ? null : (notice?.action ?? null);
 
   return (
-    <Message align="start">
+    <Message align="start" data-message-enter={shouldAnimateEnter ? "true" : undefined}>
       <MessageContent className="gap-4">
         {item.blocks.map((block, index) => {
           if (index < startIndex || block === undefined) return null;
@@ -113,6 +132,7 @@ export function AssistantMessage(props: AssistantItemProps) {
               // The caret follows the text that is arriving, and only while the connection can bring more.
               streaming={streaming && connected && index === item.blocks.length - 1}
               t={t}
+              {...(citations.size > 0 ? { citations } : {})}
               onOpenExternal={props.onOpenExternal}
               {...(canOpenInBrowser ? { onOpenInBrowser: props.onOpenInBrowser } : {})}
               {...(canOpenArtifact ? { onOpenArtifact: props.onOpenArtifact } : {})}

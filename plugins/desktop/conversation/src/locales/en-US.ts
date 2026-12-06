@@ -17,6 +17,30 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"conversation"
   "conversation.new.addNotFound": "Cannot add: folder not found.",
   "conversation.new.addInaccessible": "Cannot add: folder is inaccessible.",
   "conversation.new.addFailed": "Could not add project.",
+  "conversation.new.suggestionsLabel": "Starter suggestions",
+  "conversation.new.suggest.project.architecture.label": "Map codebase",
+  "conversation.new.suggest.project.architecture.prompt":
+    "Summarize this project's directory layout, core modules, and main entry points concisely.",
+  "conversation.new.suggest.project.review.label": "Review recent changes",
+  "conversation.new.suggest.project.review.prompt":
+    "Inspect uncommitted changes and recent commits in this repo, and flag potential bugs or edge cases.",
+  "conversation.new.suggest.project.tests.label": "Run tests",
+  "conversation.new.suggest.project.tests.prompt":
+    "Run the project's test suite and report results; if anything fails, diagnose the root cause.",
+  "conversation.new.suggest.project.plan.label": "Plan a feature",
+  "conversation.new.suggest.project.plan.prompt":
+    "I want to add a new feature to this project. Check existing conventions first, then outline a plan for: ",
+  "conversation.new.suggest.general.summarize.label": "Summarize logs",
+  "conversation.new.suggest.general.summarize.prompt":
+    "Summarize the key findings, root cause, and next steps from the following text:\n",
+  "conversation.new.suggest.general.compare.label": "Compare options",
+  "conversation.new.suggest.general.compare.prompt":
+    "Compare these two technical approaches across complexity, performance, maintainability, and risk:\n",
+  "conversation.new.suggest.general.script.label": "Write PowerShell script",
+  "conversation.new.suggest.general.script.prompt":
+    "Write a safe Windows PowerShell script with error checking to accomplish: ",
+  "conversation.new.suggest.general.explain.label": "Explain with example",
+  "conversation.new.suggest.general.explain.prompt": "Explain this concept clearly with a short runnable example: ",
   "conversation.header.untitled": "New Session",
   "conversation.header.archived": "Archived",
   "conversation.header.unarchive": "Restore Session",
@@ -68,6 +92,8 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"conversation"
   "conversation.user.pasteTruncated": "Preview truncated to {shown} / {total} chars.",
   "conversation.user.imageAlt": "Attached image",
   "conversation.user.lightboxClose": "Close image preview",
+  "conversation.user.lightboxPrev": "Previous image",
+  "conversation.user.lightboxNext": "Next image",
   "conversation.user.lightboxFailed": "Could not load full image (cleaned up or disconnected).",
   "conversation.tools.groupReadOnly": "{count} read-only step(s)",
   "conversation.tools.groupReadFiles": "Read {files} file(s)",
@@ -123,6 +149,7 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"conversation"
   "conversation.reasoning.max": "Max",
   "conversation.superseded.one": "Retried · Expand",
   "conversation.superseded.many": "Retried {count} times · Expand",
+  "conversation.sources.title": "Used {count} source(s)",
   "conversation.error.unauthorized": "Provider rejected request: invalid or unauthorized API key.",
   "conversation.error.credentialUnavailable": "Could not read saved API key. Re-enter it in Model Settings.",
   "conversation.error.notFound": "Model {modelId} not found. Check model ID and base URL.",

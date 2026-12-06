@@ -74,7 +74,7 @@ docs/            文档，分层见 docs/AGENTS.md
 
 ## 插件清单
 
-当前默认桌面组合包含 33 个 Host 插件和 36 个桌面 GUI 插件。其中四个是进程与外界的接口，由入口固定挂载：Host 的 `platform`、`rpc`，桌面的 `native`、`connection`；其余 31 + 34 个在[桌面应用的默认组合](../profiles/desktop/README.md)里（[组合](subsystems/plugins.md#组合)）。装配顺序只由各插件的 `inject` 决定，与表中的顺序无关；每个插件依赖哪些服务，见 [Host 插件](../plugins/host/README.md)与[桌面 GUI 插件](../plugins/desktop/README.md)两组的说明和各自的 README。外部插件另在第二阶段由 `plugin-manager` 动态装配，首个官方捆绑扩展见 [`extensions/acp`](../extensions/acp/README.md)。
+当前默认桌面组合包含 34 个 Host 插件和 36 个桌面 GUI 插件。其中四个是进程与外界的接口，由入口固定挂载：Host 的 `platform`、`rpc`，桌面的 `native`、`connection`；其余 32 + 34 个在[桌面应用的默认组合](../profiles/desktop/README.md)里（[组合](subsystems/plugins.md#组合)）。装配顺序只由各插件的 `inject` 决定，与表中的顺序无关；每个插件依赖哪些服务，见 [Host 插件](../plugins/host/README.md)与[桌面 GUI 插件](../plugins/desktop/README.md)两组的说明和各自的 README。外部插件另在第二阶段由 `plugin-manager` 动态装配，首个官方捆绑扩展见 [`extensions/acp`](../extensions/acp/README.md)。
 
 ### Host 插件
 
@@ -94,6 +94,7 @@ docs/            文档，分层见 docs/AGENTS.md
 | [`tool-files`](../plugins/host/tool-files/README.md) | —（向 `ctx.tools` 注册文件工具） | `read`、`list`、`glob`、`grep`、`write`、`edit` 六个文件与代码检索工具 |
 | [`tool-shell`](../plugins/host/tool-shell/README.md) | —（向 `ctx.tools` 注册命令工具） | Windows 优先 Shell 执行、Win32 Job Object 进程树强杀、超时自动后台化与任务管理 |
 | [`tool-web`](../plugins/host/tool-web/README.md) | —（向 `ctx.tools` 注册动态 `web_fetch`） | 可开关的内置网页抓取工具，含完整 IPv4/IPv6/Metadata/CGNAT 防 SSRF 与逐跳重定向 DNS 校验 |
+| [`tool-todo`](../plugins/host/tool-todo/README.md) | —（向 `ctx.tools` 注册 `todo_write`） | 无状态、纯事件溯源的会话内任务清单元工具（全量替换快照，零额外 DB 表） |
 | [`browser`](../plugins/host/browser/README.md) | `ctx.browser` | 隔离 `WebContentsView` 浏览器会话管理与 7 个 Agent 自动化工具（导航/点击/填表/读无障碍树/抓报错/截图） |
 | [`permissions`](../plugins/host/permissions/README.md) | `ctx.permissions` | 5 档权限模式、fail-closed 命令语法解析、持久化规则、Guardian 自动审查、`ask_user` / `propose_plan` 与外部执行者审批通道（`askExternal`） |
 | [`prompts`](../plugins/host/prompts/README.md) | `ctx.prompts` | 三层可自定义提示词体系与 `AGENTS.md` / `CLAUDE.md` 规则自动发现 |
@@ -155,7 +156,7 @@ docs/            文档，分层见 docs/AGENTS.md
 | [`plugin-manager`](../plugins/desktop/plugin-manager/README.md) | — | 「插件」设置页（4 源安装、捆绑扩展、HMR 热重载、`allowBuilds` 审批、脚手架与安全模式恢复） | `plugin-manager` |
 | [`remote`](../plugins/desktop/remote/README.md) | — | 「远程访问」设置页（监听配置、生成一次性配对码、已配对设备列表与即时令牌撤销） | `remote` |
 
-`credentials`、`storage`、`platform`、`model-pi-ai`、`tools`、`tool-files` 没有对应的独立 GUI 协议消费页（`tools`、`tool-files`、`tool-web` 的调用结果经 `sessions` 的 `toolCall` 条目呈现，`tool-web` 的开关由桌面 `mcp` 设置页管理）。设置弹窗包含外观、对话、模型、工作台、归档会话、权限、提示词与规则、技能、MCP 与网页工具、生命周期钩子、透明记忆、插件、远程访问、快捷键、通知与提示音、关于等设置页，均通过 `settings.page` 插槽注册。启动视图与启动失败视图属于 `apps/desktop` 的渲染入口，不是插件，插件体系起不来时它们也能显示。各插槽由谁声明、谁注册见[桌面 GUI](subsystems/desktop-gui.md)。
+`credentials`、`storage`、`platform`、`model-pi-ai`、`tools`、`tool-files`、`tool-todo` 没有对应的独立 GUI 协议消费页（`tools`、`tool-files`、`tool-web`、`tool-todo` 的调用结果经 `sessions` 的 `toolCall` 条目与 `SessionContent.todos` 呈现，`tool-web` 的开关由桌面 `mcp` 设置页管理）。设置弹窗包含外观、对话、模型、工作台、归档会话、权限、提示词与规则、技能、MCP 与网页工具、生命周期钩子、透明记忆、插件、远程访问、快捷键、通知与提示音、关于等设置页，均通过 `settings.page` 插槽注册。启动视图与启动失败视图属于 `apps/desktop` 的渲染入口，不是插件，插件体系起不来时它们也能显示。各插槽由谁声明、谁注册见[桌面 GUI](subsystems/desktop-gui.md)。
 
 ## 启动顺序
 
