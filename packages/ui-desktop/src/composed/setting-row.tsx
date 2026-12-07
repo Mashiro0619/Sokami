@@ -24,8 +24,8 @@ export interface SettingGroupProps {
 export function SettingGroup({ title, children, className }: SettingGroupProps) {
   return (
     <section className={cn("flex flex-col gap-2", className)}>
-      {title === undefined ? null : <h2 className="px-1 text-xs font-medium text-muted-foreground">{title}</h2>}
-      <Card className="gap-0 py-0 *:data-[slot=setting-row]:not-first:before:absolute *:data-[slot=setting-row]:not-first:before:inset-x-4 *:data-[slot=setting-row]:not-first:before:top-0 *:data-[slot=setting-row]:not-first:before:h-px *:data-[slot=setting-row]:not-first:before:bg-border">
+      {title === undefined ? null : <h2 className="px-1 text-xs font-normal text-muted-foreground">{title}</h2>}
+      <Card className="gap-0 rounded-2xl bg-secondary/35 py-0 shadow-none ring-1 ring-foreground/5 dark:bg-card/85 dark:ring-foreground/7 *:data-[slot=setting-row]:not-first:before:absolute *:data-[slot=setting-row]:not-first:before:inset-x-4 *:data-[slot=setting-row]:not-first:before:top-0 *:data-[slot=setting-row]:not-first:before:h-px *:data-[slot=setting-row]:not-first:before:bg-border/60">
         {children}
       </Card>
     </section>
@@ -54,11 +54,11 @@ export function SettingRow({ title, description, children, below, className }: S
       <ItemContent className="min-w-44 gap-0.5">
         <ItemTitle className="line-clamp-none w-full font-normal">{title}</ItemTitle>
         {description === undefined ? null : typeof description === "string" ? (
-          <ItemDescription className="line-clamp-none text-xs break-words">{description}</ItemDescription>
+          <ItemDescription className="line-clamp-none text-xs wrap-break-word">{description}</ItemDescription>
         ) : (
           <div
             data-slot="item-description"
-            className="text-left text-xs leading-normal break-words text-muted-foreground"
+            className="text-left text-xs leading-normal wrap-break-word text-muted-foreground"
           >
             {description}
           </div>

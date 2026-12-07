@@ -5,16 +5,7 @@ import type { Translate } from "@sokami/desktop-i18n";
 import type { SessionMarker } from "@sokami/host-sessions/protocol";
 import { Marker, MarkerContent, MarkerIcon } from "@sokami/ui-desktop/components/marker";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
-import {
-  Brain,
-  ClipboardList,
-  Shield,
-  ShieldAlert,
-  ShieldCheck,
-  ShieldQuestion,
-  SlidersHorizontal,
-  Sparkles,
-} from "lucide-react";
+import { Brain, Compass, FolderCheck, Hand, Shield, SlidersHorizontal, Sparkles, Zap } from "lucide-react";
 import { formatSwitchMarker, type SwitchMarkerIconKind } from "../turn-view.ts";
 
 export interface SessionSwitchMarkerProps {
@@ -31,15 +22,15 @@ function SwitchIcon({ kind }: { readonly kind: SwitchMarkerIconKind }) {
     case "protocol":
       return <SlidersHorizontal />;
     case "plan":
-      return <ClipboardList />;
+      return <Compass />;
     case "ask":
-      return <ShieldQuestion />;
+      return <Hand />;
     case "workspace_auto":
-      return <Shield />;
+      return <FolderCheck />;
     case "auto_review":
-      return <ShieldCheck />;
+      return <Sparkles />;
     case "full_access":
-      return <ShieldAlert />;
+      return <Zap />;
     case "permission_other":
       return <Shield />;
   }

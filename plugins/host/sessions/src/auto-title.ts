@@ -179,6 +179,7 @@ export function createAutoTitle(options: AutoTitleOptions): AutoTitle {
       sessionId,
       outcome: output?.outcome ?? null,
       errorCode: output?.error?.code ?? null,
+      errorMessage: output?.error?.message ?? null,
       usage: output?.usage ?? null,
       ...(thrown === undefined ? {} : { error: thrown.error }),
     });

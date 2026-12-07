@@ -842,24 +842,33 @@ export function SwarmPanelTab({
       >
         <div className="flex shrink-0 items-center justify-between border-b border-border px-3 py-1.5">
           <TabsList size="sm" variant="default" className="w-full" aria-label={t("swarm.tabs.label")}>
-            <TabsTrigger value="board" className="text-xs">
-              <MessageSquare className="size-3.5" aria-hidden="true" />
-              <span>{t("swarm.tabs.board")}</span>
-              <Badge variant="secondary" className="h-4 px-1 text-xs">
+            <TabsTrigger value="board" className="min-w-0 text-xs font-normal">
+              <MessageSquare className="size-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">{t("swarm.tabs.board")}</span>
+              <Badge
+                variant="secondary"
+                className="h-5 shrink-0 px-1.5 text-[11px] leading-none font-normal tabular-nums"
+              >
                 {stats.messageCount}
               </Badge>
             </TabsTrigger>
-            <TabsTrigger value="roster" className="text-xs">
-              <Users className="size-3.5" aria-hidden="true" />
-              <span>{t("swarm.tabs.roster")}</span>
-              <Badge variant="secondary" className="h-4 px-1 text-xs">
+            <TabsTrigger value="roster" className="min-w-0 text-xs font-normal">
+              <Users className="size-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">{t("swarm.tabs.roster")}</span>
+              <Badge
+                variant="secondary"
+                className="h-5 shrink-0 px-1.5 text-[11px] leading-none font-normal tabular-nums"
+              >
                 {stats.totalMembers}
               </Badge>
             </TabsTrigger>
-            <TabsTrigger value="tasks" className="text-xs">
-              <ListTodo className="size-3.5" aria-hidden="true" />
-              <span>{t("swarm.tabs.tasks")}</span>
-              <Badge variant="secondary" className="h-4 px-1 text-xs">
+            <TabsTrigger value="tasks" className="min-w-0 text-xs font-normal">
+              <ListTodo className="size-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">{t("swarm.tabs.tasks")}</span>
+              <Badge
+                variant="secondary"
+                className="h-5 shrink-0 px-1.5 text-[11px] leading-none font-normal tabular-nums"
+              >
                 {totalTasks}
               </Badge>
             </TabsTrigger>
@@ -875,7 +884,7 @@ export function SwarmPanelTab({
                 if (next !== null) deps.onSetMemberFilter(next);
               }}
             >
-              <SelectTrigger size="sm" className="h-6 min-w-32 text-xs" aria-label={t("swarm.board.filterLabel")}>
+              <SelectTrigger size="sm" className="h-6 min-w-32 py-0 text-xs" aria-label={t("swarm.board.filterLabel")}>
                 <SelectValue>
                   {effectiveMemberFilter === "all" ? t("swarm.board.filterAll") : `@${effectiveMemberFilter}`}
                 </SelectValue>
@@ -899,9 +908,13 @@ export function SwarmPanelTab({
           <div ref={setBoardScrollHost} className="flex min-h-0 flex-1 flex-col">
             <ScrollArea className="min-h-0 flex-1 px-3 py-2">
               {filteredMessages.length === 0 ? (
-                <div className="py-10 text-center text-xs text-muted-foreground">
-                  {messages.length === 0 ? t("swarm.board.empty") : t("swarm.board.emptyFiltered")}
-                </div>
+                <Empty className="py-10">
+                  <EmptyHeader>
+                    <EmptyDescription className="text-xs">
+                      {messages.length === 0 ? t("swarm.board.empty") : t("swarm.board.emptyFiltered")}
+                    </EmptyDescription>
+                  </EmptyHeader>
+                </Empty>
               ) : (
                 <div className="flex flex-col gap-2">
                   {filteredMessages.map((msg) => (
@@ -910,23 +923,23 @@ export function SwarmPanelTab({
                       data-swarm-message={msg.seq}
                       className={
                         msg.senderKind === "user"
-                          ? "rounded-lg border border-primary/30 bg-primary/5 px-2.5 py-2"
+                          ? "rounded-xl bg-primary/6 px-3 py-2 ring-1 ring-primary/20"
                           : msg.senderKind === "system"
-                            ? "rounded-lg border border-border/60 bg-muted/40 px-2.5 py-1.5"
-                            : "rounded-lg border border-border bg-card px-2.5 py-2"
+                            ? "rounded-xl bg-muted/40 px-3 py-1.5 ring-1 ring-foreground/6"
+                            : "rounded-xl bg-card px-3 py-2 ring-1 ring-foreground/7"
                       }
                     >
                       <div className="mb-1 flex items-center justify-between gap-2">
                         <div className="flex min-w-0 items-center gap-1.5">
                           <span className="truncate font-mono text-xs font-medium">@{msg.senderName}</span>
                           <Badge
-                            variant={msg.senderKind === "user" ? "default" : "outline"}
-                            className="h-4 px-1 text-xs"
+                            variant={msg.senderKind === "user" ? "default" : "secondary"}
+                            className="h-5 px-1.5 text-[11px] leading-none font-normal"
                           >
                             {senderRoleLabel(t, msg)}
                           </Badge>
                         </div>
-                        <span className="shrink-0 font-mono text-xs text-muted-foreground">
+                        <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
                           #{msg.seq} · {formatClock(msg.createdAt)}
                         </span>
                       </div>
@@ -1029,7 +1042,7 @@ export function SwarmPanelTab({
                   >
                     <SelectTrigger
                       size="sm"
-                      className="h-6 max-w-44 text-xs"
+                      className="h-6 max-w-44 py-0 text-xs"
                       aria-label={`${t("swarm.roster.modelLabel")} @${member.name}`}
                     >
                       <SelectValue>
@@ -1050,21 +1063,31 @@ export function SwarmPanelTab({
                   <div
                     key={member.name}
                     data-swarm-member={member.name}
-                    className="flex flex-col gap-2 rounded-lg border border-border bg-card p-2.5"
+                    className={
+                      member.state === "killed"
+                        ? "flex flex-col gap-2 rounded-xl bg-card/70 p-2.5 opacity-60 ring-1 ring-foreground/6"
+                        : "flex flex-col gap-2 rounded-xl bg-card p-2.5 ring-1 ring-foreground/7"
+                    }
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                        <span className="font-mono text-xs font-semibold">@{member.name}</span>
-                        <Badge variant="outline" className="h-4 px-1 text-xs">
+                        <span className="font-mono text-xs font-medium">@{member.name}</span>
+                        <Badge variant="secondary" className="h-5 px-1.5 text-[11px] leading-none font-normal">
                           {member.role === "coordinator"
                             ? t("swarm.roster.roleCoordinator")
                             : t("swarm.roster.roleWorker")}
                         </Badge>
-                        <Badge variant={memberStateVariant(member.state)} className="h-4 px-1 text-xs">
+                        <Badge
+                          variant={memberStateVariant(member.state)}
+                          className="h-5 px-1.5 text-[11px] leading-none font-normal"
+                        >
                           {memberStateLabel(t, member.state)}
                         </Badge>
                         {member.pendingApprovalCount > 0 ? (
-                          <Badge variant="destructive" className="h-4 px-1 text-xs">
+                          <Badge
+                            variant="destructive"
+                            className="h-5 px-1.5 text-[11px] leading-none font-normal tabular-nums"
+                          >
                             {t("swarm.roster.pendingApprovals", { count: member.pendingApprovalCount })}
                           </Badge>
                         ) : null}
@@ -1098,6 +1121,7 @@ export function SwarmPanelTab({
                           <IconActionButton
                             tooltip={t("swarm.roster.kill")}
                             size="icon-xs"
+                            className="text-muted-foreground hover:text-destructive"
                             disabled={isActionBusy}
                             data-swarm-kill-member={member.name}
                             onClick={() => setKillTargetRef({ swarmId: team.id, name: member.name })}
@@ -1189,7 +1213,7 @@ export function SwarmPanelTab({
                 }
               }}
             >
-              <SelectTrigger size="sm" className="h-6 min-w-28 text-xs" aria-label={t("swarm.tasks.statusLabel")}>
+              <SelectTrigger size="sm" className="h-6 min-w-28 py-0 text-xs" aria-label={t("swarm.tasks.statusLabel")}>
                 <SelectValue>
                   {view.taskStatusFilter === "all"
                     ? t("swarm.tasks.filterAll")
@@ -1299,9 +1323,13 @@ export function SwarmPanelTab({
 
           <ScrollArea className="min-h-0 flex-1 px-3 py-2">
             {filteredTasks.length === 0 ? (
-              <div className="py-10 text-center text-xs text-muted-foreground">
-                {tasks.length === 0 ? t("swarm.tasks.empty") : t("swarm.tasks.emptyFiltered")}
-              </div>
+              <Empty className="py-10">
+                <EmptyHeader>
+                  <EmptyDescription className="text-xs">
+                    {tasks.length === 0 ? t("swarm.tasks.empty") : t("swarm.tasks.emptyFiltered")}
+                  </EmptyDescription>
+                </EmptyHeader>
+              </Empty>
             ) : (
               <div className="flex flex-col gap-2">
                 {filteredTasks.map((task) => {
@@ -1311,14 +1339,15 @@ export function SwarmPanelTab({
                     <div
                       key={task.id}
                       data-swarm-task={task.id}
-                      className="flex flex-col gap-1.5 rounded-lg border border-border bg-card p-2.5"
+                      className="flex flex-col gap-1.5 rounded-xl bg-card p-2.5 ring-1 ring-foreground/7"
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <span className="text-xs font-medium">{task.title}</span>
+                        <span className="text-xs font-normal text-foreground">{task.title}</span>
                         {!isClosed ? (
                           <IconActionButton
                             tooltip={t("swarm.tasks.delete")}
                             size="icon-xs"
+                            className="text-muted-foreground hover:text-destructive"
                             disabled={isTaskBusy}
                             onClick={() => setDeleteTaskRef({ swarmId: team.id, taskId: task.id })}
                           >
@@ -1360,7 +1389,7 @@ export function SwarmPanelTab({
                         >
                           <SelectTrigger
                             size="sm"
-                            className="h-6 min-w-24 text-xs"
+                            className="h-6 min-w-24 py-0 text-xs"
                             aria-label={`${t("swarm.tasks.statusLabel")}: ${task.title}`}
                           >
                             <SelectValue>{taskStatusLabel(t, task.status)}</SelectValue>
@@ -1389,7 +1418,7 @@ export function SwarmPanelTab({
                         >
                           <SelectTrigger
                             size="sm"
-                            className="h-6 min-w-24 text-xs"
+                            className="h-6 min-w-24 py-0 text-xs"
                             aria-label={`${t("swarm.tasks.assigneeLabel")}: ${task.title}`}
                           >
                             <SelectValue>

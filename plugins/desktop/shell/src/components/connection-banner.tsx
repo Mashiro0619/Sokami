@@ -1,7 +1,7 @@
 // The connection banner: one row below the title bar while there is no usable connection to the Host.
 
 import type { Translate } from "@sokami/desktop-i18n";
-import { Alert, AlertAction, AlertDescription, AlertTitle } from "@sokami/ui-desktop/components/alert";
+import { Alert, AlertDescription, AlertTitle } from "@sokami/ui-desktop/components/alert";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Details } from "@sokami/ui-desktop/composed/details";
@@ -61,38 +61,41 @@ export function ConnectionBanner({ banner, t, onRestart, onReload }: ConnectionB
       }}
       role={progress ? "status" : "alert"}
       variant={progress ? "default" : "destructive"}
-      className="min-h-10 shrink-0 rounded-none border-x-0 border-b-0 bg-sidebar px-3 py-2 outline-none has-data-[slot=alert-action]:pr-28"
+      className="flex min-h-10 shrink-0 items-center justify-between gap-3 rounded-none border-x-0 border-b-0 bg-sidebar px-3.5 py-2 outline-none"
     >
-      {progress ? <Spinner /> : <CircleAlert aria-hidden="true" />}
-      <AlertTitle>{t(banner.title)}</AlertTitle>
-      {banner.body !== null || lines.length > 0 ? (
-        <AlertDescription>
-          {banner.body === null ? null : <p>{t(banner.body)}</p>}
-          {lines.length === 0 ? null : <Details className="mt-1" text={lines.join("\n")} />}
-        </AlertDescription>
-      ) : null}
+      <div className="flex min-w-0 flex-1 items-start gap-2.5">
+        <span className="mt-0.5 shrink-0">
+          {progress ? <Spinner className="size-4" /> : <CircleAlert aria-hidden="true" className="size-4" />}
+        </span>
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <AlertTitle className="font-normal">{t(banner.title)}</AlertTitle>
+          {banner.body !== null || lines.length > 0 ? (
+            <AlertDescription>
+              {banner.body === null ? null : <p>{t(banner.body)}</p>}
+              {lines.length === 0 ? null : <Details className="mt-1" text={lines.join("\n")} />}
+            </AlertDescription>
+          ) : null}
+        </div>
+      </div>
       {banner.action === "restart" ? (
-        <AlertAction>
-          <Button
-            ref={keepFocus}
-            variant="outline"
-            size="sm"
-            disabled={banner.busy}
-            // It keeps the focus while the Host starts: the banner hands it back when it goes.
-            focusableWhenDisabled
-            onClick={onRestart}
-          >
-            {restarting ? <Spinner /> : null}
-            {t(restarting ? "shell.connection.restarting" : "shell.connection.restart")}
-          </Button>
-        </AlertAction>
+        <Button
+          ref={keepFocus}
+          variant="secondary"
+          size="sm"
+          className="shrink-0 rounded-full"
+          disabled={banner.busy}
+          // It keeps the focus while the Host starts: the banner hands it back when it goes.
+          focusableWhenDisabled
+          onClick={onRestart}
+        >
+          {restarting ? <Spinner /> : null}
+          {t(restarting ? "shell.connection.restarting" : "shell.connection.restart")}
+        </Button>
       ) : null}
       {banner.action === "reload" ? (
-        <AlertAction>
-          <Button variant="outline" size="sm" onClick={onReload}>
-            {t("shell.connection.reload")}
-          </Button>
-        </AlertAction>
+        <Button variant="secondary" size="sm" className="shrink-0 rounded-full" onClick={onReload}>
+          {t("shell.connection.reload")}
+        </Button>
       ) : null}
     </Alert>
   );

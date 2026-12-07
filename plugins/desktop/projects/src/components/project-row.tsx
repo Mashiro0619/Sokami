@@ -52,7 +52,7 @@ export interface ProjectRowProps {
 // The buttons at the end of a row show when the pointer is on the row, the focus is inside it, the row's menu
 // is open, or the device cannot hover. Their place is always taken.
 const ROW_BUTTON =
-  "opacity-0 hover:bg-foreground/10 group-focus-within/row:opacity-100 group-hover/row:opacity-100 group-has-aria-expanded/row:opacity-100 [@media(hover:none)]:opacity-100";
+  "pointer-events-none opacity-0 transition-opacity duration-100 hover:bg-foreground/10 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100 group-hover/row:pointer-events-auto group-hover/row:opacity-100 group-has-aria-expanded/row:pointer-events-auto group-has-aria-expanded/row:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100";
 
 /** A tree item with `aria-expanded`. It has no selected state: only hover, press and keyboard focus. */
 export function ProjectRow(props: ProjectRowProps) {
@@ -116,7 +116,7 @@ export function ProjectRow(props: ProjectRowProps) {
           }
           className={cn(
             "group/row flex min-h-8 cursor-default items-center gap-1.5 rounded-lg pr-1 pl-1.5 text-ui-sm text-sidebar-foreground transition-colors outline-none",
-            "hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring active:bg-sidebar-accent",
+            "hover:bg-sidebar-accent/55 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sidebar-ring/35 active:bg-sidebar-accent",
             renaming && "items-start py-1",
           )}
           onClick={(event) => {
@@ -136,15 +136,18 @@ export function ProjectRow(props: ProjectRowProps) {
             className={cn(
               "size-3.5 shrink-0 text-muted-foreground transition-transform duration-150 ease-out",
               !collapsed && "rotate-90",
-              renaming && "mt-1",
+              renaming && "mt-1.5",
             )}
           />
           {collapsed ? (
-            <Folder aria-hidden="true" className={cn("size-3.5 shrink-0 text-muted-foreground", renaming && "mt-1")} />
+            <Folder
+              aria-hidden="true"
+              className={cn("size-3.5 shrink-0 text-muted-foreground", renaming && "mt-1.5")}
+            />
           ) : (
             <FolderOpen
               aria-hidden="true"
-              className={cn("size-3.5 shrink-0 text-muted-foreground", renaming && "mt-1")}
+              className={cn("size-3.5 shrink-0 text-muted-foreground", renaming && "mt-1.5")}
             />
           )}
           {renaming ? (
@@ -220,7 +223,7 @@ export function ProjectRow(props: ProjectRowProps) {
                   </TooltipTrigger>
                   <TooltipContent>{t("projects.row.more")}</TooltipContent>
                 </Tooltip>
-                <DropdownMenuContent align="start" className="w-auto min-w-44" finalFocus={row}>
+                <DropdownMenuContent align="end" className="w-auto min-w-44" finalFocus={row}>
                   <DropdownEntries entries={entries} />
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -241,7 +244,7 @@ export function ProjectRow(props: ProjectRowProps) {
       )}
       {collapsed ? null : (
         // biome-ignore lint/a11y/useSemanticElements: the group of a tree item; `fieldset` is for form controls.
-        <div id={props.groupId} role="group" className="empty:hidden">
+        <div id={props.groupId} role="group" className="flex flex-col gap-0.5 pb-1.5 empty:hidden">
           {props.children}
         </div>
       )}

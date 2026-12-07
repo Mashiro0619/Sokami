@@ -39,20 +39,20 @@ export function NewSessionButton({
       variant="ghost"
       aria-current={selected ? "page" : undefined}
       className={cn(
-        "group/new h-8 w-full justify-start gap-2 rounded-lg px-2 text-ui-sm font-normal",
+        "group/new h-8 w-full justify-start gap-2 rounded-lg px-2 text-ui-sm font-normal focus-visible:ring-inset focus-visible:ring-sidebar-ring/35",
         selected
-          ? "bg-sidebar-accent text-sidebar-accent-foreground hover:bg-sidebar-accent dark:hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
-          : "text-sidebar-foreground hover:bg-muted dark:hover:bg-muted hover:text-sidebar-foreground",
+          ? "bg-sidebar-accent text-sidebar-accent-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground dark:hover:bg-sidebar-accent"
+          : "text-sidebar-foreground hover:bg-sidebar-accent/55 hover:text-sidebar-foreground dark:hover:bg-sidebar-accent/55",
       )}
       onClick={() => {
         onNew();
         dismissSidebar();
       }}
     >
-      <Plus className="size-4 text-muted-foreground" />
-      <span className="flex-1 text-left">{t("sessions.sidebar.new")}</span>
+      <Plus className="size-4 shrink-0 text-muted-foreground" />
+      <span className="min-w-0 flex-1 truncate text-left">{t("sessions.sidebar.new")}</span>
       {key === undefined ? null : (
-        <KbdGroup className="opacity-0 group-hover/new:opacity-100 group-focus-visible/new:opacity-100">
+        <KbdGroup className="shrink-0 opacity-0 transition-opacity duration-100 group-hover/new:opacity-100 group-focus-visible/new:opacity-100">
           {key.split("+").map((part) => (
             <Kbd key={part}>{part}</Kbd>
           ))}

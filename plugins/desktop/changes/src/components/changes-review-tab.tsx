@@ -400,7 +400,7 @@ export function ChangesReviewTab({
     scrollAnchorRef.current = targetKey;
     scrollSpySuppressUntilRef.current = performance.now() + 450;
     requestAnimationFrame(() => {
-      scrollSectionIntoStream(targetKey, "smooth");
+      scrollSectionIntoStream(targetKey, preferredScrollBehavior());
     });
   }, [active, entries, pendingScrollTarget, scrollRoot, scrollSectionIntoStream]);
 

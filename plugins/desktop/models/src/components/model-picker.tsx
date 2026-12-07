@@ -180,7 +180,7 @@ export function ModelPicker({
       }}
       autoHighlight
     >
-      <Tooltip>
+      <Tooltip open={openFor === place ? false : undefined}>
         {/*
           The trigger is a wrapper: a disabled button does not report the pointer. When the control row runs
           out of width the name gives way first, long before the hint on the left is cut: the full name is
@@ -191,13 +191,13 @@ export function ModelPicker({
             render={
               <Button
                 ref={trigger}
-                variant="outline"
+                variant="ghost"
                 size="sm"
                 // A button does not shrink by itself: this one follows its wrapper.
                 className={
                   names === null
-                    ? "min-w-0 shrink rounded-full border-warning/50 px-3 text-xs font-normal text-warning hover:text-warning aria-expanded:text-warning"
-                    : "min-w-0 shrink rounded-full px-3 text-xs font-normal text-foreground"
+                    ? "min-w-0 shrink rounded-full bg-warning/10 px-2.5 text-xs font-normal text-warning hover:bg-warning/15 hover:text-warning aria-expanded:bg-warning/15 aria-expanded:text-warning dark:hover:bg-warning/20"
+                    : "min-w-0 shrink rounded-full px-2.5 text-xs font-normal text-foreground hover:bg-secondary/85 aria-expanded:bg-secondary/85 dark:hover:bg-secondary/70"
                 }
                 aria-label={
                   names === null ? t("models.picker.choose") : t("models.picker.label", { model: names.model })
@@ -207,7 +207,7 @@ export function ModelPicker({
               />
             }
           >
-            {names === null ? <TriangleAlert aria-hidden="true" /> : null}
+            {names === null ? <TriangleAlert aria-hidden="true" className="size-3.5" /> : null}
             <span className="max-w-50 min-w-0 truncate">{label}</span>
           </ComboboxTrigger>
         </TooltipTrigger>
@@ -220,7 +220,8 @@ export function ModelPicker({
         className="flex w-80 min-w-0 flex-col"
         finalFocus={() => handOverFor.current !== place}
       >
-        <ComboboxInput showTrigger={false} showSearch placeholder={t("models.picker.search")} />
+        <ComboboxInput showTrigger={false} showSearch showClear placeholder={t("models.picker.search")} />
+        <Separator className="bg-border/50" />
         <ComboboxEmpty>{t("models.picker.empty")}</ComboboxEmpty>
         <ComboboxList className="max-h-80">
           {(group: ListGroup) => (
@@ -251,12 +252,12 @@ export function ModelPicker({
           )}
         </ComboboxList>
         {shownFailure === null ? null : <NoticeText notice={shownFailure} t={t} className="px-2 pt-1 pb-2" />}
-        <Separator />
+        <Separator className="bg-border/50" />
         <div className="p-1">
           <Button
             variant="ghost"
             size="sm"
-            className="w-full justify-start gap-2 font-normal text-muted-foreground hover:text-foreground"
+            className="w-full justify-start gap-2 rounded-lg font-normal text-muted-foreground hover:text-foreground"
             onClick={() => {
               if (busy.current === place) return;
               leaving.current = true;

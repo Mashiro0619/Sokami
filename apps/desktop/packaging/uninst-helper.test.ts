@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, it } from "node:test";
@@ -10,7 +19,7 @@ const HELPER = resolve(import.meta.dirname, "uninst-helper.ps1");
 const cleanup: string[] = [];
 
 function freshDir(label: string): string {
-  const dir = mkdtempSync(join(tmpdir(), `sokami-nsis-${label}-`));
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), `sokami-nsis-${label}-`)));
   cleanup.push(dir);
   return dir;
 }

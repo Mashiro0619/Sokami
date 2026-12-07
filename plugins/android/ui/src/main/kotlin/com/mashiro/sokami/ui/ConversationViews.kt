@@ -1,5 +1,6 @@
 package com.mashiro.sokami.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -251,12 +253,11 @@ private fun UserMessageCard(item: ConversationItem.UserMessage) {
         horizontalAlignment = Alignment.End,
     ) {
         Surface(
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 6.dp),
             color = cs.surfaceContainerHighest,
-            border = BorderStroke(1.dp, semantic.border),
-            modifier = Modifier.fillMaxWidth(0.92f),
+            modifier = Modifier.widthIn(max = 320.dp),
         ) {
-            Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                 if (item.delivery != UserMessageDelivery.NORMAL) {
                     Text(
                         text = stringResource(
@@ -275,15 +276,14 @@ private fun UserMessageCard(item: ConversationItem.UserMessage) {
                 if (item.attachmentCount > 0) {
                     Spacer(Modifier.height(4.dp))
                     Surface(
-                        shape = RoundedCornerShape(6.dp),
+                        shape = RoundedCornerShape(999.dp),
                         color = cs.surfaceContainerHigh,
-                        border = BorderStroke(1.dp, semantic.border),
                     ) {
                         Text(
                             text = stringResource(R.string.user_attachments_count, item.attachmentCount),
                             style = MaterialTheme.typography.labelSmall,
                             color = semantic.subtleText,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                         )
                     }
                 }
@@ -380,9 +380,9 @@ private fun ThinkingAccordion(text: String) {
     var expanded by remember { mutableStateOf(false) }
 
     Surface(
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(12.dp),
         color = cs.surfaceContainer,
-        border = BorderStroke(1.dp, semantic.border),
+        border = BorderStroke(0.5.dp, semantic.border),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column {
@@ -390,7 +390,7 @@ private fun ThinkingAccordion(text: String) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { expanded = !expanded }
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -405,14 +405,16 @@ private fun ThinkingAccordion(text: String) {
                     modifier = Modifier.size(16.dp),
                 )
             }
-            if (expanded) {
-                HorizontalDivider(color = semantic.border)
-                Text(
-                    text = text,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = semantic.subtleText,
-                    modifier = Modifier.padding(10.dp),
-                )
+            AnimatedVisibility(visible = expanded) {
+                Column {
+                    HorizontalDivider(thickness = 0.5.dp, color = semantic.border)
+                    Text(
+                        text = text,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = semantic.subtleText,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
             }
         }
     }
@@ -452,9 +454,9 @@ private fun ToolCallCard(
             val (todos, explanation) = parsed
             val done = todos.count { it.status == TodoStatus.COMPLETED }
             Surface(
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = cs.surfaceContainer,
-                border = BorderStroke(1.dp, semantic.border),
+                border = BorderStroke(0.5.dp, semantic.border),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column {
@@ -493,9 +495,11 @@ private fun ToolCallCard(
                             )
                         }
                     }
-                    if (expanded && todos.isNotEmpty()) {
-                        HorizontalDivider(color = semantic.border)
-                        TodoItemsColumn(todos = todos, explanation = explanation, running = false)
+                    AnimatedVisibility(visible = expanded && todos.isNotEmpty()) {
+                        Column {
+                            HorizontalDivider(thickness = 0.5.dp, color = semantic.border)
+                            TodoItemsColumn(todos = todos, explanation = explanation, running = false)
+                        }
                     }
                 }
             }
@@ -796,12 +800,12 @@ private fun ExecutorActivityCard(item: ConversationItem.ExecutorActivity) {
                         if (body.isNotBlank()) {
                             Text(
                                 text = body.take(2048),
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState())
-                                    .clip(RoundedCornerShape(6.dp))
+                                    .clip(RoundedCornerShape(8.dp))
                                     .background(semantic.codeBg)
+                                    .horizontalScroll(rememberScrollState())
                                     .padding(8.dp),
                             )
                         }
@@ -994,7 +998,7 @@ fun ApprovalPromptBar(
                                             enabled = enabled && !busy,
                                             colors = ButtonDefaults.buttonColors(
                                                 containerColor = semantic.danger,
-                                                contentColor = Color.White,
+                                                contentColor = cs.onError,
                                             ),
                                             onClick = { dispatchApproval(a.id, mapped, ch.id) },
                                         ) { Text(ch.label) }
@@ -1029,7 +1033,7 @@ fun ApprovalPromptBar(
                                     enabled = enabled && !busy,
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = semantic.danger,
-                                        contentColor = Color.White,
+                                        contentColor = cs.onError,
                                     ),
                                     onClick = { dispatchApproval(a.id, ApprovalDecision.DENY, null) },
                                 ) { Text(stringResource(R.string.approval_deny)) }
@@ -1499,7 +1503,7 @@ fun ComposerBar(
                 Button(
                     colors = ButtonDefaults.buttonColors(
                         containerColor = semantic.danger,
-                        contentColor = Color.White,
+                        contentColor = cs.onError,
                     ),
                     onClick = {
                         confirmFullAccessOpen = false
@@ -1628,11 +1632,11 @@ fun ComposerBar(
                                 onClick = { if (!isStopping) onStop() },
                                 colors = IconButtonDefaults.iconButtonColors(
                                     containerColor = semantic.danger,
-                                    contentColor = Color.White,
+                                    contentColor = cs.onError,
                                     disabledContainerColor = cs.surfaceContainerHighest,
                                     disabledContentColor = semantic.subtleText,
                                 ),
-                                modifier = Modifier.size(36.dp),
+                                modifier = Modifier.size(40.dp),
                             ) {
                                 Icon(Icons.Outlined.Stop, contentDescription = stringResource(R.string.composer_stop), modifier = Modifier.size(18.dp))
                             }

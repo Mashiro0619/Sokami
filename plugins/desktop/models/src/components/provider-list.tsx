@@ -87,7 +87,7 @@ function ProviderRow({ provider, unsaved, tabStop, connected, t, onOpen, onRemov
       <ContextMenuTrigger
         // biome-ignore lint/a11y/useSemanticElements: an item of the list; `li` would need the card to be a `ul`.
         render={<div role="listitem" />}
-        className="group/row relative flex items-center hover:bg-muted not-first:border-t"
+        className="group/row relative flex items-center transition-colors hover:bg-secondary/65 not-first:before:absolute not-first:before:inset-x-4 not-first:before:top-0 not-first:before:h-px not-first:before:bg-border/60 dark:hover:bg-secondary/40"
       >
         <Item
           variant="default"
@@ -108,7 +108,7 @@ function ProviderRow({ provider, unsaved, tabStop, connected, t, onOpen, onRemov
               }}
             />
           }
-          className="min-w-0 flex-1 flex-nowrap cursor-default gap-3 rounded-none border-0 px-4 py-3 text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          className="min-w-0 flex-1 flex-nowrap cursor-default gap-3 rounded-none border-0 px-4 py-3 text-left focus-visible:ring-2 focus-visible:ring-ring/25 focus-visible:ring-inset"
         >
           <Avatar aria-hidden="true">
             <AvatarFallback>{firstCharacter(provider.name)}</AvatarFallback>
@@ -147,7 +147,7 @@ function ProviderRow({ provider, unsaved, tabStop, connected, t, onOpen, onRemov
           <span aria-hidden="true" className="size-7 shrink-0" />
           <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
         </Item>
-        <span className="absolute top-1/2 right-10 flex -translate-y-1/2">
+        <span className="pointer-events-none absolute top-1/2 right-10 flex -translate-y-1/2 opacity-0 transition-opacity duration-100 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100 group-hover/row:pointer-events-auto group-hover/row:opacity-100 group-has-aria-expanded/row:pointer-events-auto group-has-aria-expanded/row:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100">
           <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen} onOpenChangeComplete={onMenuClosed}>
             <Tooltip>
               <TooltipTrigger
@@ -289,7 +289,7 @@ export function ProviderList({ providers, model, connected, unsaved, transferNot
               <Download />
             </IconActionButton>
             <RequestButton
-              variant="outline"
+              variant="secondary"
               size="sm"
               reason={reason}
               data-models-focus={focusKey({ kind: "addProvider" })}
@@ -343,7 +343,7 @@ export function ProviderList({ providers, model, connected, unsaved, transferNot
           }
         />
       ) : providers.length === 0 ? (
-        <Empty className="border">
+        <Empty className="rounded-2xl bg-secondary/35 py-12 ring-1 ring-foreground/6 dark:bg-card/85 dark:ring-foreground/8">
           <EmptyHeader>
             <EmptyMedia variant="icon">
               <Box />
@@ -362,7 +362,12 @@ export function ProviderList({ providers, model, connected, unsaved, transferNot
           </EmptyContent>
         </Empty>
       ) : (
-        <Card role="list" aria-label={t("models.list.heading")} className="gap-0 py-0" onKeyDown={onKeyDown}>
+        <Card
+          role="list"
+          aria-label={t("models.list.heading")}
+          className="gap-0 overflow-hidden rounded-2xl border-0 bg-secondary/35 py-0 shadow-none ring-1 ring-foreground/6 dark:bg-card/85 dark:ring-foreground/8"
+          onKeyDown={onKeyDown}
+        >
           {providers.map((provider) => (
             <ProviderRow
               key={provider.id}

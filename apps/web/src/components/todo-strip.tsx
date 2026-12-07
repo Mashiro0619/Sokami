@@ -30,17 +30,19 @@ export function TodoStrip({ todos, running, t }: TodoStripProps) {
   const open = manualOpen ?? (running && !allDone);
   const extra = Math.max(0, active - 1);
 
+  const percent = Math.round((done / Math.max(1, total)) * 100);
+
   return (
-    <div className="border-t border-border bg-surface/90 px-3 py-1.5 sm:px-4">
-      <div className="mx-auto max-w-3xl rounded-xl border border-border bg-bg text-xs">
+    <div className="mx-auto w-full max-w-3xl px-3 pb-2 sm:px-4">
+      <div className="overflow-hidden rounded-2xl bg-surface text-xs ring-1 ring-border">
         <button
           type="button"
           aria-expanded={open}
           onClick={() => setManualOpen(!open)}
-          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-muted hover:text-fg"
+          className="flex w-full items-center gap-2 px-3 py-2 text-left text-muted transition hover:bg-surface-2/60 hover:text-fg"
         >
           <ChevronRight
-            className={`size-3.5 shrink-0 transition-transform ${open ? "rotate-90" : ""}`}
+            className={`size-3.5 shrink-0 transition-transform duration-150 ${open ? "rotate-90" : ""}`}
             aria-hidden="true"
           />
           {running && active > 0 ? (
@@ -50,7 +52,7 @@ export function TodoStrip({ todos, running, t }: TodoStripProps) {
           ) : (
             <ListTodo className="size-3.5 shrink-0 text-muted" aria-hidden="true" />
           )}
-          <span className="shrink-0 font-medium text-fg">{t("chat.todoTitle")}</span>
+          <span className="shrink-0 text-fg">{t("chat.todoTitle")}</span>
           <span className="shrink-0 font-mono tabular-nums text-muted">
             {done}/{total}
           </span>
@@ -60,13 +62,32 @@ export function TodoStrip({ todos, running, t }: TodoStripProps) {
             <span className="flex-1" />
           )}
           {!open && extra > 0 ? (
-            <span className="shrink-0 rounded bg-surface-2 px-1 py-0.5 font-mono text-[11px] tabular-nums text-fg">
+            <span className="shrink-0 rounded-full bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-fg">
               +{extra}
+            </span>
+          ) : null}
+          {!open ? (
+            <span
+              className="ml-1 hidden h-1 w-12 shrink-0 overflow-hidden rounded-full bg-surface-2 sm:block"
+              aria-hidden="true"
+            >
+              <span
+                className={`block h-full rounded-full transition-[width,background-color] duration-300 ${allDone ? "bg-ok" : "bg-muted/65"}`}
+                style={{ width: `${percent}%` }}
+              />
             </span>
           ) : null}
         </button>
         {open ? (
-          <div className="max-h-40 overflow-auto border-t border-border px-3 py-2">
+          <div className="h-0.5 w-full bg-surface-2" aria-hidden="true">
+            <div
+              className={`h-full transition-[width,background-color] duration-300 ${allDone ? "bg-ok" : "bg-muted/60"}`}
+              style={{ width: `${percent}%` }}
+            />
+          </div>
+        ) : null}
+        {open ? (
+          <div className="max-h-40 overflow-auto bg-bg/50 px-3 py-2">
             {todos.explanation ? <p className="mb-1.5 text-muted">{todos.explanation}</p> : null}
             <ul className="flex flex-col gap-1">
               {todos.todos.map((item) => {

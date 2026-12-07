@@ -104,8 +104,8 @@ export function MentionPopover({
                       itemRefs.current[idx] = el;
                     }}
                     className={cn(
-                      "flex w-full items-center gap-1 rounded-md transition-colors duration-100",
-                      active ? "bg-accent text-accent-foreground" : "hover:bg-muted",
+                      "flex w-full items-center gap-1 rounded-lg transition-colors duration-100",
+                      active ? "bg-accent text-accent-foreground" : "hover:bg-accent/55",
                     )}
                   >
                     <Button
@@ -120,7 +120,7 @@ export function MentionPopover({
                         if (pointerMovedRef.current) onHover(idx);
                       }}
                       onClick={() => onSelect(item)}
-                      className="h-auto min-h-7 min-w-0 flex-1 justify-start gap-2 rounded-md px-2 py-1 text-left font-normal hover:bg-transparent"
+                      className="h-auto min-h-7 min-w-0 flex-1 justify-start gap-2 rounded-lg px-2 py-1 text-left font-normal hover:bg-transparent dark:hover:bg-transparent"
                     >
                       {item.kind === "dir" ? (
                         <Folder className="size-3.5 shrink-0 text-warning" aria-hidden="true" />

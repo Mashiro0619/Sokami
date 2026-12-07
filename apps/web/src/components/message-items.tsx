@@ -57,18 +57,23 @@ function CollapsibleThinking({ text, label }: { readonly text: string; readonly 
   const [open, setOpen] = useState(false);
   if (text.trim().length === 0) return null;
   return (
-    <div className="rounded-lg border border-border bg-surface/70 text-xs">
+    <div className="text-xs">
       <button
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-muted hover:text-fg"
+        className="-ml-1.5 inline-flex items-center gap-1.5 rounded-lg px-1.5 py-1 text-left text-muted transition hover:bg-surface-2/70 hover:text-fg"
       >
-        <ChevronRight className={`size-3.5 transition-transform ${open ? "rotate-90" : ""}`} aria-hidden="true" />
+        <ChevronRight
+          className={`size-3.5 transition-transform duration-150 ${open ? "rotate-90" : ""}`}
+          aria-hidden="true"
+        />
         <span>{label}</span>
       </button>
       {open ? (
-        <div className="border-t border-border px-3 py-2 break-words whitespace-pre-wrap text-muted">{text}</div>
+        <div className="mt-1 ml-1.5 border-l border-border pl-3 leading-relaxed break-words whitespace-pre-wrap text-muted">
+          {text}
+        </div>
       ) : null}
     </div>
   );
@@ -92,7 +97,7 @@ function ToolCallCard({
     const snap = extractTodoFromItem(item, "trn_view" as never);
     if (snap === null) {
       return (
-        <div className="flex items-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-muted">
+        <div className="flex items-center gap-1.5 rounded-2xl bg-surface px-3 py-1.5 text-xs text-muted ring-1 ring-border">
           <ListTodo className="size-3.5 shrink-0" aria-hidden="true" />
           <span>{t("chat.todoCleared")}</span>
         </div>
@@ -101,19 +106,19 @@ function ToolCallCard({
     if (snap !== undefined) {
       const done = snap.todos.filter((entry) => entry.status === "completed").length;
       return (
-        <div className="rounded-lg border border-border bg-surface text-xs">
+        <div className="overflow-hidden rounded-2xl bg-surface text-xs ring-1 ring-border">
           <button
             type="button"
             aria-expanded={open}
             onClick={() => setOpen((v) => !v)}
-            className="flex w-full items-center gap-1.5 px-3 py-1.5 text-left text-fg hover:bg-surface-2"
+            className="flex w-full items-center gap-1.5 px-3 py-2 text-left text-fg transition hover:bg-surface-2"
           >
             <ChevronRight
-              className={`size-3.5 shrink-0 text-muted transition-transform ${open ? "rotate-90" : ""}`}
+              className={`size-3.5 shrink-0 text-muted transition-transform duration-150 ${open ? "rotate-90" : ""}`}
               aria-hidden="true"
             />
             <ListTodo className="size-3.5 shrink-0 text-muted" aria-hidden="true" />
-            <span className="truncate font-medium">{t("chat.todoUpdated", { done, total: snap.todos.length })}</span>
+            <span className="truncate tabular-nums">{t("chat.todoUpdated", { done, total: snap.todos.length })}</span>
           </button>
           {open ? (
             <div className="border-t border-border bg-bg/60 px-3 py-2">
@@ -142,12 +147,12 @@ function ToolCallCard({
   }
 
   return (
-    <div className="rounded-lg border border-border bg-surface text-xs">
+    <div className="overflow-hidden rounded-2xl bg-surface text-xs ring-1 ring-border">
       <button
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left hover:bg-surface-2"
+        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition hover:bg-surface-2"
       >
         <span className="flex min-w-0 items-center gap-1.5">
           {item.status === "running" ? (
@@ -163,7 +168,7 @@ function ToolCallCard({
         <div className="flex flex-col gap-2 border-t border-border bg-bg/60 p-2.5 font-mono text-[11px]">
           <div className="max-h-40 overflow-auto whitespace-pre-wrap text-muted">{formattedArgs}</div>
           {finalOutput !== undefined && finalOutput.length > 0 ? (
-            <div className="max-h-60 overflow-auto rounded border border-border bg-bg p-2 whitespace-pre-wrap text-fg">
+            <div className="max-h-60 overflow-auto rounded-xl border border-border bg-bg p-2.5 whitespace-pre-wrap text-fg">
               {finalOutput}
             </div>
           ) : null}
@@ -177,15 +182,12 @@ export function MessageItemView({ item, t }: ItemViewProps) {
   if (item.type === "userMessage") {
     return (
       <div className="flex justify-end">
-        <div className="max-w-[88%] break-words rounded-2xl border border-border bg-surface-2 px-3.5 py-2.5 text-sm whitespace-pre-wrap text-fg">
+        <div className="max-w-[88%] rounded-3xl rounded-br-lg bg-surface-2 px-4 py-2.5 text-sm leading-relaxed break-words whitespace-pre-wrap text-fg">
           {item.text}
           {item.attachments && item.attachments.length > 0 ? (
-            <div className="mt-1.5 flex flex-wrap gap-1">
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
               {item.attachments.map((att) => (
-                <span
-                  key={att.resourceId}
-                  className="rounded border border-border bg-surface px-1.5 py-0.5 text-[11px] text-muted"
-                >
+                <span key={att.resourceId} className="rounded-full bg-surface px-2 py-0.5 text-[11px] text-muted">
                   {att.filename ?? att.kind}
                 </span>
               ))}
@@ -231,7 +233,7 @@ export function MessageItemView({ item, t }: ItemViewProps) {
           </div>
         ) : null}
         {item.usage ? (
-          <div className="text-[11px] text-muted">
+          <div className="text-[11px] text-muted tabular-nums">
             {item.request.model.name} · {t("chat.tokens", { in: item.usage.inputTokens, out: item.usage.outputTokens })}
           </div>
         ) : null}
@@ -245,11 +247,11 @@ export function MessageItemView({ item, t }: ItemViewProps) {
 
   if (item.type === "planProposal") {
     return (
-      <div className="rounded-xl border border-border bg-surface p-3 text-xs">
-        <div className="mb-1.5 flex items-center gap-1.5 font-medium text-fg">
+      <div className="rounded-2xl bg-surface p-3.5 text-xs ring-1 ring-border">
+        <div className="mb-1.5 flex items-center gap-1.5 text-fg">
           <FileText className="size-3.5 text-muted" aria-hidden="true" />
-          <span>{t("chat.planTitle", { title: item.title })}</span>
-          <span className="ml-auto rounded bg-surface-2 px-1.5 py-0.5 text-[10px] text-muted">
+          <span className="truncate">{t("chat.planTitle", { title: item.title })}</span>
+          <span className="ml-auto shrink-0 rounded-full bg-surface-2 px-2 py-0.5 text-[10px] text-muted">
             {t(PLAN_STATUS_KEY[item.status])}
           </span>
         </div>

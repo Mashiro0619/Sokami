@@ -151,24 +151,12 @@ const writeParamsSchema = z.object({
   content: z.string(),
 });
 
-const editHunkSchema = z.object({
+const editParamsSchema = z.object({
+  path: z.string().min(1),
   oldText: z.string().min(1),
   newText: z.string(),
   replaceAll: z.boolean().optional(),
 });
-
-const editParamsSchema = z
-  .object({
-    path: z.string().min(1),
-    oldText: z.string().min(1).optional(),
-    newText: z.string().optional(),
-    replaceAll: z.boolean().optional(),
-    edits: z.array(editHunkSchema).min(1).optional(),
-  })
-  .refine(
-    (data) => data.edits !== undefined || (data.oldText !== undefined && data.newText !== undefined),
-    "Provide either `oldText` + `newText` or a non-empty `edits` array",
-  );
 
 /** Tracks `(mtimeMs, size)` of files read/written per session so `edit` rejects stale external modifications. */
 interface ReadSnapshot {
@@ -711,32 +699,21 @@ export function createFileTools(deps: FileToolsDeps): ToolDefinition[] {
   const editTool: ToolDefinition = {
     name: "edit",
     description:
-      "Make targeted atomic text edits to an existing file (single oldText/newText or multiple edits[] hunks). Preserves BOM and CRLF/LF line endings and returns a unified diff.",
+      "Make a targeted atomic text replacement in an existing file. Preserves BOM and CRLF/LF line endings and returns a unified diff.",
     category: "write",
     concurrency: "exclusive",
     parameters: {
       type: "object",
       properties: {
         path: { type: "string", description: "Target file path." },
-        oldText: { type: "string", description: "Exact text snippet to replace (when not using edits[])." },
-        newText: { type: "string", description: "Replacement text (when not using edits[])." },
-        replaceAll: { type: "boolean", description: "Replace all occurrences of oldText (default false)." },
-        edits: {
-          type: "array",
-          description: "Multiple atomic replacements applied in order.",
-          items: {
-            type: "object",
-            properties: {
-              oldText: { type: "string" },
-              newText: { type: "string" },
-              replaceAll: { type: "boolean" },
-            },
-            required: ["oldText", "newText"],
-            additionalProperties: false,
-          },
+        oldText: { type: "string", description: "Exact text snippet to find and replace." },
+        newText: { type: "string", description: "Replacement text (must differ from oldText)." },
+        replaceAll: {
+          type: "boolean",
+          description: "Replace all occurrences of oldText (default false; when false, oldText must match once).",
         },
       },
-      required: ["path"],
+      required: ["path", "oldText", "newText"],
       additionalProperties: false,
     },
     describeTarget(args) {
@@ -769,10 +746,10 @@ export function createFileTools(deps: FileToolsDeps): ToolDefinition[] {
       const originalRaw = rawBuf.toString("utf8");
       const rel = displayRel(validated.lexicalPath, ctx.cwd);
 
-      const hunks = parsed.data.edits ?? [
+      const hunks = [
         {
-          oldText: parsed.data.oldText ?? "",
-          newText: parsed.data.newText ?? "",
+          oldText: parsed.data.oldText,
+          newText: parsed.data.newText,
           ...(parsed.data.replaceAll === undefined ? {} : { replaceAll: parsed.data.replaceAll }),
         },
       ];

@@ -455,13 +455,15 @@ export function UserMessage({
             <ContextMenuTrigger render={<Bubble variant="secondary" align="end" />}>
               <BubbleContent
                 tabIndex={0}
-                className="outline-none select-text focus-visible:ring-3 focus-visible:ring-ring/30"
+                className="outline-none select-text focus-visible:ring-2 focus-visible:ring-ring/25"
               >
                 <div
                   ref={text}
                   className={cn(
                     "text-prose wrap-anywhere whitespace-pre-wrap",
-                    long && !open && "max-h-[312px] overflow-hidden",
+                    long &&
+                      !open &&
+                      "max-h-[312px] overflow-hidden [mask-image:linear-gradient(to_bottom,black_calc(100%-36px),transparent)]",
                   )}
                 >
                   {item.text}
@@ -511,7 +513,7 @@ export function UserMessage({
         {editing ? null : (
           <MessageFooter
             className={cn(
-              "mt-0.5 h-7 gap-0.5 px-1 text-xs font-normal text-muted-foreground transition-opacity",
+              "absolute top-full right-0 z-10 mt-0.5 h-6 gap-0.5 px-0.5 text-xs font-normal text-muted-foreground transition-opacity pointer-coarse:static",
               !rewrite.pending &&
                 "pointer-events-none opacity-0 group-focus-within/user:pointer-events-auto group-focus-within/user:opacity-100 group-hover/user:pointer-events-auto group-hover/user:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100",
             )}

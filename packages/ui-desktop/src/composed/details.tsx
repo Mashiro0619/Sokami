@@ -48,7 +48,7 @@ export function Details({ text, defaultOpen = false, onOpenChange, onCopyFailed,
       {...(onOpenChange === undefined ? {} : { onOpenChange: (open: boolean) => onOpenChange(open) })}
       className={cn("flex flex-col items-start gap-1", className)}
     >
-      <CollapsibleTrigger render={<Button variant="ghost" size="xs" className="group/details" />}>
+      <CollapsibleTrigger render={<Button variant="ghost" size="xs" className="group/details -ml-2" />}>
         <ChevronRight className="transition-transform duration-150 ease-out group-data-panel-open/details:rotate-90" />
         {labels.details}
       </CollapsibleTrigger>

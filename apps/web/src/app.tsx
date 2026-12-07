@@ -920,16 +920,16 @@ export function App() {
             <button
               type="button"
               onClick={toggleLocale}
-              className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] text-fg hover:bg-surface-2"
+              className="inline-flex items-center gap-1 rounded-full bg-surface-2/75 px-2.5 py-1 text-[11px] text-fg transition hover:bg-surface-2"
             >
-              <Languages className="size-3" aria-hidden="true" />
+              <Languages className="size-3 text-muted" aria-hidden="true" />
               <span>{locale === "zh-CN" ? "EN" : "中文"}</span>
             </button>
             <button
               type="button"
               onClick={toggleTheme}
               aria-label={theme === "dark" ? t("sidebar.themeLight") : t("sidebar.themeDark")}
-              className="rounded-md border border-border p-1 text-fg hover:bg-surface-2"
+              className="rounded-full bg-surface-2/75 p-1.5 text-fg transition hover:bg-surface-2"
             >
               {theme === "dark" ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
             </button>
@@ -938,7 +938,7 @@ export function App() {
             type="button"
             onClick={handleLogout}
             aria-label={t("conn.logout")}
-            className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] text-muted hover:text-danger"
+            className="inline-flex items-center gap-1 rounded-full bg-surface-2/75 px-2.5 py-1.5 text-[11px] text-muted transition hover:bg-danger-bg hover:text-danger"
           >
             <LogOut className="size-3" aria-hidden="true" />
           </button>
@@ -962,7 +962,7 @@ export function App() {
           <button
             type="button"
             aria-label={t("error.dismiss")}
-            className="flex-1 bg-black/50"
+            className="flex-1 bg-black/50 backdrop-blur-xs"
             onClick={() => setDrawerOpen(false)}
           />
         </div>
@@ -985,16 +985,16 @@ export function App() {
           </div>
 
           {activeSession !== null ? (
-            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <div className="sw-no-scrollbar flex max-w-full flex-nowrap items-center gap-1.5 overflow-x-auto text-xs">
               {hasSwarmPlugin ? (
-                <div role="tablist" className="inline-flex rounded-md border border-border bg-bg p-0.5">
+                <div role="tablist" className="inline-flex shrink-0 rounded-full bg-surface-2/85 p-0.5">
                   <button
                     type="button"
                     role="tab"
                     aria-selected={activeTab === "chat"}
                     onClick={() => setActiveTab("chat")}
-                    className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] ${
-                      activeTab === "chat" ? "bg-surface-2 font-medium text-fg" : "text-muted hover:text-fg"
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition ${
+                      activeTab === "chat" ? "bg-surface text-fg shadow-xs" : "text-muted hover:text-fg"
                     }`}
                   >
                     <MessageSquare className="size-3" aria-hidden="true" />
@@ -1005,8 +1005,8 @@ export function App() {
                     role="tab"
                     aria-selected={activeTab === "swarm"}
                     onClick={() => setActiveTab("swarm")}
-                    className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] ${
-                      activeTab === "swarm" ? "bg-surface-2 font-medium text-fg" : "text-muted hover:text-fg"
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition ${
+                      activeTab === "swarm" ? "bg-surface text-fg shadow-xs" : "text-muted hover:text-fg"
                     }`}
                   >
                     <Users className="size-3" aria-hidden="true" />
@@ -1274,8 +1274,8 @@ export function App() {
 
             <TodoStrip todos={content?.todos} running={runningTurn !== null} t={t} />
 
-            <div className="sw-safe-bottom border-t border-border bg-surface px-3 pt-3 sm:px-4">
-              <div className="mx-auto flex max-w-3xl flex-col gap-2 rounded-xl border border-border bg-bg p-2.5 focus-within:border-accent">
+            <div className="sw-safe-bottom bg-bg px-3 pt-1 sm:px-4">
+              <div className="mx-auto flex max-w-3xl flex-col gap-2 rounded-3xl bg-surface p-3 shadow-sm ring-1 ring-border transition-[box-shadow,ring-color] duration-150 focus-within:shadow-md focus-within:ring-muted/45">
                 <textarea
                   rows={2}
                   aria-label={t("chat.composerLabel")}
@@ -1283,11 +1283,11 @@ export function App() {
                   onChange={(e) => setComposer(e.target.value)}
                   onKeyDown={handleComposerKeyDown}
                   placeholder={t("chat.placeholder")}
-                  className="max-h-40 w-full resize-none bg-transparent text-sm text-fg outline-none"
+                  className="max-h-40 w-full resize-none bg-transparent px-1 text-sm text-fg outline-none placeholder:text-muted"
                 />
-                <div className="flex items-center justify-end gap-1.5">
+                <div className="flex flex-wrap items-center justify-end gap-1.5">
                   {queuedCount > 0 ? (
-                    <span className="mr-auto rounded-md bg-surface-2 px-2 py-0.5 text-xs text-muted">
+                    <span className="mr-auto rounded-full bg-surface-2 px-2.5 py-0.5 text-xs text-muted tabular-nums">
                       {t("chat.queuedCount", { count: queuedCount })}
                     </span>
                   ) : null}
@@ -1297,7 +1297,7 @@ export function App() {
                         type="button"
                         disabled={sending || composer.trim().length === 0 || !connected}
                         onClick={() => void handleSend("queue")}
-                        className="rounded-lg border border-border px-2.5 py-1.5 text-xs text-fg hover:bg-surface-2 disabled:opacity-40"
+                        className="rounded-full bg-surface-2 px-3 py-1.5 text-xs text-fg transition hover:opacity-90 disabled:opacity-40"
                       >
                         {t("chat.queue")}
                       </button>
@@ -1305,7 +1305,7 @@ export function App() {
                         type="button"
                         disabled={sending || composer.trim().length === 0 || !connected}
                         onClick={() => void handleSend("steer")}
-                        className="rounded-lg border border-border px-2.5 py-1.5 text-xs text-fg hover:bg-surface-2 disabled:opacity-40"
+                        className="rounded-full bg-surface-2 px-3 py-1.5 text-xs text-fg transition hover:opacity-90 disabled:opacity-40"
                       >
                         {t("chat.steer")}
                       </button>
@@ -1313,9 +1313,9 @@ export function App() {
                         type="button"
                         disabled={!connected || stopping}
                         onClick={() => void handleStop()}
-                        className="inline-flex items-center gap-1 rounded-lg border border-danger/50 bg-danger-bg px-3 py-1.5 text-xs font-medium text-danger hover:opacity-90 disabled:opacity-40"
+                        className="inline-flex items-center gap-1 rounded-full bg-danger-bg px-3.5 py-1.5 text-xs text-danger transition hover:opacity-90 disabled:opacity-40"
                       >
-                        <Square className="size-3 fill-current" aria-hidden="true" />
+                        <Square className="size-2.5 fill-current" aria-hidden="true" />
                         <span>{stopping ? t("chat.stopping") : t("chat.stop")}</span>
                       </button>
                     </>
@@ -1324,7 +1324,7 @@ export function App() {
                       type="button"
                       disabled={sending || composer.trim().length === 0 || !connected}
                       onClick={() => void handleSend("normal")}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-1.5 text-xs font-medium text-accent-fg hover:opacity-90 disabled:opacity-40"
+                      className="inline-flex items-center gap-1.5 rounded-full bg-accent px-4 py-1.5 text-xs text-accent-fg shadow-xs transition hover:opacity-90 disabled:opacity-40"
                     >
                       <Send className="size-3.5" aria-hidden="true" />
                       <span>{t("chat.send")}</span>
@@ -1339,7 +1339,7 @@ export function App() {
 
       {newModalOpen ? (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
           role="dialog"
           aria-modal="true"
           aria-labelledby="sw-new-session-title"
@@ -1352,7 +1352,7 @@ export function App() {
             }}
             className="absolute inset-0 cursor-default"
           />
-          <div className="relative z-10 w-full max-w-md rounded-2xl border border-border bg-surface p-5 shadow-2xl">
+          <div className="relative z-10 w-full max-w-md rounded-3xl bg-surface p-5 shadow-2xl ring-1 ring-border">
             <h2 id="sw-new-session-title" className="mb-4 text-sm font-semibold text-fg">
               {t("newSession.title")}
             </h2>
@@ -1445,7 +1445,7 @@ export function App() {
 
       {deleteTarget !== null ? (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
           role="dialog"
           aria-modal="true"
           aria-labelledby="sw-delete-session-title"
@@ -1458,7 +1458,7 @@ export function App() {
             }}
             className="absolute inset-0 cursor-default"
           />
-          <div className="relative z-10 w-full max-w-sm rounded-2xl border border-border bg-surface p-5 shadow-2xl">
+          <div className="relative z-10 w-full max-w-sm rounded-3xl bg-surface p-5 shadow-2xl ring-1 ring-border">
             <h2 id="sw-delete-session-title" className="text-sm font-semibold text-fg">
               {t("sidebar.deleteSession")}
             </h2>
@@ -1480,7 +1480,7 @@ export function App() {
                 type="button"
                 disabled={deleting || !connected}
                 onClick={() => void handleDeleteSession(deleteTarget)}
-                className="rounded-lg bg-danger px-3 py-1.5 font-medium text-white hover:opacity-90 disabled:opacity-50"
+                className="rounded-full bg-danger-solid px-3.5 py-1.5 text-white transition hover:opacity-90 disabled:opacity-50"
               >
                 {t("sidebar.confirmDelete")}
               </button>

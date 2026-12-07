@@ -49,10 +49,13 @@ export function QueueBar({ sessionId, messages, connected, running, t, onUpdate,
   const firstActiveSteerId = running ? messages.find((m) => m.paused !== true && m.mode === "steer")?.id : undefined;
 
   return (
-    <Card size="sm" className="py-1.5">
+    <Card
+      size="sm"
+      className="rounded-2xl border-0 bg-secondary/45 py-1.5 shadow-none ring-1 ring-foreground/6 dark:bg-card/85 dark:ring-foreground/8"
+    >
       <CardContent className="px-1.5 text-xs">
         <ScrollArea className="max-h-40">
-          <ItemGroup className="gap-0.5">
+          <ItemGroup className="gap-0.5!">
             {messages.map((msg) => {
               const isEditing = editingId === msg.id;
               const isPaused = msg.paused === true || !running;
@@ -84,7 +87,7 @@ export function QueueBar({ sessionId, messages, connected, running, t, onUpdate,
                       <TooltipContent>{t("composer.queue.badgeImmediateHint")}</TooltipContent>
                     </Tooltip>
                   ) : (
-                    <Badge variant={msg.mode === "steer" ? "secondary" : "outline"} className="shrink-0 font-normal">
+                    <Badge variant="secondary" className="shrink-0 font-normal">
                       {msg.mode === "steer" ? t("composer.queue.badgeImmediate") : t("composer.queue.badgeQueued")}
                     </Badge>
                   )}
@@ -145,8 +148,8 @@ export function QueueBar({ sessionId, messages, connected, running, t, onUpdate,
                         )}
                         {attachmentCount > 0 ? (
                           <Badge
-                            variant="outline"
-                            className="shrink-0 gap-0.5 px-1.5 font-normal text-muted-foreground"
+                            variant="secondary"
+                            className="shrink-0 gap-0.5 px-1.5 font-normal text-muted-foreground tabular-nums"
                           >
                             <Paperclip className="size-2.5" aria-hidden="true" />
                             {t("composer.queue.attachmentCount", { count: attachmentCount })}

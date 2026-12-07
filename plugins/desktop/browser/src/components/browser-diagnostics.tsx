@@ -79,7 +79,7 @@ export function BrowserDiagnosticsPanel(props: BrowserDiagnosticsPanelProps) {
   rows.sort((a, b) => b.ts - a.ts);
 
   return (
-    <div className="flex h-full min-h-0 flex-col border-t border-border bg-card">
+    <div className="flex h-full min-h-0 flex-col bg-card">
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-2 py-1">
         <div className="flex min-w-0 items-center gap-2">
           <Tabs value={filter} onValueChange={(v) => setFilter(v as FilterTab)}>
@@ -87,13 +87,13 @@ export function BrowserDiagnosticsPanel(props: BrowserDiagnosticsPanelProps) {
               <TabsTrigger value="all" className="h-5 px-2 text-xs">
                 {t("browser.diag.tab.all")}
               </TabsTrigger>
-              <TabsTrigger value="console" className="h-5 px-2 text-xs">
+              <TabsTrigger value="console" className="h-5 px-2 text-xs tabular-nums">
                 {t("browser.diag.tab.console")} ({consoleLogs.length})
               </TabsTrigger>
-              <TabsTrigger value="network" className="h-5 px-2 text-xs">
+              <TabsTrigger value="network" className="h-5 px-2 text-xs tabular-nums">
                 {t("browser.diag.tab.network")} ({networkErrors.length})
               </TabsTrigger>
-              <TabsTrigger value="page" className="h-5 px-2 text-xs">
+              <TabsTrigger value="page" className="h-5 px-2 text-xs tabular-nums">
                 {t("browser.diag.tab.page")} ({pageErrors.length})
               </TabsTrigger>
             </TabsList>
@@ -150,7 +150,7 @@ export function BrowserDiagnosticsPanel(props: BrowserDiagnosticsPanelProps) {
                         <div className="truncate text-xs text-muted-foreground">{row.entry.url}</div>
                       ) : null}
                     </div>
-                    <span className="shrink-0 text-xs text-muted-foreground">{formatTime(row.ts)}</span>
+                    <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{formatTime(row.ts)}</span>
                   </div>
                 );
               }
@@ -165,7 +165,7 @@ export function BrowserDiagnosticsPanel(props: BrowserDiagnosticsPanelProps) {
                       <span className="mr-1 font-medium text-foreground">{row.entry.method}</span>
                       <span className="text-muted-foreground">{row.entry.url}</span>
                     </div>
-                    <span className="shrink-0 text-xs text-muted-foreground">{formatTime(row.ts)}</span>
+                    <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{formatTime(row.ts)}</span>
                   </div>
                 );
               }
@@ -178,14 +178,14 @@ export function BrowserDiagnosticsPanel(props: BrowserDiagnosticsPanelProps) {
                     isErr
                       ? "flex items-start gap-2 bg-destructive/5 px-2.5 py-1.5"
                       : isWarn
-                        ? "flex items-start gap-2 bg-muted/40 px-2.5 py-1.5"
+                        ? "flex items-start gap-2 bg-warning/8 px-2.5 py-1.5"
                         : "flex items-start gap-2 px-2.5 py-1.5"
                   }
                 >
                   {isErr ? (
                     <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-destructive" />
                   ) : isWarn ? (
-                    <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-foreground" />
+                    <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" />
                   ) : (
                     <Info className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
                   )}
@@ -197,7 +197,7 @@ export function BrowserDiagnosticsPanel(props: BrowserDiagnosticsPanelProps) {
                       </span>
                     ) : null}
                   </div>
-                  <span className="shrink-0 text-xs text-muted-foreground">{formatTime(row.ts)}</span>
+                  <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{formatTime(row.ts)}</span>
                 </div>
               );
             })}

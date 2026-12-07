@@ -620,7 +620,10 @@ function MarkdownCode({ node, className, children, "data-block": isBlock, ...res
     return (
       <code
         data-streamdown="inline-code"
-        className={cn("rounded-sm bg-muted px-1.5 py-0.5 font-mono text-code", className)}
+        className={cn(
+          "rounded-[5px] bg-muted/85 px-[0.35em] py-[0.1em] font-mono text-[0.85em] leading-normal box-decoration-clone",
+          className,
+        )}
         {...rest}
       >
         {children}
@@ -776,11 +779,24 @@ function MarkdownTr({ className, node: _node, ...props }: ComponentProps<"tr"> &
 }
 
 function MarkdownTh({ className, node: _node, ...props }: ComponentProps<"th"> & ExtraProps) {
-  return <TableHead className={cn("h-9 px-3 whitespace-normal", className)} {...props} />;
+  return (
+    <TableHead
+      className={cn("h-9 min-w-[4.5rem] px-3 font-normal whitespace-nowrap text-foreground/85", className)}
+      {...props}
+    />
+  );
 }
 
 function MarkdownTd({ className, node: _node, ...props }: ComponentProps<"td"> & ExtraProps) {
-  return <TableCell className={cn("px-3 py-2 whitespace-normal", className)} {...props} />;
+  return (
+    <TableCell
+      className={cn(
+        "min-w-[4.5rem] px-3 py-2 align-top whitespace-normal first:[&>code:only-child]:whitespace-nowrap",
+        className,
+      )}
+      {...props}
+    />
+  );
 }
 
 // Plain semantic overrides stripping Streamdown's built-in `@layer utilities` classes so zero-specificity

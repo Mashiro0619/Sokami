@@ -32,14 +32,18 @@ import {
 import { useEffect, useState } from "react";
 import { type EnrichedSearchHit, parseHighlightedSegments, stripHighlightSentinels } from "../search-helpers.ts";
 
-const PREVIEW_TIME_FORMAT = new Intl.DateTimeFormat("zh-CN", {
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-  hour: "2-digit",
-  minute: "2-digit",
-  hour12: false,
-});
+function formatPreviewTime(timestamp: number): string {
+  const locale =
+    typeof document !== "undefined" && document.documentElement.lang !== "" ? document.documentElement.lang : undefined;
+  return new Intl.DateTimeFormat(locale, {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(new Date(timestamp));
+}
 
 export interface SearchPreviewPaneProps {
   readonly hit: EnrichedSearchHit;
@@ -73,7 +77,7 @@ export function SearchPreviewPane({
   }, [copiedKey]);
 
   const segments = parseHighlightedSegments(hit.preview || hit.snippet);
-  const formattedTime = PREVIEW_TIME_FORMAT.format(new Date(hit.createdAt));
+  const formattedTime = formatPreviewTime(hit.createdAt);
 
   const kindMeta = (() => {
     switch (hit.kind) {
@@ -105,7 +109,7 @@ export function SearchPreviewPane({
     <aside
       aria-label={t("search.preview.label")}
       className={cn(
-        "min-h-0 flex-col bg-muted/15 md:flex md:w-[44%] md:shrink-0 md:border-l md:border-border",
+        "min-h-0 flex-col bg-muted/20 md:flex md:w-[44%] md:shrink-0 md:border-l md:border-border/80",
         mobileOpen ? "flex min-w-0 flex-1" : "hidden",
       )}
     >
@@ -134,7 +138,7 @@ export function SearchPreviewPane({
             <BreadcrumbSeparator />
             <BreadcrumbItem className="min-w-0 flex-1">
               <MessageSquare className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
-              <BreadcrumbPage className="min-w-0 flex-1 truncate font-semibold">
+              <BreadcrumbPage className="min-w-0 flex-1 truncate font-normal">
                 {hit.groupSessionTitle || t("search.dialog.untitled")}
               </BreadcrumbPage>
             </BreadcrumbItem>
@@ -183,12 +187,15 @@ export function SearchPreviewPane({
           <div
             className={cn(
               "break-words whitespace-pre-wrap text-foreground",
-              hit.kind === "tool_output" ? "font-mono text-code leading-relaxed" : "text-xs leading-relaxed",
+              hit.kind === "tool_output" ? "font-mono text-code leading-relaxed" : "text-ui-sm leading-relaxed",
             )}
           >
             {segments.map((seg) =>
               seg.highlighted ? (
-                <mark key={`pm-${seg.offset}`} className="rounded-[2px] bg-warning/15 px-0.5 font-medium text-warning">
+                <mark
+                  key={`pm-${seg.offset}`}
+                  className="rounded-[3px] bg-warning/25 px-0.5 text-warning ring-1 ring-warning/30"
+                >
                   {seg.text}
                 </mark>
               ) : (
@@ -199,7 +206,7 @@ export function SearchPreviewPane({
         </div>
       </ScrollArea>
 
-      <div className="flex flex-wrap items-center gap-1.5 border-t border-border bg-background/60 px-3 py-2">
+      <div className="flex flex-wrap items-center gap-1.5 border-t border-border/80 bg-popover/60 px-3 py-2">
         <Button type="button" size="sm" variant="default" className="gap-1.5 text-xs" onClick={() => onOpen(hit)}>
           <CornerDownLeft className="size-3.5" />
           <span>{hit.turnId !== null ? t("search.preview.jumpToTurn") : t("search.preview.openSession")}</span>
@@ -209,7 +216,7 @@ export function SearchPreviewPane({
         <Button
           type="button"
           size="sm"
-          variant="outline"
+          variant="secondary"
           className="gap-1.5 text-xs"
           onClick={() => onOpenInSplit(hit)}
         >

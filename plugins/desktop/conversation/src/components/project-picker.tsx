@@ -13,7 +13,7 @@ import {
   DropdownMenuTrigger,
 } from "@sokami/ui-desktop/components/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
-import { Folder, Plus, TriangleAlert } from "lucide-react";
+import { Folder, MessageSquare, Plus, TriangleAlert } from "lucide-react";
 import { type ReactElement, type RefObject, useRef } from "react";
 
 /** The value of "no project" in the menu's radio group; project ids never look like this. */
@@ -104,7 +104,8 @@ export function ProjectPickerMenu({
             ),
           )}
           <DropdownMenuRadioItem value={NONE} closeOnClick>
-            {t("conversation.new.noProject")}
+            <MessageSquare aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+            <span>{t("conversation.new.noProject")}</span>
           </DropdownMenuRadioItem>
         </DropdownMenuRadioGroup>
         <DropdownMenuSeparator />

@@ -2522,7 +2522,7 @@ test("a title that cannot be used is dropped with a warning and never asked for 
           error: { code: "model.timeout", message: "x" },
           usage,
         }),
-      fields: { outcome: "failed", errorCode: "model.timeout", usage },
+      fields: { outcome: "failed", errorCode: "model.timeout", errorMessage: "x", usage },
     },
     {
       name: "blank",
@@ -2534,13 +2534,17 @@ test("a title that cannot be used is dropped with a warning and never asked for 
           ],
           outcome: "completed",
         }),
-      fields: { outcome: "completed", errorCode: null, usage: null },
+      fields: { outcome: "completed", errorCode: null, errorMessage: null, usage: null },
     },
-    { name: "no end", finish: (stream) => stream.close(), fields: { outcome: null, errorCode: null, usage: null } },
+    {
+      name: "no end",
+      finish: (stream) => stream.close(),
+      fields: { outcome: null, errorCode: null, errorMessage: null, usage: null },
+    },
     {
       name: "thrown",
       finish: (stream) => stream.fail(new Error("boom")),
-      fields: { outcome: null, errorCode: null, usage: null },
+      fields: { outcome: null, errorCode: null, errorMessage: null, usage: null },
     },
   ];
   for (const { name, finish, fields } of cases) {

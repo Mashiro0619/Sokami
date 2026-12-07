@@ -16,12 +16,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.WarningAmber
@@ -183,7 +186,6 @@ fun SettingsScreen(
                     )
                 }
             }
-            HorizontalDivider(color = LocalSokamiColors.current.border)
             when (tabs[tabIndex]) {
                 SettingsTab.REMOTE -> RemoteSettingsTab(initialRemoteUrl, defaultDeviceName, remoteSnapshot, callbacks)
                 SettingsTab.MODELS -> ModelsSettingsTab(localProviders, callbacks)
@@ -649,11 +651,15 @@ private fun AddProviderDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.models_add_provider)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text(stringResource(R.string.models_provider_name)) }, singleLine = true)
                 Box {
                     OutlinedButton(onClick = { protoMenu = true }, modifier = Modifier.fillMaxWidth()) {
-                        Text(protocol.wireValue, fontFamily = FontFamily.Monospace)
+                        Text(protocol.wireValue, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f))
+                        Icon(Icons.Outlined.ExpandMore, contentDescription = null, modifier = Modifier.size(16.dp))
                     }
                     DropdownMenu(expanded = protoMenu, onDismissRequest = { protoMenu = false }) {
                         for (pr in ModelProtocol.entries) {
@@ -717,7 +723,10 @@ private fun AddModelDialog(
         onDismissRequest = onDismiss,
         title = { Text("${stringResource(R.string.models_add_model)} · $providerName") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 OutlinedTextField(value = modelId, onValueChange = { modelId = it }, label = { Text(stringResource(R.string.models_model_id)) }, singleLine = true)
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text(stringResource(R.string.models_model_name)) }, singleLine = true)
                 OutlinedTextField(value = ctxText, onValueChange = { ctxText = it.filter(Char::isDigit) }, label = { Text(stringResource(R.string.models_context_window)) }, singleLine = true)
@@ -958,7 +967,10 @@ private fun EcosystemSettingsTab(
             onDismissRequest = { addMcpOpen = false },
             title = { Text(stringResource(R.string.eco_mcp_add)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     OutlinedTextField(value = mName, onValueChange = { mName = it }, label = { Text(stringResource(R.string.eco_mcp_name)) }, singleLine = true)
                     OutlinedTextField(value = mUrl, onValueChange = { mUrl = it }, label = { Text(stringResource(R.string.eco_mcp_url)) }, singleLine = true)
                     OutlinedTextField(value = mAuth, onValueChange = { mAuth = it }, label = { Text(stringResource(R.string.eco_mcp_auth)) }, singleLine = true, visualTransformation = PasswordVisualTransformation())

@@ -8,7 +8,7 @@ import { toast } from "@sokami/ui-desktop/components/sonner";
 import { Details } from "@sokami/ui-desktop/composed/details";
 import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
 import { cn } from "@sokami/ui-desktop/lib/utils";
-import { CircleAlert, CornerDownLeft, ListPlus, Plus, X } from "lucide-react";
+import { CircleAlert, CornerDownLeft, ListPlus, Plus, Upload, X } from "lucide-react";
 import { type ClipboardEvent, type DragEvent, type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
 import { type ComposerProps, INPUT_MAX_LENGTH } from "../entries.ts";
 import {
@@ -70,7 +70,7 @@ export function Composer(props: ComposerProps) {
   const largePasteChars = props.useLargePasteChars() ?? DEFAULT_LARGE_PASTE_CHARS;
   const largePasteLines = props.useLargePasteLines() ?? DEFAULT_LARGE_PASTE_LINES;
   const textarea = useRef<HTMLTextAreaElement>(null);
-  const inputGroupRef = useRef<HTMLDivElement>(null);
+  const dockRef = useRef<HTMLDivElement>(null);
   const dragDepthRef = useRef(0);
   const [draggingFiles, setDraggingFiles] = useState(false);
   const composing = useRef(false);
@@ -495,8 +495,8 @@ export function Composer(props: ComposerProps) {
         )}
       </div>
 
-      {/* Two-layer dock with official shadcn Portal Popover anchored directly to the InputGroup card. */}
-      <div className="relative flex flex-col">
+      {/* Two-layer dock with official shadcn Portal Popover anchored above the entire dock (including composer-header). */}
+      <div ref={dockRef} className="relative flex flex-col">
         <Popover
           open={mentionOpen || slashOpen}
           onOpenChange={(nextOpen, details) => {
@@ -521,13 +521,13 @@ export function Composer(props: ComposerProps) {
           }}
         >
           <PopoverContent
-            anchor={inputGroupRef}
+            anchor={dockRef}
             side="top"
             align="start"
             sideOffset={6}
             initialFocus={false}
             finalFocus={false}
-            className="w-(--anchor-width) gap-0 overflow-hidden p-0"
+            className="w-(--anchor-width) gap-0 overflow-hidden rounded-xl p-0"
           >
             {mentionOpen ? (
               <MentionPopover
@@ -559,7 +559,7 @@ export function Composer(props: ComposerProps) {
 
         <div
           data-slot="composer-header"
-          className="mx-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 overflow-hidden rounded-t-xl border border-b-0 border-border/80 bg-muted/45 px-2.5 py-1.5 text-xs text-muted-foreground empty:hidden"
+          className="mx-4.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 overflow-hidden rounded-t-xl border border-b-0 border-foreground/8 bg-secondary/55 px-3 py-1.5 text-xs text-muted-foreground empty:hidden dark:border-foreground/9 dark:bg-muted/40"
         >
           {header !== undefined && header !== null && header !== false ? (
             <div className="flex flex-wrap items-center gap-1">{header}</div>
@@ -568,7 +568,6 @@ export function Composer(props: ComposerProps) {
         </div>
 
         <InputGroup
-          ref={inputGroupRef}
           surface="card"
           onDragEnter={(event) => {
             if (!hasFiles(event) || inputBlocked) return;
@@ -596,13 +595,14 @@ export function Composer(props: ComposerProps) {
             if (files.length > 0) void props.onAttachFiles(target, files);
           }}
           className={cn(
-            "relative z-10 h-auto flex-col items-stretch rounded-2xl border-border/90 transition-colors duration-100 has-[[data-slot=input-group-control]:focus-visible]:border-foreground/45 has-[[data-slot=input-group-control]:focus-visible]:ring-2 has-[[data-slot=input-group-control]:focus-visible]:ring-ring/35",
-            draggingFiles && "border-ring ring-2 ring-ring/50",
+            "relative z-10 h-auto flex-col items-stretch rounded-2xl border-foreground/10 shadow-sm transition-[color,background-color,border-color,box-shadow] duration-150 has-[[data-slot=input-group-control]:focus-visible]:border-foreground/20 has-[[data-slot=input-group-control]:focus-visible]:ring-0 has-[[data-slot=input-group-control]:focus-visible]:shadow-md dark:border-foreground/10 dark:has-[[data-slot=input-group-control]:focus-visible]:border-foreground/22",
+            draggingFiles && "border-ring/70 ring-2 ring-ring/35",
           )}
         >
           {draggingFiles ? (
-            <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-2xl bg-accent/60 text-xs font-medium text-accent-foreground backdrop-blur-[1px]">
-              {t("composer.attach.dropHint")}
+            <div className="pointer-events-none absolute inset-1 z-20 flex items-center justify-center gap-1.5 rounded-[calc(var(--radius-2xl)-4px)] border border-dashed border-ring/60 bg-accent/70 text-xs font-normal text-accent-foreground backdrop-blur-[2px]">
+              <Upload className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>{t("composer.attach.dropHint")}</span>
             </div>
           ) : null}
           <QuotesBar
@@ -717,14 +717,14 @@ export function Composer(props: ComposerProps) {
           </div>
           <InputGroupAddon
             align="block-end"
-            className="w-full flex-wrap items-center justify-between gap-1.5 px-3 pt-1 pb-2.5 font-normal"
+            className="w-full flex-wrap items-end justify-between gap-1.5 px-2.5 pt-1 pb-2.5 font-normal"
           >
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
               <IconActionButton
                 tooltip={t("composer.attach.button")}
-                variant="outline"
+                variant="ghost"
                 size="icon-sm"
-                className="rounded-full text-muted-foreground hover:text-foreground"
+                className="rounded-full text-muted-foreground hover:bg-secondary/85 hover:text-foreground dark:hover:bg-secondary/70"
                 disabled={inputBlocked}
                 onClick={() => void props.onPickFiles(target)}
               >
@@ -736,15 +736,15 @@ export function Composer(props: ComposerProps) {
               {enqueueable ? (
                 <IconActionButton
                   tooltip={midTurnSendMode === "steer" ? t("composer.queue.sendSteer") : t("composer.queue.sendQueue")}
-                  size="icon"
+                  size="icon-sm"
                   variant="secondary"
                   className="rounded-full"
                   onClick={fromButton(() => props.onEnqueue(target))}
                 >
                   {midTurnSendMode === "steer" ? (
-                    <CornerDownLeft className="size-4" />
+                    <CornerDownLeft className="size-3.5" />
                   ) : (
-                    <ListPlus className="size-4" />
+                    <ListPlus className="size-3.5" />
                   )}
                 </IconActionButton>
               ) : null}

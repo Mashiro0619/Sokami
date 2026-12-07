@@ -326,7 +326,7 @@ export function TerminalWorkspace({
             variant="pill"
             size="auto"
             aria-label={t("terminal.title")}
-            className="w-full justify-start gap-1 scroll-fade-x overflow-x-auto p-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            className="w-full justify-start gap-1 overflow-x-auto scroll-fade-x no-scrollbar p-0"
           >
             {scopeTerminals.map((term) => {
               const isActive = activeEntry?.kind === "pty" && activeEntry.id === term.id;
@@ -336,7 +336,10 @@ export function TerminalWorkspace({
                     value={`pty:${term.id}`}
                     data-slot="terminal-tab"
                     data-terminal-id={term.id}
-                    className="h-7 w-full min-w-0 flex-none cursor-pointer gap-1.5 overflow-hidden rounded-md pr-7 pl-2 text-xs font-normal not-data-active:group-hover/tab:bg-muted data-active:font-medium"
+                    className={cn(
+                      "h-7 w-full min-w-0 flex-none cursor-pointer gap-1.5 overflow-hidden rounded-lg pl-2 text-xs font-normal transition-[background-color,color,padding] duration-150 not-data-active:group-hover/tab:bg-secondary/75",
+                      isActive ? "pr-7" : "pr-2 group-hover/tab:pr-7 group-focus-within/tab:pr-7",
+                    )}
                   >
                     <span
                       className={cn(
@@ -357,7 +360,7 @@ export function TerminalWorkspace({
                       "absolute right-0.5 z-10 size-6 text-muted-foreground transition-opacity hover:bg-background/70 hover:text-foreground group-focus-within/tab:opacity-100 pointer-coarse:opacity-100",
                       isActive
                         ? "opacity-75 hover:opacity-100"
-                        : "opacity-0 group-hover/tab:opacity-75 group-focus-within/tab:opacity-75 hover:opacity-100 focus-visible:opacity-100",
+                        : "pointer-events-none opacity-0 group-hover/tab:pointer-events-auto group-hover/tab:opacity-75 group-focus-within/tab:pointer-events-auto group-focus-within/tab:opacity-75 hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 pointer-coarse:pointer-events-auto",
                     )}
                     onClick={() => {
                       if (term.status === "running") {
@@ -378,7 +381,7 @@ export function TerminalWorkspace({
                 <TabsTrigger
                   value={`job:${job.id}`}
                   data-slot="terminal-job-tab"
-                  className="h-7 max-w-44 flex-none gap-1.5 rounded-md px-2 text-xs font-normal not-data-active:hover:bg-muted data-active:font-medium"
+                  className="h-7 max-w-44 flex-none gap-1.5 rounded-lg px-2 text-xs font-normal not-data-active:hover:bg-secondary/75"
                 >
                   {job.status === "running" ? (
                     <Spinner className="size-3 shrink-0" />
@@ -485,10 +488,12 @@ export function TerminalWorkspace({
         {scopeTerminals.length === 0 && scopeJobs.length === 0 ? (
           <div className="flex size-full items-center justify-center p-4">
             {creating ? (
-              <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                <Spinner className="size-4" />
-                <span>{t("terminal.loading")}</span>
-              </div>
+              creatingSlow ? (
+                <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <Spinner className="size-4" />
+                  <span>{t("terminal.loading")}</span>
+                </div>
+              ) : null
             ) : (
               <Empty>
                 <EmptyMedia variant="icon">
@@ -501,9 +506,9 @@ export function TerminalWorkspace({
                 <EmptyContent>
                   <Button
                     type="button"
-                    variant="outline"
+                    variant="secondary"
                     size="sm"
-                    disabled={!connected}
+                    disabled={!connected || creating}
                     onClick={() => handleCreate()}
                   >
                     <Plus className="size-3.5" />

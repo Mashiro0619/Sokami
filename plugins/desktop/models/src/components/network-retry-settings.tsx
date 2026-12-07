@@ -219,7 +219,7 @@ export function NetworkRetrySettings({
             below={proxyUrlError === null ? undefined : <RowError>{proxyUrlError}</RowError>}
           >
             <Input
-              className="w-64 font-mono text-code"
+              className="w-full max-w-full font-mono text-code sm:w-64"
               aria-label={t("models.global.proxyUrl")}
               value={draftProxyUrl}
               placeholder={t("models.global.proxyUrlPlaceholder")}
@@ -242,7 +242,7 @@ export function NetworkRetrySettings({
         {activeProxyMode !== "direct" ? (
           <SettingRow title={t("models.global.noProxy")}>
             <Input
-              className="w-64 font-mono text-code"
+              className="w-full max-w-full font-mono text-code sm:w-64"
               aria-label={t("models.global.noProxy")}
               value={draftNoProxy}
               placeholder={t("models.global.noProxyPlaceholder")}

@@ -26,6 +26,7 @@ import {
 import { Input } from "@sokami/ui-desktop/components/input";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@sokami/ui-desktop/components/resizable";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
 import {
   ArrowLeft,
@@ -385,9 +386,9 @@ export function BrowserPanelTab(props: PanelTabComponentProps & { readonly deps:
                   <Button
                     key={preset}
                     size="xs"
-                    variant="outline"
+                    variant="secondary"
                     onClick={() => void deps.onNavigate(preset)}
-                    className="font-mono"
+                    className="rounded-full px-2.5 font-mono font-normal"
                   >
                     {preset.replace(/^http:\/\//u, "")}
                   </Button>
@@ -420,8 +421,8 @@ export function BrowserPanelTab(props: PanelTabComponentProps & { readonly deps:
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
       {/* Inner browser tab strip */}
-      <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border bg-muted/30 px-1.5 py-1">
-        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+      <div className="flex shrink-0 items-center gap-1 border-b border-border bg-muted/30 px-1.5 py-1">
+        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto scroll-fade-x no-scrollbar">
           {view.tabs.map((tab) => {
             const isActive = tab.id === activeTabId;
             return (
@@ -450,17 +451,17 @@ export function BrowserPanelTab(props: PanelTabComponentProps & { readonly deps:
                   <span className="truncate">{tabLabel(tab, t("browser.tab.untitled"))}</span>
                 </Button>
                 {tab.errorCount > 0 ? (
-                  <Badge variant="destructive" className="h-4 px-1 text-xs leading-none">
+                  <Badge variant="destructive" className="h-4.5 px-1 text-[10px] leading-none tabular-nums">
                     {tab.errorCount > 99 ? "99+" : tab.errorCount}
                   </Badge>
                 ) : null}
                 <IconActionButton
                   tooltip={t("browser.tab.close")}
                   size="icon-xs"
-                  className="size-4 opacity-60 hover:opacity-100"
+                  className="size-5 opacity-60 hover:opacity-100"
                   onClick={() => void deps.onCloseTab(tab.id)}
                 >
-                  <X className="size-2.5" />
+                  <X className="size-3" />
                 </IconActionButton>
               </div>
             );
@@ -523,7 +524,7 @@ export function BrowserPanelTab(props: PanelTabComponentProps & { readonly deps:
             }}
             onBlur={() => {
               addressFocusedRef.current = false;
-              if (!submittedPendingRef.current && addressDraft.trim() === "") {
+              if (!submittedPendingRef.current) {
                 setAddressDraft(isBlank ? "" : activeUrl);
               }
             }}
@@ -542,22 +543,29 @@ export function BrowserPanelTab(props: PanelTabComponentProps & { readonly deps:
           />
         </form>
 
-        <Button
-          type="button"
-          size="xs"
-          variant={view.diagnosticsOpen ? "secondary" : "ghost"}
-          disabled={!connected || activeTab === null}
-          onClick={() => void deps.onToggleDiagnostics()}
-          aria-label={t("browser.action.diagnostics")}
-          className="h-7 gap-1 px-1.5"
-        >
-          <Bug className="size-3.5" />
-          {errorCount > 0 ? (
-            <Badge variant="destructive" className="h-4 px-1 text-xs leading-none">
-              {errorCount > 99 ? "99+" : errorCount}
-            </Badge>
-          ) : null}
-        </Button>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                type="button"
+                size="xs"
+                variant={view.diagnosticsOpen ? "secondary" : "ghost"}
+                disabled={!connected || activeTab === null}
+                onClick={() => void deps.onToggleDiagnostics()}
+                aria-label={t("browser.action.diagnostics")}
+                className="h-7 gap-1 px-1.5"
+              />
+            }
+          >
+            <Bug className="size-3.5" />
+            {errorCount > 0 ? (
+              <Badge variant="destructive" className="h-4.5 px-1 text-[10px] leading-none tabular-nums">
+                {errorCount > 99 ? "99+" : errorCount}
+              </Badge>
+            ) : null}
+          </TooltipTrigger>
+          <TooltipContent side="bottom">{t("browser.action.diagnostics")}</TooltipContent>
+        </Tooltip>
 
         <IconActionButton
           tooltip={t("browser.action.devTools")}
@@ -580,19 +588,26 @@ export function BrowserPanelTab(props: PanelTabComponentProps & { readonly deps:
         </IconActionButton>
 
         <DropdownMenu>
-          <DropdownMenuTrigger
-            render={
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                aria-label={t("browser.action.more")}
-                disabled={!connected || !view.available}
-              >
-                <MoreHorizontal className="size-3.5" />
-              </Button>
-            }
-          />
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <DropdownMenuTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={t("browser.action.more")}
+                      disabled={!connected || !view.available}
+                    />
+                  }
+                />
+              }
+            >
+              <MoreHorizontal className="size-3.5" />
+            </TooltipTrigger>
+            <TooltipContent side="bottom">{t("browser.action.more")}</TooltipContent>
+          </Tooltip>
           <DropdownMenuContent align="end" className="w-56">
             <DropdownMenuItem onClick={() => void deps.onCreateTab({ ephemeral: true })}>
               <EyeOff className="size-3.5" />

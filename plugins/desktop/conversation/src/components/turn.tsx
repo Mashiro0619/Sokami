@@ -405,7 +405,7 @@ export function Turn(props: TurnProps) {
           <div className="hidden flex-col gap-4 has-[>:not(:empty)]:flex">
             {turn.executor !== undefined ? (
               <div className="not-last:-mb-2 flex items-center gap-1.5">
-                <Badge variant="outline" className="gap-1 text-xs font-normal text-muted-foreground">
+                <Badge variant="secondary" className="gap-1 text-xs font-normal text-muted-foreground">
                   <Bot className="size-3" aria-hidden="true" />
                   {t("conversation.executor.badge", { name: turn.executor.name ?? turn.executor.kind })}
                 </Badge>
@@ -549,7 +549,7 @@ export function ReplacedTurns(props: ReplacedTurnsProps) {
           ? t("conversation.superseded.one")
           : t("conversation.superseded.many", { count: turns.length })}
       </CollapsibleTrigger>
-      <CollapsibleContent className="flex w-full flex-col gap-6 border-l-2 border-border pl-3 opacity-60">
+      <CollapsibleContent className="flex w-full flex-col gap-6 border-l border-border/75 pl-3.5 text-muted-foreground opacity-85">
         {turns.map((turn) => {
           const inlineMarkers = inlineByTurn?.get(turn.id);
           const trailingMarkers = afterTurn?.get(turn.id);

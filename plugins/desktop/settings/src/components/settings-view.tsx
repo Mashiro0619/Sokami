@@ -93,7 +93,7 @@ export function SettingsView({
   const status = useStatus();
   const loadError = useLoadError();
   const [query, setQuery] = useState("");
-  const [navOpen, setNavOpen] = useState(true);
+  const [navOpen, setNavOpen] = useState(!narrow);
   const searchRef = useRef<HTMLInputElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
 
@@ -221,7 +221,7 @@ export function SettingsView({
         data-sokami-overlay="top-level"
         initialFocus={() => panelRef.current}
         onKeyDown={onDialogKeyDown}
-        className="top-[calc(50%+16px)] flex h-[clamp(380px,84dvh,940px)] max-h-[calc(100dvh-48px)] w-[clamp(660px,82vw,1360px)] max-w-[calc(100vw-2rem)] flex-row gap-0 overflow-hidden rounded-[min(var(--radius-4xl),24px)] bg-background p-0 shadow-xl ring-1 ring-foreground/5 sm:max-w-[calc(100vw-2rem)]"
+        className="top-[calc(50%+16px)] flex h-[clamp(380px,84dvh,940px)] max-h-[calc(100dvh-48px)] w-[clamp(660px,82vw,1360px)] max-w-[calc(100vw-2rem)] flex-row gap-0 overflow-hidden rounded-[min(var(--radius-4xl),24px)] bg-background p-0 shadow-2xl ring-1 ring-foreground/8 sm:max-w-[calc(100vw-2rem)] dark:ring-foreground/10"
       >
         <DialogTitle className="sr-only">{t("settings.view.label")}</DialogTitle>
         <DialogDescription className="sr-only">{title ?? t("settings.view.label")}</DialogDescription>
@@ -249,8 +249,8 @@ export function SettingsView({
             className="h-full min-h-0 w-full flex-1"
           >
             {/* Official shadcn `sidebar-13` collapsible icon navigation rail */}
-            <Sidebar collapsible="icon" contained className="border-r border-border">
-              <SidebarHeader className="p-2.5 group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:p-2">
+            <Sidebar collapsible="icon" contained className="border-r border-border/80">
+              <SidebarHeader className="flex h-12 shrink-0 justify-center px-2.5 py-0 group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:px-1.5">
                 {navOpen ? (
                   <InputGroup surface="background" className="h-8 shrink-0">
                     <InputGroupAddon align="inline-start" className="pr-0 text-muted-foreground">
@@ -366,7 +366,9 @@ export function SettingsView({
                           key={group.id}
                           className="px-2 py-1.5 group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:px-1.5"
                         >
-                          <SidebarGroupLabel>{t(group.labelKey)}</SidebarGroupLabel>
+                          <SidebarGroupLabel className="h-6 px-2.5 text-[11px] font-normal">
+                            {t(group.labelKey)}
+                          </SidebarGroupLabel>
                           <SidebarGroupContent>
                             <SidebarMenu role="presentation">
                               {group.items.map((item) => {
@@ -384,7 +386,7 @@ export function SettingsView({
                                         <TabsTrigger
                                           id={TAB_ID + item.key}
                                           value={item.key}
-                                          className="flex-none rounded-xl text-ui-sm font-normal after:hidden data-active:bg-sidebar-accent data-active:font-medium data-active:text-sidebar-accent-foreground"
+                                          className="flex-none rounded-lg text-ui-sm font-normal after:hidden hover:bg-sidebar-accent/55! data-active:bg-sidebar-accent! data-active:text-sidebar-accent-foreground group-data-[collapsible=icon]:justify-center dark:hover:bg-sidebar-accent/55! dark:data-active:bg-sidebar-accent!"
                                         />
                                       }
                                     >
@@ -475,7 +477,7 @@ export function SettingsView({
                         <EmptyContent>
                           <Button
                             type="button"
-                            variant="outline"
+                            variant="secondary"
                             size="sm"
                             onClick={() => {
                               setQuery("");

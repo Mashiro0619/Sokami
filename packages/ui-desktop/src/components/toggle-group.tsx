@@ -41,7 +41,7 @@ function ToggleGroup({
       data-orientation={orientation}
       style={{ "--gap": spacing } as React.CSSProperties}
       className={cn(
-        "group/toggle-group flex w-fit flex-row items-center gap-[--spacing(var(--gap))] data-[spacing=0]:data-[variant=outline]:rounded-2xl data-vertical:flex-col data-vertical:items-stretch",
+        "group/toggle-group flex w-fit flex-row items-center gap-[--spacing(var(--gap))] data-[spacing=0]:data-[variant=outline]:gap-0.5 data-[spacing=0]:data-[variant=outline]:rounded-full data-[spacing=0]:data-[variant=outline]:bg-secondary/80 data-[spacing=0]:data-[variant=outline]:p-0.5 dark:data-[spacing=0]:data-[variant=outline]:bg-secondary/55 data-vertical:flex-col data-vertical:items-stretch data-vertical:data-[spacing=0]:data-[variant=outline]:rounded-2xl",
         className,
       )}
       {...props}
@@ -71,12 +71,23 @@ function ToggleGroupItem({
       data-size={resolvedSize}
       data-spacing={context.spacing}
       className={cn(
-        "shrink-0 group-data-[spacing=0]/toggle-group:rounded-none group-data-[spacing=0]/toggle-group:shadow-none focus:z-10 focus-visible:z-10 group-data-[spacing=0]/toggle-group:has-data-[icon=inline-end]:pr-1.5 group-data-[spacing=0]/toggle-group:has-data-[icon=inline-start]:pl-1.5 group-data-horizontal/toggle-group:data-[spacing=0]:first:rounded-l-2xl group-data-vertical/toggle-group:data-[spacing=0]:first:rounded-t-2xl group-data-horizontal/toggle-group:data-[spacing=0]:last:rounded-r-2xl group-data-vertical/toggle-group:data-[spacing=0]:last:rounded-b-2xl group-data-horizontal/toggle-group:data-[spacing=0]:data-[variant=outline]:border-l-0 group-data-vertical/toggle-group:data-[spacing=0]:data-[variant=outline]:border-t-0 group-data-horizontal/toggle-group:data-[spacing=0]:data-[variant=outline]:first:border-l group-data-vertical/toggle-group:data-[spacing=0]:data-[variant=outline]:first:border-t",
         toggleVariants({
           variant: context.variant || variant,
           size: resolvedSize,
         }),
-        context.spacing === 0 && resolvedSize !== "xs" && "px-2",
+        "shrink-0 focus:z-10 focus-visible:z-10",
+        context.spacing === 0 &&
+          (context.variant || variant) === "outline" &&
+          "border-0 bg-transparent text-muted-foreground shadow-none group-data-horizontal/toggle-group:rounded-full group-data-vertical/toggle-group:rounded-xl hover:bg-transparent hover:text-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-xs aria-pressed:hover:bg-background data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:shadow-xs data-[state=on]:hover:bg-background dark:aria-pressed:bg-foreground/12 dark:aria-pressed:hover:bg-foreground/14 dark:data-[state=on]:bg-foreground/12 dark:data-[state=on]:hover:bg-foreground/14",
+        context.spacing === 0 &&
+          (context.variant || variant) === "outline" &&
+          resolvedSize === "default" &&
+          "h-7 px-2.5",
+        context.spacing === 0 && (context.variant || variant) === "outline" && resolvedSize === "sm" && "h-6 px-2.5",
+        context.spacing === 0 && (context.variant || variant) === "outline" && resolvedSize === "xs" && "h-5.5 px-2",
+        context.spacing === 0 &&
+          (context.variant || variant) !== "outline" &&
+          "group-data-horizontal/toggle-group:rounded-none group-data-horizontal/toggle-group:first:rounded-l-2xl group-data-horizontal/toggle-group:last:rounded-r-2xl",
         className,
       )}
       {...props}

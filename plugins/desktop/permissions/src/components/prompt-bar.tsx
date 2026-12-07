@@ -53,7 +53,9 @@ import {
   QuestionnaireSubmit,
   QuestionnaireTitle,
 } from "@sokami/ui-desktop/components/questionnaire";
+import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
+import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { CircleAlert, Ellipsis, FilePenLine, HelpCircle, ShieldAlert, ShieldCheck, Terminal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -134,6 +136,7 @@ function ApprovalCard({
   const focusReasonOnCloseRef = useRef(false);
 
   const disabled = !connected || busy;
+  const busySlow = useLasting(busy);
 
   // Reset 2-step critical confirmation when switching to another queued approval or disconnecting.
   // biome-ignore lint/correctness/useExhaustiveDependencies: approval.id resets arm state when queue advances.
@@ -233,7 +236,8 @@ function ApprovalCard({
             ? t("permissions.approval.allowAlwaysPath")
             : t("permissions.approval.allowAlwaysTool");
 
-  const hasFooterContent = showCodePreview || approval.guardian !== undefined || errorText !== null || reasonOpen;
+  const hasPreviewContent = showCodePreview || approval.guardian !== undefined;
+  const hasFooterContent = errorText !== null || reasonOpen;
 
   const leadingIcon = isCritical ? (
     <ShieldAlert className="text-destructive" aria-hidden="true" />
@@ -247,17 +251,20 @@ function ApprovalCard({
 
   return (
     <Item
-      variant="outline"
+      variant="default"
       size="sm"
       role="region"
       aria-label={regionTitle}
       data-slot="approval-confirmation"
-      className={cn("gap-x-3 gap-y-2.5 px-3.5 py-2.5", isCritical && "border-destructive/40")}
+      className={cn(
+        "gap-x-3 gap-y-2.5 rounded-2xl bg-card px-3.5 py-2.5 shadow-sm ring-1 ring-foreground/8 dark:ring-foreground/10",
+        isCritical && "bg-destructive/[0.04] ring-destructive/35",
+      )}
     >
       <ItemMedia variant="icon">{leadingIcon}</ItemMedia>
 
       <ItemContent className="min-w-44 gap-0.5">
-        <ItemTitle className="line-clamp-none w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 [display:flex]">
+        <ItemTitle className="line-clamp-none w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-normal [display:flex]">
           <span className="min-w-0 wrap-anywhere">{headline}</span>
           {isCritical && <Badge variant="destructive">{t("permissions.approval.criticalRisk")}</Badge>}
           {remainingCount > 0 && (
@@ -278,11 +285,38 @@ function ApprovalCard({
           )}
         </ItemDescription>
         {localizedDanger !== undefined && (
-          <p className="text-xs leading-normal text-destructive wrap-anywhere">{localizedDanger}</p>
+          <p className="text-xs leading-normal text-destructive wrap-anywhere dark:text-destructive/90">
+            {localizedDanger}
+          </p>
         )}
       </ItemContent>
 
+      {/* Show full command/path preview & guardian rationale BEFORE action buttons so users inspect before approving. */}
+      {hasPreviewContent && (
+        <div className="flex w-full flex-col gap-2 text-xs">
+          {showCodePreview && (
+            <CodeBlock
+              size="sm"
+              variant={isCritical ? "destructive" : "default"}
+              className={cn(!isCritical && "bg-muted/50 ring-0")}
+            >
+              <CodeBlockContent wrap className="max-h-28 group-data-[size=sm]/code-block:py-2">
+                {targetPreview}
+              </CodeBlockContent>
+            </CodeBlock>
+          )}
+
+          {approval.guardian !== undefined && (
+            <p className="rounded-xl bg-muted/50 px-3 py-1.5 text-xs text-muted-foreground">
+              <span className="text-foreground">{t("permissions.approval.guardianNote")}</span>
+              {approval.guardian.rationale}
+            </p>
+          )}
+        </div>
+      )}
+
       <ItemActions className="ml-auto flex-wrap justify-end gap-2">
+        {busySlow ? <Spinner className="size-3.5 text-muted-foreground" /> : null}
         {externalChoices !== null ? (
           externalChoices.map((choice) => (
             <Button
@@ -292,12 +326,12 @@ function ApprovalCard({
               variant={
                 choice.kind === "reject"
                   ? isCritical
-                    ? "destructive-solid"
-                    : "outline"
+                    ? "default"
+                    : "secondary"
                   : choice.kind === "allow_always"
-                    ? "outline"
+                    ? "secondary"
                     : isCritical
-                      ? "outline"
+                      ? "destructive"
                       : "default"
               }
               disabled={disabled}
@@ -311,7 +345,7 @@ function ApprovalCard({
             <Button
               type="button"
               size="sm"
-              variant={isCritical ? "destructive-solid" : "outline"}
+              variant={isCritical ? (criticalArmed ? "secondary" : "default") : "secondary"}
               disabled={disabled}
               onClick={() => submit("deny")}
             >
@@ -320,7 +354,7 @@ function ApprovalCard({
             <Button
               type="button"
               size="sm"
-              variant={isCritical ? (criticalArmed ? "destructive" : "outline") : "default"}
+              variant={isCritical ? (criticalArmed ? "destructive-solid" : "destructive") : "default"}
               disabled={disabled}
               onClick={() => {
                 if (isCritical && !criticalArmed) {
@@ -367,7 +401,7 @@ function ApprovalCard({
                     </DropdownMenuItem>
                     {approval.canAlwaysAllow && (
                       <DropdownMenuItem
-                        className="font-mono text-xs wrap-anywhere whitespace-normal"
+                        className="text-xs wrap-anywhere whitespace-normal"
                         onClick={() => submit("allow_always")}
                       >
                         {alwaysAllowLabel}
@@ -396,25 +430,6 @@ function ApprovalCard({
 
       {hasFooterContent && (
         <ItemFooter className="flex-col items-stretch gap-2 text-xs">
-          {showCodePreview && (
-            <CodeBlock
-              size="sm"
-              variant={isCritical ? "destructive" : "default"}
-              className={cn(!isCritical && "bg-muted/50 ring-0")}
-            >
-              <CodeBlockContent wrap className="max-h-28 group-data-[size=sm]/code-block:py-2">
-                {targetPreview}
-              </CodeBlockContent>
-            </CodeBlock>
-          )}
-
-          {approval.guardian !== undefined && (
-            <p className="rounded-xl bg-muted/50 px-3 py-1.5 text-xs text-muted-foreground">
-              <span className="font-medium text-foreground">{t("permissions.approval.guardianNote")}</span>
-              {approval.guardian.rationale}
-            </p>
-          )}
-
           {errorText !== null && (
             <Alert variant="destructive">
               <CircleAlert aria-hidden="true" />
@@ -449,7 +464,7 @@ function ApprovalCard({
               <Button
                 type="button"
                 size="sm"
-                variant={isCritical ? "destructive-solid" : "destructive"}
+                variant={isCritical ? "default" : "destructive"}
                 disabled={disabled}
                 onClick={() => submit("deny")}
               >
@@ -551,9 +566,14 @@ function ClarificationCard({
   }));
 
   return (
-    <Card size="sm" role="region" aria-label={t("permissions.clarification.title")}>
+    <Card
+      size="sm"
+      role="region"
+      aria-label={t("permissions.clarification.title")}
+      className="rounded-2xl border-0 shadow-sm ring-1 ring-foreground/8 dark:ring-foreground/10"
+    >
       <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-sm">
+        <CardTitle className="flex items-center gap-2 text-sm font-normal">
           <HelpCircle className="size-4 shrink-0 text-link" />
           <span>{t("permissions.clarification.title")}</span>
         </CardTitle>
@@ -604,83 +624,85 @@ function ClarificationCard({
             }}
           />
 
-          {clarification.questions.map((q) => {
-            const multiple = q.multiple === true;
-            const selected = selectedByQ[q.id] ?? [];
-            const hasOptions = q.options !== undefined && q.options.length > 0;
-            const showInput = !hasOptions || q.allowCustom !== false;
-            return (
-              <QuestionnaireItem
-                key={q.id}
-                name={q.id}
-                multiple={multiple}
-                required={q.required === true}
-                className="gap-3"
-                onStatusChange={(status) => {
-                  if (status === "skipped") {
-                    setSkippedByQ((prev) => ({ ...prev, [q.id]: true }));
-                    setSelectedByQ((prev) => ({ ...prev, [q.id]: [] }));
-                    setCustomByQ((prev) => ({ ...prev, [q.id]: "" }));
-                  } else {
-                    setSkippedByQ((prev) => (prev[q.id] ? { ...prev, [q.id]: false } : prev));
-                  }
-                }}
-              >
-                <QuestionnaireTitle className="text-sm [&:not(:has(~[data-slot=questionnaire-description]))]:mb-0">
-                  {q.title}
-                </QuestionnaireTitle>
-                {q.description !== undefined && (
-                  <QuestionnaireDescription className="text-xs">{q.description}</QuestionnaireDescription>
-                )}
-                {hasOptions && q.options !== undefined && (
-                  <QuestionnaireChoices>
-                    {q.options.map((opt) => (
-                      <QuestionnaireChoice
-                        key={`${opt.value}:${customEmptyEpoch[q.id] ?? 0}`}
-                        value={opt.value}
-                        disabled={disabled}
-                        checked={selected.includes(opt.value)}
-                        onChange={() => toggleChoice(q.id, opt.value, multiple)}
-                        className="min-h-9 py-2"
-                      >
-                        <span>{opt.label}</span>
-                        {opt.description !== undefined && (
-                          <QuestionnaireChoiceDescription className="text-xs">
-                            {opt.description}
-                          </QuestionnaireChoiceDescription>
-                        )}
-                      </QuestionnaireChoice>
-                    ))}
-                  </QuestionnaireChoices>
-                )}
-                {showInput && (
-                  <QuestionnaireInput
-                    disabled={disabled}
-                    value={customByQ[q.id] ?? ""}
-                    onChange={(e) => {
-                      const nextVal = e.target.value;
-                      const prevVal = customByQ[q.id] ?? "";
+          <div className="max-h-72 overflow-y-auto scroll-fade-y pr-1">
+            {clarification.questions.map((q) => {
+              const multiple = q.multiple === true;
+              const selected = selectedByQ[q.id] ?? [];
+              const hasOptions = q.options !== undefined && q.options.length > 0;
+              const showInput = !hasOptions || q.allowCustom !== false;
+              return (
+                <QuestionnaireItem
+                  key={q.id}
+                  name={q.id}
+                  multiple={multiple}
+                  required={q.required === true}
+                  className="gap-3"
+                  onStatusChange={(status) => {
+                    if (status === "skipped") {
+                      setSkippedByQ((prev) => ({ ...prev, [q.id]: true }));
+                      setSelectedByQ((prev) => ({ ...prev, [q.id]: [] }));
+                      setCustomByQ((prev) => ({ ...prev, [q.id]: "" }));
+                    } else {
                       setSkippedByQ((prev) => (prev[q.id] ? { ...prev, [q.id]: false } : prev));
-                      setCustomByQ((prev) => ({ ...prev, [q.id]: nextVal }));
-                      // Force QuestionnaireChoice to re-sync `selectedAnswerIds` when clearing custom input on a selected single-choice item.
-                      if (!multiple && selected.length > 0 && prevVal !== "" && nextVal === "") {
-                        setCustomEmptyEpoch((prev) => ({ ...prev, [q.id]: (prev[q.id] ?? 0) + 1 }));
-                      }
-                    }}
-                    onKeyDown={(e) => {
-                      if (isImeEvent(e)) e.stopPropagation();
-                    }}
-                    placeholder={t("permissions.clarification.customPlaceholder")}
-                  />
-                )}
-                <QuestionnaireError className="mt-0 text-xs">
-                  {q.required === true
-                    ? t("permissions.clarification.errorRequired")
-                    : t("permissions.clarification.errorOptional")}
-                </QuestionnaireError>
-              </QuestionnaireItem>
-            );
-          })}
+                    }
+                  }}
+                >
+                  <QuestionnaireTitle className="text-sm font-normal [&:not(:has(~[data-slot=questionnaire-description]))]:mb-0">
+                    {q.title}
+                  </QuestionnaireTitle>
+                  {q.description !== undefined && (
+                    <QuestionnaireDescription className="text-xs">{q.description}</QuestionnaireDescription>
+                  )}
+                  {hasOptions && q.options !== undefined && (
+                    <QuestionnaireChoices>
+                      {q.options.map((opt) => (
+                        <QuestionnaireChoice
+                          key={`${opt.value}:${customEmptyEpoch[q.id] ?? 0}`}
+                          value={opt.value}
+                          disabled={disabled}
+                          checked={selected.includes(opt.value)}
+                          onChange={() => toggleChoice(q.id, opt.value, multiple)}
+                          className="min-h-9 py-2"
+                        >
+                          <span>{opt.label}</span>
+                          {opt.description !== undefined && (
+                            <QuestionnaireChoiceDescription className="text-xs">
+                              {opt.description}
+                            </QuestionnaireChoiceDescription>
+                          )}
+                        </QuestionnaireChoice>
+                      ))}
+                    </QuestionnaireChoices>
+                  )}
+                  {showInput && (
+                    <QuestionnaireInput
+                      disabled={disabled}
+                      value={customByQ[q.id] ?? ""}
+                      onChange={(e) => {
+                        const nextVal = e.target.value;
+                        const prevVal = customByQ[q.id] ?? "";
+                        setSkippedByQ((prev) => (prev[q.id] ? { ...prev, [q.id]: false } : prev));
+                        setCustomByQ((prev) => ({ ...prev, [q.id]: nextVal }));
+                        // Force QuestionnaireChoice to re-sync `selectedAnswerIds` when clearing custom input on a selected single-choice item.
+                        if (!multiple && selected.length > 0 && prevVal !== "" && nextVal === "") {
+                          setCustomEmptyEpoch((prev) => ({ ...prev, [q.id]: (prev[q.id] ?? 0) + 1 }));
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (isImeEvent(e)) e.stopPropagation();
+                      }}
+                      placeholder={t("permissions.clarification.customPlaceholder")}
+                    />
+                  )}
+                  <QuestionnaireError className="mt-0 text-xs">
+                    {q.required === true
+                      ? t("permissions.clarification.errorRequired")
+                      : t("permissions.clarification.errorOptional")}
+                  </QuestionnaireError>
+                </QuestionnaireItem>
+              );
+            })}
+          </div>
 
           <QuestionnaireActions>
             <QuestionnairePrevious size="sm" disabled={disabled}>

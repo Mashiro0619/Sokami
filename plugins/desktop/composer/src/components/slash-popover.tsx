@@ -94,7 +94,7 @@ export function SlashPopover({
             <div className="flex flex-col gap-1">
               {sections.map((section) => (
                 <div key={section.group} className="flex flex-col gap-0.5">
-                  <div className="px-2 pt-1 pb-0.5 text-xs font-medium text-muted-foreground">
+                  <div className="px-2 pt-1 pb-0.5 text-[11px] font-normal text-muted-foreground">
                     {t(groupLabelKey(section.group))}
                   </div>
                   {section.entries.map(({ item, flatIndex }) => {
@@ -117,8 +117,10 @@ export function SlashPopover({
                         }}
                         onClick={() => onSelect(item)}
                         className={cn(
-                          "h-auto min-h-7 w-full justify-start gap-2 rounded-md px-2 py-1.5 text-left font-normal",
-                          active ? "bg-accent text-accent-foreground hover:bg-accent" : "hover:bg-muted",
+                          "h-auto min-h-7 w-full justify-start gap-2 rounded-lg px-2 py-1.5 text-left font-normal",
+                          active
+                            ? "bg-accent text-accent-foreground hover:bg-accent dark:hover:bg-accent"
+                            : "hover:bg-accent/55 dark:hover:bg-accent/55",
                         )}
                       >
                         <GroupIcon group={item.group} />

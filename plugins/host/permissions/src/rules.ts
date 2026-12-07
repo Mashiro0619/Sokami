@@ -1,7 +1,8 @@
 // Persistent allow/deny permission rules, session-scoped allowlists, and per-session permission modes.
 
+import { realpathSync } from "node:fs";
 import { isIP } from "node:net";
-import { normalize } from "node:path";
+import { dirname, isAbsolute, join, normalize, resolve } from "node:path";
 import { isId, newId, type PermissionRuleId, type ProjectId, type SessionId, SokamiError } from "@sokami/contracts";
 import type { StorageService } from "@sokami/host-storage";
 import { z } from "zod";
@@ -63,14 +64,41 @@ export function isRootPathPrefix(raw: string): boolean {
   return norm === "\\" || norm === "/" || /^[a-z]:\\$/i.test(norm) || norm === "";
 }
 
-function pathStartsWithPrefix(targetPath: string, prefixPath: string): boolean {
-  const normTarget = normalizePathForMatch(targetPath);
-  const normPrefix = normalizePathForMatch(prefixPath);
+function prefixMatchesNormalized(normTarget: string, normPrefix: string): boolean {
   if (normTarget === normPrefix) return true;
   if (normPrefix.endsWith("\\")) {
     return normTarget.startsWith(normPrefix);
   }
   return normTarget.startsWith(`${normPrefix}\\`);
+}
+
+function canonicalizePathForMatch(p: string): string {
+  const abs = resolve(p);
+  const tail: string[] = [];
+  let cursor = abs;
+  while (true) {
+    try {
+      const real = realpathSync.native(cursor);
+      const joined = tail.length === 0 ? real : join(real, ...tail.reverse());
+      return normalizePathForMatch(joined);
+    } catch {
+      const parent = dirname(cursor);
+      if (parent === cursor) return normalizePathForMatch(abs);
+      tail.push(cursor.slice(parent.length).replace(/^[\\/]+/, ""));
+      cursor = parent;
+    }
+  }
+}
+
+function pathStartsWithPrefix(targetPath: string, prefixPath: string): boolean {
+  if (prefixMatchesNormalized(normalizePathForMatch(targetPath), normalizePathForMatch(prefixPath))) {
+    return true;
+  }
+  // Canonicalize Windows 8.3 short-path aliases (`RUNNER~1` vs `runneradmin`) so deny/allow rules stay consistent.
+  if (process.platform === "win32" && isAbsolute(targetPath) && isAbsolute(prefixPath)) {
+    return prefixMatchesNormalized(canonicalizePathForMatch(targetPath), canonicalizePathForMatch(prefixPath));
+  }
+  return false;
 }
 
 function tokensMatchPrefix(tokens: readonly string[], executable: string, prefixTokens: readonly string[]): boolean {

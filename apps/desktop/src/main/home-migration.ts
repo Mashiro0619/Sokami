@@ -82,14 +82,14 @@ function isStrictSubpath(parent: string, child: string, platform: NodeJS.Platfor
   return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !rel.startsWith("../") && !isAbsolute(rel);
 }
 
-/** Resolves the deepest existing ancestor via `realpathSync` so junctions and symlinks cannot bypass containment checks. */
+/** Resolves the deepest existing ancestor via `realpathSync.native` so junctions, symlinks, and Windows 8.3 names cannot bypass containment checks. */
 function resolveRealPath(targetPath: string): string {
   const abs = resolve(targetPath);
   const tail: string[] = [];
   let cursor = abs;
   while (true) {
     try {
-      const real = realpathSync(cursor);
+      const real = realpathSync.native(cursor);
       return tail.length === 0 ? real : join(real, ...tail.reverse());
     } catch {
       const parent = dirname(cursor);

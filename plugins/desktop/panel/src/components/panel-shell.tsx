@@ -99,7 +99,7 @@ function PanelLauncherHome({
           <EmptyContent
             className={cn(
               "grid w-full gap-2",
-              actionCount === 1 ? "max-w-[140px] grid-cols-1" : "max-w-[264px] grid-cols-2",
+              actionCount === 1 ? "max-w-[160px] grid-cols-1" : "max-w-[300px] grid-cols-2",
             )}
           >
             {enabledLaunchers.map((def) => {
@@ -108,9 +108,9 @@ function PanelLauncherHome({
               return (
                 <Button
                   key={def.launcher.id}
-                  variant="outline"
+                  variant="secondary"
                   size="default"
-                  className="w-full justify-start font-normal"
+                  className="h-9 w-full justify-start gap-2 rounded-xl bg-secondary/85 px-3 font-normal text-foreground/90 hover:bg-accent/75 hover:text-foreground dark:bg-secondary/55 dark:hover:bg-secondary"
                   onClick={() => {
                     if (isOpen) {
                       onFocusTab(def.kind, def.launcher.defaultKey);
@@ -129,10 +129,10 @@ function PanelLauncherHome({
                 <TooltipTrigger
                   render={
                     <Button
-                      variant="outline"
+                      variant="secondary"
                       size="default"
                       aria-label={t("panel.ide.openExternal")}
-                      className="w-full justify-start font-normal"
+                      className="h-9 w-full justify-start gap-2 rounded-xl bg-secondary/85 px-3 font-normal text-foreground/90 hover:bg-accent/75 hover:text-foreground dark:bg-secondary/55 dark:hover:bg-secondary"
                       onClick={() => onOpenPreferredIde(targetWorkspacePath)}
                     />
                   }
@@ -249,7 +249,7 @@ export function PanelShell({
 
         {tabs.length === 0 ? (
           <div className="flex min-w-0 flex-1 items-center">
-            <span className="truncate px-1.5 text-xs font-medium text-muted-foreground">
+            <span className="truncate px-1.5 text-xs font-normal text-muted-foreground">
               {scope.projectName ?? t("panel.title")}
             </span>
           </div>
@@ -260,7 +260,7 @@ export function PanelShell({
               variant="pill"
               size="auto"
               aria-label={t("panel.tabsLabel")}
-              className="w-auto max-w-full min-w-0 shrink justify-start gap-1 scroll-fade-x overflow-x-auto p-0 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+              className="w-auto max-w-full min-w-0 shrink justify-start gap-1 overflow-x-auto scroll-fade-x no-scrollbar p-0 py-1"
             >
               {tabs.map((tab) => {
                 const id = panelTabId(tab.kind, tab.key);
@@ -287,7 +287,10 @@ export function PanelShell({
                         event.preventDefault();
                         onCloseTab(tab.kind, tab.key);
                       }}
-                      className="h-7 w-full min-w-0 flex-none cursor-pointer gap-1 overflow-hidden rounded-md pl-2 pr-6 text-xs font-normal transition-[background-color,color] duration-150 not-data-active:group-hover/tab:bg-muted data-active:font-medium"
+                      className={cn(
+                        "h-7 w-full min-w-0 flex-none cursor-pointer gap-1 overflow-hidden rounded-lg pl-2 text-xs font-normal transition-[background-color,color,padding] duration-150 not-data-active:group-hover/tab:bg-secondary/75",
+                        isActive ? "pr-6" : "pr-2 group-hover/tab:pr-6 group-focus-within/tab:pr-6",
+                      )}
                     >
                       <Icon className="size-3.5 shrink-0 opacity-80" aria-hidden="true" />
                       <span className="min-w-0 truncate">{title}</span>
@@ -334,7 +337,7 @@ export function PanelShell({
               className="shrink-0 text-muted-foreground hover:text-foreground"
               onClick={onNewTab}
             >
-              <Plus className="size-4" />
+              <Plus className="size-3.5" />
             </IconActionButton>
           </div>
         )}

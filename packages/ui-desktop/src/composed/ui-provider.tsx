@@ -25,7 +25,7 @@ export interface UiProviderProps {
   children: ReactNode;
 }
 
-const ICON_STROKE_WIDTH = 1.5;
+const ICON_STROKE_WIDTH = 1.75;
 const TOOLTIP_DELAY_MS = 500;
 
 const UiLabelsContext = createContext<UiLabels | null>(null);

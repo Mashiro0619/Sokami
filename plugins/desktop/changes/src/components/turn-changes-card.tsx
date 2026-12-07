@@ -116,7 +116,7 @@ export function TurnChangesCard({
       <div className="flex flex-wrap items-center gap-2 px-3 py-2">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
           <FileDiff className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-          <span className="whitespace-nowrap text-xs font-medium">
+          <span className="whitespace-nowrap text-xs font-normal">
             {t("changes.card.title", { count: totalFiles })}
           </span>
           <span className="inline-flex items-center gap-1.5 font-mono text-xs tabular-nums">

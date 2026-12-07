@@ -156,52 +156,53 @@ export function ProjectsSection({
 
   return (
     <div className="flex flex-col">
-      <div className="mb-0.5 flex h-7 items-center justify-between px-2">
-        <h2 className="text-xs font-medium text-muted-foreground">{t("projects.sidebar.label")}</h2>
-        <Tooltip>
-          <TooltipTrigger render={<span className="inline-flex" />}>
-            <Button
-              ref={addRow}
-              variant="ghost"
-              size="icon-xs"
-              aria-label={t("projects.sidebar.add")}
-              disabled={addDisabled}
-              focusableWhenDisabled
-              className="text-muted-foreground hover:text-foreground"
-              onClick={onAdd}
-            >
-              {addingSlow ? <Spinner className="size-3.5" /> : <Plus className="size-3.5" />}
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="right">
-            {connected ? t("projects.sidebar.add") : t("projects.sidebar.disconnected")}
-          </TooltipContent>
-        </Tooltip>
-      </div>
-      {projects.length === 0 ? (
-        <div className="px-1 pt-1">
-          <Tooltip disabled={connected}>
-            <TooltipTrigger render={<span className="block" />}>
+      <div className="mb-0.5 flex h-6 items-center justify-between px-2">
+        <h2 className="text-[11px] font-normal text-muted-foreground">{t("projects.sidebar.label")}</h2>
+        {projects.length > 0 ? (
+          <Tooltip>
+            <TooltipTrigger render={<span className="inline-flex" />}>
               <Button
-                type="button"
+                ref={addRow}
                 variant="ghost"
-                size="sm"
+                size="icon-xs"
+                aria-label={t("projects.sidebar.add")}
                 disabled={addDisabled}
                 focusableWhenDisabled
+                className="text-muted-foreground hover:bg-sidebar-accent/70 hover:text-sidebar-foreground dark:hover:bg-sidebar-accent/70"
                 onClick={onAdd}
-                className="h-auto w-full justify-start gap-2 rounded-lg border border-dashed border-sidebar-border px-2.5 py-2 text-left text-xs font-normal text-muted-foreground hover:bg-muted hover:text-foreground"
               >
-                {addingSlow ? (
-                  <Spinner className="size-3.5 shrink-0" />
-                ) : (
-                  <FolderPlus className="size-3.5 shrink-0" aria-hidden="true" />
-                )}
-                <span className="truncate">{t("projects.sidebar.emptyAdd")}</span>
+                {addingSlow ? <Spinner className="size-3.5" /> : <Plus className="size-3.5" />}
               </Button>
             </TooltipTrigger>
-            <TooltipContent side="right">{t("projects.sidebar.disconnected")}</TooltipContent>
+            <TooltipContent side="right">
+              {connected ? t("projects.sidebar.add") : t("projects.sidebar.disconnected")}
+            </TooltipContent>
           </Tooltip>
-        </div>
+        ) : null}
+      </div>
+      {projects.length === 0 ? (
+        <Tooltip disabled={connected}>
+          <TooltipTrigger render={<span className="block" />}>
+            <Button
+              ref={addRow}
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={addDisabled}
+              focusableWhenDisabled
+              onClick={onAdd}
+              className="h-8 w-full justify-start gap-2 rounded-lg px-2 text-left text-ui-sm font-normal text-muted-foreground hover:bg-sidebar-accent/55 hover:text-sidebar-foreground dark:hover:bg-sidebar-accent/55"
+            >
+              {addingSlow ? (
+                <Spinner className="size-3.5 shrink-0" />
+              ) : (
+                <FolderPlus className="size-3.5 shrink-0" aria-hidden="true" />
+              )}
+              <span className="truncate">{t("projects.sidebar.emptyAdd")}</span>
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="right">{t("projects.sidebar.disconnected")}</TooltipContent>
+        </Tooltip>
       ) : (
         <div
           ref={tree}

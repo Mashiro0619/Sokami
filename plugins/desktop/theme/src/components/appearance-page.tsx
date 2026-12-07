@@ -135,7 +135,7 @@ function FontPicker({
           <Button
             variant="outline"
             size="default"
-            className="w-56 justify-between font-normal"
+            className="w-full max-w-full justify-between font-normal sm:w-56"
             aria-label={ariaLabel}
             disabled={disabled}
           />
@@ -146,7 +146,7 @@ function FontPicker({
         </span>
       </ComboboxTrigger>
       <ComboboxContent side="bottom" align="end" className="flex w-72 min-w-0 flex-col">
-        <ComboboxInput showSearch showTrigger={false} placeholder={t("theme.appearance.fontSearch")} />
+        <ComboboxInput showSearch showClear showTrigger={false} placeholder={t("theme.appearance.fontSearch")} />
         {loading ? (
           <div className="flex items-center justify-center gap-2 py-4 text-xs text-muted-foreground">
             <Spinner />
@@ -386,7 +386,7 @@ export function AppearancePage({
           below={
             <>
               <ToggleGroup
-                variant="outline"
+                variant="default"
                 size="sm"
                 spacing={2}
                 aria-label={t("theme.appearance.baseColor")}
@@ -403,7 +403,7 @@ export function AppearancePage({
                     key={item.color}
                     value={item.color}
                     aria-busy={savingBaseColor || undefined}
-                    className="gap-1.5 rounded-2xl px-3 font-normal aria-pressed:border-foreground/30 aria-pressed:font-medium"
+                    className="h-8 gap-2 rounded-full border-0 bg-secondary/80 px-3 text-xs font-normal text-muted-foreground transition-[background-color,color,box-shadow] hover:bg-secondary hover:text-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-xs aria-pressed:ring-1 aria-pressed:ring-foreground/25 dark:bg-secondary/50 dark:hover:bg-secondary/80 dark:aria-pressed:bg-popover dark:aria-pressed:ring-foreground/30"
                   >
                     <span
                       aria-hidden="true"
@@ -465,9 +465,9 @@ export function AppearancePage({
           );
         })}
 
-        <div className="relative px-4 py-3.5 before:absolute before:inset-x-4 before:top-0 before:h-px before:bg-border">
+        <div className="relative px-4 py-3.5 before:absolute before:inset-x-4 before:top-0 before:h-px before:bg-border/60">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-muted-foreground">{t("theme.appearance.fontPreviewLabel")}</span>
+            <span className="text-xs font-normal text-muted-foreground">{t("theme.appearance.fontPreviewLabel")}</span>
             {hasCustomFont ? (
               <Button variant="ghost" size="xs" disabled={!connected || savingFont !== null} onClick={resetAllFonts}>
                 {slowFont && savingFont === "reset" ? <Spinner /> : null}
@@ -475,8 +475,11 @@ export function AppearancePage({
               </Button>
             ) : null}
           </div>
-          <div data-slot="font-preview" className="mt-2 flex flex-col gap-1.5 rounded-2xl bg-muted px-4 py-3">
-            <p className="text-sm font-medium text-foreground">{t("theme.appearance.fontPreviewHeading")}</p>
+          <div
+            data-slot="font-preview"
+            className="mt-2 flex flex-col gap-1.5 rounded-xl bg-background/75 px-4 py-3 ring-1 ring-foreground/6 dark:bg-background/40 dark:ring-foreground/8"
+          >
+            <p className="text-sm font-normal text-foreground">{t("theme.appearance.fontPreviewHeading")}</p>
             <p className="text-prose text-foreground">{t("theme.appearance.fontPreviewBody")}</p>
             <p className="font-mono text-code text-muted-foreground">{t("theme.appearance.fontPreviewCode")}</p>
           </div>

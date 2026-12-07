@@ -368,8 +368,7 @@ export function Transcript(props: TranscriptProps) {
       </MessageScrollerViewport>
       <MessageScrollerButton
         label={t("conversation.transcript.toBottom")}
-        variant="outline"
-        className="rounded-full bg-popover data-[direction=end]:bottom-3"
+        className="rounded-full bg-popover data-[direction=end]:bottom-3 dark:bg-popover"
         onClick={(event) => {
           // The scroller's own handler blurs the button and scrolls; done here instead, with the focus kept.
           event.preventDefault();

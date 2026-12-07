@@ -44,7 +44,7 @@ test("edit-engine preserves UTF-8 BOM and CRLF, supports multi-hunk & fuzzy fall
 });
 
 test("read, list, glob, grep, write and edit work end-to-end through ctx.tools", async () => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "sokami-tool-files-")));
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "sokami-tool-files-")));
   mkdirSync(join(dir, "src"), { recursive: true });
   writeFileSync(join(dir, "src", "alpha.ts"), "export const answer = 42;\nexport const label = '你好';\n", "utf8");
   writeFileSync(join(dir, "src", "beta.ts"), "import { answer } from './alpha.ts';\nconsole.log(answer);\n", "utf8");
@@ -103,6 +103,19 @@ test("read, list, glob, grep, write and edit work end-to-end through ctx.tools",
     const written = await ctx.tools.execute("write", { path: "notes/new.md", content: "# Hello\n" }, execCtx);
     assert.equal(written.isError, false);
     assert.equal(readFileSync(join(dir, "notes", "new.md"), "utf8"), "# Hello\n");
+
+    // edit schema must stay flat & unambiguous (`required: ["path", "oldText", "newText"]`) for Responses APIs
+    const editDef = ctx.tools.get("edit");
+    assert.ok(editDef !== undefined);
+    assert.deepEqual(editDef.parameters.required, ["path", "oldText", "newText"]);
+    assert.deepEqual(Object.keys(editDef.parameters.properties as Record<string, unknown>).sort(), [
+      "newText",
+      "oldText",
+      "path",
+      "replaceAll",
+    ]);
+    const missingEditArgs = await ctx.tools.execute("edit", { path: "src/alpha.ts", replaceAll: false }, execCtx);
+    assert.equal(missingEditArgs.isError, true);
 
     // edit
     const edited = await ctx.tools.execute(

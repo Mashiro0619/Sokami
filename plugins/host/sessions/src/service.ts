@@ -1132,7 +1132,7 @@ export class SessionService extends Service {
         const canonicalize = (p: string): string => {
           let resolved = resolve(p);
           try {
-            resolved = realpathSync(resolved);
+            resolved = realpathSync.native(resolved);
           } catch {
             // Fall back to lexical resolution when the directory does not exist yet.
           }

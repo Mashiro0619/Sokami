@@ -13,7 +13,7 @@ import type {
 } from "@sokami/host-git/protocol";
 import type { SessionSummary } from "@sokami/host-sessions/protocol";
 import type { SubagentInfo } from "@sokami/host-subagents/protocol";
-import { Alert, AlertAction, AlertTitle } from "@sokami/ui-desktop/components/alert";
+import { Alert, AlertTitle } from "@sokami/ui-desktop/components/alert";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { ButtonGroup } from "@sokami/ui-desktop/components/button-group";
@@ -59,15 +59,22 @@ export function SubagentApprovalNotice({ target, t, useSubagents, onOpenSession 
         <Alert
           key={`apr:${child.sessionId}`}
           variant="warning"
-          className="items-center py-1.5 has-data-[slot=alert-action]:pr-24"
+          className="flex items-center justify-between gap-3 rounded-2xl px-3.5 py-2"
         >
-          <AlertTriangle aria-hidden="true" />
-          <AlertTitle className="text-xs">{t("subagents.bar.approvalBanner", { role: rolePath })}</AlertTitle>
-          <AlertAction className="top-1 right-2">
-            <Button type="button" size="xs" onClick={() => onOpenSession(child.sessionId)}>
-              {t("subagents.bar.goApprove")}
-            </Button>
-          </AlertAction>
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <AlertTriangle aria-hidden="true" className="size-3.5 shrink-0" />
+            <AlertTitle className="min-w-0 text-xs font-normal leading-snug">
+              {t("subagents.bar.approvalBanner", { role: rolePath })}
+            </AlertTitle>
+          </div>
+          <Button
+            type="button"
+            size="xs"
+            className="shrink-0 rounded-full"
+            onClick={() => onOpenSession(child.sessionId)}
+          >
+            {t("subagents.bar.goApprove")}
+          </Button>
         </Alert>
       ))}
     </>

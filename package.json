@@ -2,7 +2,16 @@
   "name": "sokami",
   "private": true,
   "type": "module",
+  "description": "Plugin-first agent harness",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Mashiro0619/Sokami.git"
+  },
+  "homepage": "https://github.com/Mashiro0619/Sokami#readme",
+  "bugs": {
+    "url": "https://github.com/Mashiro0619/Sokami/issues"
+  },
   "packageManager": "pnpm@12.21.0",
   "engines": {
     "node": "24.23.0"

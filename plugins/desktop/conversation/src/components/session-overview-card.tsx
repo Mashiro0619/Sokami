@@ -39,14 +39,18 @@ import type { Outcome, ShownError } from "../errors.ts";
 import type { OverviewCardStatus, PanePlacement, SubagentStats } from "../overview-helpers.ts";
 import type { ProjectLocation } from "../project-location.ts";
 
-const EXACT_TIME_FORMAT = new Intl.DateTimeFormat("zh-CN", {
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-  hour: "2-digit",
-  minute: "2-digit",
-  hour12: false,
-});
+function formatExactTime(timestamp: number): string {
+  const locale =
+    typeof document !== "undefined" && document.documentElement.lang !== "" ? document.documentElement.lang : undefined;
+  return new Intl.DateTimeFormat(locale, {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(new Date(timestamp));
+}
 
 export interface SessionOverviewCardProps {
   session: SessionSummary;
@@ -167,7 +171,7 @@ export function SessionOverviewCard({
     switch (status.kind) {
       case "running":
         return (
-          <Badge variant="default" className="gap-1">
+          <Badge variant="secondary" className="gap-1.5 font-normal text-foreground">
             <Spinner className="size-2.5" />
             {status.runningViaSubagent
               ? t("conversation.overview.runningSubagent")
@@ -176,31 +180,41 @@ export function SessionOverviewCard({
         );
       case "failed":
         return (
-          <Badge variant="destructive" className="gap-1">
+          <Badge variant="destructive" className="gap-1 font-normal">
             <CircleAlert className="size-3" aria-hidden="true" />
             {t("conversation.overview.failed")}
           </Badge>
         );
       case "interrupted":
         return (
-          <Badge variant="warning" className="gap-1">
+          <Badge variant="warning" className="gap-1 font-normal">
             <TriangleAlert className="size-3" aria-hidden="true" />
             {t("conversation.overview.interrupted")}
           </Badge>
         );
       case "stopped":
         return (
-          <Badge variant="outline" className="text-muted-foreground">
-            {t("conversation.overview.stopped")}
-          </Badge>
+          <span className="inline-flex h-5 items-center gap-1.5 text-xs text-muted-foreground">
+            <span className="size-1.5 rounded-full bg-muted-foreground/50" aria-hidden="true" />
+            <span>{t("conversation.overview.stopped")}</span>
+          </span>
         );
       case "idle":
         return (
-          <Badge variant="outline" className="text-muted-foreground">
-            {session.lastTurn?.status === "completed"
-              ? t("conversation.overview.completed")
-              : t("conversation.overview.idle")}
-          </Badge>
+          <span className="inline-flex h-5 items-center gap-1.5 text-xs text-muted-foreground">
+            <span
+              className={cn(
+                "size-1.5 rounded-full",
+                session.lastTurn?.status === "completed" ? "bg-success/75" : "bg-muted-foreground/40",
+              )}
+              aria-hidden="true"
+            />
+            <span>
+              {session.lastTurn?.status === "completed"
+                ? t("conversation.overview.completed")
+                : t("conversation.overview.idle")}
+            </span>
+          </span>
         );
     }
   };
@@ -208,16 +222,16 @@ export function SessionOverviewCard({
   const reasoningLabel = session.reasoning !== "off" ? t(`conversation.reasoning.${session.reasoning}`) : "";
   const modelText = modelName !== "" && reasoningLabel !== "" ? `${modelName} · ${reasoningLabel}` : modelName;
 
-  const exactTime = EXACT_TIME_FORMAT.format(new Date(session.lastActivityAt));
+  const exactTime = formatExactTime(session.lastActivityAt);
 
   return (
     <Card
       size="sm"
       onClick={handleCardClick}
       className={cn(
-        "justify-between transition-[box-shadow,background-color]",
-        !editing && "cursor-pointer hover:ring-foreground/25",
-        placement !== null && "ring-foreground/20",
+        "justify-between overflow-hidden rounded-2xl border-0 bg-secondary/30 pb-0 shadow-none ring-1 ring-foreground/7 transition-[box-shadow,background-color] dark:bg-card/85 dark:ring-foreground/8",
+        !editing && "cursor-pointer hover:bg-secondary/45 hover:ring-foreground/15 dark:hover:ring-foreground/18",
+        placement !== null && "ring-foreground/22 dark:ring-foreground/24",
       )}
     >
       <CardHeader className="gap-2 pb-0">
@@ -248,7 +262,7 @@ export function SessionOverviewCard({
                       <button
                         ref={titleButtonRef}
                         type="button"
-                        className="min-w-0 truncate rounded-sm text-left text-sm font-medium text-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                        className="min-w-0 truncate rounded-sm text-left text-sm font-normal text-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/25"
                         onClick={(event) => {
                           event.stopPropagation();
                           onOpen(session.id);
@@ -430,7 +444,7 @@ export function SessionOverviewCard({
           <div className="flex flex-wrap items-center gap-1.5">
             {renderPrimaryStatus()}
             {status.unread ? (
-              <Badge variant="secondary" className="gap-1.5 bg-primary/10 text-foreground">
+              <Badge variant="secondary" className="gap-1.5 bg-primary/10 font-normal text-foreground">
                 <span className="size-1.5 rounded-full bg-primary" aria-hidden="true" />
                 {t("conversation.overview.unread")}
               </Badge>
@@ -446,7 +460,7 @@ export function SessionOverviewCard({
       </CardHeader>
 
       <CardContent className="flex flex-col gap-2">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground empty:hidden">
           {hideProject ? null : location.kind === "project" ? (
             <Tooltip>
               <TooltipTrigger
@@ -563,8 +577,11 @@ export function SessionOverviewCard({
         )}
       </CardContent>
 
-      <CardFooter data-overview-interactive="true" className="justify-between gap-2 border-t py-2">
-        <div className="flex items-center gap-1.5">
+      <CardFooter
+        data-overview-interactive="true"
+        className="flex-wrap justify-between gap-2 border-t border-border/60 py-2"
+      >
+        <div className="flex flex-wrap items-center gap-1.5">
           <Button
             type="button"
             size="sm"
@@ -579,7 +596,7 @@ export function SessionOverviewCard({
           {placement === "primary" ? (
             <Tooltip>
               <TooltipTrigger render={<span className="inline-flex" />}>
-                <Button type="button" size="sm" variant="outline" disabled focusableWhenDisabled>
+                <Button type="button" size="sm" variant="ghost" disabled focusableWhenDisabled>
                   <Columns2 className="size-3.5" />
                   {t("conversation.overview.openSplit")}
                 </Button>
@@ -590,7 +607,8 @@ export function SessionOverviewCard({
             <Button
               type="button"
               size="sm"
-              variant="outline"
+              variant="ghost"
+              className="text-muted-foreground hover:bg-secondary/80 hover:text-foreground"
               onClick={(event) => {
                 event.stopPropagation();
                 if (placement === "secondary") onOpen(session.id);

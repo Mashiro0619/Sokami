@@ -126,13 +126,16 @@ export function ContextRing({
         render={
           <Button
             type="button"
-            variant="outline"
+            variant="ghost"
             size="sm"
             disabled={!connected}
             focusableWhenDisabled
             aria-label={percent === null ? t("context.ring.labelPending") : t("context.ring.label", { percent })}
             data-slot="context-pill"
-            className={cn("relative rounded-full px-3 text-xs font-normal tabular-nums", pillTintClass)}
+            className={cn(
+              "relative rounded-full px-2.5 text-xs font-normal tabular-nums hover:bg-secondary/85 aria-expanded:bg-secondary/85 dark:hover:bg-secondary/70",
+              pillTintClass,
+            )}
           >
             <span>{percent === null ? t("context.ring.pillPending") : t("context.ring.pill", { percent })}</span>
             {usage?.promptOutdated && <span className="size-1.5 rounded-full bg-link" aria-hidden="true" />}

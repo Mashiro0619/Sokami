@@ -112,7 +112,7 @@ export function NewSessionView({
   const suggestions = current !== undefined ? PROJECT_SUGGESTIONS : GENERAL_SUGGESTIONS;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 px-6 pb-8">
+    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 overflow-y-auto px-6 py-4 pb-8">
       <SokamiLogo className="h-7 w-auto text-foreground/95" />
       <h1 className="flex max-w-[680px] flex-wrap items-baseline justify-center gap-x-1.5 text-center text-[26px] leading-snug font-normal tracking-[-0.01em] text-foreground">
         {current === undefined ? (
@@ -136,7 +136,7 @@ export function NewSessionView({
                   ref={ref}
                   type="button"
                   aria-label={t("conversation.new.projectPicker", { name: label })}
-                  className="inline-flex max-w-[280px] cursor-pointer items-baseline truncate border-b border-dashed border-muted-foreground/50 pb-0.5 font-normal text-foreground transition-colors outline-none hover:border-foreground focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring"
+                  className="inline-flex max-w-[280px] cursor-pointer items-baseline truncate border-b border-foreground/25 pb-0.5 font-normal text-foreground transition-colors outline-none hover:border-foreground/70 focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <span className="truncate">{current.name}</span>
                 </button>
@@ -150,30 +150,28 @@ export function NewSessionView({
         <section
           aria-label={t("conversation.new.suggestionsLabel")}
           data-slot="new-session-suggestions"
-          className="mt-1.5 flex w-full max-w-[720px] min-w-0 justify-start overflow-x-auto scroll-fade-x no-scrollbar px-1 py-1 sm:justify-center"
+          className="mt-1.5 flex w-full max-w-[720px] min-w-0 flex-wrap items-center justify-center gap-2 py-1"
         >
-          <div className="flex w-max items-center gap-2">
-            {suggestions.map((entry) => {
-              const Icon = entry.icon;
-              return (
-                <Button
-                  key={entry.id}
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  disabled={!connected}
-                  className="h-8 shrink-0 gap-1.5 rounded-full bg-secondary/90 px-3.5 text-xs font-normal text-muted-foreground hover:bg-accent/70 hover:text-foreground dark:bg-secondary/55 dark:hover:bg-secondary"
-                  onClick={() => onPickSuggestion(t(entry.promptKey))}
-                >
-                  <Icon
-                    aria-hidden="true"
-                    className="size-3.5 opacity-70 transition-opacity group-hover/button:opacity-100"
-                  />
-                  <span>{t(entry.labelKey)}</span>
-                </Button>
-              );
-            })}
-          </div>
+          {suggestions.map((entry) => {
+            const Icon = entry.icon;
+            return (
+              <Button
+                key={entry.id}
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={!connected}
+                className="h-8 shrink-0 gap-1.5 rounded-full bg-secondary/90 px-3.5 text-xs font-normal text-muted-foreground hover:bg-accent/70 hover:text-foreground dark:bg-secondary/55 dark:hover:bg-secondary"
+                onClick={() => onPickSuggestion(t(entry.promptKey))}
+              >
+                <Icon
+                  aria-hidden="true"
+                  className="size-3.5 opacity-70 transition-opacity group-hover/button:opacity-100"
+                />
+                <span>{t(entry.labelKey)}</span>
+              </Button>
+            );
+          })}
         </section>
       ) : null}
       {error === null ? null : (

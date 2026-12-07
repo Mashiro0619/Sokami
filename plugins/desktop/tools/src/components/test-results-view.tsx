@@ -347,8 +347,8 @@ export function TestResultsView({
       data-slot="test-results-view"
       data-runner={runner}
       className={cn(
-        "flex min-w-0 flex-col gap-2 rounded-xl border bg-card/60 p-2.5 text-xs",
-        hasFailures ? "border-destructive/30" : "border-border/80",
+        "flex min-w-0 flex-col gap-2 rounded-xl bg-secondary/35 p-2.5 text-xs ring-1 dark:bg-card/70",
+        hasFailures ? "ring-destructive/25" : "ring-foreground/7",
       )}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -356,8 +356,8 @@ export function TestResultsView({
           <TraceIcon>
             <FlaskConical className={cn("size-3.5", !hasFailures && "text-success")} />
           </TraceIcon>
-          <TraceTitle className={cn("font-medium", !hasFailures && "text-foreground")}>{headline}</TraceTitle>
-          <TraceDescription>{metaParts.join(" · ")}</TraceDescription>
+          <TraceTitle className={cn("font-normal", !hasFailures && "text-foreground")}>{headline}</TraceTitle>
+          <TraceDescription className="tabular-nums">{metaParts.join(" · ")}</TraceDescription>
         </TraceLine>
         <div className="flex shrink-0 items-center gap-1">
           {canFilterFailed ? (
@@ -406,7 +406,7 @@ export function TestResultsView({
           </Button>
         </div>
       ) : (
-        <div className="max-h-96 overflow-auto rounded-lg bg-muted/40 p-2">
+        <div className="max-h-96 overflow-auto scroll-fade-y rounded-lg bg-background/55 p-2 dark:bg-background/30">
           {singleUnnamedSuite && suites[0] !== undefined ? (
             <SuiteRows
               tests={failedOnly ? suites[0].tests.filter((tc) => tc.status === "failed") : suites[0].tests}

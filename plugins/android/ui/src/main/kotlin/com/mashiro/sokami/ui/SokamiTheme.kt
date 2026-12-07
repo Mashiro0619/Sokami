@@ -1,6 +1,8 @@
 package com.mashiro.sokami.ui
 
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -10,8 +12,8 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mashiro.sokami.core.ThemeMode
 
@@ -34,18 +36,18 @@ private val DarkSemantic = SokamiSemanticColors(
     dangerBg = Color(0xFF2A1215),
     warningBg = Color(0xFF2A200E),
     codeBg = Color(0xFF0C0C0F),
-    border = Color(0xFF27272A),
+    border = Color(0x14FFFFFF),
     subtleText = Color(0xFFA1A1AA),
 )
 
 private val LightSemantic = SokamiSemanticColors(
-    success = Color(0xFF15803D),
-    warning = Color(0xFF92400E),
+    success = Color(0xFF146C32),
+    warning = Color(0xFF825200),
     danger = Color(0xFFB91C1C),
     dangerBg = Color(0xFFFEF2F2),
     warningBg = Color(0xFFFFFBEB),
-    codeBg = Color(0xFFFFFFFF),
-    border = Color(0xFFE4E4E7),
+    codeBg = Color(0xFFF4F4F5),
+    border = Color(0x1409090B),
     subtleText = Color(0xFF52525B),
 )
 
@@ -116,7 +118,15 @@ private val SokamiTypography = Typography(
     bodySmall = TextStyle(fontSize = 12.sp, lineHeight = 17.sp),
     labelLarge = TextStyle(fontWeight = FontWeight.Medium, fontSize = 13.sp, lineHeight = 18.sp),
     labelMedium = TextStyle(fontWeight = FontWeight.Medium, fontSize = 11.sp, lineHeight = 15.sp),
-    labelSmall = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 14.sp),
+    labelSmall = TextStyle(fontSize = 11.sp, lineHeight = 14.sp),
+)
+
+private val SokamiShapes = Shapes(
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(10.dp),
+    medium = RoundedCornerShape(14.dp),
+    large = RoundedCornerShape(18.dp),
+    extraLarge = RoundedCornerShape(24.dp),
 )
 
 @Composable
@@ -129,6 +139,7 @@ fun SokamiTheme(
         MaterialTheme(
             colorScheme = if (isDark) DarkColors else LightColors,
             typography = SokamiTypography,
+            shapes = SokamiShapes,
             content = content,
         )
     }

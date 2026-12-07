@@ -6,6 +6,7 @@ import type { PanesState } from "@sokami/desktop-sessions";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
 import type { SessionTodoItem } from "@sokami/host-sessions/protocol";
 import type { Source } from "@sokami/store";
+import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Card } from "@sokami/ui-desktop/components/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@sokami/ui-desktop/components/collapsible";
 import { ScrollArea } from "@sokami/ui-desktop/components/scroll-area";
@@ -23,7 +24,7 @@ import {
 import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { Check, CheckCircle2, ChevronRight, CircleDashed, CircleDot, ListChecks, ListTodo, X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { summarizeTodoSnapshot } from "../todos.ts";
 
 export interface TodoDockInjected {
@@ -60,10 +61,29 @@ export function TodoDock({ target, t, usePanes }: TodoDockProps) {
     Readonly<Record<string, { pending?: boolean; completed?: boolean }>>
   >({});
   const [dismissedCallBySession, setDismissedCallBySession] = useState<Readonly<Record<string, string>>>({});
+  const prevAllCompletedRef = useRef<Record<string, boolean>>({});
+  const summary =
+    sessionId !== null && todoState !== undefined && todoState.todos.length > 0
+      ? summarizeTodoSnapshot(todoState.todos)
+      : null;
 
-  if (sessionId === null || todoState === undefined || todoState.todos.length === 0) return null;
+  // Auto-collapse once all tasks transition from incomplete to completed.
+  useEffect(() => {
+    if (sessionId === null || summary === null) return;
+    const prev = prevAllCompletedRef.current[sessionId] ?? false;
+    prevAllCompletedRef.current[sessionId] = summary.allCompleted;
+    if (!prev && summary.allCompleted) {
+      setManualOpenBySession((map) => {
+        if (map[sessionId] === undefined) return map;
+        const next = { ...map };
+        delete next[sessionId];
+        return next;
+      });
+    }
+  }, [sessionId, summary]);
 
-  const summary = summarizeTodoSnapshot(todoState.todos);
+  if (sessionId === null || todoState === undefined || summary === null) return null;
+
   if (summary.allCompleted && dismissedCallBySession[sessionId] === todoState.callId) {
     return null;
   }
@@ -73,6 +93,7 @@ export function TodoDock({ target, t, usePanes }: TodoDockProps) {
   const open = manualPref !== undefined ? manualPref : defaultOpen;
   const isActivelySpinning = sessionRunning && summary.inProgress > 0;
   const countLabel = t("tools.todo.progress", { done: summary.completed, total: summary.total });
+  const progressPercent = Math.round((summary.completed / Math.max(1, summary.total)) * 100);
 
   return (
     <Card
@@ -80,7 +101,7 @@ export function TodoDock({ target, t, usePanes }: TodoDockProps) {
       role="region"
       aria-label={t("tools.todo.title")}
       data-slot="todo-dock"
-      className="gap-0 overflow-hidden rounded-2xl py-0"
+      className="gap-0 overflow-hidden rounded-2xl border-0 bg-secondary/45 py-0 shadow-none ring-1 ring-foreground/6 dark:bg-card/85 dark:ring-foreground/8"
     >
       <Collapsible
         open={open}
@@ -91,7 +112,7 @@ export function TodoDock({ target, t, usePanes }: TodoDockProps) {
             render={
               <button
                 type="button"
-                className="group/todo-dock flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md text-left text-xs text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                className="group/todo-dock flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md text-left text-xs text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/25"
               />
             }
           >
@@ -106,7 +127,7 @@ export function TodoDock({ target, t, usePanes }: TodoDockProps) {
             ) : (
               <ListTodo className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
             )}
-            <span className="shrink-0 font-medium text-foreground">{t("tools.todo.title")}</span>
+            <span className="shrink-0 font-normal text-foreground">{t("tools.todo.title")}</span>
             <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">{countLabel}</span>
             {!open && summary.primaryText !== null ? (
               <span className="min-w-0 flex-1 truncate text-muted-foreground">
@@ -118,8 +139,23 @@ export function TodoDock({ target, t, usePanes }: TodoDockProps) {
             )}
             {/* Non-truncatable parallel active suffix (DSH pattern). */}
             {!open && summary.activeExtra > 0 ? (
-              <span className="shrink-0 rounded bg-muted px-1 py-0.5 font-mono text-xs tabular-nums text-foreground">
+              <Badge variant="secondary" className="shrink-0 px-1.5 font-mono text-[11px] font-normal tabular-nums">
                 +{summary.activeExtra}
+              </Badge>
+            ) : null}
+            {/* Inline micro progress bar when collapsed so rounded-2xl pill corners stay free of a bottom chord bar. */}
+            {!open ? (
+              <span
+                className="ml-1 hidden h-1 w-12 shrink-0 overflow-hidden rounded-full bg-foreground/8 sm:block"
+                aria-hidden="true"
+              >
+                <span
+                  className={cn(
+                    "block h-full rounded-full transition-[width,background-color] duration-300 ease-out",
+                    summary.allCompleted ? "bg-success/80" : "bg-foreground/35",
+                  )}
+                  style={{ width: `${progressPercent}%` }}
+                />
               </span>
             ) : null}
           </CollapsibleTrigger>
@@ -140,9 +176,21 @@ export function TodoDock({ target, t, usePanes }: TodoDockProps) {
           ) : null}
         </div>
 
-        <CollapsibleContent className="border-t border-border/60 bg-muted/25">
+        {open ? (
+          <div className="h-0.5 w-full bg-foreground/5" aria-hidden="true">
+            <div
+              className={cn(
+                "h-full transition-[width,background-color] duration-300 ease-out",
+                summary.allCompleted ? "bg-success/80" : "bg-foreground/30",
+              )}
+              style={{ width: `${progressPercent}%` }}
+            />
+          </div>
+        ) : null}
+
+        <CollapsibleContent className="bg-background/40 dark:bg-background/20">
           <ScrollArea className="max-h-44">
-            <div className="flex flex-col gap-1.5 px-3 py-2">
+            <div className="flex flex-col gap-1.5 py-2 pr-3.5 pl-3">
               {todoState.explanation !== undefined ? (
                 <p className="text-xs leading-relaxed text-muted-foreground">{todoState.explanation}</p>
               ) : null}

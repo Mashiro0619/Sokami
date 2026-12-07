@@ -229,13 +229,13 @@ function readPkgJson(pkgDir: string): RawPkgJson | null {
 }
 
 function resolveDependencyDir(fromDir: string, depName: string, repoRoot: string): string | null {
-  const realRoot = realpathSync(repoRoot);
+  const realRoot = realpathSync.native(repoRoot);
   let cur = fromDir;
   while (true) {
     const candidate = join(cur, "node_modules", depName);
     if (existsSync(join(candidate, "package.json"))) {
       try {
-        return realpathSync(candidate);
+        return realpathSync.native(candidate);
       } catch {
         return candidate;
       }
@@ -248,7 +248,7 @@ function resolveDependencyDir(fromDir: string, depName: string, repoRoot: string
   const hoisted = join(repoRoot, "node_modules", depName);
   if (existsSync(join(hoisted, "package.json"))) {
     try {
-      return realpathSync(hoisted);
+      return realpathSync.native(hoisted);
     } catch {
       return hoisted;
     }
@@ -264,7 +264,7 @@ function collectProductionClosure(repoRoot: string, out: Map<string, LicenseEntr
     if (!existsSync(join(dir, "package.json"))) return;
     let real: string;
     try {
-      real = realpathSync(dir);
+      real = realpathSync.native(dir);
     } catch {
       return;
     }

@@ -1,4 +1,5 @@
 import "./styles.css";
+import { LucideProvider } from "lucide-react";
 import { Component, type ErrorInfo, type ReactNode, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./app.tsx";
@@ -47,7 +48,9 @@ if (rootEl === null) {
 createRoot(rootEl).render(
   <StrictMode>
     <RootErrorBoundary>
-      <App />
+      <LucideProvider strokeWidth={1.75}>
+        <App />
+      </LucideProvider>
     </RootErrorBoundary>
   </StrictMode>,
 );

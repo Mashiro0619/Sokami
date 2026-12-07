@@ -26,7 +26,7 @@ export function SidebarToggle({ narrow, t, useToggle, useStore, onToggle }: Side
           aria-controls={SIDEBAR_ID}
           disabled={!toggle.enabled}
           focusableWhenDisabled
-          className="size-6.5 text-muted-foreground hover:bg-muted hover:text-sidebar-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground aria-expanded:hover:bg-muted aria-expanded:hover:text-sidebar-foreground"
+          className="size-6.5 text-muted-foreground hover:bg-sidebar-accent/70 hover:text-sidebar-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground aria-expanded:hover:bg-sidebar-accent/70 aria-expanded:hover:text-sidebar-foreground dark:hover:bg-sidebar-accent/70 dark:aria-expanded:hover:bg-sidebar-accent/70"
           onClick={onToggle}
         >
           <PanelLeft />

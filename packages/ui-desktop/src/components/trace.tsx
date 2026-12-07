@@ -10,7 +10,7 @@ function Trace({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="trace"
       className={cn(
-        "flex w-full min-w-0 flex-col gap-2 empty:hidden *:has-[>[data-slot=trace-line]]:flex *:has-[>[data-slot=trace-line]]:w-fit *:has-[>[data-slot=trace-line]]:max-w-full *:has-[>[data-slot=trace-line]]:min-w-0 *:has-[>[data-slot=trace-line]]:rounded-lg *:has-[>[data-slot=trace-line]]:text-left *:has-[>[data-slot=trace-line]]:outline-none *:has-[>[data-slot=trace-line]]:focus-visible:ring-3 *:has-[>[data-slot=trace-line]]:focus-visible:ring-ring/30",
+        "flex w-full min-w-0 flex-col gap-2 empty:hidden *:has-[>[data-slot=trace-line]]:flex *:has-[>[data-slot=trace-line]]:w-fit *:has-[>[data-slot=trace-line]]:max-w-full *:has-[>[data-slot=trace-line]]:min-w-0 *:has-[>[data-slot=trace-line]]:rounded-lg *:has-[>[data-slot=trace-line]]:text-left *:has-[>[data-slot=trace-line]]:outline-hidden *:has-[>[data-slot=trace-line]]:focus-visible:ring-2 *:has-[>[data-slot=trace-line]]:focus-visible:ring-ring/25",
         className,
       )}
       {...props}
@@ -30,7 +30,7 @@ function TraceLine({
       data-slot="trace-line"
       data-status={status}
       className={cn(
-        "flex w-fit max-w-full min-w-0 items-center gap-2 text-sm text-muted-foreground transition-colors in-[a,button]:cursor-pointer in-[a:hover,button:hover]:text-foreground data-[status=error]:text-destructive data-[status=error]:in-[a:hover,button:hover]:text-destructive data-[status=pending]:opacity-60 data-[status=running]:*:data-[slot=trace-title]:shimmer",
+        "flex w-fit max-w-full min-w-0 items-center gap-2 text-ui-sm text-muted-foreground transition-colors in-[a,button]:cursor-pointer in-[a:hover,button:hover]:text-foreground data-[status=error]:text-destructive data-[status=error]:in-[a:hover,button:hover]:text-destructive data-[status=pending]:opacity-60 data-[status=running]:*:data-[slot=trace-title]:shimmer",
         className,
       )}
       {...props}
@@ -89,7 +89,7 @@ function TraceCollapsibleTrigger({ className, children, ...props }: React.Compon
     <CollapsibleTrigger
       data-slot="trace-collapsible-trigger"
       className={cn(
-        "group/trace-collapsible-trigger flex w-fit max-w-full min-w-0 cursor-pointer items-center gap-1 rounded-lg text-left text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/30 has-[[data-status=error]]:text-destructive",
+        "group/trace-collapsible-trigger flex w-fit max-w-full min-w-0 cursor-pointer items-center gap-1 rounded-lg text-left text-muted-foreground transition-colors outline-hidden hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/25 has-[[data-status=error]]:text-destructive",
         className,
       )}
       {...props}
@@ -112,7 +112,7 @@ function TraceCollapsibleContent({ className, children, ...props }: React.Compon
       <div
         data-slot="trace-collapsible-content-inner"
         className={cn(
-          "mt-2 mb-1 ml-1.5 min-w-0 border-l pr-1 pl-3.5 leading-relaxed wrap-break-word text-muted-foreground [[data-slot=trace-collapsible]:has(>[data-slot=trace-collapsible-trigger]>[data-slot=trace-line]>[data-slot=trace-icon])>[data-slot=trace-collapsible-content]>&]:ml-[calc(--spacing(2)-1px)] [[data-slot=trace-collapsible]:has(>[data-slot=trace-collapsible-trigger]>[data-slot=trace-line]>[data-slot=trace-icon])>[data-slot=trace-collapsible-content]>&]:pl-4",
+          "mt-2 mb-1 ml-1.5 min-w-0 border-l border-border/65 pr-1 pl-3.5 leading-relaxed wrap-break-word text-muted-foreground [[data-slot=trace-collapsible]:has(>[data-slot=trace-collapsible-trigger]>[data-slot=trace-line]>[data-slot=trace-icon])>[data-slot=trace-collapsible-content]>&]:ml-[calc(--spacing(2)-1px)] [[data-slot=trace-collapsible]:has(>[data-slot=trace-collapsible-trigger]>[data-slot=trace-line]>[data-slot=trace-icon])>[data-slot=trace-collapsible-content]>&]:pl-4",
           className,
         )}
       >

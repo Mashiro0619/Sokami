@@ -32,9 +32,15 @@ function rememberAnimatedMessage(id: string): void {
 export function AssistantMessage(props: AssistantItemProps) {
   const { sessionId, item, turn, streaming, showTraceIcons, renderMode = "all", t, useStore, actions } = props;
   const connected = props.useConnection((connection) => connection.state === "connected");
-  const [shouldAnimateEnter] = useState(() => streaming && connected && !animatedMessageIds.has(item.id));
+  const [shouldAnimateEnter, setShouldAnimateEnter] = useState(
+    () => streaming && connected && !animatedMessageIds.has(item.id),
+  );
   useEffect(() => {
-    if (shouldAnimateEnter) rememberAnimatedMessage(item.id);
+    if (!shouldAnimateEnter) return;
+    rememberAnimatedMessage(item.id);
+    // Fallback timer clears the attribute even under `prefers-reduced-motion` when `animationend` may be skipped.
+    const timer = setTimeout(() => setShouldAnimateEnter(false), 260);
+    return () => clearTimeout(timer);
   }, [shouldAnimateEnter, item.id]);
   const canOpenModelSettings = props.useModelSettingsCommand((command) => command.registered);
   const canOpenNew = props.useNewCommand((command) => command.registered);
@@ -118,7 +124,15 @@ export function AssistantMessage(props: AssistantItemProps) {
   const action = turn.superseded ? null : (notice?.action ?? null);
 
   return (
-    <Message align="start" data-message-enter={shouldAnimateEnter ? "true" : undefined}>
+    <Message
+      align="start"
+      data-message-enter={shouldAnimateEnter ? "true" : undefined}
+      onAnimationEnd={(event) => {
+        if (event.animationName === "sokami-message-enter") {
+          setShouldAnimateEnter(false);
+        }
+      }}
+    >
       <MessageContent className="gap-4">
         {item.blocks.map((block, index) => {
           if (index < startIndex || block === undefined) return null;

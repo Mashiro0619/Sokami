@@ -117,17 +117,17 @@ export function RadioOptionControl<T extends string>({
         }
       }}
     >
-      <Tooltip>
+      <Tooltip open={openFor === place ? false : undefined}>
         <TooltipTrigger render={<span className="inline-flex shrink-0" />}>
           <DropdownMenuTrigger
             render={
               <Button
-                variant="outline"
+                variant="ghost"
                 size="sm"
                 className={
                   config.unsupported
-                    ? `gap-1.5 rounded-full border-warning/50 px-3 text-xs font-normal ${WARNING}`
-                    : "gap-1.5 rounded-full px-3 text-xs font-normal text-foreground"
+                    ? `gap-1.5 rounded-full bg-warning/10 px-2.5 text-xs font-normal hover:bg-warning/15 aria-expanded:bg-warning/15 dark:hover:bg-warning/20 ${WARNING}`
+                    : "gap-1.5 rounded-full px-2.5 text-xs font-normal text-muted-foreground hover:bg-secondary/85 hover:text-foreground aria-expanded:bg-secondary/85 aria-expanded:text-foreground dark:hover:bg-secondary/70"
                 }
                 aria-label={config.ariaLabel}
                 disabled={!connected}
@@ -136,14 +136,14 @@ export function RadioOptionControl<T extends string>({
             }
           >
             {config.unsupported ? (
-              <TriangleAlert aria-hidden="true" />
+              <TriangleAlert aria-hidden="true" className="size-3.5" />
             ) : config.prefixLabel !== undefined ? (
               <span className="text-muted-foreground">{config.prefixLabel}</span>
             ) : (
               config.icon
             )}
             <span>{config.buttonLabel}</span>
-            <ChevronDown aria-hidden="true" className="size-3.5 text-muted-foreground" />
+            <ChevronDown aria-hidden="true" className="size-3 text-muted-foreground/80" />
           </DropdownMenuTrigger>
         </TooltipTrigger>
         <TooltipContent>{connected ? config.tooltip : t("models.picker.disconnected")}</TooltipContent>

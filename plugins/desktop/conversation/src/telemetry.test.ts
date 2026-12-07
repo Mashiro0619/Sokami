@@ -39,12 +39,15 @@ test("formatExactTokens formats integers with thousands grouping", () => {
   assert.equal(formatExactTokens(2_842_190), "2,842,190");
 });
 
-test("formatTokensPerSecond rounds integers from 10 up and keeps 1 decimal below", () => {
+test("formatTokensPerSecond formats sub-10 decimals, integers, grouped thousands, and compact 10K+ rates", () => {
   assert.equal(formatTokensPerSecond(118.4), "118");
   assert.equal(formatTokensPerSecond(10), "10");
   assert.equal(formatTokensPerSecond(9.94), "9.9");
   assert.equal(formatTokensPerSecond(0.46), "0.5");
   assert.equal(formatTokensPerSecond(-3), "0");
+  assert.equal(formatTokensPerSecond(1_240.2), "1,240");
+  assert.equal(formatTokensPerSecond(9_847.4), "9,847");
+  assert.equal(formatTokensPerSecond(12_340), "12.3K");
 });
 
 test("formatCacheHitPercent never rounds a partial hit up to 100%", () => {
@@ -72,7 +75,7 @@ test("formatTelemetryDuration scales cleanly across ms, sec, min+sec, and hour+m
   assert.equal(formatTelemetryDuration(3_720_000, fakeT), "1 小时 2 分");
 });
 
-test("resolveEffectiveTps prefers exact decode timing and falls back to legacy wall timing", () => {
+test("resolveEffectiveTps prefers exact decode timing, falls back to legacy wall timing, and ignores sub-50ms bursts", () => {
   assert.deepEqual(
     resolveEffectiveTps({ decodeMs: 2_000, decodeTokens: 236, legacyOutputMs: 5_000, legacyOutputTokens: 100 }),
     { tps: 118, exact: true },
@@ -80,6 +83,14 @@ test("resolveEffectiveTps prefers exact decode timing and falls back to legacy w
   assert.deepEqual(
     resolveEffectiveTps({ decodeMs: 0, decodeTokens: 0, legacyOutputMs: 2_500, legacyOutputTokens: 200 }),
     { tps: 80, exact: false },
+  );
+  assert.equal(
+    resolveEffectiveTps({ decodeMs: 1, decodeTokens: 640, legacyOutputMs: 2_000, legacyOutputTokens: 100 }),
+    null,
+  );
+  assert.equal(
+    resolveEffectiveTps({ decodeMs: 0, decodeTokens: 0, legacyOutputMs: 49, legacyOutputTokens: 200 }),
+    null,
   );
   assert.equal(resolveEffectiveTps({ decodeMs: 0, decodeTokens: 0, legacyOutputMs: 0, legacyOutputTokens: 0 }), null);
 });

@@ -334,7 +334,7 @@ toast 在所有层之上：Sonner 自带的样式给容器 `z-index: 999999999`�
 - 写 `import { PanelLeft } from "lucide-react"`。侧栏开关的 `PanelLeft`、设置页目录的 `Palette`、`Box`、`Info` 都是这样引入的。插件里用不带 `Icon` 后缀的名字；生成的基础组件用带后缀的别名（`XIcon`、`Loader2Icon`），保持原样。
 - 不写 `import * as icons` 再按字符串取，也不用 `DynamicIcon`。探针实测：按名字引入时每个图标约 230 B，`import *` 会让整个图标集进包，多 840 035 B。需要“按名字选图标”时写一张显式的映射表。
 - 尺寸由类决定，不传 `size`。基础组件用 CSS 给内部的 `svg` 定默认 16px（`size-4`）；要改某个图标的大小，给它加 `size-*` 类。
-- 线宽全应用统一为 1.5，由 [`UiProvider`](#uiprovider) 里的 `LucideProvider` 给出，单个图标不传 `strokeWidth`。探针实测：`<LucideProvider strokeWidth={1.5}>` 下的图标渲染出 `stroke-width="1.5"`，复制进来的组件里的图标也跟着变。1.5 是设计初值，16px 下 1.5 与 2 哪个合适没有在界面上看过。
+- 线宽全应用统一为 `1.75`（`apps/web` 同步），由 [`UiProvider`](#uiprovider) 里的 `LucideProvider` 给出，单个图标不传 `strokeWidth`。经实机 14–16px 验收从初值 `1.5`（缩至 `0.875–1.0px` 偏虚）上调至 `1.75`（`1.02–1.17px`，兼顾中文笔画粗细与 24px 轻盈感），复制进来的组件里的图标也跟着变。
 - 颜色跟随文字（`stroke="currentColor"`）。图标单独出现时用 `text-muted-foreground`，悬停变 `text-foreground`。
 - 同一个动作在所有地方用同一个图标。只有图标的按钮必须有可访问名称和悬停提示。
 - v0.1 不使用各家模型服务的品牌标志。
@@ -598,7 +598,7 @@ interface SettingRowProps {
 
 `UiProvider` 是界面上下文，每个 React 根的最外层各有一个。它有两个 prop：`children`，和必填的 `labels`（`{ details: string; copy: string; copied: string; copyFailed: string }`）。`labels` 是 [`Details`](#details) 的四个固定用词：“详情”“复制”“已复制”和写入剪贴板失败时的那句 toast。它们由挂载 `UiProvider` 的一方从自己的词典取一次，用到 `Details` 的插件不再各写一份。页面里有两个根（[渲染入口](../../apps/desktop/README.md#渲染入口)）：入口自己的根用它包住启动视图与启动失败视图；桌面插件 [`slots`](../../plugins/desktop/slots/README.md) 创建的根里，桌面 [`shell`](../../plugins/desktop/shell/README.md) 的根组件把它放在最外层。别的插件不挂载它。
 
-- 它包了 `lucide-react` 的 `LucideProvider`，`strokeWidth` 是 1.5（[图标](#图标)）。
+- 它包了 `lucide-react` 的 `LucideProvider`，`strokeWidth` 是 `1.75`（[图标](#图标)）。
 - `labels` 经 React context 给到 `Details`。`Details` 渲染在没有 `UiProvider` 的树里时抛错，`message` 是 `Details must be rendered inside UiProvider`。
 - 它包了 `tooltip` 的 `TooltipProvider`，`delay` 是 500ms：悬停 500ms 后出现提示。从一个提示移到相邻的另一个时是否立即出现取决于 Base UI 的 Provider，实现时确认。
 

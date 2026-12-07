@@ -87,10 +87,10 @@ export function SearchSessionPicker({
                 render={
                   <Button
                     type="button"
-                    variant="outline-solid"
+                    variant="ghost"
                     size="sm"
                     aria-label={t("search.dialog.sessionFilterLabel")}
-                    className="h-7 max-w-44 justify-between gap-1.5 px-2 text-xs font-normal text-foreground"
+                    className="h-7 max-w-44 justify-between gap-1.5 bg-input/55 px-2.5 text-xs font-normal text-foreground hover:bg-input/75"
                   />
                 }
               />
@@ -194,10 +194,10 @@ export function SearchSessionPicker({
           tooltip={t("search.dialog.clearSessionFilter")}
           side="bottom"
           sideOffset={6}
-          variant="outline-solid"
+          variant="ghost"
           size="icon-sm"
           wrapDisabledTooltip={false}
-          className="h-7 w-7 text-muted-foreground hover:text-foreground"
+          className="h-7 w-7 bg-input/55 text-muted-foreground hover:bg-input/75 hover:text-foreground"
           onClick={() => onSelect(null)}
         >
           <X className="size-3" />

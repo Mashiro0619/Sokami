@@ -157,62 +157,63 @@ export function CheckpointMarker({
 
   return (
     <>
-      <Marker
-        variant="separator"
+      <div
         data-slot="checkpoint-marker"
         data-turn-id={turn.id}
-        className="group/checkpoint mt-1.5 select-none"
+        className="group/checkpoint relative mt-1.5 flex items-center select-none"
       >
-        <MarkerIcon>
-          <Bookmark className="size-3.5" />
-        </MarkerIcon>
-        <MarkerContent className="inline-flex items-center gap-1.5">
-          <span>{t("changes.checkpoint.label", { count: turnChanges.files.length })}</span>
-          <span className="inline-flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-focus-within/checkpoint:opacity-100 group-hover/checkpoint:opacity-100 pointer-coarse:opacity-100">
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    disabled={forkDisabled}
-                    className="h-5 gap-1 px-1.5 text-xs font-normal text-muted-foreground hover:text-foreground"
-                    onClick={() => void handleFork()}
-                  />
-                }
-              >
-                <GitFork className="size-3" aria-hidden="true" />
-                <span>{t("changes.checkpoint.fork")}</span>
-              </TooltipTrigger>
-              <TooltipContent className="text-xs">{t("changes.checkpoint.forkHint")}</TooltipContent>
-            </Tooltip>
+        <Marker variant="separator" className="w-full">
+          <MarkerIcon>
+            <Bookmark className="size-3.5" />
+          </MarkerIcon>
+          <MarkerContent className="tabular-nums">
+            {t("changes.checkpoint.label", { count: turnChanges.files.length })}
+          </MarkerContent>
+        </Marker>
+        <span className="pointer-events-none absolute right-0 inline-flex items-center gap-0.5 rounded-md bg-background pl-1.5 opacity-0 transition-opacity duration-150 group-focus-within/checkpoint:pointer-events-auto group-focus-within/checkpoint:opacity-100 group-hover/checkpoint:pointer-events-auto group-hover/checkpoint:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:static pointer-coarse:opacity-100">
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  disabled={forkDisabled}
+                  className="h-5 gap-1 px-1.5 text-xs font-normal text-muted-foreground hover:text-foreground"
+                  onClick={() => void handleFork()}
+                />
+              }
+            >
+              <GitFork className="size-3" aria-hidden="true" />
+              <span>{t("changes.checkpoint.fork")}</span>
+            </TooltipTrigger>
+            <TooltipContent className="text-xs">{t("changes.checkpoint.forkHint")}</TooltipContent>
+          </Tooltip>
 
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    disabled={restoreDisabled}
-                    className="h-5 gap-1 px-1.5 text-xs font-normal text-muted-foreground hover:text-foreground"
-                    onClick={() => setConfirmOpen(true)}
-                  />
-                }
-              >
-                <History className="size-3" aria-hidden="true" />
-                <span>{t("changes.checkpoint.restore")}</span>
-              </TooltipTrigger>
-              <TooltipContent className="text-xs">
-                {info.blockedByCompaction
-                  ? t("changes.checkpoint.restoreBlockedCompaction")
-                  : t("changes.checkpoint.restoreHint")}
-              </TooltipContent>
-            </Tooltip>
-          </span>
-        </MarkerContent>
-      </Marker>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  disabled={restoreDisabled}
+                  className="h-5 gap-1 px-1.5 text-xs font-normal text-muted-foreground hover:text-foreground"
+                  onClick={() => setConfirmOpen(true)}
+                />
+              }
+            >
+              <History className="size-3" aria-hidden="true" />
+              <span>{t("changes.checkpoint.restore")}</span>
+            </TooltipTrigger>
+            <TooltipContent className="text-xs">
+              {info.blockedByCompaction
+                ? t("changes.checkpoint.restoreBlockedCompaction")
+                : t("changes.checkpoint.restoreHint")}
+            </TooltipContent>
+          </Tooltip>
+        </span>
+      </div>
 
       <AlertDialog
         open={confirmOpen}

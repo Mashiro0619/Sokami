@@ -1,9 +1,9 @@
 // GitService: full Git workflow operations (status, diff, file & hunk staging, discard, AI commit message, branches, remotes, worktrees).
 
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, rmdir, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { type Context, Service } from "@deepseek-ai/cordis";
 import { KeyedMutex, type ModelId, newId, type ProjectId, SokamiError } from "@sokami/contracts";
 import type { ModelService } from "@sokami/host-models";
@@ -62,7 +62,8 @@ function canonicalFsKey(rawPath: string): string {
   try {
     abs = realpathSync.native(abs);
   } catch {
-    // Keep resolved path if directory was already pruned/deleted.
+    // Expand any existing Windows 8.3 ancestor segments even when the leaf was already pruned/deleted.
+    abs = expandWin83ShortPath(abs);
   }
   const normalized = abs.replaceAll("\\", "/").replace(/\/+$/, "");
   return process.platform === "win32" ? normalized.toLowerCase() : normalized;
@@ -140,12 +141,51 @@ function isCaseVariantOfRename(actualRel: string, origRel: string, addedRel: str
   return actualParts.every((seg, i) => seg === origParts[i] || seg === addedParts[i]);
 }
 
-function isSubPath(parent: string, child: string): boolean {
+function isSubPathLexical(parent: string, child: string): boolean {
   const normParent = resolve(parent);
   const normChild = resolve(child);
   const cmpP = process.platform === "win32" ? normParent.toLowerCase() : normParent;
   const cmpC = process.platform === "win32" ? normChild.toLowerCase() : normChild;
   return cmpC === cmpP || cmpC.startsWith(`${cmpP}\\`) || cmpC.startsWith(`${cmpP}/`);
+}
+
+/**
+ * Expands Windows 8.3 short-name segments (e.g. `RUNNER~1` -> `runneradmin`) without dereferencing any
+ * symbolic link or NTFS junction along the path and without rewriting drive/SUBST prefixes.
+ */
+function expandWin83ShortPath(rawPath: string): string {
+  const abs = resolve(rawPath);
+  if (process.platform !== "win32" || !abs.includes("~")) return abs;
+  const { root } = parse(abs);
+  const parts = abs
+    .slice(root.length)
+    .split(/[\\/]+/)
+    .filter(Boolean);
+  let cur = root;
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i] ?? "";
+    const candidate = join(cur, part);
+    try {
+      const lst = lstatSync(candidate);
+      if (!lst.isSymbolicLink() && part.includes("~")) {
+        const longName = basename(realpathSync.native(candidate));
+        cur = join(cur, longName !== "" ? longName : part);
+      } else {
+        cur = candidate;
+      }
+    } catch {
+      return join(cur, ...parts.slice(i));
+    }
+  }
+  return cur;
+}
+
+function isSubPath(parent: string, child: string): boolean {
+  if (isSubPathLexical(parent, child)) return true;
+  if (process.platform === "win32" && (parent.includes("~") || child.includes("~"))) {
+    return isSubPathLexical(expandWin83ShortPath(parent), expandWin83ShortPath(child));
+  }
+  return false;
 }
 
 function isStrictSubPath(parent: string, child: string): boolean {
@@ -154,9 +194,9 @@ function isStrictSubPath(parent: string, child: string): boolean {
 
 /** Verifies every existing segment from `rootDir` down to `targetPath` is free of symlinks/junctions. */
 async function assertNoSymlinkBetween(rootDir: string, targetPath: string): Promise<void> {
-  const absRoot = resolve(rootDir);
-  const absTarget = resolve(targetPath);
-  if (!isSubPath(absRoot, absTarget)) {
+  const absRoot = expandWin83ShortPath(rootDir);
+  const absTarget = expandWin83ShortPath(targetPath);
+  if (!isSubPathLexical(absRoot, absTarget)) {
     throw new SokamiError(GitErrorCode.invalidArgs, `Path "${targetPath}" escapes root "${rootDir}"`);
   }
   const rootLst = await lstat(absRoot).catch(() => null);
@@ -393,9 +433,11 @@ export class GitService extends Service {
 
   private getManagedPoolRoot(projectId: ProjectId, mainRoot: string): string {
     const dataDir = this.deps.getDataDir?.();
-    return dataDir !== undefined && dataDir !== ""
-      ? join(dataDir, "worktrees", projectId)
-      : join(dirname(mainRoot), ".sokami-worktrees", projectId);
+    const rawPool =
+      dataDir !== undefined && dataDir !== ""
+        ? join(dataDir, "worktrees", projectId)
+        : join(dirname(mainRoot), ".sokami-worktrees", projectId);
+    return expandWin83ShortPath(rawPool);
   }
 
   private async requireRepoRoot(projectId: ProjectId, cwdOverride?: string): Promise<string> {

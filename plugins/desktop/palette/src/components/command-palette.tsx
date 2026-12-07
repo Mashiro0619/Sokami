@@ -269,7 +269,7 @@ export function CommandPalette({
       }}
       title={t("palette.dialog.title")}
       description={t("palette.dialog.placeholder")}
-      className="top-[max(44px,12dvh)] flex max-h-[calc(100dvh-max(60px,16dvh))] w-[min(640px,calc(100vw-2rem))] max-w-none translate-y-0 flex-col gap-0 sm:max-w-none"
+      className="top-[max(44px,12dvh)] flex max-h-[calc(100dvh-max(60px,16dvh))] w-[min(640px,calc(100vw-2rem))] max-w-none translate-y-0 flex-col gap-0 shadow-2xl sm:max-w-none"
     >
       <Command
         shouldFilter
@@ -312,7 +312,7 @@ export function CommandPalette({
           }}
           placeholder={t("palette.dialog.placeholder")}
         />
-        <CommandList className="max-h-[min(24rem,calc(100dvh-11rem))]">
+        <CommandList className="max-h-[min(28rem,calc(100dvh-11rem))]">
           <CommandEmpty>{t("palette.dialog.empty")}</CommandEmpty>
 
           <CommandGroup heading={t("palette.dialog.groupCommands")}>
@@ -326,7 +326,11 @@ export function CommandPalette({
                 <span className="truncate">{cmd.title}</span>
                 {cmd.keys[0] !== undefined ? (
                   <CommandShortcut>
-                    <Kbd>{cmd.keys[0]}</Kbd>
+                    <KbdGroup>
+                      {cmd.keys[0].split("+").map((part) => (
+                        <Kbd key={part}>{part}</Kbd>
+                      ))}
+                    </KbdGroup>
                   </CommandShortcut>
                 ) : null}
               </CommandItem>
@@ -552,7 +556,13 @@ export function CommandPalette({
               <span>{t("palette.dialog.navClose")}</span>
             </span>
           </div>
-          {openShortcut !== "" ? <Kbd>{openShortcut}</Kbd> : null}
+          {openShortcut !== "" ? (
+            <KbdGroup>
+              {openShortcut.split("+").map((part) => (
+                <Kbd key={part}>{part}</Kbd>
+              ))}
+            </KbdGroup>
+          ) : null}
         </div>
       </Command>
     </CommandDialog>

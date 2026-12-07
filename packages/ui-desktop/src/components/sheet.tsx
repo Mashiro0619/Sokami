@@ -78,12 +78,12 @@ function SheetContent({
   )) {
   const sideClasses =
     side === "bottom"
-      ? "inset-x-0 bottom-0 h-auto max-h-[calc(100dvh-2.5rem)] border-t data-starting-style:translate-y-10 data-ending-style:translate-y-10"
+      ? "inset-x-0 bottom-0 h-auto max-h-[calc(100dvh-2.5rem)] data-starting-style:translate-y-10 data-ending-style:translate-y-10"
       : side === "top"
-        ? "inset-x-0 top-8 h-auto max-h-[calc(100dvh-2.5rem)] border-b data-starting-style:-translate-y-10 data-ending-style:-translate-y-10"
+        ? "inset-x-0 top-8 h-auto max-h-[calc(100dvh-2.5rem)] data-starting-style:-translate-y-10 data-ending-style:-translate-y-10"
         : side === "left"
-          ? "top-8 bottom-0 left-0 w-3/4 max-w-[calc(100vw-3rem)] border-t border-r sm:max-w-sm data-starting-style:-translate-x-10 data-ending-style:-translate-x-10"
-          : "top-8 right-0 bottom-0 w-3/4 max-w-[calc(100vw-3rem)] border-t border-l sm:max-w-sm data-starting-style:translate-x-10 data-ending-style:translate-x-10";
+          ? "top-8 bottom-0 left-0 w-3/4 max-w-[calc(100vw-3rem)] sm:max-w-sm data-starting-style:-translate-x-10 data-ending-style:-translate-x-10"
+          : "top-8 right-0 bottom-0 w-3/4 max-w-[calc(100vw-3rem)] sm:max-w-sm data-starting-style:translate-x-10 data-ending-style:translate-x-10";
   return (
     <SheetPortal keepMounted={keepMounted}>
       <SheetOverlay {...(overlayClassName === undefined ? {} : { className: overlayClassName })} />
@@ -121,7 +121,13 @@ function SheetContent({
 }
 
 function SheetHeader({ className, ...props }: React.ComponentProps<"div">) {
-  return <div data-slot="sheet-header" className={cn("flex flex-col gap-1.5 p-6", className)} {...props} />;
+  return (
+    <div
+      data-slot="sheet-header"
+      className={cn("flex flex-col gap-1.5 p-6 in-has-data-[slot=sheet-close]:pr-12", className)}
+      {...props}
+    />
+  );
 }
 
 function SheetFooter({ className, ...props }: React.ComponentProps<"div">) {

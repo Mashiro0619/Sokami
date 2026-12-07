@@ -147,6 +147,9 @@ function GitFileRow({
 }: FileRowProps) {
   const letter = statusLetter(entry.status);
   const label = statusLabel(t, entry.status);
+  const slash = Math.max(entry.path.lastIndexOf("/"), entry.path.lastIndexOf("\\"));
+  const dirPart = slash >= 0 ? entry.path.slice(0, slash + 1) : "";
+  const namePart = slash >= 0 ? entry.path.slice(slash + 1) : entry.path;
   return (
     <Item
       size="xs"
@@ -181,7 +184,10 @@ function GitFileRow({
             </TooltipTrigger>
             <TooltipContent>{label}</TooltipContent>
           </Tooltip>
-          <span className="min-w-0 flex-1 truncate font-mono text-xs">{entry.path}</span>
+          <span title={entry.path} className="flex min-w-0 flex-1 items-baseline overflow-hidden font-mono text-xs">
+            {dirPart !== "" ? <span className="min-w-0 truncate text-muted-foreground">{dirPart}</span> : null}
+            <span className="max-w-full shrink-0 truncate">{namePart}</span>
+          </span>
         </Button>
       </ItemContent>
 
@@ -233,6 +239,7 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
   const [diffMode, setDiffMode] = useState<DiffViewMode>("unified");
   const [loadingStatus, setLoadingStatus] = useState(false);
   const [loadingDiff, setLoadingDiff] = useState(false);
+  const loadingDiffSlow = useLasting(loadingDiff);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const loadingStatusSlow = useLasting(loadingStatus);
   const commitSlow = useLasting(busyAction === "commit");
@@ -640,7 +647,7 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
       </div>
 
       {/* Sub-view navigation tabs */}
-      <div className="flex shrink-0 items-center overflow-x-auto scroll-fade-x border-b border-border bg-muted/20 px-3 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <div className="flex shrink-0 items-center overflow-x-auto scroll-fade-x no-scrollbar border-b border-border bg-muted/20 px-3 py-1.5">
         <Tabs
           value={subView}
           onValueChange={(next) => {
@@ -672,50 +679,53 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
       {/* Sub-view 1: Changes */}
       {subView === "changes" ? (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          {/* Commit composer */}
-          <div className="shrink-0 space-y-2 border-b border-border px-3 py-2.5">
-            <Textarea
-              value={commitMessage}
-              onChange={(event) => setCommitMessage(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-                if (
-                  (event.ctrlKey || event.metaKey) &&
-                  event.key === "Enter" &&
-                  hasStaged &&
-                  commitMessage.trim() !== ""
-                ) {
-                  event.preventDefault();
-                  void handleCommit();
-                }
-              }}
-              placeholder={t("git.commit.placeholder")}
-              rows={2}
-              className="min-h-14 resize-none text-xs"
-            />
-            <div className="flex items-center justify-between gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                disabled={!connected || !hasStaged || generatingMessage || busyAction !== null}
-                onClick={() => void handleGenerateMessage()}
-              >
-                {generatingMessage ? <Spinner className="size-3" /> : <Sparkles className="size-3" />}
-                <span>{generatingMessage ? t("git.commit.generating") : t("git.commit.generate")}</span>
-              </Button>
-              <Button
-                type="button"
-                variant="default"
-                size="xs"
-                disabled={!connected || !hasStaged || commitMessage.trim() === "" || busyAction !== null}
-                onClick={() => void handleCommit()}
-              >
-                {commitSlow ? <Spinner className="size-3" /> : <Check className="size-3" />}
-                <span>{busyAction === "commit" ? t("git.commit.submitting") : t("git.commit.submit")}</span>
-              </Button>
+          {/* Commit composer — hidden when working tree is clean */}
+          {status === null || totalChanges > 0 ? (
+            <div className="shrink-0 space-y-2 border-b border-border px-3 py-2.5">
+              <Textarea
+                aria-label={t("git.commit.placeholder")}
+                value={commitMessage}
+                onChange={(event) => setCommitMessage(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                  if (
+                    (event.ctrlKey || event.metaKey) &&
+                    event.key === "Enter" &&
+                    hasStaged &&
+                    commitMessage.trim() !== ""
+                  ) {
+                    event.preventDefault();
+                    void handleCommit();
+                  }
+                }}
+                placeholder={t("git.commit.placeholder")}
+                rows={2}
+                className="min-h-14 resize-none text-xs"
+              />
+              <div className="flex items-center justify-between gap-2">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="xs"
+                  disabled={!connected || !hasStaged || generatingMessage || busyAction !== null}
+                  onClick={() => void handleGenerateMessage()}
+                >
+                  {generatingMessage ? <Spinner className="size-3" /> : <Sparkles className="size-3" />}
+                  <span>{generatingMessage ? t("git.commit.generating") : t("git.commit.generate")}</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="default"
+                  size="xs"
+                  disabled={!connected || !hasStaged || commitMessage.trim() === "" || busyAction !== null}
+                  onClick={() => void handleCommit()}
+                >
+                  {commitSlow ? <Spinner className="size-3" /> : <Check className="size-3" />}
+                  <span>{busyAction === "commit" ? t("git.commit.submitting") : t("git.commit.submit")}</span>
+                </Button>
+              </div>
             </div>
-          </div>
+          ) : null}
 
           {/* File lists + Diff */}
           {status !== null && totalChanges === 0 ? (
@@ -881,7 +891,7 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
 
                       {loadingDiff ? (
                         <div className="flex flex-1 items-center justify-center">
-                          <Spinner className="size-4" />
+                          {loadingDiffSlow ? <Spinner className="size-4" /> : null}
                         </div>
                       ) : diffResult?.binary === true ? (
                         <Empty className="flex-1 border-0">
@@ -964,6 +974,7 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
         <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
           <div className="flex items-center gap-2">
             <Input
+              aria-label={t("git.branch.createPlaceholder")}
               value={newBranchName}
               onChange={(event) => setNewBranchName(event.target.value)}
               onKeyDown={(event) => {

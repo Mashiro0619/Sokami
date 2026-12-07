@@ -4,8 +4,17 @@
   "private": true,
   "type": "module",
   "main": "out/main/index.js",
-  "description": "Sokami",
+  "description": "Plugin-first agent harness",
   "author": "Mashiro",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Mashiro0619/Sokami.git",
+    "directory": "apps/desktop"
+  },
+  "homepage": "https://github.com/Mashiro0619/Sokami#readme",
+  "bugs": {
+    "url": "https://github.com/Mashiro0619/Sokami/issues"
+  },
   "scripts": {
     "dev": "electron-vite dev --watch",
     "build": "electron-vite build",

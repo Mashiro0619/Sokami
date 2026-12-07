@@ -218,7 +218,7 @@
 
 | 插槽 | 基数 | 位置 | 给注册者的数据 |
 |---|---|---|---|
-| `composer.header` | 有序列表 | 容器顶部附着内凹托盘（`mx-4`，左右自适应同行排布，全宽项自动换行分隔，`empty:hidden`），按 `order` 排列 | 位置、布局（`"hero" \| "docked"`） |
+| `composer.header` | 有序列表 | 容器顶部附着内凹托盘（`mx-4.5`，与主体 `rounded-2xl` 圆角切线对齐；左右自适应同行排布，全宽项自动换行分隔，`empty:hidden`），按 `order` 排列 | 位置、布局（`"hero" \| "docked"`） |
 | `composer.controls` | 有序列表 | 控件行，发送按钮左边，按 `order` 从左到右 | 位置 |
 | `composer.notice` | 有序列表 | 容器上方，按 `order` 自上而下 | 位置 |
 
@@ -231,7 +231,7 @@ interface ComposerControlProps { target: Target }
 interface ComposerNoticeProps { target: Target; focusInput(): void }
 ```
 
-- `composer.controls` 的项是高 28px 的 `outline rounded-full` 胶囊控件（搭配左侧圆形 `+` 附件按钮），不撑高控件行，窄窗自动换行。它们的浮层向上弹出。
+- `composer.controls` 的项是高 28px 的无边框 `ghost rounded-full` 柔底悬停胶囊控件（搭配左侧圆形 `+` 附件按钮；高风险权限模式叠加 `warning`/`destructive` 语义淡底），不撑高控件行，窄窗自动换行。它们的浮层向上弹出。
 - 文字可以截断的项允许自己窄于内容（`min-w-0`），并把收缩系数设得远大于状态提示的 1（模型选择器用 1000）：控件行不够宽时它先于状态提示让出宽度。文字不能截断的项不收缩。
 - `composer.notice` 的项渲染一个 Alert，或者什么都不渲染。提示条不遮挡文本区，也不阻止输入。
 - `focusInput()` 把焦点放到文本区。提示条里通向别的视图的按钮在离开之前调用它：提示条在回来时可能已经不在了，而[回到工作台时焦点还给离开时有焦点的元素](../shell/README.md)，这样回来时焦点在文本区，不落到侧栏开关上。

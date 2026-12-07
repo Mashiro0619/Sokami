@@ -171,7 +171,11 @@ test("text, status, and focus ring tokens satisfy WCAG 2.1 AA contrast ratios", 
     ["light destructive / destructive-10", lDestructive, mixRgb(lDestructive, lBg, 0.1), 4.5],
     ["light destructive / destructive-20", lDestructive, mixRgb(lDestructive, lBg, 0.2), 4.5],
     ["light success / background", lSuccess, lBg, 4.5],
+    ["light success / success-10", lSuccess, mixRgb(lSuccess, lBg, 0.1), 4.5],
+    ["light success / success-20", lSuccess, mixRgb(lSuccess, lBg, 0.2), 4.5],
     ["light warning / background", lWarning, lBg, 4.5],
+    ["light warning / warning-10", lWarning, mixRgb(lWarning, lBg, 0.1), 4.5],
+    ["light warning / warning-20", lWarning, mixRgb(lWarning, lBg, 0.2), 4.5],
     ["light link / background", lLink, lBg, 4.5],
     ["light ring / background", lRing, lBg, 3.0],
     ["light ring / sidebar", lRing, lSidebar, 3.0],
@@ -182,6 +186,7 @@ test("text, status, and focus ring tokens satisfy WCAG 2.1 AA contrast ratios", 
 
   const dBg = parseHex(dark.get("--background"), "dark --background");
   const dCard = parseHex(dark.get("--card"), "dark --card");
+  const dPopover = parseHex(dark.get("--popover"), "dark --popover");
   const dMuted = parseHex(dark.get("--muted"), "dark --muted");
   const dAccent = parseHex(dark.get("--accent"), "dark --accent");
   const dFg = parseHex(dark.get("--foreground"), "dark --foreground");
@@ -196,9 +201,11 @@ test("text, status, and focus ring tokens satisfy WCAG 2.1 AA contrast ratios", 
     ["dark foreground / accent", dFg, dAccent, 4.5],
     ["dark muted-foreground / background", dMutedFg, dBg, 4.5],
     ["dark muted-foreground / card", dMutedFg, dCard, 4.5],
+    ["dark muted-foreground / popover", dMutedFg, dPopover, 4.5],
     ["dark muted-foreground / muted", dMutedFg, dMuted, 4.5],
     ["dark muted-foreground / accent", dMutedFg, dAccent, 4.5],
     ["dark destructive / card", dDestructive, dCard, 4.5],
+    ["dark destructive / popover", dDestructive, dPopover, 4.5],
     ["dark destructive / destructive-20", dDestructive, mixRgb(dDestructive, dCard, 0.2), 4.5],
     ["dark success / card", dSuccess, dCard, 4.5],
     ["dark warning / card", dWarning, dCard, 4.5],
@@ -335,4 +342,12 @@ test("typeset.css provides append-safe .typeset base and Sokami chat/compact/doc
   assert.ok(typesetCss.includes(".typeset-compact {"));
   assert.ok(typesetCss.includes(".typeset-docs {"));
   assert.ok(typesetCss.includes(".typeset-scroll"));
+});
+
+test("streaming message enter animation avoids forwards/both fill-mode so GPU layers release cleanly", () => {
+  const rule = css.match(/\[data-message-enter="true"\]\s*\{([^}]*)\}/);
+  assert.ok(rule !== null, 'expected [data-message-enter="true"] rule in theme.css');
+  const decl = rule[1] ?? "";
+  assert.match(decl, /\bbackwards\b/);
+  assert.doesNotMatch(decl, /\b(both|forwards)\b/);
 });

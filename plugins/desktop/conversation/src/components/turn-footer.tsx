@@ -40,7 +40,15 @@ const REASONING = {
   max: "conversation.reasoning.max",
 } as const satisfies Record<AssistantMessageItem["request"]["reasoning"], string>;
 
-const MODEL_LIST_FORMAT = new Intl.ListFormat("zh-CN", { type: "conjunction", style: "narrow" });
+function formatModelList(models: readonly string[]): string {
+  const locale =
+    typeof document !== "undefined" && document.documentElement.lang !== "" ? document.documentElement.lang : undefined;
+  try {
+    return new Intl.ListFormat(locale, { type: "conjunction", style: "narrow" }).format(models);
+  } catch {
+    return models.join(", ");
+  }
+}
 
 /** The model's name as a text button; what the request was made with shows in a HoverCard when pointing or focusing. */
 function ModelInfo({
@@ -167,8 +175,8 @@ function TurnUsagePopover({ usage, t }: { usage: TurnUsageSummary; t: Translate 
           {usage.models.length > 0 ? (
             <>
               <dt className="text-muted-foreground">{t("conversation.stats.modelLabel")}</dt>
-              <dd className="min-w-0 text-right font-medium break-words text-foreground">
-                {MODEL_LIST_FORMAT.format(usage.models)}
+              <dd className="min-w-0 text-right font-normal break-words text-foreground">
+                {formatModelList(usage.models)}
               </dd>
             </>
           ) : null}
@@ -405,14 +413,19 @@ export function TurnFooter({
             </MessageFooter>
           ) : null}
           {info !== null || showTurnUsage ? (
-            <div className="ml-auto flex min-w-0 items-center gap-1">
+            <div
+              className={cn(
+                "ml-auto flex min-w-0 items-center gap-1 transition-colors",
+                !last && "text-muted-foreground/75 group-hover/turn:text-muted-foreground",
+              )}
+            >
               {showTurnUsage && turnUsage !== null ? <TurnUsagePopover usage={turnUsage} t={t} /> : null}
               {showTurnUsage && info !== null ? <span aria-hidden="true">·</span> : null}
               {info !== null ? (
                 <>
                   <ModelInfo item={info.item} turnUsage={turnUsage} t={t} />
                   <span aria-hidden="true">·</span>
-                  <span className="shrink-0">{formatDuration(info.durationMs)}</span>
+                  <span className="shrink-0 tabular-nums">{formatDuration(info.durationMs)}</span>
                 </>
               ) : null}
             </div>

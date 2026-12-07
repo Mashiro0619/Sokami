@@ -289,7 +289,7 @@ export default function XtermSurface({
     });
     themeObserver.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["class", "style"],
+      attributeFilter: ["class", "style", "data-base-color"],
     });
 
     return () => {

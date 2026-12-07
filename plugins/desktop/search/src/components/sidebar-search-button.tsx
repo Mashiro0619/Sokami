@@ -21,16 +21,16 @@ export function SidebarSearchButton({ t, dismissSidebar, useOpenCommand, onOpen 
     <Button
       type="button"
       variant="ghost"
-      className="group/search h-8 w-full justify-start gap-2 rounded-lg px-2 text-ui-sm font-normal text-sidebar-foreground hover:bg-muted dark:hover:bg-muted hover:text-sidebar-foreground"
+      className="group/search h-8 w-full justify-start gap-2 rounded-lg px-2 text-ui-sm font-normal text-sidebar-foreground hover:bg-sidebar-accent/55 hover:text-sidebar-foreground focus-visible:ring-inset focus-visible:ring-sidebar-ring/35 dark:hover:bg-sidebar-accent/55"
       onClick={() => {
         dismissSidebar();
         onOpen();
       }}
     >
-      <Search className="size-4 text-muted-foreground" />
-      <span className="flex-1 text-left">{t("search.sidebar.button")}</span>
+      <Search className="size-4 shrink-0 text-muted-foreground" />
+      <span className="min-w-0 flex-1 truncate text-left">{t("search.sidebar.button")}</span>
       {shortcut !== "" ? (
-        <KbdGroup className="opacity-0 transition-opacity group-hover/search:opacity-100 group-focus-visible/search:opacity-100">
+        <KbdGroup className="shrink-0 opacity-0 transition-opacity duration-100 group-hover/search:opacity-100 group-focus-visible/search:opacity-100">
           {shortcut.split("+").map((part) => (
             <Kbd key={part}>{part}</Kbd>
           ))}

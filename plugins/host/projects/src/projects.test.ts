@@ -78,7 +78,7 @@ const INVALID = Symbol("invalid params");
 const realFs: FolderFs = { stat, realpath };
 
 async function mount(t: TestContext, config: { folderCheckTimeoutMs?: number } = {}): Promise<Harness> {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "sokami-host-projects-")));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "sokami-host-projects-")));
   const folders = join(root, "folders");
   mkdirSync(folders);
   const ctx = new Context();

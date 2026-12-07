@@ -9,9 +9,10 @@ import { MessageScroller, MessageScrollerProvider } from "@sokami/ui-desktop/com
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@sokami/ui-desktop/components/resizable";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Details } from "@sokami/ui-desktop/composed/details";
+import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { cn } from "@sokami/ui-desktop/lib/utils";
-import { CircleAlert } from "lucide-react";
+import { CircleAlert, X } from "lucide-react";
 import { useLayoutEffect, useState } from "react";
 import type { MainProps } from "../entries.ts";
 import { loadFailure } from "../errors.ts";
@@ -359,8 +360,31 @@ function ConversationPane({
         />
       ) : (
         <>
-          <header className="flex h-11 shrink-0 items-center justify-end px-4 text-muted-foreground">
+          <header
+            className={cn(
+              "flex h-11 shrink-0 items-center justify-end px-4 text-muted-foreground transition-colors",
+              splitMode && "px-3",
+              splitMode &&
+                (!active
+                  ? "bg-sidebar/85 dark:bg-muted/25"
+                  : "shadow-[inset_0_2px_0_0_color-mix(in_oklab,var(--foreground)_38%,transparent)]"),
+            )}
+          >
             <div data-slot="main-actions" className="flex h-full shrink-0 items-center gap-1">
+              {splitMode && paneId === "secondary" ? (
+                <IconActionButton
+                  tooltip={props.t("conversation.split.close")}
+                  side="bottom"
+                  sideOffset={6}
+                  className="shrink-0 text-muted-foreground hover:text-foreground"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    props.onCloseSplit();
+                  }}
+                >
+                  <X className="size-4" />
+                </IconActionButton>
+              ) : null}
               {actionsGroup === "none"
                 ? null
                 : actionsGroup === "all"
@@ -417,7 +441,7 @@ export function MainArea(props: MainProps) {
       <ResizablePanelGroup orientation={verticalSplit ? "vertical" : "horizontal"} className="min-h-0 min-w-0">
         <ResizablePanel
           id="primary"
-          minSize={splitMode ? (verticalSplit ? "28%" : 320) : 0}
+          minSize={splitMode ? (verticalSplit ? 180 : 320) : 0}
           className="min-h-0 min-w-0 overflow-hidden"
         >
           <ConversationPane
@@ -438,7 +462,7 @@ export function MainArea(props: MainProps) {
             <ResizablePanel
               id="secondary"
               defaultSize="50%"
-              minSize={verticalSplit ? "28%" : 320}
+              minSize={verticalSplit ? 180 : 320}
               className="min-h-0 min-w-0 overflow-hidden"
             >
               <ConversationPane

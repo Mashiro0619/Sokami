@@ -384,7 +384,7 @@ export function DiffView({
     onAddComment(selection);
   };
 
-  const codeCellClass = wrap ? "whitespace-pre-wrap break-all" : "whitespace-pre";
+  const codeCellClass = wrap ? "whitespace-pre-wrap wrap-break-word" : "whitespace-pre";
   const tableAriaLabel = filePath !== undefined && filePath !== "" ? filePath : undefined;
 
   const renderHunkHeaderBar = (hunkIndex: number, group: (typeof prepared)[number]) => (
@@ -420,7 +420,7 @@ export function DiffView({
         variant="secondary"
         size="icon-xs"
         aria-label={addCommentLabel ?? `${target.side === "old" ? "-" : "+"}${target.line}`}
-        className="absolute top-0.5 left-1/2 z-10 size-4 -translate-x-1/2 rounded-sm p-0 opacity-0 shadow-xs transition-opacity after:absolute after:-inset-1 after:content-[''] group-hover/diff-row:opacity-100 focus-visible:opacity-100"
+        className="pointer-events-none absolute top-0.5 left-1/2 z-[5] size-4 -translate-x-1/2 rounded-sm p-0 opacity-0 shadow-xs transition-opacity after:absolute after:-inset-1 after:content-[''] group-hover/diff-row:pointer-events-auto group-hover/diff-row:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100"
         onClick={(event) => {
           event.stopPropagation();
           triggerComment(target);
@@ -488,7 +488,7 @@ export function DiffView({
         <td
           className={cn(
             isOld && "border-r border-border/70",
-            "pr-2.5 pl-1 align-top break-all whitespace-pre-wrap select-text",
+            "pr-2.5 pl-1 align-top whitespace-pre-wrap wrap-break-word select-text",
             cell === null ? "bg-muted/35" : rowBgClass(cell.kind, selected),
           )}
         >
@@ -535,7 +535,7 @@ export function DiffView({
                 <div
                   style={lineColStyle}
                   className={cn(
-                    "shrink-0 border-r border-border/50 bg-background text-right text-xs leading-5 tabular-nums select-none @[220px]:sticky @[220px]:left-0 @[220px]:z-10",
+                    "shrink-0 border-r border-border/50 bg-background text-right text-xs leading-5 tabular-nums select-none @[220px]:sticky @[220px]:left-0 @[220px]:z-[5]",
                   )}
                 >
                   <div className={cn("size-full", gutterBg)}>
@@ -556,7 +556,7 @@ export function DiffView({
                 </div>
                 <div
                   style={{ ...splitSignColStyle, left: signOffset }}
-                  className="shrink-0 bg-background text-center leading-5 select-none @[220px]:sticky @[220px]:z-10"
+                  className="shrink-0 bg-background text-center leading-5 select-none @[220px]:sticky @[220px]:z-[5]"
                 >
                   <div className={cn("relative size-full px-0.5", bg, signColor)}>
                     {showComment ? renderAddCommentButton(target) : null}

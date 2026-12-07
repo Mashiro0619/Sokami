@@ -62,25 +62,28 @@ export function SwarmComposerBadge({ target, t, useView, useSessions, onOpen }: 
         render={
           <Button
             type="button"
-            variant="outline"
+            variant="ghost"
             size="xs"
             data-swarm-composer-badge="true"
             onClick={() => onOpen(target.sessionId)}
-            className="gap-1.5"
+            className="h-6 gap-1.5 rounded-md px-1.5 text-xs font-normal text-muted-foreground hover:bg-accent hover:text-foreground"
           >
             <Users className="size-3.5 text-muted-foreground" aria-hidden="true" />
-            <span>{t("swarm.badge.summary", { members: snap.stats.totalMembers })}</span>
+            <span className="tabular-nums">{t("swarm.badge.summary", { members: snap.stats.totalMembers })}</span>
             {snap.team.status === "closed" ? (
-              <Badge variant="secondary" className="h-4 px-1 text-xs">
+              <Badge variant="secondary" className="h-5 px-1.5 text-[11px] leading-none font-normal tabular-nums">
                 {t("swarm.badge.closed")}
               </Badge>
             ) : snap.stats.workingCount > 0 ? (
-              <Badge variant="default" className="h-4 px-1 text-xs">
+              <Badge
+                variant="secondary"
+                className="h-5 px-1.5 text-[11px] leading-none font-normal text-foreground tabular-nums"
+              >
                 {t("swarm.badge.working", { count: snap.stats.workingCount })}
               </Badge>
             ) : null}
             {pendingApprovals > 0 ? (
-              <Badge variant="destructive" className="h-4 px-1 text-xs">
+              <Badge variant="destructive" className="h-5 px-1.5 text-[11px] leading-none font-normal tabular-nums">
                 {t("swarm.badge.approvals", { count: pendingApprovals })}
               </Badge>
             ) : null}

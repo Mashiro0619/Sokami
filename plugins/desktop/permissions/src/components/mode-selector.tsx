@@ -11,14 +11,18 @@ import { Button } from "@sokami/ui-desktop/components/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@sokami/ui-desktop/components/dropdown-menu";
 import { toast } from "@sokami/ui-desktop/components/sonner";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { cn } from "@sokami/ui-desktop/lib/utils";
-import { ChevronDown, ClipboardList, Shield, ShieldAlert, ShieldCheck, ShieldQuestion } from "lucide-react";
-import { useState } from "react";
+import { ChevronDown, Compass, FolderCheck, Hand, Sparkles, Zap } from "lucide-react";
+import { Fragment, useState } from "react";
 import { draftScopeKey, type PermissionsStore } from "../store.ts";
 import { type HighRiskPermissionMode, RiskConfirmDialog } from "./risk-confirm-dialog.tsx";
 
@@ -73,31 +77,67 @@ function extractCeilingError(err: unknown): { isCeiling: boolean; ceiling?: Perm
   return isPermissionMode(rawCeiling) ? { isCeiling: true, ceiling: rawCeiling } : { isCeiling: true };
 }
 
-const MODES: readonly {
-  mode: PermissionMode;
-  highRisk?: boolean;
-  tint: string;
-}[] = [
-  { mode: "plan", tint: "text-link" },
-  { mode: "ask", tint: "text-muted-foreground" },
-  { mode: "workspace_auto", tint: "text-foreground" },
-  { mode: "auto_review", highRisk: true, tint: "text-warning" },
-  { mode: "full_access", highRisk: true, tint: "text-destructive" },
+interface ModeMeta {
+  readonly mode: PermissionMode;
+  readonly highRisk?: boolean;
+  /** Icon & label tint when shown as the active composer trigger pill. */
+  readonly triggerTint: string;
+  /** Restrained menu icon tint: daily modes stay calm monochrome and brighten on active/hover. */
+  readonly menuIconTint: string;
+  readonly separatorBefore?: boolean;
+  readonly tagClassName?: string;
+}
+
+const MODES: readonly ModeMeta[] = [
+  {
+    mode: "plan",
+    triggerTint: "text-link",
+    menuIconTint: "text-link",
+    tagClassName: "bg-link/12 text-link",
+  },
+  {
+    mode: "ask",
+    triggerTint: "text-muted-foreground",
+    menuIconTint:
+      "text-muted-foreground transition-colors group-data-checked/mode:text-foreground group-data-highlighted/mode:text-foreground",
+    separatorBefore: true,
+  },
+  {
+    mode: "workspace_auto",
+    triggerTint: "text-foreground",
+    menuIconTint:
+      "text-muted-foreground transition-colors group-data-checked/mode:text-foreground group-data-highlighted/mode:text-foreground",
+  },
+  {
+    mode: "auto_review",
+    highRisk: true,
+    triggerTint: "text-warning",
+    menuIconTint:
+      "text-muted-foreground transition-colors group-data-checked/mode:text-foreground group-data-highlighted/mode:text-foreground",
+  },
+  {
+    mode: "full_access",
+    highRisk: true,
+    triggerTint: "text-destructive",
+    menuIconTint: "text-destructive",
+    separatorBefore: true,
+    tagClassName: "bg-destructive/12 text-destructive",
+  },
 ];
 
 function ModeIcon({ mode, className }: { mode: PermissionMode; className?: string }) {
   const cls = cn("size-3.5 shrink-0", className);
   switch (mode) {
     case "plan":
-      return <ClipboardList className={cls} aria-hidden="true" />;
+      return <Compass className={cls} aria-hidden="true" />;
     case "ask":
-      return <ShieldQuestion className={cls} aria-hidden="true" />;
+      return <Hand className={cls} aria-hidden="true" />;
     case "workspace_auto":
-      return <Shield className={cls} aria-hidden="true" />;
+      return <FolderCheck className={cls} aria-hidden="true" />;
     case "auto_review":
-      return <ShieldCheck className={cls} aria-hidden="true" />;
+      return <Sparkles className={cls} aria-hidden="true" />;
     case "full_access":
-      return <ShieldAlert className={cls} aria-hidden="true" />;
+      return <Zap className={cls} aria-hidden="true" />;
   }
 }
 
@@ -129,7 +169,11 @@ export function ModeSelector({
   const [confirmMode, setConfirmMode] = useState<HighRiskPermissionMode | null>(null);
   const [switching, setSwitching] = useState(false);
 
-  const activeMeta = MODES.find((m) => m.mode === activeMode) ?? { mode: "workspace_auto", tint: "text-foreground" };
+  const activeMeta = MODES.find((m) => m.mode === activeMode) ?? {
+    mode: "workspace_auto",
+    triggerTint: "text-foreground",
+    menuIconTint: "text-foreground",
+  };
 
   const applyMode = async (next: PermissionMode, acknowledgeAfter = false): Promise<void> => {
     if (sessionId === undefined) {
@@ -173,35 +217,62 @@ export function ModeSelector({
   return (
     <>
       <DropdownMenu open={open} onOpenChange={setOpen}>
-        <DropdownMenuTrigger
-          render={
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={!connected || switching}
-              aria-label={`${t("permissions.mode.label")}: ${t(`permissions.mode.${activeMode}`)}`}
-              className={cn(
-                "gap-1.5 rounded-full px-3 text-xs font-normal",
-                activeMode === "full_access" && "border-destructive/50",
-                activeMode === "auto_review" && "border-warning/50",
-                activeMeta.tint,
-              )}
-            >
-              <ModeIcon mode={activeMode} />
-              <span>{t(`permissions.mode.${activeMode}.short`)}</span>
-              <ChevronDown className="size-3.5 text-muted-foreground" aria-hidden="true" />
-            </Button>
-          }
-        />
-        <DropdownMenuContent align="start" side="top" className="w-76">
+        <Tooltip open={open ? false : undefined}>
+          <TooltipTrigger render={<span className="inline-flex shrink-0" />}>
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={!connected || switching}
+                  aria-label={`${t("permissions.mode.label")}: ${t(`permissions.mode.${activeMode}`)}`}
+                  className={cn(
+                    "gap-1.5 rounded-full px-2.5 text-xs font-normal hover:bg-secondary/85 aria-expanded:bg-secondary/85 dark:hover:bg-secondary/70",
+                    activeMode === "full_access" &&
+                      "bg-destructive/10 hover:bg-destructive/15 aria-expanded:bg-destructive/15 dark:hover:bg-destructive/20",
+                    activeMode === "auto_review" &&
+                      "bg-warning/10 hover:bg-warning/15 aria-expanded:bg-warning/15 dark:hover:bg-warning/20",
+                    activeMeta.triggerTint,
+                  )}
+                >
+                  <ModeIcon mode={activeMode} />
+                  <span>{t(`permissions.mode.${activeMode}.short`)}</span>
+                  <ChevronDown
+                    className={cn(
+                      "size-3 text-muted-foreground/80 transition-transform duration-150",
+                      open && "rotate-180",
+                    )}
+                    aria-hidden="true"
+                  />
+                </Button>
+              }
+            />
+          </TooltipTrigger>
+          <TooltipContent side="top" sideOffset={6}>
+            {t("permissions.mode.label")}
+          </TooltipContent>
+        </Tooltip>
+        <DropdownMenuContent
+          align="start"
+          alignOffset={-6}
+          side="top"
+          sideOffset={8}
+          className="w-max min-w-[296px] max-w-[min(23rem,calc(100vw-2rem))] rounded-2xl p-1.5 shadow-xl"
+        >
+          <DropdownMenuGroup>
+            <DropdownMenuLabel className="px-2.5 pt-1.5 pb-1 text-[11px] leading-4 font-normal text-muted-foreground">
+              {t("permissions.mode.label")}
+            </DropdownMenuLabel>
+          </DropdownMenuGroup>
           {ceiling !== undefined ? (
-            <div className="border-b border-border/60 px-2.5 py-1.5 text-xs leading-snug text-muted-foreground">
+            <div className="mx-1 mb-1.5 w-0 min-w-[calc(100%-0.5rem)] rounded-lg bg-muted/65 px-2.5 py-1.5 text-[11px] leading-snug text-muted-foreground">
               {t("permissions.mode.ceilingHint", { mode: t(`permissions.mode.${ceiling}.short`) })}
             </div>
           ) : null}
           <DropdownMenuRadioGroup
             aria-label={t("permissions.mode.label")}
+            className="flex flex-col gap-0.5"
             value={activeMode}
             onValueChange={(value) => {
               const chosen = MODES.find((m) => m.mode === value)?.mode;
@@ -210,22 +281,55 @@ export function ModeSelector({
           >
             {MODES.map((entry) => {
               const exceedsCeiling = ceiling !== undefined && PERMISSION_RANK[entry.mode] > PERMISSION_RANK[ceiling];
+              const isFullAccess = entry.mode === "full_access";
+              const tagText =
+                entry.mode === "plan"
+                  ? t("permissions.mode.plan.tag")
+                  : entry.mode === "full_access"
+                    ? t("permissions.mode.full_access.tag")
+                    : null;
               return (
-                <DropdownMenuRadioItem
-                  key={entry.mode}
-                  value={entry.mode}
-                  disabled={exceedsCeiling}
-                  closeOnClick
-                  className="items-start py-2"
-                >
-                  <ModeIcon mode={entry.mode} className={cn("mt-0.5", entry.tint)} />
-                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="text-xs font-medium text-foreground">{t(`permissions.mode.${entry.mode}`)}</span>
-                    <span className="text-xs leading-snug text-muted-foreground">
-                      {t(`permissions.mode.${entry.mode}.desc`)}
-                    </span>
-                  </div>
-                </DropdownMenuRadioItem>
+                <Fragment key={entry.mode}>
+                  {entry.separatorBefore ? <DropdownMenuSeparator className="mx-2.5 my-1 bg-border/55" /> : null}
+                  <DropdownMenuRadioItem
+                    value={entry.mode}
+                    disabled={exceedsCeiling}
+                    closeOnClick
+                    className={cn(
+                      "group/mode items-center gap-3 rounded-[12px] py-2 pr-9 pl-2.5",
+                      "[&>[data-slot=dropdown-menu-radio-item-indicator]]:top-1/2 [&>[data-slot=dropdown-menu-radio-item-indicator]]:right-3 [&>[data-slot=dropdown-menu-radio-item-indicator]]:-translate-y-1/2",
+                      isFullAccess &&
+                        "focus:bg-destructive/10 focus:text-foreground data-checked:bg-destructive/10 data-highlighted:bg-destructive/10 data-highlighted:text-foreground dark:focus:bg-destructive/15 dark:data-checked:bg-destructive/15 dark:data-highlighted:bg-destructive/15 [&>[data-slot=dropdown-menu-radio-item-indicator]]:text-destructive",
+                    )}
+                  >
+                    <ModeIcon mode={entry.mode} className={cn("size-4 shrink-0", entry.menuIconTint)} />
+                    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={cn(
+                            "text-[13px] leading-[18px] font-normal text-foreground",
+                            isFullAccess && "text-destructive",
+                          )}
+                        >
+                          {t(`permissions.mode.${entry.mode}.short`)}
+                        </span>
+                        {tagText !== null ? (
+                          <span
+                            className={cn(
+                              "inline-flex h-4 shrink-0 items-center rounded-full px-1.5 text-[10px] leading-none font-normal",
+                              entry.tagClassName,
+                            )}
+                          >
+                            {tagText}
+                          </span>
+                        ) : null}
+                      </div>
+                      <span className="text-xs leading-4 text-muted-foreground">
+                        {t(`permissions.mode.${entry.mode}.hint`)}
+                      </span>
+                    </div>
+                  </DropdownMenuRadioItem>
+                </Fragment>
               );
             })}
           </DropdownMenuRadioGroup>

@@ -6,7 +6,7 @@
 // - Interactive approvals, ask_user, and propose_plan (keep/clear/revise + abort while queued)
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -1669,7 +1669,7 @@ test("steerSignal wakes pending ask_user, propose_plan, and manual approval wait
 });
 
 test("path allow_session authorizes sibling reads in same external dir without bypassing deny rules, and allow_always uses wildcard toolName", async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "sokami-perm-dir-"));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "sokami-perm-dir-")));
   const ws = join(root, "ws");
   const ext = join(root, "external-docs");
   mkdirSync(ws, { recursive: true });
@@ -2227,4 +2227,53 @@ test("command parser Wave 2B hardening: printf -v, per-command flags, globs/brac
   assert.equal(firstPending.canAlwaysAllow, false);
   env.service.respondApproval({ approvalId: firstPending.id, decision: "deny" });
   assert.equal((await p).decision, "deny");
+});
+
+test("Windows 8.3 short-path aliases cannot bypass path_prefix deny rules", async (t) => {
+  if (process.platform !== "win32") return;
+  const shortBase = "C:\\PROGRA~1";
+  let longBase: string;
+  try {
+    longBase = realpathSync.native(shortBase);
+  } catch {
+    return;
+  }
+  if (longBase.toLowerCase() === shortBase.toLowerCase()) return;
+
+  const env = await mountTestEnv(t);
+  const store = createPermissionStore(env.ctx.storage);
+  const sessionId = newId("ses");
+  const shortDir = join(shortBase, "SokamiShortPathProbe");
+  const longDir = join(longBase, "SokamiShortPathProbe");
+  const shortSecret = join(shortDir, "secret.txt");
+  const longSecret = join(longDir, "secret.txt");
+
+  store.addRule(
+    {
+      scope: "global",
+      projectId: null,
+      toolName: "*",
+      pattern: { kind: "path_prefix", path: longDir, access: "read" },
+      decision: "allow",
+      note: null,
+    },
+    Date.now(),
+  );
+  store.addRule(
+    {
+      scope: "global",
+      projectId: null,
+      toolName: "*",
+      pattern: { kind: "path_prefix", path: shortSecret, access: "any" },
+      decision: "deny",
+      note: null,
+    },
+    Date.now(),
+  );
+  store.addSessionAllowDir(sessionId, shortDir, "read");
+
+  assert.equal(store.matchPath("read", [longSecret], "read", null, sessionId, "k1"), "deny");
+  assert.equal(store.matchPath("read", [shortSecret], "read", null, sessionId, "k2"), "deny");
+  assert.equal(store.matchPath("read", [join(longDir, "public.txt")], "read", null, sessionId, "k3"), "allow");
+  assert.equal(store.hasSessionAllowDir(sessionId, [join(longDir, "public.txt")], "read"), true);
 });

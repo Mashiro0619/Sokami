@@ -12,7 +12,7 @@ function OtpSlot({ char, hasFakeCaret, isActive }: SlotProps) {
     <div
       data-slot="input-otp-slot"
       data-active={isActive}
-      className={`relative flex h-10 min-w-0 max-w-9.5 flex-1 items-center justify-center border-y border-r border-border bg-bg font-mono text-sm font-semibold text-fg uppercase transition-[border-color,box-shadow] duration-150 first:rounded-l-2xl first:border-l last:rounded-r-2xl ${
+      className={`relative flex h-10 min-w-0 max-w-9.5 flex-1 items-center justify-center border-y border-r border-border bg-bg font-mono text-sm font-medium text-fg uppercase transition-[border-color,box-shadow] duration-150 first:rounded-l-xl first:border-l last:rounded-r-xl ${
         isActive
           ? "z-10 border-accent ring-2 ring-accent/25 not-first:before:pointer-events-none not-first:before:absolute not-first:before:-inset-y-px not-first:before:-left-px not-first:before:w-px not-first:before:bg-accent"
           : ""
@@ -139,30 +139,30 @@ export function AuthScreen({
         <button
           type="button"
           onClick={onToggleLocale}
-          className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-surface px-3 text-xs font-medium text-fg transition hover:bg-surface-2"
+          className="inline-flex h-8 items-center gap-1.5 rounded-full bg-surface px-3 text-xs text-fg shadow-xs ring-1 ring-border transition hover:bg-surface-2"
         >
-          <Languages className="size-3.5" aria-hidden="true" />
+          <Languages className="size-3.5 text-muted" aria-hidden="true" />
           <span>{locale === "zh-CN" ? "EN" : "中文"}</span>
         </button>
         <button
           type="button"
           onClick={onToggleTheme}
           aria-label={theme === "dark" ? t("sidebar.themeLight") : t("sidebar.themeDark")}
-          className="inline-flex size-8 items-center justify-center rounded-full border border-border bg-surface text-fg transition hover:bg-surface-2"
+          className="inline-flex size-8 items-center justify-center rounded-full bg-surface text-fg shadow-xs ring-1 ring-border transition hover:bg-surface-2"
         >
           {theme === "dark" ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
         </button>
       </div>
 
       <div className="sw-safe-bottom flex flex-1 items-center justify-center">
-        <div className="w-full max-w-md rounded-3xl border border-border bg-surface p-4 shadow-xl sm:p-6">
+        <div className="w-full max-w-md rounded-3xl bg-surface p-5 shadow-2xl ring-1 ring-border sm:p-7">
           <div className="mb-6 flex flex-col items-center text-center">
             <SokamiLogo className="mb-3 h-7 w-auto text-fg" />
-            <h1 className="text-lg font-semibold text-fg">{t("app.name")}</h1>
+            <h1 className="text-lg font-normal tracking-[-0.01em] text-fg">{t("app.name")}</h1>
             <p className="mt-1 text-xs text-muted">{t("app.subtitle")}</p>
           </div>
 
-          <div role="tablist" className="mb-5 grid grid-cols-2 gap-1 rounded-2xl border border-border bg-bg p-1">
+          <div role="tablist" className="mb-5 grid grid-cols-2 gap-1 rounded-2xl bg-[var(--sw-seg-track)] p-1">
             <button
               type="button"
               role="tab"
@@ -171,8 +171,8 @@ export function AuthScreen({
                 setMode("pair");
                 setError(null);
               }}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition ${
-                mode === "pair" ? "bg-surface-2 text-fg shadow-xs" : "text-muted hover:text-fg"
+              className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs transition ${
+                mode === "pair" ? "bg-[var(--sw-seg-active)] text-fg shadow-xs" : "text-muted hover:text-fg"
               }`}
             >
               <KeyRound className="size-3.5" aria-hidden="true" />
@@ -186,8 +186,8 @@ export function AuthScreen({
                 setMode("token");
                 setError(null);
               }}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition ${
-                mode === "token" ? "bg-surface-2 text-fg shadow-xs" : "text-muted hover:text-fg"
+              className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs transition ${
+                mode === "token" ? "bg-[var(--sw-seg-active)] text-fg shadow-xs" : "text-muted hover:text-fg"
               }`}
             >
               <ShieldCheck className="size-3.5" aria-hidden="true" />
@@ -295,7 +295,7 @@ export function AuthScreen({
             <button
               type="submit"
               disabled={busy}
-              className="mt-1 h-10 rounded-full bg-accent px-4 text-xs font-semibold text-accent-fg transition hover:opacity-90 disabled:opacity-50"
+              className="mt-1 h-10 rounded-full bg-accent px-4 text-xs font-medium text-accent-fg shadow-xs transition hover:opacity-90 disabled:opacity-50"
             >
               {busy
                 ? mode === "pair"

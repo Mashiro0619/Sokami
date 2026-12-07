@@ -2,7 +2,7 @@
 
 import type { Translate } from "@sokami/desktop-i18n";
 import { Button } from "@sokami/ui-desktop/components/button";
-import { Kbd } from "@sokami/ui-desktop/components/kbd";
+import { Kbd, KbdGroup } from "@sokami/ui-desktop/components/kbd";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
@@ -55,7 +55,7 @@ export function SendButton({ state, sendKey, stopKey, t, onSend, onStop }: SendB
           {state.kind === "stopping" || sendingSlow ? (
             <Spinner />
           ) : state.kind === "stop" ? (
-            <Square className="fill-current" />
+            <Square className="size-3 fill-current" />
           ) : (
             <ArrowUp />
           )}
@@ -63,7 +63,13 @@ export function SendButton({ state, sendKey, stopKey, t, onSend, onStop }: SendB
       </TooltipTrigger>
       <TooltipContent>
         {tip}
-        {key === undefined ? null : <Kbd>{key}</Kbd>}
+        {key === undefined ? null : (
+          <KbdGroup>
+            {key.split("+").map((part) => (
+              <Kbd key={part}>{part}</Kbd>
+            ))}
+          </KbdGroup>
+        )}
       </TooltipContent>
     </Tooltip>
   );

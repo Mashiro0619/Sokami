@@ -16,7 +16,7 @@ import { Textarea } from "@sokami/ui-desktop/components/textarea";
 import { Markdown, markdownLabels } from "@sokami/ui-desktop/composed/markdown";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { cn } from "@sokami/ui-desktop/lib/utils";
-import { ChevronRight, ClipboardList, Maximize2, Minimize2, Play, RotateCcw, Sparkles } from "lucide-react";
+import { ChevronRight, Compass, Maximize2, Minimize2, Play, RotateCcw, Sparkles } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { PermissionsStore } from "../store.ts";
 
@@ -125,14 +125,17 @@ export function PlanCard({
       size="sm"
       role="region"
       aria-label={`${t("permissions.plan.badge")}：${proposal.title}`}
-      className="my-2 gap-0 py-0 ring-link/30"
+      className="my-2 gap-0 overflow-hidden rounded-2xl border-0 py-0 shadow-xs ring-1 ring-link/25"
     >
       <Collapsible open={expanded} onOpenChange={setExpanded}>
         <CollapsibleTrigger
           render={
             <button
               type="button"
-              className="flex w-full cursor-pointer items-center gap-2 rounded-t-xl px-3 py-2.5 text-left transition-colors outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+              className={cn(
+                "flex w-full cursor-pointer items-center gap-2 px-3 py-2.5 text-left transition-colors outline-none hover:bg-secondary/60 focus-visible:ring-2 focus-visible:ring-ring/25 focus-visible:ring-inset",
+                expanded ? "rounded-t-2xl" : "rounded-2xl",
+              )}
             >
               <ChevronRight
                 aria-hidden="true"
@@ -141,8 +144,10 @@ export function PlanCard({
                   expanded && "rotate-90",
                 )}
               />
-              <ClipboardList aria-hidden="true" className="size-4 shrink-0 text-link" />
-              <Badge variant="outline">{t("permissions.plan.badge")}</Badge>
+              <Compass aria-hidden="true" className="size-4 shrink-0 text-link" />
+              <Badge variant="secondary" className="font-normal">
+                {t("permissions.plan.badge")}
+              </Badge>
               <span className="min-w-0 flex-1 truncate text-sm text-foreground">{proposal.title}</span>
               <Badge
                 variant={isPending ? "warning" : "secondary"}
@@ -157,7 +162,7 @@ export function PlanCard({
         <CollapsibleContent>
           <Separator />
           <div className="flex flex-col gap-3 px-4 py-3">
-            <div className={cn("pr-1", fullHeight ? "overflow-visible" : "max-h-96 overflow-auto")}>
+            <div className={cn("pr-1", fullHeight ? "overflow-visible" : "max-h-96 overflow-auto scroll-fade-y")}>
               <Markdown
                 text={proposal.markdown}
                 streaming={false}
@@ -249,10 +254,10 @@ export function PlanCard({
                     <Button
                       type="button"
                       size="sm"
-                      variant="outline"
+                      variant="ghost"
                       disabled={disabled}
                       onClick={() => act("revise")}
-                      className="ml-auto"
+                      className="ml-auto text-muted-foreground hover:text-foreground"
                     >
                       <RotateCcw className="size-3.5" />
                       {t("permissions.plan.revise")}

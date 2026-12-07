@@ -156,13 +156,16 @@ export function SessionHeader(props: SessionHeaderProps) {
     <header
       className={cn(
         "flex h-11 shrink-0 items-center gap-1.5 border-b px-4 text-muted-foreground transition-colors",
-        props.splitMode === true && "border-t-2 px-3",
-        props.splitMode === true && (props.dimmed ? "border-t-transparent bg-muted/20" : "border-t-foreground/45"),
-        scrolled ? "border-border" : "border-transparent",
+        props.splitMode === true && "px-3",
+        props.splitMode === true &&
+          (props.dimmed
+            ? "bg-sidebar/85 dark:bg-muted/25"
+            : "shadow-[inset_0_2px_0_0_color-mix(in_oklab,var(--foreground)_38%,transparent)]"),
+        scrolled ? "border-border/80" : "border-transparent",
       )}
     >
       <Breadcrumb aria-label={t("conversation.header.titleLabel")} className="min-w-0 flex-1 overflow-hidden">
-        <BreadcrumbList className="min-w-0 flex-nowrap gap-1.5 overflow-hidden">
+        <BreadcrumbList className="min-w-0 flex-nowrap gap-1.5 overflow-hidden sm:gap-1.5">
           {hideLocation ? null : <Location location={location} t={t} />}
           <BreadcrumbItem className="min-w-0 flex-1 overflow-hidden">
             {editing && props.title !== null ? (
@@ -203,10 +206,10 @@ export function SessionHeader(props: SessionHeaderProps) {
                           // Stays focusable without a connection, so that the reason can be read.
                           aria-disabled={!connected || props.title === null}
                           className={cn(
-                            "min-w-0 max-w-full truncate rounded-sm px-1 text-left text-sm font-medium outline-none transition-colors",
+                            "min-w-0 max-w-full truncate rounded-md px-1.5 py-0.5 text-left text-sm font-normal outline-none transition-colors",
                             props.dimmed ? "text-muted-foreground" : "text-foreground",
-                            "focus-visible:ring-2 focus-visible:ring-ring",
-                            connected ? "hover:bg-muted" : "cursor-default",
+                            "focus-visible:ring-2 focus-visible:ring-ring/25",
+                            connected ? "hover:bg-secondary/80" : "cursor-default",
                           )}
                           onClick={() => {
                             if (connected && props.title !== null) setEditing(true);
@@ -226,10 +229,10 @@ export function SessionHeader(props: SessionHeaderProps) {
                         // Stays focusable without a connection, so that the reason can be read.
                         aria-disabled={!connected || props.title === null}
                         className={cn(
-                          "min-w-0 max-w-full truncate rounded-sm px-1 text-left text-sm font-medium outline-none transition-colors",
+                          "min-w-0 max-w-full truncate rounded-md px-1.5 py-0.5 text-left text-sm font-normal outline-none transition-colors",
                           props.dimmed ? "text-muted-foreground" : "text-foreground",
-                          "focus-visible:ring-2 focus-visible:ring-ring",
-                          connected ? "hover:bg-muted" : "cursor-default",
+                          "focus-visible:ring-2 focus-visible:ring-ring/25",
+                          connected ? "hover:bg-secondary/80" : "cursor-default",
                         )}
                         onClick={() => {
                           if (connected && props.title !== null) setEditing(true);

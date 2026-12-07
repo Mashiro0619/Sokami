@@ -46,13 +46,17 @@ export function ThinkingBlock(props: ThinkingBlockProps) {
   const { open, previewing } = resolveThinkingDisplay({ displayMode, userOverride, inProgress, connected, empty });
   const place = useStayInPlace<HTMLButtonElement>(open);
   const previewRef = useRef<HTMLDivElement>(null);
+  const nearBottomRef = useRef(true);
 
-  // Keep the latest ~5 lines visible while streaming in compact preview mode.
+  // Keep the latest ~5 lines visible while streaming in compact preview mode unless the user scrolled up.
   // biome-ignore lint/correctness/useExhaustiveDependencies: `block.text` triggers scrolling to the latest line.
   useEffect(() => {
-    if (!previewing) return;
+    if (!previewing) {
+      nearBottomRef.current = true;
+      return;
+    }
     const el = previewRef.current;
-    if (el !== null) el.scrollTop = el.scrollHeight;
+    if (el !== null && nearBottomRef.current) el.scrollTop = el.scrollHeight;
   }, [previewing, block.text]);
 
   if (block.redacted === true) {
@@ -98,16 +102,22 @@ export function ThinkingBlock(props: ThinkingBlockProps) {
       open={open}
       onOpenChange={(next) => {
         place.mark();
-        props.onOpenChange(next);
+        // Clicking an active compact streaming preview expands it to full height first instead of hiding it.
+        props.onOpenChange(previewing ? true : next);
       }}
     >
       <TraceCollapsibleTrigger ref={place.ref}>{line}</TraceCollapsibleTrigger>
       <TraceCollapsibleContent>
         <div
           ref={previewRef}
+          onScroll={(event) => {
+            if (!previewing) return;
+            const el = event.currentTarget;
+            nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
+          }}
           className={cn(
             "[&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_p:first-child]:mt-0 [&_p:last-child]:mb-0",
-            previewing && "max-h-[120px] overflow-y-auto pr-1",
+            previewing && "max-h-[120px] overflow-y-auto scroll-fade-y pr-1",
           )}
         >
           <Markdown

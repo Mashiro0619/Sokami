@@ -1,6 +1,5 @@
 // The notice above the input area while no model can be used: what is missing, and the action that leads there.
 
-import { Alert, AlertAction, AlertTitle } from "@sokami/ui-desktop/components/alert";
 import { Info } from "lucide-react";
 import type { OnboardingProps } from "../entries.ts";
 import { onboarding } from "../picker.ts";
@@ -46,27 +45,37 @@ export function OnboardingNotice({
     );
   }
   return (
-    <Alert role="status" className="items-center py-2 has-data-[slot=alert-action]:pr-28">
-      <Info aria-hidden="true" className="text-muted-foreground" />
-      <AlertTitle className="text-xs">
-        {t(shown.kind === "noProvider" ? "models.onboarding.noProvider" : "models.onboarding.noModel")}
-      </AlertTitle>
-      <AlertAction className="top-1.5 right-2">
-        {shown.kind === "noProvider" ? (
-          <RequestButton variant="outline" size="xs" reason={reason} onClick={leaving(onAddProvider)}>
-            {t("models.onboarding.addProvider")}
-          </RequestButton>
-        ) : (
-          <RequestButton
-            variant="outline"
-            size="xs"
-            reason={reason}
-            onClick={leaving(() => onAddModel(shown.providerId))}
-          >
-            {t("models.onboarding.addModel")}
-          </RequestButton>
-        )}
-      </AlertAction>
-    </Alert>
+    <div
+      role="status"
+      className="flex items-center justify-between gap-3 rounded-2xl bg-secondary/70 px-3.5 py-2 text-xs text-foreground ring-1 ring-foreground/6 dark:bg-card/90 dark:ring-foreground/8"
+    >
+      <div className="flex min-w-0 flex-1 items-center gap-2">
+        <Info aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+        <span className="min-w-0 leading-snug text-foreground/90">
+          {t(shown.kind === "noProvider" ? "models.onboarding.noProvider" : "models.onboarding.noModel")}
+        </span>
+      </div>
+      {shown.kind === "noProvider" ? (
+        <RequestButton
+          variant="secondary"
+          size="xs"
+          className="shrink-0 rounded-full bg-background/90 px-3 font-normal shadow-xs hover:bg-background dark:bg-secondary dark:hover:bg-secondary/80"
+          reason={reason}
+          onClick={leaving(onAddProvider)}
+        >
+          {t("models.onboarding.addProvider")}
+        </RequestButton>
+      ) : (
+        <RequestButton
+          variant="secondary"
+          size="xs"
+          className="shrink-0 rounded-full bg-background/90 px-3 font-normal shadow-xs hover:bg-background dark:bg-secondary dark:hover:bg-secondary/80"
+          reason={reason}
+          onClick={leaving(() => onAddModel(shown.providerId))}
+        >
+          {t("models.onboarding.addModel")}
+        </RequestButton>
+      )}
+    </div>
   );
 }

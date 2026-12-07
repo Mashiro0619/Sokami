@@ -574,7 +574,7 @@ export function ToolCallCard(props: ToolItemProps) {
   return (
     <TraceCollapsible open={open} onOpenChange={setOpen}>
       {bgJobId !== null && jobIsRunning ? (
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {trigger}
           <Button
             type="button"
@@ -589,11 +589,11 @@ export function ToolCallCard(props: ToolItemProps) {
           </Button>
         </div>
       ) : fgShellRunning ? (
-        <div className="flex min-w-0 items-center gap-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {trigger}
           <Button
             type="button"
-            variant="outline"
+            variant="secondary"
             size="xs"
             className="shrink-0"
             disabled={!connected || promoting || killing}

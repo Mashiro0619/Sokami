@@ -354,7 +354,7 @@ export function SessionOverview({ main }: { main: MainProps }) {
       <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-4">
         <div className="flex min-w-0 items-center gap-2">
           <LayoutGrid className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-          <h1 className="truncate text-sm font-medium text-foreground">{t("conversation.overview.title")}</h1>
+          <h1 className="truncate text-sm font-normal text-foreground">{t("conversation.overview.title")}</h1>
           {listState.status === "ready" ? (
             <span className="hidden truncate text-xs text-muted-foreground tabular-nums sm:inline">
               · {summaryParts.join(" · ")}
@@ -366,7 +366,13 @@ export function SessionOverview({ main }: { main: MainProps }) {
           <Tooltip>
             <TooltipTrigger
               render={
-                <Button type="button" variant="outline" size="sm" onClick={main.onExitOverview}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="text-muted-foreground hover:text-foreground"
+                  onClick={main.onExitOverview}
+                >
                   <ArrowLeft className="size-3.5" />
                   <span>{t("conversation.overview.backToChat")}</span>
                 </Button>
@@ -391,7 +397,7 @@ export function SessionOverview({ main }: { main: MainProps }) {
       {listState.status === "ready" ? (
         <div className="flex shrink-0 flex-col gap-2 border-b border-border bg-muted/20 px-4 py-2.5">
           <div className="flex flex-wrap items-center gap-2">
-            <div className="max-w-full overflow-x-auto scroll-fade-x">
+            <div className="max-w-full overflow-x-auto scroll-fade-x no-scrollbar">
               <ToggleGroup
                 variant="outline"
                 size="sm"
@@ -431,7 +437,7 @@ export function SessionOverview({ main }: { main: MainProps }) {
               </ToggleGroup>
             </div>
 
-            <InputGroup surface="background" className="h-7 w-full sm:w-56 md:w-64">
+            <InputGroup surface="background" className="h-7 w-full min-w-36 sm:w-auto sm:max-w-56 sm:flex-1">
               <InputGroupAddon align="inline-start" className="pr-0 text-muted-foreground">
                 <Search className="size-3.5" aria-hidden="true" />
               </InputGroupAddon>
@@ -536,7 +542,7 @@ export function SessionOverview({ main }: { main: MainProps }) {
               }
               side="bottom"
               sideOffset={6}
-              variant={groupByProject ? "secondary" : "outline-solid"}
+              variant={groupByProject ? "secondary" : "ghost"}
               aria-pressed={groupByProject}
               className={cn(!groupByProject && "text-muted-foreground hover:text-foreground")}
               onClick={() => setGroupByProject((current) => !current)}
@@ -545,7 +551,7 @@ export function SessionOverview({ main }: { main: MainProps }) {
             </IconActionButton>
 
             {unreadCount > 0 || runningSessions.length > 0 ? (
-              <div className="ml-auto flex items-center gap-1.5">
+              <div className="ml-auto flex shrink-0 items-center gap-1.5">
                 {unreadCount > 0 ? (
                   <Button
                     type="button"
@@ -563,11 +569,11 @@ export function SessionOverview({ main }: { main: MainProps }) {
                     <TooltipTrigger render={<span className="inline-flex" />}>
                       <Button
                         type="button"
-                        variant="outline"
+                        variant="destructive"
                         size="sm"
                         disabled={!connected || stoppingAll}
                         focusableWhenDisabled={!connected}
-                        className="h-7 text-xs text-destructive hover:text-destructive"
+                        className="h-7 text-xs"
                         onClick={() => setConfirmStopAll(true)}
                       >
                         <Square className="size-3" />
@@ -651,7 +657,7 @@ export function SessionOverview({ main }: { main: MainProps }) {
               </Alert>
             </div>
           ) : activeRoots.length === 0 ? (
-            <Empty className="min-h-56 border border-dashed">
+            <Empty className="min-h-60 rounded-2xl bg-secondary/30 ring-1 ring-foreground/6 dark:bg-card/55 dark:ring-foreground/7">
               <EmptyHeader>
                 <EmptyMedia variant="icon">
                   <LayoutGrid className="size-4" />
@@ -667,13 +673,13 @@ export function SessionOverview({ main }: { main: MainProps }) {
               </EmptyContent>
             </Empty>
           ) : visible.length === 0 ? (
-            <Empty className="min-h-48 border border-dashed">
+            <Empty className="min-h-48 rounded-2xl bg-secondary/30 ring-1 ring-foreground/6 dark:bg-card/55 dark:ring-foreground/7">
               <EmptyHeader>
                 <EmptyDescription>{renderEmptyMessage()}</EmptyDescription>
               </EmptyHeader>
               {hasNarrowingFilters || effectiveFilter !== "all" ? (
                 <EmptyContent>
-                  <Button type="button" variant="outline" size="sm" onClick={resetFilters}>
+                  <Button type="button" variant="secondary" size="sm" onClick={resetFilters}>
                     {t("conversation.overview.clearFilters")}
                   </Button>
                 </EmptyContent>

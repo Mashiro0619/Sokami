@@ -24,10 +24,17 @@ export function totalUsageTokens(
   return billedInputTokens(usage) + nonNegFinite(usage.outputTokens);
 }
 
-/** Decode throughput number without unit: whole integer from 10 up, one decimal below. */
+/** Minimum decode window (ms) before showing `tok/s`, avoiding sub-frame timer-quantization spikes. */
+const MIN_TPS_SAMPLE_MS = 50;
+
+/** Decode throughput number without unit: 1 decimal below 10, grouped integer below 10K, compact suffix from 10K up. */
 export function formatTokensPerSecond(tps: number): string {
   const clamped = Math.max(0, Number.isFinite(tps) ? tps : 0);
-  return clamped >= 10 ? String(Math.round(clamped)) : String(Math.round(clamped * 10) / 10);
+  if (clamped < 10) return String(Math.round(clamped * 10) / 10);
+  const rounded = Math.round(clamped);
+  if (rounded >= 10_000) return formatCompactTokens(rounded);
+  if (rounded >= 1_000) return formatExactTokens(rounded);
+  return String(rounded);
 }
 
 /** Rounds a cache-read share to exact percentage units with half-up ties, avoiding floating-point drift. */
@@ -118,14 +125,17 @@ export function formatTelemetryDuration(ms: number, t: Translate): string {
   return t("conversation.stats.durationHourMin", { hours, minutes });
 }
 
-/** Resolves effective decode throughput (`tok/s`), preferring exact decode timing and falling back on legacy sessions. */
+/** Resolves effective decode throughput (`tok/s`), preferring exact decode timing and ignoring sub-50ms clock noise. */
 export function resolveEffectiveTps(
   stats: Pick<SessionStats, "decodeMs" | "decodeTokens" | "legacyOutputMs" | "legacyOutputTokens">,
 ): { readonly tps: number; readonly exact: boolean } | null {
-  if (stats.decodeMs > 0 && stats.decodeTokens > 0) {
+  if (stats.decodeMs >= MIN_TPS_SAMPLE_MS && stats.decodeTokens > 0) {
     return { tps: stats.decodeTokens / (stats.decodeMs / 1_000), exact: true };
   }
-  if (stats.legacyOutputMs > 0 && stats.legacyOutputTokens > 0) {
+  if (stats.decodeMs > 0 && stats.decodeTokens > 0) {
+    return null;
+  }
+  if (stats.legacyOutputMs >= MIN_TPS_SAMPLE_MS && stats.legacyOutputTokens > 0) {
     return { tps: stats.legacyOutputTokens / (stats.legacyOutputMs / 1_000), exact: false };
   }
   return null;

@@ -59,10 +59,10 @@ export function WorkbenchToggles({
               disabled={!bottomCmd.enabled}
               focusableWhenDisabled
               className={cn(
-                "text-muted-foreground hover:text-foreground aria-expanded:bg-transparent aria-expanded:hover:bg-muted",
+                "text-muted-foreground hover:bg-secondary/80 hover:text-foreground dark:hover:bg-secondary/70",
                 bottomActive && bottomCmd.enabled
-                  ? "text-foreground aria-expanded:text-foreground"
-                  : "aria-expanded:text-muted-foreground",
+                  ? "bg-secondary/80 text-foreground aria-expanded:bg-secondary/80 aria-expanded:text-foreground aria-expanded:hover:bg-secondary dark:bg-secondary/65 dark:aria-expanded:bg-secondary/65"
+                  : "aria-expanded:bg-transparent aria-expanded:text-muted-foreground aria-expanded:hover:bg-secondary/80",
               )}
               onClick={onToggleBottom}
             >
@@ -94,10 +94,10 @@ export function WorkbenchToggles({
               disabled={!asideCmd.enabled}
               focusableWhenDisabled
               className={cn(
-                "text-muted-foreground hover:text-foreground aria-expanded:bg-transparent aria-expanded:hover:bg-muted",
+                "text-muted-foreground hover:bg-secondary/80 hover:text-foreground dark:hover:bg-secondary/70",
                 asideOpen && asideCmd.enabled
-                  ? "text-foreground aria-expanded:text-foreground"
-                  : "aria-expanded:text-muted-foreground",
+                  ? "bg-secondary/80 text-foreground aria-expanded:bg-secondary/80 aria-expanded:text-foreground aria-expanded:hover:bg-secondary dark:bg-secondary/65 dark:aria-expanded:bg-secondary/65"
+                  : "aria-expanded:bg-transparent aria-expanded:text-muted-foreground aria-expanded:hover:bg-secondary/80",
               )}
               onClick={onToggleAside}
             >

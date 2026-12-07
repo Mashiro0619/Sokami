@@ -53,7 +53,7 @@ export function CompactionMarker({ compaction, connected = true, t }: Compaction
 
   if (compaction.status === "running") {
     return (
-      <Marker variant="separator" className="my-2">
+      <Marker variant="separator" className="my-0">
         <MarkerIcon>{connected ? <Spinner className="size-3.5" /> : <Minimize2 className="size-3.5" />}</MarkerIcon>
         <MarkerContent>
           {connected ? t("conversation.compaction.running") : t("conversation.header.disconnected")}
@@ -77,7 +77,7 @@ export function CompactionMarker({ compaction, connected = true, t }: Compaction
 
   if (!expandable) {
     return (
-      <Marker variant="separator" className="my-2">
+      <Marker variant="separator" className="my-0">
         <MarkerIcon>
           <Minimize2 className="size-3.5" />
         </MarkerIcon>
@@ -87,14 +87,14 @@ export function CompactionMarker({ compaction, connected = true, t }: Compaction
   }
 
   return (
-    <Collapsible open={open} onOpenChange={setOpen} className="my-2">
+    <Collapsible open={open} onOpenChange={setOpen} className="my-0">
       <CollapsibleTrigger
         render={
           <button
             type="button"
-            className="w-full cursor-pointer rounded-md outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            className="w-full cursor-pointer rounded-md text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/25"
           >
-            <Marker variant="separator">
+            <Marker variant="separator" className="text-inherit">
               <MarkerIcon>
                 <Minimize2 className="size-3.5" />
               </MarkerIcon>
@@ -107,7 +107,10 @@ export function CompactionMarker({ compaction, connected = true, t }: Compaction
         }
       />
       <CollapsibleContent className="mt-2">
-        <Card size="sm">
+        <Card
+          size="sm"
+          className="rounded-2xl border-0 bg-secondary/45 shadow-none ring-1 ring-foreground/6 dark:bg-card/85 dark:ring-foreground/8"
+        >
           <CardContent className="flex flex-col gap-3 text-xs">
             {hasError && (
               <Alert variant="destructive">
@@ -116,7 +119,7 @@ export function CompactionMarker({ compaction, connected = true, t }: Compaction
               </Alert>
             )}
             {compaction.summary !== "" && (
-              <div className="max-h-72 overflow-auto whitespace-pre-wrap break-words leading-relaxed text-foreground">
+              <div className="max-h-72 overflow-y-auto scroll-fade-y pr-1 whitespace-pre-wrap break-words leading-relaxed text-foreground">
                 {compaction.summary}
               </div>
             )}

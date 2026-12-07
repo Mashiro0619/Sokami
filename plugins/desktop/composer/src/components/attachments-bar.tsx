@@ -95,7 +95,7 @@ export function AttachmentsBar({
             if (att.kind === "image") {
               const label = att.filename ?? t("composer.attach.imageDefault");
               return (
-                <Attachment key={att.resourceId} size="sm" className="max-w-56 min-w-0">
+                <Attachment key={att.resourceId} size="sm" className="max-w-56 min-w-0 flex-nowrap">
                   <AttachmentMedia variant={thumb !== undefined ? "image" : "icon"}>
                     {thumb !== undefined ? <img src={thumb} alt={label} /> : <ImageIcon />}
                   </AttachmentMedia>
@@ -128,7 +128,7 @@ export function AttachmentsBar({
             if (att.kind === "paste") {
               const expanded = expandedPasteId === att.resourceId;
               return (
-                <Attachment key={att.resourceId} size="sm" className="min-w-0 max-w-[min(100%,24rem)]">
+                <Attachment key={att.resourceId} size="sm" className="max-w-[min(100%,24rem)] min-w-0 flex-nowrap">
                   <AttachmentMedia>
                     <ClipboardPaste />
                   </AttachmentMedia>
@@ -189,7 +189,7 @@ export function AttachmentsBar({
             }
 
             return (
-              <Attachment key={att.resourceId} size="sm" className="max-w-60 min-w-0">
+              <Attachment key={att.resourceId} size="sm" className="max-w-60 min-w-0 flex-nowrap">
                 <AttachmentMedia>
                   <FileText />
                 </AttachmentMedia>

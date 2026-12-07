@@ -84,7 +84,7 @@ function ModelRow({
       role="listitem"
       tabIndex={-1}
       data-models-focus={focusKey({ kind: "modelRow", modelId: model.id })}
-      className="flex flex-col gap-2 px-4 py-3 outline-none not-first:border-t focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+      className="relative flex flex-col gap-2 px-4 py-3 outline-none not-first:before:absolute not-first:before:inset-x-4 not-first:before:top-0 not-first:before:h-px not-first:before:bg-border/60 focus-visible:ring-2 focus-visible:ring-ring/25 focus-visible:ring-inset"
     >
       <div className="flex items-center gap-1">
         <div className="min-w-0 flex-1">
@@ -156,6 +156,7 @@ function ModelRow({
           tooltip={reason ?? t("models.modelList.remove")}
           disabled={reason !== null}
           focusableWhenDisabled
+          className="text-muted-foreground hover:text-destructive"
           data-models-focus={focusKey({ kind: "modelRemove", modelId: model.id })}
           onClick={onRemove}
         >
@@ -164,7 +165,7 @@ function ModelRow({
       </div>
       <div aria-live="polite" className="empty:hidden">
         {check?.status === "ok" ? (
-          <p className="flex items-center gap-1 text-xs text-muted-foreground">
+          <p className="flex items-center gap-1 text-xs text-muted-foreground tabular-nums">
             <Check aria-hidden="true" className="size-3.5 text-success" />
             <span>
               {check.protocol === undefined
@@ -204,7 +205,7 @@ export function ModelList({ provider, dirty, connected, modelChecks, t, handlers
       <div className="flex items-center gap-2">
         <h2 className="min-w-0 flex-1 px-1 text-xs text-muted-foreground">{t("models.detail.models")}</h2>
         <RequestButton
-          variant="outline"
+          variant="secondary"
           size="sm"
           reason={fetchReason}
           data-models-focus={focusKey({ kind: "fetch" })}
@@ -213,7 +214,7 @@ export function ModelList({ provider, dirty, connected, modelChecks, t, handlers
           {t("models.modelList.fetch")}
         </RequestButton>
         <Button
-          variant="outline"
+          variant="secondary"
           size="sm"
           data-models-focus={focusKey({ kind: "addModel" })}
           onClick={() => handlers.onOpenAddModel(provider.id)}
@@ -223,7 +224,11 @@ export function ModelList({ provider, dirty, connected, modelChecks, t, handlers
         </Button>
       </div>
       {dirty ? <p className="px-1 text-xs text-muted-foreground">{t("models.modelList.unsavedHint")}</p> : null}
-      <Card role="list" aria-label={t("models.detail.models")} className="gap-0 py-0">
+      <Card
+        role="list"
+        aria-label={t("models.detail.models")}
+        className="gap-0 overflow-hidden rounded-2xl border-0 bg-secondary/35 py-0 shadow-none ring-1 ring-foreground/6 dark:bg-card/85 dark:ring-foreground/8"
+      >
         {provider.models.length === 0 ? (
           <Empty className="border-0 py-6">
             <EmptyHeader>

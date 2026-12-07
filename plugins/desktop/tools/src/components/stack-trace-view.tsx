@@ -282,8 +282,8 @@ export function StackTraceView({
       data-slot="stack-trace-view"
       data-runtime={trace.runtime}
       className={cn(
-        "flex min-w-0 flex-col gap-2 rounded-xl border border-destructive/30 bg-card/60 p-2.5 text-xs",
-        embedded && "p-2",
+        "flex min-w-0 flex-col gap-2 rounded-xl text-xs",
+        embedded ? "bg-transparent p-1" : "bg-secondary/35 p-2.5 ring-1 ring-destructive/25 dark:bg-card/70",
       )}
     >
       {embedded ? (

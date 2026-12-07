@@ -249,13 +249,13 @@ export const ReviewFileCard = memo(function ReviewFileCard({
       data-slot="changes-file-section"
       data-file-path={file.path}
       data-turn-id={turn.turnId}
-      className="scroll-mt-2.5 overflow-clip rounded-2xl border border-border bg-background"
+      className="scroll-mt-2.5 overflow-clip rounded-2xl border border-border/80 bg-background"
     >
       {/* Sticky collapsible file header */}
       <div
         data-slot="changes-file-header"
         className={cn(
-          "sticky top-0 z-10 flex flex-wrap items-center gap-1.5 bg-card px-2.5 py-1.5 text-xs",
+          "sticky top-0 z-20 flex flex-wrap items-center gap-1.5 bg-secondary/70 px-2.5 py-1.5 text-xs backdrop-blur-[2px] dark:bg-card",
           collapsed ? "rounded-2xl" : "rounded-t-2xl border-b border-border/70",
         )}
       >

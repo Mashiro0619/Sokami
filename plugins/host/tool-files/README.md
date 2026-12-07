@@ -9,4 +9,4 @@
 | `glob` | `shared` | 基于内嵌 `@vscode/ripgrep`（`rg --files --hidden`）的高速文件模式匹配，包含 `.gitignore`/`.github/**` 等无害点文件并严格过滤 `.git`/`.sokami` 与受保护凭据文件 |
 | `grep` | `shared` | 基于内嵌 `@vscode/ripgrep`（`rg --json --hidden`）的内容检索，支持正则/字面量/上下文行/glob 过滤，包含无害点文件并严格过滤受保护文件 |
 | `write` | `exclusive` | 原子写入 UTF-8 文件并自动创建父目录 |
-| `edit` | `exclusive` | 原子单处/批量 `edits[]` 替换，支持精确→行归一化模糊回退，保留原文件 UTF-8 BOM 与 CRLF/LF，返回 unified diff |
+| `edit` | `exclusive` | 原子精确替换（扁平必填 `path`/`oldText`/`newText`，可选 `replaceAll`），支持精确→行归一化模糊回退，保留原文件 UTF-8 BOM 与 CRLF/LF，返回 unified diff |

@@ -207,7 +207,7 @@ interface RunningTurn {
 3. 构建请求并记录。`system` 是最新版本的[标题提示词](#标题请求)；`messages` 只有一条用户消息，文本是这个会话第一条 `user.message`（序号最小的那一条）的 `text` 按模板规定的长度截断：它与默认标题取的是同一条，提示词也是这样告诉模型的，不论触发轮次是第几个；`reasoning` 是 `off`；`maxOutputTokens` 取配置 `autoTitleMaxOutputTokens` 与模型的 `maxOutputTokens` 中较小的一个。一个事务追加 `title.requested`，然后调用 `ctx.models.stream()`，把它的 `AbortController` 记在 `Map<SessionId, AbortController>` 里。
 4. 消费流：只取 `end` 的 `output`，增量不折叠、不发通知。
 5. `end` 到达后，同时满足下面四条就采用：`outcome` 是 `completed` 或 `truncated`；归一化后的标题非空；摘要行还在；仍然没有 `source` 为 `user` 的 `session.renamed`。采用时一个事务追加 `session.renamed`（`source` 为 `auto`，`output.usage` 有值时带 `usage`）、更新摘要的 `title`，然后通知 `session/updated`。
-6. 不采用时不写事件，记一条 `warn` 日志（`title discarded`），字段是 `sessionId`、`outcome`、`errorCode`、`usage`，没有的记 `null`。标题请求的流违反契约（迭代抛出异常、没有 `end` 就结束）时同样按不采用处理，记的是同一条，迭代抛出的异常放在 `error` 字段里。
+6. 不采用时不写事件，记一条 `warn` 日志（`title discarded`），字段是 `sessionId`、`outcome`、`errorCode`、`errorMessage`、`usage`，没有的记 `null`。标题请求的流违反契约（迭代抛出异常、没有 `end` 就结束）时同样按不采用处理，记的是同一条，迭代抛出的异常放在 `error` 字段里。
 
 - 追加 `title.requested` 的事务失败：在自动标题这一段里接住，记一条 `error` 日志（`title request not recorded`，带 `sessionId` 与异常），不发请求。它不算结束步骤的失败：轮次已经结束，`ended` 已经兑现，通知已经发出。事件没有写进去，所以条件仍然成立，下一个以 `completed` 结束的轮次再判断一次。
 - 采用的事务失败：记一条 `error` 日志（`title not saved`，带 `sessionId` 与异常），标题保持原样，不发通知，不重试。`title.requested` 已经记下，这个会话不会再有自动标题；用户可以自己改名。

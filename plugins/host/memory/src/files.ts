@@ -11,7 +11,7 @@ import {
   statSync,
   unlinkSync,
 } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { basename, join, parse, relative, resolve } from "node:path";
 import { type ProjectId, SokamiError } from "@sokami/contracts";
 import {
   isWithinPath as isWithinDir,
@@ -114,10 +114,38 @@ export function resolveMemoryRootDir(dataDir: string, scope: MemoryScope, projec
   return join(dataDir, "memory");
 }
 
+/** Expands Windows 8.3 short-name segments (e.g. `RUNNER~1` -> `runneradmin`) without dereferencing symlinks/junctions. */
+function expandWin83ShortPath(rawPath: string): string {
+  const abs = resolve(rawPath);
+  if (process.platform !== "win32" || !abs.includes("~")) return abs;
+  const { root } = parse(abs);
+  const parts = abs
+    .slice(root.length)
+    .split(/[\\/]+/)
+    .filter(Boolean);
+  let cur = root;
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i] ?? "";
+    const candidate = join(cur, part);
+    try {
+      const lst = lstatSync(candidate);
+      if (!lst.isSymbolicLink() && part.includes("~")) {
+        const longName = basename(realpathSync.native(candidate));
+        cur = join(cur, longName !== "" ? longName : part);
+      } else {
+        cur = candidate;
+      }
+    } catch {
+      return join(cur, ...parts.slice(i));
+    }
+  }
+  return cur;
+}
+
 /** Verifies every existing segment from `dataDir` down to `rootDir` is free of symlinks/junctions. */
 function assertNoSymlinkAncestors(dataDir: string, rootDir: string): void {
-  const absData = resolve(dataDir);
-  const absRoot = resolve(rootDir);
+  const absData = expandWin83ShortPath(dataDir);
+  const absRoot = expandWin83ShortPath(rootDir);
   if (!isWithinDir(absRoot, absData)) {
     throw new SokamiError(MemoryErrorCode.unsafePath, `Memory root "${rootDir}" escapes data directory`);
   }

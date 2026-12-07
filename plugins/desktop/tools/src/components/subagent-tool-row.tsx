@@ -69,7 +69,7 @@ function SplitOpenAction({ role, t, onClick }: { role: string; t: Translate; onC
       tooltip={label}
       side="top"
       size="icon-xs"
-      className="shrink-0 text-muted-foreground opacity-0 transition-opacity group-focus-within/collab:opacity-100 group-hover/collab:opacity-100 pointer-coarse:opacity-100 hover:text-foreground focus-visible:opacity-100"
+      className="pointer-events-none shrink-0 text-muted-foreground opacity-0 transition-opacity group-focus-within/collab:pointer-events-auto group-focus-within/collab:opacity-100 group-hover/collab:pointer-events-auto group-hover/collab:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 hover:text-foreground focus-visible:pointer-events-auto focus-visible:opacity-100"
       onClick={onClick}
     >
       <PanelRightOpen className="size-3.5" />
@@ -128,7 +128,7 @@ function ExpandableCollabRow({
             <TraceTitle className={titleClassName}>{title}</TraceTitle>
             {badge}
             {description ? (
-              <TraceDescription className={cn("max-w-[45%] truncate", descriptionClassName)}>
+              <TraceDescription className={cn("max-w-[45%] min-w-0 shrink truncate", descriptionClassName)}>
                 {description}
               </TraceDescription>
             ) : null}
@@ -312,9 +312,21 @@ export function SubagentToolRow({
               .map((s) => s.agentRole?.trim() || s.title.trim())
               .filter((r) => r !== "");
       const uniqueRoles = [...new Set(activeRoles)];
+      const formattedRoles = (() => {
+        const sliced = uniqueRoles.slice(0, 4);
+        const locale =
+          typeof document !== "undefined" && document.documentElement.lang !== ""
+            ? document.documentElement.lang
+            : undefined;
+        try {
+          return new Intl.ListFormat(locale, { type: "conjunction", style: "narrow" }).format(sliced);
+        } catch {
+          return sliced.join(", ");
+        }
+      })();
       const title =
         uniqueRoles.length > 0
-          ? t("tools.subagent.waitingNamed", { roles: uniqueRoles.slice(0, 4).join("、") })
+          ? t("tools.subagent.waitingNamed", { roles: formattedRoles })
           : t("tools.subagent.waiting");
       return <ExpandableCollabRow icon={<Spinner />} title={title} status="running" />;
     }

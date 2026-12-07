@@ -33,10 +33,10 @@ export function OverviewButton({
       variant="ghost"
       aria-current={mode === "overview" ? "page" : undefined}
       className={cn(
-        "group/overview h-8 w-full justify-start gap-2 rounded-lg px-2 text-ui-sm font-normal",
+        "group/overview h-8 w-full justify-start gap-2 rounded-lg px-2 text-ui-sm font-normal focus-visible:ring-inset focus-visible:ring-sidebar-ring/35",
         mode === "overview"
-          ? "bg-sidebar-accent text-sidebar-accent-foreground hover:bg-sidebar-accent dark:hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
-          : "text-sidebar-foreground hover:bg-muted dark:hover:bg-muted hover:text-sidebar-foreground",
+          ? "bg-sidebar-accent text-sidebar-accent-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground dark:hover:bg-sidebar-accent"
+          : "text-sidebar-foreground hover:bg-sidebar-accent/55 hover:text-sidebar-foreground dark:hover:bg-sidebar-accent/55",
       )}
       onClick={() => {
         dismissSidebar();
@@ -44,9 +44,9 @@ export function OverviewButton({
       }}
     >
       <LayoutGrid className="size-4 shrink-0 text-muted-foreground" />
-      <span className="flex-1 truncate text-left">{t("sessions.sidebar.overview")}</span>
+      <span className="min-w-0 flex-1 truncate text-left">{t("sessions.sidebar.overview")}</span>
       {key === undefined ? null : (
-        <KbdGroup className="hidden shrink-0 group-hover/overview:inline-flex group-focus-visible/overview:inline-flex">
+        <KbdGroup className="shrink-0 opacity-0 transition-opacity duration-100 group-hover/overview:opacity-100 group-focus-visible/overview:opacity-100">
           {key.split("+").map((part) => (
             <Kbd key={part}>{part}</Kbd>
           ))}

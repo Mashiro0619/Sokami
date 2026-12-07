@@ -22,12 +22,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.Search
@@ -61,12 +63,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -251,7 +255,7 @@ fun SessionDrawerContent(
                                 }
                                 IconButton(
                                     onClick = { deleteTarget = session },
-                                    modifier = Modifier.size(30.dp),
+                                    modifier = Modifier.size(36.dp),
                                 ) {
                                     Icon(
                                         Icons.Outlined.DeleteOutline,
@@ -349,7 +353,10 @@ fun NewSessionDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.new_session_title)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 if (projects.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(stringResource(R.string.new_session_project), style = MaterialTheme.typography.labelLarge)
@@ -357,7 +364,8 @@ fun NewSessionDialog(
                             OutlinedButton(onClick = { projectMenu = true }, modifier = Modifier.fillMaxWidth()) {
                                 val label = projects.firstOrNull { it.id == selectedProjectId }?.name
                                     ?: stringResource(R.string.new_session_no_project)
-                                Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                Icon(Icons.Outlined.ExpandMore, contentDescription = null, modifier = Modifier.size(16.dp))
                             }
                             DropdownMenu(expanded = projectMenu, onDismissRequest = { projectMenu = false }) {
                                 DropdownMenuItem(
@@ -387,7 +395,8 @@ fun NewSessionDialog(
                                 val pname = models.firstOrNull { it.first.id == m.id }?.second.orEmpty()
                                 "${m.name} ($pname)"
                             } ?: stringResource(R.string.new_session_no_models)
-                            Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            Icon(Icons.Outlined.ExpandMore, contentDescription = null, modifier = Modifier.size(16.dp))
                         }
                         DropdownMenu(expanded = modelMenu, onDismissRequest = { modelMenu = false }) {
                             for ((m, pname) in models) {
@@ -410,7 +419,8 @@ fun NewSessionDialog(
                         Text(stringResource(R.string.new_session_reasoning), style = MaterialTheme.typography.labelLarge)
                         Box {
                             OutlinedButton(onClick = { reasoningMenu = true }, modifier = Modifier.fillMaxWidth()) {
-                                Text(selectedReasoning.wireValue)
+                                Text(selectedReasoning.wireValue, modifier = Modifier.weight(1f))
+                                Icon(Icons.Outlined.ExpandMore, contentDescription = null, modifier = Modifier.size(16.dp))
                             }
                             DropdownMenu(expanded = reasoningMenu, onDismissRequest = { reasoningMenu = false }) {
                                 DropdownMenuItem(
@@ -477,6 +487,7 @@ fun SwarmBoardView(
                     text = stringResource(if (isSubagent) R.string.swarm_empty_subagent else R.string.swarm_empty_body),
                     style = MaterialTheme.typography.bodySmall,
                     color = semantic.subtleText,
+                    textAlign = TextAlign.Center,
                 )
                 if (!isSubagent) {
                     Button(
@@ -539,11 +550,13 @@ fun SwarmBoardView(
                         Surface(
                             shape = RoundedCornerShape(999.dp),
                             color = cs.surfaceContainerHigh,
-                            border = BorderStroke(1.dp, semantic.border),
-                            modifier = Modifier.clickable(enabled = canMutate && !posting) {
-                                val mention = "@${m.name} "
-                                if (!draft.endsWith(mention)) draft += mention
-                            },
+                            border = BorderStroke(0.5.dp, semantic.border),
+                            modifier = Modifier
+                                .alpha(if (m.state == "killed") 0.55f else 1f)
+                                .clickable(enabled = canMutate && !posting) {
+                                    val mention = "@${m.name} "
+                                    if (!draft.endsWith(mention)) draft += mention
+                                },
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),

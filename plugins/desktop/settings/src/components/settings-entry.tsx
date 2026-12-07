@@ -1,7 +1,7 @@
 // The entry at the bottom of the sidebar that opens the settings modal dialog.
 
 import { Button } from "@sokami/ui-desktop/components/button";
-import { Kbd } from "@sokami/ui-desktop/components/kbd";
+import { Kbd, KbdGroup } from "@sokami/ui-desktop/components/kbd";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { Settings } from "lucide-react";
 import type { SettingsEntryProps } from "../entries.ts";
@@ -17,7 +17,7 @@ export function SettingsEntry({ dismissSidebar, t, useOpen, onOpen }: SettingsEn
         render={
           <Button
             variant="ghost"
-            className="h-8 w-full justify-start gap-2 rounded-lg px-2 text-ui-sm font-normal text-sidebar-foreground hover:bg-muted dark:hover:bg-muted hover:text-sidebar-foreground"
+            className="h-8 w-full justify-start gap-2 rounded-lg px-2 text-ui-sm font-normal text-sidebar-foreground hover:bg-sidebar-accent/55 hover:text-sidebar-foreground focus-visible:ring-inset focus-visible:ring-sidebar-ring/35 dark:hover:bg-sidebar-accent/55"
             onClick={() => {
               dismissSidebar();
               onOpen();
@@ -30,7 +30,13 @@ export function SettingsEntry({ dismissSidebar, t, useOpen, onOpen }: SettingsEn
       </TooltipTrigger>
       <TooltipContent side="right" className="flex items-center gap-1.5">
         <span>{title}</span>
-        {key !== undefined ? <Kbd>{key}</Kbd> : null}
+        {key !== undefined ? (
+          <KbdGroup>
+            {key.split("+").map((part) => (
+              <Kbd key={part}>{part}</Kbd>
+            ))}
+          </KbdGroup>
+        ) : null}
       </TooltipContent>
     </Tooltip>
   );

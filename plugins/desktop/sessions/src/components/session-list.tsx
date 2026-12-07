@@ -84,8 +84,8 @@ export function SessionList(props: SessionListProps) {
           isCurrent
             ? "bg-sidebar-accent text-sidebar-accent-foreground"
             : isSplit
-              ? "bg-sidebar-accent/55 text-sidebar-foreground hover:bg-muted"
-              : "text-sidebar-foreground hover:bg-muted",
+              ? "bg-sidebar-accent/55 text-sidebar-foreground hover:bg-sidebar-accent/75 active:bg-sidebar-accent"
+              : "text-sidebar-foreground hover:bg-sidebar-accent/55 active:bg-sidebar-accent",
           hasMeta && "pb-1",
         )}
       >

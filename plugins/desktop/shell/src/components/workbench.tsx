@@ -367,7 +367,12 @@ export function Workbench({
       inert={inertWhenHidden}
       className="flex h-full w-full flex-col bg-sidebar text-sidebar-foreground"
     >
-      <div className={cn("flex shrink-0 flex-col gap-1 px-2 pt-2 pb-1 empty:hidden", overlay && "pr-11")}>
+      <div
+        className={cn(
+          "flex shrink-0 flex-col gap-0.5 px-2 pt-2 pb-1 empty:hidden",
+          overlay && "[&>:first-child]:w-[calc(100%-2.25rem)]",
+        )}
+      >
         {renderSlot("workbench.sidebar.top", { dismissSidebar })}
       </div>
       <Separator className={cn("shrink-0", edges.top ? "bg-sidebar-border" : "bg-transparent")} />
@@ -384,7 +389,7 @@ export function Workbench({
           {renderSlot("workbench.sidebar.section", { dismissSidebar })}
         </div>
       </ScrollArea>
-      <Separator className={cn("shrink-0", edges.bottom ? "bg-sidebar-border" : "bg-sidebar-border/60")} />
+      <Separator className={cn("shrink-0 transition-colors", edges.bottom ? "bg-sidebar-border" : "bg-transparent")} />
       <div className="flex shrink-0 flex-col gap-1 p-2 empty:hidden">
         {renderSlot("workbench.sidebar.bottom", { dismissSidebar })}
       </div>
@@ -440,7 +445,7 @@ export function Workbench({
   const workspaceArea = (
     <div
       className={cn(
-        "relative flex size-full min-w-0 overflow-hidden border-t border-border bg-background",
+        "relative flex size-full min-w-0 overflow-hidden border-t border-border/80 bg-background",
         sidebarDocked && "rounded-tl-xl border-l",
       )}
     >
@@ -527,10 +532,7 @@ export function Workbench({
           aria-label={t("shell.sidebar.resize")}
           aria-controls={SIDEBAR_ID}
           disableDoubleClick
-          className={cn(
-            sidebarHandleActive &&
-              "mt-3.5 w-0 bg-transparent after:w-2 hover:w-0.5 hover:bg-ring focus-visible:w-0.5 focus-visible:bg-ring data-[separator=active]:w-0.5 data-[separator=active]:bg-ring data-[separator=hover]:w-0.5 data-[separator=hover]:bg-ring",
-          )}
+          className={cn(sidebarHandleActive && "mt-3.5 w-0 bg-transparent after:w-2")}
           onDoubleClick={() => {
             sidebarPanelRef.current?.resize(SIDEBAR_WIDTH.initial);
             onSidebarResize(SIDEBAR_WIDTH.initial);

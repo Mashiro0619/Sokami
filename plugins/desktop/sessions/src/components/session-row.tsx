@@ -160,9 +160,9 @@ export function SessionRow(props: SessionRowProps) {
         }
         className={cn(
           "group/row flex h-8 cursor-default items-center gap-1.5 rounded-lg px-2 text-ui-sm transition-colors outline-none",
-          "focus-visible:ring-2 focus-visible:ring-ring",
+          "focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sidebar-ring/35",
           props.nested && "pl-6",
-          current ? "font-medium text-sidebar-accent-foreground" : "text-sidebar-foreground",
+          current ? "text-sidebar-accent-foreground" : "text-sidebar-foreground",
           renaming && "h-auto min-h-8 items-start py-1",
         )}
         onClick={(event) => {
@@ -217,7 +217,7 @@ export function SessionRow(props: SessionRowProps) {
               </TooltipTrigger>
               <TooltipContent side="right">{title}</TooltipContent>
             </Tooltip>
-            <span className="relative flex h-6 min-w-6 shrink-0 items-center justify-end">
+            <span className="relative flex h-6 shrink-0 items-center justify-end gap-0.5">
               {status === null ? (
                 <span
                   aria-hidden="true"
@@ -229,14 +229,7 @@ export function SessionRow(props: SessionRowProps) {
                   {props.age}
                 </span>
               ) : (
-                <StatusIcon
-                  status={status}
-                  t={t}
-                  className={cn(
-                    "flex size-5 items-center justify-center transition-opacity duration-100 [@media(hover:hover)]:group-focus-within/row:opacity-0 [@media(hover:hover)]:group-hover/row:opacity-0",
-                    showMore && "[@media(hover:hover)]:opacity-0",
-                  )}
-                />
+                <StatusIcon status={status} t={t} className="flex size-5 shrink-0 items-center justify-center" />
               )}
               <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen} onOpenChangeComplete={onMenuClosed}>
                 <Tooltip>
@@ -251,8 +244,10 @@ export function SessionRow(props: SessionRowProps) {
                             // The list is one Tab stop: from the keyboard the menu opens with Shift+F10.
                             tabIndex={-1}
                             className={cn(
-                              "pointer-events-none absolute top-1/2 right-0 size-6 -translate-y-1/2 opacity-0 transition-opacity duration-100 hover:bg-foreground/10 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100 group-hover/row:pointer-events-auto group-hover/row:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:static [@media(hover:none)]:ml-0.5 [@media(hover:none)]:translate-y-0 [@media(hover:none)]:opacity-100",
-                              showMore && "pointer-events-auto opacity-100",
+                              status === null
+                                ? "pointer-events-none absolute top-1/2 right-0 size-6 -translate-y-1/2 opacity-0 transition-opacity duration-100 hover:bg-foreground/10 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100 group-hover/row:pointer-events-auto group-hover/row:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:static [@media(hover:none)]:ml-0.5 [@media(hover:none)]:translate-y-0 [@media(hover:none)]:opacity-100"
+                                : "hidden size-6 hover:bg-foreground/10 group-focus-within/row:inline-flex group-hover/row:inline-flex [@media(hover:none)]:inline-flex",
+                              showMore && (status === null ? "pointer-events-auto opacity-100" : "inline-flex"),
                             )}
                             // The button's click is not the row's: it does not open the session.
                             onClick={(event) => event.stopPropagation()}
@@ -266,7 +261,7 @@ export function SessionRow(props: SessionRowProps) {
                   </TooltipTrigger>
                   <TooltipContent>{t("sessions.row.more")}</TooltipContent>
                 </Tooltip>
-                <DropdownMenuContent align="start" className="w-auto min-w-44" finalFocus={row}>
+                <DropdownMenuContent align="end" className="w-auto min-w-44" finalFocus={row}>
                   <DropdownEntries entries={entries} />
                 </DropdownMenuContent>
               </DropdownMenu>

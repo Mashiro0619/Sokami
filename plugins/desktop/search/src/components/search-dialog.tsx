@@ -17,7 +17,7 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@sokami/ui-desktop/components/dialog";
-import { Empty, EmptyContent, EmptyDescription, EmptyHeader } from "@sokami/ui-desktop/components/empty";
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "@sokami/ui-desktop/components/empty";
 import { Field, FieldContent, FieldDescription, FieldLabel } from "@sokami/ui-desktop/components/field";
 import {
   InputGroup,
@@ -36,6 +36,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@sokami/ui-desktop/components/select";
+import { Separator } from "@sokami/ui-desktop/components/separator";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Switch } from "@sokami/ui-desktop/components/switch";
 import { ToggleGroup, ToggleGroupItem } from "@sokami/ui-desktop/components/toggle-group";
@@ -117,7 +118,7 @@ export interface SearchDialogProps {
 function renderSegments(text: string): ReactNode[] {
   return parseHighlightedSegments(text).map((seg) =>
     seg.highlighted ? (
-      <mark key={`m-${seg.offset}`} className="rounded-[2px] bg-warning/15 px-0.5 font-medium text-warning">
+      <mark key={`m-${seg.offset}`} className="rounded-[3px] bg-warning/25 px-0.5 text-warning ring-1 ring-warning/30">
         {seg.text}
       </mark>
     ) : (
@@ -496,8 +497,8 @@ export function SearchDialog({
         key={`${hit.sessionId}:${hit.seq}:${hit.kind}`}
         data-search-index={flatIndex}
         className={cn(
-          "group/hit flex items-start gap-2 rounded-lg px-2.5 py-2 transition-colors",
-          selected ? "bg-accent text-accent-foreground" : "hover:bg-muted/50",
+          "group/hit flex items-start gap-2 rounded-xl px-2.5 py-2 transition-colors",
+          selected ? "bg-accent text-accent-foreground" : "hover:bg-accent/45",
         )}
       >
         <div
@@ -527,7 +528,9 @@ export function SearchDialog({
             size="icon-xs"
             className={cn(
               "text-muted-foreground transition-opacity hover:text-foreground md:hidden",
-              selected ? "opacity-100" : "opacity-0 group-hover/hit:opacity-100 pointer-coarse:opacity-100",
+              selected
+                ? "opacity-100"
+                : "pointer-events-none opacity-0 group-hover/hit:pointer-events-auto group-hover/hit:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100",
             )}
             onClick={() => {
               setSelectedIndex(flatIndex);
@@ -543,7 +546,9 @@ export function SearchDialog({
             size="icon-xs"
             className={cn(
               "text-muted-foreground transition-opacity hover:text-foreground",
-              selected ? "opacity-100" : "opacity-0 group-hover/hit:opacity-100 pointer-coarse:opacity-100",
+              selected
+                ? "opacity-100"
+                : "pointer-events-none opacity-0 group-hover/hit:pointer-events-auto group-hover/hit:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100",
             )}
             onClick={() => openHit(hit, true)}
           >
@@ -563,7 +568,7 @@ export function SearchDialog({
       "flex min-w-0 flex-1 items-start gap-2.5 text-left outline-none",
       <>
         {/* Clean fixed-width typographic role label (no bulky filled pill box) */}
-        <span className="w-8 shrink-0 text-xs leading-5 font-medium text-muted-foreground">{roleLabel}</span>
+        <span className="min-w-12 shrink-0 text-xs leading-5 font-normal text-muted-foreground">{roleLabel}</span>
 
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           {hit.isSubagent ||
@@ -587,7 +592,7 @@ export function SearchDialog({
             </div>
           ) : null}
 
-          <p className={cn("text-ui-sm text-foreground", isTitleHit ? "truncate font-medium" : "line-clamp-2")}>
+          <p className={cn("text-ui-sm text-foreground", isTitleHit ? "truncate" : "line-clamp-2")}>
             {renderSegments(hit.snippet)}
           </p>
         </div>
@@ -606,7 +611,7 @@ export function SearchDialog({
         {/* Line 1: Session title + project context (strict single non-wrapping line) */}
         <div className="flex min-w-0 items-center gap-1.5">
           <MessageSquare className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
-          <span className="min-w-0 truncate text-xs font-medium text-foreground">
+          <span className="min-w-0 truncate text-xs font-normal text-foreground">
             {isTitleHit && !hit.isSubagent
               ? renderSegments(hit.snippet)
               : hit.groupSessionTitle || t("search.dialog.untitled")}
@@ -626,7 +631,7 @@ export function SearchDialog({
 
         {/* Line 2: Clean typographic role label + snippet */}
         <div className="flex items-start gap-2.5">
-          <span className="w-8 shrink-0 text-xs leading-5 font-medium text-muted-foreground">{roleLabel}</span>
+          <span className="min-w-12 shrink-0 text-xs leading-5 font-normal text-muted-foreground">{roleLabel}</span>
           {hit.isSubagent ? (
             <span className="inline-flex shrink-0 items-center gap-1 text-xs leading-5 text-muted-foreground">
               <Bot className="size-3" aria-hidden="true" />
@@ -677,14 +682,14 @@ export function SearchDialog({
             if (!editable) event.preventDefault();
           }
         }}
-        className="top-[max(44px,8dvh)] flex max-h-[calc(100dvh-max(60px,12dvh))] w-[min(860px,calc(100vw-2rem))] max-w-none translate-y-0 flex-col gap-0 overflow-hidden p-0 sm:max-w-none"
+        className="top-[max(44px,8dvh)] flex max-h-[calc(100dvh-max(60px,12dvh))] w-[min(860px,calc(100vw-2rem))] max-w-none translate-y-0 flex-col gap-0 overflow-hidden bg-popover p-0 shadow-2xl sm:max-w-none"
       >
         <DialogTitle className="sr-only">{t("search.dialog.title")}</DialogTitle>
         <DialogDescription className="sr-only">{t("search.dialog.hint")}</DialogDescription>
 
         {/* Clean Spotlight-style Search Header */}
         <div className="flex h-12 shrink-0 items-center gap-1.5 border-b border-border px-2.5">
-          <InputGroup className="h-9 flex-1 border-0 bg-transparent shadow-none has-[[data-slot=input-group-control]:focus-visible]:border-transparent has-[[data-slot=input-group-control]:focus-visible]:ring-0">
+          <InputGroup className="h-9 flex-1 border-0 bg-transparent shadow-none hover:bg-transparent has-[[data-slot=input-group-control]:focus-visible]:border-transparent has-[[data-slot=input-group-control]:focus-visible]:ring-0">
             <InputGroupAddon align="inline-start" className="pr-1 text-muted-foreground">
               {loadingSlow ? (
                 <Spinner className="size-4 shrink-0 text-muted-foreground" />
@@ -722,7 +727,7 @@ export function SearchDialog({
                         size="xs"
                         variant="ghost"
                         aria-label={t("search.dialog.clear")}
-                        className="gap-1 text-xs text-muted-foreground hover:text-foreground"
+                        className="px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
                         onClick={() => {
                           setQuery("");
                           setLimit(INITIAL_LIMIT);
@@ -732,7 +737,6 @@ export function SearchDialog({
                       />
                     }
                   >
-                    <X className="size-3" aria-hidden="true" />
                     <span>{t("search.dialog.clearShort")}</span>
                   </TooltipTrigger>
                   <TooltipContent side="bottom" sideOffset={6}>
@@ -742,6 +746,8 @@ export function SearchDialog({
               </InputGroupAddon>
             ) : null}
           </InputGroup>
+
+          {query !== "" ? <Separator orientation="vertical" className="mx-0.5 h-4 shrink-0 bg-border/75" /> : null}
 
           <Tooltip>
             <TooltipTrigger
@@ -777,12 +783,7 @@ export function SearchDialog({
               }
             }}
           >
-            <SelectTrigger
-              size="sm"
-              surface="background"
-              aria-label={t("search.dialog.projectFilterLabel")}
-              className="max-w-44 text-xs"
-            >
+            <SelectTrigger size="sm" aria-label={t("search.dialog.projectFilterLabel")} className="max-w-44 text-xs">
               <Folder className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
               <SelectValue>{selectedProjectLabel}</SelectValue>
             </SelectTrigger>
@@ -825,7 +826,7 @@ export function SearchDialog({
             onSelect={handleSelectSession}
           />
 
-          <div className="max-w-full overflow-x-auto scroll-fade-x">
+          <div className="max-w-full overflow-x-auto scroll-fade-x no-scrollbar">
             <ToggleGroup
               variant="outline"
               size="sm"
@@ -870,7 +871,7 @@ export function SearchDialog({
                 tooltip={groupBySession ? t("search.dialog.ungroupBySession") : t("search.dialog.groupBySession")}
                 side="bottom"
                 sideOffset={6}
-                variant={groupBySession ? "secondary" : "outline-solid"}
+                variant={groupBySession ? "secondary" : "ghost"}
                 aria-pressed={groupBySession}
                 className={cn(!groupBySession && "text-muted-foreground hover:text-foreground")}
                 onClick={() => setGroupBySession((current) => !current)}
@@ -885,7 +886,7 @@ export function SearchDialog({
                   <Button
                     type="button"
                     size="sm"
-                    variant={extraFilterCount > 0 ? "secondary" : "outline-solid"}
+                    variant={extraFilterCount > 0 ? "secondary" : "ghost"}
                     aria-label={t("search.dialog.moreFiltersLabel")}
                     className={cn(
                       "h-7 gap-1.5 px-2 text-xs font-normal",
@@ -1008,14 +1009,14 @@ export function SearchDialog({
 
                   <Empty className="min-h-48 flex-1 border-0">
                     <EmptyHeader>
-                      <EmptyDescription className="text-foreground">{activeScopeHint}</EmptyDescription>
+                      <EmptyTitle className="text-sm text-foreground">{activeScopeHint}</EmptyTitle>
                       <EmptyDescription className="text-xs text-muted-foreground">
                         {t("search.dialog.scopeSubHint")}
                       </EmptyDescription>
                     </EmptyHeader>
                     {selectedSession !== undefined ? (
                       <EmptyContent>
-                        <Button type="button" variant="outline" size="sm" onClick={() => handleSelectSession(null)}>
+                        <Button type="button" variant="secondary" size="sm" onClick={() => handleSelectSession(null)}>
                           {t("search.dialog.clearSessionFilter")}
                         </Button>
                       </EmptyContent>
@@ -1100,9 +1101,9 @@ export function SearchDialog({
                             className={cn(groupIdx > 0 && "mt-2 border-t border-border/50 pt-2")}
                           >
                             {/* Clean borderless sticky session header glued to its own hits */}
-                            <div className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-background/95 px-2.5 py-1.5 backdrop-blur-xs">
+                            <div className="sticky top-0 z-10 -mx-2 flex items-center justify-between gap-2 bg-popover/95 px-4 py-1.5 backdrop-blur-xs">
                               <div className="flex min-w-0 items-center gap-1.5">
-                                <span className="min-w-0 truncate text-xs font-semibold text-foreground">
+                                <span className="min-w-0 truncate text-xs font-normal text-foreground">
                                   {group.sessionTitle || t("search.dialog.untitled")}
                                 </span>
                                 <span className="shrink-0 text-xs text-muted-foreground" aria-hidden="true">
@@ -1236,7 +1237,10 @@ export function SearchDialog({
               <span>{t("search.dialog.navJump")}</span>
             </span>
             <span className="inline-flex items-center gap-1">
-              <Kbd>Ctrl+Enter</Kbd>
+              <KbdGroup>
+                <Kbd>Ctrl</Kbd>
+                <Kbd>Enter</Kbd>
+              </KbdGroup>
               <span>{t("search.dialog.navSplit")}</span>
             </span>
             <span className="inline-flex items-center gap-1">

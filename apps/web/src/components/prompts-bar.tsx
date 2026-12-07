@@ -109,12 +109,12 @@ function ClarificationCard({
   };
 
   return (
-    <div className="rounded-xl border border-border bg-surface p-3.5 text-xs shadow-sm">
-      <div className="mb-2 flex items-center gap-2 font-medium text-fg">
+    <div className="rounded-2xl bg-surface p-3.5 text-xs shadow-sm ring-1 ring-border">
+      <div className="mb-2 flex items-center gap-2 text-fg">
         <HelpCircle className="size-4 text-warn" aria-hidden="true" />
         <span>{t("clarify.badge")}</span>
       </div>
-      <div className="flex flex-col gap-3">
+      <div className="flex max-h-64 flex-col gap-3 overflow-y-auto pr-0.5">
         {item.questions.map((q) => {
           const picked = selected[q.id] ?? [];
           return (
@@ -179,7 +179,7 @@ function ClarificationCard({
           type="button"
           disabled={busy || !connected}
           onClick={() => void send(true)}
-          className="rounded-md border border-border px-2.5 py-1 text-muted hover:text-fg disabled:opacity-50"
+          className="rounded-full bg-surface-2 px-3 py-1 text-muted transition hover:text-fg disabled:opacity-50"
         >
           {t("clarify.skip")}
         </button>
@@ -187,7 +187,7 @@ function ClarificationCard({
           type="button"
           disabled={busy || !connected}
           onClick={() => void send(false)}
-          className="rounded-md bg-accent px-3 py-1 font-medium text-accent-fg hover:opacity-90 disabled:opacity-50"
+          className="rounded-full bg-accent px-3.5 py-1 text-accent-fg transition hover:opacity-90 disabled:opacity-50"
         >
           {t("clarify.submit")}
         </button>
@@ -234,14 +234,14 @@ function PlanCard({
   };
 
   return (
-    <div className="rounded-xl border border-border bg-surface p-3.5 text-xs shadow-sm">
-      <div className="mb-2 flex items-center gap-2 font-medium text-fg">
-        <FileCheck2 className="size-4 text-ok" aria-hidden="true" />
-        <span>
+    <div className="rounded-2xl bg-surface p-3.5 text-xs shadow-sm ring-1 ring-border">
+      <div className="mb-2 flex min-w-0 items-center gap-2 text-fg">
+        <FileCheck2 className="size-4 shrink-0 text-ok" aria-hidden="true" />
+        <span className="truncate">
           {t("plan.badge")} · {plan.title}
         </span>
       </div>
-      <div className="max-h-48 overflow-y-auto rounded-lg border border-border bg-bg p-2.5">
+      <div className="max-h-48 overflow-y-auto rounded-xl border border-border bg-bg p-2.5">
         <MarkdownView content={plan.markdown} copyLabel={t("chat.copy")} copiedLabel={t("chat.copied")} />
       </div>
       <input
@@ -254,7 +254,7 @@ function PlanCard({
           setFeedback(e.target.value);
         }}
         placeholder={t("plan.feedbackPlaceholder")}
-        className="mt-2.5 w-full rounded-md border border-border bg-bg px-2.5 py-1.5 text-xs text-fg outline-none focus:border-accent disabled:opacity-50"
+        className="mt-2.5 w-full rounded-xl border border-border bg-bg px-3 py-1.5 text-xs text-fg outline-none focus:border-accent disabled:opacity-50"
       />
       {error !== null ? (
         <p role="alert" className="mt-1.5 break-words text-[11px] text-danger">
@@ -347,17 +347,22 @@ export function PromptsBar({
           <div
             key={item.id}
             data-pending-approval={item.id}
-            className={`rounded-xl border bg-surface p-3.5 text-xs shadow-sm ${
-              isCritical ? "border-danger/60" : "border-warn/40"
+            className={`rounded-2xl bg-surface p-3.5 text-xs shadow-sm ring-1 ${
+              isCritical ? "ring-danger/50" : "ring-warn/35"
             }`}
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 font-medium text-fg">
-                <ShieldAlert className={`size-4 ${isCritical ? "text-danger" : "text-warn"}`} aria-hidden="true" />
-                <span>{t("approval.badge")}</span>
-                <span className="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[11px]">{item.toolName}</span>
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-fg">
+                <ShieldAlert
+                  className={`size-4 shrink-0 ${isCritical ? "text-danger" : "text-warn"}`}
+                  aria-hidden="true"
+                />
+                <span className="shrink-0">{t("approval.badge")}</span>
+                <span className="max-w-full truncate rounded-md bg-surface-2 px-1.5 py-0.5 font-mono text-[11px]">
+                  {item.toolName}
+                </span>
                 {item.externalAgentName ? (
-                  <span className="rounded bg-surface-2 px-1.5 py-0.5 text-[11px] text-muted">
+                  <span className="max-w-full truncate rounded-md bg-surface-2 px-1.5 py-0.5 text-[11px] text-muted">
                     {item.externalAgentName}
                   </span>
                 ) : null}
@@ -410,11 +415,11 @@ export function PromptsBar({
                     type="button"
                     disabled={busy || !connected}
                     onClick={() => void respond(ch.kind === "reject" ? "deny" : "allow_once", ch.id)}
-                    className={`rounded-md px-2.5 py-1 font-medium disabled:opacity-50 ${
+                    className={`rounded-full px-3 py-1 disabled:opacity-50 ${
                       ch.kind === "reject"
                         ? isCritical
-                          ? "bg-danger text-white hover:opacity-90"
-                          : "border border-danger/40 text-danger hover:bg-danger-bg"
+                          ? "bg-danger-solid text-white hover:opacity-90"
+                          : "bg-danger-bg text-danger hover:opacity-90"
                         : isCritical
                           ? "border border-border text-fg hover:bg-surface-2"
                           : "bg-accent text-accent-fg hover:opacity-90"
@@ -437,10 +442,12 @@ export function PromptsBar({
                       });
                       void respond("deny");
                     }}
-                    className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 disabled:opacity-50 ${
+                    className={`inline-flex items-center gap-1 rounded-full px-3 py-1 disabled:opacity-50 ${
                       isCritical
-                        ? "bg-danger font-medium text-white hover:opacity-90"
-                        : "border border-danger/40 text-danger hover:bg-danger-bg"
+                        ? isArmed
+                          ? "bg-surface-2 text-fg hover:opacity-90"
+                          : "bg-danger-solid text-white hover:opacity-90"
+                        : "bg-danger-bg text-danger hover:opacity-90"
                     }`}
                   >
                     <X className="size-3" aria-hidden="true" />
@@ -451,7 +458,7 @@ export function PromptsBar({
                       type="button"
                       disabled={busy || !connected}
                       onClick={() => void respond("allow_session")}
-                      className="rounded-md border border-border px-2.5 py-1 text-fg hover:bg-surface-2 disabled:opacity-50"
+                      className="rounded-full bg-surface-2 px-3 py-1 text-fg transition hover:opacity-90 disabled:opacity-50"
                     >
                       {t("approval.allowSession")}
                     </button>
@@ -472,10 +479,10 @@ export function PromptsBar({
                       });
                       void respond("allow_once");
                     }}
-                    className={`inline-flex items-center gap-1 rounded-md px-3 py-1 font-medium disabled:opacity-50 ${
+                    className={`inline-flex items-center gap-1 rounded-full px-3.5 py-1 disabled:opacity-50 ${
                       isCritical
                         ? isArmed
-                          ? "border border-danger bg-danger-bg text-danger hover:opacity-90"
+                          ? "bg-danger-solid text-white hover:opacity-90"
                           : "border border-border text-fg hover:bg-surface-2"
                         : "bg-accent text-accent-fg hover:opacity-90"
                     }`}
