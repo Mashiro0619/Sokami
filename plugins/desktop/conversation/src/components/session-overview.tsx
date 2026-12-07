@@ -443,6 +443,7 @@ export function SessionOverview({ main }: { main: MainProps }) {
                 className="text-xs"
                 onChange={(event) => setQuery(event.target.value)}
                 onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                   if (event.key === "Escape" && query !== "") {
                     event.preventDefault();
                     event.stopPropagation();

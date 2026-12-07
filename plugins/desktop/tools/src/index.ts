@@ -129,9 +129,6 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     }
   };
 
-  if (host.connection.getSnapshot().state === "connected") {
-    void syncJobs();
-  }
   host.onConnected(() => void syncJobs());
   host.onNotification("shell/jobUpdated", ({ job }) => {
     jobEventSeq += 1;

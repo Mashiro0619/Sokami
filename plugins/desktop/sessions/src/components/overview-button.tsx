@@ -33,8 +33,10 @@ export function OverviewButton({
       variant="ghost"
       aria-current={mode === "overview" ? "page" : undefined}
       className={cn(
-        "group/overview h-8 w-full justify-start gap-2 rounded-lg px-2 text-ui-sm font-normal hover:bg-muted hover:text-sidebar-foreground",
-        mode === "overview" ? "bg-sidebar-accent text-sidebar-accent-foreground" : "text-sidebar-foreground",
+        "group/overview h-8 w-full justify-start gap-2 rounded-lg px-2 text-ui-sm font-normal",
+        mode === "overview"
+          ? "bg-sidebar-accent text-sidebar-accent-foreground hover:bg-sidebar-accent dark:hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+          : "text-sidebar-foreground hover:bg-muted dark:hover:bg-muted hover:text-sidebar-foreground",
       )}
       onClick={() => {
         dismissSidebar();

@@ -13,3 +13,17 @@ export const cn = createCn({
     },
   },
 });
+
+/** True while an IME (e.g. Chinese/Japanese/Korean input method) is actively composing a keystroke. */
+export function isImeComposing(event: {
+  readonly isComposing?: boolean;
+  readonly keyCode?: number;
+  readonly nativeEvent?: { readonly isComposing?: boolean; readonly keyCode?: number };
+}): boolean {
+  return (
+    event.isComposing === true ||
+    event.nativeEvent?.isComposing === true ||
+    event.keyCode === 229 ||
+    event.nativeEvent?.keyCode === 229
+  );
+}

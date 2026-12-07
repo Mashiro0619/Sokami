@@ -1,17 +1,16 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { runtimeHash } from "../src/main/data-root.ts";
 
 const HELPER = resolve(import.meta.dirname, "uninst-helper.ps1");
-const TEST_ROOT = "F:\\work\\sokami\\tmp\\nsis-helper-test";
 const cleanup: string[] = [];
 
 function freshDir(label: string): string {
-  const dir = join(TEST_ROOT, `${label}-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`);
-  mkdirSync(dir, { recursive: true });
+  const dir = mkdtempSync(join(tmpdir(), `sokami-nsis-${label}-`));
   cleanup.push(dir);
   return dir;
 }
@@ -145,5 +144,57 @@ describe("NSIS uninst-helper.ps1 (P0-5 reparse-point-safe delete & validation)",
       SOKAMI_OUT_FILE: outFile,
     });
     assert.equal(readFileSync(outFile, "utf16le").split(/\r?\n/u)[0], "invalid");
+  });
+
+  it("preserves runtime DPAPI directory and bootstrap.json when SOKAMI_DEL_HOME is rejected or hash mismatches", () => {
+    const base = freshDir("preserve-dpapi");
+    const localAppData = join(base, "local");
+    const userProfile = join(base, "profile");
+    const external = join(base, "external");
+    const uninstDir = join(base, "install");
+    const junctionHome = join(base, "home-junction");
+
+    mkdirSync(join(localAppData, "Sokami", "runtime"), { recursive: true });
+    mkdirSync(userProfile, { recursive: true });
+    mkdirSync(external, { recursive: true });
+    mkdirSync(uninstDir, { recursive: true });
+    symlinkSync(external, junctionHome, "junction");
+
+    const jHash = runtimeHash(junctionHome, "win32");
+    const runtimeDir = join(localAppData, "Sokami", "runtime", jHash);
+    mkdirSync(runtimeDir, { recursive: true });
+    writeFileSync(join(runtimeDir, "Local State"), "keep-dpapi-key", "utf8");
+    const bootPath = join(localAppData, "Sokami", "bootstrap.json");
+    writeFileSync(bootPath, JSON.stringify({ home: junctionHome }), "utf8");
+
+    runHelper("delete", {
+      LOCALAPPDATA: localAppData,
+      USERPROFILE: userProfile,
+      SOKAMI_UNINST_DIR: uninstDir,
+      SOKAMI_DEL_HOME: junctionHome,
+      SOKAMI_DEL_HASH: jHash,
+    });
+
+    assert.equal(readFileSync(join(runtimeDir, "Local State"), "utf8"), "keep-dpapi-key");
+    assert.equal(existsSync(bootPath), true, "bootstrap.json should survive when home removal is rejected");
+
+    // Also ensure a spoofed SOKAMI_DEL_HASH cannot wipe a sibling runtime dir even when home IS valid.
+    const validHome = join(base, "valid-home");
+    mkdirSync(validHome, { recursive: true });
+    const siblingHash = "fedcba9876543210";
+    const siblingRuntime = join(localAppData, "Sokami", "runtime", siblingHash);
+    mkdirSync(siblingRuntime, { recursive: true });
+    writeFileSync(join(siblingRuntime, "Local State"), "sibling-key", "utf8");
+
+    runHelper("delete", {
+      LOCALAPPDATA: localAppData,
+      USERPROFILE: userProfile,
+      SOKAMI_UNINST_DIR: uninstDir,
+      SOKAMI_DEL_HOME: validHome,
+      SOKAMI_DEL_HASH: siblingHash,
+    });
+
+    assert.equal(existsSync(validHome), false);
+    assert.equal(readFileSync(join(siblingRuntime, "Local State"), "utf8"), "sibling-key");
   });
 });

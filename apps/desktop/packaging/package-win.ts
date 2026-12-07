@@ -2,26 +2,79 @@
 // so `pnpm --filter @sokami/app-desktop package:win` never hangs in electron-builder's pnpm collector.
 
 import { spawn } from "node:child_process";
-import { closeSync, existsSync, openSync, readdirSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const desktopDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = resolve(desktopDir, "..", "..");
 
-/** Fails fast before `electron-builder` wipes `release/win-unpacked` if a packaged executable is currently running. */
+function assertElectronDistReady(): void {
+  const electronExe = join(repoRoot, "node_modules", "electron", "dist", "electron.exe");
+  if (!existsSync(electronExe)) {
+    throw new Error(
+      `Missing Electron binary at "${electronExe}". Run "node node_modules/electron/install.js" first before packaging.`,
+    );
+  }
+}
+
+/** Fails fast before `electron-builder` wipes `release/win-unpacked` if packaged files are currently running or locked. */
 function assertReleaseNotInUse(): void {
   const releaseDir = join(desktopDir, "release");
-  const candidates = [join(releaseDir, "win-unpacked", "Sokami.exe")];
+  const candidates = [
+    join(releaseDir, "win-unpacked", "Sokami.exe"),
+    join(releaseDir, "win-unpacked", "resources", "app.asar"),
+    join(
+      releaseDir,
+      "win-unpacked",
+      "resources",
+      "app.asar.unpacked",
+      "node_modules",
+      "@vscode",
+      "ripgrep-win32-x64",
+      "bin",
+      "rg.exe",
+    ),
+    join(
+      releaseDir,
+      "win-unpacked",
+      "resources",
+      "app.asar.unpacked",
+      "node_modules",
+      "node-pty",
+      "prebuilds",
+      "win32-x64",
+      "conpty",
+      "OpenConsole.exe",
+    ),
+    join(
+      releaseDir,
+      "win-unpacked",
+      "resources",
+      "app.asar.unpacked",
+      "node_modules",
+      "node-pty",
+      "prebuilds",
+      "win32-x64",
+      "winpty-agent.exe",
+    ),
+  ];
   if (existsSync(releaseDir)) {
     for (const name of readdirSync(releaseDir)) {
-      if (name.endsWith(".exe") || name.endsWith(".zip")) {
+      const lower = name.toLowerCase();
+      if (lower.endsWith(".exe") || lower.endsWith(".zip")) {
         candidates.push(join(releaseDir, name));
       }
     }
   }
   for (const filePath of candidates) {
     if (!existsSync(filePath)) continue;
+    try {
+      if (!statSync(filePath).isFile()) continue;
+    } catch {
+      continue;
+    }
     let fd: number | undefined;
     try {
       fd = openSync(filePath, "r+");
@@ -37,6 +90,41 @@ function assertReleaseNotInUse(): void {
       if (fd !== undefined) closeSync(fd);
     }
   }
+}
+
+/** Writes `release/latest.yml` matching the exact hyphenated NSIS setup executable produced by electron-builder. */
+function writeLatestYml(): void {
+  const pkg = JSON.parse(readFileSync(join(desktopDir, "package.json"), "utf8")) as {
+    version?: string;
+    build?: { productName?: string };
+  };
+  const version = pkg.version?.trim();
+  const productName = pkg.build?.productName?.trim() || "Sokami";
+  if (version === undefined || version === "") {
+    throw new Error("apps/desktop/package.json is missing a valid version.");
+  }
+  const setupName = `${productName}-Setup-${version}.exe`;
+  const setupPath = join(desktopDir, "release", setupName);
+  if (!existsSync(setupPath)) {
+    throw new Error(`Expected NSIS installer at "${setupPath}" to generate latest.yml.`);
+  }
+  const bytes = readFileSync(setupPath);
+  const sha512 = createHash("sha512").update(bytes).digest("base64");
+  const releaseDate = new Date().toISOString();
+  const yaml = [
+    `version: ${version}`,
+    "files:",
+    `  - url: ${setupName}`,
+    `    sha512: ${sha512}`,
+    `    size: ${bytes.byteLength}`,
+    `path: ${setupName}`,
+    `sha512: ${sha512}`,
+    `releaseDate: '${releaseDate}'`,
+    "",
+  ].join("\n");
+  const outPath = join(desktopDir, "release", "latest.yml");
+  writeFileSync(outPath, yaml, "utf8");
+  console.log(`Generated latest.yml for ${setupName} (${bytes.byteLength} bytes) -> ${outPath}`);
 }
 
 function runStep(
@@ -77,16 +165,21 @@ delete cleanEnv.ELECTRON_RUN_AS_NODE;
 delete cleanEnv.npm_execpath;
 delete cleanEnv.npm_config_user_agent;
 
+assertElectronDistReady();
 assertReleaseNotInUse();
 
 await runStep("vite", ["build"], cleanEnv, join(repoRoot, "apps", "web"));
 await runStep("electron-vite", ["build"], cleanEnv);
 
-// Generate third-party open-source license manifest into out/renderer/licenses.json before packaging asar.
+// Generate and strictly validate third-party open-source license manifest into out/renderer/licenses.json before packaging asar.
 await new Promise<void>((resolvePromise, reject) => {
   const gen = spawn(
     process.execPath,
-    [join(repoRoot, "scripts", "generate-licenses.ts"), join(desktopDir, "out", "renderer", "licenses.json")],
+    [
+      join(repoRoot, "scripts", "generate-licenses.ts"),
+      join(desktopDir, "out", "renderer", "licenses.json"),
+      "--strict",
+    ],
     { cwd: repoRoot, env: cleanEnv, stdio: "inherit" },
   );
   gen.once("error", reject);
@@ -98,3 +191,4 @@ await new Promise<void>((resolvePromise, reject) => {
 
 assertReleaseNotInUse();
 await runStep("electron-builder", ["--win", "nsis", "portable", "zip", "--x64", "--publish", "never"], cleanEnv);
+writeLatestYml();

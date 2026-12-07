@@ -322,7 +322,7 @@ export function Transcript(props: TranscriptProps) {
                 <MessageScrollerItem
                   messageId={turn.id}
                   className={cn(
-                    "flex flex-col gap-3 rounded-xl transition-[box-shadow,background-color] duration-300",
+                    "-mx-2 -my-1 flex flex-col gap-3 rounded-xl px-2 py-1 transition-[box-shadow,background-color] duration-300",
                     highlightedTurnId === turn.id &&
                       "[content-visibility:visible] bg-warning/10 ring-2 ring-warning/60 ring-offset-4 ring-offset-background",
                   )}

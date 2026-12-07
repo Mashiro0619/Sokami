@@ -124,7 +124,7 @@ export interface McpServiceDeps {
   getSettings: () => Pick<SettingsService, "get" | "set"> | undefined;
   getCredentials: () => Pick<CredentialsService, "get" | "set" | "delete"> | undefined;
   getSessions?: () => Pick<SessionService, "getEvents"> | undefined;
-  getRpc: () => Pick<RpcService, "notify"> | undefined;
+  getRpc: () => Pick<RpcService, "notifyOrigin"> | undefined;
   warn: (message: string, fields: Record<string, unknown>) => void;
 }
 
@@ -260,7 +260,7 @@ export class McpService extends Service {
 
   private notifyUpdated(): void {
     this.revision += 1;
-    this.deps.getRpc()?.notify("mcp/updated", { revision: this.revision });
+    this.deps.getRpc()?.notifyOrigin("local", "mcp/updated", { revision: this.revision });
   }
 
   getDeferThreshold(): number {
@@ -770,8 +770,23 @@ export class McpService extends Service {
     if (config.transport === "stdio" && (config.command === undefined || config.command.trim() === "")) {
       throw new SokamiError(McpErrorCode.invalidConfig, "Stdio MCP server requires a command");
     }
-    if (config.transport === "http" && (config.url === undefined || config.url.trim() === "")) {
-      throw new SokamiError(McpErrorCode.invalidConfig, "HTTP MCP server requires a URL");
+    if (config.transport === "http") {
+      const rawUrl = config.url?.trim() ?? "";
+      if (rawUrl === "") {
+        throw new SokamiError(McpErrorCode.invalidConfig, "HTTP MCP server requires a URL");
+      }
+      let parsed: URL;
+      try {
+        parsed = new URL(rawUrl);
+      } catch {
+        throw new SokamiError(McpErrorCode.invalidConfig, "HTTP MCP server URL is invalid");
+      }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        throw new SokamiError(McpErrorCode.invalidConfig, "HTTP MCP server URL must use http:// or https://");
+      }
+      if (parsed.username !== "" || parsed.password !== "") {
+        throw new SokamiError(McpErrorCode.invalidConfig, "HTTP MCP server URL must not contain embedded credentials");
+      }
     }
     const normalized: McpServerConfig = { ...config, name: trimmedName };
     const existingAll = this.readGlobalConfigs();

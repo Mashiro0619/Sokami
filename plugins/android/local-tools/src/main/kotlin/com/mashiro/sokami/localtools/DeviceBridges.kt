@@ -260,9 +260,9 @@ fun buildAndroidDeviceTools(context: Context): List<LocalTool> {
         }
 
         override fun describeApproval(arguments: JsonObject): ToolApprovalHint {
-            val len = (arguments["text"] as? JsonPrimitive)?.contentOrNull?.length ?: 0
+            val raw = (arguments["text"] as? JsonPrimitive)?.contentOrNull.orEmpty()
             return ToolApprovalHint(
-                summary = "Copy $len character(s) to clipboard",
+                summary = "Copy to clipboard (${raw.length} chars): ${formatApprovalTextPreview(raw)}",
                 riskLevel = RiskLevel.MEDIUM,
                 reason = "Replaces system clipboard content",
             )
@@ -403,11 +403,14 @@ fun buildAndroidDeviceTools(context: Context): List<LocalTool> {
             put("required", buildJsonArray { add(JsonPrimitive("text")) })
         }
 
-        override fun describeApproval(arguments: JsonObject) = ToolApprovalHint(
-            summary = "Type text into focused field",
-            riskLevel = RiskLevel.HIGH,
-            reason = "Inputs text into another app via Accessibility",
-        )
+        override fun describeApproval(arguments: JsonObject): ToolApprovalHint {
+            val raw = (arguments["text"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            return ToolApprovalHint(
+                summary = "Type text (${raw.length} chars): ${formatApprovalTextPreview(raw)}",
+                riskLevel = RiskLevel.HIGH,
+                reason = "Inputs text into another app via Accessibility",
+            )
+        }
 
         override suspend fun execute(arguments: JsonObject, ctx: ToolExecutionContext): ToolExecutionResult =
             ScreenActionMutex.mutex.withLock {
@@ -492,11 +495,14 @@ fun buildAndroidDeviceTools(context: Context): List<LocalTool> {
             put("required", buildJsonArray { add(JsonPrimitive("text")) })
         }
 
-        override fun describeApproval(arguments: JsonObject) = ToolApprovalHint(
-            summary = "Share text via Android share sheet",
-            riskLevel = RiskLevel.MEDIUM,
-            reason = "Opens system share chooser",
-        )
+        override fun describeApproval(arguments: JsonObject): ToolApprovalHint {
+            val raw = (arguments["text"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            return ToolApprovalHint(
+                summary = "Share text (${raw.length} chars): ${formatApprovalTextPreview(raw)}",
+                riskLevel = RiskLevel.MEDIUM,
+                reason = "Opens system share chooser",
+            )
+        }
 
         override suspend fun execute(arguments: JsonObject, ctx: ToolExecutionContext): ToolExecutionResult =
             withContext(Dispatchers.Main) {
@@ -554,4 +560,31 @@ fun buildAndroidDeviceTools(context: Context): List<LocalTool> {
         shareTextTool,
         openAppTool,
     )
+}
+
+/** Single-line sanitized preview for approval cards so users can verify the actual text being copied/typed/shared. */
+internal fun formatApprovalTextPreview(raw: String, maxChars: Int = 160): String {
+    if (raw.isEmpty()) return "(empty)"
+    val sb = StringBuilder(minOf(raw.length, maxChars + 1))
+    var prevSpace = false
+    for (ch in raw) {
+        val isCtrlOrSpace = ch.code < 0x20 || ch.code == 0x7F || ch == '\u2028' || ch == '\u2029'
+        if (isCtrlOrSpace || ch.isWhitespace()) {
+            if (!prevSpace) {
+                sb.append(' ')
+                prevSpace = true
+            }
+        } else {
+            sb.append(ch)
+            prevSpace = false
+        }
+        if (sb.length > maxChars) break
+    }
+    val cleaned = sb.toString().trim()
+    return when {
+        cleaned.isEmpty() -> "(whitespace)"
+        cleaned.length > maxChars -> "\"${cleaned.take(maxChars)}…\""
+        raw.length > cleaned.length && sb.length > maxChars -> "\"${cleaned}…\""
+        else -> "\"$cleaned\""
+    }
 }

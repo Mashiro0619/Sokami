@@ -147,7 +147,7 @@ export function ContextInspectorModal({
   const sessionId = useStore((s) => s.inspectorSessionId);
   const inspection = useStore((s) => s.inspection);
   const loading = useStore((s) => s.loadingInspection);
-  const compacting = useStore((s) => sessionId !== null && s.compactingSessionId === sessionId);
+  const compacting = useStore((s) => sessionId !== null && s.compactingSessionIds.includes(sessionId));
   const connected = useConnection((c) => c.state === "connected");
   const locale = useLocale();
   const paramListFormat = useMemo(

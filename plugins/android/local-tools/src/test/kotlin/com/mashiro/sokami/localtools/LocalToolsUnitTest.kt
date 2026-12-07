@@ -171,4 +171,15 @@ class LocalToolsUnitTest {
         assertTrue(res.isError)
         assertTrue(res.text.contains("revoked", ignoreCase = true))
     }
+
+    @Test
+    fun formatApprovalTextPreviewSanitizesControlCharsAndTruncates() {
+        assertEquals("(empty)", formatApprovalTextPreview(""))
+        assertEquals("(whitespace)", formatApprovalTextPreview(" \n\t\r "))
+        assertEquals("\"hello world\"", formatApprovalTextPreview("hello\r\n\tworld"))
+        val longText = "a".repeat(200)
+        val preview = formatApprovalTextPreview(longText, maxChars = 40)
+        assertTrue("Expected ellipsis truncation: $preview", preview.endsWith("…\""))
+        assertEquals(43, preview.length) // quote + 40 + ellipsis + quote
+    }
 }

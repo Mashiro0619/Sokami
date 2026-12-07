@@ -33,7 +33,6 @@ import {
   Send,
   Square,
   Sun,
-  Terminal,
   Trash2,
   Users,
   X,
@@ -42,6 +41,7 @@ import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState }
 import { AuthScreen } from "./components/auth-screen.tsx";
 import { MessageItemView } from "./components/message-items.tsx";
 import { PromptsBar } from "./components/prompts-bar.tsx";
+import { SokamiLogo } from "./components/sokami-logo.tsx";
 import { SwarmView } from "./components/swarm-view.tsx";
 import { TodoStrip } from "./components/todo-strip.tsx";
 import { createTranslator, detectInitialLocale, type WebLocale, type WebMessageKey } from "./i18n.ts";
@@ -70,13 +70,23 @@ const STORAGE_KEY_TOKEN = "sokami.web.token";
 const STORAGE_KEY_THEME = "sokami.web.theme";
 const STORAGE_KEY_LOCALE = "sokami.web.locale";
 
-const PERM_MODES: readonly PermissionMode[] = ["plan", "ask", "workspace_auto", "auto_review", "full_access"];
+const REMOTE_PERM_MODES: readonly PermissionMode[] = ["plan", "ask", "workspace_auto", "auto_review"];
 const PERM_KEYS: Record<PermissionMode, WebMessageKey> = {
   plan: "chat.mode.plan",
   ask: "chat.mode.ask",
   workspace_auto: "chat.mode.workspace_auto",
   auto_review: "chat.mode.auto_review",
   full_access: "chat.mode.full_access",
+};
+
+const REASONING_KEYS: Readonly<Record<string, WebMessageKey>> = {
+  off: "chat.reasoning.off",
+  minimal: "chat.reasoning.minimal",
+  low: "chat.reasoning.low",
+  medium: "chat.reasoning.medium",
+  high: "chat.reasoning.high",
+  xhigh: "chat.reasoning.xhigh",
+  max: "chat.reasoning.max",
 };
 
 const AUTH_ERROR_KEYS: Record<AuthFailureReason, WebMessageKey> = {
@@ -291,6 +301,7 @@ export function App() {
   useEffect(() => {
     if (!newModalOpen && deleteTarget === null && !drawerOpen) return;
     const onKey = (event: globalThis.KeyboardEvent): void => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key !== "Escape") return;
       if (deleteTarget !== null && !deleting) {
         setDeleteTarget(null);
@@ -395,8 +406,10 @@ export function App() {
       }
     });
 
+    let connectSeq = 0;
     const offConnected = client.onConnected(() => {
       if (disposed || clientRef.current !== client) return;
+      const seq = ++connectSeq;
       setBannerError(null);
       void (async () => {
         try {
@@ -406,7 +419,7 @@ export function App() {
             client.request("modelProvider/list", {}),
             client.request("approval/listPending", {}),
           ]);
-          if (disposed || clientRef.current !== client) return;
+          if (disposed || clientRef.current !== client || seq !== connectSeq) return;
           const sorted = sortSessions(sesRes.sessions);
           setSessions(sorted);
           setProjects(prjRes.projects);
@@ -420,15 +433,18 @@ export function App() {
           // Update ref SYNCHRONOUSLY before awaiting `loadSessionDetail` so fast loopback replies are never dropped!
           activeSessionRef.current = targetId;
           setActiveSessionId(targetId);
-          if (targetId !== null) {
-            await loadSessionDetail(client, targetId);
-          } else {
+          if (targetId !== cur) {
             setContent(null);
             setSwarm(null);
+            setQueuedCount(0);
+            setStopping(false);
             setSessionLoadError(null);
           }
+          if (targetId !== null) {
+            await loadSessionDetail(client, targetId);
+          }
         } catch (error) {
-          if (disposed || clientRef.current !== client) return;
+          if (disposed || clientRef.current !== client || seq !== connectSeq) return;
           setBannerError(error instanceof Error ? error.message : String(error));
         }
       })();
@@ -799,7 +815,7 @@ export function App() {
     <div className="flex h-full flex-col bg-surface">
       <div className="sw-safe-top flex items-center justify-between gap-2 border-b border-border px-3 pb-3">
         <div className="flex items-center gap-2 text-sm font-semibold text-fg">
-          <Terminal className="size-4" aria-hidden="true" />
+          <SokamiLogo className="h-3 w-auto text-fg" />
           <span>{t("app.name")}</span>
         </div>
         <button
@@ -1051,7 +1067,7 @@ export function App() {
                   <option value="off">{t("chat.reasoning.off")}</option>
                   {activeModel.reasoningLevels.map((lvl) => (
                     <option key={lvl} value={lvl}>
-                      {lvl}
+                      {REASONING_KEYS[lvl] !== undefined ? t(REASONING_KEYS[lvl]) : lvl}
                     </option>
                   ))}
                 </select>
@@ -1073,11 +1089,16 @@ export function App() {
                 }}
                 className="rounded-md border border-border bg-bg px-2 py-1 text-[11px] text-fg outline-none disabled:opacity-50"
               >
-                {PERM_MODES.map((m) => (
+                {REMOTE_PERM_MODES.map((m) => (
                   <option key={m} value={m}>
                     {t(PERM_KEYS[m])}
                   </option>
                 ))}
+                {permMode === "full_access" ? (
+                  <option value="full_access" disabled>
+                    {t(PERM_KEYS.full_access)}
+                  </option>
+                ) : null}
               </select>
             </div>
           ) : null}
@@ -1122,9 +1143,9 @@ export function App() {
         ) : null}
 
         {activeSession === null ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
-            <Terminal className="size-8 text-muted" aria-hidden="true" />
-            <h2 className="text-base font-semibold text-fg">{t("chat.emptyTitle")}</h2>
+          <div className="flex flex-1 flex-col items-center justify-center gap-2.5 p-6 text-center">
+            <SokamiLogo className="mb-1 h-7 w-auto text-fg/90" />
+            <h2 className="text-base font-medium text-fg">{t("chat.emptyTitle")}</h2>
             <p className="max-w-sm text-xs text-muted">{t("chat.emptyDesc")}</p>
             <button
               type="button"
@@ -1389,7 +1410,7 @@ export function App() {
                         <option value="off">{t("chat.reasoning.off")}</option>
                         {chosen.reasoningLevels.map((lvl) => (
                           <option key={lvl} value={lvl}>
-                            {lvl}
+                            {REASONING_KEYS[lvl] !== undefined ? t(REASONING_KEYS[lvl]) : lvl}
                           </option>
                         ))}
                       </select>

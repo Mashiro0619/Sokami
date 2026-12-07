@@ -738,7 +738,12 @@ export function apply(ctx: AcpHostContext): void {
     await Promise.allSettled(matches.map((e) => closePooledEntry(e)));
   };
 
+  const initializingPool = new Map<string, { readonly agentId: string; readonly promise: Promise<PooledClient> }>();
+
   const hasBusyPoolForAgent = (agentId: string): boolean => {
+    for (const pending of initializingPool.values()) {
+      if (pending.agentId === agentId) return true;
+    }
     for (const entry of pool.values()) {
       if (entry.agentId === agentId && entry.busy) return true;
     }
@@ -750,6 +755,14 @@ export function apply(ctx: AcpHostContext): void {
       throw new Error("ACP plugin is unloading.");
     }
     const key = poolKey(sessionId, agent.id);
+    // Serialize concurrent initializations for the same `(sessionId, agentId)` so no orphan child process leaks.
+    const inflight = initializingPool.get(key);
+    if (inflight !== undefined) {
+      await inflight.promise.catch(() => {});
+      if (disposed) {
+        throw new Error("ACP plugin is unloading.");
+      }
+    }
     const existing = pool.get(key);
     if (existing?.client.isAlive && existing.agentRevision === agent.revision && existing.cwd === cwd) {
       if (existing.idleTimer !== null) {
@@ -762,41 +775,51 @@ export function apply(ctx: AcpHostContext): void {
     if (existing !== undefined) {
       await closePooledEntry(existing);
     }
-    if (!existsSync(cwd)) {
-      mkdirSync(cwd, { recursive: true });
-    }
-    const client = AcpClient.spawn({
-      command: agent.command,
-      args: agent.args,
-      cwd,
-      env: agent.env,
-      clientName: "sokami",
-      clientVersion: "0.1.0",
-      logger: ctx.logger,
-    });
+    const initPromise = (async (): Promise<PooledClient> => {
+      if (!existsSync(cwd)) {
+        mkdirSync(cwd, { recursive: true });
+      }
+      const client = AcpClient.spawn({
+        command: agent.command,
+        args: agent.args,
+        cwd,
+        env: agent.env,
+        clientName: "sokami",
+        clientVersion: "0.1.0",
+        logger: ctx.logger,
+      });
+      try {
+        await client.initialize(15_000);
+      } catch (error) {
+        await client.close().catch(() => {});
+        throw error;
+      }
+      if (disposed) {
+        await client.close().catch(() => {});
+        throw new Error("ACP plugin unloaded during client initialization.");
+      }
+      const entry: PooledClient = {
+        key,
+        sessionId,
+        agentId: agent.id,
+        agentRevision: agent.revision,
+        cwd,
+        client,
+        loadedThreadIds: new Set<string>(),
+        idleTimer: null,
+        busy: true,
+      };
+      pool.set(key, entry);
+      return entry;
+    })();
+    initializingPool.set(key, { agentId: agent.id, promise: initPromise });
     try {
-      await client.initialize(15_000);
-    } catch (error) {
-      await client.close().catch(() => {});
-      throw error;
+      return await initPromise;
+    } finally {
+      if (initializingPool.get(key)?.promise === initPromise) {
+        initializingPool.delete(key);
+      }
     }
-    if (disposed) {
-      await client.close().catch(() => {});
-      throw new Error("ACP plugin unloaded during client initialization.");
-    }
-    const entry: PooledClient = {
-      key,
-      sessionId,
-      agentId: agent.id,
-      agentRevision: agent.revision,
-      cwd,
-      client,
-      loadedThreadIds: new Set<string>(),
-      idleTimer: null,
-      busy: true,
-    };
-    pool.set(key, entry);
-    return entry;
   };
 
   const detectProfiles = (): AcpDetectEntry[] =>
@@ -1565,7 +1588,7 @@ export function apply(ctx: AcpHostContext): void {
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
         ...(launch.windowsVerbatimArguments === true ? { windowsVerbatimArguments: true } : {}),
-        detached: false,
+        detached: process.platform !== "win32",
         shell: false,
       });
       let exited = false;
@@ -1588,6 +1611,7 @@ export function apply(ctx: AcpHostContext): void {
       }, INSTALL_TIMEOUT_MS);
       timer.unref?.();
 
+      const MAX_LINE_BUFFER_CHARS = 16_384;
       const createLineForwarder = (): { push(chunk: string): void; flush(): void } => {
         let buffer = "";
         const emitLine = (raw: string): void => {
@@ -1600,9 +1624,18 @@ export function apply(ctx: AcpHostContext): void {
           push(chunk: string): void {
             buffer += chunk;
             const lastNl = buffer.lastIndexOf("\n");
-            if (lastNl === -1) return;
+            if (lastNl === -1) {
+              if (buffer.length > MAX_LINE_BUFFER_CHARS) {
+                emitLine(buffer);
+                buffer = "";
+              }
+              return;
+            }
             const complete = buffer.slice(0, lastNl);
             buffer = buffer.slice(lastNl + 1);
+            if (buffer.length > MAX_LINE_BUFFER_CHARS) {
+              buffer = sliceSuffixSafe(buffer, MAX_LINE_BUFFER_CHARS);
+            }
             for (const line of complete.split(/\r?\n/)) {
               emitLine(line);
             }

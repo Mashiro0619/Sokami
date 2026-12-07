@@ -1,10 +1,18 @@
 // The page's own origin, the sokami:// file handler (renderer + compiled external plugins), and navigation/permission rules.
 
 import { randomBytes } from "node:crypto";
+import { lookup } from "node:dns/promises";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { extname, join, resolve, sep } from "node:path";
 import type { App, Protocol, Session } from "electron";
-import { isAllowedBrowserRequest, validateBrowserUrl } from "./browser-url.ts";
+import {
+  isAllowedBrowserRequest,
+  isIpLiteralHost,
+  isPrivateOrLocalHostname,
+  isPrivateOrLocalIp,
+  isPureDirectProxyResult,
+  validateBrowserUrl,
+} from "./browser-url.ts";
 import { isFullAbsolutePath } from "./data-root.ts";
 
 /** An origin as the main process compares it: Node's `URL` reports the origin of custom schemes as "null". */
@@ -25,11 +33,14 @@ const MAX_SINGLE_ARTIFACT_BYTES = 4 * 1024 * 1024;
 const MAX_STAGED_TOTAL_BYTES = 32 * 1024 * 1024;
 
 const ARTIFACT_CSP_SVG =
-  "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+  "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'; child-src 'none'; sandbox";
 const ARTIFACT_CSP_HTML_OFFLINE =
-  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'; child-src 'none'; sandbox allow-scripts";
 const ARTIFACT_CSP_HTML_EXTERNAL =
-  "default-src https: data: blob: 'unsafe-inline'; script-src https: 'unsafe-inline'; style-src https: 'unsafe-inline'; img-src https: data: blob:; font-src https: data:; media-src https: data: blob:; connect-src https:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+  "default-src https: data: blob: 'unsafe-inline'; script-src https: 'unsafe-inline'; style-src https: 'unsafe-inline'; img-src https: data: blob:; font-src https: data:; media-src https: data: blob:; connect-src https:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'; child-src 'none'; sandbox allow-scripts";
+
+const EXTERNAL_DNS_CACHE_TTL_MS = 15_000;
+const EXTERNAL_DNS_TIMEOUT_MS = 3_000;
 
 export interface ArtifactStageStore {
   stage(input: { readonly html: string; readonly kind: "html" | "svg"; readonly allowExternal?: boolean }): string;
@@ -489,15 +500,26 @@ export function installSecurity(options: SecurityOptions): void {
     setDisplayMediaRequestHandler?: (h: (_req: unknown, cb: (streams: Record<string, never>) => void) => void) => void;
     setDevicePermissionHandler?: (h: () => boolean) => void;
     setBluetoothPairingHandler?: (h: (_details: unknown, cb: (resp: { confirmed: boolean }) => void) => void) => void;
-    on?: (event: string, listener: (e: { preventDefault(): void }) => void) => void;
+    resolveProxy?: (url: string) => Promise<string>;
+    on?: (event: string, listener: (...args: unknown[]) => void) => void;
     webRequest?: Session["webRequest"];
   };
   maybeSession.setDisplayMediaRequestHandler?.((_req, callback) => callback({}));
   maybeSession.setDevicePermissionHandler?.(() => false);
   maybeSession.setBluetoothPairingHandler?.((_details, callback) => callback({ confirmed: false }));
-  maybeSession.on?.("select-hid-device", (event) => event.preventDefault());
-  maybeSession.on?.("select-usb-device", (event) => event.preventDefault());
-  maybeSession.on?.("select-serial-device", (event) => event.preventDefault());
+  const cancelPickerEvent = (event: unknown, _details?: unknown, callback?: unknown): void => {
+    (event as { preventDefault(): void }).preventDefault();
+    if (typeof callback === "function") {
+      try {
+        (callback as (id?: string) => void)("");
+      } catch {
+        // Ignore already-settled picker callback.
+      }
+    }
+  };
+  maybeSession.on?.("select-hid-device", cancelPickerEvent);
+  maybeSession.on?.("select-usb-device", cancelPickerEvent);
+  maybeSession.on?.("select-serial-port", cancelPickerEvent);
   (
     app as unknown as {
       on?: (event: string, listener: (...args: unknown[]) => void) => void;
@@ -510,45 +532,158 @@ export function installSecurity(options: SecurityOptions): void {
     app as unknown as {
       on?: (event: string, listener: (...args: unknown[]) => void) => void;
     }
-  ).on?.("select-client-certificate", (event) => {
+  ).on?.("select-client-certificate", (event, _webContents, _url, _list, callback) => {
     (event as { preventDefault(): void }).preventDefault();
+    if (typeof callback === "function") {
+      try {
+        (callback as () => void)();
+      } catch {
+        // Ignore already-settled certificate callback.
+      }
+    }
   });
-  // Filter outbound requests from `sokami-artifact://` (`allowExternal`) subframes against SSRF / metadata IPs.
+  const devWsPrefixes: string[] = [];
+  if (devOrigin !== undefined) {
+    try {
+      const parsedDev = new URL(devOrigin);
+      devWsPrefixes.push(`ws://${parsedDev.host}`, `wss://${parsedDev.host}`);
+    } catch {
+      // Ignore malformed dev origin.
+    }
+  }
+  const isInternalDefaultSessionUrl = (url: string): boolean => {
+    if (
+      url.startsWith(`${APP_SCHEME}://`) ||
+      url.startsWith(`${ARTIFACT_SCHEME}://`) ||
+      url.startsWith("data:") ||
+      url.startsWith("blob:") ||
+      url.startsWith("about:") ||
+      url.startsWith("devtools://") ||
+      url.startsWith("chrome-devtools://")
+    ) {
+      return true;
+    }
+    if (devOrigin !== undefined && (url.startsWith(`${devOrigin}/`) || url === devOrigin)) {
+      return true;
+    }
+    return devWsPrefixes.some((prefix) => url === prefix || url.startsWith(`${prefix}/`));
+  };
+
+  // Fail-closed outbound SSRF & cookie isolation for ALL renderer-originated requests on `defaultSession`
+  // (including `sokami-artifact://` `allowExternal` subframes, workers, and frames with null/empty referrer).
   if (maybeSession.webRequest !== undefined) {
+    const dnsCache = new Map<string, { allowed: boolean; expiresAt: number }>();
+    const dnsInflight = new Map<string, Promise<boolean>>();
+    const resolveExternalHostAllowed = (hostname: string): Promise<boolean> => {
+      const key = hostname.toLowerCase().replace(/\.+$/u, "");
+      const now = Date.now();
+      const cached = dnsCache.get(key);
+      if (cached !== undefined && cached.expiresAt > now) {
+        return Promise.resolve(cached.allowed);
+      }
+      const existing = dnsInflight.get(key);
+      if (existing !== undefined) return existing;
+      const pending = (async (): Promise<boolean> => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const addresses = await Promise.race([
+            lookup(key, { all: true, verbatim: true }),
+            new Promise<never>((_resolve, reject) => {
+              timer = setTimeout(() => reject(new Error("dns lookup timeout")), EXTERNAL_DNS_TIMEOUT_MS);
+            }),
+          ]);
+          const allowed = addresses.length > 0 && addresses.every((entry) => !isPrivateOrLocalIp(entry.address));
+          dnsCache.set(key, { allowed, expiresAt: Date.now() + EXTERNAL_DNS_CACHE_TTL_MS });
+          return allowed;
+        } catch {
+          dnsCache.set(key, { allowed: false, expiresAt: Date.now() + 2_000 });
+          return false;
+        } finally {
+          if (timer !== undefined) clearTimeout(timer);
+          dnsInflight.delete(key);
+        }
+      })();
+      dnsInflight.set(key, pending);
+      return pending;
+    };
+
     maybeSession.webRequest.onBeforeRequest((details, callback) => {
       const url = details.url;
+      if (isInternalDefaultSessionUrl(url)) {
+        callback({});
+        return;
+      }
+      // Allow main-process `net.fetch` calls (e.g. updater) which have no associated renderer `webContentsId`.
+      if (details.webContentsId === undefined) {
+        callback({});
+        return;
+      }
+      if (!url.startsWith("https://") || !isAllowedBrowserRequest(url, details.resourceType)) {
+        callback({ cancel: true });
+        return;
+      }
+      const check = validateBrowserUrl(url);
+      if (!check.ok || isPrivateOrLocalHostname(check.parsed.hostname)) {
+        callback({ cancel: true });
+        return;
+      }
+      if (isIpLiteralHost(check.parsed.hostname)) {
+        callback({});
+        return;
+      }
+      const safeCallback = (resp: Electron.CallbackResponse): void => {
+        try {
+          callback(resp);
+        } catch {
+          // Ignore callback invocation after request cancellation/session teardown.
+        }
+      };
+      void (async () => {
+        if (maybeSession.resolveProxy !== undefined) {
+          try {
+            const proxy = await maybeSession.resolveProxy(url);
+            if (!isPureDirectProxyResult(proxy)) {
+              // Proxy handles outbound DNS routing; still reject explicit private/local/metadata literals above.
+              safeCallback({});
+              return;
+            }
+          } catch {
+            // Fall through to local DNS pre-check if proxy resolution fails.
+          }
+        }
+        const allowed = await resolveExternalHostAllowed(check.parsed.hostname);
+        safeCallback(allowed ? {} : { cancel: true });
+      })();
+    });
+
+    maybeSession.webRequest.onBeforeSendHeaders?.((details, callback) => {
+      if (details.webContentsId === undefined || isInternalDefaultSessionUrl(details.url)) {
+        callback({});
+        return;
+      }
+      const headers: Record<string, string> = {};
+      for (const [k, v] of Object.entries(details.requestHeaders)) {
+        if (k.toLowerCase() === "cookie") continue;
+        headers[k] = v;
+      }
+      callback({ requestHeaders: headers });
+    });
+
+    maybeSession.webRequest.onHeadersReceived?.((details, callback) => {
       if (
-        url.startsWith(`${APP_SCHEME}://`) ||
-        url.startsWith(`${ARTIFACT_SCHEME}://`) ||
-        url.startsWith("data:") ||
-        url.startsWith("blob:") ||
-        url.startsWith("about:") ||
-        url.startsWith("devtools://") ||
-        url.startsWith("chrome-devtools://")
+        details.webContentsId === undefined ||
+        details.responseHeaders === undefined ||
+        isInternalDefaultSessionUrl(details.url)
       ) {
         callback({});
         return;
       }
-      if (devOrigin !== undefined && (url.startsWith(`${devOrigin}/`) || url === devOrigin)) {
-        callback({});
-        return;
+      const responseHeaders: Record<string, string[]> = {};
+      for (const [k, v] of Object.entries(details.responseHeaders)) {
+        if (k.toLowerCase() === "set-cookie") continue;
+        responseHeaders[k] = v;
       }
-      const isArtifactFrame =
-        details.frame?.url?.startsWith(`${ARTIFACT_SCHEME}://`) === true ||
-        details.referrer.startsWith(`${ARTIFACT_SCHEME}://`) ||
-        (details.frame !== null && details.frame !== undefined && details.frame.top !== details.frame);
-      if (isArtifactFrame) {
-        if (!url.startsWith("https://") || !isAllowedBrowserRequest(url, details.resourceType)) {
-          callback({ cancel: true });
-          return;
-        }
-        const check = validateBrowserUrl(url);
-        if (!check.ok) {
-          callback({ cancel: true });
-          return;
-        }
-      }
-      callback({});
+      callback({ responseHeaders });
     });
   }
 
@@ -561,8 +696,16 @@ export function installSecurity(options: SecurityOptions): void {
         // Ignore already-destroyed guest webContents.
       }
     });
-    // Default-deny new windows everywhere (browser tabs install a rate-limited, same-session override explicitly).
+    // Default-deny new windows & Bluetooth device pickers everywhere.
     contents.setWindowOpenHandler(() => ({ action: "deny" }));
+    contents.on("select-bluetooth-device", (event, _devices, callback) => {
+      event.preventDefault();
+      try {
+        callback("");
+      } catch {
+        // Ignore already-settled Bluetooth picker callback.
+      }
+    });
 
     if (options.isIsolatedBrowserSession?.(contents.session) === true) {
       // Baseline containment even for auxiliary Chromium guest WebContents (e.g. MimeHandlerView) in isolated sessions.

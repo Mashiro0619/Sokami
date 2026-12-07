@@ -39,7 +39,7 @@ test("every built-in command-parser danger reason is localized in zh-CN and en-U
   for (const m of section.matchAll(/\badd\("([^"]+)",\s*"(?:high|critical)"\)/g)) {
     extracted.add(String(m[1]));
   }
-  assert.equal(extracted.size, 19, `unexpected danger reason count: ${[...extracted].join(", ")}`);
+  assert.equal(extracted.size, 20, `unexpected danger reason count: ${[...extracted].join(", ")}`);
 
   for (const raw of extracted) {
     const zh = localizeDangerousReason(raw, tZh);
@@ -163,5 +163,38 @@ test("localizeApprovalReason prioritizes specific high-risk, hook, MCP, and tool
   assert.equal(
     localizeApprovalReason("Custom policy: review this command with release owner", tZh),
     "Custom policy: review this command with release owner",
+  );
+  // Regression guards: custom hook reasons containing generic keywords & `../sensitive.txt` paths are never shadowed.
+  assert.equal(
+    localizeApprovalReason('Command targets path outside workspace ("../sensitive.txt")', tZh),
+    zhCN["permissions.approval.reason.outsideWorkspace"],
+  );
+  assert.equal(
+    localizeApprovalReason("Updating static assets in production requires lead approval", tZh),
+    "Updating static assets in production requires lead approval",
+  );
+  assert.equal(
+    localizeApprovalReason("Modifying sensitive billing table requires DBA sign-off", tZh),
+    "Modifying sensitive billing table requires DBA sign-off",
+  );
+  assert.equal(
+    localizeApprovalReason("Ask guardian owner before running migration", tZh),
+    "Ask guardian owner before running migration",
+  );
+  assert.equal(
+    localizeApprovalReason("Hook requested confirmation: DBA approval required", tZh),
+    "Hook requested confirmation: DBA approval required",
+  );
+  assert.equal(
+    localizeApprovalReason("UNC or Windows device path requires confirmation", tZh),
+    zhCN["permissions.approval.reason.unsafePathArg"],
+  );
+  assert.equal(
+    localizeApprovalReason('PowerShell provider or URI path ("Env:\\") requires confirmation', tZh),
+    zhCN["permissions.approval.reason.unsafePathArg"],
+  );
+  assert.equal(
+    localizeApprovalReason('Browser interaction "line1\nline2" requires confirmation (needs review)', tZh),
+    zhCN["permissions.approval.reason.browserInteraction"],
   );
 });

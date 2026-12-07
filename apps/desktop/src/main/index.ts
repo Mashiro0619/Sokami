@@ -1,6 +1,6 @@
 // The main process entry: start-up steps, multi-window orchestration, system tray, updater, and unified exit flow.
 
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -64,6 +64,7 @@ import {
 } from "./security.ts";
 import { getMainLocale, setMainLocale, text } from "./strings.ts";
 import { computeActivityCounts, createTrayController, formatActivitySummaryText, type TrayController } from "./tray.ts";
+import { readWindowsTaskbarTheme, resolveTrayIconPath, resolveTrayIconPaths, WM_SETTINGCHANGE } from "./tray-theme.ts";
 import { createUpdateController, detectInstallMode, semverGt, verifyFileSha512 } from "./updater.ts";
 import {
   applyBounds,
@@ -355,13 +356,51 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
     });
   }
   const artifacts = createArtifactStageStore();
+  const installMode = detectInstallMode({
+    packaged,
+    execPath: process.execPath,
+    resourcesPath: process.resourcesPath,
+    env: process.env,
+  });
   let hostNotifyBrowserEvent: ((event: string, payload: unknown) => void) | undefined;
   const browser = createBrowserManager({
     log,
+    installMode,
     onEvent: (event, payload) => {
       hostNotifyBrowserEvent?.(event, payload);
     },
   });
+
+  app.on("child-process-gone", (_event, details) => {
+    log.warn("main", "chromium child process gone", {
+      type: details.type,
+      reason: details.reason,
+      exitCode: details.exitCode,
+      name: details.name,
+      serviceName: details.serviceName,
+    });
+  });
+
+  if (process.platform === "win32" && installMode !== "nsis") {
+    const systemRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT ?? process.env.windir ?? "C:\\Windows";
+    const icaclsPath = join(systemRoot, "System32", "icacls.exe");
+    const appDir = dirname(process.execPath);
+    execFile(icaclsPath, [appDir], { timeout: 3_000, windowsHide: true }, (err, stdout) => {
+      if (err !== null) return;
+      const out = String(stdout ?? "");
+      const hasRestrictedPackagesAce =
+        out.includes("S-1-15-2-2") ||
+        /ALL RESTRICTED APPLICATION PACKAGES/iu.test(out) ||
+        out.includes("所有受限制的应用程序包");
+      if (!hasRestrictedPackagesAce) {
+        log.warn("main", "windows AppContainer restricted packages ACL missing on executable directory", {
+          installMode,
+          appDir,
+          hint: `Sandboxed renderers (e.g. built-in browser) may crash with -2147483645 (0x80000003). Grant RX to *S-1-15-2-2 via icacls or install with the NSIS setup package.`,
+        });
+      }
+    });
+  }
 
   installSecurity({
     app,
@@ -403,12 +442,6 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
     setImmediate(() => app.quit());
   }
 
-  const installMode = detectInstallMode({
-    packaged,
-    execPath: process.execPath,
-    resourcesPath: process.resourcesPath,
-    env: process.env,
-  });
   const feedUrl = readBuildDefine(() => __SOKAMI_UPDATE_FEED_URL__);
   const releasePageUrl = readBuildDefine(() => __SOKAMI_RELEASE_PAGE_URL__);
   // Declare before `createUpdateController` so callbacks never hit a TDZ ReferenceError.
@@ -439,6 +472,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
   const iconPath = packaged
     ? join(process.resourcesPath, "icon.ico")
     : join(import.meta.dirname, "../../build/icon.ico");
+  const trayIconPaths = resolveTrayIconPaths(packaged, process.resourcesPath, import.meta.dirname);
 
   let createAppWindowRef: ((options?: { readonly secondary?: boolean }) => BrowserWindow | undefined) | undefined;
 
@@ -471,6 +505,20 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
     createAppWindowRef?.({ secondary: false });
   }
 
+  const TRAY_SNAPSHOT_TIMEOUT_MS = 600;
+  function captureAndHideWindow(win: BrowserWindow): void {
+    const snap = browser.setViewport(win, { tabId: null, visible: false, captureSnapshot: true }).catch(() => {});
+    const deadline = new Promise<void>((resolveTimer) => {
+      const timer = setTimeout(resolveTimer, TRAY_SNAPSHOT_TIMEOUT_MS);
+      timer.unref?.();
+    });
+    void Promise.race([snap, deadline]).finally(() => {
+      if (!win.isDestroyed() && hiddenByTray.has(win.id) && exiting === undefined) {
+        win.hide();
+      }
+    });
+  }
+
   function hideWindowToTray(win: BrowserWindow): boolean {
     if (!tray.setHiddenInTray(true)) {
       log.warn("tray", "refusing to hide window because tray icon is unavailable");
@@ -479,9 +527,8 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
     hiddenInTray = true;
     hiddenByTray.add(win.id);
     pendingShow.delete(win.id);
-    // P2-5: Capture a snapshot before hiding to tray so remote `browser_screenshot` calls keep a live frame.
-    void browser.setViewport(win, { tabId: null, visible: false, captureSnapshot: true }).catch(() => {});
-    win.hide();
+    // Capture a pre-hide snapshot (bounded at 600ms) before hiding the HWND so remote `browser_screenshot` has a live frame.
+    captureAndHideWindow(win);
     tray.notifyFirstHideIfNeeded();
     return true;
   }
@@ -496,9 +543,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
       if (!win.isDestroyed() && (win.isVisible() || pendingShow.has(win.id))) {
         hiddenByTray.add(win.id);
         pendingShow.delete(win.id);
-        // P2-5: Capture a snapshot before hiding to tray so remote `browser_screenshot` calls keep a live frame.
-        void browser.setViewport(win, { tabId: null, visible: false, captureSnapshot: true }).catch(() => {});
-        win.hide();
+        captureAndHideWindow(win);
       }
     }
     tray.notifyFirstHideIfNeeded();
@@ -546,7 +591,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
   }
 
   const tray = createTrayController({
-    iconPath,
+    resolveIconPath: () => resolveTrayIconPath(trayIconPaths, readWindowsTaskbarTheme(nativeTheme.shouldUseDarkColors)),
     initialPrefs: {
       closeBehavior: initial.closeBehavior ?? "when_busy",
       alwaysShow: initial.trayAlwaysShow ?? false,
@@ -618,6 +663,19 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
     createChannel: () => new MessageChannelMain(),
     crypto: safeStorage,
     onBrowserCall: (action, params, signal) => browser.handleCall(action, params, signal),
+    forceKillPid: (pid) => {
+      if (process.platform === "win32") {
+        const systemRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT ?? process.env.windir ?? "C:\\Windows";
+        const taskkill = join(systemRoot, "System32", "taskkill.exe");
+        execFile(taskkill, ["/PID", String(pid), "/T", "/F"], { timeout: 2_000, windowsHide: true }, () => {});
+      } else {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          // Process already exited.
+        }
+      }
+    },
     start: {
       appVersion,
       paths: {
@@ -915,77 +973,90 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
       if (!win.isDestroyed()) win.hide();
     }
     exiting ??= (async () => {
-      cancelStableTimer();
-      if (migratingTask !== undefined && !migrationCommitted) {
-        await migratingTask.catch(() => {});
-      }
-      // Clear crash guard on healthy quick quit (so two fast restarts do not falsely trip crash_guard)
-      // or when the user explicitly opts to restore external plugins (`safeMode: false`).
-      if (relaunchSafeMode === false || (!liveDisablePlugins && bootStableReceived && !runtimeCrashed)) {
-        clearBootGuard(guardPath, undefined, logBootGuardError);
-      }
-      // Abort any active update download immediately before waiting on Host shutdown.
-      update.dispose();
-      await host.quit();
-      browser.dispose();
-      notifications.dispose();
-      exited = true;
-      if (pendingInstaller !== undefined && existsSync(pendingInstaller.path)) {
+      try {
+        cancelStableTimer();
+        if (migratingTask !== undefined && !migrationCommitted) {
+          await migratingTask.catch(() => {});
+        }
+        // Clear crash guard on healthy quick quit (so two fast restarts do not falsely trip crash_guard)
+        // or when the user explicitly opts to restore external plugins (`safeMode: false`).
+        if (relaunchSafeMode === false || (!liveDisablePlugins && bootStableReceived && !runtimeCrashed)) {
+          clearBootGuard(guardPath, undefined, logBootGuardError);
+        }
+        // Abort any active update download and release isolated browser views BEFORE awaiting Host shutdown.
+        update.dispose();
         try {
-          // Re-verify SHA-512 immediately before `spawn` to eliminate the shutdown TOCTOU window (P1-20).
-          const intact = await verifyFileSha512(pendingInstaller.path, pendingInstaller.sha512);
-          if (!intact) {
-            if (!logClosed) {
-              log.error("updater", "refusing to launch installer: SHA-512 mismatch right before spawn", {
-                path: pendingInstaller.path,
-              });
-            }
-            try {
-              rmSync(pendingInstaller.path, { force: true });
-            } catch {
-              // Best-effort cleanup of tampered binary.
-            }
-          } else {
-            // Assisted NSIS installers (`oneClick: false`) require `--force-run` to relaunch after silent `/S` upgrade.
-            const child = spawn(pendingInstaller.path, ["/S", "--updated", "--force-run"], {
-              detached: true,
-              stdio: "ignore",
-            });
-            child.on("error", (error) => {
+          browser.dispose();
+        } catch (error) {
+          if (!logClosed) log.warn("browser", "browser dispose failed during quit", { error });
+        }
+        await host.quit().catch((error: unknown) => {
+          if (!logClosed) log.warn("host", "host quit rejected during shutdown", { error });
+        });
+        try {
+          notifications.dispose();
+        } catch {
+          // Best-effort notification cleanup.
+        }
+        if (pendingInstaller !== undefined && existsSync(pendingInstaller.path)) {
+          try {
+            // Re-verify SHA-512 immediately before `spawn` to eliminate the shutdown TOCTOU window (P1-20).
+            const intact = await verifyFileSha512(pendingInstaller.path, pendingInstaller.sha512);
+            if (!intact) {
               if (!logClosed) {
-                log.error("updater", "async error launching update installer", {
-                  path: pendingInstaller?.path,
-                  error,
+                log.error("updater", "refusing to launch installer: SHA-512 mismatch right before spawn", {
+                  path: pendingInstaller.path,
                 });
               }
-            });
-            child.unref();
+              try {
+                rmSync(pendingInstaller.path, { force: true });
+              } catch {
+                // Best-effort cleanup of tampered binary.
+              }
+            } else {
+              // Assisted NSIS installers (`oneClick: false`) require `--force-run` to relaunch after silent `/S` upgrade.
+              const child = spawn(pendingInstaller.path, ["/S", "--updated", "--force-run"], {
+                detached: true,
+                stdio: "ignore",
+              });
+              child.on("error", (error) => {
+                if (!logClosed) {
+                  log.error("updater", "async error launching update installer", {
+                    path: pendingInstaller?.path,
+                    error,
+                  });
+                }
+              });
+              child.unref();
+              if (!logClosed) {
+                log.info("updater", "launched verified update installer", { path: pendingInstaller.path });
+              }
+            }
+          } catch (error) {
             if (!logClosed) {
-              log.info("updater", "launched verified update installer", { path: pendingInstaller.path });
+              log.error("updater", "failed to verify or launch update installer", {
+                path: pendingInstaller.path,
+                error,
+              });
             }
           }
-        } catch (error) {
-          if (!logClosed) {
-            log.error("updater", "failed to verify or launch update installer", {
-              path: pendingInstaller.path,
-              error,
-            });
-          }
+        } else if (relaunch) {
+          app.relaunch(
+            resolveRelaunchOptions(
+              process.env,
+              undefined,
+              relaunchSafeMode === undefined ? undefined : { safeMode: relaunchSafeMode },
+            ),
+          );
         }
-      } else if (relaunch) {
-        app.relaunch(
-          resolveRelaunchOptions(
-            process.env,
-            undefined,
-            relaunchSafeMode === undefined ? undefined : { safeMode: relaunchSafeMode },
-          ),
-        );
-      }
-      if (!logClosed) {
-        log.info("main", "main exiting");
+        if (!logClosed) {
+          log.info("main", "main exiting");
+        }
+      } finally {
+        exited = true;
         closeLogOnce();
+        app.quit();
       }
-      app.quit();
     })();
   });
 
@@ -1028,6 +1099,12 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
 
     applyBounds(created, bounds);
     created.setMenuBarVisibility(false);
+    if (process.platform === "win32") {
+      // Refresh tray glyph contrast when the user changes Windows mode (`SystemUsesLightTheme`) independently of app mode.
+      created.hookWindowMessage(WM_SETTINGCHANGE, () => {
+        tray.refresh();
+      });
+    }
     ensureWindowTracked(created);
     created.once("ready-to-show", () => {
       pendingShow.delete(winId);
@@ -1202,6 +1279,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
 
   let lastSystemTheme = systemTheme();
   nativeTheme.on("updated", () => {
+    tray.refresh();
     const next = systemTheme();
     if (next === lastSystemTheme) return;
     lastSystemTheme = next;

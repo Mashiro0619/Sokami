@@ -1434,8 +1434,17 @@ function ExecutorMessageCard({
   t: TranslateFn;
 }) {
   const [thinkingOpen, setThinkingOpen] = useState(false);
+  const hasHandoff = item.handoffSummary !== undefined;
   const hasThinking = item.thinking !== undefined && item.thinking.trim() !== "";
+  const hasText = item.text !== "" || (streaming && !hasThinking && !hasHandoff);
+  const hasError = item.error !== undefined;
   const usage = item.usage;
+  const hasUsage =
+    !streaming && usage !== undefined && (usage.inputTokens !== undefined || usage.outputTokens !== undefined);
+
+  if (!hasHandoff && !hasThinking && !hasText && !hasError && !hasUsage) {
+    return null;
+  }
 
   return (
     <div className="flex flex-col gap-2 text-sm">

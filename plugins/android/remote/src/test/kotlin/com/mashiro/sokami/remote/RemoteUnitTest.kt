@@ -350,4 +350,76 @@ class RemoteUnitTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun pairApiRejectsRedirectsAndBackendHandlesKeyLossAndConnectingSync() = runBlocking {
+        val server = MockWebServer()
+        val trap = MockWebServer()
+        server.start()
+        trap.start()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val api = RemotePairApi(OkHttpClient())
+            val origin = server.url("").toString().trimEnd('/')
+            val trapUrl = trap.url("/steal").toString()
+
+            server.enqueue(MockResponse().setResponseCode(307).setHeader("Location", trapUrl))
+            val pairRes = api.pair(origin, "ABCD-EFGH", "TestPhone")
+            assertTrue("307 redirect on /api/pair must fail closed", pairRes is PairOutcome.Err && pairRes.kind == PairErrorKind.NETWORK)
+
+            server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", trapUrl))
+            val authRes = api.checkAuth(origin, validToken)
+            assertEquals(AuthCheckOutcome.NETWORK_ERROR, authRes.outcome)
+
+            server.enqueue(MockResponse().setResponseCode(301).setHeader("Location", trapUrl))
+            val healthRes = api.checkHealth(origin)
+            assertTrue("301 redirect on /api/health must fail closed", healthRes.isFailure)
+            assertEquals("Redirect target must never receive credentials or pairing code", 0, trap.requestCount)
+
+            val failingStore = object : RemoteCredentialStore {
+                override fun load(): SavedRemoteCredentials? = null
+                override fun lastServerOrigin(): String? = null
+                override fun save(creds: SavedRemoteCredentials) {
+                    throw com.mashiro.sokami.core.KeyLostException("Keystore key unavailable")
+                }
+                override fun clearTokenOnly() = Unit
+            }
+            val backendFail = RemoteDesktopBackend(OkHttpClient(), failingStore, scope)
+            val tokRes = backendFail.connectWithToken(origin, validToken, "UnitPhone")
+            assertTrue("connectWithToken must return Result.failure on KeyLostException", tokRes.isFailure)
+            assertFalse("Error must redact bearer token", tokRes.exceptionOrNull()?.message?.contains(validToken) == true)
+
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("""{"token":"$validToken","deviceId":"dev_1","deviceName":"UnitPhone","protocolVersion":1,"hostVersion":"0.1.0"}"""),
+            )
+            val pairSaveFail = backendFail.pairAndConnect(origin, "ABCD-EFGH", "UnitPhone")
+            assertTrue("pairAndConnect must surface KeyLostException as Err", pairSaveFail is PairOutcome.Err && pairSaveFail.kind == PairErrorKind.NETWORK)
+
+            val memStore = object : RemoteCredentialStore {
+                private var creds: SavedRemoteCredentials? = null
+                override fun load(): SavedRemoteCredentials? = creds
+                override fun lastServerOrigin(): String? = creds?.serverOrigin
+                override fun save(creds: SavedRemoteCredentials) { this.creds = creds }
+                override fun clearTokenOnly() { creds = null }
+            }
+            val backendOk = RemoteDesktopBackend(OkHttpClient(), memStore, scope)
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("""{"token":"$validToken","deviceId":"dev_2","deviceName":"UnitPhone","protocolVersion":1,"hostVersion":"0.1.0"}"""),
+            )
+            val okOutcome = backendOk.pairAndConnect(origin, "ABCD-EFGH", "UnitPhone")
+            assertTrue(okOutcome is PairOutcome.Ok)
+            assertEquals(ConnectionPhase.CONNECTING, backendOk.state.value.connection?.phase)
+            backendOk.disconnect(clearToken = false)
+        } finally {
+            scope.cancel()
+            server.shutdown()
+            trap.shutdown()
+        }
+    }
 }

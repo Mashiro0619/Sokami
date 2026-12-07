@@ -332,6 +332,34 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const latestTabsById = new Map<string, BrowserTabSummary>();
   let latestActiveTabId: string | null = null;
   const sessionTabHints = new Map<string, string>();
+  const lastActExpectation = new Map<
+    string,
+    {
+      readonly tabId: string | null;
+      readonly expectedOrigin: string | null;
+      readonly allowPersistent: boolean;
+      readonly readOnly: boolean;
+    }
+  >();
+
+  const originOfBrowserUrl = (raw: string): string | null => {
+    if (raw === "" || raw === "about:blank") return "about:blank";
+    try {
+      const parsed = new URL(raw);
+      return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.origin : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const resolveHintedTabId = (explicitTabId: unknown, sessionId?: string): string | null => {
+    if (typeof explicitTabId === "string" && explicitTabId !== "") return explicitTabId;
+    if (sessionId !== undefined) {
+      const hinted = sessionTabHints.get(sessionId);
+      if (hinted !== undefined && latestTabsById.has(hinted)) return hinted;
+    }
+    return latestActiveTabId;
+  };
 
   const isLocalBrowserUrl = (raw: string): boolean => {
     try {
@@ -670,7 +698,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     },
     category: "write",
     concurrency: "exclusive",
-    describeTarget: (args) => {
+    describeTarget: (args, _cwd, sessionId) => {
       const kind = typeof args.kind === "string" ? args.kind : "act";
       const target =
         typeof args.ref === "string"
@@ -681,36 +709,65 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
               ? args.waitForSelector.slice(0, 60)
               : "";
       const isReadOnlyAct = kind === "wait" || kind === "scroll" || kind === "hover";
-      const requestedTabId = typeof args.tabId === "string" ? args.tabId : latestActiveTabId;
+      const requestedTabId = resolveHintedTabId(args.tabId, sessionId);
       const tabInfo = requestedTabId !== null ? latestTabsById.get(requestedTabId) : undefined;
-      // P1-7: Require manual approval when mutating a persistent (logged-in) non-localhost page.
-      const needsPersistentConfirm =
+      // Fail closed when mutating a tab whose state/origin is unknown, or when mutating a persistent non-local page.
+      const unknownTab = !isReadOnlyAct && tabInfo === undefined;
+      const isPersistentNonLocal =
         !isReadOnlyAct &&
         tabInfo !== undefined &&
         !tabInfo.ephemeral &&
         tabInfo.url !== "" &&
         tabInfo.url !== "about:blank" &&
         !isLocalBrowserUrl(tabInfo.url);
+      if (sessionId !== undefined) {
+        lastActExpectation.set(sessionId, {
+          tabId: tabInfo?.id ?? requestedTabId,
+          expectedOrigin: tabInfo !== undefined ? originOfBrowserUrl(tabInfo.url) : null,
+          allowPersistent: unknownTab || isPersistentNonLocal,
+          readOnly: isReadOnlyAct,
+        });
+      }
       return {
         kind: "meta",
         readOnly: isReadOnlyAct,
-        ...(needsPersistentConfirm
+        ...(isPersistentNonLocal
           ? {
               forceAsk: true,
               forceAskReason: `Interacting (${kind}) with persistent non-local page "${tabInfo.url}" requires confirmation.`,
             }
-          : {}),
+          : unknownTab
+            ? {
+                forceAsk: true,
+                forceAskReason: `Interacting (${kind}) with browser page requires confirmation because target tab state is unknown.`,
+              }
+            : {}),
         summary: `Browser ${kind}${target ? ` ${target}` : ""}`,
       };
     },
     execute: async (rawArgs, execCtx) => {
       const parsed = actToolSchema.safeParse(rawArgs);
       if (!parsed.success) return toolErr(`Invalid browser_act arguments: ${parsed.error.message}`);
+      const expectation = lastActExpectation.get(execCtx.sessionId);
+      lastActExpectation.delete(execCtx.sessionId);
       try {
         const rpcTimeout = Math.max(parsed.data.timeoutMs ?? 10_000, parsed.data.waitMs ?? 1_000) + 5_000;
+        const isReadOnlyAct =
+          parsed.data.kind === "wait" || parsed.data.kind === "scroll" || parsed.data.kind === "hover";
+        const resolvedTabId = parsed.data.tabId ?? expectation?.tabId ?? undefined;
         const res = await callPlatform<Record<string, unknown>>(
           "act",
-          { ...parsed.data, sessionId: execCtx.sessionId },
+          {
+            ...parsed.data,
+            ...(resolvedTabId !== undefined ? { tabId: resolvedTabId } : {}),
+            ...(!isReadOnlyAct && expectation !== undefined && expectation.expectedOrigin !== null
+              ? {
+                  expectedOrigin: expectation.expectedOrigin,
+                  approvedPersistent: expectation.allowPersistent,
+                }
+              : {}),
+            sessionId: execCtx.sessionId,
+          },
           rpcTimeout,
           execCtx.signal,
         );

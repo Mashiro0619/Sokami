@@ -551,7 +551,7 @@ export class AcpClient {
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
       ...(launch.windowsVerbatimArguments === true ? { windowsVerbatimArguments: true } : {}),
-      detached: false,
+      detached: process.platform !== "win32",
       shell: false,
     });
     let exited = false;
@@ -1342,6 +1342,16 @@ export class AcpClient {
     if (this.exited) return;
     this.exited = true;
     this.exitError = err;
+    try {
+      this.guard.terminate();
+    } catch {
+      // Best-effort process-tree cleanup on stdin/IO failure.
+    }
+    try {
+      this.guard.close();
+    } catch {
+      // Ignore handle close failures.
+    }
     // Discard any partial trailing NDJSON line on EOF so the real process exit code surfaces.
     this.stdoutBuffer = "";
     for (const [id, pending] of this.pendingOutgoing) {

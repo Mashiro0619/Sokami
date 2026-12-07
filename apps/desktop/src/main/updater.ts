@@ -107,8 +107,7 @@ export function detectInstallMode(input: {
   const check = input.fileExists ?? existsSync;
   const installDir = dirname(input.execPath);
   const hasUninstaller = check(join(installDir, "Uninstall Sokami.exe"));
-  const hasUpdateYml = check(join(input.resourcesPath, "app-update.yml"));
-  if (hasUninstaller || hasUpdateYml) return "nsis";
+  if (hasUninstaller) return "nsis";
   return "zip";
 }
 
@@ -255,8 +254,11 @@ export function parseLatestYml(content: string): ParsedLatestYml {
     filePath = files[0]?.url ?? "";
   }
   const matchedFile = files.find((f) => f.url === filePath);
-  if (sha512 === "" && matchedFile !== undefined) {
-    sha512 = matchedFile.sha512;
+  if (matchedFile !== undefined && matchedFile.sha512 !== "") {
+    if (sha512 === "") sha512 = matchedFile.sha512;
+    else if (sha512 !== matchedFile.sha512) {
+      throw new Error("latest.yml top-level sha512 disagrees with matched files entry sha512");
+    }
   }
   const size = matchedFile?.size;
 
@@ -400,6 +402,7 @@ export async function fetchUpdateSafe(
     const sendHeaders = currentOrigin === allowedOrigin ? options.headers : undefined;
     const res = await fetchFn(currentUrl, {
       method: "GET",
+      credentials: "omit",
       redirect: "manual",
       ...(sendHeaders !== undefined ? { headers: sendHeaders } : {}),
       signal: options.signal,

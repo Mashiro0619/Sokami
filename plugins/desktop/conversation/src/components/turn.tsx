@@ -402,9 +402,9 @@ export function Turn(props: TurnProps) {
     <TurnCitationsContext.Provider value={citationMap}>
       <ContextMenu disabled={!footer.copy && footer.retry === "hidden" && footer.fork === "hidden"}>
         <ContextMenuTrigger className="group/turn flex flex-col gap-2 select-text">
-          <div className="flex flex-col gap-4 empty:hidden">
+          <div className="hidden flex-col gap-4 has-[>:not(:empty)]:flex">
             {turn.executor !== undefined ? (
-              <div className="-mb-2 flex items-center gap-1.5">
+              <div className="not-last:-mb-2 flex items-center gap-1.5">
                 <Badge variant="outline" className="gap-1 text-xs font-normal text-muted-foreground">
                   <Bot className="size-3" aria-hidden="true" />
                   {t("conversation.executor.badge", { name: turn.executor.name ?? turn.executor.kind })}

@@ -90,8 +90,17 @@ async function renderMermaidSerialized(source: string, dark: boolean, isCancelle
     mermaid.initialize({
       startOnLoad: false,
       securityLevel: "strict",
-      // P2-2: Lock down directive keys so `%%{init:...}%%` in diagram source cannot weaken security settings.
-      secure: ["secure", "securityLevel", "startOnLoad", "maxTextSize", "maxEdges", "htmlLabels"],
+      // Lock down directive keys so `%%{init:...}%%` in diagram source cannot weaken security or inject CSS/fonts.
+      secure: [
+        "secure",
+        "securityLevel",
+        "startOnLoad",
+        "maxTextSize",
+        "maxEdges",
+        "htmlLabels",
+        "themeCSS",
+        "fontFamily",
+      ],
       suppressErrorRendering: true,
       theme: dark ? "dark" : "neutral",
       htmlLabels: false,
@@ -115,43 +124,195 @@ async function renderMermaidSerialized(source: string, dark: boolean, isCancelle
   return next;
 }
 
-const FORBIDDEN_SVG_ELEMENTS = new Set([
-  "script",
-  "foreignobject",
-  "iframe",
-  "object",
-  "embed",
-  "applet",
-  "frame",
-  "frameset",
-  "meta",
-  "base",
-  "link",
-  "form",
-  "input",
-  "button",
-  "textarea",
-  "select",
-  "audio",
-  "video",
-  "source",
-  "track",
-  "handler",
-  "animate",
-  "set",
-  "animatemotion",
-  "animatetransform",
-  "image",
-  "feimage",
+const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
+
+const ALLOWED_SVG_ELEMENTS = new Set([
+  "svg",
+  "g",
+  "defs",
+  "title",
+  "desc",
+  "style",
+  "symbol",
+  "use",
+  "clippath",
+  "mask",
+  "pattern",
+  "marker",
+  "lineargradient",
+  "radialgradient",
+  "stop",
+  "filter",
+  "fegaussianblur",
+  "feoffset",
+  "feblend",
+  "fecolormatrix",
+  "fecomponenttransfer",
+  "fefuncr",
+  "fefuncg",
+  "fefuncb",
+  "fefunca",
+  "fecomposite",
+  "feflood",
+  "femerge",
+  "femergenode",
+  "fedropshadow",
+  "path",
+  "circle",
+  "ellipse",
+  "rect",
+  "line",
+  "polyline",
+  "polygon",
+  "text",
+  "tspan",
+  "textpath",
+  "a",
+  "switch",
+  "view",
 ]);
 
-function isSafeDomHref(raw: string, allowHttp: boolean): boolean {
+const ALLOWED_SVG_ATTRS = new Set([
+  "id",
+  "class",
+  "style",
+  "role",
+  "tabindex",
+  "viewbox",
+  "preserveaspectratio",
+  "width",
+  "height",
+  "x",
+  "y",
+  "x1",
+  "y1",
+  "x2",
+  "y2",
+  "cx",
+  "cy",
+  "r",
+  "rx",
+  "ry",
+  "fx",
+  "fy",
+  "fr",
+  "d",
+  "points",
+  "dx",
+  "dy",
+  "rotate",
+  "transform",
+  "transform-origin",
+  "fill",
+  "fill-opacity",
+  "fill-rule",
+  "stroke",
+  "stroke-width",
+  "stroke-opacity",
+  "stroke-linecap",
+  "stroke-linejoin",
+  "stroke-miterlimit",
+  "stroke-dasharray",
+  "stroke-dashoffset",
+  "opacity",
+  "visibility",
+  "display",
+  "overflow",
+  "color",
+  "font-family",
+  "font-size",
+  "font-weight",
+  "font-style",
+  "font-variant",
+  "letter-spacing",
+  "word-spacing",
+  "text-anchor",
+  "text-decoration",
+  "text-rendering",
+  "dominant-baseline",
+  "alignment-baseline",
+  "baseline-shift",
+  "direction",
+  "writing-mode",
+  "unicode-bidi",
+  "space",
+  "lang",
+  "clip-path",
+  "clip-rule",
+  "mask",
+  "filter",
+  "marker-start",
+  "marker-mid",
+  "marker-end",
+  "markerwidth",
+  "markerheight",
+  "markerunits",
+  "refx",
+  "refy",
+  "orient",
+  "offset",
+  "stop-color",
+  "stop-opacity",
+  "gradientunits",
+  "gradienttransform",
+  "spreadmethod",
+  "patternunits",
+  "patterncontentunits",
+  "patterntransform",
+  "maskunits",
+  "maskcontentunits",
+  "clippathunits",
+  "filterunits",
+  "primitiveunits",
+  "stddeviation",
+  "in",
+  "in2",
+  "result",
+  "mode",
+  "type",
+  "values",
+  "operator",
+  "k1",
+  "k2",
+  "k3",
+  "k4",
+  "flood-color",
+  "flood-opacity",
+  "edgemode",
+  "href",
+  "startoffset",
+  "method",
+  "spacing",
+  "textlength",
+  "lengthadjust",
+  "pathlength",
+  "shape-rendering",
+  "vector-effect",
+  "paint-order",
+  "pointer-events",
+  "cursor",
+  "xmlns",
+  "xlink",
+  "version",
+  "baseprofile",
+]);
+
+const URL_REF_SVG_ATTRS = new Set([
+  "fill",
+  "stroke",
+  "clip-path",
+  "mask",
+  "filter",
+  "marker-start",
+  "marker-mid",
+  "marker-end",
+]);
+
+function isSafeFragmentHref(raw: string): boolean {
   const compact = Array.from(raw, (ch) => (ch.charCodeAt(0) <= 0x20 ? "" : ch))
     .join("")
     .toLowerCase();
-  if (compact === "" || compact.startsWith("#")) return true;
-  if (allowHttp && (compact.startsWith("https://") || compact.startsWith("http://"))) return true;
-  return false;
+  return compact === "" || compact.startsWith("#");
 }
 
 function isSafeCssText(raw: string): boolean {
@@ -183,7 +344,7 @@ function isSafeInlineStyle(raw: string): boolean {
   return isSafeCssText(raw);
 }
 
-/** Fail-closed XML DOM sanitizer for inline Mermaid SVG injection. Returns `""` on any parser error. */
+/** Fail-closed XML DOM sanitizer for inline Mermaid SVG injection using strict namespace, tag, and attribute allowlists. */
 export function sanitizeRenderedSvg(rawSvg: string): string {
   const stripped = stripUnsafeSvgMarkup(rawSvg);
   if (typeof DOMParser === "undefined" || typeof XMLSerializer === "undefined") {
@@ -195,10 +356,10 @@ export function sanitizeRenderedSvg(rawSvg: string): string {
       return "";
     }
     const root = doc.documentElement;
-    if (root === null || root.localName.toLowerCase() !== "svg") {
+    if (root === null || root.localName.toLowerCase() !== "svg" || root.namespaceURI !== SVG_NAMESPACE) {
       return "";
     }
-    // P2-2: Recursively strip XML comments (8), processing instructions (7), and CDATA sections (4).
+    // Recursively strip XML comments (8), processing instructions (7), and CDATA sections (4).
     const stripUnsafeNodes = (parent: Node): void => {
       for (const child of [...parent.childNodes]) {
         if (child.nodeType === 4 || child.nodeType === 7 || child.nodeType === 8) {
@@ -212,8 +373,9 @@ export function sanitizeRenderedSvg(rawSvg: string): string {
 
     const allElements = [root, ...root.getElementsByTagName("*")];
     for (const el of allElements) {
+      if (el !== root && el.parentNode === null) continue;
       const local = el.localName.toLowerCase();
-      if (FORBIDDEN_SVG_ELEMENTS.has(local)) {
+      if (el.namespaceURI !== SVG_NAMESPACE || !ALLOWED_SVG_ELEMENTS.has(local)) {
         el.remove();
         continue;
       }
@@ -221,15 +383,17 @@ export function sanitizeRenderedSvg(rawSvg: string): string {
         const cssText = (el.textContent ?? "").replace(/\/\*[\s\S]*?\*\//g, "");
         if (!isSafeCssText(cssText)) {
           el.remove();
-        } else if (cssText !== el.textContent) {
+          continue;
+        }
+        if (cssText !== el.textContent) {
           el.textContent = cssText;
         }
-        continue;
+        // Intentionally fall through to scrub attributes on `<style>` (e.g. `onload`, `onclick`, `style`).
       }
       if (local === "use") {
         let hasExternal = false;
         for (const attr of [...el.attributes]) {
-          if (attr.localName.toLowerCase() === "href" && !isSafeDomHref(attr.value, false)) {
+          if (attr.localName.toLowerCase() === "href" && !isSafeFragmentHref(attr.value)) {
             hasExternal = true;
             break;
           }
@@ -241,13 +405,22 @@ export function sanitizeRenderedSvg(rawSvg: string): string {
       }
       for (const attr of [...el.attributes]) {
         const localAttr = attr.localName.toLowerCase();
-        if (localAttr.startsWith("on") || localAttr === "srcdoc" || localAttr === "formaction") {
+        const isAriaOrData = localAttr.startsWith("aria-") || localAttr.startsWith("data-");
+        if (localAttr.startsWith("on") || (!isAriaOrData && !ALLOWED_SVG_ATTRS.has(localAttr))) {
           el.removeAttributeNode(attr);
-        } else if (localAttr === "href") {
-          if (!isSafeDomHref(attr.value, local === "a")) {
+          continue;
+        }
+        if (local === "a" && (localAttr === "target" || localAttr === "download" || localAttr === "ping")) {
+          el.removeAttributeNode(attr);
+          continue;
+        }
+        if (localAttr === "href") {
+          if (!isSafeFragmentHref(attr.value)) {
             el.removeAttributeNode(attr);
           }
         } else if (localAttr === "style" && !isSafeInlineStyle(attr.value)) {
+          el.removeAttributeNode(attr);
+        } else if (URL_REF_SVG_ATTRS.has(localAttr) && !isSafeCssText(attr.value)) {
           el.removeAttributeNode(attr);
         }
       }

@@ -903,7 +903,8 @@ export class GitService extends Service {
         const branchRes = await runGit(["rev-parse", "--abbrev-ref", "HEAD"], { cwd: root, readOnly: true });
         const current = branchRes.stdout.trim();
         if (current !== "" && current !== "HEAD") {
-          args = ["push", "-u", "origin", current];
+          const safeBranch = assertValidGitRef(current, "branch");
+          args = ["push", "-u", "origin", "--", safeBranch];
         }
       }
       const res = await runGit(args, { cwd: root, timeoutMs: 60_000 });
@@ -1131,6 +1132,7 @@ export class GitService extends Service {
       if (sourceBranch === "" || wtStatus.detached) {
         throw new SokamiError(GitErrorCode.invalidArgs, "Worktree is not on a named branch");
       }
+      assertValidGitRef(sourceBranch, "worktree branch");
       if (wtStatus.conflicted.length > 0) {
         throw new SokamiError(
           GitErrorCode.dirtyWorktree,

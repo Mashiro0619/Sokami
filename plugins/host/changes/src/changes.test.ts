@@ -71,7 +71,7 @@ function makeHarness(opts?: { maxFileBytes?: number }) {
       },
     },
     rpc: {
-      notify: (method, payload) => {
+      notifyOrigin: (_origin, method, payload) => {
         notifications.push({ method, payload });
       },
     },

@@ -4,6 +4,7 @@ import { Button } from "@sokami/ui-desktop/components/button";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Details } from "@sokami/ui-desktop/composed/details";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
+import { SokamiLogo } from "@sokami/ui-desktop/composed/sokami-logo";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { useState } from "react";
 import { STARTUP_TEXT_DELAY_MS, type StartupFailure } from "./startup.ts";
@@ -24,8 +25,9 @@ export function StartupView() {
       <main className="flex h-full flex-col items-center justify-center gap-2">
         <div role="status" className="flex flex-col items-center gap-2">
           {visible ? (
-            <div className="flex animate-in flex-col items-center gap-2 duration-150 fade-in-0">
-              <h1 className="text-xl font-bold text-foreground">{t("boot.name")}</h1>
+            <div className="flex animate-in flex-col items-center gap-2.5 duration-150 fade-in-0">
+              <SokamiLogo className="h-6 w-auto text-foreground/95" />
+              <h1 className="text-lg font-medium text-foreground">{t("boot.name")}</h1>
               <p className="flex items-center gap-2 text-sm text-muted-foreground">
                 <Spinner className="size-3.5" />
                 <span>{t("boot.starting")}</span>

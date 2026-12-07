@@ -141,4 +141,41 @@ describe("process-tree", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("scrubbedChildEnv strips runtime injection vars, non-underscore secrets, and proxy credentials", () => {
+    const cleaned = scrubbedChildEnv(undefined, {
+      PATH: "/usr/bin",
+      NODE_OPTIONS: "--require=./evil.js",
+      LD_PRELOAD: "/tmp/evil.so",
+      DYLD_INSERT_LIBRARIES: "/tmp/evil.dylib",
+      PYTHONSTARTUP: "/tmp/init.py",
+      PYTHONPATH: "/tmp/py",
+      BASH_ENV: "/tmp/rc",
+      PGPASSWORD: "db-secret",
+      MYSQL_PWD: "mysql-secret",
+      NPM_CONFIG__AUTH: "npm-secret",
+      AUTHORIZATION: "Bearer abc",
+      HTTPS_PROXY: "http://alice:s3cr3t@proxy.example.com:8080/",
+      http_proxy: "http://proxy.example.com:8080",
+      all_proxy: "socks5://bob:pw@127.0.0.1:1080",
+    });
+    assert.equal(cleaned.PATH, "/usr/bin");
+    for (const k of [
+      "NODE_OPTIONS",
+      "LD_PRELOAD",
+      "DYLD_INSERT_LIBRARIES",
+      "PYTHONSTARTUP",
+      "PYTHONPATH",
+      "BASH_ENV",
+      "PGPASSWORD",
+      "MYSQL_PWD",
+      "NPM_CONFIG__AUTH",
+      "AUTHORIZATION",
+    ]) {
+      assert.equal(cleaned[k], undefined, `expected ${k} to be stripped`);
+    }
+    assert.equal(cleaned.HTTPS_PROXY, "http://proxy.example.com:8080/");
+    assert.equal(cleaned.http_proxy, "http://proxy.example.com:8080");
+    assert.equal(cleaned.all_proxy, "socks5://127.0.0.1:1080");
+  });
 });

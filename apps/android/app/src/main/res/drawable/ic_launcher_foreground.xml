@@ -4,15 +4,22 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- Single-layer monochrome foreground inside the 66x66dp adaptive safe zone (also reused for Material You themed icons). -->
     <path
-        android:pathData="M34,40L50,54L34,68"
-        android:strokeWidth="6.5"
-        android:strokeColor="#FAFAFA"
+        android:pathData="M31.2,44.8L45.2,51.6L31.2,58.4"
+        android:strokeWidth="6.2"
+        android:strokeColor="#111114"
         android:strokeLineCap="round"
         android:strokeLineJoin="round" />
     <path
-        android:pathData="M56,68H74"
-        android:strokeWidth="6.5"
-        android:strokeColor="#FAFAFA"
+        android:pathData="M76.8,44.8L62.8,51.6L76.8,58.4"
+        android:strokeWidth="6.2"
+        android:strokeColor="#111114"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M50.2,63.4H57.8"
+        android:strokeWidth="5.5"
+        android:strokeColor="#111114"
         android:strokeLineCap="round" />
 </vector>

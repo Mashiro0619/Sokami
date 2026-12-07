@@ -944,7 +944,7 @@ describe("host-mcp", () => {
       getProjects: () => undefined,
       getCredentials: () => creds as never,
       getSettings: () => undefined,
-      getRpc: () => ({ notify: () => {} }) as never,
+      getRpc: () => ({ notifyOrigin: () => {} }) as never,
       warn: (msg) => warnings.push(msg),
     });
 

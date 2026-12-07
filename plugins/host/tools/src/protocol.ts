@@ -140,7 +140,7 @@ export interface ToolDefinition {
    */
   selfManagedOutputBudget?: boolean;
   /** Optional target extractor invoked before execution for permission/plan checks. */
-  describeTarget?(args: JsonObject, cwd: string): ToolTargetDescriptor;
+  describeTarget?(args: JsonObject, cwd: string, sessionId?: SessionId): ToolTargetDescriptor;
   execute(args: JsonObject, ctx: ToolExecutionContext): Promise<ToolResult>;
 }
 

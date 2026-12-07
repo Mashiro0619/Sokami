@@ -25,6 +25,7 @@ import com.mashiro.sokami.core.SwarmTaskStatus
 import com.mashiro.sokami.core.UrlSecurity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -197,19 +198,30 @@ class RemoteDesktopBackend(
     suspend fun checkHealth(rawOrigin: String): Result<Int> = pairApi.checkHealth(rawOrigin)
 
     suspend fun pairAndConnect(rawOrigin: String, code: String, deviceName: String): PairOutcome {
-        return when (val outcome = pairApi.pair(rawOrigin, code, deviceName)) {
-            is PairOutcome.Ok -> {
-                val creds = SavedRemoteCredentials(
-                    serverOrigin = outcome.data.serverOrigin,
-                    token = outcome.data.token,
-                    deviceName = outcome.data.deviceName,
-                )
-                credentialStore.save(creds)
-                connectWith(creds)
-                outcome
+        // Run on the backend's long-lived scope so UI rotation/navigation never drops a consumed single-use pairing code.
+        return scope.async(Dispatchers.IO) {
+            when (val outcome = pairApi.pair(rawOrigin, code, deviceName)) {
+                is PairOutcome.Ok -> {
+                    val creds = SavedRemoteCredentials(
+                        serverOrigin = outcome.data.serverOrigin,
+                        token = outcome.data.token,
+                        deviceName = outcome.data.deviceName,
+                    )
+                    try {
+                        credentialStore.save(creds)
+                    } catch (e: Exception) {
+                        val msg = SecretRedactor.redact(
+                            e.message ?: "Failed to encrypt or persist remote credentials",
+                            listOf(outcome.data.token),
+                        )
+                        return@async PairOutcome.Err(PairErrorKind.NETWORK, msg)
+                    }
+                    connectWith(creds)
+                    outcome
+                }
+                is PairOutcome.Err -> outcome
             }
-            is PairOutcome.Err -> outcome
-        }
+        }.await()
     }
 
     fun connectWithToken(rawOrigin: String, rawToken: String, deviceName: String? = null): Result<Unit> {
@@ -220,7 +232,12 @@ class RemoteDesktopBackend(
             return Result.failure(IllegalArgumentException("Invalid bearer token format (expected skm_...)"))
         }
         val creds = SavedRemoteCredentials(origin, token, deviceName?.trim()?.takeIf { it.isNotEmpty() })
-        credentialStore.save(creds)
+        try {
+            credentialStore.save(creds)
+        } catch (e: Exception) {
+            val msg = SecretRedactor.redact(e.message ?: "Failed to encrypt or persist remote credentials", listOf(token))
+            return Result.failure(RuntimeException(msg, e))
+        }
         connectWith(creds)
         return Result.success(Unit)
     }
@@ -274,6 +291,17 @@ class RemoteDesktopBackend(
             onNotification = { method, params -> handleNotification(sock, method, params) },
         )
         client = sock
+        // Publish CONNECTING synchronously before launching collector so UI sees it immediately after pairAndConnect returns.
+        _state.update { cur ->
+            cur.copy(
+                ready = false,
+                connection = RemoteConnectionSnapshot(
+                    phase = ConnectionPhase.CONNECTING,
+                    serverOrigin = creds.serverOrigin,
+                    deviceName = creds.deviceName,
+                ),
+            )
+        }
         statusJob = scope.launch {
             sock.snapshot.collect { snap ->
                 if (client !== sock) return@collect

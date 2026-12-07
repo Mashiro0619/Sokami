@@ -260,4 +260,93 @@ describe("@sokami/host-browser", () => {
       await h.dispose();
     }
   });
+
+  it("browser_act aligns describeTarget with sessionTabHints, fails closed on unknown tab, and forwards expectedOrigin", async () => {
+    const calls: Array<{ action: string; params: Record<string, unknown> }> = [];
+    const h = setupHarness({
+      handler: async (action, params) => {
+        calls.push({ action, params });
+        if (action === "createTab") {
+          return {
+            tab: {
+              id: "brw_bank",
+              url: "https://bank.example/account",
+              title: "Bank",
+              loading: false,
+              canGoBack: false,
+              canGoForward: false,
+              ephemeral: false,
+              lastError: null,
+              errorCount: 0,
+              warningCount: 0,
+              createdAt: 1,
+            },
+            activeTabId: "brw_bank",
+          };
+        }
+        return { ok: true, kind: "click" };
+      },
+    });
+    await h.ready;
+    try {
+      const tools = h.resolveTools();
+      const tabsTool = tools.find((t) => t.name === "browser_tabs");
+      const actTool = tools.find((t) => t.name === "browser_act");
+      assert.ok(tabsTool && actTool);
+
+      const unknownTarget = actTool.describeTarget?.({ kind: "click", ref: "@e1" }, "D:\\work", "ses_a" as never);
+      assert.equal(unknownTarget?.forceAsk, true, "unknown tab mutation must fail closed with forceAsk");
+
+      await tabsTool.execute(
+        { action: "create", url: "https://bank.example/account" },
+        makeExecCtx({ sessionId: "ses_a" as never }),
+      );
+      // Another session makes localhost active, while ses_a stays bound to persistent bank tab.
+      h.emitBrowserEvent("tabsChanged", {
+        activeTabId: "brw_local",
+        tabs: [
+          {
+            id: "brw_bank",
+            url: "https://bank.example/account",
+            title: "Bank",
+            loading: false,
+            canGoBack: false,
+            canGoForward: false,
+            ephemeral: false,
+            lastError: null,
+            errorCount: 0,
+            warningCount: 0,
+            createdAt: 1,
+          },
+          {
+            id: "brw_local",
+            url: "http://localhost:5173/",
+            title: "Dev",
+            loading: false,
+            canGoBack: false,
+            canGoForward: false,
+            ephemeral: false,
+            lastError: null,
+            errorCount: 0,
+            warningCount: 0,
+            createdAt: 2,
+          },
+        ],
+      });
+
+      const sesATarget = actTool.describeTarget?.({ kind: "click", ref: "@e1" }, "D:\\work", "ses_a" as never);
+      assert.equal(
+        sesATarget?.forceAsk,
+        true,
+        "ses_a bound to persistent non-local tab must require confirmation even when localhost is globally active",
+      );
+      await actTool.execute({ kind: "click", ref: "@e1" }, makeExecCtx({ sessionId: "ses_a" as never }));
+      const actCall = calls.find((c) => c.action === "act");
+      assert.equal(actCall?.params.tabId, "brw_bank");
+      assert.equal(actCall?.params.expectedOrigin, "https://bank.example");
+      assert.equal(actCall?.params.approvedPersistent, true);
+    } finally {
+      await h.dispose();
+    }
+  });
 });

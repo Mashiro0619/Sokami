@@ -50,9 +50,13 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"permissions">
   "permissions.approval.approve": "Approve",
   "permissions.approval.moreActions": "More options",
   "permissions.approval.allowOnce": "Allow Once",
+  "permissions.approval.confirmCriticalAllow": "Confirm Allow",
   "permissions.approval.allowSession": "Allow in Session",
   "permissions.approval.allowAlways": "Always Allow “{prefix}”",
+  "permissions.approval.allowAlwaysDomain": "Always Allow “{domain}”",
+  "permissions.approval.allowAlwaysMcp": "Always Allow MCP “{server}”",
   "permissions.approval.allowAlwaysPath": "Always Allow Path",
+  "permissions.approval.allowAlwaysTool": "Always Allow",
   "permissions.approval.deny": "Deny",
   "permissions.approval.denyWithReason": "Add denial reason",
   "permissions.approval.submitDeny": "Send Denial",
@@ -83,7 +87,21 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"permissions">
     "Executing arbitrary JavaScript in the built-in browser page requires manual approval.",
   "permissions.approval.reason.browserPersistentInteract":
     "Interacting ({action}) with persistent external page ({url}) requires confirmation.",
+  "permissions.approval.reason.browserUnknownTab":
+    "Interacting ({action}) with a browser page requires confirmation because the target tab state is unknown.",
   "permissions.approval.reason.browserInteraction": "Interacting with the built-in browser page requires confirmation.",
+  "permissions.approval.reason.pluginFullTrust":
+    "External plugins run in-process with full trust (no sandbox isolation) and require manual confirmation.",
+  "permissions.approval.reason.pluginFullTrustWithSummary":
+    "External plugins run in-process with full trust (no sandbox isolation) and require manual confirmation. Change summary: {summary}",
+  "permissions.approval.reason.pluginFullTrustWithBuilds":
+    "External plugins run in-process with full trust (no sandbox isolation). Also allows dependency build scripts for: {packages}",
+  "permissions.approval.reason.pluginInspectGit":
+    "Inspecting a remote Git plugin source performs a shallow clone over the network; confirm the repository URL is trusted.",
+  "permissions.approval.reason.pluginUninstallDeleteData":
+    "Uninstalling with deleteData permanently erases the plugin's SQLite tables, settings, and encrypted credentials.",
+  "permissions.approval.reason.pluginApproveBuilds":
+    "Approving npm build scripts executes arbitrary install/postinstall code locally for: {packages}",
   "permissions.approval.reason.memorySaveGlobal": "Saving a global cross-project memory requires confirmation.",
   "permissions.approval.reason.memoryDelete": "Deleting a persistent memory requires confirmation.",
   "permissions.approval.reason.swarmForceKill":
@@ -110,6 +128,7 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"permissions">
   "permissions.approval.danger.gitCleanForce": "Destructive git clean -f",
   "permissions.approval.danger.shellExecuteUrl": "ShellExecute URL launch",
   "permissions.approval.danger.broadPermissionChange": "Broad permission or ownership modification",
+  "permissions.approval.danger.encodedOrNestedShell": "Encoded or nested shell execution",
   "permissions.approval.danger.mcpMarkedDestructive": "MCP server “{server}” marked “{tool}” as destructive",
   "permissions.approval.danger.mcpDestructiveServer": "Destructive MCP tool on server “{server}”",
 

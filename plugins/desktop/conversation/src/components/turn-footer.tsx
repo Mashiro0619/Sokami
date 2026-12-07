@@ -332,7 +332,7 @@ export function TurnFooter({
   const row = text !== null || actions || info !== null || showTurnUsage;
 
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex flex-col gap-2 empty:hidden">
       {footer.truncated ? (
         <Alert variant="warning">
           <TriangleAlert aria-hidden="true" />

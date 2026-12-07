@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Sokami</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FCFCFD"/>
+      <stop offset="58%" stop-color="#F2F2F5"/>
+      <stop offset="100%" stop-color="#E5E5EC"/>
+    </linearGradient>
+    <linearGradient id="ink" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1E1E22"/>
+      <stop offset="100%" stop-color="#09090B"/>
+    </linearGradient>
+  </defs>
+  <path d="M 270.72 48 L 753.28 48 C 944.8192 48 976 79.1808 976 270.72 L 976 753.28 C 976 944.8192 944.8192 976 753.28 976 L 270.72 976 C 79.1808 976 48 944.8192 48 753.28 L 48 270.72 C 48 79.1808 79.1808 48 270.72 48 Z" fill="url(#bg)"/>
+  <g transform="translate(0, 6)" opacity="0.82">
+    <path d="M 204 384 L 392 476 L 204 568" fill="none" stroke="#FFFFFF" stroke-width="84" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 820 384 L 632 476 L 820 568" fill="none" stroke="#FFFFFF" stroke-width="84" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="424" y="598" width="176" height="74" rx="37" fill="#FFFFFF"/>
+  </g>
+  <path d="M 204 384 L 392 476 L 204 568" fill="none" stroke="url(#ink)" stroke-width="84" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 820 384 L 632 476 L 820 568" fill="none" stroke="url(#ink)" stroke-width="84" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="424" y="598" width="176" height="74" rx="37" fill="url(#ink)"/>
+</svg>

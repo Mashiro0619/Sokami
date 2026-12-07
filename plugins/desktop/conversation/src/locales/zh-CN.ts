@@ -3,7 +3,6 @@
 import type { Dictionary } from "@sokami/desktop-i18n";
 
 export const zhCN = {
-  "conversation.new.brand": "Sokami",
   "conversation.new.greeting": "今天想构建什么？",
   "conversation.new.greetingProjectPrefix": "你想在",
   "conversation.new.greetingProjectSuffix": "中构建什么？",

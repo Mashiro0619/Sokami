@@ -744,7 +744,13 @@ test("isFullAbsolutePath and inspectTargetHome reject Windows drive-relative pat
   assert.equal(isFullAbsolutePath("/foo/bar", "win32"), false);
   assert.equal(isFullAbsolutePath("C:foo", "win32"), false);
   assert.equal(isFullAbsolutePath("C:\\foo", "win32"), true);
-  assert.equal(isFullAbsolutePath("\\\\server\\share\\dir", "win32"), true);
+  assert.equal(isFullAbsolutePath("\\\\server\\share\\dir", "win32"), false);
+  assert.equal(isFullAbsolutePath("//server/share/dir", "win32"), false);
+  assert.equal(isFullAbsolutePath("\\\\?\\C:\\foo", "win32"), false);
+  assert.equal(isFullAbsolutePath("\\\\.\\pipe\\foo", "win32"), false);
+  assert.equal(isFullAbsolutePath("C:\\dir\\CON.txt", "win32"), false);
+  assert.equal(isFullAbsolutePath("C:\\NUL", "win32"), false);
+  assert.equal(isFullAbsolutePath("C:\\COM1\\a", "win32"), false);
   assert.equal(isFullAbsolutePath("/foo/bar", "linux"), true);
 
   const base = scratch();
@@ -1075,6 +1081,28 @@ test("external-ide builds safe launch args, tokenizes custom templates, and vali
     "-d",
     "D:\\proj",
   ]);
+  assert.deepEqual(buildIdeLaunchArgs({ kind: "windows-terminal" }, { path: "D:\\proj;new-tab cmd.exe" }, true), [
+    "-d",
+    ".",
+  ]);
+  assert.equal(
+    parseCustomCommandTemplate("{dir}\\evil.exe --open {file}", {
+      dir: "D:\\My Project",
+      file: "D:\\My Project\\a.ts",
+      line: "1",
+      col: "1",
+    }),
+    null,
+  );
+  assert.deepEqual(
+    parseCustomCommandTemplate("code {dir} {file}", {
+      dir: "D:\\literal-{file}-dir",
+      file: "D:\\other\\a.ts",
+      line: "1",
+      col: "1",
+    }),
+    { executable: "code", args: ["D:\\literal-{file}-dir", "D:\\other\\a.ts"] },
+  );
 
   assert.deepEqual(
     parseCustomCommandTemplate('"D:\\My Tools\\ed.exe" --open "{dir}" "{file}:{line}:{col}"', {
@@ -1164,6 +1192,23 @@ test("Stage 3 IPC channels validate schemas, lock save-text-file per window, and
     accepts("sokami:dialog:save-text-file", { title: "导出", defaultPath: "bad\0name.md", content: "# hi" }),
     false,
   );
+  assert.equal(
+    accepts("sokami:dialog:save-text-file", { title: "导出", defaultPath: "\\\\evil\\share\\a.md", content: "# hi" }),
+    false,
+  );
+  assert.equal(
+    accepts("sokami:dialog:save-text-file", { title: "导出", defaultPath: "sub/a.md", content: "# hi" }),
+    false,
+  );
+  assert.equal(
+    accepts("sokami:dialog:save-text-file", { title: "导出", defaultPath: "C:a.md", content: "# hi" }),
+    false,
+  );
+  assert.equal(
+    accepts("sokami:dialog:save-text-file", { title: "导出", defaultPath: "CON.md", content: "# hi" }),
+    false,
+  );
+  assert.equal(accepts("sokami:dialog:save-text-file", { title: "导出", defaultPath: "..", content: "# hi" }), false);
 
   const outFile = join(scratch(), "exported.md");
   const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
@@ -1256,7 +1301,7 @@ test("Stage 3 IPC channels validate schemas, lock save-text-file per window, and
 
   resolveSave({ canceled: false, filePath: outFile });
   assert.equal(await p1, outFile);
-  assert.equal(await p2, outFile);
+  assert.equal(await p2, null, "concurrent save dialog call must return null instead of another save's path");
   assert.equal(readFileSync(outFile, "utf8"), "# Hello");
 });
 
@@ -1465,4 +1510,225 @@ test("resolvePluginAsset and serveAsset enforce containment, allowlists, routes.
   assert.equal(accepts("sokami:shell:open-folder", "plugins"), true);
   assert.equal(accepts("sokami:host:force-restart", { disablePlugins: true }), true);
   assert.equal(accepts("sokami:app:relaunch", { safeMode: true }), true);
+});
+
+test("custom IDE command requires native confirmation once per exact template and defaultSession blocks private SSRF + cookies", async () => {
+  const { isPrivateOrLocalHostname, isPrivateOrLocalIp, isPureDirectProxyResult } = await import("./browser-url.ts");
+  const { installSecurity } = await import("./security.ts");
+  assert.equal(isPrivateOrLocalIp("127.0.0.1"), true);
+  assert.equal(isPrivateOrLocalIp("10.0.0.5"), true);
+  assert.equal(isPrivateOrLocalIp("172.16.0.1"), true);
+  assert.equal(isPrivateOrLocalIp("192.168.1.1"), true);
+  assert.equal(isPrivateOrLocalIp("100.64.0.1"), true);
+  assert.equal(isPrivateOrLocalIp("169.254.169.254"), true);
+  assert.equal(isPrivateOrLocalIp("::1"), true);
+  assert.equal(isPrivateOrLocalIp("fd12::1"), true);
+  assert.equal(isPrivateOrLocalIp("::ffff:192.168.0.1"), true);
+  assert.equal(isPrivateOrLocalIp("93.184.216.34"), false);
+  assert.equal(isPrivateOrLocalHostname("localhost"), true);
+  assert.equal(isPrivateOrLocalHostname("app.local"), true);
+  assert.equal(isPrivateOrLocalHostname("metadata.google.internal"), true);
+  assert.equal(isPureDirectProxyResult("DIRECT"), true);
+  assert.equal(isPureDirectProxyResult("DIRECT; PROXY 127.0.0.1:7890"), false);
+  assert.equal(isPureDirectProxyResult("PROXY 127.0.0.1:7890"), false);
+
+  const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
+  const fakeWindow = { id: "win-ide" } as unknown as Electron.BrowserWindow;
+  const opened: unknown[] = [];
+  let promptCount = 0;
+  let nextResponse = 0;
+
+  registerIpc({
+    ipcMain: {
+      handle: (channel, listener) => {
+        handlers.set(channel, listener as (event: unknown, ...args: unknown[]) => unknown);
+      },
+    },
+    dialog: {
+      showOpenDialog: async () => ({ canceled: true, filePaths: [] }),
+      showMessageBox: (async () => {
+        promptCount += 1;
+        return { response: nextResponse, checkboxChecked: false };
+      }) as Electron.Dialog["showMessageBox"],
+    },
+    shell: { openExternal: async () => {}, showItemInFolder: () => {}, openPath: async () => "" },
+    nativeTheme: { shouldUseDarkColors: false },
+    log: silentLog,
+    origins: [APP_ORIGIN],
+    windowOf: () => fakeWindow,
+    desktopPatch: {},
+    patchReadable: true,
+    host: {
+      status: () => ({ state: "running" }),
+      restart: async () => {},
+      forceRestart: async () => {},
+      connect: () => {},
+    },
+    rememberTheme: () => {},
+    listFonts: () => [],
+    ide: {
+      detect: () => [],
+      open: async (req) => {
+        opened.push(req);
+      },
+    },
+    paths: {
+      root: "C:\\Users\\u\\.sokami",
+      data: "C:\\Users\\u\\.sokami\\data",
+      logs: "C:\\Users\\u\\.sokami\\logs",
+      plugins: "C:\\Users\\u\\.sokami\\plugins",
+      source: "default",
+    },
+    storage: {
+      inspectTarget: () => ({ ok: true, target: "D:\\Sokami", state: "empty", recommendedMode: "migrate" }),
+      changeHome: async () => false,
+    },
+  });
+
+  const ideOpen = handlers.get("sokami:ide:open");
+  assert.ok(ideOpen !== undefined);
+  const frame = { processId: 1, routingId: 1, url: "sokami://app/index.html" };
+  const ev = { senderFrame: frame, sender: { mainFrame: frame } };
+
+  nextResponse = 0;
+  await ideOpen(ev, { ideId: "custom", path: "D:\\proj", customCommand: "nvim {dir}" });
+  assert.equal(promptCount, 1);
+  assert.equal(opened.length, 0);
+
+  nextResponse = 1;
+  await ideOpen(ev, { ideId: "custom", path: "D:\\proj", customCommand: "nvim {dir}" });
+  await ideOpen(ev, { ideId: "custom", path: "D:\\other", customCommand: "nvim {dir}" });
+  assert.equal(promptCount, 2, "approved custom template should be cached for this session");
+  assert.equal(opened.length, 2);
+
+  await ideOpen(ev, { ideId: "custom", path: "D:\\proj", customCommand: "evil.exe {dir}" });
+  assert.equal(promptCount, 3, "a different custom command template must prompt again");
+
+  // Verify installSecurity defaultSession handlers
+  const sessionEvents = new Map<string, (...args: unknown[]) => void>();
+  const appEvents = new Map<string, (...args: unknown[]) => void>();
+  let beforeReq!: (details: unknown, cb: (resp: { cancel?: boolean }) => void) => void;
+  let beforeSend!: (details: unknown, cb: (resp: { requestHeaders?: Record<string, string> }) => void) => void;
+  let headersRecv!: (details: unknown, cb: (resp: { responseHeaders?: Record<string, string[]> }) => void) => void;
+  installSecurity({
+    app: {
+      on: (event: string, listener: (...args: unknown[]) => void) => {
+        appEvents.set(event, listener);
+      },
+    } as unknown as Electron.App,
+    protocol: { handle: () => {} } as unknown as Electron.Protocol,
+    session: {
+      setPermissionRequestHandler: () => {},
+      setPermissionCheckHandler: () => {},
+      on: (event: string, listener: (...args: unknown[]) => void) => {
+        sessionEvents.set(event, listener);
+      },
+      webRequest: {
+        onBeforeRequest: (fn: typeof beforeReq) => {
+          beforeReq = fn;
+        },
+        onBeforeSendHeaders: (fn: typeof beforeSend) => {
+          beforeSend = fn;
+        },
+        onHeadersReceived: (fn: typeof headersRecv) => {
+          headersRecv = fn;
+        },
+      },
+    } as unknown as Electron.Session,
+    rendererRoot: scratch(),
+    origins: [APP_ORIGIN],
+    fetchFile: async () => new Response(null, { status: 404 }),
+  });
+
+  assert.equal(sessionEvents.has("select-serial-port"), true);
+  assert.equal(sessionEvents.has("select-serial-device"), false);
+  let serialCbCalled = false;
+  sessionEvents.get("select-serial-port")?.({ preventDefault() {} }, {}, () => {
+    serialCbCalled = true;
+  });
+  assert.equal(serialCbCalled, true);
+
+  let certCbCalled = false;
+  appEvents.get("select-client-certificate")?.({ preventDefault() {} }, {}, "https://x", [], () => {
+    certCbCalled = true;
+  });
+  assert.equal(certCbCalled, true);
+
+  const checkReq = (details: Record<string, unknown>) =>
+    new Promise<{ cancel?: boolean }>((resolve) => beforeReq(details, resolve));
+  assert.equal(
+    (
+      await checkReq({
+        url: "https://127.0.0.1:7420/api",
+        webContentsId: 1,
+        frame: null,
+        referrer: "",
+        resourceType: "xhr",
+      })
+    ).cancel,
+    true,
+  );
+  assert.equal(
+    (
+      await checkReq({
+        url: "https://192.168.1.1/admin",
+        webContentsId: 1,
+        frame: null,
+        referrer: "",
+        resourceType: "xhr",
+      })
+    ).cancel,
+    true,
+  );
+  assert.equal(
+    (
+      await checkReq({
+        url: "http://93.184.216.34/",
+        webContentsId: 1,
+        frame: null,
+        referrer: "",
+        resourceType: "image",
+      })
+    ).cancel,
+    true,
+  );
+  assert.equal(
+    (
+      await checkReq({
+        url: "https://93.184.216.34/",
+        webContentsId: 1,
+        frame: null,
+        referrer: "",
+        resourceType: "image",
+      })
+    ).cancel,
+    undefined,
+  );
+  assert.equal(
+    (await checkReq({ url: "https://127.0.0.1:8080/update", referrer: "", resourceType: "other" })).cancel,
+    undefined,
+    "main-process net.fetch without webContentsId is unaffected",
+  );
+
+  let strippedOut: Record<string, string> | undefined;
+  beforeSend(
+    { url: "https://93.184.216.34/a.js", webContentsId: 1, requestHeaders: { Cookie: "sid=1", Accept: "*/*" } },
+    (r) => {
+      strippedOut = r.requestHeaders;
+    },
+  );
+  assert.deepEqual(strippedOut, { Accept: "*/*" });
+
+  let strippedIn: Record<string, string[]> | undefined;
+  headersRecv(
+    {
+      url: "https://93.184.216.34/a.js",
+      webContentsId: 1,
+      responseHeaders: { "Set-Cookie": ["a=1"], "Content-Type": ["text/javascript"] },
+    },
+    (r) => {
+      strippedIn = r.responseHeaders;
+    },
+  );
+  assert.deepEqual(strippedIn, { "Content-Type": ["text/javascript"] });
 });

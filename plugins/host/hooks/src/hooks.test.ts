@@ -276,6 +276,7 @@ process.exit(0);
       }
       method() {}
       notify() {}
+      notifyOrigin() {}
     }
     const settingsValues = new Map<string, unknown>();
     class FakeSettings extends Service {

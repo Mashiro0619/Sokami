@@ -1,3 +1,6 @@
+import org.gradle.api.GradleException
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -18,10 +21,61 @@ android {
         versionName = "0.1.0"
     }
 
+    val localProps = Properties().apply {
+        val f = rootProject.file("local.properties")
+        if (f.isFile) f.inputStream().use(::load)
+    }
+    fun signingValue(envKey: String, propKey: String): String? =
+        System.getenv(envKey)?.takeIf { it.isNotBlank() }
+            ?: localProps.getProperty(propKey)?.takeIf { it.isNotBlank() }
+
+    val releaseStorePath = signingValue("ANDROID_KEYSTORE_PATH", "sokami.release.storeFile")
+    val releaseStorePassword = signingValue("ANDROID_KEYSTORE_PASSWORD", "sokami.release.storePassword")
+    val releaseKeyAlias = signingValue("ANDROID_KEY_ALIAS", "sokami.release.keyAlias")
+    val releaseKeyPassword = signingValue("ANDROID_KEY_PASSWORD", "sokami.release.keyPassword")
+    val signingFields = listOf(
+        "ANDROID_KEYSTORE_PATH / sokami.release.storeFile" to releaseStorePath,
+        "ANDROID_KEYSTORE_PASSWORD / sokami.release.storePassword" to releaseStorePassword,
+        "ANDROID_KEY_ALIAS / sokami.release.keyAlias" to releaseKeyAlias,
+        "ANDROID_KEY_PASSWORD / sokami.release.keyPassword" to releaseKeyPassword,
+    )
+    val hasAnySigningField = signingFields.any { it.second != null }
+    if (hasAnySigningField) {
+        val missing = signingFields.filter { it.second == null }.map { it.first }
+        if (missing.isNotEmpty()) {
+            throw GradleException(
+                "Incomplete Android release signing configuration; missing: ${missing.joinToString(", ")}",
+            )
+        }
+        val keystoreFile = rootProject.file(releaseStorePath!!)
+        if (!keystoreFile.isFile) {
+            throw GradleException(
+                "Android release keystore file not found at configured path: ${keystoreFile.path}",
+            )
+        }
+    }
+
+    signingConfigs {
+        if (hasAnySigningField) {
+            create("release") {
+                storeFile = rootProject.file(releaseStorePath!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            if (hasAnySigningField) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",

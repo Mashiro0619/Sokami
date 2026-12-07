@@ -90,7 +90,7 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
   const logger = ctx.logger;
   const watcher = createWatchManager({
     onChanged: (payload) => {
-      ctx.rpc.notify("workspace/changed", payload);
+      ctx.rpc.notifyOrigin("local", "workspace/changed", payload);
     },
     logWarn: (message, fields) => logger.warn(message, fields),
   });

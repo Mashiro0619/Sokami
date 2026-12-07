@@ -24,21 +24,21 @@
 
 | 工具 | 版本 | 说明 |
 |---|---|---|
-| Node.js | 24.22.2，以仓库根的 `.node-version` 为准 | 解压版，目录 `D:\Environments\node-v24.22.2-win-x64`。与 Electron 内嵌的 Node 是同一个版本，见下 |
+| Node.js | 24.23.0，以仓库根的 `.node-version` 为准 | 解压版，目录 `D:\Environments\node-v24.23.0-win-x64`。与 Electron 内嵌的 Node 是同一个版本，见下 |
 | pnpm | 12.21.0，以根 `package.json` 的 `packageManager` 为准 | 本机装任意 12.x，运行时自动切换到项目指定的版本 |
 | Git | 2.40 以上 | 提交用 SSH 签名，见[提交](#提交) |
 | Python | 3.10 以上 | 只用于运行[链接检查](#链接检查) |
 
-- 开发用的 Node 与 Electron 内嵌的 Node 保持同一个版本（Electron 45.3.2 内嵌的是 24.22.2）。Host 运行在内嵌的那一个上，测试和构建跑在开发的这一个上；两者不同时，测试通过不说明应用里也对。实际遇到过两处差别：自带的 SQLite 版本不同；Windows 上删除里面有文件开着的目录，一个成功一个失败（[临时目录的收尾](testing.md#临时目录的收尾)）。
+- 开发用的 Node 与 Electron 内嵌的 Node 保持同一个版本（Electron 45.6.1 内嵌的是 24.23.0）。Host 运行在内嵌的那一个上，测试和构建跑在开发的这一个上；两者不同时，测试通过不说明应用里也对。实际遇到过两处差别：自带的 SQLite 版本不同；Windows 上删除里面有文件开着的目录，一个成功一个失败（[临时目录的收尾](testing.md#临时目录的收尾)）。
 - 项目不依赖系统 PATH 上的 Node：那里装的版本随本机的其他用途变化。所有项目命令都在[环境脚本](#环境脚本)之后运行，由它选中 `.node-version` 指定的版本。
 - 不需要 Visual Studio 的 C++ 工具链：SQLite 用 Node 内置的 `node:sqlite`；阶段 1 引入的 `koffi`、`@silvia-odwyer/photon-node`、`@vscode/ripgrep`、`web-tree-sitter` 及后续阶段 2 的 `node-pty` 均使用自带预编译产物或 WASM，不在本机编译。
 - 其余依赖（TypeScript、Electron、Vite、Biome 等）的版本以 `package.json` 和锁文件为准；选型的理由与探针结果在[工具链版本以联合探针为准](../.agents/notes/implemented/process/2026-11-16-toolchain.md)。
 
 准备 Node：
 
-1. 从 `https://nodejs.org/dist/v24.22.2/` 下载 `node-v24.22.2-win-x64.zip`，放到 `F:\work\sokami\downloads\`。
-2. 用 `certutil -hashfile node-v24.22.2-win-x64.zip SHA256` 算出摘要，与 `https://nodejs.org/dist/v24.22.2/SHASUMS256.txt` 里这个文件名对应的值比对。
-3. 解压到 `D:\Environments\`，得到 `D:\Environments\node-v24.22.2-win-x64\node.exe`。
+1. 从 `https://nodejs.org/dist/v24.23.0/` 下载 `node-v24.23.0-win-x64.zip`，放到 `F:\work\sokami\downloads\`。
+2. 用 `certutil -hashfile node-v24.23.0-win-x64.zip SHA256` 算出摘要，与 `https://nodejs.org/dist/v24.23.0/SHASUMS256.txt` 里这个文件名对应的值比对。
+3. 解压到 `D:\Environments\`，得到 `D:\Environments\node-v24.23.0-win-x64\node.exe`。
 
 升级 Node：它跟着 Electron 走。升级 Electron 时用 `pnpm test:electron` 的输出看新的内嵌版本，把 `.node-version` 和根 `package.json` 的 `engines` 改成同一个版本，按上面的步骤准备，重跑[检查](#检查)表里“工具链升级”一行。旧版本的目录确认不用后再删。
 
@@ -81,7 +81,7 @@
 用法上的规则：
 
 - 脚本只影响加载它的那个 Shell。Agent 的每次命令调用都是新的 Shell，所以每条命令都写成 `. ./scripts/env.sh && pnpm <命令>`。
-- 加载后 `node --version` 输出 `v24.22.2`。输出别的版本说明脚本没有加载成功。
+- 加载后 `node --version` 输出 `v24.23.0`。输出别的版本说明脚本没有加载成功。
 - 启动 Electron 的命令（`pnpm dev`、`pnpm start`）自己再清一次 `ELECTRON_RUN_AS_NODE`，这样漏掉环境脚本时应用仍能启动。
 
 ## 命令
@@ -191,7 +191,7 @@ python -I -X utf8 scripts/check-docs.py . "F:/work/sokami/<任务名>/check-docs
 - 检查通过后不重复检查；只有新的改动、失败或具体的疑点才再查。
 - 不主动跑全量测试，除非改动范围很广（工具链、`@sokami/contracts`、根配置）或项目所有者要求。
 - 缺少条件无法检查时（没有某个模型服务的 Key、需要真实安装），明确说哪一项没检查、为什么。
-- 没有 CI 门禁和 Git hooks，检查由做改动的人运行（[理由](../.agents/notes/implemented/testing/2026-11-16-targeted-tests.md)）。
+- 本地没有 Git hooks，提交前检查由做改动的人自行运行（[理由](../.agents/notes/implemented/testing/2026-11-16-targeted-tests.md)）；远端推送与 PR 验证见 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)。
 
 ## 提交
 

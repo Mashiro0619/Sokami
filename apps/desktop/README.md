@@ -23,7 +23,7 @@ apps/desktop/
   package.json               name: @sokami/app-desktop；main: out/main/index.js；electron-builder 的配置在 build 字段
   electron.vite.config.ts    三个构建：main（含 Host 入口）、preload、renderer
   README.md
-  build/                     打包用的资源：icon.ico
+  build/                     纯代码 SVG 图标源码与生成的 Windows 多分辨率 ICO（`icon.{svg,ico}`、`tray-on-dark.{svg,ico}`、`tray-on-light.{svg,ico}`；由 `node scripts/generate-icons.ts` 生成）
   packaging/
     after-extract.ts         electron-builder 的 afterExtract 钩子：去掉 Electron 的默认应用
     installer.nsh            自定义 NSIS 卸载页（默认保留数据、可选安全清空，按 `$LANGUAGE` 切换中英文）
@@ -45,7 +45,8 @@ apps/desktop/
       notifications.ts       Windows 原生通知句柄生命周期与点击直达
       window-state.ts        window-state.json 的读写与校验
       window.ts              建窗口、标题栏、应用菜单
-      tray.ts                系统托盘、隐藏窗口计数与多语言菜单
+      tray.ts                系统托盘、隐藏窗口计数、主题自适应图标与多语言菜单
+      tray-theme.ts          Windows 任务栏主题读取（`koffi` 调用 `advapi32.dll` `RegGetValueW` 读 `SystemUsesLightTheme`）与托盘图标路径解析
       updater.ts             三件套多形态更新器（SHA-512 校验与受控 GitHub Releases 重定向）
       security.ts            页面自己的源、协议的处理函数、导航与权限的处理
       host-process.ts        启动、监管、结束 Host
@@ -204,7 +205,7 @@ v0.1 只有一个窗口，关闭它即退出应用。退出的流程由 `before-
 | `titleBarStyle` | `"hidden"` | 标题栏由界面自己画 |
 | `titleBarOverlay` | `{ color, symbolColor, height: 32 }` | 最小化、最大化、关闭三个按钮仍由系统绘制 |
 | `title` | `"Sokami"` | 任务栏与切换窗口时显示 |
-| `icon` | `build/icon.ico` | 未打包运行时用；打包后图标来自可执行文件。v0.1.0 W01 在这个路径放一个占位图标并提交，正式图标在首次分发之前换掉（[还没有的东西](../../docs/design/README.md#还没有的东西)） |
+| `icon` | `build/icon.ico` | 未打包运行时用；打包后图标来自可执行文件。正式图标为无边框无阴影素纸白瓷砖 + 纯黑 `>_<`（7 帧：`16–128px` 32-bit BGRA DIB + `256px` PNG，由 `build/icon.svg` 经 `node scripts/generate-icons.ts` 生成） |
 | `webPreferences.preload` | `path.join(import.meta.dirname, "../preload/index.cjs")` | 探针里运行过的写法 |
 | `webPreferences.additionalArguments` | `["--sokami-app-version=<版本>", "--sokami-theme=<light 或 dark>"]` | preload 从 `process.argv` 读出，成为 `window.sokami.boot` |
 
@@ -234,7 +235,7 @@ v0.1 不显示菜单栏。主进程仍然用 `Menu.setApplicationMenu` 设置一
 
 - 这七个编辑键位在桌面插件 `commands` 那里是[保留的键位](../../plugins/desktop/commands/README.md#保留的键位)，两处要一致。未打包运行时多出的四个键位同样先被菜单拿走，命令注册不到它们。
 - 菜单的标签用英文常量：菜单栏不可见，这些标签不是界面文案。
-- 菜单栏在 `titleBarStyle: "hidden"` 的窗口上不可见、加速键仍然有效，这是 DSH 在 Windows 上的做法（[`main.ts`](../../.references/dsh/apps/desktop/src/main.ts) 里只留开发者工具的隐藏菜单项）；在 Sokami 的窗口上实现时确认。
+- 菜单栏在 `titleBarStyle: "hidden"` 的窗口上不可见、加速键仍然有效，这是 DSH 在 Windows 上的做法（`.references/dsh/apps/desktop/src/main.ts` 里只留开发者工具的隐藏菜单项）；在 Sokami 的窗口上实现时确认。
 
 ### 页面的加载
 
@@ -450,7 +451,7 @@ preload 一侧的规则（总的规则在[安全页](../../docs/subsystems/secur
 | `native.paths()` | `sokami:paths` | 无参数 | 返回根目录、数据目录、日志目录及根目录来源 | `{ root, data, logs, source }` |
 
 - `root` 是当前 `<根目录>`，`data` 是 `<根目录>/data`，`logs` 是 `<根目录>/logs`，`source` 是 `"env" | "custom" | "default"`。三个路径由主进程自己掌握，页面传不进路径；`openFolder` 用 `shell.openPath` 打开的只有这三个目录。页面给的路径只能交给 `showItemInFolder` 或 `storage.*`。
-- 选择文件夹的对话框同一个窗口同时只开一个：对话框还开着时再次调用，得到同一个 Promise，不开第二个。做法取自 DSH 的 [`directory-picker.ts`](../../.references/dsh/apps/desktop/src/directory-picker.ts)。
+- 选择文件夹的对话框同一个窗口同时只开一个：对话框还开着时再次调用，得到同一个 Promise，不开第二个。做法取自 DSH 的 `.references/dsh/apps/desktop/src/directory-picker.ts`。
 - 返回 Promise 的每个函数在主进程做完这件事之后才兑现。
 
 主进程发给页面的事件：
@@ -693,8 +694,14 @@ electron-builder 的配置在 `package.json` 的 `build` 字段：
         { "target": "zip", "arch": ["x64"] }
       ]
     },
-    "nsis": { "oneClick": false, "perMachine": false, "allowToChangeInstallationDirectory": true },
-    "portable": { "artifactName": "${productName} ${version} Portable.${ext}" },
+    "nsis": {
+      "artifactName": "${productName}-Setup-${version}.${ext}",
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "portable": { "artifactName": "${productName}-${version}-Portable.${ext}" },
     "npmRebuild": false
   }
 }
@@ -703,9 +710,9 @@ electron-builder 的配置在 `package.json` 的 `build` 字段：
 - `files` 只有 `out/**`：安装包里是构建产物，没有源码和 `node_modules`。
 - `electronDist` 指向已经装好的 Electron，打包时直接复制它，不联网下载（[原因与实测](../../docs/development.md#打包时卡在校验-electron-的压缩包)）。路径相对 `apps/desktop`；打包时的输出里有 `using custom unpacked Electron distribution`，没有下载。
 - `afterExtract` 补上 electron-builder 在这种用法下跳过的清理。它自己下载 Electron 时会删掉 `resources\default_app.asar`（Electron 的默认应用：找不到 `app.asar` 时启动的就是它）和 `version` 文件；给了 `electronDist` 就原样保留（读 `app-builder-lib` 的 `ElectronFramework.js`）。钩子在 Electron 复制过来之后、应用文件放进去之前删掉这两个。钩子是 TypeScript 文件，由 Node 直接加载；只处理 Windows 的目录布局，别的平台直接报错。打包后实测（2026-11-24）：`resources\` 里只有 `app.asar` 与 `elevate.exe`；写进 `Sokami.exe` 的 asar 完整性清单从两条（`app.asar`、`default_app.asar`）变成只有 `app.asar` 一条；产物的复制品照常走完下表“打包后的产物走完整流程”那一行。
-- 产物在 `apps/desktop/release/`，包含 Windows x64 全套产物：NSIS 安装包（按用户安装、可改安装目录，`Sokami Setup <版本>.exe`）、单文件便携版（`Sokami <版本> Portable.exe`）、绿色压缩包（`Sokami-<版本>-win.zip`）与解包目录 `win-unpacked/`。`nsis` 与 `npmRebuild` 两项照探针。
+- 产物在 `apps/desktop/release/`，包含 Windows x64 全套无空格命名产物：NSIS 安装包（按用户安装、可改安装目录，`Sokami-Setup-<版本>.exe`）、单文件便携版（`Sokami-<版本>-Portable.exe`）、绿色压缩包（`Sokami-<版本>-win.zip`）、更新清单 `latest.yml` 与解包目录 `win-unpacked/`。`nsis` 与 `npmRebuild` 两项照探针。
 - `appId` 是 `com.mashiro.sokami`，与 Android 的应用 ID 相同：一个产品在各平台用同一个标识，两个平台的标识各在各的命名空间里，不会相撞。它决定安装后的标识（卸载项、开始菜单与任务栏对窗口的归并），首次分发之后不能改；项目所有者在 2026-11-25 确认了这个取值。
-- 图标是 `build/icon.ico`（W01 起是占位图标）。没有证书时跳过签名。正式代码签名证书与图标定稿见[首次公开分发前](#首次公开分发前)。
+- 应用主图标是 `build/icon.ico`（素纸白瓷砖 + 纯黑 `>_<`，零边框零阴影，`16/24/32/48/64/128/256px`）；Windows 系统托盘经 `extraResources` 随包携带无底纯符号 `tray-on-dark.ico` 与 `tray-on-light.ico`（`16/20/24/32/40/48/64px`），启动及收到 `WM_SETTINGCHANGE` / `nativeTheme.on("updated")` 时读取 `SystemUsesLightTheme` 自动切换黑白（兼容“暗任务栏 + 亮应用”混搭）。没有证书时跳过签名。正式代码签名证书见[首次公开分发前](#首次公开分发前)。
 
 哪些在探针里实际运行过，哪些没有：
 
@@ -774,7 +781,7 @@ electron-builder 的配置在 `package.json` 的 `build` 字段：
 
 ## 限制与后续
 
-- 已支持多窗口共享同一 Host 进程、系统托盘（含后台运行保护与按窗口跟踪隐藏状态）、`electronFuses` 9 位加固、三件套多形态更新器（含 SHA-512 校验与 GitHub Releases 受控重定向）、自定义 NSIS 安全卸载页与 `zh-CN` / `en-US` 双语界面及主进程对话框。
+- 已支持多窗口共享同一 Host 进程、系统托盘（含后台运行保护与按窗口跟踪隐藏状态）、`electronFuses` 7 项加固、三件套多形态更新器（默认未配置，含 SHA-512 校验与 GitHub Releases 受控重定向；Authenticode / Ed25519 验签延后）、自定义 NSIS 安全卸载页（含 DPAPI 保护）与 `zh-CN` / `en-US` 双语界面及主进程对话框。
 - Host 退出后不自动重启；重新启动不重新读补丁。补丁写错时要重新打开应用，启动失败视图没有“重试”。
 - 结束不回应的 Host 只有启动失败视图的“重试”这一条路；工作台出现之后 Host 不回应时，界面只有等待，要结束它只能退出应用，主进程等 10 秒后结束进程。
 - 启动失败视图与 Host 意外退出的提示条都拿不到 Host 标准错误的内容，只有退出码。原文在 `logs/main-<日期>.log` 里。
@@ -783,7 +790,7 @@ electron-builder 的配置在 `package.json` 的 `build` 字段：
 
 ### 首次公开分发前
 
-代码签名证书、正式应用图标定稿、Electron 45.x 最新补丁升级与干净 Windows 虚拟机安装/卸载向导点击验收，设计见[分发与外部插件](../../.agents/notes/proposed/feature/2026-11-16-distribution-and-external-plugins.md)，安全方面的条目见[安全页](../../docs/subsystems/security.md#v04-起)。
+代码签名证书（首版已拍板暂不签名，在线自动更新延后）与干净 Windows 虚拟机安装/卸载向导点击验收，设计见[分发与外部插件](../../.agents/notes/proposed/feature/2026-11-16-distribution-and-external-plugins.md)，安全方面的条目见[安全页](../../docs/subsystems/security.md#v04-起)。
 
 ### Android
 

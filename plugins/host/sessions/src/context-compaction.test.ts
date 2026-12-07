@@ -50,6 +50,9 @@ class FakeRpc extends Service {
   notify(method: string, params: unknown): void {
     this.notifications.push({ method, params });
   }
+  notifyOrigin(_origin: string, method: string, params: unknown): void {
+    this.notifications.push({ method, params });
+  }
   notifyTopic(_topic: string, method: string, params: unknown): void {
     this.notifications.push({ method, params });
   }

@@ -113,7 +113,7 @@ export interface SubagentServiceDeps {
   getModels: () => Pick<ModelService, "listProviders" | "getModel"> | undefined;
   getGit: () => Pick<GitService, "createManagedWorktree" | "cleanupManagedWorktree"> | undefined;
   getSettings: () => Pick<SettingsService, "get"> | undefined;
-  getRpc: () => Pick<RpcService, "notify"> | undefined;
+  getRpc: () => Pick<RpcService, "notifyOrigin"> | undefined;
   coalesceMs?: number;
 }
 
@@ -339,7 +339,7 @@ export class SubagentService extends Service {
     }
     await this.deps.sessions.stopTurn(sessionId);
     if (summary.parentSessionId !== undefined) {
-      this.deps.getRpc()?.notify("subagents/updated", { parentSessionId: summary.parentSessionId });
+      this.deps.getRpc()?.notifyOrigin("local", "subagents/updated", { parentSessionId: summary.parentSessionId });
     }
   }
 
@@ -355,7 +355,7 @@ export class SubagentService extends Service {
       if (s.parentSessionId !== undefined) affectedParents.add(s.parentSessionId);
     }
     for (const pid of affectedParents) {
-      this.deps.getRpc()?.notify("subagents/updated", { parentSessionId: pid });
+      this.deps.getRpc()?.notifyOrigin("local", "subagents/updated", { parentSessionId: pid });
     }
     return active.length;
   }
@@ -486,7 +486,7 @@ export class SubagentService extends Service {
 
     // If a queued follow-up turn is starting immediately on this child, do NOT emit premature terminal completion!
     if (hasQueuedMessages === true) {
-      this.deps.getRpc()?.notify("subagents/updated", { parentSessionId: summary.parentSessionId });
+      this.deps.getRpc()?.notifyOrigin("local", "subagents/updated", { parentSessionId: summary.parentSessionId });
       return;
     }
     if (resolvedTurnId === undefined) return;
@@ -513,13 +513,13 @@ export class SubagentService extends Service {
       listener({ kind: "receipt", receipt });
     }
     this.mailbox.enqueue(receipt);
-    this.deps.getRpc()?.notify("subagents/updated", { parentSessionId: summary.parentSessionId });
+    this.deps.getRpc()?.notifyOrigin("local", "subagents/updated", { parentSessionId: summary.parentSessionId });
   }
 
   handleApprovalChanged(sessionId: SessionId): void {
     const summary = this.deps.sessions.getSummary(sessionId);
     if (summary?.kind === "subagent" && summary.parentSessionId !== undefined && !isSwarmOwnedSubagent(summary)) {
-      this.deps.getRpc()?.notify("subagents/updated", { parentSessionId: summary.parentSessionId });
+      this.deps.getRpc()?.notifyOrigin("local", "subagents/updated", { parentSessionId: summary.parentSessionId });
     }
   }
 
@@ -571,7 +571,9 @@ export class SubagentService extends Service {
       deletedSummary.parentSessionId !== undefined &&
       !isSwarmOwnedSubagent(deletedSummary)
     ) {
-      this.deps.getRpc()?.notify("subagents/updated", { parentSessionId: deletedSummary.parentSessionId });
+      this.deps
+        .getRpc()
+        ?.notifyOrigin("local", "subagents/updated", { parentSessionId: deletedSummary.parentSessionId });
     }
   }
 
@@ -762,7 +764,7 @@ export class SubagentService extends Service {
             text: parsed.data.task,
             extraContexts: [{ source: "subagent-policy", text: policyLines.join("\n") }],
           });
-          this.deps.getRpc()?.notify("subagents/updated", { parentSessionId: parent.id });
+          this.deps.getRpc()?.notifyOrigin("local", "subagents/updated", { parentSessionId: parent.id });
 
           const payload = {
             agentSessionId: child.id,
@@ -847,7 +849,7 @@ export class SubagentService extends Service {
           const limitErr = checkConcurrencyLimits(execCtx.sessionId);
           if (limitErr !== undefined) return limitErr;
           this.deps.sessions.startTurn(child.id, { text: parsed.data.message });
-          this.deps.getRpc()?.notify("subagents/updated", { parentSessionId: execCtx.sessionId });
+          this.deps.getRpc()?.notifyOrigin("local", "subagents/updated", { parentSessionId: execCtx.sessionId });
           return {
             content: [{ type: "text", text: `Started follow-up turn on subagent ${child.id}.` }],
             isError: false,
@@ -1214,7 +1216,7 @@ export class SubagentService extends Service {
           for (const shared of sharingSessions) {
             this.deps.sessions.updateMeta?.(shared.id, { worktree: null });
           }
-          this.deps.getRpc()?.notify("subagents/updated", { parentSessionId: execCtx.sessionId });
+          this.deps.getRpc()?.notifyOrigin("local", "subagents/updated", { parentSessionId: execCtx.sessionId });
           const payload = {
             agentSessionId: child.id,
             role: child.agentRole ?? "worker",

@@ -107,7 +107,13 @@ export const zhCN = {
   "chat.mode.workspace_auto": "工作区自动",
   "chat.mode.auto_review": "自动审查",
   "chat.mode.full_access": "完全权限",
-  "chat.reasoning.off": "Off",
+  "chat.reasoning.off": "关闭",
+  "chat.reasoning.minimal": "极低",
+  "chat.reasoning.low": "低",
+  "chat.reasoning.medium": "中",
+  "chat.reasoning.high": "高",
+  "chat.reasoning.xhigh": "极高",
+  "chat.reasoning.max": "最大",
   "approval.badge": "需要审批",
   "approval.risk.low": "低风险",
   "approval.risk.medium": "中风险",
@@ -118,6 +124,7 @@ export const zhCN = {
   "approval.mcpLabel": "MCP 服务：{server}",
   "approval.guardianLabel": "自动审查：{rationale}",
   "approval.allowOnce": "仅允许本次",
+  "approval.confirmCriticalAllow": "再次确认允许",
   "approval.allowSession": "本会话允许",
   "approval.allowAlways": "始终允许",
   "approval.deny": "拒绝",
@@ -139,7 +146,18 @@ export const zhCN = {
   "approval.reason.gitWorktree": "创建 Git worktree 工作区需要你的确认。",
   "approval.reason.browserEval": "在内置浏览器页面中执行任意 JavaScript 需要人工确认。",
   "approval.reason.browserPersistentInteract": "在持久化外部页面（{url}）执行 {action} 操作需要确认。",
+  "approval.reason.browserUnknownTab": "目标浏览器标签页状态未知，执行 {action} 操作需要人工确认。",
   "approval.reason.browserInteraction": "与内置浏览器页面的交互操作需要你的确认。",
+  "approval.reason.pluginFullTrust":
+    "外部插件在 Sokami 同进程运行并拥有完全信任权限（无沙箱隔离），执行此变更前必须由你手动确认。",
+  "approval.reason.pluginFullTrustWithSummary":
+    "外部插件在 Sokami 同进程运行并拥有完全信任权限（无沙箱隔离），执行此变更前必须由你手动确认。变更摘要：{summary}",
+  "approval.reason.pluginFullTrustWithBuilds":
+    "外部插件在 Sokami 同进程运行并拥有完全信任权限（无沙箱隔离），且本次同时允许执行以下依赖的构建脚本：{packages}",
+  "approval.reason.pluginInspectGit": "检查远程 Git 插件来源会执行浅克隆并访问外部网络/仓库，请确认来源地址可信。",
+  "approval.reason.pluginUninstallDeleteData": "卸载并删除插件数据将永久清空其 SQLite 表、设置与加密凭据，无法撤销。",
+  "approval.reason.pluginApproveBuilds":
+    "批准 npm 构建脚本将在本机执行这些包的 install/postinstall 任意代码：{packages}",
   "approval.reason.memorySaveGlobal": "保存跨项目全局记忆需要你的确认。",
   "approval.reason.memoryDelete": "删除持久化记忆需要你的确认。",
   "approval.reason.swarmForceKill": "强制终止 Swarm 成员会永久丢弃其 worktree 未提交修改并删除分支。",
@@ -164,6 +182,7 @@ export const zhCN = {
   "approval.danger.gitCleanForce": "强制清理未跟踪文件（git clean -f）",
   "approval.danger.shellExecuteUrl": "通过系统 Shell 直接启动外部 URL",
   "approval.danger.broadPermissionChange": "大范围修改文件权限或所有权",
+  "approval.danger.encodedOrNestedShell": "编码命令或嵌套 Shell 执行",
   "approval.danger.mcpMarkedDestructive": "MCP 服务“{server}”将“{tool}”标记为破坏性操作",
   "approval.danger.mcpDestructiveServer": "MCP 服务“{server}”上的破坏性工具",
   "clarify.badge": "需要澄清",
@@ -312,6 +331,12 @@ export const enUS: Record<WebMessageKey, string> = {
   "chat.mode.auto_review": "Auto Review",
   "chat.mode.full_access": "Full Access",
   "chat.reasoning.off": "Off",
+  "chat.reasoning.minimal": "Minimal",
+  "chat.reasoning.low": "Low",
+  "chat.reasoning.medium": "Medium",
+  "chat.reasoning.high": "High",
+  "chat.reasoning.xhigh": "Extra High",
+  "chat.reasoning.max": "Max",
   "approval.badge": "Approval Required",
   "approval.risk.low": "Low risk",
   "approval.risk.medium": "Medium risk",
@@ -322,6 +347,7 @@ export const enUS: Record<WebMessageKey, string> = {
   "approval.mcpLabel": "MCP server: {server}",
   "approval.guardianLabel": "Guardian: {rationale}",
   "approval.allowOnce": "Allow Once",
+  "approval.confirmCriticalAllow": "Confirm Allow",
   "approval.allowSession": "Allow Session",
   "approval.allowAlways": "Always Allow",
   "approval.deny": "Deny",
@@ -347,7 +373,21 @@ export const enUS: Record<WebMessageKey, string> = {
     "Executing arbitrary JavaScript in the built-in browser page requires manual approval.",
   "approval.reason.browserPersistentInteract":
     "Interacting ({action}) with persistent external page ({url}) requires confirmation.",
+  "approval.reason.browserUnknownTab":
+    "Interacting ({action}) with a browser page requires confirmation because the target tab state is unknown.",
   "approval.reason.browserInteraction": "Interacting with the built-in browser page requires confirmation.",
+  "approval.reason.pluginFullTrust":
+    "External plugins run in-process with full trust (no sandbox isolation) and require manual confirmation.",
+  "approval.reason.pluginFullTrustWithSummary":
+    "External plugins run in-process with full trust (no sandbox isolation) and require manual confirmation. Change summary: {summary}",
+  "approval.reason.pluginFullTrustWithBuilds":
+    "External plugins run in-process with full trust (no sandbox isolation). Also allows dependency build scripts for: {packages}",
+  "approval.reason.pluginInspectGit":
+    "Inspecting a remote Git plugin source performs a shallow clone over the network; confirm the repository URL is trusted.",
+  "approval.reason.pluginUninstallDeleteData":
+    "Uninstalling with deleteData permanently erases the plugin's SQLite tables, settings, and encrypted credentials.",
+  "approval.reason.pluginApproveBuilds":
+    "Approving npm build scripts executes arbitrary install/postinstall code locally for: {packages}",
   "approval.reason.memorySaveGlobal": "Saving a global cross-project memory requires confirmation.",
   "approval.reason.memoryDelete": "Deleting a persistent memory requires confirmation.",
   "approval.reason.swarmForceKill":
@@ -374,6 +414,7 @@ export const enUS: Record<WebMessageKey, string> = {
   "approval.danger.gitCleanForce": "Destructive git clean -f",
   "approval.danger.shellExecuteUrl": "ShellExecute URL launch",
   "approval.danger.broadPermissionChange": "Broad permission or ownership modification",
+  "approval.danger.encodedOrNestedShell": "Encoded or nested shell execution",
   "approval.danger.mcpMarkedDestructive": "MCP server “{server}” marked “{tool}” as destructive",
   "approval.danger.mcpDestructiveServer": "Destructive MCP tool on server “{server}”",
   "clarify.badge": "Input Needed",

@@ -28,6 +28,28 @@ describe("createArtifactStageStore (true LRU + byte cap + release)", () => {
 
     assert.throws(() => small.stage({ html: "x".repeat(101), kind: "html" }), /exceeds maximum stage size/);
   });
+
+  it("emits worker-src 'none', child-src 'none', and CSP sandbox on SVG and HTML artifacts", () => {
+    const store = createArtifactStageStore();
+    const svgUrl = store.stage({ html: "<svg/>", kind: "svg" });
+    const htmlOfflineUrl = store.stage({ html: "<html/>", kind: "html", allowExternal: false });
+    const htmlExtUrl = store.stage({ html: "<html/>", kind: "html", allowExternal: true });
+
+    const svgCsp = store.serve({ method: "GET", url: svgUrl }).headers.get("Content-Security-Policy") ?? "";
+    assert.match(svgCsp, /worker-src 'none'/);
+    assert.match(svgCsp, /child-src 'none'/);
+    assert.match(svgCsp, /;\s*sandbox$/);
+
+    const offlineCsp = store.serve({ method: "GET", url: htmlOfflineUrl }).headers.get("Content-Security-Policy") ?? "";
+    assert.match(offlineCsp, /worker-src 'none'/);
+    assert.match(offlineCsp, /child-src 'none'/);
+    assert.match(offlineCsp, /;\s*sandbox allow-scripts$/);
+
+    const extCsp = store.serve({ method: "GET", url: htmlExtUrl }).headers.get("Content-Security-Policy") ?? "";
+    assert.match(extCsp, /worker-src 'none'/);
+    assert.match(extCsp, /child-src 'none'/);
+    assert.match(extCsp, /;\s*sandbox allow-scripts$/);
+  });
 });
 
 describe("renderer CSP & transformDevCsp", () => {

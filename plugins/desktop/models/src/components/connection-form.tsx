@@ -183,7 +183,7 @@ export function ConnectionForm({ target, entry, current, connected, t, handlers 
   };
   const onEnter = (event: KeyboardEvent<HTMLInputElement>): void => {
     // While the input method composes, Enter belongs to it.
-    if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+    if (event.key !== "Enter" || event.nativeEvent.isComposing || event.keyCode === 229) return;
     event.preventDefault();
     save();
   };

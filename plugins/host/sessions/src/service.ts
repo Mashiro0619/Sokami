@@ -2508,6 +2508,11 @@ export class SessionService extends Service {
   /** Rewinds the session in-place keeping `throughTurnId` and removing every subsequent turn (append-only `session.rewound`). */
   rewind(sessionId: SessionId, throughTurnId: TurnId): { removedTurnIds: TurnId[]; seq: number } {
     this.assertNotStarting(sessionId);
+    if (this.inflightCompactions.has(sessionId)) {
+      throw new SokamiError(SessionErrorCode.compactionRunning, "cannot rewind while a compaction is running", {
+        details: { sessionId, turnId: throughTurnId },
+      });
+    }
     if (this.activeExternalTurns.has(sessionId)) {
       throw new SokamiError(TurnErrorCode.alreadyRunning, "cannot rewind while a turn is running", {
         details: { sessionId, turnId: throughTurnId },

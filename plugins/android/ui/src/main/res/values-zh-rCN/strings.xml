@@ -266,4 +266,11 @@
     <string name="todo_updated_fmt">更新任务清单（%1$d/%2$d）</string>
     <string name="todo_cleared">已清空任务清单</string>
     <string name="todo_paused">已暂停</string>
+    <string name="remote_cleartext_confirm_title">确认使用明文 HTTP 连接？</string>
+    <string name="remote_cleartext_confirm_body">%1$s 属于非局域网明文 HTTP 地址，配对码与访问令牌将以明文传输。建议改用 HTTPS 或 Tailscale/VPN。</string>
+    <string name="remote_cleartext_confirm_btn">仍要连接</string>
+    <string name="mode_full_access_confirm_title">确认切换到完全权限？</string>
+    <string name="mode_full_access_confirm_body">完全权限会跳过当前会话的本机工具审批，包括拉起外部应用、修改剪贴板与无障碍界面操作。</string>
+    <string name="mode_full_access_confirm_btn">确认开启</string>
+    <string name="approval_confirm_allow_once">再次点击确认放行</string>
 </resources>

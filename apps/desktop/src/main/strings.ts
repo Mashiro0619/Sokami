@@ -63,6 +63,12 @@ const zhCN = {
   "quitConfirm.quit": "停止并退出",
   "quitConfirm.hideToTray": "最小化到托盘",
   "quitConfirm.cancel": "取消",
+  "customIde.title": "确认运行自定义外部编辑器命令",
+  "customIde.message": "允许启动以下自定义外部命令？",
+  "customIde.detail":
+    "命令模板：{command}\n目标路径：{target}\n\n确认后本次应用运行期间再次使用相同命令模板将不再重复提示。",
+  "customIde.confirm": "允许运行",
+  "customIde.cancel": "取消",
 } as const;
 
 export type MainStringKey = keyof typeof zhCN;
@@ -129,6 +135,12 @@ const enUS: Record<MainStringKey, string> = {
   "quitConfirm.quit": "Stop & Quit",
   "quitConfirm.hideToTray": "Minimize to Tray",
   "quitConfirm.cancel": "Cancel",
+  "customIde.title": "Confirm Custom External Editor Command",
+  "customIde.message": "Allow launching this custom external command?",
+  "customIde.detail":
+    "Command template: {command}\nTarget path: {target}\n\nOnce confirmed, this exact command template will not prompt again during this app session.",
+  "customIde.confirm": "Allow",
+  "customIde.cancel": "Cancel",
 };
 
 export const strings = zhCN;

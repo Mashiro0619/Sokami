@@ -126,12 +126,20 @@ function ApprovalCard({
   const [denyReason, setDenyReason] = useState("");
   const [reasonOpen, setReasonOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [criticalArmed, setCriticalArmed] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const busyRef = useRef(false);
   const reasonInputRef = useRef<HTMLInputElement>(null);
   const moreTriggerRef = useRef<HTMLButtonElement>(null);
   const focusReasonOnCloseRef = useRef(false);
 
   const disabled = !connected || busy;
+
+  // Reset 2-step critical confirmation when switching to another queued approval or disconnecting.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: approval.id resets arm state when queue advances.
+  useEffect(() => {
+    setCriticalArmed(false);
+  }, [approval.id, connected]);
 
   const handleMenuOpenChangeComplete = (open: boolean): void => {
     if (!open && focusReasonOnCloseRef.current) {
@@ -141,8 +149,10 @@ function ApprovalCard({
   };
 
   const submit = (decision: ApprovalDecision, choiceId?: string): void => {
-    if (disabled) return;
+    if (busyRef.current || !connected) return;
+    busyRef.current = true;
     setBusy(true);
+    setCriticalArmed(false);
     setErrorText(null);
     const trimmed = denyReason.trim();
     void onRespond({
@@ -160,6 +170,7 @@ function ApprovalCard({
         setErrorText(t("permissions.approval.submitFailed"));
       })
       .finally(() => {
+        busyRef.current = false;
         setBusy(false);
       });
   };
@@ -214,7 +225,13 @@ function ApprovalCard({
   const alwaysAllowLabel =
     approval.suggestedPrefix !== undefined
       ? t("permissions.approval.allowAlways", { prefix: approval.suggestedPrefix.join(" ") })
-      : t("permissions.approval.allowAlwaysPath");
+      : approval.domain !== undefined && approval.domain !== ""
+        ? t("permissions.approval.allowAlwaysDomain", { domain: approval.domain })
+        : approval.mcpServer !== undefined && approval.mcpServer !== ""
+          ? t("permissions.approval.allowAlwaysMcp", { server: approval.mcpServer })
+          : approval.paths !== undefined && approval.paths.length > 0
+            ? t("permissions.approval.allowAlwaysPath")
+            : t("permissions.approval.allowAlwaysTool");
 
   const hasFooterContent = showCodePreview || approval.guardian !== undefined || errorText !== null || reasonOpen;
 
@@ -249,7 +266,7 @@ function ApprovalCard({
             </span>
           )}
         </ItemTitle>
-        <ItemDescription className="line-clamp-none text-xs leading-normal">
+        <ItemDescription className="line-clamp-none text-xs leading-normal wrap-anywhere">
           {showInlineTargetInDesc ? (
             <>
               <span className="font-mono text-foreground/85 wrap-anywhere">{targetPreview}</span>
@@ -260,10 +277,12 @@ function ApprovalCard({
             localizedReason
           )}
         </ItemDescription>
-        {localizedDanger !== undefined && <p className="text-xs leading-normal text-destructive">{localizedDanger}</p>}
+        {localizedDanger !== undefined && (
+          <p className="text-xs leading-normal text-destructive wrap-anywhere">{localizedDanger}</p>
+        )}
       </ItemContent>
 
-      <ItemActions className="ml-auto shrink-0 gap-2">
+      <ItemActions className="ml-auto flex-wrap justify-end gap-2">
         {externalChoices !== null ? (
           externalChoices.map((choice) => (
             <Button
@@ -301,11 +320,21 @@ function ApprovalCard({
             <Button
               type="button"
               size="sm"
-              variant={isCritical ? "outline" : "default"}
+              variant={isCritical ? (criticalArmed ? "destructive" : "outline") : "default"}
               disabled={disabled}
-              onClick={() => submit("allow_once")}
+              onClick={() => {
+                if (isCritical && !criticalArmed) {
+                  setCriticalArmed(true);
+                  return;
+                }
+                submit("allow_once");
+              }}
             >
-              {isCritical ? t("permissions.approval.allowOnce") : t("permissions.approval.approve")}
+              {isCritical
+                ? criticalArmed
+                  ? t("permissions.approval.confirmCriticalAllow")
+                  : t("permissions.approval.allowOnce")
+                : t("permissions.approval.approve")}
             </Button>
             <DropdownMenu onOpenChangeComplete={handleMenuOpenChangeComplete}>
               <Tooltip>
@@ -352,6 +381,7 @@ function ApprovalCard({
                     setReasonOpen((prev) => {
                       const next = !prev;
                       if (next) focusReasonOnCloseRef.current = true;
+                      else setDenyReason("");
                       return next;
                     });
                   }}
@@ -409,6 +439,7 @@ function ApprovalCard({
                     submit("deny");
                   } else if (e.key === "Escape") {
                     e.preventDefault();
+                    setDenyReason("");
                     setReasonOpen(false);
                     queueMicrotask(() => moreTriggerRef.current?.focus());
                   }

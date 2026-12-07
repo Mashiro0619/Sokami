@@ -384,7 +384,7 @@ export function createChangesStore(options: ChangesStoreOptions) {
     SELECT override_hash AS hash FROM changes_file WHERE session_id = ? AND override_hash IS NOT NULL
   `);
 
-  function gcUnreferencedBlobs(sessionId: SessionId): void {
+  async function gcUnreferencedBlobs(sessionId: SessionId): Promise<void> {
     const dir = sessionDir(sessionId);
     if (!existsSync(dir)) return;
     let files: string[];
@@ -399,14 +399,12 @@ export function createChangesStore(options: ChangesStoreOptions) {
     for (const row of rows) {
       if (typeof row.hash === "string" && row.hash !== "") referenced.add(row.hash);
     }
-    for (const name of files) {
-      if (!referenced.has(name)) {
-        void rm(join(dir, name), { force: true }).catch(() => {});
-      }
-    }
+    const unreferenced = files.filter((name) => !referenced.has(name));
+    if (unreferenced.length === 0) return;
+    await Promise.allSettled(unreferenced.map((name) => rm(join(dir, name), { force: true })));
   }
 
-  function deleteTurns(sessionId: SessionId, turnIds: readonly TurnId[]): TurnId[] {
+  async function deleteTurns(sessionId: SessionId, turnIds: readonly TurnId[]): Promise<TurnId[]> {
     if (turnIds.length === 0) return [];
     const removed: TurnId[] = [];
     storage.transaction(() => {
@@ -419,7 +417,7 @@ export function createChangesStore(options: ChangesStoreOptions) {
     });
     if (removed.length > 0) {
       sessionBytesCache.delete(sessionId);
-      gcUnreferencedBlobs(sessionId);
+      await gcUnreferencedBlobs(sessionId);
     }
     return removed;
   }

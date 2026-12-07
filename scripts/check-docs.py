@@ -1,6 +1,6 @@
 """Consistency check of the Sokami documents.
 
-Usage: python -I -X utf8 scripts/check-docs.py <repo-root> <output-json>
+Usage: python -I -X utf8 scripts/check-docs.py <repo-root> <output-json> [--skip-missing-references]
 Exits with 1 when there are failures, 0 otherwise.
 
 Checks, without modifying the repository:
@@ -16,8 +16,15 @@ import re
 import sys
 from urllib.parse import unquote
 
-root = os.path.abspath(sys.argv[1])
-out_path = sys.argv[2]
+args = [a for a in sys.argv[1:] if a != '--skip-missing-references']
+skip_missing_references = ('--skip-missing-references' in sys.argv[1:])
+if len(args) != 2:
+    sys.stderr.write('Usage: python -I -X utf8 scripts/check-docs.py <repo-root> <output-json> [--skip-missing-references]\n')
+    sys.exit(2)
+root = os.path.abspath(args[0])
+out_path = args[1]
+references_dir = os.path.normpath(os.path.join(root, '.references'))
+allow_missing_references = skip_missing_references or not os.path.isdir(references_dir)
 
 # Checkouts, dependencies and generated output are not documents of this repository.
 SKIP_DIRS = {'.git', '.gradle', '.references', 'build', 'dist', 'node_modules', 'out', 'release'}
@@ -75,7 +82,15 @@ for path in html_files:
 
 failures = []
 stats = {'markdownFiles': len(md_files), 'htmlFiles': len(html_files),
-         'localLinks': 0, 'anchorLinks': 0, 'externalLinks': 0, 'driveLinks': 0}
+         'localLinks': 0, 'anchorLinks': 0, 'externalLinks': 0, 'driveLinks': 0,
+         'skippedReferenceLinks': 0}
+
+
+def is_under_references(path):
+    try:
+        return os.path.commonpath([references_dir, os.path.normpath(path)]) == references_dir
+    except ValueError:
+        return False
 
 
 def check_target(src, target, kind):
@@ -99,6 +114,9 @@ def check_target(src, target, kind):
         dest = os.path.normpath(os.path.join(os.path.dirname(src), path_part.lstrip('/')))
     else:
         dest = os.path.normpath(os.path.join(os.path.dirname(src), path_part))
+    if is_under_references(dest) and allow_missing_references and (skip_missing_references or not os.path.exists(dest)):
+        stats['skippedReferenceLinks'] += 1
+        return
     stats['localLinks'] += 1
     if not os.path.exists(dest):
         failures.append({'file': rel(src), 'kind': kind, 'target': target, 'problem': 'file missing'})

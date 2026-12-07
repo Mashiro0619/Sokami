@@ -266,4 +266,11 @@
     <string name="todo_updated_fmt">Updated tasks (%1$d/%2$d)</string>
     <string name="todo_cleared">Cleared task checklist</string>
     <string name="todo_paused">Paused</string>
+    <string name="remote_cleartext_confirm_title">Unencrypted remote HTTP?</string>
+    <string name="remote_cleartext_confirm_body">%1$s is not a local network address and uses plain HTTP. Pairing codes and bearer tokens will be sent unencrypted. Prefer HTTPS or Tailscale/VPN.</string>
+    <string name="remote_cleartext_confirm_btn">Send anyway</string>
+    <string name="mode_full_access_confirm_title">Enable Full Access?</string>
+    <string name="mode_full_access_confirm_body">Full Access skips approval prompts for local tools in this session, including external app launches, clipboard edits, and Accessibility actions.</string>
+    <string name="mode_full_access_confirm_btn">Enable Full Access</string>
+    <string name="approval_confirm_allow_once">Confirm allow once</string>
 </resources>

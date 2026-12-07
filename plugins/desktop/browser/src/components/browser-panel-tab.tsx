@@ -528,6 +528,7 @@ export function BrowserPanelTab(props: PanelTabComponentProps & { readonly deps:
               }
             }}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === "Escape") {
                 submittedPendingRef.current = false;
                 setAddressDraft(isBlank ? "" : activeUrl);

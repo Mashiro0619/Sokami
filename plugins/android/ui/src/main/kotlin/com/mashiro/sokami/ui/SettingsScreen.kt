@@ -98,7 +98,7 @@ enum class SettingsTab {
 data class SettingsCallbacks(
     val onCheckHealth: suspend (String) -> Result<Int>,
     val onPairRemote: suspend (origin: String, code: String, deviceName: String) -> Result<String>,
-    val onConnectToken: (origin: String, token: String, deviceName: String) -> Result<Unit>,
+    val onConnectToken: suspend (origin: String, token: String, deviceName: String) -> Result<Unit>,
     val onReconnectRemote: () -> Unit,
     val onDisconnectRemote: (clearToken: Boolean) -> Unit,
     val onSaveProvider: (name: String, protocol: ModelProtocol, baseUrl: String, authMode: AuthMode, apiKey: String?) -> Result<Unit>,
@@ -214,9 +214,10 @@ private fun RemoteSettingsTab(
     var statusMsg by remember { mutableStateOf<String?>(null) }
     var statusIsPairing by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var pendingCleartextSubmit by remember { mutableStateOf(false) }
 
     LaunchedEffect(snapshot.phase, statusIsPairing) {
-        if (statusIsPairing && snapshot.phase == ConnectionPhase.CONNECTED) {
+        if (statusIsPairing && snapshot.phase != ConnectionPhase.CONNECTING) {
             statusMsg = null
             statusIsPairing = false
         }
@@ -230,6 +231,55 @@ private fun RemoteSettingsTab(
         null -> null
     }
     val showCleartextWarn = remember(hostUrl) { UrlSecurity.isPublicCleartextHttp(hostUrl) }
+    val ctx = LocalContext.current
+
+    fun executeSubmit() {
+        if (busy) return
+        busy = true
+        errorMsg = null
+        statusMsg = null
+        statusIsPairing = false
+        scope.launch {
+            try {
+                if (mode == 0) {
+                    val res = callbacks.onPairRemote(hostUrl, code, deviceName)
+                    res.onSuccess { msg -> statusMsg = msg; statusIsPairing = true; code = "" }
+                        .onFailure { errorMsg = it.message ?: ctx.getString(R.string.err_pair_failed) }
+                } else {
+                    val res = callbacks.onConnectToken(hostUrl, token, deviceName)
+                    res.onSuccess { token = "" }
+                        .onFailure { errorMsg = it.message ?: ctx.getString(R.string.err_invalid_token) }
+                }
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    if (pendingCleartextSubmit) {
+        AlertDialog(
+            onDismissRequest = { pendingCleartextSubmit = false },
+            title = { Text(stringResource(R.string.remote_cleartext_confirm_title)) },
+            text = { Text(stringResource(R.string.remote_cleartext_confirm_body, hostUrl.trim())) },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = semantic.danger,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    onClick = {
+                        pendingCleartextSubmit = false
+                        executeSubmit()
+                    },
+                ) { Text(stringResource(R.string.remote_cleartext_confirm_btn)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingCleartextSubmit = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -261,7 +311,12 @@ private fun RemoteSettingsTab(
                             }
                             TextButton(
                                 colors = ButtonDefaults.textButtonColors(contentColor = semantic.danger),
-                                onClick = { callbacks.onDisconnectRemote(true) },
+                                onClick = {
+                                    statusMsg = null
+                                    statusIsPairing = false
+                                    errorMsg = null
+                                    callbacks.onDisconnectRemote(true)
+                                },
                             ) { Text(stringResource(R.string.conn_forget_token)) }
                         }
                     }
@@ -279,12 +334,12 @@ private fun RemoteSettingsTab(
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                 SegmentedButton(
                     selected = mode == 0,
-                    onClick = { mode = 0; errorMsg = null },
+                    onClick = { mode = 0; errorMsg = null; statusMsg = null; statusIsPairing = false },
                     shape = SegmentedButtonDefaults.itemShape(0, 2),
                 ) { Text(stringResource(R.string.remote_mode_pair)) }
                 SegmentedButton(
                     selected = mode == 1,
-                    onClick = { mode = 1; errorMsg = null },
+                    onClick = { mode = 1; errorMsg = null; statusMsg = null; statusIsPairing = false },
                     shape = SegmentedButtonDefaults.itemShape(1, 2),
                 ) { Text(stringResource(R.string.remote_mode_token)) }
             }
@@ -293,7 +348,7 @@ private fun RemoteSettingsTab(
         item {
             OutlinedTextField(
                 value = hostUrl,
-                onValueChange = { hostUrl = it; errorMsg = null; statusMsg = null },
+                onValueChange = { hostUrl = it; errorMsg = null; statusMsg = null; statusIsPairing = false },
                 label = { Text(stringResource(R.string.remote_url_label)) },
                 placeholder = { Text(stringResource(R.string.remote_url_hint)) },
                 singleLine = true,
@@ -359,7 +414,6 @@ private fun RemoteSettingsTab(
         }
 
         item {
-            val ctx = LocalContext.current
             val invalidUrlStr = stringResource(R.string.remote_err_invalid_url)
             val invalidCodeStr = stringResource(R.string.remote_err_invalid_code)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -391,24 +445,13 @@ private fun RemoteSettingsTab(
                         if (UrlSecurity.normalizeServerOrigin(hostUrl) == null) {
                             errorMsg = invalidUrlStr; return@Button
                         }
-                        if (mode == 0) {
-                            if (UrlSecurity.normalizePairingCode(code) == null) {
-                                errorMsg = invalidCodeStr; return@Button
-                            }
-                            busy = true
-                            scope.launch {
-                                try {
-                                    val res = callbacks.onPairRemote(hostUrl, code, deviceName)
-                                    res.onSuccess { msg -> statusMsg = msg; statusIsPairing = true; code = "" }
-                                        .onFailure { errorMsg = it.message ?: ctx.getString(R.string.err_pair_failed) }
-                                } finally {
-                                    busy = false
-                                }
-                            }
+                        if (mode == 0 && UrlSecurity.normalizePairingCode(code) == null) {
+                            errorMsg = invalidCodeStr; return@Button
+                        }
+                        if (showCleartextWarn) {
+                            pendingCleartextSubmit = true
                         } else {
-                            val res = callbacks.onConnectToken(hostUrl, token, deviceName)
-                            res.onSuccess { token = "" }
-                                .onFailure { errorMsg = it.message ?: ctx.getString(R.string.err_invalid_token) }
+                            executeSubmit()
                         }
                     },
                 ) {

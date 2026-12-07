@@ -49,57 +49,61 @@ class SokamiAccessibilityService : AccessibilityService(), AccessibilityDriver {
 
     override fun readScreenTree(maxNodes: Int): String {
         val root = runCatching { rootInActiveWindow }.getOrNull() ?: return "(no active window accessible)"
-        val lines = mutableListOf<String>()
-        val rect = Rect()
-        var visited = 0
+        try {
+            // Fail-closed: block missing package, Sokami itself, and sensitive system privilege windows.
+            if (SensitiveAndroidPackages.isBlocked(root.packageName?.toString(), packageName)) {
+                return "(blocked: active window is a protected/sensitive package)"
+            }
+            val lines = mutableListOf<String>()
+            val rect = Rect()
+            var visited = 0
 
-        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
-            if (node == null || lines.size >= maxNodes || depth > MAX_DEPTH || visited >= MAX_VISITED) return
-            visited++
-            runCatching {
-                if (!node.isVisibleToUser) return
-                val isPwd = node.isPassword
-                val txt = if (isPwd) "" else node.text?.toString()?.trim().orEmpty()
-                val desc = if (isPwd) "" else node.contentDescription?.toString()?.trim().orEmpty()
-                val id = node.viewIdResourceName?.trim().orEmpty()
-                val interesting = isPwd || txt.isNotEmpty() || desc.isNotEmpty() || node.isClickable || node.isEditable
-                if (interesting) {
-                    node.getBoundsInScreen(rect)
-                    val indent = "  ".repeat(depth.coerceAtMost(6))
-                    val cls = node.className?.toString()?.substringAfterLast('.') ?: "View"
-                    val flags = buildList {
-                        if (node.isClickable) add("click")
-                        if (node.isEditable) add("edit")
-                        if (node.isFocused) add("focus")
-                        if (isPwd) add("password")
-                    }.joinToString(",")
-                    val label = when {
-                        isPwd -> "[PASSWORD REDACTED]"
-                        txt.isNotEmpty() -> "\"${txt.take(80)}\""
-                        desc.isNotEmpty() -> "[${desc.take(80)}]"
-                        else -> ""
+            fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+                if (node == null || lines.size >= maxNodes || depth > MAX_DEPTH || visited >= MAX_VISITED) return
+                visited++
+                runCatching {
+                    if (!node.isVisibleToUser) return
+                    val isPwd = node.isPassword
+                    val txt = if (isPwd) "" else node.text?.toString()?.trim().orEmpty()
+                    val desc = if (isPwd) "" else node.contentDescription?.toString()?.trim().orEmpty()
+                    val id = node.viewIdResourceName?.trim().orEmpty()
+                    val interesting = isPwd || txt.isNotEmpty() || desc.isNotEmpty() || node.isClickable || node.isEditable
+                    if (interesting) {
+                        node.getBoundsInScreen(rect)
+                        val indent = "  ".repeat(depth.coerceAtMost(6))
+                        val cls = node.className?.toString()?.substringAfterLast('.') ?: "View"
+                        val flags = buildList {
+                            if (node.isClickable) add("click")
+                            if (node.isEditable) add("edit")
+                            if (node.isFocused) add("focus")
+                            if (isPwd) add("password")
+                        }.joinToString(",")
+                        val label = when {
+                            isPwd -> "[PASSWORD REDACTED]"
+                            txt.isNotEmpty() -> "\"${txt.take(80)}\""
+                            desc.isNotEmpty() -> "[${desc.take(80)}]"
+                            else -> ""
+                        }
+                        val idTag = if (id.isNotEmpty()) "#$id " else ""
+                        lines.add("$indent$cls $idTag$label ($flags) @${rect.centerX()},${rect.centerY()}")
                     }
-                    val idTag = if (id.isNotEmpty()) "#$id " else ""
-                    lines.add("$indent$cls $idTag$label ($flags) @${rect.centerX()},${rect.centerY()}")
-                }
-                val count = node.childCount
-                for (i in 0 until count) {
-                    if (lines.size >= maxNodes || visited >= MAX_VISITED) break
-                    val child = node.getChild(i) ?: continue
-                    try {
-                        walk(child, depth + 1)
-                    } finally {
-                        recycleCompat(child)
+                    val count = node.childCount
+                    for (i in 0 until count) {
+                        if (lines.size >= maxNodes || visited >= MAX_VISITED) break
+                        val child = node.getChild(i) ?: continue
+                        try {
+                            walk(child, depth + 1)
+                        } finally {
+                            recycleCompat(child)
+                        }
                     }
                 }
             }
-        }
-        try {
             walk(root, 0)
+            return if (lines.isEmpty()) "(no visible nodes)" else lines.joinToString("\n")
         } finally {
             recycleCompat(root)
         }
-        return if (lines.isEmpty()) "(no visible nodes)" else lines.joinToString("\n")
     }
 
     override fun clickNodeByTextOrId(query: String): Boolean {

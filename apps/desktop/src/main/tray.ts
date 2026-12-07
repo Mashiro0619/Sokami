@@ -46,7 +46,7 @@ export function formatActivitySummaryText(counts: TrayActivityCounts): string {
 }
 
 export interface TrayControllerOptions {
-  readonly iconPath: string;
+  readonly resolveIconPath: () => string;
   readonly initialPrefs: TrayPrefs;
   readonly hasShownFirstHideNotice: () => boolean;
   readonly markFirstHideNoticeShown: () => void;
@@ -76,31 +76,35 @@ export function createTrayController(options: TrayControllerOptions): TrayContro
   let hiddenInTray = false;
   let tray: Tray | null = null;
   let activeNotice: Notification | null = null;
+  let lastIconPath = "";
   let lastRenderDigest = "";
   let disposed = false;
 
   const ensureCreated = (): boolean => {
     if (disposed) return false;
     if (tray !== null && !tray.isDestroyed()) return true;
+    const iconPath = options.resolveIconPath();
     try {
-      const icon = nativeImage.createFromPath(options.iconPath);
+      const icon = nativeImage.createFromPath(iconPath);
       if (icon.isEmpty()) {
-        options.logWarn?.("system tray icon is empty or missing", { iconPath: options.iconPath });
+        options.logWarn?.("system tray icon is empty or missing", { iconPath });
         return false;
       }
       tray = new Tray(icon);
+      lastIconPath = iconPath;
       lastRenderDigest = "";
       tray.on("click", () => options.onOpenWindow());
       tray.on("double-click", () => options.onOpenWindow());
       return true;
     } catch (error) {
-      options.logWarn?.("failed to create system tray icon", { iconPath: options.iconPath, error });
+      options.logWarn?.("failed to create system tray icon", { iconPath, error });
       tray = null;
       return false;
     }
   };
 
   const destroyIcon = (): void => {
+    lastIconPath = "";
     lastRenderDigest = "";
     if (tray === null) return;
     try {
@@ -122,6 +126,21 @@ export function createTrayController(options: TrayControllerOptions): TrayContro
       return true;
     }
     if (!ensureCreated() || tray === null || tray.isDestroyed()) return false;
+
+    const nextIconPath = options.resolveIconPath();
+    if (nextIconPath !== lastIconPath) {
+      try {
+        const nextIcon = nativeImage.createFromPath(nextIconPath);
+        if (nextIcon.isEmpty()) {
+          options.logWarn?.("system tray icon variant is empty or missing", { iconPath: nextIconPath });
+        } else {
+          tray.setImage(nextIcon);
+          lastIconPath = nextIconPath;
+        }
+      } catch (error) {
+        options.logWarn?.("failed to update system tray icon", { iconPath: nextIconPath, error });
+      }
+    }
 
     const counts = options.getActivity();
     const update = options.getUpdateState();

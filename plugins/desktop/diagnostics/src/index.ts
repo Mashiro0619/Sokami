@@ -48,8 +48,15 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const store = createDiagnosticsStore();
   const enabledSource = settings.source("diagnostics.enabled");
   let disposed = false;
+  const projectSeq = new Map<ProjectId, number>();
+  const bumpProjectSeq = (projectId: ProjectId): number => {
+    const next = (projectSeq.get(projectId) ?? 0) + 1;
+    projectSeq.set(projectId, next);
+    return next;
+  };
   ctx.effect(() => () => {
     disposed = true;
+    projectSeq.clear();
   });
 
   const clearAllDisplayedDiagnostics = (): void => {
@@ -88,6 +95,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       projects.listSource,
       () => projects.list().map((project) => project.id),
       (id) => {
+        bumpProjectSeq(id);
         store.actions.dropProject(id);
         files.clearProjectDiagnostics(id);
       },
@@ -95,26 +103,28 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   );
 
   const hydrateProject = async (projectId: ProjectId): Promise<void> => {
-    if (host.connection.getSnapshot().state !== "connected") return;
+    if (disposed || host.connection.getSnapshot().state !== "connected") return;
+    const seq = bumpProjectSeq(projectId);
     try {
       const [snapshot, { runners }] = await Promise.all([
         host.request("diagnostics/list", { projectId }),
         host.request("diagnostics/runners", { projectId }),
       ]);
-      if (disposed) return;
+      if (disposed || projectSeq.get(projectId) !== seq) return;
       applySnapshot(snapshot);
       store.actions.setRunners(projectId, runners);
     } catch (error) {
-      if (!disposed) logger.warn("failed to hydrate diagnostics", { projectId, error });
+      if (!disposed && projectSeq.get(projectId) === seq) {
+        logger.warn("failed to hydrate diagnostics", { projectId, error });
+      }
     }
   };
 
-  // Hydrate when switching projects or reconnecting.
+  // Hydrate when switching projects or reconnecting (`host.onConnected` invokes immediately if already connected).
   const hydrateActiveScope = (): void => {
     const scope = panel.scopeSource.getSnapshot();
     if (scope.projectId !== null) void hydrateProject(scope.projectId);
   };
-  hydrateActiveScope();
   ctx.effect(() => panel.scopeSource.subscribe(hydrateActiveScope));
   host.onConnected(() => {
     hydrateActiveScope();
@@ -122,6 +132,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   // Live updates pushed by Host after `edit`/`write` hooks or `diagnostics/run`.
   host.onNotification("diagnostics/updated", (snapshot) => {
+    bumpProjectSeq(snapshot.projectId);
     applySnapshot(snapshot);
   });
 

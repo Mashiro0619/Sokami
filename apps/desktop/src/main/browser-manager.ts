@@ -7,12 +7,13 @@ import { Script } from "node:vm";
 import { newId } from "@sokami/contracts";
 import type { BrowserViewportRequest, BrowserViewportResult } from "@sokami/desktop-native/bridge";
 import type { PlatformErrorCode } from "@sokami/host-platform/protocol";
-import { type BrowserWindow, type Session, session, WebContentsView } from "electron";
+import { type BrowserWindow, nativeImage, type Session, session, WebContentsView } from "electron";
 import {
   formatCompactAxTree,
   isAllowedBrowserRequest,
   isBlockedMetadataIp,
   isIpLiteralHost,
+  isPureDirectProxyResult,
   isSensitiveInternalHostname,
   normalizeBrowserInput,
   type RawAxNode,
@@ -34,6 +35,11 @@ const MAX_EVAL_RESULT_CHARS = 32_768;
 const ISOLATED_REF_WORLD_ID = 1;
 const LIVE_CAPTURE_TIMEOUT_MS = 2_500;
 const OCCLUSION_CAPTURE_TIMEOUT_MS = 1_200;
+const DNS_RESOLVE_TIMEOUT_MS = 3_000;
+const DNS_CACHE_ALLOW_TTL_MS = 15_000;
+const DNS_CACHE_BLOCK_TTL_MS = 2_000;
+const DEFAULT_VIEW_BOUNDS = { x: 0, y: 0, width: 1280, height: 800 } as const;
+const WIN_STATUS_BREAKPOINT_EXIT_CODE = -2147483645;
 const POPUP_RATE_WINDOW_MS = 10_000;
 const POPUP_RATE_LIMIT = 3;
 const ALLOWED_POPUP_DISPOSITIONS = new Set(["foreground-tab", "background-tab", "new-window"]);
@@ -118,6 +124,7 @@ interface TabEntry {
   pageErrors: BrowserPageErrorEntry[];
   cachedSnapshot: CachedSnapshot | null;
   attachedWindow: BrowserWindow | null;
+  viewVisible: boolean;
   axQueue: Promise<void>;
   disposed: boolean;
 }
@@ -137,6 +144,8 @@ export interface BrowserManager {
 
 export interface BrowserManagerOptions {
   readonly log: MainLog;
+  /** Desktop distribution layout (`nsis`, `portable`, `zip`, `unpackaged`) used for crash diagnostics. */
+  readonly installMode?: string;
   /** Forwards `tabsChanged` / `reveal` events to the active Host process over the platform connection. */
   readonly onEvent: (event: string, payload: unknown) => void;
 }
@@ -420,6 +429,8 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
   const tabByWebContentsId = new Map<number, TabEntry>();
   const guardedSessions = new WeakSet<Session>();
   const isolatedSessions = new WeakSet<Session>();
+  const sessionDnsCaches = new WeakMap<Session, Map<string, { reason: string | null; expiresAt: number }>>();
+  const sessionDnsInflight = new WeakMap<Session, Map<string, Promise<string | null>>>();
   const windowActiveTab = new WeakMap<BrowserWindow, string>();
   const windowViewportSeq = new WeakMap<BrowserWindow, number>();
   const trackedWindows = new WeakSet<BrowserWindow>();
@@ -440,12 +451,18 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
     return next;
   }
 
-  function assertAlive(tab: TabEntry, signal?: AbortSignal): void {
+  function assertAlive(tab: TabEntry, signal?: AbortSignal, allowCrashed = false): void {
     if (signal?.aborted) {
       throw new BrowserManagerError("platform.browser_timeout", "Browser operation was cancelled");
     }
     if (disposed || tab.disposed || tab.view.webContents.isDestroyed()) {
       throw new BrowserManagerError("platform.browser_failed", "Browser tab is closed");
+    }
+    if (!allowCrashed && tab.view.webContents.isCrashed()) {
+      throw new BrowserManagerError(
+        "platform.browser_failed",
+        tab.lastError ?? "Browser tab renderer process has crashed; reload or navigate to recover.",
+      );
     }
   }
 
@@ -578,37 +595,96 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
     emitTabsChanged();
   }
 
-  /** Resolves non-IP hostnames via Electron's own network service to defeat cloud metadata DNS / rebinding bypasses. */
-  async function checkHostDnsNotMetadata(targetSession: Session, hostname: string): Promise<string | null> {
+  /** Resolves non-IP hostnames via Electron's own network service (with TTL cache, timeout & dedup) to defeat cloud metadata DNS/rebinding bypasses. */
+  async function checkHostDnsNotMetadata(
+    targetSession: Session,
+    hostname: string,
+    requestUrl?: string,
+  ): Promise<string | null> {
     if (isIpLiteralHost(hostname)) {
       return isBlockedMetadataIp(hostname) ? `Blocked cloud metadata IP "${hostname}"` : null;
     }
     const lower = hostname.trim().toLowerCase().replace(/\.+$/u, "");
     if (lower === "localhost" || lower.endsWith(".localhost")) return null;
-    try {
-      const resolved = await targetSession.resolveHost(lower);
-      for (const endpoint of resolved.endpoints) {
-        if (isBlockedMetadataIp(endpoint.address)) {
-          return `Blocked host "${lower}": resolved to cloud metadata / link-local address ${endpoint.address}`;
-        }
-      }
-      return null;
-    } catch {
-      if (isSensitiveInternalHostname(lower)) {
-        return `Blocked internal metadata-like host "${lower}" (DNS resolution failed)`;
-      }
-      // P1-4: Under direct (non-proxied) connectivity, fail closed on DNS resolution errors instead of fail-open.
-      try {
-        const proxyStr = await targetSession.resolveProxy(`https://${lower}/`);
-        const isDirect = proxyStr.trim() === "" || proxyStr.trim().toUpperCase().startsWith("DIRECT");
-        if (isDirect) {
-          return `Blocked host "${lower}": DNS resolution failed on direct connection`;
-        }
-      } catch {
-        return `Blocked host "${lower}": DNS and proxy resolution failed`;
-      }
-      return null;
+
+    let cache = sessionDnsCaches.get(targetSession);
+    if (cache === undefined) {
+      cache = new Map();
+      sessionDnsCaches.set(targetSession, cache);
     }
+    const now = Date.now();
+    const cached = cache.get(lower);
+    if (cached !== undefined && cached.expiresAt > now) {
+      return cached.reason;
+    }
+
+    let inflight = sessionDnsInflight.get(targetSession);
+    if (inflight === undefined) {
+      inflight = new Map();
+      sessionDnsInflight.set(targetSession, inflight);
+    }
+    const existing = inflight.get(lower);
+    if (existing !== undefined) return existing;
+
+    const cacheMap = cache;
+    const inflightMap = inflight;
+    const storeResult = (reason: string | null): string | null => {
+      cacheMap.set(lower, {
+        reason,
+        expiresAt: Date.now() + (reason === null ? DNS_CACHE_ALLOW_TTL_MS : DNS_CACHE_BLOCK_TTL_MS),
+      });
+      if (cacheMap.size > 512) {
+        const oldest = cacheMap.keys().next().value;
+        if (oldest !== undefined) cacheMap.delete(oldest);
+      }
+      return reason;
+    };
+
+    const pending = (async (): Promise<string | null> => {
+      try {
+        const resolved = await withTimeout(
+          targetSession.resolveHost(lower),
+          DNS_RESOLVE_TIMEOUT_MS,
+          `DNS lookup timed out for ${lower}`,
+        );
+        for (const endpoint of resolved.endpoints) {
+          if (isBlockedMetadataIp(endpoint.address)) {
+            return storeResult(
+              `Blocked host "${lower}": resolved to cloud metadata / link-local address ${endpoint.address}`,
+            );
+          }
+        }
+        return storeResult(null);
+      } catch {
+        if (isSensitiveInternalHostname(lower)) {
+          return storeResult(`Blocked internal metadata-like host "${lower}" (DNS resolution failed)`);
+        }
+        // Under purely DIRECT connectivity, fail closed on DNS resolution errors instead of fail-open.
+        // Multi-entry proxy fallback lists like "DIRECT; PROXY 127.0.0.1:7890" are NOT pure direct.
+        const proxyProbeUrl =
+          requestUrl !== undefined && (requestUrl.startsWith("http://") || requestUrl.startsWith("https://"))
+            ? requestUrl
+            : `https://${lower}/`;
+        try {
+          const proxyStr = await withTimeout(
+            targetSession.resolveProxy(proxyProbeUrl),
+            DNS_RESOLVE_TIMEOUT_MS,
+            `Proxy resolution timed out for ${lower}`,
+          );
+          if (isPureDirectProxyResult(proxyStr)) {
+            return storeResult(`Blocked host "${lower}": DNS resolution failed on direct connection`);
+          }
+        } catch {
+          return storeResult(`Blocked host "${lower}": DNS and proxy resolution failed`);
+        }
+        return storeResult(null);
+      } finally {
+        inflightMap.delete(lower);
+      }
+    })();
+
+    inflightMap.set(lower, pending);
+    return pending;
   }
 
   function ensureSessionGuards(targetSession: Session): void {
@@ -622,11 +698,27 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
     targetSession.setDisplayMediaRequestHandler((_request, callback) => callback({}));
     targetSession.setDevicePermissionHandler(() => false);
     targetSession.setBluetoothPairingHandler((_details, callback) => callback({ confirmed: false }));
-    targetSession.on("select-hid-device", (event) => event.preventDefault());
-    targetSession.on("select-usb-device", (event) => event.preventDefault());
-    (targetSession as unknown as { on(event: string, listener: (e: { preventDefault(): void }) => void): void }).on(
-      "select-serial-device",
-      (event) => event.preventDefault(),
+    const cancelPicker = (event: { preventDefault(): void }, _details?: unknown, callback?: unknown): void => {
+      event.preventDefault();
+      if (typeof callback === "function") {
+        try {
+          (callback as (id?: string) => void)("");
+        } catch {
+          // Ignore already-settled picker callback.
+        }
+      }
+    };
+    (targetSession as unknown as { on(event: string, listener: typeof cancelPicker): void }).on(
+      "select-hid-device",
+      cancelPicker,
+    );
+    (targetSession as unknown as { on(event: string, listener: typeof cancelPicker): void }).on(
+      "select-usb-device",
+      cancelPicker,
+    );
+    (targetSession as unknown as { on(event: string, listener: typeof cancelPicker): void }).on(
+      "select-serial-port",
+      cancelPicker,
     );
 
     // Block unsolicited file downloads from untrusted pages inside the isolated preview.
@@ -636,6 +728,22 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
     });
 
     targetSession.webRequest.onBeforeRequest((details, callback) => {
+      const safeCallback = (resp: Electron.CallbackResponse): void => {
+        try {
+          callback(resp);
+        } catch {
+          // Ignore callback invocation after tab close or session teardown.
+        }
+      };
+      // Allow Chromium internal error pages and detached DevTools inspector assets so failed loads don't loop into ERR_FAILED (-2).
+      if (
+        details.url.startsWith("chrome-error://") ||
+        details.url.startsWith("devtools://") ||
+        details.url.startsWith("chrome-devtools://")
+      ) {
+        safeCallback({});
+        return;
+      }
       const owner = details.webContentsId !== undefined ? tabByWebContentsId.get(details.webContentsId) : undefined;
       const isMain = details.resourceType === "mainFrame";
       if (!isAllowedBrowserRequest(details.url, details.resourceType)) {
@@ -645,7 +753,7 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
           `Blocked ${details.resourceType} request to ${sanitizeDisplayUrl(details.url, 200)}`,
           isMain,
         );
-        callback({ cancel: true });
+        safeCallback({ cancel: true });
         return;
       }
 
@@ -659,29 +767,29 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
         try {
           parsed = new URL(details.url);
         } catch {
-          callback({ cancel: true });
+          safeCallback({ cancel: true });
           return;
         }
         if (!isIpLiteralHost(parsed.hostname)) {
-          void checkHostDnsNotMetadata(targetSession, parsed.hostname).then(
+          void checkHostDnsNotMetadata(targetSession, parsed.hostname, details.url).then(
             (reason) => {
               if (reason !== null) {
                 recordBlocked(owner, details.url, reason, isMain);
                 log.warn("browser", "blocked metadata DNS request", { host: parsed.hostname });
-                callback({ cancel: true });
+                safeCallback({ cancel: true });
               } else {
-                callback({});
+                safeCallback({});
               }
             },
             () => {
               // Fail closed if DNS check promise rejects unexpectedly (P1-4).
-              callback({ cancel: true });
+              safeCallback({ cancel: true });
             },
           );
           return;
         }
       }
-      callback({});
+      safeCallback({});
     });
 
     // Defense-in-depth: record any redirect whose connected IP turned out to be metadata.
@@ -739,6 +847,7 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
   function detachTabFromWindow(tab: TabEntry): void {
     const owner = tab.attachedWindow;
     tab.attachedWindow = null;
+    tab.viewVisible = false;
     if (owner === null || owner.isDestroyed()) return;
     if (windowActiveTab.get(owner) === tab.id) {
       windowActiveTab.delete(owner);
@@ -779,6 +888,7 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
         const tab = tabs.get(currentId);
         if (tab !== undefined && tab.attachedWindow === owner) {
           tab.attachedWindow = null;
+          tab.viewVisible = false;
         }
       }
     });
@@ -819,7 +929,9 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
     const canTryLive =
       !tab.disposed &&
       !tab.view.webContents.isDestroyed() &&
+      !tab.view.webContents.isCrashed() &&
       tab.attachedWindow !== null &&
+      tab.viewVisible &&
       !tab.attachedWindow.isDestroyed() &&
       tab.attachedWindow.isVisible() &&
       !tab.attachedWindow.isMinimized();
@@ -850,12 +962,32 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
         }
       } catch (err) {
         if (opts.signal?.aborted) throw err;
-        // Fall back to same-URL cached snapshot when display surface is unavailable (minimized/occluded).
+        log.warn("browser", "capturePage failed, falling back to cached snapshot", {
+          tabId: tab.id,
+          error: err instanceof Error ? err.message : String(err),
+        });
       }
     }
 
     if (tab.cachedSnapshot !== null && tab.cachedSnapshot.url === tab.url) {
-      return { snapshot: tab.cachedSnapshot, cached: true };
+      const wantedMime: CachedSnapshot["mimeType"] = format === "jpeg" ? "image/jpeg" : "image/png";
+      if (tab.cachedSnapshot.mimeType === wantedMime) {
+        return { snapshot: tab.cachedSnapshot, cached: true };
+      }
+      try {
+        const decoded = nativeImage.createFromBuffer(Buffer.from(tab.cachedSnapshot.dataBase64, "base64"));
+        const converted = format === "jpeg" ? decoded.toJPEG(quality) : decoded.toPNG();
+        return {
+          snapshot: {
+            ...tab.cachedSnapshot,
+            dataBase64: converted.toString("base64"),
+            mimeType: wantedMime,
+          },
+          cached: true,
+        };
+      } catch {
+        return { snapshot: tab.cachedSnapshot, cached: true };
+      }
     }
     throw new BrowserManagerError(
       "platform.browser_failed",
@@ -910,6 +1042,8 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
       },
     });
     view.setBackgroundColor("#ffffff");
+    // Give newly created views a non-zero initial viewport before the panel attaches them so headless/first-paint layout never collapses to 0x0.
+    view.setBounds({ ...DEFAULT_VIEW_BOUNDS });
 
     const wc = view.webContents;
     const tab: TabEntry = {
@@ -937,6 +1071,7 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
       pageErrors: [],
       cachedSnapshot: null,
       attachedWindow: null,
+      viewVisible: false,
       axQueue: Promise.resolve(),
       disposed: false,
     };
@@ -955,9 +1090,31 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
         // Ignore already-destroyed guest webContents.
       }
     });
-    // Suppress OS HTTP auth / NTLM / client certificate prompts from untrusted pages.
-    wc.on("login", (event) => event.preventDefault());
-    wc.on("select-client-certificate", (event) => event.preventDefault());
+    // Suppress OS HTTP auth / NTLM / client certificate / Bluetooth prompts and settle callbacks so 401/mTLS never hangs.
+    wc.on("login", (event, _request, _authInfo, callback) => {
+      event.preventDefault();
+      try {
+        callback();
+      } catch {
+        // Ignore already-settled login callback.
+      }
+    });
+    wc.on("select-client-certificate", (event, _url, _list, callback) => {
+      event.preventDefault();
+      try {
+        (callback as () => void)();
+      } catch {
+        // Ignore already-settled client-cert callback.
+      }
+    });
+    wc.on("select-bluetooth-device", (event, _devices, callback) => {
+      event.preventDefault();
+      try {
+        callback("");
+      } catch {
+        // Ignore already-settled Bluetooth picker callback.
+      }
+    });
 
     wc.on("will-navigate", (event, url) => {
       const check = validateBrowserUrl(url);
@@ -1060,6 +1217,7 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
     wc.on("did-navigate-in-page", (_event, url, isMainFrame) => {
       if (!isMainFrame) return;
       tab.url = url;
+      tab.cachedSnapshot = null;
       syncNavFlags(tab);
       emitTabsChanged();
     });
@@ -1081,7 +1239,14 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
     });
     wc.on("render-process-gone", (_event, details) => {
       if (details.reason === "clean-exit") return;
-      const message = `Renderer process gone: ${details.reason} (${details.exitCode})`;
+      const aclHint =
+        process.platform === "win32" &&
+        details.exitCode === WIN_STATUS_BREAKPOINT_EXIT_CODE &&
+        options.installMode !== undefined &&
+        options.installMode !== "nsis"
+          ? " — on Windows portable/zip builds, verify ALL RESTRICTED APPLICATION PACKAGES (*S-1-15-2-2) has Read&Execute ACL on the app folder or use the NSIS installer"
+          : "";
+      const message = `Renderer process gone: ${details.reason} (${details.exitCode})${aclHint}`;
       tab.loading = false;
       tab.lastError = message;
       tab.cachedSnapshot = null;
@@ -1090,7 +1255,12 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
         { ts: Date.now(), kind: "crash", url: sanitizeDisplayUrl(tab.url, 500), message },
         MAX_PAGE_ERRORS,
       );
-      log.warn("browser", "isolated browser tab process gone", { tabId: id, reason: details.reason });
+      log.warn("browser", "isolated browser tab process gone", {
+        tabId: id,
+        reason: details.reason,
+        exitCode: details.exitCode,
+        url: sanitizeDisplayUrl(tab.url, 500),
+      });
       emitTabsChanged(true);
     });
     // P1-9: Clean up tab metadata and recycle ephemeral partition slot if WebContents is destroyed externally.
@@ -1125,8 +1295,19 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
         rejectWait(new BrowserManagerError("platform.browser_timeout", "Navigation was cancelled"));
         return;
       }
+      let abortGraceTimer: ReturnType<typeof setTimeout> | undefined;
+      const clearAbortGrace = (): void => {
+        if (abortGraceTimer !== undefined) {
+          clearTimeout(abortGraceTimer);
+          activeTimers.delete(abortGraceTimer);
+          abortGraceTimer = undefined;
+        }
+      };
       const onStartNav = (_event: unknown, _url: string, _isInPlace: boolean, isMainFrame: boolean): void => {
-        if (isMainFrame) started = true;
+        if (isMainFrame) {
+          started = true;
+          clearAbortGrace();
+        }
       };
       const onCommit = (): void => {
         if (!started) return;
@@ -1144,7 +1325,6 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
         done();
       };
       const expectedNavSeq = tab.navSeq;
-      let abortGraceTimer: ReturnType<typeof setTimeout> | undefined;
       const takeBlockReason = (): string | null => {
         if (tab.pendingBlockReason !== null && tab.pendingBlockNavSeq === expectedNavSeq) {
           const reason = tab.pendingBlockReason;
@@ -1163,7 +1343,8 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
           }
           // P2-4: Reject ERR_ABORTED promptly instead of hanging for the full 15–30s navigation timeout.
           if (started && abortGraceTimer === undefined) {
-            abortGraceTimer = setTimeout(() => {
+            const grace = setTimeout(() => {
+              activeTimers.delete(grace);
               abortGraceTimer = undefined;
               const lateBlocked = takeBlockReason();
               if (lateBlocked !== null) {
@@ -1172,14 +1353,16 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
                 failFn(new BrowserManagerError("platform.browser_failed", "Navigation was aborted (ERR_ABORTED)"));
               }
             }, 80);
-            activeTimers.add(abortGraceTimer);
+            abortGraceTimer = grace;
+            activeTimers.add(grace);
           }
           return;
         }
         failFn(new BrowserManagerError("platform.browser_failed", `Navigation failed: ${desc} (${code})`));
       };
-      const onGone = (_event: unknown, details: { reason: string }): void => {
-        failFn(new BrowserManagerError("platform.browser_failed", `Renderer process gone: ${details.reason}`));
+      const onGone = (_event: unknown, details: { reason: string; exitCode?: number }): void => {
+        const suffix = typeof details.exitCode === "number" ? ` (${details.exitCode})` : "";
+        failFn(new BrowserManagerError("platform.browser_failed", `Renderer process gone: ${details.reason}${suffix}`));
       };
       const onDestroyed = (): void => {
         failFn(new BrowserManagerError("platform.browser_failed", "Browser tab closed during navigation"));
@@ -1262,7 +1445,8 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
       readonly signal?: AbortSignal;
     },
   ): Promise<BrowserTabRecordSummary> {
-    assertAlive(tab, opts.signal);
+    // Allow navigating a crashed tab so Chromium can spawn a fresh renderer process on recovery.
+    assertAlive(tab, opts.signal, true);
     const normalized = normalizeBrowserInput(rawUrl);
     const check = validateBrowserUrl(normalized);
     if (!check.ok) {
@@ -1271,14 +1455,14 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
       throw new BrowserManagerError("platform.browser_blocked", check.reason);
     }
     if (check.url !== "about:blank") {
-      const dnsReason = await checkHostDnsNotMetadata(tab.targetSession, check.parsed.hostname);
+      const dnsReason = await checkHostDnsNotMetadata(tab.targetSession, check.parsed.hostname, check.url);
       if (dnsReason !== null) {
         recordBlocked(tab, check.url, dnsReason, true);
         emitTabsChanged(true);
         throw new BrowserManagerError("platform.browser_blocked", dnsReason);
       }
     }
-    assertAlive(tab, opts.signal);
+    assertAlive(tab, opts.signal, true);
     tab.navSeq += 1;
     tab.lastError = null;
     tab.pendingBlockReason = null;
@@ -1369,8 +1553,9 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
           // Ignore DevTools close race.
         }
       }
-      // P1-9: Await actual `destroyed` event (with short timeout) BEFORE wiping & recycling ephemeral slot
-      // so `pagehide` / IndexedDB flushes cannot leak state into the next incognito tab.
+      // Await actual `destroyed` event before wiping & recycling ephemeral slot so `pagehide`/IndexedDB
+      // flushes cannot leak state into the next incognito tab. If close stalls >1.5s, forcefully crash the renderer
+      // and defer slot recycling until `destroyed` genuinely fires.
       await new Promise<void>((resolveDestroyed) => {
         if (wc.isDestroyed()) {
           resolveDestroyed();
@@ -1384,7 +1569,16 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
           activeTimers.delete(timer);
           resolveDestroyed();
         };
-        const timer = setTimeout(finish, 1_500);
+        const timer = setTimeout(() => {
+          if (!wc.isDestroyed()) {
+            try {
+              wc.forcefullyCrashRenderer();
+            } catch {
+              // Ignore teardown race.
+            }
+          }
+          finish();
+        }, 1_500);
         activeTimers.add(timer);
         wc.once("destroyed", finish);
         try {
@@ -1398,9 +1592,18 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
 
     if (tab.ephemeral && tab.ephemeralSlot !== null) {
       const slot = tab.ephemeralSlot;
-      await wipeSessionCompletely(tab.targetSession);
-      if (!freeEphemeralSlots.includes(slot)) {
-        freeEphemeralSlots.push(slot);
+      const recycleSlot = async (): Promise<void> => {
+        await wipeSessionCompletely(tab.targetSession);
+        if (!freeEphemeralSlots.includes(slot)) {
+          freeEphemeralSlots.push(slot);
+        }
+      };
+      if (wc.isDestroyed()) {
+        await recycleSlot();
+      } else {
+        wc.once("destroyed", () => {
+          void recycleSlot().catch(() => {});
+        });
       }
     }
     return { closed: true, activeTabId };
@@ -1418,7 +1621,7 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
     } | null> => {
       if (tab.disposed || signal?.aborted) return null;
       const wc = tab.view.webContents;
-      if (wc.isDestroyed()) return null;
+      if (wc.isDestroyed() || wc.isCrashed()) return null;
       let attachedByUs = false;
       try {
         if (!wc.debugger.isAttached()) {
@@ -1529,6 +1732,41 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
   async function handleAct(tab: TabEntry, params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
     assertAlive(tab, signal);
     const kind = parseOptionalString(params, "kind") ?? "";
+    const isReadOnlyAct = kind === "wait" || kind === "scroll" || kind === "hover";
+    const expectedOrigin = parseOptionalString(params, "expectedOrigin");
+    const approvedPersistent = parseOptionalBoolean(params, "approvedPersistent");
+    const wc = tab.view.webContents;
+    if (!isReadOnlyAct && expectedOrigin !== undefined) {
+      const liveRaw = wc.getURL() || tab.url;
+      let liveOrigin: string | null = null;
+      if (liveRaw === "" || liveRaw === "about:blank") {
+        liveOrigin = "about:blank";
+      } else {
+        try {
+          const parsedLive = new URL(liveRaw);
+          liveOrigin = parsedLive.protocol === "http:" || parsedLive.protocol === "https:" ? parsedLive.origin : null;
+        } catch {
+          liveOrigin = null;
+        }
+      }
+      if (liveOrigin !== expectedOrigin) {
+        throw new BrowserManagerError(
+          "platform.browser_blocked",
+          `Browser tab origin changed from "${expectedOrigin}" to "${liveOrigin ?? liveRaw}" after approval; re-snapshot and confirm again.`,
+        );
+      }
+      if (!tab.ephemeral && approvedPersistent === false && liveOrigin !== "about:blank") {
+        const liveHost = new URL(liveRaw).hostname.replace(/^\[|\]$/gu, "").toLowerCase();
+        const isLocal =
+          liveHost === "localhost" || liveHost.endsWith(".localhost") || liveHost === "127.0.0.1" || liveHost === "::1";
+        if (!isLocal) {
+          throw new BrowserManagerError(
+            "platform.browser_blocked",
+            `Refusing unconfirmed mutation (${kind}) on persistent non-local origin "${liveOrigin}".`,
+          );
+        }
+      }
+    }
     const ref = parseOptionalString(params, "ref");
     const selector = parseOptionalString(params, "selector");
     const x = parseOptionalNumber(params, "x");
@@ -1540,7 +1778,6 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
     const waitMs = parseOptionalNumber(params, "waitMs");
     const waitForSelector = parseOptionalString(params, "waitForSelector");
     const timeoutMs = Math.max(500, Math.min(20_000, Math.round(parseOptionalNumber(params, "timeoutMs") ?? 10_000)));
-    const wc = tab.view.webContents;
 
     switch (kind) {
       case "click":
@@ -1562,6 +1799,7 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
           const clickCount = kind === "dblclick" ? 2 : 1;
           wc.sendInputEvent({ type: "mouseDown", x: point.x, y: point.y, button: "left", clickCount });
           wc.sendInputEvent({ type: "mouseUp", x: point.x, y: point.y, button: "left", clickCount });
+          tab.cachedSnapshot = null;
         }
         await trackedSleep(80, signal);
         assertAlive(tab, signal);
@@ -1628,6 +1866,7 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
           signal,
         );
         if (!result.ok) throw new BrowserManagerError("platform.browser_failed", result.reason);
+        tab.cachedSnapshot = null;
         return { ok: true, kind, tag: result.tag, redacted: result.redacted };
       }
       case "type": {
@@ -1651,6 +1890,7 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
         }
         assertAlive(tab, signal);
         await withTimeout(wc.insertText(value), timeoutMs, "Browser insertText timed out", signal);
+        tab.cachedSnapshot = null;
         return { ok: true, kind, length: value.length };
       }
       case "press": {
@@ -1661,6 +1901,7 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
           wc.sendInputEvent({ type: "char", keyCode: combo.keyCode });
         }
         wc.sendInputEvent({ type: "keyUp", keyCode: combo.keyCode, modifiers: combo.modifiers });
+        tab.cachedSnapshot = null;
         await trackedSleep(60, signal);
         assertAlive(tab, signal);
         return { ok: true, kind, key: key ?? value ?? "Enter", url: sanitizeDisplayUrl(wc.getURL(), 2048) };
@@ -1702,6 +1943,7 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
           signal,
         );
         if (!result.ok) throw new BrowserManagerError("platform.browser_failed", result.reason);
+        tab.cachedSnapshot = null;
         return { ok: true, kind, selected: result.selected };
       }
       case "scroll": {
@@ -1735,6 +1977,7 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
           signal,
         );
         if (!result.ok) throw new BrowserManagerError("platform.browser_failed", result.reason);
+        tab.cachedSnapshot = null;
         return { ok: true, kind, scrollX: result.scrollX, scrollY: result.scrollY };
       }
       case "wait": {
@@ -1797,48 +2040,218 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
     const timeoutMs = Math.max(500, Math.min(10_000, Math.round(parseOptionalNumber(params, "timeoutMs") ?? 5_000)));
     const mode = classifyEvalSyntax(expression);
     const body = mode === "expression" ? `(\n${expression}\n)` : `{\n${expression}\n}`;
-    const limit = MAX_EVAL_RESULT_CHARS;
-    const wrapped = `(async () => {
-      const __stringify = JSON.stringify;
-      const __limit = ${limit};
-      const args = ${serializedArgs};
-      const __res = await (async () => ${body})();
-      const __kind = typeof __res;
-      if (__res === undefined) return { json: "undefined", kind: "undefined", truncated: false };
-      let __raw;
-      try {
-        const __s = __stringify(__res, null, 2);
-        __raw = typeof __s === "string" ? __s : String(__res);
-      } catch {
-        __raw = String(__res);
+    const cdpExpr = `(async () => { const args = ${serializedArgs}; return await (async () => ${body})(); })()`;
+    const formatValueInHost = (
+      val: unknown,
+      fallbackType: string,
+      description?: string,
+    ): { readonly json: string; readonly kind: string; readonly truncated: boolean } => {
+      if (fallbackType === "undefined") {
+        return { json: "undefined", kind: "undefined", truncated: false };
       }
-      if (__raw.length > __limit) {
-        return { json: __raw.slice(0, __limit), kind: __kind, truncated: true };
+      let raw: string;
+      if (val === undefined && description !== undefined) {
+        raw = description;
+      } else {
+        try {
+          const s = JSON.stringify(val, null, 2);
+          raw = typeof s === "string" ? s : String(val);
+        } catch {
+          raw = description ?? String(val);
+        }
       }
-      return { json: __raw, kind: __kind, truncated: false };
-    })()`;
-    try {
-      const outcome = (await withTimeout(
-        tab.view.webContents.executeJavaScript(wrapped, true),
-        timeoutMs,
-        "Browser evaluation timed out",
-        signal,
-      )) as { readonly json?: string; readonly kind?: string; readonly truncated?: boolean };
+      if (raw.length > MAX_EVAL_RESULT_CHARS) {
+        return { json: raw.slice(0, MAX_EVAL_RESULT_CHARS), kind: fallbackType, truncated: true };
+      }
+      return { json: raw, kind: fallbackType, truncated: false };
+    };
+
+    const runCdpEval = async (): Promise<unknown> => {
       assertAlive(tab, signal);
-      const raw = typeof outcome?.json === "string" ? outcome.json : "null";
-      const truncated = outcome?.truncated === true || raw.length > MAX_EVAL_RESULT_CHARS;
-      return {
-        tabId: tab.id,
-        url: sanitizeDisplayUrl(tab.view.webContents.getURL(), 2048),
-        kind: outcome?.kind ?? "unknown",
-        result: truncated ? raw.slice(0, MAX_EVAL_RESULT_CHARS) : raw,
-        truncated,
+      const wc = tab.view.webContents;
+      let attachedByUs = false;
+      let useCdp = false;
+      try {
+        if (!wc.debugger.isAttached()) {
+          wc.debugger.attach("1.3");
+          attachedByUs = true;
+        }
+        useCdp = true;
+      } catch {
+        useCdp = false;
+      }
+
+      const terminateStuckV8 = async (): Promise<void> => {
+        if (wc.isDestroyed()) return;
+        if (useCdp && wc.debugger.isAttached()) {
+          try {
+            await withTimeout(
+              wc.debugger.sendCommand("Runtime.terminateExecution"),
+              500,
+              "Runtime.terminateExecution timed out",
+            );
+            return;
+          } catch {
+            // Fall through to renderer crash recovery below.
+          }
+        }
+        try {
+          wc.forcefullyCrashRenderer();
+        } catch {
+          // Ignore teardown race.
+        }
       };
-    } catch (error) {
-      if (error instanceof BrowserManagerError) throw error;
-      const msg = error instanceof Error ? error.message : String(error);
-      throw new BrowserManagerError("platform.browser_failed", `Evaluation failed: ${msg}`);
-    }
+
+      try {
+        if (useCdp) {
+          interface CdpEvalResponse {
+            readonly result?: {
+              readonly type?: string;
+              readonly value?: unknown;
+              readonly unserializableValue?: string;
+              readonly description?: string;
+            };
+            readonly exceptionDetails?: {
+              readonly text?: string;
+              readonly exception?: { readonly description?: string; readonly value?: unknown };
+            };
+          }
+          let evalResp: CdpEvalResponse;
+          try {
+            evalResp = (await withTimeout(
+              wc.debugger.sendCommand("Runtime.evaluate", {
+                expression: cdpExpr,
+                awaitPromise: true,
+                returnByValue: true,
+                userGesture: false,
+                timeout: timeoutMs,
+              }),
+              timeoutMs + 500,
+              "Browser evaluation timed out",
+              signal,
+            )) as CdpEvalResponse;
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            const isTimeout =
+              (err instanceof BrowserManagerError && err.code === "platform.browser_timeout") ||
+              /execution was terminated|timed out/iu.test(msg);
+            if (isTimeout) {
+              await terminateStuckV8();
+              throw new BrowserManagerError(
+                "platform.browser_timeout",
+                signal?.aborted ? "Browser operation was cancelled" : "Browser evaluation timed out",
+              );
+            }
+            // Retry without `returnByValue` when an expression returns a circular object / DOM element.
+            if (/circular|object reference chain is too long/iu.test(msg)) {
+              evalResp = (await withTimeout(
+                wc.debugger.sendCommand("Runtime.evaluate", {
+                  expression: cdpExpr,
+                  awaitPromise: true,
+                  returnByValue: false,
+                  userGesture: false,
+                  timeout: timeoutMs,
+                }),
+                timeoutMs + 500,
+                "Browser evaluation timed out",
+                signal,
+              )) as CdpEvalResponse;
+            } else {
+              throw err;
+            }
+          }
+          assertAlive(tab, signal);
+          if (evalResp.exceptionDetails !== undefined) {
+            const detail =
+              evalResp.exceptionDetails.exception?.description ??
+              (evalResp.exceptionDetails.exception?.value !== undefined
+                ? String(evalResp.exceptionDetails.exception.value)
+                : undefined) ??
+              evalResp.exceptionDetails.text ??
+              "Uncaught exception";
+            if (/execution was terminated/iu.test(detail)) {
+              throw new BrowserManagerError("platform.browser_timeout", "Browser evaluation timed out");
+            }
+            throw new BrowserManagerError("platform.browser_failed", `Evaluation failed: ${detail}`);
+          }
+          tab.cachedSnapshot = null;
+          const r = evalResp.result;
+          const formatted =
+            r?.unserializableValue !== undefined
+              ? { json: r.unserializableValue, kind: r.type ?? "unknown", truncated: false }
+              : formatValueInHost(r?.value, r?.type ?? "unknown", r?.description);
+          return {
+            tabId: tab.id,
+            url: sanitizeDisplayUrl(wc.getURL(), 2048),
+            kind: formatted.kind,
+            result: formatted.json,
+            truncated: formatted.truncated,
+          };
+        }
+
+        // Fallback when debugger attachment is unavailable (e.g. external debugger attached): `userGesture: false` + prototype-safe null-proto wrapper.
+        const fallbackWrapped = `(async () => {
+          const __stringify = JSON.stringify;
+          const __limit = ${MAX_EVAL_RESULT_CHARS};
+          const args = ${serializedArgs};
+          const __res = await (async () => ${body})();
+          const __out = Object.create(null);
+          __out.kind = typeof __res;
+          if (__res === undefined) { __out.json = "undefined"; __out.truncated = false; return __out; }
+          let __raw;
+          try {
+            const __s = __stringify(__res, null, 2);
+            __raw = typeof __s === "string" ? __s : String(__res);
+          } catch {
+            __raw = String(__res);
+          }
+          __out.truncated = __raw.length > __limit;
+          __out.json = __out.truncated ? __raw.slice(0, __limit) : __raw;
+          return __out;
+        })()`;
+        const outcome = (await withTimeout(
+          wc.executeJavaScript(fallbackWrapped, false),
+          timeoutMs,
+          "Browser evaluation timed out",
+          signal,
+        ).catch(async (err: unknown) => {
+          if (err instanceof BrowserManagerError && err.code === "platform.browser_timeout") {
+            await terminateStuckV8();
+          }
+          throw err;
+        })) as { readonly json?: string; readonly kind?: string; readonly truncated?: boolean };
+        assertAlive(tab, signal);
+        tab.cachedSnapshot = null;
+        const raw = typeof outcome?.json === "string" ? outcome.json : "null";
+        const truncated = outcome?.truncated === true || raw.length > MAX_EVAL_RESULT_CHARS;
+        return {
+          tabId: tab.id,
+          url: sanitizeDisplayUrl(wc.getURL(), 2048),
+          kind: outcome?.kind ?? "unknown",
+          result: truncated ? raw.slice(0, MAX_EVAL_RESULT_CHARS) : raw,
+          truncated,
+        };
+      } catch (error) {
+        if (error instanceof BrowserManagerError) throw error;
+        const msg = error instanceof Error ? error.message : String(error);
+        throw new BrowserManagerError("platform.browser_failed", `Evaluation failed: ${msg}`);
+      } finally {
+        if (attachedByUs && !wc.isDestroyed() && wc.debugger.isAttached()) {
+          try {
+            wc.debugger.detach();
+          } catch {
+            // Ignore detach race.
+          }
+        }
+      }
+    };
+
+    const next = tab.axQueue.then(runCdpEval, runCdpEval);
+    tab.axQueue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
   }
 
   return {
@@ -1910,7 +2323,20 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
         const currentAttachedId = windowActiveTab.get(ownerWindow);
         const currentAttached = currentAttachedId !== undefined ? tabs.get(currentAttachedId) : undefined;
         if (currentAttached !== undefined) {
-          detachTabFromWindow(currentAttached);
+          // Prefer `view.setVisible(false)` over `removeChildView` on temporary occlusion/tray hides to eliminate
+          // native HWND/compositor destroy-recreate churn on Toast/Dropdown/Modal overlays.
+          if (request.tabId === currentAttached.id || request.captureSnapshot === true) {
+            if (currentAttached.viewVisible) {
+              try {
+                currentAttached.view.setVisible(false);
+              } catch {
+                detachTabFromWindow(currentAttached);
+              }
+              currentAttached.viewVisible = false;
+            }
+          } else {
+            detachTabFromWindow(currentAttached);
+          }
         }
         return snapshotDataUrl !== undefined && snapshotTabId !== undefined ? { snapshotDataUrl, snapshotTabId } : {};
       }
@@ -1939,6 +2365,10 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
         windowActiveTab.set(ownerWindow, targetTab.id);
       }
       if (clipped !== null) targetTab.view.setBounds(clipped);
+      if (!targetTab.viewVisible) {
+        targetTab.view.setVisible(true);
+        targetTab.viewVisible = true;
+      }
       return {};
     },
 

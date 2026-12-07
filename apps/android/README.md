@@ -12,7 +12,7 @@
 - `settings.gradle.kts` / `build.gradle.kts` / `gradle/libs.versions.toml` / `gradlew(.bat)`：官方 Gradle `8.14.3` Wrapper（离线可用），静态 `include` [原生模块](../../plugins/android/README.md)（`:core`、`:ui`、`:remote`、`:local-tools`、`:local-agent`）。
 - `app/src/main/kotlin/com/mashiro/sokami/`：`MainActivity`（边到边布局、系统返回键 `BackHandler`、API 33+ `LocaleManager` 双语同步、分享文本接收与通知直达）、`SokamiApplication`、`AppContainer` 与 `service/`（`AgentForegroundService`、`SokamiAccessibilityService`、`SokamiNotificationListenerService`）。
 - `app/src/main/res/xml/`：`network_security_config.xml`、`data_extraction_rules.xml`、`accessibility_service_config.xml`、`locales_config.xml`（`en-US` / `zh-CN`）。
-- `app/src/test/kotlin/com/mashiro/sokami/StringParityTest.kt`：校验 `values/strings.xml` 与 `values-zh-rCN/strings.xml` 的键集与占位符 100% 一致（当前 249 项，0 闲置）。
+- `app/src/test/kotlin/com/mashiro/sokami/StringParityTest.kt`：校验 `values/strings.xml` 与 `values-zh-rCN/strings.xml` 的键集与占位符 100% 一致（当前 256 项，0 闲置）。
 
 ## 构建与测试
 
@@ -25,10 +25,19 @@ $env:ANDROID_HOME = 'F:\work\sokami\android-sdk' # 或本机已有 Android SDK �
 $env:GRADLE_USER_HOME = 'F:\work\sokami\cache\gradle'
 $env:ANDROID_USER_HOME = 'F:\work\sokami\cache\android'
 Set-Location apps\android
-.\gradlew.bat --no-daemon :core:testDebugUnitTest :remote:testDebugUnitTest :local-tools:testDebugUnitTest :local-agent:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
+.\gradlew.bat --no-daemon :core:testDebugUnitTest :remote:testDebugUnitTest :local-tools:testDebugUnitTest :local-agent:testDebugUnitTest :ui:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
 ```
 
-APK 输出位于 `apps/android/app/build/outputs/apk/debug/app-debug.apk` 与 `apps/android/app/build/outputs/apk/release/app-release-unsigned.apk`（已启用 R8 混淆与 `shrinkResources`，构建产物与 `local.properties` 已由 `.gitignore` 排除）。完整背景与选型见 [Android 架构记录](../../.agents/notes/proposed/architecture/2026-11-16-android.md) 与[路线图](../../docs/product/roadmap.md)。
+APK 输出位于 `apps/android/app/build/outputs/apk/debug/app-debug.apk` 与 `apps/android/app/build/outputs/apk/release/app-release-unsigned.apk`（启用签名后为 `app-release.apk`；已启用 R8 混淆与 `shrinkResources`，构建产物与 `local.properties` 已由 `.gitignore` 排除）。
+
+### 可选 Release 签名
+
+未配置任何签名字段时，`:app:assembleRelease` 默认产出未签名 APK；**一旦填写其中任意一项则四项必填**，缺失或密钥库路径不存在会在 Gradle 配置期直接失败：
+
+- **本机构建**：在未入库的 `apps/android/local.properties` 填写 `sokami.release.storeFile`、`sokami.release.storePassword`、`sokami.release.keyAlias`、`sokami.release.keyPassword`（Windows 路径反斜杠需写成 `\\` 或 `/`）。
+- **环境变量 / CI**：优先读取 `ANDROID_KEYSTORE_PATH`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`；[`.github/workflows/release.yml`](../../.github/workflows/release.yml) 在配置了 `ANDROID_KEYSTORE_BASE64` 与其余三项 Secrets 时自动解码签名并在构建结束后清理临时 `.jks`。
+
+完整背景与选型见 [Android 架构记录](../../.agents/notes/proposed/architecture/2026-11-16-android.md) 与[路线图](../../docs/product/roadmap.md)。
 
 ## 桌面端为远程协同保持的性质
 

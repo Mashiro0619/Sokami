@@ -29,6 +29,7 @@ import java.io.IOException
 import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.Proxy
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -92,13 +93,48 @@ object MarkdownSkillLoader {
         )
     }
 
+    private fun shortSha256Hex(seed: String, len: Int): String =
+        MessageDigest.getInstance("SHA-256")
+            .digest(seed.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+            .take(len)
+
     fun saveSkill(rootDir: File, id: String, name: String, description: String, body: String): SkillEntry {
-        val safeId = id.lowercase()
+        val rawCleanName = name.replace("\r", "").replace("\n", " ").trim()
+        val rawSlug = id.lowercase()
             .replace(Regex("""[^a-z0-9_-]"""), "-")
+            .replace(Regex("""-+"""), "-")
             .trim('-')
             .take(64)
-            .ifEmpty { "custom-skill" }
-        val cleanName = name.replace("\r", "").replace("\n", " ").trim().ifEmpty { safeId }
+        val isExactAsciiId = rawSlug.isNotEmpty() && rawSlug == id
+        val baseId = rawSlug.ifEmpty {
+            val seed = "${rawCleanName}\u0000${id}"
+            "skill-${shortSha256Hex(seed, 8)}"
+        }
+        val cleanName = rawCleanName.ifEmpty { baseId }
+        val safeId = if (isExactAsciiId) {
+            baseId
+        } else {
+            var candidate = baseId
+            var suffix = 2
+            while (true) {
+                val existingFile = File(File(rootDir, candidate), "SKILL.md")
+                if (!existingFile.isFile) break
+                val existing = runCatching {
+                    parseSkillMarkdown(candidate, existingFile.readText(Charsets.UTF_8), existingFile.absolutePath)
+                }.getOrNull()
+                if (existing != null && existing.name == cleanName) break
+                val tag = "-$suffix"
+                candidate = "${baseId.take(64 - tag.length).trimEnd('-')}$tag"
+                suffix++
+                if (suffix > 100) {
+                    val h = shortSha256Hex("$cleanName\u0000$id\u0000${System.nanoTime()}", 6)
+                    candidate = "${baseId.take(64 - 7).trimEnd('-')}-$h"
+                    break
+                }
+            }
+            candidate
+        }
         val cleanDesc = description.replace("\r", "").replace("\n", " ").trim()
         val cleanBody = body.replace("\r\n", "\n").replace('\r', '\n').trim()
         val dir = File(rootDir, safeId).apply { mkdirs() }

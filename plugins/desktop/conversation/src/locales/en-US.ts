@@ -4,7 +4,6 @@ import type { Dictionary } from "@sokami/desktop-i18n";
 import type { zhCN } from "./zh-CN.ts";
 
 export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"conversation"> = {
-  "conversation.new.brand": "Sokami",
   "conversation.new.greeting": "What would you like to build today?",
   "conversation.new.greetingProjectPrefix": "What would you like to build in",
   "conversation.new.greetingProjectSuffix": "?",

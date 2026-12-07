@@ -44,9 +44,13 @@ export const zhCN = {
   "permissions.approval.approve": "允许",
   "permissions.approval.moreActions": "更多操作",
   "permissions.approval.allowOnce": "允许一次",
+  "permissions.approval.confirmCriticalAllow": "再次确认允许",
   "permissions.approval.allowSession": "本会话允许",
   "permissions.approval.allowAlways": "总是允许“{prefix}”",
+  "permissions.approval.allowAlwaysDomain": "总是允许域名“{domain}”",
+  "permissions.approval.allowAlwaysMcp": "总是允许 MCP“{server}”",
   "permissions.approval.allowAlwaysPath": "总是允许此路径",
+  "permissions.approval.allowAlwaysTool": "总是允许此操作",
   "permissions.approval.deny": "拒绝",
   "permissions.approval.denyWithReason": "附带拒绝原因",
   "permissions.approval.submitDeny": "确认拒绝",
@@ -73,7 +77,20 @@ export const zhCN = {
   "permissions.approval.reason.gitWorktree": "创建 Git worktree 工作区需要你的确认。",
   "permissions.approval.reason.browserEval": "在内置浏览器页面中执行任意 JavaScript 需要人工确认。",
   "permissions.approval.reason.browserPersistentInteract": "在持久化外部页面（{url}）执行 {action} 操作需要确认。",
+  "permissions.approval.reason.browserUnknownTab": "目标浏览器标签页状态未知，执行 {action} 操作需要人工确认。",
   "permissions.approval.reason.browserInteraction": "与内置浏览器页面的交互操作需要你的确认。",
+  "permissions.approval.reason.pluginFullTrust":
+    "外部插件在 Sokami 同进程运行并拥有完全信任权限（无沙箱隔离），执行此变更前必须由你手动确认。",
+  "permissions.approval.reason.pluginFullTrustWithSummary":
+    "外部插件在 Sokami 同进程运行并拥有完全信任权限（无沙箱隔离），执行此变更前必须由你手动确认。变更摘要：{summary}",
+  "permissions.approval.reason.pluginFullTrustWithBuilds":
+    "外部插件在 Sokami 同进程运行并拥有完全信任权限（无沙箱隔离），且本次同时允许执行以下依赖的构建脚本：{packages}",
+  "permissions.approval.reason.pluginInspectGit":
+    "检查远程 Git 插件来源会执行浅克隆并访问外部网络/仓库，请确认来源地址可信。",
+  "permissions.approval.reason.pluginUninstallDeleteData":
+    "卸载并删除插件数据将永久清空其 SQLite 表、设置与加密凭据，无法撤销。",
+  "permissions.approval.reason.pluginApproveBuilds":
+    "批准 npm 构建脚本将在本机执行这些包的 install/postinstall 任意代码：{packages}",
   "permissions.approval.reason.memorySaveGlobal": "保存跨项目全局记忆需要你的确认。",
   "permissions.approval.reason.memoryDelete": "删除持久化记忆需要你的确认。",
   "permissions.approval.reason.swarmForceKill": "强制终止 Swarm 成员会永久丢弃其 worktree 未提交修改并删除分支。",
@@ -99,6 +116,7 @@ export const zhCN = {
   "permissions.approval.danger.gitCleanForce": "强制清理未跟踪文件（git clean -f）",
   "permissions.approval.danger.shellExecuteUrl": "通过系统 Shell 直接启动外部 URL",
   "permissions.approval.danger.broadPermissionChange": "大范围修改文件权限或所有权",
+  "permissions.approval.danger.encodedOrNestedShell": "编码命令或嵌套 Shell 执行",
   "permissions.approval.danger.mcpMarkedDestructive": "MCP 服务“{server}”将“{tool}”标记为破坏性操作",
   "permissions.approval.danger.mcpDestructiveServer": "MCP 服务“{server}”上的破坏性工具",
 

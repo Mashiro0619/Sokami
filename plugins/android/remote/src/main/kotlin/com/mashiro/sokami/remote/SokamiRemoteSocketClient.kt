@@ -252,26 +252,34 @@ class SokamiRemoteSocketClient(
                             timeoutMs = 10_000L,
                             allowPreConnect = true,
                         )
-                        if (disposed.get() || socketGen.get() != gen) return@launch
                         val hostVer = (init["host"] as? JsonObject)?.get("version")?.let {
                             (it as? JsonPrimitive)?.contentOrNull
                         } ?: "0.1.0"
                         val plugins = init["plugins"]?.jsonArray
                             ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                             .orEmpty()
-                        everConnected = true
-                        attempt.set(0)
-                        _snapshot.value = RemoteConnectionSnapshot(
-                            phase = ConnectionPhase.CONNECTED,
-                            serverOrigin = serverOrigin,
-                            deviceName = deviceName,
-                            retryInSeconds = 0,
-                            hostVersion = hostVer,
-                            plugins = plugins,
-                            authFailure = null,
-                            lastError = null,
-                        )
-                        onConnected()
+                        val connected = synchronized(lifecycleLock) {
+                            if (disposed.get() || socketGen.get() != gen || activeSocket !== webSocket) {
+                                false
+                            } else {
+                                everConnected = true
+                                attempt.set(0)
+                                _snapshot.value = RemoteConnectionSnapshot(
+                                    phase = ConnectionPhase.CONNECTED,
+                                    serverOrigin = serverOrigin,
+                                    deviceName = deviceName,
+                                    retryInSeconds = 0,
+                                    hostVersion = hostVer,
+                                    plugins = plugins,
+                                    authFailure = null,
+                                    lastError = null,
+                                )
+                                true
+                            }
+                        }
+                        if (connected) {
+                            onConnected()
+                        }
                     } catch (e: Exception) {
                         if (disposed.get() || socketGen.get() != gen) return@launch
                         val msg = SecretRedactor.redact(e.message ?: "Handshake failed", listOf(token))
@@ -279,6 +287,11 @@ class SokamiRemoteSocketClient(
                         if (dataCode == "protocol.version_mismatch") {
                             synchronized(lifecycleLock) {
                                 if (!disposed.get() && socketGen.get() == gen) {
+                                    socketGen.incrementAndGet()
+                                    activeSocket = null
+                                    reconnectJob?.cancel()
+                                    probeJob?.cancel()
+                                    failAllPending(msg)
                                     _snapshot.value = RemoteConnectionSnapshot(
                                         phase = ConnectionPhase.DISCONNECTED,
                                         serverOrigin = serverOrigin,
@@ -290,10 +303,18 @@ class SokamiRemoteSocketClient(
                             }
                             runCatching { webSocket.close(1008, "Version mismatch") }
                         } else if (e is TimeoutCancellationException) {
-                            _snapshot.update { it.copy(lastError = msg) }
+                            synchronized(lifecycleLock) {
+                                if (!disposed.get() && socketGen.get() == gen) {
+                                    _snapshot.update { it.copy(lastError = msg) }
+                                }
+                            }
                             runCatching { webSocket.cancel() }
                         } else {
-                            _snapshot.update { it.copy(lastError = msg) }
+                            synchronized(lifecycleLock) {
+                                if (!disposed.get() && socketGen.get() == gen) {
+                                    _snapshot.update { it.copy(lastError = msg) }
+                                }
+                            }
                             runCatching { webSocket.close(1008, "Handshake failed") }
                         }
                     }
@@ -391,6 +412,9 @@ class SokamiRemoteSocketClient(
             }
 
             if (closeCode == WS_CLOSE_REVOKED) {
+                socketGen.incrementAndGet()
+                reconnectJob?.cancel()
+                probeJob?.cancel()
                 _snapshot.value = RemoteConnectionSnapshot(
                     phase = ConnectionPhase.DISCONNECTED,
                     serverOrigin = serverOrigin,
@@ -402,6 +426,9 @@ class SokamiRemoteSocketClient(
             }
 
             if (httpStatus == 401) {
+                socketGen.incrementAndGet()
+                reconnectJob?.cancel()
+                probeJob?.cancel()
                 val authReason = if (everConnected) AuthFailureReason.REVOKED else AuthFailureReason.UNAUTHORIZED
                 _snapshot.value = RemoteConnectionSnapshot(
                     phase = ConnectionPhase.DISCONNECTED,
@@ -414,6 +441,9 @@ class SokamiRemoteSocketClient(
             }
 
             if (httpStatus == 403) {
+                socketGen.incrementAndGet()
+                reconnectJob?.cancel()
+                probeJob?.cancel()
                 _snapshot.value = RemoteConnectionSnapshot(
                     phase = ConnectionPhase.DISCONNECTED,
                     serverOrigin = serverOrigin,
@@ -446,6 +476,8 @@ class SokamiRemoteSocketClient(
             if (disposed.get() || socketGen.get() != gen) return
             when (check.outcome) {
                 AuthCheckOutcome.UNAUTHORIZED -> {
+                    socketGen.incrementAndGet()
+                    reconnectJob?.cancel()
                     val authReason = if (everConnected) AuthFailureReason.REVOKED else AuthFailureReason.UNAUTHORIZED
                     _snapshot.value = RemoteConnectionSnapshot(
                         phase = ConnectionPhase.DISCONNECTED,
@@ -456,6 +488,8 @@ class SokamiRemoteSocketClient(
                     )
                 }
                 AuthCheckOutcome.FORBIDDEN_ORIGIN -> {
+                    socketGen.incrementAndGet()
+                    reconnectJob?.cancel()
                     _snapshot.value = RemoteConnectionSnapshot(
                         phase = ConnectionPhase.DISCONNECTED,
                         serverOrigin = serverOrigin,

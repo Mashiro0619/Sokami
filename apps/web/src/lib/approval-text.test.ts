@@ -20,7 +20,7 @@ test("every built-in command-parser danger reason is localized in Web zh-CN and 
   const extracted = new Set<string>();
   for (const m of section.matchAll(/reason:\s*"([^"]+)"/g)) extracted.add(String(m[1]));
   for (const m of section.matchAll(/\badd\("([^"]+)",\s*"(?:high|critical)"\)/g)) extracted.add(String(m[1]));
-  assert.equal(extracted.size, 19);
+  assert.equal(extracted.size, 20);
   for (const raw of extracted) {
     assert.notEqual(localizeWebDangerousReason(raw, tZh), raw, `missing Web zh-CN danger reason: ${raw}`);
     assert.ok(localizeWebDangerousReason(raw, tEn).length > 0);
@@ -42,6 +42,26 @@ test("Web approval localization handles high-risk commands, MCP, swarm, and cust
       tZh,
     ),
     "强制终止 Swarm 成员“worker-1”会永久丢弃其 worktree 未提交修改并删除分支。",
+  );
+  assert.equal(
+    localizeWebApprovalReason(
+      "High-risk command detected: Recursive forced deletion of root/home path",
+      tZh,
+      "critical",
+    ),
+    zhCN["approval.reason.criticalDanger"],
+  );
+  assert.equal(
+    localizeWebApprovalReason('Command targets path outside workspace ("../sensitive.txt")', tZh),
+    zhCN["approval.reason.outsideWorkspace"],
+  );
+  assert.equal(
+    localizeWebApprovalReason("Hook requested confirmation: DBA approval required", tZh),
+    "Hook requested confirmation: DBA approval required",
+  );
+  assert.equal(
+    localizeWebApprovalReason("UNC or Windows device path requires confirmation", tZh),
+    zhCN["approval.reason.unsafePathArg"],
   );
   assert.equal(localizeWebApprovalReason("Custom hook notice", tZh), "Custom hook notice");
 });

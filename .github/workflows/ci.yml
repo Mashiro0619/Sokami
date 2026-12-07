@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  desktop-web-check:
+    name: Desktop, Host & Web (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js from .node-version
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - name: Setup Python for docs link check
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint and check plugin boundaries
+        run: pnpm lint
+
+      - name: Typecheck all tsconfig programs
+        run: pnpm typecheck
+
+      - name: Run unit test suite
+        run: pnpm test
+
+      - name: Run bundled ACP extension tests
+        run: node --test extensions/acp/src/acp.test.ts
+
+      - name: Verify documentation links and anchors
+        shell: pwsh
+        run: python -I -X utf8 scripts/check-docs.py . (Join-Path $env:RUNNER_TEMP "docs-report.json") --skip-missing-references
+
+      - name: Build lightweight Web client
+        run: pnpm --filter @sokami/app-web run build
+
+      - name: Build Electron desktop app (main, host, preload, renderer)
+        run: pnpm build
+
+      - name: Generate and verify third-party license manifest
+        run: node scripts/generate-licenses.ts apps/desktop/out/renderer/licenses.json --strict
+
+  android-unit-test:
+    name: Android Unit Tests & Debug APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Grant execute permission to Gradle wrapper
+        run: chmod +x apps/android/gradlew
+
+      - name: Run unit tests across all Android modules and assemble debug APK
+        working-directory: apps/android
+        run: ./gradlew --no-daemon :core:testDebugUnitTest :remote:testDebugUnitTest :local-tools:testDebugUnitTest :local-agent:testDebugUnitTest :ui:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug

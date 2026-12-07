@@ -4,6 +4,8 @@ import com.mashiro.sokami.core.SecretRedactor
 import com.mashiro.sokami.core.UrlSecurity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -14,10 +16,13 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
+import okhttp3.CookieJar
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import java.util.concurrent.TimeUnit
 
 data class PairSuccess(
     val serverOrigin: String,
@@ -62,10 +67,28 @@ data class AuthCheckResult(
 
 /** HTTP endpoints of `@sokami/host-remote`: `/api/health`, `/api/auth-check`, `/api/pair`. */
 class RemotePairApi(
-    private val httpClient: OkHttpClient,
+    httpClient: OkHttpClient,
     private val json: Json = Json { ignoreUnknownKeys = true },
 ) {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+    private val client: OkHttpClient = httpClient.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .cookieJar(CookieJar.NO_COOKIES)
+        .callTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    private suspend inline fun <T> executeCancellable(req: Request, block: (Response) -> T): T {
+        val call = client.newCall(req)
+        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) call.cancel()
+        }
+        return try {
+            call.execute().use(block)
+        } finally {
+            cancelHandle?.dispose()
+        }
+    }
 
     suspend fun checkHealth(rawOrigin: String): Result<Int> = withContext(Dispatchers.IO) {
         try {
@@ -76,7 +99,8 @@ class RemotePairApi(
                 .header("Cache-Control", "no-store")
                 .get()
                 .build()
-            httpClient.newCall(req).execute().use { resp ->
+            executeCancellable(req) { resp ->
+                if (resp.code in 300..399) error("Unexpected redirect (HTTP ${resp.code})")
                 if (!resp.isSuccessful) error("HTTP ${resp.code}")
                 val body = json.parseToJsonElement(readBounded(resp.body?.byteStream())).jsonObject
                 if ((body["ok"] as? JsonPrimitive)?.booleanOrNull != true) error("Host health not ok")
@@ -97,9 +121,10 @@ class RemotePairApi(
                 .header("Cache-Control", "no-store")
                 .get()
                 .build()
-            httpClient.newCall(req).execute().use { resp ->
+            executeCancellable(req) { resp ->
                 when (resp.code) {
                     200 -> AuthCheckResult(AuthCheckOutcome.OK)
+                    in 300..399 -> AuthCheckResult(AuthCheckOutcome.NETWORK_ERROR)
                     401 -> AuthCheckResult(AuthCheckOutcome.UNAUTHORIZED)
                     403 -> AuthCheckResult(AuthCheckOutcome.FORBIDDEN_ORIGIN)
                     429 -> {
@@ -137,9 +162,10 @@ class RemotePairApi(
                     .header("Cache-Control", "no-store")
                     .post(payload.toRequestBody(jsonMedia))
                     .build()
-                httpClient.newCall(req).execute().use { resp ->
+                executeCancellable(req) { resp ->
                     val raw = readBounded(resp.body?.byteStream())
                     when (resp.code) {
+                        in 300..399 -> PairOutcome.Err(PairErrorKind.NETWORK, "Unexpected redirect (HTTP ${resp.code})")
                         429 -> {
                             val retry = resp.header("Retry-After")?.toIntOrNull()?.coerceIn(1, 600) ?: 60
                             PairOutcome.Err(PairErrorKind.RATE_LIMITED, "Rate limited", retry)

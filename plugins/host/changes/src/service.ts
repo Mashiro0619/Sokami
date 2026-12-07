@@ -287,7 +287,7 @@ interface ActiveTurnTrack {
 export interface ChangesServiceDeps {
   store: ChangesStore;
   sessions: Pick<SessionService, "getSummary" | "isRunning" | "appendContextMessage">;
-  rpc: Pick<RpcService, "notify">;
+  rpc: Pick<RpcService, "notifyOrigin">;
   scratchBaseDir: string;
   maxFileBytes?: number;
   diffTimeoutMs?: number;
@@ -689,107 +689,111 @@ export class ChangesService extends Service {
       });
     }
 
-    // 3. Persist blobs and compute net diff counts.
-    const fileRows: Omit<StoredChangeFileRow, "sessionId" | "turnId" | "updatedAt">[] = [];
-    for (const item of merged.values()) {
-      const display = displayRelative(item.path, track.canonicalCwd);
-      if (item.unstoredReason !== undefined) {
+    // 3. Persist blobs and compute net diff counts inside the per-session queue so concurrent
+    //    `session.rewound` / `deleteTurns` blob GC cannot race between `writeBlob` and `saveTurnChanges`.
+    await this.enqueueSession(info.sessionId, async () => {
+      if (this.deps.sessions.getSummary(info.sessionId) === undefined) return;
+      const fileRows: Omit<StoredChangeFileRow, "sessionId" | "turnId" | "updatedAt">[] = [];
+      for (const item of merged.values()) {
+        const display = displayRelative(item.path, track.canonicalCwd);
+        if (item.unstoredReason !== undefined) {
+          fileRows.push({
+            path: item.path,
+            display,
+            status: item.status,
+            beforeHash: null,
+            afterHash: null,
+            overrideHash: null,
+            beforeSize: null,
+            afterSize: null,
+            stored: false,
+            unstoredReason: item.unstoredReason,
+            binary: false,
+            additions: null,
+            deletions: null,
+            source: item.source,
+            state: "applied",
+          });
+          continue;
+        }
+
+        let stored = true;
+        let unstoredReason: UnstoredReason | null = null;
+        let beforeHash: string | null = null;
+        let afterHash: string | null = null;
+        let beforeSize: number | null = item.beforeBuf === null ? null : item.beforeBuf.byteLength;
+        let afterSize: number | null = item.afterBuf === null ? null : item.afterBuf.byteLength;
+
+        if (item.beforeBuf !== null) {
+          const saved = await this.deps.store.writeBlob(info.sessionId, item.beforeBuf);
+          if (saved.ok) {
+            beforeHash = saved.hash;
+            beforeSize = saved.size;
+          } else {
+            stored = false;
+            unstoredReason = saved.reason;
+          }
+        }
+        if (stored && item.afterBuf !== null) {
+          const saved = await this.deps.store.writeBlob(info.sessionId, item.afterBuf);
+          if (saved.ok) {
+            afterHash = saved.hash;
+            afterSize = saved.size;
+          } else {
+            stored = false;
+            unstoredReason = saved.reason;
+          }
+        }
+
+        if (stored && beforeHash === afterHash) continue;
+
+        let binary = false;
+        let additions: number | null = null;
+        let deletions: number | null = null;
+        if (stored) {
+          const diff = computeBufferDiff(display, item.beforeBuf, item.afterBuf, this.diffTimeoutMs);
+          if (diff.binary) {
+            binary = true;
+          } else {
+            additions = diff.additions;
+            deletions = diff.deletions;
+          }
+        }
+
         fileRows.push({
           path: item.path,
           display,
           status: item.status,
-          beforeHash: null,
-          afterHash: null,
+          beforeHash: stored ? beforeHash : null,
+          afterHash: stored ? afterHash : null,
           overrideHash: null,
-          beforeSize: null,
-          afterSize: null,
-          stored: false,
-          unstoredReason: item.unstoredReason,
-          binary: false,
-          additions: null,
-          deletions: null,
+          beforeSize,
+          afterSize,
+          stored,
+          unstoredReason,
+          binary,
+          additions,
+          deletions,
           source: item.source,
           state: "applied",
         });
-        continue;
       }
 
-      let stored = true;
-      let unstoredReason: UnstoredReason | null = null;
-      let beforeHash: string | null = null;
-      let afterHash: string | null = null;
-      let beforeSize: number | null = item.beforeBuf === null ? null : item.beforeBuf.byteLength;
-      let afterSize: number | null = item.afterBuf === null ? null : item.afterBuf.byteLength;
+      if (fileRows.length === 0 && track.shellCalls === 0) return;
 
-      if (item.beforeBuf !== null) {
-        const saved = await this.deps.store.writeBlob(info.sessionId, item.beforeBuf);
-        if (saved.ok) {
-          beforeHash = saved.hash;
-          beforeSize = saved.size;
-        } else {
-          stored = false;
-          unstoredReason = saved.reason;
-        }
-      }
-      if (stored && item.afterBuf !== null) {
-        const saved = await this.deps.store.writeBlob(info.sessionId, item.afterBuf);
-        if (saved.ok) {
-          afterHash = saved.hash;
-          afterSize = saved.size;
-        } else {
-          stored = false;
-          unstoredReason = saved.reason;
-        }
-      }
-
-      if (stored && beforeHash === afterHash) continue;
-
-      let binary = false;
-      let additions: number | null = null;
-      let deletions: number | null = null;
-      if (stored) {
-        const diff = computeBufferDiff(display, item.beforeBuf, item.afterBuf, this.diffTimeoutMs);
-        if (diff.binary) {
-          binary = true;
-        } else {
-          additions = diff.additions;
-          deletions = diff.deletions;
-        }
-      }
-
-      fileRows.push({
-        path: item.path,
-        display,
-        status: item.status,
-        beforeHash: stored ? beforeHash : null,
-        afterHash: stored ? afterHash : null,
-        overrideHash: null,
-        beforeSize,
-        afterSize,
-        stored,
-        unstoredReason,
-        binary,
-        additions,
-        deletions,
-        source: item.source,
-        state: "applied",
-      });
-    }
-
-    if (fileRows.length === 0 && track.shellCalls === 0) return;
-
-    this.deps.store.saveTurnChanges(
-      {
-        sessionId: info.sessionId,
-        turnId: info.turnId,
-        cwd: track.canonicalCwd,
-        trackedByGit,
-        shellCalls: track.shellCalls,
-        updatedAt: this.now(),
-      },
-      fileRows,
-    );
-    this.deps.rpc.notify("changes/updated", { sessionId: info.sessionId, turnId: info.turnId });
+      this.deps.store.saveTurnChanges(
+        {
+          sessionId: info.sessionId,
+          turnId: info.turnId,
+          cwd: track.canonicalCwd,
+          trackedByGit,
+          shellCalls: track.shellCalls,
+          updatedAt: this.now(),
+        },
+        fileRows,
+      );
+      this.deps.rpc.notifyOrigin("local", "changes/updated", { sessionId: info.sessionId, turnId: info.turnId });
+    });
   }
 
   private requireSession(sessionId: SessionId): void {
@@ -1048,7 +1052,12 @@ export class ChangesService extends Service {
         };
       }
 
-      // Phase 2: Re-verify symlink boundaries and write/unlink net pre-range bytes atomically.
+      // Phase 2: Re-verify turn state & symlink boundaries and write/unlink net pre-range bytes atomically.
+      if (this.deps.sessions.isRunning(sessionId)) {
+        throw new SokamiError(ChangesErrorCode.turnRunning, "cannot undo while a turn is running", {
+          details: { sessionId },
+        });
+      }
       const results: ChangeActionItemResult[] = [...preflightResults];
       const updatesByTurn = new Map<
         TurnId,
@@ -1133,6 +1142,12 @@ export class ChangesService extends Service {
             }
           }
 
+          if (this.deps.sessions.isRunning(sessionId)) {
+            throw new SokamiError(ChangesErrorCode.turnRunning, "cannot undo while a turn is running", {
+              details: { sessionId },
+            });
+          }
+
           try {
             if (targetBytes === null) {
               if (targetExists) await unlink(latest.row.path);
@@ -1171,7 +1186,7 @@ export class ChangesService extends Service {
         const now = this.now();
         for (const [turnId, updates] of updatesByTurn) {
           this.deps.store.recordFileStateUpdates(sessionId, turnId, "undo", force, updates, now);
-          this.deps.rpc.notify("changes/updated", { sessionId, turnId });
+          this.deps.rpc.notifyOrigin("local", "changes/updated", { sessionId, turnId });
         }
         if (changedDisplays.length > 0 && options?.skipContextNote !== true) {
           const fileList = changedDisplays
@@ -1348,7 +1363,12 @@ export class ChangesService extends Service {
         };
       }
 
-      // Phase 2: Commit backups & disk writes cleanly.
+      // Phase 2: Re-verify turn state before committing backups & disk writes cleanly.
+      if (this.deps.sessions.isRunning(sessionId)) {
+        throw new SokamiError(ChangesErrorCode.turnRunning, "cannot undo or redo while a turn is running", {
+          details: { sessionId, turnId },
+        });
+      }
       const results: ChangeActionItemResult[] = [...preflightResults];
       const updates: { path: string; state: "applied" | "reverted"; overrideHash: string | null }[] = [];
       const changedDisplays: string[] = [];
@@ -1441,6 +1461,12 @@ export class ChangesService extends Service {
             }
           }
 
+          if (this.deps.sessions.isRunning(sessionId)) {
+            throw new SokamiError(ChangesErrorCode.turnRunning, "cannot undo or redo while a turn is running", {
+              details: { sessionId, turnId },
+            });
+          }
+
           try {
             if (targetBytes === null) {
               if (targetExists) await unlink(row.path);
@@ -1486,7 +1512,7 @@ export class ChangesService extends Service {
               text: `The user manually ${verb} the following file(s) from turn ${turnId}:\n${fileList}${suffix}\nRe-read these files before making further assumptions or edits.`,
             });
           } finally {
-            this.deps.rpc.notify("changes/updated", { sessionId, turnId });
+            this.deps.rpc.notifyOrigin("local", "changes/updated", { sessionId, turnId });
           }
         }
       }

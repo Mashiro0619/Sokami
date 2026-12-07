@@ -58,7 +58,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     getTrustedProjects: () => ctx.settings.get("diagnostics.trustedProjects"),
     setTrustedProjects: (value) => ctx.settings.set("diagnostics.trustedProjects", value),
     notifyUpdated: (snapshot) => {
-      ctx.rpc.notify("diagnostics/updated", snapshot);
+      ctx.rpc.notifyOrigin("local", "diagnostics/updated", snapshot);
     },
   });
 

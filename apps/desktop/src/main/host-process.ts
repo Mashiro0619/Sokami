@@ -10,6 +10,9 @@ import { type CredentialCrypto, createPlatformEnd, type PlatformEnd } from "./pl
 /** How long the main process waits for the answer to `host/shutdown` before it ends the process. */
 export const HOST_SHUTDOWN_TIMEOUT_MS = 10_000;
 
+/** How long `stop()` waits for the `exit` event after `child.kill()` before force-killing & settling. */
+export const HOST_KILL_WAIT_TIMEOUT_MS = 3_000;
+
 const STDERR_LIMIT = 8192;
 
 /** The part of Electron's `UtilityProcess` the supervisor uses. */
@@ -42,6 +45,10 @@ export interface HostSupervisorOptions<P extends PortLike> {
   onBootStable?(): void;
   /** Called when a Host instance emits `host/activityChanged` (reset to empty on Host exit). */
   onActivityChanged?(summary: HostActivitySummary): void;
+  /** Optional OS-level process-tree force kill invoked if `child.kill()` fails to exit within `killTimeoutMs`. */
+  forceKillPid?(pid: number): void;
+  /** Optional override for post-kill exit wait timeout (defaults to `HOST_KILL_WAIT_TIMEOUT_MS`). */
+  killTimeoutMs?: number;
 }
 
 export interface ForceRestartOptions {
@@ -169,7 +176,37 @@ export function createHostSupervisor<P extends PortLike>(options: HostSupervisor
       if (outcome === "timeout") log.warn("host", "host shutdown timed out", { timeoutMs: HOST_SHUTDOWN_TIMEOUT_MS });
       // The Host never exits by itself after answering; a process that is already gone ignores the kill.
       running.child.kill();
-      await running.exited;
+      const killWaitMs = options.killTimeoutMs ?? HOST_KILL_WAIT_TIMEOUT_MS;
+      let killTimer: ReturnType<typeof setTimeout> | undefined;
+      const killOutcome = await Promise.race([
+        running.exited.then(() => "exited" as const),
+        new Promise<"timeout">((resolveKillTimeout) => {
+          killTimer = setTimeout(() => resolveKillTimeout("timeout"), killWaitMs);
+        }),
+      ]);
+      clearTimeout(killTimer);
+      if (killOutcome === "timeout") {
+        log.warn("host", "host did not exit after kill; forcing teardown", {
+          pid: running.child.pid ?? null,
+          timeoutMs: killWaitMs,
+        });
+        if (running.child.pid !== undefined) {
+          try {
+            options.forceKillPid?.(running.child.pid);
+          } catch {
+            // Best-effort OS process tree termination.
+          }
+        }
+        running.platform.close();
+        if (current === running) {
+          current = undefined;
+          setStatus(
+            running.failure === undefined
+              ? { state: "exited", code: null }
+              : { state: "exited", code: null, failure: running.failure },
+          );
+        }
+      }
     })();
     return running.stopping;
   }

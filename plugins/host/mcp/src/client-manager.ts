@@ -1,5 +1,7 @@
 // Single MCP server connection lifecycle: Stdio (with Win32 Job Object + env scrubbing) & Streamable HTTP (+ OAuth 2.1).
 
+import { lookup as dnsLookup } from "node:dns/promises";
+import { isIP } from "node:net";
 import { resolve as resolvePath } from "node:path";
 import { Client, type FetchLike, StreamableHTTPClientTransport, UnauthorizedError } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
@@ -38,8 +40,122 @@ export interface McpConnectionCallbacks {
 }
 
 const MAX_SCOPED_REDIRECTS = 5;
+const MAX_MCP_RESPONSE_BYTES = 32 * 1024 * 1024;
 const OAUTH_FINISH_TIMEOUT_MS = 30_000;
 const FOLLOWABLE_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+function stripIpBrackets(host: string): string {
+  return host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
+}
+
+function classifyIpAddress(raw: string): "public" | "loopback" | "private" | "metadata" {
+  const ip = stripIpBrackets(raw).split("%")[0]?.toLowerCase() ?? "";
+  if (ip === "::1") return "loopback";
+  if (ip === "::" || ip === "0:0:0:0:0:0:0:0") return "private";
+  if (ip.startsWith("::ffff:")) {
+    const tail = ip.slice(7);
+    if (isIP(tail) === 4) return classifyIpAddress(tail);
+    const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail);
+    if (hexMatch !== null) {
+      const hi = Number.parseInt(hexMatch[1] ?? "0", 16);
+      const lo = Number.parseInt(hexMatch[2] ?? "0", 16);
+      return classifyIpAddress(`${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`);
+    }
+    return "private";
+  }
+  if (ip.startsWith("fe80:") || ip.startsWith("fe9") || ip.startsWith("fea") || ip.startsWith("feb")) return "metadata";
+  if (ip.startsWith("fd00:ec2:")) return "metadata";
+  if (
+    ip.startsWith("fc") ||
+    ip.startsWith("fd") ||
+    ip.startsWith("64:ff9b:") ||
+    ip.startsWith("2002:") ||
+    ip.startsWith("2001:0:")
+  ) {
+    return "private";
+  }
+  const parts = ip.split(".");
+  if (parts.length === 4 && parts.every((p) => /^\d{1,3}$/.test(p))) {
+    const a = Number(parts[0]);
+    const b = Number(parts[1]);
+    const c = Number(parts[2]);
+    const d = Number(parts[3]);
+    if (a === 169 && b === 254) return "metadata";
+    if (a === 100 && b === 100 && c === 100 && d === 200) return "metadata";
+    if (a === 192 && b === 0 && c === 0 && d === 192) return "metadata";
+    if (a === 168 && b === 63 && c === 129 && d === 16) return "metadata";
+    if (a === 127) return "loopback";
+    if (a === 0 || a === 10) return "private";
+    if (a === 172 && b >= 16 && b <= 31) return "private";
+    if (a === 192 && b === 168) return "private";
+    if (a === 100 && b >= 64 && b <= 127) return "private";
+    if (a >= 224) return "private";
+  }
+  return "public";
+}
+
+function isLocalhostName(hostname: string): boolean {
+  const lower = stripIpBrackets(hostname).toLowerCase().replace(/\.+$/, "");
+  return lower === "localhost" || lower.endsWith(".localhost") || classifyIpAddress(lower) === "loopback";
+}
+
+async function assertSafeMcpTargetUrl(
+  targetUrl: URL,
+  configuredServerUrl: URL,
+  isRedirectHop: boolean,
+  prevProtocol?: string,
+): Promise<void> {
+  if (targetUrl.protocol !== "http:" && targetUrl.protocol !== "https:") {
+    throw new Error(`Blocked MCP request with disallowed protocol "${targetUrl.protocol}"`);
+  }
+  if (targetUrl.username !== "" || targetUrl.password !== "") {
+    throw new Error("Blocked MCP request containing embedded URL credentials");
+  }
+  if (isRedirectHop && prevProtocol === "https:" && targetUrl.protocol !== "https:") {
+    throw new Error("Blocked MCP HTTPS-to-HTTP redirect downgrade");
+  }
+  const host = stripIpBrackets(targetUrl.hostname).toLowerCase();
+  const configuredHost = stripIpBrackets(configuredServerUrl.hostname).toLowerCase();
+  const sameConfiguredHost = host === configuredHost;
+  const configuredIsLoopback = isLocalhostName(configuredHost);
+  const ipKind = isIP(host) !== 0 ? classifyIpAddress(host) : null;
+
+  const checkKind = (kind: "public" | "loopback" | "private" | "metadata", label: string): void => {
+    if (kind === "metadata") {
+      throw new Error(`Blocked MCP request to link-local/metadata address (${label})`);
+    }
+    if (kind === "loopback") {
+      if (sameConfiguredHost || configuredIsLoopback) return;
+      throw new Error(`Blocked MCP SSRF request to loopback address (${label})`);
+    }
+    if (kind === "private") {
+      if (sameConfiguredHost && !isRedirectHop) return;
+      throw new Error(`Blocked MCP SSRF request to private network address (${label})`);
+    }
+  };
+
+  if (ipKind !== null) {
+    checkKind(ipKind, host);
+    return;
+  }
+  if (host === "metadata.google.internal" || host === "metadata.goog" || host === "instance-data") {
+    throw new Error(`Blocked MCP request to metadata host "${host}"`);
+  }
+  if (isLocalhostName(host)) {
+    checkKind("loopback", host);
+    return;
+  }
+  // Resolve DNS to block public hostnames or redirects pointing at loopback / private / metadata IPs.
+  let records: Array<{ address: string }>;
+  try {
+    records = await dnsLookup(host, { all: true, verbatim: true });
+  } catch {
+    return; // Let fetch report DNS failure cleanly.
+  }
+  for (const rec of records) {
+    checkKind(classifyIpAddress(rec.address), rec.address);
+  }
+}
 
 function isStaticHeaderAllowedTarget(serverUrl: URL, targetUrl: URL): boolean {
   if (targetUrl.origin !== serverUrl.origin) return false;
@@ -92,14 +208,15 @@ function createOriginScopedFetch(
       return merged;
     };
 
-    const initialAllowStatic = staticEntries.length > 0 && isStaticHeaderAllowedTarget(serverUrl, currentUrl);
     const callerControlsRedirect = callerRedirect === "manual" || callerRedirect === "error";
-    const interceptRedirects = initialAllowStatic && !callerControlsRedirect;
+    const interceptRedirects = !callerControlsRedirect;
     let method = initialMethod ?? "GET";
     let body = initialBody;
     let crossedOrigin = false;
+    let prevProtocol: string | undefined;
 
     for (let hop = 0; hop <= MAX_SCOPED_REDIRECTS; hop += 1) {
+      await assertSafeMcpTargetUrl(currentUrl, serverUrl, hop > 0, prevProtocol);
       const allowStatic = staticEntries.length > 0 && isStaticHeaderAllowedTarget(serverUrl, currentUrl);
       const nextInit: RequestInit = {
         ...restInit,
@@ -114,6 +231,13 @@ function createOriginScopedFetch(
             : { redirect: callerRedirect }),
       };
       const res = await fetch(currentUrl, nextInit);
+      const declaredLen = res.headers.get("content-length");
+      if (declaredLen !== null && /^\d+$/.test(declaredLen.trim())) {
+        if (Number(declaredLen.trim()) > MAX_MCP_RESPONSE_BYTES) {
+          await res.body?.cancel().catch(() => {});
+          throw new Error(`MCP server response exceeded ${MAX_MCP_RESPONSE_BYTES} byte limit`);
+        }
+      }
       if (!interceptRedirects || !FOLLOWABLE_REDIRECT_STATUSES.has(res.status)) {
         return res;
       }
@@ -123,6 +247,7 @@ function createOriginScopedFetch(
       }
       await res.body?.cancel().catch(() => {});
       const nextUrl = new URL(location, currentUrl);
+      prevProtocol = currentUrl.protocol;
       if (nextUrl.origin !== currentUrl.origin) {
         crossedOrigin = true;
       }

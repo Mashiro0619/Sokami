@@ -33,6 +33,7 @@ packages/ui-desktop/
       rich-blocks.tsx        离线 KaTeX 数学公式、严格模式 Mermaid 图表（含 XML DOM SVG 清洗）与沙箱 Artifact 预览块
       row-error.tsx
       setting-row.tsx
+      sokami-logo.tsx        官方纯代码 `>_<` 品牌矢量标志（`glyph` 裸符号 / `tile` 无框素纸白瓷砖）
       subagent-orb.tsx
       trust-banner.tsx
       ui-provider.tsx
@@ -82,6 +83,7 @@ packages/ui-desktop/
 | `@sokami/ui-desktop/composed/rich-blocks` | `MermaidBlock`、`MathFenceBlock`、`ArtifactPreviewCard` |
 | `@sokami/ui-desktop/composed/row-error` | `RowError` |
 | `@sokami/ui-desktop/composed/setting-row` | `SettingGroup`、`SettingRow` |
+| `@sokami/ui-desktop/composed/sokami-logo` | `SokamiLogo` |
 | `@sokami/ui-desktop/composed/subagent-orb` | `SubagentOrb` |
 | `@sokami/ui-desktop/composed/trust-banner` | `TrustBanner` |
 | `@sokami/ui-desktop/composed/ui-provider` | `UiProvider` |
@@ -343,7 +345,7 @@ toast 在所有层之上：Sonner 自带的样式给容器 `z-index: 999999999`�
 
 | 状态 | 主区、卡片、浮层里 | 侧栏里 |
 |---|---|---|
-| 默认 | 文字 `text-foreground` | 文字 `text-sidebar-foreground/80` |
+| 默认 | 文字 `text-foreground` | 文字 `text-sidebar-foreground`（分组标题 `text-sidebar-foreground/70`） |
 | 悬停 | `hover:bg-muted` | `hover:bg-muted` |
 | 选中 | `bg-accent text-accent-foreground` | `bg-sidebar-accent text-sidebar-accent-foreground` |
 | 选中并悬停 | 选中的填充不变 | 选中的填充不变 |

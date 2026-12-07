@@ -9,6 +9,7 @@ import {
   type PermissionRuleId,
   type ProjectId,
   type SessionId,
+  SokamiError,
 } from "@sokami/contracts";
 import { z } from "zod";
 import { PERMISSION_MODES, type PermissionMode } from "./protocol.ts";
@@ -102,9 +103,25 @@ export function registerPermissionsRpc(ctx: Context, service: PermissionService)
   ctx.rpc.method("permission/setMode", {
     params: setModeSchema,
     allowRemote: true,
-    handler: ({ sessionId: sid, mode }) => ({
-      mode: service.setMode(mode, sid),
-    }),
+    handler: ({ sessionId: sid, mode }, call) => {
+      if (call.origin === "remote") {
+        if (sid === undefined) {
+          throw new SokamiError(
+            "permission.forbidden",
+            "Global default permission mode can only be changed from local connections.",
+          );
+        }
+        if (mode === "full_access") {
+          throw new SokamiError(
+            "permission.forbidden",
+            "Full access permission mode can only be enabled from local connections.",
+          );
+        }
+      }
+      return {
+        mode: service.setMode(mode, sid),
+      };
+    },
   });
 
   ctx.rpc.method("permission/listRules", {
@@ -145,8 +162,8 @@ export function registerPermissionsRpc(ctx: Context, service: PermissionService)
   ctx.rpc.method("approval/respond", {
     params: respondApprovalSchema,
     allowRemote: true,
-    handler: (params) => {
-      service.respondApproval(params);
+    handler: (params, call) => {
+      service.respondApproval(params, { origin: call.origin });
       return {};
     },
   });
@@ -163,7 +180,13 @@ export function registerPermissionsRpc(ctx: Context, service: PermissionService)
   ctx.rpc.method("plan/respond", {
     params: respondPlanSchema,
     allowRemote: true,
-    handler: (params) => {
+    handler: (params, call) => {
+      if (call.origin === "remote" && params.nextMode === "full_access") {
+        throw new SokamiError(
+          "permission.forbidden",
+          "Full access permission mode can only be enabled from local connections.",
+        );
+      }
       service.respondPlan(params);
       return {};
     },

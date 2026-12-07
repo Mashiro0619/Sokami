@@ -232,7 +232,7 @@ export class ToolService extends Service {
       return fail("Tool execution was cancelled before starting.", "interrupted", false, false);
 
     const describe = (currentArgs: JsonObject): ToolTargetDescriptor =>
-      tool.describeTarget?.(currentArgs, execCtx.cwd) ?? {
+      tool.describeTarget?.(currentArgs, execCtx.cwd, execCtx.sessionId) ?? {
         kind: tool.category === "execute" ? "shell_command" : tool.category === "write" ? "write_file" : "meta",
         summary: `${tool.name}(${JSON.stringify(currentArgs).slice(0, 120)})`,
       };

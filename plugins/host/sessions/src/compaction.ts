@@ -411,6 +411,10 @@ export async function runSessionCompaction(
   const { store, models, rpc, now } = deps;
   const summary = store.requireSummary(input.sessionId);
   const events = store.events(input.sessionId);
+  const maxRewindSeqBefore = events.reduce(
+    (max, evt) => (evt.type === "session.rewound" && evt.seq > max ? evt.seq : max),
+    0,
+  );
   const afterTurnId = findLastTurnId(events);
 
   const sessionModel = models.getModel(summary.modelId);
@@ -693,6 +697,77 @@ export async function runSessionCompaction(
   }
 
   const endTime = now();
+  const latestSummary = store.summary(input.sessionId);
+  if (latestSummary === undefined) {
+    return {
+      id: itemId,
+      afterTurnId,
+      ...(afterFork ? { afterFork: true as const } : {}),
+      afterSeq: reqWrite.result.seq,
+      firstKeptSeq,
+      status: "interrupted",
+      trigger: input.trigger,
+      mode,
+      summary: "",
+      readFiles: tracked.readFiles,
+      modifiedFiles: tracked.modifiedFiles,
+      tokensBefore,
+      createdAt: startTime,
+      completedAt: endTime,
+    };
+  }
+  const latestEvents = store.events(input.sessionId);
+  const maxRewindSeqAfter = latestEvents.reduce(
+    (max, evt) => (evt.type === "session.rewound" && evt.seq > max ? evt.seq : max),
+    0,
+  );
+  if (maxRewindSeqAfter > maxRewindSeqBefore) {
+    const requestStillActive = projectActiveEvents(latestEvents).some(
+      (evt) => evt.type === "compaction.requested" && evt.body.itemId === itemId,
+    );
+    let afterSeq = reqWrite.result.seq;
+    if (requestStillActive) {
+      const doneWrite = store.write(input.sessionId, endTime, (append) =>
+        append({
+          type: "compaction.completed",
+          turnId: null,
+          body: {
+            itemId,
+            summary: "",
+            firstKeptSeq,
+            readFiles: tracked.readFiles,
+            modifiedFiles: tracked.modifiedFiles,
+            promptUsed,
+            status: "interrupted",
+            tokensBefore,
+            ...(totalUsage === undefined ? {} : { usage: totalUsage }),
+          },
+        }),
+      );
+      afterSeq = doneWrite.result.seq;
+    }
+    const supersededEntry: CompactionEntry = {
+      id: itemId,
+      afterTurnId,
+      ...(afterFork ? { afterFork: true as const } : {}),
+      afterSeq,
+      firstKeptSeq,
+      status: "interrupted",
+      trigger: input.trigger,
+      mode,
+      summary: "",
+      readFiles: tracked.readFiles,
+      modifiedFiles: tracked.modifiedFiles,
+      tokensBefore,
+      createdAt: startTime,
+      completedAt: endTime,
+    };
+    if (requestStillActive) {
+      notifyCompactionAndStats(rpc, store, input.sessionId, supersededEntry, totalUsage !== undefined);
+    }
+    return supersededEntry;
+  }
+
   const summaryText = extractSummaryText(output);
 
   const status: "completed" | "failed" | "interrupted" =

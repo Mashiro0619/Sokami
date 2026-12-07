@@ -94,13 +94,13 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     },
     getDefaultShell: () => ctx.settings.get("terminals.defaultShell"),
     now: Date.now,
-    onData: (terminalId, data) => ctx.rpc.notify("terminal/data", { terminalId, data }),
+    onData: (terminalId, data) => ctx.rpc.notifyOrigin("local", "terminal/data", { terminalId, data }),
     onExit: (terminalId, exitCode) => {
-      ctx.rpc.notify("terminal/exit", { terminalId, exitCode });
+      ctx.rpc.notifyOrigin("local", "terminal/exit", { terminalId, exitCode });
       notifyActivity();
     },
     onUpdated: (terminal) => {
-      ctx.rpc.notify("terminal/updated", { terminal });
+      ctx.rpc.notifyOrigin("local", "terminal/updated", { terminal });
       notifyActivity();
     },
     logWarn: (message, fields) => logger.warn(message, fields),

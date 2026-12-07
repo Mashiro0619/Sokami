@@ -4,7 +4,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 import { type BackgroundJobId, newId, type SessionId } from "@sokami/contracts";
-import { attachProcessTreeGuard, type ProcessTreeGuard } from "@sokami/process-tree";
+import { attachProcessTreeGuard, type ProcessTreeGuard, scrubbedChildEnv } from "@sokami/process-tree";
 import {
   type BackgroundJobInfo,
   type BackgroundJobStatus,
@@ -207,14 +207,31 @@ export function createShellJobManager(options: ShellJobManagerOptions = {}): She
         return { kind: "aborted", output: "", shell: invocation.kind, durationMs: 0 };
       }
 
+      const childEnv = scrubbedChildEnv(
+        invocation.env === undefined
+          ? undefined
+          : (Object.fromEntries(
+              Object.entries(invocation.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
+            ) as Record<string, string>),
+      );
+      let childExited = false;
       const child = spawn(invocation.executable, invocation.args, {
         cwd: request.cwd,
-        ...(invocation.env === undefined ? {} : { env: invocation.env }),
+        env: childEnv,
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
         detached: process.platform !== "win32",
       });
-      const guard = attachProcessTreeGuard(child.pid, options.warn === undefined ? undefined : { warn: options.warn });
+      child.once("exit", () => {
+        childExited = true;
+      });
+      child.once("error", () => {
+        childExited = true;
+      });
+      const guard = attachProcessTreeGuard(child.pid, {
+        isExited: () => childExited,
+        ...(options.warn === undefined ? {} : { warn: options.warn }),
+      });
 
       const jobId = newId("job", startedAt);
       let resolveDone!: () => void;

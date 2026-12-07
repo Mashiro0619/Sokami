@@ -74,12 +74,26 @@ class KeystoreSecretStore(
     }
 
     override fun encrypt(plaintext: String): String = synchronized(lock) {
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
-        val iv = cipher.iv
-        require(iv.size == SecretStore.GCM_IV_BYTES) { "Unexpected GCM IV length: ${iv.size}" }
-        val ct = cipher.doFinal(plaintext.toByteArray(StandardCharsets.UTF_8))
-        "${SecretStore.PREFIX}${urlNoPadEncoder.encodeToString(iv)}:${urlNoPadEncoder.encodeToString(ct)}"
+        try {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+            val iv = cipher.iv
+            if (iv == null || iv.size != SecretStore.GCM_IV_BYTES) {
+                throw KeyLostException("Unexpected GCM IV length: ${iv?.size ?: -1}")
+            }
+            val ct = cipher.doFinal(plaintext.toByteArray(StandardCharsets.UTF_8))
+            "${SecretStore.PREFIX}${urlNoPadEncoder.encodeToString(iv)}:${urlNoPadEncoder.encodeToString(ct)}"
+        } catch (e: KeyLostException) {
+            throw e
+        } catch (e: GeneralSecurityException) {
+            throw KeyLostException("Keystore encryption failed", e)
+        } catch (e: ProviderException) {
+            throw KeyLostException("Keystore hardware provider error", e)
+        } catch (e: IllegalArgumentException) {
+            throw KeyLostException("Keystore encryption rejected input", e)
+        } catch (e: IllegalStateException) {
+            throw KeyLostException("Keystore cipher invalid state", e)
+        }
     }
 
     override fun decrypt(blob: String): String = synchronized(lock) {

@@ -5,7 +5,7 @@
   "license": "MIT",
   "packageManager": "pnpm@12.21.0",
   "engines": {
-    "node": "24.22.2"
+    "node": "24.23.0"
   },
   "scripts": {
     "dev": "node scripts/run-app.ts dev",

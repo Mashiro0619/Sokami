@@ -106,6 +106,7 @@ interface ApprovalWaiter {
   externalChoices?: readonly ExternalApprovalChoice[];
   sessionAllowDirs?: { dirs: string[]; access: "read" | "write" | "any" };
   pathAccess?: "read" | "write";
+  commandTokens?: readonly string[];
   resolve(result: { decision: ApprovalDecision | "cancelled"; choiceId?: string; reason?: string }): void;
 }
 
@@ -218,6 +219,17 @@ const MODE_LABELS_FOR_MODEL: Record<PermissionMode, string> = {
   auto_review: "Auto Review (Guardian automatically reviews sensitive actions and shell commands)",
   full_access: "Full Access (broad workspace and command access enabled)",
 };
+
+const RISK_LEVEL_RANK: Readonly<Record<RiskLevel, number>> = {
+  low: 0,
+  medium: 1,
+  high: 2,
+  critical: 3,
+};
+
+function maxRiskLevel(a: RiskLevel, b: RiskLevel): RiskLevel {
+  return RISK_LEVEL_RANK[a] >= RISK_LEVEL_RANK[b] ? a : b;
+}
 
 /** Strips glob wildcards from a path argument so the base directory can still be boundary-checked cleanly. */
 function stripTrailingWildcardPath(rawArg: string): string {
@@ -453,14 +465,27 @@ export class PermissionService extends Service {
     };
   }
 
-  respondApproval(input: {
-    approvalId: ApprovalId;
-    decision: ApprovalDecision;
-    choiceId?: string;
-    ruleScope?: PermissionRuleScope;
-    customPrefix?: string[];
-    reason?: string;
-  }): void {
+  respondApproval(
+    input: {
+      approvalId: ApprovalId;
+      decision: ApprovalDecision;
+      choiceId?: string;
+      ruleScope?: PermissionRuleScope;
+      customPrefix?: string[];
+      reason?: string;
+    },
+    options?: { readonly origin?: "local" | "remote" },
+  ): void {
+    const isRemote = options?.origin === "remote";
+    if (
+      isRemote &&
+      (input.decision === "allow_always" || input.ruleScope === "global" || input.customPrefix !== undefined)
+    ) {
+      throw new SokamiError(
+        "permission.forbidden",
+        "Permanent always-allow rules and custom command prefixes can only be created from local connections.",
+      );
+    }
     const waiter = this.pendingApprovals.get(input.approvalId);
     if (waiter === undefined) {
       throw new SokamiError(PermissionErrorCode.notFound, "Pending approval not found", {
@@ -494,6 +519,12 @@ export class PermissionService extends Service {
         throw new SokamiError(PermissionErrorCode.invalidPattern, "No matching external approval choice", {
           details: { approvalId: input.approvalId, decision: input.decision },
         });
+      }
+      if (isRemote && chosen.kind === "allow_always") {
+        throw new SokamiError(
+          "permission.forbidden",
+          "Permanent external approval choices can only be granted from local connections.",
+        );
       }
       const auditDecision: ApprovalDecision =
         chosen.kind === "reject" ? "deny" : chosen.kind === "allow_always" ? "allow_always" : "allow_once";
@@ -532,6 +563,26 @@ export class PermissionService extends Service {
             PermissionErrorCode.bannedPrefix,
             "This command cannot be saved as an overly broad always-allow rule.",
           );
+        }
+        if (input.customPrefix !== undefined) {
+          const expectedTokens = waiter.commandTokens;
+          const minLen = pending.suggestedPrefix?.length ?? 1;
+          const matchesPending =
+            expectedTokens !== undefined &&
+            expectedTokens.length > 0 &&
+            prefix.length >= minLen &&
+            prefix.length <= expectedTokens.length &&
+            prefix.every((tok, idx) => {
+              const target = expectedTokens[idx];
+              if (target === undefined) return false;
+              return idx === 0 ? tok.toLowerCase() === target.toLowerCase() : tok === target;
+            });
+          if (!matchesPending) {
+            throw new SokamiError(
+              PermissionErrorCode.invalidPattern,
+              "Custom command prefix must be a strict prefix of the pending command.",
+            );
+          }
         }
         const scope: PermissionRuleScope = input.ruleScope ?? (projectId !== null ? "project" : "global");
         this.deps.store.addRule(
@@ -1360,7 +1411,8 @@ export class PermissionService extends Service {
           toolName,
           summary,
           riskLevel: "medium",
-          reason: `Browser interaction "${summary}" requires confirmation (${guardianSummary})`,
+          reason: `Browser interaction "${summary}" requires confirmation (${guardianSummary.rationale})`,
+          guardian: guardianSummary,
           sessionKey,
           canAlwaysAllow: false,
         }),
@@ -1635,7 +1687,7 @@ export class PermissionService extends Service {
           toolName,
           summary,
           mcpServer,
-          riskLevel: guardianSummary.riskLevel,
+          riskLevel: maxRiskLevel(riskLevel, guardianSummary.riskLevel),
           ...(isDestructive ? { dangerousReason: `Destructive MCP tool on server "${mcpServer}"` } : {}),
           reason,
           guardian: guardianSummary,
@@ -1919,7 +1971,7 @@ export class PermissionService extends Service {
           toolName,
           summary,
           paths: resolvedPaths,
-          riskLevel: guardianSummary.riskLevel,
+          riskLevel: maxRiskLevel(riskLevel, guardianSummary.riskLevel),
           reason,
           guardian: guardianSummary,
           sessionKey,
@@ -2156,7 +2208,21 @@ export class PermissionService extends Service {
       protectedCwdReason === undefined &&
       !outsideWorkspaceCwd;
 
-    if (mode === "auto_review" && this.resolveGuardianModelId(sessionModelId) !== undefined) {
+    const commandTokens =
+      canSuggestPrefix && !analysis.opaque && analysis.segments.length === 1
+        ? (() => {
+            const seg = analysis.segments[0];
+            if (seg === undefined || seg.tokens.length === 0) return undefined;
+            return [seg.executable, ...seg.tokens.slice(1)];
+          })()
+        : undefined;
+
+    // Static `critical` destructive commands NEVER auto-allow via Guardian; force mandatory manual approval.
+    if (
+      mode === "auto_review" &&
+      riskLevel !== "critical" &&
+      this.resolveGuardianModelId(sessionModelId) !== undefined
+    ) {
       const extraReasons = [
         ...analysis.danger.reasons,
         ...(safeReadPathIssue === undefined ? [] : [safeReadPathIssue]),
@@ -2177,13 +2243,14 @@ export class PermissionService extends Service {
           toolName,
           summary,
           command,
-          riskLevel: guardianSummary.riskLevel,
+          riskLevel: maxRiskLevel(riskLevel, guardianSummary.riskLevel),
           ...(analysis.danger.dangerous ? { dangerousReason: analysis.danger.reasons.join("; ") } : {}),
           reason,
           guardian: guardianSummary,
           ...(canSuggestPrefix && analysis.suggestedPrefix !== null
             ? { suggestedPrefix: analysis.suggestedPrefix }
             : {}),
+          ...(commandTokens === undefined ? {} : { commandTokens }),
           sessionKey: analysis.sessionKey,
           canAlwaysAllow: canSuggestPrefix,
         }),
@@ -2200,6 +2267,7 @@ export class PermissionService extends Service {
       ...(analysis.danger.dangerous ? { dangerousReason: analysis.danger.reasons.join("; ") } : {}),
       reason,
       ...(canSuggestPrefix && analysis.suggestedPrefix !== null ? { suggestedPrefix: analysis.suggestedPrefix } : {}),
+      ...(commandTokens === undefined ? {} : { commandTokens }),
       sessionKey: analysis.sessionKey,
       canAlwaysAllow: canSuggestPrefix,
     });
@@ -2391,6 +2459,7 @@ export class PermissionService extends Service {
     reason: string;
     guardian?: GuardianReviewSummary;
     suggestedPrefix?: string[];
+    commandTokens?: readonly string[];
     sessionKey: string;
     canAlwaysAllow: boolean;
     isForceAsk?: boolean;
@@ -2467,6 +2536,7 @@ export class PermissionService extends Service {
                 isForceAsk: input.isForceAsk === true,
                 ...(input.sessionAllowDirs === undefined ? {} : { sessionAllowDirs: input.sessionAllowDirs }),
                 ...(input.pathAccess === undefined ? {} : { pathAccess: input.pathAccess }),
+                ...(input.commandTokens === undefined ? {} : { commandTokens: input.commandTokens }),
                 resolve,
               }),
               onAbort: () => {

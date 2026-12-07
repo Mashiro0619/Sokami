@@ -61,19 +61,22 @@ default-src 'self';
 script-src 'self';
 style-src 'self' 'unsafe-inline';
 img-src 'self' data:;
+font-src 'self';
 object-src 'none';
-frame-src 'none';
+frame-src 'self' sokami-artifact:;
 base-uri 'none';
 form-action 'none'
 ```
 
 | 指令 | 结果 |
 |---|---|
-| `default-src 'self'` | 没有单独列出的资源类型（连接、字体、媒体、Worker）只能来自页面自己的源。渲染进程因此发不出任何到外部地址的 `fetch`、`XMLHttpRequest` 和 WebSocket 请求 |
+| `default-src 'self'` | 没有单独列出的资源类型（连接、媒体、Worker）只能来自页面自己的源。渲染进程因此发不出任何到外部地址的 `fetch`、`XMLHttpRequest` 和 WebSocket 请求 |
 | `script-src 'self'` | 只运行随应用打包的脚本：没有内联脚本，没有 `eval`，没有远程脚本。不需要 `'wasm-unsafe-eval'`：代码高亮用 Shiki 的 JavaScript 正则引擎，不用 WebAssembly |
-| `style-src 'self' 'unsafe-inline'` | 样式表来自应用自己。允许内联样式，因为 Sonner 在运行时插入一个 `<style>` 标签，组件库写 `style` 属性。要收紧时改为引入 `sonner/dist/styles.css`（[toast](../../packages/ui-desktop/README.md#toast)） |
+| `style-src 'self' 'unsafe-inline'` | 样式表来自应用自己。允许内联样式，因为 Sonner、KaTeX 与组件库在运行时写入 `style` 属性或内联样式 |
 | `img-src 'self' data:` | 图片只能是打包的资源或 `data:` 地址。不放开 `http:` 和 `https:`：模型输出里的远程图片即使绕过了界面的规则也不会被加载 |
-| `object-src 'none'`、`frame-src 'none'` | 没有插件内容，没有内嵌框架 |
+| `font-src 'self'` | 字体仅允许随包分发的离线字体（Geist / KaTeX 字体等），不访问远程 CDN |
+| `object-src 'none'` | 禁止插件内容 |
+| `frame-src 'self' sokami-artifact:` | 仅允许同源及主进程托管的隔离 Artifact 协议 `sokami-artifact://sandbox/`（绝不放行 `allow-same-origin` 或任意外站 iframe） |
 | `base-uri 'none'`、`form-action 'none'` | 被注入的 `<base>` 和表单提交不起作用 |
 
 开发模式为热更新放宽一项：`script-src` 加 `'unsafe-inline'`，因为 `@vitejs/plugin-react` 往页面里插一段内联脚本。热更新的 WebSocket 连的是开发服务器自己，`'self'` 已经允许。放宽的版本只出现在开发服务器给出的页面里，由构建配置改写，不进入打包产物。
@@ -83,10 +86,11 @@ form-action 'none'
 这些是界面一侧的规则，细节在 [conversation](../../plugins/desktop/conversation/README.md#助手消息)。
 
 - 不执行原始 HTML。Markdown 渲染器关掉原始 HTML 的解析，模型输出里的标签按文字显示。
-- 模型输出、模型服务的错误文本、用户输入都不交给 `dangerouslySetInnerHTML`、`innerHTML` 或 `eval`。
+- 模型输出、模型服务的错误文本、用户输入都不直接交给未净化的 `innerHTML` 或 `eval`。
 - 只有 `http:` 和 `https:` 的链接可以点开，其他协议的链接显示成普通文字。悬停或聚焦时显示完整的真实地址。点击后经 `ctx.native` 交给系统浏览器，页面本身不跳转。
-- 图片不加载，显示成链接“图片：{alt}”。图片地址会让应用在用户不知情时向任意服务器发请求，地址里还可以带上对话内容。
-- 数学公式和 Mermaid 不渲染，显示源码。
+- 远程图片不自动加载，显示成链接“图片：{alt}”；仅本地暂存/随包资源与受控 `data:` 图片可预览，避免向任意服务器发起隐式请求。
+- 离线 **KaTeX** 数学公式与 **Mermaid** 图表在客户端渲染：Mermaid 启用严格模式并在 `secure` 中锁定 `themeCSS` 与 `fontFamily`，生成的 SVG 经 `SVG_NAMESPACE` + 元素/属性/URL 引用白名单严格净化，剥离 `<style>` 危险属性与外链 `<a>`（`href`/`target`/`download`/`ping`）。
+- HTML / SVG 交互式 **Artifact** 预览通过主进程托管的内存 LRU 自定义协议 `sokami-artifact://sandbox/<32hex>.html` 承载，并附带独立 HTTP `Content-Security-Policy` 响应头（统一禁止 `worker-src 'none'; child-src 'none'` 并强制 `sandbox` / HTML 模式 `sandbox allow-scripts`，绝不开启 `allow-same-origin`）；默认离线（`connect-src 'none'`），仅在用户显式放行外链时放宽至 `https:` 并受 `defaultSession.webRequest` 守卫（见下节）。
 
 CSP、导航限制和主进程对链接的校验是第二道防线：界面的规则被绕过时，脚本仍然不能执行，页面仍然不能跳走，远程图片仍然不能加载。
 
@@ -104,10 +108,18 @@ CSP、导航限制和主进程对链接的校验是第二道防线：界面的�
 
 ### 权限请求
 
-- 主进程在 `session.defaultSession` 上同时设置 `setPermissionRequestHandler` 和 `setPermissionCheckHandler`，默认全部拒绝：摄像头、麦克风、定位、通知、屏幕捕获、读剪贴板、USB、HID、串口、`openExternal` 等。
-- 唯一放行的是 `clipboard-sanitized-write`，并且只给页面自己的源的主框架：“复制”按钮用 `navigator.clipboard.writeText` 写剪贴板。
+- 主进程在 `session.defaultSession` 上同时设置 `setPermissionRequestHandler` 和 `setPermissionCheckHandler`，默认全部拒绝：摄像头、麦克风、定位、通知、屏幕捕获、读剪贴板、USB、HID、串口、`openExternal` 等；同时显式拦截并结算 `select-hid-device`、`select-usb-device`、`select-serial-port`、`select-client-certificate` 与 `select-bluetooth-device` 回调，防止选择器悬挂。
+- 主进程在 `session.defaultSession.webRequest` 上对全部源自渲染进程（`webContentsId !== undefined`）的外联请求执行 fail-closed 拦截：仅允许 `https:`，拒绝 `localhost`/私网/链路本地/云元数据 IP 与直连异步 DNS 解析命中的受限地址，并剥离 `Cookie` / `Set-Cookie`。
+- 唯一放行的权限是 `clipboard-sanitized-write`，并且只给页面自己的源的主框架：“复制”按钮用 `navigator.clipboard.writeText` 写剪贴板。
 - 读剪贴板（`clipboard-read`）不放行。粘贴走系统的粘贴操作，不需要这个权限。
 - 这两个处理函数是必需的：不设置时 Electron 批准所有权限请求。
+
+### 内置隔离浏览器（`WebContentsView`）
+
+- 内置浏览器不使用 `<webview>`，而是由主进程 `browser-manager.ts` 在独立 Electron 会话分区（临时槽位或持久分区，均无 `window.sokami` preload 桥接）中创建 `WebContentsView`。
+- `onBeforeRequest` 执行协议与 SSRF/元数据地址检查（含带 TTL 的异步 DNS 缓存、超时与在途去重，并向 `resolveProxy` 传入真实目标 URL），同时放行 `chrome-error://`、`devtools://` 与 `chrome-devtools://` 内部视图；同样结算登录、客户端证书、HID/USB/串口与蓝牙选择器回调。
+- `browser_eval` 通过主进程 CDP `Runtime.evaluate` 执行并在 Node 侧格式化返回值（免疫页面原型链篡改），超时后调用 `Runtime.terminateExecution` 终止卡死脚本（必要时 `forcefullyCrashRenderer`）；`browser_act` 在串行队列 `runTabSerial` 内复核 `expectedOrigin` 与 `approvedPersistent`，未知标签页 fail-closed 要求确认。
+- Windows 非 NSIS 安装态（解包目录或便携目录）若缺少 AppContainer 沙箱账号 `S-1-15-2-2` 的只读执行（RX）ACL，Chromium 渲染器可能以 `-2147483645` 崩溃；主进程在启动时异步检测并记录告警，在崩溃提示中给出 ACL 修复指引。
 
 ## preload 接口
 
@@ -155,7 +167,11 @@ preload 一侧：
 - 主进程不含业务逻辑。它只响应两类调用：preload 接口，以及平台连接上 Host 发来的 `platform/*` 请求。
 - 平台连接的端口只交给 Host 进程，页面拿不到。
 - 应用不向系统登记自己的 URL 协议。`sokami://` 只在应用内部用来加载页面；第二个实例带来的命令行参数不被解释成命令或地址。
-- Host 不监听网络端口、命名管道或本地套接字。连接只来自主进程交给它的端口，本机的其他进程和网页都连不上（[通信协议](protocol.md#连接)）。
+- 桌面默认配置下 Host 不监听网络端口、命名管道或本地套接字，连接仅来自主进程交付的 MessagePort（[通信协议](protocol.md#连接)）。
+- 仅当用户在桌面设置中显式启用远程访问，或以 `--enable-remote` 启动无界面 Host（`apps/host/src/headless.ts`）时，[`remote`](../../plugins/host/remote/README.md) 才会开启 HTTP/WS 监听（默认仅绑定 `127.0.0.1:7420`，支持一次性 8 位配对码、Bearer 设备令牌与 WS `4001` 吊销）。远程连接与本地连接通过 RPC `origin` 严格区分：12 个本地专属 Host 插件经 `notifyOrigin("local", ...)` 仅向本地推送通知；远程 `permission/setMode` 禁止修改全局模式或切入 `full_access`；远程 `plan/respond` 禁止 `full_access`；远程 `approval/respond` 禁止 `allow_always`、`global`、`customPrefix` 与外部 `allow_always`；远程 `turn/start` 与 `turn/enqueue` 拒绝外部执行器（如 ACP）会话。
+- 无界面 Host 使用 `AES-256-GCM`（`SOKAMI_MASTER_KEY` 或 `--key-file`）保护凭据；未配置主密钥时 fail-closed 禁用加密凭据写入，不退化为明文。
+- 子进程环境经 `@sokami/process-tree` 的 `scrubbedChildEnv` 脱敏：剥离 `NODE_OPTIONS`、`LD_*`、`DYLD_*`、`PYTHONSTARTUP`、`PYTHONPATH`、`BASH_ENV`、`ENV`、`RUBYOPT`、`PERL5OPT`、`DOTNET_STARTUP_HOOKS`、`JAVA_TOOL_OPTIONS`、`_JAVA_OPTIONS` 等运行时注入变量、常见密钥环境变量及代理 URL 中的凭据；Git 调用解析绝对可执行路径、设置 `NoDefaultCurrentDirectoryInExePath=1`、附加 `-c core.fsmonitor=false` 并校验 ref。
+- `sokami:ide:open` 对自定义命令模板执行单趟占位符替换（禁止 `tokens[0]` 含占位符及控制字符），并在首次执行前弹出系统原生确认对话框；Windows `data-root` 路径校验仅接受本地盘符路径，拒绝 UNC、设备路径与 DOS 保留设备名；保存对话框限制 `defaultPath` 为纯文件名。
 - Host 在握手成功之前拒绝一切其他请求。每个请求的参数用严格的 schema 校验，出现没有声明的字段即失败（[通信协议](protocol.md#请求与通知)）。
 - Host 发给 GUI 的错误不带内部细节：未预期的异常只返回固定的消息，异常内容只进日志（[通信协议](protocol.md#错误)）。
 - Host 对用户文件系统的访问与命令执行由 [`tools`](../../plugins/host/tools/README.md) 与 [`permissions`](../../plugins/host/permissions/README.md) 统一收口：Windows 路径守卫（`path-guard.ts`）拒绝驱动器相对路径、设备路径、NTFS ADS、保留设备名、默认 UNC，并默认保护 `.git`、`.sokami`、Sokami 数据目录、`.agents`/`.claude`/`.codex`、`.env*` 与常见私钥目录；Shell 命令经 `web-tree-sitter`（PowerShell / Bash）fail-closed 解析，按 5 档模式（`plan` / `ask` / `workspace_auto` / `auto_review` / `full_access`）结合持久化规则、用户审批或 Guardian 审查放行，并全部挂载至 `koffi` Win32 Job Object（`KILL_ON_JOB_CLOSE`）保证取消或退出时整棵进程树被内核回收。无操作系统级沙箱，被放行的命令以当前用户身份运行，项目内任何文件（如 `AGENTS.md`）都不能放宽权限。
@@ -188,7 +204,8 @@ API Key 等凭据加密保存。保存的位置、密文文件的读写顺序和
 - 锁文件的变化当作代码来读，带安装脚本的依赖在 `allowBuilds` 里逐个表态。这两条是供应链的防线：新进来的代码和新获得执行机会的安装脚本都有人看过。
 - 应用运行时不从网络加载代码。页面的脚本全部来自安装包（CSP 保证），Host 不下载并执行代码。
 - Electron 是渲染进程安全修复的来源。保持在仍受支持的大版本上；升级后按[检查](../development.md#检查)表里“工具链升级”一行重跑，并核对本页[窗口选项](#窗口选项)里标“默认”的各项是否仍是默认值。
-- 第三方声明（依赖的许可证清单）在首次分发之前建立。
+- 第三方声明（`licenses.json`）在 `pnpm package:win` 中以 `--strict` 严格全文校验模式自动生成（要求每个依赖都有明确 SPDX 标识与完整许可证正文，0 `UNKNOWN`）。
+- 打包产物通过 `apps/desktop/package.json` 的 `electronFuses` 启用 7 项可执行文件加固：`runAsNode: false`、`enableCookieEncryption: true`、`enableNodeOptionsEnvironmentVariable: false`、`enableNodeCliInspectArguments: false`、`enableEmbeddedAsarIntegrityValidation: true`、`onlyLoadAppFromAsar: true`、`grantFileProtocolExtraPrivileges: false`。
 
 ## 网络
 
@@ -199,10 +216,14 @@ API Key 等凭据加密保存。保存的位置、密文文件的读写顺序和
 | 模型请求 | Host | 用户发送消息、重试、多步工具循环 |
 | 辅助模型请求（自动标题、上下文压缩、Guardian 自动审查） | Host | 首个完成轮次后的自动标题、自动或手动上下文压缩、`auto_review` 模式下工具风险审查（默认走当前模型，可在设置中指定独立辅助模型） |
 | 连接检查、获取模型列表 | Host | 用户在模型设置里点对应的按钮 |
+| `tool-web` 网页抓取 | Host（[`tool-web`](../../plugins/host/tool-web/README.md)） | Agent 经策略或审批调用 `web_fetch` 时发起；直连时执行 DNS SSRF 校验并阻断私网/元数据地址。**代理模式说明**：当用户配置本机规则代理时，先做本地 DNS SSRF 预检，随后在 `CONNECT` 中保留原始域名以便规则代理按域名路由（见 `tool-web.test.ts`） |
+| 远程 MCP（Streamable HTTP） | Host（[`mcp`](../../plugins/host/mcp/README.md)） | 仅用户配置的远程 MCP 服务；拒绝非 `http(s)`、URL 凭据、SSRF/元数据地址、30x 重定向与 HTTPS→HTTP 降级，响应体积上限 32 MiB |
+| 更新检查与下载（默认未配置） | 主进程（`updater.ts`） | 默认处于 `unconfigured` 禁用态；仅在构建期注入更新源且用户触发时发起（`credentials: "omit"`，校验 `latest.yml` SHA-512；见 [v0.4 起](#v04-起)） |
+| 内置隔离浏览器 | 主进程（`WebContentsView`） | 仅用户在浏览器面板输入地址或 Agent 经审批调用浏览器工具时，在独立会话分区发起（经 `onBeforeRequest` 与 DNS 元数据检查守卫） |
 | 外部插件依赖 / Git 安装 | Host（[`plugin-manager`](../../plugins/host/plugin-manager/README.md)） | 仅在用户显式点击安装/更新/批准构建脚本或确认 Agent 自写工具 `plugin_*` 时，按需调用本机 `pnpm` / `npm` / `git`（默认关闭生命周期脚本，`GIT_*` 环境加固） |
-| 外部 Agent 子进程（如 ACP） | 外部插件子进程（[`acp`](../../extensions/acp/README.md)） | 仅在用户主动安装、配置并选用对应外部 Agent 执行会话轮次时，由该本机 CLI 进程自行通信 |
+| 外部 Agent 子进程（如 ACP） | 外部插件子进程（[`acp`](../../extensions/acp/README.md)） | 仅在用户主动安装、配置并选用对应外部 Agent 执行会话轮次时，由该本机 CLI 进程自行通信。**说明**：外部插件清单不含 `credentials` 权限，`acp` 无法调用 `ctx.credentials`，其自定义 `env_json` 仅作为本机配置保存；`agentsChanged` 通知经 `notifyOrigin("local", ...)` 严格隔离在本地 |
 
-- 渲染进程和主进程不发网络请求。渲染进程由 CSP 限制；主进程不调用 `crashReporter.start()`，不使用 `autoUpdater`。
+- 主窗口渲染进程由 CSP 与 `defaultSession.webRequest` 限制；主进程不调用 `crashReporter.start()`，不使用 Electron 内置 `autoUpdater`（自研 `updater.ts` 默认未配置/禁用）。
 - 用户点击外部链接时，地址交给系统浏览器，请求由浏览器发出。
 - 没有遥测、崩溃上报和使用统计。加入其中任何一种都是产品取舍，先问项目所有者；加入时默认关闭，并在设置里写明发送什么。
 - Chromium 自带的会联网的功能关掉：拼写检查在窗口选项里关闭，否则 Chromium 会从它的 CDN 下载词典。
@@ -212,15 +233,15 @@ API Key 等凭据加密保存。保存的位置、密文文件的读写顺序和
 
 ## v0.2 起
 
-v0.2 引入工具后，Agent 会读写项目里的文件、运行命令。工具怎样执行、在什么范围内执行见[工具与 Agent 循环](../../.agents/notes/proposed/feature/2026-11-16-tools-and-agent-loop.md)，哪些操作要先经用户同意见[确认与权限](../../.agents/notes/proposed/feature/2026-11-16-approvals-and-permissions.md)；本页到时补上对应的基线。那份提案定下的两点现在就影响怎样说明这个应用：v0.2 没有操作系统级的沙箱，被允许的命令以用户身份运行，确认不是隔离；不设“信任这个项目”的提示，代之以一条不变量，项目文件夹里的任何内容都不能放宽权限，也不会在用户没有逐项同意时被执行。
+已落地：工具循环、Windows 路径守卫、`web-tree-sitter` fail-closed 命令分析（含版本化解释器、高危 20 类静态检测与 `auto_review` 极高危跳过 Guardian 自动放行）、5 档权限与高危二次确认。无操作系统级沙箱，被允许的命令以当前用户身份运行，确认不是隔离；不设“信任这个项目”的提示，代之以不变量：项目文件夹里的任何内容都不能放宽权限，也不会在用户没有逐项同意时被执行。背景提案见[工具与 Agent 循环](../../.agents/notes/proposed/feature/2026-11-16-tools-and-agent-loop.md)与[确认与权限](../../.agents/notes/proposed/feature/2026-11-16-approvals-and-permissions.md)。
 
 ## v0.4 起
 
-首次分发时增加安装包签名、更新检查与更新包的校验，并按 Electron 的 fuses 清单收紧打包后的可执行文件：Host 是 `utilityProcess`，不依赖 `ELECTRON_RUN_AS_NODE`，所以 `runAsNode` 可以关闭。设计见[分发与外部插件](../../.agents/notes/proposed/feature/2026-11-16-distribution-and-external-plugins.md)。
+已落地：7 项 `electronFuses` 加固（含 `runAsNode: false` 与 ASAR 完整性校验）、严格全文 `licenses.json`、NSIS/Portable/Zip 三形态打包、自定义卸载器 DPAPI 保护，以及默认未配置的自研更新器骨架（`credentials: "omit"` 与 `latest.yml` SHA-512 校验）。**仍待首次启用在线自动更新前补齐（延后项）**：Windows 正式代码签名证书、`WinVerifyTrust` Authenticode 验签与 `latest.yml` Ed25519 离线签名校验。设计见[分发与外部插件](../../.agents/notes/proposed/feature/2026-11-16-distribution-and-external-plugins.md)。
 
 ## v0.5 起
 
-第三方插件在 Host 进程内运行，没有运行时隔离，安装即授予全部权限，界面必须如实说明。信任模型见[插件体系](plugins.md#外部插件与信任)，安装、停用与卸载见[分发与外部插件](../../.agents/notes/proposed/feature/2026-11-16-distribution-and-external-plugins.md)。
+已落地：零构建外部插件由 `rolldown` 编译并按 `manifest.json` 声明的权限收口 Host 能力（无 `credentials` 权限），但仍运行在 Host 进程内、无 OS 级运行时隔离，界面在安装与启用时如实提示信任模型。见[插件体系](plugins.md#外部插件与信任)与[分发与外部插件](../../.agents/notes/proposed/feature/2026-11-16-distribution-and-external-plugins.md)。
 
 ## 与 Electron 安全清单的对照
 
@@ -245,14 +266,14 @@ Electron 官方的[安全清单](https://www.electronjs.org/docs/latest/tutorial
 | 16 使用仍受支持的 Electron 版本 | [依赖](#依赖) |
 | 17 校验每条 IPC 消息的来源 | 每个处理函数先核对 `senderFrame`（[preload 接口](#preload-接口)） |
 | 18 不用 `file://`，改用自定义协议 | 页面从 `sokami://app/` 加载（[页面来源](#页面来源)） |
-| 19 检查可以调整的 fuses | 随首次分发处理（[v0.4 起](#v04-起)） |
+| 19 检查可以调整的 fuses | 已在打包配置启用 7 项 `electronFuses`（[依赖](#依赖)、[v0.4 起](#v04-起)） |
 | 20 不把 Electron 的接口暴露给不可信的内容 | preload 只暴露固定的函数，事件回调不带 `IpcRendererEvent`（[preload 接口](#preload-接口)） |
 
-DSH 的桌面壳是同一组做法的现成实现，对照的文件在 `.references/dsh/apps/desktop/src/` 下：
+DSH 的桌面壳是同一组做法的现成实现，对照的文件位于本地参考目录 `.references/dsh/apps/desktop/src/`（已被 `.gitignore` 排除，不随仓库分发）：
 
-- [`main.ts`](../../.references/dsh/apps/desktop/src/main.ts)：主窗口同样是 `nodeIntegration: false`、`contextIsolation: true`、`sandbox: true`、`webSecurity: true`；页面从自定义协议 `dsh-app://` 加载；`setWindowOpenHandler` 一律拒绝；`will-navigate` 只放行自己的协议和同源的开发地址，判断时比较的是 `protocol`。
-- [`ipc.ts`](../../.references/dsh/apps/desktop/src/ipc.ts)、[`directory-picker.ts`](../../.references/dsh/apps/desktop/src/directory-picker.ts)：每个 IPC 处理函数核对调用来自自己的窗口的主框架、地址属于自己的协议；选择文件夹的对话框挂在这个窗口上，同一个窗口只开一个。
-- [`web-document.ts`](../../.references/dsh/apps/desktop/src/web-document.ts)：协议的处理函数拒绝越出产物目录的路径。
+- `.references/dsh/apps/desktop/src/main.ts`：主窗口同样是 `nodeIntegration: false`、`contextIsolation: true`、`sandbox: true`、`webSecurity: true`；页面从自定义协议 `dsh-app://` 加载；`setWindowOpenHandler` 一律拒绝；`will-navigate` 只放行自己的协议和同源的开发地址，判断时比较的是 `protocol`。
+- `.references/dsh/apps/desktop/src/ipc.ts`、`.references/dsh/apps/desktop/src/directory-picker.ts`：每个 IPC 处理函数核对调用来自自己的窗口的主框架、地址属于自己的协议；选择文件夹的对话框挂在这个窗口上，同一个窗口只开一个。
+- `.references/dsh/apps/desktop/src/web-document.ts`：协议的处理函数拒绝越出产物目录的路径。
 
 与 DSH 不同的地方：
 
@@ -277,7 +298,3 @@ DSH 的桌面壳是同一组做法的现成实现，对照的文件在 `.referen
 探针工程里运行过、应用里还没有用到的：`safeStorage` 的异步加解密往返（W03）。
 
 其余各项是设计上的决定，没有运行过。
-
-## 报告安全问题
-
-仓库公开时在根目录添加 `SECURITY.md`，写明报告渠道。

@@ -6,7 +6,28 @@ import { existsSync, statSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { chunkArgvPaths } from "@sokami/process-tree";
+import {
+  attachProcessTreeGuard,
+  buildSafePathEnv,
+  chunkArgvPaths,
+  findExecutableOnPath,
+  scrubbedChildEnv,
+} from "@sokami/process-tree";
+
+function baseGitEnv(extra: Readonly<Record<string, string>> = {}): NodeJS.ProcessEnv {
+  return scrubbedChildEnv({
+    ...buildSafePathEnv(),
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_OPTIONAL_LOCKS: "0",
+    ...(process.platform === "win32" ? { NoDefaultCurrentDirectoryInExePath: "1" } : {}),
+    ...extra,
+  });
+}
+
+function resolveGitBinary(): string {
+  return findExecutableOnPath("git") ?? "git";
+}
+
 import type { ChangedFileStatus } from "./protocol.ts";
 
 const GIT_TIMEOUT_MS = 15_000;
@@ -149,15 +170,12 @@ function hardenedEnv(
   indexFileOverride?: string,
 ): NodeJS.ProcessEnv {
   return buildConfigEnv(
-    {
-      ...process.env,
-      GIT_TERMINAL_PROMPT: "0",
-      GIT_OPTIONAL_LOCKS: "0",
+    baseGitEnv({
       GIT_INDEX_FILE: indexFileOverride ?? scratch.indexFile,
       GIT_OBJECT_DIRECTORY: scratch.objectsDir,
       GIT_ALTERNATE_OBJECT_DIRECTORIES: scratch.repo.objectsDir,
       GIT_QUARANTINE_PATH: scratch.objectsDir,
-    },
+    }),
     overrides,
   );
 }
@@ -171,19 +189,22 @@ function runGitProcess(
   const maxBuffer = options?.maxBuffer ?? GIT_MAX_BUFFER;
   return new Promise((resolvePromise) => {
     let settled = false;
-    const finish = (val: { code: number; stdout: Buffer; stderr: string } | null): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolvePromise(val);
-    };
-
-    const child = spawn("git", args, {
+    let exited = false;
+    const child = spawn(resolveGitBinary(), args, {
       cwd,
       env,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
+      detached: process.platform !== "win32",
     });
+    const guard = attachProcessTreeGuard(child.pid, { isExited: () => exited });
+    const finish = (val: { code: number; stdout: Buffer; stderr: string } | null): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      guard.close();
+      resolvePromise(val);
+    };
 
     const outChunks: Buffer[] = [];
     const errChunks: Buffer[] = [];
@@ -192,11 +213,7 @@ function runGitProcess(
     let overflowed = false;
 
     const timer = setTimeout(() => {
-      try {
-        child.kill("SIGKILL");
-      } catch {
-        // Ignore kill failures.
-      }
+      guard.terminate();
       finish(null);
     }, GIT_TIMEOUT_MS);
     timer.unref?.();
@@ -206,11 +223,7 @@ function runGitProcess(
       outLen += chunk.byteLength;
       if (outLen > maxBuffer) {
         overflowed = true;
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          // Ignore kill failures.
-        }
+        guard.terminate();
         finish(null);
         return;
       }
@@ -224,8 +237,12 @@ function runGitProcess(
       errChunks.push(chunk);
     });
 
-    child.on("error", () => finish(null));
+    child.on("error", () => {
+      exited = true;
+      finish(null);
+    });
     child.on("close", (code, signal) => {
+      exited = true;
       if (overflowed || signal !== null || code === null) {
         finish(null);
         return;
@@ -251,7 +268,7 @@ function runGitProcess(
 async function runGit(
   cwd: string,
   args: readonly string[],
-  env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" },
+  env: NodeJS.ProcessEnv = baseGitEnv(),
   stdin?: string | Buffer,
 ): Promise<{ stdout: string; stderr: string } | null> {
   const res = await runGitProcess(cwd, args, env, stdin === undefined ? undefined : { stdin });

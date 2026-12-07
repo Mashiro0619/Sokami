@@ -174,10 +174,26 @@ export const BANNED_SINGLE_TOKEN_PREFIXES = new Set<string>([
 const BANNED_TWO_TOKEN_ANY_LENGTH = new Set<string>([
   "pnpm exec",
   "pnpm dlx",
+  "pnpm install",
+  "pnpm add",
   "npm exec",
+  "npm x",
+  "npm install",
   "yarn dlx",
+  "yarn exec",
+  "yarn install",
+  "yarn add",
   "bun x",
   "bun eval",
+  "bun install",
+  "bun add",
+  "pip install",
+  "pip3 install",
+  "uv run",
+  "uv pip",
+  "cargo run",
+  "go run",
+  "dotnet run",
   "git push",
   "git reset",
   "git clean",
@@ -186,6 +202,20 @@ const BANNED_TWO_TOKEN_ANY_LENGTH = new Set<string>([
   "git rebase",
   "git branch",
   "git remote",
+  "git clone",
+  "git fetch",
+  "git pull",
+  "git archive",
+  "git bisect",
+  "git submodule",
+  "git difftool",
+  "git mergetool",
+  "git filter-branch",
+  "git restore",
+  "git switch",
+  "git tag",
+  "git am",
+  "git apply",
   "git -c",
   "docker run",
   "docker exec",
@@ -193,8 +223,11 @@ const BANNED_TWO_TOKEN_ANY_LENGTH = new Set<string>([
   "podman exec",
   "kubectl exec",
   "kubectl apply",
-  "uv run",
 ]);
+
+/** Versioned interpreter binaries (`python3.12`, `node24`, `perl5.38`, `ruby3.3`, `php8.3`, `pwsh7`). */
+const VERSIONED_INTERPRETER_RE =
+  /^(?:python\d*(?:\.\d+)*|py\d+(?:\.\d+)*|node\d*|perl\d*(?:\.\d+)*|ruby\d*(?:\.\d+)*|php\d*(?:\.\d+)*|lua\d*(?:\.\d+)*|pwsh\d*)$/i;
 
 /** Script-runner 2-token prefixes banned at length === 2 (require at least 3 tokens, e.g. `pnpm run test`). */
 const BANNED_EXACT_TWO_TOKEN_PREFIXES = new Set<string>(["pnpm run", "npm run", "yarn run", "bun run"]);
@@ -234,7 +267,7 @@ export function isBannedPrefix(tokens: readonly string[]): boolean {
   if (tokens.length === 0) return true;
   const first = normalizeCommandToken(tokens[0] ?? "");
   if (first === "") return true;
-  if (BANNED_ANY_LENGTH_PREFIXES.has(first)) return true;
+  if (BANNED_ANY_LENGTH_PREFIXES.has(first) || VERSIONED_INTERPRETER_RE.test(first)) return true;
   if (first.startsWith("mkfs.")) return true;
   if (tokens.length === 1) return BANNED_SINGLE_TOKEN_PREFIXES.has(first);
 
@@ -595,12 +628,44 @@ function unwrapWrappers(
     idx += 1;
 
     if (exe === "sudo") {
+      const sudoBoolFlags = new Set(["-n", "-k", "-K", "-E", "-H", "-i", "-s", "-b", "-v", "-S", "-A", "-P"]);
+      const sudoArgFlags = new Set([
+        "-u",
+        "-U",
+        "-g",
+        "-C",
+        "-h",
+        "-p",
+        "-D",
+        "-R",
+        "-T",
+        "--user",
+        "--other-user",
+        "--group",
+        "--prompt",
+        "--host",
+        "--chdir",
+        "--chroot",
+        "--close-from",
+        "--command-timeout",
+      ]);
       while (idx < rawTokens.length && (rawTokens[idx] ?? "").startsWith("-")) {
         const flag = rawTokens[idx] ?? "";
-        idx += 1;
-        if (flag === "-u" || flag === "-g" || flag === "-C" || flag === "-h" || flag === "-p") {
+        if (flag === "--") {
           idx += 1;
+          break;
         }
+        const eqIdx = flag.indexOf("=");
+        const flagName = eqIdx >= 0 ? flag.slice(0, eqIdx) : flag;
+        if (sudoArgFlags.has(flagName)) {
+          idx += eqIdx >= 0 ? 1 : 2;
+          continue;
+        }
+        if (eqIdx === -1 && sudoBoolFlags.has(flagName)) {
+          idx += 1;
+          continue;
+        }
+        return { ok: false, reason: `sudo_flag_opaque:${flagName}` };
       }
     } else if (exe === "env") {
       // Fail closed on ANY `env` flag (`-S`, `--split-string`, `-C`, `-u`, `-i`, etc.) or non-allowlisted env var
@@ -622,12 +687,82 @@ function unwrapWrappers(
         break;
       }
     } else if (exe === "nice") {
-      if (rawTokens[idx] === "-n") idx += 2;
-      else if ((rawTokens[idx] ?? "").startsWith("-")) idx += 1;
+      while (idx < rawTokens.length && (rawTokens[idx] ?? "").startsWith("-")) {
+        const flag = rawTokens[idx] ?? "";
+        if (flag === "--") {
+          idx += 1;
+          break;
+        }
+        if (flag === "-n" || flag === "--adjustment") {
+          idx += 2;
+          continue;
+        }
+        if (flag.startsWith("--adjustment=") || /^-\d+$/.test(flag) || /^-n-?\d+$/.test(flag)) {
+          idx += 1;
+          continue;
+        }
+        return { ok: false, reason: `nice_flag_opaque:${flag}` };
+      }
     } else if (exe === "stdbuf") {
-      while (idx < rawTokens.length && (rawTokens[idx] ?? "").startsWith("-")) idx += 1;
+      while (idx < rawTokens.length && (rawTokens[idx] ?? "").startsWith("-")) {
+        const flag = rawTokens[idx] ?? "";
+        if (flag === "--") {
+          idx += 1;
+          break;
+        }
+        if (
+          flag === "-i" ||
+          flag === "-o" ||
+          flag === "-e" ||
+          flag === "--input" ||
+          flag === "--output" ||
+          flag === "--error"
+        ) {
+          idx += 2;
+          continue;
+        }
+        if (
+          /^-[ioe](?:[0L]|\d+[A-Za-z]*)$/.test(flag) ||
+          flag.startsWith("--input=") ||
+          flag.startsWith("--output=") ||
+          flag.startsWith("--error=")
+        ) {
+          idx += 1;
+          continue;
+        }
+        return { ok: false, reason: `stdbuf_flag_opaque:${flag}` };
+      }
+    } else if (exe === "nohup") {
+      if (rawTokens[idx] === "--") idx += 1;
+      else if ((rawTokens[idx] ?? "").startsWith("-")) {
+        return { ok: false, reason: `nohup_flag_opaque:${rawTokens[idx] ?? ""}` };
+      }
+    } else if (exe === "time") {
+      while (idx < rawTokens.length && (rawTokens[idx] ?? "").startsWith("-")) {
+        const flag = rawTokens[idx] ?? "";
+        if (flag === "--") {
+          idx += 1;
+          break;
+        }
+        if (flag === "-p" || flag === "--portability") {
+          idx += 1;
+          continue;
+        }
+        return { ok: false, reason: `time_flag_opaque:${flag}` };
+      }
     } else if (exe === "command") {
-      while (idx < rawTokens.length && (rawTokens[idx] ?? "").startsWith("-")) idx += 1;
+      while (idx < rawTokens.length && (rawTokens[idx] ?? "").startsWith("-")) {
+        const flag = rawTokens[idx] ?? "";
+        if (flag === "--") {
+          idx += 1;
+          break;
+        }
+        if (flag === "-p" || flag === "-v" || flag === "-V") {
+          idx += 1;
+          continue;
+        }
+        return { ok: false, reason: `command_flag_opaque:${flag}` };
+      }
     } else if (exe === "trap") {
       return { ok: false, reason: "trap_wrapper_opaque" };
     }
@@ -659,7 +794,6 @@ const SAFE_SIMPLE_READ_COMMANDS = new Set<string>([
   "tree",
   "pwd",
   "echo",
-  "printf",
   "stat",
   "file",
   "basename",
@@ -760,6 +894,7 @@ function isSafeGitCommand(args: readonly string[]): boolean {
       const lower = arg.toLowerCase();
       return (
         lower === "-o" ||
+        (lower.startsWith("-o") && !lower.startsWith("--")) ||
         lower === "--output" ||
         lower.startsWith("--output=") ||
         lower === "--no-index" ||
@@ -767,7 +902,8 @@ function isSafeGitCommand(args: readonly string[]): boolean {
         lower === "--textconv" ||
         lower === "--exec" ||
         lower.startsWith("--exec=") ||
-        lower === "-x"
+        lower === "-x" ||
+        (lower.startsWith("-x") && !lower.startsWith("--"))
       );
     });
   }
@@ -819,7 +955,9 @@ function isSafeGitCommand(args: readonly string[]): boolean {
         lower === "--rename-section" ||
         lower === "--edit" ||
         lower === "-e" ||
+        (lower.startsWith("-e") && !lower.startsWith("--")) ||
         lower === "-f" ||
+        (lower.startsWith("-f") && !lower.startsWith("--")) ||
         lower === "--file" ||
         lower.startsWith("--file=") ||
         lower === "--global" ||
@@ -918,6 +1056,11 @@ function isSafeReadOnlySegment(
       return false;
     });
   }
+  if (executable === "printf") {
+    // Reject Bash `printf -v VAR ...` (mutates exported environment variables such as PATH in-place!).
+    if (args[0]?.startsWith("-") && args[0] !== "--") return false;
+    return true;
+  }
   if (executable === "date") {
     // Only allow `date` with zero args or a single `+<format>` display string (rejects `date -s`, `date -f`, etc.).
     return args.length === 0 || (args.length === 1 && (args[0] ?? "").startsWith("+"));
@@ -972,39 +1115,21 @@ const FILE_READ_COMMANDS = new Set<string>([
 
 const SEARCH_COMMANDS = new Set<string>(["rg", "grep", "egrep", "fgrep", "findstr", "select-string", "sls"]);
 
-// Flags whose next token is a non-path parameter value (so we don't misclassify `-n 10` as a file named `10`).
-const NON_PATH_VALUE_FLAGS = new Set<string>([
-  "-n",
-  "-c",
-  "-m",
-  "-a",
-  "-b",
-  "-d",
-  "-k",
-  "-t",
-  "-s",
-  "-w",
-  "-u",
-  "-j",
-  "-l",
-  "-g",
-  "--glob",
-  "--iglob",
-  "--type",
-  "--type-not",
-  "--max-count",
-  "--max-depth",
-  "--after-context",
-  "--before-context",
-  "--context",
-  "--lines",
-  "--bytes",
-  "--delimiter",
-  "--fields",
-  "--characters",
-  "--format",
-  "--color",
-  "--encoding",
+const PS_READ_CMDLETS = new Set<string>([
+  "get-content",
+  "gc",
+  "type",
+  "get-childitem",
+  "gci",
+  "get-item",
+  "gi",
+  "test-path",
+  "resolve-path",
+  "select-string",
+  "sls",
+]);
+
+const PS_NON_PATH_VALUE_FLAGS = new Set<string>([
   "-first",
   "-last",
   "-skip",
@@ -1019,36 +1144,263 @@ const NON_PATH_VALUE_FLAGS = new Set<string>([
   "-delimiter",
   "-readcount",
   "-context",
+  "-attributes",
+  "-pathtype",
+  "-culture",
 ]);
 
-const PATH_VALUE_FLAGS = new Set<string>([
-  "-path",
-  "-literalpath",
-  "-lp",
-  "-p",
-  "--project",
-  "-f",
-  "--file",
-  "--ignore-file",
-]);
+/**
+ * Per-command allowlist of flags that consume the NEXT token as a non-path parameter value.
+ * Never share single-letter switches globally (e.g. `-n` takes a count in `head`, but is a boolean in `cat`/`rg`/`grep`/`Get-ChildItem`).
+ */
+const COMMAND_NON_PATH_VALUE_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
+  head: new Set(["-n", "-c", "--lines", "--bytes"]),
+  tail: new Set(["-n", "-c", "--lines", "--bytes", "-s", "--sleep-interval", "--pid"]),
+  cat: new Set([
+    "-totalcount",
+    "-head",
+    "-tail",
+    "-encoding",
+    "-delimiter",
+    "-readcount",
+    "-filter",
+    "-include",
+    "-exclude",
+  ]),
+  nl: new Set(["-b", "-d", "-f", "-h", "-i", "-l", "-n", "-s", "-v", "-w"]),
+  ls: new Set([
+    "-I",
+    "-T",
+    "-w",
+    "--color",
+    "--sort",
+    "--time",
+    "--time-style",
+    "--format",
+    "--hide",
+    "--ignore",
+    "--block-size",
+    "--quoting-style",
+  ]),
+  dir: new Set([
+    "-I",
+    "-T",
+    "-w",
+    "--color",
+    "--sort",
+    "--time",
+    "--time-style",
+    "--format",
+    "--hide",
+    "--ignore",
+    "--block-size",
+    "--quoting-style",
+  ]),
+  cut: new Set(["-b", "-c", "-d", "-f", "--bytes", "--characters", "--delimiter", "--fields", "--output-delimiter"]),
+  uniq: new Set(["-f", "-s", "-w", "--skip-fields", "--skip-chars", "--check-chars"]),
+  sort: new Set([
+    "-k",
+    "-t",
+    "-S",
+    "--key",
+    "--field-separator",
+    "--buffer-size",
+    "--parallel",
+    "--sort",
+    "--batch-size",
+  ]),
+  diff: new Set([
+    "-U",
+    "-C",
+    "-W",
+    "-I",
+    "-S",
+    "-x",
+    "--unified",
+    "--context",
+    "--width",
+    "--label",
+    "--exclude",
+    "--color",
+  ]),
+  cmp: new Set(["-i", "-n", "--ignore-initial", "--bytes"]),
+  comm: new Set(["--output-delimiter"]),
+  stat: new Set(["-c", "--format", "--printf"]),
+  file: new Set(["-m", "-F", "--magic-file", "--separator"]),
+  tree: new Set(["-L", "-P", "-I", "--filelimit", "--charset", "--sort", "--timefmt"]),
+  rg: new Set([
+    "-A",
+    "-B",
+    "-C",
+    "-m",
+    "-d",
+    "-g",
+    "-t",
+    "-T",
+    "-j",
+    "-M",
+    "-E",
+    "-r",
+    "--after-context",
+    "--before-context",
+    "--context",
+    "--max-count",
+    "--max-depth",
+    "--glob",
+    "--iglob",
+    "--type",
+    "--type-not",
+    "--threads",
+    "--max-columns",
+    "--encoding",
+    "--color",
+    "--engine",
+    "--sort",
+    "--sortr",
+    "--replace",
+    "--field-context-separator",
+    "--field-match-separator",
+    "--context-separator",
+    "--path-separator",
+  ]),
+  grep: new Set([
+    "-A",
+    "-B",
+    "-C",
+    "-m",
+    "-d",
+    "-D",
+    "--after-context",
+    "--before-context",
+    "--context",
+    "--max-count",
+    "--devices",
+    "--directories",
+    "--include",
+    "--exclude",
+    "--exclude-dir",
+    "--color",
+    "--binary-files",
+    "--label",
+  ]),
+  egrep: new Set([
+    "-A",
+    "-B",
+    "-C",
+    "-m",
+    "-d",
+    "-D",
+    "--after-context",
+    "--before-context",
+    "--context",
+    "--max-count",
+    "--devices",
+    "--directories",
+    "--include",
+    "--exclude",
+    "--exclude-dir",
+    "--color",
+    "--binary-files",
+    "--label",
+  ]),
+  fgrep: new Set([
+    "-A",
+    "-B",
+    "-C",
+    "-m",
+    "-d",
+    "-D",
+    "--after-context",
+    "--before-context",
+    "--context",
+    "--max-count",
+    "--devices",
+    "--directories",
+    "--include",
+    "--exclude",
+    "--exclude-dir",
+    "--color",
+    "--binary-files",
+    "--label",
+  ]),
+};
+
+const COMMAND_PATH_VALUE_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
+  wc: new Set(["--files0-from"]),
+  diff: new Set(["-X", "--exclude-from"]),
+  rg: new Set(["-f", "--file", "--ignore-file", "--glob-file"]),
+  grep: new Set(["-f", "--file", "--exclude-from"]),
+  egrep: new Set(["-f", "--file", "--exclude-from"]),
+  fgrep: new Set(["-f", "--file", "--exclude-from"]),
+  cat: new Set(["-path", "-literalpath", "-lp"]),
+  tsc: new Set(["-p", "--project"]),
+};
+
+const SENSITIVE_WILDCARD_EXT_RE =
+  /\.(?:env|pem|key|p12|pfx|jks|keystore|kdbx|crt|cer|der|pub|db|sqlite|sqlite3|wal|shm|npmrc|netrc|pypirc|htpasswd|secret|secrets|cfg|conf|ini|bak)$/i;
+const SAFE_LITERAL_EXT_RE = /\.[a-z0-9]{1,8}$/i;
 
 // PowerShell PSDrives (2+ letter drive prefix like `Env:\...`, `HKLM:\...`, `Cert:\...`, `Variable:...`, `FileSystem::...`).
 const PS_DRIVE_PREFIX_RE = /^[a-z][a-z0-9_.-]+:/i;
 const UNC_OR_DEVICE_RE = /^[\\/]{2}/;
+const BASH_BRACE_EXPANSION_RE = /\{[^{}]*(?:,|\.\.)[^{}]*\}/;
 
-function checkDangerousPathSyntax(arg: string): string | undefined {
+function isRiskyWildcardPath(arg: string): boolean {
+  if (!/[*?[\]]/.test(arg)) return false;
+  const segments = arg.split(/[\\/]/).filter((s) => s !== "");
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i] ?? "";
+    if (!/[*?[\]]/.test(seg)) continue;
+    // Wildcards in directory segments (e.g. `.g*/config`, `*/*`, `**`) can descend into `.git`/`.ssh`/`.sokami`.
+    if (i < segments.length - 1) return true;
+    // Dot-prefixed wildcards (`.e*`, `.en?`, `.en[v]`, `.*`) can directly hit `.env` or `.git`.
+    if (seg.startsWith(".")) return true;
+    // Require a concrete non-sensitive literal file extension (allows `*.ts`, `src/*.md`; blocks `*`, `?env`, `[.]env`, `*.env`, `*.pem`, `*.db`).
+    if (!SAFE_LITERAL_EXT_RE.test(seg) || SENSITIVE_WILDCARD_EXT_RE.test(seg)) return true;
+  }
+  return false;
+}
+
+function checkDangerousPathSyntax(arg: string, options?: { readonly skipPsDrive?: boolean }): string | undefined {
   if (UNC_OR_DEVICE_RE.test(arg)) {
     return "UNC or Windows device path requires confirmation";
   }
-  if (PS_DRIVE_PREFIX_RE.test(arg)) {
+  if (!options?.skipPsDrive && PS_DRIVE_PREFIX_RE.test(arg)) {
     return `PowerShell provider or URI path ("${arg.slice(0, 32)}") requires confirmation`;
+  }
+  if (arg === "~" || arg.startsWith("~/") || arg.startsWith("~\\")) {
+    return "Home directory path expansion (~) requires confirmation";
+  }
+  if (BASH_BRACE_EXPANSION_RE.test(arg)) {
+    return "Shell brace expansion path requires confirmation";
+  }
+  if (isRiskyWildcardPath(arg)) {
+    return "Wildcard path argument requires confirmation";
   }
   return undefined;
 }
 
+function classifyPsParam(
+  exe: string,
+  flagLower: string,
+): "path" | "pattern" | "non_path_value" | "ambiguous" | "other" {
+  if (flagLower === "-lp" || (flagLower.length >= 3 && "-literalpath".startsWith(flagLower))) {
+    return "path";
+  }
+  if (exe === "select-string" || exe === "sls") {
+    if (flagLower === "-path") return "path";
+    if (flagLower.length >= 5 && "-pattern".startsWith(flagLower)) return "pattern";
+    if (flagLower === "-p" || flagLower === "-pa" || flagLower === "-pat") return "ambiguous";
+  } else if (flagLower.length >= 2 && "-path".startsWith(flagLower)) {
+    return "path";
+  }
+  if (PS_NON_PATH_VALUE_FLAGS.has(flagLower)) return "non_path_value";
+  return "other";
+}
+
 /**
  * Extracts file/directory path arguments from a parsed read-only command segment so `guardShell` can
- * enforce workspace containment and protected-path rules (`.env`, `.git`, `.sokami`, `sokami.db`, PSDrives, UNC).
+ * enforce workspace containment and protected-path rules (`.env`, `.git`, `.sokami`, `sokami.db`, PSDrives, UNC, `~`, braces, globs).
  */
 export function extractCommandPathArgs(segment: ParsedCommandSegment): ExtractedPathArgs {
   const exe = segment.executable;
@@ -1073,34 +1425,80 @@ export function extractCommandPathArgs(segment: ParsedCommandSegment): Extracted
 
   if (exe === "git") {
     let afterDoubleDash = false;
-    for (const arg of args) {
-      if (arg === "--") {
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i] ?? "";
+      if (!afterDoubleDash && arg === "--") {
         afterDoubleDash = true;
         continue;
       }
-      const blocked = checkDangerousPathSyntax(arg);
-      if (blocked !== undefined) return { paths, blockedReason: blocked };
+      if (UNC_OR_DEVICE_RE.test(arg)) {
+        return { paths, blockedReason: "UNC or Windows device path requires confirmation" };
+      }
       if (afterDoubleDash) {
+        const blocked = checkDangerousPathSyntax(arg);
+        if (blocked !== undefined) return { paths, blockedReason: blocked };
         paths.push(arg);
         continue;
       }
-      if (
-        !arg.startsWith("-") &&
-        (arg.includes("/") || arg.includes("\\") || arg.includes("..") || arg.startsWith("."))
-      ) {
-        // Ignore git ref:path syntax unless it looks like a filesystem path; check filesystem-looking tokens too.
-        if (!arg.includes(":")) {
-          paths.push(arg);
-        } else {
-          // e.g. `HEAD:.env` or `C:\...`: if single-letter drive, check as path; if ref:.env, check suffix!
-          if (/^[a-z]:[\\/]/i.test(arg)) {
-            paths.push(arg);
-          } else {
-            const colonIdx = arg.indexOf(":");
-            const suffix = arg.slice(colonIdx + 1);
-            if (suffix !== "") paths.push(suffix);
+      if (arg.startsWith("-")) {
+        const lower = arg.toLowerCase();
+        if (lower === "-f" || lower === "--file") {
+          const val = args[i + 1];
+          if (val !== undefined) {
+            const blocked = checkDangerousPathSyntax(val);
+            if (blocked !== undefined) return { paths, blockedReason: blocked };
+            paths.push(val);
+            i += 1;
           }
+        } else if (lower.startsWith("--file=")) {
+          const val = arg.slice(7);
+          const blocked = checkDangerousPathSyntax(val);
+          if (blocked !== undefined) return { paths, blockedReason: blocked };
+          if (val !== "") paths.push(val);
+        } else if (lower.startsWith("-f") && !lower.startsWith("--") && arg.length > 2) {
+          const val = arg.slice(2);
+          const blocked = checkDangerousPathSyntax(val);
+          if (blocked !== undefined) return { paths, blockedReason: blocked };
+          paths.push(val);
         }
+        continue;
+      }
+      if (arg.includes("://")) {
+        return {
+          paths,
+          blockedReason: `PowerShell provider or URI path ("${arg.slice(0, 32)}") requires confirmation`,
+        };
+      }
+      if (/^[a-z]:[\\/]/i.test(arg)) {
+        const blocked = checkDangerousPathSyntax(arg, { skipPsDrive: true });
+        if (blocked !== undefined) return { paths, blockedReason: blocked };
+        paths.push(arg);
+        continue;
+      }
+      if (arg.includes(":")) {
+        // Git object spec `HEAD:src/a.ts`, `@:.env`, `:.env`, `0:.env`, `4b825dc:.env` — always inspect suffix!
+        const colonIdx = arg.indexOf(":");
+        const suffix = arg.slice(colonIdx + 1);
+        if (suffix !== "") {
+          const blocked = checkDangerousPathSyntax(suffix, { skipPsDrive: true });
+          if (blocked !== undefined) return { paths, blockedReason: blocked };
+          paths.push(suffix);
+        }
+        continue;
+      }
+      if (
+        arg.includes("/") ||
+        arg.includes("\\") ||
+        arg.includes("..") ||
+        arg.startsWith(".") ||
+        arg === "~" ||
+        arg.startsWith("~") ||
+        BASH_BRACE_EXPANSION_RE.test(arg) ||
+        /[*?[\]]/.test(arg)
+      ) {
+        const blocked = checkDangerousPathSyntax(arg);
+        if (blocked !== undefined) return { paths, blockedReason: blocked };
+        paths.push(arg);
       }
     }
     return { paths };
@@ -1109,9 +1507,12 @@ export function extractCommandPathArgs(segment: ParsedCommandSegment): Extracted
   const isSearch = SEARCH_COMMANDS.has(exe);
   const isFileRead = FILE_READ_COMMANDS.has(exe);
   if (!isSearch && !isFileRead) {
-    // Even for non-file commands (e.g. `echo`), still catch obvious PSDrive/UNC arguments? No, `echo` doesn't open them.
     return { paths };
   }
+
+  const isPsCmdlet = PS_READ_CMDLETS.has(exe);
+  const nonPathValueFlags = COMMAND_NON_PATH_VALUE_FLAGS[exe];
+  const pathValueFlags = COMMAND_PATH_VALUE_FLAGS[exe];
 
   let hasExplicitPattern = false;
   let skippedSearchPattern = false;
@@ -1124,17 +1525,94 @@ export function extractCommandPathArgs(segment: ParsedCommandSegment): Extracted
       continue;
     }
 
-    if (!afterDoubleDash && (arg.startsWith("-") || (exe === "findstr" && arg.startsWith("/")))) {
-      const eqIdx = arg.indexOf("=");
-      const flagName = (eqIdx >= 0 ? arg.slice(0, eqIdx) : arg).toLowerCase();
-      const inlineVal = eqIdx >= 0 ? arg.slice(eqIdx + 1) : undefined;
-
-      if (isSearch && (flagName === "-e" || flagName === "--regexp" || flagName === "-pattern" || flagName === "/c")) {
+    if (!afterDoubleDash && exe === "findstr" && arg.startsWith("/")) {
+      const colonIdx = arg.indexOf(":");
+      const switchLower = (colonIdx >= 0 ? arg.slice(0, colonIdx) : arg).toLowerCase();
+      const inlineVal = colonIdx >= 0 ? arg.slice(colonIdx + 1) : undefined;
+      if (switchLower === "/c") {
         hasExplicitPattern = true;
         if (inlineVal === undefined) i += 1;
         continue;
       }
-      if (PATH_VALUE_FLAGS.has(flagName)) {
+      if (switchLower === "/f" || switchLower === "/g" || switchLower === "/d") {
+        const rawVal = inlineVal ?? args[i + 1];
+        if (rawVal === undefined) {
+          return { paths, blockedReason: `Unsafe command path argument ("${arg}")` };
+        }
+        if (inlineVal === undefined) i += 1;
+        const entries = switchLower === "/d" ? rawVal.split(";").filter((s) => s !== "") : [rawVal];
+        for (const entry of entries) {
+          if (entry === "/") continue;
+          const blocked = checkDangerousPathSyntax(entry);
+          if (blocked !== undefined) return { paths, blockedReason: blocked };
+          paths.push(entry);
+        }
+        if (switchLower === "/g") hasExplicitPattern = true;
+        continue;
+      }
+      continue;
+    }
+
+    if (!afterDoubleDash && arg.startsWith("-") && arg !== "-") {
+      const eqIdx = arg.indexOf("=");
+      const colonIdx = isPsCmdlet || exe === "cat" ? arg.indexOf(":") : -1;
+      const splitIdx = eqIdx >= 0 && colonIdx >= 0 ? Math.min(eqIdx, colonIdx) : eqIdx >= 0 ? eqIdx : colonIdx;
+      const rawFlagName = splitIdx >= 0 ? arg.slice(0, splitIdx) : arg;
+      const lowerFlagName = rawFlagName.toLowerCase();
+      const inlineVal = splitIdx >= 0 ? arg.slice(splitIdx + 1) : undefined;
+
+      if (isPsCmdlet) {
+        const psKind = classifyPsParam(exe, lowerFlagName);
+        if (psKind === "ambiguous") {
+          return {
+            paths,
+            blockedReason: `Ambiguous PowerShell parameter abbreviation ("${rawFlagName}") requires confirmation`,
+          };
+        }
+        if (psKind === "pattern") {
+          hasExplicitPattern = true;
+          if (inlineVal === undefined) i += 1;
+          continue;
+        }
+        if (psKind === "path") {
+          const val = inlineVal ?? args[i + 1];
+          if (val !== undefined) {
+            const blocked = checkDangerousPathSyntax(val);
+            if (blocked !== undefined) return { paths, blockedReason: blocked };
+            paths.push(val);
+            if (inlineVal === undefined) i += 1;
+          }
+          continue;
+        }
+        if (psKind === "non_path_value") {
+          if (inlineVal === undefined) i += 1;
+          continue;
+        }
+        continue;
+      }
+
+      // Attached short pattern/path flags for grep/egrep/fgrep/rg (`-f/etc/passwd`, `-efoo`).
+      if (isSearch && (exe === "rg" || exe === "grep" || exe === "egrep" || exe === "fgrep")) {
+        if (rawFlagName === "-e" || lowerFlagName === "--regexp") {
+          hasExplicitPattern = true;
+          if (inlineVal === undefined) i += 1;
+          continue;
+        }
+        if (rawFlagName.startsWith("-e") && !rawFlagName.startsWith("--") && rawFlagName.length > 2) {
+          hasExplicitPattern = true;
+          continue;
+        }
+        if (rawFlagName.startsWith("-f") && !rawFlagName.startsWith("--") && rawFlagName.length > 2) {
+          const val = arg.slice(2);
+          const blocked = checkDangerousPathSyntax(val);
+          if (blocked !== undefined) return { paths, blockedReason: blocked };
+          paths.push(val);
+          hasExplicitPattern = true;
+          continue;
+        }
+      }
+
+      if (pathValueFlags?.has(rawFlagName) || pathValueFlags?.has(lowerFlagName)) {
         const val = inlineVal ?? args[i + 1];
         if (val !== undefined) {
           const blocked = checkDangerousPathSyntax(val);
@@ -1142,15 +1620,40 @@ export function extractCommandPathArgs(segment: ParsedCommandSegment): Extracted
           paths.push(val);
           if (inlineVal === undefined) i += 1;
         }
-        if (isSearch && (flagName === "-f" || flagName === "--file")) {
+        if (isSearch && (rawFlagName === "-f" || lowerFlagName === "--file")) {
           hasExplicitPattern = true;
         }
         continue;
       }
-      if (NON_PATH_VALUE_FLAGS.has(flagName)) {
+
+      if (nonPathValueFlags?.has(rawFlagName) || nonPathValueFlags?.has(lowerFlagName)) {
         if (inlineVal === undefined) i += 1;
         continue;
       }
+
+      // Also catch `cat` using PowerShell `-pa` / `-lit` abbreviations.
+      if (exe === "cat" && lowerFlagName.length >= 3 && "-literalpath".startsWith(lowerFlagName)) {
+        const val = inlineVal ?? args[i + 1];
+        if (val !== undefined) {
+          const blocked = checkDangerousPathSyntax(val);
+          if (blocked !== undefined) return { paths, blockedReason: blocked };
+          paths.push(val);
+          if (inlineVal === undefined) i += 1;
+        }
+        continue;
+      }
+      if (exe === "cat" && (lowerFlagName === "-pa" || lowerFlagName === "-pat")) {
+        const val = inlineVal ?? args[i + 1];
+        if (val !== undefined) {
+          const blocked = checkDangerousPathSyntax(val);
+          if (blocked !== undefined) return { paths, blockedReason: blocked };
+          paths.push(val);
+          if (inlineVal === undefined) i += 1;
+        }
+        continue;
+      }
+
+      // Unknown flags fail safe: do NOT skip the following token so positional paths are always checked.
       continue;
     }
 
@@ -1173,51 +1676,67 @@ export function extractCommandPathArgs(segment: ParsedCommandSegment): Extracted
 const RAW_OPAQUE_CRITICAL_PATTERNS: Array<{ re: RegExp; reason: string }> = [
   // Command-position anchored so `--format=%H`, `Format-Table`, `pnpm run format` don't false-positive.
   {
-    re: /(?:^|[;&|\r\n])\s*(?:format(?:\.com|\.exe)?(?=\s|$)|diskpart(?:\.exe)?\b|bcdedit(?:\.exe)?\b)/i,
+    re: /(?:^|[;&|\r\n(])\s*(?:(?:sudo|doas|nohup|time|command|env)\s+(?:-[^\s;|&]+\s+)*)?(?:(?:cmd(?:\.exe)?\s+\/[ck]\s+["']?))?(?:["']?(?:[a-z]:)?[^\s;|&"'()]*[\\/])?(?:format(?:\.com|\.exe)?(?=\s|$|["'])|diskpart(?:\.exe)?\b|bcdedit(?:\.exe)?\b)/i,
     reason: "Destructive disk/boot utility",
   },
   {
-    re: /(?:^|[;&|\r\n])\s*(?:shutdown(?:\.exe)?\b|restart-computer\b|stop-computer\b)/i,
+    re: /(?:^|[;&|\r\n(])\s*(?:(?:sudo|doas|nohup|time|command|env)\s+(?:-[^\s;|&]+\s+)*)?(?:(?:cmd(?:\.exe)?\s+\/[ck]\s+["']?))?(?:["']?(?:[a-z]:)?[^\s;|&"'()]*[\\/])?(?:shutdown(?:\.exe)?\b|restart-computer\b|stop-computer\b)/i,
     reason: "System shutdown/restart command",
   },
-  { re: /(?:^|[;&|\r\n])\s*mkfs(?:\.[a-z0-9]+)?\b/i, reason: "Filesystem formatting command" },
+  {
+    re: /(?:^|[;&|\r\n(])\s*(?:(?:sudo|doas|nohup|time|command|env)\s+(?:-[^\s;|&]+\s+)*)?(?:["']?(?:[a-z]:)?[^\s;|&"'()]*[\\/])?mkfs(?:\.[a-z0-9]+)?\b/i,
+    reason: "Filesystem formatting command",
+  },
   { re: /\bdd\s+[^\n]*\bof=\/dev\//i, reason: "Raw block-device write via dd" },
   {
-    re: /\brm\s+[^\n]*(?:-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r|-[a-z]*r\b[^\n]*-[a-z]*f\b|-[a-z]*f\b[^\n]*-[a-z]*r\b)[^\n]*\s+(?:\/(?:\s|$|\*)|~|\$HOME|[a-z]:\\)/i,
+    re: /\brm\s+[^\n]*(?:(?<![a-z0-9-])-[a-z]*r[a-z]*f|(?<![a-z0-9-])-[a-z]*f[a-z]*r|(?<![a-z0-9-])-[a-z]*r\b[^\n]*(?<![a-z0-9-])-[a-z]*f\b|(?<![a-z0-9-])-[a-z]*f\b[^\n]*(?<![a-z0-9-])-[a-z]*r\b|--recursive[^\n]*--force|--force[^\n]*--recursive)[^\n]*\s+(?:\/+(?:\.|\*)?(?:\s|$|["';|&])|~(?:[\\/]\*?)?(?:\s|$|["';|&])|\$\{?HOME\}?(?:[\\/]\*?)?(?:\s|$|["';|&])|[a-z]:[\\/](?:\*?(?:\s|$|["';|&])))/i,
     reason: "Recursive forced deletion of root/home path",
   },
   {
-    re: /\b(?:remove-item|ri)\b[^\n]*(?:-rec\w*[^\n]*-fo\w*|-fo\w*[^\n]*-rec\w*)[^\n]*(?:[a-z]:\\(?:\s|$|\*)|\/(?:\s|$))/i,
+    re: /\b(?:remove-item|ri|del|erase|rd|rmdir)\b[^\n]*(?:(?<![a-z0-9-])-(?:r|re|rec\w*)\b[^\n]*(?<![a-z0-9-])-fo\w*|(?<![a-z0-9-])-fo\w*[^\n]*(?<![a-z0-9-])-(?:r|re|rec\w*)\b)[^\n]*(?:[a-z]:[\\/](?:\s|$|\*|["'])|\/+(?:\s|$|\*|["']))/i,
     reason: "Recursive forced deletion of drive root",
   },
   {
-    re: /\b(?:curl|wget|irm|iwr|invoke-webrequest|invoke-restmethod)\b[^\n]*\|\s*(?:[^\n|]*[\\/])?(?:sh|bash|zsh|pwsh|powershell|iex|invoke-expression)\b/i,
+    re: /\b(?:curl|wget|irm|iwr|invoke-webrequest|invoke-restmethod)\b[^\n]*\|\s*(?:&\s*)?(?:(?:sudo|doas|env|command)\s+(?:-[^\s;|&]+\s+)*)?(?:[^\n|]*[\\/])?(?:sh|bash|zsh|dash|fish|pwsh|powershell|iex|invoke-expression|python\d*(?:\.\d+)*|node\d*|perl\d*|ruby\d*|php\d*)\b/i,
     reason: "Remote download piped directly into shell execution",
   },
-  { re: /(?:^|[;&|\r\n])\s*(?:mshta|rundll32|regsvr32)(?:\.exe)?\b/i, reason: "Windows LOLBin execution" },
-  { re: /\bcertutil(?:\.exe)?\b[^\n]*-urlcache\b/i, reason: "Windows certutil download abuse" },
+  {
+    re: /(?:^|[;&|\r\n(])\s*(?:(?:cmd(?:\.exe)?\s+\/[ck]\s+["']?))?(?:["']?(?:[a-z]:)?[^\s;|&"'()]*[\\/])?(?:mshta|rundll32|regsvr32)(?:\.exe)?\b/i,
+    reason: "Windows LOLBin execution",
+  },
+  { re: /\bcertutil(?:\.exe)?\b[^\n]*[-/]urlcache\b/i, reason: "Windows certutil download abuse" },
   { re: /\breg(?:\.exe)?\s+delete\b/i, reason: "Windows Registry deletion" },
 ];
 
 const RAW_OPAQUE_HIGH_PATTERNS: Array<{ re: RegExp; reason: string }> = [
   {
-    re: /\brm\s+[^\n]*(?:-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r|-[a-z]*r\b[^\n]*-[a-z]*f\b|-[a-z]*f\b[^\n]*-[a-z]*r\b|--recursive[^\n]*--force|--force[^\n]*--recursive)/i,
+    re: /\brm\s+[^\n]*(?:(?<![a-z0-9-])-[a-z]*r[a-z]*f|(?<![a-z0-9-])-[a-z]*f[a-z]*r|(?<![a-z0-9-])-[a-z]*r\b[^\n]*(?<![a-z0-9-])-[a-z]*f\b|(?<![a-z0-9-])-[a-z]*f\b[^\n]*(?<![a-z0-9-])-[a-z]*r\b|--recursive[^\n]*--force|--force[^\n]*--recursive)/i,
     reason: "Recursive forced delete (rm -rf)",
   },
   {
-    re: /\b(?:remove-item|ri)\b[^\n]*(?:-rec\w*[^\n]*-fo\w*|-fo\w*[^\n]*-rec\w*)/i,
+    re: /\b(?:remove-item|ri|del|erase|rd|rmdir)\b[^\n]*(?:(?<![a-z0-9-])-(?:r|re|rec\w*)\b[^\n]*(?<![a-z0-9-])-fo\w*|(?<![a-z0-9-])-fo\w*[^\n]*(?<![a-z0-9-])-(?:r|re|rec\w*)\b)/i,
     reason: "Recursive forced delete (Remove-Item -Recurse -Force)",
   },
   { re: /\b(?:del|erase)\b[^\n]*\/[fq]/i, reason: "Forced delete (del /f)" },
   { re: /\b(?:rd|rmdir)\b[^\n]*\/s/i, reason: "Recursive directory removal (rd /s)" },
   { re: /\bgit\s+(?:[^\n]*\s)?reset\s+--hard\b/i, reason: "Destructive git reset --hard" },
-  { re: /\bgit\s+(?:[^\n]*\s)?push\b[^\n]*(?:--force|-f\b|--force-with-lease)/i, reason: "Force git push" },
-  { re: /\bgit\s+(?:[^\n]*\s)?clean\b[^\n]*-[a-z]*f/i, reason: "Destructive git clean -f" },
+  {
+    re: /\bgit\s+(?:[^\n]*\s)?push\b[^\n]*(?:--force(?:-with-lease(?:=[^\s]+)?|-if-includes)?|(?<![a-z0-9-])-[a-z]*f\b|\s\+[^\s]+)/i,
+    reason: "Force git push",
+  },
+  { re: /\bgit\s+(?:[^\n]*\s)?clean\b[^\n]*(?<![a-z0-9-])-[a-z]*f/i, reason: "Destructive git clean -f" },
   {
     re: /\b(?:start-process|saps|invoke-item|ii)\b[^\n]*(?:https?:\/\/|file:\/\/|mailto:)/i,
     reason: "ShellExecute URL launch",
   },
-  { re: /\b(?:chmod\s+777|takeown|icacls\b[^\n]*\/grant)/i, reason: "Broad permission/ownership modification" },
+  {
+    re: /\b(?:chmod\s+(?:0*777|(?:[ugoa]*a[ugoa]*|ugo)\+rwx|=rwx)\b|takeown\b|icacls\b[^\n]*\/grant)/i,
+    reason: "Broad permission/ownership modification",
+  },
+  {
+    re: /\b(?:(?:pwsh|powershell)(?:\.exe)?\b[^\n]*\s-(?:e|en|enc|enco|encod|encode|encoded|encodedc|encodedcommand)\b|(?:iex|invoke-expression)\b)/i,
+    reason: "Encoded or nested shell execution",
+  },
 ];
 
 const DOWNLOAD_EXECUTABLES = new Set(["curl", "wget", "irm", "iwr", "invoke-webrequest", "invoke-restmethod"]);
@@ -1232,33 +1751,103 @@ const SHELL_EXECUTABLES = new Set([
   "iex",
   "invoke-expression",
   "cmd",
+  "python",
+  "python3",
+  "py",
+  "node",
+  "perl",
+  "ruby",
+  "php",
+  "deno",
+  "bun",
 ]);
+const PS_REMOVE_ITEM_ALIASES = new Set(["remove-item", "ri", "del", "erase", "rd", "rmdir"]);
 
 function isRootOrHomeTarget(arg: string): boolean {
-  const t = arg.trim();
-  return (
-    t === "/" ||
-    t === "/*" ||
-    t === "~" ||
-    t === "~/" ||
-    t === "$HOME" ||
-    /^[a-z]:[\\/]?$/i.test(t) ||
-    /^[a-z]:[\\/]\*$/i.test(t)
-  );
+  const t = arg.trim().replace(/^["']|["']$/g, "");
+  if (t === "") return false;
+  const collapsed = t.replace(/\/+/g, "/");
+  if (collapsed === "/" || collapsed === "/*" || collapsed === "/." || collapsed === "/./") return true;
+  if (
+    collapsed === "~" ||
+    collapsed === "~/" ||
+    collapsed === "~/*" ||
+    collapsed === "~\\" ||
+    collapsed === "~\\*" ||
+    collapsed === "$HOME" ||
+    collapsed === "$HOME/" ||
+    collapsed === "$HOME/*" ||
+    /^\$\{HOME\}(?:\/\*?)?$/.test(collapsed)
+  ) {
+    return true;
+  }
+  return /^[a-z]:[\\/]*(?:\*|\.)?$/i.test(t);
 }
 
 function findGitSubcommand(lowerArgs: readonly string[]): { sub: string; rest: string[] } {
+  const twoTokenFlags = new Set([
+    "-c",
+    "--git-dir",
+    "--work-tree",
+    "--config-env",
+    "--namespace",
+    "--attr-source",
+    "--super-prefix",
+    "--exec-path",
+  ]);
   let i = 0;
   while (i < lowerArgs.length) {
     const a = lowerArgs[i] ?? "";
     if (!a.startsWith("-")) break;
-    if (a === "-c" || a === "--git-dir" || a === "--work-tree" || a === "--config-env" || a === "--namespace") {
+    if (twoTokenFlags.has(a)) {
       i += 2;
     } else {
       i += 1;
     }
   }
   return { sub: lowerArgs[i] ?? "", rest: lowerArgs.slice(i + 1) };
+}
+
+function extractNestedShellPayload(
+  exe: string,
+  tokens: readonly string[],
+): { encoded: boolean; payload: string | undefined } | null {
+  const args = tokens.slice(1);
+  if (exe === "iex" || exe === "invoke-expression") {
+    return { encoded: false, payload: args.join(" ") };
+  }
+  if (exe === "pwsh" || exe === "powershell") {
+    for (let i = 0; i < args.length; i++) {
+      const lower = (args[i] ?? "").toLowerCase();
+      if (lower === "-e" || lower === "-ec" || (lower.length >= 3 && "-encodedcommand".startsWith(lower))) {
+        return { encoded: true, payload: args[i + 1] };
+      }
+      if (lower === "-c" || (lower.length >= 4 && "-command".startsWith(lower))) {
+        return { encoded: false, payload: args.slice(i + 1).join(" ") };
+      }
+    }
+    return null;
+  }
+  if (exe === "cmd") {
+    for (let i = 0; i < args.length; i++) {
+      const lower = (args[i] ?? "").toLowerCase();
+      if (lower === "/c" || lower === "/k") {
+        return { encoded: false, payload: args.slice(i + 1).join(" ") };
+      }
+    }
+    return null;
+  }
+  if (exe === "sh" || exe === "bash" || exe === "zsh" || exe === "dash" || exe === "fish") {
+    for (let i = 0; i < args.length; i++) {
+      const raw = args[i] ?? "";
+      if (raw === "--") break;
+      if (raw === "-c" || (raw.startsWith("-") && !raw.startsWith("--") && raw.includes("c"))) {
+        return { encoded: false, payload: args[i + 1] };
+      }
+    }
+    return null;
+  }
+  return null;
 }
 
 function detectDanger(rawCommand: string, segments: readonly ParsedCommandSegment[]): DangerReport {
@@ -1288,8 +1877,21 @@ function detectDanger(rawCommand: string, segments: readonly ParsedCommandSegmen
 
     if (DOWNLOAD_EXECUTABLES.has(exe)) {
       sawDownloader = true;
-    } else if (sawDownloader && SHELL_EXECUTABLES.has(exe)) {
+    } else if (sawDownloader && (SHELL_EXECUTABLES.has(exe) || VERSIONED_INTERPRETER_RE.test(exe))) {
       add("Remote download piped directly into shell execution", "critical");
+    }
+
+    const nested = extractNestedShellPayload(exe, seg.tokens);
+    if (nested !== null) {
+      add("Encoded or nested shell execution", "high");
+      if (nested.payload !== undefined && nested.payload.trim() !== "") {
+        for (const { re, reason } of RAW_OPAQUE_CRITICAL_PATTERNS) {
+          if (re.test(nested.payload)) add(reason, "critical");
+        }
+        for (const { re, reason } of RAW_OPAQUE_HIGH_PATTERNS) {
+          if (re.test(nested.payload)) add(reason, "high");
+        }
+      }
     }
 
     if (exe === "format" || exe === "diskpart" || exe === "bcdedit") {
@@ -1302,7 +1904,7 @@ function detectDanger(rawCommand: string, segments: readonly ParsedCommandSegmen
       add("Raw block-device write via dd", "critical");
     } else if (exe === "mshta" || exe === "rundll32" || exe === "regsvr32") {
       add("Windows LOLBin execution", "critical");
-    } else if (exe === "certutil" && lowerArgs.includes("-urlcache")) {
+    } else if (exe === "certutil" && lowerArgs.some((a) => a === "-urlcache" || a === "/urlcache")) {
       add("Windows certutil download abuse", "critical");
     } else if (exe === "reg" && lowerArgs[0] === "delete") {
       add("Windows Registry deletion", "critical");
@@ -1321,27 +1923,44 @@ function detectDanger(rawCommand: string, segments: readonly ParsedCommandSegmen
           add("Recursive forced delete (rm -rf)", "high");
         }
       }
-    } else if (exe === "remove-item" || exe === "ri") {
-      // PowerShell allows unambiguous parameter abbreviations like `-rec` / `-fo`.
-      const hasR = lowerArgs.some((a) => a.startsWith("-rec"));
-      const hasF = lowerArgs.some((a) => a.startsWith("-fo"));
-      if (hasR && hasF) {
-        const targets = seg.tokens.slice(1).filter((a) => !a.startsWith("-"));
+    } else if (PS_REMOVE_ITEM_ALIASES.has(exe)) {
+      // PowerShell allows `del`/`erase`/`rd`/`rmdir`/`ri` aliases of `Remove-Item` and short prefixes `-r` / `-fo`.
+      const hasPsR = lowerArgs.some((a) => a.length >= 2 && "-recurse".startsWith(a));
+      const hasPsF = lowerArgs.some((a) => a.length >= 3 && "-force".startsWith(a));
+      if (hasPsR && hasPsF) {
+        const targets = seg.tokens.slice(1).filter((a) => !a.startsWith("-") && !a.startsWith("/"));
         if (targets.some(isRootOrHomeTarget)) {
           add("Recursive forced deletion of drive root", "critical");
         } else {
           add("Recursive forced delete (Remove-Item -Recurse -Force)", "high");
         }
+      } else if (
+        (exe === "del" || exe === "erase") &&
+        lowerArgs.some((a) => /^\/(?:[fq](?:\/|$)|.*\/[fq](?:\/|$))/i.test(a) || a === "/f" || a === "/q")
+      ) {
+        add("Forced delete (del /f)", "high");
+      } else if (
+        (exe === "rd" || exe === "rmdir") &&
+        lowerArgs.some((a) => a === "/s" || /^\/(?:s(?:\/|$)|.*\/s(?:\/|$))/i.test(a))
+      ) {
+        add("Recursive directory removal (rd /s)", "high");
       }
-    } else if ((exe === "del" || exe === "erase") && lowerArgs.some((a) => a === "/f" || a === "/q")) {
-      add("Forced delete (del /f)", "high");
-    } else if ((exe === "rd" || exe === "rmdir") && lowerArgs.includes("/s")) {
-      add("Recursive directory removal (rd /s)", "high");
     } else if (exe === "git") {
       const { sub, rest } = findGitSubcommand(lowerArgs);
       if (sub === "reset" && rest.includes("--hard")) {
         add("Destructive git reset --hard", "high");
-      } else if (sub === "push" && rest.some((a) => a === "--force" || a === "-f" || a === "--force-with-lease")) {
+      } else if (
+        sub === "push" &&
+        rest.some(
+          (a) =>
+            a === "--force" ||
+            a === "--force-with-lease" ||
+            a.startsWith("--force-with-lease=") ||
+            a === "--force-if-includes" ||
+            (a.startsWith("-") && !a.startsWith("--") && a.includes("f")) ||
+            (a.startsWith("+") && a.length > 1),
+        )
+      ) {
         add("Force git push", "high");
       } else if (
         sub === "clean" &&
@@ -1357,7 +1976,8 @@ function detectDanger(rawCommand: string, segments: readonly ParsedCommandSegmen
     ) {
       add("ShellExecute URL launch", "high");
     } else if (
-      (exe === "chmod" && lowerArgs.includes("777")) ||
+      (exe === "chmod" &&
+        lowerArgs.some((a) => /^0*777$/.test(a) || /^(?:[ugoa]*a[ugoa]*|ugo)\+rwx$/.test(a) || a === "=rwx")) ||
       exe === "takeown" ||
       (exe === "icacls" && lowerArgs.some((a) => a.startsWith("/grant")))
     ) {
@@ -1382,10 +2002,10 @@ function suggestSafePrefix(segments: readonly ParsedCommandSegment[], danger: Da
   // Package runners: e.g. `pnpm run test` -> require 3 tokens (`["pnpm", "run", "test"]`); `pnpm test` -> `["pnpm", "test"]`.
   if (exe === "pnpm" || exe === "npm" || exe === "yarn" || exe === "bun") {
     const sub = tokens[1];
-    if (sub === undefined || sub.startsWith("-")) return null;
+    if (sub === undefined || !/^[a-z0-9]/i.test(sub)) return null;
     if (sub === "run" || sub === "exec" || sub === "dlx") {
       const script = tokens[2];
-      if (script === undefined || script.startsWith("-")) return null;
+      if (script === undefined || !/^[a-z0-9]/i.test(script)) return null;
       const candidate = [exe, sub, script];
       return isBannedPrefix(candidate) ? null : candidate;
     }
@@ -1393,10 +2013,11 @@ function suggestSafePrefix(segments: readonly ParsedCommandSegment[], danger: Da
     return isBannedPrefix(candidate) ? null : candidate;
   }
 
-  // Git / cargo / go / dotnet / uv / docker: require subcommand (e.g. `["cargo", "test"]`, `["git", "add"]`).
+  // Git / cargo / go / dotnet / uv / docker: require subcommand (never suggest read-only git subcommands that failed flag checks!).
   if (exe === "git" || exe === "cargo" || exe === "go" || exe === "dotnet" || exe === "uv" || exe === "docker") {
     const sub = tokens[1];
-    if (sub === undefined || sub.startsWith("-")) return null;
+    if (sub === undefined || !/^[a-z0-9]/i.test(sub)) return null;
+    if (exe === "git" && SAFE_GIT_SUBCOMMANDS.has(sub.toLowerCase())) return null;
     const candidate = [exe, sub];
     return isBannedPrefix(candidate) ? null : candidate;
   }
@@ -1404,7 +2025,7 @@ function suggestSafePrefix(segments: readonly ParsedCommandSegment[], danger: Da
   // Single-token tools (e.g. `vitest`, `pytest`, `biome`, `eslint`) if not banned.
   if (!isBannedPrefix([exe])) {
     const sub = tokens[1];
-    if (sub !== undefined && !sub.startsWith("-") && /^[a-z0-9_-]+$/i.test(sub)) {
+    if (sub !== undefined && /^[a-z0-9][a-z0-9_-]*$/i.test(sub)) {
       const two = [exe, sub];
       if (!isBannedPrefix(two)) return two;
     }

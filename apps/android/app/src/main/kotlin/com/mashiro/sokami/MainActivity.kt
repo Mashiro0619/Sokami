@@ -40,7 +40,6 @@ import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -76,6 +75,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.toClipEntry
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -105,8 +105,10 @@ import com.mashiro.sokami.ui.SettingsScreen
 import com.mashiro.sokami.ui.SettingsTab
 import com.mashiro.sokami.ui.SokamiTheme
 import com.mashiro.sokami.ui.SwarmBoardView
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
@@ -352,7 +354,9 @@ private fun SokamiRootScreen(
                 }
             },
             onConnectToken = { origin, token, devName ->
-                container.remoteBackend.connectWithToken(origin, token, devName).also { r ->
+                withContext(Dispatchers.IO) {
+                    container.remoteBackend.connectWithToken(origin, token, devName)
+                }.also { r ->
                     if (r.isSuccess) {
                         container.updatePreferences(container.preferences.value.copy(activeBackend = BackendKind.REMOTE))
                     }
@@ -630,7 +634,7 @@ private fun SokamiRootScreen(
                     }
                     session == null && activeKind == BackendKind.LOCAL && uiState.allModels().isEmpty() -> {
                         EmptyLanding(
-                            icon = { Icon(Icons.Outlined.Terminal, contentDescription = null, modifier = Modifier.size(36.dp), tint = semantic.subtleText) },
+                            icon = { Icon(painterResource(UiR.drawable.ic_sokami_glyph), contentDescription = null, modifier = Modifier.size(width = 48.dp, height = 24.dp), tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f)) },
                             title = stringResource(UiR.string.empty_local_title),
                             body = stringResource(UiR.string.empty_local_no_model),
                             primaryLabel = stringResource(UiR.string.empty_local_open_models),
@@ -645,7 +649,7 @@ private fun SokamiRootScreen(
                     }
                     session == null -> {
                         EmptyLanding(
-                            icon = { Icon(Icons.Outlined.Terminal, contentDescription = null, modifier = Modifier.size(36.dp), tint = semantic.subtleText) },
+                            icon = { Icon(painterResource(UiR.drawable.ic_sokami_glyph), contentDescription = null, modifier = Modifier.size(width = 48.dp, height = 24.dp), tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f)) },
                             title = stringResource(
                                 if (activeKind == BackendKind.LOCAL) UiR.string.empty_local_title else UiR.string.empty_remote_ready_title,
                             ),
@@ -705,6 +709,7 @@ private fun SokamiRootScreen(
                             clarifications = uiState.activeClarifications,
                             plans = uiState.activePlans,
                             enabled = uiState.ready,
+                            isRemote = activeKind == BackendKind.REMOTE,
                             onRespondApproval = activeBackend::respondApproval,
                             onRespondClarification = activeBackend::respondClarification,
                             onRespondPlan = activeBackend::respondPlan,
@@ -722,6 +727,7 @@ private fun SokamiRootScreen(
                             isRunning = uiState.runningTurn != null,
                             isConnected = uiState.ready,
                             isReadOnly = session.readOnlyReason != null || uiState.content?.readOnlyUnreadable == true,
+                            isRemote = activeKind == BackendKind.REMOTE,
                             isSending = isSending,
                             isStopping = isStopping,
                             queuedCount = uiState.queuedCount,

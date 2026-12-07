@@ -97,7 +97,7 @@ export function formatEnvironmentContext(env: SystemRenderContext): string {
 /** `ctx.prompts`: 3-layer prompt resolution (`default` -> `global` -> `project` -> `preset`) & `AGENTS.md` discovery. */
 export class PromptService extends Service {
   private readonly storage: StorageService;
-  private readonly rpc: Pick<RpcService, "notify">;
+  private readonly rpc: Pick<RpcService, "notifyOrigin">;
   private readonly now: () => number;
 
   private readonly stmtListAll;
@@ -107,7 +107,10 @@ export class PromptService extends Service {
   private readonly stmtSetPreset;
   private readonly stmtListPresets;
 
-  constructor(ctx: Context, deps: { storage: StorageService; rpc: Pick<RpcService, "notify">; now?: () => number }) {
+  constructor(
+    ctx: Context,
+    deps: { storage: StorageService; rpc: Pick<RpcService, "notifyOrigin">; now?: () => number },
+  ) {
     super(ctx, "prompts");
     this.storage = deps.storage;
     this.rpc = deps.rpc;
@@ -175,7 +178,7 @@ export class PromptService extends Service {
     const cleaned = presetName?.trim() || null;
     this.stmtSetPreset.run(key, cleaned, this.now());
     const resolved = this.resolveSlot("system", projectId ?? null);
-    this.rpc.notify("prompt/updated", { slot: "system", revision: resolved.revision });
+    this.rpc.notifyOrigin("local", "prompt/updated", { slot: "system", revision: resolved.revision });
     return cleaned;
   }
 
@@ -215,7 +218,7 @@ export class PromptService extends Service {
       updatedAt,
     };
     const resolved = this.resolveSlot(input.slot, pid);
-    this.rpc.notify("prompt/updated", { slot: input.slot, revision: resolved.revision });
+    this.rpc.notifyOrigin("local", "prompt/updated", { slot: input.slot, revision: resolved.revision });
     return entry;
   }
 
@@ -229,7 +232,7 @@ export class PromptService extends Service {
     const preset = input.scope === "preset" ? (input.presetName?.trim() ?? null) : null;
     this.stmtDelete.run(templateId(input.slot, input.scope, pid, preset));
     const resolved = this.resolveSlot(input.slot, pid);
-    this.rpc.notify("prompt/updated", { slot: input.slot, revision: resolved.revision });
+    this.rpc.notifyOrigin("local", "prompt/updated", { slot: input.slot, revision: resolved.revision });
   }
 
   private resolveSlotFromCached(

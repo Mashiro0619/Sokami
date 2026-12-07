@@ -84,7 +84,7 @@ export function ContextRing({
     sessionId === null ? false : list.find((s) => s.id === sessionId)?.lastTurn?.status === "running",
   );
   const usage = useStore((s) => (sessionId === null ? undefined : s.usageBySession[sessionId]));
-  const compacting = useStore((s) => sessionId !== null && s.compactingSessionId === sessionId);
+  const compacting = useStore((s) => sessionId !== null && s.compactingSessionIds.includes(sessionId));
   const [open, setOpen] = useState(false);
 
   if (sessionId === null) return null;

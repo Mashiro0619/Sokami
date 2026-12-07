@@ -368,15 +368,26 @@ export function parseCustomCommandTemplate(
     filteredRawArgs.push(...rawArgs);
   }
 
-  const replaceVars = (token: string): string =>
-    token
-      .replaceAll("{dir}", vars.dir)
-      .replaceAll("{file}", vars.file)
-      .replaceAll("{line}", vars.line)
-      .replaceAll("{col}", vars.col);
+  if (PLACEHOLDER_RE.test(tokens[0] ?? "")) return null;
 
-  const executable = replaceVars(tokens[0] ?? "").trim();
-  if (executable === "") return null;
+  const replaceVars = (token: string): string =>
+    token.replace(/\{(dir|file|line|col)\}/g, (match, key: string) => {
+      switch (key) {
+        case "dir":
+          return vars.dir;
+        case "file":
+          return vars.file;
+        case "line":
+          return vars.line;
+        case "col":
+          return vars.col;
+        default:
+          return match;
+      }
+    });
+
+  const executable = (tokens[0] ?? "").trim();
+  if (executable === "" || /[\r\n\0]/.test(executable)) return null;
   const args = filteredRawArgs.map(replaceVars);
   if (!hasAnyPlaceholder) {
     const fallbackTarget = vars.isDirectory === true ? vars.dir : vars.file !== "" ? vars.file : vars.dir;
@@ -426,16 +437,23 @@ export function buildIdeLaunchArgs(
       return targetFile !== undefined ? ["/Edit", targetFile] : [path];
     }
     case "windows-terminal": {
-      return ["-d", workspaceDir];
+      // `wt.exe` splits argv on unescaped `;` as a subcommand delimiter; use `-d .` with `cwd: workspaceDir`
+      // whenever the path contains `;` so neither `a;new-tab ...` nor `dir\;sub` can inject subcommands.
+      return workspaceDir.includes(";") ? ["-d", "."] : ["-d", workspaceDir];
     }
     case "custom":
       return [path];
   }
 }
 
+function system32Executable(filename: string, env: NodeJS.ProcessEnv = process.env): string {
+  const systemRoot = env.SystemRoot ?? env.SYSTEMROOT ?? env.windir ?? "C:\\Windows";
+  return join(systemRoot, "System32", filename);
+}
+
 async function runRegQuery(args: readonly string[]): Promise<string | null> {
   try {
-    const { stdout } = await execFileAsync("reg.exe", args, {
+    const { stdout } = await execFileAsync(system32Executable("reg.exe"), args, {
       timeout: REG_TIMEOUT_MS,
       maxBuffer: 8 * 1024 * 1024,
       windowsHide: true,
@@ -720,6 +738,7 @@ export function createExternalIdeController(log: MainLog): ExternalIdeController
 
     let executable: string;
     let args: readonly string[];
+    let launchCwd: string | undefined;
 
     if (request.ideId === "custom") {
       const template = request.customCommand ?? "";
@@ -742,6 +761,13 @@ export function createExternalIdeController(log: MainLog): ExternalIdeController
       if (ide === undefined) {
         throw new Error("sokami.ide.not_found");
       }
+      const workspaceDir = targetIsDirectory ? request.path : dirname(request.path);
+      if (ide.kind === "windows-terminal") {
+        if (/[\r\n\0]/.test(workspaceDir)) {
+          throw new Error("sokami.ide.invalid_custom_command");
+        }
+        launchCwd = workspaceDir;
+      }
       executable = ide.executable;
       args = buildIdeLaunchArgs(ide, request, targetIsDirectory);
     }
@@ -759,7 +785,7 @@ export function createExternalIdeController(log: MainLog): ExternalIdeController
           throw new Error("sokami.ide.invalid_custom_command");
         }
       }
-      spawnExe = env.ComSpec ?? "cmd.exe";
+      spawnExe = system32Executable("cmd.exe", env);
       const line = [quoteBatchArg(executable), ...args.map(quoteBatchArg)].join(" ");
       spawnArgs = ["/d", "/v:off", "/s", "/c", `"${line}"`];
       windowsVerbatimArguments = true;
@@ -771,6 +797,7 @@ export function createExternalIdeController(log: MainLog): ExternalIdeController
         stdio: "ignore",
         windowsHide: isBatch,
         env,
+        ...(launchCwd !== undefined ? { cwd: launchCwd } : {}),
         ...(windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       });
       let settled = false;

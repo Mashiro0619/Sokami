@@ -154,9 +154,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     appVersion: ctx.platform.appVersion,
     safeMode: ctx.platform.disablePlugins,
     ...(ctx.platform.safeModeReason !== undefined ? { safeModeReason: ctx.platform.safeModeReason } : {}),
-    notifyChanged: (payload) => ctx.rpc.notify("plugin/changed", payload),
-    notifyProgress: (payload) => ctx.rpc.notify("plugin/installProgress", payload),
-    notifyDesktopSync: (payload) => ctx.rpc.notify("plugin/desktopSync", payload),
+    notifyChanged: (payload) => ctx.rpc.notifyOrigin("local", "plugin/changed", payload),
+    notifyProgress: (payload) => ctx.rpc.notifyOrigin("local", "plugin/installProgress", payload),
+    notifyDesktopSync: (payload) => ctx.rpc.notifyOrigin("local", "plugin/desktopSync", payload),
     notifyBootStable: () => ctx.platform.notifyBootStable(),
     purgeData: {
       purgeStorage: (pluginId) => ctx.storage.purgeExternalPlugin(pluginId),

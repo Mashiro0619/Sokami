@@ -145,10 +145,17 @@ export function InlineRenameInput({
         <Popover
           open
           onOpenChange={(_next, eventDetails) => {
-            if (eventDetails.reason === "escape-key" && !submittingRef.current) {
-              cancelledRef.current = true;
-              onEnd(true);
-              return;
+            if (eventDetails.reason === "escape-key") {
+              const rawEvent = eventDetails.event as { isComposing?: boolean; keyCode?: number } | undefined;
+              if (rawEvent?.isComposing === true || rawEvent?.keyCode === 229) {
+                eventDetails.cancel();
+                return;
+              }
+              if (!submittingRef.current) {
+                cancelledRef.current = true;
+                onEnd(true);
+                return;
+              }
             }
             eventDetails.cancel();
             eventDetails.allowPropagation();

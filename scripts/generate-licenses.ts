@@ -24,9 +24,16 @@ export interface LicenseManifest {
   readonly packages: readonly LicenseEntry[];
 }
 
-const LICENSE_FILE_RE = /^(license|licence|copying)(\.(md|txt|markdown))?$/iu;
-const NOTICE_FILE_RE = /^notice(\.(md|txt|markdown))?$/iu;
+const LICENSE_FILE_RE = /^(license|licence|copying)([-._][a-z0-9._-]+)?(\.(md|txt|markdown))?$/iu;
+const NOTICE_FILE_RE =
+  /^(notice|third[-_ ]?party[-_ ]?(notices?|licenses?))([-._][a-z0-9._-]+)?(\.(md|txt|markdown))?$/iu;
+const EXCLUDED_EXT_RE =
+  /\.(c|cjs|cpp|css|d\.ts|go|h|html|java|js|json|kt|map|mjs|mts|png|ps1|py|rs|sh|svg|ts|tsx|wasm|xml|yaml|yml)$/iu;
 const MAX_LICENSE_TEXT_CHARS = 64_000;
+const DISQUALIFYING_LICENSE_MARKERS_RE =
+  /\b(?:AGPL|GPL|LGPL|MPL|EPL|CDDL|CPAL|EUPL|OSL|SSPL|BUSL|BSL|WTFPL|CC-BY-NC|CC-BY-ND)\b|GNU\s+(?:General|Lesser|Affero)\s+Public\s+License|Mozilla\s+Public\s+License|Eclipse\s+Public\s+License|Commons\s+Clause|LLVM-exception|\bWITH\s+[A-Za-z0-9.-]*exception\b|Good,\s+not\s+Evil|non[- ]commercial|dual[- ]licen[cs]e|alternatively\s+licensed/iu;
+const DISALLOWED_SPDX_EXPRESSION_RE = /^(?:UNKNOWN|UNLICENSED|PROPRIETARY|SEE\s+LICENSE\b.*)$/iu;
+const STRONG_COPYLEFT_TOKEN_RE = /\b(?:AGPL|GPL|SSPL|BUSL)(?:-\d|\b)/iu;
 
 function extractAuthor(raw: unknown): string | undefined {
   if (typeof raw === "string" && raw.trim() !== "") return raw.trim();
@@ -52,22 +59,77 @@ function extractRepository(raw: unknown): string | undefined {
   return url.replace(/^git\+/u, "").replace(/\.git$/u, "");
 }
 
-function inferLicenseFromText(licenseText: string | undefined): string | undefined {
+export function inferLicenseFromText(licenseText: string | undefined): string | undefined {
   if (licenseText === undefined) return undefined;
-  const head = licenseText.slice(0, 600);
+  const text = licenseText.replace(/\r\n/gu, "\n").trim();
+  if (text === "" || text.length > 20_000) return undefined;
+  // Never guess from concatenated multi-file bundles.
+  if (text.startsWith("=== ") && text.includes(" ===\n")) return undefined;
+  // Reject any copyleft, exception, dual-license, or non-standard restriction anywhere in full text.
+  if (DISQUALIFYING_LICENSE_MARKERS_RE.test(text)) return undefined;
+
+  const firstLines = text
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l !== "")
+    .slice(0, 5)
+    .join("\n");
+  const normalized = text.replace(/\s+/gu, " ");
+
   if (
-    /^\s*(?:The\s+)?MIT\s+License(?:\s*\(MIT\))?\s*$/imu.test(head) &&
-    head.includes("Permission is hereby granted, free of charge")
+    text.length <= 2_500 &&
+    /^(?:The\s+)?MIT\s+License(?:\s*\(MIT\))?$/imu.test(firstLines) &&
+    normalized.includes("Permission is hereby granted, free of charge") &&
+    normalized.includes('THE SOFTWARE IS PROVIDED "AS IS"') &&
+    normalized.includes("IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE")
   ) {
     return "MIT";
   }
-  if (/^\s*ISC\s+License\s*$/imu.test(head) && head.includes("Permission to use, copy, modify")) {
+  if (
+    text.length <= 2_000 &&
+    /^ISC\s+License$/imu.test(firstLines) &&
+    normalized.includes("Permission to use, copy, modify") &&
+    normalized.includes('THE SOFTWARE IS PROVIDED "AS IS"')
+  ) {
     return "ISC";
   }
-  if (/Apache\s+License[\s,]+Version\s+2\.0/iu.test(head)) {
+  if (
+    text.length <= 16_000 &&
+    /^Apache\s+License$/imu.test(firstLines) &&
+    /^Version\s+2\.0,\s+January\s+2004$/imu.test(firstLines) &&
+    normalized.includes("http://www.apache.org/licenses/") &&
+    normalized.includes("TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION")
+  ) {
     return "Apache-2.0";
   }
   return undefined;
+}
+
+export function isAcceptableLicenseExpression(expr: string): boolean {
+  const trimmed = expr.trim();
+  if (trimmed === "" || DISALLOWED_SPDX_EXPRESSION_RE.test(trimmed)) return false;
+  // Split top-level OR alternatives: acceptable if at least one alternative has no strong copyleft.
+  const stripped = trimmed.replace(/^\((.*)\)$/u, "$1").trim();
+  const alternatives = stripped.split(/\s+OR\s+/u).map((s) => s.trim());
+  return alternatives.some(
+    (alt) => alt !== "" && !DISALLOWED_SPDX_EXPRESSION_RE.test(alt) && !STRONG_COPYLEFT_TOKEN_RE.test(alt),
+  );
+}
+
+export function validateLicenseManifest(manifest: LicenseManifest): readonly string[] {
+  const issues: string[] = [];
+  if (manifest.count <= 0 || manifest.packages.length === 0) {
+    issues.push("License manifest is empty.");
+  }
+  if (manifest.count !== manifest.packages.length) {
+    issues.push(`Manifest count mismatch (${manifest.count} !== ${manifest.packages.length}).`);
+  }
+  for (const pkg of manifest.packages) {
+    if (!isAcceptableLicenseExpression(pkg.license)) {
+      issues.push(`${pkg.name}@${pkg.version}: disallowed license "${pkg.license}"`);
+    }
+  }
+  return issues;
 }
 
 function extractLicense(pkg: Record<string, unknown>, licenseText?: string): string {
@@ -94,16 +156,18 @@ function extractLicense(pkg: Record<string, unknown>, licenseText?: string): str
   return inferLicenseFromText(licenseText) ?? "UNKNOWN";
 }
 
-function readLicenseText(pkgDir: string): string | undefined {
+export function readLicenseText(pkgDir: string): string | undefined {
   let names: string[];
   try {
     names = readdirSync(pkgDir).sort((a, b) => a.localeCompare(b));
   } catch {
     return undefined;
   }
-  const licenseFile = names.find((n) => LICENSE_FILE_RE.test(n));
-  const noticeFile = names.find((n) => NOTICE_FILE_RE.test(n));
-  const picked = [licenseFile, noticeFile].filter((n): n is string => n !== undefined);
+  const licenseFiles = names.filter((n) => !EXCLUDED_EXT_RE.test(n) && LICENSE_FILE_RE.test(n));
+  const noticeFiles = names.filter(
+    (n) => !EXCLUDED_EXT_RE.test(n) && NOTICE_FILE_RE.test(n) && !licenseFiles.includes(n),
+  );
+  const picked = [...licenseFiles, ...noticeFiles];
   if (picked.length === 0) return undefined;
 
   const sections: string[] = [];
@@ -300,11 +364,21 @@ export function generateLicenseManifest(repoRoot: string): LicenseManifest {
 
 const isMain = process.argv[1] !== undefined && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
 if (isMain) {
+  const rawArgs = process.argv.slice(2);
+  const strict = rawArgs.includes("--strict");
+  const posArgs = rawArgs.filter((a) => a !== "--strict");
   const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-  const outPath = process.argv[2]
-    ? resolve(process.argv[2])
+  const outPath = posArgs[0]
+    ? resolve(posArgs[0])
     : join(repoRoot, "apps", "desktop", "out", "renderer", "licenses.json");
   const manifest = generateLicenseManifest(repoRoot);
+  if (strict) {
+    const issues = validateLicenseManifest(manifest);
+    if (issues.length > 0) {
+      console.error(`Third-party license validation failed (${issues.length} issue(s)):\n${issues.join("\n")}`);
+      process.exit(1);
+    }
+  }
   mkdirSync(dirname(outPath), { recursive: true });
   writeFileSync(outPath, `${JSON.stringify(manifest)}\n`, "utf8");
   console.log(`Generated ${manifest.count} third-party license entries -> ${outPath}`);

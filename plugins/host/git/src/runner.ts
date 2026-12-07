@@ -1,7 +1,11 @@
 // Hardened system `git` subprocess runner (non-interactive, unquoted UTF-8 paths, optional lock-free reads, stdin patch piping).
 
 import { spawn, spawnSync } from "node:child_process";
-import { attachProcessTreeGuard } from "@sokami/process-tree";
+import { attachProcessTreeGuard, buildSafePathEnv, findExecutableOnPath, scrubbedChildEnv } from "@sokami/process-tree";
+
+function resolveGitBinary(): string {
+  return findExecutableOnPath("git") ?? "git";
+}
 
 export interface GitRunOptions {
   readonly cwd: string;
@@ -35,9 +39,9 @@ function firstGitSubcommand(args: readonly string[]): string {
   return "";
 }
 
-function hasConfiguredCoreSshCommand(cwd: string, env: NodeJS.ProcessEnv): boolean {
+function hasConfiguredCoreSshCommand(gitBin: string, cwd: string, env: NodeJS.ProcessEnv): boolean {
   try {
-    const res = spawnSync("git", ["config", "--get", "core.sshCommand"], {
+    const res = spawnSync(gitBin, ["config", "--get", "core.sshCommand"], {
       cwd,
       env,
       encoding: "utf8",
@@ -52,17 +56,22 @@ function hasConfiguredCoreSshCommand(cwd: string, env: NodeJS.ProcessEnv): boole
 
 export function runGit(args: readonly string[], options: GitRunOptions): Promise<GitRunResult> {
   return new Promise((resolve, reject) => {
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
+    const subcommand = firstGitSubcommand(args);
+    const isRemoteSub = REMOTE_GIT_SUBCOMMANDS.has(subcommand);
+    const safePath = buildSafePathEnv();
+    const gitBin = resolveGitBinary();
+    const env: NodeJS.ProcessEnv = scrubbedChildEnv({
+      ...safePath,
       GIT_TERMINAL_PROMPT: "0",
       GIT_ASKPASS: "",
       GCM_INTERACTIVE: "never",
-    };
-    const subcommand = firstGitSubcommand(args);
+      ...(process.platform === "win32" ? { NoDefaultCurrentDirectoryInExePath: "1" } : {}),
+      ...(isRemoteSub && process.env.SSH_AUTH_SOCK !== undefined ? { SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK } : {}),
+    });
     const hasCustomSshEnv =
       (env.GIT_SSH_COMMAND !== undefined && env.GIT_SSH_COMMAND.trim() !== "") ||
       (env.GIT_SSH !== undefined && env.GIT_SSH.trim() !== "");
-    if (!hasCustomSshEnv && REMOTE_GIT_SUBCOMMANDS.has(subcommand) && !hasConfiguredCoreSshCommand(options.cwd, env)) {
+    if (!hasCustomSshEnv && isRemoteSub && !hasConfiguredCoreSshCommand(gitBin, options.cwd, env)) {
       env.GIT_SSH_COMMAND = "ssh -o BatchMode=yes";
     }
     if (options.readOnly === true) {
@@ -72,12 +81,18 @@ export function runGit(args: readonly string[], options: GitRunOptions): Promise
       Object.assign(env, options.env);
     }
 
-    const fullArgs = ["-c", "core.quotepath=false", ...args];
-    const child = spawn("git", fullArgs, {
+    const fullArgs = [
+      "-c",
+      "core.quotepath=false",
+      ...(options.readOnly === true ? ["-c", "core.fsmonitor=false"] : []),
+      ...args,
+    ];
+    const child = spawn(gitBin, fullArgs, {
       cwd: options.cwd,
       env,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
+      detached: process.platform !== "win32",
     });
 
     const stdoutChunks: Buffer[] = [];

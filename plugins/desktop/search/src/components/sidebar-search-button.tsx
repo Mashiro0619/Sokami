@@ -21,7 +21,7 @@ export function SidebarSearchButton({ t, dismissSidebar, useOpenCommand, onOpen 
     <Button
       type="button"
       variant="ghost"
-      className="group/search h-8 w-full justify-start gap-2 rounded-lg px-2 text-ui-sm font-normal text-sidebar-foreground hover:bg-muted hover:text-sidebar-foreground"
+      className="group/search h-8 w-full justify-start gap-2 rounded-lg px-2 text-ui-sm font-normal text-sidebar-foreground hover:bg-muted dark:hover:bg-muted hover:text-sidebar-foreground"
       onClick={() => {
         dismissSidebar();
         onOpen();

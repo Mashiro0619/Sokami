@@ -11,7 +11,7 @@ export interface ContextViewSnapshot {
   readonly inspectorSessionId: SessionId | null;
   readonly inspection: ContextInspection | null;
   readonly loadingInspection: boolean;
-  readonly compactingSessionId: SessionId | null;
+  readonly compactingSessionIds: readonly SessionId[];
   readonly promptDefaults: Readonly<Record<"system" | "compaction" | "title", string>>;
   readonly promptTemplates: readonly PromptTemplateEntry[];
   readonly activePreset: string | null;
@@ -26,7 +26,7 @@ export function createContextViewStore() {
       inspectorSessionId: null,
       inspection: null,
       loadingInspection: false,
-      compactingSessionId: null,
+      compactingSessionIds: [],
       promptDefaults: { system: "", compaction: "", title: "" },
       promptTemplates: [],
       activePreset: null,
@@ -59,8 +59,16 @@ export function createContextViewStore() {
         if (state.inspectorSessionId !== sessionId) return state;
         return state.loadingInspection === loading ? state : { ...state, loadingInspection: loading };
       },
-      setCompacting: (state, sessionId: SessionId | null) =>
-        state.compactingSessionId === sessionId ? state : { ...state, compactingSessionId: sessionId },
+      setCompacting: (state, sessionId: SessionId, active: boolean) => {
+        const exists = state.compactingSessionIds.includes(sessionId);
+        if (active === exists) return state;
+        return {
+          ...state,
+          compactingSessionIds: active
+            ? [...state.compactingSessionIds, sessionId]
+            : state.compactingSessionIds.filter((id) => id !== sessionId),
+        };
+      },
       setPromptData: (
         state,
         data: {
@@ -82,6 +90,9 @@ export function createContextViewStore() {
         return {
           ...state,
           usageBySession: next,
+          compactingSessionIds: state.compactingSessionIds.includes(sessionId)
+            ? state.compactingSessionIds.filter((id) => id !== sessionId)
+            : state.compactingSessionIds,
           ...(state.inspectorSessionId === sessionId
             ? { inspectorOpen: false, inspectorSessionId: null, inspection: null, loadingInspection: false }
             : {}),

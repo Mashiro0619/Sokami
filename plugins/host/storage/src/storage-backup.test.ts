@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, it } from "node:test";
@@ -14,12 +15,8 @@ import {
 } from "./database.ts";
 import { StorageService } from "./service.ts";
 
-const TEST_ROOT = "F:\\work\\sokami\\tmp\\storage-backup-test";
-
 function freshDir(name: string): string {
-  const dir = join(TEST_ROOT, `${name}-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`);
-  mkdirSync(dir, { recursive: true });
-  return dir;
+  return mkdtempSync(join(tmpdir(), `sokami-storage-backup-${name}-`));
 }
 
 const cleanupDirs: string[] = [];

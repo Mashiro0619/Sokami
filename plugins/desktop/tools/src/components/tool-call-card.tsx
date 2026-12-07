@@ -617,6 +617,8 @@ export function ToolCallCard(props: ToolItemProps) {
         trigger
       )}
 
+      {!open && actionError !== null ? <RowError className="mt-1 pl-5">{actionError}</RowError> : null}
+
       <TraceCollapsibleContent className="flex flex-col gap-2">
         {shellCommand !== null ? (
           <CodeBlock size="sm">

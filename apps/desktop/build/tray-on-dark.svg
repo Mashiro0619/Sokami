@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Sokami tray icon (dark taskbar)</title>
+  <path d="M 122 352 L 362 470 L 122 588" fill="none" stroke="#FAFAFA" stroke-width="116" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 902 352 L 662 470 L 902 588" fill="none" stroke="#FAFAFA" stroke-width="116" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="400" y="626" width="224" height="96" rx="48" fill="#FAFAFA"/>
+</svg>

@@ -302,6 +302,7 @@ export function PromptsBar({
   onRespondPlan,
 }: PromptsBarProps) {
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [armedIds, setArmedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [errorsById, setErrorsById] = useState<Readonly<Record<string, string>>>({});
   const busyRef = useRef<Set<string>>(new Set());
 
@@ -330,6 +331,10 @@ export function PromptsBar({
             setBusyIds(new Set(busyRef.current));
           }
         };
+        const isCritical = item.riskLevel === "critical";
+        const isArmed = armedIds.has(item.id);
+        const remoteChoices =
+          item.choices !== undefined ? item.choices.filter((ch) => ch.kind !== "allow_always") : undefined;
         const isExternal = item.choices !== undefined && item.choices.length > 0;
         const localizedDanger =
           item.dangerousReason === undefined
@@ -342,11 +347,13 @@ export function PromptsBar({
           <div
             key={item.id}
             data-pending-approval={item.id}
-            className="rounded-xl border border-warn/40 bg-surface p-3.5 text-xs shadow-sm"
+            className={`rounded-xl border bg-surface p-3.5 text-xs shadow-sm ${
+              isCritical ? "border-danger/60" : "border-warn/40"
+            }`}
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 font-medium text-fg">
-                <ShieldAlert className="size-4 text-warn" aria-hidden="true" />
+                <ShieldAlert className={`size-4 ${isCritical ? "text-danger" : "text-warn"}`} aria-hidden="true" />
                 <span>{t("approval.badge")}</span>
                 <span className="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[11px]">{item.toolName}</span>
                 {item.externalAgentName ? (
@@ -396,22 +403,21 @@ export function PromptsBar({
             ) : null}
 
             <div className="mt-3 flex flex-wrap items-center justify-end gap-1.5">
-              {item.choices && item.choices.length > 0 ? (
-                item.choices.map((ch) => (
+              {remoteChoices && remoteChoices.length > 0 ? (
+                remoteChoices.map((ch) => (
                   <button
                     key={ch.id}
                     type="button"
                     disabled={busy || !connected}
-                    onClick={() =>
-                      void respond(
-                        ch.kind === "reject" ? "deny" : ch.kind === "allow_always" ? "allow_always" : "allow_once",
-                        ch.id,
-                      )
-                    }
+                    onClick={() => void respond(ch.kind === "reject" ? "deny" : "allow_once", ch.id)}
                     className={`rounded-md px-2.5 py-1 font-medium disabled:opacity-50 ${
                       ch.kind === "reject"
-                        ? "border border-danger/40 text-danger hover:bg-danger-bg"
-                        : "bg-accent text-accent-fg hover:opacity-90"
+                        ? isCritical
+                          ? "bg-danger text-white hover:opacity-90"
+                          : "border border-danger/40 text-danger hover:bg-danger-bg"
+                        : isCritical
+                          ? "border border-border text-fg hover:bg-surface-2"
+                          : "bg-accent text-accent-fg hover:opacity-90"
                     }`}
                   >
                     {ch.label}
@@ -422,38 +428,60 @@ export function PromptsBar({
                   <button
                     type="button"
                     disabled={busy || !connected}
-                    onClick={() => void respond("deny")}
-                    className="inline-flex items-center gap-1 rounded-md border border-danger/40 px-2.5 py-1 text-danger hover:bg-danger-bg disabled:opacity-50"
+                    onClick={() => {
+                      setArmedIds((prev) => {
+                        if (!prev.has(item.id)) return prev;
+                        const next = new Set(prev);
+                        next.delete(item.id);
+                        return next;
+                      });
+                      void respond("deny");
+                    }}
+                    className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 disabled:opacity-50 ${
+                      isCritical
+                        ? "bg-danger font-medium text-white hover:opacity-90"
+                        : "border border-danger/40 text-danger hover:bg-danger-bg"
+                    }`}
                   >
                     <X className="size-3" aria-hidden="true" />
                     <span>{t("approval.deny")}</span>
                   </button>
-                  {item.canAlwaysAllow ? (
+                  {!isCritical ? (
                     <button
                       type="button"
                       disabled={busy || !connected}
-                      onClick={() => void respond("allow_always")}
+                      onClick={() => void respond("allow_session")}
                       className="rounded-md border border-border px-2.5 py-1 text-fg hover:bg-surface-2 disabled:opacity-50"
                     >
-                      {t("approval.allowAlways")}
+                      {t("approval.allowSession")}
                     </button>
                   ) : null}
                   <button
                     type="button"
                     disabled={busy || !connected}
-                    onClick={() => void respond("allow_session")}
-                    className="rounded-md border border-border px-2.5 py-1 text-fg hover:bg-surface-2 disabled:opacity-50"
-                  >
-                    {t("approval.allowSession")}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy || !connected}
-                    onClick={() => void respond("allow_once")}
-                    className="inline-flex items-center gap-1 rounded-md bg-accent px-3 py-1 font-medium text-accent-fg hover:opacity-90 disabled:opacity-50"
+                    onClick={() => {
+                      if (isCritical && !isArmed) {
+                        setArmedIds((prev) => new Set(prev).add(item.id));
+                        return;
+                      }
+                      setArmedIds((prev) => {
+                        if (!prev.has(item.id)) return prev;
+                        const next = new Set(prev);
+                        next.delete(item.id);
+                        return next;
+                      });
+                      void respond("allow_once");
+                    }}
+                    className={`inline-flex items-center gap-1 rounded-md px-3 py-1 font-medium disabled:opacity-50 ${
+                      isCritical
+                        ? isArmed
+                          ? "border border-danger bg-danger-bg text-danger hover:opacity-90"
+                          : "border border-border text-fg hover:bg-surface-2"
+                        : "bg-accent text-accent-fg hover:opacity-90"
+                    }`}
                   >
                     <Check className="size-3" aria-hidden="true" />
-                    <span>{t("approval.allowOnce")}</span>
+                    <span>{isCritical && isArmed ? t("approval.confirmCriticalAllow") : t("approval.allowOnce")}</span>
                   </button>
                 </>
               )}

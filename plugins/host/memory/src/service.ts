@@ -99,7 +99,7 @@ export interface MemoryServiceDeps {
   getSessions: () => Pick<SessionService, "getSummary" | "getEvents"> | undefined;
   getModels: () => Pick<ModelService, "stream" | "getModel"> | undefined;
   getSettings: () => Pick<SettingsService, "get"> | undefined;
-  getRpc: () => Pick<RpcService, "notify"> | undefined;
+  getRpc: () => Pick<RpcService, "notifyOrigin"> | undefined;
   warn: (message: string, fields: Record<string, unknown>) => void;
 }
 
@@ -306,7 +306,7 @@ export class MemoryService extends Service {
     if (options?.clearMatchingTombstone === true) {
       this.stmtDeleteTombstoneByKey.run(input.scope, effectiveProject, doc.slug);
     }
-    this.deps.getRpc()?.notify("memory/updated", { scope: input.scope, projectId: effectiveProject });
+    this.deps.getRpc()?.notifyOrigin("local", "memory/updated", { scope: input.scope, projectId: effectiveProject });
     return doc;
   }
 
@@ -338,7 +338,7 @@ export class MemoryService extends Service {
       summaryText,
       tombstone.deletedAt,
     );
-    this.deps.getRpc()?.notify("memory/updated", { scope, projectId: effectiveProject });
+    this.deps.getRpc()?.notifyOrigin("local", "memory/updated", { scope, projectId: effectiveProject });
     return tombstone;
   }
 
@@ -351,7 +351,9 @@ export class MemoryService extends Service {
     const decoded = existingRow === undefined ? null : this.decodeInternalTombstone(existingRow);
     const res = this.stmtDeleteTombstone.run(id);
     if (Number(res.changes ?? 0) > 0 && decoded !== null) {
-      this.deps.getRpc()?.notify("memory/updated", { scope: decoded.scope, projectId: decoded.projectId });
+      this.deps
+        .getRpc()
+        ?.notifyOrigin("local", "memory/updated", { scope: decoded.scope, projectId: decoded.projectId });
     }
   }
 

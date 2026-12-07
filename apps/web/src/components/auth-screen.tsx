@@ -1,8 +1,9 @@
 import { OTPInput, type SlotProps } from "input-otp";
-import { KeyRound, Languages, Minus, Moon, ShieldCheck, Sun, Terminal } from "lucide-react";
+import { KeyRound, Languages, Minus, Moon, ShieldCheck, Sun } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
 import type { WebLocale, WebMessageKey } from "../i18n.ts";
 import { isValidTokenFormat, normalizeServerUrl, pairWithHost } from "../rpc-client.ts";
+import { SokamiLogo } from "./sokami-logo.tsx";
 
 const CROCKFORD_CODE_RE = /^[0-9A-HJKMNP-TV-Z]{8}$/;
 
@@ -156,9 +157,7 @@ export function AuthScreen({
       <div className="sw-safe-bottom flex flex-1 items-center justify-center">
         <div className="w-full max-w-md rounded-3xl border border-border bg-surface p-4 shadow-xl sm:p-6">
           <div className="mb-6 flex flex-col items-center text-center">
-            <div className="mb-3 flex size-11 items-center justify-center rounded-2xl border border-border bg-surface-2">
-              <Terminal className="size-5 text-fg" aria-hidden="true" />
-            </div>
+            <SokamiLogo className="mb-3 h-7 w-auto text-fg" />
             <h1 className="text-lg font-semibold text-fg">{t("app.name")}</h1>
             <p className="mt-1 text-xs text-muted">{t("app.subtitle")}</p>
           </div>

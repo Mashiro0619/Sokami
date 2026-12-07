@@ -139,7 +139,7 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
       .deleteTurns(sessionId, Array.from(rewound))
       .then((removed) => {
         if (removed.length > 0) {
-          ctx.rpc.notify("changes/pruned", { sessionId, turnIds: removed });
+          ctx.rpc.notifyOrigin("local", "changes/pruned", { sessionId, turnIds: removed });
         }
       })
       .catch((error: unknown) => {

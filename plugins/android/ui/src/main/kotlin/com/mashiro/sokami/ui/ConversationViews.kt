@@ -45,6 +45,7 @@ import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -124,9 +125,13 @@ fun MessageTimeline(
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
+    val timelineScope = rememberCoroutineScope()
+    val context = LocalContext.current
     var initialScrolled by remember { mutableStateOf(false) }
     var autoFollow by remember { mutableStateOf(true) }
     var programmaticScroll by remember { mutableStateOf(false) }
+    val undoBusyIds = remember { mutableStateMapOf<String, Boolean>() }
+    val undoMessages = remember { mutableStateMapOf<String, String>() }
     val batchById = remember(fileBatches) { fileBatches.associateBy { it.id } }
     val flatRows = remember(content) {
         val supersededTurnIds = content.turns.mapNotNull { it.turn.retryOf }.toSet()
@@ -201,13 +206,29 @@ fun MessageTimeline(
             when (row) {
                 is ConversationItem.UserMessage -> UserMessageCard(row)
                 is ConversationItem.AssistantMessage -> AssistantMessageCard(row)
-                is ConversationItem.ToolCall -> ToolCallCard(
-                    item = row,
-                    batch = row.fileBatchId?.let(batchById::get),
-                    defaultPlaintext = showSensitivePlaintext,
-                    onDecryptSensitive = onDecryptSensitive,
-                    onUndoBatch = onUndoBatch,
-                )
+                is ConversationItem.ToolCall -> {
+                    val batch = row.fileBatchId?.let(batchById::get)
+                    ToolCallCard(
+                        item = row,
+                        batch = batch,
+                        defaultPlaintext = showSensitivePlaintext,
+                        onDecryptSensitive = onDecryptSensitive,
+                        undoBusy = batch != null && undoBusyIds[batch.id] == true,
+                        undoMsg = batch?.let { undoMessages[it.id] },
+                        onTriggerUndoBatch = { batchId ->
+                            if (undoBusyIds[batchId] == true) return@ToolCallCard
+                            undoBusyIds[batchId] = true
+                            timelineScope.launch {
+                                try {
+                                    val r = onUndoBatch(batchId)
+                                    undoMessages[batchId] = r.getOrElse { it.message ?: context.getString(R.string.err_undo_failed) }
+                                } finally {
+                                    undoBusyIds.remove(batchId)
+                                }
+                            }
+                        },
+                    )
+                }
                 is ConversationItem.PlanProposal -> PlanProposalTimelineCard(row)
                 is ConversationItem.ExecutorMessage -> ExecutorMessageCard(row)
                 is ConversationItem.ExecutorActivity -> ExecutorActivityCard(row)
@@ -403,22 +424,20 @@ private fun ToolCallCard(
     batch: FileOpBatch?,
     defaultPlaintext: Boolean,
     onDecryptSensitive: (SensitiveMeta) -> Result<String>,
-    onUndoBatch: suspend (String) -> Result<String>,
+    undoBusy: Boolean,
+    undoMsg: String?,
+    onTriggerUndoBatch: (String) -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
     val semantic = LocalSokamiColors.current
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     var expanded by remember(item.id) { mutableStateOf(false) }
     var revealed by remember(item.id, defaultPlaintext) { mutableStateOf(defaultPlaintext) }
     var decryptedText by remember(item.id) { mutableStateOf<String?>(null) }
     var decryptError by remember(item.id) { mutableStateOf(item.sensitive?.unreadable == true) }
-    var undoBusy by remember { mutableStateOf(false) }
-    var undoMsg by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(revealed, item.sensitive) {
+    LaunchedEffect(expanded, revealed, item.sensitive) {
         val meta = item.sensitive
-        if (!revealed) {
+        if (!expanded || !revealed) {
             decryptedText = null
         } else if (meta != null && !meta.unreadable && decryptedText == null) {
             val res = withContext(Dispatchers.IO) { onDecryptSensitive(meta) }
@@ -666,18 +685,7 @@ private fun ToolCallCard(
                             if (batch.rolledBackAt == null) {
                                 OutlinedButton(
                                     enabled = !undoBusy,
-                                    onClick = {
-                                        if (undoBusy) return@OutlinedButton
-                                        undoBusy = true
-                                        scope.launch {
-                                            try {
-                                                val r = onUndoBatch(batch.id)
-                                                undoMsg = r.getOrElse { it.message ?: context.getString(R.string.err_undo_failed) }
-                                            } finally {
-                                                undoBusy = false
-                                            }
-                                        }
-                                    },
+                                    onClick = { onTriggerUndoBatch(batch.id) },
                                 ) {
                                     Icon(Icons.AutoMirrored.Outlined.Undo, contentDescription = null, modifier = Modifier.size(15.dp))
                                     Spacer(Modifier.width(6.dp))
@@ -854,6 +862,7 @@ fun ApprovalPromptBar(
     clarifications: List<PendingClarification>,
     plans: List<PendingPlan>,
     enabled: Boolean,
+    isRemote: Boolean = false,
     onRespondApproval: suspend (String, ApprovalDecision, String?) -> Result<Unit>,
     onRespondClarification: suspend (String, List<ClarificationAnswer>, Boolean) -> Result<Unit>,
     onRespondPlan: suspend (String, PlanDecision, String?) -> Result<Unit>,
@@ -863,6 +872,7 @@ fun ApprovalPromptBar(
     val cs = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
     val busyIds = remember { mutableStateMapOf<String, Boolean>() }
+    val criticalArmedKeys = remember { mutableStateMapOf<String, Boolean>() }
 
     LaunchedEffect(approvals, clarifications, plans) {
         val activeIds = buildSet {
@@ -871,11 +881,14 @@ fun ApprovalPromptBar(
             plans.forEach { add(it.id) }
         }
         busyIds.keys.retainAll(activeIds)
+        val activeApprovalIds = approvals.mapTo(HashSet()) { it.id }
+        criticalArmedKeys.keys.retainAll { key -> key.substringBefore('|') in activeApprovalIds }
     }
 
     fun dispatchApproval(id: String, decision: ApprovalDecision, choiceId: String?) {
         if (busyIds[id] == true) return
         busyIds[id] = true
+        criticalArmedKeys.keys.removeAll { it.startsWith("$id|") }
         scope.launch {
             try {
                 onRespondApproval(id, decision, choiceId)
@@ -962,31 +975,92 @@ fun ApprovalPromptBar(
                             )
                         }
 
+                        val isCritical = a.riskLevel == RiskLevel.CRITICAL
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             if (a.choices.isNotEmpty()) {
-                                for (ch in a.choices) {
+                                val visibleChoices = if (isRemote) {
+                                    a.choices.filterNot { it.kind == "allow_always" }
+                                } else {
+                                    a.choices
+                                }
+                                for (ch in visibleChoices) {
                                     val mapped = when (ch.kind) {
                                         "allow_always" -> ApprovalDecision.ALLOW_ALWAYS
                                         "reject" -> ApprovalDecision.DENY
                                         else -> ApprovalDecision.ALLOW_ONCE
                                     }
-                                    FilledTonalButton(
-                                        enabled = enabled && !busy,
-                                        onClick = { dispatchApproval(a.id, mapped, ch.id) },
-                                    ) { Text(ch.label) }
+                                    if (isCritical && mapped == ApprovalDecision.DENY) {
+                                        Button(
+                                            enabled = enabled && !busy,
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = semantic.danger,
+                                                contentColor = Color.White,
+                                            ),
+                                            onClick = { dispatchApproval(a.id, mapped, ch.id) },
+                                        ) { Text(ch.label) }
+                                    } else if (isCritical) {
+                                        val armKey = "${a.id}|${ch.id}"
+                                        val armed = criticalArmedKeys[armKey] == true
+                                        OutlinedButton(
+                                            enabled = enabled && !busy,
+                                            border = BorderStroke(1.dp, semantic.danger.copy(alpha = 0.7f)),
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = semantic.danger),
+                                            onClick = {
+                                                if (armed) {
+                                                    dispatchApproval(a.id, mapped, ch.id)
+                                                } else {
+                                                    criticalArmedKeys[armKey] = true
+                                                }
+                                            },
+                                        ) {
+                                            Text(if (armed) stringResource(R.string.approval_confirm_allow_once) else ch.label)
+                                        }
+                                    } else {
+                                        FilledTonalButton(
+                                            enabled = enabled && !busy,
+                                            onClick = { dispatchApproval(a.id, mapped, ch.id) },
+                                        ) { Text(ch.label) }
+                                    }
+                                }
+                            } else if (isCritical) {
+                                val armKey = "${a.id}|once"
+                                val armed = criticalArmedKeys[armKey] == true
+                                Button(
+                                    enabled = enabled && !busy,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = semantic.danger,
+                                        contentColor = Color.White,
+                                    ),
+                                    onClick = { dispatchApproval(a.id, ApprovalDecision.DENY, null) },
+                                ) { Text(stringResource(R.string.approval_deny)) }
+                                OutlinedButton(
+                                    enabled = enabled && !busy,
+                                    border = BorderStroke(1.dp, semantic.danger.copy(alpha = 0.7f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = semantic.danger),
+                                    onClick = {
+                                        if (armed) {
+                                            dispatchApproval(a.id, ApprovalDecision.ALLOW_ONCE, null)
+                                        } else {
+                                            criticalArmedKeys[armKey] = true
+                                        }
+                                    },
+                                ) {
+                                    Text(
+                                        stringResource(
+                                            if (armed) R.string.approval_confirm_allow_once else R.string.approval_allow_once,
+                                        ),
+                                    )
                                 }
                             } else {
                                 Button(
                                     enabled = enabled && !busy,
                                     onClick = { dispatchApproval(a.id, ApprovalDecision.ALLOW_ONCE, null) },
                                 ) { Text(stringResource(R.string.approval_allow_once)) }
-                                if (a.riskLevel != RiskLevel.CRITICAL) {
-                                    FilledTonalButton(
-                                        enabled = enabled && !busy,
-                                        onClick = { dispatchApproval(a.id, ApprovalDecision.ALLOW_SESSION, null) },
-                                    ) { Text(stringResource(R.string.approval_allow_session)) }
-                                }
-                                if (a.canAlwaysAllow && a.riskLevel != RiskLevel.CRITICAL) {
+                                FilledTonalButton(
+                                    enabled = enabled && !busy,
+                                    onClick = { dispatchApproval(a.id, ApprovalDecision.ALLOW_SESSION, null) },
+                                ) { Text(stringResource(R.string.approval_allow_session)) }
+                                if (!isRemote && a.canAlwaysAllow) {
                                     OutlinedButton(
                                         enabled = enabled && !busy,
                                         onClick = { dispatchApproval(a.id, ApprovalDecision.ALLOW_ALWAYS, null) },
@@ -1402,6 +1476,7 @@ fun ComposerBar(
     isRunning: Boolean,
     isConnected: Boolean,
     isReadOnly: Boolean,
+    isRemote: Boolean = false,
     isSending: Boolean = false,
     isStopping: Boolean = false,
     queuedCount: Int = 0,
@@ -1413,6 +1488,32 @@ fun ComposerBar(
     val cs = MaterialTheme.colorScheme
     val semantic = LocalSokamiColors.current
     var modeMenuOpen by remember { mutableStateOf(false) }
+    var confirmFullAccessOpen by remember { mutableStateOf(false) }
+
+    if (confirmFullAccessOpen) {
+        AlertDialog(
+            onDismissRequest = { confirmFullAccessOpen = false },
+            title = { Text(stringResource(R.string.mode_full_access_confirm_title)) },
+            text = { Text(stringResource(R.string.mode_full_access_confirm_body)) },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = semantic.danger,
+                        contentColor = Color.White,
+                    ),
+                    onClick = {
+                        confirmFullAccessOpen = false
+                        onChangeMode(PermissionMode.FULL_ACCESS)
+                    },
+                ) { Text(stringResource(R.string.mode_full_access_confirm_btn)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmFullAccessOpen = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
 
     Surface(
         color = cs.surface,
@@ -1475,11 +1576,20 @@ fun ComposerBar(
                         }
                         DropdownMenu(expanded = modeMenuOpen, onDismissRequest = { modeMenuOpen = false }) {
                             for (m in PermissionMode.entries) {
+                                if (isRemote && m == PermissionMode.FULL_ACCESS && permissionMode != PermissionMode.FULL_ACCESS) {
+                                    continue
+                                }
+                                val itemEnabled = !(isRemote && m == PermissionMode.FULL_ACCESS)
                                 DropdownMenuItem(
+                                    enabled = itemEnabled,
                                     text = { Text(permissionModeLabel(m)) },
                                     onClick = {
                                         modeMenuOpen = false
-                                        onChangeMode(m)
+                                        if (m == PermissionMode.FULL_ACCESS && !isRemote && permissionMode != PermissionMode.FULL_ACCESS) {
+                                            confirmFullAccessOpen = true
+                                        } else if (m != permissionMode) {
+                                            onChangeMode(m)
+                                        }
                                     },
                                 )
                             }

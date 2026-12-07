@@ -56,7 +56,7 @@
 | 标题 | 会话摘要的标题，单行，超出截断；被截断时 Tooltip 显示完整标题。标题为空时显示“新会话” |
 | 行尾 | 状态图标，或“更多”按钮（见下） |
 
-- 当前会话的行是选中样式：`--sidebar-accent` 填充，文字 `--sidebar-accent-foreground`。其余行文字是 `--sidebar-foreground` 的 80% 不透明度（`text-sidebar-foreground/80`）。选中与否靠底色和文字颜色区分，两种行用同一个字重。
+- 当前会话的行是选中样式：`--sidebar-accent` 填充，文字 `font-medium text-sidebar-accent-foreground`。其余行文字是 `text-sidebar-foreground`（与侧栏新建/总览/搜索/设置按钮保持同一明度），悬停 `hover:bg-muted`。
 - 行尾在这些情况下显示“更多”按钮（`ghost` 的图标 Button，可访问名称“更多操作”）并隐藏状态图标：指针悬停在行上、键盘焦点在行内、该行的菜单开着。两者占同一个 20px 的位置，切换时标题的截断位置不变。
 - 设备不支持悬停时，“更多”按钮常显，状态图标排在它左边。
 

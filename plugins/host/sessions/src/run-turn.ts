@@ -2866,6 +2866,11 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       cacheWarmer.dispose();
     },
     rewindAfter(sessionId, throughTurnId) {
+      if (options.isCompacting?.(sessionId) === true) {
+        throw new SokamiError(SessionErrorCode.compactionRunning, "cannot rewind while a compaction is running", {
+          details: { sessionId, turnId: throughTurnId },
+        });
+      }
       if (turns.has(sessionId)) {
         throw turnError(TurnErrorCode.alreadyRunning, "cannot rewind while a turn is running", {
           sessionId,

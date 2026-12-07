@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import type { UpdateState } from "@sokami/desktop-native/bridge";
@@ -14,9 +15,14 @@ import {
   semverGt,
 } from "./updater.ts";
 
-const TEST_DIR = "F:\\work\\sokami\\tmp\\updater-test";
 const cleanup: string[] = [];
 const SAMPLE_SHA512 = createHash("sha512").update("sample").digest("base64");
+
+function freshUpdaterDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), `sokami-updater-${prefix}-`));
+  cleanup.push(dir);
+  return dir;
+}
 
 afterEach(() => {
   for (const dir of cleanup.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -65,6 +71,16 @@ describe("desktop updater", () => {
         execPath: "D:\\Apps\\Sokami\\Sokami.exe",
         resourcesPath: "D:\\Apps\\Sokami\\resources",
         env: {},
+        fileExists: (p) => p.endsWith("app-update.yml"),
+      }),
+      "zip",
+    );
+    assert.equal(
+      detectInstallMode({
+        packaged: true,
+        execPath: "D:\\Apps\\Sokami\\Sokami.exe",
+        resourcesPath: "D:\\Apps\\Sokami\\resources",
+        env: {},
         fileExists: () => false,
       }),
       "zip",
@@ -92,6 +108,12 @@ describe("desktop updater", () => {
     assert.throws(() => parseLatestYml(`version: 0.2.0\npath: /abs.exe\nsha512: ${SAMPLE_SHA512}\n`));
     assert.throws(() => parseLatestYml(`version: 0.2.0\npath: script.bat\nsha512: ${SAMPLE_SHA512}\n`));
     assert.throws(() => parseLatestYml(`version: 0.2.0\npath: Sokami.exe\nsha512: not-valid-base64==\n`));
+    const otherSha512 = createHash("sha512").update("other").digest("base64");
+    assert.throws(() =>
+      parseLatestYml(
+        `version: 0.2.0\npath: Sokami-Setup-0.2.0.exe\nsha512: ${SAMPLE_SHA512}\nfiles:\n  - url: Sokami-Setup-0.2.0.exe\n    sha512: ${otherSha512}\n`,
+      ),
+    );
   });
 
   it("downloads, verifies SHA-512, blocks cross-origin redirects, preserves ready on poll, and catches TOCTOU tampering", async () => {
@@ -127,9 +149,7 @@ describe("desktop updater", () => {
     assert.ok(addr !== null && typeof addr === "object");
     const feedUrl = `http://127.0.0.1:${addr.port}`;
 
-    const dlDir = join(TEST_DIR, `dl-${Date.now()}`);
-    mkdirSync(dlDir, { recursive: true });
-    cleanup.push(dlDir);
+    const dlDir = freshUpdaterDir("dl");
 
     const launched: string[] = [];
     const seen: UpdateState[] = [];
@@ -275,9 +295,7 @@ describe("desktop updater", () => {
     );
 
     // P1-20: Untrusted `releaseNotesUrl` in latest.yml must NEVER hijack `downloadPageUrl` or `notesUrl`.
-    const dlDir = join(TEST_DIR, `race-${Date.now()}`);
-    mkdirSync(dlDir, { recursive: true });
-    cleanup.push(dlDir);
+    const dlDir = freshUpdaterDir("race");
     const payload = Buffer.from("installer-bytes");
     const sha = createHash("sha512").update(payload).digest("base64");
     const fixedReleasePage = "https://github.com/org/sokami/releases";

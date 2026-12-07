@@ -174,6 +174,115 @@ export function isBlockedMetadataHost(rawHostname: string): boolean {
   return isBlockedMetadataIp(stripped);
 }
 
+function isPrivateOrLocalIpv4(a: number, b: number, c: number, d: number): boolean {
+  if (isBlockedMetadataIpv4(a, b, c, d)) return true;
+  // 0.0.0.0/8 ("this network"), 127.0.0.0/8 (loopback)
+  if (a === 0 || a === 127) return true;
+  // RFC1918: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16
+  if (a === 10) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  // CGNAT / Shared Address Space 100.64.0.0/10
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  // Multicast (224.0.0.0/4) & reserved/broadcast (240.0.0.0/4)
+  if (a >= 224) return true;
+  return false;
+}
+
+function isPrivateOrLocalIpv6Groups(groups: readonly number[]): boolean {
+  if (isBlockedIpv6Groups(groups)) return true;
+  const g0 = groups[0] as number;
+  const g1 = groups[1] as number;
+  const g2 = groups[2] as number;
+  const g3 = groups[3] as number;
+  const g4 = groups[4] as number;
+  const g5 = groups[5] as number;
+  const g6 = groups[6] as number;
+  const g7 = groups[7] as number;
+
+  // Unspecified `::` and loopback `::1`
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0 && g6 === 0 && (g7 === 0 || g7 === 1)) {
+    return true;
+  }
+  // Unique local addresses `fc00::/7` (fc00::/8, fd00::/8)
+  if ((g0 & 0xfe00) === 0xfc00) return true;
+  // Multicast `ff00::/8`
+  if ((g0 & 0xff00) === 0xff00) return true;
+  // IPv4-mapped/compatible/translated prefixes embedding private IPv4
+  if (
+    g0 === 0 &&
+    g1 === 0 &&
+    g2 === 0 &&
+    g3 === 0 &&
+    ((g4 === 0 && (g5 === 0xffff || g5 === 0)) || (g4 === 0xffff && g5 === 0))
+  ) {
+    return isPrivateOrLocalIpv4((g6 >> 8) & 0xff, g6 & 0xff, (g7 >> 8) & 0xff, g7 & 0xff);
+  }
+  // NAT64 `64:ff9b::/96`
+  if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
+    return isPrivateOrLocalIpv4((g6 >> 8) & 0xff, g6 & 0xff, (g7 >> 8) & 0xff, g7 & 0xff);
+  }
+  // 6to4 `2002::/16`
+  if (g0 === 0x2002) {
+    return isPrivateOrLocalIpv4((g1 >> 8) & 0xff, g1 & 0xff, (g2 >> 8) & 0xff, g2 & 0xff);
+  }
+  // ISATAP
+  if ((g4 & 0xfcff) === 0 && g5 === 0x5efe) {
+    return isPrivateOrLocalIpv4((g6 >> 8) & 0xff, g6 & 0xff, (g7 >> 8) & 0xff, g7 & 0xff);
+  }
+  return false;
+}
+
+/** Checks whether an IPv4/IPv6 literal is loopback, RFC1918, ULA, CGNAT, link-local, multicast, or cloud metadata. */
+export function isPrivateOrLocalIp(rawIp: string): boolean {
+  const trimmed = rawIp.trim().toLowerCase();
+  if (trimmed === "") return false;
+  const bracketed = trimmed.startsWith("[") && trimmed.endsWith("]");
+  const cleaned = bracketed ? trimmed.slice(1, -1) : trimmed;
+  if (cleaned.includes("%")) return true;
+  const kind = isIP(cleaned);
+  if (kind === 4) {
+    const ipv4 = parseDottedIpv4(cleaned);
+    return ipv4 === null ? true : isPrivateOrLocalIpv4(ipv4[0], ipv4[1], ipv4[2], ipv4[3]);
+  }
+  if (kind === 6 || bracketed || cleaned.includes(":")) {
+    const groups = expandIpv6(cleaned);
+    if (groups === null || groups.length !== 8) return true;
+    return isPrivateOrLocalIpv6Groups(groups);
+  }
+  return false;
+}
+
+/** Checks whether a hostname targets localhost, local/internal TLDs, cloud metadata, or any private/local IP literal. */
+export function isPrivateOrLocalHostname(rawHostname: string): boolean {
+  const stripped = rawHostname.trim().toLowerCase().replace(/\.+$/u, "");
+  if (stripped === "") return true;
+  if (
+    stripped === "localhost" ||
+    stripped.endsWith(".localhost") ||
+    stripped.endsWith(".local") ||
+    stripped.endsWith(".internal") ||
+    stripped.endsWith(".home.arpa")
+  ) {
+    return true;
+  }
+  if (isBlockedMetadataHost(stripped)) return true;
+  return isPrivateOrLocalIp(stripped);
+}
+
+/**
+ * Returns `true` only when Electron `session.resolveProxy()` reports exclusively `DIRECT` entries
+ * (so fallback lists like `"DIRECT; PROXY 127.0.0.1:7890"` are NOT treated as purely direct).
+ */
+export function isPureDirectProxyResult(rawProxy: string): boolean {
+  const entries = rawProxy
+    .split(";")
+    .map((part) => part.trim())
+    .filter((part) => part !== "");
+  if (entries.length === 0) return true;
+  return entries.every((entry) => /^DIRECT$/iu.test(entry));
+}
+
 /** True when the hostname is an explicit IPv4/IPv6 literal (so no DNS lookup is required). */
 export function isIpLiteralHost(rawHostname: string): boolean {
   const stripped = rawHostname.trim().replace(/^\[|\]$/gu, "");

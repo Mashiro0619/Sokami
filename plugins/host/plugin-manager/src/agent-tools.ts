@@ -9,7 +9,7 @@ import type { PluginInstallSource, PluginScaffoldTarget } from "./protocol.ts";
 import type { PluginManagerService } from "./service.ts";
 
 const FULL_TRUST_REASON =
-  "外部插件在 Sokami 同进程运行并拥有完全信任权限（无沙箱隔离），执行此变更前必须由你手动确认。";
+  "External plugins run in-process with full trust (no sandbox isolation) and require manual confirmation.";
 
 function jsonResult(payload: unknown, isError = false): ToolResult {
   return {
@@ -154,7 +154,8 @@ export function buildPluginAgentTools(manager: PluginManagerService): ToolDefini
         return {
           kind: "meta",
           forceAsk: true,
-          forceAskReason: "检查远程 Git 插件来源会执行浅克隆并访问外部网络/仓库，请确认来源地址可信。",
+          forceAskReason:
+            "Inspecting a remote Git plugin source performs a shallow clone over the network; confirm the repository URL is trusted.",
           summary: `检查外部 Git 插件来源: ${targetUrl ?? "?"}`,
         };
       }
@@ -296,7 +297,7 @@ export function buildPluginAgentTools(manager: PluginManagerService): ToolDefini
       return {
         kind: "meta",
         forceAsk: true,
-        forceAskReason: note !== undefined ? `${FULL_TRUST_REASON}\n变更摘要：${note}` : FULL_TRUST_REASON,
+        forceAskReason: note !== undefined ? `${FULL_TRUST_REASON}\nChange summary: ${note}` : FULL_TRUST_REASON,
         summary: `热重载外部插件 "${id}"${note !== undefined ? ` — ${note}` : ""}`,
       };
     },
@@ -407,7 +408,7 @@ export function buildPluginAgentTools(manager: PluginManagerService): ToolDefini
       const detailLine = flags.length > 0 ? ` [${flags.join("；")}]` : "";
       const reason =
         allowBuilds.length > 0
-          ? `${FULL_TRUST_REASON}\n警告：本次安装请求同时允许执行以下依赖的构建脚本：${allowBuilds.join(", ")}`
+          ? `${FULL_TRUST_REASON}\nWarning: also allows dependency build scripts for: ${allowBuilds.join(", ")}`
           : FULL_TRUST_REASON;
       return {
         kind: "meta",
@@ -477,7 +478,7 @@ export function buildPluginAgentTools(manager: PluginManagerService): ToolDefini
         forceAsk: true,
         forceAskReason:
           boolArg(args, "deleteData") === true
-            ? "卸载并删除插件数据将永久清空其 SQLite 表、设置与加密凭据，无法撤销。"
+            ? "Uninstalling with deleteData permanently erases the plugin's SQLite tables, settings, and encrypted credentials."
             : FULL_TRUST_REASON,
         summary: `卸载外部插件 "${id}"${wipe}`,
       };
@@ -522,7 +523,7 @@ export function buildPluginAgentTools(manager: PluginManagerService): ToolDefini
       return {
         kind: "meta",
         forceAsk: true,
-        forceAskReason: `批准 npm 构建脚本将在本机执行这些包的 install/postinstall 任意代码：${pkgs.join(", ")}`,
+        forceAskReason: `Approving npm build scripts executes arbitrary install/postinstall code locally for: ${pkgs.join(", ")}`,
         summary: `批准插件 "${id}" 的依赖构建脚本：${pkgs.join(", ")}`,
       };
     },

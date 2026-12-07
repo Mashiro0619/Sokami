@@ -272,10 +272,17 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
   rpc.method("turn/start", {
     params: turnStartSchema,
     allowRemote: true,
-    handler: ({ sessionId: id, input }) =>
-      sessions.hasBeforeUserMessageHooks()
+    handler: ({ sessionId: id, input }, call) => {
+      if (call.origin === "remote" && (sessions.getSummary(id)?.executor ?? null) !== null) {
+        throw new SokamiError(
+          "permission.forbidden",
+          "External executor sessions can only be driven from local connections",
+        );
+      }
+      return sessions.hasBeforeUserMessageHooks()
         ? sessions.startTurnAsync(id, input).then((turnId) => ({ turnId }))
-        : { turnId: sessions.startTurn(id, input) },
+        : { turnId: sessions.startTurn(id, input) };
+    },
   });
   rpc.method("turn/interrupt", {
     params: turnInterruptSchema,
@@ -299,13 +306,21 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
   rpc.method("turn/enqueue", {
     params: turnEnqueueSchema,
     allowRemote: true,
-    handler: ({ sessionId: id, text, attachments, mode }) => ({
-      message: sessions.enqueueTurn(id, {
-        text,
-        ...(attachments === undefined ? {} : { attachments }),
-        mode,
-      }),
-    }),
+    handler: ({ sessionId: id, text, attachments, mode }, call) => {
+      if (call.origin === "remote" && (sessions.getSummary(id)?.executor ?? null) !== null) {
+        throw new SokamiError(
+          "permission.forbidden",
+          "External executor sessions can only be driven from local connections",
+        );
+      }
+      return {
+        message: sessions.enqueueTurn(id, {
+          text,
+          ...(attachments === undefined ? {} : { attachments }),
+          mode,
+        }),
+      };
+    },
   });
   rpc.method("turn/queueList", {
     params: turnQueueListSchema,

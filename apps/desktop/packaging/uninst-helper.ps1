@@ -290,18 +290,26 @@ if ($Action -eq "delete") {
   $delHome = $env:SOKAMI_DEL_HOME
   $delHash = $env:SOKAMI_DEL_HASH
 
+  $deletedHomeSafe = $null
   if (-not [string]::IsNullOrWhiteSpace($delHome)) {
     $safeHome = Test-SafeHomePath $delHome $uninstDir
     if ($safeHome) {
       Remove-ReparseSafeTree $safeHome
+      if (-not [IO.Directory]::Exists($safeHome)) {
+        $deletedHomeSafe = $safeHome
+      }
     }
   }
 
-  if (-not [string]::IsNullOrWhiteSpace($localAppData)) {
+  if ($deletedHomeSafe -and -not [string]::IsNullOrWhiteSpace($localAppData)) {
     $localRoot = Join-Path $localAppData "Sokami"
     if ([IO.Directory]::Exists($localRoot) -and -not (Has-ReparsePointInChain $localRoot)) {
-      if ($delHash -match '^[0-9a-f]{16}$') {
-        $runtimeDir = Join-Path $localRoot ("runtime\" + $delHash)
+      $computedHash = Get-RuntimeHash $deletedHomeSafe
+      if (
+        $computedHash -match '^[0-9a-f]{16}$' -and
+        ([string]::IsNullOrWhiteSpace($delHash) -or $delHash -eq $computedHash)
+      ) {
+        $runtimeDir = Join-Path $localRoot ("runtime\" + $computedHash)
         Remove-ReparseSafeTree $runtimeDir
       }
       $bootPath = Join-Path $localRoot "bootstrap.json"

@@ -44,41 +44,55 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   ctx.i18n.register("en-US", enUS);
 
   const store = createContextViewStore();
+  let disposed = false;
+  let promptSeq = 0;
+  const inspectionSeqBySession = new Map<SessionId, number>();
+  ctx.effect(() => () => {
+    disposed = true;
+    inspectionSeqBySession.clear();
+  });
 
   const fetchInspection = async (sessionId: SessionId): Promise<void> => {
-    if (host.connection.getSnapshot().state !== "connected") return;
+    if (disposed || host.connection.getSnapshot().state !== "connected") return;
+    const seq = (inspectionSeqBySession.get(sessionId) ?? 0) + 1;
+    inspectionSeqBySession.set(sessionId, seq);
     store.actions.setLoadingInspection(sessionId, true);
     try {
       const inspection = await host.request("session/inspectContext", { sessionId });
+      if (disposed || inspectionSeqBySession.get(sessionId) !== seq) return;
       store.actions.setInspection(sessionId, inspection);
     } catch (error) {
-      store.actions.setLoadingInspection(sessionId, false);
+      if (!disposed && inspectionSeqBySession.get(sessionId) === seq) {
+        store.actions.setLoadingInspection(sessionId, false);
+      }
       throw error;
     }
   };
 
   const runCompact = async (sessionId: SessionId, instructions?: string): Promise<void> => {
-    store.actions.setCompacting(sessionId);
+    store.actions.setCompacting(sessionId, true);
     try {
       await host.request("session/compact", {
         sessionId,
         ...(instructions === undefined ? {} : { instructions }),
       });
-      await fetchInspection(sessionId).catch(() => {});
+      if (!disposed) await fetchInspection(sessionId).catch(() => {});
     } finally {
-      store.actions.setCompacting(null);
+      if (!disposed) store.actions.setCompacting(sessionId, false);
     }
   };
 
   const refreshPrompt = async (sessionId: SessionId): Promise<void> => {
     await host.request("session/refreshPrompt", { sessionId });
-    await fetchInspection(sessionId).catch(() => {});
+    if (!disposed) await fetchInspection(sessionId).catch(() => {});
   };
 
   const reloadPrompts = async (projectId?: ProjectId | null): Promise<void> => {
-    if (host.connection.getSnapshot().state !== "connected") return;
+    if (disposed || host.connection.getSnapshot().state !== "connected") return;
+    const seq = ++promptSeq;
     try {
       const data = await host.request("prompt/list", projectId === undefined ? {} : { projectId });
+      if (disposed || seq !== promptSeq) return;
       store.actions.setPromptData(data);
     } catch {
       // Retries when reopened or reconnected.
@@ -144,7 +158,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     watchRemoved(
       sessions.listSource,
       () => sessions.list().map((s) => s.id),
-      (id) => store.actions.dropSession(id),
+      (id) => {
+        inspectionSeqBySession.set(id, (inspectionSeqBySession.get(id) ?? 0) + 1);
+        store.actions.dropSession(id);
+      },
     ),
   );
 

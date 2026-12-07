@@ -26,13 +26,20 @@ const DANGER_REASON_KEYS: Readonly<Record<string, PermissionsMessageKey>> = {
   "Destructive git clean -f": "permissions.approval.danger.gitCleanForce",
   "ShellExecute URL launch": "permissions.approval.danger.shellExecuteUrl",
   "Broad permission/ownership modification": "permissions.approval.danger.broadPermissionChange",
+  "Encoded or nested shell execution": "permissions.approval.danger.encodedOrNestedShell",
 };
 
 const MCP_MARKED_DESTRUCTIVE_RE = /^MCP server "([^"]+)" marked "([^"]+)" as destructive$/u;
 const MCP_DESTRUCTIVE_SERVER_RE = /^Destructive MCP tool on server "([^"]+)"$/u;
 const BROWSER_PERSISTENT_INTERACT_RE =
   /^Interacting \(([^)]+)\) with persistent non-local page "([^"]+)" requires confirmation\.$/u;
-const BROWSER_INTERACTION_RE = /^Browser interaction "(.+)" requires confirmation(?: \((.+)\))?$/u;
+const BROWSER_UNKNOWN_TAB_RE =
+  /^Interacting \(([^)]+)\) with browser page requires confirmation because target tab state is unknown\.$/u;
+const BROWSER_INTERACTION_RE = /^Browser interaction "[\s\S]+" requires confirmation(?: \([\s\S]+\))?$/u;
+const PLUGIN_FULL_TRUST_PREFIX =
+  "External plugins run in-process with full trust (no sandbox isolation) and require manual confirmation.";
+const PLUGIN_APPROVE_BUILDS_RE =
+  /^Approving npm build scripts executes arbitrary install\/postinstall code locally for: ([\s\S]+)$/u;
 const MCP_UNTRUSTED_READ_ONLY_RE =
   /^MCP tool "([^"]+)" on server "([^"]+)" claims readOnlyHint \(untrusted\) and requires confirmation in Plan mode$/iu;
 const MCP_TOOL_CONFIRM_RE = /^MCP tool "([^"]+)" on server "([^"]+)" requires confirmation/iu;
@@ -96,8 +103,47 @@ export function localizeApprovalReason(
       url: persistentBrowser[2] ?? "",
     });
   }
+  const unknownBrowserTab = BROWSER_UNKNOWN_TAB_RE.exec(trimmed);
+  if (unknownBrowserTab !== null) {
+    return t("permissions.approval.reason.browserUnknownTab", {
+      action: unknownBrowserTab[1] ?? "",
+    });
+  }
   if (BROWSER_INTERACTION_RE.test(trimmed)) {
     return t("permissions.approval.reason.browserInteraction");
+  }
+  if (trimmed === PLUGIN_FULL_TRUST_PREFIX) {
+    return t("permissions.approval.reason.pluginFullTrust");
+  }
+  if (trimmed.startsWith(`${PLUGIN_FULL_TRUST_PREFIX}\nChange summary: `)) {
+    return t("permissions.approval.reason.pluginFullTrustWithSummary", {
+      summary: trimmed.slice(`${PLUGIN_FULL_TRUST_PREFIX}\nChange summary: `.length),
+    });
+  }
+  if (trimmed.startsWith(`${PLUGIN_FULL_TRUST_PREFIX}\nWarning: also allows dependency build scripts for: `)) {
+    return t("permissions.approval.reason.pluginFullTrustWithBuilds", {
+      packages: trimmed.slice(
+        `${PLUGIN_FULL_TRUST_PREFIX}\nWarning: also allows dependency build scripts for: `.length,
+      ),
+    });
+  }
+  if (
+    trimmed ===
+    "Inspecting a remote Git plugin source performs a shallow clone over the network; confirm the repository URL is trusted."
+  ) {
+    return t("permissions.approval.reason.pluginInspectGit");
+  }
+  if (
+    trimmed ===
+    "Uninstalling with deleteData permanently erases the plugin's SQLite tables, settings, and encrypted credentials."
+  ) {
+    return t("permissions.approval.reason.pluginUninstallDeleteData");
+  }
+  const approveBuilds = PLUGIN_APPROVE_BUILDS_RE.exec(trimmed);
+  if (approveBuilds !== null) {
+    return t("permissions.approval.reason.pluginApproveBuilds", {
+      packages: approveBuilds[1] ?? "",
+    });
   }
   if (trimmed === "Saving a global cross-project memory requires user confirmation.") {
     return t("permissions.approval.reason.memorySaveGlobal");
@@ -113,7 +159,7 @@ export function localizeApprovalReason(
       : t("permissions.approval.reason.swarmForceKill");
   }
   if (
-    /^hook requested (?:manual )?confirmation\b/u.test(lower) ||
+    /^hook requested (?:manual )?confirmation(?:\s+for\s+[a-z0-9_.:-]+)?$/u.test(lower) ||
     lower === "lifecycle hook requested manual confirmation"
   ) {
     return t("permissions.approval.reason.hookConfirm");
@@ -143,18 +189,32 @@ export function localizeApprovalReason(
         : "permissions.approval.reason.highRiskCommand",
     );
   }
-  if (lower.startsWith("unsafe command path argument")) {
+  if (
+    lower.startsWith("unsafe command path argument") ||
+    lower === "unc or windows device path requires confirmation" ||
+    lower.startsWith("powershell provider or uri path (") ||
+    lower === "home directory path expansion (~) requires confirmation" ||
+    lower === "shell brace expansion path requires confirmation" ||
+    lower === "wildcard path argument requires confirmation" ||
+    lower.startsWith("ambiguous powershell parameter abbreviation (")
+  ) {
     return t("permissions.approval.reason.unsafePathArg");
   }
   if (
-    lower.includes("protected path") ||
-    lower.includes("protected working directory") ||
-    lower.includes("sensitive")
+    lower.startsWith("command targets path outside workspace") ||
+    lower.startsWith("path read outside workspace") ||
+    lower.startsWith("path write outside workspace") ||
+    lower.startsWith("shell command targets a working directory outside the workspace")
+  ) {
+    return t("permissions.approval.reason.outsideWorkspace");
+  }
+  if (
+    lower.startsWith("protected path ") ||
+    lower.startsWith("protected working directory") ||
+    lower.startsWith("command targets protected path") ||
+    lower.startsWith("targets a protected ")
   ) {
     return t("permissions.approval.reason.protectedPath");
-  }
-  if (lower.includes("outside workspace") || lower.includes("outside the workspace")) {
-    return t("permissions.approval.reason.outsideWorkspace");
   }
   if (lower.includes("no verifiable target path")) {
     return t("permissions.approval.reason.unverifiablePath");
@@ -168,16 +228,25 @@ export function localizeApprovalReason(
   if (lower.startsWith("creating a git worktree ")) {
     return t("permissions.approval.reason.gitWorktree");
   }
-  if (lower.includes("opaque") || lower.includes("static")) {
+  if (lower.startsWith("command contains complex/opaque shell syntax")) {
     return t("permissions.approval.reason.opaqueCommand");
   }
-  if (lower.includes("guardian")) {
+  if (
+    lower.startsWith("guardian ") &&
+    (lower.includes("escalated") ||
+      lower.includes("confirmation") ||
+      lower.includes("fallback") ||
+      lower.includes("review"))
+  ) {
     return t("permissions.approval.reason.guardianFallback");
   }
-  if (lower.includes("ask mode") || lower.includes('"ask" mode')) {
+  if (
+    /^(?:file (?:read|write)|tool "[^"]+") requires confirmation in "ask" mode$/u.test(lower) ||
+    lower === "ask mode requires confirmation"
+  ) {
     return t("permissions.approval.reason.manualConfirm");
   }
-  if (lower.startsWith("shell command")) {
+  if (lower === "shell command may modify state and requires confirmation") {
     return t("permissions.approval.reason.shellCommand");
   }
   return reason;

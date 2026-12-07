@@ -35,6 +35,9 @@ class FakeRpc extends Service {
   notify(method: string, params: unknown): void {
     this.notifications.push({ method, params });
   }
+  notifyOrigin(_origin: "local" | "remote", method: string, params: unknown): void {
+    this.notifications.push({ method, params });
+  }
 }
 
 test("3-layer prompt merging respects default -> global -> project -> preset and updates revision", async (t) => {

@@ -35,7 +35,7 @@ export interface HooksServiceDeps {
   getDataDir: () => string | undefined;
   getProjects: () => Pick<ProjectService, "get"> | undefined;
   getSettings: () => Pick<SettingsService, "get" | "set"> | undefined;
-  getRpc: () => Pick<RpcService, "notify"> | undefined;
+  getRpc: () => Pick<RpcService, "notifyOrigin"> | undefined;
   warn: (message: string, fields: Record<string, unknown>) => void;
 }
 
@@ -66,7 +66,7 @@ export class HooksService extends Service {
 
   private notifyUpdated(): void {
     this.revision += 1;
-    this.deps.getRpc()?.notify("hooks/updated", { revision: this.revision });
+    this.deps.getRpc()?.notifyOrigin("local", "hooks/updated", { revision: this.revision });
   }
 
   private recordRun(record: HookRunRecord): void {
@@ -74,7 +74,7 @@ export class HooksService extends Service {
     if (this.recentRunsBuf.length > MAX_AUDIT_RUNS) {
       this.recentRunsBuf.length = MAX_AUDIT_RUNS;
     }
-    this.deps.getRpc()?.notify("hooks/runCompleted", { run: record });
+    this.deps.getRpc()?.notifyOrigin("local", "hooks/runCompleted", { run: record });
   }
 
   isEnabled(): boolean {

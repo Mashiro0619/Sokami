@@ -131,8 +131,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     inject: ["rpc"],
     apply(inner: Context) {
       const rpc = inner.rpc;
-      notifyJobUpdated = (job) => rpc.notify("shell/jobUpdated", { job });
-      notifyJobRemoved = (jobId) => rpc.notify("shell/jobRemoved", { jobId });
+      notifyJobUpdated = (job) => rpc.notifyOrigin("local", "shell/jobUpdated", { job });
+      notifyJobRemoved = (jobId) => rpc.notifyOrigin("local", "shell/jobRemoved", { jobId });
       inner.effect(() => () => {
         notifyJobUpdated = () => {};
         notifyJobRemoved = () => {};

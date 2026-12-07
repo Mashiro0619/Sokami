@@ -83,7 +83,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   let dataDir: string | undefined;
   let projects: Pick<ProjectService, "get"> | undefined;
   let settings: Pick<SettingsService, "get" | "set"> | undefined;
-  let rpc: Pick<RpcService, "notify"> | undefined;
+  let rpc: Pick<RpcService, "notifyOrigin"> | undefined;
   let sessions: Pick<SessionService, "getEvents"> | undefined;
 
   const service = new SkillsService(ctx, {

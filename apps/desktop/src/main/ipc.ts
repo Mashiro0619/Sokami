@@ -33,9 +33,10 @@ import {
   type TrayPrefs,
   type UpdateState,
 } from "../shared/ipc.ts";
-import { isFullAbsolutePath } from "./data-root.ts";
+import { isFullAbsolutePath, WINDOWS_RESERVED_DEVICE_RE } from "./data-root.ts";
 import type { MainLog } from "./log.ts";
 import { isOwnOrigin, type PageOrigin } from "./security.ts";
+import { text } from "./strings.ts";
 import { TITLE_BAR_HEIGHT } from "./window.ts";
 
 const none = z.tuple([]);
@@ -71,6 +72,27 @@ const absolutePath = z
   .max(32767)
   .refine((value) => !value.includes("\0"), "must not contain NUL")
   .refine((value) => isFullAbsolutePath(value), "must be an absolute path");
+
+function hasAsciiControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+const safeSaveFilename = z
+  .string()
+  .min(1)
+  .max(255)
+  .refine((value) => value.trim() !== "", "must not be empty")
+  .refine((value) => !hasAsciiControlChar(value), "must not contain control characters")
+  .refine((value) => !/[\\/:]/.test(value), "must be a bare filename without path separators or drive colon")
+  .refine((value) => value !== "." && value !== "..", "must not be a relative path segment")
+  .refine(
+    (value) => !WINDOWS_RESERVED_DEVICE_RE.test(value.replace(/[. ]+$/u, "")),
+    "must not use a reserved Windows device name",
+  );
 
 const dialogFileFilters = z
   .array(
@@ -143,11 +165,7 @@ export const ipcSchemas = {
   "sokami:dialog:save-text-file": z.tuple([
     z.strictObject({
       title: z.string().min(1).max(200),
-      defaultPath: z
-        .string()
-        .max(400)
-        .refine((value) => !value.includes("\0"), "must not contain NUL")
-        .exactOptional(),
+      defaultPath: safeSaveFilename.exactOptional(),
       content: z.string().max(20 * 1024 * 1024),
       filters: dialogFileFilters.exactOptional(),
     }),
@@ -155,11 +173,7 @@ export const ipcSchemas = {
   "sokami:dialog:save-binary-file": z.tuple([
     z.strictObject({
       title: z.string().min(1).max(200),
-      defaultPath: z
-        .string()
-        .max(400)
-        .refine((value) => !value.includes("\0"), "must not contain NUL")
-        .exactOptional(),
+      defaultPath: safeSaveFilename.exactOptional(),
       dataBase64: z
         .base64()
         .min(1)
@@ -260,7 +274,7 @@ type Handler<C extends keyof IpcInvoke> = (
 /** What the handlers act on. Everything Electron is handed in, so this module loads without it. */
 export interface IpcOptions {
   ipcMain: Pick<IpcMain, "handle">;
-  dialog: Pick<Dialog, "showOpenDialog"> & Partial<Pick<Dialog, "showSaveDialog">>;
+  dialog: Pick<Dialog, "showOpenDialog"> & Partial<Pick<Dialog, "showSaveDialog" | "showMessageBox">>;
   shell: Pick<Shell, "openExternal" | "showItemInFolder" | "openPath">;
   nativeTheme: Pick<NativeTheme, "shouldUseDarkColors">;
   notifications?: {
@@ -338,7 +352,9 @@ export function registerIpc(options: IpcOptions): void {
     | { kind: "folder"; promise: Promise<string | null> }
     | { kind: "files"; promise: Promise<string[]> }
     | { kind: "save"; promise: Promise<string | null> }
+    | { kind: "confirm"; promise: Promise<boolean> }
   >();
+  const approvedCustomCommands = new Set<string>();
 
   /** The one wrapper every handler goes through: sender, then arguments, then the handler. */
   function handle<C extends keyof IpcInvoke>(channel: C, handler: Handler<C>): void {
@@ -480,7 +496,34 @@ export function registerIpc(options: IpcOptions): void {
   });
   handle("sokami:fonts:list", () => options.listFonts());
   handle("sokami:ide:detect", (_event, detectOptions) => options.ide.detect(detectOptions));
-  handle("sokami:ide:open", async (_event, request) => {
+  handle("sokami:ide:open", async (event, request) => {
+    if (request.ideId === "custom") {
+      const cmd = (request.customCommand ?? "").trim();
+      if (cmd !== "" && !approvedCustomCommands.has(cmd)) {
+        if (dialog.showMessageBox === undefined) {
+          throw new Error("sokami.ide.invalid_custom_command");
+        }
+        const window = windowOf(event);
+        if (openDialogs.get(window) !== undefined) return undefined;
+        const pending = dialog
+          .showMessageBox(window, {
+            type: "warning",
+            title: text("customIde.title"),
+            message: text("customIde.message"),
+            detail: text("customIde.detail", { command: cmd, target: request.file ?? request.path }),
+            buttons: [text("customIde.cancel"), text("customIde.confirm")],
+            defaultId: 0,
+            cancelId: 0,
+            noLink: true,
+          })
+          .then((result) => result.response === 1)
+          .finally(() => openDialogs.delete(window));
+        openDialogs.set(window, { kind: "confirm", promise: pending });
+        const confirmed = await pending;
+        if (!confirmed) return undefined;
+        approvedCustomCommands.add(cmd);
+      }
+    }
     await options.ide.open(request);
     return undefined;
   });
@@ -521,7 +564,7 @@ export function registerIpc(options: IpcOptions): void {
     if (dialog.showSaveDialog === undefined) return Promise.resolve(null);
     const window = windowOf(event);
     const open = openDialogs.get(window);
-    if (open !== undefined) return open.kind === "save" ? open.promise : Promise.resolve(null);
+    if (open !== undefined) return Promise.resolve(null);
     const pending = dialog
       .showSaveDialog(window, {
         title: save.title,
@@ -544,7 +587,7 @@ export function registerIpc(options: IpcOptions): void {
     if (dialog.showSaveDialog === undefined) return Promise.resolve(null);
     const window = windowOf(event);
     const open = openDialogs.get(window);
-    if (open !== undefined) return open.kind === "save" ? open.promise : Promise.resolve(null);
+    if (open !== undefined) return Promise.resolve(null);
     const pending = dialog
       .showSaveDialog(window, {
         title: save.title,

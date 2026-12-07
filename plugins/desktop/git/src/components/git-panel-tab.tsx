@@ -967,6 +967,7 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
               value={newBranchName}
               onChange={(event) => setNewBranchName(event.target.value)}
               onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                 if (event.key === "Enter" && newBranchName.trim() !== "") {
                   event.preventDefault();
                   void handleCreateBranch();

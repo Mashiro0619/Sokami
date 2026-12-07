@@ -260,6 +260,25 @@ class CoreUnitTest {
             assertFalse(MarkdownSkillLoader.deleteSkill(dir, "../escape"))
             assertTrue(MarkdownSkillLoader.deleteSkill(dir, "clean-downloads"))
             assertTrue(MarkdownSkillLoader.loadFromDirectory(dir).isEmpty())
+
+            // Non-ASCII names must produce unique deterministic slugs instead of colliding on "custom-skill"
+            val zh1 = MarkdownSkillLoader.saveSkill(dir, "每日总结", "每日总结", "总结今日事项", "步骤 1")
+            val zh2 = MarkdownSkillLoader.saveSkill(dir, "周报润色", "周报润色", "润色周报", "步骤 2")
+            assertTrue("Expected hashed slug prefix, got ${zh1.id}", zh1.id.startsWith("skill-"))
+            assertTrue("Expected hashed slug prefix, got ${zh2.id}", zh2.id.startsWith("skill-"))
+            assertTrue("Distinct Chinese skill names must not collide", zh1.id != zh2.id)
+            assertEquals(2, MarkdownSkillLoader.loadFromDirectory(dir).size)
+
+            // Updating the same Chinese skill name updates in place
+            val zh1Updated = MarkdownSkillLoader.saveSkill(dir, "每日总结", "每日总结", "新说明", "新步骤")
+            assertEquals(zh1.id, zh1Updated.id)
+            assertEquals(2, MarkdownSkillLoader.loadFromDirectory(dir).size)
+
+            // Colliding ASCII slug with different display name disambiguates rather than overwriting
+            val a1 = MarkdownSkillLoader.saveSkill(dir, "My Skill", "My Skill", "", "Body A")
+            val a2 = MarkdownSkillLoader.saveSkill(dir, "My/Skill", "My/Skill", "", "Body B")
+            assertTrue("Colliding display names must not overwrite each other", a1.id != a2.id)
+            assertEquals(4, MarkdownSkillLoader.loadFromDirectory(dir).size)
         } finally {
             dir.deleteRecursively()
         }

@@ -126,8 +126,8 @@ function detectShell(preference: ShellPreference, platform: NodeJS.Platform = pr
       kind: "bash",
       executable: bash,
       displayName: "Git Bash",
-      // Prevent Git Bash login shell from `cd $HOME` away from requested cwd.
-      env: { ...process.env, CHERE_INVOKING: "1" },
+      // Prevent Git Bash login shell from `cd $HOME` away from requested cwd (merged atop `scrubbedChildEnv` in jobs.ts).
+      env: { CHERE_INVOKING: "1" },
     };
   }
 

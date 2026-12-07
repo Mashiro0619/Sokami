@@ -5,14 +5,25 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, 
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { z } from "zod";
 
+/** Matches Windows reserved DOS device names (with optional extension after `.`). */
+export const WINDOWS_RESERVED_DEVICE_RE = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i;
+
 /**
- * Checks whether `value` is a fully-qualified absolute path. On Windows, rejects drive-relative paths like `\foo`
- * or `/foo` that Node's `path.isAbsolute` accepts without a drive letter or UNC share.
+ * Checks whether `value` is a fully-qualified local absolute path. On Windows, accepts only local drive paths
+ * (`C:\...` / `C:/...`), rejecting drive-relative paths (`\foo`, `C:foo`), UNC/device paths (`\\server\share`,
+ * `\\?\`, `\\.\`), and reserved DOS device segments (`CON`, `NUL`, `COM1`, `LPT1`, etc.).
  */
 export function isFullAbsolutePath(value: string, platform: NodeJS.Platform = process.platform): boolean {
   if (value === "" || value.includes("\0")) return false;
   if (platform === "win32") {
-    return /^[a-zA-Z]:[\\/]/.test(value) || /^\\\\[^\\/]+[\\/][^\\/]+/.test(value);
+    if (!/^[a-zA-Z]:[\\/]/.test(value)) return false;
+    const rest = value.slice(3);
+    for (const seg of rest.split(/[\\/]+/)) {
+      if (seg === "") continue;
+      const trimmed = seg.replace(/[. ]+$/u, "");
+      if (trimmed !== "" && WINDOWS_RESERVED_DEVICE_RE.test(trimmed)) return false;
+    }
+    return true;
   }
   return isAbsolute(value);
 }

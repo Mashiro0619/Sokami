@@ -143,7 +143,6 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       .catch(() => {});
   };
 
-  refreshAll();
   host.onConnected(() => refreshAll());
 
   host.onNotification("terminal/data", ({ terminalId, data }) => {

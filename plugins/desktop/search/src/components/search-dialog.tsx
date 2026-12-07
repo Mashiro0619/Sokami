@@ -646,13 +646,20 @@ export function SearchDialog({
       open={overlay.open}
       onOpenChange={(nextOpen, eventDetails) => {
         if (!nextOpen) {
-          if (eventDetails.reason === "escape-key" && query !== "") {
-            eventDetails.cancel();
-            setQuery("");
-            setMobilePreviewOpen(false);
-            setLimit(INITIAL_LIMIT);
-            requestAnimationFrame(() => inputRef.current?.focus());
-            return;
+          if (eventDetails.reason === "escape-key") {
+            const rawEvent = eventDetails.event as { isComposing?: boolean; keyCode?: number } | undefined;
+            if (rawEvent?.isComposing === true || rawEvent?.keyCode === 229) {
+              eventDetails.cancel();
+              return;
+            }
+            if (query !== "") {
+              eventDetails.cancel();
+              setQuery("");
+              setMobilePreviewOpen(false);
+              setLimit(INITIAL_LIMIT);
+              requestAnimationFrame(() => inputRef.current?.focus());
+              return;
+            }
           }
           onClose();
         }

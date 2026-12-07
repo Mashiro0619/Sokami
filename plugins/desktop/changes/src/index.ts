@@ -79,19 +79,40 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   const store = createChangesStore();
   let disposed = false;
+  const sessionSeq = new Map<SessionId, number>();
+  const turnSeq = new Map<string, number>();
+  const turnKey = (sessionId: SessionId, turnId: TurnId): string => `${sessionId}:${turnId}`;
+  const bumpSessionSeq = (sessionId: SessionId): number => {
+    const next = (sessionSeq.get(sessionId) ?? 0) + 1;
+    sessionSeq.set(sessionId, next);
+    return next;
+  };
+  const bumpTurnSeq = (sessionId: SessionId, turnId: TurnId): number => {
+    const key = turnKey(sessionId, turnId);
+    const next = (turnSeq.get(key) ?? 0) + 1;
+    turnSeq.set(key, next);
+    return next;
+  };
   ctx.effect(() => () => {
     disposed = true;
+    sessionSeq.clear();
+    turnSeq.clear();
   });
 
   const hydrateSession = (sessionId: SessionId): void => {
-    if (host.connection.getSnapshot().state !== "connected") return;
+    if (disposed || host.connection.getSnapshot().state !== "connected") return;
+    const seq = bumpSessionSeq(sessionId);
     void host
       .request("changes/listSession", { sessionId })
       .then(({ turns }) => {
-        if (!disposed) store.actions.setSessionTurns(sessionId, turns);
+        if (!disposed && sessionSeq.get(sessionId) === seq) {
+          store.actions.setSessionTurns(sessionId, turns);
+        }
       })
       .catch((error: unknown) => {
-        if (!disposed) logger.warn("failed to load session changes", { sessionId, error });
+        if (!disposed && sessionSeq.get(sessionId) === seq) {
+          logger.warn("failed to load session changes", { sessionId, error });
+        }
       });
   };
 
@@ -134,10 +155,18 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
             });
 
       // Refresh the turn summary immediately so badges & buttons reflect the latest state.
+      const sSeq = sessionSeq.get(sessionId) ?? 0;
+      const tSeq = bumpTurnSeq(sessionId, turnId);
       void host
         .request("changes/list", { sessionId, turnId })
         .then((turnChanges) => {
-          if (!disposed) store.actions.upsertTurn(turnChanges);
+          if (
+            !disposed &&
+            (sessionSeq.get(sessionId) ?? 0) === sSeq &&
+            turnSeq.get(turnKey(sessionId, turnId)) === tSeq
+          ) {
+            store.actions.upsertTurn(turnChanges);
+          }
         })
         .catch(() => {});
 
@@ -194,7 +223,6 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     }
     for (const sid of visibleIds) hydrateSession(sid);
   };
-  hydrateActive();
   ctx.effect(() => sessions.panesSource.subscribe(hydrateActive));
   ctx.effect(() => panel.activeTabSource.subscribe(hydrateActive));
   host.onConnected(() => {
@@ -203,10 +231,14 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   // Refresh turn summary whenever Host notifies `changes/updated`.
   host.onNotification("changes/updated", ({ sessionId, turnId }) => {
+    const sSeq = sessionSeq.get(sessionId) ?? 0;
+    const tSeq = bumpTurnSeq(sessionId, turnId);
     void host
       .request("changes/list", { sessionId, turnId })
       .then((turnChanges) => {
-        if (disposed) return;
+        if (disposed || (sessionSeq.get(sessionId) ?? 0) !== sSeq || turnSeq.get(turnKey(sessionId, turnId)) !== tSeq) {
+          return;
+        }
         const existed = store.getSnapshot().bySession[sessionId]?.some((item) => item.turnId === turnId) ?? false;
         store.actions.upsertTurn(turnChanges);
 
@@ -222,11 +254,15 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         }
       })
       .catch((error: unknown) => {
-        if (!disposed) logger.warn("failed to refresh turn changes", { sessionId, turnId, error });
+        if (!disposed && turnSeq.get(turnKey(sessionId, turnId)) === tSeq) {
+          logger.warn("failed to refresh turn changes", { sessionId, turnId, error });
+        }
       });
   });
 
   host.onNotification("changes/pruned", ({ sessionId, turnIds }) => {
+    bumpSessionSeq(sessionId);
+    for (const tid of turnIds) bumpTurnSeq(sessionId, tid);
     const prunedSet = new Set(turnIds);
     for (const comment of store.getSnapshot().comments) {
       if (comment.sessionId === sessionId && prunedSet.has(comment.turnId)) {
@@ -245,6 +281,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       sessions.listSource,
       () => sessions.list().map((session) => session.id),
       (id) => {
+        bumpSessionSeq(id);
         for (const comment of store.getSnapshot().comments) {
           if (comment.sessionId === id) {
             composer.removeQuote(comment.id, {

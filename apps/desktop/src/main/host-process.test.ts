@@ -568,3 +568,46 @@ test("the platform rejects malformed credential requests and unknown methods", a
   const unknown = await rpcFailure(host.request("platform/credential/list", {}));
   assert.equal(unknown.code, RPC_CODE.methodNotFound);
 });
+
+test("stop() bounds waiting for exit after child.kill() and calls forceKillPid for stuck Host processes", async (t) => {
+  const forcedPids: number[] = [];
+  const children: FakeChild[] = [];
+  const statuses: HostStatus[] = [];
+  const supervisor = createHostSupervisor<PortLike>({
+    fork() {
+      const child = new FakeChild();
+      child.exitOnKill = undefined; // Simulate stuck child ignoring kill().
+      children.push(child);
+      return child;
+    },
+    createChannel() {
+      const [port1, port2] = memoryPortPair();
+      return { port1, port2 };
+    },
+    start: START,
+    crypto: fakeCrypto(),
+    killTimeoutMs: 40,
+    forceKillPid: (pid) => {
+      forcedPids.push(pid);
+    },
+    log: { info() {}, warn() {}, error() {}, close() {} },
+    onStatus: (status) => void statuses.push(status),
+  });
+  t.after(() => {
+    for (const c of children) {
+      c.exit(0);
+      for (const { ports } of c.messages) for (const p of ports) p.close();
+    }
+  });
+
+  supervisor.start();
+  const child = children[0];
+  assert.ok(child);
+  child.spawn();
+  child.openHost(() => ({}));
+
+  await supervisor.quit();
+  assert.equal(child.killed, 1);
+  assert.deepEqual(forcedPids, [4242]);
+  assert.deepEqual(supervisor.status(), { state: "exited", code: null });
+});

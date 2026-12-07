@@ -65,7 +65,7 @@ export interface SkillsServiceDeps {
   getDataDir: () => string | undefined;
   getProjects: () => Pick<ProjectService, "get"> | undefined;
   getSettings: () => Pick<SettingsService, "get" | "set"> | undefined;
-  getRpc: () => Pick<RpcService, "notify"> | undefined;
+  getRpc: () => Pick<RpcService, "notifyOrigin"> | undefined;
   getSessions?: () => Pick<SessionService, "getEvents"> | undefined;
   homeDir?: string;
 }
@@ -214,7 +214,7 @@ export class SkillsService extends Service {
     this.activeCache.clear();
     this.externalCache = null;
     this.revision += 1;
-    this.deps.getRpc()?.notify("skills/updated", { revision: this.revision });
+    this.deps.getRpc()?.notifyOrigin("local", "skills/updated", { revision: this.revision });
   }
 
   /** Releases all filesystem watchers and pending timers during unload. */
