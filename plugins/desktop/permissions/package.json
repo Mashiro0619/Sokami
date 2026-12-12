@@ -30,6 +30,7 @@
     "@sokami/host-models": "workspace:*",
     "@sokami/host-permissions": "workspace:*",
     "@sokami/host-projects": "workspace:*",
+    "@sokami/host-sandbox": "workspace:*",
     "@sokami/host-sessions": "workspace:*",
     "@sokami/host-settings": "workspace:*"
   }

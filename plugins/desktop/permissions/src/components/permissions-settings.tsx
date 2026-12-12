@@ -14,6 +14,7 @@ import type {
   PermissionRuleScope,
 } from "@sokami/host-permissions/protocol";
 import type { Project } from "@sokami/host-projects/protocol";
+import type { SandboxStatus } from "@sokami/host-sandbox/protocol";
 import type { Source } from "@sokami/store";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
@@ -23,6 +24,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@sokami/ui-desktop/components/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { DataTable, type DataTableColumnDef, DataTableColumnHeader } from "@sokami/ui-desktop/composed/data-table";
+import { Details } from "@sokami/ui-desktop/composed/details";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { SettingGroup, SettingRow } from "@sokami/ui-desktop/composed/setting-row";
 import { Trash2 } from "lucide-react";
@@ -38,7 +40,10 @@ export interface PermissionsSettingsInjected {
     guardianReasoning: Source<unknown>;
     guardianTimeoutMs: Source<unknown>;
     fullAccessDangerConfirm: Source<unknown>;
+    sandboxMode: Source<unknown>;
+    sandboxProxy: Source<unknown>;
   };
+  readSandboxStatus(): Promise<SandboxStatus>;
   onSetDefaultMode(mode: PermissionMode): Promise<void>;
   onRetryMode(): void;
   onRetryRules(): void;
@@ -145,6 +150,9 @@ export function PermissionsSettingsPage({
   useGuardianReasoning,
   useGuardianTimeoutMs,
   useFullAccessDangerConfirm,
+  useSandboxMode,
+  useSandboxProxy,
+  readSandboxStatus,
   onSetDefaultMode,
   onRetryMode,
   onRetryRules,
@@ -167,6 +175,8 @@ export function PermissionsSettingsPage({
   const guardianReasoning = useGuardianReasoning();
   const guardianTimeoutMs = useGuardianTimeoutMs();
   const fullAccessDangerConfirm = useFullAccessDangerConfirm();
+  const sandboxMode = useSandboxMode();
+  const sandboxProxy = useSandboxProxy();
 
   const [ruleScope, setRuleScope] = useState<PermissionRuleScope>("global");
   const [ruleProjectId, setRuleProjectId] = useState<ProjectId | "">("");
@@ -367,6 +377,15 @@ export function PermissionsSettingsPage({
         </SettingRow>
       </SettingGroup>
 
+      <SettingGroup title={t("permissions.sandbox.title")}>
+        {connected ? (
+          <SandboxStatusRows key={JSON.stringify([sandboxMode, sandboxProxy])} t={t} read={readSandboxStatus} />
+        ) : (
+          <SettingRow title={t("permissions.sandbox.unknown")} description={t("permissions.sandbox.disconnected")} />
+        )}
+        <SettingRow title={t("permissions.sandbox.scope")} description={t("permissions.sandbox.exclusions")} />
+      </SettingGroup>
+
       <SettingGroup title={t("permissions.settings.guardianSection")}>
         <SettingRow
           title={t("permissions.settings.guardianModel")}
@@ -536,6 +555,87 @@ export function PermissionsSettingsPage({
         </div>
       </SettingGroup>
     </div>
+  );
+}
+
+function SandboxStatusRows({
+  t,
+  read,
+}: {
+  readonly t: PermissionsSettingsProps["t"];
+  readonly read: PermissionsSettingsInjected["readSandboxStatus"];
+}) {
+  const [attempt, setAttempt] = useState(0);
+  const [status, setStatus] = useState<SandboxStatus | null>();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each retry starts a fresh status read.
+  useEffect(() => {
+    let active = true;
+    void read().then(
+      (value) => {
+        if (active) setStatus(value);
+      },
+      () => {
+        if (active) setStatus(null);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [read, attempt]);
+
+  if (status === undefined) return <SettingRow title={t("permissions.sandbox.loading")} />;
+  if (status === null) {
+    return (
+      <SettingRow title={t("permissions.sandbox.unknown")} description={t("permissions.sandbox.failed")}>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => {
+            setStatus(undefined);
+            setAttempt((n) => n + 1);
+          }}
+        >
+          {t("permissions.sandbox.retry")}
+        </Button>
+      </SettingRow>
+    );
+  }
+  const proxyConflict = status.mode === "read-only" && status.backend === "linux-bwrap" && status.networkProxyEnabled;
+  const blocked = status.mode !== "off" && (!status.available || proxyConflict);
+  return (
+    <>
+      <SettingRow
+        title={t(`permissions.sandbox.${status.mode}`)}
+        description={t("permissions.sandbox.processes")}
+        below={
+          blocked ? (
+            <>
+              <RowError>
+                {t(proxyConflict ? "permissions.sandbox.proxyConflict" : "permissions.sandbox.blocked")}
+              </RowError>
+              {status.reason && <Details text={status.reason} />}
+            </>
+          ) : undefined
+        }
+      >
+        <Badge variant={blocked ? "destructive" : "secondary"}>{t(`permissions.sandbox.${status.backend}`)}</Badge>
+        <Badge variant={status.available ? "outline" : "destructive"}>
+          {t(status.available ? "permissions.sandbox.available" : "permissions.sandbox.unavailable")}
+        </Badge>
+      </SettingRow>
+      <SettingRow title={t("permissions.sandbox.network")} description={t("permissions.sandbox.networkHint")}>
+        <Badge variant="outline">
+          {t(
+            !status.networkProxyEnabled
+              ? "permissions.sandbox.proxyOff"
+              : status.mode === "off"
+                ? "permissions.sandbox.proxyInactive"
+                : "permissions.sandbox.proxyRequested",
+          )}
+        </Badge>
+      </SettingRow>
+    </>
   );
 }
 

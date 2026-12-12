@@ -175,8 +175,40 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"permissions">
   "permissions.plan.collapseBody": "Collapse",
   "permissions.plan.submitFailed": "Failed to submit plan decision. Check connection and try again.",
 
+  "permissions.sandbox.title": "Execution sandbox",
+  "permissions.sandbox.unknown": "Sandbox status unknown",
+  "permissions.sandbox.disconnected": "Disconnected from Host. Status will refresh on reconnect.",
+  "permissions.sandbox.failed":
+    "Could not read sandbox settings from the Host. Check that the sandbox plugin is enabled.",
+  "permissions.sandbox.loading": "Checking sandbox status…",
+  "permissions.sandbox.retry": "Retry",
+  "permissions.sandbox.off": "Write isolation off",
+  "permissions.sandbox.workspace-write": "Workspace and private temporary directory writable",
+  "permissions.sandbox.read-only": "Workspace read-only, private temporary directory writable",
+  "permissions.sandbox.processes":
+    "Applies to Agent shell commands, local stdio MCP servers and command hooks. The Host checks backend availability. Individual launches may still fail.",
+  "permissions.sandbox.windows-acl": "Windows ACL",
+  "permissions.sandbox.macos-seatbelt": "macOS Seatbelt",
+  "permissions.sandbox.linux-bwrap": "Linux Bubblewrap",
+  "permissions.sandbox.none": "No backend",
+  "permissions.sandbox.available": "Backend available",
+  "permissions.sandbox.unavailable": "Backend unavailable",
+  "permissions.sandbox.blocked": "Protected processes cannot start. Check system dependencies and restart the Host.",
+  "permissions.sandbox.proxyConflict":
+    "Protected processes cannot start with both Linux read-only mode and the loopback proxy enabled.",
+  "permissions.sandbox.network": "Subprocess network proxy",
+  "permissions.sandbox.networkHint":
+    "Network rules cover only requests routed through the proxy. Write isolation does not block all reads or network access.",
+  "permissions.sandbox.proxyOff": "Off",
+  "permissions.sandbox.proxyRequested": "Configured",
+  "permissions.sandbox.proxyInactive": "Configured, inactive while sandbox is off",
+  "permissions.sandbox.scope": "Other execution paths",
+  "permissions.sandbox.exclusions":
+    "File tools, interactive terminals, the browser, desktop control, remote services and external executors use separate permissions. Trusted plugins can run inside the host process.",
+
   "permissions.settings.title": "Permissions & Security",
-  "permissions.settings.keywords": "permissions security mode plan auto review guardian rules allow deny timeout full",
+  "permissions.settings.keywords":
+    "sandbox isolation proxy network shell MCP terminal permissions security mode plan auto review guardian rules allow deny timeout full",
   "permissions.settings.defaultMode": "Default mode for new sessions",
   "permissions.settings.guardianSection": "Auto Review Guardian",
   "permissions.settings.guardianModel": "Guardian model",

@@ -1768,6 +1768,9 @@ importers:
       '@sokami/host-projects':
         specifier: workspace:*
         version: link:../../host/projects
+      '@sokami/host-sandbox':
+        specifier: workspace:*
+        version: link:../../host/sandbox
       '@sokami/host-sessions':
         specifier: workspace:*
         version: link:../../host/sessions

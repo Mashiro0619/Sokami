@@ -380,6 +380,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const guardianReasoningSource = settings.source("permissions.guardianReasoning");
   const guardianTimeoutSource = settings.source("permissions.guardianTimeoutMs");
   const fullAccessConfirmSource = settings.source("permissions.fullAccessDangerConfirm");
+  const sandboxModeSource = settings.source("sandbox.mode");
+  const sandboxProxySource = settings.source("sandbox.networkProxyEnabled");
+  const readSandboxStatus = () => host.request("sandbox/status", {});
 
   ctx.slots.register(
     {
@@ -397,7 +400,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           guardianReasoning: guardianReasoningSource,
           guardianTimeoutMs: guardianTimeoutSource,
           fullAccessDangerConfirm: fullAccessConfirmSource,
+          sandboxMode: sandboxModeSource,
+          sandboxProxy: sandboxProxySource,
         },
+        readSandboxStatus,
         onSetDefaultMode: (mode) => withConsent(mode, () => setMode(mode)),
         onRetryMode: () => loadSessionMode(),
         onRetryRules: loadRules,
