@@ -60,29 +60,71 @@ const TOKEN_SPLIT_RE = /[\s/:._·\-（）()：]+/;
  * Always keeps the bottom full-text search fallback item visible with a low non-zero score.
  */
 export function filterPaletteItem(value: string, search: string): number {
+  return paletteScorer(search)(value);
+}
+
+function paletteScorer(search: string): (value: string) => number {
   const trimmed = search.trim().toLowerCase();
-  if (trimmed === "") return 1;
-
-  const normalized = value.toLowerCase();
-  if (normalized.startsWith(FALLBACK_SEARCH_PREFIX)) return 0.01;
-
+  if (!trimmed) return () => 1;
   const terms = trimmed.split(/\s+/);
-  for (const term of terms) {
-    if (!normalized.includes(term)) return 0;
-  }
+  return (value) => {
+    const normalized = value.toLowerCase();
+    if (normalized.startsWith(FALLBACK_SEARCH_PREFIX)) return 0.01;
 
-  if (normalized.startsWith(trimmed)) return 1;
+    for (const term of terms) {
+      if (!normalized.includes(term)) return 0;
+    }
 
-  const tokens = normalized.split(TOKEN_SPLIT_RE).filter(Boolean);
-  let total = 0;
-  for (const term of terms) {
-    if (tokens.includes(term)) {
-      total += 0.95;
-    } else if (tokens.some((token) => token.startsWith(term))) {
-      total += 0.8;
-    } else {
-      total += 0.55;
+    if (normalized.startsWith(trimmed)) return 1;
+
+    const tokens = normalized.split(TOKEN_SPLIT_RE).filter(Boolean);
+    let total = 0;
+    for (const term of terms) {
+      if (tokens.includes(term)) {
+        total += 0.95;
+      } else if (tokens.some((token) => token.startsWith(term))) {
+        total += 0.8;
+      } else {
+        total += 0.55;
+      }
+    }
+    return Math.min(1, Math.max(0.05, total / terms.length));
+  };
+}
+
+export interface ResultGroup<T> {
+  heading: string;
+  choices: readonly T[];
+}
+
+export type PaletteRow<T> =
+  | { kind: "heading"; key: string; label: string }
+  | { kind: "choice"; key: string; item: T; position: number };
+
+export function rankPalette<T extends { id: string; search: string }>(groups: ResultGroup<T>[], query: string) {
+  const score = paletteScorer(query);
+  const sections = groups
+    .map(({ heading, choices }) => {
+      const hits = [];
+      for (const choice of choices) {
+        const value = score(choice.search);
+        if (value > 0) hits.push({ choice, value });
+      }
+      if (query) hits.sort((a, b) => b.value - a.value);
+      return { heading, hits, best: hits[0]?.value ?? 0 };
+    })
+    .sort((a, b) => b.best - a.best);
+  const rows: PaletteRow<T>[] = [];
+  const positions: number[] = [];
+  const positionByKey = new Map<string, number>();
+  for (const { heading, hits } of sections) {
+    if (!hits.length) continue;
+    rows.push({ kind: "heading", key: `heading:${heading}`, label: heading });
+    for (const { choice } of hits) {
+      positionByKey.set(choice.id, positions.length);
+      positions.push(rows.length);
+      rows.push({ kind: "choice", key: choice.id, item: choice, position: positions.length - 1 });
     }
   }
-  return Math.min(1, Math.max(0.05, total / terms.length));
+  return { rows, positions, positionByKey };
 }

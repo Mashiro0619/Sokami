@@ -11,19 +11,7 @@ import type { ModelProvider, ReasoningLevel } from "@sokami/host-models/protocol
 import type { PermissionMode } from "@sokami/host-permissions/protocol";
 import type { Project } from "@sokami/host-projects/protocol";
 import type { SessionSummary } from "@sokami/host-sessions/protocol";
-import { Badge } from "@sokami/ui-desktop/components/badge";
-import {
-  Command,
-  CommandDialog,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList,
-  CommandSeparator,
-  CommandShortcut,
-} from "@sokami/ui-desktop/components/command";
-import { InputGroupButton } from "@sokami/ui-desktop/components/input-group";
+import { CommandDialog } from "@sokami/ui-desktop/components/command";
 import { Kbd, KbdGroup } from "@sokami/ui-desktop/components/kbd";
 import { primaryModifier, shortcutLabel } from "@sokami/ui-desktop/lib/keyboard";
 import {
@@ -49,16 +37,16 @@ import {
   Shield,
   SquareTerminal,
   Terminal,
-  X,
 } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import {
   COMMAND_ALIASES,
   FALLBACK_SEARCH_PREFIX,
-  filterPaletteItem,
   PERMISSION_ALIASES,
+  type ResultGroup,
   SETTINGS_PAGE_ALIASES,
 } from "../filter.ts";
+import { type PaletteChoice, VirtualCommandList } from "./virtual-command-list.tsx";
 
 const PERMISSION_MODES: readonly PermissionMode[] = ["plan", "ask", "workspace_auto", "auto_review", "full_access"];
 
@@ -176,14 +164,11 @@ export function CommandPalette({
 
   const [query, setQuery] = useState("");
   const [rendered, setRendered] = useState(open);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const composingRef = useRef(false);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const actionExecutedRef = useRef(false);
   const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    composingRef.current = false;
     if (open) {
       setRendered(true);
       wasOpenRef.current = true;
@@ -218,15 +203,11 @@ export function CommandPalette({
           cmd.enabled,
       )
     : [];
-  const allRootSessions = populated ? sessions.filter((s) => s.archivedAt === undefined && s.kind !== "subagent") : [];
-  // When empty query, keep the initial list compact (12 newest); when searching, feed ALL sessions to cmdk!
-  const visibleSessions = trimmedQuery === "" ? allRootSessions.slice(0, RECENT_SESSION_LIMIT) : allRootSessions;
   const openShortcut = openCommand.keys[0] ?? "";
 
   const activeTarget = populated ? currentState.current : null;
   const activeSession =
     activeTarget?.kind === "session" ? sessions.find((s) => s.id === activeTarget.sessionId) : undefined;
-  const allModels = populated ? providers.flatMap((p) => p.models) : [];
   const activeSelection = activeTarget !== null ? getSelection(activeTarget) : null;
   const activeModel = activeSelection && "model" in activeSelection ? activeSelection.model : undefined;
   const activeModelId = activeModel?.id;
@@ -236,8 +217,172 @@ export function CommandPalette({
     : [];
   const hasSearchCommand = allRegisteredCommands.some((cmd) => cmd.id === "search.open");
 
+  // The original title and workspace remain searchable without mounting invisible options.
+  const allSessions = trimmedQuery !== "";
+  const sessionChoices = useMemo<PaletteChoice[]>(() => {
+    if (!populated) return [];
+    const byProject = new Map(projects.map((project) => [project.id, project]));
+    const choices: PaletteChoice[] = [];
+    const duplicates = new Map<string, PaletteChoice>();
+    const icon = <MessageSquare className="size-3.5 text-muted-foreground" aria-hidden="true" />;
+    for (const session of sessions) {
+      if (session.archivedAt !== undefined || session.kind === "subagent") continue;
+      const project = session.projectId ? byProject.get(session.projectId) : session.removedProject;
+      const title = session.title || t("palette.dialog.untitledSession");
+      const source = project?.name ?? t("palette.dialog.standalone");
+      const hint = session.worktree ? `${source} · ${session.worktree.branch}` : source;
+      const item: PaletteChoice = {
+        id: `session:${session.id}`,
+        label: title,
+        hint,
+        icon,
+        search:
+          `${title} ${hint} ${session.worktree?.path ?? project?.path ?? ""} ${t("palette.dialog.kw.session")} ${(session.tags ?? []).join(" ")} ${session.id}`.toLowerCase(),
+        ...(session.pinned ? { badge: t("palette.dialog.pinnedBadge") } : {}),
+        run: () => onOpenSession(session.id),
+      };
+      const same = `${title}\0${hint}`;
+      const previous = duplicates.get(same);
+      if (previous) {
+        previous.hint = `${hint} · ${previous.id.slice(-6)}`;
+        item.hint = `${hint} · ${session.id.slice(-6)}`;
+      } else duplicates.set(same, item);
+      choices.push(item);
+      if (!allSessions && choices.length === RECENT_SESSION_LIMIT) break;
+    }
+    return choices;
+  }, [populated, allSessions, projects, sessions, t, onOpenSession]);
+  const groups: ResultGroup<PaletteChoice>[] = [];
+  if (populated) {
+    groups.push({
+      heading: t("palette.dialog.groupCommands"),
+      choices: commands.map((cmd) => ({
+        id: `command:${cmd.id}`,
+        label: cmd.title,
+        icon: commandIcon(cmd.id, cmd.category),
+        search: `${cmd.title} ${cmd.id} ${cmd.keywords} ${COMMAND_ALIASES[cmd.id] ?? ""} ${shortcutLabel(cmd.keys.join(" "))}`,
+        ...(cmd.keys[0] ? { shortcut: shortcutLabel(cmd.keys[0]) } : {}),
+        run: () => onRunCommand(cmd.id),
+      })),
+    });
+    if (activeSession && connected) {
+      const archived = activeSession.archivedAt !== undefined;
+      groups.push({
+        heading: t("palette.dialog.groupSessionActions"),
+        choices: [
+          {
+            id: "current:rename",
+            label: t("palette.dialog.renameSession"),
+            icon: <Pencil />,
+            search: `${t("palette.dialog.kw.renameSession")} ${activeSession.title}`,
+            run: () => onRenameSession(activeSession.id),
+          },
+          {
+            id: "current:archive",
+            label: t(archived ? "palette.dialog.unarchiveSession" : "palette.dialog.archiveSession"),
+            icon: <Archive />,
+            search: `${t("palette.dialog.kw.archiveSession")} ${activeSession.title}`,
+            run: () => onToggleArchiveSession(activeSession.id, !archived),
+          },
+          {
+            id: "current:export",
+            label: t("palette.dialog.exportSession"),
+            icon: <Download />,
+            search: `${t("palette.dialog.kw.exportSession")} ${activeSession.title}`,
+            run: () => onExportSession(activeSession.id),
+          },
+        ],
+      });
+    }
+    groups.push({
+      heading: t("palette.dialog.groupSessions"),
+      choices: sessionChoices,
+    });
+    if (activeTarget && connected && activeSession?.executor == null) {
+      groups.push({
+        heading: t("palette.dialog.groupModels"),
+        choices: providers.flatMap((provider) =>
+          provider.models.map((model) => ({
+            id: `model:${model.id}`,
+            label: t("palette.dialog.switchModel", { name: model.name }),
+            hint: provider.name,
+            icon: <Cpu />,
+            search: `${model.name} ${provider.name} ${model.modelId} ${model.id} ${t("palette.dialog.kw.model")}`,
+            ...(model.id === activeModelId ? { badge: t("palette.dialog.currentBadge") } : {}),
+            run: () => onSelectModel(activeTarget, { kind: "model", modelId: model.id }),
+          })),
+        ),
+      });
+      if (activeModel)
+        groups.push({
+          heading: t("palette.dialog.groupReasoning"),
+          choices: reasoningChoices.map((level) => {
+            const label = t(`palette.dialog.reasoning.${level}`);
+            return {
+              id: `reasoning:${level}`,
+              label: t("palette.dialog.switchReasoning", { level: label }),
+              icon: <Brain />,
+              search: `${label} ${level} ${t("palette.dialog.kw.reasoning")}`,
+              ...(level === activeReasoning ? { badge: t("palette.dialog.currentBadge") } : {}),
+              run: () => onSelectModel(activeTarget, { kind: "reasoning", modelId: activeModel.id, reasoning: level }),
+            };
+          }),
+        });
+    }
+    if (activeSession && connected && activeSession.executor == null)
+      groups.push({
+        heading: t("palette.dialog.groupPermissions"),
+        choices: PERMISSION_MODES.map((mode) => {
+          const label = t(`palette.dialog.permission.${mode}`);
+          return {
+            id: `permission:${mode}`,
+            label: t("palette.dialog.switchPermission", { mode: label }),
+            icon: <Shield />,
+            search: `${label} ${mode} ${t("palette.dialog.kw.permission")} ${PERMISSION_ALIASES[mode]}`,
+            run: () => onSetPermissionMode(activeSession.id, mode),
+          };
+        }),
+      });
+    groups.push({
+      heading: t("palette.dialog.groupSettings"),
+      choices: settingsPages.map((entry) => {
+        const title = t(entry.meta.title);
+        const kw = entry.meta.keywords ? t(entry.meta.keywords) : "";
+        return {
+          id: `settings:${entry.key}`,
+          label: t("palette.dialog.settingsPrefix", { title }),
+          icon: <Settings />,
+          search: `${title} ${entry.key} ${kw} ${t("palette.dialog.kw.settings")} ${SETTINGS_PAGE_ALIASES[entry.key] ?? ""}`,
+          run: () => onOpenSettingsPage(entry.key),
+        };
+      }),
+    });
+    groups.push({
+      heading: t("palette.dialog.groupProjects"),
+      choices: projects.map((project) => ({
+        id: `project:${project.id}`,
+        label: project.name,
+        hint: project.path,
+        icon: <Folder />,
+        search: `${project.name} ${project.path} ${t("palette.dialog.kw.project")}`,
+        run: () => onNewProjectSession(project.id),
+      })),
+    });
+    if (trimmedQuery && hasSearchCommand)
+      groups.push({
+        heading: t("palette.dialog.groupSearch"),
+        choices: [
+          {
+            id: "search-all",
+            label: t("palette.dialog.searchAll", { query: trimmedQuery }),
+            icon: <Search />,
+            search: FALLBACK_SEARCH_PREFIX,
+            run: () => onOpenSearch(trimmedQuery),
+          },
+        ],
+      });
+  }
   const runSafely = (fn: () => void): void => {
-    if (composingRef.current) return;
     actionExecutedRef.current = true;
     onClose();
     // Defer execution until after Dialog closes so commands that focus inputs or open another modal keep focus.
@@ -269,275 +414,7 @@ export function CommandPalette({
       description={t("palette.dialog.placeholder")}
       className="top-[max(44px,12dvh)] flex max-h-[calc(100dvh-max(60px,16dvh))] w-[min(640px,calc(100vw-2rem))] max-w-none translate-y-0 flex-col gap-0 shadow-2xl sm:max-w-none"
     >
-      <Command
-        shouldFilter
-        filter={filterPaletteItem}
-        onCompositionStart={() => {
-          composingRef.current = true;
-        }}
-        onCompositionEnd={() => {
-          composingRef.current = false;
-        }}
-      >
-        <CommandInput
-          ref={inputRef}
-          autoFocus
-          value={query}
-          onValueChange={setQuery}
-          endAddon={
-            query !== "" ? (
-              <InputGroupButton
-                type="button"
-                size="icon-xs"
-                variant="ghost"
-                aria-label={t("palette.dialog.clearQuery")}
-                onClick={() => {
-                  setQuery("");
-                  inputRef.current?.focus();
-                }}
-              >
-                <X className="size-3.5" aria-hidden="true" />
-              </InputGroupButton>
-            ) : undefined
-          }
-          onKeyDown={(event) => {
-            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-            if (event.key === "Escape" && query !== "") {
-              event.preventDefault();
-              event.stopPropagation();
-              setQuery("");
-            }
-          }}
-          placeholder={t("palette.dialog.placeholder")}
-        />
-        <CommandList className="max-h-[min(28rem,calc(100dvh-11rem))]">
-          <CommandEmpty>{t("palette.dialog.empty")}</CommandEmpty>
-
-          <CommandGroup heading={t("palette.dialog.groupCommands")}>
-            {commands.map((cmd) => (
-              <CommandItem
-                key={cmd.id}
-                value={`${cmd.title} ${cmd.id} ${cmd.keywords} ${COMMAND_ALIASES[cmd.id] ?? ""} ${shortcutLabel(cmd.keys.join(" "))}`}
-                onSelect={() => runSafely(() => onRunCommand(cmd.id))}
-              >
-                {commandIcon(cmd.id, cmd.category)}
-                <span className="truncate">{cmd.title}</span>
-                {cmd.keys[0] !== undefined ? (
-                  <CommandShortcut>
-                    <KbdGroup>
-                      {shortcutLabel(cmd.keys[0])
-                        .split("+")
-                        .map((part) => (
-                          <Kbd key={part}>{part}</Kbd>
-                        ))}
-                    </KbdGroup>
-                  </CommandShortcut>
-                ) : null}
-              </CommandItem>
-            ))}
-          </CommandGroup>
-
-          {activeSession !== undefined && connected ? (
-            <>
-              <CommandSeparator />
-              <CommandGroup heading={t("palette.dialog.groupSessionActions")}>
-                <CommandItem
-                  value={`${t("palette.dialog.kw.renameSession")} ${activeSession.title}`}
-                  onSelect={() => runSafely(() => onRenameSession(activeSession.id))}
-                >
-                  <Pencil className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                  <span className="truncate">{t("palette.dialog.renameSession")}</span>
-                </CommandItem>
-                <CommandItem
-                  value={`${t("palette.dialog.kw.archiveSession")} ${activeSession.title}`}
-                  onSelect={() =>
-                    runSafely(() => onToggleArchiveSession(activeSession.id, activeSession.archivedAt === undefined))
-                  }
-                >
-                  <Archive className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                  <span className="truncate">
-                    {activeSession.archivedAt === undefined
-                      ? t("palette.dialog.archiveSession")
-                      : t("palette.dialog.unarchiveSession")}
-                  </span>
-                </CommandItem>
-                <CommandItem
-                  value={`${t("palette.dialog.kw.exportSession")} ${activeSession.title}`}
-                  onSelect={() => runSafely(() => onExportSession(activeSession.id))}
-                >
-                  <Download className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                  <span className="truncate">{t("palette.dialog.exportSession")}</span>
-                </CommandItem>
-              </CommandGroup>
-            </>
-          ) : null}
-
-          {visibleSessions.length > 0 ? (
-            <>
-              <CommandSeparator />
-              <CommandGroup heading={t("palette.dialog.groupSessions")}>
-                {visibleSessions.map((session) => (
-                  <CommandItem
-                    key={session.id}
-                    value={`${t("palette.dialog.kw.session")} ${session.title} ${(session.tags ?? []).join(" ")} ${session.id}`}
-                    onSelect={() => runSafely(() => onOpenSession(session.id))}
-                  >
-                    <MessageSquare className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                    <span className="truncate">{session.title || t("palette.dialog.untitledSession")}</span>
-                    {session.pinned ? (
-                      <Badge data-slot="command-shortcut" variant="secondary" className="ml-auto shrink-0 font-normal">
-                        {t("palette.dialog.pinnedBadge")}
-                      </Badge>
-                    ) : null}
-                  </CommandItem>
-                ))}
-              </CommandGroup>
-            </>
-          ) : null}
-
-          {activeTarget !== null && allModels.length > 0 && connected ? (
-            <>
-              <CommandSeparator />
-              <CommandGroup heading={t("palette.dialog.groupModels")}>
-                {allModels.map((model) => {
-                  const isCurrent = model.id === activeModelId;
-                  return (
-                    <CommandItem
-                      key={`mdl:${model.id}`}
-                      value={`${t("palette.dialog.kw.model")} ${model.name} ${model.modelId} ${model.id}`}
-                      onSelect={() =>
-                        runSafely(() => onSelectModel(activeTarget, { kind: "model", modelId: model.id }))
-                      }
-                    >
-                      <Cpu className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                      <span className="truncate">{t("palette.dialog.switchModel", { name: model.name })}</span>
-                      {isCurrent ? (
-                        <Badge
-                          data-slot="command-shortcut"
-                          variant="secondary"
-                          className="ml-auto shrink-0 font-normal"
-                        >
-                          {t("palette.dialog.currentBadge")}
-                        </Badge>
-                      ) : null}
-                    </CommandItem>
-                  );
-                })}
-              </CommandGroup>
-            </>
-          ) : null}
-
-          {activeTarget !== null && activeModel !== undefined && reasoningChoices.length > 1 && connected ? (
-            <>
-              <CommandSeparator />
-              <CommandGroup heading={t("palette.dialog.groupReasoning")}>
-                {reasoningChoices.map((level) => {
-                  const levelLabel = t(`palette.dialog.reasoning.${level}`);
-                  return (
-                    <CommandItem
-                      key={`rsn:${level}`}
-                      value={`${t("palette.dialog.kw.reasoning")} ${level} ${levelLabel}`}
-                      onSelect={() =>
-                        runSafely(() =>
-                          onSelectModel(activeTarget, { kind: "reasoning", modelId: activeModel.id, reasoning: level }),
-                        )
-                      }
-                    >
-                      <Brain className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                      <span className="truncate">{t("palette.dialog.switchReasoning", { level: levelLabel })}</span>
-                      {level === activeReasoning ? (
-                        <Badge
-                          data-slot="command-shortcut"
-                          variant="secondary"
-                          className="ml-auto shrink-0 font-normal"
-                        >
-                          {t("palette.dialog.currentBadge")}
-                        </Badge>
-                      ) : null}
-                    </CommandItem>
-                  );
-                })}
-              </CommandGroup>
-            </>
-          ) : null}
-
-          {activeSession !== undefined && connected ? (
-            <>
-              <CommandSeparator />
-              <CommandGroup heading={t("palette.dialog.groupPermissions")}>
-                {PERMISSION_MODES.map((mode) => {
-                  const label = t(`palette.dialog.permission.${mode}`);
-                  return (
-                    <CommandItem
-                      key={`perm:${mode}`}
-                      value={`${t("palette.dialog.kw.permission")} ${mode} ${label} ${PERMISSION_ALIASES[mode]}`}
-                      onSelect={() => runSafely(() => onSetPermissionMode(activeSession.id, mode))}
-                    >
-                      <Shield className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                      <span className="truncate">{t("palette.dialog.switchPermission", { mode: label })}</span>
-                    </CommandItem>
-                  );
-                })}
-              </CommandGroup>
-            </>
-          ) : null}
-
-          {populated && settingsPages.length > 0 ? (
-            <>
-              <CommandSeparator />
-              <CommandGroup heading={t("palette.dialog.groupSettings")}>
-                {settingsPages.map((entry) => {
-                  const title = t(entry.meta.title);
-                  const kw = entry.meta.keywords !== undefined ? t(entry.meta.keywords) : "";
-                  return (
-                    <CommandItem
-                      key={`cfg:${entry.key}`}
-                      value={`${t("palette.dialog.kw.settings")} ${entry.key} ${title} ${kw} ${SETTINGS_PAGE_ALIASES[entry.key] ?? ""}`}
-                      onSelect={() => runSafely(() => onOpenSettingsPage(entry.key))}
-                    >
-                      <Settings className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                      <span className="truncate">{t("palette.dialog.settingsPrefix", { title })}</span>
-                    </CommandItem>
-                  );
-                })}
-              </CommandGroup>
-            </>
-          ) : null}
-
-          {populated && projects.length > 0 ? (
-            <>
-              <CommandSeparator />
-              <CommandGroup heading={t("palette.dialog.groupProjects")}>
-                {projects.map((project) => (
-                  <CommandItem
-                    key={project.id}
-                    value={`${t("palette.dialog.kw.project")} ${project.name} ${project.path}`}
-                    onSelect={() => runSafely(() => onNewProjectSession(project.id))}
-                  >
-                    <Folder className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                    <span className="truncate">{project.name}</span>
-                    <CommandShortcut className="max-w-44 truncate tracking-normal">{project.path}</CommandShortcut>
-                  </CommandItem>
-                ))}
-              </CommandGroup>
-            </>
-          ) : null}
-
-          {trimmedQuery !== "" && hasSearchCommand ? (
-            <CommandGroup
-              heading={t("palette.dialog.groupSearch")}
-              className="border-border [[data-slot=command-group]:not([hidden])~&]:mt-1 [[data-slot=command-group]:not([hidden])~&]:border-t [[data-slot=command-group]:not([hidden])~&]:pt-1"
-            >
-              <CommandItem
-                value={`${FALLBACK_SEARCH_PREFIX} ${trimmedQuery}`}
-                onSelect={() => runSafely(() => onOpenSearch(trimmedQuery))}
-              >
-                <Search className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                <span className="truncate">{t("palette.dialog.searchAll", { query: trimmedQuery })}</span>
-              </CommandItem>
-            </CommandGroup>
-          ) : null}
-        </CommandList>
+      <VirtualCommandList groups={groups} query={query} onQuery={setQuery} onChoose={runSafely} t={t}>
         <div className="-mx-1 -mb-1 flex items-center justify-between border-t border-border bg-muted/20 px-3.5 py-2 text-xs text-muted-foreground">
           <div className="flex flex-wrap items-center gap-2.5">
             <span className="inline-flex items-center gap-1">
@@ -564,7 +441,7 @@ export function CommandPalette({
             </KbdGroup>
           ) : null}
         </div>
-      </Command>
+      </VirtualCommandList>
     </CommandDialog>
   );
 }

@@ -49,6 +49,7 @@ export const zhCN = {
   "palette.dialog.permission.workspace_auto": "工作区自动",
   "palette.dialog.permission.auto_review": "自动审查",
   "palette.dialog.permission.full_access": "完全权限",
+  "palette.dialog.standalone": "独立会话",
   "palette.dialog.untitledSession": "未命名会话",
   "palette.dialog.pinnedBadge": "置顶",
   "palette.dialog.actionFailed": "操作失败：{message}",

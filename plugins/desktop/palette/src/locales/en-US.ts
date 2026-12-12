@@ -50,6 +50,7 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"palette"> = {
   "palette.dialog.permission.workspace_auto": "Workspace Auto",
   "palette.dialog.permission.auto_review": "Auto Review",
   "palette.dialog.permission.full_access": "Full Access",
+  "palette.dialog.standalone": "Standalone",
   "palette.dialog.untitledSession": "Untitled Session",
   "palette.dialog.pinnedBadge": "Pinned",
   "palette.dialog.actionFailed": "Action failed: {message}",

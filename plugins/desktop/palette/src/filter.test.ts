@@ -5,6 +5,7 @@ import {
   FALLBACK_SEARCH_PREFIX,
   filterPaletteItem,
   PERMISSION_ALIASES,
+  rankPalette,
   SETTINGS_PAGE_ALIASES,
 } from "./filter.ts";
 
@@ -64,5 +65,22 @@ describe("filterPaletteItem", () => {
     assert.ok(exact > prefix);
     assert.equal(inner, 0);
     assert.ok(exact > filterPaletteItem("remodel tool", "model"));
+  });
+});
+
+describe("virtual palette ranking", () => {
+  it("indexes all matching options with stable keys and skips headings during navigation", () => {
+    const choices = Array.from({ length: 10000 }, (_, i) => ({ id: `s${i}`, search: `repo session ${i}` }));
+    const groups = [
+      { heading: "Commands", choices: [{ id: "command", search: "open files" }] },
+      { heading: "Sessions", choices },
+    ];
+    const result = rankPalette(groups, "repo");
+    assert.equal(result.positions.length, 10000);
+    assert.equal(result.rows[result.positions[9999] ?? 0]?.key, "s9999");
+    const filtered = rankPalette(groups, "repo 9999");
+    assert.equal(filtered.positions.length, 1);
+    assert.equal(filtered.rows[1]?.key, "s9999");
+    assert.equal(rankPalette(groups, "nothing").rows.length, 0);
   });
 });
