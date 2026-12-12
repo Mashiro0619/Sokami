@@ -540,7 +540,7 @@ export function PromptsBar({
                     <X className="size-3" aria-hidden="true" />
                     <span>{t("approval.deny")}</span>
                   </button>
-                  {!isCritical ? (
+                  {item.canAllowSession ? (
                     <button
                       type="button"
                       disabled={busy || !connected}

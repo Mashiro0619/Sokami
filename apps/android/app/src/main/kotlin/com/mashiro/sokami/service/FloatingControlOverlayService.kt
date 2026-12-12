@@ -27,6 +27,7 @@ import com.mashiro.sokami.SokamiApplication
 import com.mashiro.sokami.core.ApprovalDecision
 import com.mashiro.sokami.core.BackendKind
 import com.mashiro.sokami.core.PendingApproval
+import com.mashiro.sokami.core.SecretRedactor
 import com.mashiro.sokami.core.RiskLevel
 import com.mashiro.sokami.core.TurnStatus
 import com.mashiro.sokami.localtools.OverlayVisibilityGuard
@@ -72,6 +73,7 @@ class FloatingControlOverlayService : Service() {
         val running: Boolean,
         val activeCount: Int,
         val approval: Pair<BackendKind, PendingApproval>?,
+        val approvalSession: String?,
         val takeoverReason: String?,
     )
 
@@ -153,7 +155,7 @@ class FloatingControlOverlayService : Service() {
         rootBg = bg
 
         val container = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+            orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
             background = bg
             elevation = dp(8f).toFloat()
@@ -165,10 +167,14 @@ class FloatingControlOverlayService : Service() {
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            maxWidth = (resources.displayMetrics.widthPixels - dp(48f)).coerceAtLeast(dp(120f))
             setPadding(dp(2f), 0, dp(6f), 0)
         }
         statusLabel = label
         container.addView(label)
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        container.addView(actions)
 
         val stopBtn = createActionPill(
             text = getString(UiR.string.composer_stop),
@@ -180,7 +186,7 @@ class FloatingControlOverlayService : Service() {
         }
         stopBtn.visibility = View.GONE
         stopButton = stopBtn
-        container.addView(stopBtn)
+        actions.addView(stopBtn)
 
         val approveBtn = createActionPill(
             text = getString(UiR.string.notif_action_approve),
@@ -191,7 +197,7 @@ class FloatingControlOverlayService : Service() {
         }
         approveBtn.visibility = View.GONE
         approveButton = approveBtn
-        container.addView(approveBtn)
+        actions.addView(approveBtn)
 
         val denyBtn = createActionPill(
             text = getString(UiR.string.notif_action_deny),
@@ -202,7 +208,7 @@ class FloatingControlOverlayService : Service() {
         }
         denyBtn.visibility = View.GONE
         denyButton = denyBtn
-        container.addView(denyBtn)
+        actions.addView(denyBtn)
 
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -216,6 +222,18 @@ class FloatingControlOverlayService : Service() {
             y = dp(180f)
         }
         layoutParams = lp
+        container.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+            if (!v.isAttachedToWindow) return@addOnLayoutChangeListener
+            val metrics = resources.displayMetrics
+            val newX = lp.x.coerceIn(0, (metrics.widthPixels - v.width).coerceAtLeast(0))
+            val newY = lp.y.coerceIn(0, (metrics.heightPixels - v.height).coerceAtLeast(0))
+            if (newX != lp.x || newY != lp.y) {
+                snapAnimator?.cancel()
+                lp.x = newX
+                lp.y = newY
+                wm.updateViewLayout(v, lp)
+            }
+        }
 
         attachDragAndTapListener(container, lp)
         rootView = container
@@ -230,6 +248,9 @@ class FloatingControlOverlayService : Service() {
         }
         return TextView(this).apply {
             this.text = text
+            gravity = Gravity.CENTER
+            minHeight = dp(44f)
+            minWidth = dp(48f)
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             background = pillBg
@@ -252,7 +273,11 @@ class FloatingControlOverlayService : Service() {
                 BackendKind.LOCAL -> app.container.localBackend
                 BackendKind.REMOTE -> app.container.remoteBackend
             }
-            backend.respondApproval(pair.second.id, decision)
+            backend.respondApproval(pair.second.id, decision).onFailure {
+                withContext(Dispatchers.Main) {
+                    android.widget.Toast.makeText(this@FloatingControlOverlayService, UiR.string.approval_retry, android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
         }
     }
 
@@ -331,6 +356,10 @@ class FloatingControlOverlayService : Service() {
     private fun openSokamiApp() {
         val intent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            pendingQuickApproval?.let { (backend, approval) ->
+                putExtra(AgentForegroundService.EXTRA_NAV_BACKEND, backend.name)
+                putExtra(AgentForegroundService.EXTRA_NAV_SESSION_ID, approval.sessionId)
+            }
         }
         runCatching { startActivity(intent) }
     }
@@ -355,6 +384,11 @@ class FloatingControlOverlayService : Service() {
                     running = localRunning + remoteRunning > 0,
                     activeCount = localRunning + remoteRunning,
                     approval = approval,
+                    approvalSession = approval?.let { (kind, pending) ->
+                        val current = if (kind == BackendKind.LOCAL) local else remote
+                        current.sessions.firstOrNull { it.id == pending.sessionId }?.title
+                            ?.takeIf { it.isNotBlank() } ?: pending.sessionId
+                    },
                     takeoverReason = takeover?.reason,
                 )
             }.distinctUntilChanged().collect { st ->
@@ -372,16 +406,25 @@ class FloatingControlOverlayService : Service() {
 
         val approvalPair = state.approval
         pendingQuickApproval = approvalPair
+        label.maxLines = if (approvalPair != null) 3 else 1
 
         when {
             approvalPair != null -> {
                 val approval = approvalPair.second
-                val canQuickApprove = (approval.riskLevel == RiskLevel.LOW || approval.riskLevel == RiskLevel.MEDIUM) &&
-                    approval.choices.isEmpty()
-                label.text = getString(UiR.string.overlay_capsule_approval, approval.toolName)
-                stopBtn.visibility = View.GONE
-                approveBtn.visibility = if (canQuickApprove) View.VISIBLE else View.GONE
-                denyBtn.visibility = View.VISIBLE
+                val backend = getString(if (approvalPair.first == BackendKind.LOCAL) UiR.string.backend_local else UiR.string.backend_remote)
+                val risk = getString(when (approval.riskLevel) {
+                    RiskLevel.LOW -> UiR.string.risk_low
+                    RiskLevel.MEDIUM -> UiR.string.risk_medium
+                    RiskLevel.HIGH -> UiR.string.risk_high
+                    RiskLevel.CRITICAL -> UiR.string.risk_critical
+                })
+                val target = approval.command ?: approval.paths.firstOrNull() ?: approval.domain ?: approval.mcpServer ?: approval.summary
+                val heading = getString(UiR.string.approval_capsule_heading, backend, risk, state.approvalSession?.take(36))
+                val detail = getString(UiR.string.approval_capsule_target, approval.toolName, target)
+                label.text = SecretRedactor.redact("$heading\n$detail")
+                stopBtn.visibility = View.VISIBLE
+                approveBtn.visibility = if (approval.canQuickApprove) View.VISIBLE else View.GONE
+                denyBtn.visibility = if (approval.permits(ApprovalDecision.DENY)) View.VISIBLE else View.GONE
                 bg.setStroke(dp(2f), Color.argb(235, 245, 158, 11))
             }
             state.takeoverReason != null -> {

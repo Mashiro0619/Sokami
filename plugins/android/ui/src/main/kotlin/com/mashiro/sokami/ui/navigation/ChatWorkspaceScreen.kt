@@ -650,11 +650,26 @@ private fun ChatOverlaysSliceSlot(
         when {
             activeApproval != null -> {
                 key(activeApproval.id) {
+                    var submitting by remember { mutableStateOf(false) }
+                    var responseFailed by remember { mutableStateOf(false) }
                     Box(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
                         ExpressiveApprovalCard(
                             approval = activeApproval,
+                            backend = activeBackend.kind,
+                            responseFailed = responseFailed,
+                            submitting = submitting,
                             onRespond = { decision, choiceId ->
-                                scope.launch { activeBackend.respondApproval(activeApproval.id, decision, choiceId) }
+                                if (!submitting) {
+                                    submitting = true
+                                    responseFailed = false
+                                    scope.launch {
+                                        try {
+                                            responseFailed = activeBackend.respondApproval(activeApproval.id, decision, choiceId).isFailure
+                                        } finally {
+                                            submitting = false
+                                        }
+                                    }
+                                }
                             },
                             modifier = Modifier.heightIn(max = overlayMaxHeight),
                         )

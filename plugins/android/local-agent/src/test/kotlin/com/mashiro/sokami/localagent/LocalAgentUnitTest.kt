@@ -676,6 +676,10 @@ class LocalAgentUnitTest {
             val apr = backend.state.value.approvals.single()
             assertEquals("open_url", apr.toolName)
             assertFalse("open_url must never offer allow_always", apr.canAlwaysAllow)
+            assertTrue("Session and permanent grants are independent", apr.canAllowSession)
+            assertTrue(backend.respondApproval(apr.id, ApprovalDecision.ALLOW_ALWAYS).isFailure)
+            assertTrue(backend.respondApproval(apr.id, ApprovalDecision.ALLOW_ONCE, "allow_always").isFailure)
+            assertTrue(backend.state.value.approvals.any { it.id == apr.id })
             backend.respondApproval(apr.id, ApprovalDecision.DENY).getOrThrow()
             tries = 0
             while (backend.state.value.runningTurn != null && tries++ < 60) delay(30)
@@ -1529,6 +1533,8 @@ class LocalAgentUnitTest {
             val apr = backend.state.value.activeApprovals.single()
             assertEquals("memory_save", apr.toolName)
             assertFalse("memory_save approval must not allow_always", apr.canAlwaysAllow)
+            assertFalse(apr.canAllowSession)
+            assertTrue(backend.respondApproval(apr.id, ApprovalDecision.ALLOW_SESSION).isFailure)
             backend.respondApproval(apr.id, ApprovalDecision.DENY).getOrThrow()
             tries = 0
             while (backend.state.value.runningTurn != null && tries++ < 80) delay(30)

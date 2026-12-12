@@ -4,6 +4,8 @@
 
 ## 能力
 
+审批只在 Host 返回 `canAllowSession` 时提供本会话授权。远程连接不提供永久授权。
+
 已建会话的草稿按修订同步文本、附件、代码引用和审查批注。展开引用可以查看原文并移除。发送、插话和排队使用同一份引用顺序，编辑正文不会覆盖附件或引用。冲突时保留本机版本并展示 Host 版本。
 
 - **配对与令牌认证**：采用 `base-rhea` 柔和圆角卡片（`rounded-3xl`）与胶囊控件，支持 `input-otp` 8 格（`XXXX — XXXX`，自动规范化粘贴）一次性配对码（`POST /api/pair`）与 `skm_...` 设备令牌直连；WebSocket 经 `Sec-WebSocket-Protocol: sokami-rpc, bearer.<token>` 传令牌（绝不进入 URL 查询参数）。默认仅存 `sessionStorage`，勾选「记住令牌」后写入 `localStorage`。

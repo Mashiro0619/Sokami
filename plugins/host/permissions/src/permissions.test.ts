@@ -719,6 +719,7 @@ test("5-mode ToolGuard enforces shell path/PSDrive/UNC/cwd guards, opaque deny r
   assert.ok(firstPending !== undefined);
   assert.deepEqual(firstPending.suggestedPrefix, ["pnpm", "test"]);
   assert.equal(firstPending.canAlwaysAllow, true);
+  assert.equal(firstPending.canAllowSession, true);
 
   env.service.respondApproval({ approvalId: firstPending.id, decision: "allow_always", ruleScope: "global" });
   assert.equal((await approvalPromise).decision, "allow");
@@ -814,6 +815,7 @@ test("5-mode ToolGuard enforces shell path/PSDrive/UNC/cwd guards, opaque deny r
   assert.ok(critPending !== undefined);
   assert.equal(critPending.riskLevel, "critical");
   assert.equal(critPending.canAlwaysAllow, false);
+  assert.equal(critPending.canAllowSession, false);
   assert.throws(
     () => env.service.respondApproval({ approvalId: critPending.id, decision: "allow_always" }),
     (err: unknown) => (err as { code?: string })?.code === PermissionErrorCode.bannedPrefix,
@@ -1012,7 +1014,13 @@ test("Stage 3 guards: trailing-dot domain deny, untrusted MCP readOnlyHint, forc
   await new Promise((r) => setTimeout(r, 15));
   const statusApr = env.service.listPending(sessionId).approvals[0];
   assert.ok(statusApr !== undefined, "forceAsk must prompt on shell_status");
-  env.service.respondApproval({ approvalId: statusApr.id, decision: "allow_session" });
+  assert.equal(statusApr.canAllowSession, false);
+  assert.throws(
+    () => env.service.respondApproval({ approvalId: statusApr.id, decision: "allow_session" }),
+    (err: unknown) => (err as { code?: string })?.code === PermissionErrorCode.bannedPrefix,
+  );
+  assert.equal(env.service.listPending(sessionId).approvals[0]?.id, statusApr.id);
+  env.service.respondApproval({ approvalId: statusApr.id, decision: "allow_once" });
   assert.equal((await statusP).decision, "allow");
 
   // 4. Plan mode MUST deny `spawn_agent({ isolation: "worktree" })`!

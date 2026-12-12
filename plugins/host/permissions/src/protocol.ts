@@ -81,6 +81,8 @@ export interface PendingApproval {
   guardian?: GuardianReviewSummary;
   /** Safe narrow command prefix eligible for one-click "Always allow", if non-banned and cleanly parsed. */
   suggestedPrefix?: string[];
+  /** Whether this approval can authorize matching requests for the rest of this session. */
+  canAllowSession: boolean;
   canAlwaysAllow: boolean;
   /** Present when requested by an external TurnExecutor (e.g. an ACP agent) rather than Sokami's native loop. */
   externalAgentName?: string;

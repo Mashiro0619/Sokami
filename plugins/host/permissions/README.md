@@ -13,6 +13,8 @@ Host 插件：提供五档统一权限体系（`plan` / `ask` / `workspace_auto`
 
 ### RPC 方法
 
+内置审批的 `canAllowSession` 和 `canAlwaysAllow` 分别表示会话授权和永久授权。强制单次确认、最高风险操作与外部执行器均不能授予 Sokami 会话权限。Host 拒绝不可用的授权并保留待确认状态。远端无法创建永久规则，也不能选择外部执行器的永久授权项。
+
 | 方法 | 说明 |
 |---|---|
 | `permission/getMode` | 查询会话或默认权限模式；子智能体会话附带祖先上限 `ceiling` |

@@ -313,6 +313,8 @@ internal suspend fun RemoteDesktopBackend.respondApprovalImpl(
     decision: ApprovalDecision,
     choiceId: String?,
 ): Result<Unit> = runRpc {
+    val approval = state.value.approvals.firstOrNull { it.id == approvalId } ?: error("Approval is no longer pending")
+    require(approval.permits(decision, choiceId)) { "This approval action is unavailable" }
     requireConnected().request(
         "approval/respond",
         buildJsonObject {

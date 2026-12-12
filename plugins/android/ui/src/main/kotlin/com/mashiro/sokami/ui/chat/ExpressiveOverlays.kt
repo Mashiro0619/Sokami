@@ -84,6 +84,7 @@ import com.mashiro.sokami.ui.kit.SokamiConnectedButtonGroup
 import com.mashiro.sokami.ui.kit.SokamiDangerButton
 import com.mashiro.sokami.ui.kit.SokamiHighRiskConfirmStack
 import com.mashiro.sokami.ui.kit.SokamiIcons
+import com.mashiro.sokami.ui.kit.SokamiLinearWavyProgress
 import com.mashiro.sokami.ui.kit.SokamiMenuAction
 import com.mashiro.sokami.ui.kit.SokamiModalBottomSheet
 import com.mashiro.sokami.ui.kit.SokamiOutlinedButton
@@ -107,6 +108,7 @@ import com.mashiro.sokami.ui.theme.SokamiMonoFontFamily
 import com.mashiro.sokami.ui.theme.SokamiMotion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
 
 /**
  * Interactive Model & Reasoning Level bottom sheet:
@@ -389,6 +391,9 @@ fun ModelAndBackendSheet(
 @Composable
 fun ExpressiveApprovalCard(
     approval: PendingApproval,
+    backend: BackendKind,
+    responseFailed: Boolean,
+    submitting: Boolean,
     onRespond: (decision: ApprovalDecision, choiceId: String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -397,6 +402,22 @@ fun ExpressiveApprovalCard(
     val haptics = LocalSokamiHaptics.current
     val reducedMotion = LocalReducedMotion.current
     val isHighRisk = approval.riskLevel == RiskLevel.HIGH || approval.riskLevel == RiskLevel.CRITICAL
+    var armedChoice by remember(approval.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(armedChoice) {
+        if (armedChoice != null) {
+            delay(6_000L)
+            armedChoice = null
+        }
+    }
+    fun confirmChoice(decision: ApprovalDecision, id: String?) {
+        val key = id ?: decision.wireValue
+        if (isHighRisk && armedChoice != key) {
+            armedChoice = key
+        } else {
+            armedChoice = null
+            onRespond(decision, id)
+        }
+    }
     val riskColor = when (approval.riskLevel) {
         RiskLevel.LOW -> semantic.success
         RiskLevel.MEDIUM -> semantic.warning
@@ -423,7 +444,7 @@ fun ExpressiveApprovalCard(
         border = BorderStroke(1.5.dp, riskColor.copy(alpha = 0.55f)),
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
@@ -446,6 +467,15 @@ fun ExpressiveApprovalCard(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
+                        text = stringResource(
+                            R.string.approval_source,
+                            stringResource(if (backend == BackendKind.REMOTE) R.string.backend_remote else R.string.backend_local),
+                            approval.sessionId,
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                    Text(
                         text = approval.toolName,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
@@ -467,13 +497,12 @@ fun ExpressiveApprovalCard(
             }
 
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f, fill = false)
-                    .verticalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (!approval.command.isNullOrBlank()) {
+                ApprovalDetails(approval)
+                val command = approval.command
+                if (!command.isNullOrBlank()) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = semantic.codeBg,
@@ -482,7 +511,7 @@ fun ExpressiveApprovalCard(
                     ) {
                         SelectionContainer {
                             Text(
-                                text = "$ ${approval.command}",
+                                text = command,
                                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = SokamiMonoFontFamily),
                                 color = cs.onSurface,
                                 modifier = Modifier.padding(10.dp),
@@ -507,7 +536,17 @@ fun ExpressiveApprovalCard(
                     ) {
                         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = "${stringResource(R.string.approval_guardian_label)} · ${g.outcome}",
+                                text = stringResource(
+                                    R.string.approval_review_result,
+                                    stringResource(R.string.approval_guardian_label),
+                                    stringResource(
+                                        when {
+                                            g.fallbackToManual -> R.string.approval_review_manual
+                                            g.outcome == "allow" -> R.string.approval_review_allowed
+                                            else -> R.string.approval_review_denied
+                                        },
+                                    ),
+                                ),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = cs.primary,
                                 fontWeight = FontWeight.SemiBold,
@@ -518,20 +557,25 @@ fun ExpressiveApprovalCard(
                 }
             }
 
-            if (approval.choices.isNotEmpty()) {
+            if (responseFailed) {
+                Text(stringResource(R.string.approval_retry), color = semantic.danger, style = MaterialTheme.typography.bodySmall)
+            }
+            if (submitting) {
+                SokamiLinearWavyProgress(color = cs.primary)
+            } else if (approval.isExternal) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (approval.choices.isEmpty()) Text(stringResource(R.string.approval_on_desktop))
                     approval.choices.forEach { ch ->
-                        val isReject = ch.kind.contains("reject", ignoreCase = true) || ch.kind.contains("deny", ignoreCase = true)
-                        if (isReject) {
+                        if (ch.kind == "reject") {
                             SokamiDangerButton(
                                 onClick = { onRespond(ApprovalDecision.DENY, ch.id) },
                                 modifier = Modifier.fillMaxWidth(),
                             ) { Text(ch.label) }
                         } else {
                             SokamiTonalButton(
-                                onClick = { onRespond(ApprovalDecision.ALLOW_ONCE, ch.id) },
+                                onClick = { confirmChoice(ApprovalDecision.ALLOW_ONCE, ch.id) },
                                 modifier = Modifier.fillMaxWidth(),
-                            ) { Text(ch.label) }
+                            ) { Text(if (armedChoice == ch.id) stringResource(R.string.approval_confirm_selection, ch.label) else ch.label) }
                         }
                     }
                 }
@@ -543,8 +587,11 @@ fun ExpressiveApprovalCard(
                     requireDoubleTapArm = true,
                     onConfirm = { onRespond(ApprovalDecision.ALLOW_ONCE, null) },
                     onCancel = { onRespond(ApprovalDecision.DENY, null) },
-                    secondaryActionLabel = if (approval.canAlwaysAllow) stringResource(R.string.approval_allow_session) else null,
-                    onSecondaryAction = if (approval.canAlwaysAllow) ({ onRespond(ApprovalDecision.ALLOW_SESSION, null) }) else null,
+                    secondaryActionLabel = if (approval.permits(ApprovalDecision.ALLOW_SESSION)) {
+                        val label = stringResource(R.string.approval_allow_session)
+                        if (armedChoice == ApprovalDecision.ALLOW_SESSION.wireValue) stringResource(R.string.approval_confirm_selection, label) else label
+                    } else null,
+                    onSecondaryAction = { confirmChoice(ApprovalDecision.ALLOW_SESSION, null) },
                 )
             } else {
                 val actionPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
@@ -559,13 +606,15 @@ fun ExpressiveApprovalCard(
                     ) {
                         Text(stringResource(R.string.approval_allow_once))
                     }
-                    SokamiTonalButton(
-                        onClick = { onRespond(ApprovalDecision.ALLOW_SESSION, null) },
-                        contentPadding = actionPadding,
-                    ) {
-                        Text(stringResource(R.string.approval_allow_session))
+                    if (approval.permits(ApprovalDecision.ALLOW_SESSION)) {
+                        SokamiTonalButton(
+                            onClick = { onRespond(ApprovalDecision.ALLOW_SESSION, null) },
+                            contentPadding = actionPadding,
+                        ) {
+                            Text(stringResource(R.string.approval_allow_session))
+                        }
                     }
-                    if (approval.canAlwaysAllow) {
+                    if (approval.permits(ApprovalDecision.ALLOW_ALWAYS)) {
                         SokamiOutlinedButton(
                             onClick = { onRespond(ApprovalDecision.ALLOW_ALWAYS, null) },
                             contentPadding = actionPadding,

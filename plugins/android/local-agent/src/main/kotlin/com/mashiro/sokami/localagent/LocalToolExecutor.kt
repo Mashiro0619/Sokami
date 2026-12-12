@@ -383,10 +383,14 @@ internal suspend fun LocalAndroidBackend.requestApproval(
     }
     val deferred = CompletableDeferred<ApprovalDecision>()
     approvalWaiters[approval.id] = sessionId to deferred
-    _state.update { cur -> cur.copy(approvals = cur.approvals + approval) }
+    val mode = store.getPermissionMode(sessionId)
+    val reusable = !requiresExplicitApproval && approval.canQuickApprove &&
+        (mode == PermissionMode.WORKSPACE_AUTO || mode == PermissionMode.AUTO_REVIEW)
+    val offered = approval.copy(canAllowSession = reusable, canAlwaysAllow = reusable && approval.canAlwaysAllow)
+    _state.update { cur -> cur.copy(approvals = cur.approvals + offered) }
     val approvalCb = onApprovalAttention
     if (approvalCb != null) {
-        approvalCb(approval)
+        approvalCb(offered)
     } else {
         onAttentionNeeded(formatAttentionTitle("approval", approval.toolName), approval.summary, sessionId)
     }
@@ -402,16 +406,12 @@ internal suspend fun LocalAndroidBackend.requestApproval(
     }
     when (decision) {
         ApprovalDecision.ALLOW_SESSION -> {
-            if (!requiresExplicitApproval && (approval.riskLevel == RiskLevel.LOW || approval.riskLevel == RiskLevel.MEDIUM)) {
+            if (offered.canAllowSession) {
                 sessionAllowedTools.getOrPut(sessionId) { ConcurrentHashMap.newKeySet() }.add(approval.toolName)
             }
         }
         ApprovalDecision.ALLOW_ALWAYS -> {
-            if (approval.toolName !in LocalAndroidBackend.NEVER_ALWAYS_ALLOW_TOOLS &&
-                !requiresExplicitApproval &&
-                approval.canAlwaysAllow &&
-                (approval.riskLevel == RiskLevel.LOW || approval.riskLevel == RiskLevel.MEDIUM)
-            ) {
+            if (offered.canAlwaysAllow) {
                 store.addAlwaysAllowTool(approval.toolName)
                 _alwaysAllowTools.value = store.listAlwaysAllowTools()
             }

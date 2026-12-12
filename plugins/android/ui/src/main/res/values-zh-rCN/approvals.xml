@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="approval_source">%1$s · %2$s</string>
+    <string name="approval_domain">域名 · %1$s</string>
+    <string name="approval_mcp">MCP 服务 · %1$s</string>
+    <string name="approval_external">外部执行器 · %1$s</string>
+    <string name="approval_review_result">%1$s · %2$s</string>
+    <string name="approval_review_manual">需人工确认</string>
+    <string name="approval_review_allowed">已允许</string>
+    <string name="approval_review_denied">已拒绝</string>
+    <string name="approval_retry">审批结果尚未确认，请检查连接后重试。</string>
+    <string name="approval_on_desktop">请在桌面端处理本次审批。</string>
+    <string name="approval_confirm_selection">确认%1$s</string>
+    <string name="approval_hook_prompt">生命周期 Hook 要求你确认这次操作。</string>
+    <string name="approval_request_once">当前为逐次询问模式，请确认这次操作。</string>
+    <string name="approval_shell_reason">这条命令可能会修改工作区。</string>
+    <string name="approval_memory_reason">这会修改后续请求使用的记忆。</string>
+    <string name="approval_critical_reason">所有权限模式下，此破坏性操作均需逐次确认。</string>
+    <string name="approval_mcp_reason">本次操作会通过 HTTP 调用远程 MCP 工具。</string>
+    <string name="approval_danger_label">危险原因 · %1$s</string>
+    <string name="approval_reason_label">审批说明 · %1$s</string>
+    <string name="approval_capsule_heading">%1$s · %2$s · %3$s</string>
+    <string name="approval_capsule_target">%1$s · %2$s</string>
+    <string name="approval_danger_disk_boot_utility">破坏性磁盘或启动分区工具</string>
+    <string name="approval_danger_system_shutdown">系统关机或重启命令</string>
+    <string name="approval_danger_filesystem_format">文件系统格式化命令</string>
+    <string name="approval_danger_raw_block_write">通过 dd 直接写入原始块设备</string>
+    <string name="approval_danger_rm_root_home">递归强制删除根目录或用户主目录</string>
+    <string name="approval_danger_rm_drive_root">递归强制删除磁盘根目录</string>
+    <string name="approval_danger_download_pipe_shell">将远程下载内容直接通过管道送入 Shell 执行</string>
+    <string name="approval_danger_windows_lolbin">调用高危 Windows 系统代理程序（mshta / rundll32 / regsvr32）</string>
+    <string name="approval_danger_windows_certutil">通过 certutil 下载外部文件</string>
+    <string name="approval_danger_windows_registry_delete">删除 Windows 注册表项</string>
+    <string name="approval_danger_rm_rf">递归强制删除文件或目录（rm -rf）</string>
+    <string name="approval_danger_remove_item_rf">递归强制删除文件或目录（Remove-Item -Recurse -Force）</string>
+    <string name="approval_danger_del_force">强制删除文件（del /f）</string>
+    <string name="approval_danger_rd_recursive">递归删除目录（rd /s）</string>
+    <string name="approval_danger_git_reset_hard">破坏性 Git 重置（git reset --hard）</string>
+    <string name="approval_danger_git_force_push">强制推送 Git 分支（git push --force）</string>
+    <string name="approval_danger_git_clean_force">强制清理未跟踪文件（git clean -f）</string>
+    <string name="approval_danger_shell_execute_url">通过系统 Shell 直接启动外部 URL</string>
+    <string name="approval_danger_broad_permission_change">大范围修改文件权限或所有权</string>
+    <string name="approval_danger_encoded_or_nested_shell">编码命令或嵌套 Shell 执行</string>
+</resources>

@@ -22,7 +22,7 @@ import com.mashiro.sokami.R
 import com.mashiro.sokami.SokamiApplication
 import com.mashiro.sokami.core.BackendKind
 import com.mashiro.sokami.core.PendingApproval
-import com.mashiro.sokami.core.RiskLevel
+import com.mashiro.sokami.core.ApprovalDecision
 import com.mashiro.sokami.core.SecretRedactor
 import com.mashiro.sokami.ui.R as UiR
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -454,9 +454,7 @@ class AgentForegroundService : Service() {
             }
             val safeBody = SecretRedactor.redact(richBody).take(480)
             val shortBody = safeBody.lineSequence().firstOrNull().orEmpty().take(180)
-            val allowQuickApprove =
-                (approval.riskLevel == RiskLevel.LOW || approval.riskLevel == RiskLevel.MEDIUM) &&
-                    approval.choices.isEmpty()
+            val allowQuickApprove = approval.canQuickApprove
             val builder = NotificationCompat.Builder(context, CHANNEL_ALERT)
                 .setSmallIcon(R.drawable.ic_notification)
                 .setContentTitle(safeTitle)
@@ -475,11 +473,13 @@ class AgentForegroundService : Service() {
                             buildActionPi(ApprovalActionReceiver.ACTION_APPROVE_ONCE, 1),
                         )
                     }
-                    addAction(
-                        0,
-                        context.getString(UiR.string.notif_action_deny),
-                        buildActionPi(ApprovalActionReceiver.ACTION_DENY, 2),
-                    )
+                    if (approval.permits(ApprovalDecision.DENY)) {
+                        addAction(
+                            0,
+                            context.getString(UiR.string.notif_action_deny),
+                            buildActionPi(ApprovalActionReceiver.ACTION_DENY, 2),
+                        )
+                    }
                 }
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.notify(notifId, builder.build())

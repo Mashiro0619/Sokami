@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="approval_source">%1$s · %2$s</string>
+    <string name="approval_domain">Domain · %1$s</string>
+    <string name="approval_mcp">MCP server · %1$s</string>
+    <string name="approval_external">External agent · %1$s</string>
+    <string name="approval_review_result">%1$s · %2$s</string>
+    <string name="approval_review_manual">Needs your decision</string>
+    <string name="approval_review_allowed">Allowed</string>
+    <string name="approval_review_denied">Denied</string>
+    <string name="approval_retry">Decision unconfirmed. Check the connection and retry.</string>
+    <string name="approval_on_desktop">Please review this request on the desktop.</string>
+    <string name="approval_confirm_selection">Confirm %1$s</string>
+    <string name="approval_hook_prompt">A lifecycle hook requires confirmation.</string>
+    <string name="approval_request_once">Ask mode requires confirmation.</string>
+    <string name="approval_shell_reason">This command may change the workspace.</string>
+    <string name="approval_memory_reason">This changes memory used in future prompts.</string>
+    <string name="approval_critical_reason">This destructive command requires explicit confirmation in every mode.</string>
+    <string name="approval_mcp_reason">This calls a remote MCP tool over HTTP.</string>
+    <string name="approval_danger_label">Risk · %1$s</string>
+    <string name="approval_reason_label">Reason · %1$s</string>
+    <string name="approval_capsule_heading">%1$s · %2$s · %3$s</string>
+    <string name="approval_capsule_target">%1$s · %2$s</string>
+    <string name="approval_danger_disk_boot_utility">Destructive disk/boot utility</string>
+    <string name="approval_danger_system_shutdown">System shutdown/restart command</string>
+    <string name="approval_danger_filesystem_format">Filesystem formatting command</string>
+    <string name="approval_danger_raw_block_write">Raw block-device write via dd</string>
+    <string name="approval_danger_rm_root_home">Recursive forced deletion of root/home path</string>
+    <string name="approval_danger_rm_drive_root">Recursive forced deletion of drive root</string>
+    <string name="approval_danger_download_pipe_shell">Remote download piped directly into shell execution</string>
+    <string name="approval_danger_windows_lolbin">Windows LOLBin execution</string>
+    <string name="approval_danger_windows_certutil">Windows certutil download abuse</string>
+    <string name="approval_danger_windows_registry_delete">Windows Registry deletion</string>
+    <string name="approval_danger_rm_rf">Recursive forced delete (rm -rf)</string>
+    <string name="approval_danger_remove_item_rf">Recursive forced delete (Remove-Item -Recurse -Force)</string>
+    <string name="approval_danger_del_force">Forced delete (del /f)</string>
+    <string name="approval_danger_rd_recursive">Recursive directory removal (rd /s)</string>
+    <string name="approval_danger_git_reset_hard">Destructive git reset --hard</string>
+    <string name="approval_danger_git_force_push">Force git push</string>
+    <string name="approval_danger_git_clean_force">Destructive git clean -f</string>
+    <string name="approval_danger_shell_execute_url">ShellExecute URL launch</string>
+    <string name="approval_danger_broad_permission_change">Broad permission/ownership modification</string>
+    <string name="approval_danger_encoded_or_nested_shell">Encoded or nested shell execution</string>
+</resources>

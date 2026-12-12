@@ -4,6 +4,8 @@
 
 ## 注册的插槽
 
+审批的「本会话允许」和永久授权入口分别由 Host 下发的 `canAllowSession` 与 `canAlwaysAllow` 决定。强制逐次询问时只允许本次批准或拒绝。
+
 | 插槽 | 标识 / 键 | 用途 |
 |---|---|---|
 | `composer.controls` | `id: "permission-mode"` | 5 档模式选择器；首次切入 `auto_review` / `full_access` 弹出带复选框的风险确认框；子智能体会话实时同步祖先权限上限 `ceiling`，顶部提示上限并禁用超出档位，服务端拒切时按 `permission.exceeds_ancestor_ceiling` 明确提示原因 |

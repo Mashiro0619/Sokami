@@ -106,7 +106,6 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
 import java.security.MessageDigest
-import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -730,18 +729,11 @@ class LocalAndroidBackend(
         decision: ApprovalDecision,
         choiceId: String?,
     ): Result<Unit> = suspendRunCatching {
-        val waiter = approvalWaiters.remove(approvalId)?.second
+        val approval = state.value.approvals.firstOrNull { it.id == approvalId } ?: error("Approval is no longer pending")
+        require(approval.permits(decision, choiceId)) { "This approval action is unavailable" }
+        val waiter = approvalWaiters[approvalId]?.second
             ?: error("Pending approval not found or already resolved")
-        val effectiveDecision = when (choiceId?.trim()?.lowercase(Locale.US)) {
-            "allow_once" -> ApprovalDecision.ALLOW_ONCE
-            "allow_session" -> ApprovalDecision.ALLOW_SESSION
-            "allow_always" -> ApprovalDecision.ALLOW_ALWAYS
-            "deny" -> ApprovalDecision.DENY
-            else -> decision
-        }
-        _state.update { cur -> cur.copy(approvals = cur.approvals.filterNot { it.id == approvalId }) }
-        waiter.complete(effectiveDecision)
-        onApprovalResolved?.invoke(approvalId)
+        check(waiter.complete(decision)) { "Approval was already resolved" }
     }
 
     override suspend fun respondClarification(

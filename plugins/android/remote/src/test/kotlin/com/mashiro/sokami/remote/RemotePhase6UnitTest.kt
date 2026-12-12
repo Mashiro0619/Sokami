@@ -1,6 +1,7 @@
 package com.mashiro.sokami.remote
 
 import com.mashiro.sokami.core.AssistantBlock
+import com.mashiro.sokami.core.ApprovalDecision
 import com.mashiro.sokami.core.ConversationItem
 import com.mashiro.sokami.core.ItemDelta
 import com.mashiro.sokami.core.SessionContent
@@ -212,6 +213,33 @@ class RemotePhase6UnitTest {
         assertEquals(50000, usage!!.usedTokens)
         assertEquals(100000, usage.contextWindow)
         assertTrue(usage.promptOutdated)
+    }
+
+    @Test
+    fun approvalChoicesReflectRemoteCapabilitiesAndPreserveTargetDetails() {
+        fun parse(fields: String) = RemoteProtocolCodec.parseApproval(
+            Json.parseToJsonElement("""{"id":"a","sessionId":"s","turnId":"t","canAlwaysAllow":true,$fields}""").jsonObject,
+        )!!
+        val normal = parse(""" "canAllowSession":true,"command":"one\n  two","domain":"example.test","mcpServer":"m1","dangerousReason":"danger","riskLevel":"medium" """)
+        assertEquals("one\n  two", normal.command)
+        assertEquals("example.test", normal.domain)
+        assertEquals("m1", normal.mcpServer)
+        assertEquals("danger", normal.dangerousReason)
+        assertTrue(normal.permits(ApprovalDecision.ALLOW_SESSION))
+        assertFalse(normal.permits(ApprovalDecision.ALLOW_ALWAYS))
+        assertFalse(parse(""" "canAllowSession":false """).permits(ApprovalDecision.ALLOW_SESSION))
+        assertFalse(parse(""" "canAllowSession":true,"riskLevel":"critical" """).permits(ApprovalDecision.ALLOW_SESSION))
+        val external = parse(""" "choices":[{"id":"yes","kind":"allow"},{"id":"always","kind":"allow_always"},{"id":"no","kind":"reject"}] """)
+        assertEquals(listOf("yes", "no"), external.choices.map { it.id })
+        assertTrue(external.permits(ApprovalDecision.ALLOW_ONCE, "yes"))
+        assertTrue(external.permits(ApprovalDecision.DENY, "no"))
+        assertFalse(external.permits(ApprovalDecision.ALLOW_ONCE, "no"))
+        assertFalse(external.permits(ApprovalDecision.ALLOW_ONCE, "always"))
+        val desktopOnly = parse(""" "choices":[{"id":"always","kind":"allow_always"}] """)
+        assertTrue(desktopOnly.isExternal)
+        assertFalse(desktopOnly.canQuickApprove)
+        assertFalse(desktopOnly.permits(ApprovalDecision.DENY))
+        assertFalse(desktopOnly.permits(ApprovalDecision.ALLOW_ONCE))
     }
 
     @Test

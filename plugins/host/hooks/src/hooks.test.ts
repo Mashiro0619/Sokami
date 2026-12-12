@@ -329,6 +329,7 @@ process.exit(0);
         summary: "git log --oneline -3",
         riskLevel: "medium" as const,
         reason: "non-readonly shell command",
+        canAllowSession: true,
         canAlwaysAllow: true,
         createdAt: Date.now(),
       };

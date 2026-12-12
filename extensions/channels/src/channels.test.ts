@@ -525,6 +525,7 @@ describe("@sokami/ext-channels", () => {
         command: "pnpm test",
         riskLevel: "medium",
         reason: "Ask mode",
+        canAllowSession: true,
         canAlwaysAllow: true,
         createdAt: Date.now(),
       });

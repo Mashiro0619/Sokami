@@ -102,7 +102,6 @@ interface ApprovalWaiter {
   pending: PendingApproval;
   sessionKey: string;
   projectId: ProjectId | null;
-  isForceAsk: boolean;
   externalChoices?: readonly ExternalApprovalChoice[];
   sessionAllowDirs?: { dirs: string[]; access: "read" | "write" | "any" };
   pathAccess?: "read" | "write";
@@ -509,6 +508,9 @@ export class PermissionService extends Service {
     }
 
     const { pending, sessionKey, projectId } = waiter;
+    if (input.decision === "allow_session" && !pending.canAllowSession) {
+      throw new SokamiError(PermissionErrorCode.bannedPrefix, "This approval cannot grant session access.");
+    }
 
     // External executor approvals forward the selected `choiceId` without mutating Sokami's internal rules table.
     if (waiter.externalChoices !== undefined) {
@@ -656,19 +658,10 @@ export class PermissionService extends Service {
       }
       this.deps.store.addSessionAllowKey(pending.sessionId, sessionKey);
     } else if (input.decision === "allow_session") {
-      if (pending.riskLevel === "critical") {
-        throw new SokamiError(
-          PermissionErrorCode.bannedPrefix,
-          "Critical destructive commands cannot be allowlisted for the whole session.",
-        );
-      }
-      // Do not populate session allowlist from hook-forced approvals so later non-forceAsk calls stay unaffected.
-      if (!waiter.isForceAsk) {
-        this.deps.store.addSessionAllowKey(pending.sessionId, sessionKey);
-        if (waiter.sessionAllowDirs !== undefined) {
-          for (const dir of waiter.sessionAllowDirs.dirs) {
-            this.deps.store.addSessionAllowDir(pending.sessionId, dir, waiter.sessionAllowDirs.access);
-          }
+      this.deps.store.addSessionAllowKey(pending.sessionId, sessionKey);
+      if (waiter.sessionAllowDirs !== undefined) {
+        for (const dir of waiter.sessionAllowDirs.dirs) {
+          this.deps.store.addSessionAllowDir(pending.sessionId, dir, waiter.sessionAllowDirs.access);
         }
       }
     }
@@ -1182,6 +1175,7 @@ export class PermissionService extends Service {
           ...(input.paths === undefined ? {} : { paths: input.paths }),
           riskLevel,
           reason,
+          canAllowSession: false,
           canAlwaysAllow: false,
           externalAgentName: input.externalAgentName,
           choices: normalizedChoices,
@@ -1204,7 +1198,6 @@ export class PermissionService extends Service {
             pending,
             sessionKey: `external:${input.externalAgentName}:${input.toolName}`,
             projectId: null,
-            isForceAsk: true,
             externalChoices: normalizedChoices,
             resolve,
           }),
@@ -2569,7 +2562,8 @@ export class PermissionService extends Service {
           reason: input.reason,
           ...(input.guardian === undefined ? {} : { guardian: input.guardian }),
           ...(input.suggestedPrefix === undefined ? {} : { suggestedPrefix: input.suggestedPrefix }),
-          canAlwaysAllow: input.canAlwaysAllow && input.riskLevel !== "critical",
+          canAllowSession: input.isForceAsk !== true && input.riskLevel !== "critical",
+          canAlwaysAllow: input.canAlwaysAllow && input.isForceAsk !== true && input.riskLevel !== "critical",
           createdAt: this.now(),
         };
 
@@ -2596,7 +2590,6 @@ export class PermissionService extends Service {
                 pending,
                 sessionKey: input.sessionKey,
                 projectId: input.projectId,
-                isForceAsk: input.isForceAsk === true,
                 ...(input.sessionAllowDirs === undefined ? {} : { sessionAllowDirs: input.sessionAllowDirs }),
                 ...(input.pathAccess === undefined ? {} : { pathAccess: input.pathAccess }),
                 ...(input.commandTokens === undefined ? {} : { commandTokens: input.commandTokens }),

@@ -674,6 +674,8 @@ data class GuardianReviewSummary(
     val riskLevel: RiskLevel,
     val outcome: String,
     val rationale: String,
+    val userAuthorization: String? = null,
+    val fallbackToManual: Boolean = false,
 )
 
 data class ExternalApprovalChoice(
@@ -696,11 +698,33 @@ data class PendingApproval(
     val dangerousReason: String? = null,
     val reason: String = "",
     val guardian: GuardianReviewSummary? = null,
+    val canAllowSession: Boolean = false,
     val canAlwaysAllow: Boolean = false,
     val externalAgentName: String? = null,
     val choices: List<ExternalApprovalChoice> = emptyList(),
+    val isExternal: Boolean = externalAgentName != null || choices.isNotEmpty(),
     val createdAt: Long = 0L,
-)
+) {
+    val canQuickApprove: Boolean get() = !isExternal && (riskLevel == RiskLevel.LOW || riskLevel == RiskLevel.MEDIUM)
+
+    fun permits(decision: ApprovalDecision, choiceId: String? = null): Boolean {
+        if (isExternal) {
+            return choices.any { choice ->
+                when (decision) {
+                    ApprovalDecision.DENY -> choice.kind == "reject" && (choiceId == null || choice.id == choiceId)
+                    ApprovalDecision.ALLOW_ONCE -> choice.kind == "allow" && choice.id == choiceId
+                    else -> false
+                }
+            }
+        }
+        if (choiceId != null) return false
+        return when (decision) {
+            ApprovalDecision.ALLOW_SESSION -> canAllowSession && riskLevel != RiskLevel.CRITICAL
+            ApprovalDecision.ALLOW_ALWAYS -> canAlwaysAllow && riskLevel != RiskLevel.CRITICAL
+            ApprovalDecision.ALLOW_ONCE, ApprovalDecision.DENY -> true
+        }
+    }
+}
 
 data class ClarificationOption(
     val value: String,

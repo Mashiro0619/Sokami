@@ -394,11 +394,13 @@ function ApprovalCard({
                 <TooltipContent side="top">{t("permissions.approval.moreActions")}</TooltipContent>
               </Tooltip>
               <DropdownMenuContent align="end" side="top" className="max-w-80 min-w-44">
-                {!isCritical && (
+                {(approval.canAllowSession || approval.canAlwaysAllow) && (
                   <>
-                    <DropdownMenuItem onClick={() => submit("allow_session")}>
-                      {t("permissions.approval.allowSession")}
-                    </DropdownMenuItem>
+                    {approval.canAllowSession && (
+                      <DropdownMenuItem onClick={() => submit("allow_session")}>
+                        {t("permissions.approval.allowSession")}
+                      </DropdownMenuItem>
+                    )}
                     {approval.canAlwaysAllow && (
                       <DropdownMenuItem
                         className="text-xs wrap-anywhere whitespace-normal"

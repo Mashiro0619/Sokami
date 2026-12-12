@@ -463,15 +463,18 @@ object RemoteProtocolCodec {
                 riskLevel = RiskLevel.fromWire(g.str("riskLevel")),
                 outcome = g.str("outcome") ?: "deny",
                 rationale = g.str("rationale").orEmpty(),
+                userAuthorization = g.str("userAuthorization"),
+                fallbackToManual = g.bool("fallbackToManual") == true,
             )
         }
         val choices = obj.arr("choices")?.mapNotNull { el ->
             val c = el as? JsonObject ?: return@mapNotNull null
             val cid = c.str("id") ?: return@mapNotNull null
+            val kind = c.str("kind")?.takeIf { it == "allow" || it == "reject" } ?: return@mapNotNull null
             ExternalApprovalChoice(
                 id = cid,
                 label = c.str("label") ?: cid,
-                kind = c.str("kind") ?: "allow",
+                kind = kind,
             )
         }.orEmpty()
         val paths = obj.arr("paths")?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
@@ -489,9 +492,11 @@ object RemoteProtocolCodec {
             dangerousReason = obj.str("dangerousReason"),
             reason = obj.str("reason").orEmpty(),
             guardian = guardian,
-            canAlwaysAllow = obj.bool("canAlwaysAllow") ?: false,
+            canAllowSession = obj.bool("canAllowSession") == true,
+            canAlwaysAllow = false,
             externalAgentName = obj.str("externalAgentName"),
             choices = choices,
+            isExternal = "choices" in obj || "externalAgentName" in obj,
             createdAt = obj.lng("createdAt") ?: 0L,
         )
     }
